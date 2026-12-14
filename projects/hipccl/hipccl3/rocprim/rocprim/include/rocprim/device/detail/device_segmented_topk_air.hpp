@@ -51,27 +51,26 @@ template<unsigned int BlockSize,
          typename SizeOut,
          class OffsetIterator,
          typename Decomposer,
-         bool UseThreadCounter     = true,
-         bool UseNativeOperator    = true,
-         bool KillNegativeZeros    = false,
-         class BaseType            = device_topk_air_impl<BlockSize,
-                                                          ItemsPerThread,
-                                                          RadixBits,
-                                                          CandidateBufferCoefficient,
-                                                          ThreadCounterLimit,
-                                                          SelectMin,
-                                                          Adaptive,
-                                                          KeysInputIterator,
-                                                          KeysOutputIterator,
-                                                          ValuesInputIterator,
-                                                          ValuesOutputIterator,
-                                                          SizeIn,
-                                                          SizeOut,
-                                                          Decomposer,
-                                                          UseThreadCounter,
-                                                          UseNativeOperator,
-                                                          KillNegativeZeros>,
-         unsigned int MaxSharedMem = 16384>
+         bool UseThreadCounter  = true,
+         bool UseNativeOperator = true,
+         bool KillNegativeZeros = false,
+         class BaseType         = device_topk_air_impl<BlockSize,
+                                                       ItemsPerThread,
+                                                       RadixBits,
+                                                       CandidateBufferCoefficient,
+                                                       ThreadCounterLimit,
+                                                       SelectMin,
+                                                       Adaptive,
+                                                       KeysInputIterator,
+                                                       KeysOutputIterator,
+                                                       ValuesInputIterator,
+                                                       ValuesOutputIterator,
+                                                       SizeIn,
+                                                       SizeOut,
+                                                       Decomposer,
+                                                       UseThreadCounter,
+                                                       UseNativeOperator,
+                                                       KillNegativeZeros>>
 struct device_segmented_topk_air_impl : BaseType
 {
     using key_in_t =
@@ -277,8 +276,8 @@ struct device_segmented_topk_air_impl : BaseType
                     break;
 
                 case BaseType::candidate_category::candidate:
-                        write(); // Write this into output buffer
-                        break;
+                    write(); // Write this into output buffer
+                    break;
 
                 default: break;
             }
@@ -302,7 +301,7 @@ struct device_segmented_topk_air_impl : BaseType
     {
         // We won't actually use thread_out_buf unless StoreAdaptive = true
         std::conditional_t<Adaptive && StoreAdaptive, SizeIn[items_per_thread], rocprim::empty_type>
-        thread_out_buf;
+                                                     thread_out_buf;
         std::remove_cv_t<decltype(items_per_thread)> thread_out_buf_size = 0;
 
         if constexpr(UseThreadCounter
@@ -627,6 +626,7 @@ choose_pivot_bin(
         block_for_in_range(num_valid, reduce_op);
     }
 
+    template<bool WithSharedMem>
     ROCPRIM_KERNEL ROCPRIM_FORCE_INLINE
     ROCPRIM_LAUNCH_BOUNDS(ROCPRIM_DEFAULT_MAX_BLOCK_SIZE) static void
         large_segments_kernel(SizeIn*                          in_idx_buf,
@@ -640,7 +640,8 @@ choose_pivot_bin(
                               OffsetIterator                   end_offsets,
                               [[maybe_unused]] const SizeIn    size,
                               const SizeOut                    K,
-                              const Decomposer                 decomposer)
+                              const Decomposer                 decomposer,
+                              [[maybe_unused]] const size_t    candidates_smem)
     {
         const unsigned int segment_id = block_id<0>();
         const unsigned int thread_id  = block_thread_id<0>();
@@ -659,31 +660,41 @@ choose_pivot_bin(
         }
         const auto segment_size = end_offset - begin_offset;
 
-        constexpr size_t candidates_smem
-            = (Adaptive && sizeof(storage_type) < static_cast<size_t>(MaxSharedMem))
-                  ? (static_cast<size_t>(MaxSharedMem) - sizeof(storage_type)) / sizeof(SizeIn)
-                  : 1;
-
-        ROCPRIM_SHARED_MEMORY
-        SizeIn shared_idx_buf[candidates_smem];
+        auto global_mem_fallback = [&]()
+        {
+            const auto adaptive_offset = begin_offset / candidate_buffer_coefficient;
+            in_idx_buf += adaptive_offset;
+            out_idx_buf += adaptive_offset;
+        };
 
         // Determine whether we will be using shared or global memory for this segment:
         // candidate buffers' are of size segment_size / candidate_buffer_coefficient, which
-        // may not fit into the available shared memory
+        // may not fit into the available shared memory. We use an estimation of the max shared
+        // memory to use based on the average segment size.
         if constexpr(Adaptive)
         {
-            const auto candidate_buffer_size
-                = ceiling_div(segment_size, candidate_buffer_coefficient);
-            if(static_cast<size_t>(candidate_buffer_size) * 2 <= candidates_smem)
+            if constexpr(WithSharedMem)
             {
-                in_idx_buf  = shared_idx_buf;
-                out_idx_buf = shared_idx_buf + candidate_buffer_size;
+                extern ROCPRIM_SHARED_MEMORY
+                char       shared_smem_bytes[];
+                auto*      shared_idx_buf        = reinterpret_cast<SizeIn*>(shared_smem_bytes);
+                const auto candidate_buffer_size = segment_size / candidate_buffer_coefficient;
+
+                // Determine
+                if(static_cast<size_t>(candidate_buffer_size) * 2 * sizeof(SizeIn)
+                   <= candidates_smem)
+                {
+                    in_idx_buf  = shared_idx_buf;
+                    out_idx_buf = shared_idx_buf + candidate_buffer_size;
+                }
+                else
+                {
+                    global_mem_fallback();
+                }
             }
             else
             {
-                const auto adaptive_offset = begin_offset / candidate_buffer_coefficient;
-                in_idx_buf += adaptive_offset;
-                out_idx_buf += adaptive_offset;
+                global_mem_fallback();
             }
         }
 
@@ -878,10 +889,31 @@ choose_pivot_bin(
         SizeIn*              in_idx_buf  = nullptr;
         SizeIn*              out_idx_buf = nullptr;
 
+        // Estimation based on average segment size. Enable shared memory candidate buffers only if they fit
+        // for the average segment size.
+        const SizeIn mean_segment_size
+            = segments ? ceiling_div(size, static_cast<SizeIn>(segments)) : 0;
+        SizeIn candidates_smem
+            = 2 * sizeof(SizeIn) * (mean_segment_size / candidate_buffer_coefficient);
+
         if constexpr(Adaptive)
         {
-            // For adaptive, we use global mem candidates buffers in_idx_buf and out_idx_buf as
-            // fallback if they don't fit in shared memory for a given segment
+            int device_id{};
+            ROCPRIM_RETURN_ON_ERROR(get_device_from_stream(stream, device_id));
+
+            int max_smem_per_block{};
+            ROCPRIM_RETURN_ON_ERROR(hipDeviceGetAttribute(&max_smem_per_block,
+                                                          hipDeviceAttributeMaxSharedMemoryPerBlock,
+                                                          device_id));
+
+            if(static_cast<size_t>(max_smem_per_block) < candidates_smem + sizeof(storage_type))
+            {
+                candidates_smem = 0;
+            }
+        }
+
+        if constexpr(Adaptive)
+        {
             ROCPRIM_RETURN_ON_ERROR(detail::temp_storage::partition(
                 temporary_storage,
                 storage_size,
@@ -920,18 +952,41 @@ choose_pivot_bin(
         {
             start = std::chrono::steady_clock::now();
         }
-        large_segments_kernel<<<dim3(segments), dim3(block_size), 0, stream>>>(in_idx_buf,
-                                                                               out_idx_buf,
-                                                                               keys_input,
-                                                                               keys_output,
-                                                                               values_input,
-                                                                               values_output,
-                                                                               segments,
-                                                                               begin_offsets,
-                                                                               end_offsets,
-                                                                               size,
-                                                                               K,
-                                                                               decomposer);
+
+        if(candidates_smem)
+        {
+            large_segments_kernel<true /*UseSharedMem*/>
+                <<<dim3(segments), dim3(block_size), candidates_smem, stream>>>(in_idx_buf,
+                                                                                out_idx_buf,
+                                                                                keys_input,
+                                                                                keys_output,
+                                                                                values_input,
+                                                                                values_output,
+                                                                                segments,
+                                                                                begin_offsets,
+                                                                                end_offsets,
+                                                                                size,
+                                                                                K,
+                                                                                decomposer,
+                                                                                candidates_smem);
+        }
+        else
+        {
+            large_segments_kernel<false /*UseSharedMem*/>
+                <<<dim3(segments), dim3(block_size), candidates_smem, stream>>>(in_idx_buf,
+                                                                                out_idx_buf,
+                                                                                keys_input,
+                                                                                keys_output,
+                                                                                values_input,
+                                                                                values_output,
+                                                                                segments,
+                                                                                begin_offsets,
+                                                                                end_offsets,
+                                                                                size,
+                                                                                K,
+                                                                                decomposer,
+                                                                                candidates_smem);
+        }
         return hipSuccess;
     }
 };
