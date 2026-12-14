@@ -38,6 +38,7 @@
 #include "harness/bundle/VariantPackBuilder.hpp"
 #include "harness/input-init/FillInputs.hpp"
 #include "harness/tolerance/ConvFwdDynamicTolerance.hpp"
+#include "harness/tolerance/SdpaBwdDynamicTolerance.hpp"
 #include "harness/tolerance/ToleranceResolver.hpp"
 
 namespace hipdnn_integration_tests::bundle
@@ -1547,6 +1548,11 @@ VerificationOutcome
     // needs it. The tolerance lookup gets the label of an output, not its uid (a uid is not
     // stable between a C++ graph test and the bundle captured from it): the label names the
     // output here, and an output that shares its label with another has the per-op default.
+    //
+    // A half, bfloat16 or float output of a graph that is one SDPA backward node is graded with
+    // the dynamic tolerance computed from the largest absolute value of the reference output of
+    // that tensor. An output with live rows, a ragged output and an output that shares its label
+    // with another have the per-op default.
     std::map<int64_t, std::optional<tolerance::InputMoments>> momentsCache;
     const auto momentsFor = [&](int64_t uid) -> std::optional<tolerance::InputMoments> {
         const auto cached = momentsCache.find(uid);
@@ -1585,6 +1591,7 @@ VerificationOutcome
         }
         return found;
     };
+    LiveRowMap liveRows;
     const auto toleranceFor = [&](const std::string& label,
                                   hipdnn_flatbuffers_sdk::data_objects::DataType dataType) {
         std::optional<hipdnn_test_sdk::utilities::conv::AbsRelTolerance> dynamic;
@@ -1623,6 +1630,27 @@ VerificationOutcome
                                     static_cast<float>(dynamic->atol),
                                     static_cast<float>(dynamic->rtol));
         }
+        if(tolerance::hasSdpaBwdDynamicToleranceFor(dataType))
+        {
+            const auto sdpaOutputUid = outputUidOf(label);
+            const bool hasLiveRows
+                = sdpaOutputUid.has_value() && liveRows.count(*sdpaOutputUid) != 0;
+            const auto maxAbsOf = [&](int64_t uid) {
+                return tolerance::referenceMaxAbs(
+                    expectedFor(uid), wrapper.getTensorMap().at(uid)->data_type(), validationSite);
+            };
+            const auto& constants = tolerance::librarySdpaBwdConstants();
+            const auto sdpaBand = tolerance::sdpaBwdDynamicBand(
+                wrapper, sdpaOutputUid, hasLiveRows, maxAbsOf, constants);
+            if(sdpaBand.has_value())
+            {
+                return gradingForTensor(currentTestName(),
+                                        label,
+                                        _deps.policy.testSettings,
+                                        static_cast<float>(sdpaBand->atol),
+                                        static_cast<float>(sdpaBand->rtol));
+            }
+        }
         const auto value = tolerance::defaultTolerance(wrapper, dataType);
         return gradingForTensor(
             currentTestName(), label, _deps.policy.testSettings, value.atol, value.rtol);
@@ -1640,7 +1668,6 @@ VerificationOutcome
             return comparisonOutcome(false, verifier);
         }
     }
-    LiveRowMap liveRows;
     // A filled ragged input is a dense buffer. A `like` entry reads its layout through a
     // ragged view of that buffer.
     std::vector<std::unique_ptr<hipdnn_data_sdk::utilities::ITensor>> raggedViews;
