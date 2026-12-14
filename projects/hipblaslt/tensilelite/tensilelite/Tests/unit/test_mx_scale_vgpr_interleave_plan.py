@@ -470,3 +470,18 @@ def test_plan_refuses_a_block_past_what_its_side_holds():
   writer.states.mxsb.numVgprValu = 4
   plan, reason = _plan(writer, _kernel())
   assert plan is None and "an MXSB block starts past the 4 VGPRs the side holds" in reason
+
+
+@pytest.mark.parametrize("pap, applies", [(False, False), (True, True)])
+
+
+def test_region_needs_prefetch_global_read_or_pap(pap, applies):
+  plan, regionLen, reason = _region(_writer(), _kernel(PrefetchGlobalRead=0), papEnabled=pap)
+  assert (plan is not None) == applies
+  if not applies:
+    assert regionLen == 0 and "G2L" in reason
+
+
+def test_region_falls_back_past_v255():
+  plan, regionLen, reason = _region(_writer(), _kernel(), vgprIdx=250)
+  assert (plan, regionLen) == (None, 0) and "v255" in reason
