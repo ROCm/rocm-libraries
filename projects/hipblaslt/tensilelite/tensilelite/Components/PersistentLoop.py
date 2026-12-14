@@ -1065,17 +1065,22 @@ class PersistentLoop(Component):
         if splitClusterHandoff:
             assert writer.states.papDeferredIssue is None, "nested PAP hold-back"
             writer.states.papDeferredIssue = Module("PAP issue after the cluster acquire")
-            try:
-                module.add(self.prefetchBody(writer, kernel, tPA, tPB, subtile, fromRecord, preloopGrModule))
+
+            def acquireAndIssue():
                 issue = writer.states.papDeferredIssue
+                assert writer._countTensorLoads(issue) > 0 or writer.states.papIssueInLastTrip, \
+                    "PAP cluster acquire: no tensor load held back"
+                assert not writer.papZeroIterGuard(kernel), \
+                    "PAP cluster acquire: a K range's zero-iteration latch has no consumer here"
+                handoff = Module("PAP cluster acquire and issue")
+                handoff.add(assignment.persistentClusterPrefetchAcquire(writer, kernel))
+                handoff.add(issue)
+                return handoff
+            try:
+                module.add(self.prefetchBody(writer, kernel, tPA, tPB, subtile, fromRecord, preloopGrModule,
+                                             issueBeforeRestore=acquireAndIssue))
             finally:
                 writer.states.papDeferredIssue = None
-            assert writer._countTensorLoads(issue) > 0 or writer.states.papIssueInLastTrip, \
-                "PAP cluster acquire: no tensor load held back"
-            assert not writer.papZeroIterGuard(kernel), \
-                "PAP cluster acquire: a K range's zero-iteration latch has no consumer here"
-            module.add(assignment.persistentClusterPrefetchAcquire(writer, kernel))
-            module.add(issue)
             module.add(self.papLastTripIssue(writer, kernel, tPA, tPB))
             module.add(skip)
             return module
@@ -1121,10 +1126,23 @@ class PersistentLoop(Component):
         # A load held back for the NLL's barrier has its own sync (papIssueSync).
         return issueAfterSync is None
 
-    def prefetchBody(self, writer, kernel, tPA, tPB, subtile, fromRecord, preloopGrModule, saveBank=True):
-        """Next-tile setup and first PGR group issue (or hold-back), without the skip label."""
+    def prefetchBody(self, writer, kernel, tPA, tPB, subtile, fromRecord, preloopGrModule, saveBank=True,
+                     issueBeforeRestore=None):
+        """Next-tile setup and first PGR group issue (or hold-back), without the skip label.
+
+        issueBeforeRestore() returns the held-back issue, emitted while the next tile's
+        identity is still in place: before a borrowing issue restores the current tile's.
+        A stashed member's issue rewrites its set's rows left from WorkGroup0/1
+        (_tdmStashedIssue), so after the restore it would get the current tile's bounds.
+        """
         if fromRecord:
-            return self.prefetchFromRecord(writer, kernel, tPA, tPB, saveBank=saveBank)
+            body = self.prefetchFromRecord(writer, kernel, tPA, tPB, saveBank=saveBank)
+            if issueBeforeRestore is None:
+                return body
+            module = Module("PAP issue from the record")
+            module.add(body)
+            module.add(issueBeforeRestore())
+            return module
         module = Module("PAP next-tile setup and issue")
         processing = Component.TileProcessingStrategy.find(writer)
         with writer.allocPapTileIdentity(kernel, subtile=subtile) as previous:
@@ -1139,6 +1157,8 @@ class PersistentLoop(Component):
                     module.add(self.prefetchClassicLoads(writer, kernel, tPA, tPB, saveBank=saveBank))
             finally:
                 writer.states.rapInPapNextTilePrefetch = rapOuter
+            if issueBeforeRestore is not None:
+                module.add(issueBeforeRestore())
             module.add(writer.papRestoreCurrentTileIdentity(kernel, previous, subtile=subtile))
         return module
 
