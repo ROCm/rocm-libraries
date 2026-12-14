@@ -88,10 +88,10 @@ from rocke.helpers.spec import SignatureBuilder, ceil_div, kernel_name_join
 from kernels.common.conv_direct_grouped import DirectConvProblem
 
 # Masked loads are redirected past every operand's num_records (reads zero).
-from kernels.common.conv_direct_nchw_common import DTYPES as _DTYPES
 from kernels.common.conv_direct_nchw_common import OOB_BASE as _OOB_BASE
-from kernels.common.conv_direct_nchw_common import check_positive
+from kernels.common.conv_direct_nchw_common import check_nchw_problem, check_positive
 from kernels.common.conv_direct_nchw_common import halo_vec as _halo_vec
+from kernels.common.conv_direct_nchw_common import max_operand_bytes
 
 _ATOM = 16  # mfma 16x16x32
 _AK = 32  # reduction depth of one MFMA
@@ -322,16 +322,7 @@ class DirectNchwWgradSpec:
 
     def validate(self) -> None:
         p = self.problem
-        if p.dtype not in _DTYPES:
-            raise ValueError(
-                f"unsupported dtype {p.dtype!r}; expected one of {_DTYPES}"
-            )
-        if p.groups != 1:
-            raise ValueError(f"groups must be 1 (got {p.groups})")
-        if p.stride not in (1, 2):
-            raise ValueError(f"stride must be 1 or 2 (got {p.stride})")
-        if p.is_dilated:
-            raise ValueError("dilation is not supported")
+        check_nchw_problem(p)
         if p.PAD_W != p.PAD:
             raise ValueError("per-axis padding is not supported")
         if p.W % _RUN or p.Wo % _RUN:
@@ -402,14 +393,9 @@ class DirectNchwWgradSpec:
         if self.mfma_order not in ("row", "ks"):
             raise ValueError(f"mfma_order {self.mfma_order!r} must be 'row' or 'ks'")
         eb = 2
-        big = max(
-            eb * p.N * p.total_c * p.H * p.W,
-            eb * p.N * p.total_k * p.Ho * p.Wo,
-            eb * p.total_k * p.total_c * p.KH * p.KW,
-        )
         # Masked loads add a per-channel soffset to the OOB base.
-        if big + eb * self.stage_group * p.H * p.W + 64 > _OOB_BASE:
-            raise ValueError("tensors must fit below the masked-load offset")
+        if max_operand_bytes(p, eb) + eb * self.stage_group * p.H * p.W + 64 > _OOB_BASE:
+            raise ValueError("tensors must fit below the masked-access offset")
 
 
 def kstep_origin(spec: DirectNchwWgradSpec, ks: int) -> Tuple[int, int]:
