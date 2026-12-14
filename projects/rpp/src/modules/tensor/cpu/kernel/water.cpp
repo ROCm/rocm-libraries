@@ -80,7 +80,7 @@ RppStatus water_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* 
         Rpp32s vectorIncrementPerChannel = 8;
         Rpp32s vectorIncrementPkd = 24;
         Rpp32u alignedLength =
-            bufferLength & ~7;        // Align dst width to process 8 dst pixels per iteration
+            bufferLength & ~7;  // Align dst width to process 8 dst pixels per iteration
         // Packed U8/I8 stores write 32 bytes for 24, so leave the last 8 pixels to the scalar loop
         Rpp32u alignedLengthPkd = (alignedLength >= 8) ? (alignedLength - 8) : 0;
         Rpp32s srcLocArray[8] = {0};  // Since 8 dst pixels are processed per iteration
@@ -792,7 +792,7 @@ RppStatus water_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* 
         Rpp32s vectorIncrementPerChannel = 8;
         Rpp32s vectorIncrementPkd = 24;
         Rpp32u alignedLength =
-            bufferLength & ~7;        // Align dst width to process 4 dst pixels per iteration
+            bufferLength & ~7;  // Align dst width to process 4 dst pixels per iteration
         // Packed U8/I8 stores write 32 bytes for 24, so leave the last 8 pixels to the scalar loop
         Rpp32u alignedLengthPkd = (alignedLength >= 8) ? (alignedLength - 8) : 0;
         Rpp32s srcLocArray[8] = {0};  // Since 8 dst pixels are processed per iteration
