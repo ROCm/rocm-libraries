@@ -2611,6 +2611,10 @@ namespace TensileLite
                 }
             };
 
+            /// Inclusive bounds {M_min, M_max, N_min, N_max, batch_min, batch_max, K_min, K_max};
+            /// -1 leaves that side unbounded.
+            using MeshRegion = std::array<int64_t, 8>;
+
             struct MeshBasedMatching
                 : public Predicate_CRTP<MeshBasedMatching, ContractionProblemGemm>
             {
@@ -2619,24 +2623,64 @@ namespace TensileLite
                     HasIndex = false,
                     HasValue = false
                 };
+                /// Regions where the mesh is active; empty means every problem.
+                std::vector<MeshRegion> regions;
 
                 MeshBasedMatching() = default;
+                MeshBasedMatching(std::vector<MeshRegion> regions)
+                    : regions(std::move(regions))
+                {
+                }
 
                 static std::string Type()
                 {
                     return "MeshBasedMatching";
                 }
 
+                static bool inRegion(MeshRegion const& r, std::array<int64_t, 4> const& p)
+                {
+                    for(size_t d = 0; d < p.size(); ++d)
+                    {
+                        if(r[2 * d] != -1 && p[d] < r[2 * d])
+                            return false;
+                        if(r[2 * d + 1] != -1 && p[d] > r[2 * d + 1])
+                            return false;
+                    }
+                    return true;
+                }
+
                 virtual bool operator()(ContractionProblemGemm const& problem) const override
                 {
-                    return true;
+                    if(!Debug::Instance().useMeshBasedLibrary())
+                        return false;
+
+                    if(regions.empty())
+                        return true;
+
+                    std::array<int64_t, 4> p{static_cast<int64_t>(problem.freeSizeA(0)),
+                                             static_cast<int64_t>(problem.freeSizeB(0)),
+                                             static_cast<int64_t>(problem.batchSize(0)),
+                                             static_cast<int64_t>(problem.boundSize(0))};
+                    for(auto const& r : regions)
+                        if(inRegion(r, p))
+                            return true;
+                    return false;
                 }
 
                 virtual bool debugEval(ContractionProblemGemm const& problem,
                                        std::ostream&                 stream) const override
                 {
                     bool rv = (*this)(problem);
-                    PredicateDebugger::printRow(stream, rv, this->type());
+
+                    std::ostringstream details;
+                    for(auto const& r : regions)
+                    {
+                        details << "[";
+                        streamJoin(details, r, ", ");
+                        details << "]";
+                    }
+                    PredicateDebugger::printRow(
+                        stream, rv, this->type(), regions.empty() ? "all sizes" : details.str());
                     return rv;
                 }
             };
@@ -3600,8 +3644,7 @@ namespace TensileLite
                     auto const&   b        = problem.b();
                     const int64_t rowBytes = (k / world) * (int64_t)b.elementBytes();
                     return problem.fusedA2AExtent() == k && k % (world * value) == 0
-                           && rowBytes / 16 <= (1 << 14)
-                           && ((int64_t)problem.freeSizeB(0) * rowBytes) % 128 == 0
+                           && rowBytes / 16 <= (1 << 14) && rowBytes % 128 == 0
                            && b.strides()[problem.boundIndices()[0].b] == 1
                            && (int64_t)b.strides()[problem.freeIndicesB()[0].i] == k;
                 }
@@ -3626,7 +3669,7 @@ namespace TensileLite
                             << " gsuc=" << problem.getParams().gsuc()
                             << " batchMode=" << problem.batchMode()
                             << " (need world >= 1, extent == K, K % (world*DU*S) == 0,"
-                               " (K/world)*bpeB/16 <= 2^14, N*(K/world)*bpeB % 128 == 0,"
+                               " (K/world)*bpeB/16 <= 2^14, (K/world)*bpeB % 128 == 0,"
                                " strideBK == 1, strideBN == K, batch == 1, gsuc == 0,"
                                " batchMode == 0 (strided))";
                     PredicateDebugger::printRow(stream, rv, this->type(), details.str());

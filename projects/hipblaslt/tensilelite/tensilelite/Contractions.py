@@ -902,12 +902,14 @@ class ProblemPredicate(Properties.Predicate):
                 rv += [cls(bound["tag"], index=bound["index"], value=bound["value"])]
 
         if state.get('ReuseAcrossPersistent', 0):
-            # A stays in VGPRs for the whole persistent loop, so the kernel is only
-            # correct where every tile a workgroup visits reads the same A. K is the
-            # only dim needing a predicate for that: the entry guard handles M by
-            # comparing (M-tile, batch), A does not depend on N, and a partial
-            # M-tile is safe because row m of C depends only on row m of A and the
-            # edge store masks the rows past M.
+            # The resident operand stays in VGPRs for the whole persistent loop, so
+            # the kernel is only correct where every tile a workgroup visits reads
+            # the same one. K is the only dim needing a predicate for that: the
+            # entry guard handles M by comparing (M-tile, batch) for a resident A,
+            # and N by comparing (N-tile, batch) for a resident B; A does not depend
+            # on N nor B on M; and a partial tile is safe because row m of C depends
+            # only on row m of A, column n only on column n of B, and the edge store
+            # masks what lies past M and N.
             #
             # K is a range: the loop runs ceil(K / DepthU) resident k-tiles, a
             # partial last one included because TDM clamps it at K, so any K up to
@@ -1222,6 +1224,7 @@ class InternalArgsSupport:
                    perTileExtraIters = isp.get('SupportStreamKPerTileExtraIters', False),
                    arrivalFixup = isp.get('SupportStreamKArrivalFixup', False),
                    dynamicUnevenParts = isp.get('SupportStreamKDynamicUnevenParts', False),
+                   dynamicParallel = isp.get('SupportStreamKDynamicParallel', False),
                    occupancyProbe = isp.get('SupportOccupancyProbe', False),
                    pureGemmArgBit = isp.get('SupportPureGemmArgBit', False),
                    useUniversalArgs = isp['UseUniversalArgs'],
@@ -1232,13 +1235,15 @@ class InternalArgsSupport:
         # Emitted only when set so libraries built without the probe are unchanged.
         if getattr(self, 'occupancyProbe', False):
             rv['occupancyProbe'] = True
-        # Likewise for the arrival fixup and uneven parts.
+        # Likewise, so libraries without these StreamK capabilities are unchanged.
         if getattr(self, 'arrivalFixup', False):
             rv['arrivalFixup'] = True
         if getattr(self, 'dynamicUnevenParts', False):
             rv['dynamicUnevenParts'] = True
         if getattr(self, 'pureGemmArgBit', False):
             rv['pureGemmArgBit'] = True
+        if getattr(self, 'dynamicParallel', False):
+            rv['dynamicParallel'] = True
         return rv
 
     def __init__(self, **kwargs):

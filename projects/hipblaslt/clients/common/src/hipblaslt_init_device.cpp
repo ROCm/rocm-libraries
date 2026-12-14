@@ -1381,6 +1381,14 @@ void hipblaslt_init_device(ABC_dims                 abc,
                            int                      norm_dist_one_special_type,
                            size_t                   batch_index)
 {
+    if(init == hipblaslt_initialization::inf_neg_inf)
+    {
+        if(type != HIP_R_16F && type != HIP_R_16BF && type != HIP_R_32F && type != HIP_R_64F)
+            throw std::invalid_argument("inf_neg_inf requires f16, bf16, f32, or f64 storage");
+        init = abc == ABC_dims::B ? hipblaslt_initialization::neg_inf
+                                  : hipblaslt_initialization::inf;
+    }
+
     switch(type)
     {
     case HIP_R_32F:

@@ -151,6 +151,8 @@ struct DenseSpec
         field("iglp_mode", spec.iglp_mode, &spec.has_iglp_mode);
         field("causal_diag_split", spec.causal_diag_split);
         field("o_store_width", spec.o_store_width);
+        field("scalar_dma_offset", spec.scalar_dma_offset);
+        field("scalar_mask_key", spec.scalar_mask_key);
         if(recognized != d.size())
             throw py::type_error(std::string("unexpected field in ") + DENSE_SPEC_OWNER);
     }
