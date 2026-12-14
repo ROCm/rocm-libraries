@@ -292,6 +292,42 @@ TEST(TestIngestorWinnerCache, RepeatedEntryDoesNotMakeUpForADroppedStaleCandidat
     EXPECT_FALSE(orderIfFullyCovered(record, {&a, &b}).has_value());
 }
 
+TEST(TestIngestorWinnerCache,
+     RepeatedEntryDoesNotMakeUpForACandidateSharingItsKernelIdUnderAnotherPack)
+{
+    const auto first = definitionFor(0x02, 0xA1);
+    const auto second = definitionFor(0x02, 0xA2);
+    // recordCovers passes here: both candidates share the kernelId the record carries.
+    const WinnerRecord record{entryFor(first, 1.0), entryFor(first, 2.0)};
+
+    EXPECT_FALSE(orderIfFullyCovered(record, {&first, &second}).has_value());
+}
+
+TEST(TestIngestorWinnerCache,
+     RepeatedEntryDoesNotMakeUpForACandidateSharingItsKernelIdUnderAnotherDispatch)
+{
+    const auto first = definitionFor(0x02, 0xF0, 0xD1);
+    const auto second = definitionFor(0x02, 0xF0, 0xD2);
+    // recordCovers passes here: both candidates share the kernelId the record carries.
+    const WinnerRecord record{entryFor(first, 1.0), entryFor(first, 2.0)};
+
+    EXPECT_FALSE(orderIfFullyCovered(record, {&first, &second}).has_value());
+}
+
+TEST(TestIngestorWinnerCache, CandidatesSharingAKernelIdAreServedWhenTheRecordOrdersEach)
+{
+    const auto first = definitionFor(0x02, 0xA1);
+    const auto second = definitionFor(0x02, 0xA2);
+    const WinnerRecord record{entryFor(second, 1.0), entryFor(first, 2.0)};
+
+    const auto served = orderIfFullyCovered(record, {&first, &second});
+
+    ASSERT_TRUE(served.has_value());
+    ASSERT_EQ(served->size(), 2U);
+    EXPECT_EQ((*served)[0], &second);
+    EXPECT_EQ((*served)[1], &first);
+}
+
 TEST(TestIngestorWinnerCache, KeysDifferingOnlyInDeviceAreDistinct)
 {
     const ContentCarryingTestGraph graph{ContentCarryingTestGraph::Spec{}};

@@ -263,6 +263,11 @@ inline std::vector<const KernelDefinition*>
 /// `recordCovers` matches by `kernelId` alone, `orderByRecord` requires the full
 /// `(kernelId, packId, dispatchId)` triple -- so an entry covered by id but whose pack
 /// has since moved declines the whole record rather than serving what still resolves.
+///
+/// Coverage counts candidates by triple: a repeated entry never stands in for a candidate it
+/// does not order, and a repeat beside an entry for every candidate lengthens the ordering
+/// past @p kernels, which also declines. Candidates that share one triple are not told apart;
+/// each resolves to the first of them, as in `orderByRecord`.
 inline std::optional<std::vector<const KernelDefinition*>>
     orderIfFullyCovered(const WinnerRecord& record,
                         const std::vector<const KernelDefinition*>& kernels)
