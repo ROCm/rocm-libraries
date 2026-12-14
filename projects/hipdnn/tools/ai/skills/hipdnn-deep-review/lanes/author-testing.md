@@ -23,18 +23,20 @@ reports after `RUN` returns and does only *Reconcile with `RUN`*.
      executed test counts ([../policy.md](../policy.md) *Review rules*, green is not coverage).
      With no executed multi-arch run at `$HEAD` (a draft PR without `ci:run-on-draft` gets none), `AUTH` does not infer tested
      families from the workflow's family list (`linux_amdgpu_families`, `windows_amdgpu_families`): the workflow builds families
-     PR CI does not test. For each family step 3 requires, it states whether PR CI tests that family (its `tests_on_trigger`, as
-     [therock.md](therock.md) section 2 **Families** resolves it) and names the `ci:gfx*` opt-in label or the off-CI run that
-     covers a family PR CI does not test. A skipped test job counts as not run, and a required family with neither an executed nor
-     a planned run is a missing pair under step 4.
+     PR CI does not test. For each family step 3 requires, it states whether PR CI tests that family: apply
+     [therock.md](therock.md) section 2 **Families** to the pinned TheRock files fetched under *Red flags* and to the `$HEAD`
+     caller workflow. A per-family override `AUTH` cannot resolve from those files is `UNVERIFIED` (as in
+     [therock.md](therock.md) **Tier**). For a family PR CI does not test, it names the opt-in labels
+     ([therock.md](therock.md) section 2 **Families**) or the off-CI run that would cover it. A skipped test job counts as not run.
+     A required family with no executed run is a missing pair ([../policy.md](../policy.md) *Review rules*); a planned run is
+     the step that closes it (*Red flags*), not coverage.
 3. **Required.** Classify the diff: arch-independent → standard PR CI; behavior-shifting → multi-arch; arch-scoped → exactly
    those archs; support-surface expanding → every supported family. Take arch scope from the code (gfx names in paths,
    descriptors, kernel tables, `#if` guards, CMake arch lists). Do not over-escalate: tooling- or docs-only changes need only the
    author's run of that tooling. hipDNN adds:
    - Provider op or support-surface change under `dnn-providers/**` → full multi-arch sweep, or only the op's archs.
    - Newly enabled integration suite → every supported family, not the routine-CI subset.
-4. **Compare.** Every required (arch, suite) pair needs a claimed or CI execution; report each missing pair, including each family
-   step 2 finds with neither an executed nor a planned run. Reconcile against
+4. **Compare.** Every required (arch, suite) pair needs a claimed or CI execution; report each missing pair. Reconcile against
    the PR body's `## ASIC Coverage` (or `## Device / Architecture Coverage`) section: report it missing or narrower than step 3.
 5. **M4, M5 and PR bot.** Resolve every tracker key and link in the description (`gh issue view`, `gh pr view`, HTTP HEAD). Read
    the `therock-pr-bot` check result and the policy under `tools/libraries_pr_bot/` at `$HEAD`. Give the M-lines in the
@@ -68,12 +70,18 @@ change's **Options and guards**: a changed file whose flag no run enabled is une
 Close each gap with the suite, arch and run that covers it. For a family PR CI does not test, that is a `workflow_dispatch` of
 `therock-multi-arch-ci.yml` (inputs `linux_amdgpu_families` and `pr_labels`, e.g. `test:hipdnn,test_filter:quick`; a
 `test_filter:<tier>` label sets the tier, otherwise see [therock.md](therock.md) **Tier**; check the tests carry it) or the PR labels `ci:<family>` and `ci:test:<family>`, not a PR rerun. Take supported families from TheRock's
-`build_tools/github_actions/amdgpu_family_matrix.py` at the pin, not the workflow's default build list. Fetch it without cloning
-TheRock (`AUTH` must not clone it):
+`build_tools/github_actions/amdgpu_family_matrix.py` at the pin, not the workflow's default build list; step 2 also reads
+`build_tools/github_actions/configure_multi_arch_ci.py` at the same pin. Fetch both without cloning TheRock (`AUTH` must not
+clone it), then `"$GREP"` the saved files:
 
 ```bash
 . ./env.sh
 ref=$(git -C "$CLONE" show "$HEAD:.github/actions/ci-env/action.yml" | "$GREP" -A2 'therock-ref:' | "$GREP" -oE '[0-9a-f]{40}' | head -n1)
 [ ${#ref} -eq 40 ] || { echo "STOP: cannot read therock-ref at HEAD" >&2; exit 1; }
-gh api "repos/ROCm/TheRock/contents/build_tools/github_actions/amdgpu_family_matrix.py?ref=$ref" --jq .content | base64 -d
+mkdir -p "$EVIDENCE/r<N>/lanes/AUTH-evidence"
+for f in amdgpu_family_matrix.py configure_multi_arch_ci.py; do
+  out="$EVIDENCE/r<N>/lanes/AUTH-evidence/$f"
+  gh api "repos/ROCm/TheRock/contents/build_tools/github_actions/$f?ref=$ref" --jq .content | base64 -d > "$out"
+  [ -s "$out" ] || { echo "STOP: cannot fetch $f at TheRock $ref" >&2; exit 1; }
+done
 ```
