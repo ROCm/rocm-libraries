@@ -71,6 +71,7 @@ from benchmarks.common.benchmark_dgrad_nchw_native_vs_transpose import (
 )
 from benchmarks.common.nchw_transpose_common import (
     decoded,
+    rel_err,
     nchw_fwd_reference,
     stored_nan,
     stored_uniform,
@@ -419,7 +420,6 @@ def _run_case(s: Shape, args, cache_dir: Path) -> Optional[dict]:
     Wk = stored_uniform(rng, (K, C, s.KH, s.KW))
     ref = nchw_fwd_reference(decoded(X), decoded(Wk), s.stride, s.PAD)
     ref_nhwc = np.ascontiguousarray(ref.transpose(0, 2, 3, 1))
-    floor = max(float(np.abs(ref).max()), 1.0)
     # NHWC conv + native fwd
     W_krsc = np.ascontiguousarray(Wk.transpose(0, 2, 3, 1))
     # dgrad-as-fwd
@@ -440,10 +440,7 @@ def _run_case(s: Shape, args, cache_dir: Path) -> Optional[dict]:
 
     def check(dev, host, want):
         rt.memcpy_d2h(_u8(host), dev, host.nbytes)
-        values = host.astype(np.float64)
-        if not np.isfinite(values).all():
-            return False, float("inf")
-        rel = float(np.abs(values - want).max() / floor)
+        rel = rel_err(host, want)
         return rel < _TOL, rel
 
     def poison(dev):
