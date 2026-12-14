@@ -8,6 +8,7 @@ or out-of-range value, and these tests prove it for every attribute.
 """
 
 import enum
+import functools
 
 import pytest
 
@@ -49,12 +50,15 @@ _VALUE = {
         "BATCH_MODE",
     ): c.BatchMode.POINTER_ARRAY,  # GROUPED needs a grouped layout
     ("PreferenceAttr", "SM_COUNT_TARGET"): 2**31 - 1,
-    # hipBLASLt clamps this to UINT32_MAX; 5 still fails if only 4 of its 8 bytes are written.
-    ("PreferenceAttr", "MAX_WORKSPACE_BYTES"): 5,
+    ("PreferenceAttr", "MAX_WORKSPACE_BYTES"): 2**40 + 5,
+    # int64_t, but the kernel takes them as uint32_t, so the bindings stop there.
+    ("MatmulDescAttr", "EPILOGUE_AUX_LD"): 2**32 - 1,
+    ("MatmulDescAttr", "EPILOGUE_AUX_BATCH_STRIDE"): 2**32 - 1,
 }
 
-# hipBLASLt accepts these but has no getter: reading one back returns HIPBLAS_STATUS_INVALID_VALUE
-# (ROCM-34603). When the getters land, test_round_trip fails here; remove them from this set.
+# Older hipBLASLt accepts these but has no getter: reading one back returns
+# HIPBLAS_STATUS_INVALID_VALUE (ROCM-34603). #16990 adds the getters; drop this set once the pinned
+# nightly has them.
 _WRITE_ONLY = {
     ("MatmulDescAttr", n)
     for n in (
@@ -68,6 +72,22 @@ _WRITE_ONLY = {
         "EPILOGUE_ACT_ARG1_EXT",
     )
 }
+
+
+@functools.cache
+def _reads_back_write_only() -> bool:
+    """Whether this hipBLASLt has the getters for _WRITE_ONLY's attributes (#16990): the pinned
+    nightly doesn't, a build of this checkout does. All of them behave the same way either way.
+    """
+    d = _new("MatmulDescAttr")
+    d.set_attribute(c.MatmulDescAttr.EPILOGUE_AUX_LD, 8)
+    try:
+        return d.get_attribute(c.MatmulDescAttr.EPILOGUE_AUX_LD) == 8
+    except hipblaslt.HipblasLtError as e:
+        assert "INVALID_VALUE" in str(e)
+        return False
+
+
 # A non-NULL value is documented as not supported (no kernel scales the AUX output).
 _VALUE[("MatmulDescAttr", "EPILOGUE_AUX_SCALE_POINTER")] = None
 
@@ -118,7 +138,7 @@ def test_round_trip(enum_name, attr, kind, value):
             "grouped layouts aren't bound yet; see test_grouped_only_attributes_are_rejected"
         )
     obj.set_attribute(attr, value)
-    if key in _WRITE_ONLY:
+    if key in _WRITE_ONLY and not _reads_back_write_only():
         with pytest.raises(hipblaslt.HipblasLtError, match="INVALID_VALUE"):
             obj.get_attribute(attr)
         return
@@ -214,8 +234,8 @@ def test_an_enum_from_elsewhere_with_the_same_name_is_refused():
 def test_max_workspace_bytes_is_written_as_uint64():
     # A 4-byte write leaves the setter's 8-byte read with 4 bytes of garbage.
     p = _new("PreferenceAttr")
-    p.set_attribute(c.PreferenceAttr.MAX_WORKSPACE_BYTES, 5)
-    assert p.get_attribute(c.PreferenceAttr.MAX_WORKSPACE_BYTES) == 5
+    p.set_attribute(c.PreferenceAttr.MAX_WORKSPACE_BYTES, 2**40 + 5)
+    assert p.get_attribute(c.PreferenceAttr.MAX_WORKSPACE_BYTES) == 2**40 + 5
 
 
 def test_int64_attribute_keeps_its_high_bits():
@@ -235,6 +255,9 @@ def test_int64_attribute_keeps_its_high_bits():
         (c.MatmulDescAttr.EPILOGUE_ACT_ARG0_EXT, 10**400, ValueError),
         (c.MatmulDescAttr.BIAS_POINTER, -1, ValueError),
         (c.MatmulDescAttr.EPILOGUE_AUX_LD, 2**63, ValueError),
+        (c.MatmulDescAttr.EPILOGUE_AUX_LD, 2**32, ValueError),
+        (c.MatmulDescAttr.EPILOGUE_AUX_BATCH_STRIDE, 2**32, ValueError),
+        (c.MatmulDescAttr.EPILOGUE_AUX_LD, -1, ValueError),
     ],
     ids=[
         "float-for-int",
@@ -244,6 +267,9 @@ def test_int64_attribute_keeps_its_high_bits():
         "int-too-large-for-float",
         "negative-pointer",
         "int64-overflow",
+        "aux-ld-past-uint32",
+        "aux-stride-past-uint32",
+        "negative-aux-ld",
     ],
 )
 def test_wrong_python_values_are_refused(attr, value, error):

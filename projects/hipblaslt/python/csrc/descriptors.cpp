@@ -191,6 +191,8 @@ namespace
         // Why the bindings can't set or get it yet, for an attribute whose value needs an object
         // they don't bind.
         const char* unsupported = nullptr;
+        // Stored as int64_t, but TensileLite passes it to the kernel as uint32_t.
+        bool kernel_u32 = false;
     };
 
     // Types follow hipblaslt.h's comments, except where the implementation
@@ -210,8 +212,8 @@ namespace
             {HIPBLASLT_MATMUL_DESC_D_SCALE_POINTER, {Kind::PTR}},
             {HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_SCALE_POINTER, {Kind::PTR}},
             {HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_POINTER, {Kind::PTR}},
-            {HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_LD, {Kind::I64}},
-            {HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_BATCH_STRIDE, {Kind::I64}},
+            {HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_LD, {Kind::I64, nullptr, nullptr, true}},
+            {HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_BATCH_STRIDE, {Kind::I64, nullptr, nullptr, true}},
             {HIPBLASLT_MATMUL_DESC_POINTER_MODE, {Kind::I32, "PointerMode"}},
             {HIPBLASLT_MATMUL_DESC_AMAX_D_POINTER, {Kind::PTR}},
             {HIPBLASLT_MATMUL_DESC_EPILOGUE_AUX_DATA_TYPE, {Kind::I32, "DataType"}},
@@ -377,7 +379,16 @@ namespace
             return put(v);
         }
         case Kind::I64:
-            return put(to_integer<int64_t>(value, name));
+        {
+            int64_t v = to_integer<int64_t>(value, name);
+            if(t.kernel_u32 && (v < 0 || v > int64_t{UINT32_MAX}))
+                throw nb::value_error((name
+                                       + " must be from 0 to 2**32 - 1, since the kernel takes "
+                                         "it as a 32-bit unsigned value: "
+                                       + std::to_string(v))
+                                          .c_str());
+            return put(v);
+        }
         case Kind::U64:
             return put(to_integer<uint64_t>(value, name));
         case Kind::F32:
@@ -487,9 +498,11 @@ namespace
             "set_attribute",
             [table, set](Obj& self, Attr attr, nb::handle value) {
                 std::string     name;
-                const AttrType& t = lookup(table(), attr, name);
-                auto [buf, size]  = encode(t, value, name);
-                std::string call  = "set_attribute(" + name + ")";
+                const AttrType& t  = lookup(table(), attr, name);
+                auto [bytes, size] = encode(t, value, name);
+                // hipBLASLt reads and writes through pointers of the attribute's C type.
+                alignas(8) std::array<unsigned char, 8> buf  = bytes;
+                std::string                             call = "set_attribute(" + name + ")";
                 hipblaslt_py::check_status(set(self.raw(), attr, buf.data(), size), call.c_str());
             },
             nb::arg("attr"),
@@ -499,11 +512,11 @@ namespace
         cls.def(
             "get_attribute",
             [table, get](Obj& self, Attr attr) {
-                std::string                  name;
-                const AttrType&              t = lookup(table(), attr, name);
-                std::array<unsigned char, 8> buf{};
-                size_t                       written = 0;
-                std::string                  call    = "get_attribute(" + name + ")";
+                std::string                             name;
+                const AttrType&                         t = lookup(table(), attr, name);
+                alignas(8) std::array<unsigned char, 8> buf{};
+                size_t                                  written = 0;
+                std::string                             call    = "get_attribute(" + name + ")";
                 hipblaslt_py::check_status(
                     get(self.raw(), attr, buf.data(), kind_size(t.kind), &written), call.c_str());
                 return decode(t, buf.data());

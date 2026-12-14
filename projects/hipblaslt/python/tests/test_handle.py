@@ -154,11 +154,14 @@ def test_handle_as_a_context_manager():
 
 
 @pytest.mark.gpu
-def test_dropping_a_handle_is_safe():
-    h = c.Handle()
-    del h
+def test_dropping_a_handle_releases_it():
     import gc
 
+    before = c._live_handles()
+    h = c.Handle()
+    assert c._live_handles() == before + 1
+    del h
     gc.collect()
+    assert c._live_handles() == before
     with c.Handle() as again:
         assert again.ptr
