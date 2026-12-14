@@ -86,14 +86,6 @@ inline bool hasPackedStrides(const hipdnn_flatbuffers_sdk::data_objects::TensorA
     return true;
 }
 
-/// hipDNN [N, C, H, W] dims stored packed NHWC (an activation as NHWC or NHWK, a filter
-/// [K, C/G, Y, X] as KYXC), whose 16-bit elements span less than 2^62 bytes.
-inline bool
-    hasPackedNhwcStrides(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* tensor)
-{
-    return hasPackedStrides(tensor, Layout::NHWC);
-}
-
 /// The packed layout @p tensor is stored in, if any. A tensor both layouts describe (one
 /// channel, or a 1x1 image) is the same bytes either way and reads as NHWC, which needs no
 /// copy.
