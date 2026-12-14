@@ -4,6 +4,8 @@
 from fractions import Fraction
 from itertools import product
 
+import ml_dtypes
+
 from _hostnumerics_test_support import *  # noqa: F403
 
 
@@ -46,6 +48,32 @@ class ComparisonIntegerTests(unittest.TestCase):  # noqa: F405
             int(np.count_nonzero(observed_signed != expected_signed)),
         )
         self.assertFalse(signed_report.passed)
+
+    def test_mixed_integer_types_compare_exact_values(self):
+        cases = (
+            (np.int8, [-1, 5, 127], np.uint8, [255, 5, 127]),
+            (np.uint64, [2**63, 0], np.int64, [2**63 - 1, -(2**63)]),
+            (ml_dtypes.int4, [-8, 7, 0], np.int32, [-8, 7, 1]),
+            (np.uint16, [65535, 1], np.uint32, [65535, 2**31]),
+            (np.bool_, [True, False], np.uint8, [1, 1]),
+        )
+        for observed_type, observed_values, expected_type, expected_values in cases:
+            differences = [
+                abs(int(observed) - int(expected))
+                for observed, expected in zip(observed_values, expected_values)
+            ]
+            report = hv.compare(
+                hv.copy_from_numpy(
+                    np.asarray(observed_values, dtype=observed_type), layout="compact"
+                ),
+                hv.copy_from_numpy(
+                    np.asarray(expected_values, dtype=expected_type), layout="compact"
+                ),
+                options=hv.ComparisonOptions(),
+            )
+            with self.subTest(observed=observed_type, expected=expected_type):
+                self.assertEqual(report.mismatches, sum(d != 0 for d in differences))
+                self.assertEqual(report.max_absolute_difference, max(differences))
 
     def test_mixed_integer_differences_survive_floating_point_rounding(self):
         cases = (

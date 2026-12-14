@@ -125,6 +125,55 @@ ComparisonReport compareIntegerAndFloating(const Tensor& observed, const Tensor&
             accumulator.observe(index, aOffset, bOffset, a, b, std::nullopt, &evidence);
         });
 }
+
+template <typename Value>
+using WidenedIntegralLoad = Value (*)(std::span<const std::byte>, ptrdiff_t);
+
+template <typename Value, typename Tag>
+Value loadWidenedIntegral(std::span<const std::byte> storage, ptrdiff_t offset) {
+    return static_cast<Value>(detail::loadComparisonScalar<Tag>(storage, offset));
+}
+
+template <typename Value>
+WidenedIntegralLoad<Value> widenedIntegralLoad(ScalarType type) {
+    return visitScalarType(type, []<typename Tag>() -> WidenedIntegralLoad<Value> {
+        if constexpr (detail::isIntegralCategory(scalarTypeInfo(Tag::type).category))
+            return &loadWidenedIntegral<Value, Tag>;
+        throw std::runtime_error("Unreachable non-integral comparison dispatch.");
+    });
+}
+
+// Every integral value is exact as int64_t or uint64_t, so mixed integral types compare their
+// widened values. This avoids instantiating the comparison loop for every pair of types.
+template <typename ObservedValue, typename ExpectedValue>
+ComparisonReport compareWidenedIntegrals(const Tensor& observed, const Tensor& expected,
+                                         const detail::ComparisonInvocation& options) {
+    const auto observedStorage = observed.rawEncodedBackingStorage();
+    const auto expectedStorage = expected.rawEncodedBackingStorage();
+    const auto loadObserved = widenedIntegralLoad<ObservedValue>(observed.type());
+    const auto loadExpected = widenedIntegralLoad<ExpectedValue>(expected.type());
+    return accumulateComparison(observed, expected, options,
+                                [&](detail::ComparisonAccumulator& accumulator, size_t logicalIndex,
+                                    ptrdiff_t observedOffset, ptrdiff_t expectedOffset) {
+                                    accumulator.observeIntegral(
+                                        logicalIndex, observedOffset, expectedOffset,
+                                        loadObserved(observedStorage, observedOffset),
+                                        loadExpected(expectedStorage, expectedOffset));
+                                });
+}
+
+ComparisonReport compareMixedIntegrals(const Tensor& observed, const Tensor& expected,
+                                       const detail::ComparisonInvocation& options) {
+    const bool observedSigned = scalarTypeInfo(observed.type()).isSigned;
+    const bool expectedSigned = scalarTypeInfo(expected.type()).isSigned;
+    if (observedSigned && expectedSigned)
+        return compareWidenedIntegrals<int64_t, int64_t>(observed, expected, options);
+    if (observedSigned)
+        return compareWidenedIntegrals<int64_t, uint64_t>(observed, expected, options);
+    if (expectedSigned)
+        return compareWidenedIntegrals<uint64_t, int64_t>(observed, expected, options);
+    return compareWidenedIntegrals<uint64_t, uint64_t>(observed, expected, options);
+}
 }  // namespace
 
 ComparisonOptions nearComparisonOptions(double absoluteTolerance) {
@@ -177,29 +226,21 @@ static ComparisonReport compareBound(const Tensor& observed, const Tensor& expec
 
     if (detail::isIntegralCategory(scalarTypeInfo(observed.type()).category) &&
         detail::isIntegralCategory(scalarTypeInfo(expected.type()).category)) {
-        return visitScalarType(observed.type(), [&]<typename ObservedTag>() -> ComparisonReport {
-            return visitScalarType(
-                expected.type(), [&]<typename ExpectedTag>() -> ComparisonReport {
-                    constexpr ScalarCategory observedCategory =
-                        scalarTypeInfo(ObservedTag::type).category;
-                    constexpr ScalarCategory expectedCategory =
-                        scalarTypeInfo(ExpectedTag::type).category;
-                    if constexpr (detail::isIntegralCategory(observedCategory) &&
-                                  detail::isIntegralCategory(expectedCategory)) {
-                        return accumulateComparison(
-                            observed, expected, options,
-                            [&](detail::ComparisonAccumulator& accumulator, size_t logicalIndex,
-                                ptrdiff_t observedOffset, ptrdiff_t expectedOffset) {
-                                accumulator.observeIntegral(
-                                    logicalIndex, observedOffset, expectedOffset,
-                                    detail::loadComparisonScalar<ObservedTag>(observedStorage,
-                                                                              observedOffset),
-                                    detail::loadComparisonScalar<ExpectedTag>(expectedStorage,
-                                                                              expectedOffset));
-                            });
-                    }
-                    throw std::runtime_error("Unreachable non-integral comparison dispatch.");
-                });
+        if (observed.type() != expected.type())
+            return compareMixedIntegrals(observed, expected, options);
+        return visitScalarType(observed.type(), [&]<typename Tag>() -> ComparisonReport {
+            if constexpr (detail::isIntegralCategory(scalarTypeInfo(Tag::type).category)) {
+                return accumulateComparison(
+                    observed, expected, options,
+                    [&](detail::ComparisonAccumulator& accumulator, size_t logicalIndex,
+                        ptrdiff_t observedOffset, ptrdiff_t expectedOffset) {
+                        accumulator.observeIntegral(
+                            logicalIndex, observedOffset, expectedOffset,
+                            detail::loadComparisonScalar<Tag>(observedStorage, observedOffset),
+                            detail::loadComparisonScalar<Tag>(expectedStorage, expectedOffset));
+                    });
+            }
+            throw std::runtime_error("Unreachable non-integral comparison dispatch.");
         });
     } else if (observed.type() == expected.type()) {
         return visitScalarType(observed.type(), [&]<typename Tag>() {
