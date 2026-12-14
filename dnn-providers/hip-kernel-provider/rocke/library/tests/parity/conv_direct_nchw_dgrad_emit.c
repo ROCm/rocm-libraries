@@ -147,6 +147,11 @@ static int make_cfg(int idx, rocke_direct_nchw_dgrad_spec_t* spec)
         spec->problem = make_problem(3, 3, 1, 1, "fp16");
         spec->problem.N = 16384;
         break;
+    case 26: /* rejected by both engines: lds_pad 2147483640 (ck + lds_pad
+              * overflows an int; the LDS size is the refusal) */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->lds_pad = 2147483640;
+        break;
     default:
         return -1;
     }

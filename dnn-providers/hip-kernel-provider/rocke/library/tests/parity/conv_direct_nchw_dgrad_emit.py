@@ -102,6 +102,9 @@ _CONFIGS = [
     # 25: rejected by both engines: N 16384 makes X 2 GiB, past the
     # masked-access offset (the operand-size refusal).
     dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", N=16384),
+    # 26: rejected by both engines: lds_pad 2147483640 (ck + lds_pad
+    # overflows a C int; the LDS size is the refusal).
+    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", lds_pad=2147483640),
 ]
 
 

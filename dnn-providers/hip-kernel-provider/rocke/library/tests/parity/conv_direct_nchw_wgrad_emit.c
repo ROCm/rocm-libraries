@@ -197,6 +197,17 @@ static int make_cfg(int idx, rocke_direct_nchw_wgrad_spec_t* spec)
         spec->problem = make_problem(3, 3, 1, 1, "fp16");
         spec->problem.N = 16384;
         break;
+    case 32: /* rejected by both engines: lds_pad 10527040 (the X window
+              * outgrows an int; the LDS size is the refusal) */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->lds_pad = 10527040;
+        break;
+    case 33: /* rejected by both engines: lds_pad 2147483640 and lds_wpad
+              * 2147483647 (the X window size outgrows a long long) */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->lds_pad = 2147483640;
+        spec->lds_wpad = 2147483647;
+        break;
     default:
         return -1;
     }
