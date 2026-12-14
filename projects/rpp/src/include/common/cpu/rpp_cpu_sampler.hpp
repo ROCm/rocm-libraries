@@ -84,8 +84,17 @@ struct TexelGather {
     // Word lanes holding the element at off in their low bits.
     static __m256i words(const T* img, __m256i off, __m256i mask, __m256i lim) {
         const __m256i start = _mm256_min_epi32(off, lim);
-        const __m256i w = _mm256_mask_i32gather_epi32(
-            _mm256_setzero_si256(), reinterpret_cast<const int*>(img), start, mask, kSize);
+        alignas(32) int o[8];
+        _mm256_store_si256(reinterpret_cast<__m256i*>(o), _mm256_and_si256(start, mask));
+        asm volatile("" : : "r"(o) : "memory");
+        const auto word = [&](int l) {
+            int w;
+            std::memcpy(&w, img + o[l], 4);
+            return w;
+        };
+        const __m256i w = _mm256_and_si256(_mm256_setr_epi32(word(0), word(1), word(2), word(3),
+                                                             word(4), word(5), word(6), word(7)),
+                                           mask);
         return _mm256_srlv_epi32(
             w, _mm256_slli_epi32(_mm256_sub_epi32(off, start), kSize == 1 ? 3 : 4));
     }
@@ -97,18 +106,28 @@ struct TexelGather {
         return {_mm256_and_ps(_mm256_cvtepi32_ps(b), _mm256_castsi256_ps(mask))};
     }
 
-    static vfloat8 read(const T* img, __m256i off, __m256i mask, __m256i lim) {
-        if constexpr (std::is_same_v<T, Rpp32f>) {
-            return {_mm256_mask_i32gather_ps(_mm256_setzero_ps(), img, off,
-                                             _mm256_castsi256_ps(mask), 4)};
-        } else if constexpr (kSize == 2) {
-            const __m256i h =
-                _mm256_and_si256(words(img, off, mask, lim), _mm256_set1_epi32(0xFFFF));
+    // The element in the low bits of each word lane, as floats in the working range.
+    static vfloat8 lanes(__m256i w, __m256i mask) {
+        if constexpr (kSize == 2) {
+            const __m256i h = _mm256_and_si256(w, _mm256_set1_epi32(0xFFFF));
             const __m256i p = _mm256_permute4x64_epi64(_mm256_packus_epi32(h, h), 0x08);
             return {_mm256_and_ps(_mm256_cvtph_ps(_mm256_castsi256_si128(p)),
                                   _mm256_castsi256_ps(mask))};
         } else {
-            return byte_lanes(words(img, off, mask, lim), mask);
+            return byte_lanes(w, mask);
+        }
+    }
+
+    static vfloat8 read(const T* img, __m256i off, __m256i mask, __m256i lim) {
+        if constexpr (std::is_same_v<T, Rpp32f>) {
+            alignas(32) int o[8];
+            _mm256_store_si256(reinterpret_cast<__m256i*>(o), _mm256_and_si256(off, mask));
+            asm volatile("" : : "r"(o) : "memory");
+            const __m256 v = _mm256_setr_ps(img[o[0]], img[o[1]], img[o[2]], img[o[3]], img[o[4]],
+                                            img[o[5]], img[o[6]], img[o[7]]);
+            return {_mm256_and_ps(v, _mm256_castsi256_ps(mask))};
+        } else {
+            return lanes(words(img, off, mask, lim), mask);
         }
     }
 
