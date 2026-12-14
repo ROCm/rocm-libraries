@@ -426,6 +426,59 @@ def test_a_launch_identity_is_the_packers_code_object_identity(monkeypatch, modu
     ) == rocke_compile.artifact_identity(artifact, module=module)
 
 
+def _toy_module(monkeypatch, *names, companion_attrs=None):
+    """Make the packer's ``build_rocke_kernel`` return a real ``KernelModule`` of
+    empty kernels named ``names``, primary first, so ``compile_inputs`` lowers it."""
+    codegen_fingerprint._import_paths()
+    rocke_compile = pytest.importorskip("hkp_pack.rocke_compile")
+    pytest.importorskip("numpy", reason="rocKE lowering needs numpy")
+    from rocke.core.ir import KernelDef, Region
+    from rocke.helpers import KernelModule
+
+    kernels = [KernelDef(name, [], Region("entry")) for name in names]
+    kernels[-1].attrs.update(companion_attrs or {})
+    module = KernelModule(
+        kernels[0], {f"part{i}": k for i, k in enumerate(kernels[1:])}
+    )
+    monkeypatch.setattr(
+        rocke_compile, "build_rocke_kernel", lambda *_: (module, "gfx942")
+    )
+    return {"kind": "rocke", "source": "s.py", "builder": "b", "spec": {}}
+
+
+def test_a_modules_identity_covers_every_kernel_in_link_order(monkeypatch):
+    """A ``KernelModule`` ships as one code object, so its identity hashes every
+    kernel's IR in link order; hashing the primary alone would miss a companion
+    whose code changed."""
+    source = _toy_module(monkeypatch, "toy_primary", "toy_merge")
+    irs, isa, options = codegen_fingerprint.compile_inputs(source, "gfx942", "llvm24")
+    assert [("@toy_primary(" in ir, "@toy_merge(" in ir) for ir in irs] == [
+        (True, False),
+        (False, True),
+    ]
+    from hkp_pack.rocke_compile import code_object_identity
+
+    identity = codegen_fingerprint.launch_identity(source, "gfx942", "llvm24")
+    assert identity == code_object_identity(irs, isa, options)
+    assert identity != code_object_identity(irs[:1], isa, options)
+    _toy_module(monkeypatch, "toy_merge", "toy_primary")
+    swapped = codegen_fingerprint.launch_identity(source, "gfx942", "llvm24")
+    assert swapped != identity
+    _toy_module(monkeypatch, "toy_primary", "toy_other")
+    assert codegen_fingerprint.launch_identity(source, "gfx942", "llvm24") != identity
+
+
+def test_a_module_whose_kernels_imply_different_options_is_refused(monkeypatch):
+    source = _toy_module(
+        monkeypatch,
+        "toy_primary",
+        "toy_merge",
+        companion_attrs={"mfma_vgpr_form": True},
+    )
+    with pytest.raises(ValueError, match="imply different COMGR options"):
+        codegen_fingerprint.compile_inputs(source, "gfx942", "llvm24")
+
+
 def _two_launches(segment_tile=32, reduce_tile=64) -> dict:
     return {
         "id": "k-id",
