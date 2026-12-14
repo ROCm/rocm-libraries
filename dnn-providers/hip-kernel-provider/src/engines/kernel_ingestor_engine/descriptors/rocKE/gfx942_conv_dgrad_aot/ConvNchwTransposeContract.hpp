@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstdint>
 
 /// @file ConvNchwTransposeContract.hpp
@@ -46,7 +47,7 @@ constexpr int32_t BLOCK_THREADS = 256;
 /// The largest gridDim.z a launch uses.
 constexpr int32_t MAX_GRID_Z = 65535;
 /// The vector widths shipped, widest first.
-constexpr int32_t VECTOR_WIDTHS[] = {8, 4, 2, 1};
+constexpr std::array<int32_t, 4> VECTOR_WIDTHS = {8, 4, 2, 1};
 /// The 16-bit elements a narrow block stages in LDS.
 constexpr int32_t NARROW_LDS_ELEMENTS = 8192;
 /// The largest small extent a narrow shape admits: its span holds at least 64 lines.

@@ -330,7 +330,7 @@ inline std::optional<Variant> transposeVariantOf(const KernelDefinition& kernel,
     }
     const auto shape = parseShape(*pipelineName);
     const auto& widths = contract::VECTOR_WIDTHS;
-    if(!shape || std::find(std::begin(widths), std::end(widths), *widthValue) == std::end(widths))
+    if(!shape || std::find(widths.begin(), widths.end(), *widthValue) == widths.end())
     {
         return std::nullopt;
     }
@@ -499,7 +499,7 @@ inline void launchTransposes(const std::vector<PreparedTranspose>& prepared,
         void* dst = inputs ? copy : tensors[operand.operand];
         std::array<void*, 5> params{static_cast<void*>(&src),
                                     static_cast<void*>(&dst),
-                                    const_cast<int32_t*>(&values[0]),
+                                    const_cast<int32_t*>(values.data()),
                                     const_cast<int32_t*>(&values[1]),
                                     const_cast<int32_t*>(&values[2])};
         code.kernelForStream(stream).launchWithParams(stream, params.data());

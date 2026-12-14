@@ -93,6 +93,7 @@ std::vector<nchw::Variant> tiles(const std::vector<int64_t>& widths)
     return variants;
 }
 
+    variants.reserve(widths.size());
 TEST(TestConvNchwTranspose, TheWidestTileDividingRowsAndColsServesLargeExtents)
 {
     const auto all = allVariants();

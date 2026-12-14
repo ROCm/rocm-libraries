@@ -1173,7 +1173,7 @@ protected:
         int64_t workspaceSize = -1;
         const auto sized = graph->get_workspace_size(workspaceSize);
         ASSERT_EQ(sized.code, ErrorCode::OK) << sized.err_msg;
-        ASSERT_GE(workspaceSize, int64_t{36 * (22 + 8) * 4}) << "the plan has no record tables";
+        ASSERT_GE(workspaceSize, int64_t{36} * (22 + 8) * 4) << "the plan has no record tables";
         void* workspace = nullptr;
         ASSERT_EQ(hipMalloc(&workspace, static_cast<size_t>(workspaceSize)), hipSuccess);
         const std::unique_ptr<void, hipError_t (*)(void*)> workspaceOwner(workspace, hipFree);
