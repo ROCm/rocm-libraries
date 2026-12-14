@@ -265,6 +265,15 @@ bool rocke_i_is_valid_align(int64_t align);
  * valid one. */
 int64_t rocke_i_align_attr(const rocke_op_t* op);
 
+/* The DWORD3 that tile.buffer_rsrc op `op` lowers with: its `word3` attribute,
+ * or `dflt` (the target ISA backend's word) when the op carries none (Python
+ * core/ir.py::buffer_rsrc_word3). Throws ckc::TypeError "<op> failed -
+ * word3=<kind>, expected an integer" for an attribute that is not an integer,
+ * and ckc::ValueError "<op> failed - word3=<n>, expected a u32" for one outside
+ * [0, 2^32): DWORD3 holds the out-of-bounds select and format bits, so a value
+ * is never wrapped into a different word. */
+uint32_t rocke_i_buffer_rsrc_word3(const rocke_op_t* op, uint32_t dflt);
+
 /* The alignment, in bytes, that vector access `op` of `lanes` `elem` values
  * claims (Python core/ir.py::claimed_align): rocke_i_align_attr when the op
  * carries one, else rocke_i_vector_access_align. */

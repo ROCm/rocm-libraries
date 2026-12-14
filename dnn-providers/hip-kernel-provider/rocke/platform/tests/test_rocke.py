@@ -1105,18 +1105,91 @@ class TestElementwiseInstance(unittest.TestCase):
         self.assertIn("llvm.maxnum.f32", ll_f32)
         self.assertNotIn("llvm.fabs", ll_f32)
 
-    def test_f64_rejects_transcendental_ops_and_wide_vec(self):
+    @arch_specific(("gfx950",), reason=_SAME_IR)
+    def test_f64_fmax3_fmin3_use_nan_aware_fmax_on_hip(self):
+        # The HIP lowering must match the LLVM maxnum/minnum chain for NaNs:
+        # ordered `>`/`<` ternaries would turn fmax3(1, 2, NaN) into NaN,
+        # while maxnum(1, maxnum(2, NaN)) returns 2.
+        from rocke.core.ir import F64, IRBuilder, PtrType
+        from rocke.core.lower_hip import lower_kernel_to_hip
+
+        b = IRBuilder("fmax3_f64_smoke")
+        b.kernel.attrs["max_workgroup_size"] = 64
+        x_ptr = b.param("X", PtrType(F64, "global"), align=16)
+        y_ptr = b.param("Y", PtrType(F64, "global"), align=16)
+        tid = b.thread_id_x()
+        x = b.global_load(x_ptr, tid, F64, align=8)
+        y = b.fmax3(x, x, x)
+        b.global_store(y_ptr, tid, y, align=8)
+        b.ret()
+        hip = lower_kernel_to_hip(b.kernel)
+        self.assertIn("fmax(", hip)
+        self.assertNotIn(" > ", hip)
+
+        b2 = IRBuilder("fmin3_f64_smoke")
+        b2.kernel.attrs["max_workgroup_size"] = 64
+        x_ptr2 = b2.param("X", PtrType(F64, "global"), align=16)
+        y_ptr2 = b2.param("Y", PtrType(F64, "global"), align=16)
+        tid2 = b2.thread_id_x()
+        x2 = b2.global_load(x_ptr2, tid2, F64, align=8)
+        y2 = b2.fmin3(x2, x2, x2)
+        b2.global_store(y_ptr2, tid2, y2, align=8)
+        b2.ret()
+        hip2 = lower_kernel_to_hip(b2.kernel)
+        self.assertIn("fmin(", hip2)
+        self.assertNotIn(" < ", hip2)
+
+    def test_f64_rejects_f32_activations_and_wide_vec(self):
         from rocke.instances.common.elementwise import ElementwiseSpec, is_valid_spec
 
         # The reason names the rejected op or vector width, so a spec refused
         # for some other reason cannot pass.
-        for op in ("exp2", "tanh", "silu", "gelu_tanh"):
+        for op in ("silu", "gelu_tanh", "quick_gelu", "swish"):
             ok, reason = is_valid_spec(ElementwiseSpec(op=op, dtype="f64", vec=2))
             self.assertFalse(ok, op)
             self.assertEqual(reason, f"op '{op}' not supported for f64")
         ok, reason = is_valid_spec(ElementwiseSpec(op="add", dtype="f64", vec=4))
         self.assertFalse(ok)
         self.assertEqual(reason, "vec 4 not in {2} for f64")
+
+    def test_f64_transcendental_ops_compute_in_double(self):
+        # exp2 / exp / log / log2 / tanh / sigmoid / sqrt / rsqrt / rcp keep f64
+        # end to end: the f64 math expansions, no float op and no libcall.
+        from rocke.instances.common.elementwise import (
+            ElementwiseSpec,
+            build_elementwise,
+            is_valid_spec,
+        )
+
+        markers = {
+            "exp2": "@llvm.ldexp.f64.i32(",
+            "exp": "@llvm.ldexp.f64.i32(",
+            "log": "@llvm.frexp.f64.i32(",
+            "log2": "@llvm.frexp.f64.i32(",
+            "tanh": "@llvm.ldexp.f64.i32(",
+            "sigmoid": "fdiv double",
+            "sqrt": "@llvm.sqrt.f64(",
+            "rsqrt": "@llvm.sqrt.f64(",
+            "rcp": "fdiv double",
+        }
+        for op, marker in markers.items():
+            spec = ElementwiseSpec(op=op, dtype="f64", vec=2)
+            self.assertEqual(is_valid_spec(spec), (True, "ok"), op)
+            ll = lower_kernel_to_llvm(build_elementwise(spec), arch="gfx950")
+            body = ll.split("define")[1]
+            self.assertIn(marker, body, op)
+            self.assertNotIn(" float", body, op)
+            for libcall in ("@llvm.exp.f64", "@llvm.exp2.f64", "@llvm.log.f64"):
+                self.assertNotIn(libcall, ll, op)
+
+    def test_natural_exp_log_on_16bit_io(self):
+        from rocke.instances import ElementwiseSpec, build_elementwise
+
+        for op in ("exp", "log"):
+            ll = lower_kernel_to_llvm(
+                build_elementwise(ElementwiseSpec(op=op, dtype="f16")), arch="gfx950"
+            )
+            self.assertIn(f"@llvm.{op}.f32(", ll)
 
 
 class TestLayerNormInstance(unittest.TestCase):
@@ -3208,6 +3281,30 @@ class TestCdnaPrimitives(unittest.TestCase):
                 coherency=7,
             )
 
+    def test_async_buffer_load_lds_addr_rejects_non_integer_coherency(self):
+        # int(coherency) would silently normalize 1.5 / "1" to 1 before the
+        # mask check ran, accepting values the old validation refused.
+        from rocke.core.ir import IRBuilder, PtrType, F16, I32
+
+        b = IRBuilder("coh_non_int")
+        b.kernel.attrs["max_workgroup_size"] = 64
+        X = b.param("X", PtrType(F16, "global"))
+        N = b.param("N_bytes", I32)
+        rsrc = b.buffer_rsrc(X, N)
+        lds = b.smem_alloc(F16, [64, 8], name_hint="stage")
+        lds_base = b.smem_addr_of(lds)
+        for bad in (1.5, "1", True):
+            with self.subTest(coherency=bad):
+                with self.assertRaises(TypeError):
+                    b.async_buffer_load_lds_addr(
+                        rsrc,
+                        lds_base,
+                        b.const_i32(0),
+                        b.const_i32(0),
+                        dwords=4,
+                        coherency=bad,
+                    )
+
     # ---- N-buffer SoftwarePipeline ----
     def test_software_pipeline_quad_buffer_emits_three_prologue_loads(self):
         from rocke.helpers.pipeline import SoftwarePipeline
@@ -3695,6 +3792,33 @@ class TestNewTargetIntrinsics(unittest.TestCase):
             r"  (%flag\.hit\.\d+) = icmp eq i32 \2, 1\n"
             r"  br i1 \3, label %flag\.done\.\d+, label %\1\n",
         )
+
+    @arch_specific(("gfx950",), reason=_SAME_IR)
+    def test_global_flag_wait_eq_monotonic_is_a_relaxed_spin_loop(self):
+        def build(b):
+            flags = self._flag_kernel(b)
+            b.global_flag_wait_eq(
+                flags, b.const_i32(2), b.const_i32(1), ordering="monotonic"
+            )
+
+        ll = self._lower("flagwtmono", build)
+        self.assertRegex(
+            ll,
+            r"(?s)br label %(flag\.wait\.\d+)\n\1:\n"
+            r"  (%flag\.\d+) = load atomic i32, ptr addrspace\(1\) %gep\.\d+ "
+            r'syncscope\("agent"\) monotonic, align 4\n'
+            r"  (%flag\.hit\.\d+) = icmp eq i32 \2, 1\n"
+            r"  br i1 \3, label %flag\.done\.\d+, label %\1\n",
+        )
+        self.assertNotIn("acquire", ll)
+
+    def test_global_flag_wait_eq_rejects_an_unknown_ordering(self):
+        b = self._builder("flagwtbadorder")
+        flags = self._flag_kernel(b)
+        with self.assertRaisesRegex(ValueError, "unknown flag wait ordering"):
+            b.global_flag_wait_eq(
+                flags, b.const_i32(0), b.const_i32(1), ordering="release"
+            )
 
     def test_flag_ops_lower_to_hip_atomics(self):
         from rocke.core.lower_hip import lower_kernel_to_hip
