@@ -50,6 +50,7 @@ from dataclasses import dataclass
 from typing import List, Tuple
 
 import numpy as np
+import pytest
 from rocke.numeric import storage
 from rocke.numeric.compare import tolerance_excess
 from rocke.numeric.tolerance import sum_of_products_tolerance
@@ -3387,6 +3388,9 @@ class TestConvWgradTf32(unittest.TestCase):
                 self.assertLess(rel, tol, f"{label}: rel_err={rel:.3e} >= {tol:.0e}")
                 print(f"  PASS  tf32 {label} {atom}  rel_err={rel:.2e}", flush=True)
 
+    # Every shape, pipeline and epilogue: rough gfx942 CI seconds, so the CI
+    # shards and their workers place it by cost (rocke.tests.ctest_shard).
+    @pytest.mark.rocke_shard_cost(5)
     def test_epilogues_and_pipelines(self):
         for shape in _SHAPES:
             p = _tf32_problem(shape)

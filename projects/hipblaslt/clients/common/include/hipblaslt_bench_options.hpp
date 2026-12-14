@@ -42,8 +42,21 @@ struct Arguments;
 //
 // post_bench_verify_iters is the number of untimed relaunches of each solution after timing
 // (0 turns them off); every relaunch must give the same D, bit for bit, as the first launch.
+//
+// icache_rotate is the number of extra copies of every code object the library loads and
+// rotates through, one per kernel launch, so that every launch starts with a cold instruction
+// cache. apply_icache_rotate rejects a value outside [0, icache_rotate_max] and, for a positive
+// one, sets HIPBLASLT_ICACHE_ROTATE_COPIES, which the library reads when it first sets up a
+// device, before the first GEMM. 0 leaves the environment as it is, and takes a valid value
+// already there into icache_rotate, so the run reports the copies the library uses. A positive
+// icache_rotate adds an icache_rotate column to the results.
 namespace hipblaslt_bench_options
 {
+    // Same limit as the library's for HIPBLASLT_ICACHE_ROTATE_COPIES.
+    constexpr int32_t icache_rotate_max = 1024;
+    int32_t&          icache_rotate();
+    void              apply_icache_rotate();
+
     int32_t&     cotenant_cus();
     int32_t&     cotenant_max_occupancy();
     int32_t&     sm_count_target();
