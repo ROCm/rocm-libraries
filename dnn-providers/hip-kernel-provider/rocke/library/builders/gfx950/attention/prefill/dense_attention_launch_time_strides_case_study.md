@@ -293,16 +293,16 @@ worth about 0.7 points, from p04 (-0.7% to -4.6%), p06 (-0.9% to -5.7%) and p08 
 +0.5%); it gives back 1.1 to 1.5 points on g02 and g05. Most of it is p04 and p06, block_m 128
 causal kernels that run every softmax exp before the PV MFMAs in the baseline and in every arm
 without the PV order, so there the order adds an overlap the baseline never had; on p08 it gives
-back part of an overlap the address changes had removed (section 4). The 8-10% on the four
-block_m 128 non-causal 1K-2K shapes (g01, g02, g05, p01) is in every arm, the strides alone
-included: at LLVM 22 the baseline's block_m 128 non-causal persistent kernel runs all softmax exps
-before the PV MFMAs, and every changed kernel of those shapes overlaps them. So that part of the
-gain is a compiler schedule effect, not the effect of either body change. On the grid the same
-arms give: strides alone +0.74% [-0.21, +1.83], the scalar destination alone -0.08% [-0.99,
-+0.86], both +0.40% [-0.54, +1.51]; the PV order moves the grid by less than 0.1 point. Limits: LLVM 22 only, one 304-CU part, scratch
-versions of the harness in two jobs, and the same 30 shapes that chose the destination form and
-the PV order, so the intervals are post-selection. At LLVM 23 and 24 the baseline kernel's
-schedule differs (offline ISA), so these sizes do not carry over.
+back part of an overlap the address changes had removed (section 4). The 8-10% on the four block_m
+128 non-causal 1K-2K shapes (g01, g02, g05, p01) is in every arm, the strides alone included: at
+LLVM 22 the baseline's block_m 128 non-causal persistent kernel runs all softmax exps before the PV
+MFMAs, and every changed kernel of those shapes overlaps them. So that part of the gain is a
+compiler schedule effect, not the effect of either body change. On the grid the same arms give:
+strides alone +0.74% [-0.21, +1.83], the scalar destination alone -0.08% [-0.99, +0.86], both
++0.40% [-0.54, +1.51]; the PV order moves the grid by less than 0.1 point. Limits: LLVM 22 only,
+one 304-CU part, scratch versions of the harness in two jobs, and the same 30 shapes that chose the
+destination form and the PV order, so the intervals are post-selection. At LLVM 23 and 24 the
+baseline kernel's schedule differs (offline ISA), so these sizes do not carry over.
 
 **The timings that chose the gfx942 body changes.** Every run below used the 30 shapes of
 section 2 (or a subset), LLVM 22, the same 304-CU part, scratch versions of the in-process
