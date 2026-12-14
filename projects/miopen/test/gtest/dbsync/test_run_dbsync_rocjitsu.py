@@ -459,8 +459,7 @@ class Main(unittest.TestCase):
 
 
 class MainChecksRegistrationBeforeTheRun(unittest.TestCase):
-    """Exercise registration checks before running the workload, using fake gtest calls.
-    """
+    """Exercise registration checks before running the workload, using fake gtest calls."""
 
     def run_main(self, listed):
         calls = []
