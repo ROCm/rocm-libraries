@@ -8,13 +8,9 @@
  * A dense forward convolution of any filter, stride, dilation and padding as a
  * GEMM of output channels by flattened output pixels (N * Ho * Wo), reduced
  * over taps x 64-channel chunks. Both operands are staged with buffer_load ...
- * lds (im2col through a per-wave LDS offset table); the 8 waves form two
- * ping-pong groups over a persistent grid, taps that read only padding are
- * skipped, and split_c > 1 writes fp32 slabs of the direct_split_reduce
- * workspace. The knobs add an X128 tile, two in-block reduction splits (cs 2 /
- * 4), a dgrad's own KRSC filter (wt), strided dgrads in one launch (ds, h1,
- * zf, zl), channel / output-channel tails, a flattened reduction, an 8-tile
- * wave shape, grouped problems, a positions-inner sweep and XCD-aware walks.
+ * lds into two granule-XOR-swizzled stages; the 8 waves form two ping-pong
+ * groups over a persistent grid, taps that read only padding are skipped, and
+ * split_c > 1 writes fp32 slabs of the direct_split_reduce workspace.
  *
  *   Python (conv_direct_fwd_flex_mfma.py)    C (this header)
  *   ------------------------------------     ---------------------------------------
@@ -27,10 +23,10 @@
  *   build_fwd_flex_mfma(spec, *, arch)       rocke_build_fwd_flex_mfma(_new)
  *   (+ convenience: build -> lower .ll)      rocke_fwd_flex_mfma_lower_to_llvm
  *
- * AOT: the kernel declares the forward (ds: dgrad) direct-conv kernarg block
- * of rocke_conv_direct_arg_names(). Batch, extents, both channel counts and
- * (grp) the group count are runtime; the filter, padding, stride, dilation,
- * dtype and the knobs are baked.
+ * AOT: the kernel declares the forward direct-conv kernarg block of
+ * rocke_conv_direct_arg_names("fwd") ("dgrad" with ds). Batch, extents,
+ * both channel counts (and the group count with grp) are runtime; the
+ * filter, padding, stride, dilation, dtype, tile and knobs are baked.
  */
 #ifndef ROCKE_INSTANCE_CONV_DIRECT_FWD_FLEX_MFMA_H
 #define ROCKE_INSTANCE_CONV_DIRECT_FWD_FLEX_MFMA_H
@@ -52,23 +48,12 @@ extern "C" {
  *  @dataclass(frozen=True)
  *  class FwdFlexMfmaSpec:
  *      problem: DirectConvProblem
- *      bk: int = 256          # output channels per block tile (256/192/128/64)
- *      split_c: int = 1       # pieces of the channel chunks
- *      xcd: bool = False      # XCD-aware walk (2: contiguous runs, 3: no rotation)
- *      kmaj: bool = False     # K-major tile list (with xcd)
- *      c_tail: bool = False   # C % 64 != 0 (C % 8 == 0): the last chunk zero-filled
- *      bx: int = 256          # pixels per block tile (256 or 128)
- *      cs: int = 1            # in-block reduction split (1, 2 or 4)
- *      wt: bool = False       # B is a dgrad's own KRSC filter
- *      ds: bool = False       # a strided dgrad in one launch (needs wt)
- *      h1: bool = False       # ds on a one-row dX
- *      zf: bool = False       # ds with one tapped output phase, zeros stored
- *      zl: int = 0            # zf: light zero units (0: off)
- *      k_tail: bool = False   # K % 8 != 0: 16-bit masked stores
- *      flat: bool = False     # flattened (tap, channel) reduction
- *      xt8: bool = False      # a wave owns 128 pixels x bk / 4 channels
- *      grp: bool = False      # grouped conv (groups > 1)
- *      sw: bool = False       # positions-inner sweep
+ *      bk: int = 256                # output channels per block tile (256, 192, 128, 64)
+ *      split_c: int = 1             # pieces of the channel chunks
+ *      xcd, kmaj, c_tail: bool      # WIP knobs (see the Python spec)
+ *      bx: int = 256                # pixels per block tile (256 or 128)
+ *      cs: int = 1                  # in-block reduction split (1, 2 or 4)
+ *      wt, ds, h1, zf, k_tail, flat, xt8, grp, sw: bool
  *      name: str = "fwd_flex_mfma"
  *      wave_size: int = 64
  * ===================================================================== */
@@ -77,21 +62,22 @@ typedef struct rocke_fwd_flex_mfma_spec
     rocke_direct_conv_problem_t problem;
     int bk; /* default 256 */
     int split_c; /* default 1 */
-    int xcd; /* default 0; 1 (True), 2 or 3 */
-    bool kmaj;
-    bool c_tail;
-    int bx; /* default 256 */
-    int cs; /* default 1 */
-    bool wt;
-    bool ds;
-    bool h1;
-    bool zf;
-    int zl; /* default 0 */
-    bool k_tail;
-    bool flat;
-    bool xt8;
-    bool grp;
-    bool sw;
+    int xcd; /* WIP: XCD-major block renumbering (0 off, 1 on, 2 contiguous
+              * XCD runs, 3 no per-round rotation) */
+    bool kmaj; /* WIP: K-major tile order (needs xcd) */
+    bool c_tail; /* WIP: C % 64 != 0 (C % 8 == 0) */
+    int bx; /* default 256; 128 for small outputs */
+    int cs; /* default 1; 2 or 4: in-block reduction split */
+    bool wt; /* WIP: B is a dgrad's own KRSC filter */
+    bool ds; /* WIP: a strided dgrad in one launch (needs wt) */
+    bool h1; /* WIP: ds on a one-row dX */
+    bool zf; /* WIP: ds storing the tapless phases' zeros */
+    int zl; /* WIP: zf with light zero units (0: off) */
+    bool k_tail; /* WIP: K % 8 != 0 (16-bit masked stores) */
+    bool flat; /* WIP: flattened (tap, channel) reduction */
+    bool xt8; /* WIP: a wave owns 128 pixels x bk / 4 channels */
+    bool grp; /* WIP: grouped conv (groups > 1) */
+    bool sw; /* WIP: the taps of a chunk unrolled */
     const char* name; /* default "fwd_flex_mfma" */
     int wave_size; /* default 64 */
 } rocke_fwd_flex_mfma_spec_t;
@@ -102,15 +88,18 @@ rocke_fwd_flex_mfma_spec_t rocke_fwd_flex_mfma_spec_default(void);
 /* Derived geometry (Python @property / methods). */
 int rocke_fwd_flex_mfma_kt(const rocke_fwd_flex_mfma_spec_t* spec);
 int rocke_fwd_flex_mfma_threads_per_block(const rocke_fwd_flex_mfma_spec_t* spec);
-/* spec.items(): the persistent grid's work items (tiles x split_c). */
+/* spec.items() -> ceil(N * Ho * Wo / bx) * groups * ceil(kpg / bk) * split_c
+ * (ds: phases * ceil(phase pixels / bx) * ceil(total_c / bk) * split_c). */
 long long rocke_fwd_flex_mfma_items(const rocke_fwd_flex_mfma_spec_t* spec);
-/* spec.grid() -> (min(items (+ zl units), 256), 1, 1): the persistent grid. */
+/* spec.grid() -> (min(items, 256), 1, 1): the persistent grid. */
 void rocke_fwd_flex_mfma_grid(const rocke_fwd_flex_mfma_spec_t* spec, int grid[3]);
-/* spec.workspace_bytes -> 0, or the fp32 split-C slabs. */
+/* spec.workspace_bytes -> 0, or 4 * split_c * N * Ho * Wo * total_k
+ * (ds: 4 * split_c * N * H * W * total_c). */
 long long rocke_fwd_flex_mfma_workspace_bytes(const rocke_fwd_flex_mfma_spec_t* spec);
 
 /* kernel_name(): kernel_name_join(name, f{KH}x{KW}, p{PAD}x{PAD_W}, s{stride},
- * d{dil_h}x{dil_w}, k{bk}, sc{split_c}, [x{bx}], [zl{zl}], flags). */
+ * d{dil_h}x{dil_w}, k{bk}, sc{split_c}, [x{bx}], flags bf16, xcd, km, ct,
+ * cs4, cs2, wt, ds, h1, zf, kx, fr, x8, gr, sw). */
 rocke_status_t rocke_fwd_flex_mfma_kernel_name(const rocke_fwd_flex_mfma_spec_t* spec,
                                                char* out,
                                                size_t out_cap);

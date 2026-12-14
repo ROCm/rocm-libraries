@@ -11,11 +11,12 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
-#include <roc/hostnumerics/scalar_storage.hpp>
 #include <span>
 #include <type_traits>
 #include <utility>
 #include <vector>
+
+#include <roc/hostnumerics/scalar_storage.hpp>
 
 namespace {
 using namespace roc::hostnumerics;

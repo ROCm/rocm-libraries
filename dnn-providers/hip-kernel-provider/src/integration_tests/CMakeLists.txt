@@ -67,13 +67,6 @@ if(ENABLE_ASM_SDPA_ENGINE)
     endif()
 endif()
 
-if(ENABLE_HIP_MLOPS_ENGINE)
-    target_sources(hip_kernel_provider_integration_tests PRIVATE
-        hip_mlops_engine/IntegrationGpuPassByValue.cpp
-        hip_mlops_engine/IntegrationGpuLayernormBackwardPrecision.cpp
-    )
-endif()
-
 if(ENABLE_HIP_FLASH2_ENGINE)
     if(NOT HIPDNN_ENABLE_SDPA)
         message(WARNING
@@ -119,6 +112,37 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             )
         endif()
     endwhile()
+    # The HIP MLOps runtime suites, each a source and the comma-separated engines it runs on,
+    # on the same rule as the knob suites above: compiled whenever the product root offers
+    # every one of them, so a build whose root ships no HipMlops bundle (the superbuild CI's
+    # example descriptor tree) leaves them out rather than failing on a missing engine.
+    set(_hip_mlops_suites
+        IntegrationGpuPassByValue.cpp
+            BatchnormInference,BatchnormTraining,LayernormFwd,RmsNormFwd
+        IntegrationGpuLayernormBackwardPrecision.cpp LayernormBwd
+        IntegrationGpuBatchnormTrainingSpatialBeyondWorkgroup.cpp BatchnormTraining
+        IntegrationGpuBatchnorm.cpp
+            BatchnormInference,BatchnormTraining,BatchnormBackward
+    )
+    while(_hip_mlops_suites)
+        list(POP_FRONT _hip_mlops_suites _source _engines)
+        string(REPLACE "," ";" _engines "${_engines}")
+        set(_offered TRUE)
+        foreach(_engine IN LISTS _engines)
+            hkp_product_offers_engine(_offers "hipkernel:${_engine}")
+            if(NOT _offers)
+                set(_offered FALSE)
+            endif()
+        endforeach()
+        if(_offered)
+            target_sources(hip_kernel_provider_integration_tests PRIVATE
+                kernel_ingestor_engine/hip_mlops/${_source}
+            )
+        else()
+            message(STATUS "hkp: this configuration does not ship the HipMlops engines "
+                           "${_source} runs on, so it is not built.")
+        endif()
+    endwhile()
     # The packaged convolution suites follow the same rule as the knobs suite above, one
     # define per engine: the AOT-instance engine is its own product bundle. The AOT seed
     # is test content of this build's own integration root, so its gate is arch-aware
@@ -149,6 +173,15 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             PRIVATE HKP_TEST_GFX950_CONV_DGRAD_AOT=1
         )
     endif()
+    hkp_product_offers_engine(_hkp_gfx942_conv_dgrad_aot_bundle "hipkernel:Gfx942ConvDgradAot")
+    if(_hkp_gfx942_conv_dgrad_aot_bundle)
+        target_sources(hip_kernel_provider_integration_tests PRIVATE
+            kernel_ingestor_engine/IntegrationGpuGfx942ConvDgrad.cpp
+        )
+        target_compile_definitions(hip_kernel_provider_integration_tests
+            PRIVATE HKP_TEST_GFX942_CONV_DGRAD_AOT=1
+        )
+    endif()
     hkp_product_offers_engine(_hkp_gfx1250_conv_dgrad_aot_bundle "hipkernel:Gfx1250ConvDgradAot")
     if(_hkp_gfx1250_conv_dgrad_aot_bundle)
         target_sources(hip_kernel_provider_integration_tests PRIVATE
@@ -156,6 +189,17 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
         )
         target_compile_definitions(hip_kernel_provider_integration_tests
             PRIVATE HKP_TEST_GFX1250_CONV_DGRAD_AOT=1
+        )
+    endif()
+    # The gfx1250 forward-convolution AOT-instance engine, gated like the dgrad one; it
+    # GTEST_SKIPs off gfx1250.
+    hkp_product_offers_engine(_hkp_gfx1250_conv_fwd_aot_bundle "hipkernel:Gfx1250ConvFwdAot")
+    if(_hkp_gfx1250_conv_fwd_aot_bundle)
+        target_sources(hip_kernel_provider_integration_tests PRIVATE
+            kernel_ingestor_engine/IntegrationGpuGfx1250ConvFwd.cpp
+        )
+        target_compile_definitions(hip_kernel_provider_integration_tests
+            PRIVATE HKP_TEST_GFX1250_CONV_FWD_AOT=1
         )
     endif()
     # The FlyDSL SDPA engines end to end through the frontend Graph API (Graph::sdpa needs
@@ -481,8 +525,8 @@ while(_engines)
 endwhile()
 
 # The FlyDSL SDPA backward engines, one gpu-reference target per (engine, architecture)
-# the product ships. Split ships gfx950, gfx90a, gfx942 and gfx11-generic content, which the pack
-# expands to every gfx11 member this build targets; merged ships gfx950 only. Gated and
+# the product ships. Split ships gfx950, gfx90a, gfx942, gfx11-generic and gfx12-generic content, which the pack
+# expands to every gfx11 and gfx12 member this build targets; merged ships gfx950 only. Gated and
 # routed per architecture exactly as the pinned attention targets above: the predicate is
 # the one the census uses, and the entry installs into that architecture's shard so a
 # package without the architecture carries no entry for an engine it no longer ships. The

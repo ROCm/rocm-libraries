@@ -86,7 +86,7 @@ from rocke.core.ir import (
     KernelDef,
     PtrType,
 )
-from rocke.helpers.spec import require_bool_fields
+from rocke.helpers.spec import require_annotated_bool_fields
 
 __all__ = [
     "WmmaFmhaFwdV2Spec",
@@ -171,7 +171,8 @@ class WmmaFmhaFwdV2Spec:
                 raise ValueError("paged attention needs a power-of-two page size")
         elif ps:
             raise ValueError("page_block_size is only valid for the paged layout")
-        require_bool_fields(self, "dense_q", "seqused_q")
+        # Every flag changes the kernel: refuse a truthy non-bool such as "false".
+        require_annotated_bool_fields(self)
         if self.dense_q and self.layout != "paged":
             raise ValueError("dense_q is only valid for the paged layout")
         if self.seqused_q and self.layout == "dense":

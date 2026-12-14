@@ -314,9 +314,11 @@ class TestAttentionRequestFieldValues(unittest.TestCase):
     hash, so a later check could be skipped by a selection-cache hit."""
 
     def test_bool_fields_derived_from_annotations_match_the_flag_list(self):
-        from dispatch.attention.common import _BOOL_FIELDS
+        from rocke.helpers.spec import annotated_bool_fields
 
-        self.assertEqual(sorted(_BOOL_FIELDS), sorted(_REQUEST_BOOL_FLAGS))
+        flags, optional_flags = annotated_bool_fields(AttentionRequest)
+        self.assertEqual(sorted(flags), sorted(_REQUEST_BOOL_FLAGS))
+        self.assertEqual(optional_flags, ())
 
     def test_each_flag_refuses_a_non_bool_value(self):
         for flag in _REQUEST_BOOL_FLAGS:

@@ -1192,7 +1192,8 @@ def _benchmarkProblemType(backendConfig, problemTypeConfig, problemSizeGroupConf
                         if os.path.isfile(staleFile):
                             os.remove(staleFile)
                 returncode = runClient(libraryLogicPath, forBenchmark, enableTileSelection, srcToolchain.compiler, cCompiler, shortNamePath, configPaths=configPaths,
-                                       deviceScalarAlphaModes=benchmarkStep.deviceScalarAlphaModes)
+                                       deviceScalarAlphaModes=benchmarkStep.deviceScalarAlphaModes,
+                                       pureGemmCallModes=getattr(benchmarkStep, "pureGemmCallModes", None))
 
                 # --cpu-only plumbing: runClient covered the config/run-script writing then
                 # stubbed the device launch (returncode 0). The device never produced a perf

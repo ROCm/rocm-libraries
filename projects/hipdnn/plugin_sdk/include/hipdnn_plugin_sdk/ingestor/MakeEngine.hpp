@@ -232,12 +232,15 @@ inline void describeCodeObjects(nlohmann::json& out, const std::vector<KernelDes
 
 } // namespace detail
 
-/// @brief Stable selector identity, including ranker provenance but never evaluating L2.
+/// @brief The document engineSelectorRevision() digests: every input of the selector, by name.
 ///
 /// A slotted engine's selector adds a `slots` array in launch order: each slot's name, KMD,
 /// knobs, rankers and packs, so renaming, reordering or retuning a slot is a different selector
 /// (RFC 0021 §9). An unslotted engine's selector is unchanged.
-inline std::string engineSelectorRevision(const DescriptorSet& set)
+///
+/// Two builds' documents compared side by side name the inputs that moved the revision, which
+/// the revision alone cannot: a model records only the digest.
+inline nlohmann::json engineSelectorDocument(const DescriptorSet& set)
 {
     auto selector = enginePredictionProvenance(set);
     selector["selector"] = "generic-untuned-v1";
@@ -274,7 +277,14 @@ inline std::string engineSelectorRevision(const DescriptorSet& set)
             selector["slots"].push_back(std::move(described));
         }
     }
-    return "generic-untuned-v1/" + uhd::sha256(selector.dump());
+    return selector;
+}
+
+/// @brief Stable selector identity, including ranker provenance but never evaluating L2: the
+/// digest of engineSelectorDocument().
+inline std::string engineSelectorRevision(const DescriptorSet& set)
+{
+    return "generic-untuned-v1/" + uhd::sha256(engineSelectorDocument(set).dump());
 }
 
 /// @brief Digest of the bytes of every code object @p set loads (RFC 0019 §8.1
@@ -531,22 +541,24 @@ std::unique_ptr<IEngine<THandle, TSettings, TContext>>
     auto describedBy = describeDescriptor("engine", set.engine.name, set.engine.id);
     auto identity = engineIdentity(set);
     auto knobs = set.engine.knobs;
-    auto predictions = std::move(set.enginePredictionsByMetric);
-    auto unavailablePredictionArches = std::move(set.unavailableEnginePredictionArches);
+    // The two prediction maps and the graph-match symbol bind to const& parameters, so they are
+    // const and passed as they are; std::move there would not avoid a copy.
+    const auto predictions = std::move(set.enginePredictionsByMetric);
+    const auto unavailablePredictionArches = std::move(set.unavailableEnginePredictionArches);
     auto provenance = engineBindingProvenance(set);
     auto selectorRevision = engineSelectorRevision(set);
     auto engine = set.engine;
-    auto graphMatchSymbol = engine.graphMatchNativeSymbol;
+    const auto graphMatchSymbol = engine.graphMatchNativeSymbol;
     return std::make_unique<GenericEngine<THandle, TSettings, TContext>>(
         std::move(engine),
         makeStateManager<THandle>(std::move(set),
-                                  std::move(graphMatchSymbol),
+                                  graphMatchSymbol,
                                   std::move(describedBy),
                                   std::move(identity),
                                   std::move(knobs)),
         deviceResolver,
-        std::move(predictions),
-        std::move(unavailablePredictionArches),
+        predictions,
+        unavailablePredictionArches,
         std::move(selectorRevision),
         std::move(provenance));
 }

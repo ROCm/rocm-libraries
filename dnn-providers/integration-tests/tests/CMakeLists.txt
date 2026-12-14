@@ -45,25 +45,29 @@ add_executable(hipdnn_integration_tests_unit_tests
     TestTomlGuards.cpp
     TestGpuReferenceGraphExecutor.cpp
     TestGpuBatchnormBwdPlan.cpp
-    TestGpuBatchnormBwdSignatureKey.cpp
     TestGpuBlockScalePlan.cpp
     TestGpuBatchnormFwdTrainPlan.cpp
-    TestGpuBatchnormFwdTrainSignatureKey.cpp
     TestGpuConvolutionBwdPlan.cpp
-    TestGpuConvolutionBwdSignatureKey.cpp
-    TestGpuConvolutionFwdSignatureKey.cpp
+    TestGpuReferenceDataTypeParity.cpp
+    TestGpuBatchnormDataTypeParity.cpp
+    TestGpuBlockScaleDataTypeParity.cpp
+    TestGpuConvolutionBwdDataTypeParity.cpp
+    TestGpuConvolutionWrwDataTypeParity.cpp
+    TestGpuLayernormDataTypeParity.cpp
+    TestGpuMatmulDataTypeParity.cpp
+    TestGpuPointwiseDataTypeParity.cpp
+    TestGpuRMSNormDataTypeParity.cpp
+    TestGpuReductionDataTypeParity.cpp
+    TestGpuResampleDataTypeParity.cpp
+    TestGpuSdpaDataTypeParity.cpp
+    TestGpuReferenceLowPrecisionStorage.cpp
+    TestGpuReferenceComputePolicy.cpp
     TestGpuPointwisePlan.cpp
-    TestGpuPointwiseSignatureKey.cpp
     TestGpuConvolutionFwdPlan.cpp
     TestGpuConvolutionWrwPlan.cpp
-    TestGpuConvolutionWrwSignatureKey.cpp
-    TestGpuLayernormBwdSignatureKey.cpp
     TestGpuLayernormBwdPlan.cpp
-    TestGpuLayernormFwdSignatureKey.cpp
     TestGpuLayernormFwdPlan.cpp
-    TestGpuMatmulSignatureKey.cpp
     TestGpuMatmulPlan.cpp
-    TestGpuSdpaFwdSignatureKey.cpp
     TestGpuSdpaBwdPlan.cpp
     TestGpuSdpaFwdPlan.cpp
     TestGpuSdpaFwdPlanZeroDropout.cpp
@@ -72,20 +76,13 @@ add_executable(hipdnn_integration_tests_unit_tests
     TestGpuSdpaPagedFwdPlan.cpp
     TestGpuRaggedSdpaDensify.cpp
     TestGpuRaggedSdpaMapping.cpp
-    TestGpuReductionSignatureKey.cpp
     TestGpuReductionPlan.cpp
-    TestGpuResampleSignatureKey.cpp
     TestGpuResamplePlan.cpp
-    TestGpuRMSNormSignatureKey.cpp
     TestGpuRMSNormPlan.cpp
-    TestGpuSdpaRaggedFwdSignatureKey.cpp
     TestGpuSdpaRaggedFwdPlan.cpp
-    TestGpuBatchnormFwdInfSignatureKey.cpp
     TestGpuBatchnormFwdInfPlan.cpp
-    TestGpuBatchnormFwdInfVarianceSignatureKey.cpp
     TestGpuBatchnormFwdInfVariancePlan.cpp
     TestGpuPlanRegistrySignatureKey.cpp
-    TestGpuPointwiseSignatureKey.cpp
     TestGpuFusedOperationsGraphExecutor.cpp
     TestReferenceGraphExecutorFactory.cpp
     TestBundleDiscovery.cpp
@@ -98,6 +95,7 @@ add_executable(hipdnn_integration_tests_unit_tests
     TestInputFillRecipes.cpp
     TestFillInputs.cpp
     TestToleranceResolver.cpp
+    TestConvBwdDynamicTolerance.cpp
     TestConvFwdDynamicTolerance.cpp
     TestConvFwdToleranceGrading.cpp
     TestVerificationModePaths.cpp

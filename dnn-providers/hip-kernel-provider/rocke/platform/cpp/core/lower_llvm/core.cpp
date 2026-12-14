@@ -1693,6 +1693,22 @@ const char* rocke_ll_lds_prov_get(rocke_lower_t* L, const rocke_value_t* v)
     return NULL;
 }
 
+void rocke_ll_rsrc_name_add(rocke_lower_t* L, const char* name)
+{
+    int rc;
+    rocke_vec_push(&L->arena, &L->rsrc_names, name, rc);
+    if(rc != 0)
+        rocke_ll_fail(L, ROCKE_ERR_OOM, "rsrc_names push");
+}
+
+bool rocke_ll_is_rsrc_name(const rocke_lower_t* L, const char* name)
+{
+    for(size_t i = 0; i < L->rsrc_names.len; i++)
+        if(strcmp(L->rsrc_names.data[i], name) == 0)
+            return true;
+    return false;
+}
+
 const char*
     rocke_ll_emit_smem_base_ptr(rocke_lower_t* L, const char* gname, const rocke_type_t* stype)
 {
@@ -2411,6 +2427,7 @@ static rocke_status_t ll_lower_kernel_to_llvm_ex_impl(const rocke_kernel_def_t* 
     rocke_vec_init(&L.smem_offsets);
     rocke_vec_init(&L.smem_sizes);
     rocke_vec_init(&L.lds_prov);
+    rocke_vec_init(&L.rsrc_names);
     rocke_vec_init(&L.loop_header_names);
     L.lds_aa = rocke_attr_get_bool(&kernel->attrs, "lds_alias_scopes", false);
     L.lds_aa_used = false;

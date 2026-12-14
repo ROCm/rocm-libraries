@@ -20,7 +20,13 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional, Tuple
 
-from rocke.core import GemmLowerResult, import_engine, lower_family, name_of
+from rocke.core import (
+    GemmLowerResult,
+    import_engine,
+    lower_family,
+    lower_kernel_python_ll_ir,
+    name_of,
+)
 from rocke.core.codegen_policy import scheduler_strategy_reason
 
 #: The extension that binds the conv families' C++ mirrors.
@@ -109,6 +115,9 @@ def conv_implicit_gemm_spec_to_dict(spec: Any) -> Dict[str, Any]:
         epilogue=spec.epilogue,
         async_dma=spec.async_dma,
         unroll_k=spec.unroll_k,
+        # The register-prefetch K loop; dropped, the engine would build the
+        # plain loop under the spec's name.
+        prefetch_global_regs=spec.prefetch_global_regs,
         chiplet_swizzle=spec.chiplet_swizzle,
         chiplet_wgm=spec.chiplet_wgm,
         chiplet_num_xcds=spec.chiplet_num_xcds,
@@ -326,7 +335,7 @@ def conv_direct_fwd_pp_mfma_spec_to_dict(spec: Any) -> Dict[str, Any]:
 def _xcd_int(xcd: Any) -> int:
     """``xcd`` as the int the C struct holds: bool (True is 1) or int only, so a
     value such as 1.5 is refused instead of truncated into a valid knob."""
-    if isinstance(xcd, bool) or (isinstance(xcd, int)):
+    if isinstance(xcd, (bool, int)):
         return int(xcd)
     raise ValueError(f"fwd_flex_mfma xcd must be a bool or an int, got {xcd!r}")
 
@@ -683,16 +692,9 @@ def lower_conv_implicit_gemm(
 
     def py_fn(wi: bool) -> Tuple[str, str]:
         from kernels.common.conv_implicit_gemm import build_implicit_gemm_conv
-        from rocke.core.lower_llvm import lower_kernel_to_llvm
 
         k = build_implicit_gemm_conv(spec, arch=arch)
-        ll = lower_kernel_to_llvm(k, arch=arch)
-        ir = ""
-        if wi:
-            from rocke.core.ir_serialize import serialize
-
-            ir = serialize(k)
-        return ll, ir
+        return lower_kernel_python_ll_ir(k, arch, wi)
 
     if spec.split_k == -1:
         # Auto split-K is resolved on the Python side for both engines, so the
@@ -732,20 +734,13 @@ def lower_conv_direct_grouped(
             build_direct_conv_16c,
             build_direct_conv_4c,
         )
-        from rocke.core.lower_llvm import lower_kernel_to_llvm
 
         build = {
             "4c": build_direct_conv_4c,
             "generic": build_direct_conv,
         }.get(kind, build_direct_conv_16c)
         k = build(spec, arch=arch)
-        ll = lower_kernel_to_llvm(k, arch=arch)
-        ir = ""
-        if wi:
-            from rocke.core.ir_serialize import serialize
-
-            ir = serialize(k)
-        return ll, ir
+        return lower_kernel_python_ll_ir(k, arch, wi)
 
     eng = import_engine(ENGINE_MODULE)
     sd = conv_direct_grouped_spec_to_dict(spec, kind)
@@ -772,16 +767,9 @@ def lower_conv_direct_nongrouped(
 
     def py_fn(wi: bool) -> Tuple[str, str]:
         from kernels.common.conv_direct_nongrouped import build_direct_conv_nongrouped
-        from rocke.core.lower_llvm import lower_kernel_to_llvm
 
         k = build_direct_conv_nongrouped(spec, arch=arch)
-        ll = lower_kernel_to_llvm(k, arch=arch)
-        ir = ""
-        if wi:
-            from rocke.core.ir_serialize import serialize
-
-            ir = serialize(k)
-        return ll, ir
+        return lower_kernel_python_ll_ir(k, arch, wi)
 
     eng = import_engine(ENGINE_MODULE)
     sd = conv_direct_nongrouped_spec_to_dict(spec)
@@ -808,16 +796,9 @@ def lower_conv_direct_fwd_smallc_wmma(
 
     def py_fn(wi: bool) -> Tuple[str, str]:
         from kernels.common.conv_fwd_small_wmma import build_fwd_smallc_wmma
-        from rocke.core.lower_llvm import lower_kernel_to_llvm
 
         k = build_fwd_smallc_wmma(spec, arch=arch)
-        ll = lower_kernel_to_llvm(k, arch=arch)
-        ir = ""
-        if wi:
-            from rocke.core.ir_serialize import serialize
-
-            ir = serialize(k)
-        return ll, ir
+        return lower_kernel_python_ll_ir(k, arch, wi)
 
     _reject_unknown_sched(spec, arch)
     eng = import_engine(ENGINE_MODULE)
@@ -845,16 +826,9 @@ def lower_conv_direct_fwd_smallk_wmma(
 
     def py_fn(wi: bool) -> Tuple[str, str]:
         from kernels.common.conv_fwd_small_wmma import build_fwd_smallk_wmma
-        from rocke.core.lower_llvm import lower_kernel_to_llvm
 
         k = build_fwd_smallk_wmma(spec, arch=arch)
-        ll = lower_kernel_to_llvm(k, arch=arch)
-        ir = ""
-        if wi:
-            from rocke.core.ir_serialize import serialize
-
-            ir = serialize(k)
-        return ll, ir
+        return lower_kernel_python_ll_ir(k, arch, wi)
 
     _reject_unknown_sched(spec, arch)
     eng = import_engine(ENGINE_MODULE)
@@ -882,16 +856,9 @@ def lower_conv_direct_fwd_smallc_mfma(
 
     def py_fn(wi: bool) -> Tuple[str, str]:
         from kernels.common.conv_fwd_small_mfma import build_fwd_smallc_mfma
-        from rocke.core.lower_llvm import lower_kernel_to_llvm
 
         k = build_fwd_smallc_mfma(spec, arch=arch)
-        ll = lower_kernel_to_llvm(k, arch=arch)
-        ir = ""
-        if wi:
-            from rocke.core.ir_serialize import serialize
-
-            ir = serialize(k)
-        return ll, ir
+        return lower_kernel_python_ll_ir(k, arch, wi)
 
     eng = import_engine(ENGINE_MODULE)
     sd = conv_direct_fwd_smallc_mfma_spec_to_dict(spec)
@@ -918,16 +885,9 @@ def lower_conv_direct_fwd_smallk_mfma(
 
     def py_fn(wi: bool) -> Tuple[str, str]:
         from kernels.common.conv_fwd_small_mfma import build_fwd_smallk_mfma
-        from rocke.core.lower_llvm import lower_kernel_to_llvm
 
         k = build_fwd_smallk_mfma(spec, arch=arch)
-        ll = lower_kernel_to_llvm(k, arch=arch)
-        ir = ""
-        if wi:
-            from rocke.core.ir_serialize import serialize
-
-            ir = serialize(k)
-        return ll, ir
+        return lower_kernel_python_ll_ir(k, arch, wi)
 
     eng = import_engine(ENGINE_MODULE)
     sd = conv_direct_fwd_smallk_mfma_spec_to_dict(spec)
@@ -955,16 +915,9 @@ def lower_conv_direct_fwd_pp_mfma(
 
     def py_fn(wi: bool) -> Tuple[str, str]:
         from kernels.common.conv_direct_fwd_pp_mfma import build_fwd_pp_mfma
-        from rocke.core.lower_llvm import lower_kernel_to_llvm
 
         k = build_fwd_pp_mfma(spec, arch=arch)
-        ll = lower_kernel_to_llvm(k, arch=arch)
-        ir = ""
-        if wi:
-            from rocke.core.ir_serialize import serialize
-
-            ir = serialize(k)
-        return ll, ir
+        return lower_kernel_python_ll_ir(k, arch, wi)
 
     # The engine is imported on the C++ path only: backend="python" needs no
     # rocke_library_engine.
@@ -996,16 +949,9 @@ def lower_conv_direct_fwd_flex_mfma(
 
     def py_fn(wi: bool) -> Tuple[str, str]:
         from kernels.common.conv_direct_fwd_flex_mfma import build_fwd_flex_mfma
-        from rocke.core.lower_llvm import lower_kernel_to_llvm
 
         k = build_fwd_flex_mfma(spec, arch=arch)
-        ll = lower_kernel_to_llvm(k, arch=arch)
-        ir = ""
-        if wi:
-            from rocke.core.ir_serialize import serialize
-
-            ir = serialize(k)
-        return ll, ir
+        return lower_kernel_python_ll_ir(k, arch, wi)
 
     # The engine is imported on the C++ path only: backend="python" needs no
     # rocke_library_engine.
@@ -1036,16 +982,9 @@ def lower_conv_direct_dw_fwd_wmma(
 
     def py_fn(wi: bool) -> Tuple[str, str]:
         from kernels.common.conv_direct_dw_fwd_wmma import build_dw_fwd_wmma
-        from rocke.core.lower_llvm import lower_kernel_to_llvm
 
         k = build_dw_fwd_wmma(spec, arch=arch)
-        ll = lower_kernel_to_llvm(k, arch=arch)
-        ir = ""
-        if wi:
-            from rocke.core.ir_serialize import serialize
-
-            ir = serialize(k)
-        return ll, ir
+        return lower_kernel_python_ll_ir(k, arch, wi)
 
     eng = import_engine(ENGINE_MODULE)
     sd = conv_direct_dw_fwd_wmma_spec_to_dict(spec)
@@ -1072,16 +1011,9 @@ def lower_conv_direct_fwd_gstream_wmma(
 
     def py_fn(wi: bool) -> Tuple[str, str]:
         from kernels.common.conv_direct_fwd_gstream_wmma import build_fwd_gstream_wmma
-        from rocke.core.lower_llvm import lower_kernel_to_llvm
 
         k = build_fwd_gstream_wmma(spec, arch=arch)
-        ll = lower_kernel_to_llvm(k, arch=arch)
-        ir = ""
-        if wi:
-            from rocke.core.ir_serialize import serialize
-
-            ir = serialize(k)
-        return ll, ir
+        return lower_kernel_python_ll_ir(k, arch, wi)
 
     _reject_unknown_sched(spec, arch)
     eng = import_engine(ENGINE_MODULE)
@@ -1111,16 +1043,9 @@ def lower_conv_direct_fwd_tapouter_wmma(
         from kernels.common.conv_direct_fwd_tapouter_wmma import (
             build_direct_fwd_tapouter_wmma,
         )
-        from rocke.core.lower_llvm import lower_kernel_to_llvm
 
         k = build_direct_fwd_tapouter_wmma(spec, arch=arch)
-        ll = lower_kernel_to_llvm(k, arch=arch)
-        ir = ""
-        if wi:
-            from rocke.core.ir_serialize import serialize
-
-            ir = serialize(k)
-        return ll, ir
+        return lower_kernel_python_ll_ir(k, arch, wi)
 
     _reject_unknown_sched(spec, arch)
     eng = import_engine(ENGINE_MODULE)
@@ -1148,16 +1073,9 @@ def lower_conv_dgrad_patch_wmma(
 
     def py_fn(wi: bool) -> Tuple[str, str]:
         from kernels.common.conv_dgrad_patch_wmma import build_dgrad_patch_wmma
-        from rocke.core.lower_llvm import lower_kernel_to_llvm
 
         k = build_dgrad_patch_wmma(spec, arch=arch)
-        ll = lower_kernel_to_llvm(k, arch=arch)
-        ir = ""
-        if wi:
-            from rocke.core.ir_serialize import serialize
-
-            ir = serialize(k)
-        return ll, ir
+        return lower_kernel_python_ll_ir(k, arch, wi)
 
     _reject_unknown_sched(spec, arch)
     eng = import_engine(ENGINE_MODULE)
@@ -1185,16 +1103,9 @@ def lower_conv_dgrad_smallc_wmma(
 
     def py_fn(wi: bool) -> Tuple[str, str]:
         from kernels.common.conv_dgrad_smallc_wmma import build_dgrad_smallc_wmma
-        from rocke.core.lower_llvm import lower_kernel_to_llvm
 
         k = build_dgrad_smallc_wmma(spec, arch=arch)
-        ll = lower_kernel_to_llvm(k, arch=arch)
-        ir = ""
-        if wi:
-            from rocke.core.ir_serialize import serialize
-
-            ir = serialize(k)
-        return ll, ir
+        return lower_kernel_python_ll_ir(k, arch, wi)
 
     _reject_unknown_sched(spec, arch)
     eng = import_engine(ENGINE_MODULE)
@@ -1222,16 +1133,9 @@ def lower_conv_direct_dgrad_wmma(
 
     def py_fn(wi: bool) -> Tuple[str, str]:
         from kernels.common.conv_direct_dgrad_wmma import build_direct_dgrad_wmma
-        from rocke.core.lower_llvm import lower_kernel_to_llvm
 
         k = build_direct_dgrad_wmma(spec, arch=arch)
-        ll = lower_kernel_to_llvm(k, arch=arch)
-        ir = ""
-        if wi:
-            from rocke.core.ir_serialize import serialize
-
-            ir = serialize(k)
-        return ll, ir
+        return lower_kernel_python_ll_ir(k, arch, wi)
 
     _reject_unknown_sched(spec, arch)
     eng = import_engine(ENGINE_MODULE)
@@ -1260,16 +1164,9 @@ def lower_conv_direct_dgrad_pp_mfma(
 
     def py_fn(wi: bool) -> Tuple[str, str]:
         from kernels.common.conv_direct_dgrad_pp_mfma import build_dgrad_pp_mfma
-        from rocke.core.lower_llvm import lower_kernel_to_llvm
 
         k = build_dgrad_pp_mfma(spec, arch=arch)
-        ll = lower_kernel_to_llvm(k, arch=arch)
-        ir = ""
-        if wi:
-            from rocke.core.ir_serialize import serialize
-
-            ir = serialize(k)
-        return ll, ir
+        return lower_kernel_python_ll_ir(k, arch, wi)
 
     # The engine is imported on the C++ path only: backend="python" needs no
     # rocke_library_engine.
@@ -1300,16 +1197,9 @@ def lower_conv_direct_fwd_wmma(
 
     def py_fn(wi: bool) -> Tuple[str, str]:
         from kernels.common.conv_direct_fwd_wmma import build_direct_fwd_wmma
-        from rocke.core.lower_llvm import lower_kernel_to_llvm
 
         k = build_direct_fwd_wmma(spec, arch=arch)
-        ll = lower_kernel_to_llvm(k, arch=arch)
-        ir = ""
-        if wi:
-            from rocke.core.ir_serialize import serialize
-
-            ir = serialize(k)
-        return ll, ir
+        return lower_kernel_python_ll_ir(k, arch, wi)
 
     _reject_unknown_sched(spec, arch)
     eng = import_engine(ENGINE_MODULE)
@@ -1387,7 +1277,6 @@ def lower_conv_winograd_fwd(
 
     def py_fn(wi: bool) -> Tuple[str, str]:
         from kernels.common import conv_winograd_fwd as wf
-        from rocke.core.lower_llvm import lower_kernel_to_llvm
 
         if isinstance(stages, str):
             build = {
@@ -1401,13 +1290,7 @@ def lower_conv_winograd_fwd(
             k = wf.build_winograd_merged(
                 wf.WinogradMergedSpec(spec, tuple(stages)), arch=arch
             )
-        ll = lower_kernel_to_llvm(k, arch=arch)
-        ir = ""
-        if wi:
-            from rocke.core.ir_serialize import serialize
-
-            ir = serialize(k)
-        return ll, ir
+        return lower_kernel_python_ll_ir(k, arch, wi)
 
     eng = import_engine(ENGINE_MODULE)
     sd = conv_winograd_fwd_spec_to_dict(spec, stages)
@@ -1458,16 +1341,9 @@ def lower_conv_winograd_gemm_wmma(
 
     def py_fn(wi: bool) -> Tuple[str, str]:
         from kernels.common.conv_winograd_gemm_wmma import build_winograd_gemm_wmma
-        from rocke.core.lower_llvm import lower_kernel_to_llvm
 
         k = build_winograd_gemm_wmma(spec, arch=arch)
-        ll = lower_kernel_to_llvm(k, arch=arch)
-        ir = ""
-        if wi:
-            from rocke.core.ir_serialize import serialize
-
-            ir = serialize(k)
-        return ll, ir
+        return lower_kernel_python_ll_ir(k, arch, wi)
 
     _reject_unknown_sched(spec, arch)
     eng = import_engine(ENGINE_MODULE)
@@ -1496,16 +1372,9 @@ def lower_conv_winograd_gemm_reduce(
 
     def py_fn(wi: bool) -> Tuple[str, str]:
         from kernels.common.conv_winograd_gemm_wmma import build_winograd_gemm_reduce
-        from rocke.core.lower_llvm import lower_kernel_to_llvm
 
         k = build_winograd_gemm_reduce(spec, arch=arch)
-        ll = lower_kernel_to_llvm(k, arch=arch)
-        ir = ""
-        if wi:
-            from rocke.core.ir_serialize import serialize
-
-            ir = serialize(k)
-        return ll, ir
+        return lower_kernel_python_ll_ir(k, arch, wi)
 
     eng = import_engine(ENGINE_MODULE)
     sd = dict(dtype=spec.dtype)
@@ -1583,7 +1452,6 @@ def lower_conv_winograd_gen(
 
     def py_fn(wi: bool) -> Tuple[str, str]:
         from kernels.common import conv_winograd_gen as G
-        from rocke.core.lower_llvm import lower_kernel_to_llvm
 
         build = {
             "K1": G.build_filter_transform,
@@ -1591,13 +1459,7 @@ def lower_conv_winograd_gen(
             "K4": G.build_output_transform,
         }[stage]
         k = build(spec, arch=arch)
-        ll = lower_kernel_to_llvm(k, arch=arch)
-        ir = ""
-        if wi:
-            from rocke.core.ir_serialize import serialize
-
-            ir = serialize(k)
-        return ll, ir
+        return lower_kernel_python_ll_ir(k, arch, wi)
 
     eng = import_engine(ENGINE_MODULE)
     return lower_family(
@@ -1669,16 +1531,9 @@ def lower_conv_winograd_fused_1d_wmma(
 
     def py_fn(wi: bool) -> Tuple[str, str]:
         from kernels.common.conv_winograd_fused_1d_wmma import build_fused_wino_1d
-        from rocke.core.lower_llvm import lower_kernel_to_llvm
 
         k = build_fused_wino_1d(spec, arch=arch)
-        ll = lower_kernel_to_llvm(k, arch=arch)
-        ir = ""
-        if wi:
-            from rocke.core.ir_serialize import serialize
-
-            ir = serialize(k)
-        return ll, ir
+        return lower_kernel_python_ll_ir(k, arch, wi)
 
     eng = import_engine(ENGINE_MODULE)
     sd = conv_winograd_fused_1d_spec_to_dict(spec)
@@ -1705,16 +1560,9 @@ def lower_img2col(
 
     def py_fn(wi: bool) -> Tuple[str, str]:
         from kernels.common.img2col import build_img2col
-        from rocke.core.lower_llvm import lower_kernel_to_llvm
 
         k = build_img2col(spec, arch=arch)
-        ll = lower_kernel_to_llvm(k, arch=arch)
-        ir = ""
-        if wi:
-            from rocke.core.ir_serialize import serialize
-
-            ir = serialize(k)
-        return ll, ir
+        return lower_kernel_python_ll_ir(k, arch, wi)
 
     eng = import_engine(ENGINE_MODULE)
     sd = img2col_spec_to_dict(spec)
@@ -1743,16 +1591,9 @@ def lower_deep_fused_conv_pool(
         from kernels.common.deep_fused_conv_pool import (
             build_deep_fused_conv_pool,
         )
-        from rocke.core.lower_llvm import lower_kernel_to_llvm
 
         k = build_deep_fused_conv_pool(spec, arch=arch)
-        ll = lower_kernel_to_llvm(k, arch=arch)
-        ir = ""
-        if wi:
-            from rocke.core.ir_serialize import serialize
-
-            ir = serialize(k)
-        return ll, ir
+        return lower_kernel_python_ll_ir(k, arch, wi)
 
     eng = import_engine(ENGINE_MODULE)
     sd = deep_fused_conv_pool_spec_to_dict(spec)

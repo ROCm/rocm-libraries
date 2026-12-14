@@ -296,6 +296,48 @@ class TestUpdateLogic:
             assert updated_data["LibraryType"] == "GridBased"
 
     @patch('tensilelite.update_library.LibraryIO.parseLibraryLogicData')
+    def test_writes_dict_format_in_library_logic_layout(self, mock_parse: Mock) -> None:
+        """UpdateLogic writes dict-format logic in the LibraryLogic layout.
+
+        Args:
+            mock_parse: ``parseLibraryLogicData`` patch.
+
+        Returns:
+            None.
+
+        Raises:
+            AssertionError: If the root or solution keys are not in that layout.
+        """
+        from tensilelite.update_library import UpdateLogic
+
+        mock_problem_type = self.create_mock_problem_type()
+        mock_solution = self.create_mock_solution(include_problem_type=False)
+        mock_parse.return_value = (None, None, mock_problem_type, [mock_solution], None, None, None)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            input_file = os.path.join(tmpdir, "logic.yaml")
+            with open(input_file, 'w') as f:
+                yaml.dump({
+                    "LibraryType": "GridBased",
+                    "MinimumRequiredVersion": "4.0.0",
+                    "ProblemType": {"old": "pt"},
+                    "ScheduleName": "sched",
+                    "Solutions": [{"old": "sol"}],
+                }, f)
+
+            UpdateLogic(input_file, tmpdir, "")
+
+            with open(input_file, 'r') as f:
+                text = f.read()
+            updated_data = yaml.safe_load(text)
+
+            assert text.startswith("MinimumRequiredVersion:")
+            assert list(updated_data) == [
+                "MinimumRequiredVersion", "ScheduleName", "ProblemType", "Solutions", "LibraryType",
+            ]
+            assert list(updated_data["Solutions"][0]) == ["SolutionIndex", "ISA", "KernelLanguage"]
+
+    @patch('tensilelite.update_library.LibraryIO.parseLibraryLogicData')
     def test_dict_solution_injects_top_level_problem_type(self, mock_parse):
         """UpdateLogic should inject top-level ProblemType when solution lacks it"""
         from tensilelite.update_library import UpdateLogic

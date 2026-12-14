@@ -31,7 +31,7 @@ drop_inherited_git_repository_variables()
 
 
 def pytest_addoption(parser):
-    # tools/test_pending_lanes.py: a scheduled run fails on any expired entry;
+    # tools/test_pending_lanes.py: a --strict-expiry run fails on any expired entry;
     # a pull-request run fails only on the ones its change touches.
     parser.addoption(
         "--strict-expiry",

@@ -47,19 +47,21 @@ import os
 import requests
 import time
 import logging
+from urllib.parse import quote, urlencode
 from typing import List, Optional
 
 logger = logging.getLogger(__name__)
 
 
 class GitHubCLIClient:
-    def __init__(self) -> None:
-        """Initialize the GitHub API client using GitHub App authentication."""
+    def __init__(self, token: Optional[str] = None) -> None:
+        """Initialize the GitHub API client with an explicit or environment token."""
         self.api_url = "https://api.github.com"
         self.session = requests.Session()
+        auth_token = token if token is not None else self._get_token()
         self.session.headers.update(
             {
-                "Authorization": f"Bearer {self._get_token()}",
+                "Authorization": f"Bearer {auth_token}",
                 "Accept": "application/vnd.github+json",
             }
         )
@@ -332,6 +334,39 @@ class GitHubCLIClient:
             logger.info(
                 f"No valid labels to apply to PR #{pr_number} in {target_repo}."
             )
+
+    def get_pull_requests_for_commit(self, repo: str, commit_sha: str) -> List[dict]:
+        """Return pull requests associated with a commit."""
+        url = f"{self.api_url}/repos/{repo}/commits/{commit_sha}/pulls?per_page=100"
+        logger.debug(f"Request URL: {url}")
+        return self._get_paginated_json(
+            url, f"Failed to fetch pull requests for commit {commit_sha} in {repo}"
+        )
+
+    def has_successful_workflow_run(
+        self, repo: str, workflow: str, branch: str, head_sha: str
+    ) -> bool:
+        """Return whether a source SHA has a successful push run."""
+        workflow_path = quote(workflow, safe="")
+        query = urlencode(
+            {
+                "branch": branch,
+                "event": "push",
+                "status": "success",
+                "head_sha": head_sha,
+                "per_page": 1,
+            }
+        )
+        url = (
+            f"{self.api_url}/repos/{repo}/actions/workflows/{workflow_path}/runs"
+            f"?{query}"
+        )
+        logger.debug(f"Request URL: {url}")
+        data = self._get_json(
+            url,
+            f"Failed to check successful {workflow} run for {head_sha} in {repo}",
+        )
+        return bool(data.get("workflow_runs"))
 
     def get_squash_merge_commit(self, repo: str, pr_number: int) -> Optional[str]:
         """Get the squash merge commit SHA of a merged pull request."""

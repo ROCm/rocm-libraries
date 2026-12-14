@@ -18,8 +18,6 @@ For setup and the most common flags in context, see
 | `ROCKE_CPP_STRICT` | `1` (unset) | Make `cpp` backend **raise** instead of silently falling back to Python when the C++ engine cannot lower a kernel or is not found. |
 | `ROCKE_ONLINE_LIB` | path \| `none` (unset) | The shared engine (`librocke`) the `cpp` backend and the portable-IR tooling load; a named path that does not exist is an error. Unset: the one installed beside the `rocke` package. `none`: no shared engine. The name is historical (it began as the portable-IR library). |
 | `ROCKE_ARCH_DOMAIN` | `error` \| `warn` \| `off` (**warn**) | What both engines do when a kernel demands an intrinsic the committed arch-domain table (`python/rocke/core/arch/data/intrinsic_arch_domain.<flavor>.json`) says the target cannot lower. Each qualified lane has its own measured column; the LLVM24 column was produced by its matching compiler toolchain. `error` refuses the lowering with `ArchDomainError` unless the cell is waived in `arch_domain_waivers.json`; `warn` reports it as `ArchDomainWarning` and keeps lowering; `off` skips the lookup. Case and surrounding whitespace are ignored; any other value raises. The C++ engine reads it too, and refuses in `error` mode with the same message. See [`../../../TESTING.md`](../../../TESTING.md), the arch-domain gate. |
-| `ROCKE_DGRAD_VIA_FWD` | `0` (unset = on) | The direct-kernel sweep (`benchmarks/common/direct_kernel_sweep.py`) also serves a dense stride-1 dgrad with every cached forward kernel on the transposed problem (gfx950 only). `0` turns the route off. |
-| `ROCKE_TILED_TRANSPOSE` | `0` (unset = on) | Dgrad via forward runs the tiled (LDS, 16-byte) filter transpose where it is cached and cpg / kpg are multiples of 8 with fp16 / bf16; `0` always uses the per-element transpose. |
 | `ROCKE_DEBUG` | `1` (unset) | Verbose engine diagnostics during build/lowering. |
 | `ROCKE_DEBUG_LOC` | `1` (unset) | Record the Python call stack behind every op while the kernel builds, and lower it to DWARF inlining scopes, so an ATT trace maps instructions back to the source that authored them. Off by default for two reasons: it costs a stack walk per op (material on sweeps that build thousands of kernels), and populating `op.loc` **changes the emitted `.ll` bytes**, so the byte-identity gate and the IR goldens run without it. The added metadata does not change the generated ISA, so a trace captured with it on is still representative. `IRBuilder(capture_loc=True)` is the per-builder equivalent. Set it on the process that **builds** the kernel, not on the compiler; [`capture_wavescope_trace.py`](../optimization/utilities/tools/wavescope/capture_wavescope_trace.py) does that and the rest of the capture in one command. The same DWARF is what lets `rocgdb` name the authoring line behind a memory fault — see [`../development/debugging_rocgdb.md`](../development/debugging_rocgdb.md). |
 | `ROCKE_TIME` | `1` (unset) | Print phase timings for the build/lower/compile pipeline. |
@@ -36,6 +34,34 @@ For setup and the most common flags in context, see
 | Variable | Values (default) | Purpose |
 |---|---|---|
 | `ROCKE_CONV_SPLIT_K` | `auto` \| `off` \| `<n>` (**auto**) | Read by `library/benchmarks/common/benchmark_implicit_gemm_conv.py` only: forces the split-K degree of implicit-GEMM conv wgrad/dgrad combos that ask for auto (`--split-k -1`, and the resolver's degree in a sweep). The benchmark passes it to `kernels.common.conv_split_k.resolve_conv_split_k` as the explicit `override` argument; the resolver, dispatch and the kernel builders read no environment. `auto` uses the split-K cost model (`library/kernels/conv/split_k_planner.py`) on arches that have one and the CK-formula heuristic (`select_split_k_wgrad`, same module as the resolver) elsewhere. `off` (or `0`/`1`) forces no split. `<n>` (>= 2) forces that degree, held to what the kernel can build (gridDim.z budget, reduction availability, and at most 128 for the packed bf16/fp16 atomic -- wgrad moves above that to the f32 workspace when it can); any other value is an error. An explicit `--split-k` degree is never overridden. Forward conv has no split-K path. |
+
+### Direct conv sweep (benchmark-only, WIP)
+
+Read by `library/benchmarks/common/direct_kernel_sweep.py`, `benchmark_direct_conv.py`,
+`benchmark_implicit_gemm_conv.py`, `case_results.py` and `conv_fill.py` only --
+the real dispatch path (`library/dispatch/`) reads none of these, so they
+change what the *benchmark* serves/measures, not what a deployed kernel
+serves. The serving-rule group (first six) default **on**, so the benchmark's
+measured coverage currently runs ahead of what dispatch actually offers a
+caller; `=0` turns each off to measure dispatch's narrower, already-served set
+instead (promoting them to explicit `direct_plans()` parameters, off by
+default, is a larger follow-up than this documentation pass).
+
+| Variable | Values (default) | Purpose |
+|---|---|---|
+| `ROCKE_WGRAD_FOLD_N` | `0` \| `1` (**1**) | Serving rule: fold an image of `N * H` rows into the wgrad kernels cached for one image, so the cache also serves multi-image problems. `=0` restricts serving to the cached image count exactly. |
+| `ROCKE_FOLD_1D` | `0` \| `1` (**1**) | Serving rule: fold a 1xN layer into the cached width-1 (unfolded) wgrad tiles. `=0` turns the fold off. |
+| `ROCKE_WGRAD_EXCHANGE_HW` | `0` \| `1` (**1**) | Serving rule: serve an Nx1 problem with the H/W-exchanged cached 1xN wgrad kernels (see `exchanged_hw_problem`). `=0` turns it off. |
+| `ROCKE_DGRAD_VIA_FWD` | `0` \| `1` (**1**) | Serving rule: serve a dense stride-1 dgrad with every cached forward kernel as well (`dgrad_via_fwd_plans`). `=0` turns it off. |
+| `ROCKE_TILED_TRANSPOSE` | `0` \| `1` (**1**) | Serving rule: run the dgrad-via-forward filter transpose in its tiled form where one is cached. `=0` turns it off. |
+| `ROCKE_RR_WFMT_DG` | `0` \| `1` (**1**) | Serving rule: cache the rows-in-registers forward's weight-format helper in its dgrad-via-forward (`dg`) form where that helper is cached. `=0` turns it off. |
+| `ROCKE_VERIFY_POISON` | `<byte>` (**0**) | Diagnostic (`benchmark_direct_conv.py`): fills the output buffer with this byte before a plan runs, so a plan that skips part of its output fails verification instead of passing on zeros. |
+| `ROCKE_POISON_OUT` | `1` (unset) | Diagnostic (`benchmark_implicit_gemm_conv.py`): fills the output with `0xFF` instead of zero before a verified run, so a kernel that leaves output elements unwritten (e.g. dgrad zero residues) fails verification. |
+| `ROCKE_ONE_LAUNCH` | `1` (unset) | WIP (L64, Python only; `benchmark_direct_conv.py`): also runs the rows-in-registers (`rr`) family as one launch instead of its usual two. The tiled wgrad L64 cells always do. |
+| `ROCKE_WGRAD_HONEST` | `1` (unset) | WIP (`benchmark_direct_conv.py`): times a 16-bit wgrad the way the provider actually runs it -- the f32-to-16-bit cast into dW on every call, timed as part of the call, instead of excluded. |
+| `ROCKE_WGRAD_HONEST_SKIP` | comma list of `zero`,`cast` (unset) | WIP probe (`benchmark_direct_conv.py`), only with `ROCKE_WGRAD_HONEST=1`: drops the named part of the honest-timing path for isolation; verification fails without the cast. |
+| `ROCKE_RUNNERS_UP` | `<n>` (**2**) | `case_results.py`: how many runner-up kernels (by TFLOPS) a benchmark case keeps alongside the winner; a two-step search can keep more (e.g. `64`). Only the winner's identity is reliable at three significant digits -- the runner-up columns exist to show that several instances tie, not to name a second-best kernel. |
+| `ROCKE_FILL_NORMAL` | `<sigma>` (unset) | `conv_fill.py`: every `U(-1, 1)` data draw of the conv benchmarks becomes `N(0, sigma)` instead (`sigma = 0.577` matches `U(-1, 1)`'s variance). Set by environment so sub-sweeps `benchmark_conv_compare.py` spawns inherit it. |
 
 ## hipDNN provider
 

@@ -8,7 +8,7 @@ variants:
   - {arch: gfx950, encoding: "OCP e5m2"}
   - {arch: gfx1201, encoding: "OCP e5m2"}
   - {arch: gfx12-generic, encoding: "OCP e5m2"}
-status: on develop
+status: implemented
 related: [platform/python/rocke/helpers/quant.py, platform/python/rocke/core/ir.py, platform/python/rocke/numeric/fp8.py]
 ---
 

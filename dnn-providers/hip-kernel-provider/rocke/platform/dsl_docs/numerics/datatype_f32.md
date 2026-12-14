@@ -5,7 +5,7 @@ family: float
 bits: [32]
 variants:
   - {arch: all, encoding: "IEEE 754 binary32"}
-status: on develop
+status: implemented
 related: [platform/python/rocke/core/ir.py, platform/python/rocke/core/lower_llvm.py, library/kernels/common/_lse_store.py, library/kernels/common/_sdpa_padding_mask.py]
 ---
 

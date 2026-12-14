@@ -680,12 +680,14 @@ def test_strided_dgrad_flex_plans_through_the_cache(
 
 def test_aot_grid_counts(flex_grid):
     """3372 forward and 56 dgrad flex identities over both dtypes, and the
-    helpers they need: 6 filter transposes (2 per-element + 4 tiled) and 14
-    split-C folds (8 + the new degrees 3 / 6 / 8 / 12 / 16)."""
+    helpers they need: 30 filter transposes (the tiled ones of the non-wt
+    strided dgrads, and per filter of a stride-1 forward cell the per-element
+    and tiled ones of dgrad via forward) and 14 split-C folds (8 + the new
+    degrees 3 / 6 / 8 / 12 / 16)."""
     seen, _ = flex_grid
     assert len(seen[_FWD]) == 3372
     assert len(seen[_DGRAD]) == 56
-    assert len(seen[_TRANSPOSE]) == 6
+    assert len(seen[_TRANSPOSE]) == 30
     assert len(seen[_SPLIT_REDUCE]) == 14
 
 
@@ -785,8 +787,13 @@ def test_aot_grid_jobs_round_trip(flex_grid):
     assert len(by_class) >= 40
     for job in by_class.values():
         assert direct_job_for_identity(job.identity).identity == job.identity
-    # the helpers too
+    # the helpers too (the transposes of square filters: the grid's caps rows
+    # of the non-square ones are forward rows, which the lookup does not use)
     for job in jobs:
+        if job.identity.algorithm == _TRANSPOSE and (
+            job.identity.filter_h != job.identity.filter_w
+        ):
+            continue
         if job.identity.algorithm in (_TRANSPOSE, _SPLIT_REDUCE):
             assert direct_job_for_identity(job.identity).identity == job.identity
 

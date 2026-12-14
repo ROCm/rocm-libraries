@@ -24,10 +24,12 @@ a whole-file entry's file is in CI, or a case entry's file has left CI) always
 fails the check. An expired entry of any kind fails a change that touches it
 (its lines here, or its test file); other expired entries are reported as
 warnings, so one record reaching its date does not turn an unrelated pull
-request, or develop, red. No CI job passes ``--strict-expiry``, which fails on
-every expired entry: the rocKE merge monitor's daily run, outside this
-repository, does (TESTING.md). An expired quarantine keeps its test held out,
-and its skip reason says it has expired, until someone re-decides it.
+request, or develop, red. ``--strict-expiry`` fails on every expired entry,
+but no CI job passes it yet: a scheduled report of expired entries in this
+repository, which never fails a build, is tracked by AICK-3631, and until it
+lands expired entries are re-decided at each expiry wave (TESTING.md). An
+expired quarantine keeps its test held out, and its skip reason says it has
+expired, until someone re-decides it.
 
 A pending entry waits on a lane ticket (:class:`LaneTicket`, listed in
 ``LANE_TICKETS``): the issue that tracks one lane's entries and the one date,
@@ -94,8 +96,8 @@ compiler is one of them. The pytest roots of ``QUARANTINE_TREES`` skip it with
 the reason ``quarantined: <issue>`` (``rocke.tests.quarantine``), so it stays
 visible in every report; ``ROCKE_QUARANTINE=ignore`` runs it anyway. Rules
 stricter than a pending entry's hold it: its expiry is at most
-``QUARANTINE_MAX_DAYS`` away, and at most ``QUARANTINE_CAP`` entries may be
-quarantined at once.
+``QUARANTINE_MAX_DAYS`` away, and the registry may hold out at most
+``QUARANTINE_CAP`` tests at once (:func:`held_out_test_count`).
 
     QuarantinedTest(
         test_id="platform/tests/test_example.py::test_case[gfx942]",
@@ -115,6 +117,7 @@ from __future__ import annotations
 
 import datetime
 import re
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -149,9 +152,12 @@ __all__ = [
     "MeasuredBudget",
     "PendingTest",
     "QuarantinedTest",
+    "held_out_test_count",
     "measured_budget_kernels",
+    "measured_budget",
     "measured_scratch_allowance",
     "python_files_under_test_roots",
+    "quarantine_entries",
     "quarantined_test",
     "tree_test_files",
     "utc_today",
@@ -170,25 +176,18 @@ QUARANTINE_MAX_DAYS = 30
 ISSUE_PATTERN = re.compile(r"[A-Z][A-Z0-9]+-[0-9]+|ROCm/[A-Za-z0-9._-]+#[0-9]+")
 
 
-# The reasons the attention backward test files wait (AICK-3259).
-_BACKWARD_TOO_SLOW = (
-    "too slow for rocke_library_attention_bwd_cpu_pytest and a pull-request "
-    "tier until its slow tests are cut down (AICK-3218)"
+# The reasons the attention backward test files wait.
+_BACKWARD_COMPREHENSIVE = (
+    "exhaustive or tuning checks: registered only in the comprehensive-tier "
+    "attention backward entries (rocke_library_attention_bwd_comprehensive_pytest "
+    "and rocke_library_attention_bwd_gpu_exhaustive_pytest); no scheduled job "
+    "runs that tier yet"
 )
-_BACKWARD_GPU_ONLY = (
-    "every case needs a GPU, and the attention backward gfx942 GPU entry is not "
-    "registered yet"
-)
-_BACKWARD_UNRECORDED_SKIPS = (
-    "some of its cases skip on every CI runner with no recorded lane (parameter "
-    "cases that never apply, or resource-gate cases off the gate's toolchain); "
-    "it joins rocke_library_attention_bwd_cpu_pytest once those cases are "
-    "removed or recorded"
-)
-_BACKWARD_DEVICE_CASES = (
-    "its device cases need a GPU: rocke_library_attention_bwd_cpu_pytest deselects "
-    "them (-m 'not gpu'), and the attention backward gfx942 GPU entry is not "
-    "registered yet"
+_BACKWARD_EXHAUSTIVE_CASES = (
+    "its exhaustive cases (levers, twins and tuning values the shipped dispatch "
+    "does not reach) are deselected in the pull-request entries "
+    "(-m 'not exhaustive'); the comprehensive-tier attention backward entries "
+    "run them"
 )
 _BACKWARD_SOURCE_LAYOUT = (
     "it checks the backward compile cache, whose source roots and source hash "
@@ -198,29 +197,21 @@ _BACKWARD_SOURCE_LAYOUT = (
 )
 _BACKWARD_EXHAUSTIVE = (
     "in the exhaustive cohort (library/tests/_affordable_lane.py): too slow for a "
-    "pull-request tier; the attention backward CTest entries add a sample of it "
-    "to the standard tier"
+    "pull-request tier; rocke_library_attention_bwd_comprehensive_pytest runs a "
+    "covering sample of it"
+)
+_BACKWARD_DEBUG_CONFIG_DEVICE_CASES = (
+    "its device cases of the debug configuration run in no entry: "
+    "rocke_library_attention_bwd_gpu_pytest runs only the shipped configuration "
+    "(ROCKE_BWD_CONFIG=default), and rocke_library_attention_bwd_cpu_pytest, "
+    "which on a supported device collects every distinct configuration "
+    "(ROCKE_BWD_CONFIG unset), deselects device cases (-m 'not gpu'); no tier "
+    "runs the debug configuration on a device yet"
 )
 _BACKWARD_DEVICE_TWINS = (
     "per-lever device twins of the backward kernel, left out of the attention "
     "backward GPU entry; they need a GPU run on gfx942 and gfx950 first"
 )
-# Where the backward resource gate names its reference toolchain.
-_RESOURCE_GATE_TOOLCHAIN = (
-    "the resource gate's reference toolchain (GATE_FLAVOR and GATE_COMGR_ROCM, "
-    "library/tests/_attention_bwd_resources.py)"
-)
-
-
-def _with_pinned_resource_gate(reason: str) -> str:
-    """``reason`` of a backward file whose resource-gate cases skip off the
-    gate's reference toolchain until its pin's issue (``_PINNED_RESOURCE_GATE``)
-    removes the pin, saying so."""
-    return (
-        f"{reason}; its resource-gate cases count only on {_RESOURCE_GATE_TOOLCHAIN} "
-        f"and skip on any other compiler until {_PINNED_RESOURCE_GATE.issue} "
-        "unpins them"
-    )
 
 
 def _require_test_path(kind: str, path: str) -> None:
@@ -471,19 +462,21 @@ class Compilers:
 
 @dataclass(frozen=True)
 class MeasuredBudget:
-    """The scratch bytes one test allows one kernel on some compilers, pending a
-    retune. What the bytes bound is the test's own check: total spill, or spill
-    above a reference build of the same kernel."""
+    """The scratch bytes, or the spilled SGPRs, one test allows one kernel on
+    some compilers, pending a retune. What the bytes bound is the test's own
+    check: total spill, or spill above a reference build of the same kernel.
+    ``sgpr_spills`` counts SGPRs spilled to VGPR lanes without scratch."""
 
     path: str
     kernel_name: str
     scratch_bytes: int
-    # The compilers the bytes were measured on; on any other the allowance is 0.
+    # The compilers the counts were measured on; on any other the allowance is 0.
     compilers: Compilers
     reason: str
     team: str
     issue: str
     expires: str
+    sgpr_spills: int = 0
 
     def __post_init__(self) -> None:
         _require_test_path("MeasuredBudget", self.path)
@@ -492,14 +485,17 @@ class MeasuredBudget:
                 f"MeasuredBudget failed - path={self.path!r}, kernel_name is empty, "
                 "expected the exact kernel name"
             )
-        if (
-            isinstance(self.scratch_bytes, bool)
-            or not isinstance(self.scratch_bytes, int)
-            or self.scratch_bytes <= 0
-        ):
+        for name in ("scratch_bytes", "sgpr_spills"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ValueError(
+                    f"MeasuredBudget failed - kernel_name={self.kernel_name!r}, "
+                    f"{name}={value!r}, expected a non-negative integer"
+                )
+        if not self.scratch_bytes and not self.sgpr_spills:
             raise ValueError(
                 f"MeasuredBudget failed - kernel_name={self.kernel_name!r}, "
-                f"scratch_bytes={self.scratch_bytes!r}, expected a positive integer"
+                "scratch_bytes=0, sgpr_spills=0, expected a positive count"
             )
         if not isinstance(self.compilers, Compilers):
             raise TypeError(
@@ -528,9 +524,10 @@ QUARANTINE_TREES: tuple[str, ...] = (
     "library/tests",
     "platform/python/rocke/tests/helpers/tiling",
 )
-# At most this many entries are quarantined at once, so quarantine cannot
-# become the backlog: at the cap, a new entry needs one cleared first. An entry
-# that names several tests or cases of one defect counts once.
+# At most this many tests are held out by quarantine at once
+# (held_out_test_count), so quarantine cannot become the backlog: at the cap, a
+# new quarantine needs a held-out test cleared first. An entry that names
+# several tests of a class counts each of them.
 QUARANTINE_CAP = 10
 # A quarantined test's skip reason: this, then its issue.
 QUARANTINE_SKIP_PREFIX = "quarantined: "
@@ -546,7 +543,7 @@ class QuarantinedTest:
     pytest node name of a test function: ``...::test_x[gfx942]`` names one
     parameter of ``test_x``, ``...::test_x`` (or ``...::TestX::test_x``) all of
     them. A class alone is refused: one entry would hold out every test in it,
-    and ``QUARANTINE_CAP`` counts entries. ``tests`` names test functions of a
+    which ``QUARANTINE_CAP`` could not count. ``tests`` names test functions of a
     class ``test_id`` names: ``("test_a", "test_b")`` on ``...::TestX`` holds
     out ``TestX::test_a`` and ``TestX::test_b``, one record for one defect
     across several tests of one class. One entry holds out each test (see
@@ -604,8 +601,8 @@ class QuarantinedTest:
             raise ValueError(
                 f"QuarantinedTest failed - test_id={self.test_id!r}, expected a "
                 "test function or one of its cases, or a class with the tests it "
-                "holds out; a class alone would hold out every test in it as one "
-                "entry of QUARANTINE_CAP"
+                "holds out; a class alone would hold out every test in it, which "
+                "QUARANTINE_CAP cannot count"
             )
         if len(set(self.tests)) != len(self.tests):
             raise ValueError(
@@ -730,12 +727,41 @@ def _names_case(test: str, node_name: str) -> bool:
     )
 
 
-def quarantined_test(path: str, node_name: str) -> QuarantinedTest | None:
-    """The ``QUARANTINED`` entry for the pytest item ``node_name`` of the test
-    file ``path`` (relative to the rocke directory), or None. No two entries
-    overlap (:meth:`QuarantinedTest.overlaps`; the registry check refuses
-    them), so at most one covers the item."""
-    return next((entry for entry in QUARANTINED if entry.covers(path, node_name)), None)
+def quarantined_test(
+    path: str,
+    node_name: str,
+    *,
+    quarantined: Sequence[QuarantinedTest] | None = None,
+) -> QuarantinedTest | None:
+    """The entry of ``quarantined`` (None: ``QUARANTINED``) for the pytest
+    item ``node_name`` of the test file ``path`` (relative to the rocke
+    directory), or None. No two entries overlap
+    (:meth:`QuarantinedTest.overlaps`; the registry check refuses them), so at
+    most one covers the item."""
+    return next(
+        (
+            entry
+            for entry in quarantine_entries(quarantined)
+            if entry.covers(path, node_name)
+        ),
+        None,
+    )
+
+
+def quarantine_entries(
+    quarantined: Sequence[QuarantinedTest] | None = None,
+) -> Sequence[QuarantinedTest]:
+    """``quarantined``, or the registry's ``QUARANTINED`` when it is None: the
+    entries a quarantine lookup searches."""
+    return QUARANTINED if quarantined is None else quarantined
+
+
+def held_out_test_count(entries: Iterable[QuarantinedTest]) -> int:
+    """How many tests ``entries`` hold out, the number ``QUARANTINE_CAP``
+    limits: each test function or case an entry names
+    (:attr:`QuarantinedTest.test_nodes`), so an entry that names several
+    tests of a class counts each of them."""
+    return sum(len(entry.test_nodes) for entry in entries)
 
 
 def _waiting(
@@ -759,15 +785,13 @@ def _waiting_tests(
     return tuple(ticket.waiting(path, reason, team, node=node) for node in nodes)
 
 
-# The attention backward files outside its CPU entry: the GPU entry, not
-# registered yet, and the files too slow for a pull-request tier.
+# The attention backward device twins left out of its GPU entries.
 _ATTENTION_BWD_ENTRIES = LaneTicket("AICK-3259", TICKET, "2026-12-31")
-# The counted compiler gate, pinned to the resource gate's reference toolchain
-# until the issue unpins it.
-_PINNED_RESOURCE_GATE = LaneTicket("AICK-3320", TICKET, "2027-02-15")
 # The cases that take torch tensors or capture a graph, until they run without
 # torch.
 _TORCH_CASES = LaneTicket("AICK-3408", TICKET, "2027-01-08")
+# The runtime's torch interop cases.
+_RUNTIME_TORCH_INTEROP = LaneTicket("AICK-3409", TICKET, "2027-01-08")
 # The device cases that need a gfx950 GPU.
 _GFX950_RUNNERS = LaneTicket("AICK-3411", RUNNER_HARDWARE, "2027-02-09")
 # The device cases that need another GPU no pull-request runner has: gfx1250,
@@ -784,8 +808,8 @@ _SOURCE_CHECKOUT = LaneTicket("AICK-3470", SOURCE_TREE, "2027-01-22")
 _SCHEDULED_TIERS = LaneTicket("AICK-3471", TICKET, "2027-01-15")
 LANE_TICKETS: tuple[LaneTicket, ...] = (
     _ATTENTION_BWD_ENTRIES,
-    _PINNED_RESOURCE_GATE,
     _TORCH_CASES,
+    _RUNTIME_TORCH_INTEROP,
     _GFX950_RUNNERS,
     _OTHER_RUNNERS,
     _BUILD_VARIANT_TOOLS,
@@ -796,113 +820,55 @@ LANE_TICKETS: tuple[LaneTicket, ...] = (
 
 PENDING: tuple[PendingTest, ...] = (
     *_waiting(
-        _ATTENTION_BWD_ENTRIES,
-        _BACKWARD_TOO_SLOW,
+        _SCHEDULED_TIERS,
+        _BACKWARD_COMPREHENSIVE,
         _LIBRARY,
-        "library/tests/dispatch/attention_bwd/test_tuning_registry.py",
+        "library/tests/test_attention_bwd_access.py",
         "library/tests/test_attention_bwd_dq_levers.py",
+        "library/tests/test_attention_bwd_exhaustive_sample.py",
+        "library/tests/test_attention_bwd_hsaco_cache.py",
+        "library/tests/test_attention_bwd_mutations.py",
         "library/tests/test_attention_bwd_perf_gate.py",
         "library/tests/test_attention_bwd_rocke_arm.py",
+        "library/tests/test_attention_bwd_stage_sample.py",
         "library/tests/test_attention_bwd_sweep.py",
+        "library/tests/test_attention_bwd_unified_mutations.py",
         "library/tests/test_attention_bwd_xt.py",
         whole_file=True,
     ),
     *_waiting(
-        _ATTENTION_BWD_ENTRIES,
-        _BACKWARD_GPU_ONLY,
+        _SCHEDULED_TIERS,
+        _BACKWARD_EXHAUSTIVE_CASES,
         _LIBRARY,
-        "library/tests/test_attention_bwd_dispatch_numeric.py",
-        "library/tests/test_attention_bwd_mutations.py",
+        "library/tests/test_attention_bwd_aux.py",
+        "library/tests/test_attention_bwd_mirror.py",
         "library/tests/test_attention_bwd_numeric.py",
-        "library/tests/test_attention_bwd_unified_mutations.py",
-        "library/tests/test_attention_bwd_unified_numeric.py",
         "library/tests/test_attention_dense_bwd_numeric.py",
-        "library/tests/test_lse_store_numeric.py",
-        whole_file=True,
     ),
+    # Named per test: a record cannot name the debug parameters alone, so these
+    # also cover the same tests' default-configuration cases, which
+    # rocke_library_attention_bwd_gpu_pytest runs.
     *_waiting_tests(
-        _ATTENTION_BWD_ENTRIES,
-        _BACKWARD_DEVICE_CASES,
-        _LIBRARY,
-        "library/tests/test_attention_bwd_addr.py",
-        "test_probe_on_device_matches_numpy",
-    ),
-    *_waiting_tests(
-        _ATTENTION_BWD_ENTRIES,
-        _BACKWARD_DEVICE_CASES,
-        _LIBRARY,
-        "library/tests/test_attention_bwd_band.py",
-        "test_probe_on_device_matches_host",
-    ),
-    *_waiting_tests(
-        _ATTENTION_BWD_ENTRIES,
-        _BACKWARD_DEVICE_CASES,
+        _SCHEDULED_TIERS,
+        _BACKWARD_DEBUG_CONFIG_DEVICE_CASES,
         _LIBRARY,
         "library/tests/test_attention_bwd_fwd_chain.py",
         "test_chain_dropped_dead_row_select_gives_nan",
         "test_chain_lse_in_log2_units_is_detected",
-        "test_current_forward_reproduces_the_fixture",
         "test_frozen_fixture",
         "test_lse_store_forward_chain",
         "test_probe_forward_chain",
     ),
     *_waiting_tests(
-        _ATTENTION_BWD_ENTRIES,
-        _BACKWARD_DEVICE_CASES,
+        _SCHEDULED_TIERS,
+        _BACKWARD_DEBUG_CONFIG_DEVICE_CASES,
         _LIBRARY,
         "library/tests/test_attention_bwd_noatomic.py",
         "test_slice_store_forms_agree",
         "test_slices_pass_and_repeat_bitwise",
     ),
-    *_waiting_tests(
-        _ATTENTION_BWD_ENTRIES,
-        _BACKWARD_DEVICE_CASES,
-        _LIBRARY,
-        "library/tests/test_attention_bwd_paged_guard.py",
-        "test_negative_control_without_the_guard",
-        "test_out_of_range_block_ids_are_never_dereferenced",
-        "test_valid_tables_are_unchanged_by_the_guard",
-    ),
-    *_waiting_tests(
-        _ATTENTION_BWD_ENTRIES,
-        _BACKWARD_DEVICE_CASES,
-        _LIBRARY,
-        "library/tests/test_attention_bwd_run.py",
-        "test_run_allocates_nothing",
-    ),
-    *_waiting_tests(
-        _ATTENTION_BWD_ENTRIES,
-        _BACKWARD_DEVICE_CASES,
-        _LIBRARY,
-        "library/tests/test_attention_bwd_sinks.py",
-        "test_atomic_probe_on_device",
-    ),
     *_waiting(
-        _ATTENTION_BWD_ENTRIES,
-        _with_pinned_resource_gate(_BACKWARD_TOO_SLOW),
-        _LIBRARY,
-        "library/tests/test_attention_bwd.py",
-        "library/tests/test_attention_bwd_mirror.py",
-        whole_file=True,
-    ),
-    *_waiting(
-        _ATTENTION_BWD_ENTRIES,
-        _BACKWARD_UNRECORDED_SKIPS,
-        _LIBRARY,
-        "library/tests/test_attention_bwd_lds.py",
-        whole_file=True,
-    ),
-    *_waiting(
-        _ATTENTION_BWD_ENTRIES,
-        _with_pinned_resource_gate(_BACKWARD_UNRECORDED_SKIPS),
-        _LIBRARY,
-        "library/tests/test_attention_bwd_access.py",
-        "library/tests/test_attention_bwd_aux.py",
-        "library/tests/test_attention_dense_bwd_ir.py",
-        whole_file=True,
-    ),
-    *_waiting(
-        _ATTENTION_BWD_ENTRIES,
+        _SCHEDULED_TIERS,
         _BACKWARD_EXHAUSTIVE,
         _LIBRARY,
         "library/tests/test_attention_bwd_agpr_probe.py",
@@ -913,12 +879,6 @@ PENDING: tuple[PendingTest, ...] = (
         "library/tests/test_attention_bwd_valu.py",
         "library/tests/test_attention_bwd_xt_probe.py",
         "library/tests/test_barrier_fence_parity_emit.py",
-        whole_file=True,
-    ),
-    *_waiting(
-        _ATTENTION_BWD_ENTRIES,
-        _with_pinned_resource_gate(_BACKWARD_EXHAUSTIVE),
-        _LIBRARY,
         "library/tests/test_attention_bwd_barrier_fence.py",
         "library/tests/test_attention_bwd_dq.py",
         "library/tests/test_attention_bwd_dq_sched.py",
@@ -940,21 +900,7 @@ PENDING: tuple[PendingTest, ...] = (
         "library/tests/test_attention_bwd_sched_numeric.py",
         "library/tests/test_attention_bwd_split_numeric.py",
         "library/tests/test_attention_bwd_valu_numeric.py",
-        whole_file=True,
-    ),
-    *_waiting(
-        _ATTENTION_BWD_ENTRIES,
-        _with_pinned_resource_gate(_BACKWARD_DEVICE_TWINS),
-        _LIBRARY,
         "library/tests/test_attention_bwd_tiles_numeric.py",
-        whole_file=True,
-    ),
-    _PINNED_RESOURCE_GATE.waiting(
-        "library/tests/gates/attention_bwd_counted_compiler_gate.py",
-        f"the counted compiler gate keeps {_RESOURCE_GATE_TOOLCHAIN}: on any other "
-        "compiler its preflight skips every case until "
-        f"{_PINNED_RESOURCE_GATE.issue} unpins it",
-        _LIBRARY,
         whole_file=True,
     ),
     *_waiting(
@@ -967,9 +913,31 @@ PENDING: tuple[PendingTest, ...] = (
     ),
     *_waiting(
         _TORCH_CASES,
+        "its torch-caller cases bind torch GPU tensors, as the production callers do, "
+        "and skip without torch (the DeviceArray cases run)",
+        _LIBRARY,
+        "library/tests/sdpa/test_dense_sdpa_numeric.py",
+        "library/tests/sdpa/test_unified_sdpa_numeric.py",
+    ),
+    *_waiting(
+        _TORCH_CASES,
         "its graph-replay case captures through torch and skips without it",
         _LIBRARY,
         "library/tests/test_attention_unified_lse_numeric.py",
+    ),
+    *_waiting(
+        _TORCH_CASES,
+        "its torch-caller cases (graph replay, the concurrent workspace on torch "
+        "streams and in graphs, the prepared decode lifecycle under graph capture) "
+        "take torch tensors and skip without torch; their device-array ports run",
+        _LIBRARY,
+        "library/tests/test_strided_kv_decode_numeric.py",
+    ),
+    _TORCH_CASES.waiting(
+        "library/tests/test_strided_kv_decode.py",
+        "its torch-caller case binds torch tensors, as the production callers do, "
+        "and skips without torch (the DeviceArray case runs)",
+        _LIBRARY,
     ),
     _TORCH_CASES.waiting(
         "library/tests/test_attention_builds.py",
@@ -1006,6 +974,13 @@ PENDING: tuple[PendingTest, ...] = (
         "comprehensive-tier entry",
         _LIBRARY,
         node="TestNongroupedF32Gpu::test_sweep_candidates",
+    ),
+    _SCHEDULED_TIERS.waiting(
+        "library/tests/test_conv_gfx950_wip_cells_numeric.py",
+        "it builds about 900 conv kernels and needs gfx950: it runs only in "
+        "rocke_library_conv_gfx950_wip_gpu_pytest, a comprehensive-tier entry",
+        _LIBRARY,
+        whole_file=True,
     ),
     _SCHEDULED_TIERS.waiting(
         "library/tests/test_attention_tiled_cache_key.py",
@@ -1072,11 +1047,11 @@ PENDING: tuple[PendingTest, ...] = (
         _PLATFORM,
         node="TestNumericVerification::test_moe_e2e_forward",
     ),
-    _SOURCE_CHECKOUT.waiting(
-        "library/tests/test_attention_bwd_hsaco_cache.py",
-        _BACKWARD_SOURCE_LAYOUT,
-        _LIBRARY,
-        whole_file=True,
+    *_waiting(
+        _RUNTIME_TORCH_INTEROP,
+        "its torch cases exercise the runtime's torch interop and skip without torch",
+        _PLATFORM,
+        "platform/tests/runtime/test_device_array.py",
     ),
     _SOURCE_CHECKOUT.waiting(
         "library/tests/test_attention_bwd_compile.py",
@@ -1130,6 +1105,13 @@ PENDING: tuple[PendingTest, ...] = (
         _PLATFORM,
         "platform/tests/tools/test_make_pyenv.py",
     ),
+    _SOURCE_CHECKOUT.waiting(
+        "platform/tests/portable_ir/test_portable_ir.py",
+        "it carries the integration marker, which the installed entries deselect "
+        "with -m 'not integration'; run_all.py runs it",
+        _PLATFORM,
+        node="test_parity_matrix",
+    ),
     *_waiting(
         _SOURCE_CHECKOUT,
         "every test carries the integration marker (pytestmark), which the installed "
@@ -1146,6 +1128,7 @@ PENDING: tuple[PendingTest, ...] = (
         "runs them",
         _PLATFORM,
         "platform/python/rocke/portable_ir/tests/test_freshness.py",
+        "platform/python/rocke/portable_ir/tests/test_recording_builder.py",
         "platform/python/rocke/tests/helpers/tiling/mma/test_mma_dtypes.py",
         "platform/python/rocke/tests/helpers/tiling/mma/test_mma_issuable_pairs.py",
         "platform/python/rocke/tests/helpers/tiling/mma/test_mma_issue.py",
@@ -1254,6 +1237,7 @@ PENDING: tuple[PendingTest, ...] = (
         "(rocke_library_engine) skip in CI, whose build's Python has no pybind11 to "
         "build it",
         _LIBRARY,
+        "library/tests/test_attention_dense_gfx950_binding.py",
         "library/tests/test_dgrad_stem_wmma.py",
         "library/tests/test_direct_dgrad_wmma.py",
         "library/tests/test_direct_dw_fwd_wmma.py",
@@ -1597,6 +1581,7 @@ PENDING: tuple[PendingTest, ...] = (
         _PLATFORM,
         "platform/tests/instances/test_flatmm_numeric.py",
         "platform/tests/instances/test_gfx950_grouped_gemm.py",
+        "platform/tests/numeric/test_gfx950_gemm_cshuffle_aliased_numeric.py",
         "platform/tests/numeric/test_warp_shuffle_xor_dpp_numeric.py",
     ),
     *_waiting(
@@ -1672,9 +1657,35 @@ _COMPILER_20 = "ROCm 7.1 (AMD clang 20.0.0git, roc-7.1.0 25425)"
 _LLVM_24_CI_COMMIT = "1c9b04d70bd8"
 _LLVM_24_THEROCK_38FAAE6_COMMIT = "d196b6e0be62"
 _LLVM_24_ROCM_INSTALL_COMMIT = "d6f6cb691863"
+# The LLVM 24 build of the ROCm 10.2 release (the 10.1 release ships the one above).
+_LLVM_24_ROCM_10_2_COMMIT = "bdc35841c97f"
 _COMPILER_24 = f"AMD clang 24.0.0git (llvm-project {_LLVM_24_CI_COMMIT})"
 _LLVM_20 = Compilers(llvm_major=20)
 _LLVM_24 = Compilers(llvm_major=24)
+# CI's current LLVM 24 build (TheRock 38faae63e02b; ROCm 10.3).
+_LLVM_24_THEROCK_38FAAE6 = Compilers(
+    llvm_major=24, llvm_commits=(_LLVM_24_THEROCK_38FAAE6_COMMIT,)
+)
+# The LLVM 24 builds of the ROCm 10.1 and 10.2 releases. A kernel measured on several
+# builds gets one record per build, each with that build's own count.
+_LLVM_24_ROCM_10_1 = Compilers(
+    llvm_major=24, llvm_commits=(_LLVM_24_ROCM_INSTALL_COMMIT,)
+)
+_LLVM_24_ROCM_10_2 = Compilers(llvm_major=24, llvm_commits=(_LLVM_24_ROCM_10_2_COMMIT,))
+_BWD_ACCESS = "library/tests/test_attention_bwd_access.py"
+_DENSE_BWD_IR = "library/tests/test_attention_dense_bwd_ir.py"
+_BWD_MIRROR = "library/tests/test_attention_bwd_mirror.py"
+_BWD_DQ = "library/tests/test_attention_bwd_dq.py"
+_BWD_DQ_SCHED = "library/tests/test_attention_bwd_dq_sched.py"
+_BWD_RING_SCHED = "library/tests/test_attention_bwd_ring_sched.py"
+# The cases of the exhaustive backward gate tests that the comprehensive
+# entry's covering sample (test_attention_bwd_exhaustive_sample.py) runs. The
+# full exhaustive tests find more on this build; they run in no CI entry.
+_BWD_SAMPLED_GATE = (
+    "the non-default dQ and schedule values of the exhaustive backward resource "
+    "gate, in the cases its covering sample runs: CI's LLVM 24 build "
+    f"(llvm-project {_LLVM_24_THEROCK_38FAAE6_COMMIT}) spills this many bytes"
+)
 # The issue that tracks the spill retunes, and the one date by which every
 # measured budget is re-decided.
 _SPILL_RETUNE_ISSUE = "AICK-3472"
@@ -1697,6 +1708,27 @@ def _measured(
             _SPILL_RETUNE_EXPIRES,
         )
         for kernel_name, scratch_bytes in allowances
+    )
+
+
+def _measured_sgpr_spills(
+    path: str, compilers: Compilers, reason: str, *allowances: tuple[str, int]
+) -> tuple[MeasuredBudget, ...]:
+    """One spill-retune budget per ``(kernel name, spilled SGPRs)`` without
+    scratch, all for one reason."""
+    return tuple(
+        MeasuredBudget(
+            path,
+            kernel_name,
+            0,
+            compilers,
+            reason,
+            _LIBRARY,
+            _SPILL_RETUNE_ISSUE,
+            _SPILL_RETUNE_EXPIRES,
+            sgpr_spills=sgpr_spills,
+        )
+        for kernel_name, sgpr_spills in allowances
     )
 
 
@@ -1802,6 +1834,129 @@ MEASURED_BUDGETS: tuple[MeasuredBudget, ...] = (
             12,
         ),
     ),
+    *_measured(
+        _DENSE_BWD_IR,
+        _LLVM_24_THEROCK_38FAAE6,
+        "gfx942 bf16 d128 dense backward split dQ kernels of the golden dense "
+        "instances: CI's LLVM 24 build (llvm-project "
+        f"{_LLVM_24_THEROCK_38FAAE6_COMMIT}) holds them at 256 arch VGPRs and "
+        "spills this many bytes",
+        ("rocke_attn_dense_bwd_dq_bf16_d128_bshd_sq256_sk256_hq8_hk2_causaltl", 84),
+        (
+            "rocke_attn_dense_bwd_dq_bf16_d128_bshd_sq256_sk256_hq8_hk2_causaltl_30433b78db",
+            144,
+        ),
+        (
+            "rocke_attn_dense_bwd_dq_bf16_d128_bshd_sq256_sk256_hq8_hk2_causaltl_b2_bedd9a13a1",
+            84,
+        ),
+        (
+            "rocke_attn_dense_bwd_dq_bf16_d128_bshd_sq256_sk256_hq8_hk2_causaltl_ce08fa13f1",
+            52,
+        ),
+        (
+            "rocke_attn_dense_bwd_dq_bf16_d128_bshd_sq256_sk256_hq8_hk2_causaltl_e1452a710f",
+            144,
+        ),
+        (
+            "rocke_attn_dense_bwd_dq_bf16_d128_bshd_sq256_sk256_hq8_hk2_win63x0tl_1db0306f3a",
+            36,
+        ),
+    ),
+    *_measured(
+        _BWD_DQ,
+        _LLVM_24_THEROCK_38FAAE6,
+        f"gfx942 d128 split dQ kernels: {_BWD_SAMPLED_GATE}",
+        ("rocke_attn_bwd_dq_bf16_d128_thd_none_sv1_0406d70c22", 12),
+        ("rocke_attn_bwd_dq_bf16_d128_thd_none_sv1_7957efd87e", 12),
+        ("rocke_attn_bwd_dq_bf16_d128_thd_none_sv1_ace0e44d0b", 12),
+        ("rocke_attn_bwd_dq_fp16_d128_batched_band_sv8_0406d70c22", 100),
+        ("rocke_attn_bwd_dq_fp16_d128_batched_band_sv8_7957efd87e", 100),
+        ("rocke_attn_bwd_dq_fp16_d128_batched_band_sv8_ace0e44d0b", 100),
+    ),
+    *_measured(
+        _BWD_DQ_SCHED,
+        _LLVM_24_THEROCK_38FAAE6,
+        f"gfx942 d128 split dQ kernels: {_BWD_SAMPLED_GATE}",
+        ("rocke_attn_bwd_dq_bf16_d128_thd_none_sv1_ace0e44d0b", 12),
+        ("rocke_attn_bwd_dq_fp16_d128_batched_band_sv8_ace0e44d0b", 100),
+    ),
+    *_measured(
+        _BWD_RING_SCHED,
+        _LLVM_24_THEROCK_38FAAE6,
+        f"gfx950 fp16 d64 band main kernel on a ring schedule: {_BWD_SAMPLED_GATE}",
+        ("rocke_attn_bwd_main_fp16_d64_batched_direct_band_sv8_e090c50c61", 16),
+    ),
+    *_measured_sgpr_spills(
+        _BWD_MIRROR,
+        _LLVM_24_THEROCK_38FAAE6,
+        "gfx942 fp16 band mirror-pairing main kernels of the default configuration (d32, d64, "
+        "and the d64 one-tile twin at edge tiles): "
+        "CI's LLVM 24 build spills this many SGPRs, with no scratch",
+        ("rocke_attn_bwd_main_fp16_d32_batched_direct_band_sv8_104442001d", 1),
+        ("rocke_attn_bwd_main_fp16_d32_batched_direct_band_sv8_c261cca1bd", 1),
+        ("rocke_attn_bwd_main_fp16_d64_batched_direct_band_sv8_d8d6de58be", 3),
+    ),
+    *_measured_sgpr_spills(
+        _BWD_ACCESS,
+        _LLVM_24_ROCM_10_1,
+        "gfx942 d64 band main kernels with the new access values (slice sinks, slab carry): "
+        "the ROCm 10.1 release's LLVM 24 build spills this many SGPRs, with no scratch",
+        ("rocke_attn_bwd_main_bf16_d64_batched_atomic_band_sv8_507520fcc7", 5),
+        ("rocke_attn_bwd_main_bf16_d64_batched_atomic_band_sv8_6f852f38e2", 5),
+        ("rocke_attn_bwd_main_bf16_d64_batched_atomic_band_sv8_c1c3e0a155", 5),
+        ("rocke_attn_bwd_main_bf16_d64_batched_atomic_band_sv8_f0472d6de6", 5),
+        ("rocke_attn_bwd_main_bf16_d64_batched_atomic_band_sv8_f33e88f6fe", 3),
+        ("rocke_attn_bwd_main_bf16_d64_batched_direct_band_sv8_b53f69bd0c", 5),
+        ("rocke_attn_bwd_main_bf16_d64_thd_atomic_band_sv8_507520fcc7", 1),
+        ("rocke_attn_bwd_main_fp16_d64_batched_atomic_band_sv8_507520fcc7", 3),
+        ("rocke_attn_bwd_main_fp16_d64_batched_atomic_band_sv8_6f852f38e2", 3),
+        ("rocke_attn_bwd_main_fp16_d64_batched_atomic_band_sv8_c1c3e0a155", 3),
+        ("rocke_attn_bwd_main_fp16_d64_batched_atomic_band_sv8_f0472d6de6", 3),
+        ("rocke_attn_bwd_main_fp16_d64_batched_atomic_band_sv8_f33e88f6fe", 3),
+        ("rocke_attn_bwd_main_fp16_d64_batched_direct_band_sv8_b53f69bd0c", 5),
+    ),
+    *_measured_sgpr_spills(
+        _BWD_MIRROR,
+        _LLVM_24_ROCM_10_1,
+        "gfx942 fp16 band mirror-pairing main kernels of the default configuration (d32, d64, "
+        "and the d64 one-tile twin at edge tiles): "
+        "the ROCm 10.1 release's LLVM 24 build spills this many SGPRs, with no scratch",
+        ("rocke_attn_bwd_main_fp16_d32_batched_direct_band_sv8_104442001d", 1),
+        ("rocke_attn_bwd_main_fp16_d32_batched_direct_band_sv8_c261cca1bd", 1),
+        ("rocke_attn_bwd_main_fp16_d64_batched_direct_band_sv8_5ba4b1ae75", 2),
+        ("rocke_attn_bwd_main_fp16_d64_batched_direct_band_sv8_d8d6de58be", 5),
+        ("rocke_attn_bwd_main_fp16_d64_batched_direct_band_sv8_e14da34697", 1),
+    ),
+    *_measured_sgpr_spills(
+        _BWD_ACCESS,
+        _LLVM_24_ROCM_10_2,
+        "gfx942 d64 band main kernels with the new access values (slice sinks, slab carry): "
+        "the ROCm 10.2 release's LLVM 24 build spills this many SGPRs, with no scratch",
+        ("rocke_attn_bwd_main_bf16_d64_batched_atomic_band_sv8_507520fcc7", 4),
+        ("rocke_attn_bwd_main_bf16_d64_batched_atomic_band_sv8_6f852f38e2", 4),
+        ("rocke_attn_bwd_main_bf16_d64_batched_atomic_band_sv8_c1c3e0a155", 4),
+        ("rocke_attn_bwd_main_bf16_d64_batched_atomic_band_sv8_f0472d6de6", 4),
+        ("rocke_attn_bwd_main_bf16_d64_batched_atomic_band_sv8_f33e88f6fe", 2),
+        ("rocke_attn_bwd_main_bf16_d64_batched_direct_band_sv8_b53f69bd0c", 1),
+        ("rocke_attn_bwd_main_fp16_d64_batched_atomic_band_sv8_507520fcc7", 2),
+        ("rocke_attn_bwd_main_fp16_d64_batched_atomic_band_sv8_6f852f38e2", 2),
+        ("rocke_attn_bwd_main_fp16_d64_batched_atomic_band_sv8_c1c3e0a155", 2),
+        ("rocke_attn_bwd_main_fp16_d64_batched_atomic_band_sv8_f0472d6de6", 2),
+        ("rocke_attn_bwd_main_fp16_d64_batched_atomic_band_sv8_f33e88f6fe", 2),
+        ("rocke_attn_bwd_main_fp16_d64_batched_direct_band_sv8_b53f69bd0c", 1),
+    ),
+    *_measured_sgpr_spills(
+        _BWD_MIRROR,
+        _LLVM_24_ROCM_10_2,
+        "gfx942 fp16 band mirror-pairing main kernels of the default configuration (d32, d64, "
+        "and the d64 one-tile twin at edge tiles): "
+        "the ROCm 10.2 release's LLVM 24 build spills this many SGPRs, with no scratch",
+        ("rocke_attn_bwd_main_fp16_d32_batched_direct_band_sv8_104442001d", 1),
+        ("rocke_attn_bwd_main_fp16_d32_batched_direct_band_sv8_c261cca1bd", 1),
+        ("rocke_attn_bwd_main_fp16_d64_batched_direct_band_sv8_5ba4b1ae75", 1),
+        ("rocke_attn_bwd_main_fp16_d64_batched_direct_band_sv8_d8d6de58be", 4),
+    ),
 )
 
 
@@ -1813,58 +1968,32 @@ def measured_budget_kernels(path: str) -> frozenset[str]:
     )
 
 
-def measured_scratch_allowance(
+def measured_budget(
     path: str, kernel_name: str, build: CompilerBuild
-) -> int:
-    """The scratch bytes the test file ``path`` allows ``kernel_name`` when
-    built by ``build`` (``rocke.tests.comgr.loaded_compiler_build()``): its
-    measured budget when ``build`` is one of the compilers it was measured on,
-    else 0."""
+) -> MeasuredBudget | None:
+    """The measured budget the test file ``path`` holds for ``kernel_name`` on
+    the compiler ``build`` (``rocke.tests.comgr.loaded_compiler_build()``), or
+    None when it holds none for that compiler."""
     return next(
         (
-            budget.scratch_bytes
+            budget
             for budget in MEASURED_BUDGETS
             if budget.path == path
             and budget.kernel_name == kernel_name
             and budget.compilers.include(build)
         ),
-        0,
+        None,
     )
 
 
-def _quarantined(
-    issue: str,
-    reason: str,
-    team: str,
-    expires: str,
-    *test_ids: str,
-    arches: tuple[str, ...] = (),
-    compilers: Compilers | None = None,
-) -> tuple[QuarantinedTest, ...]:
-    """One entry per test id, all quarantined for the same issue and reason (on
-    ``arches`` and with ``compilers`` only, when given)."""
-    return tuple(
-        QuarantinedTest(
-            test_id,
-            issue,
-            reason,
-            team,
-            expires,
-            arches=arches,
-            compilers=compilers,
-        )
-        for test_id in test_ids
-    )
+def measured_scratch_allowance(
+    path: str, kernel_name: str, build: CompilerBuild
+) -> int:
+    """The scratch bytes the test file ``path`` allows ``kernel_name`` when
+    built by ``build``: its measured budget's (:func:`measured_budget`), else 0."""
+    budget = measured_budget(path, kernel_name, build)
+    return budget.scratch_bytes if budget is not None else 0
 
-
-_RECORDER_REFUSES_IF_ELSE = (
-    "the portable-IR recorder refuses scf.if_else with results, which the "
-    "three conv_direct_*_mfma kernels use, so recording and replaying every "
-    "production kernel fails"
-)
-# The recorder gap's records expire together, QUARANTINE_MAX_DAYS after they
-# were last decided.
-_RECORDER_REFUSES_IF_ELSE_EXPIRES = "2026-12-30"
 
 _DGRAD_CORRECTNESS = (
     "library/tests/test_conv_dgrad_correctness.py::TestConvDgradCorrectness"
@@ -1891,46 +2020,37 @@ _SGPR_SPLIT_SPILL_EXPIRES = "2026-12-26"
 
 
 QUARANTINED: tuple[QuarantinedTest, ...] = (
-    QuarantinedTest(
-        "platform/tests/portable_ir/test_portable_ir.py::test_unit[test_recording_builder]",
-        "AICK-2863",
-        _RECORDER_REFUSES_IF_ELSE,
-        _PLATFORM,
-        _RECORDER_REFUSES_IF_ELSE_EXPIRES,
-        runs_files=(
-            "platform/python/rocke/portable_ir/tests/test_recording_builder.py",
-        ),
-    ),
-    *_quarantined(
-        "AICK-2863",
-        _RECORDER_REFUSES_IF_ELSE,
-        _PLATFORM,
-        _RECORDER_REFUSES_IF_ELSE_EXPIRES,
-        "platform/tests/portable_ir/test_portable_ir.py::test_record_coverage",
-        "platform/tests/portable_ir/test_portable_ir.py::test_parity_matrix",
-    ),
     # Keyed by LLVM major, not commit: CI's compiler moves with each TheRock
-    # update, and each of its builds measured here miscompiles one kernel.
+    # update, and each of its builds measured here miscompiles this kernel.
     QuarantinedTest(
-        f"{_DGRAD_CORRECTNESS}FullSample",
+        f"{_DGRAD_CORRECTNESS}FullSample::test_fp16_depthwise_stride2",
         _SGPR_SPLIT_SPILL_ISSUE,
-        "the full sample builds every candidate of the dgrad sweep sample, and "
-        "LLVM 24 builds miscompile some of them on gfx950. With the build a ROCm "
-        f"install ships (llvm-project {_LLVM_24_ROCM_INSTALL_COMMIT}), kouter ukd "
-        "kernels return NaN in the stride-1 tests and test_fp16_resnet_shape "
-        "(tile 256x128x64, warp tile 32x32x16, compv3) and the stride-2 tests "
-        "(tile 256x16x64, warp tile 16x16x32, compv4), and ukd kernels at tiles "
-        "128x16x64 and 256x16x32, warp tile 16x16x32, compv4 miscompare in the "
-        "depthwise large-filter test "
-        f"(rel_err 1.33). With CI's builds ({_LLVM_24_CI_COMMIT} and "
-        f"{_LLVM_24_THEROCK_38FAAE6_COMMIT}), the kernel at tile 256x64x32, warp "
-        "tile 32x32x16, compv4 miscompares in the depthwise stride-2 test "
-        "(rel_err 0.89). One record holds the seven out with every LLVM 24 "
-        f"build: {_SGPR_SPLIT_SPILL}; {_SGPR_SPLIT_SPILL_STATUS}",
+        "the full sample builds every candidate of the dgrad sweep sample; with "
+        f"CI's LLVM 24 builds ({_LLVM_24_CI_COMMIT} and "
+        f"{_LLVM_24_THEROCK_38FAAE6_COMMIT}) the kernel at tile 256x64x32, warp "
+        "tile 32x32x16, compv4 miscompares on gfx950 in this test (rel_err "
+        f"0.89): {_SGPR_SPLIT_SPILL}; {_SGPR_SPLIT_SPILL_STATUS}",
         _LIBRARY,
         _SGPR_SPLIT_SPILL_EXPIRES,
         arches=("gfx950",),
         compilers=_LLVM_24,
+    ),
+    QuarantinedTest(
+        f"{_DGRAD_CORRECTNESS}FullSample",
+        _SGPR_SPLIT_SPILL_ISSUE,
+        "the full sample builds every candidate of the dgrad sweep sample; with "
+        "the LLVM 24 build a ROCm install ships (llvm-project "
+        f"{_LLVM_24_ROCM_INSTALL_COMMIT}), kouter ukd kernels return NaN on gfx950 "
+        "in the stride-1 tests and test_fp16_resnet_shape (tile 256x128x64, warp "
+        "tile 32x32x16, compv3) and the stride-2 tests (tile 256x16x64, warp tile "
+        "16x16x32, compv4), and ukd kernels at tiles 128x16x64 and 256x16x32, "
+        "warp tile 16x16x32, compv4 miscompare in the depthwise large-filter test "
+        "(rel_err 1.33). CI's LLVM 24 builds build all six correctly: "
+        f"{_SGPR_SPLIT_SPILL}; {_SGPR_SPLIT_SPILL_STATUS}",
+        _LIBRARY,
+        _SGPR_SPLIT_SPILL_EXPIRES,
+        arches=("gfx950",),
+        compilers=Compilers(llvm_commits=(_LLVM_24_ROCM_INSTALL_COMMIT,)),
         tests=(
             "test_bf16_depthwise_large_filter",
             "test_bf16_stride1",
@@ -1938,7 +2058,6 @@ QUARANTINED: tuple[QuarantinedTest, ...] = (
             "test_fp16_resnet_shape",
             "test_fp16_stride1",
             "test_fp16_stride2",
-            "test_fp16_depthwise_stride2",
         ),
     ),
     QuarantinedTest(
@@ -1960,20 +2079,27 @@ QUARANTINED: tuple[QuarantinedTest, ...] = (
 
 
 def waiting_entry(
-    path: str, node_name: str, reason: str | None, *, deselected: bool = False
+    path: str,
+    node_name: str,
+    reason: str | None,
+    *,
+    deselected: bool = False,
+    quarantined: Sequence[QuarantinedTest] | None = None,
 ) -> PendingTest | QuarantinedTest | None:
     """The record of why no CI lane ran the case ``node_name`` of the test file
     ``path`` (relative to the rocke directory), or None when nothing records it.
 
     ``reason`` is why a CI lane that collected the case did not run it: its
     skip or deselection reason (``deselected`` says which), or None when no CI
-    lane collected it. The case is recorded by its quarantine, or that of the
-    test that runs its file (one that names arches or compilers, only where it
-    was skipped as quarantined), or by an entry that covers it
-    (:meth:`PendingTest.covers`), the one that names its test first.
+    lane collected it. The case is recorded by its quarantine (an entry of
+    ``quarantined``; None: ``QUARANTINED``), or that of the test that runs its
+    file (one that names arches or compilers, only where it was skipped as
+    quarantined), or by an entry that covers it (:meth:`PendingTest.covers`),
+    the one that names its test first.
     """
-    quarantine = quarantined_test(path, node_name) or next(
-        (entry for entry in QUARANTINED if path in entry.runs_files), None
+    entries = quarantine_entries(quarantined)
+    quarantine = quarantined_test(path, node_name, quarantined=entries) or next(
+        (entry for entry in entries if path in entry.runs_files), None
     )
     if quarantine is not None and (
         not (quarantine.arches or quarantine.compilers)

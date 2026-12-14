@@ -12,14 +12,8 @@ from typing import NoReturn
 import pytest
 from rocke.core.llvm_profile import measured_flavor_for_llvm
 from rocke.runtime.comgr import loaded_compiler_info
-from rocke.tests.lanes import TICKET, skip_until_reason
 
 from tests._attention_bwd_counted_cases import MFMA_ARCHS, selected_isa_arch
-from tests._attention_bwd_resources import (
-    GATE_COMGR_ROCM,
-    GATE_FLAVOR,
-    comgr_is_production,
-)
 from tests._explicit_gate_policy import (
     configured_selection_is_partial,
     selection_is_partial,
@@ -50,68 +44,36 @@ def _unanswered_query(
     return None
 
 
-def _reference_toolchain_gap(
-    requested_flavor: str, active_flavor: str, comgr: str | None
-) -> str | None:
-    """Why the toolchain is not the one the gate's thresholds were calibrated on
-    (``GATE_FLAVOR`` requested and run by the loaded compiler, with the
-    ``GATE_COMGR_ROCM`` comgr), or ``None`` when it is. Tests use the compiler
-    rocKE's discovery loads, so on any other one the gate skips; the pin stays
-    here until AICK-3320 unpins it."""
-    if requested_flavor != GATE_FLAVOR:
-        return (
-            f"resource gate requires LLVM flavor {GATE_FLAVOR}, "
-            f"got {requested_flavor!r}"
-        )
-    if active_flavor != GATE_FLAVOR:
-        return (
-            f"resource gate requires a loaded compiler of LLVM flavor "
-            f"{GATE_FLAVOR}, got {active_flavor!r}"
-        )
-    if not comgr_is_production(comgr):
-        return f"resource gate requires ROCm {GATE_COMGR_ROCM} comgr, got {comgr}"
-    return None
+def _comgr_targets() -> frozenset[str] | None:
+    """The processors the loaded COMGR has an ISA for (None: it cannot be asked)."""
+    from rocke.runtime.comgr import ComgrError
+    from rocke.tests.comgr import comgr_targets
+
+    try:
+        return comgr_targets()
+    except ComgrError:
+        return None
 
 
-# What the preflight does about a toolchain: fail the gate, or skip it.
+# What the preflight does about a broken toolchain: fail the gate.
 _STOP = "stop"
-_SKIP = "skip"
 
 
 def _preflight_outcome(
-    requested_flavor: str,
     active_flavor: str | None,
     comgr: str | None,
     targets: frozenset[str] | None,
     arches: tuple[str, ...],
 ) -> tuple[str, str] | None:
-    """``(_STOP, why)`` for a broken toolchain (a query that fails, or the
-    reference toolchain without a gate arch), ``(_SKIP, why)`` for a toolchain
-    that is not the reference one, or ``None`` for the reference toolchain."""
+    """``(_STOP, why)`` for a broken toolchain (a query that fails, or a
+    loaded compiler without a gate arch), else ``None``: the gate judges the
+    loaded compiler, whichever it is."""
     if failed := _unanswered_query(active_flavor, targets):
         return _STOP, failed
-    if gap := _reference_toolchain_gap(requested_flavor, active_flavor, comgr):
-        return _SKIP, gap
     missing = [arch for arch in arches if arch not in targets]
     if missing:
         return _STOP, f"comgr {comgr} does not support {', '.join(missing)}"
     return None
-
-
-def _skip_for_reference_toolchain(session, gap: str) -> None:
-    """Skip every gate case, as waiting for AICK-3320, on a compiler that is not
-    the gate's reference toolchain. The session then ends with exit 77, which
-    the CTest entry's SKIP_RETURN_CODE reports as a skip and a run that requires
-    the gate (``run_all.py --require-compiler-gate``) counts as a failure; the
-    session attestation carries the reason."""
-    reason = skip_until_reason(
-        TICKET,
-        reason=f"counted ISA gate {gap}; the gate keeps its reference toolchain "
-        "until AICK-3320 unpins it",
-    )
-    for item in session.items:
-        item.add_marker(pytest.mark.skip(reason=reason))
-    session.config._rocke_gate_skipped_for = reason
 
 
 def pytest_configure(config) -> None:
@@ -188,9 +150,9 @@ def pytest_deselected(items) -> None:
 
 
 def pytest_sessionfinish(session, exitstatus) -> None:
-    """End a session whose cases all skipped off the reference toolchain with
-    exit 77, and attest that pytest created a real gate session for the parent
-    runner."""
+    """End a session whose cases all skipped for a recorded reason
+    (``_rocke_gate_skipped_for``) with exit 77, and attest that pytest created
+    a real gate session for the parent runner."""
     skipped_for = getattr(session.config, "_rocke_gate_skipped_for", None)
     if skipped_for is not None and exitstatus == pytest.ExitCode.OK:
         session.exitstatus = exitstatus = 77
@@ -229,10 +191,8 @@ def pytest_collection_finish(session) -> None:
 
     from tests._attention_bwd_resources import (
         _probe_isa_inspect,
-        comgr_targets,
-        comgr_version,
-        current_flavor,
         find_objdump,
+        loaded_compiler,
         validate_objdump,
     )
 
@@ -246,24 +206,19 @@ def pytest_collection_finish(session) -> None:
     arches = (selected_arch,) if selected_arch else MFMA_ARCHS
 
     try:
-        flavor = current_flavor()
         info = loaded_compiler_info()
         active_flavor = (
             measured_flavor_for_llvm(info.llvm_version[0])
             if info is not None and info.llvm_version is not None
             else None
         )
-        comgr = comgr_version()
-        targets = comgr_targets()
+        comgr = loaded_compiler()
+        targets = _comgr_targets()
     except Exception as exc:  # noqa: BLE001 - one gate-level diagnostic
         _stop(f"counted ISA gate toolchain preflight failed: {exc}")
-    outcome = _preflight_outcome(flavor, active_flavor, comgr, targets, arches)
+    outcome = _preflight_outcome(active_flavor, comgr, targets, arches)
     if outcome is not None:
-        action, why = outcome
-        if action == _SKIP:
-            _skip_for_reference_toolchain(session, why)
-            return
-        _stop(f"counted ISA gate {why}")
+        _stop(f"counted ISA gate {outcome[1]}")
     reporter = session.config.pluginmanager.get_plugin("terminalreporter")
     if reporter is not None:
         reporter.write_line(

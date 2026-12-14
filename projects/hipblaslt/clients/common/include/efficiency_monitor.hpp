@@ -84,6 +84,35 @@ inline BdfMatchDecision decideBdfMatch(amdsmi_status_t status,
 
     return {BdfMatchAction::ContinueSearch, 0};
 }
+
+// Where the monitor reads the GPU (SYS) clock from.
+struct SysclkSource
+{
+    bool     perXcdMetrics; // true: GPU metrics current_gfxclks[], one per XCD
+    uint16_t xcdCount; // number of clocks sampled; never 0
+};
+
+// Picks the SYS clock source from amdsmi_get_gpu_xcd_counter()'s result.
+// AMD-SMI counts XCDs from the GPU metrics' per-XCD clock array, which APU
+// metrics don't fill, so on APUs it returns success with a count of 0. Those
+// GPUs get the single SYS clock from amdsmi_get_clk_freq() instead.
+inline SysclkSource selectSysclkSource(amdsmi_status_t xcdStatus, uint16_t xcdCount)
+{
+    if(xcdStatus == AMDSMI_STATUS_SUCCESS && xcdCount > 0)
+        return {true, xcdCount};
+    return {false, 1};
+}
+
+// Reads the current clock from an amdsmi_get_clk_freq() result. Returns false
+// when there is no current level: AMD-SMI returns success with
+// current == (uint32_t)-1 when the clock domain is power-gated (seen on APUs).
+inline bool currentClockHz(const amdsmi_frequencies_t& freq, uint64_t& hz)
+{
+    if(freq.current >= freq.num_supported || freq.current >= AMDSMI_MAX_NUM_FREQUENCIES)
+        return false;
+    hz = freq.frequency[freq.current];
+    return true;
+}
 #endif
 
 class EfficiencyMonitor

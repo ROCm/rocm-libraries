@@ -38,6 +38,30 @@ constexpr int kFoldCols = 64;
 constexpr int kFoldUnroll = 4;
 
 const char* bf16_flag[1] = {"bf16"};
+const char* lds_flags[2] = {"bf16", "xcdp"};
+
+/* DwWgradFoldSpec.out != "fp32": the 16-bit dW type, NULL when unknown. */
+const rocke_type_t* fold_out_type(const rocke_dw_wgrad_fold_spec_t* s)
+{
+    if(s->out == NULL || strcmp(s->out, "fp32") == 0)
+    {
+        return rocke_f32();
+    }
+    if(strcmp(s->out, "fp16") == 0)
+    {
+        return rocke_f16();
+    }
+    if(strcmp(s->out, "bf16") == 0)
+    {
+        return rocke_bf16();
+    }
+    return NULL;
+}
+
+bool fold_out_f32(const rocke_dw_wgrad_fold_spec_t* s)
+{
+    return s->out == NULL || strcmp(s->out, "fp32") == 0;
+}
 
 } // namespace
 
@@ -50,6 +74,7 @@ extern "C" rocke_dw_wgrad_fold_spec_t rocke_dw_wgrad_fold_spec_default(void)
     rocke_dw_wgrad_fold_spec_t s;
     memset(&s, 0, sizeof(s));
     s.name = "dw_wgrad_fold";
+    s.out = "fp32";
     return s;
 }
 
@@ -62,8 +87,9 @@ extern "C" rocke_status_t
     }
     char t_buf[24];
     snprintf(t_buf, sizeof t_buf, "t%d", s->taps);
-    const char* parts[1] = {t_buf};
-    return rocke_kernel_name_join(s->name, parts, 1, NULL, NULL, 0, out, out_cap, NULL);
+    const char* parts[2] = {t_buf, s->out};
+    int n = fold_out_f32(s) ? 1 : 2;
+    return rocke_kernel_name_join(s->name, parts, n, NULL, NULL, 0, out, out_cap, NULL);
 }
 
 extern "C" void rocke_dw_wgrad_fold_launch_geometry(const rocke_dw_wgrad_fold_spec_t* s,
@@ -86,6 +112,13 @@ namespace
 rocke_kernel_def_t* build_fold(rocke_ir_builder_t* b, const rocke_dw_wgrad_fold_spec_t* spec)
 {
     Em e{b};
+    const rocke_type_t* out_t = fold_out_type(spec);
+    if(out_t == NULL)
+    {
+        fail_invalid(b, "invalid DwWgradFoldSpec", "out must be fp32, fp16 or bf16");
+        return NULL;
+    }
+    const bool out_f32 = fold_out_f32(spec);
     rocke_attr_set_int(b, &b->kernel->attrs, "max_workgroup_size", kFoldSlices * kWave);
     rocke_param_opts_t ro;
     memset(&ro, 0, sizeof(ro));
@@ -97,10 +130,10 @@ rocke_kernel_def_t* build_fold(rocke_ir_builder_t* b, const rocke_dw_wgrad_fold_
     memset(&wo, 0, sizeof(wo));
     wo.noalias = wo.noalias_set = true;
     wo.writeonly = wo.writeonly_set = true;
-    wo.align = 4;
+    wo.align = out_f32 ? 4 : 2;
     wo.align_set = true;
     V ws = rocke_b_param(b, "A", rocke_ptr_type(b, rocke_f32(), "global"), &ro);
-    V dw = rocke_b_param(b, "D", rocke_ptr_type(b, rocke_f32(), "global"), &wo);
+    V dw = rocke_b_param(b, "D", rocke_ptr_type(b, out_t, "global"), &wo);
     rocke_b_param(b, "A_bytes", rocke_i32(), NULL);
     rocke_b_param(b, "D_bytes", rocke_i32(), NULL);
     V parts = rocke_b_param(b, "parts", rocke_i32(), NULL);
@@ -168,7 +201,14 @@ rocke_kernel_def_t* build_fold(rocke_ir_builder_t* b, const rocke_dw_wgrad_fold_
         V tap = e.div(o, chans);
         V c = e.mod(o, chans);
         V off = e.add(e.muli(c, spec->taps), tap);
-        rocke_b_global_store(b, dw, off, t, 4);
+        if(out_f32)
+        {
+            rocke_b_global_store(b, dw, off, t, 4);
+        }
+        else
+        {
+            rocke_b_global_store(b, dw, off, rocke_b_cast_f32_to(b, t, out_t), 2);
+        }
     });
     return rocke_ir_builder_ok(b) ? b->kernel : NULL;
 }
@@ -602,6 +642,7 @@ extern "C" rocke_dw_wgrad_lds_spec_t rocke_dw_wgrad_lds_spec_default(void)
     s.prefetch = 2;
     s.rows_per_seg = 32;
     s.target_blocks = 1024;
+    s.lane_ch = 8;
     return s;
 }
 
@@ -610,7 +651,7 @@ namespace
 
 int lds_block_c(const rocke_dw_wgrad_lds_spec_t* s)
 {
-    return 8 * s->lanes_c;
+    return s->lane_ch * s->lanes_c;
 }
 
 int lds_block_wo(const rocke_dw_wgrad_lds_spec_t* s)
@@ -707,7 +748,8 @@ extern "C" rocke_status_t
         return ROCKE_ERR_VALUE;
     }
     const rocke_direct_conv_problem_t* p = &s->problem;
-    char f_buf[64], lc_buf[24], lw_buf[24], cpl_buf[24], pf_buf[24], rps_buf[24], tb_buf[24];
+    char f_buf[64], lc_buf[24], lw_buf[24], cpl_buf[24], pf_buf[24], rps_buf[24], tb_buf[24],
+        ch_buf[24];
     snprintf(f_buf, sizeof f_buf, "f%dx%dp%ds%d", p->KH, p->KW, p->PAD, p->stride);
     snprintf(lc_buf, sizeof lc_buf, "lc%d", s->lanes_c);
     snprintf(lw_buf, sizeof lw_buf, "lw%d", s->lanes_w);
@@ -715,9 +757,11 @@ extern "C" rocke_status_t
     snprintf(pf_buf, sizeof pf_buf, "pf%d", s->prefetch);
     snprintf(rps_buf, sizeof rps_buf, "rps%d", s->rows_per_seg);
     snprintf(tb_buf, sizeof tb_buf, "tb%d", s->target_blocks);
-    const char* parts[7] = {f_buf, lc_buf, lw_buf, cpl_buf, pf_buf, rps_buf, tb_buf};
-    int on[1] = {problem_is_bf16(p) ? 1 : 0};
-    return rocke_kernel_name_join(s->name, parts, 7, bf16_flag, on, 1, out, out_cap, NULL);
+    snprintf(ch_buf, sizeof ch_buf, "ch%d", s->lane_ch);
+    const char* parts[8] = {f_buf, lc_buf, lw_buf, cpl_buf, pf_buf, rps_buf, tb_buf, ch_buf};
+    int n = s->lane_ch != 8 ? 8 : 7;
+    int on[2] = {problem_is_bf16(p) ? 1 : 0, s->xcd_pair ? 1 : 0};
+    return rocke_kernel_name_join(s->name, parts, n, lds_flags, on, 2, out, out_cap, NULL);
 }
 
 extern "C" bool rocke_dw_wgrad_lds_is_valid_spec(const rocke_dw_wgrad_lds_spec_t* s,
@@ -771,7 +815,11 @@ extern "C" bool rocke_dw_wgrad_lds_is_valid_spec(const rocke_dw_wgrad_lds_spec_t
     {
         why = "threads must be a multiple of 64, at most 1024";
     }
-    else if(p->KH * p->KW * 8 > 128)
+    else if((s->lane_ch != 2 && s->lane_ch != 4 && s->lane_ch != 8) || lds_block_c(s) % 8)
+    {
+        why = "lane_ch must be 2, 4 or 8 and the channel tile a multiple of 8";
+    }
+    else if(p->KH * p->KW * s->lane_ch > 128)
     {
         why = "too many accumulators";
     }
@@ -829,6 +877,7 @@ rocke_kernel_def_t*
     const int TAPS = KH * KW;
     const int LC = spec->lanes_c, LW = spec->lanes_w, WL = spec->cols_per_lane;
     const int BC = lds_block_c(spec), BWO = lds_block_wo(spec);
+    const int LCH = spec->lane_ch;
     const int CH = BC / 8; /* 16-byte chunks per pixel */
     const int XC = lds_x_cols(spec);
     const int T = rocke_dw_wgrad_lds_threads(spec);
@@ -862,7 +911,6 @@ rocke_kernel_def_t*
     V lw = e.divi(tid, LC);
     V ctile = rocke_b_block_id_x(b);
     V part = rocke_b_block_id_y(b);
-    V c_blk0 = e.muli(ctile, BC);
     V n_ct = e.cdivi(P.p_Wo, BWO);
     V n_hb = e.cdivi(P.p_Ho, RPS);
     V n_units = e.mul(e.mul(P.p_N, n_ct), n_hb);
@@ -871,6 +919,22 @@ rocke_kernel_def_t*
     V np = e.add(tb, e.sub(n_tiles, c1));
     np = e.div(np, n_tiles);
     V n_part = e.smin(n_units, np);
+    if(spec->xcd_pair)
+    {
+        /* Grid (n_tiles, n_part): re-key only when C % BC != 0 and 8 | n_part. */
+        V on = rocke_b_cmp_ne(b, e.modi(p_C, BC), c0);
+        V on2 = e.ge(n_tiles, c2);
+        on2 = e.land(on2, e.eq(e.modi(n_part, 8), c0));
+        on = e.land(on, on2);
+        V flat = e.add(ctile, e.mul(n_tiles, part));
+        V rest = e.div(flat, e.muli(n_tiles, 8));
+        rest = e.muli(rest, 8);
+        rest = e.add(rest, e.modi(flat, 8));
+        V nc = e.mod(e.divi(flat, 8), n_tiles);
+        ctile = rocke_b_readfirstlane(b, e.select(on, nc, ctile));
+        part = rocke_b_readfirstlane(b, e.select(on, rest, part));
+    }
+    V c_blk0 = e.muli(ctile, BC);
 
     V a_rsrc = rocke_b_buffer_rsrc(b, P.A, P.A_bytes); /* dY */
     V b_rsrc = rocke_b_buffer_rsrc(b, P.Bp, P.B_bytes); /* X */
@@ -931,11 +995,11 @@ rocke_kernel_def_t*
     /* Fragment read element indices (lane: chunk lc of a column). */
     auto col_index = [&](V col) {
         V a = e.muli(col, BC);
-        return e.add(a, e.muli(lc, 8));
+        return e.add(a, e.muli(lc, LCH));
     };
     auto cvt8 = [&](V v) {
         std::vector<V> out;
-        for(int el = 0; el < 8; ++el)
+        for(int el = 0; el < LCH; ++el)
         {
             out.push_back(rocke_b_cast_to_f32(b, rocke_b_vec_extract(b, v, el)));
         }
@@ -943,7 +1007,7 @@ rocke_kernel_def_t*
     };
 
     V zero = rocke_b_const_f32(b, 0.0);
-    const int n_acc = TAPS * 8;
+    const int n_acc = TAPS * LCH;
     const int PER_STEP = S * IX + IY;
 
     std::vector<V> accs = e.for_iter(
@@ -1047,7 +1111,7 @@ rocke_kernel_def_t*
                 {
                     V col = e.addi(e.muli(lw, WL), jw);
                     dyv.push_back(
-                        cvt8(e.smem_load(y_bufs[tm % NY], c0, col_index(col), io_type, 8)));
+                        cvt8(e.smem_load(y_bufs[tm % NY], c0, col_index(col), io_type, LCH)));
                 }
                 for(int r = 0; r < KH; ++r)
                 {
@@ -1062,12 +1126,12 @@ rocke_kernel_def_t*
                             {
                                 V col = e.addi(e.muli(lw, WL * S), xc);
                                 win[xc] = cvt8(
-                                    e.smem_load(x_bufs[slot], c0, col_index(col), io_type, 8));
+                                    e.smem_load(x_bufs[slot], c0, col_index(col), io_type, LCH));
                             }
                             const std::vector<V>& xv = win[xc];
-                            for(int el = 0; el < 8; ++el)
+                            for(int el = 0; el < LCH; ++el)
                             {
-                                int i = (r * KW + s) * 8 + el;
+                                int i = (r * KW + s) * LCH + el;
                                 la[i] = rocke_b_fma(b, dyv[jw][el], xv[el], la[i]);
                             }
                         }
@@ -1109,16 +1173,17 @@ rocke_kernel_def_t*
     for(int t = 0; t < TAPS; ++t)
     {
         V base = e.muli(lw, BC);
-        base = e.add(base, e.muli(lc, 8));
-        for(int e0 = 0; e0 < 8; e0 += 4)
+        base = e.add(base, e.muli(lc, LCH));
+        for(int e0 = 0; e0 < LCH; e0 += 4)
         {
+            const int nv = LCH - e0 < 4 ? LCH - e0 : 4;
             V comps[4];
-            for(int el = 0; el < 4; ++el)
+            for(int el = 0; el < nv; ++el)
             {
-                comps[el] = accs[t * 8 + e0 + el];
+                comps[el] = accs[t * LCH + e0 + el];
             }
-            V vec = rocke_b_vec_pack(b, comps, 4, rocke_f32());
-            e.smem_store_f32(red, c0, e.addi(base, e0), vec, 4);
+            V vec = rocke_b_vec_pack(b, comps, nv, rocke_f32());
+            e.smem_store_f32(red, c0, e.addi(base, e0), vec, nv);
         }
         rocke_b_sync(b);
         for(int k = 0; k < cdiv(BC, T); ++k)

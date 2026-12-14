@@ -5,7 +5,7 @@ family: float
 bits: [16]
 variants:
   - {arch: all, encoding: "IEEE 754 binary16"}
-status: on develop
+status: implemented
 related: [platform/python/rocke/core/ir.py, platform/python/rocke/core/lower_llvm.py]
 ---
 

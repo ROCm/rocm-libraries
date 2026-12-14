@@ -5,6 +5,8 @@
 
 #include "parameter_selection.hpp"
 
+#include "origami/hardware.hpp"
+
 #include <rocRoller/CommandSolution.hpp>
 #include <rocRoller/Expression.hpp>
 #include <rocRoller/KernelGraph/CoordinateGraph/Dimension.hpp>
@@ -117,6 +119,10 @@ public:
     int occupancy = 1;
 
     std::optional<ShapeCondition>     shapeCondition;
+
+    // origami's model of the device the kernel was generated for, which a Stream-K kernel
+    // sizes its grid with. Set only for Stream-K kernels.
+    std::optional<origami::hardware_t> streamKHardware;
 
     virtual ~GemmKernel() = default;
 

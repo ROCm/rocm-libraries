@@ -306,6 +306,23 @@ _SPATIAL_SHAPES: List[_Shape] = [
     ),
 ]
 
+# Row tiles of DirectDepthwiseSpatialSpec: (shape, block_h). A tile past the
+# first starts its stream at y_base, so its first KH - 1 steps finish windows
+# that began above it and must not store; the last tile runs past Ho. Each
+# case leaves Ho % block_h != 0, and the strided ones have KH > stride.
+_SPATIAL_ROW_TILE_CASES: List[Tuple[_Shape, int]] = [
+    (
+        _Shape("sp_dw_k5s2_N2H37W37_g3", N=2, H=37, W=37, groups=3, cpg=1, KH=5, KW=5, PAD=2, stride=2),
+        4,
+    ),
+    (
+        _Shape("sp_dw_k7s2_N2H29W23_g9", N=2, H=29, W=23, groups=9, cpg=1, KH=7, KW=7, PAD=3, stride=2),
+        4,
+    ),
+    (_Shape("sp_dw_k3s2_N3H33W17_g8", N=3, H=33, W=17, groups=8, cpg=1, stride=2), 5),
+    (_Shape("sp_dw_k3_N3H30W30_g8", N=3, H=30, W=30, groups=8, cpg=1), 16),
+]  # fmt: skip
+
 
 # Shapes for DirectDepthwiseColSpec (cpg=kpg=1).  Geometry sweep, fp16 only --
 # the dtype axis is swept separately by _COL_DTYPE_SHAPES so a dtype failure
@@ -576,6 +593,7 @@ def _run_depthwise_one(
     shape: _Shape,
     dtype: str = "fp16",
     spatial: bool = False,
+    spatial_block_h: int = 0,
     tiled: "dict | None" = None,
     wave_size: "int | None" = None,
 ) -> Tuple[bool, str]:
@@ -583,7 +601,8 @@ def _run_depthwise_one(
 
     ``DirectDepthwiseSpec`` (one channel per lane) by default,
     ``DirectDepthwiseSpatialSpec`` (lanes split over channels and output
-    columns, groups <= wave_size) with ``spatial``, and the output-stationary
+    columns, groups <= wave_size) with ``spatial`` (row tiles of
+    ``spatial_block_h`` output rows when set), and the output-stationary
     ``DirectDepthwiseTiledSpec`` with the knobs ``tiled``. cpg = kpg = 1.
     ``wave_size`` defaults to the target's.
 
@@ -637,7 +656,10 @@ def _run_depthwise_one(
         build = build_direct_depthwise_tiled
     elif spatial:
         spec = DirectDepthwiseSpatialSpec(
-            problem=p, name=f"test_direct_sp_dw_{shape.id}", wave_size=wave_size
+            problem=p,
+            name=f"test_direct_sp_dw_{shape.id}",
+            wave_size=wave_size,
+            block_h=spatial_block_h,
         )
         ok, reason = is_valid_depthwise_spatial_spec(spec, arch=arch)
         if not ok:
@@ -922,6 +944,18 @@ class TestDirectConvCorrectness(unittest.TestCase):
         for s in _SPATIAL_SHAPES:
             with self.subTest(shape=s.id):
                 self._run_depthwise_spatial(s)
+
+    def test_depthwise_spatial_row_tiles(self):
+        for s, block_h in _SPATIAL_ROW_TILE_CASES:
+            with self.subTest(shape=s.id, block_h=block_h):
+                passed, reason = _run_depthwise_one(
+                    GPU_ARCH, s, spatial=True, spatial_block_h=block_h
+                )
+                if reason.startswith("skip"):
+                    self.skipTest(reason)
+                self.assertTrue(
+                    passed, f"FAIL {s.id} bh{block_h} on {GPU_ARCH}: {reason}"
+                )
 
     def test_depthwise_tiled(self):
         for s, knobs in _TILED_CASES:
@@ -3416,6 +3450,47 @@ _AOT_WGRAD_CASES = [
         dict(N=2, H=12, W=18, groups=64, cpg=1, kpg=1, PAD=0),
         dict(q_tiles=4, rows_per_chunk=7, prefetch=2, target_blocks=2048, unfold_n=1),
     ),
+    # Stride 2 with odd H and W: the odd-parity phases have one row and one
+    # column fewer than the grid is sized for, and with N >= 2 a missing
+    # per-phase bound would read the next image's first row.
+    (
+        "dw_mfma_s2_odd_hw",
+        "direct_wgrad_dw_mfma",
+        dict(N=3, H=15, W=19, groups=64, cpg=1, kpg=1, stride=2),
+        dict(q_tiles=4, rows_per_chunk=4, prefetch=2, target_blocks=1024, unfold_n=1),
+    ),
+    # xcd_pair with the re-key live (C % 64 != 0, gx = 2, 8 | gy * gz; see
+    # TestAotWgradCaseCoverage), stride 2, odd H and W.
+    (
+        "dw_mfma_s2_xcdp_c72",
+        "direct_wgrad_dw_mfma",
+        dict(N=2, H=17, W=23, groups=72, cpg=1, kpg=1, stride=2),
+        dict(
+            q_tiles=4,
+            rows_per_chunk=4,
+            prefetch=2,
+            target_blocks=1024,
+            unfold_n=1,
+            xcd_pair=True,
+        ),
+    ),
+    # L64: per-segment rebased descriptors. The second segment's window of 4
+    # images runs 2 images past the end of the tensor, and every segment's
+    # PAD halo reaches past its rows; all of it must read as zero.
+    (
+        "tiled_unfold4_l64",
+        "direct_wgrad_tiled",
+        dict(N=6, H=15, W=8, groups=1, cpg=32, kpg=32),
+        dict(waves_k=1, waves_c=1, rows_per_seg=15, unfold_n=4, l64=True),
+    ),
+    # L64 with row segments: the last segment's bottom halo is past the end
+    # of the last image (the end of the tensor).
+    (
+        "tiled_l64_rows",
+        "direct_wgrad_tiled",
+        dict(N=3, H=13, W=37, groups=1, cpg=64, kpg=64),
+        dict(rows_per_seg=6, l64=True),
+    ),
     # Grouped 4x4x4 MFMA, 4 channels per group.
     (
         "grouped_mfma_c4",
@@ -3548,6 +3623,25 @@ def _run_aot_wgrad_one(
 _AOT_WGRAD_SKIP_REASON = _WGRAD_SKIP_REASON or (
     "" if GPU_ARCH == "gfx950" else f"gfx950 AOT wgrad kernels, got {GPU_ARCH!r}"
 )
+
+
+class TestAotWgradCaseCoverage(unittest.TestCase):
+    """CPU: the GPU cases above still reach the paths they are there for."""
+
+    def test_the_xcd_pair_case_runs_the_re_key(self):
+        from kernels.common.conv_direct_grouped import DirectConvProblem
+        from kernels.conv.direct_variants import make_direct_spec
+
+        (case,) = [c for c in _AOT_WGRAD_CASES if c[0] == "dw_mfma_s2_xcdp_c72"]
+        _, variant, shape, knobs = case
+        spec = make_direct_spec(
+            variant, DirectConvProblem(dtype="fp16", **shape), knobs
+        )
+        (gx, gy, gz), _ = spec.launch_geometry()
+        self.assertTrue(spec.xcd_paired() and spec.phased)
+        self.assertNotEqual(spec.problem.groups % 64, 0)
+        self.assertGreaterEqual(gx, 2)
+        self.assertEqual(gy * gz % 8, 0)
 
 
 @unittest.skipUnless(not _AOT_WGRAD_SKIP_REASON, _AOT_WGRAD_SKIP_REASON or "no GPU")
