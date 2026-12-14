@@ -1,6 +1,7 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -9,12 +10,39 @@
 #include <stdexcept>
 
 #include <roc/hostnumerics/block_dequantization.hpp>
+#include <roc/hostnumerics/scalar_storage.hpp>
 
 #include "detail/runtime_tensor_io.hpp"
 #include "detail/scale_blocking.hpp"
-#include "detail/threading.hpp"
+#include "parallel_chunks.hpp"
 
 namespace roc::hostnumerics {
+namespace {
+using StoreOutput = void (*)(std::span<std::byte>, uint64_t, float) noexcept;
+
+template <ScalarType Type>
+void storeOutput(std::span<std::byte> storage, uint64_t offset, float value) noexcept {
+    using Tag = detail::ScalarTag<Type>;
+    const auto code = detail::encodeScalarCode<Tag>(
+        value, {IntegerRounding::TowardZero, IntegerOverflow::ModuloWrap});
+    detail::writeScalarCode<Tag>(storage, offset * Tag::storageBits, code);
+}
+
+StoreOutput selectOutputStore(ScalarType type) {
+    switch (type) {
+        case ScalarType::Float16:
+            return storeOutput<ScalarType::Float16>;
+        case ScalarType::BFloat16:
+            return storeOutput<ScalarType::BFloat16>;
+        case ScalarType::Float32:
+            return storeOutput<ScalarType::Float32>;
+        default:
+            throw std::runtime_error(
+                "Block dequantization requires Float16, BFloat16 or Float32 output.");
+    }
+}
+}  // namespace
+
 Tensor dequantizeBlocks(const Tensor& data, const Tensor& scales, size_t blockAxis,
                         size_t blockSize, ScalarType outputType,
                         const std::optional<Tensor>& zeroPoints) {
@@ -32,10 +60,7 @@ Tensor dequantizeBlocks(const Tensor& data, const Tensor& scales, size_t blockAx
         throw std::runtime_error(
             "Block scales must be a floating-point matrix matching the blocks, at most 32 bits per "
             "scale.");
-    if (outputType != ScalarType::Float16 && outputType != ScalarType::BFloat16 &&
-        outputType != ScalarType::Float32)
-        throw std::runtime_error(
-            "Block dequantization requires Float16, BFloat16 or Float32 output.");
+    const auto store = selectOutputStore(outputType);
 
     std::optional<detail::RuntimeMatrixReader<float>> readZero;
     if (zeroPoints) {
@@ -44,6 +69,10 @@ Tensor dequantizeBlocks(const Tensor& data, const Tensor& scales, size_t blockAx
                 "Block zero points must have the same type as the encoded data.");
         readZero.emplace(zeroPoints->broadcastTo(scales.shape()));
     }
+
+    Tensor decoded = Tensor::allocateUninitialized(
+        outputType, Layout::contiguousFirstDimensionFastest(data.shape()));
+    if (blocking.scaleCount == 0) return decoded;
 
     const auto packed = data.rawEncodedBackingStorage();
     const auto bits = dataInfo.storageBits;
@@ -54,25 +83,29 @@ Tensor dequantizeBlocks(const Tensor& data, const Tensor& scales, size_t blockAx
                                            detail::operationLoadOptions());
     }
 
-    Tensor decoded = Tensor::allocateUninitialized(
-        outputType, Layout::contiguousFirstDimensionFastest(data.shape()));
     const detail::RuntimeMatrixReader<float> readScale(scales);
-    const detail::RuntimeMatrixWriter<float> write(decoded);
+    const auto destination = decoded.rawEncodedBackingStorage();
+    const size_t rows = decoded.shape()[0];
     const auto& layout = data.layout();
-    detail::forEachParallelIndex(
-        blocking.scaleCount, data.elementCount(), true, 4096, [&](size_t i) {
-            const auto [block, free] = blocking.blockAndFreeCoordinate(i);
-            const auto [scaleRow, scaleCol] = blocking.coordinates(block, free);
-            const float scale = readScale(scaleRow, scaleCol);
-            const float zero = readZero ? (*readZero)(scaleRow, scaleCol) : 0.0f;
-            for (size_t j = 0; j < blocking.blockElementCount(block); ++j) {
-                const auto [row, col] = blocking.dataCoordinates(block, free, j);
-                const auto offset = layout.offset() +
-                                    static_cast<ptrdiff_t>(row) * layout.stride(0) +
-                                    static_cast<ptrdiff_t>(col) * layout.stride(1);
-                const auto code =
-                    detail::readPackedCode(packed, static_cast<uint64_t>(offset) * bits, bits);
-                write.store(row, col, (values[code] - zero) * scale);
+    const size_t chunks =
+        std::min(blocking.scaleCount, detail::parallelChunkCount(data.elementCount()));
+    detail::parallelForChunks(
+        blocking.scaleCount, chunks, [&](size_t, size_t begin, size_t end) noexcept {
+            for (size_t i = begin; i < end; ++i) {
+                const auto [block, free] = blocking.blockAndFreeCoordinate(i);
+                const auto [scaleRow, scaleCol] = blocking.coordinates(block, free);
+                const float scale = readScale(scaleRow, scaleCol);
+                const float zero = readZero ? (*readZero)(scaleRow, scaleCol) : 0.0f;
+                const size_t elements = blocking.blockElementCount(block);
+                for (size_t j = 0; j < elements; ++j) {
+                    const auto [row, col] = blocking.dataCoordinates(block, free, j);
+                    const auto offset = layout.offset() +
+                                        static_cast<ptrdiff_t>(row) * layout.stride(0) +
+                                        static_cast<ptrdiff_t>(col) * layout.stride(1);
+                    const auto code =
+                        detail::readPackedCode(packed, static_cast<uint64_t>(offset) * bits, bits);
+                    store(destination, row + col * rows, (values[code] - zero) * scale);
+                }
             }
         });
     return decoded;

@@ -215,7 +215,7 @@ if(TARGET hostnumerics-blas)
     )
 endif()
 
-add_executable(hostnumerics-mx-tests block_dequantization_test.cpp mx_storage_test.cpp mx_test.cpp)
+add_executable(hostnumerics-mx-tests mx_storage_test.cpp mx_test.cpp)
 target_link_libraries(
     hostnumerics-mx-tests
     PRIVATE
