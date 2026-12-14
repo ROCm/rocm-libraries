@@ -1706,10 +1706,9 @@ def test_abrotate_odd_na_rejects():
     assert not r["applicable"] and "VectorWidthB must be even" in r["reason"], r["reason"]
     r = evaluate(_abrot14_odd_state(6, 2, PrefetchGlobalRead=1))
     assert not r["applicable"] and "PGR=2" in r["reason"], r["reason"]
-    r = evaluate(_with_mx(_abrot14_odd_state(6, 2), MXBlockA=32))
-    assert not r["applicable"] and "MX" in r["reason"], r["reason"]
-    r = evaluate(_with_mx(_abrot14_odd_state(6, 2), MXBlockB=32))
-    assert not r["applicable"] and "MX" in r["reason"], r["reason"]
+    _arot_rejects(_with_mx(_abrot14_odd_state(6, 2), MXBlockA=32, MXBlockFreeA=32), "2D MXSA")
+    _arot_rejects(_with_mx(_abrot14_odd_state(6, 2, LdsPadMXSA=4), MXBlockA=32), "padded MXSA")
+    _arot_rejects(_with_mx(_abrot14_odd_state(6, 2, DirectToVgprMXSA=True), MXBlockA=32), "DirectToVgprMXSA")
     r = evaluate(_abrot14_odd_state(6, 2, LdsOffsetA=4096))
     assert not r["applicable"] and "LdsOffsetA" in r["reason"], r["reason"]
 
@@ -1721,8 +1720,16 @@ def test_abrotate_odd_na_gate_checks_layout():
     _arot_rejects(s, "h groups past the 64K boundary")
     s["LDSSegInterleaveOffsets"] = {k: v for k, v in o.items() if k != "aMidGroup"}
     _arot_rejects(s, "odd A+B layout")
-    s = _with_mx(_abrot14_odd_state(6, 2), MXBlockA=32)
-    _arot_rejects(s, "MX scales not supported")
+
+
+def test_abrotate_odd_na_mx_gate():
+    for mx in ({"MXBlockA": 32}, {"MXBlockA": 32, "MXBlockB": 32}):
+        s = _with_mx(_abrot14_odd_state(6, 2, DepthU=128), **mx)
+        r = evaluate(s)
+        assert r["applicable"] and r["reason"] == "rotate-ab-1x4-odd-aligned", r["reason"]
+        assert "ldsBaseMXSA" in r["offsets"]
+        assert r["blockSpan"] >= SEG + r["offsets"]["aMidGroup"] * r["offsets"]["aGroupBytes"] + _footprint(s, "B")
+        assert a_rotate_reason(s) is None and b_rotate_reason(s) is None
 
 
 from tensilelite.SolutionStructs.segment_interleave import b_rotate_col_bytes, b_rotate_mid_half_cols
@@ -1751,9 +1758,19 @@ def test_brotate_14_odd_nv_rejects():
     assert not r["applicable"] and "aligned layout" in r["reason"], r["reason"]
     r = evaluate(_brot14_state(MIWaveTile=[8, 5], VectorWidthA=4, VectorWidthB=1, DepthU=128, PrefetchGlobalRead=1))
     assert not r["applicable"] and "PGR=2" in r["reason"], r["reason"]
-    r = evaluate(_with_mx(_brot14_state(MIWaveTile=[8, 5], VectorWidthA=4, VectorWidthB=1, DepthU=128), MXBlockB=32))
-    assert not r["applicable"] and "MX" in r["reason"], r["reason"]
+    _brot_rejects(_with_mx(_brot14_state(MIWaveTile=[8, 5], VectorWidthA=4, VectorWidthB=1, DepthU=128), MXBlockB=32, MXBlockFreeB=32), "2D MXSB")
     r = evaluate(_brot14_state(MIWaveTile=[8, 1], VectorWidthA=4, VectorWidthB=1, DepthU=128))
     assert not r["applicable"] and "even or an odd count" in r["reason"], r["reason"]
     r = evaluate(_abrot14_state(MIWaveTile=[6, 3], VectorWidthA=2, VectorWidthB=1, DepthU=128))
     assert not r["applicable"] and "not supported" in r["reason"], r["reason"]
+
+
+def test_brotate_14_odd_nv_mx_gate():
+    s = _with_mx(_brot14_state(MIWaveTile=[8, 5], VectorWidthA=4, VectorWidthB=1, DepthU=128), MXBlockB=32)
+    r = evaluate(s)
+    assert r["applicable"] and r["reason"] == "brotate-1x4-aligned", r["reason"]
+    assert "ldsBaseMXSB" in r["offsets"] and b_rotate_reason(s) is None, b_rotate_reason(s)
+    s = _with_mx(_abrot14_state(MIWaveTile=[8, 5], VectorWidthA=4, VectorWidthB=1, DepthU=256), MXBlockA=32, MXBlockB=32)
+    r = evaluate(s)
+    assert r["applicable"] and r["reason"] == "rotate-ab-1x4-aligned", r["reason"]
+    assert a_rotate_reason(s) is None and b_rotate_reason(s) is None
