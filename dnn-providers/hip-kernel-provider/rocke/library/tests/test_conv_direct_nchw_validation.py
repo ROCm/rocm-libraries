@@ -238,9 +238,7 @@ def test_the_wgrad_launch_guard_accepts_the_implied_sizes():
     assert vals == dict(dY=1, X=2, dW=3, dY_bytes=dy, X_bytes=x, split=2)
 
 
-@pytest.mark.parametrize(
-    "which, delta", [(0, 2), (0, -2), (1, 2), (1, -2)], ids=str
-)
+@pytest.mark.parametrize("which, delta", [(0, 2), (0, -2), (1, 2), (1, -2)], ids=str)
 def test_the_wgrad_launch_guard_refuses_a_mismatched_byte_size(which, delta):
     spec = _spec("wgrad")
     sizes = list(_wgrad_bytes(spec))
