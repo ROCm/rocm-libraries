@@ -40,9 +40,20 @@ struct type_tag {
     using type = T;
 };
 
+// The RpptDataType of a host element type.
+template <typename T>
+constexpr RpptDataType dtype_of() {
+    if constexpr (std::is_same_v<T, Rpp8u>) return RpptDataType::U8;
+    if constexpr (std::is_same_v<T, Rpp16f>) return RpptDataType::F16;
+    if constexpr (std::is_same_v<T, Rpp32f>) return RpptDataType::F32;
+    if constexpr (std::is_same_v<T, Rpp8s>) return RpptDataType::I8;
+}
+
+namespace detail {
+
 // Calls fn(type_tag<T>{}) with T the host element type of dt.
 template <typename Fn>
-RppStatus dispatch_dtype(RpptDataType dt, Fn&& fn) {
+RppStatus switch_dtype(RpptDataType dt, Fn&& fn) {
     switch (dt) {
         case RpptDataType::U8:
             return fn(type_tag<Rpp8u>{});
@@ -57,40 +68,13 @@ RppStatus dispatch_dtype(RpptDataType dt, Fn&& fn) {
     }
 }
 
-// The RpptDataType of a host element type.
-template <typename T>
-constexpr RpptDataType dtype_of() {
-    if constexpr (std::is_same_v<T, Rpp8u>) return RpptDataType::U8;
-    if constexpr (std::is_same_v<T, Rpp16f>) return RpptDataType::F16;
-    if constexpr (std::is_same_v<T, Rpp32f>) return RpptDataType::F32;
-    if constexpr (std::is_same_v<T, Rpp8s>) return RpptDataType::I8;
-}
-
-// Calls fn(type_tag<S>{}, type_tag<D>{}) with S and D the host element types of src and dst. Only
-// the pairs Spec supports are instantiated, so fn needs executors for those pairs alone.
-template <typename Spec, typename Fn>
-RppStatus dispatch_dtype_pair(RpptDataType src, RpptDataType dst, Fn&& fn) {
-    return dispatch_dtype(src, [&](auto s) {
-        return dispatch_dtype(dst, [&](auto d) -> RppStatus {
-            using S = typename decltype(s)::type;
-            using D = typename decltype(d)::type;
-            if constexpr (supports_dtypes<Spec>(dtype_of<S>(), dtype_of<D>()))
-                return fn(s, d);
-            else
-                return RPP_ERROR_INVALID_SRC_OR_DST_DATATYPE;
-        });
-    });
-}
-
-namespace detail {
-
 // Switches on role K's dtype, keeping only prefixes some configuration of Spec can complete.
 template <typename Spec, std::size_t K, std::size_t R, typename Fn, typename... Tags>
 RppStatus dispatch_roles(const DescView (&d)[R], Fn& fn, Tags... tags) {
     if constexpr (K == R) {
         return fn(tags...);
     } else {
-        return dispatch_dtype(d[K].dtype, [&](auto t) -> RppStatus {
+        return switch_dtype(d[K].dtype, [&](auto t) -> RppStatus {
             if constexpr (admits_dtypes<Spec>({dtype_of<typename Tags::type>()...,
                                                dtype_of<typename decltype(t)::type>()}))
                 return dispatch_roles<Spec, K + 1>(d, fn, tags..., t);
@@ -130,12 +114,8 @@ RppStatus dispatch_backend(Handle& handle, RppBackend executionBackend, HostFn&&
 
 // A tensor's first element: the base pointer advanced by the descriptor's byte offset.
 template <typename T>
-T* tensor_ptr(RppPtr_t ptr, RpptDescPtr desc) {
-    return reinterpret_cast<T*>(static_cast<Rpp8u*>(ptr) + desc->offsetInBytes);
-}
-template <typename T>
 T* tensor_ptr(RppPtr_t ptr, RpptDescPtr desc, type_tag<T>) {
-    return tensor_ptr<T>(ptr, desc);
+    return reinterpret_cast<T*>(static_cast<Rpp8u*>(ptr) + desc->offsetInBytes);
 }
 
 #ifdef GPU_SUPPORT
