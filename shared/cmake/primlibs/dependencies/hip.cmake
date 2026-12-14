@@ -29,4 +29,28 @@ if(CMAKE_CXX_FLAGS MATCHES "(^| )--offload-compress( |$)")
   )
 endif()
 
-find_package(hip REQUIRED)
+# Pick the ROCm install root into ROCM_PATH:
+# 1. If 'ROCM_PATH' is set, use that.
+# 2. Then try 'ROCM_ROOT' or 'HIP_PATH' on Windows.
+# 3. Then try '/opt/rocm'.
+#
+# This mirrors how libhipcxx's cmake modules resolve their own install root.
+if(NOT ROCM_PATH)
+  set(ROCM_PATH "${ROCM_ROOT}")
+endif()
+if(NOT ROCM_PATH AND WIN32)
+  set(ROCM_PATH "$ENV{HIP_PATH}")
+endif()
+if(NOT ROCM_PATH)
+  set(ROCM_PATH "/opt/rocm")
+endif()
+
+# Hint find_package at the resolved root, the ROCM_PATH environment
+# variable, HIP_DIR (a user override), and /opt/rocm as a last resort.
+# Empty entries are skipped.
+find_package(hip REQUIRED HINTS
+  ENV ROCM_PATH
+  "${ROCM_PATH}"
+  "${HIP_DIR}"
+  "/opt/rocm"
+)
