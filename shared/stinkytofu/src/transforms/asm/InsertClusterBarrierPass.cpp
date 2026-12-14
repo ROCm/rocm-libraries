@@ -23,14 +23,15 @@
 #include "stinkytofu/transforms/asm/InsertClusterBarrierPass.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cstdint>
 #include <cstdlib>
 #include <deque>
 #include <iostream>
 #include <limits>
 #include <optional>
-#include <random>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -69,7 +70,6 @@ constexpr const char* kSkipLabelPrefixLCL = "label_skipCBPreSignal_LCL_";
 constexpr const char* kDrainBypassLabelSuffix = "_skipCBWait";
 constexpr const char* kWaveIdxSymbol = "sgprWaveIdx";
 constexpr const char* kLoopCounterLSymbol = "sgprLoopCounterL";
-constexpr size_t kHashLen = 16;
 constexpr const char* kGSU1LabelName = "label_GSU_1";
 constexpr const char* kOpenLoopLabelName = "label_openLoopL";
 constexpr const char* kTailLoopMarker = "Tail Loop";
@@ -93,17 +93,54 @@ constexpr uint32_t kReducedClusterBarrierIntervalCycles = 2000;
 /// would need per-edge accounting for no extra overlap.
 constexpr int kMaxSegmentHops = 1;
 
-std::string makeRandomHash() {
-    static thread_local std::mt19937_64 engine{std::random_device{}()};
-    static constexpr char kAlphabet[] =
-        "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
-    static constexpr size_t kAlphaSize = sizeof(kAlphabet) - 1;
-    std::uniform_int_distribution<size_t> dist(0, kAlphaSize - 1);
+/// Serial for the labels the pass inserts, so the same input always gets the
+/// same assembly text. `run` resets it before it inserts anything. Thread-local
+/// because kernels may be compiled on several threads at once.
+///
+/// A name only has to be unique within the function: each kernel is assembled
+/// on its own, as the fixed names the generator already emits (label_GSU_1,
+/// label_openLoopL) assume.
+thread_local unsigned tLabelSerial = 0;
 
-    std::string out;
-    out.reserve(kHashLen);
-    for (size_t i = 0; i < kHashLen; ++i) out.push_back(kAlphabet[dist(engine)]);
-    return out;
+/// The serial in a label this pass named, or nothing for any other label.
+std::optional<unsigned> labelSerialOf(std::string_view label) {
+    const std::string_view waveNzInfix = kWaveNzLabelInfix;
+    const std::string_view lclPrefix = kSkipLabelPrefixLCL;
+    const std::string_view skipPrefix = kSkipLabelPrefix;
+    std::string_view digits;
+    if (const size_t at = label.rfind(waveNzInfix); at != std::string_view::npos)
+        digits = label.substr(at + waveNzInfix.size());
+    else if (label.starts_with(lclPrefix))
+        digits = label.substr(lclPrefix.size());
+    else if (label.starts_with(skipPrefix))
+        digits = label.substr(skipPrefix.size());
+    if (digits.empty()) return std::nullopt;
+    unsigned serial = 0;
+    const auto [end, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), serial);
+    if (ec != std::errc{} || end != digits.data() + digits.size()) return std::nullopt;
+    return serial;
+}
+
+/// Start the serial past every one already in \p func, so a second run of the
+/// pass on the same function cannot reuse a name from the first.
+void resetLabelSerial(Function& func) {
+    unsigned next = 0;
+    auto note = [&next](const std::string& label) {
+        if (const auto serial = labelSerialOf(label)) next = std::max(next, *serial + 1);
+    };
+    for (BasicBlock& bb : func) {
+        note(bb.getLabel());
+        for (IRBase& node : bb) {
+            auto* inst = dyn_cast<StinkyInstruction>(&node);
+            if (inst == nullptr) continue;
+            if (const auto* labelData = inst->getModifier<LabelData>()) note(labelData->label);
+        }
+    }
+    tLabelSerial = next;
+}
+
+std::string nextLabelSerial() {
+    return std::to_string(tLabelSerial++);
 }
 
 /// An SGPR identified only by its `.set` symbol. The index is a placeholder
@@ -446,7 +483,7 @@ void insertSccRestoreBefore(IRBase* anchor, const StinkyRegister& spill, AsmIRBu
 void insertClusterBarrierSignalOnlyBefore(IRBase* anchor, AsmIRBuilder& irBuilder, GfxArchID archId,
                                           bool preserveLiveScc = true) {
     anchor = hoistSignalAboveLeadingDsCntWaits(anchor);
-    const std::string labelName = kSkipLabelPrefix + makeRandomHash();
+    const std::string labelName = kSkipLabelPrefix + nextLabelSerial();
     auto* anchorInst = dyn_cast<StinkyInstruction>(anchor);
     const bool preserveScc = preserveLiveScc && anchorInst != nullptr && isSccLiveIn(anchorInst);
 
@@ -515,7 +552,7 @@ std::pair<StinkyInstruction*, StinkyInstruction*> insertWorkgroupBarrierSyncBefo
 
 void insertRule1ClusterBarrierSignalBefore(IRBase* anchor, AsmIRBuilder& irBuilder,
                                            GfxArchID archId) {
-    const std::string lclLabelName = std::string(kSkipLabelPrefixLCL) + makeRandomHash();
+    const std::string lclLabelName = std::string(kSkipLabelPrefixLCL) + nextLabelSerial();
     auto* anchorInst = dyn_cast<StinkyInstruction>(anchor);
     const bool preserveScc = anchorInst != nullptr && isSccLiveIn(anchorInst);
 
@@ -1760,11 +1797,11 @@ std::vector<StinkyInstruction*> collectOuterRule3LoopHeads(BasicBlock& bb) {
 ///
 ///     label_Loop:
 ///       s_cmp_eq_u32 s[sgprWaveIdx], 0
-///       s_cbranch_scc0 label_skipCBPreSignal_<hash>   // other waves -> loop 1
+///       s_cbranch_scc0 label_skipCBPreSignal_<N>      // other waves -> loop 1
 ///     label_Loop_CBWave0:                             // wave 0, signal only
 ///       <original body, latch retargeted here>
 ///       s_branch <exit>
-///     label_skipCBPreSignal_<hash>:                  // loop 1, wait only
+///     label_skipCBPreSignal_<N>:                     // loop 1, wait only
 ///       <copy, every internal label renamed>
 ///     <exit>
 ///
@@ -1792,8 +1829,8 @@ void splitLoopBodyByWave(StinkyInstruction* loopHead, BasicBlock& bb, GfxArchID 
 
     const std::string headName = headData->label;
     const std::string wave0Name = headName + kWave0HeadSuffix;
-    const std::string waveNzName = std::string(kSkipLabelPrefix) + makeRandomHash();
-    const std::string tag = makeRandomHash();
+    const std::string waveNzName = std::string(kSkipLabelPrefix) + nextLabelSerial();
+    const std::string tag = nextLabelSerial();
 
     std::unordered_map<std::string, std::string> labelMap;
     labelMap.emplace(headName, waveNzName);
@@ -2035,6 +2072,7 @@ class InsertClusterBarrierPassImpl : public Pass {
     PreservedAnalyses run(Function& func, PassContext& passCtx, AnalysisManager& AM) override {
         const auto& arch = passCtx.getGemmTileConfig().arch;
         const GfxArchID archId = getGfxArchID(arch[0], arch[1], arch[2]);
+        resetLabelSerial(func);
 
         static const std::unordered_map<const StinkyInstruction*, uint32_t> kEmptyCycleMap;
         const std::unordered_map<const StinkyInstruction*, uint32_t>& cycleMap =

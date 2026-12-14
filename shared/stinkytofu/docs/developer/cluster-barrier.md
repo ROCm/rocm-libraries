@@ -19,8 +19,11 @@ The cluster handshake uses signal/wait pairs at two scopes:
 - **Workgroup scope**: `s_barrier_signal -1` / `s_barrier_wait -1`
 - **Cluster scope**: `s_barrier_signal -3` / `s_barrier_wait -3`
 
-`<HASH>` in the emitted labels is a fresh 16-character alphanumeric identifier
-generated per insertion. Only the first wave (`WaveIdx == 0`) executes the
+`<N>` in the emitted labels is a serial number. Each run of the pass counts
+from zero within the function and skips any name the function already uses, so
+the same input always gets the same labels and a second run cannot collide
+with the first. Labels only have to be unique within the function, because each
+kernel is assembled on its own. Only the first wave (`WaveIdx == 0`) executes the
 cluster signal; the other waves fall through to the label.
 
 **Idempotency:** each rule has its own skip check, so re-running the pass is a
@@ -41,14 +44,14 @@ cluster signal:
 
 ```asm
     s_cmp_eq_u32 s[sgprLoopCounterL], 0
-    s_cbranch_scc1 label_skipCBPreSignal_LCL_<HASH_OUTER>
+    s_cbranch_scc1 label_skipCBPreSignal_LCL_<N_OUTER>
     s_barrier_signal -1
     s_barrier_wait -1
     s_cmp_eq_u32 s[sgprWaveIdx], 0
-    s_cbranch_scc0 label_skipCBPreSignal_<HASH_INNER>
+    s_cbranch_scc0 label_skipCBPreSignal_<N_INNER>
     s_barrier_signal -3
-  label_skipCBPreSignal_<HASH_INNER>:
-  label_skipCBPreSignal_LCL_<HASH_OUTER>:
+  label_skipCBPreSignal_<N_INNER>:
+  label_skipCBPreSignal_LCL_<N_OUTER>:
 ```
 
 ---
@@ -290,9 +293,9 @@ cluster wait into or out of a live SCC range.
 
 ```asm
     s_cmp_eq_u32 s[sgprWaveIdx], 0
-    s_cbranch_scc0 label_skipCBPreSignal_<HASH>
+    s_cbranch_scc0 label_skipCBPreSignal_<N>
     s_barrier_signal -3
-  label_skipCBPreSignal_<HASH>:
+  label_skipCBPreSignal_<N>:
     ...
     s_barrier_wait -3
     <wait-cnt drains hoisted below the cluster wait>

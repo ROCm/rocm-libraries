@@ -3319,6 +3319,54 @@ TEST_F(InsertClusterBarrierPassTest, SplitWaveLoopPostsSignalOnlyOnWave0Copy) {
     EXPECT_GT(findLabel("label_Inside"), -1) << "the original label stays in wave 0";
 }
 
+// The labels the pass inserts are named from the input alone, so the same
+// kernel always gives the same assembly text. A random suffix made builds
+// irreproducible and codegen comparisons flaky. A second run on the same
+// function still has to pick names nothing else in the function uses.
+TEST_F(InsertClusterBarrierPassTest, InsertedLabelNamesAreDeterministic) {
+    auto buildAndRun = [&]() {
+        am.clear();
+        func = std::make_unique<Function>("cluster_barrier_test");
+        setFunctionArch(*func, arch);
+        bb = func->createBasicBlock("label_LoopBeginL");
+        func->setGemmTileConfig(config);
+
+        appendGsu1Preheader();
+        openLoop();
+        createWMMA(48, 0, 8);
+        createGuardedBranch(GFX::s_cbranch_scc1, /*sgpr=*/93, "label_Inside");
+        createWMMA(56, 8, 16);
+        createLabel("label_Inside");
+        appendHandshake(/*loadS0=*/0, /*loadS1=*/4);
+        createWMMA(64, 16, 24);
+        closeLoop();
+
+        runPass(/*rule3SignalLeadCycles=*/0, /*splitWaveLoop=*/true);
+        runPass(/*rule3SignalLeadCycles=*/0, /*splitWaveLoop=*/true);
+        return blockListing(*bb);
+    };
+
+    const std::string first = buildAndRun();
+    const std::string second = buildAndRun();
+    EXPECT_EQ(first, second) << "same input, different output:\n--- first:" << first
+                             << "\n--- second:" << second;
+
+    std::unordered_map<std::string, int> definitions;
+    bool sawSkipLabel = false;
+    for (IRBase& ir : *bb) {
+        if (ir.getType() != IRBase::IRType::StinkyTofu) continue;
+        auto* inst = cast<StinkyInstruction>(&ir);
+        if (!isLabel(*inst)) continue;
+        const auto* labelData = inst->getModifier<LabelData>();
+        if (labelData == nullptr) continue;
+        ++definitions[labelData->label];
+        if (labelData->label.rfind(kWaveGateLabelPrefix, 0) == 0) sawSkipLabel = true;
+    }
+    EXPECT_TRUE(sawSkipLabel) << "the input must exercise the inserted labels:" << first;
+    for (const auto& [name, count] : definitions)
+        EXPECT_EQ(count, 1) << name << " is defined more than once:" << first;
+}
+
 // HalfPLR and ExpandPointerSwap emit several copies inside one LoopBegin.
 // They fall through, and each copy has its own workgroup barrier plus
 // tensor_load. The cluster handshake goes on the first trigger of that loop.
