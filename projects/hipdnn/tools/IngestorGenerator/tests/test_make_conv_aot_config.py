@@ -194,11 +194,23 @@ def test_shipped_bundle_is_sharded_below_the_hosting_size_limit(bundle):
         if any(spec.is_split_c for spec in specs)
         else []
     )
+    # The product bundle ships its NCHW transposes beside it: their source, launch
+    # contract and pack (test_conv_nchw_transpose_copies.py); the seed ships none.
+    transposes = (
+        [
+            "ConvNchwTranspose.cpp",
+            "ConvNchwTransposeContract.hpp",
+            f"{slug}_nchw_transpose.kdp.json",
+        ]
+        if folder == _SHIPPED_DIR
+        else []
+    )
     assert names == sorted(
         [f"{slug}.{kind}.json" for kind in ("kmd", "udd", "ued", "uhd")]
         + [f"{slug}_{shard}.kdp.json" for shard in shards]
         + ["kernel_dtype_matches_graph.umd.json"]
         + dispatches
+        + transposes
     )
     matcher = json.loads((folder / "kernel_dtype_matches_graph.umd.json").read_text())
     for path in files:
