@@ -34,6 +34,7 @@
 
 #include "rocke/error.hpp"
 #include "rocke/helper_helper_rocke.instances.gfx942.attention_tiled_2d.h"
+#include "rocke/helper_rocke.helpers.attention_band.h" /* rocke_is_sliding_window_below_i32_far */
 #include "rocke/helper_rocke.instances.common.attention_tiled_2d_rules.h" /* shared tiled-2D spec rules */
 #include "rocke/ir.h"
 
@@ -115,6 +116,16 @@ bool rocke_attention_tiled_2d_spec_validate(rocke_ir_builder_t* b,
     {
         rocke_attn2d_set_err(b, ROCKE_ERR_VALUE, "attention_tiled_2d spec is NULL");
         return false;
+    }
+
+    /* The window literal and context_len + qb_start_pos - sliding_window are i32. */
+    {
+        char why[ROCKE_ERR_MSG_CAP];
+        if(!rocke_is_sliding_window_below_i32_far(s->sliding_window, why, sizeof(why)))
+        {
+            rocke_attn2d_set_err(b, ROCKE_ERR_VALUE, "%s", why);
+            return false;
+        }
     }
 
     /* gfx950-only experimental knobs rejected up front on gfx942.

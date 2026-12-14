@@ -63,3 +63,12 @@ def test_helper_compile_failure_is_raised(tmp_path, builders):
     builders.setattr(Run, "ParallelMap2", lambda *a, **kw: [])
     with pytest.raises(RuntimeError, match="Kernels.cpp failed to compile"):
         _write(tmp_path)
+
+
+def test_shipped_library_codegen_keeps_task_count_sizing(tmp_path, builders):
+    pool = MagicMock(return_value=[])
+    builders.setattr(Run, "buildSourceCodeObjectFiles", MagicMock(return_value=[]))
+    builders.setattr(Run, "ParallelMap2", pool)
+    _write(tmp_path)
+    pool.assert_called_once()
+    assert pool.call_args.kwargs.get("procs") is None

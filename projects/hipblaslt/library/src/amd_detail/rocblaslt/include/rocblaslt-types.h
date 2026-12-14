@@ -691,7 +691,8 @@ struct RocblasltContractionProblem
     // StreamKSettings::streamKTileSchedulingMode. Tri-state:
     //   0 = OFF  (default; SK3 static unless sm_count_target > 0),
     //   1 = ON   (SK4 dynamic per-XCD work-queue on SK5 kernels),
-    //   2 = AUTO (always delegate to origami::streamk::select_hybrid_mode).
+    //   2 = AUTO (always delegate to origami::streamk::select_hybrid_mode;
+    //             sm_count_target <= 0 means contention is unknown).
     // Ignored for non-StreamK=5 solutions.
     int32_t streamk_tile_scheduling_ext = 0;
     // Effective sm_count_target after the (pref > desc > handle)
@@ -814,13 +815,14 @@ struct RocblasltFusionInfo
         A2AGemm,
     };
 
-    Mode                                     mode            = Mode::Disabled;
-    const hipblasLtExperimentalSdmaQueue_t*  a2aSdmaQueues   = nullptr;
-    void* const*                             a2aRecvPtrs     = nullptr;
-    void* const*                             a2aPeerBPtrs    = nullptr;
-    size_t                                   a2aPeerBCount   = 0;
-    void*                                    a2aGatherBuffer = nullptr;
-    int64_t                                  a2aExtent       = 0;
+    Mode                                     mode             = Mode::Disabled;
+    const hipblasLtExperimentalSdmaQueue_t*  a2aSdmaQueues    = nullptr;
+    void* const*                             a2aRecvPtrs      = nullptr;
+    void* const*                             a2aPeerBPtrs     = nullptr;
+    size_t                                   a2aPeerBCount    = 0;
+    void*                                    a2aStagingBuffer = nullptr;
+    bool                                     a2aStagingKeep   = false;
+    int64_t                                  a2aExtent        = 0;
     hipblasLtExperimentalA2ACompletionMode_t a2aCompletionMode
         = HIPBLASLT_EXPERIMENTAL_A2A_COMPLETION_IN_KERNEL_FULL;
     uint32_t commChannel = 0;
