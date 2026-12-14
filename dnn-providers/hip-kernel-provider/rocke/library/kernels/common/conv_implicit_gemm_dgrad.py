@@ -830,7 +830,8 @@ class DgradConvSpec:
     # by 16-byte DRAM->LDS DMAs (inline asm, so the explicit waits are the only
     # ones), one barrier per K tile (wait for the tile, barrier, refill the
     # other stage, MFMAs). A (dY, M-outer) is a packed tile whose 16-byte chunk
-    # c of row r sits at slot c ^ (r & 7); B (W, K-outer, read by the transpose
+    # c of row r sits at slot c ^ (r & (min(cpr, 8) - 1)), cpr = tile_k / 8, so
+    # a slot never leaves its row; B (W, K-outer, read by the transpose
     # reads) a packed tile whose chunk c of K row k sits at c ^ g(k), g chosen
     # so the four K rows of one transpose read hit distinct banks. The swizzle
     # moves to the global address on the load side. Tagged ``dtl``.

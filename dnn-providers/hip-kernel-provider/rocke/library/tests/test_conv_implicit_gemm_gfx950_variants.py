@@ -264,6 +264,13 @@ _DGRAD_ROWS = [
         dict(tile_m=64, tile_n=64, patch=False),
         ("ukd",),
     ),
+    # tile_k = 32: four 16-byte chunks per A row, so the swizzle mask is r & 3.
+    (
+        "patch_chip_dtl_tk32",
+        _DG_PATCH,
+        dict(_DG_CHIP_DTL, tile_m=64, tile_n=64, tile_k=32),
+        ("patch", "dtl", "chip"),
+    ),
 ]
 
 

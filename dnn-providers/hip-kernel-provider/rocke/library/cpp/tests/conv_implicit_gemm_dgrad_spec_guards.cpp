@@ -10,7 +10,7 @@
  * CI checks the parity configs of conv_implicit_gemm_dgrad_emit with the
  * Python engine only (the canonical golden), so without this test the C++
  * verdicts on these specs run in no CI lane. It takes the specs from the C
- * parity emitter itself (configs 71..91), so the two cannot drift, and checks
+ * parity emitter itself (configs 71..92), so the two cannot drift, and checks
  * that rocke_dgrad_conv_is_valid_spec gives the verdict and the reason text
  * Python's is_valid_dgrad_spec gives, that an accepted spec builds and lowers,
  * and that the builder refuses a rejected one.
@@ -163,6 +163,8 @@ int main()
          "would be silently ignored)"},
         /* is_valid_dgrad_spec checks pgr before dtl (validate() the reverse) */
         {91, "prefetch_global_regs needs the uniform_k_decode loop"},
+        /* 92: accepted (dtl at tile_k 32, 4 chunks per A row) */
+        {92, nullptr},
     };
     for(const Case& c : cases)
         run(c);

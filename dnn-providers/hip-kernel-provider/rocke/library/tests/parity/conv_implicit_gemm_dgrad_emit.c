@@ -203,7 +203,7 @@ static int make_cfg_ukd_patch_knobs(int idx, rocke_dgrad_conv_spec_t* spec, cons
 
 /* gfx950 dgrad knobs: dtl, prefetch_global_regs, chiplet_swizzle on the
  * patch GEMM, lds_k_pad 16, tile_k 128, patch split-K, the run-time
- * zero-residue fill (configs 78-91). Keep in lockstep with _gfx950_knob_spec() in
+ * zero-residue fill (configs 78-92). Keep in lockstep with _gfx950_knob_spec() in
  * conv_implicit_gemm_dgrad_emit.py (which lists what each index covers). */
 static int make_cfg_gfx950_knobs(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
 {
@@ -235,7 +235,7 @@ static int make_cfg_gfx950_knobs(int idx, rocke_dgrad_conv_spec_t* spec, const c
         spec->dtype_d = "bf16";
     }
     /* dtl: the DMA-staged loop replaces uniform_k_decode, XCD-grouped order */
-    if(idx == 78 || idx == 79 || idx == 87 || idx == 91)
+    if(idx == 78 || idx == 79 || idx == 87 || idx == 91 || idx == 92)
     {
         spec->uniform_k_decode = false;
         spec->chiplet_swizzle = true;
@@ -330,6 +330,11 @@ static int make_cfg_gfx950_knobs(int idx, rocke_dgrad_conv_spec_t* spec, const c
     case 91:
         spec->prefetch_global_regs = true;
         return 0;
+    case 92:
+        spec->tile_m = 64;
+        spec->tile_n = 64;
+        spec->tile_k = 32;
+        return 0;
     default:
         return -1;
     }
@@ -355,7 +360,7 @@ static int make_cfg(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
         return make_cfg_split_k_cshuffle(idx, spec, arch);
     if(idx >= 71 && idx <= 77)
         return make_cfg_ukd_patch_knobs(idx, spec, arch);
-    if(idx >= 78 && idx <= 91)
+    if(idx >= 78 && idx <= 92)
         return make_cfg_gfx950_knobs(idx, spec, arch);
 
     switch(idx)

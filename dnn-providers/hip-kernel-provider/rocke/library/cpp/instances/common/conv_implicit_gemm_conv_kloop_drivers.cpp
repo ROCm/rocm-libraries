@@ -442,7 +442,7 @@ void rocke_conv_dma_lds_at(rocke_ir_builder_t* b,
 
 /* Python emit_dtl_load: one K tile of A and B as 16-byte DRAM->LDS DMAs; lane
  * l of wave w in pass p fills packed slot (p * threads + w * 64 + l), whose row
- * r and slot s take the global chunk s ^ (r & 7) of that row. */
+ * r and slot s take the global chunk s ^ (r & (min(cpr, 8) - 1)) of that row. */
 static void conv_emit_dtl_load(rocke_conv_build_ctx_t* ctx,
                                rocke_value_t* k_off,
                                rocke_value_t* A_dst,

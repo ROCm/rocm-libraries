@@ -319,8 +319,8 @@ void rocke_conv_emit_wmma_phase(rocke_conv_build_ctx_t* ctx,
  * K-atom loop, honours the a_operand_override hook, and emits the compv3/compv4
  * sched_group_barrier hints at each kk step's tail.
  * ====================================================================== */
-/* Python dtl_col: chunk c of row r sits at slot c ^ (r & 7); col is
- * chunk-aligned, so the element column is col ^ ((r << 3) & dtl_mask). */
+/* Python dtl_col: chunk c of row r sits at slot c ^ (r & (min(cpr, 8) - 1));
+ * col is chunk-aligned, so the element column is col ^ ((r << 3) & dtl_mask). */
 rocke_value_t*
     rocke_conv_dtl_col(rocke_conv_build_ctx_t* ctx, rocke_value_t* row, rocke_value_t* col)
 {

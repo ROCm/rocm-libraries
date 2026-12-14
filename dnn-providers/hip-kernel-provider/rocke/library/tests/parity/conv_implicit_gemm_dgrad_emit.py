@@ -1246,7 +1246,7 @@ def _spec(idx: int):
         return _split_k_cshuffle_spec(idx)
     if 71 <= idx <= 77:
         return _ukd_patch_knob_spec(idx)
-    if 78 <= idx <= 91:
+    if 78 <= idx <= 92:
         return _gfx950_knob_spec(idx)
 
     raise SystemExit(f"unknown config index {idx}")
@@ -1479,7 +1479,7 @@ def _ukd_patch_knob_spec(idx: int):
 # epilogue, and the run-time zero-residue fill (1x1 stride-2 shapes). 16x16x32
 # atom, cshuffle, K-outer B, 8-wide vectors unless noted. Patch problem: N=1
 # 16x16 C=K=64 2x2 stride 2. Keep in lockstep with make_cfg_gfx950_knobs() in
-# conv_implicit_gemm_dgrad_emit.c. Configs 78-91.
+# conv_implicit_gemm_dgrad_emit.c. Configs 78-92.
 #   78: fp16 patch + dtl + chiplet, 128x128x64, 2x2 warps, mem
 #   79: bf16 patch + dtl + chiplet, 32x64x128 (tile_k 128), 2x2 warps, mem
 #   80: fp16 patch + chiplet, uniform_k_decode, 64x128x64, 4x2 warps, compv4
@@ -1498,6 +1498,8 @@ def _ukd_patch_knob_spec(idx: int):
 #   89: patch split_k=2 with the default epilogue: rejected by both engines
 #   90: chiplet_swizzle without patch: rejected by both engines
 #   91: dtl with pgr: rejected by both engines
+#   92: fp16 patch + dtl + chiplet, 64x64x32 (tile_k 32: 4 chunks per A row, so
+#       the A swizzle mask is r & 3), 2x2 warps, mem
 _PATCH_P = dict(N=1, Hi=16, Wi=16, C=64, K=64, Y=2, X=2, sH=2, sW=2)
 _BF16 = ConvDataSpec("bf16", "bf16", "bf16")
 
@@ -1601,6 +1603,7 @@ def _gfx950_knob_spec(idx: int):
             chiplet_swizzle=True,
         ),
         91: dict(dtl, prefetch_global_regs=True),
+        92: dict(dtl, tile_m=64, tile_n=64, tile_k=32),
     }[idx]
     base.update(kw)
     return DgradConvSpec(**base), "gfx950"

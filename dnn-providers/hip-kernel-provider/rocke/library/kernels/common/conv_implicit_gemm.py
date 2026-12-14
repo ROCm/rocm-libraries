@@ -222,6 +222,8 @@ def _fwd_dtl_conflict(spec: "ImplicitGemmConvSpec", arch: Optional[str] = None) 
         return (
             "dtl: C must be divisible by 8 (a 16-byte chunk may not cross a filter row)"
         )
+    # Any power-of-two chunks per row works: the swizzle XORs the chunk with
+    # r & (min(cpr, 8) - 1), so with cpr < 8 a slot still stays in its row.
     cpr = spec.tile_k // 8
     if spec.tile_k % 8 or cpr & (cpr - 1):
         return "dtl: tile_k / 8 must be a power of two"
@@ -501,8 +503,9 @@ class ImplicitGemmConvSpec:
     # by 16-byte DRAM->LDS DMAs (inline asm, so the explicit waits are the only
     # ones), one barrier per K tile (wait for the tile, barrier, refill the
     # other stage, MFMAs) and an XOR-swizzled packed tile (16-byte chunk c of
-    # row r at slot c ^ (r & 7)): the swizzle moves to the global address on
-    # the load side, the fragment reads apply it. Tagged ``dtl``.
+    # row r at slot c ^ (r & (min(cpr, 8) - 1)), cpr = tile_k / 8 chunks per
+    # row, so a slot never leaves its row): the swizzle moves to the global
+    # address on the load side, the fragment reads apply it. Tagged ``dtl``.
     dtl: bool = False
 
     def __post_init__(self) -> None:
@@ -2357,7 +2360,8 @@ def _build_implicit_gemm_conv_impl(
         _dtl_mask = b.const_i32((min(_dtl_cpr, 8) - 1) << 3)
 
     def dtl_col(row: Value, col: Value) -> Value:
-        # dtl: chunk c of row r sits at slot c ^ (r & 7) (col is chunk-aligned)
+        # dtl: chunk c of row r sits at slot c ^ (r & (min(cpr, 8) - 1)) (col is
+        # chunk-aligned; _dtl_mask holds that mask shifted to elements)
         if not spec.dtl:
             return col
         return b.xor(col, b.land(b.shl(row, b.const_i32(3)), _dtl_mask))
@@ -2365,7 +2369,8 @@ def _build_implicit_gemm_conv_impl(
     def emit_dtl_load(k_off: Value, A_dst: Value, B_dst: Value) -> None:
         """dtl: one K tile of A and B as 16-byte DRAM->LDS DMAs; lane l of
         wave w in pass p fills packed slot (p * threads + w * 64 + l), whose
-        row r and slot s take the global chunk s ^ (r & 7) of that row."""
+        row r and slot s take the global chunk s ^ (r & (min(cpr, 8) - 1)) of
+        that row."""
         from kernels.common._conv_implicit_gemm_common import dma_lds_at
         from rocke.core.ir import I32 as _I32, I64 as _I64
 

@@ -4212,7 +4212,7 @@ static rocke_kernel_def_t*
                     /* Python a_row_map (the dY halo loop). */
                     if(a_row_map)
                         a_row = (*a_row_map)(a_row);
-                    /* dtl: chunk c of row r sits at slot c ^ (r & 7). */
+                    /* dtl: chunk c of row r sits at slot c ^ (r & (min(cpr, 8) - 1)). */
                     rocke_value_t* a_col = col_base;
                     if(spec->dtl)
                     {

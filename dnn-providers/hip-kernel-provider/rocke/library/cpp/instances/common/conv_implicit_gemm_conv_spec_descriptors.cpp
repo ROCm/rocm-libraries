@@ -1126,6 +1126,8 @@ bool rocke_conv_fwd_dtl_reason(const rocke_implicit_gemm_conv_spec_t* s,
         why = "dtl: the DMA writes packed rows, so an explicit lds_layout is refused";
     else if(s->problem.C % 8)
         why = "dtl: C must be divisible by 8 (a 16-byte chunk may not cross a filter row)";
+    /* Any power-of-two chunks per row works: the swizzle XORs the chunk with
+     * r & (min(cpr, 8) - 1), so with cpr < 8 a slot still stays in its row. */
     else if(s->tile_k % 8 || (cpr & (cpr - 1)))
         why = "dtl: tile_k / 8 must be a power of two";
     else
