@@ -79,6 +79,7 @@ BenchmarkProblems:
         - SourceSwap: [True, False]
         - VectorWidthA: [-1]
         - VectorWidthB: [-1]
+        - UseLoopModel: [False, True]
       BenchmarkForkParameters:
       JoinParameters:
       BenchmarkJoinParameters:
