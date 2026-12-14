@@ -21,6 +21,13 @@ CLANG_FORMAT_VERSION = "18.1.4"  # the version the goldens were formatted with
 # the generated headers (addr is needed by valu and counted) and the sources
 ABI_MODULES = ("_attention_bwd_addr", "_attention_bwd_valu", "_attention_bwd_counted")
 CPP_MODULES = ("_attention_bwd_valu", "_attention_bwd_counted")
+# the tree now ships hand headers under these names (the C++ twins of the SDPA
+# backward builders); the fixtures translate to the same names, so the fixture
+# runs read a root without them
+TREE_ABI_HEADERS = [
+    f"platform/cpp/include/rocke/helper_rocke.instances.common.{m}.h"
+    for m in ABI_MODULES
+]
 
 
 def copy_fixture_library(dst: Path) -> Path:
@@ -42,9 +49,12 @@ def copy_fixture_library(dst: Path) -> Path:
 class Tr:
     """Runs tr.<tool> against a fixture root."""
 
-    def __init__(self, library: Path, data: Path = FIXTURES / "data"):
+    def __init__(
+        self, library: Path, data: Path = FIXTURES / "data", rocke: Path = ROCKE
+    ):
         self.library = library
         self.data = data
+        self.rocke = rocke
 
     def env(self) -> dict:
         env = dict(os.environ)
@@ -59,7 +69,7 @@ class Tr:
 
     def run(self, tool: str, *args: str) -> subprocess.CompletedProcess:
         p = subprocess.run(
-            [sys.executable, "-m", f"tr.{tool}", *args, "--rocke", str(ROCKE)],
+            [sys.executable, "-m", f"tr.{tool}", *args, "--rocke", str(self.rocke)],
             cwd=TR,
             env=self.env(),
             capture_output=True,
@@ -160,12 +170,12 @@ def platform_probe(
     return env
 
 
-def overlay_root(dst: Path, files: dict[str, str]) -> Path:
+def overlay_root(dst: Path, files: dict[str, str], drop: list[str] = ()) -> Path:
     """A rocKE root at dst that reads as ROCKE with files (path relative to
-    the root -> text) added or replaced: symlinks to the real tree everywhere
-    else. The hand-ABI tests put a reviewed header in it."""
+    the root -> text) added or replaced and drop (paths) removed: symlinks to
+    the real tree everywhere else. The hand-ABI tests put a reviewed header in it."""
     dirs = set()
-    for rel in files:
+    for rel in [*files, *drop]:
         p = Path(rel).parent
         while str(p) != ".":
             dirs.add(p)
@@ -177,7 +187,7 @@ def overlay_root(dst: Path, files: dict[str, str]) -> Path:
             r = rel / f.name
             if r in dirs:
                 fill(d / f.name, r)
-            elif str(r) not in files and f.name != "__pycache__":
+            elif str(r) not in files and str(r) not in drop and f.name != "__pycache__":
                 (d / f.name).symlink_to(f)
 
     fill(dst, Path("."))

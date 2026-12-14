@@ -22,7 +22,13 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from trtest import CLANG_FORMAT_VERSION, Tr, copy_fixture_library  # noqa: E402
+from trtest import (  # noqa: E402
+    CLANG_FORMAT_VERSION,
+    TREE_ABI_HEADERS,
+    Tr,
+    copy_fixture_library,
+    overlay_root,
+)
 
 
 def pytest_addoption(parser):
@@ -60,8 +66,11 @@ def fixture_library(tmp_path_factory) -> Path:
 
 
 @pytest.fixture(scope="session")
-def fixture_tr(fixture_library) -> Tr:
-    return Tr(fixture_library)
+def fixture_tr(fixture_library, tmp_path_factory) -> Tr:
+    rocke = overlay_root(
+        tmp_path_factory.mktemp("fixture_rocke") / "rocke", {}, drop=TREE_ABI_HEADERS
+    )
+    return Tr(fixture_library, rocke=rocke)
 
 
 @pytest.fixture(scope="session")

@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from trtest import CPP_MODULES, GOLDEN, ROCKE, TR, normalize
+from trtest import CPP_MODULES, GOLDEN, ROCKE, TR, TREE_ABI_HEADERS, normalize
 
 SRC = Path("platform/cpp/instances/common")
 INC = Path("platform/cpp/include/rocke")
@@ -27,9 +27,19 @@ OWN = [t for t in TARGETS if t not in SUPPORT]  # what --overwrite replaces
 EDIT = "// edited by hand\n"
 
 
-def regen(fixture_tr, *args: str, rocke: Path = ROCKE) -> subprocess.CompletedProcess:
+def regen(
+    fixture_tr, *args: str, rocke: Path | None = None
+) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [sys.executable, "-m", "tr.regen", *CPP_MODULES, "--rocke", str(rocke), *args],
+        [
+            sys.executable,
+            "-m",
+            "tr.regen",
+            *CPP_MODULES,
+            "--rocke",
+            str(rocke or fixture_tr.rocke),
+            *args,
+        ],
         cwd=TR,
         env=fixture_tr.env(),
         capture_output=True,
@@ -176,7 +186,11 @@ def _tree(first: Path, addr_abi: Path, tmp_path: Path, headers) -> Path:
     """A rocKE-shaped tree to read: the live headers plus the given module headers."""
     root = tmp_path / "rocke"
     inc = root / INC
-    shutil.copytree(ROCKE / INC, inc)
+    shutil.copytree(
+        ROCKE / INC,
+        inc,
+        ignore=shutil.ignore_patterns(*(Path(h).name for h in TREE_ABI_HEADERS)),
+    )
     (root / "platform" / "python").symlink_to(ROCKE / "platform" / "python")
     style = next(
         p / ".clang-format" for p in ROCKE.parents if (p / ".clang-format").exists()
