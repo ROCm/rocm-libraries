@@ -1471,7 +1471,7 @@ namespace
     GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(tensile_mx_layout_test);
     INSTANTIATE_TEST_CATEGORY(tensile_mx_layout_test, _);
 
-    TEST(HostUnitTensileMxLayout, AllowsEmptyParameterizedSuite)
+    TEST(HostUnitTensileMxLayout, smoke_allows_empty_parameterized_suite)
     {
         // Inspect registration because CI's tier filters do not run GoogleTestVerification.
         const auto* tests = ::testing::UnitTest::GetInstance();
