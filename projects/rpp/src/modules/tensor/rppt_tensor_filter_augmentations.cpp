@@ -25,9 +25,17 @@ SOFTWARE.
 #include "rppt_tensor_filter_augmentations.h"
 
 #include "host_tensor_executors.hpp"
+#include "rpp_dispatch.hpp"
 #include "rppdefs.h"
 #include "rppt_tensor_data_exchange_operations.h"
 #include "rppt_validate.hpp"
+#include "spec/bilateral_filter_spec.hpp"
+#include "spec/box_filter_spec.hpp"
+#include "spec/emboss_spec.hpp"
+#include "spec/gaussian_filter_spec.hpp"
+#include "spec/median_filter_spec.hpp"
+#include "spec/prewitt_filter_spec.hpp"
+#include "spec/sobel_filter_spec.hpp"
 
 #ifdef GPU_SUPPORT
 #include "hip_tensor_executors.hpp"
@@ -39,162 +47,35 @@ RppStatus rppt_box_filter(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstP
                           RpptDescPtr dstDescPtr, Rpp32u kernelSize, RpptImageBorderType borderType,
                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType, rppHandle_t rppHandle,
                           RppBackend executionBackend) {
-    if (!src_dst_channels_match(srcDescPtr, dstDescPtr)) return RPP_ERROR_INVALID_DST_CHANNELS;
-    if (srcDescPtr->dataType != dstDescPtr->dataType) return RPP_ERROR_INVALID_SRC_OR_DST_DATATYPE;
-    if ((srcDescPtr->layout != RpptLayout::NCHW) && (srcDescPtr->layout != RpptLayout::NHWC))
-        return RPP_ERROR_INVALID_SRC_LAYOUT;
-    if ((dstDescPtr->layout != RpptLayout::NCHW) && (dstDescPtr->layout != RpptLayout::NHWC))
-        return RPP_ERROR_INVALID_DST_LAYOUT;
-    if (borderType != RpptImageBorderType::REPLICATE) return RPP_ERROR_NOT_IMPLEMENTED;
-    if (srcDescPtr->n != dstDescPtr->n) return RPP_ERROR_INVALID_ARGUMENTS;
-
     rpp::Handle& handle = rpp::deref(rppHandle);
-    [[maybe_unused]] RppBackend handleBackend = handle.GetBackend();
-
-    if (executionBackend == RppBackend::RPP_HOST_BACKEND) {
-        RppLayoutParams layoutParams = get_layout_params(srcDescPtr->layout, srcDescPtr->c);
-
-        if (srcDescPtr->n == 1 && dstDescPtr->n == 1) {
-            if ((srcDescPtr->dataType == RpptDataType::U8) &&
-                (dstDescPtr->dataType == RpptDataType::U8)) {
-                return box_filter_char_host_single_image(
-                    static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                    static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr, kernelSize,
-                    roiTensorPtrSrc, roiType, layoutParams, rpp::deref(rppHandle));
-            } else if ((srcDescPtr->dataType == RpptDataType::F16) &&
-                       (dstDescPtr->dataType == RpptDataType::F16)) {
-                return box_filter_float_host_single_image(
-                    reinterpret_cast<Rpp16f*>(static_cast<Rpp8u*>(srcPtr) +
-                                              srcDescPtr->offsetInBytes),
-                    srcDescPtr,
-                    reinterpret_cast<Rpp16f*>(static_cast<Rpp8u*>(dstPtr) +
-                                              dstDescPtr->offsetInBytes),
-                    dstDescPtr, kernelSize, roiTensorPtrSrc, roiType, layoutParams,
-                    rpp::deref(rppHandle));
-            } else if ((srcDescPtr->dataType == RpptDataType::F32) &&
-                       (dstDescPtr->dataType == RpptDataType::F32)) {
-                return box_filter_float_host_single_image(
-                    reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(srcPtr) +
-                                              srcDescPtr->offsetInBytes),
-                    srcDescPtr,
-                    reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(dstPtr) +
-                                              dstDescPtr->offsetInBytes),
-                    dstDescPtr, kernelSize, roiTensorPtrSrc, roiType, layoutParams,
-                    rpp::deref(rppHandle));
-            } else if ((srcDescPtr->dataType == RpptDataType::I8) &&
-                       (dstDescPtr->dataType == RpptDataType::I8)) {
-                return box_filter_char_host_single_image(
-                    static_cast<Rpp8s*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                    static_cast<Rpp8s*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr, kernelSize,
-                    roiTensorPtrSrc, roiType, layoutParams, rpp::deref(rppHandle));
-            } else
-                return RPP_ERROR_NOT_IMPLEMENTED;
-        } else {
-            if ((srcDescPtr->dataType == RpptDataType::U8) &&
-                (dstDescPtr->dataType == RpptDataType::U8)) {
-                return box_filter_char_host_tensor(
-                    static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                    static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr, kernelSize,
-                    roiTensorPtrSrc, roiType, layoutParams, handle);
-            } else if ((srcDescPtr->dataType == RpptDataType::F16) &&
-                       (dstDescPtr->dataType == RpptDataType::F16)) {
-                return box_filter_float_host_tensor(
-                    reinterpret_cast<Rpp16f*>(static_cast<Rpp8u*>(srcPtr) +
-                                              srcDescPtr->offsetInBytes),
-                    srcDescPtr,
-                    reinterpret_cast<Rpp16f*>(static_cast<Rpp8u*>(dstPtr) +
-                                              dstDescPtr->offsetInBytes),
-                    dstDescPtr, kernelSize, roiTensorPtrSrc, roiType, layoutParams, handle);
-            } else if ((srcDescPtr->dataType == RpptDataType::F32) &&
-                       (dstDescPtr->dataType == RpptDataType::F32)) {
-                return box_filter_float_host_tensor(
-                    reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(srcPtr) +
-                                              srcDescPtr->offsetInBytes),
-                    srcDescPtr,
-                    reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(dstPtr) +
-                                              dstDescPtr->offsetInBytes),
-                    dstDescPtr, kernelSize, roiTensorPtrSrc, roiType, layoutParams, handle);
-            } else if ((srcDescPtr->dataType == RpptDataType::I8) &&
-                       (dstDescPtr->dataType == RpptDataType::I8)) {
-                return box_filter_char_host_tensor(
-                    static_cast<Rpp8s*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                    static_cast<Rpp8s*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr, kernelSize,
-                    roiTensorPtrSrc, roiType, layoutParams, handle);
-            } else
-                return RPP_ERROR_NOT_IMPLEMENTED;
-        }
-    }
-#ifdef GPU_SUPPORT
-    else if ((handleBackend == RppBackend::RPP_HIP_BACKEND) &&
-             (executionBackend == RppBackend::RPP_HIP_BACKEND)) {
-        if ((kernelSize != 3) && (kernelSize != 5) && (kernelSize != 7) && (kernelSize != 9))
-            return RPP_ERROR_INVALID_ARGUMENTS;
-
-        if (srcDescPtr->n == 1 && dstDescPtr->n == 1) {
-            if ((srcDescPtr->dataType == RpptDataType::U8) &&
-                (dstDescPtr->dataType == RpptDataType::U8)) {
-                return hip_exec_box_filter_single_image(
-                    static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                    static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr, kernelSize,
-                    roiTensorPtrSrc, roiType, rpp::deref(rppHandle));
-            } else if ((srcDescPtr->dataType == RpptDataType::F16) &&
-                       (dstDescPtr->dataType == RpptDataType::F16)) {
-                return hip_exec_box_filter_single_image(
-                    (half*)(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes), srcDescPtr,
-                    (half*)(static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes), dstDescPtr,
-                    kernelSize, roiTensorPtrSrc, roiType, rpp::deref(rppHandle));
-            } else if ((srcDescPtr->dataType == RpptDataType::F32) &&
-                       (dstDescPtr->dataType == RpptDataType::F32)) {
-                return hip_exec_box_filter_single_image(
-                    (Rpp32f*)(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes), srcDescPtr,
-                    (Rpp32f*)(static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes), dstDescPtr,
-                    kernelSize, roiTensorPtrSrc, roiType, rpp::deref(rppHandle));
-            } else if ((srcDescPtr->dataType == RpptDataType::I8) &&
-                       (dstDescPtr->dataType == RpptDataType::I8)) {
-                return hip_exec_box_filter_single_image(
-                    static_cast<Rpp8s*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                    static_cast<Rpp8s*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr, kernelSize,
-                    roiTensorPtrSrc, roiType, rpp::deref(rppHandle));
-            } else
-                return RPP_ERROR_NOT_IMPLEMENTED;
-        } else {
-            if ((srcDescPtr->dataType == RpptDataType::U8) &&
-                (dstDescPtr->dataType == RpptDataType::U8)) {
-                return hip_exec_box_filter_tensor(
-                    static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                    static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr, kernelSize,
-                    roiTensorPtrSrc, roiType, handle);
-            } else if ((srcDescPtr->dataType == RpptDataType::F16) &&
-                       (dstDescPtr->dataType == RpptDataType::F16)) {
-                return hip_exec_box_filter_tensor(
-                    reinterpret_cast<half*>(static_cast<Rpp8u*>(srcPtr) +
-                                            srcDescPtr->offsetInBytes),
-                    srcDescPtr,
-                    reinterpret_cast<half*>(static_cast<Rpp8u*>(dstPtr) +
-                                            dstDescPtr->offsetInBytes),
-                    dstDescPtr, kernelSize, roiTensorPtrSrc, roiType, handle);
-            } else if ((srcDescPtr->dataType == RpptDataType::F32) &&
-                       (dstDescPtr->dataType == RpptDataType::F32)) {
-                return hip_exec_box_filter_tensor(
-                    reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(srcPtr) +
-                                              srcDescPtr->offsetInBytes),
-                    srcDescPtr,
-                    reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(dstPtr) +
-                                              dstDescPtr->offsetInBytes),
-                    dstDescPtr, kernelSize, roiTensorPtrSrc, roiType, handle);
-            } else if ((srcDescPtr->dataType == RpptDataType::I8) &&
-                       (dstDescPtr->dataType == RpptDataType::I8)) {
-                return hip_exec_box_filter_tensor(
-                    static_cast<Rpp8s*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                    static_cast<Rpp8s*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr, kernelSize,
-                    roiTensorPtrSrc, roiType, handle);
-            } else
-                return RPP_ERROR_NOT_IMPLEMENTED;
-        }
-    }
-#endif
-
-    return RPP_ERROR_INCOMPATIBLE_BACKEND;
+    const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
+    RPP_RETURN_IF_ERROR(
+        rpp::validate<rpp::BoxFilterSpec>(views, handle.GetBatchSize(), borderType));
+    return rpp::dispatch_dtypes<rpp::BoxFilterSpec>(views, [&](auto s, auto d) {
+        using T = typename decltype(s)::type;
+        auto* src = rpp::tensor_ptr(srcPtr, srcDescPtr, s);
+        auto* dst = rpp::tensor_ptr(dstPtr, dstDescPtr, d);
+        return rpp::dispatch_backend(
+            handle, executionBackend,
+            [&] {
+                RppLayoutParams layoutParams = get_layout_params(srcDescPtr->layout, srcDescPtr->c);
+                if constexpr (std::is_same_v<T, Rpp8u> || std::is_same_v<T, Rpp8s>)
+                    return box_filter_char_host_tensor(src, srcDescPtr, dst, dstDescPtr, kernelSize,
+                                                       roiTensorPtrSrc, roiType, layoutParams,
+                                                       handle);
+                else
+                    return box_filter_float_host_tensor(src, srcDescPtr, dst, dstDescPtr,
+                                                        kernelSize, roiTensorPtrSrc, roiType,
+                                                        layoutParams, handle);
+            },
+            [&] {
+                if (kernelSize != 3 && kernelSize != 5 && kernelSize != 7 && kernelSize != 9)
+                    return RPP_ERROR_NOT_IMPLEMENTED;
+                return RPP_HIP_CALL(hip_exec_box_filter_tensor(
+                    rpp::hip_ptr(src), srcDescPtr, rpp::hip_ptr(dst), dstDescPtr, kernelSize,
+                    roiTensorPtrSrc, roiType, handle));
+            });
+    });
 }
 
 /******************** median_filter ********************/
@@ -204,165 +85,26 @@ RppStatus rppt_median_filter(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t d
                              RpptImageBorderType borderType, RpptROIPtr roiTensorPtrSrc,
                              RpptRoiType roiType, rppHandle_t rppHandle,
                              RppBackend executionBackend) {
-    if (!src_dst_channels_match(srcDescPtr, dstDescPtr)) return RPP_ERROR_INVALID_DST_CHANNELS;
-    if ((kernelSize != 3) && (kernelSize != 5) && (kernelSize != 7) && (kernelSize != 9))
-        return RPP_ERROR_INVALID_ARGUMENTS;
-    if (srcDescPtr->dataType != dstDescPtr->dataType) return RPP_ERROR_INVALID_SRC_OR_DST_DATATYPE;
-    if ((srcDescPtr->layout != RpptLayout::NCHW) && (srcDescPtr->layout != RpptLayout::NHWC))
-        return RPP_ERROR_INVALID_SRC_LAYOUT;
-    if ((dstDescPtr->layout != RpptLayout::NCHW) && (dstDescPtr->layout != RpptLayout::NHWC))
-        return RPP_ERROR_INVALID_DST_LAYOUT;
-    if (borderType != RpptImageBorderType::REPLICATE) return RPP_ERROR_NOT_IMPLEMENTED;
-    if (srcDescPtr->n != dstDescPtr->n) return RPP_ERROR_INVALID_ARGUMENTS;
-
     rpp::Handle& handle = rpp::deref(rppHandle);
-    [[maybe_unused]] RppBackend handleBackend = handle.GetBackend();
-
-    if (executionBackend == RppBackend::RPP_HOST_BACKEND) {
-        RppLayoutParams layoutParams = get_layout_params(srcDescPtr->layout, srcDescPtr->c);
-
-        if (srcDescPtr->n == 1 && dstDescPtr->n == 1) {
-            if ((srcDescPtr->dataType == RpptDataType::U8) &&
-                (dstDescPtr->dataType == RpptDataType::U8)) {
-                return median_filter_generic_host_single_image(
-                    static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                    static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr, kernelSize,
-                    roiTensorPtrSrc, roiType, layoutParams, handle);
-            } else if ((srcDescPtr->dataType == RpptDataType::F16) &&
-                       (dstDescPtr->dataType == RpptDataType::F16)) {
-                return median_filter_generic_host_single_image(
-                    reinterpret_cast<Rpp16f*>(static_cast<Rpp8u*>(srcPtr) +
-                                              srcDescPtr->offsetInBytes),
-                    srcDescPtr,
-                    reinterpret_cast<Rpp16f*>(static_cast<Rpp8u*>(dstPtr) +
-                                              dstDescPtr->offsetInBytes),
-                    dstDescPtr, kernelSize, roiTensorPtrSrc, roiType, layoutParams, handle);
-            } else if ((srcDescPtr->dataType == RpptDataType::F32) &&
-                       (dstDescPtr->dataType == RpptDataType::F32)) {
-                return median_filter_generic_host_single_image(
-                    reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(srcPtr) +
-                                              srcDescPtr->offsetInBytes),
-                    srcDescPtr,
-                    reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(dstPtr) +
-                                              dstDescPtr->offsetInBytes),
-                    dstDescPtr, kernelSize, roiTensorPtrSrc, roiType, layoutParams, handle);
-            } else if ((srcDescPtr->dataType == RpptDataType::I8) &&
-                       (dstDescPtr->dataType == RpptDataType::I8)) {
-                return median_filter_generic_host_single_image(
-                    static_cast<Rpp8s*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                    static_cast<Rpp8s*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr, kernelSize,
-                    roiTensorPtrSrc, roiType, layoutParams, handle);
-            } else
-                return RPP_ERROR_NOT_IMPLEMENTED;
-        } else {
-            if ((srcDescPtr->dataType == RpptDataType::U8) &&
-                (dstDescPtr->dataType == RpptDataType::U8)) {
+    const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
+    RPP_RETURN_IF_ERROR(
+        rpp::validate<rpp::MedianFilterSpec>(views, handle.GetBatchSize(), kernelSize, borderType));
+    return rpp::dispatch_dtypes<rpp::MedianFilterSpec>(views, [&](auto s, auto d) {
+        auto* src = rpp::tensor_ptr(srcPtr, srcDescPtr, s);
+        auto* dst = rpp::tensor_ptr(dstPtr, dstDescPtr, d);
+        return rpp::dispatch_backend(
+            handle, executionBackend,
+            [&] {
                 return median_filter_generic_host_tensor(
-                    static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                    static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr, kernelSize,
-                    roiTensorPtrSrc, roiType, layoutParams, handle);
-            } else if ((srcDescPtr->dataType == RpptDataType::F16) &&
-                       (dstDescPtr->dataType == RpptDataType::F16)) {
-                return median_filter_generic_host_tensor(
-                    reinterpret_cast<Rpp16f*>(static_cast<Rpp8u*>(srcPtr) +
-                                              srcDescPtr->offsetInBytes),
-                    srcDescPtr,
-                    reinterpret_cast<Rpp16f*>(static_cast<Rpp8u*>(dstPtr) +
-                                              dstDescPtr->offsetInBytes),
-                    dstDescPtr, kernelSize, roiTensorPtrSrc, roiType, layoutParams, handle);
-            } else if ((srcDescPtr->dataType == RpptDataType::F32) &&
-                       (dstDescPtr->dataType == RpptDataType::F32)) {
-                return median_filter_generic_host_tensor(
-                    reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(srcPtr) +
-                                              srcDescPtr->offsetInBytes),
-                    srcDescPtr,
-                    reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(dstPtr) +
-                                              dstDescPtr->offsetInBytes),
-                    dstDescPtr, kernelSize, roiTensorPtrSrc, roiType, layoutParams, handle);
-            } else if ((srcDescPtr->dataType == RpptDataType::I8) &&
-                       (dstDescPtr->dataType == RpptDataType::I8)) {
-                return median_filter_generic_host_tensor(
-                    static_cast<Rpp8s*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                    static_cast<Rpp8s*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr, kernelSize,
-                    roiTensorPtrSrc, roiType, layoutParams, handle);
-            } else
-                return RPP_ERROR_NOT_IMPLEMENTED;
-        }
-    }
-#ifdef GPU_SUPPORT
-    else if ((handleBackend == RppBackend::RPP_HIP_BACKEND) &&
-             (executionBackend == RppBackend::RPP_HIP_BACKEND)) {
-        if (srcDescPtr->n == 1 && dstDescPtr->n == 1) {
-            if ((srcDescPtr->dataType == RpptDataType::U8) &&
-                (dstDescPtr->dataType == RpptDataType::U8)) {
-                return hip_exec_median_filter_single_image(
-                    static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                    static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr, kernelSize,
-                    roiTensorPtrSrc, roiType, handle);
-            } else if ((srcDescPtr->dataType == RpptDataType::F16) &&
-                       (dstDescPtr->dataType == RpptDataType::F16)) {
-                return hip_exec_median_filter_single_image(
-                    reinterpret_cast<half*>(static_cast<Rpp8u*>(srcPtr) +
-                                            srcDescPtr->offsetInBytes),
-                    srcDescPtr,
-                    reinterpret_cast<half*>(static_cast<Rpp8u*>(dstPtr) +
-                                            dstDescPtr->offsetInBytes),
-                    dstDescPtr, kernelSize, roiTensorPtrSrc, roiType, handle);
-            } else if ((srcDescPtr->dataType == RpptDataType::F32) &&
-                       (dstDescPtr->dataType == RpptDataType::F32)) {
-                return hip_exec_median_filter_single_image(
-                    reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(srcPtr) +
-                                              srcDescPtr->offsetInBytes),
-                    srcDescPtr,
-                    reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(dstPtr) +
-                                              dstDescPtr->offsetInBytes),
-                    dstDescPtr, kernelSize, roiTensorPtrSrc, roiType, handle);
-            } else if ((srcDescPtr->dataType == RpptDataType::I8) &&
-                       (dstDescPtr->dataType == RpptDataType::I8)) {
-                return hip_exec_median_filter_single_image(
-                    static_cast<Rpp8s*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                    static_cast<Rpp8s*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr, kernelSize,
-                    roiTensorPtrSrc, roiType, handle);
-            } else
-                return RPP_ERROR_NOT_IMPLEMENTED;
-        } else {
-            if ((srcDescPtr->dataType == RpptDataType::U8) &&
-                (dstDescPtr->dataType == RpptDataType::U8)) {
-                return hip_exec_median_filter_tensor(
-                    static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                    static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr, kernelSize,
-                    roiTensorPtrSrc, roiType, handle);
-            } else if ((srcDescPtr->dataType == RpptDataType::F16) &&
-                       (dstDescPtr->dataType == RpptDataType::F16)) {
-                return hip_exec_median_filter_tensor(
-                    reinterpret_cast<half*>(static_cast<Rpp8u*>(srcPtr) +
-                                            srcDescPtr->offsetInBytes),
-                    srcDescPtr,
-                    reinterpret_cast<half*>(static_cast<Rpp8u*>(dstPtr) +
-                                            dstDescPtr->offsetInBytes),
-                    dstDescPtr, kernelSize, roiTensorPtrSrc, roiType, handle);
-            } else if ((srcDescPtr->dataType == RpptDataType::F32) &&
-                       (dstDescPtr->dataType == RpptDataType::F32)) {
-                return hip_exec_median_filter_tensor(
-                    reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(srcPtr) +
-                                              srcDescPtr->offsetInBytes),
-                    srcDescPtr,
-                    reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(dstPtr) +
-                                              dstDescPtr->offsetInBytes),
-                    dstDescPtr, kernelSize, roiTensorPtrSrc, roiType, handle);
-            } else if ((srcDescPtr->dataType == RpptDataType::I8) &&
-                       (dstDescPtr->dataType == RpptDataType::I8)) {
-                return hip_exec_median_filter_tensor(
-                    static_cast<Rpp8s*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                    static_cast<Rpp8s*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr, kernelSize,
-                    roiTensorPtrSrc, roiType, handle);
-            } else
-                return RPP_ERROR_NOT_IMPLEMENTED;
-        }
-    }
-#endif
-
-    return RPP_ERROR_INCOMPATIBLE_BACKEND;
+                    src, srcDescPtr, dst, dstDescPtr, kernelSize, roiTensorPtrSrc, roiType,
+                    get_layout_params(srcDescPtr->layout, srcDescPtr->c), handle);
+            },
+            [&] {
+                return RPP_HIP_CALL(hip_exec_median_filter_tensor(
+                    rpp::hip_ptr(src), srcDescPtr, rpp::hip_ptr(dst), dstDescPtr, kernelSize,
+                    roiTensorPtrSrc, roiType, handle));
+            });
+    });
 }
 
 /******************** gaussian_filter ********************/
@@ -372,304 +114,100 @@ RppStatus rppt_gaussian_filter(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t
                                RpptImageBorderType borderType, RpptROIPtr roiTensorPtrSrc,
                                RpptRoiType roiType, rppHandle_t rppHandle,
                                RppBackend executionBackend) {
-    if (!src_dst_channels_match(srcDescPtr, dstDescPtr)) return RPP_ERROR_INVALID_DST_CHANNELS;
-    if ((kernelSize != 3) && (kernelSize != 5) && (kernelSize != 7) && (kernelSize != 9))
-        return RPP_ERROR_INVALID_ARGUMENTS;
-    if (srcDescPtr->dataType != dstDescPtr->dataType) return RPP_ERROR_INVALID_SRC_OR_DST_DATATYPE;
-    if ((srcDescPtr->layout != RpptLayout::NCHW) && (srcDescPtr->layout != RpptLayout::NHWC))
-        return RPP_ERROR_INVALID_SRC_LAYOUT;
-    if ((dstDescPtr->layout != RpptLayout::NCHW) && (dstDescPtr->layout != RpptLayout::NHWC))
-        return RPP_ERROR_INVALID_DST_LAYOUT;
-    if (srcDescPtr->n != dstDescPtr->n) return RPP_ERROR_INVALID_ARGUMENTS;
-
     rpp::Handle& handle = rpp::deref(rppHandle);
-    [[maybe_unused]] RppBackend handleBackend = handle.GetBackend();
-
-    if (borderType != RpptImageBorderType::REPLICATE) return RPP_ERROR_NOT_IMPLEMENTED;
-
-    if (executionBackend == RppBackend::RPP_HOST_BACKEND) {
-        RppLayoutParams layoutParams = get_layout_params(srcDescPtr->layout, srcDescPtr->c);
-
-        if (srcDescPtr->n == 1 && dstDescPtr->n == 1) {
-            if ((srcDescPtr->dataType == RpptDataType::U8) &&
-                (dstDescPtr->dataType == RpptDataType::U8)) {
-                return gaussian_filter_host_single_image(
-                    static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                    static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr,
-                    *stdDevTensor, kernelSize, roiTensorPtrSrc, roiType, layoutParams, handle);
-            } else if ((srcDescPtr->dataType == RpptDataType::F16) &&
-                       (dstDescPtr->dataType == RpptDataType::F16)) {
-                return gaussian_filter_host_single_image(
-                    reinterpret_cast<Rpp16f*>(static_cast<Rpp8u*>(srcPtr) +
-                                              srcDescPtr->offsetInBytes),
-                    srcDescPtr,
-                    reinterpret_cast<Rpp16f*>(static_cast<Rpp8u*>(dstPtr) +
-                                              dstDescPtr->offsetInBytes),
-                    dstDescPtr, *stdDevTensor, kernelSize, roiTensorPtrSrc, roiType, layoutParams,
-                    handle);
-            } else if ((srcDescPtr->dataType == RpptDataType::F32) &&
-                       (dstDescPtr->dataType == RpptDataType::F32)) {
-                return gaussian_filter_host_single_image(
-                    reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(srcPtr) +
-                                              srcDescPtr->offsetInBytes),
-                    srcDescPtr,
-                    reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(dstPtr) +
-                                              dstDescPtr->offsetInBytes),
-                    dstDescPtr, *stdDevTensor, kernelSize, roiTensorPtrSrc, roiType, layoutParams,
-                    handle);
-            } else if ((srcDescPtr->dataType == RpptDataType::I8) &&
-                       (dstDescPtr->dataType == RpptDataType::I8)) {
-                return gaussian_filter_host_single_image(
-                    static_cast<Rpp8s*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                    static_cast<Rpp8s*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr,
-                    *stdDevTensor, kernelSize, roiTensorPtrSrc, roiType, layoutParams, handle);
-            } else
-                return RPP_ERROR_NOT_IMPLEMENTED;
-        } else {
-            if ((srcDescPtr->dataType == RpptDataType::U8) &&
-                (dstDescPtr->dataType == RpptDataType::U8)) {
+    const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
+    RPP_RETURN_IF_ERROR(rpp::validate<rpp::GaussianFilterSpec>(views, handle.GetBatchSize(),
+                                                               kernelSize, borderType));
+    return rpp::dispatch_dtypes<rpp::GaussianFilterSpec>(views, [&](auto s, auto d) {
+        auto* src = rpp::tensor_ptr(srcPtr, srcDescPtr, s);
+        auto* dst = rpp::tensor_ptr(dstPtr, dstDescPtr, d);
+        return rpp::dispatch_backend(
+            handle, executionBackend,
+            [&] {
                 return gaussian_filter_host_tensor(
-                    static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                    static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr,
-                    stdDevTensor, kernelSize, roiTensorPtrSrc, roiType, layoutParams, handle);
-            } else if ((srcDescPtr->dataType == RpptDataType::F16) &&
-                       (dstDescPtr->dataType == RpptDataType::F16)) {
-                return gaussian_filter_host_tensor(
-                    reinterpret_cast<Rpp16f*>(static_cast<Rpp8u*>(srcPtr) +
-                                              srcDescPtr->offsetInBytes),
-                    srcDescPtr,
-                    reinterpret_cast<Rpp16f*>(static_cast<Rpp8u*>(dstPtr) +
-                                              dstDescPtr->offsetInBytes),
-                    dstDescPtr, stdDevTensor, kernelSize, roiTensorPtrSrc, roiType, layoutParams,
-                    handle);
-            } else if ((srcDescPtr->dataType == RpptDataType::F32) &&
-                       (dstDescPtr->dataType == RpptDataType::F32)) {
-                return gaussian_filter_host_tensor(
-                    reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(srcPtr) +
-                                              srcDescPtr->offsetInBytes),
-                    srcDescPtr,
-                    reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(dstPtr) +
-                                              dstDescPtr->offsetInBytes),
-                    dstDescPtr, stdDevTensor, kernelSize, roiTensorPtrSrc, roiType, layoutParams,
-                    handle);
-            } else if ((srcDescPtr->dataType == RpptDataType::I8) &&
-                       (dstDescPtr->dataType == RpptDataType::I8)) {
-                return gaussian_filter_host_tensor(
-                    static_cast<Rpp8s*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                    static_cast<Rpp8s*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr,
-                    stdDevTensor, kernelSize, roiTensorPtrSrc, roiType, layoutParams, handle);
-            } else
-                return RPP_ERROR_NOT_IMPLEMENTED;
-        }
-    }
-#ifdef GPU_SUPPORT
-    else if ((handleBackend == RppBackend::RPP_HIP_BACKEND) &&
-             (executionBackend == RppBackend::RPP_HIP_BACKEND)) {
-        if (srcDescPtr->n == 1 && dstDescPtr->n == 1) {
-            if ((srcDescPtr->dataType == RpptDataType::U8) &&
-                (dstDescPtr->dataType == RpptDataType::U8)) {
-                return hip_exec_gaussian_filter_single_image(
-                    static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                    static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr,
-                    stdDevTensor, kernelSize, roiTensorPtrSrc, roiType, handle);
-            } else if ((srcDescPtr->dataType == RpptDataType::F16) &&
-                       (dstDescPtr->dataType == RpptDataType::F16)) {
-                return hip_exec_gaussian_filter_single_image(
-                    reinterpret_cast<half*>(static_cast<Rpp8u*>(srcPtr) +
-                                            srcDescPtr->offsetInBytes),
-                    srcDescPtr,
-                    reinterpret_cast<half*>(static_cast<Rpp8u*>(dstPtr) +
-                                            dstDescPtr->offsetInBytes),
-                    dstDescPtr, stdDevTensor, kernelSize, roiTensorPtrSrc, roiType, handle);
-            } else if ((srcDescPtr->dataType == RpptDataType::F32) &&
-                       (dstDescPtr->dataType == RpptDataType::F32)) {
-                return hip_exec_gaussian_filter_single_image(
-                    reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(srcPtr) +
-                                              srcDescPtr->offsetInBytes),
-                    srcDescPtr,
-                    reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(dstPtr) +
-                                              dstDescPtr->offsetInBytes),
-                    dstDescPtr, stdDevTensor, kernelSize, roiTensorPtrSrc, roiType, handle);
-            } else if ((srcDescPtr->dataType == RpptDataType::I8) &&
-                       (dstDescPtr->dataType == RpptDataType::I8)) {
-                return hip_exec_gaussian_filter_single_image(
-                    static_cast<Rpp8s*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                    static_cast<Rpp8s*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr,
-                    stdDevTensor, kernelSize, roiTensorPtrSrc, roiType, handle);
-            } else
-                return RPP_ERROR_NOT_IMPLEMENTED;
-        } else {
-            if ((srcDescPtr->dataType == RpptDataType::U8) &&
-                (dstDescPtr->dataType == RpptDataType::U8)) {
-                return hip_exec_gaussian_filter_tensor(
-                    static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                    static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr,
-                    stdDevTensor, kernelSize, roiTensorPtrSrc, roiType, handle);
-            } else if ((srcDescPtr->dataType == RpptDataType::F16) &&
-                       (dstDescPtr->dataType == RpptDataType::F16)) {
-                return hip_exec_gaussian_filter_tensor(
-                    reinterpret_cast<half*>(static_cast<Rpp8u*>(srcPtr) +
-                                            srcDescPtr->offsetInBytes),
-                    srcDescPtr,
-                    reinterpret_cast<half*>(static_cast<Rpp8u*>(dstPtr) +
-                                            dstDescPtr->offsetInBytes),
-                    dstDescPtr, stdDevTensor, kernelSize, roiTensorPtrSrc, roiType, handle);
-            } else if ((srcDescPtr->dataType == RpptDataType::F32) &&
-                       (dstDescPtr->dataType == RpptDataType::F32)) {
-                return hip_exec_gaussian_filter_tensor(
-                    reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(srcPtr) +
-                                              srcDescPtr->offsetInBytes),
-                    srcDescPtr,
-                    reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(dstPtr) +
-                                              dstDescPtr->offsetInBytes),
-                    dstDescPtr, stdDevTensor, kernelSize, roiTensorPtrSrc, roiType, handle);
-            } else if ((srcDescPtr->dataType == RpptDataType::I8) &&
-                       (dstDescPtr->dataType == RpptDataType::I8)) {
-                return hip_exec_gaussian_filter_tensor(
-                    static_cast<Rpp8s*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                    static_cast<Rpp8s*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr,
-                    stdDevTensor, kernelSize, roiTensorPtrSrc, roiType, handle);
-            } else
-                return RPP_ERROR_NOT_IMPLEMENTED;
-        }
-    }
-#endif
-
-    return RPP_ERROR_INCOMPATIBLE_BACKEND;
+                    src, srcDescPtr, dst, dstDescPtr, stdDevTensor, kernelSize, roiTensorPtrSrc,
+                    roiType, get_layout_params(srcDescPtr->layout, srcDescPtr->c), handle);
+            },
+            [&] {
+                return RPP_HIP_CALL(hip_exec_gaussian_filter_tensor(
+                    rpp::hip_ptr(src), srcDescPtr, rpp::hip_ptr(dst), dstDescPtr, stdDevTensor,
+                    kernelSize, roiTensorPtrSrc, roiType, handle));
+            });
+    });
 }
 
 /******************** sobel_filter ********************/
 
-#define SOBEL_TYPE_X_GRADIENT 0
-#define SOBEL_TYPE_Y_GRADIENT 1
-#define SOBEL_TYPE_XY_GRADIENT 2
+#ifdef GPU_SUPPORT
+// A 3-channel source goes through greyscale into a stream-ordered temporary laid out like dst.
+template <typename T>
+static RppStatus sobel_filter_hip(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, T* dst,
+                                  RpptDescPtr dstDescPtr, Rpp32u sobelType, Rpp32u kernelSize,
+                                  RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                  rppHandle_t rppHandle, rpp::Handle& handle) {
+    RpptDescPtr inputDesc = srcDescPtr;
+    void* tempPtr = nullptr;
+    if (srcDescPtr->c == 3) {
+        size_t dataSize = dstDescPtr->strides.nStride * dstDescPtr->n * sizeof(T);
+        RPP_HIP_RETURN_IF_ERROR(hipMallocAsync(&tempPtr, dataSize, handle.GetStream()));
+
+        RppStatus errorStatus =
+            rppt_color_to_greyscale(srcPtr, srcDescPtr, tempPtr, dstDescPtr,
+                                    RpptSubpixelLayout::RGBtype, rppHandle, RPP_HIP_BACKEND);
+        if (errorStatus != RPP_SUCCESS) {
+            // Ignore hipFree status to preserve the root cause of the error
+            (void)hipFreeAsync(tempPtr, handle.GetStream());
+            return errorStatus;
+        }
+        inputDesc = dstDescPtr;
+        srcPtr = tempPtr;
+    }
+
+    RppStatus status = hip_exec_sobel_filter_tensor(
+        rpp::hip_ptr(rpp::tensor_ptr(srcPtr, inputDesc, rpp::type_tag<T>{})), inputDesc,
+        rpp::hip_ptr(dst), dstDescPtr, sobelType, kernelSize, roiTensorPtrSrc, roiType, handle);
+
+    if (tempPtr != nullptr) {
+        hipError_t freeErr = hipFreeAsync(tempPtr, handle.GetStream());
+        if (status == RPP_SUCCESS && freeErr != hipSuccess) return RPP_ERROR_HIP_RUNTIME;
+    }
+    return status;
+}
+#endif  // GPU_SUPPORT
 
 RppStatus rppt_sobel_filter(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
                             RpptDescPtr dstDescPtr, Rpp32u sobelType, Rpp32u kernelSize,
                             RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType, rppHandle_t rppHandle,
                             RppBackend executionBackend) {
-    if ((kernelSize != 3) && (kernelSize != 5) && (kernelSize != 7))
-        return RPP_ERROR_INVALID_ARGUMENTS;
-    if ((sobelType != SOBEL_TYPE_X_GRADIENT) && (sobelType != SOBEL_TYPE_Y_GRADIENT) &&
-        (sobelType != SOBEL_TYPE_XY_GRADIENT))
-        return RPP_ERROR_INVALID_ARGUMENTS;
-    if (srcDescPtr->dataType != dstDescPtr->dataType) return RPP_ERROR_INVALID_SRC_OR_DST_DATATYPE;
-    if ((srcDescPtr->layout != RpptLayout::NCHW) && (srcDescPtr->layout != RpptLayout::NHWC))
-        return RPP_ERROR_INVALID_SRC_LAYOUT;
-    if (dstDescPtr->layout != RpptLayout::NCHW) return RPP_ERROR_INVALID_DST_LAYOUT;
-    if (dstDescPtr->c == 3) return RPP_ERROR_INVALID_DST_CHANNELS;
-
     rpp::Handle& handle = rpp::deref(rppHandle);
-    [[maybe_unused]] RppBackend handleBackend = handle.GetBackend();
-
-    if (executionBackend == RppBackend::RPP_HOST_BACKEND) {
-        // convert image to grey scale if input is RGB image
-        RppPtr_t tempPtr = srcPtr;
-        RpptDescPtr inputDesc = srcDescPtr;
-        if (srcDescPtr->c == 3) {
-            RpptSubpixelLayout srcSubpixelLayout = RpptSubpixelLayout::RGBtype;
-            tempPtr = handle.GetInitHandle()->mem.mcpu.scratchBufferHost;
-            RppStatus errorStatus =
-                rppt_color_to_greyscale(srcPtr, srcDescPtr, tempPtr, dstDescPtr, srcSubpixelLayout,
-                                        rppHandle, RppBackend::RPP_HOST_BACKEND);
-            if (errorStatus != RPP_SUCCESS) return errorStatus;
-            // Greyscale wrote to tempPtr using dstDescPtr's layout/offset; sobel must read with the
-            // same descriptor.
-            inputDesc = dstDescPtr;
-        }
-
-        if ((srcDescPtr->dataType == RpptDataType::U8) &&
-            (dstDescPtr->dataType == RpptDataType::U8)) {
-            return sobel_filter_host_tensor(
-                static_cast<Rpp8u*>(tempPtr) + inputDesc->offsetInBytes, inputDesc,
-                static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr, sobelType,
-                kernelSize, roiTensorPtrSrc, roiType, handle);
-        } else if ((srcDescPtr->dataType == RpptDataType::F16) &&
-                   (dstDescPtr->dataType == RpptDataType::F16)) {
-            return sobel_filter_host_tensor(
-                reinterpret_cast<Rpp16f*>(static_cast<Rpp8u*>(tempPtr) + inputDesc->offsetInBytes),
-                inputDesc,
-                reinterpret_cast<Rpp16f*>(static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes),
-                dstDescPtr, sobelType, kernelSize, roiTensorPtrSrc, roiType, handle);
-        } else if ((srcDescPtr->dataType == RpptDataType::F32) &&
-                   (dstDescPtr->dataType == RpptDataType::F32)) {
-            return sobel_filter_host_tensor(
-                reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(tempPtr) + inputDesc->offsetInBytes),
-                inputDesc,
-                reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes),
-                dstDescPtr, sobelType, kernelSize, roiTensorPtrSrc, roiType, handle);
-        } else if ((srcDescPtr->dataType == RpptDataType::I8) &&
-                   (dstDescPtr->dataType == RpptDataType::I8)) {
-            return sobel_filter_host_tensor(
-                static_cast<Rpp8s*>(tempPtr) + inputDesc->offsetInBytes, inputDesc,
-                static_cast<Rpp8s*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr, sobelType,
-                kernelSize, roiTensorPtrSrc, roiType, handle);
-        } else
-            return RPP_ERROR_NOT_IMPLEMENTED;
-    }
-#ifdef GPU_SUPPORT
-    else if ((handleBackend == RppBackend::RPP_HIP_BACKEND) &&
-             (executionBackend == RppBackend::RPP_HIP_BACKEND)) {
-        RpptDescPtr inputDesc = srcDescPtr;
-        void* tempPtr = nullptr;
-        if (srcDescPtr->c == 3) {
-            size_t elementSize = (srcDescPtr->dataType == RpptDataType::F32)   ? 4
-                                 : (srcDescPtr->dataType == RpptDataType::F16) ? 2
-                                                                               : 1;
-            size_t dataSize = dstDescPtr->strides.nStride * dstDescPtr->n * elementSize;
-            RPP_HIP_RETURN_IF_ERROR(hipMallocAsync(&tempPtr, dataSize, handle.GetStream()));
-
-            RpptSubpixelLayout srcSubpixelLayout = RpptSubpixelLayout::RGBtype;
-            RppStatus errorStatus =
-                rppt_color_to_greyscale(srcPtr, srcDescPtr, tempPtr, dstDescPtr, srcSubpixelLayout,
-                                        rppHandle, RppBackend::RPP_HIP_BACKEND);
-            if (errorStatus != RPP_SUCCESS) {
-                // Ignore hipFree status to preserve the root cause of the error
-                (void)hipFreeAsync(tempPtr, handle.GetStream());
-                return errorStatus;
-            }
-            inputDesc = dstDescPtr;
-        }
-        srcPtr = (tempPtr == nullptr) ? srcPtr : tempPtr;
-
-        RppStatus status = RPP_SUCCESS;
-        if ((srcDescPtr->dataType == RpptDataType::U8) &&
-            (dstDescPtr->dataType == RpptDataType::U8)) {
-            status = hip_exec_sobel_filter_tensor(
-                static_cast<Rpp8u*>(srcPtr) + inputDesc->offsetInBytes, inputDesc,
-                static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr, sobelType,
-                kernelSize, roiTensorPtrSrc, roiType, handle);
-        } else if ((srcDescPtr->dataType == RpptDataType::F16) &&
-                   (dstDescPtr->dataType == RpptDataType::F16)) {
-            status = hip_exec_sobel_filter_tensor(
-                (half*)(static_cast<Rpp8u*>(srcPtr) + inputDesc->offsetInBytes), inputDesc,
-                (half*)(static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes), dstDescPtr,
-                sobelType, kernelSize, roiTensorPtrSrc, roiType, handle);
-        } else if ((srcDescPtr->dataType == RpptDataType::F32) &&
-                   (dstDescPtr->dataType == RpptDataType::F32)) {
-            status = hip_exec_sobel_filter_tensor(
-                (Rpp32f*)(static_cast<Rpp8u*>(srcPtr) + inputDesc->offsetInBytes), inputDesc,
-                (Rpp32f*)(static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes), dstDescPtr,
-                sobelType, kernelSize, roiTensorPtrSrc, roiType, handle);
-        } else if ((srcDescPtr->dataType == RpptDataType::I8) &&
-                   (dstDescPtr->dataType == RpptDataType::I8)) {
-            status = hip_exec_sobel_filter_tensor(
-                static_cast<Rpp8s*>(srcPtr) + inputDesc->offsetInBytes, inputDesc,
-                static_cast<Rpp8s*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr, sobelType,
-                kernelSize, roiTensorPtrSrc, roiType, handle);
-        } else
-            status = RPP_ERROR_NOT_IMPLEMENTED;
-
-        if (tempPtr != nullptr) {
-            hipError_t freeErr = hipFreeAsync(tempPtr, handle.GetStream());
-            if (status == RPP_SUCCESS && freeErr != hipSuccess) return RPP_ERROR_HIP_RUNTIME;
-        }
-
-        return status;
-    }
-#endif
-
-    return RPP_ERROR_INCOMPATIBLE_BACKEND;
+    const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
+    RPP_RETURN_IF_ERROR(
+        rpp::validate<rpp::SobelFilterSpec>(views, handle.GetBatchSize(), sobelType, kernelSize));
+    return rpp::dispatch_dtypes<rpp::SobelFilterSpec>(views, [&](auto s, auto d) {
+        auto* dst = rpp::tensor_ptr(dstPtr, dstDescPtr, d);
+        return rpp::dispatch_backend(
+            handle, executionBackend,
+            [&] {
+                // A 3-channel source goes through greyscale into scratch laid out like dst.
+                RppPtr_t inputPtr = srcPtr;
+                RpptDescPtr inputDesc = srcDescPtr;
+                if (srcDescPtr->c == 3) {
+                    inputPtr = handle.GetInitHandle()->mem.mcpu.scratchBufferHost;
+                    RPP_RETURN_IF_ERROR(rppt_color_to_greyscale(
+                        srcPtr, srcDescPtr, inputPtr, dstDescPtr, RpptSubpixelLayout::RGBtype,
+                        rppHandle, RPP_HOST_BACKEND));
+                    inputDesc = dstDescPtr;
+                }
+                return sobel_filter_host_tensor(rpp::tensor_ptr(inputPtr, inputDesc, s), inputDesc,
+                                                dst, dstDescPtr, sobelType, kernelSize,
+                                                roiTensorPtrSrc, roiType, handle);
+            },
+            [&] {
+                return RPP_HIP_CALL(sobel_filter_hip(srcPtr, srcDescPtr, dst, dstDescPtr, sobelType,
+                                                     kernelSize, roiTensorPtrSrc, roiType,
+                                                     rppHandle, handle));
+            });
+    });
 }
 
 /******************** emboss ********************/
@@ -678,86 +216,26 @@ RppStatus rppt_emboss(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
                       RpptDescPtr dstDescPtr, Rpp32f* strength, Rpp32u kernelSize,
                       RpptImageBorderType borderType, RpptROIPtr roiTensorPtrSrc,
                       RpptRoiType roiType, rppHandle_t rppHandle, RppBackend executionBackend) {
-    if (!src_dst_channels_match(srcDescPtr, dstDescPtr)) return RPP_ERROR_INVALID_DST_CHANNELS;
-    if ((kernelSize != 3) && (kernelSize != 5) && (kernelSize != 7) && (kernelSize != 9))
-        return RPP_ERROR_INVALID_ARGUMENTS;
-    if (srcDescPtr->dataType != dstDescPtr->dataType) return RPP_ERROR_INVALID_SRC_OR_DST_DATATYPE;
-    if ((srcDescPtr->layout != RpptLayout::NCHW) && (srcDescPtr->layout != RpptLayout::NHWC))
-        return RPP_ERROR_INVALID_SRC_LAYOUT;
-    if ((dstDescPtr->layout != RpptLayout::NCHW) && (dstDescPtr->layout != RpptLayout::NHWC))
-        return RPP_ERROR_INVALID_DST_LAYOUT;
-    if (borderType != RpptImageBorderType::REPLICATE) return RPP_ERROR_NOT_IMPLEMENTED;
-
     rpp::Handle& handle = rpp::deref(rppHandle);
-    [[maybe_unused]] RppBackend handleBackend = handle.GetBackend();
-
-    if (executionBackend == RppBackend::RPP_HOST_BACKEND) {
-        RppLayoutParams layoutParams = get_layout_params(srcDescPtr->layout, srcDescPtr->c);
-
-        if ((srcDescPtr->dataType == RpptDataType::U8) &&
-            (dstDescPtr->dataType == RpptDataType::U8)) {
-            return emboss_host_tensor(
-                static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr, strength,
-                kernelSize, roiTensorPtrSrc, roiType, layoutParams, handle);
-        } else if ((srcDescPtr->dataType == RpptDataType::F16) &&
-                   (dstDescPtr->dataType == RpptDataType::F16)) {
-            return emboss_host_tensor(
-                reinterpret_cast<Rpp16f*>(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes),
-                srcDescPtr,
-                reinterpret_cast<Rpp16f*>(static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes),
-                dstDescPtr, strength, kernelSize, roiTensorPtrSrc, roiType, layoutParams, handle);
-        } else if ((srcDescPtr->dataType == RpptDataType::F32) &&
-                   (dstDescPtr->dataType == RpptDataType::F32)) {
-            return emboss_host_tensor(
-                reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes),
-                srcDescPtr,
-                reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes),
-                dstDescPtr, strength, kernelSize, roiTensorPtrSrc, roiType, layoutParams, handle);
-        } else if ((srcDescPtr->dataType == RpptDataType::I8) &&
-                   (dstDescPtr->dataType == RpptDataType::I8)) {
-            return emboss_host_tensor(
-                static_cast<Rpp8s*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                static_cast<Rpp8s*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr, strength,
-                kernelSize, roiTensorPtrSrc, roiType, layoutParams, handle);
-        } else
-            return RPP_ERROR_NOT_IMPLEMENTED;
-    }
-#ifdef GPU_SUPPORT
-    else if ((handleBackend == RppBackend::RPP_HIP_BACKEND) &&
-             (executionBackend == RppBackend::RPP_HIP_BACKEND)) {
-        if ((srcDescPtr->dataType == RpptDataType::U8) &&
-            (dstDescPtr->dataType == RpptDataType::U8)) {
-            return hip_exec_emboss_tensor(
-                static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr, strength,
-                kernelSize, roiTensorPtrSrc, roiType, handle);
-        } else if ((srcDescPtr->dataType == RpptDataType::F16) &&
-                   (dstDescPtr->dataType == RpptDataType::F16)) {
-            return hip_exec_emboss_tensor(
-                reinterpret_cast<half*>(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes),
-                srcDescPtr,
-                reinterpret_cast<half*>(static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes),
-                dstDescPtr, strength, kernelSize, roiTensorPtrSrc, roiType, handle);
-        } else if ((srcDescPtr->dataType == RpptDataType::F32) &&
-                   (dstDescPtr->dataType == RpptDataType::F32)) {
-            return hip_exec_emboss_tensor(
-                reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes),
-                srcDescPtr,
-                reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes),
-                dstDescPtr, strength, kernelSize, roiTensorPtrSrc, roiType, handle);
-        } else if ((srcDescPtr->dataType == RpptDataType::I8) &&
-                   (dstDescPtr->dataType == RpptDataType::I8)) {
-            return hip_exec_emboss_tensor(
-                static_cast<Rpp8s*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                static_cast<Rpp8s*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr, strength,
-                kernelSize, roiTensorPtrSrc, roiType, handle);
-        } else
-            return RPP_ERROR_NOT_IMPLEMENTED;
-    }
-#endif
-
-    return RPP_ERROR_INCOMPATIBLE_BACKEND;
+    const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
+    RPP_RETURN_IF_ERROR(
+        rpp::validate<rpp::EmbossSpec>(views, handle.GetBatchSize(), kernelSize, borderType));
+    return rpp::dispatch_dtypes<rpp::EmbossSpec>(views, [&](auto s, auto d) {
+        auto* src = rpp::tensor_ptr(srcPtr, srcDescPtr, s);
+        auto* dst = rpp::tensor_ptr(dstPtr, dstDescPtr, d);
+        return rpp::dispatch_backend(
+            handle, executionBackend,
+            [&] {
+                return emboss_host_tensor(
+                    src, srcDescPtr, dst, dstDescPtr, strength, kernelSize, roiTensorPtrSrc,
+                    roiType, get_layout_params(srcDescPtr->layout, srcDescPtr->c), handle);
+            },
+            [&] {
+                return RPP_HIP_CALL(hip_exec_emboss_tensor(
+                    rpp::hip_ptr(src), srcDescPtr, rpp::hip_ptr(dst), dstDescPtr, strength,
+                    kernelSize, roiTensorPtrSrc, roiType, handle));
+            });
+    });
 }
 
 /******************** bilateral_filter ********************/
@@ -768,167 +246,51 @@ RppStatus rppt_bilateral_filter(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_
                                 RpptImageBorderType borderType, RpptROIPtr roiTensorPtrSrc,
                                 RpptRoiType roiType, rppHandle_t rppHandle,
                                 RppBackend executionBackend) {
-    if (!src_dst_channels_match(srcDescPtr, dstDescPtr)) return RPP_ERROR_INVALID_DST_CHANNELS;
-    if ((kernelSize != 3) && (kernelSize != 5) && (kernelSize != 7) && (kernelSize != 9))
-        return RPP_ERROR_INVALID_ARGUMENTS;
-    if (srcDescPtr->dataType != dstDescPtr->dataType) return RPP_ERROR_INVALID_SRC_OR_DST_DATATYPE;
-    if ((srcDescPtr->layout != RpptLayout::NCHW) && (srcDescPtr->layout != RpptLayout::NHWC))
-        return RPP_ERROR_INVALID_SRC_LAYOUT;
-    if ((dstDescPtr->layout != RpptLayout::NCHW) && (dstDescPtr->layout != RpptLayout::NHWC))
-        return RPP_ERROR_INVALID_DST_LAYOUT;
-    if (srcDescPtr->n != dstDescPtr->n) return RPP_ERROR_INVALID_ARGUMENTS;
-    if (borderType != RpptImageBorderType::REPLICATE) return RPP_ERROR_NOT_IMPLEMENTED;
-    if ((srcDescPtr->c != 1) && (srcDescPtr->c != 3)) return RPP_ERROR_INVALID_SRC_CHANNELS;
-    // Both standard deviations divide in an exponent, so each must be strictly positive. The
-    // tensors are host-readable on both backends: HOST memory for HOST, pinned memory for HIP.
-    for (Rpp32u i = 0; i < srcDescPtr->n; i++)
-        if (!(stdDevSpaceTensor[i] > 0.0f) || !(stdDevRangeTensor[i] > 0.0f))
-            return RPP_ERROR_INVALID_ARGUMENTS;
-
     rpp::Handle& handle = rpp::deref(rppHandle);
-    [[maybe_unused]] RppBackend handleBackend = handle.GetBackend();
-
-    if (executionBackend == RppBackend::RPP_HOST_BACKEND) {
-        RppLayoutParams layoutParams = get_layout_params(srcDescPtr->layout, srcDescPtr->c);
-
-        if ((srcDescPtr->dataType == RpptDataType::U8) &&
-            (dstDescPtr->dataType == RpptDataType::U8)) {
-            return bilateral_filter_host_tensor(
-                static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr,
-                stdDevSpaceTensor, stdDevRangeTensor, kernelSize, roiTensorPtrSrc, roiType,
-                layoutParams, handle);
-        } else if ((srcDescPtr->dataType == RpptDataType::F16) &&
-                   (dstDescPtr->dataType == RpptDataType::F16)) {
-            return bilateral_filter_host_tensor(
-                reinterpret_cast<Rpp16f*>(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes),
-                srcDescPtr,
-                reinterpret_cast<Rpp16f*>(static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes),
-                dstDescPtr, stdDevSpaceTensor, stdDevRangeTensor, kernelSize, roiTensorPtrSrc,
-                roiType, layoutParams, handle);
-        } else if ((srcDescPtr->dataType == RpptDataType::F32) &&
-                   (dstDescPtr->dataType == RpptDataType::F32)) {
-            return bilateral_filter_host_tensor(
-                reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes),
-                srcDescPtr,
-                reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes),
-                dstDescPtr, stdDevSpaceTensor, stdDevRangeTensor, kernelSize, roiTensorPtrSrc,
-                roiType, layoutParams, handle);
-        } else if ((srcDescPtr->dataType == RpptDataType::I8) &&
-                   (dstDescPtr->dataType == RpptDataType::I8)) {
-            return bilateral_filter_host_tensor(
-                static_cast<Rpp8s*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                static_cast<Rpp8s*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr,
-                stdDevSpaceTensor, stdDevRangeTensor, kernelSize, roiTensorPtrSrc, roiType,
-                layoutParams, handle);
-        } else
-            return RPP_ERROR_NOT_IMPLEMENTED;
-    }
-#ifdef GPU_SUPPORT
-    else if ((handleBackend == RppBackend::RPP_HIP_BACKEND) &&
-             (executionBackend == RppBackend::RPP_HIP_BACKEND)) {
-        if ((srcDescPtr->dataType == RpptDataType::U8) &&
-            (dstDescPtr->dataType == RpptDataType::U8)) {
-            return hip_exec_bilateral_filter_tensor(
-                static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr,
-                stdDevSpaceTensor, stdDevRangeTensor, kernelSize, roiTensorPtrSrc, roiType, handle);
-        } else if ((srcDescPtr->dataType == RpptDataType::F16) &&
-                   (dstDescPtr->dataType == RpptDataType::F16)) {
-            return hip_exec_bilateral_filter_tensor(
-                reinterpret_cast<half*>(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes),
-                srcDescPtr,
-                reinterpret_cast<half*>(static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes),
-                dstDescPtr, stdDevSpaceTensor, stdDevRangeTensor, kernelSize, roiTensorPtrSrc,
-                roiType, handle);
-        } else if ((srcDescPtr->dataType == RpptDataType::F32) &&
-                   (dstDescPtr->dataType == RpptDataType::F32)) {
-            return hip_exec_bilateral_filter_tensor(
-                reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes),
-                srcDescPtr,
-                reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes),
-                dstDescPtr, stdDevSpaceTensor, stdDevRangeTensor, kernelSize, roiTensorPtrSrc,
-                roiType, handle);
-        } else if ((srcDescPtr->dataType == RpptDataType::I8) &&
-                   (dstDescPtr->dataType == RpptDataType::I8)) {
-            return hip_exec_bilateral_filter_tensor(
-                static_cast<Rpp8s*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                static_cast<Rpp8s*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr,
-                stdDevSpaceTensor, stdDevRangeTensor, kernelSize, roiTensorPtrSrc, roiType, handle);
-        } else {
-            return RPP_ERROR_NOT_IMPLEMENTED;
-        }
-    }
-#endif
-    return RPP_ERROR_INCOMPATIBLE_BACKEND;
+    const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
+    RPP_RETURN_IF_ERROR(
+        rpp::validate<rpp::BilateralFilterSpec>(views, handle.GetBatchSize(), kernelSize,
+                                                borderType, stdDevSpaceTensor, stdDevRangeTensor));
+    return rpp::dispatch_dtypes<rpp::BilateralFilterSpec>(views, [&](auto s, auto d) {
+        auto* src = rpp::tensor_ptr(srcPtr, srcDescPtr, s);
+        auto* dst = rpp::tensor_ptr(dstPtr, dstDescPtr, d);
+        return rpp::dispatch_backend(
+            handle, executionBackend,
+            [&] {
+                return bilateral_filter_host_tensor(
+                    src, srcDescPtr, dst, dstDescPtr, stdDevSpaceTensor, stdDevRangeTensor,
+                    kernelSize, roiTensorPtrSrc, roiType,
+                    get_layout_params(srcDescPtr->layout, srcDescPtr->c), handle);
+            },
+            [&] {
+                return RPP_HIP_CALL(hip_exec_bilateral_filter_tensor(
+                    rpp::hip_ptr(src), srcDescPtr, rpp::hip_ptr(dst), dstDescPtr, stdDevSpaceTensor,
+                    stdDevRangeTensor, kernelSize, roiTensorPtrSrc, roiType, handle));
+            });
+    });
 }
 
 /******************** prewitt_filter ********************/
-
-#define PREWITT_TYPE_X_GRADIENT 0
-#define PREWITT_TYPE_Y_GRADIENT 1
-#define PREWITT_TYPE_XY_GRADIENT 2
 
 RppStatus rppt_prewitt_filter(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
                               RpptDescPtr dstDescPtr, Rpp32u prewittType,
                               RpptImageBorderType borderType, RpptROIPtr roiTensorPtrSrc,
                               RpptRoiType roiType, rppHandle_t rppHandle,
                               RppBackend executionBackend) {
-    if ((prewittType != PREWITT_TYPE_X_GRADIENT) && (prewittType != PREWITT_TYPE_Y_GRADIENT) &&
-        (prewittType != PREWITT_TYPE_XY_GRADIENT))
-        return RPP_ERROR_INVALID_ARGUMENTS;
-    if (srcDescPtr->dataType != dstDescPtr->dataType) return RPP_ERROR_INVALID_SRC_OR_DST_DATATYPE;
-    if ((srcDescPtr->layout != RpptLayout::NCHW) && (srcDescPtr->layout != RpptLayout::NHWC))
-        return RPP_ERROR_INVALID_SRC_LAYOUT;
-    if ((dstDescPtr->layout != RpptLayout::NCHW) && (dstDescPtr->layout != RpptLayout::NHWC))
-        return RPP_ERROR_INVALID_DST_LAYOUT;
-    if ((srcDescPtr->c != 1) && (srcDescPtr->c != 3)) return RPP_ERROR_INVALID_SRC_CHANNELS;
-    // Each channel is filtered on its own, so the destination keeps the source's channel count.
-    if (dstDescPtr->c != srcDescPtr->c) return RPP_ERROR_INVALID_DST_CHANNELS;
-    if (srcDescPtr->n != dstDescPtr->n) return RPP_ERROR_INVALID_ARGUMENTS;
-    if (borderType != RpptImageBorderType::REPLICATE) return RPP_ERROR_NOT_IMPLEMENTED;
-
     rpp::Handle& handle = rpp::deref(rppHandle);
-    [[maybe_unused]] RppBackend handleBackend = handle.GetBackend();
-
-    if (executionBackend == RppBackend::RPP_HOST_BACKEND) {
-        RppLayoutParams layoutParams = get_layout_params(srcDescPtr->layout, srcDescPtr->c);
-
-        if ((srcDescPtr->dataType == RpptDataType::U8) &&
-            (dstDescPtr->dataType == RpptDataType::U8)) {
-            return prewitt_filter_host_tensor(
-                static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr, prewittType,
-                roiTensorPtrSrc, roiType, layoutParams, handle);
-        } else if ((srcDescPtr->dataType == RpptDataType::F16) &&
-                   (dstDescPtr->dataType == RpptDataType::F16)) {
-            return prewitt_filter_host_tensor(
-                reinterpret_cast<Rpp16f*>(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes),
-                srcDescPtr,
-                reinterpret_cast<Rpp16f*>(static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes),
-                dstDescPtr, prewittType, roiTensorPtrSrc, roiType, layoutParams, handle);
-        } else if ((srcDescPtr->dataType == RpptDataType::F32) &&
-                   (dstDescPtr->dataType == RpptDataType::F32)) {
-            return prewitt_filter_host_tensor(
-                reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes),
-                srcDescPtr,
-                reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes),
-                dstDescPtr, prewittType, roiTensorPtrSrc, roiType, layoutParams, handle);
-        } else if ((srcDescPtr->dataType == RpptDataType::I8) &&
-                   (dstDescPtr->dataType == RpptDataType::I8)) {
-            return prewitt_filter_host_tensor(
-                static_cast<Rpp8s*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                static_cast<Rpp8s*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr, prewittType,
-                roiTensorPtrSrc, roiType, layoutParams, handle);
-        } else
-            return RPP_ERROR_NOT_IMPLEMENTED;
-    }
-#ifdef GPU_SUPPORT
-    else if ((handleBackend == RppBackend::RPP_HIP_BACKEND) &&
-             (executionBackend == RppBackend::RPP_HIP_BACKEND)) {
-        return RPP_ERROR_NOT_IMPLEMENTED;  // HIP kernel not yet available
-    }
-#endif
-
-    return RPP_ERROR_INCOMPATIBLE_BACKEND;
+    const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
+    RPP_RETURN_IF_ERROR(rpp::validate<rpp::PrewittFilterSpec>(views, handle.GetBatchSize(),
+                                                              prewittType, borderType));
+    return rpp::dispatch_dtypes<rpp::PrewittFilterSpec>(views, [&](auto s, auto d) {
+        auto* src = rpp::tensor_ptr(srcPtr, srcDescPtr, s);
+        auto* dst = rpp::tensor_ptr(dstPtr, dstDescPtr, d);
+        return rpp::dispatch_backend(
+            handle, executionBackend,
+            [&] {
+                return prewitt_filter_host_tensor(
+                    src, srcDescPtr, dst, dstDescPtr, prewittType, roiTensorPtrSrc, roiType,
+                    get_layout_params(srcDescPtr->layout, srcDescPtr->c), handle);
+            },
+            [&] { return RPP_ERROR_NOT_IMPLEMENTED; });
+    });
 }
