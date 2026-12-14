@@ -315,6 +315,35 @@ TEST_CASE("GEMM: W4A16 epilogue is the tile's work plus its stores", "[gemm][w4a
   CHECK(big - small == Approx(per_element * (128 * 128 - 64 * 64)).epsilon(0.5));
 }
 
+TEST_CASE("GEMM: gfx1150 W4A16 sharers lose L2 reuse over long K", "[gemm][w4a16][gfx1150]") {
+  // Measured: MT48x192x64 (1.5 workgroups per CU) on 5376x3072x16384 bf16 read 6.3 GB from
+  // memory where the lockstep model predicts 1.4 GB; the 1-per-CU MT96x256x64 read 1.09x its
+  // prediction.  Sharing is kept at short K and lost faster with more workgroups per CU.
+  const auto gfx1150 = origami::hardware_t::get_hardware_for_arch(
+      origami::hardware_t::architecture_t::gfx1150, 16, 65536, 512 * 1024, 2 << 20, 2'100'000);
+  const auto gfx1151 = origami::hardware_t::get_hardware_for_arch(
+      origami::hardware_t::architecture_t::gfx1151, 40, 65536, 786432, 2 << 20, 2'100'000);
+  auto hit_b = [](const origami::hardware_t& hw, size_t k, size_t mt_m, size_t mt_n, int occupancy) {
+    auto p    = make_problem(5376, 3072, k);
+    p.a_dtype = origami::data_type_t::Int4;
+    p.b_dtype = p.c_dtype = p.d_dtype = p.mi_dtype = origami::data_type_t::BFloat16;
+    const auto c = make_config(mt_m, mt_n, 64, 16, 16, 16, false, 1, occupancy, 0, 0, 0);
+    const origami::gemm::context_t ctx(p, hw, c);
+    return std::get<1>(origami::gemm::estimate_cache_hit_rates(p, hw, c, ctx));
+  };
+  // 32 K-iterations: before the drift onset, as the first timestep shows.
+  const double short_multi = hit_b(gfx1150, 2048, 48, 192, 3);
+  REQUIRE(short_multi > 0.9);
+  // 256 K-iterations: one workgroup per CU keeps most of it, 1.5 per CU loses a fifth.
+  const double long_one   = hit_b(gfx1150, 16384, 96, 256, 2);
+  const double long_multi = hit_b(gfx1150, 16384, 48, 192, 3);
+  CHECK(long_one == Approx(short_multi * (1.0 - (256.0 - 64.0) / 3000.0)).epsilon(0.02));
+  CHECK(long_multi == Approx(short_multi * (1.0 - (256.0 - 96.0) / 768.0)).epsilon(0.02));
+  REQUIRE(long_multi < long_one);
+  // gfx1151 (MALL behind the L2) is not affected.
+  REQUIRE(hit_b(gfx1151, 16384, 48, 192, 3) == hit_b(gfx1151, 2048, 48, 192, 3));
+}
+
 TEST_CASE("GEMM: W4A16 tiles pay the in-kernel dequantize", "[gemm][w4a16]") {
   auto config = make_config(64, 128, 64, 16, 16, 16, false, 1, 1, 0, 0, 0);
   auto tile   = [&](const origami::hardware_t& hardware, origami::data_type_t mi_dtype) {

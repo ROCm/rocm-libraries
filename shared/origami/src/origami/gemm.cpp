@@ -1766,6 +1766,11 @@ static std::tuple<double, double> aggregate_cache_hit_rates_for_debug(double H_m
 }
 
 // Estimate per-operand cache hit rates for L2 and MALL.
+static double compute_resident_wgs(const problem_t& problem,
+                                   const hardware_t& hardware,
+                                   const config_t& config,
+                                   const context_t& context);
+
 cache_hit_rates_t estimate_cache_hit_rates(const problem_t& problem,
                                            const hardware_t& hardware,
                                            const config_t& config,
@@ -1921,6 +1926,19 @@ cache_hit_rates_t estimate_cache_hit_rates(const problem_t& problem,
     const double amp_boost   = headroom;
     l2_rate_a += amp_boost * std::max(amp_ceiling - l2_rate_a, 0.0);
     l2_rate_b += amp_boost * std::max(amp_ceiling - l2_rate_b, 0.0);
+  }
+
+  // gfx1150 W4A16: sharers drift apart over long K and lose part of the sharing
+  // (w4a16_params_t::GFX1150_SHARE_DRIFT_*).
+  if (hardware.arch == hardware_t::architecture_t::gfx1150 && is_w4a16(problem, hardware)) {
+    using w = w4a16_params_t;
+    const bool   multi = compute_resident_wgs(problem, hardware, config, context) > 1.0;
+    const double onset = multi ? w::GFX1150_SHARE_DRIFT_ONSET_ITERS_MULTI : w::GFX1150_SHARE_DRIFT_ONSET_ITERS;
+    const double span  = multi ? w::GFX1150_SHARE_DRIFT_SPAN_ITERS_MULTI : w::GFX1150_SHARE_DRIFT_SPAN_ITERS;
+    const double iters = static_cast<double>(math::safe_ceil_div(problem.size.k, config.mt.k));
+    const double kept  = 1.0 - std::clamp((iters - onset) / span, 0.0, 1.0);
+    l2_rate_a *= kept;
+    l2_rate_b *= kept;
   }
 
   cache_hit_rates_t rates{};

@@ -317,6 +317,18 @@ struct w4a16_params_t {
   static constexpr double EPI_TILE_CYCLES        = 900.0;  // [MEASURED]
   static constexpr double EPI_CYCLES_PER_ELEMENT = 0.45;   // [MEASURED]
 
+  // gfx1150 L2 sharing over long K.  The workgroups that share an operand's tiles start together
+  // but drift apart, and once they are further apart than the L2 holds, later sharers read the
+  // tile from DRAM again.  Of the sharing the first timestep shows, a fraction
+  // clamp((K-iterations - ONSET) / SPAN, 0, 1) is lost; workgroups that share a CU drift faster.
+  // Fit of the L2-to-memory read bytes (GL2C_EA_RDREQ) of 470 full kernels on 28 shapes
+  // (2200 MHz, --flush): K >= 12288 went from 1.28x / 1.59x the predicted bytes (one / more
+  // workgroups per CU) to 1.05x / 1.03x; K < 12288 is unchanged.
+  static constexpr double GFX1150_SHARE_DRIFT_ONSET_ITERS       = 64.0;    // [MEASURED]
+  static constexpr double GFX1150_SHARE_DRIFT_SPAN_ITERS        = 3000.0;  // [MEASURED]
+  static constexpr double GFX1150_SHARE_DRIFT_ONSET_ITERS_MULTI = 96.0;    // [MEASURED]
+  static constexpr double GFX1150_SHARE_DRIFT_SPAN_ITERS_MULTI  = 768.0;   // [MEASURED]
+
   // --- Stream-K grid (grid_k_split_aware_w4a16) ---
   // Waves of a workgroup when the config does not carry its wave layout.
   static constexpr int DEFAULT_WAVES_PER_WORKGROUP = 4;  // [DEFAULT]
