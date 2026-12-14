@@ -134,3 +134,80 @@ def test_odd_na_b_reads_unchanged(asm_cache):
     regs = set(re.findall(r"ds_load_\w+ v\[vgprValuB_X0_I0[^\]]*\], v\[vgprLocalReadAddrB\+(\d)", asm))
     assert regs == {"0", "1"}
     assert "sgprBRotateMidDelta" not in asm
+
+
+MI_8X3 = [16, 16, 128, 1, 1, 8, 3, 1, 4]
+MI_8X5 = [16, 16, 128, 1, 1, 8, 5, 1, 4]
+B_GROUP_BYTES = {256: 17408, 128: 8704}
+B_HALF_BYTES = {256: 8704, 128: 4352}
+
+
+@pytest.fixture(scope="module")
+def b_asm_cache(_gp_gfx1250, gfx1250_iim, assembler):
+    cache = {}
+
+    def get(mi, rotate_a, du):
+        key = (tuple(mi), rotate_a, du)
+        if key not in cache:
+            cache[key] = _emit_asm(gfx1250_iim, assembler,
+                                   _params(gfx1250_iim, mi, 4, 1, rotate_a, 1, DepthU=du))
+        return cache[key]
+
+    return get
+
+
+def _b_reads(asm):
+    pattern = (r"ds_load_\w+ v\[vgprValuB_X0_I0[^\]]*\], v\[vgprLocalReadAddrB\+(\d)[^\]]*\]"
+               r"(?: offset:(\d+))? +// L -> Reg lro=0 swapByteOffset=0 ti=\d+ "
+               r"vIdx=(\d+) eIdx=(\d+) rIdx=(\d+) oIdx=0 buffer=0 iui=0")
+    reads = {}
+    for reg, off, v, e, r in re.findall(pattern, asm):
+        reads.setdefault((int(v), int(e), int(r)), set()).add((int(reg), int(off or 0)))
+    return reads
+
+
+@pytest.mark.parametrize("mi, rotate_a, du", [
+    (MI_8X5, 1, 256),
+    (MI_8X3, 1, 256),
+    (MI_8X5, 0, 128),
+])
+def test_odd_nv_reads_use_register_by_vidx_class(b_asm_cache, mi, rotate_a, du):
+    asm = b_asm_cache(mi, rotate_a, du)
+    nV = mi[6]
+    h = nV // 2
+    reads = _b_reads(asm)
+    assert reads
+    for (v, e, r), regs in reads.items():
+        assert len(regs) == 1, (v, e, r, regs)
+        reg, _ = next(iter(regs))
+        assert reg == (0 if v < h else 2 if v == h else 1), (v, e, r, reg)
+    assert sorted({v for v, _, _ in reads}) == list(range(nV))
+    D = 65536 + B_HALF_BYTES[du]
+    assert re.search(r"s_mul_i32 s\S+, s\d+, %d +// B-rotate: pair \* D" % D, asm)
+    assert re.search(r"s_mul_i32 s\S+, s\d+, %d +// B-rotate: pair \* 2D" % (2 * D), asm)
+    assert "wn * (S - component columns)" in asm
+
+
+def _swap_pairs(asm):
+    return {(int(a), int(b)) for a, b in re.findall(
+        r"v_swap_b32 v\[vgprValuC\+(\d+)(?:-\d+)?\], v\[vgprValuC\+(\d+)(?:-\d+)?\]", asm)}
+
+
+def _expected_swaps(wt0, wt1, rotate_a):
+    accs = 8
+    h = wt1 // 2
+    expected = set()
+    for j in range(wt1):
+        j1 = j + h + 1 if j < h else j - h - 1 if j > h else j
+        for i in range(wt0):
+            i1 = (i + wt0 // 2) % wt0 if rotate_a else i
+            a, b = (j * wt0 + i) * accs, (j1 * wt0 + i1) * accs
+            if a < b:
+                expected.update((a + r, b + r) for r in range(accs))
+    return expected
+
+
+@pytest.mark.parametrize("mi, rotate_a, du", [(MI_8X5, 1, 256), (MI_8X3, 1, 256), (MI_8X5, 0, 128)])
+def test_odd_nv_unswap_pairs(b_asm_cache, mi, rotate_a, du):
+    asm = b_asm_cache(mi, rotate_a, du)
+    assert _swap_pairs(asm) == _expected_swaps(mi[5], mi[6], rotate_a)

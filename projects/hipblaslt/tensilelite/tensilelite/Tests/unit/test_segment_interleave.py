@@ -683,7 +683,7 @@ def test_brotate_odd_vidx_rejects():
     o = s["LDSSegInterleaveOffsets"]
     S = o.get("readStrideBytesB", o["writeStrideBytes"])
     s["LDSSegInterleaveOffsets"] = {**o, "ldsBaseB": S - SEG}
-    assert "one B wave block" in b_rotate_reason(s)
+    assert "half a B group" in b_rotate_reason(s)
 
 def test_brotate_needs_lsi_aligned_layout():
     assert "LDSSegmentInterleave" in b_rotate_reason(_brot_state(LDSSegmentInterleave=0))
@@ -1723,3 +1723,37 @@ def test_abrotate_odd_na_gate_checks_layout():
     _arot_rejects(s, "odd A+B layout")
     s = _with_mx(_abrot14_odd_state(6, 2), MXBlockA=32)
     _arot_rejects(s, "MX scales not supported")
+
+
+from tensilelite.SolutionStructs.segment_interleave import b_rotate_col_bytes, b_rotate_mid_half_cols
+
+
+def test_brotate_14_odd_nv_layout_and_gate():
+    s = _brot14_state(MIWaveTile=[8, 5], VectorWidthA=4, VectorWidthB=1, DepthU=128)
+    r = evaluate(s)
+    assert r["applicable"] and r["aligned"] and r["reason"] == "brotate-1x4-aligned", r["reason"]
+    o = r["offsets"]
+    gap = b_rotate_col_bytes(s, b_rotate_mid_half_cols(s))
+    assert gap > 0 and o["ldsBaseB"] == gap and o["writeStrideBytes"] == SEG and o["aBaseline"] is True
+    assert b_rotate_reason(s) is None, b_rotate_reason(s)
+    s = _abrot14_state(MIWaveTile=[8, 5], VectorWidthA=4, VectorWidthB=1, DepthU=256)
+    r = evaluate(s)
+    assert r["applicable"] and r["reason"] == "rotate-ab-1x4-aligned", r["reason"]
+    assert a_rotate_reason(s) is None and b_rotate_reason(s) is None, (a_rotate_reason(s), b_rotate_reason(s))
+    s = _abrot14_state(MIWaveTile=[8, 3], VectorWidthA=4, VectorWidthB=1, DepthU=256)
+    assert evaluate(s)["applicable"] and a_rotate_reason(s) is None and b_rotate_reason(s) is None
+
+
+def test_brotate_14_odd_nv_rejects():
+    r = evaluate(_brot14_state(MIWaveTile=[8, 3], VectorWidthA=4, VectorWidthB=1, DepthU=256))
+    assert not r["applicable"] and "tight layout" in r["reason"], r["reason"]
+    r = evaluate(_abrot14_state(MIWaveTile=[8, 7], VectorWidthA=4, VectorWidthB=1, DepthU=256))
+    assert not r["applicable"] and "aligned layout" in r["reason"], r["reason"]
+    r = evaluate(_brot14_state(MIWaveTile=[8, 5], VectorWidthA=4, VectorWidthB=1, DepthU=128, PrefetchGlobalRead=1))
+    assert not r["applicable"] and "PGR=2" in r["reason"], r["reason"]
+    r = evaluate(_with_mx(_brot14_state(MIWaveTile=[8, 5], VectorWidthA=4, VectorWidthB=1, DepthU=128), MXBlockB=32))
+    assert not r["applicable"] and "MX" in r["reason"], r["reason"]
+    r = evaluate(_brot14_state(MIWaveTile=[8, 1], VectorWidthA=4, VectorWidthB=1, DepthU=128))
+    assert not r["applicable"] and "even or an odd count" in r["reason"], r["reason"]
+    r = evaluate(_abrot14_state(MIWaveTile=[6, 3], VectorWidthA=2, VectorWidthB=1, DepthU=128))
+    assert not r["applicable"] and "not supported" in r["reason"], r["reason"]
