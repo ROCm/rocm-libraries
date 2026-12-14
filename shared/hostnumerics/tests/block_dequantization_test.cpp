@@ -17,7 +17,7 @@ namespace roc::hostnumerics {
 namespace {
 using test::truncateAndWrap;
 
-// Tutorial. Decode unsigned four-bit weights that share one zero point and a scale per block.
+// Tutorial. Decode unsigned four-bit codes with per-block scales and a shared zero point.
 TEST(BlockDequantizationTutorial, DecodesUnsignedNibblesWithAZeroPoint) {
     // Codes [0, 7, 15] pack two per byte, low nibble first. The unused high nibble is zero.
     const std::array codes{std::byte{0x70}, std::byte{0x0f}};
