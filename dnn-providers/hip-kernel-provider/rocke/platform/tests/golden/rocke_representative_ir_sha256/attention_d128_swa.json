@@ -1,6 +1,6 @@
 {
   "aliases": {},
-  "fingerprint": "79442222f8c564218012368ca78abd74339b0135630cfb8005d6c1164b7687ac",
+  "fingerprint": "baedc5ab0baed960c403a362edf50ca9472dc6e26525052b77c354cde31d89b2",
   "flavors": {
     "llvm20": {
       "cases": {
@@ -45,10 +45,10 @@
       "cases": {
         "attention_d128_swa/gfx942/4warp_gqa_fold": {
           "arch": "gfx942",
-          "bytes": 423843,
+          "bytes": 423833,
           "family": "attention_d128_swa",
           "kernel_name": "rocke_uattn2d_tiled_d128_b16_t32_g4_bf16_sw_wpe2_mw32_4wgqa_fold",
-          "sha256": "4c4f8ccac6c728521beba2c4bd7bb7ed7e3943672643dfc538044fe4f1d83b1f",
+          "sha256": "bbe3c3e41d8f5619444cff2e05796c61c7cc20b986c091421707c47f6336dfb0",
           "status": "ok"
         }
       },
