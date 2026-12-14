@@ -5,7 +5,7 @@
 // every access pattern of the GPU's processor and writes one JSON line per pattern. HIP runtime only (no jitkc
 // library), so the GPU node needs nothing but a ROCm runtime.
 //
-//   host <code-object dir> <patterns dir> <out.jsonl>
+//   host <code-object dir> <patterns dir> <out.jsonl> [cls:pattern,...]
 //
 // <code-object dir>/<gfx>/manifest.txt: one line per class: "<cls> <file> <symbol> <kernarg bytes> <offset of
 // out> <offset of addrs> <offset of iters> <wave size>". <patterns dir>/<gfx>.txt: kb/tools/jitkc_lds.py
@@ -180,12 +180,29 @@ std::vector<Pattern> readPatterns(const std::string& path)
 
 int main(int argc, char** argv)
 {
-    if(argc != 4)
+    if(argc != 4 && argc != 5)
     {
-        std::fprintf(stderr, "usage: %s <code-object dir> <patterns dir> <out.jsonl>\n", argv[0]);
+        std::fprintf(stderr,
+                     "usage: %s <code-object dir> <patterns dir> <out.jsonl> [cls:pattern,...]\n",
+                     argv[0]);
         return 1;
     }
     const std::vector<std::string> args(argv + 1, argv + argc);
+    // optional 4th argument: only these "cls:pattern" entries (e.g. one pattern a run under a counter profiler)
+    std::vector<std::string> only;
+    if(args.size() == 4)
+    {
+        std::stringstream ss(args[3]);
+        std::string item;
+        while(std::getline(ss, item, ','))
+        {
+            only.push_back(item);
+        }
+    }
+    const auto selected = [&only](const Pattern& p) {
+        return only.empty()
+               || std::find(only.begin(), only.end(), p.cls + ":" + p.name) != only.end();
+    };
     hipDeviceProp_t prop;
     CHECK(hipGetDeviceProperties(&prop, 0));
     const std::string gfx = baseName(prop.gcnArchName);
@@ -314,7 +331,7 @@ int main(int argc, char** argv)
         };
         for(const auto& p : pats)
         {
-            if(p.cls != e.cls)
+            if(p.cls != e.cls || !selected(p))
             {
                 continue;
             }
@@ -324,7 +341,7 @@ int main(int argc, char** argv)
             }
             run(p, p.name);
         }
-        if(first != nullptr)
+        if(first != nullptr && only.empty())
         {
             run(*first, first->name + "_end");
         }

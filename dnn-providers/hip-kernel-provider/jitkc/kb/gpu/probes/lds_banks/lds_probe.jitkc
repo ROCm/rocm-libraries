@@ -14,6 +14,8 @@
 # bytes apart, which the backend joins into one ds_read2_b64 / ds_read2st64_b64 / ds_write2_b64 / ds_write2st64_b64
 # (RDNA: ds_load_2addr_b64 / ds_store_2addr_b64); read2st64_b32 / write2st64_b32 two 4-byte accesses 256 bytes apart
 # (ds_read2st64_b32 / ds_write2st64_b32). Check with --emit isa.
+# knob load (write classes only): "mfma" follows every store with an independent MFMA (store issue cost under a busy
+# matrix pipe), "mfma_only" issues the MFMAs alone (the baseline; cls ignored).
 # Sub-dword classes (read_b8, read_b16, write_b8, write_b16) load or store one byte / one 16-bit half at the lane's
 # byte address (ds_read_u8 / ds_read_u16 / ds_write_b8 / ds_write_b16); the check reads the lane's own byte(s).
 kernel: lds_probe
@@ -23,6 +25,10 @@ code:
   local WS = target.wave_size
   local lane = tid % WS
   local CLS = knob.cls
+  -- load (write classes): "none"; "mfma" = each LDS store followed by one independent 16x16x16 f16 MFMA (four
+  -- accumulators carried across the loop), so the store's issue cost under a busy matrix pipe is timed;
+  -- "mfma_only" = the same MFMAs with no LDS store (the baseline)
+  local LOAD = knob.load
   local UNROLL = 16
   local NDW = 4096                                   -- 16 KB: four workgroups of 256 a 64 KB CU
   local t = jitkc.lds("i32", NDW)
@@ -45,11 +51,47 @@ code:
               read_tr6_b96 = {"llvm.amdgcn.ds.read.tr6.b96.v3i32", "vec<i32,3>", "ptr<i32,lds>"}}
   local function sink(v) jitkc.asm("", "v", "void", v, {side_effects = true}) end
   local function fence() jitkc.asm("", "~{memory}", "void") end
+  local fa, fb, zero4
+  if LOAD ~= "none" then
+    jitkc.require(target.has_mfma, "lds_probe: load = " .. LOAD .. " needs matrix cores")
+    fa = jitkc.splat(jitkc.const("f16", 1), 4)
+    fb = jitkc.splat(jitkc.const("f16", 0), 4)
+    zero4 = jitkc.splat(jitkc.const("f32", 0), 4)
+  end
+  local function mfma(c)
+    local z = jitkc.const("i32", 0)
+    return jitkc.intrinsic("llvm.amdgcn.mfma.f32.16x16x16f16", "vec<f32,4>", fa, fb, c, z, z, z)
+  end
+  -- a write loop: body(u) issues the u-th store(s); under load each is followed by one MFMA
+  local function write_loop(body)
+    if LOAD == "none" then
+      jitkc.for_(0, iters, 1, function(k)
+        fence()
+        for u = 1, UNROLL do body(u) end
+      end, {unroll = 1})
+      return
+    end
+    local accs = {jitkc.for_(0, iters, 1, {zero4, zero4, zero4, zero4}, function(k, a1, a2, a3, a4)
+      fence()
+      local a = {a1, a2, a3, a4}
+      for u = 1, UNROLL do
+        if LOAD == "mfma" then body(u) end
+        a[(u - 1) % 4 + 1] = mfma(a[(u - 1) % 4 + 1])
+        -- keep the store-MFMA pairs in program order (the scheduler would cluster the stores)
+        jitkc.intrinsic("llvm.amdgcn.sched.barrier", "void", jitkc.const("i32", 0))
+      end
+      return a[1], a[2], a[3], a[4]
+    end, {unroll = 1})}
+    for i = 1, 4 do sink(accs[i]) end
+  end
   -- UNROLL opaque copies of the lane's byte address, each a pointer into t (i8 view): no address math in the loop
   local tb = t:bitcast("ptr<i8,lds>")
   local pa = {}
   for u = 1, UNROLL do pa[u] = tb:at(jitkc.opaque(addrs[lane])) end
-  if TR[CLS] then
+  if LOAD == "mfma_only" then
+    write_loop(nil)
+    out[jitkc.global_id(0)] = t[d]
+  elseif TR[CLS] then
     jitkc.require(jitkc.import("std.target").facts().has_ds_read_tr16, "lds_probe: " .. CLS .. " needs gfx950's ds_read_*_tr_*")
     local e = TR[CLS]
     local function tr(p) return jitkc.intrinsic(e[1], e[2], p) end
@@ -104,14 +146,11 @@ code:
     else
       local val = jitkc.opaque(lane + 1)
       local vv = scalar and val or jitkc.splat(val, 2)
-      jitkc.for_(0, iters, 1, function(k)
-        fence()
-        for u = 1, UNROLL do
-          local q = pa[u]:bitcast("ptr<i32,lds>")
-          q:store(0, vv, AL)
-          q:store(gap, vv, AL)
-        end
-      end, {unroll = 1})
+      write_loop(function(u)
+        local q = pa[u]:bitcast("ptr<i32,lds>")
+        q:store(0, vv, AL)
+        q:store(gap, vv, AL)
+      end)
       jitkc.barrier("lds")
       out[jitkc.global_id(0)] = t[d]
     end
@@ -131,10 +170,7 @@ code:
     else
       local val = jitkc.opaque(lane + 1)
       local vv = n == 1 and val or jitkc.splat(val, n)
-      jitkc.for_(0, iters, 1, function(k)
-        fence()
-        for u = 1, UNROLL do pa[u]:bitcast("ptr<i32,lds>"):store(0, vv, AL) end
-      end, {unroll = 1})
+      write_loop(function(u) pa[u]:bitcast("ptr<i32,lds>"):store(0, vv, AL) end)
       jitkc.barrier("lds")
       out[jitkc.global_id(0)] = t[d]
     end

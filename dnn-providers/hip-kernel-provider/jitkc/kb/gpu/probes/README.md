@@ -41,6 +41,14 @@ cd /tmp/lds && flock /tmp/jitkc-gpu.lock ./host co patterns out.jsonl           
 python3 kb/tools/jitkc_lds.py --ingest out.jsonl --write && python3 kb/tools/jitkc_lds.py --fit gfx942
 ```
 
+`--load` adds, on matrix-core wave64 targets, `write2_b64` and `write_b128` timed under load (`<cls>@mfma`: knob
+`load = mfma`, every store followed by one independent 16x16x16 f16 MFMA, kept in that order by a scheduling barrier)
+and the MFMAs alone (`mfma_only`), on the contiguous, stride and 16-byte copy-store patterns (`copy16_p<pitch>`: the
+store map of a 16-bit tile copied in 16-byte chunks, rows `pitch` bytes apart). `--ingest` records them under the
+target's `load` entry by pattern name; they are not model classes. A fourth host argument (`cls:pattern,...`) runs
+only those patterns, e.g. one at a time under a counter profiler (`rocprofv3 --pmc SQ_LDS_BANK_CONFLICT
+SQ_LDS_IDX_ACTIVE -- host co patterns out.jsonl write2_b64:copy16_p72`).
+
 Per class, `iters` is calibrated so one launch of the lane-contiguous pattern takes about 0.5 ms (8 workgroups of
 256 a CU, 16 KB of LDS each); each pattern gets 2 warm-up launches and 3 timed groups of 5. The host checks every
 lane's address mapping (workgroup 0) and times the contiguous pattern again at the end of each class (drift).

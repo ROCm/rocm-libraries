@@ -7,5 +7,7 @@
                      "read_tr16_b64","read_tr8_b64","read_tr4_b64","read_tr6_b96",
                      "write_b32","write_b64","write_b96","write_b128","write2_b32","write2_b64",
                      "read2st64_b32","write2st64_b32","write2st64_b64","read_b8","read_b16","write_b8","write_b16"],
-           "doc":"LDS access class (kb/tools/jitkc_lds.py CLASSES)"}],
+           "doc":"LDS access class (kb/tools/jitkc_lds.py CLASSES)"},
+          {"name":"load","type":"enum","role":"semantic","default":"none","values":["none","mfma","mfma_only"],
+           "doc":"write classes: each store followed by an independent MFMA (mfma), or the MFMAs alone (mfma_only)"}],
  "launch":{"workgroup":[256],"grid":[1024]}}
