@@ -204,7 +204,7 @@ namespace TensileLite
         };
 
         /**
-         * The Stream-K grid inputs ContractionSolution::rocRollerStreamKGrid builds,
+         * The Stream-K grid inputs StreamKArgs::streamKGrid builds,
          * plus the cases that never call origami.
          *
          * origami is not called when occupancy is 0 (the logic file did not record

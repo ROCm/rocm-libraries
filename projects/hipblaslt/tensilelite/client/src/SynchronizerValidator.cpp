@@ -7,6 +7,7 @@
 
 #include "ResultReporter.hpp"
 
+#include <Tensile/KernelArguments/Rocroller/RocRollerSolution.hpp>
 #include <Tensile/Utils.hpp>
 #include <Tensile/hip/HipUtils.hpp>
 
@@ -125,9 +126,11 @@ namespace TensileLite
             auto const& sm               = solution->sizeMapping;
             auto const& ck               = solution->getCustomKernel();
             bool const  partialReduction = sm.requiresPartialReduction();
-            bool const  customStreamK    = ck.workspaceType == CustomWorkspaceType::StreamK
-                                        || ck.workspaceType == CustomWorkspaceType::StreamKWithReduction
-                                        || solution->usesRocRollerStreamK();
+            bool const  customStreamK
+                = ck.workspaceType == CustomWorkspaceType::StreamK
+                  || ck.workspaceType == CustomWorkspaceType::StreamKWithReduction
+                  || (RocRoller::Solution::areRocRollerSemanticsUsed(*solution)
+                      && solution->isStreamK());
             bool const  mbsk             = sm.globalAccumulation == 3 || sm.adaptiveGemmGSUA == 1;
             bool const  handwritten      = solution->isHandwrittenCustomKernel();
             bool const  customArg

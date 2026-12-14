@@ -1509,8 +1509,8 @@ TEST(SolutionHeuristics, AdaptiveNonTemporalHints)
     // Layout v3 forwards the hints in internalArg0 bits 12/13.
     s.internalArgsSupport.version = 3;
     uint32_t arg0 = 0, arg1 = 0;
-    s.calculateInternalArgs<false>(
-        arg0, arg1, &hw, skinnyA.getParams(), 1, 1, 0, 0, 0, 0, 0, 1, {4, 4});
+    s.calculateInternalArgs(
+        arg0, arg1, &hw, skinnyA.getParams(), 1, 1, 0, 0, 0, 0, 0, 1, {4, 4}, false);
     EXPECT_EQ((arg0 >> 12) & 1u, 1u);
     EXPECT_EQ((arg0 >> 13) & 1u, 1u);
 
@@ -1526,15 +1526,15 @@ TEST(SolutionHeuristics, InternalArgumentLayouts)
 
     // v0 clamps WGM and GSU to 8 bits.
     s.internalArgsSupport.version = 0;
-    s.calculateInternalArgs<false>(
-        arg0, arg1, &hw, problem.getParams(), 1000, 1, 0, 0, 0, 0, 0, 1000, {});
+    s.calculateInternalArgs(
+        arg0, arg1, &hw, problem.getParams(), 1000, 1, 0, 0, 0, 0, 0, 1000, {}, false);
     EXPECT_EQ((arg0 >> 8) & 0xFFu, 255u);
     EXPECT_EQ(arg0 & 0xFFu, 255u);
 
     // v1 passes WGM through internalArg1.
     s.internalArgsSupport.version = 1;
-    s.calculateInternalArgs<false>(
-        arg0, arg1, &hw, problem.getParams(), 7, 1, 0, 0, 0, 0, 0, 3, {});
+    s.calculateInternalArgs(
+        arg0, arg1, &hw, problem.getParams(), 7, 1, 0, 0, 0, 0, 0, 3, {}, false);
     EXPECT_EQ(arg1, 7u);
     EXPECT_EQ(arg0 & 0x3FFFu, 3u);
 
@@ -1544,8 +1544,8 @@ TEST(SolutionHeuristics, InternalArgumentLayouts)
     s.sizeMapping.workGroupMappingXCCGroup     = -1;
     s.sizeMapping.globalSplitUCoalesced        = true;
     s.sizeMapping.globalSplitUWorkGroupMappingRoundRobin = true;
-    s.calculateInternalArgs<false>(
-        arg0, arg1, &hw, problem.getParams(), 5, 2, 0, 0, 0, 0, 0, 1, {});
+    s.calculateInternalArgs(
+        arg0, arg1, &hw, problem.getParams(), 5, 2, 0, 0, 0, 0, 0, 1, {}, false);
     EXPECT_EQ(arg1 & 0xFFFFu, 5u);
     EXPECT_EQ((arg1 >> 16) & 0x3Fu, 2u);
     EXPECT_EQ(arg1 >> 22, 304u);
@@ -1554,8 +1554,8 @@ TEST(SolutionHeuristics, InternalArgumentLayouts)
 
     // v2 new layout (WGMXCC = -1): K | chunk | xcc | wgm.
     s.sizeMapping.workGroupMappingXCC = -1;
-    s.calculateInternalArgs<false>(
-        arg0, arg1, &hw, problem.getParams(), 3, 4, 5, 6, 0, 0, 0, 1, {});
+    s.calculateInternalArgs(
+        arg0, arg1, &hw, problem.getParams(), 3, 4, 5, 6, 0, 0, 0, 1, {}, false);
     EXPECT_EQ(arg1 & 0x3FFu, 3u);
     EXPECT_EQ((arg1 >> 10) & 0xFu, 4u);
     EXPECT_EQ((arg1 >> 14) & 0xFFu, 5u);
@@ -1563,38 +1563,38 @@ TEST(SolutionHeuristics, InternalArgumentLayouts)
 
     // Space-filling curve kernels take the raw WGM.
     s.internalArgsSupport.useSFC = true;
-    s.calculateInternalArgs<false>(
-        arg0, arg1, &hw, problem.getParams(), 0x12345, 1, 0, 0, 0, 0, 0, 1, {});
+    s.calculateInternalArgs(
+        arg0, arg1, &hw, problem.getParams(), 0x12345, 1, 0, 0, 0, 0, 0, 1, {}, false);
     EXPECT_EQ(arg1, 0x12345u);
 
     // GSU that does not fit its field is rejected.
     s.internalArgsSupport.version = 1;
-    EXPECT_THROW(s.calculateInternalArgs<false>(
-                     arg0, arg1, &hw, problem.getParams(), 1, 1, 0, 0, 0, 0, 0, 0x4000, {}),
+    EXPECT_THROW(s.calculateInternalArgs(
+                     arg0, arg1, &hw, problem.getParams(), 1, 1, 0, 0, 0, 0, 0, 0x4000, {}, false),
                  std::runtime_error);
 
     // Device scalar alpha needs the scalar-capable epilogue.
     auto dsa = problem;
     dsa.setParams().setDeviceScalarAlpha(true);
-    EXPECT_THROW(s.calculateInternalArgs<false>(
-                     arg0, arg1, &hw, dsa.getParams(), 1, 1, 0, 0, 0, 0, 0, 1, {}),
+    EXPECT_THROW(s.calculateInternalArgs(
+                     arg0, arg1, &hw, dsa.getParams(), 1, 1, 0, 0, 0, 0, 0, 1, {}, false),
                  std::runtime_error);
     s.problemType.useScaleAlphaVec = 4;
-    s.calculateInternalArgs<false>(arg0, arg1, &hw, dsa.getParams(), 1, 1, 0, 0, 0, 0, 0, 1, {});
+    s.calculateInternalArgs(arg0, arg1, &hw, dsa.getParams(), 1, 1, 0, 0, 0, 0, 0, 1, {}, false);
     EXPECT_EQ((arg0 >> 11) & 1u, 1u);
 
     // A2AGemm refuses negative WGM.
     s.problemType.fusedA2A = FusedA2A::A2AGemm;
-    EXPECT_THROW(s.calculateInternalArgs<false>(
-                     arg0, arg1, &hw, problem.getParams(), -1, 1, 0, 0, 0, 0, 0, 1, {}),
+    EXPECT_THROW(s.calculateInternalArgs(
+                     arg0, arg1, &hw, problem.getParams(), -1, 1, 0, 0, 0, 0, 0, 1, {}, false),
                  std::runtime_error);
 
     // No configurable StaggerU: the debug variant says so when StaggerU is disabled.
     ContractionSolution ns;
     configure(ns, problem);
     ns.internalArgsSupport.staggerU = false;
-    ns.calculateInternalArgs<false>(
-        arg0, arg1, &hw, problem.getParams(), 1, 1, 0, 0, 3, 8, 2, 1, {});
+    ns.calculateInternalArgs(
+        arg0, arg1, &hw, problem.getParams(), 1, 1, 0, 0, 3, 8, 2, 1, {}, false);
     EXPECT_EQ(arg0 >> 16, 0u);
 }
 

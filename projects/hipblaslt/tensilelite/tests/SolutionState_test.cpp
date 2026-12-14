@@ -26,6 +26,7 @@
 #include <Tensile/AMDGPUPredicates.hpp>
 #include <Tensile/ContractionProblemPredicates.hpp>
 #include <Tensile/ContractionSolution.hpp>
+#include <Tensile/KernelArguments/Rocroller/RocRollerSolution.hpp>
 
 #include <msgpack.hpp>
 
@@ -196,6 +197,7 @@ namespace
         // of it when negative, and written as false or true otherwise.
         bool customKernel                = false;
         int  customUniformSummationOrder = -1;
+        char const* customArgSemantic           = nullptr;
         // Top-level integer keys written after the others.
         std::vector<std::pair<std::string, int64_t>> extraIntegers;
         // Top-level string keys written after the integers.
@@ -371,7 +373,15 @@ namespace
         {
             StateMap kernel;
             kernel.text("name", "hand_written");
-            kernel.maps("args", {});
+            if(options.customArgSemantic)
+            {
+                StateMap arg;
+                arg.text("type", "uint32");
+                arg.text("semantic", options.customArgSemantic);
+                kernel.maps("args", {arg});
+            }
+            else
+                kernel.maps("args", {});
             kernel.integers("macrotile", {32, 8, 16});
             kernel.integers("threads", {64, 1, 1});
             kernel.maps("grid", {});
@@ -756,6 +766,21 @@ TEST(SolutionState, CustomKernelUniformSummationOrderFollowsTheState)
     // Contractions.CustomKernel.FromOriginalState defaults it to false.
     options.customUniformSummationOrder = -1;
     EXPECT_FALSE(build(options)->getCustomKernel().uniformSummationOrder);
+}
+
+TEST(SolutionState, ConstructsRocRollerSolutionFromOriginalState)
+{
+    StateOptions options;
+    options.customKernel      = true;
+    options.customArgSemantic = "RR_SKNumWGs";
+    auto solution             = build(options);
+    EXPECT_NE(dynamic_cast<RocRoller::Solution*>(solution.get()), nullptr);
+    EXPECT_TRUE(solution->isStreamK());
+
+    options.customArgSemantic = "SizeFree0";
+    solution                  = build(options);
+    EXPECT_EQ(dynamic_cast<RocRoller::Solution*>(solution.get()), nullptr);
+    EXPECT_FALSE(solution->isStreamK());
 }
 
 TEST(SolutionState, SizeMappingOptionalsFollowTheState)

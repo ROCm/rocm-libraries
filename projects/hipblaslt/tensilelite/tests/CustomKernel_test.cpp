@@ -41,6 +41,7 @@
 #include <Tensile/ContractionSolution.hpp>
 #include <Tensile/FusedA2AKernArg.hpp>
 #include <Tensile/KernelArguments/Rocroller/RocRollerStreamKGrid.hpp>
+#include <Tensile/KernelArguments/Rocroller/RocRollerSolution.hpp>
 #include <Tensile/hip/HipHardware.hpp>
 #include <origami/hardware.hpp>
 #ifndef TENSILE_YAML
@@ -795,9 +796,101 @@ namespace
 
         bool refused() const
         {
-            return solution->rocRollerStreamKHasDataParallelTiles(problem, probeDevice());
+            return !solution->isSolutionSupported(problem, probeDevice());
         }
     };
+}
+
+TEST(CustomKernelTest, RocRollerPacksWgmAndStreamKInOneDescriptor)
+{
+    RocRollerStreamKProbe probe(128, 48);
+    auto descriptor = probe.solution->getCustomKernel();
+    descriptor.args.insert(descriptor.args.begin(),
+                           {CustomArgType::int64, CustomArgSemantic::RR_NumTilesM});
+    probe.solution = makeProbeSolution(std::move(descriptor));
+
+    auto const invocation = probe.launch();
+    int64_t    numTilesM  = 0;
+    uint32_t   streamK[2] = {};
+    ASSERT_EQ(invocation.args.size(), sizeof(numTilesM) + sizeof(streamK));
+    auto const* packed = static_cast<unsigned char const*>(invocation.args.data());
+    std::memcpy(&numTilesM, packed, sizeof(numTilesM));
+    std::memcpy(streamK, packed + sizeof(numTilesM), sizeof(streamK));
+    EXPECT_EQ(numTilesM, 8);
+    EXPECT_EQ(streamK[0], invocation.numWorkGroups.x);
+    EXPECT_EQ(streamK[1], 0u);
+}
+
+TEST(CustomKernelTest, RocRollerWriterPreservesMixedArgumentOrderAndRawGrid)
+{
+    using Arg  = CustomArgSemantic;
+    using Grid = CustomGridSize;
+
+    RocRollerStreamKProbe probe(128, 48, true, 1024, 768);
+    auto                  descriptor = probe.solution->getCustomKernel();
+    descriptor.grid = {Grid::TilesX, Grid::RocRollerStreamKGrid, Grid::TilesY};
+    descriptor.args = {{CustomArgType::int32, Arg::RR_WorkgroupMapping, 4},
+                       {CustomArgType::uint32, Arg::SizeFree0},
+                       {CustomArgType::uint32, Arg::RR_SKNumWGs},
+                       {CustomArgType::uint32, Arg::SizeFree1},
+                       {CustomArgType::uint32, Arg::RR_SKNumDPTiles}};
+    probe.solution = makeProbeSolution(std::move(descriptor));
+
+    auto const device = probeDevice();
+    for(bool debug : {false, true})
+    {
+        SCOPED_TRACE(debug);
+        auto const invocation = debug ? probe.solution->generateCustomCall<true>(
+                                           probe.problem, {}, device, {}, {})
+                                      : probe.launch();
+        EXPECT_EQ(invocation.numWorkGroups.x, 8u);
+        EXPECT_EQ(invocation.numWorkGroups.y, 48u);
+        EXPECT_EQ(invocation.numWorkGroups.z, 6u);
+        std::array<uint32_t, 6> const expected{2, 0, 1024, 48, 768, 0};
+        ASSERT_EQ(invocation.args.size(), expected.size() * sizeof(uint32_t));
+        EXPECT_EQ(std::memcmp(invocation.args.data(), expected.data(), invocation.args.size()), 0);
+    }
+}
+
+TEST(CustomKernelTest, RocRollerStreamKGridMixesWithOrdinaryGridAxes)
+{
+    using Grid = CustomGridSize;
+    for(auto zMode : {Grid::TilesY, Grid::RocRollerStreamKGrid})
+    {
+        SCOPED_TRACE(toString(zMode));
+        RocRollerStreamKProbe probe(128, 48, true, 1024, 768);
+        auto descriptor = probe.solution->getCustomKernel();
+        descriptor.grid = {Grid::TilesX, Grid::RocRollerStreamKGrid, zMode};
+        probe.solution  = makeProbeSolution(std::move(descriptor));
+
+        auto const invocation = probe.launch();
+        EXPECT_EQ(invocation.numWorkGroups.x, 8u);
+        EXPECT_EQ(invocation.numWorkGroups.y, 48u);
+        EXPECT_EQ(invocation.numWorkGroups.z, zMode == Grid::TilesY ? 6u : 48u);
+        ASSERT_EQ(invocation.args.size(), 2 * sizeof(uint32_t));
+        uint32_t words[2] = {};
+        std::memcpy(words, invocation.args.data(), sizeof(words));
+        EXPECT_EQ(words[0], invocation.numWorkGroups.y);
+    }
+}
+
+TEST(CustomKernelTest, RocRollerStreamKLaunchRejectsNonAmdGpuHardware)
+{
+    struct NonAmdGpu final : Hardware
+    {
+        size_t id() const override { return 0; }
+        std::string description() const override { return "test hardware"; }
+        std::string archName() const override { return "test"; }
+    };
+
+    RocRollerStreamKProbe probe(128, 48);
+    EXPECT_THROW(probe.solution->generateCustomCall<false>(
+                     probe.problem,
+                     ContractionInputs{},
+                     NonAmdGpu{},
+                     StreamKSettings{},
+                     GSUSettings{}),
+                 std::runtime_error);
 }
 
 // The launch grid and the numWGs kernarg are one value, and a rocRoller Stream-K
@@ -825,7 +918,7 @@ TEST(CustomKernelTest, RocRollerStreamKLaunchRefusesDataParallelTiles)
         EXPECT_EQ(probe.refused(), !c.launches) << "grid " << grid;
         if(!c.launches)
         {
-            EXPECT_THROW(probe.launch(), RocRollerStreamKDataParallelError) << "grid " << grid;
+            EXPECT_THROW(probe.launch(), RocRoller::StreamKDataParallelError) << "grid " << grid;
             continue;
         }
         auto const fits = probe.launch();
@@ -838,7 +931,7 @@ TEST(CustomKernelTest, RocRollerStreamKLaunchRefusesDataParallelTiles)
     }
 
     // 4096 tiles of 16x16 on the full grid: 16 per workgroup.
-    EXPECT_THROW(RocRollerStreamKProbe(16, 0).launch(), RocRollerStreamKDataParallelError);
+    EXPECT_THROW(RocRollerStreamKProbe(16, 0).launch(), RocRoller::StreamKDataParallelError);
 }
 
 // The refusal hangs off the grid, not off the kernargs: a kernel that only
@@ -848,7 +941,22 @@ TEST(CustomKernelTest, RocRollerStreamKGridAloneIsEnoughToRefuse)
     EXPECT_EQ(RocRollerStreamKProbe(128, 33, false).launch().numWorkGroups.x, 33u);
     RocRollerStreamKProbe const tooSmall(128, 32, false);
     EXPECT_TRUE(tooSmall.refused());
-    EXPECT_THROW(tooSmall.launch(), RocRollerStreamKDataParallelError);
+    EXPECT_THROW(tooSmall.launch(), RocRoller::StreamKDataParallelError);
+}
+
+TEST(CustomKernelTest, RocRollerStreamKKernargsUseTheGridEvenWithOrdinaryLaunchGeometry)
+{
+    RocRollerStreamKProbe probe(128, 33);
+    auto                  descriptor = probe.solution->getCustomKernel();
+    descriptor.grid = {CustomGridSize::One, CustomGridSize::One, CustomGridSize::One};
+    probe.solution  = makeProbeSolution(std::move(descriptor));
+
+    auto invocation = probe.launch();
+    EXPECT_EQ(invocation.numWorkGroups.x, 1u);
+    ASSERT_EQ(invocation.args.size(), 2 * sizeof(uint32_t));
+    uint32_t numWGs = 0;
+    std::memcpy(&numWGs, invocation.args.data(), sizeof(numWGs));
+    EXPECT_EQ(numWGs, 33u);
 }
 
 // An empty problem has no tiles, on which origami divides by zero: the grid
@@ -870,8 +978,7 @@ TEST(CustomKernelTest, RocRollerStreamKEmptyProblemLaunches)
     {
         RocRollerStreamKProbe probe(128, 16, true, m, n);
         probe.setOccupancy(2);
-        EXPECT_FALSE(probe.solution->rocRollerStreamKHasDataParallelTiles(probe.problem, device))
-            << m << "x" << n;
+        EXPECT_TRUE(probe.solution->isSolutionSupported(probe.problem, device)) << m << "x" << n;
         ContractionInputs inputs;
         StreamKSettings   sk;
         auto const        launch = probe.solution->generateCustomCall<false>(
@@ -917,6 +1024,27 @@ TEST(CustomKernelTest, RocRollerStreamKOrigamiGridIsNotClamped)
     EXPECT_EQ(numWGs, 16384u);
 }
 
+// A generated kernel says Stream-K in sizeMapping, a handwritten one in its workspace type.
+TEST(CustomKernelTest, IsStreamKReadsSizeMappingOrWorkspaceType)
+{
+    ContractionSolution generated;
+    EXPECT_FALSE(generated.isStreamK());
+    generated.sizeMapping.tileProcessingStrategy = TileProcessingStrategy::StreamK;
+    EXPECT_TRUE(generated.isStreamK());
+
+    for(auto workspace : {CustomWorkspaceType::StreamK, CustomWorkspaceType::StreamKWithReduction})
+    {
+        auto descriptor = probeDescriptor({CustomArgType::uint32, CustomArgSemantic::SKGrid});
+        descriptor.workspaceType = workspace;
+        auto handwritten         = makeProbeSolution(std::move(descriptor));
+        EXPECT_FALSE(handwritten->sizeMapping.isStreamK());
+        EXPECT_TRUE(handwritten->isStreamK());
+    }
+
+    // A TilesKPartials kernel borrows the Stream-K flag block without being Stream-K.
+    EXPECT_FALSE(makeTilesKSolution(tilesKDescriptor())->isStreamK());
+}
+
 // Only rocRoller Stream-K kernels are refused, and only they resolve its grid.
 TEST(CustomKernelTest, OnlyRocRollerStreamKKernelsUseItsGrid)
 {
@@ -924,22 +1052,95 @@ TEST(CustomKernelTest, OnlyRocRollerStreamKKernelsUseItsGrid)
     auto plainDescriptor = probeDescriptor({CustomArgType::uint32, CustomArgSemantic::SplitK});
     plainDescriptor.macrotile = TensileLite::dim3(16, 16, 128);
     auto plain = makeProbeSolution(std::move(plainDescriptor));
-    EXPECT_FALSE(plain->usesRocRollerStreamK());
-    EXPECT_FALSE(plain->rocRollerStreamKHasDataParallelTiles(dummyProblem(), probeDevice()));
+    EXPECT_FALSE(plain->isStreamK());
+    EXPECT_TRUE(plain->isSolutionSupported(dummyProblem(), probeDevice()));
+
+    auto wgmOnly = makeProbeSolution(
+        probeDescriptor({CustomArgType::int64, CustomArgSemantic::RR_NumTilesM}));
+    auto const* rocRollerWgm = dynamic_cast<RocRoller::Solution const*>(wgmOnly.get());
+    ASSERT_NE(rocRollerWgm, nullptr);
+    EXPECT_FALSE(wgmOnly->isStreamK());
+
+    // The class, not a declared unroll, tells a rocRoller solution apart.
+    EXPECT_FALSE(RocRoller::Solution::areRocRollerSemanticsUsed(*plain));
+    EXPECT_TRUE(RocRoller::Solution::areRocRollerSemanticsUsed(*wgmOnly));
+    EXPECT_EQ(wgmOnly->getCustomKernel().unroll, 0u);
 
     auto kernargOnly = makeProbeSolution(
         probeDescriptor({CustomArgType::uint32, CustomArgSemantic::RR_SKNumWGs}));
-    EXPECT_TRUE(kernargOnly->usesRocRollerStreamK());
+    EXPECT_FALSE(kernargOnly->sizeMapping.isStreamK());
+    EXPECT_TRUE(kernargOnly->isStreamK());
+    EXPECT_TRUE(RocRoller::Solution::areRocRollerSemanticsUsed(*kernargOnly));
 
-    auto descriptor = probeDescriptor({CustomArgType::uint32, CustomArgSemantic::SplitK});
+    auto descriptor          = probeDescriptor({CustomArgType::uint32, CustomArgSemantic::SplitK});
     descriptor.workspaceType = CustomWorkspaceType::RocRollerStreamK;
+    descriptor.macrotile.z   = 128;
     auto workspaceOnly       = makeProbeSolution(descriptor);
-    EXPECT_TRUE(workspaceOnly->usesRocRollerStreamK());
+    EXPECT_TRUE(workspaceOnly->isStreamK());
+    auto problem = rocRollerStreamKProblem(1024, 1024);
+    problem.setParams().setSmCountTarget(32);
+    workspaceOnly->sizeMapping.workspaceSizePerElemC = 4;
+    EXPECT_EQ(workspaceOnly->requiredWorkspaceSize(problem, probeDevice()), 128u * 128u * 4u * 32u);
+    EXPECT_THROW(workspaceOnly->generateCustomCall<false>(
+                     problem, ContractionInputs{}, probeDevice(), StreamKSettings{}, GSUSettings{}),
+                 RocRoller::StreamKDataParallelError);
 
     // A Tensile-generated kernel is never launched on rocRoller's grid.
     descriptor.generated = true;
     auto generated = makeProbeSolution(std::move(descriptor));
-    EXPECT_FALSE(generated->usesRocRollerStreamK());
+    EXPECT_FALSE(generated->isStreamK());
+}
+
+// A handwritten kernel that declares no workspace needs none, whichever class it is.
+TEST(CustomKernelTest, HandwrittenKernelWithoutWorkspaceRequiresNone)
+{
+    auto const problem = dummyProblem();
+
+    auto plain = makeProbeSolution(
+        probeDescriptor({CustomArgType::uint32, CustomArgSemantic::SplitK}));
+    ASSERT_EQ(dynamic_cast<RocRoller::Solution const*>(plain.get()), nullptr);
+    ASSERT_EQ(plain->getCustomKernel().workspaceType, CustomWorkspaceType::None);
+    EXPECT_EQ(plain->requiredWorkspaceSize(problem, probeDevice()), 0u);
+
+    auto rocRoller = makeProbeSolution(
+        probeDescriptor({CustomArgType::int64, CustomArgSemantic::RR_NumTilesM}));
+    ASSERT_NE(dynamic_cast<RocRoller::Solution const*>(rocRoller.get()), nullptr);
+    ASSERT_EQ(rocRoller->getCustomKernel().workspaceType, CustomWorkspaceType::None);
+    EXPECT_EQ(rocRoller->requiredWorkspaceSize(problem, probeDevice()), 0u);
+}
+
+TEST(CustomKernelTest, RocRollerFactoryCollectsFeaturesAfterFirstOwnedArgument)
+{
+    using Arg = CustomArgSemantic;
+    for(bool wgmFirst : {false, true})
+    {
+        SCOPED_TRACE(wgmFirst);
+        auto descriptor = probeDescriptor({CustomArgType::uint32, Arg::SizeFree0});
+        CustomArgDefinition const wgm{CustomArgType::int64, Arg::RR_NumTilesM};
+        CustomArgDefinition const streamK{CustomArgType::uint32, Arg::RR_SKNumWGs};
+        descriptor.args.push_back(wgmFirst ? wgm : streamK);
+        descriptor.args.push_back(wgmFirst ? streamK : wgm);
+
+        auto solution = makeProbeSolution(std::move(descriptor));
+        auto const* rocRoller = dynamic_cast<RocRoller::Solution const*>(solution.get());
+        ASSERT_NE(rocRoller, nullptr);
+        EXPECT_TRUE(solution->isStreamK());
+    }
+}
+
+TEST(CustomKernelTest, GeneratedDescriptorStaysOnTheGeneratedPath)
+{
+    RocRollerStreamKProbe probe(/*tile*/ 128, /*smCountTarget*/ 48);
+    auto                  descriptor = probe.solution->getCustomKernel();
+    descriptor.generated             = true;
+    descriptor.grid = {CustomGridSize::TilesX, CustomGridSize::TilesY, CustomGridSize::One};
+
+    // The factory leaves generated descriptors on the normal generated path: no
+    // rocRoller class, so they can't be packed as custom kernels.
+    probe.solution = makeProbeSolution(std::move(descriptor));
+    EXPECT_EQ(dynamic_cast<RocRoller::Solution const*>(probe.solution.get()), nullptr);
+    EXPECT_FALSE(probe.solution->isStreamK());
+    EXPECT_THROW(probe.launch(), std::runtime_error);
 }
 
 // A batch other than 1 is a refusal, not an exception that escapes selection.
@@ -988,7 +1189,7 @@ TEST(CustomKernelTest, RocRollerNumTilesKernargIsEightBytes)
         std::runtime_error);
 }
 
-// assembleStreamKGrid is the input assembly rocRollerStreamKGrid uses.
+// assembleStreamKGrid is the input assembly StreamKArgs::streamKGrid uses.
 TEST(CustomKernelTest, RocRollerStreamKGridInputs)
 {
     using RocRoller::assembleStreamKGrid;
@@ -1032,8 +1233,7 @@ TEST(CustomKernelTest, RocRollerStreamKGridInputs)
     EXPECT_EQ(assembleStreamKGrid(req, StreamKFlagElements).fallbackGrid, 32u);
     req.smCountTarget    = 0;
     req.computeUnitCount = static_cast<int>(StreamKFlagElements) + 100;
-    EXPECT_EQ(assembleStreamKGrid(req, StreamKFlagElements).fallbackGrid,
-              StreamKFlagElements);
+    EXPECT_EQ(assembleStreamKGrid(req, StreamKFlagElements).fallbackGrid, StreamKFlagElements);
 
     // Missing analytical hardware is the same fallback, even with occupancy.
     req.computeUnitCount       = 256;

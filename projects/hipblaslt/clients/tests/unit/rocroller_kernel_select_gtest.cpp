@@ -262,7 +262,7 @@ TEST(HostUnitRocRollerKernelSelect, smoke_StreamKIsRefusedFromTwoTilesPerWorkgro
 
         const auto r
             = walkRocRollerTiles({t128sk}, 1024, 1024, 1024, {k128sk}, -1, always, [&](size_t) {
-                  return rocRollerKernelLaunchHasDataParallelTiles(*streamK, problem, device);
+                  return !streamK->isSolutionSupported(problem, device);
               });
         if(c.served)
         {
@@ -276,7 +276,7 @@ TEST(HostUnitRocRollerKernelSelect, smoke_StreamKIsRefusedFromTwoTilesPerWorkgro
             EXPECT_EQ(r.stopTile, 0u) << "grid " << c.grid;
         }
 
-        EXPECT_FALSE(rocRollerKernelLaunchHasDataParallelTiles(*plain, problem, device))
+        EXPECT_TRUE(plain->isSolutionSupported(problem, device))
             << "a kernel that is not Stream-K is never refused; grid " << c.grid;
     }
 }
@@ -345,6 +345,7 @@ TEST(HostUnitRocRollerKernelSelect, smoke_FourGiBOperandExceedsTheBuffer)
 TEST(HostUnitRocRollerKernelSelect, smoke_KernelFieldsReadTheSolution)
 {
     TensileLite::CustomKernel descriptor;
+    descriptor.name          = "rr_fields_probe";
     descriptor.macrotile     = TensileLite::dim3(64, 32, 128);
     descriptor.unroll        = 4;
     descriptor.workspaceType = TensileLite::CustomWorkspaceType::RocRollerStreamK;

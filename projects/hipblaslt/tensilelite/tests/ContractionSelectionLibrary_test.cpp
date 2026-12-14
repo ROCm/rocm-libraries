@@ -407,8 +407,8 @@ TEST(ContractionSelectionLibraryTest, AlphaSupportModesControlInternalArgBit11An
                 problem.setParams().setGSU(gsu);
                 uint32_t arg0 = 0, arg1 = 0;
                 auto pack = [&]() {
-                    solution.calculateInternalArgs<false>(arg0, arg1, nullptr, problem.getParams(),
-                                                          0, 0, 0, 0, 0, 0, 0, 1, {});
+                    solution.calculateInternalArgs(arg0, arg1, nullptr, problem.getParams(),
+                                                          0, 0, 0, 0, 0, 0, 0, 1, {}, false);
                 };
                 const bool capable = scaleAlphaSupportsDeviceScalar(mode);
                 if((scalar && !capable) || (capable && gsu > 2047))
