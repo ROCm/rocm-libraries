@@ -599,8 +599,8 @@ bool ModifierSerializer::serialize(const Modifier& mod, std::ostream& os) {
                           DPPModifiers, VOP3Modifiers, VOP3PModifiers, True16Modifiers, EXEC, VCC,
                           SWaitCntData, SWaitTensorCntData, SWaitAsyncCntData, SWaitStoreCntData,
                           SDelayAluData, SWaitAluData, MFMAModifiers, MatrixFmtModifiers,
-                          MemTokenData, LabelData, CallTargetData, GirActionData,
-                          NoDsSpreadData>(mod, os);
+                          MemTokenData, LabelData, CallTargetData, GirActionData, NoDsSpreadData>(
+        mod, os);
 }
 
 /*

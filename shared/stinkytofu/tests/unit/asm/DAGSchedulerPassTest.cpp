@@ -3952,8 +3952,8 @@ TEST_F(DAGSchedulerPassTest, DsSpread_SkipsARegionOfNoDsSpreadB192LoadsSplitByLo
     for (int v = Off; v <= Marked; ++v) {
         SetUp();
         for (int i = 0; i < 8; i++) {
-            LogicalInstruction* ds = DSLoadB192(StinkyRegister("v", 600 + i * 6, 6),
-                                                StinkyRegister("v", 80, 1));
+            LogicalInstruction* ds =
+                DSLoadB192(StinkyRegister("v", 600 + i * 6, 6), StinkyRegister("v", 80, 1));
             ds->noDsSpread = v == Marked;
             bb->appendIR(static_cast<IRBase*>(ds));
         }
