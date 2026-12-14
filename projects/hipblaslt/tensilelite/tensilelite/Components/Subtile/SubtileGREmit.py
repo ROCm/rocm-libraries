@@ -43,7 +43,9 @@ from .SubtileGeometry import (
     sharedSwizzleBpe,
 )
 from .SubtileLdsRing import advanceLdsRingSgpr, initLdsRingSgpr, ldsRingDepth
-from .SubtileRlp import rlpFirstDelta, rlpPeriod, rlpSliceBytes, rlpStepDelta
+from .SubtileRlp import (
+    emitRlpEnabled, rlpFinalCounter, rlpFirstBytes, rlpLastDelta, rlpPeriod,
+    rlpSliceBytes, rlpStepDelta)
 from .SubtileLsu import (emitAddLsuSgprOffset, emitLsuGlobalKOffset, ldsGroupStride,
                          lsuEnabled, waveIdInLsuGroup)
 from .SubtileScaleEmit import emitScaleGRLDSSwap
@@ -120,7 +122,8 @@ _stub = lambda *args, **kwargs: None
 
 
 def emitSrdAdvance(module, tc, inc, writer, kernel=None, holdOnLastIter=False,
-                   tightenLimit=False, rlpDelta=None, rlpFirst=None):
+                   tightenLimit=False, rlpDelta=None, rlpFirst=None,
+                   rlpLast=None, rlpFinal=None):
   """Advance Srd{tc}'s base pointer by inc bytes.
 
   rlpDelta names an SGPR holding a per-step advance instead, for rotating-leader
@@ -164,20 +167,36 @@ def emitSrdAdvance(module, tc, inc, writer, kernel=None, holdOnLastIter=False,
     # Rotating-leader prefetch: the advance is this phase's delta for this step
     # rather than one slice, so the register carries it. The deltas over a
     # period still sum to the period, so the traversal ends where it would have.
-    module.add(SAddU32(dst=sgpr(f"Srd{tc}"), src0=sgpr(f"Srd{tc}"), src1=sgpr(rlpDelta),
+    # One phase finishes on a singleton slice and needs a shorter final step;
+    # the advance precedes its own decrement of the counter, so the last one is
+    # the one that sees rlpFinal.
+    src = rlpDelta
+    if rlpLast is not None:
+      tmpR = writer.sgprPool.checkOut(1, tag=f"rlpLast_{tc}", preventOverflow=False)
+      module.add(SCmpEQU32(src0=sgpr("LoopCounterL"), src1=rlpFinal,
+                           comment=f"{tc}: advance that positions the last load?"))
+      module.add(SCSelectB32(dst=sgpr(tmpR), src0=sgpr(rlpLast), src1=sgpr(rlpDelta),
+                             comment=f"{tc}: short final step, or the steady one"))
+      src = tmpR
+    module.add(SAddU32(dst=sgpr(f"Srd{tc}"), src0=sgpr(f"Srd{tc}"), src1=sgpr(src),
                        comment=f"{tc}: advance SRD by the RLP delta in {rlpDelta}"))
     module.add(SAddCU32(dst=sgpr(f"Srd{tc}+1"), src0=sgpr(f"Srd{tc}+1"), src1=0,
                         comment=f"{tc}: carry"))
     _emitSrdLimitShrink(module, tc, inc, tightenLimit)
+    if rlpLast is not None:
+      writer.sgprPool.checkIn(tmpR)
     return
 
   if not holdOnLastIter or not isMxf4SubtilePath(kernel):
     if rlpFirst:
-      module.add(SAddU32(dst=sgpr(f"Srd{tc}"), src0=sgpr(f"Srd{tc}"), src1=sgpr(rlpFirst),
-                         comment=f"{tc}: pre-loop advance from {rlpFirst}"))
+      tmpF = writer.sgprPool.checkOut(1, tag=f"rlpFirst_{tc}", preventOverflow=False)
+      _emitRlpFirst(module, writer, kernel, tc, rlpFirst, tmpF)
+      module.add(SAddU32(dst=sgpr(f"Srd{tc}"), src0=sgpr(f"Srd{tc}"), src1=sgpr(tmpF),
+                         comment=f"{tc}: RLP pre-loop advance"))
       module.add(SAddCU32(dst=sgpr(f"Srd{tc}+1"), src0=sgpr(f"Srd{tc}+1"), src1=0,
                           comment=f"{tc}: carry"))
       _emitSrdLimitShrink(module, tc, inc, tightenLimit)
+      writer.sgprPool.checkIn(tmpF)
       return
     module.add(SAddU32(dst=sgpr(f"Srd{tc}"), src0=sgpr(f"Srd{tc}"), src1=inc,
                        comment=f"{tc}: advance SRD by {inc} bytes"))
@@ -189,6 +208,11 @@ def emitSrdAdvance(module, tc, inc, writer, kernel=None, holdOnLastIter=False,
   depthU = kernel["DepthU"]
   assert (depthU & (depthU - 1)) == 0, "PGR=2 pre-loop SRD hold assumes DepthU is a power of two"
   tmp = writer.sgprPool.checkOut(1, tag=f"emitSrdAdvance_{tc}", preventOverflow=False)
+  if rlpFirst:
+    # Built first: selecting it sets SCC, and from the comparison below SCC
+    # belongs to the hold test that the final select reads.
+    tmpF = writer.sgprPool.checkOut(1, tag=f"rlpFirst_{tc}", preventOverflow=False)
+    _emitRlpFirst(module, writer, kernel, tc, rlpFirst, tmpF)
   module.add(SAndB32(dst=sgpr(tmp), src0=sgpr("SizesSum+%u" % writer.states.unrollIdx),
                      src1=depthU - 1,
                      comment="tail = SizesSum %% DepthU (0 => NLL is terminal)"))
@@ -198,14 +222,31 @@ def emitSrdAdvance(module, tc, inc, writer, kernel=None, holdOnLastIter=False,
   module.add(SCmpLeU32(src0=sgpr("LoopCounterL"), src1=sgpr(tmp),
                        comment="sizeL <= DepthU? (cluster 2 has no K-block to read)"))
   module.add(SCSelectB32(dst=sgpr(tmp), src0=0,
-                         src1=sgpr(rlpFirst) if rlpFirst else inc,
+                         src1=sgpr(tmpF) if rlpFirst else inc,
                          comment=f"{tc}: hold SRD rather than read past the tensor"))
   module.add(SAddU32(dst=sgpr(f"Srd{tc}"), src0=sgpr(f"Srd{tc}"), src1=sgpr(tmp),
                      comment=f"{tc}: advance SRD by {inc} bytes"))
   module.add(SAddCU32(dst=sgpr(f"Srd{tc}+1"), src0=sgpr(f"Srd{tc}+1"), src1=0,
                       comment=f"{tc}: carry"))
   _emitSrdLimitShrink(module, tc, inc, tightenLimit)
+  if rlpFirst:
+    writer.sgprPool.checkIn(tmpF)
   writer.sgprPool.checkIn(tmp)
+
+
+def _emitRlpFirst(module, writer, kernel, tc, rlpFirst, dst):
+  """Select this phase's pre-loop advance into dst."""
+  lo, hi, canonical = rlpFirst
+  module.add(SCmpEQU32(src0=sgpr("RlpPhase"), src1=0, comment=f"{tc}: phase 0?"))
+  # One unique literal per s_cselect, and s_mov leaves SCC alone.
+  module.add(SMovB32(dst=sgpr(dst), src=hex(hi & 0xFFFFFFFF), comment=""))
+  module.add(SCSelectB32(dst=sgpr(dst), src0=hex(lo & 0xFFFFFFFF), src1=sgpr(dst),
+                         comment=f"{tc}: pre-loop advance, phase 0 opens short"))
+  flag = writer.sgprPool.checkOut(1, tag=f"rlpOn_{tc}", preventOverflow=False)
+  emitRlpEnabled(module, writer, kernel, flag)
+  module.add(SCSelectB32(dst=sgpr(dst), src0=hex(canonical & 0xFFFFFFFF), src1=sgpr(dst),
+                         comment=f"{tc}: one slice when falling back"))
+  writer.sgprPool.checkIn(flag)
 
 
 def _emitSrdLimitShrink(module, tc, inc, tightenLimit):
@@ -448,7 +489,10 @@ def _emitGRPtrUpdate_TLU0(tag, tile, ti, writer, kernel, holdOnLastIter=False,
   steady = period and rlpStep is not None and not holdOnLastIter
   emitSrdAdvance(module, tc, inc, writer, kernel, holdOnLastIter, tightenLimit,
                  rlpDelta=rlpStepDelta(tc, rlpStep, period) if steady else None,
-                 rlpFirst=rlpFirstDelta(tc) if period and holdOnLastIter else None)
+                 rlpFirst=(rlpFirstBytes(period, inc)
+                           if period and rlpStep is None else None),
+                 rlpLast=rlpLastDelta(tc, rlpStep, period) if steady else None,
+                 rlpFinal=rlpFinalCounter(kernel) if steady else None)
   return module
 
 

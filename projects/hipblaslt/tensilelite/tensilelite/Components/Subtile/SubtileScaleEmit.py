@@ -94,7 +94,9 @@ def emitScaleGRPtrUpdate(ti, writer, kernel, holdOnLastIter=False, rlpStep=None)
   # Deferred: SubtileGREmit imports this module, so it cannot be imported here
   # at module scope.
   from .SubtileGREmit import emitSrdAdvance
-  from .SubtileRlp import rlpFirstDelta, rlpPeriod, rlpSliceBytes, rlpStepDelta
+  from .SubtileRlp import (
+      rlpFinalCounter, rlpFirstBytes, rlpLastDelta, rlpPeriod, rlpSliceBytes,
+      rlpStepDelta)
 
   module = Module()
   tc = ti.tc
@@ -110,7 +112,10 @@ def emitScaleGRPtrUpdate(ti, writer, kernel, holdOnLastIter=False, rlpStep=None)
   steady = period and rlpStep is not None and not holdOnLastIter
   emitSrdAdvance(module, tc, inc, writer, kernel, holdOnLastIter,
                  rlpDelta=rlpStepDelta(tc, rlpStep, period) if steady else None,
-                 rlpFirst=rlpFirstDelta(tc) if period and holdOnLastIter else None)
+                 rlpFirst=(rlpFirstBytes(period, inc)
+                           if period and rlpStep is None else None),
+                 rlpLast=rlpLastDelta(tc, rlpStep, period) if steady else None,
+                 rlpFinal=rlpFinalCounter(kernel) if steady else None)
   # Dual-period MXFP8 only: shrink num_records in lock-step with the base advance
   # so base+num_records stays pinned to the tile's scale-buffer end.  computeLoadSrd
   # sized Srd+2 one full ScaleGroupSpan high ((numLine+1)*span) precisely to absorb

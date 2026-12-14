@@ -32,9 +32,9 @@ what stops the skew from collapsing: with a fixed skew the unburdened
 workgroups would overtake the leader, since nothing synchronises them.
 
 This is bring-up scaffolding for M1.1.  It changes the order slices are
-accumulated in, so results differ in the last bits from a non-RLP kernel, and
-it is gated off by default behind an environment switch rather than a solution
-parameter.  The shippable form (M1.3) keeps canonical compute order and is
+accumulated in, so results differ in the last bits from a non-RLP kernel --
+tolerance, not bitwise, is the check here.  It is gated off by default behind
+an environment switch rather than a solution parameter.  The shippable form (M1.3) keeps canonical compute order and is
 bitwise identical.
 """
 
@@ -43,7 +43,7 @@ import os
 from rocisa.code import Module
 from rocisa.container import sgpr
 from rocisa.instruction import (
-    SAddCU32, SAddU32, SAndB32, SCmpEQU32, SCSelectB32, SMovB32,
+    SAddCU32, SAddU32, SAndB32, SCmpEQU32, SCmpGeU32, SCSelectB32, SMovB32,
 )
 
 # One switch, read once.  M1.1 is a scaffold: it is deliberately not a solution
@@ -64,6 +64,16 @@ _DELTAS = {
 # steady deltas still skips a slice.
 _FIRST = {
     2: (2, -1),
+}
+
+# The last advance of the traversal.  One phase ends on a singleton slice and
+# needs a short step where the steady delta would overshoot; which phase that
+# is depends on the parity of the slice count, but the correction does not:
+# wherever the steady delta is the long one it becomes one slice shorter, and
+# the short one is already right.  Verified against the generated order for
+# every slice count from 4 to 24 and both phases.
+_LAST = {
+    2: (-1, 2),
 }
 
 
@@ -95,24 +105,21 @@ _warned = [False]
 
 
 def _warnIncomplete():
-  """Say plainly that the traversal is complete everywhere but its last load.
+  """Say plainly how far the scaffold has been validated.
 
-  One phase carries a singleton slice at each end of its order -- phase 0 when
-  the unroll count is even, phase 1 when it is odd -- and the loop runs a
-  steady delta where that tail singleton needs a short one.  That phase
-  therefore overshoots its final load by one slice and never reads the
-  second-to-last.  The overshoot clamps to zero instead of faulting, so the
-  kernel runs and quietly returns wrong results for the workgroups on that
-  phase.  Everything before the final load is correct.
+  GPU-checked against the CPU reference at MT128x128 for K up to 544, which
+  covers the fallback cases and the first permuted traversals.  K=768 (three
+  slices) still returns NaN, so something past the fallback boundary is wrong
+  and the scaffold is not yet usable for correctness or performance work.
   """
   if _warned[0]:
     return
   _warned[0] = True
   print("Tensile::WARNING: TENSILE_SUBTILE_RLP is set. The rotating-leader "
-        "prefetch scaffold is correct through the mainloop but its end-of-K "
-        "correction is not implemented, so one of the two phases misses its "
-        "second-to-last K slice and its results are WRONG. Assembly "
-        "inspection only -- do not validate or benchmark.")
+        "prefetch scaffold validates against the CPU reference only up to "
+        "K=544 at MT128x128; larger K still returns NaN. Do not validate or "
+        "benchmark against it.")
+
 
 
 def rlpDeltas(period: int):
@@ -162,7 +169,7 @@ def rlpSgprNames(kernel: dict, period: int):
   names = ["RlpPhase"]
   for tc in rlpTensors(kernel):
     names.extend("RlpDelta%s%d" % (tc, step) for step in range(period))
-    names.append("RlpFirst%s" % tc)
+    names.extend("RlpLast%s%d" % (tc, step) for step in range(period))
   return names
 
 
@@ -191,34 +198,47 @@ def initRlpDeltas(writer, module, kernel, period, tc, incBytes):
   table is either ``D`` or ``D`` reversed and one comparison picks between
   them.  Phase ``p`` also begins at slice ``p`` rather than slice 0.
 
-  ``s_cselect`` reads SCC without writing it, so every select here still sees
-  the one comparison above; the start-offset add goes last because it is the
-  first instruction that clobbers SCC.
+  ``s_cselect`` takes only one unique literal, so the other value is staged
+  into the destination by ``s_mov`` first.  Neither ``s_mov`` nor ``s_cselect``
+  writes SCC, so every select here still sees the one comparison above; the
+  start-offset add goes last because it is the first instruction to clobber it.
   """
   if not period:
     return
   assert period == 2, "start offset and first advance assume two phases"
   deltas = rlpDeltas(period)
-  first = _FIRST[period]
   module.addComment1("RLP: %s per-step SRD deltas, rotated by the phase" % tc)
   module.add(SCmpEQU32(src0=sgpr("RlpPhase"), src1=0, comment="phase 0?"))
   for step in range(period):
     rotated = deltas[(step + 1) % period]
+    dst = sgpr("RlpDelta%s%d" % (tc, step))
+    module.add(SMovB32(dst=dst, src=hex((rotated * incBytes) & 0xFFFFFFFF), comment=""))
     module.add(SCSelectB32(
-        dst=sgpr("RlpDelta%s%d" % (tc, step)),
-        src0=hex((deltas[step] * incBytes) & 0xFFFFFFFF),
-        src1=hex((rotated * incBytes) & 0xFFFFFFFF),
+        dst=dst, src0=hex((deltas[step] * incBytes) & 0xFFFFFFFF), src1=dst,
         comment="%s body copy %u: %+d or %+d slices" % (tc, step, deltas[step], rotated)))
-  module.add(SCSelectB32(
-      dst=sgpr("RlpFirst%s" % tc),
-      src0=hex((first[0] * incBytes) & 0xFFFFFFFF),
-      src1=hex((first[1] * incBytes) & 0xFFFFFFFF),
-      comment="%s pre-loop advance: %+d or %+d slices" % (tc, first[0], first[1])))
+  last = _LAST[period]
+  for step in range(period):
+    rotated = last[(step + 1) % period]
+    dst = sgpr("RlpLast%s%d" % (tc, step))
+    module.add(SMovB32(dst=dst, src=hex((rotated * incBytes) & 0xFFFFFFFF), comment=""))
+    module.add(SCSelectB32(
+        dst=dst, src0=hex((last[step] * incBytes) & 0xFFFFFFFF), src1=dst,
+        comment="%s body copy %u, final advance: %+d or %+d slices"
+                % (tc, step, last[step], rotated)))
   # Phase p's first load is slice p, so only phase 1 shifts off the tile base.
-  with writer.allocTmpSgpr(1) as tmpRes:
-    tmp = tmpRes.idx
+  with writer.allocTmpSgpr(2) as tmpRes:
+    tmp, flag = tmpRes.idx, tmpRes.idx + 1
     module.add(SCSelectB32(dst=sgpr(tmp), src0=0, src1=incBytes,
                comment="%s starts at slice 0 or slice 1" % tc))
+    # Launches the permutation cannot serve take the canonical advance instead.
+    emitRlpEnabled(module, writer, kernel, flag)
+    module.add(SCSelectB32(dst=sgpr(tmp), src0=0, src1=sgpr(tmp),
+               comment="%s: no start offset without the permutation" % tc))
+    for step in range(period):
+      for name in ("RlpDelta%s%d", "RlpLast%s%d"):
+        reg = sgpr(name % (tc, step))
+        module.add(SCSelectB32(dst=reg, src0=hex(incBytes & 0xFFFFFFFF), src1=reg,
+                   comment="%s: one slice when falling back" % tc))
     module.add(SAddU32(dst=sgpr("Srd%s" % tc), src0=sgpr("Srd%s" % tc), src1=sgpr(tmp),
                comment="%s: RLP start offset" % tc))
     module.add(SAddCU32(dst=sgpr("Srd%s" % tc + "+1"), src0=sgpr("Srd%s" % tc + "+1"),
@@ -230,6 +250,59 @@ def rlpStepDelta(tc: str, step: int, period: int) -> str:
   return "RlpDelta%s%d" % (tc, step % period)
 
 
-def rlpFirstDelta(tc: str) -> str:
-  """SGPR holding the advance between the two pre-loop prefetch clusters."""
-  return "RlpFirst%s" % tc
+# Fewest slices the permutation needs before it has a steady state.  Below
+# this the pre-loop advance is itself the traversal's last one, and the
+# correction that shortens the last advance only reaches the mainloop.
+MIN_SLICES = 4
+
+
+def emitRlpEnabled(module, writer, kernel, tmp):
+  """Leave SCC set when this launch must fall back to canonical order.
+
+  Two cases, both anticipated as K predicates in section 4.5 of the design
+  note and both measured here rather than assumed:
+
+  * fewer than MIN_SLICES slices, where the permutation has no steady state;
+  * a K tail, because the phases finish one slice apart -- one ends on the
+    last slice and the other one short -- so the tail loop would start from
+    different places depending on the phase.
+
+  The fallback is per launch, not per kernel: the same code object runs the
+  permuted order when K allows it and the canonical order when it does not.
+  """
+  depthU = kernel["DepthU"]
+  assert (depthU & (depthU - 1)) == 0, "tail test assumes DepthU is a power of two"
+  module.add(SAndB32(dst=sgpr(tmp), src0=sgpr("SizesSum+%u" % writer.states.unrollIdx),
+             src1=depthU - 1, comment="K tail = SizesSum %% DepthU"))
+  module.add(SCmpEQU32(src0=sgpr(tmp), src1=0, comment="no tail?"))
+  module.add(SCSelectB32(dst=sgpr(tmp), src0=1, src1=0, comment=""))
+  module.add(SCmpGeU32(src0=sgpr("LoopCounterL"), src1=MIN_SLICES,
+             comment="enough slices to permute?"))
+  module.add(SCSelectB32(dst=sgpr(tmp), src0=sgpr(tmp), src1=0,
+             comment="RLP applies to this launch"))
+  module.add(SCmpEQU32(src0=sgpr(tmp), src1=0, comment="fall back to canonical order?"))
+
+
+def rlpFirstBytes(period: int, incBytes: int):
+  """Per-phase advance between the two pre-loop prefetch clusters, in bytes.
+
+  Read once, so the emitter selects it into a temporary rather than holding a
+  register for the life of the kernel -- the persistent form cost four SGPRs
+  and this kernel has one to spare.
+  """
+  return tuple(d * incBytes for d in _FIRST[period]) + (incBytes,)
+
+
+def rlpLastDelta(tc: str, step: int, period: int) -> str:
+  """SGPR holding the corrected advance for the traversal's final step."""
+  return "RlpLast%s%d" % (tc, step % period)
+
+
+def rlpFinalCounter(kernel: dict) -> int:
+  """Value of LoopCounterL at the advance that positions the last load.
+
+  The counter starts at the slice count and drops by one per unrolled body
+  copy, and the mainloop hands over to the drain once it reaches pgr. The
+  advance precedes its own decrement, so the last one sees pgr + 1.
+  """
+  return int(kernel["PrefetchGlobalRead"]) + 1
