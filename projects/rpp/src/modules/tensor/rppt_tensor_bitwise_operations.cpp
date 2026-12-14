@@ -27,9 +27,9 @@ SOFTWARE.
 #include "host_tensor_executors.hpp"
 #include "rpp_dispatch.hpp"
 #include "rppdefs.h"
-#include "rppt_validate.hpp"
 #include "spec/bitwise_binary_spec.hpp"
 #include "spec/bitwise_not_spec.hpp"
+#include "spec/tensor_bitwise_spec.hpp"
 
 #ifdef GPU_SUPPORT
 #include "hip_tensor_executors.hpp"
@@ -58,6 +58,41 @@ RppStatus bitwise_binary(RppPtr_t srcPtr1, RppPtr_t srcPtr2, RpptDescPtr srcDesc
             [&] {
                 return RPP_HIP_CALL(hip_exec_bitwise_binary_tensor(
                     src1, src2, srcDescPtr, dst, dstDescPtr, op, roiTensorPtrSrc, roiType, handle));
+            });
+    });
+}
+
+// rppt_tensor_and_tensor, rppt_tensor_or_tensor and rppt_tensor_xor_tensor. Signed types run on
+// the unsigned kernels of the same width.
+RppStatus tensor_bitwise(RppPtr_t srcPtr1, RppPtr_t srcPtr2,
+                         RpptGenericDescPtr srcPtr1GenericDescPtr,
+                         RpptGenericDescPtr srcPtr2GenericDescPtr, RppPtr_t dstPtr,
+                         RpptGenericDescPtr dstGenericDescPtr, RpptBitwiseOp op,
+                         RpptBroadcastMode broadcastMode, Rpp32u* roiTensorSrc1,
+                         Rpp32u* roiTensorSrc2, rppHandle_t rppHandle,
+                         RppBackend executionBackend) {
+    rpp::Handle& handle = rpp::deref(rppHandle);
+    const rpp::DescView views[] = {rpp::view(srcPtr1GenericDescPtr),
+                                   rpp::view(srcPtr2GenericDescPtr), rpp::view(dstGenericDescPtr)};
+    RPP_RETURN_IF_ERROR(rpp::validate<rpp::TensorBitwiseSpec>(
+        views, handle.GetBatchSize(), srcPtr1GenericDescPtr, srcPtr2GenericDescPtr,
+        dstGenericDescPtr, broadcastMode, roiTensorSrc1, roiTensorSrc2));
+    return rpp::dispatch_dtypes<rpp::TensorBitwiseSpec>(views, [&](auto a, auto, auto) {
+        const rpp::type_tag<std::make_unsigned_t<typename decltype(a)::type>> u;
+        auto* src1 = rpp::tensor_ptr(srcPtr1, srcPtr1GenericDescPtr, u);
+        auto* src2 = rpp::tensor_ptr(srcPtr2, srcPtr2GenericDescPtr, u);
+        auto* dst = rpp::tensor_ptr(dstPtr, dstGenericDescPtr, u);
+        return rpp::dispatch_backend(
+            handle, executionBackend,
+            [&] {
+                return tensor_binary_bitwise_op_dispatch_host_tensor(
+                    src1, src2, srcPtr1GenericDescPtr, srcPtr2GenericDescPtr, dst,
+                    dstGenericDescPtr, op, broadcastMode, roiTensorSrc1, roiTensorSrc2, handle);
+            },
+            [&] {
+                return RPP_HIP_CALL(tensor_binary_bitwise_op_dispatch_gpu_tensor(
+                    src1, src2, srcPtr1GenericDescPtr, srcPtr2GenericDescPtr, dst,
+                    dstGenericDescPtr, op, broadcastMode, roiTensorSrc1, roiTensorSrc2, handle));
             });
     });
 }
@@ -126,129 +161,12 @@ RppStatus rppt_tensor_and_tensor(RppPtr_t srcPtr1, RppPtr_t srcPtr2,
                                  RpptBroadcastMode broadcastMode, Rpp32u* roiTensorSrc1,
                                  Rpp32u* roiTensorSrc2, rppHandle_t rppHandle,
                                  RppBackend executionBackend) {
-    // Validate that all three data types match
-    if (srcPtr1GenericDescPtr->dataType != srcPtr2GenericDescPtr->dataType)
-        return RPP_ERROR_INVALID_SRC_OR_DST_DATATYPE;
-    if (srcPtr1GenericDescPtr->dataType != dstGenericDescPtr->dataType)
-        return RPP_ERROR_INVALID_SRC_OR_DST_DATATYPE;
-
-    // When broadcast is disabled, ensure that all tensor shapes and ROIs match
-    if (broadcastMode == RpptBroadcastMode::RPP_BROADCAST_DISABLE) {
-        // Validate number of dimensions match across all tensors
-        if ((srcPtr1GenericDescPtr->numDims != srcPtr2GenericDescPtr->numDims) ||
-            (srcPtr1GenericDescPtr->numDims != dstGenericDescPtr->numDims)) {
-            return RPP_ERROR_INVALID_ARGUMENTS;
-        }
-
-        // Validate that each dimension size matches across all tensors
-        for (Rpp32u dim = 0; dim < srcPtr1GenericDescPtr->numDims; dim++) {
-            if ((srcPtr1GenericDescPtr->dims[dim] != srcPtr2GenericDescPtr->dims[dim]) ||
-                (srcPtr1GenericDescPtr->dims[dim] != dstGenericDescPtr->dims[dim])) {
-                return RPP_ERROR_INVALID_ARGUMENTS;
-            }
-        }
-
-        // Validate ROI tensor presence consistency when not broadcasting
-        if ((roiTensorSrc1 == nullptr) != (roiTensorSrc2 == nullptr)) {
-            return RPP_ERROR_INVALID_ARGUMENTS;
-        }
-    }
-
-    rpp::Handle& handle = rpp::deref(rppHandle);
-    [[maybe_unused]] RppBackend handleBackend = handle.GetBackend();
-
-    if (executionBackend == RppBackend::RPP_HOST_BACKEND) {
-        if (((srcPtr1GenericDescPtr->dataType == RpptDataType::U8) &&
-             (dstGenericDescPtr->dataType == RpptDataType::U8)) ||
-            ((srcPtr1GenericDescPtr->dataType == RpptDataType::I8) &&
-             (dstGenericDescPtr->dataType == RpptDataType::I8))) {
-            return tensor_binary_bitwise_op_dispatch_host_tensor(
-                static_cast<Rpp8u*>(srcPtr1) + srcPtr1GenericDescPtr->offsetInBytes,
-                static_cast<Rpp8u*>(srcPtr2) + srcPtr2GenericDescPtr->offsetInBytes,
-                srcPtr1GenericDescPtr, srcPtr2GenericDescPtr,
-                static_cast<Rpp8u*>(dstPtr) + dstGenericDescPtr->offsetInBytes, dstGenericDescPtr,
-                RPP_TENSOR_OP_AND, broadcastMode, roiTensorSrc1, roiTensorSrc2, handle);
-        } else if (((srcPtr1GenericDescPtr->dataType == RpptDataType::U16) &&
-                    (dstGenericDescPtr->dataType == RpptDataType::U16)) ||
-                   ((srcPtr1GenericDescPtr->dataType == RpptDataType::I16) &&
-                    (dstGenericDescPtr->dataType == RpptDataType::I16))) {
-            return tensor_binary_bitwise_op_dispatch_host_tensor(
-                reinterpret_cast<Rpp16u*>(static_cast<Rpp8u*>(srcPtr1) +
-                                          srcPtr1GenericDescPtr->offsetInBytes),
-                reinterpret_cast<Rpp16u*>(static_cast<Rpp8u*>(srcPtr2) +
-                                          srcPtr2GenericDescPtr->offsetInBytes),
-                srcPtr1GenericDescPtr, srcPtr2GenericDescPtr,
-                reinterpret_cast<Rpp16u*>(static_cast<Rpp8u*>(dstPtr) +
-                                          dstGenericDescPtr->offsetInBytes),
-                dstGenericDescPtr, RPP_TENSOR_OP_AND, broadcastMode, roiTensorSrc1, roiTensorSrc2,
-                handle);
-        } else if (((srcPtr1GenericDescPtr->dataType == RpptDataType::U32) &&
-                    (dstGenericDescPtr->dataType == RpptDataType::U32)) ||
-                   ((srcPtr1GenericDescPtr->dataType == RpptDataType::I32) &&
-                    (dstGenericDescPtr->dataType == RpptDataType::I32))) {
-            return tensor_binary_bitwise_op_dispatch_host_tensor(
-                reinterpret_cast<Rpp32u*>(static_cast<Rpp8u*>(srcPtr1) +
-                                          srcPtr1GenericDescPtr->offsetInBytes),
-                reinterpret_cast<Rpp32u*>(static_cast<Rpp8u*>(srcPtr2) +
-                                          srcPtr2GenericDescPtr->offsetInBytes),
-                srcPtr1GenericDescPtr, srcPtr2GenericDescPtr,
-                reinterpret_cast<Rpp32u*>(static_cast<Rpp8u*>(dstPtr) +
-                                          dstGenericDescPtr->offsetInBytes),
-                dstGenericDescPtr, RPP_TENSOR_OP_AND, broadcastMode, roiTensorSrc1, roiTensorSrc2,
-                handle);
-        } else
-            return RPP_ERROR_NOT_IMPLEMENTED;
-    }
-#ifdef GPU_SUPPORT
-    else if ((handleBackend == RppBackend::RPP_HIP_BACKEND) &&
-             (executionBackend == RppBackend::RPP_HIP_BACKEND)) {
-        if (((srcPtr1GenericDescPtr->dataType == RpptDataType::U8) &&
-             (dstGenericDescPtr->dataType == RpptDataType::U8)) ||
-            ((srcPtr1GenericDescPtr->dataType == RpptDataType::I8) &&
-             (dstGenericDescPtr->dataType == RpptDataType::I8))) {
-            return tensor_binary_bitwise_op_dispatch_gpu_tensor(
-                static_cast<Rpp8u*>(srcPtr1) + srcPtr1GenericDescPtr->offsetInBytes,
-                static_cast<Rpp8u*>(srcPtr2) + srcPtr2GenericDescPtr->offsetInBytes,
-                srcPtr1GenericDescPtr, srcPtr2GenericDescPtr,
-                static_cast<Rpp8u*>(dstPtr) + dstGenericDescPtr->offsetInBytes, dstGenericDescPtr,
-                RPP_TENSOR_OP_AND, broadcastMode, roiTensorSrc1, roiTensorSrc2, handle);
-        } else if (((srcPtr1GenericDescPtr->dataType == RpptDataType::U16) &&
-                    (dstGenericDescPtr->dataType == RpptDataType::U16)) ||
-                   ((srcPtr1GenericDescPtr->dataType == RpptDataType::I16) &&
-                    (dstGenericDescPtr->dataType == RpptDataType::I16))) {
-            return tensor_binary_bitwise_op_dispatch_gpu_tensor(
-                reinterpret_cast<Rpp16u*>(static_cast<Rpp8u*>(srcPtr1) +
-                                          srcPtr1GenericDescPtr->offsetInBytes),
-                reinterpret_cast<Rpp16u*>(static_cast<Rpp8u*>(srcPtr2) +
-                                          srcPtr2GenericDescPtr->offsetInBytes),
-                srcPtr1GenericDescPtr, srcPtr2GenericDescPtr,
-                reinterpret_cast<Rpp16u*>(static_cast<Rpp8u*>(dstPtr) +
-                                          dstGenericDescPtr->offsetInBytes),
-                dstGenericDescPtr, RPP_TENSOR_OP_AND, broadcastMode, roiTensorSrc1, roiTensorSrc2,
-                handle);
-        } else if (((srcPtr1GenericDescPtr->dataType == RpptDataType::U32) &&
-                    (dstGenericDescPtr->dataType == RpptDataType::U32)) ||
-                   ((srcPtr1GenericDescPtr->dataType == RpptDataType::I32) &&
-                    (dstGenericDescPtr->dataType == RpptDataType::I32))) {
-            return tensor_binary_bitwise_op_dispatch_gpu_tensor(
-                reinterpret_cast<Rpp32u*>(static_cast<Rpp8u*>(srcPtr1) +
-                                          srcPtr1GenericDescPtr->offsetInBytes),
-                reinterpret_cast<Rpp32u*>(static_cast<Rpp8u*>(srcPtr2) +
-                                          srcPtr2GenericDescPtr->offsetInBytes),
-                srcPtr1GenericDescPtr, srcPtr2GenericDescPtr,
-                reinterpret_cast<Rpp32u*>(static_cast<Rpp8u*>(dstPtr) +
-                                          dstGenericDescPtr->offsetInBytes),
-                dstGenericDescPtr, RPP_TENSOR_OP_AND, broadcastMode, roiTensorSrc1, roiTensorSrc2,
-                handle);
-        } else
-            return RPP_ERROR_NOT_IMPLEMENTED;
-    }
-#endif
-
-    return RPP_ERROR_INCOMPATIBLE_BACKEND;
+    return tensor_bitwise(srcPtr1, srcPtr2, srcPtr1GenericDescPtr, srcPtr2GenericDescPtr, dstPtr,
+                          dstGenericDescPtr, RPP_TENSOR_OP_AND, broadcastMode, roiTensorSrc1,
+                          roiTensorSrc2, rppHandle, executionBackend);
 }
 
-/********************tensor OR tensor ********************/
+/******************** tensor OR tensor ********************/
 
 RppStatus rppt_tensor_or_tensor(RppPtr_t srcPtr1, RppPtr_t srcPtr2,
                                 RpptGenericDescPtr srcPtr1GenericDescPtr,
@@ -257,126 +175,9 @@ RppStatus rppt_tensor_or_tensor(RppPtr_t srcPtr1, RppPtr_t srcPtr2,
                                 RpptBroadcastMode broadcastMode, Rpp32u* roiTensorSrc1,
                                 Rpp32u* roiTensorSrc2, rppHandle_t rppHandle,
                                 RppBackend executionBackend) {
-    // Validate that all three data types match
-    if (srcPtr1GenericDescPtr->dataType != srcPtr2GenericDescPtr->dataType)
-        return RPP_ERROR_INVALID_SRC_OR_DST_DATATYPE;
-    if (srcPtr1GenericDescPtr->dataType != dstGenericDescPtr->dataType)
-        return RPP_ERROR_INVALID_SRC_OR_DST_DATATYPE;
-
-    // When broadcast is disabled, ensure that all tensor shapes and ROIs match
-    if (broadcastMode == RpptBroadcastMode::RPP_BROADCAST_DISABLE) {
-        // Validate number of dimensions match across all tensors
-        if ((srcPtr1GenericDescPtr->numDims != srcPtr2GenericDescPtr->numDims) ||
-            (srcPtr1GenericDescPtr->numDims != dstGenericDescPtr->numDims)) {
-            return RPP_ERROR_INVALID_ARGUMENTS;
-        }
-
-        // Validate that each dimension size matches across all tensors
-        for (Rpp32u dim = 0; dim < srcPtr1GenericDescPtr->numDims; dim++) {
-            if ((srcPtr1GenericDescPtr->dims[dim] != srcPtr2GenericDescPtr->dims[dim]) ||
-                (srcPtr1GenericDescPtr->dims[dim] != dstGenericDescPtr->dims[dim])) {
-                return RPP_ERROR_INVALID_ARGUMENTS;
-            }
-        }
-
-        // Validate ROI tensor presence consistency when not broadcasting
-        if ((roiTensorSrc1 == nullptr) != (roiTensorSrc2 == nullptr)) {
-            return RPP_ERROR_INVALID_ARGUMENTS;
-        }
-    }
-
-    rpp::Handle& handle = rpp::deref(rppHandle);
-    [[maybe_unused]] RppBackend handleBackend = handle.GetBackend();
-
-    if (executionBackend == RppBackend::RPP_HOST_BACKEND) {
-        if (((srcPtr1GenericDescPtr->dataType == RpptDataType::U8) &&
-             (dstGenericDescPtr->dataType == RpptDataType::U8)) ||
-            ((srcPtr1GenericDescPtr->dataType == RpptDataType::I8) &&
-             (dstGenericDescPtr->dataType == RpptDataType::I8))) {
-            return tensor_binary_bitwise_op_dispatch_host_tensor(
-                static_cast<Rpp8u*>(srcPtr1) + srcPtr1GenericDescPtr->offsetInBytes,
-                static_cast<Rpp8u*>(srcPtr2) + srcPtr2GenericDescPtr->offsetInBytes,
-                srcPtr1GenericDescPtr, srcPtr2GenericDescPtr,
-                static_cast<Rpp8u*>(dstPtr) + dstGenericDescPtr->offsetInBytes, dstGenericDescPtr,
-                RPP_TENSOR_OP_OR, broadcastMode, roiTensorSrc1, roiTensorSrc2, handle);
-        } else if (((srcPtr1GenericDescPtr->dataType == RpptDataType::U16) &&
-                    (dstGenericDescPtr->dataType == RpptDataType::U16)) ||
-                   ((srcPtr1GenericDescPtr->dataType == RpptDataType::I16) &&
-                    (dstGenericDescPtr->dataType == RpptDataType::I16))) {
-            return tensor_binary_bitwise_op_dispatch_host_tensor(
-                reinterpret_cast<Rpp16u*>(static_cast<Rpp8u*>(srcPtr1) +
-                                          srcPtr1GenericDescPtr->offsetInBytes),
-                reinterpret_cast<Rpp16u*>(static_cast<Rpp8u*>(srcPtr2) +
-                                          srcPtr2GenericDescPtr->offsetInBytes),
-                srcPtr1GenericDescPtr, srcPtr2GenericDescPtr,
-                reinterpret_cast<Rpp16u*>(static_cast<Rpp8u*>(dstPtr) +
-                                          dstGenericDescPtr->offsetInBytes),
-                dstGenericDescPtr, RPP_TENSOR_OP_OR, broadcastMode, roiTensorSrc1, roiTensorSrc2,
-                handle);
-        } else if (((srcPtr1GenericDescPtr->dataType == RpptDataType::U32) &&
-                    (dstGenericDescPtr->dataType == RpptDataType::U32)) ||
-                   ((srcPtr1GenericDescPtr->dataType == RpptDataType::I32) &&
-                    (dstGenericDescPtr->dataType == RpptDataType::I32))) {
-            return tensor_binary_bitwise_op_dispatch_host_tensor(
-                reinterpret_cast<Rpp32u*>(static_cast<Rpp8u*>(srcPtr1) +
-                                          srcPtr1GenericDescPtr->offsetInBytes),
-                reinterpret_cast<Rpp32u*>(static_cast<Rpp8u*>(srcPtr2) +
-                                          srcPtr2GenericDescPtr->offsetInBytes),
-                srcPtr1GenericDescPtr, srcPtr2GenericDescPtr,
-                reinterpret_cast<Rpp32u*>(static_cast<Rpp8u*>(dstPtr) +
-                                          dstGenericDescPtr->offsetInBytes),
-                dstGenericDescPtr, RPP_TENSOR_OP_OR, broadcastMode, roiTensorSrc1, roiTensorSrc2,
-                handle);
-        } else
-            return RPP_ERROR_NOT_IMPLEMENTED;
-    }
-#ifdef GPU_SUPPORT
-    else if ((handleBackend == RppBackend::RPP_HIP_BACKEND) &&
-             (executionBackend == RppBackend::RPP_HIP_BACKEND)) {
-        if (((srcPtr1GenericDescPtr->dataType == RpptDataType::U8) &&
-             (dstGenericDescPtr->dataType == RpptDataType::U8)) ||
-            ((srcPtr1GenericDescPtr->dataType == RpptDataType::I8) &&
-             (dstGenericDescPtr->dataType == RpptDataType::I8))) {
-            return tensor_binary_bitwise_op_dispatch_gpu_tensor(
-                static_cast<Rpp8u*>(srcPtr1) + srcPtr1GenericDescPtr->offsetInBytes,
-                static_cast<Rpp8u*>(srcPtr2) + srcPtr2GenericDescPtr->offsetInBytes,
-                srcPtr1GenericDescPtr, srcPtr2GenericDescPtr,
-                static_cast<Rpp8u*>(dstPtr) + dstGenericDescPtr->offsetInBytes, dstGenericDescPtr,
-                RPP_TENSOR_OP_OR, broadcastMode, roiTensorSrc1, roiTensorSrc2, handle);
-        } else if (((srcPtr1GenericDescPtr->dataType == RpptDataType::U16) &&
-                    (dstGenericDescPtr->dataType == RpptDataType::U16)) ||
-                   ((srcPtr1GenericDescPtr->dataType == RpptDataType::I16) &&
-                    (dstGenericDescPtr->dataType == RpptDataType::I16))) {
-            return tensor_binary_bitwise_op_dispatch_gpu_tensor(
-                reinterpret_cast<Rpp16u*>(static_cast<Rpp8u*>(srcPtr1) +
-                                          srcPtr1GenericDescPtr->offsetInBytes),
-                reinterpret_cast<Rpp16u*>(static_cast<Rpp8u*>(srcPtr2) +
-                                          srcPtr2GenericDescPtr->offsetInBytes),
-                srcPtr1GenericDescPtr, srcPtr2GenericDescPtr,
-                reinterpret_cast<Rpp16u*>(static_cast<Rpp8u*>(dstPtr) +
-                                          dstGenericDescPtr->offsetInBytes),
-                dstGenericDescPtr, RPP_TENSOR_OP_OR, broadcastMode, roiTensorSrc1, roiTensorSrc2,
-                handle);
-        } else if (((srcPtr1GenericDescPtr->dataType == RpptDataType::U32) &&
-                    (dstGenericDescPtr->dataType == RpptDataType::U32)) ||
-                   ((srcPtr1GenericDescPtr->dataType == RpptDataType::I32) &&
-                    (dstGenericDescPtr->dataType == RpptDataType::I32))) {
-            return tensor_binary_bitwise_op_dispatch_gpu_tensor(
-                reinterpret_cast<Rpp32u*>(static_cast<Rpp8u*>(srcPtr1) +
-                                          srcPtr1GenericDescPtr->offsetInBytes),
-                reinterpret_cast<Rpp32u*>(static_cast<Rpp8u*>(srcPtr2) +
-                                          srcPtr2GenericDescPtr->offsetInBytes),
-                srcPtr1GenericDescPtr, srcPtr2GenericDescPtr,
-                reinterpret_cast<Rpp32u*>(static_cast<Rpp8u*>(dstPtr) +
-                                          dstGenericDescPtr->offsetInBytes),
-                dstGenericDescPtr, RPP_TENSOR_OP_OR, broadcastMode, roiTensorSrc1, roiTensorSrc2,
-                handle);
-        } else
-            return RPP_ERROR_NOT_IMPLEMENTED;
-    }
-#endif
-
-    return RPP_ERROR_INCOMPATIBLE_BACKEND;
+    return tensor_bitwise(srcPtr1, srcPtr2, srcPtr1GenericDescPtr, srcPtr2GenericDescPtr, dstPtr,
+                          dstGenericDescPtr, RPP_TENSOR_OP_OR, broadcastMode, roiTensorSrc1,
+                          roiTensorSrc2, rppHandle, executionBackend);
 }
 
 /******************** tensor XOR tensor ********************/
@@ -388,124 +189,7 @@ RppStatus rppt_tensor_xor_tensor(RppPtr_t srcPtr1, RppPtr_t srcPtr2,
                                  RpptBroadcastMode broadcastMode, Rpp32u* roiTensorSrc1,
                                  Rpp32u* roiTensorSrc2, rppHandle_t rppHandle,
                                  RppBackend executionBackend) {
-    // Validate that all three data types match
-    if (srcPtr1GenericDescPtr->dataType != srcPtr2GenericDescPtr->dataType)
-        return RPP_ERROR_INVALID_SRC_OR_DST_DATATYPE;
-    if (srcPtr1GenericDescPtr->dataType != dstGenericDescPtr->dataType)
-        return RPP_ERROR_INVALID_SRC_OR_DST_DATATYPE;
-
-    // When broadcast is disabled, ensure that all tensor shapes and ROIs match
-    if (broadcastMode == RpptBroadcastMode::RPP_BROADCAST_DISABLE) {
-        // Validate number of dimensions match across all tensors
-        if ((srcPtr1GenericDescPtr->numDims != srcPtr2GenericDescPtr->numDims) ||
-            (srcPtr1GenericDescPtr->numDims != dstGenericDescPtr->numDims)) {
-            return RPP_ERROR_INVALID_ARGUMENTS;
-        }
-
-        // Validate that each dimension size matches across all tensors
-        for (Rpp32u dim = 0; dim < srcPtr1GenericDescPtr->numDims; dim++) {
-            if ((srcPtr1GenericDescPtr->dims[dim] != srcPtr2GenericDescPtr->dims[dim]) ||
-                (srcPtr1GenericDescPtr->dims[dim] != dstGenericDescPtr->dims[dim])) {
-                return RPP_ERROR_INVALID_ARGUMENTS;
-            }
-        }
-
-        // Validate ROI tensor presence consistency when not broadcasting
-        if ((roiTensorSrc1 == nullptr) != (roiTensorSrc2 == nullptr)) {
-            return RPP_ERROR_INVALID_ARGUMENTS;
-        }
-    }
-
-    rpp::Handle& handle = rpp::deref(rppHandle);
-    [[maybe_unused]] RppBackend handleBackend = handle.GetBackend();
-
-    if (executionBackend == RppBackend::RPP_HOST_BACKEND) {
-        if (((srcPtr1GenericDescPtr->dataType == RpptDataType::U8) &&
-             (dstGenericDescPtr->dataType == RpptDataType::U8)) ||
-            ((srcPtr1GenericDescPtr->dataType == RpptDataType::I8) &&
-             (dstGenericDescPtr->dataType == RpptDataType::I8))) {
-            return tensor_binary_bitwise_op_dispatch_host_tensor(
-                static_cast<Rpp8u*>(srcPtr1) + srcPtr1GenericDescPtr->offsetInBytes,
-                static_cast<Rpp8u*>(srcPtr2) + srcPtr2GenericDescPtr->offsetInBytes,
-                srcPtr1GenericDescPtr, srcPtr2GenericDescPtr,
-                static_cast<Rpp8u*>(dstPtr) + dstGenericDescPtr->offsetInBytes, dstGenericDescPtr,
-                RPP_TENSOR_OP_XOR, broadcastMode, roiTensorSrc1, roiTensorSrc2, handle);
-        } else if (((srcPtr1GenericDescPtr->dataType == RpptDataType::U16) &&
-                    (dstGenericDescPtr->dataType == RpptDataType::U16)) ||
-                   ((srcPtr1GenericDescPtr->dataType == RpptDataType::I16) &&
-                    (dstGenericDescPtr->dataType == RpptDataType::I16))) {
-            return tensor_binary_bitwise_op_dispatch_host_tensor(
-                reinterpret_cast<Rpp16u*>(static_cast<Rpp8u*>(srcPtr1) +
-                                          srcPtr1GenericDescPtr->offsetInBytes),
-                reinterpret_cast<Rpp16u*>(static_cast<Rpp8u*>(srcPtr2) +
-                                          srcPtr2GenericDescPtr->offsetInBytes),
-                srcPtr1GenericDescPtr, srcPtr2GenericDescPtr,
-                reinterpret_cast<Rpp16u*>(static_cast<Rpp8u*>(dstPtr) +
-                                          dstGenericDescPtr->offsetInBytes),
-                dstGenericDescPtr, RPP_TENSOR_OP_XOR, broadcastMode, roiTensorSrc1, roiTensorSrc2,
-                handle);
-        } else if (((srcPtr1GenericDescPtr->dataType == RpptDataType::U32) &&
-                    (dstGenericDescPtr->dataType == RpptDataType::U32)) ||
-                   ((srcPtr1GenericDescPtr->dataType == RpptDataType::I32) &&
-                    (dstGenericDescPtr->dataType == RpptDataType::I32))) {
-            return tensor_binary_bitwise_op_dispatch_host_tensor(
-                reinterpret_cast<Rpp32u*>(static_cast<Rpp8u*>(srcPtr1) +
-                                          srcPtr1GenericDescPtr->offsetInBytes),
-                reinterpret_cast<Rpp32u*>(static_cast<Rpp8u*>(srcPtr2) +
-                                          srcPtr2GenericDescPtr->offsetInBytes),
-                srcPtr1GenericDescPtr, srcPtr2GenericDescPtr,
-                reinterpret_cast<Rpp32u*>(static_cast<Rpp8u*>(dstPtr) +
-                                          dstGenericDescPtr->offsetInBytes),
-                dstGenericDescPtr, RPP_TENSOR_OP_XOR, broadcastMode, roiTensorSrc1, roiTensorSrc2,
-                handle);
-        } else
-            return RPP_ERROR_NOT_IMPLEMENTED;
-    }
-#ifdef GPU_SUPPORT
-    else if ((handleBackend == RppBackend::RPP_HIP_BACKEND) &&
-             (executionBackend == RppBackend::RPP_HIP_BACKEND)) {
-        if (((srcPtr1GenericDescPtr->dataType == RpptDataType::U8) &&
-             (dstGenericDescPtr->dataType == RpptDataType::U8)) ||
-            ((srcPtr1GenericDescPtr->dataType == RpptDataType::I8) &&
-             (dstGenericDescPtr->dataType == RpptDataType::I8))) {
-            return tensor_binary_bitwise_op_dispatch_gpu_tensor(
-                static_cast<Rpp8u*>(srcPtr1) + srcPtr1GenericDescPtr->offsetInBytes,
-                static_cast<Rpp8u*>(srcPtr2) + srcPtr2GenericDescPtr->offsetInBytes,
-                srcPtr1GenericDescPtr, srcPtr2GenericDescPtr,
-                static_cast<Rpp8u*>(dstPtr) + dstGenericDescPtr->offsetInBytes, dstGenericDescPtr,
-                RPP_TENSOR_OP_XOR, broadcastMode, roiTensorSrc1, roiTensorSrc2, handle);
-        } else if (((srcPtr1GenericDescPtr->dataType == RpptDataType::U16) &&
-                    (dstGenericDescPtr->dataType == RpptDataType::U16)) ||
-                   ((srcPtr1GenericDescPtr->dataType == RpptDataType::I16) &&
-                    (dstGenericDescPtr->dataType == RpptDataType::I16))) {
-            return tensor_binary_bitwise_op_dispatch_gpu_tensor(
-                reinterpret_cast<Rpp16u*>(static_cast<Rpp8u*>(srcPtr1) +
-                                          srcPtr1GenericDescPtr->offsetInBytes),
-                reinterpret_cast<Rpp16u*>(static_cast<Rpp8u*>(srcPtr2) +
-                                          srcPtr2GenericDescPtr->offsetInBytes),
-                srcPtr1GenericDescPtr, srcPtr2GenericDescPtr,
-                reinterpret_cast<Rpp16u*>(static_cast<Rpp8u*>(dstPtr) +
-                                          dstGenericDescPtr->offsetInBytes),
-                dstGenericDescPtr, RPP_TENSOR_OP_XOR, broadcastMode, roiTensorSrc1, roiTensorSrc2,
-                handle);
-        } else if (((srcPtr1GenericDescPtr->dataType == RpptDataType::U32) &&
-                    (dstGenericDescPtr->dataType == RpptDataType::U32)) ||
-                   ((srcPtr1GenericDescPtr->dataType == RpptDataType::I32) &&
-                    (dstGenericDescPtr->dataType == RpptDataType::I32))) {
-            return tensor_binary_bitwise_op_dispatch_gpu_tensor(
-                reinterpret_cast<Rpp32u*>(static_cast<Rpp8u*>(srcPtr1) +
-                                          srcPtr1GenericDescPtr->offsetInBytes),
-                reinterpret_cast<Rpp32u*>(static_cast<Rpp8u*>(srcPtr2) +
-                                          srcPtr2GenericDescPtr->offsetInBytes),
-                srcPtr1GenericDescPtr, srcPtr2GenericDescPtr,
-                reinterpret_cast<Rpp32u*>(static_cast<Rpp8u*>(dstPtr) +
-                                          dstGenericDescPtr->offsetInBytes),
-                dstGenericDescPtr, RPP_TENSOR_OP_XOR, broadcastMode, roiTensorSrc1, roiTensorSrc2,
-                handle);
-        } else
-            return RPP_ERROR_NOT_IMPLEMENTED;
-    }
-#endif
-
-    return RPP_ERROR_INCOMPATIBLE_BACKEND;
+    return tensor_bitwise(srcPtr1, srcPtr2, srcPtr1GenericDescPtr, srcPtr2GenericDescPtr, dstPtr,
+                          dstGenericDescPtr, RPP_TENSOR_OP_XOR, broadcastMode, roiTensorSrc1,
+                          roiTensorSrc2, rppHandle, executionBackend);
 }
