@@ -82,6 +82,35 @@ RppStatus dispatch_dtype_pair(RpptDataType src, RpptDataType dst, Fn&& fn) {
     });
 }
 
+namespace detail {
+
+// Switches on role K's dtype, keeping only prefixes some configuration of Spec can complete.
+template <typename Spec, std::size_t K, std::size_t R, typename Fn, typename... Tags>
+RppStatus dispatch_roles(const DescView (&d)[R], Fn& fn, Tags... tags) {
+    if constexpr (K == R) {
+        return fn(tags...);
+    } else {
+        return dispatch_dtype(d[K].dtype, [&](auto t) -> RppStatus {
+            if constexpr (admits_dtypes<Spec>({dtype_of<typename Tags::type>()...,
+                                               dtype_of<typename decltype(t)::type>()}))
+                return dispatch_roles<Spec, K + 1>(d, fn, tags..., t);
+            else
+                return RPP_ERROR_NOT_IMPLEMENTED;  // validate already rejected this tuple
+        });
+    }
+}
+
+}  // namespace detail
+
+// Calls fn with one type_tag per role of Spec, in role order, for the dtypes in d. Only tuples
+// some configuration declares are instantiated. Call validate<Spec> on the same d first.
+template <typename Spec, std::size_t R, typename Fn>
+RppStatus dispatch_dtypes(const DescView (&d)[R], Fn&& fn) {
+    static_assert(R == std::decay_t<decltype(Spec::supported)>::kRoles,
+                  "descriptor count does not match the spec's roles");
+    return detail::dispatch_roles<Spec, 0>(d, fn);
+}
+
 // Runs host() for the HOST selector. Runs hip() only when the selector and the handle are both
 // HIP: a HOST handle has no stream or GPU scratch memory.
 template <typename HostFn, typename HipFn>
@@ -103,6 +132,10 @@ RppStatus dispatch_backend(Handle& handle, RppBackend executionBackend, HostFn&&
 template <typename T>
 T* tensor_ptr(RppPtr_t ptr, RpptDescPtr desc) {
     return reinterpret_cast<T*>(static_cast<Rpp8u*>(ptr) + desc->offsetInBytes);
+}
+template <typename T>
+T* tensor_ptr(RppPtr_t ptr, RpptDescPtr desc, type_tag<T>) {
+    return tensor_ptr<T>(ptr, desc);
 }
 
 #ifdef GPU_SUPPORT

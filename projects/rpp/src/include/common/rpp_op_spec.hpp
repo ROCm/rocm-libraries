@@ -243,6 +243,22 @@ constexpr bool supports_dtypes(RpptDataType s, RpptDataType d) {
     return false;
 }
 
+// Whether some configuration of Spec takes dtypes for its first dts.size() roles.
+template <typename Spec>
+constexpr bool admits_dtypes(std::initializer_list<RpptDataType> dts) {
+    for (const auto& cfg : Spec::supported.list) {
+        bool ok = true;
+        std::size_t r = 0;
+        for (RpptDataType dt : dts) {
+            const auto& ax = cfg.roles[r].dtype;
+            ok = ok && (ax.rel == Rel::SameAsSrc ? dt == *dts.begin() : ax.set.contains(dt));
+            r++;
+        }
+        if (ok) return true;
+    }
+    return false;
+}
+
 template <typename AlwaysVoid, typename Spec, typename... Args>
 struct has_check : std::false_type {};
 template <typename Spec, typename... Args>
