@@ -11,6 +11,7 @@ from typing import Dict, List, NamedTuple, Optional, Tuple, Type
 from .LogicalScheduler import (
       LogicalScheduler, SchedulerConfig as MFMASchedulerConfig,
       ReadGranularity, GRPlacementStrategy, HalfDisjointPlanRefused)
+from .SubtileLdsRing import ldsRingDepth
 
 from ...Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
   INDEX_CHARS, IsaVersion, ceilDivide, plsinBlockSchedTile, isMxf4SubtilePath
@@ -1591,6 +1592,7 @@ def mainLoop(writer, kernel):
           partitionSizeM=partSizeM,
           partitionSizeN=partSizeN,
           pgr=schedulerPgr,
+          ldsDepth=ldsRingDepth(kernel),
           plr=schedulerPlr,
           doubleBufferTensors=schedulerDoubleBuffer,
           prefetchNextPartition=schedulerPartitionPrefetch,

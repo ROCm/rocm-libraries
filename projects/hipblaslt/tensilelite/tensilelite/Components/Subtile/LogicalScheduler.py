@@ -307,6 +307,10 @@ class SchedulerConfig:
     partitionSizeM: Union[int, List[int]] = 0  # partition size(s) in M dimension (0 = full dim)
     partitionSizeN: Union[int, List[int]] = 0  # partition size(s) in N dimension (0 = full dim)
     pgr: int = 2              # Prefetch Global Read
+    # LDS stages the mainloop rotates through (kernel["NumLdsBlk"]).  This is
+    # the WAR distance: a global read into stage s must wait for the local
+    # reads of the slice ldsDepth iterations back, which last occupied s.
+    ldsDepth: int = 2
     # Prefetch Local Read: number of operand (A/B/scale) VGPR sets.
     #   plr=1 -> double-buffered local reads (two operand sets).
     #   plr=0 -> single operand set (no local-read prefetch).
@@ -2682,10 +2686,10 @@ class LogicalScheduler:
                         lr.deps.append(Dep(
                             ref=gr, mt_offset=_mt_offset(pi, k, 'LR', gr, consumer=lr)))
 
-            # GR: depends on collision LR (LDS double-buffer)
-            # GR(n+x) collides with LR(n+x-2) — same buffer, period 2.
+            # GR: depends on collision LR (LDS ring)
+            # GR(n+x) collides with LR(n+x-D) — same stage, period D.
             for gr in slot.grs:
-                target_data = gr.mtIteration - 2
+                target_data = gr.mtIteration - cfg.ldsDepth
                 for lr in lr_by_tensor.get(gr.tensor, []):
                     if _range_overlaps(lr.tiles, gr.tiles):
                         mt_off = target_data - lr.mtIteration
