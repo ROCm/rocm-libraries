@@ -172,7 +172,15 @@ def emitSrdAdvance(module, tc, inc, writer, kernel=None, holdOnLastIter=False,
     # the one that sees rlpFinal.
     src = rlpDelta
     if rlpLast is not None:
-      tmpR = writer.sgprPool.checkOut(1, tag=f"rlpLast_{tc}", preventOverflow=False)
+      # One register per tensor, held for the whole kernel. Checking a pool temp
+      # back in after each advance makes every tensor reuse the same register,
+      # and the live range from the select to the add is only safe while the
+      # scheduler keeps them adjacent -- which it is free not to do, and already
+      # fills with MFMAs and ds_reads.
+      tmpR = writer._rlpSelByTc.get(tc)
+      if tmpR is None:
+        tmpR = writer.sgprPool.checkOut(1, tag=f"rlpSel_{tc}", preventOverflow=False)
+        writer._rlpSelByTc[tc] = tmpR
       module.add(SCmpEQU32(src0=sgpr("LoopCounterL"), src1=rlpFinal,
                            comment=f"{tc}: advance that positions the last load?"))
       module.add(SCSelectB32(dst=sgpr(tmpR), src0=sgpr(rlpLast), src1=sgpr(rlpDelta),
@@ -183,8 +191,6 @@ def emitSrdAdvance(module, tc, inc, writer, kernel=None, holdOnLastIter=False,
     module.add(SAddCU32(dst=sgpr(f"Srd{tc}+1"), src0=sgpr(f"Srd{tc}+1"), src1=0,
                         comment=f"{tc}: carry"))
     _emitSrdLimitShrink(module, tc, inc, tightenLimit)
-    if rlpLast is not None:
-      writer.sgprPool.checkIn(tmpR)
     return
 
   if not holdOnLastIter or not isMxf4SubtilePath(kernel):

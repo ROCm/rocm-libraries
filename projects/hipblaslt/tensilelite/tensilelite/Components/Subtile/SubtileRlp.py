@@ -181,6 +181,8 @@ def initRlpPhase(writer, module, kernel, period):
   16x16 grid it was measured on.  Must run after ``graWorkGroup``, which is what
   applies the WGM remap the derivation assumes.
   """
+  # Per-kernel: the advance select registers are handed out on demand.
+  writer._rlpSelByTc = {}
   if not period:
     return
   assert period == 2, "only the power-of-two phase reduction is implemented"
