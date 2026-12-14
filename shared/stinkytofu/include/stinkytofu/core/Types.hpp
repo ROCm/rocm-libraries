@@ -261,9 +261,9 @@ struct AsmCapsConfig {
     bool enableXnackReplay = false;
 
     /// rocisa archCaps `RequiresVNopAfterTensorOp`: a 32-bit v_nop must be the next
-    /// instruction after every tensor op (InsertTensorOpVNopPass). The scheduling and
-    /// hazard passes cost that v_nop as part of the tensor op (trailingVNops()). False on the
-    /// standalone path, which has no rocisa to ask. Every in-tree entry point sets it --
+    /// instruction after every tensor op (InsertTensorOpVNopPass). The DAG scheduler, which
+    /// runs before that pass, costs the v_nop as part of the tensor op (trailingVNops()). False on
+    /// the standalone path, which has no rocisa to ask. Every in-tree entry point sets it --
     /// `Backend::configurePassManager` from `ModuleOptions`, and `stinkytofu-opt` from its
     /// `--arch` target ID and `--no-tensor-op-vnop`.
     bool requiresVNopAfterTensorOp = false;

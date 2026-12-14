@@ -608,8 +608,8 @@ int main(int argc, char** argv) {
     bool vgprMsbUnusedSlotsDontCare =
         stinkytofu::StinkyAsmModule::ModuleOptions{}.VgprMsbUnusedSlotsDontCare;
     // --no-tensor-op-vnop: report RequiresVNopAfterTensorOp as false for a target that has
-    // it, so InsertTensorOpVNopPass places no v_nop after a tensor op and the scheduling and
-    // hazard passes cost none.
+    // it, so InsertTensorOpVNopPass places no v_nop after a tensor op and the scheduler costs
+    // none.
     bool tensorOpVNop = true;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];

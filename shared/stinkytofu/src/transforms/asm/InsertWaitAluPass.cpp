@@ -50,6 +50,7 @@
 #include "stinkytofu/ir/asm/RegHalfKeyer.hpp"
 #include "stinkytofu/ir/asm/StinkyAsmIR.hpp"
 #include "stinkytofu/ir/asm/StinkyModifiers.hpp"
+#include "stinkytofu/transforms/asm/InsertTensorOpVNopPass.hpp"
 
 namespace {
 using namespace stinkytofu;
@@ -1894,7 +1895,8 @@ struct WaitAluTracker::Impl {
     WaitAluContext ctx;
     VGPRHalfKeyer keyer;
     WaitcntBrackets sb;
-    Impl(const PassContext& passCtx, InsertWaitAluOptions opts) : sb(ctx) {
+    const PassContext& passCtx;
+    Impl(const PassContext& passCtx, InsertWaitAluOptions opts) : sb(ctx), passCtx(passCtx) {
         ctx.opts = opts;
         setupWaitAluContext(ctx, keyer, passCtx);
     }
@@ -2048,6 +2050,11 @@ WaitAluMixGap WaitAluTracker::requiredGapMixed(const StinkyInstruction& producer
 
 void WaitAluTracker::commit(const StinkyInstruction& inst) {
     stepInstruction(impl_->sb, inst, impl_->keyer);
+    // The v_nop InsertTensorOpVNopPass places after a tensor op is a VALU the pass will count;
+    // issue it here too while it is not in the IR yet. The tensor op stands in for it: it has
+    // no VGPR operand, so only the count moves, as for a v_nop.
+    for (int i = trailingVNops(inst, impl_->passCtx); i > 0; --i)
+        impl_->sb.onProducer(EV_VGPR_CSMACC_WRITE, inst, impl_->keyer);
 }
 
 std::unique_ptr<Pass> createInsertWaitAluPass(InsertWaitAluOptions opts) {

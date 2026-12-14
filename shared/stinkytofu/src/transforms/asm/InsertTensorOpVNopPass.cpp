@@ -35,21 +35,12 @@ class InsertTensorOpVNopPass : public Pass {
             getMCIDByUOp(GFX::v_nop, getGfxArchID(arch[0], arch[1], arch[2]));
 
         bool changed = false;
-        // Inserts v_nop before \p pos and returns its position.
-        auto insertVNop = [&](BasicBlock& bb, IRList::iterator pos) {
-            changed = true;
-            return bb.insertIR(pos, IRBase::createIR<StinkyInstruction>(nopDesc));
-        };
-        for (auto bbIt = func.begin(); bbIt != func.end(); ++bbIt) {
-            BasicBlock& bb = *bbIt;
+        for (BasicBlock& bb : func) {
             for (auto it = bb.begin(); it != bb.end(); ++it) {
                 const auto* inst = dyn_cast<StinkyInstruction>(it.getNodePtr());
-                if (inst == nullptr || !isTensorOp(*inst)) continue;
-                // The passes before this one costed these v_nops as part of the tensor op, so
-                // a v_nop that already follows it (a co-issue hazard filler, say) is not one
-                // of them: always insert our own.
-                const int count = trailingVNops(*inst, passCtx);
-                for (int i = 0; i < count; ++i) it = insertVNop(bb, std::next(it));
+                if (inst == nullptr || !tensorOpVNopPending(*inst)) continue;
+                it = bb.insertIR(std::next(it), IRBase::createIR<StinkyInstruction>(nopDesc));
+                changed = true;
             }
         }
         return changed ? preserveCFGAnalyses() : PreservedAnalyses::all();
@@ -60,8 +51,17 @@ char InsertTensorOpVNopPass::ID = 0;
 }  // namespace
 
 namespace stinkytofu {
+bool tensorOpVNopPending(const StinkyInstruction& inst) {
+    if (!isTensorOp(inst)) return false;
+    IRBase* next = inst.getNext();
+    const auto* nextInst = next != nullptr ? dyn_cast<StinkyInstruction>(next) : nullptr;
+    return nextInst == nullptr || nextInst->getUnifiedOpcode() != GFX::v_nop;
+}
+
 int trailingVNops(const StinkyInstruction& inst, const PassContext& passCtx) {
-    return passCtx.getAsmCapsConfig().requiresVNopAfterTensorOp && isTensorOp(inst) ? 1 : 0;
+    const bool pending =
+        passCtx.getAsmCapsConfig().requiresVNopAfterTensorOp && tensorOpVNopPending(inst);
+    return pending ? 1 : 0;
 }
 
 std::unique_ptr<Pass> createInsertTensorOpVNopPass() {
