@@ -53,9 +53,13 @@ def test_variant_assembles(gfx1250_iim, cxx_compiler, tmp_path, gsu, vw, grouped
     assert ".amdhsa_kernel %s\n" % name in src
     # The HIP kernels' explicit arguments: the packed struct plus batch_mode,
     # additionalPaddingPerBatch, batchOffsetD, batchOffsetC; or wiTablePtr,
-    # deviceUserArgsPtr, argsPtr, gemm_count.
+    # deviceUserArgsPtr, argsPtr, gemm_count. Then hidden_group_size_x where the
+    # HIP kernels have it: 12 bytes into the hidden arguments.
+    explicit = 32 if groupedGemm else kernargSize
     size = int(re.search(r"\.kernarg_segment_size:\s+(\d+)", src).group(1))
-    assert size == (32 if groupedGemm else kernargSize)
+    assert size == explicit + 16
+    hidden = re.search(r"\.offset:\s+(\d+)\n\s+\.size:\s+2\n\s+\.value_kind:\s+hidden_group_size_x", src)
+    assert hidden and int(hidden.group(1)) == explicit + 12
     assert ("label_GSULoop" in src) == reloads
 
     path = tmp_path / (name + ".s")

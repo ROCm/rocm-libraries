@@ -8,8 +8,10 @@ emits: same name, same kernel arguments (the packed argument struct followed by
 batch_mode, additionalPaddingPerBatch, batchOffsetD and batchOffsetC; or for
 grouped gemm wiTablePtr, deviceUserArgsPtr, argsPtr and gemm_count), and the
 same launch the host computes in ContractionSolution::generateOutputConversionCall:
-a 1D grid of 256-thread workgroups, each thread owning VW consecutive elements
-along index 0. Each pointer-array batch and each grouped gemm takes whole
+a 1D grid of workgroups of up to 256 threads, each thread owning VW consecutive
+elements along index 0. The workgroup size is read from the hidden kernel
+argument hidden_group_size_x (as the HIP kernels do), so the host may pick it per
+launch without another kernel. Each pointer-array batch and each grouped gemm takes whole
 workgroups, so the batch or gemm is found once per workgroup in scalar code.
 
 Each thread sums the GSU slices of the workspace W for its elements, then runs
@@ -27,6 +29,7 @@ order of KernelWriterConversion.kernelBody.
 Element indices are 32-bit, as the HIP kernels' buffer offsets are.
 """
 
+import re
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
@@ -53,10 +56,9 @@ from .Common.GlobalParameters import globalParameters, internalParameters
 from .Common.DataType import DataType
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar
 
-# Workgroup size fixed by the host (ContractionSolution::generateOutputConversionCall).
+# Largest workgroup size the host launches (ContractionSolution::generateOutputConversionCall).
 NUM_THREADS = 256
 WAVEFRONT_SIZE = 32
-_LOG2_NUM_THREADS = 8
 # Range of a buffer whose size is unknown, as the HIP kernels' buffer_load/store default.
 _UNBOUNDED_RECORDS = 0xFFFFFFFE
 # Slices addressed through one W descriptor (one offset VGPR each); more slices
@@ -240,6 +242,11 @@ class PostGSUAsmWriter:
         # The argument struct, loaded in place: s_load_b512/b256 need 4-aligned destinations.
         self.argBase = m.add("ArgBlock", 0, align=4)
         self.structBytes = sum(a[1] for a in _argStruct(spec))
+        # The runtime writes hidden_group_size_x where the metadata says: at 12 bytes
+        # into the hidden arguments, which start 8-aligned after the explicit ones.
+        explicitBytes = sum(a[1] for a in (_kernelArgs(spec) if spec.groupedGemm
+                                           else _argStruct(spec) + _kernelArgs(spec)))
+        self.groupSizeOffset = explicitBytes + (-explicitBytes) % 8 + 12
         argList = _argStruct(spec) + ([] if spec.groupedGemm else _kernelArgs(spec))
         self.argBytes = sum(a[1] for a in argList)
         for name, size, _ in argList:
@@ -260,7 +267,7 @@ class PostGSUAsmWriter:
             m.add("SrdScaleAlphaVec", 4, align=4)
         for name in ("WorkGroup0", "SizeMN", "NumVec0", "RcpNumVec0", "RcpSize1J", "Limit",
                      "IdAdjust", "StrideDKEff", "StrideCKEff", "SliceBytes", "BatchBytes",
-                     "GSURemain", "SavedExec", "Batch", "IdBase", "RecordsW", "Records"):
+                     "GSURemain", "SavedExec", "Batch", "IdBase", "RecordsW", "Records", "WGSize"):
             m.add(name)
         if self.numSrdW > 1:
             m.add("SrdWBytes")
@@ -490,15 +497,19 @@ class PostGSUAsmWriter:
         module.add(SSetRegIMM32B32(HWRegContainer(reg="HW_REG_WAVE_MODE", value=[25, 1]), 1,
                                    comment="REPLAY_MODE: multi VMEM group, as the HIP kernel"))
         module.add(SMovB32(_s("WorkGroup0"), "ttmp9", comment="workgroup id"))
+        module.add(SLoadB32(_s("WGSize"), _s("KernArgAddress", 2), self.groupSizeOffset,
+                            comment="hidden_group_size_x (low 16 bits)"))
         if self.spec.groupedGemm:
             self._loadArgs(module, "KernArgAddress", self._sgpr("WiTablePtr"),
                            sum(a[1] for a in _kernelArgs(self.spec)), "args")
             module.add(SWaitCnt(kmcnt=0, comment="kernel args"))
+            module.add(SAndB32(_s("WGSize"), _s("WGSize"), "0xffff", comment="threads per workgroup"))
             self._findGemm(module)
         else:
             self._loadArgs(module, "KernArgAddress", self.argBase, self.argBytes, "args")
             module.add(SWaitCnt(kmcnt=0, comment="kernel args"))
-            module.add(SLShiftLeftB32(_s("IdBase"), _LOG2_NUM_THREADS, _s("WorkGroup0")))
+            module.add(SAndB32(_s("WGSize"), _s("WGSize"), "0xffff", comment="threads per workgroup"))
+            module.add(SMulI32(_s("IdBase"), _s("WorkGroup0"), _s("WGSize"), comment="first thread id"))
 
     def _sgpr(self, name: str) -> int:
         return next(idx for n, idx, _ in self.sgprs if n == name)
@@ -514,7 +525,7 @@ class PostGSUAsmWriter:
         module.add(SMovB32(_s("GemmLeft"), 0))
         module.add(SMovB32(_s("GemmRight"), _s("GemmCount")))
         module.add(SMovB32(_s("WiLeft"), 0))
-        module.add(SLShiftLeftB32(_s("WiTarget"), _LOG2_NUM_THREADS, _s("WorkGroup0")))
+        module.add(SMulI32(_s("WiTarget"), _s("WorkGroup0"), _s("WGSize")))
         module.add(SAddU32(_s("WiTarget"), _s("WiTarget"), 1, comment="first thread id + 1"))
         module.add(loop)
         module.add(SCmpGeU32(_s("GemmLeft"), _s("GemmRight")))
@@ -538,7 +549,7 @@ class PostGSUAsmWriter:
         module.add(SAddU32(_s("Tmp"), _s("ArgsPtr"), _s("Tmp")))
         module.add(SAddCU32(_s("Tmp+1"), _s("ArgsPtr+1"), 0))
         self._loadArgs(module, "Tmp", self.argBase, self.structBytes, "argument struct")
-        module.add(SLShiftLeftB32(_s("IdBase"), _LOG2_NUM_THREADS, _s("WorkGroup0")))
+        module.add(SMulI32(_s("IdBase"), _s("WorkGroup0"), _s("WGSize")))
         module.add(SSubU32(_s("IdBase"), _s("IdBase"), _s("WiLeft"), comment="thread id within the gemm"))
         module.add(SWaitCnt(kmcnt=0, comment="argument struct"))
 
@@ -567,7 +578,8 @@ class PostGSUAsmWriter:
         # number of workgroups, so the batch is uniform per workgroup.
         module.add(mode1)
         module.add(SAddU32(_s("Tmp+4"), _s("SizeMN"), _s("PaddingPerBatch"), comment="MN + padding"))
-        module.add(SLShiftLeftB32(_s("Tmp+5"), _LOG2_NUM_THREADS + logVw, _s("WorkGroup0"),
+        module.add(SMulI32(_s("Tmp+5"), _s("WorkGroup0"), _s("WGSize")))
+        module.add(SLShiftLeftB32(_s("Tmp+5"), logVw, _s("Tmp+5"),
                                   comment="first element of the workgroup"))
         self._scalarDivide(module, "Batch", "Tmp+5", "Tmp+4", "Tmp", "Tmp+1")
         module.add(SMulI32(_s("Limit"), _s("Batch"), _s("Tmp+4")))
@@ -800,6 +812,20 @@ class PostGSUAsmWriter:
             module.add(SBranch(end.getLabelName()))
         module.add(end)
 
+    def _addGroupSizeArgument(self, signature: str) -> str:
+        """The metadata of the hidden argument hidden_group_size_x after the explicit
+        ones, and the kernel argument segment grown to hold it."""
+        entry = ("      - .offset:          %u\n"
+                 "        .size:            2\n"
+                 "        .value_kind:      hidden_group_size_x\n" % self.groupSizeOffset)
+        anchor = "    .group_segment_fixed_size:"
+        assert signature.count(anchor) == 1
+        signature = signature.replace(anchor, entry + anchor)
+        size = self.groupSizeOffset + 4
+        signature, n = re.subn(r"(\.kernarg_segment_size:\s+)\d+", lambda m: m.group(1) + str(size), signature)
+        assert n == 1
+        return signature
+
     def generate(self) -> str:
         spec = self.spec
         ti = rocIsa.getInstance()
@@ -820,6 +846,6 @@ class PostGSUAsmWriter:
         module.add(SEndpgm())
 
         text = ".amdhsa_code_object_version 6\n"
-        text += str(self._signature())
+        text += self._addGroupSizeArgument(str(self._signature()))
         text += str(module)
         return text

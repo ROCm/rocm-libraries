@@ -77,6 +77,38 @@ namespace TensileLite
 {
     namespace
     {
+        // internalParameters["GlobalSplitUPGR"]. A solution whose PostGSU kernels are all
+        // assembly (KernelWriterConversionAsm.globalSplitUPGR, gfx1250) has a larger one.
+        constexpr size_t HipGlobalSplitUPGR = 16;
+
+        // Workgroup size of a PostGSU (output conversion) launch of `threads` threads.
+        // The PostGSU kernels read it from the hidden argument hidden_group_size_x, so
+        // any size runs the same kernel. A launch with few workgroups leaves most CUs
+        // idle while each of its CUs reads gsu slices of W: for the assembly PostGSU
+        // kernels (globalSplitUPGR above HipGlobalSplitUPGR), when gsu takes PostGSU16 or
+        // a larger kernel (gsu > 8) and 256-thread workgroups would not give every CU
+        // one, halve the size (down to 64) until they would. Elsewhere, and without
+        // hardware, 256. TENSILE_POSTGSU_WG sets the size, for experiments.
+        uint32_t postGsuWorkGroupSize(Hardware const* hardware,
+                                      size_t          globalSplitUPGR,
+                                      size_t          threads,
+                                      uint32_t        gsu)
+        {
+            static const char* env = std::getenv("TENSILE_POSTGSU_WG");
+            if(env != nullptr)
+                return static_cast<uint32_t>(std::stoul(env));
+            constexpr uint32_t maxSize = 256;
+            constexpr uint32_t minSize = 64;
+            auto const*        gpu     = dynamic_cast<AMDGPU const*>(hardware);
+            if(gpu == nullptr || globalSplitUPGR <= HipGlobalSplitUPGR || gsu <= 8)
+                return maxSize;
+            auto     cus  = static_cast<size_t>(gpu->computeUnitCount);
+            uint32_t size = maxSize;
+            while(size > minSize && CeilDivide(threads, static_cast<size_t>(size)) < cus)
+                size /= 2;
+            return size;
+        }
+
         // OutputPeerD: the kernel adds this distance to every D store address to reach the peer
         // D. It is taken between the two buffers' batch 0, so it is the same whether the kernel
         // gets D as one pointer or as a batch pointer array (both D have the same layout).
@@ -4461,21 +4493,18 @@ namespace TensileLite
 
     template <bool T_Debug>
     KernelInvocation
-        ContractionSolution::generateOutputConversionCall(Problem const&           problem,
-                                                          ContractionInputs const& inputs,
-                                                          PersistentLaunchSettings const&   sk,
-                                                          uint32_t                 autoGsuVal,
-                                                          size_t resolvedGlobalAccumulation) const
+        ContractionSolution::generateOutputConversionCall(Problem const&                  problem,
+                                                          ContractionInputs const&        inputs,
+                                                          PersistentLaunchSettings const& sk,
+                                                          uint32_t autoGsuVal,
+                                                          size_t   resolvedGlobalAccumulation,
+                                                          Hardware const* hardware) const
     {
         KernelInvocation rv;
 
         rv.args = KernelArguments(T_Debug);
 
         rv.args.reserve(512, 64);
-
-        rv.workGroupSize.x = 256;
-        rv.workGroupSize.y = 1;
-        rv.workGroupSize.z = 1;
 
         size_t wiX = 1;
         size_t wiY = 1;
@@ -4516,6 +4545,10 @@ namespace TensileLite
                       : static_cast<uint32_t>(streamKParallelSplit(sk, tiles));
         }
         rv.kernelName = outputConversionKernelName(problem, inputs, vw, gsu);
+        rv.workGroupSize.x = postGsuWorkGroupSize(
+            hardware, sizeMapping.globalSplitUPGR, CeilDivide(wiX * wiY * wiZ, vw), gsu);
+        rv.workGroupSize.y = 1;
+        rv.workGroupSize.z = 1;
         int additionalPaddingPerBatchGeneralBatch = 0;
         if(problem.batchMode() == ContractionProblemGemm::BATCHMODE::STRIDED)
             rv.numWorkGroups.x = CeilDivide(wiX * wiY * wiZ, rv.workGroupSize.x * vw);
@@ -4648,6 +4681,42 @@ namespace TensileLite
         }
     }
 
+    uint32_t ContractionSolution::outputConversionWorkGroupSize(
+        std::vector<ContractionSolution::Problem> const& problems, Hardware const& hardware) const
+    {
+        // gsu and threads as generateOutputConversionCallGroupedGemm launches them (the
+        // vector width rule of calculateConversionCallWorkGroupItems), so that the launch
+        // and a user-argument update use the same size, which wiTable depends on.
+        uint32_t gsu
+            = sizeMapping.globalAccumulation == 1
+                  ? 1
+                  : (problems[0].getParams().gsu() > 0 ? problems[0].getParams().gsu()
+                                                       : calculateAutoGSU(problems[0], &hardware));
+        size_t items = 0;
+        bool   not4  = false;
+        bool   not2  = false;
+        for(auto const& problem : problems)
+        {
+            size_t n = 1;
+            for(size_t i = 0; i < problem.freeIndicesA().size(); i++)
+                n *= problem.freeSizeA(i);
+            for(size_t i = 0; i < problem.freeIndicesB().size(); i++)
+                n *= problem.freeSizeB(i);
+            for(size_t i = 0; i < problem.batchIndices().size(); i++)
+                n *= problem.batchSize(i);
+            items += n;
+            if(problem.freeSizeA(0) % 4 != 0
+               && DataTypeInfo::Get(problemType.aType).elementSize
+                      < DataTypeInfo::Get(rocisa::DataType::Double).elementSize)
+                not4 = true;
+            if(problem.freeSizeA(0) % 2 != 0)
+                not2 = true;
+        }
+        size_t vw = items <= 2048 ? 1 : !not4 ? 4 : !not2 ? 2 : 1;
+        return postGsuWorkGroupSize(
+            &hardware, sizeMapping.globalSplitUPGR, CeilDivide(items, vw), gsu);
+    }
+
     template <bool T_Debug, typename KA>
     KernelInvocation ContractionSolution::generateOutputConversionCallGroupedGemm(
         std::vector<ContractionSolution::Problem> const& problems,
@@ -4667,7 +4736,7 @@ namespace TensileLite
 
             rv.args.reserve(512, 64);
 
-            rv.workGroupSize.x = 256;
+            rv.workGroupSize.x = outputConversionWorkGroupSize(problems, hardware);
             rv.workGroupSize.y = 1;
             rv.workGroupSize.z = 1;
 
@@ -4725,7 +4794,8 @@ namespace TensileLite
     KernelInvocation ContractionSolution::updateUserArgsOutputConversionCallGroupedGemm(
         std::vector<ContractionSolution::Problem> const& problems,
         const void*                                      userArgs,
-        const void*                                      workspace) const
+        const void*                                      workspace,
+        Hardware const&                                  hardware) const
     {
         KernelInvocation rv;
         uint32_t         previousArgsSpaceOffsetInByte = 0;
@@ -4737,7 +4807,7 @@ namespace TensileLite
 
         size_t vw = 1;
 
-        rv.workGroupSize.x = 256;
+        rv.workGroupSize.x = outputConversionWorkGroupSize(problems, hardware);
         rv.workGroupSize.y = 1;
         rv.workGroupSize.z = 1;
 
@@ -5483,11 +5553,19 @@ namespace TensileLite
            || launch.reduction == origami::reduction_t::parallel)
         {
             if(debug)
-                rv.push_back(generateOutputConversionCall<true>(
-                    problem, inputs, launch, autoGsuVal, gsuSettings.globalAccumulation));
+                rv.push_back(generateOutputConversionCall<true>(problem,
+                                                                inputs,
+                                                                launch,
+                                                                autoGsuVal,
+                                                                gsuSettings.globalAccumulation,
+                                                                &hardware));
             else
-                rv.push_back(generateOutputConversionCall<false>(
-                    problem, inputs, launch, autoGsuVal, gsuSettings.globalAccumulation));
+                rv.push_back(generateOutputConversionCall<false>(problem,
+                                                                 inputs,
+                                                                 launch,
+                                                                 autoGsuVal,
+                                                                 gsuSettings.globalAccumulation,
+                                                                 &hardware));
         }
 
         // The reduction of A is done in ConversionKernel when GSU > 1 in MultipleBuffer mode
@@ -5711,11 +5789,11 @@ namespace TensileLite
         if((sizeMapping.globalAccumulation && gsu > 1) && (sizeMapping.globalAccumulation != 3))
         {
             if(debug)
-                rv.push_back(
-                    updateUserArgsOutputConversionCallGroupedGemm<true>(problems, dUA, workspace));
+                rv.push_back(updateUserArgsOutputConversionCallGroupedGemm<true>(
+                    problems, dUA, workspace, hardware));
             else
-                rv.push_back(
-                    updateUserArgsOutputConversionCallGroupedGemm<false>(problems, dUA, workspace));
+                rv.push_back(updateUserArgsOutputConversionCallGroupedGemm<false>(
+                    problems, dUA, workspace, hardware));
         }
 
         return rv;
