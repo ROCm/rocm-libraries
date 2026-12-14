@@ -29,7 +29,7 @@ from rocisa.instruction import (
     BufferLoadB128,
     SAddCU32, SAddU32, SAddU64, SAndB32, SMaxI32, SMinU32, SMovB32, SMovB64, SMulI32,
     SNop, SOrB32, SSubI32, SSubU32, SXorB32,
-    SCBranchSCC1, SCmpEQU32, SCmpGeU32, SCmpLeU32, SCSelectB32, SEndpgm,
+    SCBranchSCC1, SCmpLtI32, SCmpEQU32, SCmpGeU32, SCmpLeU32, SCSelectB32, SEndpgm,
     SLShiftLeftB64, SLShiftRightB32,
     VAddU32, VAndB32, VCmpLtI32, VCmpXEqU32, VCndMaskB32,
     VLShiftLeftB32, VLShiftRightB32, VMovB32, VOrB32,
@@ -186,10 +186,19 @@ def emitSrdAdvance(module, tc, inc, writer, kernel=None, holdOnLastIter=False,
       module.add(SCSelectB32(dst=sgpr(tmpR), src0=sgpr(rlpLast), src1=sgpr(rlpDelta),
                              comment=f"{tc}: short final step, or the steady one"))
       src = tmpR
+    # Half the deltas move the SRD backwards. s_add_u32 of a negative value
+    # wraps the low word and sets carry, so the high word needs the sign
+    # extension, not 0 -- adding the carry instead walks the pointer 4 GiB
+    # forward. The canonical path never saw this: its advance is always +1 slice.
+    sgn = writer.sgprPool.checkOut(1, tag=f"rlpSign_{tc}", preventOverflow=False)
+    module.add(SCmpLtI32(src0=sgpr(src), src1=0, comment=f"{tc}: delta negative?"))
+    module.add(SCSelectB32(dst=sgpr(sgn), src0=-1, src1=0,
+                           comment=f"{tc}: sign extension for the high word"))
     module.add(SAddU32(dst=sgpr(f"Srd{tc}"), src0=sgpr(f"Srd{tc}"), src1=sgpr(src),
                        comment=f"{tc}: advance SRD by the RLP delta in {rlpDelta}"))
-    module.add(SAddCU32(dst=sgpr(f"Srd{tc}+1"), src0=sgpr(f"Srd{tc}+1"), src1=0,
-                        comment=f"{tc}: carry"))
+    module.add(SAddCU32(dst=sgpr(f"Srd{tc}+1"), src0=sgpr(f"Srd{tc}+1"), src1=sgpr(sgn),
+                        comment=f"{tc}: carry, sign-extended"))
+    writer.sgprPool.checkIn(sgn)
     _emitSrdLimitShrink(module, tc, inc, tightenLimit)
     return
 
@@ -197,10 +206,15 @@ def emitSrdAdvance(module, tc, inc, writer, kernel=None, holdOnLastIter=False,
     if rlpFirst:
       tmpF = writer.sgprPool.checkOut(1, tag=f"rlpFirst_{tc}", preventOverflow=False)
       _emitRlpFirst(module, writer, kernel, tc, rlpFirst, tmpF)
+      sgnF = writer.sgprPool.checkOut(1, tag=f"rlpSignF_{tc}", preventOverflow=False)
+      module.add(SCmpLtI32(src0=sgpr(tmpF), src1=0, comment=f"{tc}: advance negative?"))
+      module.add(SCSelectB32(dst=sgpr(sgnF), src0=-1, src1=0,
+                             comment=f"{tc}: sign extension for the high word"))
       module.add(SAddU32(dst=sgpr(f"Srd{tc}"), src0=sgpr(f"Srd{tc}"), src1=sgpr(tmpF),
                          comment=f"{tc}: RLP pre-loop advance"))
-      module.add(SAddCU32(dst=sgpr(f"Srd{tc}+1"), src0=sgpr(f"Srd{tc}+1"), src1=0,
-                          comment=f"{tc}: carry"))
+      module.add(SAddCU32(dst=sgpr(f"Srd{tc}+1"), src0=sgpr(f"Srd{tc}+1"), src1=sgpr(sgnF),
+                          comment=f"{tc}: carry, sign-extended"))
+      writer.sgprPool.checkIn(sgnF)
       _emitSrdLimitShrink(module, tc, inc, tightenLimit)
       writer.sgprPool.checkIn(tmpF)
       return
