@@ -32,6 +32,9 @@ SOFTWARE.
 // Scalar math shared by HOST and HIP kernel code. Vector types overload these names in their own
 // namespace-rpp headers (vfloat8 in rpp_cpu_pointwise.hpp), so generic code finds them by ADL.
 
+// Unrolled helpers that must not become out-of-line calls on arrays in memory.
+#define RPP_FORCE_INLINE RPP_HOST_DEVICE inline __attribute__((always_inline))
+
 namespace rpp {
 
 RPP_HOST_DEVICE inline float wmin(float a, float b) {

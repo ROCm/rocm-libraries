@@ -27,43 +27,109 @@ SOFTWARE.
 
 #include <cfloat>
 #include <cmath>
+#include <type_traits>
+#include <utility>
 
 #include "rpp_kernel_math.hpp"
 
-// Window ops shared by the HOST and HIP stencil drivers. An op maps a KxK window w, where w(i, j)
-// for i, j in [0, k) is a neighbour in the working range, to one working-range value. The window
-// yields float, or a vector type whose overloads of the w* helpers below are found by ADL.
+// KxK neighbourhood ops shared by the HOST and HIP stencil drivers, in the working range.
+//
+// A separable op (kSeparable) reduces each row of the window and then the row results, with the
+// same weights on both axes: finish(step(...step(first(x0, 0), x1, 1)...)). The drivers run it as
+// two passes, so k is a runtime value.
+//
+// A window op maps a window w, where w(i, j) for i, j in [0, W::kSize) is a neighbour, to one
+// value. kSize is a compile-time size, so the loops unroll and arrays stay in registers.
+//
+// Values are float or a vector type whose overloads of the w* helpers are found by ADL.
 
 namespace rpp {
 
 constexpr int kMaxStencilSize = 9;
 
+template <typename Op, typename = void>
+struct is_separable : std::false_type {};
+template <typename Op>
+struct is_separable<Op, std::void_t<decltype(Op::kSeparable)>> : std::true_type {};
+
+// Calls fn(std::integral_constant<int, K>) for k = K in 3/5/7/9.
+template <typename Fn>
+RPP_HOST_DEVICE auto with_kernel_size(int k, const Fn& fn) {
+    switch (k) {
+        case 3:
+            return fn(std::integral_constant<int, 3>{});
+        case 5:
+            return fn(std::integral_constant<int, 5>{});
+        case 7:
+            return fn(std::integral_constant<int, 7>{});
+        default:
+            return fn(std::integral_constant<int, 9>{});
+    }
+}
+
+template <typename Fn, int... I>
+RPP_FORCE_INLINE void static_for(const Fn& fn, std::integer_sequence<int, I...>) {
+    (fn(std::integral_constant<int, I>{}), ...);
+}
+
+// Calls fn(std::integral_constant<int, t>) for t in [0, N), unrolled.
+template <int N, typename Fn>
+RPP_FORCE_INLINE void static_for(const Fn& fn) {
+    static_for(fn, std::make_integer_sequence<int, N>{});
+}
+
 // The mean of the window; any k.
 struct BoxOp {
+    static constexpr bool kSeparable = true;
     int k;
-    template <typename W>
-    RPP_HOST_DEVICE auto operator()(const W& w) const {
-        auto acc = w(0, 0);
-        for (int i = 0; i < k; i++)
-            for (int j = i == 0 ? 1 : 0; j < k; j++) acc = acc + w(i, j);
+    template <typename V>
+    RPP_HOST_DEVICE V first(V v, int) const {
+        return v;
+    }
+    template <typename V>
+    RPP_HOST_DEVICE V step(V acc, V v, int) const {
+        return acc + v;
+    }
+    template <typename V>
+    RPP_HOST_DEVICE V finish(V acc) const {
         return acc * (1.0f / static_cast<float>(k * k));
     }
 };
 
 // Weight g[i] * g[j] at (i, j).
 struct SeparableOp {
+    static constexpr bool kSeparable = true;
     int k;
     float g[kMaxStencilSize];
-    template <typename W>
-    RPP_HOST_DEVICE auto operator()(const W& w) const {
-        auto acc = row(w, 0) * g[0];
-        for (int i = 1; i < k; i++) acc = acc + row(w, i) * g[i];
+    template <typename V>
+    RPP_HOST_DEVICE V first(V v, int i) const {
+        return v * g[i];
+    }
+    template <typename V>
+    RPP_HOST_DEVICE V step(V acc, V v, int i) const {
+        return acc + v * g[i];
+    }
+    template <typename V>
+    RPP_HOST_DEVICE V finish(V acc) const {
         return acc;
     }
-    template <typename W>
-    RPP_HOST_DEVICE auto row(const W& w, int i) const {
-        auto acc = w(i, 0) * g[0];
-        for (int j = 1; j < k; j++) acc = acc + w(i, j) * g[j];
+};
+
+// The minimum (Max false) or maximum of the window.
+template <bool Max>
+struct ExtremumOp {
+    static constexpr bool kSeparable = true;
+    int k;
+    template <typename V>
+    RPP_HOST_DEVICE V first(V v, int) const {
+        return v;
+    }
+    template <typename V>
+    RPP_HOST_DEVICE V step(V acc, V v, int) const {
+        return Max ? wmax(acc, v) : wmin(acc, v);
+    }
+    template <typename V>
+    RPP_HOST_DEVICE V finish(V acc) const {
         return acc;
     }
 };
@@ -75,43 +141,70 @@ struct ConvolveOp {
     const float* taps;
     template <typename W>
     RPP_HOST_DEVICE auto operator()(const W& w) const {
+        constexpr int K = W::kSize;
         auto acc = w(0, 0) * taps[0];
-        for (int i = 0; i < k; i++)
-            for (int j = i == 0 ? 1 : 0; j < k; j++) acc = acc + w(i, j) * taps[i * k + j];
+        static_for<K * K - 1>([&](auto u) {
+            constexpr int t = u + 1;
+            acc = acc + w(t / K, t % K) * taps[t];
+        });
         return acc * scale;
     }
 };
 
-// The minimum (Max false) or maximum of the window.
-template <bool Max>
-struct ExtremumOp {
-    int k;
-    template <typename W>
-    RPP_HOST_DEVICE auto operator()(const W& w) const {
-        auto acc = w(0, 0);
-        for (int i = 0; i < k; i++)
-            for (int j = i == 0 ? 1 : 0; j < k; j++)
-                acc = Max ? wmax(acc, w(i, j)) : wmin(acc, w(i, j));
-        return acc;
+// Orders a, b as min, max.
+template <typename V>
+RPP_FORCE_INLINE void min_max(V& a, V& b) {
+    const V lo = wmin(a, b);
+    b = wmax(a, b);
+    a = lo;
+}
+
+// A comparator network over pairs (P[0], P[1]), (P[2], P[3]), ...
+template <int... P>
+struct Network {
+    template <typename V>
+    RPP_FORCE_INLINE static void run(V* v) {
+        run(v, std::make_index_sequence<sizeof...(P) / 2>{});
+    }
+    template <typename V, std::size_t... I>
+    RPP_FORCE_INLINE static void run(V* v, std::index_sequence<I...>) {
+        constexpr int p[] = {P...};
+        (min_max(v[p[2 * I]], v[p[2 * I + 1]]), ...);
     }
 };
 
-// The middle value of the window, by selecting the smallest values in turn.
+// Leave the median of 9 and 25 values at index 4 and 12.
+using Median3Network = Network<1, 2, 4, 5, 7, 8, 0, 1, 3, 4, 6, 7, 1, 2, 4, 5, 7, 8, 0, 3, 5, 8, 4,
+                               7, 3, 6, 1, 4, 2, 5, 4, 7, 4, 2, 6, 4, 4, 2>;
+using Median5Network =
+    Network<1, 2, 0, 1, 1, 2, 4, 5, 3, 4, 4, 5, 0, 3, 2, 5, 2, 3, 1, 4, 1, 2, 3, 4, 7, 8, 6, 7, 7,
+            8, 10, 11, 9, 10, 10, 11, 6, 9, 8, 11, 8, 9, 7, 10, 7, 8, 9, 10, 0, 6, 4, 10, 4, 6, 2,
+            8, 2, 4, 6, 8, 1, 7, 5, 11, 5, 7, 3, 9, 3, 5, 7, 9, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 13,
+            14, 12, 13, 13, 14, 16, 17, 15, 16, 16, 17, 12, 15, 14, 17, 14, 15, 13, 16, 13, 14, 15,
+            16, 19, 20, 18, 19, 19, 20, 21, 22, 23, 24, 21, 23, 22, 24, 22, 23, 18, 21, 20, 23, 20,
+            21, 19, 22, 22, 24, 19, 20, 21, 22, 23, 24, 12, 18, 16, 22, 16, 18, 14, 20, 20, 24, 14,
+            16, 18, 20, 22, 24, 13, 19, 17, 23, 17, 19, 15, 21, 15, 17, 19, 21, 13, 14, 15, 16, 17,
+            18, 19, 20, 21, 22, 23, 24, 0, 12, 8, 20, 8, 12, 4, 16, 16, 24, 12, 16, 2, 14, 10, 22,
+            10, 14, 6, 18, 6, 10, 10, 12, 1, 13, 9, 21, 9, 13, 5, 17, 13, 17, 3, 15, 11, 23, 11, 15,
+            7, 19, 7, 11, 11, 13, 11, 12>;
+
+// The middle value of the window: sorting networks for 3x3 and 5x5, else repeated selection.
 struct MedianOp {
     int k;
     template <typename W>
     RPP_HOST_DEVICE auto operator()(const W& w) const {
-        decltype(w(0, 0)) v[kMaxStencilSize * kMaxStencilSize];
-        const int n = k * k;
-        for (int i = 0; i < k; i++)
-            for (int j = 0; j < k; j++) v[i * k + j] = w(i, j);
-        for (int i = 0; i <= n / 2; i++)
-            for (int j = i + 1; j < n; j++) {
-                const auto a = v[i], b = v[j];
-                v[i] = wmin(a, b);
-                v[j] = wmax(a, b);
-            }
-        return v[n / 2];
+        constexpr int K = W::kSize, N = K * K;
+        decltype(w(0, 0)) v[N];
+        static_for<N>([&](auto t) { v[t] = w(t / K, t % K); });
+        if constexpr (K == 3) {
+            Median3Network::run(v);
+        } else if constexpr (K == 5) {
+            Median5Network::run(v);
+        } else {
+            for (int i = 0; i <= N / 2; i++)
+                for (int j = i + 1; j < N; j++) min_max(v[i], v[j]);
+        }
+        return v[N / 2];
     }
 };
 
@@ -122,14 +215,15 @@ struct GradientOp {
     const float* gyTaps;
     template <typename W>
     RPP_HOST_DEVICE auto operator()(const W& w) const {
+        constexpr int K = W::kSize;
         auto gx = w(0, 0) * gxTaps[0];
         auto gy = w(0, 0) * gyTaps[0];
-        for (int i = 0; i < k; i++)
-            for (int j = i == 0 ? 1 : 0; j < k; j++) {
-                const auto v = w(i, j);
-                gx = gx + v * gxTaps[i * k + j];
-                gy = gy + v * gyTaps[i * k + j];
-            }
+        static_for<K * K - 1>([&](auto u) {
+            constexpr int t = u + 1;
+            const auto v = w(t / K, t % K);
+            gx = gx + v * gxTaps[t];
+            gy = gy + v * gyTaps[t];
+        });
         if (mode == 0) return gx;
         if (mode == 1) return gy;
         return wsqrt(gx * gx + gy * gy);
@@ -143,16 +237,17 @@ struct BilateralOp {
     float g[kMaxStencilSize];
     template <typename W>
     RPP_HOST_DEVICE auto operator()(const W& w) const {
-        const auto centre = w(k / 2, k / 2);
+        constexpr int K = W::kSize;
+        const auto centre = w(K / 2, K / 2);
         auto num = centre * 0.0f, den = centre * 0.0f;
-        for (int i = 0; i < k; i++)
-            for (int j = 0; j < k; j++) {
-                const auto v = w(i, j);
-                const auto d = v - centre;
-                const auto wt = wexp(d * d * -rangeScale) * (g[i] * g[j]);
-                num = num + wt * v;
-                den = den + wt;
-            }
+        static_for<K * K>([&](auto t) {
+            constexpr int i = t / K, j = t % K;
+            const auto v = w(i, j);
+            const auto d = v - centre;
+            const auto wt = wexp(d * d * -rangeScale) * (g[i] * g[j]);
+            num = num + wt * v;
+            den = den + wt;
+        });
         return num / den;
     }
 };

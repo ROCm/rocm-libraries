@@ -33,7 +33,7 @@ namespace {
 struct GradientHipParams {
     int k, mode;
     float gx[49], gy[49];
-    __device__ rpp::GradientOp operator()(int) const {
+    __host__ __device__ rpp::GradientOp operator()(int) const {
         return {k, mode, gx, gy};
     }
 };

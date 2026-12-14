@@ -30,7 +30,7 @@ namespace {
 struct GaussianHipParams {
     int k;
     const Rpp32f* stdDev;
-    __device__ rpp::SeparableOp operator()(int b) const {
+    __host__ __device__ rpp::SeparableOp operator()(int b) const {
         rpp::SeparableOp op{k, {}};
         rpp::gaussian_weights(k, stdDev[b], op.g);
         return op;

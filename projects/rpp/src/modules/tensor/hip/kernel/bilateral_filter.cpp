@@ -31,7 +31,7 @@ struct BilateralHipParams {
     int k;
     const Rpp32f* stdDevSpace;
     const Rpp32f* stdDevRange;
-    __device__ rpp::BilateralOp operator()(int b) const {
+    __host__ __device__ rpp::BilateralOp operator()(int b) const {
         rpp::BilateralOp op{k, rpp::bilateral_range_scale(stdDevRange[b]), {}};
         rpp::gaussian_weights(k, stdDevSpace[b], op.g);
         return op;

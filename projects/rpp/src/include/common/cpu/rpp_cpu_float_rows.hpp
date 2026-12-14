@@ -128,7 +128,31 @@ void for_each_row_buffered(int height, Rpp32u intraThreads, std::size_t rowFloat
                  [&](int y) { fn(y, buffers.data() + rowFloats * omp_get_thread_num()); });
 }
 
-// One image's ROI in the working range as float planes, padded by \`pad\` on every side with what
+// Reads ROI-local row y of src, as border B resolves it, into float planes row + c * planeSize,
+// with `pad` columns on each side holding what B reads there. row points at the first padding
+// column.
+template <BorderMode B, typename T>
+void load_padded_row(const T* roiSrc, PlaneSteps s, int channels, RoiXywh r, int pad, int y,
+                     float* row, std::ptrdiff_t planeSize) {
+    const int pitch = r.w + 2 * pad;
+    const int sy = resolve_index<B>(y, r.h);
+    if (sy < 0) {
+        for (int c = 0; c < channels; c++) std::fill_n(row + c * planeSize, pitch, 0.0f);
+        return;
+    }
+    load_row_planes(roiSrc + sy * s.h, s, channels, r.w, row + pad, planeSize);
+    for (int c = 0; c < channels; c++) {
+        float* rc = row + c * planeSize + pad;
+        for (int i = 1; i <= pad; i++) {
+            const int left = resolve_index<B>(-i, r.w);
+            const int right = resolve_index<B>(r.w - 1 + i, r.w);
+            rc[-i] = left < 0 ? 0.0f : rc[left];
+            rc[r.w - 1 + i] = right < 0 ? 0.0f : rc[right];
+        }
+    }
+}
+
+// One image's ROI in the working range as float planes, padded by `pad` on every side with what
 // border B reads there.
 template <BorderMode B>
 struct PaddedPlanes {
@@ -148,22 +172,8 @@ struct PaddedPlanes {
           data(planeSize * channels_) {
         const T* roiSrc = src + r.y0 * s.h + r.x0 * s.w;
         for_each_row(r.h + 2 * pad, intraThreads, [&](int py) {
-            float* row = data.data() + static_cast<std::ptrdiff_t>(py) * pitch;
-            const int sy = resolve_index<B>(py - pad, r.h);
-            if (sy < 0) {
-                for (int c = 0; c < channels; c++) std::fill_n(row + c * planeSize, pitch, 0.0f);
-                return;
-            }
-            load_row_planes(roiSrc + sy * s.h, s, channels, r.w, row + pad, planeSize);
-            for (int c = 0; c < channels; c++) {
-                float* rc = row + c * planeSize + pad;
-                for (int i = 1; i <= pad; i++) {
-                    const int left = resolve_index<B>(-i, r.w);
-                    const int right = resolve_index<B>(r.w - 1 + i, r.w);
-                    rc[-i] = left < 0 ? 0.0f : rc[left];
-                    rc[r.w - 1 + i] = right < 0 ? 0.0f : rc[right];
-                }
-            }
+            load_padded_row<B>(roiSrc, s, channels, r, pad, py - pad,
+                               data.data() + static_cast<std::ptrdiff_t>(py) * pitch, planeSize);
         });
     }
 

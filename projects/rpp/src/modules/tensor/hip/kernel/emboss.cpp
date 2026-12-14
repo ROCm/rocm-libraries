@@ -35,7 +35,7 @@ struct EmbossHipParams {
     int k;
     const Rpp32f* strength;
     float taps[rpp::kMaxStencilSize * rpp::kMaxStencilSize];
-    __device__ rpp::ConvolveOp operator()(int b) const {
+    __host__ __device__ rpp::ConvolveOp operator()(int b) const {
         return {k, fminf(strength[b], 2.0f), taps};
     }
 };
