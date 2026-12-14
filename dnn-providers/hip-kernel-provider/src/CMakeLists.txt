@@ -838,8 +838,10 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
             set(_lane_environment ${TEST_ENVIRONMENT})
             if(_name STREQUAL "rmsnorm")
                 set(_bundles RMSNorm RMSNormPointwise)
+                set(_yaml "${HIPKERNELPROVIDER_JITKC_RMSNORM_INTEGRATION_CATEGORIES_YAML}")
             elseif(_name MATCHES "^conv_fwd_")
                 set(_bundles ConvolutionFwd ConvolutionFwdPointwise)
+                set(_yaml "${HIPKERNELPROVIDER_JITKC_CONV_FWD_INTEGRATION_CATEGORIES_YAML}")
                 # The gfx11 WMMA accumulation sits slightly outside the SDK's "sum in float, round
                 # once" allowance for long-K half outputs: the conv_fwd_igemm_wmma cases that
                 # fail with lambda 0 need about 0.04 eps sigma. An engine allowance of 1 covers
@@ -847,11 +849,22 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
                 string(CONCAT _toml_trailer
                     "\n[conv_fwd_tolerance.half]\n"
                     "lambda = 1.0\n")
+                # Reference gap, not an engine defect (matches MIOPEN_ENGINE.toml): neither
+                # the GPU nor the CPU reference implements conv -> bias -> relu when the bias
+                # is the add's first operand with a half bias node. Remove when ALMIOPEN-3227 lands.
+                string(APPEND _toml_trailer
+                    "\n[[test_skips]]\n"
+                    "filters = [\"*_ConvolutionFwdPointwise_Variant2.*_f25first_*\"]\n"
+                    "reason  = \"conv -> bias -> relu with the bias as the add's first operand: "
+                    "engine executes it, but neither the GPU nor the CPU reference implements that "
+                    "operand order with a half bias node, so the case is unverifiable; reference "
+                    "gap tracked in ALMIOPEN-3227\"\n")
             else()
                 if(NOT HIPDNN_ENABLE_SDPA)
                     continue()
                 endif()
                 set(_bundles SdpaFwd SdpaFwdPlan)
+                set(_yaml "${HIPKERNELPROVIDER_JITKC_SDPA_FWD_INTEGRATION_CATEGORIES_YAML}")
                 set(_toml_static "${_jitkc_sdpa_static}")
                 string(CONCAT _toml_trailer
                     "\n[[validator_overrides]]\nfilters = [\"*_SdpaFwd*\"]\n"
@@ -885,7 +898,7 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
                 set(_category_args "")
                 if(HIPKERNELPROVIDER_YAML_CATEGORIZATION_ENABLED)
                     list(APPEND _category_args
-                        TEST_CATEGORIES_YAML "${HIPKERNELPROVIDER_JITKC_INTEGRATION_CATEGORIES_YAML}"
+                        TEST_CATEGORIES_YAML "${_yaml}"
                         INSTALL_TEST_FILE "${_shard_ctest}"
                         TEST_NAME_PREFIX ${PROJECT_NAME}-jitkc-${_name_dash}-${_arch}-external-integration)
                 endif()

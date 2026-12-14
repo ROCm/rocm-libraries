@@ -74,6 +74,15 @@ if(Python3_FOUND)
   add_test(NAME jitkc_check_gfx1250 COMMAND ${_py} ${_B}/tests/gfx1250/check_gfx1250.py ${CMAKE_BINARY_DIR})
   set_tests_properties(jitkc_check_gfx1250 PROPERTIES LABELS "nogpu" TIMEOUT 600
                        ENVIRONMENT "ROCM_PATH=${ROCM_PATH}")
+  # std's low-precision matrix atoms: every form compiles exactly where std documents it and declines elsewhere.
+  add_test(NAME jitkc_check_mma_lp COMMAND ${_py} ${_B}/tests/mma_lp/check_mma_lp.py ${CMAKE_BINARY_DIR})
+  set_tests_properties(jitkc_check_mma_lp PROPERTIES LABELS "nogpu" TIMEOUT 1200
+                       ENVIRONMENT "ROCM_PATH=${ROCM_PATH}")
+  # std.buffer / std.copy cache policies: the cache bits of the code object on every std target, equal to LLVM's own
+  # encoding of the policy's global-memory form; "default" is the policy-free code object (tests/std/cache_policy).
+  add_test(NAME jitkc_cache_policy COMMAND ${_py} ${_B}/tests/std/check_cache_policy.py ${CMAKE_BINARY_DIR})
+  set_tests_properties(jitkc_cache_policy PROPERTIES LABELS "nogpu" TIMEOUT 600
+                       ENVIRONMENT "ROCM_PATH=${ROCM_PATH}")
   # Device loop exits (while_, break_, continue_): every case on every target, layout, ISA, diagnostics.
   add_test(NAME jitkc_check_ctl COMMAND ${_py} ${_B}/tests/ctl/check_ctl.py ${CMAKE_BINARY_DIR})
   set_tests_properties(jitkc_check_ctl PROPERTIES LABELS "nogpu" TIMEOUT 600)
@@ -81,8 +90,28 @@ if(Python3_FOUND)
   # embedded std, jitkc key / bir.
   add_test(NAME jitkc_check_lang COMMAND ${_py} ${_B}/tests/lang/check_lang.py ${CMAKE_BINARY_DIR})
   set_tests_properties(jitkc_check_lang PROPERTIES LABELS "nogpu" TIMEOUT 600)
+  # Source-line tables (--debug-lines): the code unchanged, the key, and instructions at their jkl lines (plain, std,
+  # device functions) read back with the SDK's llvm-dwarfdump / llvm-objdump (without them: skipped).
+  find_program(JITKC_LLVM_DWARFDUMP llvm-dwarfdump HINTS ${_jitkc_llvm_libdir}/../bin ${ROCM_PATH}/lib/llvm/bin NO_DEFAULT_PATH)
+  set(_jitkc_llvm_bin)
+  if(JITKC_LLVM_DWARFDUMP)
+    get_filename_component(_jitkc_llvm_bin "${JITKC_LLVM_DWARFDUMP}" DIRECTORY)
+  endif()
+  add_test(NAME jitkc_debug_lines COMMAND ${_py} ${_B}/tests/debug_lines/check_debug_lines.py ${CMAKE_BINARY_DIR}
+                                          ${_jitkc_llvm_bin})
+  set_tests_properties(jitkc_debug_lines PROPERTIES LABELS "nogpu" TIMEOUT 600 SKIP_RETURN_CODE 77)
+  # Code objects name no build-machine path: no DT_RUNPATH / DT_RPATH, no absolute path, no SDK prefix (compile, line
+  # tables, jitkc hipdnn --aot).
+  get_filename_component(_jitkc_sdk_root "${_jitkc_llvm_libdir}/../../.." ABSOLUTE)
+  add_test(NAME jitkc_no_build_paths COMMAND ${_py} ${_B}/tests/reproducible/check_no_build_paths.py ${CMAKE_BINARY_DIR}
+                                             ${_jitkc_sdk_root} ${ROCM_PATH})
+  set_tests_properties(jitkc_no_build_paths PROPERTIES LABELS "nogpu" TIMEOUT 600)
   add_test(NAME jitkc_lds COMMAND ${_py} ${_B}/kb/tools/jitkc_lds.py --self-test)
   set_tests_properties(jitkc_lds PROPERTIES LABELS "nogpu" TIMEOUT 120)
+  # The LDS accesses std.lds prices are the ones the compiler emits: instruction forms and per-lane addresses
+  # (evaluated from the ISA, no GPU) of every priced access, on every target with an LDS model and a matrix atom.
+  add_test(NAME jitkc_check_lds_emitted COMMAND ${_py} ${_B}/tests/lds_emitted/check_lds_emitted.py ${CMAKE_BINARY_DIR})
+  set_tests_properties(jitkc_check_lds_emitted PROPERTIES LABELS "nogpu" TIMEOUT 600)
   # All of jitkc's C and C++ builds and behaves the same on every compiler and OS: no compiler extensions, platform
   # code only in the platform layer, the environment through its wrapper, no locale, no '/'-only paths, no C
   # runtime text for doubles; std's jkl uses only exact generation-time math (a scan; the proof is a Windows build).
@@ -109,6 +138,9 @@ if(Python3_FOUND)
   set_tests_properties(jitkc_fma_exact PROPERTIES LABELS "nogpu" TIMEOUT 300)
   add_test(NAME jitkc_target_regfile COMMAND ${_py} ${_B}/tests/unit/check_target_regfile.py ${CMAKE_BINARY_DIR})
   set_tests_properties(jitkc_target_regfile PROPERTIES LABELS "nogpu" TIMEOUT 600)
+  # ISA rules of golden.py / kernel_policy.py and isa_stats' MFMA operand counts, with planted violations
+  add_test(NAME jitkc_isa_rules COMMAND ${_py} ${_B}/tests/unit/check_isa_rules.py ${CMAKE_BINARY_DIR})
+  set_tests_properties(jitkc_isa_rules PROPERTIES LABELS "nogpu" TIMEOUT 600)
   # golden.py budgets over a stratified sample of knob vectors (not only the defaults)
   add_test(NAME jitkc_catalog_budgets COMMAND ${_py} ${_B}/tools/golden.py budgets ${CMAKE_BINARY_DIR} ${_K}
                                               --kernels rownorm,letarg,vadd --targets gfx942,gfx1151 --vectors sample:8)
@@ -145,7 +177,8 @@ if(WIN32)
     add_test(NAME jitkc_install_dlls
              COMMAND ${Python3_EXECUTABLE} ${_B}/tests/worker/check_install_win.py
                      ${CMAKE_COMMAND} ${CMAKE_BINARY_DIR} ${_K} ${CMAKE_BINARY_DIR}/ctest-install
-                     ${JITKC_LLVM_DLL} $<TARGET_FILE:amd_comgr>)
+                     ${JITKC_LLVM_DLL} $<TARGET_FILE:amd_comgr>
+                     $<$<BOOL:${JITKC_HIP_LIB}>:${JITKC_HIP_LIB}>)
     set_tests_properties(jitkc_install_dlls PROPERTIES LABELS "nogpu;worker" TIMEOUT 300)
   endif()
 else()

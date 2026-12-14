@@ -1,0 +1,21 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "lds_emitted",
+  "std": "1",
+  "kernel": "lds_emitted.jitkc",
+  "doc": "CPU-only probe of std.lds: one wave stages a rows x cols f16 tile into a std.lds layout (auto: derived from the target's LDS model; pad8: std.block.gemm's default) and reads every std.mma fragment back. The note lds_emitted records each priced access; tests/lds_emitted/check_lds_emitted.py compares it with the emitted ISA.",
+  "params": [
+    {"name": "a", "type": "ptr<f16,global>", "noalias": true, "readonly": true, "align": 16, "doc": "rows x cols row-major tile"},
+    {"name": "o", "type": "ptr<f16,global>", "noalias": true, "writeonly": true, "doc": "the fragments, one slot per (block, K step)"}
+  ],
+  "knobs": [
+    {"name": "layout", "type": "enum", "values": ["auto", "pad8"], "default": "auto"},
+    {"name": "rows", "type": "int", "values": [32, 64], "default": 32},
+    {"name": "cols", "type": "int", "values": [32, 64], "default": 64}
+  ],
+  "constraints": ["target.has_mfma || target.has_wmma"],
+  "launch": {
+    "workgroup": ["target.wave_size"],
+    "grid": ["1"]
+  }
+}

@@ -139,6 +139,9 @@ struct CompileRequest
     // With birOnly: the BIR text carries source locations, exact float constants and the artifact notes
     // (jitkc bir --locations).
     bool birLocations = false;
+    // Source-line tables in the code object (codegen::Options::debugLines; jitkc compile --debug-lines,
+    // JITKC_COMPILE_DEBUG_LINES, JITKC_DEBUG_LINES=1). Part of the content key when on.
+    bool debugLines = false;
 };
 
 // Compiles in this process (tests): prepareCompile with this process's toolchain, then compilePrepared.

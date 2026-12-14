@@ -453,7 +453,9 @@ Stage compilePrepared(const CompileRequest& req,
     const codegen::Options co{.target = req.target,
                               .keepLlvmText = req.emitLlvm,
                               .keepIsa = req.emitIsa,
-                              .kernargPreload = kernargPreloadFor(req.target)};
+                              .kernargPreload = kernargPreloadFor(req.target),
+                              .debugLines = req.debugLines,
+                              .debugFile = d.kernelFile};
     codegen::Output cg;
     const std::string cgErr = codegen::compile(k, co, cg);
     // Measurement aid (JITKC_PHASE_TIMES=1): one stderr line per compile with the BIR op count and the

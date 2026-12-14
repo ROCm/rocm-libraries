@@ -8,7 +8,12 @@ Counts, per kernel and per innermost loop body:
   `global.load.b128`, `buffer.load.b128`, `flat.store.b32`, ...; one key per address space),
   LDS loads and stores by width, s_waitcnt (by counter), barriers, cache invalidates,
   s_delay_alu, VOPD dual-issue pairs, scalar loads, VALU/SALU totals,
+  MFMA / SMFMAC operands by register file (`matrix.dst.agpr` / `.vgpr`, `matrix.srcc.agpr` / `.vgpr` / `.const`,
+  `matrix.srcab.agpr` / `.vgpr`: A and B counted separately) and AGPR moves (`accvgpr_read`, `accvgpr_write`,
+  `accvgpr_mov`; also counted in `valu`),
 and the resource lines the compiler prints (VGPR, SGPR, spills, scratch, LDS, occupancy).
+parse(path, text=True) also keeps each kernel's and loop's instructions as "mnemonic operands" strings (`text`),
+for the ISA rules of tools/golden.py.
 
 Usage:
   isa_stats.py kernel.s                 # JSON on stdout
@@ -64,12 +69,39 @@ def width_of(suffix):
     return suffix
 
 
+def reg_file(op):
+    """'agpr' / 'vgpr' / 'const' of one operand: a[0:15], acc5 -> agpr; v[0:1], v3 -> vgpr; anything else
+    (an inline constant, an SGPR) -> const."""
+    if re.match(r"^(a\[|a\d|acc)", op):
+        return "agpr"
+    if re.match(r"^v(\[|\d)", op):
+        return "vgpr"
+    return "const"
+
+
+def operands(ops):
+    """Top-level operands of an operand text, modifiers (cbsz:1, blgp:2, ...) dropped."""
+    return [
+        o.strip() for o in ops.split(",") if o.strip() and ":" not in o.split("[")[0]
+    ]
+
+
 def classify(mn, ops, c):
     """Adds one instruction (mnemonic + operand text) to counter c."""
     c["instructions"] += 1
     if MATRIX.match(mn):
         c["matrix"] += 1
         c["matrix." + mn] += 1
+        if (
+            "mfma" in mn
+        ):  # v_mfma_* / v_smfmac_*: dst, srcA, srcB, srcC (smfmac: index last)
+            o = operands(re.sub(r"\s+\w+:\S+", "", ops))
+            if len(o) >= 3:
+                c["matrix.dst." + reg_file(o[0])] += 1
+                for ab in o[1:3]:
+                    c["matrix.srcab." + reg_file(ab)] += 1
+            if len(o) >= 4:
+                c["matrix.srcc." + reg_file(o[3])] += 1
         return
     m = VMEM.match(mn)
     if m:
@@ -123,6 +155,13 @@ def classify(mn, ops, c):
     if mn.startswith(("s_cbranch", "s_branch")):
         c["branch"] += 1
         return
+    if mn.startswith("v_accvgpr_"):
+        c[
+            {
+                "v_accvgpr_read_b32": "accvgpr_read",
+                "v_accvgpr_write_b32": "accvgpr_write",
+            }.get(mn, "accvgpr_mov")
+        ] += 1
     if mn.startswith("v_"):
         c["valu"] += 1
         if "cvt" in mn:
@@ -132,8 +171,9 @@ def classify(mn, ops, c):
         c["salu"] += 1
 
 
-def parse(path):
-    """Returns {kernel: {"resources": {...}, "totals": Counter, "loops": [...]}}."""
+def parse(path, text=False):
+    """Returns {kernel: {"resources": {...}, "totals": {...}, "inner_loops": [{"label", "counts"}]}}; with text, also
+    "text" (the instructions as "mnemonic operands") on each kernel and loop."""
     kernels = OrderedDict()
     cur = None
     body = []  # (kind, value): ("label", name) or ("inst", mnemonic, operands)
@@ -233,11 +273,19 @@ def parse(path):
                 if b[0] == "inst":
                     classify(b[1], b[2], c)
             loop_stats.append({"label": label, "counts": dict(sorted(c.items()))})
+            if text:
+                loop_stats[-1]["text"] = [
+                    (b[1] + " " + b[2]).strip()
+                    for b in k["body"][lo : hi + 1]
+                    if b[0] == "inst"
+                ]
         out[name] = {
             "resources": k["resources"],
             "totals": dict(sorted(totals.items())),
             "inner_loops": loop_stats,
         }
+        if text:
+            out[name]["text"] = [(mn + " " + ops).strip() for _, mn, ops in insts]
     return out
 
 

@@ -40,7 +40,9 @@ RDNA section) and `kb/gpu/<target>.md` (on gfx942/gfx950 also `kb/gpu/cdna-commo
    matrix ops, LDS and global loads by width, waits, barriers, VALU; and VGPR, spills, LDS, occupancy.
 7. **Classify the bound** (`kb/playbooks/optimization-loop.md` §9): static and ablations on gfx11; on CDNA also
    counter ratios per MFMA (L2 read requests, LDS instructions, VALU/SALU per MFMA, MFMA busy, waits, bank
-   conflicts, L2 hit rate) from a run separate from timing.
+   conflicts, L2 hit rate) from a run separate from timing. To find which jkl line a hot or stalled instruction
+   came from, trace a build with line tables (`--debug-lines` or `JITKC_DEBUG_LINES=1`; the code is identical to
+   the shipped one): `kb/skills/jitkc-inspect` §4-5.
 
 ## Each round (at most ~6 rounds before re-planning)
 
@@ -59,7 +61,10 @@ RDNA section) and `kb/gpu/<target>.md` (on gfx942/gfx950 also `kb/gpu/cdna-commo
    shapes and regresses no other shape. A loss is still recorded with what it falsified.
 7. **Journal entry, second half**: after, decision (keep / drop / park) with the mechanism confirmed or
    falsified, follow-ups, KB pages used and gaps hit.
-8. Commit kept rounds with the numbers in the message, and the journal with them.
+8. Commit kept rounds with the numbers in the message, and the journal with them. When the win rests on an ISA
+   property (operands in AGPRs, no copies or `vmcnt(0)` in the hot loop, N MFMAs per loop, wide loads), add an ISA
+   rule for it to the kernel's `<kernel>.test.json` (`kb/policy/testing.md`) so a later change cannot lose it
+   silently; check it with `golden.py check BUILD ROOT --kernels <name>`.
 
 ## Stop conditions (write the reason and numbers in the report)
 

@@ -165,6 +165,20 @@ CASES = [
             ]
         },
     ),
+    # an LDS count above KMCNT's 5 bits: dscnt takes it as is, kmcnt saturates (not cut to its low bits)
+    (
+        "wait_wide",
+        "gfx1201",
+        {
+            "s": ["s_wait_dscnt 0x28", "s_wait_kmcnt 0x1f"],
+            "not_s": ["s_wait_kmcnt 0x28"],
+        },
+    ),
+    (
+        "wait_wide",
+        "gfx942",
+        {"diag": ["lgkm = 40 is more than the lgkm counter holds on gfx942 (15)"]},
+    ),
     # gfx1250 has gfx12's split counters except expcnt (and adds XCNT, which LLVM places itself)
     (
         "wait",

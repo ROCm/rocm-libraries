@@ -151,7 +151,7 @@ kernels/
 
 An algorithm directory holds the kernels that share it: a descriptor (`<name>.jitkcd.json`) and a kernel file
 (`<name>.jitkc`) per kernel, plus the kernel's own files beside them: its catalog of shipped variants, its test file
-(`<name>.test.json`: tolerance rows and resource budgets) and its recorded codegen statistics (`<name>.golden.json`).
+(`<name>.test.json`: tolerance rows, resource budgets and ISA rules) and its recorded codegen statistics (`<name>.golden.json`).
 The operation a kernel computes is not a kernel file: its descriptor names it, and the operation is defined once in
 the operation library (`ops/`); a `<name>.run.py` beside the descriptor defines an operation the library does not
 have. Adding or changing a kernel edits no shared file (see the

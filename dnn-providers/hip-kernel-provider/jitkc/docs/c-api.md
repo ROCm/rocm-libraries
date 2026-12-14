@@ -27,9 +27,13 @@ signature; a complete program is in [`examples/c_api_vecadd/main.c`](../examples
 - Strings returned through out-parameters live as long as the object that returned them.
 - A failing call can return a diagnostic through an optional `jitkcDiag_t**` argument. Pass `NULL` if you do not
   want it; otherwise destroy it with `jitkcDiagDestroy`.
+- File paths are UTF-8 strings on every platform, both ones you pass (`descriptorPath`, `stdDir`, `modulePaths`,
+  `workerPath`) and ones you get back (the `workerPath` from `jitkcContextJitAvailable`, paths in diagnostics). On
+  Windows a path that is not valid UTF-8 is read in the ANSI code page instead, so older ANSI callers keep working
+  for paths the code page can represent.
 - Option structs start with `structSize`. Set it to `sizeof` the struct and zero the rest; zero fields take the
   defaults. This lets the structs grow without breaking callers.
-- `jitkcApiVersion()` returns the API version (`JITKC_API_VERSION`, currently 7) and `jitkcBuildId()` the compiler
+- `jitkcApiVersion()` returns the API version (`JITKC_API_VERSION`, currently 9) and `jitkcBuildId()` the compiler
   build: `jitkc-<version>+<commit>`, the last commit that touched the jitkc sources, with `-dirty` when they were
   modified (or an id the packager set). The build identity is part of every content key, so two compiler builds never share
   keys.
@@ -87,7 +91,7 @@ The library uses the first of these that exists (**finding the worker**):
 | | Linux | Windows |
 |---|---|---|
 | Worker | `jitkc-worker`, in `<prefix>/lib` beside `libjitkc.so` | `jitkc-worker.exe`, in `<prefix>\bin` beside `jitkc.dll` and `jitkc.exe` |
-| Code generator libraries | `libLLVM` and comgr from the ROCm SDK, found through the worker's `RUNPATH`: the SDK directories the build linked against, and `$ORIGIN`-relative directories for an install into the SDK's own prefix | `LLVM-C.dll` and comgr (`amd_comgr<version>.dll`), delay-loaded and loaded by absolute path at start: from the executable's own directory, `<sdk>\bin` and `<sdk>\lib\llvm\bin` for `JITKC_ROCM_PATH` / `ROCM_PATH` / `HIP_PATH`, executable-relative SDK directories for relocated installs, then the build-time SDK DLL directories |
+| Code generator libraries | `libLLVM` and comgr from the ROCm SDK, found through the worker's `RUNPATH`: the SDK directories the build linked against, and `$ORIGIN`-relative directories for an install into the SDK's own prefix | `LLVM-C.dll` and comgr (`amd_comgr<version>.dll`), delay-loaded and loaded by absolute path at start: from the executable's own directory, `<sdk>\bin` and `<sdk>\lib\llvm\bin` for `JITKC_ROCM_PATH` / `ROCM_PATH` / `HIP_PATH`, executable-relative SDK directories for relocated installs, the SDK root of an already-loaded `amdhip64*.dll` in the host process (split Python wheel installs, via `JITKC_HOST_ROCM_PATH`), then the build-time SDK DLL directories |
 
 The worker never searches `PATH` or `LD_LIBRARY_PATH` for these libraries, so an older copy elsewhere on the
 system (for example an `amd_comgr.dll` in `System32`) is never loaded in their place. On Windows, if a DLL is
@@ -101,10 +105,12 @@ missing from every directory, the worker exits at once and writes the directorie
   reaches the channel.
 - The worker gets a reduced environment: `HOME`, the temporary-directory and locale variables, `ROCM_PATH`
   and `HIP_PATH` (on Windows also `PATH`, `SystemRoot`, `USERPROFILE` and the other variables a Windows process
-  needs), and every `JITKC_*` variable, plus `AMD_COMGR_CACHE=0`: comgr, which links each code object, runs
-  without its cache. Everything else, including `PATH` on Linux, `LD_LIBRARY_PATH`, `LD_PRELOAD` and every
-  `AMD_COMGR_*` variable you set, stays in your process. To pass more variables to the worker (for example `LD_DEBUG` while debugging), list their names in
-  `JITKC_WORKER_ENV_PASS`, separated by commas.
+  needs), and every `JITKC_*` variable except `JITKC_HOST_ROCM_PATH` (which is stripped from the host
+  environment—even if listed in `JITKC_WORKER_ENV_PASS`—and populated internally on Windows from the host's
+  already-loaded HIP runtime), plus `AMD_COMGR_CACHE=0`: comgr, which links each code object, runs without its
+  cache. Everything else, including `PATH` on Linux, `LD_LIBRARY_PATH`, `LD_PRELOAD` and every
+  `AMD_COMGR_*` variable you set, stays in your process. To pass more variables to the worker (for example
+  `LD_DEBUG` while debugging), list their names in `JITKC_WORKER_ENV_PASS`, separated by commas.
 
 ## 2. Loading a kernel
 
@@ -204,6 +210,7 @@ memset(&co, 0, sizeof co);
 co.structSize = sizeof co;
 co.fusionJson = NULL;                  /* or a fusion request, below */
 co.emit = 0;                           /* or JITKC_EMIT_BIR | JITKC_EMIT_LLVM | JITKC_EMIT_ISA */
+co.flags = 0;                          /* or JITKC_COMPILE_DEBUG_LINES */
 jitkcArtifact_t* art;
 jitkcStatus_t s = jitkcCompile(ctx, k, kn, "gfx1151", &co, &art, &d);
 ```
@@ -215,6 +222,15 @@ jitkcStatus_t s = jitkcCompile(ctx, k, kn, "gfx1151", &co, &art, &d);
 - **Emit** keeps intermediate text in the artifact: the BIR, the optimized LLVM IR, or the ISA (the code
   object's code; `docs/cli.md`, `--emit`). Read it with `jitkcArtifactText(art, "bir" | "llvm" | "isa")`. Compiles
   that emit text bypass the in-process cache; the text never changes the code object or its key.
+- **Source-line tables.** `JITKC_COMPILE_DEBUG_LINES` in `flags` (or `JITKC_DEBUG_LINES=1` in the environment of
+  the process that calls `jitkcCompile`) adds DWARF `.debug_*` sections that map each instruction to the kernel-file
+  line, and the module line, that built it, for thread trace and PC sampling (`rocprofv3 --att`) and
+  `llvm-objdump --line-numbers`. The code is unchanged; the content key differs. File names in the tables are the
+  relative names the kernel and its modules have (`vector_add.jitkc`, `std/math.lua`), under the compilation
+  directory `.`.
+  [`kb/skills/jitkc-inspect`](../kb/skills/jitkc-inspect/SKILL.md) describes the use. Unknown `flags` bits are
+  `JITKC_STATUS_INVALID_ARGUMENT`. `flags` is new in API version 9; a `structSize` that ends before it means no
+  flags.
 - **Fusion request.** Kernels declare *hooks* in their descriptor: points where pointwise operations may be
   applied to an input after it is loaded (prologues) or to an output before it is stored (epilogues). A fusion
   request attaches a chain of operations to a hook and may add parameters. For example, on `vector_add`'s

@@ -6,7 +6,7 @@
   check_kernel_tree.py ROOT [--path-base DIR]...
 
 1. Per-kernel files sit beside their descriptor: every <name>.run.py (run file), <name>.golden.json (resource
-   goldens), <name>.test.json (budgets and tolerances) and <name>.cases.json (jitkc-tools run cases, run_cases.py)
+   goldens), <name>.test.json (budgets, ISA rules and tolerances) and <name>.cases.json (jitkc-tools run cases, run_cases.py)
    has a <name>.jitkcd.json in the same directory.
 2. Every kernel file (*.jitkc) is the kernel of some descriptor in the tree.
 3. Every <name>.test.json is valid (kb/tools/kernel_policy.py).

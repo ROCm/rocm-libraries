@@ -47,7 +47,9 @@ kernels in `B/kernels/` are optional extra examples.
    ```
    Check: no spills, expected load/store widths, expected WMMA count, sane VGPRs. The resource budget default is
    no scratch and no spills (`kb/policy/budgets.json`); a kernel that legitimately needs more records its limits
-   per target, with a `why`, in `<name>.test.json` beside the descriptor ("budgets"), never in a shared file. Compile every dtype and the
+   per target, with a `why`, in `<name>.test.json` beside the descriptor ("budgets"), never in a shared file. A
+   property of the instructions the kernel relies on (wide loads, the MFMA / WMMA count per K loop, no scratch
+   traffic) becomes an ISA rule in the same file ("isa"; `kb/policy/testing.md`). Compile every dtype and the
    knob extremes (`--knob`), plus `--target gfx11-generic` (and gfx942/gfx950 when the kernel claims CDNA).
 5. **Test** `B/kernels/<family>/tests/test_<name>.cpp` (call sequence and the reusable harness `tests/common/rowwise_test_util.h`:
    `kb/language/c-api.md`; `kernels/norm/tests/test_rmsnorm.cpp` is a complete example): load the descriptor through the C API,

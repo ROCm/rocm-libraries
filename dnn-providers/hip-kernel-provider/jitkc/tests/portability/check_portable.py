@@ -47,7 +47,7 @@ FORMAT_SCOPE = ("src/", "include/", "tools/", "tests/jkl/")
 # The platform layer: the files that may hold POSIX or Windows code, each inside its platform's #if.
 PLATFORM_FILES = {
     "include/jitkc/jitkc.h": "JITKC_API: __declspec on Windows",
-    "src/core/env.h": "jitkc::getEnv: _dupenv_s under the MSVC runtime",
+    "src/core/env.h": "jitkc::getEnv: Win32 GetEnvironmentVariableW on Windows",
     "src/worker/process.h": "the process layer's interface",
     "src/worker/process.cpp": "the process layer: spawning, pipes, Job Objects / rlimits, exit statuses",
     "src/codegen/toolchain.cpp": "finding the loaded LLVM and comgr (dladdr / EnumProcessModules)",
@@ -62,8 +62,7 @@ PLATFORM_FILES = {
 # file -> {substring of the line: reason}; the line is exempt from every rule.
 ALLOWED = {
     "src/core/env.h": {
-        "std::getenv(name)": "the wrapper itself (non-MSVC branch)",
-        "_dupenv_s(&v, &n, name)": "the wrapper itself (MSVC branch)",
+        "std::getenv(name)": "the wrapper itself (non-Windows branch)",
     },
     "tests/worker/test_platform.h": {
         "_putenv_s(name": "the tests' setEnv / unsetEnv wrapper (Windows branch)",

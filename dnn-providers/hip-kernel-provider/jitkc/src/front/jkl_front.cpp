@@ -906,7 +906,9 @@ void emitWait(jkl_State* l, int64_t vm, int64_t lgkm, int64_t exp, int64_t vs)
         w("loadcnt", vm);
         w("storecnt", vs);
         w("dscnt", lgkm);
-        w("kmcnt", lgkm);
+        // KMCNT is 5 bits (S_WAIT_KMCNT reads SIMM16[4:0], RDNA4 ISA sec. 16.5): a larger count would be cut to its
+        // low bits (40 waits for 8). The counter never exceeds 31, so a wait for at most 32..63 is a wait for 31.
+        w("kmcnt", lgkm < 0 ? lgkm : std::min<int64_t>(lgkm, 31));
         // gfx1250 has no export counter (s_wait_expcnt does not exist there; a compute kernel exports nothing),
         // so an exp wait is satisfied as is.
         if(std::string(t->wmmaLayout) != "gfx1250")

@@ -3,12 +3,12 @@
 # SPDX-License-Identifier: MIT
 """Installed Windows jitkc and jitkc-worker load LLVM-C.dll and comgr with no env search path.
 
-  check_install_win.py <cmake> <build-dir> <kernels-dir> <scratch-dir> <llvm-dll> <comgr-dll>
+  check_install_win.py <cmake> <build-dir> <kernels-dir> <scratch-dir> <llvm-dll> <comgr-dll> [hip-lib-or-dll]
 
 Checks:
-1. `cmake --install` installs jitkc.exe and jitkc-worker.exe; with ROCM_PATH / HIP_PATH /
-   JITKC_ROCM_PATH unset, SDK dirs stripped from PATH, and decoy 0-byte DLLs in CWD, installed
-   jitkc.exe compiles a kernel (via build-time JITKC_DEFAULT_DLL_DIRS; never CWD or PATH).
+1. `cmake --install` installs jitkc.exe, jitkc-worker.exe, and jitkc.dll; with ROCM_PATH /
+   HIP_PATH / JITKC_ROCM_PATH unset, SDK dirs stripped from PATH, and decoy 0-byte DLLs in CWD,
+   installed jitkc.exe compiles a kernel (via build-time JITKC_DEFAULT_DLL_DIRS; never CWD or PATH).
 2. In a relocated SDK prefix (<prefix>/bin/{jitkc.exe,jitkc-worker.exe,jitkc.dll,<comgr>} and
    <prefix>/lib/llvm/bin/LLVM-C.dll) with no env vars, jitkc.exe compiles a kernel.
 3. Corrupting <prefix>/lib/llvm/bin/LLVM-C.dll causes both jitkc.exe and jitkc-worker.exe to fail
@@ -16,6 +16,10 @@ Checks:
    defaults).
 4. Setting JITKC_ROCM_PATH to an SDK with a corrupt LLVM-C.dll overrides both relative and
    build-time directories.
+5. In a simulated split-wheel layout (<split_libs>/bin/hipdnn_plugins/engines/{jitkc.dll,
+   jitkc-worker.exe} and sibling <split_core>/{bin/{amdhip64*.dll,<comgr>},lib/llvm/bin/LLVM-C.dll}),
+   preloading <split_core>/bin/amdhip64*.dll forwards <split_core> as JITKC_HOST_ROCM_PATH ahead of
+   build-time defaults, stripping any stale or empty inherited JITKC_HOST_ROCM_PATH.
 """
 import os
 import shutil
@@ -24,7 +28,13 @@ import sys
 
 
 def scrubbed_env(sdk_dll_names):
-    drop = {"ROCM_PATH", "HIP_PATH", "JITKC_ROCM_PATH", "JITKC_WORKER_PATH"}
+    drop = {
+        "ROCM_PATH",
+        "HIP_PATH",
+        "JITKC_ROCM_PATH",
+        "JITKC_HOST_ROCM_PATH",
+        "JITKC_WORKER_PATH",
+    }
     env = {k: v for k, v in os.environ.items() if k.upper() not in drop}
     path_key = next((k for k in env if k.upper() == "PATH"), "PATH")
     kept = []
@@ -52,15 +62,15 @@ def run(cmd, env=None, cwd=None):
 
 
 def main():
-    if len(sys.argv) != 7:
+    if len(sys.argv) not in (7, 8):
         sys.exit(
             "usage: check_install_win.py <cmake> <build-dir> <kernels-dir> <scratch-dir> "
-            "<llvm-dll> <comgr-dll>"
+            "<llvm-dll> <comgr-dll> [hip-lib-or-dll]"
         )
     cmake, build, kernels, scratch, llvm_dll, comgr_dll = sys.argv[1:7]
+    hip_hint = sys.argv[7] if len(sys.argv) == 8 else ""
     llvm_name = os.path.basename(llvm_dll)
     comgr_name = os.path.basename(comgr_dll)
-
     shutil.rmtree(scratch, ignore_errors=True)
     os.makedirs(scratch, exist_ok=True)
     prefix = os.path.join(scratch, "prefix")
@@ -73,9 +83,10 @@ def main():
     jitkc = find_first(prefix, "jitkc.exe")
     worker = find_first(prefix, "jitkc-worker.exe")
     jitkc_dll = find_first(prefix, "jitkc.dll")
-    if not jitkc or not worker:
+    if not jitkc or not worker or not jitkc_dll:
         sys.exit(
-            f"FAIL: jitkc.exe ({jitkc!r}) or jitkc-worker.exe ({worker!r}) not installed"
+            f"FAIL: jitkc.exe ({jitkc!r}), jitkc-worker.exe ({worker!r}), or "
+            f"jitkc.dll ({jitkc_dll!r}) not installed"
         )
 
     # Install prefix does not bundle the SDK DLLs beside jitkc.exe.
@@ -187,6 +198,156 @@ def main():
         )
     print("JITKC_ROCM_PATH takes precedence over relative and build-time dirs")
 
+    # 5. Split-wheel layout: jitkc.dll and jitkc-worker.exe live under <libs>/bin/hipdnn_plugins/engines
+    #    while amdhip64*.dll, comgr and LLVM-C.dll live under sibling <core>/. With no ROCM_PATH/HIP_PATH/
+    #    JITKC_ROCM_PATH, preloading <core>/bin/amdhip64*.dll in the host forwards <core> as a fallback
+    #    SDK root ahead of build-time defaults.
+    comgr_dir = os.path.dirname(comgr_dll)
+    hip_search_dirs = []
+    if hip_hint:
+        if hip_hint.lower().endswith(".dll") and os.path.isfile(hip_hint):
+            hip_dll = hip_hint
+        else:
+            hip_hint_dir = (
+                hip_hint if os.path.isdir(hip_hint) else os.path.dirname(hip_hint)
+            )
+            hip_search_dirs.append(
+                os.path.normpath(os.path.join(hip_hint_dir, "..", "bin"))
+            )
+            hip_search_dirs.append(hip_hint_dir)
+            hip_dll = ""
+    else:
+        hip_dll = ""
+    hip_search_dirs.append(comgr_dir)
+    hip_search_dirs.append(
+        os.path.normpath(
+            os.path.join(os.path.dirname(llvm_dll), "..", "..", "..", "bin")
+        )
+    )
+    if not hip_dll:
+        for d in hip_search_dirs:
+            if not os.path.isdir(d):
+                continue
+            for cand in sorted(os.listdir(d), reverse=True):
+                low = cand.lower()
+                if low.startswith("amdhip64") and low.endswith(".dll"):
+                    hip_dll = os.path.join(d, cand)
+                    break
+            if hip_dll:
+                break
+    if not hip_dll:
+        sys.exit(
+            f"FAIL: amdhip64*.dll not found in {hip_search_dirs} for split-wheel check 5"
+        )
+    hip_dir = os.path.dirname(hip_dll)
+    split_libs_eng = os.path.join(
+        scratch, "split_libs", "bin", "hipdnn_plugins", "engines"
+    )
+    split_core = os.path.join(scratch, "split_core")
+    split_core_bin = os.path.join(split_core, "bin")
+    split_core_llvm_bin = os.path.join(split_core, "lib", "llvm", "bin")
+    os.makedirs(split_libs_eng, exist_ok=True)
+    os.makedirs(split_core_bin, exist_ok=True)
+    os.makedirs(split_core_llvm_bin, exist_ok=True)
+    for src in (jitkc_dll, worker):
+        shutil.copyfile(src, os.path.join(split_libs_eng, os.path.basename(src)))
+    core_bin_files = [comgr_dll, hip_dll]
+    for d in dict.fromkeys((comgr_dir, hip_dir)):
+        for cand in sorted(os.listdir(d)):
+            low = cand.lower()
+            if low.startswith("rocm_kpack") and low.endswith(".dll"):
+                core_bin_files.append(os.path.join(d, cand))
+    for src in core_bin_files:
+        shutil.copyfile(src, os.path.join(split_core_bin, os.path.basename(src)))
+    split_core_llvm = os.path.join(split_core_llvm_bin, llvm_name)
+    shutil.copyfile(llvm_dll, split_core_llvm)
+
+    probe_script = (
+        "import ctypes, os, sys\n"
+        "os.add_dll_directory(os.path.dirname(sys.argv[1]))\n"
+        "ctypes.WinDLL(sys.argv[1])\n"
+        "lib = ctypes.CDLL(sys.argv[2])\n"
+        "lib.jitkcContextCreate.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]\n"
+        "lib.jitkcContextCreate.restype = ctypes.c_int\n"
+        "lib.jitkcContextJitAvailable.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_char_p), ctypes.POINTER(ctypes.c_void_p)]\n"
+        "lib.jitkcContextJitAvailable.restype = ctypes.c_int\n"
+        "lib.jitkcDiagMessage.argtypes = [ctypes.c_void_p]\n"
+        "lib.jitkcDiagMessage.restype = ctypes.c_char_p\n"
+        "lib.jitkcDiagDestroy.argtypes = [ctypes.c_void_p]\n"
+        "lib.jitkcContextDestroy.argtypes = [ctypes.c_void_p]\n"
+        "ctx = ctypes.c_void_p()\n"
+        "assert lib.jitkcContextCreate(None, ctypes.byref(ctx)) == 0\n"
+        "wp = ctypes.c_char_p()\n"
+        "diag = ctypes.c_void_p()\n"
+        "st = lib.jitkcContextJitAvailable(ctx, ctypes.byref(wp), ctypes.byref(diag))\n"
+        "msg = lib.jitkcDiagMessage(diag).decode('utf-8', 'replace') if diag else ''\n"
+        "if diag: lib.jitkcDiagDestroy(diag)\n"
+        "print('STATUS', st, 'WORKER', (wp.value or b'').decode('utf-8', 'replace'), 'DIAG', msg)\n"
+        "lib.jitkcContextDestroy(ctx)\n"
+        "sys.exit(0 if st == 0 else 1)\n"
+    )
+    split_env = scrubbed_env([llvm_name, comgr_name, os.path.basename(hip_dll)])
+    split_hip = os.path.join(split_core_bin, os.path.basename(hip_dll))
+    split_jitkc = os.path.join(split_libs_eng, os.path.basename(jitkc_dll))
+
+    # 5a. Valid split core: host preloads split_core/bin/amdhip64*.dll -> worker starts cleanly.
+    r = run(
+        [sys.executable, "-c", probe_script, split_hip, split_jitkc],
+        env=split_env,
+        cwd=cwd_decoy,
+    )
+    if r.returncode != 0 or "split_libs" not in (r.stdout + r.stderr).lower():
+        print(r.stdout + r.stderr)
+        sys.exit("FAIL: split-wheel worker did not start with host-preloaded amdhip64")
+
+    # 5b. Pre-existing stale or empty JITKC_HOST_ROCM_PATH in the host environment must be
+    #     stripped so the host's loaded amdhip64*.dll SDK root always wins.
+    for label, bad_val in (("stale", reloc_bad), ("empty", "")):
+        env_bad_host_root = dict(split_env)
+        env_bad_host_root["JITKC_HOST_ROCM_PATH"] = bad_val
+        r = run(
+            [sys.executable, "-c", probe_script, split_hip, split_jitkc],
+            env=env_bad_host_root,
+            cwd=cwd_decoy,
+        )
+        if r.returncode != 0 or "split_libs" not in (r.stdout + r.stderr).lower():
+            print(r.stdout + r.stderr)
+            sys.exit(
+                f"FAIL: inherited {label} JITKC_HOST_ROCM_PATH was not stripped in split-wheel check"
+            )
+
+    # 5c. Corrupt split_core/lib/llvm/bin/LLVM-C.dll: proves host-loaded HIP SDK root ran
+    #     ahead of build-time JITKC_DEFAULT_DLL_DIRS (which still holds a valid LLVM-C.dll),
+    #     and cannot be bypassed by an inherited JITKC_HOST_ROCM_PATH pointing at a valid SDK.
+    with open(split_core_llvm, "wb") as f:
+        f.write(b"x")
+    env_valid_stale_root = dict(split_env)
+    env_valid_stale_root["JITKC_HOST_ROCM_PATH"] = reloc
+    env_empty_host_root = dict(split_env)
+    env_empty_host_root["JITKC_HOST_ROCM_PATH"] = ""
+    for label, run_env in (
+        ("unset", split_env),
+        ("stale-valid", env_valid_stale_root),
+        ("empty", env_empty_host_root),
+    ):
+        r = run(
+            [sys.executable, "-c", probe_script, split_hip, split_jitkc],
+            env=run_env,
+            cwd=cwd_decoy,
+        )
+        combined = r.stdout + r.stderr
+        if (
+            r.returncode == 0
+            or "split_core" not in combined.lower()
+            or llvm_name.lower() not in combined.lower()
+        ):
+            print(combined)
+            sys.exit(
+                f"FAIL: host-loaded HIP SDK root ({label}) did not take precedence over build-time defaults"
+            )
+    print(
+        "host-loaded HIP SDK root resolves split-wheel DLLs ahead of build-time defaults"
+    )
     print("PASS")
     return 0
 

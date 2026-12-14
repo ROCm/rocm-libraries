@@ -5,6 +5,58 @@ One line per API change: `[major|minor|patch] module: change`. The library versi
 
 ## Unreleased
 
+- [minor] block.gemm (3), sched, target, mfma: the hot-loop schedule on every CDNA target. `sched = "auto"` gives the
+  main loop hints on gfx908, gfx90a, gfx942 and gfx950 from 1024 MMA issue cycles per wave and K tile (every measured
+  configuration there 0.98-1.42x of no hints); never on RDNA. std.sched.hotloop counts paired fragment reads in units
+  of two K steps (ds_read2 serves two steps) and issues the LDS stores right after the step's global loads.
+  std.mfma `issue_cycles` are the CDNA1 ones on gfx908 / gfx90a (twice gfx942's for 16-bit and i8 atoms).
+  `gemm.new{lds = "auto"}`: tile layouts from the LDS model (std.lds) instead of pad 8; default stays pad. Code
+  objects that set neither are unchanged.
+- [minor] lds (7), target: the LDS model has the pair and transposing classes the compiler emits on CDNA:
+  `read2_b64`, `read2st64_b64`, `write2_b64` (one pass per offset) and gfx950's `read_tr8_b64`, `read_tr4_b64`,
+  `read_tr6_b96` (UNVERIFIED until probed). `lds.layout_prices(fields, elem, accesses)` prices each access and joins
+  two 8-byte accesses with a lane-constant address difference into the ds_read2_b64 / ds_read2st64_b64 /
+  ds_write2_b64 LLVM forms (`layout_cost` sums it); `frag_access(W [, ksteps])` lists two K steps for 8-byte runs
+  by default, so `derive` sees those pairs. `swizzle = "auto"` can choose differently on CDNA for 8-byte fragments
+  (gfx950: XOR over pad 8, whose paired reads conflict).
+- [minor] mfma (3), wmma (4), mma, block.gemm: low-precision matrix atoms. std.mfma: fp8 / bf8 (A and B
+  independently, `opts.b`; FNUZ on gfx942, OCP on gfx950) at 32x32x16 / 16x16x32, i8 -> i32 (32x32x8, 16x16x16 on
+  gfx908 / gfx90a; 32x32x16, 16x16x32 on gfx942 / gfx950; 32x32x32, 16x16x64 on gfx950; 4x4x4 everywhere),
+  `mfma.scaled_atom{a, b, shape}` (gfx950 f8f6f4 with E8M0 scales, every fp8 / bf8 / fp6 / bf6 / fp4 pair), and
+  the cbsz / abid / blgp modifiers as `mods = {cbsz, abid, blgp}` with `M.blgp_src` / `A:a_src_block` (blgp on a
+  single-block shape declines on gfx942 / gfx950, where the instruction does not do the documented remap). std.wmma:
+  fp8 / bf8 on gfx12 (16x16x16) and gfx1250 (16x16x64, fp8 x fp8 16x16x128), iu8 / iu4 (i8, u8, i4, u4 per
+  operand) on gfx11 and gfx12 (iu4 also 16x16x32 on gfx12), `wmma.scaled_atom{a, b, block}` (gfx1250 scale /
+  scale16). Low-precision atoms carry `bits`, `lowp`, `b_math`, `runs(ln)` and `load_row(bp, rowbase, ln)`;
+  std.mma.atom passes `b` and `k`; std.block.gemm declines them. Every other atom's code is unchanged.
+- [minor] sched (3), pipeline (3), block.gemm (2), target (4), mfma, mma: hot-loop schedules derived from tile
+  geometry. `std.sched.hotloop{...}` turns one K tile's instruction counts (MMAs, fragment loads, global loads, LDS
+  stores) and the atom's issue cycles into a `jitkc.schedule` pattern (after rocKE / CK comp_v3: ds_read2 pairing,
+  ds_read issue cycles, reads per MFMA shadow). `std.pipeline.kloop{schedule = H}` makes each steady-state step a
+  fenced schedule region. `G:mainloop(..., {sched = "none" | "auto" | "hotloop"})` (default "none"; "auto" reads the
+  new std.target fact `sched_hotloop`, a rule set from measurement: gfx90a always, gfx942 from 1024 MMA issue cycles
+  per wave and K tile, never elsewhere; a register guard drops the hints when the pattern would not fit the
+  register file) and `G:hotloop(depth)`. std.mfma atoms carry
+  `issue_cycles` (optional std.mma contract field). Code objects that do not set `sched` are unchanged.
+- [minor] target (4): `lds()`: the target's LDS bank-conflict model (phase lane masks, conflict period, passes and
+  throughput floor per access class, each with its evidence label), one row per table target, gfx906 included;
+  `LDS_CLASSES`. Rows measured with the lds_banks probe (gfx906, gfx908, gfx90a, gfx942, gfx950, gfx1030, gfx1101,
+  gfx1150, gfx1151, gfx1200, gfx1201) are VERIFIED where every pattern fits.
+  kb/tools/jitkc_lds.py reads and gates the same rows. No code object changes.
+- [minor] lds (6): `layout{..., swizzle = "auto", elem, accesses}` derives the pad or XOR swizzle (vec,
+  rows_per_key) from the target's LDS model and the kernel's reads and writes (`L.derived` reports the choice, its
+  predicted cycles and its evidence label); `derive`, `layout_cost`, `cost`, `frag_access(W)`, `copy_access{...}`.
+  Code objects of layouts that do not use it are unchanged.
+- [patch] lds: `frag_base` / `load_frag` follow `rows_per_key` (they keyed the swizzle on row % chunks while
+  `offset` keys it on (row / rows_per_key) % chunks), and `load_frag` loads a run shorter than `vec` as one load
+  (it returned nothing). No kernel in this tree combines a fragment read with either case: code objects unchanged.
+- [minor] buffer (6), copy (3), target (5): named cache policies. `buffer.resource(base, n, {policy = ...})` and an
+  `opts = {policy = ...}` last argument on `load`, `load_partial`, `load_elem`, `store`, `store_partial`, `store_elem`
+  and `load_lds`; `copy.plan{policy = ...}` (modes "async", "dma", and "regs" from an rsrc). Policies `"default"` (no
+  bits), `"stream"` (LLVM's `!nontemporal` bits) and `"coherent"` (LLVM's relaxed agent-scope bits), per generation
+  from the new std.target fact `cache_policy` (gfx9 glc/slc, gfx942 / gfx950 sc0/sc1/nt, gfx10 / gfx11 glc/slc/dlc,
+  gfx12 / gfx1250 th/scope). Checked on every std target by tests/std/check_cache_policy.py. Code objects without a
+  policy, or with `"default"`, are unchanged.
 - [patch] buffer: `Resource:load_partial`'s dword loads take opaque offsets (as `store_partial`), so LLVM cannot merge
   them back into one straddling vector load on gfx1250. Other targets' code objects are unchanged.
 - [minor] buffer (5): `Resource:store_partial(off, v)` for a vector store that may straddle the end of the resource

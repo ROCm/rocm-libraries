@@ -54,11 +54,17 @@ JitkcArgs makeJitkcArgs();
 /// The target name jitkc compiles for: the device's processor without feature flags.
 std::string deviceJitkcTarget(const hipdnn_plugin_sdk::ingestor::MatchContext& context);
 
+/// Empty when jitkc can start a compile worker for the current environment (probed lazily via
+/// jitkcContextJitAvailable() using jitkc's worker search order and memoized per
+/// JITKC_WORKER_PATH), else the diagnostic naming every searched path or startup failure.
+std::string jitkcWorkerUnavailableReason();
+
 /// Empty when the UKD's knob vector serves @p problem on this device, else the reason.
 /// Never compiles. When @p requiresJit is true (a fused graph) or the entry is not prebuilt
-/// for this device, declines if no jitkc-worker binary is available or a previous worker spawn
-/// failed, and for an unfused JIT entry declines if its unfused compile failed earlier in this
-/// process. An unfused prebuilt entry needs no worker and is never declined by compile failures.
+/// for this device, checks jitkcWorkerUnavailableReason() (lazily probing via
+/// jitkcContextJitAvailable() and memoizing per JITKC_WORKER_PATH), and for an unfused JIT
+/// entry declines if its unfused compile failed earlier in this process. An unfused prebuilt
+/// entry needs no worker and never triggers a worker probe or declines on compile failures.
 std::string checkJitkcMatch(const hipdnn_plugin_sdk::ingestor::MatchContext& context,
                             const hipdnn_plugin_sdk::ingestor::KernelDefinition& kernel,
                             const jitkcArgs_t& problem,

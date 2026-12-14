@@ -1,0 +1,71 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+#
+# hip-kernel-provider jitkc external integration test categories: RMSNorm and fused
+# RMSNorm+pointwise bundles for jitkc:rmsnorm.
+#
+# Pinned to jitkc:rmsnorm via --test-engine. Engine pinning and support claims do the rest:
+# a claimed case the engine declines fails its lane, an unclaimed one it declines skips, and
+# an unclaimed one it accepts runs and is reported as unclaimed support.
+# No jitkc device test runs in quick or ffm-quick, so the lane registers standard,
+# comprehensive and full only. Tiers cascade: standard runs the quick_* and standard_*
+# bundles, comprehensive adds the comprehensive_* ones; only "full" runs the full-tier bundles.
+# Every category also carries the "jitkc" label, so a CI step can select or exclude the lanes.
+
+_common_excludes: &common_excludes
+  - "*DISABLED*"
+
+test_categories:
+  standard:
+    description: "Standard jitkc RMSNorm bundle coverage"
+    test_patterns:
+      - "quick_RMSNorm_*.*"
+      - "standard_RMSNorm_*.*"
+      - "quick_RMSNormPointwise_*.*"
+      - "standard_RMSNormPointwise_*.*"
+    exclude: *common_excludes
+    labels:
+      - "standard"
+      - "pr"
+      - "precheckin"
+      - "jitkc"
+
+  comprehensive:
+    description: "Comprehensive jitkc RMSNorm coverage: quick + standard + comprehensive-tier bundles"
+    test_patterns:
+      - "quick_RMSNorm_*.*"
+      - "standard_RMSNorm_*.*"
+      - "comprehensive_RMSNorm_*.*"
+      - "quick_RMSNormPointwise_*.*"
+      - "standard_RMSNormPointwise_*.*"
+      - "comprehensive_RMSNormPointwise_*.*"
+    exclude: *common_excludes
+    labels:
+      - "comprehensive"
+      - "nightly"
+      - "extended"
+      - "jitkc"
+
+  full:
+    description: "Full jitkc RMSNorm coverage"
+    test_patterns:
+      - "*_RMSNorm_*.*"
+      - "*_RMSNormPointwise_*.*"
+    exclude: *common_excludes
+    labels:
+      - "full"
+      - "all"
+      - "jitkc"
+
+# category_timeouts are CTest kill limits, set to 2x the tier's runtime budget
+# (standard ~30 min, comprehensive <= 60 min incl. standard; full has no budget) so a budget
+# overrun is a failure to investigate while ordinary run-to-run variance does not trip the
+# timeout. A plan build may JIT-compile (fused graphs, out-of-catalog knob vectors), which
+# the budgets include.
+execution_settings:
+  default_timeout: 300
+  timeout_multiplier: 1
+  category_timeouts:
+    standard: 3600
+    comprehensive: 7200
+    full: 14400

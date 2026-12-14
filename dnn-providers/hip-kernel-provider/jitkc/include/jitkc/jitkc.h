@@ -9,7 +9,9 @@
  *
  * Conventions: every call returns jitkcStatus_t; objects are opaque and owned by the caller until
  * destroyed; strings returned through out-params stay valid for the life of their owning object.
- * Failing calls optionally return a diagnostic (jitkcDiag_t) that the caller destroys.
+ * Failing calls optionally return a diagnostic (jitkcDiag_t) that the caller destroys. File paths
+ * passed in or returned (descriptorPath, stdDir, modulePaths, workerPath, diagnostics) are UTF-8 on
+ * every platform; on Windows a path that is not valid UTF-8 is read in the ANSI code page instead.
  */
 #ifndef JITKC_JITKC_H
 #define JITKC_JITKC_H
@@ -33,7 +35,10 @@ extern "C" {
 
 /* NOLINTNEXTLINE(modernize-macro-to-enum): public constant; clients may test it with #if */
 #define JITKC_API_VERSION \
-    7 /* 7: jitkcContextJitAvailable; the worker is also searched beside the executable and in the
+    9 /* 9: jitkcCompileOptions_t.flags, JITKC_COMPILE_DEBUG_LINES (source-line tables)
+                              8: on Windows, file paths in and out of the API are UTF-8 (they were the ANSI code page);
+                              a path that is not valid UTF-8 is still read in the ANSI code page
+                              7: jitkcContextJitAvailable; the worker is also searched beside the executable and in the
                               install directory
                               6: names follow hipDNN's C API style: jitkcCamelCase functions, jitkc*_t types,
                               JITKC_STATUS_* status codes, camelCase option fields
@@ -228,6 +233,16 @@ enum
     JITKC_EMIT_ISA = 1u << 2 /* keep the disassembly */
 };
 
+enum
+{
+    /* Source-line tables: the code object carries DWARF .debug_* sections that map each instruction to
+     * the kernel-file line (and, as an inline frame, the module line) that built it, for profilers'
+     * thread trace and PC sampling (rocprofv3 --att) and llvm-objdump --line-numbers. The code itself
+     * is unchanged; the content key differs. JITKC_DEBUG_LINES=1 in the environment sets it for every
+     * compile. */
+    JITKC_COMPILE_DEBUG_LINES = 1u << 0
+};
+
 typedef struct JitkcCompileOptions
 {
     size_t structSize; /* sizeof(jitkcCompileOptions_t) */
@@ -235,6 +250,7 @@ typedef struct JitkcCompileOptions
     /* Fusion request (schema jitkc.fusion/v0): pointwise chains attached to the hook points
      * the kernel's descriptor declares, plus any extra params they read. NULL = unfused. */
     const char* fusionJson;
+    uint32_t flags; /* JITKC_COMPILE_* bits (API version 9; a smaller structSize means 0) */
 } jitkcCompileOptions_t;
 
 /* target: a processor ("gfx1151", "gfx950") or generic target ("gfx11-generic").
@@ -255,7 +271,8 @@ JITKC_API void jitkcArtifactDestroy(jitkcArtifact_t* a);
 /* The content key jitkcCompile would give this request (the same 32 hex digits as jitkcArtifactKey), without
  * compiling: a consumer looks up its own persistent cache (jitkcArtifactLoad) before paying for a worker
  * round trip. The key covers the descriptor, kernel text, module token streams and the std version, knobs,
- * target, fusion request and the worker's toolchain; the emit flags do not change it. Learning the
+ * target, fusion request, line tables (JITKC_COMPILE_DEBUG_LINES or JITKC_DEBUG_LINES=1) and the worker's
+ * toolchain; the emit flags do not change it. Learning the
  * toolchain may start one compile worker once per process (no compile runs). Pre-codegen errors (unknown
  * target, knob domain, std pin) are returned as jitkcCompile returns them. key: at least JITKC_KEY_BYTES. */
 /* NOLINTNEXTLINE(modernize-macro-to-enum): public constant; clients may use it in #if and array bounds */

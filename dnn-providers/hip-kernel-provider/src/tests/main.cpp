@@ -313,6 +313,30 @@ int main(int argc, char** argv)
     }
 #endif
 
+#if defined(HIPDNN_ENGINE_JITKC) && defined(HIPKERNELPROVIDER_PLUGIN_ENGINE_RELDIR)
+    // hip_kernel_provider_tests installs under bin/ and links jitkc_client directly rather
+    // than through libhip_kernel_provider, so jitkc's module-relative lookup looks in bin/
+    // instead of the plugin engine directory where jitkc-worker ships. Probe the plugin
+    // engine directory relative to this executable and export JITKC_WORKER_PATH when found,
+    // without overriding a caller-supplied value.
+    if(hipdnn_data_sdk::utilities::getEnv("JITKC_WORKER_PATH").empty())
+    {
+        const auto pluginDir = hip_kernel_provider::testing::descriptorSetRoot(
+            HIPKERNELPROVIDER_PLUGIN_ENGINE_RELDIR);
+        if(!pluginDir.empty())
+        {
+            const auto workerPath
+                = pluginDir / hipdnn_data_sdk::utilities::getExecutableName("jitkc-worker");
+            std::error_code workerError;
+            if(std::filesystem::is_regular_file(workerPath, workerError) && !workerError)
+            {
+                hipdnn_data_sdk::utilities::setEnv("JITKC_WORKER_PATH",
+                                                   workerPath.string().c_str());
+            }
+        }
+    }
+#endif
+
     // Initialize test logging infrastructure to forward logs to std::cerr based
     // on the current environment HIPDNN_LOG_LEVEL value when this function is called.
     // NOTE: Logs are not routed to the backend by the recordingCallback returned here

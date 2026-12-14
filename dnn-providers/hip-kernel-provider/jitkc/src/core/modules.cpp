@@ -5,6 +5,7 @@
 #include "core/embedded_std.h"
 #include "core/input_limits.h"
 #include "core/line_endings.h"
+#include "worker/process.h"
 
 #include <algorithm>
 #include <nlohmann/json.hpp>
@@ -19,6 +20,7 @@ namespace jitkc
 {
 
 namespace fs = std::filesystem;
+namespace proc = jitkc::worker::proc;
 
 bool ModuleSet::usesStd() const
 {
@@ -323,7 +325,8 @@ std::string resolveModules(const std::string& code, const ModuleSearch& search, 
         }
         if(size > limits.module)
         {
-            over = inputLimitDiagnostic("module", "module file " + p.string(), size, limits.module);
+            over = inputLimitDiagnostic(
+                "module", "module file " + proc::pathToUtf8(p), size, limits.module);
             return false;
         }
         return readText(p, text);
@@ -348,14 +351,17 @@ std::string resolveModules(const std::string& code, const ModuleSearch& search, 
         }
         return {};
     };
+    // Search paths are UTF-8 (the C API's path convention), decoded once.
     const std::string stdDir = search.stdDir.empty() ? defaultStdDir() : search.stdDir;
     const bool embeddedStd = stdDir.empty();
+    const fs::path stdRoot = proc::pathFromUtf8(stdDir);
+    const fs::path bundleRoot = proc::pathFromUtf8(search.bundleDir);
     if(embeddedStd)
     {
         out.stdVersion
             = (embeddedStdFile("VERSION") != nullptr) ? trimmed(*embeddedStdFile("VERSION")) : "";
     }
-    else if(std::string v; readText(fs::path(stdDir) / "VERSION", v))
+    else if(std::string v; readText(stdRoot / "VERSION", v))
     {
         out.stdVersion = trimmed(v);
     }
@@ -363,7 +369,7 @@ std::string resolveModules(const std::string& code, const ModuleSearch& search, 
     std::map<std::string, std::string> pinned;
     if(!search.bundleDir.empty())
     {
-        const fs::path dj = fs::path(search.bundleDir) / BUNDLE_DIGESTS;
+        const fs::path dj = bundleRoot / BUNDLE_DIGESTS;
         std::error_code ec;
         if(fs::exists(dj, ec))
         {
@@ -376,14 +382,14 @@ std::string resolveModules(const std::string& code, const ModuleSearch& search, 
             }
             if(!j.is_object() || !j.contains("modules") || !j["modules"].is_object())
             {
-                return "module bundle " + dj.string()
+                return "module bundle " + proc::pathToUtf8(dj)
                        + ": not a digest list ({\"modules\": {name: digest}})";
             }
             for(const auto& [name, dg] : j["modules"].items())
             {
                 if(!dg.is_string() || !validModuleName(name))
                 {
-                    return "module bundle " + dj.string() + ": bad entry '" + name + "'";
+                    return "module bundle " + proc::pathToUtf8(dj) + ": bad entry '" + name + "'";
                 }
                 pinned[name] = dg.get<std::string>();
             }
@@ -421,7 +427,7 @@ std::string resolveModules(const std::string& code, const ModuleSearch& search, 
         {
             const bool isStd = name.starts_with("std.");
             const fs::path rel = isStd ? fs::path("std") / relPath(name.substr(4)) : relPath(name);
-            const fs::path file = fs::path(search.bundleDir) / rel;
+            const fs::path file = bundleRoot / rel;
             m.chunk = rel.generic_string();
             if(!readModule(file, m.text))
             {
@@ -430,16 +436,16 @@ std::string resolveModules(const std::string& code, const ModuleSearch& search, 
                     return over;
                 }
                 return "module bundle: " + name + " is listed in " + BUNDLE_DIGESTS + " but "
-                       + file.string() + " is missing";
+                       + proc::pathToUtf8(file) + " is missing";
             }
             if(moduleDigest(m.text) != pin->second)
             {
-                return "module bundle: " + file.string() + " does not have the digest "
+                return "module bundle: " + proc::pathToUtf8(file) + " does not have the digest "
                        + BUNDLE_DIGESTS + " records for " + name + " (" + pin->second
                        + ", the file has " + moduleDigest(m.text)
                        + "): the bundle was edited or is torn; rebuild it with jitkc hipdnn";
             }
-            m.path = file.string();
+            m.path = proc::pathToUtf8(file);
             for(const std::string& nm : scanImports(m.text))
             {
                 todo.push_back(nm);
@@ -474,16 +480,16 @@ std::string resolveModules(const std::string& code, const ModuleSearch& search, 
             embeddedMiss = "the embedded std (" + m.chunk + ")";
             if(!search.bundleDir.empty())
             {
-                candidates.push_back(fs::path(search.bundleDir) / "std" / rel);
+                candidates.push_back(bundleRoot / "std" / rel);
             }
         }
         else if(name.starts_with("std."))
         {
             const fs::path rel = relPath(name.substr(4));
-            candidates.push_back(fs::path(stdDir) / rel);
+            candidates.push_back(stdRoot / rel);
             if(!search.bundleDir.empty())
             {
-                candidates.push_back(fs::path(search.bundleDir) / "std" / rel);
+                candidates.push_back(bundleRoot / "std" / rel);
             }
             m.chunk = (fs::path("std") / rel).generic_string();
         }
@@ -491,11 +497,11 @@ std::string resolveModules(const std::string& code, const ModuleSearch& search, 
         {
             for(const std::string& root : search.roots)
             {
-                candidates.push_back(fs::path(root) / relPath(name));
+                candidates.push_back(proc::pathFromUtf8(root) / relPath(name));
             }
             if(!search.bundleDir.empty())
             {
-                candidates.push_back(fs::path(search.bundleDir) / relPath(name));
+                candidates.push_back(bundleRoot / relPath(name));
             }
             m.chunk
                 = relPath(name).generic_string(); // short and root-independent: "diagmod/good.lua"
@@ -505,7 +511,7 @@ std::string resolveModules(const std::string& code, const ModuleSearch& search, 
         {
             if(readModule(c, m.text))
             {
-                m.path = c.string();
+                m.path = proc::pathToUtf8(c);
                 ok = true;
                 break;
             }
@@ -519,7 +525,7 @@ std::string resolveModules(const std::string& code, const ModuleSearch& search, 
             std::string where = embeddedMiss;
             for(const fs::path& c : candidates)
             {
-                where += (where.empty() ? "" : ", ") + c.string();
+                where += (where.empty() ? "" : ", ") + proc::pathToUtf8(c);
             }
             if(!name.starts_with("std.") && search.roots.empty())
             {

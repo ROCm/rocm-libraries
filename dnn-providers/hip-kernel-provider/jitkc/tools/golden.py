@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""Resource budgets (a gate) and a codegen change report (information only) for every kernel of a kernel tree. No GPU.
+"""Resource budgets and ISA rules (the gate) and a codegen change report (information only) for every kernel of a
+kernel tree. No GPU.
 
-  golden.py check  BUILD ROOT... [--targets gfx1151,gfx942,gfx950] [--kernels a,b] [-j N]   budgets + change report; exit 1 on a budget failure only
+  golden.py check  BUILD ROOT... [--targets gfx1151,gfx942,gfx950] [--kernels a,b] [-j N]   budgets + ISA rules + change report;
+                                                                                             exit 1 on a budget or rule failure only
   golden.py update BUILD ROOT... [...]                                                       refresh the recorded statistics the report compares against
-  golden.py budgets BUILD ROOT...                                                            budgets only (no report)
+  golden.py budgets BUILD ROOT...                                                            budgets and ISA rules only (no report)
   golden.py budgets BUILD ROOT... --vectors all|sample:N [--seed S]                         budgets over the knob vectors
                                                                                              jitkc enumerate lists per target
                                                                                              (sample: every value of every knob
@@ -20,6 +22,13 @@ BUILD is a jitkc build directory or an install prefix. The kernels are every des
   `<kernel>.test.json` beside its descriptor (`budgets`: target or glob, limits, `why`; kb/tools/kernel_policy.py).
   A budget failure is a regression. It catches, for example, a compiler bump that turns a kernel's 0 B of scratch
   into 12 B with no warning.
+- **ISA rules** (hand-written, also a gate): bounds on counts in the shipped code object's instructions at
+  descriptor-default knobs, per kernel or per innermost loop, from the kernel's `<kernel>.test.json` (`isa`: target
+  or glob, `where` kernel / each_loop / loop[N], one selector: `count` an isa_stats counter or glob of counters,
+  `mnemonic` a regex the mnemonic matches in full, `match` a regex searched in "mnemonic operands"; `min` / `max`;
+  `why`). E.g. "at least 4 v_mfma per loop", "no accvgpr copies in the hot loop", "no 32-bit LDS reads". A failure
+  names the kernel, target, rule, observed value and toolchain. Not applied to `--vectors` (other knob vectors have
+  other loops).
 - **Change report** (information only, never fails): <kernel>.golden.json beside the descriptor records, per kernel x target at
   descriptor-default knobs, the resources (VGPR/SGPR/AGPR, LDS, scratch, spills, occupancy) and instruction counts
   (totals and per innermost loop) from `jitkc compile --emit isa` + kb/tools/isa_stats.py. `check` prints what changed
@@ -31,6 +40,7 @@ from this build's toolchain, the report says so.
 """
 import argparse
 import concurrent.futures as cf
+import fnmatch
 import json
 import os
 import random
@@ -168,8 +178,9 @@ def compile_failure(info, stderr, rc):
     return " ".join(text.split())[:300]
 
 
-def measure(build, desc, target, tmp, knobs=None):
-    """One kernel x target at default knobs (or `knobs`) -> {resources, totals, loops} or {unsupported: reason}."""
+def measure(build, desc, target, tmp, knobs=None, isa=False):
+    """One kernel x target at default knobs (or `knobs`) -> {resources, totals, loops} or {unsupported: reason}.
+    isa: also "_isa", isa_stats with instruction text (for check_isa)."""
     name = os.path.basename(desc)[: -len(".jitkcd.json")]
     prefix = os.path.join(tmp, "%s.%s" % (name, target))
     r = subprocess.run(
@@ -209,6 +220,11 @@ def measure(build, desc, target, tmp, knobs=None):
         {key: v for key, v in sorted(l["counts"].items()) if COUNT_KEYS.match(key)}
         for l in k["inner_loops"]
     ]
+    if isa:
+        # the full statistics with instruction text, for the ISA rules; never recorded (cmd_update drops it)
+        out["_isa"] = next(
+            iter(isa_stats.parse(prefix + ".s", text=True).values()), None
+        )
     return out
 
 
@@ -216,7 +232,10 @@ def measure_all(build, roots, targets, kernels, jobs):
     with tempfile.TemporaryDirectory(prefix="jitkc-golden-") as tmp:
         work = [(n, d, t) for n, d in descriptors(roots, kernels) for t in targets]
         with cf.ThreadPoolExecutor(max_workers=jobs) as ex:
-            futs = {(n, t): ex.submit(measure, build, d, t, tmp) for n, d, t in work}
+            futs = {
+                (n, t): ex.submit(measure, build, d, t, tmp, None, True)
+                for n, d, t in work
+            }
         result = {}
         for (n, t), f in futs.items():
             result.setdefault(n, {})[t] = f.result()
@@ -250,6 +269,75 @@ def check_budget(kernel, target, resources, budget, tc):
                 "BUDGET %s on %s: %s = %s is below the budget %s >= %s [toolchain %s]"
                 % (kernel, target, key, v, key, lim["min"], tc)
             )
+    return out
+
+
+# ------------------------------------------------------------------------------------------- ISA rules
+def rule_text(r):
+    """'each_loop count matrix >= 4' style description of one rule."""
+    sel = next(k for k in ("count", "mnemonic", "match") if k in r)
+    bounds = " and ".join(
+        b
+        for b in (
+            ("<= %d" % r["max"]) if "max" in r else "",
+            (">= %d" % r["min"]) if "min" in r else "",
+        )
+        if b
+    )
+    return "%s %s %r %s" % (r.get("where", "kernel"), sel, r[sel], bounds)
+
+
+def rule_value(r, scope):
+    """The rule's observed value in one scope (a kernel or a loop: {"counts" | "totals", "text"})."""
+    counts = scope.get("counts", scope.get("totals", {}))
+    if "count" in r:
+        return sum(v for k, v in counts.items() if fnmatch.fnmatchcase(k, r["count"]))
+    text = scope.get("text", [])
+    if "mnemonic" in r:
+        rx = re.compile(r["mnemonic"])
+        return sum(1 for t in text if rx.fullmatch(t.split(" ", 1)[0]))
+    rx = re.compile(r["match"])
+    return sum(1 for t in text if rx.search(t))
+
+
+def check_isa(kernel, target, isa, rules, tc):
+    """-> failure lines naming kernel, target, rule, observed value, toolchain. isa: isa_stats.parse(text=True) of
+    the kernel (None: no kernel body in the listing)."""
+    out = []
+    for r in rules:
+        where = r.get("where", "kernel")
+        why = (" (" + r["why"] + ")") if r.get("why") else ""
+        if isa is None:
+            out.append(
+                "ISA %s on %s: no kernel body in the ISA listing for rule %s%s [toolchain %s]"
+                % (kernel, target, rule_text(r), why, tc)
+            )
+            continue
+        loops = isa.get("inner_loops", [])
+        if where == "kernel":
+            scopes = [("kernel", isa)]
+        elif where == "each_loop":
+            scopes = [("loop[%d] %s" % (i, l["label"]), l) for i, l in enumerate(loops)]
+        else:
+            i = int(where[5:-1])
+            scopes = (
+                [("loop[%d] %s" % (i, loops[i]["label"]), loops[i])]
+                if i < len(loops)
+                else []
+            )
+        if not scopes:
+            out.append(
+                "ISA %s on %s: rule %s: the ISA has %d innermost loop(s), none to check%s [toolchain %s]"
+                % (kernel, target, rule_text(r), len(loops), why, tc)
+            )
+            continue
+        for name, scope in scopes:
+            v = rule_value(r, scope)
+            if ("max" in r and v > r["max"]) or ("min" in r and v < r["min"]):
+                out.append(
+                    "ISA %s on %s: %s: observed %d, rule %s%s [toolchain %s]"
+                    % (kernel, target, name, v, rule_text(r), why, tc)
+                )
     return out
 
 
@@ -299,7 +387,9 @@ def cmd_update(a, tc):
         gp = golden_path(desc_of[kernel])
         old = json.load(open(gp)) if os.path.exists(gp) else {"targets": {}}
         targets = dict(old.get("targets", {}))
-        targets.update(per)
+        targets.update(
+            {t: {k: v for k, v in e.items() if k != "_isa"} for t, e in per.items()}
+        )
         json.dump(
             {
                 "schema": SCHEMA,
@@ -340,6 +430,13 @@ def cmd_check(a, tc, drift=True):
                     kernel_policy.budget_for(desc_of[kernel], target),
                     toolchain_str(tc),
                 )
+                fails += check_isa(
+                    kernel,
+                    target,
+                    new.get("_isa"),
+                    kernel_policy.isa_rules_for(desc_of[kernel], target),
+                    toolchain_str(tc),
+                )
             if not drift:
                 continue
             if gold is None:
@@ -373,7 +470,7 @@ def cmd_check(a, tc, drift=True):
             "The changes above are information only. To record the new values: golden.py update BUILD ROOT...."
         )
     print(
-        "golden: %d kernel x target checked; %d budget failures; %d changed (information only) [toolchain %s]"
+        "golden: %d kernel x target checked; %d budget / ISA rule failures; %d changed (information only) [toolchain %s]"
         % (n, len(fails), len(drifts), toolchain_str(tc))
     )
     return 1 if fails else 0

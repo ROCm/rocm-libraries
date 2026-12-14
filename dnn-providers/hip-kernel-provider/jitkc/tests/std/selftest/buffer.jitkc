@@ -13,6 +13,10 @@
 #           the hardware (or emulator) semantics: a mismatch in lane 24 says the target checks per dword.
 #   slots 10-13  store_partial vec<i32,4> at lane x 16 bytes into a 98-dword resource (scratch dword 1024 on): lane
 #           24's vector straddles; its in-range dwords land, the dwords past the end stay 0
+#   slots 14-20  cache policies (std.target cache_policy) change no value: 14 / 15 load with "stream" / "coherent"
+#           (past the end reads 0); 16 / 17 store with "stream" / "coherent" (scratch dwords 2048 / 2112 on), read
+#           back; 18 a resource whose policy is "stream" (its loads), 19 (CDNA) load_lds with "stream", 20 (CDNA)
+#           load_lds with "coherent"
 kernel: std_test_buffer
 language: jkl
 code:
@@ -63,4 +67,22 @@ code:
     r:load_lds(dma:at(0), 4, tid * 4)
     jitkc.barrier()
     U:put(5, dma[tid], jitkc.select(inb, plain, 0))
+  end
+  local want = jitkc.select(inb, plain, 0)
+  U:put(14, r:load(tid * 4, "i32", nil, {policy = "stream"}), want)
+  U:put(15, r:load(tid * 4, "i32", nil, {policy = "coherent"}), want)
+  s:store(2048 * 4 + tid * 4, tid * 7 + 1, nil, {policy = "stream"})
+  s:store(2112 * 4 + tid * 4, tid * 5 + 3, nil, {policy = "coherent"})
+  jitkc.barrier()
+  U:put(16, scratch[2048 + tid], tid * 7 + 1)
+  U:put(17, scratch[2112 + tid], tid * 5 + 3)
+  local rs = buffer.resource(x, 400, {policy = "stream"})
+  U:put(18, rs:load(tid * 4, "i32"), want)
+  if F.has_buffer_load_lds then
+    local d2 = jitkc.lds("i32", 2 * WS)
+    r:load_lds(d2:at(0), 4, tid * 4, nil, {policy = "stream"})
+    r:load_lds(d2:at(WS), 4, tid * 4, nil, {policy = "coherent"})
+    jitkc.barrier()
+    U:put(19, d2[tid], want)
+    U:put(20, d2[tid + WS], want)
   end

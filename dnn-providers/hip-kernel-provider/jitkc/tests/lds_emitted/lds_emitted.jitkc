@@ -1,0 +1,76 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# The accesses std.lds prices, as the compiler emits them (tests/lds_emitted/check_lds_emitted.py, CPU only).
+# One wave stages a rows x cols f16 tile through std.lds.copy_plan into a layout (knob layout: "auto" = derived
+# from the target's LDS model for the accesses below, "pad8" = std.block.gemm's default pad of 8 elements), then
+# reads every std.mma f16 fragment of it with Layout:load_frag and stores them to `o`. The note "lds_emitted"
+# records what std.lds.layout_prices priced: the layout, and per access (op, class, cycles, per-lane byte addresses
+# at buffer 0, the partner of a pair) the copy stores and every fragment read (rows block i, K step kk). The checker evaluates the
+# emitted ISA's LDS addresses and compares them, instruction by instruction, with these.
+kernel: lds_emitted
+language: jkl
+code:
+  local lds, mma, T = jitkc.import("std.lds"), jitkc.import("std.mma"), jitkc.import("std.target")
+  local WS = target.wave_size
+  local ROWS, COLS = knob.rows, knob.cols
+  local W = mma.atom{ab = "f16", acc = "f32"}
+  jitkc.require(W.lanes_static ~= nil, "lds_emitted: the atom has no static lane map")
+  local tid = jitkc.thread_id(0)
+  local cpa = {rows = ROWS, cols = COLS, vec = 8, threads = WS}
+  local frag = lds.frag_access(W)
+  local spec = {rows = ROWS, cols = COLS, elem = "f16", accesses = {frag, lds.copy_access(cpa)}}
+  if knob.layout == "auto" then spec.swizzle = "auto" else spec.pad = 8 end
+  local L = lds.layout(spec)
+  local f = {cols = L.cols, pad = L.pad, vec = L.vec, rows_per_key = L.rpk}
+
+  -- every fragment read the kernel makes: block i (W.m rows), K step kk; one access per 16-byte (or shorter) run
+  local function frag_reads(i, kk)
+    local out = {}
+    for _, a in ipairs(lds.frag_access(W, 1)) do   -- one K step (frag_access's default pairs two for derive)
+      local lanes = {}
+      for lane = 0, WS - 1 do
+        local rc = a.lanes[lane + 1]
+        lanes[lane + 1] = rc and {rc[1] + i * W.m, rc[2] + kk} or false
+      end
+      out[#out + 1] = {op = "read", run = a.run, wave = WS, lanes = lanes, frag = true}
+    end
+    return out
+  end
+  -- every access in program order (copy stores, then blocks x K steps), priced as std.lds prices it: per access its
+  -- class, cycles and per-lane byte addresses (buffer 0); pairs the compiler forms (ds_read2_b64 ...) as such
+  local accs, tags = {}, {}
+  for n, a in ipairs(lds.copy_access(cpa)) do accs[#accs + 1] = a; tags[#tags + 1] = "store" .. (n - 1) end
+  for i = 0, ROWS // W.m - 1 do
+    for kk = 0, COLS - 1, W.k do
+      for n, a in ipairs(frag_reads(i, kk)) do accs[#accs + 1] = a; tags[#tags + 1] = "frag" .. i .. "_" .. kk .. "_" .. (n - 1) end
+    end
+  end
+  local priced = {}
+  for n, x in ipairs(lds.layout_prices(f, "f16", accs)) do
+    local addrs = {}
+    for lane = 1, WS do addrs[lane] = x.addrs[lane] or -1 end
+    priced[n] = {tag = tags[n], op = x.op, cls = x.cls, cycles = x.cycles, addrs = addrs,
+                 pair = x.pair and tags[x.pair] or "", pair_cycles = x.pair_cycles or -1}
+  end
+  local d = L.derived or {}
+  jitkc.note("lds_emitted", {target = target.name, wave = WS, layout = knob.layout, rows = ROWS, cols = COLS,
+                             pad = L.pad, vec = L.vec or 0, rows_per_key = L.rpk or 0, swizzle = L.swizzle or "",
+                             derived_cycles = d.cycles or -1, plain_cycles = d.plain_cycles or -1,
+                             label = d.label or T.lds().label, accesses = priced})
+
+  local t = L:alloc("f16")
+  local cp = lds.copy_plan{rows = ROWS, cols = COLS, vec = 8, threads = WS, tid = tid}
+  local regs = cp:load_global(a, 0, COLS, 0, "vec<f16,8>")
+  cp:store(t, L, 0, regs)
+  jitkc.barrier("lds")
+  local ln = W:lanes(tid)
+  local fa = L:frag_base(W, ln, 0)
+  local slot = 0
+  for i = 0, ROWS // W.m - 1 do
+    for kk = 0, COLS - 1, W.k do
+      local v = L:load_frag(W, t, fa, 0, i * W.m, kk)
+      o:store((slot * WS + tid) * W.k_per_lane, v)
+      slot = slot + 1
+    end
+  end

@@ -1,20 +1,110 @@
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-# LDS bank-conflict probe: every lane reads `width` dwords at lane*stride (mod 8192) 4096 times.
+# LDS bank-conflict probe: every lane issues one LDS instruction of class `cls` at its own byte address
+# (addrs[lane], the access pattern), UNROLL times per iteration, `iters` iterations. The time per launch, against
+# the lane-contiguous pattern of the same class, is the instruction's conflict cost (kb/tools/jitkc_lds.py).
+# The loop holds only the LDS instructions: the addresses are UNROLL opaque copies made before the loop, a
+# compiler memory barrier starts each iteration (the loads are not hoisted, the stores not merged), and a
+# side-effect inline asm consumes each loaded value (no ALU work in the loop).
+# After the loop, one plain access per lane writes what it sees to out (the host checks the address mapping):
+# a read class stores the first dword it loads (the LDS holds dword i = i), a write class reads back its first
+# dword (every lane stores lane + 1).
+# Pair classes (read2_b64, read2st64_b64, write2_b64) issue two 8-byte accesses from one base, 8 or 512 bytes apart,
+# which the backend joins into one ds_read2_b64 / ds_read2st64_b64 / ds_write2_b64 (check with --emit isa).
 kernel: lds_probe
+language: jkl
 code:
   local tid = jitkc.thread_id(0)
-  local lane = tid % 32
-  local t = jitkc.lds("f32", 8192)
-  jitkc.for_(tid, 8192, 256, function(i) t[i] = i:cast("f32") end)
+  local WS = target.wave_size
+  local lane = tid % WS
+  local CLS = knob.cls
+  local UNROLL = 16
+  local NDW = 4096                                   -- 16 KB: four workgroups of 256 a 64 KB CU
+  local t = jitkc.lds("i32", NDW)
+  jitkc.for_(tid, NDW, 256, function(i) t[i] = i end)
   jitkc.barrier("lds")
-  local W = knob.width
-  local VT = W > 1 and ("vec<f32," .. W .. ">") or "f32"
-  local base = (lane * knob.stride) % 8192
-  local acc = jitkc.var("f32", 0.0)
-  jitkc.for_(0, 4096, 1, function(k)
-    local v = t:load(jitkc.max(base - (k * z), 0), VT)
-    acc:set(acc:get() + (W > 1 and v:extract(0) or v))
-  end)
-  out[jitkc.global_id(0)] = acc:get()
+  local d = jitkc.ushr(addrs[lane], 2)              -- the lane's dword index
+  local SHAPE = {read_b32 = {"i32", 4}, read_b64 = {"vec<i32,2>", 8}, read_b96 = {"vec<i32,3>", 16},
+                 read_b128 = {"vec<i32,4>", 16}, read2_b32 = {"vec<i32,2>", 4},
+                 write_b32 = {"i32", 4}, write_b64 = {"vec<i32,2>", 8}, write_b96 = {"vec<i32,3>", 16},
+                 write_b128 = {"vec<i32,4>", 16}, write2_b32 = {"vec<i32,2>", 4},
+                 read2_b64 = {"vec<i32,2>", 8, 2}, read2st64_b64 = {"vec<i32,2>", 8, 128},
+                 write2_b64 = {"vec<i32,2>", 8, 2}}
+  -- gfx950 transposing reads: intrinsic, result type
+  local TR = {read_tr16_b64 = {"llvm.amdgcn.ds.read.tr16.b64.v4f16", "vec<f16,4>", "ptr<f16,lds>"},
+              read_tr8_b64 = {"llvm.amdgcn.ds.read.tr8.b64.v2i32", "vec<i32,2>", "ptr<i32,lds>"},
+              read_tr4_b64 = {"llvm.amdgcn.ds.read.tr4.b64.v2i32", "vec<i32,2>", "ptr<i32,lds>"},
+              read_tr6_b96 = {"llvm.amdgcn.ds.read.tr6.b96.v3i32", "vec<i32,3>", "ptr<i32,lds>"}}
+  local function sink(v) jitkc.asm("", "v", "void", v, {side_effects = true}) end
+  local function fence() jitkc.asm("", "~{memory}", "void") end
+  -- UNROLL opaque copies of the lane's byte address, each a pointer into t (i8 view): no address math in the loop
+  local tb = t:bitcast("ptr<i8,lds>")
+  local pa = {}
+  for u = 1, UNROLL do pa[u] = tb:at(jitkc.opaque(addrs[lane])) end
+  if TR[CLS] then
+    jitkc.require(jitkc.import("std.target").facts().has_ds_read_tr16, "lds_probe: " .. CLS .. " needs gfx950's ds_read_*_tr_*")
+    local e = TR[CLS]
+    local function tr(p) return jitkc.intrinsic(e[1], e[2], p) end
+    jitkc.for_(0, iters, 1, function(k)
+      fence()
+      local v = {}
+      for u = 1, UNROLL do v[u] = tr(pa[u]:bitcast(e[3])) end
+      for u = 1, UNROLL do sink(v[u]) end
+    end, {unroll = 1})
+    local first = CLS == "read_tr16_b64" and tr(t:bitcast("ptr<f16,lds>"):at(d * 2)):bitcast("vec<i32,2>")
+                  or tr(t:at(d))
+    out[jitkc.global_id(0)] = first:extract(0)
+  elseif SHAPE[CLS] and SHAPE[CLS][3] then
+    -- a pair: two 8-byte accesses from one base, the second `gap` dwords on
+    local T, AL, gap = SHAPE[CLS][1], SHAPE[CLS][2], SHAPE[CLS][3]
+    if CLS:sub(1, 4) == "read" then
+      jitkc.for_(0, iters, 1, function(k)
+        fence()
+        local v = {}
+        for u = 1, UNROLL do
+          local q = pa[u]:bitcast("ptr<i32,lds>")
+          v[2 * u - 1] = q:load(0, T, AL)
+          v[2 * u] = q:load(gap, T, AL)
+        end
+        for u = 1, 2 * UNROLL do sink(v[u]) end
+      end, {unroll = 1})
+      out[jitkc.global_id(0)] = t:load(d, T, AL):extract(0)
+    else
+      local val = jitkc.opaque(lane + 1)
+      local vv = jitkc.splat(val, 2)
+      jitkc.for_(0, iters, 1, function(k)
+        fence()
+        for u = 1, UNROLL do
+          local q = pa[u]:bitcast("ptr<i32,lds>")
+          q:store(0, vv, AL)
+          q:store(gap, vv, AL)
+        end
+      end, {unroll = 1})
+      jitkc.barrier("lds")
+      out[jitkc.global_id(0)] = t[d]
+    end
+  else
+    local s = SHAPE[CLS] or error("lds_probe: unknown class " .. tostring(CLS))
+    local T, AL = s[1], s[2]
+    local n = T == "i32" and 1 or tonumber(T:sub(9, 9))
+    if CLS:sub(1, 4) == "read" then
+      jitkc.for_(0, iters, 1, function(k)
+        fence()
+        local v = {}
+        for u = 1, UNROLL do v[u] = pa[u]:bitcast("ptr<i32,lds>"):load(0, T, AL) end
+        for u = 1, UNROLL do sink(v[u]) end
+      end, {unroll = 1})
+      local w = t:load(d, T, AL)
+      out[jitkc.global_id(0)] = n == 1 and w or w:extract(0)
+    else
+      local val = jitkc.opaque(lane + 1)
+      local vv = n == 1 and val or jitkc.splat(val, n)
+      jitkc.for_(0, iters, 1, function(k)
+        fence()
+        for u = 1, UNROLL do pa[u]:bitcast("ptr<i32,lds>"):store(0, vv, AL) end
+      end, {unroll = 1})
+      jitkc.barrier("lds")
+      out[jitkc.global_id(0)] = t[d]
+    end
+  end
