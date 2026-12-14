@@ -212,41 +212,54 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     // One-sided workgroup phase barrier for 8-wave M256xN128: HI (warp_id >= 4) arrives+waits
     // right after QK(u) while LO (warp_id < 4) arrives+waits right after Softmax(u), pairing both
     // halves on the same hardware workgroup barrier inside one unified QK -> Softmax -> PV body.
-    template <bool High, index_t TensorCnt = 0, index_t DsCnt = 0>
-    CK_TILE_DEVICE static void PhaseBarrier(int warp_id)
+    // Strong SGPR wrapper: computed once in the prologue via __builtin_amdgcn_readfirstlane so
+    // PhaseBarrier never accepts a raw lane-divergent int or re-materializes v_readfirstlane_b32
+    // behind __builtin_amdgcn_sched_barrier(0) inside the mainloop.
+    struct UniformWarpId
     {
-        static_assert(Geometry::kWaves == 8, "PhaseBarrier requires an 8-wave workgroup");
+        int value;
+    };
+
+    CK_TILE_HOST_DEVICE static UniformWarpId GetUniformWarpId()
+    {
+#if defined(__HIP_DEVICE_COMPILE__)
+        return {__builtin_amdgcn_readfirstlane(get_warp_id())};
+#else
+        return {static_cast<int>(get_warp_id())};
+#endif
+    }
+
+    template <bool High, index_t TensorCnt = 0, index_t DsCnt = 0>
+    CK_TILE_DEVICE static void PhaseBarrier(UniformWarpId warp_id)
+    {
+        static_assert(Geometry::kWaves == 8 && Geometry::kWaves % 2 == 0,
+                      "PhaseBarrier requires an 8-wave workgroup");
         static_assert(TensorCnt >= 0 && DsCnt >= 0);
+        constexpr index_t kHalfWaves = Geometry::kWaves / 2;
         __builtin_amdgcn_sched_barrier(0);
 #if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx125__)
+#define CK_TILE_FMHA_M256_PHASE_BARRIER_ASM(CMP_OP) \
+    asm volatile(CMP_OP " %0, %1\n"                 \
+                 "s_cbranch_scc0 1f\n"              \
+                 "s_wait_tensorcnt %2\n"            \
+                 "s_wait_dscnt %3\n"                \
+                 "s_barrier_signal -1\n"            \
+                 "s_barrier_wait -1\n"              \
+                 "1:\n"                             \
+                 :                                  \
+                 : "s"(warp_id.value),              \
+                   "n"(kHalfWaves),                 \
+                   "n"(TensorCnt),                  \
+                   "n"(DsCnt)                       \
+                 : "scc", "memory")
         if constexpr(High)
-        {
-            asm volatile("s_cmp_ge_i32 %0, 4\n"
-                         "s_cbranch_scc0 1f\n"
-                         "s_wait_tensorcnt %1\n"
-                         "s_wait_dscnt %2\n"
-                         "s_barrier_signal -1\n"
-                         "s_barrier_wait -1\n"
-                         "1:\n"
-                         :
-                         : "s"(warp_id), "n"(TensorCnt), "n"(DsCnt)
-                         : "scc", "memory");
-        }
+            CK_TILE_FMHA_M256_PHASE_BARRIER_ASM("s_cmp_ge_i32");
         else
-        {
-            asm volatile("s_cmp_lt_i32 %0, 4\n"
-                         "s_cbranch_scc0 1f\n"
-                         "s_wait_tensorcnt %1\n"
-                         "s_wait_dscnt %2\n"
-                         "s_barrier_signal -1\n"
-                         "s_barrier_wait -1\n"
-                         "1:\n"
-                         :
-                         : "s"(warp_id), "n"(TensorCnt), "n"(DsCnt)
-                         : "scc", "memory");
-        }
+            CK_TILE_FMHA_M256_PHASE_BARRIER_ASM("s_cmp_lt_i32");
+#undef CK_TILE_FMHA_M256_PHASE_BARRIER_ASM
 #else
         (void)warp_id;
+        (void)kHalfWaves;
         s_wait_tensorcnt<TensorCnt>();
         block_sync_lds<DsCnt>();
 #endif

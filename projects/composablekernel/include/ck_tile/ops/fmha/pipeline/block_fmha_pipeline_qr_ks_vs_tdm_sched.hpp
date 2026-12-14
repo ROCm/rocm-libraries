@@ -1360,13 +1360,8 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                              {0, 0},
                              Policy::template MakeQRegTileDistribution<Problem>());
 
-        const int warp_id =
-#if defined(__HIP_DEVICE_COMPILE__)
-            __builtin_amdgcn_readfirstlane(get_warp_id());
-#else
-            static_cast<int>(get_warp_id());
-#endif
-        const bool is_hi_wave = (warp_id >= Geometry::kWaves / 2);
+        const auto warp_id    = Policy::GetUniformWarpId();
+        const bool is_hi_wave = (warp_id.value >= Geometry::kWaves / 2);
         load_tile_tdm(tdm_config_q, q_lds_store_window, q_dram_window);
         if(is_hi_wave)
         {
@@ -1723,7 +1718,15 @@ struct BlockFmhaPipelineQRKSVSTdmSched
 
                 if(has_next)
                 {
-                    Policy::template PhaseBarrier<false, 0, Geometry::kVStageLoadCount>(warp_id);
+                    // Keep separate PhaseBarrier blocks per has_prefetch2 arm: merging the CFG
+                    // join before PhaseBarrier spills 2 Lo256 VGPRs on batch BF16 nmask_lse under
+                    // ROCm 10.1 (clang 24 d6f6cb69).
+                    if(has_prefetch2)
+                        Policy::template PhaseBarrier<false, 0, Geometry::kVStageLoadCount>(
+                            warp_id);
+                    else
+                        Policy::template PhaseBarrier<false, 0, Geometry::kVStageLoadCount>(
+                            warp_id);
                 }
 
                 auto [next_k_su0, next_pv_ctx] = run_pv_tile(p_tile, v_tile0, v_c_ptr, k_n_ptr);
