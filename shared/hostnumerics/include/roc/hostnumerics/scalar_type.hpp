@@ -33,6 +33,7 @@ enum class ScalarType : uint16_t {
     Int16,
     Int32,
     Int64,
+    UInt4,  // Two unsigned integers per byte, each in [0, 15].
     UInt8,
     UInt16,
     UInt32,
@@ -62,7 +63,6 @@ enum class ScalarType : uint16_t {
     Float64,
     ComplexFloat32,
     ComplexFloat64,
-    UInt4,  // Two unsigned integers per byte, each in [0, 15].
     Count,
 };
 
@@ -141,6 +141,7 @@ inline constexpr std::array<ScalarTypeInfo, scalarTypeCount> scalarTypeInfos{{
     detail::getSignedInteger("i16", 16),
     detail::getSignedInteger("i32", 32),
     detail::getSignedInteger("i64", 64),
+    detail::getUnsignedInteger("u4", 4),
     detail::getUnsignedInteger("u8", 8),
     detail::getUnsignedInteger("u16", 16),
     detail::getUnsignedInteger("u32", 32),
@@ -166,7 +167,6 @@ inline constexpr std::array<ScalarTypeInfo, scalarTypeCount> scalarTypeInfos{{
     detail::getFloatingPoint("f64", 64, 11, 52, 1023),
     detail::getComplex("c64", detail::getFloatingPoint("f32", 32, 8, 23, 127)),
     detail::getComplex("c128", detail::getFloatingPoint("f64", 64, 11, 52, 1023)),
-    detail::getUnsignedInteger("u4", 4),
 }};
 
 // The caller must supply a concrete scalar type, including in release builds.
