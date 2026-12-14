@@ -659,7 +659,7 @@ rocblaslt_status
         auto        alphaTypeStatus = validateDeviceScalarAlphaType(descriptor);
         if(alphaTypeStatus != rocblaslt_status_continue)
             return alphaTypeStatus;
-        auto scaleTypeStatus = validateComplexScaleType(descriptor, matA[i]->type);
+        auto scaleTypeStatus = validateMatmulScaleType(descriptor, matA[i]->type);
         if(scaleTypeStatus != rocblaslt_status_continue)
             return scaleTypeStatus;
         if(isDeviceScalarAlphaPointerMode(descriptor->pointermode) != deviceScalarAlpha)

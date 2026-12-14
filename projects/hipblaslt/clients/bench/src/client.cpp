@@ -1148,6 +1148,10 @@ try
     // Complex GEMMs read alpha and beta as complex scalars of the matrix precision.
     if(arg.a_type == HIP_C_32F || arg.a_type == HIP_C_64F)
         arg.scale_type = arg.a_type;
+    else if(!arg.scaleAlpha_vector && !arg.device_scalar_alpha
+            && (arg.compute_type == HIPBLAS_COMPUTE_64F
+                || arg.compute_type == HIPBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT))
+        arg.scale_type = HIP_R_64F;
 
     // The value HIPBLASLT_DATATYPE_INVALID indicates that the compute_input_typeA has no effect.
     arg.compute_input_typeA = (compute_input_typeA != "")
