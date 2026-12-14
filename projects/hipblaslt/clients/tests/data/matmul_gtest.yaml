@@ -5969,7 +5969,7 @@ Tests:
 # first input came from. A pack-code change can then break some kernels and pass every heuristic
 # case (ROCM-35883). The nightly case above covers NN only, at a larger shape.
 # Runtime under the rocJitsu gfx1250 emulator: 4 cases, about 205 s.
-- name: matmul_fast_check_every_solution_xf32_small
+- name: matmul_freivalds_every_solution_xf32_small
   category: pre_checkin
   function:
     matmul: *xf32_precision
@@ -5982,7 +5982,8 @@ Tests:
   requested_solution_num: -1
   initialization: integer_exact
   unit_check: 0
-  fast_check: 1
+  freivalds: 1
+  bounds_check: 1
   gpu_arch: '950|1250'
 
 # Stream-K solutions (the ROCM-31290 and GitHub PR 11962 families). TensileLite
