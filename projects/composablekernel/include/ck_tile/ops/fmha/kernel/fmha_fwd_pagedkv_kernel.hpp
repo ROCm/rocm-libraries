@@ -881,8 +881,9 @@ struct FmhaFwdPagedKVKernel
 
         // FmhaFwdKernel enables head-major on gfx12 (CK_TILE_FMHA_FORCE_HEAD_MAJOR); this path
         // only runs on gfx125.
-        constexpr bool kEnableHeadMajor   = true;
-        constexpr bool kEnableBatchCausal = kHasMask && !kIsGroupMode;
+        constexpr bool kEnableHeadMajor = true;
+        constexpr bool kEnableBatchCausal =
+            kHasMask && !kIsGroupMode && detail::uses_batch_local_causal_order_v<FmhaPipeline>;
         const auto tile = MapFmhaFwdWorkgroup<kHasMask, kEnableHeadMajor, kEnableBatchCausal>(
             features, grid, block, CK_TILE_XCD_REMAP_NUM_XCDS, kargs.nhead_ratio_qk);
         return ck_tile::make_tuple(tile.q_tile, tile.v_tile, tile.head, tile.batch);
@@ -1430,24 +1431,12 @@ struct FmhaFwdPagedKVKernel
                 if constexpr(kIsGroupMode)
                 {
                     if(kargs.is_gappy)
-                    {
-                        printf("%s:%d: error: qr_pagedkv_tdm_sched does not support gappy "
-                               "group mode\n",
-                               __FILE__,
-                               __LINE__);
                         __builtin_trap();
-                    }
                 }
                 // A tile must not straddle a page: its rows past the page would be zero-filled
                 // instead of read from the next page. The host gate checks this as well.
-                if(kargs.page_block_size % FmhaPipeline::kN0 != 0)
-                {
-                    printf("%s:%d: error: qr_pagedkv_tdm_sched needs page_block_size to be a "
-                           "multiple of the K tile\n",
-                           __FILE__,
-                           __LINE__);
+                if(kargs.page_block_size <= 0 || kargs.page_block_size % FmhaPipeline::kN0 != 0)
                     __builtin_trap();
-                }
                 const index_t kv_global_len = kargs.seqlen_k;
 
                 const auto make_k_view = [&](index_t rows) {

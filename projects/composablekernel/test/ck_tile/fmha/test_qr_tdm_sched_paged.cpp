@@ -108,8 +108,9 @@ std::vector<std::int32_t> make_shuffled_block_table(int num_pages)
     return table;
 }
 
-// The masked batch tests use seqlen_q == seqlen_k: with a right window of 0 only the last query
-// tile's key range reaches seqlen_k, so a shorter seqlen_q would leave the upper pages unread.
+// The masked batch tests that compare with dense use seqlen_q == seqlen_k: with a right window
+// of 0 only the last query tile's key range reaches seqlen_k, so a shorter seqlen_q would leave
+// the upper pages unread.
 enum class MaskKind
 {
     None,
@@ -164,6 +165,9 @@ void AssertAllFinite(const std::vector<float>& values, const char* what)
 
 using Epilogue =
     ck_tile::Default2DEpilogue<ck_tile::Default2DEpilogueProblem<float, Data, true, true>>;
+// The epilogue of the generated qr_pagedkv_tdm_sched instances: no head-dim padding.
+using PagedEpilogue =
+    ck_tile::Default2DEpilogue<ck_tile::Default2DEpilogueProblem<float, Data, true, false>>;
 
 template <bool Group, bool Mask>
 using BaseModelFor =
@@ -204,23 +208,22 @@ template <bool Group, bool Mask, bool KPad = true>
 using DensePipelineFor = ck_tile::BlockFmhaPipelineQRKSVSTdmSched<ProblemFor<Group, Mask, KPad>,
                                                                   PolicyFor<Group, Mask, KPad>>;
 
-// The problem and traits types the pagedkv_prefill codegen instantiates, with the flags of
-// ProblemFor.
+// The problem and traits types the pagedkv_prefill codegen instantiates. The head dims are not
+// padded, as in the generated instances (hdim == hdim_v == 128 only).
 template <bool Group, bool Mask, bool KPad = true>
-using PagedTraitsFor =
-    ck_tile::TileFmhaFwdPagedKVTraits<ProblemFor<Group, Mask, KPad>::kPadSeqLenQ,
-                                      ProblemFor<Group, Mask, KPad>::kPadSeqLenK,
-                                      ProblemFor<Group, Mask, KPad>::kPadHeadDimQ,
-                                      ProblemFor<Group, Mask, KPad>::kPadHeadDimV,
-                                      false, // kHasLogitsSoftCap
-                                      ck_tile::BlockAttentionBiasEnum::NO_BIAS,
-                                      false, // kHasBiasGrad
-                                      false, // kStoreLSE
-                                      true,  // kIsPagedKV
-                                      false, // kDoFp8StaticQuant
-                                      ProblemFor<Group, Mask, KPad>::kBlockPerCu,
-                                      false,  // kSkipMinSeqlenQ
-                                      false>; // kHasSink
+using PagedTraitsFor = ck_tile::TileFmhaFwdPagedKVTraits<ProblemFor<Group, Mask, KPad>::kPadSeqLenQ,
+                                                         ProblemFor<Group, Mask, KPad>::kPadSeqLenK,
+                                                         false, // kPadHeadDimQ
+                                                         false, // kPadHeadDimV
+                                                         false, // kHasLogitsSoftCap
+                                                         ck_tile::BlockAttentionBiasEnum::NO_BIAS,
+                                                         false, // kHasBiasGrad
+                                                         false, // kStoreLSE
+                                                         true,  // kIsPagedKV
+                                                         false, // kDoFp8StaticQuant
+                                                         ProblemFor<Group, Mask, KPad>::kBlockPerCu,
+                                                         false,  // kSkipMinSeqlenQ
+                                                         false>; // kHasSink
 
 template <bool Group, bool Mask, bool KPad = true>
 using PagedProblemFor = ck_tile::BlockFmhaFwdPagedKVPipelineProblem<
@@ -254,7 +257,8 @@ template <bool Group, bool Mask, bool KPad = true>
 using DenseKernelFor = ck_tile::FmhaFwdKernel<DensePipelineFor<Group, Mask, KPad>, Epilogue>;
 
 template <bool Group, bool Mask, bool KPad = true>
-using PagedKernelFor = ck_tile::FmhaFwdPagedKVKernel<PagedPipelineFor<Group, Mask, KPad>, Epilogue>;
+using PagedKernelFor =
+    ck_tile::FmhaFwdPagedKVKernel<PagedPipelineFor<Group, Mask, KPad>, PagedEpilogue>;
 
 template <typename Kernel>
 void LaunchDirect(const typename Kernel::Kargs& kargs,

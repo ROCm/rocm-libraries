@@ -2987,6 +2987,27 @@ class TestGfx125PagedKVTdmSchedGateCodegen(unittest.TestCase):
         self.assertEqual(branch_count, len(sched_kernels))
         self.assertEqual(gate_count, branch_count)
 
+        # fp16 / bf16, batch / group, with and without a mask.
+        self.assertEqual(len(sched_kernels), 8)
+
+        # The first matching branch wins, so within one (hdim, dtype, mode) chain a
+        # generic branch ahead of a tdm_sched one would take its requests.
+        branches = re.findall(
+            r"using trait_ = fmha_fwd_pagedkv_traits_<(\d+), (\w+), (\w+),.*?"
+            r"ck_tile::BlockFmhaPipelineEnum::(\w+)",
+            api,
+        )
+        generic_seen = set()
+        for hdim, dtype, mode, pipeline in branches:
+            if pipeline == "QRKSVS_TDM_SCHED":
+                self.assertNotIn((hdim, dtype, mode), generic_seen)
+            else:
+                generic_seen.add((hdim, dtype, mode))
+        self.assertEqual(
+            sum(pipeline == "QRKSVS_TDM_SCHED" for *_, pipeline in branches),
+            branch_count,
+        )
+
         # The arguments carry the behaviour: is_gappy is only consulted in group
         # mode, and the last one is the tile's kN0.
         expected = Counter(

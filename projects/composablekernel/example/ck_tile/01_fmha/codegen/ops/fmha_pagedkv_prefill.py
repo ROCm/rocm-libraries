@@ -704,7 +704,7 @@ class KernelComponentFactoryGfx125(KernelComponentFactoryBase):
         if dtype in ["fp16", "bf16"]:
             for mask in get_mask_map(mask_impl).keys():
                 # Only skpad "t": its dispatch check always passes, and in this pipeline
-                # kPadSeqLenK changes nothing but the edge-tile mask test.
+                # kPadSeqLenK only adds the edge-tile mask test and the empty-range early exit.
                 pipelines.append(FmhaFwdPipeline("qr_pagedkv_tdm_sched", "row", "t", "t", "f", "f", "f", "no", "f", "t", "f", mask, "f", "f"))  # fmt: skip
         return pipelines + KernelComponentFactoryBase.get_pipelines(
             dtype, hdim, mask_impl
