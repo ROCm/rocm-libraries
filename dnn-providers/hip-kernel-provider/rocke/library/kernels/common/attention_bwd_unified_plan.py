@@ -97,6 +97,7 @@ from kernels.common.attention_bwd_plan import (
     attn_bwd_stage_vec,
     check_field_types,
     decline_verdict,
+    is_valid_band_bounds,
 )
 from kernels.common.attention_bwd_unified import (
     ATTN_BWD_UNIFIED_ABI,
@@ -795,9 +796,9 @@ def _request_checks(
         return _decline("HEAD_DIM", f"head dim {req.d_qk} not in {BWD_HEAD_SIZES}")
     if req.h_kv > 0 and req.h_q % req.h_kv:
         return _decline("GQA_RATIO", f"h_q={req.h_q} not a multiple of h_kv={req.h_kv}")
-    left, right = req.left_bound, req.right_bound
-    if not (-1 <= left < I32_FAR and -1 <= right < I32_FAR):
-        return _decline("BAND_BOUND", f"left={left} right={right}")
+    ok, why = is_valid_band_bounds(req.left_bound, req.right_bound)
+    if not ok:
+        return _decline("BAND_BOUND", why)
     why = _strides_wellformed(req)
     if why is not None:
         return _decline("STRIDE_FORMAT", why)

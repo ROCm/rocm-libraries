@@ -1,7 +1,7 @@
 // Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 /*
- * Host-only check of two spec refusals in the C++ engine, with their reason
+ * Host-only check of spec refusals in the C++ engine, with their reason
  * strings, so they are under CI without the pybind rocke_engine:
  *
  *  - pooling refuses bf16: its output store goes through store_tile, which has
@@ -9,19 +9,32 @@
  *  - multi-D GEMM refuses a D dtype other than the C dtype: the epilogue
  *    combines each D with the C tile in C's element type;
  *  - MatMulNBits refuses its optimized body off gfx1201, whose WMMA layout
- *    that body is written for.
+ *    that body is written for;
+ *  - the FMHA common spec and the scalar unified-attention problem refuse a
+ *    sliding window at or past I32_FAR (2**30): past every key, and the
+ *    kernels' i32 window terms would overflow. The scalar unified builders
+ *    refuse it before building, through every lower wrapper.
  *
- * Each reason is the one the Python is_valid_spec returns for the same spec
- * (tests/instances/test_pooling_numeric.py, test_gemm_multi_d_numeric.py and
- * test_matmul_nbits_numeric.py check those). The byte-identity gate only compares what both engines build,
- * so it cannot see an accept/reject drift.
+ * Each reason is the one the Python is_valid_spec or __post_init__ gives for
+ * the same spec (tests/instances/test_pooling_numeric.py,
+ * test_gemm_multi_d_numeric.py, test_matmul_nbits_numeric.py and the
+ * library's test_attention_tiled_cpp_entry_guards.py check those). The
+ * byte-identity gate only compares what both engines build, so it cannot see
+ * an accept/reject drift.
  */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
+#include "rocke/arena.h"
+#include "rocke/helper_helper_rocke.instances.common.attention_unified.h"
+#include "rocke/helper_rocke.helpers.attention_band.h"
+#include "rocke/helper_rocke.instances.common._fmha_common.h"
 #include "rocke/helper_rocke.instances.common.gemm_multi_d.h"
+#include "rocke/instance_attention_unified.h"
 #include "rocke/instance_matmul_nbits.h"
 #include "rocke/instance_pooling.h"
+#include "rocke/lower_llvm.h"
 
 namespace
 {
@@ -71,6 +84,148 @@ rocke_gemm_multi_d_spec_t multi_d_spec(const char* c_dtype, const char* d_dtype)
     spec.num_d_operands = 1;
     spec.d_dtype = d_dtype;
     return spec;
+}
+
+/* A window at or past I32_FAR and the reason the Python band-bound check
+ * (rocke.helpers.attention_band) gives for it. */
+struct far_window
+{
+    int window;
+    const char* reason;
+};
+
+const far_window FAR_WINDOWS[]
+    = {{ROCKE_ATTENTION_I32_FAR,
+        "sliding_window must be < 1073741824 (2**30): a larger bound is past every key and "
+        "would overflow the i32 band arithmetic; use 0 for no window, got 1073741824"},
+       {2147483647,
+        "sliding_window must be < 1073741824 (2**30): a larger bound is past every key and "
+        "would overflow the i32 band arithmetic; use 0 for no window, got 2147483647"}};
+
+const int LARGEST_KEPT_WINDOW = ROCKE_ATTENTION_I32_FAR - 1;
+
+void check_fmha_common_window_cap()
+{
+    rocke_arena_t arena;
+    if(rocke_arena_init(&arena, 4096) != 0)
+    {
+        fprintf(stderr, "FAIL FMHA common window cap: arena init\n");
+        ++g_failures;
+        return;
+    }
+    rocke_fmha_common_spec_t common
+        = rocke_fmha_common_spec_default(rocke_fmha_shape_default(64, 8, 2));
+    const char* why = NULL;
+    common.sliding_window = LARGEST_KEPT_WINDOW;
+    bool ok = rocke_fmha_validate_common_spec(&arena, &common, &why);
+    expect("FMHA common window 2**30 - 1", ok, why != NULL ? why : "", true, "ok");
+    for(const far_window& far : FAR_WINDOWS)
+    {
+        char label[64];
+        snprintf(label, sizeof label, "FMHA common window %d", far.window);
+        common.sliding_window = far.window;
+        why = NULL;
+        ok = rocke_fmha_validate_common_spec(&arena, &common, &why);
+        expect(label, ok, why != NULL ? why : "", false, far.reason);
+    }
+    rocke_arena_destroy(&arena);
+}
+
+rocke_unified_attention_problem_t unified_problem(int sliding_window)
+{
+    rocke_unified_attention_problem_t p = rocke_unified_attention_problem_default();
+    p.total_q = 4;
+    p.num_seqs = 2;
+    p.num_query_heads = 8;
+    p.num_kv_heads = 2;
+    p.head_size = 64;
+    p.block_size = 16;
+    p.max_seqlen_q = 2;
+    p.max_seqlen_k = 64;
+    p.dtype = "fp16";
+    p.sliding_window = sliding_window;
+    return p;
+}
+
+enum scalar_kind
+{
+    SCALAR_2D,
+    SCALAR_3D,
+    SCALAR_REDUCE
+};
+
+/* The 3D kernel's Python default segment count, and the reduce kernel's input. */
+const int NUM_SEGMENTS = 8;
+
+/* Lowers through the scalar wrapper of `kind` with a named flavor, so the
+ * accepted problem needs no installed COMGR. Returns the status; frees the
+ * output. */
+rocke_status_t lower_scalar(scalar_kind kind,
+                            const rocke_unified_attention_problem_t* p,
+                            char* err,
+                            size_t err_cap)
+{
+    char* ll = NULL;
+    rocke_status_t st = ROCKE_ERR_VALUE;
+    switch(kind)
+    {
+    case SCALAR_2D:
+        st = rocke_unified_attention_2d_scalar_lower_to_llvm(
+            p, NULL, ROCKE_LLVM_FLAVOR_LLVM20, &ll, err, err_cap);
+        break;
+    case SCALAR_3D:
+        st = rocke_unified_attention_3d_scalar_lower_to_llvm(
+            p, NULL, NUM_SEGMENTS, ROCKE_LLVM_FLAVOR_LLVM20, &ll, err, err_cap);
+        break;
+    case SCALAR_REDUCE:
+        st = rocke_unified_attention_reduce_scalar_lower_to_llvm(
+            p, NUM_SEGMENTS, NULL, ROCKE_LLVM_FLAVOR_LLVM20, &ll, err, err_cap);
+        break;
+    }
+    free(ll);
+    return st;
+}
+
+void check_unified_problem_window_cap()
+{
+    static const scalar_kind kinds[] = {SCALAR_2D, SCALAR_3D, SCALAR_REDUCE};
+    static const char* const kind_names[] = {"2D", "3D", "reduce"};
+    char reason[512];
+    char label[96];
+
+    const rocke_unified_attention_problem_t kept = unified_problem(LARGEST_KEPT_WINDOW);
+    reason[0] = '\0';
+    bool ok = rocke_unified_attention_problem_validate(&kept, reason, sizeof reason);
+    expect("unified problem window 2**30 - 1", ok, reason, true, "");
+    for(scalar_kind kind : kinds)
+    {
+        reason[0] = '\0';
+        const rocke_status_t st = lower_scalar(kind, &kept, reason, sizeof reason);
+        snprintf(label, sizeof label, "scalar %s lower, window 2**30 - 1", kind_names[kind]);
+        expect(label, st == ROCKE_OK, reason, true, "");
+    }
+
+    for(const far_window& far : FAR_WINDOWS)
+    {
+        const rocke_unified_attention_problem_t p = unified_problem(far.window);
+        reason[0] = '\0';
+        ok = rocke_unified_attention_problem_validate(&p, reason, sizeof reason);
+        snprintf(label, sizeof label, "unified problem window %d", far.window);
+        expect(label, ok, reason, false, far.reason);
+        for(scalar_kind kind : kinds)
+        {
+            reason[0] = '\0';
+            const rocke_status_t st = lower_scalar(kind, &p, reason, sizeof reason);
+            snprintf(
+                label, sizeof label, "scalar %s lower, window %d", kind_names[kind], far.window);
+            expect(label, st == ROCKE_OK, reason, false, far.reason);
+            if(st != ROCKE_OK && st != ROCKE_ERR_VALUE)
+            {
+                fprintf(stderr, "FAIL %s: status %d, want ROCKE_ERR_VALUE\n", label, (int)st);
+                ++g_failures;
+            }
+        }
+    }
 }
 
 } // namespace
@@ -142,6 +297,9 @@ int main()
            reason,
            false,
            "optimized=True is built for gfx1201 only; got gfx1151");
+
+    check_fmha_common_window_cap();
+    check_unified_problem_window_cap();
 
     if(g_failures != 0)
     {

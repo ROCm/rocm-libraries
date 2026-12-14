@@ -50,7 +50,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any, Callable, Iterator, Mapping, Optional
 
-from rocke.helpers.attention_band import I32_FAR
+from rocke.helpers.attention_band import I32_FAR, is_left_or_right_bound_in_range
 from rocke.helpers.spec import align_up, ceil_div, require_bool, require_bool_fields
 
 from kernels.common._attention_bwd_worklist import worklist_words
@@ -111,6 +111,7 @@ __all__ = [
     "attn_bwd_workspace_bytes",
     "attn_bwd_workspace_layout",
     "dense_bwd_eligibility",
+    "is_valid_band_bounds",
     "shipped_policy",
 ]
 
@@ -1284,10 +1285,22 @@ def _lse_layout(req: AttnBwdRequest) -> tuple[Optional[str], tuple[int, int, int
     return None, (0, int(st[1]), int(st[0]))
 
 
+def is_valid_band_bounds(left_bound: int, right_bound: int) -> tuple[bool, str]:
+    """``(ok, reason)``: is each band bound of a backward request ``-1``
+    (unbounded) or a key count below ``I32_FAR``? The general and the unified
+    (paged) requests share this rule; the kernels add a bound to a row or key
+    position in i32."""
+    for name, value in (("left_bound", left_bound), ("right_bound", right_bound)):
+        ok, why = is_left_or_right_bound_in_range(name, value)
+        if not ok:
+            return False, why
+    return True, ""
+
+
 def _band_ok(req: AttnBwdRequest) -> tuple[bool, str]:
-    for name, v in (("left_bound", req.left_bound), ("right_bound", req.right_bound)):
-        if v < -1 or v >= I32_FAR:
-            return False, f"{name}={v} outside [-1, 2^30)"
+    ok, why = is_valid_band_bounds(req.left_bound, req.right_bound)
+    if not ok:
+        return False, why
     if req.causal and req.causal_bottom_right:
         return False, "both deprecated causal booleans set"
     if (req.causal or req.causal_bottom_right) and (

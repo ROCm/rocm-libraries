@@ -10,6 +10,7 @@
  *   Python (attention_unified.py)            C99 (this header / .c)
  *   --------------------------------------   -----------------------------------
  *   UnifiedAttentionProblem                  rocke_unified_attention_problem_t
+ *   UnifiedAttentionProblem.__post_init__    rocke_unified_attention_problem_validate
  *   build_unified_attention_2d               rocke_build_unified_attention_2d_scalar
  *   UnifiedAttention2DSpec.kernel_name       rocke_unified_attention_2d_scalar_kernel_name
  *   (block_id grid of build_..._2d)          rocke_unified_attention_2d_scalar_grid
@@ -91,6 +92,20 @@ typedef struct rocke_unified_attention_problem
 /* Default-constructed problem (Python field defaults). The required positional
  * fields are zeroed; the caller fills them before use. */
 rocke_unified_attention_problem_t rocke_unified_attention_problem_default(void);
+
+/* UnifiedAttentionProblem.__post_init__, for the fields this struct carries: the
+ * sliding window below I32_FAR (rocke_is_sliding_window_below_i32_far). The
+ * struct has no right_bound (the scalar kernels build the causal band), so the
+ * right-bound checks have nothing to read, and its flags are C bools. True when
+ * the problem passes; otherwise writes the Python ValueError text into `reason`
+ * (capacity `cap`; NULL or 0 writes nothing) and returns false. Every scalar
+ * build entry runs it first and records a refusal as the builder's
+ * ROCKE_ERR_VALUE. The coverage gate rocke_unified_attention_supports_scalar
+ * does not run it: like its Python twin it judges a problem that has already
+ * been validated. */
+bool rocke_unified_attention_problem_validate(const rocke_unified_attention_problem_t* p,
+                                              char* reason,
+                                              size_t cap);
 
 /* @property num_queries_per_kv = num_query_heads // num_kv_heads. On a
  * non-divisible ratio (the Python ValueError) returns -1. */

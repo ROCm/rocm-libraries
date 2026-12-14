@@ -524,7 +524,10 @@ class TestBandNormalization(unittest.TestCase):
     def test_invalid_bands_are_rejected_with_a_reason(self):
         bad = [
             ("names a band", dict(mask_type=SLIDING_WINDOW)),
-            ("right_bound must be", dict(mask_type=NO_MASK, right_bound=-2)),
+            (
+                re.escape("right_bound must be >= -1 (-1 = unbounded), got -2"),
+                dict(mask_type=NO_MASK, right_bound=-2),
+            ),
             (
                 "diagonal_alignment must be",
                 dict(mask_type=NO_MASK, diagonal_alignment=2),

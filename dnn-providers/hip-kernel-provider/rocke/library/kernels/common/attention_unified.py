@@ -68,7 +68,7 @@ from rocke.runtime.torch_interop import is_torch_tensor
 
 from ._attention_additive_bias import append_additive_bias_signature
 from ._lse_store import validate_unified_lse
-from .attention_mask_type import is_unified_band_below_i32_far
+from .attention_mask_type import is_unified_band_in_range
 
 __all__ = [
     "UNIFIED_BLOCK_SIZES",
@@ -198,16 +198,13 @@ class UnifiedAttentionProblem:
         # four params), so a truthy non-bool such as "false" must not silently
         # select a different valid kernel.
         require_annotated_bool_fields(self)
-        if self.right_bound < -1:
-            raise ValueError(
-                f"right_bound must be >= -1 (-1 = unbounded), got {self.right_bound}"
-            )
-        # Both band bounds stay below I32_FAR so every i32 band term fits: the
+        # right_bound is -1 (unbounded) or a key count, and both band bounds
+        # stay below I32_FAR so every i32 band term fits: the
         # right side's d + right_bound (_scalar_band_ok, and the tiled builders'
         # causal_lim + RIGHT and const_i32(bm1_div_nqk + 1 + RIGHT)) and the left
         # side's window literal and d - sliding_window. Relies on per-sequence KV
         # lengths < I32_FAR, which nothing checks at runtime.
-        ok, why = is_unified_band_below_i32_far(
+        ok, why = is_unified_band_in_range(
             sliding_window=self.sliding_window, right_bound=self.right_bound
         )
         if not ok:

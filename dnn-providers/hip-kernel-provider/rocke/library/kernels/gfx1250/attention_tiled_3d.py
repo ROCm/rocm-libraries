@@ -43,6 +43,7 @@ from rocke.helpers.attention import (
     wave_reduce_max,
     wave_reduce_sum,
 )
+from rocke.helpers.attention_band import is_sliding_window_below_i32_far
 from rocke.helpers.spec import require_annotated_bool_fields
 from ._wmma_attention_common import (
     BLOCK_M as _BLOCK_M,
@@ -163,6 +164,11 @@ class UnifiedAttention3DTiledSpec:
             raise ValueError(why)
         if self.has_softcap:
             raise ValueError("gfx1250 tiled 3D does not support softcap yet")
+        # The window literal (dist < sliding_window) and
+        # context_len + qb_start_pos - sliding_window are i32.
+        ok, why = is_sliding_window_below_i32_far(self.sliding_window)
+        if not ok:
+            raise ValueError(why)
         if self.num_segments < 1:
             raise ValueError("num_segments must be >= 1")
         if self.wmma_spacing < 0:

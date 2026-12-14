@@ -10,6 +10,8 @@
  *       rocke_unified_attention_problem_default
  *       rocke_unified_attention_problem_num_queries_per_kv  (num_queries_per_kv)
  *       rocke_unified_attention_problem_all_decode          (all_decode)
+ *   - the __post_init__ checks the struct can carry
+ *       rocke_unified_attention_problem_validate
  *   - the coverage gate
  *       rocke_unified_attention_supports_scalar  (supports_native_unified_attention)
  *   - the three kernel_name fns (via rocke_kernel_name_join)
@@ -33,10 +35,12 @@
 #include "rocke/instance_attention_unified.h"
 #include "rocke/instance_attention_unified_internal.h"
 
-#include "rocke/error_boundary.hpp" /* ckc::guard_builder boundary shim */
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+
+#include "rocke/error_boundary.hpp" /* ckc::guard_builder boundary shim */
+#include "rocke/helper_rocke.helpers.attention_band.h" /* rocke_is_sliding_window_below_i32_far */
 
 /* ===================================================================== *
  *  Local helpers
@@ -105,6 +109,19 @@ rocke_unified_attention_problem_t rocke_unified_attention_problem_default(void)
     p.compile_backend = NULL;
     p.num_kv_blocks = 0;
     return p;
+}
+
+/* __post_init__: the window literal and d - sliding_window are i32. */
+bool rocke_unified_attention_problem_validate(const rocke_unified_attention_problem_t* p,
+                                              char* reason,
+                                              size_t cap)
+{
+    if(p == NULL)
+    {
+        rocke__set_err(reason, cap, "null problem");
+        return false;
+    }
+    return rocke_is_sliding_window_below_i32_far(p->sliding_window, reason, cap);
 }
 
 /* @property num_queries_per_kv:

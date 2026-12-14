@@ -95,6 +95,10 @@ from dataclasses import dataclass, fields
 from types import MappingProxyType
 from typing import ClassVar, Optional
 
+from rocke.helpers.attention_band import (
+    is_left_or_right_bound_in_range,
+    is_sliding_window_below_i32_far,
+)
 from rocke.helpers.spec import (
     non_default_fields,
     require_annotated_bool_fields,
@@ -319,6 +323,11 @@ class AttentionDenseBwdSpec:
         sw = self.sliding_window
         if isinstance(sw, bool) or not isinstance(sw, int) or sw < 0:
             raise ValueError(f"sliding_window={sw!r} must be an int >= 0")
+        # The backward band adds every bound to a row or key position in i32
+        # (kernels.common._attention_bwd_band), the window as left = W - 1.
+        ok, why = is_sliding_window_below_i32_far(sw)
+        if not ok:
+            raise ValueError(why)
         if sw and not self.causal:
             raise ValueError("sliding_window > 0 requires causal=True")
         explicit = self.window_left is not None or self.window_right is not None
@@ -330,10 +339,17 @@ class AttentionDenseBwdSpec:
                 )
             for fname in ("window_left", "window_right"):
                 v = getattr(self, fname)
-                if v is not None and (
-                    isinstance(v, bool) or not isinstance(v, int) or v < -1
-                ):
-                    raise ValueError(f"{fname}={v!r} must be None or an int >= -1")
+                if v is None:
+                    continue
+                if isinstance(v, bool) or not isinstance(v, int):
+                    # A spec field of the wrong type is a bad value of the spec,
+                    # which dispatch reads as "cannot serve" (PYTHON_STYLE 13.3).
+                    raise ValueError(  # noqa: TRY004
+                        f"{fname}={v!r} must be None or an int"
+                    )
+                ok, why = is_left_or_right_bound_in_range(fname, v)
+                if not ok:
+                    raise ValueError(why)
         if self.persistent and self.xcd_remap:
             raise ValueError("xcd_remap applies to the non-persistent grid only")
         if self.persist_decode != "kv_tile_major" and not self.persistent:

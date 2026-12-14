@@ -55,7 +55,7 @@ from kernels.common._lse_store import (
 )
 from kernels.common.attention_mask_type import (
     band_mask_type,
-    is_unified_band_below_i32_far,
+    is_unified_band_in_range,
 )
 from kernels.common.attention_tiled_2d_rules import (
     validate_grouped_kv2_and_early_v,
@@ -579,15 +579,12 @@ class UnifiedAttention2DTiledSpec:
                 f"kq_lds_pad_halves={self.kq_lds_pad_halves}, expected >= 0 "
                 "(0 lays out no pad)"
             )
-        if self.right_bound < -1:
-            raise ValueError(
-                f"right_bound must be >= -1 (-1 = unbounded), got {self.right_bound}"
-            )
-        # Both band bounds stay below I32_FAR so every i32 band term fits: the
+        # right_bound is -1 (unbounded) or a key count, and both band bounds
+        # stay below I32_FAR so every i32 band term fits: the
         # right side's _upper_lim/_upper_ok (causal_lim + RIGHT) and
         # const_i32(bm1_div_nqk + 1 + RIGHT), and the left side's window literal and
         # first_allowed_key. Relies on KV lengths < I32_FAR (unchecked).
-        ok, why = is_unified_band_below_i32_far(
+        ok, why = is_unified_band_in_range(
             sliding_window=self.sliding_window, right_bound=self.right_bound
         )
         if not ok:
