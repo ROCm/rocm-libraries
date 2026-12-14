@@ -202,10 +202,13 @@ __global__ void compute_remap_tables_hip_tensor(float* rowRemapTable, float* col
         rpp_hip_pack_float8_and_store8(colRemapTable + dstIdx, &colLoc_f8);
         rpp_hip_pack_float8_and_store8(rowRemapTable + dstIdx, &rowLoc_f8);
     } else {
-        for (int i = 0; i < valid; i++) {
-            colRemapTable[dstIdx + i] = colLoc_f8.f1[i];
-            rowRemapTable[dstIdx + i] = rowLoc_f8.f1[i];
-        }
+        // Unrolled so the vectors stay in registers rather than scratch.
+#pragma unroll
+        for (int i = 0; i < 8; i++)
+            if (i < valid) {
+                colRemapTable[dstIdx + i] = colLoc_f8.f1[i];
+                rowRemapTable[dstIdx + i] = rowLoc_f8.f1[i];
+            }
     }
 }
 
