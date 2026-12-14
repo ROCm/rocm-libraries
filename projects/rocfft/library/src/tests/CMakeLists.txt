@@ -22,12 +22,15 @@ include( ../../../cmake/sqlite.cmake )
 
 add_executable( rocfft-internal-test
   data_set_test.cpp
+  field_test.cpp
   function_pool_test.cpp
   internal_test_main.cpp
   kernel_name_test.cpp
   rtc_test.cpp
   solution_map_test.cpp
+  stockham_grid_test.cpp
   ../enum_printer.cpp
+  ../field.cpp
   ../rocfft_stub.cpp
 )
 

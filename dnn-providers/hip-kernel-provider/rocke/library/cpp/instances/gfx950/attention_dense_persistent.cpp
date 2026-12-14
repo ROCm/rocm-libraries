@@ -56,7 +56,7 @@ struct Persistent
     V wave{}, lane{}, lane_m{}, lane_h{}, d_base{}, wave_s{};
     struct DMATile
     {
-        V lds{}, addr{}, rsrc{};
+        V lds{}, addr{}, rsrc{}, base_ptr{}, num_records{};
         int bytes_per_buf{}, group_bytes{};
     } kt, vt;
     V zero_soff{}, q_rsrc{}, k_lane_grp{}, k_sub_col{};
@@ -224,8 +224,12 @@ struct Persistent
             return runtime ? OP(mul, OP(mul, rt.batch, rt.seqlen_kv), OP(mul, stride_k_p, c(2)))
                            : c(int64_t(p.batch) * p.seqlen_kv * p.num_kv_heads * d * 2);
         };
-        kt.rsrc = OP(buffer_rsrc, k, kv_extent());
-        vt.rsrc = OP(buffer_rsrc, v, kv_extent());
+        kt.base_ptr = k;
+        kt.num_records = kv_extent();
+        kt.rsrc = OP(buffer_rsrc, k, kt.num_records);
+        vt.base_ptr = v;
+        vt.num_records = kv_extent();
+        vt.rsrc = OP(buffer_rsrc, v, vt.num_records);
         if(p.ragged)
             q_rsrc
                 = OP(buffer_rsrc, q, c(int64_t(p.batch) * p.seqlen_q * p.num_query_heads * d * 2));
@@ -317,29 +321,56 @@ struct Persistent
         }
         else if(rows_per_instr == 1)
         {
-            V row0 = OP(mul, wave, c(rows_per_wave));
-            V off = OP(add, buf_off, OP(zext, OP(mul, row0, c(tile.group_bytes)), rocke_i64()));
-            V gcol = OP(mul, lane, c(2));
-            V lane_off{}, row_u{}, elem{};
-            if(runtime)
+            if(s.scalar_dma_offset)
             {
-                // Keep just the lane part in a VGPR, not a hoisted VGPR per row.
-                lane_off = OP(add, OP(mul, row0, stride_k()), gcol);
-                row_u = OP(to_sgpr_u32, OP(add, k_base, OP(mul, key0, stride_k())));
+                V w_s = OP(to_sgpr_u32, wave);
+                V voff_bytes = OP(mul, OP(mul, lane, c(2)), c(2));
+                V wave_row0 = OP(mul, w_s, c(rows_per_wave));
+                V stride_bytes = OP(mul, stride_k(), c(2));
+                V soff_base = OP(
+                    add, OP(mul, k_base, c(2)), OP(mul, OP(add, key0, wave_row0), stride_bytes));
+                for(int r = 0; r < rows_per_wave; ++r)
+                {
+                    V row = OP(add, wave_row0, c(r));
+                    V off = OP(
+                        add, buf_off, OP(zext, OP(mul, row, c(tile.group_bytes)), rocke_i64()));
+                    V dst = OP(smem_ptr_add, tile.addr, off);
+                    V soff_bytes
+                        = r == 0 ? soff_base : OP(add, soff_base, OP(mul, c(r), stride_bytes));
+                    V rebased_ptr
+                        = OP(global_ptr_offset, tile.base_ptr, OP(zext, soff_bytes, rocke_i64()));
+                    // Keep num_records in SGPRs via s_max_i32; select(ult) folds to VALU usub.sat.
+                    V rem_records = OP(smax, OP(sub, tile.num_records, soff_bytes), c(0));
+                    V wave_rsrc = OP(buffer_rsrc, rebased_ptr, rem_records);
+                    OP(async_buffer_load_lds_addr, wave_rsrc, dst, voff_bytes, zero_soff, 1, 0);
+                }
             }
             else
-                elem = OP(add, OP(add, k_base, OP(mul, OP(add, key0, row0), stride_k())), gcol);
-            for(int r = 0; r < rows_per_wave; ++r)
             {
-                V dst = OP(smem_ptr_add, tile.addr, off);
-                issue(dst, runtime ? OP(add, lane_off, row_u) : elem, 1);
-                if(r + 1 < rows_per_wave)
+                V row0 = OP(mul, wave, c(rows_per_wave));
+                V off = OP(add, buf_off, OP(zext, OP(mul, row0, c(tile.group_bytes)), rocke_i64()));
+                V gcol = OP(mul, lane, c(2));
+                V lane_off{}, row_u{}, elem{};
+                if(runtime)
                 {
-                    off = OP(add, off, c64(tile.group_bytes));
-                    if(runtime)
-                        row_u = OP(to_sgpr_u32, OP(add, row_u, stride_k()));
-                    else
-                        elem = OP(add, elem, stride_k());
+                    // Keep just the lane part in a VGPR, not a hoisted VGPR per row.
+                    lane_off = OP(add, OP(mul, row0, stride_k()), gcol);
+                    row_u = OP(to_sgpr_u32, OP(add, k_base, OP(mul, key0, stride_k())));
+                }
+                else
+                    elem = OP(add, OP(add, k_base, OP(mul, OP(add, key0, row0), stride_k())), gcol);
+                for(int r = 0; r < rows_per_wave; ++r)
+                {
+                    V dst = OP(smem_ptr_add, tile.addr, off);
+                    issue(dst, runtime ? OP(add, lane_off, row_u) : elem, 1);
+                    if(r + 1 < rows_per_wave)
+                    {
+                        off = OP(add, off, c64(tile.group_bytes));
+                        if(runtime)
+                            row_u = OP(to_sgpr_u32, OP(add, row_u, stride_k()));
+                        else
+                            elem = OP(add, elem, stride_k());
+                    }
                 }
             }
         }
@@ -348,14 +379,44 @@ struct Persistent
             V sub_row = OP(div, lane, c(d / 2));
             V col = OP(mul, OP(mod, lane, c(d / 2)), c(2));
             int groups = rows_per_wave / rows_per_instr;
-            for(int it = 0; it < groups; ++it)
+            if(s.scalar_dma_offset)
             {
-                V row0 = OP(add, OP(mul, wave, c(rows_per_wave)), c(it * rows_per_instr));
-                V grp = OP(add, OP(mul, wave, c(groups)), c(it));
-                V off = OP(add, buf_off, OP(zext, OP(mul, grp, c(tile.group_bytes)), rocke_i64()));
-                V dst = OP(smem_ptr_add, tile.addr, off);
-                V gkey = OP(add, OP(add, key0, row0), sub_row);
-                issue(dst, OP(add, OP(add, k_base, OP(mul, gkey, stride_k())), col), 1);
+                V w_s = OP(to_sgpr_u32, wave);
+                V voff_bytes = OP(mul, OP(add, OP(mul, sub_row, stride_k()), col), c(2));
+                V wave_row0 = OP(mul, w_s, c(rows_per_wave));
+                V wave_grp0 = OP(mul, w_s, c(groups));
+                V stride_bytes = OP(mul, stride_k(), c(2));
+                V grp_stride_bytes = OP(mul, stride_bytes, c(rows_per_instr));
+                V soff_base = OP(
+                    add, OP(mul, k_base, c(2)), OP(mul, OP(add, key0, wave_row0), stride_bytes));
+                for(int it = 0; it < groups; ++it)
+                {
+                    V grp = OP(add, wave_grp0, c(it));
+                    V off = OP(
+                        add, buf_off, OP(zext, OP(mul, grp, c(tile.group_bytes)), rocke_i64()));
+                    V dst = OP(smem_ptr_add, tile.addr, off);
+                    V soff_bytes = it == 0 ? soff_base
+                                           : OP(add, soff_base, OP(mul, c(it), grp_stride_bytes));
+                    V rebased_ptr
+                        = OP(global_ptr_offset, tile.base_ptr, OP(zext, soff_bytes, rocke_i64()));
+                    // Keep num_records in SGPRs via s_max_i32; select(ult) folds to VALU usub.sat.
+                    V rem_records = OP(smax, OP(sub, tile.num_records, soff_bytes), c(0));
+                    V wave_rsrc = OP(buffer_rsrc, rebased_ptr, rem_records);
+                    OP(async_buffer_load_lds_addr, wave_rsrc, dst, voff_bytes, zero_soff, 1, 0);
+                }
+            }
+            else
+            {
+                for(int it = 0; it < groups; ++it)
+                {
+                    V row0 = OP(add, OP(mul, wave, c(rows_per_wave)), c(it * rows_per_instr));
+                    V grp = OP(add, OP(mul, wave, c(groups)), c(it));
+                    V off = OP(
+                        add, buf_off, OP(zext, OP(mul, grp, c(tile.group_bytes)), rocke_i64()));
+                    V dst = OP(smem_ptr_add, tile.addr, off);
+                    V gkey = OP(add, OP(add, key0, row0), sub_row);
+                    issue(dst, OP(add, OP(add, k_base, OP(mul, gkey, stride_k())), col), 1);
+                }
             }
         }
     }
@@ -417,6 +478,28 @@ struct Persistent
             return;
         V key0 = OP(mul, tile_idx, c(bn));
         V query = OP(add, q_tok0, rocke__mfma_32x32_c_col(b, lane, 0));
+        if(s.scalar_mask_key)
+        {
+            V lane_row_off = rocke__mfma_32x32_c_row(b, lane, 0);
+            V win_lo = lower ? OP(sub, OP(sub, query, c(sw)), lane_row_off) : nullptr;
+            V up_tok = (upper && p.causal)
+                           ? OP(sub, right ? OP(add, query, c(right)) : query, lane_row_off)
+                           : nullptr;
+            for(int ns = 0; ns < n_sub; ++ns)
+            {
+                for(int i = 0; i < 16; ++i)
+                {
+                    const int elem_off = rocke__mfma_32x32_c_row_elem_offset(i);
+                    V ktok = OP(add, key0, c(ns * 32 + elem_off));
+                    V& x = scores[ns * 16 + i];
+                    if(upper && p.causal)
+                        x = OP(select, OP(cmp_le, ktok, up_tok), x, neg_inf);
+                    if(lower)
+                        x = OP(select, OP(cmp_gt, ktok, win_lo), x, neg_inf);
+                }
+            }
+            return;
+        }
         V win_lo = lower ? OP(sub, query, c(sw)) : nullptr;
         V up_tok = right ? OP(add, query, c(right)) : query;
         for(int ns = 0; ns < n_sub; ++ns)
@@ -437,6 +520,21 @@ struct Persistent
     void mask_keys(Scores& scores, V tile_idx)
     {
         V key0 = OP(mul, tile_idx, c(bn));
+        if(s.scalar_mask_key)
+        {
+            V skv_thresh = OP(sub, c(p.seqlen_kv), rocke__mfma_32x32_c_row(b, lane, 0));
+            for(int ns = 0; ns < n_sub; ++ns)
+            {
+                for(int i = 0; i < 16; ++i)
+                {
+                    const int elem_off = rocke__mfma_32x32_c_row_elem_offset(i);
+                    V ktok = OP(add, key0, c(ns * 32 + elem_off));
+                    V& x = scores[ns * 16 + i];
+                    x = OP(select, OP(cmp_lt, ktok, skv_thresh), x, neg_inf);
+                }
+            }
+            return;
+        }
         for(int ns = 0; ns < n_sub; ++ns)
         {
             V base = OP(add, key0, c(ns * 32));

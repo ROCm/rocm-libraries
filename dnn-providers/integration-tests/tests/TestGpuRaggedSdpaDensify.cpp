@@ -142,6 +142,21 @@ std::vector<uint8_t> withSeqLens(const std::vector<uint8_t>& graph)
     });
 }
 
+// The forward graph with cu_seq_len_q/kv bound to the node (INT32 [B + 1, 1, 1, 1]).
+std::vector<uint8_t> withCuSeqLens(const std::vector<uint8_t>& graph)
+{
+    return editGraph(graph, [](GraphT& g) {
+        for(const int64_t uid : {SEQ_Q, SEQ_KV})
+        {
+            g.tensors.push_back(tensor(uid, DataType::INT32, {B + 1, 1, 1, 1}, {1, 1, 1, 1}));
+        }
+        auto* attrs = g.nodes.at(0)->attributes.AsSdpaAttributes();
+        attrs->cu_seq_len_q_tensor_uid = SEQ_Q;
+        attrs->cu_seq_len_kv_tensor_uid = SEQ_KV;
+        attrs->padding_mask = true;
+    });
+}
+
 // The graph with the token offsets and seq_len tensors (those it has) at batch stride `stride`.
 std::vector<uint8_t> withAuxStrides(const std::vector<uint8_t>& graph, int64_t stride)
 {
@@ -230,6 +245,26 @@ TEST(TestGpuRaggedSdpaDensifyDevice, SeqLenShorterThanBlockMatchesCpu)
         {{O, static_cast<size_t>(10 * H * D)}, {STATS, static_cast<size_t>(10 * H)}},
         1e-5F,
         {{SEQ_Q, {4, 6}}, {SEQ_KV, {6, 3}}});
+}
+
+// Same densify path (bias forces executeRaggedAsDense) with cu_seq_len_q/kv instead of seq_len_q/kv.
+TEST(TestGpuRaggedSdpaDensifyDevice, CuSeqLenShorterThanBlockMatchesCpu)
+{
+    SKIP_IF_NO_DEVICES();
+    std::vector<float> bias(static_cast<size_t>(SQ * SKV));
+    for(size_t i = 0; i < bias.size(); ++i)
+    {
+        bias[i] = static_cast<float>(i % 5) * 0.25F - 0.5F;
+    }
+    expectGpuMatchesCpu(
+        withCuSeqLens(raggedGraph(false, true)),
+        {{Q, packedValues(10, H * D, 61)},
+         {K, packedValues(13, H * D, 62)},
+         {V, packedValues(13, H * D, 63)},
+         {BIAS, bias}},
+        {{O, static_cast<size_t>(10 * H * D)}, {STATS, static_cast<size_t>(10 * H)}},
+        1e-5F,
+        {{SEQ_Q, {0, 4, 10}}, {SEQ_KV, {0, 6, 9}}});
 }
 
 // The same, with the token offsets and seq_len tensors at batch stride 2 and the odd slots

@@ -2,7 +2,7 @@
 
 - Contributors: Jeremy Hart
 - **Status**: In progress
-- **Status notes**: Per-component `version.json`, generated `version.h` headers, git-hash tweak, and minimum dependency versions shipped (#4176, #4311, #4654, #5147); the frontend checks the backend major version and has a runtime dlopen mode (#8792), and `scripts/bump-hipdnn-versions.sh` reports and applies bumps (#9350). Schema versioning in `file_identifier`, compatibility CI tests, fully automated bumps, and minimum versions on three dependency requirements (section 4.5) are not built. The three providers have their own `version.json` files, and this RFC defines no bump rule for them.
+- **Status notes**: Per-component `version.json`, generated `version.h` headers, git-hash tweak, and minimum dependency versions shipped (#4176, #4311, #4654, #5147); the frontend checks the backend major version and has a runtime dlopen mode (#8792), and `scripts/bump-hipdnn-versions.sh` reports and applies bumps (#9350). Schema versioning in `file_identifier`, compatibility CI tests, fully automated bumps, and minimum versions on two dependency requirements (section 4.5) are not built. The three providers have their own `version.json` files, and this RFC defines no bump rule for them.
 - **Last verified**: 2026-12-04 against `develop` (c1ee75d41ba)
 
 ## Table of Contents
@@ -143,7 +143,7 @@ The following table lists the versioned components of hipDNN (omitting the `hipd
 | -- | -- | -- |
 | flatbuffers_sdk [^1] | - data_sdk | No |
 | data_sdk | | No |
-| plugin_sdk | - data_sdk<br>- flatbuffers_sdk (no minimum version) | No [^2] |
+| plugin_sdk | - data_sdk<br>- flatbuffers_sdk | No [^2] |
 | backend | | Yes, `hipdnnVersionString_ext()` |
 | frontend | - data_sdk<br>- backend | No |
 | test_sdk | - data_sdk<br>- plugin_sdk<br>- flatbuffers_sdk (no minimum version)<br>- frontend (no minimum version) | No |
