@@ -59,9 +59,15 @@ namespace hipblaslt_py
         freed_ = true;
         if(d_)
         {
-            void* p = d_;
-            d_      = nullptr;
-            HIP_CHECK(hipFree(p));
+            // hipFree can refuse (during stream capture, say); the array keeps its memory, so
+            // the caller can free it again later.
+            hipError_t err = hipFree(d_);
+            if(err != hipSuccess)
+            {
+                freed_ = false;
+                check_hip(err, "hipFree");
+            }
+            d_ = nullptr;
         }
     }
 

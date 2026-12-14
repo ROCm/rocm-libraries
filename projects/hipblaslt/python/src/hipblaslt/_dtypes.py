@@ -36,6 +36,12 @@ def _wire(arr: np.ndarray, what: str) -> tuple[np.ndarray, str | None]:
     """The array nanobind accepts, plus the dtype name for an ml_dtypes array."""
     if not isinstance(arr, np.ndarray):
         raise TypeError(f"{what} takes a NumPy array, not {type(arr).__name__}")
+    if not arr.dtype.isnative:
+        # The unsigned view would drop the byte order, and the bytes would be read as native.
+        raise TypeError(
+            f"{what}: a {arr.dtype.str} array isn't in this machine's byte order; "
+            "convert it with arr.astype(arr.dtype.newbyteorder('='))"
+        )
     if arr.dtype.type.__module__ == "numpy":
         return arr, None
     width = {1: np.uint8, 2: np.uint16, 4: np.uint32, 8: np.uint64}.get(

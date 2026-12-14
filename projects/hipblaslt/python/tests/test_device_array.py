@@ -297,3 +297,38 @@ def test_freed_array_raises_instead_of_crashing():
         dev.ptr
     with pytest.raises(hipblaslt.HipblasLtError, match="freed"):
         dev.to_numpy()
+
+
+def test_an_array_in_the_other_byte_order_is_refused():
+    # The unsigned view an ml_dtypes array crosses as would drop the byte order, so a big-endian
+    # bfloat16 1.0 would arrive as a tiny negative number.
+    swapped = np.ones(4, np.dtype(ml_dtypes.bfloat16).newbyteorder("S"))
+    with pytest.raises(TypeError, match="byte order"):
+        hipblaslt.from_numpy(swapped, c.DataType.R_16BF)
+
+
+@pytest.mark.gpu
+def test_a_free_hip_refuses_leaves_the_array_usable():
+    # hipFree refuses during a global-mode stream capture; the array keeps its memory, and a
+    # later free() works.
+    import ctypes
+
+    hip = ctypes.CDLL(hipblaslt.library.hip_runtime)
+    dev = hipblaslt.from_numpy(np.arange(4, dtype=np.float32))
+    stream, graph = ctypes.c_void_p(), ctypes.c_void_p()
+    try:
+        assert hip.hipStreamCreateWithFlags(ctypes.byref(stream), 1) == 0
+        assert hip.hipStreamBeginCapture(stream, 0) == 0  # global
+        with pytest.raises(hipblaslt.HipblasLtError, match="hipFree"):
+            dev.free()
+    finally:
+        if stream.value:
+            hip.hipStreamEndCapture(stream, ctypes.byref(graph))
+            if graph.value:
+                hip.hipGraphDestroy(graph)
+            hip.hipStreamDestroy(stream)
+        hip.hipGetLastError()
+    assert not dev.freed
+    np.testing.assert_array_equal(dev.to_numpy(), np.arange(4, dtype=np.float32))
+    dev.free()
+    assert dev.freed

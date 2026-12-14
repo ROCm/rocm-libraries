@@ -73,6 +73,14 @@ with bf16:
     pass  # freed on exit; free() does the same
 ```
 
+With NumPy or `ml_dtypes` releases too old to pass `bfloat16` and the fp8 types through DLPack, `copy_from_host` and `copy_to_host` take the same-width unsigned view with the type's name, which is what `from_numpy` and `to_numpy` do for you:
+
+```python
+bf16.copy_from_host(host.astype(ml_dtypes.bfloat16).view(np.uint16), "bfloat16")
+out = np.empty(bf16.shape, ml_dtypes.bfloat16)
+bf16.copy_to_host(out.view(np.uint16), "bfloat16")
+```
+
 ## Which libhipblaslt gets loaded
 
 `import hipblaslt` picks one library and loads it by full path before anything else, in this order:
