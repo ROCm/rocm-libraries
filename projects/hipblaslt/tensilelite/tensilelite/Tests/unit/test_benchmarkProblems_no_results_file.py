@@ -190,9 +190,11 @@ def test_write_benchmark_files_results_policy(
     monkeypatch.setattr(bp, "HelperKernelObjectsMemo", lambda *args: lambda solution: [])
     monkeypatch.setattr(bp, "KernelWriterAssembly", lambda *args: None)
     monkeypatch.setattr(bp, "cmdLineArchsFor", lambda *args: ["gfx950"])
-    monkeypatch.setattr(bp, "prepareSolutionsAndKernels", lambda *args, **kwargs: object())
-    monkeypatch.setattr(bp, "generateBenchmarkKernels", lambda *args: None)
-    monkeypatch.setattr(bp, "finishSolutionsAndKernels", lambda *args: ([], None))
+    monkeypatch.setattr(bp, "prepareSolutionsAndKernels", lambda *args, **kwargs: types.SimpleNamespace(poolSize=1, finish=lambda: None))
+    def noObjects(build):
+        return (yield bp.BuildStage(bp.Phase.LINK, str, []))
+
+    monkeypatch.setattr(bp, "benchmarkKernelStages", noObjects)
     monkeypatch.setattr(bp, "getSolutionNameMin", lambda *args: "solution")
     monkeypatch.setattr(bp, "getKernelNameMin", lambda *args: "kernel")
     monkeypatch.setattr(

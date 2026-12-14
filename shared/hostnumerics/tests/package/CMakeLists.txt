@@ -17,6 +17,8 @@ include("${HOSTNUMERICS_SOURCE_DIR}/tests/CoreTestSources.cmake")
 add_executable(hostnumerics-package-test
     ${hostnumerics_core_test_sources}
     "${HOSTNUMERICS_SOURCE_DIR}/tests/scalar_ulp_test.cpp"
+    "${HOSTNUMERICS_SOURCE_DIR}/tests/mx_storage_test.cpp"
+    "${HOSTNUMERICS_SOURCE_DIR}/tests/sentinel_test.cpp"
 )
 target_link_libraries(hostnumerics-package-test PRIVATE roc::hostnumerics GTest::gtest_main)
 add_executable(hostnumerics-amd-gpu-layout-package-test

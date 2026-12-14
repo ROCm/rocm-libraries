@@ -48,7 +48,7 @@ namespace std
 
 namespace hiptensor
 {
-    // Reorders the modes of A, B and E into the M, N and K groups of the CK kernels, or returns
+    // Reorders the modes of A, B, D and E into the M, N and K groups of the CK kernels, or returns
     // nothing if the kernels cannot address them.
     std::optional<std::array<std::vector<std::size_t>, 8>>
         normalizeTensorModes(std::vector<std::size_t> const& a_ms_ks_lengths,
@@ -57,12 +57,16 @@ namespace hiptensor
                              std::vector<std::size_t> const& b_ns_ks_lengths,
                              std::vector<std::size_t> const& b_ns_ks_strides,
                              std::vector<int32_t> const&     b_ns_ks_modes,
+                             std::vector<std::size_t> const& ds_ms_ns_lengths,
+                             std::vector<std::size_t> const& ds_ms_ns_strides,
+                             std::vector<int32_t> const&     ds_ms_ns_modes,
                              std::vector<std::size_t> const& e_ms_ns_lengths,
                              std::vector<std::size_t> const& e_ms_ns_strides,
                              std::vector<int32_t> const&     e_ms_ns_modes);
 
-    bool isColMajorLayout(std::vector<std::size_t> const& strides,
-                          std::vector<std::size_t> const& lengths);
+    // True if the (normalized) tensor is packed column-major, ignoring unit-length modes.
+    bool isPackedColMajorLayout(std::vector<std::size_t> const& strides,
+                                std::vector<std::size_t> const& lengths);
     std::vector<std::size_t>
         applyCKColMajorStridesOptimizationForContraction(std::vector<std::size_t> const& lengths);
 
@@ -139,6 +143,9 @@ namespace hiptensor
                                                b_ns_ks_lengths,
                                                b_ns_ks_strides,
                                                b_ns_ks_modes,
+                                               ds_ms_ns_lengths,
+                                               ds_ms_ns_strides,
+                                               ds_ms_ns_modes,
                                                e_ms_ns_lengths,
                                                e_ms_ns_strides,
                                                e_ms_ns_modes);
@@ -161,19 +168,23 @@ namespace hiptensor
                 return std::vector<ck::index_t>(v.begin(), v.end());
             };
 
-            //Apply CK ColMajor strides for col major layout
-            if(isColMajorLayout(a_ms_ks_strides, a_ms_ks_lengths))
+            // The CK ColMajor strides relabel the indices of every mode group, which gives
+            // the same result only when all tensors are relabeled together: apply them
+            // only if every tensor is packed column-major in its normalized mode order.
+            if(isPackedColMajorLayout(normal_a_ms_ks_strides, normal_a_ms_ks_lengths)
+               && isPackedColMajorLayout(normal_b_ns_ks_strides, normal_b_ns_ks_lengths)
+               && isPackedColMajorLayout(normal_ds_ms_ns_strides, normal_ds_ms_ns_lengths)
+               && isPackedColMajorLayout(normal_e_ms_ns_strides, normal_e_ms_ns_lengths))
+            {
                 normal_a_ms_ks_strides
                     = applyCKColMajorStridesOptimizationForContraction(normal_a_ms_ks_lengths);
-            if(isColMajorLayout(b_ns_ks_strides, b_ns_ks_lengths))
                 normal_b_ns_ks_strides
                     = applyCKColMajorStridesOptimizationForContraction(normal_b_ns_ks_lengths);
-            if(isColMajorLayout(ds_ms_ns_strides, ds_ms_ns_lengths))
                 normal_ds_ms_ns_strides
                     = applyCKColMajorStridesOptimizationForContraction(normal_ds_ms_ns_lengths);
-            if(isColMajorLayout(e_ms_ns_strides, e_ms_ns_lengths))
                 normal_e_ms_ns_strides
                     = applyCKColMajorStridesOptimizationForContraction(normal_e_ms_ns_lengths);
+            }
 
             // Initialize the argument pointer
             if constexpr(std::is_same_v<typename Traits::AOp, ck::tensor_operation::element_wise::PassThrough> 
@@ -324,6 +335,9 @@ namespace hiptensor
                                                b_ns_ks_lengths,
                                                b_ns_ks_strides,
                                                b_ns_ks_modes,
+                                               {},
+                                               {},
+                                               {},
                                                e_ms_ns_lengths,
                                                e_ms_ns_strides,
                                                e_ms_ns_modes);
@@ -346,16 +360,20 @@ namespace hiptensor
                 return std::vector<ck::index_t>(v.begin(), v.end());
             };
 
-            //Apply CK ColMajor strides for col major layout
-            if(isColMajorLayout(a_ms_ks_strides, a_ms_ks_lengths))
+            // The CK ColMajor strides relabel the indices of every mode group, which gives
+            // the same result only when all tensors are relabeled together: apply them
+            // only if every tensor is packed column-major in its normalized mode order.
+            if(isPackedColMajorLayout(normal_a_ms_ks_strides, normal_a_ms_ks_lengths)
+               && isPackedColMajorLayout(normal_b_ns_ks_strides, normal_b_ns_ks_lengths)
+               && isPackedColMajorLayout(normal_e_ms_ns_strides, normal_e_ms_ns_lengths))
+            {
                 normal_a_ms_ks_strides
                     = applyCKColMajorStridesOptimizationForContraction(normal_a_ms_ks_lengths);
-            if(isColMajorLayout(b_ns_ks_strides, b_ns_ks_lengths))
                 normal_b_ns_ks_strides
                     = applyCKColMajorStridesOptimizationForContraction(normal_b_ns_ks_lengths);
-            if(isColMajorLayout(e_ms_ns_strides, e_ms_ns_lengths))
                 normal_e_ms_ns_strides
                     = applyCKColMajorStridesOptimizationForContraction(normal_e_ms_ns_lengths);
+            }
 
             // Initialize the argument pointer
             if constexpr(

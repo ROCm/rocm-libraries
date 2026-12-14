@@ -904,20 +904,8 @@ void get_rank_load_callbacks_funcptr(const fft_params&                          
 
     if(params.ifields.empty())
     {
-        // for library-decomposed multi-GPU, one cb for each device
-        if(params.multiGPU > 1)
-        {
-            for(int i = 0; i < static_cast<int>(params.multiGPU); ++i)
-            {
-                rocfft_scoped_device dev(i);
-                add_load_cb();
-            }
-        }
-        else
-        {
-            // load cb for current HIP device
-            add_load_cb();
-        }
+        // load cb for current HIP device
+        add_load_cb();
     }
     else
     {
@@ -1004,20 +992,8 @@ std::shared_ptr<fft_params::jit_cb_state_t> get_rank_jit_state(const fft_params&
     const auto& fields = type == jit_callback_op::LOAD ? params.ifields : params.ofields;
     if(fields.empty())
     {
-        // for library-decomposed multi-GPU, one cb for each device
-        if(params.multiGPU > 1)
-        {
-            for(int i = 0; i < static_cast<int>(params.multiGPU); ++i)
-            {
-                rocfft_scoped_device dev(i);
-                add_cb_data();
-            }
-        }
-        else
-        {
-            // cb data for current HIP device
-            add_cb_data();
-        }
+        // cb data for current HIP device
+        add_cb_data();
     }
     else
     {
@@ -1089,20 +1065,8 @@ void get_rank_store_callbacks_funcptr(const fft_params&                         
 
     if(params.ofields.empty())
     {
-        // for library-decomposed multi-GPU, one cb for each device
-        if(params.multiGPU > 1)
-        {
-            for(int i = 0; i < static_cast<int>(params.multiGPU); ++i)
-            {
-                rocfft_scoped_device dev(i);
-                add_store_cb();
-            }
-        }
-        else
-        {
-            // store cb for current HIP device
-            add_store_cb();
-        }
+        // store cb for current HIP device
+        add_store_cb();
     }
     else
     {
