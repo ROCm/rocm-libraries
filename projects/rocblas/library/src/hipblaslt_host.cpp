@@ -903,11 +903,21 @@ rocblas_status runContractionProblemHipBlasLT(const RocblasContractionProblem<Ti
             return rocblas_status_memory_error;
         }
 
+        // When the handle already holds a GSU workspace, gsu_malloc_by_size reuses it
+        // as-is and ignores the requested size, so a successful allocation does not by
+        // itself mean the buffer is large enough for this problem.
+        if(prob.handle->gsu_workspace_size < workspace_size)
+        {
+            rocblas_internal_ostream msg;
+            print_if_verbose(msg << "rocBLAS error: hipBLASLt GSU workspace too small!");
+            return rocblas_status_memory_error;
+        }
+
         void* d_workspace = prob.handle->gsu_workspace;
 
-        // Use the size of the buffer gsu_malloc_by_size actually allocated, which
-        // can differ from workspace_size if the handle was already holding a
-        // larger GSU workspace from a prior call.
+        // Use the size of the buffer gsu_malloc_by_size actually allocated, which can
+        // differ from workspace_size: a fresh allocation is rounded up, and a reused
+        // one is whatever an earlier call reserved.
         gemm.setMaxWorkspaceBytes(prob.handle->gsu_workspace_size);
 
         if(gemm.initialize(heuristicResult.algo, d_workspace, false) != HIPBLAS_STATUS_SUCCESS)
@@ -956,11 +966,24 @@ rocblas_status runContractionProblemHipBlasLT(const RocblasContractionProblem<Ti
         {
             return rocblas_status_memory_error;
         }
+
+        // When the handle already holds a GSU workspace, gsu_malloc_by_size reuses it
+        // as-is and ignores the requested size, so a successful allocation does not by
+        // itself mean the buffer is large enough for this problem. workspace_size
+        // covers userArgsSize, so this also keeps the two subtractions below, which are
+        // on size_t, from underflowing into a huge budget and a wild d_userArgs.
+        if(prob.handle->gsu_workspace_size < workspace_size)
+        {
+            rocblas_internal_ostream msg;
+            print_if_verbose(msg << "rocBLAS error: hipBLASLt GSU workspace too small!");
+            return rocblas_status_memory_error;
+        }
+
         void* d_workspace = prob.handle->gsu_workspace;
 
-        // Use the size of the buffer gsu_malloc_by_size actually allocated, which
-        // can differ from workspace_size if the handle was already holding a
-        // larger GSU workspace from a prior call. userArgsSize is reserved at the
+        // Use the size of the buffer gsu_malloc_by_size actually allocated, which can
+        // differ from workspace_size: a fresh allocation is rounded up, and a reused
+        // one is whatever an earlier call reserved. userArgsSize is reserved at the
         // tail of the buffer for the host kernel args (see d_userArgs below) and
         // must stay excluded from what initialize() is allowed to use for GEMMs.
         gemm.setMaxWorkspaceBytes(prob.handle->gsu_workspace_size - userArgsSize);
