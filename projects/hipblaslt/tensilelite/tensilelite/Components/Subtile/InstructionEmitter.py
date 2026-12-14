@@ -593,6 +593,10 @@ class InstructionEmitter:
                      counts.SA * grMap['SA'] +
                      counts.SB * grMap['SB'])
             label = "per-subIterK"
+            if getattr(source, 'progressive', False) and not force_drain:
+                # Loads issued after the last prefetch load are younger still, so they stay in flight too.
+                grCnt += source.trailingLoads
+                label += f" trailing={source.trailingLoads}"
         # A count above the 6-bit vmcnt limit is clamped by rocisa to 63, which only makes the wait stronger.
         swait = SWaitCntEx(vlcnt=grCnt, vscnt=-1,
                            adjustVmcnt=source.adjustVmcnt,

@@ -465,6 +465,11 @@ class SchedulerConfig:
     # target, are bounded by this; it defaults False so a config built without
     # it keeps the pre-existing behavior.
     isMxf4Subtile: bool = False
+    # The PGR1 pre-loop issues its loads in the main loop's order and waits only
+    # for the prefix the first sub-iteration reads (see build_preloop). PGR>=2 is
+    # left out: its loop order is a ring over several macro tiles that one slot
+    # walk does not give.
+    progressiveFirstWait: bool = False
     # Forces spanNgllMerge instead of reading the environment. The four-deep
     # tail is scheduled by its own LogicalScheduler, and under
     # under tail-own-tiles that sub-scheduler is the only one that spans
@@ -1016,6 +1021,10 @@ class WaitGROp(BaseOp):
     force_drain: bool = False
     # Half (0 or 1) whose opening wait this is in a half-disjoint body.
     halfOpener: Optional[int] = None
+    # Wait for only a prefix of the issued loads: the emitter adds trailingLoads
+    # (younger vmem loads issued after the last prefetch load) to the count.
+    progressive: bool = False
+    trailingLoads: int = 0
 
     def __post_init__(self):
         self.kind = 'wait_gr'
@@ -5348,6 +5357,75 @@ class LogicalScheduler:
              for lr in sorted(slot.lrs, key=lambda lr: order.index(lr.tensor))
              if lr.mtIteration == 1])
 
+    def _progressive_first_wait_applies(self) -> bool:
+        """Whether the PGR=1 pre-loop may issue in loop order and wait for a prefix.
+
+        One slot walk gives the loop's issue order only for a single partition
+        and a single DU, and the scale loads must be one placement each (no
+        dual period, no uniform epoch).
+        """
+        cfg = self.config
+        return (cfg.progressiveFirstWait and cfg.pgr == 1 and cfg.hasScale
+                and not self._is_multi_du() and cfg.numPartitions == 1
+                and not cfg.uniformPgrEpoch and not cfg.dualPeriodScale)
+
+    def _make_preloop_loop_order_grs(self) -> Optional[List[GRPlacement]]:
+        """The pre-loop prefetch as MT0 placements in the loop's own issue order.
+
+        vmcnt retires in issue order, so a counted wait in the loop sees the same
+        suffix of loads on its first iteration as in steady state only if the
+        pre-loop issued them in the loop's order. Returns None, keeping the
+        tensor-major legacy list, when the loop's placements do not cover exactly
+        the legacy loads.
+        """
+        loop_grs = [gr for pslots in self._partitions for slot in pslots
+                    for gr in sorted(slot.grs, key=self._gr_sort_key)]
+        if len({gr.mtIteration for gr in loop_grs}) != 1:
+            return None
+        ordered = [GRPlacement(tensor=gr.tensor, mtIteration=0, tiles=gr.tiles,
+                               subIterK_slot=gr.subIterK_slot, partition=gr.partition,
+                               unrollId=gr.unrollId)
+                   for gr in loop_grs]
+        numK = self.config.numSubIterK
+        legacy = self._make_gr_all_tensors(0, {
+            'A': MFMATileRange(0, numK, 0, self.config.numMFMATilesM),
+            'B': MFMATileRange(0, numK, 0, self.config.numMFMATilesN)})
+        def atoms(grs, tensor):
+            return sum(self._count_gr_atoms(g) for g in grs if g.tensor == tensor)
+        if any(atoms(ordered, t) != atoms(legacy, t) for t in self.tensors):
+            return None
+        for tensor in ('SA', 'SB'):
+            if sum(1 for g in ordered if g.tensor == tensor) != 1:
+                return None
+        return ordered
+
+    @staticmethod
+    def _tile_ranges_overlap(a: MFMATileRange, b: MFMATileRange) -> bool:
+        return (a.tileId_start < b.tileId_end and b.tileId_start < a.tileId_end
+                and a.subIterK_start < b.subIterK_end and b.subIterK_start < a.subIterK_end)
+
+    def _first_wait_counts(self, grs: List[GRPlacement],
+                           lrs: List[LRPlacement]) -> WaitGRCounts:
+        """Loads that may stay in flight at the first wait: those issued after the last one the pre-loop reads need.
+
+        No overlapping read means nothing to rely on, so the wait drains fully.
+
+        Atom counts convert to buffer_loads with the same factors the loop's
+        counted waits use, which never exceed the loads an atom really issues, so
+        the wait can only be stricter than needed.
+        """
+        last = -1
+        for i, gr in enumerate(grs):
+            if any(lr.tensor == gr.tensor and self._tile_ranges_overlap(lr.tiles, gr.tiles)
+                   for lr in lrs):
+                last = i
+        if last < 0:
+            return WaitGRCounts()
+        counts = {'A': 0, 'B': 0, 'SA': 0, 'SB': 0}
+        for gr in grs[last + 1:]:
+            counts[gr.tensor] += self._count_gr_atoms(gr)
+        return WaitGRCounts(**counts)
+
     def _make_depops_all_tensors(self, cls, holdOnLastIter=False,
                                  skipScale=False) -> List[BaseOp]:
         """Create a BaseOp subclass instance for each tensor (and uid for GRIncOp)."""
@@ -5963,12 +6041,21 @@ class LogicalScheduler:
                     SkipOp(compare='LE', value=1, target='NLL'),
                 ])
             else:
+                grs = self._make_gr_all_tensors(0, all_tiles)
+                lrs = self._make_preloop_lrs(lr_tiles)
+                wait_gr = WaitGROp(wait_gr_counts=WaitGRCounts())
+                loop_order_grs = (self._make_preloop_loop_order_grs()
+                                  if self._progressive_first_wait_applies() else None)
+                if loop_order_grs is not None:
+                    grs = loop_order_grs
+                    wait_gr = WaitGROp(wait_gr_counts=self._first_wait_counts(grs, lrs),
+                                       progressive=True)
                 emitted = self._to_emitted([
-                    *self._make_gr_all_tensors(0, all_tiles),
+                    *grs,
                     initC_op,
-                    WaitGROp(wait_gr_counts=WaitGRCounts()),
+                    wait_gr,
                     SyncOp(),
-                    *self._make_preloop_lrs(lr_tiles),
+                    *lrs,
                     SkipOp(compare='LE', value=1, target='NLL'),
                 ])
         elif cfg.pgr == 3:
@@ -8559,6 +8646,12 @@ class LogicalScheduler:
                                  if hasattr(writer, "emitEpilogueVectorHoist") else None)
                 if epilogueHoist is not None:
                     tailTest.insert(0, epilogueHoist)
+                    # The hoisted loads are younger than the prefetch, so a progressive first wait leaves them in flight.
+                    for em in em_list:
+                        if em.opType == 'wait_gr' and em.source.progressive:
+                            em.source.trailingLoads = writer._epilogueHoist.numVmemLoads
+                            # The instructions were built when the preloop was populated, before the hoist existed.
+                            em.instructions = self._emitter.emit_wait_gr(em.source)
                 em_list.insert(init_idx + 1, EmittedModule(
                     moduleId=next_id,
                     instructions=tailTest))

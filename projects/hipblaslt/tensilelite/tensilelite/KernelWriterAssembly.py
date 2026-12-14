@@ -25325,6 +25325,7 @@ class KernelWriterAssembly(KernelWriter):
     biasTypes  = kernel["ProblemType"]["BiasDataTypeList"]
     endLabel   = Label(self.labels.getNameInc("HoistLoad_Bias_End"), "")
     typeLabels = [Label(self.labels.getNameInc("HoistLoad_Bias%s" % t.toNameAbbrev()), "") for t in biasTypes] + [endLabel]
+    loadsPerType = []
     for i, biasType in enumerate(biasTypes):
       if len(biasTypes) > 1:
         module.add(typeLabels[i])
@@ -25335,12 +25336,20 @@ class KernelWriterAssembly(KernelWriter):
       module.add(self.shiftSrd("Hoist"))
       module.add(VLShiftLeftB32(dst=vgpr(biasOffsetVgpr), shiftHex=hex(log2(biasBpe)), src=vgpr(biasOffsetVgpr), comment="Global bias address scaled by BPE"))
       shiftOffset = self.getGlobalShiftOffset(kernel, biasType, 1)
-      module.addModuleAsFlatItems(self.addVectorGlobalLoad(kernel, "Hoist", biasOffsetVgpr, shiftOffset, biasType, biasBpe, 1, ContinuousRegister(idx=hoist.vgprBase, size=hoist.numVectors), 0, 0))
+      biasLoad = self.addVectorGlobalLoad(kernel, "Hoist", biasOffsetVgpr, shiftOffset, biasType, biasBpe, 1, ContinuousRegister(idx=hoist.vgprBase, size=hoist.numVectors), 0, 0)
+      loadsPerType.append(self.countHoistVmemLoads(biasLoad))
+      module.addModuleAsFlatItems(biasLoad)
       if len(biasTypes) > 1:
         module.add(SBranch(labelName=endLabel.getLabelName(), comment="Branch to load bias end"))
     if len(biasTypes) > 1:
       module.add(endLabel)
+    # Only the path of the run-time bias type executes, so the least any path issues is what is guaranteed.
+    hoist.numVmemLoads += min(loadsPerType)
     return module
+
+  @staticmethod
+  def countHoistVmemLoads(module):
+    return sum(1 for item in module.flatitems() if isinstance(item, GlobalReadInstruction))
 
   def emitHoistScaleAlphaVecStage(self, kernel, hoist, offsetVgpr):
     module = Module("HoistScaleAlphaVec")
@@ -25354,7 +25363,9 @@ class KernelWriterAssembly(KernelWriter):
     module.add(self.shiftSrd("Hoist"))
     module.add(VLShiftLeftB32(dst=vgpr(offsetVgpr), shiftHex=hex(log2(bpe)), src=vgpr(offsetVgpr), comment="Global scaleAlpha address scaled by BPE"))
     dataType = kernel["ProblemType"]["ComputeDataType"]
-    module.addModuleAsFlatItems(self.addVectorGlobalLoad(kernel, "Hoist", offsetVgpr, self.getGlobalShiftOffset(kernel, dataType, 1), dataType, bpe, 1, ContinuousRegister(idx=hoist.vgprBase, size=hoist.numVectors), int(hoist.hasBias), 0))
+    scaleAlphaLoad = self.addVectorGlobalLoad(kernel, "Hoist", offsetVgpr, self.getGlobalShiftOffset(kernel, dataType, 1), dataType, bpe, 1, ContinuousRegister(idx=hoist.vgprBase, size=hoist.numVectors), int(hoist.hasBias), 0)
+    hoist.numVmemLoads += self.countHoistVmemLoads(scaleAlphaLoad)
+    module.addModuleAsFlatItems(scaleAlphaLoad)
     return module
 
   def emitHoistScaleABStage(self, kernel, hoist):

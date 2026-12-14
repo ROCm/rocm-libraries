@@ -168,6 +168,29 @@ def isMxf4SubtilePath(kernel) -> bool:
         return False
 
 
+def isMxf8SubtilePath(kernel) -> bool:
+    """Scope gate for the MXFP8 subtile prologue work: gfx950 buffer-load MX fp8.
+
+    Narrower than UseSubtileImpl for the same reason as isMxf4SubtilePath: that
+    flag is on for gfx1250 as well, whose TDM kernels must not move. fp4 stays
+    with isMxf4SubtilePath, which this excludes so the two never both apply.
+
+    Tolerant of partially-built state, and treats anything it cannot classify as
+    "not MXFP8".
+    """
+    try:
+        pt = kernel["ProblemType"]
+        if not (kernel.get("UseSubtileImpl") and pt["MXBlockA"] and pt["MXBlockB"]):
+            return False
+        if not (pt["DataTypeA"].isFloat8() and pt["DataTypeB"].isFloat8()):
+            return False
+        if isMxf4SubtilePath(kernel) or kernel.get("enableTDMA") or kernel.get("enableTDMB"):
+            return False
+        return bool(kernel["BufferLoad"]) and tuple(kernel["ISA"])[:2] == (9, 5)
+    except (KeyError, TypeError, AttributeError):
+        return False
+
+
 def plsinStoreDataTypes(kernel) -> bool:
     """MX fp4 or MX fp8 in, bf16 out -- what the PLSIN fused store is built for.
 
