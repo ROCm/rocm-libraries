@@ -7686,6 +7686,15 @@ rocblaslt_status makeArgument(rocblaslt_handle             handle,
                     return st;
             }
 #endif
+            // An explicit algorithm cannot switch to a different solution when its
+            // work-stealing queues are incompatible with this device.
+            if(!solution->streamKDynamicQueueSupported(data->problem, *hardware))
+            {
+                log_error(__func__,
+                          "StreamK work-stealing queues are not supported on this device");
+                return rocblaslt_status_invalid_value;
+            }
+
             data->algoIndex = solutionIndex;
             if(data->problem.getParams().uniformSummationOrder() == 1)
                 warnUniformSummationOrderBypass(__func__, tuning != nullptr);
@@ -9553,7 +9562,7 @@ rocblaslt_status isSolutionSupported(rocblaslt_handle        handle,
         // Under USO, the same predicate findTopSolutions uses: problem, task,
         // StreamK dynamic-queue, uniform summation order (Synchronizer pointer
         // is checked only at launch, which throws if it is missing). With USO
-        // off, retain the original filters and independently require device-scalar capability.
+        // off, check queue compatibility without imposing the USO restrictions.
         bool swMatch;
         if(tensile_prob.getParams().uniformSummationOrder() == 1)
         {
@@ -9567,7 +9576,8 @@ rocblaslt_status isSolutionSupported(rocblaslt_handle        handle,
         {
             swMatch = (*solution->problemPredicate)(tensile_prob)
                       && (*solution->taskPredicate)(task)
-                      && solution->deviceScalarAlphaSupported(tensile_prob);
+                      && solution->deviceScalarAlphaSupported(tensile_prob)
+                      && solution->streamKDynamicQueueSupported(tensile_prob, *hardware);
         }
         if(!swMatch)
         {

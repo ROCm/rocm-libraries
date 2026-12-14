@@ -37,6 +37,8 @@
 #include "testing_matmul_batch_offset.hpp"
 #include "utility.hpp"
 #include <Tensile/Debug.hpp>
+#include <Tensile/StreamK.hpp>
+#include <Tensile/hip/HipHardware.hpp>
 #include <algorithm>
 #include <cctype>
 #include <cstddef>
@@ -54,6 +56,28 @@
 #include <vector>
 
 #include <gtest/gtest-spi.h>
+
+#if defined(HIPBLASLT_TEST_XCD_OVERRIDE) && HIP_VERSION_MAJOR >= 7
+#include <dlfcn.h>
+
+namespace
+{
+    constexpr char mockFourXcds[] = "HIPBLASLT_TEST_MOCK_FOUR_XCDS";
+}
+
+extern "C" hipError_t hipDeviceGetAttribute(int* value, hipDeviceAttribute_t attribute, int device)
+{
+    if(attribute == hipDeviceAttributeNumberOfXccs && std::getenv(mockFourXcds))
+    {
+        *value = 4;
+        return hipSuccess;
+    }
+
+    static const auto real = reinterpret_cast<decltype(&hipDeviceGetAttribute)>(
+        dlsym(RTLD_NEXT, "hipDeviceGetAttribute"));
+    return real ? real(value, attribute, device) : hipErrorNotInitialized;
+}
+#endif
 
 namespace
 {
@@ -1764,14 +1788,14 @@ namespace
 
     INSTANTIATE_TEST_SUITE_P(SingleAndGrouped, ClientScheduling, ::testing::Bool());
 
-    TEST(ClientSchedulingHybrid, smoke_InitializePacksRequestedMode)
+    void checkHybridScheduling(hipDeviceProp_t const& properties, int device, bool mockMismatch)
     {
-        int device = 0;
-        ASSERT_EQ(hipGetDevice(&device), hipSuccess);
-        hipDeviceProp_t properties{};
-        ASSERT_EQ(hipGetDeviceProperties(&properties, device), hipSuccess);
-        if(std::string(properties.gcnArchName).find("gfx950") != 0)
-            GTEST_SKIP() << "requires the gfx950 BF16 Hybrid kernels";
+        const auto hardware = TensileLite::hip::GetDevice(properties, device);
+        ASSERT_NE(hardware, nullptr);
+        const bool queueUnsupported = TensileLite::StreamK::Dynamic::queueUnsupported(*hardware);
+        ::testing::Test::RecordProperty("work_stealing_available", !queueUnsupported);
+        if(mockMismatch)
+            ASSERT_TRUE(queueUnsupported);
 
         // Reload after the environment guards restore their saved values.
         struct ReloadDebugOnExit
@@ -1829,9 +1853,13 @@ namespace
             const auto name = hipblaslt_ext::getKernelNameFromAlgo(handle, result.algo);
             if(name.find("_TPSSK_") == std::string::npos || name.find("_WAH_") == std::string::npos)
                 return false;
+            // Use a runnable static candidate even when the work-stealing path
+            // is unavailable. Check the ON rejection below, outside selection.
             for(auto mode :
-                {HIPBLASLT_STREAMK_TILE_SCHEDULING_ON, HIPBLASLT_STREAMK_TILE_SCHEDULING_OFF})
+                {HIPBLASLT_STREAMK_TILE_SCHEDULING_OFF, HIPBLASLT_STREAMK_TILE_SCHEDULING_ON})
             {
+                if(queueUnsupported && mode == HIPBLASLT_STREAMK_TILE_SCHEDULING_ON)
+                    continue;
                 gemm.setStreamKTileSchedulingMode(mode);
                 size_t required = 0;
                 if(gemm.isAlgoSupported(result.algo, required) != HIPBLAS_STATUS_SUCCESS
@@ -1840,9 +1868,9 @@ namespace
             }
             return true;
         });
-        ASSERT_NE(candidate, algorithms.end()) << "no BF16 Hybrid kernel supports both modes";
-        RecordProperty("kernel_name",
-                       hipblaslt_ext::getKernelNameFromAlgo(handle, candidate->algo));
+        ASSERT_NE(candidate, algorithms.end()) << "no runnable BF16 Hybrid kernel";
+        ::testing::Test::RecordProperty(
+            "kernel_name", hipblaslt_ext::getKernelNameFromAlgo(handle, candidate->algo));
         SCOPED_TRACE(hipblaslt_ext::getKernelNameFromAlgo(handle, candidate->algo));
         device_vector<unsigned char> workspace(workspaceBytes);
         ASSERT_EQ(workspace.memcheck(), hipSuccess);
@@ -1855,9 +1883,20 @@ namespace
             {
                 SCOPED_TRACE(mode);
                 gemm.setStreamKTileSchedulingMode(mode);
+                const bool reject
+                    = queueUnsupported && mode == HIPBLASLT_STREAMK_TILE_SCHEDULING_ON;
+                const auto expected
+                    = reject ? HIPBLAS_STATUS_INVALID_VALUE : HIPBLAS_STATUS_SUCCESS;
+                size_t required = 0;
+                EXPECT_EQ(tuned ? gemm.isAlgoSupported(candidate->algo, tuning, required)
+                                : gemm.isAlgoSupported(candidate->algo, required),
+                          expected);
                 ASSERT_EQ(tuned ? gemm.initialize(candidate->algo, tuning, workspace, false)
                                 : gemm.initialize(candidate->algo, workspace, false),
-                          HIPBLAS_STATUS_SUCCESS);
+                          expected);
+                if(reject)
+                    continue;
+
                 uint32_t   packed = 0;
                 const auto name   = mode == HIPBLASLT_STREAMK_TILE_SCHEDULING_ON
                                         ? "SKTiles|ModeBit"
@@ -1870,6 +1909,46 @@ namespace
             }
         }
     }
+
+    TEST(ClientSchedulingHybrid, smoke_InitializePacksRequestedMode)
+    {
+        int             device = 0;
+        hipDeviceProp_t properties{};
+        ASSERT_EQ(hipGetDevice(&device), hipSuccess);
+        ASSERT_EQ(hipGetDeviceProperties(&properties, device), hipSuccess);
+        if(std::string(properties.gcnArchName).find("gfx950") != 0)
+            GTEST_SKIP() << "requires the gfx950 BF16 Hybrid kernels";
+        checkHybridScheduling(properties, device, false);
+    }
+
+#if defined(HIPBLASLT_TEST_XCD_OVERRIDE) && HIP_VERSION_MAJOR >= 7
+    TEST(ClientSchedulingHybrid, smoke_RejectsWorkStealingWithFourXcds)
+    {
+        int             device = 0;
+        hipDeviceProp_t properties{};
+        ASSERT_EQ(hipGetDevice(&device), hipSuccess);
+        ASSERT_EQ(hipGetDeviceProperties(&properties, device), hipSuccess);
+        if(std::string(properties.gcnArchName).find("gfx950") != 0)
+            GTEST_SKIP() << "requires the gfx950 BF16 Hybrid kernels";
+
+        // Start a fresh process so the mocked topology does not affect a cached
+        // device or any other test. The regression never launches a kernel.
+        GTEST_FLAG_SET(death_test_style, "threadsafe");
+        ASSERT_EXIT(
+            {
+                test_env::ScopedEnv xcdOverride(mockFourXcds, "1");
+                checkHybridScheduling(properties, device, true);
+                const auto* result
+                    = ::testing::UnitTest::GetInstance()->current_test_info()->result();
+                for(int i = 0; i < result->total_part_count(); ++i)
+                    if(result->GetTestPartResult(i).failed())
+                        hipblaslt_cerr << result->GetTestPartResult(i).message() << std::endl;
+                std::_Exit(result->Failed() ? EXIT_FAILURE : EXIT_SUCCESS);
+            },
+            ::testing::ExitedWithCode(EXIT_SUCCESS),
+            "");
+    }
+#endif
 
     using BenchCase = std::tuple<bool, bool, int, hipblasLtStreamKTileSchedulingMode_t>;
     class BenchScheduling : public ::testing::TestWithParam<BenchCase>

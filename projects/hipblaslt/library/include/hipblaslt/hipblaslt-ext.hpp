@@ -591,8 +591,9 @@ namespace hipblaslt_ext
         * submitted. (This parameter might be deprecated in the future.)
         *
         *  \retval HIPBLAS_STATUS_SUCCESS           If the operation completed
-        * successfully. \retval HIPBLAS_STATUS_INVALID_VALUE If the gemm_count = 0 or
-        * workspace is null but workspaceBytes is greater than zero.
+        * successfully. \retval HIPBLAS_STATUS_INVALID_VALUE If the gemm_count = 0,
+        * workspace is null but workspaceBytes is greater than zero, or the selected
+        * single-GEMM algorithm needs StreamK work-stealing queues unsupported by the device.
         * Note that workspaceBytes should be set with setMaxWorkspaceBytes.
         */
         HIPBLASLT_EXPORT
@@ -628,8 +629,9 @@ namespace hipblaslt_ext
         * submitted. (This parameter might be deprecated in the future.)
         *
         *  \retval HIPBLAS_STATUS_SUCCESS           If the operation completed
-        * successfully. \retval HIPBLAS_STATUS_INVALID_VALUE If the gemm_count = 0 or
-        * workspace is null but workspaceBytes is greater than zero.
+        * successfully. \retval HIPBLAS_STATUS_INVALID_VALUE If the gemm_count = 0,
+        * workspace is null but workspaceBytes is greater than zero, or the selected
+        * single-GEMM algorithm needs StreamK work-stealing queues unsupported by the device.
         * Note that workspaceBytes should be set with setMaxWorkspaceBytes.
         */
         HIPBLASLT_EXPORT
