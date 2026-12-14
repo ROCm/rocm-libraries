@@ -157,6 +157,7 @@ def run_bench(
         duration=benchmark_duration,
         bench_freq=bench_freq,
         adaptive=adaptive_benchmark,
+        icache_rotate=16,
     )
     logger.info(f"Benchmark outputs under '{out.resolve()}'")
 

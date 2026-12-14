@@ -521,12 +521,13 @@ def benchmark(
     cold_iters: int = 20,
     rotating: int = 512,
     beta: bool = False,
-    flush: bool = True,
+    flush: bool = False,
     aux: bool = False,
     device: int = 0,
     bench_freq: bool = False,
     custom_lib_dir: str | Path | None = None,
     adaptive: bool = True,
+    icache_rotate: int = 16,
 ) -> pd.DataFrame:
     """Run benchmark from log file configuration.
 
@@ -547,7 +548,7 @@ def benchmark(
         beta (bool, optional): Whether to use non-zero beta values.
             Defaults to True.
         flush (bool, optional): Whether to flush GPU caches.
-            Defaults to True.
+            Defaults to False.
         aux (bool, optional): Whether to include auxiliary data types.
             Defaults to False.
         device (int, optional): GPU device ID for benchmarking.
@@ -558,6 +559,9 @@ def benchmark(
             library directory. If provided, forwarded to bench.run.
         adaptive (bool, optional): Whether to use adaptive timing, see update.
             Defaults to True.
+        icache_rotate (int, optional): Number of extra code-object copies for
+            cold I-cache measurement.  Passed as ``--icache_rotate N`` on the
+            hipblaslt-bench CLI.  0 disables.  Defaults to 16.
 
     Returns:
         pd.DataFrame: DataFrame with benchmark results.
@@ -586,6 +590,7 @@ def benchmark(
         hipblaslt_path, bench_file, output_file,
         custom_lib_dir=custom_lib_dir,
         devices=[device], cache=False, bench_freq=bench_freq,
+        icache_rotate=icache_rotate,
     )
     return df
 

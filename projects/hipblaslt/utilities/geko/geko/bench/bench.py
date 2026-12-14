@@ -78,6 +78,7 @@ def run(
     bench_freq: bool = False,
     min_chunk_size: int = 1,
     silent: bool = False,
+    icache_rotate: int = 0,
 ) -> pd.DataFrame:
     """Execute hipBLASLt benchmark and parse results.
 
@@ -99,6 +100,11 @@ def run(
             False to avoid the small collection/output overhead; enable when
             you actually want the frequency data. Defaults to False.
         silent (bool, optional): If True, disable progress logging. Defaults to False.
+        icache_rotate (int, optional): Number of extra code-object copies loaded
+            per kernel so each launch uses a fresh instruction-cache address,
+            measuring realistic cold-I-cache latency.  Passed as
+            ``--icache_rotate N`` on the hipblaslt-bench CLI.  0 disables.
+            Defaults to 0.
 
     Returns:
         pd.DataFrame: DataFrame with benchmark results including performance metrics.
@@ -144,10 +150,14 @@ def run(
                 lib_path = arch_dirs[0]
             env["HIPBLASLT_TENSILE_LIBPATH"] = str(lib_path)
 
+        cli_args = [cmd, "--yaml", _bench_file, "--device", str(_device)]
+        if icache_rotate > 0:
+            cli_args += ["--icache_rotate", str(icache_rotate)]
+
         with open(_output_file, "w") as f:
             try:
                 subprocess.run(
-                    [cmd, "--yaml", _bench_file, "--device", str(_device)],
+                    cli_args,
                     stdout=f,
                     stderr=subprocess.STDOUT,
                     env=env,
@@ -258,6 +268,7 @@ def standard_benchmark(
     initial_cold_iters: int = 2,
     bench_freq: bool = False,
     adaptive: bool = True,
+    icache_rotate: int = 0,
 ) -> pd.DataFrame:
     """Run a standard benchmark of every row in a benchmark file.
 
@@ -341,6 +352,7 @@ def standard_benchmark(
             devices=devices,
             cache=False,
             bench_freq=bench_freq,
+            icache_rotate=icache_rotate,
         )
 
     probe_rows = copy.deepcopy(rows)
@@ -364,6 +376,7 @@ def standard_benchmark(
         devices=devices,
         cache=False,
         bench_freq=bench_freq,
+        icache_rotate=icache_rotate,
     )
 
     if len(df_probe) != len(rows):
@@ -400,6 +413,7 @@ def standard_benchmark(
         devices=devices,
         cache=False,
         bench_freq=bench_freq,
+        icache_rotate=icache_rotate,
     )
 
 
@@ -445,6 +459,7 @@ def compare(
     beta: bool = False,
     devices: Sequence[int] | None = None,
     bench_freq: bool = False,
+    icache_rotate: int = 16,
 ) -> pd.DataFrame:
     """Compare performance between reference and tuned solution libraries.
 
@@ -541,7 +556,8 @@ def compare(
                 devices=devices,
                 cache=cache,
                 bench_freq=bench_freq,
-                silent=True
+                silent=True,
+                icache_rotate=icache_rotate,
             )
 
             # add lib_source column
@@ -555,8 +571,8 @@ def compare(
             log_file = benchmark_dir / (bench_file.stem + "-tuned.out")
             res = run(
                 hipblaslt_path, bench_file, log_file,
-                custom_lib_dir=custom_lib_dir, devices=devices, cache=cache, bench_freq=bench_freq,
-                silent=True
+                custom_lib_dir=custom_lib_dir, devices=devices, cache=cache,
+                bench_freq=bench_freq, silent=True, icache_rotate=icache_rotate,
             )
             res.rename({c: c + "_tuned" for c in UNIQ_COLS}, axis=1, inplace=True)
             tuned.append(res)
@@ -567,8 +583,8 @@ def compare(
                 log_file = benchmark_dir / (verif_file.stem + "-tuned.out")
                 res = run(
                     hipblaslt_path, verif_file, log_file,
-                    custom_lib_dir=custom_lib_dir, devices=devices, cache=cache, bench_freq=bench_freq,
-                    silent=True
+                    custom_lib_dir=custom_lib_dir, devices=devices, cache=cache,
+                    bench_freq=bench_freq, silent=True, icache_rotate=icache_rotate,
                 )
                 res.rename({c: c + "_tuned" for c in UNIQ_COLS}, axis=1, inplace=True)
                 error.append(res)

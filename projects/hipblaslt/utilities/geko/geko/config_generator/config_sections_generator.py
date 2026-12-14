@@ -248,6 +248,7 @@ class ConfigSectionGenerator:
             '#PrintSolutionRejectionReason': True,
             'KeepBuildTmp': False,
             'RotatingBufferSize': rotating_buffer_size,
+            'IcacheRotateCopies': 16,
             'UseEffLike': False,
         }
         if self._is_mx():

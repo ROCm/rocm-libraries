@@ -435,7 +435,7 @@ class Library:
         cold_iters: int = 100,
         rotating: int = 512,
         beta: bool = False,
-        flush: bool = True,
+        flush: bool = False,
         print_kernel_info: bool = True,
         initialization: str = "trig_float",
         adaptive: bool = True,
@@ -458,7 +458,7 @@ class Library:
             beta (bool, optional): Whether to use non-zero beta values.
                 Defaults to False.
             flush (bool, optional): Whether to flush GPU caches.
-                Defaults to True.
+                Defaults to False.
             print_kernel_info (bool, optional): Whether to print solution information.
                 Defaults to True.
             initialization (str, optional): Initialization method (trig_float, rand_int, hpl).

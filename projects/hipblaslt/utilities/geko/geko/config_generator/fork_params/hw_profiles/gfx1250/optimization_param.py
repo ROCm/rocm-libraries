@@ -561,9 +561,9 @@ class GFX1250GAParams(GFX1250GAOrigamiPolicy, BaseOptimizationParams):
             return None
         return self._make_param("TDMFuse", [0, 1, 3] if self._mx_block() else [0, 1])
 
-    # @param
-    # def tdm_store_inst(self, ctx: SizeContext) -> ForkParameter:
-    #     return self._make_param("TDMStoreInst", [False, True])
+    @param
+    def tdm_store_inst(self, ctx: SizeContext) -> ForkParameter:
+        return self._make_param("TDMStoreInst", [False, True])
 
     @param
     def compact_loop_store(self, ctx: SizeContext) -> ForkParameter:
