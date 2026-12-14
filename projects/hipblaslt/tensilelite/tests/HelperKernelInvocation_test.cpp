@@ -43,13 +43,13 @@ TEST(HelperKernelInvocation, BuildersMarkTheirKernelsAsHelpers)
     const std::pair<char const*, KernelInvocation> kernels[] = {
         {"beta-only", solution.generateBetaOnlyCall<false>(problem, inputs)},
         {"output conversion",
-         solution.generateOutputConversionCall<false>(problem, inputs, {}, 1, 0)},
+         solution.generateOutputConversionCall<false>(problem, inputs, {}, 1, 0, &device)},
         {"grouped output conversion",
          solution.generateOutputConversionCallGroupedGemm<false>(
              {problem}, grouped, device, hostArgs)},
         {"grouped output conversion from user arguments",
          solution.updateUserArgsOutputConversionCallGroupedGemm<false>(
-             {problem}, nullptr, nullptr)},
+             {problem}, nullptr, nullptr, device)},
         {"reduction", solution.generateReductionCall<false>(problem, inputs)},
     };
     for(auto const& [name, kernel] : kernels)
@@ -63,14 +63,44 @@ TEST(HelperKernelInvocation, UserArgsConversionLaunchesInOneDimension)
 {
     ContractionSolution solution;
     auto                problem = helperProblem();
+    hip::HipAMDGPU      device;
 
     alignas(KernelInvocation) unsigned char storage[sizeof(KernelInvocation)];
     std::memset(storage, 0xff, sizeof(storage));
-    auto* kernel = new(storage) KernelInvocation(
-        solution.updateUserArgsOutputConversionCallGroupedGemm<false>({problem}, nullptr, nullptr));
+    auto* kernel = new(storage)
+        KernelInvocation(solution.updateUserArgsOutputConversionCallGroupedGemm<false>(
+            {problem}, nullptr, nullptr, device));
     EXPECT_EQ(kernel->numWorkGroups.y, 1u);
     EXPECT_EQ(kernel->numWorkGroups.z, 1u);
     EXPECT_EQ(kernel->numWorkItems.y, 1u);
     EXPECT_EQ(kernel->numWorkItems.z, 1u);
     kernel->~KernelInvocation();
+}
+
+// The assembly PostGSU16 and larger kernels (gsu > 8, globalSplitUPGR 64) run in smaller
+// workgroups when 256-thread ones would leave CUs without one, halving down to 64 until
+// every CU gets one. The HIP kernels (globalSplitUPGR 16), fewer slices and launches that
+// already fill the CUs keep 256.
+TEST(HelperKernelInvocation, PostGsuWorkGroupSizeFollowsTheCUs)
+{
+    ContractionSolution solution;
+    AMDGPU              gfx1250(AMDGPU::Processor::gfx1250, 256, "gfx1250");
+    auto                wgSize = [&](size_t m, size_t n, int16_t gsu, size_t pgr) {
+        solution.sizeMapping.globalSplitUPGR = pgr;
+        auto problem
+            = ContractionProblemGemm::GEMM(false, false, m, n, 256, m, 256, m, 1.0, false, 1);
+        problem.setComputeInputTypeA(rocisa::DataType::Float);
+        problem.setComputeInputTypeB(rocisa::DataType::Float);
+        problem.setAlphaType(rocisa::DataType::Float);
+        problem.setBetaType(rocisa::DataType::Float);
+        problem.setParams().setGSU(gsu);
+        ContractionInputs inputs;
+        return solution.generateOutputConversionCall<false>(problem, inputs, {}, 1, 0, &gfx1250)
+            .workGroupSize.x;
+    };
+    EXPECT_EQ(wgSize(48, 80, 64, 64), 64u); // 960 threads (VW4): 4 workgroups of 256
+    EXPECT_EQ(wgSize(256, 640, 64, 64), 128u); // 40960 threads: 160 of 256, 320 of 128
+    EXPECT_EQ(wgSize(1024, 1024, 64, 64), 256u); // 1024 workgroups of 256
+    EXPECT_EQ(wgSize(48, 80, 8, 64), 256u); // PostGSU8
+    EXPECT_EQ(wgSize(48, 80, 64, 16), 256u); // HIP PostGSU kernels
 }
