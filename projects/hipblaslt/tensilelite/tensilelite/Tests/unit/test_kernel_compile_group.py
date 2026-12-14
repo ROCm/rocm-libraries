@@ -160,6 +160,31 @@ def test_wgmxcc_names_follow_codegen_categories():
     assert len(groupKernelRecords([skxcc[1], another_fixed], False)) == 1
 
 
+def test_fixed_xcc_solutions_share_one_compile_group():
+    kernels = [_kernel(), _kernel()]
+    for kernel, value in zip(kernels, (2, 8)):
+        kernel["WorkGroupMappingXCC"] = value
+
+    groups = groupKernelRecords(kernels, False)
+
+    assert getKernelNameMin(kernels[0], False) == getKernelNameMin(kernels[1], False)
+    assert len(groups) == 1
+    assert groups[0].aliases == tuple(kernels)
+
+
+def test_fixed_xcc_solutions_stay_separate_collected_records():
+    from tensilelite.create_library.run import generateKernelObjectsFromSolutions
+
+    kernels = [_kernel(), _kernel()]
+    for kernel, value in zip(kernels, (2, 8)):
+        kernel["WorkGroupMappingXCC"] = value
+    collected = generateKernelObjectsFromSolutions([_Solution(k) for k in kernels])
+    groups = groupKernelRecords(collected, False)
+    assert len(collected) == 2
+    assert len(groups) == 1
+    assert groups[0].aliases == tuple(kernels)
+
+
 def test_distinct_compile_keys_cannot_share_an_artifact(monkeypatch):
     import tensilelite.create_library.run as run
 

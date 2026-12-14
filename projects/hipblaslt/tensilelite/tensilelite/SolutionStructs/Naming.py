@@ -212,9 +212,10 @@ def _getName(state, requiredParameters: frozenset, splitGSU: bool, ignoreInterna
   wgmxccBackup = state["WorkGroupMappingXCC"]
 
   try:
-    # Fixed XCC mappings share code except when dynamic/hybrid work queues
+    # Solutions differ by the runtime XCC value, but kernels share code, so only the
+    # kernel name collapses fixed mappings, except when dynamic/hybrid work queues
     # need to preserve the raw launch rank for a multi-XCC mapping.
-    if state["WorkGroupMappingXCC"] != -1:
+    if ignoreInternalArgs and state["WorkGroupMappingXCC"] != -1:
       state["WorkGroupMappingXCC"] = (
           2 if state.get("WorkAssignment") in ("DynamicWorkQueue", "Hybrid")
           and state.get("PersistentXCCMapping", 0) != 0
