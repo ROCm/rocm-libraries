@@ -149,6 +149,106 @@ std::vector<NdWithParams<NormalizeParams>> normalize_grid() {
     return grid;
 }
 
+struct NormalizeRoiParams {
+    Rpp32u axisMask;
+    RpptLayout layout;
+    bool offset;  // ROI starts inside the tensor rather than at the origin
+    std::string name() const {
+        return "axis" + std::to_string(axisMask) +
+               (layout == RpptLayout::NHWC ? "_NHWC" : "_NCHW") +
+               (offset ? "_OffsetRoi" : "_OriginRoi");
+    }
+};
+
+// A ROI smaller than the tensor on every axis, so no reduced axes can be merged into one run.
+void partial_roi(const NdDims& dims, bool offset, std::vector<Rpp32u>& begin,
+                 std::vector<Rpp32u>& length) {
+    const Rpp32u nDim = nd_rank(dims);
+    begin.assign(nDim, 0);
+    length.assign(nDim, 0);
+    for (Rpp32u a = 0; a < nDim; ++a) {
+        begin[a] = offset ? 1 : 0;
+        length[a] = dims[a + 1] - 2;
+    }
+}
+
+// The kernel writes the ROI's output at the destination origin. The reference normalizes the
+// cropped ROI as a tensor of its own.
+void run_normalize_partial_roi(const NdConfig& cfg, const NormalizeRoiParams& p) {
+    constexpr Rpp8u kComputeMeanStddev = 3;
+    const NdDims dims = nd_extents(cfg);
+    const Rpp32u nDim = nd_rank(dims);
+    std::vector<Rpp32u> begin, length;
+    partial_roi(dims, p.offset, begin, length);
+    NdDims roiDims{dims[0]};
+    roiDims.insert(roiDims.end(), length.begin(), length.end());
+
+    GenericDescriptor srcDesc(cfg.backend, dims, DType::F32, p.layout);
+    GenericDescriptor dstDesc(cfg.backend, dims, DType::F32, p.layout);
+    GenericDescriptor roiDesc(cfg.backend, roiDims, DType::F32, p.layout);
+    const std::size_t count = generic_element_count(*srcDesc);
+    const std::size_t roiCount = generic_element_count(*roiDesc);
+
+    std::vector<Rpp32f> input(count), cropped(roiCount), golden(roiCount), actual(count),
+        actualRoi(roiCount);
+    fill_input_nd<Rpp32f>(input.data(), *srcDesc, DType::F32);
+    for_each_nd_coord(*roiDesc, [&](const NdDims& coord) {
+        NdDims srcCoord = coord;
+        for (Rpp32u a = 0; a < nDim; ++a) srcCoord[a + 1] += begin[a];
+        cropped[nd_offset(*roiDesc, coord)] = input[nd_offset(*srcDesc, srcCoord)];
+    });
+
+    const std::size_t paramCount =
+        static_cast<std::size_t>(normalize_param_size(normalize_param_dims(roiDims, p.axisMask))) *
+        dims[0];
+    PinnedArray<Rpp32f> mean(cfg.backend, paramCount), stdDev(cfg.backend, paramCount);
+    std::vector<Rpp32f> refMean(paramCount), refStdDev(paramCount);
+    normalize_reference<Rpp32f, Rpp32f>(cropped.data(), golden.data(), *roiDesc, *roiDesc,
+                                        DType::F32, p.axisMask, refMean.data(), refStdDev.data(),
+                                        kComputeMeanStddev, kScale, kShift);
+
+    std::vector<Rpp32u> roiVec;
+    for (Rpp32u n = 0; n < dims[0]; ++n) {
+        roiVec.insert(roiVec.end(), begin.begin(), begin.end());
+        roiVec.insert(roiVec.end(), length.begin(), length.end());
+    }
+    PinnedArray<Rpp32u> roi(cfg.backend, roiVec.size());
+    for (std::size_t i = 0; i < roiVec.size(); ++i) roi[i] = roiVec[i];
+
+    DeviceTensor src(cfg.backend, count * sizeof(Rpp32f)), dst(cfg.backend, count * sizeof(Rpp32f));
+    src.write(input.data(), count * sizeof(Rpp32f));
+    RppHandle handle(cfg.backend, dims[0]);
+    ASSERT_EQ(rppt_normalize(src.ptr(), srcDesc.get(), dst.ptr(), dstDesc.get(), p.axisMask,
+                             mean.data(), stdDev.data(), kComputeMeanStddev, kScale, kShift,
+                             roi.data(), handle.get(), cfg.backend),
+              RPP_SUCCESS);
+    handle.sync();
+    dst.read(actual.data(), count * sizeof(Rpp32f));
+    for_each_nd_coord(*roiDesc, [&](const NdDims& coord) {
+        actualRoi[nd_offset(*roiDesc, coord)] = actual[nd_offset(*dstDesc, coord)];
+    });
+
+    EXPECT_TRUE(compare_nd<Rpp32f>(actualRoi.data(), golden.data(), *roiDesc,
+                                   normalize_tolerance(DType::F32)));
+}
+
+// HOST F32 2D and 3D, every reduction mask. 2D ROIs start at the origin: the 2D path does not
+// apply the ROI begin.
+std::vector<NdWithParams<NormalizeRoiParams>> normalize_partial_roi_grid() {
+    std::vector<NdWithParams<NormalizeRoiParams>> grid;
+    for (Rpp32u nDim : {2u, 3u})
+        for (NdShape shape : {NdShape::VectorAligned, NdShape::Tail}) {
+            const NdConfig cfg{RPP_HOST_BACKEND, DType::F32, DType::F32, nDim, shape};
+            for (Rpp32u axisMask = 1; axisMask < (1u << nDim); ++axisMask)
+                for (RpptLayout layout : {RpptLayout::NCHW, RpptLayout::NHWC})
+                    for (bool offset : {false, true}) {
+                        if (nDim == 2 && (offset || layout == RpptLayout::NHWC)) continue;
+                        grid.push_back({cfg, NormalizeRoiParams{axisMask, layout, offset}});
+                    }
+        }
+    return grid;
+}
+
 }  // namespace
 
 // Full name:
@@ -172,3 +272,15 @@ TEST_P(NormalizeTest, Correctness) {
 
 INSTANTIATE_TEST_SUITE_P(Misc_Statistical, NormalizeTest, ::testing::ValuesIn(normalize_grid()),
                          nd_op_config_name<NormalizeParams>);
+
+// Full name:
+// Misc_Statistical/NormalizePartialRoiTest.Correctness/HOST_F32toF32_<Rank>_axis<M>_<Layout>_<Roi>_<Shape>
+class NormalizePartialRoiTest : public SkipListTest<NdWithParams<NormalizeRoiParams>> {};
+
+TEST_P(NormalizePartialRoiTest, Correctness) {
+    run_normalize_partial_roi(GetParam().cfg, GetParam().op);
+}
+
+INSTANTIATE_TEST_SUITE_P(Misc_Statistical, NormalizePartialRoiTest,
+                         ::testing::ValuesIn(normalize_partial_roi_grid()),
+                         nd_op_config_name<NormalizeRoiParams>);
