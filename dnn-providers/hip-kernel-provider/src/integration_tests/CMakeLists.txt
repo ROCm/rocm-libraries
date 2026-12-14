@@ -121,6 +121,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             BatchnormInference,BatchnormTraining,LayernormFwd,RmsNormFwd
         IntegrationGpuLayernormBackwardPrecision.cpp LayernormBwd
         IntegrationGpuBatchnormTrainingSpatialBeyondWorkgroup.cpp BatchnormTraining
+        IntegrationGpuKnobQueryConcurrency.cpp LayernormFwd
         IntegrationGpuBatchnorm.cpp
             BatchnormInference,BatchnormTraining,BatchnormBackward
     )
