@@ -25,6 +25,8 @@ from dispatch.attention.common import AttentionMaskType, AttentionRequest
 from kernels.gfx950.attention_tiled_3d import (
     UnifiedAttention3DTiledSpec,
     build_unified_attention_3d_tiled_module,
+    UnifiedAttentionReduceTiledSpec,
+    pack_unified_attention_3d_tiled_module,
     reduce_spec_for,
     supports_tiled_3d_spec,
     supports_unified_attention_3d_tiled_module,
@@ -237,3 +239,68 @@ def test_module_predicate_admits_the_lse_module():
     assert supports_unified_attention_3d_tiled_module(
         _segment(emit_lse=True), arch="gfx950"
     ) == (True, "supported")
+
+
+@pytest.mark.parametrize("emit_lse", [False, True])
+def test_pack_module_with_dispatcher_scalar_reduce_matches_launched_name(emit_lse):
+    """Packing a dispatcher-selected ``use_scalar_reduce=True`` pair exports the
+    exact ``_sred`` reduce kernel the dispatcher launches."""
+    from dispatch.attention import tuning_spec_with_knobs
+
+    spec_id = "gfx950_u3d_splitkv_seg16_t1xb"
+    candidate = next(c for c in _gfx950_3d_candidates() if c.spec_id == spec_id)
+    req = _request(
+        candidate, hq=32, hkv=8, d=128, dtype="bf16", mask=2, emit_lse=emit_lse
+    )
+    tuning = tuning_spec_with_knobs(req, spec_id, {"use_scalar_reduce": True})
+    assert tuning.reduce_spec.use_scalar_reduce is True
+    assert tuning.reduce_spec.kernel_name().endswith("_sred")
+
+    assert supports_unified_attention_3d_tiled_module(
+        tuning.kernel_spec, arch="gfx950", reduce_spec=tuning.reduce_spec
+    ) == (True, "supported")
+    module = pack_unified_attention_3d_tiled_module(
+        tuning.kernel_spec, arch="gfx950", reduce_spec=tuning.reduce_spec
+    )
+    assert set(module.companions) == {"reduce"}
+    assert module.primary.name == tuning.kernel_spec.kernel_name()
+    assert module.companions["reduce"].name == tuning.reduce_spec.kernel_name()
+
+
+@pytest.mark.parametrize(
+    "field_name, bad_value",
+    [
+        ("head_size", 64),
+        ("num_query_heads", 16),
+        ("num_kv_heads", 4),
+        ("dtype", "fp16"),
+        ("num_segments", 32),
+    ],
+)
+def test_pack_module_and_predicate_reject_mismatched_reduce_workspace(
+    field_name, bad_value
+):
+    seg = _segment()
+    bad_reduce = dataclasses.replace(reduce_spec_for(seg), **{field_name: bad_value})
+    ok, why = supports_unified_attention_3d_tiled_module(
+        seg, arch="gfx950", reduce_spec=bad_reduce
+    )
+    assert not ok
+    assert field_name in why
+    with pytest.raises(ValueError, match=field_name):
+        pack_unified_attention_3d_tiled_module(
+            seg, arch="gfx950", reduce_spec=bad_reduce
+        )
+
+
+def test_pack_module_and_predicate_reject_non_reduce_spec():
+    seg = _segment()
+    ok, why = supports_unified_attention_3d_tiled_module(
+        seg, arch="gfx950", reduce_spec=seg  # type: ignore[arg-type]
+    )
+    assert not ok
+    assert "UnifiedAttentionReduceTiledSpec" in why
+    with pytest.raises(ValueError, match="UnifiedAttentionReduceTiledSpec"):
+        pack_unified_attention_3d_tiled_module(
+            seg, arch="gfx950", reduce_spec=seg  # type: ignore[arg-type]
+        )
