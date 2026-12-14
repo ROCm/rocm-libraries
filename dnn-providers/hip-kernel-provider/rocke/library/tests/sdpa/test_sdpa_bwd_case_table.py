@@ -395,7 +395,8 @@ def _mutations(case, inp):
             r.dv.reshape(shp).sum(axis=ax),
         )
     ref = sdpa_reference_bwd(*args, **kw)
-    out["dq_missing_scale"] = (ref.dq / kw["scale"], ref.dk, ref.dv)
+    if kw["scale"] != 0:  # at zero scale the mutant is the correct result, not a bug
+        out["dq_missing_scale"] = (ref.dq / kw["scale"], ref.dk, ref.dv)
     out["lse_log2_base"] = sdpa_reference_bwd(*args[:5], inp.lse / math.log(2.0), **kw)[
         :3
     ]

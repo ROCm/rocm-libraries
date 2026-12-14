@@ -96,6 +96,7 @@ from kernels.common.attention_bwd_plan import (
     _scale_mults,
     attn_bwd_stage_vec,
     check_field_types,
+    check_scale_type,
     decline_verdict,
     scale_range_detail,
 )
@@ -331,6 +332,7 @@ class AttnBwdUnifiedRequest:
         # Flags are bools and extents ints (ValueError otherwise), as in the
         # general request.
         check_field_types(self, _REQ_BOOLS, _REQ_INTS, _REQ_OPT_INTS)
+        check_scale_type(self)
         object.__setattr__(self, "strides", _frozen_strides(self.strides))
         object.__setattr__(self, "cache_dims", _frozen_strides(self.cache_dims))
         for f in ("lse_dims", "lse_strides", "block_table_dims", "other_features"):

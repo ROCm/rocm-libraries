@@ -83,6 +83,7 @@ from kernels.common.attention_bwd_dq import (
     dq_static_unit_mults,
     validate_attn_bwd_dq_spec,
 )
+from kernels.common.attention_dense_spec import DENSE_MAX_SCALE
 
 __all__ = [
     "ATTN_BWD_DECLARATION_VERSION",
@@ -134,12 +135,11 @@ REQ_SCOPE_D256_BWD = (
     "only)"
 )
 
-# Largest |scale| the backward accepts, the forward dense family's bound
-# (DENSE_MAX_SCALE). Zero, negative and subnormal scales match the float64
-# oracle on gfx942 / gfx950; large scales make the softmax near one-hot and
-# fp32 logits lose precision (the low-precision model misses the tolerance
-# from 256, the device from 1024).
-BWD_MAX_ABS_SCALE = 16.0
+# Largest |scale| the backward accepts: the forward dense family's bound. Zero,
+# negative and subnormal scales match the float64 oracle on gfx942 / gfx950;
+# large scales make the softmax near one-hot and fp32 logits lose precision
+# (the low-precision model misses the tolerance from 256, the device from 1024).
+BWD_MAX_ABS_SCALE = DENSE_MAX_SCALE
 
 
 def scale_range_detail(scale: float) -> Optional[str]:
@@ -149,6 +149,21 @@ def scale_range_detail(scale: float) -> Optional[str]:
     if abs(scale) > BWD_MAX_ABS_SCALE:
         return f"|scale| {abs(scale)!r} exceeds {BWD_MAX_ABS_SCALE!r}"
     return None
+
+
+def check_scale_type(obj) -> None:
+    """``ValueError`` unless ``obj.scale`` is ``None`` or a real number that is
+    not a bool and converts to a float (a huge int does not)."""
+    scale = obj.scale
+    if scale is None:
+        return
+    what = type(obj).__name__
+    if isinstance(scale, bool) or not isinstance(scale, numbers.Real):
+        raise ValueError(f"{what} failed - scale={scale!r}, expected None or a real")
+    try:
+        float(scale)
+    except OverflowError:
+        raise ValueError(f"{what} failed - scale={scale!r} is out of float range")
 
 
 # Kinds of decline (see the module docstring), published per reason code.
@@ -622,6 +637,7 @@ class AttnBwdRequest:
 
     def __post_init__(self) -> None:
         check_field_types(self, _REQ_BOOLS, _REQ_INTS, _REQ_OPT_INTS)
+        check_scale_type(self)
         if self.block_table_injective is not None:
             check_field_types(self, ("block_table_injective",), (), ())
         if self.lse_ragged is not None:
