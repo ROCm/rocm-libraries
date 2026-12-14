@@ -461,7 +461,7 @@ TEST(SolutionState, RecordFromDerivedState)
     EXPECT_EQ(solution->linearModel.slope, 1.0);
     EXPECT_EQ(solution->linearModel.intercept, 0.0);
     EXPECT_EQ(solution->linearModel.max, 1000.0);
-    EXPECT_TRUE(solution->customKernel.name.empty());
+    EXPECT_TRUE(solution->getCustomKernel().name.empty());
 
     auto const& type = solution->problemType;
     EXPECT_EQ(type.operationIdentifier, "Contraction_l_Ailk_Bljk_Cijk_Dijk");
@@ -746,16 +746,16 @@ TEST(SolutionState, CustomKernelUniformSummationOrderFollowsTheState)
 
     options.customUniformSummationOrder = 1;
     auto declared                       = build(options);
-    EXPECT_EQ(declared->customKernel.name, "hand_written");
-    EXPECT_TRUE(declared->customKernel.uniformSummationOrder);
-    EXPECT_FALSE(declared->customKernel.generated);
+    EXPECT_EQ(declared->getCustomKernel().name, "hand_written");
+    EXPECT_TRUE(declared->getCustomKernel().uniformSummationOrder);
+    EXPECT_FALSE(declared->getCustomKernel().generated);
 
     options.customUniformSummationOrder = 0;
-    EXPECT_FALSE(build(options)->customKernel.uniformSummationOrder);
+    EXPECT_FALSE(build(options)->getCustomKernel().uniformSummationOrder);
 
     // Contractions.CustomKernel.FromOriginalState defaults it to false.
     options.customUniformSummationOrder = -1;
-    EXPECT_FALSE(build(options)->customKernel.uniformSummationOrder);
+    EXPECT_FALSE(build(options)->getCustomKernel().uniformSummationOrder);
 }
 
 TEST(SolutionState, SizeMappingOptionalsFollowTheState)

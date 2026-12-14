@@ -2193,21 +2193,21 @@ namespace TensileLite
         if(problem.transposeC01())
             std::swap(tiles.x, tiles.y);
 
-        tiles.x = CeilDivide(tiles.x, customKernel.macrotile.x);
-        tiles.y = CeilDivide(tiles.y, customKernel.macrotile.y);
+        tiles.x = CeilDivide(tiles.x, m_customKernel.macrotile.x);
+        tiles.y = CeilDivide(tiles.y, m_customKernel.macrotile.y);
     }
 
     size_t ContractionSolution::customTilesK(ContractionSolution::Problem const& problem) const
     {
         // std::invalid_argument, so WorkspaceCheck drops the solution instead of
         // failing the whole query.
-        if(customKernel.macrotile.z == 0)
+        if(m_customKernel.macrotile.z == 0)
             throw std::invalid_argument(concatenate(
-                "Custom kernel ", customKernel.name, " splits K but has no macrotile depth"));
+                "Custom kernel ", m_customKernel.name, " splits K but has no macrotile depth"));
         size_t k = 1;
         for(size_t i = 0; i < problem.boundIndices().size(); i++)
             k *= problem.boundSize(i);
-        return CeilDivide<size_t>(k, customKernel.macrotile.z);
+        return CeilDivide<size_t>(k, m_customKernel.macrotile.z);
     }
 
     void ContractionSolution::calculateGrid(dim3&                               workGroupSize,
@@ -2641,7 +2641,7 @@ namespace TensileLite
 
         if(mode != cache.value().family)
             throw std::runtime_error(concatenate("Custom kernel ",
-                                                 customKernel.name,
+                                                 m_customKernel.name,
                                                  " mixes StreamK argument families: ",
                                                  toString(cache.value().family),
                                                  " and ",
@@ -2690,7 +2690,7 @@ namespace TensileLite
     {
         dim3                 gridSize;
         CustomGridSize const modes[3]
-            = {customKernel.grid.x, customKernel.grid.y, customKernel.grid.z};
+            = {m_customKernel.grid.x, m_customKernel.grid.y, m_customKernel.grid.z};
         size_t* const dims[3] = {&gridSize.x, &gridSize.y, &gridSize.z};
         for(int i = 0; i < 3; i++)
         {
@@ -2760,7 +2760,7 @@ namespace TensileLite
             computeUnits = std::min(computeUnits, pAMDGPU->persistentMaxCUs);
         computeUnits = std::max(1, computeUnits);
 
-        if(customKernel.threads.x == 0 || customKernel.macrotile.x == 0)
+        if(m_customKernel.threads.x == 0 || m_customKernel.macrotile.x == 0)
             throw std::runtime_error(
                 concatenate("Solution ", kernelName, " has uninitialized customKernel metadata"));
 
@@ -2784,16 +2784,16 @@ namespace TensileLite
         uint32_t gsu = problem.getParams().gsu() > 0 ? problem.getParams().gsu() : autoGsuVal;
         const auto resolvedAccumulation = gsuSettings.globalAccumulation;
 
-        rv.workGroupSize.x = customKernel.threads.x;
-        rv.workGroupSize.y = customKernel.threads.y;
-        rv.workGroupSize.z = customKernel.threads.z;
+        rv.workGroupSize.x = m_customKernel.threads.x;
+        rv.workGroupSize.y = m_customKernel.threads.y;
+        rv.workGroupSize.z = m_customKernel.threads.z;
 
         if constexpr(T_Debug)
         {
             std::cout << "Wavefront size: " << pAMDGPU->wavefrontSize << std::endl;
-            std::cout << "Threads: " << customKernel.threads.x << ", " << customKernel.threads.y << ", " << customKernel.threads.z << std::endl;
+            std::cout << "Threads: " << m_customKernel.threads.x << ", " << m_customKernel.threads.y << ", " << m_customKernel.threads.z << std::endl;
             std::cout << "Work group size: " << rv.workGroupSize.x << ", " << rv.workGroupSize.y << ", " << rv.workGroupSize.z << std::endl;
-            std::cout << "Macrotile: " << customKernel.macrotile.x << ", " << customKernel.macrotile.y << ", " << customKernel.macrotile.z << std::endl;
+            std::cout << "Macrotile: " << m_customKernel.macrotile.x << ", " << m_customKernel.macrotile.y << ", " << m_customKernel.macrotile.z << std::endl;
             std::cout << "Tiles: " << tiles.x << ", " << tiles.y << ", " << tiles.z << std::endl;
         }
 
@@ -2816,18 +2816,18 @@ namespace TensileLite
                 return false;
             }
         };
-        if(gsu > 1 && tileCountOnly(customKernel.grid.x) && tileCountOnly(customKernel.grid.y)
-           && tileCountOnly(customKernel.grid.z))
+        if(gsu > 1 && tileCountOnly(m_customKernel.grid.x) && tileCountOnly(m_customKernel.grid.y)
+           && tileCountOnly(m_customKernel.grid.z))
             throw std::runtime_error(concatenate("Solution ",
                                                  kernelName,
                                                  " runs with GSU ",
                                                  gsu,
                                                  " but its custom-kernel grid [",
-                                                 customKernel.grid.x,
+                                                 m_customKernel.grid.x,
                                                  ", ",
-                                                 customKernel.grid.y,
+                                                 m_customKernel.grid.y,
                                                  ", ",
-                                                 customKernel.grid.z,
+                                                 m_customKernel.grid.z,
                                                  "] launches one GSU slice per tile"));
 
         bool enableCluster = (sizeMapping.clusterDim.x > 1 || sizeMapping.clusterDim.y > 1);
@@ -2840,7 +2840,7 @@ namespace TensileLite
             rv.numWorkGroups = spatialClusterLaunch(clusters, sizeMapping.clusterDim);
         }
         bool hasNumWorkGroupsArg = std::any_of(
-            customKernel.args.begin(), customKernel.args.end(),
+            m_customKernel.args.begin(), m_customKernel.args.end(),
             [](auto const& a) { return a.semantic == CustomArgSemantic::NumWorkGroups; });
         if(!enableCluster && hasNumWorkGroupsArg && internalArgsSupport.version >= 1)
         {
@@ -2953,8 +2953,8 @@ namespace TensileLite
                 wgmKernargs = evaluateRocRollerWgmKernargs(
                     static_cast<int64_t>(problem.problemSizes()[0]),
                     static_cast<int64_t>(problem.problemSizes()[1]),
-                    customKernel.macrotile.x,
-                    customKernel.macrotile.y,
+                    m_customKernel.macrotile.x,
+                    m_customKernel.macrotile.y,
                     RocRollerDefaultWgm);
             }
             return *wgmKernargs;
@@ -2974,15 +2974,15 @@ namespace TensileLite
                     static_cast<int64_t>(problem.problemSizes()[0]),
                     static_cast<int64_t>(problem.problemSizes()[1]),
                     static_cast<int64_t>(problem.problemSizes()[problem.problemSizes().size() - 1]),
-                    customKernel.macrotile.x,
-                    customKernel.macrotile.y,
-                    customKernel.macrotile.z,
+                    m_customKernel.macrotile.x,
+                    m_customKernel.macrotile.y,
+                    m_customKernel.macrotile.z,
                     rrSKGrid());
             }
             return *skKernargs;
         };
 
-        for(auto arg : customKernel.args)
+        for(auto arg : m_customKernel.args)
         {
             if constexpr(T_Debug)
             {
@@ -5125,82 +5125,123 @@ namespace TensileLite
             throw std::runtime_error("External custom kernels do not support StreamK scheduling ABI 2");
     }
 
-    void ContractionSolution::validatePersistentLoopArgs() const
+    static void validateStreamKClusterShape(SizeMapping const& sizeMapping)
+    {
+        const auto& c = sizeMapping.clusterDim;
+        const bool supportedShape = c.z == 1 && c.x > 0 && c.x < 16
+            && c.y > 0 && c.y <= 8 && (c.x & (c.x - 1)) == 0
+            && (c.y & (c.y - 1)) == 0 && c.x * c.y >= 2 && c.x * c.y <= 16;
+        if(!sizeMapping.isStreamK() || !sizeMapping.hasStaticAssignment()
+           || sizeMapping.streamKAtomic || sizeMapping.prefetchAcrossPersistent
+           || !supportedShape)
+            throw std::runtime_error("StreamK cluster multicast requires static non-atomic scheduling, a supported spatial cluster, and PAP off");
+    }
+
+    void ContractionSolution::validateKernelArgumentDescriptor() const
     {
         validatePersistentLoopArgsVersion();
-        const int version = internalArgsSupport.persistentLoopArgsVersion;
-        if(usesStreamKSpatialCluster())
-        {
-            const auto& c = sizeMapping.clusterDim;
-            const bool supportedShape = c.z == 1 && c.x > 0 && c.x < 16
-                && c.y > 0 && c.y <= 8 && (c.x & (c.x - 1)) == 0
-                && (c.y & (c.y - 1)) == 0 && c.x * c.y >= 2 && c.x * c.y <= 16;
-            if(!sizeMapping.isStreamK() || !sizeMapping.hasStaticAssignment()
-               || sizeMapping.streamKAtomic || sizeMapping.prefetchAcrossPersistent
-               || !supportedShape)
-                throw std::runtime_error("StreamK cluster multicast requires static non-atomic scheduling, a supported spatial cluster, and PAP off");
-            if(problemType.outputAmaxD)
-                throw std::runtime_error("StreamK cluster multicast does not support amax reductions");
-            if(problemType.useGradient && problemType.useBias)
-                throw std::runtime_error("StreamK cluster multicast does not support bias-gradient reductions");
-            validateStreamKClusterDescriptor();
-            return;
-        }
-        if(customKernel.name.empty())
+        if(!usesStreamKSpatialCluster())
             return;
 
-        const std::array<CustomArgSemantic, 2> dataParallelArgSemantics{
-            CustomArgSemantic::ItersPerTile, CustomArgSemantic::PersistentGrid};
-        size_t count = 0, previous = 0;
-        for(size_t i = 0; i < customKernel.args.size(); ++i)
+        validateStreamKClusterShape(sizeMapping);
+        if(problemType.outputAmaxD)
+            throw std::runtime_error("StreamK cluster multicast does not support amax reductions");
+        if(problemType.useGradient && problemType.useBias)
+            throw std::runtime_error("StreamK cluster multicast does not support bias-gradient reductions");
+        validateStreamKClusterDescriptor();
+    }
+
+    // DataParallel version 1 takes exactly these two adjacent arguments, in order.
+    static constexpr std::array<CustomArgSemantic, 2> dataParallelArgSemantics{
+        CustomArgSemantic::ItersPerTile, CustomArgSemantic::PersistentGrid};
+
+    // Checks the descriptor argument at `index` against the persistent loop
+    // argument layout. `dataParallelArgCount` and `previousDataParallelArg` carry
+    // the DataParallel version-1 arguments seen so far from one call to the next.
+    // Version 2 launches are rejected for handwritten kernels by
+    // validateKernelArgumentDescriptor(), and a version out of range by
+    // validatePersistentLoopArgsVersion(), so they are not checked here.
+    static void validatePersistentLoopArg(CustomArgDefinition const& arg,
+                                          size_t                     index,
+                                          int                        persistentLoopArgsVersion,
+                                          size_t&                    dataParallelArgCount,
+                                          size_t&                    previousDataParallelArg)
+    {
+        if(persistentLoopArgsVersion == 0 && arg.semantic == CustomArgSemantic::PersistentGrid)
+            throw std::runtime_error("PersistentGrid requires persistent loop argument layout 1");
+        if(persistentLoopArgsVersion != 1)
+            return;
+
+        switch(arg.semantic)
         {
-            const auto& arg = customKernel.args[i];
-            if(version == 0)
-            {
-                if(arg.semantic == CustomArgSemantic::PersistentGrid)
-                    throw std::runtime_error("PersistentGrid requires persistent loop argument layout 1");
-                continue;
-            }
-            switch(arg.semantic)
-            {
-            case CustomArgSemantic::MagicNumberItersPerTile:
-            case CustomArgSemantic::MagicShiftItersPerTile:
-            case CustomArgSemantic::TotalIters:
-            case CustomArgSemantic::SKItersPerWG:
-            case CustomArgSemantic::SKGrid:
-            case CustomArgSemantic::SKTilesAndSplit:
-            case CustomArgSemantic::TotalItems:
-            case CustomArgSemantic::SKTiles:
-            case CustomArgSemantic::SKSplit:
-            case CustomArgSemantic::SKItersPerWI:
-            case CustomArgSemantic::HybridMagicNumberItersPerTileOrTotalItems:
-            case CustomArgSemantic::HybridMagicShiftItersPerTileOrSKTiles:
-            case CustomArgSemantic::HybridSKItersPerWGOrSKSplit:
-            case CustomArgSemantic::HybridSKGridOrSKItersPerWI:
-            case CustomArgSemantic::HybridSKTilesAndSplitOrSKGrid:
-            case CustomArgSemantic::AddressWorkspace:
-            case CustomArgSemantic::AddressFlags:
-            case CustomArgSemantic::AddressSynchronizer:
-            case CustomArgSemantic::Synchronizer:
-            case CustomArgSemantic::GSUSync:
-                throw std::runtime_error("DataParallel version-1 descriptor contains legacy scheduling or workspace arguments");
-            case CustomArgSemantic::ItersPerTile:
-            case CustomArgSemantic::PersistentGrid:
-                if(count >= dataParallelArgSemantics.size() || arg.semantic != dataParallelArgSemantics[count]
-                   || arg.type != CustomArgType::uint32 || arg.padding != 0
-                   || (count != 0 && i != previous + 1))
-                    throw std::runtime_error("Invalid DataParallel version-1 scheduling arguments");
-                previous = i;
-                ++count;
-                break;
-            default:
-                break;
-            }
+        case CustomArgSemantic::MagicNumberItersPerTile:
+        case CustomArgSemantic::MagicShiftItersPerTile:
+        case CustomArgSemantic::TotalIters:
+        case CustomArgSemantic::SKItersPerWG:
+        case CustomArgSemantic::SKGrid:
+        case CustomArgSemantic::SKTilesAndSplit:
+        case CustomArgSemantic::TotalItems:
+        case CustomArgSemantic::SKTiles:
+        case CustomArgSemantic::SKSplit:
+        case CustomArgSemantic::SKItersPerWI:
+        case CustomArgSemantic::HybridMagicNumberItersPerTileOrTotalItems:
+        case CustomArgSemantic::HybridMagicShiftItersPerTileOrSKTiles:
+        case CustomArgSemantic::HybridSKItersPerWGOrSKSplit:
+        case CustomArgSemantic::HybridSKGridOrSKItersPerWI:
+        case CustomArgSemantic::HybridSKTilesAndSplitOrSKGrid:
+        case CustomArgSemantic::AddressWorkspace:
+        case CustomArgSemantic::AddressFlags:
+        case CustomArgSemantic::AddressSynchronizer:
+        case CustomArgSemantic::Synchronizer:
+        case CustomArgSemantic::GSUSync:
+            throw std::runtime_error("DataParallel version-1 descriptor contains "
+                                     "legacy scheduling or workspace arguments");
+        case CustomArgSemantic::ItersPerTile:
+        case CustomArgSemantic::PersistentGrid:
+            if(dataParallelArgCount >= dataParallelArgSemantics.size()
+               || arg.semantic != dataParallelArgSemantics[dataParallelArgCount]
+               || arg.type != CustomArgType::uint32 || arg.padding != 0
+               || (dataParallelArgCount != 0 && index != previousDataParallelArg + 1))
+                throw std::runtime_error("Invalid DataParallel version-1 scheduling arguments");
+            previousDataParallelArg = index;
+            ++dataParallelArgCount;
+            break;
+        default:
+            break;
         }
-        if(version == 1
-           && (count != dataParallelArgSemantics.size() || customKernel.workspaceType != CustomWorkspaceType::None
-               || customKernel.workspaceSizePerElemC != 0 || customKernel.workspaceSizePerElemBias != 0))
-            throw std::runtime_error("DataParallel version-1 descriptor requires two scheduling arguments and no partial workspace");
+    }
+
+    // Checks the descriptor's scheduling arguments against the persistent loop
+    // argument layout.
+    void ContractionSolution::checkCustomKernelArgs(CustomKernel const& descriptor,
+                                                    int                 persistentLoopArgsVersion)
+    {
+        size_t dataParallelArgCount = 0, previousDataParallelArg = 0;
+        for(size_t ii = 0; ii < descriptor.args.size(); ++ii)
+        {
+            auto const& arg = descriptor.args[ii];
+            validatePersistentLoopArg(
+                arg, ii, persistentLoopArgsVersion, dataParallelArgCount, previousDataParallelArg);
+        }
+
+        if(persistentLoopArgsVersion == 1
+           && (dataParallelArgCount != dataParallelArgSemantics.size()
+               || descriptor.workspaceType != CustomWorkspaceType::None
+               || descriptor.workspaceSizePerElemC != 0
+               || descriptor.workspaceSizePerElemBias != 0))
+            throw std::runtime_error("DataParallel version-1 descriptor requires two "
+                                     "scheduling arguments and no partial workspace");
+    }
+
+    std::shared_ptr<ContractionSolution>
+        ContractionSolution::Create(CustomKernel&& descriptor, int persistentLoopArgsVersion)
+    {
+        if(!descriptor.name.empty())
+            checkCustomKernelArgs(descriptor, persistentLoopArgsVersion);
+        auto solution = std::make_shared<ContractionSolution>();
+        solution->internalArgsSupport.persistentLoopArgsVersion = persistentLoopArgsVersion;
+        solution->m_customKernel = std::move(descriptor);
+        return solution;
     }
 
     PersistentLaunchSettings ContractionSolution::resolvePersistentSettings(
@@ -5334,7 +5375,7 @@ namespace TensileLite
         }
 
         PersistentLaunchSettings launch;
-        bool customStreamK = customKernel.workspaceType == CustomWorkspaceType::StreamK || customKernel.workspaceType == CustomWorkspaceType::StreamKWithReduction;
+        bool customStreamK = m_customKernel.workspaceType == CustomWorkspaceType::StreamK || m_customKernel.workspaceType == CustomWorkspaceType::StreamKWithReduction;
         sizeMapping.validateExecutionPolicy();
         if(sizeMapping.isPersistentDataParallel())
         {
@@ -5911,8 +5952,8 @@ namespace TensileLite
         bool useLegacyWorkspaceLogic = !isHandwrittenCustomKernel();
         bool inferSplitKWorkspaceForCustom = !useLegacyWorkspaceLogic
                                              && !problem.groupedGemm()
-                                             && customKernel.workspaceType == CustomWorkspaceType::None
-                                             && customKernel.workspaceSizePerElemC == 0
+                                             && m_customKernel.workspaceType == CustomWorkspaceType::None
+                                             && m_customKernel.workspaceSizePerElemC == 0
                                              && sizeMapping.globalAccumulation != 0
                                              && !sizeMapping.isStreamK();
         CustomWorkspaceType workspaceType = CustomWorkspaceType::None;
@@ -5926,7 +5967,7 @@ namespace TensileLite
         else if(inferSplitKWorkspaceForCustom)
             workspaceType = CustomWorkspaceType::SplitK;
         else
-            workspaceType = customKernel.workspaceType;
+            workspaceType = m_customKernel.workspaceType;
 
         if(workspaceType == CustomWorkspaceType::StreamK || workspaceType == CustomWorkspaceType::StreamKWithReduction)
         {
@@ -6021,8 +6062,8 @@ namespace TensileLite
         {
             dim3 tiles;
             calculateTiles(tiles, problem);
-            size += size_t(customKernel.macrotile.x) * customKernel.macrotile.y
-                    * customKernel.workspaceSizePerElemC * tiles.x * tiles.y * tiles.z
+            size += size_t(m_customKernel.macrotile.x) * m_customKernel.macrotile.y
+                    * m_customKernel.workspaceSizePerElemC * tiles.x * tiles.y * tiles.z
                     * customTilesK(problem);
         }
         else if(workspaceType == CustomWorkspaceType::SplitK)
@@ -6055,13 +6096,13 @@ namespace TensileLite
         size_t workspaceSizePerElemBias = 0;
         bool inferWorkspaceSizeForCustom = !problem.groupedGemm()
                                            && isHandwrittenCustomKernel()
-                                           && customKernel.workspaceType == CustomWorkspaceType::None
-                                           && customKernel.workspaceSizePerElemC == 0
+                                           && m_customKernel.workspaceType == CustomWorkspaceType::None
+                                           && m_customKernel.workspaceSizePerElemC == 0
                                            && sizeMapping.globalAccumulation != 0
                                            && !sizeMapping.isStreamK();
         if(inferWorkspaceSizeForCustom)
         {
-            tileSize = customKernel.macrotile.x * customKernel.macrotile.y
+            tileSize = m_customKernel.macrotile.x * m_customKernel.macrotile.y
                        * problem.computeTypeElementSize();
             workspaceSizePerElemBias = 0;
         }
@@ -6073,8 +6114,8 @@ namespace TensileLite
         }
         else
         {
-            tileSize = customKernel.macrotile.x * customKernel.macrotile.y * customKernel.workspaceSizePerElemC;
-            workspaceSizePerElemBias = customKernel.workspaceSizePerElemBias;
+            tileSize = m_customKernel.macrotile.x * m_customKernel.macrotile.y * m_customKernel.workspaceSizePerElemC;
+            workspaceSizePerElemBias = m_customKernel.workspaceSizePerElemBias;
         }
         size_t bufSize = gsu > 1 ? tiles * tileSize : 0;
         size += bufSize;
@@ -6427,7 +6468,7 @@ namespace TensileLite
 
     bool ContractionSolution::isHandwrittenCustomKernel() const
     {
-        return !customKernel.name.empty() && !customKernel.generated;
+        return !m_customKernel.name.empty() && !m_customKernel.generated;
     }
 
     bool ContractionSolution::streamKUniformOrderDataParallel(Problem const&  problem,
@@ -6460,12 +6501,12 @@ namespace TensileLite
     {
         if(!isHandwrittenCustomKernel())
             return false;
-        if(customKernel.grid.x == CustomGridSize::RocRollerStreamKGrid
-           || customKernel.grid.y == CustomGridSize::RocRollerStreamKGrid
-           || customKernel.grid.z == CustomGridSize::RocRollerStreamKGrid
-           || customKernel.workspaceType == CustomWorkspaceType::RocRollerStreamK)
+        if(m_customKernel.grid.x == CustomGridSize::RocRollerStreamKGrid
+           || m_customKernel.grid.y == CustomGridSize::RocRollerStreamKGrid
+           || m_customKernel.grid.z == CustomGridSize::RocRollerStreamKGrid
+           || m_customKernel.workspaceType == CustomWorkspaceType::RocRollerStreamK)
             return true;
-        for(auto const& arg : customKernel.args)
+        for(auto const& arg : m_customKernel.args)
         {
             switch(arg.semantic)
             {
@@ -6490,7 +6531,7 @@ namespace TensileLite
     StreamKSettings ContractionSolution::resolveClusteredStreamKSettings(
         Problem const& problem, Hardware const& hardware) const
     {
-        validatePersistentLoopArgs();
+        validateKernelArgumentDescriptor();
         if(problem.groupedGemm())
             throw std::runtime_error("StreamK cluster multicast does not support grouped GEMM");
         auto const* gpu = dynamic_cast<AMDGPU const*>(&hardware);
@@ -6700,8 +6741,8 @@ namespace TensileLite
             return resolveClusteredStreamKSettings(problem, hardware);
         StreamKSettings sk;
         const bool customStreamK
-            = customKernel.workspaceType == CustomWorkspaceType::StreamK
-              || customKernel.workspaceType == CustomWorkspaceType::StreamKWithReduction;
+            = m_customKernel.workspaceType == CustomWorkspaceType::StreamK
+              || m_customKernel.workspaceType == CustomWorkspaceType::StreamKWithReduction;
         // Handwritten custom kernels advertise Stream-K via workspaceType, not
         // sizeMapping's execution policy. Without this, solve() enters the Stream-K path
         // (customStreamK) then this helper returns grid=0 and hipLaunch fails
@@ -7185,17 +7226,17 @@ namespace TensileLite
                                 && rocRollerStreamKSplitsTilesUnevenly(
                                     static_cast<int64_t>(problem.problemSizes()[0]),
                                     static_cast<int64_t>(problem.problemSizes()[1]),
-                                    static_cast<uint32_t>(customKernel.macrotile.x),
-                                    static_cast<uint32_t>(customKernel.macrotile.y),
+                                    static_cast<uint32_t>(m_customKernel.macrotile.x),
+                                    static_cast<uint32_t>(m_customKernel.macrotile.y),
                                     grid);
             if(uneven)
                 return refuse("RocRollerStreamKSplit",
                               "rocRoller Stream-K splits output tiles unevenly");
         }
-        else if(isHandwrittenCustomKernel() && !customKernel.uniformSummationOrder)
+        else if(isHandwrittenCustomKernel() && !m_customKernel.uniformSummationOrder)
         {
             return refuse("CustomKernel",
-                          "custom kernel " + customKernel.name
+                          "custom kernel " + m_customKernel.name
                               + " is not supported under uniform summation order");
         }
 

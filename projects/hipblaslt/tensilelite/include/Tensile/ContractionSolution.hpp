@@ -504,6 +504,9 @@ namespace TensileLite
             Others, // Default
         };
 
+        static std::shared_ptr<ContractionSolution>
+            Create(CustomKernel&& descriptor, int persistentLoopArgsVersion = 0);
+
         static std::string Type()
         {
             return "Contraction";
@@ -721,13 +724,22 @@ namespace TensileLite
 
         // Constant-time policy/version guards used during dispatch.
         void validatePersistentLoopArgsVersion() const;
-        // Validate the complete descriptor when loading a solution. Programmatic
-        // callers must also validate after constructing or changing a descriptor.
-        void validatePersistentLoopArgs() const;
+
+        // Empty for a solution that was not created from a descriptor.
+        CustomKernel const& getCustomKernel() const
+        {
+            return m_customKernel;
+        }
+
+        // Validate the descriptor against the execution policy and cluster geometry,
+        // after the solution's other metadata is populated. The argument layout was
+        // already checked by Create(). Both load paths run it, so a record the
+        // schedule cannot run is refused at load.
+        void validateKernelArgumentDescriptor() const;
 
         // Prebuilt kernels retain their declared scheduling ABI even when their
         // cluster geometry also supports the spatial schedule. Policy and shape
-        // compatibility are checked by validatePersistentLoopArgs().
+        // compatibility are checked by validateKernelArgumentDescriptor().
         bool usesStreamKSpatialCluster() const
         {
             return internalArgsSupport.persistentLoopArgsVersion == 2;
@@ -1133,8 +1145,7 @@ namespace TensileLite
         std::shared_ptr<Predicates::Predicate<Hardware>> hardwarePredicate
             = std::make_shared<Predicates::True<Hardware>>();
 
-        SizeMapping  sizeMapping;
-        CustomKernel customKernel;
+        SizeMapping sizeMapping;
 
         InternalArgsSupport internalArgsSupport;
 
@@ -1222,6 +1233,12 @@ namespace TensileLite
                                                   Hardware const& hardware) const;
 
     private:
+        // Checks the scheduling arguments against the layout version.
+        static void checkCustomKernelArgs(CustomKernel const& descriptor,
+                                          int                 persistentLoopArgsVersion);
+
+        CustomKernel m_customKernel;
+
         WorkspaceRouting workspaceRouting(size_t                          resolvedAccumulation,
                                           size_t                          gsu,
                                           PersistentLaunchSettings const& launch) const;

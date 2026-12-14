@@ -311,7 +311,7 @@ namespace
 
         // Python records `customKernel: {}` for a state without one, which the
         // library reads as a default CustomKernel.
-        auto const&        kernel = solution.customKernel;
+        auto const&        kernel = solution.getCustomKernel();
         CustomKernel const none;
         if(kernel.name == none.name && kernel.args.empty() && kernel.macrotile == none.macrotile
            && kernel.threads == none.threads && kernel.grid == none.grid

@@ -6440,8 +6440,8 @@ static void storeSelectionProblem(TensileDataGemm& data, const RocblasltContract
 static bool isCheckedInRocRollerSolution(TensileLite::ContractionSolution const& solution)
 {
     // unroll > 0 marks rocRoller: getCustomKernelConfig refuses unroll on any other origin.
-    return !solution.customKernel.generated && !solution.customKernel.name.empty()
-           && solution.customKernel.unroll > 0;
+    return !solution.getCustomKernel().generated && !solution.getCustomKernel().name.empty()
+           && solution.getCustomKernel().unroll > 0;
 }
 
 static rocblaslt_status
@@ -6450,8 +6450,8 @@ static rocblaslt_status
 {
     if(isCheckedInRocRollerSolution(solution))
         return rocblaslt_status_success;
-    if(!solution.customKernel.generated && !solution.customKernel.name.empty()
-       && solution.customKernel.unroll <= 0)
+    if(!solution.getCustomKernel().generated && !solution.getCustomKernel().name.empty()
+       && solution.getCustomKernel().unroll <= 0)
     {
         log_error(caller,
                   "a GEMM routed to rocRoller was given an algorithm that declares no unroll");
@@ -6479,7 +6479,7 @@ static bool readsStreamKFlags(const TensileLite::ContractionSolution& solution)
     // counters fit the whole block.
     static_assert(_rocblaslt_handle::c_syncSkStreamBlockElements == 32768,
                   "the TilesKPartials kernels' predicates assume a 32,768-int block");
-    if(solution.customKernel.workspaceType == TensileLite::CustomWorkspaceType::TilesKPartials)
+    if(solution.getCustomKernel().workspaceType == TensileLite::CustomWorkspaceType::TilesKPartials)
         return true;
 
     // Amax uses Synchronizer for its counter, so retain its GSU region.
@@ -9103,7 +9103,7 @@ static rocblaslt_status
                 const auto& solution = entry.second;
                 if(!solution || !solution->isHandwrittenCustomKernel())
                     continue;
-                if(solution->customKernel.unroll <= 0)
+                if(solution->getCustomKernel().unroll <= 0)
                 {
                     ++skippedUnroll;
                     continue;
@@ -9486,7 +9486,7 @@ rocblaslt_status getAllSolutions(MyProblem&                                     
                 if(get_logger_layer_mode() & rocblaslt_layer_mode_log_info)
                 {
                     std::ostringstream msg;
-                    msg << "Skipping custom kernel " << solution->customKernel.name
+                    msg << "Skipping custom kernel " << solution->getCustomKernel().name
                         << " - does not support batch_mode=POINTER_ARRAY" << std::endl;
                     log_info(__func__, msg.str());
                 }
