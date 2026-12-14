@@ -52,6 +52,7 @@ void registerPointwiseSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& 
 void resetPointwiseModuleCache();
 
 void registerStandalonePointwiseSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void registerHipMlopsPreluSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetStandalonePointwiseModuleCache();
 
 /// @see packs/hip_mlops/HipMlopsNative.cpp, which serves the nine HIP MLOps engines, one per
