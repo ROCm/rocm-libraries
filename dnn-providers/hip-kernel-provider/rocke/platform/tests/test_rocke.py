@@ -1839,7 +1839,7 @@ class TestLlvmFlavorEnumeration(unittest.TestCase):
         to either constant) fails here with a precise message instead of
         surfacing as an opaque byte-identity golden diff.
         """
-        from rocke.core.lower_llvm import _DATALAYOUT_LLVM22, _DATALAYOUT_LLVM23
+        from rocke.core.llvm_profile import _DATALAYOUT_LLVM22, _DATALAYOUT_LLVM23
 
         p10_p15 = "-p10:32:32-p11:32:32-p12:32:32-p13:32:32-p14:32:32-p15:32:32"
 
@@ -1864,6 +1864,26 @@ class TestLlvmFlavorEnumeration(unittest.TestCase):
             "llvm23 datalayout must be the llvm22 layout plus the m:e "
             "symbol-mangling spec and address spaces p10-p15",
         )
+
+    def test_llvm24_datalayout_is_llvm23_without_p12(self):
+        """llvm24 is the llvm23 layout less ``p12:32:32``: upstream
+        ``b1d84248e1d8`` reserves address space 12 at the default pointer size,
+        so LLVM 24's clang no longer sizes it. Pinned here for hosts without
+        amdclang++, like the llvm23 relation above."""
+        from rocke.core.llvm_profile import (
+            _DATALAYOUT_LLVM23,
+            _DATALAYOUT_LLVM24,
+            LLVM_FLAVOR_LLVM24,
+            _datalayout_for_flavor,
+        )
+
+        self.assertNotIn("-p12:", _DATALAYOUT_LLVM24)
+        self.assertEqual(
+            _DATALAYOUT_LLVM24,
+            _DATALAYOUT_LLVM23.replace("-p12:32:32", "", 1),
+            "llvm24 datalayout must be the llvm23 layout without p12:32:32",
+        )
+        self.assertEqual(_datalayout_for_flavor(LLVM_FLAVOR_LLVM24), _DATALAYOUT_LLVM24)
 
     def test_is_modern_flavor_tracks_datalayout_kind(self):
         """The mfma-packing predicate is derived from the generation table."""

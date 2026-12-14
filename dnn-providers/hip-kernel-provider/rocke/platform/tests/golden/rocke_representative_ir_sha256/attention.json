@@ -1,6 +1,6 @@
 {
   "aliases": {},
-  "fingerprint": "04cf57dc9b92c88d49b3fd41fabb4d192daaa347507b5397f09cff7692bfe529",
+  "fingerprint": "0cc38f63cbfab35fba6bfdf77b4dd375bc7914ab47b1d5a19f456a3ca6b1376c",
   "flavors": {
     "llvm20": {
       "cases": {
@@ -1197,394 +1197,394 @@
       "cases": {
         "attention/gfx942/2d_bf16_d128_b16_decode_i64": {
           "arch": "gfx942",
-          "bytes": 484332,
+          "bytes": 484322,
           "family": "attention",
           "kernel_name": "rocke_uattn2d_tiled_d128_b16_t64_g4_bf16_i64_wpe2_regpv",
-          "sha256": "e0a1f766d2c1ac29d6a620e29d257264a1bd71842c2b9d939c2e0524b30dabc1",
+          "sha256": "426048a16c069614c5ae6b1ad8c9b2f1dcec8d1bcef5dee5e29693f6d2f83534",
           "status": "ok"
         },
         "attention/gfx942/2d_bf16_d128_b64": {
           "arch": "gfx942",
-          "bytes": 411385,
+          "bytes": 411375,
           "family": "attention",
           "kernel_name": "rocke_uattn2d_tiled_d128_b64_g2_bf16",
-          "sha256": "a4da4654ccdea14c27c7295d95f7b7313acb40da35cb9a71a872deab10676ade",
+          "sha256": "9379c2495f61f21f345b53eb11ee6deb3cb3406e1a6990e54215a7d15fe40ada",
           "status": "ok"
         },
         "attention/gfx942/2d_fp16_d128_b64": {
           "arch": "gfx942",
-          "bytes": 399715,
+          "bytes": 399705,
           "family": "attention",
           "kernel_name": "rocke_uattn2d_tiled_d128_b64_g2_fp16",
-          "sha256": "95613dde5fa793b226da6b8fbfbdaa33a6bb5ecd74e2ebd140a5a35b14c90c26",
+          "sha256": "055827299a879852a5da6f2d55ecc7517558e778f517d082b57dfa079cc85d03",
           "status": "ok"
         },
         "attention/gfx942/2d_lse_mfma32_bf16_d128": {
           "arch": "gfx942",
-          "bytes": 551097,
+          "bytes": 551087,
           "family": "attention",
           "kernel_name": "rocke_uattn2d_tiled_d128_b64_g2_bf16_mw32_mfma32x8_lse",
-          "sha256": "48706bd406e4307c02db61ec53add36309fdc3cbaab5f0de133d2d7688ac1c16",
+          "sha256": "2b465f99d2f6aca0897b0e7cd75ab3c6b73b9e1c468302177b282633e128f07c",
           "status": "ok"
         },
         "attention/gfx942/2d_lse_striped16_bf16_d128": {
           "arch": "gfx942",
-          "bytes": 417493,
+          "bytes": 417483,
           "family": "attention",
           "kernel_name": "rocke_uattn2d_tiled_d128_b64_g2_bf16_lse",
-          "sha256": "7f71dda31b2df68543034f86785c8d3f92a3352c205fba547bebb7e5fdf0e484",
+          "sha256": "fee6b1c8042342273d195b3555183ce21d287cbe0da84f1b2124c4ca1a07f454",
           "status": "ok"
         },
         "attention/gfx942/2d_lse_transposed32_bf16_d128": {
           "arch": "gfx942",
-          "bytes": 510980,
+          "bytes": 510970,
           "family": "attention",
           "kernel_name": "rocke_uattn2d_tiled_d128_b64_g2_bf16_mw32_mfma32x8_stqk_lse",
-          "sha256": "6b90ab0939dba71be22d5eb97b3685eb9fdf41ceab7e41f331b161008a729956",
+          "sha256": "16190fdd30a5fe9d738c93168b9dd142f4ca0ea5535be97201ea74a18be280c8",
           "status": "ok"
         },
         "attention/gfx942/3d_bf16_d128_b64": {
           "arch": "gfx942",
-          "bytes": 371793,
+          "bytes": 371783,
           "family": "attention",
           "kernel_name": "rocke_uattn3d_tiled_gfx942_d128_b64_g2_seg4_bf16",
-          "sha256": "4a6503b3260fc79f4e0761d3ab21a780bff1be1f67ddec6ce8aeb8236b35eee6",
+          "sha256": "90df27c660197de38483d459c8886cf447f0586f5fbe82ffd8b1692371d407d4",
           "status": "ok"
         },
         "attention/gfx942/3d_fp16_d128_b64": {
           "arch": "gfx942",
-          "bytes": 359745,
+          "bytes": 359735,
           "family": "attention",
           "kernel_name": "rocke_uattn3d_tiled_gfx942_d128_b64_g2_seg4_fp16",
-          "sha256": "a6e8a9ae1ea2e5b1c5e170f23d911a3be8dcf4aeb59b9a8216879608f66a22a7",
+          "sha256": "4ef31ff61899e00f5bd28c82b4a55a02f6cd5fa782bc4a6872a6ce292f5dbe23",
           "status": "ok"
         },
         "attention/gfx942/reduce_bf16_d128": {
           "arch": "gfx942",
-          "bytes": 10130,
+          "bytes": 10120,
           "family": "attention",
           "kernel_name": "rocke_uattn_reduce_tiled_gfx942_d128_seg4_bf16",
-          "sha256": "b461f13f1530a81f4707328c5c509f7277c39371a06bb9dac3606ffa1b84caab",
+          "sha256": "3e63932d586581f12430ff6a4fbe6e830aafb7e567772c2e4685f80facd2068d",
           "status": "ok"
         },
         "attention/gfx942/reduce_bf16_d128_own_module": {
           "arch": "gfx942",
-          "bytes": 10130,
+          "bytes": 10120,
           "family": "attention",
           "kernel_name": "rocke_uattn_reduce_tiled_gfx942_d128_seg4_bf16",
-          "sha256": "b461f13f1530a81f4707328c5c509f7277c39371a06bb9dac3606ffa1b84caab",
+          "sha256": "3e63932d586581f12430ff6a4fbe6e830aafb7e567772c2e4685f80facd2068d",
           "status": "ok"
         },
         "attention/gfx942/reduce_fp16_d128": {
           "arch": "gfx942",
-          "bytes": 10118,
+          "bytes": 10108,
           "family": "attention",
           "kernel_name": "rocke_uattn_reduce_tiled_gfx942_d128_seg4_fp16",
-          "sha256": "ddfa31b2093eee075bae812809a541a536c8c9b5d705c69d2e2932a1840833a6",
+          "sha256": "0fc33c3a805faef4956438b74fa0f1761a069065c2d6ff0aff2bbfeffe9523b5",
           "status": "ok"
         },
         "attention/gfx942/reduce_lse_bf16_d128": {
           "arch": "gfx942",
-          "bytes": 11144,
+          "bytes": 11134,
           "family": "attention",
           "kernel_name": "rocke_uattn_reduce_tiled_gfx942_d128_seg4_bf16_lse",
-          "sha256": "99008b55a665259d4a09ee85244acb578c26b549d41886f849b297661d77d4df",
+          "sha256": "f6874c3a97d41297921174169ddefb200ebddabd794328c5ecb35d62744af31d",
           "status": "ok"
         },
         "attention/gfx950/2d_bf16_d128_b64": {
           "arch": "gfx950",
-          "bytes": 145234,
+          "bytes": 145224,
           "family": "attention",
           "kernel_name": "rocke_uattn2d_tiled_d128_b64_g2_bf16",
-          "sha256": "b172c109704efa56d5a541db4610856aaeb9f7fe3f567a3440be11dede2072ee",
+          "sha256": "d4939c34de31f7413f8c1a29465b9a00e6e230a9fe489a78f153a99ad2f6a0b7",
           "status": "ok"
         },
         "attention/gfx950/2d_bf16_d64_b32_gqa8_sinks_combo": {
           "arch": "gfx950",
-          "bytes": 122278,
+          "bytes": 122268,
           "family": "attention",
           "kernel_name": "rocke_uattn2d_tiled_d64_b32_t64_g8_h64kv8_bf16_sinks_w4_mw32_mfma32_stqk_s1_mask1_hlpv_skipqreg_mlim_fastkvdesc",
-          "sha256": "ce69ddd9ef7246712d229f39805102c47ad3e7f8abfd11ba08fbea409da4ffa1",
+          "sha256": "73d34667fc1091a21eff10c7a4c3b579a38d66eae716e31077608ecbd203b4d1",
           "status": "ok"
         },
         "attention/gfx950/2d_fp16_d128_b64": {
           "arch": "gfx950",
-          "bytes": 143657,
+          "bytes": 143647,
           "family": "attention",
           "kernel_name": "rocke_uattn2d_tiled_d128_b64_g2_fp16",
-          "sha256": "c3e11ab070f6fcdbd9a389195240b69723ec15d74b103b5b630dcc94cf30a3ad",
+          "sha256": "92992a124e692416876d4f01bf5147ed4f7dd814b7693aa9f3d34702835677fa",
           "status": "ok"
         },
         "attention/gfx950/2d_fp16_d128_b64_alibi": {
           "arch": "gfx950",
-          "bytes": 149135,
+          "bytes": 149125,
           "family": "attention",
           "kernel_name": "rocke_uattn2d_tiled_d128_b64_g2_fp16_alibi",
-          "sha256": "fc95005396b56de4fe90b91a99f0ae6f20c8905b2f85d6e4e3dd03d715fc0595",
+          "sha256": "999b5310a34e2658cdf29fd2d3b38185aa50765aa503fb67db73164674dc95b5",
           "status": "ok"
         },
         "attention/gfx950/2d_fp16_d128_b64_left_only_sw64": {
           "arch": "gfx950",
-          "bytes": 145268,
+          "bytes": 145258,
           "family": "attention",
           "kernel_name": "rocke_uattn2d_tiled_d128_b64_g2_fp16_sw_tl_rbu",
-          "sha256": "effdb45170481161308da7dd7dc1148ae013ec9662e43291ad6ab8ef6782d586",
+          "sha256": "f8c6908a9f54928ec15362d29e0a69bb5c13710a6b06ff86f72c95d3d09e0350",
           "status": "ok"
         },
         "attention/gfx950/2d_fp16_d128_b64_no_mask": {
           "arch": "gfx950",
-          "bytes": 142177,
+          "bytes": 142167,
           "family": "attention",
           "kernel_name": "rocke_uattn2d_tiled_d128_b64_g2_fp16_rbu",
-          "sha256": "ede2dd3d63ca39f220c3c76ef1bac35b427bedec33378788c1b3d048e2afee1d",
+          "sha256": "7fcd259152f43b67b90e34b7a1db3d8ef66c87f47741e32d69846c400a0f69b9",
           "status": "ok"
         },
         "attention/gfx950/2d_fp16_d128_b64_rb16": {
           "arch": "gfx950",
-          "bytes": 144499,
+          "bytes": 144489,
           "family": "attention",
           "kernel_name": "rocke_uattn2d_tiled_d128_b64_g2_fp16_rb16",
-          "sha256": "aacfed5351d94f91dbba800796f899e569319f54cf51477d707ba62c5dba1ca2",
+          "sha256": "dd8f4b9d7a0156fbb5f9f3ac7f618e1a78f0753aa2cd06f97c6d8be9780472c2",
           "status": "ok"
         },
         "attention/gfx950/2d_fp16_d128_b64_softcap": {
           "arch": "gfx950",
-          "bytes": 152021,
+          "bytes": 152011,
           "family": "attention",
           "kernel_name": "rocke_uattn2d_tiled_d128_b64_g2_fp16_softcap",
-          "sha256": "6b5f73f82b52048b7fc64d388c64f86e9c21c00db3c0aa5e0621aedb8fe23b4a",
+          "sha256": "f7245b1c3ae90847b6c83f69a871b0236f1bd57b6230437c6b4907683915b52e",
           "status": "ok"
         },
         "attention/gfx950/2d_fp16_d128_b64_top_left": {
           "arch": "gfx950",
-          "bytes": 143689,
+          "bytes": 143679,
           "family": "attention",
           "kernel_name": "rocke_uattn2d_tiled_d128_b64_g2_fp16_tl",
-          "sha256": "cd9f18846dc48233d7752cb312c14c07ab4d681f76f7e306414464469a9d1a76",
+          "sha256": "da042edb9709d737c3f872327a577444923b53f050ac2486c95c1038f8e84ce4",
           "status": "ok"
         },
         "attention/gfx950/2d_fp16_d128_b64_top_left_sw64": {
           "arch": "gfx950",
-          "bytes": 146722,
+          "bytes": 146712,
           "family": "attention",
           "kernel_name": "rocke_uattn2d_tiled_d128_b64_g2_fp16_sw_tl",
-          "sha256": "653f93b533be8694a65bbf21929f12163fde1741e259d2e7fd98e74486c7bd7f",
+          "sha256": "550f67d7f99e6fa7afe09cef187a8e75543c3e35d190aea16312755b7ef38323",
           "status": "ok"
         },
         "attention/gfx950/2d_fp16_d128_b64_two_sided_sw64_rb16": {
           "arch": "gfx950",
-          "bytes": 147595,
+          "bytes": 147585,
           "family": "attention",
           "kernel_name": "rocke_uattn2d_tiled_d128_b64_g2_fp16_sw_tl_rb16",
-          "sha256": "56c782266cadeeab8a83d4f0056c5aae8ab863e71db4d736046a24996b4aa1bb",
+          "sha256": "077e9b9dc7381d2b101b183f02aac01b4fd00dd608e233d25db19bf371b8058d",
           "status": "ok"
         },
         "attention/gfx950/2d_fp16_d64_b32_gqa8_combo_no_mask": {
           "arch": "gfx950",
-          "bytes": 119537,
+          "bytes": 119527,
           "family": "attention",
           "kernel_name": "rocke_uattn2d_tiled_d64_b32_t64_g8_fp16_rbu_w4_mw32_mfma32_stqk_s1_mask1_hlpv_skipqreg_mlim",
-          "sha256": "94cde07304c21d90cba56d5a4a6e34ea04332670b8caeeb5667077b0052d2e6e",
+          "sha256": "96b0196a552dc348dde384aadb22cf7b1bb92a348874f990c2e4bbc81babe648",
           "status": "ok"
         },
         "attention/gfx950/2d_fp16_d64_b32_gqa8_combo_rb16": {
           "arch": "gfx950",
-          "bytes": 119911,
+          "bytes": 119901,
           "family": "attention",
           "kernel_name": "rocke_uattn2d_tiled_d64_b32_t64_g8_fp16_rb16_w4_mw32_mfma32_stqk_s1_mask1_hlpv_skipqreg_mlim",
-          "sha256": "d3fa59b876046da136a1fe85ee5b977963ed80a0fe6551b923bc9902f3cf0ddd",
+          "sha256": "5015f4ce2fb51d755abd6827eba4c53d95d9f7cbca7ab827ca7cc57328bf071a",
           "status": "ok"
         },
         "attention/gfx950/2d_fp16_d64_b32_gqa8_combo_top_left": {
           "arch": "gfx950",
-          "bytes": 119666,
+          "bytes": 119656,
           "family": "attention",
           "kernel_name": "rocke_uattn2d_tiled_d64_b32_t64_g8_fp16_tl_w4_mw32_mfma32_stqk_s1_mask1_hlpv_skipqreg_mlim",
-          "sha256": "2f4bb69a219001ab4bbd127e28083621cf8ca2f2c880cb64df774db3d9f515da",
+          "sha256": "76ba45514794afde90330bc8188c97bd4d4c3a62104acffe01950472d3254245",
           "status": "ok"
         },
         "attention/gfx950/2d_fp16_d64_b32_gqa8_sinks_combo": {
           "arch": "gfx950",
-          "bytes": 120430,
+          "bytes": 120420,
           "family": "attention",
           "kernel_name": "rocke_uattn2d_tiled_d64_b32_t64_g8_fp16_sinks_w4_mw32_mfma32_stqk_s1_mask1_hlpv_skipqreg_mlim",
-          "sha256": "95c8588f496b95d6df607a905b77a1bcb4e80d50c2e4c3b1adf05a214376ab0e",
+          "sha256": "4bb3b57b655ea860d96478a59274de71f9f84d0324729f3a7ade87dc0b85104a",
           "status": "ok"
         },
         "attention/gfx950/2d_lse_mfma32_bf16_d128": {
           "arch": "gfx950",
-          "bytes": 298294,
+          "bytes": 298284,
           "family": "attention",
           "kernel_name": "rocke_uattn2d_tiled_d128_b64_g2_bf16_mw32_mfma32_lse",
-          "sha256": "1b3b01544be1871d94c9cd6c3b201c0b325edbee5ea73fe3438c78759fa1c0be",
+          "sha256": "e4c628e0fff9a598840476db24fef0853bcad8c3647fdf2afdc5a39d56c7a819",
           "status": "ok"
         },
         "attention/gfx950/2d_lse_striped16_bf16_d128": {
           "arch": "gfx950",
-          "bytes": 149414,
+          "bytes": 149404,
           "family": "attention",
           "kernel_name": "rocke_uattn2d_tiled_d128_b64_g2_bf16_lse",
-          "sha256": "e638593abaa8ed31dfffd7f45216f143f1c14481278ea9170aa12fc4234de49d",
+          "sha256": "9a8fdf4d2181e420bed6c75710db087884541a43aa1966d1cba57cb0e10fab9c",
           "status": "ok"
         },
         "attention/gfx950/2d_lse_transposed32_bf16_d128": {
           "arch": "gfx950",
-          "bytes": 338196,
+          "bytes": 338186,
           "family": "attention",
           "kernel_name": "rocke_uattn2d_tiled_d128_b64_g2_bf16_mw32_mfma32_stqk_s1_lse",
-          "sha256": "7701087e1f660b0ae2ab355e1baeaf65f659c6a64d42e9a93a43e9e780a5d5f8",
+          "sha256": "cc50034a90d788b10c2708956e3d66462a3bdb00f1a90939a6b3542fbb93900e",
           "status": "ok"
         },
         "attention/gfx950/3d_bf16_d128_b64": {
           "arch": "gfx950",
-          "bytes": 169256,
+          "bytes": 169246,
           "family": "attention",
           "kernel_name": "rocke_uattn3d_tiled_d128_b64_g2_seg4_bf16",
-          "sha256": "5a60352aed70882575a614389fe4c558fba0d881ec0478c8103b5939c7ac4c20",
+          "sha256": "cdb1277bc2051538bb76c39e2711823a83f3396654e230f215f8e606ebed1ff3",
           "status": "ok"
         },
         "attention/gfx950/3d_bf16_d128_b64_no_mask": {
           "arch": "gfx950",
-          "bytes": 167667,
+          "bytes": 167657,
           "family": "attention",
           "kernel_name": "rocke_uattn3d_tiled_d128_b64_g2_seg4_bf16_rbu",
-          "sha256": "0daa21f0e559995828b180615e1d5d38213fde27c7ef08d928f9c8e6d594a3e8",
+          "sha256": "d310e05a3f12ccf4f48cd3f197d41d097e0cb43927e00e2365fae1c73c2de78b",
           "status": "ok"
         },
         "attention/gfx950/3d_bf16_d128_b64_rb16": {
           "arch": "gfx950",
-          "bytes": 169967,
+          "bytes": 169957,
           "family": "attention",
           "kernel_name": "rocke_uattn3d_tiled_d128_b64_g2_seg4_bf16_rb16",
-          "sha256": "91923c07725a32b248c1e99d843f3ab4fb19380c8053715155b7fe7b18ecc163",
+          "sha256": "84444d4768b92bbff16c5a5eaf2ed055a8f94d638e75b8b977cb8e99d47ad793",
           "status": "ok"
         },
         "attention/gfx950/3d_bf16_d128_b64_top_left": {
           "arch": "gfx950",
-          "bytes": 169246,
+          "bytes": 169236,
           "family": "attention",
           "kernel_name": "rocke_uattn3d_tiled_d128_b64_g2_seg4_bf16_tl",
-          "sha256": "7b9e36d39030b914de72efb30e7923296afeae38e3bf01d5c06c1d960d7af7cc",
+          "sha256": "fbb0acd09a9934d30c6ea32161e885b1f27412a820b4a3499128d59ffcac075d",
           "status": "ok"
         },
         "attention/gfx950/3d_fp16_d128_b64": {
           "arch": "gfx950",
-          "bytes": 167295,
+          "bytes": 167285,
           "family": "attention",
           "kernel_name": "rocke_uattn3d_tiled_d128_b64_g2_seg4_fp16",
-          "sha256": "90170f2f1e4b99f393e03d1c20ef137823333f803a9a4b657c8a4d33d9c13647",
+          "sha256": "057a33262b1cf6056765b43a1a093b96b568290851173bebf144843616b9a7aa",
           "status": "ok"
         },
         "attention/gfx950/reduce_bf16_d128": {
           "arch": "gfx950",
-          "bytes": 10095,
+          "bytes": 10085,
           "family": "attention",
           "kernel_name": "rocke_uattn_reduce_tiled_d128_seg4_bf16",
-          "sha256": "90b7c010058857b1f1f90dce9e0655ccd91667bd0fd1961511a0f078c8b08967",
+          "sha256": "5d9f123da13f272c88e1ee20757c6c64b7880af1322bec78f1a1e7a62511c71c",
           "status": "ok"
         },
         "attention/gfx950/reduce_fp16_d128": {
           "arch": "gfx950",
-          "bytes": 10083,
+          "bytes": 10073,
           "family": "attention",
           "kernel_name": "rocke_uattn_reduce_tiled_d128_seg4_fp16",
-          "sha256": "a22a4a6bfea89fe6a268c1f37a65f602d07f80dc98a43013b24b7d84a874b265",
+          "sha256": "35ba8a5d15cb4cec71ada957c280b3cabbb27f1f42bbeb0a466e4aab95adeae6",
           "status": "ok"
         },
         "attention/gfx950/reduce_lse_bf16_d128": {
           "arch": "gfx950",
-          "bytes": 11109,
+          "bytes": 11099,
           "family": "attention",
           "kernel_name": "rocke_uattn_reduce_tiled_d128_seg4_bf16_lse",
-          "sha256": "4a6b4deba11a61bc9d33969bed30bc81af5e1431105798494e98edca16227783",
+          "sha256": "937e1905f0750b5fb656e8f31829158109879fce58ab1b048bc0e1c2856ce2fc",
           "status": "ok"
         },
         "attention/gfx950/reduce_scalar_bf16_d128": {
           "arch": "gfx950",
-          "bytes": 8920,
+          "bytes": 8910,
           "family": "attention",
           "kernel_name": "rocke_uattn_reduce_tiled_d128_seg16_bf16_sred",
-          "sha256": "d1c2081243593421c8f644e521e33ba137a39798a69efe1b968a085764b37db0",
+          "sha256": "fc73e81e52e5cc17b12bbff721534ec7cce139d8c8f0b12b7fd2aea52d45c235",
           "status": "ok"
         },
         "attention/gfx950/reduce_scalar_bf16_d256_seg64": {
           "arch": "gfx950",
-          "bytes": 10951,
+          "bytes": 10941,
           "family": "attention",
           "kernel_name": "rocke_uattn_reduce_tiled_d256_seg64_bf16_sred",
-          "sha256": "3eaf6773c7cf8ea68a987240e1b83348de13b57027cefd042b5de86c88ef39f7",
+          "sha256": "e3cb848665cc8054626840e731bcd488fa9012a4a3e61ff0ba079358c1d7e0c3",
           "status": "ok"
         },
         "attention/gfx950/scalar2d_fp16_d128_no_mask": {
           "arch": "gfx950",
-          "bytes": 48458,
+          "bytes": 48448,
           "family": "attention",
           "kernel_name": "rocke_unified_attention_2d_scalar_h4_kv2_d128_b16_fp16_rbu",
-          "sha256": "77b4980d32648c0e08805fb804da5f72abd0032099be4d88bf528a6f3aa87fc4",
+          "sha256": "540891b0aa3f97d2188d71c368fc61a9be192652880e57a711894c14bd57389d",
           "status": "ok"
         },
         "attention/gfx950/scalar2d_fp16_d128_q40_kv8": {
           "arch": "gfx950",
-          "bytes": 48626,
+          "bytes": 48616,
           "family": "attention",
           "kernel_name": "rocke_unified_attention_2d_scalar_h40_kv8_d128_b16_fp16",
-          "sha256": "3df6f69afc945c7eefa34224c5005b9579aea3978e57a5f52d5b95434ee3c5bd",
+          "sha256": "1ab6867d8ee66557bdb9336b8943264109d2c80f1cb378ae49fd792e0e5453c6",
           "status": "ok"
         },
         "attention/gfx950/scalar2d_fp16_d128_sw16_rb8": {
           "arch": "gfx950",
-          "bytes": 48812,
+          "bytes": 48802,
           "family": "attention",
           "kernel_name": "rocke_unified_attention_2d_scalar_h4_kv2_d128_b16_fp16_sw_rb8",
-          "sha256": "d3e724a5f4bf6f7dc838aaa648fc113b627a942be6990017f2376ef227bf34a3",
+          "sha256": "8be4e4f68a9bf200c81351cc5a90a0a628822124a61e961a8686801a56e6f398",
           "status": "ok"
         },
         "attention/gfx950/scalar2d_fp16_d128_top_left": {
           "arch": "gfx950",
-          "bytes": 48566,
+          "bytes": 48556,
           "family": "attention",
           "kernel_name": "rocke_unified_attention_2d_scalar_h4_kv2_d128_b16_fp16_tl",
-          "sha256": "5d35112200f6cc0568b83223ed8b1f595120a3df09cee1781694f65dc4bf613d",
+          "sha256": "00a86147a3caa8832fe49ac32ed33dfe3564e054aa625ebd586bd60dda892f67",
           "status": "ok"
         },
         "attention/gfx950/scalar3d_fp16_d128_q40_kv8": {
           "arch": "gfx950",
-          "bytes": 51217,
+          "bytes": 51207,
           "family": "attention",
           "kernel_name": "rocke_unified_attention_3d_scalar_h40_kv8_d128_b16_seg8_fp16",
-          "sha256": "d98fca7736084b9ddb26edc62e58eae83248a5ab8d0c830202e1992dca8891bf",
+          "sha256": "304e0bce8e4bc317cc0027cde248322ee78ed320405dd404bd169f3af284de92",
           "status": "ok"
         },
         "attention/gfx950/scalar3d_fp16_d128_sw16_rb8": {
           "arch": "gfx950",
-          "bytes": 51410,
+          "bytes": 51400,
           "family": "attention",
           "kernel_name": "rocke_unified_attention_3d_scalar_h4_kv2_d128_b16_seg8_fp16_rb8_sw",
-          "sha256": "a953143d7f7a6736c7cadc66b739146f0bb2e6b31823e0999c0e1861a537326a",
+          "sha256": "ddfc37e3758830368d3b5ddaae4860f2b963b9c5a81d69be308434b8c3192017",
           "status": "ok"
         },
         "attention/gfx950/scalar3d_fp16_d128_top_left": {
           "arch": "gfx950",
-          "bytes": 51156,
+          "bytes": 51146,
           "family": "attention",
           "kernel_name": "rocke_unified_attention_3d_scalar_h4_kv2_d128_b16_seg8_fp16_tl",
-          "sha256": "04852e5ee9ff8c9617c6b254f8f966fe98158f2e27c2640c534bfe52f63b7ff2",
+          "sha256": "b1ec66509427d831782f4aa13779858552dd5a310235dcd23947f96d773a49a0",
           "status": "ok"
         },
         "attention/gfx950/scalar_reduce_bf16_d128_seg8": {
           "arch": "gfx950",
-          "bytes": 4880,
+          "bytes": 4870,
           "family": "attention",
           "kernel_name": "rocke_unified_attention_reduce_scalar_h4_d128_seg8_bf16",
-          "sha256": "38e8bb19f6ef9bf05bc022473a880d2d8c3e4029eb14015eb4d7e73d2fee23fc",
+          "sha256": "06f133b1e311de85b194fc84272ff5003003075253725b5209f2f32cd8ab37df",
           "status": "ok"
         },
         "attention/gfx950/scalar_reduce_fp16_d128_seg8": {
           "arch": "gfx950",
-          "bytes": 4874,
+          "bytes": 4864,
           "family": "attention",
           "kernel_name": "rocke_unified_attention_reduce_scalar_h4_d128_seg8_fp16",
-          "sha256": "4378891a2a0aa5bfd9a3a0e4266b52fe72ac37fd71819688b891a91f9ddce0d2",
+          "sha256": "1fa54ce814a1e1b06a819ada1084a2cc960c2ad077e32fa909c2551bc0b7c15b",
           "status": "ok"
         }
       },

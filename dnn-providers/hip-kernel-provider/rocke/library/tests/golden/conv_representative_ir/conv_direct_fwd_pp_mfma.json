@@ -1,6 +1,6 @@
 {
   "aliases": {},
-  "fingerprint": "a2108612e116d0b119d63338f3d29c275c504c0a44b9c787437b31fc633071e2",
+  "fingerprint": "1b9636d039eb9eb7fe9350fa3d4fe2fb0724b8533e2619cb4ac4be125f7e99bc",
   "flavors": {
     "llvm20": {
       "cases": {
@@ -93,26 +93,26 @@
       "cases": {
         "conv_direct_fwd_pp_mfma/gfx950/bf16_k3_bk256": {
           "arch": "gfx950",
-          "bytes": 1246225,
+          "bytes": 1246215,
           "family": "conv_direct_fwd_pp_mfma",
           "kernel_name": "fwd_pp_mfma_f3x3_p1_bk256_bf16",
-          "sha256": "488624168fa134abf068c69aa86b34b28eabf45d7f597ef3a77553c4cb63782b",
+          "sha256": "c6dc8b5f92f8c9403f338c82ae7455837125b881298e8d616681558ee97f0636",
           "status": "ok"
         },
         "conv_direct_fwd_pp_mfma/gfx950/bf16_k3_bk64": {
           "arch": "gfx950",
-          "bytes": 627815,
+          "bytes": 627805,
           "family": "conv_direct_fwd_pp_mfma",
           "kernel_name": "fwd_pp_mfma_f3x3_p1_bk64_bf16",
-          "sha256": "77cfcfe80cfe5a15b9e82e55f1e149b51672e141f1fd27191d4b5288be2a4f20",
+          "sha256": "b31902dbb6075236b8f68663f55475aafa7836618123d300ee9198eff0f5d02f",
           "status": "ok"
         },
         "conv_direct_fwd_pp_mfma/gfx950/fp16_k3_bk128": {
           "arch": "gfx950",
-          "bytes": 817001,
+          "bytes": 816991,
           "family": "conv_direct_fwd_pp_mfma",
           "kernel_name": "fwd_pp_mfma_f3x3_p1_bk128",
-          "sha256": "eef9de69bab9b17e95118480f109cf344f587f1c8efac164cb39409138af567d",
+          "sha256": "0a4e237f19fad855773cbacd92016f799c915ac3c6d59b7b04b51695bc708bed",
           "status": "ok"
         }
       },
