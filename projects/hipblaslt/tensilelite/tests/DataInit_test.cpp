@@ -1354,6 +1354,7 @@ namespace
 // own, so those sides must come out exactly as initArray writes them.
 TEST(DataInitializationMafNonMX, GeneratorFlagKeepsTheMafData)
 {
+    SKIP_IF_NO_DEVICE();
     using namespace TensileLite::Client;
     auto args = makeMinimalClientArgs(/*mxScaleFormat=*/0); // non-MX FP8 A and B
     setOption(args, "mx-data-generator", 1);
@@ -1379,6 +1380,7 @@ TEST(DataInitializationMafNonMX, GeneratorFlagKeepsTheMafData)
 // tile maximum would leave only a quarter at or below 0x7E. Checks the scales the client writes.
 TEST(DataInitializationMafScaleTiles, Maf2_0KeepsTheBinomialScalesWithFreeBlocks)
 {
+    SKIP_IF_NO_DEVICE();
     using namespace TensileLite::Client;
     auto args = makeMXLaunchArgs({{128, 128, 1, 512}});
     setOption(args, "mx-a-free-block", 2);
@@ -1408,6 +1410,7 @@ TEST(DataInitializationMafScaleTiles, Maf2_0KeepsTheBinomialScalesWithFreeBlocks
 // init-scaleA/B and every other operand init keep 2.
 TEST(DataInitializationMafScales, Maf1_0ScalesDefaultToHalf)
 {
+    SKIP_IF_NO_DEVICE();
     using namespace TensileLite::Client;
     auto scales = [](InitMode a, InitMode b, bool explicitScaleB) {
         auto args = makeMinimalClientArgs(/*mxScaleFormat=*/0);
@@ -1504,6 +1507,7 @@ TEST(DataInitializationMafScales, MXScaleDefaultFollowsMafData)
 // hipblaslt-bench draws there, 0.914811 (thread 0 starts at element 0 for any thread count).
 TEST(DataInitializationMafPointerArray, Maf2_0SeedsEachBatchLikeHipblaslt)
 {
+    SKIP_IF_NO_DEVICE();
     using namespace TensileLite::Client;
     auto args = makeMinimalClientArgs(/*mxScaleFormat=*/0);
     for(auto const* name : {"type",
@@ -1561,6 +1565,7 @@ TEST(DataInitializationMafPointerArray, Maf2_0SeedsEachBatchLikeHipblaslt)
 // write one byte past the allocation; the CPU copy carries a sentinel tail to see that.
 TEST(DataInitializationMafPointerArray, Maf2_0BatchOffsetIsExactPast2To24Elements)
 {
+    SKIP_IF_NO_DEVICE();
     using namespace TensileLite::Client;
     size_t const batchStride = (size_t(1) << 24) + 3;
     auto         args        = makeMinimalClientArgs(/*mxScaleFormat=*/0); // non-MX FP8 A and B
@@ -1608,6 +1613,7 @@ TEST(DataInitializationMafPointerArray, Maf2_0BatchOffsetIsExactPast2To24Element
 // index changes the bytes.
 TEST(DataInitializationMafUnitScale, BatchedAndBroadcastOperandsGetTheirOwnDraws)
 {
+    SKIP_IF_NO_DEVICE();
     using namespace TensileLite::Client;
     auto args = makeMXLaunchArgs({{64, 64, 2, 128}});
     // TN: both operands keep K along the stored rows (transposed A, non-transposed B).
@@ -1710,6 +1716,7 @@ class DataInitializationMXPaddedLd : public ::testing::TestWithParam<TensileLite
 
 TEST_P(DataInitializationMXPaddedLd, StaysInsideTheAllocation)
 {
+    SKIP_IF_NO_DEVICE();
     using namespace TensileLite::Client;
     auto args = makeMXLaunchArgs({{32, 2, 1, 32}});
     setOption(args, "b-strides", std::vector<std::vector<size_t>>{{1, 64, 128}});
@@ -1856,6 +1863,7 @@ class DataInitializationMXKAlongColumns : public ::testing::TestWithParam<MXKAlo
 
 TEST_P(DataInitializationMXKAlongColumns, ScalesFillTheirTensorExactly)
 {
+    SKIP_IF_NO_DEVICE();
     using namespace TensileLite::Client;
     auto const p    = GetParam();
     auto       args = makeMXLaunchArgs({{p.m, 64, 1, p.k}});
