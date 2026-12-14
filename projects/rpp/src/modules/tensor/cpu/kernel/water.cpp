@@ -22,8 +22,57 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 
+#include <vector>
+
 #include "host_tensor_executors.hpp"
 #include "rpp_cpu_sampler.hpp"
+
+namespace {
+
+// One row of WaterTableMap.
+struct WaterTableRow {
+    static constexpr bool kVector = true;
+    float shiftX;
+    const float* shiftY;
+    template <typename V>
+    void operator()(int x, int y, V& sx, V& sy) const {
+        sx = rpp::Lanes<V>::x(x) + shiftX;
+        sy = rpp::Lanes<V>::load(shiftY + x) + static_cast<float>(y);
+    }
+};
+
+// WaterMap with the y displacement, which depends only on x, worked out once per image, 8 lanes at
+// a time as the driver would.
+struct WaterTableMap {
+    static constexpr bool kVector = true;
+    rpp::WaterMap water;
+    std::vector<float> shiftY;
+    WaterTableMap(const rpp::WaterMap& w, int width) : water(w), shiftY(width) {
+        int x = 0;
+        for (; x + 8 <= width; x += 8) {
+            const rpp::vfloat8 fx = rpp::Lanes<rpp::vfloat8>::x(x);
+            _mm256_storeu_ps(shiftY.data() + x,
+                             (rpp::wcos(fx * w.frequencyY + w.phaseY) * w.amplitudeY).v);
+        }
+        for (; x < width; x++) shiftY[x] = rpp::wcos(x * w.frequencyY + w.phaseY) * w.amplitudeY;
+    }
+    WaterTableRow row(int y) const {
+        return {water.row(y).shiftX, shiftY.data()};
+    }
+    template <typename V>
+    void operator()(int x, int y, V& sx, V& sy) const {
+        row(y)(x, y, sx, sy);
+    }
+};
+
+struct WaterTableMaps {
+    rpp::WaterMaps maps;
+    WaterTableMap operator()(int b, rpp::RoiXywh r) const {
+        return {maps(b, r), r.w};
+    }
+};
+
+}  // namespace
 
 template <typename T>
 RppStatus water_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, RpptDescPtr dstDescPtr,
@@ -34,8 +83,8 @@ RppStatus water_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, RpptDe
     return rpp::sampler_host(srcPtr, srcDescPtr, dstPtr, dstDescPtr,
                              RpptInterpolationType::NEAREST_NEIGHBOR, roiTensorPtrSrc, roiType,
                              handle,
-                             rpp::WaterMaps{amplitudeXTensor, amplitudeYTensor, frequencyXTensor,
-                                            frequencyYTensor, phaseXTensor, phaseYTensor});
+                             WaterTableMaps{{amplitudeXTensor, amplitudeYTensor, frequencyXTensor,
+                                             frequencyYTensor, phaseXTensor, phaseYTensor}});
 }
 
 template RppStatus water_host_tensor(Rpp8u*, RpptDescPtr, Rpp8u*, RpptDescPtr, Rpp32f*, Rpp32f*,
