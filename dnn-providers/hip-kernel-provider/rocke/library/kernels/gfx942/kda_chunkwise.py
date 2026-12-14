@@ -469,11 +469,7 @@ def _check_prep_geometry(spec: KdaChunkPrepSpec, arch: str) -> Tuple[bool, str]:
     # The cumulative sum gives one thread a whole (row-group, channel) column,
     # so the block has to be a whole number of copies of the channel extent, and
     # the chunk has to split evenly into that many groups.
-    if (
-        spec.head_k <= 0
-        or t.block_size % spec.head_k
-        or t.block_size < 2 * spec.head_k
-    ):
+    if spec.head_k <= 0 or t.block_size % spec.head_k or t.block_size < 2 * spec.head_k:
         return False, (
             f"block_size ({t.block_size}) must be a multiple of head_k "
             f"({spec.head_k}), at least 2x, for the grouped cumulative sum"
