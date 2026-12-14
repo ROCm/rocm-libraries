@@ -244,11 +244,17 @@ def test_a_new_generator_module_changes_only_the_ops_that_import_it(
         ),
         (
             "kernels_src/kernels/attention_bwd_rdna/fmha_bwd_dkdv_gfx11.py",
-            {"sdpa_bwd_prep", "sdpa_bwd_dkdv", "sdpa_bwd_dq", "sdpa_bwd_tailzero"},
+            {
+                "sdpa_bwd_prep",
+                "sdpa_bwd_dkdv",
+                "sdpa_bwd_dq",
+                "sdpa_bwd_merged",
+                "sdpa_bwd_tailzero",
+            },
         ),
         (
             "generators/_sdpa_bwd_rdna_build.py",
-            {"sdpa_bwd_prep", "sdpa_bwd_dkdv", "sdpa_bwd_dq"},
+            {"sdpa_bwd_prep", "sdpa_bwd_dkdv", "sdpa_bwd_dq", "sdpa_bwd_merged"},
         ),
         ("kernels_src/kernels/common/kernels_common.py", set(OP_KERNEL_DIRS)),
     ],
