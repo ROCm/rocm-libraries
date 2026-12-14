@@ -908,7 +908,7 @@ void segmented_sort_large(KeysInputIterator keys_input,
 
     using key_type   = typename std::iterator_traits<KeysInputIterator>::value_type;
     using value_type         = typename std::iterator_traits<ValuesInputIterator>::value_type;
-    using segment_size_type  = unsigned int;
+    using segment_size_type  = size_t;
     using segment_index_type = size_t;
 
     using single_block_helper_type = segmented_radix_sort_single_block_helper<key_type,
@@ -943,7 +943,6 @@ void segmented_sort_large(KeysInputIterator keys_input,
         return;
     }
 
-    // If not empty, a segment's size must fit into unsigned int (which we already checked during the partition phase)
     const segment_size_type segment_length
         = static_cast<segment_size_type>(end_offset - begin_offset);
 

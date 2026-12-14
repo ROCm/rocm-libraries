@@ -450,6 +450,8 @@ class CDNA5ReadyQueue : public ReadyQueue {
     int crossBBGlobalReadResidual_ = 0;
 
     InFlightQueue dsReadInflight_;
+    // Lifetime of the credits this region's ds_loads take; 0 = dsReadCreditLifetime().
+    int dsCreditLifetimeThisRegion_ = 0;
     // Each ds_load credit's own remaining drain latency, carried whole from the
     // predecessor BB (see BBScheduleState::dsReadResiduals). Not collapsed to a
     // count/worst-case pair -- see InFlightQueue::seed(vector<int>).
@@ -480,10 +482,24 @@ class CDNA5ReadyQueue : public ReadyQueue {
         const int cfg = getPassContext().getPassFeatureConfig().dagFeatures.dsReadDrainLatency;
         return cfg > 0 ? cfg : hw_.lds.readDrainLatency;
     }
-    // Lifetime of one in-flight ds_read credit.
-    int dsReadCreditLifetime() const {
+    // Auto frees a ds_read credit every this many cycles, the rate of a region planned at one
+    // ds_load per this many cycles.
+    static constexpr int kAutoDsReadCyclesPerCredit = 3;
+    bool autoCatchUp() const {
+        return getPassContext().getPassFeatureConfig().dagFeatures.dsCatchUpMode ==
+               PassFeatureConfig::DsCatchUpMode::Auto;
+    }
+    // Lifetime of one in-flight ds_read credit in the hardware model.
+    int hwDsReadCreditLifetime() const {
         if (hw_.lds.readCreditLifetime > 0) return hw_.lds.readCreditLifetime;
         return 4 * dsReadQueueDepth();
+    }
+    // Lifetime of one in-flight ds_read credit. In Auto, onInitRegion keeps the hardware lifetime
+    // for the credits of every region planned at another rate.
+    int dsReadCreditLifetime() const {
+        if (autoCatchUp() && dsReadQueueDepth() > 0)
+            return kAutoDsReadCyclesPerCredit * dsReadQueueDepth();
+        return hwDsReadCreditLifetime();
     }
     // Effective ds issue cost for one wave. The ISA number is single-wave; the
     // ds issue pipe is shared, so resident waves round-robin it and one wave's
@@ -1331,7 +1347,8 @@ DAGNode* CDNA5ReadyQueue::popNonWmma(DAGNode* node, int pickKind) {
     } else if (pickKind == kLocalRead) {
         localReadQueue.erase(node);
         ++dsIssuedThisRegion_;
-        dsReadInflight_.push(dsReadCreditLifetime());
+        dsReadInflight_.push(dsCreditLifetimeThisRegion_ > 0 ? dsCreditLifetimeThisRegion_
+                                                             : dsReadCreditLifetime());
         dsSpread_.noteIssue(node->id, wmmaIssuedCountThisRegion_);
     } else if (pickKind == kOther) {
         otherQueue.erase(node);
@@ -3053,7 +3070,8 @@ void CDNA5ReadyQueue::onInit(IRList::iterator regionStart, IRList::iterator regi
         if (!formWmma_ && isMatrixInstruction(*inst)) formWmma_ = inst;
     }
     blockPrefetchLead_ =
-        stage.effectiveLead(feats.prefetchLeadWmmas, feats.prefetchLeadMinStageWmmas);
+        stage.effectiveLead(stage.requestedLead(feats.prefetchLeadWmmas, feats.prefetchLeadCycles),
+                            feats.prefetchLeadMinStageWmmas);
     waitAlu_ =
         feats.waitAluScoreboard || feats.waitAluHoldStrictCount >= 0
             ? std::make_unique<WaitAluTracker>(
@@ -4060,16 +4078,28 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
             tokens.erase(std::unique(tokens.begin(), tokens.end()), tokens.end());
             return tokens;
         };
+        // Besides its token chain, every next-trip prefetch joins one chain across tokens, so
+        // the next trip's A/B loads keep the dsReadPriority interleave the prologue issues
+        // them in. Both chains sort by the same key, so they never order a pair two ways.
+        auto isNextTripPrefetch = [&](StinkyInstruction* inst) {
+            auto it = deps.dag.instToId.find(inst);
+            return it != deps.dag.instToId.end() && deps.dag.nodes[it->second].dsNextTripPrefetch;
+        };
+        std::vector<StinkyInstruction*> nextTripLoads;
         std::map<std::vector<uint32_t>, std::vector<StinkyInstruction*>> loadsByToken;
         for (IRList::iterator it = regionStart; it != regionEnd; ++it) {
             auto* instPtr = dyn_cast<StinkyInstruction>(it.getNodePtr());
             if (instPtr == nullptr || !isDSRead(*instPtr)) continue;
+            if (isNextTripPrefetch(instPtr)) nextTripLoads.push_back(instPtr);
             std::vector<uint32_t> tokens = tokenKeyOf(*instPtr);
             if (tokens.empty()) continue;
             loadsByToken[std::move(tokens)].push_back(instPtr);
         }
-        for (auto& entry : loadsByToken) {
-            auto& loads = entry.second;
+        std::vector<std::vector<StinkyInstruction*>> chains;
+        chains.reserve(loadsByToken.size() + 1);
+        if (!nextTripLoads.empty()) chains.push_back(std::move(nextTripLoads));
+        for (auto& entry : loadsByToken) chains.push_back(std::move(entry.second));
+        for (auto& loads : chains) {
             std::stable_sort(loads.begin(), loads.end(),
                              [&](StinkyInstruction* a, StinkyInstruction* b) {
                                  const unsigned priA = dsReadPriorityOf(a);
@@ -4163,7 +4193,7 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
     // dates the fillers feeding it (the pacer, not this plan, decides when a ds_load issues).
     needWindow_.assign(deps.dag.nodes.size(), INT_MAX);
     std::vector<int> planned(deps.dag.nodes.size(), INT_MAX);
-    int dsOrdinal = 0;
+    std::vector<unsigned> dsIds;
     for (unsigned id = 0; id < deps.dag.nodes.size(); ++id) {
         const StinkyInstruction* inst = deps.dag.nodes[id].inst;
         if (isGlobalPrefetch(*inst)) {
@@ -4173,9 +4203,53 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
             auto it = loadPlannedWindow.find(inst);
             if (it != loadPlannedWindow.end()) planned[id] = it->second;
         } else if (isDSRead(*inst) && dsTotalThisRegion_ > 0) {
-            planned[id] = dsOrdinal++ * wmmaTotalThisRegion_ / dsTotalThisRegion_;
+            dsIds.push_back(id);
         }
     }
+    // Ordinals follow the order the ds_loads can issue in once the requested orders are merged
+    // the way the scheduler merges them: the lowest dsReadPriority among the ds_loads whose
+    // ds_load ancestors are placed. A requested order the DAG contradicts is dropped as a cycle,
+    // so the merged DAG, not the priority, has the last word. The address producer of an
+    // earlier ds_load is then dated earlier.
+    auto planDsOrdinals = [&]() {
+        auto orderGraph = deps.dag.graph;
+        mergeRequestedConstraints(orderGraph, deps.dag.instToId, deps.requestedConstraints);
+        std::vector<int> dsSlot(deps.dag.nodes.size(), -1);
+        for (unsigned k = 0; k < dsIds.size(); ++k) dsSlot[dsIds[k]] = static_cast<int>(k);
+        std::vector<std::vector<unsigned>> dsDescendants(dsIds.size());
+        std::vector<unsigned> dsAncestorsLeft(dsIds.size(), 0);
+        for (unsigned k = 0; k < dsIds.size(); ++k) {
+            std::vector<bool> reached(deps.dag.nodes.size(), false);
+            std::vector<unsigned> pending{dsIds[k]};
+            while (!pending.empty()) {
+                const unsigned id = pending.back();
+                pending.pop_back();
+                for (unsigned succ : orderGraph[id]) {
+                    if (reached[succ]) continue;
+                    reached[succ] = true;
+                    pending.push_back(succ);
+                    if (dsSlot[succ] < 0) continue;
+                    dsDescendants[k].push_back(static_cast<unsigned>(dsSlot[succ]));
+                    ++dsAncestorsLeft[dsSlot[succ]];
+                }
+            }
+        }
+        auto issuesFirst = [&](unsigned a, unsigned b) {
+            const unsigned priA = deps.dag.nodes[dsIds[a]].dsReadPriority;
+            const unsigned priB = deps.dag.nodes[dsIds[b]].dsReadPriority;
+            return priA != priB ? priA < priB : dsIds[a] < dsIds[b];
+        };
+        std::set<unsigned, decltype(issuesFirst)> ready(issuesFirst);
+        for (unsigned k = 0; k < dsIds.size(); ++k)
+            if (dsAncestorsLeft[k] == 0) ready.insert(k);
+        for (int ordinal = 0; !ready.empty(); ++ordinal) {
+            const unsigned k = *ready.begin();
+            ready.erase(ready.begin());
+            planned[dsIds[k]] = ordinal * wmmaTotalThisRegion_ / dsTotalThisRegion_;
+            for (unsigned d : dsDescendants[k])
+                if (--dsAncestorsLeft[d] == 0) ready.insert(d);
+        }
+    };
     std::vector<int> wmmaPos;
     auto lockWmmaOrder = [&]() {
         StinkyInstruction* prevWmma = nullptr;
@@ -4418,7 +4492,8 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
              dsReadCreditLifetime() - 1) /
             std::max(1, dsReadCreditLifetime()));
         dsSpread_.plan(loads, wmmaTotalThisRegion_, batch, dagFeatures.dsCatchUpPace, maxPerBatch,
-                       effectiveDsCyclesPerLoad(dsTotalThisRegion_), windowCycles);
+                       effectiveDsCyclesPerLoad(dsTotalThisRegion_), windowCycles,
+                       dagFeatures.dsCatchUpMode);
         dsOverflow_ =
             !loads.empty() && static_cast<long long>(loads.size()) *
                                       dsIssueCost(*deps.dag.nodes[loads.front().nodeId].inst) >
@@ -4433,6 +4508,13 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
                              << " wmmas=" << wmmaTotalThisRegion_ << " batch=" << batch
                              << " catchUp=" << dagFeatures.dsCatchUpPace << "\n");
     };
+    // Auto's faster credits only serve a region planned at their rate. A region planned faster is
+    // LDS-bound, and faster credits bunch its loads up in front of its barriers; a region planned
+    // slower has no use for them. Both keep the hardware lifetime.
+    dsCreditLifetimeThisRegion_ =
+        autoCatchUp() && effectiveDsCyclesPerLoad(dsTotalThisRegion_) != kAutoDsReadCyclesPerCredit
+            ? hwDsReadCreditLifetime()
+            : 0;
     planDsSpread();
     // The loop header owns the policy decision. Later barrier resets reuse it rather than
     // switching scheduling policy from one segment to the next.
@@ -4442,6 +4524,7 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
     if (queueResetAtStart) decideWmmaQueueFill();
     lockDsReadOrder();
     lockWmmaOrder();
+    planDsOrdinals();
 
     auto isFillerInst = [](const StinkyInstruction& i) {
         return isVectorALU(i) || isTranscendental(i) || isScalarALU(i);

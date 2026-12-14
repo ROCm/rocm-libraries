@@ -112,7 +112,8 @@ static char* mega_lower(const rocke_moe_fused_mega_kernel_spec_t* spec,
 {
     char* ll = NULL;
     err[0] = '\0';
-    if(rocke_moe_fused_mega_lower_to_llvm(spec, arch, ROCKE_LLVM_FLAVOR_AUTO, &ll, err, err_cap)
+    /* An explicit flavor: a host test must not need an installed COMGR to choose one. */
+    if(rocke_moe_fused_mega_lower_to_llvm(spec, arch, ROCKE_LLVM_FLAVOR_LLVM20, &ll, err, err_cap)
        != ROCKE_OK)
     {
         free(ll);
@@ -265,7 +266,7 @@ static char* fp8_lower(const rocke_fused_mega_kernel_spec_fp8_t* spec,
     err[0] = '\0';
     /* levers NULL => the Python import-time module defaults. */
     if(rocke_moe_fused_mega_fp8_lower_to_llvm(
-           spec, arch, false, NULL, ROCKE_LLVM_FLAVOR_AUTO, &ll, err, err_cap)
+           spec, arch, false, NULL, ROCKE_LLVM_FLAVOR_LLVM20, &ll, err, err_cap)
        != ROCKE_OK)
     {
         free(ll);

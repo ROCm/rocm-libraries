@@ -4,12 +4,14 @@
 """Draft COMMENTS.md for a deep review.
 
 Usage: comments.py draft <evidence dir> <round>
+       comments.py universe <evidence dir> <round>
        comments.py check-sweep <evidence dir> <round>
 
 Exits 1 with a one-line reason on failure.
 """
 
 import argparse
+import json
 import re
 import sys
 from pathlib import Path
@@ -101,6 +103,47 @@ def unverified_note(evidence, fid):
     return " (UNVERIFIED)"
 
 
+def selected_rows(tables):
+    """Yield (row, final tier) for OPEN and for UNVERIFIED BLOCKING or IMPORTANT findings."""
+    for row in rl.find_table(tables, "Findings").rows:
+        tier = rl.tier_pair(row["Tier"])[1]
+        if row["Status"] == "OPEN" or (
+            row["Status"] == "UNVERIFIED" and tier in rl.TIERS[:2]
+        ):
+            yield row, tier
+
+
+def cmd_universe(a):
+    """Print the latest round's eligible findings as JSON, without pinning or writing.
+
+    Each entry has id, tier (final), kind, status, where, claim, evidence, fix and lane.
+    Fix comes from the newest mapped lane report, or is empty when none is available.
+    """
+    rp = rl.round_dir(a.evidence, a.round)
+    latest = rl.round_dirs(a.evidence)[-1]
+    if rp != latest:
+        raise rl.Fail(
+            f"{rp.name} is not the latest round; use {latest.name} for the current ledger"
+        )
+    tables = ledger.load_ledger(a.evidence)
+    blocks = finding_blocks(a.evidence)
+    out = [
+        {
+            "id": row["ID"],
+            "tier": tier,
+            "kind": row["Kind"],
+            "status": row["Status"],
+            "where": row["Where"],
+            "claim": row["Claim"],
+            "evidence": row["Evidence"],
+            "fix": blocks.get(row["ID"], {}).get("Fix", ""),
+            "lane": row["ID"].rsplit("-", 1)[0],
+        }
+        for row, tier in selected_rows(tables)
+    ]
+    print(json.dumps(out, indent=2))
+
+
 def cmd_draft(a):
     """Write r<round>/COMMENTS.md from the OPEN ledger rows and the UNVERIFIED BLOCKING and
     IMPORTANT rows (their heading or item carries `(UNVERIFIED: <reason>)`, the Reason of
@@ -120,18 +163,12 @@ def cmd_draft(a):
     pins = {k: rl.pin_value(rp, k) for k in ("CLONE", "BASE", "HEAD")}
     if not all(pins.values()):
         raise rl.Fail("PIN.md lacks CLONE, BASE or HEAD")
-    tables = rl.parse_tables(
-        (Path(a.evidence) / "LEDGER.md").read_text(encoding="utf-8"), "LEDGER.md"
-    )
+    tables = ledger.load_ledger(a.evidence)
     blocks = finding_blocks(a.evidence)
     ranges = {}
     inline, general, groups = [], [], {}
-    for row in rl.find_table(tables, "Findings").rows:
-        fid, tier = row["ID"], rl.tier_pair(row["Tier"])[1]
-        if row["Status"] != "OPEN" and not (
-            row["Status"] == "UNVERIFIED" and tier in rl.TIERS[:2]
-        ):
-            continue
+    for row, tier in selected_rows(tables):
+        fid = row["ID"]
         note = unverified_note(a.evidence, fid) if row["Status"] != "OPEN" else ""
         block = blocks.get(fid, {})
         claim = strip_fences(row["Claim"])
@@ -246,6 +283,10 @@ def main(argv=None):
     s.add_argument("evidence")
     s.add_argument("round", type=int)
     s.set_defaults(fn=cmd_draft)
+    s = sub.add_parser("universe", help=cmd_universe.__doc__.splitlines()[0])
+    s.add_argument("evidence")
+    s.add_argument("round", type=int)
+    s.set_defaults(fn=cmd_universe)
     s = sub.add_parser("check-sweep", help=cmd_check_sweep.__doc__.split(". ")[0])
     s.add_argument("evidence")
     s.add_argument("round", type=int)

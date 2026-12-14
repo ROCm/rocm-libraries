@@ -5,10 +5,13 @@
 
 Under the pure-passthrough contract the overrides make **no** capability or
 correctness pre-judgement: they build the graph from the tensor's actual dims +
-strides at true rank and let hipDNN decide. So a ``_gate`` now has only the two
+strides at true rank and let hipDNN decide. So a ``_gate`` has only the
 legitimate stops that keep the FFI safe -- a non-CUDA tensor (``execute()`` needs a
 device pointer) and a dtype with no ``DataType`` enum (nothing to ``set_data_type``).
-These tests pin exactly those two native-routing conditions, plus the *pure
+SDPA's gate also sends a key, value or mask that is not on the query's CUDA device
+native. Every op except SDPA has a third stop, ``_grad_stop``: with grad enabled and
+an operand that requires grad, the call goes native, since no backward is built.
+These tests pin those native-routing conditions, plus the *pure
 translation helpers* (``_ntuple`` / ``_resolve_pads`` padding math, the
 ``[1,…,1,*ns]`` scale-view builder, the N-D matmul operand builder, and the
 gelu/silu ``_mode`` map) -- with fake tensors and a fake ``state``, so they run in CI
@@ -16,6 +19,7 @@ on any box (no bootstrap, no GPU, no provider ``.so``).
 """
 
 import os
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -57,11 +61,21 @@ def _contig_strides(shape):
 class _FakeTensor:
     """Minimal tensor: just the attributes the gates + helpers read."""
 
-    def __init__(self, shape, dtype=F16, is_cuda=True, stride=None):
+    def __init__(
+        self,
+        shape,
+        dtype=F16,
+        is_cuda=True,
+        stride=None,
+        requires_grad=False,
+        device=None,
+    ):
         self._shape = tuple(shape)
         self.dtype = dtype
         self.is_cuda = is_cuda
+        self.device = device or ("cuda:0" if is_cuda else "cpu")
         self._stride = tuple(stride) if stride is not None else _contig_strides(shape)
+        self.requires_grad = requires_grad
 
     @property
     def shape(self):
@@ -70,32 +84,47 @@ class _FakeTensor:
     def dim(self):
         return len(self._shape)
 
+    def numel(self):
+        n = 1
+        for d in self._shape:
+            n *= d
+        return n
+
     def stride(self, i=None):
         return self._stride if i is None else self._stride[i]
 
 
-def _fake_torch():
-    return SimpleNamespace(float16=F16, bfloat16=BF16, float32=F32)
+def _fake_torch(grad_enabled=True):
+    return SimpleNamespace(
+        float16=F16,
+        bfloat16=BF16,
+        float32=F32,
+        is_grad_enabled=lambda: grad_enabled,
+    )
 
 
-def _make(cls):
+def _make(cls, grad_enabled=True):
     """Construct an override with just enough fake ``state`` for the gate/helpers.
     ``dtype_map`` mirrors bootstrap's (f16/bf16/f32 are graph-mappable); only
-    membership is checked by the gate."""
+    membership is checked by the gate. ``grad_enabled`` feeds the fake
+    ``torch.is_grad_enabled()`` that ``_grad_stop`` reads."""
     ov = cls()
     ov.state = SimpleNamespace(
-        torch=_fake_torch(),
+        torch=_fake_torch(grad_enabled),
         dtype_map={F16: "HALF", BF16: "BFLOAT16", F32: "FLOAT"},
+        lock=threading.Lock(),
     )
     return ov
 
 
-# Each override's gate and the argument it inspects (all reduce to the input/query).
+# Each override's gate and the argument it inspects (all reduce to the input/query;
+# SDPA's key/value are the query itself, so only the query's own stops are under
+# test here).
 _GATED = [
     (LinearOverride, lambda ov, t: ov._gate(t)),
     (RmsNormOverride, lambda ov, t: ov._gate(t)),
     (LayerNormOverride, lambda ov, t: ov._gate(t)),
-    (SdpaOverride, lambda ov, t: ov._gate(t)),
+    (SdpaOverride, lambda ov, t: ov._gate(t, t, t, None, t.dtype)),
     (SiluOverride, lambda ov, t: ov._gate(t)),
     (GeluOverride, lambda ov, t: ov._gate(t)),
     (Conv2dFpropOverride, lambda ov, t: ov._gate(t, t)),
@@ -103,7 +132,7 @@ _GATED = [
 
 
 # --------------------------------------------------------------------------- #
-# The two legitimate native-routing stops, for every override                 #
+# The native-routing stops, for every override                                #
 # --------------------------------------------------------------------------- #
 @pytest.mark.parametrize("cls, call", _GATED)
 @pytest.mark.parametrize("dt", [F16, BF16, F32])
@@ -128,6 +157,197 @@ def test_gate_routes_unmappable_dtype_to_native(cls, call):
     ok, reason = call(ov, _FakeTensor((8, 128, 4, 4), INT8))
     assert not ok
     assert "not graph-mappable" in reason
+
+
+# --------------------------------------------------------------------------- #
+# non-SDPA ops decline under grad so autograd keeps a real grad_fn           #
+# --------------------------------------------------------------------------- #
+_AUTOGRAD_REASON = "autograd: grad enabled and operand requires grad (no backward)"
+
+
+class _GradStopProbe(BaseException):
+    """Raised by the ``_grad_stop`` spy in :func:`_grad_stop_reason` to cut
+    ``_call()`` short right after the real ``_grad_stop`` runs, carrying its
+    reason (or ``None``). A ``BaseException`` (not ``Exception``) so it is
+    never swallowed by a ``_call``'s own ``except Exception`` fallback
+    handler -- the "did not stop" branch needs no further fake graph-build
+    state (dtype_map's ``finfo``, a handle, a lock, ...) past this point."""
+
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _grad_stop_reason(case, *args, **kwargs):
+    """Build ``case(*args, **kwargs)`` -> ``(ov, invoke)`` and drive
+    ``invoke(native)`` (which calls ``ov._call(...)``), spying on
+    ``ov._grad_stop`` so the real check runs against the real operands the
+    call site passes it, then raises to stop right there. Returns the reason
+    the real ``_grad_stop`` returned (or ``None``); asserts the call site
+    actually reaches it."""
+    ov, invoke = case(*args, **kwargs)
+    real_grad_stop = ov._grad_stop
+
+    def _spy(*tensors):
+        raise _GradStopProbe(real_grad_stop(*tensors))
+
+    ov._grad_stop = _spy
+    try:
+        invoke(lambda *a, **k: "native")
+    except _GradStopProbe as probe:
+        return probe.reason
+    raise AssertionError("ov._call() never reached _grad_stop")
+
+
+# Each case builds an override plus ``invoke(native)``, which calls its
+# ``_call`` with fake operands. Operands that a case lacks (rmsnorm has no
+# bias, activations have neither weight nor bias) ignore the matching flag.
+def _linear_case(grad_enabled, input_rg=False, weight_rg=False, bias_rg=False):
+    ov = _make(LinearOverride, grad_enabled)
+    input = _FakeTensor((4, 8), requires_grad=input_rg)
+    weight = _FakeTensor((16, 8), requires_grad=weight_rg)
+    bias = _FakeTensor((16,), requires_grad=bias_rg)
+    return ov, lambda native: ov._call(native, input, weight, bias)
+
+
+def _conv_case(grad_enabled, input_rg=False, weight_rg=False, bias_rg=False):
+    ov = _make(Conv2dFpropOverride, grad_enabled)
+    input = _FakeTensor((1, 4, 8, 8), requires_grad=input_rg)
+    weight = _FakeTensor((4, 4, 3, 3), requires_grad=weight_rg)
+    bias = _FakeTensor((4,), requires_grad=bias_rg)
+    return ov, lambda native: ov._call(native, input, weight, bias)
+
+
+def _layernorm_case(grad_enabled, input_rg=False, weight_rg=False, bias_rg=False):
+    ov = _make(LayerNormOverride, grad_enabled)
+    input = _FakeTensor((4, 8), requires_grad=input_rg)
+    weight = _FakeTensor((8,), requires_grad=weight_rg)
+    bias = _FakeTensor((8,), requires_grad=bias_rg)
+    return ov, lambda native: ov._call(native, input, (8,), weight, bias)
+
+
+def _rmsnorm_case(grad_enabled, input_rg=False, weight_rg=False, bias_rg=False):
+    ov = _make(RmsNormOverride, grad_enabled)
+    input = _FakeTensor((4, 8), requires_grad=input_rg)
+    weight = _FakeTensor((8,), requires_grad=weight_rg)
+    return ov, lambda native: ov._call(native, input, (8,), weight)
+
+
+def _silu_case(grad_enabled, input_rg=False, weight_rg=False, bias_rg=False):
+    ov = _make(SiluOverride, grad_enabled)
+    input = _FakeTensor((4, 8), requires_grad=input_rg)
+    return ov, lambda native: ov._call(native, input)
+
+
+def _gelu_case(grad_enabled, input_rg=False, weight_rg=False, bias_rg=False):
+    ov = _make(GeluOverride, grad_enabled)
+    input = _FakeTensor((4, 8), requires_grad=input_rg)
+    return ov, lambda native: ov._call(native, input)
+
+
+# (name, case, takes_weight, takes_bias) -- the "only weight / only bias
+# requires grad" cases below run over the ops that take that operand.
+_GRAD_STOP_OPS = [
+    ("linear", _linear_case, True, True),
+    ("conv2d", _conv_case, True, True),
+    ("layer_norm", _layernorm_case, True, True),
+    ("rms_norm", _rmsnorm_case, True, False),
+    ("silu", _silu_case, False, False),
+    ("gelu", _gelu_case, False, False),
+]
+
+_ALL_OPS = [(n, c) for n, c, _, _ in _GRAD_STOP_OPS]
+
+# One parameter per (op, operand that alone requires grad).
+_STOP_OPERANDS = [
+    pytest.param(case, {f"{operand}_rg": True}, id=f"{name}-{operand}")
+    for name, case, takes_weight, takes_bias in _GRAD_STOP_OPS
+    for operand, takes in (
+        ("input", True),
+        ("weight", takes_weight),
+        ("bias", takes_bias),
+    )
+    if takes
+]
+
+
+@pytest.mark.parametrize("case, requires_grad", _STOP_OPERANDS)
+def test_grad_stop_fires_when_the_operand_requires_grad(case, requires_grad):
+    assert _grad_stop_reason(case, True, **requires_grad) == _AUTOGRAD_REASON
+
+
+@pytest.mark.parametrize("name, case", _ALL_OPS)
+def test_grad_stop_passes_when_grad_disabled(name, case):
+    assert _grad_stop_reason(case, False, True, True, True) is None
+
+
+@pytest.mark.parametrize("name, case", _ALL_OPS)
+def test_grad_stop_passes_when_nothing_requires_grad(name, case):
+    assert _grad_stop_reason(case, True) is None
+
+
+@pytest.mark.parametrize("case, requires_grad", _STOP_OPERANDS)
+def test_call_routes_native_when_the_operand_requires_grad(case, requires_grad):
+    """No spy: the real ``_call`` path with grad enabled. The stop must turn
+    the call into one native call, counted as native with the autograd
+    reason -- the ``if reason:`` branch after ``_grad_stop`` is what is
+    under test, not ``_grad_stop`` alone."""
+    ov, invoke = case(True, **requires_grad)
+    native_calls = []
+
+    def native(*args, **kwargs):
+        native_calls.append((args, kwargs))
+        return "native-result"
+
+    assert invoke(native) == "native-result"
+    assert len(native_calls) == 1
+    assert ov.totals() == (0, 1)
+    assert ov.fallback_reasons() == {_AUTOGRAD_REASON: 1}
+
+
+def test_sdpa_gate_path_ignores_requires_grad():
+    # SDPA has no _grad_stop call in its path: its only pre-routing stop
+    # is _gate, which must keep passing a requires_grad input through, unlike
+    # the six ops above whose _call stops on it via _grad_stop.
+    ov = _make(SdpaOverride)
+    t = _FakeTensor((2, 8, 128, 64), requires_grad=True)
+    ok, reason = ov._gate(t, t, t, None, t.dtype)
+    assert ok, reason
+
+
+@pytest.mark.parametrize(
+    "is_cuda, device", [(False, "cpu"), (True, "cuda:1")], ids=["cpu", "other-gpu"]
+)
+@pytest.mark.parametrize("name", ["key", "value", "attn_mask"])
+def test_sdpa_gate_routes_operand_off_query_device_to_native(name, is_cuda, device):
+    # Each of key, value and a mask must sit on the query's CUDA device: a host or
+    # foreign-device pointer would otherwise reach the kernel.
+    ov = _make(SdpaOverride)
+    q = _FakeTensor((2, 8, 128, 64))
+    operands = {"key": q, "value": q, "attn_mask": _FakeTensor((128, 128))}
+    operands[name] = _FakeTensor((2, 8, 128, 64), is_cuda=is_cuda, device=device)
+    ok, reason = ov._gate(
+        q, operands["key"], operands["value"], operands["attn_mask"], q.dtype
+    )
+    assert not ok
+    assert reason == f"{name} not on query device"
+
+
+def test_sdpa_gate_accepts_operands_on_query_device_and_no_mask():
+    ov = _make(SdpaOverride)
+    q = _FakeTensor((2, 8, 128, 64), device="cuda:1")
+    kv = _FakeTensor((2, 8, 128, 64), device="cuda:1")
+    ok, reason = ov._gate(q, kv, kv, None, q.dtype)
+    assert ok, reason
+
+
+def test_sdpa_gate_reads_the_post_autocast_query_dtype():
+    # Under autocast the query's own dtype is not the one the graph is built in:
+    # the gate takes the post-cast dtype from the caller.
+    ov = _make(SdpaOverride)
+    q = _FakeTensor((2, 8, 128, 64), dtype=INT8)
+    ok, reason = ov._gate(q, q, q, None, BF16)
+    assert ok, reason
 
 
 # --------------------------------------------------------------------------- #

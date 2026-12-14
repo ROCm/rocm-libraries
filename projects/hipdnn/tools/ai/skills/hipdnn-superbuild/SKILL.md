@@ -18,7 +18,7 @@ Infer options from the user request:
 - **ROCm path**: optional `ROCM_PATH=<path>` override; Linux defaults to `/opt/rocm`. On Windows, when omitted it is derived from the wheel venv (`<venv>/Lib/site-packages/_rocm_sdk_devel`, venv default `D:/develop/latest_wheels`)
 - **Clang path**: optional Windows `CLANG_PATH=<path>` override; default `D:/develop/dist/clang/bin`. Clang is a prerequisite and is not provisioned; install it via `projects/hipdnn/scripts/windows/windows_build_setup.ps1` (repo-relative) if missing
 - **GPU targets**: optional `GPU_TARGETS=<arch>` override; Windows wheel setup defaults to `gfx1151`
-- **Wheel SHA**: optional Windows `SHA=<commit>` to install pinned S3 staging wheels instead of nightlies
+- **ROCm version / Wheel SHA**: optional Windows `--rocm-version quartz|latest|<version>` (default `quartz` selects the newest nightly with a passing ROCm build via Quartz), or `SHA=<commit>` to install pinned S3 staging wheels instead of nightlies
 - **Provision mode**: Windows `--provision auto|always|never`; default `auto` provisions (creates the venv and pip-installs the ROCm SDK wheels) only when the SDK is missing, `always` forces a fresh wheel pull, `never` validates existing paths only
 - **Jobs**: optional explicit parallelism only when the user requests it and active workspace instructions permit it; otherwise let Ninja auto-detect
 
@@ -56,7 +56,7 @@ on Windows the wheel venv's `_rocm_sdk_devel/bin`.
 
 4. Resolve ROCm and Clang paths (Windows also provisions the ROCm SDK wheels when missing):
    ```bash
-   python3 <scripts>/windows_rocm_setup.py --repo-root <repo-root> [--venv-path <path>] [--rocm-path <path>] [--clang-path <path>] [--gpu-targets <arch>] [--sha <commit>] [--provision auto|always|never]
+   python3 <scripts>/windows_rocm_setup.py --repo-root <repo-root> [--venv-path <path>] [--rocm-path <path>] [--clang-path <path>] [--gpu-targets <arch>] [--rocm-version quartz|latest|<version>] [--sha <commit>] [--provision auto|always|never]
    ```
    On Linux this echoes only provided overrides. On Windows it validates the wheel-based ROCm install and, when the SDK is absent (or `--provision always`), creates the venv and pip-installs the ROCm SDK wheels before printing `KEY=VALUE` lines on stdout. Progress goes to stderr, so stdout carries only the `ROCM_PATH=`/`CLANG_PATH=`/`GPU_TARGETS=` lines. Clang is a prerequisite and is not provisioned; a missing clang is reported as an error.
 
@@ -72,7 +72,7 @@ on Windows the wheel venv's `_rocm_sdk_devel/bin`.
 
    | Flag | Default | Needed when |
    |---|---|---|
-   | `HIPDNN_ENABLE_KERNEL_INGESTOR` | OFF | Any descriptor-backed engine. Also gates `hipdnn_validate_descriptors`, which is why that binary is usually absent. |
+   | `HIPDNN_ENABLE_KERNEL_INGESTOR` | ON | Any descriptor-backed engine, the HIP MLops `hipkernel:*` engines included. Also gates `hipdnn_validate_descriptors`. With a provider build it needs a concrete gfx architecture in `GPU_TARGETS` (pass `-DGPU_TARGETS=<arch>` where `find_package(hip)` detects no GPU), `rocm-kpack` and the kpack Python packer; OFF builds without them, and then the provider serves no HIP MLops operation. |
    | `HIPDNN_ENABLE_SDPA` | OFF | Any attention graph. This is the **frontend**: with it off the SDPA API is `#ifdef`-compiled out and plans silently DECLINE. Must be ON for both the SDK and the provider. |
    | `ENABLE_ASM_SDPA_ENGINE` | ON | Controls the incumbent ASM engine; disabling it is not proof that the intended new engine serves a graph. |
    | `HIPKERNELPROVIDER_ENABLE_ROCKE` | OFF | Packing any rocKE bundle. With `HIPDNN_ENABLE_KERNEL_INGESTOR` ON and this OFF, the build still configures and packs with the hip producer alone and needs no rocKE wheel, pip or comgr; the `rocKE/` family folder is excluded from every root and any other `rocke` UKD is pruned like an arch-pruned one. With it ON, rocKE is resolved for every descriptor root, so an unresolvable comgr is fatal at configure. |
