@@ -102,12 +102,12 @@ inline const PointwiseModeBitset& getImplementedTernaryModesBitset()
 // Get operations that have implemented functors for gen index operations
 inline const PointwiseModeBitset& getImplementedGenIndexModesBitset()
 {
-    static const PointwiseModeBitset s_implementedTernaryModes = []() {
+    static const PointwiseModeBitset s_implementedGenIndexModes = []() {
         PointwiseModeBitset bitset;
         bitset.set(toBitPosition(data_objects::PointwiseMode::GEN_INDEX));
         return bitset;
     }();
-    return s_implementedTernaryModes;
+    return s_implementedGenIndexModes;
 }
 
 // Get all unary operations (for frontend compatibility)

@@ -907,6 +907,7 @@ TEST_F(TestCudnnCompatibilityV8BuilderLowering, PointwiseParametersSentOnlyWhenN
     }
 }
 
+// Like cudnn-frontend, GEN_INDEX always sends its axis, -1 (the backend rejects it) when unset.
 TEST_F(TestCudnnCompatibilityV8BuilderLowering, PointwiseAxisFollowsGenIndex)
 {
     for(const std::optional<std::int64_t> axis :
@@ -925,11 +926,8 @@ TEST_F(TestCudnnCompatibilityV8BuilderLowering, PointwiseAxisFollowsGenIndex)
         hipdnnBackendDescriptor_t hipdnnOp = lowered(op);
         ASSERT_NE(hipdnnOp, nullptr);
         const auto sent = callOn(hipdnnOp, HIPDNN_ATTR_POINTWISE_AXIS);
-        ASSERT_EQ(sent.has_value(), axis.has_value());
-        if(axis)
-        {
-            EXPECT_EQ(sent->value<std::int64_t>(), *axis);
-        }
+        ASSERT_TRUE(sent);
+        EXPECT_EQ(sent->value<std::int64_t>(), axis.value_or(-1));
     }
 }
 

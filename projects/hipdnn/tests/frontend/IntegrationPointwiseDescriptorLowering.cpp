@@ -4,7 +4,11 @@
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
 #include <memory>
+#include <optional>
+#include <string>
 #include <unordered_set>
+#include <utility>
+#include <vector>
 
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/pointwise_attributes_generated.h>
@@ -291,8 +295,9 @@ TEST_F(IntegrationPointwiseDescriptorLowering, AutoAssignedUidsPreservedInRoundT
         << "Pointwise node tensor UIDs are not distinct"; // NOLINT(readability-implicit-bool-conversion)
 }
 
-// Additional activation scalars (swish_beta, elu_alpha, softplus_beta) round-trip
-TEST_F(IntegrationPointwiseDescriptorLowering, AdditionalScalarAttributesPreservedInRoundTrip)
+// Only the scalar of the node's mode (swish_beta on SWISH_FWD) is sent; elu_alpha and softplus_beta
+// are dropped, as in cudnn-frontend
+TEST_F(IntegrationPointwiseDescriptorLowering, AdditionalScalarAttributesNotPreservedInRoundTrip)
 {
     const auto graph = std::make_shared<TestableGraphLowering>();
     graph->set_name("TestAdditionalScalarAttrsGraph")
@@ -329,11 +334,9 @@ TEST_F(IntegrationPointwiseDescriptorLowering, AdditionalScalarAttributesPreserv
     ASSERT_TRUE(pwNode->swish_beta.has_value());
     EXPECT_FLOAT_EQ(pwNode->swish_beta.value(), K_SWISH_BETA);
 
-    ASSERT_TRUE(pwNode->elu_alpha.has_value());
-    EXPECT_FLOAT_EQ(pwNode->elu_alpha.value(), K_ELU_ALPHA);
+    ASSERT_FALSE(pwNode->elu_alpha.has_value());
 
-    ASSERT_TRUE(pwNode->softplus_beta.has_value());
-    EXPECT_FLOAT_EQ(pwNode->softplus_beta.value(), K_SOFTPLUS_BETA);
+    ASSERT_FALSE(pwNode->softplus_beta.has_value());
 }
 
 // GEN_INDEX mode with axis attribute round-trip
@@ -369,6 +372,42 @@ TEST_F(IntegrationPointwiseDescriptorLowering, AxisAttributePreservedInRoundTrip
 
     ASSERT_TRUE(pwNode->axis_tensor_uid.has_value());
     EXPECT_EQ(pwNode->axis_tensor_uid.value(), K_AXIS);
+}
+
+// The backend rejects a GEN_INDEX axis that is unset (sent as -1) or outside 0 to rank - 1
+TEST_F(IntegrationPointwiseDescriptorLowering, GenIndexAxisMustBeWithinOutputRank)
+{
+    constexpr auto K_RANK = static_cast<int64_t>(K_PW_TENSOR_DIMS.size());
+    using OptionalAxis = std::optional<int64_t>;
+    const std::vector<std::pair<OptionalAxis, bool>> cases
+        = {{0, true}, {K_RANK - 1, true}, {OptionalAxis{}, false}, {-1, false}, {K_RANK, false}};
+
+    for(const auto& [axis, valid] : cases)
+    {
+        SCOPED_TRACE(axis ? "axis " + std::to_string(*axis) : "unset axis");
+        const auto graph = std::make_shared<TestableGraphLowering>();
+        graph->set_name("TestGenIndexAxisRangeGraph")
+            .set_io_data_type(DataType::FLOAT)
+            .set_intermediate_data_type(DataType::FLOAT)
+            .set_compute_data_type(DataType::FLOAT);
+
+        PointwiseAttributes pwAttrs;
+        pwAttrs.set_mode(PointwiseMode::GEN_INDEX);
+        if(axis)
+        {
+            pwAttrs.set_axis(*axis);
+        }
+
+        const auto out0 = graph->pointwise(pwAttrs);
+        out0->set_uid(K_PW_TENSOR_OUT0_UID)
+            .set_dim(toVec(K_PW_TENSOR_DIMS))
+            .set_stride(toVec(K_PW_TENSOR_STRIDES))
+            .set_output(true)
+            .set_name("OUT0");
+
+        ASSERT_TRUE(graph->validate().is_good());
+        EXPECT_EQ(graph->build_operation_graph_via_descriptors(_handle).is_good(), valid);
+    }
 }
 
 } // namespace

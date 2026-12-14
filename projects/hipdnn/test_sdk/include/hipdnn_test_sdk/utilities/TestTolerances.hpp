@@ -12,6 +12,8 @@ namespace hipdnn_test_sdk::utilities
 
 // Import types for convenience
 using hipdnn_data_sdk::types::bfloat16;
+using hipdnn_data_sdk::types::fp8_e4m3;
+using hipdnn_data_sdk::types::fp8_e5m2;
 using hipdnn_data_sdk::types::half;
 
 namespace batchnorm
@@ -42,6 +44,14 @@ constexpr float getToleranceInference()
         // (< 1 ULP) was sub-format-precision and caused spurious failures
         // with semantically correct input ranges.
         return 8e-3f;
+    }
+    else if constexpr(std::is_same_v<T, fp8_e4m3>)
+    {
+        return 1.25e-1;
+    }
+    else if constexpr(std::is_same_v<T, fp8_e5m2>)
+    {
+        return 2.5e-1;
     }
     else
     {
@@ -367,6 +377,18 @@ constexpr float getTolerance()
     else if constexpr(std::is_same_v<T, bfloat16>)
     {
         return 1e-2f;
+    }
+    else if constexpr(std::is_same_v<T, fp8_e4m3>)
+    {
+        return 1.25e-1;
+    }
+    else if constexpr(std::is_same_v<T, fp8_e5m2>)
+    {
+        return 2.5e-1;
+    }
+    else if constexpr(std::is_same_v<T, int>)
+    {
+        return 0.0f;
     }
     else if constexpr(std::is_same_v<T, int8_t>)
     {

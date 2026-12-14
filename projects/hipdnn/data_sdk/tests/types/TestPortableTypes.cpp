@@ -440,6 +440,18 @@ TYPED_TEST(PortableFloatTypes, ExplicitConversionToDouble)
     EXPECT_EQ(d, 2.0);
 }
 
+TYPED_TEST(MathFloatTypes, ExplicitConversionToIntegral)
+{
+    using T = TypeParam;
+
+    // Truncates toward zero, like a float does
+    EXPECT_EQ(static_cast<int>(T(2.75f)), 2);
+    EXPECT_EQ(static_cast<int>(T(-2.75f)), -2);
+    EXPECT_EQ(static_cast<int64_t>(T(-3.0f)), -3);
+    EXPECT_TRUE(static_cast<bool>(T(0.5f)));
+    EXPECT_FALSE(static_cast<bool>(T(0.0f)));
+}
+
 // ============================================================================
 // Arithmetic Operator Tests
 // ============================================================================

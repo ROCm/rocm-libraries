@@ -7,8 +7,7 @@
 #include <cmath>
 #include <hipdnn_flatbuffers_sdk/data_objects/data_types_generated.h>
 #include <hipdnn_flatbuffers_sdk/utilities/PointwiseValidation.hpp>
-#include <optional>
-#include <set>
+#include <memory>
 #include <stdexcept>
 #include <tuple>
 #include <unordered_map>
@@ -39,50 +38,47 @@ constexpr int64_t IN_2_UID = 4;
 
 const std::vector<int64_t> DIMS = {2, 3, 4, 4};
 
-flatbuffers::FlatBufferBuilder createUnaryGraph(PointwiseMode mode = PointwiseMode::ABS)
+flatbuffers::FlatBufferBuilder createUnaryGraph(PointwiseMode mode = PointwiseMode::ABS,
+                                                DataType ioDataType = DataType::FLOAT,
+                                                DataType computeDataType = DataType::FLOAT)
 {
-    return createPointwiseGraph(PointwiseGraphSpec::unary(
-        mode,
-        DIMS,
-        generateStrides(DIMS),
-        DIMS,
-        generateStrides(DIMS),
-        reference_rules::pointwiseModeClass(mode) == reference_rules::PointwiseModeClass::LOGICAL
-            ? DataType::BOOLEAN
-            : DataType::FLOAT));
+    return createPointwiseGraph(PointwiseGraphSpec::unary(mode,
+                                                          DIMS,
+                                                          generateStrides(DIMS),
+                                                          DIMS,
+                                                          generateStrides(DIMS),
+                                                          ioDataType,
+                                                          computeDataType));
 }
 
-flatbuffers::FlatBufferBuilder createBinaryGraph(PointwiseMode mode = PointwiseMode::MAX_OP)
+flatbuffers::FlatBufferBuilder createBinaryGraph(PointwiseMode mode = PointwiseMode::MAX_OP,
+                                                 DataType ioDataType = DataType::FLOAT,
+                                                 DataType computeDataType = DataType::FLOAT)
 {
     const auto strides = generateStrides(DIMS);
     return createPointwiseGraph(PointwiseGraphSpec::binary(
-        mode,
-        DIMS,
-        strides,
-        DIMS,
-        strides,
-        DIMS,
-        strides,
-        reference_rules::pointwiseModeClass(mode) == reference_rules::PointwiseModeClass::LOGICAL
-            ? DataType::BOOLEAN
-            : DataType::FLOAT));
+        mode, DIMS, strides, DIMS, strides, DIMS, strides, ioDataType, computeDataType));
 }
 
 flatbuffers::FlatBufferBuilder createTernaryGraph(DataType maskDataType = DataType::BOOLEAN,
-                                                  PointwiseMode mode = PointwiseMode::BINARY_SELECT)
+                                                  PointwiseMode mode = PointwiseMode::BINARY_SELECT,
+                                                  DataType ioDataType = DataType::FLOAT,
+                                                  DataType computeDataType = DataType::FLOAT)
 {
     const auto strides = generateStrides(DIMS);
-    auto spec = PointwiseGraphSpec::binary(mode, DIMS, strides, DIMS, strides, DIMS, strides);
+    auto spec = PointwiseGraphSpec::binary(
+        mode, DIMS, strides, DIMS, strides, DIMS, strides, ioDataType, computeDataType);
     spec.thirdInputDims = DIMS;
     spec.thirdInputStrides = strides;
     spec.thirdInputDataType = maskDataType;
     return createPointwiseGraph(spec);
 }
 
-flatbuffers::FlatBufferBuilder createGenIndexGraph(PointwiseMode mode = PointwiseMode::GEN_INDEX)
+flatbuffers::FlatBufferBuilder createGenIndexGraph(PointwiseMode mode = PointwiseMode::GEN_INDEX,
+                                                   DataType ioDataType = DataType::INT32)
 {
     const auto strides = generateStrides(DIMS);
-    auto spec = PointwiseGraphSpec::genIndex(mode, DIMS, strides);
+    auto spec = PointwiseGraphSpec::genIndex(mode, DIMS, strides, 0, ioDataType);
     return createPointwiseGraph(spec);
 }
 
@@ -138,6 +134,39 @@ bool isApplicable(const GpuPointwisePlanBuilder& builder,
     const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
     return builder.isApplicable(graph.getNode(0), graph.getTensorMap());
+}
+
+// A pass-by-value operand, baked or supplied at runtime, makes a builder decline the graph.
+template <typename PlanBuilder>
+void expectDeclinesPassByValueOperand(const PlanBuilder& patient,
+                                      const flatbuffers::FlatBufferBuilder& builder,
+                                      int64_t operandUid)
+{
+    const auto denseWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+        builder.GetBufferPointer(), builder.GetSize());
+    ASSERT_TRUE(patient.isApplicable(denseWrap.getNode(0), denseWrap.getTensorMap()));
+
+    for(const bool baked : {false, true})
+    {
+        const auto graphT = std::unique_ptr<GraphT>(GetGraph(builder.GetBufferPointer())->UnPack());
+        for(const auto& tensor : graphT->tensors)
+        {
+            if(tensor->uid == operandUid)
+            {
+                tensor->is_runtime_pass_by_value = !baked;
+                if(baked)
+                {
+                    tensor->value.Set(Float32Value(2.0f));
+                }
+            }
+        }
+        flatbuffers::FlatBufferBuilder repacked;
+        repacked.Finish(CreateGraph(repacked, graphT.get()));
+        const auto wrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            repacked.GetBufferPointer(), repacked.GetSize());
+        EXPECT_FALSE(patient.isApplicable(wrap.getNode(0), wrap.getTensorMap()))
+            << (baked ? "baked scalar" : "runtime scalar");
+    }
 }
 
 } // namespace
@@ -246,17 +275,17 @@ TEST(TestGpuPointwisePlanBuilder, IsApplicableForSupportedModes)
 {
     const GpuPointwisePlanBuilder patient;
 
-    for(const auto mode : {PointwiseMode::IDENTITY,     PointwiseMode::ABS,
-                           PointwiseMode::NEG,          PointwiseMode::RELU_FWD,
-                           PointwiseMode::SIGMOID_FWD,  PointwiseMode::TANH_FWD,
-                           PointwiseMode::GELU_FWD,     PointwiseMode::GELU_APPROX_TANH_FWD,
-                           PointwiseMode::SWISH_FWD,    PointwiseMode::EXP,
-                           PointwiseMode::LOG,          PointwiseMode::SQRT,
-                           PointwiseMode::RSQRT,        PointwiseMode::RECIPROCAL,
-                           PointwiseMode::SIN,          PointwiseMode::TAN,
-                           PointwiseMode::ERF,          PointwiseMode::CEIL,
-                           PointwiseMode::FLOOR,        PointwiseMode::ELU_FWD,
-                           PointwiseMode::SOFTPLUS_FWD, PointwiseMode::LOGICAL_NOT})
+    for(const auto mode : {PointwiseMode::IDENTITY,    PointwiseMode::ABS,
+                           PointwiseMode::NEG,         PointwiseMode::RELU_FWD,
+                           PointwiseMode::SIGMOID_FWD, PointwiseMode::TANH_FWD,
+                           PointwiseMode::GELU_FWD,    PointwiseMode::GELU_APPROX_TANH_FWD,
+                           PointwiseMode::SWISH_FWD,   PointwiseMode::EXP,
+                           PointwiseMode::LOG,         PointwiseMode::SQRT,
+                           PointwiseMode::RSQRT,       PointwiseMode::RECIPROCAL,
+                           PointwiseMode::SIN,         PointwiseMode::TAN,
+                           PointwiseMode::ERF,         PointwiseMode::CEIL,
+                           PointwiseMode::FLOOR,       PointwiseMode::ELU_FWD,
+                           PointwiseMode::SOFTPLUS_FWD})
     {
         EXPECT_TRUE(isApplicable(patient, createUnaryGraph(mode))) << EnumNamePointwiseMode(mode);
     }
@@ -271,8 +300,6 @@ TEST(TestGpuPointwisePlanBuilder, IsApplicableForSupportedModes)
                            PointwiseMode::RELU_BWD,
                            PointwiseMode::DIV,
                            PointwiseMode::ADD_SQUARE,
-                           PointwiseMode::LOGICAL_AND,
-                           PointwiseMode::LOGICAL_OR,
                            PointwiseMode::GELU_BWD,
                            PointwiseMode::GELU_APPROX_TANH_BWD,
                            PointwiseMode::SWISH_BWD,
@@ -313,6 +340,13 @@ TEST(TestGpuPointwisePlanBuilder, BinarySelectRequiresABooleanMask)
 
     EXPECT_TRUE(isApplicable(patient, createTernaryGraph(DataType::BOOLEAN)));
     EXPECT_FALSE(isApplicable(patient, createTernaryGraph(DataType::FLOAT)));
+}
+
+TEST(TestGpuPointwiseBinaryPlanBuilder, IsNotApplicableForPassByValueOperands)
+{
+    const GpuPointwisePlanBuilder patient;
+
+    expectDeclinesPassByValueOperand(patient, createBinaryGraph(), IN_1_UID);
 }
 
 TEST(TestGpuPointwisePlanBuilder, GenIndexRequiresAnAxis)
@@ -561,6 +595,63 @@ TEST(TestGpuPointwiseBinaryPlanDeviceFp32, ExecutePlanMaxMin)
             EXPECT_EQ(expected, static_cast<float*>(outputTensor.rawHostData())[i])
                 << "Mismatch at index " << i;
         }
+    }
+}
+
+TEST(TestGpuPointwiseBinaryPlanDeviceFp32, ExecutePlanIgnoresParametersOfOtherModes)
+{
+    SKIP_IF_NO_DEVICES();
+
+    // Like the CPU reference, ADD takes the node as it is however many parameters are set on it
+    const auto strides = generateStrides(DIMS);
+    const auto builder = createPointwiseGraph(PointwiseGraphSpec::binary(PointwiseMode::ADD,
+                                                                         DIMS,
+                                                                         strides,
+                                                                         DIMS,
+                                                                         strides,
+                                                                         DIMS,
+                                                                         strides,
+                                                                         DataType::FLOAT,
+                                                                         DataType::FLOAT,
+                                                                         std::nullopt,
+                                                                         0.5f,
+                                                                         6.0f,
+                                                                         0.1f,
+                                                                         2.0f,
+                                                                         2.0f,
+                                                                         2.0f));
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+        builder.GetBufferPointer(), builder.GetSize());
+
+    const GpuPointwisePlanBuilder patient;
+    ASSERT_TRUE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    const auto plan = patient.buildNodePlan(graph, graph.getNode(0));
+
+    Tensor<float> input0Tensor(DIMS);
+    Tensor<float> input1Tensor(DIMS);
+    Tensor<float> outputTensor(DIMS);
+    fillWithRandomValues(input0Tensor, -1.0f, 1.0f, 1U);
+    fillWithRandomValues(input1Tensor, -1.0f, 1.0f, 2U);
+    outputTensor.fillWithValue(0);
+
+    // Single non-const access to trigger migration as, despite a comment claiming otherwise, MigratableMemory cannot migrate via a const access
+    input0Tensor.memory().hostData();
+    input1Tensor.memory().hostData();
+
+    std::unordered_map<int64_t, void*> variantPack;
+    variantPack[IN_0_UID] = input0Tensor.rawDeviceData();
+    variantPack[IN_1_UID] = input1Tensor.rawDeviceData();
+    variantPack[OUT_UID] = outputTensor.rawDeviceData();
+
+    plan->execute(variantPack);
+    outputTensor.markDeviceModified();
+
+    for(size_t i = 0; i < outputTensor.elementCount(); ++i)
+    {
+        const float x0 = static_cast<float*>(input0Tensor.rawHostData())[i];
+        const float x1 = static_cast<float*>(input1Tensor.rawHostData())[i];
+        EXPECT_FLOAT_EQ(x0 + x1, static_cast<float*>(outputTensor.rawHostData())[i])
+            << "Mismatch at index " << i;
     }
 }
 

@@ -113,6 +113,11 @@ inline const std::vector<PointwiseMode>& getCompareOps()
 {
     static const std::vector<PointwiseMode> s_compareOps = {
         PointwiseMode::CMP_GT,
+        PointwiseMode::CMP_GE,
+        PointwiseMode::CMP_LT,
+        PointwiseMode::CMP_LE,
+        PointwiseMode::CMP_EQ,
+        PointwiseMode::CMP_NEQ,
     };
     return s_compareOps;
 }

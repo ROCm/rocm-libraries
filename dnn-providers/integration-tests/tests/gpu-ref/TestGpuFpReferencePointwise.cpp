@@ -4,13 +4,14 @@
 #include "GpuPointwiseRefTestFixture.hpp"
 #include "PointwiseShapeCatalog.hpp"
 #include "QuickCases.hpp"
-#include <hipdnn_data_sdk/types/Half.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
 
 using namespace gpu_pointwise_ref_test;
 
 using HalfType = hipdnn_data_sdk::types::half;
 using BFloat16Type = hipdnn_data_sdk::types::bfloat16;
+using Fp8e4m3Type = hipdnn_data_sdk::types::fp8_e4m3;
+using Fp8e5m2Type = hipdnn_data_sdk::types::fp8_e5m2;
 
 // --- Test mixed layouts ---
 
@@ -248,9 +249,9 @@ TEST(TestGpuPointwiseMixedTypes, BinaryMixedInputs)
 
 namespace
 {
-// A FLOAT input0 with a narrow input1 and FLOAT compute, the operand types of a FLOAT matmul
-// output plus a narrow bias.
-template <typename OutputType, typename Input1Type>
+// A FLOAT input0 with a narrow input1, the operand types of a FLOAT matmul output plus a narrow
+// bias, computed in FLOAT or in the narrow type.
+template <typename OutputType, typename Input1Type, typename ComputeType = float>
 void runFloatInputNarrowBiasAdd()
 {
     SKIP_IF_NO_DEVICES();
@@ -269,10 +270,10 @@ void runFloatInputNarrowBiasAdd()
     input1Tensor.memory().hostData();
 
     const auto operation = PointwiseMode::ADD;
-    CpuReferencePointwiseImpl<OutputType, float, Input1Type>::pointwiseCompute(
+    CpuReferencePointwiseImpl<OutputType, ComputeType, Input1Type>::pointwiseCompute(
         operation, outputCpuTensor, input0Tensor, input1Tensor);
 
-    GpuReferencePointwise::pointwiseCompute<OutputType, float, Input1Type, float>(
+    GpuReferencePointwise::pointwiseCompute<OutputType, float, Input1Type, ComputeType>(
         operation, outputGpuTensor, input0Tensor, input1Tensor);
 
     assertAllClose(outputCpuTensor,
@@ -299,6 +300,16 @@ TEST(TestGpuPointwiseMixedTypes, AddFloatInputHalfBiasFloatOutput)
 TEST(TestGpuPointwiseMixedTypes, AddFloatInputBfloat16BiasFloatOutput)
 {
     runFloatInputNarrowBiasAdd<float, BFloat16Type>();
+}
+
+TEST(TestGpuPointwiseMixedTypes, AddFloatInputHalfBiasFloatOutputHalfCompute)
+{
+    runFloatInputNarrowBiasAdd<float, HalfType, HalfType>();
+}
+
+TEST(TestGpuPointwiseMixedTypes, AddFloatInputBfloat16BiasFloatOutputBfloat16Compute)
+{
+    runFloatInputNarrowBiasAdd<float, BFloat16Type, BFloat16Type>();
 }
 
 TEST(TestGpuPointwiseMixedTypes, BinaryMinMixedInputs)
@@ -349,14 +360,71 @@ TEST(TestGpuPointwiseMixedTypes, CompareMixedInputs)
     input0Tensor.memory().hostData();
     input1Tensor.memory().hostData();
 
-    const auto operation = PointwiseMode::CMP_GT;
-    CpuReferencePointwiseImpl<bool, double, HalfType, BFloat16Type>::pointwiseCompute(
-        operation, outputCpuTensor, input0Tensor, input1Tensor);
+    for(const auto operation : {PointwiseMode::CMP_GT,
+                                PointwiseMode::CMP_GE,
+                                PointwiseMode::CMP_LT,
+                                PointwiseMode::CMP_LE,
+                                PointwiseMode::CMP_EQ,
+                                PointwiseMode::CMP_NEQ})
+    {
+        CpuReferencePointwiseImpl<bool, double, HalfType, BFloat16Type>::pointwiseCompute(
+            operation, outputCpuTensor, input0Tensor, input1Tensor);
 
-    GpuReferencePointwise::pointwiseCompute<bool, HalfType, BFloat16Type>(
-        operation, outputGpuTensor, input0Tensor, input1Tensor);
+        GpuReferencePointwise::pointwiseCompute<bool, HalfType, BFloat16Type>(
+            operation, outputGpuTensor, input0Tensor, input1Tensor);
 
-    assertAllEqual(outputCpuTensor, outputGpuTensor);
+        assertAllEqual(outputCpuTensor, outputGpuTensor);
+    }
+}
+
+TEST(TestGpuPointwiseMixedTypes, CompareFloatAndDoubleInputs)
+{
+    SKIP_IF_NO_DEVICES();
+
+    // A FLOAT operand beside a DOUBLE one, in either order, compared in DOUBLE
+    Tensor<float> floatTensor({1, 3, 2, 2});
+    Tensor<double> doubleTensor({1, 3, 2, 2});
+    Tensor<bool> outputCpuTensor({1, 3, 2, 2});
+    Tensor<bool> outputGpuTensor({1, 3, 2, 2});
+
+    fillWithRandomValues(floatTensor, -1.0f, 1.0f, getGlobalTestSeed());
+
+    // Single non-const access to trigger migration as, despite a comment claiming otherwise, MigratableMemory cannot migrate via a const access
+    floatTensor.memory().hostData();
+
+    // The doubles equal the floats on some elements and are 1e-9 above them on the others, which
+    // only a comparison in DOUBLE tells apart
+    for(int64_t c = 0; c < 3; ++c)
+    {
+        for(int64_t h = 0; h < 2; ++h)
+        {
+            for(int64_t w = 0; w < 2; ++w)
+            {
+                const auto value = static_cast<double>(floatTensor.getHostValue(0, c, h, w));
+                doubleTensor.setHostValue((h + w) % 2 == 0 ? value : value + 1e-9, 0, c, h, w);
+            }
+        }
+    }
+
+    for(const auto operation : {PointwiseMode::CMP_GT,
+                                PointwiseMode::CMP_GE,
+                                PointwiseMode::CMP_LT,
+                                PointwiseMode::CMP_LE,
+                                PointwiseMode::CMP_EQ,
+                                PointwiseMode::CMP_NEQ})
+    {
+        CpuReferencePointwiseImpl<bool, double, float, double>::pointwiseCompute(
+            operation, outputCpuTensor, floatTensor, doubleTensor);
+        GpuReferencePointwise::pointwiseCompute<bool, float, double, double>(
+            operation, outputGpuTensor, floatTensor, doubleTensor);
+        assertAllEqual(outputCpuTensor, outputGpuTensor);
+
+        CpuReferencePointwiseImpl<bool, double, double, float>::pointwiseCompute(
+            operation, outputCpuTensor, doubleTensor, floatTensor);
+        GpuReferencePointwise::pointwiseCompute<bool, double, float, double>(
+            operation, outputGpuTensor, doubleTensor, floatTensor);
+        assertAllEqual(outputCpuTensor, outputGpuTensor);
+    }
 }
 
 TEST(TestGpuPointwiseMixedTypes, CompareInt32)
@@ -386,6 +454,61 @@ TEST(TestGpuPointwiseMixedTypes, CompareInt32)
 
     EXPECT_TRUE(outputGpuTensor.getHostValue(0, 0, 0, 0));
     EXPECT_FALSE(outputGpuTensor.getHostValue(0, 0, 0, 1));
+    EXPECT_TRUE(outputGpuTensor.getHostValue(0, 0, 1, 0));
+    EXPECT_FALSE(outputGpuTensor.getHostValue(0, 0, 1, 1));
+
+    GpuReferencePointwise::pointwiseCompute<bool, int32_t, int32_t, float>(
+        PointwiseMode::CMP_GE, outputGpuTensor, input0Tensor, input1Tensor);
+
+    // Non-const access to migrate the result back to the host
+    outputGpuTensor.memory().hostData();
+
+    EXPECT_TRUE(outputGpuTensor.getHostValue(0, 0, 0, 0));
+    EXPECT_FALSE(outputGpuTensor.getHostValue(0, 0, 0, 1));
+    EXPECT_TRUE(outputGpuTensor.getHostValue(0, 0, 1, 0));
+    EXPECT_TRUE(outputGpuTensor.getHostValue(0, 0, 1, 1));
+
+    GpuReferencePointwise::pointwiseCompute<bool, int32_t, int32_t, float>(
+        PointwiseMode::CMP_LT, outputGpuTensor, input0Tensor, input1Tensor);
+
+    // Non-const access to migrate the result back to the host
+    outputGpuTensor.memory().hostData();
+
+    EXPECT_FALSE(outputGpuTensor.getHostValue(0, 0, 0, 0));
+    EXPECT_TRUE(outputGpuTensor.getHostValue(0, 0, 0, 1));
+    EXPECT_FALSE(outputGpuTensor.getHostValue(0, 0, 1, 0));
+    EXPECT_FALSE(outputGpuTensor.getHostValue(0, 0, 1, 1));
+
+    GpuReferencePointwise::pointwiseCompute<bool, int32_t, int32_t, float>(
+        PointwiseMode::CMP_LE, outputGpuTensor, input0Tensor, input1Tensor);
+
+    // Non-const access to migrate the result back to the host
+    outputGpuTensor.memory().hostData();
+
+    EXPECT_FALSE(outputGpuTensor.getHostValue(0, 0, 0, 0));
+    EXPECT_TRUE(outputGpuTensor.getHostValue(0, 0, 0, 1));
+    EXPECT_FALSE(outputGpuTensor.getHostValue(0, 0, 1, 0));
+    EXPECT_TRUE(outputGpuTensor.getHostValue(0, 0, 1, 1));
+
+    GpuReferencePointwise::pointwiseCompute<bool, int32_t, int32_t, float>(
+        PointwiseMode::CMP_EQ, outputGpuTensor, input0Tensor, input1Tensor);
+
+    // Non-const access to migrate the result back to the host
+    outputGpuTensor.memory().hostData();
+
+    EXPECT_FALSE(outputGpuTensor.getHostValue(0, 0, 0, 0));
+    EXPECT_FALSE(outputGpuTensor.getHostValue(0, 0, 0, 1));
+    EXPECT_FALSE(outputGpuTensor.getHostValue(0, 0, 1, 0));
+    EXPECT_TRUE(outputGpuTensor.getHostValue(0, 0, 1, 1));
+
+    GpuReferencePointwise::pointwiseCompute<bool, int32_t, int32_t, float>(
+        PointwiseMode::CMP_NEQ, outputGpuTensor, input0Tensor, input1Tensor);
+
+    // Non-const access to migrate the result back to the host
+    outputGpuTensor.memory().hostData();
+
+    EXPECT_TRUE(outputGpuTensor.getHostValue(0, 0, 0, 0));
+    EXPECT_TRUE(outputGpuTensor.getHostValue(0, 0, 0, 1));
     EXPECT_TRUE(outputGpuTensor.getHostValue(0, 0, 1, 0));
     EXPECT_FALSE(outputGpuTensor.getHostValue(0, 0, 1, 1));
 }
@@ -1359,6 +1482,68 @@ TEST(TestGpuPointwiseOwnTypeComputeBfp16, Unary)
     }
 }
 
+TEST(TestGpuPointwiseOwnTypeComputeFp8e4m3, Unary)
+{
+    SKIP_IF_NO_DEVICES();
+
+    for(const auto operation : {PointwiseMode::IDENTITY,     PointwiseMode::ABS,
+                                PointwiseMode::NEG,          PointwiseMode::RELU_FWD,
+                                PointwiseMode::SIGMOID_FWD,  PointwiseMode::TANH_FWD,
+                                PointwiseMode::GELU_FWD,     PointwiseMode::GELU_APPROX_TANH_FWD,
+                                PointwiseMode::SWISH_FWD,    PointwiseMode::EXP,
+                                PointwiseMode::LOG,          PointwiseMode::SQRT,
+                                PointwiseMode::RSQRT,        PointwiseMode::RECIPROCAL,
+                                PointwiseMode::SIN,          PointwiseMode::TAN,
+                                PointwiseMode::ERF,          PointwiseMode::CEIL,
+                                PointwiseMode::FLOOR,        PointwiseMode::ELU_FWD,
+                                PointwiseMode::SOFTPLUS_FWD, PointwiseMode::LOGICAL_NOT})
+    {
+        runGpuVsCpuPointwiseUnary<Fp8e4m3Type, Fp8e4m3Type>(operation, {1, 3, 4, 4});
+    }
+}
+
+TEST(TestGpuPointwiseOwnTypeComputeFp8e5m2, Unary)
+{
+    SKIP_IF_NO_DEVICES();
+
+    for(const auto operation : {PointwiseMode::IDENTITY,     PointwiseMode::ABS,
+                                PointwiseMode::NEG,          PointwiseMode::RELU_FWD,
+                                PointwiseMode::SIGMOID_FWD,  PointwiseMode::TANH_FWD,
+                                PointwiseMode::GELU_FWD,     PointwiseMode::GELU_APPROX_TANH_FWD,
+                                PointwiseMode::SWISH_FWD,    PointwiseMode::EXP,
+                                PointwiseMode::LOG,          PointwiseMode::SQRT,
+                                PointwiseMode::RSQRT,        PointwiseMode::RECIPROCAL,
+                                PointwiseMode::SIN,          PointwiseMode::TAN,
+                                PointwiseMode::ERF,          PointwiseMode::CEIL,
+                                PointwiseMode::FLOOR,        PointwiseMode::ELU_FWD,
+                                PointwiseMode::SOFTPLUS_FWD, PointwiseMode::LOGICAL_NOT})
+    {
+        runGpuVsCpuPointwiseUnary<Fp8e5m2Type, Fp8e5m2Type>(operation, {1, 3, 4, 4});
+    }
+}
+
+TEST(TestGpuPointwiseOwnTypeComputeInt32, Unary)
+{
+    SKIP_IF_NO_DEVICES();
+
+    // The range of 4 keeps LOG, SQRT, RSQRT and RECIPROCAL (whose lower bound is a quarter of it)
+    // away from 0, and an infinity converts to an integer differently on the CPU and the GPU
+    for(const auto operation : {PointwiseMode::IDENTITY,    PointwiseMode::ABS,
+                                PointwiseMode::NEG,         PointwiseMode::RELU_FWD,
+                                PointwiseMode::SIGMOID_FWD, PointwiseMode::TANH_FWD,
+                                PointwiseMode::GELU_FWD,    PointwiseMode::GELU_APPROX_TANH_FWD,
+                                PointwiseMode::SWISH_FWD,   PointwiseMode::EXP,
+                                PointwiseMode::LOG,         PointwiseMode::SQRT,
+                                PointwiseMode::RSQRT,       PointwiseMode::RECIPROCAL,
+                                PointwiseMode::SIN,         PointwiseMode::TAN,
+                                PointwiseMode::ERF,         PointwiseMode::CEIL,
+                                PointwiseMode::FLOOR,       PointwiseMode::ELU_FWD,
+                                PointwiseMode::SOFTPLUS_FWD})
+    {
+        runGpuVsCpuPointwiseUnary<int, float>(operation, {1, 3, 4, 4}, 4.0f);
+    }
+}
+
 TEST(TestGpuPointwiseOwnTypeComputeBool, Unary)
 {
     SKIP_IF_NO_DEVICES();
@@ -1453,6 +1638,67 @@ TEST(TestGpuPointwiseOwnTypeComputeBfp16, Binary)
     }
 }
 
+TEST(TestGpuPointwiseOwnTypeComputeFp8e4m3, Binary)
+{
+    SKIP_IF_NO_DEVICES();
+
+    for(const auto operation : {PointwiseMode::ADD,         PointwiseMode::SUB,
+                                PointwiseMode::MUL,         PointwiseMode::SIGMOID_BWD,
+                                PointwiseMode::TANH_BWD,    PointwiseMode::RELU_BWD,
+                                PointwiseMode::MAX_OP,      PointwiseMode::MIN_OP,
+                                PointwiseMode::CMP_GT,      PointwiseMode::DIV,
+                                PointwiseMode::ADD_SQUARE,  PointwiseMode::CMP_EQ,
+                                PointwiseMode::CMP_GE,      PointwiseMode::CMP_LE,
+                                PointwiseMode::CMP_LT,      PointwiseMode::CMP_NEQ,
+                                PointwiseMode::LOGICAL_AND, PointwiseMode::LOGICAL_OR,
+                                PointwiseMode::GELU_BWD,    PointwiseMode::GELU_APPROX_TANH_BWD,
+                                PointwiseMode::SWISH_BWD})
+    {
+        runGpuVsCpuPointwiseBinary<Fp8e4m3Type, Fp8e4m3Type>(operation, {1, 3, 4, 4});
+    }
+}
+
+TEST(TestGpuPointwiseOwnTypeComputeFp8e5m2, Binary)
+{
+    SKIP_IF_NO_DEVICES();
+
+    for(const auto operation : {PointwiseMode::ADD,         PointwiseMode::SUB,
+                                PointwiseMode::MUL,         PointwiseMode::SIGMOID_BWD,
+                                PointwiseMode::TANH_BWD,    PointwiseMode::RELU_BWD,
+                                PointwiseMode::MAX_OP,      PointwiseMode::MIN_OP,
+                                PointwiseMode::CMP_GT,      PointwiseMode::DIV,
+                                PointwiseMode::ADD_SQUARE,  PointwiseMode::CMP_EQ,
+                                PointwiseMode::CMP_GE,      PointwiseMode::CMP_LE,
+                                PointwiseMode::CMP_LT,      PointwiseMode::CMP_NEQ,
+                                PointwiseMode::LOGICAL_AND, PointwiseMode::LOGICAL_OR,
+                                PointwiseMode::GELU_BWD,    PointwiseMode::GELU_APPROX_TANH_BWD,
+                                PointwiseMode::SWISH_BWD})
+    {
+        runGpuVsCpuPointwiseBinary<Fp8e5m2Type, Fp8e5m2Type>(operation, {1, 3, 4, 4});
+    }
+}
+
+TEST(TestGpuPointwiseOwnTypeComputeInt32, Binary)
+{
+    SKIP_IF_NO_DEVICES();
+
+    for(const auto operation : {PointwiseMode::ADD,         PointwiseMode::SUB,
+                                PointwiseMode::MUL,         PointwiseMode::SIGMOID_BWD,
+                                PointwiseMode::TANH_BWD,    PointwiseMode::RELU_BWD,
+                                PointwiseMode::MAX_OP,      PointwiseMode::MIN_OP,
+                                PointwiseMode::CMP_GT,      PointwiseMode::DIV,
+                                PointwiseMode::ADD_SQUARE,  PointwiseMode::CMP_EQ,
+                                PointwiseMode::CMP_GE,      PointwiseMode::CMP_LE,
+                                PointwiseMode::CMP_LT,      PointwiseMode::CMP_NEQ,
+                                PointwiseMode::LOGICAL_AND, PointwiseMode::LOGICAL_OR,
+                                PointwiseMode::GELU_BWD,    PointwiseMode::GELU_APPROX_TANH_BWD,
+                                PointwiseMode::SWISH_BWD,   PointwiseMode::ELU_BWD,
+                                PointwiseMode::SOFTPLUS_BWD})
+    {
+        runGpuVsCpuPointwiseBinary<int, int>(operation, {1, 3, 4, 4});
+    }
+}
+
 TEST(TestGpuPointwiseOwnTypeComputeBool, Binary)
 {
     SKIP_IF_NO_DEVICES();
@@ -1503,43 +1749,33 @@ TEST(TestGpuPointwiseOwnTypeComputeBfp16, Ternary)
     }
 }
 
-TEST(TestGpuPointwiseOwnTypeComputeFp64, GenIndex)
+TEST(TestGpuPointwiseOwnTypeComputeFp8e4m3, Ternary)
 {
     SKIP_IF_NO_DEVICES();
 
-    for(const auto operation : {PointwiseMode::GEN_INDEX})
+    for(const auto operation : {PointwiseMode::BINARY_SELECT})
     {
-        runGpuVsCpuPointwiseGenIndex<double, double>(operation, {1, 3, 4, 4});
+        runGpuVsCpuPointwiseTernary<Fp8e4m3Type>(operation, {1, 3, 4, 4});
     }
 }
 
-TEST(TestGpuPointwiseOwnTypeComputeFp32, GenIndex)
+TEST(TestGpuPointwiseOwnTypeComputeFp8e5m2, Ternary)
 {
     SKIP_IF_NO_DEVICES();
 
-    for(const auto operation : {PointwiseMode::GEN_INDEX})
+    for(const auto operation : {PointwiseMode::BINARY_SELECT})
     {
-        runGpuVsCpuPointwiseGenIndex<float, float>(operation, {1, 3, 4, 4});
+        runGpuVsCpuPointwiseTernary<Fp8e5m2Type>(operation, {1, 3, 4, 4});
     }
 }
 
-TEST(TestGpuPointwiseOwnTypeComputeFp16, GenIndex)
+TEST(TestGpuPointwiseOwnTypeComputeInt32, GenIndex)
 {
     SKIP_IF_NO_DEVICES();
 
     for(const auto operation : {PointwiseMode::GEN_INDEX})
     {
-        runGpuVsCpuPointwiseGenIndex<HalfType, HalfType>(operation, {1, 3, 4, 4});
-    }
-}
-
-TEST(TestGpuPointwiseOwnTypeComputeBfp16, GenIndex)
-{
-    SKIP_IF_NO_DEVICES();
-
-    for(const auto operation : {PointwiseMode::GEN_INDEX})
-    {
-        runGpuVsCpuPointwiseGenIndex<BFloat16Type, BFloat16Type>(operation, {1, 3, 4, 4});
+        runGpuVsCpuPointwiseGenIndex<int>(operation, {1, 3, 4, 4});
     }
 }
 
@@ -1857,6 +2093,42 @@ TEST(TestGpuPointwiseSpecialValues, CompareNotEqual)
     runGpuVsCpuPointwiseBinarySpecialValues<bool>(PointwiseMode::CMP_NEQ);
 }
 
+// FP8 operands (E4M3 and E5M2) compare numerically too: -0 equals 0 and a NaN equals nothing, itself
+// included. In LOGICAL_* -0 is false and NaN is true.
+TEST(TestGpuPointwiseSpecialValues, Fp8e4m3CompareAndLogical)
+{
+    SKIP_IF_NO_DEVICES();
+
+    for(const auto operation : {PointwiseMode::CMP_GT,
+                                PointwiseMode::CMP_EQ,
+                                PointwiseMode::CMP_GE,
+                                PointwiseMode::CMP_LE,
+                                PointwiseMode::CMP_LT,
+                                PointwiseMode::CMP_NEQ,
+                                PointwiseMode::LOGICAL_AND,
+                                PointwiseMode::LOGICAL_OR})
+    {
+        runGpuVsCpuPointwiseBinarySpecialValues<bool, Fp8e4m3Type>(operation);
+    }
+}
+
+TEST(TestGpuPointwiseSpecialValues, Fp8e5m2CompareAndLogical)
+{
+    SKIP_IF_NO_DEVICES();
+
+    for(const auto operation : {PointwiseMode::CMP_GT,
+                                PointwiseMode::CMP_EQ,
+                                PointwiseMode::CMP_GE,
+                                PointwiseMode::CMP_LE,
+                                PointwiseMode::CMP_LT,
+                                PointwiseMode::CMP_NEQ,
+                                PointwiseMode::LOGICAL_AND,
+                                PointwiseMode::LOGICAL_OR})
+    {
+        runGpuVsCpuPointwiseBinarySpecialValues<bool, Fp8e5m2Type>(operation);
+    }
+}
+
 // --- Test suite instantiations ---
 
 using TestGpuPointwiseUnaryRef4DFp16 = PointwiseTestSuite<HalfType>;
@@ -1871,27 +2143,60 @@ using TestGpuPointwiseBinaryRef4DBfp16 = PointwiseTestSuite<BFloat16Type>;
 using TestGpuPointwiseCompareRef4DBfp16 = PointwiseTestSuite<BFloat16Type>;
 using TestGpuPointwiseBinaryRef5DBfp16 = PointwiseTestSuite<BFloat16Type>;
 using TestGpuPointwiseCompareRef5DBfp16 = PointwiseTestSuite<BFloat16Type>;
+using TestGpuPointwiseUnaryRef4DFp8e4m3 = PointwiseTestSuite<Fp8e4m3Type>;
+using TestGpuPointwiseUnaryRef5DFp8e4m3 = PointwiseTestSuite<Fp8e4m3Type>;
+using TestGpuPointwiseBinaryRef4DFp8e4m3 = PointwiseTestSuite<Fp8e4m3Type>;
+using TestGpuPointwiseCompareRef4DFp8e4m3 = PointwiseTestSuite<Fp8e4m3Type>;
+using TestGpuPointwiseBinaryRef5DFp8e4m3 = PointwiseTestSuite<Fp8e4m3Type>;
+using TestGpuPointwiseCompareRef5DFp8e4m3 = PointwiseTestSuite<Fp8e4m3Type>;
+using TestGpuPointwiseUnaryRef4DFp8e5m2 = PointwiseTestSuite<Fp8e5m2Type>;
+using TestGpuPointwiseUnaryRef5DFp8e5m2 = PointwiseTestSuite<Fp8e5m2Type>;
+using TestGpuPointwiseBinaryRef4DFp8e5m2 = PointwiseTestSuite<Fp8e5m2Type>;
+using TestGpuPointwiseCompareRef4DFp8e5m2 = PointwiseTestSuite<Fp8e5m2Type>;
+using TestGpuPointwiseBinaryRef5DFp8e5m2 = PointwiseTestSuite<Fp8e5m2Type>;
+using TestGpuPointwiseCompareRef5DFp8e5m2 = PointwiseTestSuite<Fp8e5m2Type>;
 using TestGpuPointwiseUnaryRef4DFp32 = PointwiseTestSuite<float>;
 using TestGpuPointwiseUnaryRef5DFp32 = PointwiseTestSuite<float>;
 using TestGpuPointwiseBinaryRef4DFp32 = PointwiseTestSuite<float>;
 using TestGpuPointwiseCompareRef4DFp32 = PointwiseTestSuite<float>;
 using TestGpuPointwiseBinaryRef5DFp32 = PointwiseTestSuite<float>;
 using TestGpuPointwiseCompareRef5DFp32 = PointwiseTestSuite<float>;
+using TestGpuPointwiseUnaryRef4DFp64 = PointwiseTestSuite<double>;
+using TestGpuPointwiseUnaryRef5DFp64 = PointwiseTestSuite<double>;
+using TestGpuPointwiseBinaryRef4DFp64 = PointwiseTestSuite<double>;
+using TestGpuPointwiseCompareRef4DFp64 = PointwiseTestSuite<double>;
+using TestGpuPointwiseBinaryRef5DFp64 = PointwiseTestSuite<double>;
+using TestGpuPointwiseCompareRef5DFp64 = PointwiseTestSuite<double>;
 using TestGpuPointwiseUnarySpecialValuesFp16 = PointwiseTestSuite<HalfType>;
 using TestGpuPointwiseUnarySpecialValuesBfp16 = PointwiseTestSuite<BFloat16Type>;
+using TestGpuPointwiseUnarySpecialValuesFp8e4m3 = PointwiseTestSuite<Fp8e4m3Type>;
+using TestGpuPointwiseUnarySpecialValuesFp8e5m2 = PointwiseTestSuite<Fp8e5m2Type>;
 using TestGpuPointwiseUnarySpecialValuesFp32 = PointwiseTestSuite<float>;
+using TestGpuPointwiseUnarySpecialValuesFp64 = PointwiseTestSuite<double>;
 using TestGpuPointwiseTernaryRef4DFp16 = PointwiseTestSuite<HalfType>;
 using TestGpuPointwiseTernaryRef5DFp16 = PointwiseTestSuite<HalfType>;
 using TestGpuPointwiseTernaryRef4DBfp16 = PointwiseTestSuite<BFloat16Type>;
 using TestGpuPointwiseTernaryRef5DBfp16 = PointwiseTestSuite<BFloat16Type>;
+using TestGpuPointwiseTernaryRef4DFp8e4m3 = PointwiseTestSuite<Fp8e4m3Type>;
+using TestGpuPointwiseTernaryRef5DFp8e4m3 = PointwiseTestSuite<Fp8e4m3Type>;
+using TestGpuPointwiseTernaryRef4DFp8e5m2 = PointwiseTestSuite<Fp8e5m2Type>;
+using TestGpuPointwiseTernaryRef5DFp8e5m2 = PointwiseTestSuite<Fp8e5m2Type>;
 using TestGpuPointwiseTernaryRef4DFp32 = PointwiseTestSuite<float>;
 using TestGpuPointwiseTernaryRef5DFp32 = PointwiseTestSuite<float>;
+using TestGpuPointwiseTernaryRef4DFp64 = PointwiseTestSuite<double>;
+using TestGpuPointwiseTernaryRef5DFp64 = PointwiseTestSuite<double>;
 using TestGpuPointwiseGenIndexRef4DFp16 = PointwiseTestSuite<HalfType>;
 using TestGpuPointwiseGenIndexRef5DFp16 = PointwiseTestSuite<HalfType>;
 using TestGpuPointwiseGenIndexRef4DBfp16 = PointwiseTestSuite<BFloat16Type>;
 using TestGpuPointwiseGenIndexRef5DBfp16 = PointwiseTestSuite<BFloat16Type>;
+using TestGpuPointwiseGenIndexRef4DFp8e4m3 = PointwiseTestSuite<Fp8e4m3Type>;
+using TestGpuPointwiseGenIndexRef5DFp8e4m3 = PointwiseTestSuite<Fp8e4m3Type>;
+using TestGpuPointwiseGenIndexRef4DFp8e5m2 = PointwiseTestSuite<Fp8e5m2Type>;
+using TestGpuPointwiseGenIndexRef5DFp8e5m2 = PointwiseTestSuite<Fp8e5m2Type>;
 using TestGpuPointwiseGenIndexRef4DFp32 = PointwiseTestSuite<float>;
 using TestGpuPointwiseGenIndexRef5DFp32 = PointwiseTestSuite<float>;
+using TestGpuPointwiseGenIndexRef4DFp64 = PointwiseTestSuite<double>;
+using TestGpuPointwiseGenIndexRef5DFp64 = PointwiseTestSuite<double>;
 
 TEST_P(TestGpuPointwiseUnaryRef4DFp16, MatchesCpuRef)
 {
@@ -1953,6 +2258,66 @@ TEST_P(TestGpuPointwiseCompareRef5DBfp16, MatchesCpuRef)
     this->runPointwiseCompareTest();
 }
 
+TEST_P(TestGpuPointwiseUnaryRef4DFp8e4m3, MatchesCpuRef)
+{
+    this->runPointwiseUnaryTest();
+}
+
+TEST_P(TestGpuPointwiseUnaryRef5DFp8e4m3, MatchesCpuRef)
+{
+    this->runPointwiseUnaryTest();
+}
+
+TEST_P(TestGpuPointwiseBinaryRef4DFp8e4m3, MatchesCpuRef)
+{
+    this->runPointwiseBinaryTest();
+}
+
+TEST_P(TestGpuPointwiseCompareRef4DFp8e4m3, MatchesCpuRef)
+{
+    this->runPointwiseCompareTest();
+}
+
+TEST_P(TestGpuPointwiseBinaryRef5DFp8e4m3, MatchesCpuRef)
+{
+    this->runPointwiseBinaryTest();
+}
+
+TEST_P(TestGpuPointwiseCompareRef5DFp8e4m3, MatchesCpuRef)
+{
+    this->runPointwiseCompareTest();
+}
+
+TEST_P(TestGpuPointwiseUnaryRef4DFp8e5m2, MatchesCpuRef)
+{
+    this->runPointwiseUnaryTest();
+}
+
+TEST_P(TestGpuPointwiseUnaryRef5DFp8e5m2, MatchesCpuRef)
+{
+    this->runPointwiseUnaryTest();
+}
+
+TEST_P(TestGpuPointwiseBinaryRef4DFp8e5m2, MatchesCpuRef)
+{
+    this->runPointwiseBinaryTest();
+}
+
+TEST_P(TestGpuPointwiseCompareRef4DFp8e5m2, MatchesCpuRef)
+{
+    this->runPointwiseCompareTest();
+}
+
+TEST_P(TestGpuPointwiseBinaryRef5DFp8e5m2, MatchesCpuRef)
+{
+    this->runPointwiseBinaryTest();
+}
+
+TEST_P(TestGpuPointwiseCompareRef5DFp8e5m2, MatchesCpuRef)
+{
+    this->runPointwiseCompareTest();
+}
+
 TEST_P(TestGpuPointwiseUnaryRef4DFp32, MatchesCpuRef)
 {
     this->runPointwiseUnaryTest();
@@ -1983,6 +2348,36 @@ TEST_P(TestGpuPointwiseCompareRef5DFp32, MatchesCpuRef)
     this->runPointwiseCompareTest();
 }
 
+TEST_P(TestGpuPointwiseUnaryRef4DFp64, MatchesCpuRef)
+{
+    this->runPointwiseUnaryTest();
+}
+
+TEST_P(TestGpuPointwiseUnaryRef5DFp64, MatchesCpuRef)
+{
+    this->runPointwiseUnaryTest();
+}
+
+TEST_P(TestGpuPointwiseBinaryRef4DFp64, MatchesCpuRef)
+{
+    this->runPointwiseBinaryTest();
+}
+
+TEST_P(TestGpuPointwiseCompareRef4DFp64, MatchesCpuRef)
+{
+    this->runPointwiseCompareTest();
+}
+
+TEST_P(TestGpuPointwiseBinaryRef5DFp64, MatchesCpuRef)
+{
+    this->runPointwiseBinaryTest();
+}
+
+TEST_P(TestGpuPointwiseCompareRef5DFp64, MatchesCpuRef)
+{
+    this->runPointwiseCompareTest();
+}
+
 TEST_P(TestGpuPointwiseTernaryRef4DFp16, MatchesCpuRef)
 {
     this->runPointwiseTernaryTest();
@@ -2003,12 +2398,42 @@ TEST_P(TestGpuPointwiseTernaryRef5DBfp16, MatchesCpuRef)
     this->runPointwiseTernaryTest();
 }
 
+TEST_P(TestGpuPointwiseTernaryRef4DFp8e4m3, MatchesCpuRef)
+{
+    this->runPointwiseTernaryTest();
+}
+
+TEST_P(TestGpuPointwiseTernaryRef5DFp8e4m3, MatchesCpuRef)
+{
+    this->runPointwiseTernaryTest();
+}
+
+TEST_P(TestGpuPointwiseTernaryRef4DFp8e5m2, MatchesCpuRef)
+{
+    this->runPointwiseTernaryTest();
+}
+
+TEST_P(TestGpuPointwiseTernaryRef5DFp8e5m2, MatchesCpuRef)
+{
+    this->runPointwiseTernaryTest();
+}
+
 TEST_P(TestGpuPointwiseTernaryRef4DFp32, MatchesCpuRef)
 {
     this->runPointwiseTernaryTest();
 }
 
 TEST_P(TestGpuPointwiseTernaryRef5DFp32, MatchesCpuRef)
+{
+    this->runPointwiseTernaryTest();
+}
+
+TEST_P(TestGpuPointwiseTernaryRef4DFp64, MatchesCpuRef)
+{
+    this->runPointwiseTernaryTest();
+}
+
+TEST_P(TestGpuPointwiseTernaryRef5DFp64, MatchesCpuRef)
 {
     this->runPointwiseTernaryTest();
 }
@@ -2033,12 +2458,42 @@ TEST_P(TestGpuPointwiseGenIndexRef5DBfp16, MatchesCpuRef)
     this->runPointwiseGenIndexTest();
 }
 
+TEST_P(TestGpuPointwiseGenIndexRef4DFp8e4m3, MatchesCpuRef)
+{
+    this->runPointwiseGenIndexTest();
+}
+
+TEST_P(TestGpuPointwiseGenIndexRef5DFp8e4m3, MatchesCpuRef)
+{
+    this->runPointwiseGenIndexTest();
+}
+
+TEST_P(TestGpuPointwiseGenIndexRef4DFp8e5m2, MatchesCpuRef)
+{
+    this->runPointwiseGenIndexTest();
+}
+
+TEST_P(TestGpuPointwiseGenIndexRef5DFp8e5m2, MatchesCpuRef)
+{
+    this->runPointwiseGenIndexTest();
+}
+
 TEST_P(TestGpuPointwiseGenIndexRef4DFp32, MatchesCpuRef)
 {
     this->runPointwiseGenIndexTest();
 }
 
 TEST_P(TestGpuPointwiseGenIndexRef5DFp32, MatchesCpuRef)
+{
+    this->runPointwiseGenIndexTest();
+}
+
+TEST_P(TestGpuPointwiseGenIndexRef4DFp64, MatchesCpuRef)
+{
+    this->runPointwiseGenIndexTest();
+}
+
+TEST_P(TestGpuPointwiseGenIndexRef5DFp64, MatchesCpuRef)
 {
     this->runPointwiseGenIndexTest();
 }
@@ -2053,7 +2508,22 @@ TEST_P(TestGpuPointwiseUnarySpecialValuesBfp16, MatchesCpuRef)
     this->runPointwiseUnarySpecialValuesTest();
 }
 
+TEST_P(TestGpuPointwiseUnarySpecialValuesFp8e4m3, MatchesCpuRef)
+{
+    this->runPointwiseUnarySpecialValuesTest();
+}
+
+TEST_P(TestGpuPointwiseUnarySpecialValuesFp8e5m2, MatchesCpuRef)
+{
+    this->runPointwiseUnarySpecialValuesTest();
+}
+
 TEST_P(TestGpuPointwiseUnarySpecialValuesFp32, MatchesCpuRef)
+{
+    this->runPointwiseUnarySpecialValuesTest();
+}
+
+TEST_P(TestGpuPointwiseUnarySpecialValuesFp64, MatchesCpuRef)
 {
     this->runPointwiseUnarySpecialValuesTest();
 }
@@ -2067,6 +2537,21 @@ INSTANTIATE_TEST_SUITE_P(Quick,
                          ::testing::ValuesIn(quickCase(getSmall4dCoreBinaryPointwiseCases())));
 // The extended modes compile kernels the core modes do not, so their small fp32 cases run in the
 // standard tier.
+INSTANTIATE_TEST_SUITE_P(StandardSmall,
+                         TestGpuPointwiseUnaryRef4DFp64,
+                         ::testing::ValuesIn(getSmall4dExtendedUnaryPointwiseCases()));
+INSTANTIATE_TEST_SUITE_P(StandardSmall,
+                         TestGpuPointwiseBinaryRef4DFp64,
+                         ::testing::ValuesIn(getSmall4dExtendedBinaryPointwiseCases()));
+INSTANTIATE_TEST_SUITE_P(StandardSmall,
+                         TestGpuPointwiseCompareRef4DFp64,
+                         ::testing::ValuesIn(getSmall4dComparePointwiseCases()));
+INSTANTIATE_TEST_SUITE_P(StandardSmall,
+                         TestGpuPointwiseTernaryRef4DFp64,
+                         ::testing::ValuesIn(getSmall4dTernaryPointwiseCases()));
+INSTANTIATE_TEST_SUITE_P(StandardSmall,
+                         TestGpuPointwiseGenIndexRef4DFp64,
+                         ::testing::ValuesIn(getSmall4dGenIndexPointwiseCases()));
 INSTANTIATE_TEST_SUITE_P(StandardSmall,
                          TestGpuPointwiseUnaryRef4DFp32,
                          ::testing::ValuesIn(getSmall4dExtendedUnaryPointwiseCases()));
@@ -2112,8 +2597,38 @@ INSTANTIATE_TEST_SUITE_P(Standard,
 INSTANTIATE_TEST_SUITE_P(Standard,
                          TestGpuPointwiseGenIndexRef4DBfp16,
                          ::testing::ValuesIn(getSmall4dGenIndexPointwiseCases()));
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuPointwiseUnaryRef4DFp8e4m3,
+                         ::testing::ValuesIn(getSmall4dUnaryPointwiseCases()));
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuPointwiseBinaryRef4DFp8e4m3,
+                         ::testing::ValuesIn(getSmall4dBinaryPointwiseCases()));
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuPointwiseCompareRef4DFp8e4m3,
+                         ::testing::ValuesIn(getSmall4dComparePointwiseCases()));
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuPointwiseTernaryRef4DFp8e4m3,
+                         ::testing::ValuesIn(getSmall4dTernaryPointwiseCases()));
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuPointwiseGenIndexRef4DFp8e4m3,
+                         ::testing::ValuesIn(getSmall4dGenIndexPointwiseCases()));
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuPointwiseUnaryRef4DFp8e5m2,
+                         ::testing::ValuesIn(getSmall4dUnaryPointwiseCases()));
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuPointwiseBinaryRef4DFp8e5m2,
+                         ::testing::ValuesIn(getSmall4dBinaryPointwiseCases()));
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuPointwiseCompareRef4DFp8e5m2,
+                         ::testing::ValuesIn(getSmall4dComparePointwiseCases()));
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuPointwiseTernaryRef4DFp8e5m2,
+                         ::testing::ValuesIn(getSmall4dTernaryPointwiseCases()));
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuPointwiseGenIndexRef4DFp8e5m2,
+                         ::testing::ValuesIn(getSmall4dGenIndexPointwiseCases()));
 // Medium shapes are fp32-only: dtype enters only via per-element load/store conversion (P1);
-// Fp16/Bfp16 are covered by the standard tier's small-shape run. The fp32 core-mode fixtures run
+// Fp64/Fp16/Bfp16/Fp8e4m3/Fp8e5m2 are covered by the standard tier's small-shape run. The fp32 core-mode fixtures run
 // the small cases followed by the medium cases in one instantiation.
 INSTANTIATE_TEST_SUITE_P(Standard,
                          TestGpuPointwiseUnaryRef4DFp32,
@@ -2157,6 +2672,21 @@ INSTANTIATE_TEST_SUITE_P(Quick,
                          ::testing::ValuesIn(quickCase(getSmall5dCoreUnaryPointwiseCases())));
 // The extended modes compile kernels the core modes do not, so their small fp32 cases run in the
 // standard tier.
+INSTANTIATE_TEST_SUITE_P(StandardSmall,
+                         TestGpuPointwiseUnaryRef5DFp64,
+                         ::testing::ValuesIn(getSmall5dExtendedUnaryPointwiseCases()));
+INSTANTIATE_TEST_SUITE_P(StandardSmall,
+                         TestGpuPointwiseBinaryRef5DFp64,
+                         ::testing::ValuesIn(getSmall5dExtendedBinaryPointwiseCases()));
+INSTANTIATE_TEST_SUITE_P(StandardSmall,
+                         TestGpuPointwiseCompareRef5DFp64,
+                         ::testing::ValuesIn(getSmall5dComparePointwiseCases()));
+INSTANTIATE_TEST_SUITE_P(StandardSmall,
+                         TestGpuPointwiseTernaryRef5DFp64,
+                         ::testing::ValuesIn(getSmall5dTernaryPointwiseCases()));
+INSTANTIATE_TEST_SUITE_P(StandardSmall,
+                         TestGpuPointwiseGenIndexRef5DFp64,
+                         ::testing::ValuesIn(getSmall5dGenIndexPointwiseCases()));
 INSTANTIATE_TEST_SUITE_P(StandardSmall,
                          TestGpuPointwiseUnaryRef5DFp32,
                          ::testing::ValuesIn(getSmall5dExtendedUnaryPointwiseCases()));
@@ -2202,8 +2732,38 @@ INSTANTIATE_TEST_SUITE_P(Standard,
 INSTANTIATE_TEST_SUITE_P(Standard,
                          TestGpuPointwiseGenIndexRef5DBfp16,
                          ::testing::ValuesIn(getSmall5dGenIndexPointwiseCases()));
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuPointwiseUnaryRef5DFp8e4m3,
+                         ::testing::ValuesIn(getSmall5dUnaryPointwiseCases()));
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuPointwiseBinaryRef5DFp8e4m3,
+                         ::testing::ValuesIn(getSmall5dBinaryPointwiseCases()));
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuPointwiseCompareRef5DFp8e4m3,
+                         ::testing::ValuesIn(getSmall5dComparePointwiseCases()));
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuPointwiseTernaryRef5DFp8e4m3,
+                         ::testing::ValuesIn(getSmall5dTernaryPointwiseCases()));
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuPointwiseGenIndexRef5DFp8e4m3,
+                         ::testing::ValuesIn(getSmall5dGenIndexPointwiseCases()));
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuPointwiseUnaryRef5DFp8e5m2,
+                         ::testing::ValuesIn(getSmall5dUnaryPointwiseCases()));
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuPointwiseBinaryRef5DFp8e5m2,
+                         ::testing::ValuesIn(getSmall5dBinaryPointwiseCases()));
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuPointwiseCompareRef5DFp8e5m2,
+                         ::testing::ValuesIn(getSmall5dComparePointwiseCases()));
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuPointwiseTernaryRef5DFp8e5m2,
+                         ::testing::ValuesIn(getSmall5dTernaryPointwiseCases()));
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuPointwiseGenIndexRef5DFp8e5m2,
+                         ::testing::ValuesIn(getSmall5dGenIndexPointwiseCases()));
 // Medium shapes are fp32-only: dtype enters only via per-element load/store conversion (P1);
-// Fp16/Bfp16 are covered by the standard tier's small-shape run. The fp32 core-mode fixtures run
+// Fp64/Fp16/Bfp16/Fp8e4m3/Fp8e5m2 are covered by the standard tier's small-shape run. The fp32 core-mode fixtures run
 // the small cases followed by the medium cases in one instantiation.
 INSTANTIATE_TEST_SUITE_P(Standard,
                          TestGpuPointwiseUnaryRef5DFp32,
@@ -2243,6 +2803,9 @@ INSTANTIATE_TEST_SUITE_P(Comprehensive,
 // ============================================================================
 
 INSTANTIATE_TEST_SUITE_P(StandardSmall,
+                         TestGpuPointwiseUnarySpecialValuesFp64,
+                         ::testing::ValuesIn(getUnarySpecialValuePointwiseCases()));
+INSTANTIATE_TEST_SUITE_P(StandardSmall,
                          TestGpuPointwiseUnarySpecialValuesFp32,
                          ::testing::ValuesIn(getUnarySpecialValuePointwiseCases()));
 INSTANTIATE_TEST_SUITE_P(Standard,
@@ -2250,4 +2813,10 @@ INSTANTIATE_TEST_SUITE_P(Standard,
                          ::testing::ValuesIn(getUnarySpecialValuePointwiseCases()));
 INSTANTIATE_TEST_SUITE_P(Standard,
                          TestGpuPointwiseUnarySpecialValuesBfp16,
+                         ::testing::ValuesIn(getUnarySpecialValuePointwiseCases()));
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuPointwiseUnarySpecialValuesFp8e4m3,
+                         ::testing::ValuesIn(getUnarySpecialValuePointwiseCases()));
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuPointwiseUnarySpecialValuesFp8e5m2,
                          ::testing::ValuesIn(getUnarySpecialValuePointwiseCases()));

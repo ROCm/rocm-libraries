@@ -352,6 +352,7 @@ inline std::tuple<std::shared_ptr<hipdnn_frontend::graph::Graph>,
                   hipdnn_test_sdk::utilities::GraphTensorBundle,
                   std::unordered_map<int64_t, void*>>
     buildPointwiseGenIndexGraph(const std::vector<int64_t>& outputDims,
+                                hipdnn_flatbuffers_sdk::data_objects::DataType computeDataType,
                                 hipdnn_flatbuffers_sdk::data_objects::DataType outputDataType,
                                 hipdnn_frontend::PointwiseMode operation,
                                 const hipdnn_data_sdk::utilities::TensorLayout& layout
@@ -360,8 +361,8 @@ inline std::tuple<std::shared_ptr<hipdnn_frontend::graph::Graph>,
 {
     auto graph = std::make_shared<hipdnn_frontend::graph::Graph>();
     graph->set_name("PointwiseGenIndexTest");
-    auto dataType = hipdnn_test_sdk::utilities::sdkToFrontendDataType(outputDataType);
-    graph->set_compute_data_type(dataType).set_io_data_type(dataType);
+    graph->set_compute_data_type(hipdnn_test_sdk::utilities::sdkToFrontendDataType(computeDataType))
+        .set_io_data_type(hipdnn_test_sdk::utilities::sdkToFrontendDataType(outputDataType));
 
     int64_t uid = 1;
 

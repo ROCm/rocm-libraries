@@ -144,6 +144,7 @@ public:
         auto [graph, tensorBundle, variantPack]
             = buildPointwiseGenIndexGraph(params.outputDims,
                                           nativeTypeToDataType<OutputType>(),
+                                          nativeTypeToDataType<OutputType>(),
                                           params.mode,
                                           TensorLayout::NCHW,
                                           params.axis);
@@ -182,7 +183,7 @@ private:
                     return params.expectedBoolean;
                 });
         }
-        else if constexpr(std::is_same_v<OutputType, int64_t>) // GEN_INDEX
+        else if constexpr(std::is_same_v<OutputType, int32_t>) // GEN_INDEX
         {
             const auto& output = static_cast<const Tensor<OutputType>&>(outTensor);
             const auto axis = static_cast<size_t>(params.axis.value());

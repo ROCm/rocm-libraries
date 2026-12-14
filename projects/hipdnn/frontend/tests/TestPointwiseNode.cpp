@@ -10,11 +10,14 @@
 #include <hipdnn_frontend/attributes/TensorAttributes.hpp>
 #include <hipdnn_frontend/node/PointwiseNode.hpp>
 
+#include "fake_backend/BackendTestMatchers.hpp"
 #include "fake_backend/MockHipdnnBackend.hpp"
 
 #include <algorithm>
 #include <array>
 #include <memory>
+#include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -371,6 +374,7 @@ PointwiseNode makeNodeWithModeOperands(PointwiseMode mode)
 {
     PointwiseAttributes attributes;
     attributes.set_mode(mode);
+    attributes.set_compute_data_type(DataType::FLOAT);
     if(mode == hipdnn_frontend::PointwiseMode::GEN_INDEX)
     {
         attributes.set_axis(0);
@@ -388,7 +392,11 @@ PointwiseNode makeNodeWithModeOperands(PointwiseMode mode)
         attributes.inputs[static_cast<PointwiseAttributes::InputNames>(slot)] = input;
     }
     const auto output = std::make_shared<TensorAttributes>();
-    output->set_uid(10).set_name("OutputTensor").set_dim({2, 3, 4});
+    output->set_uid(10)
+        .set_name("OutputTensor")
+        .set_data_type(DataType::FLOAT)
+        .set_dim({2, 3, 4})
+        .set_stride({12, 4, 1});
     attributes.set_output_0(output);
 
     const GraphAttributes graphAttributes;
@@ -453,6 +461,24 @@ TEST_P(TestPointwiseNodeGenIndexOps, ValidWithZeroInputs)
     const auto error = node.pre_validate_node();
     EXPECT_EQ(error.code, ErrorCode::OK)
         << "Gen index operation " << static_cast<int>(_mode) << " should be valid with zero inputs";
+}
+
+TEST_P(TestPointwiseNodeGenIndexOps, ValidWithoutAxis)
+{
+    PointwiseAttributes attributes;
+    attributes.set_output_0(std::make_shared<TensorAttributes>());
+    attributes.set_mode(_mode);
+
+    auto outputTensor = attributes.get_output_0();
+    outputTensor->set_uid(1).set_name("OutputTensor").set_dim({2, 3, 4});
+
+    const GraphAttributes graphAttributes;
+    const PointwiseNode node(std::move(attributes), graphAttributes);
+
+    // As in cudnn-frontend, the axis is left to the backend, which rejects an unset one
+    const auto error = node.pre_validate_node();
+    EXPECT_EQ(error.code, ErrorCode::OK)
+        << "Gen index operation " << static_cast<int>(_mode) << " should be valid without an axis";
 }
 
 TEST_P(TestPointwiseNodeGenIndexOps, ValidWithSurplusFirstInput)
@@ -1146,6 +1172,7 @@ protected:
     std::shared_ptr<::testing::NiceMock<Mock_hipdnn_backend>> _mockBackend;
     std::array<char, 8> _fakeDescriptors{};
     size_t _nextDescriptor = 0;
+    std::set<hipdnnBackendAttributeName_t> _sentAttributes;
 
     void SetUp() override
     {
@@ -1163,7 +1190,14 @@ protected:
                 return HIPDNN_STATUS_SUCCESS;
             });
         ON_CALL(*_mockBackend, backendSetAttribute(_, _, _, _, _))
-            .WillByDefault(Return(HIPDNN_STATUS_SUCCESS));
+            .WillByDefault([this](hipdnnBackendDescriptor_t,
+                                  hipdnnBackendAttributeName_t name,
+                                  hipdnnBackendAttributeType_t,
+                                  int64_t,
+                                  const void*) {
+                _sentAttributes.insert(name);
+                return HIPDNN_STATUS_SUCCESS;
+            });
         ON_CALL(*_mockBackend, backendFinalize(_)).WillByDefault(Return(HIPDNN_STATUS_SUCCESS));
         ON_CALL(*_mockBackend, backendDestroyDescriptor(_))
             .WillByDefault(Return(HIPDNN_STATUS_SUCCESS));
@@ -1173,6 +1207,14 @@ protected:
     {
         hipdnn_frontend::detail::IHipdnnBackend::resetInstance();
         _mockBackend.reset();
+    }
+
+    Error createOperation(const PointwiseNode& node) const
+    {
+        std::unordered_map<int64_t, hipdnn_frontend::detail::ScopedHipdnnBackendDescriptor>
+            tensorDescs;
+        std::vector<hipdnn_frontend::detail::ScopedHipdnnBackendDescriptor> operations;
+        return node.create_operation(tensorDescs, operations);
     }
 };
 } // namespace
@@ -1352,4 +1394,85 @@ TEST_F(TestPointwiseNodeCreateOperation, IdentityWithThreeInputsLeavesBothSurplu
     EXPECT_EQ(operations.size(), 1u);
     EXPECT_NE(node.attributes.get_input_1(), nullptr);
     EXPECT_NE(node.attributes.get_input_2(), nullptr);
+}
+
+// As in cudnn-frontend, GEN_INDEX always sends its axis, -1 (rejected by the backend) when unset
+TEST_F(TestPointwiseNodeCreateOperation, GenIndexSendsItsAxisOrMinusOneWhenUnset)
+{
+    using ::testing::_;
+    using ::testing::AnyNumber;
+
+    for(const auto axis : {std::optional<int64_t>{}, std::optional<int64_t>{2}})
+    {
+        SCOPED_TRACE(axis ? "axis 2" : "unset axis");
+        auto node = makeNodeWithModeOperands(PointwiseMode::GEN_INDEX);
+        node.attributes.axis = axis;
+
+        EXPECT_CALL(*_mockBackend, backendSetAttribute(_, _, _, _, _)).Times(AnyNumber());
+        EXPECT_CALL(*_mockBackend,
+                    backendSetAttribute(_,
+                                        HIPDNN_ATTR_POINTWISE_AXIS,
+                                        HIPDNN_TYPE_INT64,
+                                        1,
+                                        hipdnn_frontend::test::pointsToScalar(axis.value_or(-1))))
+            .Times(1);
+
+        const auto error = createOperation(node);
+
+        EXPECT_TRUE(error.is_good()) << error.get_message();
+        ::testing::Mock::VerifyAndClearExpectations(_mockBackend.get());
+    }
+}
+
+// As in cudnn-frontend, only the parameters of the node's mode are sent, whatever else is set
+TEST_F(TestPointwiseNodeCreateOperation, OnlyTheParametersOfTheNodesModeAreSent)
+{
+    using Attributes = std::set<hipdnnBackendAttributeName_t>;
+    const Attributes relu = {HIPDNN_ATTR_POINTWISE_RELU_LOWER_CLIP,
+                             HIPDNN_ATTR_POINTWISE_RELU_UPPER_CLIP,
+                             HIPDNN_ATTR_POINTWISE_RELU_LOWER_CLIP_SLOPE};
+    const Attributes swish = {HIPDNN_ATTR_POINTWISE_SWISH_BETA};
+    const Attributes elu = {HIPDNN_ATTR_POINTWISE_ELU_ALPHA};
+    const Attributes softplus = {HIPDNN_ATTR_POINTWISE_SOFTPLUS_BETA};
+    const Attributes axis = {HIPDNN_ATTR_POINTWISE_AXIS};
+    const std::vector<std::pair<PointwiseMode, Attributes>> cases
+        = {{PointwiseMode::ADD, {}},
+           {PointwiseMode::EXP, {}},
+           {PointwiseMode::RELU_FWD, relu},
+           {PointwiseMode::RELU_BWD, relu},
+           {PointwiseMode::SWISH_FWD, swish},
+           {PointwiseMode::SWISH_BWD, swish},
+           {PointwiseMode::ELU_FWD, elu},
+           {PointwiseMode::ELU_BWD, elu},
+           {PointwiseMode::SOFTPLUS_FWD, softplus},
+           {PointwiseMode::SOFTPLUS_BWD, softplus},
+           {PointwiseMode::GEN_INDEX, axis}};
+
+    for(const auto& [mode, expected] : cases)
+    {
+        SCOPED_TRACE(to_string(mode));
+        auto node = makeNodeWithModeOperands(mode);
+        node.attributes.set_relu_lower_clip(0.5f)
+            .set_relu_upper_clip(6.0f)
+            .set_relu_lower_clip_slope(0.1f)
+            .set_swish_beta(2.0f)
+            .set_elu_alpha(2.0f)
+            .set_softplus_beta(2.0f)
+            .set_axis(0);
+
+        _sentAttributes.clear();
+        const auto error = createOperation(node);
+
+        ASSERT_TRUE(error.is_good()) << error.get_message();
+        for(const auto name : {HIPDNN_ATTR_POINTWISE_RELU_LOWER_CLIP,
+                               HIPDNN_ATTR_POINTWISE_RELU_UPPER_CLIP,
+                               HIPDNN_ATTR_POINTWISE_RELU_LOWER_CLIP_SLOPE,
+                               HIPDNN_ATTR_POINTWISE_SWISH_BETA,
+                               HIPDNN_ATTR_POINTWISE_ELU_ALPHA,
+                               HIPDNN_ATTR_POINTWISE_SOFTPLUS_BETA,
+                               HIPDNN_ATTR_POINTWISE_AXIS})
+        {
+            EXPECT_EQ(_sentAttributes.count(name), expected.count(name)) << "attribute " << name;
+        }
+    }
 }

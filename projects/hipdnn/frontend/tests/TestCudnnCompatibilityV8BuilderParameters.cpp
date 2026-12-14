@@ -530,11 +530,6 @@ TEST_F(TestCudnnCompatibilityV8BuilderParameters, PointwiseDefaultParametersElid
          DataType_t::FLOAT,
          [](fe::PointWiseDescBuilder&) {},
          {HIPDNN_ATTR_POINTWISE_SOFTPLUS_BETA}},
-        {"gen index",
-         PointwiseMode_t::GEN_INDEX,
-         DataType_t::FLOAT,
-         [](fe::PointWiseDescBuilder&) {},
-         {HIPDNN_ATTR_POINTWISE_AXIS}},
     };
     for(const Case& c : cases)
     {

@@ -221,13 +221,14 @@ struct BinaryOp<POINTWISE_BINARY_OP_CMP_EQ, ComputeType, OutputType>
         // would make large values compare equal.
         if constexpr(__is_integral(X0) && __is_integral(X1))
         {
-            return static_cast<OutputType>(static_cast<long long>(x0) > static_cast<long long>(x1));
+            return static_cast<OutputType>(static_cast<long long>(x0)
+                                           == static_cast<long long>(x1));
         }
         else
         {
             ComputeType x0Compute = static_cast<ComputeType>(x0);
             ComputeType x1Compute = static_cast<ComputeType>(x1);
-            return static_cast<OutputType>(x0 == x1);
+            return static_cast<OutputType>(x0Compute == x1Compute);
         }
     }
 };
@@ -245,13 +246,14 @@ struct BinaryOp<POINTWISE_BINARY_OP_CMP_GE, ComputeType, OutputType>
         // would make large values compare equal.
         if constexpr(__is_integral(X0) && __is_integral(X1))
         {
-            return static_cast<OutputType>(static_cast<long long>(x0) > static_cast<long long>(x1));
+            return static_cast<OutputType>(static_cast<long long>(x0)
+                                           >= static_cast<long long>(x1));
         }
         else
         {
             ComputeType x0Compute = static_cast<ComputeType>(x0);
             ComputeType x1Compute = static_cast<ComputeType>(x1);
-            return static_cast<OutputType>(x0 >= x1);
+            return static_cast<OutputType>(x0Compute >= x1Compute);
         }
     }
 };
@@ -269,13 +271,14 @@ struct BinaryOp<POINTWISE_BINARY_OP_CMP_LE, ComputeType, OutputType>
         // would make large values compare equal.
         if constexpr(__is_integral(X0) && __is_integral(X1))
         {
-            return static_cast<OutputType>(static_cast<long long>(x0) > static_cast<long long>(x1));
+            return static_cast<OutputType>(static_cast<long long>(x0)
+                                           <= static_cast<long long>(x1));
         }
         else
         {
             ComputeType x0Compute = static_cast<ComputeType>(x0);
             ComputeType x1Compute = static_cast<ComputeType>(x1);
-            return static_cast<OutputType>(x0 <= x1);
+            return static_cast<OutputType>(x0Compute <= x1Compute);
         }
     }
 };
@@ -293,13 +296,13 @@ struct BinaryOp<POINTWISE_BINARY_OP_CMP_LT, ComputeType, OutputType>
         // would make large values compare equal.
         if constexpr(__is_integral(X0) && __is_integral(X1))
         {
-            return static_cast<OutputType>(static_cast<long long>(x0) > static_cast<long long>(x1));
+            return static_cast<OutputType>(static_cast<long long>(x0) < static_cast<long long>(x1));
         }
         else
         {
             ComputeType x0Compute = static_cast<ComputeType>(x0);
             ComputeType x1Compute = static_cast<ComputeType>(x1);
-            return static_cast<OutputType>(x0 < x1);
+            return static_cast<OutputType>(x0Compute < x1Compute);
         }
     }
 };
@@ -317,13 +320,14 @@ struct BinaryOp<POINTWISE_BINARY_OP_CMP_NEQ, ComputeType, OutputType>
         // would make large values compare equal.
         if constexpr(__is_integral(X0) && __is_integral(X1))
         {
-            return static_cast<OutputType>(static_cast<long long>(x0) > static_cast<long long>(x1));
+            return static_cast<OutputType>(static_cast<long long>(x0)
+                                           != static_cast<long long>(x1));
         }
         else
         {
             ComputeType x0Compute = static_cast<ComputeType>(x0);
             ComputeType x1Compute = static_cast<ComputeType>(x1);
-            return static_cast<OutputType>(x0 != x1);
+            return static_cast<OutputType>(x0Compute != x1Compute);
         }
     }
 };
@@ -351,7 +355,8 @@ struct BinaryOp<POINTWISE_BINARY_OP_LOGICAL_AND, ComputeType, OutputType>
     {
         bool x0Bool = toBool(x0);
         bool x1Bool = toBool(x1);
-        return static_cast<OutputType>(x0Bool & x1Bool);
+        bool result = x0Bool & x1Bool;
+        return static_cast<OutputType>(result);
     }
 };
 
@@ -365,7 +370,8 @@ struct BinaryOp<POINTWISE_BINARY_OP_LOGICAL_OR, ComputeType, OutputType>
     {
         bool x0Bool = toBool(x0);
         bool x1Bool = toBool(x1);
-        return static_cast<OutputType>(x0Bool | x1Bool);
+        bool result = x0Bool | x1Bool;
+        return static_cast<OutputType>(result);
     }
 };
 
@@ -382,8 +388,10 @@ struct BinaryOp<POINTWISE_BINARY_OP_GELU_BWD, ComputeType, OutputType>
         ComputeType dyCompute = static_cast<ComputeType>(dy);
         ComputeType xCompute = static_cast<ComputeType>(x);
 
+        // erfc is evaluated in double, as on the CPU.
         ComputeType cdf = static_cast<ComputeType>(0.5)
-                          * math::erfc(-xCompute / math::sqrt(static_cast<ComputeType>(2.0)));
+                          * static_cast<ComputeType>(
+                              math::erfc(-static_cast<double>(xCompute) / math::sqrt(2.0)));
         ComputeType pdf
             = math::exp(static_cast<ComputeType>(-0.5) * xCompute * xCompute) * s_kInvSqrt2Pi;
         return static_cast<OutputType>(dyCompute * (cdf + xCompute * pdf));
@@ -421,7 +429,7 @@ struct BinaryOp<POINTWISE_BINARY_OP_GELU_APPROX_TANH_BWD, ComputeType, OutputTyp
 template <typename ComputeType, typename OutputType>
 struct BinaryOp<POINTWISE_BINARY_OP_SWISH_BWD, ComputeType, OutputType>
 {
-    ComputeType _beta;
+    const ComputeType _beta;
 
     __device__ BinaryOp(float, float, float, float beta, float, float)
         : _beta(beta)

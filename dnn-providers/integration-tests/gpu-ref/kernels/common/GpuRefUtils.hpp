@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "GpuRefTypes.h"
+
 template <typename T>
 struct NumericLimits;
 
@@ -32,6 +34,24 @@ struct NumericLimits<__bf16>
 {
     static constexpr __bf16 maxVal = static_cast<__bf16>(0x1.fep+127);
     static constexpr __bf16 minVal = static_cast<__bf16>(-0x1.fep+127);
+};
+
+template <>
+struct NumericLimits<gpu_ref::GpuRefFp8E4M3>
+{
+    static constexpr unsigned char maxValData = 0x7eu;
+    static constexpr unsigned char minValData = 0xfeu;
+    static constexpr gpu_ref::GpuRefFp8E4M3 maxVal{maxValData};
+    static constexpr gpu_ref::GpuRefFp8E4M3 minVal{minValData};
+};
+
+template <>
+struct NumericLimits<gpu_ref::GpuRefFp8E5M2>
+{
+    static constexpr unsigned char maxValData = 0x7bu;
+    static constexpr unsigned char minValData = 0xfbu;
+    static constexpr gpu_ref::GpuRefFp8E5M2 maxVal{maxValData};
+    static constexpr gpu_ref::GpuRefFp8E5M2 minVal{minValData};
 };
 
 // --- Math function overloads ---
@@ -267,6 +287,177 @@ static __forceinline__ __device__ __bf16 erf(__bf16 x)
 static __forceinline__ __device__ __bf16 erfc(__bf16 x)
 {
     return static_cast<__bf16>(erfc(static_cast<float>(x)));
+}
+
+// Fp8_e4m3
+
+static __forceinline__ __device__ gpu_ref::GpuRefFp8E4M3 sqrt(gpu_ref::GpuRefFp8E4M3 x)
+{
+    return static_cast<gpu_ref::GpuRefFp8E4M3>(sqrt(static_cast<float>(x)));
+}
+
+static __forceinline__ __device__ gpu_ref::GpuRefFp8E4M3 exp(gpu_ref::GpuRefFp8E4M3 x)
+{
+    return static_cast<gpu_ref::GpuRefFp8E4M3>(exp(static_cast<float>(x)));
+}
+
+static __forceinline__ __device__ gpu_ref::GpuRefFp8E4M3 log(gpu_ref::GpuRefFp8E4M3 x)
+{
+    return static_cast<gpu_ref::GpuRefFp8E4M3>(log(static_cast<float>(x)));
+}
+
+static __forceinline__ __device__ gpu_ref::GpuRefFp8E4M3 sin(gpu_ref::GpuRefFp8E4M3 x)
+{
+    return static_cast<gpu_ref::GpuRefFp8E4M3>(sin(static_cast<float>(x)));
+}
+
+static __forceinline__ __device__ gpu_ref::GpuRefFp8E4M3 cos(gpu_ref::GpuRefFp8E4M3 x)
+{
+    return static_cast<gpu_ref::GpuRefFp8E4M3>(cos(static_cast<float>(x)));
+}
+
+static __forceinline__ __device__ gpu_ref::GpuRefFp8E4M3 tan(gpu_ref::GpuRefFp8E4M3 x)
+{
+    return static_cast<gpu_ref::GpuRefFp8E4M3>(tan(static_cast<float>(x)));
+}
+
+static __forceinline__ __device__ gpu_ref::GpuRefFp8E4M3 tanh(gpu_ref::GpuRefFp8E4M3 x)
+{
+    return static_cast<gpu_ref::GpuRefFp8E4M3>(tanh(static_cast<float>(x)));
+}
+
+static __forceinline__ __device__ gpu_ref::GpuRefFp8E4M3 ceil(gpu_ref::GpuRefFp8E4M3 x)
+{
+    return static_cast<gpu_ref::GpuRefFp8E4M3>(ceil(static_cast<float>(x)));
+}
+
+static __forceinline__ __device__ gpu_ref::GpuRefFp8E4M3 floor(gpu_ref::GpuRefFp8E4M3 x)
+{
+    return static_cast<gpu_ref::GpuRefFp8E4M3>(floor(static_cast<float>(x)));
+}
+
+static __forceinline__ __device__ gpu_ref::GpuRefFp8E4M3 erf(gpu_ref::GpuRefFp8E4M3 x)
+{
+    return static_cast<gpu_ref::GpuRefFp8E4M3>(erf(static_cast<float>(x)));
+}
+
+static __forceinline__ __device__ gpu_ref::GpuRefFp8E4M3 erfc(gpu_ref::GpuRefFp8E4M3 x)
+{
+    return static_cast<gpu_ref::GpuRefFp8E4M3>(erfc(static_cast<float>(x)));
+}
+
+// Fp8_e5m2
+
+static __forceinline__ __device__ gpu_ref::GpuRefFp8E5M2 sqrt(gpu_ref::GpuRefFp8E5M2 x)
+{
+    return static_cast<gpu_ref::GpuRefFp8E5M2>(sqrt(static_cast<float>(x)));
+}
+
+static __forceinline__ __device__ gpu_ref::GpuRefFp8E5M2 exp(gpu_ref::GpuRefFp8E5M2 x)
+{
+    return static_cast<gpu_ref::GpuRefFp8E5M2>(exp(static_cast<float>(x)));
+}
+
+static __forceinline__ __device__ gpu_ref::GpuRefFp8E5M2 log(gpu_ref::GpuRefFp8E5M2 x)
+{
+    return static_cast<gpu_ref::GpuRefFp8E5M2>(log(static_cast<float>(x)));
+}
+
+static __forceinline__ __device__ gpu_ref::GpuRefFp8E5M2 sin(gpu_ref::GpuRefFp8E5M2 x)
+{
+    return static_cast<gpu_ref::GpuRefFp8E5M2>(sin(static_cast<float>(x)));
+}
+
+static __forceinline__ __device__ gpu_ref::GpuRefFp8E5M2 cos(gpu_ref::GpuRefFp8E5M2 x)
+{
+    return static_cast<gpu_ref::GpuRefFp8E5M2>(cos(static_cast<float>(x)));
+}
+
+static __forceinline__ __device__ gpu_ref::GpuRefFp8E5M2 tan(gpu_ref::GpuRefFp8E5M2 x)
+{
+    return static_cast<gpu_ref::GpuRefFp8E5M2>(tan(static_cast<float>(x)));
+}
+
+static __forceinline__ __device__ gpu_ref::GpuRefFp8E5M2 tanh(gpu_ref::GpuRefFp8E5M2 x)
+{
+    return static_cast<gpu_ref::GpuRefFp8E5M2>(tanh(static_cast<float>(x)));
+}
+
+static __forceinline__ __device__ gpu_ref::GpuRefFp8E5M2 ceil(gpu_ref::GpuRefFp8E5M2 x)
+{
+    return static_cast<gpu_ref::GpuRefFp8E5M2>(ceil(static_cast<float>(x)));
+}
+
+static __forceinline__ __device__ gpu_ref::GpuRefFp8E5M2 floor(gpu_ref::GpuRefFp8E5M2 x)
+{
+    return static_cast<gpu_ref::GpuRefFp8E5M2>(floor(static_cast<float>(x)));
+}
+
+static __forceinline__ __device__ gpu_ref::GpuRefFp8E5M2 erf(gpu_ref::GpuRefFp8E5M2 x)
+{
+    return static_cast<gpu_ref::GpuRefFp8E5M2>(erf(static_cast<float>(x)));
+}
+
+static __forceinline__ __device__ gpu_ref::GpuRefFp8E5M2 erfc(gpu_ref::GpuRefFp8E5M2 x)
+{
+    return static_cast<gpu_ref::GpuRefFp8E5M2>(erfc(static_cast<float>(x)));
+}
+
+// Int32 (via double instead of float to match the C++ standard library on the host)
+
+static __forceinline__ __device__ int sqrt(int x)
+{
+    return static_cast<int>(sqrt(static_cast<double>(x)));
+}
+
+static __forceinline__ __device__ int exp(int x)
+{
+    return static_cast<int>(exp(static_cast<double>(x)));
+}
+
+static __forceinline__ __device__ int log(int x)
+{
+    return static_cast<int>(log(static_cast<double>(x)));
+}
+
+static __forceinline__ __device__ int sin(int x)
+{
+    return static_cast<int>(sin(static_cast<double>(x)));
+}
+
+static __forceinline__ __device__ int cos(int x)
+{
+    return static_cast<int>(cos(static_cast<double>(x)));
+}
+
+static __forceinline__ __device__ int tan(int x)
+{
+    return static_cast<int>(tan(static_cast<double>(x)));
+}
+
+static __forceinline__ __device__ int tanh(int x)
+{
+    return static_cast<int>(tanh(static_cast<double>(x)));
+}
+
+static __forceinline__ __device__ int ceil(int x)
+{
+    return x;
+}
+
+static __forceinline__ __device__ int floor(int x)
+{
+    return x;
+}
+
+static __forceinline__ __device__ int erf(int x)
+{
+    return static_cast<int>(erf(static_cast<double>(x)));
+}
+
+static __forceinline__ __device__ int erfc(int x)
+{
+    return static_cast<int>(erfc(static_cast<double>(x)));
 }
 
 } // namespace math

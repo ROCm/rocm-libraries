@@ -132,6 +132,22 @@ TEST_F(TestPointwiseOperationDescriptor, FinalizeWithRequiredAttributes)
     ASSERT_TRUE(getDescriptor()->isFinalized());
 }
 
+TEST_F(TestPointwiseOperationDescriptor, FinalizeGenIndexWithRequiredAttributes)
+{
+    setTensors();
+
+    auto computeType = HIPDNN_DATA_INT32;
+    getDescriptor()->setAttribute(
+        HIPDNN_ATTR_POINTWISE_MATH_PREC, HIPDNN_TYPE_DATA_TYPE, 1, &computeType);
+    auto operation = HIPDNN_POINTWISE_GEN_INDEX;
+    getDescriptor()->setAttribute(
+        HIPDNN_ATTR_POINTWISE_MODE, HIPDNN_TYPE_POINTWISE_MODE, 1, &operation);
+    int64_t axis = 1;
+    getDescriptor()->setAttribute(HIPDNN_ATTR_POINTWISE_AXIS, HIPDNN_TYPE_INT64, 1, &axis);
+    ASSERT_NO_THROW(getDescriptor()->finalize());
+    ASSERT_TRUE(getDescriptor()->isFinalized());
+}
+
 TEST_F(TestPointwiseOperationDescriptor, FinalizeFailsWithoutIn0Tensor)
 {
     const auto desc = getDescriptor();
@@ -177,6 +193,68 @@ TEST_F(TestPointwiseOperationDescriptor, FinalizeFailsWithoutPointwiseMode)
         HIPDNN_ATTR_POINTWISE_MATH_PREC, HIPDNN_TYPE_DATA_TYPE, 1, &computeType);
     ASSERT_THROW_HIPDNN_STATUS(getDescriptor()->finalize(), HIPDNN_STATUS_BAD_PARAM);
 }
+
+TEST_F(TestPointwiseOperationDescriptor, FinalizeGenIndexFailsWithoutAxis)
+{
+    setTensors();
+
+    auto computeType = HIPDNN_DATA_INT32;
+    getDescriptor()->setAttribute(
+        HIPDNN_ATTR_POINTWISE_MATH_PREC, HIPDNN_TYPE_DATA_TYPE, 1, &computeType);
+    auto operation = HIPDNN_POINTWISE_GEN_INDEX;
+    getDescriptor()->setAttribute(
+        HIPDNN_ATTR_POINTWISE_MODE, HIPDNN_TYPE_POINTWISE_MODE, 1, &operation);
+    ASSERT_THROW_HIPDNN_STATUS(getDescriptor()->finalize(), HIPDNN_STATUS_BAD_PARAM);
+}
+
+// The axis of GEN_INDEX is 0 to rank - 1 of the output
+struct GenIndexAxisParam
+{
+    int64_t axis;
+    bool valid;
+    const char* name;
+};
+
+class TestPointwiseOperationDescriptorGenIndexAxis
+    : public TestPointwiseOperationDescriptor,
+      public ::testing::WithParamInterface<GenIndexAxisParam>
+{
+};
+
+TEST_P(TestPointwiseOperationDescriptorGenIndexAxis, FinalizeChecksAxisAgainstOutputRank)
+{
+    setTensors();
+
+    auto computeType = HIPDNN_DATA_INT32;
+    getDescriptor()->setAttribute(
+        HIPDNN_ATTR_POINTWISE_MATH_PREC, HIPDNN_TYPE_DATA_TYPE, 1, &computeType);
+    auto operation = HIPDNN_POINTWISE_GEN_INDEX;
+    getDescriptor()->setAttribute(
+        HIPDNN_ATTR_POINTWISE_MODE, HIPDNN_TYPE_POINTWISE_MODE, 1, &operation);
+    auto axis = GetParam().axis;
+    getDescriptor()->setAttribute(HIPDNN_ATTR_POINTWISE_AXIS, HIPDNN_TYPE_INT64, 1, &axis);
+
+    if(GetParam().valid)
+    {
+        ASSERT_NO_THROW(getDescriptor()->finalize());
+    }
+    else
+    {
+        ASSERT_THROW_HIPDNN_STATUS(getDescriptor()->finalize(), HIPDNN_STATUS_BAD_PARAM);
+    }
+}
+
+constexpr auto K_PW_TENSOR_RANK = static_cast<int64_t>(K_PW_TENSOR_DIMS.size());
+
+INSTANTIATE_TEST_SUITE_P(Axes,
+                         TestPointwiseOperationDescriptorGenIndexAxis,
+                         ::testing::Values(GenIndexAxisParam{0, true, "First"},
+                                           GenIndexAxisParam{K_PW_TENSOR_RANK - 1, true, "Last"},
+                                           GenIndexAxisParam{-1, false, "Negative"},
+                                           GenIndexAxisParam{K_PW_TENSOR_RANK, false, "Rank"}),
+                         [](const ::testing::TestParamInfo<GenIndexAxisParam>& info) {
+                             return std::string(info.param.name);
+                         });
 
 // =============================================================================
 // SetAttribute Tests - Tensor Descriptors

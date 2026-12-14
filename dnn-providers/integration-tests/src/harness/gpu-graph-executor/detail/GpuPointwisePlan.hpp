@@ -214,7 +214,10 @@ public:
                 output.strides,
                 _params.reluLowerClip.value_or(0.0f),
                 _params.reluUpperClip.value_or(std::numeric_limits<float>::max()),
-                _params.reluLowerSlope.value_or(0.0f));
+                _params.reluLowerSlope.value_or(0.0f),
+                _params.swishBeta.value_or(1.0f),
+                _params.eluAlpha.value_or(1.0f),
+                _params.softplusBeta.value_or(1.0f));
             return;
         }
         case 3:
@@ -329,8 +332,9 @@ public:
             return false;
         }
 
-        // Reject if any operand is runtime pass-by-value; the plan cannot resolve a PBV host scalar.
-        return !anyOperandIsRuntimePassByValue(tensorMap, operandUids);
+        // Reject if any operand is pass-by-value, baked or runtime; the plan reads every operand
+        // from a device buffer.
+        return !anyOperandIsPassByValue(tensorMap, operandUids);
     }
 
     std::unique_ptr<IGpuGraphNodePlanExecutor>

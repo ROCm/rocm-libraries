@@ -6770,7 +6770,7 @@ public:
      *
      * @param attributes Configuration specifying the pointwise mode and any
      *        mode-specific parameters (e.g., axis)
-     * @return out0: Output tensor (same shape as in0)
+     * @return out0: Output tensor
      *
      * @see hipdnn_frontend::graph::PointwiseAttributes, hipdnn_frontend::PointwiseMode
      */

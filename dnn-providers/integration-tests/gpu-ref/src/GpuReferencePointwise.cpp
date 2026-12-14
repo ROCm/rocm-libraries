@@ -274,9 +274,6 @@ void GpuReferencePointwise::launchBinary(
     case hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::LOGICAL_OR:
         opCode = detail::POINTWISE_BINARY_OP_LOGICAL_OR;
         break;
-    case hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::LOGICAL_NOT:
-        opCode = detail::POINTWISE_UNARY_OP_LOGICAL_NOT;
-        break;
     case hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::GELU_BWD:
         opCode = detail::POINTWISE_BINARY_OP_GELU_BWD;
         break;
@@ -489,7 +486,10 @@ void GpuReferencePointwise::computeBinary(
     const std::vector<int64_t>& outputStrides,
     const float lowerClip,
     const float upperClip,
-    const float lowerSlope)
+    const float lowerSlope,
+    const float swishBeta,
+    const float eluAlpha,
+    const float softplusBeta)
 {
     checkLaunch(outputDims, {&input0Dims, &input1Dims});
     checkComputeType(computeType);
@@ -510,7 +510,10 @@ void GpuReferencePointwise::computeBinary(
                  defines,
                  lowerClip,
                  upperClip,
-                 lowerSlope);
+                 lowerSlope,
+                 swishBeta,
+                 eluAlpha,
+                 softplusBeta);
 }
 
 void GpuReferencePointwise::computeTernary(

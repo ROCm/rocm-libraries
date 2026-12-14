@@ -12,6 +12,8 @@ using namespace hipdnn_data_sdk::utilities;
 using namespace hipdnn_gpu_ref::common;
 using HalfType = hipdnn_data_sdk::types::half;
 using BFloat16Type = hipdnn_data_sdk::types::bfloat16;
+using Fp8E4M3Type = hipdnn_data_sdk::types::fp8_e4m3;
+using Fp8E5M2Type = hipdnn_data_sdk::types::fp8_e5m2;
 
 #if defined(USE_ROCRAND)
 #define SKIP_IF_NO_ROCRAND() (void)0
@@ -114,6 +116,75 @@ TEST(TestFillTensorWithRandomValues, BFloat16ValuesAreWithinRange)
         EXPECT_FALSE(std::isinf(value));
         EXPECT_GE(value, -1.0f);
         EXPECT_LE(value, 10.0f);
+    }
+}
+
+TEST(TestFillTensorWithRandomValues, Fp8E4M3ValuesAreWithinRange)
+{
+    SKIP_IF_NO_ROCRAND();
+    SKIP_IF_NO_DEVICES();
+
+    Tensor<Fp8E4M3Type> tensor({10, 10, 100, 100});
+    gpu_fp_reference_tensor::fillWithRandomValues<Fp8E4M3Type>(
+        tensor, static_cast<Fp8E4M3Type>(-1.0f), static_cast<Fp8E4M3Type>(10.0f), 42);
+
+    // Single non-const access to trigger migration as, despite a comment claiming otherwise, MigratableMemory cannot migrate via a const access
+    tensor.memory().hostData();
+
+    const auto* data = static_cast<const Fp8E4M3Type*>(tensor.rawHostData());
+    const auto count = tensor.elementSpace();
+    for(size_t i = 0; i < count; ++i)
+    {
+        const auto value = static_cast<float>(data[i]);
+        EXPECT_FALSE(std::isnan(value));
+        EXPECT_FALSE(std::isinf(value));
+        EXPECT_GE(value, -1.0f);
+        EXPECT_LE(value, 10.0f);
+    }
+}
+
+TEST(TestFillTensorWithRandomValues, Fp8E5M2ValuesAreWithinRange)
+{
+    SKIP_IF_NO_ROCRAND();
+    SKIP_IF_NO_DEVICES();
+
+    Tensor<Fp8E5M2Type> tensor({10, 10, 100, 100});
+    gpu_fp_reference_tensor::fillWithRandomValues<Fp8E5M2Type>(
+        tensor, static_cast<Fp8E5M2Type>(-1.0f), static_cast<Fp8E5M2Type>(10.0f), 42);
+
+    // Single non-const access to trigger migration as, despite a comment claiming otherwise, MigratableMemory cannot migrate via a const access
+    tensor.memory().hostData();
+
+    const auto* data = static_cast<const Fp8E5M2Type*>(tensor.rawHostData());
+    const auto count = tensor.elementSpace();
+    for(size_t i = 0; i < count; ++i)
+    {
+        const auto value = static_cast<float>(data[i]);
+        EXPECT_FALSE(std::isnan(value));
+        EXPECT_FALSE(std::isinf(value));
+        EXPECT_GE(value, -1.0f);
+        EXPECT_LE(value, 10.0f);
+    }
+}
+
+TEST(TestFillTensorWithRandomValues, IntValuesAreWithinRange)
+{
+    SKIP_IF_NO_ROCRAND();
+    SKIP_IF_NO_DEVICES();
+
+    Tensor<int> tensor({10, 10, 100, 100});
+    gpu_fp_reference_tensor::fillWithRandomValues<int>(tensor, -10, 20, 42);
+
+    // Single non-const access to trigger migration as, despite a comment claiming otherwise, MigratableMemory cannot migrate via a const access
+    tensor.memory().hostData();
+
+    const auto* data = static_cast<const int*>(tensor.rawHostData());
+    const auto count = tensor.elementSpace();
+    for(size_t i = 0; i < count; ++i)
+    {
+        const auto value = data[i];
+        EXPECT_GE(value, -10);
+        EXPECT_LE(value, 20);
     }
 }
 

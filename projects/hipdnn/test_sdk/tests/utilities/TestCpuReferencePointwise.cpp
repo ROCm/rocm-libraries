@@ -3836,11 +3836,11 @@ TEST(TestCpuReferencePointwiseLogical, NumericInputsAreTrueWhenNonZero)
 
 // --- GEN_INDEX error cases ---
 
-TEST(TestCpuReferencePointwiseGenIndex, Int64OutputAndAxisValidation)
+TEST(TestCpuReferencePointwiseGenIndex, Int32OutputAndAxisValidation)
 {
-    Tensor<int64_t> output({2, 3, 4});
+    Tensor<int32_t> output({2, 3, 4});
 
-    CpuReferencePointwiseImpl<int64_t, double>::pointwiseCompute(
+    CpuReferencePointwiseImpl<int32_t, double>::pointwiseCompute(
         PointwiseMode::GEN_INDEX, output, static_cast<int>(1));
     for(int64_t i = 0; i < 2; ++i)
     {
@@ -3848,18 +3848,18 @@ TEST(TestCpuReferencePointwiseGenIndex, Int64OutputAndAxisValidation)
         {
             for(int64_t k = 0; k < 4; ++k)
             {
-                EXPECT_EQ(output.getHostValue(i, j, k), static_cast<int64_t>(j));
+                EXPECT_EQ(output.getHostValue(i, j, k), static_cast<int32_t>(j));
             }
         }
     }
 
-    EXPECT_THROW((CpuReferencePointwiseImpl<int64_t, double>::pointwiseCompute(
+    EXPECT_THROW((CpuReferencePointwiseImpl<int32_t, double>::pointwiseCompute(
                      PointwiseMode::GEN_INDEX, output, static_cast<int64_t>(3))),
                  std::runtime_error);
-    EXPECT_THROW((CpuReferencePointwiseImpl<int64_t, double>::pointwiseCompute(
+    EXPECT_THROW((CpuReferencePointwiseImpl<int32_t, double>::pointwiseCompute(
                      PointwiseMode::GEN_INDEX, output, static_cast<int64_t>(-1))),
                  std::runtime_error);
-    EXPECT_THROW((CpuReferencePointwiseImpl<int64_t, double>::pointwiseCompute(
+    EXPECT_THROW((CpuReferencePointwiseImpl<int32_t, double>::pointwiseCompute(
                      PointwiseMode::EXP, output, static_cast<int64_t>(1))),
                  std::runtime_error);
 }
