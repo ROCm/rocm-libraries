@@ -75,6 +75,39 @@ def test_shadow_init_waits_for_lds_accumulators_on_early_exit(
     else:
         assert "s_waitcnt" not in asm
 
+@pytest.mark.parametrize("shadow_init, expect_wait", [(0, True), (1, True), (2, False)])
+def test_init_c_waits_for_lds_accumulators_outside_shadow(monkeypatch, shadow_init, expect_wait):
+    kw = KernelWriterAssembly("", "")
+    kw.version = (9, 4, 2)
+    monkeypatch.setitem(globalParameters, "AsmCaps", {kw.version: {"v_mov_b64": True}})
+    kw.doShadowInit = shadow_init
+    kw.useInitAccVgprOpt = False
+    kw.LdsOOB = 0x80000000
+    kw.startVgprValuC = 0
+    kw.numVgprValuC = 4
+    kw.startVgprValuA = 4
+    kw.lastValuAB = 4
+    kw.totalAgprs = 0
+    kw.vgprPool = RegisterPool(5, "v", defaultPreventOverflow=False, printRP=0)
+    kw.vgprPool.add(0, 5, "tmp")
+    kw.agprPool = RegisterPool(0, "a", defaultPreventOverflow=False, printRP=0)
+    kernel = {
+        "StoreCInUnroll": False,
+        "LdsInitCVgprs": True,
+        "EnableMatrixInstruction": True,
+        "MIArchVgpr": True,
+        "PersistentKernel": 0,
+    }
+
+    asm = kw.initC(kernel)
+
+    assert asm.count("_ds_load_b64") == 2
+    if expect_wait:
+        assert "s_waitcnt lgkmcnt(0)" in asm
+        assert asm.rindex("_ds_load_b64") < asm.index("s_waitcnt lgkmcnt(0)")
+    else:
+        assert "s_waitcnt" not in asm
+
 def test_gfx12_compatibility_checks_do_not_apply_to_future_isa():
     kw = KernelWriterAssembly("","")
     kw.version = (13, 0, 0)
