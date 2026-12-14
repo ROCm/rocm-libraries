@@ -6,8 +6,9 @@
 // row and the per-op default, and where the dynamic tolerance gets the maximum of the reference.
 //
 // A failing comparison prints the atol and rtol it graded with, so the tests read the tolerance
-// the harness handed to the comparison from that report. The engine writes 0 to every output and
-// the reference writes a constant per output, so every comparison fails and names its tolerance.
+// the harness handed to the comparison from that report. The reference writes a constant per output
+// and the engine writes 0, or the value a test gives for an output, so a comparison fails and names
+// its tolerance whenever the engine value is outside it.
 // The band function is covered in TestSdpaBwdDynamicTolerance.cpp: the tests here take the band
 // of the library table from it and check which maximum and which type the harness gave it.
 
@@ -19,6 +20,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <optional>
 #include <regex>
@@ -240,19 +242,24 @@ protected:
         return fixtures::loadWrittenBundle(dir, name);
     }
 
-    // Runs the bundle with an engine that writes 0 to every output and a reference that writes
-    // the constant of each output.
+    // Runs the bundle with an engine that writes 0 to every output, or the value given for the
+    // uid, and a reference that writes the constant of each output.
     Graded grade(const RawBwdSpec& spec,
                  const std::vector<Output>& outputs,
-                 const nlohmann::json& metadata)
+                 const nlohmann::json& metadata,
+                 const std::map<int64_t, float>& engineValues = {})
     {
         using ::testing::_;
         support::engineWrites(
             _mocks.engineRunner,
-            [outputs](VariantPack& pack, float value) {
+            [outputs, engineValues](VariantPack& pack, float value) {
                 for(const auto& output : outputs)
                 {
-                    writeConstant(pack.at(output.uid), output.elements, output.type, value);
+                    const auto given = engineValues.find(output.uid);
+                    writeConstant(pack.at(output.uid),
+                                  output.elements,
+                                  output.type,
+                                  given != engineValues.end() ? given->second : value);
                 }
             },
             0.0f);
@@ -381,6 +388,52 @@ TEST_F(TestSdpaBwdToleranceGradingFixture, TwoNodeGraphKeepsTheFlatDefault)
         {
             expectReported(graded, output.uid, flatDefaultOf(type), flatDefaultOf(type));
         }
+    }
+}
+
+// The per-op default of an output is the default of the type of that output: a graph of float
+// gradients with a bfloat16 dBias grades dBias with the bfloat16 default and the other outputs
+// with the float default. The second node makes the dynamic rule refuse the graph. The reference
+// is 0 everywhere, so an engine value is the whole difference.
+TEST_F(TestSdpaBwdToleranceGradingFixture, FlatDefaultIsTakenFromTheTypeOfEachOutput)
+{
+    RawBwdSpec spec;
+    spec.io = DataType::FLOAT;
+    spec.dBiasType = DataType::BFLOAT16;
+    spec.extraNode = true;
+    auto outputs = gradientOutputs(spec);
+    outputs.push_back({DQ2_UID, DQ_ELEMS, DataType::FLOAT, 0.0f});
+    outputs.push_back({DK2_UID, DKV_ELEMS, DataType::FLOAT, 0.0f});
+    outputs.push_back({DV2_UID, DKV_ELEMS, DataType::FLOAT, 0.0f});
+    for(auto& output : outputs)
+    {
+        output.reference = 0.0f;
+    }
+
+    // The float outputs fail at 2e-5 and pass at 5e-6; the bfloat16 dBias passes at 5e-3.
+    const auto floatFails = grade(
+        spec,
+        outputs,
+        plainMetadata(),
+        {{DQ_UID, 2e-5f}, {DK_UID, 5e-6f}, {DV_UID, 2e-5f}, {DBIAS_UID, 5e-3f}, {DQ2_UID, 5e-6f}});
+    ASSERT_TRUE(floatFails.failed) << floatFails.messages;
+    expectReported(floatFails, DQ_UID, 1e-5, 1e-5);
+    expectReported(floatFails, DV_UID, 1e-5, 1e-5);
+    EXPECT_FALSE(floatFails.reportedToleranceOf(DK_UID).has_value()) << floatFails.messages;
+    EXPECT_FALSE(floatFails.reportedToleranceOf(DBIAS_UID).has_value()) << floatFails.messages;
+    EXPECT_FALSE(floatFails.reportedToleranceOf(DQ2_UID).has_value()) << floatFails.messages;
+
+    // The bfloat16 dBias fails at 2e-2 while the float outputs pass at 5e-6.
+    const auto bfloatFails = grade(
+        spec,
+        outputs,
+        plainMetadata(),
+        {{DQ_UID, 5e-6f}, {DK_UID, 5e-6f}, {DV_UID, 5e-6f}, {DBIAS_UID, 2e-2f}, {DQ2_UID, 5e-6f}});
+    ASSERT_TRUE(bfloatFails.failed) << bfloatFails.messages;
+    expectReported(bfloatFails, DBIAS_UID, 1e-2, 1e-2);
+    for(const int64_t uid : {DQ_UID, DK_UID, DV_UID, DQ2_UID})
+    {
+        EXPECT_FALSE(bfloatFails.reportedToleranceOf(uid).has_value()) << bfloatFails.messages;
     }
 }
 
