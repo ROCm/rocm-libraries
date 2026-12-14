@@ -87,6 +87,13 @@ struct PassFeatureConfig {
         Dynamic = 1,  ///< A refill issues WMMAs until the queued cover reaches wmmaRefillToCycles
     };
 
+    /// How a ds_load batch catches up after falling behind its even line.
+    /// 0 Manual, 1 Auto.
+    enum class DsCatchUpMode : int {
+        Manual = 0,  ///< Add dsCatchUpPace, then raise toward the per-batch cap if needed
+        Auto = 1,    ///< all the stage is behind, so the batch ends back on the even line
+    };
+
     struct DagFeatures {
         bool distributeGlobalRead = false;                 ///< Enable global read distribution
         DsReadOrder dsReadOrder = DsReadOrder::Ascending;  ///< DS read reorder strategy
@@ -128,9 +135,17 @@ struct PassFeatureConfig {
         /// queue depth). The windows the ds_loads in front of a barrier need are at least
         /// loads * cycles / WMMA window. 0 = off (the even-spread density only).
         int dsReadCyclesPerLoad = 0;
-        /// ds_loads a WMMA batch (dsBatchWmmas WMMAs) may take above the region's even share when
-        /// the batch began behind the even line (a dependency delayed its loads), so the region
-        /// closes the gap gradually. 0 = no catching up.
+        /// Manual (default): a batch behind the even line adds dsCatchUpPace loads (0 = no
+        /// fixed step), then at least what it needs to finish, capped by the LDS batch rate.
+        /// Auto: the quota plus all the stage is behind, so the batch ends back on the even line;
+        /// what the LDS credits or the dependencies hold back is owed by the next batch. No pace,
+        /// no cap. Auto also frees a ds_read credit every 3 cycles instead of after the hardware
+        /// lifetime, in a region planned at one ds_load per 3 cycles and in the drain kept for a
+        /// barrier with no planned drain.
+        DsCatchUpMode dsCatchUpMode = DsCatchUpMode::Manual;
+        /// Manual mode only. ds_loads a WMMA batch (dsBatchWmmas WMMAs) may take above the
+        /// region's even share when the batch began behind the even line (a dependency delayed
+        /// its loads), so the region closes the gap gradually. 0 = no catching up.
         int dsCatchUpPace = 2;
         /// WMMAs per ds_load pacing batch (independent of the queue refill batch wmmaBatchSize).
         int dsBatchWmmas = 4;
@@ -183,6 +198,10 @@ struct PassFeatureConfig {
         /// group; below 8 marks a single-stage loop (whole group at the load's window,
         /// ahead of the stage barrier); 0 = off.
         int prefetchLeadWmmas = 0;
+        /// Mirrors ModuleOptions::PrefetchLeadCycles. When > 0 it replaces
+        /// prefetchLeadWmmas in blocks with WMMAs: the lead in windows is
+        /// ceil(cycles / the first WMMA's latency) - 2, at least 8 (StageWmmaCounter).
+        int prefetchLeadCycles = 0;
         /// Mirrors ModuleOptions::PrefetchLeadMinStageWmmas. A basic block whose stages
         /// (WMMAs / tensor_load groups) are shorter than this runs with no multi-stage
         /// prefetch lead (8 or more); a single-stage lead (below 8) is kept.

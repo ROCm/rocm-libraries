@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <iosfwd>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 
 #include "stinkytofu/Export.hpp"
@@ -140,6 +141,13 @@ STINKYTOFU_EXPORT int insertSwPrefetchLabelsDynamic(
     const std::unordered_map<std::string, int64_t>* asmSetSymbols, bool emitXnackWait,
     bool allowSwPrefetchInsertion,
     const char* debugPassTag = "SwInstructionPrefetchRelDynamicPass");
+
+/// Prefetches [0, min(windowBytes, kernel size)) before the entry block's first instruction.
+/// Returns the number of hints inserted.
+STINKYTOFU_EXPORT int insertSwPrefetchEntryWindow(
+    Function& func, GfxArchID archId, int64_t windowBytes,
+    const std::unordered_map<std::string, int64_t>* asmSetSymbols, bool emitXnackWait,
+    std::ostream* dbgOut, const char* debugPassTag = "SwInstructionPrefetchRelDynamicPass");
 
 /// Alternate Phase-2 pipeline: same two-condition insert test (with **closed-left** match when
 /// `P == bbGridAnchorGlobal == layoutBefore` so `P_bb(0)==A==layoutStart` inserts **before** the

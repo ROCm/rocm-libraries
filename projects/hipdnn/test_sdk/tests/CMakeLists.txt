@@ -60,6 +60,7 @@ add_executable(
     utilities/TestLoadGraphAndTensors.cpp
     utilities/TestLoggingUtils.cpp
     utilities/TestLogRecorder.cpp
+    utilities/TestReferenceComputePolicy.cpp
     utilities/TestScopedDirectory.cpp
     utilities/TestScopedEnvironmentVariableSetter.cpp
     utilities/TestSdpaGraphMutators.cpp
@@ -68,60 +69,51 @@ add_executable(
     utilities/TestTensorDiff.cpp
     utilities/TestVectorLoggingUtils.cpp
     utilities/cpu_graph_executor/TestBlockScaleDequantizePlan.cpp
-    utilities/cpu_graph_executor/TestBlockScaleDequantizeSignatureKey.cpp
     utilities/cpu_graph_executor/TestBlockScaleQuantizePlan.cpp
-    utilities/cpu_graph_executor/TestBlockScaleQuantizeSignatureKey.cpp
     utilities/cpu_graph_executor/TestBatchnormBwdPlan.cpp
-    utilities/cpu_graph_executor/TestBatchnormBwdSignatureKey.cpp
     utilities/cpu_graph_executor/TestBatchnormFwdInferencePlan.cpp
-    utilities/cpu_graph_executor/TestBatchnormFwdInferenceSignatureKey.cpp
     utilities/cpu_graph_executor/TestBatchnormFwdInferenceWithVariancePlan.cpp
     utilities/cpu_graph_executor/TestBatchnormTrainPlan.cpp
-    utilities/cpu_graph_executor/TestBatchnormTrainSignatureKey.cpp
+    utilities/cpu_graph_executor/TestComputeTypeTensor.cpp
     utilities/cpu_graph_executor/TestConvolutionBwdPlan.cpp
-    utilities/cpu_graph_executor/TestConvolutionBwdSignatureKey.cpp
     utilities/cpu_graph_executor/TestConvolutionWrwPlan.cpp
-    utilities/cpu_graph_executor/TestConvolutionWrwSignatureKey.cpp
     utilities/cpu_graph_executor/TestConvolutionFwdPlan.cpp
-    utilities/cpu_graph_executor/TestConvolutionFwdSignatureKey.cpp
+    utilities/TestReferenceDataTypeRules.cpp
+    utilities/reference_rules/TestBatchnormRules.cpp
+    utilities/reference_rules/TestBlockScaleRules.cpp
+    utilities/reference_rules/TestConvolutionBwdRules.cpp
+    utilities/reference_rules/TestConvolutionWrwRules.cpp
+    utilities/reference_rules/TestLayernormRules.cpp
+    utilities/reference_rules/TestMatmulRules.cpp
+    utilities/reference_rules/TestPointwiseRules.cpp
+    utilities/reference_rules/TestRMSNormRules.cpp
+    utilities/reference_rules/TestReductionRules.cpp
+    utilities/reference_rules/TestResampleRules.cpp
+    $<$<BOOL:${HIPDNN_ENABLE_SDPA}>:utilities/reference_rules/TestSdpaRules.cpp>
     utilities/cpu_graph_executor/TestCpuReferenceGraphExecutor.cpp
     utilities/cpu_graph_executor/TestCpuReferenceRaggedRejection.cpp
     utilities/cpu_graph_executor/TestFusedOperationsCpuGraphExecutor.cpp
     utilities/cpu_graph_executor/TestLayernormBpropPlan.cpp
-    utilities/cpu_graph_executor/TestLayernormBpropSignatureKey.cpp
     utilities/cpu_graph_executor/TestLayernormFpropPlan.cpp
-    utilities/cpu_graph_executor/TestLayernormFpropSignatureKey.cpp
     utilities/cpu_graph_executor/TestMatmulPlan.cpp
-    utilities/cpu_graph_executor/TestMatmulSignatureKey.cpp
     utilities/cpu_graph_executor/TestMoeGroupedMatmulPlan.cpp
-    utilities/cpu_graph_executor/TestMoeGroupedMatmulSignatureKey.cpp
     utilities/cpu_graph_executor/TestMoeGroupedMatmulBwdPlan.cpp
-    utilities/cpu_graph_executor/TestMoeGroupedMatmulBwdSignatureKey.cpp
     utilities/cpu_graph_executor/TestPointwiseOperationsCpuGraphExecutor.cpp
     utilities/cpu_graph_executor/TestGraphTensorBundle.cpp
     utilities/cpu_graph_executor/TestPlanRegistrySignatureKey.cpp
     utilities/cpu_graph_executor/TestPointwisePlan.cpp
-    utilities/cpu_graph_executor/TestPointwiseSignatureKey.cpp
     utilities/cpu_graph_executor/TestReductionPlan.cpp
-    utilities/cpu_graph_executor/TestReductionSignatureKey.cpp
     utilities/cpu_graph_executor/TestResampleFwdPlan.cpp
-    utilities/cpu_graph_executor/TestResampleFwdSignatureKey.cpp
     utilities/cpu_graph_executor/TestResampleBwdPlan.cpp
-    utilities/cpu_graph_executor/TestResampleBwdSignatureKey.cpp
     utilities/cpu_graph_executor/TestRMSNormFwdPlan.cpp
-    utilities/cpu_graph_executor/TestRMSNormFwdSignatureKey.cpp
     utilities/cpu_graph_executor/TestRMSNormBwdPlan.cpp
-    utilities/cpu_graph_executor/TestRMSNormBwdSignatureKey.cpp
     $<$<BOOL:${HIPDNN_ENABLE_SDPA}>:utilities/cpu_graph_executor/TestSdpaFwdPlan.cpp>
     $<$<BOOL:${HIPDNN_ENABLE_SDPA}>:utilities/cpu_graph_executor/TestSdpaFwdPlanZeroDropout.cpp>
     $<$<BOOL:${HIPDNN_ENABLE_SDPA}>:utilities/cpu_graph_executor/TestSdpaFwdPlanVllmForm.cpp>
     $<$<BOOL:${HIPDNN_ENABLE_SDPA}>:utilities/cpu_graph_executor/TestSdpaFwdPlanSeqLenKvOnly.cpp>
-    $<$<BOOL:${HIPDNN_ENABLE_SDPA}>:utilities/cpu_graph_executor/TestSdpaFwdSignatureKey.cpp>
     $<$<BOOL:${HIPDNN_ENABLE_SDPA}>:utilities/cpu_graph_executor/TestSdpaBwdPlan.cpp>
     $<$<BOOL:${HIPDNN_ENABLE_SDPA}>:utilities/cpu_graph_executor/TestRaggedSdpaDensify.cpp>
-    $<$<BOOL:${HIPDNN_ENABLE_SDPA}>:utilities/cpu_graph_executor/TestSdpaBwdSignatureKey.cpp>
     $<$<BOOL:${HIPDNN_ENABLE_SDPA}>:utilities/cpu_graph_executor/TestSdpaRaggedFwdPlan.cpp>
-    $<$<BOOL:${HIPDNN_ENABLE_SDPA}>:utilities/cpu_graph_executor/TestSdpaRaggedFwdSignatureKey.cpp>
     $<$<BOOL:${HIPDNN_ENABLE_SDPA}>:utilities/TestRaggedSdpaFwdSupport.cpp>
     TestVersion.cpp
 )

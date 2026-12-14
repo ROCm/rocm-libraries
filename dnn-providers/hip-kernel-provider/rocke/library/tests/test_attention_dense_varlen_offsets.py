@@ -1,0 +1,287 @@
+# Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+"""Host checks of a packed varlen dense-attention launch's offsets, with or without LSE.
+
+The kernel takes each sequence's bounds from the runtime ``cu_seqlens`` offsets and
+bounds its K/V buffer by the end of its own sequence, and the packed body has no
+per-sequence tail, so offsets that disagree with the tensors read past the
+allocation or into another sequence. Both modes run the same offset rules: the
+first offset is 0, the offsets never decrease, the last is the packed tensor's
+token count, and every length is a whole number of tiles within the spec maximum.
+Without LSE the body also zeroes no keyless row and has no empty-KV path, so the
+launcher rejects both instead of returning wrong values. No test needs torch or a
+GPU: the offsets and tensors are host-only array stand-ins, and the launcher
+reaches the checks before it compiles anything, so these run in the CPU attention
+lane.
+"""
+
+from __future__ import annotations
+
+import itertools
+
+import pytest
+from rocke.tests.host_arrays import HostArray
+
+from kernels.common._attention_dense_varlen import validate_varlen_offsets
+from kernels.common.attention_dense_spec import DENSE_TILE_GEOMETRIES
+from kernels.gfx950.attention_dense import (
+    Gfx950AttentionDenseSpec,
+    run_attention_dense_torch,
+)
+
+_BLOCK_M = int(DENSE_TILE_GEOMETRIES["default"]["block_m"])
+_BLOCK_N = int(DENSE_TILE_GEOMETRIES["default"]["block_n"])
+
+
+def _spec(**over) -> Gfx950AttentionDenseSpec:
+    kw = {
+        "batch": 2,
+        "seqlen_q": 512,
+        "seqlen_kv": 256,
+        "num_query_heads": 4,
+        "num_kv_heads": 1,
+        "head_size": 128,
+        "causal": True,
+        "dtype": "bf16",
+        "block_m": _BLOCK_M,
+        "block_n": _BLOCK_N,
+        "varlen": True,
+    }
+    kw.update(over)
+    return Gfx950AttentionDenseSpec(**kw)
+
+
+def _offsets(*lengths, dtype="i32"):
+    """A host-only ``cu_seqlens`` array: ``[0, *running sums of lengths]``."""
+    values = [0, *itertools.accumulate(lengths)]
+    return HostArray((len(values),), dtype, values=values)
+
+
+def _check(spec, cu_q, cu_kv):
+    """The offset check, with the token counts the offsets claim to span."""
+    validate_varlen_offsets(
+        spec,
+        cu_q,
+        cu_kv,
+        q_tokens=int(cu_q.values()[-1]),
+        kv_tokens=int(cu_kv.values()[-1]),
+    )
+
+
+@pytest.mark.parametrize("emit_lse", [False, True])
+def test_accepts_nonempty_tile_aligned_sequences(emit_lse):
+    _check(
+        _spec(emit_lse=emit_lse),
+        _offsets(_BLOCK_M, 2 * _BLOCK_M),
+        _offsets(_BLOCK_N, 2 * _BLOCK_N),
+    )
+
+
+def test_no_window_allows_q_longer_than_kv():
+    """Top-left causal rows past kv_len still see every key, so none is keyless."""
+    _check(_spec(), _offsets(512, 256), _offsets(256, 256))
+
+
+def test_window_accepts_sequences_that_all_keep_a_key():
+    """q_len - kv_len = W - block_n < W: the last row still sees a key."""
+    window = 2 * _BLOCK_N
+    _check(
+        _spec(sliding_window=window),
+        _offsets(256, 256),
+        _offsets(256, 256 - window + _BLOCK_N),
+    )
+
+
+@pytest.mark.parametrize("kv_lengths", [(256, 0), (0, 256)])
+def test_rejects_an_empty_kv_sequence_without_lse(kv_lengths):
+    with pytest.raises(NotImplementedError, match="must be nonempty"):
+        _check(_spec(), _offsets(256, 256), _offsets(*kv_lengths))
+
+
+def test_rejects_an_empty_kv_sequence_with_lse():
+    with pytest.raises(ValueError, match=r"cu_seqlens_kv lengths\[1\]=0, expected"):
+        _check(_spec(emit_lse=True), _offsets(256, 0), _offsets(256, 0))
+
+
+def test_accepts_an_inactive_slot_with_no_queries_and_no_keys():
+    """A slot with q_len 0 exits before touching KV, so kv_len 0 there is fine."""
+    _check(_spec(), _offsets(256, 0), _offsets(256, 0))
+
+
+def test_window_rejects_a_sequence_that_leaves_rows_without_a_key():
+    """The second sequence has q_len - kv_len = W: its last row sees no key."""
+    window = 2 * _BLOCK_N
+    with pytest.raises(NotImplementedError, match="no key"):
+        _check(
+            _spec(sliding_window=window),
+            _offsets(256, 256),
+            _offsets(256, 256 - window),
+        )
+
+
+def _malformed(case: str, tile: int) -> tuple[tuple[int, ...], int, str]:
+    """One malformed offset array over a ``tile``-sized grid: its values, the
+    token count of its packed tensor, and the refusal's detail."""
+    return {
+        "nonzero_first_offset": (
+            (tile, 2 * tile, 3 * tile),
+            3 * tile,
+            rf"\[0\]={tile}, expected 0",
+        ),
+        "decreasing": (
+            (0, 2 * tile, tile),
+            tile,
+            rf"\[2\]={tile}, expected at least .*\[1\]={2 * tile}",
+        ),
+        "last_offset_past_tokens": (
+            (0, tile, 2 * tile),
+            tile,
+            rf"\[2\]={2 * tile}, expected the packed tensor's token count {tile}",
+        ),
+        "last_offset_short_of_tokens": (
+            (0, tile, 2 * tile),
+            3 * tile,
+            rf"\[2\]={2 * tile}, expected the packed tensor's token count {3 * tile}",
+        ),
+        "partial_tile": (
+            (0, tile + 1, 2 * tile),
+            2 * tile,
+            rf"lengths\[0\]={tile + 1}, expected a multiple of",
+        ),
+    }[case]
+
+
+@pytest.mark.parametrize("emit_lse", [False, True])
+@pytest.mark.parametrize("which", ["cu_seqlens_q", "cu_seqlens_kv"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "nonzero_first_offset",
+        "decreasing",
+        "last_offset_past_tokens",
+        "last_offset_short_of_tokens",
+        "partial_tile",
+    ],
+)
+def test_rejects_malformed_offsets_with_and_without_lse(case, which, emit_lse):
+    """The no-LSE path runs the offset rules the LSE path does: a nonzero first
+    offset, a decrease, a last offset other than the packed tensor's token count,
+    and a partial tile are each refused, for the query and the K/V offsets."""
+    spec = _spec(seqlen_q=2 * _BLOCK_M, seqlen_kv=2 * _BLOCK_N, emit_lse=emit_lse)
+    tile = _BLOCK_M if which == "cu_seqlens_q" else _BLOCK_N
+    values, tokens, detail = _malformed(case, tile)
+    bad = HostArray((len(values),), "i32", values=list(values))
+    arrays = {"cu_seqlens_q": _offsets(_BLOCK_M, _BLOCK_M)}
+    arrays["cu_seqlens_kv"] = _offsets(_BLOCK_N, _BLOCK_N)
+    counts = {"cu_seqlens_q": 2 * _BLOCK_M, "cu_seqlens_kv": 2 * _BLOCK_N}
+    arrays[which], counts[which] = bad, tokens
+    with pytest.raises(
+        ValueError, match=rf"^attention_dense launch failed - {which}.*{detail}"
+    ):
+        validate_varlen_offsets(
+            spec,
+            arrays["cu_seqlens_q"],
+            arrays["cu_seqlens_kv"],
+            q_tokens=counts["cu_seqlens_q"],
+            kv_tokens=counts["cu_seqlens_kv"],
+        )
+
+
+@pytest.mark.parametrize("emit_lse", [False, True])
+def test_rejects_a_sequence_longer_than_the_spec_maximum(emit_lse):
+    with pytest.raises(
+        ValueError, match=r"lengths\[0\]=512, expected at most seqlen_kv=256"
+    ):
+        _check(_spec(emit_lse=emit_lse), _offsets(256, 256), _offsets(512, 256))
+
+
+@pytest.mark.parametrize(
+    "q_lengths,kv_lengths", [((256,), (256, 256)), ((256, 256), (256,))]
+)
+def test_rejects_offsets_of_the_wrong_length(q_lengths, kv_lengths):
+    with pytest.raises(
+        ValueError, match=r"\.shape=\(2,\), expected \(batch\+1,\)=\(3,\)"
+    ):
+        _check(_spec(), _offsets(*q_lengths), _offsets(*kv_lengths))
+
+
+def test_rejects_offsets_that_are_not_int32():
+    with pytest.raises(ValueError, match=r"cu_seqlens_q\.dtype='i64', expected 'i32'"):
+        _check(_spec(), _offsets(256, 256, dtype="i64"), _offsets(256, 256))
+
+
+def _packed(tokens, heads, head_size=128):
+    return HostArray((tokens, heads, head_size), "bf16")
+
+
+def _launch(spec, cu_seqlens_q, cu_seqlens_kv, *, q_tokens, kv_tokens, **kw):
+    """The public launcher on host-only stand-ins; it raises in its host checks,
+    before it compiles or launches anything."""
+    run_attention_dense_torch(
+        spec=spec,
+        q=_packed(q_tokens, spec.num_query_heads),
+        k=_packed(kv_tokens, spec.num_kv_heads),
+        v=_packed(kv_tokens, spec.num_kv_heads),
+        out=_packed(q_tokens, spec.num_query_heads),
+        scale=0.1,
+        cu_seqlens_q=cu_seqlens_q,
+        cu_seqlens_kv=cu_seqlens_kv,
+        **kw,
+    )
+
+
+def test_launcher_runs_the_check_when_lse_is_off():
+    """The public launcher reaches the check before it touches the device."""
+    with pytest.raises(NotImplementedError, match="must be nonempty"):
+        _launch(
+            _spec(seqlen_q=256, seqlen_kv=256),
+            _offsets(256, 256),
+            _offsets(256, 0),
+            q_tokens=512,
+            kv_tokens=256,
+        )
+
+
+def test_launcher_rejects_a_last_kv_offset_past_the_kv_tokens_without_lse():
+    """Offsets that claim more keys than k/v hold would read past the allocation."""
+    with pytest.raises(ValueError, match=r"cu_seqlens_kv\[2\]=512, expected"):
+        _launch(
+            _spec(seqlen_q=256, seqlen_kv=256),
+            _offsets(256, 256),
+            _offsets(256, 256),
+            q_tokens=512,
+            kv_tokens=256,
+        )
+
+
+@pytest.mark.parametrize("validate", [True, False])
+def test_launcher_check_is_skipped_only_when_validate_varlen_is_off(
+    validate, monkeypatch
+):
+    """``validate_varlen=False`` skips the host check (it reads the offsets, a device sync).
+
+    The next launcher step is stubbed to stop the call, so no kernel is built or run."""
+    import kernels.common.attention_dense_spec as launch_checks
+    import kernels.gfx950.attention_dense as dense
+
+    class _Stop(Exception):
+        pass
+
+    def _stop(*a, **kw):
+        raise _Stop
+
+    calls = []
+    monkeypatch.setattr(
+        launch_checks,
+        "validate_varlen_offsets",
+        lambda *a, **kw: calls.append(a) or None,
+    )
+    monkeypatch.setattr(dense, "attention_dense_cache_key", _stop)
+    spec = _spec(seqlen_q=256, seqlen_kv=256)
+    cu_q, cu_kv = _offsets(256, 256), _offsets(256, 256)
+    with pytest.raises(_Stop):
+        _launch(
+            spec, cu_q, cu_kv, q_tokens=512, kv_tokens=512, validate_varlen=validate
+        )
+    assert calls == ([(spec, cu_q, cu_kv)] if validate else [])

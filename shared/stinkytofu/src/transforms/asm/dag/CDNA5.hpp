@@ -450,6 +450,8 @@ class CDNA5ReadyQueue : public ReadyQueue {
     int crossBBGlobalReadResidual_ = 0;
 
     InFlightQueue dsReadInflight_;
+    // Lifetime of the credits this region's ds_loads take; 0 = dsReadCreditLifetime().
+    int dsCreditLifetimeThisRegion_ = 0;
     // Each ds_load credit's own remaining drain latency, carried whole from the
     // predecessor BB (see BBScheduleState::dsReadResiduals). Not collapsed to a
     // count/worst-case pair -- see InFlightQueue::seed(vector<int>).
@@ -480,10 +482,24 @@ class CDNA5ReadyQueue : public ReadyQueue {
         const int cfg = getPassContext().getPassFeatureConfig().dagFeatures.dsReadDrainLatency;
         return cfg > 0 ? cfg : hw_.lds.readDrainLatency;
     }
-    // Lifetime of one in-flight ds_read credit.
-    int dsReadCreditLifetime() const {
+    // Auto frees a ds_read credit every this many cycles, the rate of a region planned at one
+    // ds_load per this many cycles.
+    static constexpr int kAutoDsReadCyclesPerCredit = 3;
+    bool autoCatchUp() const {
+        return getPassContext().getPassFeatureConfig().dagFeatures.dsCatchUpMode ==
+               PassFeatureConfig::DsCatchUpMode::Auto;
+    }
+    // Lifetime of one in-flight ds_read credit in the hardware model.
+    int hwDsReadCreditLifetime() const {
         if (hw_.lds.readCreditLifetime > 0) return hw_.lds.readCreditLifetime;
         return 4 * dsReadQueueDepth();
+    }
+    // Lifetime of one in-flight ds_read credit. In Auto, onInitRegion keeps the hardware lifetime
+    // for the credits of every region planned at another rate.
+    int dsReadCreditLifetime() const {
+        if (autoCatchUp() && dsReadQueueDepth() > 0)
+            return kAutoDsReadCyclesPerCredit * dsReadQueueDepth();
+        return hwDsReadCreditLifetime();
     }
     // Effective ds issue cost for one wave. The ISA number is single-wave; the
     // ds issue pipe is shared, so resident waves round-robin it and one wave's
@@ -1331,7 +1347,8 @@ DAGNode* CDNA5ReadyQueue::popNonWmma(DAGNode* node, int pickKind) {
     } else if (pickKind == kLocalRead) {
         localReadQueue.erase(node);
         ++dsIssuedThisRegion_;
-        dsReadInflight_.push(dsReadCreditLifetime());
+        dsReadInflight_.push(dsCreditLifetimeThisRegion_ > 0 ? dsCreditLifetimeThisRegion_
+                                                             : dsReadCreditLifetime());
         dsSpread_.noteIssue(node->id, wmmaIssuedCountThisRegion_);
     } else if (pickKind == kOther) {
         otherQueue.erase(node);
@@ -3053,7 +3070,8 @@ void CDNA5ReadyQueue::onInit(IRList::iterator regionStart, IRList::iterator regi
         if (!formWmma_ && isMatrixInstruction(*inst)) formWmma_ = inst;
     }
     blockPrefetchLead_ =
-        stage.effectiveLead(feats.prefetchLeadWmmas, feats.prefetchLeadMinStageWmmas);
+        stage.effectiveLead(stage.requestedLead(feats.prefetchLeadWmmas, feats.prefetchLeadCycles),
+                            feats.prefetchLeadMinStageWmmas);
     waitAlu_ =
         feats.waitAluScoreboard || feats.waitAluHoldStrictCount >= 0
             ? std::make_unique<WaitAluTracker>(
@@ -4474,7 +4492,8 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
              dsReadCreditLifetime() - 1) /
             std::max(1, dsReadCreditLifetime()));
         dsSpread_.plan(loads, wmmaTotalThisRegion_, batch, dagFeatures.dsCatchUpPace, maxPerBatch,
-                       effectiveDsCyclesPerLoad(dsTotalThisRegion_), windowCycles);
+                       effectiveDsCyclesPerLoad(dsTotalThisRegion_), windowCycles,
+                       dagFeatures.dsCatchUpMode);
         dsOverflow_ =
             !loads.empty() && static_cast<long long>(loads.size()) *
                                       dsIssueCost(*deps.dag.nodes[loads.front().nodeId].inst) >
@@ -4489,6 +4508,13 @@ void CDNA5ReadyQueue::onInitRegion(IRList::iterator regionStart, IRList::iterato
                              << " wmmas=" << wmmaTotalThisRegion_ << " batch=" << batch
                              << " catchUp=" << dagFeatures.dsCatchUpPace << "\n");
     };
+    // Auto's faster credits only serve a region planned at their rate. A region planned faster is
+    // LDS-bound, and faster credits bunch its loads up in front of its barriers; a region planned
+    // slower has no use for them. Both keep the hardware lifetime.
+    dsCreditLifetimeThisRegion_ =
+        autoCatchUp() && effectiveDsCyclesPerLoad(dsTotalThisRegion_) != kAutoDsReadCyclesPerCredit
+            ? hwDsReadCreditLifetime()
+            : 0;
     planDsSpread();
     // The loop header owns the policy decision. Later barrier resets reuse it rather than
     // switching scheduling policy from one segment to the next.

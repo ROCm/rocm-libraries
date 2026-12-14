@@ -351,6 +351,35 @@ TEST(TestGpuHipblasltEnginePluginApi, GetWorkspaceSizeValid)
     EXPECT_EQ(hipdnnEnginePluginDestroyImpl(handle), HIPDNN_PLUGIN_STATUS_SUCCESS);
 }
 
+TEST(TestGpuHipblasltEnginePluginApi, GetWorkspaceSizeReturnsInternalErrorForUnservedGraph)
+{
+    SKIP_IF_NO_DEVICES();
+    hipdnnEnginePluginHandle_t handle = nullptr;
+    ASSERT_EQ(hipdnnEnginePluginCreateImpl(&handle), HIPDNN_PLUGIN_STATUS_SUCCESS);
+
+    // No hipBLASLt plan builder serves batchnorm, so the workspace query must fail.
+    auto builder = hipdnn_test_sdk::utilities::createValidBatchnormFwdTrainingGraph();
+    auto serializedGraph = builder.Release();
+    const hipdnnPluginConstData_t opGraph
+        = hipdnn_plugin_sdk::createValidConstDataGraph(serializedGraph);
+
+    auto engineConfigBuilder
+        = hipdnn_test_sdk::utilities::createValidEngineConfig(HIPBLASLT_ENGINE_ID);
+    auto serializedEngineConfig = engineConfigBuilder.Release();
+    const hipdnnPluginConstData_t engineConfig
+        = hipdnn_plugin_sdk::createValidConstDataEngineConfig(serializedEngineConfig);
+
+    constexpr size_t SENTINEL_WORKSPACE_SIZE = 12345u;
+    size_t workspaceSize = SENTINEL_WORKSPACE_SIZE;
+    const auto status
+        = hipdnnEnginePluginGetWorkspaceSizeImpl(handle, &engineConfig, &opGraph, &workspaceSize);
+
+    EXPECT_EQ(status, HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR);
+    EXPECT_EQ(workspaceSize, SENTINEL_WORKSPACE_SIZE);
+
+    EXPECT_EQ(hipdnnEnginePluginDestroyImpl(handle), HIPDNN_PLUGIN_STATUS_SUCCESS);
+}
+
 TEST(TestGpuHipblasltEnginePluginApi, CreateExecutionContextValid)
 {
     SKIP_IF_NO_DEVICES();

@@ -97,8 +97,8 @@ void gehrd_sub_Y(rocblas_handle handle,
     const hipDeviceProp_t* props = rocblas_internal_get_device_prop(handle);
     const auto& grid_limits = props->maxGridSize;
 
-    I bx = std::min<I>((nrows + BS2 - 1) / BS2, grid_limits[0]);
-    I by = std::min<I>((nb_cols + BS2 - 1) / BS2, grid_limits[1]);
+    I bx = std::min<I>(ceildiv(nrows, BS2), grid_limits[0]);
+    I by = std::min<I>(ceildiv(nb_cols, BS2), grid_limits[1]);
     I bz = std::min<I>(batch_count, grid_limits[2]);
     ROCSOLVER_LAUNCH_KERNEL((gehrd_sub_Y_kernel<T, I, U>), dim3(bx, by, bz), dim3(BS2, BS2), 0,
                             stream, nrows, nb_cols, A, shiftA, lda, strideA, Y, ldy, strideY,

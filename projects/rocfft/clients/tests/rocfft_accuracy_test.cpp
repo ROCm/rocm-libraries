@@ -89,6 +89,10 @@ void fft_vs_reference(rocfft_params& params, bool round_trip)
     }
 }
 
+// some test options may intentionally avoid instantiating the parameterized
+// accuracy test
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(accuracy_test);
+
 // Test for comparison between FFTW and rocFFT.
 TEST_P(accuracy_test, vs_fftw)
 {
