@@ -1851,8 +1851,9 @@
       'head': list([
         'Tile16K128',
         'Panel16K128',
+        'Col256R128',
       ]),
-      'len': 2,
+      'len': 3,
       'type': 'list',
     }),
     'GlobalReadPerMfma': dict({

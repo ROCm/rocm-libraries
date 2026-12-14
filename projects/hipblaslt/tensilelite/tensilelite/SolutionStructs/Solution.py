@@ -104,7 +104,7 @@ from .Utilities import TDM_PAD_INTERVAL_LIMIT, isSubtileIterateMode, reject, rou
 from .Validators.MXScaleFormat import validateHostPreSwizzle128x4, validateMXScaleFormatCombination
 from .Validators.Subtile import (subtileStackForTLU1, subtileTLU1StackReason,
                                  validateSubtileGRKPartition)
-from ..Common.Utilities import TILE16_ROWS, isSubtileC0C1Tensor
+from ..Common.Utilities import COL256_ROWS, TILE16_ROWS, isCol256R128, isSubtileC0C1Tensor
 from ..Common.Utilities import isMxf4SubtilePath, isSubtileSwizzledTensor, plsinFp8Operand, plsinStoreDataTypes, swizzleTensorMaxDepthU, SWIZZLE_BLOCK_ROWS
 
 
@@ -1822,10 +1822,12 @@ class Solution(collections.abc.Mapping):
                    "UseSubtileImpl=1 fp6 requires both operands 6-bit")
             return
           if state["ProblemType"][f"SwizzleTensor{tc}"]:
-            # Either Fp6PreShuffle keeps each 16-row MFMA tile contiguous, so
-            # any macro tile reads it; the tensor itself must be whole 16-row tiles.
+            # Every Fp6PreShuffle keeps each 16-row MFMA tile contiguous, so any
+            # macro tile reads it; the tensor itself must be whole 16-row tiles,
+            # or whole 256-row blocks for Col256R128.
             key = "AssertFree0ElementMultiple" if tc == 'A' else "AssertFree1ElementMultiple"
-            state[key] = max(state[key], TILE16_ROWS)
+            rows = COL256_ROWS if isCol256R128(state) else TILE16_ROWS
+            state[key] = max(state[key], rows)
           # fp6 has a tail loop only at DepthU 512 under PGR1 (line planes and
           # the K-step ring), in whole MFMA K steps, and only when the solution
           # asks for that K granularity; otherwise K is a whole number of DepthU.

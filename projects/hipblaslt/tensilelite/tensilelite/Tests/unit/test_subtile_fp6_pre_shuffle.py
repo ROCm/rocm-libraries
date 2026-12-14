@@ -24,6 +24,11 @@ def preShuffledOffset(layout, row, kGroup, j, rows, k):
     """Byte j of the 24-byte group (row, kGroup) of a rows x k operand, as the
     client stages it (SwizzleStaging.hpp preShuffledFp6Offset)."""
     step, tile = kGroup // 4, row // TILE16_ROWS
+    if layout == "Col256R128":
+        block = (row // 256) * (k // 128) + step
+        o = 64 * ((row % 256) // 16) + 16 * (kGroup % 4) + row % 16
+        base = block * 24576
+        return base + 16 * o + j if j < 16 else base + 16384 + 8 * o + (j - 16)
     lane = 16 * (kGroup % 4) + row % TILE16_ROWS
     block = tile * (k // 128) + step if layout == "Panel16K128" else step * (rows // TILE16_ROWS) + tile
     base = block * TILE16_BYTES
@@ -34,9 +39,9 @@ def test_a_block_is_two_planes_of_one_mfma_operand():
     assert TILE16_BYTES == 1536 and TILE16_LOW_PLANE_BYTES == 1024
 
 
-@pytest.mark.parametrize("layout", ["Tile16K128", "Panel16K128"])
-def test_every_byte_lands_once(layout):
-    rows, k = 48, 256
+@pytest.mark.parametrize("layout, rows", [("Tile16K128", 48), ("Panel16K128", 48), ("Col256R128", 512)])
+def test_every_byte_lands_once(layout, rows):
+    k = 256
     offsets = [preShuffledOffset(layout, r, g, j, rows, k)
                for r in range(rows) for g in range(k // 32) for j in range(24)]
     assert sorted(offsets) == list(range(rows * k * 3 // 4))
@@ -103,3 +108,34 @@ def test_only_a_non_default_order_of_a_pre_shuffled_fp6_kernel_is_named():
     assert panel16.replace("_FPSPK_", "_") == tile16
     assert getKernelNameMin(_state(False, "Panel16K128"), False) \
         == getKernelNameMin(_state(False, "Tile16K128"), False)
+
+
+def hipblasltCol256R128Offset(row, kGroup, j, k):
+    """Byte j of the 24-byte group (row, kGroup) by hipblaslt.h's formula for
+    HIPBLASLT_ORDER_COL256_R128_EXT, with the operand's rows as its columns
+    and its K as its rows."""
+    c, ct, rt, kg = row, row // 256, (32 * kGroup) // 128, ((32 * kGroup) % 128) // 32
+    o = 64 * ((c % 256) // 16) + 16 * kg + c % 16
+    start = (ct * (k // 128) + rt) * 24576
+    return start + 16 * o + j if j < 16 else start + 16384 + 8 * o + (j - 16)
+
+
+def test_col256r128_matches_hipblaslt():
+    rows, k = 512, 384
+    for r in range(rows):
+        for g in range(k // 32):
+            for j in range(24):
+                assert preShuffledOffset("Col256R128", r, g, j, rows, k) == hipblasltCol256R128Offset(r, g, j, k)
+
+
+@pytest.mark.parametrize("tile", [0, 5, 16, 31])
+def test_col256r128_tile_planes(tile):
+    """A 16-row tile's K step is a contiguous 1 KB c0 plane and 512 B c1 plane
+    inside its block (what the kernel's paired copy reads)."""
+    k, block, j = 256, tile // 16, tile % 16
+    rows = range(16 * tile, 16 * tile + 16)
+    c0 = sorted(preShuffledOffset("Col256R128", r, g, b, 512, k) for r in rows for g in range(4) for b in range(16))
+    c1 = sorted(preShuffledOffset("Col256R128", r, g, b, 512, k) for r in rows for g in range(4) for b in range(16, 24))
+    base = block * (k // 128) * 24576
+    assert c0 == list(range(base + 1024 * j, base + 1024 * j + 1024))
+    assert c1 == list(range(base + 16384 + 512 * j, base + 16384 + 512 * j + 512))

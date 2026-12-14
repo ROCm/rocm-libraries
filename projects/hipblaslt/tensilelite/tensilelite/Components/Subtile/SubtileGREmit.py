@@ -56,7 +56,8 @@ from rocisa.functions import vectorMultiplyBpe
 from ...Common import INDEX_CHARS
 from ...SolutionStructs.Utilities import isSubtileIterateMode as _isSubtileIterateMode
 from ...Common.Utilities import isMxf4SubtilePath
-from ...Common.Utilities import TILE16_BYTES, TILE16_K, TILE16_LOW_PLANE_BYTES, TILE16_ROWS
+from ...Common.Utilities import COL256_BYTES, COL256_LOW_PLANE_BYTES, COL256_ROWS, TILE16_BYTES, \
+    TILE16_K, TILE16_LOW_PLANE_BYTES, TILE16_ROWS
 from ...Common.DataType import DataType
 
 
@@ -313,14 +314,20 @@ def _deallocGROffsetRegs_TLU0(tag, tile, ti, writer, kernel):
 
 def _c0c1KStepInImmediate(ti, sId1):
   """Whether K step sId1's global offset fits a load's 12-bit immediate: a
-  Panel16K128 step is sId1 * 1536 B on, a Tile16K128 one a runtime
-  Fp6KStepBytes<tc><sId1>."""
-  return sId1 * TILE16_BYTES <= 4095 if ti.isPanel16K128 else sId1 == 0
+  Panel16K128 step is sId1 * 1536 B on, a Col256R128 one sId1 * 24 KB, and a
+  Tile16K128 one a runtime Fp6KStepBytes<tc><sId1>."""
+  if ti.isPanel16K128:
+    return sId1 * TILE16_BYTES <= 4095
+  return sId1 == 0
 
 
 def _c0c1KStepBytes(ti, sId1):
   """K step sId1's global offset as an operand, where it is not an immediate."""
-  return hex(sId1 * TILE16_BYTES) if ti.isPanel16K128 else sgpr("Fp6KStepBytes%s%u" % (ti.tc, sId1))
+  if ti.isPanel16K128:
+    return hex(sId1 * TILE16_BYTES)
+  if ti.isCol256R128:
+    return hex(sId1 * COL256_BYTES)
+  return sgpr("Fp6KStepBytes%s%u" % (ti.tc, sId1))
 
 
 def _emitC0C1TileOffset(module, tileInfo, dst, tile):
@@ -483,7 +490,12 @@ def _emitGRPtrUpdate_TLU0(tag, tile, ti, writer, kernel, holdOnLastIter=False,
   if ti.isC0C1:
     # Pre-shuffled fp6: DepthU / 128 K steps, consecutive blocks of each panel
     # (Panel16K128) or of every row, a runtime size (Tile16K128).
-    inc = int(ti.depthU) // TILE16_K * TILE16_BYTES if ti.isPanel16K128 else sgpr("Fp6DUBytes%s" % tc)
+    if ti.isPanel16K128:
+      inc = int(ti.depthU) // TILE16_K * TILE16_BYTES
+    elif ti.isCol256R128:
+      inc = int(ti.depthU) // TILE16_K * COL256_BYTES
+    else:
+      inc = sgpr("Fp6DUBytes%s" % tc)
   emitSrdAdvance(module, tc, inc, writer, kernel, holdOnLastIter, tightenLimit)
   return module
 
@@ -906,14 +918,28 @@ def _grComputeOffsetsC0C1Paired(module, writer, kernel, tileInfo, laneId, waveId
   numWaves = tileInfo.numWaves
   assert tileInfo.loadWidthGR == 16 and tileInfo.waveSize == 64
   assert (tileInfo.grLoadsPerAtom - 1) * numWaves + numWaves - 1 < 512  # c / 3 as (c * 171) >> 9
+  col256 = tileInfo.isCol256R128
   v = writer.vgprPool.checkOut(7, tag="_grComputeOffsetsC0C1Paired")
   lane16, laneHi, c1Lane, chunk, pair, isC1, tile = range(v, v + 7)
   module.addComment0("%s: c0c1 paired GR offsets" % tc)
   module.add(VLShiftLeftB32(dst=vgpr(lane16), shiftHex=hex(4), src=vgpr(laneId), comment="%s: 16 * lane" % tc))
   module.add(VLShiftRightB32(dst=vgpr(laneHi), shiftHex=hex(5), src=vgpr(laneId), comment="%s: lane / 32" % tc))
   module.add(VAndB32(dst=vgpr(c1Lane), src0=hex(0x200), src1=vgpr(lane16), comment="%s: 16 * (lane & 32)" % tc))
-  module.add(VSubU32(dst=vgpr(c1Lane), src0=hex(TILE16_LOW_PLANE_BYTES), src1=vgpr(c1Lane),
+  c1PlaneStart = COL256_LOW_PLANE_BYTES if col256 else TILE16_LOW_PLANE_BYTES
+  module.add(VSubU32(dst=vgpr(c1Lane), src0=hex(c1PlaneStart), src1=vgpr(c1Lane),
                      comment="%s: c1 part's shift from 16 * lane" % tc))
+  tileBase = None
+  if col256:
+    # The SRD starts at the macro tile's 256-row block; its tiles are indexed
+    # from there.
+    mt = kernel["MacroTile0" if tc == "A" else "MacroTile1"]
+    tileBase = writer.sgprPool.checkOut(1, tag="_grComputeOffsetsC0C1Paired_tileBase", preventOverflow=False)
+    module.add(SMulI32(dst=sgpr(tileBase), src0=sgpr("WorkGroup%u" % (0 if tc == "A" else 1)), src1=mt,
+                       comment="%s: WG * MT" % tc))
+    module.add(SAndB32(dst=sgpr(tileBase), src0=sgpr(tileBase), src1=COL256_ROWS - 1,
+                       comment="%s: first row in its block" % tc))
+    module.add(SLShiftRightB32(dst=sgpr(tileBase), src=sgpr(tileBase), shiftHex=hex(TILE16_ROWS.bit_length() - 1),
+                               comment="%s: first tile in its block" % tc))
   for i, dst in enumerate(tileInfo.sharedVgprGROffset):
     module.add(VAddU32(dst=vgpr(chunk), src0=numWaves * i, src1=vgpr(waveId), comment="%s: load %u chunk" % (tc, i)))
     module.add(VMulU32U24(dst=vgpr(pair), src0=171, src1=vgpr(chunk), comment=""))
@@ -926,11 +952,30 @@ def _grComputeOffsetsC0C1Paired(module, writer, kernel, tileInfo, laneId, waveId
                           comment="%s: tile in pair" % tc))
     module.add(VLShiftLeftB32(dst=vgpr(pair), shiftHex=hex(1), src=vgpr(pair), comment=""))
     module.add(VAddU32(dst=vgpr(tile), src0=vgpr(pair), src1=vgpr(tile), comment="%s: tile" % tc))
-    _emitC0C1TileOffset(module, tileInfo, dst, tile)
-    module.add(VMadU32U24(dst=vgpr(isC1), src0=vgpr(isC1), src1=vgpr(c1Lane), src2=vgpr(lane16),
-                          comment="%s: lane's bytes in the part" % tc))
+    if col256:
+      # Tile g of its block j = g % 16 has its c0 at 1 KB * j and its c1 at
+      # 16 KB + 512 * j.
+      tilesPerBlock = COL256_ROWS // TILE16_ROWS
+      module.add(VAddU32(dst=vgpr(tile), src0=sgpr(tileBase), src1=vgpr(tile), comment="%s: tile from the block" % tc))
+      module.add(VAndB32(dst=vgpr(pair), src0=tilesPerBlock - 1, src1=vgpr(tile), comment="%s: tile in its block" % tc))
+      module.add(VLShiftRightB32(dst=vgpr(tile), shiftHex=hex(tilesPerBlock.bit_length() - 1), src=vgpr(tile),
+                                 comment="%s: block" % tc))
+      module.add(VMulLOU32(dst=vgpr(dst), src0=sgpr("Fp6PanelBytes%s" % tc), src1=vgpr(tile),
+                           comment="%s: block * block bytes" % tc))
+      module.add(VLShiftLeftB32(dst=vgpr(chunk), shiftHex=hex(9), src=vgpr(pair), comment="%s: 512 * tile" % tc))
+      module.add(VSubU32(dst=vgpr(chunk), src0=vgpr(c1Lane), src1=vgpr(chunk), comment="%s: c1 - c0" % tc))
+      module.add(VLShiftLeftB32(dst=vgpr(pair), shiftHex=hex(10), src=vgpr(pair), comment="%s: c0 = 1 KB * tile" % tc))
+      module.add(VAddU32(dst=vgpr(pair), src0=vgpr(pair), src1=vgpr(lane16), comment="%s: + 16 * lane" % tc))
+      module.add(VMadU32U24(dst=vgpr(isC1), src0=vgpr(isC1), src1=vgpr(chunk), src2=vgpr(pair),
+                            comment="%s: lane's bytes in the block" % tc))
+    else:
+      _emitC0C1TileOffset(module, tileInfo, dst, tile)
+      module.add(VMadU32U24(dst=vgpr(isC1), src0=vgpr(isC1), src1=vgpr(c1Lane), src2=vgpr(lane16),
+                            comment="%s: lane's bytes in the part" % tc))
     module.add(VAddU32(dst=vgpr(dst), src0=vgpr(isC1), src1=vgpr(dst), comment="%s: load %u GR offset" % (tc, i)))
   writer.vgprPool.checkIn(v)
+  if tileBase is not None:
+    writer.sgprPool.checkIn(tileBase)
 
 
 def _grComputeOffsetsC0C1(module, writer, kernel, tileInfo, laneId, rowOffset):
@@ -948,6 +993,7 @@ def _grComputeOffsetsC0C1(module, writer, kernel, tileInfo, laneId, rowOffset):
   The K step is added per load (emitSingleBufferLoad).
   """
   tc = tileInfo.tc
+  assert not tileInfo.isCol256R128, "Col256R128 is read by the paired copy only"
   rowsPerTile = int(tileInfo.mmaTileShape[0])
   rowsPerLoad = rowsPerTile // 2
   loadRows = int(math.ceil(rowsPerTile * tileInfo.loadRatioGR))

@@ -1,0 +1,148 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+# MXFP6 (E2M3) TN through UseSubtileImpl on gfx950 with A pre-shuffled in the
+# Col256R128 order (hipBLASLt's HIPBLASLT_ORDER_COL256_R128_EXT: 256-row
+# blocks, each K step every tile's c0 plane then every tile's c1 plane) and B
+# canonical, then both pre-shuffled, then DepthU 512. Each tile is addressed
+# from its own block, so any macro tile works, including ones that straddle
+# blocks (192 and 320 rows); a pre-shuffled side must be whole 256-row blocks.
+# No library phases, as in the other fp6 suites.
+
+TestParameters:
+  marks: [skip-gfx900, skip-gfx906, skip-gfx908, skip-gfx90a, skip-gfx940, skip-gfx941, skip-gfx942, skip-gfx1010, skip-gfx1011, skip-gfx1012, skip-gfx1030, skip-gfx1100, skip-gfx1101, skip-gfx1102, skip-gfx1200, skip-gfx1201, skip-gfx1250, skip-gfx1250-strict] # not supported by arch
+
+GlobalParameters:
+  SyncsPerBenchmark: 0
+  NumElementsToValidate: -1
+  MinimumRequiredVersion: 5.0.0
+  PrintLevel: 3
+  Device: 0
+  CMakeBuildType: Release
+  KernelTime: True
+  MaxWorkspaceSize: 13421772800
+  DataInitTypeA: 3
+  DataInitTypeB: 3
+  DataInitTypeC: 0
+  DataInitTypeAlpha: 1
+  DataInitTypeBeta: 0
+  DataInitTypeMXSA: 3
+  DataInitTypeMXSB: 3
+  MXScaleFormat: 1
+  BoundsCheck: 0
+  KeepBuildTmp: True
+  RotatingBufferSize: 0
+  PrintSolutionRejectionReason: True
+
+BenchmarkProblems:
+  -
+    - # ProblemType
+      OperationType: GEMM
+      DataType: F6
+      DestDataType: S
+      ComputeDataType: S
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SwizzleTensorA: True
+
+    - &col256_fork
+      InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1, 2, 2,  1, 1]   # MT32x32   wg1x1
+          - [16, 16, 128, 1,  1, 2, 2,  2, 2]   # MT64x64   wg2x2
+          - [16, 16, 128, 1,  1, 4, 4,  2, 2]   # MT128x128 wg2x2
+          - [16, 16, 128, 1,  1, 2, 8,  4, 1]   # MT128x128 wg4x1
+          - [16, 16, 128, 1,  1, 6, 4,  2, 2]   # MT192x128 wg2x2
+          - [16, 16, 128, 1,  1, 10, 2,  2, 2]  # MT320x64  wg2x2
+        - PrefetchGlobalRead: [0, 2]
+        - PrefetchLocalRead: [0, 1]
+        - DepthU: [256]
+        - ScheduleIterAlg: [3]
+        - DirectToLds: [1]
+        - TileProcessingStrategy: ["None"]
+        - WorkAssignment: [StaticGrid]
+        - StaggerU: [0]
+        - UseSubtileImpl: [true]
+        - Fp6PreShuffle: ["Col256R128"]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 128, 1, 256]
+          - Exact: [256, 256, 1, 512]   # two K iterations
+          - Exact: [1280, 384, 1, 1024] # several workgroups, tiles across blocks
+          - Exact: [768, 200, 1, 512]   # N edge
+          - Exact: [512, 256, 2, 768]   # batch 2
+
+  -
+    - # Col256R128 B
+      OperationType: GEMM
+      DataType: F6
+      DestDataType: S
+      ComputeDataType: S
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SwizzleTensorA: True
+      SwizzleTensorB: True
+
+    - <<: *col256_fork
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 256]
+          - Exact: [512, 768, 1, 1024]  # several workgroups
+          - Exact: [768, 1280, 1, 512]  # tiles across blocks on both sides
+
+  -
+    - # DepthU 512, canonical B
+      OperationType: GEMM
+      DataType: F6
+      DestDataType: S
+      ComputeDataType: S
+      HighPrecisionAccumulate: True
+      MXBlockA: 32
+      MXBlockB: 32
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      SwizzleTensorA: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 128, 1,  1, 8, 8,  2, 2]   # MT256x256 wg2x2
+          - [16, 16, 128, 1,  1, 10, 4,  2, 2]  # MT320x128 wg2x2
+        - PrefetchGlobalRead: [1]
+        - PrefetchLocalRead: [1]
+        - DepthU: [512]
+        - ScheduleIterAlg: [3]
+        - DirectToLds: [1]
+        - TileProcessingStrategy: ["None"]
+        - WorkAssignment: [StaticGrid]
+        - StaggerU: [0]
+        - UseSubtileImpl: [true]
+        - Fp6PreShuffle: ["Col256R128"]
+        # 128: a tail for K that is not a whole DepthU.
+        - AssertSummationElementMultiple: [32, 128]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 512]
+          - Exact: [512, 512, 1, 1536]
+          - Exact: [1280, 768, 1, 2048]  # tiles across blocks
+          - Exact: [256, 256, 1, 384]    # K % 512 = 384
+          - Exact: [768, 512, 1, 1152]   # K % 512 = 128

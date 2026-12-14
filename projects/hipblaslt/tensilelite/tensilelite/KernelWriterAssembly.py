@@ -115,7 +115,8 @@ from .ir import ECvtF16toF32, ECvtF32toF16, ECvtPkFP8toF32
 from .Common import print2, printExit, printWarning, INDEX_CHARS, DebugConfig, DataDirection, isSubtileMultiDU, plsinBlockSchedTile, isMxf4SubtilePath, isSubtileSwizzledTensor, plsinStoreScope
 from .Components.NonTemporal import decodeNonTemporal, forceCoherentNonTemporal, tdmCacheModifiers
 from .Common.DataType import DataType
-from .Common.Utilities import TILE16_BYTES, TILE16_K, TILE16_ROWS, isPanel16K128, isSubtileC0C1Tensor
+from .Common.Utilities import COL256_BYTES, COL256_ROWS, TILE16_BYTES, TILE16_K, TILE16_ROWS, \
+    isCol256R128, isPanel16K128, isSubtileC0C1Tensor
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar
 from .Common.LdsReadPlan import fp32_lds_read_bytes, validate_gfx1250_fp32_lds_read_width
 from .Common.MatrixInstructionNaming import dataTypeNameAbbrevToInstType, matrixInstructionTypes
@@ -6349,7 +6350,40 @@ class KernelWriterAssembly(KernelWriter):
         # formula.  TLU=0 already resolves to the same register.
         if isMxSwizzledScaleLayout and self.isConstUnitStride(strideF):
           strideF = sgpr("Strides%s"%tc)
-        if isC0C1 and isPanel16K128(kernel):
+        if isC0C1 and isCol256R128(kernel):
+          freeIdx = kernel["ProblemType"]["Index0" if tc == "A" else "Index1"]
+          kSteps = kernel["DepthU"] // TILE16_K
+          assert kernel["DepthU"] % TILE16_K == 0
+          # A 256-row block holds every K step of its rows, strideF (K aligned to
+          # 128) elements a row: 192 * K bytes.  The SRD starts at the block the
+          # macro tile starts in, whose rows the GR offsets index from there.
+          blockBytes = COL256_ROWS * 3 // 4
+          module.add(SMulI32(dst=sgpr("Fp6PanelBytes%s"%tc), src0=strideF, src1=blockBytes,
+                             comment="%s: bytes of a %u-row block = K * %u" % (tc, COL256_ROWS, blockBytes)))
+          module.add(SAndB32(dst=sgpr(stmp+0), src0=sgpr(tileStart+0), src1=COL256_ROWS - 1,
+                             comment="%s: tile's first row in its block" % tc))
+          module.add(SSubU32(dst=sgpr(tileStart+0), src0=sgpr(tileStart+0), src1=sgpr(stmp+0),
+                             comment="%s: first row of the tile's block" % tc))
+          # The window one DepthU reads: one DepthU of each block the tile
+          # touches that exists.
+          module.add(SAddU32(dst=sgpr(stmp+0), src0=sgpr(stmp+0), src1=kernel[tP["mt"]],
+                             comment="%s: tile's last row + 1 from the block" % tc))
+          module.add(SSubU32(dst=sgpr(stmp+1), src0=self.sizeRef(freeIdx), src1=sgpr(tileStart+0),
+                             comment="%s: rows left from the block" % tc))
+          module.add(SMinU32(dst=sgpr(stmp+0), src0=sgpr(stmp+0), src1=sgpr(stmp+1),
+                             comment="%s: rows of the window" % tc))
+          module.add(SAddU32(dst=sgpr(stmp+0), src0=sgpr(stmp+0), src1=COL256_ROWS - 1, comment=""))
+          module.add(SLShiftRightB32(dst=sgpr(stmp+0), src=sgpr(stmp+0), shiftHex=log2(COL256_ROWS),
+                                     comment="%s: blocks" % tc))
+          module.add(SSubU32(dst=sgpr(stmp+0), src0=sgpr(stmp+0), src1=1, comment="%s: blocks - 1" % tc))
+          module.add(SMulI32(dst=sgpr(stmp+0), src0=sgpr(stmp+0), src1=sgpr("Fp6PanelBytes%s"%tc),
+                             comment="%s: start of the last block" % tc))
+          module.add(SAddU32(dst=sgpr("Srd%s+2"%tc), src0=sgpr(stmp+0), src1=kSteps * COL256_BYTES,
+                             comment="buffer_load limit for %s (pre-shuffled fp6, one DepthU)" % tc))
+          # tileStart in elements: the block's rows of strideF elements, as row-major.
+          module.addModuleAsFlatItems(self.s_mul_u64_u32(sgpr(tileStart), sgpr(tileStart+1), sgpr(tileStart+0),
+                    strideF, comment="%s: block rows * K elements" % tc))
+        elif isC0C1 and isPanel16K128(kernel):
           freeIdx = kernel["ProblemType"]["Index0" if tc == "A" else "Index1"]
           kSteps = kernel["DepthU"] // TILE16_K
           assert kernel["DepthU"] % TILE16_K == 0

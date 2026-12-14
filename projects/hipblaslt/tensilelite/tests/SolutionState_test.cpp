@@ -779,6 +779,8 @@ TEST(SolutionState, Fp6PreShuffleFollowsTheState)
     EXPECT_EQ(build(options)->problemType.fp6PreShuffle, 1);
     options.extraTexts = {{"Fp6PreShuffle", "Tile16K128"}};
     EXPECT_EQ(build(options)->problemType.fp6PreShuffle, 0);
+    options.extraTexts = {{"Fp6PreShuffle", "Col256R128"}};
+    EXPECT_EQ(build(options)->problemType.fp6PreShuffle, 2);
 }
 
 TEST(SolutionState, IdealsKeyNamesTheFailure)

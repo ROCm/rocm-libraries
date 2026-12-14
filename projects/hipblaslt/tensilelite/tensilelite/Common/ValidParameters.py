@@ -1396,8 +1396,9 @@ validParameters = { # we need to make sure this matches develop
                       "HostPreSwizzle128x4"],
     # Block order of a pre-shuffled fp6 operand of the gfx950 subtile path
     # (Common/Utilities.py TILE16_*): "Tile16K128" K step major, "Panel16K128"
-    # panel major like the other types.  Other kernels ignore it.
-    "Fp6PreShuffle": ["Tile16K128", "Panel16K128"],
+    # panel major like the other types, "Col256R128" hipBLASLt's
+    # HIPBLASLT_ORDER_COL256_R128_EXT.  Other kernels ignore it.
+    "Fp6PreShuffle": ["Tile16K128", "Panel16K128", "Col256R128"],
     # How A/MXSA and B/MXSB are loaded from VRAM to LDS.
     # User-facing values:
     #   "TDM":         tensor_load_to_lds (requires asmCaps["HasTDM"]; today always implies

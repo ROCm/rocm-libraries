@@ -1127,7 +1127,8 @@ namespace TensileLite
             int mxScaleFormat = static_cast<int>(MXScaleFormat::NoSwizzle);
 
             // Block order of a pre-shuffled fp6 operand (the Fp6PreShuffle solution
-            // parameter, Contractions.FP6_PRE_SHUFFLE_IDS): 0 Tile16K128, 1 Panel16K128.
+            // parameter, Contractions.FP6_PRE_SHUFFLE_IDS): 0 Tile16K128, 1 Panel16K128,
+            // 2 Col256R128.
             // The host (DataInitialization) stages the operand in it.
             int fp6PreShuffle = 0;
         };

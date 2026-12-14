@@ -15,7 +15,7 @@ from .LogicalScheduler import (
 from ...Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
   INDEX_CHARS, IsaVersion, ceilDivide, plsinBlockSchedTile, isMxf4SubtilePath
 from ...Common.MxScaleLayout import splatFirst
-from ...Common.Utilities import TILE16_BYTES, isPanel16K128, isSubtileC0C1Tensor
+from ...Common.Utilities import TILE16_BYTES, isCol256R128, isPanel16K128, isSubtileC0C1Tensor
 
 
 from rocisa.code import Module, TextBlock, StructuredModule, KernelBody, Label
@@ -482,6 +482,7 @@ class TileInfo:
     # (Common/Utilities.py TILE16_*).
     self.isC0C1 = isAB and isSubtileC0C1Tensor(kernel, _tc)
     self.isPanel16K128 = self.isC0C1 and isPanel16K128(kernel)
+    self.isCol256R128 = self.isC0C1 and isCol256R128(kernel)
 
     # --- Extract kernel config ---
     if isinstance(geometry, (ABTilePair, MXScaleTilePair)):
@@ -803,6 +804,9 @@ class TileInfo:
     loadBytes = self.waveSize * self.loadWidthGR
     if tuple(self.subtileShape) != (1, 1) or tiles % 2 or int(self.localSubtileGrid[0]) % 2 \
         or 2 * TILE16_BYTES != 3 * loadBytes:
+      # Col256R128 has no per-tile path: its tiles are addressed from their
+      # 256-row block only in the paired copy.
+      assert not self.isCol256R128, "Col256R128 fp6 needs tiles that pair (an even count per wave)"
       return
     self.c0c1Paired = True
     self.c0c1PairedChunks = tiles // 2 * 3

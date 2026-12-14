@@ -140,6 +140,52 @@ TEST(SwizzleFp6PreShuffle, ShapeChecks)
     }
 }
 
+TEST(SwizzleFp6PreShuffle, Col256R128MatchesHipblasltOrder)
+{
+    // hipblaslt.h HIPBLASLT_ORDER_COL256_R128_EXT, the operand's rows as its columns c and its
+    // K as its rows: o = 64 * ((c % 256) / 16) + 16 * kg + c % 16 in tile
+    // (c / 256) * (K / 128) + K / 128 of 24576 B, c0 at 16 * o and c1 at 16384 + 8 * o.
+    const size_t k = 384, rows = 512;
+    for(size_t c = 0; c < rows; ++c)
+        for(size_t g = 0; g < k / 32; ++g)
+            for(size_t j = 0; j < 24; ++j)
+            {
+                const size_t kg    = g % 4;
+                const size_t o     = 64 * ((c % 256) / 16) + 16 * kg + c % 16;
+                const size_t start = ((c / 256) * (k / 128) + g / 4) * 24576;
+                const size_t want  = j < 16 ? start + 16 * o + j : start + 16384 + 8 * o + (j - 16);
+                ASSERT_EQ(detail::preShuffledFp6Offset(Layout::Col256R128, c, g, j, rows, k), want)
+                    << "row " << c << " group " << g << " byte " << j;
+            }
+}
+
+TEST(SwizzleFp6PreShuffle, Col256R128Staged)
+{
+    const size_t     k = 256, rows = 512, ld = 320;
+    TensorDescriptor desc("a", rocisa::DataType::Float6, {k, rows}, {1, ld});
+    const auto       src = pattern(multiplyElementSize(desc.totalAllocatedElements(), 0.75f), 9);
+
+    auto staged = detail::stagePreShuffledFp6(desc, src.data(), Layout::Col256R128);
+    ASSERT_EQ(staged.getNumBytes(), src.size());
+    for(size_t r = 0; r < rows; ++r)
+        for(size_t g = 0; g < k / 32; ++g)
+            for(size_t j = 0; j < 24; ++j)
+                ASSERT_EQ(staged.as<uint8_t>()[detail::preShuffledFp6Offset(
+                              Layout::Col256R128, r, g, j, rows, k)],
+                          src[r * ld * 6 / 8 + g * 24 + j])
+                    << "row " << r << " group " << g << " byte " << j;
+}
+
+TEST(SwizzleFp6PreShuffle, Col256R128NeedsWholeBlocks)
+{
+    TensorDescriptor     rows48("a", rocisa::DataType::Float6, {128, 48}, {1, 128});
+    std::vector<uint8_t> src(128 * 48);
+    EXPECT_TRUE(detail::canPreShuffleFp6(rows48, Layout::Panel16K128));
+    EXPECT_FALSE(detail::canPreShuffleFp6(rows48, Layout::Col256R128));
+    EXPECT_THROW(detail::stagePreShuffledFp6(rows48, src.data(), Layout::Col256R128),
+                 std::invalid_argument);
+}
+
 TEST(SwizzleFp6PreShuffle, AllocatesNoExtra)
 {
     TensorDescriptor desc("a", rocisa::DataType::BFloat6, {256, 48}, {1, 256});

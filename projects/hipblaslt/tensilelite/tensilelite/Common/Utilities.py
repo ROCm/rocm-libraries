@@ -325,24 +325,44 @@ def plsinStoreScope(kernel) -> bool:
     return isPlsinSubtilePath(kernel) and bool(kernel.get("PostLoopStoreInNll"))
 
 
-# Pre-shuffled fp6 (SwizzleTensor on a 6-bit operand) is blocks of one 16-row
-# MFMA tile's 128-K step, each TILE16_BYTES: the step's 16 B-per-lane plane
-# ("c0") then its 8 B-per-lane plane ("c1"), in MFMA lane order.  The
-# Fp6PreShuffle solution parameter orders the blocks:
-#   Tile16K128:  K step major, block (tile t, step s) at (s * rows / 16 + t) * TILE16_BYTES,
-#                so a K step of the tensor is rows * 96 bytes.
+# Pre-shuffled fp6 (SwizzleTensor on a 6-bit operand) holds each 16-row MFMA
+# tile's 128-K step as its 16 B-per-lane plane ("c0") and its 8 B-per-lane
+# plane ("c1"), in MFMA lane order.  The Fp6PreShuffle solution parameter picks
+# where they go:
+#   Tile16K128:  K step major, block (tile t, step s) of TILE16_BYTES at
+#                (s * rows / 16 + t) * TILE16_BYTES, so a K step of the tensor is
+#                rows * 96 bytes.
 #   Panel16K128: panel major like the other types' pre-shuffles, block (panel p,
 #                step s) at (p * K / 128 + s) * TILE16_BYTES, so a 16-row panel is
 #                12 * K bytes, which plays the part of a leading dimension.
+#   Col256R128:  hipBLASLt's HIPBLASLT_ORDER_COL256_R128_EXT: blocks of 256 rows
+#                and one K step, COL256_BYTES each, panel major (block b, step s
+#                at (b * K / 128 + s) * COL256_BYTES), each block every tile's c0
+#                plane (tile j at 1 KB * j) then every tile's c1 plane (at
+#                COL256_LOW_PLANE_BYTES + 512 * j).  The tensor needs rows a
+#                multiple of 256.
 TILE16_ROWS = 16
 TILE16_K = 128
 TILE16_BYTES = TILE16_ROWS * TILE16_K * 6 // 8
 TILE16_LOW_PLANE_BYTES = TILE16_ROWS * TILE16_K // 32 * 16
+COL256_ROWS = 256
+COL256_BYTES = COL256_ROWS * TILE16_K * 6 // 8
+COL256_LOW_PLANE_BYTES = COL256_ROWS // TILE16_ROWS * TILE16_LOW_PLANE_BYTES
+
+
+def fp6PreShuffle(kernel) -> str:
+    """The block order of pre-shuffled fp6 operands (Fp6PreShuffle)."""
+    return kernel.get("Fp6PreShuffle", "Tile16K128")
 
 
 def isPanel16K128(kernel) -> bool:
     """Whether pre-shuffled fp6 operands are in the Panel16K128 block order."""
-    return kernel.get("Fp6PreShuffle", "Tile16K128") == "Panel16K128"
+    return fp6PreShuffle(kernel) == "Panel16K128"
+
+
+def isCol256R128(kernel) -> bool:
+    """Whether pre-shuffled fp6 operands are in the Col256R128 block order."""
+    return fp6PreShuffle(kernel) == "Col256R128"
 
 
 def isSubtileC0C1Tensor(kernel, tc) -> bool:

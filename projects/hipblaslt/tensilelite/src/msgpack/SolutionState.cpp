@@ -1293,7 +1293,11 @@ namespace TensileLite
         int fp6PreShuffleId(Dict const& d)
         {
             auto const* value = d.find("Fp6PreShuffle");
-            return value && value->isText("Panel16K128") ? 1 : 0;
+            if(value && value->isText("Panel16K128"))
+                return 1;
+            if(value && value->isText("Col256R128"))
+                return 2;
+            return 0;
         }
 
         // Contractions.ProblemPredicate.CompoundPredicates.

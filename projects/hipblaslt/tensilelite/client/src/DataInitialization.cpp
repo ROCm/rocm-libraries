@@ -3453,14 +3453,15 @@ namespace TensileLite
 
                 if(needSwizzle && detail::isPreShuffledFp6(desc.dataType()))
                 {
-                    if(!detail::canPreShuffleFp6(desc))
-                        throw std::runtime_error(
-                            "fp6 pre-shuffle needs rows % 16 == 0 and K % 128 == 0: " + desc.getName());
-                    using Tensor = Tensor::Manipulation::Tensor;
                     // The block order follows the selected kernel; with no solution yet
                     // (first call of a problem) use Tile16K128, the next call restages.
                     const auto layout = static_cast<detail::Fp6PreShuffle>(
                         m_currentSolution != nullptr ? m_currentSolution->problemType.fp6PreShuffle : 0);
+                    if(!detail::canPreShuffleFp6(desc, layout))
+                        throw std::runtime_error("fp6 pre-shuffle needs rows a multiple of "
+                                                 + std::to_string(detail::preShuffledFp6RowMultiple(layout))
+                                                 + " and K % 128 == 0: " + desc.getName());
+                    using Tensor = Tensor::Manipulation::Tensor;
                     // A padUnitK below 32 marks an fp6 image in the shared cache key, its
                     // value the Fp6PreShuffle.
                     auto swizzleKey = std::make_tuple(i,

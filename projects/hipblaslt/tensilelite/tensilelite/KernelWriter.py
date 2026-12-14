@@ -80,7 +80,7 @@ from .Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
   INDEX_CHARS, IsaVersion, log2, clusterEnabled, persistentSpatialCluster, \
   swizzleGeometry, isMxf4SubtilePath
 from .Common.GlobalParameters import globalParameters
-from .Common.Utilities import isPanel16K128, isSubtileC0C1Tensor
+from .Common.Utilities import isCol256R128, isPanel16K128, isSubtileC0C1Tensor
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar, scaleAlphaVectorMode
 from .Common.Capabilities import archCapOverrides
 from .Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxsbRotateMidGroup, mxsbRotateSplit, splatFirst
@@ -11318,9 +11318,14 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         # (Fp6PanelBytes<tc>, 12 * K), and the offset of each K step of a DepthU
         # too far for a load's 12-bit immediate (Fp6KStepBytes<tc><s>, s * 1536).
         # Tile16K128: the offset of each later K step (s * rows * 96) and the
-        # bytes of one DepthU (Fp6DUBytes<tc>).
+        # bytes of one DepthU (Fp6DUBytes<tc>).  Col256R128: the bytes of one
+        # 256-row block (Fp6PanelBytes<tc>, 192 * K); its K steps are added as
+        # constants.
         for tc in ("A", "B"):
           if not isSubtileC0C1Tensor(kernel, tc):
+            continue
+          if isCol256R128(kernel):
+            requiredUnalignedSgprVar.append("Fp6PanelBytes%s" % tc)
             continue
           panel = isPanel16K128(kernel)
           if panel:

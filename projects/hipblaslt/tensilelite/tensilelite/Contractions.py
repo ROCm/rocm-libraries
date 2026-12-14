@@ -551,6 +551,7 @@ def mxScaleFormatId(state):
 FP6_PRE_SHUFFLE_IDS = {
     "Tile16K128": 0,
     "Panel16K128": 1,
+    "Col256R128": 2,
 }
 
 def fp6PreShuffleId(state):

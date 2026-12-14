@@ -158,22 +158,37 @@ namespace TensileLite
             //   Tile16K128   for each 128-K step, every 16-row tile in turn, so a K step of
             //                any run of whole tiles is one contiguous range;
             //   Panel16K128  for each 16-row panel, its 128-K steps in turn, so a panel is
-            //                12 * K bytes, like a leading dimension.
+            //                12 * K bytes, like a leading dimension;
+            //   Col256R128   HIPBLASLT_ORDER_COL256_R128_EXT: for each 256-row block, its
+            //                128-K steps in turn, each 24576 bytes: every 16-row tile's c0
+            //                plane (tile j at 1024 * j), then every tile's c1 plane (at
+            //                16384 + 512 * j).
             enum class Fp6PreShuffle : int
             {
                 Tile16K128  = 0,
                 Panel16K128 = 1,
+                Col256R128  = 2,
             };
 
             constexpr size_t kTile16Rows  = 16;
             constexpr size_t kTile16K     = 128;
             constexpr size_t kTile16Bytes = kTile16Rows * kTile16K * 6 / 8;
+            constexpr size_t kCol256Rows  = 256;
+            constexpr size_t kCol256Bytes = kCol256Rows * kTile16K * 6 / 8;
 
-            // Whether the operand's shape has an fp6 pre-shuffled image at all.  Kernels
-            // that read one assert these multiples, so for any other shape none runs.
-            inline bool canPreShuffleFp6(const TensorDescriptor& desc)
+            // Rows an operand in `layout` must be a multiple of.
+            inline size_t preShuffledFp6RowMultiple(Fp6PreShuffle layout)
             {
-                return desc.sizes()[1] % kTile16Rows == 0 && desc.sizes()[0] % kTile16K == 0;
+                return layout == Fp6PreShuffle::Col256R128 ? kCol256Rows : kTile16Rows;
+            }
+
+            // Whether the operand's shape has an fp6 pre-shuffled image in `layout` at
+            // all.  Kernels that read one assert these multiples, so for any other shape
+            // none runs.
+            inline bool canPreShuffleFp6(const TensorDescriptor& desc, Fp6PreShuffle layout)
+            {
+                return desc.sizes()[1] % preShuffledFp6RowMultiple(layout) == 0
+                       && desc.sizes()[0] % kTile16K == 0;
             }
 
             // Byte offset of byte j of the 24-byte group (row, kGroup) of a rows x k operand.
@@ -182,6 +197,14 @@ namespace TensileLite
             {
                 size_t const groupsPerStep = kTile16K / 32;
                 size_t const step          = kGroup / groupsPerStep;
+                if(layout == Fp6PreShuffle::Col256R128)
+                {
+                    size_t const block = (row / kCol256Rows) * (k / kTile16K) + step;
+                    size_t const o     = 64 * ((row % kCol256Rows) / kTile16Rows)
+                                     + 16 * (kGroup % groupsPerStep) + row % kTile16Rows;
+                    size_t const base = block * kCol256Bytes;
+                    return j < 16 ? base + 16 * o + j : base + kCol256Bytes * 2 / 3 + 8 * o + (j - 16);
+                }
                 size_t const tile          = layout == Fp6PreShuffle::Panel16K128
                                                  ? (row / kTile16Rows) * (k / kTile16K) + step
                                                  : step * (rows / kTile16Rows) + row / kTile16Rows;
@@ -202,10 +225,12 @@ namespace TensileLite
                 const size_t batch  = desc.dimensions() > 2 ? desc.sizes()[2] : size_t(1);
                 const size_t ld     = desc.strides()[1];
                 const size_t bs     = desc.dimensions() > 2 ? desc.strides()[2] : size_t(0);
-                if(desc.strides()[0] != 1 || ld % 4 != 0 || bs % 4 != 0 || !canPreShuffleFp6(desc))
+                if(desc.strides()[0] != 1 || ld % 4 != 0 || bs % 4 != 0
+                   || !canPreShuffleFp6(desc, layout))
                     throw std::invalid_argument(
-                        "fp6 pre-shuffle staging needs a K-contiguous fp6 operand with rows % 16 == 0, "
-                        "K % 128 == 0 and byte-aligned leading dimension and batch stride");
+                        "fp6 pre-shuffle staging needs a K-contiguous fp6 operand with rows a "
+                        "multiple of 16 (256 for Col256R128), K % 128 == 0 and byte-aligned "
+                        "leading dimension and batch stride");
                 Tensor staged({multiplyElementSize(desc.totalAllocatedElements(), desc.elementBytes())},
                               1.0f);
                 memset(staged.as<void>(), 0, staged.getNumBytes());
