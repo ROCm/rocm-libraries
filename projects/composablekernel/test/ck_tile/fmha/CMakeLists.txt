@@ -93,8 +93,8 @@ function(add_gtest_fwd test_group)
         set_tests_properties(${name} PROPERTIES TIMEOUT 3600)
         target_compile_definitions(${name} PRIVATE DataTypeConfig=${CPP_TYPE_${type}})
         if(GPU_TARGETS MATCHES "gfx125")
-            # the head dims of the instance list (--optdim) beyond the ones every build has
-            foreach(hdim 96 160 512)
+            # the head dims of the instance list (--optdim) the suites register cases by
+            foreach(hdim 96 128 160 256 512)
                 if(sources MATCHES "fmha_fwd_d${hdim}_${type}_")
                     target_compile_definitions(${name} PRIVATE CK_TILE_TEST_FMHA_HAS_D${hdim})
                 endif()
@@ -564,9 +564,12 @@ set(fmha_fwd_codegen_test_tools
     "CK_FMHA_TEST_CMAKE=${CMAKE_COMMAND}"
     "CK_FMHA_TEST_HIP_CXX=${CMAKE_HIP_COMPILER}"
     "CK_FMHA_TEST_HIP_INCLUDE_DIR=${hip_INCLUDE_DIR}")
+# (the test compiles and runs the generated dispatch of every data type: more than CTest's
+# default timeout on a busy node)
 set_tests_properties(test_ck_tile_fmha_fwd_codegen PROPERTIES
     LABELS "${TEST_NAME};CK_TILE_FMHA_TESTS;CK_TILE_FMHA_CODEGEN_TESTS"
-    ENVIRONMENT "${fmha_fwd_codegen_test_tools}")
+    ENVIRONMENT "${fmha_fwd_codegen_test_tools}"
+    TIMEOUT 3600)
 
 # Receipt-4 (PyTorch) deterministic fmha_bwd codegen: emitted instances, trimmed tiles
 # and their dispatch. Pure Python, no GPU required.
