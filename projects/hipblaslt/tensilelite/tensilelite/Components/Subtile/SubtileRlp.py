@@ -228,12 +228,12 @@ def initRlpDeltas(writer, module, kernel, period, tc, incBytes):
         comment="%s body copy %u, final advance: %+d or %+d slices"
                 % (tc, step, last[step], rotated)))
   # Phase p's first load is slice p, so only phase 1 shifts off the tile base.
-  with writer.allocTmpSgpr(2) as tmpRes:
-    tmp, flag = tmpRes.idx, tmpRes.idx + 1
+  with writer.allocTmpSgpr(3) as tmpRes:
+    tmp, flag, flag2 = tmpRes.idx, tmpRes.idx + 1, tmpRes.idx + 2
     module.add(SCSelectB32(dst=sgpr(tmp), src0=0, src1=incBytes,
                comment="%s starts at slice 0 or slice 1" % tc))
     # Launches the permutation cannot serve take the canonical advance instead.
-    emitRlpEnabled(module, writer, kernel, flag)
+    emitRlpEnabled(module, writer, kernel, flag, flag2, period)
     module.add(SCSelectB32(dst=sgpr(tmp), src0=0, src1=sgpr(tmp),
                comment="%s: no start offset without the permutation" % tc))
     for step in range(period):
@@ -258,12 +258,15 @@ def rlpStepDelta(tc: str, step: int, period: int) -> str:
 MIN_SLICES = 4
 
 
-def emitRlpEnabled(module, writer, kernel, tmp):
+def emitRlpEnabled(module, writer, kernel, tmp, tmp2, period):
   """Leave SCC set when this launch must fall back to canonical order.
 
   Two cases, both anticipated as K predicates in section 4.5 of the design
   note and both measured here rather than assumed:
 
+  * a slice count that is not a whole number of periods.  Section 4.5 states
+    this as ``K %% (P * DU) == 0``: the deltas sum to the period only over a
+    complete period, so a partial one leaves the traversal mid-permutation;
   * fewer than MIN_SLICES slices, where the permutation has no steady state;
   * a K tail, because the phases finish one slice apart -- one ends on the
     last slice and the other one short -- so the tail loop would start from
@@ -274,12 +277,18 @@ def emitRlpEnabled(module, writer, kernel, tmp):
   """
   depthU = kernel["DepthU"]
   assert (depthU & (depthU - 1)) == 0, "tail test assumes DepthU is a power of two"
+  assert (period & (period - 1)) == 0, "period test assumes P is a power of two"
   module.add(SAndB32(dst=sgpr(tmp), src0=sgpr("SizesSum+%u" % writer.states.unrollIdx),
              src1=depthU - 1, comment="K tail = SizesSum %% DepthU"))
   module.add(SCmpEQU32(src0=sgpr(tmp), src1=0, comment="no tail?"))
   module.add(SCSelectB32(dst=sgpr(tmp), src0=1, src1=0, comment=""))
   module.add(SCmpGeU32(src0=sgpr("LoopCounterL"), src1=MIN_SLICES,
              comment="enough slices to permute?"))
+  module.add(SCSelectB32(dst=sgpr(tmp), src0=sgpr(tmp), src1=0,
+             comment="RLP applies to this launch"))
+  module.add(SAndB32(dst=sgpr(tmp2), src0=sgpr("LoopCounterL"), src1=period - 1,
+             comment="slices %% P (whole periods only)"))
+  module.add(SCmpEQU32(src0=sgpr(tmp2), src1=0, comment="whole number of periods?"))
   module.add(SCSelectB32(dst=sgpr(tmp), src0=sgpr(tmp), src1=0,
              comment="RLP applies to this launch"))
   module.add(SCmpEQU32(src0=sgpr(tmp), src1=0, comment="fall back to canonical order?"))

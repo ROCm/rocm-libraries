@@ -249,9 +249,11 @@ def _emitRlpFirst(module, writer, kernel, tc, rlpFirst, dst):
   module.add(SCSelectB32(dst=sgpr(dst), src0=hex(lo & 0xFFFFFFFF), src1=sgpr(dst),
                          comment=f"{tc}: pre-loop advance, phase 0 opens short"))
   flag = writer.sgprPool.checkOut(1, tag=f"rlpOn_{tc}", preventOverflow=False)
-  emitRlpEnabled(module, writer, kernel, flag)
+  flag2 = writer.sgprPool.checkOut(1, tag=f"rlpOn2_{tc}", preventOverflow=False)
+  emitRlpEnabled(module, writer, kernel, flag, flag2, rlpPeriod(kernel))
   module.add(SCSelectB32(dst=sgpr(dst), src0=hex(canonical & 0xFFFFFFFF), src1=sgpr(dst),
                          comment=f"{tc}: one slice when falling back"))
+  writer.sgprPool.checkIn(flag2)
   writer.sgprPool.checkIn(flag)
 
 
