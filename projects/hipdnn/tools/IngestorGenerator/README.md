@@ -1022,8 +1022,10 @@ engine:
                                   # "Trained rankers and catalog changes".
   trained_codegen:                # optional; per arch bound (all of them), the code the
     gfx942:                       # catalog's kernels compiled from when its models were
-      llvm_flavor: llvm24         # trained, at that flavor (tools/codegen_fingerprint.py).
-      sha256: <64 hex>            # See "Trained rankers and catalog changes".
+      llvm_flavor: llvm24         # trained, at that flavor (tools/codegen_fingerprint.py),
+      sha256: <64 hex>            # the commit that code is at and why the value describes
+      trained_at: <commit>        # it: retrained | unchanged | re-recorded. See "Trained
+      basis: retrained            # rankers and catalog changes".
 
 kmd_fields:                       # the KMD's fields[] -- one per axis this engine's
   - name: block_size              # kernels vary along
@@ -1100,8 +1102,9 @@ each launch built from its `kernel_source` as the packer builds it, lowered at o
 and hashed as the packer's `code_object_identity` of its IR, COMGR ISA name and COMGR options;
 no COMGR or device needed). Each launch's value is the `identity` a pack at that flavor stamps
 on it, and the same test fails when the shipped kernels compile from other code. A compiler
-update within the flavor only rebuilds the code objects and moves neither fingerprint. It is optional; when set its keys must equal the bound arch keys, and it goes in
-both the manifest and the selection. Record it with the flavor the timings were taken at:
+update within the flavor only rebuilds the code objects and moves neither fingerprint. It is
+optional; when set its keys must equal the bound arch keys, and it goes in both the manifest
+and the selection. Record it with the flavor the timings were taken at:
 
 ```bash
 python3 tools/codegen_fingerprint.py <bundle>/artifacts/<pack>.kdp.json --arch gfx942 --llvm-flavor llvm24
@@ -1110,14 +1113,35 @@ python3 tools/codegen_fingerprint.py <bundle>/artifacts/<pack>.kdp.json --arch g
 Several KDPs (the packs of one catalog) give one fingerprint; `--per-kernel` prints each
 launch's identity, to find which kernels moved.
 
+Each entry also states where the value comes from. `trained_at` is a commit (12 to 40 hex
+digits) whose kernels compile from the code the models were timed on, and `basis` is one of:
+
+- `retrained`: the models were trained at `trained_at`, and `sha256` was computed there;
+- `unchanged`: the kernels' code has not changed since `trained_at`, so `sha256` is the
+  value computed there;
+- `re-recorded`: `sha256` moved since `trained_at` while the code objects did not, for example
+  when the IR's local values were renamed or the fingerprint's formula changed, and was
+  re-recorded without a retrain.
+
+Re-record only when the code objects are unchanged, shown in the pull request one of two ways:
+
+- build the code objects at `trained_at` and at the new commit under one compiler and show
+  their sha256 are equal; or
+- show the kernels' LLVM IR at the two commits is equal once local value and label names are
+  renumbered, with the same ISA and compile options (enough for a change that only renames).
+
+Name the method in the model's `TRAINING.md`. Any other move needs a retrain or the binding
+removed.
+
 The same test checks that the shipped UED binds exactly the configured ids and, with the
 heuristics pulled from DVC, that each is installed.
 
-A slotted engine records the same two facts per slot, as `slots[].heuristics` and
-`slots[].trained_catalog_sha256` (see "Slotted engines"). A slot ranker is trained on every
-pack serving its slot on that arch, so its fingerprint hashes all of those KDPs together:
-name each of them, `python3 tools/catalog_fingerprint.py <kdp> [<kdp>...]` (one KDP gives the
-same value as above). `TestShippedSlotRankers` in `tests/test_trained_rankers.py` is the slot
+A slotted engine records the same facts per slot, as `slots[].heuristics`,
+`slots[].trained_catalog_sha256` and `slots[].trained_codegen` (see "Slotted engines"). A slot
+ranker is trained on every pack serving its slot on that arch, so its fingerprints hash all of
+those KDPs together: name each of them, `python3 tools/catalog_fingerprint.py <kdp> [<kdp>...]`
+and `python3 tools/codegen_fingerprint.py <kdp> [<kdp>...] --arch <arch> --llvm-flavor <flavor>`
+(one KDP gives the same value as above). `TestShippedSlotRankers` in `tests/test_trained_rankers.py` is the slot
 form of the gate: it recomputes the fingerprint from the shipped KDPs of every slot that binds
 a ranker and compares it with the config.
 
@@ -1367,8 +1391,8 @@ kind. See the
 
 A config with a `slots` list describes a slotted engine (RFC 0021): `engine.shared_workspace`
 names the shared-workspace token, each slot declares `name`, `kmd_fields`, `knobs`, `ranker`,
-`specialization` and, for a slot with `ranker: true`, optionally `heuristics` and
-`trained_catalog_sha256`, and every pack names its `slot`. The loader refuses `kmd_fields`,
+`specialization` and, for a slot with `ranker: true`, optionally `heuristics`,
+`trained_catalog_sha256` and `trained_codegen`, and every pack names its `slot`. The loader refuses `kmd_fields`,
 `specialization`, `engine.knobs` and a non-`none` `engine.heuristic` beside `slots`, so a
 slotted config declares them per slot. `tests/fixtures/slotted_three_slot.yaml` is the
 reference. A slotted config generates descriptors only: no native stub, census, matcher test or fragments,
@@ -1391,9 +1415,15 @@ slots:
       gfx942: [<uhd-uuid>]        # concrete arch keys only: `default` is the native UHD
   trained_catalog_sha256:         # per bound arch, the fingerprint of every KDP of the slot
     gfx942: <64 hex>              # on that arch (`tools/catalog_fingerprint.py <kdp>...`)
+  trained_codegen:                # per bound arch, as engine.trained_codegen, over every
+    gfx942:                       # KDP of the slot on that arch
+      llvm_flavor: llvm24
+      sha256: <64 hex>
+      trained_at: <commit>
+      basis: retrained
 ```
 
-Both keys need `ranker: true`; the fingerprint keys must equal the arches bound under
+These keys need `ranker: true`; the fingerprint keys must equal the arches bound under
 `heuristics`. The UED's slot entry is written `{"default": <native id>, "<arch>": [ids]}`, the
 form `promote` produces, and the fingerprint stays in the config only.
 

@@ -575,6 +575,7 @@ def _load_slots(raw: dict, engine_raw: dict) -> list:
                 trained_catalog_sha256=_load_trained_catalog_sha256(
                     slot_raw, heuristics, where
                 ),
+                trained_codegen=_load_trained_codegen(slot_raw, heuristics, where),
             )
         )
     _check_slot_names(slots)
@@ -1495,6 +1496,25 @@ def _require_config_shapes(raw: dict) -> None:
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
+def _trained_mapping(raw_owner: dict, key: str, heuristics: dict, owner: str):
+    """``<owner>.<key>``, a per-arch record of what the ``<owner>.heuristics.
+    sort_kernel_catalog`` models were trained on, or ``None`` when absent. When set it
+    must be a mapping whose keys are exactly the bound arch keys, so every bound ranker
+    is gated. Shared by every such record, for the engine and each slot alike."""
+    raw = raw_owner.get(key)
+    if raw is None:
+        return None
+    scope = f"{owner}.{key}"
+    trained = set(heuristics.get("sort_kernel_catalog", {}))
+    _require_mapping(raw, scope)
+    if set(raw) != trained:
+        raise ConfigError(
+            f"{scope} keys {sorted(raw)} must equal the arch keys bound under "
+            f"{owner}.heuristics.sort_kernel_catalog ({sorted(trained)})."
+        )
+    return raw
+
+
 def _load_trained_catalog_sha256(
     raw_owner: dict, heuristics: dict, owner: str = "engine"
 ) -> dict:
@@ -1504,21 +1524,14 @@ def _load_trained_catalog_sha256(
     exactly those arch keys, so every bound ranker's catalog is gated. Absent is ``{}``,
     which gates nothing. @p raw_owner is the raw mapping of the owner (the engine, or one
     slot); @p owner names it in messages: ``engine`` or ``slots[<name>]``."""
-    raw = raw_owner.get("trained_catalog_sha256")
+    key = "trained_catalog_sha256"
+    raw = _trained_mapping(raw_owner, key, heuristics, owner)
     if raw is None:
         return {}
-    scope = f"{owner}.trained_catalog_sha256"
-    trained = set(heuristics.get("sort_kernel_catalog", {}))
-    _require_mapping(raw, scope)
-    if set(raw) != trained:
-        raise ConfigError(
-            f"{scope} keys {sorted(raw)} must equal the arch keys bound under "
-            f"{owner}.heuristics.sort_kernel_catalog ({sorted(trained)})."
-        )
     for arch, digest in raw.items():
         if not isinstance(digest, str) or not _SHA256.fullmatch(digest):
             raise ConfigError(
-                f"{scope}.{arch} must be 64 lowercase hex digits "
+                f"{owner}.{key}.{arch} must be 64 lowercase hex digits "
                 f"(tools/catalog_fingerprint.py); got {digest!r}."
             )
     return dict(raw)
@@ -1527,32 +1540,44 @@ def _load_trained_catalog_sha256(
 _LLVM_FLAVOR = re.compile(r"llvm[0-9]+")
 
 
-def _load_trained_codegen(engine_raw: dict, heuristics: dict) -> dict:
-    """Read ``engine.trained_codegen``: arch -> ``{llvm_flavor, sha256}``, the
-    `tools/codegen_fingerprint.py` hash of the LLVM IR the catalog's kernels lowered to, at
-    that flavor, when the ``engine.heuristics.sort_kernel_catalog`` models bound under that
-    arch were trained. When set, its keys must be exactly those arch keys. Absent is ``{}``,
-    which gates nothing: the catalog fingerprint does not see a codegen change."""
-    raw = engine_raw.get("trained_codegen")
+#: A git commit, abbreviated to at least 12 hex digits.
+_COMMIT = re.compile(r"[0-9a-f]{12,40}")
+#: How a ``trained_codegen`` entry's ``sha256`` relates to its ``trained_at`` commit:
+#: the models were trained there and the value computed there (``retrained``); the
+#: kernels' code is unchanged since, so the value is the one computed there
+#: (``unchanged``); or the value moved since with the code objects unchanged, such as
+#: an IR value rename or a new fingerprint formula, and was re-recorded without a
+#: retrain (``re-recorded``).
+TRAINED_CODEGEN_BASES = ("retrained", "unchanged", "re-recorded")
+_TRAINED_CODEGEN_KEYS = frozenset({"llvm_flavor", "sha256", "trained_at", "basis"})
+
+
+def _load_trained_codegen(
+    raw_owner: dict, heuristics: dict, owner: str = "engine"
+) -> dict:
+    """Read ``<owner>.trained_codegen``: arch -> ``{llvm_flavor, sha256, trained_at,
+    basis}``. ``sha256`` is the `tools/codegen_fingerprint.py` fingerprint, at
+    ``llvm_flavor``, of the code the catalog's kernels compile from (the packer's
+    code-object identity of each launch); ``trained_at`` is a commit whose kernels compile
+    from the code the ``<owner>.heuristics.sort_kernel_catalog`` models bound under that
+    arch were timed on; ``basis`` (one of `TRAINED_CODEGEN_BASES`) says why ``sha256``
+    describes that code. When set, its keys must be exactly the bound arch keys. Absent is
+    ``{}``, which gates nothing: the catalog fingerprint does not see a codegen change.
+    @p owner names the owner in messages: ``engine`` or ``slots[<name>]``."""
+    raw = _trained_mapping(raw_owner, "trained_codegen", heuristics, owner)
     if raw is None:
         return {}
-    scope = "engine.trained_codegen"
-    trained = set(heuristics.get("sort_kernel_catalog", {}))
-    _require_mapping(raw, scope)
-    if set(raw) != trained:
-        raise ConfigError(
-            f"{scope} keys {sorted(raw)} must equal the arch keys bound under "
-            f"engine.heuristics.sort_kernel_catalog ({sorted(trained)})."
-        )
     out = {}
     for arch, entry in raw.items():
-        where = f"{scope}.{arch}"
+        where = f"{owner}.trained_codegen.{arch}"
         _require_mapping(entry, where)
-        if set(entry) != {"llvm_flavor", "sha256"}:
+        if set(entry) != _TRAINED_CODEGEN_KEYS:
             raise ConfigError(
-                f"{where} must have exactly llvm_flavor and sha256; got {sorted(entry)}."
+                f"{where} must have exactly {sorted(_TRAINED_CODEGEN_KEYS)}; "
+                f"got {sorted(entry)}."
             )
         flavor, digest = entry["llvm_flavor"], entry["sha256"]
+        commit, basis = entry["trained_at"], entry["basis"]
         if not isinstance(flavor, str) or not _LLVM_FLAVOR.fullmatch(flavor):
             raise ConfigError(
                 f"{where}.llvm_flavor must name an LLVM flavor (llvm24); got {flavor!r}."
@@ -1562,7 +1587,22 @@ def _load_trained_codegen(engine_raw: dict, heuristics: dict) -> dict:
                 f"{where}.sha256 must be 64 lowercase hex digits "
                 f"(tools/codegen_fingerprint.py); got {digest!r}."
             )
-        out[arch] = {"llvm_flavor": flavor, "sha256": digest}
+        if not isinstance(commit, str) or not _COMMIT.fullmatch(commit):
+            raise ConfigError(
+                f"{where}.trained_at must be a git commit (12 to 40 lowercase hex "
+                f"digits); got {commit!r}."
+            )
+        if basis not in TRAINED_CODEGEN_BASES:
+            raise ConfigError(
+                f"{where}.basis must be one of {list(TRAINED_CODEGEN_BASES)}; "
+                f"got {basis!r}."
+            )
+        out[arch] = {
+            "llvm_flavor": flavor,
+            "sha256": digest,
+            "trained_at": commit,
+            "basis": basis,
+        }
     return out
 
 
@@ -1611,6 +1651,7 @@ _KNOWN_SLOT = frozenset(
         "specialization",
         "heuristics",
         "trained_catalog_sha256",
+        "trained_codegen",
     }
 )
 _KNOWN_KMD_FIELD = frozenset({"name", "type", "default_value", "builder_default"})

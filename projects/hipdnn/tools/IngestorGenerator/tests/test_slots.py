@@ -1043,19 +1043,36 @@ _SLOT_UHD = "11111111-2222-4333-8444-555555555555"
 _SLOT_SHA = "cd" * 32
 
 
-def _bind_dkdv(raw, ids=None, sha=None, role="sort_kernel_catalog", arch="gfx950"):
+_SLOT_CODEGEN = {
+    "llvm_flavor": "llvm24",
+    "sha256": "ef" * 32,
+    "trained_at": "0123456789ab",
+    "basis": "retrained",
+}
+
+
+def _bind_dkdv(
+    raw, ids=None, sha=None, role="sort_kernel_catalog", arch="gfx950", codegen=None
+):
     """Binds a trained ranker under the ``dkdv`` slot (index 1, a ranker slot)."""
     slot = raw["slots"][1]
     slot["heuristics"] = {role: {arch: ids or [_SLOT_UHD]}}
     if sha is not None:
         slot["trained_catalog_sha256"] = sha
+    if codegen is not None:
+        slot["trained_codegen"] = codegen
 
 
 def test_a_slot_binding_follows_the_native_default_in_the_ued(generator, tmp_path):
     """The arch entries ride after the slot's native `default`, where `uhd_gen promote`
     inserts them, and the fingerprint stays in the config, as for an unslotted engine.
     """
-    config = _load(tmp_path, lambda raw: _bind_dkdv(raw, sha={"gfx950": _SLOT_SHA}))
+    config = _load(
+        tmp_path,
+        lambda raw: _bind_dkdv(
+            raw, sha={"gfx950": _SLOT_SHA}, codegen={"gfx950": _SLOT_CODEGEN}
+        ),
+    )
     out = tmp_path / "out"
     generator.render(config, out)
     ued = json.loads(
@@ -1067,8 +1084,10 @@ def test_a_slot_binding_follows_the_native_default_in_the_ued(generator, tmp_pat
     assert catalog["gfx950"] == [_SLOT_UHD]
     assert list(by_name["dq"]["sort_kernel_catalog"]) == ["default"]
     assert "trained_catalog_sha256" not in json.dumps(ued)
+    assert "trained_codegen" not in json.dumps(ued)
     dkdv = next(slot for slot in config.slots if slot.name == "dkdv")
     assert dkdv.trained_catalog_sha256 == {"gfx950": _SLOT_SHA}
+    assert dkdv.trained_codegen == {"gfx950": _SLOT_CODEGEN}
 
 
 def test_a_slot_binding_keeps_every_id_on_regeneration(generator, tmp_path):
@@ -1118,6 +1137,22 @@ def test_a_slot_binding_keeps_every_id_on_regeneration(generator, tmp_path):
             "64 lowercase hex",
         ),
         (
+            lambda raw: _bind_dkdv(raw, codegen={"gfx942": _SLOT_CODEGEN}),
+            r"slots\[dkdv\]\.trained_codegen keys \['gfx942'\] must equal",
+        ),
+        (
+            lambda raw: raw["slots"][1].update(
+                trained_codegen={"gfx950": _SLOT_CODEGEN}
+            ),
+            r"slots\[dkdv\]\.trained_codegen keys",
+        ),
+        (
+            lambda raw: _bind_dkdv(
+                raw, codegen={"gfx950": {**_SLOT_CODEGEN, "basis": "guessed"}}
+            ),
+            r"slots\[dkdv\]\.trained_codegen\.gfx950\.basis must be one of",
+        ),
+        (
             lambda raw: raw["engine"].update(
                 heuristics={"sort_kernel_catalog": {"gfx950": [_SLOT_UHD]}}
             ),
@@ -1133,6 +1168,9 @@ def test_a_slot_binding_keeps_every_id_on_regeneration(generator, tmp_path):
         "unbound_arch_fingerprint",
         "fingerprint_without_binding",
         "uppercase_fingerprint",
+        "unbound_arch_codegen",
+        "codegen_without_binding",
+        "unknown_codegen_basis",
         "engine_level",
     ],
 )

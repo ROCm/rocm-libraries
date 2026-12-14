@@ -138,7 +138,12 @@ def test_a_binding_without_a_fingerprint_gates_nothing(scale_add_raw, tmp_path):
     assert load_config(_write(tmp_path, raw)).engine.trained_catalog_sha256 == {}
 
 
-_CODEGEN = {"llvm_flavor": "llvm24", "sha256": _SHA}
+_CODEGEN = {
+    "llvm_flavor": "llvm24",
+    "sha256": _SHA,
+    "trained_at": "0123456789ab",
+    "basis": "retrained",
+}
 
 
 def _with_codegen(raw: dict, codegen) -> dict:
@@ -153,6 +158,14 @@ def test_trained_codegen_is_read_per_bound_arch(scale_add_raw, tmp_path):
     assert config.engine.trained_codegen == {"gfx950": _CODEGEN}
 
 
+@pytest.mark.parametrize("basis", ["retrained", "unchanged", "re-recorded"])
+def test_every_basis_is_read(scale_add_raw, tmp_path, basis):
+    raw = _with_rankers(scale_add_raw, {"gfx950": [_TFLOPS_ID]}, {"gfx950": _SHA})
+    entry = {**_CODEGEN, "basis": basis, "trained_at": "ab" * 20}
+    config = load_config(_write(tmp_path, _with_codegen(raw, {"gfx950": entry})))
+    assert config.engine.trained_codegen == {"gfx950": entry}
+
+
 def test_a_binding_without_a_codegen_fingerprint_gates_nothing(scale_add_raw, tmp_path):
     raw = _with_rankers(scale_add_raw, {"gfx950": [_TFLOPS_ID]}, {"gfx950": _SHA})
     assert load_config(_write(tmp_path, raw)).engine.trained_codegen == {}
@@ -163,10 +176,16 @@ def test_a_binding_without_a_codegen_fingerprint_gates_nothing(scale_add_raw, tm
     [
         {"gfx942": _CODEGEN},
         {"gfx950": _CODEGEN, "gfx942": _CODEGEN},
-        {"gfx950": {"sha256": _SHA}},
+        {"gfx950": {k: v for k, v in _CODEGEN.items() if k != "llvm_flavor"}},
         {"gfx950": {**_CODEGEN, "extra": 1}},
-        {"gfx950": {"llvm_flavor": "24", "sha256": _SHA}},
-        {"gfx950": {"llvm_flavor": "llvm24", "sha256": "abc"}},
+        {"gfx950": {**_CODEGEN, "llvm_flavor": "24"}},
+        {"gfx950": {**_CODEGEN, "sha256": "abc"}},
+        {"gfx950": {"llvm_flavor": "llvm24", "sha256": _SHA}},
+        {"gfx950": {k: v for k, v in _CODEGEN.items() if k != "basis"}},
+        {"gfx950": {**_CODEGEN, "trained_at": "0123456"}},
+        {"gfx950": {**_CODEGEN, "trained_at": "0123456789AB"}},
+        {"gfx950": {**_CODEGEN, "trained_at": 123456789012}},
+        {"gfx950": {**_CODEGEN, "basis": "trained"}},
         {"gfx950": _SHA},
         [_CODEGEN],
     ],
@@ -177,6 +196,12 @@ def test_a_binding_without_a_codegen_fingerprint_gates_nothing(scale_add_raw, tm
         "extra-key",
         "bad-flavor",
         "short-sha",
+        "no-provenance",
+        "no-basis",
+        "short-commit",
+        "uppercase-commit",
+        "commit-not-a-string",
+        "unknown-basis",
         "not-a-mapping",
         "list",
     ],
