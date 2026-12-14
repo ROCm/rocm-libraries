@@ -92,6 +92,8 @@ FUSED_A2A_A2AGEMM_FLAG_OFFSET = FUSED_A2A_CURSOR_BYTES
 FUSED_A2A_A2AGEMM_DONE_OFFSET = 0
 FUSED_A2A_DRAIN_RECV = 1
 FUSED_A2A_DRAIN_SEND = 2
+# Bytes of the rank's own block one A2AGemm tail work-group copies.
+FUSED_A2A_TAIL_COPY_BYTES = 65536
 
 # (argName, byteSize) in addArg() order. Both the offset map and the segment
 # size derive from this one list, so an arg added to the segment cannot reach

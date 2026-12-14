@@ -38,10 +38,12 @@
 #include <hipblaslt/hipblaslt-ext.hpp> // Add check for hipblaslt-ext
 #include <hipblaslt/hipblaslt.h>
 #ifdef CODE_COVERAGE
+#include "analytical_utils.hpp"
 #include "check_numerics_matrix.hpp"
 #include "hipblaslt_internal.hpp"
 #include "rocblaslt_mat_utils.hpp"
 #include "rocroller_host.hpp"
+#include "solution_selection.hpp"
 #include "status.h"
 #include "tensile_host.hpp"
 #include "utility.hpp"
@@ -1378,10 +1380,13 @@ void testing_aux_matmul_pref_get_attr(const Arguments& arg)
                               pref, HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &data_set, 0),
                           HIPBLAS_STATUS_INVALID_VALUE);
 
+    // A size query (sizeInBytes 0) reports the attribute's size; buf may be NULL.
+    sizeWritten = 0;
     EXPECT_HIPBLAS_STATUS(
         hipblasLtMatmulPreferenceGetAttribute(
             pref, HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, nullptr, 0, &sizeWritten),
-        HIPBLAS_STATUS_INVALID_VALUE);
+        HIPBLAS_STATUS_SUCCESS);
+    EXPECT_EQ(sizeWritten, sizeof(uint64_t));
     // Set the attribute
     EXPECT_HIPBLAS_STATUS(
         hipblasLtMatmulPreferenceSetAttribute(
@@ -4359,6 +4364,30 @@ inline void testing_aux_rocblaslt_rocroller_host_func(const Arguments& arg)
                   rocblaslt_status_invalid_value);
     }
 
+    // Runs check on a handle whose device properties edit has changed. Such a handle stands
+    // in for one created on another GPU: it no longer matches what device 0 reports.
+    auto onProps = [](const auto& edit, const auto& check) {
+        hipblasLtHandle_t propsHandle = nullptr;
+        ASSERT_EQ(hipblasLtCreate(&propsHandle), HIPBLAS_STATUS_SUCCESS);
+        edit(((rocblaslt_handle)propsHandle)->properties);
+        check((rocblaslt_handle)propsHandle);
+        EXPECT_EQ(hipblasLtDestroy(propsHandle), HIPBLAS_STATUS_SUCCESS);
+    };
+    auto onArch = [&](const char* arch, const auto& check) {
+        onProps(
+            [&](hipDeviceProp_t& props) {
+                strncpy(props.gcnArchName, arch, sizeof(props.gcnArchName));
+            },
+            check);
+    };
+    auto countFor = [&](rocblaslt_handle archHandle, const RocblasltContractionProblem& prob) {
+        int count = -1;
+        EXPECT_EQ(getRocRollerBestSolutions(
+                      archHandle, prob, 1, &rocroller_result, max_workspace_size, &count),
+                  rocblaslt_status_success);
+        return count;
+    };
+
     // A device without block scaling, or one rocRoller does not know, gets no block-scaled
     // rocRoller kernels rather than an exception.
     RocblasltContractionProblem blockScaled = tiled;
@@ -4367,21 +4396,64 @@ inline void testing_aux_rocblaslt_rocroller_host_func(const Arguments& arg)
     for(const char* arch : {"gfx942", "gfx1100"})
     {
         SCOPED_TRACE(arch);
-        hipblasLtHandle_t archHandle;
-        CHECK_HIPBLASLT_ERROR(hipblasLtCreate(&archHandle));
-        auto& archName = ((rocblaslt_handle)archHandle)->properties.gcnArchName;
-        strncpy(archName, arch, sizeof(archName));
-        int count = -1;
-        EXPECT_EQ(getRocRollerBestSolutions((rocblaslt_handle)archHandle,
-                                            blockScaled,
-                                            1,
-                                            &rocroller_result,
-                                            max_workspace_size,
-                                            &count),
-                  rocblaslt_status_success);
-        EXPECT_EQ(count, 0);
-        CHECK_HIPBLASLT_ERROR(hipblasLtDestroy(archHandle));
+        onArch(arch, [&](rocblaslt_handle h) { EXPECT_EQ(countFor(h, blockScaled), 0); });
     }
+
+    // Nor does a device origami has no hardware constants for, for any problem: ranking asks
+    // origami for them, and origami throws. A Stream-K index, whose grid size also comes from
+    // origami, is refused there before a kernel is built.
+    const int streamKIndex = parametersToIndex({{64, 64, 64}, false, true});
+    for(const char* arch : {"gfx908", "gfx1103"})
+    {
+        SCOPED_TRACE(arch);
+        ASSERT_FALSE(origamiHasHardwareModel(arch));
+        onArch(arch, [&](rocblaslt_handle h) {
+            EXPECT_EQ(countFor(h, tiled), 0);
+            auto   streamK   = algo_with_index(streamKIndex);
+            size_t workspace = 0;
+            EXPECT_EQ(isRocRollerSolutionSupported(h, tiled, &streamK, &workspace),
+                      rocblaslt_status_invalid_value);
+        });
+    }
+
+    // Ranking and a Stream-K kernel's grid size model the handle's device, not device 0.
+    auto rankFor = [](rocblaslt_handle h, const RocblasltContractionProblem& prob) {
+        std::vector<int> indices;
+        for(const auto& params :
+            chooseSolutionIndexParameters(genKernelType(prob), prob, -1, h->device, h->properties))
+            indices.push_back(parametersToIndex(params));
+        return indices;
+    };
+    // 1024 output tiles of 64x64, so a 4-CU grid stays far below the tile count. On the
+    // 256x256 problem (16 tiles), gfx950 sized the same workspace for 4 CUs as for all of them.
+    RocblasltContractionProblem streamKProblem = tiled;
+    streamKProblem.m = streamKProblem.n = 2048;
+    streamKProblem.col_stride_c = streamKProblem.col_stride_d = streamKProblem.col_stride_e = 2048;
+    auto streamKWorkspace = [&](rocblaslt_handle h) {
+        auto   streamK   = algo_with_index(streamKIndex);
+        size_t workspace = 0;
+        EXPECT_EQ(isRocRollerSolutionSupported(h, streamKProblem, &streamK, &workspace),
+                  rocblaslt_status_success);
+        return workspace;
+    };
+    RocblasltContractionProblem large = tiled;
+    large.m = large.n = large.k = 8192;
+    large.col_stride_a = large.col_stride_b = large.col_stride_c = large.col_stride_d
+        = large.col_stride_e                                     = 8192;
+
+    const std::vector<int> deviceRanking   = rankFor(roc_handle, large);
+    const size_t           deviceWorkspace = streamKWorkspace(roc_handle);
+    ASSERT_FALSE(deviceRanking.empty());
+
+    // A handle origami has no model for ranks nothing, though device 0 has a model.
+    onArch("gfx1103", [&](rocblaslt_handle h) { EXPECT_TRUE(rankFor(h, large).empty()); });
+
+    // A handle with far fewer compute units than device 0 ranks and sizes Stream-K for them.
+    onProps([](hipDeviceProp_t& props) { props.multiProcessorCount = 4; },
+            [&](rocblaslt_handle h) {
+                EXPECT_NE(rankFor(h, large), deviceRanking);
+                EXPECT_NE(streamKWorkspace(h), deviceWorkspace);
+            });
 
     // Free GPU memory allocations
     CHECK_HIP_ERROR(hipFree(A));

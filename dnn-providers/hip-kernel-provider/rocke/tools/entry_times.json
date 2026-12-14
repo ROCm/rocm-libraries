@@ -67,8 +67,6 @@
         "rocke_isa_backend_targets",
         "rocke_library_attention_bias_gpu_pytest",
         "rocke_library_attention_cache_key_pytest",
-        "rocke_library_attention_gpu_pytest",
-        "rocke_library_attention_pytest",
         "rocke_library_conv_tf32_lowering_pytest",
         "rocke_library_conv_tf32_pytest",
         "rocke_library_dsa_pytest",
@@ -147,6 +145,10 @@
       ],
       "Linux gfx942 CI test job run in emulation at 9ac80b8e178, 2026-12-06, the four standard shards": [
         "rocke_library_conv_fwd_aot_packaging_pytest"
+      ],
+      "Linux gfx942 run of a standalone install at 5d41e703729 (Slurm 68821840, ROCm 7.2 / torch 2.10 image), 2026-12-08: the four standard shards": [
+        "rocke_library_attention_gpu_pytest",
+        "rocke_library_attention_pytest"
       ]
     },
     "seconds": {
@@ -208,8 +210,8 @@
       "rocke_library_attention_cache_key_pytest": 12.68,
       "rocke_library_attention_cache_key_sweep_pytest": 38.62,
       "rocke_library_attention_cpu_pytest": 48.45,
-      "rocke_library_attention_gpu_pytest": 13.17,
-      "rocke_library_attention_pytest": 41.34,
+      "rocke_library_attention_gpu_pytest": 16.17,
+      "rocke_library_attention_pytest": 40.87,
       "rocke_library_conv_fwd_aot_packaging_pytest": 103.67,
       "rocke_library_conv_ir_pytest": 19.77,
       "rocke_library_conv_pytest": 67.14,
@@ -785,7 +787,7 @@
       "rocke_pytest_instances_dispatch": {
         "dispatch/dispatch_tests/core/test_example_parity.py::TestEveryRegisteredKernelBuilds::test_building_the_same_selection_twice_gives_identical_ir": 4.97,
         "dispatch/dispatch_tests/core/test_example_parity.py::TestEveryRegisteredKernelBuilds::test_every_candidate_builds_on_every_arch_it_declares": 1.54,
-        "instances/test_rocke_multiarch.py::TestDatalayoutDriftGuard::test_datalayout_matches_hipcc_emitted_ir": 6.45
+        "instances/test_rocke_multiarch.py::TestDatalayoutDriftGuard::test_datalayout_matches_hip_compiler_emitted_ir": 6.45
       },
       "rocke_pytest_other": {
         "support/test_ctest_workers.py::test_a_test_past_its_time_limit_is_named_and_fails_the_run": 2.44,
@@ -832,9 +834,9 @@
       "rocke_library_attention_bias_gpu_pytest": 185,
       "rocke_library_attention_builds_pytest": 128,
       "rocke_library_attention_cache_key_pytest": 152,
-      "rocke_library_attention_cpu_pytest": 4464,
-      "rocke_library_attention_gpu_pytest": 787,
-      "rocke_library_attention_pytest": 998,
+      "rocke_library_attention_cpu_pytest": 4465,
+      "rocke_library_attention_gpu_pytest": 793,
+      "rocke_library_attention_pytest": 1002,
       "rocke_library_conv_fwd_aot_packaging_pytest": 116,
       "rocke_library_conv_ir_pytest": 390,
       "rocke_library_conv_pytest": 1854,
@@ -846,11 +848,11 @@
       "rocke_library_gpu_pytest": 3508,
       "rocke_library_host_pytest": 62,
       "rocke_library_mla_pytest": 279,
-      "rocke_library_sdpa_pytest": 5597,
+      "rocke_library_sdpa_pytest": 5599,
       "rocke_oracle_free_pytest": 4,
       "rocke_platform_gpu_pytest": 977,
       "rocke_pytest_core": 13402,
-      "rocke_pytest_instances_dispatch": 869,
+      "rocke_pytest_instances_dispatch": 870,
       "rocke_pytest_other": 1756,
       "rocke_pytest_runtime_tools": 1078,
       "rocke_reference_common_pytest": 476,

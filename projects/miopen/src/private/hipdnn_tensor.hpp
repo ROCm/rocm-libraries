@@ -29,7 +29,8 @@ struct TensorInfo
     int64_t vectorLength = 1;
     // Set when a dim or stride is above INT_MAX, which the int getter cuts down.
     // dims, strides and vectorLength are then unusable.
-    bool truncated = false;
+    bool truncated   = false;
+    bool hasCastType = false;
 };
 
 // miopenStatusSuccess, or miopenStatusInvalidValue when a getter fails.

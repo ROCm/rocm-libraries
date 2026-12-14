@@ -68,7 +68,7 @@ OutputTensors BundleReferenceValidationHarness::allocateOutputs() const
         wrapper.getTensorMap(),
         _bundle->outputTensorUids,
         _tensors,
-        hipdnn_test_sdk::utilities::raggedLengthUids(wrapper.getGraph()),
+        hipdnn_test_sdk::utilities::raggedLengthSpecs(wrapper.getGraph()),
         useDevice());
 }
 
