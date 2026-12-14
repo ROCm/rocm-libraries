@@ -926,6 +926,23 @@ class GL2PrefetchIncOp(BaseOp):
         return "gl2_prefetch_inc"
 
 
+def _stripGrIncInstructions(schedule):
+    """A copy of an NGLL schedule whose global-read increments do nothing.
+
+    Only the drain body next to the NLL may advance the SRD and the LDS ring,
+    because between them the whole drain has exactly one slice left to walk
+    past however deep the pipeline is.  The modules stay in place and are only
+    emptied, so every moduleId the waits refer to still resolves.
+    """
+    out = copy.deepcopy(schedule)
+    for partition in out:
+        for emitted in partition:
+            for em in emitted:
+                if em.opType == 'gr_inc':
+                    em.instructions = []
+    return out
+
+
 @dataclass
 class SkipOp(BaseOp):
     """Skip guard: compare LoopCounter and branch.
@@ -4200,9 +4217,10 @@ class LogicalScheduler:
                         removed.add(em.moduleId)
                     elif em.opType == 'lr' and src.mtIteration == 1:
                         removed.add(em.moduleId)
-                    elif em.opType == 'gr_inc' and self.config.pgr == 2:
-                        # PGR=2: NGLL already swapped LW via its kept gr_inc,
-                        # so NLL must drop gr_inc to avoid swapping it back.
+                    elif em.opType == 'gr_inc' and self.config.pgr >= 2:
+                        # The NGLL bodies ahead of the NLL keep their gr_inc and
+                        # have already walked the LDS ring to the stage the tail
+                        # expects, so the NLL must not step it again.
                         # PGR=1: keep gr_inc — it advances SRD + swaps LW for
                         # tail entry (PRELOOP's single GR did neither).
                         removed.add(em.moduleId)
@@ -4835,6 +4853,33 @@ class LogicalScheduler:
         """
         return tensor in ('SA', 'SB') and self.config.dualPeriodScale
 
+    def _drainNgllSteps(self):
+      """Unroll-index offsets of the NGLL bodies in one drain, in order.
+
+      The drain runs pgr iterations: pgr-1 load-free NGLL bodies and then the
+      NLL, which the callers already index at (ui + pgr) % uf.
+      """
+      return range(1, self.config.pgr) if self.config.pgr >= 2 else range(0)
+
+    def _ngllEntryLabel(self, step: int) -> str:
+      """Name of the entry point that starts the drain at NGLL body `step`.
+
+      Entering there leaves pgr - step + 1 iterations to run, which is what the
+      preloop guards select on.  The deepest entry keeps the historical name so
+      everything that already branches to SkipToNGLL still lands at the top.
+      """
+      return "NGLL" if step == 1 else "NGLLd%d" % (self.config.pgr - step + 1)
+
+    def _preloopNgllGuards(self):
+      """Preloop skip guards for every drain entry deeper than the NLL.
+
+      A K loop with c iterations left has to enter the drain c iterations from
+      its end, so each depth needs its own guard and its own entry point.
+      """
+      return [SkipOp(compare='LE', value=self.config.pgr - step + 1,
+                     target=self._ngllEntryLabel(step))
+              for step in reversed(self._drainNgllSteps())]
+
     def _preloopRingSteps(self):
       """(partition, mtIteration) pairs the prologue has to seed, in order.
 
@@ -4849,7 +4894,39 @@ class LogicalScheduler:
       return [(step % numP, 1 + step // numP)
               for step in range(cfg.offsetPartition)]
 
-    def _make_preloop_mt1_grs(self) -> List[GRPlacement]:
+    def _preloopMt1Sequence(self, skipScaleInc, maxUnroll=None):
+      """Prologue loads past MT0, with a ring advance at each MT boundary.
+
+      Steps within one MT level are separate partitions of the same slice and
+      share an LDS stage, so the increment goes only where the level changes.
+      The last level gets none: the mainloop's own increment covers it, which
+      is what PGR=2 has always done with its single step.
+
+      Returns (ops, grs) -- the second is just the loads, for wait counts.
+      """
+      steps = self._preloopRingSteps()
+      # One dedup set for the whole prologue: partitions of the same slice
+      # repeat loads that cover every tile and have to collapse, while the key
+      # carries the MT level so separate slices stay separate.
+      seen = set()
+      ops, grs = [], []
+      for n, st in enumerate(steps):
+        if maxUnroll is None:
+          stepGrs = self._make_preloop_mt1_grs(steps=[st], seen=seen)
+          grs.extend(stepGrs)
+          ops.extend(stepGrs)
+          if n < len(steps) - 1 and steps[n + 1][1] != st[1]:
+            ops.extend(self._make_depops_all_tensors(GRIncOp, skipScale=skipScaleInc))
+        else:
+          for uid in range(maxUnroll):
+            uidGrs = self._make_preloop_mt1_grs_uid(uid, steps=[st], seen=seen)
+            grs.extend(uidGrs)
+            ops.extend(uidGrs)
+            if n == len(steps) - 1 or steps[n + 1][1] != st[1]:
+              ops.extend(self._make_depops_uid(GRIncOp, uid, skipScale=skipScaleInc))
+      return ops, grs
+
+    def _make_preloop_mt1_grs(self, steps=None, seen=None) -> List[GRPlacement]:
         """Create MT1 GRs for the PGR=2 preloop, ordered to match the mainloop.
 
         Covers partitions 0..offsetPartition-1 in legacy mode.  Uniform PGR
@@ -4863,10 +4940,10 @@ class LogicalScheduler:
         assert self._partitions is not None, "call build() or place_LRs() first"
         cfg = self.config
 
-        seen = set()
+        seen = set() if seen is None else seen
         result = []
         maxUnroll = max(cfg.numUnroll.values()) if cfg.numUnroll else 1
-        preloop_steps = self._preloopRingSteps()
+        preloop_steps = self._preloopRingSteps() if steps is None else steps
         for uid in range(maxUnroll):
             for pi, mt in preloop_steps:
                 target_range = self._partition_tile_range(pi)
@@ -5011,7 +5088,7 @@ class LogicalScheduler:
                     (first if used else rest).append(atom)
         return first, rest
 
-    def _make_preloop_mt1_grs_uid(self, uid: int) -> List[GRPlacement]:
+    def _make_preloop_mt1_grs_uid(self, uid: int, steps=None, seen=None) -> List[GRPlacement]:
         """Create MT1 GRs for a single uid in the PGR=2 preloop.
 
         Filters _make_preloop_mt1_grs logic to one uid, skipping tensors
@@ -5020,9 +5097,9 @@ class LogicalScheduler:
         assert self._partitions is not None, "call build() or place_LRs() first"
         cfg = self.config
 
-        seen = set()
+        seen = set() if seen is None else seen
         result = []
-        for pi, mt in self._preloopRingSteps():
+        for pi, mt in (self._preloopRingSteps() if steps is None else steps):
             target_range = self._partition_tile_range(pi)
             for slot in self._partitions[0]:
                 k = slot.mfma.subIterK
@@ -5117,7 +5194,11 @@ class LogicalScheduler:
             lbl = getattr(em.source, 'label', None)
             if em.opType == 'gr' and getattr(em.source, 'mtIteration', None) == 0:
                 mt0_idx.append(i)
-            elif em.opType == 'gr_inc':
+            elif em.opType == 'gr_inc' and initc_i is None:
+                # Only the MT0 increment is inside the rebuilt region.  A deeper
+                # ring's later increments sit past initC, between the slices they
+                # separate, and moving them here would both hoist them out of
+                # order and leave the originals behind to run twice.
                 grinc_idx.append(i)
             elif lbl == 'initC_overlap' and initc_i is None:
                 initc_i = i
@@ -5407,14 +5488,8 @@ class LogicalScheduler:
                     preloop_ops.extend(self._make_depops_uid(GRIncOp, uid,
                                                              holdOnLastIter=True,
                                                              skipScale=skipScaleInc))
-                mt1_ops = []
-                mt1_grs_only = []
-                for uid in range(maxUnroll):
-                    uid_grs = self._make_preloop_mt1_grs_uid(uid)
-                    mt1_grs_only.extend(uid_grs)
-                    mt1_ops.extend(uid_grs)
-                    mt1_ops.extend(self._make_depops_uid(GRIncOp, uid,
-                                                         skipScale=skipScaleInc))
+                mt1_ops, mt1_grs_only = self._preloopMt1Sequence(
+                    skipScaleInc, maxUnroll=maxUnroll)
                 if do_reorder:
                     # GR reorder (Experiment 3): MT1 GRs issued before WaitGR so both
                     # MT0 and MT1 prefetch batches are in-flight simultaneously.
@@ -5430,7 +5505,7 @@ class LogicalScheduler:
                         *self._make_lr_all_tensors(lr_tiles),
                         SkipOp(compare='LE', value=1, target='NLL'),
                         *gl2_preloop_ops,
-                        SkipOp(compare='LE', value=2, target='NGLL'),
+                        *self._preloopNgllGuards(),
                     ])
                 else:
                     self._preloopNgllInflight = self._wait_gr_counts_for_ops(mt1_ops)
@@ -5457,7 +5532,7 @@ class LogicalScheduler:
                             *self._make_lr_all_tensors(lr_tiles),
                             SkipOp(compare='LE', value=1, target='NLL'),
                             *gl2_preloop_ops,
-                            SkipOp(compare='LE', value=2, target='NGLL'),
+                            *self._preloopNgllGuards(),
                         ])
                     else:
                         # Reorder off: MT1 after the NLL skip, full vmcnt(0) drain.
@@ -5470,10 +5545,10 @@ class LogicalScheduler:
                             SkipOp(compare='LE', value=1, target='NLL'),
                             *mt1_ops,
                             *gl2_preloop_ops,
-                            SkipOp(compare='LE', value=2, target='NGLL'),
+                            *self._preloopNgllGuards(),
                         ])
             else:
-                mt1_grs = self._make_preloop_mt1_grs()
+                mt1_ops, mt1_grs = self._preloopMt1Sequence(skipScaleInc)
                 if do_reorder:
                     # Emit the clean, unclustered GR-reorder op list. On the
                     # single-DU MXF4 path, the post-populate pass
@@ -5486,13 +5561,13 @@ class LogicalScheduler:
                         *self._make_depops_all_tensors(GRIncOp, holdOnLastIter=True,
                                                        skipScale=skipScaleInc),
                         initC_op,
-                        *mt1_grs,                              # ← moved before WaitGR
+                        *mt1_ops,                              # ← moved before WaitGR
                         WaitGROp(wait_gr_counts=self._gr1_wait_counts(mt1_grs)),
                         SyncOp(),
                         *self._make_lr_all_tensors(lr_tiles),
                         SkipOp(compare='LE', value=1, target='NLL'),
                         *gl2_preloop_ops,
-                        SkipOp(compare='LE', value=2, target='NGLL'),
+                        *self._preloopNgllGuards(),
                     ])
                 else:
                     self._preloopNgllInflight = self._wait_gr_counts_for_ops(mt1_grs)
@@ -5530,7 +5605,7 @@ class LogicalScheduler:
                             *self._make_lr_all_tensors(lr_tiles),
                             SkipOp(compare='LE', value=1, target='NLL'),
                             *gl2_preloop_ops,
-                            SkipOp(compare='LE', value=2, target='NGLL'),
+                            *self._preloopNgllGuards(),
                         ])
                     else:
                         # Reorder off: MT1 after the NLL skip, full vmcnt(0) drain at the
@@ -5545,9 +5620,9 @@ class LogicalScheduler:
                             SyncOp(),
                             *self._make_lr_all_tensors(lr_tiles),
                             SkipOp(compare='LE', value=1, target='NLL'),
-                            *mt1_grs,
+                            *mt1_ops,
                             *gl2_preloop_ops,
-                            SkipOp(compare='LE', value=2, target='NGLL'),
+                            *self._preloopNgllGuards(),
                         ])
 
         self._preloop_emitted = [[emitted]]
@@ -8274,6 +8349,19 @@ class LogicalScheduler:
         # We place SkipToNLL before whichever NLL block uses index 0.
         pgr = self.config.pgr
         last = uf - 1
+        # Every NGLL body but the last one adjacent to the NLL: these are plain
+        # load-free iterations, so they sit ahead of the spanNgll merge, which
+        # only ever folds the body the NLL follows.
+        for step in list(self._drainNgllSteps())[:-1]:
+            # step 1 is the deepest entry and already carries SkipToNGLL, added
+            # above so that everything branching there lands before the a2a
+            # segment switch.
+            if step > 1:
+                module.add(Label("SkipTo" + self._ngllEntryLabel(step), ""))
+            module.addComment0(f"NGLL_C{last}_d{pgr - step + 1}")
+            module.add(self._emitNgllMaybeFused(
+                writer, kernel, f"NGLL_C{last}_d{pgr - step + 1}",
+                self._ngll_noinc_per_unroll[(last + step) % uf]))
 
         # Fall-through from last mainloop copy
         nll_ft = (last + pgr) % uf
@@ -8309,16 +8397,18 @@ class LogicalScheduler:
             tailPlain = Module(f"NLL_C{last}_PlainSplit")
             tailPlain.addComment0(f"NGLL_C{last} (non-PLSIN arm)")
             tailPlain.add(self._emitLoop(writer, kernel, f"NGLL_C{last}",
-                                         self._ngll_per_unroll[(last + 1) % uf]))
+                                         self._ngll_per_unroll[(last + pgr - 1) % uf]))
             tailPlain.addComment0(f"NLL_C{last} (non-PLSIN arm)")
             tailPlain.add(self._emitLoop(writer, kernel, f"NLL_C{last}",
                                          inject_pap_after_nll_drain(nll_ft_3d)))
             nll_ft_ui = 0
             nll_ft_3d = self._tail_merged_emitted
         if hasNGLL and not spanNgll:
+            if pgr > 2:
+                module.add(Label("SkipTo" + self._ngllEntryLabel(pgr - 1), ""))
             module.addComment0(f"NGLL_C{last}")
             module.add(self._emitNgllMaybeFused(writer, kernel, f"NGLL_C{last}",
-                                      self._ngll_per_unroll[(last + 1) % uf]))
+                                      self._ngll_per_unroll[(last + pgr - 1) % uf]))
         if nll_ft == 0:
             module.add(Label("SkipToNLL", ""))
             if a2aGemm and not hasNGLL:
@@ -8347,10 +8437,14 @@ class LogicalScheduler:
         for ui in range(uf - 1):
             nll_idx = (ui + pgr) % uf
             module.add(exitLabels[ui])
-            if hasNGLL:
-                module.addComment0(f"NGLL_C{ui}")
-                module.add(self._emitNgllMaybeFused(writer, kernel, f"NGLL_C{ui}",
-                                          self._ngll_per_unroll[(ui + 1) % uf]))
+            for step in self._drainNgllSteps():
+                lastBody = step == pgr - 1
+                name = f"NGLL_C{ui}" if lastBody else f"NGLL_C{ui}_d{pgr - step + 1}"
+                bodies = (self._ngll_per_unroll if lastBody
+                          else self._ngll_noinc_per_unroll)
+                module.addComment0(name)
+                module.add(self._emitNgllMaybeFused(
+                    writer, kernel, name, bodies[(ui + step) % uf]))
             if nll_idx == 0:
                 module.add(Label("SkipToNLL", ""))
             module.addComment0(f"NLL_C{ui}")
@@ -8901,6 +8995,7 @@ class LogicalScheduler:
 
         self._emitted_per_unroll = []
         self._ngll_per_unroll = []
+        self._ngll_noinc_per_unroll = []
         self._nll_per_unroll = []
         for ui in range(self.unroll_factor):
             em_copy = copy.deepcopy(self._emitted)
@@ -8910,6 +9005,7 @@ class LogicalScheduler:
             ngll_copy = copy.deepcopy(self._ngll_emitted)
             emitter.populate(ngll_copy, unroll_iter=ui)
             self._ngll_per_unroll.append(ngll_copy)
+            self._ngll_noinc_per_unroll.append(_stripGrIncInstructions(ngll_copy))
 
             nll_copy = copy.deepcopy(self._nll_emitted)
             emitter.populate(nll_copy, unroll_iter=ui)
