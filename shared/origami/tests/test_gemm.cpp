@@ -4289,3 +4289,25 @@ TEST_CASE("GEMM: gfx1151 W4A16 K-iterations take a load round trip", "[gemm][w4a
   REQUIRE(terms(gfx1150, origami::data_type_t::Int4, 2).L_round_trip == 0.0);
   REQUIRE(terms(gfx1151, origami::data_type_t::Half, 2).L_round_trip == 0.0);
 }
+
+TEST_CASE("GEMM: gfx115x W4A16 grids past one residency round run whole rounds", "[gemm][w4a16][gfx1151]") {
+  // Measured (gfx1151 ATT): 120 MT64x128x64 workgroups at 4 per WGP land 4 to 8 per WGP, and the
+  // kernel lasts two full rounds, not the 1.5 rounds of an even spread.
+  const auto gfx1151 = origami::hardware_t::get_hardware_for_arch(
+      origami::hardware_t::architecture_t::gfx1151, 40, 65536, 786432, 2 << 20, 2'100'000);
+  auto total = [&](size_t m, int occupancy, origami::data_type_t a) {
+    auto p    = make_problem(m, 640, 6144);
+    p.a_dtype = a;
+    p.b_dtype = p.c_dtype = p.d_dtype = p.mi_dtype = origami::data_type_t::Half;
+    const auto c = make_config(64, 128, 64, 16, 16, 16, false, 1, occupancy, 0, 0, 0);
+    return origami::gemm::compute_total_latency(p, gfx1151, c);
+  };
+  const auto i4 = origami::data_type_t::Int4;
+  // 1536 rows: 120 tiles, two rounds of 80 slots; 1024 rows: 80 tiles, one round.
+  CHECK(total(1536, 4, i4) / total(1024, 4, i4) == Approx(2.0).epsilon(0.1));
+  // Six per WGP hold all 120 tiles at once: the CU count still sets three timesteps to two.
+  CHECK(total(1536, 6, i4) / total(1024, 6, i4) == Approx(1.5).epsilon(0.1));
+  // Not for an fp16 A.
+  const auto f16 = origami::data_type_t::Half;
+  CHECK(total(1536, 4, f16) / total(1024, 4, f16) == Approx(1.5).epsilon(0.1));
+}

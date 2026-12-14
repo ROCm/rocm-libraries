@@ -3723,6 +3723,19 @@ double compute_total_latency(const problem_t& problem,
   const bool sk_gfx115x = config.stream_k > 0 && is_gfx115X(hardware);
   if (sk_gfx115x && context.num_wgs < context.num_output_tiles && context.num_wgs <= usable_cus)
     timesteps = static_cast<double>(context.num_output_tiles) / static_cast<double>(context.num_wgs);
+  // W4A16 on gfx115x: a grid of more than one residency round (occupancy per WGP) runs whole
+  // rounds.  The dispatcher refills the first WGPs to free their slots, so the last round runs
+  // full on a few WGPs while the others idle, not spread over all of them.  gfx1151 ATT, 120
+  // 64x128 workgroups at 4 per WGP: 4 to 8 per WGP, the kernel ends with the WGPs that ran 8.
+  if (is_w4a16(problem, hardware) && context.num_wgs >= context.num_output_tiles) {
+    const double occ    = static_cast<double>(std::max(config.occupancy, 1));
+    const double wgps   = static_cast<double>(usable_cus * hardware.simds_per_cu())
+                        / static_cast<double>(hardware_t::OCCUPANCY_SIMDS);
+    const double rounds = std::ceil(static_cast<double>(context.num_wgs) / (wgps * occ));
+    if (rounds > 1.0)
+      timesteps = std::max(timesteps, rounds * occ * static_cast<double>(hardware.simds_per_cu())
+                                          / static_cast<double>(hardware_t::OCCUPANCY_SIMDS));
+  }
   double total_latency             = L_timestep * timesteps;
 
   // gfx115x Stream-K partial tiles: the workgroup that finishes a tile waits for, reads and adds
