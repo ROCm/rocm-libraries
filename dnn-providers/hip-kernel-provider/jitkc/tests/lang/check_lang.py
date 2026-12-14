@@ -545,6 +545,30 @@ check(
     m and m.group(0),
 )
 
+# --- kernel arguments above the entry fetch's cap: the arguments a loop uses are read before the loop, so no scalar
+# load is in flight at its top and the loop counts its LDS reads down (kb/language/pitfalls.md row 45). gfx12 keeps
+# scalar loads in their own counter: no statement there.
+KL = os.path.join(B, "tests", "kernels", "load_order", "kernarg_loop.jitkcd.json")
+for t in ("gfx942", "gfx1151"):
+    o = os.path.join(tmp, "kernarg_loop." + t)
+    jitkc("compile", KL, "--target", t, "-o", o, "--emit", "isa,llvm")
+    s = open(o + ".s").read() if os.path.exists(o + ".s") else ""
+    loops = re.split(r"Loop Header", s)[1:]
+    first = [re.search(r"s_waitcnt[^\n]*lgkmcnt\((\d+)\)", body) for body in loops]
+    check(
+        "kernarg loop: first LDS wait counted (" + t + ")",
+        len(loops) > 0 and all(m and int(m.group(1)) > 0 for m in first),
+        [m and m.group(0) for m in first],
+    )
+o = os.path.join(tmp, "kernarg_loop.gfx1201")
+jitkc("compile", KL, "--target", "gfx1201", "-o", o, "--emit", "llvm")
+ll = open(o + ".ll").read() if os.path.exists(o + ".ll") else ""
+check(
+    "kernarg loop: no statement on gfx12",
+    "define" in ll and 'asm sideeffect "", "s' not in ll,
+    [l for l in ll.splitlines() if "asm sideeffect" in l][:2],
+)
+
 r = subprocess.run(
     [JITKC, "bir", DESC, "--target", "gfx942", "--knob", "case=ok"],
     capture_output=True,
