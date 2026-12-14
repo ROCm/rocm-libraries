@@ -350,20 +350,15 @@ void rocfft_ostream::worker::thread_function()
             break;
         }
 
-        // Write the data
-        fwrite(task.data(), 1, task.size(), file);
-
-        // Detect any error and flush the C FILE stream
-        if(ferror(file) || fflush(file))
+        // Write the data and flush if something was written
+        if(fwrite(task.data(), 1, task.size(), file))
         {
-            perror("Error writing log file");
-
-            // Tell future to wake up
-            task.set_value();
-            break;
+            fflush(file);
         }
 
-        // Promise that the data has been written
+        // Promise that the data has been written - note that if an error
+        // occurred during write (e.g. device full) then we have no real way
+        // to retry, so the log message is lost.
         task.set_value();
 
         // Re-lock the mutex in preparation for cond.wait
