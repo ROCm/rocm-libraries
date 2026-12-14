@@ -530,27 +530,82 @@ TEST(TestMiopenConvFwdBiasResAddActivChecks, DeclinesPassByValueAndRaggedTensors
 }
 
 // ============================================================================
-// Rank & WORKAROUND_ALMIOPEN_3485
+// Rank (2D NHWC and 3D NDHWC)
 // ============================================================================
 
-TEST(TestMiopenConvFwdBiasResAddActivChecks, Declines2dNhwcDueToWorkaroundAlmiopen3485)
+TEST(TestMiopenConvFwdBiasResAddActivChecks, Accepts2dNhwcFourAndFiveNodeGraphs)
 {
-    // Guarded by WORKAROUND_ALMIOPEN_3485_DECLINES_RANK
-    ConvFwdBiasResAddActivGraphSpec spec;
-    spec.x.dims = {1, 4, 2, 2};
-    spec.w.dims = {4, 4, 1, 1};
-    spec.convY.dims = {1, 4, 2, 2};
-    spec.z.dims = {1, 4, 2, 2};
-    spec.bias.dims = {1, 4, 1, 1};
-    spec.t1.dims = {1, 4, 2, 2};
-    spec.t2.dims = {1, 4, 2, 2};
-    spec.y.dims = {1, 4, 2, 2};
-    spec.prePadding = {0, 0};
-    spec.postPadding = {0, 0};
-    spec.stride = {1, 1};
-    spec.dilation = {1, 1};
+    // 4-node 2D NHWC with lower-rank right-aligned bias
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.x.dims = {1, 4, 2, 2};
+        spec.w.dims = {4, 4, 1, 1};
+        spec.convY.dims = {1, 4, 2, 2};
+        spec.z.dims = {1, 4, 2, 2};
+        spec.bias.dims = {4, 1, 1};
+        spec.bias.strides = {1, 1, 1};
+        spec.t1.dims = {1, 4, 2, 2};
+        spec.t2.dims = {1, 4, 2, 2};
+        spec.y.dims = {1, 4, 2, 2};
+        spec.prePadding = {0, 0};
+        spec.postPadding = {0, 0};
+        spec.stride = {1, 1};
+        spec.dilation = {1, 1};
 
-    expectDeclined(spec, "ALMIOPEN-3485");
+        const auto fbb = createConvFwdBiasResAddActivGraph(spec);
+        const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
+        ASSERT_TRUE(isSupported(graph));
+        const auto config = resolve(graph);
+        EXPECT_EQ(config.xDims, (std::vector<int64_t>{1, 4, 2, 2}));
+        EXPECT_EQ(config.biasUid, ConvFwdBiasResAddActivGraphSpec::BIAS_UID);
+        EXPECT_FLOAT_EQ(config.alpha2, 1.0f);
+    }
+
+    // 5-node 2D NHWC scaled residual
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.initScaledResidualDefaults();
+        spec.x.dims = {1, 4, 2, 2};
+        spec.w.dims = {4, 4, 1, 1};
+        spec.convY.dims = {1, 4, 2, 2};
+        spec.z.dims = {1, 4, 2, 2};
+        spec.scaledZ.dims = {1, 4, 2, 2};
+        spec.bias.dims = {1, 4, 1, 1};
+        spec.t1.dims = {1, 4, 2, 2};
+        spec.t2.dims = {1, 4, 2, 2};
+        spec.y.dims = {1, 4, 2, 2};
+        spec.prePadding = {0, 0};
+        spec.postPadding = {0, 0};
+        spec.stride = {1, 1};
+        spec.dilation = {1, 1};
+
+        const auto fbb = createConvFwdBiasResAddActivGraph(spec);
+        const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
+        ASSERT_TRUE(isSupported(graph));
+        EXPECT_FLOAT_EQ(resolve(graph).alpha2, 0.5f);
+    }
+
+    // 2D NCHW still declined
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.x.dims = {1, 4, 2, 2};
+        spec.x.strides = generateStrides(spec.x.dims);
+        spec.w.dims = {4, 4, 1, 1};
+        spec.w.strides = generateStrides(spec.w.dims);
+        spec.convY.dims = {1, 4, 2, 2};
+        spec.z.dims = {1, 4, 2, 2};
+        spec.z.strides = generateStrides(spec.z.dims);
+        spec.bias.dims = {1, 4, 1, 1};
+        spec.t1.dims = {1, 4, 2, 2};
+        spec.t2.dims = {1, 4, 2, 2};
+        spec.y.dims = {1, 4, 2, 2};
+        spec.y.strides = generateStrides(spec.y.dims);
+        spec.prePadding = {0, 0};
+        spec.postPadding = {0, 0};
+        spec.stride = {1, 1};
+        spec.dilation = {1, 1};
+        expectDeclined(spec);
+    }
 }
 
 TEST(TestMiopenConvFwdBiasResAddActivChecks, Declines1dAndRank6Graphs)
@@ -1176,24 +1231,5 @@ TEST(TestMiopenConvFwdBiasResAddActivChecks, DeclinesInvalidFiveNodeTopology)
         spec.initScaledResidualDefaults();
         spec.mulComputeType = DataType::BFLOAT16; // IO is HALF
         expectDeclined(spec);
-    }
-    // 2D NHWC 5-node declined by WORKAROUND_ALMIOPEN_3485
-    {
-        ConvFwdBiasResAddActivGraphSpec spec;
-        spec.initScaledResidualDefaults();
-        spec.x.dims = {1, 4, 2, 2};
-        spec.w.dims = {4, 4, 1, 1};
-        spec.convY.dims = {1, 4, 2, 2};
-        spec.z.dims = {1, 4, 2, 2};
-        spec.scaledZ.dims = {1, 4, 2, 2};
-        spec.bias.dims = {1, 4, 1, 1};
-        spec.t1.dims = {1, 4, 2, 2};
-        spec.t2.dims = {1, 4, 2, 2};
-        spec.y.dims = {1, 4, 2, 2};
-        spec.prePadding = {0, 0};
-        spec.postPadding = {0, 0};
-        spec.stride = {1, 1};
-        spec.dilation = {1, 1};
-        expectDeclined(spec, "ALMIOPEN-3485");
     }
 }

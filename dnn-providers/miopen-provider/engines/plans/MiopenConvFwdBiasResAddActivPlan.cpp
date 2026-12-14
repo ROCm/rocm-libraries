@@ -1,6 +1,8 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
+#include <vector>
+
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 
 #include "MiopenUtils.hpp"
@@ -11,23 +13,40 @@ namespace miopen_plugin
 
 namespace
 {
-constexpr size_t SPATIAL_DIM_COUNT_3D = 3U;
+constexpr size_t NHWC_RANK = 4U;
+
+miopenTensorLayout_t channelsLastLayout(size_t rank)
+{
+    return (rank == NHWC_RANK) ? miopenTensorNHWC : miopenTensorNDHWC;
+}
+
+std::vector<int64_t> normalizedBiasDims(size_t rank, int64_t outputChannels)
+{
+    if(rank == NHWC_RANK)
+    {
+        return {1, outputChannels, 1, 1};
+    }
+    return {1, outputChannels, 1, 1, 1};
+}
 } // namespace
 
 MiopenConvFwdBiasResAddActivPlan::MiopenConvFwdBiasResAddActivPlan(
     const conv_fwd_bias_res_add_activ_applicability::ConvFwdBiasResAddActivConfig& config,
     const HipdnnMiopenSettings& executionSettings)
     : _x(MiopenTensor::createWithLayout(
-          config.xUid, config.dataType, miopenTensorNDHWC, config.xDims))
+          config.xUid, config.dataType, channelsLastLayout(config.xDims.size()), config.xDims))
     , _w(MiopenTensor::createWithLayout(
-          config.wUid, config.dataType, miopenTensorNDHWC, config.wDims))
+          config.wUid, config.dataType, channelsLastLayout(config.wDims.size()), config.wDims))
     , _z(MiopenTensor::createWithLayout(
-          config.zUid, config.dataType, miopenTensorNDHWC, config.zDims))
+          config.zUid, config.dataType, channelsLastLayout(config.zDims.size()), config.zDims))
     , _bias(MiopenTensor::createWithLayout(
-          config.biasUid, config.dataType, miopenTensorNDHWC, {1, config.outputChannels, 1, 1, 1}))
+          config.biasUid,
+          config.dataType,
+          channelsLastLayout(config.xDims.size()),
+          normalizedBiasDims(config.xDims.size(), config.outputChannels)))
     , _y(MiopenTensor::createWithLayout(
-          config.yUid, config.dataType, miopenTensorNDHWC, config.yDims))
-    , _conv(SPATIAL_DIM_COUNT_3D, *config.convAttr, config.groupCount, false)
+          config.yUid, config.dataType, channelsLastLayout(config.yDims.size()), config.yDims))
+    , _conv(config.xDims.size() - 2U, *config.convAttr, config.groupCount, false)
     , _activ(*config.activAttr)
     , _alpha2(config.alpha2)
     , _executionSettings(executionSettings)

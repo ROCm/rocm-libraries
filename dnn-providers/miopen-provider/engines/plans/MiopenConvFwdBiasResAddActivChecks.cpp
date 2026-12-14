@@ -14,7 +14,6 @@
 #include <vector>
 
 #include "MiopenUtils.hpp"
-#include "Workarounds.hpp"
 #include "engines/plans/MiopenConvApplicabilityChecks.hpp"
 #include "engines/plans/MiopenConvFwdBiasResAddActivChecks.hpp"
 #include <hipdnn_data_sdk/types.hpp>
@@ -46,8 +45,9 @@ namespace
 constexpr auto LOG_PREFIX = "ConvFwdBiasResAddActiv plan builder: ";
 constexpr uint32_t MIN_NODE_COUNT = 4U;
 constexpr uint32_t MAX_NODE_COUNT = 5U;
+constexpr size_t NHWC_RANK = 4U;
 constexpr size_t NDHWC_RANK = 5U;
-constexpr size_t SPATIAL_DIM_COUNT = 3U;
+constexpr size_t MAX_SPATIAL_DIM_COUNT = 3U;
 constexpr int64_t TWO_GIB = int64_t{1} << 31;
 constexpr int64_t MAX_INT32 = std::numeric_limits<int32_t>::max();
 
@@ -211,7 +211,7 @@ int64_t extractExternalAddOperand(const PointwiseAttributes& addAttr,
     return in0Matches ? in1 : in0;
 }
 
-float extractCompileTimeConstantAlpha2(const TensorAttributes& attr)
+float extractCompileTimeConstantAlpha2(const TensorAttributes& attr, size_t maxRank)
 {
     if(attr.virtual_())
     {
@@ -232,9 +232,9 @@ float extractCompileTimeConstantAlpha2(const TensorAttributes& attr)
 
     if(attr.dims() != nullptr && !attr.dims()->empty())
     {
-        if(attr.dims()->size() > NDHWC_RANK)
+        if(attr.dims()->size() > maxRank)
         {
-            decline("alpha2 scalar rank must not exceed 5");
+            decline("alpha2 scalar rank must not exceed convolution rank");
         }
         for(const int64_t dim : *attr.dims())
         {
@@ -321,14 +321,16 @@ float extractCompileTimeConstantAlpha2(const TensorAttributes& attr)
     return value;
 }
 
-bool isCanonicalPackedNdhwc(const std::vector<int64_t>& dims, const std::vector<int64_t>& strides)
+bool isCanonicalPackedChannelsLast(const std::vector<int64_t>& dims,
+                                   const std::vector<int64_t>& strides,
+                                   size_t expectedRank)
 {
-    if(dims.size() != NDHWC_RANK || strides.size() != NDHWC_RANK)
+    if(dims.size() != expectedRank || strides.size() != expectedRank)
     {
         return false;
     }
     const auto expectedStrides = hipdnn_data_sdk::utilities::generateStrides(
-        dims, hipdnn_data_sdk::utilities::strideOrderNhwc(NDHWC_RANK));
+        dims, hipdnn_data_sdk::utilities::strideOrderNhwc(expectedRank));
     return strides == expectedStrides;
 }
 
@@ -336,7 +338,7 @@ bool isFullShapeCandidate(const std::vector<int64_t>& dims,
                           const std::vector<int64_t>& strides,
                           const std::vector<int64_t>& convYDims)
 {
-    return dims == convYDims && isCanonicalPackedNdhwc(dims, strides);
+    return dims == convYDims && isCanonicalPackedChannelsLast(dims, strides, convYDims.size());
 }
 
 bool isPerChannelBiasCandidate(const TensorAttributes& candidate,
@@ -539,18 +541,14 @@ ConvFwdBiasResAddActivConfig resolve(const IGraph& opGraph)
     const auto yDims = toVector(y.dims());
     const auto yStrides = toVector(y.strides());
 
-    // 6. Rank and WORKAROUND_ALMIOPEN_3485
+    // 6. Rank (2D NHWC or 3D NDHWC)
     const size_t rank = xDims.size();
-    if(WORKAROUND_ALMIOPEN_3485_DECLINES_RANK(rank))
+    if((rank != NHWC_RANK && rank != NDHWC_RANK) || wDims.size() != rank || convYDims.size() != rank
+       || yDims.size() != rank)
     {
-        decline("2D NHWC residual-add convolution fusion is declined due to MIOpen stride bug "
-                "(ALMIOPEN-3485)");
+        decline("Only 2D (NHWC) and 3D (NDHWC) residual-add convolution fusion is supported");
     }
-    if(rank != NDHWC_RANK || wDims.size() != NDHWC_RANK || convYDims.size() != NDHWC_RANK
-       || yDims.size() != NDHWC_RANK)
-    {
-        decline("Only 3D (rank 5) NDHWC residual-add convolution fusion is supported");
-    }
+    const size_t spatialDimCount = rank - 2U;
 
     // 7. Data types & compute types
     const DataType dataType = x.data_type();
@@ -598,18 +596,18 @@ ConvFwdBiasResAddActivConfig resolve(const IGraph& opGraph)
     {
         decline("Convolution padding, stride, and dilation attributes must be present");
     }
-    if(convAttr.pre_padding()->size() != SPATIAL_DIM_COUNT
-       || convAttr.post_padding()->size() != SPATIAL_DIM_COUNT
-       || convAttr.stride()->size() != SPATIAL_DIM_COUNT
-       || convAttr.dilation()->size() != SPATIAL_DIM_COUNT)
+    if(convAttr.pre_padding()->size() != spatialDimCount
+       || convAttr.post_padding()->size() != spatialDimCount
+       || convAttr.stride()->size() != spatialDimCount
+       || convAttr.dilation()->size() != spatialDimCount)
     {
-        decline("Convolution padding, stride, and dilation must have 3 spatial elements");
+        decline("Convolution padding, stride, and dilation must match spatial dimension count");
     }
 
-    std::array<int64_t, SPATIAL_DIM_COUNT> pad{};
-    std::array<int64_t, SPATIAL_DIM_COUNT> stride{};
-    std::array<int64_t, SPATIAL_DIM_COUNT> dilation{};
-    for(size_t i = 0; i < SPATIAL_DIM_COUNT; ++i)
+    std::array<int64_t, MAX_SPATIAL_DIM_COUNT> pad{};
+    std::array<int64_t, MAX_SPATIAL_DIM_COUNT> stride{};
+    std::array<int64_t, MAX_SPATIAL_DIM_COUNT> dilation{};
+    for(size_t i = 0; i < spatialDimCount; ++i)
     {
         const auto flatIdx = static_cast<flatbuffers::uoffset_t>(i);
         const int64_t prePad = convAttr.pre_padding()->Get(flatIdx);
@@ -649,10 +647,10 @@ ConvFwdBiasResAddActivConfig resolve(const IGraph& opGraph)
         decline("Output channel count must be divisible by group count");
     }
 
-    std::vector<int64_t> expectedOut(NDHWC_RANK, 0);
+    std::vector<int64_t> expectedOut(rank, 0);
     expectedOut[0] = xDims[0];
     expectedOut[1] = wDims[0];
-    for(size_t i = 0; i < SPATIAL_DIM_COUNT; ++i)
+    for(size_t i = 0; i < spatialDimCount; ++i)
     {
         const int64_t numerator = xDims[i + 2] + 2 * pad[i] - dilation[i] * (wDims[i + 2] - 1) - 1;
         if(numerator < 0)
@@ -754,7 +752,7 @@ ConvFwdBiasResAddActivConfig resolve(const IGraph& opGraph)
         alpha2Uid = in0IsPbv ? mulIn0Uid : mulIn1Uid;
         zUid = in0IsPbv ? mulIn1Uid : mulIn0Uid;
 
-        alpha2 = extractCompileTimeConstantAlpha2(alpha2Attr);
+        alpha2 = extractCompileTimeConstantAlpha2(alpha2Attr, rank);
 
         validateTensorCommon(zAttr, false, "z");
         if(zAttr.data_type() != dataType)
@@ -768,7 +766,7 @@ ConvFwdBiasResAddActivConfig resolve(const IGraph& opGraph)
         if(!isFullShapeCandidate(zDims, zStrides, convYDims))
         {
             decline("Residual tensor z must match convolution output dims with canonical packed "
-                    "NDHWC strides");
+                    "NHWC/NDHWC strides");
         }
     }
 
@@ -781,15 +779,17 @@ ConvFwdBiasResAddActivConfig resolve(const IGraph& opGraph)
         }
     }
 
-    // 11. Packed canonical NDHWC check on x, w, z, y
+    // 11. Packed canonical NHWC/NDHWC check on x, w, z, y
     if(yDims != convYDims)
     {
         decline("Output tensor y dims must match convolution output dims");
     }
-    if(!isCanonicalPackedNdhwc(xDims, xStrides) || !isCanonicalPackedNdhwc(wDims, wStrides)
-       || !isCanonicalPackedNdhwc(zDims, zStrides) || !isCanonicalPackedNdhwc(yDims, yStrides))
+    if(!isCanonicalPackedChannelsLast(xDims, xStrides, rank)
+       || !isCanonicalPackedChannelsLast(wDims, wStrides, rank)
+       || !isCanonicalPackedChannelsLast(zDims, zStrides, rank)
+       || !isCanonicalPackedChannelsLast(yDims, yStrides, rank))
     {
-        decline("Tensors x, w, z, and y must have canonical packed NDHWC strides");
+        decline("Tensors x, w, z, and y must have canonical packed NHWC/NDHWC strides");
     }
 
     ConvFwdBiasResAddActivConfig config;

@@ -148,6 +148,57 @@ TEST(TestMiopenConvFwdBiasResAddActivPlan, InspectsFiveNodeDescriptorsAndAlpha2)
     expectTensorDescriptor(plan.y(), miopenHalf, {1, 4, 2, 2, 2}, {32, 1, 16, 8, 4});
 }
 
+TEST(TestMiopenConvFwdBiasResAddActivPlan, Inspects2dNhwcDescriptorsAndNormalizesLowerRankBias)
+{
+    ConvFwdBiasResAddActivGraphSpec spec;
+    spec.initScaledResidualDefaults();
+    spec.setIoDataType(DataType::HALF);
+    spec.alpha2.scalarValue = 2.0;
+    spec.x.dims = {2, 4, 5, 3};
+    spec.w.dims = {6, 4, 3, 3};
+    spec.prePadding = {1, 1};
+    spec.postPadding = {1, 1};
+    spec.stride = {1, 1};
+    spec.dilation = {1, 1};
+    spec.convY.dims = {2, 6, 5, 3};
+    spec.z.dims = {2, 6, 5, 3};
+    spec.scaledZ.dims = {2, 6, 5, 3};
+    spec.bias.dims = {6, 1, 1}; // lower-rank right-aligned 2D bias
+    spec.bias.strides = {1, 1, 1};
+    spec.t1.dims = {2, 6, 5, 3};
+    spec.t2.dims = {2, 6, 5, 3};
+    spec.y.dims = {2, 6, 5, 3};
+
+    const auto fbb = createConvFwdBiasResAddActivGraph(spec);
+    const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
+    const auto config = resolve(graph);
+    const MiopenConvFwdBiasResAddActivPlan plan(config);
+
+    EXPECT_FLOAT_EQ(plan.alpha2(), 2.0f);
+    expectTensorDescriptor(plan.x(), miopenHalf, {2, 4, 5, 3}, {60, 1, 12, 4});
+    expectTensorDescriptor(plan.w(), miopenHalf, {6, 4, 3, 3}, {36, 1, 12, 4});
+    expectTensorDescriptor(plan.z(), miopenHalf, {2, 6, 5, 3}, {90, 1, 18, 6});
+    expectTensorDescriptor(plan.bias(), miopenHalf, {1, 6, 1, 1}, {6, 1, 6, 6});
+    expectTensorDescriptor(plan.y(), miopenHalf, {2, 6, 5, 3}, {90, 1, 18, 6});
+
+    std::vector<int> pad(2, 0);
+    std::vector<int> stride(2, 0);
+    std::vector<int> dilation(2, 0);
+    miopenConvolutionMode_t mode = miopenTranspose;
+    ASSERT_EQ(miopenGetConvolutionNdDescriptor(plan.conv().convDescriptor(),
+                                               2,
+                                               nullptr,
+                                               pad.data(),
+                                               stride.data(),
+                                               dilation.data(),
+                                               &mode),
+              miopenStatusSuccess);
+    EXPECT_EQ(pad, (std::vector<int>{1, 1}));
+    EXPECT_EQ(stride, (std::vector<int>{1, 1}));
+    EXPECT_EQ(dilation, (std::vector<int>{1, 1}));
+    EXPECT_EQ(mode, miopenConvolution);
+}
+
 TEST(TestMiopenConvFwdBiasResAddActivPlan, InspectsDegenerateChannelAndWidthDescriptors)
 {
     ConvFwdBiasResAddActivGraphSpec spec;

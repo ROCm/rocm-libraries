@@ -407,30 +407,3 @@ inline bool tileEstimateOverflows(size_t elementSize,
 #define WORKAROUND_ALMIOPEN_3449_DECLINES_OUTPUT(outputExtent) \
     (static_cast<int64_t>(outputExtent)                        \
      > static_cast<int64_t>(::std::numeric_limits<int>::max()) - 127)
-
-// ----------------------------------------------------------------------------
-// ALMIOPEN-3485 — MIOpen's CK fused bias + residual-add + activation solver
-// (`ConvCKIgemmFwdBiasResAddActivFused`, backed by
-// `projects/miopen/src/ck_impl/ck_fused_bias_res_add_activ_impl.cpp:83-91, 198-204`)
-// corrupts 2D NHWC tensor strides when building its CK device arguments.
-// Because it is the only MIOpen solver for `miopenConvolutionBiasActivationForward`,
-// 4-node 2D NHWC `Conv + Add(z) + Add(bias) + ReLU` graphs fail or compute
-// corrupted outputs until the MIOpen fix ships in the linked ROCm libraries.
-//
-// WORKAROUND_ALMIOPEN_3485_DECLINES_RANK(rank) is true for tensor ranks the
-// residual-add convolution fusion checks decline until the fix lands: rank 4
-// (2D NHWC). Only 3D NDHWC (rank 5) graphs are accepted while this guard is
-// active.
-//
-// To remove after the fix: delete this section and its macro, update the rank
-// check in engines/plans/MiopenConvFwdBiasResAddActivChecks.cpp (and drop its
-// `#include "Workarounds.hpp"` if no workaround remains) plus the 2D NHWC
-// layout/descriptor plumbing in MiopenConvFwdBiasResAddActivPlan.cpp, update
-// the tests tagged ALMIOPEN-3485 in
-// tests/engines/plans/TestMiopenConvFwdBiasResAddActivChecks.cpp, and remove
-// the 2D NHWC decline note from docs/OperationSupport.md and
-// projects/hipdnn/docs/user-guides/reference/miopen-plugin.rst. `git grep
-// ALMIOPEN.3485` finds every code site.
-// ----------------------------------------------------------------------------
-
-#define WORKAROUND_ALMIOPEN_3485_DECLINES_RANK(rank) ((rank) == 4U)
