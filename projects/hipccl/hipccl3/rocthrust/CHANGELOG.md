@@ -9,6 +9,17 @@ Documentation for rocThrust available at
 
 * gfx1251 support.
 
+### Changed
+
+* CMake dependency fetching now goes through the shared `primlibs` modules.
+* `ROCPRIM_FETCH_METHOD` and `ROCRAND_FETCH_METHOD` accept only `PACKAGE` (default) and `MONOREPO`. An unmet search fails with a hint instead of downloading the monorepo.
+* Tests fetch Google Test v1.17.0. The bundled rocm-cmake fallback tag is rocm-7.2.4. These only affect building from source.
+* Building from source now requires CMake 3.25 or later. Consuming the installed package is unaffected.
+
+### Removed
+
+* The `DOWNLOAD` values of `ROCPRIM_FETCH_METHOD` and `ROCRAND_FETCH_METHOD`. Use `MONOREPO` instead.
+
 ## rocThrust 5.1.0 for ROCm 10.3.0
 
 ### Added

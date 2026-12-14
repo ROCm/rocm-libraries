@@ -12,6 +12,8 @@ Documentation for rocRAND is available at
 
 ### Changed
 * Renamed the CMake option `CODE_COVERAGE` to `ROCRAND_ENABLE_COVERAGE`.
+* Dependencies now go through the shared `primlibs` modules. Tests fetch Google Test v1.17.0. `DEPENDENCIES_FORCE_DOWNLOAD` again skips the system search for them. The bundled rocm-cmake fallback tag is rocm-7.2.4.
+* Building from source now requires CMake 3.25 or later. Consuming the installed library is unaffected.
 
 ### Changed
 

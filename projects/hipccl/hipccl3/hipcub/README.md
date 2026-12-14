@@ -15,14 +15,14 @@ environment, hipCUB uses the rocPRIM library as the backend.
 ## Requirements
 
 * Git
-* CMake (3.18 or later)
+* CMake (3.25 or later)
 * For AMD GPUs:
   * AMD [ROCm](https://rocm.docs.amd.com/projects/install-on-linux/en/latest/how-to/native-install/index.html) software (1.8.0 or later)
     * The [HIP-clang](https://github.com/ROCm/HIP/blob/master/INSTALL.md#hip-clang) compiler (you
       must, set this as the C++ compiler for ROCm)
   * The [rocPRIM](https://github.com/ROCm/rocm-libraries) library
-    * Automatically downloaded and built by the CMake script
-    * Requires CMake 3.16.9 or later
+    * Obtained from an installed package, or from a rocm-libraries clone via
+      `ROCPRIM_FETCH_METHOD` (see below)
 * Python 3.6 or higher (for HIP on Windows only; this is only required for install scripts)
 * Visual Studio 2019 with Clang support (HIP on Windows only)
 * Strawberry Perl (HIP on Windows only)
@@ -68,7 +68,7 @@ mkdir build; cd build
 # Build options:
 #   BUILD_TEST                   - OFF by default,
 #   BUILD_BENCHMARK              - OFF by default.
-#   ROCPRIM_FETCH_METHOD         - One of PACKAGE (default), DOWNLOAD, and MONOREPO. See below for a description of each.
+#   ROCPRIM_FETCH_METHOD         - One of PACKAGE (default) and MONOREPO. See below for a description of each.
 #   LIBHIPCXX_FETCH_METHOD       - One of PACKAGE (default). See below for a description of each.
 #   EXTERNAL_DEPS_FORCE_DOWNLOAD - OFF by default, forces download for non-ROCm dependencies (e.g., Google Test).
 #   DOWNLOAD_CUB                 - OFF by default, (Nvidia CUB backend only) forces download of CUB instead of searching for an installed package.
@@ -103,9 +103,8 @@ make package
 ```
 
 `ROCPRIM_FETCH_METHOD` can be used to control how hipCUB obtains the rocPRIM dependency. It must be set to one of the following values:
-* `PACKAGE` (default) - Searches for an installed package on the system that meets the minimum version requirement. If it is not found, the build will fall back using option `DOWNLOAD`.
-* `DOWNLOAD` - Clones rocPRIM from the upstream repository. If git >= 2.25 is present, this option uses a sparse checkout that avoids downloading more than it needs to. If not, the whole monorepo is downloaded (this may take some time).
-* `MONOREPO` - This value is intended to be used if you are building hipCUB from within a copy of the rocm-libraries repository that you have cloned (and therefore already contains rocPRIM). When selected, the build will try find the dependency in the local repository tree. If it cannot be found, the build will attempt to use git to perform a sparse-checkout of rocPRIM. If that also fails, it will fall back to using the `DOWNLOAD` option described above.
+* `PACKAGE` (default) - Searches for an installed package on the system that meets the minimum version requirement. If it is not found, configuration fails with a hint instead of downloading rocPRIM.
+* `MONOREPO` - This value is intended to be used if you are building hipCUB from within a copy of the rocm-libraries repository that you have cloned (and therefore already contains rocPRIM). When selected, the build will look for the dependency in the local repository tree and, if it is missing (for example from a sparse checkout), add it via git sparse-checkout. Git 2.25 or later is required.
 
 `LIBHIPCXX_FETCH_METHOD` can be used to control how hipCUB obtains the libhipcxx dependency. It must be set to one of the following values:
 * `PACKAGE` (default) - Searches for an installed package on the system that meets the minimum version requirement.

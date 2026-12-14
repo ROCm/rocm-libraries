@@ -9,7 +9,7 @@ develop performant GPU-accelerated code on AMD ROCm platforms.
 ## Requirements
 
 * Git
-* CMake (3.16 or later)
+* CMake (3.25 or later)
 * AMD [ROCm](https://rocm.docs.amd.com/en/latest/) platform (1.8.2 or later)
   * Including
     [HIP-clang](https://github.com/ROCm/HIP/blob/master/INSTALL.md#hip-clang)
