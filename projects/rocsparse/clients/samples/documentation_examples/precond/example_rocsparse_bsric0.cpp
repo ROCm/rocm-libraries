@@ -53,36 +53,38 @@ int main()
     //     0 0 2 1
     //     0 0 1 2
 
-    int mb        = 2;
-    int nb        = 2;
-    int nnzb      = 2;
-    int block_dim = 2;
+    rocsparse_int mb        = 2;
+    rocsparse_int nb        = 2;
+    rocsparse_int nnzb      = 2;
+    rocsparse_int block_dim = 2;
 
     double alpha = 1.0;
 
-    std::vector<int>    hbsr_row_ptr = {0, 1, 2};
-    std::vector<int>    hbsr_col_ind = {0, 1};
-    std::vector<double> hbsr_val     = {2.0, 1.0, 1.0, 2.0, 2.0, 1.0, 1.0, 2.0};
+    std::vector<rocsparse_int> hbsr_row_ptr = {0, 1, 2};
+    std::vector<rocsparse_int> hbsr_col_ind = {0, 1};
+    std::vector<double>        hbsr_val     = {2.0, 1.0, 1.0, 2.0, 2.0, 1.0, 1.0, 2.0};
 
     std::vector<double> hx(mb * block_dim, 1.0);
 
-    int*    dbsr_row_ptr;
-    int*    dbsr_col_ind;
-    double* dbsr_val;
-    double* dx;
-    double* dy;
-    double* dz;
-    HIP_CHECK(hipMalloc(&dbsr_row_ptr, sizeof(int) * (mb + 1)));
-    HIP_CHECK(hipMalloc(&dbsr_col_ind, sizeof(int) * nnzb));
+    rocsparse_int* dbsr_row_ptr;
+    rocsparse_int* dbsr_col_ind;
+    double*        dbsr_val;
+    double*        dx;
+    double*        dy;
+    double*        dz;
+    HIP_CHECK(hipMalloc(&dbsr_row_ptr, sizeof(rocsparse_int) * (mb + 1)));
+    HIP_CHECK(hipMalloc(&dbsr_col_ind, sizeof(rocsparse_int) * nnzb));
     HIP_CHECK(hipMalloc(&dbsr_val, sizeof(double) * nnzb * block_dim * block_dim));
     HIP_CHECK(hipMalloc(&dx, sizeof(double) * mb * block_dim));
     HIP_CHECK(hipMalloc(&dy, sizeof(double) * mb * block_dim));
     HIP_CHECK(hipMalloc(&dz, sizeof(double) * mb * block_dim));
 
+    HIP_CHECK(hipMemcpy(dbsr_row_ptr,
+                        hbsr_row_ptr.data(),
+                        sizeof(rocsparse_int) * (mb + 1),
+                        hipMemcpyHostToDevice));
     HIP_CHECK(hipMemcpy(
-        dbsr_row_ptr, hbsr_row_ptr.data(), sizeof(int) * (mb + 1), hipMemcpyHostToDevice));
-    HIP_CHECK(
-        hipMemcpy(dbsr_col_ind, hbsr_col_ind.data(), sizeof(int) * nnzb, hipMemcpyHostToDevice));
+        dbsr_col_ind, hbsr_col_ind.data(), sizeof(rocsparse_int) * nnzb, hipMemcpyHostToDevice));
     HIP_CHECK(hipMemcpy(dbsr_val,
                         hbsr_val.data(),
                         sizeof(double) * nnzb * block_dim * block_dim,
@@ -207,7 +209,7 @@ int main()
     rocsparse_int position;
     if(rocsparse_status_zero_pivot == rocsparse_bsric0_zero_pivot(handle, info, &position))
     {
-        printf("A has structural zero at A(%d,%d)\n", position, position);
+        printf("A has structural zero at A(%lld,%lld)\n", (long long)position, (long long)position);
     }
 
     // Compute incomplete Cholesky factorization M = LL'
@@ -227,7 +229,9 @@ int main()
     // Check for zero pivot
     if(rocsparse_status_zero_pivot == rocsparse_bsric0_zero_pivot(handle, info, &position))
     {
-        printf("L has structural and/or numerical zero at L(%d,%d)\n", position, position);
+        printf("L has structural and/or numerical zero at L(%lld,%lld)\n",
+               (long long)position,
+               (long long)position);
     }
 
     // Solve Lz = x

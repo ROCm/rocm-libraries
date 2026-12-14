@@ -274,7 +274,7 @@ int main(int argc, char* argv[])
                                                 temp_buffer));
     std::cout << "history, niter  " << nmaxiter << std::endl;
 
-    for(int i = 0; i < std::min(nmaxiter, 10); ++i)
+    for(int i = 0; i < std::min<rocsparse_int>(nmaxiter, 10); ++i)
         std::cout << "history[" << i << "] =  " << history[i] << std::endl;
     if(nmaxiter > 10)
         std::cout << "history[10] =  ... " << std::endl;

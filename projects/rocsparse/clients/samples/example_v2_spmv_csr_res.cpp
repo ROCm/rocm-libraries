@@ -51,26 +51,25 @@ int main()
     const rocsparse_int nnz = 500;
 
     // Allocate and initialize CSR matrix
-    std::vector<rocsparse_int> hA_ptr(m + 1);
-    std::vector<rocsparse_int> hA_col(nnz);
-    std::vector<float>         hA_val(nnz);
+    std::vector<int32_t> hA_ptr(m + 1);
+    std::vector<int32_t> hA_col(nnz);
+    std::vector<float>   hA_val(nnz);
 
     // ... initialize matrix data ...
 
     // Allocate device memory
-    rocsparse_int *dA_ptr, *dA_col;
-    float *        dA_val, *dx, *dy, *dz;
+    int32_t *dA_ptr, *dA_col;
+    float *  dA_val, *dx, *dy, *dz;
 
-    HIP_CHECK(hipMalloc(&dA_ptr, sizeof(rocsparse_int) * (m + 1)));
-    HIP_CHECK(hipMalloc(&dA_col, sizeof(rocsparse_int) * nnz));
+    HIP_CHECK(hipMalloc(&dA_ptr, sizeof(int32_t) * (m + 1)));
+    HIP_CHECK(hipMalloc(&dA_col, sizeof(int32_t) * nnz));
     HIP_CHECK(hipMalloc(&dA_val, sizeof(float) * nnz));
     HIP_CHECK(hipMalloc(&dx, sizeof(float) * n));
     HIP_CHECK(hipMalloc(&dy, sizeof(float) * m));
     HIP_CHECK(hipMalloc(&dz, sizeof(float) * m));
 
     // Copy to device
-    HIP_CHECK(
-        hipMemcpy(dA_ptr, hA_ptr.data(), sizeof(rocsparse_int) * (m + 1), hipMemcpyHostToDevice));
+    HIP_CHECK(hipMemcpy(dA_ptr, hA_ptr.data(), sizeof(int32_t) * (m + 1), hipMemcpyHostToDevice));
     // ... copy other data ...
 
     // Create handle

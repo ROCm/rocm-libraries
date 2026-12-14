@@ -48,9 +48,9 @@
 //! [doc example]
 int main()
 {
-    int m   = 3;
-    int n   = 3;
-    int nnz = 7;
+    rocsparse_int m   = 3;
+    rocsparse_int n   = 3;
+    rocsparse_int nnz = 7;
 
     rocsparse_index_base idx_base = rocsparse_index_base_zero;
     rocsparse_datatype   datatype = rocsparse_datatype_f32_r;
@@ -58,23 +58,23 @@ int main()
     // 2 1 0
     // 1 2 1
     // 0 1 2
-    std::vector<int>   hcsr_row_ptr = {0, 2, 5, 7};
-    std::vector<int>   hcsr_col_ind = {0, 1, 0, 1, 2, 1, 2};
-    std::vector<float> hcsr_val     = {2.0f, 1.0f, 1.0f, 2.0f, 1.0f, 1.0f, 2.0f};
+    std::vector<rocsparse_int> hcsr_row_ptr = {0, 2, 5, 7};
+    std::vector<rocsparse_int> hcsr_col_ind = {0, 1, 0, 1, 2, 1, 2};
+    std::vector<float>         hcsr_val     = {2.0f, 1.0f, 1.0f, 2.0f, 1.0f, 1.0f, 2.0f};
 
-    int*   dcsr_row_ptr;
-    int*   dcsr_col_ind;
-    float* dcsr_val;
-    float* dilu0;
-    HIP_CHECK(hipMalloc(&dcsr_row_ptr, sizeof(int) * (m + 1)));
-    HIP_CHECK(hipMalloc(&dcsr_col_ind, sizeof(int) * nnz));
+    rocsparse_int* dcsr_row_ptr;
+    rocsparse_int* dcsr_col_ind;
+    float*         dcsr_val;
+    float*         dilu0;
+    HIP_CHECK(hipMalloc(&dcsr_row_ptr, sizeof(rocsparse_int) * (m + 1)));
+    HIP_CHECK(hipMalloc(&dcsr_col_ind, sizeof(rocsparse_int) * nnz));
     HIP_CHECK(hipMalloc(&dcsr_val, sizeof(float) * nnz));
     HIP_CHECK(hipMalloc(&dilu0, sizeof(float) * nnz));
 
-    HIP_CHECK(
-        hipMemcpy(dcsr_row_ptr, hcsr_row_ptr.data(), sizeof(int) * (m + 1), hipMemcpyHostToDevice));
-    HIP_CHECK(
-        hipMemcpy(dcsr_col_ind, hcsr_col_ind.data(), sizeof(int) * nnz, hipMemcpyHostToDevice));
+    HIP_CHECK(hipMemcpy(
+        dcsr_row_ptr, hcsr_row_ptr.data(), sizeof(rocsparse_int) * (m + 1), hipMemcpyHostToDevice));
+    HIP_CHECK(hipMemcpy(
+        dcsr_col_ind, hcsr_col_ind.data(), sizeof(rocsparse_int) * nnz, hipMemcpyHostToDevice));
     HIP_CHECK(hipMemcpy(dcsr_val, hcsr_val.data(), sizeof(float) * nnz, hipMemcpyHostToDevice));
 
     HIP_CHECK(hipMemset(dilu0, 0, sizeof(float) * nnz));
@@ -83,8 +83,8 @@ int main()
     ROCSPARSE_CHECK(rocsparse_create_handle(&handle));
 
     rocsparse_itilu0_alg alg      = rocsparse_itilu0_alg_async_inplace;
-    int                  nmaxiter = 1000;
-    int                  option   = 0;
+    rocsparse_int        nmaxiter = 1000;
+    rocsparse_int        option   = 0;
     float                tol      = 1e-7;
 
     option |= rocsparse_itilu0_option_stopping_criteria; // Add stopping criteria.
@@ -120,7 +120,7 @@ int main()
                                                    buffer_size,
                                                    dbuffer));
 
-    const int num_iterations_without_stopping_criteria = 1;
+    const rocsparse_int num_iterations_without_stopping_criteria = 1;
     ROCSPARSE_CHECK(rocsparse_scsritilu0_compute_ex(handle,
                                                     alg,
                                                     option,

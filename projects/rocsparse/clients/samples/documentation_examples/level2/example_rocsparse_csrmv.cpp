@@ -52,36 +52,36 @@ int main()
     // 0 0 0 0 3
     // 2 1 0 0 1
     // 0 0 3 4 0
-    int m = 4;
-    int n = 5;
+    rocsparse_int m = 4;
+    rocsparse_int n = 5;
 
     float alpha = 1.0f;
     float beta  = -1.0f;
 
-    std::vector<int>   hcsr_row_ptr = {0, 3, 4, 7, 9};
-    std::vector<int>   hcsr_col_ind = {0, 1, 2, 4, 0, 1, 4, 2, 3};
-    std::vector<float> hcsr_val     = {1.0f, 2.0f, 3.0f, 3.0f, 2.0f, 1.0f, 1.0f, 3.0f, 4.0f};
+    std::vector<rocsparse_int> hcsr_row_ptr = {0, 3, 4, 7, 9};
+    std::vector<rocsparse_int> hcsr_col_ind = {0, 1, 2, 4, 0, 1, 4, 2, 3};
+    std::vector<float>         hcsr_val = {1.0f, 2.0f, 3.0f, 3.0f, 2.0f, 1.0f, 1.0f, 3.0f, 4.0f};
 
     std::vector<float> hx(n, 1.0f);
     std::vector<float> hy(m, 1.0f);
 
-    int nnz = hcsr_row_ptr[m] - hcsr_row_ptr[0];
+    rocsparse_int nnz = hcsr_row_ptr[m] - hcsr_row_ptr[0];
 
-    int*   dcsr_row_ptr;
-    int*   dcsr_col_ind;
-    float* dcsr_val;
-    float* dx;
-    float* dy;
-    HIP_CHECK(hipMalloc(&dcsr_row_ptr, sizeof(int) * (m + 1)));
-    HIP_CHECK(hipMalloc(&dcsr_col_ind, sizeof(int) * nnz));
+    rocsparse_int* dcsr_row_ptr;
+    rocsparse_int* dcsr_col_ind;
+    float*         dcsr_val;
+    float*         dx;
+    float*         dy;
+    HIP_CHECK(hipMalloc(&dcsr_row_ptr, sizeof(rocsparse_int) * (m + 1)));
+    HIP_CHECK(hipMalloc(&dcsr_col_ind, sizeof(rocsparse_int) * nnz));
     HIP_CHECK(hipMalloc(&dcsr_val, sizeof(float) * nnz));
     HIP_CHECK(hipMalloc(&dx, sizeof(float) * n));
     HIP_CHECK(hipMalloc(&dy, sizeof(float) * m));
 
-    HIP_CHECK(
-        hipMemcpy(dcsr_row_ptr, hcsr_row_ptr.data(), sizeof(int) * (m + 1), hipMemcpyHostToDevice));
-    HIP_CHECK(
-        hipMemcpy(dcsr_col_ind, hcsr_col_ind.data(), sizeof(int) * nnz, hipMemcpyHostToDevice));
+    HIP_CHECK(hipMemcpy(
+        dcsr_row_ptr, hcsr_row_ptr.data(), sizeof(rocsparse_int) * (m + 1), hipMemcpyHostToDevice));
+    HIP_CHECK(hipMemcpy(
+        dcsr_col_ind, hcsr_col_ind.data(), sizeof(rocsparse_int) * nnz, hipMemcpyHostToDevice));
     HIP_CHECK(hipMemcpy(dcsr_val, hcsr_val.data(), sizeof(float) * nnz, hipMemcpyHostToDevice));
     HIP_CHECK(hipMemcpy(dx, hx.data(), sizeof(float) * n, hipMemcpyHostToDevice));
     HIP_CHECK(hipMemcpy(dy, hy.data(), sizeof(float) * m, hipMemcpyHostToDevice));

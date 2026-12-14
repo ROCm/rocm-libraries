@@ -269,7 +269,7 @@ int main(int argc, char* argv[])
     gflops = static_cast<double>(2 * nnz) / time / 1e6;
 
     std::cout << "y" << std::endl;
-    for(int i = 0; i < std::min(20, m); i++)
+    for(int i = 0; i < std::min<rocsparse_int>(20, m); i++)
     {
         std::cout << y[i] << " ";
     }
