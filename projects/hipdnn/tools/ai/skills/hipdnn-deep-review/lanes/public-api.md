@@ -113,8 +113,8 @@ Run step 7's `versions.py check` before step 3: step 3 depends on its `SIGNAL` a
      with the three numbers.
    - **Plugin-filter tests.** Drop `plugin-sdk-bump-filter-tests` when the PR shows that the plugin-filter tests ran.
    - **Hand-offs.** An engine's applicability floor for a graph field, and a graph field that a reachable engine receives
-     unread, stay the `APPL` lane's findings ([applicability.md](applicability.md)); a same-number engine API collision
-     (`api-version-collision`) is this step's. A `HANDOFF DRIFT` record means the bump conflicts in the merge: file no tip
+     unread, stay the `APPL` lane's findings ([applicability.md](applicability.md)); an engine or heuristic API number bumped
+     but not above the tip, with different sets (`api-version-collision`), is this step's. A `HANDOFF DRIFT` record means the bump conflicts in the merge: file no tip
      finding for that component and route it to `DRIFT` under **Handoffs**, with the three numbers
      ([drift.md](drift.md)). A silent same-value collision (no conflict, and the tip holds head's number) is this step's
      `not-above-tip` finding. An undescribed public change stays under **Needs human decision** ([../policy.md](../policy.md)

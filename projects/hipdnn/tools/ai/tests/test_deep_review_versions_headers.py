@@ -2,14 +2,18 @@
 # SPDX-License-Identifier: MIT
 """Regression tests for the C++ header parser of the hipdnn-deep-review versions.py helper.
 
-Each test feeds `parse_header` (and `preprocess`) text copied verbatim from a real
-projects/hipdnn header at rocm-libraries commit d1d1e51245a6, then compares a before/after pair
-with `Check.compare`, the comparison the checker runs on the declarations of a changed header.
-The wrappers around an excerpt (an enclosing namespace or class, or a derived edit) are
-written in the tests and named as such.
+Each excerpt constant (the ALL-CAPS names below) is text copied verbatim from a real
+projects/hipdnn header at origin/develop 9e4b647c6c81; the line range in the comment above it
+is that header's. The parser and `Check.compare` (the comparison the checker runs on the
+declarations of a changed header) read each excerpt, alone or edited into a before/after pair.
+The wrappers around an excerpt (an enclosing namespace or class) and the derived edits are
+written in the tests. Inputs built inline in a test, such as the `Box` and `Id` structs, the
+`HIPDNN_NODISCARD` and `HIPDNN_DEPRECATED` prefix macros and the `n` namespace, are
+synthetic: they name no real declaration.
 """
 
 import importlib.util
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -36,13 +40,13 @@ def versions():
 
 
 # ---------------------------------------------------------------------------------------------
-# Verbatim excerpts, projects/hipdnn at rocm-libraries d1d1e51245a6
+# Verbatim excerpts, projects/hipdnn at origin/develop 9e4b647c6c81
 # ---------------------------------------------------------------------------------------------
 
 JSON = "projects/hipdnn/flatbuffers_sdk/include/hipdnn_flatbuffers_sdk/utilities/json"
 SDK = "projects/hipdnn/plugin_sdk/include/hipdnn_plugin_sdk"
 
-# json/Graph.hpp lines 199-269: an explicit specialization of the function template `to`.
+# json/Graph.hpp lines 199-270: an explicit specialization of the function template `to`.
 TO_NODE = r"""template <>
 inline auto to<data_objects::Node>(flatbuffers::FlatBufferBuilder& builder,
                                    const nlohmann::json& entry)
@@ -302,18 +306,23 @@ def parse(versions, path, text, cset=False):
     return versions.parse_header(path, text, cset)[0]
 
 
-def compare(versions, path, before, after, cset=False):
-    """The additions, changes and removal candidates `Check.compare` reports for one header."""
-    info = {"additions": [], "changes": [], "candidates": [], "d": {}, "patch": False}
-    check = SimpleNamespace(_schema_order=versions.Check._schema_order)
-    versions.Check.compare(
-        check,
-        "plugin_sdk",
-        info,
-        parse(versions, path, before, cset),
-        parse(versions, path, after, cset),
+def compare(versions, path, before, after):
+    """The `info` that `Check.package` builds for one changed header: its additions, changes
+    and removal candidates. The component and the C-header parse mode come from `path`.
+    """
+    comp = versions.owner(path)[0]
+    blobs = {"base": before, "head": after}
+    check = SimpleNamespace(
+        base="base",
+        head="head",
+        changed={path: "M"},
+        surface_changed={comp: [path]},
+        blob=lambda ref, name: blobs[ref],
+        _cset=versions.Check._cset,
+        _schema_order=versions.Check._schema_order,
     )
-    return info
+    check.compare = lambda *args: versions.Check.compare(check, *args)
+    return versions.Check.package(check, comp)
 
 
 def kinds(decls, kind):
@@ -398,17 +407,21 @@ def test_removed_function_template_overload_is_a_removal(versions):
 
 def test_template_header_spelling_does_not_split_an_out_of_class_definition(versions):
     """A member template declared in its class and defined outside it, with other parameter
-    names and no default, keeps one identity, so removing neither is a removal."""
+    names and no default, keeps one identity: respelling that header is a signature change
+    of the one function, not the removal of one identity and the addition of another."""
     in_class = (
         "struct Box\n{\n    template <typename T = int>\n    T get() const;\n};\n"
     )
     outside = "template <typename U>\nU Box::get() const\n{\n    return U{};\n}\n"
+    respelled = "template <class W>\nW Box::get() const\n{\n    return W{};\n}\n"
     path = f"{SDK}/Box.hpp"
     funcs = kinds(parse(versions, path, in_class + outside), "func")
     assert len({d.ident for d in funcs}) == 1
-    assert_no_difference(
-        compare(versions, path, in_class + outside, in_class + outside)
-    )
+    info = compare(versions, path, in_class + outside, in_class + respelled)
+    # catches: an out-of-class definition that keeps its own template shape, which reports
+    # the respelled definition as an addition and the old one as a removal candidate
+    assert info["additions"] == [] and info["candidates"] == []
+    assert [c[0] for c in info["changes"]] == ["cxx-signature-changed"]
 
 
 # ---------------------------------------------------------------------------------------------
@@ -416,9 +429,9 @@ def test_template_header_spelling_does_not_split_an_out_of_class_definition(vers
 # ---------------------------------------------------------------------------------------------
 
 TRAITS = "hipdnn_plugin_sdk::"
-MANAGER_ARGS = "<T,std::void_t<decltype(std::declval<T&>().getEngineManager())>>"
+MANAGER_ARGS = "<$0,std::void_t<decltype(std::declval<$0&>().getEngineManager())>>"
 COPY_ARGS = (
-    "<T,std::void_t<decltype(T::copyEngineIds(std::declval<int64_t*>(),"
+    "<$0,std::void_t<decltype($0::copyEngineIds(std::declval<int64_t*>(),"
     "std::declval<uint32_t>(),std::declval<uint32_t&>()))>>"
 )
 
@@ -430,20 +443,20 @@ def test_sfinae_struct_specializations_are_class_declarations(versions):
     assert types == [
         (
             f"{TRAITS}HasGetEngineManager",
-            "template <typename T, typename = void>",
+            "template <typename $0, typename = void>",
             "public",
         ),
         (
             f"{TRAITS}HasGetEngineManager{MANAGER_ARGS}",
-            "template <typename T>",
+            "template <typename $0>",
             "public",
         ),
         (
             f"{TRAITS}HasCopyEngineIds",
-            "template <typename T, typename = void>",
+            "template <typename $0, typename = void>",
             "public",
         ),
-        (f"{TRAITS}HasCopyEngineIds{COPY_ARGS}", "template <typename T>", "public"),
+        (f"{TRAITS}HasCopyEngineIds{COPY_ARGS}", "template <typename $0>", "public"),
     ]
     spec = kinds(decls, "type")[1]
     assert spec.ident == (spec.qname,)
@@ -463,6 +476,38 @@ def test_removed_sfinae_specialization_is_a_removal(versions):
     assert_only_removal(
         info, f"{TRAITS}HasCopyEngineIds{COPY_ARGS}", "HasCopyEngineIds<"
     )
+
+
+def renamed_parameter(text):
+    """`text` with its template parameter `T` spelled `U`: a derived edit."""
+    return re.sub(r"\bT\b", "U", text)
+
+
+def test_renamed_template_parameter_of_a_specialization_is_no_difference(versions):
+    # catches: a specialization named by the spelling of its template parameters, which
+    # reports `Has<T, ...>` -> `Has<U, ...>` as a removal plus an addition
+    before = traits_text(HAS_MANAGER, HAS_COPY)
+    after = renamed_parameter(before)
+    assert after != before and "<U," in after
+    assert_no_difference(compare(versions, TRAITS_PATH, before, after))
+
+
+def test_specialization_arguments_stay_distinct_by_position(versions):
+    # catches: every template parameter replaced by one placeholder, which makes
+    # `Pair<A, B>` and `Pair<B, A>` the same specialization and hides the change
+    template = (
+        "template <typename A, typename B>\nstruct Pair<{}> : std::true_type\n{{\n}};"
+    )
+    info = compare(
+        versions,
+        TRAITS_PATH,
+        traits_text(template.format("A, B")),
+        traits_text(template.format("B, A")),
+    )
+    assert [d.qname for d in info["additions"]] == [f"{TRAITS}Pair<$1,$0>"]
+    assert [(c[0], c[1].qname) for c in info["candidates"]] == [
+        ("removal", f"{TRAITS}Pair<$0,$1>")
+    ]
 
 
 # ---------------------------------------------------------------------------------------------
@@ -495,7 +540,7 @@ def test_single_definitions_keep_their_plain_value(versions):
 def test_changed_non_windows_define_is_a_macro_change(versions):
     hidden = EXPORT.replace('visibility("default")', 'visibility("hidden")')
     assert hidden != EXPORT
-    info = compare(versions, PLUGIN_API_PATH, EXPORT, hidden, True)
+    info = compare(versions, PLUGIN_API_PATH, EXPORT, hidden)
     assert info["additions"] == [] and info["candidates"] == []
     assert [
         (c[0], c[1][0].qname, c[1][0].body, c[2][0].body) for c in info["changes"]
@@ -606,10 +651,7 @@ def test_macro_invocation_with_braced_argument_is_a_declaration(versions):
         (
             "macro-call",
             "hipdnn_flatbuffers_sdk::data_objects::HIPDNN_JSON_SERIALIZE_ENUM",
-            (
-                'ConvMode,{{ConvMode::UNSET,"UNSET"},{ConvMode::CONVOLUTION,"CONVOLUTION"},'
-                '{ConvMode::CROSS_CORRELATION,"CROSS_CORRELATION"}}',
-            ),
+            ("ConvMode",),
         )
     ]
     changed = ENUM_MACRO.replace('"CONVOLUTION"', '"CONV"')
@@ -619,7 +661,8 @@ def test_macro_invocation_with_braced_argument_is_a_declaration(versions):
         in_namespace(namespace, ENUM_MACRO),
         in_namespace(namespace, changed),
     )
-    assert [c[0] for c in info["changes"]] == ["cxx-signature-changed"]
+    assert info["changes"] == []
+    assert info["d"] == {JSON_PATH: 1}
 
 
 def test_macro_invocation_before_a_function_is_not_part_of_its_return_type(versions):
@@ -639,3 +682,250 @@ def test_prefix_macro_on_the_line_of_its_declaration_is_not_a_declaration(versio
     )
     decls = parse(versions, f"{SDK}/Prefix.hpp", text)
     assert [(d.kind, d.qname) for d in decls] == [("func", "n::f")]
+
+
+SERIALIZE_ADDED = ENUM_MACRO.replace(
+    '"CROSS_CORRELATION"}})', '"CROSS_CORRELATION"},\n{ConvMode::EXTRA, "EXTRA"}})'
+)
+MACRO_NAMESPACE = "hipdnn_flatbuffers_sdk::data_objects"
+
+
+def test_added_table_entry_is_a_body_change_not_a_signature_change(versions):
+    # catches: a macro-call identity that is the whole argument text, which reports an
+    # added mapping row as `cxx-signature-changed` (a removal plus an addition) and lets
+    # the edit classify as needs-judgement instead of patch
+    assert SERIALIZE_ADDED != ENUM_MACRO
+    info = compare(
+        versions,
+        JSON_PATH,
+        in_namespace(MACRO_NAMESPACE, ENUM_MACRO),
+        in_namespace(MACRO_NAMESPACE, SERIALIZE_ADDED),
+    )
+    assert info["additions"] == [] and info["candidates"] == []
+    assert info["changes"] == []
+    assert info["d"] == {JSON_PATH: 1}
+
+
+def test_macro_call_for_another_entity_is_an_addition(versions):
+    # catches: a macro-call identity of the macro name alone, which folds a second table
+    # into the first and reports no addition
+    other = ENUM_MACRO.replace("ConvMode", "PoolMode")
+    info = compare(
+        versions,
+        JSON_PATH,
+        in_namespace(MACRO_NAMESPACE, ENUM_MACRO),
+        in_namespace(MACRO_NAMESPACE, ENUM_MACRO, other),
+    )
+    assert [d.ident[1:] for d in info["additions"]] == [("PoolMode",)]
+    assert info["changes"] == [] and info["candidates"] == []
+
+
+def test_prefix_macro_on_the_line_before_its_declaration_is_not_a_declaration(versions):
+    # catches: a macro call followed on the next line by a declaration recorded as a
+    # statement of its own, which reports adding `HIPDNN_DEPRECATED("use g")` to `g` as an
+    # added declaration and removing it as a removal
+    bare = "namespace n\n{\nvoid g();\n}\n"
+    marked = 'namespace n\n{\nHIPDNN_DEPRECATED("use g")\nvoid g();\n}\n'
+    path = f"{SDK}/Prefix.hpp"
+    assert [(d.kind, d.qname) for d in parse(versions, path, marked)] == [
+        ("func", "n::g")
+    ]
+    assert_no_difference(compare(versions, path, bare, marked))
+    assert_no_difference(compare(versions, path, marked, bare))
+
+
+def test_macro_call_set_off_by_a_blank_line_is_a_declaration(versions):
+    # catches: a prefix-macro rule that drops every macro call followed by a declaration,
+    # which loses the table macro that precedes `to_json` in json/Graph.hpp
+    text = in_namespace(
+        MACRO_NAMESPACE,
+        ENUM_MACRO + "\n\ninline void to_json(const data_objects::Node& node)\n{\n}",
+    )
+    decls = parse(versions, JSON_PATH, text)
+    assert [(d.kind, d.name) for d in decls] == [
+        ("macro-call", "HIPDNN_JSON_SERIALIZE_ENUM"),
+        ("func", "to_json"),
+    ]
+
+
+def test_macro_call_inside_a_class_body_is_not_a_declaration(versions):
+    # catches: the namespace-scope guard of `_macro_call` removed, which records a
+    # semicolon-free macro call that ends a class body as a declaration of the class
+    text = "namespace n\n{\nstruct S\n{\n    int f();\n    HIPDNN_MEMBERS(f)\n};\n}\n"
+    decls = parse(versions, f"{SDK}/InClass.hpp", text)
+    assert [(d.kind, d.qname) for d in decls] == [("type", "n::S"), ("func", "n::S::f")]
+
+
+# ---------------------------------------------------------------------------------------------
+# (6) an out-of-class member of a class template keeps its class; template parameter lists
+# are compared by kind
+# ---------------------------------------------------------------------------------------------
+
+CLASS_TEMPLATE_DECLS = (
+    "template <typename T>\nstruct Box\n{\n    Box();\n    ~Box();\n"
+    "    T get() const;\n    std::pair<int, T> both() const;\n};\n"
+)
+CLASS_TEMPLATE_DEFS = (
+    "template <typename T>\nBox<T>::Box()\n{\n}\n\n"
+    "template <typename T>\nBox<T>::~Box()\n{\n}\n\n"
+    "template <typename T>\nT Box<T>::get() const\n{\n    return T{};\n}\n\n"
+    "template <typename T>\nstd::pair<int, T> Box<T>::both() const\n{\n    return {};\n}\n"
+)
+CLASS_TEMPLATE_INLINE = (
+    "template <typename T>\nstruct Box\n{\n    Box()\n    {\n    }\n\n    ~Box()\n    {\n    }\n\n"
+    "    T get() const\n    {\n        return T{};\n    }\n\n"
+    "    std::pair<int, T> both() const\n    {\n        return {};\n    }\n};\n"
+)
+BOX_PATH = f"{SDK}/Box.hpp"
+
+
+def test_out_of_class_members_of_a_class_template_keep_their_class(versions):
+    funcs = kinds(
+        parse(versions, BOX_PATH, CLASS_TEMPLATE_DECLS + CLASS_TEMPLATE_DEFS), "func"
+    )
+    names = [("Box::Box", "Box"), ("Box::~Box", "~Box"), ("Box::get", "get")]
+    names.append(("Box::both", "both"))
+    # catches: a `C<T>::f` qualifier dropped, which records the definition as a free `f`
+    assert [(d.qname, d.name) for d in funcs] == names * 2
+    # catches: a definition that keeps the class template's own header as its identity
+    assert [d.ident for d in funcs[:4]] == [d.ident for d in funcs[4:]]
+
+
+def test_moving_a_class_template_member_definition_in_class_is_no_difference(versions):
+    info = compare(
+        versions,
+        BOX_PATH,
+        CLASS_TEMPLATE_DECLS + CLASS_TEMPLATE_DEFS,
+        CLASS_TEMPLATE_INLINE,
+    )
+    # catches: out-of-class definitions recorded under another qname than the in-class ones
+    assert_no_difference(info)
+
+
+TEMPLATE_ID_RETURNS = (
+    "template <typename T>\nstruct V\n{\n    V& operator=(const V&);\n"
+    "    V operator+(const V&);\n    std::pair<int, T> operator()();\n};\n"
+)
+TEMPLATE_ID_RETURN_DEFS = (
+    "template <typename T>\nV<T>& V<T>::operator=(const V&)\n{\n    return *this;\n}\n\n"
+    "template <typename T>\nV<T> V<T>::operator+(const V&)\n{\n    return *this;\n}\n\n"
+    "template <typename T>\nstd::pair<int, T> V<T>::operator()()\n{\n    return {};\n}\n"
+)
+
+
+def test_template_id_return_type_is_not_part_of_an_operator_qualifier(versions):
+    funcs = kinds(
+        parse(versions, f"{SDK}/V.hpp", TEMPLATE_ID_RETURNS + TEMPLATE_ID_RETURN_DEFS),
+        "func",
+    )
+    names = ["V::operator=", "V::operator+", "V::operator()"]
+    # catches: a lazy template-argument group that runs across `& V` or `, T> V`
+    assert [d.qname for d in funcs] == names * 2
+    assert [d.ident for d in funcs[:3]] == [d.ident for d in funcs[3:]]
+
+
+def test_template_id_return_type_is_not_part_of_a_function_template_name(versions):
+    text = "Foo<A> bar<B>(int);\nns::Foo<A> ns::baz<B>(int);\n"
+    funcs = kinds(parse(versions, f"{SDK}/Free.hpp", text), "func")
+    # catches: a greedy template-argument group that fuses the return type with the name
+    assert [(d.qname, d.name, d.ident[-2]) for d in funcs] == [
+        ("bar", "bar", "<B>"),
+        ("ns::baz", "baz", "<B>"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("header", "shape"),
+    [
+        ("", ""),
+        ("template <>", "template<>"),
+        ("template <typename T, int N = 3>", "template<typename,int>"),
+        ("template <class... Ts>", "template<typename...>"),
+        ("template <typename T, typename... Us>", "template<typename,typename...>"),
+        # catches: a pack that keeps its name, so renaming it reads as a new shape
+        ("template <size_t... Ns>", "template<size_t...>"),
+        ("template <std::size_t... Is>", "template<std::size_t...>"),
+        ("template <auto... Vs>", "template<auto...>"),
+        ("template <std::size_t N>", "template<std::size_t>"),
+        ("template <unsigned int N>", "template<unsigned int>"),
+        # catches: a template-template parameter that keeps its name
+        (
+            "template <template <typename> class TT, class = void>",
+            "template<template<typename>class,typename>",
+        ),
+        # catches: a dependent-type non-type parameter read as a type parameter
+        (
+            "template <typename T, typename std::enable_if<std::is_integral<T>::value, int>::type = 0>",
+            "template<typename,typename std::enable_if<std::is_integral<T>::value,int>::type>",
+        ),
+        ("template <typename Foo::bar N>", "template<typename Foo::bar>"),
+        ("template <typename U::type* = nullptr>", "template<typename U::type*>"),
+    ],
+)
+def test_template_shape_is_the_kind_of_each_parameter(versions, header, shape):
+    assert versions.template_shape(header) == shape
+
+
+def test_non_type_pack_names_do_not_split_a_function_identity(versions):
+    before = "template <size_t... Ns>\nvoid a();\n"
+    after = "template <size_t... Is>\nvoid a();\n"
+    info = compare(versions, f"{SDK}/Pack.hpp", before, after)
+    # catches: a pack name kept in the shape, which reports the rename as the removal of one
+    # function and the addition of another
+    assert info["additions"] == [] and info["candidates"] == []
+    assert [c[0] for c in info["changes"]] == ["cxx-signature-changed"]
+
+
+def test_enable_if_overloads_have_distinct_identities(versions):
+    both = (
+        "template <typename T, typename std::enable_if<std::is_integral<T>::value, int>::type = 0>\n"
+        "void put(T);\n"
+        "template <typename T, typename std::enable_if<std::is_floating_point<T>::value, int>::type = 0>\n"
+        "void put(T);\n"
+    )
+    one = both.split("template <typename T, typename std::enable_if<std::is_floating")[
+        0
+    ]
+    path = f"{SDK}/Put.hpp"
+    assert len({d.ident for d in kinds(parse(versions, path, both), "func")}) == 2
+    info = compare(versions, path, both, one)
+    # catches: both overloads sharing the shape `template<typename,typename>`, which hides
+    # the removal of one
+    assert [(c[0], c[1].qname) for c in info["candidates"]] == [("removal", "put")]
+
+
+FILL_IN_CLASS = "struct Box\n{\n    template <std::size_t N>\n    void fill();\n};\n"
+FILL_OUTSIDE = "template <size_t N>\nvoid Box::fill()\n{\n}\n"
+
+
+def test_out_of_class_definition_adopts_the_declared_template_shape(versions):
+    funcs = kinds(parse(versions, BOX_PATH, FILL_IN_CLASS + FILL_OUTSIDE), "func")
+    # catches: `_adopt_declared_shapes` not called, which leaves `size_t` and `std::size_t`
+    # as two identities
+    assert len(funcs) == 2
+    assert funcs[0].ident == funcs[1].ident
+
+
+def test_respelled_non_type_parameter_is_no_removal_when_the_definition_moves_in_class(
+    versions,
+):
+    inline = "struct Box\n{\n    template <std::size_t N>\n    void fill()\n    {\n    }\n};\n"
+    info = compare(versions, BOX_PATH, FILL_IN_CLASS + FILL_OUTSIDE, inline)
+    # catches: the out-of-class definition keeping its own shape and reading as removed
+    assert_no_difference(info)
+
+
+def test_out_of_class_definition_with_two_declared_shapes_is_not_adopted(versions):
+    in_class = (
+        "struct Box\n{\n    template <std::size_t N>\n    void put();\n"
+        "    template <typename T>\n    void put();\n};\n"
+    )
+    outside = "template <size_t N>\nvoid Box::put()\n{\n}\n"
+    funcs = kinds(parse(versions, BOX_PATH, in_class + outside), "func")
+    # catches: dropping the single-shape condition, which adopts an arbitrary one of the two
+    # declared shapes
+    assert [d.ident[-1] for d in funcs] == [
+        "template<std::size_t>",
+        "template<typename>",
+        "template<size_t>",
+    ]

@@ -122,7 +122,7 @@ only here: step 7 of [lanes/public-api.md](lanes/public-api.md) cites them, and 
 |---|---|
 | Break of API the newest release ships, with no major bump (0.x included) | BLOCKING |
 | Version number at head below $BASE (a revert PR goes to Needs human decision) | BLOCKING |
-| Required plugin entry point, removed plugin entry point, or changed plugin contract, without an engine or heuristic API major bump | BLOCKING |
+| Required plugin entry point, removal of a plugin entry point the newest release ships (any removal when no release ref exists), or changed plugin contract, without an engine or heuristic API major bump | BLOCKING |
 | API version bumped above $BASE to the same engine API version as the target tip, or a lower one, for different floors or entry points | BLOCKING |
 | $TARGET is a release branch, and a changed component is not above its tip | BLOCKING |
 | Changed component not above the target tip on develop: a missing bump, a number taken on the target, or a number already bumped this cycle by another PR | IMPORTANT |

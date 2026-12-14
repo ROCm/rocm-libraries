@@ -1077,6 +1077,15 @@ def sig(comp, sid):
     return (comp, sid, TIERS[sid])
 
 
+class Line(str):
+    """An expected evidence line, matched by equality; a plain `str` is a fragment that
+    the line must contain."""
+
+
+def evidence_matches(want, line):
+    return line == want if isinstance(want, Line) else want in line
+
+
 def case(
     cid,
     *,
@@ -1107,7 +1116,8 @@ def case(
     times needs n records; `proofs` are (component, id, kind[, argument]) records, and the
     proofs listed for one (component, id) are all of its PROOF lines, one per kind listed:
     a signal whose proofs a row lists prints no other. The `evidence` proofs listed for one
-    (component, id) are its exact evidence lines, one line per named declaration."""
+    (component, id) are its evidence lines, one line per proof: a `Line` equals its line,
+    a plain string is a fragment the line contains."""
     assert components, f"{cid}: every row asserts numbers of at least one component"
     return pytest.param(
         {
@@ -1242,6 +1252,33 @@ GET_HINTS_ENTRY = {
     PS_ENGINE_API: before(API_END, GET_HINTS_DECL),
     BE_ENGINE: before("}\n" + ENGINE_TAIL, GET_HINTS_LOAD),
 }
+
+# A PluginApi.h entry point shared by both API rows: declared in PluginApi.h and loaded by
+# PluginCore.cpp as required.
+LAST_ERROR_DECL = (
+    "\n// Introduced in hipdnn_plugin_sdk 1.2.0\n"
+    "HIPDNN_PLUGIN_NODISCARD HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t\n"
+    "    hipdnnPluginGetLastErrorString(const char** message);\n"
+)
+LAST_ERROR_CORE_LOAD = '    _funcGetLastErrorString = _lib.getSymbol<decltype(_funcGetLastErrorString)>("hipdnnPluginGetLastErrorString");\n'
+LAST_ERROR_ENTRY = {
+    PS_API: before(API_END, LAST_ERROR_DECL),
+    BE_CORE: after(CORE_TAIL, LAST_ERROR_CORE_LOAD),
+}
+
+
+def heuristic_entry_point(name, since="1.2.0"):
+    """An optional heuristic entry point `name` introduced in plugin_sdk `since`, declared
+    and loaded with tryAssignSymbol."""
+    return {
+        PS_HEUR_API: before(
+            API_END,
+            f"\n// Introduced in hipdnn_plugin_sdk {since}\n"
+            "HIPDNN_PLUGIN_NODISCARD HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t\n"
+            f"    {name}(int hints);\n",
+        ),
+        BE_HEUR: after(HEUR_TAIL, f'    tryAssignSymbol(_funcs.{name}, "{name}");\n'),
+    }
 
 
 def include_in(path, target):
@@ -1389,6 +1426,32 @@ CASES = [
             ),
         ],
     ),
+    # catches: the stock `dependent-includes-*` rows only reach data_sdk; dropping the
+    # `hipdnn_test_sdk/` prefix mapping leaves this plugin_sdk -> test_sdk edge unreported.
+    case(
+        "dependent-includes-test-sdk",
+        base={
+            PS_UTILS: after(
+                "#pragma once\n",
+                "\n#include <hipdnn_test_sdk/utilities/TestHelpers.hpp>\n",
+            )
+        },
+        head=vers(test_sdk="0.4.0"),
+        components={
+            "test_sdk": C("0.3.0", "0.3.0", "0.4.0", "none"),
+            "plugin_sdk": D("plugin_sdk", "none"),
+        },
+        signals={sig("plugin_sdk", "dependent-not-bumped")},
+        proofs=[
+            ("plugin_sdk", "dependent-not-bumped", "numbers"),
+            (
+                "plugin_sdk",
+                "dependent-not-bumped",
+                "evidence",
+                "test_sdk (0.3.0 -> 0.4.0)",
+            ),
+        ],
+    ),
     case(
         "dependent-without-include",
         head=vers(data_sdk="0.3.0"),
@@ -1514,7 +1577,9 @@ CASES = [
                 "engine_api",
                 "required-entry-point-no-major",
                 "evidence",
-                "hipdnnEnginePluginFrobnicate",
+                Line(
+                    "required entry points hipdnnEnginePluginFrobnicate with API 1.6.0 -> 1.6.0"
+                ),
             ),
             ("plugin_sdk", "plugin-sdk-bump-filter-tests", "numbers"),
         ],
@@ -1597,7 +1662,9 @@ CASES = [
                 "engine_api",
                 "optional-entry-point-no-minor",
                 "evidence",
-                "hipdnnEnginePluginGetHints with API 1.6.0 -> 1.6.1",
+                Line(
+                    "optional entry points hipdnnEnginePluginGetHints with API 1.6.0 -> 1.6.1"
+                ),
             ),
         ],
         judges=[("plugin_sdk", "macro-or-constant-changed", "engine_api_version.h")],
@@ -1636,7 +1703,9 @@ CASES = [
                 "heuristic_api",
                 "optional-entry-point-no-minor",
                 "evidence",
-                "hipdnnHeuristicPluginSetHints with API 0.1.0 -> 0.1.1",
+                Line(
+                    "optional entry points hipdnnHeuristicPluginSetHints with API 0.1.0 -> 0.1.1"
+                ),
             ),
         ],
         judges=[("plugin_sdk", "macro-or-constant-changed", "heuristic_api_version.h")],
@@ -1979,6 +2048,35 @@ CASES = [
             "flatbuffers_sdk": C("0.2.0", "0.2.0", "0.2.1", "!none", surface="1")
         },
     ),
+    # A schema change rewrites the generated headers' bodies: those edits stay out of
+    # mixed-fix-add, which would otherwise fire on every field addition.
+    # catches: mixed_pass counting the changed bodies of `keep` generated headers, which
+    # turns a clean minor (field added, headers regenerated) into needs-judgement.
+    case(
+        "regenerated-headers-with-field-addition-no-mixed-judge",
+        common={
+            FB_CACHEKEY: "#pragma once\ninline int cacheKeyVersion() { return 1; }\n",
+            FB_OPERANDS: "#pragma once\ninline int operandCount() { return 1; }\n",
+        },
+        head=merge(
+            vers(flatbuffers_sdk="0.3.0"),
+            {
+                FB_FBS: rep(
+                    "  alpha:float;\n}",
+                    "  alpha:float;\n  // Introduced in hipdnn_flatbuffers_sdk 0.3.0\n  beta:float;\n}",
+                ),
+                FB_CACHEKEY: rep("return 1;", "return 2;"),
+                FB_OPERANDS: rep("return 1;", "return 2;"),
+            },
+        ),
+        components={
+            "flatbuffers_sdk": C(
+                "0.2.0", "0.2.0", "0.3.0", "minor", surface="3", src="0"
+            )
+        },
+        signals=(),
+        judges=[],
+    ),
     case(
         "plugin-sdk-generic-targets-template",
         common={PS_TARGETS_IN: "constexpr int kRows = @ROWS@;\n"},
@@ -2015,6 +2113,30 @@ CASES = [
             {FB_FBS: rep("  B = 1\n}", "  B = 1 (deprecated)\n}")},
         ),
         components={"flatbuffers_sdk": C("0.2.0", "0.2.0", "0.3.0", "!breaking")},
+    ),
+    # An enumerator's metadata list holds commas; the enumerator is still a declaration.
+    # catches: parse_fbs splitting the enum body on every comma, which drops
+    # `D = 4 (deprecated, id: 2)` and with it the added surface.
+    case(
+        "fbs-enum-value-multi-attribute-added",
+        common={
+            FB_FBS: before(
+                "table Node {", "enum Mode : byte {\n  A = 0,\n  B = 1\n}\n\n"
+            )
+        },
+        head=merge(
+            vers(flatbuffers_sdk="0.3.0"),
+            {
+                FB_FBS: rep(
+                    "  B = 1\n}",
+                    "  B = 1,\n  // Introduced in hipdnn_flatbuffers_sdk 0.3.0\n"
+                    "  D = 4 (deprecated, id: 2)\n}",
+                )
+            },
+        ),
+        components={
+            "flatbuffers_sdk": C("0.2.0", "0.2.0", "0.3.0", "minor", surface="1")
+        },
     ),
     # Installed package configs, cmake files and data json.
     case(
@@ -3100,7 +3222,9 @@ CASES = [
                 "engine_api",
                 "required-entry-point-no-major",
                 "evidence",
-                "hipdnnEnginePluginCreateHandle",
+                Line(
+                    "required entry points hipdnnEnginePluginCreateHandle with API 1.6.0 -> 1.6.0"
+                ),
             ),
             ("plugin_sdk", "plugin-sdk-bump-filter-tests", "numbers"),
         ],
@@ -3198,13 +3322,17 @@ CASES = [
                 "engine_api",
                 "required-entry-point-no-major",
                 "evidence",
-                "hipdnnPluginGetLastErrorString with API 1.6.0 -> 1.6.0",
+                Line(
+                    "required entry points hipdnnPluginGetLastErrorString with API 1.6.0 -> 1.6.0"
+                ),
             ),
             (
                 "heuristic_api",
                 "required-entry-point-no-major",
                 "evidence",
-                "hipdnnPluginGetLastErrorString with API 0.1.0 -> 0.1.0",
+                Line(
+                    "required entry points hipdnnPluginGetLastErrorString with API 0.1.0 -> 0.1.0"
+                ),
             ),
             ("plugin_sdk", "plugin-sdk-bump-filter-tests", "numbers"),
         ],
@@ -3233,7 +3361,9 @@ CASES = [
                 "engine_api",
                 "api-version-collision",
                 "evidence",
-                "head 1.7.0 not above tip 1.8.0 with different sets: K_FEATURE_A_MIN_API_VERSION, K_FEATURE_B_MIN_API_VERSION",
+                Line(
+                    "head 1.7.0 not above tip 1.8.0 with different sets: K_FEATURE_A_MIN_API_VERSION, K_FEATURE_B_MIN_API_VERSION"
+                ),
             ),
             ("plugin_sdk", "plugin-sdk-bump-filter-tests", "numbers"),
         ],
@@ -3254,7 +3384,9 @@ CASES = [
                 "engine_api",
                 "optional-entry-point-no-minor",
                 "evidence",
-                "hipdnnEnginePluginGetHints with API 1.6.0 -> 1.6.0",
+                Line(
+                    "optional entry points hipdnnEnginePluginGetHints with API 1.6.0 -> 1.6.0"
+                ),
             ),
             ("plugin_sdk", "plugin-sdk-bump-filter-tests", "numbers"),
         ],
@@ -3290,15 +3422,45 @@ CASES = [
                 "engine_api",
                 "optional-entry-point-no-minor",
                 "evidence",
-                "K_FEATURE_C_MIN_API_VERSION with API 1.6.0 -> 1.6.0",
+                Line(
+                    "optional entry points K_FEATURE_C_MIN_API_VERSION with API 1.6.0 -> 1.6.0"
+                ),
             ),
             ("plugin_sdk", "plugin-sdk-bump-filter-tests", "numbers"),
         ],
     ),
-    # An entry point declared at base and absent at head is a break: the API major did not
-    # rise. The entry point is unreleased, so the package surface row is unaffected.
+    # A released entry point declared at base and absent at head is a break: the API major
+    # did not rise.
     case(
         "removed-entry-point-no-major",
+        common=GET_HINTS_ENTRY,
+        head=merge(
+            {
+                PS_ENGINE_API: rep(GET_HINTS_DECL, ""),
+                BE_ENGINE: rep(GET_HINTS_LOAD, ""),
+            },
+            vers(plugin_sdk="2.0.0", backend="0.5.1"),
+        ),
+        components={"engine_api": C("1.6.0", "1.6.0", "1.6.0", "breaking")},
+        signals={
+            sig("engine_api", "required-entry-point-no-major"),
+            sig("plugin_sdk", "plugin-sdk-bump-filter-tests"),
+        },
+        proofs=[
+            (
+                "engine_api",
+                "required-entry-point-no-major",
+                "evidence",
+                Line(
+                    "removed entry points hipdnnEnginePluginGetHints with API 1.6.0 -> 1.6.0"
+                ),
+            ),
+        ],
+    ),
+    # An entry point added after the release ref and removed again at head was never
+    # shipped: no signal and no break.
+    case(
+        "removed-unreleased-entry-point-no-signal",
         base=GET_HINTS_ENTRY,
         head=merge(
             {
@@ -3307,16 +3469,187 @@ CASES = [
             },
             vers(backend="0.5.1"),
         ),
+        components={"engine_api": C("1.6.0", "1.6.0", "1.6.0", "none")},
+    ),
+    # Without a release ref every removal counts.
+    case(
+        "removed-entry-point-no-release-ref-no-major",
+        base=GET_HINTS_ENTRY,
+        head=merge(
+            {
+                PS_ENGINE_API: rep(GET_HINTS_DECL, ""),
+                BE_ENGINE: rep(GET_HINTS_LOAD, ""),
+            },
+            vers(backend="0.5.1"),
+        ),
+        flags=("--no-release",),
         components={"engine_api": C("1.6.0", "1.6.0", "1.6.0", "breaking")},
-        signals={sig("engine_api", "required-entry-point-no-major")},
+        signals={
+            sig("engine_api", "required-entry-point-no-major"),
+            sig("plugin_sdk", "not-above-tip"),
+        },
         proofs=[
             (
                 "engine_api",
                 "required-entry-point-no-major",
                 "evidence",
-                "removed entry points hipdnnEnginePluginGetHints with API 1.6.0 -> 1.6.0",
+                Line(
+                    "removed entry points hipdnnEnginePluginGetHints with API 1.6.0 -> 1.6.0"
+                ),
             ),
         ],
+        judges=[("plugin_sdk", "no-release-ref", "EnginePluginApi.h")],
+        headers={"Release ref": "none"},
+    ),
+    # A removed released entry point under an API major bump raises no signal, and the row
+    # stays breaking.
+    case(
+        "removed-entry-point-major-bump",
+        common=GET_HINTS_ENTRY,
+        head=merge(
+            {
+                PS_ENGINE_API: rep(GET_HINTS_DECL, ""),
+                BE_ENGINE: rep(GET_HINTS_LOAD, ""),
+            },
+            vers(plugin_sdk="2.0.0", backend="0.5.1", engine_api="2.0.0"),
+        ),
+        components={"engine_api": C("1.6.0", "1.6.0", "2.0.0", "breaking")},
+        signals={sig("plugin_sdk", "plugin-sdk-bump-filter-tests")},
+        judges=[("plugin_sdk", "macro-or-constant-changed", "engine_api_version.h")],
+    ),
+    # A released PluginApi.h name removed at head reaches both API rows.
+    case(
+        "plugin-api-removed-entry-point-no-major",
+        common=LAST_ERROR_ENTRY,
+        head=merge(
+            {
+                PS_API: rep(LAST_ERROR_DECL, ""),
+                BE_CORE: rep(LAST_ERROR_CORE_LOAD, ""),
+            },
+            vers(plugin_sdk="2.0.0", backend="0.5.1"),
+        ),
+        components={
+            "engine_api": C("1.6.0", "1.6.0", "1.6.0", "breaking"),
+            "heuristic_api": C("0.1.0", "0.1.0", "0.1.0", "breaking"),
+        },
+        signals={
+            sig("engine_api", "required-entry-point-no-major"),
+            sig("heuristic_api", "required-entry-point-no-major"),
+            sig("plugin_sdk", "plugin-sdk-bump-filter-tests"),
+        },
+        proofs=[
+            (
+                "engine_api",
+                "required-entry-point-no-major",
+                "evidence",
+                Line(
+                    "removed entry points hipdnnPluginGetLastErrorString with API 1.6.0 -> 1.6.0"
+                ),
+            ),
+            (
+                "heuristic_api",
+                "required-entry-point-no-major",
+                "evidence",
+                Line(
+                    "removed entry points hipdnnPluginGetLastErrorString with API 0.1.0 -> 0.1.0"
+                ),
+            ),
+        ],
+    ),
+    # The row's own loader wins over PluginCore.cpp on a name both resolve: the engine row
+    # loads the shared name optionally, the heuristic row has no loader line for it and
+    # reads PluginCore.cpp's required load.
+    case(
+        "plugin-api-row-loader-wins-over-core",
+        head=merge(
+            {
+                PS_API: before(API_END, LAST_ERROR_DECL),
+                BE_CORE: after(CORE_TAIL, LAST_ERROR_CORE_LOAD),
+                BE_ENGINE: before(
+                    "}\n" + ENGINE_TAIL,
+                    '    tryAssignSymbol(_funcGetLastErrorString, "hipdnnPluginGetLastErrorString");\n',
+                ),
+            },
+            vers(plugin_sdk="1.2.0", backend="0.5.1"),
+        ),
+        components={
+            "engine_api": C("1.6.0", "1.6.0", "1.6.0", "minor"),
+            "heuristic_api": C("0.1.0", "0.1.0", "0.1.0", "breaking"),
+            "plugin_sdk": C("1.1.0", "1.1.0", "1.2.0", "minor"),
+        },
+        signals={
+            sig("engine_api", "optional-entry-point-no-minor"),
+            sig("heuristic_api", "required-entry-point-no-major"),
+            sig("plugin_sdk", "plugin-sdk-bump-filter-tests"),
+        },
+        proofs=[
+            (
+                "engine_api",
+                "optional-entry-point-no-minor",
+                "evidence",
+                Line(
+                    "optional entry points hipdnnPluginGetLastErrorString with API 1.6.0 -> 1.6.0"
+                ),
+            ),
+            (
+                "heuristic_api",
+                "required-entry-point-no-major",
+                "evidence",
+                Line(
+                    "required entry points hipdnnPluginGetLastErrorString with API 0.1.0 -> 0.1.0"
+                ),
+            ),
+            ("plugin_sdk", "plugin-sdk-bump-filter-tests", "numbers"),
+        ],
+    ),
+    # A version-only API bump above base and at or below the tip, with sets equal to base:
+    # the tip added a floor this PR does not have, and the PR changed no set, so no
+    # collision.
+    case(
+        "api-bump-equal-to-base-sets-no-collision",
+        tips=[
+            (
+                "feat(hipdnn): engine API 1.7.0 for feature A",
+                merge(vers(engine_api="1.7.0"), floor("K_FEATURE_A_MIN_API_VERSION")),
+            )
+        ],
+        head=vers(engine_api="1.7.0", plugin_sdk="1.2.0"),
+        components={"engine_api": C("1.6.0", "1.7.0", "1.7.0", "none")},
+        signals={sig("plugin_sdk", "plugin-sdk-bump-filter-tests")},
+        judges=[("plugin_sdk", "macro-or-constant-changed", "engine_api_version.h")],
+    ),
+    # The collision signal fires for the heuristic row too.
+    case(
+        "heuristic-api-collision",
+        tips=[
+            (
+                "feat(hipdnn): heuristic API 0.2.0 for feature A",
+                merge(
+                    vers(heuristic_api="0.2.0", plugin_sdk="1.2.0", backend="0.5.1"),
+                    heuristic_entry_point("hipdnnHeuristicPluginFeatureA"),
+                ),
+            )
+        ],
+        head=merge(
+            vers(heuristic_api="0.2.0", plugin_sdk="1.3.0", backend="0.5.2"),
+            heuristic_entry_point("hipdnnHeuristicPluginFeatureB", "1.3.0"),
+        ),
+        components={"heuristic_api": C("0.1.0", "0.2.0", "0.2.0", "minor")},
+        signals={
+            sig("heuristic_api", "api-version-collision"),
+            sig("plugin_sdk", "plugin-sdk-bump-filter-tests"),
+        },
+        proofs=[
+            (
+                "heuristic_api",
+                "api-version-collision",
+                "evidence",
+                Line(
+                    "head 0.2.0 not above tip 0.2.0 with different sets: hipdnnHeuristicPluginFeatureA, hipdnnHeuristicPluginFeatureB"
+                ),
+            ),
+        ],
+        judges=[("plugin_sdk", "macro-or-constant-changed", "heuristic_api_version.h")],
     ),
     # Every include mapping of the dependency edges: a public header of the dependent
     # includes the bumped component; the dependent stays at its base number.
@@ -3641,6 +3974,29 @@ CASES = [
             ("backend", "break-no-major", "evidence", "struct hipdnnConfigB"),
         ],
     ),
+    # The same holds for an unnamed `enum X` / `union X` parameter.
+    # catches: dropping `enum` or `union` from TYPE_PREFIX_WORDS, which strips the tag as a
+    # parameter name and leaves both parameters keyed `enum` / `union`.
+    *[
+        case(
+            f"c-unnamed-{tag}-parameter-retagged",
+            common=be_add(
+                "0.5.0", f"hipdnnSetConfig(hipdnnHandle_t handle, {tag} hipdnnConfigA)"
+            ),
+            head=merge(
+                {BE_H: rep(f"{tag} hipdnnConfigA)", f"{tag} hipdnnConfigB)")},
+                vers(backend="0.6.0"),
+            ),
+            components={"backend": C("0.5.0", "0.5.0", "0.6.0", "breaking")},
+            signals={sig("backend", "break-no-major")},
+            proofs=[
+                ("backend", "break-no-major", "numbers"),
+                ("backend", "break-no-major", "release"),
+                ("backend", "break-no-major", "evidence", f"{tag} hipdnnConfigB"),
+            ],
+        )
+        for tag in ("enum", "union")
+    ],
     # A digit separator is not a character literal: the declaration after it is still read as
     # its own declaration, so the evidence names the removed function and not the constant.
     *[
@@ -3787,9 +4143,11 @@ def assert_report(rec, row, world):
         lines = [p[3] for p in rec["proofs"] if p[:3] == (comp, sid, "evidence")]
         assert len(lines) == len(names), f"{comp} {sid} evidence lines: {lines}"
         for name in names:
-            assert sum(name in line for line in lines) == 1, f"{name}: {lines}"
+            hits = sum(evidence_matches(name, line) for line in lines)
+            assert hits == 1, f"{name}: {lines}"
         for line in lines:
-            assert sum(name in line for name in names) == 1, f"{line}: {names}"
+            hits = sum(evidence_matches(name, line) for name in names)
+            assert hits == 1, f"{line}: {names}"
     listed = {}
     for proof in row["proofs"]:
         listed.setdefault(proof[:2], []).append(proof[2])

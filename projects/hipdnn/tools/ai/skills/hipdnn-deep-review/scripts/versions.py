@@ -97,7 +97,8 @@ COMPONENTS = {
         # flatc writes <name>_generated.h from schemas/<name>.fbs, so the .fbs is the surface and
         # the header is regenerated noise. cachekey_generated.h and node_operands_generated.h
         # come from Python generators, have no .fbs and install: `keep` returns them to the
-        # surface.
+        # surface. Both are committed and rewritten from the .fbs files, so a schema change
+        # edits their existing bodies: mixed_pass leaves `keep` files out of mixed-fix-add.
         "exclude": ("include/**/data_objects/*_generated.h",),
         "keep": (
             "include/**/data_objects/cachekey_generated.h",
@@ -685,6 +686,15 @@ def _attributes(text):
     return text, deprecated
 
 
+# A template-argument list `<...>` with balanced nested lists (four levels) and no
+# parentheses: it cannot run across the `&` or `,` of a return type that is itself a
+# template-id.
+_TARG_BODY = "[^()<>]*"
+for _level in range(3):
+    _TARG_BODY = f"[^()<>]*(?:<{_TARG_BODY}>[^()<>]*)*"
+_TARGS = f"<{_TARG_BODY}>"
+
+
 def template_shape(tmpl):
     """The kinds of a template parameter list, without parameter names and defaults:
     `template <typename T, int N = 3>` is `template<typename,int>`; empty for no list.
@@ -698,11 +708,12 @@ def template_shape(tmpl):
         p = collapse(p[: eq[0]] if eq else p)
         if not p:
             continue
-        if re.match(r"(?:typename|class)\b", p):
+        if re.fullmatch(r"(?:typename|class)\b\s*(?:\.\.\.)?\s*(?:[A-Za-z_]\w*)?", p):
             kinds.append("typename..." if "..." in p else "typename")
         elif p.startswith("template"):
             kinds.append(compact(re.sub(r"\s*\b[A-Za-z_]\w*\s*$", "", p)))
         else:
+            p = re.sub(r"\.\.\.\s*[A-Za-z_]\w*$", "...", p)
             kinds.append(param_types(p)[0][0])
     return "template<" + ",".join(kinds) + ">"
 
@@ -883,8 +894,13 @@ class CxxParser:
     def _macro_call(self, code, start, open_, close, scope):
         """Record `NAME(args)` as a declaration when it is a whole namespace-scope statement
         with no `;`: nothing precedes the name, and what follows is a closing brace, the end
-        of the text, or a new line that starts another statement. `NAME(args) type f();` on
-        one line is a prefix macro of the declaration, not a statement."""
+        of the text, or a new line that starts another statement. The call is a prefix macro
+        of the declaration, not a statement, when that declaration follows on the same line
+        (`NAME(args) type f();`) or on the very next line (`NAME(args)` then `type f();`
+        with no blank line between); another macro call, `namespace` or `extern` on the next
+        line, or a blank line, ends the statement. The identity is the macro name and its
+        first argument, the entity the call declares; the whole argument text is the body, so
+        an edited table is a body change and a new call is an addition."""
         if scope.kind not in ("ns", "extern"):
             return False
         name = code[start:open_].strip()
@@ -893,13 +909,17 @@ class CxxParser:
         tail = code[close:]
         nxt = tail.lstrip()
         gap = tail[: len(tail) - len(nxt)]
-        if nxt and not (
-            nxt[0] == "}" or ("\n" in gap and (nxt[0].isalpha() or nxt[0] == "_"))
-        ):
-            return False
+        if nxt and nxt[0] != "}":
+            if "\n" not in gap:
+                return False
+            if gap.count("\n") == 1 and not re.match(
+                r"(?:[A-Z][A-Z0-9_]{2,}\s*\(|(?:namespace|extern)\b)", nxt
+            ):
+                return False
         args = compact(code[open_ + 1 : close - 1])
+        entity = compact(split_top(args)[0])
         self.add(
-            scope.flag(), "macro-call", scope.q, name, (args,), ("macro-call",), None,
+            scope.flag(), "macro-call", scope.q, name, (entity,), ("macro-call",), args,
             f"{name}({args})",
         )  # fmt: skip
         return True
@@ -957,7 +977,7 @@ class CxxParser:
             self.enum(scope, name, code[i + 1 : j - 1], h)
             return k + 1, k + 1
         if self._is_class(h):
-            name = self._class_name(h)
+            name = self._class_name(h, tmpl)
             if not name and h.startswith("typedef"):
                 k = code.find(";", j)
                 tail = collapse(code[j : k if k >= 0 else len(code)])
@@ -969,7 +989,11 @@ class CxxParser:
                     scope.q,
                     name,
                     (),
-                    ("type", tmpl, compact(h)),
+                    (
+                        "type",
+                        self._positional(tmpl, tmpl),
+                        self._positional(tmpl, compact(h)),
+                    ),
                     None,
                     f"{tmpl} {h}",
                 )
@@ -1025,9 +1049,33 @@ class CxxParser:
         return "(" not in _strip_angles(CxxParser._class_head(h))
 
     @staticmethod
-    def _class_name(h):
-        """The declared name, with its template arguments for a specialization:
-        `struct Has<T, std::void_t<X>> : std::true_type` is `Has<T,std::void_t<X>>`."""
+    def _positional(tmpl, text):
+        """`text` with each name that `tmpl` (a `template <...>` header) declares replaced by
+        its position, `$0`, `$1`, ...: a renamed template parameter is the same parameter.
+        """
+        if not tmpl:
+            return text
+        names = {}
+        for k, p in enumerate(split_top(tmpl[tmpl.index("<") + 1 : tmpl.rindex(">")])):
+            eq = _top_level(p, "=")
+            m = re.search(
+                r"[\s*&.>]([A-Za-z_]\w*)\s*$", collapse(p[: eq[0]] if eq else p)
+            )
+            if m and m.group(1) not in BUILTIN_TYPES:
+                names[m.group(1)] = f"${k}"
+        if not names:
+            return text
+        return re.sub(
+            r"(?<![\w:.$])(" + "|".join(map(re.escape, names)) + r")\b(?!\w)",
+            lambda m: names[m.group(1)],
+            text,
+        )
+
+    @staticmethod
+    def _class_name(h, tmpl=""):
+        """The declared name, with its template arguments for a specialization, the template
+        parameters of `tmpl` named by position:
+        `struct Has<T, std::void_t<X>> : std::true_type` is `Has<$0,std::void_t<X>>`."""
         head = CxxParser._class_head(h)
         m = re.fullmatch(
             r"(?:[^<\s]+\s+)*?([A-Za-z_][\w:]*)\s*(<.*>)?(?:\s+final)?", head
@@ -1035,7 +1083,7 @@ class CxxParser:
         if m and not (
             MACRO_TOKEN_RE.fullmatch(m.group(1)) and not m.group(2) and " " in head
         ):
-            return m.group(1) + compact(m.group(2) or "")
+            return m.group(1) + CxxParser._positional(tmpl, compact(m.group(2) or ""))
         words = [
             w for w in head.split() if w != "final" and not MACRO_TOKEN_RE.fullmatch(w)
         ]
@@ -1266,9 +1314,9 @@ class CxxParser:
         post = rest[close:]
         prefix = rest[:k]
         m = re.search(
-            r"((?:(?:::\s*)?(?:[A-Za-z_]\w*\s*(?:<[^()]*?>)?\s*::\s*)*)"
-            r"operator\s*(?:\(\)|\[\]|[^\w\s(]+|\s[\w:<>\s*&]+?)|[~\w:]+)"
-            r"\s*(<[^()]*>)?\s*$",
+            rf"((?:::\s*)?(?:[A-Za-z_]\w*\s*(?:{_TARGS})?\s*::\s*)*"
+            r"(?:operator\s*(?:\(\)|\[\]|[^\w\s(]+|\s[\w:<>\s*&]+?)|~?\w+))"
+            rf"\s*({_TARGS})?\s*$",
             prefix,
         )
         if not m:
@@ -1277,12 +1325,10 @@ class CxxParser:
         targs = compact(m.group(2) or "")
         ret_text = prefix[: m.start()]
         mo = re.search(r"(?<!\w)operator\b", full)
+        head = full[: mo.start()] if mo else full
+        qual = [p.strip() for p in _strip_angles(head).split("::")]
         if mo:
-            qual = _strip_angles(full[: mo.start()]).split("::")[:-1] + [
-                full[mo.start() :]
-            ]
-        else:
-            qual = full.split("::")
+            qual = qual[:-1] + [full[mo.start() :]]
         name = qual[-1]
         if not name or name in NON_NAMES:
             return
@@ -1467,7 +1513,10 @@ def parse_fbs(path, text):
                 )
         else:
             last, offset = None, 0
-            for pos, item in enumerate(i.strip() for i in body.split(",")):
+            # An enumerator's metadata list `(deprecated, id: 2)` holds commas of its own.
+            for pos, item in enumerate(
+                i.strip() for i in re.split(r",(?![^()]*\))", body)
+            ):
                 em = re.match(r"([\w.]+)\s*(?:=\s*([^\s(]+))?\s*(?:\([^)]*\))?$", item)
                 if not em:
                     continue
@@ -2131,6 +2180,8 @@ class Check:
                 f" +{len(names) - 3}" if len(names) > 3 else ""
             )
             for path, d in sorted(info["d"].items()):
+                if any(g.match(owner(path)[1]) for g in GLOBS[comp][2]):
+                    continue
                 if d:
                     self.report.judge(
                         comp,
@@ -2258,6 +2309,8 @@ class Check:
             if kind == "unresolved" and n not in base["entries"]
         )  # fmt: skip
         removed = sorted(n for n in base["entries"] if n not in head["entries"])
+        if self.release and "release" in sets:
+            removed = [n for n in removed if n in sets["release"]["entries"]]
         base_floor_names = {name for name, _ in base["floors"]}
         new_floors = sorted(
             name for name, _ in head["floors"] if name not in base_floor_names

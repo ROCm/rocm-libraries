@@ -267,14 +267,27 @@ def test_runbook_reopen_fetches_once_without_cleanup_or_init():
 
 def test_runbook_reopen_followup_dedupes_and_verifier_reads_versions_txt():
     # catches: an API-f<k> follow-up that refiles signals already filed in the round's
-    # lanes/API.md, or a Verifier dispatch without the live tip that versions.txt carries.
+    # lanes/API.md, a skip key that includes the PROOF numbers (the tip moves between
+    # fetches), HUMAN rows treated as findings, a lane-file path the skill validator
+    # cannot resolve, or a Verifier dispatch without the live tip that versions.txt carries.
     opener = "On the same head, after a decision"
     para = next(
         p for p in _paragraphs(_runbook_section("Iterate")) if p.startswith(opener)
     )
+    flat = _flat(para)
     assert re.search(
-        r"skips any SIGNAL or HUMAN row already filed.*lanes/API\.md", _flat(para)
-    ), "RUNBOOK reopen paragraph does not deduplicate API-f<k> against lanes/API.md"
+        r"skips any SIGNAL row whose component and signal id the same round's "
+        r"`\$EVIDENCE/r<N>/lanes/API\.md` already files as a finding",
+        flat,
+    ), "RUNBOOK reopen paragraph does not key the SIGNAL skip on component and signal id in the round's lanes/API.md"
+    assert re.search(
+        r"ignores the PROOF `numbers` line", flat
+    ), "RUNBOOK reopen skip key does not ignore the PROOF numbers line"
+    assert re.search(
+        r"any HUMAN row whose component that file already lists under "
+        r"\*\*Needs human decision\*\*",
+        flat,
+    ), "RUNBOOK reopen paragraph does not dedupe HUMAN rows under Needs human decision"
     inputs = re.search(r"^Inputs:.*?(?=^\S)", _read("RUNBOOK.md"), re.M | re.S)
     assert inputs, "RUNBOOK has no dispatch `Inputs:` block"
     assert re.search(

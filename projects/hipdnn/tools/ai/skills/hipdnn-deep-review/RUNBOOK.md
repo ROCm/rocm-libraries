@@ -457,8 +457,10 @@ verify*. First re-run `versions.py fetch` once (`python3 "$SKILL/scripts/version
 with no `pin.py cleanup` and no `init`: the reopen keeps its pinned `TARGET_TIP` and `drift.txt`. When that `fetch` fails,
 stop the reopen and report. Otherwise dispatch the step 7 only follow-up `API-f<k>` (with `Overrides: step 7 only`): it
 writes its own lane file (`lanes/<LANE>.md`, LANE = `API-f<k>`) and never overwrites the `API` lane file, its finding IDs
-continue after the lane's last `API-p<n>` (never `API-f<k>-p<n>`), it skips any SIGNAL or HUMAN row already filed as a
-finding in the same round's `lanes/API.md`, and its candidates are verified like any lane's.
+continue after the lane's last `API-p<n>` (never `API-f<k>-p<n>`), it skips any SIGNAL row whose component and signal id the
+same round's `$EVIDENCE/r<N>/lanes/API.md` already files as a finding (the key ignores the PROOF `numbers` line, which carries
+the tip and differs between fetches), and any HUMAN row whose component that file already lists under **Needs human decision**,
+and its candidates are verified like any lane's.
 Next, link any new `posted.tsv` (*Pin and intake*), then
 `pin.py threads --evidence "$EVIDENCE" --round <N> --owner-repo <owner>/<repo> --pr <pr> [--reviewer <login>] [--since <time>]`
 re-fetches the threads and refreshes `threads.md` and `reply-affected.txt`. A reply is new when it
