@@ -264,13 +264,27 @@ R on_builder(rocke_ir_builder_t* b, R fail, Fn&& fn) noexcept
     }
 }
 
+/* A malloc'd string the caller of an owned list frees (see own_str). The tag lets
+ * own_out tell these apart from BORROWED elements (arena values, py::keep
+ * strings), which it must never free. */
+struct owned_cstr
+{
+    const char* p;
+    operator const char*() const
+    {
+        return p;
+    }
+};
+
 /* A returned list the caller owns: *out = malloc'd copy of get(x) for each x,
- * *n_out = its length; free(*out) when done. If get() throws part-way, everything
- * built so far (the array and, for a pointer T, each malloc'd element) is freed
- * and *out is left untouched; *out is published only once every element exists. */
+ * *n_out = its length; free(*out) when done. If get() throws part-way, the array
+ * is freed and *out is left untouched (published only once every element exists).
+ * Elements are borrowed and left alone, except those get() returns as owned_cstr
+ * (own_str): the ones already built are freed too. */
 template <class T, class S, class Get>
 void own_out(const S& r, T** out, Get get)
 {
+    using Elem = std::remove_cv_t<std::remove_reference_t<decltype(get(*r.begin()))>>;
     struct Guard
     {
         T* arr;
@@ -279,7 +293,7 @@ void own_out(const S& r, T** out, Get get)
         {
             if(arr == nullptr)
                 return;
-            if constexpr(std::is_pointer<T>::value)
+            if constexpr(std::is_same<Elem, owned_cstr>::value)
                 for(size_t k = 0; k < n; ++k)
                     free((void*)arr[k]);
             free(arr);
@@ -526,17 +540,18 @@ inline std::vector<const rocke_mma_op_t*> mma_enumerate(const rocke_mma_catalog_
                       m ? m : "builder error");
 }
 
-/* A string of an owned list: a malloc'd copy the caller frees. */
-inline const char* own_str(const std::string& s)
+/* A string of an owned list: a malloc'd copy the caller frees. Tagged owned_cstr
+ * (converts to const char*) so own_out frees it if a later element throws. */
+inline owned_cstr own_str(const std::string& s)
 {
     char* p = (char*)malloc(s.size() + 1);
     if(p == nullptr)
         throw ckc::OOMError("out of memory");
     memcpy(p, s.c_str(), s.size() + 1);
-    return p;
+    return owned_cstr{p};
 }
 
-inline const char* own_str(const char* s)
+inline owned_cstr own_str(const char* s)
 {
     return own_str(std::string(s ? s : ""));
 }

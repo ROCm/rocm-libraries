@@ -360,9 +360,10 @@ bool test_valid_smoke_and_host_helpers()
 }
 
 // own_out must publish *out only after every element exists: a getter that throws
-// part-way leaves *out untouched (the caller has not set n_out either), and the
-// elements already built are freed by the guard (checked under ASan/LSan).
-bool test_own_out_failure_leaves_out_untouched()
+// part-way leaves *out untouched (the caller has not set n_out either) and frees
+// the array. Owned strings (own_str) already built are freed too (checked under
+// ASan/LSan); borrowed elements are never freed.
+bool test_own_out_owned_strings()
 {
     bool ok = true;
     const std::vector<std::string> names = {"a", "bb", "ccc", "dddd"};
@@ -372,7 +373,7 @@ bool test_own_out_failure_leaves_out_untouched()
     bool threw = false;
     try
     {
-        py_adapt::own_out(names, &out, [&](const std::string& s) -> const char* {
+        py_adapt::own_out(names, &out, [&](const std::string& s) {
             if(++calls == 3)
                 throw std::bad_alloc();
             return py_adapt::own_str(s);
@@ -401,6 +402,45 @@ bool test_own_out_failure_leaves_out_untouched()
     return ok;
 }
 
+// Borrowed pointer elements (arena values, py::keep strings) must survive a throw:
+// freeing them would be a double free (ASan reports it) and the reads below would
+// hit freed memory.
+bool test_own_out_borrowed_pointers()
+{
+    bool ok = true;
+    int* cells[4];
+    for(int i = 0; i < 4; ++i)
+    {
+        cells[i] = (int*)std::malloc(sizeof(int));
+        *cells[i] = 100 + i;
+    }
+    const std::vector<int*> src(cells, cells + 4);
+
+    int** out = nullptr;
+    int calls = 0;
+    bool threw = false;
+    try
+    {
+        py_adapt::own_out(src, &out, [&](int* p) {
+            if(++calls == 3)
+                throw std::bad_alloc();
+            return p;
+        });
+    }
+    catch(const std::bad_alloc&)
+    {
+        threw = true;
+    }
+    ok &= check(threw, "own_out (borrowed) propagates the getter's exception");
+    ok &= check(out == nullptr, "own_out (borrowed) leaves *out null when a getter throws");
+    for(int i = 0; i < 4; ++i)
+    {
+        ok &= check(*cells[i] == 100 + i, "borrowed element untouched after a throw");
+        std::free(cells[i]);
+    }
+    return ok;
+}
+
 } // namespace
 
 int main()
@@ -410,7 +450,8 @@ int main()
     ok &= test_integer_overflow_rejections();
     ok &= test_oversized_kernel_name_handling();
     ok &= test_valid_smoke_and_host_helpers();
-    ok &= test_own_out_failure_leaves_out_untouched();
+    ok &= test_own_out_owned_strings();
+    ok &= test_own_out_borrowed_pointers();
     if(!ok)
         return 1;
     std::puts("test_gfx942_kda_chunkwise_safety: PASS");
