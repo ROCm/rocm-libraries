@@ -240,7 +240,12 @@ namespace
                 (std::string(what) + ": DeviceArray doesn't support " + type_name(dtype) + " yet")
                     .c_str());
         const HostType& want = it->second;
-        std::string     got  = numpy_name(arr.dtype());
+        auto            host = arr.dtype();
+        if(host.lanes != 1)
+            throw nb::value_error((std::string(what) + ": expected a scalar dtype; DLPack reports "
+                                   + std::to_string(host.lanes) + " lanes")
+                                      .c_str());
+        std::string got = numpy_name(host);
         if(host_dtype)
         {
             // An ml_dtypes array, passed as its same-width unsigned view.
@@ -260,6 +265,11 @@ namespace
             throw nb::value_error((std::string(what) + ": " + a_or_an(got) + " array can't go into "
                                    + a_or_an(type_name(dtype)) + " DeviceArray, which holds "
                                    + want.name)
+                                      .c_str());
+        if(host.bits != want.itemsize * 8)
+            throw nb::value_error((std::string(what) + ": " + want.name + " requires "
+                                   + std::to_string(want.itemsize * 8) + " bits per element; got "
+                                   + std::to_string(host.bits))
                                       .c_str());
     }
 

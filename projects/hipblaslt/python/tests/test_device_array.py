@@ -61,6 +61,32 @@ def test_dtype_mismatch_is_refused_through_core():
         c.DeviceArray.from_numpy(np.zeros(4, np.float16), c.DataType.R_32F)
 
 
+def test_vector_dlpack_elements_are_refused():
+    import ctypes
+
+    class DLTensorPrefix(ctypes.Structure):
+        _fields_ = [
+            ("data", ctypes.c_void_p),
+            ("device_type", ctypes.c_int32),
+            ("device_id", ctypes.c_int32),
+            ("ndim", ctypes.c_int32),
+            ("code", ctypes.c_uint8),
+            ("bits", ctypes.c_uint8),
+            ("lanes", ctypes.c_uint16),
+        ]
+
+    # NumPy exports scalar elements. For an empty tensor, changing the number of
+    # lanes describes a vector dtype without changing the backing storage.
+    capsule = np.empty(0, np.float32).__dlpack__()
+    get_pointer = ctypes.pythonapi.PyCapsule_GetPointer
+    get_pointer.argtypes = [ctypes.py_object, ctypes.c_char_p]
+    get_pointer.restype = ctypes.c_void_p
+    DLTensorPrefix.from_address(get_pointer(capsule, b"dltensor")).lanes = 4
+
+    with pytest.raises(ValueError, match="expected a scalar dtype"):
+        c.DeviceArray.from_numpy(capsule, c.DataType.R_32F)
+
+
 def test_dtype_mismatch_is_refused_through_the_wrapper():
     with pytest.raises(
         ValueError, match="float16 array can't go into a DataType.R_32F"
