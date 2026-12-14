@@ -368,8 +368,9 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     // trip out of expert scheduling mode: the hardware, not the compiler, orders their ALU
     // dependencies.
     static_assert(!CK_TILE_FMHA_FWD_EXPERT_SCHEDULING || kFp8P || !kStoreLSE || kRowMaxBySum,
-                  "qr_tdm_pingpong: ck_tile_fmha_fwd_get_source_compile_options must leave "
-                  "this instance out of expert scheduling mode");
+                  "qr_tdm_pingpong: this instance cannot be built in expert scheduling mode "
+                  "(ck_tile_fmha_fwd_get_source_compile_options leaves it out; "
+                  "CK_ENABLE_EXPERT_SCHEDULING does not)");
     // An fp8 P (kFp8P) is rounded for gemm_1, and l sums the rounded values gemm_1 takes, on
     // the matrix unit: P times a column of ones, whole rows that need no lane sync. The
     // unrounded sum would count what e4m3 flushes (p below 2^-16 of the row max) and bias
