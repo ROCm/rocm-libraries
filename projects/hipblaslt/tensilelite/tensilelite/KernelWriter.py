@@ -6731,7 +6731,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       with (self.allocTmpSgpr(1, tag="gl2FoldPreLoop") if gl2Fold else contextlib.nullcontext()) as tmp:
         if gl2Fold:
           # TailFolding: when K has a tail the last k-tile is partial, so every GL2 prefetch threshold
-          # is one higher: PGR (+1) here, PGR+1 (+1) below, PGR+GL2 (+1) recomputed in the loop.
+          # is one higher: PGR (+1) here, PGR+n (+1) below, PGR+GL2 (+1) recomputed in the loop.
           module.add(SAndB32(dst=sgpr(tmp.idx), src0=sgpr("SizesSum+%u" % self.states.unrollIdx), \
             src1=kernel["DepthU"] - 1, comment="TailFolding: SCC = (K %% %u != 0)" % kernel["DepthU"]))
           module.add(SAddCU32(dst=sgpr(tmp.idx), src0=pgr, src1=0, comment="TailFolding: pre-loop GL2 threshold = PGR (+1 if K tail)"))
@@ -6742,12 +6742,17 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         module.add(SCBranchSCC1(labelName=skipGL2Label.getLabelName(), comment=""))
         module.add(self.gl2PrefetchSkipPGR(kernel, tensorParametersA, tensorParametersB))
         module.add(self.gl2PrefetchIssueLoad(kernel, tensorParametersA, tensorParametersB))
-        if gl2 == 2:
+        # The prefetch runs PrefetchGL2 iterations ahead, so the prologue primes that many chunks:
+        # one issue, then an advance-and-issue per further depth. Each is guarded on its own
+        # counter, so a loop shorter than the depth just takes fewer primes.  The folded threshold
+        # is carried in the tmp and stepped by one per prime, which is the same +1 the constant
+        # form takes.
+        for gl2Prime in range(1, gl2):
           if gl2Fold:
-            module.add(SAddU32(dst=sgpr(tmp.idx), src0=sgpr(tmp.idx), src1=1, comment="TailFolding: pre-loop GL2 threshold = PGR+1 (+1 if K tail)"))
-            module.add(SCmpLeU32(src0=loopCounter, src1=sgpr(tmp.idx), comment="TailFolding: counterL <= PGR+1 (+1 if K tail)"))
+            module.add(SAddU32(dst=sgpr(tmp.idx), src0=sgpr(tmp.idx), src1=1, comment="TailFolding: pre-loop GL2 threshold = PGR+%u (+1 if K tail)"%gl2Prime))
+            module.add(SCmpLeU32(src0=loopCounter, src1=sgpr(tmp.idx), comment="TailFolding: counterL <= PGR+%u (+1 if K tail)"%gl2Prime))
           else:
-            module.add(SCmpLeU32(src0=loopCounter, src1=hex(pgr + 1 + gl2Stop), comment="counterL<=PGR+1"))
+            module.add(SCmpLeU32(src0=loopCounter, src1=hex(pgr + gl2Prime + gl2Stop), comment="counterL<=PGR+%u"%gl2Prime))
           module.add(SCBranchSCC1(labelName=skipGL2Label.getLabelName(), comment=""))
           module.add(self.gl2PrefetchIncrementAddr(kernel, tensorParametersA, tensorParametersB))
           module.add(self.gl2PrefetchIssueLoad(kernel, tensorParametersA, tensorParametersB))
