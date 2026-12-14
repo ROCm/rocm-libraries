@@ -29,7 +29,7 @@ from rocisa.instruction import (
     BufferLoadB128,
     SAddCU32, SAddU32, SAddU64, SAndB32, SMaxI32, SMinU32, SMovB32, SMovB64, SMulI32,
     SNop, SOrB32, SSubI32, SSubU32, SXorB32,
-    SCBranchSCC1, SCmpLtI32, SCmpEQU32, SCmpGeU32, SCmpLeU32, SCSelectB32, SEndpgm,
+    SCBranchSCC1, SCmpLtI32, SCmpLtU32, SCmpEQU32, SCmpGeU32, SCmpLeU32, SCSelectB32, SEndpgm,
     SLShiftLeftB64, SLShiftRightB32,
     VAddU32, VAndB32, VCmpLtI32, VCmpXEqU32, VCndMaskB32,
     VLShiftLeftB32, VLShiftRightB32, VMovB32, VOrB32,
@@ -244,10 +244,20 @@ def emitSrdAdvance(module, tc, inc, writer, kernel=None, holdOnLastIter=False,
   module.add(SCSelectB32(dst=sgpr(tmp), src0=0,
                          src1=sgpr(tmpF) if rlpFirst else inc,
                          comment=f"{tc}: hold SRD rather than read past the tensor"))
+  # Same sign hazard as the steady advance: this path carries the RLP pre-loop
+  # value too, and phase 1 opens by moving back a slice.
+  if rlpFirst:
+    sgnH = writer.sgprPool.checkOut(1, tag=f"rlpSignH_{tc}", preventOverflow=False)
+    module.add(SCmpLtI32(src0=sgpr(tmp), src1=0, comment=f"{tc}: advance negative?"))
+    module.add(SCSelectB32(dst=sgpr(sgnH), src0=-1, src1=0,
+                           comment=f"{tc}: sign extension for the high word"))
   module.add(SAddU32(dst=sgpr(f"Srd{tc}"), src0=sgpr(f"Srd{tc}"), src1=sgpr(tmp),
                      comment=f"{tc}: advance SRD by {inc} bytes"))
-  module.add(SAddCU32(dst=sgpr(f"Srd{tc}+1"), src0=sgpr(f"Srd{tc}+1"), src1=0,
-                      comment=f"{tc}: carry"))
+  module.add(SAddCU32(dst=sgpr(f"Srd{tc}+1"), src0=sgpr(f"Srd{tc}+1"),
+                      src1=sgpr(sgnH) if rlpFirst else 0,
+                      comment=f"{tc}: carry" + (", sign-extended" if rlpFirst else "")))
+  if rlpFirst:
+    writer.sgprPool.checkIn(sgnH)
   _emitSrdLimitShrink(module, tc, inc, tightenLimit)
   if rlpFirst:
     writer.sgprPool.checkIn(tmpF)

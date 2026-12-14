@@ -117,9 +117,9 @@ def _warnIncomplete():
     return
   _warned[0] = True
   print("Tensile::WARNING: TENSILE_SUBTILE_RLP is set. Rotating-leader "
-        "prefetch is correct on the shapes tested (MT128x128, K=1024 and "
-        "2048) but its benefit is unmeasured, and it has been validated at "
-        "one tile only. Do not ship it on the strength of this flag.")
+        "prefetch validates against the CPU reference at MT32x32, MT64x64 "
+        "and MT128x128 on a 16x16 workgroup grid, but its benefit is "
+        "unmeasured. Do not ship it on the strength of this flag.")
 
 def rlpDeltas(period: int):
   """The per-step slice deltas, in step order for phase 0."""
