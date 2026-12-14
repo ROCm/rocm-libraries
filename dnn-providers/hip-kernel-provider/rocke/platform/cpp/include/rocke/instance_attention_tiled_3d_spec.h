@@ -113,6 +113,11 @@ typedef struct rocke_unified_attention_reduce_tiled_spec
     /* emit_lse (False): add a trailing lse_ptr param and write the FP32 natural-log
      * LSE [total_q, num_query_heads, 1]; kernel name gains a trailing "lse". */
     bool emit_lse;
+    /* use_scalar_reduce (False, gfx950 only): keep per-segment factors in wave
+     * registers (v_readlane_b32 when num_segments <= 64, eliminating factor_lds
+     * and its barrier) and hoist wave-uniform segm_output / output bases to
+     * SGPRs; kernel name gains a trailing "sred". */
+    bool use_scalar_reduce;
 } rocke_unified_attention_reduce_tiled_spec_t;
 
 /* Materialise every defaulted field (required fields zero/NULL-init). */
