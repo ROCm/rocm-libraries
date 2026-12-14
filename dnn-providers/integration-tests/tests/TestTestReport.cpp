@@ -33,7 +33,7 @@ nlohmann::json readJson(const std::filesystem::path& path)
 
 // The flag wins over the variable CI sets, and without either the run writes no
 // report at all (an empty path), so local runs stay as they were.
-TEST(TestTestReport, ReportDirPrefersFlagThenEnvironment)
+TEST(TestReport, ReportDirPrefersFlagThenEnvironment)
 {
     {
         const hipdnn_test_sdk::utilities::ScopedEnvironmentVariableSetter guard(
@@ -49,7 +49,7 @@ TEST(TestTestReport, ReportDirPrefersFlagThenEnvironment)
 
 // Several engines (and retries) share one report directory in a CI job; the
 // uploader keeps whatever is there, so a second run must not replace the first.
-TEST(TestTestReport, RepeatedWritesKeepEveryReport)
+TEST(TestReport, RepeatedWritesKeepEveryReport)
 {
     const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("test_report");
     const auto root = scratch.path() / "outputs"; // created by the first write
@@ -68,7 +68,7 @@ TEST(TestTestReport, RepeatedWritesKeepEveryReport)
 
 // The report is a copy of what the run printed. A full disk or a bad path must not
 // throw out of main()'s summary code and turn a passing run red.
-TEST(TestTestReport, UnwritableDirectoryWarnsInsteadOfThrowing)
+TEST(TestReport, UnwritableDirectoryWarnsInsteadOfThrowing)
 {
     const auto scratch = hipdnn_test_sdk::utilities::claimScratchDirectory("test_report_bad");
     const auto notADirectory = scratch.path() / "file";
@@ -82,7 +82,7 @@ TEST(TestTestReport, UnwritableDirectoryWarnsInsteadOfThrowing)
 
 // graph_capture and support_claim_summary mirror the terminal: absent when the run
 // did not print them, so a consumer can tell "not measured" from "all zero".
-TEST(TestTestReport, OptionalSectionsAppearOnlyWhenTheRunProducedThem)
+TEST(TestReport, OptionalSectionsAppearOnlyWhenTheRunProducedThem)
 {
     TestReport report;
     report.passed = 3;
