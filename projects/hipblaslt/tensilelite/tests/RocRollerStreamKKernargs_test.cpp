@@ -14,7 +14,7 @@
 
 #include <gtest/gtest.h>
 #include <Tensile/KernelArguments/CustomArgSemantic.hpp>
-#include <Tensile/RocRollerStreamKKernargs.hpp>
+#include <Tensile/KernelArguments/Rocroller/RocRollerStreamKKernargs.hpp>
 
 using namespace TensileLite;
 

@@ -26,10 +26,10 @@
 
 #include <Tensile/ContractionSolution.hpp>
 #include <Tensile/FusedA2AKernArg.hpp>
+#include <Tensile/KernelArguments/Rocroller/RocRollerStreamKGrid.hpp>
+#include <Tensile/KernelArguments/Rocroller/RocRollerStreamKKernargs.hpp>
+#include <Tensile/KernelArguments/Rocroller/RocRollerWgmKernargs.hpp>
 #include <Tensile/MagicDivision.hpp>
-#include <Tensile/RocRollerStreamKGrid.hpp>
-#include <Tensile/RocRollerStreamKKernargs.hpp>
-#include <Tensile/RocRollerWgmKernargs.hpp>
 #include <Tensile/ScaleAlphaVec.hpp>
 
 #include <Tensile/hip/HipUtils.hpp>
