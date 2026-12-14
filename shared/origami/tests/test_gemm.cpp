@@ -3690,7 +3690,9 @@ TEST_CASE("GEMM: latency terms are the stock latencies' own", "[gemm][intermedia
               REQUIRE(mem.L_mem == terms.memory.L_mem);
               // The recorded terms describe the CDNA3/CDNA4 model; gfx1250 has only the totals.
               if (hw.is_cdna5()) continue;
-              REQUIRE(mem.L_mem == std::max({mem.L_mem_l2, mem.L_mem_mall, mem.L_mem_dram}));
+              REQUIRE(mem.L_mem == std::max({mem.L_mem_l2 + mem.L_load_latency, mem.L_mem_mall,
+                                             mem.L_mem_dram}) +
+                                       mem.L_camp);
               REQUIRE(terms.L_mt_compute ==
                       static_cast<double>(origami::gemm::compute_mt_compute_latency(p, hw, c)));
               REQUIRE(terms.L_mainloop == terms.L_main + terms.L_ngll + terms.L_nll + terms.L_tail +
@@ -4191,4 +4193,30 @@ TEST_CASE("GEMM: gfx115X gives a workgroup alone on its WGP both CUs' SIMDs", "[
   config.backend = t;
   REQUIRE(tile(hw1150, 1024, 256, 16) == tile(hw1150, 1024, 256, 14));
   REQUIRE(tile(hw1151, 2048, 256, 32) == tile(hw1151, 2048, 256, 30));
+}
+
+TEST_CASE("GEMM: gfx115x memory terms explain L_mem", "[gemm][intermediates][gfx1150][gfx1151]") {
+  // gfx1151 adds a load round trip to the L2 transfer, gfx1150 charges DRAM channel camping; both
+  // are recorded, so the terms recombine to L_mem.
+  const auto gfx1151 = origami::hardware_t::get_hardware_for_arch(
+      origami::hardware_t::architecture_t::gfx1151, 40, 65536, 512 * 1024, 2 << 20, 2'100'000);
+  const auto gfx1150 = origami::hardware_t::get_hardware_for_arch(
+      origami::hardware_t::architecture_t::gfx1150, 16, 65536, 512 * 1024, 2 << 20, 2'100'000);
+  auto terms = [](const origami::hardware_t& hw, size_t lda) {
+    auto p = make_problem(2560, 1024, 4096, origami::transpose_t::T, origami::transpose_t::N);
+    set_problem_dtypes(p, origami::data_type_t::BFloat16);
+    p.lda       = lda;
+    p.ldb       = 4096 + 64;
+    const auto c = make_config(128, 96, 32, 16, 16, 16, false, 1, 1, 0, 0, 0);
+    const origami::gemm::context_t ctx(p, hw, c);
+    const auto t = origami::gemm::compute_memory_latency_terms(p, hw, c, ctx);
+    REQUIRE(t.L_mem == origami::gemm::compute_memory_latency(p, hw, c, ctx));
+    REQUIRE(t.L_mem ==
+            std::max({t.L_mem_l2 + t.L_load_latency, t.L_mem_mall, t.L_mem_dram}) + t.L_camp);
+    return t;
+  };
+  REQUIRE(terms(gfx1151, 4096 + 64).L_load_latency > 0.0);
+  REQUIRE(terms(gfx1150, 4096 + 64).L_load_latency == 0.0);
+  // An 8 KiB row stride puts every row of the A tile on one DRAM channel.
+  REQUIRE(terms(gfx1150, 4096).L_camp > terms(gfx1150, 4096 + 64).L_camp);
 }

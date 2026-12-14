@@ -546,8 +546,9 @@ ORIGAMI_EXPORT double compute_memory_latency(const problem_t& problem,
 /**
  * @brief The terms compute_memory_latency combines, as it computes them.
  *
- * Latencies are cycles per K-iteration of one tile on every active CU; L_mem is the largest of
- * the three level latencies and equals compute_memory_latency.
+ * Latencies are cycles per K-iteration of one tile on every active CU; L_mem is
+ * max(L_mem_l2 + L_load_latency, L_mem_mall, L_mem_dram) + L_camp and equals
+ * compute_memory_latency.
  */
 struct ORIGAMI_EXPORT memory_latency_terms_t {
   double H_mem_l2_A   = 0.0;  ///< L2 hit rate of A (estimate_cache_hit_rates)
@@ -557,7 +558,9 @@ struct ORIGAMI_EXPORT memory_latency_terms_t {
   double L_mem_l2     = 0.0;  ///< temporal A/B loads at the occupancy-scaled L2 bandwidth
   double L_mem_mall   = 0.0;  ///< L2 misses at MALL bandwidth (0 without a MALL)
   double L_mem_dram   = 0.0;  ///< MALL misses and non-temporal loads at DRAM bandwidth
-  double L_mem        = 0.0;  ///< max(L_mem_l2, L_mem_mall, L_mem_dram)
+  double L_load_latency = 0.0;  ///< load round trip on top of the L2 transfer (gfx1151; else 0)
+  double L_camp       = 0.0;  ///< exposed DRAM channel camping (gfx115x; else 0)
+  double L_mem        = 0.0;  ///< max(L_mem_l2 + L_load_latency, L_mem_mall, L_mem_dram) + L_camp
 };
 
 /**

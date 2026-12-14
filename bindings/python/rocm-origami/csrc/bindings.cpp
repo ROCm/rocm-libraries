@@ -599,6 +599,8 @@ NB_MODULE(_pyorigami, m) {
       .def_ro("L_mem_l2", &memory_terms_t::L_mem_l2)
       .def_ro("L_mem_mall", &memory_terms_t::L_mem_mall)
       .def_ro("L_mem_dram", &memory_terms_t::L_mem_dram)
+      .def_ro("L_load_latency", &memory_terms_t::L_load_latency)
+      .def_ro("L_camp", &memory_terms_t::L_camp)
       .def_ro("L_mem", &memory_terms_t::L_mem);
 
   using tile_terms_t = origami::gemm::tile_latency_terms_t;

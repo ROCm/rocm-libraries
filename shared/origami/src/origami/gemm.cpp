@@ -2268,7 +2268,8 @@ static double memory_latency_impl(const problem_t&        problem,
                              traffic.b_iter_bytes, Ld_B_dram));
   }
   constexpr double CAMPING_EXPOSED_FRACTION = 0.6;
-  L_mem += CAMPING_EXPOSED_FRACTION * L_camp;
+  const double L_camp_exposed = CAMPING_EXPOSED_FRACTION * L_camp;
+  L_mem += L_camp_exposed;
 
   if (debug) {
     OLOG_DEBUG("L_camp: " << L_camp);
@@ -2291,6 +2292,8 @@ static double memory_latency_impl(const problem_t&        problem,
     terms->L_mem_l2     = L_mem_l2;
     terms->L_mem_mall   = L_mem_mall;
     terms->L_mem_dram   = L_mem_dram;
+    terms->L_load_latency = L_load_latency;
+    terms->L_camp       = L_camp_exposed;
     terms->L_mem        = L_mem;
   }
   return L_mem;
