@@ -54,14 +54,14 @@ struct RocRollerHandle
  */
 void rocroller_create_handle(void** handle)
 {
-    auto rr_handle = new RocRollerHandle();
-    *handle        = rr_handle;
+    auto rr_handle = std::make_unique<RocRollerHandle>();
 
     if(getenv("HIPBLASLT_ROCROLLER_NO_CUSTOM_KERNEL") == nullptr)
     {
         // If these kernels are loaded, they are used instead of RocRoller kernels
         preloadCustomKernels(rr_handle->cache);
     }
+    *handle = rr_handle.release();
 }
 
 /**
@@ -312,7 +312,8 @@ rocblaslt_status
                                          int                          solutionIndex,
                                          std::shared_ptr<GemmKernel>& kernel)
 {
-    RocRollerHandle* rocroller_handle = static_cast<RocRollerHandle*>(handle->rocroller_handle);
+    RocRollerHandle* rocroller_handle
+        = static_cast<RocRollerHandle*>(handle->rocroller_handle.get());
     auto             params           = genSolutionParameters(kernelType, solutionIndexParameter);
 
     // Kernels whose LDS ops leave diverging waitcnt states at the KLoop labels are rejected by
@@ -359,7 +360,7 @@ static bool supportsBlockScaling(rocblaslt_handle handle, const KernelType& kern
         return true;
 
     auto& hasBlockScaling
-        = static_cast<RocRollerHandle*>(handle->rocroller_handle)->hasBlockScaling;
+        = static_cast<RocRollerHandle*>(handle->rocroller_handle.get())->hasBlockScaling;
     if(!hasBlockScaling)
     {
         hasBlockScaling = false;
@@ -409,7 +410,8 @@ rocblaslt_status
                               size_t                             maxWorkSpaceBytes,
                               int*                               returnAlgoCount)
 {
-    RocRollerHandle* rocroller_handle = static_cast<RocRollerHandle*>(handle->rocroller_handle);
+    RocRollerHandle* rocroller_handle
+        = static_cast<RocRollerHandle*>(handle->rocroller_handle.get());
     auto             kernelType       = genKernelType(prob);
     int              index;
     *returnAlgoCount = 0;
@@ -581,7 +583,8 @@ rocblaslt_status getKernelFromAlgo(rocblaslt_handle                   handle,
         return rocblaslt_status_invalid_value;
     }
 
-    RocRollerHandle* rocroller_handle = static_cast<RocRollerHandle*>(handle->rocroller_handle);
+    RocRollerHandle* rocroller_handle
+        = static_cast<RocRollerHandle*>(handle->rocroller_handle.get());
     auto             kernelType       = genKernelType(prob);
 
     auto solutionIndexParameters = indexToParameters(solutionIndex);
