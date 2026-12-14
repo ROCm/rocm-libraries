@@ -111,6 +111,66 @@ MiopenTensor::MiopenTensor(int64_t uid,
 {
 }
 
+MiopenTensor::MiopenTensor(int64_t uid, miopenTensorDescriptor_t descriptor)
+    : _uid(uid)
+    , _descriptor(descriptor)
+{
+}
+
+MiopenTensor MiopenTensor::createWithLayout(int64_t uid,
+                                            hipdnn_flatbuffers_sdk::data_objects::DataType dataType,
+                                            miopenTensorLayout_t layout,
+                                            const std::vector<int64_t>& inputDims)
+{
+    if(inputDims.empty())
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+            "Tensor dims must not be empty for tensor UID: " + std::to_string(uid));
+    }
+
+    if(inputDims.size() > static_cast<size_t>(std::numeric_limits<int>::max()))
+    {
+        throw hipdnn_plugin_sdk::HipdnnPluginException(
+            HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+            "Number of tensor dimensions (" + std::to_string(inputDims.size())
+                + ") exceeds int range for tensor UID: " + std::to_string(uid));
+    }
+
+    std::vector<int> dims;
+    dims.reserve(inputDims.size());
+    for(auto d : inputDims)
+    {
+        if(d <= 0 || d > std::numeric_limits<int>::max())
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                "Tensor dimension value " + std::to_string(d)
+                    + " is out of positive int range for tensor UID: " + std::to_string(uid));
+        }
+        dims.push_back(static_cast<int>(d));
+    }
+
+    miopenTensorDescriptor_t descriptor{nullptr};
+    THROW_ON_MIOPEN_FAILURE(miopenCreateTensorDescriptor(&descriptor));
+
+    try
+    {
+        THROW_ON_MIOPEN_FAILURE(miopenSetNdTensorDescriptorWithLayout(
+            descriptor,
+            miopen_utils::tensorDataTypeToMiopenDataType(dataType),
+            layout,
+            dims.data(),
+            static_cast<int>(dims.size())));
+        return {uid, descriptor};
+    }
+    catch(...)
+    {
+        miopenDestroyTensorDescriptor(descriptor);
+        throw;
+    }
+}
+
 MiopenTensor::MiopenTensor(MiopenTensor&& other) noexcept
     : _uid(other._uid)
     , _descriptor(other._descriptor)
