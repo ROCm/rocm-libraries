@@ -228,7 +228,12 @@ def _derive(gfx1250_iim, assembler, capsys, **overrides):
     return sol, capsys.readouterr().out
 
 
-@pytest.mark.parametrize("fuse", sorted(TDM_FUSE_GROUPING))
+# AB_first is left out: it stages a later region, so it needs UseLoopModel and both operands
+# split alike, neither of which this unsplit scaffold solution carries.
+_SCAFFOLD_FUSES = [f for f, name in sorted(TDM_FUSE_GROUPING.items()) if name != "AB_first"]
+
+
+@pytest.mark.parametrize("fuse", _SCAFFOLD_FUSES)
 def test_solution_accepts_each_grouping_at_equal_pair(
         _gp_gfx1250, gfx1250_iim, assembler, capsys, fuse):
     sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=fuse)
@@ -243,7 +248,7 @@ def test_solution_accepts_paired_at_divergent_pair(
     assert sol.get("Valid") is True, out
 
 
-@pytest.mark.parametrize("fuse", sorted(TDM_FUSE_GROUPING))
+@pytest.mark.parametrize("fuse", _SCAFFOLD_FUSES)
 def test_solution_accepts_stagger(_gp_gfx1250, gfx1250_iim, assembler, capsys, fuse):
     sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=fuse, StaggerU=32)
     assert sol.get("Valid") is True, out
@@ -305,7 +310,7 @@ def ks(fuse=3, **over):
     return state
 
 
-@pytest.mark.parametrize("fuse", [-3, -1, 4, 5, 6, 7, 8])
+@pytest.mark.parametrize("fuse", [-3, -1, 5, 6, 7, 8])
 def test_an_unmapped_integer_raises_instead_of_resolving(fuse):
     """An integer no row claims must raise, not fall back."""
     with pytest.raises(ValueError, match="names no grouping"):
@@ -326,7 +331,11 @@ def test_valid_parameters_and_the_mapping_name_the_same_integers():
 
 
 def test_every_shipped_row_is_reachable():
-    assert set(TF.TDM_GROUPS) == set(TF.TDM_FUSE_GROUPING.values())
+    """`unfused` is the one row no integer names: `tdmGrouping` selects it where `paired` has no
+    scale to pair. It carries paired's name and seats, so only the row object tells them apart."""
+    assert set(TF.TDM_GROUPS) - set(TF.TDM_FUSE_GROUPING.values()) == {"unfused"}
+    assert TF.tdmGrouping(ks(fuse=1, ProblemType={"MXBlockA": 0, "MXBlockB": 0})) \
+        is TF.TDM_GROUPS["unfused"]
     assert set(TF.TDM_GROUPS) == set(TF._GROUPING_ACCEPTED)
 
 
@@ -419,7 +428,7 @@ def test_two_waves_put_both_scales_on_wave_1_and_stash_mxsb(fuse, owner, other):
     assert TF.tdmSetOwner(state, "MXSA") == owner
     assert TF.tdmSetOwner(state, "MXSB") == "MXSB"
     assert TF.tdmSharedScaleSetActive(state) is True
-    assert TF.tdmHalfPlrMaskedIncs(dict(state, HalfPLR=1)) == (other, "MXSB")
+    assert TF.tdmHalfPlrMaskedIncs(dict(state, HalfPLR=1, _HalfPLR=1)) == (other, "MXSB")
 
 
 def test_only_two_wave_both_scale_rows_stash_a_member():
@@ -445,8 +454,10 @@ def test_four_waves_is_accepted_and_shares_a_mx_entry():
     assert TF._GROUPING_ACCEPTED["B_MX"] is TF._GROUPING_ACCEPTED["A_MX"]
 
 
+# The split is not among these: `TDMSplitA`/`TDMSplitB` are per operand, so a split alone no
+# longer declines a row -- whether a group's members agree on a region count is Solution.py's rule.
 @pytest.mark.parametrize("overrides", [
-    {"TDMInst": 1}, {"TDMSplit": True}, {"UseSubtileImpl": True},
+    {"TDMInst": 1}, {"UseSubtileImpl": True},
 ])
 def test_b_mx_inherits_every_a_mx_precondition(overrides):
     assert _groupingAccepted(ks(**overrides)) is False
@@ -494,7 +505,7 @@ def test_shared_scale_set_needs_wave_separation():
 def _ksOwner(**over):
     """A solution the writer accepts as TDMFuse=2 / A_MX on four waves."""
     state = dict(TDMFuse=2, TDMInst=3, NumWaves=4, TDMSplit=0, UseSubtileImpl=False,
-                 enableTDMA=True, enableTDMB=True,
+                 enableTDMA=True, enableTDMB=True, enableTDMMetadata=False,
                  ProblemType={"MXBlockA": 32, "MXBlockB": 32})
     state.update(over)
     return state
@@ -507,9 +518,12 @@ class Stub:
         for name in ("isTdmWaveSeparated", "tdmFusePaired",
                      "tdmSeparateABDescriptors", "tdmSetupIncrementWaveSeparated",
                      "tdmDescriptorSetOwner", "tdmLastIterDisableSgprs", "defineTdmSgprs",
+                     "graPrefetchSilenceMask", "graSilenceLastPrefetch",
                      "_dcpTokenSide", "_dcpCurrentToken", "_dcpTdmIssueTokens",
                      "tdmPairOnEveryWave", "removeStaggerCopies", "tdmHalfPlrReenableSgprs",
-                     "removeStaggerIncs", "graIncrementMask", "releaseGlobalReadIncsSgprsAfterTdmWaveSep",
+                     "removeStaggerIncs", "graIncrementMask", "graIncrementMaskSilenced",
+                     "graPrefetchSilenceIsLive", "rapTdmPrefetchIsDead",
+                     "releaseGlobalReadIncsSgprsAfterTdmWaveSep", "tdmTailUndoReadsGlobalReadIncs",
                      "hplrMasksLoopIncrement", "hplrLastIterCompare",
                      "_emitTdmWaveSetSkipSCC"):
             fn = getattr(KernelWriterAssembly, name, None)
@@ -580,6 +594,83 @@ def test_every_tdm_sgpr_alias_targets_a_defined_set(monkeypatch, name, mxA, mxB)
 def test_last_iter_disable_names_per_grouping(monkeypatch, name, expected):
     monkeypatch.setattr(TF, "tdmGrouping", lambda _ks: TF.TDM_GROUPS[name])
     assert Stub().tdmLastIterDisableSgprs(_ksOwner()) == expected
+
+
+_SNLL_MASK_CASES = [
+    (fuse, name, {"MXBlockA": 32, "MXBlockB": 32})
+    for fuse, name in sorted(TDM_FUSE_GROUPING.items())
+] + [(1, "paired", {"MXBlockA": 0, "MXBlockB": 0})]
+
+
+@pytest.mark.parametrize("fuse, name, problem", _SNLL_MASK_CASES)
+def test_loop_model_snll_mask_uses_base_descriptor_owners(fuse, name, problem):
+    """ULM must not retain the pre-#12825 A/MXSA-only last-iteration mask."""
+    writer = Stub(
+        states=types.SimpleNamespace(unrollIdx=0),
+        rapTdmPrefetchIsDead=lambda _kernel: False,
+        loopCounter=lambda _kernel, _loop_idx: 0,
+    )
+    state = _ksOwner(
+        TDMFuse=fuse,
+        ProblemType=problem,
+        SuppressNoLoadLoop=True,
+        PrefetchGlobalRead=2,
+    )
+    if name == "AB_first":
+        state.update(UseLoopModel=True, TDMSplit=True)
+    assert TF.tdmGrouping(state).name == name
+
+    mask = Module("ULM SNLL mask")
+    writer.graPrefetchSilenceMask(state, mask)
+
+    text = str(mask)
+    for name in writer.tdmLastIterDisableSgprs(state):
+        assert name in text
+
+
+def _snllMaskWriter():
+    return Stub(
+        states=types.SimpleNamespace(unrollIdx=0),
+        rapTdmPrefetchIsDead=lambda _kernel: False,
+        loopCounter=lambda _kernel, _loop_idx: 0,
+    )
+
+
+@pytest.mark.parametrize("sparse", [1, 2])
+def test_loop_model_snll_mask_silences_the_sparse_metadata(sparse):
+    """The loop model silences every descriptor its body loads through, metadata included.
+
+    A descriptor left armed keeps loading over the last PrefetchGlobalRead iterations and
+    reads past the K this tile covers (upstream AIHPSPAR-296, fixed there for HalfPLR).
+    """
+    state = _ksOwner(
+        ProblemType={"MXBlockA": 0, "MXBlockB": 0, "Sparse": sparse},
+        UseLoopModel=True,
+        enableTDMMetadata=True,
+        SuppressNoLoadLoop=True,
+        PrefetchGlobalRead=2,
+    )
+    mask = Module("ULM SNLL mask")
+    _snllMaskWriter().graPrefetchSilenceMask(state, mask)
+    assert "tdmMetadataGroup0+0" in str(mask)
+
+
+def test_legacy_snll_mask_leaves_the_metadata_to_half_plr():
+    """The legacy arm repairs the descriptor itself, so only HalfPLR silences it there."""
+    writer = _snllMaskWriter()
+    state = _ksOwner(
+        ProblemType={"MXBlockA": 0, "MXBlockB": 0, "Sparse": 1},
+        enableTDMMetadata=True,
+        ReuseAcrossPersistent=True,
+        SuppressNoLoadLoop=True,
+        PrefetchGlobalRead=2,
+    )
+    for halfPlr, expected in ((0, False), (1, True)):
+        mask = Module("legacy SNLL mask")
+        writer.graSilenceLastPrefetch(
+            dict(state, HalfPLR=halfPlr, _HalfPLR=halfPlr), mask,
+            tdm=True, metadata=bool(halfPlr))
+        assert ("tdmMetadataGroup0+0" in str(mask)) is expected
 
 
 @pytest.mark.parametrize("over", [dict(enableTDMB=False), dict(UseSubtileImpl=True)])
@@ -1686,7 +1777,9 @@ def test_only_rows_without_scales_put_both_data_tensors_on_every_wave(fuse):
     assert TF.tdmPairOnEveryWave(ks(fuse=fuse), "A", "B") is False
     assert TF.tdmPairOnEveryWave(ks(fuse=fuse), "MXSA", "MXSB") is False
     unscaled = ks(fuse=fuse, ProblemType={"MXBlockA": 0, "MXBlockB": 0})
-    assert TF.tdmPairOnEveryWave(unscaled, "A", "B") is (fuse != 0)
+    # A declined row falls back to TDMFuse=0's, which keeps A and B on one parity set.
+    assert TF.tdmPairOnEveryWave(unscaled, "A", "B") \
+        is (fuse != 0 and TF.tdmGroupingAccepted(unscaled))
 
 
 def test_a_single_member_set_alone_rides_every_wave():
@@ -1788,8 +1881,9 @@ def test_rows_one_to_three_reduce_to_a_and_b_on_every_wave_without_scales(fuse, 
     assert TF.tdmGroupPartner(state, "B", "A") == "A"
 
 
+# TDMSplit is absent: it is per operand now, so it refuses the solution without declining a row.
 @pytest.mark.parametrize("over", [
-    {"TDMSplit": True}, {"UseSubtileImpl": True}, {"TDMInst": 1},
+    {"UseSubtileImpl": True}, {"TDMInst": 1},
 ])
 @pytest.mark.parametrize("fuse", [1, 2, 3])
 def test_rows_one_to_three_without_scales_decline_outside_their_limits(fuse, over):
@@ -1892,9 +1986,14 @@ def test_a_lone_scale_on_a_block_set_rides_an_offset_run(fuse, mx, scale):
 def test_wave_shares_with_every_member_live_split_each_full_set():
     for grouping, numWaves in itertools.product(TF.TDM_GROUPS.values(), range(1, 17)):
         shares = TF.tdmWaveShares(grouping, numWaves, lambda _tc: True)
+        seen = set()
         for group in grouping.groups:
             split = TF._waveShares(numWaves, len(group), grouping.layout)
             for tc, (waves, numComp) in zip(group, split):
+                # A later tuple repeating a member is a region step, not a second seat.
+                if tc in seen:
+                    continue
+                seen.add(tc)
                 assert shares[tc] == (numComp, waves), (grouping.name, numWaves, tc)
 
 
@@ -1981,6 +2080,17 @@ _ALLOCATION = {
     (3, "mx_a", 4):  ("B_MX",   False,    (0, 1, 2, 3), (2, 3),       (),           (0, 1)),
     (3, "mx_b", 4):  ("B_MX",   False,    (0, 1, 2, 3), (),           (2, 3),       (0, 1)),
     (3, "mx", 4):    ("B_MX",   False,    (0, 1, 2, 3), (2,),         (3,),         (0, 1)),
+    # TDMFuse=4 AB_first stages a later region, so it needs UseLoopModel and both operands
+    # split alike. This scaffold state carries neither: every entry declines to the default
+    # row and takes TDMFuse=0's wave layout. Its own walk is asserted by test_ab_first_walk.
+    (4, "no_mx", 2): ("MX_AB",  True,     (0,),         (),           (),           (1,)),
+    (4, "mx_a", 2):  ("MX_AB",  True,     (0,),         (0, 1),       (),           (1,)),
+    (4, "mx_b", 2):  ("MX_AB",  True,     (0,),         (),           (0, 1),       (1,)),
+    (4, "mx", 2):    ("MX_AB",  True,     (0,),         (0,),         (1,),         (1,)),
+    (4, "no_mx", 4): ("MX_AB",  True,     (0, 2),       (),           (),           (1, 3)),
+    (4, "mx_a", 4):  ("MX_AB",  True,     (0, 2),       (0, 1, 2, 3), (),           (1, 3)),
+    (4, "mx_b", 4):  ("MX_AB",  True,     (0, 2),       (),           (0, 1, 2, 3), (1, 3)),
+    (4, "mx", 4):    ("MX_AB",  True,     (0, 2),       (0, 2),       (1, 3),       (1, 3)),
 }
 
 # What a wave share means at its NumWaves: (numComp, wave mask, tdmWaveComponents,
@@ -2084,11 +2194,12 @@ def test_shared_scale_set_over_the_allocation_matrix(fuse, mx, numWaves):
 
 # Tensors whose own GlobalReadIncs HalfPLR's last-iteration mask zeroes on more than one wave,
 # by whether A and B carry MX scales, then TDMFuse.
+# Row 4 declines on this scaffold state (no UseLoopModel, no split), so it takes row 0's answer.
 _HALFPLR_MASKED_INCS = {
-    (False, False): {0: (), 1: ("A", "B"), 2: ("A", "B"), 3: ("A", "B")},
-    (True, True): {0: (), 1: (), 2: ("B",), 3: ("A",)},
-    (True, False): {0: ("MXSA",), 1: ("B",), 2: ("B",), 3: ("A",)},
-    (False, True): {0: ("MXSB",), 1: ("A",), 2: ("B",), 3: ("A",)},
+    (False, False): {0: (), 1: ("A", "B"), 2: ("A", "B"), 3: ("A", "B"), 4: ()},
+    (True, True): {0: (), 1: (), 2: ("B",), 3: ("A",), 4: ()},
+    (True, False): {0: ("MXSA",), 1: ("B",), 2: ("B",), 3: ("A",), 4: ("MXSA",)},
+    (False, True): {0: ("MXSB",), 1: ("A",), 2: ("B",), 3: ("A",), 4: ("MXSB",)},
 }
 
 
@@ -2098,7 +2209,7 @@ _HALFPLR_MASKED_INCS = {
 @pytest.mark.parametrize("fuse", sorted(TDM_FUSE_GROUPING))
 def test_halfplr_masks_the_own_increment_of_every_set_without_a_shadow(fuse, mx, halfPLR, numWaves):
     """Parity and paired sets lose a shadow increment; every other tensor loses its own."""
-    state = dict(_maskState(fuse, mx, numWaves), HalfPLR=halfPLR)
+    state = dict(_maskState(fuse, mx, numWaves), HalfPLR=halfPLR, _HalfPLR=halfPLR)
     mxA, mxB = (bool(block) for block in _MX_STATES[mx])
     want = _HALFPLR_MASKED_INCS[(mxA, mxB)][fuse]
     if not halfPLR:
@@ -2140,7 +2251,7 @@ def test_halfplr_tail_reenables_every_set_the_last_iteration_disables(state):
 
 
 def _halfPlrMaskStates():
-    return [dict(state, HalfPLR=1, PrefetchAcrossPersistent=0, enableTDMMetadata=False)
+    return [dict(state, HalfPLR=1, _HalfPLR=1, PrefetchAcrossPersistent=0, enableTDMMetadata=False)
             for state in _acceptedMaskStates((1, 2, 4, 8))]
 
 
@@ -2178,6 +2289,40 @@ def test_remove_stagger_reads_the_copy_exactly_where_defined(state, staggerUCode
     reads = {tc for tc in TDM_TENSORS if writer.removeStaggerIncs(state, tc).startswith(prefix)}
     copied = staggerUCode and state["NumWaves"] > 1
     assert copies == reads == (set(TF.tdmHalfPlrMaskedIncs(state)) if copied else set())
+
+
+def _silencedMaskStates():
+    return [dict(state, UseLoopModel=1, HalfPLR=1, _HalfPLR=0, SuppressNoLoadLoop=1,
+                 ReuseAcrossPersistent=0, PrefetchGlobalRead=2, PrefetchAcrossPersistent=0,
+                 enableTDMMetadata=False)
+            for state in _acceptedMaskStates((1, 2, 4, 8))]
+
+
+@pytest.mark.parametrize("state", _silencedMaskStates(), ids=_maskStateId)
+def test_silenced_mask_zeroes_exactly_the_increments_it_names(state):
+    """The loop model's mask zeroes in place on every wave count, one wave included."""
+    writer = _definedTdmWriter()
+    zeroed = re.findall(r"s_cmov_b32 s\[sgpr(\w+?)\], 0",
+                        str(writer.graIncrementMask(state, {"tensorChar": "A"}, {"tensorChar": "B"})))
+    own = {name[len("GlobalReadIncs"):] for name in zeroed if name.startswith("GlobalReadIncs")}
+    assert own == set(TF.tdmHalfPlrMaskedIncs(state, silenced=True)), zeroed
+    assert {name for name in zeroed if not name.startswith("GlobalReadIncs")} \
+        <= _definedTdmSgprs(writer, state), zeroed
+
+
+@pytest.mark.parametrize("staggerUCode", [True, False])
+@pytest.mark.parametrize("pgr", [1, 2])
+@pytest.mark.parametrize("state", _silencedMaskStates(), ids=_maskStateId)
+def test_silenced_tail_reads_the_copy_exactly_where_defined(state, pgr, staggerUCode):
+    """The last trip is always silenced, so the tail reads a copy of every increment the mask
+    zeroes: removeStagger does, and so does the skipped-prefetch undo of PrefetchGlobalRead >= 2."""
+    state = dict(state, PrefetchGlobalRead=pgr)
+    writer = _definedTdmWriter(staggerUCode)
+    prefix = "tdmRemoveStaggerIncs"
+    copies = {name[len(prefix):] for name in _definedTdmSgprs(writer, state) if name.startswith(prefix)}
+    reads = {tc for tc in TDM_TENSORS if writer.removeStaggerIncs(state, tc).startswith(prefix)}
+    copied = staggerUCode or pgr >= 2
+    assert copies == reads == (set(TF.tdmHalfPlrMaskedIncs(state, silenced=True)) if copied else set())
 
 
 @pytest.mark.parametrize("mx", ["mx_a", "mx_b", "mx"])
@@ -2237,14 +2382,14 @@ _HEAD = {"mx_a": "MX scales on one tensor only (MXBlockA=32, MXBlockB=0)",
 
 @pytest.mark.parametrize("overrides", [{}, {"TDMInst": 0, "ProblemType": _NO_MX}],
                          ids=["tdm_on_a_and_b", "tdm_off"])
-@pytest.mark.parametrize("fuse", [-1, 4])
+@pytest.mark.parametrize("fuse", [-1, 5])
 def test_solution_rejects_a_tdmfuse_value_that_names_no_grouping(
         _gp_gfx1250, gfx1250_iim, assembler, capsys, fuse, overrides):
     """Rejected ahead of every row rule; the layer itself raises for such a value."""
     assert fuse not in validParameters["TDMFuse"]
     sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=fuse, **overrides)
     assert sol.get("Valid") is False
-    assert ("TDMFuse=%d names no descriptor grouping; supported values are 0, 1, 2 and 3"
+    assert ("TDMFuse=%d names no descriptor grouping; supported values are 0, 1, 2, 3 and 4"
             % fuse) in out, out
 
 
@@ -2254,10 +2399,13 @@ _LAYER_DECLINES = {
     "tdminst0": ((1, 2, 3), {"TDMInst": 0, "ProblemType": _NO_MX}, "is not implemented with TDMInst=0"),
     "tdminst1": ((1, 2, 3), {"TDMInst": 1}, "TDMA and TDMB must be enabled simultaneously"),
     "tdminst2": ((1, 2, 3), {"TDMInst": 2}, "TDMA and TDMB must be enabled simultaneously"),
-    "tdmsplit": ((1, 2, 3), {"TDMSplit": True}, "TDMSplit is currently disabled"),
+    # The split is per operand now, so it refuses the SOLUTION without declining the grouping.
+    "tdmsplit": ((1, 2, 3), {"TDMSplit": True}, "TDMSplit is currently disabled", False),
     "tdmsplit_one_wave": ((1, 2, 3), dict(_ONE_WAVE_64X64, TDMSplit=True),
                           "TDMSplit is currently disabled"),
     "one_wave": ((1, 2, 3), _ONE_WAVE_64X64, "needs more than one wave (NumWaves=1)"),
+    # TDMFuse=1 is here too: having no scale to pair does not make the row reachable, so one
+    # wave refuses it by the same rule as 2 and 3 rather than resolving it to TDMFuse=0.
     "one_wave_no_mx": ((1, 2, 3), dict(_ONE_WAVE_64X64, ProblemType=_NO_MX),
                        "needs more than one wave (NumWaves=1)"),
     "subtile": ((1, 2, 3), _SUBTILE, _SUBTILE_RULE),
@@ -2265,17 +2413,35 @@ _LAYER_DECLINES = {
     "waves8": ((2, 3), _EIGHT_WAVES, _WAVE_RULE % 8),
     "waves16": ((2, 3), _SIXTEEN_WAVES, _WAVE_RULE % 16),
 }
-_DECLINE_CASES = [(name, fuse) for name, (fuses, _, _) in _LAYER_DECLINES.items() for fuse in fuses]
+_DECLINE_CASES = [(name, fuse) for name, entry in _LAYER_DECLINES.items() for fuse in entry[0]]
 
 
 @pytest.mark.parametrize("name, fuse", _DECLINE_CASES, ids=["%s-%d" % case for case in _DECLINE_CASES])
 def test_every_layer_decline_is_rejected_by_an_earlier_named_rule(
         _gp_gfx1250, gfx1250_iim, assembler, capsys, name, fuse):
-    _, overrides, rule = _LAYER_DECLINES[name]
+    entry = _LAYER_DECLINES[name]
+    overrides, rule = entry[1], entry[2]
+    declines = entry[3] if len(entry) > 3 else True
     sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=fuse, **overrides)
-    assert _groupingAccepted(sol._state) is False, name
+    if declines:
+        assert _groupingAccepted(sol._state) is False, name
     assert sol.get("Valid") is False
     assert rule in out, out
+
+
+@pytest.mark.parametrize("subtile", [False, True], ids=["dense", "subtile"])
+def test_one_wave_no_scale_rejects_row_one(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, subtile):
+    """TDMFuse=1 on one wave is refused even with no scale to pair.
+
+    Resolving it to TDMFuse=0 instead would accept a second solution the name cannot tell apart
+    from the TDMFuse=0 fork, which is the duplicate the hint rules refuse elsewhere.
+    """
+    overrides = dict(_ONE_WAVE_64X64, ProblemType=_NO_MX)
+    if subtile:
+        overrides["UseSubtileImpl"] = True
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=1, **overrides)
+    assert sol.get("Valid") is False, out
 
 
 @pytest.mark.parametrize("mx", ["mx", "no_mx"])
@@ -2402,6 +2568,7 @@ def _sparseState(fuse, mx, numWaves, sparse, enableTDMMetadata=True):
     state["ProblemType"]["Sparse"] = sparse
     state["enableTDMMetadata"] = enableTDMMetadata
     state["HalfPLR"] = 0
+    state["_HalfPLR"] = 0
     return state
 
 
