@@ -39,7 +39,7 @@ An unwaived M-rule `FAIL` is `BLOCKING`. An `UNVERIFIED` M-rule becomes a findin
 ([SKILL.md](SKILL.md) *Completion*). A waiver is a code plus a one-to-two-sentence reason; a bare "N/A" is not one. Codes:
 `W-DOC` (docs or comments only), `W-BUILD` (build or CI only), `W-REVERT` (the linked
 reverted PR), `W-HOTFIX` (test deferred to a linked follow-up; needs a named approver),
-`W-FLAG` (new behavior dark behind a safe-default flag, with a tracker), `W-NOTICKET`
+`W-FLAG` (new behavior dark behind a safe-default flag, with a tracker; never execution-state coverage, see *Review rules*), `W-NOTICKET`
 (credible reason plus a commitment to link). Docs-only changes, named tool-driven
 mechanical changes, reverts and one-line obviously correct edits need no tracker or new
 tests; M3 always applies.
@@ -74,9 +74,14 @@ diff; reformat churn mixed into a functional change.
   shows it or the flag is OFF at both. An install into a component the artifact does not request (hipkernelprovider `share/doc`) is
   `SUGGESTION`.
 - A CTest entry whose projected per-shard time (CI baseline plus the change's measured delta) exceeds its tier timeout, or a job whose
-  summed entry times plus the delta share exceed its `timeout_minutes`, is `BLOCKING` when presubmit runs the entry (run-all `quick`,
-  scoped `standard`) on a presubmit family, a case behind a flag that main turns ON included; `IMPORTANT` with only nightly
-  (`comprehensive`) exposure.
+  summed entry times plus the delta share exceed its `timeout_minutes`, is `BLOCKING` when presubmit runs the entry (at the tier
+  presubmit runs; see [lanes/therock.md](lanes/therock.md) **Tier**) on a presubmit family, a case behind a flag that main turns ON
+  included; `IMPORTANT` with only a `schedule` exposure.
+- A test the change adds to `quick` that is not a basic (host-only) unit test, or a basic unit test over 2 s, or a change that adds more than
+  30 s to `quick`, is `IMPORTANT` whatever its measured time: `quick` is paid for in every run of every tier and holds only ultra-fast
+  tests (budget 5 min). A non-unit test (a GPU test, a bundle, a kernel build) holds `Closure: OPEN` until the reviewer moves it or
+  accepts it as `ACCEPTED-RISK`. Thresholds and the other tier rules are in [lanes/test-tiers.md](lanes/test-tiers.md); a timeout
+  overrun stays `BLOCKING` by the rule above.
 - A Windows path over 259 characters that a test or loader passes to a file API is `BLOCKING` when a required set provably fails to
   load, else `IMPORTANT`; a caller that uses a `\\?\` path is exempt.
 - Documentation is prose that no tool, build, install, packaging or CI step reads:
@@ -86,6 +91,13 @@ diff; reformat churn mixed into a functional change.
 - A required (architecture, suite) pair with no executed run is at least `IMPORTANT`. Green
   is not coverage: a suite counts only for cases that executed, on the engine and
   architecture under review. Skipped, filtered-out or other-engine runs are no evidence.
+- A capture run counts only for the execution states it ran: cold first execute, warm (a capture after an eager run of the
+  same plan), restored plan, and capture mode (Global, ThreadLocal, Relaxed). A warm capture is no evidence for a cold or
+  restored first execute, and one capture mode is no evidence for another.
+  `W-FLAG` cannot waive execution-state coverage for an engine that reports `SUPPORTS_GRAPH_CAPTURE`: the *Execution state*
+  dimension of [lanes/test-breadth.md](lanes/test-breadth.md) still applies.
+- A changed file `AUTH` reports unexercised (no run enabled its flag) is `IMPORTANT` when it is on a reported capture path
+  (code that an engine reporting `SUPPORTS_GRAPH_CAPTURE` runs), `SUGGESTION` otherwise.
 - Blast radius comes from what the diff changes, not its path: plumbing needs standard CI;
   a change to defaults or dispatch needs a multi-architecture run; an architecture-scoped
   change needs only those devices; an expanded support surface needs a full sweep. Do not

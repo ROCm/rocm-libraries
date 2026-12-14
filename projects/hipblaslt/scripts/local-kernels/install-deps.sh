@@ -18,8 +18,11 @@ sudo apt-get install -y --no-install-recommends \
     libmsgpack-cxx-dev libomp-dev zlib1g-dev \
     libblas-dev liblapack-dev libgtest-dev libgmock-dev libnuma-dev
 python3 -m venv "${VENV_DIR}"
-"${VENV_DIR}/bin/python" -m pip install -r "${ROOT}/TheRock/requirements.txt" \
+# Install TheRock's requirements last to avoid conflicting requirements.
+"${VENV_DIR}/bin/python" -m pip install \
     -r "${ROOT}/projects/hipblaslt/tensilelite/requirements.txt"
+"${VENV_DIR}/bin/python" -m pip install -r "${ROOT}/TheRock/requirements.txt"
+"${VENV_DIR}/bin/python" -m pip check
 if [[ -n "${GITHUB_PATH:-}" ]]; then
     echo "${VENV_DIR}/bin" >> "${GITHUB_PATH}"
 fi

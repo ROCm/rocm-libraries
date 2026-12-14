@@ -11,6 +11,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "stinkytofu/core/Types.hpp"
+
 namespace stinkytofu {
 
 // Tells the scheduler how many ds_loads to put into each batch of WMMAs. It never picks a
@@ -26,8 +28,9 @@ namespace stinkytofu {
 // sparse stage gets a small quota, so its loads leave room for stalls; a dense one a quota above
 // what one batch holds at the LDS rate (the LDS credits then throttle it). A batch that began
 // behind the stage's even line (a dependency delayed its loads) may take `catchUp` more, so the
-// stage closes the gap gradually. A stage the drain leaves no room for (its end falls at or before
-// its start) has one batch: all its loads are released at once, as early as the graph lets them.
+// stage closes the gap gradually (Manual), or all the stage is behind, so that it ends back on the
+// line (Auto). A stage the drain leaves no room for (its end falls at or before its start) has one
+// batch: all its loads are released at once, as early as the graph lets them.
 // Stages are paced independently: two stages open at the same time each take their own quota. Once
 // the region's last WMMA has issued nothing is held.
 //
@@ -96,16 +99,20 @@ class DsSpreadPacer {
 
     // loads: the region's ds_loads. wmmaTotal: the region's WMMAs.
     // maxPerBatch: the most loads the hardware takes in one batch (0 = not bounded), which caps
-    // what a batch that is behind its line may take.
+    // what a batch that is behind its line may take (Manual; Auto has no cap).
     // cyclesPerLoad, windowCycles: the LDS return rate and the WMMA window (0 = no rate floor). A
     // stage's loads can not all be placed before start + total * cyclesPerLoad / windowCycles.
-    void plan(const std::vector<Load>& loads, int wmmaTotal, int batch, int catchUp,
-              int maxPerBatch = 0, int cyclesPerLoad = 0, int windowCycles = 0) {
+    // catchUpMode: how a batch that began behind its even line catches up (default Manual).
+    void plan(
+        const std::vector<Load>& loads, int wmmaTotal, int batch, int catchUp, int maxPerBatch = 0,
+        int cyclesPerLoad = 0, int windowCycles = 0,
+        PassFeatureConfig::DsCatchUpMode catchUpMode = PassFeatureConfig::DsCatchUpMode::Manual) {
         reset();
         if (loads.empty() || wmmaTotal <= 0) return;
         active_ = true;
         batch_ = std::max(1, batch);
         catchUp_ = std::max(0, catchUp);
+        catchUpMode_ = catchUpMode;
         wmmaTotal_ = wmmaTotal;
         maxPerBatch_ = std::max(0, maxPerBatch);
         std::map<std::pair<int, int>, int> index;
@@ -237,6 +244,32 @@ class DsSpreadPacer {
         for (Stage& st : stages_) restartLate(st, wmmaIssued);
     }
 
+    // The stages a queue fill of `fill` WMMAs from `wmmaIssued` holds (open by the fill's end,
+    // loads left): their loads, their earliest end, and the longest back-to-back run it leaves.
+    // Each restarts at the fill's end as noteHeldUntil() does and spreads its loads over the
+    // batches left; with no WMMA left before its end they all go in a row.
+    struct Held {
+        int loads = 0;
+        int end = INT_MAX;
+        int run = 0;
+    };
+    Held heldByFill(int wmmaIssued, int fill) const {
+        Held h;
+        if (!active_) return h;
+        const int at = wmmaIssued + std::max(0, fill);
+        for (Stage st : stages_) {
+            const int left = st.total - st.issued;
+            if (left <= 0 || st.start > at) continue;
+            restartLate(st, at);
+            const int batchesLeft = at >= wmmaTotal_ ? 0 : st.batches - batchOf(st, at);
+            h.loads += left;
+            h.end = std::min(h.end, st.end);
+            h.run =
+                std::max(h.run, batchesLeft > 0 ? (left + batchesLeft - 1) / batchesLeft : left);
+        }
+        return h;
+    }
+
     // A ds_load issued with `wmmaIssued` WMMAs of the region issued so far.
     void noteIssue(unsigned nodeId, int wmmaIssued) {
         auto it = stageOf_.find(nodeId);
@@ -277,8 +310,13 @@ class DsSpreadPacer {
     int allowFor(const Stage& st, int idx) const {
         const int quota = evenLine(st, idx + 1) - evenLine(st, idx);
         if (st.issued >= evenLine(st, idx)) return quota;
-        // Behind the line: the catch-up step, or what the stage needs to end on time if that is
-        // more, up to what the hardware takes in a batch.
+        // Behind the line. Auto: all the stage is behind, so the batch ends back on the line; the
+        // LDS credits and the dependencies, not a pace or a cap, decide how much of it issues, and
+        // what they hold back is owed by the next batch.
+        if (catchUpMode_ == PassFeatureConfig::DsCatchUpMode::Auto)
+            return evenLine(st, idx + 1) - st.issued;
+        // Manual: the catch-up step, or what the stage needs to end on time if that is more, up to
+        // what the hardware takes in a batch.
         int allow = quota + catchUp_;
         if (maxPerBatch_ > 0) {
             const int left = std::max(1, st.batches - idx);
@@ -315,6 +353,7 @@ class DsSpreadPacer {
     std::vector<Stage> stages_;
     int batch_ = 1;
     int catchUp_ = 0;
+    PassFeatureConfig::DsCatchUpMode catchUpMode_ = PassFeatureConfig::DsCatchUpMode::Manual;
     int wmmaTotal_ = 0;
     bool active_ = false;
 };

@@ -32,9 +32,14 @@
 #include "handle.h"
 #include "logging.h"
 #include <algorithm>
-#include <exception>
-#include <mutex>
 #include <csignal>
+#include <cstddef>
+#include <exception>
+#include <hip/hip_runtime_api.h>
+#include <mutex>
+#include <tuple>
+#include <type_traits>
+#include <utility>
 
 #pragma STDC CX_LIMITED_RANGE ON
 
@@ -43,6 +48,33 @@ inline std::mutex log_mutex;
 inline bool isAligned(const void* pointer, size_t byte_count)
 {
     return reinterpret_cast<uintptr_t>(pointer) % byte_count == 0;
+}
+
+// Launches kernel and returns that launch's own status, which hipGetLastError
+// cannot give: it also returns an error the caller left pending. The arguments
+// are converted to the kernel's parameter types first, so a missing or extra
+// argument, or one that does not convert, fails to compile rather than handing
+// hipLaunchKernel's untyped argument list a wrong address.
+template <typename... Params, typename... Args>
+hipError_t rocblaslt_launch_kernel(void (*kernel)(Params...),
+                                   dim3        grid,
+                                   dim3        block,
+                                   size_t      sharedMemBytes,
+                                   hipStream_t stream,
+                                   Args&&... args)
+{
+    static_assert(sizeof...(Params) == sizeof...(Args),
+                  "the arguments must match the kernel's parameters");
+    std::tuple<std::decay_t<Params>...> typed{std::forward<Args>(args)...};
+    void* addresses[sizeof...(Params) > 0 ? sizeof...(Params) : 1] = {};
+    std::apply(
+        [&](auto&... arg) {
+            size_t i = 0;
+            ((addresses[i++] = static_cast<void*>(&arg)), ...);
+        },
+        typed);
+    return hipLaunchKernel(
+        reinterpret_cast<const void*>(kernel), grid, block, addresses, sharedMemBytes, stream);
 }
 
 bool rocblaslt_is_complex_datatype(hipDataType type);
@@ -81,8 +113,61 @@ constexpr const char* rocblaslt_compute_type_string(rocblaslt_compute_type type)
         return "f32_bf8f8_r";
     case rocblaslt_compute_f32_fast_bf8f8_fnuz:
         return "f32_bf8f8_fnuz_r";
+    case rocblaslt_compute_f64_emulated_fixedpoint:
+        return "f64_emulated_fixedpoint_r";
+    case rocblaslt_compute_f32_emulated_fixedpoint:
+        return "f32_emulated_fixedpoint_r";
     default:
         return "invalidType";
+    }
+}
+
+/* =========================================================================
+ * Fixed-point (Ozaki Scheme II, INT8) emulated compute types.
+ *
+ * These helpers are deliberately named "FixedPoint" to distinguish them from
+ * other emulation schemes (e.g. BF16x9 FP32 emulation).
+ * ========================================================================= */
+
+/* True for the compute types that request fixed-point GEMM emulation. */
+constexpr bool isFixedPointEmulatedComputeType(rocblaslt_compute_type type)
+{
+    return type == rocblaslt_compute_f64_emulated_fixedpoint
+           || type == rocblaslt_compute_f32_emulated_fixedpoint;
+}
+
+/* Data type (A/B/C/D) emulated by a fixed-point emulated compute type, or the
+ * data type that a plain compute type may emulate via the env-var path:
+ *   f64_emulated_fixedpoint, f64 -> HIP_R_64F
+ *   f32_emulated_fixedpoint, f32 -> HIP_R_32F
+ *   anything else               -> HIPBLASLT_DATATYPE_INVALID                 */
+constexpr hipDataType fixedPointEmulatedComputeDataType(rocblaslt_compute_type type)
+{
+    switch(type)
+    {
+    case rocblaslt_compute_f64_emulated_fixedpoint:
+    case rocblaslt_compute_f64:
+        return HIP_R_64F;
+    case rocblaslt_compute_f32_emulated_fixedpoint:
+    case rocblaslt_compute_f32:
+        return HIP_R_32F;
+    default:
+        return HIPBLASLT_DATATYPE_INVALID;
+    }
+}
+
+/* Native (Tensile) compute type used for the non-emulated / fallback path.
+ * Fixed-point emulated types map to f64 / f32; all others are unchanged.     */
+constexpr rocblaslt_compute_type fixedPointEmulationNativeComputeType(rocblaslt_compute_type type)
+{
+    switch(type)
+    {
+    case rocblaslt_compute_f64_emulated_fixedpoint:
+        return rocblaslt_compute_f64;
+    case rocblaslt_compute_f32_emulated_fixedpoint:
+        return rocblaslt_compute_f32;
+    default:
+        return type;
     }
 }
 
@@ -129,18 +214,6 @@ std::string rocblaslt_matrix_layout_to_string(rocblaslt_matrix_layout mat);
 
 std::string rocblaslt_matmul_desc_to_string(rocblaslt_matmul_desc matmul_desc);
 
-// Return the leftmost significant bit position
-#if defined(rocblaslt_ILP64)
-static inline rocblaslt_int rocblaslt_clz(rocblaslt_int n)
-{
-    return 64 - __builtin_clzll(n);
-}
-#else
-static inline rocblaslt_int rocblaslt_clz(rocblaslt_int n)
-{
-    return 32 - __builtin_clz(n);
-}
-#endif
 std::ostream* get_logger_os();
 uint32_t      get_logger_layer_mode();
 
@@ -387,6 +460,8 @@ inline bool is_e_enabled(rocblaslt_epilogue value_)
     case ROCBLASLT_EPILOGUE_RELU_AUX_BIAS:
     case ROCBLASLT_EPILOGUE_GELU_AUX:
     case ROCBLASLT_EPILOGUE_GELU_AUX_BIAS:
+    case ROCBLASLT_EPILOGUE_SWISH_AUX_EXT:
+    case ROCBLASLT_EPILOGUE_SWISH_AUX_BIAS_EXT:
     case ROCBLASLT_EPILOGUE_CLAMP_AUX_EXT:
     case ROCBLASLT_EPILOGUE_CLAMP_AUX_BIAS_EXT:
     // backward pass:
@@ -414,6 +489,7 @@ inline bool is_bias_enabled(rocblaslt_epilogue value_)
     case ROCBLASLT_EPILOGUE_BGRADB:
     case ROCBLASLT_EPILOGUE_DRELU_BGRAD:
     case ROCBLASLT_EPILOGUE_SWISH_BIAS_EXT:
+    case ROCBLASLT_EPILOGUE_SWISH_AUX_BIAS_EXT:
     case ROCBLASLT_EPILOGUE_CLAMP_BIAS_EXT:
     case ROCBLASLT_EPILOGUE_CLAMP_AUX_BIAS_EXT:
         return true;
@@ -440,6 +516,8 @@ inline bool is_act_enabled(rocblaslt_epilogue value_)
     case ROCBLASLT_EPILOGUE_DRELU_BGRAD:
     case ROCBLASLT_EPILOGUE_SWISH_EXT:
     case ROCBLASLT_EPILOGUE_SWISH_BIAS_EXT:
+    case ROCBLASLT_EPILOGUE_SWISH_AUX_EXT:
+    case ROCBLASLT_EPILOGUE_SWISH_AUX_BIAS_EXT:
     case ROCBLASLT_EPILOGUE_CLAMP_EXT:
     case ROCBLASLT_EPILOGUE_CLAMP_BIAS_EXT:
     case ROCBLASLT_EPILOGUE_CLAMP_AUX_EXT:

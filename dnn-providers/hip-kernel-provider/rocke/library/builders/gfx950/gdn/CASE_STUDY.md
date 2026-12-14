@@ -21,7 +21,7 @@ order for the single-wave `fuse_conv` tiles, with the script that regenerates it
 - [4. Results](#4-results)
   - [4.1 ROCm 7.1.0](#41-rocm-710-llvm20-comgr-sha-256-b3e6941ac89a1ba6)
   - [4.2 ROCm 7.13](#42-rocm-713-llvm23-comgr-sha-256-dd9edec7b6e078a2)
-  - [4.3 ROCm 10 pre-release](#43-rocm-10-pre-release-llvm23-comgr-sha-256-f18da4b1298b9c6f)
+  - [4.3 ROCm 10](#43-rocm-10-llvm23-comgr-sha-256-f18da4b1298b9c6f)
 - [5. Decisions](#5-decisions)
 - [6. Measured speed](#6-measured-speed)
 - [7. Reproducing](#7-reproducing)
@@ -120,7 +120,7 @@ Fused tiles (228 cases; modeled waves per SIMD, merge base → head):
 - spill stops (3): `(1,2,1)`: GDN bf16 rn; `(1,4,1)`: GDN bf16 cv; `(4,4,1)`: GDN f32 cv;
 - spill grows on 47 and shrinks on 28 cases that already spilled.
 
-### 4.3 ROCm 10 pre-release (`llvm23`, comgr SHA-256 `f18da4b1298b9c6f…`)
+### 4.3 ROCm 10 (`llvm23`, comgr SHA-256 `f18da4b1298b9c6f…`)
 
 Dispatcher tiles (modeled waves per SIMD, merge base → head):
 
@@ -208,7 +208,8 @@ from multiprocessing import Pool
 from pathlib import Path
 
 from dispatch.gdn.gfx950 import CONFIGURED_TILES
-from kernels.gfx950.gdn_decode import GdnDecodeSpec, build_gdn_decode, is_valid_spec
+from dispatch.gdn.rules import is_dispatchable_spec
+from kernels.gfx950.gdn_decode import GdnDecodeSpec, build_gdn_decode
 from rocke.analysis.isa import analyze_hsaco
 from rocke.helpers.compile import compile_kernel
 
@@ -249,7 +250,7 @@ def measure(kw):
 
 
 if __name__ == "__main__":
-    legal = [kw for kw in specs() if is_valid_spec(GdnDecodeSpec(**kw))[0]]
+    legal = [kw for kw in specs() if is_dispatchable_spec(GdnDecodeSpec(**kw))[0]]
     with Pool(len(os.sched_getaffinity(0))) as pool:
         for row in pool.imap(measure, legal):
             print(*row, sep="\t", flush=True)
@@ -325,11 +326,11 @@ from itertools import product
 from multiprocessing import Pool
 from pathlib import Path
 
+from dispatch.gdn.rules import is_dispatchable_spec
 from kernels.gfx950.gdn_decode import (
     GdnDecodeSpec,
     auto_late_row_inputs,
     build_gdn_decode,
-    is_valid_spec,
 )
 from rocke.analysis.isa import analyze_hsaco
 from rocke.helpers.compile import compile_kernel
@@ -356,7 +357,7 @@ def families():
             fuse_out_norm=rn, out_lds=lds, norm_gate_once=lds, conv_once=co,
             stream_rows=sr, waves_per_eu=wpe,
         )
-        if is_valid_spec(spec, arch=ARCH)[0]:
+        if is_dispatchable_spec(spec, arch=ARCH)[0]:
             yield spec
 
 
