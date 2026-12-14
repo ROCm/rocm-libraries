@@ -55,6 +55,9 @@ struct NamespaceSpec
     uint64_t maxEntryBytes = 0;
     /// getOrCreate() does not persist a value whose producer ran faster than this (§12).
     std::chrono::microseconds minCostToPersist{0};
+    /// Entries describe this node only, such as file digests keyed by inode and mtime. They stay
+    /// in process memory when L1 is replaced by a shared/networked store (§8.5).
+    bool localOnly = false;
 };
 
 /// A cached value as a consumer sees it.

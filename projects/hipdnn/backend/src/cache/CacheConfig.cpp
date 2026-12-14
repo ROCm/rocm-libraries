@@ -8,6 +8,7 @@
 #include <hipdnn_data_sdk/utilities/StringUtil.hpp>
 
 #include <limits>
+#include <regex>
 
 namespace hipdnn_backend::cache
 {
@@ -203,7 +204,25 @@ CacheConfig resolveCacheConfig()
     config.trace = isTruthy(getSecureEnv("HIPDNN_CACHE_TRACE"));
     config.verify = isTruthy(getSecureEnv("HIPDNN_CACHE_VERIFY"));
     config.salt = getSecureEnv("HIPDNN_CACHE_SALT");
+    config.storeUrl = getSecureEnv("HIPDNN_CACHE_STORE_URL");
     return config;
+}
+
+std::string redactStoreUrl(const std::string& url)
+{
+    try
+    {
+        static const std::regex s_uriPassword(R"(^([A-Za-z][A-Za-z0-9+.-]*://[^:/@]*):[^@]*@)");
+        static const std::regex s_secretParam(
+            R"(((?:^|[?&;\s])(?:password|passwd|token|access_token|api_key|secret|signature|x-amz-signature))\s*=\s*('[^']*'|"[^"]*"|[^&;\s]+))",
+            std::regex::icase);
+        const auto redacted = std::regex_replace(url, s_uriPassword, "$1:***@");
+        return std::regex_replace(redacted, s_secretParam, "$1=***");
+    }
+    catch(...)
+    {
+        return "<store url>";
+    }
 }
 
 } // namespace hipdnn_backend::cache

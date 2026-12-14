@@ -56,11 +56,19 @@ struct CacheConfig
     bool verify = false;
     /// `HIPDNN_CACHE_SALT`: mixed into every key.
     std::string salt;
+    /// `HIPDNN_CACHE_STORE_URL`: a networked or plugin-backed store, such as `postgresql://...`,
+    /// used as the persistent tier in place of the per-entry file store (§8.3). Empty: file store.
+    std::string storeUrl;
 
     /// The mode for @p nameSpace. A pattern matches a namespace component by component, and `*`
     /// matches one whole component: `plugins/*/code` matches `plugins/hip_kernel/code`.
     NamespaceMode modeFor(std::string_view nameSpace) const;
 };
+
+/// @p url with any password or secret query parameter (`password`, `passwd`, `token`,
+/// `access_token`, `api_key`, `secret`, `signature`, `x-amz-signature`) replaced by "***", for
+/// logs (§8.3, §11.2, §12).
+std::string redactStoreUrl(const std::string& url);
 
 /// Reads the configuration from the environment. Never throws.
 CacheConfig resolveCacheConfig();

@@ -3,6 +3,7 @@
 
 #include "cache/UnifiedCache.hpp"
 
+#include "cache/CacheStorePluginManager.hpp"
 #include "cache/FileCacheStore.hpp"
 #include "logging/Logging.hpp"
 
@@ -220,18 +221,47 @@ const char* frameCheckName(FrameCheck check)
 
 Placement defaultPlacement(const CacheConfig& config)
 {
-    if(config.persistenceDisabled || config.root.empty())
+    if(config.persistenceDisabled)
     {
         Placement none;
-        none.summary = config.persistenceDisabled ? "persistence disabled by HIPDNN_DISABLE_CACHE"
-                                                  : "no cache root could be resolved";
+        none.summary = "persistence disabled by HIPDNN_DISABLE_CACHE";
+        return none;
+    }
+    if(!config.storeUrl.empty())
+    {
+        // A networked store has no directory to place, relocate or create.
+        Placement networked;
+        networked.storeUrl = config.storeUrl;
+        networked.l1Kind = FilesystemKind::SHARED;
+        networked.summary = "L1 is the networked store " + redactStoreUrl(config.storeUrl);
+        return networked;
+    }
+    if(config.root.empty())
+    {
+        Placement none;
+        none.summary = "no cache root could be resolved";
         return none;
     }
     return resolvePlacement(placementInputsFromEnvironment(config.root, config.explicitRoot));
 }
 
+std::unique_ptr<ICacheStore> networkedStore(const std::string& url)
+{
+    if(auto store = CacheStorePluginManager::defaultInstance().open(url, true))
+    {
+        return store;
+    }
+    HIPDNN_BACKEND_LOG_WARN("unified cache: no store plugin for {}; caching in process memory only",
+                            redactStoreUrl(url));
+    return nullptr;
+}
+
 std::unique_ptr<ICacheStore> defaultStore(const Placement& placement)
 {
+    if(!placement.storeUrl.empty())
+    {
+        return networkedStore(placement.storeUrl);
+    }
     FileStoreOptions options;
     options.root = *placement.l1Root;
     options.nodeLocal = placement.l1Kind != FilesystemKind::SHARED;
@@ -280,7 +310,7 @@ std::shared_ptr<UnifiedCache::StoreState> UnifiedCache::makeStoreState(const Cac
     state->placement = _placementResolver(config);
     state->codeAllowed = state->placement.codeAllowed;
     state->allowSymlink = config.explicitRoot && !state->placement.relocated;
-    if(state->placement.l1Root)
+    if(state->placement.l1Root || !state->placement.storeUrl.empty())
     {
         state->store = _storeFactory(state->placement);
     }
@@ -301,7 +331,11 @@ std::shared_ptr<UnifiedCache::StoreState> UnifiedCache::makeStoreState(const Cac
 std::shared_ptr<UnifiedCache::StoreState> UnifiedCache::storeFor(const CacheConfig& config)
 {
     std::string identity;
-    if(!config.persistenceDisabled && !config.root.empty())
+    if(!config.persistenceDisabled && !config.storeUrl.empty())
+    {
+        identity = "url|" + config.storeUrl;
+    }
+    else if(!config.persistenceDisabled && !config.root.empty())
     {
         identity = pathText(config.root) + (config.explicitRoot ? "|explicit" : "|default");
     }
@@ -334,6 +368,14 @@ UnifiedCache::Context UnifiedCache::resolve(const NamespaceSpec& spec, ConstByte
     Context context;
     context.config = _configSource();
     context.mode = context.config.modeFor(spec.name);
+    // A local-only namespace stays in memory when L1 itself is a shared/networked store
+    // (HIPDNN_CACHE_STORE_URL, §8.5).
+    if(spec.localOnly)
+    {
+        context.mode = std::min(context.mode,
+                                context.config.storeUrl.empty() ? NamespaceMode::LOCAL
+                                                                : NamespaceMode::MEMORY);
+    }
     if(context.config.persistenceDisabled || spec.memoryOnly)
     {
         context.mode = std::min(context.mode, NamespaceMode::MEMORY);
@@ -411,6 +453,13 @@ bool UnifiedCache::prepareForWrite(const std::shared_ptr<StoreState>& statePtr)
         {
             return state.prepared;
         }
+    }
+    if(!state.placement.l1Root)
+    {
+        // A networked store has no directory to create.
+        const std::lock_guard<std::mutex> lock(state.mutex);
+        state.prepared = true;
+        return true;
     }
 
     // The root is created on the first write only (C3).
@@ -730,9 +779,10 @@ void UnifiedCache::afterWrite(StoreState& state, uint64_t bytes)
         state.bytesSinceScan += bytes;
     }
 
-    if(state.placement.l1Kind == FilesystemKind::SHARED)
+    if(state.placement.l1Kind == FilesystemKind::SHARED && state.placement.storeUrl.empty())
     {
-        // Never prune a HIPDNN_CACHE_SHARED_L1 root at runtime: only explicit prune does (§8.8).
+        // Never prune a HIPDNN_CACHE_SHARED_L1 file root at runtime: only explicit prune does
+        // (§8.8). A networked store (HIPDNN_CACHE_STORE_URL) prunes under its server lock (§8.7).
         return;
     }
     if(state.bytes <= state.maxBytes && state.entries <= state.maxEntries)
