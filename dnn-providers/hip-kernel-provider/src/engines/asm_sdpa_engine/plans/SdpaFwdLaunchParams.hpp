@@ -69,6 +69,10 @@ inline SdpaFwdLaunchParams computeFwdLaunchParams(const SdpaFwdParams& params)
 
     // tune_opt: default 5; downgrade to 3 when masked and either nhead is
     // not 8-aligned or seqLen exceeds 16K; override 0 for hd192x128/gfx942.
+    // In group mode seqLen is hipDNN's S_q, the maximum per-batch length, where AITER
+    // keys the same test on the packed total_q. The two give identical tuneOpt output for
+    // the group rows measured on gfx942 (ALMIOPEN-3398); they can differ only for a
+    // packed total above 16K with S_q at or below it.
     uint32_t tuneOpt = 5;
     if(masked && ((params.numHeadsQ % 8 != 0) || (params.seqLenQ > 16384U)))
     {
@@ -92,10 +96,16 @@ inline SdpaFwdLaunchParams computeFwdLaunchParams(const SdpaFwdParams& params)
     // Group mode: hipDNN's S_q is the maximum per-batch Q length, so every batch gets
     // ceil(S_q / tileSizeQo) tiles and the kernel reads each batch's real length from the
     // table behind ptr_qseq: cu_seq_len_q when the graph has it, else the Q/O ragged
-    // offsets. Precondition, not checked: S_q >= max_b(table[b+1] - table[b]). An
-    // understated S_q launches too few tiles and silently leaves the tail rows of the
-    // longer batches unwritten. Checking it would need a device-to-host copy of that table
-    // and a stream sync before every launch, so it stays a caller contract.
+    // offsets. S_q is also the source of kernarg s_seq_len (SdpaFwdArgsBuilder.hpp), by
+    // design: the gfx942 hd192x128 causal group kernel computes its tile index from
+    // ceil(s_seq_len / 128), so the two must not diverge (pinned by TestSdpaFwdPlanGridMath.
+    // GroupGridDimZMatchesCeilOfKernelArgSeqLenForEveryRegistryRow). The gfx950 bf16 hd256
+    // group kernels do not read it (disassembly: it only seeds buffer descriptors that are
+    // overwritten from the seqstart table). Precondition, not checked:
+    // S_q >= max_b(table[b+1] - table[b]). An understated S_q launches too few tiles and
+    // silently leaves the tail rows of the longer batches unwritten. Checking it would
+    // need a device-to-host copy of that table and a stream sync before every launch, so
+    // it stays a caller contract (ALMIOPEN-3361).
     const unsigned int qTiles = (params.seqLenQ + params.tileSizeQo - 1U) / params.tileSizeQo;
 
     unsigned int gdx = (qTiles + tgDiv - 1U) / tgDiv;

@@ -52,8 +52,16 @@ inline fmha_fwd_v3_args buildFwdKernelArgs(const SdpaFwdParams& params,
 
     // Q dimensions and strides (element strides converted to byte strides).
     // Group mode passes hipDNN's S_q (the maximum per-batch Q length), not AITER's packed
-    // total_q; the kernel only needs an upper bound on each batch's length. Precondition,
-    // not checked: S_q >= every per-batch Q length (see computeFwdLaunchParams).
+    // total_q. Most group kernels (gfx942 hd128 and hd192x128 no-mask, gfx942 hd128 causal,
+    // and by disassembly the gfx950 bf16 hd256 group and causal group kernels) overwrite
+    // s_seq_len with the per-batch length from the seqstart table before using it; the
+    // hd256 pair only sizes provisional buffer descriptors from it and takes its tile
+    // index straight from blockIdx.z. The gfx942 hd192x128 causal group kernel does NOT:
+    // it derives its tile index as ceil(s_seq_len / 128) - 1 - blockIdx.z, so s_seq_len
+    // MUST come from the same value as the grid's Q-tile count (computeFwdLaunchParams
+    // uses seqLenQ for both). Pinned by TestSdpaFwdPlanGridMath.
+    // GroupGridDimZMatchesCeilOfKernelArgSeqLenForEveryRegistryRow. Precondition, not
+    // checked: S_q >= every per-batch Q length (see computeFwdLaunchParams).
     args.s_seq_len = params.seqLenQ;
     args.s_Seqs = params.qStrideSeq * inBpe;
     args.s_Ts = params.tileSizeQo * params.qStrideRow * inBpe;
@@ -74,7 +82,10 @@ inline fmha_fwd_v3_args buildFwdKernelArgs(const SdpaFwdParams& params,
     args.s_lse = params.lseUid ? 1 : 0;
 
     // KV dimensions. Group mode passes hipDNN's S_kv (the maximum per-batch KV length),
-    // not a packed total. Precondition, not checked: S_kv >= every per-batch KV length,
+    // not a packed total. The group kernels disassembled (gfx942 hd128 no-mask and
+    // hd192x128 causal, gfx950 hd256 and hd256 causal) overwrite s_kv_seq_len with the per-batch
+    // KV length from the seqstart table before using it, so unlike s_seq_len it is not
+    // coupled to the grid. Precondition, not checked: S_kv >= every per-batch KV length,
     // i.e. max_b(kvOffset[b+1] - kvOffset[b]), or max_b(cuSeqLenKv[b+1] - cuSeqLenKv[b])
     // when the graph has cu_seq_len_kv.
     args.s_kv_seq_len = params.seqLenKv;
