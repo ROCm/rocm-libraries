@@ -208,7 +208,7 @@ struct rocfft_field_t
      * interleaved fields convert to each other.
      *
      * @param[in] placement Intended placement of each brick's results. For
-     * out-of-place transforms, the returned bricks have contiguous layouts.
+     * out-of-place transforms, the returned bricks have contiguous layouts with zero offsets.
      * @param[in] other_innermost_length_is_odd Whether the returned field's
      * innermost length is odd. Only used when converting Hermitian interleaved
      * to real.

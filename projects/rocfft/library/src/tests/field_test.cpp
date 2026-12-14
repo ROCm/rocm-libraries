@@ -585,12 +585,19 @@ TEST_F(field_test, counterpart_field_types)
         const bool odd       = lengths.front() % 2 != 0;
         for(const auto& [source, target] : cases)
         {
-            const auto bricks
+            auto bricks
                 = random_bricks(source == HI || source == HP ? hermitian : lengths,
                                 1,
                                 false,
                                 source == R ? brick_layout::padded_real : brick_layout::packed);
-            const rocfft_field_t field(bricks, source, precision);
+            for(auto& brick : bricks)
+            {
+                const std::array<size_t, 2> offsets
+                    = {2 * uniform(0, 5), array_type_is_planar(source) ? uniform(0, 5) : 0};
+                brick.layout = data_set_test_access::with_type(
+                    std::move(brick.layout), source, precision, offsets);
+            }
+            const rocfft_field_t field(bricks);
             ASSERT_TRUE(field.has_undistributed_length_axes());
             for(auto placement : {rocfft_placement_inplace, rocfft_placement_notinplace})
             {
@@ -619,6 +626,7 @@ TEST_F(field_test, counterpart_field_types)
                     {
                         EXPECT_EQ(brick.layout.strides_and_distances(),
                                   brick.layout.contiguous_strides_and_distances());
+                        EXPECT_EQ(brick.layout.get_offsets(), (std::array<size_t, 2>{0, 0}));
                     }
                 }
             }

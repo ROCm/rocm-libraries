@@ -309,19 +309,17 @@ try
         // -------------------------------
         // Set/Reset description's members
         // -------------------------------
-        // array type and offsets (0 if unspecified; offsets[1] only kept for planar types)
-        std::array<size_t, 2> io_offsets = {0, 0};
+        // Reset everything first, then apply array type, offsets, strides and distance
+        // (implicit default strides/distances are resolved at plan creation if unset).
+        desc_io_layout.clear();
+        desc_io_layout.set_array_type(user_io_array_type);
         if(user_io_offsets != nullptr)
         {
-            io_offsets[0] = user_io_offsets[0];
             if(array_type_is_planar(user_io_array_type))
-                io_offsets[1] = user_io_offsets[1];
+                desc_io_layout.set_offsets({user_io_offsets[0], user_io_offsets[1]});
+            else
+                desc_io_layout.set_offset(user_io_offsets[0]);
         }
-        desc_io_layout.set_array_type_and_offsets(user_io_array_type, io_offsets);
-        // layout parameters: implicit default strides (resp. distances) to be determined
-        // at plan creation if strides are unspecified here (resp. distances are 0).
-        // NB: clear() leaves the array type, offsets (and precision) untouched.
-        desc_io_layout.clear();
         if(user_io_strides)
         {
             desc_io_layout.len_axes.resize(user_io_strides_sz);
@@ -574,14 +572,6 @@ std::vector<size_t> rocfft_plan_t::get_user_facing_lengths() const
     return desc.output_layout.lengths();
 }
 
-// offsets of both planes of `data_set`, 0 for the second plane of non-planar data sets
-static std::vector<size_t> plane_offsets(const data_set_t& data_set)
-{
-    if(data_set.num_planes() == 1)
-        return {data_set.get_offset(), 0};
-    return {data_set.get_offset(data_part::REAL), data_set.get_offset(data_part::IMAGINARY)};
-}
-
 std::string rocfft_bench_command(const rocfft_plan& plan)
 {
     rocfft_params params;
@@ -604,8 +594,10 @@ std::string rocfft_bench_command(const rocfft_plan& plan)
     params.istride.assign(istrides.rbegin(), istrides.rend());
     params.ostride.assign(ostrides.rbegin(), ostrides.rend());
     // copy offsets
-    params.ioffset = plane_offsets(plan->desc.input_layout);
-    params.ooffset = plane_offsets(plan->desc.output_layout);
+    const auto ioffsets = plan->desc.input_layout.get_offsets();
+    const auto ooffsets = plan->desc.output_layout.get_offsets();
+    params.ioffset.assign(ioffsets.begin(), ioffsets.end());
+    params.ooffset.assign(ooffsets.begin(), ooffsets.end());
     // fields:
     auto copy_fields_to_params
         = [&](std::vector<fft_params::fft_field>& dest, const std::vector<rocfft_field_t>& src) {
@@ -972,11 +964,13 @@ rocfft_status
             throw std::logic_error(ROCFFT_CURRENT_FUNCTION
                                    + " detected an unexpected batch rank in a plan description");
         }
+        const auto current_offsets = io_layout.offsets;
         io_layout.full_range_reset(io_lengths,
                                    current_strides /* default strides set if empty */,
                                    {number_of_transforms},
                                    current_distances /* default distances if empty */,
-                                   is_real_domain && placement == rocfft_placement_inplace);
+                                   is_real_domain && placement == rocfft_placement_inplace,
+                                   current_offsets);
         io_layout.set_precision(precision);
     }
     // -------------------------------------------
@@ -1000,15 +994,13 @@ rocfft_status
             {
             case rocfft_transform_type_complex_forward:
             case rocfft_transform_type_complex_inverse:
-                io_layout.set_array_type_and_offsets(rocfft_array_type_complex_interleaved,
-                                                     io_layout.offsets);
+                io_layout.set_array_type(rocfft_array_type_complex_interleaved);
                 break;
             case rocfft_transform_type_real_forward:
             case rocfft_transform_type_real_inverse:
-                io_layout.set_array_type_and_offsets(is_real_domain(dft_type, io)
-                                                         ? rocfft_array_type_real
-                                                         : rocfft_array_type_hermitian_interleaved,
-                                                     io_layout.offsets);
+                io_layout.set_array_type(is_real_domain(dft_type, io)
+                                             ? rocfft_array_type_real
+                                             : rocfft_array_type_hermitian_interleaved);
                 break;
             default:
                 throw std::invalid_argument("Unexpected type of transform given to "
@@ -1053,7 +1045,7 @@ rocfft_status
                     = io == io_data_label::INPUT ? single_dev_ifield : single_dev_ofield;
                 // brick offsets remain 0 (offsets are a property of the I/O data sets)
                 auto brick_layout = expected_full_range;
-                brick_layout.set_array_type_and_offsets(brick_layout.get_array_type(), {0, 0});
+                brick_layout.set_offsets({0, 0});
                 std::vector<rocfft_brick_t> single_dev_io_field_bricks(
                     1, {brick_layout, get_current_location()});
                 single_dev_io_field
@@ -1209,7 +1201,7 @@ rocfft_status
         if(!io_fields.empty())
             continue; // offsets are ignored if fields are used
         const auto& io_layout = io == io_data_label::INPUT ? input_layout : output_layout;
-        for(const auto offset : plane_offsets(io_layout))
+        for(const auto offset : io_layout.get_offsets())
         {
             if(offset != 0)
             {
@@ -1324,20 +1316,8 @@ rocfft_status
             if(*expected_out_layout != out_layout)
                 throw std::runtime_error("Undistributed input and output layout are not compatible "
                                          "for single-device in-place transforms.");
-            // Offsets are compared above (all planes; real == 2 * hermitian for real
-            // transforms) unless they're ignored for fields. If input (resp. output) is a
-            // lone-brick field while output (resp. input) has no field set, the input
-            // (resp. output) offset values will be ignored and nonzero offset values on
-            // output (resp. input) cannot be accepted (note: planar array types not
-            // supported if any I/O field is set)
-            if((inFields.empty() && input_layout.get_offset() != 0 && !outFields.empty())
-               || (outFields.empty() && output_layout.get_offset() != 0 && !inFields.empty()))
-            {
-                // NB: unreachable while non-zero offsets are rejected above (AIFFT-549)
-                throw std::runtime_error("Nonzero input (resp. output) offset values cannot be "
-                                         "used for in-place operations if the output (resp. input) "
-                                         "layout is dictated by a lone-brick field.");
-            }
+            // Note: the comparison above also rejects a non-zero offset on one side when the
+            // other side's layout is dictated by a lone-brick field (whose brick offsets are 0).
         }
         //else
         //{
@@ -1621,7 +1601,7 @@ std::vector<size_t>
                                        input_buffers[b_idx],
                                        0 /* : srcOffset */,
                                        ibrick.layout.offset_in(single_dev_input_layout),
-                                       ibrick.layout.buffer_element_count()});
+                                       ibrick.layout.inbuffer_span()});
         }
         gather_plan_items.push_back(AddMultiPlanItem(std::move(gather_node), {}));
     }
@@ -1777,7 +1757,7 @@ std::vector<size_t> rocfft_plan_t::CreateOutputScatteringItemsIfNeeded(
                                         output_buffers[b_idx],
                                         obrick.layout.offset_in(single_dev_output_layout),
                                         0 /* : destOffset*/,
-                                        obrick.layout.buffer_element_count()});
+                                        obrick.layout.inbuffer_span()});
         }
         scatter_plan_items.push_back(AddMultiPlanItem(std::move(scatter_node), {}));
     }
@@ -4963,13 +4943,13 @@ try
     rocfft_cout << "batch size: " << plan->desc.batch() << std::endl;
     rocfft_cout << std::endl;
 
-    const auto ioffsets = plane_offsets(plan->desc.input_layout);
+    const auto ioffsets = plan->desc.input_layout.get_offsets();
     rocfft_cout << "input offset: " << ioffsets[0];
     if(plan->desc.input_layout.num_planes() == 2)
         rocfft_cout << ", " << ioffsets[1];
     rocfft_cout << std::endl;
 
-    const auto ooffsets = plane_offsets(plan->desc.output_layout);
+    const auto ooffsets = plan->desc.output_layout.get_offsets();
     rocfft_cout << "output offset: " << ooffsets[0];
     if(plan->desc.output_layout.num_planes() == 2)
         rocfft_cout << ", " << ooffsets[1];

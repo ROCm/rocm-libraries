@@ -469,8 +469,7 @@ struct NodeMetaData
         auto ret = io == io_data_label::INPUT
                        ? data_set_t::full_range(length, inStride, batch, iDist)
                        : data_set_t::full_range(outputLength, outStride, batch, oDist);
-        ret.set_array_type_and_offsets(io == io_data_label::INPUT ? inArrayType : outArrayType,
-                                       {0, 0});
+        ret.set_array_type(io == io_data_label::INPUT ? inArrayType : outArrayType);
         ret.set_precision(precision);
         return ret;
     };
