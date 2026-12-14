@@ -100,7 +100,10 @@ constexpr int kMaxSegmentHops = 1;
 /// A name only has to be unique within the function: each kernel is assembled
 /// on its own, as the fixed names the generator already emits (label_GSU_1,
 /// label_openLoopL) assume.
-thread_local unsigned tLabelSerial = 0;
+unsigned& labelSerial() {
+    static thread_local unsigned serial = 0;
+    return serial;
+}
 
 /// The serial in a label this pass named, or nothing for any other label.
 std::optional<unsigned> labelSerialOf(std::string_view label) {
@@ -136,11 +139,11 @@ void resetLabelSerial(Function& func) {
             if (const auto* labelData = inst->getModifier<LabelData>()) note(labelData->label);
         }
     }
-    tLabelSerial = next;
+    labelSerial() = next;
 }
 
 std::string nextLabelSerial() {
-    return std::to_string(tLabelSerial++);
+    return std::to_string(labelSerial()++);
 }
 
 /// An SGPR identified only by its `.set` symbol. The index is a placeholder
