@@ -32,11 +32,12 @@ struct ConvFwdBiasResAddActivConfig
     int64_t outputChannels{0};
     int64_t yUid{0};
     std::vector<int64_t> yDims;
+    float alpha2{1.0f};
 };
 
-// Resolves a 4-node ConvFwd + Add(z) + Add(bias) + ReLU (either ADD order) graph to the
-// configuration needed by MiopenConvFwdBiasResAddActivPlan. Throws
-// HipdnnPluginException(HIPDNN_PLUGIN_STATUS_BAD_PARAM) naming the reason when the graph is not
+// Resolves a 4-node ConvFwd + Add(z) + Add(bias) + ReLU (either ADD order, alpha2 = 1.0) or
+// 5-node ConvFwd + Mul(z, constant alpha2) + Add + Add(bias) + ReLU (either ADD order, any valid
+// DAG order) graph to the configuration needed by MiopenConvFwdBiasResAddActivPlan. Throws
 // supported. Does not look at is_override_shape_enabled; the plan builder declines that first.
 ConvFwdBiasResAddActivConfig
     resolve(const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& opGraph);

@@ -288,6 +288,87 @@ TEST(TestGpuPointwisePlanBuilder, ModesWithoutAKernelAreDeclinedWhateverTheDataT
     }
 }
 
+TEST(TestGpuPointwisePlanBuilder, IsNotApplicableForPassByValueOperand)
+{
+    const GpuPointwisePlanBuilder patient;
+    const auto strides = generateStrides(DIMS);
+    const std::vector<int64_t> scalarDims = {1};
+    const std::vector<int64_t> scalarStrides = {1};
+
+    const auto buildMulWithScalar = [&](bool isRuntimePbv, bool hasBakedValue) {
+        flatbuffers::FlatBufferBuilder builder;
+        std::vector<flatbuffers::Offset<TensorAttributes>> tensors;
+        tensors.push_back(CreateTensorAttributesDirect(builder,
+                                                       IN_0_UID,
+                                                       "in_0",
+                                                       DataType::FLOAT,
+                                                       &strides,
+                                                       &DIMS,
+                                                       false,
+                                                       TensorValue::NONE,
+                                                       0,
+                                                       false));
+        tensors.push_back(CreateTensorAttributesDirect(builder,
+                                                       OUT_UID,
+                                                       "out_0",
+                                                       DataType::FLOAT,
+                                                       &strides,
+                                                       &DIMS,
+                                                       false,
+                                                       TensorValue::NONE,
+                                                       0,
+                                                       false));
+        TensorValue valType = TensorValue::NONE;
+        flatbuffers::Offset<void> valOffset = 0;
+        if(hasBakedValue)
+        {
+            valType = TensorValue::Float32Value;
+            valOffset = builder.CreateStruct(Float32Value(0.5f)).Union();
+        }
+        tensors.push_back(CreateTensorAttributesDirect(builder,
+                                                       IN_1_UID,
+                                                       "in_1",
+                                                       DataType::FLOAT,
+                                                       &scalarStrides,
+                                                       &scalarDims,
+                                                       false,
+                                                       valType,
+                                                       valOffset,
+                                                       isRuntimePbv));
+
+        const auto pwAttrs = CreatePointwiseAttributes(builder,
+                                                       PointwiseMode::MUL,
+                                                       flatbuffers::nullopt,
+                                                       flatbuffers::nullopt,
+                                                       flatbuffers::nullopt,
+                                                       flatbuffers::nullopt,
+                                                       IN_0_UID,
+                                                       IN_1_UID,
+                                                       flatbuffers::nullopt,
+                                                       OUT_UID);
+        const std::vector<flatbuffers::Offset<Node>> nodes = {
+            CreateNodeDirect(builder,
+                             "mul",
+                             DataType::FLOAT,
+                             NodeAttributes::PointwiseAttributes,
+                             pwAttrs.Union()),
+        };
+        builder.Finish(CreateGraphDirect(builder,
+                                         "MulPbvGraph",
+                                         DataType::FLOAT,
+                                         DataType::FLOAT,
+                                         DataType::FLOAT,
+                                         &tensors,
+                                         &nodes));
+        return builder;
+    };
+
+    // Compile-time baked constant (is_runtime_pass_by_value = false, value_type = Float32Value)
+    EXPECT_FALSE(isApplicable(patient, buildMulWithScalar(false, true)));
+    // Pure runtime pass-by-value (is_runtime_pass_by_value = true, value_type = NONE)
+    EXPECT_FALSE(isApplicable(patient, buildMulWithScalar(true, false)));
+}
+
 TEST(TestGpuPointwisePlanBuilder, ComparisonRequiresBooleanOutput)
 {
     const GpuPointwisePlanBuilder patient;

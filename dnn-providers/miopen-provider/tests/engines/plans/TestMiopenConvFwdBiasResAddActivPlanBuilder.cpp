@@ -53,6 +53,14 @@ TEST(TestMiopenConvFwdBiasResAddActivPlanBuilder, IsGraphApplicableAcceptsValidA
         const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
         EXPECT_FALSE(MiopenConvFwdBiasResAddActivPlanBuilder::isGraphApplicable(graph));
     }
+
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.initScaledResidualDefaults();
+        const auto fbb = createConvFwdBiasResAddActivGraph(spec);
+        const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
+        EXPECT_TRUE(MiopenConvFwdBiasResAddActivPlanBuilder::isGraphApplicable(graph));
+    }
 }
 
 TEST(TestMiopenConvFwdBiasResAddActivPlanBuilder, IsGraphApplicableDeclinesOverrideShape)
@@ -72,6 +80,13 @@ TEST(TestMiopenConvFwdBiasResAddActivPlanBuilder, NoCollisionWithConvFwdBiasActi
 
     EXPECT_TRUE(MiopenConvFwdBiasResAddActivPlanBuilder::isGraphApplicable(graph));
     EXPECT_FALSE(MiopenConvFwdBiasActivPlanBuilder::isGraphApplicable(graph));
+
+    ConvFwdBiasResAddActivGraphSpec scaledSpec;
+    scaledSpec.initScaledResidualDefaults();
+    const auto scaledFbb = createConvFwdBiasResAddActivGraph(scaledSpec);
+    const GraphWrapper scaledGraph(scaledFbb.GetBufferPointer(), scaledFbb.GetSize());
+    EXPECT_TRUE(MiopenConvFwdBiasResAddActivPlanBuilder::isGraphApplicable(scaledGraph));
+    EXPECT_FALSE(MiopenConvFwdBiasActivPlanBuilder::isGraphApplicable(scaledGraph));
 }
 
 TEST(TestMiopenConvFwdBiasResAddActivPlanBuilder, GetMaxWorkspaceSizeReturnsZeroOrThrowsBadParam)
@@ -82,6 +97,14 @@ TEST(TestMiopenConvFwdBiasResAddActivPlanBuilder, GetMaxWorkspaceSizeReturnsZero
 
     {
         const ConvFwdBiasResAddActivGraphSpec spec;
+        const auto fbb = createConvFwdBiasResAddActivGraph(spec);
+        const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
+        EXPECT_EQ(builder.getMaxWorkspaceSize(dummyHandle, graph, settings), 0u);
+    }
+
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.initScaledResidualDefaults();
         const auto fbb = createConvFwdBiasResAddActivGraph(spec);
         const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
         EXPECT_EQ(builder.getMaxWorkspaceSize(dummyHandle, graph, settings), 0u);
@@ -110,6 +133,18 @@ TEST(TestMiopenConvFwdBiasResAddActivPlanBuilder, BuildPlanCreatesZeroWorkspaceP
 
     {
         const ConvFwdBiasResAddActivGraphSpec spec;
+        const auto fbb = createConvFwdBiasResAddActivGraph(spec);
+        const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
+
+        HipdnnMiopenContext context;
+        ASSERT_NO_THROW(builder.buildPlan(dummyHandle, graph, engineConfig, context));
+        ASSERT_TRUE(context.hasValidPlan());
+        EXPECT_EQ(context.plan().getWorkspaceSize(dummyHandle), 0u);
+    }
+
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.initScaledResidualDefaults();
         const auto fbb = createConvFwdBiasResAddActivGraph(spec);
         const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
 
@@ -169,6 +204,25 @@ protected:
 TEST_F(TestGpuMiopenConvFwdBiasResAddActivPlanBuilder, DeterministicEngineDeclinesFourNodeGraph)
 {
     const ConvFwdBiasResAddActivGraphSpec spec;
+    const auto fbb = createConvFwdBiasResAddActivGraph(spec);
+    const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
+
+    MiopenContainer container;
+    auto& engineManager = container.getEngineManager();
+    const auto applicableIds = engineManager.getApplicableEngineIds(*_handle, graph);
+
+    const bool hasDeterministic
+        = std::find(applicableIds.begin(),
+                    applicableIds.end(),
+                    hipdnn_data_sdk::utilities::MIOPEN_ENGINE_DETERMINISTIC_ID)
+          != applicableIds.end();
+    EXPECT_FALSE(hasDeterministic);
+}
+
+TEST_F(TestGpuMiopenConvFwdBiasResAddActivPlanBuilder, DeterministicEngineDeclinesFiveNodeGraph)
+{
+    ConvFwdBiasResAddActivGraphSpec spec;
+    spec.initScaledResidualDefaults();
     const auto fbb = createConvFwdBiasResAddActivGraph(spec);
     const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
 

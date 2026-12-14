@@ -77,14 +77,14 @@ The following table lists all operations currently supported in hipDNN:
 
 ### Convolution Forward + Residual Add + Bias + ReLU
 - 4-node graph: `ConvolutionFwd -> ADD(z) -> ADD(bias) -> RELU_FWD` or `ConvolutionFwd -> ADD(bias) -> ADD(z) -> RELU_FWD` (both ADD orders supported, with implicit unit scales `alpha1 = alpha2 = 1.0`).
+- 5-node scaled residual graph: `ConvolutionFwd -> MUL(z, alpha2) -> ADD -> ADD(bias) -> RELU_FWD` (either ADD order, commutative `MUL`/`ADD` operand slots, any valid topological node order), where `alpha1 = 1.0` and `alpha2` is a compile-time constant scalar (`FLOAT`, `HALF`, `BFP16`, or finite `DOUBLE` within float range; `alpha2` dtype may differ from IO dtype).
 - Default (non-deterministic) engine only (`MIOPEN_ENGINE`); declined by `MIOPEN_ENGINE_DETERMINISTIC`.
 - Layout: 3D canonical packed `NDHWC` only (`x`, `w`, `z`, `y`); 2D `NHWC` is declined due to a known MIOpen limitation.
-- Data types: `FP16`, `BFP16`, `FP32` on supported CDNA architectures (`gfx908`, `gfx942`, `gfx950`); `FP16` and `BFP16` on supported RDNA architectures (FP32 requires CDNA). All external tensors (`x`, `w`, `z`, `bias`, `y`) share one data type; virtual intermediates use `FP32` or the IO data type.
-- Compute types: `FP32` on Convolution Forward and ReLU; `FP32` or IO data type on both ADD nodes.
+- Data types: `FP16`, `BFP16`, `FP32` on supported CDNA architectures (`gfx908`, `gfx942`, `gfx950`); `FP16` and `BFP16` on supported RDNA architectures (FP32 requires CDNA). All external tensor buffers (`x`, `w`, `z`, `bias`, `y`) share one data type; virtual intermediates use `FP32` or the IO data type.
+- Compute types: `FP32` on Convolution Forward and ReLU; `FP32` or IO data type on both ADD nodes and the optional MUL node.
 - Activation: plain `RELU_FWD` only (no upper clip, non-zero lower clip, or leaky slope).
 - Bias operand: per-channel `[1, K, 1, 1, 1]` (or right-aligned lower-rank `[K, 1, 1, 1]`) with unit channel stride when `K > 1`.
-- Size limits: positive `int32_t`-bounded dims/strides, fewer than `2^31` elements per tensor, and at most 2 GiB per external tensor. Pass-by-value, ragged, and override-shape graphs are declined.
-
+- Size limits: positive `int32_t`-bounded dims/strides, fewer than `2^31` elements per tensor, and at most 2 GiB per external tensor. Runtime pass-by-value, non-`alpha2` pass-by-value, ragged, and override-shape graphs are declined.
 ## Operation Notes
 
 > [!NOTE]
@@ -111,8 +111,7 @@ The following table lists all operations currently supported in hipDNN:
 >   - **Batchnorm Inference + DReLU + Backward:** Combines batchnorm inference, activation backward (DReLU), and batchnorm backward
 >   - **Batchnorm Training + Activation:** Combines batchnorm training with forward activation
 >   - **Convolution Forward + (Bias) + Activation:** Combines convolution forward, optional bias addition, and forward activation
->   - **Convolution Forward + Residual Add + Bias + ReLU:** Combines 3D NDHWC convolution forward, residual tensor addition, per-channel bias addition (either ADD order), and plain ReLU activation
-
+>   - **Convolution Forward + Residual Add + Bias + ReLU:** Combines 3D NDHWC convolution forward, optional compile-time scalar residual scaling (`MUL(z, alpha2)`), residual tensor addition, per-channel bias addition (either ADD order), and plain ReLU activation
 > [!NOTE]
 > **Activation Functions (fused):** Supports ReLU, Clipped ReLU (with configurable upper clip), and CLAMP (with a configurable lower clip and an optional upper clip; a batchnorm fusion needs the upper clip, see the ReLU parameters note below). Leaky ReLU (non-zero `relu_lower_clip_slope`), Sigmoid and Tanh are **not** supported when fused onto a producer op; use a standalone activation node for those.
 

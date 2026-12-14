@@ -31,6 +31,9 @@ struct TensorSpec
     bool nullDims{false};
     bool nullStrides{false};
     bool passByValue{false};
+    bool runtimePassByValue{false};
+    std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorValue> valueTypeOverride;
+    double scalarValue{1.0};
     std::optional<int64_t> raggedOffsetUid;
 
     TensorSpec(int64_t tensorUid,
@@ -59,6 +62,8 @@ struct ConvFwdBiasResAddActivGraphSpec
     static constexpr int64_t T1_UID = 6;
     static constexpr int64_t T2_UID = 7;
     static constexpr int64_t Y_UID = 8;
+    static constexpr int64_t ALPHA2_UID = 9;
+    static constexpr int64_t SCALED_Z_UID = 10;
 
     TensorSpec x{X_UID, "x", hipdnn_flatbuffers_sdk::data_objects::DataType::HALF, {1, 4, 2, 2, 2}};
     TensorSpec w{W_UID, "w", hipdnn_flatbuffers_sdk::data_objects::DataType::HALF, {4, 4, 1, 1, 1}};
@@ -84,6 +89,18 @@ struct ConvFwdBiasResAddActivGraphSpec
                   std::nullopt,
                   true};
     TensorSpec y{Y_UID, "y", hipdnn_flatbuffers_sdk::data_objects::DataType::HALF, {1, 4, 2, 2, 2}};
+    TensorSpec alpha2{ALPHA2_UID,
+                      "alpha2",
+                      hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
+                      {1},
+                      std::vector<int64_t>{1},
+                      false};
+    TensorSpec scaledZ{SCALED_Z_UID,
+                       "scaled_z",
+                       hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
+                       {1, 4, 2, 2, 2},
+                       std::nullopt,
+                       true};
 
     // Convolution attributes
     std::vector<int64_t> prePadding{0, 0, 0};
@@ -93,10 +110,27 @@ struct ConvFwdBiasResAddActivGraphSpec
     hipdnn_flatbuffers_sdk::data_objects::ConvMode convMode{
         hipdnn_flatbuffers_sdk::data_objects::ConvMode::CROSS_CORRELATION};
 
-    // ADD ordering & operand slots
-    bool biasFirst{false}; // false: Conv -> ADD(z) -> ADD(bias) -> ReLU; true: bias then z
+    enum class MulPosition
+    {
+        BEFORE_CONV,
+        AFTER_CONV,
+        AFTER_ADD1,
+    };
+
+    // 5-node scaled residual & ADD ordering / operand slots
+    bool enableResidualScale{false};
+    MulPosition mulPosition{MulPosition::AFTER_CONV};
+    bool mulScalarIn0{false}; // false: MUL(z, alpha2); true: MUL(alpha2, z)
+    bool biasFirst{false}; // false: Conv -> ADD(z/scaled_z) -> ADD(bias) -> ReLU; true: bias then z
     bool add1PrevIn1{false}; // false: in_0 = convY, in_1 = ext1; true: swapped
     bool add2PrevIn1{false}; // false: in_0 = t1, in_1 = ext2; true: swapped
+
+    // Optional edge overrides for negative tests
+    std::optional<int64_t> mulIn0Override;
+    std::optional<int64_t> mulIn1Override;
+    bool mulOmitIn1{false};
+    std::optional<int64_t> mulIn2;
+    std::optional<int64_t> mulOutOverride;
 
     // Optional edge overrides for negative tests
     std::optional<int64_t> add1In0Override;
@@ -118,10 +152,14 @@ struct ConvFwdBiasResAddActivGraphSpec
         hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::ADD};
     hipdnn_flatbuffers_sdk::data_objects::PointwiseMode add2Op{
         hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::ADD};
+    hipdnn_flatbuffers_sdk::data_objects::PointwiseMode mulOp{
+        hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::MUL};
     hipdnn_flatbuffers_sdk::data_objects::PointwiseMode activOp{
         hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::RELU_FWD};
 
     hipdnn_flatbuffers_sdk::data_objects::DataType convComputeType{
+        hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT};
+    hipdnn_flatbuffers_sdk::data_objects::DataType mulComputeType{
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT};
     hipdnn_flatbuffers_sdk::data_objects::DataType add1ComputeType{
         hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT};
@@ -140,6 +178,13 @@ struct ConvFwdBiasResAddActivGraphSpec
 
     // Graph-level flags
     bool overrideShapeEnabled{false};
+
+    void initScaledResidualDefaults()
+    {
+        enableResidualScale = true;
+        alpha2.passByValue = true;
+        alpha2.scalarValue = 0.5;
+    }
 
     void setIoDataType(hipdnn_flatbuffers_sdk::data_objects::DataType dt)
     {
@@ -184,11 +229,60 @@ inline flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::TensorAttribute
 
     TensorValue valueType = TensorValue::NONE;
     flatbuffers::Offset<void> valueOffset = 0;
-    if(spec.passByValue)
+    if(spec.passByValue || spec.valueTypeOverride.has_value())
     {
-        valueType = TensorValue::Float32Value;
-        const Float32Value scalar(1.0f);
-        valueOffset = builder.CreateStruct(scalar).Union();
+        if(spec.valueTypeOverride.has_value())
+        {
+            valueType = *spec.valueTypeOverride;
+        }
+        else
+        {
+            switch(spec.dataType)
+            {
+            case DataType::DOUBLE:
+                valueType = TensorValue::Float64Value;
+                break;
+            case DataType::HALF:
+                valueType = TensorValue::Float16Value;
+                break;
+            case DataType::BFLOAT16:
+                valueType = TensorValue::BFloat16Value;
+                break;
+            case DataType::INT32:
+                valueType = TensorValue::Int32Value;
+                break;
+            case DataType::FLOAT:
+            default:
+                valueType = TensorValue::Float32Value;
+                break;
+            }
+        }
+
+        switch(valueType)
+        {
+        case TensorValue::Float64Value:
+            valueOffset = builder.CreateStruct(Float64Value(spec.scalarValue)).Union();
+            break;
+        case TensorValue::Float16Value:
+            valueOffset
+                = builder.CreateStruct(Float16Value(static_cast<float>(spec.scalarValue))).Union();
+            break;
+        case TensorValue::BFloat16Value:
+            valueOffset
+                = builder.CreateStruct(BFloat16Value(static_cast<float>(spec.scalarValue))).Union();
+            break;
+        case TensorValue::Int32Value:
+            valueOffset
+                = builder.CreateStruct(Int32Value(static_cast<int32_t>(spec.scalarValue))).Union();
+            break;
+        case TensorValue::Float32Value:
+            valueOffset
+                = builder.CreateStruct(Float32Value(static_cast<float>(spec.scalarValue))).Union();
+            break;
+        case TensorValue::NONE:
+        default:
+            break;
+        }
     }
 
     return CreateTensorAttributes(builder,
@@ -200,7 +294,7 @@ inline flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::TensorAttribute
                                   spec.isVirtual,
                                   valueType,
                                   valueOffset,
-                                  false,
+                                  spec.runtimePassByValue,
                                   spec.raggedOffsetUid);
 }
 
@@ -220,6 +314,11 @@ inline flatbuffers::FlatBufferBuilder
     tensors.push_back(buildTensorAttr(builder, spec.t1));
     tensors.push_back(buildTensorAttr(builder, spec.t2));
     tensors.push_back(buildTensorAttr(builder, spec.y));
+    if(spec.enableResidualScale)
+    {
+        tensors.push_back(buildTensorAttr(builder, spec.alpha2));
+        tensors.push_back(buildTensorAttr(builder, spec.scaledZ));
+    }
 
     // Node 0: ConvolutionFwd
     const auto convAttr = CreateConvolutionFwdAttributesDirect(builder,
@@ -238,7 +337,8 @@ inline flatbuffers::FlatBufferBuilder
                                            convAttr.Union());
 
     // Node 1: first ADD
-    const int64_t ext1Uid = spec.biasFirst ? spec.bias.uid : spec.z.uid;
+    const int64_t residualOrScaledUid = spec.enableResidualScale ? spec.scaledZ.uid : spec.z.uid;
+    const int64_t ext1Uid = spec.biasFirst ? spec.bias.uid : residualOrScaledUid;
     const int64_t defaultAdd1In0 = spec.add1PrevIn1 ? ext1Uid : spec.convY.uid;
     const int64_t defaultAdd1In1 = spec.add1PrevIn1 ? spec.convY.uid : ext1Uid;
     const int64_t add1In0 = spec.add1In0Override.value_or(defaultAdd1In0);
@@ -264,7 +364,7 @@ inline flatbuffers::FlatBufferBuilder
                                            add1Attr.Union());
 
     // Node 2: second ADD
-    const int64_t ext2Uid = spec.biasFirst ? spec.z.uid : spec.bias.uid;
+    const int64_t ext2Uid = spec.biasFirst ? residualOrScaledUid : spec.bias.uid;
     const int64_t defaultAdd2In0 = spec.add2PrevIn1 ? ext2Uid : spec.t1.uid;
     const int64_t defaultAdd2In1 = spec.add2PrevIn1 ? spec.t1.uid : ext2Uid;
     const int64_t add2In0 = spec.add2In0Override.value_or(defaultAdd2In0);
@@ -309,7 +409,49 @@ inline flatbuffers::FlatBufferBuilder
                                             NodeAttributes::PointwiseAttributes,
                                             activAttr.Union());
 
-    const std::vector<flatbuffers::Offset<Node>> nodes = {convNode, add1Node, add2Node, activNode};
+    std::vector<flatbuffers::Offset<Node>> nodes;
+    if(spec.enableResidualScale)
+    {
+        const int64_t defaultMulIn0 = spec.mulScalarIn0 ? spec.alpha2.uid : spec.z.uid;
+        const int64_t defaultMulIn1 = spec.mulScalarIn0 ? spec.z.uid : spec.alpha2.uid;
+        const int64_t mulIn0 = spec.mulIn0Override.value_or(defaultMulIn0);
+        const flatbuffers::Optional<int64_t> mulIn1
+            = spec.mulOmitIn1
+                  ? flatbuffers::nullopt
+                  : flatbuffers::Optional<int64_t>(spec.mulIn1Override.value_or(defaultMulIn1));
+        const auto mulAttr
+            = CreatePointwiseAttributes(builder,
+                                        spec.mulOp,
+                                        flatbuffers::nullopt,
+                                        flatbuffers::nullopt,
+                                        flatbuffers::nullopt,
+                                        flatbuffers::nullopt,
+                                        mulIn0,
+                                        mulIn1,
+                                        spec.mulIn2,
+                                        spec.mulOutOverride.value_or(spec.scaledZ.uid));
+        const auto mulNode = CreateNodeDirect(builder,
+                                              "mul_z_alpha2",
+                                              spec.mulComputeType,
+                                              NodeAttributes::PointwiseAttributes,
+                                              mulAttr.Union());
+        if(spec.mulPosition == ConvFwdBiasResAddActivGraphSpec::MulPosition::BEFORE_CONV)
+        {
+            nodes = {mulNode, convNode, add1Node, add2Node, activNode};
+        }
+        else if(spec.mulPosition == ConvFwdBiasResAddActivGraphSpec::MulPosition::AFTER_CONV)
+        {
+            nodes = {convNode, mulNode, add1Node, add2Node, activNode};
+        }
+        else
+        {
+            nodes = {convNode, add1Node, mulNode, add2Node, activNode};
+        }
+    }
+    else
+    {
+        nodes = {convNode, add1Node, add2Node, activNode};
+    }
 
     const auto graph = CreateGraphDirect(builder,
                                          "conv_fwd_bias_res_add_activ",

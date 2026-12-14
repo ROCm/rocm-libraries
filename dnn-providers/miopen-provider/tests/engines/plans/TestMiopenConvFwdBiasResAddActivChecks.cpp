@@ -13,6 +13,7 @@
 #include <hipdnn_flatbuffers_sdk/data_objects/data_types_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/pointwise_attributes_generated.h>
+#include <hipdnn_flatbuffers_sdk/data_objects/tensor_attributes_generated.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
@@ -29,6 +30,7 @@ using hipdnn_flatbuffers_sdk::data_objects::ConvMode;
 using hipdnn_flatbuffers_sdk::data_objects::DataType;
 using hipdnn_flatbuffers_sdk::data_objects::NodeAttributes;
 using hipdnn_flatbuffers_sdk::data_objects::PointwiseMode;
+using hipdnn_flatbuffers_sdk::data_objects::TensorValue;
 using hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper;
 
 namespace
@@ -196,6 +198,7 @@ TEST(TestMiopenConvFwdBiasResAddActivChecks, ResolvesAllEightAddOrderAndOperandP
                 EXPECT_EQ(config.outputChannels, 4);
                 EXPECT_EQ(config.groupCount, 1);
                 EXPECT_EQ(config.dataType, DataType::HALF);
+                EXPECT_FLOAT_EQ(config.alpha2, 1.0f);
             }
         }
     }
@@ -866,5 +869,331 @@ TEST(TestMiopenConvFwdBiasResAddActivChecks, ArchAndDataTypeSupportMatrix)
         EXPECT_FALSE(isArchAndDataTypeSupported(arch, DataType::FLOAT)) << arch;
         EXPECT_FALSE(isArchAndDataTypeSupported(arch, DataType::HALF)) << arch;
         EXPECT_FALSE(isArchAndDataTypeSupported(arch, DataType::BFLOAT16)) << arch;
+    }
+}
+
+// ============================================================================
+// 5-node scaled residual (ConvFwd + MUL(z, alpha2) + ADD + ADD + RELU_FWD)
+// ============================================================================
+
+TEST(TestMiopenConvFwdBiasResAddActivChecks, ResolvesFiveNodeScaledResidualPermutations)
+{
+    for(const auto mulPos : {ConvFwdBiasResAddActivGraphSpec::MulPosition::BEFORE_CONV,
+                             ConvFwdBiasResAddActivGraphSpec::MulPosition::AFTER_CONV,
+                             ConvFwdBiasResAddActivGraphSpec::MulPosition::AFTER_ADD1})
+    {
+        for(const bool mulScalarIn0 : {false, true})
+        {
+            for(const bool biasFirst : {false, true})
+            {
+                if(mulPos == ConvFwdBiasResAddActivGraphSpec::MulPosition::AFTER_ADD1 && !biasFirst)
+                {
+                    // AfterAdd1 places MUL after add1, which is only valid topology when add1
+                    // consumes bias rather than scaledZ.
+                    continue;
+                }
+                for(const bool add1PrevIn1 : {false, true})
+                {
+                    for(const bool add2PrevIn1 : {false, true})
+                    {
+                        ConvFwdBiasResAddActivGraphSpec spec;
+                        spec.initScaledResidualDefaults();
+                        spec.mulPosition = mulPos;
+                        spec.mulScalarIn0 = mulScalarIn0;
+                        spec.biasFirst = biasFirst;
+                        spec.add1PrevIn1 = add1PrevIn1;
+                        spec.add2PrevIn1 = add2PrevIn1;
+
+                        const auto fbb = createConvFwdBiasResAddActivGraph(spec);
+                        const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
+
+                        ASSERT_TRUE(isSupported(graph));
+                        const auto config = resolve(graph);
+                        EXPECT_EQ(config.xUid, ConvFwdBiasResAddActivGraphSpec::X_UID);
+                        EXPECT_EQ(config.wUid, ConvFwdBiasResAddActivGraphSpec::W_UID);
+                        EXPECT_EQ(config.zUid, ConvFwdBiasResAddActivGraphSpec::Z_UID);
+                        EXPECT_EQ(config.biasUid, ConvFwdBiasResAddActivGraphSpec::BIAS_UID);
+                        EXPECT_EQ(config.yUid, ConvFwdBiasResAddActivGraphSpec::Y_UID);
+                        EXPECT_FLOAT_EQ(config.alpha2, 0.5f);
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST(TestMiopenConvFwdBiasResAddActivChecks, AcceptsAlpha2TypesShapesAndValues)
+{
+    // FLOAT scalar on HALF / BFLOAT16 / FLOAT convs with negative, zero, and positive values
+    for(const DataType ioDt : {DataType::FLOAT, DataType::HALF, DataType::BFLOAT16})
+    {
+        for(const double val : {-1.5, 0.0, 0.5, 2.0})
+        {
+            ConvFwdBiasResAddActivGraphSpec spec;
+            spec.initScaledResidualDefaults();
+            spec.setIoDataType(ioDt);
+            spec.alpha2.scalarValue = val;
+
+            const auto fbb = createConvFwdBiasResAddActivGraph(spec);
+            const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
+            ASSERT_TRUE(isSupported(graph));
+            EXPECT_FLOAT_EQ(resolve(graph).alpha2, static_cast<float>(val));
+        }
+    }
+
+    // HALF, BFLOAT16, and DOUBLE compile-time constant scalars
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.initScaledResidualDefaults();
+        spec.alpha2.dataType = DataType::HALF;
+        spec.alpha2.scalarValue = 0.25;
+        const auto fbb = createConvFwdBiasResAddActivGraph(spec);
+        const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
+        ASSERT_TRUE(isSupported(graph));
+        EXPECT_FLOAT_EQ(resolve(graph).alpha2, 0.25f);
+    }
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.initScaledResidualDefaults();
+        spec.alpha2.dataType = DataType::BFLOAT16;
+        spec.alpha2.scalarValue = 0.75;
+        const auto fbb = createConvFwdBiasResAddActivGraph(spec);
+        const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
+        ASSERT_TRUE(isSupported(graph));
+        EXPECT_FLOAT_EQ(resolve(graph).alpha2, 0.75f);
+    }
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.initScaledResidualDefaults();
+        spec.alpha2.dataType = DataType::DOUBLE;
+        spec.alpha2.scalarValue = 1.25;
+        const auto fbb = createConvFwdBiasResAddActivGraph(spec);
+        const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
+        ASSERT_TRUE(isSupported(graph));
+        EXPECT_FLOAT_EQ(resolve(graph).alpha2, 1.25f);
+    }
+
+    // Scalar dims: empty {}, {1}, and {1, 1, 1, 1, 1}
+    for(const auto& dims : std::vector<std::vector<int64_t>>{{}, {1}, {1, 1, 1, 1, 1}})
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.initScaledResidualDefaults();
+        spec.alpha2.dims = dims;
+        spec.alpha2.strides = std::vector<int64_t>(dims.size(), 1);
+        const auto fbb = createConvFwdBiasResAddActivGraph(spec);
+        const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
+        EXPECT_TRUE(isSupported(graph));
+    }
+
+    // MUL compute type and scaledZ dtype in {FLOAT, ioType}
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.initScaledResidualDefaults();
+        spec.setIoDataType(DataType::HALF);
+        spec.mulComputeType = DataType::HALF;
+        spec.scaledZ.dataType = DataType::HALF;
+        const auto fbb = createConvFwdBiasResAddActivGraph(spec);
+        const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
+        EXPECT_TRUE(isSupported(graph));
+    }
+}
+
+TEST(TestMiopenConvFwdBiasResAddActivChecks, DeclinesInvalidFiveNodeAlpha2Scalars)
+{
+    // Non-PBV device tensor for alpha2
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.initScaledResidualDefaults();
+        spec.alpha2.passByValue = false;
+        expectDeclined(spec);
+    }
+    // Pure runtime PBV (is_runtime_pass_by_value = true, NONE)
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.initScaledResidualDefaults();
+        spec.alpha2.passByValue = false;
+        spec.alpha2.runtimePassByValue = true;
+        expectDeclined(spec, "runtime pass-by-value");
+    }
+    // Runtime PBV with default baked value (is_runtime_pass_by_value = true + Float32Value)
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.initScaledResidualDefaults();
+        spec.alpha2.runtimePassByValue = true;
+        expectDeclined(spec, "runtime pass-by-value");
+    }
+    // Virtual alpha2
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.initScaledResidualDefaults();
+        spec.alpha2.isVirtual = true;
+        expectDeclined(spec);
+    }
+    // Ragged alpha2
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.initScaledResidualDefaults();
+        spec.alpha2.raggedOffsetUid = 99;
+        expectDeclined(spec);
+    }
+    // Multi-element alpha2 ({2} and {1, 2, 1, 1, 1})
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.initScaledResidualDefaults();
+        spec.alpha2.dims = {2};
+        spec.alpha2.strides = std::vector<int64_t>{1};
+        expectDeclined(spec);
+    }
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.initScaledResidualDefaults();
+        spec.alpha2.dims = {1, 2, 1, 1, 1};
+        spec.alpha2.strides = std::nullopt;
+        expectDeclined(spec);
+    }
+    // Rank-6 alpha2
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.initScaledResidualDefaults();
+        spec.alpha2.dims = {1, 1, 1, 1, 1, 1};
+        spec.alpha2.strides = std::vector<int64_t>(6, 1);
+        expectDeclined(spec);
+    }
+    // Mismatched data_type vs value_type
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.initScaledResidualDefaults();
+        spec.alpha2.dataType = DataType::FLOAT;
+        spec.alpha2.valueTypeOverride = TensorValue::Float16Value;
+        expectDeclined(spec);
+    }
+    // Unsupported scalar data type (INT32)
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.initScaledResidualDefaults();
+        spec.alpha2.dataType = DataType::INT32;
+        spec.alpha2.valueTypeOverride = TensorValue::Int32Value;
+        expectDeclined(spec);
+    }
+    // Non-finite FLOAT (NaN, +Inf, -Inf) and DOUBLE overflow
+    for(const double badVal : {static_cast<double>(std::numeric_limits<float>::quiet_NaN()),
+                               static_cast<double>(std::numeric_limits<float>::infinity()),
+                               -static_cast<double>(std::numeric_limits<float>::infinity())})
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.initScaledResidualDefaults();
+        spec.alpha2.scalarValue = badVal;
+        expectDeclined(spec, "finite");
+    }
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.initScaledResidualDefaults();
+        spec.alpha2.dataType = DataType::DOUBLE;
+        spec.alpha2.scalarValue = 1e300;
+        expectDeclined(spec, "float range");
+    }
+    // Pass-by-value on non-alpha2 tensor in 5-node graph
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.initScaledResidualDefaults();
+        spec.bias.passByValue = true;
+        expectDeclined(spec);
+    }
+}
+
+TEST(TestMiopenConvFwdBiasResAddActivChecks, DeclinesInvalidFiveNodeTopology)
+{
+    // MUL(convY, alpha2) — alpha1 scaling is out of scope
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.initScaledResidualDefaults();
+        spec.mulIn0Override = ConvFwdBiasResAddActivGraphSpec::CONV_Y_UID;
+        spec.add1In0Override = ConvFwdBiasResAddActivGraphSpec::SCALED_Z_UID;
+        spec.add1In1Override = ConvFwdBiasResAddActivGraphSpec::Z_UID;
+        expectDeclined(spec);
+    }
+    // MUL(bias, alpha2) — non-degenerate bias shape cannot satisfy full-shape z check
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.initScaledResidualDefaults();
+        spec.biasFirst = true;
+        spec.mulIn0Override = ConvFwdBiasResAddActivGraphSpec::BIAS_UID;
+        spec.add1In1Override = ConvFwdBiasResAddActivGraphSpec::Z_UID;
+        spec.add2In1Override = ConvFwdBiasResAddActivGraphSpec::SCALED_Z_UID;
+        expectDeclined(spec);
+    }
+    // Non-MUL 5th node (SUB / DIV)
+    for(const auto op : {PointwiseMode::SUB, PointwiseMode::DIV})
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.initScaledResidualDefaults();
+        spec.mulOp = op;
+        expectDeclined(spec);
+    }
+    // Unary or ternary MUL
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.initScaledResidualDefaults();
+        spec.mulOmitIn1 = true;
+        expectDeclined(spec);
+    }
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.initScaledResidualDefaults();
+        spec.mulIn2 = ConvFwdBiasResAddActivGraphSpec::Z_UID;
+        expectDeclined(spec);
+    }
+    // Disconnected MUL output
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.initScaledResidualDefaults();
+        spec.mulOutOverride = 999;
+        expectDeclined(spec);
+    }
+    // Non-virtual scaledZ
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.initScaledResidualDefaults();
+        spec.scaledZ.isVirtual = false;
+        expectDeclined(spec);
+    }
+    // Mismatched scaledZ dims / dtype
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.initScaledResidualDefaults();
+        spec.scaledZ.dims = {1, 4, 3, 2, 2};
+        expectDeclined(spec);
+    }
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.initScaledResidualDefaults();
+        spec.scaledZ.dataType = DataType::BFLOAT16; // IO is HALF
+        expectDeclined(spec);
+    }
+    // Unsupported MUL compute type
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.initScaledResidualDefaults();
+        spec.mulComputeType = DataType::BFLOAT16; // IO is HALF
+        expectDeclined(spec);
+    }
+    // 2D NHWC 5-node declined by WORKAROUND_ALMIOPEN_3485
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.initScaledResidualDefaults();
+        spec.x.dims = {1, 4, 2, 2};
+        spec.w.dims = {4, 4, 1, 1};
+        spec.convY.dims = {1, 4, 2, 2};
+        spec.z.dims = {1, 4, 2, 2};
+        spec.scaledZ.dims = {1, 4, 2, 2};
+        spec.bias.dims = {1, 4, 1, 1};
+        spec.t1.dims = {1, 4, 2, 2};
+        spec.t2.dims = {1, 4, 2, 2};
+        spec.y.dims = {1, 4, 2, 2};
+        spec.prePadding = {0, 0};
+        spec.postPadding = {0, 0};
+        spec.stride = {1, 1};
+        spec.dilation = {1, 1};
+        expectDeclined(spec, "ALMIOPEN-3485");
     }
 }

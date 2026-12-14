@@ -3,29 +3,29 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <limits>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
-
-#include <hipdnn_data_sdk/utilities/ShapeUtilities.hpp>
-#include <hipdnn_flatbuffers_sdk/data_objects/convolution_fwd_attributes_generated.h>
-#include <hipdnn_flatbuffers_sdk/data_objects/data_types_generated.h>
-#include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
-#include <hipdnn_flatbuffers_sdk/data_objects/pointwise_attributes_generated.h>
-#include <hipdnn_flatbuffers_sdk/data_objects/tensor_attributes_generated.h>
-#include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/FlatbufferTypeHelpers.hpp>
-#include <hipdnn_plugin_sdk/ArchMatch.hpp>
-#include <hipdnn_plugin_sdk/PluginException.hpp>
-#include <hipdnn_plugin_sdk/PluginLogging.hpp>
 
 #include "MiopenUtils.hpp"
 #include "Workarounds.hpp"
 #include "engines/plans/MiopenConvApplicabilityChecks.hpp"
 #include "engines/plans/MiopenConvFwdBiasResAddActivChecks.hpp"
+#include <hipdnn_data_sdk/types.hpp>
+#include <hipdnn_data_sdk/utilities/ShapeUtilities.hpp>
+#include <hipdnn_flatbuffers_sdk/data_objects/data_types_generated.h>
+#include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
+#include <hipdnn_flatbuffers_sdk/data_objects/pointwise_attributes_generated.h>
+#include <hipdnn_flatbuffers_sdk/data_objects/tensor_attributes_generated.h>
+#include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/FlatbufferTypeHelpers.hpp>
+#include <hipdnn_flatbuffers_sdk/utilities/FlatbufferUtils.hpp>
+#include <hipdnn_plugin_sdk/ArchMatch.hpp>
 
 namespace miopen_plugin::conv_fwd_bias_res_add_activ_applicability
 {
@@ -37,13 +37,15 @@ using hipdnn_flatbuffers_sdk::data_objects::NodeAttributes;
 using hipdnn_flatbuffers_sdk::data_objects::PointwiseAttributes;
 using hipdnn_flatbuffers_sdk::data_objects::PointwiseMode;
 using hipdnn_flatbuffers_sdk::data_objects::TensorAttributes;
+using hipdnn_flatbuffers_sdk::data_objects::TensorValue;
 using hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph;
 
 namespace
 {
 
 constexpr auto LOG_PREFIX = "ConvFwdBiasResAddActiv plan builder: ";
-constexpr size_t EXPECTED_NODE_COUNT = 4U;
+constexpr uint32_t MIN_NODE_COUNT = 4U;
+constexpr uint32_t MAX_NODE_COUNT = 5U;
 constexpr size_t NDHWC_RANK = 5U;
 constexpr size_t SPATIAL_DIM_COUNT = 3U;
 constexpr int64_t TWO_GIB = int64_t{1} << 31;
@@ -107,6 +109,10 @@ void validateTensorCommon(const TensorAttributes& attr, bool expectedVirtual, co
         decline(std::string(role) + " tensor must " + (expectedVirtual ? "" : "not ")
                 + "be virtual");
     }
+    if(hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(&attr))
+    {
+        decline(std::string(role) + " tensor must not be pass-by-value");
+    }
     if(attr.ragged_offset_tensor_uid().has_value())
     {
         decline(std::string(role) + " tensor must not be ragged");
@@ -169,6 +175,17 @@ void validateCkTensorSizeLimit(const std::vector<int64_t>& dims,
     }
 }
 
+bool consumesExactlyOnce(const PointwiseAttributes& attr, int64_t targetUid)
+{
+    if(!attr.in_1_tensor_uid().has_value() || attr.in_2_tensor_uid().has_value())
+    {
+        return false;
+    }
+    const bool in0Matches = (attr.in_0_tensor_uid() == targetUid);
+    const bool in1Matches = (*attr.in_1_tensor_uid() == targetUid);
+    return in0Matches != in1Matches;
+}
+
 int64_t extractExternalAddOperand(const PointwiseAttributes& addAttr,
                                   int64_t expectedInputUid,
                                   const char* nodeLabel)
@@ -192,6 +209,116 @@ int64_t extractExternalAddOperand(const PointwiseAttributes& addAttr,
                 + " must consume the previous node's output in exactly one operand");
     }
     return in0Matches ? in1 : in0;
+}
+
+float extractCompileTimeConstantAlpha2(const TensorAttributes& attr)
+{
+    if(attr.virtual_())
+    {
+        decline("alpha2 scalar must not be virtual");
+    }
+    if(attr.ragged_offset_tensor_uid().has_value())
+    {
+        decline("alpha2 scalar must not be ragged");
+    }
+    if(attr.is_runtime_pass_by_value())
+    {
+        decline("alpha2 scalar must be a compile-time constant, not runtime pass-by-value");
+    }
+    if(attr.value_type() == TensorValue::NONE)
+    {
+        decline("alpha2 scalar must have an embedded compile-time constant value");
+    }
+
+    if(attr.dims() != nullptr && !attr.dims()->empty())
+    {
+        if(attr.dims()->size() > NDHWC_RANK)
+        {
+            decline("alpha2 scalar rank must not exceed 5");
+        }
+        for(const int64_t dim : *attr.dims())
+        {
+            if(dim != 1)
+            {
+                decline("alpha2 scalar dims must all equal 1");
+            }
+        }
+        if(attr.strides() == nullptr || attr.strides()->size() != attr.dims()->size())
+        {
+            decline("alpha2 scalar strides must match dims length when dims are present");
+        }
+    }
+    else if(attr.strides() != nullptr && !attr.strides()->empty())
+    {
+        decline("alpha2 scalar strides must be empty or null when dims are empty");
+    }
+
+    float value = 0.0f;
+    switch(attr.data_type())
+    {
+    case DataType::FLOAT:
+        if(attr.value_type() != TensorValue::Float32Value
+           || attr.value_as_Float32Value() == nullptr)
+        {
+            decline("alpha2 FLOAT scalar must carry a Float32Value");
+        }
+        value = attr.value_as_Float32Value()->value();
+        break;
+    case DataType::HALF:
+    {
+        if(attr.value_type() != TensorValue::Float16Value
+           || attr.value_as_Float16Value() == nullptr)
+        {
+            decline("alpha2 HALF scalar must carry a Float16Value");
+        }
+        const float raw = attr.value_as_Float16Value()->value();
+        if(!std::isfinite(raw))
+        {
+            decline("alpha2 scalar must be finite");
+        }
+        value = static_cast<float>(static_cast<hipdnn_data_sdk::types::half>(raw));
+        break;
+    }
+    case DataType::BFLOAT16:
+    {
+        if(attr.value_type() != TensorValue::BFloat16Value
+           || attr.value_as_BFloat16Value() == nullptr)
+        {
+            decline("alpha2 BFLOAT16 scalar must carry a BFloat16Value");
+        }
+        const float raw = attr.value_as_BFloat16Value()->value();
+        if(!std::isfinite(raw))
+        {
+            decline("alpha2 scalar must be finite");
+        }
+        value = static_cast<float>(static_cast<hipdnn_data_sdk::types::bfloat16>(raw));
+        break;
+    }
+    case DataType::DOUBLE:
+    {
+        if(attr.value_type() != TensorValue::Float64Value
+           || attr.value_as_Float64Value() == nullptr)
+        {
+            decline("alpha2 DOUBLE scalar must carry a Float64Value");
+        }
+        const double raw = attr.value_as_Float64Value()->value();
+        if(!std::isfinite(raw)
+           || std::fabs(raw) > static_cast<double>(std::numeric_limits<float>::max()))
+        {
+            decline("alpha2 DOUBLE scalar must be finite and within float range");
+        }
+        value = static_cast<float>(raw);
+        break;
+    }
+    default:
+        decline("alpha2 scalar must have FLOAT, HALF, BFLOAT16, or DOUBLE data type");
+    }
+
+    if(!std::isfinite(value))
+    {
+        decline("alpha2 scalar must be finite");
+    }
+    return value;
 }
 
 bool isCanonicalPackedNdhwc(const std::vector<int64_t>& dims, const std::vector<int64_t>& strides)
@@ -230,110 +357,175 @@ bool isPerChannelBiasCandidate(const TensorAttributes& candidate,
 
 ConvFwdBiasResAddActivConfig resolve(const IGraph& opGraph)
 {
-    // 1. Graph count & pass-by-value
-    if(opGraph.nodeCount() != EXPECTED_NODE_COUNT)
+    // 1. Node count (4-node unscaled or 5-node scaled residual)
+    const auto nodeCountRaw = opGraph.nodeCount();
+    if(nodeCountRaw != MIN_NODE_COUNT && nodeCountRaw != MAX_NODE_COUNT)
     {
-        decline("Expected 4 nodes, found " + std::to_string(opGraph.nodeCount()));
+        decline("Expected 4 or 5 nodes, found " + std::to_string(nodeCountRaw));
+    }
+    const auto nodeCount = static_cast<uint32_t>(nodeCountRaw);
+
+    // 2. Role-based node scan (independent of topological ordering)
+    std::optional<uint32_t> convIdx;
+    std::optional<uint32_t> activIdx;
+    std::optional<uint32_t> mulIdx;
+    std::vector<uint32_t> addIndices;
+
+    for(uint32_t i = 0; i < nodeCount; ++i)
+    {
+        const auto& nodeWrapper = opGraph.getNodeWrapper(i);
+        const auto attrType = nodeWrapper.attributesType();
+        if(attrType == NodeAttributes::ConvolutionFwdAttributes)
+        {
+            if(convIdx.has_value())
+            {
+                decline("Expected exactly one ConvolutionFwdAttributes node");
+            }
+            if(opGraph.getNode(i).compute_data_type() != DataType::FLOAT)
+            {
+                decline("Convolution forward node compute data type must be FLOAT");
+            }
+            convIdx = i;
+            continue;
+        }
+
+        if(attrType != NodeAttributes::PointwiseAttributes)
+        {
+            decline("Unsupported node attribute type: "
+                    + std::string(hipdnn_flatbuffers_sdk::data_objects::toString(attrType)));
+        }
+
+        const auto& pwAttr = nodeWrapper.attributesAs<PointwiseAttributes>();
+        switch(pwAttr.operation())
+        {
+        case PointwiseMode::RELU_FWD:
+            if(activIdx.has_value())
+            {
+                decline("Expected exactly one RELU_FWD node");
+            }
+            if(opGraph.getNode(i).compute_data_type() != DataType::FLOAT)
+            {
+                decline("Activation node compute data type must be FLOAT");
+            }
+            if(pwAttr.in_1_tensor_uid().has_value() || pwAttr.in_2_tensor_uid().has_value())
+            {
+                decline("Activation node must be unary");
+            }
+            if(pwAttr.elu_alpha().has_value() || pwAttr.softplus_beta().has_value()
+               || pwAttr.swish_beta().has_value() || pwAttr.relu_upper_clip().has_value()
+               || miopen_utils::hasLeakyReluSlope(pwAttr)
+               || (pwAttr.relu_lower_clip().has_value() && *pwAttr.relu_lower_clip() != 0.0f))
+            {
+                decline("Only plain ReLU (no clip or leaky slope) is supported");
+            }
+            activIdx = i;
+            break;
+        case PointwiseMode::ADD:
+            if(!pwAttr.in_1_tensor_uid().has_value() || pwAttr.in_2_tensor_uid().has_value())
+            {
+                decline("ADD node must be binary");
+            }
+            addIndices.push_back(i);
+            break;
+        case PointwiseMode::MUL:
+            if(nodeCount != MAX_NODE_COUNT)
+            {
+                decline("MUL node is only valid in 5-node scaled residual graphs");
+            }
+            if(mulIdx.has_value())
+            {
+                decline("Expected at most one MUL node");
+            }
+            if(!pwAttr.in_1_tensor_uid().has_value() || pwAttr.in_2_tensor_uid().has_value())
+            {
+                decline("MUL node must be binary");
+            }
+            mulIdx = i;
+            break;
+        default:
+            decline(
+                "Unsupported pointwise operation: "
+                + std::string(hipdnn_flatbuffers_sdk::data_objects::toString(pwAttr.operation())));
+        }
     }
 
+    if(!convIdx.has_value() || !activIdx.has_value() || addIndices.size() != 2U
+       || mulIdx.has_value() != (nodeCount == MAX_NODE_COUNT))
+    {
+        decline("Graph must contain ConvFwd, two ADDs, plain ReLU_FWD, and optional MUL");
+    }
+
+    const auto& convAttr
+        = opGraph.getNodeWrapper(*convIdx).attributesAs<ConvolutionFwdAttributes>();
+    const auto& activAttr = opGraph.getNodeWrapper(*activIdx).attributesAs<PointwiseAttributes>();
+
+    // 3. Dataflow trunk wiring: convY -> add1 -> t1 -> add2 -> t2 -> activ -> y
+    const int64_t convYUid = convAttr.y_tensor_uid();
+    const auto& addCand0
+        = opGraph.getNodeWrapper(addIndices[0]).attributesAs<PointwiseAttributes>();
+    const auto& addCand1
+        = opGraph.getNodeWrapper(addIndices[1]).attributesAs<PointwiseAttributes>();
+    const bool add0ConsumesConv = consumesExactlyOnce(addCand0, convYUid);
+    const bool add1ConsumesConv = consumesExactlyOnce(addCand1, convYUid);
+    if(add0ConsumesConv == add1ConsumesConv)
+    {
+        decline("Exactly one ADD node must consume the convolution output in one operand");
+    }
+
+    const uint32_t add1Idx = add0ConsumesConv ? addIndices[0] : addIndices[1];
+    const uint32_t add2Idx = add0ConsumesConv ? addIndices[1] : addIndices[0];
+    const auto& add1Attr = opGraph.getNodeWrapper(add1Idx).attributesAs<PointwiseAttributes>();
+    const auto& add2Attr = opGraph.getNodeWrapper(add2Idx).attributesAs<PointwiseAttributes>();
+
+    const int64_t ext1Uid = extractExternalAddOperand(add1Attr, convYUid, "add1");
+    const int64_t t1Uid = add1Attr.out_0_tensor_uid();
+    const int64_t ext2Uid = extractExternalAddOperand(add2Attr, t1Uid, "add2");
+    const int64_t t2Uid = add2Attr.out_0_tensor_uid();
+    if(activAttr.in_0_tensor_uid() != t2Uid)
+    {
+        decline("Activation node must consume the second ADD node's output");
+    }
+    if(convYUid == t1Uid || convYUid == t2Uid || t1Uid == t2Uid)
+    {
+        decline("Virtual intermediate tensor UIDs must be distinct");
+    }
+    std::optional<int64_t> scaledZUidOpt;
+    if(mulIdx.has_value())
+    {
+        scaledZUidOpt = opGraph.getNodeWrapper(*mulIdx)
+                            .attributesAs<PointwiseAttributes>()
+                            .out_0_tensor_uid();
+        if(*scaledZUidOpt == convYUid || *scaledZUidOpt == t1Uid || *scaledZUidOpt == t2Uid)
+        {
+            decline("Virtual intermediate tensor UIDs must be distinct");
+        }
+        if((ext1Uid == *scaledZUidOpt) == (ext2Uid == *scaledZUidOpt))
+        {
+            decline("MUL output must feed exactly one ADD node");
+        }
+    }
+
+    // 4. Tensor lookup, virtuality, non-PBV, raggedness, non-null dims/strides
     const auto& tensorMap = opGraph.getTensorMap();
-    if(conv_applicability::hasPassByValueTensor(tensorMap))
-    {
-        decline("Pass-by-value tensors are not supported");
-    }
-
-    // 2. Node kinds & ops (topological order)
-    const auto& convNode = opGraph.getNodeWrapper(0);
-    if(convNode.attributesType() != NodeAttributes::ConvolutionFwdAttributes)
-    {
-        decline("Node 0 must be ConvolutionFwdAttributes, found "
-                + std::string(
-                    hipdnn_flatbuffers_sdk::data_objects::toString(convNode.attributesType())));
-    }
-    if(opGraph.getNode(0).compute_data_type() != DataType::FLOAT)
-    {
-        decline("Convolution forward node compute data type must be FLOAT");
-    }
-    const auto& convAttr = convNode.attributesAs<ConvolutionFwdAttributes>();
-
-    const auto& add1Node = opGraph.getNodeWrapper(1);
-    if(add1Node.attributesType() != NodeAttributes::PointwiseAttributes)
-    {
-        decline("Node 1 must be PointwiseAttributes");
-    }
-    const auto& add1Attr = add1Node.attributesAs<PointwiseAttributes>();
-    if(add1Attr.operation() != PointwiseMode::ADD)
-    {
-        decline("Node 1 pointwise operation must be ADD");
-    }
-
-    const auto& add2Node = opGraph.getNodeWrapper(2);
-    if(add2Node.attributesType() != NodeAttributes::PointwiseAttributes)
-    {
-        decline("Node 2 must be PointwiseAttributes");
-    }
-    const auto& add2Attr = add2Node.attributesAs<PointwiseAttributes>();
-    if(add2Attr.operation() != PointwiseMode::ADD)
-    {
-        decline("Node 2 pointwise operation must be ADD");
-    }
-
-    const auto& activNode = opGraph.getNodeWrapper(3);
-    if(activNode.attributesType() != NodeAttributes::PointwiseAttributes)
-    {
-        decline("Node 3 must be PointwiseAttributes");
-    }
-    const auto& activAttr = activNode.attributesAs<PointwiseAttributes>();
-    if(activAttr.operation() != PointwiseMode::RELU_FWD)
-    {
-        decline("Node 3 pointwise operation must be RELU_FWD");
-    }
-    if(opGraph.getNode(3).compute_data_type() != DataType::FLOAT)
-    {
-        decline("Activation node compute data type must be FLOAT");
-    }
-
-    // 3. Node 3 activation params (plain ReLU only — MIOpen CK hardcodes max(0, x))
-    if(activAttr.in_1_tensor_uid().has_value() || activAttr.in_2_tensor_uid().has_value())
-    {
-        decline("Activation node must be unary");
-    }
-    if(activAttr.elu_alpha().has_value() || activAttr.softplus_beta().has_value()
-       || activAttr.swish_beta().has_value() || activAttr.relu_upper_clip().has_value()
-       || miopen_utils::hasLeakyReluSlope(activAttr)
-       || (activAttr.relu_lower_clip().has_value() && *activAttr.relu_lower_clip() != 0.0f))
-    {
-        decline("Only plain ReLU (no clip or leaky slope) is supported");
-    }
-
-    // 4. Linear edge wiring
-    const int64_t ext1Uid = extractExternalAddOperand(add1Attr, convAttr.y_tensor_uid(), "Node 1");
-    const int64_t ext2Uid
-        = extractExternalAddOperand(add2Attr, add1Attr.out_0_tensor_uid(), "Node 2");
-    if(activAttr.in_0_tensor_uid() != add2Attr.out_0_tensor_uid())
-    {
-        decline("Node 3 must consume Node 2's output");
-    }
-
-    // 5. Tensor lookup, virtuality, raggedness, non-null dims/strides
     const auto& x = lookupTensor(tensorMap, convAttr.x_tensor_uid(), "x");
     const auto& w = lookupTensor(tensorMap, convAttr.w_tensor_uid(), "w");
-    const auto& convY = lookupTensor(tensorMap, convAttr.y_tensor_uid(), "convY");
+    const auto& convY = lookupTensor(tensorMap, convYUid, "convY");
     const auto& ext1 = lookupTensor(tensorMap, ext1Uid, "add1 external");
-    const auto& t1 = lookupTensor(tensorMap, add1Attr.out_0_tensor_uid(), "add1 output");
+    const auto& t1 = lookupTensor(tensorMap, t1Uid, "add1 output");
     const auto& ext2 = lookupTensor(tensorMap, ext2Uid, "add2 external");
-    const auto& t2 = lookupTensor(tensorMap, add2Attr.out_0_tensor_uid(), "add2 output");
+    const auto& t2 = lookupTensor(tensorMap, t2Uid, "add2 output");
     const auto& y = lookupTensor(tensorMap, activAttr.out_0_tensor_uid(), "y");
 
     validateTensorCommon(x, false, "x");
     validateTensorCommon(w, false, "w");
     validateTensorCommon(convY, true, "convY");
-    validateTensorCommon(ext1, false, "add1 external");
+    validateTensorCommon(
+        ext1, scaledZUidOpt.has_value() && ext1Uid == *scaledZUidOpt, "add1 external");
     validateTensorCommon(t1, true, "add1 output");
-    validateTensorCommon(ext2, false, "add2 external");
+    validateTensorCommon(
+        ext2, scaledZUidOpt.has_value() && ext2Uid == *scaledZUidOpt, "add2 external");
     validateTensorCommon(t2, true, "add2 output");
     validateTensorCommon(y, false, "y");
-
     const auto xDims = toVector(x.dims());
     const auto xStrides = toVector(x.strides());
     const auto wDims = toVector(w.dims());
@@ -367,19 +559,20 @@ ConvFwdBiasResAddActivConfig resolve(const IGraph& opGraph)
         decline("Unsupported IO data type: "
                 + std::string(hipdnn_flatbuffers_sdk::data_objects::toString(dataType)));
     }
-    if(w.data_type() != dataType || ext1.data_type() != dataType || ext2.data_type() != dataType
-       || y.data_type() != dataType)
+    if(w.data_type() != dataType || y.data_type() != dataType)
     {
         decline("All external tensors (x, w, z, bias, y) must share the same data type");
     }
     if(!isFloatOrIoDataType(convY.data_type(), dataType)
        || !isFloatOrIoDataType(t1.data_type(), dataType)
-       || !isFloatOrIoDataType(t2.data_type(), dataType))
+       || !isFloatOrIoDataType(t2.data_type(), dataType)
+       || !isFloatOrIoDataType(ext1.data_type(), dataType)
+       || !isFloatOrIoDataType(ext2.data_type(), dataType))
     {
-        decline("Virtual intermediate tensors must use FLOAT or the IO data type");
+        decline("Intermediate and ADD operand tensors must use FLOAT or the IO data type");
     }
-    if(!isFloatOrIoDataType(opGraph.getNode(1).compute_data_type(), dataType)
-       || !isFloatOrIoDataType(opGraph.getNode(2).compute_data_type(), dataType))
+    if(!isFloatOrIoDataType(opGraph.getNode(add1Idx).compute_data_type(), dataType)
+       || !isFloatOrIoDataType(opGraph.getNode(add2Idx).compute_data_type(), dataType))
     {
         decline("ADD node compute data type must be FLOAT or the IO data type");
     }
@@ -394,10 +587,7 @@ ConvFwdBiasResAddActivConfig resolve(const IGraph& opGraph)
 
     validateCkTensorSizeLimit(xDims, dataType, "x");
     validateCkTensorSizeLimit(wDims, dataType, "w");
-    validateCkTensorSizeLimit(ext1Dims, dataType, "add1 external");
-    validateCkTensorSizeLimit(ext2Dims, dataType, "add2 external");
     validateCkTensorSizeLimit(yDims, dataType, "y");
-
     // 9. Convolution parameters, groupCount, and output dimensions
     if(convAttr.conv_mode() != ConvMode::CROSS_CORRELATION)
     {
@@ -476,38 +666,119 @@ ConvFwdBiasResAddActivConfig resolve(const IGraph& opGraph)
         decline("Convolution output tensor dims do not match convolution parameters");
     }
 
-    // 10. z vs bias disambiguation (both ADD orders)
-    const bool ext1Full = isFullShapeCandidate(ext1Dims, ext1Strides, convYDims);
-    const bool ext2Full = isFullShapeCandidate(ext2Dims, ext2Strides, convYDims);
-    const bool ext1Bias = isPerChannelBiasCandidate(ext1, convY);
-    const bool ext2Bias = isPerChannelBiasCandidate(ext2, convY);
-
+    // 10. z, bias, and optional alpha2 operand resolution
     int64_t zUid = 0;
-    const std::vector<int64_t>* zDimsPtr = nullptr;
-    const std::vector<int64_t>* zStridesPtr = nullptr;
+    std::vector<int64_t> zDims;
+    std::vector<int64_t> zStrides;
     int64_t biasUid = 0;
+    std::optional<int64_t> alpha2Uid;
+    float alpha2 = 1.0f;
 
-    if(ext1Full && ext2Bias)
+    if(!mulIdx.has_value())
     {
-        // Covers both the unambiguous (ext1=z, ext2=bias) case and the [1, K, 1, 1, 1] tie where
-        // both externals satisfy full-shape and bias predicates (ADD is commutative for unit
-        // scales).
-        zUid = ext1Uid;
-        zDimsPtr = &ext1Dims;
-        zStridesPtr = &ext1Strides;
-        biasUid = ext2Uid;
-    }
-    else if(ext2Full && ext1Bias)
-    {
-        zUid = ext2Uid;
-        zDimsPtr = &ext2Dims;
-        zStridesPtr = &ext2Strides;
-        biasUid = ext1Uid;
+        if(ext1.data_type() != dataType || ext2.data_type() != dataType)
+        {
+            decline("All external tensors (x, w, z, bias, y) must share the same data type");
+        }
+        validateCkTensorSizeLimit(ext1Dims, dataType, "add1 external");
+        validateCkTensorSizeLimit(ext2Dims, dataType, "add2 external");
+
+        const bool ext1Full = isFullShapeCandidate(ext1Dims, ext1Strides, convYDims);
+        const bool ext2Full = isFullShapeCandidate(ext2Dims, ext2Strides, convYDims);
+        const bool ext1Bias = isPerChannelBiasCandidate(ext1, convY);
+        const bool ext2Bias = isPerChannelBiasCandidate(ext2, convY);
+
+        if(ext1Full && ext2Bias)
+        {
+            // Covers both the unambiguous (ext1=z, ext2=bias) case and the [1, K, 1, 1, 1] tie
+            // where both externals satisfy full-shape and bias predicates (ADD is commutative for
+            // unit scales).
+            zUid = ext1Uid;
+            zDims = ext1Dims;
+            zStrides = ext1Strides;
+            biasUid = ext2Uid;
+        }
+        else if(ext2Full && ext1Bias)
+        {
+            zUid = ext2Uid;
+            zDims = ext2Dims;
+            zStrides = ext2Strides;
+            biasUid = ext1Uid;
+        }
+        else
+        {
+            decline("ADD nodes must provide one full-shape NDHWC residual tensor and one "
+                    "per-channel bias tensor");
+        }
     }
     else
     {
-        decline("ADD nodes must provide one full-shape NDHWC residual tensor and one per-channel "
-                "bias tensor");
+        const auto& mulNode = opGraph.getNode(*mulIdx);
+        const auto& mulAttr = opGraph.getNodeWrapper(*mulIdx).attributesAs<PointwiseAttributes>();
+        if(!isFloatOrIoDataType(mulNode.compute_data_type(), dataType))
+        {
+            decline("MUL node compute data type must be FLOAT or the IO data type");
+        }
+
+        const int64_t scaledZUid = *scaledZUidOpt;
+        const bool ext1IsScaledZ = (ext1Uid == scaledZUid);
+        const auto& scaledZDims = ext1IsScaledZ ? ext1Dims : ext2Dims;
+        if(scaledZDims != convYDims)
+        {
+            decline("MUL output tensor dims must match convolution output dims");
+        }
+
+        const TensorAttributes& biasAttr = ext1IsScaledZ ? ext2 : ext1;
+        const auto& biasDims = ext1IsScaledZ ? ext2Dims : ext1Dims;
+        biasUid = ext1IsScaledZ ? ext2Uid : ext1Uid;
+        if(biasAttr.data_type() != dataType)
+        {
+            decline("All external tensors (x, w, z, bias, y) must share the same data type");
+        }
+        validateCkTensorSizeLimit(biasDims, dataType, "bias");
+        conv_applicability::checkBiasIsPerChannel(biasAttr, convY);
+
+        const int64_t mulIn0Uid = mulAttr.in_0_tensor_uid();
+        const int64_t mulIn1Uid = *mulAttr.in_1_tensor_uid();
+        const auto& mulIn0 = lookupTensor(tensorMap, mulIn0Uid, "mul in0");
+        const auto& mulIn1 = lookupTensor(tensorMap, mulIn1Uid, "mul in1");
+        const bool in0IsPbv = hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(&mulIn0);
+        const bool in1IsPbv = hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(&mulIn1);
+        if(in0IsPbv == in1IsPbv)
+        {
+            decline("MUL node must take one device residual tensor and one pass-by-value scalar");
+        }
+
+        const TensorAttributes& alpha2Attr = in0IsPbv ? mulIn0 : mulIn1;
+        const TensorAttributes& zAttr = in0IsPbv ? mulIn1 : mulIn0;
+        alpha2Uid = in0IsPbv ? mulIn0Uid : mulIn1Uid;
+        zUid = in0IsPbv ? mulIn1Uid : mulIn0Uid;
+
+        alpha2 = extractCompileTimeConstantAlpha2(alpha2Attr);
+
+        validateTensorCommon(zAttr, false, "z");
+        if(zAttr.data_type() != dataType)
+        {
+            decline("All external tensors (x, w, z, bias, y) must share the same data type");
+        }
+        zDims = toVector(zAttr.dims());
+        zStrides = toVector(zAttr.strides());
+        validateDimsAndStridesRange(zDims, zStrides, "z");
+        validateCkTensorSizeLimit(zDims, dataType, "z");
+        if(!isFullShapeCandidate(zDims, zStrides, convYDims))
+        {
+            decline("Residual tensor z must match convolution output dims with canonical packed "
+                    "NDHWC strides");
+        }
+    }
+
+    // Reject any stray pass-by-value tensor in the graph other than alpha2
+    for(const auto& [uid, tensorPtr] : tensorMap)
+    {
+        if(uid != alpha2Uid && hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(tensorPtr))
+        {
+            decline("Pass-by-value tensors are not supported except for the alpha2 scalar");
+        }
     }
 
     // 11. Packed canonical NDHWC check on x, w, z, y
@@ -516,8 +787,7 @@ ConvFwdBiasResAddActivConfig resolve(const IGraph& opGraph)
         decline("Output tensor y dims must match convolution output dims");
     }
     if(!isCanonicalPackedNdhwc(xDims, xStrides) || !isCanonicalPackedNdhwc(wDims, wStrides)
-       || !isCanonicalPackedNdhwc(*zDimsPtr, *zStridesPtr)
-       || !isCanonicalPackedNdhwc(yDims, yStrides))
+       || !isCanonicalPackedNdhwc(zDims, zStrides) || !isCanonicalPackedNdhwc(yDims, yStrides))
     {
         decline("Tensors x, w, z, and y must have canonical packed NDHWC strides");
     }
@@ -532,11 +802,12 @@ ConvFwdBiasResAddActivConfig resolve(const IGraph& opGraph)
     config.wUid = convAttr.w_tensor_uid();
     config.wDims = wDims;
     config.zUid = zUid;
-    config.zDims = *zDimsPtr;
+    config.zDims = zDims;
     config.biasUid = biasUid;
     config.outputChannels = convYDims[1];
     config.yUid = activAttr.out_0_tensor_uid();
     config.yDims = yDims;
+    config.alpha2 = alpha2;
     return config;
 }
 

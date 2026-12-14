@@ -18,7 +18,8 @@
 namespace miopen_plugin
 {
 
-// Execution plan for 4-node ConvFwd + Add(z) + Add(bias) + ReLU (either ADD order),
+// Execution plan for 4-node ConvFwd + Add(z) + Add(bias) + ReLU or 5-node
+// ConvFwd + Mul(z, alpha2) + Add + Add(bias) + ReLU (either ADD order),
 // backed by miopenConvolutionBiasActivationForward.
 class MiopenConvFwdBiasResAddActivPlan : public hipdnn_plugin_sdk::IPlan<HipdnnMiopenHandle>
 {
@@ -42,6 +43,7 @@ public:
     const MiopenTensor& y() const;
     const MiopenConvDescriptor& conv() const;
     const MiopenActivationDescriptor& activ() const;
+    float alpha2() const;
 
     size_t getWorkspaceSize(const HipdnnMiopenHandle& handle) const override;
 
@@ -58,6 +60,7 @@ private:
     MiopenTensor _y;
     MiopenConvDescriptor _conv;
     MiopenActivationDescriptor _activ;
+    float _alpha2{1.0f};
     HipdnnMiopenSettings _executionSettings;
 };
 

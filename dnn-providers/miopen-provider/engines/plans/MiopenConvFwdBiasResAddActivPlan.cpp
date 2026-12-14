@@ -29,10 +29,10 @@ MiopenConvFwdBiasResAddActivPlan::MiopenConvFwdBiasResAddActivPlan(
           config.yUid, config.dataType, miopenTensorNDHWC, config.yDims))
     , _conv(SPATIAL_DIM_COUNT_3D, *config.convAttr, config.groupCount, false)
     , _activ(*config.activAttr)
+    , _alpha2(config.alpha2)
     , _executionSettings(executionSettings)
 {
 }
-
 const MiopenTensor& MiopenConvFwdBiasResAddActivPlan::x() const
 {
     return _x;
@@ -68,6 +68,10 @@ const MiopenActivationDescriptor& MiopenConvFwdBiasResAddActivPlan::activ() cons
     return _activ;
 }
 
+float MiopenConvFwdBiasResAddActivPlan::alpha2() const
+{
+    return _alpha2;
+}
 size_t MiopenConvFwdBiasResAddActivPlan::getWorkspaceSize(
     [[maybe_unused]] const HipdnnMiopenHandle& handle) const
 {
@@ -93,9 +97,12 @@ void MiopenConvFwdBiasResAddActivPlan::execute(const HipdnnMiopenHandle& handle,
     const ScopedTuningPolicy tuningGuard(handle.miopenHandle,
                                          _executionSettings.benchmarkingEnabled());
 
+    const float alpha1 = 1.0f;
+    const float alpha2 = _alpha2;
+
     THROW_ON_MIOPEN_FAILURE(
         miopenConvolutionBiasActivationForward(handle.miopenHandle,
-                                               nullptr,
+                                               &alpha1,
                                                _x.tensorDescriptor(),
                                                xBuffer.ptr,
                                                _w.tensorDescriptor(),
@@ -104,7 +111,7 @@ void MiopenConvFwdBiasResAddActivPlan::execute(const HipdnnMiopenHandle& handle,
                                                miopenConvolutionFwdAlgoImplicitGEMM,
                                                nullptr,
                                                0,
-                                               nullptr,
+                                               &alpha2,
                                                _z.tensorDescriptor(),
                                                zBuffer.ptr,
                                                _bias.tensorDescriptor(),
