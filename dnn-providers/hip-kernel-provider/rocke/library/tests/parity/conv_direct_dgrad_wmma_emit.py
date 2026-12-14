@@ -59,7 +59,7 @@
 #  45  bf16, pingpong + row_ring, 8x2 tiles (256-channel block), 2 stages
 #  46  fp16, pingpong + tap_ring on a 1x3 PAD 0x1 filter, ragged kpg 40, 3 stages
 #  47  bf16, pingpong + row_ring 5x5 PAD 2, pp_group 2
-#  48  fp16, unpacked kpg 36 (not a multiple of 8), 1x4 waves
+#  48  rejected by both engines: unpacked kpg 36 (not a multiple of 8)
 #  49  rejected by both engines: pingpong with prefetch
 #  50  rejected by both engines: tap_ring without pingpong
 #  51  rejected by both engines: row_ring with tap_ring

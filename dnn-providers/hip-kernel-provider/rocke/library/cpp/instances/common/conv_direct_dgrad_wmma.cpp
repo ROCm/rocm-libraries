@@ -475,10 +475,10 @@ bool rocke_direct_dgrad_wmma_is_valid_spec(const rocke_direct_dgrad_wmma_spec_t*
             return false;
         }
     }
-    /* dX rows are stored by TDM in 16-byte runs; dY channels (the reduction)
-     * are clipped per chunk and zero-filled by the transfer, so any kpg works
-     * unpacked (TDM takes element-granular strides and addresses). */
-    if(dgw_cpg_eff(spec) % 8 != 0 || (G > 1 && dgw_kpg_eff(spec) % 8 != 0))
+    /* dX rows are stored by TDM in 16-byte runs. A kpg that is not a multiple
+     * of 8 (a dY pixel stride that is not a 16-byte multiple) has no device
+     * evidence yet, so it stays refused. */
+    if(dgw_cpg_eff(spec) % 8 != 0 || dgw_kpg_eff(spec) % 8 != 0)
     {
         snprintf(msg,
                  sizeof msg,

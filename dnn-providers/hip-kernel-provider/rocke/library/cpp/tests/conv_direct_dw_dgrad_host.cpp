@@ -1030,6 +1030,14 @@ static void test_dgrad_wmma_new_refusals(void)
           "direct_dgrad_wmma accepted a packed kpg of 4");
     CHECK(strstr(reason, "multiples of 8") != NULL, "packed kpg reason: %s", reason);
 
+    /* An unpacked kpg that is not a multiple of 8 stays refused too. */
+    s = rocke_direct_dgrad_wmma_spec_default();
+    s.problem = dense_problem(13, 21, 64, 36);
+    reason[0] = '\0';
+    CHECK(!rocke_direct_dgrad_wmma_is_valid_spec(&s, "gfx1250", reason, sizeof(reason)),
+          "direct_dgrad_wmma accepted an unpacked kpg of 36");
+    CHECK(strstr(reason, "multiples of 8") != NULL, "unpacked kpg reason: %s", reason);
+
     s = rocke_direct_dgrad_wmma_spec_default();
     s.problem = dense_problem(13, 21, 64, 96);
     s.pingpong = true;

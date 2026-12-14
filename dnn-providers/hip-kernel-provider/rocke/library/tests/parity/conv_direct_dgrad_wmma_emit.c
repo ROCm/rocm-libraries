@@ -514,7 +514,7 @@ static int make_cfg(int idx, rocke_direct_dgrad_wmma_spec_t* s, const char** arc
         s->pp_group = 2;
         s->row_ring = true;
         return 0;
-    case 48: /* fp16, unpacked kpg 36 (not a multiple of 8), 1x4 waves */
+    case 48: /* rejected by both engines: unpacked kpg 36 (not a multiple of 8) */
         s->problem = make_problem(3, 1, "fp16", 1);
         s->problem.kpg = 36;
         s->waves_c = 1;
