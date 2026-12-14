@@ -218,7 +218,7 @@ guess credentials, and do not acquire hardware on your own.
 Print it inline; write no file. Keep it scannable.
 
 ```
-*Review - <branch or PR #N: title>* (<baseSha>..<headSha>, +<add>/-<del>, <files> files)
+*Review - <branch or PR #N: title>* (<baseSha>...<headSha>, +<add>/-<del>, <files> files)
 Confirmed: X | Overstated: Y | Rejected: Z | Blind spots: B
 <1-2 sentences: the headline finding, or "no blockers">
 ```
@@ -238,10 +238,15 @@ any. End with the level you used and why, and the deep-review recommendation fro
 Always keep `path:line` plain (not wrapped in a link) so editors and terminals can open it locally.
 In PR mode, append a separate GitHub link right after `path:line` (local report and draft headers
 only, never inside posted comment bodies):
-- In-diff line: `([diff](https://github.com/<owner>/<repo>/pull/<N>/files#diff-<sha256(path)>R<line>))`,
-  where `<sha256(path)>` is the SHA-256 hex digest of the repo-relative path (`printf '%s' "$path" | sha256sum`).
-- Out-of-diff line: `([file](https://github.com/<owner>/<repo>/blob/<headSha>/<path>#L<line>))`.
-In local mode (no PR), emit plain `path:line` only—never emit GitHub URLs for unpushed commits.
+- In-diff line: `([diff](https://github.com/<owner>/<repo>/pull/<N>/files#diff-<sha256(path)>R<line>))`
+  for head-side lines, or `...#diff-<sha256(path)>L<line>` for base-side/removed lines, where
+  `<sha256(path)>` is the SHA-256 hex digest of the unencoded repo-relative path (`printf '%s' "$path" | sha256sum`).
+- Out-of-diff line: `([file](https://github.com/<owner>/<repo>/blob/<headSha>/<encodedPath>#L<line>))`
+  for head-side lines, or `.../blob/<baseSha>/<encodedPath>#L<line>` for base-side lines, where
+  `<encodedPath>` percent-encodes each path segment (e.g. `urllib.parse.quote(path, safe="/")`) so
+  spaces, `#`, and parentheses stay valid in Markdown links.
+In local mode (no PR), emit plain `path:line` only (or `<mergeBaseSha>..<headSha>` in the header)—never
+emit GitHub URLs for unpushed commits.
 
 ## Step 6 - Draft comments (no posting)
 

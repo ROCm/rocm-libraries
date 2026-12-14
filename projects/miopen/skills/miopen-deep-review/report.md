@@ -139,10 +139,13 @@ unverified findings, pending approvals, open decisions, `STOP:` rows, FAILED lan
 
 Keep `path:line` plain so editors and terminals can open it locally. In PR mode, append a separate
 `([diff](https://github.com/<owner>/<repo>/pull/<pr>/files#diff-<sha256(path)>R<line>))` for
-in-diff lines (where `<sha256(path)>` is the SHA-256 hex digest of the repo-relative path with no
-trailing newline, e.g. `printf '%s' "$path" | sha256sum`) or
-`([file](https://github.com/<owner>/<repo>/blob/<headSha>/<path>#L<line>))` for out-of-diff lines;
-in local mode (no PR), omit GitHub links.
+head-side in-diff lines (or `...#diff-<sha256(path)>L<line>` for base-side/removed lines, where
+`<sha256(path)>` is the SHA-256 hex digest of the unencoded repo-relative path with no trailing
+newline, e.g. `printf '%s' "$path" | sha256sum`), or
+`([file](https://github.com/<owner>/<repo>/blob/<headSha>/<encodedPath>#L<line>))` for head-side
+out-of-diff lines (and `.../blob/<baseSha>/<encodedPath>#L<line>` for base-side lines), where
+`<encodedPath>` percent-encodes each path segment (e.g. `urllib.parse.quote(path, safe="/")`).
+In local mode (no PR), omit GitHub links.
 
 ## COMMENTS.md
 
