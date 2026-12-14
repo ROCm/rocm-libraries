@@ -25,3 +25,7 @@
 
 // Threshold value of N in gfx942 to get better performance for very large N
 constexpr int sddot_gfx942_lower_threshold = 100000000;
+
+// Threshold value of N in gfx1250 above which the persistent grid-stride dot kernel
+// beats the generic NB*WIN-elements-per-workgroup kernel (measured on MI450).
+constexpr int sddot_gfx1250_lower_threshold = 2000000;

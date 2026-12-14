@@ -267,6 +267,257 @@ rocblas_dot_kernel_gfx942_float_double(rocblas_int n,
 #endif
 }
 
+// 16-byte vector type for the gfx1250 dot kernel. Only float and double get a
+// real vector type; every other T (the launcher template is instantiated for all
+// of them) degrades to a scalar so the kernel still compiles, and is never launched.
+template <typename T>
+struct rocblas_dot_vec16
+{
+    using type                = T;
+    static constexpr int VEC  = 1;
+};
+template <>
+struct rocblas_dot_vec16<float>
+{
+    typedef float type __attribute__((ext_vector_type(4)));
+    static constexpr int VEC = 4;
+};
+template <>
+struct rocblas_dot_vec16<double>
+{
+    typedef double type __attribute__((ext_vector_type(2)));
+    static constexpr int VEC = 2;
+};
+
+// Element type behind a (possibly batched) rocBLAS vector argument:
+//   const T*          -> T
+//   const T* const*   -> T
+// The launcher is also instantiated with mixed types (e.g. dot_ex with half inputs
+// and float compute/result, where T = V = float but U = const rocblas_half*). The
+// gfx1250 path must only run when the input element type is exactly T, because it
+// reinterprets the input pointers as 16-byte vectors of T.
+template <typename U>
+struct rocblas_dot_gfx1250_elem
+{
+    using type = std::remove_cv_t<
+        std::remove_pointer_t<std::remove_cv_t<std::remove_pointer_t<std::remove_cv_t<U>>>>>;
+};
+template <typename T, typename U>
+inline constexpr bool rocblas_dot_gfx1250_same_elem_v
+    = std::is_same_v<typename rocblas_dot_gfx1250_elem<U>::type, T>;
+
+// Streaming (nontemporal) 16-byte load: dot touches each element exactly once, so
+// there is no point installing the lines in cache.
+template <typename vec_t>
+__device__ __forceinline__ vec_t rocblas_dot_stream_load(const vec_t* p)
+{
+    return __builtin_nontemporal_load(p);
+}
+
+// gfx1250 kernel for very large N.
+// The generic kernel launches n / (NB*WIN) workgroups that each load 2-4 elements
+// per lane and then run a full block reduction, which on gfx1250 is bound by
+// workgroup dispatch and reduction overhead at ~20% of HBM bandwidth. This kernel
+// instead launches a fixed, CU-count-proportional number of persistent workgroups
+// that stream the vectors with 16-byte nontemporal loads (float4 / double2) in a
+// grid-stride loop, keeping UNROLL loads per array in flight and UNROLL independent
+// accumulators per lane. It writes one partial per workgroup so the part2
+// reduction is over at most a few thousand values. n is 64-bit so a single launch
+// covers any length.
+template <int NB, int UNROLL, typename T, typename U, typename V = T>
+ROCBLAS_KERNEL(NB)
+rocblas_dot_kernel_gfx1250_float_double(int64_t n,
+                                        const U __restrict__ xa,
+                                        rocblas_stride shiftx,
+                                        int64_t        incx,
+                                        rocblas_stride stridex,
+                                        const U __restrict__ ya,
+                                        rocblas_stride shifty,
+                                        int64_t        incy,
+                                        rocblas_stride stridey,
+                                        rocblas_int    batch_count,
+                                        V* __restrict__ workspace,
+                                        T* __restrict__ out)
+{
+// gfx1250 kernels
+#if defined(__SPIRV__) || defined(__gfx1250__)
+    using vec_t              = typename rocblas_dot_vec16<T>::type;
+    static constexpr int VEC = rocblas_dot_vec16<T>::VEC; // elements per 16-byte load
+
+    const size_t tid   = size_t(blockIdx.x) * NB + threadIdx.x;
+    const size_t gsize = size_t(gridDim.x) * NB;
+
+    for(uint32_t batch = blockIdx.z; batch < batch_count; batch += c_YZ_grid_launch_limit)
+    {
+        const auto* x = load_ptr_batch(xa, batch, shiftx, stridex);
+        const auto* y = load_ptr_batch(ya, batch, shifty, stridey);
+
+        V sum[UNROLL];
+#pragma unroll
+        for(int u = 0; u < UNROLL; ++u)
+            sum[u] = 0;
+
+        bool vectorizable = false;
+        if constexpr(VEC > 1 && rocblas_dot_gfx1250_same_elem_v<T, U>)
+        {
+            vectorizable = incx == 1 && incy == 1 && (reinterpret_cast<uintptr_t>(x) % 16 == 0)
+                           && (reinterpret_cast<uintptr_t>(y) % 16 == 0);
+            if(vectorizable)
+            {
+                const size_t nvec = size_t(n) / VEC;
+                const vec_t* xv   = reinterpret_cast<const vec_t*>(x);
+                const vec_t* yv   = reinterpret_cast<const vec_t*>(y);
+
+                size_t i = tid;
+                // main loop: UNROLL independent 16-byte loads per array in flight
+                for(; i + (UNROLL - 1) * gsize < nvec; i += UNROLL * gsize)
+                {
+                    vec_t a[UNROLL], b[UNROLL];
+#pragma unroll
+                    for(int u = 0; u < UNROLL; ++u)
+                    {
+                        a[u] = rocblas_dot_stream_load(xv + i + u * gsize);
+                        b[u] = rocblas_dot_stream_load(yv + i + u * gsize);
+                    }
+#pragma unroll
+                    for(int u = 0; u < UNROLL; ++u)
+#pragma unroll
+                        for(int k = 0; k < VEC; ++k)
+                            sum[u] += V(b[u][k]) * V(a[u][k]);
+                }
+                // remainder: fewer than UNROLL vectors left for this lane
+                for(; i < nvec; i += gsize)
+                {
+                    vec_t a0 = rocblas_dot_stream_load(xv + i);
+                    vec_t b0 = rocblas_dot_stream_load(yv + i);
+#pragma unroll
+                    for(int k = 0; k < VEC; ++k)
+                        sum[0] += V(b0[k]) * V(a0[k]);
+                }
+                // scalar tail: fewer than VEC elements, handled by the first workgroup
+                const size_t tail = size_t(n) - nvec * VEC;
+                if(blockIdx.x == 0 && threadIdx.x < tail)
+                {
+                    const size_t j = nvec * VEC + threadIdx.x;
+                    sum[0] += V(y[j]) * V(x[j]);
+                }
+            }
+        }
+        if(!vectorizable)
+        {
+            // strided or unaligned: scalar grid-stride loop
+            for(size_t i = tid; i < size_t(n); i += gsize)
+                sum[0] += V(y[int64_t(i) * incy]) * V(x[int64_t(i) * incx]);
+        }
+
+        V total = 0;
+#pragma unroll
+        for(int u = 0; u < UNROLL; ++u)
+            total += sum[u];
+        V sum_wg = total;
+        if(warpSize == WARP_32)
+            sum_wg = rocblas_dot_block_reduce<WARP_32, NB>(sum_wg);
+        else
+            sum_wg = rocblas_dot_block_reduce<WARP_64, NB>(sum_wg);
+
+        rocblas_dot_save_sum<false>(sum_wg, batch, workspace, out);
+    }
+#endif
+}
+
+// Host-side launch of the gfx1250 large-N path, shared by the 32-bit and 64-bit
+// launchers. Handles any n in a single kernel launch plus one small part2
+// reduction. Workspace use (blocks + 1) * batch_count values of V is always a
+// subset of what the callers allocate for the generic path, because
+// DOT_NB * DOT_NELEM >= ROCBLAS_DOT_NB * WIN for both float and double
+// (512*16 vs 512*4 for float, 512*8 vs 512*2 for double).
+template <typename T, typename U, typename V>
+rocblas_status rocblas_internal_dot_gfx1250_launch(rocblas_handle __restrict__ handle,
+                                                   int64_t n,
+                                                   const U __restrict__ x,
+                                                   rocblas_stride offsetx,
+                                                   int64_t        incx,
+                                                   rocblas_stride stridex,
+                                                   const U __restrict__ y,
+                                                   rocblas_stride offsety,
+                                                   int64_t        incy,
+                                                   rocblas_stride stridey,
+                                                   rocblas_int    batch_count,
+                                                   T* __restrict__ results,
+                                                   V* __restrict__ workspace)
+{
+    // Tuned on MI450 (256 CUs) with a parameter sweep over lanes {128..1024},
+    // loads in flight {1..8}, workgroups/CU {2..32}, normal vs nontemporal loads,
+    // at n = 2^24, 2^26, 2^30 and two allocation footprints. 512 lanes x 2
+    // workgroups per CU x 4 loads in flight is within 1-2% of the best at 2^30+
+    // and 20-30% ahead of larger grids at 2^24..2^26, where the fewer, fatter
+    // workgroups ramp up faster and leave fewer partials.
+    static constexpr int DOT_NB        = 512;
+    static constexpr int DOT_UNROLL    = 4;
+    static constexpr int DOT_NELEM     = DOT_UNROLL * rocblas_dot_vec16<T>::VEC; // elements per lane per iteration
+    static constexpr int BLOCKS_PER_CU = 2;
+    static constexpr int PART2_WIN     = 4;
+
+    // in case of negative inc shift pointer to end of data for negative indexing tid*inc
+    const int64_t shiftx = incx < 0 ? offsetx - incx * (n - 1) : offsetx;
+    const int64_t shifty = incy < 0 ? offsety - incy * (n - 1) : offsety;
+
+    const size_t max_blocks = size_t(handle->device_properties.multiProcessorCount) * BLOCKS_PER_CU;
+    const rocblas_int blocks
+        = rocblas_int(std::min<size_t>((size_t(n) - 1) / (DOT_NB * DOT_NELEM) + 1, max_blocks));
+
+    T* output = results;
+    if(handle->pointer_mode == rocblas_pointer_mode_host)
+    {
+        size_t offset = size_t(batch_count) * blocks;
+        output        = (T*)(workspace + offset);
+    }
+
+    int  batches = handle->getBatchGridDim((int)batch_count);
+    dim3 grid(blocks, 1, batches);
+    dim3 threads(DOT_NB);
+
+    ROCBLAS_LAUNCH_KERNEL((rocblas_dot_kernel_gfx1250_float_double<DOT_NB, DOT_UNROLL, T>),
+                          grid,
+                          threads,
+                          0,
+                          handle->get_stream(),
+                          n,
+                          x,
+                          shiftx,
+                          incx,
+                          stridex,
+                          y,
+                          shifty,
+                          incy,
+                          stridey,
+                          batch_count,
+                          workspace,
+                          output);
+
+    if(blocks > 1) // if single block first kernel did all work
+        ROCBLAS_LAUNCH_KERNEL(
+            (rocblas_reduction_kernel_part2<DOT_NB, PART2_WIN, rocblas_finalize_identity>),
+            dim3(batch_count),
+            threads,
+            0,
+            handle->get_stream(),
+            blocks,
+            workspace,
+            output);
+
+    if(handle->pointer_mode == rocblas_pointer_mode_host)
+    {
+        RETURN_IF_HIP_ERROR(hipMemcpyAsync(&results[0],
+                                           output,
+                                           sizeof(T) * batch_count,
+                                           hipMemcpyDeviceToHost,
+                                           handle->get_stream()));
+        RETURN_IF_HIP_ERROR(hipStreamSynchronize(handle->get_stream()));
+    }
+    return rocblas_status_success;
+}
+
 template <typename API_INT,
           bool ONE_BLOCK,
           int  NB,
@@ -402,6 +653,7 @@ rocblas_status rocblas_internal_dot_launcher(rocblas_handle __restrict__ handle,
     //Identifying the architecture to have an appropriate optimization
     int  arch_major = handle->getArchMajor();
     bool is_gfx942  = handle->getArch() == 942 ? true : false;
+    bool is_gfx1250 = handle->getArch() == 1250;
 
     static constexpr int WIN = rocblas_dot_WIN<T>();
 
@@ -627,6 +879,27 @@ rocblas_status rocblas_internal_dot_launcher(rocblas_handle __restrict__ handle,
                                                handle->get_stream()));
             RETURN_IF_HIP_ERROR(hipStreamSynchronize(handle->get_stream()));
         }
+    }
+    //optimized gfx1250 kernel for very large N: persistent grid-stride workgroups.
+    // Only when the input element type is T itself (not e.g. half inputs with
+    // float compute), as the kernel streams the inputs as 16-byte vectors of T.
+    else if(is_gfx1250 && (is_float || is_double) && rocblas_dot_gfx1250_same_elem_v<T, U>
+            && n > sddot_gfx1250_lower_threshold
+            && (x != y || incx != incy || offsetx != offsety || stridex != stridey))
+    {
+        return rocblas_internal_dot_gfx1250_launch<T>(handle,
+                                                      int64_t(n),
+                                                      x,
+                                                      offsetx,
+                                                      int64_t(incx),
+                                                      stridex,
+                                                      y,
+                                                      offsety,
+                                                      int64_t(incy),
+                                                      stridey,
+                                                      batch_count,
+                                                      results,
+                                                      workspace);
     }
     else
     {
