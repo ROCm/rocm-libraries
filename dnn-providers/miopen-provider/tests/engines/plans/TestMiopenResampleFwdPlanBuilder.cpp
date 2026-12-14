@@ -50,14 +50,14 @@ protected:
 
     bool isApplicable(const ResampleFwdGraphSpec& spec) const
     {
-        auto fbb = createResampleFwdGraph(spec);
+        const auto fbb = createResampleFwdGraph(spec);
         const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
         return _planBuilder.isApplicable(*_handle, graph);
     }
 
     size_t maxWorkspaceSize(const ResampleFwdGraphSpec& spec) const
     {
-        auto fbb = createResampleFwdGraph(spec);
+        const auto fbb = createResampleFwdGraph(spec);
         const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
         const HipdnnMiopenSettings settings;
         return _planBuilder.getMaxWorkspaceSize(*_handle, graph, settings);
@@ -95,7 +95,7 @@ TEST_F(TestGpuMiopenResampleFwdPlanBuilder, BuildPlanWorkspaceMatchesMaxWorkspac
     // and Y, so the builder and the plan must size it from the same resolved configuration.
     ResampleFwdGraphSpec spec;
     spec.makeChannelsLast();
-    auto fbb = createResampleFwdGraph(spec);
+    const auto fbb = createResampleFwdGraph(spec);
     const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
     const auto expected = maxWorkspaceSize(spec);
     ASSERT_GT(expected, 0u);
@@ -121,7 +121,7 @@ TEST_F(TestGpuMiopenResampleFwdPlanBuilder, MaxWorkspaceSizeThrowsBadParamForUns
 
 TEST_F(TestGpuMiopenResampleFwdPlanBuilder, BuildPlanThrowsBadParamForUnsupportedGraph)
 {
-    auto fbb = createResampleFwdGraph(unsupportedSpec());
+    const auto fbb = createResampleFwdGraph(unsupportedSpec());
     const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
 
     HipdnnMiopenContext context;
@@ -139,7 +139,7 @@ TEST_F(TestGpuMiopenResampleFwdPlanBuilder, BuildPlanThrowsBadParamForUnsupporte
 
 TEST_F(TestGpuMiopenResampleFwdPlanBuilder, InitializeExecutionSettingsLeavesSettingsUntouched)
 {
-    auto fbb = createResampleFwdGraph(ResampleFwdGraphSpec{});
+    const auto fbb = createResampleFwdGraph(ResampleFwdGraphSpec{});
     const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
 
     HipdnnMiopenSettings settings;
@@ -152,7 +152,7 @@ TEST_F(TestGpuMiopenResampleFwdPlanBuilder, InitializeExecutionSettingsLeavesSet
 
 TEST_F(TestGpuMiopenResampleFwdPlanBuilder, GetCustomKnobsReturnsEmpty)
 {
-    auto fbb = createResampleFwdGraph(ResampleFwdGraphSpec{});
+    const auto fbb = createResampleFwdGraph(ResampleFwdGraphSpec{});
     const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
 
     EXPECT_TRUE(_planBuilder.getCustomKnobs(*_handle, graph).empty());

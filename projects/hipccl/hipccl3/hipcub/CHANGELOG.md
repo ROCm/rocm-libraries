@@ -6,6 +6,7 @@ Full documentation for hipCUB is available at [https://rocm.docs.amd.com/project
 
 ### Added
 
+* gfx1251 support.
 * Added env-based API for `hipcub::DeviceReduce::(Arg)MinMax`.
 * Added env-based API for `hipcub::DeviceScan::ExclusiveScan` and `hipcub::DeviceScan::ExclusiveSum`.
 * Added new `hipcub::DeviceTopK::{Max,Min}Keys` and `hipcub::DeviceTopK::{Max,Min}Pairs`.
@@ -35,6 +36,7 @@ Full documentation for hipCUB is available at [https://rocm.docs.amd.com/project
 
 ### Resolved issues
 
+* Fixed `CachingDeviceAllocator` handing a block that was still in use to a different host thread when both threads used `hipStreamPerThread`, or stream `0` with per-thread default streams. These handles name a different stream on each thread, so cached blocks are now matched by stream ID rather than stream handle. A block freed from a different thread than the one it was allocated on is now released instead of cached, because its ready event can't be recorded on the stream that used it.
 * Fixed handling of invalid inputs ($\leq 0$) in `hipcub::GridEvenShare::DispatchInit()`, which now sets all relevant members to 0 when any of the inputs is invalid.
 
 ## hipCUB-5.1.0 for ROCm 10.3.0
@@ -90,7 +92,6 @@ Full documentation for hipCUB is available at [https://rocm.docs.amd.com/project
 * The block merge sort and thread sort algorithms now perform optional loop unrolling via `_CCCL_SORT_MAYBE_UNROLL()`.
 
 ### Removed
-
 * The hipCUB migration to cccl3 has resulted in the following removals and deprecations:
   * Removed `hipcub::BaseTraits::CATEGORY`, `hipcub::BaseTraits::nullptr_TYPE` and `hipcub::BaseTraits::PRIMITIVE`.
   * Removed  `ConstantInputIterator`, `CountingInputIterator`, `DiscardOutputIterator` and `TransformInputIterator` which were deprecated in hipCUB-4.1.0.

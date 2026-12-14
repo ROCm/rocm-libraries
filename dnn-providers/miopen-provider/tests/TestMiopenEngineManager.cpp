@@ -115,7 +115,7 @@ TEST(TestMiopenEngineManager, ReturnsNoApplicableEngineIds)
 
     const MockGraph mockGraph;
     HipdnnMiopenHandle dummyHandle;
-    auto applicable = manager.getApplicableEngineIds(dummyHandle, mockGraph);
+    const auto applicable = manager.getApplicableEngineIds(dummyHandle, mockGraph);
 
     EXPECT_TRUE(applicable.empty());
 }
@@ -268,7 +268,7 @@ TEST(TestGpuMiopenContainer, DefaultAndDeterministicEnginesAcceptResampleFwd)
     for(const auto mode : {ResampleMode::MAXPOOL, ResampleMode::AVGPOOL_EXCLUDE_PADDING})
     {
         SCOPED_TRACE(hipdnn_flatbuffers_sdk::data_objects::EnumNameResampleMode(mode));
-        auto fbb = createValidResampleFwdGraph(
+        const auto fbb = createValidResampleFwdGraph(
             mode == ResampleMode::MAXPOOL ? std::optional<bool>(true) : std::nullopt,
             mode,
             mode == ResampleMode::MAXPOOL ? PaddingMode::NEG_INF_PAD : PaddingMode::ZERO_PAD);

@@ -123,30 +123,46 @@ TEST(TestVersion, SdkEngineApiVersionReachesMaxSupportedFloor)
     EXPECT_FALSE(sdkVersion < maxSupported);
 }
 
-TEST(TestVersion, CuSeqLenMinApiVersionEqualsMaxSupported)
+TEST(TestVersion, MaxSupportedApiVersionIsOneSevenZero)
 {
-    const Version cuSeqLenMin{hipdnn_plugin_sdk::K_CU_SEQ_LEN_MIN_API_VERSION};
     const Version maxSupported{hipdnn_plugin_sdk::K_MAX_SUPPORTED_API_VERSION};
-    EXPECT_TRUE(cuSeqLenMin == maxSupported);
+    const Version expected{1, 7, 0};
+    EXPECT_EQ(maxSupported, expected);
 }
 
-TEST(TestVersion, CuSeqLenFloorDominatesEveryOtherFeatureFloor)
+TEST(TestVersion, CuSeqLenFloorWinsWithoutSdpaBwdExtensions)
 {
-    const Version cuSeqLenMin{hipdnn_plugin_sdk::K_CU_SEQ_LEN_MIN_API_VERSION};
-    EXPECT_EQ(
-        hipdnn_plugin_sdk::computeMinimumEnginePluginApiVersion(true, true, true, true, true, true),
-        cuSeqLenMin);
+    const Version cuSeqLenMin{1, 6, 0};
     EXPECT_EQ(hipdnn_plugin_sdk::computeMinimumEnginePluginApiVersion(
-                  false, false, false, false, false, true),
+                  true, true, true, true, true, true, false),
+              cuSeqLenMin);
+    EXPECT_EQ(hipdnn_plugin_sdk::computeMinimumEnginePluginApiVersion(
+                  false, false, false, false, false, true, false),
               cuSeqLenMin);
 }
 
 TEST(TestVersion, NoCuSeqLenLeavesFloorBelowCuSeqLenMinVersion)
 {
-    const Version cuSeqLenMin{hipdnn_plugin_sdk::K_CU_SEQ_LEN_MIN_API_VERSION};
-    EXPECT_TRUE(
-        hipdnn_plugin_sdk::computeMinimumEnginePluginApiVersion(true, true, true, true, true, false)
-        < cuSeqLenMin);
+    const Version cuSeqLenMin{1, 6, 0};
+    EXPECT_LT(hipdnn_plugin_sdk::computeMinimumEnginePluginApiVersion(
+                  true, true, true, true, true, false, false),
+              cuSeqLenMin);
+}
+
+TEST(TestVersion, SdpaBwdExtensionsAloneRequireOneSevenZero)
+{
+    const Version sdpaBwdExtensionsMin{1, 7, 0};
+    EXPECT_EQ(hipdnn_plugin_sdk::computeMinimumEnginePluginApiVersion(
+                  false, false, false, false, false, false, true),
+              sdpaBwdExtensionsMin);
+}
+
+TEST(TestVersion, SdpaBwdExtensionsFloorDominatesEveryOtherFeatureFloor)
+{
+    const Version sdpaBwdExtensionsMin{1, 7, 0};
+    EXPECT_EQ(hipdnn_plugin_sdk::computeMinimumEnginePluginApiVersion(
+                  true, true, true, true, true, true, true),
+              sdpaBwdExtensionsMin);
 }
 
 TEST(TestVersion, RaggedTensorMinApiVersionLessThanRaggedOffsetMultiplierMinApiVersion)

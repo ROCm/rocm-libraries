@@ -30,6 +30,7 @@ SOFTWARE.
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <stdexcept>
 #include <string>
 
@@ -46,11 +47,14 @@ SOFTWARE.
 
 namespace rpptest {
 
-// RAII wrapper around an rpp handle for the given backend.
+// RAII wrapper around an rpp handle for the given backend. numThreads 0 lets rppCreate default the
+// HOST thread count to batchSize, so a single image runs on one thread; pass more to exercise a
+// HOST kernel's intra-image (row-parallel) path.
 class RppHandle {
    public:
-    RppHandle(RppBackend backend, std::size_t batchSize) : backend_(backend) {
-        if (rppCreate(&handle_, batchSize, 0, nullptr, backend_) != rppStatusSuccess)
+    RppHandle(RppBackend backend, std::size_t batchSize, Rpp32u numThreads = 0)
+        : backend_(backend) {
+        if (rppCreate(&handle_, batchSize, numThreads, nullptr, backend_) != rppStatusSuccess)
             throw std::runtime_error("rppCreate failed");
     }
     ~RppHandle() {
@@ -81,7 +85,8 @@ class RppHandle {
 };
 
 // Host-accessible parameter array (alpha/beta/ROI tensors). Plain host memory for the
-// HOST backend; pinned (device-accessible) host memory for HIP. Written/read directly.
+// HOST backend; pinned (device-accessible) host memory for HIP. Written/read directly. Elements
+// are constructed on both, so T may own memory (RpptResamplingWindow holds a std::vector).
 template <typename T>
 class PinnedArray {
    public:
@@ -89,6 +94,7 @@ class PinnedArray {
         if (backend_ == RPP_HIP_BACKEND) {
 #if RPP_BACKEND_HIP
             RPP_TEST_CHECK_HIP(hipHostMalloc(reinterpret_cast<void**>(&data_), count_ * sizeof(T)));
+            std::uninitialized_default_construct_n(data_, count_);
 #endif
         } else {
             data_ = new T[count_];
@@ -97,6 +103,7 @@ class PinnedArray {
     ~PinnedArray() {
         if (backend_ == RPP_HIP_BACKEND) {
 #if RPP_BACKEND_HIP
+            std::destroy_n(data_, count_);
             (void)hipHostFree(data_);
 #endif
         } else {

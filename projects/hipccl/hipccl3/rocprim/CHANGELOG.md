@@ -6,11 +6,22 @@ Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projec
 
 ### Added
 
+* gfx1251 support.
 * Added virtual shared memory as a fallback option in `rocprim::device_reduce_by_key` when it exceeds shared memory capacity.
 * Added support for partial `rocprim::warp_scan::inclusive_scan`, `rocprim::warp_scan::exclusive_scan` and `rocprim::warp_scan::scan`.
 * Added `rocprim::warp_scan::scan` variant without initial value.
 * Added support for predicated `rocprim::device_transform`.
 * Added support for nullary transform `rocprim::device_generate`.
+
+### Changed
+
+* Temporary storage size now includes padding so its pointers are aligned.
+
+### Resolved issues
+
+* Fixed an issue that was preventing the use of trivially copyable data types with no default constructor in device merge sort and device merge.
+* Fixed incorrect results from device algorithms when the `temporary_storage` pointer was not aligned.
+* Fixed an issue for ROCm 7.2.0 where `device_merge_inplace` could return an unsorted array due to out-of-order stream commands.
 
 ## rocPRIM 5.1.0 for ROCm 10.3.0
 
@@ -30,6 +41,7 @@ Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projec
 
 ### Optimizations
 
+* Optimize `warp_reduce` for less than full wavefront size.
 * Added autotuned gfx950 (MI355X) configs for the following device algorithms:
   * `adjacent_find`, `merge`, `partition` (flag, predicate, three-way, two-way flag, two-way predicate), `radix_sort` (block sort), `reduce`, `run_length_encode`, `run_length_encode_non_trivial_runs`, `scan`, `scan_by_key`, `search_n`, `segmented_reduce`, `select` (flag, predicate, predicated flag, unique, unique by key), `transform`, and `transform` (pointer).
 
