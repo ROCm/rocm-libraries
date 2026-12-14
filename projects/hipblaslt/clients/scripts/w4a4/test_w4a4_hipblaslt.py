@@ -115,6 +115,8 @@ def _padded(q, ld):
     (560, 2048, 2050, None, None),    # K tail: byte K = 1025 is not a multiple of DepthU
     (560, 2048, 2176, None, None),    # K tail: 1088 bytes
     (528, 2500, 2048, None, None),    # BLAS-M edge tile (2500 % 128 != 0)
+    (544, 2048, 16384, None, None),   # down grid point on the 64x112 tile
+    (551, 2048, 16384, None, None),   # 64x112 tile with a token edge tile (551 % 112 != 0)
     (560, 2048, 2048, 2056, 2048),    # weight rows padded like the existing [N, K/8+1] pack
     (17, 2560, 2048, 2304, 2080),     # both padded
 ])
