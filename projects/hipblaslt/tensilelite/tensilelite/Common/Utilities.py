@@ -767,16 +767,6 @@ def deriveWaveParams(mi, num_threads, macrotile, wavefront_size=64):
     return wave_group, wave_tile
 
 
-def complexWmmaSplitSupported(regsPerElementA: int, regsPerElementB: int, packed: bool) -> bool:
-    """Return whether the complex WMMA operand split and operand negation handle this element layout.
-
-    They handle two layouts of an interleaved complex element: both halves packed in one register
-    (packed, 16-bit real and imaginary halves) and one register per half. A wider element, such as one
-    whose real and imaginary halves take two registers each, has neither a split nor a negation."""
-    regsPerElement = 1 if packed else 2
-    return regsPerElementA == regsPerElement and regsPerElementB == regsPerElement
-
-
 def wmmaV3InputVgprLayout(wmma: Sequence[int], dtypeBitWidth: Optional[int] = None) -> Tuple[int]:
     # wmmaV3InputVgprLayout: (numReadsUnroll, numVecTile, numVecUnroll, NumElementPerRead)
     wmma = tuple(wmma)

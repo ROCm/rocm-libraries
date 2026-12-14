@@ -88,21 +88,6 @@ class ClusterLoadTDM(ClusterLoad):
         if tdmM:
             writer.defineSgpr("MulticastMaskMetadata", 1)
 
-    def zeroMasks(self, writer: "KernelWriterAssembly", kernel: Mapping) -> Module:
-        """Zero the ``MulticastMask*`` SGPRs so TDM loads are plain per-workgroup loads."""
-        mod = Module()
-        if not kernel["Multicast"]:
-            return mod
-        if self.usesCombinedMask(kernel):
-            names = ["MulticastMask"]
-        else:
-            names = ["MulticastMaskA", "MulticastMaskB"]
-        if kernel["enableTDMMetadata"]:
-            names.append("MulticastMaskMetadata")
-        for name in names:
-            mod.add(SMovB32(dst=sgpr(name), src=0, comment="non-cluster launch: no multicast"))
-        return mod
-
     def persistentRefreshesMask(self, kernel: Mapping) -> bool:
         """True when the mask is re-applied after the prologue.
 

@@ -24,6 +24,7 @@
 #include <string>
 #include <vector>
 
+#include "rocke/helper_rocke.helpers.attention_band.h" /* rocke_is_sliding_window_below_i32_far */
 #include "rocke/helper_rocke.helpers.spec.h" /* rocke_kernel_name_join, ROCKE_SPEC_FAIL */
 #include "rocke/helper_rocke.helpers.transforms.h" /* host magic division */
 #include "rocke/ir.h" /* rocke_py_str_repr */
@@ -615,6 +616,9 @@ bool rocke_dense_detail::validate(const rocke_attention_dense_spec_t* s,
         return false;
     if(s->sliding_window < 0)
         ROCKE_SPEC_FAIL(reason, cap, "sliding_window must be >= 0, got %d", s->sliding_window);
+    // The kernels build q - sliding_window in i32 (the window's first key).
+    if(!rocke_is_sliding_window_below_i32_far(s->sliding_window, reason, cap))
+        return false;
     if(s->sliding_window > 0)
     {
         if(!s->causal && !t->supports_noncausal_window)

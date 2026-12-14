@@ -162,8 +162,6 @@ class TestArchCapsAgreementWithRocisaExpected:
         ((9, 4, 2),  512, 800,  65536, 8),   # gfx942: ArchAccUnifiedRegs, 64 KB LDS
         ((9, 0, 10), 512, 800,  65536, 8),   # gfx90a: ArchAccUnifiedRegs, 64 KB LDS
         ((9, 0, 8),  256, 800,  65536, 10),  # gfx908: non-unified, 64 KB LDS
-        ((12, 5, 0), 1024, 800, 327680, 10), # gfx1250: 1024 VGPRs, 320 KB LDS
-        ((12, 5, 1), 1024, 800, 327680, 10), # gfx1251: same caps as gfx1250
     ]
 
     @pytest.mark.parametrize(

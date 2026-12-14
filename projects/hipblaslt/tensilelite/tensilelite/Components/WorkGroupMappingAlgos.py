@@ -21,7 +21,7 @@
 ################################################################################
 
 
-from ..ExecutionPolicy import isPersistent
+from ..ExecutionPolicy import isPersistent, isPersistentDataParallel
 from rocisa.code import Module, Label, ValueSet
 from rocisa.instruction import SSendMsgRtnB32
 from rocisa.container import vgpr, sgpr, SMEMModifiers, replaceHolder, EXEC,\
@@ -38,7 +38,7 @@ from rocisa.functions import scalarStaticDivideAndRemainder, sMagicDiv2, \
     vectorStaticMultiply, BranchIfNotZero, scalarUInt24DivideAndRemainder, \
     vectorUInt32CeilDivideAndRemainder
 
-from ..Common import roundUp, log2, ceilDivide, clusterEnabled
+from ..Common import roundUp, log2, ceilDivide, clusterEnabled, persistentSpatialCluster
 
 def clusterRemapEnabled(kernel):
     """True when ClusterAIDRemap is emitted. Whenever it runs it exits the padded
@@ -48,6 +48,38 @@ def clusterRemapEnabled(kernel):
             and not isPersistent(kernel) and not len(kernel["SpaceFillingAlgo"])
             and kernel["ProblemType"]["FusedA2A"] != "GemmA2A"
             and not cs & (cs - 1) and not ck & (ck - 1))
+
+def persistentClusterAIDRemap(kernel):
+    """True when a persistent DataParallel kernel runs ClusterAIDRemap on every tile.
+
+    Covers spatial clusters with power-of-two ClusterDim, as clusterRemapEnabled does
+    for dispatched clusters. StreamK, ReuseAcrossPersistent and SpaceFillingAlgo kernels
+    keep their own tile order and are not remapped.
+    """
+    cs, ck = kernel["ClusterDim"]
+    return (kernel["ClusterAIDMapping"] == -2 and isPersistentDataParallel(kernel)
+            and persistentSpatialCluster(kernel) and not kernel["ReuseAcrossPersistent"]
+            and not len(kernel["SpaceFillingAlgo"])
+            and kernel["ProblemType"]["FusedA2A"] != "GemmA2A"
+            and not cs & (cs - 1) and not ck & (ck - 1))
+
+def loadClusterAIDStart(kernel, sgprCluster):
+    """Store the starting XCC s of the persistent launch in ClusterAIDStart, once per kernel.
+
+    sgprCluster holds this worker's hardware cluster id w, its dispatch order. With strict
+    round-robin dispatch worker w runs on xcc = (w + s) % 8, so s = (xcc - w) % 8 is the
+    same for every worker. See ClusterAIDRemap for how each tile uses it.
+    """
+    module = Module("loadClusterAIDStart")
+    if not persistentClusterAIDRemap(kernel):
+        return module
+    module.add(SSendMsgRtnB32(dst=sgpr("ClusterAIDStart"), src=135, comment="MSG_RTN_GET_SE_AID_ID, [31:16] = XCC"))
+    module.add(SWaitCnt(kmcnt=0, comment="wait SE_AID_ID"))
+    module.add(SLShiftRightB32(dst=sgpr("ClusterAIDStart"), shiftHex=hex(16), src=sgpr("ClusterAIDStart")))
+    module.add(SSubU32(dst=sgpr("ClusterAIDStart"), src0=sgpr("ClusterAIDStart"), src1=sgpr(sgprCluster)))
+    module.add(SAndB32(dst=sgpr("ClusterAIDStart"), src0=sgpr("ClusterAIDStart"), src1=hex(7),
+                       comment="s = (xcc - worker cluster) % 8"))
+    return module
 
 def scalarUInt24DivideAndRemainderPair(qReg, dReg, divReg, rReg, tmpVgprRes, wavewidth, doRemainder=True, doQuotient=True):
 
@@ -449,10 +481,23 @@ def ClusterAIDRemap(writer, kernel, sgprWGM):
     the real peers are recomputed for the remapped position.
 
     Skipped at runtime unless GSU == 1.
+
+    Persistent DataParallel spatial clusters (persistentClusterAIDRemap) remap every tile,
+    including the next tile PrefetchAcrossPersistent sets up. ClusterTileMapping leaves
+    WorkGroup0/1 = block*C + peer, the position of a dispatched cluster, so c is the block
+    index. Worker cluster w processes blocks c = w + W*k for W worker clusters but stays on
+    one XCC, so instead of reading it per tile each tile takes xcc = (c + s) % 8 with s
+    stored once (loadClusterAIDStart). Every tile then computes the same s, and l stays a
+    bijection for any W; when W % 8 == 0 that xcc is also the one the tile runs on. Padded
+    peers do not exit: like every boundary peer of a persistent block they keep loading
+    with their partners, are clamped to the edge tile and skip the store
+    (PersistentPhantomTile), now decided at the remapped position. The multicast masks
+    are left as they are, since all peers of a persistent block take part.
     """
     module = Module("ClusterAIDRemap")
     cs, ck = kernel["ClusterDim"]
-    if not clusterRemapEnabled(kernel):
+    persistentDP = persistentClusterAIDRemap(kernel)
+    if not (clusterRemapEnabled(kernel) or persistentDP):
         return module
     numXCC, xccPerAID = 8, 4
     log2cs, log2ck = int(log2(cs)), int(log2(ck))
@@ -497,10 +542,14 @@ def ClusterAIDRemap(writer, kernel, sgprWGM):
         module.add(SAndB32(dst=sgpr("WorkGroup1"), src0=sgpr("WorkGroup1"), src1=hex(ck - 1), comment="peer y"))
 
         # ---- XCC this cluster runs on ----
-        module.add(SSendMsgRtnB32(dst=sgpr(sP), src=135, comment="MSG_RTN_GET_SE_AID_ID, [31:16] = XCC"))
-        module.add(SWaitCnt(kmcnt=0, comment="wait SE_AID_ID"))
-        module.add(SLShiftRightB32(dst=sgpr(sP), shiftHex=hex(16), src=sgpr(sP)))
-        module.add(SAndB32(dst=sgpr(sP), src0=sgpr(sP), src1=hex(numXCC - 1), comment="xcc from hardware"))
+        if persistentDP:
+            module.add(SAddU32(dst=sgpr(sP), src0=sgpr("ClusterAIDStart"), src1=sgpr(sL)))
+            module.add(SAndB32(dst=sgpr(sP), src0=sgpr(sP), src1=hex(numXCC - 1), comment="xcc = (s + c) % 8"))
+        else:
+            module.add(SSendMsgRtnB32(dst=sgpr(sP), src=135, comment="MSG_RTN_GET_SE_AID_ID, [31:16] = XCC"))
+            module.add(SWaitCnt(kmcnt=0, comment="wait SE_AID_ID"))
+            module.add(SLShiftRightB32(dst=sgpr(sP), shiftHex=hex(16), src=sgpr(sP)))
+            module.add(SAndB32(dst=sgpr(sP), src0=sgpr(sP), src1=hex(numXCC - 1), comment="xcc from hardware"))
 
         def countAID0(n, tmp):
             # n = number of AID0 xccs among the dispatch slots [0, n) = (n//8)*4 + min(n%8, 4)
@@ -651,15 +700,22 @@ def ClusterAIDRemap(writer, kernel, sgprWGM):
         module.add(SLShiftLeftB32(dst=sgpr(sT), shiftHex=hex(log2ck), src=sgpr(sT), comment="new cy * Ck"))
         module.add(SAddU32(dst=sgpr("WorkGroup1"), src0=sgpr("WorkGroup1"), src1=sgpr(sT), comment="WorkGroup1 = new cy * Ck + peer y"))
 
-        # ---- padded work-groups exit at their remapped position (GSU == 1 here) ----
-        labelPadNoExit = Label(writer.labels.getNameInc("ClusterAIDRemapPadNoExit"), "")
-        module.add(SCmpLtU32(src0=sgpr("WorkGroup0"), src1=sgpr("NumWorkGroups0"), comment="WorkGroup0 < tilesM?"))
-        module.add(SCSelectB32(dst=sgpr(sT), src0=sgpr("NumWorkGroups1"), src1=0))
-        module.add(SCmpLtU32(src0=sgpr("WorkGroup1"), src1=sgpr(sT), comment="and WorkGroup1 < tilesN?"))
-        module.add(SCBranchSCC1(labelName=labelPadNoExit.getLabelName()))
-        module.add(SEndpgm(comment="padded work-group: exit before any load/barrier"))
-        module.add(labelPadNoExit)
+        if not persistentDP:
+            # ---- padded work-groups exit at their remapped position (GSU == 1 here) ----
+            labelPadNoExit = Label(writer.labels.getNameInc("ClusterAIDRemapPadNoExit"), "")
+            module.add(SCmpLtU32(src0=sgpr("WorkGroup0"), src1=sgpr("NumWorkGroups0"), comment="WorkGroup0 < tilesM?"))
+            module.add(SCSelectB32(dst=sgpr(sT), src0=sgpr("NumWorkGroups1"), src1=0))
+            module.add(SCmpLtU32(src0=sgpr("WorkGroup1"), src1=sgpr(sT), comment="and WorkGroup1 < tilesN?"))
+            module.add(SCBranchSCC1(labelName=labelPadNoExit.getLabelName()))
+            module.add(SEndpgm(comment="padded work-group: exit before any load/barrier"))
+            module.add(labelPadNoExit)
 
+    if persistentDP:
+        module.add(labelEnd)
+        # Padded peers of the (remapped) block stay in the loop as phantom tiles.
+        from .ClusterTileMapping import ClusterTileMapping
+        module.add(ClusterTileMapping.clampPhantomTile(writer, kernel))
+        return module
     module.add(clusterRemapMulticastMasks(writer, kernel))
     module.add(labelEnd)
     return module
