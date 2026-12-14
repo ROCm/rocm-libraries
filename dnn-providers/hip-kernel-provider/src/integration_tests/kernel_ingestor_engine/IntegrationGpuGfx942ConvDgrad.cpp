@@ -139,7 +139,7 @@ TEST_P(IntegrationGpuGfx942ConvDgradAot, CappedBenchmarkMatchesCpuReference)
     cappedBenchmarkMatchesCpuReference(GetParam());
 }
 
-// The five checks below run once, not per graph: a one-graph instantiation under the Standard
+// The checks below run once, not per graph: a one-graph instantiation under the Standard
 // prefix keeps them out of the quick tier.
 class IntegrationGpuGfx942ConvDgradAotSingle : public ConvDgradAotHarness<Gfx942Traits>
 {
@@ -173,6 +173,11 @@ TEST_P(IntegrationGpuGfx942ConvDgradAotSingle, BuildingAPlanKeepsAnotherThreadsC
 TEST_P(IntegrationGpuGfx942ConvDgradAotSingle, ACapturedPlanRestoresItsTablesOnEveryReplay)
 {
     aCapturedPlanRestoresItsTablesOnEveryReplay();
+}
+
+TEST_P(IntegrationGpuGfx942ConvDgradAotSingle, ACapturedPlanReplaysTheTransposesOfNchwOperands)
+{
+    aCapturedPlanRestoresItsTablesOnEveryReplay({true, true, true});
 }
 
 // ---- Per dtype: every catalog instance pinned and checked ----

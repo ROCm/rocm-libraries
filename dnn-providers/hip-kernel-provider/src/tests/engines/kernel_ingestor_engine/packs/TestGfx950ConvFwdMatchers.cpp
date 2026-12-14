@@ -1224,11 +1224,69 @@ TEST(TestGfx950ConvFwdAotDispatch, NchwOperandsRunThroughNhwcCopiesInTheWorkspac
     }
     catch(const std::exception& error)
     {
-        // Loading is the first step that can fail: the transposes were all found.
+        // The contract checks passed; the convolution kernel's own load is what fails,
+        // ahead of the transposes (TestConvNchwTranspose prepares those).
         const std::string message = error.what();
         EXPECT_EQ(message.find("convolution contract"), std::string::npos) << message;
-        EXPECT_EQ(message.find("NCHW transpose"), std::string::npos) << message;
     }
+}
+
+// A split-C kernel's fp32 partial sums start the workspace; the NHWC copies of the NCHW
+// operands follow them, each aligned to 256 bytes, so a copy never overlaps a partial sum.
+TEST(TestGfx950ConvFwdAotDispatch, NchwCopiesFollowASplitCKernelsPartialSums)
+{
+    const std::string archive = "test_gfx950_conv_fwd_nchw_split_c.kpack";
+    // fwd-direct_nongrouped f3x3 p1 s1 split_c=16 (TestGfx950ConvFwdGeometry.cpp's
+    // SplitCLaunchesItsConvPassAndFoldOverAWorkspace): 1605632 bytes of partial sums on
+    // 1 x 512 x 7x7 -> 512.
+    auto split = aotVariantKernel("nongrouped",
+                                  3,
+                                  1,
+                                  1,
+                                  {{"tile_h", int64_t{12}},
+                                   {"tile_w", int64_t{16}},
+                                   {"tile_k_out", int64_t{32}},
+                                   {"ck", int64_t{32}},
+                                   {"waves_m", int64_t{1}},
+                                   {"waves_n", int64_t{4}},
+                                   {"atom", std::string("16x16x32")},
+                                   {"swizzle_wgm", int64_t{8}},
+                                   {"iglp", int64_t{0}},
+                                   {"waves_per_eu", int64_t{0}},
+                                   {"split_c", int64_t{16}}});
+    split.source.library = archive;
+    auto shape = denseShape(512, 512, 7, 7);
+    shape.n = 1;
+    const auto& handler = dispatchHandler(GFX950_CONV_FWD_AOT);
+    const GraphFixture nhwc(buildGraph(convSpec(shape)), gfx950Properties());
+    const auto nhwcBound = matchesGraph(GFX950_CONV_FWD_AOT, nhwc.context());
+    ASSERT_TRUE(nhwcBound);
+    ASSERT_TRUE(matchesKernel(GFX950_CONV_FWD_AOT, nhwc.context(), split, *nhwcBound));
+    EXPECT_EQ(handler.workspaceBytes(nhwc.context(), *nhwcBound, split), 1605632U);
+
+    hip_kernel_provider::kernel_ingestor_engine::registerNativeIngestorSymbols();
+    const auto prepare
+        = KernelPrepareRegistry::resolve(std::string(GFX950_CONV_FWD_AOT.kernelMatcher));
+    for(const int64_t width : {1, 2, 4, 8})
+    {
+        auto transpose = aotNchwTransposeKernel(width, archive);
+        transpose.prepared = prepare(transpose);
+        transpose.preparedBy = prepare;
+    }
+    // X and Y NCHW, 1 x 512 x 7x7 (50176 bytes each): X's copy at 1605632, Y's at 1655808.
+    const GraphFixture fixture(buildGraph(withNchw(convSpec(shape), {true, false, true})),
+                               gfx950Properties());
+    const auto bound = matchesGraph(GFX950_CONV_FWD_AOT, fixture.context());
+    ASSERT_TRUE(bound);
+    ASSERT_TRUE(matchesKernel(GFX950_CONV_FWD_AOT, fixture.context(), split, *bound));
+    EXPECT_EQ(handler.workspaceBytes(fixture.context(), *bound, split), 1655808U + 50176U);
+    // W NCHW too (KCYX, 512 x 512 x 3x3, 4718592 bytes): its copy sits between X's and Y's.
+    const GraphFixture all(buildGraph(withNchw(convSpec(shape), {true, true, true})),
+                           gfx950Properties());
+    const auto allBound = matchesGraph(GFX950_CONV_FWD_AOT, all.context());
+    ASSERT_TRUE(allBound);
+    EXPECT_EQ(handler.workspaceBytes(all.context(), *allBound, split),
+              1655808U + 4718592U + 50176U);
 }
 
 } // namespace

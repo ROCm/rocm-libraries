@@ -15,6 +15,7 @@ own entry point.
 """
 
 import json
+import re
 
 import pytest
 
@@ -38,6 +39,15 @@ _BUNDLES = (
 )
 _WIDTHS = (1, 2, 4, 8)
 _ENTRIES = {"tile": "", "narrow_cols": "NarrowCols", "narrow_rows": "NarrowRows"}
+#: The wave size each bundle's engine files its transposes under: a kernel of another
+#: wave size is not that engine's (ConvNchwTranspose.hpp, transposeVariantOf), so a wrong
+#: one would silently stop the engine serving NCHW graphs.
+_WAVE_SIZES = {
+    "gfx950_conv_dgrad_aot": 64,
+    "gfx950_conv_fwd_aot": 64,
+    "gfx942_conv_dgrad_aot": 64,
+    "gfx1250_conv_dgrad_aot": 32,
+}
 
 
 @pytest.mark.parametrize(
@@ -63,6 +73,7 @@ def test_every_bundle_ships_one_kernel_per_shape_and_width(bundle):
     (consumer,) = kdp["provenance"]["specialization_contract"]["consumers"]
     assert consumer["kmd_id"] == kmd["id"]
     assert consumer["matcher_only_fields"] == [f["name"] for f in kmd["fields"]]
+    kernels = (folder / "ConvNchwTranspose.cpp").read_text()
     variants = []
     for ukd in kdp["kernelDescriptors"]:
         source = ukd["kernel_source"]
@@ -75,5 +86,10 @@ def test_every_bundle_ships_one_kernel_per_shape_and_width(bundle):
         shape = metadata["pipeline"]
         width = metadata["vector_size_a"]
         assert source["entry"] == f"ConvNchwTranspose16{_ENTRIES[shape]}V{width}"
+        # The entry is a kernel the shipped source defines.
+        assert re.search(rf"\b{source['entry']}\(", kernels), source["entry"]
+        assert metadata["wave_size"] == _WAVE_SIZES[bundle]
+        # One 16-bit copy serves fp16 and bf16; every transpose is filed under fp16.
+        assert metadata["dtype"] == "fp16"
         variants.append((shape, width))
     assert sorted(variants) == sorted((s, w) for s in _ENTRIES for w in _WIDTHS)

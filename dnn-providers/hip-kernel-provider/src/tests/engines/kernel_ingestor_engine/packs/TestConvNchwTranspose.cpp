@@ -4,6 +4,7 @@
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
 #include <cstdint>
+#include <exception>
 #include <limits>
 #include <string>
 #include <vector>
@@ -11,7 +12,11 @@
 #include <gtest/gtest.h>
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
 
+#include "compilation/KpackKernelLoader.hpp"
+#include "compilation/KpackModuleCache.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwTranspose.hpp"
+#include "engines/kernel_ingestor_engine/packs/IngestorPackTestSupport.hpp"
+#include "engines/kernel_ingestor_engine/packs/PointwiseTestGraphs.hpp"
 
 /**
  * @file TestConvNchwTranspose.cpp
@@ -23,6 +28,8 @@ namespace
 {
 
 namespace nchw = hip_kernel_provider::kernel_ingestor_engine::conv_nchw;
+namespace compilation = hip_kernel_provider::compilation;
+namespace support = hip_kernel_provider::kernel_ingestor_engine::testing;
 using hipdnn_plugin_sdk::ingestor::KernelDefinition;
 using hipdnn_plugin_sdk::ingestor::KernelSourceKind;
 using nchw::Layout;
@@ -86,6 +93,7 @@ std::vector<nchw::Variant> allVariants()
 std::vector<nchw::Variant> tiles(const std::vector<int64_t>& widths)
 {
     std::vector<nchw::Variant> variants;
+    variants.reserve(widths.size());
     for(const auto width : widths)
     {
         variants.push_back({Shape::TILE, width});
@@ -93,7 +101,6 @@ std::vector<nchw::Variant> tiles(const std::vector<int64_t>& widths)
     return variants;
 }
 
-    variants.reserve(widths.size());
 TEST(TestConvNchwTranspose, TheWidestTileDividingRowsAndColsServesLargeExtents)
 {
     const auto all = allVariants();
@@ -217,6 +224,39 @@ TEST(TestConvNchwTranspose, EachOperandGetsAVariantFromItsEnginesArchiveOrNone)
     // Nothing staged needs no transpose.
     EXPECT_EQ(nchw::stagingVariants("test:Other", archive, nchw::Staging{}),
               std::vector<nchw::Variant>{});
+}
+
+// Preparing a plan's transposes: an operand with no transpose in the engine's archive is
+// refused by name; once one is filed, the choice succeeds and preparation fails only at
+// loading the code object from the (absent) archive.
+TEST(TestConvNchwTranspose, PreparationRefusesAMissingTransposeAndLoadsAFiledOne)
+{
+    const support::GraphFixture fixture{support::buildPointwiseGraph()};
+    compilation::KpackModuleCache cache;
+    const compilation::KpackKernelLoader loader{cache};
+    auto kernel = transposeKernel(4);
+    kernel.source.library = "test_conv_nchw_transpose_prepare.kpack";
+    kernel.kernelId[0] = 0x51;
+    const auto archive = nchw::archiveOf(kernel);
+    const auto staging = nchw::stage(0, {nchw::Operand{Layout::NCHW, true, 2, 64, 196, 50176}});
+    const auto failureOf = [&]() -> std::string {
+        try
+        {
+            static_cast<void>(nchw::prepareTransposes(
+                loader, fixture.context(), "test:Prepare", archive, staging));
+        }
+        catch(const std::exception& error)
+        {
+            return error.what();
+        }
+        return {};
+    };
+    const auto missing = failureOf();
+    EXPECT_NE(missing.find("has no NCHW transpose kernel"), std::string::npos) << missing;
+    ASSERT_TRUE(nchw::fileTranspose("test:Prepare", 64, kernel));
+    const auto loading = failureOf();
+    EXPECT_FALSE(loading.empty()) << "a transpose was loaded from a missing archive";
+    EXPECT_EQ(loading.find("NCHW transpose"), std::string::npos) << loading;
 }
 
 // A multi-launch (split-C) kernel ships its code in `sources`: its transposes are looked

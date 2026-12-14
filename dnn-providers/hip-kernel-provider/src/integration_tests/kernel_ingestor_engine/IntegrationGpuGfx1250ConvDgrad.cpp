@@ -157,6 +157,11 @@ TEST_P(IntegrationGpuGfx1250ConvDgradAotSingle, RefusesNchwOperandsWithoutAnAlig
     refusesNchwOperandsWithoutAnAlignedWorkspace();
 }
 
+TEST_P(IntegrationGpuGfx1250ConvDgradAotSingle, ACapturedPlanReplaysTheTransposesOfNchwOperands)
+{
+    aCapturedPlanRestoresItsTablesOnEveryReplay({true, true, true});
+}
+
 // ---- Per dtype: every catalog instance pinned and checked ----
 
 class IntegrationGpuGfx1250ConvDgradAotCatalog : public ConvDgradAotHarness<Gfx1250Traits>

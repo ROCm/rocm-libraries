@@ -789,9 +789,9 @@ TEST(TestGfx942ConvDgradDispatch, NchwOperandsRunThroughNhwcCopiesInTheWorkspace
     }
     catch(const std::exception& error)
     {
-        // Loading is the first step that can fail: the transposes were all found.
+        // The lookups before the first load passed; the convolution kernel's own load is
+        // what fails, ahead of the transposes (TestConvNchwTranspose prepares those).
         const std::string message = error.what();
-        EXPECT_EQ(message.find("NCHW transpose"), std::string::npos) << message;
         EXPECT_EQ(message.find("table-upload kernel"), std::string::npos) << message;
     }
 }

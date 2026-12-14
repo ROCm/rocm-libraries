@@ -825,10 +825,10 @@ TEST(TestGfx950ConvDgradDispatch, NchwOperandsRunThroughNhwcCopiesInTheWorkspace
     }
     catch(const std::exception& error)
     {
-        // Loading is the first step that can fail: the transposes were all found.
+        // The contract checks passed; the convolution kernel's own load is what fails,
+        // ahead of the transposes (TestConvNchwTranspose prepares those).
         const std::string message = error.what();
         EXPECT_EQ(message.find("convolution contract"), std::string::npos) << message;
-        EXPECT_EQ(message.find("NCHW transpose"), std::string::npos) << message;
     }
 
     // Implicit GEMM, strided, KCYX W and NCHW dX: its 480 bytes of record tables, then W's

@@ -1160,14 +1160,16 @@ protected:
     /// replay, and each replay's dX is checked against the reference. Stride 6 with a 6x6
     /// filter makes 36 tilde sub-GEMMs, whose 1080 table words take more than one
     /// table-upload launch; padding 1 keeps the width from folding into the channels.
-    void aCapturedPlanRestoresItsTablesOnEveryReplay()
+    /// With @p nchw operands the captured plan also replays the transposes around the
+    /// convolution, reading and writing their NHWC copies in the same workspace.
+    void aCapturedPlanRestoresItsTablesOnEveryReplay(const NchwOperands& nchw = {})
     {
         const DgradVariant variant{"GraphReplay", DataType::HALF, std::nullopt};
         const DgradProblem problem{2, 32, 32, 36, 36, 6, 6, 6, 6, 1, 1, 1, 1, 1};
         const std::vector<KnobSetting> knobs{KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
                                              benchmarkingKnob(false)};
-        auto reference = makeReference(variant, problem, 43);
-        const auto graph = buildGraph(variant.dtype, problem);
+        auto reference = makeReference(variant, problem, 43, nchw);
+        const auto graph = buildGraph(variant.dtype, problem, 16, nchw);
         ASSERT_NO_FATAL_FAILURE(buildAndCompile(*graph, knobs));
 
         int64_t workspaceSize = -1;
