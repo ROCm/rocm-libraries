@@ -237,16 +237,10 @@ Items body_knob_items(const rocke_attn_bwd_spec_t& k, Strs* unknown)
 /* repr() of the body_knobs tuple. */
 std::string knobs_repr(const Items& items)
 {
-    std::string r = "(";
-    for(size_t i = 0; i < items.size(); ++i)
-    {
-        if(i)
-            r += ", ";
-        r += "(" + py_repr(items[i].first) + ", " + items[i].second + ")";
-    }
-    if(items.size() == 1)
-        r += ",";
-    return r + ")";
+    std::vector<std::string> reprs;
+    for(const auto& item : items)
+        reprs.push_back(py_tuple_of_reprs({py_repr(item.first), item.second}));
+    return py_tuple_of_reprs(reprs);
 }
 
 void band_of(const rocke_attn_bwd_dense_spec_t& s, int* left, int* right, bool* br)

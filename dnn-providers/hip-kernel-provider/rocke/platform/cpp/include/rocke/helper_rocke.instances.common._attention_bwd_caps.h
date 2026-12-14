@@ -244,6 +244,10 @@ inline std::string py_repr(const std::string& s)
 std::string py_tuple(const std::vector<std::string>& items);
 std::string py_tuple(const std::vector<int>& items);
 std::string py_tuple(const char* const* items, int count);
+/* repr() of a tuple whose elements are already spelled as Python reprs
+ * ("(x,)" for one element): the one home of the tuple punctuation, which the
+ * forms above and every nested tuple repr (pairs, tuples of pairs) build on. */
+std::string py_tuple_of_reprs(const std::vector<std::string>& reprs);
 /* repr() of a list of int. */
 std::string py_list(const std::vector<int>& items);
 /* Python's a // b, a % b and helpers.spec.ceil_div on host ints. The

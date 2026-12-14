@@ -1495,17 +1495,10 @@ static const LaneCoords& eval_c_layout(const rocke_mma_op_t* op)
 /* repr of one lane's coordinate tuple */
 static std::string coords_repr(const std::vector<Coord>& coords)
 {
-    std::string out = "(";
-    for(size_t i = 0; i < coords.size(); ++i)
-    {
-        if(i)
-            out += ", ";
-        out += "(" + std::to_string(coords[i].first) + ", " + std::to_string(coords[i].second)
-               + ")";
-    }
-    if(coords.size() == 1)
-        out += ",";
-    return out + ")";
+    std::vector<std::string> reprs;
+    for(const Coord& c : coords)
+        reprs.push_back(py_tuple_of_reprs({std::to_string(c.first), std::to_string(c.second)}));
+    return py_tuple_of_reprs(reprs);
 }
 
 /* check_stats_vec_layout(op, width) */

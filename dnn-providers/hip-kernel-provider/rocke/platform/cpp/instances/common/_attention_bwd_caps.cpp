@@ -75,7 +75,7 @@ std::string py_repr(const char* s)
     return out;
 }
 
-static std::string join_tuple(const std::vector<std::string>& reprs)
+std::string py_tuple_of_reprs(const std::vector<std::string>& reprs)
 {
     std::string out = "(";
     for(size_t i = 0; i < reprs.size(); ++i)
@@ -95,7 +95,7 @@ std::string py_tuple(const std::vector<std::string>& items)
     std::vector<std::string> r;
     for(const auto& s : items)
         r.push_back(py_repr(s));
-    return join_tuple(r);
+    return py_tuple_of_reprs(r);
 }
 
 static long long py_divisor(long long b)
@@ -133,7 +133,7 @@ std::string py_tuple(const char* const* items, int count)
     std::vector<std::string> r;
     for(int i = 0; i < count; ++i)
         r.push_back(py_repr(items[i])); /* NULL is None, as py_repr(const char*) has it */
-    return join_tuple(r);
+    return py_tuple_of_reprs(r);
 }
 
 std::string py_list(const std::vector<int>& items)

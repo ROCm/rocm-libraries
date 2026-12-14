@@ -19,6 +19,7 @@
 
 #include "rocke/helper_rocke.helpers.attention_band.h" /* ROCKE_ATTENTION_I32_FAR */
 #include "rocke/helper_rocke.helpers.spec.h" /* rocke_floor_div */
+#include "rocke/helper_rocke.instances.common._attention_bwd_caps.h" /* py_tuple_of_reprs */
 #include "rocke/ir_internal.h" /* rocke_i_set_err */
 
 const char* const ROCKE_ATTN_BWD_BF16_CASTS[ROCKE_ATTN_BWD_BF16_CASTS_N]
@@ -265,15 +266,12 @@ bool rocke_attn_bwd_check_stats_vec_layout(rocke_ir_builder_t* b,
                 if(c[2 * (g + j)] != r0 + j || c[2 * (g + j) + 1] != c0)
                 {
                     /* Python's repr of the lane's coords tuple */
-                    std::string held = "(";
+                    std::vector<std::string> slot_reprs;
                     for(int s = 0; s < n; ++s)
-                    {
-                        if(s)
-                            held += ", ";
-                        held += "(" + std::to_string((long long)c[2 * s]) + ", "
-                                + std::to_string((long long)c[2 * s + 1]) + ")";
-                    }
-                    held += n == 1 ? ",)" : ")";
+                        slot_reprs.push_back(rocke_attn_bwd::py_tuple_of_reprs(
+                            {std::to_string((long long)c[2 * s]),
+                             std::to_string((long long)c[2 * s + 1])}));
+                    const std::string held = rocke_attn_bwd::py_tuple_of_reprs(slot_reprs);
                     rocke_i_set_err(b,
                                     ROCKE_ERR_VALUE,
                                     "stats_vec=%d: the C rows of %s are not runs of %d consecutive "
