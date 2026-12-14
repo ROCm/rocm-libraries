@@ -762,8 +762,7 @@ TEST_P(QrTdmPingPongEdges, DataTypeConfig)
 }
 
 // Whether this build's instance list has the head dim's own instances (the test's CMake reads
-// the generated sources): a build without them runs a narrower head dim padded on the next
-// one up, or has no instance at all.
+// the generated sources).
 inline bool BuildHasHeadDim(int hdim)
 {
     switch(hdim)
@@ -774,8 +773,20 @@ inline bool BuildHasHeadDim(int hdim)
 #else
         return false;
 #endif
+    case 128:
+#ifdef CK_TILE_TEST_FMHA_HAS_D128
+        return true;
+#else
+        return false;
+#endif
     case 160:
 #ifdef CK_TILE_TEST_FMHA_HAS_D160
+        return true;
+#else
+        return false;
+#endif
+    case 256:
+#ifdef CK_TILE_TEST_FMHA_HAS_D256
         return true;
 #else
         return false;
@@ -790,14 +801,27 @@ inline bool BuildHasHeadDim(int hdim)
     }
 }
 
-// The cases (head dim first) at the head dims this build has instances of: a suite registers
-// no case at the others.
+// Whether the build has an instance for a 16-bit call at the head dim: an instance of that
+// head dim, or a head-padded instance of the next head dim up that holds both head dims of
+// the call (d128 for (96, 96), d256 for (160, 160)).
+inline bool BuildRunsHeadDim(int hdim)
+{
+    switch(hdim)
+    {
+    case 96: return BuildHasHeadDim(96) || BuildHasHeadDim(128);
+    case 160: return BuildHasHeadDim(160) || BuildHasHeadDim(256);
+    default: return BuildHasHeadDim(hdim);
+    }
+}
+
+// The cases (head dim first) this build has instances for: a suite registers no case at the
+// other head dims.
 template <typename Case>
 std::vector<Case> CasesAtBuiltHeadDims(std::vector<Case> cases)
 {
     cases.erase(std::remove_if(cases.begin(),
                                cases.end(),
-                               [](const Case& c) { return !BuildHasHeadDim(std::get<0>(c)); }),
+                               [](const Case& c) { return !BuildRunsHeadDim(std::get<0>(c)); }),
                 cases.end());
     return cases;
 }
@@ -806,10 +830,12 @@ std::vector<Case> CasesAtBuiltHeadDims(std::vector<Case> cases)
 // generic General sweep does not request, with the pipeline asserted. Non-multiple seqlens
 // select the seqlen-padded instances.
 //
-// These cases also lock the bm0 crossover: seqlen_q below N=128 must select the bm0=64 tile, and
-// at/above N=128 the bm0=128 tile. seqlen_q=128 covers the boundary; 99/127 cover below it. Group
-// mode's longest sequence has this seqlen, and the dispatch reads that one (max_seqlen_q), so both
-// modes cross there.
+// These cases also lock the bm0 crossover of the d96 and d160 instances: seqlen_q below N=128
+// must select the bm0=64 tile, and at/above N=128 the bm0=128 tile. seqlen_q=128 covers the
+// boundary; 99/127 cover below it. Group mode's longest sequence has this seqlen, and the dispatch
+// reads that one (max_seqlen_q), so both modes cross there. A build without the d96 or d160
+// instances runs the case on a head-padded d128 or d256 instance, which has other tiles: there
+// only the pipeline is asserted.
 class QrTdmNewHeadDim
     : public TestWithParam<std::tuple<mode_enum, std::tuple<int, int, int, int, const char*>>>
 {
@@ -878,6 +904,8 @@ TEST_P(QrTdmNewHeadDim, DataTypeConfig)
         // bm0 crossover at max_seqlen_q == 128, which is seqlen_q in batch mode and the longest
         // sequence, of that length, in group mode. The tile is embedded in the kernel name as
         // "_b<bm0>x<bn0>x...".
+        if(!BuildHasHeadDim(hdim_q))
+            return;
         if(seqlen_q >= 128)
             EXPECT_NE(selected_kernel.find("_b128x"), std::string::npos) << selected_kernel;
         else
@@ -3537,6 +3565,75 @@ TEST_P(SplitKvSinkNwarpSeed, DataTypeConfig)
         0, // pack_gqa
         stream_config);
     CHECK_SPLITKV_RESULT(result);
+}
+
+// Decode over splits without a sink: at most 16 query rows at d128, which on gfx1250 the
+// split-KV qr_tdm_pingpong instances take at 16 bits and at fp8bf16 with a per-tensor scale
+// (SplitKVDecodeDispatch in test_fmha_fwd_codegen.py checks that dispatch). Key counts that are and
+// are not whole tiles, with and without a causal mask; the LSE is what the combine step merges by.
+class SplitKvShortQueryDecode : public TestWithParam<std::tuple<int, int, int, std::string>>
+{
+};
+
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(SplitKvShortQueryDecode);
+
+INSTANTIATE_TEST_SUITE_P(TestCkTileFmhaFwd,
+                         SplitKvShortQueryDecode,
+                         Combine(Values(1, 16),      // seqlen_q
+                                 Values(1024, 5000), // seqlen_k
+                                 Values(2, 5),       // num_splits
+                                 Values("0", "b")));
+
+TEST_P(SplitKvShortQueryDecode, DataTypeConfig)
+{
+    if constexpr(ck_tile::is_any_of<DataTypeConfig, FmhaFwdFp16, FmhaFwdBf16, FmhaFwdFp8Bf16>::
+                     value)
+    {
+        auto [seqlen_q, seqlen_k, num_splits, mask_str] = GetParam();
+
+        auto result = fmha_fwd_run<DataTypeConfig>(
+            mode_enum::batch,
+            2,  // batch
+            4,  // nhead
+            -1, // nhead_k
+            {seqlen_q},
+            {seqlen_k},
+            128,  // hdim_q
+            -1,   // hdim_v
+            0,    // seqlen_knew
+            {-1}, // seqlen_qpads
+            {-1}, // seqlen_kpads
+            {},   // q_eff
+            {},   // kv_eff
+            0,    // rotary_dim
+            true, // i_perm
+            true, // o_perm
+            0,    // scale_s
+            0,    // logits_soft_cap
+            def_is_v_rowmajor,
+            true,  // lse
+            0,     // page_block_size
+            false, // use_cache_batch_idx
+            "n",   // bias
+            0.0f,  // p_drop
+            0,     // drop_seed
+            0,     // drop_offset
+            false, // drop_prefs
+            mask_str,
+            qscale_str,
+            true, // is_rotary_interleaved
+            num_splits,
+            init_method,
+            static_cast<uint32_t>(ck_tile::EnvValue(CK_TILE_ENV(CK_TILE_TEST_SEED))),
+            1, // do_validation
+            0, // init_sink
+            0, // pack_gqa
+            stream_config);
+        if(ck_tile::is_gfx125_supported())
+            ASSERT_EQ(result, fwd_result::success);
+        else
+            CHECK_RESULT(result);
+    }
 }
 
 // Query rows past seqlen_k have no ordinary KV work, so every split takes the

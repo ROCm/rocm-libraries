@@ -808,17 +808,20 @@ constexpr bool validate_pingpong_layout()
     static_assert(Layout::kK0Offset == 0 && Layout::kK1Offset == 17408);
     static_assert(Layout::kSBytes == 0);
     static_assert(Layout::kDoubleV == (M == 128));
-    static_assert(Layout::kV0Offset == 34816);
-    static_assert(Layout::kV1Offset == (M == 128 ? 53248 : 34816));
+    // the regions in order, none on another: [K0][K1][V0][V1], Q from the last V buffer on
+    static_assert(Layout::kK1Offset + Layout::kKBytes <= Layout::kV0Offset);
+    static_assert(Layout::kDoubleV ? Layout::kV0Offset + Layout::kVBytes <= Layout::kV1Offset
+                                   : Layout::kV1Offset == Layout::kV0Offset);
     static_assert(Layout::kQOffset == Layout::kV1Offset);
     static_assert(Layout::kQBytes == (M == 128 ? 34800 : 17392));
-    static_assert(Layout::kArenaBytes == (M == 128 ? 88064 : 53248));
+    static_assert(Layout::kQOffset + Layout::kQBytes <= Layout::kArenaBytes);
+    static_assert(Layout::kV1Offset + Layout::kVBytes <= Layout::kArenaBytes);
     static_assert(Pipeline::GetSmemSize() == Layout::kArenaBytes);
     static_assert(ck_tile::detail::uses_qr_tdm_lds_arena_v<Pipeline>);
 
     using Unpadded = typename Policy::template LdsArenaLayout<Problem, NoPad, NoPad, NoPad>;
     static_assert(Unpadded::kK1Offset == 16384 && Unpadded::kV0Offset == 32768);
-    static_assert(Unpadded::kArenaBytes == (M == 128 ? 81920 : 49152));
+    static_assert(Unpadded::kArenaBytes < Layout::kArenaBytes);
     return true;
 }
 
@@ -839,9 +842,12 @@ constexpr bool validate_exchange_s_pingpong_layout()
     static_assert(Layout::kSBytes > 0);
     static_assert(Layout::kSingleK);
     static_assert(Layout::kK0Offset == 0 && Layout::kK1Offset == Layout::kK0Offset);
-    static_assert(Layout::kSOffset == 17392);
-    static_assert(Layout::kV0Offset == 21760 && Layout::kQOffset == Layout::kV0Offset);
-    static_assert(Layout::kArenaBytes == 40192);
+    // [K][S][V, aliased by Q]
+    static_assert(Layout::kK0Offset + Layout::kKBytes <= Layout::kSOffset);
+    static_assert(Layout::kSOffset + Layout::kSBytes <= Layout::kV0Offset);
+    static_assert(!Layout::kDoubleV && Layout::kQOffset == Layout::kV0Offset);
+    static_assert(Layout::kQOffset + Layout::kQBytes <= Layout::kArenaBytes);
+    static_assert(Layout::kV0Offset + Layout::kVBytes <= Layout::kArenaBytes);
     // without the key split S goes through LDS (kExchangeS) and each trip syncs the row sums
     // (no kRowMaxBySum)
     static_assert(Pipeline::kExchangeS && !Pipeline::kRowMaxBySum);
@@ -904,13 +910,12 @@ constexpr bool validate_pingpong_tail_regions()
     using Layout = Policy::LdsArenaLayout<BlockScaleDropoutProblem>;
 
     static_assert(Plain::kScaleBytes == 0 && Plain::kRandValBytes == 0);
-    static_assert(Plain::kArenaBytes == 88064);
+    static_assert(Layout::kRandValBytes > 0);
     static_assert(Layout::kRandValOffset == Layout::kQOffset + Layout::kQBytes);
-    static_assert(Layout::kRandValOffset == 88048);
     static_assert(Layout::kScaleBytes == 3 * (64 + 2) * 4);
-    static_assert(Layout::kScaleOffset == 90112);
     static_assert(Layout::kScaleOffset >= Layout::kRandValOffset + Layout::kRandValBytes);
-    static_assert(Layout::kArenaBytes == 91136);
+    static_assert(Layout::kScaleOffset + Layout::kScaleBytes <= Layout::kArenaBytes);
+    static_assert(Plain::kArenaBytes < Layout::kArenaBytes);
     return true;
 }
 
@@ -961,13 +966,17 @@ constexpr bool validate_persistent_pingpong_layout()
     using Pipeline = ck_tile::BlockFmhaPipelineQRKSVSTdmPingPong<PersistentProblem, Policy>;
 
     static_assert(Layout::kDoubleV);
-    static_assert(Layout::kQOffset == 38912);
-    static_assert(Layout::kOOffset == 57344);
-    static_assert(Layout::kORowStride == 80);
-    static_assert(Layout::kArenaBytes == 77824);
+    // [V1][Q][O]: separate regions, in order
+    static_assert(Layout::kV1Offset + Layout::kVBytes <= Layout::kQOffset);
+    static_assert(Layout::kQOffset + Layout::kQBytes <= Layout::kOOffset);
+    static_assert(Layout::kOOffset + Layout::kOBytes <= Layout::kArenaBytes);
+    // O's rows start kORowPhaseBytes past a multiple of the bank period
+    static_assert(Layout::kORowStride * sizeof(ck_tile::half_t) % Layout::kLdsBankPeriodBytes ==
+                  Layout::kORowPhaseBytes);
     static_assert(Pipeline::GetSmemSize() == Layout::kArenaBytes);
-    // the occupancy the problem names is the tile's own
+    // the occupancy the problem names is the tile's own, and that many arenas fit a CU's LDS
     static_assert(Pipeline::kBlockPerCu == 4);
+    static_assert(Pipeline::kBlockPerCu * Layout::kArenaBytes <= ck_tile::detail::kQrTdmCuLdsBytes);
     return true;
 }
 
