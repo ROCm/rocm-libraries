@@ -34,6 +34,7 @@ from .Common.Constants import SDMA_COPY_FIELD_BITS_GFX9, SDMA_COPY_FIELD_BITS_GF
 from .Common.Architectures import gfxToIsa
 from .Common.DataType import DataType
 from .Common.GlobalParameters import internalParameters
+from . import KernelWriterConversionAsm as PostGSUAsm
 from .Common.ValidParameters import (
     ASSERT_DIM_MULTIPLE_PARAMETERS,
     checkAssertAnySizeLessThanIsValid,
@@ -1130,7 +1131,7 @@ class SizeMapping:
                    globalAccumulation       = globalAccum,
                    globalSplitU             = d['GlobalSplitU'],
                    globalSplitUCoalesced    = d['GlobalSplitUCoalesced'],
-                   globalSplitUPGR          = internalParameters["GlobalSplitUPGR"],
+                   globalSplitUPGR          = PostGSUAsm.solutionGlobalSplitUPGR(d),
                    globalSplitUWorkGroupMappingRoundRobin = d['GlobalSplitUWorkGroupMappingRoundRobin'],
                    grvwA                    = d['GlobalReadVectorWidthA'],
                    grvwB                    = d['GlobalReadVectorWidthB'],
