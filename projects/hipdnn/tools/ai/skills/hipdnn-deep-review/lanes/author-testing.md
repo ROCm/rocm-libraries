@@ -34,12 +34,20 @@ reports after `RUN` returns and does only *Reconcile with `RUN`*.
    format of [../findings.md](../findings.md) *Lane report* (`M4: ...`, `M5: ...`) and `PR bot: pass|fail|absent <rule>`. With no
    PR, `M4: N/A (no PR)` and `M5: N/A (no PR)`, each noting that it is settled at PR time; the PR bot line is `absent`.
 
+**Capture evidence.** A CI or author log of a capture run is credited for a first-execute case only when it shows the
+capture mode (Global, ThreadLocal or Relaxed) and whether the captured `execute()` was the plan's first execute. A warm-only
+log (a capture after an eager run of the same plan, or one that does not show which) counts as warm coverage only, and a log
+without the capture mode credits no mode. A log credits the restored-plan case only when it shows the plan was restored from
+serialized data; a log of a freshly built plan credits none ([../policy.md](../policy.md) *Review rules*;
+[test-breadth.md](test-breadth.md) *Execution state*).
+
 ## Reconcile with `RUN` (`AUTH-f1`)
 
 Compare each `pending RUN` claim with the matching `RUN` suite row (selected, passed, skipped, failed, engine). Report a claim `RUN`
 contradicts or could not execute. Standing check: every consumer in **Consumers** ([orient.md](orient.md); `CONTEXT.md`) needs an
 executed test, from CI or `RUN`; report each one with none. Credit each flag `RUN` enabled (its `Flag:` lines under **Coverage**) against the
-change's **Options and guards**: a changed file whose flag no run enabled is unexercised.
+change's **Options and guards**: a changed file whose flag no run enabled is unexercised, at the tier [../policy.md](../policy.md)
+*Review rules* gives it.
 
 ## Red flags
 

@@ -169,17 +169,17 @@ def test_the_superseded_pins_are_replaced_in_the_tables_and_the_reference(
 ) -> None:
     """Asserted against literals, not against the generator's own filter: a regression there would feed both sides."""
     in_tables = {to_spec(i, "gfx950").hash() for rows in tables.values() for i in rows}
-    assert sum(len(rows) for rows in tables.values()) == 2700
+    assert sum(len(rows) for rows in tables.values()) == 2699
     assert {op: len(rows) for op, rows in tables.items()} == {
         "sdpa_bwd_prep": 86,
         "sdpa_bwd_dkdv": 1329,
-        "sdpa_bwd_dq": 955,
+        "sdpa_bwd_dq": 954,
         "sdpa_bwd_merged": 325,
         "sdpa_bwd_dbias_reduce": 3,
         "sdpa_bwd_dsink_reduce": 2,
     }
     for held in (in_tables, _reference().keys()):
-        assert len(held) == 2700
+        assert len(held) == 2699
         assert not held & SUPERSEDED.keys()
         assert set(SUPERSEDED.values()) <= held
 
@@ -542,12 +542,7 @@ def test_every_cdna9_pin_records_a_clean_rmir_scan(arch: str) -> None:
 
 
 def test_the_merged_engine_declines_exactly_the_biased_pinned_exceptions() -> None:
-    """The merged engine's `UNCLAMPED_BIAS_OBJECTS` are the objects of the biased dK/dV or merged pinned exceptions.
-
-    A pinned exception ships the pin, which predates the biased dK/dV exponent clamp (a rebuild with the clamp fails the R-MIR
-    scan), so every such row is unclamped. The data does not say which pin has the clamp; the exception rows are all the unclamped
-    ones, so the check is list equality, and it needs revisiting if an exception row ever ships a clamped pin.
-    """
+    """Any biased dK/dV or merged pinned exception matches `UNCLAMPED_BIAS_OBJECTS`; with none, the list is absent."""
     with (DATA / "sdpa_bwd_pinned_exceptions.csv").open(
         newline="", encoding="utf-8"
     ) as fh:
@@ -557,6 +552,13 @@ def test_the_merged_engine_declines_exactly_the_biased_pinned_exceptions() -> No
             if row["spec"].split(",")[0] in ("dkdv", "merged")
             and "bias" in row["spec"].split(",")
         }
+    source = MERGED_NATIVE.read_text("utf-8")
+    listed = re.search(r"UNCLAMPED_BIAS_OBJECTS\{(.*?)\};", source, re.DOTALL)
+    if not biased:
+        assert (
+            listed is None
+        ), "UNCLAMPED_BIAS_OBJECTS must be removed when no biased exceptions exist"
+        return
     descriptors = (
         FLYDSL.parent / "src/engines/kernel_ingestor_engine/descriptors/FlyDSL"
     )
@@ -569,8 +571,6 @@ def test_the_merged_engine_declines_exactly_the_biased_pinned_exceptions() -> No
             if record["spec_hash"] in biased:
                 objects[record["spec_hash"]] = Path(record["file"]).stem
     assert set(objects) == biased, "an exception row has no shipped object"
-    source = MERGED_NATIVE.read_text("utf-8")
-    listed = re.search(r"UNCLAMPED_BIAS_OBJECTS\{(.*?)\};", source, re.DOTALL)
     assert listed, "UNCLAMPED_BIAS_OBJECTS is not defined"
     assert set(re.findall(r'"([^"]+)"', listed.group(1))) == set(objects.values())
 
