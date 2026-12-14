@@ -7,6 +7,7 @@ import itertools
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -592,13 +593,64 @@ endforeach()
                 with self.subTest(hip_version=hip_version, source=source):
                     self.assertNotIn("-wwm-regalloc=fast", commands[source])
                     self.assertEqual(
-                        "-amdgpu-expert-scheduling-mode" in commands[source],
+                        "-mllvm -amdgpu-expert-scheduling-mode" in commands[source],
                         source not in no_expert,
                     )
                     self.assertEqual(
-                        "-structurizecfg-skip-uniform-regions" in commands[source],
+                        "-mllvm -structurizecfg-skip-uniform-regions"
+                        in commands[source],
                         source in skip_unif,
                     )
+
+    @unittest.skipUnless(shutil.which("cmake"), "cmake is required")
+    def test_cmake_test_target_options_preserve_mllvm_pairs(self):
+        cmake_text = (Path(__file__).resolve().parent / "CMakeLists.txt").read_text()
+        blocks = [
+            match.group(1)
+            for match in re.finditer(
+                r"target_compile_options\(\s*\S+\s+(?:PRIVATE|PUBLIC|INTERFACE)\s+([^)]*?)\)",
+                cmake_text,
+                re.S,
+            )
+            if "-mllvm" in match.group(1)
+        ]
+        self.assertEqual(len(blocks), 2)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            lines = [
+                "cmake_minimum_required(VERSION 3.20)",
+                "project(fmha_target_mllvm_flags LANGUAGES CXX)",
+                "set(CMAKE_EXPORT_COMPILE_COMMANDS ON)",
+            ]
+            for idx, opts in enumerate(blocks):
+                src = f"target_{idx}.cpp"
+                (root / src).write_text("int x;\n")
+                lines.append(f"add_library(target_{idx} OBJECT {src})")
+                lines.append(f"target_compile_options(target_{idx} PRIVATE {opts})")
+            (root / "CMakeLists.txt").write_text("\n".join(lines) + "\n")
+            subprocess.run(
+                ["cmake", "-S", str(root), "-B", str(root / "build")],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            commands = {
+                Path(entry["file"]).name: entry["command"]
+                for entry in json.loads(
+                    (root / "build" / "compile_commands.json").read_text()
+                )
+            }
+        self.assertEqual(len(commands), len(blocks))
+        for idx, cmd in enumerate(commands.values()):
+            tokens = shlex.split(cmd)
+            with self.subTest(block_index=idx, command=cmd):
+                self.assertIn("-mllvm -amdgpu-expert-scheduling-mode", cmd)
+                self.assertIn("-mllvm -structurizecfg-skip-uniform-regions", cmd)
+                for pos, tok in enumerate(tokens):
+                    if tok.startswith(("-amdgpu-", "-structurizecfg-")):
+                        self.assertGreater(pos, 0)
+                        self.assertEqual(tokens[pos - 1], "-mllvm")
 
     @unittest.skipUnless(shutil.which("cmake"), "cmake is required")
     def test_cmake_fp8_sched_rule_scope(self):
