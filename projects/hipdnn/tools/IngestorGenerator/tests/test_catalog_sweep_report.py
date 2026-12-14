@@ -281,7 +281,7 @@ _SHIPPED = {
 # Only a run of the registry yields them: the plain part is every bias-off production
 # spec of the cut cells, the bias part the tile sweep of the bias cells.
 _ARM = {
-    "gfx950": dict(plain=1304, bias=616),
+    "gfx950": dict(plain=1352, bias=640),
     "gfx942": dict(plain=256, bias=44),
 }
 
