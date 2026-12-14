@@ -896,11 +896,14 @@ fraction of the C++ library's lines.
    and profile formatting code runs. The log goes to `coverage-report/logs/`.
 4. The smoke matmul tests with `HIPBLASLT_CHECK_NUMERICS=2`, so the NaN/Inf output check runs.
 
-**Which passes gate.** A pass fails the coverage job when it is the only place that configuration
-runs. Passes 1, 3, and 4 gate: passes 3 and 4 are the only runs of `HIPBLASLT_LOG_MASK` and
-`HIPBLASLT_CHECK_NUMERICS` over the matmul suite anywhere in CI, so nothing else would notice a
-regression in either mode. Pass 2 is advisory, because every test it selects also runs in the
-unfiltered `precheckin` job, which gates there. A crash discards that pass's whole profile, so the
+**Which passes gate.** Passes 1, 3, and 4 fail the coverage job. The job is not a required check,
+though, so the merge gate for the two debug modes is elsewhere: the `DebugEnvMatmul_pre_checkin`
+cases in `hipblaslt-test` re-run the smoke matmul tests with `HIPBLASLT_CHECK_NUMERICS=2` and with
+`HIPBLASLT_LOG_MASK=255`, each in a child process, and fail when that run fails. Their `pre_checkin`
+token puts them in TheRock's standard tier, which reports through the required `Multi-Arch CI
+Summary`, and Math CI's unfiltered `precheckin` runs them too, on gfx90a and gfx12. They skip in a
+coverage build, where passes 3 and 4 do the same work. Pass 2 is advisory,
+because every test it selects also runs in the unfiltered `precheckin` job, which gates there. A crash discards that pass's whole profile, so the
 script excludes tests known to crash under coverage, each with a ticket (see
 [Known Bugs and Expected Failures](#known-bugs-and-expected-failures)). Set
 `HIPBLASLT_COVERAGE_EXTRA_PASSES=0` to run only the first pass locally.
