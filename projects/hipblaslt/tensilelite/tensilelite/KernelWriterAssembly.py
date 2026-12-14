@@ -8554,7 +8554,7 @@ class KernelWriterAssembly(KernelWriter):
       loopChar = self.states.indexChars[ \
           kernel["ProblemType"]["IndicesSummation"][self.states.unrollIdx]]
       strNtab = "" if kernel["AdaptiveGemmNTAB"] == 0 else "_NTA0_NTB0"
-      lastIterEnd = Label(self.rapLabel("LoopEnd%s%s"%(loopChar, strNtab)), "")
+      lastIterEnd = Label(self.rapLabel(loop_end_label(loopChar, strNtab)), "")
     else:
       lastIterEnd = Label(self.rapLabel("PrefetchGlobalLastIterEnd"), "")
 
@@ -12477,7 +12477,8 @@ class KernelWriterAssembly(KernelWriter):
     bStrNta = "" if tailLoop else strNta
     bStrNtb = "" if tailLoop else strNtb
     loopLabelBegin = Label(self.rapLabel("%sLoopBegin%s%s%s"%("Tail" if tailLoop else "", loopChar, bStrNta, bStrNtb)), "", alignment=16 )
-    loopLabelEnd = Label(self.rapLabel("%sLoopEnd%s%s%s"%("Tail" if tailLoop else "", loopChar, bStrNta, bStrNtb)), "" )
+    loopLabelEnd = Label(self.rapLabel(
+        ("Tail" if tailLoop else "") + loop_end_label(loopChar, bStrNta, bStrNtb)), "")
 
     if beginLabelOnly:
       # generate only beginLabel, then, return
@@ -12511,7 +12512,7 @@ class KernelWriterAssembly(KernelWriter):
               src0=loopCounter, \
               src1=hex(1), \
               comment="LoopCounter%s == 1 (PGR>=2, not Suppress: single-loop -> toPGR1)"%(loopChar) ))
-          toPGR1 = Label.getFormatting(self.rapGetName("toPGR1"))
+          toPGR1 = Label.getFormatting(self.rapGetName(peel_entry_label()))
           if self._needsSingleLoopPGRSync(kernel):
             continueLabel = Label(self.labels.getUniqueNamePrefix("AfterSingleLoopPGRSync"), "")
             module.add(SCBranchSCC0(
@@ -12533,7 +12534,7 @@ class KernelWriterAssembly(KernelWriter):
               src1=hex(endCounter), \
               comment="LoopCounter%s <= EndCounter"%(loopChar) ))
           remainPgr = endCounter - 1
-          jumpLabel = Label(self.rapLabel("NoGlobalLoadLoop_%d"%remainPgr), "")
+          jumpLabel = Label(self.rapLabel(early_exit_label(remainPgr)), "")
           module.add(SCBranchSCC1(labelName=jumpLabel.getLabelName(), \
                     comment="do not enter Loop%s"%loopChar ))
           # early exit 2 (loopCounter==PGR) to first NGLL (need GR Inc)
@@ -12543,7 +12544,7 @@ class KernelWriterAssembly(KernelWriter):
               src1=hex(endCounter), \
               comment="LoopCounter%s <= EndCounter"%(loopChar) ))
           remainPgr = endCounter - 1
-          jumpLabel = Label(self.rapLabel("NoGlobalLoadLoop_%d"%remainPgr), "")
+          jumpLabel = Label(self.rapLabel(early_exit_label(remainPgr)), "")
           if kernel["ProblemType"]["FusedA2A"] == "A2AGemm":
             jumpLabel = self.a2aLoopSkipLabel(kernel, nta, ntb) or loopLabelEnd
           module.add(SCBranchSCC1(labelName=jumpLabel.getLabelName(), \
@@ -12558,7 +12559,7 @@ class KernelWriterAssembly(KernelWriter):
           jumpLabel = loopLabelEnd
           if kernel["PrefetchGlobalRead"]==2 and (not kernel["SuppressNoLoadLoop"]) and kernel["ExpandPointerSwap"]:
             # PGR=2 and EPS and no SuppressNoLoadLoop case, need to jump to EvenExit
-            jumpLabel = Label(self.rapLabel("LoopEnd%s_evenexit%s%s"%(loopChar, strNta, strNtb)), "" )
+            jumpLabel = Label(self.rapLabel(loop_end_exit_label(loopChar, "even", strNta, strNtb)), "")
           jumpLabel = self.a2aLoopSkipLabel(kernel, nta, ntb) or jumpLabel
 
         if self._needsLoopSkipPGRSync(kernel):
@@ -12651,7 +12652,7 @@ class KernelWriterAssembly(KernelWriter):
       loopIdx = self.states.unrollIdx
       loopChar = self.states.indexChars[kernel["ProblemType"]["IndicesSummation"][loopIdx]]
       loopLabelBegin = Label("TailLoopBegin%s"%(loopChar), "" )
-      loopLabelEnd = Label("TailLoopEnd%s"%(loopChar), "" )
+      loopLabelEnd = Label("Tail" + loop_end_label(loopChar), "")
       loopCounter = self.loopCounter(kernel, loopIdx)
       numReadsIterCoalescedA = self.states.numReadsIterCoalescedA
       numReadsIterCoalescedB = self.states.numReadsIterCoalescedB
@@ -12719,8 +12720,8 @@ class KernelWriterAssembly(KernelWriter):
           kernel["ProblemType"]["IndicesSummation"][loopIdx]]
       loopLabelBegin = Label(self.rapLabel("LoopBegin%s%s%s"%(loopChar, strNta, strNtb)), "" )
       loopLabelEnd = Label(self.unrollLoopEndLabelName(kernel, loopIdx, nta, ntb), "" )
-      loopLabelEndOddExit = Label(self.rapLabel("LoopEnd%s_oddexit%s%s"%(loopChar, strNta, strNtb)), "unroll loop odditer exit" )
-      loopLabelEndEvenExit = Label(self.rapLabel("LoopEnd%s_evenexit%s%s"%(loopChar, strNta, strNtb)), "unroll loop eveniter exit" )
+      loopLabelEndOddExit = Label(self.rapLabel(loop_end_exit_label(loopChar, "odd", strNta, strNtb)), "unroll loop odditer exit")
+      loopLabelEndEvenExit = Label(self.rapLabel(loop_end_exit_label(loopChar, "even", strNta, strNtb)), "unroll loop eveniter exit")
       loopCounter = self.loopCounter(kernel, loopIdx)
       module.addComment1("closeLoop loop%s finalLoop=%d tailLoop=%d" % (loopChar, finalLoop, tailLoop))
 
@@ -15212,7 +15213,7 @@ class KernelWriterAssembly(KernelWriter):
             loopChar = self.states.indexChars[ \
                 kernel["ProblemType"]["IndicesSummation"][self.states.unrollIdx]]
             strNtab = "" if kernel["AdaptiveGemmNTAB"] == 0 else "_NTA0_NTB0"
-            lastIterEnd = Label(self.rapLabel("LoopEnd%s%s"%(loopChar, strNtab)), "")
+            lastIterEnd = Label(self.rapLabel(loop_end_label(loopChar, strNtab)), "")
             module.add(SCBranchSCC1(labelName=lastIterEnd.getLabelName(), \
                        comment="skip to unrollLoop end loop%s iter b/c numIter==0" % loopChar))
           else:
@@ -15383,7 +15384,7 @@ class KernelWriterAssembly(KernelWriter):
           # Also, we need to decrement loop counter for PGR>=3 and remainPgr>=2 for early exit in NGLL
           module.add(SSubU32(dst=loopCounter, src0=loopCounter, src1=1, comment="dec counter%s"%(loopChar)))
 
-        toPGR1 = Label(self.rapGetName("toPGR1"), "")
+        toPGR1 = Label(self.rapGetName(peel_entry_label()), "")
         if kernel["PrefetchGlobalRead"]-1 > remainPgr >= 2:
           # generate early exit in NGLL (no need for the first NGLL(remainPgr==PGR-1))
           module.add(SCmpEQU32(
@@ -15398,7 +15399,7 @@ class KernelWriterAssembly(KernelWriter):
             module.add(toPGR1)
       else:
         suffix = "OptNLL" if isOptNLL else "OrdNLL"
-        toPGR1end = Label(self.rapGetName("toPGR1end_%s"%suffix), "")
+        toPGR1end = Label(self.rapGetName(peel_entry_end_label(suffix)), "")
         if isNotLast:
           module.add(SBranch(labelName=toPGR1end.getLabelName(), comment="Branch to toPGR1end"))
         else:
@@ -25105,7 +25106,7 @@ class KernelWriterAssembly(KernelWriter):
     # early exit check
     # jump to idxPgr=1 label (wait 0)
     loopCounter = self.loopCounter(kernel, self.states.unrollIdx)
-    skipPGRn = Label(self.rapGetName("skipPGR%d_%d"%(kernel["PrefetchGlobalRead"], 1)), "")
+    skipPGRn = Label(self.rapGetName(prefetch_guard_label(kernel["PrefetchGlobalRead"], 1)), "")
     if kernel["ProblemType"]["FusedA2A"] == "A2AGemm":
       return self.a2aPrefetchSegment(kernel, tPA, tPB, idxPgr, skipPGRn)
     imod.add(SCmpEQU32(src0=loopCounter, src1=hex(idxPgr), comment="PGR=%d but only %d loop"%(kernel["PrefetchGlobalRead"], idxPgr)))
@@ -25117,10 +25118,10 @@ class KernelWriterAssembly(KernelWriter):
     PGR = kernel["PrefetchGlobalRead"]
     if idxPgr == 0:
       # first, generate branch to the last idxPgr (= PGR)
-      skipPGRn = Label(self.rapGetName("skipPGR%d_%d"%(PGR, PGR)), "")
+      skipPGRn = Label(self.rapGetName(prefetch_guard_label(PGR, PGR)), "")
       imod.add(SBranch(labelName=skipPGRn.getLabelName(), comment="jump to PGR=%d label"%(PGR)))
     elif idxPgr == 1 or idxPgr == kernel["PrefetchGlobalRead"]:
-      skipPGRn = Label(self.rapGetName("skipPGR%d_%d"%(PGR, idxPgr)), "")
+      skipPGRn = Label(self.rapGetName(prefetch_guard_label(PGR, idxPgr)), "")
       imod.add(skipPGRn)
       if (kernel["DirectToLdsA"] and kernel["DirectToLdsB"]):
         # early exit case (idxPgr < PGR), need to wait for all prefetch here (vmcnt=0).
@@ -26450,7 +26451,7 @@ class KernelWriterAssembly(KernelWriter):
       module.add(Label(self.rapLabel("LoopBegin%s_0%s%s"%(loopChar, strNta, strNtb)), "" ))
       module.add(MacroInstruction(name="MAINLOOP%s%s"%(strNta, strNtb), args=[0]))
       module.add(SCBranchSCC0(labelName=self.rapLabel("label_LoopBegin%s_0%s%s"%(loopChar, strNta, strNtb)), comment="" ))
-      module.add(Label(self.rapLabel("LoopEnd%s%s%s"%(loopChar, strNta, strNtb)), "" ))
+      module.add(Label(self.rapLabel(loop_end_label(loopChar, strNta, strNtb)), ""))
       return module
 
 
@@ -26459,7 +26460,7 @@ class KernelWriterAssembly(KernelWriter):
     for l in range(numCodePath):
       loopLabelBegin.append(Label(self.rapLabel("LoopBegin%s_%u%s%s"%(loopChar, l, strNta, strNtb)), "", alignment=16))
       loopLabelSkipBegin.append(Label(self.rapLabel("LoopSkipBegin%s_%u%s%s"%(loopChar, l, strNta, strNtb)), "" ))
-    loopLabelEnd = Label(self.rapLabel("LoopEnd%s%s%s"%(loopChar, strNta, strNtb)), "" )
+    loopLabelEnd = Label(self.rapLabel(loop_end_label(loopChar, strNta, strNtb)), "")
 
     tmpSgpr = self.sgprPool.checkOut(1, tag="simdSpecDispatch_tmpSgpr")
     numbits = 1 if numCodePath == 2 else 2
