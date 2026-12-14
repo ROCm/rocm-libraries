@@ -55,7 +55,8 @@ python3 $UHD/scripts/decide.py l1 --rows rows.json --candidate-dir <model dir> -
   for every graph it executes; `--min-available` relaxes it, `--min-graphs` sets how many it
   must execute), `metric` (the candidate's `score.metric` and every answer name the declared
   metric), `selector_revision` (the engine reports the revision the model was trained
-  against), `accuracy` (candidate median |error| ≤ incumbent × 1.05, `--max-regression`
+  against; the gate also reports the engine's and the candidate's `codegen_revision`, with a
+  note when they differ, and never fails on them), `accuracy` (candidate median |error| ≤ incumbent × 1.05, `--max-regression`
   changes it). Both models' accuracy is always reported. With no incumbent, pass
   `--no-incumbent`: the accuracy gate then asks only that the candidate was scored, and the
   report says `baseline: none`.
@@ -159,7 +160,8 @@ serves every product of its arch once installed; say which products it was valid
 | Symptom | Fix |
 |---|---|
 | `identity` fails | another document carries the declared id in the tree, or the installed copy differs from the model |
-| `selector_revision` fails | the engine changed since training; collect at the current revision and retrain |
+| `selector_revision` fails | the engine changed since training. `python -m uhd_gen restamp <model> --selector-before <doc> --selector-after <doc>` re-stamps the model when a rule proves the change leaves what it measured valid (a pinned code object moved to another TOC key, a dispatch entry renamed; for a native engine, measured parity) and otherwise lists each change with what to do instead (uhd_gen README, "Re-stamping a model"); the default is to collect at the current revision and retrain. The last resort before retraining is `--force --reason TEXT`: it re-stamps what is not proven, recording `proof: "forced"`, but never overrides an input error and never stamps a model the loader would still refuse or whose engine withdrew a knob (a breaking descriptor revision, a knob removed or renamed, a signature that no longer hashes to its `features_hash`); the model's estimates may not hold, so retrain it later |
+| promote, evaluate or the loader refuses the feature semantics revision | the build's `FEATURE_SEMANTICS_REVISION` moved since training. `python -m uhd_gen restamp <model>` re-stamps it with proof the features it reads did not change (see the uhd_gen README, "Re-stamping a model"): none read, or `--rows-before`/`--rows-after` of its graphs at both revisions publish them identically. It refuses anything else; then retrain, or, as the last resort with the same limits, `--force --reason TEXT`. Rows record the revision they were collected at (`binding.feature_semantics_revision`); `train` counts them in `rows_feature_semantics_revisions` and warns about rows of another revision but does not refuse them, so collect at the current revision before retraining a model that reads a changed feature |
 | `available` fails | the engine did not predict for some executed graphs; read `unavailable_sample` for its reasons |
 | L1 opaque model never read | trained without the id its binding declares (`--uhd-id`) |
 | L2 `read` fails | the runtime refused the ranker (a knob axis missing from the UED's knobs or the KMD fields, a features hash from another `hipdnn_uhd_features`); see [triage.md](triage.md) |

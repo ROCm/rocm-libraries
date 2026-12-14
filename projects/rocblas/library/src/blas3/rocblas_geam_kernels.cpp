@@ -22,6 +22,7 @@
 
 #include "device_macros.hpp"
 #include "handle.hpp"
+#include "int64_helpers.hpp"
 #include "rocblas_geam.hpp"
 
 template <int DIM_X, int DIM_Y, typename TPtr>
@@ -288,13 +289,14 @@ rocblas_geam_1D_device(size_t         size,
                        rocblas_stride stride_c,
                        rocblas_int    batch_count)
 {
-    size_t tx = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
+    size_t tx          = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
+    size_t grid_stride = size_t(gridDim.x) * blockDim.x;
 
     uint32_t batch = blockIdx.z;
 
     for(; batch < batch_count; batch += c_YZ_grid_launch_limit)
     {
-        if(tx < size)
+        for(size_t i = tx; i < size; i += grid_stride)
         {
             auto alpha = load_scalar(alpha_device_host);
             auto beta  = load_scalar(beta_device_host);
@@ -303,14 +305,14 @@ rocblas_geam_1D_device(size_t         size,
 
             if(alpha == 0 && beta == 0)
             {
-                C[tx] = 0;
+                C[i] = 0;
             }
             else
             {
                 auto* A = cond_load_ptr_batch(alpha, Aa, batch, offset_a, stride_a);
                 auto* B = cond_load_ptr_batch(beta, Ba, batch, offset_b, stride_b);
 
-                C[tx] = (beta ? beta * B[tx] : 0) + (alpha ? alpha * A[tx] : 0);
+                C[i] = (beta ? beta * B[i] : 0) + (alpha ? alpha * A[i] : 0);
             }
         }
     }
@@ -332,13 +334,14 @@ rocblas_geam_1D_2matrix_device(size_t         size,
                                rocblas_stride stride_c,
                                rocblas_int    batch_count)
 {
-    size_t tx = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
+    size_t tx          = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
+    size_t grid_stride = size_t(gridDim.x) * blockDim.x;
 
     uint32_t batch = blockIdx.z;
 
     for(; batch < batch_count; batch += c_YZ_grid_launch_limit)
     {
-        if(tx < size)
+        for(size_t i = tx; i < size; i += grid_stride)
         {
             auto alpha = load_scalar(alpha_device_host);
 
@@ -346,12 +349,12 @@ rocblas_geam_1D_2matrix_device(size_t         size,
 
             if(alpha == 0)
             {
-                C[tx] = 0;
+                C[i] = 0;
             }
             else
             {
                 auto* A = load_ptr_batch(Aa, batch, offset_a, stride_a);
-                C[tx]   = alpha * A[tx];
+                C[i]    = alpha * A[i];
             }
         }
     }
@@ -690,9 +693,11 @@ rocblas_status rocblas_geam_launcher(rocblas_handle    handle,
             // A, C are contiguous, and A is normal (not transpose)
             static constexpr int GEAM_DIM = 256;
             size_t               size     = size_t(m) * n;
-            int                  blocks   = (size - 1) / GEAM_DIM + 1;
+            size_t               blocks   = (size - 1) / GEAM_DIM + 1;
 
-            dim3 geam_grid(blocks, 1, batches);
+            // HIP rejects a grid of 2^32 or more work-items; the kernel's
+            // grid-stride loop covers what a capped grid does not reach.
+            dim3 geam_grid(rocblas_limit_grid_x(handle, blocks, GEAM_DIM), 1, batches);
             dim3 geam_threads(GEAM_DIM);
 
             ROCBLAS_LAUNCH_KERNEL((rocblas_geam_1D_2matrix_device<GEAM_DIM>),
@@ -785,10 +790,12 @@ rocblas_status rocblas_geam_launcher(rocblas_handle    handle,
             // special case: B, C are processed as vectors because
             // B, C are contiguous, and B is normal (not transpose)
             static constexpr int GEAM_DIM = 256;
-            int                  size     = m * n;
-            int                  blocks   = (size - 1) / GEAM_DIM + 1;
+            size_t               size     = size_t(m) * n;
+            size_t               blocks   = (size - 1) / GEAM_DIM + 1;
 
-            dim3 geam_grid(blocks, 1, batches);
+            // HIP rejects a grid of 2^32 or more work-items; the kernel's
+            // grid-stride loop covers what a capped grid does not reach.
+            dim3 geam_grid(rocblas_limit_grid_x(handle, blocks, GEAM_DIM), 1, batches);
             dim3 geam_threads(GEAM_DIM);
 
             ROCBLAS_LAUNCH_KERNEL((rocblas_geam_1D_2matrix_device<GEAM_DIM>),
@@ -881,10 +888,11 @@ rocblas_status rocblas_geam_launcher(rocblas_handle    handle,
         // A, B, C are contiguous, and A and B are normal (not transpose)
         static constexpr int GEAM_DIM = 256;
         size_t               size     = size_t(m) * n;
-        int                  blocks   = (size - 1) / GEAM_DIM + 1;
-        // GEAM_DIM needs to be large to prevent blocks overflowing int datatype.
+        size_t               blocks   = (size - 1) / GEAM_DIM + 1;
 
-        dim3 geam_grid(blocks, 1, batches);
+        // HIP rejects a grid of 2^32 or more work-items; the kernel's
+        // grid-stride loop covers what a capped grid does not reach.
+        dim3 geam_grid(rocblas_limit_grid_x(handle, blocks, GEAM_DIM), 1, batches);
         dim3 geam_threads(GEAM_DIM);
 
         if(rocblas_pointer_mode_host == pointer_mode)

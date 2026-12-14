@@ -21,27 +21,27 @@ LayernormBackwardAttributes createValidAttributes()
 {
     LayernormBackwardAttributes attrs;
 
-    auto dyTensor = std::make_shared<TensorAttributes>();
+    const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({16, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dy(dyTensor);
-    auto xTensor = std::make_shared<TensorAttributes>();
+    const auto xTensor = std::make_shared<TensorAttributes>();
     xTensor->set_dim({16, 64, 32, 32});
     xTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_x(xTensor);
-    auto scaleTensor = std::make_shared<TensorAttributes>();
+    const auto scaleTensor = std::make_shared<TensorAttributes>();
     scaleTensor->set_dim({1, 64, 32, 32});
     scaleTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_scale(scaleTensor);
-    auto dxTensor = std::make_shared<TensorAttributes>();
+    const auto dxTensor = std::make_shared<TensorAttributes>();
     dxTensor->set_dim({16, 64, 32, 32});
     dxTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dx(dxTensor);
-    auto dscaleTensor = std::make_shared<TensorAttributes>();
+    const auto dscaleTensor = std::make_shared<TensorAttributes>();
     dscaleTensor->set_dim({1, 64, 32, 32});
     dscaleTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dscale(dscaleTensor);
-    auto dbiasTensor = std::make_shared<TensorAttributes>();
+    const auto dbiasTensor = std::make_shared<TensorAttributes>();
     dbiasTensor->set_dim({1, 64, 32, 32});
     dbiasTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dbias(dbiasTensor);
@@ -53,24 +53,49 @@ LayernormBackwardAttributes createMinimalAttributes()
 {
     LayernormBackwardAttributes attrs;
 
-    auto dyTensor = std::make_shared<TensorAttributes>();
+    const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({16, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dy(dyTensor);
-    auto xTensor = std::make_shared<TensorAttributes>();
+    const auto xTensor = std::make_shared<TensorAttributes>();
     xTensor->set_dim({16, 64, 32, 32});
     xTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_x(xTensor);
-    auto scaleTensor = std::make_shared<TensorAttributes>();
+    const auto scaleTensor = std::make_shared<TensorAttributes>();
     scaleTensor->set_dim({1, 64, 32, 32});
     scaleTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_scale(scaleTensor);
-    auto dxTensor = std::make_shared<TensorAttributes>();
+    const auto dxTensor = std::make_shared<TensorAttributes>();
     attrs.set_dx(dxTensor);
-    auto dscaleTensor = std::make_shared<TensorAttributes>();
+    const auto dscaleTensor = std::make_shared<TensorAttributes>();
     attrs.set_dscale(dscaleTensor);
-    auto dbiasTensor = std::make_shared<TensorAttributes>();
+    const auto dbiasTensor = std::make_shared<TensorAttributes>();
     attrs.set_dbias(dbiasTensor);
+
+    return attrs;
+}
+
+// Attributes whose dy, dx follow xDims, whose dscale, dbias follow scaleDims and whose saved
+// mean and inv_variance have statsDims. normalized_dim_count is left unset.
+LayernormBackwardAttributes createShapedAttributes(const std::vector<int64_t>& xDims,
+                                                   const std::vector<int64_t>& scaleDims,
+                                                   const std::vector<int64_t>& statsDims)
+{
+    const auto makeTensor = [](const std::vector<int64_t>& dims) {
+        auto tensor = std::make_shared<TensorAttributes>();
+        tensor->set_dim(dims);
+        return tensor;
+    };
+
+    LayernormBackwardAttributes attrs;
+    attrs.set_dy(makeTensor(xDims));
+    attrs.set_x(makeTensor(xDims));
+    attrs.set_scale(makeTensor(scaleDims));
+    attrs.set_mean(makeTensor(statsDims));
+    attrs.set_inv_variance(makeTensor(statsDims));
+    attrs.set_dx(makeTensor(xDims));
+    attrs.set_dscale(makeTensor(scaleDims));
+    attrs.set_dbias(makeTensor(scaleDims));
 
     return attrs;
 }
@@ -95,7 +120,7 @@ TEST(TestLayernormBackwardNode, PreValidateNode)
     const GraphAttributes graphAttributes;
     const LayernormBackwardNode node(std::move(attrs), graphAttributes);
 
-    auto error = node.pre_validate_node();
+    const auto error = node.pre_validate_node();
     EXPECT_EQ(error.code, error_code_t::OK) << error.err_msg;
 }
 
@@ -106,31 +131,31 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMissingDyTensor)
     LayernormBackwardAttributes attrs;
 
     // Set all required tensors except dy
-    auto xTensor = std::make_shared<TensorAttributes>();
+    const auto xTensor = std::make_shared<TensorAttributes>();
     xTensor->set_dim({16, 64, 32, 32});
     xTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_x(xTensor);
-    auto scaleTensor = std::make_shared<TensorAttributes>();
+    const auto scaleTensor = std::make_shared<TensorAttributes>();
     scaleTensor->set_dim({1, 64, 32, 32});
     scaleTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_scale(scaleTensor);
-    auto meanTensor = std::make_shared<TensorAttributes>();
+    const auto meanTensor = std::make_shared<TensorAttributes>();
     meanTensor->set_dim({16, 1, 1, 1});
     meanTensor->set_stride({1, 1, 1, 1});
     attrs.set_mean(meanTensor);
-    auto invVarianceTensor = std::make_shared<TensorAttributes>();
+    const auto invVarianceTensor = std::make_shared<TensorAttributes>();
     invVarianceTensor->set_dim({16, 1, 1, 1});
     invVarianceTensor->set_stride({1, 1, 1, 1});
     attrs.set_inv_variance(invVarianceTensor);
-    auto dxTensor = std::make_shared<TensorAttributes>();
+    const auto dxTensor = std::make_shared<TensorAttributes>();
     dxTensor->set_dim({16, 64, 32, 32});
     dxTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dx(dxTensor);
-    auto dscaleTensor = std::make_shared<TensorAttributes>();
+    const auto dscaleTensor = std::make_shared<TensorAttributes>();
     dscaleTensor->set_dim({1, 64, 32, 32});
     dscaleTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dscale(dscaleTensor);
-    auto dbiasTensor = std::make_shared<TensorAttributes>();
+    const auto dbiasTensor = std::make_shared<TensorAttributes>();
     dbiasTensor->set_dim({1, 64, 32, 32});
     dbiasTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dbias(dbiasTensor);
@@ -140,7 +165,7 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMissingDyTensor)
     const GraphAttributes graphAttributes;
     const LayernormBackwardNode node(std::move(attrs), graphAttributes);
 
-    auto error = node.pre_validate_node();
+    const auto error = node.pre_validate_node();
     EXPECT_EQ(error.code, error_code_t::ATTRIBUTE_NOT_SET);
 }
 
@@ -149,31 +174,31 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMissingXTensor)
     LayernormBackwardAttributes attrs;
 
     // Set all required tensors except x
-    auto dyTensor = std::make_shared<TensorAttributes>();
+    const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({16, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dy(dyTensor);
-    auto scaleTensor = std::make_shared<TensorAttributes>();
+    const auto scaleTensor = std::make_shared<TensorAttributes>();
     scaleTensor->set_dim({1, 64, 32, 32});
     scaleTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_scale(scaleTensor);
-    auto meanTensor = std::make_shared<TensorAttributes>();
+    const auto meanTensor = std::make_shared<TensorAttributes>();
     meanTensor->set_dim({16, 1, 1, 1});
     meanTensor->set_stride({1, 1, 1, 1});
     attrs.set_mean(meanTensor);
-    auto invVarianceTensor = std::make_shared<TensorAttributes>();
+    const auto invVarianceTensor = std::make_shared<TensorAttributes>();
     invVarianceTensor->set_dim({16, 1, 1, 1});
     invVarianceTensor->set_stride({1, 1, 1, 1});
     attrs.set_inv_variance(invVarianceTensor);
-    auto dxTensor = std::make_shared<TensorAttributes>();
+    const auto dxTensor = std::make_shared<TensorAttributes>();
     dxTensor->set_dim({16, 64, 32, 32});
     dxTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dx(dxTensor);
-    auto dscaleTensor = std::make_shared<TensorAttributes>();
+    const auto dscaleTensor = std::make_shared<TensorAttributes>();
     dscaleTensor->set_dim({1, 64, 32, 32});
     dscaleTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dscale(dscaleTensor);
-    auto dbiasTensor = std::make_shared<TensorAttributes>();
+    const auto dbiasTensor = std::make_shared<TensorAttributes>();
     dbiasTensor->set_dim({1, 64, 32, 32});
     dbiasTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dbias(dbiasTensor);
@@ -183,7 +208,7 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMissingXTensor)
     const GraphAttributes graphAttributes;
     const LayernormBackwardNode node(std::move(attrs), graphAttributes);
 
-    auto error = node.pre_validate_node();
+    const auto error = node.pre_validate_node();
     EXPECT_EQ(error.code, error_code_t::ATTRIBUTE_NOT_SET);
 }
 
@@ -192,31 +217,31 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMissingScaleTensor)
     LayernormBackwardAttributes attrs;
 
     // Set all required tensors except scale
-    auto dyTensor = std::make_shared<TensorAttributes>();
+    const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({16, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dy(dyTensor);
-    auto xTensor = std::make_shared<TensorAttributes>();
+    const auto xTensor = std::make_shared<TensorAttributes>();
     xTensor->set_dim({16, 64, 32, 32});
     xTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_x(xTensor);
-    auto meanTensor = std::make_shared<TensorAttributes>();
+    const auto meanTensor = std::make_shared<TensorAttributes>();
     meanTensor->set_dim({16, 1, 1, 1});
     meanTensor->set_stride({1, 1, 1, 1});
     attrs.set_mean(meanTensor);
-    auto invVarianceTensor = std::make_shared<TensorAttributes>();
+    const auto invVarianceTensor = std::make_shared<TensorAttributes>();
     invVarianceTensor->set_dim({16, 1, 1, 1});
     invVarianceTensor->set_stride({1, 1, 1, 1});
     attrs.set_inv_variance(invVarianceTensor);
-    auto dxTensor = std::make_shared<TensorAttributes>();
+    const auto dxTensor = std::make_shared<TensorAttributes>();
     dxTensor->set_dim({16, 64, 32, 32});
     dxTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dx(dxTensor);
-    auto dscaleTensor = std::make_shared<TensorAttributes>();
+    const auto dscaleTensor = std::make_shared<TensorAttributes>();
     dscaleTensor->set_dim({1, 64, 32, 32});
     dscaleTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dscale(dscaleTensor);
-    auto dbiasTensor = std::make_shared<TensorAttributes>();
+    const auto dbiasTensor = std::make_shared<TensorAttributes>();
     dbiasTensor->set_dim({1, 64, 32, 32});
     dbiasTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dbias(dbiasTensor);
@@ -226,7 +251,7 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMissingScaleTensor)
     const GraphAttributes graphAttributes;
     const LayernormBackwardNode node(std::move(attrs), graphAttributes);
 
-    auto error = node.pre_validate_node();
+    const auto error = node.pre_validate_node();
     EXPECT_EQ(error.code, error_code_t::ATTRIBUTE_NOT_SET);
 }
 
@@ -235,31 +260,31 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMissingMeanTensor)
     LayernormBackwardAttributes attrs;
 
     // Set all required tensors except mean
-    auto dyTensor = std::make_shared<TensorAttributes>();
+    const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({16, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dy(dyTensor);
-    auto xTensor = std::make_shared<TensorAttributes>();
+    const auto xTensor = std::make_shared<TensorAttributes>();
     xTensor->set_dim({16, 64, 32, 32});
     xTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_x(xTensor);
-    auto scaleTensor = std::make_shared<TensorAttributes>();
+    const auto scaleTensor = std::make_shared<TensorAttributes>();
     scaleTensor->set_dim({1, 64, 32, 32});
     scaleTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_scale(scaleTensor);
-    auto invVarianceTensor = std::make_shared<TensorAttributes>();
+    const auto invVarianceTensor = std::make_shared<TensorAttributes>();
     invVarianceTensor->set_dim({16, 1, 1, 1});
     invVarianceTensor->set_stride({1, 1, 1, 1});
     attrs.set_inv_variance(invVarianceTensor);
-    auto dxTensor = std::make_shared<TensorAttributes>();
+    const auto dxTensor = std::make_shared<TensorAttributes>();
     dxTensor->set_dim({16, 64, 32, 32});
     dxTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dx(dxTensor);
-    auto dscaleTensor = std::make_shared<TensorAttributes>();
+    const auto dscaleTensor = std::make_shared<TensorAttributes>();
     dscaleTensor->set_dim({1, 64, 32, 32});
     dscaleTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dscale(dscaleTensor);
-    auto dbiasTensor = std::make_shared<TensorAttributes>();
+    const auto dbiasTensor = std::make_shared<TensorAttributes>();
     dbiasTensor->set_dim({1, 64, 32, 32});
     dbiasTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dbias(dbiasTensor);
@@ -268,7 +293,7 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMissingMeanTensor)
     const GraphAttributes graphAttributes;
     const LayernormBackwardNode node(std::move(attrs), graphAttributes);
 
-    auto error = node.pre_validate_node();
+    const auto error = node.pre_validate_node();
     EXPECT_EQ(error.code, error_code_t::ATTRIBUTE_NOT_SET);
 }
 
@@ -277,31 +302,31 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMissingInverseVarianceTensor)
     LayernormBackwardAttributes attrs;
 
     // Set all required tensors except inverse variance
-    auto dyTensor = std::make_shared<TensorAttributes>();
+    const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({16, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dy(dyTensor);
-    auto xTensor = std::make_shared<TensorAttributes>();
+    const auto xTensor = std::make_shared<TensorAttributes>();
     xTensor->set_dim({16, 64, 32, 32});
     xTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_x(xTensor);
-    auto scaleTensor = std::make_shared<TensorAttributes>();
+    const auto scaleTensor = std::make_shared<TensorAttributes>();
     scaleTensor->set_dim({1, 64, 32, 32});
     scaleTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_scale(scaleTensor);
-    auto meanTensor = std::make_shared<TensorAttributes>();
+    const auto meanTensor = std::make_shared<TensorAttributes>();
     meanTensor->set_dim({16, 1, 1, 1});
     meanTensor->set_stride({1, 1, 1, 1});
     attrs.set_mean(meanTensor);
-    auto dxTensor = std::make_shared<TensorAttributes>();
+    const auto dxTensor = std::make_shared<TensorAttributes>();
     dxTensor->set_dim({16, 64, 32, 32});
     dxTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dx(dxTensor);
-    auto dscaleTensor = std::make_shared<TensorAttributes>();
+    const auto dscaleTensor = std::make_shared<TensorAttributes>();
     dscaleTensor->set_dim({1, 64, 32, 32});
     dscaleTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dscale(dscaleTensor);
-    auto dbiasTensor = std::make_shared<TensorAttributes>();
+    const auto dbiasTensor = std::make_shared<TensorAttributes>();
     dbiasTensor->set_dim({1, 64, 32, 32});
     dbiasTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dbias(dbiasTensor);
@@ -310,7 +335,7 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMissingInverseVarianceTensor)
     const GraphAttributes graphAttributes;
     const LayernormBackwardNode node(std::move(attrs), graphAttributes);
 
-    auto error = node.pre_validate_node();
+    const auto error = node.pre_validate_node();
     EXPECT_EQ(error.code, error_code_t::ATTRIBUTE_NOT_SET);
 }
 
@@ -319,27 +344,27 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMissingMeanAndInverseVarianceTens
     LayernormBackwardAttributes attrs;
 
     // Set all required tensors except inverse variance
-    auto dyTensor = std::make_shared<TensorAttributes>();
+    const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({16, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dy(dyTensor);
-    auto xTensor = std::make_shared<TensorAttributes>();
+    const auto xTensor = std::make_shared<TensorAttributes>();
     xTensor->set_dim({16, 64, 32, 32});
     xTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_x(xTensor);
-    auto scaleTensor = std::make_shared<TensorAttributes>();
+    const auto scaleTensor = std::make_shared<TensorAttributes>();
     scaleTensor->set_dim({1, 64, 32, 32});
     scaleTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_scale(scaleTensor);
-    auto dxTensor = std::make_shared<TensorAttributes>();
+    const auto dxTensor = std::make_shared<TensorAttributes>();
     dxTensor->set_dim({16, 64, 32, 32});
     dxTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dx(dxTensor);
-    auto dscaleTensor = std::make_shared<TensorAttributes>();
+    const auto dscaleTensor = std::make_shared<TensorAttributes>();
     dscaleTensor->set_dim({1, 64, 32, 32});
     dscaleTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dscale(dscaleTensor);
-    auto dbiasTensor = std::make_shared<TensorAttributes>();
+    const auto dbiasTensor = std::make_shared<TensorAttributes>();
     dbiasTensor->set_dim({1, 64, 32, 32});
     dbiasTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dbias(dbiasTensor);
@@ -348,7 +373,7 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMissingMeanAndInverseVarianceTens
     const GraphAttributes graphAttributes;
     const LayernormBackwardNode node(std::move(attrs), graphAttributes);
 
-    auto error = node.pre_validate_node();
+    const auto error = node.pre_validate_node();
     EXPECT_EQ(error.code, error_code_t::OK);
 }
 
@@ -357,31 +382,31 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMissingDxTensor)
     LayernormBackwardAttributes attrs;
 
     // Set all required tensors except dx
-    auto dyTensor = std::make_shared<TensorAttributes>();
+    const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({16, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dy(dyTensor);
-    auto xTensor = std::make_shared<TensorAttributes>();
+    const auto xTensor = std::make_shared<TensorAttributes>();
     xTensor->set_dim({16, 64, 32, 32});
     xTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_x(xTensor);
-    auto scaleTensor = std::make_shared<TensorAttributes>();
+    const auto scaleTensor = std::make_shared<TensorAttributes>();
     scaleTensor->set_dim({1, 64, 32, 32});
     scaleTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_scale(scaleTensor);
-    auto meanTensor = std::make_shared<TensorAttributes>();
+    const auto meanTensor = std::make_shared<TensorAttributes>();
     meanTensor->set_dim({16, 1, 1, 1});
     meanTensor->set_stride({1, 1, 1, 1});
     attrs.set_mean(meanTensor);
-    auto invVarianceTensor = std::make_shared<TensorAttributes>();
+    const auto invVarianceTensor = std::make_shared<TensorAttributes>();
     invVarianceTensor->set_dim({16, 1, 1, 1});
     invVarianceTensor->set_stride({1, 1, 1, 1});
     attrs.set_inv_variance(invVarianceTensor);
-    auto dscaleTensor = std::make_shared<TensorAttributes>();
+    const auto dscaleTensor = std::make_shared<TensorAttributes>();
     dscaleTensor->set_dim({1, 64, 32, 32});
     dscaleTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dscale(dscaleTensor);
-    auto dbiasTensor = std::make_shared<TensorAttributes>();
+    const auto dbiasTensor = std::make_shared<TensorAttributes>();
     dbiasTensor->set_dim({1, 64, 32, 32});
     dbiasTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dbias(dbiasTensor);
@@ -391,7 +416,7 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMissingDxTensor)
     const GraphAttributes graphAttributes;
     const LayernormBackwardNode node(std::move(attrs), graphAttributes);
 
-    auto error = node.pre_validate_node();
+    const auto error = node.pre_validate_node();
     EXPECT_EQ(error.code, error_code_t::ATTRIBUTE_NOT_SET);
 }
 
@@ -400,31 +425,31 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMissingDscaleTensor)
     LayernormBackwardAttributes attrs;
 
     // Set all required tensors except dscale
-    auto dyTensor = std::make_shared<TensorAttributes>();
+    const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({16, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dy(dyTensor);
-    auto xTensor = std::make_shared<TensorAttributes>();
+    const auto xTensor = std::make_shared<TensorAttributes>();
     xTensor->set_dim({16, 64, 32, 32});
     xTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_x(xTensor);
-    auto scaleTensor = std::make_shared<TensorAttributes>();
+    const auto scaleTensor = std::make_shared<TensorAttributes>();
     scaleTensor->set_dim({1, 64, 32, 32});
     scaleTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_scale(scaleTensor);
-    auto meanTensor = std::make_shared<TensorAttributes>();
+    const auto meanTensor = std::make_shared<TensorAttributes>();
     meanTensor->set_dim({16, 1, 1, 1});
     meanTensor->set_stride({1, 1, 1, 1});
     attrs.set_mean(meanTensor);
-    auto invVarianceTensor = std::make_shared<TensorAttributes>();
+    const auto invVarianceTensor = std::make_shared<TensorAttributes>();
     invVarianceTensor->set_dim({16, 1, 1, 1});
     invVarianceTensor->set_stride({1, 1, 1, 1});
     attrs.set_inv_variance(invVarianceTensor);
-    auto dxTensor = std::make_shared<TensorAttributes>();
+    const auto dxTensor = std::make_shared<TensorAttributes>();
     dxTensor->set_dim({16, 64, 32, 32});
     dxTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dx(dxTensor);
-    auto dbiasTensor = std::make_shared<TensorAttributes>();
+    const auto dbiasTensor = std::make_shared<TensorAttributes>();
     dbiasTensor->set_dim({1, 64, 32, 32});
     dbiasTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dbias(dbiasTensor);
@@ -434,7 +459,7 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMissingDscaleTensor)
     const GraphAttributes graphAttributes;
     const LayernormBackwardNode node(std::move(attrs), graphAttributes);
 
-    auto error = node.pre_validate_node();
+    const auto error = node.pre_validate_node();
     EXPECT_EQ(error.code, error_code_t::ATTRIBUTE_NOT_SET);
 }
 
@@ -443,31 +468,31 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMissingDbiasTensor)
     LayernormBackwardAttributes attrs;
 
     // Set all required tensors except dbias
-    auto dyTensor = std::make_shared<TensorAttributes>();
+    const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({16, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dy(dyTensor);
-    auto xTensor = std::make_shared<TensorAttributes>();
+    const auto xTensor = std::make_shared<TensorAttributes>();
     xTensor->set_dim({16, 64, 32, 32});
     xTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_x(xTensor);
-    auto scaleTensor = std::make_shared<TensorAttributes>();
+    const auto scaleTensor = std::make_shared<TensorAttributes>();
     scaleTensor->set_dim({1, 64, 32, 32});
     scaleTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_scale(scaleTensor);
-    auto meanTensor = std::make_shared<TensorAttributes>();
+    const auto meanTensor = std::make_shared<TensorAttributes>();
     meanTensor->set_dim({16, 1, 1, 1});
     meanTensor->set_stride({1, 1, 1, 1});
     attrs.set_mean(meanTensor);
-    auto invVarianceTensor = std::make_shared<TensorAttributes>();
+    const auto invVarianceTensor = std::make_shared<TensorAttributes>();
     invVarianceTensor->set_dim({16, 1, 1, 1});
     invVarianceTensor->set_stride({1, 1, 1, 1});
     attrs.set_inv_variance(invVarianceTensor);
-    auto dxTensor = std::make_shared<TensorAttributes>();
+    const auto dxTensor = std::make_shared<TensorAttributes>();
     dxTensor->set_dim({16, 64, 32, 32});
     dxTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dx(dxTensor);
-    auto dscaleTensor = std::make_shared<TensorAttributes>();
+    const auto dscaleTensor = std::make_shared<TensorAttributes>();
     dscaleTensor->set_dim({1, 64, 32, 32});
     dscaleTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dscale(dscaleTensor);
@@ -477,7 +502,7 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMissingDbiasTensor)
     const GraphAttributes graphAttributes;
     const LayernormBackwardNode node(std::move(attrs), graphAttributes);
 
-    auto error = node.pre_validate_node();
+    const auto error = node.pre_validate_node();
     EXPECT_EQ(error.code, error_code_t::ATTRIBUTE_NOT_SET);
 }
 
@@ -488,7 +513,7 @@ TEST(TestLayernormBackwardNode, PreValidateNodeAllValuesSet)
     const GraphAttributes graphAttributes;
     const LayernormBackwardNode node(std::move(attrs), graphAttributes);
 
-    auto error = node.pre_validate_node();
+    const auto error = node.pre_validate_node();
     EXPECT_EQ(error.code, error_code_t::OK) << error.err_msg;
 }
 
@@ -499,35 +524,35 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMismatchingDyTensor)
     LayernormBackwardAttributes attrs;
 
     // Mismatch between dy and x
-    auto dyTensor = std::make_shared<TensorAttributes>();
+    const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({32, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dy(dyTensor);
-    auto xTensor = std::make_shared<TensorAttributes>();
+    const auto xTensor = std::make_shared<TensorAttributes>();
     xTensor->set_dim({16, 64, 32, 32});
     xTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_x(xTensor);
-    auto scaleTensor = std::make_shared<TensorAttributes>();
+    const auto scaleTensor = std::make_shared<TensorAttributes>();
     scaleTensor->set_dim({1, 64, 32, 32});
     scaleTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_scale(scaleTensor);
-    auto meanTensor = std::make_shared<TensorAttributes>();
+    const auto meanTensor = std::make_shared<TensorAttributes>();
     meanTensor->set_dim({16, 1, 1, 1});
     meanTensor->set_stride({1, 1, 1, 1});
     attrs.set_mean(meanTensor);
-    auto invVarianceTensor = std::make_shared<TensorAttributes>();
+    const auto invVarianceTensor = std::make_shared<TensorAttributes>();
     invVarianceTensor->set_dim({16, 1, 1, 1});
     invVarianceTensor->set_stride({1, 1, 1, 1});
     attrs.set_inv_variance(invVarianceTensor);
-    auto dxTensor = std::make_shared<TensorAttributes>();
+    const auto dxTensor = std::make_shared<TensorAttributes>();
     dxTensor->set_dim({16, 64, 32, 32});
     dxTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dx(dxTensor);
-    auto dscaleTensor = std::make_shared<TensorAttributes>();
+    const auto dscaleTensor = std::make_shared<TensorAttributes>();
     dscaleTensor->set_dim({1, 64, 32, 32});
     dscaleTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dscale(dscaleTensor);
-    auto dbiasTensor = std::make_shared<TensorAttributes>();
+    const auto dbiasTensor = std::make_shared<TensorAttributes>();
     dbiasTensor->set_dim({1, 64, 32, 32});
     dbiasTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dbias(dbiasTensor);
@@ -536,7 +561,7 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMismatchingDyTensor)
     const GraphAttributes graphAttributes;
     const LayernormBackwardNode node(std::move(attrs), graphAttributes);
 
-    auto error = node.pre_validate_node();
+    const auto error = node.pre_validate_node();
     EXPECT_EQ(error.code, error_code_t::INVALID_VALUE);
 }
 
@@ -545,35 +570,35 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMismatchingDxTensor)
     LayernormBackwardAttributes attrs;
 
     // Mismatch between dx and x
-    auto dyTensor = std::make_shared<TensorAttributes>();
+    const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({16, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dy(dyTensor);
-    auto xTensor = std::make_shared<TensorAttributes>();
+    const auto xTensor = std::make_shared<TensorAttributes>();
     xTensor->set_dim({16, 64, 32, 32});
     xTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_x(xTensor);
-    auto scaleTensor = std::make_shared<TensorAttributes>();
+    const auto scaleTensor = std::make_shared<TensorAttributes>();
     scaleTensor->set_dim({1, 64, 32, 32});
     scaleTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_scale(scaleTensor);
-    auto meanTensor = std::make_shared<TensorAttributes>();
+    const auto meanTensor = std::make_shared<TensorAttributes>();
     meanTensor->set_dim({16, 1, 1, 1});
     meanTensor->set_stride({1, 1, 1, 1});
     attrs.set_mean(meanTensor);
-    auto invVarianceTensor = std::make_shared<TensorAttributes>();
+    const auto invVarianceTensor = std::make_shared<TensorAttributes>();
     invVarianceTensor->set_dim({16, 1, 1, 1});
     invVarianceTensor->set_stride({1, 1, 1, 1});
     attrs.set_inv_variance(invVarianceTensor);
-    auto dxTensor = std::make_shared<TensorAttributes>();
+    const auto dxTensor = std::make_shared<TensorAttributes>();
     dxTensor->set_dim({32, 64, 32, 32});
     dxTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dx(dxTensor);
-    auto dscaleTensor = std::make_shared<TensorAttributes>();
+    const auto dscaleTensor = std::make_shared<TensorAttributes>();
     dscaleTensor->set_dim({1, 64, 32, 32});
     dscaleTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dscale(dscaleTensor);
-    auto dbiasTensor = std::make_shared<TensorAttributes>();
+    const auto dbiasTensor = std::make_shared<TensorAttributes>();
     dbiasTensor->set_dim({1, 64, 32, 32});
     dbiasTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dbias(dbiasTensor);
@@ -582,7 +607,7 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMismatchingDxTensor)
     const GraphAttributes graphAttributes;
     const LayernormBackwardNode node(std::move(attrs), graphAttributes);
 
-    auto error = node.pre_validate_node();
+    const auto error = node.pre_validate_node();
     EXPECT_EQ(error.code, error_code_t::INVALID_VALUE);
 }
 
@@ -591,35 +616,35 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMismatchingMeanAndInverseVariance
     LayernormBackwardAttributes attrs;
 
     // Mismatch between mean and inverse variance
-    auto dyTensor = std::make_shared<TensorAttributes>();
+    const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({16, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dy(dyTensor);
-    auto xTensor = std::make_shared<TensorAttributes>();
+    const auto xTensor = std::make_shared<TensorAttributes>();
     xTensor->set_dim({16, 64, 32, 32});
     xTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_x(xTensor);
-    auto scaleTensor = std::make_shared<TensorAttributes>();
+    const auto scaleTensor = std::make_shared<TensorAttributes>();
     scaleTensor->set_dim({1, 64, 32, 32});
     scaleTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_scale(scaleTensor);
-    auto meanTensor = std::make_shared<TensorAttributes>();
+    const auto meanTensor = std::make_shared<TensorAttributes>();
     meanTensor->set_dim({16, 1, 1, 1});
     meanTensor->set_stride({1, 1, 1, 1});
     attrs.set_mean(meanTensor);
-    auto invVarianceTensor = std::make_shared<TensorAttributes>();
+    const auto invVarianceTensor = std::make_shared<TensorAttributes>();
     invVarianceTensor->set_dim({32, 1, 1, 1});
     invVarianceTensor->set_stride({1, 1, 1, 1});
     attrs.set_inv_variance(invVarianceTensor);
-    auto dxTensor = std::make_shared<TensorAttributes>();
+    const auto dxTensor = std::make_shared<TensorAttributes>();
     dxTensor->set_dim({16, 64, 32, 32});
     dxTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dx(dxTensor);
-    auto dscaleTensor = std::make_shared<TensorAttributes>();
+    const auto dscaleTensor = std::make_shared<TensorAttributes>();
     dscaleTensor->set_dim({1, 64, 32, 32});
     dscaleTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dscale(dscaleTensor);
-    auto dbiasTensor = std::make_shared<TensorAttributes>();
+    const auto dbiasTensor = std::make_shared<TensorAttributes>();
     dbiasTensor->set_dim({1, 64, 32, 32});
     dbiasTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dbias(dbiasTensor);
@@ -628,7 +653,7 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMismatchingMeanAndInverseVariance
     const GraphAttributes graphAttributes;
     const LayernormBackwardNode node(std::move(attrs), graphAttributes);
 
-    auto error = node.pre_validate_node();
+    const auto error = node.pre_validate_node();
     EXPECT_EQ(error.code, error_code_t::INVALID_VALUE);
 }
 
@@ -637,35 +662,35 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMismatchingDscaleTensor)
     LayernormBackwardAttributes attrs;
 
     // Mismatch between dscale and scale
-    auto dyTensor = std::make_shared<TensorAttributes>();
+    const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({16, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dy(dyTensor);
-    auto xTensor = std::make_shared<TensorAttributes>();
+    const auto xTensor = std::make_shared<TensorAttributes>();
     xTensor->set_dim({16, 64, 32, 32});
     xTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_x(xTensor);
-    auto scaleTensor = std::make_shared<TensorAttributes>();
+    const auto scaleTensor = std::make_shared<TensorAttributes>();
     scaleTensor->set_dim({1, 64, 32, 32});
     scaleTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_scale(scaleTensor);
-    auto meanTensor = std::make_shared<TensorAttributes>();
+    const auto meanTensor = std::make_shared<TensorAttributes>();
     meanTensor->set_dim({16, 1, 1, 1});
     meanTensor->set_stride({1, 1, 1, 1});
     attrs.set_mean(meanTensor);
-    auto invVarianceTensor = std::make_shared<TensorAttributes>();
+    const auto invVarianceTensor = std::make_shared<TensorAttributes>();
     invVarianceTensor->set_dim({16, 1, 1, 1});
     invVarianceTensor->set_stride({1, 1, 1, 1});
     attrs.set_inv_variance(invVarianceTensor);
-    auto dxTensor = std::make_shared<TensorAttributes>();
+    const auto dxTensor = std::make_shared<TensorAttributes>();
     dxTensor->set_dim({16, 64, 32, 32});
     dxTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dx(dxTensor);
-    auto dscaleTensor = std::make_shared<TensorAttributes>();
+    const auto dscaleTensor = std::make_shared<TensorAttributes>();
     dscaleTensor->set_dim({1, 64, 64, 32});
     dscaleTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dscale(dscaleTensor);
-    auto dbiasTensor = std::make_shared<TensorAttributes>();
+    const auto dbiasTensor = std::make_shared<TensorAttributes>();
     dbiasTensor->set_dim({1, 64, 32, 32});
     dbiasTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dbias(dbiasTensor);
@@ -674,7 +699,7 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMismatchingDscaleTensor)
     const GraphAttributes graphAttributes;
     const LayernormBackwardNode node(std::move(attrs), graphAttributes);
 
-    auto error = node.pre_validate_node();
+    const auto error = node.pre_validate_node();
     EXPECT_EQ(error.code, error_code_t::INVALID_VALUE);
 }
 
@@ -683,35 +708,35 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMismatchingDbiasTensor)
     LayernormBackwardAttributes attrs;
 
     // Mismatch between dy and x
-    auto dyTensor = std::make_shared<TensorAttributes>();
+    const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({16, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dy(dyTensor);
-    auto xTensor = std::make_shared<TensorAttributes>();
+    const auto xTensor = std::make_shared<TensorAttributes>();
     xTensor->set_dim({16, 64, 32, 32});
     xTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_x(xTensor);
-    auto scaleTensor = std::make_shared<TensorAttributes>();
+    const auto scaleTensor = std::make_shared<TensorAttributes>();
     scaleTensor->set_dim({1, 64, 32, 32});
     scaleTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_scale(scaleTensor);
-    auto meanTensor = std::make_shared<TensorAttributes>();
+    const auto meanTensor = std::make_shared<TensorAttributes>();
     meanTensor->set_dim({16, 1, 1, 1});
     meanTensor->set_stride({1, 1, 1, 1});
     attrs.set_mean(meanTensor);
-    auto invVarianceTensor = std::make_shared<TensorAttributes>();
+    const auto invVarianceTensor = std::make_shared<TensorAttributes>();
     invVarianceTensor->set_dim({16, 1, 1, 1});
     invVarianceTensor->set_stride({1, 1, 1, 1});
     attrs.set_inv_variance(invVarianceTensor);
-    auto dxTensor = std::make_shared<TensorAttributes>();
+    const auto dxTensor = std::make_shared<TensorAttributes>();
     dxTensor->set_dim({16, 64, 32, 32});
     dxTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dx(dxTensor);
-    auto dscaleTensor = std::make_shared<TensorAttributes>();
+    const auto dscaleTensor = std::make_shared<TensorAttributes>();
     dscaleTensor->set_dim({1, 64, 32, 32});
     dscaleTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dscale(dscaleTensor);
-    auto dbiasTensor = std::make_shared<TensorAttributes>();
+    const auto dbiasTensor = std::make_shared<TensorAttributes>();
     dbiasTensor->set_dim({1, 64, 64, 32});
     dbiasTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dbias(dbiasTensor);
@@ -720,7 +745,7 @@ TEST(TestLayernormBackwardNode, PreValidateNodeMismatchingDbiasTensor)
     const GraphAttributes graphAttributes;
     const LayernormBackwardNode node(std::move(attrs), graphAttributes);
 
-    auto error = node.pre_validate_node();
+    const auto error = node.pre_validate_node();
     EXPECT_EQ(error.code, error_code_t::INVALID_VALUE);
 }
 
@@ -729,35 +754,35 @@ TEST(TestLayernormBackwardNode, PreValidateNodeNegativeNormalizedDimCount)
     LayernormBackwardAttributes attrs;
 
     // Mismatch between dy and x
-    auto dyTensor = std::make_shared<TensorAttributes>();
+    const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({16, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dy(dyTensor);
-    auto xTensor = std::make_shared<TensorAttributes>();
+    const auto xTensor = std::make_shared<TensorAttributes>();
     xTensor->set_dim({16, 64, 32, 32});
     xTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_x(xTensor);
-    auto scaleTensor = std::make_shared<TensorAttributes>();
+    const auto scaleTensor = std::make_shared<TensorAttributes>();
     scaleTensor->set_dim({1, 64, 32, 32});
     scaleTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_scale(scaleTensor);
-    auto meanTensor = std::make_shared<TensorAttributes>();
+    const auto meanTensor = std::make_shared<TensorAttributes>();
     meanTensor->set_dim({16, 1, 1, 1});
     meanTensor->set_stride({1, 1, 1, 1});
     attrs.set_mean(meanTensor);
-    auto invVarianceTensor = std::make_shared<TensorAttributes>();
+    const auto invVarianceTensor = std::make_shared<TensorAttributes>();
     invVarianceTensor->set_dim({16, 1, 1, 1});
     invVarianceTensor->set_stride({1, 1, 1, 1});
     attrs.set_inv_variance(invVarianceTensor);
-    auto dxTensor = std::make_shared<TensorAttributes>();
+    const auto dxTensor = std::make_shared<TensorAttributes>();
     dxTensor->set_dim({16, 64, 32, 32});
     dxTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dx(dxTensor);
-    auto dscaleTensor = std::make_shared<TensorAttributes>();
+    const auto dscaleTensor = std::make_shared<TensorAttributes>();
     dscaleTensor->set_dim({1, 64, 32, 32});
     dscaleTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dscale(dscaleTensor);
-    auto dbiasTensor = std::make_shared<TensorAttributes>();
+    const auto dbiasTensor = std::make_shared<TensorAttributes>();
     dbiasTensor->set_dim({1, 64, 32, 32});
     dbiasTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dbias(dbiasTensor);
@@ -766,7 +791,7 @@ TEST(TestLayernormBackwardNode, PreValidateNodeNegativeNormalizedDimCount)
     const GraphAttributes graphAttributes;
     const LayernormBackwardNode node(std::move(attrs), graphAttributes);
 
-    auto error = node.pre_validate_node();
+    const auto error = node.pre_validate_node();
     EXPECT_EQ(error.code, error_code_t::INVALID_VALUE);
 }
 
@@ -775,35 +800,35 @@ TEST(TestLayernormBackwardNode, PreValidateNodeTooLargeNormalizedDimCount)
     LayernormBackwardAttributes attrs;
 
     // Mismatch between dy and x
-    auto dyTensor = std::make_shared<TensorAttributes>();
+    const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({16, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dy(dyTensor);
-    auto xTensor = std::make_shared<TensorAttributes>();
+    const auto xTensor = std::make_shared<TensorAttributes>();
     xTensor->set_dim({16, 64, 32, 32});
     xTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_x(xTensor);
-    auto scaleTensor = std::make_shared<TensorAttributes>();
+    const auto scaleTensor = std::make_shared<TensorAttributes>();
     scaleTensor->set_dim({1, 64, 32, 32});
     scaleTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_scale(scaleTensor);
-    auto meanTensor = std::make_shared<TensorAttributes>();
+    const auto meanTensor = std::make_shared<TensorAttributes>();
     meanTensor->set_dim({16, 1, 1, 1});
     meanTensor->set_stride({1, 1, 1, 1});
     attrs.set_mean(meanTensor);
-    auto invVarianceTensor = std::make_shared<TensorAttributes>();
+    const auto invVarianceTensor = std::make_shared<TensorAttributes>();
     invVarianceTensor->set_dim({16, 1, 1, 1});
     invVarianceTensor->set_stride({1, 1, 1, 1});
     attrs.set_inv_variance(invVarianceTensor);
-    auto dxTensor = std::make_shared<TensorAttributes>();
+    const auto dxTensor = std::make_shared<TensorAttributes>();
     dxTensor->set_dim({16, 64, 32, 32});
     dxTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dx(dxTensor);
-    auto dscaleTensor = std::make_shared<TensorAttributes>();
+    const auto dscaleTensor = std::make_shared<TensorAttributes>();
     dscaleTensor->set_dim({1, 64, 32, 32});
     dscaleTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dscale(dscaleTensor);
-    auto dbiasTensor = std::make_shared<TensorAttributes>();
+    const auto dbiasTensor = std::make_shared<TensorAttributes>();
     dbiasTensor->set_dim({1, 64, 32, 32});
     dbiasTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dbias(dbiasTensor);
@@ -812,54 +837,20 @@ TEST(TestLayernormBackwardNode, PreValidateNodeTooLargeNormalizedDimCount)
     const GraphAttributes graphAttributes;
     const LayernormBackwardNode node(std::move(attrs), graphAttributes);
 
-    auto error = node.pre_validate_node();
+    const auto error = node.pre_validate_node();
     EXPECT_EQ(error.code, error_code_t::INVALID_VALUE);
 }
 
-TEST(TestLayernormBackwardNode, PreValidateNodeMismatchingOnePadded)
+TEST(TestLayernormBackwardNode, PreValidateNodeAcceptsOnePaddedScaleWithBatchOnlyStats)
 {
-    LayernormBackwardAttributes attrs;
-
-    // Mismatch between dy and x
-    auto dyTensor = std::make_shared<TensorAttributes>();
-    dyTensor->set_dim({16, 64, 32, 32});
-    dyTensor->set_stride({65536, 1024, 32, 1});
-    attrs.set_dy(dyTensor);
-    auto xTensor = std::make_shared<TensorAttributes>();
-    xTensor->set_dim({16, 64, 32, 32});
-    xTensor->set_stride({65536, 1024, 32, 1});
-    attrs.set_x(xTensor);
-    auto scaleTensor = std::make_shared<TensorAttributes>();
-    scaleTensor->set_dim({1, 64, 32, 32});
-    scaleTensor->set_stride({65536, 1024, 32, 1});
-    attrs.set_scale(scaleTensor);
-    auto meanTensor = std::make_shared<TensorAttributes>();
-    meanTensor->set_dim({16});
-    meanTensor->set_stride({1});
-    attrs.set_mean(meanTensor);
-    auto invVarianceTensor = std::make_shared<TensorAttributes>();
-    invVarianceTensor->set_dim({16});
-    invVarianceTensor->set_stride({1});
-    attrs.set_inv_variance(invVarianceTensor);
-    auto dxTensor = std::make_shared<TensorAttributes>();
-    dxTensor->set_dim({16, 64, 32, 32});
-    dxTensor->set_stride({65536, 1024, 32, 1});
-    attrs.set_dx(dxTensor);
-    auto dscaleTensor = std::make_shared<TensorAttributes>();
-    dscaleTensor->set_dim({1, 64, 32, 32});
-    dscaleTensor->set_stride({65536, 1024, 32, 1});
-    attrs.set_dscale(dscaleTensor);
-    auto dbiasTensor = std::make_shared<TensorAttributes>();
-    dbiasTensor->set_dim({1, 64, 32, 32});
-    dbiasTensor->set_stride({65536, 1024, 32, 1});
-    attrs.set_dbias(dbiasTensor);
+    auto attrs = createShapedAttributes({16, 64, 32, 32}, {1, 64, 32, 32}, {16});
     attrs.set_normalized_dim_count(3);
 
     const GraphAttributes graphAttributes;
     const LayernormBackwardNode node(std::move(attrs), graphAttributes);
 
-    auto error = node.pre_validate_node();
-    EXPECT_EQ(error.code, error_code_t::INVALID_VALUE);
+    const auto error = node.pre_validate_node();
+    EXPECT_EQ(error.code, error_code_t::OK) << error.err_msg;
 }
 
 TEST(TestLayernormBackwardNode, PreValidateNodeInvalidOnePaddedBatchDims)
@@ -867,35 +858,35 @@ TEST(TestLayernormBackwardNode, PreValidateNodeInvalidOnePaddedBatchDims)
     LayernormBackwardAttributes attrs;
 
     // Mismatch between dy and x
-    auto dyTensor = std::make_shared<TensorAttributes>();
+    const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({16, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dy(dyTensor);
-    auto xTensor = std::make_shared<TensorAttributes>();
+    const auto xTensor = std::make_shared<TensorAttributes>();
     xTensor->set_dim({16, 64, 32, 32});
     xTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_x(xTensor);
-    auto scaleTensor = std::make_shared<TensorAttributes>();
+    const auto scaleTensor = std::make_shared<TensorAttributes>();
     scaleTensor->set_dim({1, 64, 32, 32});
     scaleTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_scale(scaleTensor);
-    auto meanTensor = std::make_shared<TensorAttributes>();
+    const auto meanTensor = std::make_shared<TensorAttributes>();
     meanTensor->set_dim({16, 1, 1, 32});
     meanTensor->set_stride({32, 32, 32, 1});
     attrs.set_mean(meanTensor);
-    auto invVarianceTensor = std::make_shared<TensorAttributes>();
+    const auto invVarianceTensor = std::make_shared<TensorAttributes>();
     invVarianceTensor->set_dim({16, 1, 1, 32});
     invVarianceTensor->set_stride({32, 32, 32, 1});
     attrs.set_inv_variance(invVarianceTensor);
-    auto dxTensor = std::make_shared<TensorAttributes>();
+    const auto dxTensor = std::make_shared<TensorAttributes>();
     dxTensor->set_dim({16, 64, 32, 32});
     dxTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dx(dxTensor);
-    auto dscaleTensor = std::make_shared<TensorAttributes>();
+    const auto dscaleTensor = std::make_shared<TensorAttributes>();
     dscaleTensor->set_dim({1, 64, 32, 32});
     dscaleTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dscale(dscaleTensor);
-    auto dbiasTensor = std::make_shared<TensorAttributes>();
+    const auto dbiasTensor = std::make_shared<TensorAttributes>();
     dbiasTensor->set_dim({1, 64, 32, 32});
     dbiasTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dbias(dbiasTensor);
@@ -904,7 +895,7 @@ TEST(TestLayernormBackwardNode, PreValidateNodeInvalidOnePaddedBatchDims)
     const GraphAttributes graphAttributes;
     const LayernormBackwardNode node(std::move(attrs), graphAttributes);
 
-    auto error = node.pre_validate_node();
+    const auto error = node.pre_validate_node();
     EXPECT_EQ(error.code, error_code_t::INVALID_VALUE);
 }
 
@@ -913,35 +904,35 @@ TEST(TestLayernormBackwardNode, PreValidateNodeInvalidOnePaddedNormalizedDims)
     LayernormBackwardAttributes attrs;
 
     // Mismatch between dy and x
-    auto dyTensor = std::make_shared<TensorAttributes>();
+    const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({16, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dy(dyTensor);
-    auto xTensor = std::make_shared<TensorAttributes>();
+    const auto xTensor = std::make_shared<TensorAttributes>();
     xTensor->set_dim({16, 64, 32, 32});
     xTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_x(xTensor);
-    auto scaleTensor = std::make_shared<TensorAttributes>();
+    const auto scaleTensor = std::make_shared<TensorAttributes>();
     scaleTensor->set_dim({16, 64, 32, 32});
     scaleTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_scale(scaleTensor);
-    auto meanTensor = std::make_shared<TensorAttributes>();
+    const auto meanTensor = std::make_shared<TensorAttributes>();
     meanTensor->set_dim({16, 1, 1, 1});
     meanTensor->set_stride({1, 1, 1, 1});
     attrs.set_mean(meanTensor);
-    auto invVarianceTensor = std::make_shared<TensorAttributes>();
+    const auto invVarianceTensor = std::make_shared<TensorAttributes>();
     invVarianceTensor->set_dim({16, 1, 1, 1});
     invVarianceTensor->set_stride({1, 1, 1, 1});
     attrs.set_inv_variance(invVarianceTensor);
-    auto dxTensor = std::make_shared<TensorAttributes>();
+    const auto dxTensor = std::make_shared<TensorAttributes>();
     dxTensor->set_dim({16, 64, 32, 32});
     dxTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dx(dxTensor);
-    auto dscaleTensor = std::make_shared<TensorAttributes>();
+    const auto dscaleTensor = std::make_shared<TensorAttributes>();
     dscaleTensor->set_dim({16, 64, 32, 32});
     dscaleTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dscale(dscaleTensor);
-    auto dbiasTensor = std::make_shared<TensorAttributes>();
+    const auto dbiasTensor = std::make_shared<TensorAttributes>();
     dbiasTensor->set_dim({16, 64, 32, 32});
     dbiasTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dbias(dbiasTensor);
@@ -950,7 +941,7 @@ TEST(TestLayernormBackwardNode, PreValidateNodeInvalidOnePaddedNormalizedDims)
     const GraphAttributes graphAttributes;
     const LayernormBackwardNode node(std::move(attrs), graphAttributes);
 
-    auto error = node.pre_validate_node();
+    const auto error = node.pre_validate_node();
     EXPECT_EQ(error.code, error_code_t::INVALID_VALUE);
 }
 
@@ -959,35 +950,35 @@ TEST(TestLayernormBackwardNode, PreValidateNodeInvalidOnePaddedBatchDimsLength)
     LayernormBackwardAttributes attrs;
 
     // Mismatch between dy and x
-    auto dyTensor = std::make_shared<TensorAttributes>();
+    const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_dim({16, 64, 32, 32});
     dyTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dy(dyTensor);
-    auto xTensor = std::make_shared<TensorAttributes>();
+    const auto xTensor = std::make_shared<TensorAttributes>();
     xTensor->set_dim({16, 64, 32, 32});
     xTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_x(xTensor);
-    auto scaleTensor = std::make_shared<TensorAttributes>();
+    const auto scaleTensor = std::make_shared<TensorAttributes>();
     scaleTensor->set_dim({1, 64, 32, 32});
     scaleTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_scale(scaleTensor);
-    auto meanTensor = std::make_shared<TensorAttributes>();
+    const auto meanTensor = std::make_shared<TensorAttributes>();
     meanTensor->set_dim({16, 1, 1});
     meanTensor->set_stride({1, 1, 1});
     attrs.set_mean(meanTensor);
-    auto invVarianceTensor = std::make_shared<TensorAttributes>();
+    const auto invVarianceTensor = std::make_shared<TensorAttributes>();
     invVarianceTensor->set_dim({16, 1, 1});
     invVarianceTensor->set_stride({1, 1, 1});
     attrs.set_inv_variance(invVarianceTensor);
-    auto dxTensor = std::make_shared<TensorAttributes>();
+    const auto dxTensor = std::make_shared<TensorAttributes>();
     dxTensor->set_dim({16, 64, 32, 32});
     dxTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dx(dxTensor);
-    auto dscaleTensor = std::make_shared<TensorAttributes>();
+    const auto dscaleTensor = std::make_shared<TensorAttributes>();
     dscaleTensor->set_dim({1, 64, 32, 32});
     dscaleTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dscale(dscaleTensor);
-    auto dbiasTensor = std::make_shared<TensorAttributes>();
+    const auto dbiasTensor = std::make_shared<TensorAttributes>();
     dbiasTensor->set_dim({1, 64, 32, 32});
     dbiasTensor->set_stride({65536, 1024, 32, 1});
     attrs.set_dbias(dbiasTensor);
@@ -996,54 +987,180 @@ TEST(TestLayernormBackwardNode, PreValidateNodeInvalidOnePaddedBatchDimsLength)
     const GraphAttributes graphAttributes;
     const LayernormBackwardNode node(std::move(attrs), graphAttributes);
 
-    auto error = node.pre_validate_node();
+    const auto error = node.pre_validate_node();
     EXPECT_EQ(error.code, error_code_t::INVALID_VALUE);
 }
 
-TEST(TestLayernormBackwardNode, PreValidateNodeInvalidOnePaddedNormalizedDimsLength)
+TEST(TestLayernormBackwardNode, PreValidateNodeAcceptsRankReducedScaleWithOnePaddedStats)
 {
-    LayernormBackwardAttributes attrs;
-
-    // Mismatch between dy and x
-    auto dyTensor = std::make_shared<TensorAttributes>();
-    dyTensor->set_dim({16, 64, 32, 32});
-    dyTensor->set_stride({65536, 1024, 32, 1});
-    attrs.set_dy(dyTensor);
-    auto xTensor = std::make_shared<TensorAttributes>();
-    xTensor->set_dim({16, 64, 32, 32});
-    xTensor->set_stride({65536, 1024, 32, 1});
-    attrs.set_x(xTensor);
-    auto scaleTensor = std::make_shared<TensorAttributes>();
-    scaleTensor->set_dim({64, 32, 32});
-    scaleTensor->set_stride({1024, 32, 1});
-    attrs.set_scale(scaleTensor);
-    auto meanTensor = std::make_shared<TensorAttributes>();
-    meanTensor->set_dim({16, 1, 1, 1});
-    meanTensor->set_stride({1, 1, 1, 1});
-    attrs.set_mean(meanTensor);
-    auto invVarianceTensor = std::make_shared<TensorAttributes>();
-    invVarianceTensor->set_dim({16, 1, 1, 1});
-    invVarianceTensor->set_stride({1, 1, 1, 1});
-    attrs.set_inv_variance(invVarianceTensor);
-    auto dxTensor = std::make_shared<TensorAttributes>();
-    dxTensor->set_dim({16, 64, 32, 32});
-    dxTensor->set_stride({65536, 1024, 32, 1});
-    attrs.set_dx(dxTensor);
-    auto dscaleTensor = std::make_shared<TensorAttributes>();
-    dscaleTensor->set_dim({64, 32, 32});
-    dscaleTensor->set_stride({1024, 32, 1});
-    attrs.set_dscale(dscaleTensor);
-    auto dbiasTensor = std::make_shared<TensorAttributes>();
-    dbiasTensor->set_dim({64, 32, 32});
-    dbiasTensor->set_stride({1024, 32, 1});
-    attrs.set_dbias(dbiasTensor);
+    auto attrs = createShapedAttributes({16, 64, 32, 32}, {64, 32, 32}, {16, 1, 1, 1});
     attrs.set_normalized_dim_count(3);
 
     const GraphAttributes graphAttributes;
     const LayernormBackwardNode node(std::move(attrs), graphAttributes);
 
-    auto error = node.pre_validate_node();
-    EXPECT_EQ(error.code, error_code_t::INVALID_VALUE);
+    const auto error = node.pre_validate_node();
+    EXPECT_EQ(error.code, error_code_t::OK) << error.err_msg;
+}
+
+TEST(TestLayernormBackwardNode, PreValidateNodeAcceptsRankReducedScaleBelowExplicitCount)
+{
+    // x [2,3,5,7] with scale [1,5,7] (rank 3) and an explicit normalized_dim_count of 2: the
+    // shared helper's affine check passes a scale rank between normalized_dim_count and rank(x),
+    // and backward no longer requires the scale to hold exactly k dims on top of that.
+    auto attrs = createShapedAttributes({2, 3, 5, 7}, {1, 5, 7}, {2, 3, 1, 1});
+    attrs.set_normalized_dim_count(2);
+
+    const GraphAttributes graphAttributes;
+    const LayernormBackwardNode node(std::move(attrs), graphAttributes);
+
+    const auto error = node.pre_validate_node();
+    EXPECT_EQ(error.code, error_code_t::OK) << error.err_msg;
+}
+
+TEST(TestLayernormBackwardNode, PreValidateNodeAcceptsExplicitCountEqualToRankWithFullRankScale)
+{
+    // normalized_dim_count equal to rank(x) is the accepting boundary of
+    // deriveLayernormNormalizedDimCount's explicitCount > rank check.
+    auto attrs = createShapedAttributes({2, 3, 5, 7}, {2, 3, 5, 7}, {1, 1, 1, 1});
+    attrs.set_normalized_dim_count(4);
+
+    const GraphAttributes graphAttributes;
+    const LayernormBackwardNode node(std::move(attrs), graphAttributes);
+
+    const auto error = node.pre_validate_node();
+    EXPECT_EQ(error.code, error_code_t::OK) << error.err_msg;
+}
+
+TEST(TestLayernormBackwardNode, PreValidateNodeRejectsStatsRankAboveX)
+{
+    // x [N, C, H, W] with scale [C, H, W]: statistics have rank 1 or 4
+    const GraphAttributes graphAttributes;
+    const LayernormBackwardNode node(
+        createShapedAttributes({16, 64, 32, 32}, {64, 32, 32}, {16, 1, 1, 1, 1}), graphAttributes);
+
+    const auto error = node.pre_validate_node();
+    EXPECT_EQ(error.code, error_code_t::INVALID_VALUE) << error.err_msg;
+}
+
+TEST(TestLayernormBackwardNode, PreValidateNodeRejectsStatsBatchMismatchWithoutCount)
+{
+    const GraphAttributes graphAttributes;
+    const LayernormBackwardNode node(
+        createShapedAttributes({4, 6, 8, 8}, {1, 6, 8, 8}, {3, 1, 1, 1}), graphAttributes);
+
+    const auto error = node.pre_validate_node();
+    EXPECT_EQ(error.code, error_code_t::INVALID_VALUE) << error.err_msg;
+}
+
+TEST(TestLayernormBackwardNode, PreValidateNodeRejectsStatsBatchMismatchWithCount)
+{
+    auto attrs = createShapedAttributes({4, 6, 8, 8}, {1, 6, 8, 8}, {3, 1, 1, 1});
+    attrs.set_normalized_dim_count(3);
+
+    const GraphAttributes graphAttributes;
+    const LayernormBackwardNode node(std::move(attrs), graphAttributes);
+
+    const auto error = node.pre_validate_node();
+    EXPECT_EQ(error.code, error_code_t::INVALID_VALUE) << error.err_msg;
+}
+
+TEST(TestLayernormBackwardNode, PreValidateNodeRejectsScaleTrailingDimMismatch)
+{
+    const GraphAttributes graphAttributes;
+    const LayernormBackwardNode node(
+        createShapedAttributes({4, 6, 8, 8}, {1, 6, 8, 4}, {4, 1, 1, 1}), graphAttributes);
+
+    const auto error = node.pre_validate_node();
+    EXPECT_EQ(error.code, error_code_t::INVALID_VALUE) << error.err_msg;
+}
+
+TEST(TestLayernormBackwardNode, PreValidateNodeRejectsAllOnesScaleOnNonUnitX)
+{
+    const GraphAttributes graphAttributes;
+    const LayernormBackwardNode node(
+        createShapedAttributes({4, 6, 8, 8}, {1, 1, 1, 1}, {4, 1, 1, 1}), graphAttributes);
+
+    const auto error = node.pre_validate_node();
+    EXPECT_EQ(error.code, error_code_t::INVALID_VALUE) << error.err_msg;
+}
+
+TEST(TestLayernormBackwardNode, PreValidateNodeAcceptsRankReducedAllOnesScale)
+{
+    // x and scale all-ones, scale rank below rank(x): the scale equals x's own trailing
+    // dims (both all 1s), so normalizedDimCount takes the scale's rank directly (rule 2 of
+    // deriveLayernormNormalizedDimCount). Mirrors test_sdk's layer-norm backward graphs (x
+    // [1,1,1,1], scale [1,1,1], mean/inv_variance [1]), which develop accepted via
+    // k = scale rank = 3; the PR's right-aligned-only rule previously defaulted this case
+    // to k = 1 and rejected the rank-1 saved-stats tensors ("Mean tensor rank must be 3
+    // (batch dims of x) or 4 (rank of x), got 1").
+    const GraphAttributes graphAttributes;
+    const LayernormBackwardNode node(createShapedAttributes({1, 1, 1, 1}, {1, 1, 1}, {1}),
+                                     graphAttributes);
+
+    const auto error = node.pre_validate_node();
+    EXPECT_EQ(error.code, error_code_t::OK) << error.err_msg;
+}
+
+TEST(TestLayernormBackwardNode,
+     PreValidateNodeAcceptsRankReducedScaleEqualToXTrailingDimsWithBatchStats)
+{
+    // x [2, 1, 14, 14] with scale/dscale/dbias [1, 14, 14]: the scale equals x's own
+    // trailing 3 dims, so normalizedDimCount takes the scale's rank directly (rule 2),
+    // k = 3, and the saved mean/inv_variance [2] (batch dims only) are valid. The
+    // right-aligned-only rule previously inferred k = 2 (the first non-1 padded dim is at
+    // index 2) and rejected these rank-1 saved statistics.
+    const GraphAttributes graphAttributes;
+    const LayernormBackwardNode node(createShapedAttributes({2, 1, 14, 14}, {1, 14, 14}, {2}),
+                                     graphAttributes);
+
+    const auto error = node.pre_validate_node();
+    EXPECT_EQ(error.code, error_code_t::OK) << error.err_msg;
+}
+
+TEST(TestLayernormBackwardNode, PreValidateNodeRejectsNormalizedDimCountConflictingWithScale)
+{
+    // A count of 1 leaves the scale's non-1 channel dim before the normalized dims
+    auto attrs = createShapedAttributes({4, 8, 1, 1}, {1, 8, 1, 1}, {4, 1, 1, 1});
+    attrs.set_normalized_dim_count(1);
+
+    const GraphAttributes graphAttributes;
+    const LayernormBackwardNode node(std::move(attrs), graphAttributes);
+
+    const auto error = node.pre_validate_node();
+    EXPECT_EQ(error.code, error_code_t::INVALID_VALUE) << error.err_msg;
+    EXPECT_NE(error.err_msg.find("normalized_dim_count 1"), std::string::npos) << error.err_msg;
+}
+
+TEST(TestLayernormBackwardNode, NormalizedDimCountSpansUnitDimsAfterFirstNormalizedDim)
+{
+    struct Case
+    {
+        std::vector<int64_t> xDims;
+        std::vector<int64_t> scaleDims;
+        std::vector<int64_t> statsDims;
+    };
+    const std::vector<Case> cases = {{{4, 16, 1, 1}, {1, 16, 1, 1}, {4, 1, 1, 1}},
+                                     {{2, 3, 1, 129}, {1, 3, 1, 129}, {2, 1, 1, 1}}};
+
+    for(const auto& testCase : cases)
+    {
+        const GraphAttributes graphAttributes;
+        LayernormBackwardNode node(
+            createShapedAttributes(testCase.xDims, testCase.scaleDims, testCase.statsDims),
+            graphAttributes);
+
+        auto error = node.pre_validate_node();
+        ASSERT_EQ(error.code, error_code_t::OK) << error.err_msg;
+
+        error = node.infer_properties_node();
+        ASSERT_EQ(error.code, error_code_t::OK) << error.err_msg;
+        EXPECT_EQ(node.attributes.get_normalized_dim_count(), 3);
+
+        // A later validate (as in build_operation_graph) sees the derived count
+        error = node.pre_validate_node();
+        EXPECT_EQ(error.code, error_code_t::OK) << error.err_msg;
+    }
 }
 
 // --- InferPropertiesNode ---
@@ -1055,7 +1172,7 @@ TEST(TestLayernormBackwardNode, InferPropertiesNode)
     const GraphAttributes graphAttributes;
     LayernormBackwardNode node(std::move(attrs), graphAttributes);
 
-    auto error = node.infer_properties_node();
+    const auto error = node.infer_properties_node();
     EXPECT_EQ(error.code, error_code_t::OK) << error.err_msg;
     EXPECT_EQ(node.attributes.get_normalized_dim_count(), 3);
 }
@@ -1068,7 +1185,7 @@ TEST(TestLayernormBackwardNode, InferMinimalPropertiesNode)
     const GraphAttributes graphAttributes;
     LayernormBackwardNode node(std::move(attrs), graphAttributes);
 
-    auto error = node.infer_properties_node();
+    const auto error = node.infer_properties_node();
     EXPECT_EQ(error.code, error_code_t::OK) << error.err_msg;
     EXPECT_EQ(node.attributes.get_dx()->get_dim(), node.attributes.get_x()->get_dim());
     EXPECT_EQ(node.attributes.get_dx()->get_stride(), node.attributes.get_x()->get_stride());
@@ -1086,35 +1203,35 @@ TEST(TestLayernormBackwardNode, GatherHipdnnTensor)
 {
     LayernormBackwardAttributes attrs;
 
-    auto dyTensor = std::make_shared<TensorAttributes>();
+    const auto dyTensor = std::make_shared<TensorAttributes>();
     dyTensor->set_uid(10).set_name("DyTensor");
     attrs.set_dy(dyTensor);
-    auto xTensor = std::make_shared<TensorAttributes>();
+    const auto xTensor = std::make_shared<TensorAttributes>();
     xTensor->set_uid(11).set_name("XTensor");
     attrs.set_x(xTensor);
-    auto scaleTensor = std::make_shared<TensorAttributes>();
+    const auto scaleTensor = std::make_shared<TensorAttributes>();
     scaleTensor->set_uid(12).set_name("ScaleTensor");
     attrs.set_scale(scaleTensor);
-    auto meanTensor = std::make_shared<TensorAttributes>();
+    const auto meanTensor = std::make_shared<TensorAttributes>();
     meanTensor->set_uid(13).set_name("MeanTensor");
     attrs.set_mean(meanTensor);
-    auto invVarianceTensor = std::make_shared<TensorAttributes>();
+    const auto invVarianceTensor = std::make_shared<TensorAttributes>();
     invVarianceTensor->set_uid(14).set_name("InvVarianceTensor");
     attrs.set_inv_variance(invVarianceTensor);
-    auto dxTensor = std::make_shared<TensorAttributes>();
+    const auto dxTensor = std::make_shared<TensorAttributes>();
     dxTensor->set_uid(16).set_name("DxTensor");
     attrs.set_dx(dxTensor);
-    auto dscaleTensor = std::make_shared<TensorAttributes>();
+    const auto dscaleTensor = std::make_shared<TensorAttributes>();
     dscaleTensor->set_uid(17).set_name("DscaleTensor");
     attrs.set_dscale(dscaleTensor);
-    auto dbiasTensor = std::make_shared<TensorAttributes>();
+    const auto dbiasTensor = std::make_shared<TensorAttributes>();
     dbiasTensor->set_uid(18).set_name("DbiasTensor");
     attrs.set_dbias(dbiasTensor);
 
     const GraphAttributes graphAttributes;
     const LayernormBackwardNode node(std::move(attrs), graphAttributes);
 
-    std::unordered_set<std::shared_ptr<TensorAttributes>> allTensors;
+    hipdnn_frontend::detail::OrderedTensorSet allTensors;
 
     node.gather_hipdnn_tensors(allTensors);
 

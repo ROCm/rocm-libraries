@@ -115,7 +115,7 @@ from rocke.core.ir import (
     TemporalHint,
     Value,
 )
-from rocke.helpers.grid import NUM_XCDS_MI350X, xcd_remap
+from rocke.helpers.grid import NUM_XCDS_GFX950, xcd_remap
 from rocke.helpers.io import (
     io_ir_type,
     load_scalar_as_f32,
@@ -125,7 +125,12 @@ from rocke.helpers.io import (
     store_vec,
 )
 from rocke.helpers.reduction import block_lds_reduce_with_wave_prologue, tree_reduce
-from rocke.helpers.spec import SignatureBuilder, ceil_div_grid, kernel_name_join
+from rocke.helpers.spec import (
+    SignatureBuilder,
+    bool_flag_reason,
+    ceil_div_grid,
+    kernel_name_join,
+)
 
 __all__ = [
     "GdnDecodeSpec",
@@ -149,6 +154,10 @@ __all__ = [
     "auto_late_row_inputs",
     "late_row_inputs",
     "row_loads_overrides",
+    "state_saddr_applies",
+    "register_demand",
+    "register_budget",
+    "register_error",
 ]
 
 DType = Literal["f16", "bf16"]
@@ -351,6 +360,12 @@ def row_loads_applies(spec: "GdnDecodeSpec") -> bool:
     return not spec.simple and spec.fuse_conv and spec.num_warps == 1
 
 
+def state_saddr_applies(spec: "GdnDecodeSpec") -> bool:
+    """``state_saddr``: warp-tiled kernels (uniform SGPR state head/row base
+    plus one zero-extended 32-bit per-lane byte offset)."""
+    return not spec.simple
+
+
 def auto_late_row_inputs(spec: "GdnDecodeSpec") -> bool:
     """``row_loads="auto"``'s order: whether the warp-tiled emitter loads each
     row's late inputs where the parent order did instead of first
@@ -462,6 +477,68 @@ def row_loads_overrides(spec: "GdnDecodeSpec") -> bool:
     the order ``auto`` does not choose. A forced order equal to auto's emits
     auto's kernel, so it adds no name token either."""
     return late_row_inputs(spec) != auto_late_row_inputs(spec)
+
+
+def register_demand(spec: "GdnDecodeSpec") -> int:
+    """Registers per lane the warp-tiled body needs live at once (an estimate).
+
+    A lane holds its ``K = head_k_dim / warp_threads_k`` columns of q and k in
+    f32 for the whole recurrence (KDA adds one decay per column), and the
+    state it owns: ``rows_per_lane`` rows of ``K`` values, loaded ahead of the
+    math (ALGORITHM.md §4.3) and kept at the state width (two 2-byte values
+    per register). Only ``stream_rows`` with the late row order consumes the
+    state one row at a time, so one f32 row is live instead::
+
+        demand = (2 or 3) * K + (rows_per_lane * K * state_bytes / 4, or K)
+
+    It counts the values the algorithm keeps, not the working copies and
+    addresses the compiler adds, nor the fused path's convolution and norm
+    values, so it undercounts: a spec within its budget can still spill.
+    test_gdn_decode_spec.py compiles a sample of specs :func:`register_error`
+    flags and of specs it does not, and checks that each flagged one fills its
+    wave's registers and spills.
+    """
+    k_cols = spec.head_k_dim // spec.warp_threads_k
+    qk = (3 if spec.gate_kind == "kda" else 2) * k_cols
+    if spec.stream_rows_on and late_row_inputs(spec):
+        return qk + k_cols
+    return qk + spec.rows_per_lane * k_cols * _ELEM_BYTES[spec.state_dtype] // 4
+
+
+def register_budget(spec: "GdnDecodeSpec", arch: str = "gfx950") -> int:
+    """Registers one lane of ``spec``'s wave can hold values in on ``arch``
+    without spilling to scratch.
+
+    ``ArchTarget.limits.vgprs``: the unified register file of a wave. The
+    kernel's math uses only the arch VGPRs, but the compiler parks values
+    that do not fit there in the AGPRs, which costs copies, not scratch. A
+    ``waves_per_eu`` floor divides the file between that many waves.
+    """
+    from rocke.core.arch import ArchTarget
+
+    return ArchTarget.from_gfx(arch).limits.vgprs // max(spec.waves_per_eu, 1)
+
+
+def register_error(spec: "GdnDecodeSpec", arch: str = "gfx950") -> str | None:
+    """Why ``spec``'s registers cannot fit a wave on ``arch``
+    (:func:`register_demand` over :func:`register_budget`), or None when they
+    can or the spec is the reference path, which is not modelled. ``spec``
+    must pass :func:`is_valid_spec` (a zero ``warp_threads_k`` would divide by
+    zero here). Not a correctness limit: such a spec builds and runs, spilling.
+    The rule is dispatch's compile-time policy
+    (``dispatch.gdn.rules.is_dispatchable_spec``)."""
+    if spec.simple:
+        return None
+    demand, budget = register_demand(spec), register_budget(spec, arch)
+    if demand <= budget:
+        return None
+    return (
+        f"register demand {demand} per lane exceeds the {budget} "
+        f"registers a wave has on {arch}"
+        + (f" at waves_per_eu={spec.waves_per_eu}" if spec.waves_per_eu else "")
+        + ", so the kernel would spill; use more warps or K lanes per "
+        "head, or stream_rows with the late row order"
+    )
 
 
 def _exp_f32(b: IRBuilder, x):
@@ -744,6 +821,10 @@ class GdnDecodeSpec:
     # force one order. A forced order equal to auto's is auto's kernel, and
     # elsewhere the field changes no code.
     row_loads: RowLoads = "auto"
+    # Warp-tiled only (state_saddr_applies): split state load/store addresses
+    # into a uniform SGPR head/row base plus one zero-extended 32-bit per-lane
+    # byte offset, avoiding long-lived 64-bit VGPR row offsets. Bit-identical.
+    state_saddr: bool = False
     name: str = "rocke_gdn_decode"
 
     @property
@@ -789,6 +870,10 @@ class GdnDecodeSpec:
     @property
     def interleave_cols_on(self) -> bool:
         return self.interleave_cols and interleave_cols_applies(self)
+
+    @property
+    def state_saddr_on(self) -> bool:
+        return self.state_saddr and state_saddr_applies(self)
 
     def kernel_name(self) -> str:
         # Every field that changes emitted code MUST appear here: this name is the
@@ -852,6 +937,7 @@ class GdnDecodeSpec:
                 "co": self.conv_once,
                 "ngo": self.norm_gate_once,
                 "olds": self.out_lds,
+                "sa": self.state_saddr_on,
                 # A forced order adds its token only where it is not auto's.
                 **{
                     token: self.row_loads == order and row_loads_overrides(self)
@@ -882,10 +968,10 @@ def _field_type_error(spec: GdnDecodeSpec) -> Optional[str]:
         "conv_once",
         "norm_gate_once",
         "out_lds",
+        "state_saddr",
     ):
-        _value = getattr(spec, _field)
-        if type(_value) is not bool:
-            return f"{_field} must be a bool, got {_value!r}"
+        if (_reason := bool_flag_reason(_field, getattr(spec, _field))) is not None:
+            return _reason
     for _field in (
         "num_k_heads",
         "num_v_heads",
@@ -947,17 +1033,30 @@ def _knob_error(spec: GdnDecodeSpec) -> Optional[str]:
 
 
 def is_valid_spec(spec: GdnDecodeSpec, arch: str = "gfx950") -> Tuple[bool, str]:
-    """Reject impossible/unsupported GDN decode configs before IR is built."""
+    """Reject impossible/unsupported GDN decode configs before IR is built.
+
+    Functional only: whether this emitter can build ``spec`` on ``arch``. A spec
+    whose registers do not fit a wave (:func:`register_error`) builds and runs,
+    spilling; dispatch declines it, since the compiler can spend minutes
+    evicting the registers it cannot fit (``dispatch.gdn.rules.is_dispatchable_spec``).
+    """
+    why = _spec_error(spec, arch)
+    return (why is None, why or "")
+
+
+def _spec_error(spec: GdnDecodeSpec, arch: str) -> str | None:
+    """Why ``spec`` is not a configuration this emitter can build on ``arch``,
+    or None."""
     from rocke.core.arch import ArchTarget
 
     try:
         target = ArchTarget.from_gfx(arch)
     except KeyError as e:
-        return False, str(e)
+        return str(e)
     # Type checks first (see _field_type_error).
     why = _field_type_error(spec)
     if why:
-        return False, why
+        return why
 
     if spec.wave_size != target.wave_size:
         # The wave_size rules further down check INTERNAL consistency
@@ -967,30 +1066,29 @@ def is_valid_spec(spec: GdnDecodeSpec, arch: str = "gfx950") -> Tuple[bool, str]
         # whose cross-lane arithmetic is simply wrong -- and silently, since
         # nothing downstream re-derives it.
         return (
-            False,
             f"spec.wave_size {spec.wave_size} != {arch} wave size "
-            f"{target.wave_size}",
+            f"{target.wave_size}"
         )
     if spec.dtype not in GDN_DTYPES or spec.state_dtype not in STATE_DTYPES:
-        return False, f"unsupported dtype {spec.dtype}/{spec.state_dtype}"
+        return f"unsupported dtype {spec.dtype}/{spec.state_dtype}"
     if spec.gate_kind not in ("gdn", "kda"):
-        return False, f"gate_kind must be 'gdn' or 'kda' (got {spec.gate_kind!r})"
+        return f"gate_kind must be 'gdn' or 'kda' (got {spec.gate_kind!r})"
     if spec.gate_kind == "gdn" and not spec.fuse_gate:
-        return False, "gate_kind='gdn' requires fuse_gate=True"
+        return "gate_kind='gdn' requires fuse_gate=True"
     why = _knob_error(spec)
     if why:
-        return False, why
+        return why
     # The three fusion rules below are limits of this emitter's in-place,
     # one-workgroup-per-head design, not of the hardware (ALGORITHM.md §4.9,
     # follow-up 7), hence the family's NOT_YET_IMPLEMENTED marker.
     if spec.fuse_conv or spec.fuse_out_norm:
         if spec.simple:
-            return False, (
+            return (
                 "NOT_YET_IMPLEMENTED: fuse_conv / fuse_out_norm require the "
                 "warp-tiled path (simple=False)"
             )
         if spec.blocks_per_v_dim != 1:
-            return False, (
+            return (
                 "NOT_YET_IMPLEMENTED: fuse_conv / fuse_out_norm require "
                 "blocks_per_v_dim == 1 (one workgroup per head), got "
                 f"{spec.blocks_per_v_dim}"
@@ -998,13 +1096,13 @@ def is_valid_spec(spec: GdnDecodeSpec, arch: str = "gfx950") -> Tuple[bool, str]
     if spec.fuse_conv:
         why = fuse_conv_heads_error(spec.num_k_heads, spec.num_v_heads)
         if why is not None:
-            return False, why
+            return why
     if (
         spec.gate_kind == "kda"
         and spec.fuse_gate
         and (not math.isfinite(spec.lower_bound) or spec.lower_bound >= 0.0)
     ):
-        return False, (
+        return (
             "lower_bound must be finite negative for the fused KDA gate, "
             f"got {spec.lower_bound}"
         )
@@ -1015,13 +1113,13 @@ def is_valid_spec(spec: GdnDecodeSpec, arch: str = "gfx950") -> Tuple[bool, str]
         ("head_v_dim", spec.head_v_dim),
     ):
         if _value <= 0:
-            return False, f"{_field} must be positive, got {_value}"
+            return f"{_field} must be positive, got {_value}"
     if spec.num_v_heads % spec.num_k_heads:
-        return False, "num_v_heads must be divisible by num_k_heads"
+        return "num_v_heads must be divisible by num_k_heads"
     if spec.head_k_dim % STATE_VEC or spec.head_v_dim % STATE_VEC:
-        return False, f"head dims must be multiples of {STATE_VEC}"
+        return f"head dims must be multiples of {STATE_VEC}"
     if spec.block_size > target.max_threads_per_block:
-        return False, (
+        return (
             f"block_size {spec.block_size} > max_threads_per_block "
             f"{target.max_threads_per_block} on {arch}"
         )
@@ -1033,23 +1131,20 @@ def is_valid_spec(spec: GdnDecodeSpec, arch: str = "gfx950") -> Tuple[bool, str]
             ("wave_size", spec.wave_size),
         ):
             if _value <= 0:
-                return False, f"{_field} must be positive, got {_value}"
+                return f"{_field} must be positive, got {_value}"
         if spec.wave_size % spec.warp_threads_k:
-            return False, "wave_size must be divisible by warp_threads_k"
+            return "wave_size must be divisible by warp_threads_k"
         vpt = STATE_VEC
         warp_tile_k = spec.warp_threads_k * vpt
         wgroup_v = spec.num_warps * (spec.wave_size // spec.warp_threads_k)
         if spec.head_k_dim % warp_tile_k:
-            return False, f"head_k_dim must be a multiple of {warp_tile_k}"
+            return f"head_k_dim must be a multiple of {warp_tile_k}"
         if spec.head_v_dim % spec.blocks_per_v_dim:
-            return False, "head_v_dim must be a multiple of blocks_per_v_dim"
+            return "head_v_dim must be a multiple of blocks_per_v_dim"
         tile_v = spec.head_v_dim // spec.blocks_per_v_dim
         if tile_v % wgroup_v:
-            return (
-                False,
-                f"head_v_dim/blocks_per_v_dim must be a multiple of {wgroup_v}",
-            )
-    return True, ""
+            return f"head_v_dim/blocks_per_v_dim must be a multiple of {wgroup_v}"
+    return None
 
 
 def build_gdn_decode(spec: GdnDecodeSpec, arch: str = "gfx950") -> KernelDef:
@@ -1278,6 +1373,18 @@ class _Tile:
             N_ONCE=N_CONV + N_DEC + N_GW,
         )
 
+    def v_row_step(self, vi: int) -> int:
+        """Row offset from a lane's first V row to its ``vi``-th V row."""
+        return vi * self.WGROUP_V
+
+    def k_run_step(self, ki: int, p: int) -> int:
+        """Column offset from ``warp_k_start`` to chunk ``ki``, run ``p``."""
+        return ki * self.WARP_TILE_K + p * self.WTK * self.K_RUN
+
+    def state_step_elems(self, vi: int, ki: int, p: int) -> int:
+        """In-head state element offset for row ``vi``, K chunk ``ki``, run ``p``."""
+        return self.v_row_step(vi) * self.DK + self.k_run_step(ki, p)
+
 
 @dataclass(frozen=True)
 class _Args:
@@ -1339,6 +1446,8 @@ class _Lane:
     k_offs: list
     v_rows: list
     s_rows: list
+    s_uni_bytes: Optional[Value] = None
+    s_lane_bytes: Optional[Value] = None
 
     def wsum(self, v):
         """xor-butterfly sum over the WTK-lane group (broadcast in-group)."""
@@ -1353,11 +1462,9 @@ class _Lane:
         #
         # The sibling reductions route masks 1 and 2 through
         # warp_shuffle_xor_dpp and take the same mask 7 / 15 pairing for xor 4
-        # / 8 unconditionally (no knob): helpers/reduction.py
-        # `_warp_xor_reduce` and helpers/attention.py `warp_xor_reduce_sum`
-        # (with their C++ twins), and kernels/gfx950/kda_chunkwise.py
-        # `_reduce16_fadd`. The attention_tiled_2d.py register transpose (and
-        # its gfx950 twin) uses masks 1 and 2 only.
+        # / 8 unconditionally (no knob), through helpers/reduction.py
+        # `butterfly_allreduce`. The attention_tiled_2d.py register
+        # transpose (and its gfx950 twin) uses masks 1 and 2 only.
         b, dpp = self.b, self.spec.dpp_reduce_on
         shfl = [1 << i for i in range(self.t.WTK.bit_length() - 1)]  # [1,2,4]: WTK=8
         for off in shfl:
@@ -1477,7 +1584,7 @@ def _active_lane(
             b,
             bidx,
             num_wgs=b.mul(a.batch_size, b.const_i32(t.HV * t.BPV)),
-            num_xcds=NUM_XCDS_MI350X,
+            num_xcds=NUM_XCDS_GFX950,
             mode="contiguous",
         )
     b_hv_i = b.div(bidx, b.const_i32(t.BPV))
@@ -1496,19 +1603,34 @@ def _active_lane(
     with b.scf_if(active):
         k_offs = [
             [
-                b.add(
-                    warp_k_start,
-                    b.const_i32(ki * t.WARP_TILE_K + p * t.WTK * t.K_RUN),
-                )
+                b.add(warp_k_start, b.const_i32(t.k_run_step(ki, p)))
                 for p in range(t.K_PIECES)
             ]
             for ki in range(t.WTK_ITERS)
         ]
         v_rows = [
-            b.add(tile_v_start, b.add(gv_start, b.const_i32(vi * t.WGROUP_V)))
+            b.add(tile_v_start, b.add(gv_start, b.const_i32(t.v_row_step(vi))))
             for vi in range(t.WTV_ITERS)
         ]
-        s_rows = [_state_row(b, hv_i, v_row, spec) for v_row in v_rows]
+        if spec.state_saddr_on:
+            eb = _ELEM_BYTES[spec.state_dtype]
+            # Widen the wave-uniform head/tile terms to i64 before multiplying
+            # so large HV*DV*DK*eb cannot wrap in i32. Keep the per-lane term
+            # (bounded within one head: < DV*DK*eb) as zext(i32 -> i64) so
+            # AMDGPU lowers it to a 32-bit VGPR saddr offset.
+            s_uni_bytes = b.mul(b.zext(hv_i, I64), b.const_i64(t.DV * t.DK * eb))
+            if t.BPV > 1:
+                s_uni_bytes = b.add(
+                    s_uni_bytes,
+                    b.mul(b.zext(tile_v_start, I64), b.const_i64(t.DK * eb)),
+                )
+            lane_elems = b.add(b.mul(gv_start, b.const_i32(t.DK)), warp_k_start)
+            s_lane_bytes = b.zext(b.mul(lane_elems, b.const_i32(eb)), I64)
+            s_rows = []
+        else:
+            s_uni_bytes = None
+            s_lane_bytes = None
+            s_rows = [_state_row(b, hv_i, v_row, spec) for v_row in v_rows]
         yield _Lane(
             b=b,
             spec=spec,
@@ -1525,6 +1647,8 @@ def _active_lane(
             k_offs=k_offs,
             v_rows=v_rows,
             s_rows=s_rows,
+            s_uni_bytes=s_uni_bytes,
+            s_lane_bytes=s_lane_bytes,
         )
 
 
@@ -1788,15 +1912,41 @@ class _StateIn:
     s_raw: Optional[dict]
 
 
+def _state_base(ln: _Lane, pool):
+    """Base pointer for state pool slot ``pool``, shifted by the wave-uniform
+    head/tile byte offset when ``state_saddr`` is active."""
+    base = _slot_ptr(ln.b, ln.a.STATE, pool, ln.t.S_SLOT)
+    if ln.spec.state_saddr_on:
+        return ln.b.global_ptr_add(base, ln.s_uni_bytes)
+    return base
+
+
+def _state_saddr_ptr(ln: _Lane, head_ptr, vi: int, ki: int, p: int):
+    """Uniform SGPR head+row/chunk base plus one unsigned 32-bit per-lane byte
+    offset (zero-extended i64), enabling AMDGPU saddr addressing without
+    long-lived 64-bit VGPR row offsets."""
+    c = ln.t.state_step_elems(vi, ki, p) * _ELEM_BYTES[ln.spec.state_dtype]
+    row_ptr = ln.b.global_ptr_add(head_ptr, ln.b.const_i64(c)) if c else head_ptr
+    return ln.b.global_ptr_add(row_ptr, ln.s_lane_bytes)
+
+
+def _state_access(ln: _Lane, state_base, vi: int, ki: int, p: int):
+    """``(ptr, idx)`` for state row ``vi``, K chunk ``ki``, run ``p``."""
+    if ln.spec.state_saddr_on:
+        return _state_saddr_ptr(ln, state_base, vi, ki, p), ln.b.const_i32(0)
+    return state_base, ln.b.add(ln.s_rows[vi], ln.k_offs[ki][p])
+
+
 def _state_chunk(ln: _Lane, state_r, vi, ki):
     """This lane's chunk ``ki`` of state row ``vi``, loaded as f32 one K run
     at a time with the state load hint."""
     vals = []
-    for koff in ln.k_offs[ki]:
+    for p in range(ln.t.K_PIECES):
+        ptr, idx = _state_access(ln, state_r, vi, ki, p)
         vals += _load_state_f32(
             ln.b,
-            state_r,
-            ln.b.add(ln.s_rows[vi], koff),
+            ptr,
+            idx,
             state_dtype=ln.spec.state_dtype,
             n=ln.t.K_RUN,
             hint=ln.spec.state_load_hint,
@@ -1808,7 +1958,7 @@ def _load_state(ln: _Lane) -> _StateIn:
     """The raw state chunks; the LATE_ROW_INPUTS tile loads each one at its
     decay instead (:func:`_decay_row`)."""
     t = ln.t
-    state_r = _slot_ptr(ln.b, ln.a.STATE, ln.read_pool, t.S_SLOT)
+    state_r = _state_base(ln, ln.read_pool)
     if t.LATE_ROW_INPUTS:
         return _StateIn(state_r, None)
     s_raw = {
@@ -2139,7 +2289,7 @@ def _recurrence(ln: _Lane, st: _StateIn, decay, beta, qn, kn, rv, v, conv):
     # and the emitted code is the default's.
     stream = spec.stream_rows_on
     sv = [] if stream else [_decay_row(ln, st, decay, vi) for vi in range(t.WTV_ITERS)]
-    state_w = _slot_ptr(b, ln.a.STATE, ln.write_pool, t.S_SLOT)
+    state_w = _state_base(ln, ln.write_pool)
     outs = []  # per-row outputs the fused norm needs
     late = t.LATE_ROW_INPUTS and not spec.conv_once
     if late:
@@ -2169,11 +2319,11 @@ def _recurrence(ln: _Lane, st: _StateIn, decay, beta, qn, kn, rv, v, conv):
                 run = slice(p * t.K_RUN, (p + 1) * t.K_RUN)
                 new = [b.fma(k, v_new, s) for k, s in zip(kc[run], sc[run])]
                 vec = _pack_state(b, new, state_dtype=spec.state_dtype)
-                off = b.add(ln.s_rows[vi], ln.k_offs[ki][p])
+                sptr, soff = _state_access(ln, state_w, vi, ki, p)
                 _store_state(
                     b,
-                    state_w,
-                    off,
+                    sptr,
+                    soff,
                     vec,
                     state_dtype=spec.state_dtype,
                     n=t.K_RUN,

@@ -597,6 +597,11 @@ class Builder:
     def A(self, aid, pair, **kw):
         return self._make(dict(P.ACCUM_SHAPES[aid]), pair, (aid,), "A", **kw)
 
+    def E(self, eid, dt):
+        e = P.E_SHAPES[eid]
+        lay = e.get("layout", "cf")
+        return self._make(dict(e["shape"]), (lay, dt), (eid,), "E")
+
     def R(self, rid):
         return P.new(**P.shape_R(rid), ids=(rid,), size="R", src=P.r_source(rid))
 
@@ -700,6 +705,11 @@ def rules(lv):
             for name in ("relu_clip0", "relu_slope0"):
                 for pair in (P.PAIRS[0], P.PAIRS[2]):
                     add(fuse(b.S("S2", 2, pair), topo, act=name))
+        # X4 fp16 (accumulation 18,432) varies from run to run in MIOpen and is graded
+        # by the dynamic tolerance alone, so it runs on every PR rather than in full.
+        # Last, so no id moves.
+        for lay in P.LAYOUTS:
+            add(b.X("X4", (lay, "half")))
 
     elif lv == 2:  # nightly: what should we test each day, wider per engine?
         for r in (1, 2, 3, 4):
@@ -792,6 +802,16 @@ def rules(lv):
                     regression="a relu_lower_clip_slope of 0 must run as standard ReLU (#14363)",
                 )
             )
+        # Layout and stride edges (plan section 3.6), after every other case so no id
+        # moves.
+        for eid, e in P.E_SHAPES.items():
+            for dt in P.CORE_DTYPES:
+                c = b.E(eid, dt)
+                add(
+                    v_layouts(c, e["mix"])
+                    if "mix" in e
+                    else v_nonpacked(c, e["stride"])
+                )
 
     else:  # full: which wider sweeps must exist in the full suite?
         for r in P.RANKS:
@@ -800,6 +820,8 @@ def rules(lv):
                     add(b.Ls(s, r, pair))
         for xid in ("X1", "X2", "X4"):
             for pair in P.PAIRS:
+                if xid == "X4" and pair[1] == "half":
+                    continue  # in standard
                 add(b.X(xid, pair))
         add(b.X("X3", ("cf", "half")))
         add(b.X("X3", ("cl", "bfloat16")))

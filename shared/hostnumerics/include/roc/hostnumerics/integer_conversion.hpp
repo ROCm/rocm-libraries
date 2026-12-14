@@ -8,6 +8,7 @@
 #include <concepts>
 #include <cstdint>
 #include <limits>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 
@@ -35,6 +36,16 @@ enum class IntegerOverflow : uint8_t {
 };
 
 namespace detail {
+template <bool CheckDomain>
+void requireIntegerConversionInput([[maybe_unused]] bool valid,
+                                   [[maybe_unused]] const char* message) noexcept(!CheckDomain) {
+    if constexpr (CheckDomain) {
+        if (!valid) throw std::runtime_error(message);
+    } else {
+        assert(valid);
+    }
+}
+
 template <std::floating_point Floating>
 Floating roundToIntegral(Floating value, IntegerRounding rounding) noexcept {
     if (rounding == IntegerRounding::TowardZero) return std::trunc(value);
@@ -53,10 +64,10 @@ Floating roundToIntegral(Floating value, IntegerRounding rounding) noexcept {
 
 // Converts value to a signed or unsigned integer of the given width in [1, 64]
 // and returns the low `bits` bits of its two's-complement representation.
-template <typename Source>
+template <bool CheckDomain = false, typename Source>
     requires std::is_arithmetic_v<Source>
 uint64_t convertToIntegerBits(Source value, uint32_t bits, bool isSigned, IntegerRounding rounding,
-                              IntegerOverflow overflow) noexcept {
+                              IntegerOverflow overflow) noexcept(!CheckDomain) {
     // Avoids shifting by 64.
     const uint64_t mask = bits == 64 ? ~uint64_t{0} : (uint64_t{1} << bits) - 1;
     const uint64_t minimumBits = isSigned ? uint64_t{1} << (bits - 1) : 0;
@@ -70,21 +81,28 @@ uint64_t convertToIntegerBits(Source value, uint32_t bits, bool isSigned, Intege
         const int64_t minimum = isSigned ? -static_cast<int64_t>(maximumBits) - 1 : 0;
         const bool belowRange = std::cmp_less(wide, minimum);
         const bool aboveRange = std::cmp_greater(wide, maximumBits);
-        assert(overflow != IntegerOverflow::Identity || !(belowRange || aboveRange));
+        requireIntegerConversionInput<CheckDomain>(
+            overflow != IntegerOverflow::Identity || !(belowRange || aboveRange),
+            "IntegerOverflow::Identity requires the rounded value to fit the destination.");
         if (overflow == IntegerOverflow::Saturate) {
             if (belowRange) return minimumBits;
             if (aboveRange) return maximumBits;
         }
         return static_cast<uint64_t>(wide) & mask;
     } else {
-        assert(!std::isnan(value));
-        assert(overflow == IntegerOverflow::Saturate || std::isfinite(value));
+        requireIntegerConversionInput<CheckDomain>(!std::isnan(value),
+                                                   "NaN cannot be converted to an integer.");
+        requireIntegerConversionInput<CheckDomain>(
+            overflow == IntegerOverflow::Saturate || std::isfinite(value),
+            "Converting infinity to an integer requires IntegerOverflow::Saturate.");
         const Source rounded = roundToIntegral(value, rounding);
         const int rangeExponent = static_cast<int>(isSigned ? bits - 1 : bits);
         const Source upperExclusive = std::ldexp(Source{1}, rangeExponent);
         const Source lowerInclusive = isSigned ? -upperExclusive : Source{0};
         const bool inRange = rounded >= lowerInclusive && rounded < upperExclusive;
-        assert(overflow != IntegerOverflow::Identity || inRange);
+        requireIntegerConversionInput<CheckDomain>(
+            overflow != IntegerOverflow::Identity || inRange,
+            "IntegerOverflow::Identity requires the rounded value to fit the destination.");
         if (overflow == IntegerOverflow::Saturate) {
             if (rounded < lowerInclusive) return minimumBits;
             if (rounded >= upperExclusive) return maximumBits;
