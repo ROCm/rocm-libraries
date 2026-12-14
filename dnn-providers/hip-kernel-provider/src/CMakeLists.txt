@@ -486,6 +486,11 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
             list(JOIN _filter ":" _filter)
 
             set(_config "${CMAKE_CURRENT_SOURCE_DIR}/../config/hipkernel_${_local}.toml")
+            set(_lane_environment ${TEST_ENVIRONMENT})
+            if(_local STREQUAL "PRelu")
+                # Keep the two-case lane intact when CI shards every GTest binary.
+                list(APPEND _lane_environment GTEST_TOTAL_SHARDS=1 GTEST_SHARD_INDEX=0)
+            endif()
             set(_category_args "")
             if(HIPKERNELPROVIDER_YAML_CATEGORIZATION_ENABLED)
                 list(APPEND _category_args
@@ -501,7 +506,7 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
                 INSTALL_SUBDIR hip_kernel_provider
                 TEST_CONFIG    ${_config}
                 GTEST_FILTER   "${_filter}"
-                ENVIRONMENT    ${TEST_ENVIRONMENT}
+                ENVIRONMENT    ${_lane_environment}
                 ENVIRONMENT_MODIFICATION ${TEST_ENVIRONMENT_MODIFICATION}
                 ${_category_args}
             )

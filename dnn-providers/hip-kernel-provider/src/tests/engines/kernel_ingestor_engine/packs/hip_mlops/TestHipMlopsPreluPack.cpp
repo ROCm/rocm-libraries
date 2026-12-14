@@ -419,6 +419,8 @@ TEST(TestHipMlopsPreluDevice, ReusesThePlanAndCapturesBothLaunchesOnANonDefaultS
     const DeviceBuffer<float> y(1);
     const DeviceBuffer<float> dx(1);
     const DeviceBuffer<float> dalpha(1);
+    // DeviceBuffer initializes on the default stream, which a nonblocking stream does not wait for.
+    ASSERT_EQ(hipStreamSynchronize(nullptr), hipSuccess);
     const std::vector<hipdnnPluginDeviceBuffer_t> buffers{{1, x.get()},
                                                           {2, alpha.get()},
                                                           {3, zero.get()},

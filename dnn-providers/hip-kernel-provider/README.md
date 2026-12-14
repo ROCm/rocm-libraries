@@ -156,6 +156,10 @@ ctest --test-dir build/dnn-providers/hip-kernel-provider \
   -R '^hip-kernel-provider-mlops-prelu-.*standard_suite$' -V
 ```
 
+The two-case PReLU integration lane runs unsharded on each CI worker to avoid
+empty shards. The provider test binary and shared graph-capture lanes retain
+their normal sharding.
+
 ## Building
 
 This plugin is built as a standalone project outside of the main hipDNN build. It depends on the hipDNN SDK packages (`hipdnn_data_sdk` and `hipdnn_plugin_sdk`), which must be available on the system before building.
