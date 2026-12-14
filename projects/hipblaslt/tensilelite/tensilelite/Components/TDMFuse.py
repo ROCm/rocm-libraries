@@ -242,6 +242,30 @@ def tdmLiveScales(ks):
     return tuple(tc for tc in TDM_SCALE_TENSORS if tdmMemberIsLive(ks, tc))
 
 
+def tdmOneSidedBlockFuse(ks):
+    """The TDMFuse a block row degenerates to when only one MX scale is live, or None.
+
+    A block row (`A_MX` / `B_MX`) seats BOTH scales on one data tensor.  With one scale dead the
+    set is that tensor and one scale, which is a grouping another row already names -- but only
+    when the survivor is the tensor's OWN scale.  The other way round the set seats a tensor with
+    the PEER's scale, which no row names and nothing can address, so the answer is None.
+
+    The surviving set is looked up in the table rather than spelled here, so the mirror row and
+    any future pairing follow from TDM_GROUPS instead of from a second reading of it.
+    """
+    row = TDM_GROUPS.get(TDM_FUSE_GROUPING.get(ks.get("TDMFuse", 0)))
+    live = tdmLiveScales(ks)
+    if row is None or row.layout != "block" or len(live) != 1:
+        return None
+    dataTc = next((tc for tc in row.groups[0] if tc in TDM_DATA_TENSORS), None)
+    if dataTc is None:
+        return None
+    survivor = {dataTc, live[0]}
+    return next((fuse for fuse, name in sorted(TDM_FUSE_GROUPING.items())
+                 if TDM_GROUPS[name].layout != "block"
+                 and any(set(group) == survivor for group in TDM_GROUPS[name].groups)), None)
+
+
 def tdmScaleSharesDataSet(ks, grouping=None):
     """Live groups carrying a data tensor and a scale tensor on one set."""
     return tuple(g for g in liveGroups(ks, grouping)

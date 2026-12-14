@@ -940,6 +940,8 @@ _ONE_WAVE_64X64 = {"MatrixInstruction": [16, 16, 128, 1, 1, 4, 4, 1, 1], "WorkGr
 _WAVES = {1: _ONE_WAVE_64X64, 2: _TWO_WAVES, 4: {}}
 _ONE_SCALE = {"mx_a": _MXSA_ONLY, "mx_b": _MXSB_ONLY}
 _ONE_SIDED_MX = "MX scales on one tensor only"
+# The rows a lone scale leaves distinct; 2-4 give row 1's two sets on a block wave layout.
+_ONE_SIDED_FUSES = [0, 1]
 _STREAMK = {"StreamK": 3, "StreamKForceDPOnly": 1}
 
 
@@ -999,7 +1001,7 @@ def test_tensilelite_rejects_hint_pairs_that_repeat_the_equal_hint_kernel(
 
 @pytest.mark.parametrize("numWaves", [2, 4])
 @pytest.mark.parametrize("mx", sorted(_ONE_SCALE))
-@pytest.mark.parametrize("fuse", sorted(TDM_FUSE_GROUPING))
+@pytest.mark.parametrize("fuse", _ONE_SIDED_FUSES)
 def test_solution_on_one_mx_scale_for_every_grouping_and_wave_count(
         _gp_gfx1250, gfx1250_iim, assembler, capsys, fuse, mx, numWaves):
     """One-sided MX derives on gfx1250 TDM kernels of more than one wave."""
@@ -1023,7 +1025,7 @@ def test_solution_on_one_mx_scale_for_every_grouping_and_wave_count(
     ({"PrefetchGlobalReadA": 2, "PrefetchGlobalReadB": 1}, "PGRA=2, PGRB=1"),
 ], ids=["subtile", "pap", "rap", "divergent_pair", "divergent_pair_ba"])
 @pytest.mark.parametrize("mx", sorted(_ONE_SCALE))
-@pytest.mark.parametrize("fuse", [0, 1, 2, 3])
+@pytest.mark.parametrize("fuse", _ONE_SIDED_FUSES)
 def test_solution_rejects_one_mx_scale_outside_its_limits(
         _gp_gfx1250, gfx1250_iim, assembler, capsys, fuse, mx, overrides, found):
     sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=fuse,
@@ -1100,14 +1102,23 @@ _ONE_SIDED_MI = {
     2: [16, 16, 128, 1, 1, 2, 4, 2, 1],
     4: [16, 16, 128, 1, 1, 2, 4, 2, 2],
 }
+# One scale leaves a BLOCK row's set holding its data tensor and one scale. That is row 1's own
+# grouping when the survivor is the tensor's own scale, so the gate carries the solution over to
+# TDMFuse=1 rather than run a block wave layout the split region step cannot express; the other
+# pairing seats a tensor with the peer's scale, which no grouping names, and is declined.
+# Rows 0 and 4 seat the scales in a set of their own ({MXSA,MXSB}), so a dead scale costs them
+# nothing and they take a one-sided problem unchanged.
+_ONE_SIDED_DEMOTED = {(2, "mx_a"): 1, (3, "mx_b"): 1}
+_ONE_SIDED_DECLINED = [(fuse, mx) for fuse in (2, 3) for mx in ("mx_a", "mx_b")
+                       if (fuse, mx) not in _ONE_SIDED_DEMOTED]
+_ONE_SIDED_SCALE_SET_ROWS = (0, 4)
 _ONE_SIDED_CELLS = [(fuse, scale, numWaves)
-                    for fuse in (0, 1, 2, 3)
+                    for fuse in (0, 1)
                     for numWaves in (2, 4)
                     for scale in ("MXSA", "MXSB")]
 _ONE_SIDED_IDS = ["tdmfuse%d-%s-w%d" % cell for cell in _ONE_SIDED_CELLS]
-# The data tensor whose descriptor set the lone scale rides on TDMFuse 1-3.
-_SCALE_SET_OWNER = {(1, "MXSA"): "A", (1, "MXSB"): "B", (2, "MXSA"): "A",
-                    (2, "MXSB"): "A", (3, "MXSA"): "B", (3, "MXSB"): "B"}
+# The data tensor whose descriptor set the lone scale rides on TDMFuse 1.
+_SCALE_SET_OWNER = {(1, "MXSA"): "A", (1, "MXSB"): "B"}
 _GROUP1_SGPRS = 8
 _ONE_SIDED_FORK = {
     "DepthU": 256,
@@ -1415,14 +1426,56 @@ def test_onesided_mx_every_live_set_swaps_its_lds_buffer_inside_the_main_loop(
     assert not unswapped, unswapped
 
 
-@pytest.mark.parametrize("fuse, scale", [(fuse, scale) for fuse in (2, 3) for scale in ("MXSA", "MXSB")])
-def test_onesided_mx_lone_scale_on_a_block_set_subtracts_its_wave_offset(oneSidedKernel, fuse, scale):
-    """On four waves the scale is the run on waves 2-3, so its setup and its tail reset use WaveIdx - 2."""
-    kernel = oneSidedKernel(fuse, scale, 4, tail=True)
-    before = kernel.source.partition("label_LoopBeginL:")[0]
-    after = kernel.source.partition("label_LoopEndL:")[2]
-    assert len(re.findall(r"WaveIdx - 2\b", before)) >= 2, "component id and global offset"
-    assert re.search(r"WaveIdx - 2\b", after), "tail reset"
+@pytest.mark.parametrize("fuse, mx", _ONE_SIDED_DECLINED,
+                         ids=["tdmfuse%d-%s" % cell for cell in _ONE_SIDED_DECLINED])
+@pytest.mark.parametrize("waves", [_TWO_WAVES, {}], ids=["2w", "4w"])
+def test_solution_rejects_a_block_set_seated_with_the_peers_mx_scale(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, fuse, mx, waves):
+    """A block row's data tensor keeps the live scale only when the scale is its own.
+
+    Row 2 is {A,MXSA,MXSB} and row 3 is {B,MXSA,MXSB}, so the surviving set of row 2 with only
+    MXSB -- or row 3 with only MXSA -- seats a tensor with the PEER's scale, which no grouping
+    names.
+    """
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=fuse,
+                       ProblemType=_ONE_SCALE[mx], **waves)
+    assert sol.get("Valid") is not True, out
+    assert "MX scales on one tensor only" in out, out
+
+
+@pytest.mark.parametrize("fuse", _ONE_SIDED_SCALE_SET_ROWS)
+@pytest.mark.parametrize("mx", sorted(_ONE_SCALE))
+@pytest.mark.parametrize("waves", [_TWO_WAVES, {}], ids=["2w", "4w"])
+def test_solution_keeps_a_scale_set_row_on_one_sided_mx(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, fuse, mx, waves):
+    """Rows 0 and 4 seat the scales in {MXSA,MXSB}, a set of their own: a dead scale shortens it
+    and seats nothing differently, so the row survives one-sided MX with its own number.
+
+    Row 4 also needs what it always needs -- the loop model and both tensors split alike
+    (`_acceptStaggeredRegions`) -- and that precondition is what it is tested against here; the
+    point is that the live-scale count does not enter it.
+    """
+    extra = {"UseLoopModel": True, "TDMSplitA": 1, "TDMSplitB": 1} if fuse == 4 else {}
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=fuse,
+                       ProblemType=_ONE_SCALE[mx], **waves, **extra)
+    assert sol.get("Valid") is True, out
+    assert sol["TDMFuse"] == fuse, sol["TDMFuse"]
+
+
+@pytest.mark.parametrize("fuse, mx", sorted(_ONE_SIDED_DEMOTED),
+                         ids=["tdmfuse%d-%s" % cell for cell in sorted(_ONE_SIDED_DEMOTED)])
+@pytest.mark.parametrize("waves", [_TWO_WAVES, {}], ids=["2w", "4w"])
+def test_solution_carries_a_degenerate_block_set_over_to_tdmfuse_1(
+        _gp_gfx1250, gfx1250_iim, assembler, capsys, fuse, mx, waves):
+    """With the data tensor's OWN scale alive the block set is row 1's set, so the solution says so.
+
+    It must carry the row it RUNS, not the row it was asked for: a kernel still named by a block
+    row would take the block wave layout, which the split region step reads as parity.
+    """
+    sol, out = _derive(gfx1250_iim, assembler, capsys, TDMFuse=fuse,
+                       ProblemType=_ONE_SCALE[mx], **waves)
+    assert sol.get("Valid") is True, out
+    assert sol["TDMFuse"] == _ONE_SIDED_DEMOTED[(fuse, mx)], sol["TDMFuse"]
 
 
 @pytest.mark.parametrize("fuse", [1, 2, 3])
@@ -1721,8 +1774,9 @@ def test_two_waves_advance_mxsas_set_and_mxsbs_stash(tdmKernel, fuse, owner):
     assert advanced("s[sgprtdmMXSBGroup0+2"), "the stash's address must advance"
 
 
+# One scale is declined on these rows, so their cells are both scales or neither.
 _TWO_SET_CELLS = [(fuse, waves, mxA, mxB) for fuse in (2, 3) for waves in (2, 4)
-                  for mxA, mxB in ((32, 32), (32, 0), (0, 32), (0, 0))]
+                  for mxA, mxB in ((32, 32), (0, 0))]
 
 
 @pytest.mark.parametrize("fuse, numWaves, mxA, mxB", _TWO_SET_CELLS,
@@ -2641,12 +2695,15 @@ _SPARSE_PROBLEM = {"mx": {}, "mx_a": _MXSA_ONLY, "mx_b": _MXSB_ONLY, "no_mx": _N
 
 # Sparse B with F4 B (mx) stays out: its global-read width is 2, not the multiple of 4 Sparse B needs,
 # and TDMFuse=0 refuses it the same way.
-_SPARSE_ACCEPT_CELLS = [(mx, sparse) for mx in sorted(_SPARSE_PROBLEM) for sparse in (1, 2)
-                        if (mx, sparse) != ("mx", 2)]
+# One scale is declined on rows 2-3, so it rides only row 1 here.
+_SPARSE_ACCEPT_CELLS = [(fuse, mx, sparse)
+                        for fuse in (1, 2, 3) for mx in sorted(_SPARSE_PROBLEM)
+                        for sparse in (1, 2)
+                        if (mx, sparse) != ("mx", 2)
+                        and not (fuse != 1 and mx in _ONE_SCALE)]
 
 
-@pytest.mark.parametrize("mx, sparse", _SPARSE_ACCEPT_CELLS)
-@pytest.mark.parametrize("fuse", [1, 2, 3])
+@pytest.mark.parametrize("fuse, mx, sparse", _SPARSE_ACCEPT_CELLS)
 def test_solution_accepts_sparse_metadata_on_rows_one_to_three(
         _gp_gfx1250, gfx1250_iim, assembler, capsys, fuse, mx, sparse):
     """Rows 1-3 take TDM sparse metadata with MX scales on both tensors, on one, or on neither."""
@@ -2853,9 +2910,9 @@ def test_streamk_moves_a_lone_tdmfuse0_scale_by_its_own_increment(scale, numWave
 
 @pytest.mark.parametrize("numWaves", [2, 4])
 @pytest.mark.parametrize("scale", ["MXSA", "MXSB"])
-@pytest.mark.parametrize("fuse", [1, 2, 3])
+@pytest.mark.parametrize("fuse", [1])
 def test_streamk_moves_a_lone_scale_on_a_shared_set_only_on_the_ab_call(fuse, scale, numWaves):
-    """On TDMFuse 1-3 a lone scale rides its data tensor's set: the A/B call moves that set by
+    """On TDMFuse 1 a lone scale rides its data tensor's set: the A/B call moves that set by
     tdmABIncs, which holds the scale's increment on the scale's waves, and the other data set by
     its own increment; the scale call adds nothing."""
     state = _policyState(fuse, "mx_a" if scale == "MXSA" else "mx_b", numWaves, "streamk")
@@ -2945,10 +3002,10 @@ def _sgprNamesUsed(kernel, *prefixes):
 # Every arrangement with separate A and B sets under a cluster, which drops stagger code:
 # DataParallel with [2, 4]; StreamK takes a cluster only without a Y-extent, so [2, 1].
 _CLUSTER_CELLS = [(fuse, 2, 0, 0, "dp", (2, 4)) for fuse in (1, 2, 3)] \
-    + [(1, 2, 0, 32, "dp", (2, 4)), (2, 2, 32, 0, "dp", (2, 4)), (3, 2, 0, 32, "dp", (2, 4))] \
+    + [(1, 2, 0, 32, "dp", (2, 4)), (1, 2, 32, 0, "dp", (2, 4))] \
     + [(fuse, 2, 32, 32, "dp", (2, 4)) for fuse in (1, 2, 3)] + [(2, 4, 32, 32, "dp", (2, 4))] \
     + [(fuse, 2, 0, 0, "streamk", (2, 1)) for fuse in (1, 2, 3)] \
-    + [(2, 2, 32, 0, "streamk", (2, 1)), (2, 2, 32, 32, "streamk", (2, 1)), (3, 2, 32, 32, "streamk", (2, 1))]
+    + [(1, 2, 32, 0, "streamk", (2, 1)), (2, 2, 32, 32, "streamk", (2, 1)), (3, 2, 32, 32, "streamk", (2, 1))]
 
 
 @pytest.mark.parametrize("fuse, numWaves, mxA, mxB, policy, cluster", _CLUSTER_CELLS,
@@ -2983,7 +3040,7 @@ def _expectedKOffsets(fuse, mxA, mxB):
 
 _STREAMK_CELLS = [(fuse, numWaves, 0, 0) for fuse in (1, 2, 3) for numWaves in (2, 4)] \
     + [(0, numWaves, mxA, mxB) for numWaves in (2, 4) for mxA, mxB in ((32, 0), (0, 32))] \
-    + [(fuse, 2, mxA, mxB) for fuse in (1, 2, 3) for mxA, mxB in ((32, 0), (0, 32))] \
+    + [(1, 2, mxA, mxB) for mxA, mxB in ((32, 0), (0, 32))] \
     + [(2, 2, 32, 32), (3, 2, 32, 32), (0, 2, 32, 32)]
 
 
@@ -3023,7 +3080,7 @@ def test_each_persistent_tile_rebuilds_mxsb_disabled_on_wave_0(gfx1250_iim, tmp_
 
 @pytest.mark.parametrize("policy", [_STREAMK, _STREAMK_SPLIT], ids=["persistent_dp", "streamk"])
 @pytest.mark.parametrize("mx", sorted(_ONE_SCALE))
-@pytest.mark.parametrize("fuse", [0, 1, 2, 3])
+@pytest.mark.parametrize("fuse", _ONE_SIDED_FUSES)
 def test_solution_accepts_one_mx_scale_with_streamk_and_data_parallel(
         _gp_gfx1250, gfx1250_iim, assembler, capsys, fuse, mx, policy):
     """One-sided MX takes StreamK and data-parallel persistent kernels."""

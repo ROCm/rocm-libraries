@@ -1424,7 +1424,12 @@ validParameters = { # we need to make sure this matches develop
     #   With MX scales on one tensor only, the scale takes every wave of the
     #   0 scale set; on 1-3 it shares its data tensor's set, splitting that
     #   set's waves with it, and the other data tensor rides every wave of
-    #   its own set.
+    #   its own set. 2 and 3 then hold one data tensor and one scale, which
+    #   is 1's own grouping, so Solution CARRIES THE VALUE OVER to 1 -- but
+    #   only when the live scale is that tensor's own (2 with MXSA, 3 with
+    #   MXSB); the other way round the set would seat a tensor with the
+    #   peer's scale, which no grouping names, and is rejected. 0 and 4 seat
+    #   the scales in a set of their own and are unaffected.
     #   Solution rejects, naming the limit and what to use instead:
     #   - a value outside this list;
     #   - 1-3 without the TDM on both tensors (TDMInst=3), on one wave, or
