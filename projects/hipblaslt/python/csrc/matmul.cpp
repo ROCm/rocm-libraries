@@ -21,7 +21,6 @@
 #include <nanobind/stl/vector.h>
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -29,6 +28,7 @@
 #include <optional>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace nb = nanobind;
@@ -44,24 +44,19 @@ namespace
         std::optional<int> heuristic_rank;
     };
 
-    // What a solution is chosen for, besides the sizes: the descriptor's and layouts' settings a
-    // solution is built around. A result can't be reused after one of them changes.
-    struct ProblemType
-    {
-        std::array<int64_t, 13> values{};
-        bool                    operator==(const ProblemType& o) const
-        {
-            return values == o.values;
-        }
-    };
+    // The problem heuristic() chose a solution for: the descriptor's settings a solution is built
+    // around, and each layout's type, order, shape and strides. A solution can rely on any of
+    // them, including the sizes, so a result can't be reused after one changes. Each value is
+    // named, so a refusal can say which one changed.
+    using Problem = std::vector<std::pair<std::string, int64_t>>;
 
     struct HeuristicResult
     {
         Algo   algo;
         size_t workspace_size = 0;
         float  waves_count    = 0.0f;
-        // The problem type heuristic() was asked about.
-        std::optional<ProblemType> problem;
+        // The problem heuristic() was asked about.
+        std::optional<Problem> problem;
     };
 
     template <typename T>
@@ -82,40 +77,33 @@ namespace
         return v;
     }
 
-    const char* const problem_fields[13] = {"TRANSA",
-                                            "TRANSB",
-                                            "EPILOGUE",
-                                            "the compute type",
-                                            "the scale type",
-                                            "A's type",
-                                            "B's type",
-                                            "C's type",
-                                            "D's type",
-                                            "A's order",
-                                            "B's order",
-                                            "C's order",
-                                            "D's order"};
-
-    ProblemType problem_type(const MatmulDesc&   desc,
-                             const MatrixLayout& a,
-                             const MatrixLayout& b,
-                             const MatrixLayout& c,
-                             const MatrixLayout& d)
+    Problem problem_of(const MatmulDesc&   desc,
+                       const MatrixLayout& a,
+                       const MatrixLayout& b,
+                       const MatrixLayout& c,
+                       const MatrixLayout& d)
     {
-        ProblemType p;
-        p.values = {desc_attr<int32_t>(desc, HIPBLASLT_MATMUL_DESC_TRANSA),
-                    desc_attr<int32_t>(desc, HIPBLASLT_MATMUL_DESC_TRANSB),
-                    desc_attr<int32_t>(desc, HIPBLASLT_MATMUL_DESC_EPILOGUE),
-                    static_cast<int64_t>(desc.compute_type()),
-                    static_cast<int64_t>(desc.scale_type()),
-                    layout_attr<uint32_t>(a, HIPBLASLT_MATRIX_LAYOUT_TYPE),
-                    layout_attr<uint32_t>(b, HIPBLASLT_MATRIX_LAYOUT_TYPE),
-                    layout_attr<uint32_t>(c, HIPBLASLT_MATRIX_LAYOUT_TYPE),
-                    layout_attr<uint32_t>(d, HIPBLASLT_MATRIX_LAYOUT_TYPE),
-                    layout_attr<int32_t>(a, HIPBLASLT_MATRIX_LAYOUT_ORDER),
-                    layout_attr<int32_t>(b, HIPBLASLT_MATRIX_LAYOUT_ORDER),
-                    layout_attr<int32_t>(c, HIPBLASLT_MATRIX_LAYOUT_ORDER),
-                    layout_attr<int32_t>(d, HIPBLASLT_MATRIX_LAYOUT_ORDER)};
+        Problem p = {{"TRANSA", desc_attr<int32_t>(desc, HIPBLASLT_MATMUL_DESC_TRANSA)},
+                     {"TRANSB", desc_attr<int32_t>(desc, HIPBLASLT_MATMUL_DESC_TRANSB)},
+                     {"EPILOGUE", desc_attr<int32_t>(desc, HIPBLASLT_MATMUL_DESC_EPILOGUE)},
+                     {"the compute type", desc.compute_type()},
+                     {"the scale type", desc.scale_type()}};
+        const std::pair<const char*, const MatrixLayout*> layouts[]
+            = {{"A", &a}, {"B", &b}, {"C", &c}, {"D", &d}};
+        for(auto [name, l] : layouts)
+        {
+            const std::string of = std::string(name) + "'s ";
+            p.emplace_back(of + "type", layout_attr<uint32_t>(*l, HIPBLASLT_MATRIX_LAYOUT_TYPE));
+            p.emplace_back(of + "order", layout_attr<int32_t>(*l, HIPBLASLT_MATRIX_LAYOUT_ORDER));
+            p.emplace_back(of + "rows", layout_attr<uint64_t>(*l, HIPBLASLT_MATRIX_LAYOUT_ROWS));
+            p.emplace_back(of + "columns", layout_attr<uint64_t>(*l, HIPBLASLT_MATRIX_LAYOUT_COLS));
+            p.emplace_back(of + "leading dimension",
+                           layout_attr<int64_t>(*l, HIPBLASLT_MATRIX_LAYOUT_LD));
+            p.emplace_back(of + "batch count",
+                           layout_attr<int32_t>(*l, HIPBLASLT_MATRIX_LAYOUT_BATCH_COUNT));
+            p.emplace_back(of + "batch stride",
+                           layout_attr<int64_t>(*l, HIPBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET));
+        }
         return p;
     }
 
@@ -144,7 +132,7 @@ namespace
                                                         &returned));
         std::vector<HeuristicResult> out;
         int                          dropped = 0;
-        ProblemType                  problem = problem_type(desc, a, b, c, d);
+        Problem                      problem = problem_of(desc, a, b, c, d);
         for(int i = 0; i < returned; ++i)
         {
             if(raw[i].state != HIPBLAS_STATUS_SUCCESS)
@@ -510,13 +498,13 @@ namespace
         check_in_place(c, lc, d, ld);
         if(result.problem)
         {
-            ProblemType now = problem_type(desc, la, lb, lc, ld);
-            for(size_t i = 0; i < now.values.size(); ++i)
-                if(now.values[i] != result.problem->values[i])
+            Problem now = problem_of(desc, la, lb, lc, ld);
+            for(size_t i = 0; i < now.size(); ++i)
+                if(now[i].second != (*result.problem)[i].second)
                     throw nb::value_error(
                         (std::string("matmul: this result is from heuristic() for a different "
                                      "problem: ")
-                         + problem_fields[i] + " has changed since; ask heuristic() again")
+                         + now[i].first + " has changed since; ask heuristic() again")
                             .c_str());
         }
 

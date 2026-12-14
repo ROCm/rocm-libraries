@@ -777,6 +777,13 @@ def test_a_result_for_another_problem_type_is_refused(handle):
     _refused(handle, p, r, "TRANSB has changed since")
 
 
+def test_a_result_for_another_size_is_refused(handle):
+    # A solution can depend on the sizes it was chosen for: on gfx1201, the top fp16 result for
+    # 256x256x256 reads out of bounds when run with m = 4.
+    r = Problem(np.float32, 16, 16, 16).heuristic(handle)[0]
+    _refused(handle, Problem(np.float32, 8, 16, 16), r, "A's rows has changed since")
+
+
 def test_c_and_d_sharing_a_buffer_need_one_layout(handle):
     # One C broadcast to two batches, written over by D's second batch while the first still
     # reads it.
