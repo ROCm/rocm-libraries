@@ -7,11 +7,12 @@ from rocisa.instruction import SMulI32, SAddU64, VMovB32, VAddU32, VAddCOU32, \
     VCmpGtU32, VCndMaskB32, SSubI32, SMovB32, SMovB64, SAddU32, SAddCU32, SAndB32, SBranch, \
     SCBranchSCC0, SCBranchSCC1, SCMovB32, SCMovB64, SCmpEQU32, SLShiftRightB32, SLoadB64, \
     SMulHIU32, SWaitCnt, SSubU32, SMaxI32, SLShiftLeftB32
-from rocisa.container import sgpr, vgpr, RegisterContainer, VCC, GLOBALModifiers, ContinuousRegister
+from rocisa.container import sgpr, vgpr, RegisterContainer, VCC, EXEC, GLOBALModifiers, ContinuousRegister
 from rocisa.functions import vectorMultiply64Bpe, vectorMultiplyBpe, scalarMultiplyBpe, \
     scalarMultiply64Bpe, vectorStaticDivideAndRemainder, scalarStaticRemainder
 from rocisa.enum import TemporalHint, CacheScope
 from math import log2, ceil
+import os  # EXPERIMENT(TL_GL2_PAD_NL)
 from ..Common.MxScaleLayout import mxFreeTile, mxGl2CoalescedDim
 from ..Common.Utilities import SWIZZLE_BLOCK_ROWS
 
@@ -26,7 +27,8 @@ GSUC_BIT = 0x8000
 
 class GL2PrefetchLoad(GL2Prefetch):
     asmCaps = {"HasGlobalPrefetch": True}
-    globalModifiers = GLOBALModifiers(th=TemporalHint.TH_NT, scope=CacheScope.SCOPE_SE)
+    # EXPERIMENT(TL_GL2_TH): TH_NT encodes TH=1 (RT, non-speculative); TH_RT is TH=0 (RT, speculative)
+    globalModifiers = GLOBALModifiers(th=getattr(TemporalHint, os.environ.get("TL_GL2_TH", "TH_NT")), scope=CacheScope.SCOPE_SE)
 
     def __call__(self, writer: "KernelWriterAssembly", kernel: Mapping, tp: Mapping):
         pass
@@ -89,6 +91,15 @@ class GL2PrefetchLoad(GL2Prefetch):
         tp["gl2ncc"] = max(1, (coalescedBytes + globalPrefetchSize - 1) // globalPrefetchSize)
         tp["gl2nc"] = tp["gl2ncp"] * tp["gl2ncc"]
         tp["gl2nl"] = max(1, ceil(tp["gl2nc"] / numCooperativeThreads))
+        # EXPERIMENT: emit more prefetch slots than this ClusterDim needs (emulates a runtime-CD
+        # kernel whose static slot budget is the max over the supported CDs).
+        tp["gl2nlReal"] = tp["gl2nl"]
+        # TL_GL2_PAD_NL pads A and B. TL_GL2_PAD_A / TL_GL2_PAD_B pad one tensor (MT1024x16: A to 8, B stays 1).
+        _pad = int(os.environ.get("TL_GL2_PAD_NL", "0"))
+        if tc in ("A", "B"):
+            _pad = max(_pad, int(os.environ.get(f"TL_GL2_PAD_{tc}", "0")))
+        if _pad and tc in ("A", "B"):
+            tp["gl2nl"] = max(tp["gl2nl"], _pad)
 
     # Prefetch lead model for a multi-stage (HalfPLR) loop. A workgroup's GL2 prefetch requests
     # (one per GlobalPrefetchSize chunk) leave through the same request path as the tensor_load
@@ -109,7 +120,7 @@ class GL2PrefetchLoad(GL2Prefetch):
         """
         numCooperativeWGs: int = kernel["ClusterDim"][0] * kernel["ClusterDim"][1]
         nc: int = tp["gl2nc"]
-        nl: int = tp["gl2nl"]
+        nl: int = tp.get("gl2nlReal", tp["gl2nl"])
         ncPerInst: int = ceil(nc / nl)
         return [ceil(min(ncPerInst, nc - i * ncPerInst) / numCooperativeWGs) for i in range(nl)]
 
@@ -329,8 +340,9 @@ class GL2PrefetchLoad(GL2Prefetch):
         numCooperativeThreads: int = numCooperativeWGs * numThreads
         ncc: int = tp["gl2ncc"]
         nc: int = tp["gl2nc"]
-        nl: int = tp["gl2nl"]
-        ncPerInst: int = ceil(nc / tp["gl2nl"])
+        nl: int = tp["gl2nl"]                      # slots emitted (EXPERIMENT: may exceed nlReal)
+        nlReal: int = tp.get("gl2nlReal", nl)      # slots this ClusterDim needs
+        ncPerInst: int = ceil(nc / nlReal)
         inactiveShiftBits: int = int(log2(numCooperativeThreads // ncPerInst))
         useSAddr: bool = self.useSAddr(kernel)
         numTmpSgpr = 4
@@ -371,18 +383,25 @@ class GL2PrefetchLoad(GL2Prefetch):
             mod.add(VAddU32(vgpr(vgprAddrName0), vgpr("Serial"), sgpr(tmpSgprIdx0), \
                 comment="cooperative thread idx"))
             if inactiveShiftBits > 0:
-                assert nl == 1, "Should only have one inst if inactiveShiftBits > 0"
+                assert nlReal == 1, "Should only have one inst if inactiveShiftBits > 0"
                 mod.add(VLShiftRightB32(vgpr(vgprAddrName0), inactiveShiftBits, vgpr(vgprAddrName0), \
                     comment="shift inactive index"))
-            else:
-                for i in range(1, nl):
-                    src = f"{vgprAddrBaseName}_{i-1}"
-                    dst = f"{vgprAddrBaseName}_{i}"
-                    mod.add(VAddU32(vgpr(dst), vgpr(src), ncPerInst, comment="inst index"))
-            # the last inst may contain overflow address, we need to mask it
-            vgprAddrNameLast = f"{vgprAddrBaseName}_{(nl-1)}"
-            mod.add(VCmpGtU32(VCC(), vgpr(vgprAddrNameLast), nc-1, comment="overflow number of needed cachelines?"))
-            mod.add(VCndMaskB32(vgpr(vgprAddrNameLast), vgpr(vgprAddrNameLast), nc-1, VCC()))
+            for i in range(1, nl):
+                if inactiveShiftBits > 0 and i < nlReal:
+                    continue
+                src = f"{vgprAddrBaseName}_{i-1}"
+                dst = f"{vgprAddrBaseName}_{i}"
+                mod.add(VAddU32(vgpr(dst), vgpr(src), ncPerInst, comment="inst index"))
+            # the last real inst (and any padded slot) may contain overflow address, we need to mask it
+            for i in range(nlReal - 1, nl):
+                vgprAddrNameLast = f"{vgprAddrBaseName}_{i}"
+                mod.add(VCmpGtU32(VCC(), vgpr(vgprAddrNameLast), nc-1, comment="overflow number of needed cachelines?"))
+                mod.add(VCndMaskB32(vgpr(vgprAddrNameLast), vgpr(vgprAddrNameLast), nc-1, VCC()))
+            # EXPERIMENT(TL_GL2_PAD_FILL=spread): padded slot i repeats real slot i % nlReal
+            if os.environ.get("TL_GL2_PAD_FILL", "clamp") == "spread":
+                for i in range(nlReal, nl):
+                    mod.add(VMovB32(vgpr(f"{vgprAddrBaseName}_{i}"), vgpr(f"{vgprAddrBaseName}_{i % nlReal}"), \
+                        comment="EXPERIMENT: padded slot repeats real slot"))
 
             # MT offset & edge limit (in units of elements). The offset is the
             # cluster's base macro-tile (WorkGroup{tIdx} floored to the cluster,
@@ -684,8 +703,26 @@ class GL2PrefetchLoad(GL2Prefetch):
         else:
             vaddrs = [vgpr(f"GL2PrefetchAddr{tc}_{i}", 2) for i in range(tp["gl2nl"])]
             saddr = sgpr("off", isOff=True)
-        for vaddr in vaddrs:
-            mod.add(GlobalPrefetchB8(vaddr, saddr, self.globalModifiers))
+        nlReal = tp.get("gl2nlReal", tp["gl2nl"])
+        padMode = os.environ.get("TL_GL2_PAD_MODE", "redundant")  # EXPERIMENT
+        for i, vaddr in enumerate(vaddrs):
+            if i >= nlReal and padMode == "branch":
+                # padded slot guarded by an always-taken skip (emulates a runtime "slot inactive" test)
+                skip = Label(writer.labels.getNameInc(f"GL2PadSkip{tc}"), "")
+                mod.add(SCmpEQU32(src0=sgpr(f"GL2PrefetchInc{tc}"), src1=0x7654321, comment="EXPERIMENT: never equal"))
+                mod.add(SCBranchSCC0(labelName=skip.getLabelName(), comment="EXPERIMENT: skip inactive padded slot"))
+                mod.add(GlobalPrefetchB8(vaddr, saddr, self.globalModifiers))
+                mod.add(skip)
+            elif i >= nlReal and os.environ.get("TL_GL2_PAD_FILL", "clamp") == "noissue":
+                # EXPERIMENT: padded slot keeps its VGPRs and increments but is never issued
+                continue
+            elif i >= nlReal and os.environ.get("TL_GL2_PAD_FILL", "clamp") == "onelane":
+                # EXPERIMENT: padded slot issued by lane 0 only (one request instead of one per lane)
+                mod.add(SMovB32(EXEC(), 1, comment="EXPERIMENT: padded slot, lane 0 only"))
+                mod.add(GlobalPrefetchB8(vaddr, saddr, self.globalModifiers))
+                mod.add(SMovB32(EXEC(), -1, comment="EXPERIMENT: restore EXEC = full"))
+            else:
+                mod.add(GlobalPrefetchB8(vaddr, saddr, self.globalModifiers))
         return mod
 
     def addOffset(self, kernel: Mapping, tp: Mapping, offsetSgpr: str | int, is64: bool) -> Module:
