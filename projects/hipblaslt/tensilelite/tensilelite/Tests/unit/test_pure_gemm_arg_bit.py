@@ -388,25 +388,15 @@ def test_host_and_kernel_use_the_same_bit():
 
 
 def test_persistent_tox_yaml_kernels_take_the_bit():
-    # The GPU yaml must reach the new paths: every StreamK kernel zeroes the store kernargs; a
-    # DataParallel kernel takes the early branch once it has the pure pass and ignores the bit before.
+    # The GPU yaml must reach the new paths: every kernel is StreamK (StaticGrid, DynamicWorkQueue, Hybrid,
+    # spatial cluster, LocalSplitU 2, PrefetchAcrossPersistent; two tiles each) and zeroes the store kernargs.
     path = pathlib.Path(__file__).resolve().parents[1] / "common/gemm/gfx12/pure_gemm_arg_bit_persistent_gfx1250.yaml"
     results = emit_kernels_from_config(path, limit=None, arch="gfx1250")
-    assert len(results) == 6
-    kinds = []
+    assert len(results) == 12
     for base, asm, error in results:
         assert error == 0, base
-        assert asm.count(PRO_AND) <= 1
-        if "label_SK_Store:" in asm:
-            kinds.append("sk")
-            assert ZERO_LABEL + ":" in asm and "GW_NoPureBit" not in asm, base
-        elif "GW_Pure" in asm:
-            kinds.append("dp")
-            assert "label_GW_NoPureBit:" in asm and ZERO_LABEL not in asm, base
-        else:
-            kinds.append("dp")
-            assert BIT_CMP not in asm and PRO_AND not in asm, base
-    assert kinds.count("sk") == 4 and kinds.count("dp") == 2
+        assert asm.count(PRO_AND) == 1, base
+        assert "label_SK_Store:" in asm and ZERO_LABEL + ":" in asm and "GW_NoPureBit" not in asm, base
 
 
 # ---- OutputPeerD: the pure pass stores the peer D too, so a set bit loads the peer D distance
@@ -593,3 +583,27 @@ def test_optnll_tox_yaml_kernels_take_the_bit():
         else:
             assert len(bits) == 4, base
     assert sorted(kinds) == ["mb", "mbsk"]
+
+
+def _every_store_takes_the_bit(name, problems):
+    """Every kernel of a tox yaml has the pure pass, and every pure pass has its host-bit branch."""
+    path = pathlib.Path(__file__).resolve().parents[1] / name
+    config = yaml.safe_load(path.read_text())
+    count = 0
+    for index in range(len(config["BenchmarkProblems"])):
+        for base, asm, error in emit_kernels_from_config(path, limit=None, arch="gfx1250", problem_index=index):
+            assert error == 0, base
+            pures = len(re.findall(r"^label_GW_Pure(_\d+)?:", asm, re.M))
+            assert pures and pures == len(re.findall(r"^label_GW_NoPureBit(_\d+)?:", asm, re.M)), base
+            assert asm.count(PRO_AND) == 1, base
+            count += 1
+    assert count == problems
+
+
+def test_paths_tox_yaml_kernels_take_the_bit():
+    # LocalSplitU 2, GSU SingleBuffer, bias N + ScaleAlphaVec 2 + activation 'all', AtomicDest (ScaleAlphaVec only).
+    _every_store_takes_the_bit("common/gemm/gfx12/pure_gemm_arg_bit_paths_gfx1250.yaml", 4)
+
+
+def test_pointer_array_tox_yaml_kernels_take_the_bit():
+    _every_store_takes_the_bit("common/gemm/gfx12/pure_gemm_arg_bit_ptrarray_gfx1250.yaml", 1)

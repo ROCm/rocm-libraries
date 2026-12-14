@@ -10,8 +10,9 @@ TestParameters:
 #   PureBetaOne same but beta 1                        -> host bit 0 (beta keeps it off the pure pass)
 # StreamK (static and dynamic): a set bit zeroes the per-tile store kernargs instead of loading them; the pure pass
 # is entered after the fixup / partials branches. The sizes give fewer tiles than the persistent grid (split tiles,
-# fixup), more tiles than the grid (several tiles per workgroup) and edge M/N/K.
-# DataParallel: honors the bit once it has the pure pass; until then it must ignore the bit the host sets.
+# fixup), more tiles than the grid (several tiles per workgroup) and edge M/N/K. StreamK variants: StaticGrid,
+# DynamicWorkQueue, Hybrid, spatial cluster, LocalSplitU 2, PrefetchAcrossPersistent. DataParallel is not here: develop
+# gives it no pure pass (its bit path is covered by unit tests with the pass gated on).
 GlobalParameters:
   SyncsPerBenchmark: 0
   NumElementsToValidate: -1
@@ -69,8 +70,18 @@ BenchmarkProblems:
               WorkAssignment: StaticGrid
             - TileProcessingStrategy: StreamK
               WorkAssignment: DynamicWorkQueue
-            - TileProcessingStrategy: DataParallel
+            - TileProcessingStrategy: StreamK
+              WorkAssignment: Hybrid
+            - TileProcessingStrategy: StreamK     # spatial cluster
               WorkAssignment: StaticGrid
+              ClusterDim: [2, 2]
+            - TileProcessingStrategy: StreamK     # LocalSplitU 2
+              WorkAssignment: StaticGrid
+              WorkGroup: [32, 4, 2]
+            - TileProcessingStrategy: StreamK     # PrefetchAcrossPersistent (TDM needs StaggerU 0)
+              WorkAssignment: StaticGrid
+              PrefetchAcrossPersistent: 1
+              StaggerU: 0
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
         - ProblemSizes:
