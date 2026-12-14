@@ -19,6 +19,7 @@ Most of it is host-side (spec validation and derived geometry);
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Optional, Tuple
 
 from rocke.core.ir import IRBuilder, Value
@@ -37,6 +38,8 @@ __all__ = [
     "OOB_BASE",
     "NchwMfmaTiling",
     "NchwStageEmitter",
+    "BAKED_PROBLEM_FIELDS",
+    "check_nchw_launch",
     "check_nchw_problem",
     "check_positive",
     "halo_vec",
@@ -93,6 +96,50 @@ def max_operand_bytes(p, eb: int = 2) -> int:
         eb * p.total_c * p.total_k * p.KH * p.KW,
         eb * p.N * p.total_k * p.Ho * p.Wo,
     )
+
+
+#: The problem fields a forward or dgrad binary bakes in; N, H, W, C and K
+#: are kernargs (``ConvArgs``).
+BAKED_PROBLEM_FIELDS = (
+    "KH",
+    "KW",
+    "PAD",
+    "PAD_W",
+    "stride",
+    "dil_h",
+    "dil_w",
+    "groups",
+    "dtype",
+)
+
+# Masked offsets are i32 byte offsets: the redirect target must be one.
+assert 0 < OOB_BASE <= I32_MAX
+
+
+def check_nchw_launch(spec, problem) -> None:
+    """Host-side launch guard of a forward or dgrad binary built from ``spec``
+    and launched on the runtime ``problem``; ``ValueError`` with the reason
+    when the launch is unsafe.
+
+    The binary takes N, H, W, C and K as kernargs, so the spec-time checks of
+    ``spec.problem`` do not bound what is launched. ``problem`` must keep
+    every :data:`BAKED_PROBLEM_FIELDS` value of ``spec.problem``, have
+    positive extents, and pass ``spec``'s own validation with its runtime
+    extents: the whole-run row alignment (``W % 8`` forward, ``Wo % 8``
+    dgrad), the channel chunking, and every operand (plus the masked
+    accesses' per-channel offset) ending below :data:`OOB_BASE`, which is
+    below ``2**31`` -- so a masked access never lands inside a live tensor and
+    no i32 byte offset wraps."""
+    built = spec.problem
+    for name in BAKED_PROBLEM_FIELDS:
+        have, want = getattr(problem, name), getattr(built, name)
+        if have != want:
+            raise ValueError(
+                f"launch problem {name} {have!r} differs from the binary's {want!r}"
+            )
+    p = problem
+    check_positive(N=p.N, H=p.H, W=p.W, C=p.cpg, K=p.kpg, Ho=p.Ho, Wo=p.Wo)
+    replace(spec, problem=problem).validate()
 
 
 def mfma_arch_reason(spec, arch: str) -> Optional[str]:
