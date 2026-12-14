@@ -196,8 +196,17 @@ __global__ void compute_remap_tables_hip_tensor(float* rowRemapTable, float* col
              (tangentialCoeff_f8.f4[0] * (r2_f8.f4[1] + ySquare_f8.f4[1]))) +
         cameraMatrix_f16.f4[3];
 
-    rpp_hip_pack_float8_and_store8(colRemapTable + dstIdx, &colLoc_f8);
-    rpp_hip_pack_float8_and_store8(rowRemapTable + dstIdx, &rowLoc_f8);
+    // The last chunk of a row stops at the ROI width rather than spill into the next row.
+    const int valid = min(8, roiTensorPtrSrc[id_z].xywhROI.roiWidth - id_x);
+    if (valid == 8) {
+        rpp_hip_pack_float8_and_store8(colRemapTable + dstIdx, &colLoc_f8);
+        rpp_hip_pack_float8_and_store8(rowRemapTable + dstIdx, &rowLoc_f8);
+    } else {
+        for (int i = 0; i < valid; i++) {
+            colRemapTable[dstIdx + i] = colLoc_f8.f1[i];
+            rowRemapTable[dstIdx + i] = rowLoc_f8.f1[i];
+        }
+    }
 }
 
 // -------------------- Set 2 - Kernel Executors --------------------
