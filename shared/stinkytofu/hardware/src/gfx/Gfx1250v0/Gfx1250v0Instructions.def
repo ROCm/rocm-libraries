@@ -856,6 +856,39 @@ DEF_T(VFmaMixF32Inst, "v_fma_mix_f32", .format = VOP3P, .logical = "VFmaMixF32",
     },
 )
 
+// VOPD/VOPD3 dual-issue components (format VOPD_COMPONENT). The asm bridge accepts them only as
+// the X and Y halves of a "dual" record. v_dual_fmac_f32 accumulates into vdst;
+// v_dual_bitop2_b32 takes its truth table as the bridge's bitop3 modifier; the
+// v_dual_cndmask_b32 select is VCC or, in VOPD3, any SGPR.
+DEF_T(VDualMovB32Inst, "v_dual_mov_b32", .format = VOPD_COMPONENT,
+    .operand_fields = { {D0, vdst, vgpr, 32}, {S0, src0, src, 32} })
+DEF_T(VDualAddF32Inst, "v_dual_add_f32", .format = VOPD_COMPONENT,
+    .operand_fields = { {D0, vdst, vgpr, 32}, {S0, src0, src, 32}, {S1, vsrc1, vgpr, 32} })
+DEF_T(VDualSubF32Inst, "v_dual_sub_f32", .format = VOPD_COMPONENT,
+    .operand_fields = { {D0, vdst, vgpr, 32}, {S0, src0, src, 32}, {S1, vsrc1, vgpr, 32} })
+DEF_T(VDualMulF32Inst, "v_dual_mul_f32", .format = VOPD_COMPONENT,
+    .operand_fields = { {D0, vdst, vgpr, 32}, {S0, src0, src, 32}, {S1, vsrc1, vgpr, 32} })
+DEF_T(VDualMaxNumF32Inst, "v_dual_max_num_f32", .format = VOPD_COMPONENT,
+    .operand_fields = { {D0, vdst, vgpr, 32}, {S0, src0, src, 32}, {S1, vsrc1, vgpr, 32} })
+DEF_T(VDualFmacF32Inst, "v_dual_fmac_f32", .format = VOPD_COMPONENT,
+    .operand_fields = { {D0, vdst, vgpr, 32, RW}, {S0, src0, src, 32}, {S1, vsrc1, vgpr, 32} })
+DEF_T(VDualFmaF32Inst, "v_dual_fma_f32", .format = VOPD_COMPONENT,
+    .operand_fields = { {D0, vdst, vgpr, 32}, {S0, src0, src, 32}, {S1, vsrc1, vgpr, 32}, {S2, src2, vgpr, 32} })
+DEF_T(VDualAddNcU32Inst, "v_dual_add_nc_u32", .format = VOPD_COMPONENT,
+    .operand_fields = { {D0, vdst, vgpr, 32}, {S0, src0, src, 32}, {S1, vsrc1, vgpr, 32} })
+DEF_T(VDualSubNcU32Inst, "v_dual_sub_nc_u32", .format = VOPD_COMPONENT,
+    .operand_fields = { {D0, vdst, vgpr, 32}, {S0, src0, src, 32}, {S1, vsrc1, vgpr, 32} })
+DEF_T(VDualLshlrevB32Inst, "v_dual_lshlrev_b32", .format = VOPD_COMPONENT,
+    .operand_fields = { {D0, vdst, vgpr, 32}, {S0, src0, src, 32}, {S1, vsrc1, vgpr, 32} })
+DEF_T(VDualLshrrevB32Inst, "v_dual_lshrrev_b32", .format = VOPD_COMPONENT,
+    .operand_fields = { {D0, vdst, vgpr, 32}, {S0, src0, src, 32}, {S1, vsrc1, vgpr, 32} })
+DEF_T(VDualAshrrevI32Inst, "v_dual_ashrrev_i32", .format = VOPD_COMPONENT,
+    .operand_fields = { {D0, vdst, vgpr, 32}, {S0, src0, src, 32}, {S1, vsrc1, vgpr, 32} })
+DEF_T(VDualBitop2B32Inst, "v_dual_bitop2_b32", .format = VOPD_COMPONENT,
+    .operand_fields = { {D0, vdst, vgpr, 32}, {S0, src0, src, 32}, {S1, vsrc1, vgpr, 32} })
+DEF_T(VDualCndmaskB32Inst, "v_dual_cndmask_b32", .format = VOPD_COMPONENT,
+    .operand_fields = { {D0, vdst, vgpr, 32}, {S0, src0, src, 32}, {S1, vsrc1, vgpr, 32}, {S2, src2, sreg, M64} })
+
 // Vector ALU — VOP2 non-commutative (dual VOP2/VOP3 encoding)
 DEF_BATCH(.format = VOP2,
     VLshlrevB32Inst, "v_lshlrev_b32", .logical = "VLShiftLeftB32",

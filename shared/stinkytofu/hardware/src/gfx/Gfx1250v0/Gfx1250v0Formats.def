@@ -359,6 +359,14 @@ DEF_FORMAT(VOPD3,
     .encoding = {96},
 )
 
+// VOPD_COMPONENT - one operation (X or Y) of a VOPD/VOPD3 dual-issue pair. A component is
+// never emitted alone: the asm bridge prints two of them on one line as "X :: Y", and the
+// assembler picks the VOPD or VOPD3 encoding. Each component lists its own operand fields.
+DEF_FORMAT(VOPD_COMPONENT,
+    .parent = VOPD,
+    .flags = {VALU},
+)
+
 // Data Parallel Primitive 16-lane (32-bit encoding)
 DEF_FORMAT(DPP16,
     .microcode = MC_DPP16,

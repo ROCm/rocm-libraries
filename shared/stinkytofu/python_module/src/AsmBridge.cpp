@@ -146,16 +146,16 @@ bool isSupportedTypedInstruction(const std::string& mnemonic) {
         "v_cmp_le_i32", "v_cmp_le_i64", "v_cmp_le_u32", "v_cmp_lt_f32", "v_cmp_lt_i32",
         "v_cmp_lt_i64", "v_cmp_lt_u32", "v_cmp_ne_u32", "v_cmp_ne_u64", "v_cndmask_b32",
         "v_cvt_f32_bf16", "v_cvt_f32_i32", "v_cvt_f32_u32", "v_cvt_pk_bf16_f32",
-        "v_cvt_scalef32_pk8_fp8_f32", "v_cvt_u32_f32", "v_exp_f32", "v_fma_f32", "v_log_f32",
-        "v_lshl_add_u64", "v_lshl_or_b32", "v_lshlrev_b32", "v_lshlrev_b64", "v_lshrrev_b32",
-        "v_mad_co_u64_u32", "v_mad_u32", "v_mad_u32_u24", "v_max3_num_f32", "v_max_i32",
-        "v_max_num_f32", "v_mbcnt_lo_u32_b32", "v_min_i32", "v_mov_b32", "v_mov_b64", "v_mul_f32",
-        "v_mul_hi_u32", "v_mul_i32_i24", "v_mul_lo_u32", "v_mul_u32_u24", "v_mul_u64", "v_nop",
-        "v_or_b32", "v_perm_b32", "v_permlane16_swap_b32", "v_permlanex16_b32", "v_pk_add_f32",
-        "v_pk_mul_f32", "v_rcp_f32", "v_rcp_iflag_f32", "v_readfirstlane_b32", "v_readlane_b32",
-        "v_s_rcp_f32", "v_sub_f32", "v_sub_nc_i32", "v_sub_u32", "v_subrev_nc_u32", "v_swap_b32",
-        "v_tanh_f32", "v_wmma_f32_16x16x32_bf16", "v_wmma_f32_16x16x64_fp8_fp8", "v_writelane_b32",
-        "v_xor3_b32", "v_xor_b32",
+        "v_cvt_scalef32_pk8_fp8_f32", "v_cvt_u32_f32", "v_exp_f32", "v_fma_f32", "v_fmac_f32",
+        "v_log_f32", "v_lshl_add_u64", "v_lshl_or_b32", "v_lshlrev_b32", "v_lshlrev_b64",
+        "v_lshrrev_b32", "v_mad_co_u64_u32", "v_mad_u32", "v_mad_u32_u24", "v_max3_num_f32",
+        "v_max_i32", "v_max_num_f32", "v_mbcnt_lo_u32_b32", "v_min_i32", "v_mov_b32", "v_mov_b64",
+        "v_mul_f32", "v_mul_hi_u32", "v_mul_i32_i24", "v_mul_lo_u32", "v_mul_u32_u24", "v_mul_u64",
+        "v_nop", "v_or_b32", "v_perm_b32", "v_permlane16_swap_b32", "v_permlanex16_b32",
+        "v_pk_add_f32", "v_pk_mul_f32", "v_rcp_f32", "v_rcp_iflag_f32", "v_readfirstlane_b32",
+        "v_readlane_b32", "v_s_rcp_f32", "v_sub_f32", "v_sub_nc_i32", "v_sub_u32",
+        "v_subrev_nc_u32", "v_swap_b32", "v_tanh_f32", "v_wmma_f32_16x16x32_bf16",
+        "v_wmma_f32_16x16x64_fp8_fp8", "v_writelane_b32", "v_xor3_b32", "v_xor_b32",
         // Structural records selected by the target lowering.
         "s_branch", "s_cbranch_execnz", "s_cbranch_execz", "s_cbranch_scc0",
         "s_cbranch_scc1", "s_cbranch_vccnz", "s_cbranch_vccz", "s_set_vgpr_msb",
@@ -443,6 +443,23 @@ bool hasLabelField(const HwInstDesc& desc) {
                        [](const HwInstDesc::OperandFieldDesc& field) {
                            return field.fieldType == FieldType::label;
                        });
+}
+
+// The operations a "dual" record may pair as the X and Y halves of a VOPD/VOPD3 instruction.
+// They are defined only as VOPD_COMPONENT descriptors and are never emitted alone.
+bool isVopdComponent(const std::string& mnemonic) {
+    static const std::unordered_set<std::string> components = {
+        "v_dual_add_f32",     "v_dual_add_nc_u32",  "v_dual_ashrrev_i32", "v_dual_bitop2_b32",
+        "v_dual_cndmask_b32", "v_dual_fma_f32",     "v_dual_fmac_f32",    "v_dual_lshlrev_b32",
+        "v_dual_lshrrev_b32", "v_dual_max_num_f32", "v_dual_mov_b32",     "v_dual_mul_f32",
+        "v_dual_sub_f32",     "v_dual_sub_nc_u32",
+    };
+    return components.contains(mnemonic);
+}
+
+bool isVccLo(const StinkyRegister& operand) {
+    return operand.dataType == StinkyRegister::Type::Register &&
+           (operand.reg.type == RegType::VCC_LO || operand.reg.type == RegType::VCC);
 }
 
 enum class SelectedForm { Primary, Promoted, NoReturn, FourGroups };
@@ -861,6 +878,102 @@ std::string validateStandaloneComment(const std::string& text, size_t itemIndex)
     return "// " + text + "\n";
 }
 
+// One validated half of a "dual" record. parseDualComponent checks it with validateOperands only:
+// the pair is emitted as a TEXTBLOCK, so the IR verifier that checks typed instructions never
+// sees it.
+struct DualComponent {
+    std::string mnemonic;
+    const HwInstDesc* desc = nullptr;
+    std::vector<StinkyRegister> dests;
+    std::vector<StinkyRegister> srcs;
+    int64_t bitop3 = -1;  // the truth table of v_dual_bitop2_b32
+};
+
+DualComponent parseDualComponent(const nb::dict& record, const char* key,
+                                 const ArchHelper::ArchInfo& archInfo, GfxArchID arch,
+                                 size_t itemIndex) {
+    nb::handle value = require(record, key, itemIndex);
+    if (!PyDict_Check(value.ptr()))
+        fail(itemIndex, std::string("field '") + key + "' must be a dict");
+    nb::dict component = nb::borrow<nb::dict>(value);
+    rejectUnknownKeys(component, {"mnemonic", "dst", "src", "modifiers"}, itemIndex);
+    DualComponent result;
+    result.mnemonic = requireString(component, "mnemonic", itemIndex);
+    if (!isVopdComponent(result.mnemonic))
+        fail(itemIndex, std::string("dual ") + key + " '" + result.mnemonic +
+                            "' is not a VOPD component the bridge supports");
+    const auto& mnemonicMap = archInfo.getMnemonicToIsaOpcodeMap();
+    auto opcodeIt = mnemonicMap.find(result.mnemonic);
+    if (opcodeIt == mnemonicMap.end())
+        fail(itemIndex, "unknown VOPD component '" + result.mnemonic + "'");
+    result.desc = getMCIDByIsaOp(opcodeIt->second, arch);
+    if (!result.desc || !result.desc->mnemonic)
+        fail(itemIndex, "VOPD component '" + result.mnemonic + "' has no hardware descriptor");
+    result.dests = parseOperands(component, "dst", itemIndex);
+    result.srcs = parseOperands(component, "src", itemIndex);
+    validateOperandCounts(*result.desc, result.dests.size(), result.srcs.size(), false, itemIndex);
+    validateOperands(*result.desc, result.dests, result.srcs, archInfo, arch, false, itemIndex);
+    const bool bitop2 = result.mnemonic == "v_dual_bitop2_b32";
+    if (nb::handle modifiers = find(component, "modifiers"); modifiers.is_valid()) {
+        if (!PyDict_Check(modifiers.ptr())) fail(itemIndex, "dual modifiers must be a dict");
+        nb::dict data = nb::borrow<nb::dict>(modifiers);
+        rejectUnknownKeys(data, {"bitop3"}, itemIndex);
+        if (!bitop2) fail(itemIndex, "modifier 'bitop3' is only valid on v_dual_bitop2_b32");
+        result.bitop3 = optionalInteger(data, "bitop3", -1, itemIndex);
+    }
+    if (bitop2 && !(0 <= result.bitop3 && result.bitop3 <= 0xff))
+        fail(itemIndex, "v_dual_bitop2_b32 requires a bitop3 truth table in [0, 255]");
+    return result;
+}
+
+// True if the 64-bit VOPD encoding has no opcode for \p mnemonic as the X (\p isX) or Y half,
+// so a pair with it is VOPD3 (CDNA5 ISA, VOPD X/Y opcode tables).
+bool isVopd3OnlyComponent(std::string_view mnemonic, bool isX) {
+    if (mnemonic == "v_dual_fma_f32" || mnemonic == "v_dual_bitop2_b32") return true;
+    return isX && (mnemonic == "v_dual_add_nc_u32" || mnemonic == "v_dual_sub_nc_u32" ||
+                   mnemonic == "v_dual_lshlrev_b32" || mnemonic == "v_dual_lshrrev_b32" ||
+                   mnemonic == "v_dual_ashrrev_i32");
+}
+
+// The line of a VOPD/VOPD3 pair: each half as the emitter prints it, joined by " :: ".
+// The assembler takes a v_dual_cndmask_b32 without its select only in VOPD, where it reads
+// VCC implicitly; VOPD3 needs the select written out. So the select is written when the pair
+// is VOPD3 whatever the registers: a half selects with an SGPR, a half has no VOPD opcode, or
+// the destinations have the same parity (VOPD needs one even and one odd).
+std::string formatDual(DualComponent& x, DualComponent& y, GfxArchID arch,
+                       const StinkyAsmEmitter& emitter) {
+    auto isCndmask = [](const DualComponent& c) { return c.mnemonic == "v_dual_cndmask_b32"; };
+    const bool sameParity = x.dests[0].reg.idx % 2 == y.dests[0].reg.idx % 2;
+    const bool explicitSelect =
+        (isCndmask(x) || isCndmask(y)) &&
+        ((isCndmask(x) && !isVccLo(x.srcs.back())) || (isCndmask(y) && !isVccLo(y.srcs.back())) ||
+         isVopd3OnlyComponent(x.mnemonic, true) || isVopd3OnlyComponent(y.mnemonic, false) ||
+         sameParity);
+    Function scratch("dual");
+    BasicBlock* block = scratch.createBasicBlock("dual");
+    AsmIRBuilder builder(*block, arch);
+    std::string line;
+    for (DualComponent* component : {&x, &y}) {
+        StinkyInstruction* inst = builder.create(component->desc);
+        auto srcs = component->srcs;
+        if (isCndmask(*component) && !explicitSelect) srcs.pop_back();
+        inst->setDestRegs(component->dests);
+        inst->setSrcRegs(srcs);
+        std::string text = StinkyAsmEmitter(emitter).emit(*inst);
+        const auto first = text.find_first_not_of(" \t");
+        const auto last = text.find_last_not_of(" \t\r\n");
+        text = first == std::string::npos ? std::string() : text.substr(first, last - first + 1);
+        if (component->bitop3 >= 0) {
+            std::ostringstream table;
+            table << " bitop3:0x" << std::hex << component->bitop3;
+            text += table.str();
+        }
+        if (!line.empty()) line += " :: ";
+        line += text;
+    }
+    return line;
+}
+
 std::string emitAsm(const std::string& archName, uint32_t waveSize, const nb::list& items) {
     const auto& archHelper = ArchHelper::getInstance();
     const auto* archInfo = archHelper.getArchInfo(archName);
@@ -886,6 +999,12 @@ std::string emitAsm(const std::string& archName, uint32_t waveSize, const nb::li
     bool requiresM0WidthBypass = false;
     std::unordered_set<std::string> labels;
     std::vector<std::pair<std::string, size_t>> branchTargets;
+
+    AsmEmitterOptions dualOptions;
+    dualOptions.emitCycleInfo = false;
+    dualOptions.emitBlankLines = false;
+    dualOptions.useSymbolicNames = false;
+    const StinkyAsmEmitter dualEmitter(dualOptions);
 
     size_t itemIndex = 0;
     for (nb::handle item : items) {
@@ -1031,6 +1150,25 @@ std::string emitAsm(const std::string& archName, uint32_t waveSize, const nb::li
             AsmDirective* directive = builder.createIR<AsmDirective>();
             directive->kind = AsmDirectiveKind::TEXTBLOCK;
             directive->value = "\n";
+        } else if (kind == "dual") {
+            // One VOPD/VOPD3 dual-issue instruction: two VOPD components, X then Y. The
+            // assembler picks the encoding and checks the pairing rules (VGPR banks,
+            // destination parity, literals).
+            rejectUnknownKeys(record, {"kind", "x", "y", "comment"}, itemIndex);
+            DualComponent x = parseDualComponent(record, "x", *archInfo, arch, itemIndex);
+            DualComponent y = parseDualComponent(record, "y", *archInfo, arch, itemIndex);
+            std::string line = "    " + formatDual(x, y, arch, dualEmitter);
+            if (nb::handle comment = find(record, "comment"); comment.is_valid()) {
+                if (!PyUnicode_Check(comment.ptr()))
+                    fail(itemIndex, "field 'comment' must be a string");
+                std::string text = nb::cast<std::string>(comment);
+                if (text.find_first_of("\r\n") != std::string::npos)
+                    fail(itemIndex, "field 'comment' must be a single line");
+                line += "  // " + text;
+            }
+            AsmDirective* directive = builder.createIR<AsmDirective>();
+            directive->kind = AsmDirectiveKind::TEXTBLOCK;
+            directive->value = line + "\n";
         } else if (kind == "custom") {
             rejectUnknownKeys(record, {"kind", "text"}, itemIndex);
             std::string text =
@@ -1081,6 +1219,9 @@ void init_asm_bridge(nb::module_& m) {
 
 Instruction records use existing Register values and exact descriptor mnemonics. The bridge
 does not select forms, allocate registers, insert VGPR-MSB state, or run optimization passes.
+Dual records carry the X and Y operations of a VOPD/VOPD3 instruction as VOPD component
+descriptors; each half is validated like an instruction and the pair is printed as `X :: Y`, so
+the assembler picks the encoding.
 Standalone comment and blank records become safe TEXTBLOCK directives; comments are always prefixed
 with `// ` after rejecting multiline/NUL payloads, while blanks accept no payload. Custom records are
 restricted to one or more 32-bit `.long 0xXXXXXXXX` encoding directives. Their bits are trusted output

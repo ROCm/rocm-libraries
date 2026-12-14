@@ -1654,6 +1654,307 @@ def test_emit_asm_rejects_unsupported_dkv_store_shapes(item, message):
         emit_asm("gfx1250", 32, [item])
 
 
+def _component(mnemonic, dst, src, bitop3=None):
+    component = {"mnemonic": mnemonic, "dst": list(dst), "src": list(src)}
+    if bitop3 is not None:
+        component["modifiers"] = {"bitop3": bitop3}
+    return component
+
+
+def _dual(x, y, comment=None):
+    item = {"kind": "dual", "x": x, "y": y}
+    if comment is not None:
+        item["comment"] = comment
+    return item
+
+
+_VCC_LO = Register("vcc_lo", 0, 1)
+
+# VOPD/VOPD3 pairs of the gfx1250 attention kernels (attn_fwd and dkv_hd64_stages), with their
+# operands, and one v_dual_sub_nc_u32 pair they do not use. The assembler picks VOPD or VOPD3
+# from the line; each of the kernels' lines assembles to the words of its code object.
+_DUAL_FORMS = [
+    (
+        _dual(
+            _component("v_dual_fma_f32", [vgpr(40)], [sgpr(100), vgpr(72), vgpr(42)]),
+            _component("v_dual_fma_f32", [vgpr(41)], [sgpr(100), vgpr(73), vgpr(42)]),
+        ),
+        "v_dual_fma_f32 v40, s100, v72, v42 :: v_dual_fma_f32 v41, s100, v73, v42",
+    ),
+    (
+        _dual(
+            _component("v_dual_fma_f32", [vgpr(136)], [sgpr(100), vgpr(22), vgpr(42)]),
+            _component("v_dual_fmac_f32", [vgpr(42)], [sgpr(100), vgpr(23)]),
+        ),
+        "v_dual_fma_f32 v136, s100, v22, v42 :: v_dual_fmac_f32 v42, s100, v23",
+    ),
+    (
+        _dual(
+            _component("v_dual_mov_b32", [vgpr(6)], [Register(2)]),
+            _component("v_dual_mov_b32", [vgpr(5)], [sgpr(4)]),
+        ),
+        "v_dual_mov_b32 v6, 2 :: v_dual_mov_b32 v5, s4",
+    ),
+    (
+        _dual(
+            _component("v_dual_cndmask_b32", [vgpr(7)], [vgpr(7), vgpr(10), _VCC_LO]),
+            _component("v_dual_add_nc_u32", [vgpr(8)], [Register(0x48000), vgpr(9)]),
+        ),
+        "v_dual_cndmask_b32 v7, v7, v10 :: v_dual_add_nc_u32 v8, 294912, v9",
+    ),
+    (
+        _dual(
+            _component("v_dual_cndmask_b32", [vgpr(42)], [Register(0), vgpr(226), _VCC_LO]),
+            _component("v_dual_cndmask_b32", [vgpr(43)], [Register(0), vgpr(227), sgpr(1)]),
+        ),
+        "v_dual_cndmask_b32 v42, 0, v226, vcc_lo :: v_dual_cndmask_b32 v43, 0, v227, s1",
+    ),
+    (
+        _dual(
+            _component("v_dual_fmac_f32", [vgpr(1)], [vgpr(2), vgpr(14)]),
+            _component("v_dual_bitop2_b32", [vgpr(4)], [Register(7), vgpr(0)], bitop3=0x40),
+        ),
+        "v_dual_fmac_f32 v1, v2, v14 :: v_dual_bitop2_b32 v4, 7, v0 bitop3:0x40",
+    ),
+    (
+        _dual(
+            _component("v_dual_mov_b32", [vgpr(33)], [vgpr(35)]),
+            _component("v_dual_bitop2_b32", [vgpr(48)], [Register(20), vgpr(2)], bitop3=0x54),
+        ),
+        "v_dual_mov_b32 v33, v35 :: v_dual_bitop2_b32 v48, 20, v2 bitop3:0x54",
+    ),
+    (
+        _dual(
+            _component("v_dual_mul_f32", [vgpr(234)], [sgpr(56), vgpr(40)]),
+            _component("v_dual_mul_f32", [vgpr(235)], [sgpr(56), vgpr(41)]),
+        ),
+        "v_dual_mul_f32 v234, s56, v40 :: v_dual_mul_f32 v235, s56, v41",
+    ),
+    (
+        _dual(
+            _component("v_dual_max_num_f32", [vgpr(54)], [vgpr(15), vgpr(15)]),
+            _component("v_dual_max_num_f32", [vgpr(55)], [vgpr(14), vgpr(14)]),
+        ),
+        "v_dual_max_num_f32 v54, v15, v15 :: v_dual_max_num_f32 v55, v14, v14",
+    ),
+    (
+        _dual(
+            _component("v_dual_lshrrev_b32", [vgpr(2)], [Register(1), vgpr(0)]),
+            _component("v_dual_bitop2_b32", [vgpr(1)], [Register(15), vgpr(0)], bitop3=0x40),
+        ),
+        "v_dual_lshrrev_b32 v2, 1, v0 :: v_dual_bitop2_b32 v1, 15, v0 bitop3:0x40",
+    ),
+    (
+        _dual(
+            _component("v_dual_add_f32", [vgpr(46)], [vgpr(129), vgpr(131)]),
+            _component("v_dual_add_f32", [vgpr(74)], [vgpr(132), vgpr(133)]),
+        ),
+        "v_dual_add_f32 v46, v129, v131 :: v_dual_add_f32 v74, v132, v133",
+    ),
+    (
+        _dual(
+            _component("v_dual_sub_f32", [vgpr(5)], [vgpr(5), vgpr(12)]),
+            _component("v_dual_bitop2_b32", [vgpr(17)], [Register(-8), vgpr(18)], bitop3=0x40),
+        ),
+        "v_dual_sub_f32 v5, v5, v12 :: v_dual_bitop2_b32 v17, -8, v18 bitop3:0x40",
+    ),
+    (
+        _dual(
+            _component("v_dual_fmac_f32", [vgpr(3)], [vgpr(2), vgpr(3)]),
+            _component("v_dual_ashrrev_i32", [vgpr(2)], [Register(31), vgpr(0)]),
+        ),
+        "v_dual_fmac_f32 v3, v2, v3 :: v_dual_ashrrev_i32 v2, 31, v0",
+    ),
+    (
+        _dual(
+            _component("v_dual_mov_b32", [vgpr(39)], [vgpr(35)]),
+            _component("v_dual_lshlrev_b32", [vgpr(34)], [Register(1), vgpr(1)]),
+        ),
+        "v_dual_mov_b32 v39, v35 :: v_dual_lshlrev_b32 v34, 1, v1",
+    ),
+    (
+        _dual(
+            _component("v_dual_sub_nc_u32", [vgpr(9)], [sgpr(3), vgpr(8)]),
+            _component("v_dual_mov_b32", [vgpr(6)], [vgpr(5)]),
+        ),
+        "v_dual_sub_nc_u32 v9, s3, v8 :: v_dual_mov_b32 v6, v5",
+    ),
+]
+
+
+@pytest.mark.parametrize("target", ["gfx1250", "gfx1250v0", "gfx1250-strict"])
+def test_emit_asm_supports_vopd_pairs(target):
+    _skip_unbuilt(target)
+    assembly = emit_asm(target, 32, [item for item, _ in _DUAL_FORMS])
+    lines = [line.strip() for line in assembly.splitlines() if line.strip()]
+    assert lines == [expected for _, expected in _DUAL_FORMS]
+
+
+def test_emit_asm_vopd_pairs_assemble():
+    import stinkytofu
+
+    arch = [12, 5, 0]
+    if not (
+        stinkytofu.hasComgrSupport()
+        and stinkytofu.tryAssemble("v_mov_b32 v0, v1", arch)
+    ):
+        pytest.skip("no comgr assembler with gfx1250 support")
+    for _, expected in _DUAL_FORMS:
+        assert stinkytofu.tryAssemble(expected, arch), expected
+
+
+def test_emit_asm_vopd_pair_keeps_its_comment_and_order():
+    first, _ = _DUAL_FORMS[0]
+    assembly = _emit(
+        [
+            {"kind": "instruction", "mnemonic": "v_mov_b32", "dst": [vgpr(0)], "src": [vgpr(1)]},
+            {**first, "comment": "pair"},
+            {"kind": "instruction", "mnemonic": "v_mov_b32", "dst": [vgpr(2)], "src": [vgpr(3)]},
+        ]
+    )
+    lines = [line.strip() for line in assembly.splitlines() if line.strip()]
+    assert lines == [
+        "v_mov_b32 v0, v1",
+        "v_dual_fma_f32 v40, s100, v72, v42 :: v_dual_fma_f32 v41, s100, v73, v42  // pair",
+        "v_mov_b32 v2, v3",
+    ]
+
+
+_MOV = _component("v_dual_mov_b32", [vgpr(6)], [vgpr(5)])
+
+
+# A cndmask pair that is VOPD3 whatever its registers writes the VCC select out: the
+# assembler takes a select-less v_dual_cndmask_b32 only in VOPD.
+_VOPD3_CNDMASK_PAIRS = [
+    (
+        _dual(
+            _component("v_dual_cndmask_b32", [vgpr(255)], [vgpr(4), vgpr(2), _VCC_LO]),
+            _component("v_dual_fma_f32", [vgpr(7)], [vgpr(1), vgpr(3), vgpr(4)]),
+        ),
+        "v_dual_cndmask_b32 v255, v4, v2, vcc_lo :: v_dual_fma_f32 v7, v1, v3, v4",
+    ),
+    (
+        _dual(
+            _component("v_dual_cndmask_b32", [vgpr(1)], [vgpr(4), vgpr(2), _VCC_LO]),
+            _component("v_dual_bitop2_b32", [vgpr(6)], [Register(7), vgpr(3)], bitop3=0x40),
+        ),
+        "v_dual_cndmask_b32 v1, v4, v2, vcc_lo :: v_dual_bitop2_b32 v6, 7, v3 bitop3:0x40",
+    ),
+    (
+        _dual(
+            _component("v_dual_add_nc_u32", [vgpr(1)], [sgpr(2), vgpr(4)]),
+            _component("v_dual_cndmask_b32", [vgpr(6)], [vgpr(5), vgpr(7), _VCC_LO]),
+        ),
+        "v_dual_add_nc_u32 v1, s2, v4 :: v_dual_cndmask_b32 v6, v5, v7, vcc_lo",
+    ),
+    (
+        # Both destinations even.
+        _dual(
+            _component("v_dual_cndmask_b32", [vgpr(2)], [vgpr(4), vgpr(5), _VCC_LO]),
+            _component("v_dual_mov_b32", [vgpr(4)], [vgpr(6)]),
+        ),
+        "v_dual_cndmask_b32 v2, v4, v5, vcc_lo :: v_dual_mov_b32 v4, v6",
+    ),
+    (
+        # VOPD: the select stays implicit.
+        _dual(
+            _component("v_dual_mov_b32", [vgpr(1)], [vgpr(4)]),
+            _component("v_dual_cndmask_b32", [vgpr(6)], [vgpr(5), vgpr(7), _VCC_LO]),
+        ),
+        "v_dual_mov_b32 v1, v4 :: v_dual_cndmask_b32 v6, v5, v7",
+    ),
+]
+
+
+def test_emit_asm_writes_the_cndmask_select_in_vopd3_pairs():
+    assembly = _emit([item for item, _ in _VOPD3_CNDMASK_PAIRS])
+    lines = [line.strip() for line in assembly.splitlines()]
+    assert [line for line in lines if line] == [expected for _, expected in _VOPD3_CNDMASK_PAIRS]
+
+
+def test_emit_asm_vopd3_cndmask_pairs_assemble():
+    import stinkytofu
+
+    arch = [12, 5, 0]
+    if not (
+        stinkytofu.hasComgrSupport()
+        and stinkytofu.tryAssemble("v_mov_b32 v0, v1", arch)
+    ):
+        pytest.skip("no comgr assembler with gfx1250 support")
+    for _, expected in _VOPD3_CNDMASK_PAIRS:
+        assert stinkytofu.tryAssemble(expected, arch), expected
+
+
+@pytest.mark.parametrize(
+    "item, message",
+    [
+        (_dual(_component("v_mov_b32", [vgpr(6)], [vgpr(5)]), _MOV), "is not a VOPD component"),
+        (
+            {
+                "kind": "instruction",
+                "mnemonic": "v_dual_mov_b32",
+                "dst": [vgpr(6)],
+                "src": [vgpr(5)],
+            },
+            "unsupported by the T01 typed bridge allowlist",
+        ),
+        (
+            _dual(_MOV, _component("v_dual_mul_f32", [vgpr(7)], [vgpr(1), sgpr(2)])),
+            "requires a VGPR",
+        ),
+        (
+            _dual(_MOV, _component("v_dual_mul_f32", [vgpr(7)], [vgpr(1)])),
+            "expects 1 dst and 2 src",
+        ),
+        (
+            _dual(_MOV, _component("v_dual_bitop2_b32", [vgpr(7)], [vgpr(1), vgpr(2)])),
+            "requires a bitop3 truth table",
+        ),
+        (
+            _dual(_MOV, _component("v_dual_mul_f32", [vgpr(7)], [vgpr(1), vgpr(2)], bitop3=0x40)),
+            "only valid on v_dual_bitop2_b32",
+        ),
+        ({"kind": "dual", "x": _MOV}, "missing required field 'y'"),
+        ({**_dual(_MOV, _MOV), "form": "gfx1250::vopd"}, "unknown field 'form'"),
+    ],
+    ids=(
+        "non_component",
+        "component_alone",
+        "sgpr_vsrc1",
+        "operand_count",
+        "bitop2_without_table",
+        "bitop3_elsewhere",
+        "missing_y",
+        "unknown_field",
+    ),
+)
+def test_emit_asm_rejects_invalid_vopd_pairs(item, message):
+    _skip_unbuilt("gfx1250")
+    with pytest.raises(ValueError, match=message):
+        _emit([item])
+
+
+def test_emit_asm_supports_standalone_v_fmac_f32():
+    assembly = _emit(
+        [
+            {
+                "kind": "instruction",
+                "mnemonic": "v_fmac_f32",
+                "dst": [vgpr(14)],
+                "src": [vgpr(6), vgpr(14)],
+            },
+            {
+                "kind": "instruction",
+                "mnemonic": "v_fmac_f32",
+                "dst": [vgpr(131)],
+                "src": [sgpr(100), vgpr(9)],
+            },
+        ]
+    )
+    lines = [line.strip() for line in assembly.splitlines() if line.strip()]
+    assert lines == ["v_fmac_f32 v14, v6, v14", "v_fmac_f32 v131, s100, v9"]
+
+
 _FOUR_GROUPS = [sgpr(40, 4), sgpr(24, 8), sgpr(32, 4), sgpr(36, 4)]
 
 
