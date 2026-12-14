@@ -678,6 +678,29 @@ def test_strided_dgrad_flex_plans_through_the_cache(
     assert any(split for _, split in kinds) == needs_split
 
 
+@pytest.mark.parametrize("stride", [1, 2])
+@pytest.mark.parametrize("C,K", [(204, 72), (200, 132)])
+def test_dgrad_plans_never_launch_the_tiled_transpose_off_8(
+    flex_grid, tmp_path_factory, stride, C, K
+):
+    """CPU: the tiled transpose reads its channel counts at launch, so a plan
+    builder must not hand it a count off a multiple of 8 (it would store
+    across the next filter row). A dgrad of such channels is planned without
+    raising, and no plan launches the tiled (256-thread) transpose."""
+    from benchmarks.common import direct_kernel_sweep as dks
+    from kernels.common import conv_direct_grouped as dc
+
+    cache = _flex_cache(tmp_path_factory, flex_grid[1])
+    problem = _problem(C=C, K=K, stride=stride, dtype="fp16")
+    plans, _ = dks.direct_plans(cache, problem, "dgrad", "gfx950")
+    for plan in plans:
+        for step in plan.steps:
+            is_transpose = [n for n, _ in step.scalars] == list(
+                dc.DIRECT_WEIGHT_TRANSFORM_RTC_ARGS
+            )
+            assert not (is_transpose and step.block == (256, 1, 1))
+
+
 def test_aot_grid_counts(flex_grid):
     """3372 forward and 56 dgrad flex identities over both dtypes, and the
     helpers they need: 30 filter transposes (the tiled ones of the non-wt
