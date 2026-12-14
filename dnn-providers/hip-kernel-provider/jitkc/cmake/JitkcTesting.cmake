@@ -40,6 +40,11 @@ if(WIN32)
 else()
   set(_jitkc_lock_default "/tmp/jitkc-gpu.lock")
 endif()
+# The environment's JITKC_GPU_LOCK (at configure time) replaces the default, as it does for jitkc-tools run, so a
+# job that owns its GPU on a shared node can use a per-job lock file.
+if(DEFINED ENV{JITKC_GPU_LOCK} AND NOT "$ENV{JITKC_GPU_LOCK}" STREQUAL "")
+  file(TO_CMAKE_PATH "$ENV{JITKC_GPU_LOCK}" _jitkc_lock_default)
+endif()
 set(JITKC_GPU_LOCK "${_jitkc_lock_default}" CACHE STRING "lock file shared by every GPU job on this machine")
 find_program(JITKC_FLOCK flock)
 find_package(Python3 COMPONENTS Interpreter)

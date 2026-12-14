@@ -552,6 +552,24 @@ def unit():
             [sys.executable, "-c", probe, lk], capture_output=True, text=True
         )
         check(r.stdout.strip() == "False", "lock: free lock is not 'held'")
+        # JITKC_GPU_LOCK in the environment replaces the default lock path (a per-job lock on a shared node)
+        dprobe = (
+            "import sys; sys.path.insert(0, %r); from jitkc_run import lock; print(lock.DEFAULT)"
+            % os.path.join(B, "tools")
+        )
+        envd = dict(os.environ, JITKC_GPU_LOCK=lk)
+        r = subprocess.run(
+            [sys.executable, "-c", dprobe], capture_output=True, text=True, env=envd
+        )
+        check(r.stdout.strip() == lk, "lock: JITKC_GPU_LOCK overrides the default path")
+        envd.pop("JITKC_GPU_LOCK")
+        r = subprocess.run(
+            [sys.executable, "-c", dprobe], capture_output=True, text=True, env=envd
+        )
+        check(
+            r.stdout.strip() != lk and r.stdout.strip().endswith("jitkc-gpu.lock"),
+            "lock: without JITKC_GPU_LOCK the default path stays",
+        )
 
 
 def conv_direct(x, w, p):

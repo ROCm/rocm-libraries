@@ -19,7 +19,9 @@ if os.name == "nt":
 else:
     import fcntl
 
-DEFAULT = (
+# JITKC_GPU_LOCK in the environment overrides the default path: jobs that each own a GPU on a shared node (a
+# per-job workspace mounted beside other jobs' /tmp) give each job its own lock instead of one per machine.
+DEFAULT = os.environ.get("JITKC_GPU_LOCK") or (
     "/tmp/jitkc-gpu.lock"
     if os.name != "nt"
     else os.path.join(tempfile.gettempdir(), "jitkc-gpu.lock")
