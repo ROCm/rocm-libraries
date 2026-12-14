@@ -245,6 +245,48 @@ def test_dense_prefill_pins_the_dense_kernels(arch):
     assert selected["spec_id"] == specs[0].expert.spec_id
 
 
+def _argparse_defaults(path: Path) -> dict:
+    """``add_argument("--x", default=...)`` literals of a script, without
+    importing it (the dense benchmarks import torch)."""
+    import ast
+
+    out = {}
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if (
+            isinstance(node, ast.Call)
+            and getattr(node.func, "attr", None) == "add_argument"
+            and node.args
+            and isinstance(node.args[0], ast.Constant)
+        ):
+            for kw in node.keywords:
+                if kw.arg == "default" and isinstance(kw.value, ast.Constant):
+                    out[node.args[0].value] = kw.value.value
+    return out
+
+
+@pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
+def test_dense_prefill_uses_the_script_default_shape(arch):
+    """The converted list times the shapes the dense script times by default
+    (a different head count would make the parity comparison meaningless)."""
+    script = (
+        Path(C.__file__).parents[1]
+        / arch
+        / "attention/prefill/benchmark_dense_prefill_live.py"
+    )
+    want = _argparse_defaults(script)
+    specs = C.dense_prefill_specs(arch).specs
+    # gqa_causal runs at the defaults; mha / gqa_nonpow2 name their own heads
+    gqa = [s for s in specs if s.labels.get("variant") == "gqa_causal"]
+    assert gqa
+    for s in gqa:
+        assert (s.heads.q, s.heads.kv, s.head_dim.qk, s.dtype) == (
+            want["--hq"],
+            want["--hkv"],
+            want["--d"],
+            want["--dtype"],
+        ), s.id
+
+
 # ------------------------------------------------------------------ Solera
 
 _SOLERA = {

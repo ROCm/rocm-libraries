@@ -609,7 +609,7 @@ def dense_prefill_specs(
     arch: str,
     *,
     dtype: str = "bf16",
-    hq: int = 32,
+    hq: int = 128,
     hkv: int = 8,
     d: int = 128,
     mode: str = "all",
@@ -618,7 +618,7 @@ def dense_prefill_specs(
     strict: bool = True,
 ) -> SpecList:
     """The configs ``benchmark_dense_prefill_live.py`` sweeps on ``arch`` (gfx942 /
-    gfx950). ``pins`` maps a mode to the ``expert`` block its specs carry, e.g.
+    gfx950), at that script's default heads / head size unless given. ``pins`` maps a mode to the ``expert`` block its specs carry, e.g.
     ``{"persistent": {"algorithm": "attention_dense_persist"}}`` (the default
     pins none: the specs then run on whatever kernel production selects)."""
 
@@ -982,7 +982,7 @@ def main(argv: list[str] | None = None) -> int:
     p = add("dense-prefill", None)
     p.add_argument("--arch", required=True, choices=("gfx942", "gfx950"))
     p.add_argument("--dtype", default="bf16")
-    p.add_argument("--hq", type=int, default=32)
+    p.add_argument("--hq", type=int, default=128)
     p.add_argument("--hkv", type=int, default=8)
     p.add_argument("--d", type=int, default=128)
     p.add_argument("--mode", default="all")

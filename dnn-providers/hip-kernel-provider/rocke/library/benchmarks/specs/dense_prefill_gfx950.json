@@ -8,7 +8,7 @@
    "schema_version": 1,
    "dtype": "bf16",
    "heads": {
-    "q": 32,
+    "q": 128,
     "kv": 8
    },
    "head_dim": 128,
@@ -35,7 +35,7 @@
    "schema_version": 1,
    "dtype": "bf16",
    "heads": {
-    "q": 32,
+    "q": 128,
     "kv": 8
    },
    "head_dim": 128,
@@ -62,7 +62,7 @@
    "schema_version": 1,
    "dtype": "bf16",
    "heads": {
-    "q": 32,
+    "q": 128,
     "kv": 8
    },
    "head_dim": 128,
@@ -197,7 +197,7 @@
    "schema_version": 1,
    "dtype": "bf16",
    "heads": {
-    "q": 32,
+    "q": 128,
     "kv": 8
    },
    "head_dim": 128,
@@ -224,7 +224,7 @@
    "schema_version": 1,
    "dtype": "bf16",
    "heads": {
-    "q": 32,
+    "q": 128,
     "kv": 8
    },
    "head_dim": 128,
@@ -256,7 +256,7 @@
    "schema_version": 1,
    "dtype": "bf16",
    "heads": {
-    "q": 32,
+    "q": 128,
     "kv": 8
    },
    "head_dim": 128,
@@ -288,7 +288,7 @@
    "schema_version": 1,
    "dtype": "bf16",
    "heads": {
-    "q": 32,
+    "q": 128,
     "kv": 8
    },
    "head_dim": 128,
@@ -320,7 +320,7 @@
    "schema_version": 1,
    "dtype": "bf16",
    "heads": {
-    "q": 32,
+    "q": 128,
     "kv": 8
    },
    "head_dim": 128,
@@ -352,7 +352,7 @@
    "schema_version": 1,
    "dtype": "bf16",
    "heads": {
-    "q": 32,
+    "q": 128,
     "kv": 8
    },
    "head_dim": 128,
@@ -379,7 +379,7 @@
    "schema_version": 1,
    "dtype": "bf16",
    "heads": {
-    "q": 32,
+    "q": 128,
     "kv": 8
    },
    "head_dim": 128,
@@ -411,7 +411,7 @@
    "schema_version": 1,
    "dtype": "bf16",
    "heads": {
-    "q": 32,
+    "q": 128,
     "kv": 8
    },
    "head_dim": 128,
@@ -443,7 +443,7 @@
    "schema_version": 1,
    "dtype": "bf16",
    "heads": {
-    "q": 32,
+    "q": 128,
     "kv": 8
    },
    "head_dim": 128,
@@ -475,7 +475,7 @@
    "schema_version": 1,
    "dtype": "bf16",
    "heads": {
-    "q": 32,
+    "q": 128,
     "kv": 8
    },
    "head_dim": 128,
@@ -507,7 +507,7 @@
    "schema_version": 1,
    "dtype": "bf16",
    "heads": {
-    "q": 32,
+    "q": 128,
     "kv": 8
    },
    "head_dim": 128,
@@ -534,7 +534,7 @@
    "schema_version": 1,
    "dtype": "bf16",
    "heads": {
-    "q": 32,
+    "q": 128,
     "kv": 8
    },
    "head_dim": 128,
@@ -566,7 +566,7 @@
    "schema_version": 1,
    "dtype": "bf16",
    "heads": {
-    "q": 32,
+    "q": 128,
     "kv": 8
    },
    "head_dim": 128,
@@ -602,7 +602,7 @@
    "schema_version": 1,
    "dtype": "bf16",
    "heads": {
-    "q": 32,
+    "q": 128,
     "kv": 8
    },
    "head_dim": 128,
@@ -643,7 +643,7 @@
    "schema_version": 1,
    "dtype": "bf16",
    "heads": {
-    "q": 32,
+    "q": 128,
     "kv": 8
    },
    "head_dim": 128,
@@ -683,7 +683,7 @@
    "schema_version": 1,
    "dtype": "bf16",
    "heads": {
-    "q": 32,
+    "q": 128,
     "kv": 8
    },
    "head_dim": 128,
@@ -728,7 +728,7 @@
    "schema_version": 1,
    "dtype": "bf16",
    "heads": {
-    "q": 32,
+    "q": 128,
     "kv": 8
    },
    "head_dim": 128,
@@ -755,7 +755,7 @@
    "schema_version": 1,
    "dtype": "bf16",
    "heads": {
-    "q": 32,
+    "q": 128,
     "kv": 8
    },
    "head_dim": 128,
@@ -787,7 +787,7 @@
    "schema_version": 1,
    "dtype": "bf16",
    "heads": {
-    "q": 32,
+    "q": 128,
     "kv": 8
    },
    "head_dim": 128,
@@ -814,7 +814,7 @@
    "schema_version": 1,
    "dtype": "bf16",
    "heads": {
-    "q": 32,
+    "q": 128,
     "kv": 8
    },
    "head_dim": 128,
@@ -841,7 +841,7 @@
    "schema_version": 1,
    "dtype": "bf16",
    "heads": {
-    "q": 32,
+    "q": 128,
     "kv": 8
    },
    "head_dim": 128,
