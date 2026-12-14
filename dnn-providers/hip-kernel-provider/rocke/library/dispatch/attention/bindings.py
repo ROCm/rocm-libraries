@@ -13,6 +13,7 @@ import math
 from dataclasses import dataclass, replace
 from typing import Any, Dict, Mapping, Optional, Tuple
 
+from kernels.common._strided_view_overlap import sorted_strides_prove_disjoint
 from rocke.dispatch.core import TorchBinding
 from rocke.helpers.spec import require_bool
 
@@ -976,13 +977,8 @@ def _check_storage(tensor, name: str, itemsize: int) -> None:
         raise ValueError(f"{name} innermost dimension must be contiguous")
     if int(tensor.data_ptr()) % itemsize:
         raise ValueError(f"{name} base address must be {itemsize}-byte aligned")
-    span = 1
-    for stride, extent in sorted(
-        (stride, extent) for stride, extent in zip(strides, shape) if extent > 1
-    ):
-        if stride < span:
-            raise ValueError(f"{name} strides overlap for shape {shape}: {strides}")
-        span += (extent - 1) * stride
+    if not sorted_strides_prove_disjoint(shape, strides):
+        raise ValueError(f"{name} strides overlap for shape {shape}: {strides}")
 
 
 def _dense_axis_order(request, q) -> tuple[int, int, str]:

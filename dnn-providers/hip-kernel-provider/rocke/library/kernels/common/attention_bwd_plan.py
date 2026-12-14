@@ -875,9 +875,8 @@ def _overlaps(dims, strides) -> bool:
     :func:`sorted_strides_prove_disjoint` proves most layouts disjoint.
     Otherwise, with the unit stride dim ``u`` (the head dim; extent 1 when
     absent) and one more dim ``j`` solved in closed form, the remaining dims'
-    index differences are
-    enumerated (at most :data:`_OVERLAP_BUDGET` combinations, else ``True``,
-    a conservative decline): an overlap is a
+    index differences are enumerated (at most :data:`_OVERLAP_BUDGET`
+    combinations, else ``True``, a conservative decline): an overlap is a
     nonzero difference vector ``delta`` (``|delta_i| < n_i``) with
     ``|sum_{i != u} delta_i s_i| < n_u``. Interleaved rows (for example
     head stride 96 and token stride 64 with ``D = 32``) are disjoint and

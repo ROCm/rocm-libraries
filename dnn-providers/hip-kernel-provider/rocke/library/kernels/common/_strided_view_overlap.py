@@ -3,10 +3,10 @@
 """Whether a strided view of one tensor can address the same element twice.
 
 The one home of the sorted-strides proof that a view does not overlap itself,
-which the dense forward stride admission
-(``kernels.common._attention_dense_strides``) and the backward's output check
-(``kernels.common.attention_bwd_plan``) both ask. Standard library only, so the
-provider build can import it.
+for every host check that admits a strided attention view (the dense forward
+stride admission, the backward's output check, the strided K/V cache layout
+and the SDPA binding's storage check). Standard library only, so the provider
+build can import it.
 """
 
 from __future__ import annotations
