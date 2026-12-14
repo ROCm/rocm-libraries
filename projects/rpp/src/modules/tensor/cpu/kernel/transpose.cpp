@@ -176,10 +176,9 @@ void transpose_generic_setup_and_run(T* srcPtrTemp, T* dstPtrTemp, Rpp32u* lengt
                                    tensorDims);
 }
 
-RppStatus transpose_f32_f32_host_tensor(Rpp32f* srcPtr, RpptGenericDescPtr srcGenericDescPtr,
-                                        Rpp32f* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
-                                        Rpp32u* permTensor, Rpp32u* roiTensor,
-                                        rpp::Handle& handle) {
+RppStatus transpose_host_tensor(Rpp32f* srcPtr, RpptGenericDescPtr srcGenericDescPtr,
+                                Rpp32f* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
+                                Rpp32u* permTensor, Rpp32u* roiTensor, rpp::Handle& handle) {
     Rpp32u tensorDims = dstGenericDescPtr->numDims - 1;  // exclude batchsize from input dims
     Rpp32u batchSize = dstGenericDescPtr->dims[0];
 

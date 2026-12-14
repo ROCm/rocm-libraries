@@ -29,11 +29,11 @@ inline void compute_subtract_16_host(__m256* p, __m256* pSubtractParam) {
     p[1] = _mm256_sub_ps(p[1], pSubtractParam[0]);  // subtract adjustment
 }
 
-RppStatus subtract_scalar_f32_f32_host_tensor(Rpp32f* srcPtr, RpptGenericDescPtr srcGenericDescPtr,
-                                              Rpp32f* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
-                                              Rpp32f* subtractTensor, RpptROI3DPtr roiGenericPtrSrc,
-                                              RpptRoi3DType roiType, RppLayoutParams layoutParams,
-                                              rpp::Handle& handle) {
+RppStatus subtract_scalar_host_tensor(Rpp32f* srcPtr, RpptGenericDescPtr srcGenericDescPtr,
+                                      Rpp32f* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
+                                      Rpp32f* subtractTensor, RpptROI3DPtr roiGenericPtrSrc,
+                                      RpptRoi3DType roiType, RppLayoutParams layoutParams,
+                                      rpp::Handle& handle) {
     RpptROI3D roiDefault;
     if (srcGenericDescPtr->layout == RpptLayout::NCDHW)
         roiDefault = rpp_make_roi3d_xyzwhd_full((Rpp32s)srcGenericDescPtr->dims[4],

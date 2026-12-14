@@ -64,10 +64,9 @@ inline void compute_variance_image_pln3_24_host(__m256d* p1, __m256d* pMean, __m
     pVarB[0] = _mm256_add_pd(_mm256_mul_pd(pSub, pSub), pVarB[0]);
 }
 
-RppStatus tensor_stddev_u8_f32_host(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* tensorStddevArr,
-                                    Rpp32f* meanTensor, RpptROIPtr roiTensorPtrSrc,
-                                    RpptRoiType roiType, RppLayoutParams layoutParams,
-                                    rpp::Handle& handle) {
+RppStatus tensor_stddev_host(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* tensorStddevArr,
+                             Rpp32f* meanTensor, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                             RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
     omp_set_num_threads(handle.GetNumThreads());
@@ -316,10 +315,9 @@ RppStatus tensor_stddev_u8_f32_host(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp32
     return RPP_SUCCESS;
 }
 
-RppStatus tensor_stddev_f32_f32_host(Rpp32f* srcPtr, RpptDescPtr srcDescPtr,
-                                     Rpp32f* tensorStddevArr, Rpp32f* meanTensor,
-                                     RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                     RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus tensor_stddev_host(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* tensorStddevArr,
+                             Rpp32f* meanTensor, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                             RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
     omp_set_num_threads(handle.GetNumThreads());
@@ -568,10 +566,9 @@ RppStatus tensor_stddev_f32_f32_host(Rpp32f* srcPtr, RpptDescPtr srcDescPtr,
     return RPP_SUCCESS;
 }
 
-RppStatus tensor_stddev_f16_f32_host(Rpp16f* srcPtr, RpptDescPtr srcDescPtr,
-                                     Rpp32f* tensorStddevArr, Rpp32f* meanTensor,
-                                     RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                     RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus tensor_stddev_host(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* tensorStddevArr,
+                             Rpp32f* meanTensor, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                             RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
     omp_set_num_threads(handle.GetNumThreads());
@@ -822,10 +819,9 @@ RppStatus tensor_stddev_f16_f32_host(Rpp16f* srcPtr, RpptDescPtr srcDescPtr,
     return RPP_SUCCESS;
 }
 
-RppStatus tensor_stddev_i8_f32_host(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* tensorStddevArr,
-                                    Rpp32f* meanTensor, RpptROIPtr roiTensorPtrSrc,
-                                    RpptRoiType roiType, RppLayoutParams layoutParams,
-                                    rpp::Handle& handle) {
+RppStatus tensor_stddev_host(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* tensorStddevArr,
+                             Rpp32f* meanTensor, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                             RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
     omp_set_num_threads(handle.GetNumThreads());

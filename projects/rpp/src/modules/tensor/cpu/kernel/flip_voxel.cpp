@@ -24,12 +24,12 @@ SOFTWARE.
 
 #include "host_tensor_executors.hpp"
 
-RppStatus flip_voxel_f32_f32_host_tensor(Rpp32f* srcPtr, RpptGenericDescPtr srcGenericDescPtr,
-                                         Rpp32f* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
-                                         Rpp32u* horizontalTensor, Rpp32u* verticalTensor,
-                                         Rpp32u* depthTensor, RpptROI3DPtr roiGenericPtrSrc,
-                                         RpptRoi3DType roiType, RppLayoutParams layoutParams,
-                                         rpp::Handle& handle) {
+RppStatus flip_voxel_host_tensor(Rpp32f* srcPtr, RpptGenericDescPtr srcGenericDescPtr,
+                                 Rpp32f* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
+                                 Rpp32u* horizontalTensor, Rpp32u* verticalTensor,
+                                 Rpp32u* depthTensor, RpptROI3DPtr roiGenericPtrSrc,
+                                 RpptRoi3DType roiType, RppLayoutParams layoutParams,
+                                 rpp::Handle& handle) {
     RpptROI3D roiDefault;
     if (srcGenericDescPtr->layout == RpptLayout::NCDHW)
         roiDefault = rpp_make_roi3d_xyzwhd_full((Rpp32s)srcGenericDescPtr->dims[4],
@@ -209,12 +209,11 @@ RppStatus flip_voxel_f32_f32_host_tensor(Rpp32f* srcPtr, RpptGenericDescPtr srcG
     return RPP_SUCCESS;
 }
 
-RppStatus flip_voxel_u8_u8_host_tensor(Rpp8u* srcPtr, RpptGenericDescPtr srcGenericDescPtr,
-                                       Rpp8u* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
-                                       Rpp32u* horizontalTensor, Rpp32u* verticalTensor,
-                                       Rpp32u* depthTensor, RpptROI3DPtr roiGenericPtrSrc,
-                                       RpptRoi3DType roiType, RppLayoutParams layoutParams,
-                                       rpp::Handle& handle) {
+RppStatus flip_voxel_host_tensor(Rpp8u* srcPtr, RpptGenericDescPtr srcGenericDescPtr, Rpp8u* dstPtr,
+                                 RpptGenericDescPtr dstGenericDescPtr, Rpp32u* horizontalTensor,
+                                 Rpp32u* verticalTensor, Rpp32u* depthTensor,
+                                 RpptROI3DPtr roiGenericPtrSrc, RpptRoi3DType roiType,
+                                 RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI3D roiDefault;
     if (srcGenericDescPtr->layout == RpptLayout::NCDHW)
         roiDefault = rpp_make_roi3d_xyzwhd_full((Rpp32s)srcGenericDescPtr->dims[4],

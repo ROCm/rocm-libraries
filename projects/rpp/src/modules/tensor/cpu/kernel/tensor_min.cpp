@@ -173,9 +173,9 @@ inline void reduce_min_i48_host(__m128i* pMinR, __m128i* pMinG, __m128i* pMinB, 
     result[0] = _mm_min_epi8(_mm_unpacklo_epi64(px[0], zero), _mm_unpackhi_epi64(px[0], zero));
 }
 
-RppStatus tensor_min_u8_u8_host(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* minArr,
-                                Rpp32u minArrLength, RpptROIPtr roiTensorPtrSrc,
-                                RpptRoiType roiType, RppLayoutParams layoutParams) {
+RppStatus tensor_min_host(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* minArr, Rpp32u minArrLength,
+                          RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                          RppLayoutParams layoutParams) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
 
     omp_set_dynamic(0);
@@ -353,9 +353,9 @@ RppStatus tensor_min_u8_u8_host(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* mi
     return RPP_SUCCESS;
 }
 
-RppStatus tensor_min_f32_f32_host(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* minArr,
-                                  Rpp32u minArrLength, RpptROIPtr roiTensorPtrSrc,
-                                  RpptRoiType roiType, RppLayoutParams layoutParams) {
+RppStatus tensor_min_host(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* minArr,
+                          Rpp32u minArrLength, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                          RppLayoutParams layoutParams) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
 
     omp_set_dynamic(0);
@@ -539,9 +539,9 @@ RppStatus tensor_min_f32_f32_host(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f
     return RPP_SUCCESS;
 }
 
-RppStatus tensor_min_f16_f16_host(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* minArr,
-                                  Rpp32u minArrLength, RpptROIPtr roiTensorPtrSrc,
-                                  RpptRoiType roiType, RppLayoutParams layoutParams) {
+RppStatus tensor_min_host(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* minArr,
+                          Rpp32u minArrLength, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                          RppLayoutParams layoutParams) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
 
     omp_set_dynamic(0);
@@ -725,9 +725,9 @@ RppStatus tensor_min_f16_f16_host(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f
     return RPP_SUCCESS;
 }
 
-RppStatus tensor_min_i8_i8_host(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* minArr,
-                                Rpp32u minArrLength, RpptROIPtr roiTensorPtrSrc,
-                                RpptRoiType roiType, RppLayoutParams layoutParams) {
+RppStatus tensor_min_host(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* minArr, Rpp32u minArrLength,
+                          RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                          RppLayoutParams layoutParams) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
 
     omp_set_dynamic(0);

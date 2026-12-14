@@ -176,9 +176,9 @@ inline void color_to_greyscale_u8_u8_host_impl(Rpp8u* srcPtrImage, RpptDescPtr s
     }
 }
 
-RppStatus color_to_greyscale_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                                               RpptDescPtr dstDescPtr, Rpp32f* channelWeights,
-                                               RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus color_to_greyscale_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
+                                         RpptDescPtr dstDescPtr, Rpp32f* channelWeights,
+                                         RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full(srcDescPtr->w, srcDescPtr->h);
 
     omp_set_dynamic(0);
@@ -319,11 +319,9 @@ inline void color_to_greyscale_f32_f32_host_impl(Rpp32f* srcPtrImage, RpptDescPt
     }
 }
 
-RppStatus color_to_greyscale_f32_f32_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr,
-                                                 Rpp32f* dstPtr, RpptDescPtr dstDescPtr,
-                                                 Rpp32f* channelWeights,
-                                                 RppLayoutParams layoutParams,
-                                                 rpp::Handle& handle) {
+RppStatus color_to_greyscale_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
+                                         RpptDescPtr dstDescPtr, Rpp32f* channelWeights,
+                                         RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full(srcDescPtr->w, srcDescPtr->h);
 
     omp_set_dynamic(0);
@@ -482,11 +480,9 @@ inline void color_to_greyscale_f16_f16_host_impl(Rpp16f* srcPtrImage, RpptDescPt
     }
 }
 
-RppStatus color_to_greyscale_f16_f16_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr,
-                                                 Rpp16f* dstPtr, RpptDescPtr dstDescPtr,
-                                                 Rpp32f* channelWeights,
-                                                 RppLayoutParams layoutParams,
-                                                 rpp::Handle& handle) {
+RppStatus color_to_greyscale_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
+                                         RpptDescPtr dstDescPtr, Rpp32f* channelWeights,
+                                         RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full(srcDescPtr->w, srcDescPtr->h);
 
     omp_set_dynamic(0);
@@ -626,9 +622,9 @@ inline void color_to_greyscale_i8_i8_host_impl(Rpp8s* srcPtrImage, RpptDescPtr s
     }
 }
 
-RppStatus color_to_greyscale_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                               RpptDescPtr dstDescPtr, Rpp32f* channelWeights,
-                                               RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus color_to_greyscale_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
+                                         RpptDescPtr dstDescPtr, Rpp32f* channelWeights,
+                                         RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full(srcDescPtr->w, srcDescPtr->h);
 
     omp_set_dynamic(0);

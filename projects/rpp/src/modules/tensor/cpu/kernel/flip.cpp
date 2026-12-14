@@ -259,11 +259,10 @@ static inline RppStatus flip_u8_u8_host_impl(Rpp8u* srcPtrImage, RpptDescPtr src
     return RPP_SUCCESS;
 }
 
-RppStatus flip_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                                 RpptDescPtr dstDescPtr, Rpp32u* horizontalTensor,
-                                 Rpp32u* verticalTensor, RpptROIPtr roiTensorPtrSrc,
-                                 RpptRoiType roiType, RppLayoutParams layoutParams,
-                                 rpp::Handle& handle) {
+RppStatus flip_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
+                           RpptDescPtr dstDescPtr, Rpp32u* horizontalTensor, Rpp32u* verticalTensor,
+                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                           RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
     omp_set_num_threads(handle.GetNumThreads());
@@ -524,11 +523,10 @@ static inline RppStatus flip_f32_f32_host_impl(Rpp32f* srcPtrImage, RpptDescPtr 
     return RPP_SUCCESS;
 }
 
-RppStatus flip_f32_f32_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                                   RpptDescPtr dstDescPtr, Rpp32u* horizontalTensor,
-                                   Rpp32u* verticalTensor, RpptROIPtr roiTensorPtrSrc,
-                                   RpptRoiType roiType, RppLayoutParams layoutParams,
-                                   rpp::Handle& handle) {
+RppStatus flip_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
+                           RpptDescPtr dstDescPtr, Rpp32u* horizontalTensor, Rpp32u* verticalTensor,
+                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                           RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
     omp_set_num_threads(handle.GetNumThreads());
@@ -787,11 +785,10 @@ static inline RppStatus flip_f16_f16_host_impl(Rpp16f* srcPtrImage, RpptDescPtr 
     return RPP_SUCCESS;
 }
 
-RppStatus flip_f16_f16_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                                   RpptDescPtr dstDescPtr, Rpp32u* horizontalTensor,
-                                   Rpp32u* verticalTensor, RpptROIPtr roiTensorPtrSrc,
-                                   RpptRoiType roiType, RppLayoutParams layoutParams,
-                                   rpp::Handle& handle) {
+RppStatus flip_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
+                           RpptDescPtr dstDescPtr, Rpp32u* horizontalTensor, Rpp32u* verticalTensor,
+                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                           RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
     omp_set_num_threads(handle.GetNumThreads());
@@ -1045,11 +1042,10 @@ static inline RppStatus flip_i8_i8_host_impl(Rpp8s* srcPtrImage, RpptDescPtr src
     return RPP_SUCCESS;
 }
 
-RppStatus flip_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                 RpptDescPtr dstDescPtr, Rpp32u* horizontalTensor,
-                                 Rpp32u* verticalTensor, RpptROIPtr roiTensorPtrSrc,
-                                 RpptRoiType roiType, RppLayoutParams layoutParams,
-                                 rpp::Handle& handle) {
+RppStatus flip_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
+                           RpptDescPtr dstDescPtr, Rpp32u* horizontalTensor, Rpp32u* verticalTensor,
+                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                           RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
     omp_set_num_threads(handle.GetNumThreads());
@@ -1071,11 +1067,11 @@ RppStatus flip_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* d
 
 // -------------------- Single Image Processing --------------------
 
-RppStatus flip_u8_u8_host_single_image(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                                       RpptDescPtr dstDescPtr, Rpp32u* horizontalTensor,
-                                       Rpp32u* verticalTensor, RpptROIPtr roiTensorPtrSrc,
-                                       RpptRoiType roiType, RppLayoutParams layoutParams,
-                                       rpp::Handle& handle) {
+RppStatus flip_host_single_image(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
+                                 RpptDescPtr dstDescPtr, Rpp32u* horizontalTensor,
+                                 Rpp32u* verticalTensor, RpptROIPtr roiTensorPtrSrc,
+                                 RpptRoiType roiType, RppLayoutParams layoutParams,
+                                 rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     RpptROI roi;
     compute_roi_validation_host(&roiTensorPtrSrc[0], &roi, &roiDefault, roiType);
@@ -1083,11 +1079,11 @@ RppStatus flip_u8_u8_host_single_image(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rp
                                 verticalTensor[0], roi, layoutParams);
 }
 
-RppStatus flip_f32_f32_host_single_image(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                                         RpptDescPtr dstDescPtr, Rpp32u* horizontalTensor,
-                                         Rpp32u* verticalTensor, RpptROIPtr roiTensorPtrSrc,
-                                         RpptRoiType roiType, RppLayoutParams layoutParams,
-                                         rpp::Handle& handle) {
+RppStatus flip_host_single_image(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
+                                 RpptDescPtr dstDescPtr, Rpp32u* horizontalTensor,
+                                 Rpp32u* verticalTensor, RpptROIPtr roiTensorPtrSrc,
+                                 RpptRoiType roiType, RppLayoutParams layoutParams,
+                                 rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     RpptROI roi;
     compute_roi_validation_host(&roiTensorPtrSrc[0], &roi, &roiDefault, roiType);
@@ -1095,11 +1091,11 @@ RppStatus flip_f32_f32_host_single_image(Rpp32f* srcPtr, RpptDescPtr srcDescPtr,
                                   verticalTensor[0], roi, layoutParams);
 }
 
-RppStatus flip_f16_f16_host_single_image(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                                         RpptDescPtr dstDescPtr, Rpp32u* horizontalTensor,
-                                         Rpp32u* verticalTensor, RpptROIPtr roiTensorPtrSrc,
-                                         RpptRoiType roiType, RppLayoutParams layoutParams,
-                                         rpp::Handle& handle) {
+RppStatus flip_host_single_image(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
+                                 RpptDescPtr dstDescPtr, Rpp32u* horizontalTensor,
+                                 Rpp32u* verticalTensor, RpptROIPtr roiTensorPtrSrc,
+                                 RpptRoiType roiType, RppLayoutParams layoutParams,
+                                 rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     RpptROI roi;
     compute_roi_validation_host(&roiTensorPtrSrc[0], &roi, &roiDefault, roiType);
@@ -1107,11 +1103,11 @@ RppStatus flip_f16_f16_host_single_image(Rpp16f* srcPtr, RpptDescPtr srcDescPtr,
                                   verticalTensor[0], roi, layoutParams);
 }
 
-RppStatus flip_i8_i8_host_single_image(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                       RpptDescPtr dstDescPtr, Rpp32u* horizontalTensor,
-                                       Rpp32u* verticalTensor, RpptROIPtr roiTensorPtrSrc,
-                                       RpptRoiType roiType, RppLayoutParams layoutParams,
-                                       rpp::Handle& handle) {
+RppStatus flip_host_single_image(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
+                                 RpptDescPtr dstDescPtr, Rpp32u* horizontalTensor,
+                                 Rpp32u* verticalTensor, RpptROIPtr roiTensorPtrSrc,
+                                 RpptRoiType roiType, RppLayoutParams layoutParams,
+                                 rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     RpptROI roi;
     compute_roi_validation_host(&roiTensorPtrSrc[0], &roi, &roiDefault, roiType);

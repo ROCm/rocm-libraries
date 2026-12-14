@@ -328,13 +328,12 @@ inline void tensor_binary_arithmetic_op_recursive(T1* src1, T1* src2, Rpp32u* sr
 }
 
 template <typename Operation>
-RppStatus tensor_binary_op_f32_f32_host_tensor(Rpp32f* srcPtr1, Rpp32f* srcPtr2,
-                                               RpptGenericDescPtr srcPtr1GenericDescPtr,
-                                               RpptGenericDescPtr srcPtr2GenericDescPtr,
-                                               Rpp32f* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
-                                               RpptBroadcastMode broadcastMode,
-                                               Rpp32u* srcPtr1roiTensor, Rpp32u* srcPtr2roiTensor,
-                                               rpp::Handle& handle) {
+RppStatus tensor_binary_op_host_tensor(Rpp32f* srcPtr1, Rpp32f* srcPtr2,
+                                       RpptGenericDescPtr srcPtr1GenericDescPtr,
+                                       RpptGenericDescPtr srcPtr2GenericDescPtr, Rpp32f* dstPtr,
+                                       RpptGenericDescPtr dstGenericDescPtr,
+                                       RpptBroadcastMode broadcastMode, Rpp32u* srcPtr1roiTensor,
+                                       Rpp32u* srcPtr2roiTensor, rpp::Handle& handle) {
     Rpp32u numThreads = handle.GetNumThreads();
     Rpp32u src1NDim =
         srcPtr1GenericDescPtr->numDims - 1;  // Omitting batchSize here to get tensor dimension
@@ -781,26 +780,26 @@ RppStatus tensor_binary_op_f32_f32_host_tensor(Rpp32f* srcPtr1, Rpp32f* srcPtr2,
     return RPP_SUCCESS;
 }
 
-RppStatus tensor_binary_op_dispatch_f32_f32_host_tensor(
+RppStatus tensor_binary_op_dispatch_host_tensor(
     Rpp32f* srcPtr1, Rpp32f* srcPtr2, RpptGenericDescPtr srcPtr1GenericDescPtr,
     RpptGenericDescPtr srcPtr2GenericDescPtr, Rpp32f* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
     RpptOp tensorOp, RpptBroadcastMode broadcastMode, Rpp32u* srcPtr1roiTensor,
     Rpp32u* srcPtr2roiTensor, rpp::Handle& handle) {
     switch (tensorOp) {
         case RPP_TENSOR_OP_ADD:
-            return tensor_binary_op_f32_f32_host_tensor<Add<Rpp32f>>(
+            return tensor_binary_op_host_tensor<Add<Rpp32f>>(
                 srcPtr1, srcPtr2, srcPtr1GenericDescPtr, srcPtr2GenericDescPtr, dstPtr,
                 dstGenericDescPtr, broadcastMode, srcPtr1roiTensor, srcPtr2roiTensor, handle);
         case RPP_TENSOR_OP_SUBTRACT:
-            return tensor_binary_op_f32_f32_host_tensor<Subtract<Rpp32f>>(
+            return tensor_binary_op_host_tensor<Subtract<Rpp32f>>(
                 srcPtr1, srcPtr2, srcPtr1GenericDescPtr, srcPtr2GenericDescPtr, dstPtr,
                 dstGenericDescPtr, broadcastMode, srcPtr1roiTensor, srcPtr2roiTensor, handle);
         case RPP_TENSOR_OP_MULTIPLY:
-            return tensor_binary_op_f32_f32_host_tensor<Multiply<Rpp32f>>(
+            return tensor_binary_op_host_tensor<Multiply<Rpp32f>>(
                 srcPtr1, srcPtr2, srcPtr1GenericDescPtr, srcPtr2GenericDescPtr, dstPtr,
                 dstGenericDescPtr, broadcastMode, srcPtr1roiTensor, srcPtr2roiTensor, handle);
         case RPP_TENSOR_OP_DIVIDE:
-            return tensor_binary_op_f32_f32_host_tensor<Divide<Rpp32f, Rpp32f>>(
+            return tensor_binary_op_host_tensor<Divide<Rpp32f, Rpp32f>>(
                 srcPtr1, srcPtr2, srcPtr1GenericDescPtr, srcPtr2GenericDescPtr, dstPtr,
                 dstGenericDescPtr, broadcastMode, srcPtr1roiTensor, srcPtr2roiTensor, handle);
         default:
@@ -809,13 +808,12 @@ RppStatus tensor_binary_op_dispatch_f32_f32_host_tensor(
 }
 
 template <typename Operation>
-RppStatus tensor_binary_op_f16_f16_host_tensor(Rpp16f* srcPtr1, Rpp16f* srcPtr2,
-                                               RpptGenericDescPtr srcPtr1GenericDescPtr,
-                                               RpptGenericDescPtr srcPtr2GenericDescPtr,
-                                               Rpp16f* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
-                                               RpptBroadcastMode broadcastMode,
-                                               Rpp32u* srcPtr1roiTensor, Rpp32u* srcPtr2roiTensor,
-                                               rpp::Handle& handle) {
+RppStatus tensor_binary_op_host_tensor(Rpp16f* srcPtr1, Rpp16f* srcPtr2,
+                                       RpptGenericDescPtr srcPtr1GenericDescPtr,
+                                       RpptGenericDescPtr srcPtr2GenericDescPtr, Rpp16f* dstPtr,
+                                       RpptGenericDescPtr dstGenericDescPtr,
+                                       RpptBroadcastMode broadcastMode, Rpp32u* srcPtr1roiTensor,
+                                       Rpp32u* srcPtr2roiTensor, rpp::Handle& handle) {
     Rpp32u numThreads = handle.GetNumThreads();
     Rpp32u src1NDim =
         srcPtr1GenericDescPtr->numDims - 1;  // Omitting batchSize here to get tensor dimension
@@ -1265,26 +1263,26 @@ RppStatus tensor_binary_op_f16_f16_host_tensor(Rpp16f* srcPtr1, Rpp16f* srcPtr2,
     return RPP_SUCCESS;
 }
 
-RppStatus tensor_binary_op_dispatch_f16_f16_host_tensor(
+RppStatus tensor_binary_op_dispatch_host_tensor(
     Rpp16f* srcPtr1, Rpp16f* srcPtr2, RpptGenericDescPtr srcPtr1GenericDescPtr,
     RpptGenericDescPtr srcPtr2GenericDescPtr, Rpp16f* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
     RpptOp tensorOp, RpptBroadcastMode broadcastMode, Rpp32u* srcPtr1roiTensor,
     Rpp32u* srcPtr2roiTensor, rpp::Handle& handle) {
     switch (tensorOp) {
         case RPP_TENSOR_OP_ADD:
-            return tensor_binary_op_f16_f16_host_tensor<Add<Rpp16f>>(
+            return tensor_binary_op_host_tensor<Add<Rpp16f>>(
                 srcPtr1, srcPtr2, srcPtr1GenericDescPtr, srcPtr2GenericDescPtr, dstPtr,
                 dstGenericDescPtr, broadcastMode, srcPtr1roiTensor, srcPtr2roiTensor, handle);
         case RPP_TENSOR_OP_SUBTRACT:
-            return tensor_binary_op_f16_f16_host_tensor<Subtract<Rpp16f>>(
+            return tensor_binary_op_host_tensor<Subtract<Rpp16f>>(
                 srcPtr1, srcPtr2, srcPtr1GenericDescPtr, srcPtr2GenericDescPtr, dstPtr,
                 dstGenericDescPtr, broadcastMode, srcPtr1roiTensor, srcPtr2roiTensor, handle);
         case RPP_TENSOR_OP_MULTIPLY:
-            return tensor_binary_op_f16_f16_host_tensor<Multiply<Rpp16f>>(
+            return tensor_binary_op_host_tensor<Multiply<Rpp16f>>(
                 srcPtr1, srcPtr2, srcPtr1GenericDescPtr, srcPtr2GenericDescPtr, dstPtr,
                 dstGenericDescPtr, broadcastMode, srcPtr1roiTensor, srcPtr2roiTensor, handle);
         case RPP_TENSOR_OP_DIVIDE:
-            return tensor_binary_op_f16_f16_host_tensor<Divide<Rpp16f, Rpp16f>>(
+            return tensor_binary_op_host_tensor<Divide<Rpp16f, Rpp16f>>(
                 srcPtr1, srcPtr2, srcPtr1GenericDescPtr, srcPtr2GenericDescPtr, dstPtr,
                 dstGenericDescPtr, broadcastMode, srcPtr1roiTensor, srcPtr2roiTensor, handle);
         default:

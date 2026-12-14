@@ -46,9 +46,9 @@ void log1p_recursive(Rpp16s* src, Rpp32u* srcStrides, Rpp32f* dst, Rpp32u* dstSt
 }
 
 // log(1+x) or log1p(x) for input I16 and output F32
-RppStatus log1p_i16_f32_host_tensor(Rpp16s* srcPtr, RpptGenericDescPtr srcGenericDescPtr,
-                                    Rpp32f* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
-                                    Rpp32u* roiTensor, rpp::Handle& handle) {
+RppStatus log1p_host_tensor(Rpp16s* srcPtr, RpptGenericDescPtr srcGenericDescPtr, Rpp32f* dstPtr,
+                            RpptGenericDescPtr dstGenericDescPtr, Rpp32u* roiTensor,
+                            rpp::Handle& handle) {
     Rpp32u nDim =
         srcGenericDescPtr->numDims - 1;  // Omitting batchSize here to get tensor dimension.
     Rpp32u batchSize = dstGenericDescPtr->dims[0];

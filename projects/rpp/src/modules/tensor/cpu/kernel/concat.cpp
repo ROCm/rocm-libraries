@@ -349,12 +349,12 @@ void concat_ND_tensor(T1* srcPtr1, T1* srcPtr2, Rpp32u* srcTensor1Strides,
     }
 }
 
-RppStatus concat_f32_f32_host_tensor(Rpp32f* srcPtr1, Rpp32f* srcPtr2,
-                                     RpptGenericDescPtr srcPtr1GenericDescPtr,
-                                     RpptGenericDescPtr srcPtr2GenericDescPtr, Rpp32f* dstPtr,
-                                     RpptGenericDescPtr dstGenericDescPtr, Rpp32u axisMask,
-                                     Rpp32u* roiTensorSrc1, Rpp32u* roiTensorSrc2,
-                                     RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus concat_host_tensor(Rpp32f* srcPtr1, Rpp32f* srcPtr2,
+                             RpptGenericDescPtr srcPtr1GenericDescPtr,
+                             RpptGenericDescPtr srcPtr2GenericDescPtr, Rpp32f* dstPtr,
+                             RpptGenericDescPtr dstGenericDescPtr, Rpp32u axisMask,
+                             Rpp32u* roiTensorSrc1, Rpp32u* roiTensorSrc2,
+                             RppLayoutParams layoutParams, rpp::Handle& handle) {
     Rpp32u tensorDims =
         srcPtr1GenericDescPtr->numDims - 1;  // Ignoring batchSize here to get tensor dimensions.
     Rpp32u batchSize = dstGenericDescPtr->dims[0];
@@ -457,12 +457,12 @@ RppStatus concat_f32_f32_host_tensor(Rpp32f* srcPtr1, Rpp32f* srcPtr2,
     return RPP_SUCCESS;
 }
 
-RppStatus concat_u8_u8_host_tensor(Rpp8u* srcPtr1, Rpp8u* srcPtr2,
-                                   RpptGenericDescPtr srcPtr1GenericDescPtr,
-                                   RpptGenericDescPtr srcPtr2GenericDescPtr, Rpp8u* dstPtr,
-                                   RpptGenericDescPtr dstGenericDescPtr, Rpp32u axisMask,
-                                   Rpp32u* roiTensorSrc1, Rpp32u* roiTensorSrc2,
-                                   RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus concat_host_tensor(Rpp8u* srcPtr1, Rpp8u* srcPtr2,
+                             RpptGenericDescPtr srcPtr1GenericDescPtr,
+                             RpptGenericDescPtr srcPtr2GenericDescPtr, Rpp8u* dstPtr,
+                             RpptGenericDescPtr dstGenericDescPtr, Rpp32u axisMask,
+                             Rpp32u* roiTensorSrc1, Rpp32u* roiTensorSrc2,
+                             RppLayoutParams layoutParams, rpp::Handle& handle) {
     Rpp32u tensorDims =
         srcPtr1GenericDescPtr->numDims - 1;  // Ignoring batchSize here to get tensor dimensions.
     Rpp32u batchSize = dstGenericDescPtr->dims[0];

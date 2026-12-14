@@ -25,9 +25,9 @@ SOFTWARE.
 #include "host_tensor_executors.hpp"
 #include "rpp_cpu_arithmetic.hpp"
 
-RppStatus tensor_mean_u8_f32_host(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* tensorMeanArr,
-                                  RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                  RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus tensor_mean_host(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* tensorMeanArr,
+                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                           RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
     omp_set_num_threads(handle.GetNumThreads());
@@ -218,9 +218,9 @@ RppStatus tensor_mean_u8_f32_host(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp32f*
     return RPP_SUCCESS;
 }
 
-RppStatus tensor_mean_f32_f32_host(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* tensorMeanArr,
-                                   RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                   RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus tensor_mean_host(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* tensorMeanArr,
+                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                           RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
     omp_set_num_threads(handle.GetNumThreads());
@@ -403,9 +403,9 @@ RppStatus tensor_mean_f32_f32_host(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32
     return RPP_SUCCESS;
 }
 
-RppStatus tensor_mean_f16_f32_host(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* tensorMeanArr,
-                                   RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                   RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus tensor_mean_host(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* tensorMeanArr,
+                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                           RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
     omp_set_num_threads(handle.GetNumThreads());
@@ -587,9 +587,9 @@ RppStatus tensor_mean_f16_f32_host(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp32
     return RPP_SUCCESS;
 }
 
-RppStatus tensor_mean_i8_f32_host(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* tensorMeanArr,
-                                  RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                  RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus tensor_mean_host(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* tensorMeanArr,
+                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                           RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
     omp_set_num_threads(handle.GetNumThreads());

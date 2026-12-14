@@ -320,10 +320,10 @@ inline void fisheye_u8_u8_host_impl(Rpp8u* srcPtrImage, RpptDescPtr srcDescPtr, 
     }
 }
 
-RppStatus fisheye_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                                    RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrSrc,
-                                    RpptRoiType roiType, RppLayoutParams layoutParams,
-                                    rpp::Handle& handle) {
+RppStatus fisheye_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
+                              RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrSrc,
+                              RpptRoiType roiType, RppLayoutParams layoutParams,
+                              rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
 
     omp_set_dynamic(0);
@@ -567,10 +567,10 @@ inline void fisheye_f16_f16_host_impl(Rpp16f* srcPtrImage, RpptDescPtr srcDescPt
     }
 }
 
-RppStatus fisheye_f16_f16_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                                      RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrSrc,
-                                      RpptRoiType roiType, RppLayoutParams layoutParams,
-                                      rpp::Handle& handle) {
+RppStatus fisheye_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
+                              RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrSrc,
+                              RpptRoiType roiType, RppLayoutParams layoutParams,
+                              rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
 
     omp_set_dynamic(0);
@@ -814,10 +814,10 @@ inline void fisheye_f32_f32_host_impl(Rpp32f* srcPtrImage, RpptDescPtr srcDescPt
     }
 }
 
-RppStatus fisheye_f32_f32_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                                      RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrSrc,
-                                      RpptRoiType roiType, RppLayoutParams layoutParams,
-                                      rpp::Handle& handle) {
+RppStatus fisheye_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
+                              RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrSrc,
+                              RpptRoiType roiType, RppLayoutParams layoutParams,
+                              rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
 
     omp_set_dynamic(0);
@@ -1061,10 +1061,10 @@ inline void fisheye_i8_i8_host_impl(Rpp8s* srcPtrImage, RpptDescPtr srcDescPtr, 
     }
 }
 
-RppStatus fisheye_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                    RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrSrc,
-                                    RpptRoiType roiType, RppLayoutParams layoutParams,
-                                    rpp::Handle& handle) {
+RppStatus fisheye_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
+                              RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrSrc,
+                              RpptRoiType roiType, RppLayoutParams layoutParams,
+                              rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
 
     omp_set_dynamic(0);

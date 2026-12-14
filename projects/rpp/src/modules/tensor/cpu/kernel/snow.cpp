@@ -330,11 +330,11 @@ inline void compute_snow_8_host(__m256* p, __m256* pSnowParams) {
                             pMask[0]);  // l = l * (*brightnessCoefficient);
 }
 
-RppStatus snow_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                                 RpptDescPtr dstDescPtr, Rpp32f* brightnessCoefficientTensor,
-                                 Rpp32f* snowThresholdTensor, Rpp32s* darkModeTensor,
-                                 RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                 RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus snow_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
+                           RpptDescPtr dstDescPtr, Rpp32f* brightnessCoefficientTensor,
+                           Rpp32f* snowThresholdTensor, Rpp32s* darkModeTensor,
+                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                           RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
     omp_set_num_threads(handle.GetNumThreads());
@@ -640,11 +640,11 @@ RppStatus snow_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* d
     return RPP_SUCCESS;
 }
 
-RppStatus snow_f32_f32_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                                   RpptDescPtr dstDescPtr, Rpp32f* brightnessCoefficientTensor,
-                                   Rpp32f* snowThresholdTensor, Rpp32s* darkModeTensor,
-                                   RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                   RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus snow_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
+                           RpptDescPtr dstDescPtr, Rpp32f* brightnessCoefficientTensor,
+                           Rpp32f* snowThresholdTensor, Rpp32s* darkModeTensor,
+                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                           RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
     omp_set_num_threads(handle.GetNumThreads());
@@ -927,11 +927,11 @@ RppStatus snow_f32_f32_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32
     return RPP_SUCCESS;
 }
 
-RppStatus snow_f16_f16_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                                   RpptDescPtr dstDescPtr, Rpp32f* brightnessCoefficientTensor,
-                                   Rpp32f* snowThresholdTensor, Rpp32s* darkModeTensor,
-                                   RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                   RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus snow_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
+                           RpptDescPtr dstDescPtr, Rpp32f* brightnessCoefficientTensor,
+                           Rpp32f* snowThresholdTensor, Rpp32s* darkModeTensor,
+                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                           RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
     omp_set_num_threads(handle.GetNumThreads());
@@ -1213,11 +1213,11 @@ RppStatus snow_f16_f16_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16
     return RPP_SUCCESS;
 }
 
-RppStatus snow_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                 RpptDescPtr dstDescPtr, Rpp32f* brightnessCoefficientTensor,
-                                 Rpp32f* snowThresholdTensor, Rpp32s* darkModeTensor,
-                                 RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                 RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus snow_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
+                           RpptDescPtr dstDescPtr, Rpp32f* brightnessCoefficientTensor,
+                           Rpp32f* snowThresholdTensor, Rpp32s* darkModeTensor,
+                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                           RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
     omp_set_num_threads(handle.GetNumThreads());

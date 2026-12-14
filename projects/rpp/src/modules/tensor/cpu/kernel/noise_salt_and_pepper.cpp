@@ -567,11 +567,13 @@ inline void salt_and_pepper_noise_u8_u8_host_impl(
     }
 }
 
-RppStatus salt_and_pepper_noise_u8_u8_host_tensor(
-    Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr, RpptDescPtr dstDescPtr,
-    Rpp32f* noiseProbabilityTensor, Rpp32f* saltProbabilityTensor, Rpp32f* saltValueTensor,
-    Rpp32f* pepperValueTensor, RpptXorwowState* xorwowInitialStatePtr, RpptROIPtr roiTensorPtrSrc,
-    RpptRoiType roiType, RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus salt_and_pepper_noise_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
+                                            RpptDescPtr dstDescPtr, Rpp32f* noiseProbabilityTensor,
+                                            Rpp32f* saltProbabilityTensor, Rpp32f* saltValueTensor,
+                                            Rpp32f* pepperValueTensor,
+                                            RpptXorwowState* xorwowInitialStatePtr,
+                                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                            RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
 #pragma omp parallel for if (dstDescPtr->n > 1) num_threads(handle.GetNumThreads())
@@ -1012,14 +1014,16 @@ inline void salt_and_pepper_noise_f32_f32_host_impl(
 }
 
 // Save this output to a file and manually insert it into noise_salt_and_pepper.cpp
-// Insert it right before 'RppStatus salt_and_pepper_noise_f32_f32_host_tensor('
+// Insert it right before 'RppStatus salt_and_pepper_noise_host_tensor('
 
 // Generated F32 impl function: 414 lines
-RppStatus salt_and_pepper_noise_f32_f32_host_tensor(
-    Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr, RpptDescPtr dstDescPtr,
-    Rpp32f* noiseProbabilityTensor, Rpp32f* saltProbabilityTensor, Rpp32f* saltValueTensor,
-    Rpp32f* pepperValueTensor, RpptXorwowState* xorwowInitialStatePtr, RpptROIPtr roiTensorPtrSrc,
-    RpptRoiType roiType, RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus salt_and_pepper_noise_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
+                                            RpptDescPtr dstDescPtr, Rpp32f* noiseProbabilityTensor,
+                                            Rpp32f* saltProbabilityTensor, Rpp32f* saltValueTensor,
+                                            Rpp32f* pepperValueTensor,
+                                            RpptXorwowState* xorwowInitialStatePtr,
+                                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                            RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
 #pragma omp parallel for if (dstDescPtr->n > 1) num_threads(handle.GetNumThreads())
@@ -1474,11 +1478,13 @@ inline void salt_and_pepper_noise_f16_f16_host_impl(
     }
 }
 
-RppStatus salt_and_pepper_noise_f16_f16_host_tensor(
-    Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr, RpptDescPtr dstDescPtr,
-    Rpp32f* noiseProbabilityTensor, Rpp32f* saltProbabilityTensor, Rpp32f* saltValueTensor,
-    Rpp32f* pepperValueTensor, RpptXorwowState* xorwowInitialStatePtr, RpptROIPtr roiTensorPtrSrc,
-    RpptRoiType roiType, RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus salt_and_pepper_noise_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
+                                            RpptDescPtr dstDescPtr, Rpp32f* noiseProbabilityTensor,
+                                            Rpp32f* saltProbabilityTensor, Rpp32f* saltValueTensor,
+                                            Rpp32f* pepperValueTensor,
+                                            RpptXorwowState* xorwowInitialStatePtr,
+                                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                            RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
 #pragma omp parallel for if (dstDescPtr->n > 1) num_threads(handle.GetNumThreads())
@@ -1901,11 +1907,13 @@ inline void salt_and_pepper_noise_i8_i8_host_impl(
     }
 }
 
-RppStatus salt_and_pepper_noise_i8_i8_host_tensor(
-    Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr, RpptDescPtr dstDescPtr,
-    Rpp32f* noiseProbabilityTensor, Rpp32f* saltProbabilityTensor, Rpp32f* saltValueTensor,
-    Rpp32f* pepperValueTensor, RpptXorwowState* xorwowInitialStatePtr, RpptROIPtr roiTensorPtrSrc,
-    RpptRoiType roiType, RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus salt_and_pepper_noise_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
+                                            RpptDescPtr dstDescPtr, Rpp32f* noiseProbabilityTensor,
+                                            Rpp32f* saltProbabilityTensor, Rpp32f* saltValueTensor,
+                                            Rpp32f* pepperValueTensor,
+                                            RpptXorwowState* xorwowInitialStatePtr,
+                                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                            RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
 #pragma omp parallel for if (dstDescPtr->n > 1) num_threads(handle.GetNumThreads())

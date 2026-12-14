@@ -25,9 +25,9 @@ SOFTWARE.
 #include "host_tensor_executors.hpp"
 #include "rpp_cpu_arithmetic.hpp"
 
-RppStatus tensor_sum_u8_u64_host(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp64u* tensorSumArr,
-                                 RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                 RppLayoutParams layoutParams) {
+RppStatus tensor_sum_host(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp64u* tensorSumArr,
+                          RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                          RppLayoutParams layoutParams) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
 
     omp_set_dynamic(0);
@@ -211,9 +211,9 @@ RppStatus tensor_sum_u8_u64_host(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp64u* 
     return RPP_SUCCESS;
 }
 
-RppStatus tensor_sum_f32_f32_host(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* tensorSumArr,
-                                  RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                  RppLayoutParams layoutParams) {
+RppStatus tensor_sum_host(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* tensorSumArr,
+                          RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                          RppLayoutParams layoutParams) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
 
     omp_set_dynamic(0);
@@ -389,9 +389,9 @@ RppStatus tensor_sum_f32_f32_host(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f
     return RPP_SUCCESS;
 }
 
-RppStatus tensor_sum_f16_f32_host(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* tensorSumArr,
-                                  RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                  RppLayoutParams layoutParams) {
+RppStatus tensor_sum_host(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* tensorSumArr,
+                          RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                          RppLayoutParams layoutParams) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
 
     omp_set_dynamic(0);
@@ -566,9 +566,9 @@ RppStatus tensor_sum_f16_f32_host(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f
     return RPP_SUCCESS;
 }
 
-RppStatus tensor_sum_i8_i64_host(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp64s* tensorSumArr,
-                                 RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                 RppLayoutParams layoutParams) {
+RppStatus tensor_sum_host(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp64s* tensorSumArr,
+                          RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                          RppLayoutParams layoutParams) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
 
     omp_set_dynamic(0);

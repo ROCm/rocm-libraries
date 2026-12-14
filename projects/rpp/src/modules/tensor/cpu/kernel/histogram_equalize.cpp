@@ -243,10 +243,10 @@ inline void histogram_equalize_host_compute(const Rpp8u* srcY, Rpp8u* dstY, Rpp3
     apply_lut_tensor(srcY, dstY, roiWidth, roiHeight, lut, roiWidth, roiWidth);
 }
 
-RppStatus histogram_equalize_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                                               RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrSrc,
-                                               RpptRoiType roiType, RppLayoutParams layoutParams,
-                                               rpp::Handle& handle) {
+RppStatus histogram_equalize_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
+                                         RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrSrc,
+                                         RpptRoiType roiType, RppLayoutParams layoutParams,
+                                         rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full(static_cast<Rpp32s>(srcDescPtr->w),
                                                 static_cast<Rpp32s>(srcDescPtr->h));
     Rpp32u numThreads = handle.GetNumThreads();

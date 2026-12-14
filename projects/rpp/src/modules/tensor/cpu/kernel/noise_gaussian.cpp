@@ -646,12 +646,12 @@ inline void gaussian_noise_u8_u8_host_impl(Rpp8u* srcPtrImage, RpptDescPtr srcDe
     }
 }
 
-RppStatus gaussian_noise_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                                           RpptDescPtr dstDescPtr, Rpp32f* meanTensor,
-                                           Rpp32f* stdDevTensor,
-                                           RpptXorwowStateBoxMuller* xorwowInitialStatePtr,
-                                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                           RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus gaussian_noise_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
+                                     RpptDescPtr dstDescPtr, Rpp32f* meanTensor,
+                                     Rpp32f* stdDevTensor,
+                                     RpptXorwowStateBoxMuller* xorwowInitialStatePtr,
+                                     RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                     RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
 #pragma omp parallel for if (dstDescPtr->n > 1) num_threads(handle.GetNumThreads())
@@ -1042,12 +1042,12 @@ inline void gaussian_noise_f32_f32_host_impl(Rpp32f* srcPtrImage, RpptDescPtr sr
     }
 }
 
-RppStatus gaussian_noise_f32_f32_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                                             RpptDescPtr dstDescPtr, Rpp32f* meanTensor,
-                                             Rpp32f* stdDevTensor,
-                                             RpptXorwowStateBoxMuller* xorwowInitialStatePtr,
-                                             RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                             RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus gaussian_noise_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
+                                     RpptDescPtr dstDescPtr, Rpp32f* meanTensor,
+                                     Rpp32f* stdDevTensor,
+                                     RpptXorwowStateBoxMuller* xorwowInitialStatePtr,
+                                     RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                     RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
 #pragma omp parallel for if (dstDescPtr->n > 1) num_threads(handle.GetNumThreads())
@@ -1495,12 +1495,12 @@ inline void gaussian_noise_f16_f16_host_impl(Rpp16f* srcPtrImage, RpptDescPtr sr
     }
 }
 
-RppStatus gaussian_noise_f16_f16_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                                             RpptDescPtr dstDescPtr, Rpp32f* meanTensor,
-                                             Rpp32f* stdDevTensor,
-                                             RpptXorwowStateBoxMuller* xorwowInitialStatePtr,
-                                             RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                             RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus gaussian_noise_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
+                                     RpptDescPtr dstDescPtr, Rpp32f* meanTensor,
+                                     Rpp32f* stdDevTensor,
+                                     RpptXorwowStateBoxMuller* xorwowInitialStatePtr,
+                                     RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                     RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
 #pragma omp parallel for if (dstDescPtr->n > 1) num_threads(handle.GetNumThreads())
@@ -1925,12 +1925,12 @@ inline void gaussian_noise_i8_i8_host_impl(Rpp8s* srcPtrImage, RpptDescPtr srcDe
     }
 }
 
-RppStatus gaussian_noise_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                           RpptDescPtr dstDescPtr, Rpp32f* meanTensor,
-                                           Rpp32f* stdDevTensor,
-                                           RpptXorwowStateBoxMuller* xorwowInitialStatePtr,
-                                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                           RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus gaussian_noise_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
+                                     RpptDescPtr dstDescPtr, Rpp32f* meanTensor,
+                                     Rpp32f* stdDevTensor,
+                                     RpptXorwowStateBoxMuller* xorwowInitialStatePtr,
+                                     RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                     RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
 #pragma omp parallel for if (dstDescPtr->n > 1) num_threads(handle.GetNumThreads())
@@ -1957,11 +1957,12 @@ RppStatus gaussian_noise_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr
     return RPP_SUCCESS;
 }
 
-RppStatus gaussian_noise_voxel_u8_u8_host_tensor(
-    Rpp8u* srcPtr, RpptGenericDescPtr srcGenericDescPtr, Rpp8u* dstPtr,
-    RpptGenericDescPtr dstGenericDescPtr, Rpp32f* meanTensor, Rpp32f* stdDevTensor,
-    RpptXorwowStateBoxMuller* xorwowInitialStatePtr, RpptROI3DPtr roiGenericPtrSrc,
-    RpptRoi3DType roiType, RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus gaussian_noise_voxel_host_tensor(Rpp8u* srcPtr, RpptGenericDescPtr srcGenericDescPtr,
+                                           Rpp8u* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
+                                           Rpp32f* meanTensor, Rpp32f* stdDevTensor,
+                                           RpptXorwowStateBoxMuller* xorwowInitialStatePtr,
+                                           RpptROI3DPtr roiGenericPtrSrc, RpptRoi3DType roiType,
+                                           RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI3D roiDefault;
     if (srcGenericDescPtr->layout == RpptLayout::NCDHW)
         roiDefault = rpp_make_roi3d_xyzwhd_full((Rpp32s)srcGenericDescPtr->dims[4],
@@ -2257,11 +2258,12 @@ RppStatus gaussian_noise_voxel_u8_u8_host_tensor(
     return RPP_SUCCESS;
 }
 
-RppStatus gaussian_noise_voxel_f32_f32_host_tensor(
-    Rpp32f* srcPtr, RpptGenericDescPtr srcGenericDescPtr, Rpp32f* dstPtr,
-    RpptGenericDescPtr dstGenericDescPtr, Rpp32f* meanTensor, Rpp32f* stdDevTensor,
-    RpptXorwowStateBoxMuller* xorwowInitialStatePtr, RpptROI3DPtr roiGenericPtrSrc,
-    RpptRoi3DType roiType, RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus gaussian_noise_voxel_host_tensor(Rpp32f* srcPtr, RpptGenericDescPtr srcGenericDescPtr,
+                                           Rpp32f* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
+                                           Rpp32f* meanTensor, Rpp32f* stdDevTensor,
+                                           RpptXorwowStateBoxMuller* xorwowInitialStatePtr,
+                                           RpptROI3DPtr roiGenericPtrSrc, RpptRoi3DType roiType,
+                                           RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI3D roiDefault;
     if (srcGenericDescPtr->layout == RpptLayout::NCDHW)
         roiDefault = rpp_make_roi3d_xyzwhd_full((Rpp32s)srcGenericDescPtr->dims[4],

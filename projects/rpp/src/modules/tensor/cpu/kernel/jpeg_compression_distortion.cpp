@@ -672,10 +672,11 @@ inline void process_jpeg_compression_distortion(__m256* pRgb, __m256* pY, __m256
     ycbcr_to_rgb_subsampled(pY, pCb, pCr, pRgb);
 }
 
-RppStatus jpeg_compression_distortion_u8_u8_host_tensor(
-    Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr, RpptDescPtr dstDescPtr,
-    Rpp32s* qualityTensor, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-    RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus jpeg_compression_distortion_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr,
+                                                  Rpp8u* dstPtr, RpptDescPtr dstDescPtr,
+                                                  Rpp32s* qualityTensor, RpptROIPtr roiTensorPtrSrc,
+                                                  RpptRoiType roiType, RppLayoutParams layoutParams,
+                                                  rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
     omp_set_num_threads(handle.GetNumThreads());
@@ -1060,10 +1061,11 @@ RppStatus jpeg_compression_distortion_u8_u8_host_tensor(
     return RPP_SUCCESS;
 }
 
-RppStatus jpeg_compression_distortion_f32_f32_host_tensor(
-    Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr, RpptDescPtr dstDescPtr,
-    Rpp32s* qualityTensor, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-    RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus jpeg_compression_distortion_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr,
+                                                  Rpp32f* dstPtr, RpptDescPtr dstDescPtr,
+                                                  Rpp32s* qualityTensor, RpptROIPtr roiTensorPtrSrc,
+                                                  RpptRoiType roiType, RppLayoutParams layoutParams,
+                                                  rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
     omp_set_num_threads(handle.GetNumThreads());
@@ -1477,10 +1479,11 @@ RppStatus jpeg_compression_distortion_f32_f32_host_tensor(
     return RPP_SUCCESS;
 }
 
-RppStatus jpeg_compression_distortion_f16_f16_host_tensor(
-    Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr, RpptDescPtr dstDescPtr,
-    Rpp32s* qualityTensor, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-    RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus jpeg_compression_distortion_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr,
+                                                  Rpp16f* dstPtr, RpptDescPtr dstDescPtr,
+                                                  Rpp32s* qualityTensor, RpptROIPtr roiTensorPtrSrc,
+                                                  RpptRoiType roiType, RppLayoutParams layoutParams,
+                                                  rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
     omp_set_num_threads(handle.GetNumThreads());
@@ -1895,10 +1898,11 @@ RppStatus jpeg_compression_distortion_f16_f16_host_tensor(
     return RPP_SUCCESS;
 }
 
-RppStatus jpeg_compression_distortion_i8_i8_host_tensor(
-    Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr, RpptDescPtr dstDescPtr,
-    Rpp32s* qualityTensor, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-    RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus jpeg_compression_distortion_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr,
+                                                  Rpp8s* dstPtr, RpptDescPtr dstDescPtr,
+                                                  Rpp32s* qualityTensor, RpptROIPtr roiTensorPtrSrc,
+                                                  RpptRoiType roiType, RppLayoutParams layoutParams,
+                                                  rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
 #pragma omp parallel for num_threads(1)

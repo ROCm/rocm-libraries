@@ -323,11 +323,11 @@ inline void resize_crop_mirror_u8_u8_host_impl(Rpp8u* srcPtrImage, RpptDescPtr s
 }
 
 // U8 tensor function
-RppStatus resize_crop_mirror_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                                               RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
-                                               Rpp32u* mirrorTensor, RpptROIPtr roiTensorPtrSrc,
-                                               RpptRoiType roiType, RppLayoutParams layoutParams,
-                                               rpp::Handle& handle) {
+RppStatus resize_crop_mirror_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
+                                         RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
+                                         Rpp32u* mirrorTensor, RpptROIPtr roiTensorPtrSrc,
+                                         RpptRoiType roiType, RppLayoutParams layoutParams,
+                                         rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
 #pragma omp parallel for if (dstDescPtr->n > 1) num_threads(handle.GetNumThreads())
@@ -645,12 +645,11 @@ inline void resize_crop_mirror_f32_f32_host_impl(Rpp32f* srcPtrImage, RpptDescPt
 }
 
 // F32 tensor function
-RppStatus resize_crop_mirror_f32_f32_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr,
-                                                 Rpp32f* dstPtr, RpptDescPtr dstDescPtr,
-                                                 RpptImagePatchPtr dstImgSize, Rpp32u* mirrorTensor,
-                                                 RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                                 RppLayoutParams layoutParams,
-                                                 rpp::Handle& handle) {
+RppStatus resize_crop_mirror_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
+                                         RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
+                                         Rpp32u* mirrorTensor, RpptROIPtr roiTensorPtrSrc,
+                                         RpptRoiType roiType, RppLayoutParams layoutParams,
+                                         rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
 #pragma omp parallel for if (dstDescPtr->n > 1) num_threads(handle.GetNumThreads())
@@ -963,12 +962,11 @@ inline void resize_crop_mirror_f16_f16_host_impl(Rpp16f* srcPtrImage, RpptDescPt
 }
 
 // F16 tensor function
-RppStatus resize_crop_mirror_f16_f16_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr,
-                                                 Rpp16f* dstPtr, RpptDescPtr dstDescPtr,
-                                                 RpptImagePatchPtr dstImgSize, Rpp32u* mirrorTensor,
-                                                 RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                                 RppLayoutParams layoutParams,
-                                                 rpp::Handle& handle) {
+RppStatus resize_crop_mirror_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
+                                         RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
+                                         Rpp32u* mirrorTensor, RpptROIPtr roiTensorPtrSrc,
+                                         RpptRoiType roiType, RppLayoutParams layoutParams,
+                                         rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
 #pragma omp parallel for if (dstDescPtr->n > 1) num_threads(handle.GetNumThreads())
@@ -1286,11 +1284,11 @@ inline void resize_crop_mirror_i8_i8_host_impl(Rpp8s* srcPtrImage, RpptDescPtr s
 }
 
 // I8 tensor function
-RppStatus resize_crop_mirror_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                               RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
-                                               Rpp32u* mirrorTensor, RpptROIPtr roiTensorPtrSrc,
-                                               RpptRoiType roiType, RppLayoutParams layoutParams,
-                                               rpp::Handle& handle) {
+RppStatus resize_crop_mirror_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
+                                         RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
+                                         Rpp32u* mirrorTensor, RpptROIPtr roiTensorPtrSrc,
+                                         RpptRoiType roiType, RppLayoutParams layoutParams,
+                                         rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
 #pragma omp parallel for if (dstDescPtr->n > 1) num_threads(handle.GetNumThreads())

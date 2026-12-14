@@ -37,10 +37,10 @@ SOFTWARE.
 // |------img-roi-3------|------img-roi-4------|
 // |------img-roi-3------|------img-roi-4------|
 
-RppStatus ricap_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                                  RpptDescPtr dstDescPtr, Rpp32u* permutedIndices,
-                                  RpptROIPtr roiPtrInputCropRegion, RpptRoiType roiType,
-                                  RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus ricap_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
+                            RpptDescPtr dstDescPtr, Rpp32u* permutedIndices,
+                            RpptROIPtr roiPtrInputCropRegion, RpptRoiType roiType,
+                            RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
     omp_set_num_threads(handle.GetNumThreads());
@@ -382,10 +382,10 @@ RppStatus ricap_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* 
     return RPP_SUCCESS;
 }
 
-RppStatus ricap_f32_f32_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                                    RpptDescPtr dstDescPtr, Rpp32u* permutedIndices,
-                                    RpptROIPtr roiPtrInputCropRegion, RpptRoiType roiType,
-                                    RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus ricap_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
+                            RpptDescPtr dstDescPtr, Rpp32u* permutedIndices,
+                            RpptROIPtr roiPtrInputCropRegion, RpptRoiType roiType,
+                            RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
     omp_set_num_threads(handle.GetNumThreads());
@@ -730,10 +730,10 @@ RppStatus ricap_f32_f32_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp3
     return RPP_SUCCESS;
 }
 
-RppStatus ricap_f16_f16_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                                    RpptDescPtr dstDescPtr, Rpp32u* permutedIndices,
-                                    RpptROIPtr roiPtrInputCropRegion, RpptRoiType roiType,
-                                    RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus ricap_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
+                            RpptDescPtr dstDescPtr, Rpp32u* permutedIndices,
+                            RpptROIPtr roiPtrInputCropRegion, RpptRoiType roiType,
+                            RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
     omp_set_num_threads(handle.GetNumThreads());
@@ -1232,10 +1232,10 @@ RppStatus ricap_f16_f16_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp1
     return RPP_SUCCESS;
 }
 
-RppStatus ricap_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                  RpptDescPtr dstDescPtr, Rpp32u* permutedIndices,
-                                  RpptROIPtr roiPtrInputCropRegion, RpptRoiType roiType,
-                                  RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus ricap_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
+                            RpptDescPtr dstDescPtr, Rpp32u* permutedIndices,
+                            RpptROIPtr roiPtrInputCropRegion, RpptRoiType roiType,
+                            RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
     omp_set_num_threads(handle.GetNumThreads());

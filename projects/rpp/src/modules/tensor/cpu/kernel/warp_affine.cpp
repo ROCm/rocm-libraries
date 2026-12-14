@@ -307,10 +307,10 @@ static inline RppStatus warp_affine_nn_u8_u8_host_impl(Rpp8u* srcPtrImage, RpptD
     return RPP_SUCCESS;
 }
 
-RppStatus warp_affine_nn_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                                           RpptDescPtr dstDescPtr, Rpp32f* affineTensor,
-                                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                           RppLayoutParams srcLayoutParams, rpp::Handle& handle) {
+RppStatus warp_affine_nn_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
+                                     RpptDescPtr dstDescPtr, Rpp32f* affineTensor,
+                                     RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                     RppLayoutParams srcLayoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
 
     omp_set_dynamic(0);
@@ -558,10 +558,10 @@ static inline RppStatus warp_affine_nn_f32_f32_host_impl(
     return RPP_SUCCESS;
 }
 
-RppStatus warp_affine_nn_f32_f32_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                                             RpptDescPtr dstDescPtr, Rpp32f* affineTensor,
-                                             RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                             RppLayoutParams srcLayoutParams, rpp::Handle& handle) {
+RppStatus warp_affine_nn_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
+                                     RpptDescPtr dstDescPtr, Rpp32f* affineTensor,
+                                     RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                     RppLayoutParams srcLayoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
 
     omp_set_dynamic(0);
@@ -809,10 +809,10 @@ static inline RppStatus warp_affine_nn_i8_i8_host_impl(Rpp8s* srcPtrImage, RpptD
     return RPP_SUCCESS;
 }
 
-RppStatus warp_affine_nn_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                           RpptDescPtr dstDescPtr, Rpp32f* affineTensor,
-                                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                           RppLayoutParams srcLayoutParams, rpp::Handle& handle) {
+RppStatus warp_affine_nn_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
+                                     RpptDescPtr dstDescPtr, Rpp32f* affineTensor,
+                                     RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                     RppLayoutParams srcLayoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
 
     omp_set_dynamic(0);
@@ -947,10 +947,10 @@ static inline RppStatus warp_affine_nn_f16_f16_host_impl(
     return RPP_SUCCESS;
 }
 
-RppStatus warp_affine_nn_f16_f16_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                                             RpptDescPtr dstDescPtr, Rpp32f* affineTensor,
-                                             RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                             RppLayoutParams srcLayoutParams, rpp::Handle& handle) {
+RppStatus warp_affine_nn_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
+                                     RpptDescPtr dstDescPtr, Rpp32f* affineTensor,
+                                     RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                     RppLayoutParams srcLayoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
 
     omp_set_dynamic(0);
@@ -1261,12 +1261,10 @@ static inline RppStatus warp_affine_bilinear_u8_u8_host_impl(
     return RPP_SUCCESS;
 }
 
-RppStatus warp_affine_bilinear_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr,
-                                                 Rpp8u* dstPtr, RpptDescPtr dstDescPtr,
-                                                 Rpp32f* affineTensor, RpptROIPtr roiTensorPtrSrc,
-                                                 RpptRoiType roiType,
-                                                 RppLayoutParams srcLayoutParams,
-                                                 rpp::Handle& handle) {
+RppStatus warp_affine_bilinear_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
+                                           RpptDescPtr dstDescPtr, Rpp32f* affineTensor,
+                                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                           RppLayoutParams srcLayoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
 
     omp_set_dynamic(0);
@@ -1580,12 +1578,10 @@ static inline RppStatus warp_affine_bilinear_f32_f32_host_impl(
     return RPP_SUCCESS;
 }
 
-RppStatus warp_affine_bilinear_f32_f32_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr,
-                                                   Rpp32f* dstPtr, RpptDescPtr dstDescPtr,
-                                                   Rpp32f* affineTensor, RpptROIPtr roiTensorPtrSrc,
-                                                   RpptRoiType roiType,
-                                                   RppLayoutParams srcLayoutParams,
-                                                   rpp::Handle& handle) {
+RppStatus warp_affine_bilinear_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
+                                           RpptDescPtr dstDescPtr, Rpp32f* affineTensor,
+                                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                           RppLayoutParams srcLayoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
 
     omp_set_dynamic(0);
@@ -1904,12 +1900,10 @@ static inline RppStatus warp_affine_bilinear_i8_i8_host_impl(
     return RPP_SUCCESS;
 }
 
-RppStatus warp_affine_bilinear_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr,
-                                                 Rpp8s* dstPtr, RpptDescPtr dstDescPtr,
-                                                 Rpp32f* affineTensor, RpptROIPtr roiTensorPtrSrc,
-                                                 RpptRoiType roiType,
-                                                 RppLayoutParams srcLayoutParams,
-                                                 rpp::Handle& handle) {
+RppStatus warp_affine_bilinear_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
+                                           RpptDescPtr dstDescPtr, Rpp32f* affineTensor,
+                                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                           RppLayoutParams srcLayoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
 
     omp_set_dynamic(0);
@@ -2244,12 +2238,10 @@ static inline RppStatus warp_affine_bilinear_f16_f16_host_impl(
     return RPP_SUCCESS;
 }
 
-RppStatus warp_affine_bilinear_f16_f16_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr,
-                                                   Rpp16f* dstPtr, RpptDescPtr dstDescPtr,
-                                                   Rpp32f* affineTensor, RpptROIPtr roiTensorPtrSrc,
-                                                   RpptRoiType roiType,
-                                                   RppLayoutParams srcLayoutParams,
-                                                   rpp::Handle& handle) {
+RppStatus warp_affine_bilinear_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
+                                           RpptDescPtr dstDescPtr, Rpp32f* affineTensor,
+                                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                           RppLayoutParams srcLayoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
 
     omp_set_dynamic(0);

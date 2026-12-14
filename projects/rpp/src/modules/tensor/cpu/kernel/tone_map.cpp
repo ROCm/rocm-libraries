@@ -124,10 +124,10 @@ inline void compute_tone_map_scalar_host(Rpp32f& R, Rpp32f& G, Rpp32f& B, Rpp32f
     }
 }
 
-RppStatus tone_map_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                                     RpptDescPtr dstDescPtr, Rpp32f* gammaTensor,
-                                     RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                     RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus tone_map_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
+                               RpptDescPtr dstDescPtr, Rpp32f* gammaTensor,
+                               RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                               RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
     omp_set_num_threads(handle.GetNumThreads());
@@ -416,10 +416,10 @@ RppStatus tone_map_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8
     return RPP_SUCCESS;
 }
 
-RppStatus tone_map_f32_f32_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                                       RpptDescPtr dstDescPtr, Rpp32f* gammaTensor,
-                                       RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                       RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus tone_map_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
+                               RpptDescPtr dstDescPtr, Rpp32f* gammaTensor,
+                               RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                               RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
     omp_set_num_threads(handle.GetNumThreads());
@@ -714,10 +714,10 @@ RppStatus tone_map_f32_f32_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, R
     return RPP_SUCCESS;
 }
 
-RppStatus tone_map_f16_f16_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                                       RpptDescPtr dstDescPtr, Rpp32f* gammaTensor,
-                                       RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                       RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus tone_map_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
+                               RpptDescPtr dstDescPtr, Rpp32f* gammaTensor,
+                               RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                               RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
     omp_set_num_threads(handle.GetNumThreads());
@@ -1015,10 +1015,10 @@ RppStatus tone_map_f16_f16_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, R
     return RPP_SUCCESS;
 }
 
-RppStatus tone_map_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                     RpptDescPtr dstDescPtr, Rpp32f* gammaTensor,
-                                     RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                     RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus tone_map_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
+                               RpptDescPtr dstDescPtr, Rpp32f* gammaTensor,
+                               RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                               RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
     omp_set_num_threads(handle.GetNumThreads());

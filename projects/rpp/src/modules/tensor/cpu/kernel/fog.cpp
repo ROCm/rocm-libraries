@@ -113,11 +113,10 @@ inline void compute_fog_8_host(__m256* p, __m256* pFogAlphaMask, __m256* pFogInt
     p[0] = _mm256_fmadd_ps(p[0], pAlphaMaskFactor, pIntensityMaskFactor);  // fog adjustment
 }
 
-RppStatus fog_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                                RpptDescPtr dstDescPtr, Rpp32f* fogAlphaMask,
-                                Rpp32f* fogIntensityMask, Rpp32f* intensityFactor,
-                                Rpp32f* grayFactor, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus fog_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
+                          RpptDescPtr dstDescPtr, Rpp32f* fogAlphaMask, Rpp32f* fogIntensityMask,
+                          Rpp32f* intensityFactor, Rpp32f* grayFactor, RpptROIPtr roiTensorPtrSrc,
+                          RpptRoiType roiType, RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
 
     omp_set_dynamic(0);
@@ -523,12 +522,10 @@ RppStatus fog_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* ds
     return RPP_SUCCESS;
 }
 
-RppStatus fog_f16_f16_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                                  RpptDescPtr dstDescPtr, Rpp32f* fogAlphaMask,
-                                  Rpp32f* fogIntensityMask, Rpp32f* intensityFactor,
-                                  Rpp32f* grayFactor, RpptROIPtr roiTensorPtrSrc,
-                                  RpptRoiType roiType, RppLayoutParams layoutParams,
-                                  rpp::Handle& handle) {
+RppStatus fog_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
+                          RpptDescPtr dstDescPtr, Rpp32f* fogAlphaMask, Rpp32f* fogIntensityMask,
+                          Rpp32f* intensityFactor, Rpp32f* grayFactor, RpptROIPtr roiTensorPtrSrc,
+                          RpptRoiType roiType, RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
     omp_set_num_threads(handle.GetNumThreads());
@@ -952,12 +949,10 @@ RppStatus fog_f16_f16_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f
     return RPP_SUCCESS;
 }
 
-RppStatus fog_f32_f32_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                                  RpptDescPtr dstDescPtr, Rpp32f* fogAlphaMask,
-                                  Rpp32f* fogIntensityMask, Rpp32f* intensityFactor,
-                                  Rpp32f* grayFactor, RpptROIPtr roiTensorPtrSrc,
-                                  RpptRoiType roiType, RppLayoutParams layoutParams,
-                                  rpp::Handle& handle) {
+RppStatus fog_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
+                          RpptDescPtr dstDescPtr, Rpp32f* fogAlphaMask, Rpp32f* fogIntensityMask,
+                          Rpp32f* intensityFactor, Rpp32f* grayFactor, RpptROIPtr roiTensorPtrSrc,
+                          RpptRoiType roiType, RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
     omp_set_num_threads(handle.GetNumThreads());
@@ -1380,11 +1375,10 @@ RppStatus fog_f32_f32_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f
     return RPP_SUCCESS;
 }
 
-RppStatus fog_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                RpptDescPtr dstDescPtr, Rpp32f* fogAlphaMask,
-                                Rpp32f* fogIntensityMask, Rpp32f* intensityFactor,
-                                Rpp32f* grayFactor, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus fog_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
+                          RpptDescPtr dstDescPtr, Rpp32f* fogAlphaMask, Rpp32f* fogIntensityMask,
+                          Rpp32f* intensityFactor, Rpp32f* grayFactor, RpptROIPtr roiTensorPtrSrc,
+                          RpptRoiType roiType, RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
     omp_set_num_threads(handle.GetNumThreads());

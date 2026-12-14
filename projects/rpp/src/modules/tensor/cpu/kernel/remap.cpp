@@ -274,11 +274,11 @@ inline void remap_nn_u8_u8_host_impl(Rpp8u* srcPtrImage, RpptDescPtr srcDescPtr,
     }
 }
 
-RppStatus remap_nn_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                                     RpptDescPtr dstDescPtr, Rpp32f* rowRemapTable,
-                                     Rpp32f* colRemapTable, RpptDescPtr remapTableDescPtr,
-                                     RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                     RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus remap_nn_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
+                               RpptDescPtr dstDescPtr, Rpp32f* rowRemapTable, Rpp32f* colRemapTable,
+                               RpptDescPtr remapTableDescPtr, RpptROIPtr roiTensorPtrSrc,
+                               RpptRoiType roiType, RppLayoutParams layoutParams,
+                               rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
 
     omp_set_dynamic(0);
@@ -533,11 +533,11 @@ inline void remap_nn_f32_f32_host_impl(Rpp32f* srcPtrImage, RpptDescPtr srcDescP
     }
 }
 
-RppStatus remap_nn_f32_f32_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                                       RpptDescPtr dstDescPtr, Rpp32f* rowRemapTable,
-                                       Rpp32f* colRemapTable, RpptDescPtr remapTableDescPtr,
-                                       RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                       RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus remap_nn_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
+                               RpptDescPtr dstDescPtr, Rpp32f* rowRemapTable, Rpp32f* colRemapTable,
+                               RpptDescPtr remapTableDescPtr, RpptROIPtr roiTensorPtrSrc,
+                               RpptRoiType roiType, RppLayoutParams layoutParams,
+                               rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
 
     omp_set_dynamic(0);
@@ -791,11 +791,11 @@ inline void remap_nn_i8_i8_host_impl(Rpp8s* srcPtrImage, RpptDescPtr srcDescPtr,
     }
 }
 
-RppStatus remap_nn_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                     RpptDescPtr dstDescPtr, Rpp32f* rowRemapTable,
-                                     Rpp32f* colRemapTable, RpptDescPtr remapTableDescPtr,
-                                     RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                     RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus remap_nn_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
+                               RpptDescPtr dstDescPtr, Rpp32f* rowRemapTable, Rpp32f* colRemapTable,
+                               RpptDescPtr remapTableDescPtr, RpptROIPtr roiTensorPtrSrc,
+                               RpptRoiType roiType, RppLayoutParams layoutParams,
+                               rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
 
     omp_set_dynamic(0);
@@ -965,11 +965,11 @@ inline void remap_nn_f16_f16_host_impl(Rpp16f* srcPtrImage, RpptDescPtr srcDescP
     }
 }
 
-RppStatus remap_nn_f16_f16_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                                       RpptDescPtr dstDescPtr, Rpp32f* rowRemapTable,
-                                       Rpp32f* colRemapTable, RpptDescPtr remapTableDescPtr,
-                                       RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                       RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus remap_nn_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
+                               RpptDescPtr dstDescPtr, Rpp32f* rowRemapTable, Rpp32f* colRemapTable,
+                               RpptDescPtr remapTableDescPtr, RpptROIPtr roiTensorPtrSrc,
+                               RpptRoiType roiType, RppLayoutParams layoutParams,
+                               rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
 
     omp_set_dynamic(0);
@@ -1264,11 +1264,11 @@ inline void remap_bilinear_u8_u8_host_impl(Rpp8u* srcPtrImage, RpptDescPtr srcDe
         }
     }
 }
-RppStatus remap_bilinear_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                                           RpptDescPtr dstDescPtr, Rpp32f* rowRemapTable,
-                                           Rpp32f* colRemapTable, RpptDescPtr remapTableDescPtr,
-                                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                           RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus remap_bilinear_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
+                                     RpptDescPtr dstDescPtr, Rpp32f* rowRemapTable,
+                                     Rpp32f* colRemapTable, RpptDescPtr remapTableDescPtr,
+                                     RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                     RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
 
     omp_set_dynamic(0);
@@ -1553,11 +1553,11 @@ inline void remap_bilinear_f32_f32_host_impl(Rpp32f* srcPtrImage, RpptDescPtr sr
         }
     }
 }
-RppStatus remap_bilinear_f32_f32_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                                             RpptDescPtr dstDescPtr, Rpp32f* rowRemapTable,
-                                             Rpp32f* colRemapTable, RpptDescPtr remapTableDescPtr,
-                                             RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                             RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus remap_bilinear_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
+                                     RpptDescPtr dstDescPtr, Rpp32f* rowRemapTable,
+                                     Rpp32f* colRemapTable, RpptDescPtr remapTableDescPtr,
+                                     RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                     RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
 
     omp_set_dynamic(0);
@@ -1853,11 +1853,11 @@ inline void remap_bilinear_i8_i8_host_impl(Rpp8s* srcPtrImage, RpptDescPtr srcDe
         }
     }
 }
-RppStatus remap_bilinear_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                           RpptDescPtr dstDescPtr, Rpp32f* rowRemapTable,
-                                           Rpp32f* colRemapTable, RpptDescPtr remapTableDescPtr,
-                                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                           RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus remap_bilinear_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
+                                     RpptDescPtr dstDescPtr, Rpp32f* rowRemapTable,
+                                     Rpp32f* colRemapTable, RpptDescPtr remapTableDescPtr,
+                                     RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                     RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
 
     omp_set_dynamic(0);
@@ -2141,11 +2141,11 @@ inline void remap_bilinear_f16_f16_host_impl(Rpp16f* srcPtrImage, RpptDescPtr sr
         }
     }
 }
-RppStatus remap_bilinear_f16_f16_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                                             RpptDescPtr dstDescPtr, Rpp32f* rowRemapTable,
-                                             Rpp32f* colRemapTable, RpptDescPtr remapTableDescPtr,
-                                             RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                             RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus remap_bilinear_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
+                                     RpptDescPtr dstDescPtr, Rpp32f* rowRemapTable,
+                                     Rpp32f* colRemapTable, RpptDescPtr remapTableDescPtr,
+                                     RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                     RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
 
     omp_set_dynamic(0);

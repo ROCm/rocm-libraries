@@ -126,11 +126,11 @@ inline void compute_gridmask_result_4_host(__m128* p, __m128 pMask) {
     p[0] = _mm_and_ps(p[0], pMask);
 }
 
-RppStatus gridmask_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                                     RpptDescPtr dstDescPtr, Rpp32u tileWidth, Rpp32f gridRatio,
-                                     Rpp32f gridAngle, RpptUintVector2D translateVector,
-                                     RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                     RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus gridmask_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
+                               RpptDescPtr dstDescPtr, Rpp32u tileWidth, Rpp32f gridRatio,
+                               Rpp32f gridAngle, RpptUintVector2D translateVector,
+                               RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                               RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
     omp_set_num_threads(handle.GetNumThreads());
@@ -514,11 +514,11 @@ RppStatus gridmask_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8
     return RPP_SUCCESS;
 }
 
-RppStatus gridmask_f32_f32_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                                       RpptDescPtr dstDescPtr, Rpp32u tileWidth, Rpp32f gridRatio,
-                                       Rpp32f gridAngle, RpptUintVector2D translateVector,
-                                       RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                       RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus gridmask_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
+                               RpptDescPtr dstDescPtr, Rpp32u tileWidth, Rpp32f gridRatio,
+                               Rpp32f gridAngle, RpptUintVector2D translateVector,
+                               RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                               RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
     omp_set_num_threads(handle.GetNumThreads());
@@ -884,11 +884,11 @@ RppStatus gridmask_f32_f32_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, R
     return RPP_SUCCESS;
 }
 
-RppStatus gridmask_f16_f16_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                                       RpptDescPtr dstDescPtr, Rpp32u tileWidth, Rpp32f gridRatio,
-                                       Rpp32f gridAngle, RpptUintVector2D translateVector,
-                                       RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                       RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus gridmask_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
+                               RpptDescPtr dstDescPtr, Rpp32u tileWidth, Rpp32f gridRatio,
+                               Rpp32f gridAngle, RpptUintVector2D translateVector,
+                               RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                               RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
     omp_set_num_threads(handle.GetNumThreads());
@@ -1380,11 +1380,11 @@ RppStatus gridmask_f16_f16_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, R
     return RPP_SUCCESS;
 }
 
-RppStatus gridmask_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                     RpptDescPtr dstDescPtr, Rpp32u tileWidth, Rpp32f gridRatio,
-                                     Rpp32f gridAngle, RpptUintVector2D translateVector,
-                                     RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                     RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus gridmask_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
+                               RpptDescPtr dstDescPtr, Rpp32u tileWidth, Rpp32f gridRatio,
+                               Rpp32f gridAngle, RpptUintVector2D translateVector,
+                               RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                               RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
     omp_set_num_threads(handle.GetNumThreads());

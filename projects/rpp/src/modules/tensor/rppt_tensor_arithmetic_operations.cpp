@@ -62,7 +62,7 @@ RppStatus rppt_fused_multiply_add_scalar(RppPtr_t srcPtr, RpptGenericDescPtr src
                  (dstGenericDescPtr->layout == RpptLayout::NDHWC))
             layoutParams = get_layout_params(srcGenericDescPtr->layout, srcGenericDescPtr->dims[4]);
 
-        return fused_multiply_add_scalar_f32_f32_host_tensor(
+        return fused_multiply_add_scalar_host_tensor(
             reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(srcPtr) +
                                       srcGenericDescPtr->offsetInBytes),
             srcGenericDescPtr,
@@ -113,13 +113,13 @@ RppStatus rppt_add_scalar(RppPtr_t srcPtr, RpptGenericDescPtr srcGenericDescPtr,
                  (dstGenericDescPtr->layout == RpptLayout::NDHWC))
             layoutParams = get_layout_params(srcGenericDescPtr->layout, srcGenericDescPtr->dims[4]);
 
-        return add_scalar_f32_f32_host_tensor(
-            reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(srcPtr) +
-                                      srcGenericDescPtr->offsetInBytes),
-            srcGenericDescPtr,
-            reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(dstPtr) +
-                                      dstGenericDescPtr->offsetInBytes),
-            dstGenericDescPtr, addTensor, roiGenericPtrSrc, roiType, layoutParams, handle);
+        return add_scalar_host_tensor(reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(srcPtr) +
+                                                                srcGenericDescPtr->offsetInBytes),
+                                      srcGenericDescPtr,
+                                      reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(dstPtr) +
+                                                                dstGenericDescPtr->offsetInBytes),
+                                      dstGenericDescPtr, addTensor, roiGenericPtrSrc, roiType,
+                                      layoutParams, handle);
     }
 #ifdef GPU_SUPPORT
     else if ((handleBackend == RppBackend::RPP_HIP_BACKEND) &&
@@ -164,7 +164,7 @@ RppStatus rppt_subtract_scalar(RppPtr_t srcPtr, RpptGenericDescPtr srcGenericDes
                  (dstGenericDescPtr->layout == RpptLayout::NDHWC))
             layoutParams = get_layout_params(srcGenericDescPtr->layout, srcGenericDescPtr->dims[4]);
 
-        return subtract_scalar_f32_f32_host_tensor(
+        return subtract_scalar_host_tensor(
             reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(srcPtr) +
                                       srcGenericDescPtr->offsetInBytes),
             srcGenericDescPtr,
@@ -215,7 +215,7 @@ RppStatus rppt_multiply_scalar(RppPtr_t srcPtr, RpptGenericDescPtr srcGenericDes
                  (dstGenericDescPtr->layout == RpptLayout::NDHWC))
             layoutParams = get_layout_params(srcGenericDescPtr->layout, srcGenericDescPtr->dims[4]);
 
-        return multiply_scalar_f32_f32_host_tensor(
+        return multiply_scalar_host_tensor(
             reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(srcPtr) +
                                       srcGenericDescPtr->offsetInBytes),
             srcGenericDescPtr,
@@ -375,11 +375,11 @@ RppStatus rppt_log1p(RppPtr_t srcPtr, RpptGenericDescPtr srcGenericDescPtr, RppP
     [[maybe_unused]] RppBackend handleBackend = handle.GetBackend();
 
     if (executionBackend == RppBackend::RPP_HOST_BACKEND) {
-        return log1p_i16_f32_host_tensor(
-            static_cast<Rpp16s*>(srcPtr) + srcGenericDescPtr->offsetInBytes, srcGenericDescPtr,
-            reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(dstPtr) +
-                                      dstGenericDescPtr->offsetInBytes),
-            dstGenericDescPtr, roiTensor, handle);
+        return log1p_host_tensor(static_cast<Rpp16s*>(srcPtr) + srcGenericDescPtr->offsetInBytes,
+                                 srcGenericDescPtr,
+                                 reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(dstPtr) +
+                                                           dstGenericDescPtr->offsetInBytes),
+                                 dstGenericDescPtr, roiTensor, handle);
     }
 #ifdef GPU_SUPPORT
     else if ((handleBackend == RppBackend::RPP_HIP_BACKEND) &&
@@ -411,7 +411,7 @@ RppStatus rppt_tensor_add_tensor(RppPtr_t srcPtr1, RppPtr_t srcPtr2,
     if (executionBackend == RppBackend::RPP_HOST_BACKEND) {
         if ((srcPtr1GenericDescPtr->dataType == RpptDataType::F32) &&
             (dstGenericDescPtr->dataType == RpptDataType::F32)) {
-            return tensor_binary_op_dispatch_f32_f32_host_tensor(
+            return tensor_binary_op_dispatch_host_tensor(
                 reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(srcPtr1) +
                                           srcPtr1GenericDescPtr->offsetInBytes),
                 reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(srcPtr2) +
@@ -596,7 +596,7 @@ RppStatus rppt_tensor_subtract_tensor(RppPtr_t srcPtr1, RppPtr_t srcPtr2,
     if (executionBackend == RppBackend::RPP_HOST_BACKEND) {
         if ((srcPtr1GenericDescPtr->dataType == RpptDataType::F32) &&
             (dstGenericDescPtr->dataType == RpptDataType::F32)) {
-            return tensor_binary_op_dispatch_f32_f32_host_tensor(
+            return tensor_binary_op_dispatch_host_tensor(
                 reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(srcPtr1) +
                                           srcPtr1GenericDescPtr->offsetInBytes),
                 reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(srcPtr2) +
@@ -781,7 +781,7 @@ RppStatus rppt_tensor_multiply_tensor(RppPtr_t srcPtr1, RppPtr_t srcPtr2,
     if (executionBackend == RppBackend::RPP_HOST_BACKEND) {
         if ((srcPtr1GenericDescPtr->dataType == RpptDataType::F32) &&
             (dstGenericDescPtr->dataType == RpptDataType::F32)) {
-            return tensor_binary_op_dispatch_f32_f32_host_tensor(
+            return tensor_binary_op_dispatch_host_tensor(
                 reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(srcPtr1) +
                                           srcPtr1GenericDescPtr->offsetInBytes),
                 reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(srcPtr2) +
@@ -964,7 +964,7 @@ RppStatus rppt_tensor_divide_tensor(RppPtr_t srcPtr1, RppPtr_t srcPtr2,
     if (executionBackend == RppBackend::RPP_HOST_BACKEND) {
         if ((srcPtr1GenericDescPtr->dataType == RpptDataType::F32) &&
             (dstGenericDescPtr->dataType == RpptDataType::F32)) {
-            return tensor_binary_op_dispatch_f32_f32_host_tensor(
+            return tensor_binary_op_dispatch_host_tensor(
                 reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(srcPtr1) +
                                           srcPtr1GenericDescPtr->offsetInBytes),
                 reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(srcPtr2) +

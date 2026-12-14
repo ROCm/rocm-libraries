@@ -469,12 +469,12 @@ void collapse_axis(Rpp32u* tensorDim, Rpp32u* axis, Rpp32u* length, Rpp32u* newA
     }
 }
 
-RppStatus normalize_f32_f32_host_tensor(Rpp32f* srcPtr, RpptGenericDescPtr srcGenericDescPtr,
-                                        Rpp32f* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
-                                        Rpp32u axisMask, Rpp32f* meanTensorPtr,
-                                        Rpp32f* stdDevTensorPtr, Rpp8u computeMeanStddev,
-                                        Rpp32f scale, Rpp32f shift, Rpp32u* roiTensor,
-                                        RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus normalize_host_tensor(Rpp32f* srcPtr, RpptGenericDescPtr srcGenericDescPtr,
+                                Rpp32f* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
+                                Rpp32u axisMask, Rpp32f* meanTensorPtr, Rpp32f* stdDevTensorPtr,
+                                Rpp8u computeMeanStddev, Rpp32f scale, Rpp32f shift,
+                                Rpp32u* roiTensor, RppLayoutParams layoutParams,
+                                rpp::Handle& handle) {
     Rpp32u tensorDims = srcGenericDescPtr->numDims - 1;
     Rpp32u batchSize = dstGenericDescPtr->dims[0];
 

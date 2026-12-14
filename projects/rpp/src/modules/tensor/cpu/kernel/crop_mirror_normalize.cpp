@@ -452,12 +452,11 @@ static inline void crop_mirror_normalize_u8_u8_host_impl(
     }
 }
 
-RppStatus crop_mirror_normalize_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr,
-                                                  Rpp8u* dstPtr, RpptDescPtr dstDescPtr,
-                                                  Rpp32f* offsetTensor, Rpp32f* multiplierTensor,
-                                                  Rpp32u* mirrorTensor, RpptROIPtr roiTensorPtrSrc,
-                                                  RpptRoiType roiType, RppLayoutParams layoutParams,
-                                                  rpp::Handle& handle) {
+RppStatus crop_mirror_normalize_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
+                                            RpptDescPtr dstDescPtr, Rpp32f* offsetTensor,
+                                            Rpp32f* multiplierTensor, Rpp32u* mirrorTensor,
+                                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                            RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
 #pragma omp parallel for if (dstDescPtr->n > 1) num_threads(handle.GetNumThreads())
@@ -861,13 +860,11 @@ static inline void crop_mirror_normalize_f32_f32_host_impl(
     }
 }
 
-RppStatus crop_mirror_normalize_f32_f32_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr,
-                                                    Rpp32f* dstPtr, RpptDescPtr dstDescPtr,
-                                                    Rpp32f* offsetTensor, Rpp32f* multiplierTensor,
-                                                    Rpp32u* mirrorTensor,
-                                                    RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                                    RppLayoutParams layoutParams,
-                                                    rpp::Handle& handle) {
+RppStatus crop_mirror_normalize_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
+                                            RpptDescPtr dstDescPtr, Rpp32f* offsetTensor,
+                                            Rpp32f* multiplierTensor, Rpp32u* mirrorTensor,
+                                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                            RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
 #pragma omp parallel for if (dstDescPtr->n > 1) num_threads(handle.GetNumThreads())
@@ -1298,13 +1295,11 @@ static inline void crop_mirror_normalize_f16_f16_host_impl(
     }
 }
 
-RppStatus crop_mirror_normalize_f16_f16_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr,
-                                                    Rpp16f* dstPtr, RpptDescPtr dstDescPtr,
-                                                    Rpp32f* offsetTensor, Rpp32f* multiplierTensor,
-                                                    Rpp32u* mirrorTensor,
-                                                    RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                                    RppLayoutParams layoutParams,
-                                                    rpp::Handle& handle) {
+RppStatus crop_mirror_normalize_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
+                                            RpptDescPtr dstDescPtr, Rpp32f* offsetTensor,
+                                            Rpp32f* multiplierTensor, Rpp32u* mirrorTensor,
+                                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                            RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
 #pragma omp parallel for if (dstDescPtr->n > 1) num_threads(handle.GetNumThreads())
@@ -1730,12 +1725,11 @@ static inline void crop_mirror_normalize_i8_i8_host_impl(
     }
 }
 
-RppStatus crop_mirror_normalize_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr,
-                                                  Rpp8s* dstPtr, RpptDescPtr dstDescPtr,
-                                                  Rpp32f* offsetTensor, Rpp32f* multiplierTensor,
-                                                  Rpp32u* mirrorTensor, RpptROIPtr roiTensorPtrSrc,
-                                                  RpptRoiType roiType, RppLayoutParams layoutParams,
-                                                  rpp::Handle& handle) {
+RppStatus crop_mirror_normalize_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
+                                            RpptDescPtr dstDescPtr, Rpp32f* offsetTensor,
+                                            Rpp32f* multiplierTensor, Rpp32u* mirrorTensor,
+                                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                            RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
 #pragma omp parallel for if (dstDescPtr->n > 1) num_threads(handle.GetNumThreads())
@@ -2157,13 +2151,11 @@ static inline void crop_mirror_normalize_u8_f32_host_impl(
     }
 }
 
-RppStatus crop_mirror_normalize_u8_f32_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr,
-                                                   Rpp32f* dstPtr, RpptDescPtr dstDescPtr,
-                                                   Rpp32f* offsetTensor, Rpp32f* multiplierTensor,
-                                                   Rpp32u* mirrorTensor, RpptROIPtr roiTensorPtrSrc,
-                                                   RpptRoiType roiType,
-                                                   RppLayoutParams layoutParams,
-                                                   rpp::Handle& handle) {
+RppStatus crop_mirror_normalize_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
+                                            RpptDescPtr dstDescPtr, Rpp32f* offsetTensor,
+                                            Rpp32f* multiplierTensor, Rpp32u* mirrorTensor,
+                                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                            RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
 #pragma omp parallel for if (dstDescPtr->n > 1) num_threads(handle.GetNumThreads())
@@ -2611,13 +2603,11 @@ static inline void crop_mirror_normalize_u8_f16_host_impl(
     }
 }
 
-RppStatus crop_mirror_normalize_u8_f16_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr,
-                                                   Rpp16f* dstPtr, RpptDescPtr dstDescPtr,
-                                                   Rpp32f* offsetTensor, Rpp32f* multiplierTensor,
-                                                   Rpp32u* mirrorTensor, RpptROIPtr roiTensorPtrSrc,
-                                                   RpptRoiType roiType,
-                                                   RppLayoutParams layoutParams,
-                                                   rpp::Handle& handle) {
+RppStatus crop_mirror_normalize_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
+                                            RpptDescPtr dstDescPtr, Rpp32f* offsetTensor,
+                                            Rpp32f* multiplierTensor, Rpp32u* mirrorTensor,
+                                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                            RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
 #pragma omp parallel for if (dstDescPtr->n > 1) num_threads(handle.GetNumThreads())

@@ -86,11 +86,11 @@ inline void create_rain_layer(T* rainLayer, Rpp32f rainPercentage, RpptDescPtr s
     }
 }
 
-RppStatus rain_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                                 RpptDescPtr dstDescPtr, Rpp32f rainPercentage, Rpp32u rainWidth,
-                                 Rpp32u rainHeight, Rpp32f slantAngle, Rpp32f* alphaValues,
-                                 RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                 RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus rain_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
+                           RpptDescPtr dstDescPtr, Rpp32f rainPercentage, Rpp32u rainWidth,
+                           Rpp32u rainHeight, Rpp32f slantAngle, Rpp32f* alphaValues,
+                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                           RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     Rpp8u* rainLayer = reinterpret_cast<Rpp8u*>(handle.GetInitHandle()->mem.mcpu.scratchBufferHost);
     std::memset(rainLayer, 0, srcDescPtr->w * srcDescPtr->h * sizeof(Rpp8u));
@@ -383,11 +383,11 @@ RppStatus rain_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* d
     return RPP_SUCCESS;
 }
 
-RppStatus rain_f32_f32_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                                   RpptDescPtr dstDescPtr, Rpp32f rainPercentage, Rpp32u rainWidth,
-                                   Rpp32u rainHeight, Rpp32f slantAngle, Rpp32f* alphaValues,
-                                   RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                   RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus rain_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
+                           RpptDescPtr dstDescPtr, Rpp32f rainPercentage, Rpp32u rainWidth,
+                           Rpp32u rainHeight, Rpp32f slantAngle, Rpp32f* alphaValues,
+                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                           RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     Rpp32f* rainLayer = handle.GetInitHandle()->mem.mcpu.scratchBufferHost;
     std::memset(rainLayer, 0, srcDescPtr->w * srcDescPtr->h * sizeof(Rpp32f));
@@ -670,11 +670,11 @@ RppStatus rain_f32_f32_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32
     return RPP_SUCCESS;
 }
 
-RppStatus rain_f16_f16_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                                   RpptDescPtr dstDescPtr, Rpp32f rainPercentage, Rpp32u rainWidth,
-                                   Rpp32u rainHeight, Rpp32f slantAngle, Rpp32f* alphaValues,
-                                   RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                   RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus rain_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
+                           RpptDescPtr dstDescPtr, Rpp32f rainPercentage, Rpp32u rainWidth,
+                           Rpp32u rainHeight, Rpp32f slantAngle, Rpp32f* alphaValues,
+                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                           RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     Rpp16f* rainLayer =
         reinterpret_cast<Rpp16f*>(handle.GetInitHandle()->mem.mcpu.scratchBufferHost);
@@ -958,11 +958,11 @@ RppStatus rain_f16_f16_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16
     return RPP_SUCCESS;
 }
 
-RppStatus rain_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                 RpptDescPtr dstDescPtr, Rpp32f rainPercentage, Rpp32u rainWidth,
-                                 Rpp32u rainHeight, Rpp32f slantAngle, Rpp32f* alphaValues,
-                                 RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                 RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus rain_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
+                           RpptDescPtr dstDescPtr, Rpp32f rainPercentage, Rpp32u rainWidth,
+                           Rpp32u rainHeight, Rpp32f slantAngle, Rpp32f* alphaValues,
+                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                           RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     Rpp8s* rainLayer = reinterpret_cast<Rpp8s*>(handle.GetInitHandle()->mem.mcpu.scratchBufferHost);
     std::memset(rainLayer, 0x81, srcDescPtr->w * srcDescPtr->h * sizeof(Rpp8s));

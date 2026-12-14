@@ -29,11 +29,11 @@ inline void compute_add_16_host(__m256* p, __m256* pAddParam) {
     p[1] = _mm256_add_ps(p[1], pAddParam[0]);  // add adjustment
 }
 
-RppStatus add_scalar_f32_f32_host_tensor(Rpp32f* srcPtr, RpptGenericDescPtr srcGenericDescPtr,
-                                         Rpp32f* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
-                                         Rpp32f* addTensor, RpptROI3DPtr roiGenericPtrSrc,
-                                         RpptRoi3DType roiType, RppLayoutParams layoutParams,
-                                         rpp::Handle& handle) {
+RppStatus add_scalar_host_tensor(Rpp32f* srcPtr, RpptGenericDescPtr srcGenericDescPtr,
+                                 Rpp32f* dstPtr, RpptGenericDescPtr dstGenericDescPtr,
+                                 Rpp32f* addTensor, RpptROI3DPtr roiGenericPtrSrc,
+                                 RpptRoi3DType roiType, RppLayoutParams layoutParams,
+                                 rpp::Handle& handle) {
     RpptROI3D roiDefault;
     if (srcGenericDescPtr->layout == RpptLayout::NCDHW)
         roiDefault = rpp_make_roi3d_xyzwhd_full((Rpp32s)srcGenericDescPtr->dims[4],

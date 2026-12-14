@@ -815,10 +815,10 @@ static inline RppStatus resize_nn_u8_u8_host_impl(Rpp8u* srcPtrImage, RpptDescPt
     return RPP_SUCCESS;
 }
 
-RppStatus resize_nn_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                                      RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
-                                      RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                      RppLayoutParams srcLayoutParams, rpp::Handle& handle) {
+RppStatus resize_nn_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
+                                RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
+                                RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                RppLayoutParams srcLayoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
 
     omp_set_dynamic(0);
@@ -1038,10 +1038,10 @@ static inline RppStatus resize_nn_f32_f32_host_impl(Rpp32f* srcPtrImage, RpptDes
     return RPP_SUCCESS;
 }
 
-RppStatus resize_nn_f32_f32_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                                        RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
-                                        RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                        RppLayoutParams srcLayoutParams, rpp::Handle& handle) {
+RppStatus resize_nn_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
+                                RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
+                                RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                RppLayoutParams srcLayoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
 
     omp_set_dynamic(0);
@@ -1274,10 +1274,10 @@ static inline RppStatus resize_nn_i8_i8_host_impl(Rpp8s* srcPtrImage, RpptDescPt
     return RPP_SUCCESS;
 }
 
-RppStatus resize_nn_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                      RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
-                                      RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                      RppLayoutParams srcLayoutParams, rpp::Handle& handle) {
+RppStatus resize_nn_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
+                                RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
+                                RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                RppLayoutParams srcLayoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
 
     omp_set_dynamic(0);
@@ -1381,10 +1381,10 @@ static inline RppStatus resize_nn_f16_f16_host_impl(Rpp16f* srcPtrImage, RpptDes
     return RPP_SUCCESS;
 }
 
-RppStatus resize_nn_f16_f16_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                                        RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
-                                        RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                        RppLayoutParams srcLayoutParams, rpp::Handle& handle) {
+RppStatus resize_nn_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
+                                RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
+                                RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                RppLayoutParams srcLayoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
 
     omp_set_dynamic(0);
@@ -1407,10 +1407,10 @@ RppStatus resize_nn_f16_f16_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, 
 
 // -------------------- Single Image Processing --------------------
 
-RppStatus resize_nn_u8_u8_host_single_image(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                                            RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
-                                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                            RppLayoutParams srcLayoutParams, rpp::Handle& handle) {
+RppStatus resize_nn_host_single_image(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
+                                      RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
+                                      RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                      RppLayoutParams srcLayoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     RpptROI roi;
     compute_roi_validation_host(roiTensorPtrSrc, &roi, &roiDefault, roiType);
@@ -1419,12 +1419,10 @@ RppStatus resize_nn_u8_u8_host_single_image(Rpp8u* srcPtr, RpptDescPtr srcDescPt
                                      srcLayoutParams, intraThreads);
 }
 
-RppStatus resize_nn_f32_f32_host_single_image(Rpp32f* srcPtr, RpptDescPtr srcDescPtr,
-                                              Rpp32f* dstPtr, RpptDescPtr dstDescPtr,
-                                              RpptImagePatchPtr dstImgSize,
-                                              RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                              RppLayoutParams srcLayoutParams,
-                                              rpp::Handle& handle) {
+RppStatus resize_nn_host_single_image(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
+                                      RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
+                                      RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                      RppLayoutParams srcLayoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     RpptROI roi;
     compute_roi_validation_host(roiTensorPtrSrc, &roi, &roiDefault, roiType);
@@ -1433,10 +1431,10 @@ RppStatus resize_nn_f32_f32_host_single_image(Rpp32f* srcPtr, RpptDescPtr srcDes
                                        srcLayoutParams, intraThreads);
 }
 
-RppStatus resize_nn_i8_i8_host_single_image(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                            RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
-                                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                            RppLayoutParams srcLayoutParams, rpp::Handle& handle) {
+RppStatus resize_nn_host_single_image(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
+                                      RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
+                                      RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                      RppLayoutParams srcLayoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     RpptROI roi;
     compute_roi_validation_host(roiTensorPtrSrc, &roi, &roiDefault, roiType);
@@ -1445,12 +1443,10 @@ RppStatus resize_nn_i8_i8_host_single_image(Rpp8s* srcPtr, RpptDescPtr srcDescPt
                                      srcLayoutParams, intraThreads);
 }
 
-RppStatus resize_nn_f16_f16_host_single_image(Rpp16f* srcPtr, RpptDescPtr srcDescPtr,
-                                              Rpp16f* dstPtr, RpptDescPtr dstDescPtr,
-                                              RpptImagePatchPtr dstImgSize,
-                                              RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                              RppLayoutParams srcLayoutParams,
-                                              rpp::Handle& handle) {
+RppStatus resize_nn_host_single_image(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
+                                      RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
+                                      RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                      RppLayoutParams srcLayoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     RpptROI roi;
     compute_roi_validation_host(roiTensorPtrSrc, &roi, &roiDefault, roiType);
@@ -1765,10 +1761,10 @@ static inline RppStatus resize_bilinear_u8_u8_host_impl(Rpp8u* srcPtrImage, Rppt
     return RPP_SUCCESS;
 }
 
-RppStatus resize_bilinear_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                                            RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
-                                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                            RppLayoutParams srcLayoutParams, rpp::Handle& handle) {
+RppStatus resize_bilinear_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
+                                      RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
+                                      RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                      RppLayoutParams srcLayoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
 
     omp_set_dynamic(0);
@@ -1788,12 +1784,10 @@ RppStatus resize_bilinear_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPt
     return RPP_SUCCESS;
 }
 
-RppStatus resize_bilinear_u8_u8_host_single_image(Rpp8u* srcPtr, RpptDescPtr srcDescPtr,
-                                                  Rpp8u* dstPtr, RpptDescPtr dstDescPtr,
-                                                  RpptImagePatchPtr dstImgSize,
-                                                  RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                                  RppLayoutParams srcLayoutParams,
-                                                  rpp::Handle& handle) {
+RppStatus resize_bilinear_host_single_image(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
+                                            RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
+                                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                            RppLayoutParams srcLayoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     RpptROI roi;
     compute_roi_validation_host(roiTensorPtrSrc, &roi, &roiDefault, roiType);
@@ -2099,12 +2093,10 @@ static inline RppStatus resize_bilinear_f32_f32_host_impl(
     return RPP_SUCCESS;
 }
 
-RppStatus resize_bilinear_f32_f32_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr,
-                                              Rpp32f* dstPtr, RpptDescPtr dstDescPtr,
-                                              RpptImagePatchPtr dstImgSize,
-                                              RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                              RppLayoutParams srcLayoutParams,
-                                              rpp::Handle& handle) {
+RppStatus resize_bilinear_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
+                                      RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
+                                      RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                      RppLayoutParams srcLayoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
 #pragma omp parallel for if (dstDescPtr->n > 1) num_threads(handle.GetNumThreads())
@@ -2123,12 +2115,10 @@ RppStatus resize_bilinear_f32_f32_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDes
     return RPP_SUCCESS;
 }
 
-RppStatus resize_bilinear_f32_f32_host_single_image(Rpp32f* srcPtr, RpptDescPtr srcDescPtr,
-                                                    Rpp32f* dstPtr, RpptDescPtr dstDescPtr,
-                                                    RpptImagePatchPtr dstImgSize,
-                                                    RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                                    RppLayoutParams srcLayoutParams,
-                                                    rpp::Handle& handle) {
+RppStatus resize_bilinear_host_single_image(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
+                                            RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
+                                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                            RppLayoutParams srcLayoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     RpptROI roi;
     compute_roi_validation_host(roiTensorPtrSrc, &roi, &roiDefault, roiType);
@@ -2438,12 +2428,10 @@ static inline RppStatus resize_bilinear_f16_f16_host_impl(
     return RPP_SUCCESS;
 }
 
-RppStatus resize_bilinear_f16_f16_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr,
-                                              Rpp16f* dstPtr, RpptDescPtr dstDescPtr,
-                                              RpptImagePatchPtr dstImgSize,
-                                              RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                              RppLayoutParams srcLayoutParams,
-                                              rpp::Handle& handle) {
+RppStatus resize_bilinear_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
+                                      RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
+                                      RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                      RppLayoutParams srcLayoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
 #pragma omp parallel for if (dstDescPtr->n > 1) num_threads(handle.GetNumThreads())
@@ -2462,12 +2450,10 @@ RppStatus resize_bilinear_f16_f16_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDes
     return RPP_SUCCESS;
 }
 
-RppStatus resize_bilinear_f16_f16_host_single_image(Rpp16f* srcPtr, RpptDescPtr srcDescPtr,
-                                                    Rpp16f* dstPtr, RpptDescPtr dstDescPtr,
-                                                    RpptImagePatchPtr dstImgSize,
-                                                    RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                                    RppLayoutParams srcLayoutParams,
-                                                    rpp::Handle& handle) {
+RppStatus resize_bilinear_host_single_image(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
+                                            RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
+                                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                            RppLayoutParams srcLayoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     RpptROI roi;
     compute_roi_validation_host(roiTensorPtrSrc, &roi, &roiDefault, roiType);
@@ -2778,10 +2764,10 @@ static inline RppStatus resize_bilinear_i8_i8_host_impl(Rpp8s* srcPtrImage, Rppt
     return RPP_SUCCESS;
 }
 
-RppStatus resize_bilinear_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                            RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
-                                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                            RppLayoutParams srcLayoutParams, rpp::Handle& handle) {
+RppStatus resize_bilinear_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
+                                      RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
+                                      RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                      RppLayoutParams srcLayoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
 #pragma omp parallel for if (dstDescPtr->n > 1) num_threads(handle.GetNumThreads())
@@ -2800,12 +2786,10 @@ RppStatus resize_bilinear_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPt
     return RPP_SUCCESS;
 }
 
-RppStatus resize_bilinear_i8_i8_host_single_image(Rpp8s* srcPtr, RpptDescPtr srcDescPtr,
-                                                  Rpp8s* dstPtr, RpptDescPtr dstDescPtr,
-                                                  RpptImagePatchPtr dstImgSize,
-                                                  RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                                  RppLayoutParams srcLayoutParams,
-                                                  rpp::Handle& handle) {
+RppStatus resize_bilinear_host_single_image(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
+                                            RpptDescPtr dstDescPtr, RpptImagePatchPtr dstImgSize,
+                                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                            RppLayoutParams srcLayoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     RpptROI roi;
     compute_roi_validation_host(roiTensorPtrSrc, &roi, &roiDefault, roiType);

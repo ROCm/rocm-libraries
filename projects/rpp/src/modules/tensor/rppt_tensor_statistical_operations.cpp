@@ -68,23 +68,23 @@ RppStatus rppt_tensor_sum(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t tens
     if (executionBackend == RppBackend::RPP_HOST_BACKEND) {
         RppLayoutParams layoutParams = get_layout_params(srcDescPtr->layout, srcDescPtr->c);
         if (srcDescPtr->dataType == RpptDataType::U8) {
-            return tensor_sum_u8_u64_host(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes,
-                                          srcDescPtr, static_cast<Rpp64u*>(tensorSumArr),
-                                          roiTensorPtrSrc, roiType, layoutParams);
+            return tensor_sum_host(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes,
+                                   srcDescPtr, static_cast<Rpp64u*>(tensorSumArr), roiTensorPtrSrc,
+                                   roiType, layoutParams);
         } else if (srcDescPtr->dataType == RpptDataType::F16) {
-            return tensor_sum_f16_f32_host(
+            return tensor_sum_host(
                 reinterpret_cast<Rpp16f*>(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes),
                 srcDescPtr, static_cast<Rpp32f*>(tensorSumArr), roiTensorPtrSrc, roiType,
                 layoutParams);
         } else if (srcDescPtr->dataType == RpptDataType::F32) {
-            return tensor_sum_f32_f32_host(
+            return tensor_sum_host(
                 reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes),
                 srcDescPtr, static_cast<Rpp32f*>(tensorSumArr), roiTensorPtrSrc, roiType,
                 layoutParams);
         } else if (srcDescPtr->dataType == RpptDataType::I8) {
-            return tensor_sum_i8_i64_host(static_cast<Rpp8s*>(srcPtr) + srcDescPtr->offsetInBytes,
-                                          srcDescPtr, static_cast<Rpp64s*>(tensorSumArr),
-                                          roiTensorPtrSrc, roiType, layoutParams);
+            return tensor_sum_host(static_cast<Rpp8s*>(srcPtr) + srcDescPtr->offsetInBytes,
+                                   srcDescPtr, static_cast<Rpp64s*>(tensorSumArr), roiTensorPtrSrc,
+                                   roiType, layoutParams);
         } else {
             return RPP_ERROR_INVALID_SRC_DATATYPE;
         }
@@ -135,23 +135,23 @@ RppStatus rppt_tensor_min(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t minA
     if (executionBackend == RppBackend::RPP_HOST_BACKEND) {
         RppLayoutParams layoutParams = get_layout_params(srcDescPtr->layout, srcDescPtr->c);
         if (srcDescPtr->dataType == RpptDataType::U8) {
-            return tensor_min_u8_u8_host(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes,
-                                         srcDescPtr, static_cast<Rpp8u*>(minArr), minArrLength,
-                                         roiTensorPtrSrc, roiType, layoutParams);
+            return tensor_min_host(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes,
+                                   srcDescPtr, static_cast<Rpp8u*>(minArr), minArrLength,
+                                   roiTensorPtrSrc, roiType, layoutParams);
         } else if (srcDescPtr->dataType == RpptDataType::F16) {
-            return tensor_min_f16_f16_host(
+            return tensor_min_host(
                 reinterpret_cast<Rpp16f*>(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes),
                 srcDescPtr, static_cast<Rpp16f*>(minArr), minArrLength, roiTensorPtrSrc, roiType,
                 layoutParams);
         } else if (srcDescPtr->dataType == RpptDataType::F32) {
-            return tensor_min_f32_f32_host(
+            return tensor_min_host(
                 reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes),
                 srcDescPtr, static_cast<Rpp32f*>(minArr), minArrLength, roiTensorPtrSrc, roiType,
                 layoutParams);
         } else if (srcDescPtr->dataType == RpptDataType::I8) {
-            return tensor_min_i8_i8_host(static_cast<Rpp8s*>(srcPtr) + srcDescPtr->offsetInBytes,
-                                         srcDescPtr, static_cast<Rpp8s*>(minArr), minArrLength,
-                                         roiTensorPtrSrc, roiType, layoutParams);
+            return tensor_min_host(static_cast<Rpp8s*>(srcPtr) + srcDescPtr->offsetInBytes,
+                                   srcDescPtr, static_cast<Rpp8s*>(minArr), minArrLength,
+                                   roiTensorPtrSrc, roiType, layoutParams);
         } else {
             return RPP_ERROR_INVALID_SRC_DATATYPE;
         }
@@ -202,23 +202,23 @@ RppStatus rppt_tensor_max(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t maxA
     if (executionBackend == RppBackend::RPP_HOST_BACKEND) {
         RppLayoutParams layoutParams = get_layout_params(srcDescPtr->layout, srcDescPtr->c);
         if (srcDescPtr->dataType == RpptDataType::U8) {
-            return tensor_max_u8_u8_host(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes,
-                                         srcDescPtr, static_cast<Rpp8u*>(maxArr), maxArrLength,
-                                         roiTensorPtrSrc, roiType, layoutParams);
+            return tensor_max_host(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes,
+                                   srcDescPtr, static_cast<Rpp8u*>(maxArr), maxArrLength,
+                                   roiTensorPtrSrc, roiType, layoutParams);
         } else if (srcDescPtr->dataType == RpptDataType::F16) {
-            return tensor_max_f16_f16_host(
+            return tensor_max_host(
                 reinterpret_cast<Rpp16f*>(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes),
                 srcDescPtr, static_cast<Rpp16f*>(maxArr), maxArrLength, roiTensorPtrSrc, roiType,
                 layoutParams);
         } else if (srcDescPtr->dataType == RpptDataType::F32) {
-            return tensor_max_f32_f32_host(
+            return tensor_max_host(
                 reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes),
                 srcDescPtr, static_cast<Rpp32f*>(maxArr), maxArrLength, roiTensorPtrSrc, roiType,
                 layoutParams);
         } else if (srcDescPtr->dataType == RpptDataType::I8) {
-            return tensor_max_i8_i8_host(static_cast<Rpp8s*>(srcPtr) + srcDescPtr->offsetInBytes,
-                                         srcDescPtr, static_cast<Rpp8s*>(maxArr), maxArrLength,
-                                         roiTensorPtrSrc, roiType, layoutParams);
+            return tensor_max_host(static_cast<Rpp8s*>(srcPtr) + srcDescPtr->offsetInBytes,
+                                   srcDescPtr, static_cast<Rpp8s*>(maxArr), maxArrLength,
+                                   roiTensorPtrSrc, roiType, layoutParams);
         } else {
             return RPP_ERROR_INVALID_SRC_DATATYPE;
         }
@@ -294,7 +294,7 @@ RppStatus rppt_normalize(RppPtr_t srcPtr, RpptGenericDescPtr srcGenericDescPtr, 
                 shift, roiTensor, layoutParams, handle);
         } else if ((srcGenericDescPtr->dataType == RpptDataType::F32) &&
                    (dstGenericDescPtr->dataType == RpptDataType::F32)) {
-            return normalize_f32_f32_host_tensor(
+            return normalize_host_tensor(
                 reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(srcPtr) +
                                           srcGenericDescPtr->offsetInBytes),
                 srcGenericDescPtr,
@@ -391,23 +391,23 @@ RppStatus rppt_tensor_mean(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t ten
     if (executionBackend == RppBackend::RPP_HOST_BACKEND) {
         RppLayoutParams layoutParams = get_layout_params(srcDescPtr->layout, srcDescPtr->c);
         if (srcDescPtr->dataType == RpptDataType::U8) {
-            return tensor_mean_u8_f32_host(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes,
-                                           srcDescPtr, static_cast<Rpp32f*>(tensorMeanArr),
-                                           roiTensorPtrSrc, roiType, layoutParams, handle);
+            return tensor_mean_host(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes,
+                                    srcDescPtr, static_cast<Rpp32f*>(tensorMeanArr),
+                                    roiTensorPtrSrc, roiType, layoutParams, handle);
         } else if (srcDescPtr->dataType == RpptDataType::F16) {
-            return tensor_mean_f16_f32_host(
+            return tensor_mean_host(
                 reinterpret_cast<Rpp16f*>(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes),
                 srcDescPtr, static_cast<Rpp32f*>(tensorMeanArr), roiTensorPtrSrc, roiType,
                 layoutParams, handle);
         } else if (srcDescPtr->dataType == RpptDataType::F32) {
-            return tensor_mean_f32_f32_host(
+            return tensor_mean_host(
                 reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes),
                 srcDescPtr, static_cast<Rpp32f*>(tensorMeanArr), roiTensorPtrSrc, roiType,
                 layoutParams, handle);
         } else if (srcDescPtr->dataType == RpptDataType::I8) {
-            return tensor_mean_i8_f32_host(static_cast<Rpp8s*>(srcPtr) + srcDescPtr->offsetInBytes,
-                                           srcDescPtr, static_cast<Rpp32f*>(tensorMeanArr),
-                                           roiTensorPtrSrc, roiType, layoutParams, handle);
+            return tensor_mean_host(static_cast<Rpp8s*>(srcPtr) + srcDescPtr->offsetInBytes,
+                                    srcDescPtr, static_cast<Rpp32f*>(tensorMeanArr),
+                                    roiTensorPtrSrc, roiType, layoutParams, handle);
         } else {
             return RPP_ERROR_INVALID_SRC_DATATYPE;
         }
@@ -474,25 +474,23 @@ RppStatus rppt_tensor_stddev(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t t
     if (executionBackend == RppBackend::RPP_HOST_BACKEND) {
         RppLayoutParams layoutParams = get_layout_params(srcDescPtr->layout, srcDescPtr->c);
         if (srcDescPtr->dataType == RpptDataType::U8) {
-            return tensor_stddev_u8_f32_host(
-                static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                static_cast<Rpp32f*>(tensorStddevArr), meanTensor, roiTensorPtrSrc, roiType,
-                layoutParams, handle);
+            return tensor_stddev_host(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes,
+                                      srcDescPtr, static_cast<Rpp32f*>(tensorStddevArr), meanTensor,
+                                      roiTensorPtrSrc, roiType, layoutParams, handle);
         } else if (srcDescPtr->dataType == RpptDataType::F16) {
-            return tensor_stddev_f16_f32_host(
+            return tensor_stddev_host(
                 reinterpret_cast<Rpp16f*>(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes),
                 srcDescPtr, static_cast<Rpp32f*>(tensorStddevArr), meanTensor, roiTensorPtrSrc,
                 roiType, layoutParams, handle);
         } else if (srcDescPtr->dataType == RpptDataType::F32) {
-            return tensor_stddev_f32_f32_host(
+            return tensor_stddev_host(
                 reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes),
                 srcDescPtr, static_cast<Rpp32f*>(tensorStddevArr), meanTensor, roiTensorPtrSrc,
                 roiType, layoutParams, handle);
         } else if (srcDescPtr->dataType == RpptDataType::I8) {
-            return tensor_stddev_i8_f32_host(
-                static_cast<Rpp8s*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                static_cast<Rpp32f*>(tensorStddevArr), meanTensor, roiTensorPtrSrc, roiType,
-                layoutParams, handle);
+            return tensor_stddev_host(static_cast<Rpp8s*>(srcPtr) + srcDescPtr->offsetInBytes,
+                                      srcDescPtr, static_cast<Rpp32f*>(tensorStddevArr), meanTensor,
+                                      roiTensorPtrSrc, roiType, layoutParams, handle);
         } else {
             return RPP_ERROR_INVALID_SRC_DATATYPE;
         }

@@ -42,13 +42,12 @@ inline void compute_water_src_loc(Rpp32f dstY, Rpp32f dstX, Rpp32f& srcY, Rpp32f
     srcX = dstX + amplX * sinFactor;
 }
 
-RppStatus water_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                                  RpptDescPtr dstDescPtr, Rpp32f* amplitudeXTensor,
-                                  Rpp32f* amplitudeYTensor, Rpp32f* frequencyXTensor,
-                                  Rpp32f* frequencyYTensor, Rpp32f* phaseXTensor,
-                                  Rpp32f* phaseYTensor, RpptROIPtr roiTensorPtrSrc,
-                                  RpptRoiType roiType, RppLayoutParams layoutParams,
-                                  rpp::Handle& handle) {
+RppStatus water_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
+                            RpptDescPtr dstDescPtr, Rpp32f* amplitudeXTensor,
+                            Rpp32f* amplitudeYTensor, Rpp32f* frequencyXTensor,
+                            Rpp32f* frequencyYTensor, Rpp32f* phaseXTensor, Rpp32f* phaseYTensor,
+                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                            RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full(static_cast<Rpp32s>(srcDescPtr->w),
                                                 static_cast<Rpp32s>(srcDescPtr->h));
     omp_set_dynamic(0);
@@ -319,13 +318,12 @@ RppStatus water_u8_u8_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* 
     return RPP_SUCCESS;
 }
 
-RppStatus water_f32_f32_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                                    RpptDescPtr dstDescPtr, Rpp32f* amplitudeXTensor,
-                                    Rpp32f* amplitudeYTensor, Rpp32f* frequencyXTensor,
-                                    Rpp32f* frequencyYTensor, Rpp32f* phaseXTensor,
-                                    Rpp32f* phaseYTensor, RpptROIPtr roiTensorPtrSrc,
-                                    RpptRoiType roiType, RppLayoutParams layoutParams,
-                                    rpp::Handle& handle) {
+RppStatus water_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
+                            RpptDescPtr dstDescPtr, Rpp32f* amplitudeXTensor,
+                            Rpp32f* amplitudeYTensor, Rpp32f* frequencyXTensor,
+                            Rpp32f* frequencyYTensor, Rpp32f* phaseXTensor, Rpp32f* phaseYTensor,
+                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                            RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full(static_cast<Rpp32s>(srcDescPtr->w),
                                                 static_cast<Rpp32s>(srcDescPtr->h));
     omp_set_dynamic(0);
@@ -596,13 +594,12 @@ RppStatus water_f32_f32_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp3
     return RPP_SUCCESS;
 }
 
-RppStatus water_f16_f16_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                                    RpptDescPtr dstDescPtr, Rpp32f* amplitudeXTensor,
-                                    Rpp32f* amplitudeYTensor, Rpp32f* frequencyXTensor,
-                                    Rpp32f* frequencyYTensor, Rpp32f* phaseXTensor,
-                                    Rpp32f* phaseYTensor, RpptROIPtr roiTensorPtrSrc,
-                                    RpptRoiType roiType, RppLayoutParams layoutParams,
-                                    rpp::Handle& handle) {
+RppStatus water_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
+                            RpptDescPtr dstDescPtr, Rpp32f* amplitudeXTensor,
+                            Rpp32f* amplitudeYTensor, Rpp32f* frequencyXTensor,
+                            Rpp32f* frequencyYTensor, Rpp32f* phaseXTensor, Rpp32f* phaseYTensor,
+                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                            RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full(static_cast<Rpp32s>(srcDescPtr->w),
                                                 static_cast<Rpp32s>(srcDescPtr->h));
     omp_set_dynamic(0);
@@ -752,13 +749,12 @@ RppStatus water_f16_f16_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp1
     return RPP_SUCCESS;
 }
 
-RppStatus water_i8_i8_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                  RpptDescPtr dstDescPtr, Rpp32f* amplitudeXTensor,
-                                  Rpp32f* amplitudeYTensor, Rpp32f* frequencyXTensor,
-                                  Rpp32f* frequencyYTensor, Rpp32f* phaseXTensor,
-                                  Rpp32f* phaseYTensor, RpptROIPtr roiTensorPtrSrc,
-                                  RpptRoiType roiType, RppLayoutParams layoutParams,
-                                  rpp::Handle& handle) {
+RppStatus water_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
+                            RpptDescPtr dstDescPtr, Rpp32f* amplitudeXTensor,
+                            Rpp32f* amplitudeYTensor, Rpp32f* frequencyXTensor,
+                            Rpp32f* frequencyYTensor, Rpp32f* phaseXTensor, Rpp32f* phaseYTensor,
+                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                            RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full(static_cast<Rpp32s>(srcDescPtr->w),
                                                 static_cast<Rpp32s>(srcDescPtr->h));
     omp_set_dynamic(0);

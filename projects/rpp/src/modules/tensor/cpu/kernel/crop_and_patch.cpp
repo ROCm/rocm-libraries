@@ -24,11 +24,11 @@ SOFTWARE.
 
 #include "host_tensor_executors.hpp"
 
-RppStatus crop_and_patch_u8_u8_host_tensor(Rpp8u* srcPtr1, Rpp8u* srcPtr2, RpptDescPtr srcDescPtr,
-                                           Rpp8u* dstPtr, RpptDescPtr dstDescPtr,
-                                           RpptROIPtr roiTensorPtrDst, RpptROIPtr cropRoiTensor,
-                                           RpptROIPtr patchRoiTensor, RpptRoiType roiType,
-                                           RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus crop_and_patch_host_tensor(Rpp8u* srcPtr1, Rpp8u* srcPtr2, RpptDescPtr srcDescPtr,
+                                     Rpp8u* dstPtr, RpptDescPtr dstDescPtr,
+                                     RpptROIPtr roiTensorPtrDst, RpptROIPtr cropRoiTensor,
+                                     RpptROIPtr patchRoiTensor, RpptRoiType roiType,
+                                     RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
     omp_set_num_threads(handle.GetNumThreads());
@@ -363,12 +363,11 @@ RppStatus crop_and_patch_u8_u8_host_tensor(Rpp8u* srcPtr1, Rpp8u* srcPtr2, RpptD
     return RPP_SUCCESS;
 }
 
-RppStatus crop_and_patch_f32_f32_host_tensor(Rpp32f* srcPtr1, Rpp32f* srcPtr2,
-                                             RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                                             RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrDst,
-                                             RpptROIPtr cropRoiTensor, RpptROIPtr patchRoiTensor,
-                                             RpptRoiType roiType, RppLayoutParams layoutParams,
-                                             rpp::Handle& handle) {
+RppStatus crop_and_patch_host_tensor(Rpp32f* srcPtr1, Rpp32f* srcPtr2, RpptDescPtr srcDescPtr,
+                                     Rpp32f* dstPtr, RpptDescPtr dstDescPtr,
+                                     RpptROIPtr roiTensorPtrDst, RpptROIPtr cropRoiTensor,
+                                     RpptROIPtr patchRoiTensor, RpptRoiType roiType,
+                                     RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
     omp_set_num_threads(handle.GetNumThreads());
@@ -703,12 +702,11 @@ RppStatus crop_and_patch_f32_f32_host_tensor(Rpp32f* srcPtr1, Rpp32f* srcPtr2,
     return RPP_SUCCESS;
 }
 
-RppStatus crop_and_patch_f16_f16_host_tensor(Rpp16f* srcPtr1, Rpp16f* srcPtr2,
-                                             RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                                             RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrDst,
-                                             RpptROIPtr cropRoiTensor, RpptROIPtr patchRoiTensor,
-                                             RpptRoiType roiType, RppLayoutParams layoutParams,
-                                             rpp::Handle& handle) {
+RppStatus crop_and_patch_host_tensor(Rpp16f* srcPtr1, Rpp16f* srcPtr2, RpptDescPtr srcDescPtr,
+                                     Rpp16f* dstPtr, RpptDescPtr dstDescPtr,
+                                     RpptROIPtr roiTensorPtrDst, RpptROIPtr cropRoiTensor,
+                                     RpptROIPtr patchRoiTensor, RpptRoiType roiType,
+                                     RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
     omp_set_num_threads(handle.GetNumThreads());
@@ -1172,11 +1170,11 @@ RppStatus crop_and_patch_f16_f16_host_tensor(Rpp16f* srcPtr1, Rpp16f* srcPtr2,
     return RPP_SUCCESS;
 }
 
-RppStatus crop_and_patch_i8_i8_host_tensor(Rpp8s* srcPtr1, Rpp8s* srcPtr2, RpptDescPtr srcDescPtr,
-                                           Rpp8s* dstPtr, RpptDescPtr dstDescPtr,
-                                           RpptROIPtr roiTensorPtrDst, RpptROIPtr cropRoiTensor,
-                                           RpptROIPtr patchRoiTensor, RpptRoiType roiType,
-                                           RppLayoutParams layoutParams, rpp::Handle& handle) {
+RppStatus crop_and_patch_host_tensor(Rpp8s* srcPtr1, Rpp8s* srcPtr2, RpptDescPtr srcDescPtr,
+                                     Rpp8s* dstPtr, RpptDescPtr dstDescPtr,
+                                     RpptROIPtr roiTensorPtrDst, RpptROIPtr cropRoiTensor,
+                                     RpptROIPtr patchRoiTensor, RpptRoiType roiType,
+                                     RppLayoutParams layoutParams, rpp::Handle& handle) {
     RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
     omp_set_dynamic(0);
     omp_set_num_threads(handle.GetNumThreads());
