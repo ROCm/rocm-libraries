@@ -1555,8 +1555,7 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                                VTileType v_tile_in,
                                VDataType* v_prev_ptr,
                                KDataType* k_curr_ptr) {
-            if constexpr(!Policy::template UseM256UnifiedUnroll3<Problem>())
-                Policy::template EnterM256PvWavePriority<Problem>();
+            Policy::template EnterM256PvWavePriority<Problem>();
             v_lds_read_window.set_bottom_tensor_view_data_ptr(v_prev_ptr);
             const auto prepared_pv = Policy::template PreparePvSlotLdsReads<Problem>(
                 v_lds_read_window, k_lds_read_view, k_curr_ptr);
@@ -1610,8 +1609,6 @@ struct BlockFmhaPipelineQRKSVSTdmSched
         auto run_pv_final_tile = [&](const PTileType& p_in,
                                      VTileType v_tile_in,
                                      VDataType* v_last_ptr) {
-            if constexpr(Policy::template UseM256UnifiedUnroll3<Problem>())
-                Policy::template EnterM256PvWavePriority<Problem>();
             ignore =
                 run_pv_tile(p_in, v_tile_in, v_last_ptr, reinterpret_cast<KDataType*>(v_last_ptr));
             s_wait_dscnt<0>();
@@ -1647,16 +1644,9 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                 KDataType* const k_next2_ptr = k_slots[kSlotNext2];
                 VDataType* const v_next2_ptr = v_slots[kSlotNext2];
 
-                typename Policy::PreparedLdsReadContext slot_k_ctx{};
-                if constexpr(Policy::template UseCombinedPvQkKBase<Problem>())
-                {
-                    auto k_curr_su0_win = initial_k_su_window;
-                    k_curr_su0_win.set_bottom_tensor_view_data_ptr(k_curr_ptr);
-                    slot_k_ctx.pv_k0 = FmhaTdmPreparedKRead::Prepare<0>(k_curr_su0_win);
-                }
                 v_lds_read_window.set_bottom_tensor_view_data_ptr(v_curr_ptr);
-                const auto qk_ctx = Policy::template PrepareChainedQkSlotLdsReads<Problem>(
-                    slot_k_ctx, k_lds_read_view, k_curr_ptr, v_lds_read_window);
+                const auto qk_ctx = Policy::template PrepareQkSlotLdsReads<Problem>(
+                    k_lds_read_view, k_curr_ptr, v_lds_read_window);
                 auto [s_acc, v_tile0] =
                     run_qk_with_context(k_su0_cur, k_curr_ptr, v_curr_ptr, qk_ctx);
 
@@ -1672,7 +1662,6 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                 Policy::template PhaseBarrier<false,
                                               kLoSteadyTensorWait,
                                               Geometry::kVStageLoadCount>(warp_id);
-                Policy::template EnterM256PvWavePriority<Problem>();
 
                 auto [next_k_su0, next_pv_ctx] =
                     run_pv_tile(p_tile, v_tile0, v_curr_ptr, k_next_ptr);
@@ -1690,11 +1679,9 @@ struct BlockFmhaPipelineQRKSVSTdmSched
             }
 
             // u is always a multiple of 3 on exit from the 3-tile steady loop.
-            typename Policy::PreparedLdsReadContext cur_k_ctx{};
-            if constexpr(Policy::template UseCombinedPvQkKBase<Problem>())
-            {
-                cur_k_ctx.pv_k0 = FmhaTdmPreparedKRead::Prepare<0>(initial_k_su_window);
-            }
+            v_lds_read_window.set_bottom_tensor_view_data_ptr(v_slots[0]);
+            auto cur_k_ctx = Policy::template PrepareQkSlotLdsReads<Problem>(
+                k_lds_read_view, k_slots[0], v_lds_read_window);
             uint32_t k_curr_off  = k_slot_offs[0];
             uint32_t k_next_off  = k_slot_offs[1];
             uint32_t k_next2_off = k_slot_offs[2];
@@ -1741,7 +1728,6 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                         Policy::template PhaseBarrier<false, 0, Geometry::kVStageLoadCount>(
                             warp_id);
                 }
-                Policy::template EnterM256PvWavePriority<Problem>();
 
                 auto [next_k_su0, next_pv_ctx] = run_pv_tile(p_tile, v_tile0, v_c_ptr, k_n_ptr);
                 k_su0_cur                      = next_k_su0;

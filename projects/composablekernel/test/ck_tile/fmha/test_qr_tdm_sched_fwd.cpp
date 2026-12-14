@@ -3535,18 +3535,19 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M256ThreeSlotDenseDispatchAndRingLoops)
 
     // 1. Batch-mode generated dispatch above 16384 K crossover (8 CUs -> 1 * 4 * ceil(300/256) = 8
     // blocks)
-    //    with partial Q (Sq=300 -> 1 LO/HI tile + partial second tile) and uneven K=16385.
+    //    with partial Q (Sq=300 -> 1 LO/HI tile + partial second tile) and uneven K=16513
+    //    (N = 130 = 3 * 42 + 4, exercising R = 4 / N % 3 == 1 steady-to-tail wraparound).
     for(bool bhsd : {false, true})
     {
         for(bool lse : {false, true})
         {
             const std::vector<int32_t> q_lens{300};
-            const std::vector<int32_t> k_lens{16385};
+            const std::vector<int32_t> k_lens{16513};
             const std::vector<int32_t> q_starts{0, 300};
-            const std::vector<int32_t> k_starts{0, 16385};
+            const std::vector<int32_t> k_starts{0, 16513};
             const Layout q_layout(1, kHeadsQ, 300, kDim, bhsd, false);
-            const Layout k_layout(1, kHeadsK, 16385, kDim, bhsd, false);
-            const Layout v_layout(1, kHeadsK, 16385, kDim, bhsd, false);
+            const Layout k_layout(1, kHeadsK, 16513, kDim, bhsd, false);
+            const Layout v_layout(1, kHeadsK, 16513, kDim, bhsd, false);
             const Layout o_layout(1, kHeadsQ, 300, kDim, bhsd, false);
             const Layout lse_layout(1, kHeadsQ, 300, 1, true, false);
             const auto q       = MakeInput(q_layout, q_lens, q_starts, kHeadsQ, kDim, false, 0);
@@ -3581,7 +3582,7 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M256ThreeSlotDenseDispatchAndRingLoops)
             args.hdim_q               = kDim;
             args.hdim_v               = kDim;
             args.seqlen_q             = 300;
-            args.seqlen_k             = 16385;
+            args.seqlen_k             = 16513;
             args.max_seqlen_q         = 300;
             args.scale_s              = 0.0883883476f;
             args.stride_q             = q_layout.row_stride;
@@ -3627,7 +3628,7 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M256ThreeSlotDenseDispatchAndRingLoops)
             ref_seq.k                  = k_layout.View(k_float, 0);
             ref_seq.v                  = v_layout.View(v_float, 0);
             ref_seq.query_length       = 300;
-            ref_seq.key_length         = 16385;
+            ref_seq.key_length         = 16513;
             ref_seq.query_heads        = kHeadsQ;
             ref_seq.kv_heads           = kHeadsK;
             ref_seq.query_dimension    = kDim;
@@ -3647,11 +3648,13 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M256ThreeSlotDenseDispatchAndRingLoops)
     }
 
     // 2. Group-mode generated dispatch into b256x128 exercising N=0, N=1 (64, 128), N=2 (256),
-    //    N=3 (384), and N=4 uneven (511) alongside a long sequence so total_k >= 16384 * batch.
+    //    N=3 (384), N=4 uneven (511), N=5 boundary (639), N=6 first steady triplet (767, R=3),
+    //    N=7 (895, R=4), N=8 (1024, R=5), and long uneven N=1408 (180223, R=4) with all 11
+    //    sequences numerically verified against FP32 reference.
     for(bool lse : {false, true})
     {
-        const std::vector<int32_t> q_lens{256, 256, 257, 256, 300, 256, 256};
-        const std::vector<int32_t> k_lens{0, 64, 128, 256, 384, 511, 113345};
+        const std::vector<int32_t> q_lens{256, 256, 257, 256, 300, 256, 256, 256, 256, 256, 256};
+        const std::vector<int32_t> k_lens{0, 64, 128, 256, 384, 511, 639, 767, 895, 1024, 180223};
         const int batch           = static_cast<int>(q_lens.size());
         const auto q_starts       = Starts(q_lens);
         const auto k_starts       = Starts(k_lens);
@@ -3737,7 +3740,7 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M256ThreeSlotDenseDispatchAndRingLoops)
         const auto o_float = Decode(o);
         std::vector<reference::Sequence> ref_seqs;
         std::vector<reference::Output> outs;
-        for(int seq = 0; seq < batch - 1; ++seq)
+        for(int seq = 0; seq < batch; ++seq)
         {
             reference::Sequence input;
             input.q = q_layout.View(q_float, q_layout.SequenceOffset(seq, q_starts[seq], true));
@@ -3750,6 +3753,8 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M256ThreeSlotDenseDispatchAndRingLoops)
             input.query_dimension = kDim;
             input.value_dimension = kDim;
             input.score_scale     = args.scale_s;
+            if(seq == batch - 1)
+                input.sampled_query_rows = {0, 63, 64, 127, 128, 191, 192, 255};
             ref_seqs.push_back(input);
             reference::Output out{
                 o_layout.View(o_float, o_layout.SequenceOffset(seq, q_starts[seq], true)),
@@ -3768,17 +3773,18 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M256ThreeSlotDenseDispatchAndRingLoops)
 
     // 3. Unmasked G = T * R >= 256 stream-major wave-packing + partial-tail check on 256-CU
     //    override: B=1, Hq=16, Hkv=4 (R=4), Sq=16500 (T=65, G=260 >= 256, total=1040 = 4*256+16),
-    //    uneven Sk=16511 (clamped k_step + uneven K tail).
+    //    uneven Sk=16767 (N = 131 = 3 * 42 + 5 -> R = 5 / N % 3 == 2) across lse in {false, true}.
+    for(bool lse : {false, true})
     {
         constexpr int kGqaQ = 16;
         constexpr int kGqaK = 4;
         const std::vector<int32_t> q_lens{16500};
-        const std::vector<int32_t> k_lens{16511};
+        const std::vector<int32_t> k_lens{16767};
         const std::vector<int32_t> q_starts{0, 16500};
-        const std::vector<int32_t> k_starts{0, 16511};
+        const std::vector<int32_t> k_starts{0, 16767};
         const Layout q_layout(1, kGqaQ, 16500, kDim, false, false);
-        const Layout k_layout(1, kGqaK, 16511, kDim, false, false);
-        const Layout v_layout(1, kGqaK, 16511, kDim, false, false);
+        const Layout k_layout(1, kGqaK, 16767, kDim, false, false);
+        const Layout v_layout(1, kGqaK, 16767, kDim, false, false);
         const Layout o_layout(1, kGqaQ, 16500, kDim, false, false);
         const Layout lse_layout(1, kGqaQ, 16500, 1, true, false);
         const auto q       = MakeInput(q_layout, q_lens, q_starts, kGqaQ, kDim, false, 7);
@@ -3806,14 +3812,14 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M256ThreeSlotDenseDispatchAndRingLoops)
         args.k_ptr                = k_dev.GetDeviceBuffer();
         args.v_ptr                = v_dev.GetDeviceBuffer();
         args.o_ptr                = o_dev.GetDeviceBuffer();
-        args.lse_ptr              = lse_dev.GetDeviceBuffer();
+        args.lse_ptr              = lse ? lse_dev.GetDeviceBuffer() : nullptr;
         args.batch                = 1;
         args.nhead_q              = kGqaQ;
         args.nhead_k              = kGqaK;
         args.hdim_q               = kDim;
         args.hdim_v               = kDim;
         args.seqlen_q             = 16500;
-        args.seqlen_k             = 16511;
+        args.seqlen_k             = 16767;
         args.max_seqlen_q         = 16500;
         args.scale_s              = 0.0883883476f;
         args.stride_q             = q_layout.row_stride;
@@ -3842,7 +3848,7 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M256ThreeSlotDenseDispatchAndRingLoops)
         traits.is_v_rowmajor = true;
         traits.mask_type     = mask_enum::no_mask;
         traits.bias_type     = bias_enum::no_bias;
-        traits.has_lse       = true;
+        traits.has_lse       = lse;
         traits.qscale_type   = quant_scale_enum::no_scale;
 
         ck_tile::ScopedFmhaFwdTestTopologyOverride guard_256cu{256u, 8u, true};
@@ -3853,14 +3859,15 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M256ThreeSlotDenseDispatchAndRingLoops)
         EXPECT_NE(selected_kernel.find("_nmask_"), std::string::npos) << selected_kernel;
 
         o_dev.FromDevice(o.data());
-        lse_dev.FromDevice(lse_data.data());
+        if(lse)
+            lse_dev.FromDevice(lse_data.data());
         const auto o_float = Decode(o);
         reference::Sequence input;
         input.q               = q_layout.View(q_float, 0);
         input.k               = k_layout.View(k_float, 0);
         input.v               = v_layout.View(v_float, 0);
         input.query_length    = 16500;
-        input.key_length      = 16511;
+        input.key_length      = 16767;
         input.query_heads     = kGqaQ;
         input.kv_heads        = kGqaK;
         input.query_dimension = kDim;
@@ -3871,13 +3878,15 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M256ThreeSlotDenseDispatchAndRingLoops)
         // tail wave (tile 64, rows 16384..16499).
         input.sampled_query_rows = {0, 127, 255, 256, 8192, 16128, 16383, 16384, 16450, 16499};
         const std::vector<reference::Sequence> ref_seqs{std::move(input)};
-        const std::vector<reference::Output> outs{
-            {o_layout.View(o_float, 0), lse_layout.View(lse_data, 0)}};
+        reference::Output out{o_layout.View(o_float, 0), std::nullopt};
+        if(lse)
+            out.lse = lse_layout.View(lse_data, 0);
+        const std::vector<reference::Output> outs{out};
         const auto expected = reference::Compute(ref_seqs);
         const reference::AccuracyContract contract{
             std::is_same_v<DataTypeConfig, FmhaFwdFp16> ? 10 : 7, 128u};
         const auto metrics = reference::Compare(ref_seqs, expected, outs, {}, contract);
-        EXPECT_TRUE(metrics.passed);
+        EXPECT_TRUE(metrics.passed) << "lse=" << lse;
     }
 }
 

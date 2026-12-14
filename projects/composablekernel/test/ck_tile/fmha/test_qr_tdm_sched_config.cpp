@@ -48,6 +48,12 @@ struct MaskProblem : Problem
     using FmhaMask = Mask;
 };
 
+template <typename Problem, bool StoreLse>
+struct StoreLseProblem : Problem
+{
+    static constexpr bool kStoreLSE = StoreLse;
+};
+
 template <typename Policy, bool Early>
 struct OutputRescalePolicy : Policy
 {
@@ -469,7 +475,17 @@ TYPED_TEST(QrTdmSchedM256Config, EightWaveThreeSlotLdsAndPolicyContract)
     EXPECT_EQ(Pipeline::GetSmemSize(), 215040);
     EXPECT_LE(P::template GetSmemSizeQ<Problem>(), P::kLdsArenaSize - P::kLdsOffsetV1);
     EXPECT_EQ((P::template GetWmmaSourceKeepDepth<Problem>()), 3);
-    EXPECT_FALSE((P::template UseCombinedPvQkKBase<Problem>()));
+    constexpr bool kExpectUnifiedWithLse = !std::is_same_v<typename Problem::QDataType, fp16_t>;
+    using NoLseProblem                   = StoreLseProblem<Problem, false>;
+    static_assert(Problem::kStoreLSE && !NoLseProblem::kStoreLSE);
+    static_assert(P::template UseM256UnifiedUnroll3<Problem>() == kExpectUnifiedWithLse);
+    static_assert(P::template UseCombinedPvQkKBase<Problem>() == kExpectUnifiedWithLse);
+    static_assert(P::template UseM256UnifiedUnroll3<NoLseProblem>());
+    static_assert(P::template UseCombinedPvQkKBase<NoLseProblem>());
+    EXPECT_EQ((P::template UseM256UnifiedUnroll3<Problem>()), kExpectUnifiedWithLse);
+    EXPECT_EQ((P::template UseCombinedPvQkKBase<Problem>()), kExpectUnifiedWithLse);
+    EXPECT_TRUE((P::template UseM256UnifiedUnroll3<NoLseProblem>()));
+    EXPECT_TRUE((P::template UseCombinedPvQkKBase<NoLseProblem>()));
     EXPECT_TRUE(P::kUseAsymmetricWavePriority);
     EXPECT_TRUE(P::kTrackRescaleSkip);
     EXPECT_TRUE((P::template IsSupportedProblem<Problem>()));
@@ -501,6 +517,9 @@ TYPED_TEST(QrTdmSchedM256Config, EightWaveThreeSlotLdsAndPolicyContract)
     EXPECT_TRUE((P::template IsSupportedProblem<GenericWindowProblem>()));
     EXPECT_EQ((P::template GetWmmaSourceKeepDepth<SimplifiedMaskedProblem>()), 3);
     EXPECT_EQ((P::template GetWmmaSourceKeepDepth<GenericCausalProblem>()), 3);
+    EXPECT_FALSE((P::template UseM256UnifiedUnroll3<SimplifiedMaskedProblem>()));
+    EXPECT_FALSE((P::template UseM256UnifiedUnroll3<GenericCausalProblem>()));
+    EXPECT_FALSE((P::template UseM256UnifiedUnroll3<GenericWindowProblem>()));
     EXPECT_TRUE((P::template UseCombinedPvQkKBase<SimplifiedMaskedProblem>()));
     EXPECT_TRUE((P::template UseCombinedPvQkKBase<GenericCausalProblem>()));
     EXPECT_TRUE((P::template UseCombinedPvQkKBase<GenericWindowProblem>()));

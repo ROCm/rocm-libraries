@@ -213,7 +213,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
         static_assert(Geometry::kWaves == 8, "PhaseBarrier requires an 8-wave workgroup");
         static_assert(TensorCnt >= 0 && DsCnt >= 0);
         __builtin_amdgcn_sched_barrier(0);
-#if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx12__)
+#if defined(__HIP_DEVICE_COMPILE__) && defined(__gfx125__)
         if constexpr(High)
         {
             asm volatile("s_cmp_ge_i32 %0, 4\n"
@@ -358,6 +358,15 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
         return ctx;
     }
 
+    CK_TILE_DEVICE static void AssumeValidPvK0Base(const FmhaTdmPreparedKRead::Address& pv_k0)
+    {
+#if defined(__HIP_DEVICE_COMPILE__)
+        __builtin_assume((pv_k0.byte_address & 0xFFF8000Fu) == 0u);
+#else
+        (void)pv_k0;
+#endif
+    }
+
     template <typename Problem, typename KTileView, typename VTileWindow>
     CK_TILE_DEVICE static PreparedLdsReadContext
     PrepareQkSlotLdsReads(const KTileView& k_lds_read_view,
@@ -375,6 +384,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
                 MakeKSuRegTileDistribution<Problem>());
             pv_k_window.set_bottom_tensor_view_data_ptr(k_curr_ptr);
             ctx.pv_k0 = FmhaTdmPreparedKRead::Prepare<0>(pv_k_window);
+            AssumeValidPvK0Base(ctx.pv_k0);
         }
         else
         {
@@ -409,9 +419,7 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
             (void)v_curr_window;
             PreparedLdsReadContext ctx{};
             ctx.pv_k0 = prev_pv_ctx.pv_k0;
-#if defined(__HIP_DEVICE_COMPILE__)
-            __builtin_assume((ctx.pv_k0.byte_address & 0xFFF8000Fu) == 0u);
-#endif
+            AssumeValidPvK0Base(ctx.pv_k0);
             return ctx;
         }
         else
