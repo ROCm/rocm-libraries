@@ -527,7 +527,11 @@ class SchedulerConfig:
         if self.plr == -1:
             self.plr = 0 if self.pgr == 0 else 1
         assert self.plr in (0, 1), f"plr must be 0 or 1, got {self.plr}"
-        self.offsetPartition = 1 if self.pgr >= 2 else 0
+        # One macro tile is numPartitions partitions, so running pgr macro
+        # tiles ahead means skipping pgr-2 whole revolutions plus the one
+        # partition that put PGR=2 a full tile in front of the consumer.
+        self.offsetPartition = ((self.pgr - 2) * self.numPartitions + 1
+                                if self.pgr >= 2 else 0)
         if self.spanNgllMerge:
             # Block scheduling merges NGLL into NLL, so the tail is four
             # k-iterations deep instead of one. It reaches its second DepthU
@@ -2166,9 +2170,11 @@ class LogicalScheduler:
         for pi in range(numP):
             partition_slots = self._partitions[pi]
 
+            # offsetPartition can exceed numP once the pipeline runs more
+            # than one macro tile ahead, so count whole revolutions rather
+            # than testing for a single wrap.
             target_pi = (pi + offsetPartition) % numP
-            wraps = (pi + offsetPartition) >= numP
-            ring_mt_val = offsetMT + (1 if wraps else 0)
+            ring_mt_val = offsetMT + (pi + offsetPartition) // numP
 
             target_range = part_ranges[target_pi]
 
@@ -2208,10 +2214,11 @@ class LogicalScheduler:
                                     tr.tileId_end, tr.subIterK_start,
                                     tr.subIterK_end, gr_gran))
 
-        # Cross-MT dedup: if a tile/k range appears at both n+1 and n+2,
-        # the n+1 load is redundant — the previous iteration's n+2 already
-        # wrote the same data into LDS.  Remove the n+1 duplicate.
-        base_mt = offsetMT
+        # Cross-MT dedup: a partition either wraps or it does not, so the ring
+        # spans two adjacent MT levels.  If a tile/k range appears at both, the
+        # earlier load is redundant -- the previous iteration's later one already
+        # wrote the same data into LDS.  Remove the earlier duplicate.
+        base_mt = offsetMT + offsetPartition // numP
         n2_keys = {(t, ts, te, ks, ke)
                    for t, mt, ts, te, ks, ke, _ in gr_list
                    if mt != base_mt}
@@ -4094,7 +4101,10 @@ class LogicalScheduler:
                 removed = set()
                 for em in new_emitted:
                     src = em.source
-                    if em.opType == 'gr' and src.mtIteration == 2:
+                    # Mainloop GRs sit at mt pgr-1 or pgr depending on whether
+                    # their partition wraps.  The NGLL is the last iteration
+                    # whose deepest slice is never consumed, so drop that level.
+                    if em.opType == 'gr' and src.mtIteration == self.config.pgr:
                         removed.add(em.moduleId)
                     elif em.opType in ('gl2_prefetch', 'gl2_prefetch_inc'):
                         removed.add(em.moduleId)
@@ -4825,6 +4835,20 @@ class LogicalScheduler:
         """
         return tensor in ('SA', 'SB') and self.config.dualPeriodScale
 
+    def _preloopRingSteps(self):
+      """(partition, mtIteration) pairs the prologue has to seed, in order.
+
+      offsetPartition is a distance, not an index: once the pipeline runs more
+      than one macro tile ahead it exceeds numPartitions and the extra
+      revolutions are further MT levels.
+      """
+      cfg = self.config
+      if cfg.uniformPgrEpoch:
+        return [(pi, 1) for pi in range(cfg.numPartitions)]
+      numP = cfg.numPartitions
+      return [(step % numP, 1 + step // numP)
+              for step in range(cfg.offsetPartition)]
+
     def _make_preloop_mt1_grs(self) -> List[GRPlacement]:
         """Create MT1 GRs for the PGR=2 preloop, ordered to match the mainloop.
 
@@ -4842,13 +4866,9 @@ class LogicalScheduler:
         seen = set()
         result = []
         maxUnroll = max(cfg.numUnroll.values()) if cfg.numUnroll else 1
-        preloop_partitions = (
-            range(cfg.numPartitions)
-            if cfg.uniformPgrEpoch
-            else range(cfg.offsetPartition)
-        )
+        preloop_steps = self._preloopRingSteps()
         for uid in range(maxUnroll):
-            for pi in preloop_partitions:
+            for pi, mt in preloop_steps:
                 target_range = self._partition_tile_range(pi)
                 for slot in self._partitions[0]:
                     k = slot.mfma.subIterK
@@ -4869,14 +4889,14 @@ class LogicalScheduler:
                             if k < uid_k_start or k >= uid_k_end:
                                 continue
                         tr = gr_gran.tile_range(k, t_start, t_end)
-                        key = (tensor, uid, tr.tileId_start, tr.tileId_end,
+                        key = (tensor, uid, mt, tr.tileId_start, tr.tileId_end,
                                tr.subIterK_start, tr.subIterK_end)
                         if key in seen:
                             continue
                         seen.add(key)
                         result.append(GRPlacement(
                             tensor=tensor,
-                            mtIteration=1,
+                            mtIteration=mt,
                             tiles=tr,
                             subIterK_slot=k,
                             partition=pi,
@@ -5002,12 +5022,7 @@ class LogicalScheduler:
 
         seen = set()
         result = []
-        preloop_partitions = (
-            range(cfg.numPartitions)
-            if cfg.uniformPgrEpoch
-            else range(cfg.offsetPartition)
-        )
-        for pi in preloop_partitions:
+        for pi, mt in self._preloopRingSteps():
             target_range = self._partition_tile_range(pi)
             for slot in self._partitions[0]:
                 k = slot.mfma.subIterK
@@ -5028,14 +5043,14 @@ class LogicalScheduler:
                         if k < uid_k_start or k >= uid_k_end:
                             continue
                     tr = gr_gran.tile_range(k, t_start, t_end)
-                    key = (tensor, uid, tr.tileId_start, tr.tileId_end,
+                    key = (tensor, uid, mt, tr.tileId_start, tr.tileId_end,
                            tr.subIterK_start, tr.subIterK_end)
                     if key in seen:
                         continue
                     seen.add(key)
                     result.append(GRPlacement(
                         tensor=tensor,
-                        mtIteration=1,
+                        mtIteration=mt,
                         tiles=tr,
                         subIterK_slot=k,
                         partition=pi,
