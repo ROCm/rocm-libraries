@@ -156,12 +156,8 @@
         "rocke_library_attention_bwd_hipdnn_pytest",
         "rocke_library_attention_pytest"
       ],
-      "one gfx942 pybind11 run of the four standard shards at b10fe865e92 in the CI container": [
-        "rocke_library_engine_parity_pytest"
-      ],
       "two gfx942 runs of the four standard shards at 4929a97f965 in the CI container, 2026-12-13, each shard run twice by CI's retry": [
         "rocke_library_attention_bias_gpu_pytest",
-        "rocke_library_attention_cpu_pytest",
         "rocke_library_attention_gpu_pytest",
         "rocke_library_attention_strided_gpu_pytest",
         "rocke_library_gpu_pytest",
@@ -172,6 +168,15 @@
       ],
       "Linux x64 build-tree unit tests (WSL2, GCC 15.2, Python 3.14), 2026-12-14": [
         "rocke_attention_dense_helpers"
+      ],
+      "Linux x64 installed host tests (WSL2, GCC 15.2, Python 3.14), unsharded, 2026-12-09": [
+        "rocke_attention_dense_gfx942_spec",
+        "rocke_gfx942_attention_dense_builder_host"
+      ],
+      "Local Linux unsharded current selections, 2026-12-15; conservative CPU/builder bounds from combined wall time minus the other selection's reported duration, native engine-parity wall time; not CI-runner measurements": [
+        "rocke_library_attention_cpu_pytest",
+        "rocke_library_gfx942_dense_builder_pytest",
+        "rocke_library_engine_parity_pytest"
       ]
     },
     "seconds": {
@@ -182,6 +187,7 @@
       "rocke_attention_bwd_dma_slab_int64": 0.0,
       "rocke_attention_bwd_ring_slot_schedule": 0.0,
       "rocke_attention_bwd_spec_reinit": 0.01,
+      "rocke_attention_dense_gfx942_spec": 0.02,
       "rocke_attention_dense_gfx950_spec": 0.01,
       "rocke_attention_dense_helpers": 0.01,
       "rocke_attention_dense_spec": 0.01,
@@ -224,6 +230,7 @@
       "rocke_gfx1250_wmma_ops": 0.01,
       "rocke_gfx12_wmma_ops": 0.1,
       "rocke_gfx942_attention_4warp_gqa_lower_to_llvm": 0.02,
+      "rocke_gfx942_attention_dense_builder_host": 0.03,
       "rocke_gfx942_attention_tiled_2d_hbm_knobs": 0.04,
       "rocke_gfx950_attention_dense_builder_host": 0.0,
       "rocke_gfx950_f8f6f4_mfma_ops": 0.64,
@@ -244,7 +251,7 @@
       "rocke_library_attention_bwd_hipdnn_pytest": 10.17,
       "rocke_library_attention_cache_key_pytest": 12.68,
       "rocke_library_attention_cache_key_sweep_pytest": 38.62,
-      "rocke_library_attention_cpu_pytest": 90.91,
+      "rocke_library_attention_cpu_pytest": 744.20,
       "rocke_library_attention_dense_bias_gpu_pytest": 33.59,
       "rocke_library_attention_gpu_pytest": 9.31,
       "rocke_library_attention_pytest": 28.74,
@@ -255,8 +262,9 @@
       "rocke_library_conv_tf32_lowering_pytest": 21.83,
       "rocke_library_conv_tf32_pytest": 35.13,
       "rocke_library_dsa_pytest": 3.0,
-      "rocke_library_engine_parity_pytest": 109.99,
+      "rocke_library_engine_parity_pytest": 942.40,
       "rocke_library_gdn_pytest": 60.13,
+      "rocke_library_gfx942_dense_builder_pytest": 63.51,
       "rocke_library_gfx950_dense_builder_pytest": 9.17,
       "rocke_library_gpu_pytest": 506.6,
       "rocke_library_host_pytest": 5.8,
@@ -893,7 +901,7 @@
       "rocke_library_attention_bwd_gpu_pytest": 427,
       "rocke_library_attention_bwd_hipdnn_pytest": 125,
       "rocke_library_attention_cache_key_pytest": 152,
-      "rocke_library_attention_cpu_pytest": 6397,
+      "rocke_library_attention_cpu_pytest": 6445,
       "rocke_library_attention_dense_bias_gpu_pytest": 550,
       "rocke_library_attention_gpu_pytest": 821,
       "rocke_library_attention_pytest": 1053,
@@ -904,8 +912,9 @@
       "rocke_library_conv_tf32_lowering_pytest": 12,
       "rocke_library_conv_tf32_pytest": 258,
       "rocke_library_dsa_pytest": 49,
-      "rocke_library_engine_parity_pytest": 441,
+      "rocke_library_engine_parity_pytest": 1397,
       "rocke_library_gdn_pytest": 1357,
+      "rocke_library_gfx942_dense_builder_pytest": 153,
       "rocke_library_gfx950_dense_builder_pytest": 112,
       "rocke_library_gpu_pytest": 3901,
       "rocke_library_host_pytest": 62,

@@ -9,36 +9,14 @@
 
 namespace rocke_dense_gfx950
 {
-using rocke_dense_common::Builder;
-using rocke_dense_common::Decoded;
-using rocke_dense_common::DecodeRuntime;
-using rocke_dense_common::emit_o_store;
-using rocke_dense_common::emit_segment_store;
-using rocke_dense_common::FastDivPair;
-using rocke_dense_common::log2e;
-using rocke_dense_common::paged_kv_row;
-using rocke_dense_common::paged_seq_setup;
-using rocke_dense_common::paged_wave_row_base;
-using rocke_dense_common::pointer_param;
-using rocke_dense_common::segment_params;
-using rocke_dense_common::segment_tile_range;
-using rocke_dense_common::Type;
-using rocke_dense_common::V;
 using Spec = rocke_gfx950_attention_dense_spec_t;
+inline constexpr const char* arch_name = "gfx950";
+#include "../common/attention_dense_arch_imports.hpp"
 
-// Both builders size their score/P arrays from block_n and their O/Q arrays
-// from head_size. Check the raw dimensions before deriving any loop bounds.
-inline constexpr int max_block_n = 256, max_head_size = 128;
-const Spec& checked_native_tile(Builder* b, const Spec& spec);
-
-// LDS-DMA widths of the K / V feeds, in dwords, from the attention capability
-// table: the default path issues the narrowest gfx950 width, the wide_lds_dma
-// path the widest. The lane addressing is written for (1, 4); any other table
-// entry is refused, as the Python module refuses it at import.
-struct LdsDmaDwords
-{
-    int narrow, wide;
-};
+// LDS-DMA widths of the K / V feeds: the default path issues the narrowest
+// gfx950 width, the wide_lds_dma path the widest. The lane addressing is written
+// for (1, 4); any other capability-table entry is refused, as the Python module
+// refuses it at import.
 LdsDmaDwords lds_dma_dwords(Builder* b);
 
 // _DmaLanePosition: where one lane's elements sit within the K/V rows of one

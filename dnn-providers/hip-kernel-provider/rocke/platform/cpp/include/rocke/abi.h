@@ -183,7 +183,7 @@ extern "C" {
  *     gained use_d256_fast; the unified-attention selectors take an explicit
  *     arch argument, and rocke_unified_attn_set_resolved_arch is gone;
  *     rocke_gfx950_attention_dense_spec_t gained use_additive_bias and
- *     rocke_gfx950_dense_runtime_args_t holds 23 items (the 12 dense strides
+ *     rocke_attention_dense_runtime_args_t holds 23 items (the 12 dense strides
  *     follow the shape kernargs), which changes their sizes, and
  *     rocke_attention_dense_check_kv_segments takes the additive bias. */
 #define ROCKE_ABI_VERSION 23

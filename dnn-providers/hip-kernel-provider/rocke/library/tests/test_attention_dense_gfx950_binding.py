@@ -3,6 +3,7 @@
 """The optional library binding must expose the same kernel the Python spec builds."""
 
 import dataclasses
+import importlib
 from dataclasses import asdict
 
 import pytest
@@ -16,9 +17,12 @@ from rocke.core.lower_llvm import lower_kernel_to_llvm
 from rocke.core.verify import verify
 from rocke.helpers.spec import annotated_bool_fields
 from rocke.tests.bool_flags import bool_flag_refusal
-from rocke.tests.lanes import BUILD_VARIANT, import_or_skip_until
+from rocke.tests.lanes import BUILD_VARIANT, cpp_engine_required, import_or_skip_until
 
-native = import_or_skip_until("rocke_library_engine", BUILD_VARIANT)
+if cpp_engine_required():
+    native = importlib.import_module("rocke_library_engine")
+else:
+    native = import_or_skip_until("rocke_library_engine", BUILD_VARIANT)
 
 
 @pytest.mark.parametrize("index", range(len(_CONFIGS)))
@@ -77,3 +81,94 @@ def test_binding_refuses_a_non_bool_flag_like_python(flag, bad):
             {**asdict(_SPEC), flag: bad}, "gfx950"
         )
     assert str(native_refusal.value) == str(python_refusal.value)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("batch", 2**31),
+        ("batch", -(2**31) - 1),
+        ("seqlen_q", 10**100),
+        ("block_size", 2**63),
+    ],
+    ids=("above-int32", "below-int32", "huge", "unused-field"),
+)
+def test_binding_refuses_an_int_outside_int32(key, value):
+    fields = {**asdict(_SPEC), key: value}
+    with pytest.raises(ValueError) as refusal:
+        native.gfx950_attention_dense_serialize_ir(fields, "gfx950")
+    assert str(refusal.value) == f"{key} must fit in int32, got {value}"
+
+
+@pytest.mark.parametrize("entry", ["serialize_ir", "lower_llvm", "verify"])
+def test_binding_refusal_keeps_the_full_reason(entry):
+    """The native refusal is complete (the builder's own error is capped) for
+    both __post_init__ and supports_attention_dense refusals."""
+    from kernels.gfx950.attention_dense import supports_attention_dense
+
+    overrides = {"ragged": True, "sliding_window": 128}
+    with pytest.raises(ValueError) as python_refusal:
+        dataclasses.replace(_SPEC, **overrides)
+    fields = {**asdict(_SPEC), **overrides}
+    with pytest.raises(ValueError) as native_refusal:
+        getattr(native, f"gfx950_attention_dense_{entry}")(fields, "gfx950")
+    assert str(native_refusal.value).endswith(str(python_refusal.value))
+
+    sup_overrides = {"block_m": 128, "block_n": 96, "seqlen_q": 384, "seqlen_kv": 384}
+    ok, py_reason = supports_attention_dense(
+        dataclasses.replace(_SPEC, **sup_overrides), arch="gfx950"
+    )
+    assert not ok and len(py_reason) > 200
+    with pytest.raises(ValueError) as native_sup_refusal:
+        getattr(native, f"gfx950_attention_dense_{entry}")(
+            {**asdict(_SPEC), **sup_overrides}, "gfx950"
+        )
+    assert str(native_sup_refusal.value) == py_reason
+
+
+@pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
+def test_paged_launch_native_matches_python(arch):
+    from kernels.common._attention_dense_paged import validate_paged_launch
+    from ._dense_paged_stand_ins import dense_arch_spec_class, int32_table, paged_cache
+
+    module = importlib.import_module(f"kernels.{arch}.attention_dense")
+    spec = dense_arch_spec_class(module)(
+        batch=1,
+        seqlen_q=256,
+        seqlen_kv=256,
+        num_query_heads=4,
+        num_kv_heads=2,
+        head_size=128,
+        causal=True,
+        dtype="fp16",
+        block_n=64,
+        paged=True,
+        block_size=64,
+        num_kv_blocks=8,
+    )
+    check = getattr(native, f"{arch}_attention_dense_validate_paged_launch")
+    fields = asdict(spec)
+    k = paged_cache((8, 64, 2, 128))
+    v = paged_cache((8, 64, 2, 128))
+    table = int32_table([[0, 1, 2, 7, 99]])  # unused, poisoned padding
+    lengths = int32_table([256])
+    for bad_v, pages, lens in (
+        (paged_cache((8, 64, 1, 128)), table, lengths),
+        (v, int32_table([[0, 1, 2, -1]]), lengths),
+        (v, table, int32_table([257])),
+        (v, table, int32_table([255])),
+        (v, table, int32_table([256], inner_stride=2)),
+        (v, int32_table([[0, 1, 2, 7]], dtype="i64", inner_stride=2), lengths),
+        (v, table, int32_table([256], device=1)),
+        (v, table, int32_table([256], device=None)),
+        (paged_cache((8, 64, 2, 128), device=None), table, lengths),
+        (v, int32_table([[0, 1, 2, 7]], device=1, inner_stride=2), lengths),
+    ):
+        with pytest.raises(ValueError) as python_error:
+            validate_paged_launch(spec, k, bad_v, pages, lens, True)
+        with pytest.raises(ValueError) as native_error:
+            check(fields, arch, k, bad_v, pages, lens, True)
+        assert str(native_error.value) == str(python_error.value)
+    # Contents validation ignores unused page ids, and is opt-out for trusted lengths.
+    check(fields, arch, k, v, table, lengths, True)
+    check(fields, arch, k, v, table, int32_table([255]), False)

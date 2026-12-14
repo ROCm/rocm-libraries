@@ -144,7 +144,7 @@ struct Persistent
         {
             // Use the ABI registry's ordered field list (including just the pairs
             // used by this decode). Magic and shift are host-computed kernargs.
-            rocke_gfx950_dense_fields_t fields{};
+            rocke_attention_dense_fields_t fields{};
             rocke_gfx950_attention_dense_shape_kernarg_fields(&s, &fields);
             rocke_dense_common::declare_runtime_kernargs(
                 b, fields.names, fields.count, d, rt, stride_q_p, stride_k_p);

@@ -15,6 +15,23 @@ namespace rocke_dense_common
 using V = rocke_value_t*;
 using Builder = rocke_ir_builder_t;
 using Type = const rocke_type_t*;
+
+// Implemented kernel-family capacity, not device limits. Both arch builders size
+// score/P arrays from block_n and O/Q arrays from head_size; check raw dimensions
+// before deriving any loop bounds.
+inline constexpr int max_block_n = 256, max_head_size = 128;
+// Refuses (sticky ROCKE_ERR_VALUE on b) a tile past the maxima above; the message
+// names `arch`.
+void check_native_tile(Builder* b, const char* arch, const rocke_attention_dense_spec_t& base);
+
+// LDS-DMA widths of the K / V feeds, in dwords, from the attention capability
+// table: `narrow` is the narrowest width of `arch`, `wide` the widest. Each arch
+// validates the widths its lane addressing is written for.
+struct LdsDmaDwords
+{
+    int narrow, wide;
+};
+LdsDmaDwords lds_dma_dwords(Builder* b, const char* arch);
 inline constexpr double log2e = 1.4426950408889634;
 
 inline V pointer_param(Builder* b, const char* name, Type type, bool writing, int align)

@@ -30,8 +30,6 @@ extern "C" {
 #endif
 
 #define ROCKE_GFX950_DENSE_MAX_TILES 7
-/* The shape and fast-division kernargs (at most 11), then the 12 strides. */
-#define ROCKE_GFX950_DENSE_MAX_RUNTIME_FIELDS 23
 
 typedef struct rocke_gfx950_attention_dense_spec
 {
@@ -94,15 +92,10 @@ bool rocke_gfx950_attention_dense_runtime_shape(const rocke_gfx950_attention_den
  * excluded from binary identity; shape_kernarg_fields lists only shape scalars,
  * including fastdiv pairs (or the three baked-grid scalars). They follow scale
  * and, for FP8 K/V, the f32 k_scale and v_scale in the signature. */
-typedef struct rocke_gfx950_dense_fields
-{
-    const char* names[ROCKE_GFX950_DENSE_MAX_RUNTIME_FIELDS];
-    size_t count;
-} rocke_gfx950_dense_fields_t;
 rocke_status_t rocke_gfx950_attention_dense_runtime_param_fields(
-    const rocke_gfx950_attention_dense_spec_t* spec, rocke_gfx950_dense_fields_t* out);
+    const rocke_gfx950_attention_dense_spec_t* spec, rocke_attention_dense_fields_t* out);
 rocke_status_t rocke_gfx950_attention_dense_shape_kernarg_fields(
-    const rocke_gfx950_attention_dense_spec_t* spec, rocke_gfx950_dense_fields_t* out);
+    const rocke_gfx950_attention_dense_spec_t* spec, rocke_attention_dense_fields_t* out);
 rocke_status_t
     rocke_gfx950_attention_dense_name_parts(const rocke_gfx950_attention_dense_spec_t* spec,
                                             rocke_attention_dense_name_parts_t* out);
@@ -131,18 +124,8 @@ rocke_status_t
                                            const rocke_sig_entry_t** out_items,
                                            size_t* out_count);
 
-typedef struct rocke_gfx950_dense_runtime_arg
-{
-    const char* name;
-    int32_t value;
-} rocke_gfx950_dense_runtime_arg_t;
-typedef struct rocke_gfx950_dense_runtime_args
-{
-    rocke_gfx950_dense_runtime_arg_t items[ROCKE_GFX950_DENSE_MAX_RUNTIME_FIELDS];
-    size_t count;
-} rocke_gfx950_dense_runtime_args_t;
 bool rocke_gfx950_attention_dense_runtime_args(const rocke_gfx950_attention_dense_spec_t* spec,
-                                               rocke_gfx950_dense_runtime_args_t* out,
+                                               rocke_attention_dense_runtime_args_t* out,
                                                char* reason,
                                                size_t reason_cap);
 

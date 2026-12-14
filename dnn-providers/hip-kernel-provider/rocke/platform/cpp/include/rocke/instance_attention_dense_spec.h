@@ -331,6 +331,88 @@ bool rocke_attention_dense_packed_launch_strides(const rocke_attention_dense_spe
                                                  char* reason,
                                                  size_t reason_cap);
 
+/* Runtime kernarg ABI shared by the gfx942 and gfx950 dense specs: the shape and
+ * fast-division kernargs (at most 11), then the 12 strides. Names refer to
+ * static strings. */
+#define ROCKE_DENSE_MAX_RUNTIME_FIELDS 23
+typedef struct rocke_attention_dense_fields
+{
+    const char* names[ROCKE_DENSE_MAX_RUNTIME_FIELDS];
+    size_t count;
+} rocke_attention_dense_fields_t;
+typedef struct rocke_attention_dense_runtime_arg
+{
+    const char* name;
+    int32_t value;
+} rocke_attention_dense_runtime_arg_t;
+typedef struct rocke_attention_dense_runtime_args
+{
+    rocke_attention_dense_runtime_arg_t items[ROCKE_DENSE_MAX_RUNTIME_FIELDS];
+    size_t count;
+} rocke_attention_dense_runtime_args_t;
+
+/* Before launching with additive bias, check the normalized element strides
+ * (zero for broadcast, key stride one) against the i32 index limit and the
+ * number of f32 elements available from the tensor's starting offset. The batch,
+ * head and length fields must be the actual launch extents, not a cached tuning
+ * or compilation shape when the kernel takes runtime shape arguments. */
+bool rocke_attention_dense_check_additive_bias_reach(const rocke_attention_dense_spec_t* spec,
+                                                     int32_t batch_stride,
+                                                     int32_t head_stride,
+                                                     int32_t row_stride,
+                                                     uint64_t backed_elements,
+                                                     char* reason,
+                                                     size_t reason_cap);
+
+/* Host-side paged launch contract mirroring
+ * library/kernels/common/_attention_dense_paged.py::validate_paged_launch.
+ * Every paged dense kernel fixes its KV loop bound to Skv / block_n tiles and
+ * sizes its K/V buffer resources from num_kv_blocks * block_size * Hkv * D, so
+ * native callers must validate K/V cache shapes, block_tables/kv_lens dtypes
+ * and strides/shapes, kv_lens == seqlen_kv, and (when validate_contents is
+ * true) that every dereferenced page id lies in [0, num_kv_blocks).
+ *
+ * Preconditions: `spec` has already passed the arch spec validator (Python's
+ * __post_init__: paged batch == 1, the 2 GiB cache limit, power-of-two
+ * block_size >= 16, valid Hkv and D); this function re-checks only what makes its
+ * own reads unsafe. Dtypes compare by canonical name (rocke_normalize_dtype), so
+ * alias spellings such as "INT32" or "bfloat16" pass as they do in Python.
+ * Device ordinals must describe the actual arrays (-1 for host memory); all
+ * four arrays must reside on the K device. This is not a complete launch
+ * validator: callers also check Q/output shapes, dtypes, strides and 16-byte
+ * alignment, optional LSE layout, and bias layout and reach (see above). */
+typedef struct rocke_attention_dense_paged_launch
+{
+    int k_shape[4]; /* [num_kv_blocks, block_size, num_kv_heads, head_size] */
+    int v_shape[4];
+    bool k_contiguous;
+    bool v_contiguous;
+    const char* k_dtype;
+    const char* v_dtype;
+    int block_tables_rows; /* [batch, >= ceil(seqlen_kv / block_size)] */
+    int block_tables_cols;
+    int64_t block_table_stride; /* row stride in elements: [cols, INT32_MAX] */
+    int block_tables_inner_stride; /* must be 1 */
+    const char* block_tables_dtype; /* must name int32 ("i32", "int32", ...) */
+    int kv_lens_len; /* must be batch */
+    int kv_lens_inner_stride; /* must be 1 */
+    const char* kv_lens_dtype; /* must name int32 ("i32", "int32", ...) */
+    int k_device; /* GPU ordinal; -1 denotes host memory */
+    int v_device;
+    int block_tables_device;
+    int kv_lens_device;
+    /* Host-visible copies checked when validate_contents is true.
+     * block_tables_host is indexed as row * block_table_stride + page. */
+    const int32_t* block_tables_host;
+    const int32_t* kv_lens_host;
+} rocke_attention_dense_paged_launch_t;
+
+bool rocke_attention_dense_validate_paged_launch(const rocke_attention_dense_spec_t* spec,
+                                                 const rocke_attention_dense_paged_launch_t* launch,
+                                                 bool validate_contents,
+                                                 char* reason,
+                                                 size_t reason_cap);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

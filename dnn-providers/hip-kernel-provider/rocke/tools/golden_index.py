@@ -303,11 +303,13 @@ GOLDENS: tuple[Golden, ...] = (
         files=(
             "platform/tests/golden/attention_dense_spec_vectors.json",
             "platform/tests/golden/attention_dense_gfx950_spec_vectors.json",
+            "platform/tests/golden/attention_dense_gfx942_spec_vectors.json",
         ),
         checked_by=(
             "library/tests/test_attention_dense_spec_vectors.py",
             "platform/tests/instances/test_attention_dense_spec.cpp",
             "platform/tests/instances/test_attention_dense_gfx950_spec.cpp",
+            "platform/tests/instances/test_attention_dense_gfx942_spec.cpp",
         ),
         record=(
             RecordStep(
