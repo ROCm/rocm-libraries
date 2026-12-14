@@ -58,8 +58,8 @@ struct Derived
     int body_w;
     int lds_h, lds_w;
     int plane_w;
-    int lds_row;
-    int c_stride;
+    long long lds_row; /* pads are unbounded until validated */
+    long long c_stride;
     long long lds_x_elems;
     long long lds_w_elems;
     long long lds_bytes;
@@ -90,10 +90,10 @@ Derived derive(const rocke_direct_nchw_fwd_spec_t* s, const Atom& a)
     d.lds_w = d.halo_l + d.body_w + d.halo_r;
     d.plane_w = cdiv(d.lds_w, 2);
     int w = s->col_split ? 2 * d.plane_w : d.lds_w;
-    d.lds_row = w + s->lds_wpad;
-    d.c_stride = s->ck + s->lds_pad;
-    d.lds_x_elems = (long long)d.lds_h * d.lds_row * d.c_stride;
-    d.lds_w_elems = (long long)s->tile_k * p->KH * p->KW * s->ck;
+    d.lds_row = (long long)w + s->lds_wpad;
+    d.c_stride = (long long)s->ck + s->lds_pad;
+    d.lds_x_elems = rocke_dnchw::geom_mul(d.lds_h, d.lds_row, d.c_stride);
+    d.lds_w_elems = rocke_dnchw::geom_mul((long long)s->tile_k * p->KH * p->KW, s->ck);
     d.lds_bytes = 2 * (d.lds_x_elems + kAlign + d.lds_w_elems + d.frag);
     d.acc_vgprs = (long long)d.rows_per_wave * d.n_col_blocks * d.m_tiles_per_wave * d.acc_per_lane;
     return d;
@@ -349,8 +349,9 @@ rocke_kernel_def_t*
     const int MT_W = d.m_tiles_per_wave;
     const int ROWS_W = d.rows_per_wave;
     const int KATOMS = d.k_atoms;
-    const int CSTRIDE = d.c_stride;
-    const int LDS_H = d.lds_h, LDS_ROW = d.lds_row;
+    /* Validated: both fit the LDS, so they fit an int. */
+    const int CSTRIDE = static_cast<int>(d.c_stride);
+    const int LDS_H = d.lds_h, LDS_ROW = static_cast<int>(d.lds_row);
     const int G = spec->stage_group;
     const int HALO_L = d.halo_l, HALO_R = d.halo_r;
     const int HV_L = HALO_L ? halo_vec(HALO_L) : 0;
