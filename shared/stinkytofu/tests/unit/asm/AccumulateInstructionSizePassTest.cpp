@@ -504,6 +504,56 @@ TEST_F(InstructionSizeCostingTest, U64Literal_Width_FollowsTheAssembler) {
     EXPECT_EQ(totalInstructionEncodingBytes(*v1), 8);
 }
 
+// v_subrev_co_ci_u32 (and v_add_co_ci_u32): the VOP2 form carries in from and out to
+// VCC; a scalar carry-in or carry-out needs the VOP3 form.
+TEST_F(InstructionSizeCostingTest, CarryOps_ScalarCarry_PromotesTo8) {
+    auto b = makeBuilder();
+    for (GFX op : {GFX::v_subrev_co_ci_u32, GFX::v_add_co_ci_u32}) {
+        const HwInstDesc* d = getMCIDByUOp(op, arch);
+        ASSERT_NE(d, nullptr);
+        auto size = [&](const StinkyRegister& carryOut, const StinkyRegister& carryIn) {
+            StinkyInstruction* i = b.create(d);
+            i->addDestReg(StinkyRegister("v", 5, 1));
+            i->addDestReg(carryOut);
+            i->addSrcReg(StinkyRegister("v", 1, 1));
+            i->addSrcReg(StinkyRegister("v", 2, 1));
+            i->addSrcReg(carryIn);
+            return getEffectiveBaseSizeInBytes(*i);
+        };
+        const StinkyRegister vcc(RegType::VCC, 0, 1);
+        EXPECT_EQ(size(vcc, vcc), 4) << d->mnemonic;
+        EXPECT_EQ(size(vcc, StinkyRegister("s", 3, 1)), 8) << d->mnemonic;
+        EXPECT_EQ(size(StinkyRegister("s", 6, 1), vcc), 8) << d->mnemonic;
+        EXPECT_EQ(size(StinkyRegister("s", 6, 1), StinkyRegister("s", 3, 1)), 8) << d->mnemonic;
+    }
+}
+
+// An `_f32` operand given as the bits of a float inline constant is encoded inline:
+// `v_div_scale_f32 v4, vcc_lo, 1065353216, v5, 1065353216` and its `1.0` spelling are
+// 8 bytes; a real literal adds 4. A denormal pattern (100, 0x64) is a literal too.
+TEST_F(InstructionSizeCostingTest, F32_InlineFloatBits_AreNotLiterals) {
+    auto b = makeBuilder();
+    const HwInstDesc* d = getMCIDByUOp(GFX::v_div_scale_f32, arch);
+    ASSERT_NE(d, nullptr);
+    auto size = [&](const StinkyRegister& a, const StinkyRegister& c) {
+        StinkyInstruction* i = b.create(d);
+        i->addDestReg(StinkyRegister("v", 4, 1));
+        i->addDestReg(StinkyRegister(RegType::VCC_LO, 0, 1));
+        i->addSrcReg(a);
+        i->addSrcReg(StinkyRegister("v", 5, 1));
+        i->addSrcReg(c);
+        return totalInstructionEncodingBytes(*i);
+    };
+    StinkyRegister one;
+    one.dataType = StinkyRegister::Type::LiteralDouble;
+    one.literalDouble = 1.0;
+    EXPECT_EQ(size(litInt(1065353216), litInt(1065353216)), 8);
+    EXPECT_EQ(size(one, one), 8);
+    EXPECT_EQ(size(litInt(0x4138AA3B), litInt(0)), 12);
+    EXPECT_EQ(size(litInt(100), litInt(0)), 12);
+    EXPECT_EQ(size(litStr("0x3f800000"), litStr("0x00000064")), 12);
+}
+
 TEST_F(InstructionSizeCostingTest, VAddCoCi_LastSrcVcc_4LastNotVcc_8) {
     auto b = makeBuilder();
     const HwInstDesc* d = getMCIDByUOp(GFX::v_add_co_ci_u32, arch);

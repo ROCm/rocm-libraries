@@ -128,34 +128,37 @@ bool isSupportedTypedInstruction(const std::string& mnemonic) {
         "s_add_co_i32", "s_add_co_u32", "s_add_i32", "s_add_nc_u64", "s_add_u32", "s_addk_co_i32",
         "s_and_b32", "s_and_b64", "s_and_saveexec_b32", "s_andn2_b32", "s_ashr_i32", "s_ashr_i64",
         "s_barrier_signal", "s_barrier_wait", "s_bfe_i64", "s_bfe_u32", "s_bitcmp1_b32",
-        "s_bitset0_b32", "s_bitset1_b32", "s_clause", "s_cmp_eq_i32", "s_cmp_eq_u32",
+        "s_bitset0_b32", "s_bitset1_b32", "s_brev_b32", "s_clause", "s_cmp_eq_i32", "s_cmp_eq_u32",
         "s_cmp_ge_i32", "s_cmp_ge_u32", "s_cmp_gt_u32", "s_cmp_le_i32", "s_cmp_lg_u32",
         "s_cmp_lg_u64", "s_cmp_lt_i32", "s_cmp_lt_u32", "s_code_end", "s_cselect_b32",
         "s_cvt_f32_u32", "s_cvt_u32_f32", "s_endpgm", "s_getpc_b64", "s_load_b128", "s_load_b256",
         "s_load_b32", "s_load_b512", "s_load_b64", "s_load_b96", "s_lshl2_add_u32",
         "s_lshl4_add_u32", "s_lshl_b32", "s_lshr_b32", "s_lshr_b64", "s_max_i32", "s_max_u32",
-        "s_min_i32", "s_min_u32", "s_mov_b32", "s_mul_f32", "s_mul_hi_u32", "s_mul_i32",
-        "s_mul_u64", "s_mulk_i32", "s_nop", "s_not_b32", "s_or_b32", "s_or_b64",
-        "s_pack_ll_b32_b16", "s_prefetch_inst", "s_setreg_IMM32_b32", "s_sub_co_i32", "s_sub_i32",
-        "s_sub_u32", "s_version", "s_wait_alu", "s_wait_dscnt", "s_wait_idle", "s_wait_kmcnt",
-        "s_wait_loadcnt", "s_wait_storecnt", "s_wait_tensorcnt", "s_waitcnt", "s_xor_b32",
-        "tensor_load_to_lds", "tensor_store_from_lds", "v_add3_u32", "v_add_co_ci_u32",
+        "s_min_i32", "s_min_u32", "s_mov_b32", "s_movk_i32", "s_mul_f32", "s_mul_hi_u32",
+        "s_mul_i32", "s_mul_u64", "s_mulk_i32", "s_nop", "s_not_b32", "s_or_b32", "s_or_b64",
+        "s_pack_ll_b32_b16", "s_prefetch_inst", "s_setprio", "s_setreg_IMM32_b32", "s_sub_co_i32",
+        "s_sub_i32", "s_sub_u32", "s_version", "s_wait_alu", "s_wait_dscnt", "s_wait_idle",
+        "s_wait_kmcnt", "s_wait_loadcnt", "s_wait_storecnt", "s_wait_tensorcnt", "s_waitcnt",
+        "s_xor_b32", "tensor_load_to_lds", "tensor_store_from_lds", "v_add3_u32", "v_add_co_ci_u32",
         "v_add_co_u32", "v_add_f32", "v_add_lshl_u32", "v_add_nc_i32", "v_add_nc_u32",
-        "v_add_nc_u64", "v_and_b32", "v_and_or_b32", "v_ashrrev_i32", "v_bfe_u32", "v_cmp_eq_f32",
-        "v_cmp_eq_u64", "v_cmp_ge_i64", "v_cmp_gt_i32", "v_cmp_gt_i64", "v_cmp_gt_u32",
-        "v_cmp_le_i32", "v_cmp_le_i64", "v_cmp_le_u32", "v_cmp_lt_f32", "v_cmp_lt_i32",
-        "v_cmp_lt_i64", "v_cmp_lt_u32", "v_cmp_ne_u32", "v_cmp_ne_u64", "v_cndmask_b32",
-        "v_cvt_f32_bf16", "v_cvt_f32_i32", "v_cvt_f32_u32", "v_cvt_pk_bf16_f32",
-        "v_cvt_scalef32_pk8_fp8_f32", "v_cvt_u32_f32", "v_exp_f32", "v_fma_f32", "v_fmac_f32",
-        "v_log_f32", "v_lshl_add_u64", "v_lshl_or_b32", "v_lshlrev_b32", "v_lshlrev_b64",
-        "v_lshrrev_b32", "v_mad_co_u64_u32", "v_mad_u32", "v_mad_u32_u24", "v_max3_num_f32",
-        "v_max_i32", "v_max_num_f32", "v_mbcnt_lo_u32_b32", "v_min_i32", "v_mov_b32", "v_mov_b64",
+        "v_add_nc_u64", "v_and_b32", "v_and_or_b32", "v_ashrrev_i32", "v_bfe_u32", "v_bfrev_b32",
+        "v_cmp_eq_f32", "v_cmp_eq_u64", "v_cmp_ge_i64", "v_cmp_gt_f32", "v_cmp_gt_i32",
+        "v_cmp_gt_i64", "v_cmp_gt_u32", "v_cmp_le_i32", "v_cmp_le_i64", "v_cmp_le_u32",
+        "v_cmp_lt_f32", "v_cmp_lt_i32", "v_cmp_lt_i64", "v_cmp_lt_u32", "v_cmp_ne_u32",
+        "v_cmp_ne_u64", "v_cmpx_gt_i32", "v_cndmask_b32", "v_cvt_f32_bf16", "v_cvt_f32_i32",
+        "v_cvt_f32_u32", "v_cvt_pk_bf16_f32", "v_cvt_scalef32_pk8_fp8_f32", "v_cvt_u32_f32",
+        "v_div_fixup_f32", "v_div_fmas_f32", "v_div_scale_f32", "v_exp_f32", "v_fma_f32",
+        "v_fmac_f32", "v_ldexp_f32", "v_log_f32", "v_lshl_add_u64", "v_lshl_or_b32",
+        "v_lshlrev_b32", "v_lshlrev_b64", "v_lshrrev_b32", "v_mad_co_u64_u32", "v_mad_nc_i64_i32",
+        "v_mad_nc_u64_u32", "v_mad_u32", "v_mad_u32_u24", "v_max3_num_f32", "v_max_i32",
+        "v_max_num_f32", "v_mbcnt_lo_u32_b32", "v_med3_i32", "v_min_i32", "v_mov_b32", "v_mov_b64",
         "v_mul_f32", "v_mul_hi_u32", "v_mul_i32_i24", "v_mul_lo_u32", "v_mul_u32_u24", "v_mul_u64",
         "v_nop", "v_or_b32", "v_perm_b32", "v_permlane16_swap_b32", "v_permlanex16_b32",
         "v_pk_add_f32", "v_pk_mul_f32", "v_rcp_f32", "v_rcp_iflag_f32", "v_readfirstlane_b32",
         "v_readlane_b32", "v_s_rcp_f32", "v_sub_f32", "v_sub_nc_i32", "v_sub_u32",
-        "v_subrev_nc_u32", "v_swap_b32", "v_tanh_f32", "v_wmma_f32_16x16x32_bf16",
-        "v_wmma_f32_16x16x64_fp8_fp8", "v_writelane_b32", "v_xor3_b32", "v_xor_b32",
+        "v_subrev_co_ci_u32", "v_subrev_f32", "v_subrev_nc_u32", "v_swap_b32", "v_tanh_f32",
+        "v_wmma_f32_16x16x32_bf16", "v_wmma_f32_16x16x64_fp8_fp8", "v_writelane_b32", "v_xad_u32",
+        "v_xor3_b32", "v_xor_b32",
         // Structural records selected by the target lowering.
         "s_branch", "s_cbranch_execnz", "s_cbranch_execz", "s_cbranch_scc0",
         "s_cbranch_scc1", "s_cbranch_vccnz", "s_cbranch_vccz", "s_set_vgpr_msb",
@@ -200,6 +203,12 @@ constexpr int64_t kMaxGlobalOffset = (int64_t{1} << 23) - 1;
 bool takesSaddrOrOff(std::string_view mnemonic) {
     return mnemonic == "global_store_b16" || mnemonic == "global_store_b32" ||
            mnemonic == "global_store_d16_hi_b16";
+}
+
+// Tensor transfers whose descriptor groups 2 and 3 are optional: two groups describe a tensor
+// of up to two dimensions, four groups a larger one.
+bool hasOptionalTensorGroups(std::string_view mnemonic) {
+    return mnemonic == "tensor_load_to_lds" || mnemonic == "tensor_store_from_lds";
 }
 
 bool isMubufInstruction(const StinkyInstruction& inst) {
@@ -481,9 +490,9 @@ SelectedForm selectForm(const nb::dict& record, const HwInstDesc& desc,
                             "::noret'");
     }
     if (form == primary) return SelectedForm::Primary;
-    // tensor_load_to_lds with all four descriptor groups (a tensor of more than two dimensions);
-    // the primary form takes the two-group shape.
-    if (mnemonic == "tensor_load_to_lds" && form == primary + "::four_groups")
+    // tensor_load_to_lds and tensor_store_from_lds with all four descriptor groups (a tensor of
+    // more than two dimensions); the primary form takes the two-group shape.
+    if (hasOptionalTensorGroups(mnemonic) && form == primary + "::four_groups")
         return SelectedForm::FourGroups;
     if (form == primary + "::vop3") {
         if (desc.promotedFormat == MicrocodeFormat::NONE || desc.promotedFields.empty())
@@ -516,9 +525,8 @@ void validateOperandCounts(const HwInstDesc& desc, size_t destCount, size_t srcC
         else
             ++expectedSrc;
     }
-    const bool tensorSpec = (std::string_view(desc.mnemonic) == "tensor_load_to_lds" ||
-                             std::string_view(desc.mnemonic) == "tensor_store_from_lds") &&
-                            destCount == 0 && srcCount == 2;
+    const bool tensorSpec =
+        hasOptionalTensorGroups(desc.mnemonic) && destCount == 0 && srcCount == 2;
     if (!tensorSpec && (destCount != expectedDest || srcCount != expectedSrc)) {
         fail(itemIndex, "instruction '" + std::string(desc.mnemonic) + "' expects " +
                             std::to_string(expectedDest) + " dst and " +
@@ -612,12 +620,16 @@ bool allowsM0(const HwInstDesc& desc, bool isDest, size_t operandIndex,
     return fieldType == FieldType::sreg_m0;
 }
 
-// v_mad_co_u64_u32 writes its carry to an SGPR/VCC or discards it with null.
+// v_mad_co_u64_u32 and v_subrev_co_ci_u32 write their carry, and v_div_scale_f32 its
+// VCC flag, to an SGPR/VCC, or discard it with null. The VOP2 v_subrev_co_ci_u32 carries out
+// to VCC only (its field is typed vcc), so only its VOP3 form takes null.
 bool isNullCarryDestination(const StinkyRegister& operand, const HwInstDesc& desc,
-                            size_t operandIndex) {
+                            const HwInstDesc::OperandFieldDesc& field, size_t operandIndex) {
+    const std::string_view mnemonic(desc.mnemonic);
     return operand.dataType == StinkyRegister::Type::LiteralString &&
            operand.literalValue == "null" && operandIndex == 1 &&
-           std::string_view(desc.mnemonic) == "v_mad_co_u64_u32";
+           (mnemonic == "v_mad_co_u64_u32" || mnemonic == "v_div_scale_f32" ||
+            (mnemonic == "v_subrev_co_ci_u32" && field.fieldType != FieldType::vcc));
 }
 
 void validateRegisterRange(const StinkyRegister& operand, const ArchHelper::ArchInfo& archInfo,
@@ -657,7 +669,7 @@ void validateOperand(const StinkyRegister& operand, const HwInstDesc& desc,
     }
     if (field.fieldType == FieldType::hwreg)
         fail(itemIndex, location + " hardware-register field requires a structured hwreg operand");
-    if (field.isDest && isNullCarryDestination(operand, desc, operandIndex)) return;
+    if (field.isDest && isNullCarryDestination(operand, desc, field, operandIndex)) return;
     if (field.isDest && operand.dataType != StinkyRegister::Type::Register)
         fail(itemIndex, location + " destination must be a physical register");
 
@@ -775,9 +787,11 @@ void validateOperand(const StinkyRegister& operand, const HwInstDesc& desc,
         fail(itemIndex, location + " field requires a scalar register");
     if (operand.reg.type == RegType::SCC)
         fail(itemIndex, location + " explicit SCC operand is not supported");
+    // A v_cmpx_* destination is EXEC, which its exec field checks below.
     if (desc.microcode == MicrocodeFormat::MC_VOPC && isDest && operandIndex == 0 &&
-        operand.reg.type != RegType::S && operand.reg.type != RegType::VCC &&
-        operand.reg.type != RegType::VCC_LO && operand.reg.type != RegType::VCC_HI)
+        field.fieldType != FieldType::exec && operand.reg.type != RegType::S &&
+        operand.reg.type != RegType::VCC && operand.reg.type != RegType::VCC_LO &&
+        operand.reg.type != RegType::VCC_HI)
         fail(itemIndex, location + " VOPC destination requires an SGPR or VCC register");
     if (field.fieldType == FieldType::vcc && operand.reg.type != RegType::VCC &&
         operand.reg.type != RegType::VCC_LO && operand.reg.type != RegType::VCC_HI)
@@ -785,6 +799,10 @@ void validateOperand(const StinkyRegister& operand, const HwInstDesc& desc,
     if (field.fieldType == FieldType::exec && operand.reg.type != RegType::EXEC &&
         operand.reg.type != RegType::EXEC_LO && operand.reg.type != RegType::EXEC_HI)
         fail(itemIndex, location + " field requires EXEC");
+    // A wave32 v_cmpx_* writes EXEC_LO.
+    if (field.fieldType == FieldType::exec && archInfo.waveFrontSize == 32 &&
+        operand.reg.type == RegType::EXEC_HI)
+        fail(itemIndex, location + " field requires EXEC_LO in wave32");
 
     if (field.fieldSizeBits != 0) {
         const uint16_t expectedCount = std::max<uint16_t>(1, (field.fieldSizeBits + 31) / 32);
@@ -817,11 +835,7 @@ void validateOperands(const HwInstDesc& desc, const std::vector<StinkyRegister>&
         const size_t operandIndex = isDest ? destIndex++ : srcIndex++;
         const auto& operands = isDest ? dests : srcs;
         if (operandIndex >= operands.size()) {
-            if ((std::string_view(desc.mnemonic) == "tensor_load_to_lds" ||
-                 std::string_view(desc.mnemonic) == "tensor_store_from_lds") &&
-                !isDest &&
-                srcs.size() == 2)
-                continue;
+            if (hasOptionalTensorGroups(desc.mnemonic) && !isDest && srcs.size() == 2) continue;
             fail(itemIndex, "internal operand-count validation mismatch");
         }
         validateOperand(operands.at(operandIndex), desc, field, archInfo, arch,
@@ -1068,7 +1082,7 @@ std::string emitAsm(const std::string& archName, uint32_t waveSize, const nb::li
                 fail(itemIndex,
                      "field 'target' is only valid for an instruction with a label operand");
             }
-            if (mnemonic == "tensor_load_to_lds") {
+            if (hasOptionalTensorGroups(mnemonic)) {
                 const size_t groups = selectedForm == SelectedForm::FourGroups ? 4 : 2;
                 if (srcs.size() != groups)
                     fail(itemIndex, "form '" + requireString(record, "form", itemIndex) +

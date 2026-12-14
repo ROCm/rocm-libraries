@@ -337,6 +337,7 @@ DEF_FORMAT(VOP3SD,
     .microcode = MC_VOP3SD,
     .unit = VALU,
     .encoding = {64},
+    .flags = {VALU},
 )
 
 // Vector 3-operand packed extended (128-bit encoding)
@@ -811,17 +812,18 @@ DEF_FORMAT(TENSOR,
     },
 )
 
-// Daedalus FMHA SPEC-mode tensor store uses exactly the two architected
-// descriptor groups emitted by rocISA: group0 (4 SGPRs) and group1 (8 SGPRs).
-// Keep this distinct from TENSOR, whose optional group2/group3 fields remain
-// available to existing Logical TensorLoadToLds users.
+// Daedalus FMHA SPEC-mode tensor store: group0 (4 SGPRs) and group1 (8 SGPRs), and for a
+// tensor of more than two dimensions group2 and group3 (4 SGPRs each), as TENSOR has them.
+// Keep this distinct from TENSOR, whose TENSORLoadToLds flag marks a load.
 DEF_FORMAT(TENSOR_STORE_SPEC,
     .parent = VIMAGE,
     .unit = TensorUnit,
-    .maxOperands = 2,
+    .maxOperands = 4,
     .fields = {
         {S0, vaddr0, sgpr, 128},
         {S1, vaddr1, sgpr, 256},
+        {S2, vaddr2, sreg, 128},
+        {S3, vaddr3, sreg, 128},
     },
 )
 

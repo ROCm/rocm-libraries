@@ -383,6 +383,8 @@ DEF_BATCH(.format = WMMA,
 // Scalar ALU — SOP1 (inherit {D0, sdst, sdst, 32}, {S0, ssrc0, ssrc, 32} from SOP1)
 DEF_BATCH(.format = SOP1,
     SAbsI32Inst, "s_abs_i32", .flags = {ImplicitWriteSCC}, .logical = "SAbsI32",
+    // Reverses the bit order.
+    SBrevB32Inst, "s_brev_b32",
     SCvtF32U32Inst, "s_cvt_f32_u32", .logical = "SCvtF32U32",
     SCvtU32F32Inst, "s_cvt_u32_f32", .logical = "SCvtU32F32",
     SNotB32Inst, "s_not_b32", .flags = {ImplicitWriteSCC},
@@ -749,6 +751,57 @@ DEF_T(VMadCoU64U32Inst, "v_mad_co_u64_u32", .format = VOP3,
     },
 )
 
+// dst = (src0 ^ src1) + src2.
+DEF_T(VXadU32Inst, "v_xad_u32", .format = VOP3)
+// The IEEE single-precision division sequence: v_div_scale_f32 scales an operand and writes VCC
+// (or discards it with null) for v_div_fmas_f32, which reads VCC; v_div_fixup_f32 handles the
+// special cases.
+DEF_T(VDivScaleF32Inst, "v_div_scale_f32", .format = VOP3SD,
+    .operand_fields = {
+        {D0, vdst, vgpr, 32},
+        {D1, sdst, sreg, M64},
+        {S0, src0, src, 32},
+        {S1, src1, src, 32},
+        {S2, src2, src, 32},
+    },
+)
+DEF_T(VDivFmasF32Inst, "v_div_fmas_f32", .format = VOP3, .flags = {ImplicitReadVCC})
+DEF_T(VDivFixupF32Inst, "v_div_fixup_f32", .format = VOP3)
+// dst[0:2] = src0 * src1 + src2 (32x32 -> 64, no carry out), unsigned or signed.
+DEF_T(VMadNcU64U32Inst, "v_mad_nc_u64_u32", .format = VOP3,
+    .operand_fields = {
+        {D0, vdst, vgpr, 64},
+        {S0, src0, src, 32},
+        {S1, src1, src, 32},
+        {S2, src2, src, 64},
+    },
+)
+DEF_T(VMadNcI64I32Inst, "v_mad_nc_i64_i32", .format = VOP3,
+    .operand_fields = {
+        {D0, vdst, vgpr, 64},
+        {S0, src0, src, 32},
+        {S1, src1, src, 32},
+        {S2, src2, src, 64},
+    },
+)
+// dst = src1 - src0 - carry in; in the VOP3 form the carry out may be null.
+DEF_T(VSubrevCoCiU32Inst, "v_subrev_co_ci_u32", .format = VOP2,
+    .operand_fields = {
+        {D0, vdst, vgpr, 32},
+        {D1, sdst, vcc, M64},
+        {S0, src0, src, 32},
+        {S1, vsrc1, vgpr, 32},
+        {S2, src2, vcc, M64},
+    },
+    .alt_operand_fields = {
+        {D0, vdst, vgpr, 32},
+        {D1, sdst, sreg, M64},
+        {S0, src0, src, 32},
+        {S1, src1, src, 32},
+        {S2, src2, sreg, M64},
+    },
+)
+
 // Vector ALU — VOP3 only (commutative)
 DEF_BATCH(.format = VOP3_COMMUTATIVE,
     VAdd3U32Inst, "v_add3_u32", .logical = "VAdd3U32",
@@ -930,11 +983,15 @@ DEF_BATCH(.format = VOP3_2SRC,
     VSubNcI32Inst, "v_sub_nc_i32",
     // dst = src1 + popcount(src0 & lanes below this one, lanes 0-31).
     VMbcntLoU32B32Inst, "v_mbcnt_lo_u32_b32",
+    // dst = src0 * 2^src1.
+    VLdexpF32Inst, "v_ldexp_f32",
 )
 
 // Vector ALU — VOP1 (dual VOP1/VOP3 encoding)
 DEF_BATCH(.format = VOP1,
     VMovB32Inst, "v_mov_b32", .logical = "VMovB32",
+    // Reverses the bit order.
+    VBfrevB32Inst, "v_bfrev_b32",
     VMovB64Inst, "v_mov_b64", .logical = {"VMovB64", "_VMovB64"},
         .operand_fields = { {D0, .size=64}, {S0, .size=64} },
     VNotB32Inst, "v_not_b32", .logical = "VNotB32",
@@ -995,6 +1052,7 @@ DEF_BATCH(.format = VOP2,
     VSubF16Inst, "v_sub_f16",
         .operand_fields = { {D0, .size=16}, {S0, .size=16}, {S1, .size=16} },
     VSubF32Inst, "v_sub_f32", .logical = "VSubF32",
+    VSubrevF32Inst, "v_subrev_f32",
     // Dual VOP2/VOP3 encoding: allow src1 to be generic src in promoted VOP3 form.
     VSubNcU32Inst, "v_sub_nc_u32", .logical = "VSubU32",
         .operand_fields = { {S1, .type=src} },
@@ -1555,7 +1613,7 @@ DEF_T(VSRcpF32Inst, "v_s_rcp_f32", .format = VOP3, .logical = "VSRcpF32",
 // See Flags.def for flag definitions.
 //
 // ImplicitReadVCC:
-//   v_div_fmas_f32, v_div_fmas_f64
+//   v_div_fmas_f32 (DEFINED), v_div_fmas_f64
 //
 // ImplicitReadEXEC (does not include VOPs where EXEC solely selects active
 // threads):

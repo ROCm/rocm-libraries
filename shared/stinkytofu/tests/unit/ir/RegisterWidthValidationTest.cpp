@@ -452,3 +452,33 @@ TEST(VOP3ShiftVerificationTest, VLshlrevB16_TwoSource_Passes) {
     EXPECT_EQ(error.find("src[2]"), std::string::npos)
         << "phantom src[2] must not be reported for v_lshlrev_b16";
 }
+
+// tensor_store_from_lds takes its two mandatory descriptor groups or all four
+// (s[92:95], s[4:11], then s[12:15], s[0:3] for a tensor of more than two dimensions).
+namespace {
+std::string verifyTensorStore(size_t groups) {
+    Function func("kernel");
+    GfxArchID arch = getGfxArchID(12, 5, 0);
+    setFunctionArch(func, arch);
+    BasicBlock* bb = func.createBasicBlock("entry");
+    AsmIRBuilder builder(*bb, arch);
+    const HwInstDesc* desc =
+        getMCIDByIsaOp(getMnemonicToIsaOpcode("tensor_store_from_lds", arch), arch);
+    assert(desc && "tensor_store_from_lds not found for gfx1250");
+    StinkyInstruction* inst = builder.create(desc);
+    const StinkyRegister all[] = {sgpr(92, 4), sgpr(4, 8), sgpr(12, 4), sgpr(0, 4)};
+    for (size_t i = 0; i < groups; ++i) inst->addSrcReg(all[i]);
+    return validateStinkyIR(func);
+}
+}  // namespace
+
+TEST(RegisterWidthValidationTest, TensorStoreFromLds_TakesTwoOrFourGroups) {
+    EXPECT_TRUE(verifyTensorStore(2).empty()) << verifyTensorStore(2);
+    EXPECT_TRUE(verifyTensorStore(4).empty()) << verifyTensorStore(4);
+    for (size_t groups : {0u, 1u, 3u}) {
+        const std::string error = verifyTensorStore(groups);
+        EXPECT_NE(error.find("expects 2 or 4 descriptor groups, got " + std::to_string(groups)),
+                  std::string::npos)
+            << "groups=" << groups << ": " << error;
+    }
+}

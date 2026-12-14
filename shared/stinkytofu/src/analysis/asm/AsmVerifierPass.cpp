@@ -105,6 +105,7 @@ static bool isExpectedTypeMatch(FieldType fieldType, RegType expectedType, RegTy
 // can use less operands.
 static bool canUseLessOperand(const StinkyInstruction* inst) {
     if (inst->getUnifiedOpcode() == GFX::tensor_load_to_lds) return true;
+    if (inst->getUnifiedOpcode() == GFX::tensor_store_from_lds) return true;
     if (inst->getUnifiedOpcode() == GFX::s_delay_alu) return true;
     if (inst->getUnifiedOpcode() == GFX::s_wait_alu) return true;
     return false;
@@ -170,6 +171,15 @@ static std::string checkRegisterWidths(const StinkyInstruction* inst,
     if (hwDesc->operandFields.empty()) return "";
 
     std::stringstream errors;
+
+    // A tensor store takes its two mandatory descriptor groups or all four; canUseLessOperand
+    // lets it omit the optional pair only.
+    if (inst->getUnifiedOpcode() == GFX::tensor_store_from_lds) {
+        const size_t groups = inst->getSrcRegs().size();
+        if (groups != 2 && groups != 4)
+            errors << "Instruction 'tensor_store_from_lds' expects 2 or 4 descriptor groups, got "
+                   << groups << "\n";
+    }
 
     unsigned destIdx = 0;
     unsigned srcIdx = 0;

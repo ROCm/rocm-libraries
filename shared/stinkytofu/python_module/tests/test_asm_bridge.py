@@ -1654,6 +1654,175 @@ def test_emit_asm_rejects_unsupported_dkv_store_shapes(item, message):
         emit_asm("gfx1250", 32, [item])
 
 
+_NULL = Register("null")
+_VCC = Register("vcc_lo", 0, 1)
+
+# Forms of the gfx1250 forward attention kernel (attn_fwd) that the other two kernels do not use,
+# with that kernel's operands. Each expected line assembles with llvm-mc -mcpu=gfx1250 to the same
+# words as the kernel's own spelling (hex immediates, 1.0 for 1065353216, _e32 suffix): the
+# assembler encodes a 32-bit pattern of a float inline constant as that constant.
+_FWD_FORMS = [
+    (
+        _instruction("v_med3_i32", [vgpr(234)], [sgpr(4), Register(0), Register(2)]),
+        "v_med3_i32 v234, s4, 0, 2",
+    ),
+    (_instruction("v_bfrev_b32", [vgpr(3)], [Register(16)]), "v_bfrev_b32 v3, 16"),
+    (_instruction("s_brev_b32", [sgpr(7)], [Register(16)]), "s_brev_b32 s7, 16"),
+    (
+        _instruction(
+            "v_div_scale_f32", [vgpr(13), _NULL], [sgpr(100), sgpr(100), Register(0x4138AA3B)]
+        ),
+        "v_div_scale_f32 v13, null, s100, s100, 1094232635",
+    ),
+    (
+        _instruction(
+            "v_div_scale_f32",
+            [vgpr(4), _VCC],
+            [Register(0x3F800000), vgpr(5), Register(0x3F800000)],
+        ),
+        "v_div_scale_f32 v4, vcc_lo, 1065353216, v5, 1065353216",
+    ),
+    (
+        _instruction("v_div_fmas_f32", [vgpr(1)], [vgpr(7), vgpr(14), vgpr(1)]),
+        "v_div_fmas_f32 v1, v7, v14, v1",
+    ),
+    (
+        # An explicit VCC source is printed; the instruction also reads VCC implicitly.
+        _instruction("v_div_fmas_f32", [vgpr(5)], [vgpr(2), vgpr(3), _VCC]),
+        "v_div_fmas_f32 v5, v2, v3, vcc_lo",
+    ),
+    (
+        _instruction("v_div_fixup_f32", [vgpr(235)], [vgpr(1), sgpr(100), Register(0x4138AA3B)]),
+        "v_div_fixup_f32 v235, v1, s100, 1094232635",
+    ),
+    (_instruction("s_setprio", [], [Register(2)]), "s_setprio 2"),
+    (_instruction("v_cmp_gt_f32", [_VCC], [vgpr(42), vgpr(235)]), "v_cmp_gt_f32 vcc_lo, v42, v235"),
+    (
+        _instruction(
+            "v_cmp_gt_f32",
+            [sgpr(0)],
+            [Register(0x800000), vgpr(5)],
+            form="gfx1250::v_cmp_gt_f32::vop3",
+        ),
+        "v_cmp_gt_f32_e64 s0, 8388608, v5",
+    ),
+    (
+        _instruction(
+            "v_cmp_lt_f32", [sgpr(0)], [vgpr(235), vgpr(42)], form="gfx1250::v_cmp_lt_f32::vop3"
+        ),
+        "v_cmp_lt_f32_e64 s0, v235, v42",
+    ),
+    (
+        _instruction(
+            "v_cmp_ne_u32", [sgpr(0)], [vgpr(8), vgpr(10)], form="gfx1250::v_cmp_ne_u32::vop3"
+        ),
+        "v_cmp_ne_u32_e64 s0, v8, v10",
+    ),
+    (_instruction("v_subrev_f32", [vgpr(42)], [vgpr(50), vgpr(40)]), "v_subrev_f32 v42, v50, v40"),
+    (
+        _instruction(
+            "v_subrev_co_ci_u32",
+            [vgpr(8), _NULL],
+            [Register(0), vgpr(8), _VCC],
+            form="gfx1250::v_subrev_co_ci_u32::vop3",
+        ),
+        "v_subrev_co_ci_u32_e64 v8, null, 0, v8, vcc_lo",
+    ),
+    (
+        _instruction(
+            "v_subrev_co_ci_u32",
+            [vgpr(0), _NULL],
+            [Register(0), vgpr(0), sgpr(0)],
+            form="gfx1250::v_subrev_co_ci_u32::vop3",
+        ),
+        "v_subrev_co_ci_u32_e64 v0, null, 0, v0, s0",
+    ),
+    (
+        _instruction("v_xad_u32", [vgpr(48)], [vgpr(8), Register(-1), sgpr(81)]),
+        "v_xad_u32 v48, v8, -1, s81",
+    ),
+    (_instruction("v_ldexp_f32", [vgpr(5)], [vgpr(5), vgpr(6)]), "v_ldexp_f32 v5, v5, v6"),
+    (
+        _instruction("v_mad_nc_i64_i32", [vgpr(6, 2)], [sgpr(82), sgpr(87), vgpr(6, 2)]),
+        "v_mad_nc_i64_i32 v[6:7], s82, s87, v[6:7]",
+    ),
+    (
+        _instruction("v_mad_nc_u64_u32", [vgpr(0, 2)], [sgpr(80), vgpr(6), vgpr(0, 2)]),
+        "v_mad_nc_u64_u32 v[0:1], s80, v6, v[0:1]",
+    ),
+    (
+        _instruction("v_cmpx_gt_i32", [Register("exec_lo", 0, 1)], [sgpr(80), vgpr(0)]),
+        "v_cmpx_gt_i32 s80, v0",
+    ),
+    (_instruction("s_movk_i32", [sgpr(9)], [Register(0x100)]), "s_movk_i32 s9, 256"),
+    (
+        _instruction("s_mul_i32", [Register("vcc_hi", 0, 1)], [sgpr(68), Register(6)]),
+        "s_mul_i32 vcc_hi, s68, 6",
+    ),
+    (
+        _instruction(
+            "tensor_store_from_lds",
+            [],
+            [sgpr(92, 4), sgpr(4, 8), sgpr(12, 4), sgpr(0, 4)],
+            form="gfx1250::tensor_store_from_lds::four_groups",
+        ),
+        "tensor_store_from_lds s[92:95], s[4:11], s[12:15], s[0:3]",
+    ),
+]
+
+
+@pytest.mark.parametrize("target", ["gfx1250", "gfx1250v0", "gfx1250-strict"])
+def test_emit_asm_supports_fwd_forms(target):
+    _skip_unbuilt(target)
+    # Only gfx1250 defines tensor_store_from_lds.
+    forms = (
+        _FWD_FORMS
+        if target == "gfx1250"
+        else [form for form in _FWD_FORMS if "tensor" not in form[1]]
+    )
+    assembly = emit_asm(target, 32, [item for item, _ in forms])
+    lines = [line.strip() for line in assembly.splitlines() if line.strip()]
+    assert lines == [expected for _, expected in forms]
+
+
+@pytest.mark.parametrize(
+    "item, message",
+    [
+        (
+            # The VOP2 form carries out to VCC; only the VOP3 form discards the carry with null.
+            _instruction("v_subrev_co_ci_u32", [vgpr(8), _NULL], [Register(0), vgpr(8), _VCC]),
+            "destination must be a physical register",
+        ),
+        (
+            _instruction("v_cmpx_gt_i32", [Register("exec_hi", 0, 1)], [sgpr(80), vgpr(0)]),
+            "field requires EXEC_LO in wave32",
+        ),
+        (
+            _instruction("v_cmpx_gt_i32", [sgpr(0)], [sgpr(80), vgpr(0)]),
+            "field requires EXEC",
+        ),
+    ],
+    ids=("vop2_null_carry", "cmpx_exec_hi", "cmpx_sgpr_destination"),
+)
+def test_emit_asm_rejects_unsupported_fwd_shapes(item, message):
+    _skip_unbuilt("gfx1250")
+    with pytest.raises(ValueError, match=message):
+        _emit([item])
+
+
+def test_emit_asm_fwd_forms_assemble():
+    import stinkytofu
+
+    arch = [12, 5, 0]
+    if not (
+        stinkytofu.hasComgrSupport()
+        and stinkytofu.tryAssemble("v_mov_b32 v0, v1", arch)
+    ):
+        pytest.skip("no comgr assembler with gfx1250 support")
+    for _, expected in _FWD_FORMS:
+        assert stinkytofu.tryAssemble(expected, arch), expected
+
+
 def _component(mnemonic, dst, src, bitop3=None):
     component = {"mnemonic": mnemonic, "dst": list(dst), "src": list(src)}
     if bitop3 is not None:
@@ -1975,13 +2144,8 @@ _FOUR_GROUPS = [sgpr(40, 4), sgpr(24, 8), sgpr(32, 4), sgpr(36, 4)]
             "takes 4 descriptor groups, got 2",
         ),
         (
-            _instruction(
-                "tensor_store_from_lds",
-                [],
-                _FOUR_GROUPS,
-                form="gfx1250::tensor_store_from_lds::four_groups",
-            ),
-            "does not select instruction",
+            _instruction("tensor_store_from_lds", [], _FOUR_GROUPS),
+            "takes 2 descriptor groups, got 4",
         ),
         (
             _instruction(

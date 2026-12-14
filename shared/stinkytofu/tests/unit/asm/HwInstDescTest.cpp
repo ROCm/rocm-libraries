@@ -126,6 +126,15 @@ TEST_F(HwInstDescTest, VOP3_VFmaF32) {
 }
 
 // VOP3_2SRC_COMMUTATIVE -> VOP3_2SRC -> VOP3: format .encoding must merge full parent chain (64 b).
+// VOP3SD (v_div_scale_f32): a VALU instruction, so the wait-ALU and delay-ALU passes,
+// which classify by IF_VALU, track its VGPR destination.
+TEST_F(HwInstDescTest, VOP3SD_VDivScaleF32_IsValu) {
+    const HwInstDesc* desc = getMCIDByUOp(GFX::v_div_scale_f32, arch);
+    ASSERT_NE(desc, nullptr);
+    EXPECT_EQ(desc->microcode, MicrocodeFormat::MC_VOP3SD);
+    EXPECT_TRUE(desc->has(IF_VALU));
+}
+
 TEST_F(HwInstDescTest, VOP3_2SrcCommutative_Encoding64Bits) {
     for (const char* m : {"v_add_nc_i32", "v_mul_lo_u32"}) {
         auto* desc = getDescByMnemonic(m);

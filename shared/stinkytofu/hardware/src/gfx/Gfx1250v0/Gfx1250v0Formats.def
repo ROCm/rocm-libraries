@@ -329,6 +329,7 @@ DEF_FORMAT(VOP3SD,
     .microcode = MC_VOP3SD,
     .unit = VALU,
     .encoding = {64},
+    .flags = {VALU},
 )
 
 // Vector 3-operand packed extended (128-bit encoding)

@@ -45,6 +45,27 @@ inline bool isShortLiteralDouble(double v) {
            eq(v, -2.0) || eq(v, 4.0) || eq(v, -4.0) || eq(v, INV_2PI);
 }
 
+/// True if \p bits is the bit pattern of a float inline constant: 0, +/-0.5, +/-1, +/-2,
+/// +/-4 or 1/(2*PI). Compares bits exactly: a denormal pattern such as 0x00000064 is a
+/// literal, not the inline 0.
+inline bool isInlineFloat32Bits(uint32_t bits) {
+    switch (bits) {
+        case 0x00000000u:
+        case 0x3F000000u:
+        case 0xBF000000u:
+        case 0x3F800000u:
+        case 0xBF800000u:
+        case 0x40000000u:
+        case 0xC0000000u:
+        case 0x40800000u:
+        case 0xC0800000u:
+        case 0x3E22F983u:
+            return true;
+        default:
+            return false;
+    }
+}
+
 /// True if the value is in the range of 32-bit float (encoded as one 32-bit
 /// literal word). Used to decide literal encoding: 4-byte (float) vs 8-byte
 /// (double). Exact round-trip (double→float→double) is too strict for literals
@@ -96,8 +117,12 @@ inline bool isVcvtF16F32DestBankPromotion(const char* mnemonic) {
     return mnemonic && std::strcmp(mnemonic, "v_cvt_f16_f32") == 0;
 }
 
-/// True if the operand is VCC, vcc_lo, or vcc_hi (vector condition code).
+/// True if the operand is VCC, vcc_lo, or vcc_hi (vector condition code). The raw
+/// assembly parser keeps a bare `vcc` / `vcc_lo` / `vcc_hi` as a LiteralString.
 inline bool isVCC(const StinkyRegister& reg) {
+    if (reg.dataType == StinkyRegister::Type::LiteralString)
+        return reg.literalValue == "vcc" || reg.literalValue == "vcc_lo" ||
+               reg.literalValue == "vcc_hi";
     if (reg.dataType != StinkyRegister::Type::Register) return false;
     RegType t = reg.reg.type;
     return t == RegType::VCC || t == RegType::VCC_LO || t == RegType::VCC_HI;
@@ -142,11 +167,10 @@ inline bool tryAddLiteralExtraForValuF32HexFloatBits(const StinkyInstruction& in
     if (!mnemonicEndsWithUnderscoreF32(mnemonic)) return false;
     uint32_t bits = 0;
     if (!parseUnsignedHexLiteralU32(lit, bits)) return false;
-    float f = 0.0f;
-    double d = 0.0;
-    std::memcpy(&f, &bits, sizeof(f));
-    d = static_cast<double>(f);
-    if (!isShortLiteralDouble(d)) extra += fitsInFloat32(d) ? 4 : 8;
+    // Inline when the pattern is a float inline constant or an integer one (0..64,
+    // -16..-1); any other 32-bit pattern, a denormal such as 0x00000064 included, is a
+    // 32-bit literal.
+    if (!isInlineFloat32Bits(bits) && !isShortLiteralInt(static_cast<int32_t>(bits))) extra += 4;
     return true;
 }
 
@@ -241,13 +265,19 @@ int getEffectiveBaseSizeInBytesImpl(const StinkyInstruction& inst) {
                     if (vgprOperandExceedsVop1CvtE32IndexLimit(s)) return 8;
             }
         }
-        // v_cndmask_b32 / v_add_co_ci_u32: 3 sources; 4 bytes iff last source is
-        // VCC, else 8 bytes.
+        // v_cndmask_b32 / v_add_co_ci_u32 / v_subrev_co_ci_u32: 3 sources; 4 bytes iff
+        // the last source (select or carry-in) is VCC, else 8 bytes. The VOP2 carry ops
+        // also write their carry-out to VCC; another carry-out needs the VOP3 form.
         if (mnemonic && srcs.size() >= 3 &&
             (std::strcmp(mnemonic, "v_cndmask_b32") == 0 ||
-             std::strcmp(mnemonic, "v_add_co_ci_u32") == 0)) {
+             std::strcmp(mnemonic, "v_add_co_ci_u32") == 0 ||
+             std::strcmp(mnemonic, "v_subrev_co_ci_u32") == 0)) {
             const StinkyRegister& lastSrc = srcs.back();
             if (!isVCC(lastSrc)) return 8;  // last source not VCC -> promoted to VOP3
+            const auto& destRegs = inst.getDestRegs();
+            if (std::strcmp(mnemonic, "v_cndmask_b32") != 0 && destRegs.size() >= 2 &&
+                !isVCC(destRegs[1]))
+                return 8;  // carry-out not VCC -> promoted to VOP3
         }
         if (srcs.size() >= 2 && !isVGPR(srcs[1])) return 8;  // src1 not VGPR -> promoted to VOP3
         // VOPC compare v_cmp_* (not v_cmpx_*): dest != vcc -> promoted to VOP3 (8
@@ -313,9 +343,13 @@ int getEffectiveBaseSizeInBytesImpl(const StinkyInstruction& inst) {
 ///     independent of the label's resolved address or its position
 ///     (`labelByteOffset` / `currentByteOffsetBeforeInst` are therefore ignored).
 ///   - VALU mnemonic ending in `_f32`: whole token is unsigned `0x` / `0X` hex
-///   → interpret as float32
-///     bits; cost like `LiteralDouble` above. Does not apply to SALU or
-///     non-`_f32` VALU (e.g. `s_mov_b32` stays int-style).
+///     → a 32-bit pattern: inline when it is a float or integer inline constant,
+///     else +4. Does not apply to SALU or non-`_f32` VALU (e.g. `s_mov_b32` stays
+///     int-style).
+/// - `LiteralInt` of an `_f32` mnemonic: also inline when its bits are a float
+///   inline constant (1065353216 is 1.0f).
+/// - A 64-bit source of SOP1/SOP2/SOPC or a compact VOP1/VOP2: see
+///   `wideIntegerLiteralBytes`.
 ///   - Anything else: +4 when decimal/hex parsing yields a non-short int32, or
 ///   `asmSetSymbols` binds
 ///     the token to a non-short int (e.g. `0x4100`).
@@ -442,7 +476,12 @@ int getLiteralExtraBytesImpl(
     auto countLiteralExtra = [&inst, asmSetSymbols](const StinkyRegister& reg, int& extra) {
         using T = StinkyRegister::Type;
         if (reg.dataType == T::LiteralInt) {
-            if (!isShortLiteralInt(reg.literalInt)) extra += 4;
+            // An `_f32` operand whose bits are a float inline constant (1065353216 is
+            // 1.0f) is encoded inline, as the assembler does with any 32-bit pattern.
+            const char* mnemonic = inst.getHwInstDesc() ? inst.getHwInstDesc()->mnemonic : nullptr;
+            const bool inlineFloatBits = mnemonicEndsWithUnderscoreF32(mnemonic) &&
+                                         isInlineFloat32Bits(static_cast<uint32_t>(reg.literalInt));
+            if (!isShortLiteralInt(reg.literalInt) && !inlineFloatBits) extra += 4;
         } else if (reg.dataType == T::LiteralDouble) {
             if (!isShortLiteralDouble(reg.literalDouble))
                 extra += fitsInFloat32(reg.literalDouble) ? 4 : 8;
