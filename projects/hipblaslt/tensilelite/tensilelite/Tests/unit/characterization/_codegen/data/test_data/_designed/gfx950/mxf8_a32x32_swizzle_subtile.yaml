@@ -16,12 +16,12 @@
 #
 # Within a family: +0 swizzled 1020, +1 control 1020 (no swizzle), +2 swizzled 1001, +3 control 1001.
 #
-# Groups 16-20 are single-solution rejection pins (zero survivors, except the control 19):
+# Groups 16-20 are single-solution derivation pins (zero survivors, except 16, 17 and the control 19):
 #
-#   16  swizzled 1020, DepthU 512, LocalSplitU 1: over the swizzle DepthU cap
-#   17  swizzled 1020, DepthU 512, LocalSplitU 2: over the swizzle DepthU cap
+#   16  swizzled 1020, DepthU 512, LocalSplitU 1: valid, the K step rides soffset
+#   17  swizzled 1020, DepthU 512, LocalSplitU 2: valid, the K step rides soffset
 #   18  swizzled 1020, DepthU 256, LocalSplitU 2: DepthU is not a multiple of 2 * MatrixInstK * LocalSplitU
-#   19  control 1020 (no swizzle), DepthU 512, LocalSplitU 2: the cap is specific to the swizzle
+#   19  control 1020 (no swizzle), DepthU 512, LocalSplitU 2: valid, the same solution without the swizzle
 #   20  swizzled 1020, DepthU 256, PLR 3: not enough LoopIters
 #
 # CPU-only. No GPU, no compile, no hardware access.
@@ -711,7 +711,7 @@ BenchmarkProblems:
         - KernelLanguage: ["Assembly"]
       ForkParameters:
         - MatrixInstruction:
-          - [16, 16, 128, 1, 1, 4, 4, 2, 2]   # MIWT 4x4, WG 2x2, MT128x128
+          - [16, 16, 128, 1, 1, 2, 2, 2, 2]   # MIWT 2x2, WG 2x2, MT64x64
         - DepthU: [512]
         - AssertSummationElementMultiple: [128]
         - AssertFree0ElementMultiple: [16]

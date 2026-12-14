@@ -814,23 +814,9 @@ SWIZZLE_BLOCK_ROWS = 16
 SWIZZLE_LOAD_BYTES = 16
 
 # MUBUF offset12 is a 12-bit unsigned field.  rocisa does not range-check it, so
-# an oversized step would be emitted verbatim rather than rejected.
+# an oversized step would be emitted verbatim rather than rejected; the subtile
+# pre-shuffled read moves steps past this into soffset.
 SWIZZLE_DTL_OFFSET12_MAX = 4095
-
-
-def swizzleTensorMaxDepthU(rowsPerBlock: int, bpe: float) -> int:
-    """Largest DepthU the read of a swizzled A or B can encode.
-
-    SwizzleTensor, not the MX scale swizzle: the scale blocks have their own
-    layout and their own read, and this ceiling says nothing about them.
-
-    A K step consumes a K-extent on every row of a swizzle block, so the byte
-    step is rowsPerBlock times the unit-stride count, and that product rides in
-    the DTL immediate.  The ceiling is therefore a property of the element size
-    and the matrix instruction, not of a data type: 512 for MXF4's half-byte
-    element over 16 rows, 256 for FP8, 128 for BF16.
-    """
-    return int((SWIZZLE_DTL_OFFSET12_MAX + 1) // rowsPerBlock / bpe)
 
 def swizzleGeometry(solution, tc: str) -> dict:
     """Layout of the pre-swizzled (pre-tiled) tensor `tc` ("A" or "B").

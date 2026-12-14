@@ -258,29 +258,59 @@ def test_r9_pre_shuffled_rows_are_addressed_by_k_subtile_not_stride():
     assert "rowId * subIterKBytes" not in ordinary
 
 
-def test_r9_pre_shuffled_k_step_rejects_unsupported_depth_u():
-    """DepthU past the validated range raises instead of emitting a wrong K step.
-
-    Nothing in rocisa range-checks the DTL immediate, and the LDS budget only
-    keeps DepthU 1024 out of the swizzled path by accident, so the refusal is
-    made explicit here.
-    """
+def test_r9_pre_shuffled_k_step_is_a_pure_row_scaling():
+    """The K step is the unit-stride step times the rows of the block, at any DepthU."""
     import tensilelite.Components.Subtile.SubtileGREmit as GR
 
-    ti = _tile("B", _kernel(swizzleB=True, depthU=1024))
-    with pytest.raises(RuntimeError, match=r"DepthU 1024 is not supported"):
-        GR._preShuffledKStepBytes(ti, 128)
+    for depthU in (256, 512, 1024):
+        ti = _tile("B", _kernel(swizzleB=True, depthU=depthU))
+        assert GR._preShuffledKStepBytes(ti, 128) == 128 * 16
+        assert GR._preShuffledKStepBytes(ti, 384) == 384 * 16
 
 
-def test_r9_pre_shuffled_k_step_rejects_unencodable_immediate():
-    """A step past the 12-bit DTL immediate raises rather than being truncated."""
+def _k_step_operands(stepBytes, baseSoffset):
+    from rocisa.code import Module
     import tensilelite.Components.Subtile.SubtileGREmit as GR
 
-    ti = _tile("B", _kernel(swizzleB=True, depthU=512))
-    # 16 rows per block, so anything above 4095/16 cannot be encoded.
-    assert GR._preShuffledKStepBytes(ti, 128) == 2048
-    with pytest.raises(RuntimeError, match=r"does not fit the 4095 byte DTL immediate"):
-        GR._preShuffledKStepBytes(ti, 384)
+    module = Module("t")
+    operands = GR._dtlKStepOperands(module, _make_writer(), "A", stepBytes, baseSoffset)
+    return operands, str(module)
+
+
+@pytest.mark.parametrize("withBase", [False, True], ids=["no_row_soffset", "row_soffset"])
+@pytest.mark.parametrize("stepBytes", [0, 2048, 4095])
+def test_r9_k_step_up_to_offset12_stays_in_the_immediate(stepBytes, withBase):
+    """A step that fits offset12 is emitted exactly as before: immediate, no extra SGPR."""
+    from rocisa.container import sgpr
+
+    base = sgpr(7) if withBase else 0
+    (offset12, soffset, temp), asm = _k_step_operands(stepBytes, base)
+    assert offset12 == stepBytes
+    assert str(soffset) == str(base)
+    assert temp is None
+    assert asm == ""
+
+
+@pytest.mark.parametrize("stepBytes", [4096, 6144, 14336])
+def test_r9_k_step_past_offset12_moves_into_soffset(stepBytes):
+    """A step past offset12 leaves the immediate at 0 so m0 does not shift, and rides soffset."""
+    (offset12, soffset, temp), asm = _k_step_operands(stepBytes, 0)
+    assert offset12 == 0
+    assert temp is not None
+    assert str(soffset) == f"s{temp}"
+    assert f"s_mov_b32 s{temp}, {hex(stepBytes)}" in asm
+    assert "s_add_u32" not in asm
+
+
+def test_r9_k_step_past_offset12_adds_the_row_soffset():
+    """The subtile row's own soffset is folded into the same SGPR."""
+    from rocisa.container import sgpr
+
+    (offset12, soffset, temp), asm = _k_step_operands(6144, sgpr(7))
+    assert offset12 == 0
+    assert f"s_mov_b32 s{temp}, {hex(6144)}" in asm
+    assert f"s_add_u32 s{temp}, s{temp}, s7" in asm
+    assert asm.index("s_mov_b32") < asm.index("s_add_u32")
 
 
 def test_r9_pre_shuffled_row_stride_does_not_scale_with_depth_u():
@@ -516,27 +546,6 @@ def test_r9_padding_correction_halves_the_stride_not_the_product():
     assert not re.search(r"v_lshrrev_b32[^/]*// FP4 elements to bytes", asm), asm
 
 
-def test_r9_depth_u_ceiling_follows_the_dtl_immediate():
-    """The DepthU ceiling is the immediate divided by the rows and the element size.
-
-    512 is the MXF4 instance of it, not a property of MXF4: a K step covers every
-    row of a swizzle block, so the byte step is ``rows * DepthU * bpe`` and has to
-    fit the 12-bit DTL field.
-    """
-    from tensilelite.Common.Utilities import SWIZZLE_DTL_OFFSET12_MAX, swizzleTensorMaxDepthU
-
-    # fp4, fp8, bf16 over a 16-row MFMA block, then a 32-row block.
-    assert swizzleTensorMaxDepthU(16, 0.5) == 512
-    assert swizzleTensorMaxDepthU(16, 1) == 256
-    assert swizzleTensorMaxDepthU(16, 2) == 128
-    assert swizzleTensorMaxDepthU(32, 0.5) == 256
-
-    for rows, bpe in ((16, 0.5), (16, 1), (16, 2), (32, 0.5)):
-        maxDepthU = swizzleTensorMaxDepthU(rows, bpe)
-        assert rows * maxDepthU * bpe <= SWIZZLE_DTL_OFFSET12_MAX + 1
-        assert rows * (maxDepthU + 1) * bpe > SWIZZLE_DTL_OFFSET12_MAX + 1
-
-
 def _gateKernel(dtA="F4", dtB=None, dest="bfloat16", mx=True, tn=(True, False), subtile=True):
     """``_streamk_kernel`` with the operand types, scales, layout and output overridden."""
     from tensilelite.Common.DataType import DataType
@@ -683,7 +692,7 @@ BenchmarkProblems:
         - KernelLanguage: ["Assembly"]
       ForkParameters:
         - MatrixInstruction:
-          - [16, 16, 128, 1, 1, 16, 4, 1, 4]
+          - [16, 16, 128, 1, 1, 2, 2, 1, 1]
         - DepthU: [%(depthU)d]
         - AssertSummationElementMultiple: [256]
         - PrefetchGlobalRead: [1]
@@ -705,7 +714,7 @@ BenchmarkProblems:
 
 
 def _deriveMxFp8SwizzleB(depthU, tmp_path, monkeypatch, capsys):
-    """Reject lines from deriving a gfx950 MX fp8 swizzled-B subtile solution."""
+    """Solutions and reject lines from deriving a gfx950 MX fp8 swizzled-B subtile solution."""
     import tensilelite.BenchmarkProblems as benchmarkProblems
     from config_harness import solutions_from_config
 
@@ -713,20 +722,18 @@ def _deriveMxFp8SwizzleB(depthU, tmp_path, monkeypatch, capsys):
                         lambda function, objects, *_args, **_kwargs: [function(*args) for args in objects])
     config = tmp_path / "mxfp8_swizzleb.yaml"
     config.write_text(_MX_FP8_SWIZZLE_B_CONFIG % {"depthU": depthU})
-    solutions_from_config(str(config), arch="gfx950")
-    return [line for line in capsys.readouterr().out.splitlines() if line.startswith("reject:")]
+    solutions = solutions_from_config(str(config), arch="gfx950")
+    rejects = [line for line in capsys.readouterr().out.splitlines() if line.startswith("reject:")]
+    return solutions, rejects
 
 
-@pytest.mark.parametrize("depthU,rejected", [(256, False), (512, True)])
-def test_r9_mx_fp8_swizzle_depthu_ceiling_at_derivation(depthU, rejected, tmp_path, monkeypatch, capsys):
-    """Derivation applies the subtile DepthU ceiling to a swizzled MX fp8 operand.
+@pytest.mark.parametrize("depthU", [256, 512, 1024])
+def test_r9_mx_fp8_swizzle_has_no_depthu_ceiling_at_derivation(depthU, tmp_path, monkeypatch, capsys):
+    """Derivation accepts a swizzled MX fp8 operand at every DepthU.
 
-    A 16-row fp8 block rides 256 in the MUBUF immediate; anything deeper must be
-    rejected rather than emitted with a truncated offset.
+    A K step past the 12-bit MUBUF immediate rides soffset, so nothing in
+    DepthU is rejected on account of the pre-shuffled read.
     """
-    rejects = _deriveMxFp8SwizzleB(depthU, tmp_path, monkeypatch, capsys)
-    ceilingRejects = [line for line in rejects if "SwizzleTensorB doesn't support DepthU" in line]
-    if rejected:
-        assert ceilingRejects == ["reject: SwizzleTensorB doesn't support DepthU 512 > 256"]
-        return
-    assert not ceilingRejects
+    solutions, rejects = _deriveMxFp8SwizzleB(depthU, tmp_path, monkeypatch, capsys)
+    assert not [line for line in rejects if "doesn't support DepthU" in line]
+    assert len(solutions) == 1

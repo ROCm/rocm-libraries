@@ -531,11 +531,6 @@ class GFX950GAParams(BaseOptimizationParams):
         ]
 
 
-# TensileLite's swizzleTensorMaxDepthU (Common/Utilities.py) for a pre-shuffled MXFP8
-# operand: (4096 // 16) elements per 16-row block, divided by 1 byte per element.
-SWIZZLE_MAX_DEPTH_U = 256
-
-
 class GFX950SubtileParams(BaseOptimizationParams):
     """GFX950 subtile profile — UseSubtileImpl=1 variants.
 
@@ -544,8 +539,8 @@ class GFX950SubtileParams(BaseOptimizationParams):
     The ranges cover every value the shipped gfx950 MXFP8 subtile logic uses
     (checked by a unit test) plus the DepthU 1024 / WorkGroupMapping values that
     win for skinny shapes.
-    A pre-shuffled (swizzled) operand additionally caps DepthU and asserts
-    the padding of K and of the swizzled free dimension.
+    A pre-shuffled (swizzled) operand additionally asserts the padding of K
+    and of the swizzled free dimension.
     """
 
     @param
@@ -554,10 +549,7 @@ class GFX950SubtileParams(BaseOptimizationParams):
 
     @param
     def depth_u(self, ctx: SizeContext) -> ForkParameter:
-        depth_u = [64, 128, 256, 512, 1024]
-        if self._gt.swizzle_a or self._gt.swizzle_b:
-            depth_u = [d for d in depth_u if d <= SWIZZLE_MAX_DEPTH_U]
-        return self._make_param("DepthU", depth_u)
+        return self._make_param("DepthU", [64, 128, 256, 512, 1024])
 
     @param
     def assert_summation_element_multiple(self, ctx: SizeContext) -> Optional[ForkParameter]:

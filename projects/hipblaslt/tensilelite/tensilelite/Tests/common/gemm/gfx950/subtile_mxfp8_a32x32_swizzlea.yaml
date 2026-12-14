@@ -15,11 +15,9 @@
 # M % 16 != 0. M that is a multiple of 16 but not of 32 (a partial 2D A scale group) is covered.
 # Batched problems (batch > 1) are untested: the client's swizzled batch-stride check in
 # SwizzleStaging.hpp rejects the default batch stride.
+# This file stays at DepthU <= 256; DepthU 512 and 1024 are covered by subtile_mxfp8_swizzlea_depthu.yaml.
 # Restrictions that follow from the pre-shuffle and are excluded because the generator rejects them:
-#   DepthU is at most 256 (swizzleTensorMaxDepthU).
-#   LocalSplitU > 1 is impossible: it needs DepthU to be a multiple of 2 * MatrixInstK * LocalSplitU
-#   (512 for LocalSplitU 2), which is above the DepthU cap.
-#   PrefetchLocalRead 3 is impossible: DepthU <= 256 has too few LoopIters.
+#   LocalSplitU > 1 and PrefetchLocalRead 3 need a DepthU above 256 (for example 512 for LocalSplitU 2).
 #   PrefetchLocalRead >= 2 is not allowed with the dual-period DepthU 128 schedule (PGR2, PLR 0 or 1).
 #   Some MIWaveGroup [1, 4] tiles with wave tiles such as 1x3, 1x4, 3x1 and 3x3 find no valid DepthU.
 # Excluded shape: [128, 128, 1, 4096] with RandomNarrow A and random scales shows a borderline (about 1e-3

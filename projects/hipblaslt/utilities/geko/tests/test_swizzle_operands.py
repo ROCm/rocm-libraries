@@ -553,12 +553,12 @@ def _subtile_fork_params(swizzle_a: bool = False, swizzle_b: bool = False) -> di
     return params
 
 
-def test_swizzled_a_fork_params_assert_the_padding_and_cap_depth_u() -> None:
+def test_swizzled_a_fork_params_assert_the_padding_and_keep_deep_depth_u() -> None:
     params = _subtile_fork_params(swizzle_a=True)
     assert params["AssertSummationElementMultiple"].values == [128]
     assert params["AssertFree0ElementMultiple"].values == [16]
     assert "AssertFree1ElementMultiple" not in params
-    assert max(params["DepthU"].values) == 256
+    assert params["DepthU"].values == [64, 128, 256, 512, 1024]
     assert params["UseSubtileImpl"].values == [True]
 
 
@@ -567,11 +567,12 @@ def test_swizzled_b_fork_params_assert_the_padding() -> None:
     assert params["AssertSummationElementMultiple"].values == [128]
     assert params["AssertFree1ElementMultiple"].values == [16]
     assert "AssertFree0ElementMultiple" not in params
+    assert params["DepthU"].values == [64, 128, 256, 512, 1024]
 
 
 def test_unswizzled_subtile_fork_params_are_unchanged() -> None:
     params = _subtile_fork_params()
-    # DepthU 1024 wins for skinny shapes; only swizzled GEMMs are capped at 256.
+    # DepthU 1024 wins for skinny shapes.
     assert params["DepthU"].values == [64, 128, 256, 512, 1024]
     assert not [name for name in params if name.startswith("Assert")]
 

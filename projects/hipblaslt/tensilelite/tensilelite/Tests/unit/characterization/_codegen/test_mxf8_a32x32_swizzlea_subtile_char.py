@@ -15,8 +15,9 @@ all with the same solution parameters:
   PLR2         (DepthU 256, PGR2, PLR2)  groups 8-11
   odd tile     (3x3 wave tile)           groups 12-15
 
-Groups 16-20 pin the rejections that keep the swizzle away from the 2D A scale kernels
-that cannot be built (DepthU cap, LocalSplitU, PrefetchLocalRead 3).
+Groups 16-20 pin the derivation outcomes that keep the swizzle away from the 2D A scale kernels
+that cannot be built (LocalSplitU, PrefetchLocalRead 3), and the DepthU 512 groups that the
+swizzle accepts.
 
 CPU-only. No GPU, no compile, no hardware access.
 """
@@ -56,7 +57,6 @@ _FAMILIES = (
 # Rejection groups.
 _DU512_LSU1, _DU512_LSU2, _DU256_LSU2, _DU512_LSU2_UNSWIZZLED, _PLR3 = range(16, 21)
 
-_DEPTHU_CAP = "reject: SwizzleTensorA doesn't support DepthU 512 > 256"
 _LSU_DEPTHU = "reject: UseSubtileImpl=1 support only DepthU multiple of 2 * MatrixInstK * LocalSplitU"
 
 # Comments of the A scale emitters. The swizzle must not add or remove any of them. The
@@ -184,22 +184,23 @@ def _derive(problem_index, monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("group", (_DU512_LSU1, _DU512_LSU2), ids=("lsu1", "lsu2"))
-def test_swizzle_depthu_cap_rejects_depthu_512(group, monkeypatch, capsys):
+def test_swizzle_accepts_depthu_512(group, monkeypatch, capsys):
+    """The pre-shuffled K step rides soffset past offset12, so DepthU 512 is valid."""
     solutions, rejections = _derive(group, monkeypatch, capsys)
 
-    assert not solutions
-    assert rejections == {_DEPTHU_CAP}
+    assert len(solutions) == 1
+    assert not rejections
 
 
-def test_local_split_u_needs_a_depthu_above_the_swizzle_cap(monkeypatch, capsys):
-    """LocalSplitU 2 needs DepthU 512, so it cannot be used with a pre-shuffled A."""
+def test_local_split_u_needs_a_depthu_multiple(monkeypatch, capsys):
+    """LocalSplitU 2 needs DepthU 512, whatever the swizzle."""
     solutions, rejections = _derive(_DU256_LSU2, monkeypatch, capsys)
 
     assert not solutions
     assert rejections == {_LSU_DEPTHU}
 
 
-def test_depthu_cap_is_specific_to_the_swizzle(monkeypatch, capsys):
+def test_local_split_u_depthu_512_is_valid_without_the_swizzle(monkeypatch, capsys):
     """The same LocalSplitU 2, DepthU 512 solution without the swizzle is valid."""
     solutions, rejections = _derive(_DU512_LSU2_UNSWIZZLED, monkeypatch, capsys)
 
