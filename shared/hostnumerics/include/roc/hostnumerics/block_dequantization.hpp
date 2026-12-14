@@ -16,12 +16,12 @@ namespace roc::hostnumerics {
 //
 // Compute (value - zeroPoint) * scale in Float32 (default zero point 0). Scales are
 // floating-point values of at most 32 bits. The result has compact columns and is
-// rounded to Float16, BFloat16 or Float32 at the store. Throws std::runtime_error for
+// stored as Float16, BFloat16 or Float32. Throws std::runtime_error for
 // any other rank, axis, block size, type or scale shape.
 //
 // For example, UInt4 data [[0, 7, 15]] with block axis 1, block size 2, scales [[2, 0.5]]
-// and zero point 8 decodes to [[-16, -2, 3.5]]. BlockDequantizationTutorial in
-// block_dequantization_test.cpp checks this example.
+// and zero point 8 decodes to [[-16, -2, 3.5]]. The Python tutorial in
+// test_block_dequantization.py checks this example.
 [[nodiscard]] Tensor dequantizeBlocks(const Tensor& data, const Tensor& scales, size_t blockAxis,
                                       size_t blockSize, ScalarType outputType,
                                       const std::optional<Tensor>& zeroPoints = std::nullopt);
