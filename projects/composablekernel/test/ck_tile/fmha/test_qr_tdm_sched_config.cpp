@@ -760,6 +760,25 @@ TEST(QrTdmSchedM256StreamOrder, EligibilityBijectionXccLocalityAndCausalBalance)
     (void)expect_bijection(1, 8, 129, 2, [&](const auto& g, const auto& w, int r) {
         return MapFmhaFwdM256StreamWorkgroup<true, true>(feat_mask, g, w, r);
     });
+
+    // Partial 16-WG tails with G % 16 in [9, 15] reach `(local & 8u) != 0u` while
+    // `((local | 7u) < G)` is false, preserving monotonic descending q_tile order on tail tiles
+    // while still applying `local ^= 7u` snake reversal to preceding full 16-WG chunks.
+    const auto causal_tail15 =
+        expect_bijection(1, 2, 143, 1, [&](const auto& g, const auto& w, int r) {
+            return MapFmhaFwdM256StreamWorkgroup<true, false>(feat_mask, g, w, r);
+        });
+    for(int l = 112; l < 120; ++l)
+        EXPECT_EQ(causal_tail15[static_cast<std::size_t>(l)].q_tile, 142 - l);
+    for(int l = 120; l < 128; ++l)
+        EXPECT_EQ(causal_tail15[static_cast<std::size_t>(l)].q_tile, 142 - (l ^ 7));
+    for(int l = 128; l < 143; ++l)
+        EXPECT_EQ(causal_tail15[static_cast<std::size_t>(l)].q_tile, 142 - l);
+    const auto causal_tail9 =
+        expect_bijection(1, 1, 73, 1, [&](const auto& g, const auto& w, int r) {
+            return MapFmhaFwdM256StreamWorkgroup<true, false>(feat_mask, g, w, r);
+        });
+    EXPECT_EQ(causal_tail9[72].q_tile, 0);
 }
 
 TEST(QrTdmSchedKernelContract, IsSupportedArgumentValidatesHeadDimsMasksM64SpanAndDualQ)
