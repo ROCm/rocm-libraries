@@ -45,6 +45,7 @@ struct BluesteinSingleSpecs
     CallbackType              cbtype;
     std::optional<LoadOps>    loadOps;
     std::optional<StoreOps>   storeOps;
+    bool                      splitGrid = false;
 };
 std::string bluestein_single_rtc_kernel_name(const BluesteinSingleSpecs& specs);
 std::string bluestein_single_rtc(const std::string& kernel_name, const BluesteinSingleSpecs& specs);

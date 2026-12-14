@@ -752,9 +752,7 @@ INSTANTIATE_TEST_SUITE_P(adhoc_64_bit_idx_twiddle_large_slow,
 // whose launch splits (checked from plan kernel names on gfx1201; scheme choice and
 // kernel configs are arch-dependent) and the VRAM needed for data plus work buffer.
 // Batches are the smallest that push that launch past 2^32 - 1 work items.
-// Not covered yet, as these still fail for reasons outside the Stockham split:
-// - real transforms whose real/complex pre/post-processing or copy kernel exceeds
-//   2^32 - 1 work items (e.g. 1D real 49152 and 524288, 3D real 64x56x65);
+// Not covered yet:
 // - large half-precision transforms whose results overflow fp16 (e.g. 2D 64x131072,
 //   3D 100x56x100 and 64x56x65), which leaves SBRC_TRANSPOSE_Z_XY without a token.
 // Half precision is only used for inverse transforms, which skip the round trip.
@@ -794,6 +792,29 @@ INSTANTIATE_TEST_SUITE_P(adhoc_stockham_grid_y_split_slow,
                          ::testing::ValuesIn(param_generator_token(
                              quick_tests_only ? 0.0 : test_prob* very_large_prob_factor,
                              adhoc_stockham_grid_y_split_slow_tokens)),
+                         accuracy_test::TestName);
+
+// Non-Stockham kernel launches of more than 2^32 - 1 work items, which rocFFT splits
+// over grid x and y (AIFFT-635): even-length real pre/post-processing, real/complex
+// copy kernels, and single-kernel Bluestein.
+const auto adhoc_flat_grid_split_slow_tokens = {
+    // clang-format off
+    // R_TO_CMPLX / CMPLX_TO_R: 1D even real length 49152 (~34 GiB data / ~68 GiB total)
+    "real_forward_len_49152_single_ip_batch_175000_istride_1_R_ostride_1_HI_idist_49154_odist_24577_ioffset_0_0_ooffset_0_0",
+    "real_inverse_len_49152_single_ip_batch_175000_istride_1_HI_ostride_1_R_idist_24577_odist_49154_ioffset_0_0_ooffset_0_0",
+    // COPY_R_TO_CMPLX + COPY_CMPLX_TO_HERM: 3D odd real 64x56x65 (~69 GiB total)
+    "real_forward_len_64_56_65_single_op_batch_18437_istride_3640_65_1_R_ostride_1848_33_1_HI_idist_232960_odist_118272_ioffset_0_0_ooffset_0_0",
+    // COPY_HERM_TO_CMPLX + COPY_CMPLX_TO_R: 1D odd real 125 (~69 GiB total)
+    "real_inverse_len_125_single_op_batch_35000000_istride_1_HI_ostride_1_R_idist_63_odist_125_ioffset_0_0_ooffset_0_0",
+    // BLUESTEIN_SINGLE: 1D prime length 19 (~41 GiB total)
+    "complex_forward_len_19_single_ip_batch_270000000_istride_1_CI_ostride_1_CI_idist_19_odist_19_ioffset_0_0_ooffset_0_0",
+    // clang-format on
+};
+INSTANTIATE_TEST_SUITE_P(adhoc_flat_grid_split_slow,
+                         accuracy_test,
+                         ::testing::ValuesIn(param_generator_token(
+                             quick_tests_only ? 0.0 : test_prob* very_large_prob_factor,
+                             adhoc_flat_grid_split_slow_tokens)),
                          accuracy_test::TestName);
 
 inline auto param_even_real_odd_base_index()
