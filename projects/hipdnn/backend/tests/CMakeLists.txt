@@ -401,5 +401,8 @@ add_dependencies(hipdnn_backend_tests
     ${TEST_MISMATCHED_NAME_PLUGIN_NAME}
     ${HIPDNN_TEST_MALFORMED_VERSION_PLUGIN_TARGET}
 )
+if(HIPDNN_CACHE_ENABLE_POSTGRES)
+    add_dependencies(hipdnn_backend_tests hipdnn_cache_postgres)
+endif()
 
 add_hipdnn_test(hipdnn_backend_tests ${CMAKE_CURRENT_BINARY_DIR} GTEST_CATEGORIES)
