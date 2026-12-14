@@ -10,7 +10,8 @@
  * needs the rocke_library_engine extension, which CI does not build. So the
  * refusals of rocke_fwd_rr_mfma_is_valid_spec are pinned here to the texts of
  * Python's fwd_rr_mfma_reason (the arch gates, the problem, the filter and
- * padding, every knob's consistency rule, the i32 limits), together with the
+ * padding, every knob's consistency rule, the i32 limits), the refusals of
+ * rocke_fwd_rr_wfmt_is_valid_spec to fwd_rr_wfmt_reason's, together with the
  * grid, workspace and kernel names of both kernels.
  */
 #include <stdio.h>
@@ -128,6 +129,10 @@ static void test_arch_refusals(void)
     expect_refused("gfx1250", &s, "gfx1250", "fwd_rr_mfma is a wave64 MFMA kernel");
     s.wave_size = 32;
     expect_refused("wave_size 32", &s, "gfx950", "fwd_rr_mfma is a wave64 MFMA kernel");
+    /* the dtype comes first (the shared caps gate's order) */
+    s = base_spec();
+    s.problem.dtype = "fp32";
+    expect_refused("fp32 on gfx942", &s, "gfx942", "fp16/bf16 only");
 }
 
 static void test_problem_refusals(void)
@@ -164,6 +169,12 @@ static void test_problem_refusals(void)
         {"K 96",
          [](rocke_direct_conv_problem_t* p) { p->kpg = 96; },
          "K 96 must be a multiple of 128"},
+        {"empty output",
+         [](rocke_direct_conv_problem_t* p) {
+             p->H = 1;
+             p->PAD = 0;
+         },
+         "empty output"},
         {"input image",
          [](rocke_direct_conv_problem_t* p) {
              p->H = 1024;
@@ -226,6 +237,63 @@ static void test_knob_refusals(void)
                    &s,
                    "gfx950",
                    "output width 8 wastes most of the 32-column tile (unfold runs width 1)");
+    /* every block K must tile K whole: no output-channel tail is masked */
+    s = base_spec();
+    s.kw16 = 3;
+    expect_refused("kw16 3 with K 256", &s, "gfx950", "K 256 must be a multiple of 96");
+    s = base_spec();
+    s.problem.kpg = 128;
+    s.k4w = true;
+    expect_refused("k4w with K 128", &s, "gfx950", "K 128 must be a multiple of 256");
+    /* grp: a K block must not straddle two groups */
+    s = base_spec();
+    s.problem.groups = 2;
+    s.problem.kpg = 64;
+    s.grp = true;
+    expect_refused("grp with 64 channels per group",
+                   &s,
+                   "gfx950",
+                   "grp: groups >= 2, a whole number of K blocks per group, no unfold");
+}
+
+static void expect_wfmt_refused(const char* what,
+                                const rocke_fwd_rr_wfmt_spec_t* w,
+                                const char* arch,
+                                const char* expected)
+{
+    char reason[ERR_CAP];
+    reason[0] = '\0';
+    CHECK(!rocke_fwd_rr_wfmt_is_valid_spec(w, arch, reason, sizeof reason), "%s accepted", what);
+    CHECK(strcmp(reason, expected) == 0, "%s reason: got '%s', want '%s'", what, reason, expected);
+}
+
+static void test_wfmt_refusals(void)
+{
+    char reason[ERR_CAP];
+    rocke_fwd_rr_wfmt_spec_t w = rocke_fwd_rr_wfmt_spec_default();
+    w.problem = base_spec().problem;
+    CHECK(rocke_fwd_rr_wfmt_is_valid_spec(&w, "gfx950", reason, sizeof reason),
+          "wfmt refused: %s",
+          reason);
+    expect_wfmt_refused(
+        "wfmt gfx942", &w, "gfx942", "fwd_rr_wfmt needs the 16-byte LDS DMA (absent on gfx942)");
+    expect_wfmt_refused("wfmt gfx1250", &w, "gfx1250", "fwd_rr_wfmt is a wave64 MFMA kernel");
+    w.problem.dtype = "fp32";
+    expect_wfmt_refused("wfmt fp32", &w, "gfx950", "fp16/bf16 only");
+    w = rocke_fwd_rr_wfmt_spec_default();
+    w.problem = base_spec().problem;
+    w.kw16 = 5;
+    expect_wfmt_refused("wfmt kw16 5", &w, "gfx950", "kw16 must be one of (4, 3, 2)");
+    w.kw16 = 4;
+    w.fw = 2;
+    expect_wfmt_refused("wfmt fw 2", &w, "gfx950", "fw must be 3 (3x3) or 1 (3x1)");
+    w.fw = 3;
+    w.nwk = 3;
+    expect_wfmt_refused("wfmt nwk 3", &w, "gfx950", "nwk must be 2 or 4 (k4w)");
+    w.nwk = 2;
+    w.threads = 100;
+    expect_wfmt_refused(
+        "wfmt threads 100", &w, "gfx950", "threads must be a multiple of 64 in [64, 1024]");
 }
 
 int main(void)
@@ -234,6 +302,7 @@ int main(void)
     test_arch_refusals();
     test_problem_refusals();
     test_knob_refusals();
+    test_wfmt_refusals();
     if(g_failures != 0)
     {
         fprintf(stderr, "%d check(s) failed\n", g_failures);

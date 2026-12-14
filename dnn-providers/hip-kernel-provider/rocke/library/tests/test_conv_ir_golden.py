@@ -46,6 +46,7 @@ fixture.
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -64,6 +65,8 @@ from rocke.core.ir_golden import (  # noqa: E402 -- library root pinned above
     drift_hint,
     golden_document,
     golden_main,
+    golden_subdocument,
+    load_golden,
     lower_golden_case,
     run_golden_cases,
     write_golden_shards,
@@ -112,6 +115,7 @@ def build_conv(
     split_k_cluster=0,
     dtype="fp16",
     tf32=False,
+    prefetch_global_regs=False,
 ):
     def _build():
         from kernels.common.conv_implicit_gemm import (
@@ -142,6 +146,7 @@ def build_conv(
             group_merge=group_merge,
             split_k=split_k,
             split_k_cluster=split_k_cluster,
+            prefetch_global_regs=prefetch_global_regs,
         )
         return build_implicit_gemm_conv(spec, arch=arch)
 
@@ -1372,6 +1377,34 @@ def cases():
                 epilogue="cshuffle",
                 split_k=2,
                 dtype=dtype,
+            ),
+        )
+    # gfx950 register-prefetch K loop (prefetch_global_regs): tile k+1's reads
+    # held in VGPRs under tile k's MFMAs, behind LDS-only barriers. compv3 fp16
+    # with the 16x16x32 atom, compv4 bf16 with the 32x32x16 one.
+    for tag, pipeline, dtype, wt in (
+        ("pgr_compv3_fp16", "compv3", "fp16", (16, 16, 32)),
+        ("pgr_compv4_bf16", "compv4", "bf16", (32, 32, 16)),
+    ):
+        add(
+            "conv",
+            f"conv/gfx950/n1h7c256k64r3/{tag}",
+            "gfx950",
+            build_conv(
+                "irhash_conv_950_" + tag,
+                "gfx950",
+                conv_small_m,
+                wave_size=64,
+                wtm=wt[0],
+                wtn=wt[1],
+                wtk=wt[2],
+                tile_m=64,
+                tile_n=64,
+                tile_k=64,
+                pipeline=pipeline,
+                epilogue="cshuffle",
+                dtype=dtype,
+                prefetch_global_regs=True,
             ),
         )
     # Its Stage 2: the runtime slab loop and the degree-unrolled fold.
@@ -4925,10 +4958,26 @@ def cases():
     return out
 
 
+# The refusal this corpus pins: a TDM or cluster op the LLVM flavor lowers only
+# from llvm23 on (the lowerer's ValueError). Any other exception fails the
+# check and the bless; a ValueError with another message is caught by
+# test_conv_ir_golden_expected_failures_are_the_llvm23_refusal.
+EXPECTED_FAILURES = (ValueError,)
+# The one refusal the committed golden may hold, as the lowerer words it.
+_LLVM23_REFUSAL = re.compile(r"^\S+ requires LLVM flavor llvm23, got llvm2[0-2]$")
+
+
 def run(flavor: str, shards: set[str] | None = None):
     """One flavor's golden sub-document, computed as the platform harness
-    computes it: a case that raises is recorded as an expected failure."""
-    return run_golden_cases(cases(), flavor, lower=lower_case, shards=shards)
+    computes it: a case that raises one of ``EXPECTED_FAILURES`` is recorded
+    as an expected failure."""
+    return run_golden_cases(
+        cases(),
+        flavor,
+        expected_failures=EXPECTED_FAILURES,
+        lower=lower_case,
+        shards=shards,
+    )
 
 
 def build_golden(shards: set[str] | None = None) -> dict:
@@ -4985,6 +5034,26 @@ def pytest_generate_tests(metafunc):
         metafunc.parametrize(
             "flavor", [pytest.param(flavor, marks=cost) for flavor in GOLDEN_FLAVORS]
         )
+
+
+def test_conv_ir_golden_expected_failures_are_the_llvm23_refusal():
+    """``ValueError`` is a broad type to pin: every expected failure the golden
+    holds must be the flavor refusal of a TDM or cluster op, below llvm23 only,
+    so a spec bug that raises a ``ValueError`` is never blessed as a record."""
+    import pytest
+
+    if not _GOLDEN.is_dir():
+        pytest.skip("conv golden fixture missing; generate with --write")
+    golden = load_golden(_GOLDEN)
+    found = 0
+    for flavor in GOLDEN_FLAVORS:
+        sub = golden_subdocument(golden, flavor)
+        for case_id, failure in sub.get("expected_failures", {}).items():
+            found += 1
+            assert failure["type"] == "ValueError", (flavor, case_id, failure)
+            assert _LLVM23_REFUSAL.match(failure["message"]), (flavor, case_id)
+            assert flavor in ("llvm20", "llvm22"), (flavor, case_id)
+    assert found, "the conv golden holds no expected failure to check"
 
 
 def test_conv_ir_golden_holds_every_llvm_flavor():

@@ -5,8 +5,9 @@
 
 Direct port of CK Tile's ``BatchedTransposePipeline``
 (``include/ck_tile/ops/batched_transpose``) "pipeline=0" path that
-the reference C++ kernel measures at ~5.5 TB/s on gfx950 for a
-4096x4096 fp16 transpose. The win comes from a single observation:
+the reference C++ kernel takes for a large fp16 transpose on gfx950, where
+it runs close to the memory bandwidth. The win comes from a single
+observation:
 
     A square sub-tile owned by one lane can be transposed entirely
     in that lane's register file. No LDS staging, no inter-lane

@@ -125,7 +125,7 @@ static const int k_wfmt[][4] = {
 };
 #define N_WFMT ((int)(sizeof k_wfmt / sizeof k_wfmt[0]))
 
-/* Rejected by both engines: rows 54-60. */
+/* Rejected by both engines: rows 54-60 (the conv), 61-62 (the helper). */
 typedef struct
 {
     conv_row_t row;
@@ -152,6 +152,23 @@ static const reject_row_t k_reject[] = {
 };
 #define REJECT0 (2 * N_CONV + 2 * N_WFMT)
 #define N_REJECT ((int)(sizeof k_reject / sizeof k_reject[0]))
+
+/* Weight-format helper rows rejected by both engines: rows 61-62
+ * ({kw16, fw, nwk, dg}, arch). */
+typedef struct
+{
+    int w[4];
+    const char* arch;
+} reject_wfmt_t;
+
+static const reject_wfmt_t k_reject_wfmt[] = {
+    /* 61 gfx942 */
+    {{4, 3, 2, 0}, "gfx942"},
+    /* 62 nwk 3 */
+    {{4, 3, 3, 0}, "gfx950"},
+};
+#define REJECT_WFMT0 (REJECT0 + N_REJECT)
+#define N_REJECT_WFMT ((int)(sizeof k_reject_wfmt / sizeof k_reject_wfmt[0]))
 
 static rocke_direct_conv_problem_t make_problem(const prob_t* r, const char* dtype)
 {
@@ -202,17 +219,23 @@ static int make_cfg(int idx,
         *conv = make_conv(&k_conv[idx % N_CONV], idx >= N_CONV ? "bf16" : "fp16");
         return 0;
     }
-    if(idx >= 2 * N_CONV && idx < REJECT0)
+    if((idx >= 2 * N_CONV && idx < REJECT0)
+       || (idx >= REJECT_WFMT0 && idx < REJECT_WFMT0 + N_REJECT_WFMT))
     {
+        const bool rej = idx >= REJECT_WFMT0;
         const int j = idx - 2 * N_CONV;
-        const int* w = k_wfmt[j % N_WFMT];
+        const int* w = rej ? k_reject_wfmt[idx - REJECT_WFMT0].w : k_wfmt[j % N_WFMT];
         prob_t pr = {2, 40, 1, 72, 192, w[1], 1, -1};
         *wfmt = rocke_fwd_rr_wfmt_spec_default();
-        wfmt->problem = make_problem(&pr, j >= N_WFMT ? "bf16" : "fp16");
+        wfmt->problem = make_problem(&pr, !rej && j >= N_WFMT ? "bf16" : "fp16");
         wfmt->kw16 = w[0];
         wfmt->fw = w[1];
         wfmt->nwk = w[2];
         wfmt->dg = w[3] != 0;
+        if(rej)
+        {
+            *arch = k_reject_wfmt[idx - REJECT_WFMT0].arch;
+        }
         return 1;
     }
     if(idx >= REJECT0 && idx < REJECT0 + N_REJECT)

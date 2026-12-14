@@ -5,7 +5,7 @@ family: float
 bits: [16]
 variants:
   - {arch: all, encoding: "bfloat16 (upper half of IEEE binary32)"}
-status: on develop
+status: implemented
 related: [platform/python/rocke/core/lower_llvm.py, platform/python/rocke/numeric/bf16.py]
 ---
 

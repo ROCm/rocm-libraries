@@ -42,8 +42,11 @@ a halo row (the per-lane part is one VGPR per tile, the row goes in
 outside the image use a zero-size buffer descriptor (zero fill).
 
 AOT: batch, extents, C and K are kernargs; the filter, padding and dtype are
-baked. Limits: C % 128 == 0, K % 128 == 0. Partial row / pixel tiles at the
-bottom and right edges read zeros past the image and mask their stores.
+baked. Limits (:func:`fwd_rr_mfma_reason`): C a multiple of 64 (of 8 with
+``c_tail`` / ``one_c``); K a whole number of K blocks (block K 64 / 96 / 128 /
+256 from ``kw16`` and ``k4w``; with ``grp``, of each group's K), since output
+channels have no tail mask; a non-empty output. Partial row / pixel tiles at
+the bottom and right edges read zeros past the image and mask their stores.
 """
 
 from __future__ import annotations
@@ -64,6 +67,7 @@ from kernels.common.conv_direct_grouped import (
     _buf_store_vN,
     _io_type,
     _mfma,
+    direct_lds_dma_mfma_caps_reason,
     emit_direct_params,
     problem_dims_reason,
 )
@@ -76,6 +80,7 @@ __all__ = [
     "fwd_rr_format_weights_reference",
     "fwd_rr_mfma_reason",
     "fwd_rr_weight_bytes",
+    "fwd_rr_wfmt_reason",
 ]
 
 _WAVE = 64
@@ -239,22 +244,24 @@ class FwdRrMfmaSpec:
 def fwd_rr_mfma_reason(spec: FwdRrMfmaSpec, arch: str = "gfx950") -> "str | None":
     p = spec.problem
     target = ArchTarget.from_gfx(arch)
-    if target.wave_size != 64 or spec.wave_size != 64:
-        return "fwd_rr_mfma is a wave64 MFMA kernel"
-    if target.async_lds_max_dwords < 4:
-        return f"fwd_rr_mfma needs the 16-byte LDS DMA (absent on {arch})"
-    if not target.fits_lds(2 * _BUF_B):
-        return f"LDS {2 * _BUF_B} B > {target.lds_capacity_bytes}"
     if p.dtype not in ("fp16", "bf16"):
         return "fp16/bf16 only"
-    ab = "bf16" if p.dtype == "bf16" else "f16"
-    if not target.mma.has_shape(
-        a_dtype=ab, b_dtype=ab, c_dtype="fp32", m=16, n=16, k=32
-    ):
-        return f"missing mfma_f32_16x16x32_{ab} on {arch}"
+    why = direct_lds_dma_mfma_caps_reason(
+        target,
+        arch,
+        family="fwd_rr_mfma",
+        bf16=p.dtype == "bf16",
+        wave_size=spec.wave_size,
+    )
+    if why is not None:
+        return why
+    if not target.fits_lds(2 * _BUF_B):
+        return f"LDS {2 * _BUF_B} B > {target.lds_capacity_bytes}"
     why = problem_dims_reason(p)
     if why is not None:
         return why
+    if p.Ho < 1 or p.Wo < 1:  # no tile to walk (a zero-block persistent grid)
+        return "empty output"
     if p.groups != 1 and not spec.grp:
         return "groups must be 1 (grp takes grouped rows)"
     if spec.grp and (p.groups < 2 or p.kpg % spec.tk or spec.unfold):
@@ -410,6 +417,36 @@ class FwdRrWfmtSpec:
         return (ceil_div(granules, self.threads), 1, 1), (self.threads, 1, 1)
 
 
+def fwd_rr_wfmt_reason(spec: FwdRrWfmtSpec, arch: str = "gfx950") -> "str | None":
+    """Why the weight-format helper cannot be built for ``arch``, or ``None``.
+
+    The helper writes the wave64 MFMA A-operand tiles of
+    :func:`build_fwd_rr_mfma`, so it takes that kernel's dtype and arch gate
+    (fp16/bf16, then :func:`direct_lds_dma_mfma_caps_reason`) and the layout
+    knobs the conv can consume. C and K are kernargs: the extents are checked
+    by the conv's validator (its ``weights`` bound covers the formatted size).
+    """
+    if spec.problem.dtype not in ("fp16", "bf16"):
+        return "fp16/bf16 only"
+    why = direct_lds_dma_mfma_caps_reason(
+        ArchTarget.from_gfx(arch),
+        arch,
+        family="fwd_rr_wfmt",
+        bf16=spec.problem.dtype == "bf16",
+    )
+    if why is not None:
+        return why
+    if spec.kw16 not in KW16S:
+        return f"kw16 must be one of {KW16S}"
+    if spec.fw not in (3, 1):
+        return "fw must be 3 (3x3) or 1 (3x1)"
+    if spec.nwk not in (2, 4):
+        return "nwk must be 2 or 4 (k4w)"
+    if spec.threads < 64 or spec.threads > 1024 or spec.threads % 64:
+        return "threads must be a multiple of 64 in [64, 1024]"
+    return None
+
+
 def build_fwd_rr_wfmt(spec: FwdRrWfmtSpec, *, arch: str = "gfx950") -> KernelDef:
     """One thread per 16-byte granule of the formatted weights.
 
@@ -419,10 +456,11 @@ def build_fwd_rr_wfmt(spec: FwdRrWfmtSpec, *, arch: str = "gfx950") -> KernelDef
 
     With ``dg`` the conv is a dgrad via forward: ``A`` is the dgrad's filter
     ``[C][3][fw][K]`` (its own K, C are this conv's C, K), read flipped, and
-    each granule gathers its 8 channels one element at a time. No plan in this
-    sweep sets ``dg`` (the dgrad-via-forward routing brings its caller); it is
-    held to Python/C++ byte parity only, with no label and no numeric case yet.
+    each granule gathers its 8 channels one element at a time.
     """
+    why = fwd_rr_wfmt_reason(spec, arch)
+    if why is not None:
+        raise ValueError(f"invalid FwdRrWfmtSpec for {arch}: {why}")
     io_type = _io_type(spec.problem.dtype)
     dtype = spec.problem.dtype
     b = IRBuilder(spec.kernel_name())

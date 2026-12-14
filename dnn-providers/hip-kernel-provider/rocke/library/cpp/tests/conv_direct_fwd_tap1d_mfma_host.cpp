@@ -100,6 +100,9 @@ static void test_refusals(void)
     expect_refused(
         "gfx942", &s, "gfx942", "fwd_tap1d_mfma needs the 16-byte LDS DMA (absent on gfx942)");
     expect_refused("gfx1250", &s, "gfx1250", "fwd_tap1d_mfma is a wave64 MFMA kernel");
+    /* the dtype comes first (the shared caps gate's order) */
+    s.problem.dtype = "fp32";
+    expect_refused("fp32 on gfx942", &s, "gfx942", "fp16/bf16 only");
     struct
     {
         const char* what;

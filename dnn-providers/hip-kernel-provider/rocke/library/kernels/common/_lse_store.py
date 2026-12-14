@@ -7,9 +7,9 @@ Three consumers share the math here (``natural_lse_from_log2_stats``):
 
 * the gfx942 / gfx950 dense prefill kernels: ``lse_store`` emits the optional
   LSE store, ``dense_row_has_key`` / ``zero_keyless_row`` the empty-row output
-  masking, ``validate_dense_lse`` is the host-side contract for the
-  caller-owned LSE buffer, and ``validate_varlen_keys`` the host check for a packed
-  varlen launch without LSE;
+  masking, and ``validate_dense_lse`` is the host-side contract for the
+  caller-owned LSE buffer (a packed varlen launch's offsets are
+  ``_attention_dense_varlen.validate_varlen_offsets``'s, with or without LSE);
 * the unified split-KV reduce and the unified tiled 2D epilogues (gfx942 /
   gfx950): the same IR helpers emit their LSE store (``reduce_lse_store`` is the
   split-KV reduce's whole lane-0 store), ``lse_row_has_mass`` the
@@ -75,7 +75,6 @@ __all__ = [
     "UNIFIED_LSE_LAYOUTS",
     "unified_lse_offset",
     "validate_dense_lse",
-    "validate_varlen_keys",
     "zero_keyless_row",
 ]
 
@@ -300,7 +299,14 @@ def validate_dense_lse(
     kv_lens=None,
     sinks=None,
 ):
-    """Validate only the new output contract; disabled callers keep their path."""
+    """Validate only the new output contract; disabled callers keep their path.
+
+    The LSE buffer's own contract: present iff ``spec.emit_lse``, FP32, the
+    exact shape (``[tokens, Hq, 1]`` for packed varlen), contiguous, on q's GPU
+    and overlapping no input or output. The q/k/v/out shapes and a packed
+    launch's offsets are the runner's other checks
+    (``validate_dense_tensor_shapes``, ``validate_varlen_offsets``).
+    """
     if not spec.emit_lse:
         if lse is not None:
             raise ValueError("lse requires spec.emit_lse=True")
@@ -329,108 +335,6 @@ def validate_dense_lse(
             "sinks": sinks,
         },
     )
-
-    if not spec.varlen:
-        return
-    from rocke.runtime.device_array import array_info, host_values
-
-    packed = {
-        name: array_info(tensor)
-        for name, tensor in (("q", q), ("out", out), ("k", k), ("v", v))
-    }
-    for name, heads in (
-        ("q", spec.num_query_heads),
-        ("out", spec.num_query_heads),
-        ("k", spec.num_kv_heads),
-        ("v", spec.num_kv_heads),
-    ):
-        info = packed[name]
-        if len(info.shape) != 3 or info.shape[1:] != (heads, spec.head_size):
-            raise ValueError(
-                f"{name} must have packed [tokens, heads, head_size] shape"
-            )
-        if not info.is_contiguous():
-            raise ValueError(f"{name} must be contiguous")
-    q_tokens, k_tokens = packed["q"].shape[0], packed["k"].shape[0]
-    if q_tokens != packed["out"].shape[0] or k_tokens != packed["v"].shape[0]:
-        raise ValueError("packed output/value extents must match query/key extents")
-    for name, offsets_array, extent, tile, maximum, allow_empty in (
-        ("cu_seqlens_q", cu_seqlens_q, q_tokens, spec.block_m, spec.seqlen_q, True),
-        (
-            "cu_seqlens_kv",
-            cu_seqlens_kv,
-            k_tokens,
-            spec.block_n,
-            spec.seqlen_kv,
-            False,
-        ),
-    ):
-        info = array_info(offsets_array)
-        if info.dtype != "i32" or info.shape != (spec.batch + 1,):
-            raise ValueError(f"{name} must be int32 [batch+1]")
-        if not info.is_contiguous():
-            raise ValueError(f"{name} must be contiguous")
-        # The existing packed body has no per-sequence load-tail handling.
-        # This enabled-path content check copies the device offsets to the host.
-        offsets = host_values(offsets_array).tolist()
-        if offsets[0] != 0 or offsets[-1] != extent:
-            raise ValueError(f"{name} endpoints must span its packed tensor")
-        for start, stop in zip(offsets, offsets[1:]):
-            length = stop - start
-            if length < 0 or length > maximum or length % tile:
-                raise ValueError(
-                    f"{name} lengths must be monotone, tile-aligned, and within spec"
-                )
-            if not allow_empty and length == 0:
-                raise ValueError("LSE-enabled packed KV sequences must be nonempty")
-
-
-def validate_varlen_keys(spec, cu_seqlens_q, cu_seqlens_kv):
-    """Host check for a packed varlen launch WITHOUT the LSE output.
-
-    The packed body zeroes no keyless row without LSE and has no empty-KV path, so
-    reject what would come out wrong instead of returning it: a sequence that has
-    queries but a KV length of 0, and, with a sliding window, a sequence whose last
-    query rows see no key (``q_len - kv_len >= window``). A slot with no queries exits
-    before touching KV, so it may have no keys. Both rejections are implementation
-    shortcuts of the packed body, not hardware limits, so they raise
-    ``NotImplementedError`` with a NOT_YET_IMPLEMENTED detail; malformed offsets raise
-    ``ValueError``. The offsets must be int32 (the kernel reads them as such), each
-    anything :func:`rocke.runtime.device_array.array_info` describes.
-    Tile alignment and the spec maxima are not checked here; with LSE,
-    :func:`validate_dense_lse` checks them. The spec has no sinks with varlen.
-    Copies both offset arrays to the host.
-    """
-    from rocke.runtime.device_array import array_info, host_values
-
-    for name, offsets_array in (
-        ("cu_seqlens_q", cu_seqlens_q),
-        ("cu_seqlens_kv", cu_seqlens_kv),
-    ):
-        dtype = array_info(offsets_array).dtype
-        if dtype != "i32":
-            raise ValueError(f"{name} must be int32, got {dtype}")
-    q_off = host_values(cu_seqlens_q).tolist()
-    kv_off = host_values(cu_seqlens_kv).tolist()
-    if len(q_off) != spec.batch + 1 or len(kv_off) != spec.batch + 1:
-        raise ValueError(
-            "cu_seqlens_q and cu_seqlens_kv must each have batch+1 entries"
-        )
-    window = spec.sliding_window
-    q_lens = [stop - start for start, stop in zip(q_off, q_off[1:])]
-    kv_lens = [stop - start for start, stop in zip(kv_off, kv_off[1:])]
-    for i, (q_len, kv_len) in enumerate(zip(q_lens, kv_lens)):
-        if q_len > 0 and kv_len <= 0:
-            raise NotImplementedError(
-                f"NOT_YET_IMPLEMENTED: packed KV sequence {i} must be nonempty "
-                "without LSE"
-            )
-        if window and q_len - kv_len >= window:
-            raise NotImplementedError(
-                f"NOT_YET_IMPLEMENTED: sequence {i}: sliding_window={window} over "
-                f"q_len={q_len}, kv_len={kv_len} leaves query rows with no key; "
-                "use emit_lse"
-            )
 
 
 Stride = Union[int, Value]

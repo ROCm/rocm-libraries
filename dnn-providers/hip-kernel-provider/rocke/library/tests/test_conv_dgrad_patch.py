@@ -292,6 +292,22 @@ class TestPatchSpec(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     _spec(patch=True, **kw).validate()
 
+    def test_rejects_split_k_even_with_the_cshuffle_epilogue(self):
+        # C=3's "ungrouped" rule alone refuses split_k=2 in test_rejections;
+        # an even C must not let split_k > 1 through just because the
+        # epilogue is cshuffle.
+        from kernels.common.conv_implicit_gemm_dgrad import is_valid_dgrad_spec
+
+        ok, why = is_valid_dgrad_spec(
+            _spec(patch=True, problem=_problem(C=4), epilogue="cshuffle", split_k=2)
+        )
+        self.assertFalse(ok)
+        self.assertIn("split_k", why)
+        with self.assertRaises(ValueError):
+            _spec(
+                patch=True, problem=_problem(C=4), epilogue="cshuffle", split_k=2
+            ).validate()
+
     def test_only_the_store_changes(self):
         off = _lower(_spec())
         on = _lower(_spec(patch=True))
@@ -382,14 +398,37 @@ class TestPatchAotGrid(unittest.TestCase):
             for j in aj._dgrad_jobs("gfx950", "bf16", 64, "mma", target, 1024)
             if j.identity.patch
         ]
-        self.assertEqual(
-            len(jobs), len(aj.CACHE_DGRAD_PATCH_GEOMETRIES) * len(aj._VECS)
+        listed = (
+            aj.CACHE_DGRAD_PATCH_GEOMETRIES
+            | aj.CACHE_DGRAD_PATCH_GEOMETRIES_V8
+            | aj.CACHE_DGRAD_TK128_GEOMETRIES
         )
+        base = {}
         for j in jobs:
             i = j.identity
+            geometry = (
+                i.tile_m, i.tile_n, i.tile_k, i.warp_m, i.warp_n,
+                i.warp_tile_n, i.pipeline,
+            )  # fmt: skip
+            self.assertIn(geometry, listed)
             self.assertFalse(i.grouped)
             self.assertEqual(i.epilogue, "cshuffle")
+            # No split-K patch dgrad ships: both validators refuse it.
+            self.assertEqual(i.split_k, 1)
             self.assertEqual(i.vector_size_b, i.vector_size_c)
+            if i.chiplet_swizzle:
+                self.assertIn(geometry, aj.CACHE_DGRAD_PATCH_CHIP_GEOMETRIES)
+                self.assertEqual(i.vector_size_b, 8)
+            elif not i.prefetch_global_regs and not i.lds_k_pad:
+                base.setdefault(geometry, set()).add(i.vector_size_b)
+        # Every listed geometry at every width; the WIP additions at width 8.
+        self.assertEqual(
+            base,
+            {
+                g: set(aj._VECS) if g in aj.CACHE_DGRAD_PATCH_GEOMETRIES else {8}
+                for g in listed
+            },
+        )
 
     def test_count_jobs_counts_them(self):
         from rocke.core.arch import ArchTarget

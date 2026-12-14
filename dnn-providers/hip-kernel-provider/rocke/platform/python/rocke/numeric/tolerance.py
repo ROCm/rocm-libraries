@@ -5,6 +5,8 @@
 
 * :data:`EPSILON`: the machine epsilon (the gap from 1.0 to the next value) of
   each floating type a kernel rounds a result to.
+* :data:`SUBNORMAL_STEP`: the smallest positive value of each type an output is
+  stored as.
 * :func:`sum_of_products_tolerance`: the :class:`~rocke.numeric.compare.Tolerance`
   of outputs that each sum products of operands (a GEMM, a convolution and its
   gradients), from the output type, the type the kernel keeps its partial sums
@@ -26,7 +28,7 @@ import numpy.typing as npt
 
 from .compare import Tolerance
 
-__all__ = ["EPSILON", "sum_of_products_tolerance"]
+__all__ = ["EPSILON", "SUBNORMAL_STEP", "sum_of_products_tolerance"]
 
 #: Machine epsilon per element type. ``tf32`` is a matrix-core operand format
 #: with fp16's 10 mantissa bits.
@@ -35,7 +37,7 @@ EPSILON = {"fp32": 2.0**-23, "tf32": 2.0**-10, "fp16": 2.0**-10, "bf16": 2.0**-7
 #: The smallest positive (subnormal) value of each type an output is stored as:
 #: the fixed step a store rounds to below the smallest normal value, where the
 #: rounding error is no longer relative to the value.
-_SUBNORMAL_STEP = {"fp32": 2.0**-149, "fp16": 2.0**-24, "bf16": 2.0**-133}
+SUBNORMAL_STEP = {"fp32": 2.0**-149, "fp16": 2.0**-24, "bf16": 2.0**-133}
 
 
 def _lookup(table: dict, dtype: str, name: str) -> float:
@@ -79,7 +81,7 @@ def sum_of_products_tolerance(
     A missing product moves its output by that product's size, which this
     bound sees whenever the product exceeds the output's ``atol``.
     """
-    subnormal_step = _lookup(_SUBNORMAL_STEP, output_dtype, "output_dtype")
+    subnormal_step = _lookup(SUBNORMAL_STEP, output_dtype, "output_dtype")
     output_epsilon = EPSILON[output_dtype]
     partial_epsilon = _lookup(EPSILON, partial_dtype, "partial_dtype")
     if isinstance(partial_roundings, bool) or not (

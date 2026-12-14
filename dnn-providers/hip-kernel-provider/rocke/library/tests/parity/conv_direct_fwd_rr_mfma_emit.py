@@ -50,6 +50,9 @@
 #  58  C 192 (odd chunk count) without odd_c
 #  59  kw16 5
 #  60  padding 3
+# Weight-format helper rows rejected by both engines:
+#  61  gfx942 (no 16-byte LDS DMA)
+#  62  nwk 3
 from _emit_common import run_emit
 from kernels.common.conv_direct_fwd_rr_mfma import (
     FwdRrMfmaSpec,
@@ -125,6 +128,12 @@ _REJECT = {
     60: ((dict(PAD=3), {}), "gfx950"),
 }
 
+# (kw16, fw, nwk, dg), arch of the rejected helper rows
+_REJECT_WFMT = {
+    61: ((4, 3, 2, False), "gfx942"),
+    62: ((4, 3, 3, False), "gfx950"),
+}
+
 
 def _spec(idx: int):
     nc, nw = len(_CONV), len(_WFMT)
@@ -141,6 +150,10 @@ def _spec(idx: int):
     if idx in _REJECT:
         (pkw, skw), arch = _REJECT[idx]
         return FwdRrMfmaSpec(problem=_p(**pkw), **skw), arch
+    if idx in _REJECT_WFMT:
+        (kw16, fw, nwk, dg), arch = _REJECT_WFMT[idx]
+        p = _p(C=72, K=192, KW=fw)
+        return FwdRrWfmtSpec(problem=p, kw16=kw16, fw=fw, nwk=nwk, dg=dg), arch
     raise SystemExit(f"unknown config index {idx}")
 
 

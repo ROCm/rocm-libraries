@@ -23,8 +23,8 @@
 #include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
 
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdNativeShared.hpp"
-#include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdNoSerialization.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdSchemaGate.hpp"
+#include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdSerialization.hpp"
 #include "engines/kernel_ingestor_engine/packs/IngestorPackTestSupport.hpp"
 
 /**
@@ -295,13 +295,12 @@ TEST(TestFlydslSdpaBwdPacks, EveryKernelDeclaresTheMergedSignature)
 
 // The ingestor declines a graph whose schema floor is above the engine's `sdk_version` before
 // the matcher runs. The matcher serves ragged tensors, non-default alignment and ragged offset
-// multipliers, so the engine declares the schema that introduced the last of them: an SDK that
-// raises the multiplier floor again fails here until the matcher has been reviewed for it.
+// multipliers, so the engine must declare at least the schema that introduced multipliers.
 TEST(TestFlydslSdpaBwdPacks, DeclaresASchemaAtLeastTheRaggedOffsetMultiplierFloor)
 {
     const auto& set = loadedSet(ENGINE_NAME);
     const auto& floor = hipdnn_plugin_sdk::computeMinimumEnginePluginApiVersion(
-        false, false, false, false, true, false);
+        false, false, false, false, true, false, false);
     EXPECT_FALSE(set.engine.sdkVersion < floor) << set.engine.sdkVersion.str();
 }
 
@@ -329,11 +328,11 @@ TEST(TestFlydslSdpaBwdPacks, ServesStampedRaggedGraphsAndDeclinesTheFieldsTheMat
     EXPECT_FALSE(invisible.has_value()) << invisible.value_or("");
 }
 
-// Pins that neither engine advertises or performs plan saving. Remove or invert when RFC 0021
-// slot-program saving lands (split) or the merged dispatch handler implements save/restore.
-TEST(TestFlydslSdpaBwdPacks, RefusesPlanSerialization)
+// The engine computes the plan serialization note: every handler of its packs saves and
+// restores every launch.
+TEST(TestFlydslSdpaBwdPacks, ReportsThePlanSerializationNote)
 {
-    expectEngineRefusesPlanSerialization(loadedSet(ENGINE_NAME));
+    expectEngineReportsPlanSerialization(loadedSet(ENGINE_NAME));
 }
 
 // The engine's UED authors `numerical_notes: []`, the claim that no note applies: the engine is

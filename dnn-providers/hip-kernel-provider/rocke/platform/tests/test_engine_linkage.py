@@ -847,7 +847,6 @@ def test_installed_ctest_entries_get_scoped_environment_contracts(
         }
         expected_counted_isa_environment = {
             "PYTHONPATH": library_pythonpath,
-            "ROCKE_COUNTED_ISA_OPTIONAL": "0",
             "PYTEST_ADDOPTS": "",
             "PYTEST_PLUGINS": "",
             "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",

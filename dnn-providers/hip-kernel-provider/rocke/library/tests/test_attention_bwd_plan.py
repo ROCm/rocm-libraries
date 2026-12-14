@@ -1173,7 +1173,10 @@ def test_worklist_refusals():
         with pytest.raises(ValueError, match="lb_order|mirror"):
             attn_bwd_plan(_thd_req(), "gfx942", policy=_wl_policy(lb_order=order))
     bad = dataclasses.replace(FULL, tuning=lambda *a: {"use_worklist": "yes"})
-    with pytest.raises(ValueError, match="bool"):
+    message = bool_flag_refusal(
+        "use_worklist", "yes", what="attention backward runtime knobs"
+    )
+    with pytest.raises(ValueError, match=re.escape(message)):
         attn_bwd_plan(_thd_req(), "gfx942", policy=bad)
     # B * ceil(S_kv / kN0) items past i32 word indexing (kN0 = 16 on gfx1151;
     # rows by storage token keep the workspace rows in range)

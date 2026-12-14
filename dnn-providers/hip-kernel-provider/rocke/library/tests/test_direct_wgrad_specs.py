@@ -204,7 +204,7 @@ def test_lds_dma_kernels_need_wave64_and_16_byte_dma(spec, valid, arch):
     gfx942 DMAs one dword per lane, the RDNA targets are wave32."""
     assert valid(spec, "gfx950")[0]
     ok, why = valid(spec, arch)
-    assert not ok and arch in why
+    assert not ok and (arch in why or "wave64" in why)
 
 
 @pytest.mark.parametrize("spec,valid", _LDS_DMA_SPECS)
@@ -396,3 +396,34 @@ def test_dilated_problem_is_refused_with_the_shared_text(spec, valid):
     ``dilation_reason``'s text; the host ctest ``conv_direct_dw_dgrad_host``
     pins the C++ validators to the same literal."""
     assert valid(spec) == (False, "this direct conv kernel has no dilation (got 2x1)")
+
+
+def test_dw_mfma_launch_extents_must_match_the_grid():
+    """The depthwise MFMA wgrad rebuilds its grid from the N, C, Hi and Wo
+    kernargs (its unit loop and the xcd_pair re-key): a launch whose kernargs
+    come from another problem is refused on the host, one extent at a time."""
+    from dataclasses import replace
+
+    spec = DwWgradMfmaSpec(problem=_dw(72, N=2, H=17, W=23, stride=2), xcd_pair=True)
+    spec.check_launch_extents(spec.problem)
+    for over in (dict(N=3), dict(groups=136), dict(H=19), dict(W=27)):
+        with pytest.raises(ValueError, match=r"kernargs \(N, C, Hi, Wo\)"):
+            spec.check_launch_extents(replace(spec.problem, **over))
+
+
+def test_slab_fold_launch_must_read_the_slabs_the_wgrad_wrote():
+    from kernels.common.conv_direct_wgrad_tiled import check_wgrad_slab_fold_launch
+
+    spec = DirectWgradTiledSpec(problem=_p(N=4, H=40), slab=True, target_blocks=8)
+    parts = spec.n_splits()
+    assert parts >= 2
+    p = spec.problem
+    n_el = p.groups * p.kpg * p.KH * p.KW * p.cpg
+    check_wgrad_slab_fold_launch(parts, parts, n_el, 4 * parts * n_el)
+    # More scratch than the slabs is fine: the fold masks slab indices >= parts.
+    check_wgrad_slab_fold_launch(parts, parts, n_el, 4 * parts * n_el + 64)
+    for bad in (parts - 1, parts + 1):
+        with pytest.raises(ValueError, match="slabs"):
+            check_wgrad_slab_fold_launch(parts, bad, n_el, 4 * bad * n_el)
+    with pytest.raises(ValueError, match="A_bytes"):
+        check_wgrad_slab_fold_launch(parts, parts, n_el, 4 * parts * n_el - 4)

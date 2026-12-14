@@ -431,6 +431,9 @@ struct rocke_lower
     bool lds_aa_used; /* any access annotated -> render metadata */
     ROCKE_VEC(int) smem_sizes; /* parallel to smem_globals: pool bytes, -1 if unused */
     ROCKE_VEC(rocke_ll_lds_prov_t) lds_prov; /* i64 LDS address value -> gname */
+    /* Buffer resource values: typed <4 x i32> in the IR, ptr addrspace(8) in
+     * LLVM (inline asm operands take the LLVM type; Python _rsrc_names). */
+    ROCKE_VEC(const char*) rsrc_names;
     int smem_pool_size; /* total pool size in bytes (rounded to 16) */
     const char* smem_pool_name; /* "@smem_pool.<kernel>" */
     /* The GPU-check word's symbol once a tile.gpu_check_failed stores to it
@@ -703,6 +706,8 @@ const char* rocke_ll_lds_aa_suffix(rocke_lower_t* L, const char* gname);
 /* Provenance helpers for i64 LDS addresses. */
 void rocke_ll_lds_prov_set(rocke_lower_t* L, const rocke_value_t* v, const char* gname);
 const char* rocke_ll_lds_prov_get(rocke_lower_t* L, const rocke_value_t* v);
+void rocke_ll_rsrc_name_add(rocke_lower_t* L, const char* name);
+bool rocke_ll_is_rsrc_name(const rocke_lower_t* L, const char* name);
 
 /* ====================================================================== */
 /* yield-stack helpers (Python _yield_stack manipulation)                 */

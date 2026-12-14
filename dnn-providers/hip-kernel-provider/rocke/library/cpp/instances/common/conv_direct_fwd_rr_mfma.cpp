@@ -20,10 +20,10 @@
 #include <string>
 #include <vector>
 
-#include "rocke/arch_target.h" /* rocke_arch_target_from_gfx, rocke_mma_catalog_has_shape */
-#include "rocke/helper_rocke.core.arch.h" /* rocke_archtarget_{async_lds_max_dwords,mma} */
+#include "rocke/arch_target.h" /* rocke_arch_target_from_gfx */
+#include "rocke/helper_rocke.core.arch.h"
 #include "rocke/helper_rocke.helpers.spec.h" /* rocke_kernel_name_join, rocke_ceil_div */
-#include "rocke/instance_conv_direct_grouped_internal.h" /* rocke_dconv_emit_params */
+#include "rocke/instance_conv_direct_grouped_internal.h" /* rocke_dconv_emit_params, caps gate */
 #include "rocke/instance_conv_direct_wgrad_internal.hpp"
 #include "rocke/intexpr.h" /* rocke_intexpr_checked_mul */
 
@@ -210,17 +210,22 @@ extern "C" bool rocke_fwd_rr_mfma_is_valid_spec(const rocke_fwd_rr_mfma_spec_t* 
     const long long Wo = rocke_direct_conv_problem_Wo(p);
     const int PW = rocke_direct_conv_problem_pad_w(p);
     const int TK = rocke_fwd_rr_mfma_tk(s);
-    const char* ab = problem_is_bf16(p) ? "bf16" : "f16";
     const char* why = NULL;
     long long nchk = 0;
-    if(target->wave_size != 64 || s->wave_size != 64)
+    /* Same order as Python: dtype, the shared LDS-DMA MFMA caps gate, LDS. */
+    if(!problem_dtype_ok(p))
     {
-        why = "fwd_rr_mfma is a wave64 MFMA kernel";
+        why = "fp16/bf16 only";
     }
-    else if(rocke_archtarget_async_lds_max_dwords(target) < 4)
+    else if(rocke_direct_lds_dma_mfma_caps_reason(target,
+                                                  arch,
+                                                  "fwd_rr_mfma",
+                                                  s->wave_size,
+                                                  false,
+                                                  problem_is_bf16(p),
+                                                  msg,
+                                                  sizeof msg))
     {
-        ROCKE_ERR_SNPRINTF(
-            msg, sizeof msg, "fwd_rr_mfma needs the 16-byte LDS DMA (absent on %s)", arch);
         why = msg;
     }
     else if(!rocke_arch_fits_lds(target, (long)(2 * kBufB)))
@@ -229,19 +234,13 @@ extern "C" bool rocke_fwd_rr_mfma_is_valid_spec(const rocke_fwd_rr_mfma_spec_t* 
             msg, sizeof msg, "LDS %d B > %d", 2 * kBufB, (int)target->lds_capacity_bytes);
         why = msg;
     }
-    else if(!problem_dtype_ok(p))
-    {
-        why = "fp16/bf16 only";
-    }
-    else if(!rocke_mma_catalog_has_shape(
-                rocke_archtarget_mma(target), "mma", ab, ab, "fp32", 16, 16, 32))
-    {
-        ROCKE_ERR_SNPRINTF(msg, sizeof msg, "missing mfma_f32_16x16x32_%s on %s", ab, arch);
-        why = msg;
-    }
     else if(rocke_direct_problem_dims_reason(p, msg, sizeof msg))
     {
         why = msg;
+    }
+    else if(Ho < 1 || Wo < 1)
+    {
+        why = "empty output";
     }
     else if(p->groups != 1 && !s->grp)
     {
@@ -453,6 +452,69 @@ extern "C" rocke_status_t
     return rocke_kernel_name_join(s->name, parts, 4, flags, on, 1, out, out_cap, NULL);
 }
 
+extern "C" bool rocke_fwd_rr_wfmt_is_valid_spec(const rocke_fwd_rr_wfmt_spec_t* s,
+                                                const char* arch,
+                                                char* reason,
+                                                size_t reason_cap)
+{
+    char msg[ROCKE_ERR_MSG_CAP];
+    if(s == NULL)
+    {
+        rocke_spec_set_reason(reason, reason_cap, "null spec");
+        return false;
+    }
+    if(arch == NULL)
+    {
+        arch = "gfx950";
+    }
+    const rocke_arch_target_t* target = rocke_arch_target_from_gfx(arch);
+    if(target == NULL)
+    {
+        ROCKE_ERR_SNPRINTF(msg, sizeof msg, "unknown arch %s", arch);
+        rocke_spec_set_reason(reason, reason_cap, msg);
+        return false;
+    }
+    const char* why = NULL;
+    if(!problem_dtype_ok(&s->problem))
+    {
+        why = "fp16/bf16 only";
+    }
+    else if(rocke_direct_lds_dma_mfma_caps_reason(target,
+                                                  arch,
+                                                  "fwd_rr_wfmt",
+                                                  64,
+                                                  false,
+                                                  problem_is_bf16(&s->problem),
+                                                  msg,
+                                                  sizeof msg))
+    {
+        why = msg;
+    }
+    else if(s->kw16 != 4 && s->kw16 != 3 && s->kw16 != 2)
+    {
+        why = "kw16 must be one of (4, 3, 2)";
+    }
+    else if(s->fw != 3 && s->fw != 1)
+    {
+        why = "fw must be 3 (3x3) or 1 (3x1)";
+    }
+    else if(s->nwk != 2 && s->nwk != 4)
+    {
+        why = "nwk must be 2 or 4 (k4w)";
+    }
+    else if(s->threads < 64 || s->threads > 1024 || s->threads % 64)
+    {
+        why = "threads must be a multiple of 64 in [64, 1024]";
+    }
+    if(why != NULL)
+    {
+        rocke_spec_set_reason(reason, reason_cap, why);
+        return false;
+    }
+    rocke_spec_set_reason(reason, reason_cap, "ok");
+    return true;
+}
+
 extern "C" void rocke_fwd_rr_wfmt_grid(const rocke_fwd_rr_wfmt_spec_t* s, int grid[3])
 {
     const rocke_direct_conv_problem_t* p = &s->problem;
@@ -596,9 +658,19 @@ extern "C" rocke_kernel_def_t* rocke_build_fwd_rr_wfmt(rocke_ir_builder_t* b,
                                                        const rocke_fwd_rr_wfmt_spec_t* spec,
                                                        const char* arch)
 {
-    (void)arch;
     if(b == NULL || spec == NULL)
     {
+        return NULL;
+    }
+    if(arch == NULL)
+    {
+        arch = "gfx950";
+    }
+    char reason[ROCKE_ERR_MSG_CAP];
+    if(!rocke_fwd_rr_wfmt_is_valid_spec(spec, arch, reason, sizeof reason))
+    {
+        std::string prefix = std::string("invalid FwdRrWfmtSpec for ") + arch;
+        fail_invalid(b, prefix.c_str(), reason);
         return NULL;
     }
     return build_wfmt(b, spec);

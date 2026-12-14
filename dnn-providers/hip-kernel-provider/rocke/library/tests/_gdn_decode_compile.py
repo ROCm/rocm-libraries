@@ -28,11 +28,15 @@ import unittest
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from rocke.tests.comgr import compile_kernel_or_skip, require_comgr_target
 from rocke.tests.compiler_tools import require_tools_or_skip
 
 from ._parallel_compile import compile_in_workers
+
+if TYPE_CHECKING:
+    from rocke.analysis.isa import ResourceInfo
 
 ARCH = "gfx950"
 
@@ -70,11 +74,15 @@ class CompileOutcome:
     hsaco: bytes | None
     error: BaseException | None
 
-    def scratch_bytes(self) -> int:
-        """:func:`compiled_scratch_bytes` of the kernel."""
+    def resources(self) -> ResourceInfo:
+        """The kernel's ``ResourceInfo`` (:func:`compiled_resources`)."""
         if self.error is not None:
             raise self.error
-        return _scratch_of(_code_object_resources(self.hsaco))
+        return _code_object_resources(self.hsaco)
+
+    def scratch_bytes(self) -> int:
+        """:func:`compiled_scratch_bytes` of the kernel."""
+        return _scratch_of(self.resources())
 
 
 def compile_each(kernels: Sequence, arch: str = ARCH) -> list[CompileOutcome]:

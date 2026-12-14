@@ -36,9 +36,9 @@ from rocke.runtime.hip_module import (
 )
 from rocke.tests.item_time_limit import LIMIT_HEADROOM, MEASURED_SECONDS_MARKER
 
-# One host compile on a Windows CI runner takes 51 to 55 s for either probe, the
-# trivial one too, and has run past the 60 s per-test limit of its entry. Both
-# tests declare that time, so their entry raises their limit alone
+# One host compile on a Windows CI runner takes most of the entry's 60 s
+# per-test limit for either probe, the trivial one too, and has run past it.
+# Both tests declare 60 s, so their entry raises their limit alone
 # (rocke.tests.item_time_limit); the compile's own limit is that raised limit,
 # for runs without the plugin.
 _SLOWEST_CI_COMPILE_SECONDS = 60

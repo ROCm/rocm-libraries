@@ -235,6 +235,8 @@ HeuristicDescriptor modelDescriptor(const std::filesystem::path& dir,
     descriptor.score.transform = scoreTransform;
     descriptor.modelArtifactPath = artifact;
     descriptor.baseDir = dir;
+    descriptor.trainedAgainstJson
+        = {{"feature_semantics_revision", heuristics::FEATURE_SEMANTICS_REVISION}};
     return descriptor;
 }
 
@@ -275,7 +277,8 @@ nlohmann::json uhdDocument(const std::string& artifact,
     document["trained_against"]
         = {{"ued", {{"id", "11000000-0000-0000-0000-000000000000"}, {"revision", "1.0"}}},
            {"kmd", {{"id", "12000000-0000-0000-0000-000000000000"}, {"revision", "1.0"}}},
-           {"umd", nlohmann::json::array()}};
+           {"umd", nlohmann::json::array()},
+           {"feature_semantics_revision", heuristics::FEATURE_SEMANTICS_REVISION}};
     return document;
 }
 
@@ -578,7 +581,7 @@ TEST(TestIngestorUhdKernelHeuristic, AnArtifactDeployedAfterAMissIsPickedUp)
 {
     // RFC 0019 §5: an artifact not deployed yet is not cached, so a model being deployed
     // recovers.
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(
         uniqueDirectory("uhd_kernel_heuristic_late_deploy"));
@@ -619,7 +622,7 @@ static std::string corruptedHash(std::string hash)
 /// restart.
 TEST(TestIngestorUhdKernelHeuristic, ABrokenModelIsReloadedOnlyOnceItsArtifactChanges)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(
         uniqueDirectory("uhd_kernel_heuristic_broken_cached"));
@@ -1447,7 +1450,7 @@ TEST(TestIngestorUhdKernelHeuristic, ANegativeThroughputIsReportedAsAnErrorNotSw
 {
     // RFC 0019 §12: a discarded score must be visible. ERROR, not WARN: the number is wrong,
     // not merely out of distribution (§8.3).
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
 
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("uhd_negative_reported"));
@@ -1478,7 +1481,7 @@ TEST(TestIngestorUhdKernelHeuristic, ANegativeThroughputIsReportedAsAnErrorNotSw
 TEST(TestIngestorUhdKernelHeuristic, APartiallyAffectedRankingSaysTheModelStillDecidedTheRest)
 {
     // One candidate out of range leaves a ranking that is still mostly the model's.
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
 
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(
@@ -1536,7 +1539,7 @@ TEST(TestIngestorUhdKernelHeuristic, PerArchModelsRankWithoutADefaultEntry)
 TEST(TestIngestorUhdKernelHeuristic, AnArchNamedModelDoesNotRankAnArchitectureItDoesNotName)
 {
     // §8.3: exact, then `default`, then unavailable. `{"gfx950": X}` does not make X universal.
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
 
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(uniqueDirectory("uhd_wrong_arch_only"));
@@ -1679,7 +1682,7 @@ TEST_P(TestIngestorUhdProvenance, TheRuntimeReportsWhichOfTheThreeDecided)
     }
     const MatchContext context{graph, 0, properties};
 
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
     const auto ranked = heuristic->rankScored(catalogAgainstPriority(2048), context);
 
@@ -1791,8 +1794,9 @@ std::string provenanceOfEngineRanking(DescriptorSet set)
         "hipdnn.kernel_ingestor.test.dispatch", handler);
 
     const Gfx942DeviceResolver resolver;
-    auto engine = makeEngine<testing::StubHandle, testing::StubSettings, testing::StubContext>(
-        std::move(set), resolver);
+    const auto engine
+        = makeEngine<testing::StubHandle, testing::StubSettings, testing::StubContext>(
+            std::move(set), resolver);
     if(engine == nullptr)
     {
         return "<no engine>";
@@ -1806,7 +1810,7 @@ std::string provenanceOfRanking(
     IEngine<testing::StubHandle, testing::StubSettings, testing::StubContext>& engine,
     uint8_t graphTag)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
 
     const testing::StubHandle handle;
@@ -1858,7 +1862,7 @@ TEST(TestIngestorUhdKernelHeuristic, ABareReferenceSignatureStillSatisfiesTheKno
     const auto properties = gfx942();
     const MatchContext context{graph, 0, properties};
 
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
     const auto ranked = heuristic->rankScored(catalogAgainstPriority(2048), context);
 
@@ -2074,7 +2078,7 @@ TEST(TestIngestorUhdKernelHeuristic, AFailedExactModelDoesNotUseDefault)
 /// (default, time), never (gfx942, tflops), and no metric borrows another's `default`.
 TEST(TestIngestorUhdKernelHeuristic, ArchFallbackStaysInsideTheRequestedMetric)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
 
     const hipdnn_test_sdk::utilities::ScopedDirectory tflopsDir(
@@ -2174,7 +2178,7 @@ TEST(TestIngestorUhdKernelHeuristic, ACalibratedTimeModelReportsAscendingMillise
 /// UHD, else the `tflops` one, else declared order; its calibrated ranking stays empty (§4.4).
 TEST(TestIngestorUhdKernelHeuristic, TheDefaultRankerDecidesForAMetricWithNoRankerOfItsOwn)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
 
     const hipdnn_test_sdk::utilities::ScopedDirectory tflopsDir(
@@ -2364,7 +2368,7 @@ TEST(TestIngestorUhdKernelHeuristicGrouped, ExcludingAGroupIsNotReportedAsATrain
 {
     // An excluded group's -infinity is by design, not an out-of-range prediction; §12 reserves
     // ERROR for a broken model.
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
 
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(
@@ -2558,7 +2562,7 @@ TEST(TestIngestorUhdKernelHeuristic, PrunedCandidatesOrderInTheObjectivesDirecti
 
 TEST(TestIngestorUhdKernelHeuristic, TheOutOfRangeReportCountsOnlyFullyScoredCandidates)
 {
-    auto recorder
+    const auto recorder
         = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
     const hipdnn_test_sdk::utilities::ScopedDirectory dir(
         uniqueDirectory("uhd_early_exit_out_of_range"));
@@ -2627,6 +2631,166 @@ TEST(TestUhdKernelHeuristic, EveryAdapterHasItsOwnFixedSelectorCode)
         distinct.insert(detail::selectorCode(adapter));
     }
     EXPECT_EQ(distinct.size(), codes.size());
+}
+
+namespace detail
+{
+
+/// Builds a heuristic around a caller's adapter, which create() never does.
+class UhdKernelHeuristicAccess
+{
+public:
+    static std::shared_ptr<UhdKernelHeuristic>
+        withAdapter(const std::vector<nlohmann::json>& signature,
+                    std::shared_ptr<const uhd::IUhdAdapter> adapter)
+    {
+        uhd::UhdConfig config;
+        config.featuresSignature = signature;
+        config.featuresHash = uhd::FeatureExtractor::computeHash(signature);
+        config.objective = "max";
+        config.scoreTransform = "identity";
+        config.adapterType = "test";
+        auto extractor = std::make_shared<const uhd::FeatureExtractor>(signature);
+        return std::shared_ptr<UhdKernelHeuristic>(new UhdKernelHeuristic(
+            std::move(config), std::move(adapter), std::move(extractor), "miscounting adapter"));
+    }
+};
+
+} // namespace detail
+
+namespace
+{
+
+/// How MiscountingAdapter breaks the one-score-per-row contract.
+enum class Miscount
+{
+    ONE_SCORE_FEWER,
+    ONE_SCORE_MORE,
+    ONE_STAGE_ENTRY_FEWER,
+};
+
+/// Scores a row by its first feature, but returns a BatchScores that does not match the rows it
+/// was given, which no shipped adapter does.
+class MiscountingAdapter : public uhd::IUhdAdapter
+{
+public:
+    MiscountingAdapter(size_t featureCount, std::string featuresHash, Miscount miscount)
+        : _featureCount(featureCount)
+        , _featuresHash(std::move(featuresHash))
+        , _miscount(miscount)
+    {
+    }
+
+    double score(const std::vector<double>& features) const override
+    {
+        return features.at(0);
+    }
+
+    uhd::BatchScores scoreBatch(const uhd::FeatureRows& rows) const override
+    {
+        auto batch = IUhdAdapter::scoreBatch(rows);
+        switch(_miscount)
+        {
+        case Miscount::ONE_SCORE_FEWER:
+            batch.raw.pop_back();
+            break;
+        case Miscount::ONE_SCORE_MORE:
+            // A large extra score would win the ranking if it were ever read.
+            batch.raw.push_back(1.0e6);
+            break;
+        case Miscount::ONE_STAGE_ENTRY_FEWER:
+        default:
+            // Every row claims to have survived the one stage, bar the last, which has no entry.
+            batch.stages = 1;
+            batch.stage.assign(rows.count - 1, batch.stages);
+            break;
+        }
+        return batch;
+    }
+
+    size_t expectedFeatureCount() const override
+    {
+        return _featureCount;
+    }
+
+    const std::string& getFeaturesHash() const override
+    {
+        return _featuresHash;
+    }
+
+private:
+    size_t _featureCount;
+    std::string _featuresHash;
+    Miscount _miscount;
+};
+
+/// Ranks two kernels whose model order is the reverse of declared order with an adapter that
+/// miscounts its scores, and checks the ranking fell back to declared order and said why.
+void expectMiscountedScoresDegradeToDeclaredOrder(Miscount miscount,
+                                                  const std::string& expectedReport)
+{
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_ERROR);
+    const auto heuristic = detail::UhdKernelHeuristicAccess::withAdapter(
+        ENGINE_SIGNATURE,
+        std::make_shared<MiscountingAdapter>(ENGINE_SIGNATURE.size(),
+                                             uhd::FeatureExtractor::computeHash(ENGINE_SIGNATURE),
+                                             miscount));
+
+    const testing::TestGraph graph;
+    const auto properties = gfx942();
+    const MatchContext context{graph, 0, properties};
+    const auto scored = heuristic->rankScored(catalogAgainstPriority(2048), context);
+
+    ASSERT_EQ(scored.size(), 2U);
+    EXPECT_EQ(scored[0].kernelId, testId(0x01)); // priority 100, though the model prefers 0x02
+    EXPECT_EQ(scored[1].kernelId, testId(0x02));
+    for(const auto& candidate : scored)
+    {
+        EXPECT_EQ(candidate.score, 0.0); // no measurement
+    }
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_ERROR, expectedReport))
+        << recorder.getRecordedLogsAsString();
+}
+
+} // namespace
+
+TEST(TestIngestorUhdKernelHeuristic, AnAdapterReturningTooFewScoresDegradesToDeclaredOrder)
+{
+    expectMiscountedScoresDegradeToDeclaredOrder(Miscount::ONE_SCORE_FEWER,
+                                                 "returned 1 scores and 0 stage entries for 2");
+}
+
+TEST(TestIngestorUhdKernelHeuristic, AnAdapterReturningExtraScoresDegradesToDeclaredOrder)
+{
+    expectMiscountedScoresDegradeToDeclaredOrder(Miscount::ONE_SCORE_MORE,
+                                                 "returned 3 scores and 0 stage entries for 2");
+}
+
+TEST(TestIngestorUhdKernelHeuristic, AnAdapterReturningTooFewStageEntriesDegradesToDeclaredOrder)
+{
+    expectMiscountedScoresDegradeToDeclaredOrder(Miscount::ONE_STAGE_ENTRY_FEWER,
+                                                 "returned 2 scores and 1 stage entries for 2");
+}
+
+TEST(TestIngestorUhdKernelHeuristic, ABatchWithAShortStageVectorIsNeverReadPastItsEnd)
+{
+    uhd::BatchScores batch;
+    batch.raw = {1.0, 2.0};
+    batch.stages = 1;
+    // The byte past the two entries still holds a matching stage, as freed storage can.
+    batch.stage.assign(3, batch.stages);
+    batch.stage.resize(2);
+
+    EXPECT_TRUE(batch.fullyScored(1));
+    EXPECT_FALSE(batch.fullyScored(2)) << "a row with no stage entry read one past the vector";
+
+    EXPECT_TRUE(batch.describes(2));
+    EXPECT_FALSE(batch.describes(3));
+    batch.raw.push_back(3.0);
+    EXPECT_FALSE(batch.describes(3)) << "a stage vector shorter than the rows was accepted";
+    batch.stage.clear();
+    EXPECT_TRUE(batch.describes(3)) << "an unstaged batch holds no stage entries to count";
 }
 
 } // namespace hipdnn_plugin_sdk::ingestor

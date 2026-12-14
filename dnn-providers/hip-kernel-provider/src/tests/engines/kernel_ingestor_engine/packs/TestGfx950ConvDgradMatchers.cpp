@@ -100,15 +100,15 @@ std::vector<KernelDefinition> catalogPack(const std::string& dtype, uint8_t pack
         dtype, pack, dgrad::GFX950, GFX950_CONV_DGRAD_AOT.kernelMatcher);
 }
 
+/// The first gfx950 catalog instance of @p variant (dgrad_matcher_test::variantEntry).
 const catalog::Entry& variantEntry(
     const std::string& variant,
     const std::function<bool(const catalog::Entry&)>& pick
     = [](const catalog::Entry&) { return true; },
     const std::string& dtype = "fp16")
 {
-    return catalog::firstEntry(dtype, [&](const catalog::Entry& e) {
-        return e.text("direct_variant") == variant && pick(e);
-    });
+    return hip_kernel_provider::kernel_ingestor_engine::dgrad_matcher_test::variantEntry(
+        dgrad::GFX950, variant, pick, dtype);
 }
 
 const catalog::Entry& implicitEntry()
@@ -134,17 +134,11 @@ const catalog::Entry& fusedEntry(int64_t cpg)
                         [=](const catalog::Entry& e) { return e.integer("cpg") == cpg; });
 }
 
+/// The gfx950 catalog's helpers (dgrad_matcher_test::helperEntries).
 std::vector<const catalog::Entry*> helperEntries(const std::string& dtype = "fp16")
 {
-    std::vector<const catalog::Entry*> helpers;
-    for(const auto& entry : catalog::catalog(dtype))
-    {
-        if(entry.isHelper())
-        {
-            helpers.push_back(&entry);
-        }
-    }
-    return helpers;
+    return hip_kernel_provider::kernel_ingestor_engine::dgrad_matcher_test::helperEntries(
+        dgrad::GFX950, dtype);
 }
 
 TEST(TestGfx950ConvDgradGraphMatcher, AcceptsBothStorageTypesAndBindsTheBackwardTensors)
@@ -364,36 +358,6 @@ bool matchesShape(const DgradShape& shape,
     const auto bound = matchesGraph(GFX950_CONV_DGRAD_AOT, fixture.context());
     EXPECT_TRUE(bound);
     return bound && matchesKernel(GFX950_CONV_DGRAD_AOT, fixture.context(), kernel, *bound);
-}
-
-DgradShape depthwiseShape(int64_t channels = 96)
-{
-    DgradShape shape;
-    shape.c = shape.k = shape.groups = channels;
-    return shape;
-}
-
-/// A grouped problem tall enough for every fused row: an xcd_tiles row needs eight image
-/// row bands.
-DgradShape groupedShape(int64_t cpg, int64_t groups)
-{
-    DgradShape shape;
-    shape.n = 16;
-    shape.h = shape.w = 28;
-    shape.c = shape.k = cpg * groups;
-    shape.groups = groups;
-    return shape;
-}
-
-/// The dense c4k320 problem the MFMA rows serve.
-DgradShape mfmaShape()
-{
-    DgradShape shape;
-    shape.n = 1;
-    shape.c = 4;
-    shape.k = 320;
-    shape.h = shape.w = 32;
-    return shape;
 }
 
 TEST(TestGfx950ConvDgradKernelMatcher, EachFamilyServesItsOwnProblemsInItsOwnDtype)
@@ -702,6 +666,7 @@ TEST(TestGfx950ConvDgradDispatch, WorkspaceFollowsThePlanAndPrepareReachesCodeLo
     {
         kernels.push_back(kernelOf(*helper, 40));
     }
+    kernels.push_back(tableUploadKernelOf(dgrad::GFX950, 40));
     prepare(kernels);
     const auto& handler = dispatchHandler(GFX950_CONV_DGRAD_AOT);
     const auto reachesLoading =
@@ -717,18 +682,21 @@ TEST(TestGfx950ConvDgradDispatch, WorkspaceFollowsThePlanAndPrepareReachesCodeLo
                 const std::string message = error.what();
                 EXPECT_EQ(message.find("convolution contract"), std::string::npos) << message;
                 EXPECT_EQ(message.find("weight-transform helper"), std::string::npos) << message;
+                EXPECT_EQ(message.find("table-upload kernel"), std::string::npos) << message;
             }
         };
 
-    // Implicit GEMM, strided: no caller workspace; the prepared plan owns the record tables
-    // ((22 + 8) * 4 bytes per sub-GEMM).
+    // Implicit GEMM, strided: the record tables live in the caller's workspace, so building
+    // and destroying a plan allocates nothing ((22 + 8) * 4 bytes for each of the 2x2 tilde
+    // sub-GEMMs).
     DgradShape strided;
     strided.h = strided.w = 15;
     strided.sH = strided.sW = 2;
     const auto stridedFixture = fixtureOf(strided);
     const auto stridedBound = matchesGraph(GFX950_CONV_DGRAD_AOT, stridedFixture.context());
     ASSERT_TRUE(stridedBound);
-    EXPECT_EQ(handler.workspaceBytes(stridedFixture.context(), *stridedBound, kernels[0]), 0U);
+    EXPECT_EQ(handler.workspaceBytes(stridedFixture.context(), *stridedBound, kernels[0]),
+              4U * (22U + 8U) * 4U);
     reachesLoading(stridedFixture, *stridedBound, kernels[0]);
     // Refused before any code loads.
     EXPECT_EQ(handler.workspaceBytes(stridedFixture.context(), *stridedBound, kernels[1]), 0U);
@@ -776,6 +744,37 @@ TEST(TestGfx950ConvDgradDispatch, WorkspaceFollowsThePlanAndPrepareReachesCodeLo
     otherBound[std::string(GFX950_CONV_DGRAD_AOT.outputToken)] = int64_t{7};
     EXPECT_THROW(handler.prepare(mfmaFixture.context(), otherBound, kernels[2]),
                  hipdnn_plugin_sdk::HipdnnPluginException);
+}
+
+/// An implicit-GEMM plan writes its record tables with its engine's table-upload kernel:
+/// the instance still matches without one (the kernel ships beside every implicit-GEMM
+/// one), but preparation refuses before any code loads. The table-upload kernel is
+/// looked up by archive and dispatch, so an instance of another dispatch finds none.
+TEST(TestGfx950ConvDgradDispatch, ImplicitGemmPreparationRequiresTheTableUploadKernel)
+{
+    auto implicit = kernelOf(implicitEntry(), 41);
+    implicit.dispatchId = idOf(0xFEEDU, 41);
+    auto kernels = std::vector<KernelDefinition>{implicit};
+    prepare(kernels);
+    const auto& handler = dispatchHandler(GFX950_CONV_DGRAD_AOT);
+
+    DgradShape strided;
+    strided.h = strided.w = 15;
+    strided.sH = strided.sW = 2;
+    const auto fixture = fixtureOf(strided);
+    const auto bound = matchesGraph(GFX950_CONV_DGRAD_AOT, fixture.context());
+    ASSERT_TRUE(bound);
+    EXPECT_TRUE(matchesKernel(GFX950_CONV_DGRAD_AOT, fixture.context(), kernels[0], *bound));
+    try
+    {
+        handler.prepare(fixture.context(), *bound, kernels[0]);
+        ADD_FAILURE() << "an implicit-GEMM plan prepared without a table-upload kernel";
+    }
+    catch(const hipdnn_plugin_sdk::HipdnnPluginException& error)
+    {
+        EXPECT_NE(std::string(error.what()).find("table-upload kernel"), std::string::npos)
+            << error.what();
+    }
 }
 
 #ifdef HIPKERNELPROVIDER_PRODUCT_DESCRIPTOR_RELDIR
@@ -854,7 +853,8 @@ TEST(TestGfx950ConvDgradCatalog, ShippedKernelsMatchThePacksSignaturesAndLoad)
     // One shipped kernel of each family through prepare(): requireSignatureMatch compares
     // the ABI this pack marshals (names, kinds, sizes) with what hkp_pack recorded, before
     // any device is needed; with a gfx950 device the code objects then load, the MFMA
-    // instance's transpose and reorganize helpers too.
+    // instance's transpose and reorganize helpers and implicit GEMM's table-upload kernel
+    // too.
     const auto* manager = shippedManager();
     if(manager == nullptr)
     {
@@ -891,13 +891,15 @@ TEST(TestGfx950ConvDgradCatalog, ShippedKernelsMatchThePacksSignaturesAndLoad)
         ASSERT_NE(kernel, catalog.entries.end());
         const auto bound = matchesGraph(GFX950_CONV_DGRAD_AOT, fixture.context());
         ASSERT_TRUE(bound);
-        shipped::expectPreparesOnItsDeviceOnly(
-            handler,
-            fixture.context(),
-            *bound,
-            **kernel,
-            loadable,
-            {"is packaged with arguments", "convolution contract", "weight-transform helper"});
+        shipped::expectPreparesOnItsDeviceOnly(handler,
+                                               fixture.context(),
+                                               *bound,
+                                               **kernel,
+                                               loadable,
+                                               {"is packaged with arguments",
+                                                "convolution contract",
+                                                "weight-transform helper",
+                                                "table-upload kernel"});
     }
 }
 #endif

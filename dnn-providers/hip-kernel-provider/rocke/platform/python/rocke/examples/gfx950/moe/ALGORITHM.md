@@ -226,10 +226,10 @@ do_work = SortedTokenIds[block_id_z * slot_size + block_m_off] >= 0
 
 and wraps the K-loop + epilogue in `scf.if(do_work)`. An inactive tile (first row
 token `== -1`) does one bucket-head load and exits — no MFMAs, no LDS, no stores.
-`active_tile_skip_check.py` measures this directly: all-active is within ~1 % of
-the dense kernel (zero overhead), all-inactive is ~13× faster (the kernel just
-exits), and both cases are bitwise-correct on the active rows while leaving the
-inactive output rows untouched. It is the largest decode lever for shapes with
+`active_tile_skip_check.py` measures this directly: all-active takes about the
+same time as the dense kernel (no overhead), all-inactive is far faster (the
+kernel just exits), and both cases are bitwise-correct on the active rows while
+leaving the inactive output rows untouched. It is the largest decode lever for shapes with
 many inactive experts (README Round 11).
 
 ---

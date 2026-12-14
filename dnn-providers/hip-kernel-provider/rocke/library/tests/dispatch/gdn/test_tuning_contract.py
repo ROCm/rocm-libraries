@@ -148,7 +148,7 @@ def _expected_configs_per_tile(req: GdnDecodeRequest, kernel) -> int:
 
 
 def _every_configuration_fits(kernel) -> bool:
-    """Whether is_valid_spec admits every configuration of the tile: its
+    """Whether is_dispatchable_spec admits every configuration of the tile: its
     heaviest, the state loaded ahead of the math under the highest production
     waves_per_eu floor, fits the registers. Elsewhere it refuses some, and the
     tile lists fewer than ``_expected_configs_per_tile``."""
@@ -369,7 +369,7 @@ def test_row_loads_is_one_configuration_per_order_auto_does_not_choose():
     """On a single-wave fuse_conv tile, a forced order that is auto's own (for
     its knobs and waves_per_eu) is dropped like an out-of-scope knob, and the
     other one is a configuration of its own; at every waves_per_eu value the
-    walk lists the latter where is_valid_spec admits it and never lists auto's
+    walk lists the latter where is_dispatchable_spec admits it and never lists auto's
     kernel twice. Loaded first, the tile's state fits only under a floor of 1,
     so that floor stands for every floor in the pins."""
     req = _req(gate_kind="kda", state_dtype="f32", **_FUSED)

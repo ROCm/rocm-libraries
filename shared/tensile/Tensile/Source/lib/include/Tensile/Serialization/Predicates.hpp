@@ -246,6 +246,7 @@ namespace Tensile
                 iot::enumCase(io, value, "gfx1200", AMDGPU::Processor::gfx1200);
                 iot::enumCase(io, value, "gfx1201", AMDGPU::Processor::gfx1201);
                 iot::enumCase(io, value, "gfx1250", AMDGPU::Processor::gfx1250);
+                iot::enumCase(io, value, "gfx1251", AMDGPU::Processor::gfx1251);
             }
         };
 

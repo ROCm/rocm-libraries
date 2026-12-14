@@ -1244,6 +1244,8 @@ def _spec(idx: int):
         return _tf32_spec(idx)
     if 67 <= idx <= 70:
         return _split_k_cshuffle_spec(idx)
+    if 71 <= idx <= 77:
+        return _ukd_patch_knob_spec(idx)
 
     raise SystemExit(f"unknown config index {idx}")
 
@@ -1388,6 +1390,81 @@ def _split_k_cshuffle_spec(idx: int):
         vector_size_b=8,
         vector_size_c=2,
         split_k=2,
+    )
+    base.update(kw)
+    return DgradConvSpec(**base), "gfx950"
+
+
+# The register-prefetch uniform-K loop (prefetch_global_regs), the patch
+# dgrad's XCD-grouped tile order (chiplet_swizzle) and patch split-K with the
+# cshuffle epilogue. Keep in lockstep with make_cfg_ukd_patch_knobs() in
+# conv_implicit_gemm_dgrad_emit.c.
+#   71: fp16 3x3 stride 2 (tilde sub-GEMMs), uniform_k_decode + prefetch_global_regs
+#   72: bf16 1x1 stride 2, groups=2, K % tile_k != 0 (peeled K tail), cshuffle,
+#       uniform_k_decode + prefetch_global_regs
+#   73: patch (config 34) with chiplet_swizzle
+#   74: patch (config 34, C=4: even channels for the packed atomic pairs)
+#       with split_k=2 and the cshuffle epilogue: rejected by both engines
+#   75: prefetch_global_regs without uniform_k_decode: rejected by both engines
+#   76: patch with split_k=2 and the default epilogue: rejected by both engines
+#   77: chiplet_swizzle without patch: rejected by both engines
+def _ukd_patch_knob_spec(idx: int):
+    if idx in (73, 74, 76):
+        kw = {
+            73: dict(chiplet_swizzle=True),
+            74: dict(split_k=2),
+            76: dict(split_k=2, epilogue="default"),
+        }[idx]
+        base = dict(
+            problem=_cp(
+                N=4, Hi=32, Wi=32, C=3 if idx == 73 else 4, K=64, Y=4, X=4, sH=4, sW=4
+            ),
+            tile_m=128,
+            tile_n=64,
+            tile_k=64,
+            warp_m=2,
+            warp_n=2,
+            warp_tile_m=16,
+            warp_tile_n=16,
+            warp_tile_k=32,
+            pipeline="mem",
+            epilogue="cshuffle",
+            vector_size_a=8,
+            vector_size_b=4,
+            vector_size_c=4,
+            lds_k_outer=True,
+            uniform_k_decode=True,
+            patch=True,
+        )
+        base.update(kw)
+        return DgradConvSpec(**base), "gfx950"
+    if idx == 72:
+        p = _cp(N=2, Hi=16, Wi=16, C=128, K=192, Y=1, X=1, sH=2, sW=2, groups=2)
+        kw = dict(
+            data=ConvDataSpec("bf16", "bf16", "bf16"),
+            epilogue="cshuffle",
+            uniform_k_decode=True,
+            prefetch_global_regs=True,
+        )
+    else:
+        p = _cp(N=2, Hi=16, Wi=16, C=64, K=64, Y=3, X=3, sH=2, sW=2, pH=1, pW=1)
+        kw = {
+            71: dict(uniform_k_decode=True, prefetch_global_regs=True),
+            75: dict(prefetch_global_regs=True),
+            77: dict(chiplet_swizzle=True),
+        }[idx]
+    base = dict(
+        problem=p,
+        tile_m=64,
+        tile_n=64,
+        tile_k=64,
+        warp_m=2,
+        warp_n=2,
+        warp_tile_m=32,
+        warp_tile_n=32,
+        warp_tile_k=16,
+        pipeline="mem",
+        epilogue="default",
     )
     base.update(kw)
     return DgradConvSpec(**base), "gfx950"

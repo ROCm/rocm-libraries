@@ -140,11 +140,10 @@ extern "C" {
  *     returns long long (it returned int), which changes its signature.
  * 21: rocke_attention_tiled_2d_spec_t gained use_v_hbm_direct and
  *     use_k_hbm_direct after use_q_direct_global, which moves every later
- *     field.
- * 22: rocke_hip_arch_t lost has_wmma and family, which changes its size (it is
- *     returned by value from rocke_hip_arch_from_gfx); rocke_hip_waitcnt_family_t
- *     gained ROCKE_HIP_WAITCNT_NONE at its end.
- * 23: rocke_img2col_spec_t holds the conv family's rocke_conv_problem_t, whose
+ *     field. rocke_hip_arch_t lost has_wmma and family, which changes its size
+ *     (it is returned by value from rocke_hip_arch_from_gfx);
+ *     rocke_hip_waitcnt_family_t gained ROCKE_HIP_WAITCNT_NONE at its end.
+ *     rocke_img2col_spec_t holds the conv family's rocke_conv_problem_t, whose
  *     groups field sits in the spec's old padding after problem: size and
  *     offsets unchanged, but an old caller leaves groups unset. The
  *     rocke_img2col_conv_problem_* functions are removed (the conv
@@ -164,8 +163,23 @@ extern "C" {
  *     rocke_build_f64_mma_probe takes the target as a fourth argument
  *     (const char* arch, required), which changes its signature. The per-part
  *     XCD-count macros of rocke/helper_rocke.helpers.grid.h are replaced by
- *     ROCKE_NUM_XCDS_GFX942 and ROCKE_NUM_XCDS_GFX950. */
-#define ROCKE_ABI_VERSION 23
+ *     ROCKE_NUM_XCDS_GFX942 and ROCKE_NUM_XCDS_GFX950.
+ * 22: rocke_implicit_gemm_conv_spec_t gained prefetch_global_regs in its old
+ *     tail padding: size unchanged, but an old caller leaves that byte unset.
+ * 23: rocke_dgrad_conv_spec_t gained prefetch_global_regs in its old tail
+ *     padding (size unchanged). The direct wgrad specs gained their WIP knobs
+ *     at their end: rocke_dw_wgrad_fold_spec_t out, rocke_dw_wgrad_lds_spec_t
+ *     lane_ch and xcd_pair, rocke_dw_wgrad_mfma_spec_t xcd_pair and swz,
+ *     rocke_direct_wgrad_tiled_spec_t pp_tight through l64,
+ *     rocke_direct_wgrad_gather_spec_t grouped and
+ *     rocke_direct_transpose_weights_dgrad_spec_t tiled, and
+ *     rocke_direct_depthwise_dgrad_win_spec_t dense, lds_swz and xcd_tiles,
+ *     which changes their size or fills their old tail padding. An old caller
+ *     leaves the new fields unset.
+ * 24: rocke_layernorm2d_spec_t gained wave_size and dynamic at its end (after
+ *     save_mean_invstd, before name), which changes its size and the offset
+ *     of name. */
+#define ROCKE_ABI_VERSION 24
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.
@@ -175,8 +189,11 @@ extern "C" {
  *    lowerer ignores it and sizes the kernel for max_workgroup_size instead.
  *    And the integer facts on a param instruction (ge, gt, le, lt, eq,
  *    multiple_of); an older reader drops a param attr it does not know, so it
- *    would replay the kernel and plan a launch that checks none of them. */
-#define ROCKE_RECIPE_ABI 4
+ *    would replay the kernel and plan a launch that checks none of them.
+ * 5: bool-, float- and string-tagged ("b", "f", "s") kernel attrs such as
+ *    lds_alias_scopes; older engines drop them, so the kernel loses its LDS
+ *    alias scopes. And results on scf_if_else, which older engines reject. */
+#define ROCKE_RECIPE_ABI 5
 
 /* The values the LOADED library was compiled with. A caller compares these
  * against the ROCKE_* macros it was itself compiled with; they differ exactly

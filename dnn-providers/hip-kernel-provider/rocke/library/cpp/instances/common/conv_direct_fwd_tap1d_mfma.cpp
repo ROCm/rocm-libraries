@@ -18,10 +18,10 @@
 #include <string>
 #include <vector>
 
-#include "rocke/arch_target.h" /* rocke_arch_target_from_gfx, rocke_mma_catalog_has_shape */
-#include "rocke/helper_rocke.core.arch.h" /* rocke_archtarget_{async_lds_max_dwords,mma} */
+#include "rocke/arch_target.h" /* rocke_arch_target_from_gfx */
+#include "rocke/helper_rocke.core.arch.h"
 #include "rocke/helper_rocke.helpers.spec.h" /* rocke_kernel_name_join, rocke_ceil_div */
-#include "rocke/instance_conv_direct_grouped_internal.h" /* rocke_dconv_emit_params */
+#include "rocke/instance_conv_direct_grouped_internal.h" /* rocke_dconv_emit_params, caps gate */
 #include "rocke/instance_conv_direct_wgrad_internal.hpp"
 #include "rocke/intexpr.h" /* rocke_intexpr_checked_mul */
 
@@ -179,26 +179,21 @@ extern "C" bool rocke_fwd_tap1d_mfma_is_valid_spec(const rocke_fwd_tap1d_mfma_sp
     const long long tc = rocke_direct_conv_problem_total_c(p);
     const long long tk = rocke_direct_conv_problem_total_k(p);
     const int PW = rocke_direct_conv_problem_pad_w(p);
-    const char* ab = problem_is_bf16(p) ? "bf16" : "f16";
     const char* why = NULL;
-    if(target->wave_size != 64 || s->wave_size != 64)
-    {
-        why = "fwd_tap1d_mfma is a wave64 MFMA kernel";
-    }
-    else if(rocke_archtarget_async_lds_max_dwords(target) < 4)
-    {
-        ROCKE_ERR_SNPRINTF(
-            msg, sizeof msg, "fwd_tap1d_mfma needs the 16-byte LDS DMA (absent on %s)", arch);
-        why = msg;
-    }
-    else if(!problem_dtype_ok(p))
+    /* Same order as Python: dtype, then the shared LDS-DMA MFMA caps gate. */
+    if(!problem_dtype_ok(p))
     {
         why = "fp16/bf16 only";
     }
-    else if(!rocke_mma_catalog_has_shape(
-                rocke_archtarget_mma(target), "mma", ab, ab, "fp32", 16, 16, 32))
+    else if(rocke_direct_lds_dma_mfma_caps_reason(target,
+                                                  arch,
+                                                  "fwd_tap1d_mfma",
+                                                  s->wave_size,
+                                                  false,
+                                                  problem_is_bf16(p),
+                                                  msg,
+                                                  sizeof msg))
     {
-        ROCKE_ERR_SNPRINTF(msg, sizeof msg, "missing mfma_f32_16x16x32_%s on %s", ab, arch);
         why = msg;
     }
     else if(rocke_direct_problem_dims_reason(p, msg, sizeof msg))

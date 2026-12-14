@@ -169,8 +169,17 @@ rocke_status_t
  * 16-byte granule of the formatted weights. */
 void rocke_fwd_rr_wfmt_grid(const rocke_fwd_rr_wfmt_spec_t* spec, int grid[3]);
 
-/* build_fwd_rr_wfmt(spec, arch) into an already-initialised builder (the
- * Python builder has no validator: any spec builds). */
+/* fwd_rr_wfmt_reason(spec, arch) is None: the conv's dtype and arch gate
+ * (fp16/bf16, then rocke_direct_lds_dma_mfma_caps_reason with family
+ * "fwd_rr_wfmt"), kw16 in (4, 3, 2), fw in (3, 1), nwk in (2, 4) and threads a
+ * multiple of 64 in [64, 1024]. Writes "ok" or the reason (Python's text). */
+bool rocke_fwd_rr_wfmt_is_valid_spec(const rocke_fwd_rr_wfmt_spec_t* spec,
+                                     const char* arch,
+                                     char* reason,
+                                     size_t reason_cap);
+
+/* build_fwd_rr_wfmt(spec, arch) into an already-initialised builder; an
+ * invalid spec fails the builder with "invalid FwdRrWfmtSpec for <arch>: ...". */
 rocke_kernel_def_t* rocke_build_fwd_rr_wfmt(rocke_ir_builder_t* b,
                                             const rocke_fwd_rr_wfmt_spec_t* spec,
                                             const char* arch);

@@ -24,17 +24,19 @@
 #   rocke_library_pytest_entry(<name>
 #       TESTS <path>... [IGNORE <path>...] [ARGUMENTS <argument>...]
 #       LABELS <label>... TIMEOUT <seconds> [PYTHONPATH <value>]
+#       [ENVIRONMENT <name=value>...]
 #       [WORKERS] [GPU] [COMPILER_TOOLS] [COMPILER_REQUIREMENT])
 #
 # TESTS (paths or node ids) and IGNORE (each an --ignore, after the tests) are
 # relative to the staged library tests directory, tests/library/tests of the
-# install. PYTHONPATH defaults to the staged library tree. The rest is
+# install. PYTHONPATH defaults to the staged library tree; ENVIRONMENT adds
+# other variables to the test environment. The rest is
 # rocke_installed_pytest_entry's (platform/tests/cmake/InstalledPytestEntry.cmake).
 function(rocke_library_pytest_entry name)
   cmake_parse_arguments(PARSE_ARGV 1 _library
                         "WORKERS;GPU;COMPILER_TOOLS;COMPILER_REQUIREMENT"
                         "PYTHONPATH;TIMEOUT"
-                        "TESTS;IGNORE;ARGUMENTS;LABELS")
+                        "TESTS;IGNORE;ARGUMENTS;LABELS;ENVIRONMENT")
   if(_library_UNPARSED_ARGUMENTS)
     message(FATAL_ERROR
             "rocke_library_pytest_entry(${name}): unknown arguments "
@@ -50,6 +52,7 @@ function(rocke_library_pytest_entry name)
   if(NOT DEFINED _library_PYTHONPATH)
     set(_library_PYTHONPATH "${ROCKE_TEST_CTEST_REL}tests/library")
   endif()
+  list(PREPEND _library_ENVIRONMENT "PYTHONPATH=${_library_PYTHONPATH}")
   set(_flags "")
   foreach(_flag IN ITEMS WORKERS GPU COMPILER_TOOLS COMPILER_REQUIREMENT)
     if(_library_${_flag})
@@ -60,7 +63,7 @@ function(rocke_library_pytest_entry name)
     TESTS ${_library_TESTS}
     ARGUMENTS ${_arguments}
     LABELS ${_library_LABELS}
-    ENVIRONMENT "PYTHONPATH=${_library_PYTHONPATH}"
+    ENVIRONMENT "${_library_ENVIRONMENT}"
     TIMEOUT ${_library_TIMEOUT})
   set(_ROCKE_INSTALLED_CTEST_ENTRIES "${_ROCKE_INSTALLED_CTEST_ENTRIES}${_entry}"
       PARENT_SCOPE)
@@ -91,6 +94,7 @@ set(_ROCKE_LIBRARY_CONV_TESTS
     "test_wgrad_cached_candidate_filter.py"
     "test_conv_wgrad_prefetch_addr.py"
     "test_conv_wgrad_prefetch_global_regs.py"
+    "test_conv_fwd_prefetch_global_regs.py"
     "test_conv_dgrad_spec_policy.py"
     "test_streamk_sweep_launch.py"
     "test_conv_build_signatures.py"
@@ -123,6 +127,8 @@ set(_ROCKE_LIBRARY_CONV_TESTS
     "test_direct_depthwise_fwd_cpl.py"
     "test_conv_direct_grouped_backend_parity.py"
     "test_conv_engine_bridge_sched.py"
+    "test_conv_engine_bridge_python_lowerer.py"
+    "test_direct_lds_dma_mfma_caps.py"
     "test_direct_wgrad_specs.py"
     "test_conv_gradient_contract.py"
     "test_builder_signature_contract.py"
@@ -133,6 +139,7 @@ set(_ROCKE_LIBRARY_CONV_TESTS
     "test_capability_keys.py"
     "test_module_cache.py"
     "test_run_conv_shards.py"
+    "test_run_norm_shards.py"
     "test_convolution_backward_data_aot_packaging.py"
     "test_conv_abi.py"
     "test_conv_batch_and_miopen_parse.py"
@@ -143,7 +150,8 @@ set(_ROCKE_LIBRARY_CONV_TESTS
     "test_conv_wgrad_group_merge_gate.py"
     "test_direct_depthwise_col_validate.py"
     "test_fwd_merge_window.py"
-    "test_kernel_label.py")
+    "test_kernel_label.py"
+    "test_gfx1250_conv_fwd_aot_packaging.py")
 # pytest-timeout applies per test item and is intentionally well below the
 # CTest limit so a hung import or structural check produces pytest diagnostics.
 # CTest remains the hard backstop for collection, cumulative runtime, and
@@ -186,10 +194,12 @@ rocke_library_pytest_entry(rocke_library_host_pytest
 # (building and comparing IR for a sampled instance) exceed the shared entry's
 # per-test pytest-timeout; the dgrad twin above stays in the shared entry only
 # because its own sample is smaller. Its exhaustive items (the whole bf16 sweep)
-# run in rocke_library_conv_exhaustive_pytest above.
+# run in rocke_library_conv_exhaustive_pytest above. It prints every test's time,
+# so check_entry_times.py record can read each from a CI log: the time check places
+# this entry's cases by them.
 rocke_library_pytest_entry(rocke_library_conv_fwd_aot_packaging_pytest WORKERS
   TESTS test_convolution_forward_aot_packaging.py
-  ARGUMENTS -m "not exhaustive" -v -rs --timeout=600
+  ARGUMENTS -m "not exhaustive" -v -rs --timeout=600 --durations=0 --durations-min=0
   LABELS ckc python conv host
   TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 
@@ -300,7 +310,8 @@ set(_ROCKE_LIBRARY_ATTENTION_BUILDS_HOST_TEST
 # that pins the shared dense spec's C++ mirror to the Python, the
 # oracle-free uniform-probability checker and subject contracts, the gfx942
 # dense golden IR hashes (pure text lowering, a few seconds), the dense
-# varlen-keys host checks, the gfx950 dense varlen K/V buffer bound on the emitted
+# varlen offset host checks, every attention problem's and spec's refusal of a
+# non-bool flag, the gfx950 dense varlen K/V buffer bound on the emitted
 # IR, and the backward-test memo bound in tests/conftest.py. Then the forward
 # routing and admission checks: the spec builder's arch argument, the gfx950
 # tiled-2D selector and its per-engine spec builders, the 2D LDS budget
@@ -328,9 +339,10 @@ set(_ROCKE_LIBRARY_ATTENTION_CPU_TESTS
     "test_attention_dense_paged_launch.py"
     "test_attention_dense_gfx950_varlen_kv_bound.py"
     "test_attention_dense_spec_vectors.py"
-    "test_attention_dense_varlen_keys.py"
+    "test_attention_dense_varlen_offsets.py"
     "test_attention_scalar_cache_key.py"
     "test_attention_spec_predicate_parity.py"
+    "test_attention_spec_bool_flags.py"
     "test_attention_tiled_2d_mask_type.py"
     "test_attention_tiled_2d_head_counts_gfx942.py"
     "test_attn_tiled_2d_gfx950_k_lds_read.py"
@@ -390,18 +402,21 @@ rocke_library_pytest_entry(rocke_library_attention_cpu_pytest WORKERS
   TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 
 # Library attention backward CPU tests (no GPU): the backward tuning registries
-# and serving policy, the plan, tile and worklist models, the host checks
-# and refusals, and the emitted IR of the dense backward kernel. The other
-# backward files are recorded in rocke.tests.pending_lanes: too slow for a
-# pull-request tier, every case needs a GPU, or some cases skip on every CI
-# runner with no recorded lane, or they check the backward compile cache, whose
-# source roots assume the source tree. The entry deselects the one such case of
-# a file it runs. It takes the compiler environment, so a code-object check that
+# and serving policy, the plan, tile, LDS and worklist models, the host checks
+# and refusals, the emitted IR of the backward kernels, and the resource gate
+# of the shipped instances and the default configuration on the loaded
+# compiler. Exhaustive and tuning cases (marked exhaustive) run in the
+# comprehensive entries below; the other backward files are recorded in
+# rocke.tests.pending_lanes. The entry deselects the one source-tree case of a
+# file it runs. It takes the compiler environment, so a code-object check that
 # reads its kernel with llvm-objdump fails, rather than skips, where the tool is
-# missing.
+# missing, and the staged ISA probe the resource gate reads.
 #
 # Not registered on Windows: the compiler tool environment is Linux-only (see
 # platform/CMakeLists.txt), and Linux runs these host-only checks.
+# The staged ISA probe of the backward resource gate (library/tests/_attention_bwd_resources.py).
+set(_ROCKE_LIBRARY_ISA_PROBE
+    "ROCKE_ISA_INSPECT_PROBE=${ROCKE_TEST_CTEST_REL}tests/support/probe_isa_inspect.py")
 set(_ROCKE_LIBRARY_ATTENTION_BWD_CPU_TESTS
     "dispatch/attention_bwd/test_dense_tuning_registry.py"
     "dispatch/attention_bwd/test_gfx950_tuning.py"
@@ -410,8 +425,11 @@ set(_ROCKE_LIBRARY_ATTENTION_BWD_CPU_TESTS
     "dispatch/attention_bwd/test_serving_policy.py"
     "dispatch/attention_bwd/test_tuned_table_import_check.py"
     "dispatch/attention_bwd/test_tuned_tables.py"
+    "dispatch/attention_bwd/test_tuning_registry.py"
     "dispatch/attention_bwd/test_unified_tuning.py"
+    "test_attention_bwd.py"
     "test_attention_bwd_addr.py"
+    "test_attention_bwd_aux.py"
     "test_attention_bwd_band.py"
     "test_attention_bwd_barrier_merge.py"
     "test_attention_bwd_bench.py"
@@ -423,6 +441,8 @@ set(_ROCKE_LIBRARY_ATTENTION_BWD_CPU_TESTS
     "test_attention_bwd_fwd_chain.py"
     "test_attention_bwd_host_checks.py"
     "test_attention_bwd_kernel_cases.py"
+    "test_attention_bwd_lds.py"
+    "test_attention_bwd_mirror.py"
     "test_attention_bwd_noatomic.py"
     "test_attention_bwd_paged_guard.py"
     "test_attention_bwd_plan.py"
@@ -436,6 +456,7 @@ set(_ROCKE_LIBRARY_ATTENTION_BWD_CPU_TESTS
     "test_attention_bwd_unit_ops.py"
     "test_attention_bwd_worklist.py"
     "test_attention_dense_bwd.py"
+    "test_attention_dense_bwd_ir.py"
     "test_attention_dense_bwd_split.py"
     "test_lse_store_ir.py")
 if(WIN32)
@@ -444,10 +465,25 @@ else()
   rocke_library_pytest_entry(rocke_library_attention_bwd_cpu_pytest
     WORKERS COMPILER_TOOLS COMPILER_REQUIREMENT
     TESTS ${_ROCKE_LIBRARY_ATTENTION_BWD_CPU_TESTS}
-    ARGUMENTS -m "not gpu"
+    ARGUMENTS -m "not gpu and not exhaustive"
               --deselect "test_attention_bwd_compile.py::test_source_files_cover_the_lowering_and_the_kernels"
               -v -rs --timeout=60
     LABELS ckc python attention host standard
+    ENVIRONMENT "${_ROCKE_LIBRARY_ISA_PROBE}"
+    TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
+endif()
+
+# The native builder matrix launches its own emitter. Run it in a separate
+# sharded entry so its CPU load cannot time out the attention suite's long
+# golden items. No pybind/GPU needed; a missing staged emitter is an error.
+if(TARGET rocke_gfx950_dense_parity_emit)
+  rocke_cxx_test_installed_name(_dense_emit_name rocke_gfx950_dense_parity_emit)
+  set(_dense_emit_path "${ROCKE_CXX_TEST_CTEST_REL}${_dense_emit_name}${CMAKE_EXECUTABLE_SUFFIX}")
+  rocke_library_pytest_entry(rocke_library_gfx950_dense_builder_pytest WORKERS
+    TESTS test_attention_dense_gfx950_builder.py
+    ARGUMENTS -v -rs --timeout=30
+    LABELS ckc python attention host standard
+    ENVIRONMENT "ROCKE_GFX950_DENSE_EMITTER=${_dense_emit_path}"
     TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 endif()
 
@@ -470,6 +506,90 @@ else()
     ARGUMENTS --deselect "${_ROCKE_LIBRARY_ATTENTION_BUILDS_HOST_TEST}" -v -rs --timeout=120
     LABELS ckc python attention host standard
     TIMEOUT ${ROCKE_TEST_TIMEOUT_TOOLCHAIN})
+endif()
+
+# Attention backward comprehensive CPU tests (no GPU): the exhaustive and
+# tuning checks, run by scheduled CI only. The first entry runs whole files:
+# the covering samples of the exhaustive cohort and of the stage table, the
+# XT, dQ, access and pruning lever sets, the fallback structure sweep, the
+# rocKE bench arm and the compile cache. The second runs the exhaustive cases
+# of files whose shipped-behaviour cases run in
+# rocke_library_attention_bwd_cpu_pytest (the aux tuning instances, the
+# mirror kernels of the non-default configurations). The per-test limit covers
+# the sweep's walk of every fallback geometry, minutes long.
+set(_ROCKE_LIBRARY_ATTENTION_BWD_COMPREHENSIVE_TESTS
+    "test_attention_bwd_access.py"
+    "test_attention_bwd_dq_levers.py"
+    "test_attention_bwd_exhaustive_sample.py"
+    "test_attention_bwd_hsaco_cache.py"
+    "test_attention_bwd_perf_gate.py"
+    "test_attention_bwd_rocke_arm.py"
+    "test_attention_bwd_stage_sample.py"
+    "test_attention_bwd_sweep.py"
+    "test_attention_bwd_xt.py")
+if(WIN32)
+  message(STATUS "rocKE: rocke_library_attention_bwd_comprehensive_pytest and rocke_library_attention_bwd_exhaustive_pytest not registered on Windows (compiler tools)")
+else()
+  rocke_library_pytest_entry(rocke_library_attention_bwd_comprehensive_pytest
+    WORKERS COMPILER_TOOLS COMPILER_REQUIREMENT
+    TESTS ${_ROCKE_LIBRARY_ATTENTION_BWD_COMPREHENSIVE_TESTS}
+    ARGUMENTS -m "not gpu" -v -rs --timeout=1200
+    LABELS ckc python attention host comprehensive full
+    ENVIRONMENT "${_ROCKE_LIBRARY_ISA_PROBE}"
+    TIMEOUT ${ROCKE_TEST_TIMEOUT_SCHEDULED})
+  rocke_library_pytest_entry(rocke_library_attention_bwd_exhaustive_pytest
+    WORKERS COMPILER_TOOLS COMPILER_REQUIREMENT
+    TESTS test_attention_bwd_aux.py test_attention_bwd_mirror.py
+    ARGUMENTS -m "exhaustive and not gpu" -v -rs --timeout=120
+    LABELS ckc python attention host comprehensive full
+    ENVIRONMENT "${_ROCKE_LIBRARY_ISA_PROBE}"
+    TIMEOUT ${ROCKE_TEST_TIMEOUT_SCHEDULED})
+endif()
+
+# Attention backward GPU tests: dQ / dK / dV of the shipped (default)
+# configuration against the float64 oracle at the smoke tier: the case table,
+# edge tiles, dead rows, head packing, h_k != h_v, zero lengths, the ragged
+# forms, the LSE strides and store, the forward to backward chain, the
+# dispatch entry point, the dense and unified routes, the runtime variants
+# and work list levers the shipped tuning reaches, and the device tests of the
+# standard CPU files. Skipped on devices that are not backward targets. The
+# comprehensive entry runs the exhaustive device cases: the lever and twin
+# sets, the access levers, the mutation canaries and the pruning gate.
+# Not registered on Windows: the compiler tool environment is Linux-only.
+set(_ROCKE_LIBRARY_ATTENTION_BWD_GPU_ENVIRONMENT
+    "ROCKE_BWD_TIER=smoke" "ROCKE_BWD_CONFIG=default" "${_ROCKE_LIBRARY_ISA_PROBE}")
+set(_ROCKE_LIBRARY_ATTENTION_BWD_GPU_TESTS
+    "test_attention_bwd_addr.py"
+    "test_attention_bwd_band.py"
+    "test_attention_bwd_dispatch_numeric.py"
+    "test_attention_bwd_fwd_chain.py"
+    "test_attention_bwd_noatomic.py"
+    "test_attention_bwd_numeric.py"
+    "test_attention_bwd_paged_guard.py"
+    "test_attention_bwd_run.py"
+    "test_attention_bwd_sinks.py"
+    "test_attention_bwd_unified_numeric.py"
+    "test_attention_dense_bwd_numeric.py"
+    "test_lse_store_numeric.py")
+if(WIN32)
+  message(STATUS "rocKE: rocke_library_attention_bwd_gpu_pytest and rocke_library_attention_bwd_gpu_exhaustive_pytest not registered on Windows (compiler tools)")
+else()
+  rocke_library_pytest_entry(rocke_library_attention_bwd_gpu_pytest GPU
+    COMPILER_TOOLS
+    TESTS ${_ROCKE_LIBRARY_ATTENTION_BWD_GPU_TESTS}
+    ARGUMENTS -m "gpu and not exhaustive" -v -rs
+    LABELS ckc python attention gpu standard
+    ENVIRONMENT ${_ROCKE_LIBRARY_ATTENTION_BWD_GPU_ENVIRONMENT}
+    TIMEOUT ${ROCKE_TEST_TIMEOUT_GPU})
+  rocke_library_pytest_entry(rocke_library_attention_bwd_gpu_exhaustive_pytest GPU
+    COMPILER_TOOLS
+    TESTS test_attention_bwd_access.py test_attention_bwd_mutations.py
+          test_attention_bwd_numeric.py test_attention_bwd_perf_gate.py
+          test_attention_bwd_unified_mutations.py test_attention_dense_bwd_numeric.py
+    ARGUMENTS -m "gpu and exhaustive" -v -rs
+    LABELS ckc python attention gpu comprehensive full
+    ENVIRONMENT ${_ROCKE_LIBRARY_ATTENTION_BWD_GPU_ENVIRONMENT}
+    TIMEOUT ${ROCKE_TEST_TIMEOUT_SCHEDULED})
 endif()
 
 # The pure runner policy and the real subprocess/process-tree contracts run as
@@ -523,7 +643,6 @@ string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
        "  TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})\n"
        "set(_rocke_counted_isa_environment\n"
        "    \"PYTHONPATH=${_ROCKE_LIBRARY_PYTHONPATH}\"\n"
-       "    \"ROCKE_COUNTED_ISA_OPTIONAL=0\"\n"
        "    \"PYTEST_ADDOPTS=\"\n"
        "    \"PYTEST_PLUGINS=\"\n"
        "    \"PYTEST_DISABLE_PLUGIN_AUTOLOAD=1\"\n"
@@ -695,9 +814,9 @@ else()
   # The scratch and resource checks compile through comgr and read the code
   # object with llvm-objdump, so the entry takes the compiler environment (as
   # rocke_library_mla_pytest does); with it a missing tool fails rather than
-  # skips. Two compile cases of test_gdn_decode_fused.py take about 30 s each
-  # with the tools on one host core, so the per-test limit is 120 s, keeping
-  # them under half of it.
+  # skips. Two compile cases of test_gdn_decode_fused.py are slow with the
+  # tools on one host core, so this entry's per-test limit is 120 s, which
+  # keeps them under half of it.
   rocke_library_pytest_entry(rocke_library_gdn_pytest
     WORKERS COMPILER_TOOLS COMPILER_REQUIREMENT
     TESTS ${_ROCKE_LIBRARY_GDN_TESTS}
@@ -715,14 +834,14 @@ endif()
 #   the shared engine (librocke, through rocke.core.native_engine), which a
 #   Linux provider build installs beside the rocke package, so they run in CI.
 #
-#   test_selector_cpp_parity.py compares the gfx950 tiled-2D selector with its
-#   C++ twin through the engine's Python module (rocke_engine), which only a
-#   configure with ROCKE_BUILD_PYBIND=ON builds; a provider build does not, so
-#   there its cases skip.
+#   test_selector_cpp_parity.py checks the gfx950 tiled-2D selector through
+#   rocke_engine. test_attention_dense_gfx950_binding.py checks the dense
+#   builder and its input refusals through rocke_library_engine. Only a build
+#   with ROCKE_BUILD_PYBIND=ON provides these modules; otherwise the cases skip.
 #
 # Without its C++ engine a file's cases skip, and rocke_engine_modules_check
-# says why. The GDN/KDA decode case takes about 20 s on one host core (it lowers
-# 341 kernels at four LLVM flavors with each engine), so the per-test limit is
+# says why. The GDN/KDA decode case is slow on one host core (it lowers 341
+# kernels at four LLVM flavors with each engine), so the per-test limit is
 # 120 s. The selector's full grid (its exhaustive items) runs in the
 # comprehensive entry below, registered only where the build makes
 # rocke_engine: anywhere else it would run nothing.
@@ -731,6 +850,7 @@ endif()
 # engine nor the engine modules, so every case would skip.
 set(_ROCKE_LIBRARY_ENGINE_PARITY_TESTS
     "test_selector_cpp_parity.py"
+    "test_attention_dense_gfx950_binding.py"
     "test_attention_ir_cpp_parity.py"
     "test_gdn_decode_ir_cpp_parity.py")
 if(WIN32)
@@ -907,11 +1027,21 @@ rocke_library_pytest_entry(rocke_library_conv_dgrad_sweep_gpu_pytest WORKERS GPU
 
 # The fp32/tf32 non-grouped direct-conv sweep sampler (the exhaustive item of
 # test_conv_direct_nongrouped_tf32.py): it compiles and runs a sample of the
-# exact-fp32 sweep grid, 14 subtests (measured wall time on gfx942: about
-# 7 s). Scheduled CI only (the comprehensive tier); the entry above runs the
-# file's fixed cases and its one-binary check.
+# exact-fp32 sweep grid, 14 subtests, in a few seconds on gfx942. Scheduled CI
+# only (the comprehensive tier); the entry above runs the file's fixed cases
+# and its one-binary check.
 rocke_library_pytest_entry(rocke_library_conv_sweep_gpu_pytest GPU
   TESTS test_conv_direct_nongrouped_tf32.py::TestNongroupedF32Gpu::test_sweep_candidates
+  ARGUMENTS -v -rs
+  LABELS ckc python conv gpu comprehensive full
+  TIMEOUT ${ROCKE_TEST_TIMEOUT_SCHEDULED})
+
+# GPU numerics of the gfx950-only cells of the conv AOT grids (the direct
+# GFX950_EXTRA_CELLS, the windowed depthwise dense twins, the width-8 and
+# chiplet_swizzle patch dgrads): about 900 compiles. Scheduled CI only (the
+# comprehensive tier); skips off gfx950.
+rocke_library_pytest_entry(rocke_library_conv_gfx950_wip_gpu_pytest GPU
+  TESTS test_conv_gfx950_wip_cells_numeric.py
   ARGUMENTS -v -rs
   LABELS ckc python conv gpu comprehensive full
   TIMEOUT ${ROCKE_TEST_TIMEOUT_SCHEDULED})

@@ -1600,6 +1600,7 @@
     MatrixInstruction: []
     ScheduleIterAlg: 1
     SolutionIndex: 6
+    SolutionUID: 0uZr0uE81eIF
     ThreadTile: [1, 4]
     Valid: true
     WaveSplitK: true
@@ -1612,6 +1613,7 @@
     PrefetchGlobalRead: 2
     ScheduleIterAlg: 1
     SolutionIndex: 7
+    SolutionUID: 0uZr0uE7uBEh
     ThreadTile: [1, 4]
     Valid: true
     WaveSplitK: true

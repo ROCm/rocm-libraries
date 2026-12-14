@@ -69,6 +69,8 @@ namespace
 using rocke_bind::dict_bool;
 using rocke_bind::dict_int;
 using rocke_bind::dict_spec_flag;
+using rocke_bind::dict_spec_optional_real;
+using rocke_bind::dict_spec_real;
 using rocke_bind::dict_str;
 using rocke_bind::serialize_kernel;
 using rocke_bind::take_lowered;
@@ -77,25 +79,23 @@ using rocke_conv_bind::fill_conv_problem;
 
 /* ========================= conv_implicit_gemm ======================= */
 
+/* The Python class whose fields fill_conv_acc_epilogue reads; a refusal names
+ * it, as its __post_init__ does. */
+constexpr const char* CONV_ACC_EPILOGUE_OWNER = "ConvAccumulatorEpilogue";
+
 /* ConvAccumulatorEpilogue dict {bias, scale, relu, clamp_min, clamp_max}
- * (clamp_* None => unset). Absent keys keep the identity default. */
+ * (clamp_* None => unset). Absent keys keep the identity default. Each field is
+ * refused as the Python epilogue refuses it: relu must be a bool, bias and scale
+ * real numbers, and the bounds real numbers or None. */
 void fill_conv_acc_epilogue(rocke_conv_acc_epilogue_t* e, const py::dict& d)
 {
-    if(d.contains("bias") && !d["bias"].is_none())
-        e->bias = d["bias"].cast<double>();
-    if(d.contains("scale") && !d["scale"].is_none())
-        e->scale = d["scale"].cast<double>();
-    e->relu = dict_spec_flag(d, "ConvAccumulatorEpilogue", "relu", e->relu);
-    if(d.contains("clamp_min") && !d["clamp_min"].is_none())
-    {
-        e->has_clamp_min = true;
-        e->clamp_min = d["clamp_min"].cast<double>();
-    }
-    if(d.contains("clamp_max") && !d["clamp_max"].is_none())
-    {
-        e->has_clamp_max = true;
-        e->clamp_max = d["clamp_max"].cast<double>();
-    }
+    e->bias = dict_spec_real(d, CONV_ACC_EPILOGUE_OWNER, "bias", e->bias);
+    e->scale = dict_spec_real(d, CONV_ACC_EPILOGUE_OWNER, "scale", e->scale);
+    e->relu = dict_spec_flag(d, CONV_ACC_EPILOGUE_OWNER, "relu", e->relu);
+    e->has_clamp_min
+        = dict_spec_optional_real(d, CONV_ACC_EPILOGUE_OWNER, "clamp_min", e->clamp_min);
+    e->has_clamp_max
+        = dict_spec_optional_real(d, CONV_ACC_EPILOGUE_OWNER, "clamp_max", e->clamp_max);
 }
 
 rocke_implicit_gemm_conv_spec_t conv_igemm_build_spec(const py::dict& d,
@@ -148,6 +148,11 @@ rocke_implicit_gemm_conv_spec_t conv_igemm_build_spec(const py::dict& d,
     s.wave_size = dict_int(d, "wave_size", s.wave_size);
     s.async_dma = dict_bool(d, "async_dma", s.async_dma);
     s.unroll_k = dict_bool(d, "unroll_k", s.unroll_k);
+    /* The register-prefetch K loop; dropped, the engine would build the plain
+     * loop under the spec's name. */
+    s.prefetch_global_regs
+        = dict_spec_flag(d, "ImplicitGemmConvSpec", "prefetch_global_regs", s.prefetch_global_regs);
+    s.patch = dict_spec_flag(d, "ImplicitGemmConvSpec", "patch", s.patch);
     if(d.contains("lds_k_pad") && !d["lds_k_pad"].is_none())
     {
         s.has_lds_k_pad = true;
@@ -795,36 +800,8 @@ py::tuple conv_direct_fwd_smallk_mfma_describe(const py::dict& d, const std::str
  * FwdPpMfmaSpec with the problem nested. */
 rocke_fwd_pp_mfma_spec_t fpp_build_spec(const py::dict& d, std::deque<std::string>& store)
 {
-    auto keep = [&](const std::string& s) -> const char* {
-        store.push_back(s);
-        return store.back().c_str();
-    };
     rocke_fwd_pp_mfma_spec_t s = rocke_fwd_pp_mfma_spec_default();
-    if(!d.contains("problem") || !py::isinstance<py::dict>(d["problem"]))
-        throw py::value_error("FwdPpMfmaSpec requires a problem dictionary");
-    {
-        py::dict pd = d["problem"].cast<py::dict>();
-        const char* required[] = {"N", "H", "W", "groups", "cpg", "kpg"};
-        for(const char* key : required)
-        {
-            if(!pd.contains(key))
-                throw py::value_error(std::string("FwdPpMfmaSpec.problem requires ") + key);
-        }
-        std::string v;
-        fill_direct_conv_problem(&s.problem, pd);
-        /* dict_str reads None as absent. An explicit None dtype is rejected
-         * (Python's validator refuses it) rather than read as the fp16
-         * default; only an omitted dtype takes the default. */
-        if(pd.contains("dtype") && pd["dtype"].is_none())
-            throw py::value_error("FwdPpMfmaSpec.problem.dtype must be a string, not None");
-        if(dict_str(pd, "dtype", v))
-            s.problem.dtype = keep(v);
-    }
-    {
-        std::string v;
-        if(dict_str(d, "name", v))
-            s.name = keep(v);
-    }
+    direct_spec_fill_problem(&s.problem, &s.name, d, store, "FwdPpMfmaSpec");
     s.block_k = dict_int(d, "block_k", s.block_k);
     s.wave_size = dict_int(d, "wave_size", s.wave_size);
     return s;
@@ -889,38 +866,24 @@ py::tuple conv_direct_fwd_pp_mfma_describe(const py::dict& d, const std::string&
  * mirrors FwdFlexMfmaSpec with the problem nested. */
 rocke_fwd_flex_mfma_spec_t ffx_build_spec(const py::dict& d, std::deque<std::string>& store)
 {
-    auto keep = [&](const std::string& s) -> const char* {
-        store.push_back(s);
-        return store.back().c_str();
-    };
     rocke_fwd_flex_mfma_spec_t s = rocke_fwd_flex_mfma_spec_default();
-    if(!d.contains("problem") || !py::isinstance<py::dict>(d["problem"]))
-        throw py::value_error("FwdFlexMfmaSpec requires a problem dictionary");
-    {
-        py::dict pd = d["problem"].cast<py::dict>();
-        const char* required[] = {"N", "H", "W", "groups", "cpg", "kpg"};
-        for(const char* key : required)
-        {
-            if(!pd.contains(key))
-                throw py::value_error(std::string("FwdFlexMfmaSpec.problem requires ") + key);
-        }
-        std::string v;
-        fill_direct_conv_problem(&s.problem, pd);
-        /* dict_str reads None as absent. An explicit None dtype is rejected
-         * (Python's validator refuses it) rather than read as the fp16
-         * default; only an omitted dtype takes the default. */
-        if(pd.contains("dtype") && pd["dtype"].is_none())
-            throw py::value_error("FwdFlexMfmaSpec.problem.dtype must be a string, not None");
-        if(dict_str(pd, "dtype", v))
-            s.problem.dtype = keep(v);
-    }
-    {
-        std::string v;
-        if(dict_str(d, "name", v))
-            s.name = keep(v);
-    }
+    direct_spec_fill_problem(&s.problem, &s.name, d, store, "FwdFlexMfmaSpec");
     s.bk = dict_int(d, "bk", s.bk);
     s.split_c = dict_int(d, "split_c", s.split_c);
+    s.xcd = dict_bool(d, "xcd", s.xcd);
+    s.kmaj = dict_bool(d, "kmaj", s.kmaj);
+    s.c_tail = dict_bool(d, "c_tail", s.c_tail);
+    s.bx = dict_int(d, "bx", s.bx);
+    s.cs = dict_int(d, "cs", s.cs);
+    s.wt = dict_bool(d, "wt", s.wt);
+    s.ds = dict_bool(d, "ds", s.ds);
+    s.h1 = dict_bool(d, "h1", s.h1);
+    s.zf = dict_bool(d, "zf", s.zf);
+    s.k_tail = dict_bool(d, "k_tail", s.k_tail);
+    s.flat = dict_bool(d, "flat", s.flat);
+    s.xt8 = dict_bool(d, "xt8", s.xt8);
+    s.grp = dict_bool(d, "grp", s.grp);
+    s.sw = dict_bool(d, "sw", s.sw);
     s.wave_size = dict_int(d, "wave_size", s.wave_size);
     return s;
 }
@@ -1101,18 +1064,23 @@ std::vector<std::string> conv_direct_fwd_rr_wfmt_verify(const py::dict& d, const
                              rocke_build_fwd_rr_wfmt_new(&b, &s, arch.c_str()));
 }
 
-/* -> (kernel_name, (gx, gy, gz)). */
+/* fwd_rr_wfmt_reason + kernel_name / grid in one call:
+ * -> (ok, reason, kernel_name, (gx, gy, gz)). */
 py::tuple conv_direct_fwd_rr_wfmt_describe(const py::dict& d, const std::string& arch)
 {
     require_arch(arch);
     std::deque<std::string> store;
     rocke_fwd_rr_wfmt_spec_t s = frw_build_spec(d, store);
+    char reason[512];
     char name[512];
     int grid[3] = {0, 0, 0};
+    bool ok = rocke_fwd_rr_wfmt_is_valid_spec(&s, arch.c_str(), reason, sizeof reason);
     if(rocke_fwd_rr_wfmt_kernel_name(&s, name, sizeof name) != ROCKE_OK)
         name[0] = '\0';
-    rocke_fwd_rr_wfmt_grid(&s, grid);
-    return py::make_tuple(std::string(name), py::make_tuple(grid[0], grid[1], grid[2]));
+    if(ok)
+        rocke_fwd_rr_wfmt_grid(&s, grid);
+    return py::make_tuple(
+        ok, std::string(reason), std::string(name), py::make_tuple(grid[0], grid[1], grid[2]));
 }
 
 /* ====================== conv_direct_fwd_tap1d_mfma ====================== */
@@ -1727,36 +1695,8 @@ py::tuple conv_direct_dgrad_wmma_describe(const py::dict& d, const std::string& 
  * DgradPpMfmaSpec with the (transposed, forward-pass) problem nested. */
 rocke_dgrad_pp_mfma_spec_t ddpp_build_spec(const py::dict& d, std::deque<std::string>& store)
 {
-    auto keep = [&](const std::string& s) -> const char* {
-        store.push_back(s);
-        return store.back().c_str();
-    };
     rocke_dgrad_pp_mfma_spec_t s = rocke_dgrad_pp_mfma_spec_default();
-    if(!d.contains("problem") || !py::isinstance<py::dict>(d["problem"]))
-        throw py::value_error("DgradPpMfmaSpec requires a problem dictionary");
-    {
-        py::dict pd = d["problem"].cast<py::dict>();
-        const char* required[] = {"N", "H", "W", "groups", "cpg", "kpg"};
-        for(const char* key : required)
-        {
-            if(!pd.contains(key))
-                throw py::value_error(std::string("DgradPpMfmaSpec.problem requires ") + key);
-        }
-        std::string v;
-        fill_direct_conv_problem(&s.problem, pd);
-        /* dict_str reads None as absent. An explicit None dtype is rejected
-         * (Python's validator refuses it) rather than read as the fp16
-         * default; only an omitted dtype takes the default. */
-        if(pd.contains("dtype") && pd["dtype"].is_none())
-            throw py::value_error("DgradPpMfmaSpec.problem.dtype must be a string, not None");
-        if(dict_str(pd, "dtype", v))
-            s.problem.dtype = keep(v);
-    }
-    {
-        std::string v;
-        if(dict_str(d, "name", v))
-            s.name = keep(v);
-    }
+    direct_spec_fill_problem(&s.problem, &s.name, d, store, "DgradPpMfmaSpec");
     s.block_k = dict_int(d, "block_k", s.block_k);
     s.wave_size = dict_int(d, "wave_size", s.wave_size);
     return s;
@@ -2135,7 +2075,8 @@ rocke_implicit_gemm_conv_wgrad_spec_t conv_wgrad_build_spec(const py::dict& d,
     s.ws_replicas = dict_int(d, "ws_replicas", s.ws_replicas);
     s.prefetch_addr = dict_bool(d, "prefetch_addr", s.prefetch_addr);
     s.register_prefetch = dict_bool(d, "register_prefetch", s.register_prefetch);
-    s.prefetch_global_regs = dict_bool(d, "prefetch_global_regs", s.prefetch_global_regs);
+    s.prefetch_global_regs
+        = dict_spec_flag(d, "WgradConvSpec", "prefetch_global_regs", s.prefetch_global_regs);
     s.streamk_ctas = dict_int(d, "streamk_ctas", s.streamk_ctas);
     s.group_merge = dict_int(d, "group_merge", s.group_merge);
     s.async_dma = dict_bool(d, "async_dma", s.async_dma);

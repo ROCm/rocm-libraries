@@ -37,6 +37,7 @@ from kernels.common.conv_direct_fwd_rr_mfma import (
     fwd_rr_format_weights_reference,
     fwd_rr_mfma_reason,
     fwd_rr_weight_bytes,
+    fwd_rr_wfmt_reason,
 )
 from kernels.common.conv_direct_fwd_tap1d_mfma import (
     FwdTap1dMfmaSpec,
@@ -239,6 +240,23 @@ def test_rr_reasons():
     wave64 = "fwd_rr_mfma is a wave64 MFMA kernel"
     assert fwd_rr_mfma_reason(ok, arch="gfx1250") == wave64
     assert fwd_rr_mfma_reason(replace(ok, wave_size=32)) == wave64
+    # The dtype comes first (the shared caps gate's order).
+    fp32 = replace(ok, problem=replace(ok.problem, dtype="fp32"))
+    assert fwd_rr_mfma_reason(fp32, arch="gfx942") == "fp16/bf16 only"
+    # No tile to walk: refused instead of a zero-block persistent grid.
+    assert why(H=1, PAD=0) == "empty output"
+    assert why(W=1, PAD=0) == "empty output"
+    # Every block K tiles K whole (no output-channel tail is masked), and a
+    # grouped K block never straddles two groups.
+    k256 = replace(ok, problem=replace(ok.problem, kpg=256))
+    assert fwd_rr_mfma_reason(replace(k256, kw16=3)) == "K 256 must be a multiple of 96"
+    assert (
+        fwd_rr_mfma_reason(replace(ok, k4w=True)) == "K 128 must be a multiple of 256"
+    )
+    assert fwd_rr_mfma_reason(replace(k256, k4w=True)) is None
+    straddle = replace(ok, problem=replace(ok.problem, groups=2, kpg=64), grp=True)
+    assert fwd_rr_mfma_reason(straddle).startswith("grp: groups >= 2")
+    assert fwd_rr_mfma_reason(replace(straddle, kw16=2)) is None
     # Flag consistency.
     assert "kw16 must be" in fwd_rr_mfma_reason(replace(ok, kw16=1))
     assert "odd_c needs" in fwd_rr_mfma_reason(replace(ok, odd_c=True))
@@ -256,6 +274,41 @@ def test_rr_reasons():
     )
     with pytest.raises(ValueError, match="invalid FwdRrMfmaSpec"):
         build_fwd_rr_mfma(replace(ok, kw16=1))
+
+
+def test_rr_wfmt_reasons():
+    """The weight-format helper takes the conv's dtype and arch gate and its
+    layout knobs; C and K are kernargs, so no extent is checked."""
+    ok = FwdRrWfmtSpec(problem=_rr_problem())
+    assert fwd_rr_wfmt_reason(ok) is None
+    assert fwd_rr_wfmt_reason(ok, arch="gfx942") == (
+        "fwd_rr_wfmt needs the 16-byte LDS DMA (absent on gfx942)"
+    )
+    for arch in ("gfx1250", "gfx1201"):
+        assert (
+            fwd_rr_wfmt_reason(ok, arch=arch) == "fwd_rr_wfmt is a wave64 MFMA kernel"
+        )
+    fp32 = replace(ok, problem=replace(ok.problem, dtype="fp32"))
+    assert fwd_rr_wfmt_reason(fp32) == "fp16/bf16 only"
+    assert fwd_rr_wfmt_reason(replace(ok, kw16=5)) == "kw16 must be one of (4, 3, 2)"
+    assert fwd_rr_wfmt_reason(replace(ok, fw=2)) == "fw must be 3 (3x3) or 1 (3x1)"
+    assert fwd_rr_wfmt_reason(replace(ok, nwk=3)) == "nwk must be 2 or 4 (k4w)"
+    assert fwd_rr_wfmt_reason(replace(ok, threads=100)) == (
+        "threads must be a multiple of 64 in [64, 1024]"
+    )
+    for kw16, fw, nwk, dg in ((3, 1, 4, True), (2, 3, 2, False)):
+        spec = replace(ok, kw16=kw16, fw=fw, nwk=nwk, dg=dg)
+        assert fwd_rr_wfmt_reason(spec) is None
+    # The variant gate and the builder refuse with the same text.
+    from kernels.conv.direct_variants import validate_direct_spec
+
+    assert validate_direct_spec(_RR_WFMT, ok, "gfx1250") == (
+        False,
+        "fwd_rr_wfmt is a wave64 MFMA kernel",
+    )
+    assert validate_direct_spec(_RR_WFMT, ok, "gfx950") == (True, "ok")
+    with pytest.raises(ValueError, match="invalid FwdRrWfmtSpec for gfx942"):
+        build_fwd_rr_wfmt(ok, arch="gfx942")
 
 
 def test_tap1d_reasons():
@@ -286,6 +339,9 @@ def test_tap1d_reasons():
     assert fwd_tap1d_mfma_reason(ok, arch="gfx1250") == (
         "fwd_tap1d_mfma is a wave64 MFMA kernel"
     )
+    # The dtype comes first (the shared caps gate's order).
+    fp32 = replace(ok, problem=replace(ok.problem, dtype="fp32"))
+    assert fwd_tap1d_mfma_reason(fp32, arch="gfx942") == "fp16/bf16 only"
     with pytest.raises(ValueError, match="invalid FwdTap1dMfmaSpec"):
         build_fwd_tap1d_mfma(replace(ok, bk=96))
 
@@ -435,6 +491,7 @@ def _rr_describe_specs():
         dict(kpg=96),
         dict(cpg=192),
         dict(N=0),
+        dict(H=1, PAD=0),
         dict(H=1024, W=2048, cpg=1024, kpg=128),
     ):
         specs.append(replace(ok, problem=replace(ok.problem, **pkw)))
@@ -448,6 +505,9 @@ def _rr_describe_specs():
         replace(ok, unfold=True),
         replace(ok, chunk=True),
         replace(ok, wave_size=32),
+        replace(ok, k4w=True),
+        FwdRrMfmaSpec(problem=replace(ok.problem, kpg=256), kw16=3),
+        FwdRrMfmaSpec(problem=replace(ok.problem, groups=2, kpg=64), grp=True),
         FwdRrMfmaSpec(problem=three_by_one, c64=True, kw16=2),
         FwdRrMfmaSpec(problem=replace(three_by_one, W=8)),
         FwdRrMfmaSpec(problem=replace(ok.problem, cpg=72), one_c=True),
@@ -481,24 +541,42 @@ def test_rr_describe_matches_python():
 
 
 def test_rr_wfmt_describe_matches_python():
-    """The C++ weight-format helper names and sizes its launch like Python."""
+    """The C++ weight-format helper validates, names and sizes its launch like
+    Python, accepted and refused specs, on three architectures."""
     eng = import_or_skip_until("rocke_library_engine", BUILD_VARIANT)
     from kernels.conv.engine_bridge import conv_direct_fwd_rr_wfmt_spec_to_dict
 
-    for dtype in ("bf16", "fp16"):
+    specs = []
+    for dtype in ("bf16", "fp16", "fp32"):
         for kw16, fw, nwk, dg in ((4, 3, 2, False), (3, 1, 2, False), (2, 3, 4, True)):
-            spec = FwdRrWfmtSpec(
-                problem=_rr_problem(C=72, K=192, KW=fw, dtype=dtype),
-                kw16=kw16,
-                fw=fw,
-                nwk=nwk,
-                dg=dg,
+            specs.append(
+                FwdRrWfmtSpec(
+                    problem=_rr_problem(C=72, K=192, KW=fw, dtype=dtype),
+                    kw16=kw16,
+                    fw=fw,
+                    nwk=nwk,
+                    dg=dg,
+                )
             )
-            name, grid = eng.conv_direct_fwd_rr_wfmt_describe(
-                conv_direct_fwd_rr_wfmt_spec_to_dict(spec), "gfx950"
+    ok = specs[0]
+    specs += [
+        replace(ok, kw16=5),
+        replace(ok, fw=2),
+        replace(ok, nwk=3),
+        replace(ok, threads=100),
+    ]
+    for arch in ("gfx950", "gfx942", "gfx1250"):
+        for spec in specs:
+            got, why_c, name, grid = eng.conv_direct_fwd_rr_wfmt_describe(
+                conv_direct_fwd_rr_wfmt_spec_to_dict(spec), arch
             )
+            why = fwd_rr_wfmt_reason(spec, arch)
+            assert got == (why is None), (arch, spec, why, why_c)
+            if why is not None:
+                assert why_c == why, (arch, spec, why, why_c)
+            else:
+                assert tuple(grid) == spec.launch_geometry()[0]
             assert name == spec.kernel_name()
-            assert tuple(grid) == spec.launch_geometry()[0]
 
 
 def test_tap1d_describe_matches_python():
