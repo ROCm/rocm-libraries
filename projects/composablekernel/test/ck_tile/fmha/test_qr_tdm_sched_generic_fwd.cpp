@@ -497,7 +497,9 @@ TEST_P(QrTdmSchedGenericForward, GeneratedCausalD128M256FullReference)
         ASSERT_NE(selected_kernel.find(expected_mode_tag), std::string::npos) << selected_kernel;
         ASSERT_NE(selected_kernel.find("_b256x128x32x128x32x128_r8x1x1_"), std::string::npos)
             << selected_kernel;
-        ASSERT_NE(selected_kernel.find("_mc_"), std::string::npos) << selected_kernel;
+        ASSERT_NE(selected_kernel.find(mask == mask_enum::no_mask ? "_nmask_" : "_mc_"),
+                  std::string::npos)
+            << selected_kernel;
 
         o_d.FromDevice(o.data());
         if(lse)
@@ -534,12 +536,29 @@ TEST_P(QrTdmSchedGenericForward, GeneratedCausalD128M256FullReference)
             inp.query_dimension = kD;
             inp.value_dimension = kD;
             inp.score_scale     = args.scale_s;
-            inp.sampled_query_rows =
-                (ql > 32768) ? std::vector<std::size_t>{0, 127, 128, 255, 256, 257, 384, 511, 33023}
-                             : std::vector<std::size_t>{0, 1, 15, 16, 127, 128, 255, 256, 32767};
+            if(ql > 32768)
+            {
+                inp.sampled_query_rows = {0,     63,    64,    127,   128,   191,   192,
+                                          255,   256,   257,   273,   290,   319,   320,
+                                          341,   358,   383,   384,   447,   448,   511,
+                                          32831, 32832, 32959, 32960, 33023};
+            }
+            else if(ql == 32768)
+            {
+                inp.sampled_query_rows = {0,   1,   15,  16,    34,    63,    64,    85,
+                                          102, 127, 128, 191,   192,   255,   256,   32575,
+                                          32576, 32703, 32704, 32767};
+            }
+            else
+            {
+                inp.sampled_query_rows = {0,     1,     17,    34,    63,    64,   85,
+                                          102,   127,   128,   191,   192,   255,  256,
+                                          16191, 16192, 16319, 16320, 16383};
+            }
             const int64_t align = (mask == mask_enum::mask_bottom_right) ? int64_t(kl) - ql : 0;
-            inp.is_masked       = [align](std::size_t qr, std::size_t kc) {
-                return static_cast<int64_t>(kc) > static_cast<int64_t>(qr) + align;
+            inp.is_masked       = [mask, align](std::size_t qr, std::size_t kc) {
+                return mask != mask_enum::no_mask &&
+                       static_cast<int64_t>(kc) > static_cast<int64_t>(qr) + align;
             };
             seqs.push_back(std::move(inp));
             reference::Output out_s{{of.data(),
@@ -573,6 +592,13 @@ TEST_P(QrTdmSchedGenericForward, GeneratedCausalD128M256FullReference)
     //    and l==0 O=0/LSE=-inf guard alongside anti-phase LO/HI causal masking).
     run_m256_case(
         true, mask_enum::mask_bottom_right, {0, 33024, 65792}, {0, 32768, 65536}, 33024, "_group_");
+    // 3. Batch unmasked (-m generic NoMask = GenericAttentionMask<false, false>) at Q=32768,
+    //    K=16513 (N=130, R=4 -> UseM256UnifiedUnroll3 on BF16 LSE/NoLSE & FP16 NoLSE, split LO/HI
+    //    on FP16 LSE).
+    run_m256_case(false, mask_enum::no_mask, {0, 32768}, {0, 16513}, 32768, "_batch_");
+    // 4. Group unmasked (-m generic NoMask) with Q=[16384, 16384], K=[16513, 16513] (256 M256
+    //    blocks >= num_cus, N=130, R=4).
+    run_m256_case(true, mask_enum::no_mask, {0, 16384, 32768}, {0, 16513, 33026}, 16384, "_group_");
 }
 
 INSTANTIATE_TEST_SUITE_P(FullCausal,

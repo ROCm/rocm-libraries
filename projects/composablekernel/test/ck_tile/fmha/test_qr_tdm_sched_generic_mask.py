@@ -54,6 +54,18 @@ _SELECTED_BLOBS = {
         r"^fmha_fwd_d128_bf16_group_b256x128x.*_nbias_mc_lse_",
         "CausalMask",
     ),
+    "d128_m256_batch_unmasked": (
+        r"^fmha_fwd_d128_bf16_batch_b256x128x.*_nbias_nmask_lse_",
+        "NoMask",
+    ),
+    "d128_m256_group_unmasked": (
+        r"^fmha_fwd_d128_bf16_group_b256x128x.*_nbias_nmask_lse_",
+        "NoMask",
+    ),
+    "d128_m256_fp16_unmasked_nlse": (
+        r"^fmha_fwd_d128_fp16_batch_b256x128x.*_nbias_nmask_nlse_",
+        "NoMask",
+    ),
     "d128_group_causal": (
         r"^fmha_fwd_d128_bf16_group_b128x128x.*_nbias_mc_lse_",
         "CausalMask",
@@ -216,6 +228,15 @@ class TestQrTdmSchedGenericMask(unittest.TestCase):
 
     def test_d128_m256_group_causal(self):
         self.check("d128_m256_group_causal")
+
+    def test_d128_m256_batch_unmasked(self):
+        self.check("d128_m256_batch_unmasked")
+
+    def test_d128_m256_group_unmasked(self):
+        self.check("d128_m256_group_unmasked")
+
+    def test_d128_m256_fp16_unmasked_nlse(self):
+        self.check("d128_m256_fp16_unmasked_nlse")
 
     def test_d128_group_causal(self):
         self.check("d128_group_causal")
