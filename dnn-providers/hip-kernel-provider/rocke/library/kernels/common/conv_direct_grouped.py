@@ -11123,9 +11123,12 @@ def _dma_lds_at(
     """16-byte ``buffer_load ... lds`` of every lane into LDS at the
     wave-uniform ``base`` (an SGPR) plus the constant ``imm`` (lane-contiguous).
     As inline asm the waitcnt pass does not track it: the kernel's explicit
-    ``s_waitcnt vmcnt`` before the barrier is the only wait."""
+    ``s_waitcnt vmcnt`` before the barrier is the only wait. Nor does the
+    hazard recognizer: on GFX9 an LDS DMA that reads M0 right after an SALU
+    write of M0 needs one wait state, so the ``s_nop 0`` is explicit."""
     b.inline_asm(
-        f"s_add_u32 m0, $3, {imm}\n\tbuffer_load_dwordx4 $0, $1, $2 offen lds",
+        f"s_add_u32 m0, $3, {imm}\n\ts_nop 0\n\t"
+        "buffer_load_dwordx4 $0, $1, $2 offen lds",
         "v,s,s,s,~{m0},~{scc},~{memory}",
         [voff, rsrc, soff, base],
     )

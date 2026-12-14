@@ -1926,10 +1926,13 @@ static rocke_kernel_def_t* dw_win_build_toeplitz(
     }
     /* _dma_lds_at: 16-byte buffer_load ... lds of every lane into LDS at the
      * wave-uniform base plus the constant imm (inline asm; the kernel's
-     * explicit s_waitcnt vmcnt before the barrier is the only wait). */
+     * explicit s_waitcnt vmcnt before the barrier is the only wait). The
+     * hazard recognizer cannot see inside the asm either: on GFX9 an LDS DMA
+     * reading M0 right after an SALU write of M0 needs one wait state, so the
+     * s_nop 0 is explicit. */
     auto dma_lds_at = [&](V* rsrc, V* base, long long imm, V* voff, V* soff) {
         const std::string tmpl = "s_add_u32 m0, $3, " + std::to_string(imm)
-                                 + "\n\tbuffer_load_dwordx4 $0, $1, $2 offen lds";
+                                 + "\n\ts_nop 0\n\tbuffer_load_dwordx4 $0, $1, $2 offen lds";
         V* ops[4] = {voff, rsrc, soff, base};
         rocke_b_inline_asm(
             b, tmpl.c_str(), "v,s,s,s,~{m0},~{scc},~{memory}", ops, 4, NULL, 0, NULL);

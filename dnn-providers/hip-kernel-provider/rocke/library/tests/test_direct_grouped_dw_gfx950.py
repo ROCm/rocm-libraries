@@ -350,6 +350,22 @@ def test_win_dma_ir_compiles_and_links(rid):
     assert_kernel_target_accepts(kernel, "gfx950")
 
 
+@pytest.mark.parametrize("rid", ["f_dense_dma", "d_dense_dma"])
+def test_win_dma_waits_one_state_after_the_m0_write(rid):
+    """GFX9 needs one wait state between an SALU write of M0 and an LDS DMA
+    reading it. The hazard recognizer cannot see inside the inline asm, so
+    every ``s_add_u32 m0`` of the dense form is followed by an ``s_nop 0``."""
+    from rocke.core.lower_llvm import lower_kernel_to_llvm
+
+    spec = _win_spec(next(r for r in _WIN_ROWS if r[0] == rid), "fp16")
+    ir = lower_kernel_to_llvm(
+        build_direct_depthwise_dgrad_windowed(spec, arch="gfx950"), arch="gfx950"
+    )
+    n_m0 = ir.count("s_add_u32 m0, ")
+    assert n_m0 > 0
+    assert ir.count("\\0A\\09s_nop 0\\0A\\09buffer_load_dwordx4 ") == n_m0
+
+
 def test_win_kernel_names_are_unique():
     """The flags are all in the name, so no two rows share a symbol."""
     names = [
