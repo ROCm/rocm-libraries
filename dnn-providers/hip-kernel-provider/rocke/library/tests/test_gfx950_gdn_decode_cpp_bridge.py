@@ -60,6 +60,7 @@ _BOOL_FIELDS = (
     "conv_once",
     "norm_gate_once",
     "out_lds",
+    "state_saddr",
 )
 
 _INT_FIELDS = (
@@ -88,10 +89,10 @@ def test_required_binding_symbols_present():
     assert not missing, f"rocke_library_engine missing symbols: {missing}"
 
 
-def test_parity_emitter_covers_all_338_golden_cases():
+def test_parity_emitter_covers_all_351_golden_cases():
     """The parity emitter's valid cases must cover 100% of test_gdn_decode_golden._cases()."""
     golden_cases = golden._cases()
-    assert len(golden_cases) == 338
+    assert len(golden_cases) == 351
     assert _GOLDEN_COUNT == len(golden_cases)
     golden_ids = set(golden_cases.keys())
     valid_ids = set(_VALID_CASE_IDS)
@@ -110,7 +111,7 @@ def test_parity_emitter_covers_all_338_golden_cases():
 
 
 def test_all_valid_configs_binding_and_backend_routing():
-    """Every valid config (all 338 golden + extra valid) matches Python byte-for-byte."""
+    """Every valid config (all 351 golden + extra valid) matches Python byte-for-byte."""
     for index in _VALID_INDICES:
         spec, arch = _CONFIGS[index]
         k = build_gdn_decode(spec, arch=arch)

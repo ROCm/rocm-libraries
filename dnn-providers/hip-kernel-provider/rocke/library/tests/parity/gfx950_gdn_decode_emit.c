@@ -5,9 +5,10 @@
  * gfx950 GDN & KDA single-token decode kernel family.
  *
  * Mirrors library/tests/parity/gfx950_gdn_decode_emit.py index-for-index:
- *   0..337    all 338 golden cases from test_gdn_decode_golden.py
- *   338..344  additional valid modes
- *   345..384  invalid specs exercising every reachable refusal path
+ *   0..337    the first 338 golden cases from test_gdn_decode_golden.py
+ *   338..350  the 13 knob_state_saddr* golden cases
+ *   351..357  additional valid modes
+ *   358..397  invalid specs exercising every reachable refusal path
  */
 #include <math.h>
 #include <stdio.h>
@@ -1652,109 +1653,171 @@ static int make_case(long idx, gdn_case_t* c)
              s->stream_rows = true;
              s->interleave_cols = true;
              s->out_lds = true;);
-        /* 338: extra_kda_lower_bound */
-        CASE(338, s->gate_kind = "kda"; s->lower_bound = -3.5;);
-        /* 339: extra_kda_simple_lower_bound */
-        CASE(339, s->gate_kind = "kda"; s->lower_bound = -2.25; s->simple = true;);
-        /* 340: extra_f16_io_bf16_state_fused */
-        CASE(340, s->num_v_heads = 16; s->dtype = "f16"; s->num_warps = 4; s->blocks_per_v_dim = 1;
+        /* 338: knob_state_saddr */
+        CASE(338, s->state_saddr = true;);
+        /* 339: knob_state_saddr_interleave_cols_stf32 */
+        CASE(339, s->state_dtype = "f32"; s->interleave_cols = true; s->state_saddr = true;);
+        /* 340: knob_state_saddr_gdn_stbf16_fused_cv_rn */
+        CASE(340, s->num_v_heads = 16; s->num_warps = 4; s->blocks_per_v_dim = 1;
+             s->fuse_conv = true;
+             s->fuse_out_norm = true;
+             s->state_saddr = true;);
+        /* 341: knob_state_saddr_gdn_stf32_plain */
+        CASE(341, s->state_dtype = "f32"; s->state_saddr = true;);
+        /* 342: knob_state_saddr_gdn_stf32_fused_cv_rn */
+        CASE(342, s->num_v_heads = 16; s->state_dtype = "f32"; s->num_warps = 4;
+             s->blocks_per_v_dim = 1;
+             s->fuse_conv = true;
+             s->fuse_out_norm = true;
+             s->state_saddr = true;);
+        /* 343: knob_state_saddr_kda_stbf16_plain */
+        CASE(343, s->gate_kind = "kda"; s->state_saddr = true;);
+        /* 344: knob_state_saddr_kda_stbf16_fused_cv_rn */
+        CASE(344, s->num_v_heads = 16; s->gate_kind = "kda"; s->num_warps = 4;
+             s->blocks_per_v_dim = 1;
+             s->fuse_conv = true;
+             s->fuse_out_norm = true;
+             s->state_saddr = true;);
+        /* 345: knob_state_saddr_kda_stf32_plain */
+        CASE(345, s->state_dtype = "f32"; s->gate_kind = "kda"; s->state_saddr = true;);
+        /* 346: knob_state_saddr_kda_stf32_fused_cv_rn */
+        CASE(346, s->num_v_heads = 16; s->state_dtype = "f32"; s->gate_kind = "kda";
+             s->num_warps = 4;
+             s->blocks_per_v_dim = 1;
+             s->fuse_conv = true;
+             s->fuse_out_norm = true;
+             s->state_saddr = true;);
+        /* 347: knob_state_saddr_dk64dv64_plain */
+        CASE(347, s->head_k_dim = 64; s->head_v_dim = 64; s->state_dtype = "f32";
+             s->gate_kind = "kda";
+             s->warp_threads_k = 8;
+             s->blocks_per_v_dim = 2;
+             s->state_saddr = true;);
+        /* 348: knob_state_saddr_dk64dv64_fused_cv_rn */
+        CASE(348, s->num_v_heads = 16; s->head_k_dim = 64; s->head_v_dim = 64;
+             s->state_dtype = "f32";
+             s->gate_kind = "kda";
+             s->warp_threads_k = 8;
+             s->blocks_per_v_dim = 1;
+             s->fuse_conv = true;
+             s->fuse_out_norm = true;
+             s->state_saddr = true;);
+        /* 349: knob_state_saddr_dk256dv256_plain */
+        CASE(349, s->head_k_dim = 256; s->head_v_dim = 256; s->state_dtype = "f32";
+             s->gate_kind = "kda";
+             s->state_saddr = true;);
+        /* 350: knob_state_saddr_dk256dv256_fused_cv_rn */
+        CASE(350, s->num_v_heads = 16; s->head_k_dim = 256; s->head_v_dim = 256;
+             s->state_dtype = "f32";
+             s->gate_kind = "kda";
+             s->num_warps = 8;
+             s->blocks_per_v_dim = 1;
+             s->fuse_conv = true;
+             s->fuse_out_norm = true;
+             s->state_saddr = true;);
+        /* 351: extra_kda_lower_bound */
+        CASE(351, s->gate_kind = "kda"; s->lower_bound = -3.5;);
+        /* 352: extra_kda_simple_lower_bound */
+        CASE(352, s->gate_kind = "kda"; s->lower_bound = -2.25; s->simple = true;);
+        /* 353: extra_f16_io_bf16_state_fused */
+        CASE(353, s->num_v_heads = 16; s->dtype = "f16"; s->num_warps = 4; s->blocks_per_v_dim = 1;
              s->fuse_conv = true;
              s->fuse_out_norm = true;);
-        /* 341: extra_dpp_reduce_wtk32_dk256 */
-        CASE(341, s->head_k_dim = 256; s->num_warps = 1; s->warp_threads_k = 32;
+        /* 354: extra_dpp_reduce_wtk32_dk256 */
+        CASE(354, s->head_k_dim = 256; s->num_warps = 1; s->warp_threads_k = 32;
              s->blocks_per_v_dim = 2;
              s->dpp_reduce = true;);
-        /* 342: extra_simple_kda_nofg_nol2 */
-        CASE(342, s->use_qk_l2norm = false; s->gate_kind = "kda"; s->fuse_gate = false;
+        /* 355: extra_simple_kda_nofg_nol2 */
+        CASE(355, s->use_qk_l2norm = false; s->gate_kind = "kda"; s->fuse_gate = false;
              s->simple = true;);
-        /* 343: extra_simple_inert_knobs_wpe8 */
-        CASE(343, s->simple = true; s->dpp_reduce = true; s->xcd_remap = true;
+        /* 356: extra_simple_inert_knobs_wpe8 */
+        CASE(356, s->simple = true; s->dpp_reduce = true; s->xcd_remap = true;
              s->stream_rows = true;
              s->interleave_cols = true;
              s->waves_per_eu = 8;);
-        /* 344: extra_custom_name */
-        CASE(344, s->name = "custom_gdn_decode";);
-        /* 345: invalid_unknown_arch */
-        CASE(345, c->arch = "gfx000";);
-        /* 346: invalid_wave_size_mismatch */
-        CASE(346, s->wave_size = 32;);
-        /* 347: invalid_dtype */
-        CASE(347, s->dtype = "f32";);
-        /* 348: invalid_state_dtype */
-        CASE(348, s->state_dtype = "i8";);
-        /* 349: invalid_gate_kind */
-        CASE(349, s->gate_kind = "foo";);
-        /* 350: invalid_gdn_nofg */
-        CASE(350, s->fuse_gate = false;);
-        /* 351: invalid_state_load_hint */
-        CASE(351, s->state_load_hint = "nontemporal";);
-        /* 352: invalid_state_store_hint */
-        CASE(352, s->state_store_hint = "STREAMING";);
-        /* 353: invalid_row_loads */
-        CASE(353, s->row_loads = "early";);
-        /* 354: invalid_waves_per_eu_neg */
-        CASE(354, s->waves_per_eu = -1;);
-        /* 355: invalid_waves_per_eu_high */
-        CASE(355, s->waves_per_eu = 9;);
-        /* 356: invalid_conv_once_requires_fuse_conv */
-        CASE(356, s->conv_once = true;);
-        /* 357: invalid_norm_gate_once_requires_fuse_out_norm */
-        CASE(357, s->norm_gate_once = true;);
-        /* 358: invalid_out_lds_requires_fuse_out_norm */
-        CASE(358, s->out_lds = true;);
-        /* 359: invalid_norm_gate_once_requires_conv_once */
-        CASE(359, s->blocks_per_v_dim = 1; s->fuse_out_norm = true; s->norm_gate_once = true;);
-        /* 360: invalid_fuse_conv_simple */
-        CASE(360, s->num_v_heads = 16; s->blocks_per_v_dim = 1; s->simple = true;
+        /* 357: extra_custom_name */
+        CASE(357, s->name = "custom_gdn_decode";);
+        /* 358: invalid_unknown_arch */
+        CASE(358, c->arch = "gfx000";);
+        /* 359: invalid_wave_size_mismatch */
+        CASE(359, s->wave_size = 32;);
+        /* 360: invalid_dtype */
+        CASE(360, s->dtype = "f32";);
+        /* 361: invalid_state_dtype */
+        CASE(361, s->state_dtype = "i8";);
+        /* 362: invalid_gate_kind */
+        CASE(362, s->gate_kind = "foo";);
+        /* 363: invalid_gdn_nofg */
+        CASE(363, s->fuse_gate = false;);
+        /* 364: invalid_state_load_hint */
+        CASE(364, s->state_load_hint = "nontemporal";);
+        /* 365: invalid_state_store_hint */
+        CASE(365, s->state_store_hint = "STREAMING";);
+        /* 366: invalid_row_loads */
+        CASE(366, s->row_loads = "early";);
+        /* 367: invalid_waves_per_eu_neg */
+        CASE(367, s->waves_per_eu = -1;);
+        /* 368: invalid_waves_per_eu_high */
+        CASE(368, s->waves_per_eu = 9;);
+        /* 369: invalid_conv_once_requires_fuse_conv */
+        CASE(369, s->conv_once = true;);
+        /* 370: invalid_norm_gate_once_requires_fuse_out_norm */
+        CASE(370, s->norm_gate_once = true;);
+        /* 371: invalid_out_lds_requires_fuse_out_norm */
+        CASE(371, s->out_lds = true;);
+        /* 372: invalid_norm_gate_once_requires_conv_once */
+        CASE(372, s->blocks_per_v_dim = 1; s->fuse_out_norm = true; s->norm_gate_once = true;);
+        /* 373: invalid_fuse_conv_simple */
+        CASE(373, s->num_v_heads = 16; s->blocks_per_v_dim = 1; s->simple = true;
              s->fuse_conv = true;);
-        /* 361: invalid_fuse_out_norm_simple */
-        CASE(361, s->blocks_per_v_dim = 1; s->simple = true; s->fuse_out_norm = true;);
-        /* 362: invalid_fuse_conv_bpv */
-        CASE(362, s->num_v_heads = 16; s->blocks_per_v_dim = 2; s->fuse_conv = true;);
-        /* 363: invalid_fuse_out_norm_bpv */
-        CASE(363, s->blocks_per_v_dim = 2; s->fuse_out_norm = true;);
-        /* 364: invalid_fuse_conv_heads */
-        CASE(364, s->blocks_per_v_dim = 1; s->fuse_conv = true;);
-        /* 365: invalid_kda_lower_bound_zero */
-        CASE(365, s->gate_kind = "kda"; s->lower_bound = 0.0;);
-        /* 366: invalid_kda_lower_bound_pos */
-        CASE(366, s->gate_kind = "kda"; s->lower_bound = 1.5;);
-        /* 367: invalid_kda_lower_bound_nan */
-        CASE(367, s->gate_kind = "kda"; s->lower_bound = (double)NAN;);
-        /* 368: invalid_kda_lower_bound_neginf */
-        CASE(368, s->gate_kind = "kda"; s->lower_bound = -(double)INFINITY;);
-        /* 369: invalid_num_k_heads_zero */
-        CASE(369, s->num_k_heads = 0;);
-        /* 370: invalid_num_v_heads_zero */
-        CASE(370, s->num_v_heads = 0;);
-        /* 371: invalid_head_k_dim_zero */
-        CASE(371, s->head_k_dim = 0;);
-        /* 372: invalid_head_v_dim_neg */
-        CASE(372, s->head_v_dim = -8;);
-        /* 373: invalid_heads_not_divisible */
-        CASE(373, s->num_k_heads = 6; s->num_v_heads = 16;);
-        /* 374: invalid_head_k_dim_mod */
-        CASE(374, s->head_k_dim = 12;);
-        /* 375: invalid_head_v_dim_mod */
-        CASE(375, s->head_v_dim = 12;);
-        /* 376: invalid_block_size_simple */
-        CASE(376, s->head_v_dim = 2048; s->simple = true;);
-        /* 377: invalid_block_size_warp_tiled */
-        CASE(377, s->num_warps = 32;);
-        /* 378: invalid_num_warps_zero */
-        CASE(378, s->num_warps = 0;);
-        /* 379: invalid_warp_threads_k_zero */
-        CASE(379, s->warp_threads_k = 0;);
-        /* 380: invalid_blocks_per_v_dim_zero */
-        CASE(380, s->blocks_per_v_dim = 0;);
-        /* 381: invalid_wave_size_mod_wtk */
-        CASE(381, s->warp_threads_k = 12;);
-        /* 382: invalid_head_k_dim_mod_warp_tile_k */
-        CASE(382, s->head_k_dim = 64;);
-        /* 383: invalid_head_v_dim_mod_bpv */
-        CASE(383, s->blocks_per_v_dim = 3;);
-        /* 384: invalid_tile_v_mod_wgroup_v */
-        CASE(384, s->num_warps = 4; s->warp_threads_k = 8;);
+        /* 374: invalid_fuse_out_norm_simple */
+        CASE(374, s->blocks_per_v_dim = 1; s->simple = true; s->fuse_out_norm = true;);
+        /* 375: invalid_fuse_conv_bpv */
+        CASE(375, s->num_v_heads = 16; s->blocks_per_v_dim = 2; s->fuse_conv = true;);
+        /* 376: invalid_fuse_out_norm_bpv */
+        CASE(376, s->blocks_per_v_dim = 2; s->fuse_out_norm = true;);
+        /* 377: invalid_fuse_conv_heads */
+        CASE(377, s->blocks_per_v_dim = 1; s->fuse_conv = true;);
+        /* 378: invalid_kda_lower_bound_zero */
+        CASE(378, s->gate_kind = "kda"; s->lower_bound = 0.0;);
+        /* 379: invalid_kda_lower_bound_pos */
+        CASE(379, s->gate_kind = "kda"; s->lower_bound = 1.5;);
+        /* 380: invalid_kda_lower_bound_nan */
+        CASE(380, s->gate_kind = "kda"; s->lower_bound = (double)NAN;);
+        /* 381: invalid_kda_lower_bound_neginf */
+        CASE(381, s->gate_kind = "kda"; s->lower_bound = -(double)INFINITY;);
+        /* 382: invalid_num_k_heads_zero */
+        CASE(382, s->num_k_heads = 0;);
+        /* 383: invalid_num_v_heads_zero */
+        CASE(383, s->num_v_heads = 0;);
+        /* 384: invalid_head_k_dim_zero */
+        CASE(384, s->head_k_dim = 0;);
+        /* 385: invalid_head_v_dim_neg */
+        CASE(385, s->head_v_dim = -8;);
+        /* 386: invalid_heads_not_divisible */
+        CASE(386, s->num_k_heads = 6; s->num_v_heads = 16;);
+        /* 387: invalid_head_k_dim_mod */
+        CASE(387, s->head_k_dim = 12;);
+        /* 388: invalid_head_v_dim_mod */
+        CASE(388, s->head_v_dim = 12;);
+        /* 389: invalid_block_size_simple */
+        CASE(389, s->head_v_dim = 2048; s->simple = true;);
+        /* 390: invalid_block_size_warp_tiled */
+        CASE(390, s->num_warps = 32;);
+        /* 391: invalid_num_warps_zero */
+        CASE(391, s->num_warps = 0;);
+        /* 392: invalid_warp_threads_k_zero */
+        CASE(392, s->warp_threads_k = 0;);
+        /* 393: invalid_blocks_per_v_dim_zero */
+        CASE(393, s->blocks_per_v_dim = 0;);
+        /* 394: invalid_wave_size_mod_wtk */
+        CASE(394, s->warp_threads_k = 12;);
+        /* 395: invalid_head_k_dim_mod_warp_tile_k */
+        CASE(395, s->head_k_dim = 64;);
+        /* 396: invalid_head_v_dim_mod_bpv */
+        CASE(396, s->blocks_per_v_dim = 3;);
+        /* 397: invalid_tile_v_mod_wgroup_v */
+        CASE(397, s->num_warps = 4; s->warp_threads_k = 8;);
     default:
         return -1;
     }
@@ -1768,7 +1831,7 @@ int main(int argc, char** argv)
     rocke_parity_stdio_binary();
     if(argc < 2 || argc > 3)
     {
-        fprintf(stderr, "usage: %s <config_index 0..384> [ll|ir|verify]\n", argv[0]);
+        fprintf(stderr, "usage: %s <config_index 0..397> [ll|ir|verify]\n", argv[0]);
         return 2;
     }
     const char* mode = argc == 3 ? argv[2] : "ll";

@@ -71,6 +71,7 @@ typedef struct rocke_gfx950_gdn_decode_spec
     bool out_lds;
     int waves_per_eu;
     const char* row_loads;
+    bool state_saddr;
     const char* name;
 } rocke_gfx950_gdn_decode_spec_t;
 
@@ -101,6 +102,9 @@ bool rocke_gfx950_gdn_decode_spec_stream_rows_on(const rocke_gfx950_gdn_decode_s
 
 /* py: GdnDecodeSpec.interleave_cols_on */
 bool rocke_gfx950_gdn_decode_spec_interleave_cols_on(const rocke_gfx950_gdn_decode_spec_t* self);
+
+/* py: GdnDecodeSpec.state_saddr_on */
+bool rocke_gfx950_gdn_decode_spec_state_saddr_on(const rocke_gfx950_gdn_decode_spec_t* self);
 
 /* py: GdnDecodeSpec.kernel_name */
 rocke_status_t rocke_gfx950_gdn_decode_spec_kernel_name(const rocke_gfx950_gdn_decode_spec_t* self,
@@ -142,6 +146,9 @@ bool rocke_gfx950_gdn_decode_stream_rows_applies(const rocke_gfx950_gdn_decode_s
 
 /* py: interleave_cols_applies. ``interleave_cols``: the warp-tiled path with an f32 state and more than one K lane. A 2-byte state already moves one 16 B run per lane, and a single K lane's runs are already contiguous. */
 bool rocke_gfx950_gdn_decode_interleave_cols_applies(const rocke_gfx950_gdn_decode_spec_t* spec);
+
+/* py: state_saddr_applies. ``state_saddr``: warp-tiled kernels (uniform SGPR state head/row base plus one zero-extended 32-bit per-lane byte offset). */
+bool rocke_gfx950_gdn_decode_state_saddr_applies(const rocke_gfx950_gdn_decode_spec_t* spec);
 
 /* py: row_loads_applies. ``row_loads``: a single wave with ``fuse_conv``, the one kernel whose rows' late inputs (each row's ``v`` conv inputs, each state chunk, the per-lane ``out_gate`` / ``norm_weight``) have two load orders. Every other warp-tiled kernel loads them first, and the reference path has no rows to order. */
 bool rocke_gfx950_gdn_decode_row_loads_applies(const rocke_gfx950_gdn_decode_spec_t* spec);

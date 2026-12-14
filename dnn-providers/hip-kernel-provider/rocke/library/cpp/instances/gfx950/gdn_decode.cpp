@@ -209,6 +209,24 @@ struct py_Tile_t
     int64_t N_ONCE{};
 };
 
+/* py: _Tile.v_row_step. Row offset from a lane's first V row to its ``vi``-th V row. */
+inline int64_t py_Tile_v_row_step(const py_Tile_t* self, int64_t vi)
+{
+    return vi * self->WGROUP_V;
+}
+
+/* py: _Tile.k_run_step. Column offset from ``warp_k_start`` to chunk ``ki``, run ``p``. */
+inline int64_t py_Tile_k_run_step(const py_Tile_t* self, int64_t ki, int64_t p)
+{
+    return ki * self->WARP_TILE_K + p * self->WTK * self->K_RUN;
+}
+
+/* py: _Tile.state_step_elems. In-head state element offset for row ``vi``, K chunk ``ki``, run ``p``. */
+inline int64_t py_Tile_state_step_elems(const py_Tile_t* self, int64_t vi, int64_t ki, int64_t p)
+{
+    return py_Tile_v_row_step(self, vi) * self->DK + py_Tile_k_run_step(self, ki, p);
+}
+
 /* py: class _Args */
 struct py_Args_t
 {
@@ -254,6 +272,8 @@ struct py_Lane_t
     std::vector<std::vector<rocke_value_t*>> k_offs{};
     std::vector<rocke_value_t*> v_rows{};
     std::vector<rocke_value_t*> s_rows{};
+    rocke_value_t* s_uni_bytes{};
+    rocke_value_t* s_lane_bytes{};
 };
 
 /* py: class _GateIn */
@@ -302,6 +322,7 @@ bool py_dpp_reduce_applies(const rocke_gfx950_gdn_decode_spec_t* spec);
 bool py_xcd_remap_applies(const rocke_gfx950_gdn_decode_spec_t* spec);
 bool py_stream_rows_applies(const rocke_gfx950_gdn_decode_spec_t* spec);
 bool py_interleave_cols_applies(const rocke_gfx950_gdn_decode_spec_t* spec);
+bool py_state_saddr_applies(const rocke_gfx950_gdn_decode_spec_t* spec);
 bool py_late_row_inputs(const rocke_gfx950_gdn_decode_spec_t* spec);
 bool py_row_loads_overrides(const rocke_gfx950_gdn_decode_spec_t* spec);
 bool py__is_row_loads(const char* value);
@@ -400,6 +421,12 @@ bool py_GdnDecodeSpec_interleave_cols_on(const rocke_gfx950_gdn_decode_spec_t* s
         cond_3 = interleave_cols_applies_4;
     }
     return cond_3;
+}
+
+/* py: state_saddr_on (gdn_decode.py:876) */
+bool py_GdnDecodeSpec_state_saddr_on(const rocke_gfx950_gdn_decode_spec_t* self)
+{
+    return self->state_saddr && py_state_saddr_applies(self);
 }
 
 /* py: kernel_name (gdn_decode.py:863) */
@@ -515,6 +542,7 @@ std::string py_GdnDecodeSpec_kernel_name(const rocke_gfx950_gdn_decode_spec_t* s
     dct_37.set(std::string("co"), self->conv_once);
     dct_37.set(std::string("ngo"), self->norm_gate_once);
     dct_37.set(std::string("olds"), self->out_lds);
+    dct_37.set(std::string("sa"), py_GdnDecodeSpec_state_saddr_on(self));
     for(const auto& kv_38 : dct_28.items())
         dct_37.set(std::string(kv_38.first), kv_38.second);
     return py_adapt::kernel_name_join(self->name, parts_23, dct_37);
@@ -751,6 +779,12 @@ bool py_interleave_cols_applies(const rocke_gfx950_gdn_decode_spec_t* spec)
     return (!spec->simple) && py::eq(spec->state_dtype, "f32") && (spec->warp_threads_k > 1);
 }
 
+/* py: state_saddr_applies (gdn_decode.py:363) */
+bool py_state_saddr_applies(const rocke_gfx950_gdn_decode_spec_t* spec)
+{
+    return !spec->simple;
+}
+
 /* py: row_loads_applies (gdn_decode.py:353) */
 bool py_row_loads_applies(const rocke_gfx950_gdn_decode_spec_t* spec)
 {
@@ -965,6 +999,15 @@ std::optional<std::string> py__field_type_error(const rocke_gfx950_gdn_decode_sp
         _field = "out_lds";
         std::optional<std::string> _reason{};
         _reason = py_adapt::bool_flag_reason("out_lds", spec->out_lds);
+        if(!(!_reason.has_value()))
+        {
+            return _reason;
+        }
+    }
+    {
+        _field = "state_saddr";
+        std::optional<std::string> _reason{};
+        _reason = py_adapt::bool_flag_reason("state_saddr", spec->state_saddr);
         if(!(!_reason.has_value()))
         {
             return _reason;
@@ -1777,6 +1820,47 @@ rocke_value_t* py__state_row(rocke_ir_builder_t* b,
     return rocke_b_add(b, mul_2, mul_4);
 }
 
+/* py: _state_base (gdn_decode.py:1917) */
+rocke_value_t* py__state_base(const py_Lane_t* ln, rocke_value_t* pool)
+{
+    rocke_value_t* base = py__slot_ptr(ln->b, ln->a.STATE, pool, ln->t.S_SLOT);
+    if(py_GdnDecodeSpec_state_saddr_on(&ln->spec))
+    {
+        return rocke_b_global_ptr_add(ln->b, base, ln->s_uni_bytes);
+    }
+    return base;
+}
+
+/* py: _state_saddr_ptr (gdn_decode.py:1926) */
+rocke_value_t* py__state_saddr_ptr(
+    const py_Lane_t* ln, rocke_value_t* head_ptr, int64_t vi, int64_t ki, int64_t p)
+{
+    int64_t c = checked_mul64(py_Tile_state_step_elems(&ln->t, vi, ki, p),
+                              ELEM_BYTES_at(ln->spec.state_dtype));
+    rocke_value_t* row_ptr = head_ptr;
+    if(c != 0)
+    {
+        rocke_value_t* const_i64_c = rocke_b_const_i64(ln->b, c);
+        row_ptr = rocke_b_global_ptr_add(ln->b, head_ptr, const_i64_c);
+    }
+    return rocke_b_global_ptr_add(ln->b, row_ptr, ln->s_lane_bytes);
+}
+
+/* py: _state_access (gdn_decode.py:1936) */
+std::pair<rocke_value_t*, rocke_value_t*> py__state_access(
+    const py_Lane_t* ln, rocke_value_t* state_base, int64_t vi, int64_t ki, int64_t p)
+{
+    if(py_GdnDecodeSpec_state_saddr_on(&ln->spec))
+    {
+        rocke_value_t* ptr = py__state_saddr_ptr(ln, state_base, vi, ki, p);
+        rocke_value_t* idx = rocke_b_const_i32(ln->b, 0);
+        return {ptr, idx};
+    }
+    rocke_value_t* idx
+        = rocke_b_add(ln->b, py::at(ln->s_rows, vi), py::at(py::at(ln->k_offs, ki), p));
+    return {state_base, idx};
+}
+
 /* py: _store_state (gdn_decode.py:291) */
 void py__store_state(rocke_ir_builder_t* b,
                      rocke_value_t* ptr,
@@ -2056,13 +2140,38 @@ void py__active_lane(rocke_ir_builder_t* b,
             lst_39.push_back(add_42);
         }
         std::vector<rocke_value_t*> v_rows = lst_39;
-        std::vector<rocke_value_t*> lst_43;
-        for(rocke_value_t* const& v_row : v_rows)
+        std::vector<rocke_value_t*> s_rows;
+        rocke_value_t* s_uni_bytes = nullptr;
+        rocke_value_t* s_lane_bytes = nullptr;
+        if(py_GdnDecodeSpec_state_saddr_on(spec))
         {
-            rocke_value_t* state_row_44 = py__state_row(b, hv_i, v_row, spec);
-            lst_43.push_back(state_row_44);
+            int64_t eb = ELEM_BYTES_at(spec->state_dtype);
+            rocke_value_t* zext_hv = rocke_b_zext(b, hv_i, rocke_i64());
+            rocke_value_t* const_i64_uni
+                = rocke_b_const_i64(b, checked_mul64(checked_mul64(t->DV, t->DK), eb));
+            s_uni_bytes = rocke_b_mul(b, zext_hv, const_i64_uni);
+            if(t->BPV > 1)
+            {
+                rocke_value_t* zext_tv = rocke_b_zext(b, tile_v_start, rocke_i64());
+                rocke_value_t* const_i64_tv = rocke_b_const_i64(b, checked_mul64(t->DK, eb));
+                rocke_value_t* mul_tv = rocke_b_mul(b, zext_tv, const_i64_tv);
+                s_uni_bytes = rocke_b_add(b, s_uni_bytes, mul_tv);
+            }
+            rocke_value_t* const_i32_dk = rocke_b_const_i32(b, t->DK);
+            rocke_value_t* mul_dk = rocke_b_mul(b, gv_start, const_i32_dk);
+            rocke_value_t* lane_elems = rocke_b_add(b, mul_dk, warp_k_start);
+            rocke_value_t* const_i32_eb = rocke_b_const_i32(b, eb);
+            rocke_value_t* mul_eb = rocke_b_mul(b, lane_elems, const_i32_eb);
+            s_lane_bytes = rocke_b_zext(b, mul_eb, rocke_i64());
         }
-        std::vector<rocke_value_t*> s_rows = lst_43;
+        else
+        {
+            for(rocke_value_t* const& v_row : v_rows)
+            {
+                rocke_value_t* state_row_44 = py__state_row(b, hv_i, v_row, spec);
+                s_rows.push_back(state_row_44);
+            }
+        }
         body_(py_Lane_t{.b = b,
                         .spec = *(spec),
                         .t = *(t),
@@ -2077,7 +2186,9 @@ void py__active_lane(rocke_ir_builder_t* b,
                         .write_pool = write_pool,
                         .k_offs = k_offs,
                         .v_rows = v_rows,
-                        .s_rows = s_rows});
+                        .s_rows = s_rows,
+                        .s_uni_bytes = s_uni_bytes,
+                        .s_lane_bytes = s_lane_bytes});
     }
     rocke_b_region_leave(b);
 }
@@ -3028,11 +3139,15 @@ std::vector<rocke_value_t*>
     py__state_chunk(const py_Lane_t* ln, rocke_value_t* state_r, int64_t vi, int64_t ki)
 {
     std::vector<rocke_value_t*> vals;
-    for(rocke_value_t* koff : py::at(ln->k_offs, ki))
+    for(int64_t p : py::range(ln->t.K_PIECES))
     {
-        rocke_value_t* add_1 = rocke_b_add(ln->b, py::at(ln->s_rows, vi), koff);
-        std::vector<rocke_value_t*> load_state_f32_2 = py__load_state_f32(
-            ln->b, state_r, add_1, ln->spec.state_dtype, ln->t.K_RUN, ln->spec.state_load_hint);
+        std::pair<rocke_value_t*, rocke_value_t*> access = py__state_access(ln, state_r, vi, ki, p);
+        std::vector<rocke_value_t*> load_state_f32_2 = py__load_state_f32(ln->b,
+                                                                          access.first,
+                                                                          access.second,
+                                                                          ln->spec.state_dtype,
+                                                                          ln->t.K_RUN,
+                                                                          ln->spec.state_load_hint);
         vals.insert(vals.end(), load_state_f32_2.begin(), load_state_f32_2.end());
     }
     return vals;
@@ -3042,7 +3157,7 @@ std::vector<rocke_value_t*>
 py_StateIn_t py__load_state(const py_Lane_t* ln)
 {
     py_Tile_t t = ln->t;
-    rocke_value_t* state_r = py__slot_ptr(ln->b, ln->a.STATE, ln->read_pool, t.S_SLOT);
+    rocke_value_t* state_r = py__state_base(ln, ln->read_pool);
     if(t.LATE_ROW_INPUTS)
     {
         return py_StateIn_t{
@@ -3485,7 +3600,7 @@ std::tuple<std::vector<rocke_value_t*>, py_VRows_t>
         sel_10 = lst_11;
     }
     std::vector<std::vector<rocke_value_t*>> sv = sel_10;
-    rocke_value_t* state_w = py__slot_ptr(b, ln->a.STATE, ln->write_pool, t.S_SLOT);
+    rocke_value_t* state_w = py__state_base(ln, ln->write_pool);
     std::vector<rocke_value_t*> outs;
     bool late = t.LATE_ROW_INPUTS && (!spec.conv_once);
     std::vector<rocke_value_t*> v_raw{};
@@ -3568,10 +3683,15 @@ std::tuple<std::vector<rocke_value_t*>, py_VRows_t>
                 }
                 std::vector<rocke_value_t*> new_ = lst_31;
                 rocke_value_t* vec = py__pack_state(b, new_, spec.state_dtype);
-                rocke_value_t* off
-                    = rocke_b_add(b, py::at(ln->s_rows, vi), py::at(py::at(ln->k_offs, ki), p));
-                py__store_state(
-                    b, state_w, off, vec, spec.state_dtype, t.K_RUN, spec.state_store_hint);
+                std::pair<rocke_value_t*, rocke_value_t*> access
+                    = py__state_access(ln, state_w, vi, ki, p);
+                py__store_state(b,
+                                access.first,
+                                access.second,
+                                vec,
+                                spec.state_dtype,
+                                t.K_RUN,
+                                spec.state_store_hint);
             }
         }
     }
@@ -4118,6 +4238,15 @@ bool rocke_gfx950_gdn_decode_spec_interleave_cols_on(const rocke_gfx950_gdn_deco
     });
 }
 
+bool rocke_gfx950_gdn_decode_spec_state_saddr_on(const rocke_gfx950_gdn_decode_spec_t* self)
+{
+    return py_adapt::no_throw<bool>(false, [&]() -> bool {
+        if(self == nullptr)
+            return false;
+        return py_GdnDecodeSpec_state_saddr_on(self);
+    });
+}
+
 rocke_status_t rocke_gfx950_gdn_decode_spec_kernel_name(const rocke_gfx950_gdn_decode_spec_t* self,
                                                         char* out,
                                                         size_t out_cap)
@@ -4174,6 +4303,15 @@ bool rocke_gfx950_gdn_decode_interleave_cols_applies(const rocke_gfx950_gdn_deco
         if(spec == nullptr)
             return false;
         return py_interleave_cols_applies(spec);
+    });
+}
+
+bool rocke_gfx950_gdn_decode_state_saddr_applies(const rocke_gfx950_gdn_decode_spec_t* spec)
+{
+    return py_adapt::no_throw<bool>(false, [&]() -> bool {
+        if(spec == nullptr)
+            return false;
+        return py_state_saddr_applies(spec);
     });
 }
 
@@ -4328,6 +4466,7 @@ rocke_gfx950_gdn_decode_spec_t rocke_gfx950_gdn_decode_spec_default(void)
     s.out_lds = false;
     s.waves_per_eu = 0;
     s.row_loads = "auto";
+    s.state_saddr = false;
     s.name = "rocke_gdn_decode";
     return s;
 }

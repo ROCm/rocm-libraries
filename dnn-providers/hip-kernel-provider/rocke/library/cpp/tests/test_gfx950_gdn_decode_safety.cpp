@@ -76,11 +76,13 @@ bool test_null_and_nothrow_boundaries()
     ok &= check(!rocke_gfx950_gdn_decode_spec_stream_rows_on(nullptr), "stream_rows_on null");
     ok &= check(!rocke_gfx950_gdn_decode_spec_interleave_cols_on(nullptr),
                 "interleave_cols_on null");
+    ok &= check(!rocke_gfx950_gdn_decode_spec_state_saddr_on(nullptr), "state_saddr_on null");
     ok &= check(!rocke_gfx950_gdn_decode_dpp_reduce_applies(nullptr), "dpp_reduce_applies null");
     ok &= check(!rocke_gfx950_gdn_decode_xcd_remap_applies(nullptr), "xcd_remap_applies null");
     ok &= check(!rocke_gfx950_gdn_decode_stream_rows_applies(nullptr), "stream_rows_applies null");
     ok &= check(!rocke_gfx950_gdn_decode_interleave_cols_applies(nullptr),
                 "interleave_cols_applies null");
+    ok &= check(!rocke_gfx950_gdn_decode_state_saddr_applies(nullptr), "state_saddr_applies null");
     ok &= check(!rocke_gfx950_gdn_decode_row_loads_applies(nullptr), "row_loads_applies null");
     ok &= check(!rocke_gfx950_gdn_decode_auto_late_row_inputs(nullptr),
                 "auto_late_row_inputs null");

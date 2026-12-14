@@ -185,6 +185,7 @@ struct GdnDecodeSpecHolder
         auto v_conv_once = dict_get(d, "conv_once", recognized);
         auto v_norm_gate_once = dict_get(d, "norm_gate_once", recognized);
         auto v_out_lds = dict_get(d, "out_lds", recognized);
+        auto v_state_saddr = dict_get(d, "state_saddr", recognized);
 
         auto v_num_k_heads = dict_get(d, "num_k_heads", recognized);
         auto v_num_v_heads = dict_get(d, "num_v_heads", recognized);
@@ -217,7 +218,7 @@ struct GdnDecodeSpecHolder
             throw py::value_error(invalid_prefix(arch) + why);
         }
 
-        // Mirror _field_type_error order: 12 strict bools, 9 strict ints, lower_bound.
+        // Mirror _field_type_error order: 13 strict bools, 9 strict ints, lower_bound.
         if(v_use_qk_l2norm)
             spec.use_qk_l2norm = read_strict_bool(arch, "use_qk_l2norm", v_use_qk_l2norm);
         if(v_fuse_gate)
@@ -242,6 +243,8 @@ struct GdnDecodeSpecHolder
             spec.norm_gate_once = read_strict_bool(arch, "norm_gate_once", v_norm_gate_once);
         if(v_out_lds)
             spec.out_lds = read_strict_bool(arch, "out_lds", v_out_lds);
+        if(v_state_saddr)
+            spec.state_saddr = read_strict_bool(arch, "state_saddr", v_state_saddr);
 
         if(v_num_k_heads)
             spec.num_k_heads = read_strict_int(arch, "num_k_heads", v_num_k_heads);

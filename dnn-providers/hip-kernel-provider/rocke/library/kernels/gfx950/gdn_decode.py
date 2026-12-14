@@ -2557,6 +2557,7 @@ def gdn_decode_spec_to_dict(spec: GdnDecodeSpec) -> dict:
         "out_lds": spec.out_lds,
         "waves_per_eu": spec.waves_per_eu,
         "row_loads": spec.row_loads,
+        "state_saddr": spec.state_saddr,
         "name": spec.name,
     }
 

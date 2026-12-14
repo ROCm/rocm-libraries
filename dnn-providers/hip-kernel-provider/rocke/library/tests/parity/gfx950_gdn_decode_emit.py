@@ -6,9 +6,10 @@
 # for the gfx950 GDN & KDA single-token decode kernel family.
 #
 # Indices:
-#   0..337  all 338 golden cases from test_gdn_decode_golden.py
-#   338..344  additional valid modes (lower_bound, f16/bf16, wtk=32 dpp, simple, custom name)
-#   345..384  invalid specs exercising every reachable refusal path in is_valid_spec
+#   0..337    the first 338 golden cases from test_gdn_decode_golden.py
+#   338..350  the 13 knob_state_saddr* golden cases
+#   351..357  additional valid modes (lower_bound, f16/bf16, wtk=32 dpp, simple, custom name)
+#   358..397  invalid specs exercising every reachable refusal path in is_valid_spec
 #
 # Keep indices stable: the native emitter (gfx950_gdn_decode_emit.c) mirrors
 # every index.
@@ -17,12 +18,12 @@ from __future__ import annotations
 from kernels.gfx950.gdn_decode import GdnDecodeSpec, build_gdn_decode
 
 _ARCH = "gfx950"
-_GOLDEN_COUNT = 338
-_VALID_COUNT = 345
+_GOLDEN_COUNT = 351
+_VALID_COUNT = 358
 
 # (case_id, spec, arch)
 _CASES = (
-    # ---- 0..337: all 338 golden cases (test_gdn_decode_golden.py) ----
+    # ---- 0..337: the first 338 golden cases (test_gdn_decode_golden.py) ----
     # 0: default
     ("default", GdnDecodeSpec(), _ARCH),
     # 1: simple
@@ -3642,16 +3643,163 @@ _CASES = (
         ),
         _ARCH,
     ),
-    # ---- 338..344: additional valid modes ----
-    # 338: extra_kda_lower_bound
+    # ---- 338..350: the knob_state_saddr* golden cases ----
+    # 338: knob_state_saddr
+    (
+        "knob_state_saddr",
+        GdnDecodeSpec(state_saddr=True),
+        _ARCH,
+    ),
+    # 339: knob_state_saddr_interleave_cols_stf32
+    (
+        "knob_state_saddr_interleave_cols_stf32",
+        GdnDecodeSpec(state_dtype="f32", interleave_cols=True, state_saddr=True),
+        _ARCH,
+    ),
+    # 340: knob_state_saddr_gdn_stbf16_fused_cv_rn
+    (
+        "knob_state_saddr_gdn_stbf16_fused_cv_rn",
+        GdnDecodeSpec(
+            num_v_heads=16,
+            num_warps=4,
+            blocks_per_v_dim=1,
+            fuse_conv=True,
+            fuse_out_norm=True,
+            state_saddr=True,
+        ),
+        _ARCH,
+    ),
+    # 341: knob_state_saddr_gdn_stf32_plain
+    (
+        "knob_state_saddr_gdn_stf32_plain",
+        GdnDecodeSpec(state_dtype="f32", state_saddr=True),
+        _ARCH,
+    ),
+    # 342: knob_state_saddr_gdn_stf32_fused_cv_rn
+    (
+        "knob_state_saddr_gdn_stf32_fused_cv_rn",
+        GdnDecodeSpec(
+            num_v_heads=16,
+            state_dtype="f32",
+            num_warps=4,
+            blocks_per_v_dim=1,
+            fuse_conv=True,
+            fuse_out_norm=True,
+            state_saddr=True,
+        ),
+        _ARCH,
+    ),
+    # 343: knob_state_saddr_kda_stbf16_plain
+    (
+        "knob_state_saddr_kda_stbf16_plain",
+        GdnDecodeSpec(gate_kind="kda", state_saddr=True),
+        _ARCH,
+    ),
+    # 344: knob_state_saddr_kda_stbf16_fused_cv_rn
+    (
+        "knob_state_saddr_kda_stbf16_fused_cv_rn",
+        GdnDecodeSpec(
+            num_v_heads=16,
+            gate_kind="kda",
+            num_warps=4,
+            blocks_per_v_dim=1,
+            fuse_conv=True,
+            fuse_out_norm=True,
+            state_saddr=True,
+        ),
+        _ARCH,
+    ),
+    # 345: knob_state_saddr_kda_stf32_plain
+    (
+        "knob_state_saddr_kda_stf32_plain",
+        GdnDecodeSpec(state_dtype="f32", gate_kind="kda", state_saddr=True),
+        _ARCH,
+    ),
+    # 346: knob_state_saddr_kda_stf32_fused_cv_rn
+    (
+        "knob_state_saddr_kda_stf32_fused_cv_rn",
+        GdnDecodeSpec(
+            num_v_heads=16,
+            state_dtype="f32",
+            gate_kind="kda",
+            num_warps=4,
+            blocks_per_v_dim=1,
+            fuse_conv=True,
+            fuse_out_norm=True,
+            state_saddr=True,
+        ),
+        _ARCH,
+    ),
+    # 347: knob_state_saddr_dk64dv64_plain
+    (
+        "knob_state_saddr_dk64dv64_plain",
+        GdnDecodeSpec(
+            head_k_dim=64,
+            head_v_dim=64,
+            state_dtype="f32",
+            gate_kind="kda",
+            warp_threads_k=8,
+            blocks_per_v_dim=2,
+            state_saddr=True,
+        ),
+        _ARCH,
+    ),
+    # 348: knob_state_saddr_dk64dv64_fused_cv_rn
+    (
+        "knob_state_saddr_dk64dv64_fused_cv_rn",
+        GdnDecodeSpec(
+            num_v_heads=16,
+            head_k_dim=64,
+            head_v_dim=64,
+            state_dtype="f32",
+            gate_kind="kda",
+            warp_threads_k=8,
+            blocks_per_v_dim=1,
+            fuse_conv=True,
+            fuse_out_norm=True,
+            state_saddr=True,
+        ),
+        _ARCH,
+    ),
+    # 349: knob_state_saddr_dk256dv256_plain
+    (
+        "knob_state_saddr_dk256dv256_plain",
+        GdnDecodeSpec(
+            head_k_dim=256,
+            head_v_dim=256,
+            state_dtype="f32",
+            gate_kind="kda",
+            state_saddr=True,
+        ),
+        _ARCH,
+    ),
+    # 350: knob_state_saddr_dk256dv256_fused_cv_rn
+    (
+        "knob_state_saddr_dk256dv256_fused_cv_rn",
+        GdnDecodeSpec(
+            num_v_heads=16,
+            head_k_dim=256,
+            head_v_dim=256,
+            state_dtype="f32",
+            gate_kind="kda",
+            num_warps=8,
+            blocks_per_v_dim=1,
+            fuse_conv=True,
+            fuse_out_norm=True,
+            state_saddr=True,
+        ),
+        _ARCH,
+    ),
+    # ---- 351..357: additional valid modes ----
+    # 351: extra_kda_lower_bound
     ("extra_kda_lower_bound", GdnDecodeSpec(gate_kind="kda", lower_bound=-3.5), _ARCH),
-    # 339: extra_kda_simple_lower_bound
+    # 352: extra_kda_simple_lower_bound
     (
         "extra_kda_simple_lower_bound",
         GdnDecodeSpec(gate_kind="kda", lower_bound=-2.25, simple=True),
         _ARCH,
     ),
-    # 340: extra_f16_io_bf16_state_fused
+    # 353: extra_f16_io_bf16_state_fused
     (
         "extra_f16_io_bf16_state_fused",
         GdnDecodeSpec(
@@ -3664,7 +3812,7 @@ _CASES = (
         ),
         _ARCH,
     ),
-    # 341: extra_dpp_reduce_wtk32_dk256
+    # 354: extra_dpp_reduce_wtk32_dk256
     (
         "extra_dpp_reduce_wtk32_dk256",
         GdnDecodeSpec(
@@ -3676,7 +3824,7 @@ _CASES = (
         ),
         _ARCH,
     ),
-    # 342: extra_simple_kda_nofg_nol2
+    # 355: extra_simple_kda_nofg_nol2
     (
         "extra_simple_kda_nofg_nol2",
         GdnDecodeSpec(
@@ -3684,7 +3832,7 @@ _CASES = (
         ),
         _ARCH,
     ),
-    # 343: extra_simple_inert_knobs_wpe8
+    # 356: extra_simple_inert_knobs_wpe8
     (
         "extra_simple_inert_knobs_wpe8",
         GdnDecodeSpec(
@@ -3697,136 +3845,136 @@ _CASES = (
         ),
         _ARCH,
     ),
-    # 344: extra_custom_name
+    # 357: extra_custom_name
     ("extra_custom_name", GdnDecodeSpec(name="custom_gdn_decode"), _ARCH),
-    # ---- 345..384: invalid specs (every reachable refusal path) ----
-    # 345: invalid_unknown_arch
+    # ---- 358..397: invalid specs (every reachable refusal path) ----
+    # 358: invalid_unknown_arch
     ("invalid_unknown_arch", GdnDecodeSpec(), "gfx000"),
-    # 346: invalid_wave_size_mismatch
+    # 359: invalid_wave_size_mismatch
     ("invalid_wave_size_mismatch", GdnDecodeSpec(wave_size=32), _ARCH),
-    # 347: invalid_dtype
+    # 360: invalid_dtype
     ("invalid_dtype", GdnDecodeSpec(dtype="f32"), _ARCH),
-    # 348: invalid_state_dtype
+    # 361: invalid_state_dtype
     ("invalid_state_dtype", GdnDecodeSpec(state_dtype="i8"), _ARCH),
-    # 349: invalid_gate_kind
+    # 362: invalid_gate_kind
     ("invalid_gate_kind", GdnDecodeSpec(gate_kind="foo"), _ARCH),
-    # 350: invalid_gdn_nofg
+    # 363: invalid_gdn_nofg
     ("invalid_gdn_nofg", GdnDecodeSpec(fuse_gate=False), _ARCH),
-    # 351: invalid_state_load_hint
+    # 364: invalid_state_load_hint
     ("invalid_state_load_hint", GdnDecodeSpec(state_load_hint="nontemporal"), _ARCH),
-    # 352: invalid_state_store_hint
+    # 365: invalid_state_store_hint
     ("invalid_state_store_hint", GdnDecodeSpec(state_store_hint="STREAMING"), _ARCH),
-    # 353: invalid_row_loads
+    # 366: invalid_row_loads
     ("invalid_row_loads", GdnDecodeSpec(row_loads="early"), _ARCH),
-    # 354: invalid_waves_per_eu_neg
+    # 367: invalid_waves_per_eu_neg
     ("invalid_waves_per_eu_neg", GdnDecodeSpec(waves_per_eu=-1), _ARCH),
-    # 355: invalid_waves_per_eu_high
+    # 368: invalid_waves_per_eu_high
     ("invalid_waves_per_eu_high", GdnDecodeSpec(waves_per_eu=9), _ARCH),
-    # 356: invalid_conv_once_requires_fuse_conv
+    # 369: invalid_conv_once_requires_fuse_conv
     ("invalid_conv_once_requires_fuse_conv", GdnDecodeSpec(conv_once=True), _ARCH),
-    # 357: invalid_norm_gate_once_requires_fuse_out_norm
+    # 370: invalid_norm_gate_once_requires_fuse_out_norm
     (
         "invalid_norm_gate_once_requires_fuse_out_norm",
         GdnDecodeSpec(norm_gate_once=True),
         _ARCH,
     ),
-    # 358: invalid_out_lds_requires_fuse_out_norm
+    # 371: invalid_out_lds_requires_fuse_out_norm
     ("invalid_out_lds_requires_fuse_out_norm", GdnDecodeSpec(out_lds=True), _ARCH),
-    # 359: invalid_norm_gate_once_requires_conv_once
+    # 372: invalid_norm_gate_once_requires_conv_once
     (
         "invalid_norm_gate_once_requires_conv_once",
         GdnDecodeSpec(blocks_per_v_dim=1, fuse_out_norm=True, norm_gate_once=True),
         _ARCH,
     ),
-    # 360: invalid_fuse_conv_simple
+    # 373: invalid_fuse_conv_simple
     (
         "invalid_fuse_conv_simple",
         GdnDecodeSpec(num_v_heads=16, blocks_per_v_dim=1, simple=True, fuse_conv=True),
         _ARCH,
     ),
-    # 361: invalid_fuse_out_norm_simple
+    # 374: invalid_fuse_out_norm_simple
     (
         "invalid_fuse_out_norm_simple",
         GdnDecodeSpec(blocks_per_v_dim=1, simple=True, fuse_out_norm=True),
         _ARCH,
     ),
-    # 362: invalid_fuse_conv_bpv
+    # 375: invalid_fuse_conv_bpv
     (
         "invalid_fuse_conv_bpv",
         GdnDecodeSpec(num_v_heads=16, blocks_per_v_dim=2, fuse_conv=True),
         _ARCH,
     ),
-    # 363: invalid_fuse_out_norm_bpv
+    # 376: invalid_fuse_out_norm_bpv
     (
         "invalid_fuse_out_norm_bpv",
         GdnDecodeSpec(blocks_per_v_dim=2, fuse_out_norm=True),
         _ARCH,
     ),
-    # 364: invalid_fuse_conv_heads
+    # 377: invalid_fuse_conv_heads
     (
         "invalid_fuse_conv_heads",
         GdnDecodeSpec(blocks_per_v_dim=1, fuse_conv=True),
         _ARCH,
     ),
-    # 365: invalid_kda_lower_bound_zero
+    # 378: invalid_kda_lower_bound_zero
     (
         "invalid_kda_lower_bound_zero",
         GdnDecodeSpec(gate_kind="kda", lower_bound=0.0),
         _ARCH,
     ),
-    # 366: invalid_kda_lower_bound_pos
+    # 379: invalid_kda_lower_bound_pos
     (
         "invalid_kda_lower_bound_pos",
         GdnDecodeSpec(gate_kind="kda", lower_bound=1.5),
         _ARCH,
     ),
-    # 367: invalid_kda_lower_bound_nan
+    # 380: invalid_kda_lower_bound_nan
     (
         "invalid_kda_lower_bound_nan",
         GdnDecodeSpec(gate_kind="kda", lower_bound=float("nan")),
         _ARCH,
     ),
-    # 368: invalid_kda_lower_bound_neginf
+    # 381: invalid_kda_lower_bound_neginf
     (
         "invalid_kda_lower_bound_neginf",
         GdnDecodeSpec(gate_kind="kda", lower_bound=float("-inf")),
         _ARCH,
     ),
-    # 369: invalid_num_k_heads_zero
+    # 382: invalid_num_k_heads_zero
     ("invalid_num_k_heads_zero", GdnDecodeSpec(num_k_heads=0), _ARCH),
-    # 370: invalid_num_v_heads_zero
+    # 383: invalid_num_v_heads_zero
     ("invalid_num_v_heads_zero", GdnDecodeSpec(num_v_heads=0), _ARCH),
-    # 371: invalid_head_k_dim_zero
+    # 384: invalid_head_k_dim_zero
     ("invalid_head_k_dim_zero", GdnDecodeSpec(head_k_dim=0), _ARCH),
-    # 372: invalid_head_v_dim_neg
+    # 385: invalid_head_v_dim_neg
     ("invalid_head_v_dim_neg", GdnDecodeSpec(head_v_dim=-8), _ARCH),
-    # 373: invalid_heads_not_divisible
+    # 386: invalid_heads_not_divisible
     (
         "invalid_heads_not_divisible",
         GdnDecodeSpec(num_k_heads=6, num_v_heads=16),
         _ARCH,
     ),
-    # 374: invalid_head_k_dim_mod
+    # 387: invalid_head_k_dim_mod
     ("invalid_head_k_dim_mod", GdnDecodeSpec(head_k_dim=12), _ARCH),
-    # 375: invalid_head_v_dim_mod
+    # 388: invalid_head_v_dim_mod
     ("invalid_head_v_dim_mod", GdnDecodeSpec(head_v_dim=12), _ARCH),
-    # 376: invalid_block_size_simple
+    # 389: invalid_block_size_simple
     ("invalid_block_size_simple", GdnDecodeSpec(head_v_dim=2048, simple=True), _ARCH),
-    # 377: invalid_block_size_warp_tiled
+    # 390: invalid_block_size_warp_tiled
     ("invalid_block_size_warp_tiled", GdnDecodeSpec(num_warps=32), _ARCH),
-    # 378: invalid_num_warps_zero
+    # 391: invalid_num_warps_zero
     ("invalid_num_warps_zero", GdnDecodeSpec(num_warps=0), _ARCH),
-    # 379: invalid_warp_threads_k_zero
+    # 392: invalid_warp_threads_k_zero
     ("invalid_warp_threads_k_zero", GdnDecodeSpec(warp_threads_k=0), _ARCH),
-    # 380: invalid_blocks_per_v_dim_zero
+    # 393: invalid_blocks_per_v_dim_zero
     ("invalid_blocks_per_v_dim_zero", GdnDecodeSpec(blocks_per_v_dim=0), _ARCH),
-    # 381: invalid_wave_size_mod_wtk
+    # 394: invalid_wave_size_mod_wtk
     ("invalid_wave_size_mod_wtk", GdnDecodeSpec(warp_threads_k=12), _ARCH),
-    # 382: invalid_head_k_dim_mod_warp_tile_k
+    # 395: invalid_head_k_dim_mod_warp_tile_k
     ("invalid_head_k_dim_mod_warp_tile_k", GdnDecodeSpec(head_k_dim=64), _ARCH),
-    # 383: invalid_head_v_dim_mod_bpv
+    # 396: invalid_head_v_dim_mod_bpv
     ("invalid_head_v_dim_mod_bpv", GdnDecodeSpec(blocks_per_v_dim=3), _ARCH),
-    # 384: invalid_tile_v_mod_wgroup_v
+    # 397: invalid_tile_v_mod_wgroup_v
     (
         "invalid_tile_v_mod_wgroup_v",
         GdnDecodeSpec(num_warps=4, warp_threads_k=8),
