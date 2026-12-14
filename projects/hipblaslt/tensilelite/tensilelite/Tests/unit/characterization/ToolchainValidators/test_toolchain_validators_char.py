@@ -6,6 +6,7 @@
 """Characterization coverage for selected-installation toolchain validation."""
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -135,6 +136,7 @@ def test_device_enumerator_candidates_use_rhel_compatibility_fallback(monkeypatc
             raise FileNotFoundError(name)
         return f"/selected/{name}"
 
+    monkeypatch.setattr(Validators, "os", SimpleNamespace(name="posix"))
     monkeypatch.setattr(Validators, "validateToolchain", validate)
     monkeypatch.setattr(Validators, "isRhel8", lambda: True)
     monkeypatch.setattr(Validators.ToolchainDefaults, "inFFMEnv", False)

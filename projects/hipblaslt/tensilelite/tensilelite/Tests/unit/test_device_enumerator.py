@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 
 import argparse
+from types import SimpleNamespace
 
 import pytest
 
@@ -64,6 +65,8 @@ def test_device_enumerator_candidates_prefer_offload_arch(monkeypatch):
         calls.append(name)
         return f"/selected/{name}"
 
+    monkeypatch.setattr(Validators, "os", SimpleNamespace(name="posix"))
+    monkeypatch.setattr(Validators.ToolchainDefaults, "inFFMEnv", False)
     monkeypatch.setattr(Validators, "validateToolchain", validate)
     monkeypatch.setattr(Validators, "isRhel8", lambda: False)
 
@@ -83,6 +86,8 @@ def test_device_enumerator_candidates_keep_amdgpu_arch_as_fallback(monkeypatch):
             raise FileNotFoundError(name)
         return f"/selected/{name}"
 
+    monkeypatch.setattr(Validators, "os", SimpleNamespace(name="posix"))
+    monkeypatch.setattr(Validators.ToolchainDefaults, "inFFMEnv", False)
     monkeypatch.setattr(Validators, "validateToolchain", validate)
     monkeypatch.setattr(Validators, "isRhel8", lambda: False)
 

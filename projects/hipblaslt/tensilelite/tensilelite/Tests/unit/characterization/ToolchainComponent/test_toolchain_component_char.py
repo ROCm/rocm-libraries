@@ -11,7 +11,7 @@
 # exact argv each wrapper hands to the toolchain.
 ################################################################################
 import importlib
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
@@ -336,21 +336,37 @@ def test_compiler_asan_and_save_temps(fixed_version):
     assert "--save-temps" in comp.default_args
 
 
-def test_compiler_windows_branch(fixed_version, monkeypatch):
+@pytest.mark.parametrize(
+    "relative_bin, has_hip_header, expects_rocm_path",
+    [
+        pytest.param("bin", True, True, id="conventional-sdk"),
+        pytest.param("lib/llvm/bin", True, True, id="staged-sdk"),
+        pytest.param("lib/llvm/bin", False, False, id="llvm-only"),
+        pytest.param("Scripts", True, False, id="pip-launcher"),
+    ],
+)
+def test_compiler_windows_rocm_path(
+    fixed_version, monkeypatch, tmp_path, relative_bin, has_hip_header, expects_rocm_path
+):
     monkeypatch.setattr(C, "os_name", "nt")
     monkeypatch.setenv("ROCM_PATH", "C:/ambient")
-    comp = C.Compiler("C:/rocm/bin/clang++.exe", build_id_kind="sha1")
+    root = tmp_path / "rocm"
+    if has_hip_header:
+        header = root / "include/hip/hip_runtime.h"
+        header.parent.mkdir(parents=True)
+        header.touch()
+
+    comp = C.Compiler(str(root / relative_bin / "clang++.exe"), build_id_kind="sha1")
     assert "-fms-extensions" in comp.default_args
     assert "-fPIC" in comp.default_args
-    assert "--rocm-path=C:/rocm" in comp.default_args
+    roots = [
+        PureWindowsPath(arg.removeprefix("--rocm-path="))
+        for arg in comp.default_args
+        if str(arg).startswith("--rocm-path=")
+    ]
+    assert roots == ([PureWindowsPath(root)] if expects_rocm_path else [])
 
-def test_compiler_windows_python_sdk_does_not_borrow_rocm_path(fixed_version, monkeypatch):
-    monkeypatch.setattr(C, "os_name", "nt")
-    monkeypatch.setenv("ROCM_PATH", "C:/ambient")
 
-    comp = C.Compiler(Path("C:/venv/Scripts/clang++.exe"), build_id_kind="sha1")
-
-    assert not any(str(arg).startswith("--rocm-path=") for arg in comp.default_args)
 def test_compiler_call_builds_arch_flags(fixed_version, captured_invoke):
     comp = C.Compiler(Path("/x/amdclang++"), build_id_kind="sha1")
     comp("/inc", ["gfx942", "gfx90a"], "k.cpp", "k.o")

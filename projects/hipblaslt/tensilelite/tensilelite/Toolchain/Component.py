@@ -409,13 +409,19 @@ class Compiler(Component):
         if save_temps:
             self.default_args.append("--save-temps")
         if os_name == "nt":                                                    # should we use fPIIC on all arches?
-            compiler_path = Path(compiler_path)
             self.default_args.extend(["-fms-extensions", "-fms-compatibility", "-fPIC", "-Wno-deprecated-declarations"])
-            # A conventional Windows ROCm compiler needs its own SDK root on
-            # the command line. Python-SDK trampolines live under Scripts and
-            # must not borrow an unrelated ambient ROCM_PATH.
-            if compiler_path.parent.name.lower() == "bin":
-                self.default_args.append(f"--rocm-path={compiler_path.parent.parent}")
+            bin_dir = Path(compiler_path).parent
+            # Python SDK launchers under Scripts handle SDK discovery themselves.
+            if bin_dir.name.lower() == "bin":
+                sdk_root: Path | None = bin_dir.parent
+                if sdk_root.name.lower() == "llvm" and sdk_root.parent.name.lower() == "lib":
+                    # TheRock stages LLVM below the SDK root. A standalone LLVM
+                    # tree without HIP headers should use clang's own discovery.
+                    sdk_root = sdk_root.parent.parent
+                    if not (sdk_root / "include" / "hip" / "hip_runtime.h").is_file():
+                        sdk_root = None
+                if sdk_root is not None:
+                    self.default_args.append(f"--rocm-path={sdk_root}")
 
 
     def _targetArgs(self, target_list: List[str]) -> List[str]:
