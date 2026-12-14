@@ -17,7 +17,7 @@ tile and picks the schedule; the schedule it picked is recorded with the object 
 a ranker can read what each object was built with. The launcher's argument list is traced
 from placeholder CPU tensors under ``COMPILE_ONLY=1``; no GPU is needed.
 
-Every object's argument layout is asserted against the 50 parameters declared below before
+Every object's argument layout is asserted against the 58 parameters declared below before
 it is written, and their names are carried into the manifest.
 """
 
@@ -86,6 +86,14 @@ _PARAMS = (
     ("lse_stride_b", "i64"),
     ("lse_stride_h", "i64"),
     ("lse_stride_s", "i64"),
+    ("seqinfo_v1", "ptr"),
+    ("seqinfo_o1", "ptr"),
+    ("seqinfo_lse", "ptr"),
+    ("q_off_mul", "i64"),
+    ("k_off_mul", "i64"),
+    ("v_off_mul", "i64"),
+    ("o_off_mul", "i64"),
+    ("lse_off_mul", "i64"),
 )
 _SIZES = {"ptr": 8, "i64": 8, "i32": 4, "f32": 4}
 
@@ -105,6 +113,7 @@ _FILL_PARAMS = (
     ("lse_stride_b", "i64"),
     ("lse_stride_h", "i64"),
     ("lse_stride_s", "i64"),
+    ("len_cumulative", "i32"),
 )
 
 
@@ -324,6 +333,17 @@ def _build_one(instance: Instance):
     effective = dict(getattr(launch, "compile_hints", {}).get("llvm_options") or {})
     if knobs["head_dim"] == 256 and knobs["has_bias"]:
         effective["amdgpu-use-amdgpu-trackers"] = True
+    elif (
+        instance.dtype == "bf16"
+        and knobs["head_dim"] is None
+        and knobs["head_dim_max"] == 224
+        and knobs["causal"] == 1
+        and knobs["has_bias"] == 1
+        and knobs["bias_f32"] == 0
+        and knobs["has_dropout"] == 0
+    ):
+        effective["disable-machine-licm"] = True
+    if effective != (getattr(launch, "compile_hints", {}).get("llvm_options") or {}):
         with CompilationContext.compile_hints({"llvm_options": effective}):
             cf = launch.compile(
                 q, k, v, o, 1, 128, 128, lse=lse, sink=sink, bias=bias, **dropout

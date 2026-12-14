@@ -233,6 +233,32 @@ void testing_syrk_ex(const Arguments& arg)
 
     hipblasLocalHandle handle(arg);
 
+#ifdef __HIP_PLATFORM_NVCC__
+    // cublasCsyrkEx: A in {HIP_C_8I, HIP_C_32F}, C and compute are HIP_C_32F.
+    const bool cuda_supported = compute_type == HIP_C_32F && c_type == HIP_C_32F
+                                && (a_type == HIP_C_8I || a_type == HIP_C_32F);
+    if(!cuda_supported)
+    {
+        DAPI_EXPECT(HIPBLAS_STATUS_NOT_SUPPORTED,
+                    hipblasSyrkExFn,
+                    (handle,
+                     uplo,
+                     transA,
+                     N,
+                     K,
+                     &h_alpha_Tex,
+                     nullptr,
+                     a_type,
+                     lda,
+                     &h_beta_Tex,
+                     nullptr,
+                     c_type,
+                     ldc,
+                     compute_type));
+        return;
+    }
+#endif
+
     // check here to prevent undefined memory allocation error
     bool invalid_size = N < 0 || K < 0 || lda < A_row || ldc < N;
     if(invalid_size || !N)

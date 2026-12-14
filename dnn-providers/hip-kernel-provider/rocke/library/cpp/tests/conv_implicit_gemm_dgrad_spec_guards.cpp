@@ -10,10 +10,10 @@
  * CI checks the parity configs of conv_implicit_gemm_dgrad_emit with the
  * Python engine only (the canonical golden), so without this test the C++
  * verdicts on these specs run in no CI lane. It takes the specs from the C
- * parity emitter itself (configs 71..92), so the two cannot drift, and checks
- * that rocke_dgrad_conv_is_valid_spec gives the verdict and the reason text
- * Python's is_valid_dgrad_spec gives, that an accepted spec builds and lowers,
- * and that the builder refuses a rejected one.
+ * parity emitter itself (configs 71..77 and 92..106), so the two cannot
+ * drift, and checks that rocke_dgrad_conv_is_valid_spec gives the verdict and
+ * the reason text Python's is_valid_dgrad_spec gives, that an accepted spec
+ * builds and lowers, and that the builder refuses a rejected one.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -144,57 +144,57 @@ int main()
         {77,
          "dgrad does not implement chiplet_swizzle (the builder has no such path; the flag "
          "would be silently ignored)"},
-        /* 78..86: accepted (dtl, chiplet, pgr, A row pad 16, tile_k 128, patch
+        /* 92..100: accepted (dtl, chiplet, pgr, A row pad 16, tile_k 128, patch
          * split-K, the zero-residue fill shape) */
-        {78, nullptr},
-        {79, nullptr},
-        {80, nullptr},
-        {81, nullptr},
-        {82, nullptr},
-        {83, nullptr},
-        {84, nullptr},
-        {85, nullptr},
-        {86, nullptr},
-        {87, "dtl is built on the K-outer patch GEMM only"},
-        {88, "prefetch_global_regs needs the uniform_k_decode loop"},
-        {89, "patch with split_k > 1 needs the cshuffle epilogue"},
-        {90,
+        {92, nullptr},
+        {93, nullptr},
+        {94, nullptr},
+        {95, nullptr},
+        {96, nullptr},
+        {97, nullptr},
+        {98, nullptr},
+        {99, nullptr},
+        {100, nullptr},
+        {101, "dtl is built on the K-outer patch GEMM only"},
+        {102, "prefetch_global_regs needs the uniform_k_decode loop"},
+        {103, "patch with split_k > 1 needs the cshuffle epilogue"},
+        {104,
          "dgrad does not implement chiplet_swizzle (the builder has no such path; the flag "
          "would be silently ignored)"},
         /* is_valid_dgrad_spec checks pgr before dtl (validate() the reverse) */
-        {91, "prefetch_global_regs needs the uniform_k_decode loop"},
-        /* 92: accepted (dtl at tile_k 32, 4 chunks per A row) */
-        {92, nullptr},
+        {105, "prefetch_global_regs needs the uniform_k_decode loop"},
+        /* 106: accepted (dtl at tile_k 32, 4 chunks per A row) */
+        {106, nullptr},
     };
     for(const Case& c : cases)
         run(c);
 
     /* dtl: the 16-byte DMA only gfx950 encodes, and whole 16-byte chunks per
-     * dY row (K) and per W row (Y*X*C). Config 78 is the accepted dtl spec. */
+     * dY row (K) and per W row (Y*X*C). Config 92 is the accepted dtl spec. */
     run_mutated(
-        78,
+        92,
         "gfx942",
         [](rocke_dgrad_conv_spec_t*) {},
         "dtl: gfx942 has no 16-byte DRAM->LDS DMA (the dtl K loop is buffer_load_dwordx4 ... "
         "lds)",
         "dtl on gfx942");
     run_mutated(
-        78,
+        92,
         "gfx950",
         [](rocke_dgrad_conv_spec_t* sp) { sp->problem.K = 68; },
         "dtl: K and Y*X*C must be divisible by 8 (a 16-byte chunk may not cross a row)",
         "dtl with K % 8 != 0");
     run_mutated(
-        78,
+        92,
         "gfx950",
         [](rocke_dgrad_conv_spec_t* sp) { sp->problem.C = 65; },
         "dtl: K and Y*X*C must be divisible by 8 (a 16-byte chunk may not cross a row)",
         "dtl with Y*X*C % 8 != 0");
     /* pgr: more than 32 (ROCKE_CTL_MAX_VECS_PER_THREAD) carried loads per operand
-     * (config 81 is an accepted pgr spec; a one-wide dY vector and a tile of
+     * (config 95 is an accepted pgr spec; a one-wide dY vector and a tile of
      * twice the 32-load cap's rows). */
     run_mutated(
-        81,
+        95,
         "gfx950",
         [](rocke_dgrad_conv_spec_t* sp) {
             sp->has_vector_size_a = true;

@@ -1100,6 +1100,185 @@ TEST(TestSdpaRaggedFwdPlanBuilder, SeqLenPairIsAccepted)
     EXPECT_FALSE(accepts(makeBf16GateGraph(withAttrs(padded))));
 }
 
+// cu_seq_len_q/kv (and mixed per-side forms) require padding_mask == true and both sides having
+// a length tensor; ragged + cu_seq_len executes bit-for-bit identically to per-sequence seq_len_*.
+TEST(TestSdpaRaggedFwdPlanBuilder, CuSeqLenIsAcceptedAndExecutesIdenticalToSeqLen)
+{
+    constexpr int64_t CU_Q_UID = 70;
+    constexpr int64_t CU_KV_UID = 71;
+    const auto withCu = [&](bool paddingMask, bool cuQ, bool cuKv, bool seqQ, bool seqKv) {
+        auto graph = (seqQ || seqKv) ? withSeqLens(makeBf16GateGraph(), 1, seqQ, seqKv)
+                                     : makeBf16GateGraph().Release();
+        auto graphT = UnPackGraph(graph.data());
+        auto* attrs = graphT->nodes.front()->attributes.AsSdpaAttributes();
+        attrs->padding_mask = paddingMask;
+        const auto addCu = [&](int64_t uid) {
+            auto t = std::make_unique<TensorAttributesT>();
+            t->uid = uid;
+            t->data_type = DataType::INT32;
+            t->dims = {2, 1, 1, 1};
+            t->strides = {1, 1, 1, 1};
+            graphT->tensors.push_back(std::move(t));
+        };
+        if(cuQ)
+        {
+            addCu(CU_Q_UID);
+            attrs->cu_seq_len_q_tensor_uid = CU_Q_UID;
+        }
+        if(cuKv)
+        {
+            addCu(CU_KV_UID);
+            attrs->cu_seq_len_kv_tensor_uid = CU_KV_UID;
+        }
+        flatbuffers::FlatBufferBuilder fbb;
+        fbb.Finish(CreateGraph(fbb, graphT.get()));
+        return fbb.Release();
+    };
+
+    EXPECT_TRUE(accepts(withCu(true, true, true, false, false)));
+    EXPECT_TRUE(accepts(withCu(true, true, false, false, true)));
+    EXPECT_TRUE(accepts(withCu(true, false, true, true, false)));
+    EXPECT_FALSE(accepts(withCu(false, true, true, false, false)));
+    EXPECT_FALSE(accepts(withCu(true, true, false, false, false)));
+    EXPECT_FALSE(accepts(withCu(true, false, true, false, false)));
+    EXPECT_FALSE(accepts(withCu(true, true, false, true, true)));
+
+    // Execution parity (B=2, BF16) against per-sequence seq_len_q/kv.
+    using hipdnn_data_sdk::types::bfloat16;
+    const std::vector<int64_t> qDims = {2, 2, 4, 8};
+    const std::vector<int64_t> kvDims = {2, 2, 5, 8};
+    RaggedSdpaFwdGraphOptions opts;
+    opts.statsUid = STATS_UID;
+    opts.statsLayout = RaggedStatsLayout::PACKED;
+    opts.raggedOffsetStatsUid = RAGGED_OFFSET_STATS_UID;
+    const auto baseBuf = createRaggedSdpaFwdGraph(Q_UID,
+                                                  K_UID,
+                                                  V_UID,
+                                                  O_UID,
+                                                  RAGGED_OFFSET_Q_UID,
+                                                  RAGGED_OFFSET_KV_UID,
+                                                  2,
+                                                  qDims,
+                                                  kvDims,
+                                                  kvDims,
+                                                  qDims,
+                                                  DataType::BFLOAT16,
+                                                  opts);
+
+    const int64_t qSeqStride = int64_t{2} * int64_t{8};
+    const int64_t kvSeqStride = int64_t{2} * int64_t{8};
+    hipdnn_data_sdk::utilities::Tensor<int32_t> offQ({3, 1, 1, 1});
+    hipdnn_data_sdk::utilities::Tensor<int32_t> offKv({3, 1, 1, 1});
+    hipdnn_data_sdk::utilities::Tensor<int32_t> offLse({3, 1, 1, 1});
+    offQ.setHostValue(0, 0, 0, 0, 0);
+    offQ.setHostValue(4 * qSeqStride, 1, 0, 0, 0);
+    offQ.setHostValue(8 * qSeqStride, 2, 0, 0, 0);
+    offKv.setHostValue(0, 0, 0, 0, 0);
+    offKv.setHostValue(5 * kvSeqStride, 1, 0, 0, 0);
+    offKv.setHostValue(10 * kvSeqStride, 2, 0, 0, 0);
+    offLse.setHostValue(0, 0, 0, 0, 0);
+    offLse.setHostValue(4 * 2, 1, 0, 0, 0);
+    offLse.setHostValue(8 * 2, 2, 0, 0, 0);
+
+    hipdnn_data_sdk::utilities::Tensor<int32_t> seqQ({2, 1, 1, 1});
+    hipdnn_data_sdk::utilities::Tensor<int32_t> seqKv({2, 1, 1, 1});
+    seqQ.setHostValue(3, 0, 0, 0, 0);
+    seqQ.setHostValue(1, 1, 0, 0, 0);
+    seqKv.setHostValue(4, 0, 0, 0, 0);
+    seqKv.setHostValue(2, 1, 0, 0, 0);
+
+    hipdnn_data_sdk::utilities::Tensor<int32_t> cuQ({3, 1, 1, 1});
+    hipdnn_data_sdk::utilities::Tensor<int32_t> cuKv({3, 1, 1, 1});
+    cuQ.setHostValue(0, 0, 0, 0, 0);
+    cuQ.setHostValue(3, 1, 0, 0, 0);
+    cuQ.setHostValue(4, 2, 0, 0, 0);
+    cuKv.setHostValue(0, 0, 0, 0, 0);
+    cuKv.setHostValue(4, 1, 0, 0, 0);
+    cuKv.setHostValue(6, 2, 0, 0, 0);
+
+    std::vector<bfloat16> qData(static_cast<size_t>(8 * qSeqStride));
+    std::vector<bfloat16> kData(static_cast<size_t>(10 * kvSeqStride));
+    std::vector<bfloat16> vData(static_cast<size_t>(10 * kvSeqStride));
+    for(size_t i = 0; i < qData.size(); ++i)
+    {
+        qData[i] = static_cast<bfloat16>(0.1F * static_cast<float>(static_cast<int>(i % 7) - 3));
+    }
+    for(size_t i = 0; i < kData.size(); ++i)
+    {
+        kData[i] = static_cast<bfloat16>(0.1F * static_cast<float>(static_cast<int>(i % 5) - 2));
+        vData[i] = static_cast<bfloat16>(0.1F * static_cast<float>(static_cast<int>(i % 11) - 5));
+    }
+
+    const auto runCase = [&](bool useCuQ, bool useCuKv) {
+        auto graphT = UnPackGraph(baseBuf.GetBufferPointer());
+        auto* attrs = graphT->nodes.front()->attributes.AsSdpaAttributes();
+        attrs->padding_mask = true;
+        const auto addLen = [&](int64_t uid, int64_t bDim) {
+            auto t = std::make_unique<TensorAttributesT>();
+            t->uid = uid;
+            t->data_type = DataType::INT32;
+            t->dims = {bDim, 1, 1, 1};
+            t->strides = {1, 1, 1, 1};
+            graphT->tensors.push_back(std::move(t));
+        };
+        if(useCuQ)
+        {
+            addLen(CU_Q_UID, 3);
+            attrs->cu_seq_len_q_tensor_uid = CU_Q_UID;
+        }
+        else
+        {
+            addLen(SEQ_LEN_Q_UID, 2);
+            attrs->seq_len_q_tensor_uid = SEQ_LEN_Q_UID;
+        }
+        if(useCuKv)
+        {
+            addLen(CU_KV_UID, 3);
+            attrs->cu_seq_len_kv_tensor_uid = CU_KV_UID;
+        }
+        else
+        {
+            addLen(SEQ_LEN_KV_UID, 2);
+            attrs->seq_len_kv_tensor_uid = SEQ_LEN_KV_UID;
+        }
+        flatbuffers::FlatBufferBuilder fbb;
+        fbb.Finish(CreateGraph(fbb, graphT.get()));
+        const auto buf = fbb.Release();
+        const GraphWrapper wrapper(buf.data(), buf.size());
+        const SdpaRaggedFwdPlanBuilder builder;
+        EXPECT_TRUE(builder.isApplicable(wrapper.getNode(0), wrapper.getTensorMap()));
+        auto plan = builder.buildNodePlan(wrapper, wrapper.getNode(0));
+
+        std::vector<bfloat16> oData(qData.size(), static_cast<bfloat16>(0.0F));
+        std::vector<float> lseData(16, 0.0F);
+        const std::unordered_map<int64_t, void*> pack = {
+            {Q_UID, qData.data()},
+            {K_UID, kData.data()},
+            {V_UID, vData.data()},
+            {O_UID, oData.data()},
+            {STATS_UID, lseData.data()},
+            {RAGGED_OFFSET_Q_UID, offQ.memory().hostData()},
+            {RAGGED_OFFSET_KV_UID, offKv.memory().hostData()},
+            {RAGGED_OFFSET_STATS_UID, offLse.memory().hostData()},
+            {useCuQ ? CU_Q_UID : SEQ_LEN_Q_UID,
+             useCuQ ? cuQ.memory().hostData() : seqQ.memory().hostData()},
+            {useCuKv ? CU_KV_UID : SEQ_LEN_KV_UID,
+             useCuKv ? cuKv.memory().hostData() : seqKv.memory().hostData()},
+        };
+        plan->execute(pack);
+        return std::make_pair(oData, lseData);
+    };
+
+    const auto refOut = runCase(false, false);
+    for(const auto [cuQFlag, cuKvFlag] :
+        {std::pair{true, true}, std::pair{true, false}, std::pair{false, true}})
+    {
+        const auto got = runCase(cuQFlag, cuKvFlag);
+        EXPECT_EQ(got.first, refOut.first) << "cuQ=" << cuQFlag << " cuKv=" << cuKvFlag;
+        EXPECT_EQ(got.second, refOut.second) << "cuQ=" << cuQFlag << " cuKv=" << cuKvFlag;
+    }
+}
+
 // The native plan still declines ragged Max and Sum_exp even with seq_len: the executor serves
 // them through the dense rewrite.
 TEST(TestSdpaRaggedFwdPlanBuilder, MaxAndSumExpStayDeclinedWithSeqLen)

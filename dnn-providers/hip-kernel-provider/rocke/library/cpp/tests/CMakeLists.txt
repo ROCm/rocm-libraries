@@ -85,7 +85,7 @@ set_property(GLOBAL APPEND PROPERTY ROCKE_INSTALL_TEST_TARGETS
              rocke_conv_direct_pp_mfma_host)
 
 # Implicit-GEMM dgrad gates of the gfx950 knobs (dtl, prefetch_global_regs,
-# chiplet_swizzle on the patch GEMM; parity configs 78..91 of
+# chiplet_swizzle on the patch GEMM; parity configs 71..77 and 92..106 of
 # conv_implicit_gemm_dgrad_emit, whose spec table it compiles in): the C++
 # verdicts and reasons against Python's.
 add_executable(rocke_conv_implicit_gemm_dgrad_spec_guards conv_implicit_gemm_dgrad_spec_guards.cpp)

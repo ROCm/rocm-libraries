@@ -1246,7 +1246,9 @@ def _spec(idx: int):
         return _split_k_cshuffle_spec(idx)
     if 71 <= idx <= 77:
         return _ukd_patch_knob_spec(idx)
-    if 78 <= idx <= 92:
+    if 78 <= idx <= 91:
+        return _reg_knob_spec(idx)
+    if 92 <= idx <= 106:
         return _gfx950_knob_spec(idx)
 
     raise SystemExit(f"unknown config index {idx}")
@@ -1472,6 +1474,150 @@ def _ukd_patch_knob_spec(idx: int):
     return DgradConvSpec(**base), "gfx950"
 
 
+# Register-reduction knobs (lds_frag_window, stage_ab_sequential).
+# Keep in lockstep with make_cfg_reg_knobs() in conv_implicit_gemm_dgrad_emit.c.
+#   78: gfx950 bf16 compv3/cshuffle kouter + ukd + lfw=1 + seqab
+#   79: gfx950 fp16 plain loop + lfw=2
+#   80: gfx950 fp16 plain loop + seqab
+#   81: must reject: lfw == k_atoms
+#   82: must reject: lfw on wave32 (gfx1250)
+#   83: must reject: seqab with tap_outer_k
+#   84: must reject: seqab with dy_halo
+#   85: gfx942 bf16 M-outer ukd + lfw=1 + seqab (32x32x8 atom, tile_k=32)
+#   86: gfx950 fp16 tap_outer_k + lfw=1
+#   87: must reject: pipeline='wavelet' with lfw=1
+#   88: must reject: pipeline='wavelet' with seqab
+#   89: must reject: wave32 WMMA with seqab
+#   90: must reject: lds_frag_window < 0
+#   91: must reject: async_dma with seqab
+def _reg_knob_spec(idx: int):
+    if idx == 78:
+        p = _cp(N=2, Hi=16, Wi=16, C=32, K=64, Y=3, X=3, sH=2, sW=2, pH=1, pW=1)
+        return (
+            DgradConvSpec(
+                problem=p,
+                data=ConvDataSpec("bf16", "bf16", "bf16"),
+                tile_m=128,
+                tile_n=128,
+                tile_k=64,
+                warp_m=1,
+                warp_n=4,
+                warp_tile_m=32,
+                warp_tile_n=32,
+                warp_tile_k=16,
+                pipeline="compv3",
+                epilogue="cshuffle",
+                lds_k_outer=True,
+                vector_size_a=8,
+                vector_size_b=8,
+                vector_size_c=8,
+                uniform_k_decode=True,
+                lds_frag_window=1,
+                stage_ab_sequential=True,
+            ),
+            "gfx950",
+        )
+    p = _cp(N=2, Hi=16, Wi=16, C=64, K=64, Y=3, X=3, pH=1, pW=1)
+    base = dict(
+        problem=p,
+        tile_m=64,
+        tile_n=64,
+        tile_k=64,
+        warp_m=2,
+        warp_n=2,
+        warp_tile_m=32,
+        warp_tile_n=32,
+        warp_tile_k=16,
+        pipeline="mem",
+        epilogue="default",
+    )
+    if idx == 79:
+        base["lds_frag_window"] = 2
+        return DgradConvSpec(**base), "gfx950"
+    if idx == 80:
+        base["stage_ab_sequential"] = True
+        return DgradConvSpec(**base), "gfx950"
+    if idx == 81:
+        base["lds_frag_window"] = 4
+        return DgradConvSpec(**base), "gfx950"
+    if idx == 82:
+        base.update(
+            warp_tile_m=16,
+            warp_tile_n=16,
+            warp_tile_k=32,
+            wave_size=32,
+            lds_frag_window=1,
+        )
+        return DgradConvSpec(**base), "gfx1250"
+    if idx == 83:
+        base.update(tap_outer_k=True, stage_ab_sequential=True)
+        return DgradConvSpec(**base), "gfx950"
+    if idx == 84:
+        base.update(
+            tap_outer_k=True,
+            dy_halo=1,
+            halo_max_wo=16,
+            stage_ab_sequential=True,
+        )
+        return DgradConvSpec(**base), "gfx950"
+    if idx == 85:
+        # gfx942 arch-general coverage: ukd + lfw=1 + seqab (32x32x8 atom, tile_k=32)
+        base.update(
+            data=ConvDataSpec("bf16", "bf16", "bf16"),
+            tile_k=32,
+            warp_tile_k=8,
+            uniform_k_decode=True,
+            lds_frag_window=1,
+            stage_ab_sequential=True,
+        )
+        return DgradConvSpec(**base), "gfx942"
+    if idx == 86:
+        # tap_outer_k + lds_frag_window=1 on gfx950
+        base.update(tap_outer_k=True, lds_frag_window=1)
+        return DgradConvSpec(**base), "gfx950"
+    if idx == 87:
+        # must reject: pipeline='wavelet' with lds_frag_window=1
+        base.update(
+            warp_tile_m=16,
+            warp_tile_n=16,
+            warp_tile_k=32,
+            wave_size=32,
+            pipeline="wavelet",
+            lds_frag_window=1,
+        )
+        return DgradConvSpec(**base), "gfx1250"
+    if idx == 88:
+        # must reject: pipeline='wavelet' with stage_ab_sequential=True
+        base.update(
+            warp_tile_m=16,
+            warp_tile_n=16,
+            warp_tile_k=32,
+            wave_size=32,
+            pipeline="wavelet",
+            stage_ab_sequential=True,
+        )
+        return DgradConvSpec(**base), "gfx1250"
+    if idx == 89:
+        # must reject: wave32 WMMA with stage_ab_sequential=True
+        base.update(
+            warp_tile_m=16,
+            warp_tile_n=16,
+            warp_tile_k=32,
+            wave_size=32,
+            stage_ab_sequential=True,
+        )
+        return DgradConvSpec(**base), "gfx1250"
+    if idx == 90:
+        # must reject: negative lds_frag_window
+        base.update(lds_frag_window=-1)
+        return DgradConvSpec(**base), "gfx950"
+    if idx == 91:
+        # must reject: async_dma with stage_ab_sequential=True
+        base.update(async_dma=True, stage_ab_sequential=True)
+        return DgradConvSpec(**base), "gfx950"
+    raise SystemExit(f"unknown config index {idx}")
+
+
 # gfx950 dgrad knobs: the DMA-staged two-stage K loop (dtl), the
 # register-prefetch uniform_k_decode loop (prefetch_global_regs), the
 # XCD-grouped tile order on the patch GEMM (chiplet_swizzle), the 16-element A
@@ -1479,26 +1625,26 @@ def _ukd_patch_knob_spec(idx: int):
 # epilogue, and the run-time zero-residue fill (1x1 stride-2 shapes). 16x16x32
 # atom, cshuffle, K-outer B, 8-wide vectors unless noted. Patch problem: N=1
 # 16x16 C=K=64 2x2 stride 2. Keep in lockstep with make_cfg_gfx950_knobs() in
-# conv_implicit_gemm_dgrad_emit.c. Configs 78-92.
-#   78: fp16 patch + dtl + chiplet, 128x128x64, 2x2 warps, mem
-#   79: bf16 patch + dtl + chiplet, 32x64x128 (tile_k 128), 2x2 warps, mem
-#   80: fp16 patch + chiplet, uniform_k_decode, 64x128x64, 4x2 warps, compv4
-#   81: bf16 patch + chiplet + pgr + lds_k_pad 16, uniform_k_decode,
+# conv_implicit_gemm_dgrad_emit.c. Configs 92-106.
+#   92: fp16 patch + dtl + chiplet, 128x128x64, 2x2 warps, mem
+#   93: bf16 patch + dtl + chiplet, 32x64x128 (tile_k 128), 2x2 warps, mem
+#   94: fp16 patch + chiplet, uniform_k_decode, 64x128x64, 4x2 warps, compv4
+#   95: bf16 patch + chiplet + pgr + lds_k_pad 16, uniform_k_decode,
 #       128x128x64, 2x2 warps, mem
-#   82: fp16 patch + pgr + lds_k_pad 16, uniform_k_decode, 32x64x128, mem
-#   83: bf16 grouped (groups=2) 3x3 stride 2 + pgr + lds_k_pad 16,
+#   96: fp16 patch + pgr + lds_k_pad 16, uniform_k_decode, 32x64x128, mem
+#   97: bf16 grouped (groups=2) 3x3 stride 2 + pgr + lds_k_pad 16,
 #       uniform_k_decode, 128x128x64, 2x4 warps, 32x32x16 atom, compv3
-#   84: fp16 3x3 stride 1 + pgr, uniform_k_decode, M-outer B, default
+#   98: fp16 3x3 stride 1 + pgr, uniform_k_decode, M-outer B, default
 #       epilogue, 64x64x64, 32x32x16 atom
-#   85: fp16 patch, split_k=2 (atomic dX through the patch columns)
-#   86: bf16 1x1 stride 2 (the zero-residue fill shape), K=96 (the peeled
+#   99: fp16 patch, split_k=2 (atomic dX through the patch columns)
+#   100: bf16 1x1 stride 2 (the zero-residue fill shape), K=96 (the peeled
 #       uniform_k_decode tail), 64x64x64, mem
-#   87: dtl without patch: rejected by both engines
-#   88: pgr without uniform_k_decode: rejected by both engines
-#   89: patch split_k=2 with the default epilogue: rejected by both engines
-#   90: chiplet_swizzle without patch: rejected by both engines
-#   91: dtl with pgr: rejected by both engines
-#   92: fp16 patch + dtl + chiplet, 64x64x32 (tile_k 32: 4 chunks per A row, so
+#   101: dtl without patch: rejected by both engines
+#   102: pgr without uniform_k_decode: rejected by both engines
+#   103: patch split_k=2 with the default epilogue: rejected by both engines
+#   104: chiplet_swizzle without patch: rejected by both engines
+#   105: dtl with pgr: rejected by both engines
+#   106: fp16 patch + dtl + chiplet, 64x64x32 (tile_k 32: 4 chunks per A row, so
 #       the A swizzle mask is r & 3), 2x2 warps, mem
 _PATCH_P = dict(N=1, Hi=16, Wi=16, C=64, K=64, Y=2, X=2, sH=2, sW=2)
 _BF16 = ConvDataSpec("bf16", "bf16", "bf16")
@@ -1526,25 +1672,25 @@ def _gfx950_knob_spec(idx: int):
     )
     dtl = dict(uniform_k_decode=False, chiplet_swizzle=True, dtl=True)
     kw = {
-        78: dtl,
-        79: dict(dtl, data=_BF16, tile_m=32, tile_n=64, tile_k=128),
-        80: dict(
+        92: dtl,
+        93: dict(dtl, data=_BF16, tile_m=32, tile_n=64, tile_k=128),
+        94: dict(
             tile_m=64, tile_n=128, warp_m=4, pipeline="compv4", chiplet_swizzle=True
         ),
-        81: dict(
+        95: dict(
             data=_BF16,
             chiplet_swizzle=True,
             prefetch_global_regs=True,
             lds_k_pad=16,
         ),
-        82: dict(
+        96: dict(
             tile_m=32,
             tile_n=64,
             tile_k=128,
             prefetch_global_regs=True,
             lds_k_pad=16,
         ),
-        83: dict(
+        97: dict(
             problem=_cp(
                 N=1,
                 Hi=16,
@@ -1569,7 +1715,7 @@ def _gfx950_knob_spec(idx: int):
             prefetch_global_regs=True,
             lds_k_pad=16,
         ),
-        84: dict(
+        98: dict(
             problem=_cp(N=2, Hi=16, Wi=16, C=64, K=64, Y=3, X=3, pH=1, pW=1),
             tile_m=64,
             tile_n=64,
@@ -1582,28 +1728,28 @@ def _gfx950_knob_spec(idx: int):
             patch=False,
             prefetch_global_regs=True,
         ),
-        85: dict(split_k=2, uniform_k_decode=False),
-        86: dict(
+        99: dict(split_k=2, uniform_k_decode=False),
+        100: dict(
             problem=_cp(N=2, Hi=16, Wi=16, C=64, K=96, Y=1, X=1, sH=2, sW=2),
             data=_BF16,
             tile_m=64,
             tile_n=64,
             patch=False,
         ),
-        87: dict(dtl, patch=False),
-        88: dict(uniform_k_decode=False, prefetch_global_regs=True),
-        89: dict(
+        101: dict(dtl, patch=False),
+        102: dict(uniform_k_decode=False, prefetch_global_regs=True),
+        103: dict(
             split_k=2, uniform_k_decode=False, epilogue="default", vector_size_c=None
         ),
-        90: dict(
+        104: dict(
             problem=_cp(
                 N=2, Hi=16, Wi=16, C=64, K=64, Y=3, X=3, sH=2, sW=2, pH=1, pW=1
             ),
             patch=False,
             chiplet_swizzle=True,
         ),
-        91: dict(dtl, prefetch_global_regs=True),
-        92: dict(dtl, tile_m=64, tile_n=64, tile_k=32),
+        105: dict(dtl, prefetch_global_regs=True),
+        106: dict(dtl, tile_m=64, tile_n=64, tile_k=32),
     }[idx]
     base.update(kw)
     return DgradConvSpec(**base), "gfx950"
