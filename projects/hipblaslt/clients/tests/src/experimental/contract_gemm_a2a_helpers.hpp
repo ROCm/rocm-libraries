@@ -148,11 +148,11 @@ namespace gemm_a2a_test
                 ptrs.size() * sizeof(void*));
         }
 
-        hipblasStatus_t setGatherBuffer(uintptr_t address)
+        hipblasStatus_t setStagingBuffer(uintptr_t address)
         {
             void* buffer = reinterpret_cast<void*>(address);
             return hipblasLtExperimentalFusionSetAttribute(
-                fused, HIPBLASLT_EXPERIMENTAL_FUSION_A2A_GATHER_BUFFER, &buffer, sizeof(buffer));
+                fused, HIPBLASLT_EXPERIMENTAL_FUSION_A2A_STAGING_BUFFER, &buffer, sizeof(buffer));
         }
 
         hipblasLtExperimentalFusionDescriptor_t fused = nullptr;
@@ -481,10 +481,10 @@ namespace gemm_a2a_test
                 ptrs.size() * sizeof(void*));
         }
 
-        hipblasStatus_t setGatherBuffer(void* buffer)
+        hipblasStatus_t setStagingBuffer(void* buffer)
         {
             return hipblasLtExperimentalFusionSetAttribute(
-                prologue, HIPBLASLT_EXPERIMENTAL_FUSION_A2A_GATHER_BUFFER, &buffer, sizeof(buffer));
+                prologue, HIPBLASLT_EXPERIMENTAL_FUSION_A2A_STAGING_BUFFER, &buffer, sizeof(buffer));
         }
 
         hipblasStatus_t setQueues(const std::vector<hipblasLtExperimentalSdmaQueue_t>& queues)
@@ -513,7 +513,7 @@ namespace gemm_a2a_test
                                void* gather = reinterpret_cast<void*>(0x200000))
         {
             ASSERT_EQ(setPeerBPtrs({b}), HIPBLAS_STATUS_SUCCESS);
-            ASSERT_EQ(setGatherBuffer(gather), HIPBLAS_STATUS_SUCCESS);
+            ASSERT_EQ(setStagingBuffer(gather), HIPBLAS_STATUS_SUCCESS);
             ASSERT_EQ(setQueues({fakeQueue(0x2000)}), HIPBLAS_STATUS_SUCCESS);
             ASSERT_EQ(attach(HIPBLASLT_EXPERIMENTAL_MATMUL_DESC_FUSED_PROLOGUE, prologue),
                       HIPBLAS_STATUS_SUCCESS);

@@ -32,7 +32,7 @@ permissions:
 env:
   # The one place the bindings' ROCm is pinned. Bump it deliberately, and switch to
   # --latest-release once TheRock#9530 is fixed.
-  HIPBLASLT_PY_ROCM_VERSION: "10.3.0a20261116"
+  HIPBLASLT_PY_ROCM_VERSION: "10.4.0a20261207"
   PYTHONDONTWRITEBYTECODE: "1"
 
 jobs:

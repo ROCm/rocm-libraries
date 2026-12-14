@@ -906,17 +906,20 @@ namespace level2
             handle, descr, alpha, A, x, beta, y, stage, bytes, bytes ? dbuf.ptr : nullptr, nullptr);
     }
 
-    // Runs the analysis and compute stages of rocsparse_v2_spmv.
+    // Runs the analysis and, unless `compute` is false, the compute stage of rocsparse_v2_spmv.
     inline void run_v2_spmv(rocsparse_handle      handle,
                             rocsparse_spmv_descr  descr,
                             rocsparse_spmat_descr A,
                             rocsparse_dnvec_descr x,
                             rocsparse_dnvec_descr y,
                             const void*           alpha,
-                            const void*           beta)
+                            const void*           beta,
+                            bool                  compute = true)
     {
         for(const auto stage : {rocsparse_v2_spmv_stage_analysis, rocsparse_v2_spmv_stage_compute})
         {
+            if(stage == rocsparse_v2_spmv_stage_compute && !compute)
+                break;
             ASSERT_EQ(run_v2_spmv_stage(handle, descr, A, x, y, alpha, beta, stage),
                       rocsparse_status_success);
         }

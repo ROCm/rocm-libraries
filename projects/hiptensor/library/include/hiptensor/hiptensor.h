@@ -328,9 +328,9 @@ HIPTENSOR_EXPORT hiptensorStatus_t
 //! including the intermediate `A * B` of a trinary contraction, is too large for the Composable
 //! Kernel backend (the default; see `HIPTENSOR_BACKEND`) to address: its elements, from the lowest
 //! to the highest addressed by its lengths and strides, span 2^31 bytes or more (for complex
-//! types, per real or imaginary part), or, for an `HIPTENSOR_R_64F` permutation, elementwise
-//! binary or trinary operation, or reduction whose output keeps the rank of `A`, with an input
-//! laid out differently from the output, 2^29 bytes or more.
+//! types, per real or imaginary part), or, for an `HIPTENSOR_R_64F` permutation, or elementwise
+//! binary or trinary operation, with an input laid out differently from the output, 2^29 bytes
+//! or more.
 //! @retval `HIPTENSOR_STATUS_NOT_INITIALIZED` When `handle`, `plan`, `desc` or `pref` is null.
 //! @retval `HIPTENSOR_STATUS_INSUFFICIENT_WORKSPACE` When the provided workspace is too small.
 //! @retval `HIPTENSOR_STATUS_INVALID_VALUE` When input data is invalid (typically user error).
@@ -646,6 +646,12 @@ HIPTENSOR_EXPORT hiptensorStatus_t
                                        hipStream_t             stream);
 
 //! @brief Creates a hiptensorOperatorDescriptor_t object that encodes a tensor reduction of the form \f$ D = alpha * opReduce(opA(A)) + beta * opC(C) \f$.
+//!
+//! @details The modes of A that C doesn't carry are reduced. The following restrictions apply:
+//!   - \f$C\f$ must carry a subset of \f$A\f$'s modes, in any order; a mode of \f$C\f$ missing from \f$A\f$ is rejected with `HIPTENSOR_STATUS_NOT_SUPPORTED`.
+//!   - A mode shared by \f$A\f$ and \f$C\f$ must have the same extent in both, otherwise the operation is rejected with `HIPTENSOR_STATUS_INVALID_VALUE`.
+//!   - Each mode can appear at most once in each tensor, otherwise the operation is rejected with `HIPTENSOR_STATUS_NOT_SUPPORTED`.
+//!   - `descD` and `modeD` must match `descC` and `modeC` (data type, extents, strides and modes), otherwise the operation is rejected with `HIPTENSOR_STATUS_NOT_SUPPORTED`.
 //!
 //! @param[in] handle Opaque handle holding hipTensor's library context.
 //! @param[out] desc This opaque struct gets allocated and filled with the information that encodes the requested tensor reduction operation.

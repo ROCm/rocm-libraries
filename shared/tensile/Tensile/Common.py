@@ -424,7 +424,7 @@ def isStubOnlyArchitecture(architecture: str) -> bool:
 # Translate GPU targets to filter filenames in Tensile_LOGIC directory
 architectureMap = {
   'all':'_', STUB_GFX_TARGET:'none', 'fallback':'hip',
-  'gfx803':'r9nano', 'gfx900':'vega10', 'gfx900:xnack-':'vega10', 'gfx90c':'vega10',
+  'gfx803':'r9nano', 'gfx900':'vega10', 'gfx900:xnack-':'vega10', 'gfx90c':'gfx90c',
   'gfx906':'vega20', 'gfx906:xnack+':'vega20', 'gfx906:xnack-':'vega20',
   'gfx908':'arcturus','gfx908:xnack+':'arcturus', 'gfx908:xnack-':'arcturus',
   'gfx90a':'aldebaran', 'gfx90a:xnack+':'aldebaran', 'gfx90a:xnack-':'aldebaran',
@@ -2510,7 +2510,7 @@ def asmCapsProbeIsas(architecture: str) -> Optional[Set[IsaVersion]]:
 
   Kernels are only generated for ISAs of the logic files that are loaded, which are
   selected by logic name, so the set covers each requested ISA, every ISA sharing a
-  logic name with one (for example gfx900 for gfx90c), and (0,0,0) for source kernels.
+  logic name with one, and (0,0,0) for source kernels.
   """
   if not architecture:
     return None
