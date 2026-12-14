@@ -178,63 +178,57 @@ def _strides4(t, thd: bool) -> tuple[int, int, int, int]:
     return tuple(int(x) for x in t.stride())
 
 
+def cell_spec(cell):
+    """The backward spec of ``cell``'s problem (``attention_spec_convert.census_to_spec``).
+
+    Value heads (``hv``), the padded batch and ``stage_vec`` are dropped: the
+    spec cannot state them, and :func:`request_for_cell` sets the first two
+    from the cell (``stage_vec`` is a kernel knob, not a request field).
+    """
+    from dataclasses import asdict
+
+    from benchmarks.common.attention_spec_convert import census_to_spec
+    from dispatch.attention_spec.spec import load_spec
+
+    core = replace(cell, hv=None, padded_q=None, padded_kv=None, stage_vec=8)
+    return load_spec(census_to_spec(asdict(core)))
+
+
 def band_fields(cell) -> dict:
-    """Request band fields of a census mask (``swa``: bottom-right window)."""
-    if cell.mask == "none":
-        return {}
-    if cell.mask == "causal_tl":
-        return {"causal": True}
-    if cell.mask == "causal_br":
-        return {"causal_bottom_right": True}
-    if cell.mask == "swa":
-        # key j attends query i iff 0 <= (i + s_kv - s_q) - j < window
-        return {
-            "left_bound": int(cell.window) - 1,
-            "right_bound": 0,
-            "bottom_right": True,
-        }
-    raise ValueError(f"unknown mask {cell.mask!r}")
+    """Request band fields of a census mask, as tailoring states them
+    (``dispatch.attention_spec.tailor_bwd.bwd_band_fields``)."""
+    from dispatch.attention_spec.tailor_bwd import bwd_band_fields
+
+    return bwd_band_fields(cell_spec(cell).mask)
 
 
 def request_for_cell(cell, tensors: Mapping[str, Any], *, scale: float):
-    """``AttnBwdRequest`` of ``cell`` over the given device tensors."""
-    from kernels.common.attention_bwd_plan import AttnBwdRequest
+    """``AttnBwdRequest`` of ``cell`` over the given device tensors.
+
+    The problem is the tailored request of the cell's spec
+    (``tailor_bwd.general_request``), the one ``rocke-attention-bench`` and
+    hipDNN's backward route build. What only the tensors know replaces the
+    spec's defaults: strides, base-pointer alignment, the THD offset dtype, and
+    the cell fields a spec cannot state (value heads, the padded batch).
+    """
+    from dispatch.attention_spec.tailor_bwd import general_request
 
     thd = cell.is_thd
-    strides = {
-        n: _strides4(tensors[n], thd)
-        for n in ("q", "k", "v", "o", "do", "dq", "dk", "dv")
+    names = ("q", "k", "v", "o", "do", "dq", "dk", "dv")
+    kw: dict[str, Any] = {
+        "strides": {n: _strides4(tensors[n], thd) for n in names},
+        "tensor_alignment": _alignment([tensors[n].data_ptr() for n in names]),
+        "scale": float(scale),
+        "h_v": cell.h_v,
     }
-    kw: dict[str, Any] = {}
     if thd:
-        b = len(cell.seqlens)
-        s_q, s_kv = max(cell.seqlens), max(cell.kv_lengths)
         kw.update(
-            layout="thd",
             ragged_offset_dtype=str(tensors["offsets_q"].dtype).replace("torch.", ""),
             ragged_offset_multiplier=1,
         )
-    else:
-        b, s_q, s_kv = cell.b, cell.sq, cell.skv
     if cell.padded_q is not None or cell.padded_kv is not None:
         kw.update(padding=True, has_seq_len_q=True, has_seq_len_kv=True)
-    ptrs = [tensors[n].data_ptr() for n in ("q", "k", "v", "o", "do", "dq", "dk", "dv")]
-    return AttnBwdRequest(
-        b=b,
-        h_q=cell.hq,
-        h_k=cell.hkv,
-        h_v=cell.h_v,
-        s_q=s_q,
-        s_kv=s_kv,
-        d_qk=cell.d,
-        d_v=cell.d,
-        dtype=cell.dtype,
-        strides=strides,
-        tensor_alignment=_alignment(ptrs),
-        scale=float(scale),
-        **band_fields(cell),
-        **kw,
-    )
+    return replace(general_request(cell_spec(cell)), **kw)
 
 
 # --------------------------------------------------------------------------- arm

@@ -120,7 +120,9 @@ def test_request_from_tensor_strides():
     req = ra.request_for_cell(bshd, _tensors(bshd), scale=0.1)
     assert req.strides["q"] == (1024 * 32 * 128, 128, 32 * 128, 1)
     assert req.strides["k"] == (1024 * 8 * 128, 128, 8 * 128, 1)
-    assert req.causal and req.layout == "dense" and req.tensor_alignment == 256
+    # top-left causal, stated as a band (tailoring never sets the deprecated booleans)
+    assert req.resolved_band() == (-1, 0, False)
+    assert req.layout == "dense" and req.tensor_alignment == 256
     thd = cells["d128_h32_kv8_thd_n8_t16384_causal_tl_bf16"]
     r2 = ra.request_for_cell(thd, _tensors(thd), scale=0.1)
     assert r2.layout == "thd" and r2.b == 8 and r2.s_q == max(thd.seqlens)
