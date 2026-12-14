@@ -78,3 +78,133 @@ def test_goldens_include_support_by_quoted_name():
         assert "rocke/rocke_py" not in text, golden.name
         for name in names:
             assert support_file(name), f"{golden.name}: {name}"
+
+
+_DRIVER_FLAGS = ["-std=c++17", "-Wall", "-Werror", "-fsanitize=address,undefined"]
+
+
+def _build_driver(tmp_path, body: str) -> str:
+    exe = shutil.which("g++")
+    if exe is None:
+        pytest.skip("g++ not available")
+    src = tmp_path / "driver.cpp"
+    src.write_text('#include "rocke_py_adapters.hpp"\n#include <cstdio>\n' + body)
+    out = tmp_path / "driver"
+    cmd = [exe, *_DRIVER_FLAGS, "-isystem", str(INCLUDE), "-I", str(PRELUDE.parent)]
+    p = subprocess.run(cmd + [str(src), "-o", str(out)], capture_output=True, text=True)
+    if p.returncode != 0 and "sanitize" in p.stderr:
+        pytest.skip("g++ has no sanitizer runtime")
+    assert p.returncode == 0, p.stderr
+    return str(out)
+
+
+def test_own_out_throwing_borrowed_getter_frees_only_the_array(tmp_path):
+    """Elements of a borrowed list (static / arena strings) are never freed: a
+    getter that throws part-way frees just the array and leaves *out alone."""
+    exe = _build_driver(
+        tmp_path,
+        """
+static const char* const kBorrowed[] = {"a", "b", "c"};
+int main()
+{
+    std::vector<int> v{0, 1, 2};
+    const char** out = nullptr;
+    try
+    {
+        py_adapt::own_out(v, &out, [](int i) -> const char* {
+            if(i == 2)
+                throw ckc::ValueError("boom");
+            return kBorrowed[i];
+        });
+        return 2;
+    }
+    catch(const ckc::Error&)
+    {
+    }
+    if(out != nullptr)
+        return 3;
+    /* success: every element is the borrowed pointer, the array is the caller's */
+    py_adapt::own_out(v, &out, [](int i) -> const char* { return kBorrowed[i]; });
+    const bool ok = out != nullptr && out[0] == kBorrowed[0] && out[2] == kBorrowed[2];
+    free(out);
+    return ok ? 0 : 4;
+}
+""",
+    )
+    p = subprocess.run([exe], capture_output=True, text=True)
+    assert p.returncode == 0, (p.returncode, p.stderr)
+
+
+def test_own_out_throwing_owned_getter_frees_strings_and_array(tmp_path):
+    """own_str elements are owned_cstr: the ones already built are freed with the
+    array when a later element throws (LeakSanitizer fails the run otherwise)."""
+    exe = _build_driver(
+        tmp_path,
+        """
+int main()
+{
+    std::vector<int> v{0, 1, 2, 3};
+    const char** out = nullptr;
+    try
+    {
+        py_adapt::own_out(v, &out, [](int i) {
+            if(i == 3)
+                throw ckc::ValueError("boom");
+            return py_adapt::own_str("owned string");
+        });
+        return 2;
+    }
+    catch(const ckc::Error&)
+    {
+    }
+    if(out != nullptr)
+        return 3;
+    /* success: the caller frees each string and the array */
+    py_adapt::own_out(v, &out, [](int i) { return py_adapt::own_str(std::to_string(i)); });
+    bool ok = out != nullptr;
+    for(size_t k = 0; ok && k < v.size(); ++k)
+        ok = std::to_string(k) == out[k];
+    for(size_t k = 0; k < v.size(); ++k)
+        free((void*)out[k]);
+    free(out);
+    return ok ? 0 : 4;
+}
+""",
+    )
+    p = subprocess.run([exe], capture_output=True, text=True)
+    assert p.returncode == 0, (p.returncode, p.stderr)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "fp16\n",
+        "a\tb",
+        "x\x01y",
+        "it's\n",
+        "\x7f",
+        "\x85",
+        "a\x80\x9fb",
+        "back\\slash \r",
+        'say "hi" it\'s',
+        "plain_ascii",
+    ],
+)
+def test_prelude_repr_matches_python(tmp_path, text):
+    exe = _build_driver(
+        tmp_path,
+        """
+int main(int argc, char** argv)
+{
+    std::string s;
+    for(const char* h = argc > 1 ? argv[1] : ""; h[0] && h[1]; h += 2)
+        s += static_cast<char>(std::stoi(std::string(h, 2), nullptr, 16));
+    std::fputs(py::repr(s).c_str(), stdout);
+    return 0;
+}
+""",
+    )
+    arg = text.encode("utf-8").hex()
+    p = subprocess.run([exe, arg], capture_output=True, text=True)
+    assert p.returncode == 0, p.stderr
+    assert p.stdout == repr(text)

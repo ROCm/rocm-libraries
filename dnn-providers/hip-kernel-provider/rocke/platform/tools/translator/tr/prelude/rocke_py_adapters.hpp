@@ -14,6 +14,8 @@
 #define ROCKE_ROCKE_PY_ADAPTERS_HPP
 
 #include <array>
+#include <exception>
+#include <new>
 #include <vector>
 
 #include "rocke/arch_target.h"
@@ -48,25 +50,66 @@ inline thread_local bool g_builder_ready = false;
 
 inline void init_builder(rocke_ir_builder_t* b, const char* name)
 {
+    /* Mark the builder live BEFORE init: a failed init may already hold its arena
+     * and the sticky error, so kernel_entry's error path must reuse and report on
+     * it, not re-init it (which would clear the storage without freeing the arena;
+     * the caller frees the builder). */
+    g_builder_ready = true;
     if(rocke_ir_builder_init(b, name) != ROCKE_OK)
         throw ckc::OOMError("builder init failed");
-    g_builder_ready = true;
 }
 
 template <class Fn>
-rocke_kernel_def_t* kernel_entry(rocke_ir_builder_t* b, Fn&& fn)
+rocke_kernel_def_t* kernel_entry(rocke_ir_builder_t* b, Fn&& fn) noexcept
 {
+    if(b == nullptr)
+        return nullptr;
     g_builder_ready = false;
+    auto record_err = [&](rocke_status_t code, const char* msg) noexcept {
+        if(!g_builder_ready)
+        {
+            if(rocke_ir_builder_init(b, "rocke_invalid_spec") != ROCKE_OK)
+                return;
+            g_builder_ready = true;
+        }
+        rocke_i_set_err_msg(b, code, msg ? msg : "internal error");
+    };
     try
     {
         return fn();
     }
     catch(const ckc::Error& e)
     {
-        if(!g_builder_ready)
-            init_builder(b, "rocke_invalid_spec");
-        rocke_i_set_err_msg(b, e.code(), e.what());
+        record_err(e.code(), e.what());
         return nullptr;
+    }
+    catch(const std::bad_alloc&)
+    {
+        record_err(ROCKE_ERR_OOM, "out of memory");
+        return nullptr;
+    }
+    catch(const std::exception& e)
+    {
+        record_err(ROCKE_ERR_VALUE, e.what());
+        return nullptr;
+    }
+    catch(...)
+    {
+        record_err(ROCKE_ERR_VALUE, "unknown C++ exception");
+        return nullptr;
+    }
+}
+
+template <class R, class Fn>
+R no_throw(R fail, Fn&& fn) noexcept
+{
+    try
+    {
+        return fn();
+    }
+    catch(...)
+    {
+        return fail;
     }
 }
 
@@ -152,19 +195,38 @@ inline const rocke_param_opts_t* param_opts(const py::attrs& a, rocke_param_opts
 
 /* Host entries that report a Python raise as a return value plus a reason text. */
 template <class R, class Fn>
-R with_reason(char* reason, size_t cap, R fail, Fn&& fn)
+R with_reason(char* reason, size_t cap, R fail, Fn&& fn) noexcept
 {
+    auto write_reason = [&](const char* msg) noexcept {
+        if(reason != nullptr && cap > 0)
+        {
+            const char* text = msg ? msg : "internal error";
+            strncpy(reason, text, cap - 1);
+            reason[cap - 1] = '\0';
+        }
+    };
     try
     {
         return fn();
     }
     catch(const ckc::Error& e)
     {
-        if(reason != nullptr && cap > 0)
-        {
-            strncpy(reason, e.what(), cap - 1);
-            reason[cap - 1] = '\0';
-        }
+        write_reason(e.what());
+        return fail;
+    }
+    catch(const std::bad_alloc&)
+    {
+        write_reason("out of memory");
+        return fail;
+    }
+    catch(const std::exception& e)
+    {
+        write_reason(e.what());
+        return fail;
+    }
+    catch(...)
+    {
+        write_reason("unknown C++ exception");
         return fail;
     }
 }
@@ -172,8 +234,10 @@ R with_reason(char* reason, size_t cap, R fail, Fn&& fn)
 /* Entries that take the builder: a Python raise is recorded on the builder
  * (its sticky error) and the entry returns fail. */
 template <class R, class Fn>
-R on_builder(rocke_ir_builder_t* b, R fail, Fn&& fn)
+R on_builder(rocke_ir_builder_t* b, R fail, Fn&& fn) noexcept
 {
+    if(b == nullptr)
+        return fail;
     try
     {
         return fn();
@@ -183,19 +247,67 @@ R on_builder(rocke_ir_builder_t* b, R fail, Fn&& fn)
         rocke_i_set_err_msg(b, e.code(), e.what());
         return fail;
     }
+    catch(const std::bad_alloc&)
+    {
+        rocke_i_set_err_msg(b, ROCKE_ERR_OOM, "out of memory");
+        return fail;
+    }
+    catch(const std::exception& e)
+    {
+        rocke_i_set_err_msg(b, ROCKE_ERR_VALUE, e.what() ? e.what() : "internal error");
+        return fail;
+    }
+    catch(...)
+    {
+        rocke_i_set_err_msg(b, ROCKE_ERR_VALUE, "unknown C++ exception");
+        return fail;
+    }
 }
 
+/* A malloc'd string the caller of an owned list frees (see own_str). The tag lets
+ * own_out tell these apart from BORROWED elements (arena values, py::keep
+ * strings), which it must never free. */
+struct owned_cstr
+{
+    const char* p;
+    operator const char*() const
+    {
+        return p;
+    }
+};
+
 /* A returned list the caller owns: *out = malloc'd copy of get(x) for each x,
- * *n_out = its length; free(*out) when done. */
+ * *n_out = its length; free(*out) when done. If get() throws part-way, the array
+ * is freed and *out is left untouched (published only once every element exists).
+ * Elements are borrowed and left alone, except those get() returns as owned_cstr
+ * (own_str): the ones already built are freed too. */
 template <class T, class S, class Get>
 void own_out(const S& r, T** out, Get get)
 {
-    *out = (T*)malloc(sizeof(T) * (r.size() ? r.size() : 1));
-    if(*out == nullptr)
+    using Elem = std::remove_cv_t<std::remove_reference_t<decltype(get(*r.begin()))>>;
+    struct Guard
+    {
+        T* arr;
+        size_t n = 0;
+        ~Guard()
+        {
+            if(arr == nullptr)
+                return;
+            if constexpr(std::is_same<Elem, owned_cstr>::value)
+                for(size_t k = 0; k < n; ++k)
+                    free((void*)arr[k]);
+            free(arr);
+        }
+    } g{(T*)malloc(sizeof(T) * (r.size() ? r.size() : 1))};
+    if(g.arr == nullptr)
         throw ckc::OOMError("out of memory");
-    size_t i = 0;
     for(const auto& x : r)
-        (*out)[i++] = (T)get(x);
+    {
+        g.arr[g.n] = (T)get(x);
+        ++g.n;
+    }
+    *out = g.arr;
+    g.arr = nullptr;
 }
 
 /* A C helper that reports a Python raise through an err record {code, msg}:
@@ -216,19 +328,37 @@ R check_err(R r, const E& e)
 
 /* Host entries that return a Python str through (out, out_cap). */
 template <class Fn>
-rocke_status_t str_out(char* out, size_t cap, Fn&& fn)
+rocke_status_t str_out(char* out, size_t cap, Fn&& fn) noexcept
 {
+    auto clear_out = [&]() noexcept {
+        if(out != nullptr && cap > 0)
+            out[0] = '\0';
+    };
     try
     {
         const std::string s = fn();
         if(out == nullptr || s.size() + 1 > cap)
+        {
+            clear_out();
             return ROCKE_ERR_VALUE;
+        }
         memcpy(out, s.c_str(), s.size() + 1);
         return ROCKE_OK;
     }
     catch(const ckc::Error& e)
     {
+        clear_out();
         return e.code();
+    }
+    catch(const std::bad_alloc&)
+    {
+        clear_out();
+        return ROCKE_ERR_OOM;
+    }
+    catch(...)
+    {
+        clear_out();
+        return ROCKE_ERR_VALUE;
     }
 }
 
@@ -410,17 +540,18 @@ inline std::vector<const rocke_mma_op_t*> mma_enumerate(const rocke_mma_catalog_
                       m ? m : "builder error");
 }
 
-/* A string of an owned list: a malloc'd copy the caller frees. */
-inline const char* own_str(const std::string& s)
+/* A string of an owned list: a malloc'd copy the caller frees. Tagged owned_cstr
+ * (converts to const char*) so own_out frees it if a later element throws. */
+inline owned_cstr own_str(const std::string& s)
 {
     char* p = (char*)malloc(s.size() + 1);
     if(p == nullptr)
         throw ckc::OOMError("out of memory");
     memcpy(p, s.c_str(), s.size() + 1);
-    return p;
+    return owned_cstr{p};
 }
 
-inline const char* own_str(const char* s)
+inline owned_cstr own_str(const char* s)
 {
     return own_str(std::string(s ? s : ""));
 }
@@ -632,6 +763,8 @@ inline std::string kernel_name_join(const char* prefix,
                                     const std::vector<std::string>& parts,
                                     const py::dict<std::string, bool>& flags)
 {
+    if(prefix == nullptr)
+        throw ckc::ValueError("kernel_name_join: prefix is null");
     std::vector<const char*> p_ptrs;
     p_ptrs.reserve(parts.size());
     for(const auto& s : parts)
