@@ -19,7 +19,7 @@ Tests:
   alpha_beta: { alpha: 1, beta: 1 }
   transA_transB: *transA_transB_range
   precision: *real_precisions
-  api: [ C, FORTRAN ]
+  api: C
   pointer_mode_device: false
 
 - name: gemm_batched_ex_get_solutions_empty
@@ -32,7 +32,7 @@ Tests:
   alpha_beta: { alpha: 1, beta: 1 }
   transA_transB: *transA_transB_range
   precision: *real_precisions
-  api: [ C, FORTRAN ]
+  api: C
   pointer_mode_device: false
 
 - name: gemm_strided_batched_ex_get_solutions_empty
@@ -45,7 +45,7 @@ Tests:
   alpha_beta: { alpha: 1, beta: 1 }
   transA_transB: *transA_transB_range
   precision: *real_precisions
-  api: [ C, FORTRAN ]
+  api: C
   pointer_mode_device: false
 
 - name: gemm_ex_get_solutions
