@@ -93,9 +93,9 @@ test_categories:
       - "rocke_conv_direct_dw_dgrad_host"
       - "rocke_conv_direct_dgrad_pp_mfma_host"
       - "rocke_conv_implicit_gemm_spec_guards"
-      - "rocke_conv_implicit_gemm_dgrad_spec_guards"
       - "rocke_spec_refusal_guards"
       - "rocke_conv_direct_fwd_pp_mfma_host"
+      - "rocke_conv_direct_pp_mfma_host"
       - "rocke_conv_direct_fwd_flex_mfma_host"
       - "rocke_conv_direct_wgrad_refusals_host"
       - "rocke_mx_gemm_host"
@@ -131,6 +131,8 @@ test_categories:
       - "rocke_mx_scale_decode"
       - "rocke_dense_fp8_k128_hip"
       - "rocke_gemm_universal_spec_guards"
+      - "rocke_batchnorm2d_spec_guards"
+      - "rocke_welford_wave_prologue_geometry"
       - "rocke_value_names"
       - "rocke_buffer_rsrc_hip"
       - "rocke_attention_dense_spec"
@@ -184,6 +186,19 @@ test_categories:
       - "toolchain"
       - "generated-artifact"
 
+  native-standard:
+    description: "rocKE native host checks that start at the standard tier, not quick"
+    test_patterns:
+      - "rocke_gfx950_attention_dense_builder_host"
+      - "rocke_conv_implicit_gemm_dgrad_spec_guards"
+    labels:
+      - "standard"
+      - "comprehensive"
+      - "full"
+      - "host"
+      - "ckc"
+      - "hip-kernel-provider"
+
   python-standard:
     description: "rocKE Python checks that start at the standard tier, not quick"
     test_patterns:
@@ -199,6 +214,7 @@ test_categories:
       - "rocke_library_conv_tf32_lowering_pytest"
       - "rocke_library_conv_fwd_aot_packaging_pytest"
       - "rocke_library_attention_cpu_pytest"
+      - "rocke_library_gfx950_dense_builder_pytest"
       # Not registered on Windows (see rocke/library/tests/ctest_lists.cmake); the
       # parser ignores a listed name that has no registered test.
       - "rocke_library_attention_bwd_cpu_pytest"
@@ -263,6 +279,7 @@ test_categories:
       - "rocke_library_gpu_pytest"
       - "rocke_library_attention_gpu_pytest"
       - "rocke_library_attention_bias_gpu_pytest"
+      - "rocke_library_attention_bwd_gpu_pytest"
       - "rocke_oracle_free_pytest"
     labels:
       - "standard"
@@ -356,6 +373,14 @@ test_categories:
       - "rocke_library_attention_biased_mixes_gpu_pytest"
       # GPU; the fp32/tf32 direct-conv sweep sampler (its fixed cases run in standard).
       - "rocke_library_conv_sweep_gpu_pytest"
+      # GPU; the gfx950 WIP-cell numeric check against the reference.
+      - "rocke_library_conv_gfx950_wip_gpu_pytest"
       # GPU; the conv dgrad sweep's full sample (the first candidates of each
       # pipeline and epilogue class run in standard).
       - "rocke_library_conv_dgrad_sweep_gpu_pytest"
+      # Not registered on Windows. Attention backward exhaustive and tuning checks
+      # (the shipped behaviour runs in standard): whole files on the CPU, the
+      # exhaustive cases of aux and mirror, and the GPU's exhaustive device cases.
+      - "rocke_library_attention_bwd_comprehensive_pytest"
+      - "rocke_library_attention_bwd_exhaustive_pytest"
+      - "rocke_library_attention_bwd_gpu_exhaustive_pytest"

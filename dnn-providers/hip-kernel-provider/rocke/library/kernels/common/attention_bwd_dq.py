@@ -73,7 +73,7 @@ from rocke.helpers.attention_band import AttnRuntimeBounds
 from rocke.helpers.grid import xcd_remap_plane
 from rocke.helpers.spec import (
     non_default_fields,
-    require_bool_fields,
+    require_annotated_bool_fields,
     salted_kernel_name,
 )
 
@@ -425,6 +425,8 @@ class AttnBwdDqSpec:
     name: str = "rocke_attn_bwd"
 
     def __post_init__(self) -> None:
+        # Every flag changes the kernel: refuse a truthy non-bool such as "false".
+        require_annotated_bool_fields(self)
         _check_in("head_size", self.head_size, BWD_HEAD_SIZES)
         _check_in("dtype", self.dtype, BWD_DTYPES)
         _check_in("seq_mode", self.seq_mode, SEQ_MODES)
@@ -451,9 +453,6 @@ class AttnBwdDqSpec:
             v = getattr(self, fname)
             if v is not None:
                 _check_in(fname, v, allowed)
-        require_bool_fields(
-            self, "stats_prescale", "edge_tiles", "kv_prefetch", "xcd_remap"
-        )
         if self.agpr_alloc is not None:
             a = self.agpr_alloc
             a = a if isinstance(a, str) else tuple(a)

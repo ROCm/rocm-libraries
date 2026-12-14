@@ -314,8 +314,9 @@ pipeline)` (on for gfx950 wave64 outside the wavelet pipeline).
 When `kpg % tile_k != 0` but the problem has one filter tap
 (`y_dot_slice == x_dot_slice == 1`, e.g. 1x1), every full K tile still lies
 inside the tap, so the uniform loop runs on the `floor((k_hi - k_lo) / tile_k)`
-full tiles and the plain loop peels the tail. Multi-tap problems with a ragged
-`kpg` keep the plain loop alone.
+full tiles and the plain loop peels the tail. A padded split-K slice may end
+past the real reduction, so `k_hi` is capped at `kpg` first: no full tile reads
+past it. Multi-tap problems with a ragged `kpg` keep the plain loop alone.
 
 `prefetch_global_regs=True` (tag `pgr`) is the register-prefetch form of the
 uniform loop: tile k+1's global reads are issued into VGPRs right after tile k

@@ -75,7 +75,6 @@ from .ir import (
     _global_ptr_to_i64_op_error,
     _gpu_check_failed_op_error,
     _if_else_error,
-    _is_buffer_descriptor,
     _is_unsigned,
     _ldexp_op_error,
     _smem_store_vN_op_error,
@@ -1841,6 +1840,9 @@ class _Lowerer:
         # waits vmcnt(0) first; with them it waits only for DMA into the
         # read's own allocation.
         self._lds_aa = bool(kernel.attrs.get("lds_alias_scopes", False))
+        # buffer resource values: typed <4 x i32> in the IR, ptr addrspace(8)
+        # in LLVM (inline asm operands take the LLVM type)
+        self._rsrc_names: set = set()
         # i64 LDS address value name -> the allocation it points into.
         self._lds_prov: Dict[str, str] = {}
         self._lds_aa_used = False
@@ -5411,13 +5413,10 @@ class _Lowerer:
         # attr is accepted at the IR level (forward-compat) but is NOT
         # rendered as a flag here.
         flag_str = (" " + " ".join(flags)) if flags else ""
-        # A buffer descriptor is a ``<4 x i32>`` in the IR but the
-        # ``ptr addrspace(8)`` that make.buffer.rsrc returns in LLVM; the asm
-        # operand takes the type of its LLVM definition.
         arglist = ", ".join(
             (
                 f"ptr addrspace(8) {self._operand(v)}"
-                if _is_buffer_descriptor(v)
+                if self._operand(v) in self._rsrc_names
                 else self._operand_with_type(v)
             )
             for v in op.operands
@@ -6228,6 +6227,7 @@ class _Lowerer:
                 )
             nb_text = f"i32 {self._operand(num_bytes)}"
         word3 = self._backend.buffer_rsrc_word3
+        self._rsrc_names.add(op.result.name)
         self._current().emit(
             f"  {op.result.name} = call ptr addrspace(8) @{intrinsic}("
             f"ptr addrspace(1) {self._operand(ptr)}, "

@@ -96,6 +96,20 @@ TEST(TestGfx950ConvFwdGeometry, RefusesNonpositiveExtentAndEmptyOutput)
     EXPECT_FALSE(deriveGeometry(problem));
 }
 
+// outputExtent lives in conv_aot (shared with the gfx1250 port's wellFormed).
+TEST(TestGfx950ConvFwdGeometry, OutputExtentFollowsTheAdapterAxisRule)
+{
+    constexpr int64_t MAX_INDEX = std::numeric_limits<int32_t>::max();
+    EXPECT_EQ(outputExtent(14, 3, 1, 1, 1), 14);
+    EXPECT_EQ(outputExtent(14, 3, 2, 0, 2), 5);
+    EXPECT_FALSE(outputExtent(2, 5, 1, 0, 1)); // Filter wider than the padded input.
+    EXPECT_FALSE(outputExtent(14, 3, 1, -1, 1));
+    EXPECT_FALSE(outputExtent(14, 3, 0, 0, 1));
+    EXPECT_FALSE(outputExtent(14, 3, 1, 0, 0));
+    EXPECT_FALSE(outputExtent(MAX_INDEX, 3, 1, 1, 1)); // Padded extent past i32.
+    EXPECT_FALSE(outputExtent(14, MAX_INDEX, 1, 0, 2)); // Effective filter past i32.
+}
+
 TEST(TestGfx950ConvFwdGeometry, RefusesSignedByteCountOverflowForEveryOperand)
 {
     EXPECT_EQ(tensorByteSize({1, 1, 1, 1073741823}), 2147483646);
@@ -829,7 +843,7 @@ TEST(TestGfx950ConvFwdGeometry, WindowedDirectRefusesSentinelAddressingOverflow)
 }
 
 /// One (instance, problem) case of the AOT direct variants and what
-/// gfx950_conv_fwd_aot_serves, Gfx950ConvFwdAotSpec.grid() and .block() in
+/// conv_fwd_aot_serves, Gfx950ConvFwdAotSpec.grid() and .block() in
 /// convolution_forward.py give for it: whether the instance serves the problem, and then
 /// its grid and block. test_make_conv_aot_config.py recomputes every row from the adapter,
 /// which test_convolution_forward_aot_packaging.py holds to rocKE's own plan_for.

@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import re
 from dataclasses import replace
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -39,7 +38,7 @@ from rocke.tests.gpu import current_device_arch_in
 from rocke.tests.lanes import BUILD_VARIANT, import_or_skip_until
 
 from builders.common.conv_reference import conv_dgrad_reference, conv_fwd_reference
-from builders.common.convolution_backward_data import dgrad_needs_dx_zero
+from builders.common.convolution_backward_data import _dx_fully_written
 from kernels.common._conv_implicit_gemm_common import ConvDataSpec, ConvProblem
 from kernels.common.conv_implicit_gemm import (
     ImplicitGemmConvSpec,
@@ -462,10 +461,10 @@ def test_dgrad_refusals():
 
 
 def test_binary_abi_covers_the_variant_specs():
-    """The forward / dgrad variants widen the kernel spec the binary takes: ABI 22."""
+    """The forward / dgrad dtl field widens the kernel spec the binary takes: ABI 25."""
     from rocke.core.native_engine import BINARY_ABI
 
-    assert BINARY_ABI >= 22
+    assert BINARY_ABI >= 25
 
 
 # ---------------------------------------------------------------------- AOT grid
@@ -851,9 +850,7 @@ def _dgrad_run(spec, dtype, seed=0):
     sub_gemms = spec.compute_sub_gemms()
     # The product plan memsets dX when the sub-GEMMs leave residues unwritten
     # (a 1x1 filter at stride 2); every other dX element is poisoned.
-    zeroed = spec.needs_atomic or dgrad_needs_dx_zero(
-        p, sub_gemms, SimpleNamespace(patch=spec.patch)
-    )
+    zeroed = spec.needs_atomic or not _dx_fully_written(p, sub_gemms, bool(spec.patch))
     dx_init = (
         np.zeros(shape, dtype=dy.dtype) if zeroed else poisoned(shape, dtype, 0xFF)
     )

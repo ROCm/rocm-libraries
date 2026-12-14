@@ -28,6 +28,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <tuple>
 #include <vector>
 
@@ -45,6 +46,26 @@
 
 namespace hiptensor
 {
+    // The groups the contraction kernels address the modes of D = A * B in: M, the modes of D
+    // that A carries; N, the other modes of D that B carries; K, the modes that A and B both
+    // carry. A mode of D that neither input carries is in no group. normalizeTensorModes places
+    // the modes in these groups, and the kernels address at most MaxNumDimsM, MaxNumDimsN and
+    // MaxNumDimsK modes in them.
+    struct ContractionModeGroups
+    {
+        std::size_t numM = 0;
+        std::size_t numN = 0;
+        std::size_t numK = 0;
+
+        // Whether the kernels can address the groups: 1 to MaxNumDimsM M modes, 1 to
+        // MaxNumDimsN N modes and at most MaxNumDimsK K modes.
+        bool fitKernels() const;
+    };
+
+    ContractionModeGroups contractionModeGroups(std::vector<int32_t> const& modesA,
+                                                std::vector<int32_t> const& modesB,
+                                                std::vector<int32_t> const& modesD);
+
     struct ContractionUnaryOps
     {
         hiptensorOperator_t opA = HIPTENSOR_OP_IDENTITY;
@@ -174,6 +195,38 @@ namespace hiptensor
               typename CDEElementwiseOperation,
               typename ComputeDataType>
     std::vector<std::unique_ptr<hiptensor::ContractionSolution>> enumerateContractionSolutions();
+
+    // The operands of one contraction call as a kernel receives them: E = op(A) * op(B) (+ D).
+    struct ContractionProblem
+    {
+        std::vector<std::size_t> aLengths;
+        std::vector<std::size_t> aStrides;
+        std::vector<int32_t>     aModes;
+        std::vector<std::size_t> bLengths;
+        std::vector<std::size_t> bStrides;
+        std::vector<int32_t>     bModes;
+        std::vector<std::size_t> dLengths;
+        std::vector<std::size_t> dStrides;
+        std::vector<int32_t>     dModes;
+        std::vector<std::size_t> eLengths;
+        std::vector<std::size_t> eStrides;
+        std::vector<int32_t>     eModes;
+        ContractionUnaryOps      unaryOps;
+    };
+
+    // Workspace in bytes that the solution's kernel needs for the problem, or std::nullopt if
+    // the kernel cannot run the problem. No kernel can run a problem whose output has no mode
+    // of A or no mode of B that is not a mode of A.
+    std::optional<std::size_t> runnableWorkspaceSize(ContractionSolution const& solution,
+                                                     ContractionProblem const&  problem);
+
+    // Keeps, in their order, the candidates whose kernel can run every one of the problems
+    // with at most workspaceSizeLimit bytes of workspace. Returns HIPTENSOR_STATUS_SUCCESS if
+    // any candidate is kept, HIPTENSOR_STATUS_INSUFFICIENT_WORKSPACE if none is kept but some
+    // could run the problems with more workspace, and HIPTENSOR_STATUS_NOT_SUPPORTED otherwise.
+    hiptensorStatus_t keepRunnableSolutions(std::vector<ContractionSolution*>&     candidates,
+                                            std::vector<ContractionProblem> const& problems,
+                                            uint64_t workspaceSizeLimit);
 
 } // namespace hiptensor
 

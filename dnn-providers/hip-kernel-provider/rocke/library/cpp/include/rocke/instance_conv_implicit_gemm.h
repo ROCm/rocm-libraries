@@ -237,7 +237,8 @@ typedef struct rocke_implicit_gemm_conv_spec
     /* dtl (gfx950, patch only): the patch GEMM's K loop as two LDS stages
      * filled by 16-byte DRAM->LDS DMAs (inline asm), one barrier per K tile
      * and an XOR-swizzled packed tile (16-byte chunk c of row r at slot
-     * c ^ (r & 7)). Tagged "dtl". Mirrors ImplicitGemmConvSpec.dtl. */
+     * c ^ (r & 7)). Tagged "dtl". Mirrors ImplicitGemmConvSpec.dtl. Appended
+     * last. */
     bool dtl; /* default false */
 } rocke_implicit_gemm_conv_spec_t;
 

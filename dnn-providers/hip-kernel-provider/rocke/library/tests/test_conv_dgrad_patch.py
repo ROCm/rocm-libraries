@@ -318,6 +318,30 @@ class TestPatchSpec(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     _spec(patch=True, **kw).validate()
 
+    def test_split_k_needs_the_cshuffle_epilogue(self):
+        # The cshuffle split-K epilogue stores through the tilde address
+        # function, patch columns included, and the record pads K to whole
+        # tile_k * split_k slices (test_split_k_slices_are_whole_k_tiles); the
+        # default epilogue's atomic store does not take the patch columns.
+        from kernels.common.conv_implicit_gemm_dgrad import is_valid_dgrad_spec
+
+        ok, why = is_valid_dgrad_spec(
+            _spec(patch=True, problem=_problem(C=4), epilogue="cshuffle", split_k=2)
+        )
+        self.assertTrue(ok, why)
+        default = _spec(
+            patch=True,
+            problem=_problem(C=4),
+            epilogue="default",
+            vector_size_c=None,
+            split_k=2,
+        )
+        ok, why = is_valid_dgrad_spec(default)
+        self.assertFalse(ok)
+        self.assertIn("split_k", why)
+        with self.assertRaises(ValueError):
+            default.validate()
+
     def test_only_the_store_changes(self):
         off = _lower(_spec())
         on = _lower(_spec(patch=True))

@@ -28,7 +28,12 @@
 # grouped kernel that serves them, see _f32_spec, from index 318 the gfx1250
 # wave32 and image-per-block DirectConvWgradSpec, from index 349
 # DirectDepthwiseWgradSpec and from index 356 the small-C wgrad stems of the
-# AOT grid), builds the kernel via the matching build_direct_conv_* function
+# AOT grid, and from index 371 the WIP knobs of the direct wgrad kernels:
+# DwWgradLdsSpec lane_ch / xcd_pair, the 16-bit DwWgradFoldSpec, DwWgradMfmaSpec
+# xcd_pair / swz / stride 2, the DirectWgradTiledSpec WIP knobs, the
+# WgradSlabFoldSpec, the grouped WgradGatherSpec and the tiled
+# DirectTransposeWeightsDgradSpec), builds the kernel via the matching
+# build_direct_conv_* function
 # (arch=<cfg arch>) and prints
 # _native_lower(arch=<cfg arch>) to stdout so it can be byte-compared with
 # the C emitter conv_direct_grouped_emit.c.
@@ -97,7 +102,9 @@ from kernels.common.conv_direct_wgrad_gather import (
 )
 from kernels.common.conv_direct_wgrad_tiled import (
     DirectWgradTiledSpec,
+    WgradSlabFoldSpec,
     build_direct_wgrad_tiled,
+    build_wgrad_slab_fold,
 )
 
 try:
@@ -2521,8 +2528,193 @@ def _wgrad_pp_spec(idx: int):
     return ("wgrad_tiled", sel, "gfx950")
 
 
+# ---------------------------------------------------------------------------
+# WIP knobs of the direct wgrad kernels, indices 371..409: the depthwise LDS
+# kernel's lane_ch / xcd_pair, the 16-bit fold, the depthwise MFMA kernel's
+# xcd_pair / swz / stride 2, the tiled kernel's pp_tight, row_tail,
+# one_split, dw16, pk16, gpack, slab, l64, q_groups 4, unfold_n 8 and
+# per-axis padding, the slab fold, the grouped gather and the tiled dgrad
+# weight transpose; each with a spec both engines must reject.
+# ---------------------------------------------------------------------------
+_WGRAD_WIP_CFG_BASE = 371
+
+
+def _wgrad_wip_spec(idx: int):
+    """Return (kind, spec, arch) for config ``_WGRAD_WIP_CFG_BASE + idx``, or None."""
+    ls, dm, ts, gs = (
+        DwWgradLdsSpec,
+        DwWgradMfmaSpec,
+        DirectWgradTiledSpec,
+        WgradGatherSpec,
+    )
+    tw = DirectTransposeWeightsDgradSpec
+    table = {
+        0: ("dw_wgrad_lds", ls(problem=_dwp(64, KH=5, KW=5, PAD=2), lane_ch=4)),
+        1: (
+            "dw_wgrad_lds",
+            ls(problem=_dwp(64, KH=7, KW=7, PAD=3, dtype="fp16"), lane_ch=2),
+        ),
+        2: ("dw_wgrad_lds", ls(problem=_dwp(72), xcd_pair=True)),
+        # Must reject: lane_ch 3.
+        3: ("dw_wgrad_lds", ls(problem=_dwp(64), lane_ch=3)),
+        4: ("dw_wgrad_fold", DwWgradFoldSpec(taps=9, out="fp16")),
+        5: ("dw_wgrad_fold", DwWgradFoldSpec(taps=25, out="bf16")),
+        6: ("dw_wgrad_mfma", dm(problem=_dwp(72), xcd_pair=True)),
+        7: ("dw_wgrad_mfma", dm(problem=_dwp(64, dtype="fp16"), swz=True)),
+        8: ("dw_wgrad_mfma", dm(problem=_dwp(64, stride=2))),
+        9: (
+            "dw_wgrad_mfma",
+            dm(
+                problem=_dwp(72, H=15, W=30, KH=5, KW=5, PAD=2, stride=2),
+                xcd_pair=True,
+                swz=True,
+                q_tiles=4,
+            ),
+        ),
+        10: ("dw_wgrad_mfma", dm(problem=_dwp(64, PAD=0, stride=2), rows_per_chunk=4)),
+        # Must reject: stride 2 packs no images.
+        11: ("dw_wgrad_mfma", dm(problem=_dwp(64, H=4, W=4, stride=2), unfold_n=2)),
+        12: (
+            "wgrad_tiled",
+            ts(problem=_wp(), pingpong=True, pp_tight=True, rows_per_seg=12),
+        ),
+        13: (
+            "wgrad_tiled",
+            ts(problem=_wp(H=13), rows_per_seg=0, row_tail=True, target_blocks=64),
+        ),
+        14: ("wgrad_tiled", ts(problem=_wp(H=8, W=16), one_split=True, rows_per_seg=0)),
+        15: (
+            "wgrad_tiled",
+            ts(
+                problem=_wp(H=8, W=16, dtype="fp16"),
+                one_split=True,
+                dw16=True,
+                rows_per_seg=0,
+            ),
+        ),
+        16: ("wgrad_tiled", ts(problem=_wp(dtype="fp16"), pk16=True)),
+        17: (
+            "wgrad_tiled",
+            ts(problem=_wp(groups=4, cpg=32, kpg=32), gpack=True, waves_k=2, waves_c=1),
+        ),
+        18: ("wgrad_tiled", ts(problem=_wp(), slab=True)),
+        19: (
+            "wgrad_tiled",
+            ts(problem=_wp(), l64=True, rows_per_seg=0, target_blocks=64),
+        ),
+        20: (
+            "wgrad_tiled",
+            ts(
+                problem=_wp(H=13, dtype="fp16"),
+                q_groups=4,
+                pingpong=True,
+                pp_tight=True,
+                one_split=True,
+                dw16=True,
+                row_tail=True,
+                rows_per_seg=0,
+                waves_k=2,
+                waves_c=1,
+                row_unroll=3,
+            ),
+        ),
+        21: (
+            "wgrad_tiled",
+            ts(problem=_wp(), q_groups=4, waves_k=2, waves_c=1, wave_c16=1),
+        ),
+        22: (
+            "wgrad_tiled",
+            ts(
+                problem=_wp(N=16, H=3, W=4, KH=1, KW=1, PAD=0),
+                unfold_n=8,
+                rows_per_seg=0,
+            ),
+        ),
+        23: ("wgrad_tiled", ts(problem=_wp(KH=3, KW=1, PAD=1, pad_w=0))),
+        # Must reject: bf16 pair atomics, dw16 without one_split, row_tail
+        # with fixed segments.
+        24: ("wgrad_tiled", ts(problem=_wp(), pk16=True)),
+        25: ("wgrad_tiled", ts(problem=_wp(), dw16=True)),
+        26: ("wgrad_tiled", ts(problem=_wp(), row_tail=True)),
+        27: (
+            "wgrad_tiled",
+            ts(
+                problem=_wp(dtype="fp16"),
+                q_groups=2,
+                pingpong=True,
+                pk16=True,
+                waves_k=2,
+                wave_k16=1,
+                prefetch=3,
+                rows_per_seg=12,
+            ),
+        ),
+        28: ("wgrad_slab_fold", WgradSlabFoldSpec()),
+        29: ("wgrad_slab_fold", WgradSlabFoldSpec(out="bf16", slices=1)),
+        30: ("wgrad_slab_fold", WgradSlabFoldSpec(out="fp32", slices=4)),
+        31: ("wgrad_slab_fold", WgradSlabFoldSpec(slices=64)),
+        32: ("wgrad_gather", gs(problem=_wp(groups=8, cpg=8, kpg=8), grouped=True)),
+        33: (
+            "wgrad_gather",
+            gs(
+                problem=_wp(groups=4, cpg=16, kpg=16, stride=2, dtype="fp16"),
+                grouped=True,
+                wave_k16=1,
+                waves_k=2,
+            ),
+        ),
+        # Must reject: kpg 4 (16-byte dY chunks).
+        34: ("wgrad_gather", gs(problem=_wp(groups=8, cpg=4, kpg=4), grouped=True)),
+        35: (
+            "transpose",
+            tw(problem=_wp(groups=2, dtype="fp16"), runtime_channels=True, tiled=True),
+        ),
+        36: (
+            "transpose",
+            tw(
+                problem=_wp(groups=2, KH=5, KW=5, PAD=2),
+                runtime_channels=True,
+                tiled=True,
+            ),
+        ),
+        37: (
+            "wgrad_tiled",
+            ts(
+                problem=_wp(groups=4, cpg=32, kpg=32),
+                gpack=True,
+                q_groups=2,
+                waves_k=2,
+                waves_c=1,
+            ),
+        ),
+        38: (
+            "wgrad_tiled",
+            ts(
+                problem=_wp(H=13),
+                q_groups=4,
+                pingpong=True,
+                waves_k=2,
+                waves_c=1,
+                wave_c16=1,
+                slab=True,
+                rows_per_seg=0,
+                row_tail=True,
+            ),
+        ),
+    }
+    sel = table.get(idx)
+    if sel is None:
+        return None
+    return (sel[0], sel[1], "gfx950")
+
+
 def _spec(idx: int):
     """Return (kind, spec, arch) for config index `idx`."""
+    if idx >= _WGRAD_WIP_CFG_BASE:
+        sel = _wgrad_wip_spec(idx - _WGRAD_WIP_CFG_BASE)
+        if sel is not None:
+            return sel
+        raise SystemExit(f"unknown config index {idx}")
     if idx >= _WGRAD_PP_CFG_BASE:
         sel = _wgrad_pp_spec(idx - _WGRAD_PP_CFG_BASE)
         if sel is not None:
@@ -2648,7 +2840,7 @@ def _spec(idx: int):
         )
         return (
             "spatial",
-            DirectDepthwiseSpatialSpec(problem=p, block_waves=1),
+            DirectDepthwiseSpatialSpec(problem=p, block_waves=1, block_h=4),
             "gfx950",
         )
     if idx == 12:
@@ -3252,6 +3444,8 @@ def main() -> int:
         kernel = build_direct_wgrad_tiled(spec, arch=arch)
     elif kind == "dw_wgrad_fold":
         kernel = build_dw_wgrad_fold(spec, arch=arch)
+    elif kind == "wgrad_slab_fold":
+        kernel = build_wgrad_slab_fold(spec, arch=arch)
     elif kind == "dw_wgrad_cols":
         kernel = build_dw_wgrad_cols(spec, arch=arch)
     elif kind == "dw_wgrad_lds":

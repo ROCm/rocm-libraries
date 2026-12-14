@@ -32,7 +32,7 @@ constexpr int kBC = 64; /* channels per block: 16 per wave */
 constexpr int kTaps = 4; /* M = N of the 4x4x4 atom */
 constexpr int kCH = kBC / 8; /* 16-byte chunks per staged pixel */
 
-const char* bf16_flag[1] = {"bf16"};
+const char* name_flags[3] = {"bf16", "xcdp", "swz"};
 
 int imax(int a, int b)
 {
@@ -44,6 +44,44 @@ int imin(int a, int b)
     return a < b ? a : b;
 }
 
+/* Stride 2: four stride-1 sub-problems (one per input row/column parity),
+ * run side by side on the grid's z axis. */
+bool phased(const rocke_dw_wgrad_mfma_spec_t* s)
+{
+    return s->problem.stride == 2;
+}
+
+/* Padding of the (sub-)problem the main loop runs. */
+int sub_pad(const rocke_dw_wgrad_mfma_spec_t* s)
+{
+    return phased(s) ? (s->problem.PAD + 1) / 2 : s->problem.PAD;
+}
+
+int sub_k(const rocke_dw_wgrad_mfma_spec_t* s, int k)
+{
+    if(!phased(s))
+    {
+        return k;
+    }
+    return pyfloordiv(k - 1 - s->problem.PAD, 2) + sub_pad(s) + 1;
+}
+
+int sub_kh(const rocke_dw_wgrad_mfma_spec_t* s)
+{
+    return sub_k(s, s->problem.KH);
+}
+
+int sub_kw(const rocke_dw_wgrad_mfma_spec_t* s)
+{
+    return sub_k(s, s->problem.KW);
+}
+
+/* Rows of the (largest) sub-problem image. */
+int sub_hh(const rocke_dw_wgrad_mfma_spec_t* s)
+{
+    return phased(s) ? (s->problem.H + 1) / 2 : s->problem.H;
+}
+
 int block_q(const rocke_dw_wgrad_mfma_spec_t* s)
 {
     return 4 * s->q_tiles;
@@ -51,18 +89,18 @@ int block_q(const rocke_dw_wgrad_mfma_spec_t* s)
 
 int rg(const rocke_dw_wgrad_mfma_spec_t* s)
 {
-    return cdiv(s->problem.KH, kTaps);
+    return cdiv(sub_kh(s), kTaps);
 }
 
 int sg(const rocke_dw_wgrad_mfma_spec_t* s)
 {
-    return cdiv(s->problem.KW, kTaps);
+    return cdiv(sub_kw(s), kTaps);
 }
 
 /* A lane's tap shift reaches past one v_perm (3 halves) from KW 4 on. */
 bool preshift(const rocke_dw_wgrad_mfma_spec_t* s)
 {
-    return imin(kTaps, s->problem.KW) - 1 > 2;
+    return imin(kTaps, sub_kw(s)) - 1 > 2;
 }
 
 int win_words(const rocke_dw_wgrad_mfma_spec_t* s)
@@ -122,7 +160,7 @@ int n_q(const rocke_dw_wgrad_mfma_spec_t* s)
 int n_units(const rocke_dw_wgrad_mfma_spec_t* s)
 {
     const rocke_direct_conv_problem_t* p = &s->problem;
-    return cdiv(p->N, s->unfold_n) * cdiv(p->H, s->rows_per_chunk);
+    return cdiv(p->N, s->unfold_n) * cdiv(sub_hh(s), s->rows_per_chunk);
 }
 
 int n_z(const rocke_dw_wgrad_mfma_spec_t* s)
@@ -177,7 +215,7 @@ extern "C" void rocke_dw_wgrad_mfma_launch_geometry(const rocke_dw_wgrad_mfma_sp
 {
     grid[0] = n_channel_tiles(s);
     grid[1] = n_q(s);
-    grid[2] = n_z(s);
+    grid[2] = n_z(s) * (phased(s) ? 4 : 1);
     block[0] = kNW * kWave;
     block[1] = 1;
     block[2] = 1;
@@ -199,8 +237,8 @@ extern "C" rocke_status_t
     snprintf(un_buf, sizeof un_buf, "un%d", s->unfold_n);
     snprintf(tb_buf, sizeof tb_buf, "tb%d", s->target_blocks);
     const char* parts[6] = {f_buf, qt_buf, rpc_buf, pf_buf, un_buf, tb_buf};
-    int on[1] = {problem_is_bf16(p) ? 1 : 0};
-    return rocke_kernel_name_join(s->name, parts, 6, bf16_flag, on, 1, out, out_cap, NULL);
+    int on[3] = {problem_is_bf16(p) ? 1 : 0, s->xcd_pair ? 1 : 0, s->swz ? 1 : 0};
+    return rocke_kernel_name_join(s->name, parts, 6, name_flags, on, 3, out, out_cap, NULL);
 }
 
 extern "C" bool rocke_dw_wgrad_mfma_is_valid_spec(const rocke_dw_wgrad_mfma_spec_t* s,
@@ -233,9 +271,13 @@ extern "C" bool rocke_dw_wgrad_mfma_is_valid_spec(const rocke_dw_wgrad_mfma_spec
     {
         why = "fp16/bf16 only";
     }
-    else if(p->stride != 1)
+    else if(p->stride != 1 && p->stride != 2)
     {
-        why = "stride 1 only";
+        why = "stride 1 or 2 only";
+    }
+    else if(p->stride == 2 && s->unfold_n != 1)
+    {
+        why = "stride 2: no image packing";
     }
     else if(p->PAD > p->KH - 1 || p->PAD > p->KW - 1)
     {
@@ -321,8 +363,11 @@ rocke_kernel_def_t*
     }
     Em e{b};
     const rocke_direct_conv_problem_t& p = spec->problem;
-    const int KH = p.KH, KW = p.KW, PAD = p.PAD;
-    const int TAPS = KH * KW;
+    /* the main loop's (sub-)problem */
+    const int KH = sub_kh(spec), KW = sub_kw(spec), PAD = sub_pad(spec);
+    const int KH0 = p.KH, KW0 = p.KW, PAD0 = p.PAD;
+    const int TAPS = KH0 * KW0;
+    const bool PH = phased(spec);
     const int QT = spec->q_tiles, BQ = block_q(spec);
     const int RG = rg(spec), SG = sg(spec);
     const int D = spec->prefetch;
@@ -363,21 +408,83 @@ rocke_kernel_def_t*
     V wave = rocke_b_readfirstlane(b, e.divi(tid, kWave));
     V ctile = rocke_b_block_id_x(b);
     V qtile = rocke_b_block_id_y(b);
-    V zslot = rocke_b_block_id_z(b);
+    V zall = rocke_b_block_id_z(b);
+    if(spec->xcd_pair)
+    {
+        /* C, Wo, Hi, N are runtime: rebuild the grid extents from them (n_z
+         * as rocke_dw_wgrad_mfma_launch_geometry sizes it; the host holds the
+         * kernargs to the problem the grid was sized from) and re-key only
+         * when C % 64 != 0, gx >= 2 and 8 | gy * gz (a bijection). */
+        V r_gx = e.cdivi(p_C, kBC);
+        V r_gy = e.cdivi(p_Wo, BQ);
+        V r_hh = PH ? e.div(e.add(P.p_Hi, c1), c2) : P.p_Hi;
+        V r_un = e.cdivi(p_N, spec->unfold_n);
+        V r_units = e.mul(r_un, e.cdivi(r_hh, spec->rows_per_chunk));
+        V r_planes = e.mul(r_gx, r_gy);
+        V r_nz = e.ci(spec->target_blocks);
+        r_nz = e.add(r_nz, e.sub(r_planes, c1));
+        r_nz = e.div(r_nz, r_planes);
+        r_nz = e.smax(r_nz, c1);
+        r_nz = e.smin(r_units, r_nz);
+        V r_gz = PH ? e.muli(r_nz, 4) : r_nz;
+        V on = rocke_b_cmp_ne(b, e.modi(p_C, kBC), c0);
+        V on2 = e.ge(r_gx, c2);
+        V gyz = e.mul(r_gy, r_gz);
+        on2 = e.land(on2, e.eq(e.modi(gyz, 8), c0));
+        on = e.land(on, on2);
+        V flat = e.mul(r_gy, zall);
+        flat = e.add(qtile, flat);
+        flat = e.mul(r_gx, flat);
+        flat = e.add(ctile, flat);
+        V rest = e.div(flat, e.muli(r_gx, 8));
+        rest = e.muli(rest, 8);
+        rest = e.add(rest, e.modi(flat, 8));
+        V nc = e.mod(e.divi(flat, 8), r_gx);
+        ctile = rocke_b_readfirstlane(b, e.select(on, nc, ctile));
+        V nq = e.mod(rest, r_gy);
+        qtile = rocke_b_readfirstlane(b, e.select(on, nq, qtile));
+        V nzz = e.div(rest, r_gy);
+        zall = rocke_b_readfirstlane(b, e.select(on, nzz, zall));
+    }
+    V zslot = zall;
+    V pa = NULL, pb = NULL, x_base = NULL;
+    if(PH)
+    {
+        /* z = 4 * zz + phase: phase (a, bb) = (row, column) parity of the
+         * input pixels 2 * i + a, 2 * j + bb the sub-problem sees as an
+         * image. */
+        V phase = rocke_b_readfirstlane(b, e.modi(zall, 4));
+        zslot = rocke_b_readfirstlane(b, e.divi(zall, 4));
+        pa = e.div(phase, c2);
+        pb = e.mod(phase, c2);
+        p_H = e.div(e.add(e.sub(p_H, pa), c1), c2);
+        p_W = e.div(e.add(e.sub(p_W, pb), c1), c2);
+        x_base = e.mul(pa, sx_h);
+        x_base = e.add(x_base, e.mul(pb, sx_w));
+        sx_h = e.mul(sx_h, c2);
+        sx_w = e.mul(sx_w, c2);
+    }
     V c_blk0 = e.muli(ctile, kBC);
     V q0 = e.muli(qtile, BQ);
     V n_q_v = e.cdivi(p_Wo, BQ);
     V n_chunks = e.cdivi(p_H, spec->rows_per_chunk);
     V n_ngrp = e.cdivi(p_N, UN);
     V n_units_v = e.mul(n_ngrp, n_chunks);
-    /* Same formula as DwWgradMfmaSpec.n_z, which sizes the grid. */
+    /* Same formula as DwWgradMfmaSpec.n_z, which sizes the grid (rows of the
+     * larger parity image when stride 2). */
+    V n_units_z = n_units_v;
+    if(PH)
+    {
+        V h_big = e.div(e.add(P.p_Hi, c1), c2);
+        n_units_z = e.mul(n_ngrp, e.cdivi(h_big, spec->rows_per_chunk));
+    }
     V n_ct = e.cdivi(p_C, kBC);
     V planes = e.mul(n_ct, n_q_v);
     V nz = e.ci(spec->target_blocks);
     nz = e.add(nz, e.sub(planes, c1));
     nz = e.div(nz, planes);
     nz = e.smax(nz, c1);
-    V n_z_v = e.smin(n_units_v, nz);
+    V n_z_v = e.smin(n_units_z, nz);
 
     V a_rsrc = rocke_b_buffer_rsrc(b, P.A, P.A_bytes); /* dY */
     V b_rsrc = rocke_b_buffer_rsrc(b, P.Bp, P.B_bytes); /* X */
@@ -422,6 +529,11 @@ rocke_kernel_def_t*
             Lane l;
             l.col = e.divi(slot, kCH);
             V ch = e.modi(slot, kCH);
+            if(spec->swz)
+            {
+                V f = e.land(e.div(l.col, c2), c1);
+                ch = e.bxor(ch, e.muli(f, 4));
+            }
             ch = e.muli(ch, 8);
             l.cc = e.add(c_blk0, ch);
             V a = e.lti(l.col, cols);
@@ -498,8 +610,14 @@ rocke_kernel_def_t*
     V tr_row = e.modi(e.divi(lane, 4), 4);
     V tr_cg = e.muli(e.divi(lane, 16), 4);
     tr_cg = e.add(tr_cg, e.modi(lane, 4));
+    V tr_col = e.muli(tr_cg, 4);
+    if(spec->swz)
+    {
+        V f = e.land(e.div(tr_row, c2), c1);
+        tr_col = e.bxor(tr_col, e.muli(f, 32));
+    }
     V tr_base = e.muli(tr_row, kBC);
-    tr_base = e.add(tr_base, e.muli(tr_cg, 4));
+    tr_base = e.add(tr_base, tr_col);
 
     auto transpose_rows = [&](V stage_x, V stage_y, bool with_x) {
         struct Read
@@ -748,6 +866,10 @@ rocke_kernel_def_t*
                     V x_ok = e.gei(t, PRE);
                     x_ok = e.land(x_ok, e.lt(t, n_steps));
                     V x_row = e.add(x_img, e.mul(y, sx_h));
+                    if(PH)
+                    {
+                        x_row = e.add(x_row, x_base);
+                    }
                     for(int i = 0; i < (int)x_offs.size(); ++i)
                     {
                         V ok = e.land(x_offs[i].ok, x_ok);
@@ -843,25 +965,55 @@ rocke_kernel_def_t*
             return;
         }
 
-        /* ---- epilogue: ws[part][tap][c], part = zslot * n_q + qtile ---- */
+        /* ---- epilogue: ws[part][tap][c], part = zslot * n_q + qtile ----
+         * (stride 2: the four phases of one part own disjoint taps) */
         V part = e.add(e.mul(zslot, n_q_v), qtile);
         V c_glb = e.add(c_blk0, ch_w);
         V c_ok = e.lt(c_glb, p_C);
+        /* Sub-problem tap index -> filter tap (runtime when phased). */
+        auto tap_of = [&](V k, V par) {
+            if(!PH)
+            {
+                return k;
+            }
+            V t = e.mul(e.subi(k, PAD), c2);
+            return e.add(t, e.addi(par, PAD0));
+        };
         for(int rgi = 0; rgi < RG; ++rgi)
         {
-            V r = e.addi(lane4, rgi * kTaps);
+            V kk = e.addi(lane4, rgi * kTaps);
+            V r = tap_of(kk, pa);
+            V ok_r = e.lti(kk, KH);
+            V ok_r2 = e.ge(r, c0);
+            ok_r2 = e.land(ok_r2, e.lti(r, KH0));
+            ok_r = e.land(ok_r, ok_r2);
             V row0 = e.muli(part, TAPS);
-            row0 = e.add(row0, e.muli(r, KW));
+            row0 = e.add(row0, e.muli(r, KW0));
             row0 = e.mul(row0, p_C);
             row0 = e.add(row0, c_glb);
-            e.if_(e.land(c_ok, e.lti(r, KH)), [&]() {
+            e.if_(e.land(c_ok, ok_r), [&]() {
                 for(int sgi = 0; sgi < SG; ++sgi)
                 {
                     V acc = accs[rgi * SG + sgi];
                     for(int i = 0; i < kTaps; ++i)
                     {
                         int s = sgi * kTaps + i;
-                        if(s < KW)
+                        if(s >= KW)
+                        {
+                            continue;
+                        }
+                        if(PH)
+                        {
+                            V sc = tap_of(e.ci(s), pb);
+                            V ok_s = e.ge(sc, c0);
+                            ok_s = e.land(ok_s, e.lti(sc, KW0));
+                            e.if_(ok_s, [&]() {
+                                V off = e.add(row0, e.mul(sc, p_C));
+                                rocke_b_global_store(
+                                    b, P.D, off, rocke_b_vec_extract(b, acc, i), 4);
+                            });
+                        }
+                        else
                         {
                             V ks = e.ci(s);
                             V off = e.add(row0, e.mul(ks, p_C));

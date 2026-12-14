@@ -7,9 +7,11 @@ Usage: ledger.py <seed|ids|coverage|verdicts|mlines|counts> <evidence dir> <roun
        ledger.py seed <evidence dir> <round> [--lane NAME=<status text>]...
        ledger.py cluster <evidence dir> <round> <kept ID> <duplicate ID>...
        ledger.py set <evidence dir> <round> <ID> <FIXED@sha|ACCEPTED-RISK|OPEN> [--class C] [--note TEXT]
+       ledger.py link <evidence dir> <round> (--from posted.tsv | <comment URL> <ID>[,<ID>...])
 
-Each subcommand reads `<evidence>/r<round>/` and `<evidence>/LEDGER.md` and exits 1 with a
-one-line reason on failure. Rows are only ever updated or appended, never deleted.
+Subcommands exit 1 with a one-line reason on failure. Most read `<evidence>/r<round>/`
+and `<evidence>/LEDGER.md`; `link` needs only the ledger, even before the round exists.
+Rows are only ever updated or appended, never deleted.
 """
 
 import argparse
@@ -39,6 +41,19 @@ LANE_COLS = ["Lane", "Status", "Report", "STOP"]
 DECISION_COLS = ["Round", "Question", "Decision", "Findings affected"]
 QUESTION_COLS = ["ID", "Question", "Options", "Recommendation"]
 IDMAP_COLS = ["Lane / provisional", "Final ID", "SUPERSEDED-BY"]
+THREAD_COLS = [
+    "Thread URL",
+    "Finding",
+    "Opened by",
+    "State",
+    "Last reply",
+    "Round seen",
+]
+# An inline review comment's web URL (REST `html_url`), not its REST API URL.
+COMMENT_URL = re.compile(
+    r"https://[A-Za-z0-9.-]+(?::[0-9]+)?/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
+    r"/pull/[0-9]+#discussion_r[0-9]+"
+)
 M_OWNERS = {1: "TESTQ", 2: "TESTB", 3: "TESTQ", 4: "AUTH", 5: "AUTH"}
 BLOCKING_TIERS = ("BLOCKING", "IMPORTANT")
 
@@ -593,6 +608,77 @@ def cmd_set(a):
     print(f"{a.id}: {status}")
 
 
+def read_posted(path):
+    """Read (URL, [ID, ...]) pairs from a UTF-8 posted.tsv."""
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as e:
+        raise rl.Fail(f"cannot read {path}: {e}") from e
+    pairs = []
+    for n, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        url, sep, ids = line.partition("\t")
+        found = [i.strip() for i in ids.split(",")]
+        if not sep or "\t" in ids or not all(found):
+            raise rl.Fail(f"{path} line {n}: expected <comment URL><TAB><ID>[,<ID>...]")
+        pairs.append((url.strip(), found))
+    return pairs
+
+
+def cmd_link(a):
+    """Link posted inline comments to final finding IDs without changing findings.
+
+    Validate every pair before writing. Re-linking preserves the existing Threads rows.
+    """
+    if a.source is not None and a.url is None and a.ids is None:
+        pairs = read_posted(a.source)
+    elif a.source is None and a.url and a.ids:
+        ids = [i.strip() for i in a.ids.split(",")]
+        if not all(ids):
+            raise rl.Fail("expected <ID>[,<ID>...]")
+        pairs = [(a.url, ids)]
+    else:
+        raise rl.Fail("give --from <posted.tsv> or <URL> <ID>, not both")
+
+    tables = load_ledger(a.evidence)
+    known = {r["ID"] for r in rl.find_table(tables, "Findings").rows}
+    bad_urls = sorted({url for url, _ in pairs if not COMMENT_URL.fullmatch(url)})
+    if bad_urls:
+        raise rl.Fail(
+            "not a web comment URL (.../pull/<N>#discussion_r<id>): "
+            + ", ".join(bad_urls)
+        )
+    unknown = sorted({fid for _, ids in pairs for fid in ids if fid not in known})
+    if unknown:
+        raise rl.Fail("not in the ledger: " + ", ".join(unknown))
+
+    added = 0
+    if pairs:
+        threads = next((t for t in tables if t.title == "Threads"), None)
+        if threads is None:
+            threads = rl.Table("Threads", THREAD_COLS)
+            tables.append(threads)
+        have = {(r["Thread URL"], r["Finding"]) for r in threads.rows}
+        for url, ids in pairs:
+            for fid in ids:
+                if (url, fid) in have:
+                    continue
+                have.add((url, fid))
+                threads.add(
+                    **{
+                        "Thread URL": url,
+                        "Finding": fid,
+                        "Opened by": "review",
+                        "Round seen": a.round,
+                    }
+                )
+                added += 1
+    if added:
+        save_ledger(a.evidence, tables)
+    print(f"link: {added} rows added, {len(pairs)} comments")
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -605,6 +691,7 @@ def main(argv=None):
         ("mlines", cmd_mlines),
         ("counts", cmd_counts),
         ("set", cmd_set),
+        ("link", cmd_link),
     ):
         s = sub.add_parser(name, help=fn.__doc__.split("\n\n")[0].split(". ")[0])
         s.add_argument("evidence")
@@ -616,6 +703,10 @@ def main(argv=None):
             s.add_argument("status")
             s.add_argument("--class", dest="evidence_class")
             s.add_argument("--note", default="")
+        if name == "link":
+            s.add_argument("--from", dest="source", metavar="POSTED_TSV")
+            s.add_argument("url", nargs="?")
+            s.add_argument("ids", nargs="?", metavar="ID")
         if name == "cluster":
             s.add_argument("keep")
             s.add_argument("dups", nargs="+", metavar="dup")

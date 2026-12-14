@@ -138,9 +138,72 @@ static int make_cfg_split_k_cshuffle(int idx, rocke_dgrad_conv_spec_t* spec, con
     return 0;
 }
 
+/* The register-prefetch uniform-K loop, the patch dgrad's XCD-grouped tile
+ * order and patch split-K with the cshuffle epilogue (configs 71-77; 75, 76
+ * and 77 are rejected by both engines). Keep in
+ * lockstep with _ukd_patch_knob_spec() in conv_implicit_gemm_dgrad_emit.py. */
+static int make_cfg_ukd_patch_knobs(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
+{
+    *arch = "gfx950";
+    if(idx == 73 || idx == 74 || idx == 76)
+    {
+        spec->problem
+            = rocke_conv_problem_make(4, 32, 32, idx == 73 ? 3 : 4, 64, 4, 4, 4, 4, 0, 0, 1, 1);
+        spec->tile_m = 128;
+        spec->warp_tile_m = 16;
+        spec->warp_tile_n = 16;
+        spec->warp_tile_k = 32;
+        spec->epilogue = "cshuffle";
+        spec->has_vector_size_a = true;
+        spec->vector_size_a = 8;
+        spec->has_vector_size_b = true;
+        spec->vector_size_b = 4;
+        spec->has_vector_size_c = true;
+        spec->vector_size_c = 4;
+        spec->lds_k_outer = true;
+        spec->uniform_k_decode = true;
+        spec->patch = true;
+        if(idx == 73)
+            spec->chiplet_swizzle = true;
+        else
+            spec->split_k = 2;
+        if(idx == 76)
+            spec->epilogue = "default";
+        return 0;
+    }
+    if(idx == 72)
+    {
+        spec->problem = rocke_conv_problem_make(2, 16, 16, 128, 192, 1, 1, 2, 2, 0, 0, 1, 1);
+        spec->problem.groups = 2;
+        spec->dtype_a = "bf16";
+        spec->dtype_b = "bf16";
+        spec->dtype_d = "bf16";
+        spec->epilogue = "cshuffle";
+        spec->uniform_k_decode = true;
+        spec->prefetch_global_regs = true;
+        return 0;
+    }
+    spec->problem = rocke_conv_problem_make(2, 16, 16, 64, 64, 3, 3, 2, 2, 1, 1, 1, 1);
+    switch(idx)
+    {
+    case 71:
+        spec->uniform_k_decode = true;
+        spec->prefetch_global_regs = true;
+        return 0;
+    case 75:
+        spec->prefetch_global_regs = true;
+        return 0;
+    case 77:
+        spec->chiplet_swizzle = true;
+        return 0;
+    default:
+        return -1;
+    }
+}
+
 /* gfx950 dgrad knobs: dtl, prefetch_global_regs, chiplet_swizzle on the
  * patch GEMM, lds_k_pad 16, tile_k 128, patch split-K, the run-time
- * zero-residue fill. Keep in lockstep with _gfx950_knob_spec() in
+ * zero-residue fill (configs 78-91). Keep in lockstep with _gfx950_knob_spec() in
  * conv_implicit_gemm_dgrad_emit.py (which lists what each index covers). */
 static int make_cfg_gfx950_knobs(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
 {
@@ -165,14 +228,14 @@ static int make_cfg_gfx950_knobs(int idx, rocke_dgrad_conv_spec_t* spec, const c
     spec->patch = true;
     spec->uniform_k_decode = true;
     *arch = "gfx950";
-    if(idx == 72 || idx == 74 || idx == 76 || idx == 79)
+    if(idx == 79 || idx == 81 || idx == 83 || idx == 86)
     {
         spec->dtype_a = "bf16";
         spec->dtype_b = "bf16";
         spec->dtype_d = "bf16";
     }
     /* dtl: the DMA-staged loop replaces uniform_k_decode, XCD-grouped order */
-    if(idx == 71 || idx == 72 || idx == 80 || idx == 84)
+    if(idx == 78 || idx == 79 || idx == 87 || idx == 91)
     {
         spec->uniform_k_decode = false;
         spec->chiplet_swizzle = true;
@@ -180,27 +243,27 @@ static int make_cfg_gfx950_knobs(int idx, rocke_dgrad_conv_spec_t* spec, const c
     }
     switch(idx)
     {
-    case 71:
+    case 78:
         return 0;
-    case 72:
+    case 79:
         spec->tile_m = 32;
         spec->tile_n = 64;
         spec->tile_k = 128;
         return 0;
-    case 73:
+    case 80:
         spec->tile_m = 64;
         spec->tile_n = 128;
         spec->warp_m = 4;
         spec->pipeline = "compv4";
         spec->chiplet_swizzle = true;
         return 0;
-    case 74:
+    case 81:
         spec->chiplet_swizzle = true;
         spec->prefetch_global_regs = true;
         spec->has_lds_k_pad = true;
         spec->lds_k_pad = 16;
         return 0;
-    case 75:
+    case 82:
         spec->tile_m = 32;
         spec->tile_n = 64;
         spec->tile_k = 128;
@@ -208,7 +271,7 @@ static int make_cfg_gfx950_knobs(int idx, rocke_dgrad_conv_spec_t* spec, const c
         spec->has_lds_k_pad = true;
         spec->lds_k_pad = 16;
         return 0;
-    case 76:
+    case 83:
         spec->problem = rocke_conv_problem_make(1, 16, 16, 128, 128, 3, 3, 2, 2, 1, 1, 1, 1);
         spec->problem.groups = 2;
         spec->warp_n = 4;
@@ -221,7 +284,7 @@ static int make_cfg_gfx950_knobs(int idx, rocke_dgrad_conv_spec_t* spec, const c
         spec->has_lds_k_pad = true;
         spec->lds_k_pad = 16;
         return 0;
-    case 77:
+    case 84:
         spec->problem = rocke_conv_problem_make(2, 16, 16, 64, 64, 3, 3, 1, 1, 1, 1, 1, 1);
         spec->tile_m = 64;
         spec->tile_n = 64;
@@ -235,36 +298,36 @@ static int make_cfg_gfx950_knobs(int idx, rocke_dgrad_conv_spec_t* spec, const c
         spec->patch = false;
         spec->prefetch_global_regs = true;
         return 0;
-    case 78:
+    case 85:
         spec->split_k = 2;
         spec->uniform_k_decode = false;
         return 0;
-    case 79:
+    case 86:
         spec->problem = rocke_conv_problem_make(2, 16, 16, 64, 96, 1, 1, 2, 2, 0, 0, 1, 1);
         spec->tile_m = 64;
         spec->tile_n = 64;
         spec->patch = false;
         return 0;
-    case 80:
+    case 87:
         spec->patch = false;
         return 0;
-    case 81:
+    case 88:
         spec->uniform_k_decode = false;
         spec->prefetch_global_regs = true;
         return 0;
-    case 82:
+    case 89:
         spec->split_k = 2;
         spec->uniform_k_decode = false;
         spec->epilogue = "default";
         spec->has_vector_size_c = false;
         spec->vector_size_c = 0;
         return 0;
-    case 83:
+    case 90:
         spec->problem = rocke_conv_problem_make(2, 16, 16, 64, 64, 3, 3, 2, 2, 1, 1, 1, 1);
         spec->patch = false;
         spec->chiplet_swizzle = true;
         return 0;
-    case 84:
+    case 91:
         spec->prefetch_global_regs = true;
         return 0;
     default:
@@ -290,7 +353,9 @@ static int make_cfg(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
         return make_cfg_tf32(idx, spec, arch);
     if(idx >= 67 && idx <= 70)
         return make_cfg_split_k_cshuffle(idx, spec, arch);
-    if(idx >= 71 && idx <= 84)
+    if(idx >= 71 && idx <= 77)
+        return make_cfg_ukd_patch_knobs(idx, spec, arch);
+    if(idx >= 78 && idx <= 91)
         return make_cfg_gfx950_knobs(idx, spec, arch);
 
     switch(idx)

@@ -11,7 +11,9 @@
  * of Python's fwd_flex_mfma_reason: the wave64 gate and the 16-byte LDS DMA
  * capability gate, the dtype, the extents, groups, stride-and-dilation, the
  * channel granules, the bk and split_c knobs, the tap-count limit, the i32
- * limits of the buffer descriptors, the workspace slab and the workspace size.
+ * limits of the buffer descriptors, the workspace slab and the workspace size,
+ * and the rules of the WIP knobs (bx, cs, wt, ds / h1 / zf, kmaj, sw, grp,
+ * xt8, flat, c_tail, k_tail).
  */
 #include <stdio.h>
 #include <string.h>
@@ -105,6 +107,73 @@ static void test_accepted(void)
     s.problem.pad_w = 3;
     s.problem.stride = 1;
     expect_ok("1x7 pad_w=3 s1", &s);
+    s = base_spec();
+    s.bk = 64;
+    expect_ok("bk 64", &s);
+    s.bk = 192;
+    expect_ok("bk 192", &s);
+}
+
+/* One accepted spec per WIP knob. */
+static void test_knobs_accepted(void)
+{
+    rocke_fwd_flex_mfma_spec_t s = base_spec();
+    s.bx = 128;
+    s.bk = 128;
+    expect_ok("bx 128", &s);
+    s = base_spec();
+    s.cs = 2;
+    s.bx = 128;
+    expect_ok("cs 2", &s);
+    s = base_spec();
+    s.cs = 4;
+    s.bx = 128;
+    s.bk = 128;
+    expect_ok("cs 4", &s);
+    s = base_spec();
+    s.wt = true;
+    expect_ok("wt", &s);
+    s = base_spec();
+    s.xcd = true;
+    s.kmaj = true;
+    expect_ok("xcd kmaj", &s);
+    s = base_spec();
+    s.sw = true;
+    expect_ok("sw", &s);
+    s = base_spec();
+    s.grp = true;
+    s.bk = 64;
+    s.problem.groups = 2;
+    s.problem.cpg = 64;
+    s.problem.kpg = 72;
+    expect_ok("grp", &s);
+    s = base_spec();
+    s.xt8 = true;
+    expect_ok("xt8", &s);
+    s = base_spec();
+    s.flat = true;
+    s.problem.cpg = 48;
+    expect_ok("flat C 48", &s);
+    s = base_spec();
+    s.c_tail = true;
+    s.problem.cpg = 200;
+    expect_ok("c_tail C 200", &s);
+    s = base_spec();
+    s.k_tail = true;
+    s.problem.kpg = 36;
+    expect_ok("k_tail K 36", &s);
+    s = base_spec();
+    s.ds = true;
+    s.wt = true;
+    s.bk = 128;
+    s.problem.cpg = 128;
+    s.problem.kpg = 128;
+    expect_ok("ds", &s);
+    s.zf = true;
+    s.problem.KH = 1;
+    s.problem.KW = 1;
+    s.problem.PAD = 0;
+    expect_ok("ds zf (1x1 s2)", &s);
 }
 
 static void test_arch_and_dtype_refusals(void)
@@ -177,14 +246,14 @@ static void test_problem_refusals(void)
              p->kpg = 1 << 14;
          },
          "weights exceeds 2147483647 B, the i32 buffer range"},
-        {"tap count",
+        {"tap count (offset table LDS at bk 256)",
          [](rocke_direct_conv_problem_t* p) {
              p->KH = 6;
              p->KW = 6;
              p->PAD = 0;
              p->stride = 1;
          },
-         "more than 32 taps (one valid-tap bit per tap)"},
+         "LDS 172032 B > 163840"},
     };
     for(const auto& c : cases)
     {
@@ -197,11 +266,15 @@ static void test_problem_refusals(void)
 static void test_knob_refusals(void)
 {
     rocke_fwd_flex_mfma_spec_t s = base_spec();
-    s.bk = 64;
-    expect_refused("bk 64", &s, "gfx950", "bk must be 128 or 256");
+    s.bk = 96;
+    expect_refused("bk 96", &s, "gfx950", "bk must be 64, 128, 192 or 256");
     s = base_spec();
-    s.bk = 192;
-    expect_refused("bk 192", &s, "gfx950", "bk must be 128 or 256");
+    s.bk = 64;
+    s.problem.KH = 6;
+    s.problem.KW = 6;
+    s.problem.PAD = 0;
+    s.problem.stride = 1;
+    expect_refused("tap count", &s, "gfx950", "more than 32 taps (the DMA offset table's LDS)");
     // split_c out of range: C=192, C/64=3, so split_c=4 is too large
     s = base_spec();
     s.split_c = 4;
@@ -224,9 +297,227 @@ static void test_knob_refusals(void)
                    "workspace exceeds 2147483647 B, the i32 byte-count kernarg");
 }
 
+/* The refusals of the WIP knobs, one per rule. */
+static void test_wip_knob_refusals(void)
+{
+    struct
+    {
+        const char* what;
+        void (*edit)(rocke_fwd_flex_mfma_spec_t*);
+        const char* expected;
+    } cases[] = {
+        {"bk 192 bx 128",
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->bk = 192;
+             s->bx = 128;
+         },
+         "bk 192 needs bx 256"},
+        {"bx 96",
+         [](rocke_fwd_flex_mfma_spec_t* s) { s->bx = 96; },
+         "bx must be 256, or 128 with bk 128 / 256"},
+        {"bx 128 bk 64",
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->bx = 128;
+             s->bk = 64;
+         },
+         "bx must be 256, or 128 with bk 128 / 256"},
+        {"cs 3", [](rocke_fwd_flex_mfma_spec_t* s) { s->cs = 3; }, "cs must be 1, 2 or 4"},
+        {"cs 2 bk 128",
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->cs = 2;
+             s->bx = 128;
+             s->bk = 128;
+         },
+         "cs 2: bx 128 and bk 256 only, no c_tail, ds or flat"},
+        {"cs 2 2x2",
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->cs = 2;
+             s->bx = 128;
+             s->problem.KH = 2;
+             s->problem.KW = 2;
+         },
+         "cs 2: the tap count must be a multiple of 3 (a tap's stage is fixed)"},
+        {"cs 2 C 200",
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->cs = 2;
+             s->bx = 128;
+             s->problem.cpg = 200;
+         },
+         "cs 2: C must be a multiple of 64"},
+        {"cs 4 bk 256",
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->cs = 4;
+             s->bx = 128;
+         },
+         "cs 4: bx 128 and bk 128 only, no c_tail"},
+        {"cs 4 split_c 2",
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->cs = 4;
+             s->bx = 128;
+             s->bk = 128;
+             s->split_c = 2;
+         },
+         "cs 4: C must be a multiple of 64 and >= 256 (two chunks per piece)"},
+        {"wt bk 64",
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->wt = true;
+             s->bk = 64;
+         },
+         "wt: bk 128 / 192 / 256 only, no c_tail with cs 4"},
+        {"kmaj without xcd",
+         [](rocke_fwd_flex_mfma_spec_t* s) { s->kmaj = true; },
+         "kmaj: needs xcd, no ds, no grp"},
+        {"sw 1x1",
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->sw = true;
+             s->problem.KH = 1;
+             s->problem.KW = 1;
+             s->problem.PAD = 0;
+         },
+         "sw: cs 1 only, no ds or flat, at least 3 taps"},
+        {"grp dense",
+         [](rocke_fwd_flex_mfma_spec_t* s) { s->grp = true; },
+         "grp: grouped problems only"},
+        {"grp split_c",
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->grp = true;
+             s->split_c = 2;
+             s->problem.groups = 2;
+             s->problem.cpg = 64;
+             s->problem.kpg = 72;
+         },
+         "grp: cs 1 and split_c 1, no ds, flat, k_tail or xt8"},
+        {"xt8 bk 64",
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->xt8 = true;
+             s->bk = 64;
+         },
+         "xt8: bx 256, bk 128 / 256, cs 1 only"},
+        {"flat wt",
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->flat = true;
+             s->wt = true;
+         },
+         "flat: no c_tail, wt, ds or cs"},
+        {"flat C 192",
+         [](rocke_fwd_flex_mfma_spec_t* s) { s->flat = true; },
+         "flat: C 192 must be a multiple of 8 and not of 64"},
+        {"c_tail C 192",
+         [](rocke_fwd_flex_mfma_spec_t* s) { s->c_tail = true; },
+         "c_tail: C 192 must be a multiple of 8 and not of 64"},
+        {"k_tail K 136",
+         [](rocke_fwd_flex_mfma_spec_t* s) { s->k_tail = true; },
+         "k_tail: K 136 must not be a multiple of 8"},
+        {"k_tail wt",
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->k_tail = true;
+             s->wt = true;
+             s->problem.kpg = 36;
+         },
+         "k_tail: no cs, wt or ds"},
+        {"zf without ds", [](rocke_fwd_flex_mfma_spec_t* s) { s->zf = true; }, "zf: needs ds"},
+        {"ds stride 1",
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->ds = true;
+             s->wt = true;
+             s->problem.stride = 1;
+         },
+         "ds: a dense strided dgrad without dilation"},
+        {"ds h1 on 37 rows",
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->ds = true;
+             s->wt = true;
+             s->h1 = true;
+             s->bk = 128;
+             s->problem.cpg = 128;
+             s->problem.kpg = 128;
+         },
+         "h1: one dX row, a 1 x S filter and no row padding"},
+        {"ds zf split_c",
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->ds = true;
+             s->wt = true;
+             s->zf = true;
+             s->split_c = 2;
+             s->bk = 128;
+             s->problem.cpg = 128;
+             s->problem.kpg = 128;
+             s->problem.KH = 1;
+             s->problem.KW = 1;
+             s->problem.PAD = 0;
+         },
+         "zf: split_c 1 and wt only, no h1"},
+        {"ds zf 3x3",
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->ds = true;
+             s->wt = true;
+             s->zf = true;
+             s->bk = 128;
+             s->problem.cpg = 128;
+             s->problem.kpg = 128;
+         },
+         "zf: one output phase with taps, the others none"},
+        {"ds 1x1 without zf",
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->ds = true;
+             s->wt = true;
+             s->bk = 128;
+             s->problem.cpg = 128;
+             s->problem.kpg = 128;
+             s->problem.KH = 1;
+             s->problem.KW = 1;
+             s->problem.PAD = 0;
+         },
+         "ds: an output phase without taps"},
+        /* zf keeps the dX pixel index in the low 26 bits: exactly 2^26
+         * pixels are refused by the zf gate, one fewer passes it (and the dX
+         * i32 buffer range refuses it next). */
+        {"ds zf 2^26 pixels",
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->ds = true;
+             s->wt = true;
+             s->zf = true;
+             s->bk = 128;
+             s->problem.N = 1;
+             s->problem.H = 8192;
+             s->problem.W = 8192;
+             s->problem.cpg = 128;
+             s->problem.kpg = 128;
+             s->problem.KH = 1;
+             s->problem.KW = 1;
+             s->problem.PAD = 0;
+         },
+         "zf: dX pixels exceed 2^26"},
+        {"ds zf 2^26 - 1 pixels",
+         [](rocke_fwd_flex_mfma_spec_t* s) {
+             s->ds = true;
+             s->wt = true;
+             s->zf = true;
+             s->bk = 128;
+             s->problem.N = 1;
+             s->problem.H = 8192;
+             s->problem.W = 8191;
+             s->problem.cpg = 128;
+             s->problem.kpg = 128;
+             s->problem.KH = 1;
+             s->problem.KW = 1;
+             s->problem.PAD = 0;
+         },
+         "dX exceeds 2147483647 B, the i32 buffer range"},
+    };
+    for(const auto& c : cases)
+    {
+        rocke_fwd_flex_mfma_spec_t s = base_spec();
+        c.edit(&s);
+        expect_refused(c.what, &s, "gfx950", c.expected);
+    }
+}
+
 int main(void)
 {
     test_accepted();
+    test_knobs_accepted();
+    test_wip_knob_refusals();
     test_arch_and_dtype_refusals();
     test_problem_refusals();
     test_knob_refusals();

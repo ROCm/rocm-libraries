@@ -74,7 +74,7 @@ from rocke.helpers.magic_division import (
 )
 from rocke.helpers.mfma_gemm_inner import decode_mfma_lanes
 from rocke.helpers.schedule import SchedulePolicy
-from rocke.helpers.spec import ceil_div, kernel_name_join
+from rocke.helpers.spec import ceil_div, kernel_name_join, require_bool_fields
 from rocke.helpers.tensor_view import make_buffer_resource
 from rocke.helpers.transforms import (
     DynamicTensorDescriptor,
@@ -897,6 +897,12 @@ class DgradConvSpec:
     # problem with Wo <= halo_max_wo runs on the same binary. Required (> 0)
     # with dy_halo, 0 otherwise. Tags ``hwo<n>``.
     halo_max_wo: int = 0
+
+    def __post_init__(self) -> None:
+        # These flags change the emitted kernel, so a non-bool ("false", 1,
+        # numpy.bool_) is refused rather than read by truthiness. The C++
+        # binding refuses the same values with the same text (dict_spec_flag).
+        require_bool_fields(self, "prefetch_global_regs", "dtl")
 
     @property
     def block_size(self) -> int:
@@ -3771,6 +3777,71 @@ def _build_tilde_dgrad(
         b.sync()
         return list(for_op.results)
 
+    def _emit_dx_zero_fill() -> None:
+        """Zero the three odd (hi, wi) residues of this tile's dX pixels."""
+        vec = 8
+        nvec = block_n // vec
+        items = block_m * nvec
+        nthreads = spec.warp_m * spec.warp_n * spec.wave_size
+        c_vec = b.const_i32(vec)
+        c_nvec = b.const_i32(nvec)
+        c_items = b.const_i32(items)
+        zero4 = b.zero_vec(F16, 8)
+        c_oob = b.const_i32((1 << 31) - 1)
+        c_two = b.const_i32(2)
+        c_wic = b.mul(c_Wi, c_C)
+        for it in range(-(-items // nthreads)):
+            idx = b.add(tid, b.const_i32(it * nthreads))
+            m_loc = b.div(idx, c_nvec)
+            nv = b.sub(idx, b.mul(m_loc, c_nvec))
+            m_g = b.add(block_m_off_v, m_loc)
+            n_l = b.add(block_n_off_v, b.mul(nv, c_vec))
+            n_g = b.add(n_l, c_group_base) if c_group_base is not None else n_l
+            ok0 = b.land(
+                b.cmp_lt(idx, c_items),
+                b.land(b.cmp_lt(m_g, rec_gemm_m), b.cmp_lt(n_l, c_dg_N)),
+            )
+            n_val, m_rem = _magic_divmod(b, m_g, hw_div)
+            htl, wtl = _magic_divmod(b, m_rem, w_div)
+            hi = b.add(b.mul(htl, rec_d_h_stride), rec_d_h_offset)
+            wi = b.add(b.mul(wtl, rec_d_w_stride), rec_d_w_offset)
+            o = b.add(b.mul(b.add(b.mul(n_val, c_Hi), hi), c_Wi), wi)
+            base = b.add(b.mul(o, c_C), n_g)
+            for dh, dw in ((0, 1), (1, 0), (1, 1)):
+                ok = ok0
+                off = base
+                if dh:
+                    ok = b.land(ok, b.cmp_lt(b.add(hi, b.const_i32(1)), c_Hi))
+                    off = b.add(off, c_wic)
+                if dw:
+                    ok = b.land(ok, b.cmp_lt(b.add(wi, b.const_i32(1)), c_Wi))
+                    off = b.add(off, c_C)
+                byte_off = b.mul(off, c_two)
+                b.buffer_store_vN_f16(
+                    dx_rsrc, b.select(ok, byte_off, c_oob), c0, zero4, 4, cachepolicy=2
+                )
+
+    if (
+        spec.split_k == 1
+        and spec.pipeline != "wavelet"
+        and spec.data.dtype_d in ("fp16", "bf16")
+    ):
+        # Run-time form of dgrad_fuses_dx_zero_fill (uniform branch on kernargs).
+        _one = b.const_i32(1)
+        _two = b.const_i32(2)
+        _fill = b.land(
+            b.land(b.cmp_eq(c_Y, _one), b.cmp_eq(c_X, _one)),
+            b.land(
+                b.land(b.cmp_eq(rec_d_h_stride, _two), b.cmp_eq(rec_d_w_stride, _two)),
+                b.land(
+                    b.land(b.cmp_eq(rec_d_h_offset, c0), b.cmp_eq(rec_d_w_offset, c0)),
+                    b.cmp_eq(b.mod(c_dg_N, b.const_i32(8)), c0),
+                ),
+            ),
+        )
+        with b.scf_if(_fill):
+            _emit_dx_zero_fill()
+
     if spec.dy_halo:
         final_accs = _emit_dy_halo_loop()
     elif spec.dtl:
@@ -4216,6 +4287,35 @@ def _emit_dgrad_cshuffle_epilogue(
         addr_fn=dx_addr,
         d_rsrc=dx_rsrc,
         bounds=bounds,
+    )
+
+
+def dgrad_fuses_dx_zero_fill(
+    problem, *, dtype_d: str, split_k: int = 1, pipeline: str = "mem"
+) -> bool:
+    """Whether the non-wavelet dgrad kernel itself stores the zero residues of dX.
+
+    A 1x1 filter at stride 2 (no padding, 16-bit dX, channels per group % 8 == 0)
+    writes only the even (hi, wi) pixels; the kernel zeroes the three odd
+    residues of its own tile (16-byte stores issued before the K loop), so the
+    product plan needs no separate memset of dX (``zero_dx``). The AOT kernel is
+    shape-generic: the kernel tests the same condition at run time (uniform
+    branch on kernargs) and the spec carries no field and no label token.
+    """
+    p = problem
+    return (
+        split_k == 1
+        and pipeline != "wavelet"
+        and dtype_d in ("fp16", "bf16")
+        and p.Y == 1
+        and p.X == 1
+        and p.sH == 2
+        and p.sW == 2
+        and p.pH == 0
+        and p.pW == 0
+        and p.dH == 1
+        and p.dW == 1
+        and (p.C // max(1, p.groups)) % 8 == 0
     )
 
 

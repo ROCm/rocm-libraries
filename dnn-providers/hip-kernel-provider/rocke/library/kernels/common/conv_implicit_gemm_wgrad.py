@@ -104,7 +104,7 @@ from rocke.helpers.loads import AsyncTileLoader, CoalescedTileLoader
 from rocke.helpers.mfma_gemm_inner import decode_mfma_lanes
 from rocke.helpers.pipeline import SoftwarePipeline
 from rocke.helpers.schedule import SchedulePolicy
-from rocke.helpers.spec import kernel_name_join
+from rocke.helpers.spec import kernel_name_join, require_bool_fields
 from rocke.helpers.tensor_view import make_buffer_resource
 from rocke.helpers.transforms import (
     TensorDescriptor,
@@ -669,6 +669,12 @@ class WgradConvSpec:
     # later CTAs, which ascending dispatch always starts (see
     # wgrad_streamk_default_ctas).
     streamk_ctas: int = -1
+
+    def __post_init__(self) -> None:
+        # The flag changes the emitted kernel, so a non-bool ("false", 1,
+        # numpy.bool_) is refused rather than read by truthiness. The C++
+        # binding refuses the same values with the same text (dict_spec_flag).
+        require_bool_fields(self, "prefetch_global_regs")
 
     @property
     def block_size(self) -> int:

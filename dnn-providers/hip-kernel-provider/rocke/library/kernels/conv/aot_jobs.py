@@ -468,6 +468,26 @@ CACHE_DGRAD_VARIANT_GEOMETRIES: frozenset = frozenset(
         (256, 256, 64, 4, 4, 16, "mem"),
     )
 )
+#: The variant geometries outside CACHE_DGRAD_PATCH_GEOMETRIES: their patch
+#: dgrad is built at vector width 8 only (see :func:`_patch_vecs`).
+CACHE_DGRAD_PATCH_GEOMETRIES_V8: frozenset = (
+    CACHE_DGRAD_VARIANT_GEOMETRIES - CACHE_DGRAD_PATCH_GEOMETRIES
+)
+# Outside the variant cells (other architectures and dtypes) the patch dgrad
+# keeps the base grid's width-8 geometries.
+CACHE_DGRAD_PATCH_GEOMETRIES_V8_OTHER: frozenset = frozenset(
+    (
+        (64, 64, 64, 2, 2, 32, "compv3"),
+        (64, 64, 64, 4, 2, 16, "mem"),
+        (64, 128, 64, 4, 2, 16, "compv4"),
+        (64, 256, 64, 1, 4, 16, "mem"),
+        (64, 256, 64, 2, 2, 16, "compv3"),
+        (128, 64, 64, 2, 2, 32, "mem"),
+        (128, 128, 64, 4, 1, 16, "mem"),
+        (128, 128, 64, 4, 2, 16, "mem"),
+        (128, 256, 64, 1, 4, 16, "mem"),
+    )
+)
 # wgrad group merging (WgradConvSpec.group_merge): Gm depthwise groups share
 # one workgroup. The degree is baked in and the binary serves depthwise
 # problems only (groups divisible by Gm, Y*X*Gm within the tile). Mirrors
@@ -1179,16 +1199,25 @@ def _is_patch_geometry(geometry: tuple, arch: str = "", dtype: str = "") -> bool
         and (
             key in CACHE_DGRAD_PATCH_GEOMETRIES
             or _is_variant_geometry(key, arch, dtype)
+            or (
+                not _is_variant_cell(arch, dtype)
+                and key in CACHE_DGRAD_PATCH_GEOMETRIES_V8_OTHER
+            )
         )
     )
+
+
+def _is_variant_cell(arch: str, dtype: str) -> bool:
+    """Whether ``(arch, dtype)`` builds the dgrad variants of
+    :data:`CACHE_DGRAD_VARIANT_GEOMETRIES` (else the base grid's twins)."""
+    return arch in CACHE_DGRAD_VARIANT_ARCHS and dtype in CACHE_DGRAD_VARIANT_DTYPES
 
 
 def _is_variant_geometry(key: tuple, arch: str, dtype: str) -> bool:
     """Whether the dgrad variants (see :data:`CACHE_DGRAD_VARIANT_GEOMETRIES`)
     are built on ``key`` = ``(tile_m, ..., warp_tile, pipeline)``."""
     return (
-        arch in CACHE_DGRAD_VARIANT_ARCHS
-        and dtype in CACHE_DGRAD_VARIANT_DTYPES
+        _is_variant_cell(arch, dtype)
         and tuple(key[:7]) in CACHE_DGRAD_VARIANT_GEOMETRIES
     )
 
@@ -2106,6 +2135,33 @@ CACHE_DGRAD_PATCH_CHIP_GEOMETRIES: frozenset = frozenset(
         (128, 256, 64, 2, 4, 16, "compv4"),
     )
 )
+#: gfx950 dgrad cells outside :func:`_is_variant_cell` (fp32 / TF32): every
+#: uniform_k_decode job gets its register-prefetch / A-pad twins.
+CACHE_DGRAD_PGR_ARCHS: frozenset = frozenset({"gfx950"})
+
+
+def _dgrad_pgr_twins(arch: str, dtype: str, cfg: dict) -> List[dict]:
+    """The fields each register-prefetch / A-pad twin of the dgrad job ``cfg``
+    of a cell outside :func:`_is_variant_cell` overrides (none outside
+    :data:`CACHE_DGRAD_PGR_ARCHS`). Shared by :func:`_dgrad_jobs` and
+    :func:`count_jobs`."""
+    if (
+        arch not in CACHE_DGRAD_PGR_ARCHS
+        or _is_variant_cell(arch, dtype)
+        or not cfg.get("uniform_k_decode")
+        or cfg.get("async_dma")
+        or cfg.get("pipeline") == "wavelet"
+    ):
+        return []
+    twins = [dict(prefetch_global_regs=True)]
+    if cfg.get("tile_k") in (64, 128) and cfg.get("lds_k_pad") is None:
+        twins += [
+            dict(prefetch_global_regs=pgr, lds_k_pad=pad)
+            for pgr, pad in itertools.product((False, True), CACHE_DGRAD_A_PADS)
+        ]
+    return twins
+
+
 #: Patch dgrad geometries that also get the DMA-staged two-stage K loop
 #: (DgradConvSpec.dtl, XCD-grouped order, vector width 8).
 CACHE_DGRAD_PATCH_DTL_GEOMETRIES: frozenset = frozenset(
@@ -2125,6 +2181,12 @@ def _dgrad_jobs(
         arch, dtype, wave_size, mma_family, target, max_sub_gemms, **kw
     ):
         yield job
+        for twin in _dgrad_pgr_twins(arch, dtype, job.spec_kwargs):
+            yield replace(
+                job,
+                identity=replace(job.identity, **twin),
+                spec_kwargs={**job.spec_kwargs, **twin},
+            )
         kw_ = job.spec_kwargs
         geo = (
             kw_["tile_m"],
@@ -2701,6 +2763,8 @@ def count_jobs(
     Counted per direction rather than once over a shared grid: wgrad walks a
     wider one (see :func:`_grid_axes`).
     """
+    from kernels.common.conv_implicit_gemm_dgrad import DgradConvSpec
+
     da, db, _ = dtype_triple(dtype)
     mma_family = "wmma" if target.wave_size == 32 else "mma"
     vecs = len(_VECS) * len(_VECS)
@@ -2778,9 +2842,25 @@ def count_jobs(
                         )
                     )
                     continue
+                ukd = DgradConvSpec.default_uniform_k_decode(
+                    arch=target.gfx, wave_size=wave_size, pipeline=pipeline
+                )
+                # each job and its register-prefetch / A-pad twins
                 total += vecs * sum(
-                    len(_dgrad_tap_outer_variants(caps, wave_size, pipeline))
+                    1
+                    + len(
+                        _dgrad_pgr_twins(
+                            target.gfx,
+                            dtype,
+                            dict(
+                                uniform_k_decode=ukd and not tapk,
+                                pipeline=pipeline,
+                                tile_k=geo[2],
+                            ),
+                        )
+                    )
                     for caps in _dgrad_caps()
+                    for tapk in _dgrad_tap_outer_variants(caps, wave_size, pipeline)
                 )
                 total += len(_dgrad_halo_jobs_for(target.gfx, geo, wave_size, db))
                 if 8 in _VECS:
@@ -2801,7 +2881,20 @@ def count_jobs(
                         for caps in _dgrad_caps()
                     )
                 if _is_patch_geometry(geo, target.gfx, dtype):
-                    total += len(_patch_vecs(geo))
+                    total += len(_patch_vecs(geo)) * (
+                        1
+                        + len(
+                            _dgrad_pgr_twins(
+                                target.gfx,
+                                dtype,
+                                {
+                                    "uniform_k_decode": ukd,
+                                    "pipeline": pipeline,
+                                    "tile_k": geo[2],
+                                },
+                            )
+                        )
+                    )
     return total
 
 

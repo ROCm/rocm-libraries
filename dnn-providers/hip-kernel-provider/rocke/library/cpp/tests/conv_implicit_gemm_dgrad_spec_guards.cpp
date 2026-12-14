@@ -10,7 +10,7 @@
  * CI checks the parity configs of conv_implicit_gemm_dgrad_emit with the
  * Python engine only (the canonical golden), so without this test the C++
  * verdicts on these specs run in no CI lane. It takes the specs from the C
- * parity emitter itself (configs 71..84), so the two cannot drift, and checks
+ * parity emitter itself (configs 71..91), so the two cannot drift, and checks
  * that rocke_dgrad_conv_is_valid_spec gives the verdict and the reason text
  * Python's is_valid_dgrad_spec gives, that an accepted spec builds and lowers,
  * and that the builder refuses a rejected one.
@@ -107,25 +107,36 @@ void run(const Case& c)
 int main()
 {
     const Case cases[] = {
-        /* 71..79: accepted (dtl, chiplet, pgr, A row pad 16, tile_k 128, patch
-         * split-K, the zero-residue fill shape) */
+        /* 71..77: the register-prefetch uniform-K loop, chiplet_swizzle on the
+         * patch GEMM and patch split-K with the cshuffle epilogue */
         {71, nullptr},
         {72, nullptr},
         {73, nullptr},
         {74, nullptr},
-        {75, nullptr},
-        {76, nullptr},
-        {77, nullptr},
+        {75, "prefetch_global_regs needs the uniform_k_decode loop"},
+        {76, "patch with split_k > 1 needs the cshuffle epilogue"},
+        {77,
+         "dgrad does not implement chiplet_swizzle (the builder has no such path; the flag "
+         "would be silently ignored)"},
+        /* 78..86: accepted (dtl, chiplet, pgr, A row pad 16, tile_k 128, patch
+         * split-K, the zero-residue fill shape) */
         {78, nullptr},
         {79, nullptr},
-        {80, "dtl is built on the K-outer patch GEMM only"},
-        {81, "prefetch_global_regs needs the uniform_k_decode loop"},
-        {82, "patch with split_k > 1 needs the cshuffle epilogue"},
-        {83,
+        {80, nullptr},
+        {81, nullptr},
+        {82, nullptr},
+        {83, nullptr},
+        {84, nullptr},
+        {85, nullptr},
+        {86, nullptr},
+        {87, "dtl is built on the K-outer patch GEMM only"},
+        {88, "prefetch_global_regs needs the uniform_k_decode loop"},
+        {89, "patch with split_k > 1 needs the cshuffle epilogue"},
+        {90,
          "dgrad does not implement chiplet_swizzle (the builder has no such path; the flag "
          "would be silently ignored)"},
         /* is_valid_dgrad_spec checks pgr before dtl (validate() the reverse) */
-        {84, "prefetch_global_regs needs the uniform_k_decode loop"},
+        {91, "prefetch_global_regs needs the uniform_k_decode loop"},
     };
     for(const Case& c : cases)
         run(c);
