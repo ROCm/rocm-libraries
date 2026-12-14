@@ -6,7 +6,7 @@
  * @brief Tests for TreeDataAdapter (GBDT tree walker) per RFC 0019 §8.1.
  */
 
-#include <hipdnn_plugin_sdk/heuristics/uhd/Sha256.hpp>
+#include <hipdnn_data_sdk/utilities/Sha256.hpp>
 #include <hipdnn_plugin_sdk/heuristics/uhd/adapters/TreeDataAdapter.hpp>
 
 #include <hipdnn_test_sdk/utilities/FileUtilities.hpp>
@@ -1027,7 +1027,8 @@ TEST_F(TestTreeDataAdapter, ModelHashFieldAccepted)
                       .addTree(makeLeafTree(5.0))
                       .build();
 
-    const std::string modelHash = hipdnn_plugin_sdk::uhd::sha256(buffer.data(), buffer.size());
+    const std::string modelHash
+        = hipdnn_data_sdk::utilities::sha256Hex(buffer.data(), buffer.size());
 
     const auto adapter
         = TreeDataAdapter::loadFromBuffer(buffer.data(), buffer.size(), TEST_HASH, modelHash);

@@ -19,11 +19,11 @@
 #include <vector>
 
 #include <hipdnn_data_sdk/utilities/RankingMetrics.hpp>
+#include <hipdnn_data_sdk/utilities/Sha256.hpp>
 #include <hipdnn_flatbuffers_sdk/utilities/Uuid.hpp>
 #include <hipdnn_plugin_sdk/heuristics/FeatureSemantics.hpp>
 #include <hipdnn_plugin_sdk/heuristics/uhd/FeatureExtractor.hpp>
 #include <hipdnn_plugin_sdk/heuristics/uhd/ScoreTransform.hpp>
-#include <hipdnn_plugin_sdk/heuristics/uhd/Sha256.hpp>
 #include <hipdnn_plugin_sdk/heuristics/uhd/UhdConfig.hpp>
 
 namespace hipdnn_plugin_sdk::uhd
@@ -469,7 +469,7 @@ inline std::string artifactDigest(const std::filesystem::path& path)
     {
         return {};
     }
-    return sha256(bytes.data(), bytes.size());
+    return hipdnn_data_sdk::utilities::sha256Hex(bytes.data(), bytes.size());
 }
 
 /// @brief Parse the common UHD format independently of any descriptor catalog.
