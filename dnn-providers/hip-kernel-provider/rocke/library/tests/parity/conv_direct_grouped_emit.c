@@ -190,6 +190,7 @@ static int make_4c_bf16_cfg(int idx, rocke_direct_conv_4c_spec_t* s4, const char
 #define SPATIAL_RT_CFG_BASE 424
 /* DirectDepthwiseSpec stride_skip on a 5x5 stride-2 filter (gfx1250, cpl 2). */
 #define DW_SS5_CFG_BASE 428
+#define ROWBLOCK_CFG_BASE 429
 
 /* Problem helper mirroring prob() in the Python _dw_wgrad_spec: N=2, H=9,
  * W=13, groups = C, cpg = kpg. */
@@ -3962,6 +3963,65 @@ static int make_dw_ss5_cfg(int idx, rocke_direct_depthwise_spec_t* s, const char
     return 0;
 }
 
+/* Row-block (block_h) configs, emitted as ROWBLOCK_CFG_BASE + idx (mirrors
+ * _rowblock_spec in the Python emitter). idx 0/1 fill `sdw`, idx 2/3 fill `ssp`;
+ * *is_spatial tells main which one. */
+static int make_rowblock_cfg(int idx,
+                             rocke_direct_depthwise_spec_t* sdw,
+                             rocke_direct_depthwise_spatial_spec_t* ssp,
+                             int* is_spatial,
+                             const char** arch)
+{
+    rocke_direct_conv_problem_t p = rocke_direct_conv_problem_default();
+    *arch = "gfx1250";
+    p.N = 2;
+    p.H = 14;
+    p.W = 17;
+    p.dtype = "fp16";
+    switch(idx)
+    {
+    case 0:
+    case 1:
+        p.groups = 64;
+        p.cpg = 1;
+        p.kpg = 1;
+        p.KH = idx == 0 ? 3 : 5;
+        p.KW = p.KH;
+        p.PAD = idx == 0 ? 1 : 2;
+        p.stride = 2;
+        *sdw = rocke_direct_depthwise_spec_default();
+        sdw->problem = p;
+        sdw->block_w = 4;
+        sdw->block_waves = 1;
+        sdw->wave_size = 32;
+        sdw->cpl = 2;
+        sdw->stride_skip = idx == 0;
+        sdw->block_h = 4;
+        *is_spatial = 0;
+        return 0;
+    case 2:
+    case 3:
+        p.groups = 3;
+        p.cpg = 1;
+        p.kpg = 1;
+        p.KH = idx == 2 ? 3 : 5;
+        p.KW = p.KH;
+        p.PAD = (p.KH - 1) / 2;
+        p.stride = 1;
+        p.dtype = idx == 2 ? "fp16" : "bf16";
+        *ssp = rocke_direct_depthwise_spatial_spec_default();
+        ssp->problem = p;
+        ssp->block_waves = 1;
+        ssp->wave_size = 32;
+        ssp->dgrad = idx == 3;
+        ssp->block_h = 4;
+        *is_spatial = 1;
+        return 0;
+    default:
+        return -1;
+    }
+}
+
 int main(int argc, char** argv)
 {
     rocke_parity_stdio_binary();
@@ -3994,7 +4054,17 @@ int main(int argc, char** argv)
     rocke_direct_depthwise_dgrad_stream_spec_t sdgs;
     rocke_direct_depthwise_wgrad_spec_t sdww;
     const char* arch = "gfx950";
-    if(idx >= DW_SS5_CFG_BASE)
+    if(idx >= ROWBLOCK_CFG_BASE)
+    {
+        int is_spatial = 0;
+        if(make_rowblock_cfg(idx - ROWBLOCK_CFG_BASE, &sdw, &ssp, &is_spatial, &arch) != 0)
+        {
+            fprintf(stderr, "unknown config index %d\n", idx);
+            return 2;
+        }
+        kind = is_spatial ? KIND_SPATIAL : KIND_DW;
+    }
+    else if(idx >= DW_SS5_CFG_BASE)
     {
         if(make_dw_ss5_cfg(idx - DW_SS5_CFG_BASE, &sdw, &arch) != 0)
         {

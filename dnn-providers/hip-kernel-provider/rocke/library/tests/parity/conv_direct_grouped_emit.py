@@ -2891,8 +2891,77 @@ def _dw_ss5_spec(idx: int):
     )
 
 
+# ---------------------------------------------------------------------------
+# Row-block (block_h, grid z) parity configs that the single-shape configs above
+# do not reach (gfx1250): stride_skip + block_h on a 3x3 stride-2 filter, a
+# 5x5 stride-2 block_h kernel without stride_skip, and the spatial kernel's
+# block_h in forward and dgrad modes.
+# ---------------------------------------------------------------------------
+_ROWBLOCK_CFG_BASE = 429
+
+
+def _rowblock_spec(idx: int):
+    """Return (kind, spec, arch) for config ``_ROWBLOCK_CFG_BASE + idx``, or None."""
+    if idx == 0:
+        p = _dwp_fwd(2, 14, 17, 64, 3, 1, 2, "fp16")
+        return (
+            "dw",
+            DirectDepthwiseSpec(
+                problem=p,
+                block_w=4,
+                block_waves=1,
+                wave_size=32,
+                cpl=2,
+                stride_skip=True,
+                block_h=4,
+            ),
+            "gfx1250",
+        )
+    if idx == 1:
+        p = _dwp_fwd(2, 14, 17, 64, 5, 2, 2, "fp16")
+        return (
+            "dw",
+            DirectDepthwiseSpec(
+                problem=p, block_w=4, block_waves=1, wave_size=32, cpl=2, block_h=4
+            ),
+            "gfx1250",
+        )
+    if idx in (2, 3):
+        k = 3 if idx == 2 else 5
+        p = DirectConvProblem(
+            N=2,
+            H=14,
+            W=17,
+            groups=3,
+            cpg=1,
+            kpg=1,
+            KH=k,
+            KW=k,
+            PAD=(k - 1) // 2,
+            stride=1,
+            dtype="fp16" if idx == 2 else "bf16",
+        )
+        return (
+            "spatial",
+            DirectDepthwiseSpatialSpec(
+                problem=p,
+                block_waves=1,
+                wave_size=32,
+                dgrad=(idx == 3),
+                block_h=4,
+            ),
+            "gfx1250",
+        )
+    return None
+
+
 def _spec(idx: int):
     """Return (kind, spec, arch) for config index `idx`."""
+    if idx >= _ROWBLOCK_CFG_BASE:
+        sel = _rowblock_spec(idx - _ROWBLOCK_CFG_BASE)
+        if sel is not None:
+            return sel
+        raise SystemExit(f"unknown config index {idx}")
     if idx >= _DW_SS5_CFG_BASE:
         sel = _dw_ss5_spec(idx - _DW_SS5_CFG_BASE)
         if sel is not None:
