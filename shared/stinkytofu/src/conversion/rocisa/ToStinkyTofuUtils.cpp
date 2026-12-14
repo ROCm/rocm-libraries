@@ -2270,6 +2270,20 @@ void init_stinkytofu(nb::module_ m) {  // NOLINT(misc-use-internal-linkage)
             moduleOptions.DsReadOrder = -1;
             if (nb::isinstance<nb::dict>(options_obj)) {
                 nb::dict options = nb::cast<nb::dict>(options_obj);
+                // Yaml may pass DsCatchUpMode as "Manual" or "Auto", but the module option is an
+                // int (0 or 1), so rewrite a recognized token before the options are read.
+                if (options.contains("DsCatchUpMode")) {
+                    std::string token;
+                    if (nb::try_cast<std::string>(options["DsCatchUpMode"], token)) {
+                        if (const auto mode = stinkytofu::parseDsCatchUpModeToken(token)) {
+                            options["DsCatchUpMode"] = *mode;
+                        } else {
+                            std::cerr << "[StinkyTofu] WARNING: module option 'DsCatchUpMode' "
+                                         "expects Manual or Auto and is ignored\n";
+                            options.attr("pop")("DsCatchUpMode");
+                        }
+                    }
+                }
 
                 bool hasSetOptions = false;
                 std::unordered_set<std::string> knownOptions;

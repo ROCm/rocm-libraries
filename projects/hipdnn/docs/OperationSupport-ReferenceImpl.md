@@ -307,13 +307,13 @@ Design, the full feature table for both references, and how they are tested:
 |---------|--------------------|---------------------|---------------|
 | Log-sum-exp `stats` output | Supported | Supported (`FP32`): dense `[B, H, Sq, 1]`, or ragged with its own `INT32` `ragged_offset` in any layout the ragged container accepts (`[H, T]` or `[T, H]`), with Q's per-batch lengths | Required input |
 | Variable sequence lengths (`seq_len_q` / `seq_len_kv`, padding) | Supported: both INT32 tensors, one value per batch | Supported, both or neither: they bound the per-batch lengths. Without them each `ragged_offset` block, clamped to `S_max`, is the length | Supported (same rules as dense forward) |
-| Cumulative sequence lengths (`cu_seq_len_q` / `cu_seq_len_kv`, cuDNN 9.24+, 9.25+ when mixed with `seq_len_*` on the other side; forward only) | Not supported (CPU and GPU references) | Not supported | Not applicable (forward-only) |
+| Cumulative sequence lengths (`cu_seq_len_q` / `cu_seq_len_kv`, cuDNN 9.24+, 9.25+ when mixed with `seq_len_*` on the other side; forward only) | Supported: INT32 `[B + 1, 1, 1, 1]`, stride 1, requires `padding_mask = true`; mutually exclusive with `seq_len_*` per side; mixed forms supported | Supported (same rules as dense forward) | Not applicable (forward-only) |
 | Diagonal band (`left_bound`, `right_bound`, `diagonal_alignment`) | cuDNN semantics: `left_bound = L` keeps L keys up to and including the diagonal, `right_bound = R` keeps R keys past it; `left_bound = 0` is rejected | Same | Same |
 | Dropout with an explicit mask (`dropout_mask` FLOAT [B or 1, H or 1, Sq, Skv] + one-element `dropout_scale`; backward also `dropout_scale_inv`) | Supported | Through the dense rewrite | Supported |
 | Philox dropout (`dropout_probability`, seed, offset; SEM-015) | Supported only with an `rng_dump` output (FLOAT [B, H, Sq, Skv]): the engine's dumped keep mask is applied as the explicit mask with scale 1/(1−p). Without `rng_dump`, not supported | Through the dense rewrite (same rule) | Supported only with an `rng_dump` output, same rule: the dumped mask is applied with `dropout_scale = 1/(1−p)` and `dropout_scale_inv = 1−p` |
 | `is_deterministic_algorithm`, `max_total_seq_len_q/kv` (backward; SEM-029) | - | - | Accepted: the reference is deterministic and does not read `max_total_seq_len_q/kv` |
 | ALiBi (`alibi_mask`) | Supported: cuDNN slopes, `(skv - sq) * slope(h)` added after the bias; needs top-left causal (`right_bound = 0`) (SEM-021) | Through the dense rewrite | Supported (same rules) |
-| `padding_mask` without both seq_len tensors | Not supported | Not supported | Not supported |
+| `padding_mask` without both sides having a length tensor (`seq_len_*` or `cu_seq_len_*`) | Not supported | Not supported | Not supported |
 | Additive attention bias (`attn_mask`) | Supported | Through the dense rewrite | Supported |
 | Bias gradient (`dbias` output) | - | - | Supported when a bias is set; `dbias` must have the bias tensor's shape and dtype |
 | Paged KV cache (cuDNN layout; requires both seq_len tensors) | Supported: K, V or both, each with its own block size; table width `ceil(max_seq_len_kv / block_size)`; an unset extent is inferred as cuDNN does (SEM-009) | Through the dense rewrite (ragged Q over paged K/V) | - |
@@ -334,8 +334,8 @@ BFP16 or `FP8_E4M3` Q/K/V with BFP16 O; backward takes FP32, FP16 or BFP16 for e
 The ragged plan matches the GPU reference's ragged plan. It needs RFC-0014 tensors with logical
 `[B, H, S, D]` dims, an `INT32` `ragged_offset` aux on every primary, and strides the ragged container
 accepts: token-major, head-major, a padded token stride, and shifted or non-monotonic origins with
-`seq_len`. The container rejects layouts that alias. Applicability sees only graph attributes, not offset values: layouts that depend on the values are rejected when the tensor is built (bundle load), or with `std::invalid_argument` at execute for callers passing raw pointers. Per-batch lengths come from `seq_len_q/kv` when
-bound (both or neither; a `padding_mask` only with both, as `isSupportedSdpaPadding`), else from the
+`seq_len` / `cu_seq_len`. The container rejects layouts that alias. Applicability sees only graph attributes, not offset values: layouts that depend on the values are rejected when the tensor is built (bundle load), or with `std::invalid_argument` at execute for callers passing raw pointers. Per-batch lengths come from `seq_len_q/kv` or `cu_seq_len_q/kv` when
+bound (both sides or neither; `cu_seq_len_*` requires `padding_mask = true`, as `isSupportedSdpaPadding`), else from the
 `ragged_offset` blocks clamped to `S_max`. A node is keyed as ragged when any of its Q/K/V/O tensors
 has a `ragged_offset`. The ragged plan needs all four to be ragged, and the dense plan rejects any
 ragged tensor. So a partly ragged node is declined by both plans and left to the dense rewrite, which declines it too.
