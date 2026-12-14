@@ -43,6 +43,7 @@ from .SubtileGeometry import (
     sharedSwizzleBpe,
 )
 from .SubtileLdsRing import advanceLdsRingSgpr, initLdsRingSgpr, ldsRingDepth
+from .SubtileRlp import rlpPeriod, rlpSliceBytes, rlpStepDelta
 from .SubtileLsu import (emitAddLsuSgprOffset, emitLsuGlobalKOffset, ldsGroupStride,
                          lsuEnabled, waveIdInLsuGroup)
 from .SubtileScaleEmit import emitScaleGRLDSSwap
@@ -119,8 +120,12 @@ _stub = lambda *args, **kwargs: None
 
 
 def emitSrdAdvance(module, tc, inc, writer, kernel=None, holdOnLastIter=False,
-                   tightenLimit=False):
+                   tightenLimit=False, rlpDelta=None):
   """Advance Srd{tc}'s base pointer by inc bytes.
+
+  rlpDelta names an SGPR holding a per-step advance instead, for rotating-leader
+  prefetch. It is mutually exclusive with holdOnLastIter, which belongs to the
+  pre-loop rather than the steady-state body.
 
   tightenLimit shrinks Srd+2 by the same inc. Srd+2 is a byte count measured from
   the base, so an advance that leaves it alone moves the end of the window forward
@@ -153,6 +158,17 @@ def emitSrdAdvance(module, tc, inc, writer, kernel=None, holdOnLastIter=False,
   LoopCounterL <= (0 if the tail runs else 1). The tail test mirrors
   calculateLoopNumIter's own SizesSum % DepthU.
   """
+  if rlpDelta is not None:
+    # Rotating-leader prefetch: the advance is this phase's delta for this step
+    # rather than one slice, so the register carries it. The deltas over a
+    # period still sum to the period, so the traversal ends where it would have.
+    module.add(SAddU32(dst=sgpr(f"Srd{tc}"), src0=sgpr(f"Srd{tc}"), src1=sgpr(rlpDelta),
+                       comment=f"{tc}: advance SRD by the RLP delta in {rlpDelta}"))
+    module.add(SAddCU32(dst=sgpr(f"Srd{tc}+1"), src0=sgpr(f"Srd{tc}+1"), src1=0,
+                        comment=f"{tc}: carry"))
+    _emitSrdLimitShrink(module, tc, inc, tightenLimit)
+    return
+
   if not holdOnLastIter or not isMxf4SubtilePath(kernel):
     module.add(SAddU32(dst=sgpr(f"Srd{tc}"), src0=sgpr(f"Srd{tc}"), src1=inc,
                        comment=f"{tc}: advance SRD by {inc} bytes"))
@@ -400,7 +416,7 @@ def _emitGRLDSSwap_TLU0(tag, tile, ti, writer, kernel):
 @_emitGRPtrUpdate.register(GRTag_1x2)
 @_emitGRPtrUpdate.register(GRTag_2x2)
 def _emitGRPtrUpdate_TLU0(tag, tile, ti, writer, kernel, holdOnLastIter=False,
-                          tightenLimit=False):
+                          tightenLimit=False, rlpStep=None):
   """Advance SRD base pointer by one depthU iteration (depthU * bpe bytes)."""
   tc = ti.tc
   # TDM path: advance Address{tc} and sync the TDM descriptor instead of SRD.
@@ -417,9 +433,12 @@ def _emitGRPtrUpdate_TLU0(tag, tile, ti, writer, kernel, holdOnLastIter=False,
   module = Module(f"GR Ptr Update ({tc})")
   # Host-pre-shuffled data interleaves one K tile across all rows of an MFMA
   # tile, so advancing one DepthU consumes 16 contiguous row fragments.
-  rowMultiplier = ti.mmaTileShape[0] if ti.isPreShuffled else 1
-  inc = int(ti.loopDepthUBytes * rowMultiplier)
-  emitSrdAdvance(module, tc, inc, writer, kernel, holdOnLastIter, tightenLimit)
+  inc = rlpSliceBytes(ti, tc)
+  period = rlpPeriod(kernel)
+  rlpDelta = (rlpStepDelta(tc, rlpStep, period)
+              if period and rlpStep is not None and not holdOnLastIter else None)
+  emitSrdAdvance(module, tc, inc, writer, kernel, holdOnLastIter, tightenLimit,
+                 rlpDelta=rlpDelta)
   return module
 
 
@@ -2206,9 +2225,10 @@ def tdmApplyTileKOffsetSubtile(writer, kernel, tP):
 ##################################################
 # Subroutine to update ptrs
 #
-def globalReadPtrUpdates(tc, writer, kernel, holdOnLastIter=False, tightenLimit=False):
+def globalReadPtrUpdates(tc, writer, kernel, holdOnLastIter=False, tightenLimit=False,
+                         rlpStep=None):
   ti_ = writer.states.a.tileInfo if tc == 'A' else writer.states.b.tileInfo
-  return ti_.emitGRPtrUpdate(writer, kernel, holdOnLastIter, tightenLimit)
+  return ti_.emitGRPtrUpdate(writer, kernel, holdOnLastIter, tightenLimit, rlpStep)
 
 
 def _grDTLAddKSlice(writer, kernel, module, tc, ti, dstVgpr):

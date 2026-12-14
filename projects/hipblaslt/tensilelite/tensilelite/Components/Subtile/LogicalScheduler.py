@@ -896,6 +896,10 @@ class GRIncOp(BaseOp):
     # Set on the tail loop's advance between uids, where Srd+2 has been tightened
     # to K_rem and so has to shrink with the base. See emitSrdAdvance.
     tightenLimit: bool = False
+    # Set on the steady-state mainloop advances only. Rotating-leader prefetch
+    # replaces those with a per-step delta; the pre-loop and tail advances keep
+    # the canonical one slice, since the permutation's transients live there.
+    rlpSteady: bool = False
 
     def __post_init__(self):
         self.kind = 'gr_inc'
@@ -3488,7 +3492,7 @@ class LogicalScheduler:
                             prev_mt = 0
                         if prev_mt != mt:
                             if gr.tiles.tileId_start == 0:
-                                inc = GRIncOp(tensor=tensor, unrollId=uid)
+                                inc = GRIncOp(tensor=tensor, unrollId=uid, rlpSteady=True)
                                 if (self.config.uniformPgrEpoch
                                         and previous_partition_last_gr is not None):
                                     previous_partition_last_gr.postOps.append(inc)
@@ -3501,7 +3505,7 @@ class LogicalScheduler:
 
         if multiDU:
             for (tensor, uid), gr in last_gr.items():
-                gr.postOps.append(GRIncOp(tensor=tensor, unrollId=uid))
+                gr.postOps.append(GRIncOp(tensor=tensor, unrollId=uid, rlpSteady=True))
 
         # ---- LR buffer-swap placement (keyed off plr, NOT pgr) ----
         # plr==0 (single operand set): the read has no double buffer, so the
@@ -3564,7 +3568,7 @@ class LogicalScheduler:
                         last_gr_per_key[(gr.tensor, gr.unrollId)] = gr
             for (tensor, uid), gr in last_gr_per_key.items():
                 if (tensor, uid) in last_gr_mt:
-                    gr.postOps.append(GRIncOp(tensor=tensor, unrollId=uid))
+                    gr.postOps.append(GRIncOp(tensor=tensor, unrollId=uid, rlpSteady=True))
 
         # GL2 prefetch: append increment + load ops after the last GR in
         # the schedule so they fire once per iteration after all GR_INCs.

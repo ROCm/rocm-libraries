@@ -89,11 +89,12 @@ def emitScaleLRLoad(ti, writer, kernel):
 # Scale GR ptr update
 # ---------------------------------------------------------------------------
 
-def emitScaleGRPtrUpdate(ti, writer, kernel, holdOnLastIter=False):
+def emitScaleGRPtrUpdate(ti, writer, kernel, holdOnLastIter=False, rlpStep=None):
   """Advance scale SRD base pointer by one depthU iteration."""
   # Deferred: SubtileGREmit imports this module, so it cannot be imported here
   # at module scope.
   from .SubtileGREmit import emitSrdAdvance
+  from .SubtileRlp import rlpPeriod, rlpSliceBytes, rlpStepDelta
 
   module = Module()
   tc = ti.tc
@@ -101,9 +102,14 @@ def emitScaleGRPtrUpdate(ti, writer, kernel, holdOnLastIter=False):
   # The grid is one LocalSplitU group's view, but all the groups step to the
   # next epoch together, so the advance spans the whole tile's K -- the same
   # reason the data operands advance by loopDepthU rather than by depthU.
-  inc = int(ti.lrSubtileSize * ti.lrGlobalSubtileGrid[1] * getattr(ti, "lsu", 1))
+  inc = rlpSliceBytes(ti, tc)
   module.addComment0("Scale SRD update: %s += %u" % (tc, inc))
-  emitSrdAdvance(module, tc, inc, writer, kernel, holdOnLastIter)
+  # Scales must take the same permutation as the data they describe, or a
+  # block's scales pair with another block's values.
+  period = rlpPeriod(kernel)
+  rlpDelta = (rlpStepDelta(tc, rlpStep, period)
+              if period and rlpStep is not None and not holdOnLastIter else None)
+  emitSrdAdvance(module, tc, inc, writer, kernel, holdOnLastIter, rlpDelta=rlpDelta)
   # Dual-period MXFP8 only: shrink num_records in lock-step with the base advance
   # so base+num_records stays pinned to the tile's scale-buffer end.  computeLoadSrd
   # sized Srd+2 one full ScaleGroupSpan high ((numLine+1)*span) precisely to absorb
@@ -457,9 +463,9 @@ def localReadDoScaleSubtile(tc, writer, kernel):
 ##################################################
 # Scale SRD pointer update: advance scale SRD by scaleDepthU * scaleBpe bytes.
 #
-def globalReadScalePtrUpdates(tc, writer, kernel, holdOnLastIter=False):
+def globalReadScalePtrUpdates(tc, writer, kernel, holdOnLastIter=False, rlpStep=None):
   ti_ = writer.states.mxsa.tileInfo if tc == 'MXSA' else writer.states.mxsb.tileInfo
-  return emitScaleGRPtrUpdate(ti_, writer, kernel, holdOnLastIter)
+  return emitScaleGRPtrUpdate(ti_, writer, kernel, holdOnLastIter, rlpStep)
 
 ##################################################
 # Subroutine to generate DTL M0 LDS buffer swap

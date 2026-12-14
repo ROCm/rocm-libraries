@@ -65,6 +65,9 @@ from .Components.ClusterLoad import ClusterLoadTDM
 from .Components.Subtile.Kernel import *
 from .Components.Subtile.SubtileLdsLayout import applyLdsLayout
 from .Components.Subtile.SubtileLsu import emitLsuTileReduction, releaseLsuTileReduction
+from .Components.Subtile.SubtileRlp import (
+    initRlpDeltas, initRlpPhase, rlpPeriod, rlpSgprNames, rlpSliceBytes,
+    rlpTensors, rlpTileInfo)
 from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, dcpLdsSide, dcpLateFillIncrements
 from .Components.DecouplePGR import tdmWaveIssueOrder, decoupledThickGateRelaxation, dcpThickGateFromTokenPasses, dcpThickGateUncoveredSites, dcpIsFillLabel, DCP_TENSORCNT_RE, DCP_THICK_GATE_TEXT, DCP_THICK_GATE_TOKENS
 from .Components.TDMFuse import tdmWavePartition
@@ -5790,6 +5793,15 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       module.add(graTileAssignment(self, kernel))
       module.add(emitLsuGroupKOffset(self, kernel))
 
+    # The phase reads the tile coordinates graWorkGroup has already remapped,
+    # and the first prefetch below consumes the deltas it selects.
+    _rlpPeriod = rlpPeriod(kernel)
+    if _rlpPeriod:
+      initRlpPhase(self, module, kernel, _rlpPeriod)
+      for _tc in rlpTensors(kernel):
+        _ti = rlpTileInfo(self, _tc)
+        initRlpDeltas(self, module, kernel, _rlpPeriod, _tc, rlpSliceBytes(_ti, _tc))
+
     # Pre-loop scheduling (Change A): the A/B and scale LDS read-address setup
     # (lraTileAssignment -> v9/v14, the DTL swap-vgpr init that READS v9/v14, and
     # lraTileAssignmentScaleSwizzled -> v19/v22 + scale swaps) is pure loop-invariant
@@ -11331,6 +11343,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
             # Read side: the stage counter and the delta it selects.
             requiredUnalignedSgprVar.append("LrStage%s" % _tc)
             requiredUnalignedSgprVar.append("LrDelta%s" % _tc)
+      # Rotating-leader prefetch carries the phase and its rotation of the
+      # per-step SRD deltas; both are loop-invariant, set once in the prologue.
+      requiredUnalignedSgprVar.extend(
+          rlpSgprNames(kernel, rlpPeriod(kernel)))
       if kernel["ProblemType"]["Sparse"] and kernel["LocalWriteUseSgprMetadata"]:
         requiredUnalignedSgprVar.append("SwapMetadata")
 

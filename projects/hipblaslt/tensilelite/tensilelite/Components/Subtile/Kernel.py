@@ -204,9 +204,10 @@ class ABGRTile:
   def emitLDSBufferSwap(self, ti, writer, kernel):
     return _emitGRLDSBufferSwap(self.config.tag, self, ti, writer, kernel)
 
-  def emitPtrUpdate(self, ti, writer, kernel, holdOnLastIter=False, tightenLimit=False):
+  def emitPtrUpdate(self, ti, writer, kernel, holdOnLastIter=False, tightenLimit=False,
+                    rlpStep=None):
     return _emitGRPtrUpdate(self.config.tag, self, ti, writer, kernel, holdOnLastIter,
-                            tightenLimit)
+                            tightenLimit, rlpStep)
 
 
 class ABLRTile:
@@ -926,9 +927,11 @@ class TileInfo:
       return self.gr.emitLDSBufferSwap(self, writer, kernel)
     return Module()
 
-  def emitGRPtrUpdate(self, writer, kernel, holdOnLastIter=False, tightenLimit=False):
+  def emitGRPtrUpdate(self, writer, kernel, holdOnLastIter=False, tightenLimit=False,
+                      rlpStep=None):
     if self.gr is not None:
-      return self.gr.emitPtrUpdate(self, writer, kernel, holdOnLastIter, tightenLimit)
+      return self.gr.emitPtrUpdate(self, writer, kernel, holdOnLastIter, tightenLimit,
+                                   rlpStep)
     return Module()
 
   def emitStoreD(self, writer, kernel):

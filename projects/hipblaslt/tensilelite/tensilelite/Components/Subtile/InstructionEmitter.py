@@ -558,10 +558,14 @@ class InstructionEmitter:
             # scaleReuse and desynchronize scales from data.
             if getattr(self.config, 'dualPeriodScale', False) and unroll_iter > 0:
                 return []
-            module.add(globalReadScalePtrUpdates(tc, self.writer, self.kernel, hold))
+            module.add(globalReadScalePtrUpdates(
+                tc, self.writer, self.kernel, hold,
+                rlpStep=unroll_iter if getattr(source, 'rlpSteady', False) else None))
         else:
-            module.add(globalReadPtrUpdates(tc, self.writer, self.kernel, hold,
-                                            getattr(source, 'tightenLimit', False)))
+            module.add(globalReadPtrUpdates(
+                tc, self.writer, self.kernel, hold,
+                getattr(source, 'tightenLimit', False),
+                rlpStep=unroll_iter if getattr(source, 'rlpSteady', False) else None))
         module.add(globalReadLDSBufferSwap(tc, self.writer, self.kernel))
         return list(module.flatitems())
 
