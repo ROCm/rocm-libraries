@@ -440,7 +440,7 @@ def test_durations_cover_rocjitsu_slow_configs():
     durations = json.loads(plugin.DEFAULT_DURATIONS.read_text())
     common = EMULATION.parent / "common"
     slow = [p for p in common.rglob("*.yaml") if "rocjitsu_slow" in p.read_text()]
-    assert len(slow) == 5
+    assert slow  # the assertions below tie the marked set to the recorded durations
     # The marker means "over the per-test limit under rocjitsu" (pytest.ini).
     limit = launcher.DEFAULT_TEST_TIMEOUT
     for path in slow:
@@ -449,3 +449,26 @@ def test_durations_cover_rocjitsu_slow_configs():
     # And every recorded config over the limit is marked.
     marked = {f"test_config[tensilelite/Tests/common/{p.relative_to(common).as_posix()}]" for p in slow}
     assert {key for key, seconds in durations.items() if seconds > limit} <= marked
+
+
+def test_durations_name_existing_configs():
+    """A renamed or deleted config would otherwise turn silently into "unrecorded"."""
+    durations = json.loads(plugin.DEFAULT_DURATIONS.read_text())
+    root = EMULATION.parents[2]  # keys are relative to projects/hipblaslt/tensilelite
+    missing = [key for key in durations if not (root / key.removeprefix("test_config[").rstrip("]")).exists()]
+    assert not missing
+
+
+@linux_only
+def test_emulation_setup_caps_requested_workers_by_memory(tmp_path, rocm, capsys):
+    env = {"ROCM_PATH": str(rocm), "AMDGPU_TARGETS": "gfx1250", "PYTEST_NUM_WORKERS": "16"}
+    _, run_env = launcher.emulation_setup(env, 128, tmp_path, 64 * 2**30)
+    # 64 GiB holds 6 workers of 10 GiB; the 128 cores are shared among them.
+    assert (run_env["PYTEST_NUM_WORKERS"], run_env["OMP_NUM_THREADS"]) == ("6", "21")
+    assert "memory holds 6 of the 16 requested workers" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("value", ["0", "many", "-2"])
+def test_requested_workers_rejects_non_positive_integers(value):
+    with pytest.raises(SystemExit, match="PYTEST_NUM_WORKERS must be a positive integer"):
+        launcher.requested_workers({"PYTEST_NUM_WORKERS": value})

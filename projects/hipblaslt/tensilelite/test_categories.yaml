@@ -209,6 +209,8 @@ test_categories:
       - "{AMDGPU_TARGETS}"
     exclude_markers:
       - "rocjitsu_slow"
+    # The launcher always exports PYTEST_NUM_WORKERS (sized from the job's CPUs
+    # and memory), which pytest_runner.py prefers over this value.
     parallel_workers: 16
     pytest_args:
       - "-p"

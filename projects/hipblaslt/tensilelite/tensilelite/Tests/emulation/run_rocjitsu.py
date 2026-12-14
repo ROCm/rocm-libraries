@@ -123,13 +123,28 @@ def cgroup_limits(root=Path("/sys/fs/cgroup")):
     return cpus, memory
 
 
-def split_cpus(cores, memory=None):
-    """(xdist workers, emulator threads per worker) for these CPUs and memory."""
-    workers = min(MAX_WORKERS, cores // THREADS_PER_WORKER)
+def split_cpus(cores, memory=None, requested=None):
+    """(xdist workers, emulator threads per worker) for these CPUs and memory.
+
+    A requested worker count (PYTEST_NUM_WORKERS) replaces the default count,
+    but memory still caps it: e.g. 16 requested on 128 cores with 64 GiB runs
+    6 workers of 21 threads, not 16 workers that run out of memory.
+    """
+    workers = requested or min(MAX_WORKERS, cores // THREADS_PER_WORKER)
     if memory:
         workers = min(workers, memory // MEMORY_PER_WORKER)
     workers = max(1, workers)
     return workers, max(1, cores // workers)
+
+
+def requested_workers(env):
+    """PYTEST_NUM_WORKERS as a positive int, None if unset; anything else is a usage error."""
+    value = env.get("PYTEST_NUM_WORKERS")
+    if not value:
+        return None
+    if not value.isdigit() or int(value) < 1:
+        raise SystemExit(f"PYTEST_NUM_WORKERS must be a positive integer, not {value!r}")
+    return int(value)
 
 
 def write_config(source, destination, budget):
@@ -165,12 +180,12 @@ def emulation_setup(env, cores, report_dir, memory=None):
         if not required.exists():
             raise SystemExit(f"missing from the ROCm install: {required}")
 
-    workers, budget = split_cpus(cores, memory)
-    if env.get("PYTEST_NUM_WORKERS"):
-        # A job that fixes the worker count gets the cores shared among that many workers,
-        # e.g. 96 cores and 32 workers -> 3 emulator threads each, not the default split's 6.
-        workers = int(env["PYTEST_NUM_WORKERS"])
-        budget = max(1, cores // workers)
+    # A job that fixes the worker count gets the cores shared among that many workers,
+    # e.g. 96 cores and 32 workers -> 3 emulator threads each, not the default split's 6.
+    requested = requested_workers(env)
+    workers, budget = split_cpus(cores, memory, requested)
+    if requested and workers < requested:
+        print(f"rocjitsu: memory holds {workers} of the {requested} requested workers", flush=True)
     report_dir.mkdir(parents=True, exist_ok=True)
     run_config = report_dir / "rocjitsu-config.json"
     compute_units = write_config(config, run_config, budget)
