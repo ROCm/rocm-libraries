@@ -399,7 +399,8 @@ bool rocke_gfx950_attention_tiled_2d_spec_check_no_kv_hbm_direct(
     rocke_ir_builder_t* b, const rocke_attention_tiled_2d_spec_t* spec);
 
 /* The gfx950 spec __post_init__ rules this C twin mirrors, in their Python
- * relative order: the 32x32x16 atom geometry, use_transposed_qk_32x32 requiring
+ * relative order: the window below I32_FAR (rocke_is_sliding_window_below_i32_far),
+ * the 32x32x16 atom geometry, use_transposed_qk_32x32 requiring
  * that atom, then the shared transposed sub-knob, skip-legacy-qreg,
  * transposed-softmax VALU and grouped-KV2 / early-V rules
  * (helper_rocke.instances.common.attention_tiled_2d_rules.h). Not every
