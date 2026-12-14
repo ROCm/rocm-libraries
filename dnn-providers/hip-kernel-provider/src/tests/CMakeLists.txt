@@ -559,7 +559,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 IsOnePackWithAGraphMatchAndOneKernelScopedMatcher
                 ShipsEverySpecializedAndGenericVariantOnce
                 RanksTheNarrowestServingObjectFirst
-                EveryKernelDeclaresTheFortySevenSlotSignature
+                EveryKernelDeclaresTheFiftyFiveSlotSignature
         )
         # Comprehensive tier by the KnobTuples suffix, as the CDNA engines' sweeps above.
         hkp_register_census_tests(
@@ -580,7 +580,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             EXPECTED_CASES
                 IsOnePackWithAGraphMatchAndOneKernelScopedMatcher
                 ShipsEveryVariantOnce
-                EveryKernelDeclaresTheFiftySlotSignature
+                EveryKernelDeclaresTheFiftyEightSlotSignature
         )
         hkp_register_census_tests(
             TARGET hip_kernel_provider_census_tests

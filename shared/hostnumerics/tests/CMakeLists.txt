@@ -19,6 +19,30 @@ gtest_discover_tests(
     PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=6"
 )
 
+add_executable(hostnumerics-scalar-ulp-tests scalar_ulp_test.cpp)
+target_link_libraries(hostnumerics-scalar-ulp-tests PRIVATE roc::hostnumerics GTest::gtest_main)
+gtest_discover_tests(
+    hostnumerics-scalar-ulp-tests
+    DISCOVERY_MODE PRE_TEST
+    TEST_PREFIX "hostnumerics."
+)
+
+add_executable(hostnumerics-mx-storage-tests mx_storage_test.cpp)
+target_link_libraries(hostnumerics-mx-storage-tests PRIVATE roc::hostnumerics GTest::gtest_main)
+gtest_discover_tests(
+    hostnumerics-mx-storage-tests
+    DISCOVERY_MODE PRE_TEST
+    TEST_PREFIX "hostnumerics."
+)
+
+add_executable(hostnumerics-sentinel-tests sentinel_test.cpp)
+target_link_libraries(hostnumerics-sentinel-tests PRIVATE roc::hostnumerics GTest::gtest_main)
+gtest_discover_tests(
+    hostnumerics-sentinel-tests
+    DISCOVERY_MODE PRE_TEST
+    TEST_PREFIX "hostnumerics."
+)
+
 add_executable(hostnumerics-amd-gpu-layout-tests amd_gpu_mx_layout_test.cpp)
 target_link_libraries(hostnumerics-amd-gpu-layout-tests
     PRIVATE roc::hostnumerics-amd-gpu-layout GTest::gtest_main)

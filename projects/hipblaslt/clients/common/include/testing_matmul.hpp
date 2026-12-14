@@ -3466,7 +3466,8 @@ void testing_matmul_with_bias(const Arguments& arg,
            || init == hipblaslt_initialization::zero || init == hipblaslt_initialization::special
            || init == hipblaslt_initialization::fp16_accumulator_probe
            || init == hipblaslt_initialization::inf || init == hipblaslt_initialization::neg_inf
-           || init == hipblaslt_initialization::nan || init == hipblaslt_initialization::neg_zero)
+           || init == hipblaslt_initialization::inf_neg_inf || init == hipblaslt_initialization::nan
+           || init == hipblaslt_initialization::neg_zero)
             hipblaslt_cerr << "warning: --uniform_check with initialization "
                            << hipblaslt_initialization2string(init)
                            << ": these inputs sum exactly in any order, so a pass shows little; "
