@@ -56,13 +56,9 @@ struct QrTdmPingPongQuantScaleStaging
 // query's: tile row r is query r % rows_per_head of head r / rows_per_head (merged query
 // heads, packed GQA; else one head), and rows past `rows` take the last one's.
 //
-// The K/V scales of a trip are staged in LDS (QrTdmPingPongQuantScaleStaging, the region the
-// pipeline hands to Begin), three buffers in turn: the block copies trip i + 2's with async
-// global->LDS loads in trip i, once trip i - 1 has read the buffer and trip i its own
-// (IssueTrip), and the barrier of trip i + 2 makes the loads visible (WaitTrip before it).
-// The copies go out once the trip has read its own scales (ReadTrip, PinTrip): read at the
-// gemms instead, each read's dscnt wait would also retire the K/V fragment reads ahead of it,
-// and the reads could not move above copies into the same LDS.
+// The K/V scales of a trip are staged in LDS (QrTdmPingPongQuantScaleStaging), three buffers
+// in turn: trip i issues trip i + 2's copies once it has read its own scales (ReadTrip,
+// PinTrip, IssueTrip), and the barrier of trip i + 2 makes the loads visible (WaitTrip).
 template <typename Problem, typename QkGemm, typename PvGemm>
 struct QrTdmPingPongQuantScales
 {

@@ -60,24 +60,17 @@ inline constexpr bool uses_batch_local_causal_order_v = []() {
 
 // Opt-in capabilities FmhaFwdKernel builds a pipeline's call around. A pipeline that does not
 // declare a member gets the default (false, or 0 for kHeadCluster):
-// - kTakesQuantScaleArgs: operator() takes, after the common arguments, the soft cap and its
-//   reciprocal, the randval window, the dropout and the pipeline's QuantScaleArgs (per-row,
-//   per-block and MX scales, merged rows' sink logits). scale_s folds only the scales
-//   QuantScaleArgs does not carry.
-// - kTakesMergedHeadRows: with merged query heads (Problem::kMergeNumHeadGroupsSeqLenQ) the
-//   kernel's Q / O views span the merged rows, and so does the mask of an unmasked instance;
-//   a masked instance's mask keeps the single query row every merged row shares.
-// - kUsesLongestFirstCausalOrder: masked batch-mode workgroups take the XCD grouping of whole
-//   (batch, head) rows where it applies (from the pipeline's kXcdCausalMinQTiles query tiles
-//   on, 0: never), else the longest query tiles of all batches and heads first
-//   (FmhaFwdKernel::GetTileIndex).
+// - kTakesQuantScaleArgs: operator() also takes the soft cap, the randval window, the dropout
+//   and the pipeline's QuantScaleArgs; scale_s folds only the scales QuantScaleArgs lacks.
+// - kTakesMergedHeadRows: with Problem::kMergeNumHeadGroupsSeqLenQ the kernel's Q / O views
+//   span the merged rows; a masked instance's mask keeps the one query row the rows share.
+// - kUsesLongestFirstCausalOrder: masked batch-mode workgroups run in the order of
+//   FmhaFwdKernel::GetTileIndex.
 // - kStoresWholeOTilesUnchecked: a sequence-padded instance stores a query tile that lies
-//   whole within its sequence without bounds checks, through an epilogue that may shuffle in
-//   the pipeline's LDS (free once the pipeline returns).
+//   whole within its sequence without bounds checks.
 // - kTakesGroupBatchKargs: group mode's kargs carry FmhaFwdKernel::FmhaFwdGroupBatchKargs.
-// - kPersistent: a grid of a few workgroups a CU, each running the pipeline's RunItems over
-//   the (batch, head) items it owns (FmhaFwdKernel::run_persistent_); the pipeline sizes the
-//   grid (PersistentGridSize).
+// - kPersistent: a few workgroups a CU, each running the pipeline's RunItems over the
+//   (batch, head) items it owns (FmhaFwdKernel::run_persistent_).
 // - kHeadCluster: the query heads of a KV head run in clusters of this many workgroups along
 //   grid x (0: none).
 template <typename T>

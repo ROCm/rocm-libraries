@@ -605,18 +605,13 @@ struct QrTdmPingPongLdsArenaLayout
 // on, or from V0 where kQOnBothV (see QrTdmPingPongLdsArenaLayout).
 //
 // Persistent_: FmhaFwdKernel runs a workgroup's items (a batch's query tile of up to kM0
-// rows, one head) one after another through qr_tdm_pingpong's main loop
-// (BlockFmhaPipelineQRKSVSTdmPingPong::RunItems), the transfers carried across the items: the
-// next item's Q goes out once every wave holds the current one, the current item's last trip
-// issues the next item's first K and V, and an item's O leaves through LDS, not waited for.
-// Unmasked softmax, group mode, an item's query rows one tile (max_seqlen_q <= kM0).
+// rows, one head) one after another through BlockFmhaPipelineQRKSVSTdmPingPong::RunItems, the
+// transfers carried across the items. Unmasked softmax, group mode, max_seqlen_q <= kM0.
 //
 // HeadCluster_ (0: none): GQA's query heads of a KV head launched in clusters of that many
-// along grid x (the heads): a cluster's workgroups take the same query tile of heads that
-// share a KV head, so the workgroups walk the same key tiles under any mask, and each K / V
-// transfer goes to the whole cluster at once (TDM workgroup_mask, up to 16 workgroups): the keys
-// are read once for the cluster. nhead_q / nhead_k is a multiple of it
-// (FmhaFwdKernel::IsSupportedArgument).
+// along grid x: a cluster's workgroups take the same query tile, and each K / V transfer
+// goes to the whole cluster at once (TDM workgroup_mask, up to 16 workgroups). nhead_q /
+// nhead_k is a multiple of it (FmhaFwdKernel::IsSupportedArgument).
 template <bool Persistent_, index_t HeadCluster_>
 struct BlockFmhaPipelineQRKSVSTdmPingPongPolicyFor : BlockFmhaPipelineQRKSVSTdmPingPongBasePolicy
 {
