@@ -1548,6 +1548,32 @@ _DKV_FORMS = [
         ),
         "s_load_b512 s[4:19], s[0:1], 40 nv",
     ),
+    (_instruction("s_and_saveexec_b32", [sgpr(5)], [sgpr(2)]), "s_and_saveexec_b32 s5, s2"),
+    (
+        _instruction(
+            "s_andn2_b32",
+            [Register("vcc_lo", 0, 1)],
+            [Register("exec_lo", 0, 1), sgpr(5)],
+        ),
+        "s_andn2_b32 vcc_lo, exec_lo, s5",
+    ),
+    (
+        _instruction(
+            "s_or_b32",
+            [Register("exec_lo", 0, 1)],
+            [Register("exec_lo", 0, 1), sgpr(5)],
+        ),
+        "s_or_b32 exec_lo, exec_lo, s5",
+    ),
+    (
+        _instruction("s_and_b32", [sgpr(0)], [sgpr(0), Register("exec_lo", 0, 1)]),
+        "s_and_b32 s0, s0, exec_lo",
+    ),
+    (
+        # An explicit EXEC source is printed; the instruction also reads EXEC implicitly.
+        _instruction("s_and_saveexec_b32", [sgpr(0)], [Register("exec_lo", 0, 1)]),
+        "s_and_saveexec_b32 s0, exec_lo",
+    ),
 ]
 
 
