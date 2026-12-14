@@ -15235,6 +15235,7 @@ Solutions:
   NonDTLTailLoopMXSA: true
   NonDTLTailLoopMXSB: true
   NonDTLTailLoopMetadata: false
+  NonTemporalD: 4
   NumElementsPerThread: 48
   NumGlobalWriteVectorsPerThread: 48
   NumLdsBlk: 2
@@ -15513,6 +15514,7 @@ Solutions:
   NonDTLTailLoopMXSA: true
   NonDTLTailLoopMXSB: true
   NonDTLTailLoopMetadata: false
+  NonTemporalD: 4
   NumElementsPerThread: 48
   NumGlobalWriteVectorsPerThread: 48
   NumLdsBlk: 2
@@ -17178,6 +17180,7 @@ Solutions:
   NonDTLTailLoopMXSA: true
   NonDTLTailLoopMXSB: true
   NonDTLTailLoopMetadata: false
+  NonTemporalD: 4
   NumElementsPerThread: 64
   NumGlobalWriteVectorsPerThread: 64
   NumLdsBlk: 2
@@ -17733,6 +17736,7 @@ Solutions:
   NonDTLTailLoopMXSA: true
   NonDTLTailLoopMXSB: true
   NonDTLTailLoopMetadata: false
+  NonTemporalD: 4
   NumElementsPerThread: 96
   NumGlobalWriteVectorsPerThread: 96
   NumLdsBlk: 2
@@ -18565,6 +18569,7 @@ Solutions:
   NonDTLTailLoopMXSA: true
   NonDTLTailLoopMXSB: true
   NonDTLTailLoopMetadata: false
+  NonTemporalD: 4
   NumElementsPerThread: 64
   NumGlobalWriteVectorsPerThread: 64
   NumLdsBlk: 2
@@ -19399,6 +19404,7 @@ Solutions:
   NonDTLTailLoopMXSA: true
   NonDTLTailLoopMXSB: true
   NonDTLTailLoopMetadata: false
+  NonTemporalD: 4
   NumElementsPerThread: 128
   NumGlobalWriteVectorsPerThread: 128
   NumLdsBlk: 2
@@ -19677,6 +19683,7 @@ Solutions:
   NonDTLTailLoopMXSA: true
   NonDTLTailLoopMXSB: true
   NonDTLTailLoopMetadata: false
+  NonTemporalD: 4
   NumElementsPerThread: 96
   NumGlobalWriteVectorsPerThread: 96
   NumLdsBlk: 2
@@ -19955,6 +19962,7 @@ Solutions:
   NonDTLTailLoopMXSA: true
   NonDTLTailLoopMXSB: true
   NonDTLTailLoopMetadata: false
+  NonTemporalD: 4
   NumElementsPerThread: 96
   NumGlobalWriteVectorsPerThread: 96
   NumLdsBlk: 2
@@ -20233,6 +20241,7 @@ Solutions:
   NonDTLTailLoopMXSA: true
   NonDTLTailLoopMXSB: true
   NonDTLTailLoopMetadata: false
+  NonTemporalD: 4
   NumElementsPerThread: 192
   NumGlobalWriteVectorsPerThread: 192
   NumLdsBlk: 2
@@ -20511,6 +20520,7 @@ Solutions:
   NonDTLTailLoopMXSA: true
   NonDTLTailLoopMXSB: true
   NonDTLTailLoopMetadata: false
+  NonTemporalD: 4
   NumElementsPerThread: 192
   NumGlobalWriteVectorsPerThread: 192
   NumLdsBlk: 2
@@ -21345,6 +21355,7 @@ Solutions:
   NonDTLTailLoopMXSA: true
   NonDTLTailLoopMXSB: true
   NonDTLTailLoopMetadata: false
+  NonTemporalD: 4
   NumElementsPerThread: 256
   NumGlobalWriteVectorsPerThread: 256
   NumLdsBlk: 2
@@ -21623,6 +21634,7 @@ Solutions:
   NonDTLTailLoopMXSA: true
   NonDTLTailLoopMXSB: true
   NonDTLTailLoopMetadata: false
+  NonTemporalD: 4
   NumElementsPerThread: 80
   NumGlobalWriteVectorsPerThread: 80
   NumLdsBlk: 2
@@ -21901,6 +21913,7 @@ Solutions:
   NonDTLTailLoopMXSA: true
   NonDTLTailLoopMXSB: true
   NonDTLTailLoopMetadata: false
+  NonTemporalD: 4
   NumElementsPerThread: 80
   NumGlobalWriteVectorsPerThread: 80
   NumLdsBlk: 2
@@ -22457,6 +22470,7 @@ Solutions:
   NonDTLTailLoopMXSA: true
   NonDTLTailLoopMXSB: true
   NonDTLTailLoopMetadata: false
+  NonTemporalD: 4
   NumElementsPerThread: 112
   NumGlobalWriteVectorsPerThread: 112
   NumLdsBlk: 2
@@ -23013,6 +23027,7 @@ Solutions:
   NonDTLTailLoopMXSA: true
   NonDTLTailLoopMXSB: true
   NonDTLTailLoopMetadata: false
+  NonTemporalD: 4
   NumElementsPerThread: 160
   NumGlobalWriteVectorsPerThread: 160
   NumLdsBlk: 2
@@ -23569,6 +23584,7 @@ Solutions:
   NonDTLTailLoopMXSA: true
   NonDTLTailLoopMXSB: true
   NonDTLTailLoopMetadata: false
+  NonTemporalD: 4
   NumElementsPerThread: 224
   NumGlobalWriteVectorsPerThread: 224
   NumLdsBlk: 2
@@ -23847,6 +23863,7 @@ Solutions:
   NonDTLTailLoopMXSA: true
   NonDTLTailLoopMXSB: true
   NonDTLTailLoopMetadata: false
+  NonTemporalD: 4
   NumElementsPerThread: 224
   NumGlobalWriteVectorsPerThread: 224
   NumLdsBlk: 2
@@ -24680,6 +24697,7 @@ Solutions:
   NonDTLTailLoopMXSA: true
   NonDTLTailLoopMXSB: true
   NonDTLTailLoopMetadata: false
+  NonTemporalD: 4
   NumElementsPerThread: 96
   NumGlobalWriteVectorsPerThread: 96
   NumLdsBlk: 2
@@ -24957,6 +24975,7 @@ Solutions:
   NonDTLTailLoopMXSA: true
   NonDTLTailLoopMXSB: true
   NonDTLTailLoopMetadata: false
+  NonTemporalD: 4
   NumElementsPerThread: 144
   NumGlobalWriteVectorsPerThread: 144
   NumLdsBlk: 2
@@ -25235,6 +25254,7 @@ Solutions:
   NonDTLTailLoopMXSA: true
   NonDTLTailLoopMXSB: true
   NonDTLTailLoopMetadata: false
+  NonTemporalD: 4
   NumElementsPerThread: 144
   NumGlobalWriteVectorsPerThread: 144
   NumLdsBlk: 2
@@ -25513,6 +25533,7 @@ Solutions:
   NonDTLTailLoopMXSA: true
   NonDTLTailLoopMXSB: true
   NonDTLTailLoopMetadata: false
+  NonTemporalD: 4
   NumElementsPerThread: 144
   NumGlobalWriteVectorsPerThread: 144
   NumLdsBlk: 2
@@ -26346,6 +26367,7 @@ Solutions:
   NonDTLTailLoopMXSA: true
   NonDTLTailLoopMXSB: true
   NonDTLTailLoopMetadata: false
+  NonTemporalD: 4
   NumElementsPerThread: 192
   NumGlobalWriteVectorsPerThread: 192
   NumLdsBlk: 2
@@ -26624,6 +26646,7 @@ Solutions:
   NonDTLTailLoopMXSA: true
   NonDTLTailLoopMXSB: true
   NonDTLTailLoopMetadata: false
+  NonTemporalD: 4
   NumElementsPerThread: 192
   NumGlobalWriteVectorsPerThread: 192
   NumLdsBlk: 2
@@ -26901,6 +26924,7 @@ Solutions:
   NonDTLTailLoopMXSA: true
   NonDTLTailLoopMXSB: true
   NonDTLTailLoopMetadata: false
+  NonTemporalD: 4
   NumElementsPerThread: 80
   NumGlobalWriteVectorsPerThread: 80
   NumLdsBlk: 2
@@ -27179,6 +27203,7 @@ Solutions:
   NonDTLTailLoopMXSA: true
   NonDTLTailLoopMXSB: true
   NonDTLTailLoopMetadata: false
+  NonTemporalD: 4
   NumElementsPerThread: 80
   NumGlobalWriteVectorsPerThread: 80
   NumLdsBlk: 2
@@ -27456,6 +27481,7 @@ Solutions:
   NonDTLTailLoopMXSA: true
   NonDTLTailLoopMXSB: true
   NonDTLTailLoopMetadata: false
+  NonTemporalD: 4
   NumElementsPerThread: 160
   NumGlobalWriteVectorsPerThread: 160
   NumLdsBlk: 2
@@ -28289,6 +28315,7 @@ Solutions:
   NonDTLTailLoopMXSA: true
   NonDTLTailLoopMXSB: true
   NonDTLTailLoopMetadata: false
+  NonTemporalD: 4
   NumElementsPerThread: 240
   NumGlobalWriteVectorsPerThread: 240
   NumLdsBlk: 2
@@ -28844,6 +28871,7 @@ Solutions:
   NonDTLTailLoopMXSA: true
   NonDTLTailLoopMXSB: true
   NonDTLTailLoopMetadata: false
+  NonTemporalD: 4
   NumElementsPerThread: 112
   NumGlobalWriteVectorsPerThread: 112
   NumLdsBlk: 2
@@ -29121,6 +29149,7 @@ Solutions:
   NonDTLTailLoopMXSA: true
   NonDTLTailLoopMXSB: true
   NonDTLTailLoopMetadata: false
+  NonTemporalD: 4
   NumElementsPerThread: 224
   NumGlobalWriteVectorsPerThread: 224
   NumLdsBlk: 2
@@ -29399,6 +29428,7 @@ Solutions:
   NonDTLTailLoopMXSA: true
   NonDTLTailLoopMXSB: true
   NonDTLTailLoopMetadata: false
+  NonTemporalD: 4
   NumElementsPerThread: 224
   NumGlobalWriteVectorsPerThread: 224
   NumLdsBlk: 2
@@ -30231,6 +30261,7 @@ Solutions:
   NonDTLTailLoopMXSA: true
   NonDTLTailLoopMXSB: true
   NonDTLTailLoopMetadata: false
+  NonTemporalD: 4
   NumElementsPerThread: 32
   NumGlobalWriteVectorsPerThread: 32
   NumLdsBlk: 2
