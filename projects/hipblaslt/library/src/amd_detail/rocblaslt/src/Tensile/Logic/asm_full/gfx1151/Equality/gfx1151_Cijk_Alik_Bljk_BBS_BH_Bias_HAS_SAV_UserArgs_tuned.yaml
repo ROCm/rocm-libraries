@@ -4974,7 +4974,9 @@
     SolutionIndex: 16
     SolutionUID: 0uVjkrgTm0CW
     SourceSwap: true
-    StaggerUMapping: 1
+    StaggerU: 32
+    StaggerUMapping: 0
+    StaggerUStride: 256
     StreamK: 3
     StreamKForceDPOnly: 1
     ThreadTile: [1, 1]
