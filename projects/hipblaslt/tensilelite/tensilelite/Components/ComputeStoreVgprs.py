@@ -30,7 +30,22 @@ from rocisa.functions import vectorStaticRemainder, vectorStaticDivideAndRemaind
 from ..Component import ComputeStoreVgprs
 from .Subtile.SubtileLsu import emitLsuGroupId, lsuStoreSliceCols
 from ..Common import DataDirection, log2
+from ..Common.Utilities import isPow2
 from ..ExecutionPolicy import isPersistent
+
+def _addAndScale(dst, src0, src1, scale, tmpSgprInfo, comment):
+    """dst = scale * (src0 + src1), for a vector width that need not be a power of two (3, 6).
+
+    A power of two returns the bare instruction, not a Module around it: passes
+    that walk the caller's item list (the gfx12 s_delay_alu insertion) treat a
+    nested Module differently, which would change the output of every kernel."""
+    if isPow2(scale):
+        return VAddLShiftLeftU32(dst=vgpr(dst), src0=vgpr(src0), src1=vgpr(src1), shiftHex=log2(scale), comment=comment)
+    module = Module("addAndScale")
+    module.add(VAddU32(dst=vgpr(dst), src0=vgpr(src0), src1=vgpr(src1), comment=comment))
+    module.add(vectorStaticMultiply(vgpr(dst), vgpr(dst), scale, tmpSgprInfo, comment))
+    return module
+
 
 class ComputeStoreVgprsVALU(ComputeStoreVgprs):
     kernel = {"EnableMatrixInstruction": False,
@@ -223,7 +238,7 @@ class ComputeStoreVgprsMFMA(ComputeStoreVgprs):
 
             # coord 1 : thread part
             module.add(vectorStaticRemainder(dummy, tmpVgpr0, "Serial", matrixInstN, tmpVgpr1Res, tmpSgprInfo))
-            module.add(VAddLShiftLeftU32(dst=vgpr(lsuTid1), src0=vgpr(tmpVgpr0), src1=vgpr(tid1), shiftHex=log2(kernel["VectorWidthB"]), comment="coordination 1 = vwB *(wave_id1 + tid1)"))
+            module.add(_addAndScale(lsuTid1, tmpVgpr0, tid1, kernel["VectorWidthB"], tmpSgprInfo, "coordination 1 = vwB *(wave_id1 + tid1)"))
 
             # coord 1 : offset part
             if kernel["BufferStore"]:
@@ -257,7 +272,7 @@ class ComputeStoreVgprsMFMA(ComputeStoreVgprs):
                 module.add(vectorStaticMultiply(vgpr(tid0), vgpr(tid0), storeVWA, tmpSgprInfo, "adjacent rows within the wave"))
                 module.add(VAddU32(dst=vgpr(lsuTid0), src0=vgpr(tmpVgpr0), src1=vgpr(tid0), comment="wave row base + lane rows"))
             else:
-                module.add(VAddLShiftLeftU32(dst=vgpr(lsuTid0), src0=vgpr(tmpVgpr0), src1=vgpr(tid0), shiftHex=log2(storeVWA), comment="coordination 0 = vwA *(wave_id0 + tid0)"))
+                module.add(_addAndScale(lsuTid0, tmpVgpr0, tid0, storeVWA, tmpSgprInfo, "coordination 0 = vwA *(wave_id0 + tid0)"))
 
             wg0="WorkGroup0"
             wg1="WorkGroup1"
@@ -375,7 +390,7 @@ class ComputeStoreVgprsMFMASwap(ComputeStoreVgprs):
             module.add(vectorStaticRemainder(dummy, tid1, "Serial", writer.states.kernel["WavefrontSize"], tmpVgpr1Res, tmpSgprInfo))
             module.add(vectorStaticDivide(tid1, tid1, matrixInstM, tmpVgpr1Res))
             module.add(vectorStaticMultiply(vgpr(tid1), vgpr(tid1), kernel["MIOutputVectorWidth"], tmpSgprInfo, "thread0 * continuous_output"))
-            module.add(VAddLShiftLeftU32(dst=vgpr(lsuTid1), src0=vgpr(tmpVgpr0), src1=vgpr(tid1), shiftHex=log2(kernel["VectorWidthB"]), comment="coordination 1 = vwB *(wave_id1 + tid1)"))
+            module.add(_addAndScale(lsuTid1, tmpVgpr0, tid1, kernel["VectorWidthB"], tmpSgprInfo, "coordination 1 = vwB *(wave_id1 + tid1)"))
 
             # coord 1 : offset part
             if kernel["BufferStore"]:
@@ -405,7 +420,7 @@ class ComputeStoreVgprsMFMASwap(ComputeStoreVgprs):
                 module.add(vectorStaticMultiply(vgpr(tmpVgpr0), vgpr(tmpVgpr0), kernel["VectorWidthA"], tmpSgprInfo))
                 module.add(VAddU32(dst=vgpr(lsuTid0), src0=vgpr(tmpVgpr0), src1=vgpr(tid0)))
             else:
-                module.add(VAddLShiftLeftU32(dst=vgpr(lsuTid0), src0=vgpr(tmpVgpr0), src1=vgpr(tid0), shiftHex=log2(kernel["VectorWidthA"]), comment="coordination 0 = vwA * (wave_id0 + tid0)"))
+                module.add(_addAndScale(lsuTid0, tmpVgpr0, tid0, kernel["VectorWidthA"], tmpSgprInfo, "coordination 0 = vwA * (wave_id0 + tid0)"))
 
             wg0="WorkGroup0"
             wg1="WorkGroup1"

@@ -1852,6 +1852,29 @@ namespace rocisa
         }
     };
 
+    struct BufferStoreB96 : public MUBUFStoreInstruction
+    {
+        BufferStoreB96(const std::shared_ptr<RegisterContainer>& src,
+                       const std::shared_ptr<RegisterContainer>& vaddr,
+                       const std::shared_ptr<RegisterContainer>& saddr,
+                       const InstructionInput&                   soffset,
+                       std::optional<MUBUFModifiers>             mubuf   = std::nullopt,
+                       const std::string&                        comment = "")
+            : MUBUFStoreInstruction(InstType::INST_B96, src, vaddr, saddr, soffset, mubuf, comment)
+        {
+        }
+
+        BufferStoreB96(const BufferStoreB96& other)
+            : MUBUFStoreInstruction(other)
+        {
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<BufferStoreB96>(*this);
+        }
+    };
+
     struct BufferStoreB128 : public MUBUFStoreInstruction
     {
         BufferStoreB128(const std::shared_ptr<RegisterContainer>& src,
@@ -2534,6 +2557,28 @@ namespace rocisa
         }
     };
 
+    struct GlobalStoreB96 : public GLOBALStoreInstruction
+    {
+        GlobalStoreB96(const std::shared_ptr<RegisterContainer>& vaddr,
+                       const std::shared_ptr<RegisterContainer>& src,
+                       const std::shared_ptr<RegisterContainer>& saddr,
+                       std::optional<GLOBALModifiers>            modifier = std::nullopt,
+                       const std::string&                        comment  = "")
+            : GLOBALStoreInstruction(InstType::INST_B96, vaddr, src, saddr, modifier, comment)
+        {
+        }
+
+        GlobalStoreB96(const GlobalStoreB96& other)
+            : GLOBALStoreInstruction(other)
+        {
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<GlobalStoreB96>(*this);
+        }
+    };
+
     struct GlobalStoreB128 : public GLOBALStoreInstruction
     {
         GlobalStoreB128(const std::shared_ptr<RegisterContainer>& vaddr,
@@ -2844,6 +2889,30 @@ namespace rocisa
         std::shared_ptr<Item> clone() const override
         {
             return std::make_shared<DSLoadB64>(*this);
+        }
+    };
+
+    struct DSLoadB96 : public DSLoadInstruction
+    {
+        DSLoadB96(const std::shared_ptr<RegisterContainer>& dst,
+                  const std::shared_ptr<RegisterContainer>& src,
+                  std::optional<DSModifiers>                ds      = std::nullopt,
+                  const std::string&                        comment = "")
+            : DSLoadInstruction(InstType::INST_B96, dst, src, ds, comment)
+        {
+            if(ds)
+                ds->na = 1;
+            setInst("ds_load_b96");
+        }
+
+        DSLoadB96(const DSLoadB96& other)
+            : DSLoadInstruction(other)
+        {
+        }
+
+        std::shared_ptr<Item> clone() const override
+        {
+            return std::make_shared<DSLoadB96>(*this);
         }
     };
 
