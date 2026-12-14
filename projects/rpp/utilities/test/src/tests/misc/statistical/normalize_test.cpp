@@ -25,6 +25,7 @@ SOFTWARE.
 #include <gtest/gtest.h>
 #include <rpp/rpp.h>
 
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -94,10 +95,11 @@ void run_normalize(const NdConfig& cfg, const NormalizeParams& p) {
 
     std::vector<Tin> input(count);
     std::vector<Tout> golden(count), actual(count);
+    std::vector<Rpp32f> goldenStdDev;
     fill_input_nd<Tin>(input.data(), *srcDesc, cfg.dtypeIn);
     normalize_reference<Tin, Tout>(input.data(), golden.data(), *srcDesc, *dstDesc, cfg.dtypeOut,
                                    p.axisMask, mean.data(), stdDev.data(), p.computeMode, kScale,
-                                   kShift);
+                                   kShift, &goldenStdDev);
 
     DeviceTensor src(cfg.backend, srcBytes), dst(cfg.backend, dstBytes);
     src.write(input.data(), srcBytes);
@@ -113,6 +115,17 @@ void run_normalize(const NdConfig& cfg, const NormalizeParams& p) {
 
     EXPECT_TRUE(compare_nd<Tout>(actual.data(), golden.data(), *dstDesc,
                                  normalize_tolerance(cfg.dtypeOut)));
+
+    // A computed stddev is written back to the caller's buffer as the raw value, not as the
+    // internal scale / stddev multiplier.
+    if (p.computeMode & 2) {
+        std::size_t wrongStdDev = 0;
+        for (std::size_t i = 0; i < paramCount; ++i) {
+            const double diff = std::abs(static_cast<double>(stdDev[i]) - goldenStdDev[i]);
+            if (diff > 1e-4 + 1e-3 * std::abs(static_cast<double>(goldenStdDev[i]))) ++wrongStdDev;
+        }
+        EXPECT_EQ(wrongStdDev, 0u) << "stdDevTensor does not hold the computed stddev";
+    }
 }
 
 // Representative reduction masks per rank: innermost axis only, every axis, and one mixed
