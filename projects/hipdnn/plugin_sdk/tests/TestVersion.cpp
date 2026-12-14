@@ -171,3 +171,11 @@ TEST(TestVersion, RaggedTensorMinApiVersionLessThanRaggedOffsetMultiplierMinApiV
     const Version multiplierMin{hipdnn_plugin_sdk::K_RAGGED_OFFSET_MULTIPLIER_MIN_VERSION};
     EXPECT_TRUE(raggedMin < multiplierMin);
 }
+
+// EnginePluginImpl.inl exports hipdnnPluginSetCacheCallbacks, introduced in engine API 1.8.0.
+TEST(TestVersion, SdkEngineApiVersionIncludesPluginCacheCallbacks)
+{
+    const Version sdkVersion{std::string_view{HIPDNN_ENGINE_API_VERSION}};
+    const Version cacheCallbacksVersion{1, 8, 0};
+    EXPECT_GE(sdkVersion, cacheCallbacksVersion);
+}

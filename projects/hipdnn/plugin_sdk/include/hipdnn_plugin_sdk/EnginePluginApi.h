@@ -496,6 +496,46 @@ HIPDNN_PLUGIN_NODISCARD HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t
 HIPDNN_PLUGIN_NODISCARD HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t
     hipdnnEnginePluginGetEngineName(int64_t engine_id, const char** name);
 
+/**
+ * @brief Reports the revisions of one engine's code (optional, engine plugin API 1.8.0).
+ *
+ * hipDNN keys cached results on these (RFC 0026 §7.1, §7.4): a selection record or tuning
+ * result for an engine is not reused once its revisions change. Two strings, because they
+ * invalidate different results:
+ *
+ * - `selector_revision` changes whenever which kernel or configuration the engine would pick
+ *   for a graph can change: its descriptors, knobs, kernel catalog, matchers, dispatch, and the
+ *   heuristic models it ranks its own configurations with. A heuristic model result for the
+ *   engine is invalid once it changes.
+ * - `codegen_revision` changes whenever the code the engine runs can change for the same
+ *   choice, such as a compiler rebuild of its kernels. A measured timing (autotune) is invalid
+ *   once either string changes.
+ *
+ * An engine that hands its work to another library (for example a wrapper over MIOpen or
+ * hipBLASLt) must fold that library's runtime identity (its build ID or version) into both
+ * strings, since upgrading the library under an unchanged plugin can change both.
+ *
+ * The host reads these once per engine when the plugin loads, after
+ * hipdnnEnginePluginGetEngineName. A plugin without this export, or one that declines an
+ * engine, has that engine's revisions taken from the plugin library's ELF build ID, else its
+ * SHA-256: safe, but every rebuild of the plugin then invalidates all of its results.
+ *
+ * @param[in] engine_id Engine ID (must come from hipdnnEnginePluginGetAllEngineIds).
+ * @param[out] selector_revision Receives a non-empty NUL-terminated string owned by the
+ *                               plugin, valid for the lifetime of the loaded library.
+ * @param[out] codegen_revision Same, for the codegen revision.
+ * @return HIPDNN_PLUGIN_STATUS_SUCCESS with both strings set and non-empty;
+ *         HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE if the plugin reports no revisions for
+ *         engine_id (the generated default for containers that do not implement
+ *         getEngineRevisions); HIPDNN_PLUGIN_STATUS_BAD_PARAM if an output pointer is NULL.
+ *         On any status other than SUCCESS the outputs are unspecified and the host must not
+ *         read them; SUCCESS with a NULL or empty string is treated as NOT_APPLICABLE.
+ */
+HIPDNN_PLUGIN_NODISCARD HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t
+    hipdnnEnginePluginGetEngineRevisions(int64_t engine_id,
+                                         const char** selector_revision,
+                                         const char** codegen_revision);
+
 /** @} */ // End of EnginePluginFunctions group
 
 #ifdef __cplusplus

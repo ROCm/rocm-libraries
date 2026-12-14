@@ -333,9 +333,11 @@ UnifiedCache::Context UnifiedCache::resolve(const NamespaceSpec& spec, ConstByte
 {
     Context context;
     context.config = _configSource();
-    context.mode = context.config.persistenceDisabled
-                       ? std::min(context.config.modeFor(spec.name), NamespaceMode::MEMORY)
-                       : context.config.modeFor(spec.name);
+    context.mode = context.config.modeFor(spec.name);
+    if(context.config.persistenceDisabled || spec.memoryOnly)
+    {
+        context.mode = std::min(context.mode, NamespaceMode::MEMORY);
+    }
     context.store = storeFor(context.config);
     if(!context.config.salt.empty())
     {
@@ -869,7 +871,18 @@ std::optional<CachedValue> UnifiedCache::get(const NamespaceSpec& spec, ConstByt
         {
             return std::nullopt;
         }
-        return lookup(context, spec, true);
+        auto found = lookup(context, spec, true);
+        if(context.config.verify && found)
+        {
+            const std::lock_guard<std::mutex> lock(_mutex);
+            if(_pendingVerify.size() >= MAX_PENDING_VERIFY)
+            {
+                _pendingVerify.clear();
+            }
+            _pendingVerify[context.l0Key] = *found;
+            return std::nullopt;
+        }
+        return found;
     }
     catch(...)
     {
@@ -901,11 +914,40 @@ CacheWrite UnifiedCache::put(const NamespaceSpec& spec,
         const auto mode
             = modeOverride.value_or(spec.replaceable ? PutMode::REPLACE : PutMode::IF_ABSENT);
         const auto flags = static_cast<uint16_t>(flagsFor(spec) | extraFlags);
-        if(mode == PutMode::IF_ABSENT && l0Get(context.l0Key).has_value())
+        if(context.config.verify)
+        {
+            std::optional<CachedValue> expected;
+            {
+                const std::lock_guard<std::mutex> lock(_mutex);
+                const auto it = _pendingVerify.find(context.l0Key);
+                if(it != _pendingVerify.end())
+                {
+                    expected = std::move(it->second);
+                    _pendingVerify.erase(it);
+                }
+            }
+            if(expected && expected->bytes)
+            {
+                const bool sameNegative
+                    = ((expected->flags ^ flags)
+                       & hipdnn_data_sdk::utilities::cache::CACHE_ENTRY_NEGATIVE)
+                      == 0;
+                const bool sameBytes
+                    = hipdnn_data_sdk::utilities::cache::equalBytes(*expected->bytes, value);
+                if(!sameNegative || !sameBytes)
+                {
+                    count(spec.name, &CacheCounters::verifyMismatches);
+                    logOnce("verify|" + spec.name,
+                            "unified cache: verification found a cached value in " + spec.name
+                                + " that differs from a recomputed one; its key is incomplete",
+                            true);
+                }
+            }
+        }
+        if(!context.config.verify && mode == PutMode::IF_ABSENT && l0Get(context.l0Key).has_value())
         {
             return CacheWrite::KEPT_EXISTING;
         }
-
         trace(context.config, "write", spec, context);
         if(!l1Usable(context, spec))
         {

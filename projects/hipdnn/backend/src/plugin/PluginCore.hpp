@@ -143,6 +143,10 @@ protected:
     // This function is called after the plugin is added to the plugin list.
     virtual void actionAfterAdding([[maybe_unused]] const Plugin& plugin) {}
 
+    // Called immediately before unloading/clearing _plugins so derived state (e.g. plugin
+    // callbacks) can become inert before dlclose runs plugin destructors.
+    virtual void actionBeforeClearing() {}
+
     // This function is called after the plugin list is cleared. Derived classes
     // must override this to reset any auxiliary state kept in sync with _plugins
     // (e.g. derived-class indexes populated from actionAfterAdding).
@@ -310,6 +314,7 @@ protected:
 private:
     void clearPlugins()
     {
+        actionBeforeClearing();
         _plugins.clear();
         _loadedPluginFiles.clear();
         actionAfterClearing();
