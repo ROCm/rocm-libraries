@@ -7,7 +7,7 @@ ring instructions, the exit tally and the drain-send wait, one segment switch pe
 prefetch stage after the first, one after the unrolled loop and one at the first
 loop copy's exit under ExpandPointerSwap or UnrollLoopSwapGlobalReadOrder, their
 step-backs and branch targets, the A2ASubRounds-dependent round count, flag-slot
-and sub-round instructions, no tail loop and no StaggerU wrap iteration, that the
+and sub-round instructions, no tail loop and no StaggerU code, that the
 segment switches touch no VGPR but lane 0 of Serial under EXEC=1, which they
 restore, and B's global read offsets, each of which every switch moves before
 narrowing EXEC, and
@@ -315,7 +315,6 @@ def test_a2a_gemm_gfx950_emits_assembly(group):
                     f"Kernel {base!r}: no segment switch right before the batch-1 skip"
             loop = re.search(r"^label_LoopBeginL:$.*?^s_cbranch_scc0 label_LoopBeginL\b", src, re.M | re.S)
             assert loop and "A2A" not in loop.group(0), f"Kernel {base!r}: A2A code inside the loop body"
-            assert "sgprStaggerUIter" not in src, f"Kernel {base!r}: StaggerU code emitted"
             assert re.search(r"^label_SkipToEnd:$.*^label_a2a_exit_tally_end:$.*^label_Summation_End\w*:",
                              src, re.M | re.S), f"Kernel {base!r}: exit tally not between the loop exit and the store"
         else:
@@ -323,8 +322,7 @@ def test_a2a_gemm_gfx950_emits_assembly(group):
                                        src, re.M))
             assert stepBacks == 2 * (pgr >= 2) * (1 + ulsgro), \
                 f"Kernel {base!r}: {stepBacks} GlobalReadIncs step-backs, PGR={pgr} ULSGRO={ulsgro}"
-            assert re.search(r"^s_mov_b32 s\[sgprStaggerUIter\], 0xffffffff\b", src, re.M), \
-                f"Kernel {base!r}: StaggerUIter can still select a wrap iteration"
+        assert "sgprStaggerUIter" not in src, f"Kernel {base!r}: StaggerU code emitted"
         targets = sorted(re.findall(r"^s_branch label_(\w+) +// read the next segment$", src, re.M))
         assert targets == sorted(["LoopBeginL"] + ["LoopCopy2L"] * (eps + ulsgro)), \
             f"Kernel {base!r}: segment switches branch to {targets}"

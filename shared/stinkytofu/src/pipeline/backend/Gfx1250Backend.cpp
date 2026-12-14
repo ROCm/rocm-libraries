@@ -53,6 +53,7 @@
 #include "stinkytofu/transforms/asm/InsertCoexecHazardPass.hpp"
 #include "stinkytofu/transforms/asm/InsertDelayAluPass.hpp"
 #include "stinkytofu/transforms/asm/InsertInitialUnclausedVmemPass.hpp"
+#include "stinkytofu/transforms/asm/InsertTensorOpVNopPass.hpp"
 #include "stinkytofu/transforms/asm/InsertVgprMsbPass.hpp"
 #include "stinkytofu/transforms/asm/InsertWaitAluPass.hpp"
 #include "stinkytofu/transforms/asm/LoopRegionRemarkPass.hpp"
@@ -409,6 +410,10 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
         // kernel's, and before SW prefetch, so that pass lays out its bytes over the
         // final entry and its CP-boundary coverage stays gap-free.
         pm.addPass(createInsertInitialUnclausedVmemPass(moduleOptions.sgprsCompacted()));
+
+        // A v_nop after every tensor op, on the final stream: after every pass that inserts
+        // instructions, before SW prefetch (which keeps each pair together) and size accounting.
+        pm.addPass(createInsertTensorOpVNopPass());
 
         // SW instruction prefetch — abs and PC-rel are mutually exclusive.
         // Priority: abs (EnableSwInstructionPrefetchAbs) > PC-rel
