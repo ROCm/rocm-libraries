@@ -12,19 +12,18 @@ class Pass;
 class PassContext;
 struct StinkyInstruction;
 
-/// Number of 32-bit `v_nop`s the passes cost as part of \p inst: 1 for a tensor op
-/// (`tensor_load_to_lds` / `tensor_store_from_lds`) on an arch with the
-/// `RequiresVNopAfterTensorOp` capability (AsmCapsConfig::requiresVNopAfterTensorOp), else 0.
+/// True when \p inst is a tensor op (`tensor_load_to_lds` / `tensor_store_from_lds`) whose
+/// v_nop is not in the IR yet: the node right after it is not a v_nop.
+STINKYTOFU_EXPORT bool tensorOpVNopPending(const StinkyInstruction& inst);
+
+/// Number of 32-bit `v_nop`s still to be placed after \p inst: 1 for a tensor op whose v_nop is
+/// pending (tensorOpVNopPending) on an arch with the `RequiresVNopAfterTensorOp` capability
+/// (AsmCapsConfig::requiresVNopAfterTensorOp), else 0.
 ///
-/// The tensor op and that v_nop are one bundle. Up to InsertTensorOpVNopPass the IR
-/// holds only the tensor op, and the passes that model the instruction stream before
-/// then cost the tensor op with it: the DAG scheduler and the cycle estimate (one VALU
-/// issue) and InsertCoexecHazardPass (one co-issue slot filler). InsertWaitAluPass and
-/// InsertDelayAluPass do not count it: an uncounted VALU never loosens an s_wait_alu
-/// count, and no s_delay_alu is packed across a tensor op.
-///
-/// InsertTensorOpVNopPass emits this many right after the tensor op and no other v_nop,
-/// so the emitted count is the costed count.
+/// The DAG scheduler runs before InsertTensorOpVNopPass and costs the tensor op with that
+/// v_nop: one VALU issue, one co-issue slot fill, and one VA_VDST event in its s_wait_alu
+/// scoreboard. Once the pass has run, every tensor op is followed by its v_nop and this is 0,
+/// so the later passes count the real instruction instead.
 STINKYTOFU_EXPORT int trailingVNops(const StinkyInstruction& inst, const PassContext& passCtx);
 
 /// Creates a pass that makes a 32-bit `v_nop` the next instruction after every tensor op
@@ -32,14 +31,10 @@ STINKYTOFU_EXPORT int trailingVNops(const StinkyInstruction& inst, const PassCon
 /// `RequiresVNopAfterTensorOp` capability (AsmCapsConfig::requiresVNopAfterTensorOp).
 ///
 /// - The v_nop goes directly after the tensor op, in its block, so it also precedes a label,
-///   a branch or s_endpgm, and sits between back-to-back tensor ops.
-/// - It is the only v_nop the pass places for a tensor op, whatever instruction follows.
-/// - The earlier passes already counted that v_nop as part of the tensor op, so a v_nop
-///   that already follows a tensor op (a co-issue hazard filler, say) is not that one: the
-///   pass always inserts its own.
-///
-/// Not idempotent: run it once. Runs on the final instruction stream, ahead of the byte-layout
-/// passes.
+///   a branch or s_endpgm, and sits between back-to-back tensor ops. A v_nop already there is
+///   kept, so the pass is idempotent.
+/// - It runs per function after scheduling and VGPR MSB placement and before InsertWaitAlu,
+///   so the wait, hazard, delay and cycle passes see the v_nop as a real instruction.
 STINKYTOFU_EXPORT std::unique_ptr<Pass> createInsertTensorOpVNopPass();
 
 }  // namespace stinkytofu
