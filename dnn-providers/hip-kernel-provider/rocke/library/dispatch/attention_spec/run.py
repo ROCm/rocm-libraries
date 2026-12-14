@@ -764,15 +764,20 @@ def _run_fwd(
     if spec.fp8 is not None:
         scalars.update(k_scale=1.0, v_scale=1.0)
     path = str(getattr(result.spec, "path", "") or "")
+    close = None
     if abi == "unified_route":
-        launch = _unified_route_launch(request, shapes, arrays, scalars)
+        launch, close = _unified_route_launch(request, shapes, arrays, scalars)
     else:
         launch = _bound_launch(abi, result, request, shapes, arrays, scalars)
-    launch()
-    _sync()
-    host = _download(arrays, bufs, ("out", "lse"))
-    out, lse = _fwd_outputs(abi, shapes, request, host)
-    us, samples = _time(launch, iters=iters, warmup=warmup, batches=batches)
+    try:
+        launch()
+        _sync()
+        host = _download(arrays, bufs, ("out", "lse"))
+        out, lse = _fwd_outputs(abi, shapes, request, host)
+        us, samples = _time(launch, iters=iters, warmup=warmup, batches=batches)
+    finally:
+        if close is not None:
+            close()
     outputs = dict(logical, out=out)
     if lse is not None:
         outputs["lse"] = lse
@@ -799,31 +804,46 @@ def _unified_problem(request, total_q: int):
 
 
 def _unified_route_launch(request, shapes, arrays, scalars):
-    """The production unified route (``run_unified_attention_torch``,
-    ``backend="auto"``), as hipDNN's SDPA binding launches it."""
-    from kernels.common.attention_unified import run_unified_attention_torch
+    """``(launch, close)`` for the production unified route
+    (``run_unified_attention_torch``, ``backend="auto"``), as hipDNN's SDPA
+    binding launches it.
+
+    When that route takes split-KV (``auto_launch_path`` is ``"3d"``), the
+    execution is prepared once (``prepare_unified_attention_torch``), as
+    production callers and the decode benchmark do, so timed launches reuse its
+    workspace instead of allocating and zero-filling one per call. ``close``
+    releases it; call it after the last launch.
+    """
+    from kernels.common.attention_unified import (
+        auto_launch_path,
+        prepare_unified_attention_torch,
+        run_unified_attention_torch,
+    )
 
     problem = _unified_problem(request, sum(shapes.lens_q))
-    kernel_args = {
-        n: arrays[n]
-        for n in ("q", "k", "v", "out", "cu_seqlens_q", "seqused_k", "block_table")
+    arguments = {
+        "problem": problem,
+        **{
+            n: arrays[n]
+            for n in ("q", "k", "v", "out", "cu_seqlens_q", "seqused_k", "block_table")
+        },
+        "softmax_scale": scalars["softmax_scale"],
+        "softcap": scalars.get("softcap", 0.0),
+        "k_scale": scalars.get("k_scale", 1.0),
+        "v_scale": scalars.get("v_scale", 1.0),
+        "sinks": arrays.get("sinks"),
+        "lse": arrays.get("lse"),
+        "backend": "auto",
+        "stream": 0,
     }
+    if auto_launch_path(problem, request.arch) == "3d":
+        execution = prepare_unified_attention_torch(**arguments)
+        return (lambda: execution.launch()), execution.close
 
     def launch() -> None:
-        run_unified_attention_torch(
-            problem=problem,
-            **kernel_args,
-            softmax_scale=scalars["softmax_scale"],
-            softcap=scalars.get("softcap", 0.0),
-            k_scale=scalars.get("k_scale", 1.0),
-            v_scale=scalars.get("v_scale", 1.0),
-            sinks=arrays.get("sinks"),
-            lse=arrays.get("lse"),
-            backend="auto",
-            stream=0,
-        )
+        run_unified_attention_torch(**arguments)
 
-    return launch
+    return launch, None
 
 
 def _bound_launch(abi, result, request, shapes, arrays, scalars):

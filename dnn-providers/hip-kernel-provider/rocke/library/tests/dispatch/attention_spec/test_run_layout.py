@@ -474,3 +474,55 @@ def test_dense_varlen_needs_a_varlen_kernel_spec():
     )
     assert R._dense_varlen(SimpleNamespace(kernel_spec=SimpleNamespace(varlen=True)))
     assert not R._dense_varlen(SimpleNamespace())
+
+
+class TestUnifiedRouteLaunch:
+    """The production unified route reuses one prepared split-KV execution
+    across timed launches (as production callers and the decode benchmark do),
+    and launches per call on the other paths."""
+
+    def _launch(self, monkeypatch, path):
+        import kernels.common.attention_unified as au
+
+        calls = {"prepare": 0, "run": 0, "launch": 0, "close": 0}
+
+        class _Execution:
+            def launch(self):
+                calls["launch"] += 1
+
+            def close(self):
+                calls["close"] += 1
+
+        def prepare(**arguments):
+            calls["prepare"] += 1
+            assert arguments["backend"] == "auto"
+            return _Execution()
+
+        def run(**arguments):
+            calls["run"] += 1
+
+        monkeypatch.setattr(au, "auto_launch_path", lambda problem, arch: path)
+        monkeypatch.setattr(au, "prepare_unified_attention_torch", prepare)
+        monkeypatch.setattr(au, "run_unified_attention_torch", run)
+        spec = _spec(kv_cache={"paged": True, "page_size": 16})
+        request = tailor(spec, arch="gfx950")["fwd"].request
+        arrays = dict.fromkeys(
+            ("q", "k", "v", "out", "cu_seqlens_q", "seqused_k", "block_table")
+        )
+        launch, close = R._unified_route_launch(
+            request, R.logical_shapes(spec), arrays, {"softmax_scale": 0.125}
+        )
+        for _ in range(3):
+            launch()
+        if close is not None:
+            close()
+        return calls
+
+    def test_split_kv_is_prepared_once_and_closed(self, monkeypatch):
+        calls = self._launch(monkeypatch, "3d")
+        assert calls == {"prepare": 1, "run": 0, "launch": 3, "close": 1}
+
+    @pytest.mark.parametrize("path", ["2d", "scalar"])
+    def test_other_paths_launch_per_call(self, monkeypatch, path):
+        calls = self._launch(monkeypatch, path)
+        assert calls == {"prepare": 0, "run": 3, "launch": 0, "close": 0}
