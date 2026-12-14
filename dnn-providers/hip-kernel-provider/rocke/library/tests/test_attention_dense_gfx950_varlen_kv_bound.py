@@ -97,10 +97,11 @@ _CONTROLS = {
 }
 
 # The bodies that read their strides, as (arch, body) -> spec fields: the grid body
-# (the _VARIANTS), its KV-segment form, the persistent body and the wide-DMA body
-# (head size 128 only) on gfx950; the grid body (without a mask too: at BF16 D128 that
-# is the body with the per-row LDS destination), its KV-segment form and the
-# persistent body on gfx942.
+# (the _VARIANTS), its KV-segment form, the persistent body, the wide-DMA body
+# (head size 128 only), and the grid and persistent bodies with scalar_dma_offset (a
+# rebased descriptor per DMA) on gfx950; the grid body (without a mask too: at BF16
+# D128 that is the body with the per-row LDS destination), its KV-segment form and
+# the persistent body on gfx942.
 _PERSIST_950 = {"persistent": True, "num_persistent": 256}
 _PERSIST_942 = {"persistent": True, "num_persistent": 304}
 _SLAB_BODIES = {
@@ -113,6 +114,11 @@ _SLAB_BODIES = {
         **_PERSIST_950,
         "wide_lds_dma": True,
         "lds_k_group_pad": 8,
+    },
+    ("gfx950", "scalar_dma_offset"): {"scalar_dma_offset": True},
+    ("gfx950", "persistent_scalar_dma_offset"): {
+        **_PERSIST_950,
+        "scalar_dma_offset": True,
     },
     ("gfx942", "causal"): {},
     ("gfx942", "noncausal"): {"causal": False},
@@ -162,19 +168,22 @@ def _kv_row_bytes(shape):
 def _peel_rebased_bound(ptr, bound):
     """Peel a ``scalar_dma_offset`` rebased descriptor back to ``(base_ptr_name, B)``.
 
-    Each rebased descriptor shifts the base pointer by ``zext(soff)`` and clamps the
-    remaining byte extent to ``smax(sub(B, soff), 0)`` with the same ``soff`` value so
-    raw MUBUF hardware bounds checking stays active at ``soffset = 0``.
+    Each rebased descriptor shifts the base pointer -- the K or V tensor, or its
+    (batch, KV head) slab in a body that reads its strides -- by ``zext(soff)`` and
+    clamps the remaining byte extent to ``smax(sub(B, soff), 0)`` with the same
+    ``soff`` value so raw MUBUF hardware bounds checking stays active at
+    ``soffset = 0``.
     """
     assert ptr.op is not None and ptr.op.name == "tile.global_ptr_offset", (
         "scalar_dma_offset descriptor pointer must be rebased with "
         f"tile.global_ptr_offset, got {ptr.op.name if ptr.op is not None else ptr.name}"
     )
     base_ptr, byte_off = ptr.op.operands
-    assert base_ptr.name in (
+    base_name = base_pointer(base_ptr).name
+    assert base_name in (
         "%k_ptr",
         "%v_ptr",
-    ), f"rebased descriptor base pointer is {base_ptr.name}; want %k_ptr or %v_ptr"
+    ), f"rebased descriptor base pointer is {base_name}; want %k_ptr or %v_ptr"
     assert byte_off.op is not None and byte_off.op.name == "arith.zext", (
         f"{base_ptr.name} rebase offset is "
         f"{byte_off.op.name if byte_off.op is not None else byte_off.name}, want arith.zext"
@@ -195,15 +204,16 @@ def _peel_rebased_bound(ptr, bound):
         f"{base_ptr.name} rebased bound subtracts {sub_soff.name}, "
         f"but pointer rebases by {ptr_soff.name}"
     )
-    return base_ptr.name, base_bound
+    return base_name, base_bound
 
 
-def _kv_bounds(kernel, *, scalar_dma_offset=False):
+def _kv_bounds(kernel, *, scalar_dma_offset=False, strided=False):
     """The byte bound of the K and the V buffer resources, as (pointer name, Value).
 
     When ``scalar_dma_offset`` is set, also verifies every async DMA load consumes a
     rebased K/V descriptor at ``soffset = 0`` and peels ``smax(sub(B, soff), 0)`` back
-    to ``B`` for checking.
+    to ``B`` for checking. A ``strided`` body then builds no whole-slab resource:
+    every bound is a rebased descriptor's, over its (batch, KV head) slab.
     """
     bounds = [
         (base_pointer(op.operands[0]).name, op.operands[1])
@@ -212,10 +222,8 @@ def _kv_bounds(kernel, *, scalar_dma_offset=False):
         and base_pointer(op.operands[0]).name in ("%k_ptr", "%v_ptr")
     ]
     names = sorted(name for name, _ in bounds)
-    assert names == [
-        "%k_ptr",
-        "%v_ptr",
-    ], f"want one K and one V tile.buffer_rsrc, found {names}"
+    want = [] if scalar_dma_offset and strided else ["%k_ptr", "%v_ptr"]
+    assert names == want, f"want K and V tile.buffer_rsrc {want}, found {names}"
     if scalar_dma_offset:
         loads = [
             op
@@ -237,6 +245,11 @@ def _kv_bounds(kernel, *, scalar_dma_offset=False):
             ), "scalar_dma_offset DMA load must keep soffset=0 on the rebased descriptor"
             name, base_bound = _peel_rebased_bound(
                 rsrc_op.operands[0], rsrc_op.operands[1]
+            )
+            base_ptr = rsrc_op.operands[0].op.operands[0]
+            assert strided == (base_ptr.op is not None), (
+                f"{name} DMA rebases from {base_ptr.name}; want its "
+                f"{'(batch, KV head) slab' if strided else 'tensor base'}"
             )
             rebased_names.add(name)
             bounds.append((name, base_bound))
@@ -381,6 +394,16 @@ def _build(arch, spec):
     return _MODULES[arch].build_attention_dense(spec, arch=arch)
 
 
+def _slab_bounds(arch, spec):
+    """The K and V slab bounds of a body that reads its strides (:func:`_kv_bounds`):
+    under ``scalar_dma_offset``, the slab bound of every DMA's rebased descriptor."""
+    return _kv_bounds(
+        _build(arch, spec),
+        scalar_dma_offset=getattr(spec, "scalar_dma_offset", False),
+        strided=True,
+    )
+
+
 # Every (arch, body, shape) that reads its strides; the wide-DMA body is head size 128 only.
 _SLAB_CASES = [
     pytest.param(arch, body, shape, id=f"{arch}-{body}-{shape}")
@@ -402,7 +425,7 @@ def test_strided_kv_bound_is_the_slab_extent(arch, body, shape):
     spec = _spec(shape, varlen=False, arch=arch, **_SLAB_BODIES[(arch, body)])
     assert _MODULES[arch].body_serves_strides(spec), "not a body that reads strides"
     _, head_size, _ = _SHAPES[shape]
-    bounds = _kv_bounds(_build(arch, spec))
+    bounds = _slab_bounds(arch, spec)
     for params in (_PARAMS, {**_PARAMS, "%seqlen_kv": 0}):
         n = params["%seqlen_kv"]
         for name, bound in bounds:
@@ -443,7 +466,7 @@ def test_strided_kv_bound_never_passes_the_view_end(arch, body, shape):
     assert _MODULES[arch].body_serves_strides(spec), "not a body that reads strides"
     _, head_size, hkv = _SHAPES[shape]
     block_n, batch = spec.block_n, 3
-    bounds = _kv_bounds(_build(arch, spec))
+    bounds = _slab_bounds(arch, spec)
     keys = (block_n, 3 * block_n, block_n + 1, 3 * block_n - 5, 1)
     for skv in keys:
         for k_layout in _VIEW_LAYOUTS:
@@ -494,6 +517,20 @@ _REACH_STRIDES = {"%k_ptr": 4096, "%v_ptr": 6144}
 _KV_LOADS = {"tile.async_buffer_load_lds_addr": 2, "tile.buffer_load_vN": 1}
 
 
+def _unrebased(pointer):
+    """``(pointer, byte offset)``: a ``scalar_dma_offset`` descriptor's pointer
+    (``tile.global_ptr_offset`` by ``zext(soff)``) as the pointer it moves from and
+    ``soff``; any other pointer as itself and None."""
+    if pointer.op is not None and pointer.op.name == "tile.global_ptr_offset":
+        base, byte_off = pointer.op.operands
+        assert byte_off.op is not None and byte_off.op.name == "arith.zext", (
+            f"a K/V descriptor rebases by {byte_off.name}; the reach walk reads a "
+            "zext of an i32 offset"
+        )
+        return base, byte_off.op.operands[0]
+    return pointer, None
+
+
 def _kv_load_tensor(op):
     """``"%k_ptr"`` or ``"%v_ptr"`` when ``op`` loads from a K or V buffer resource,
     else None."""
@@ -502,13 +539,15 @@ def _kv_load_tensor(op):
     rsrc = op.operands[0]
     if rsrc.op is None or rsrc.op.name != "tile.buffer_rsrc":
         return None
-    name = base_pointer(rsrc.op.operands[0]).name
+    name = base_pointer(_unrebased(rsrc.op.operands[0])[0]).name
     return name if name in _REACH_STRIDES else None
 
 
 def _kv_pointer(value):
     """``"%k_ptr"`` or ``"%v_ptr"`` when ``value`` is that kernel parameter or a
-    pointer ``tile.global_ptr_add`` moves from it, else None."""
+    pointer ``tile.global_ptr_add`` (or, for a ``scalar_dma_offset`` descriptor,
+    ``tile.global_ptr_offset``) moves from it, else None."""
+    value = _unrebased(value)[0]
     if value.op is not None and value.op.name != "tile.global_ptr_add":
         return None
     base = base_pointer(value)
@@ -532,6 +571,7 @@ def _refuse_unmeasured_kv_access(kernel):
             )
             if pointer and (at, op.name) not in (
                 (0, "tile.global_ptr_add"),
+                (0, "tile.global_ptr_offset"),
                 (0, "tile.buffer_rsrc"),
             ):
                 what = f"the {pointer} pointer"
@@ -572,6 +612,9 @@ def _kv_rows(arch, spec, kernel, seqlen_kv):
         tensor = _kv_load_tensor(op)
         at = _KV_LOADS[op.name]
         offset = sum(thread.value(o) for o in op.operands[at : at + 2])
+        rebase = _unrebased(op.operands[0].op.operands[0])[1]
+        if rebase is not None:
+            offset += thread.value(rebase)
         row = offset // DENSE_ELEM_BYTES // _REACH_STRIDES[tensor]
         rows[tensor] = max(rows.get(tensor, row), row)
 
@@ -870,17 +913,17 @@ def _assert_packed_bounds(bounds, shape, *, runtime_shape):
 
 @pytest.mark.parametrize("shape", list(_SHAPES))
 @pytest.mark.parametrize("body", ["grid", "persistent"])
-def test_scalar_dma_offset_keeps_packed_addressing(body, shape):
-    """``scalar_dma_offset`` rebases each wave's K/V descriptor across the packed
-    K/V extent, so a spec whose body would otherwise read its strides (the grid
-    body and the runtime-shape persistent body) keeps packed addressing: it serves
-    packed tensors only, and every K/V DMA reads a rebased descriptor whose base
-    bound is the packed extent, not a (batch, KV head) slab."""
+def test_scalar_dma_offset_reads_strides_and_rebases_every_dma(body, shape):
+    """``scalar_dma_offset`` keeps the body that reads its strides (the grid body and
+    the runtime-shape persistent body): the spec serves strided tensors, and every
+    K/V DMA reads a descriptor rebased within its (batch, KV head) slab at
+    ``soffset = 0`` (:func:`_kv_bounds`). The slab bound of each is checked with the
+    other bodies that read their strides (``_SLAB_BODIES``)."""
     body_fields = {} if body == "grid" else _PERSIST_950
-    strided = _spec(shape, varlen=False, **body_fields)
-    assert k950.body_serves_strides(strided), f"the {body} body no longer reads strides"
     spec = _spec(shape, varlen=False, scalar_dma_offset=True, **body_fields)
     assert spec.runtime_shape
-    assert not k950.body_serves_strides(spec)
-    bounds = _kv_bounds(build_attention_dense(spec), scalar_dma_offset=True)
-    _assert_packed_bounds(bounds, shape, runtime_shape=True)
+    assert k950.body_serves_strides(spec)
+    bounds = _kv_bounds(
+        build_attention_dense(spec), scalar_dma_offset=True, strided=True
+    )
+    assert {name for name, _ in bounds} == {"%k_ptr", "%v_ptr"}

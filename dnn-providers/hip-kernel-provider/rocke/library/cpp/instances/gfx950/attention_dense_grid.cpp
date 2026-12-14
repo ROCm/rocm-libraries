@@ -62,9 +62,6 @@ void Grid::configure()
     DMA_DWORDS = lds_dma_dwords(b);
     ROWS_PER_INSTR = (64 * DMA_DWORDS.narrow * 2) / D;
     STRIDED = reads_dense_strides(spec);
-    // The strided K/V loads have no scalar_dma_offset rebase; reads_dense_strides
-    // keeps such a spec on the packed body.
-    assert(!(STRIDED && spec.scalar_dma_offset));
     n_per = BLOCK_M / BN;
     n_ktiles = RAGGED ? static_cast<int>((int64_t(Skv) + BN - 1) / BN) : Skv / BN;
     RAG_KBOUND = RAGGED && Skv % BN && (!causal || int64_t(Sq) + RIGHT > Skv);

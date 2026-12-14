@@ -998,11 +998,13 @@ rocke_library_pytest_entry(rocke_library_attention_dense_bias_gpu_pytest WORKERS
   TIMEOUT ${ROCKE_TEST_TIMEOUT_GPU})
 
 # Strided dense attention numeric lane, gfx942 and gfx950: one launch matrix per
-# body that reads the launch-time strides. Its own entry, selected by name like
-# the two above; a GPU of another arch skips the device cases. It runs the
-# file's gpu-marked test; rocke_library_attention_cpu_pytest runs the host ones.
+# body that reads the launch-time strides, and the gfx950 scalar_dma_offset bodies
+# against the plain ones bit for bit. Its own entry, selected by name like the two
+# above; a GPU of another arch skips the device cases. It runs the file's
+# gpu-marked tests; rocke_library_attention_cpu_pytest runs the host ones.
 rocke_library_pytest_entry(rocke_library_attention_strided_gpu_pytest GPU
   TESTS test_attention_dense_strided_numeric.py::test_strided_launches
+        test_attention_dense_strided_numeric.py::test_scalar_dma_offset_matches_the_plain_body_bit_for_bit
   ARGUMENTS -v -rs
   LABELS ckc python attention gpu
   TIMEOUT ${ROCKE_TEST_TIMEOUT_GPU})

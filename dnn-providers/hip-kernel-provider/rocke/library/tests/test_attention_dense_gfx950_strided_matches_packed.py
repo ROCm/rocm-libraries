@@ -24,11 +24,12 @@ geometry that moves an access in either body alone changes the multiset.
 
 Pairs, for every tile ``gfx950_dense_tile_legality`` admits at head sizes 64 (two
 rows per narrow issue) and 128 (one row): the grid body against the grid body's
-packed loader (ragged at whole-tile lengths) and its scalar-offset loader
-(``scalar_dma_offset``); the persistent body against the persistent packed loader
-(ragged) and its scalar-offset loader; and the wide-DMA persistent body (head size
-128, block_n 64) against the wide-DMA body in the ``gqa_pair`` order, its packed
-form. Both engines: the C++ kernels come from ``rocke_library_engine``.
+packed loader (ragged at whole-tile lengths), and with ``scalar_dma_offset`` (a
+descriptor rebased within the slab per DMA) against the packed scalar-offset loader
+(ragged with ``scalar_dma_offset``); the same two pairs for the persistent body; and
+the wide-DMA persistent body (head size 128, block_n 64) against the wide-DMA body in
+the ``gqa_pair`` order, its packed form. Both engines: the C++ kernels come from
+``rocke_library_engine``.
 """
 
 from __future__ import annotations
@@ -73,11 +74,15 @@ _WIDE = {
 # tile's base spec.
 _BODIES = {
     "grid/packed": ({}, {"ragged": True}, 1),
-    "grid/scalar_dma_offset": ({}, {"scalar_dma_offset": True}, 1),
+    "grid/scalar_dma_offset": (
+        {"scalar_dma_offset": True},
+        {"ragged": True, "scalar_dma_offset": True},
+        1,
+    ),
     "persistent/packed": (_PERSIST, {**_PERSIST, "ragged": True}, 1),
     "persistent/scalar_dma_offset": (
-        _PERSIST,
         {**_PERSIST, "scalar_dma_offset": True},
+        {**_PERSIST, "ragged": True, "scalar_dma_offset": True},
         1,
     ),
     "wide_dma/packed": (_WIDE, {**_WIDE, "persist_decode": "gqa_pair"}, 2),

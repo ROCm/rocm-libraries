@@ -136,11 +136,23 @@ void Grid::prepare_loads()
     {
         // One resource per (batch, KV head) slab, bounded at the slab's last valid row;
         // K and V each use their own token stride.
-        k_rsrc = rocke_b_buffer_rsrc(
-            b, k_slab, rocke_dense_slab_bytes(b, seqlen_kv_p, s_k, D, ROCKE_DENSE_ELEM_BYTES));
-        v_rsrc = rocke_b_buffer_rsrc(
-            b, v_slab, rocke_dense_slab_bytes(b, seqlen_kv_p, s_v, D, ROCKE_DENSE_ELEM_BYTES));
-        kv_lane = dense_kv_lane_offsets(b, s_k, s_v, lane, wave, ROWS_PER_WAVE, ROWS_PER_INSTR, D);
+        k_slab_bytes = rocke_dense_slab_bytes(b, seqlen_kv_p, s_k, D, ROCKE_DENSE_ELEM_BYTES);
+        if(spec.scalar_dma_offset)
+        {
+            // Each DMA reads through its own rebased descriptor; the lanes' voffsets
+            // are within the wave's rows, which go into each DMA's descriptor.
+            k_rsrc = v_rsrc = nullptr;
+            v_slab_bytes = rocke_dense_slab_bytes(b, seqlen_kv_p, s_v, D, ROCKE_DENSE_ELEM_BYTES);
+            kv_lane = dense_kv_lane_voffsets_in_wave(b, s_k, s_v, lane, ROWS_PER_INSTR, D);
+        }
+        else
+        {
+            k_rsrc = rocke_b_buffer_rsrc(b, k_slab, k_slab_bytes);
+            v_slab_bytes = rocke_dense_slab_bytes(b, seqlen_kv_p, s_v, D, ROCKE_DENSE_ELEM_BYTES);
+            v_rsrc = rocke_b_buffer_rsrc(b, v_slab, v_slab_bytes);
+            kv_lane
+                = dense_kv_lane_offsets(b, s_k, s_v, lane, wave, ROWS_PER_WAVE, ROWS_PER_INSTR, D);
+        }
     }
     else
     {
@@ -196,7 +208,9 @@ void Grid::load_tile(V buf_val, V tile_idx)
     {
         // Slab-relative offsets with the tensor's own token stride: the lane part plus
         // a wave-uniform row term through a scalar register, stepping one DMA issue's
-        // rows per issue; the LDS destination is the wave's scalar group offset.
+        // rows per issue; the LDS destination is the wave's scalar group offset. Under
+        // scalar_dma_offset the row term rebases each DMA's descriptor over the slab
+        // instead, and the lane part is the lane's voffset (bytes) within the wave's rows.
         const int step = ROWS_PER_INSTR;
         const int n_issue = ROWS_PER_WAVE / ROWS_PER_INSTR;
         auto async_load_strided = [&](V rsrc,
@@ -205,16 +219,38 @@ void Grid::load_tile(V buf_val, V tile_idx)
                                       int group_bytes,
                                       V lds_wave_bytes,
                                       V token_stride,
-                                      V lane_part) {
+                                      V lane_part,
+                                      V slab,
+                                      V slab_bytes) {
             V buf_off = DENSE_OP(
                 mul, DENSE_OP(zext, buf_val, rocke_i64()), rocke_b_const_i64(b, bytes_per_buf));
+            // _lds_group_off: the wave's DMA group i of the buffer at buf_off.
+            auto lds_destination_of_issue = [&](int i) {
+                V group_off = DENSE_OP(
+                    zext, DENSE_OP(add, lds_wave_bytes, c(i * group_bytes)), rocke_i64());
+                return DENSE_OP(smem_ptr_add, lds_base, DENSE_OP(add, buf_off, group_off));
+            };
+            if(spec.scalar_dma_offset)
+            {
+                strided_rebased_dmas(
+                    b,
+                    n_issue,
+                    lds_destination_of_issue,
+                    {.slab = slab,
+                     .slab_bytes = slab_bytes,
+                     .token_stride = token_stride,
+                     .first_row = DENSE_OP(add, tk0, DENSE_OP(mul, wave_s, c(ROWS_PER_WAVE))),
+                     .rows_per_issue = step},
+                    lane_part,
+                    zero_soff,
+                    DMA_DWORDS.narrow);
+                return;
+            }
             V row_u = DENSE_OP(to_sgpr_u32, DENSE_OP(mul, tk0, token_stride));
             V step_elems = step == 1 ? token_stride : DENSE_OP(mul, token_stride, c(step));
             for(int i = 0; i < n_issue; ++i)
             {
-                V group_off = DENSE_OP(
-                    zext, DENSE_OP(add, lds_wave_bytes, c(i * group_bytes)), rocke_i64());
-                V dst = DENSE_OP(smem_ptr_add, lds_base, DENSE_OP(add, buf_off, group_off));
+                V dst = lds_destination_of_issue(i);
                 V voff = DENSE_OP(add, lane_part, row_u);
                 DENSE_OP(async_buffer_load_lds_addr,
                          rsrc,
@@ -227,10 +263,24 @@ void Grid::load_tile(V buf_val, V tile_idx)
                     row_u = DENSE_OP(to_sgpr_u32, DENSE_OP(add, row_u, step_elems));
             }
         };
-        async_load_strided(
-            k_rsrc, K_lds_addr, K_BYTES_PER_BUF, K_GROUP_BYTES, lds_wave_bytes_k, s_k, kv_lane.k);
-        async_load_strided(
-            v_rsrc, V_lds_addr, V_BYTES_PER_BUF, V_GROUP_BYTES, lds_wave_bytes_v, s_v, kv_lane.v);
+        async_load_strided(k_rsrc,
+                           K_lds_addr,
+                           K_BYTES_PER_BUF,
+                           K_GROUP_BYTES,
+                           lds_wave_bytes_k,
+                           s_k,
+                           kv_lane.k,
+                           k_slab,
+                           k_slab_bytes);
+        async_load_strided(v_rsrc,
+                           V_lds_addr,
+                           V_BYTES_PER_BUF,
+                           V_GROUP_BYTES,
+                           lds_wave_bytes_v,
+                           s_v,
+                           kv_lane.v,
+                           v_slab,
+                           v_slab_bytes);
         return;
     }
 
@@ -272,30 +322,16 @@ void Grid::load_tile(V buf_val, V tile_idx)
                 V soff_base = DENSE_OP(add,
                                        DENSE_OP(mul, k_base, c(2)),
                                        DENSE_OP(mul, DENSE_OP(add, tk0, wave_row0), stride_bytes));
-                for(int r = 0; r < ROWS_PER_WAVE; ++r)
-                {
-                    V row = DENSE_OP(add, wave_row0, c(r));
-                    V lds_off
-                        = DENSE_OP(add,
-                                   buf_off,
-                                   DENSE_OP(zext, DENSE_OP(mul, row, c(group_bytes)), rocke_i64()));
-                    V dst = rocke_b_smem_ptr_add(b, lds_base, lds_off);
-                    V soff_bytes
-                        = r == 0 ? soff_base
-                                 : DENSE_OP(add, soff_base, DENSE_OP(mul, c(r), stride_bytes));
-                    V rebased_ptr = rocke_b_global_ptr_offset(
-                        b, base_ptr, DENSE_OP(zext, soff_bytes, rocke_i64()));
-                    // Keep num_records in SGPRs via s_max_i32; select(ult) folds to VALU usub.sat.
-                    V rem_records = DENSE_OP(smax, DENSE_OP(sub, num_records, soff_bytes), c(0));
-                    V wave_rsrc = rocke_b_buffer_rsrc(b, rebased_ptr, rem_records);
-                    DENSE_OP(async_buffer_load_lds_addr,
-                             wave_rsrc,
-                             dst,
-                             voff_bytes,
-                             zero_soff,
-                             DMA_DWORDS.narrow,
-                             0);
-                }
+                rebased_dmas(b,
+                             ROWS_PER_WAVE,
+                             lds_group_destination(b, lds_base, buf_off, wave_row0, group_bytes),
+                             {.base_ptr = base_ptr,
+                              .num_records = num_records,
+                              .first_byte = soff_base,
+                              .issue_bytes = stride_bytes,
+                              .lane_voffset = voff_bytes,
+                              .zero_soffset = zero_soff,
+                              .dwords = DMA_DWORDS.narrow});
             }
             else
             {
@@ -308,31 +344,16 @@ void Grid::load_tile(V buf_val, V tile_idx)
                 V soff_base = DENSE_OP(add,
                                        DENSE_OP(mul, k_base, c(2)),
                                        DENSE_OP(mul, DENSE_OP(add, tk0, wave_row0), stride_bytes));
-                for(int it = 0; it < groups_per_wave; ++it)
-                {
-                    V grp = DENSE_OP(add, wave_grp0, c(it));
-                    V lds_off
-                        = DENSE_OP(add,
-                                   buf_off,
-                                   DENSE_OP(zext, DENSE_OP(mul, grp, c(group_bytes)), rocke_i64()));
-                    V dst = rocke_b_smem_ptr_add(b, lds_base, lds_off);
-                    V soff_bytes
-                        = it == 0
-                              ? soff_base
-                              : DENSE_OP(add, soff_base, DENSE_OP(mul, c(it), grp_stride_bytes));
-                    V rebased_ptr = rocke_b_global_ptr_offset(
-                        b, base_ptr, DENSE_OP(zext, soff_bytes, rocke_i64()));
-                    // Keep num_records in SGPRs via s_max_i32; select(ult) folds to VALU usub.sat.
-                    V rem_records = DENSE_OP(smax, DENSE_OP(sub, num_records, soff_bytes), c(0));
-                    V wave_rsrc = rocke_b_buffer_rsrc(b, rebased_ptr, rem_records);
-                    DENSE_OP(async_buffer_load_lds_addr,
-                             wave_rsrc,
-                             dst,
-                             voff_bytes,
-                             zero_soff,
-                             DMA_DWORDS.narrow,
-                             0);
-                }
+                rebased_dmas(b,
+                             groups_per_wave,
+                             lds_group_destination(b, lds_base, buf_off, wave_grp0, group_bytes),
+                             {.base_ptr = base_ptr,
+                              .num_records = num_records,
+                              .first_byte = soff_base,
+                              .issue_bytes = grp_stride_bytes,
+                              .lane_voffset = voff_bytes,
+                              .zero_soffset = zero_soff,
+                              .dwords = DMA_DWORDS.narrow});
             }
         }
         else

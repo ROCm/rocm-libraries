@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import ctypes
 import dataclasses
+import hashlib
 import importlib
 import math
 import zlib
@@ -763,8 +764,16 @@ BODIES = {
         "kvseg": ("gfx950_dense_grid", {"kv_segments": KV_SEGMENTS}),
         "persist": ("gfx950_dense_persist", {}),
         "widedma": ("gfx950_dense_persist_widedma", {}),
+        # scalar_dma_offset: each K/V DMA reads through a descriptor rebased within
+        # its slab. Not in COHORTS: the plain body's cohorts are run against these
+        # bit for bit (SCALAR_DMA_TWINS), on the same inputs (the seeds follow the
+        # shape), and that run checks them like any cohort.
+        "grid_sdo": ("gfx950_dense_grid", {"scalar_dma_offset": True}),
+        "persist_sdo": ("gfx950_dense_persist", {"scalar_dma_offset": True}),
     },
 }
+# The plain body each scalar_dma_offset body must match bit for bit.
+SCALAR_DMA_TWINS = {"grid_sdo": "grid", "persist_sdo": "persist"}
 
 
 def kernel_module(arch: str):
@@ -869,6 +878,13 @@ COHORTS = (
     *_cohorts("gfx950", "kvseg", (64, 128)),
     *_cohorts("gfx950", "persist", (64, 128)),
     *_cohorts("gfx950", "widedma", (128,)),
+)
+# The scalar_dma_offset cohorts, one per cohort of the plain body each twins.
+SCALAR_DMA_COHORTS = tuple(
+    dataclasses.replace(c, body=sdo)
+    for sdo, plain in SCALAR_DMA_TWINS.items()
+    for c in COHORTS
+    if c.arch == "gfx950" and c.body == plain
 )
 
 # (layout, shape) launches of a cohort whose body serves strides. The cross-length
@@ -1002,6 +1018,8 @@ class Row:
     strides: dict | None = None  # role -> (batch, head, token) as the launch was told
     # The O view's largest error over its element-wise bound (at most 1.0 passes).
     excess: float | None = None
+    # SHA-256 of the O view's bits, in logical order, after a launch that ran.
+    o_digest: str = ""
     error: str = ""
 
     @property
@@ -1024,7 +1042,9 @@ def check_launch(prob: Problem, shape: Shape, spec, logical: Logical, row: Row) 
     o_view = prob.views["o"]
     after = {name: buf.fetch() for name, buf in prob.buffers.items()}
     o_after = after[o_view.place.buf]
-    got = decode(_bits_of(o_after, o_view), dtype)
+    o_bits = _bits_of(o_after, o_view)
+    row.o_digest = hashlib.sha256(o_bits.tobytes()).hexdigest()
+    got = decode(o_bits, dtype)
     nonfinite = int((~np.isfinite(got)).sum())
     row.excess = tolerance_excess(got, logical.o, attention_tolerance(dtype))
     if nonfinite:

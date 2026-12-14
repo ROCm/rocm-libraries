@@ -34,6 +34,8 @@ the O view, a write into an input, a shifted O base and an O scaled 1% too large
 
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
 
 from rocke.tests.gpu import current_device_arch_in
@@ -41,6 +43,9 @@ from rocke.tests.gpu import current_device_arch_in
 from . import _attention_dense_strided as h
 
 _COHORT_IDS = [c.id for c in h.COHORTS]
+# Every compiled kernel of the lane: the cohorts and the scalar_dma_offset twins.
+_ALL_COHORTS = (*h.COHORTS, *h.SCALAR_DMA_COHORTS)
+_ALL_COHORT_IDS = [c.id for c in _ALL_COHORTS]
 
 
 @pytest.fixture
@@ -72,7 +77,31 @@ def test_strided_launches(cohort, compile_log):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("cohort", h.COHORTS, ids=_COHORT_IDS)
+@pytest.mark.gpu
+@pytest.mark.parametrize(
+    "cohort", h.SCALAR_DMA_COHORTS, ids=[c.id for c in h.SCALAR_DMA_COHORTS]
+)
+def test_scalar_dma_offset_matches_the_plain_body_bit_for_bit(cohort):
+    """``scalar_dma_offset`` moves each K/V DMA's wave-uniform rows into its
+    descriptor; the addresses, bounds and arithmetic are the plain body's, so every
+    launch of the cohort, strided views included, passes the strided checks and
+    writes the same O bits as the plain body on the same inputs."""
+    current_device_arch_in((cohort.arch,), subject=f"the {cohort.arch} strided lane")
+    plain = dataclasses.replace(cohort, body=h.SCALAR_DMA_TWINS[cohort.body])
+    reports = {c.body: h.run_cohort(h.HipBackend(), c) for c in (cohort, plain)}
+    for report in reports.values():
+        assert report.ok, report.text()
+    digests = {
+        body: {
+            (r.layout, r.shape): r.o_digest for r in report.rows if r.status == "pass"
+        }
+        for body, report in reports.items()
+    }
+    assert digests[cohort.body], "no launch ran"
+    assert digests[cohort.body] == digests[plain.body]
+
+
+@pytest.mark.parametrize("cohort", _ALL_COHORTS, ids=_ALL_COHORT_IDS)
 def test_cohort_specs_resolve(cohort):
     """Every shape of a cohort gets a supported factory spec on one cache key, and
     the KV-split bodies really split."""
@@ -98,7 +127,7 @@ def test_cohort_specs_resolve(cohort):
     assert len(keys) == 1
 
 
-@pytest.mark.parametrize("cohort", h.COHORTS, ids=_COHORT_IDS)
+@pytest.mark.parametrize("cohort", _ALL_COHORTS, ids=_ALL_COHORT_IDS)
 def test_every_planned_shape_has_a_factory_kernel(cohort):
     """Every shape a cohort plans resolves to a supported factory spec, so no device
     row fails on a factory refusal (which run_cohort reports as a cohort problem)."""

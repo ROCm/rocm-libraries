@@ -97,6 +97,14 @@ DmaLanePosition wide_dma_lane_position(Builder* b, V lane)
     return dma_lane_position(
         b, lane, wide_dma_line_columns / elements_per_lane, elements_per_lane, wide_dma_lines);
 }
+
+V rebased_dma_rsrc(Builder* b, V base_ptr, V num_records, V soff_bytes)
+{
+    V rebased_ptr = rocke_b_global_ptr_offset(b, base_ptr, DENSE_OP(zext, soff_bytes, rocke_i64()));
+    // Keep num_records in SGPRs via s_max_i32; select(ult) folds to VALU usub.sat.
+    V rem_records = DENSE_OP(smax, DENSE_OP(sub, num_records, soff_bytes), DENSE_OP(const_i32, 0));
+    return rocke_b_buffer_rsrc(b, rebased_ptr, rem_records);
+}
 } // namespace rocke_dense_gfx950
 
 rocke_kernel_def_t* rocke_gfx950_build_attention_dense_new(

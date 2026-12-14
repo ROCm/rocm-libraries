@@ -4,11 +4,16 @@
  * Launch-time stride address helpers shared by the gfx950 dense grid and
  * persistent bodies, mirroring kernels/gfx950/attention_dense.py:
  *
- *   Python                          C++ (rocke_dense_gfx950)
- *   _reads_dense_strides        ->  reads_dense_strides
- *   _dense_row_offset           ->  dense_row_offset
- *   _dense_kv_lane_offsets      ->  dense_kv_lane_offsets
- *   _dense_kv_lane_offsets_wide ->  dense_kv_lane_offsets_wide
+ *   Python                            C++ (rocke_dense_gfx950)
+ *   _reads_dense_strides            ->  reads_dense_strides
+ *   _dense_row_offset               ->  dense_row_offset
+ *   _dense_kv_lane_offsets          ->  dense_kv_lane_offsets
+ *   _dense_kv_lane_offsets_wide     ->  dense_kv_lane_offsets_wide
+ *   _dense_kv_lane_voffsets_in_wave ->  dense_kv_lane_voffsets_in_wave
+ *
+ * The scalar_dma_offset DMA issue loop they feed (_rebased_dmas,
+ * _strided_rebased_dmas) is in attention_dense_internal.hpp, its descriptor
+ * (_rebased_dma_rsrc) in attention_dense.cpp.
  */
 #include "attention_dense_internal.hpp"
 
@@ -17,10 +22,10 @@ namespace rocke_dense_gfx950
 bool reads_dense_strides(const Spec& s)
 {
     // fp8 K/V reads K and V through plain packed pointers in its dequant loader;
-    // scalar_dma_offset rebases its per-wave K/V descriptors across the packed K/V
-    // extent; the additive-bias bodies sit at the 256-VGPR budget and keep packed
-    // addressing.
-    if(s.kv_storage_dtype != nullptr || s.scalar_dma_offset || s.use_additive_bias)
+    // the additive-bias bodies sit at the 256-VGPR budget and keep packed
+    // addressing. scalar_dma_offset does not decide it: a strided body rebases its
+    // per-wave K/V descriptors per slab.
+    if(s.kv_storage_dtype != nullptr || s.use_additive_bias)
         return false;
     if(s.base.persistent)
         return rocke_gfx950_attention_dense_runtime_shape(&s);
@@ -71,6 +76,26 @@ KvLaneOffsets
     V row0 = DENSE_OP(add, lane_pos.row(), wave_s);
     V k = DENSE_OP(add, DENSE_OP(mul, row0, k_token_stride), col);
     V v = DENSE_OP(add, DENSE_OP(mul, row0, v_token_stride), col);
+    return {k, v};
+}
+
+KvLaneOffsets dense_kv_lane_voffsets_in_wave(
+    Builder* b, V k_token_stride, V v_token_stride, V lane, int rows_per_instr, int head_size)
+{
+    const DmaLanePosition lane_pos = narrow_dma_lane_position(b, lane, head_size, rows_per_instr);
+    V col = lane_pos.column();
+    if(rows_per_instr == 1)
+    {
+        V col_bytes = DENSE_OP(mul, col, DENSE_OP(const_i32, ROCKE_DENSE_ELEM_BYTES));
+        return {col_bytes, col_bytes};
+    }
+    V row = lane_pos.row();
+    V k = DENSE_OP(mul,
+                   DENSE_OP(add, DENSE_OP(mul, row, k_token_stride), col),
+                   DENSE_OP(const_i32, ROCKE_DENSE_ELEM_BYTES));
+    V v = DENSE_OP(mul,
+                   DENSE_OP(add, DENSE_OP(mul, row, v_token_stride), col),
+                   DENSE_OP(const_i32, ROCKE_DENSE_ELEM_BYTES));
     return {k, v};
 }
 } // namespace rocke_dense_gfx950

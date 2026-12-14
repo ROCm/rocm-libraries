@@ -3974,10 +3974,12 @@ class TestAttentionDenseGfx950CodegenKnobs(unittest.TestCase):
 
     def test_scalar_dma_offset_ir_byte_offsets_match_default(self):
         """Evaluate emitted IR address expressions for every K/V async DMA load
-        and prove flag-on (base_offset + voff + soff) reads the byte flag-off
-        reads (its slab offset + voff + soff where the default body reads its
-        strides) and clamps the packed K/V extent minus its base offset, across
-        D=64/128, grid/persistent, and runtime/baked-shape modes."""
+        and prove flag-on (slab offset + base_offset + voff + soff) reads the
+        byte flag-off reads (slab offset + voff + soff; a body that reads its
+        strides moves K and V to their slab, a packed one does not) and clamps
+        the flag-off resource's extent (the slab's, or the packed K/V extent)
+        minus its base offset, across D=64/128, grid/persistent, and
+        runtime/baked-shape modes."""
         from kernels.gfx950.attention_dense import attention_dense_runtime_args
 
         def _walk(region):
@@ -4118,15 +4120,6 @@ class TestAttentionDenseGfx950CodegenKnobs(unittest.TestCase):
 
                 rt_args = attention_dense_runtime_args(off_spec)
                 base_params = {f"%{k}": int(v) for k, v in rt_args.items()}
-                # The scalar body's descriptors are rebased across the packed
-                # [batch, seqlen_kv, num_kv_heads, head_size] K/V extent.
-                packed_kv_bytes = (
-                    on_spec.batch
-                    * on_spec.seqlen_kv
-                    * on_spec.num_kv_heads
-                    * on_spec.head_size
-                    * 2
-                )
                 for wave in (0, 1, 3):
                     for lane in (0, 1, 31, 32, 63):
                         tid = wave * 64 + lane
@@ -4154,21 +4147,26 @@ class TestAttentionDenseGfx950CodegenKnobs(unittest.TestCase):
                                 self.assertEqual(
                                     on_ptr_op.name, "tile.global_ptr_offset"
                                 )
-                                # A strided default body moves the K/V pointer to
-                                # its slab; a packed one addresses it directly.
-                                off_ptr = off_rsrc.operands[0]
-                                off_slab = 0
-                                if (
-                                    off_ptr.op is not None
-                                    and off_ptr.op.name == "tile.global_ptr_add"
-                                ):
-                                    off_slab = _eval_int(
-                                        off_ptr.op.operands[1], off_env
-                                    )
-                                    off_ptr = off_ptr.op.operands[0]
-                                self.assertEqual(
-                                    on_ptr_op.operands[0].name, off_ptr.name
+
+                                # A body that reads its strides moves the K/V
+                                # pointer to its slab; a packed one addresses it
+                                # directly. Both forms move it alike.
+                                def _unslab(ptr, env):
+                                    if (
+                                        ptr.op is not None
+                                        and ptr.op.name == "tile.global_ptr_add"
+                                    ):
+                                        return ptr.op.operands[0], _eval_int(
+                                            ptr.op.operands[1], env
+                                        )
+                                    return ptr, 0
+
+                                off_ptr, off_slab = _unslab(
+                                    off_rsrc.operands[0], off_env
                                 )
+                                on_ptr, on_slab = _unslab(on_ptr_op.operands[0], on_env)
+                                self.assertEqual(on_ptr.name, off_ptr.name)
+                                self.assertEqual(on_slab, off_slab)
 
                                 off_lds = _eval_int(off_ld.operands[1], off_env)
                                 on_lds = _eval_int(on_ld.operands[1], on_env)
@@ -4183,11 +4181,14 @@ class TestAttentionDenseGfx950CodegenKnobs(unittest.TestCase):
                                 on_voff = _eval_int(on_ld.operands[2], on_env)
                                 on_soff = _eval_int(on_ld.operands[3], on_env)
                                 self.assertEqual(on_soff, 0)
-                                self.assertEqual(on_base_off + on_voff, off_byte)
+                                self.assertEqual(
+                                    on_slab + on_base_off + on_voff, off_byte
+                                )
 
+                                off_bound = _eval_int(off_rsrc.operands[1], off_env)
                                 on_bound = _eval_int(on_rsrc.operands[1], on_env)
                                 self.assertEqual(
-                                    on_bound, max(packed_kv_bytes - on_base_off, 0)
+                                    on_bound, max(off_bound - on_base_off, 0)
                                 )
 
 

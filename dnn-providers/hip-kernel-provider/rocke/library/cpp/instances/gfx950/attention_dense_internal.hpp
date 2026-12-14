@@ -3,6 +3,7 @@
 #ifndef ROCKE_GFX950_DENSE_BUILD_INTERNAL_HPP
 #define ROCKE_GFX950_DENSE_BUILD_INTERNAL_HPP
 
+#include "rocke/instance_attention_dense_strides.h"
 #include "rocke/instance_gfx950_attention_dense.h"
 #include <array>
 #include <span>
@@ -76,6 +77,13 @@ KvLaneOffsets dense_kv_lane_offsets(Builder* b,
                                     int head_size);
 KvLaneOffsets
     dense_kv_lane_offsets_wide(Builder* b, V k_token_stride, V v_token_stride, V lane, V wave_s);
+// _dense_kv_lane_voffsets_in_wave: the per-lane K and V voffsets (bytes) of a
+// scalar_dma_offset DMA issue, within the rows its rebased descriptor starts at.
+KvLaneOffsets dense_kv_lane_voffsets_in_wave(
+    Builder* b, V k_token_stride, V v_token_stride, V lane, int rows_per_instr, int head_size);
+// _rebased_dma_rsrc: the descriptor of one scalar_dma_offset DMA, base_ptr moved by
+// soff_bytes (a plain offset) and bounded by the bytes left past it.
+V rebased_dma_rsrc(Builder* b, V base_ptr, V num_records, V soff_bytes);
 
 inline V pointer_param(Builder* b, const char* name, Type type, bool writing, int align)
 {
@@ -93,6 +101,88 @@ inline V pointer_param(Builder* b, const char* name, Type type, bool writing, in
 // A braced tuple evaluates builder operands from left to right, like Python.
 // Nested ordinary function arguments have unspecified evaluation order in C++.
 #define DENSE_OP(op, ...) std::apply(rocke_b_##op, std::tuple{b __VA_OPT__(, ) __VA_ARGS__})
+
+// _rebased_dmas: the DMA issues of one scalar_dma_offset K/V tile load. Issue i of
+// n_issue reads the wave-uniform bytes from first_byte + i * issue_bytes of base_ptr
+// (the K or V tensor, or its slab) into LDS at lds_destination_of_issue(i), through a
+// descriptor rebased to them and bounded by the num_records left past them
+// (rebased_dma_rsrc). Each lane's voffset is lane_voffset; the soffset stays 0.
+struct RebasedDmas
+{
+    V base_ptr, num_records, first_byte, issue_bytes, lane_voffset, zero_soffset;
+    int dwords;
+};
+template <class LdsDestinationOfIssue>
+void rebased_dmas(Builder* b,
+                  int n_issue,
+                  LdsDestinationOfIssue&& lds_destination_of_issue,
+                  const RebasedDmas& dmas)
+{
+    for(int i = 0; i < n_issue; ++i)
+    {
+        V lds_destination = lds_destination_of_issue(i);
+        V soff_bytes = i == 0 ? dmas.first_byte
+                              : DENSE_OP(add,
+                                         dmas.first_byte,
+                                         DENSE_OP(mul, DENSE_OP(const_i32, i), dmas.issue_bytes));
+        DENSE_OP(async_buffer_load_lds_addr,
+                 rebased_dma_rsrc(b, dmas.base_ptr, dmas.num_records, soff_bytes),
+                 lds_destination,
+                 dmas.lane_voffset,
+                 dmas.zero_soffset,
+                 dmas.dwords,
+                 0);
+    }
+}
+
+// _strided_rebased_dmas: rebased_dmas over a strided K/V slab. Issue i reads the rows
+// from first_row + i * rows_per_issue, token_stride elements apart, bounded by the
+// slab bytes left past them.
+struct StridedRebase
+{
+    V slab, slab_bytes, token_stride, first_row;
+    int rows_per_issue;
+};
+template <class LdsDestinationOfIssue>
+void strided_rebased_dmas(Builder* b,
+                          int n_issue,
+                          LdsDestinationOfIssue&& lds_destination_of_issue,
+                          const StridedRebase& rebase,
+                          V lane_voffset,
+                          V zero_soffset,
+                          int dwords)
+{
+    V row_bytes = DENSE_OP(mul, rebase.token_stride, DENSE_OP(const_i32, ROCKE_DENSE_ELEM_BYTES));
+    V issue_bytes = rebase.rows_per_issue == 1
+                        ? row_bytes
+                        : DENSE_OP(mul, row_bytes, DENSE_OP(const_i32, rebase.rows_per_issue));
+    rebased_dmas(b,
+                 n_issue,
+                 lds_destination_of_issue,
+                 {.base_ptr = rebase.slab,
+                  .num_records = rebase.slab_bytes,
+                  .first_byte = DENSE_OP(mul, rebase.first_row, row_bytes),
+                  .issue_bytes = issue_bytes,
+                  .lane_voffset = lane_voffset,
+                  .zero_soffset = zero_soffset,
+                  .dwords = dwords});
+}
+
+// _lds_group_destination: lds_destination_of_issue of rebased_dmas when issue i fills
+// the LDS group first_group + i (group_bytes each) of the buffer at buf_off.
+inline auto lds_group_destination(Builder* b, V lds_base, V buf_off, V first_group, int group_bytes)
+{
+    return [=](int i) {
+        V group = DENSE_OP(add, first_group, DENSE_OP(const_i32, i));
+        return DENSE_OP(smem_ptr_add,
+                        lds_base,
+                        DENSE_OP(add,
+                                 buf_off,
+                                 DENSE_OP(zext,
+                                          DENSE_OP(mul, group, DENSE_OP(const_i32, group_bytes)),
+                                          rocke_i64())));
+    };
+}
 
 // Unset extents are emitted as fresh constants at each use, as in DecodeShape.
 struct FastDivPair

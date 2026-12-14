@@ -68,6 +68,9 @@ struct Grid
     // the K / V tile loads.
     V lds_wave_bytes_k = nullptr, lds_wave_bytes_v = nullptr;
     KvLaneOffsets kv_lane{};
+    // Strided bodies: each K / V slab's num_records (the scalar_dma_offset DMAs
+    // rebase their descriptors within it).
+    V k_slab_bytes = nullptr, v_slab_bytes = nullptr;
 
     void configure();
     void declare_params();
