@@ -122,7 +122,7 @@ def _lastScaleReaders(mfmas):
     return last
 
 
-def spillC0ScaleRefreshes(schedule, entries):
+def spillC0ScaleRefreshes(schedule, entries, copies=None):
     """Place C1-tail overflows in the next C0 prologue.
 
     A prologue write sits before the C0 entry wait, so that wait retires
@@ -130,7 +130,8 @@ def spillC0ScaleRefreshes(schedule, entries):
     C0 MFMA has, so the write cannot precede a reader of the value it
     replaces.  Returns False when the body has no entry wait, when the
     scale-pointer swap of a read's address VGPR comes ahead of that wait,
-    or when no C0 MFMA reads the refreshed scale.
+    or when no C0 MFMA reads the refreshed scale.  copies, when given,
+    maps the id of each read placed to (that read, the entry's read).
     """
     if not entries:
         return True
@@ -182,6 +183,8 @@ def spillC0ScaleRefreshes(schedule, entries):
             f"{entry['tensor']} canonical=v{scale} "
             f"last-use=M{entry['lastC1Mfma']}"
         )
+        if copies is not None:
+            copies[id(read)] = (read, entry["read"])
         reads.append(read)
     schedule.setItems(items[:waitAt] + reads + items[waitAt:])
     return True
