@@ -539,6 +539,11 @@ const char*
         /* (checked here: the ds branch below goes on with ds off and zf kept) */
         return "zf: needs ds";
     }
+    if(spec0->zl && !spec0->zf)
+    {
+        /* (zl, negative or not, adds light zero units only for a zf spec) */
+        return "zl: needs zf";
+    }
     if(spec0->ds)
     {
         if(spec0->cs == 4)

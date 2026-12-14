@@ -424,6 +424,13 @@ def test_geometry_of_the_tile_classes():
     zl = replace(ds, zl=8)
     assert zl.items() == ds.items()
     assert zl.grid()[0] >= ds.grid()[0]
+    # zl without zf is refused (also a negative zl), it adds no zero units there
+    for bad in (8, -1):
+        r = fwd_flex_mfma_reason(replace(ds, zf=False, zl=bad))
+        assert r == "zl: needs zf", (bad, r)
+    assert (
+        fwd_flex_mfma_reason(replace(ds, zl=-1)) == "zl: zf with cs 1, no xcd / k_tail"
+    )
     # a ds spec with split_c keeps its slabs in dX's extents
     ds2 = FwdFlexMfmaSpec(problem=_problem(stride=2, C=256, K=128), ds=True, split_c=2)
     p2 = ds2.problem

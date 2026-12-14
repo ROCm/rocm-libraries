@@ -579,6 +579,9 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
     if spec.zf and not spec.ds:
         # (checked here: the ds branch below goes on with ds off and zf kept)
         return "zf: needs ds"
+    if spec.zl and not spec.zf:
+        # (zl, negative or not, adds light zero units only for a zf spec)
+        return "zl: needs zf"
     if spec.ds:
         if spec.cs == 4:
             return "ds: no cs 4 (its kernel has no dgrad phases)"

@@ -193,6 +193,10 @@ static void test_knobs_accepted(void)
     s.xcd = 0;
     s.zl = -1;
     expect_refused("zl -1", &s, "gfx950", "zl: zf with cs 1, no xcd / k_tail");
+    s.zf = false;
+    expect_refused("zl without zf", &s, "gfx950", "zl: needs zf");
+    s.zl = 8;
+    expect_refused("zl 8 without zf", &s, "gfx950", "zl: needs zf");
 }
 
 static void test_arch_and_dtype_refusals(void)
