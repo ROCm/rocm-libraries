@@ -298,13 +298,16 @@ def _port_split_a(state):
     return _port_split(state, "A")
 
 def b_rotate_mid_group(state):
-    if not state.get("LDSSegmentBRotate") or list(state["MIWaveGroup"]) != [2, 2]:
+    if not state.get("LDSSegmentBRotate") or list(state["MIWaveGroup"]) not in ([2, 2], [1, 4]):
         return 0
     vw, wt = state["VectorWidthB"], state["MIWaveTile"][1]
     if vw <= 0 or wt % vw != 0:
         return 0
     nV = wt // vw
     return nV // 2 if nV % 2 == 1 and nV >= 3 else 0
+
+def b_rotate_mid_half_cols(state):
+    return state["MatrixInstN"] * state.get("MatrixInstBN", 1) * state["VectorWidthB"] * state["MIWaveGroup"][1] // 2
 
 def b_rotate_col_bytes(state, cols):
     bpe = _bpe(state, "B")
@@ -501,16 +504,21 @@ def _evaluate_brotate_1x4(state):
     if state.get("PrefetchGlobalRead") != 2:
         return _no("[1,4] B-rotate: needs PGR=2 (aligned layout grows LDS)")
     vwb, wtb = state["VectorWidthB"], state["MIWaveTile"][1]
-    if vwb <= 0 or wtb % vwb != 0 or (wtb // vwb) % 2 != 0:
-        return _no("[1,4] B-rotate: MIWaveTile[1]/VectorWidthB must be even")
+    if vwb <= 0 or wtb % vwb != 0 or ((wtb // vwb) % 2 != 0 and not b_rotate_mid_group(state)):
+        return _no("[1,4] B-rotate: MIWaveTile[1]/VectorWidthB must be even or an odd count >= 3")
+    if b_rotate_mid_group(state) and state["ProblemType"].get("MXBlockB"):
+        return _no("[1,4] B-rotate: odd MIWaveTile[1]/VectorWidthB does not support MX scales")
     if not _b_readable(state):
         return _no("[1,4] B-rotate: B cannot be split across segments")
+    midGroup = b_rotate_mid_group(state)
     base = state["LdsOffsetA"]
+    if midGroup:
+        base += b_rotate_col_bytes(state, b_rotate_mid_half_cols(state))
     fB = _footprint(state, "B")                  # one B component
     aSpan = _tensor_footprint(state, "A")        # whole A, one block
     if (base % SEG) + fB + aSpan >= SEG:
         return _no("[1,4] B-rotate: tight layout (B component + A >= 64K) not supported")
-    pre = _ceil_seg(base + fB + aSpan) - base    # B0 -> B1 distance, rounded up to a segment boundary
+    pre = SEG if midGroup else _ceil_seg(base + fB + aSpan) - base    # B0 -> B1 distance
     o = {"ldsBaseB": base, "ldsBaseA": base + fB, "writeStrideBytes": pre, "footprintPacked": True,
          "aBaseline": True, "activeTC": "B"}
     blockSpan = base + pre + fB
@@ -578,9 +586,14 @@ def _evaluate_rotate_ab_1x4_odd(state):
 def _evaluate_rotate_ab_1x4(state):
     if state.get("PrefetchGlobalRead") != 2:
         return _no("[1,4] A+B rotate: needs PGR=2 (aligned layout grows LDS)")
-    if not _vidx_even(state, "B"):
-        return _no("[1,4] A+B rotate: MIWaveTile[1]/VectorWidthB must be even")
+    bMid = b_rotate_mid_group(state)
+    if not _vidx_even(state, "B") and not bMid:
+        return _no("[1,4] A+B rotate: MIWaveTile[1]/VectorWidthB must be even or an odd count >= 3")
+    if bMid and state["ProblemType"].get("MXBlockB"):
+        return _no("[1,4] A+B rotate: odd MIWaveTile[1]/VectorWidthB does not support MX scales")
     if a_rotate_mid_group(state):
+        if bMid:
+            return _no("[1,4] A+B rotate: odd MIWaveTile[0]/VectorWidthA with odd MIWaveTile[1]/VectorWidthB is not supported")
         return _evaluate_rotate_ab_1x4_odd(state)
     if not _vidx_even(state, "A"):
         return _no("[1,4] A+B rotate: MIWaveTile[0]/VectorWidthA must be even or an odd count >= 3")
@@ -717,6 +730,7 @@ def a_rotate_reason(state):
     h = a_rotate_mid_group(state)
     if h:
         if pt.get("MXBlockA") or pt.get("MXBlockB"):          return "odd MIWaveTile[0]/VectorWidthA: MX scales not supported"
+        if b_rotate_mid_group(state):                         return "odd MIWaveTile[0]/VectorWidthA with odd MIWaveTile[1]/VectorWidthB is not supported"
         if not o.get("rotateAB") or o.get("aMidGroup") != h:  return "needs the [1,4] odd A+B layout"
         G = o.get("aGroupBytes", 0)
         if G <= 0 or o.get("ldsBaseA") != SEG - (h + 1) * G:  return "odd A layout: A must end h groups past the 64K boundary"
@@ -784,9 +798,9 @@ def b_rotate_reason(state):
         return "MIWaveTile[1]/VectorWidthB must be even or an odd count >= 3"
     if b_rotate_mid_group(state):
         if pt.get("SwizzleTensorB"):                          return "SwizzleTensorB: odd MIWaveTile[1]/VectorWidthB not supported"
-        waveCols = state["MatrixInstN"] * state.get("MatrixInstBN", 1) * vwb
-        if baseB < S - SEG + b_rotate_col_bytes(state, waveCols):
-            return "ldsBaseB below S - 64K + one B wave block"
+        if is14 and pt.get("MXBlockB"):                       return "MX: odd MIWaveTile[1]/VectorWidthB on [1,4] not supported"
+        if baseB < S - SEG + b_rotate_col_bytes(state, b_rotate_mid_half_cols(state)):
+            return "ldsBaseB below S - 64K + half a B group"
     if pt.get("MXBlockB"):
         # MXSB must follow the rotation. MXSA needs nothing unless A is rotated (a_rotate_reason).
         # - TileSpan (MatrixInstN == wave/2, G = nV/2 groups): group g holds vIdx g / g + G in the

@@ -8395,7 +8395,7 @@ class KernelWriterAssembly(KernelWriter):
         readStride = _segOff.get("readStrideBytesB", compStride)
         baseDelta = compStride - readStride % self.states.regCaps["maxLDSConstOffset"]
         midGroup = segBRotateMidGroup(kernel)
-        waveCols = kernel["MatrixInstN"] * kernel["MatrixInstBN"] * kernel["VectorWidthB"]
+        waveCols = kernel["MatrixInstN"] * kernel["MatrixInstBN"] * kernel["VectorWidthB"] * kernel["MIWaveGroup"][1] // 2
         pairStride = compStride + (segBRotateColBytes(kernel, waveCols) if midGroup else 0)
         strideName = "D" if midGroup else "S"
         with self.allocTmpSgpr(2 if midGroup else 1, tag="bRotatePair") as tmpSgprInfo:
@@ -13321,7 +13321,29 @@ class KernelWriterAssembly(KernelWriter):
                                   comment="A+B-rotate: acc(%u,%u) <-> acc(%u,%u)" % (i, j, i1, j1) if r == 0 else ""))
         module.add(skip)
         return module
-      assert not midGroup and wt0 % 2 == 0 and wt1 % 2 == 0, "LDSSegmentARotate: unexpected accumulator layout"
+      if midGroup:
+        assert wt0 % 2 == 0, "LDSSegmentARotate: unexpected accumulator layout"
+        vwb = kernel["VectorWidthB"]
+        shiftB = (midGroup + 1) * vwb
+        h0 = wt0 // 2
+
+        def permBMid(j):
+          v = j // vwb
+          return j + shiftB if v < midGroup else j - shiftB if v > midGroup else j
+
+        for j in range(wt1):
+          for i in range(wt0):
+            i1, j1 = (i + h0) % wt0, permBMid(j)
+            a = (j * wt0 + i) * accsPerTile
+            b = (j1 * wt0 + i1) * accsPerTile
+            if a >= b:
+              continue
+            for r in range(accsPerTile):
+              module.add(VSwapB32(dst=vgpr("ValuC+%u" % (a + r)), src=vgpr("ValuC+%u" % (b + r)), \
+                                  comment="A+B-rotate: acc(%u,%u) <-> acc(%u,%u)" % (i, j, i1, j1) if r == 0 else ""))
+        module.add(skip)
+        return module
+      assert wt0 % 2 == 0 and wt1 % 2 == 0, "LDSSegmentARotate: unexpected accumulator layout"
       h0, h1 = wt0 // 2, wt1 // 2
       for j in range(h1):
         for i in range(h0):
