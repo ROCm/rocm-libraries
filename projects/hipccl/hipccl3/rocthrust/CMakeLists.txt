@@ -14,7 +14,7 @@ cmake_minimum_required(VERSION 3.18 FATAL_ERROR)
 # has already shipped at 4.x, so aligning it down to the umbrella version
 # would be a backwards version move and would break downstream
 # find_package(rocthrust 4.x) consumers.
-set(VERSION_STRING "5.1.0")
+set(VERSION_STRING "5.2.0")
 # Set the minimum required rocPRIM version
 set(MIN_ROCPRIM_PACKAGE_VERSION "5.1.0" CACHE STRING "Minimum version of rocPRIM to search for when ROCPRIM_FETCH_METHOD is set to PACKAGE.")
 # Set the minimum required rocRAND version
