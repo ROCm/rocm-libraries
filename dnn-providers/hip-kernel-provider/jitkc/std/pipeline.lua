@@ -13,6 +13,8 @@
 --     prime   = function(t, regs) end,          -- optional: the first write (tile 0); default commit
 --     primed  = function() end,                 -- optional: after the prologue (e.g. jitkc.barrier("lds"))
 --     issued  = function() end,                 -- optional: after each steady-state load (e.g. a sched fence)
+--     last    = function(t) return cond end,    -- optional: the last tile's compute runs only where cond (device
+--                                               -- bool) holds: a tile that only pads tiles up to a multiple of depth
 --     schedule = H,                             -- optional: std.sched.hotloop result for one tile
 --   }
 --
@@ -23,6 +25,7 @@
 --                                  commit(t+j+1, j < P-1 and slot[j+1] or r_0)
 --                slot[q] = r_q for q = 1 .. P-1
 --   drain:     for j = 0 .. P-1: compute(tiles-P+j); commit(tiles-P+j+1, slot[j+1]) except the last
+--              (the last compute under jitkc.if_(last(tiles-1)) when given)
 -- The steady loop is unrolled by P (modulo variable expansion), so an in-flight tile is never
 -- copied between registers (a copy would wait on its load). Each tile is loaded once, P tiles
 -- ahead of its compute, and written to LDS one tile ahead. Trip count tiles >= P is required.
@@ -48,7 +51,7 @@
 -- Do not use when: the loop carries more than staged tiles and no explicit carry fits: write the loop.
 
 local M = {}
-M.VERSION = 3
+M.VERSION = 4
 
 -- Keys of a table in a deterministic order (integers ascending, then strings sorted): jkl's
 -- pairs() order for string keys varies between runs, and op order must not.
@@ -122,7 +125,11 @@ function M.kloop(p)
   for q = 1, P - 1 do cur[q] = M.get(slots[q]) end
   for j = 0, P - 1 do
     local tile = p.tiles - P + j
-    p.compute(tile)
+    if j == P - 1 and p.last then
+      jitkc.if_(p.last(tile), function() p.compute(tile) end)
+    else
+      p.compute(tile)
+    end
     if j < P - 1 then p.commit(tile + 1, cur[j + 1]) end
   end
 end

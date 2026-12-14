@@ -5,7 +5,8 @@
 //   jitkc_test_gemm_sched <tests/kernels/gemm_sched dir> [target]
 //
 // The target's test kernel (gemm_sched_mfma on CDNA, gemm_sched_wmma on WMMA targets) runs C = A B^T
-// (256 x 256 x 512, f16 and bf16) with LDS layouts pad and auto and every sched value (VARIANTS):
+// (256 x 256 x 512, f16 and bf16) with LDS layouts pad and auto, every sched value and, on gemm_sched_mfma, the
+// main loops overlap and fused (std.block.gemm compute_fused) (VARIANTS):
 //   - small-integer inputs: the output equals the CPU product bit for bit (gfx11: within the f32 bound, as random
 //     inputs: its WMMA is not exact on integer inputs, an exact 0 sum came out -7.9e-6 on gfx1151; the std.mma
 //     self-test records the same, tests/std/selftest/mma.jitkc);
@@ -23,7 +24,6 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
-#include <utility>
 #include <vector>
 
 #include "common/test_util.h"
@@ -133,13 +133,23 @@ uint64_t fnv(const std::vector<uint8_t>& b)
     return h;
 }
 
-// (lds, sched): the first is the reference every other output must equal bit for bit.
-const std::array<std::pair<const char*, const char*>, 6> VARIANTS = {{{"pad", "none"},
-                                                                      {"pad", "hotloop"},
-                                                                      {"pad", "auto"},
-                                                                      {"auto", "none"},
-                                                                      {"auto", "hotloop"},
-                                                                      {"auto", "auto"}}};
+// (lds, sched, loop): the first is the reference every other output must equal bit for bit. loop is a
+// gemm_sched_mfma knob ("" leaves it out: gemm_sched_wmma has none).
+struct Variant
+{
+    const char* lds;
+    const char* sched;
+    const char* loop;
+};
+const std::array<Variant, 9> VARIANTS = {{{"pad", "none", ""},
+                                          {"pad", "hotloop", ""},
+                                          {"pad", "auto", ""},
+                                          {"auto", "none", ""},
+                                          {"auto", "hotloop", ""},
+                                          {"auto", "auto", ""},
+                                          {"pad", "none", "overlap"},
+                                          {"pad", "none", "fused"},
+                                          {"auto", "none", "fused"}}};
 
 constexpr int M = 256;
 constexpr int N = 256;
@@ -248,18 +258,26 @@ int main(int argc, char** argv)
         {
             std::array<std::vector<uint8_t>, 2> base{};
             bool first = true;
-            for(const auto& [lds, sched] : VARIANTS)
+            for(const auto& [lds, sched, loop] : VARIANTS)
             {
+                const bool mfma = std::string(kernel) == "gemm_sched_mfma";
+                if(*loop != '\0' && !mfma)
+                {
+                    continue;
+                }
                 Loaded l;
                 std::string why;
-                const std::string knobs = std::string(R"({"dtype":")") + dt + R"(","lds":")" + lds
-                                          + R"(","sched":")" + sched + "\"}";
+                const std::string knobs
+                    = std::string(R"({"dtype":")") + dt + R"(","lds":")" + lds + R"(","sched":")"
+                      + sched + "\""
+                      + (*loop != '\0' ? std::string(R"(,"loop":")") + loop + "\"" : "") + "}";
                 const int r = build(ctx, desc, knobs, target, l, why);
                 if(r == 2)
                 {
                     break; // this kernel is not for this target
                 }
-                const std::string label = std::string(kernel).substr(11) + "/" + lds + "/" + sched;
+                const std::string label = std::string(kernel).substr(11) + "/" + lds + "/" + sched
+                                          + (*loop != '\0' ? std::string("/") + loop : "");
                 if(r != 0)
                 {
                     std::printf("  %s %s: FAIL (%s)\n", label.c_str(), dt, why.c_str());

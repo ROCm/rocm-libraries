@@ -5,6 +5,18 @@ One line per API change: `[major|minor|patch] module: change`. The library versi
 
 ## Unreleased
 
+- [minor] block.gemm (4), pipeline (4): the level-3 GEMM APIs. `new{layout_a, layout_b}`: a caller's LDS layout for
+  an operand instead of the padded row-major one (any object with `offset`, `frag_base`, `frag_at`, `load_frag` and
+  `total`; allocated by the block in its place; fragments read through its `load_frag`, a gathering layout gives
+  `reads_per_frag`). `new{overlap = true}`: `compute` runs the tile's k-steps as one fenced schedule region that
+  reads step s + 1's fragments while step s's MFMAs issue (`fragments(buf, kk)`, `step_reads()`,
+  `compute_overlapped`). `compute_fused(buf, nbuf, item)` with `prime_fragments(buf)`: tile `buf`'s k-steps with the
+  caller's next-tile LDS writes spread between its MFMAs, one barrier before the last k-step, and the next tile's
+  step-0 fragments carried in variables across the loop's back edge (`carried`, `carry_set`). `chunked()`, `fold()`,
+  `total()`: a second accumulator set for chunked sums, so a tile computed in pieces at chunk boundaries and reduced
+  in chunk order has the bits of the tile computed whole. `std.pipeline.kloop{last = function(t) ... end}`: the
+  drain's last compute runs under that device condition. Callers that use none of these keep their code objects;
+  tests/kernels/gemm_sched `gemm_sched_mfma` knob `loop` (`overlap`, `fused`) runs them against the CPU product.
 - [minor] target: the LDS model entries of the last probe round are measured (lds_banks probe on gfx906, gfx908,
   gfx90a, gfx942, gfx950, gfx1030, gfx1101, gfx1150, gfx1151, gfx1200, gfx1201) and VERIFIED where every pattern fits:
   the assumed rules held. Not pending any more; UNVERIFIED with the misfit in their labels: gfx1200 / gfx1201

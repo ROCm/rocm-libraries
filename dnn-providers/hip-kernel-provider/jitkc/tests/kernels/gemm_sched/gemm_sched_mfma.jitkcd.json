@@ -23,7 +23,9 @@
     {"name": "lds", "type": "enum", "values": ["pad", "auto"], "default": "pad",
      "doc": "LDS tile layouts: derived from the target's LDS model (std.block.gemm lds = \"auto\") or pad 8"},
     {"name": "sched", "type": "enum", "values": ["auto", "hotloop", "none"], "default": "auto",
-     "doc": "main-loop schedule hints (std.block.gemm)"}
+     "doc": "main-loop schedule hints (std.block.gemm)"},
+    {"name": "loop", "type": "enum", "values": ["kloop", "overlap", "fused"], "default": "kloop",
+     "doc": "main loop: G:mainloop; overlap: new{overlap = true} under std.pipeline.kloop with `last`; fused: G:compute_fused (sched ignored by overlap and fused)"}
   ],
   "constraints": [
     "target.has_mfma",

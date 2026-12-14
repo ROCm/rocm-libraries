@@ -17,9 +17,12 @@
 -- sub-tile of atoms. Stages (blocks are stage-split, L3 owns the order):
 --   G:issue(k)          global loads of the A and B tiles at K offset k -> registers (std.copy)
 --   G:commit(buf, regs) registers -> LDS buffer buf, then the LDS barrier (and one before it when stages = 1)
---   G:compute(buf)      every atom of the wave's sub-tile over the bk columns of LDS buffer buf
+--   G:compute(buf)      every atom of the wave's sub-tile over the bk columns of LDS buffer buf (overlap = true:
+--                       one schedule region that reads step s + 1's fragments while step s's MFMAs issue)
 -- LDS: the block allocates its two layouts in new() (call it at kernel top level; G:lds_need() gives the
--- bytes for a std.lds arena plan). Barrier contract: commit ends with jitkc.barrier("lds"); compute
+-- bytes for a std.lds arena plan). layout_a / layout_b (optional): a caller's layout for that operand instead of
+-- the padded row-major one (any object with offset, frag_base, frag_at, load_frag and total, e.g. a k-major tile
+-- whose fragment reads gather), allocated by the block in its place; the copy plan then targets it too. Barrier contract: commit ends with jitkc.barrier("lds"); compute
 -- emits none; mainloop's prime commits tile 0 with its barrier.
 -- Hook contract: store passes every f32 element through jitkc.epilogue(hook, v, {m = row, n = col}).
 -- Schedule (mainloop opts.sched): "none" (default: no hints) | "auto" (the target's measured rule, std.target
@@ -36,7 +39,7 @@
 -- the way to LDS (issue, transform, commit by hand).
 
 local M = {}
-M.VERSION = 3
+M.VERSION = 4
 
 local lds_mod, copy, frag, pipeline = jitkc.import("std.lds"), jitkc.import("std.copy"), jitkc.import("std.frag"),
                                       jitkc.import("std.pipeline")
@@ -89,12 +92,15 @@ function M.new(p)
   local NT = A.wave * WMn * WNn
   local VEC = 16 // types.bytes(A.ab)
   local g = setmetatable({atom = A, bm = BM, bn = BN, bk = BK, stages = ST, nt = NT, tm = BM // (A.m * WMn),
-                          tn = BN // (A.n * WNn), m0 = p.m0, n0 = p.n0}, G)
-  g.LA, g.LB = layouts(p, NT)
+                          tn = BN // (A.n * WNn), m0 = p.m0, n0 = p.n0, overlap = p.overlap}, G)
+  local LA, LB = layouts(p, NT)
+  g.LA = p.layout_a or LA
+  g.LB = p.layout_b or LB
   if p.lds == "auto" then
     jitkc.note("std.block.gemm.lds", {a = g.LA.derived, b = g.LB.derived})
   end
-  g.As, g.Bs = g.LA:alloc(A.ab), g.LB:alloc(A.ab)
+  local function alloc(L) return L.alloc and L:alloc(A.ab) or jitkc.lds(A.ab, L.total) end
+  g.As, g.Bs = alloc(g.LA), alloc(g.LB)
   local tid = p.tid
   g.cpA = copy.plan{rows = BM, cols = BK, vec = VEC, threads = NT, tid = tid, src = p.a, ld = p.lda, lds = g.As, layout = g.LA}
   g.cpB = copy.plan{rows = BN, cols = BK, vec = VEC, threads = NT, tid = tid, src = p.b, ld = p.ldb, lds = g.Bs, layout = g.LB}
@@ -117,14 +123,160 @@ function G:commit(buf, regs)
   jitkc.barrier("lds")
 end
 
+-- One k-step's fragments (tm A, tn B operands) from LDS buffer buf at K column kk.
+function G:fragments(buf, kk)
+  local A = self.atom
+  local af, bf = {}, {}
+  for i = 0, self.tm - 1 do af[i] = A:operand(self.LA:load_frag(A, self.As, self.fa, buf, i * A.m, kk)) end
+  for j = 0, self.tn - 1 do bf[j] = A:operand(self.LB:load_frag(A, self.Bs, self.fb, buf, j * A.n, kk)) end
+  return af, bf
+end
+
+-- LDS read instructions of one k-step's fragments: a layout that gathers a fragment says how many reads it takes
+-- (reads_per_frag), else one.
+function G:step_reads()
+  local function per(L) return L.reads_per_frag and L:reads_per_frag(self.atom) or 1 end
+  return self.tm * per(self.LA) + self.tn * per(self.LB)
+end
+
 function G:compute(buf)
   local A = self.atom
+  if self.overlap then return self:compute_overlapped(buf) end
   for kk = 0, self.bk - 1, A.k do
     local af, bf = {}, {}
     for i = 0, self.tm - 1 do af[i] = A:operand(self.LA:load_frag(A, self.As, self.fa, buf, i * A.m, kk)) end
     for j = 0, self.tn - 1 do bf[j] = A:operand(self.LB:load_frag(A, self.Bs, self.fb, buf, j * A.n, kk)) end
     frag.mma(self.C, af, bf)
   end
+end
+
+-- overlap (new{overlap = true}): one schedule region over the tile's k-steps in which the fragments of step s + 1
+-- are read while the MFMAs of step s issue (two fragment sets live). An MFMA keeps the matrix pipe busy for tens of
+-- cycles and a wave issues in order, so reads placed after a block of MFMAs start that much later; with them
+-- spread between step s's MFMAs, LDS latency hides under MFMAs already queued. The pattern is derived from the
+-- tile: step 0's reads, then per step tm x tn MFMAs each followed by its share of the next step's reads.
+function G:compute_overlapped(buf)
+  local A = self.atom
+  local steps = self.bk // A.k
+  local nm = self.tm * self.tn
+  local reads = self:step_reads()
+  local per = (reads + nm - 1) // nm
+  local pattern = {{"ds_read", reads}}
+  for s = 0, steps - 1 do
+    for _ = 1, nm do
+      pattern[#pattern + 1] = {"mfma", 1}
+      if s < steps - 1 then pattern[#pattern + 1] = {"ds_read", per} end
+    end
+  end
+  local carry = self.cv ~= nil
+  if carry then table.remove(pattern, 1) end   -- step 0's fragments were read by the fused step before
+  jitkc.schedule(pattern, function()
+    local af, bf
+    if carry then af, bf = self:carried() else af, bf = self:fragments(buf, 0) end
+    for s = 0, steps - 1 do
+      local naf, nbf
+      if s < steps - 1 then naf, nbf = self:fragments(buf, (s + 1) * A.k) end
+      frag.mma(self.C, af, bf)
+      af, bf = naf, nbf
+    end
+  end, {fence = true})
+end
+
+-- Carried fragments: step 0 of the next tile, read inside the fused step, kept in variables so they cross the
+-- device loop's back edge (prime_fragments fills them before the loop; compute_fused reads and refills them, compute reads them).
+function G:prime_fragments(buf)
+  local af, bf = self:fragments(buf, 0)
+  self.cv = {a = {}, b = {}}
+  for i = 0, self.tm - 1 do self.cv.a[i] = jitkc.var(af[i]:type(), af[i]) end
+  for j = 0, self.tn - 1 do self.cv.b[j] = jitkc.var(bf[j]:type(), bf[j]) end
+end
+function G:carried()
+  local af, bf = {}, {}
+  for i = 0, self.tm - 1 do af[i] = self.cv.a[i]:get() end
+  for j = 0, self.tn - 1 do bf[j] = self.cv.b[j]:get() end
+  return af, bf
+end
+function G:carry_set(af, bf)
+  for i = 0, self.tm - 1 do self.cv.a[i]:set(af[i]) end
+  for j = 0, self.tn - 1 do self.cv.b[j]:set(bf[j]) end
+end
+
+-- compute_fused(buf, nbuf, item): tile t's k-steps from LDS buffer buf with the caller's commit of tile t + 1 into
+-- buffer nbuf inside one schedule region, and the tile's single barrier inside it too. item.emit() builds the LDS
+-- writes (straight-line code), item.writes counts them; they are spread one group per MFMA slot over steps 0 ..
+-- steps - 2 (after that slot's fragment reads). Before the last step's MFMAs: the barrier (the writes complete, the
+-- other waves done reading nbuf two tiles ago); during them: tile t + 1's step-0 fragments from nbuf, carried to the
+-- next compute. So per tile the matrix pipe waits only for the barrier's skew: no read latency at the tile start, no
+-- separate write phase, one barrier instead of two. nbuf is never read in tile t, so the writes do not race it.
+function G:compute_fused(buf, nbuf, item)
+  assert(self.cv, "std.block.gemm: compute_fused needs prime_fragments before the loop")
+  local A = self.atom
+  local steps = self.bk // A.k
+  local nm = self.tm * self.tn
+  local reads = self:step_reads()
+  local per = (reads + nm - 1) // nm
+  local wslots = math.max(1, (steps - 1) * nm)
+  local wper = (item.writes + wslots - 1) // wslots
+  local pattern = {}
+  local left = item.writes
+  for s = 0, steps - 1 do
+    for _ = 1, nm do
+      pattern[#pattern + 1] = {"mfma", 1}
+      pattern[#pattern + 1] = {"ds_read", per}
+      if s < steps - 1 and left > 0 then
+        local w = math.min(wper, left)
+        pattern[#pattern + 1] = {"ds_write", w}
+        left = left - w
+      end
+    end
+  end
+  local naf, nbf = jitkc.schedule(pattern, function()
+    local af, bf = self:carried()
+    item.emit()
+    if steps == 1 then jitkc.barrier("lds") end
+    local xaf, xbf
+    for s = 0, steps - 1 do
+      local paf, pbf
+      if s < steps - 1 then
+        paf, pbf = self:fragments(buf, (s + 1) * A.k)
+        if s == steps - 2 then jitkc.barrier("lds") end
+      else
+        xaf, xbf = self:fragments(nbuf, 0)
+      end
+      frag.mma(self.C, af, bf)
+      af, bf = paf, pbf
+    end
+    return xaf, xbf
+  end, {fence = true})
+  self:carry_set(naf, nbf)
+end
+
+-- Chunked sums (split-independent results): chunked() gives the block a second accumulator set T (zero); fold()
+-- adds the current chunk's accumulators into T in place (T = T + C, one add an element) and zeroes C; total() folds
+-- the last chunk and returns T as a std.frag (in place of G.C for the store). With every chunk summed from zero and
+-- the chunk sums added in chunk order, ((0 + P0) + P1) + ..., a tile computed in pieces at chunk boundaries and
+-- reduced in that order gives the same bits as the tile computed whole. Without chunked(), G.C as before.
+function G:chunked()
+  local A = self.atom
+  self.T = frag.zero(A, "c", {tm = self.tm, tn = self.tn, ln = self.ln})
+  return self
+end
+function G:fold()
+  local A = self.atom
+  for i = 0, self.tm - 1 do
+    for j = 0, self.tn - 1 do
+      self.T.vars[i][j]:set(self.T.vars[i][j]:get() + self.C.vars[i][j]:get())
+      self.C.vars[i][j]:set(A:zero_acc())
+    end
+  end
+end
+function G:total()
+  if not self.T then return self.C end
+  local A = self.atom
+  for i = 0, self.tm - 1 do
+    for j = 0, self.tn - 1 do self.T.vars[i][j]:set(self.T.vars[i][j]:get() + self.C.vars[i][j]:get()) end
+  end
+  return self.T
 end
 
 -- One K tile's schedule (std.sched.hotloop) from this block's geometry: per wave tm x tn atoms over bk / k K
