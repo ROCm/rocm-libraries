@@ -136,16 +136,6 @@ TEST_F(IntegrationGpuGfx950ConvDgradAot, ServesGraphsDeclaringWiderAlignments)
     servesGraphsDeclaringWiderAlignments();
 }
 
-TEST_F(IntegrationGpuGfx950ConvDgradAot, ServesNchwOperandsThroughTransposes)
-{
-    servesNchwOperandsThroughTransposes();
-}
-
-TEST_F(IntegrationGpuGfx950ConvDgradAot, RefusesNchwOperandsWithoutAnAlignedWorkspace)
-{
-    refusesNchwOperandsWithoutAnAlignedWorkspace();
-}
-
 TEST_F(IntegrationGpuGfx950ConvDgradAot, BuildingAPlanKeepsAnotherThreadsCaptureValid)
 {
     buildingAPlanKeepsAnotherThreadsCaptureValid();
@@ -154,6 +144,22 @@ TEST_F(IntegrationGpuGfx950ConvDgradAot, BuildingAPlanKeepsAnotherThreadsCapture
 TEST_F(IntegrationGpuGfx950ConvDgradAot, ACapturedPlanRestoresItsTablesOnEveryReplay)
 {
     aCapturedPlanRestoresItsTablesOnEveryReplay();
+}
+
+// The NCHW checks run once, not per graph: a one-graph instantiation under the Standard
+// prefix keeps these device tests out of the quick tier.
+class IntegrationGpuGfx950ConvDgradAotSingle : public ConvDgradAotHarness<Gfx950Traits>
+{
+};
+
+TEST_P(IntegrationGpuGfx950ConvDgradAotSingle, ServesNchwOperandsThroughTransposes)
+{
+    servesNchwOperandsThroughTransposes();
+}
+
+TEST_P(IntegrationGpuGfx950ConvDgradAotSingle, RefusesNchwOperandsWithoutAnAlignedWorkspace)
+{
+    refusesNchwOperandsWithoutAnAlignedWorkspace();
 }
 
 // ---- Per dtype: every catalog instance pinned and checked ----
@@ -170,6 +176,11 @@ TEST_P(IntegrationGpuGfx950ConvDgradAotCatalog, EveryInstanceMatchesCpuReference
 INSTANTIATE_TEST_SUITE_P(AotCatalog,
                          IntegrationGpuGfx950ConvDgradAot,
                          ::testing::ValuesIn(graphVariants(Gfx950Traits::graphs())),
+                         [](const auto& info) { return info.param.name; });
+
+INSTANTIATE_TEST_SUITE_P(StandardAotSingle,
+                         IntegrationGpuGfx950ConvDgradAotSingle,
+                         ::testing::Values(graphVariants(Gfx950Traits::graphs()).front()),
                          [](const auto& info) { return info.param.name; });
 
 INSTANTIATE_TEST_SUITE_P(AotInstances,

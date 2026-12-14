@@ -31,7 +31,7 @@ using nchw::Transpose;
 
 const std::vector<int64_t> ALL_WIDTHS{1, 2, 4, 8};
 
-TEST(TestConvNchwTranspose, AnInputIsTransposedToNhwcAndAnOutputBackToNchw)
+TEST(TestConvNchwTranspose, AnInputIsTransposedToNhwcAndAnOutputBackToItsOwnLayout)
 {
     // [N, C, H*W] -> [N, H*W, C] for an input; the reverse for an output.
     EXPECT_EQ((nchw::Operand{Layout::NCHW, true, 2, 3, 35, 420}.transpose()),

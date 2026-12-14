@@ -1039,10 +1039,16 @@ TEST_P(IntegrationGpuGfx950ConvFwdAot, CappedBenchmarkMatchesCpuReference)
     ASSERT_NO_FATAL_FAILURE(executeAndVerifyStorage(*recreated, variant.dtype, 73));
 }
 
+// The NCHW checks are device tests over every graph: an instantiation under the Standard
+// prefix keeps them out of the quick tier.
+class IntegrationGpuGfx950ConvFwdAotNchw : public IntegrationGpuGfx950ConvFwdAot
+{
+};
+
 // NCHW operands (W as KCYX) run through NHWC copies in the workspace: every graph, all
 // operands NCHW and X or Y alone, served by the unbenchmarked plan's instance and checked
 // against the reference.
-TEST_P(IntegrationGpuGfx950ConvFwdAot, NchwOperandsMatchCpuReference)
+TEST_P(IntegrationGpuGfx950ConvFwdAotNchw, OperandsMatchCpuReference)
 {
     const auto& variant = GetParam();
     unsigned int seed = 79;
@@ -1060,7 +1066,7 @@ TEST_P(IntegrationGpuGfx950ConvFwdAot, NchwOperandsMatchCpuReference)
 // An NCHW operand's NHWC copy lives in the caller's workspace, so a plan that copies one
 // refuses to launch without a workspace or with one off 16-byte alignment, before any
 // kernel runs.
-TEST_P(IntegrationGpuGfx950ConvFwdAot, NchwOperandsRefuseAMissingOrMisalignedWorkspace)
+TEST_P(IntegrationGpuGfx950ConvFwdAotNchw, OperandsRefuseAMissingOrMisalignedWorkspace)
 {
     const auto& variant = GetParam();
     const auto graph = buildConvGraph(variant.dtype, variant.problem, {true, true, true});
@@ -1095,6 +1101,10 @@ TEST_P(IntegrationGpuGfx950ConvFwdAot, NchwOperandsRefuseAMissingOrMisalignedWor
 #ifdef HKP_TEST_GFX950_CONV_FWD_AOT
 INSTANTIATE_TEST_SUITE_P(AotCatalog,
                          IntegrationGpuGfx950ConvFwdAot,
+                         ::testing::ValuesIn(aotVariants(true)),
+                         [](const auto& info) { return info.param.name; });
+INSTANTIATE_TEST_SUITE_P(StandardAotCatalog,
+                         IntegrationGpuGfx950ConvFwdAotNchw,
                          ::testing::ValuesIn(aotVariants(true)),
                          [](const auto& info) { return info.param.name; });
 #endif
