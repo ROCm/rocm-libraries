@@ -3,7 +3,7 @@
 
 import re
 from dataclasses import dataclass, field
-from typing import Any, Callable, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 
 @dataclass(frozen=True)
@@ -43,8 +43,12 @@ def get_factories_for_targets(
     return factories
 
 
-# Targets that have their own amdgcn_target_id in ck_tile/core/arch/arch.hpp. Family
-# names such as "gfx115" and the "-generic" targets are deliberately not listed.
+# Target names and ids below mirror _ck_gpu_target_string_to_id() in the top-level
+# CMakeLists.txt, which builds the build-wide CK_CMAKE_GPU_TARGET_IDS, and the
+# amdgcn_target_id enum in ck_tile/core/arch/arch.hpp.
+
+# Devices whose id is the hex value of their name ("gfx1201" -> 0x1201). Family names
+# such as "gfx115" are not devices and are deliberately not listed.
 _KNOWN_TARGET_IDS = frozenset(
     {0x0908, 0x090A, 0x0942, 0x0950}
     | set(range(0x1030, 0x1037))
@@ -54,11 +58,24 @@ _KNOWN_TARGET_IDS = frozenset(
 )
 
 
+# Targets whose id is not the hex value of their name.
+_NAMED_TARGET_IDS = {
+    "gfx10-3-generic": 0x103F,
+    "gfx11-generic": 0x11FF,
+    "gfx11-7-generic": 0x117F,
+    "gfx12-generic": 0x12FF,
+    "gfx1250-strict": 0x1250,
+}
+
+
 def _target_to_id(target: str) -> Optional[str]:
-    """Map a target such as "gfx1201" or "gfx90a:xnack+" to its amdgcn_target_id
-    literal ("0x1201", "0x090A"). Return None for anything that is not a single
-    known device, e.g. "gfx11-generic" or the family name "gfx115"."""
-    match = re.fullmatch(r"gfx([0-9a-f]{3,4})", target.lower().split(":")[0])
+    """Map a target such as "gfx1201", "gfx90a:xnack+" or "gfx11-generic" to its
+    amdgcn_target_id literal ("0x1201", "0x090A", "0x11FF"). Return None for names
+    CMake does not map either, e.g. the family name "gfx115"."""
+    name = target.lower().split(":")[0]
+    if name in _NAMED_TARGET_IDS:
+        return f"0x{_NAMED_TARGET_IDS[name]:04X}"
+    match = re.fullmatch(r"gfx([0-9a-f]{3,4})", name)
     if match is None or int(match.group(1), 16) not in _KNOWN_TARGET_IDS:
         return None
     return f"0x{int(match.group(1), 16):04X}"
@@ -82,11 +99,19 @@ def target_ids_prologue(
     so only the host pass and the device passes of this file's own arch instantiate
     its types. Do not relax that guard without revisiting this function.
 
-    Return an empty string unless every one of the arch's targets has a numeric id,
-    which leaves the build-wide definition in place.
+    Files of sibling archs can instantiate the same kernel class (the arch is not
+    part of the kernel type) with different ids, e.g. `_gfx9.cpp` and `_gfx950.cpp`.
+    Formally that gives one class different MMA pipeline types in different
+    translation units. It is harmless only as long as no host-side code of the
+    kernel depends on the target id: device code is kept apart by the guard above
+    and by the arch tag in the kernel entry point.
+
+    Targets without an id are skipped. Return an empty string if none of the arch's
+    targets has one, which leaves the build-wide definition in place.
     """
     ids = [_target_to_id(t) for t in targets if get_factory(t).arch == arch]
-    if not ids or None in ids:
+    ids = [i for i in ids if i is not None]
+    if not ids:
         return ""
     return (
         "// Use this file's own targets for ck_tile target selection.\n"
@@ -95,3 +120,19 @@ def target_ids_prologue(
         f"#define CK_CMAKE_GPU_TARGET_IDS {','.join(ids)}\n"
         "#endif\n"
     )
+
+
+class TargetIdsPrologues:
+    """target_ids_prologue() for one write_blobs call, computed once per arch."""
+
+    def __init__(self, targets: List[str], get_factory: Callable[[str], Any]):
+        self._targets = targets
+        self._get_factory = get_factory
+        self._by_arch: Dict[ArchTrait, str] = {}
+
+    def __getitem__(self, arch: ArchTrait) -> str:
+        if arch not in self._by_arch:
+            self._by_arch[arch] = target_ids_prologue(
+                arch, self._targets, self._get_factory
+            )
+        return self._by_arch[arch]

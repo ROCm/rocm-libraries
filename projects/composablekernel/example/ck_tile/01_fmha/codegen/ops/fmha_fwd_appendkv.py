@@ -11,8 +11,8 @@ from typing import List, Optional, Tuple
 
 from codegen.arch import (
     ArchTrait,
+    TargetIdsPrologues,
     get_factories_for_targets,
-    target_ids_prologue,
 )
 from codegen.cmake_config import GEN_DIR
 from codegen.cpp_symbol_map import (
@@ -500,7 +500,7 @@ def get_fwd_appendkv_blobs(
 
 
 def write_single_kernel(
-    kernel: FmhaFwdAppendKVKernel, autogen_dir: Path, prologue: str = ""
+    kernel: FmhaFwdAppendKVKernel, autogen_dir: Path, prologue: str
 ) -> None:
     update_file(autogen_dir / kernel.filename, prologue + kernel.template)
 
@@ -520,9 +520,9 @@ def write_blobs(
     api_pool, kernels = get_fwd_appendkv_blobs(
         targets, kernel_filter, receipt, mask_impl, optdim_list
     )
+    prologues = TargetIdsPrologues(targets, get_factory)
     for kernel in kernels:
-        prologue = target_ids_prologue(kernel.F_arch, targets, get_factory)
-        write_single_kernel(kernel, output_dir, prologue)
+        write_single_kernel(kernel, output_dir, prologues[kernel.F_arch])
     write_fwd_appendkv_api(api_pool, output_dir)
 
 

@@ -11,8 +11,8 @@ from typing import List, Tuple, Dict, Literal, Any
 
 from codegen.arch import (
     ArchTrait,
+    TargetIdsPrologues,
     get_factories_for_targets,
-    target_ids_prologue,
 )
 from codegen.cmake_config import GEN_DIR
 from codegen.cpp_symbol_map import (
@@ -1379,9 +1379,9 @@ def write_blobs(
         targets, filter_list, receipt, mask_impl, optdim_list
     )
     update_file(output_dir / FMHA_BWD_API_FILENAME, api_pool.api)
+    prologues = TargetIdsPrologues(targets, get_factory)
     for k in (*kernels_dot_do_o, *kernels_convert_dq, *kernels_dq_dk_dv):
-        prologue = target_ids_prologue(k.F_arch, targets, get_factory)
-        update_file(output_dir / k.filename, prologue + k.template)
+        update_file(output_dir / k.filename, prologues[k.F_arch] + k.template)
 
 
 def list_blobs(

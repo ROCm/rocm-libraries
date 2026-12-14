@@ -11,8 +11,8 @@ from typing import List, Optional, Union
 
 from codegen.arch import (
     ArchTrait,
+    TargetIdsPrologues,
     get_factories_for_targets,
-    target_ids_prologue,
 )
 from codegen.cmake_config import GEN_DIR
 from codegen.cpp_symbol_map import (
@@ -1249,7 +1249,7 @@ def get_fwd_splitkv_combine_blobs(
 def write_single_kernel(
     kernel: Union[FmhaFwdSplitKVKernel, FmhaFwdSplitKVCombineKernel],
     autogen_dir: Path,
-    prologue: str = "",
+    prologue: str,
 ) -> None:
     update_file(autogen_dir / kernel.filename, prologue + kernel.template)
 
@@ -1307,15 +1307,14 @@ def write_blobs(
     combine_kernels = get_fwd_splitkv_combine_blobs(
         targets, filter_list[0], receipt, optdim_list
     )
+    prologues = TargetIdsPrologues(targets, get_factory)
     for kernel in combine_kernels:
-        prologue = target_ids_prologue(kernel.F_arch, targets, get_factory)
-        write_single_kernel(kernel, output_dir, prologue)
+        write_single_kernel(kernel, output_dir, prologues[kernel.F_arch])
     kernels = get_fwd_splitkv_blobs(
         targets, filter_list[1], receipt, mask_impl, optdim_list
     )
     for kernel in kernels:
-        prologue = target_ids_prologue(kernel.F_arch, targets, get_factory)
-        write_single_kernel(kernel, output_dir, prologue)
+        write_single_kernel(kernel, output_dir, prologues[kernel.F_arch])
 
     api_pool = FmhaFwdSplitKVApiPool(mask_impl)
     for kernel in kernels:

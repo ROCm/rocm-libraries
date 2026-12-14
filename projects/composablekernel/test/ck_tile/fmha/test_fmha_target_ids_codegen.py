@@ -25,19 +25,33 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 _CK_ROOT = Path(__file__).resolve().parents[3]
 _FMHA_EX = _CK_ROOT / "example" / "ck_tile" / "01_fmha"
 _GENERATE_PY = _FMHA_EX / "generate.py"
+_ARCH_HPP = _CK_ROOT / "include" / "ck_tile" / "core" / "arch" / "arch.hpp"
 
 sys.path.insert(0, str(_FMHA_EX))
-from codegen.arch import _target_to_id  # noqa: E402
+from codegen.arch import (  # noqa: E402
+    _KNOWN_TARGET_IDS,
+    _NAMED_TARGET_IDS,
+    ArchTrait,
+    _target_to_id,
+    target_ids_prologue,
+)
 
-_APIS = ("fwd", "fwd_splitkv", "fwd_appendkv", "bwd")
+_APIS = ("fwd", "fwd_splitkv", "fwd_appendkv", "pagedkv_prefill", "bwd")
 _MACRO = "CK_CMAKE_GPU_TARGET_IDS"
 _DEFINE_RE = re.compile(rf"^#define {_MACRO} (\S+)$", re.MULTILINE)
+_OVERRIDE_BLOCK_RE = re.compile(
+    rf"#if defined\({_MACRO}\)\n#undef {_MACRO}\n#define {_MACRO} \S+\n#endif\n"
+)
 _ARCH_SUFFIX_RE = re.compile(r"_(gfx[0-9a-z]+)\.cpp$")
-_BODY_GUARD = "#if !defined(__HIP_DEVICE_COMPILE__) || ("
+_GUARD_OPEN_RE = re.compile(
+    r"^#if !defined\(__HIP_DEVICE_COMPILE__\) \|\| \((.+)\)$", re.MULTILINE
+)
+_GUARD_CLOSE = "#endif // !defined(__HIP_DEVICE_COMPILE__)"
 
 
 def _generate(targets, output_dir):
@@ -47,7 +61,8 @@ def _generate(targets, output_dir):
         out = Path(output_dir) / api
         out.mkdir()
         cmd = [sys.executable, str(_GENERATE_PY), "--targets", targets, "--api", api]
-        cmd += ["--receipt", "4", "--optdim", "128", "--output_dir", str(out)]
+        # Receipt 5 emits kernels for every API here, including the main split-KV ones.
+        cmd += ["--receipt", "5", "--optdim", "128", "--output_dir", str(out)]
         res = subprocess.run(cmd, cwd=_FMHA_EX, capture_output=True, text=True)
         if res.returncode != 0:
             raise RuntimeError(f"generate.py --api {api} failed:\n{res.stderr}")
@@ -72,26 +87,90 @@ def _arch(name):
 
 
 class TestTargetToId(unittest.TestCase):
-    def test_known_devices(self):
+    def test_devices(self):
         self.assertEqual(_target_to_id("gfx1201"), "0x1201")
         self.assertEqual(_target_to_id("gfx942"), "0x0942")
         self.assertEqual(_target_to_id("gfx90a:xnack+"), "0x090A")
         self.assertEqual(_target_to_id("GFX1151"), "0x1151")
 
-    def test_names_without_a_device_id(self):
-        # Generic targets, family names and unknown devices keep the build-wide list.
-        for target in ("gfx11-generic", "gfx115", "gfx125", "gfx9", "gfx1252"):
+    def test_named_targets(self):
+        # The names _ck_gpu_target_string_to_id() in CMakeLists.txt maps as well.
+        self.assertEqual(_target_to_id("gfx11-generic"), "0x11FF")
+        self.assertEqual(_target_to_id("gfx11-7-generic"), "0x117F")
+        self.assertEqual(_target_to_id("gfx12-generic"), "0x12FF")
+        self.assertEqual(_target_to_id("gfx10-3-generic"), "0x103F")
+        self.assertEqual(_target_to_id("gfx1250-strict"), "0x1250")
+
+    def test_names_without_an_id(self):
+        # Family names and unknown devices are not targets CMake maps either.
+        for target in ("gfx115", "gfx125", "gfx9", "gfx1252"):
             with self.subTest(target=target):
                 self.assertIsNone(_target_to_id(target))
 
+    def test_ids_match_the_amdgcn_target_id_enum(self):
+        # A device added to arch.hpp but not to codegen/arch.py would silently keep
+        # the build-wide list.
+        text = _ARCH_HPP.read_text()
+        body = re.search(
+            r"enum\s+(?:class\s+)?amdgcn_target_id\b[^{]*\{(.*?)\};", text, re.S
+        )
+        self.assertIsNotNone(body, msg="amdgcn_target_id enum not found in arch.hpp")
+        enum_ids = {
+            int(value, 16)
+            for name, value in re.findall(
+                r"(GFX\w+)\s*=\s*(0x[0-9A-Fa-f]+)", body.group(1)
+            )
+        }
+        self.assertTrue(enum_ids)
+        self.assertEqual(enum_ids, _KNOWN_TARGET_IDS | set(_NAMED_TARGET_IDS.values()))
 
-class TestMixedFamilyTargetIds(unittest.TestCase):
-    """--targets gfx1100,gfx1201,gfx1151: gfx11 listed first, as in the failing build."""
+
+class TestTargetIdsPrologue(unittest.TestCase):
+    """target_ids_prologue() on its own, with a stand-in for an ops get_factory."""
+
+    _GFX11 = ArchTrait("gfx11")
+    _GFX12 = ArchTrait("gfx12")
+
+    @classmethod
+    def _get_factory(cls, target):
+        return SimpleNamespace(
+            arch=cls._GFX12 if target.startswith("gfx12") else cls._GFX11
+        )
+
+    def _ids(self, arch, targets):
+        return _ids(target_ids_prologue(arch, targets, self._get_factory) + "#include")
+
+    def test_only_the_archs_own_targets_in_the_given_order(self):
+        targets = ["gfx1151", "gfx1201", "gfx1100"]
+        self.assertEqual(self._ids(self._GFX11, targets), ["0x1151", "0x1100"])
+        self.assertEqual(self._ids(self._GFX12, targets), ["0x1201"])
+
+    def test_targets_without_an_id_are_skipped(self):
+        # One unmapped target must not cost the arch its override: the build-wide
+        # list could start with another family.
+        self.assertEqual(
+            self._ids(self._GFX11, ["gfx1201", "gfx115", "gfx1100"]), ["0x1100"]
+        )
+
+    def test_no_override_without_any_id(self):
+        self.assertEqual(
+            target_ids_prologue(self._GFX11, ["gfx1201", "gfx115"], self._get_factory),
+            "",
+        )
+        self.assertEqual(
+            target_ids_prologue(self._GFX11, ["gfx1201"], self._get_factory), ""
+        )
+
+
+class _GeneratedSources(unittest.TestCase):
+    TARGETS = None
 
     @classmethod
     def setUpClass(cls):
+        if cls.TARGETS is None:
+            raise unittest.SkipTest("base class")
         cls._tmp = tempfile.TemporaryDirectory()
-        cls.sources = _generate("gfx1100,gfx1201,gfx1151", cls._tmp.name)
+        cls.sources = _generate(cls.TARGETS, cls._tmp.name)
 
     @classmethod
     def tearDownClass(cls):
@@ -100,44 +179,60 @@ class TestMixedFamilyTargetIds(unittest.TestCase):
     def _kernels(self, api):
         return {n: t for n, t in self.sources[api].items() if _arch(n) is not None}
 
-    def test_every_api_generates_both_families(self):
+    def _assert_ids(self, expected):
+        """expected: {arch: ids or set of allowed ids}, for every kernel file."""
         for api in _APIS:
-            archs = {_arch(name) for name in self._kernels(api)}
+            seen = set()
+            for name, text in self._kernels(api).items():
+                arch = _arch(name)
+                seen.add(arch)
+                with self.subTest(api=api, file=name):
+                    self.assertIn(arch, expected)
+                    if isinstance(expected[arch], set):
+                        self.assertTrue(_ids(text))
+                        self.assertLessEqual(set(_ids(text)), expected[arch])
+                    else:
+                        self.assertEqual(_ids(text), expected[arch])
             with self.subTest(api=api):
-                self.assertIn("gfx12", archs)
-                self.assertTrue(archs & {"gfx11", "gfx115"}, msg=sorted(archs))
+                self.assertIn("gfx12", seen)
+                self.assertTrue(seen & {"gfx11", "gfx115"}, msg=sorted(seen))
 
-    def test_gfx12_files_select_the_gfx12_target(self):
-        for api in _APIS:
-            for name, text in self._kernels(api).items():
-                if _arch(name) == "gfx12":
-                    with self.subTest(api=api, file=name):
-                        self.assertEqual(_ids(text), ["0x1201"])
 
-    def test_gfx11_files_select_only_gfx11_targets(self):
-        for api in _APIS:
-            for name, text in self._kernels(api).items():
-                if _arch(name) in ("gfx11", "gfx115"):
-                    with self.subTest(api=api, file=name):
-                        ids = _ids(text)
-                        self.assertTrue(ids)
-                        self.assertLessEqual(set(ids), {"0x1100", "0x1151"})
+class TestMixedFamilyTargetIds(_GeneratedSources):
+    """gfx11 listed first, as in the build that failed."""
+
+    TARGETS = "gfx1100,gfx1201,gfx1151"
+
+    def test_each_file_selects_the_targets_of_its_own_family(self):
+        gfx11_ids = {"0x1100", "0x1151"}
+        self._assert_ids({"gfx12": ["0x1201"], "gfx11": gfx11_ids, "gfx115": gfx11_ids})
+
+    def test_split_kv_emits_main_kernels(self):
+        # The combine kernels alone would leave the main-kernel write path untested.
+        main = [n for n in self._kernels("fwd_splitkv") if "_combine_" not in n]
+        self.assertTrue(main)
 
     def test_override_is_conditional_and_precedes_every_include(self):
         for api in _APIS:
             for name, text in self._kernels(api).items():
                 with self.subTest(api=api, file=name):
-                    prologue = _prologue(text)
-                    self.assertIn(f"#if defined({_MACRO})\n#undef {_MACRO}\n", prologue)
-                    self.assertEqual(len(_DEFINE_RE.findall(text)), 1)
+                    self.assertRegex(_prologue(text), _OVERRIDE_BLOCK_RE)
+                    self.assertEqual(text.count(f"#define {_MACRO} "), 1)
 
     def test_kernel_body_is_guarded_to_host_and_own_arch(self):
         # Narrowing the ids is only correct while no other device pass instantiates
-        # the kernel, so a file that narrows them must keep this guard.
+        # the kernel, so every guard must name the file's arch and run to its #endif.
         for api in _APIS:
             for name, text in self._kernels(api).items():
                 with self.subTest(api=api, file=name):
-                    self.assertIn(_BODY_GUARD, text)
+                    predicates = _GUARD_OPEN_RE.findall(text)
+                    self.assertTrue(predicates)
+                    for predicate in predicates:
+                        self.assertIn(f"defined(__{_arch(name)}__)", predicate)
+                        self.assertIn(f"{_GUARD_CLOSE} || ({predicate})", text)
+                    self.assertEqual(text.count(_GUARD_CLOSE), len(predicates))
+                    last_line = text.rstrip().splitlines()[-1]
+                    self.assertTrue(last_line.startswith(_GUARD_CLOSE), msg=last_line)
 
     def test_api_files_keep_the_build_wide_list(self):
         for api in _APIS:
@@ -148,31 +243,20 @@ class TestMixedFamilyTargetIds(unittest.TestCase):
                     self.assertNotIn(_MACRO, self.sources[api][name])
 
 
-class TestTargetsWithoutDeviceId(unittest.TestCase):
-    """A generic target has no single device id, so its arch keeps the build's list."""
+class TestGenericTargetFirst(_GeneratedSources):
+    TARGETS = "gfx11-generic,gfx1201"
 
-    @classmethod
-    def setUpClass(cls):
-        cls._tmp = tempfile.TemporaryDirectory()
-        cls.sources = _generate("gfx11-generic,gfx1201", cls._tmp.name)
+    def test_generic_target_selects_its_generic_id(self):
+        self._assert_ids({"gfx11": ["0x11FF"], "gfx12": ["0x1201"]})
 
-    @classmethod
-    def tearDownClass(cls):
-        cls._tmp.cleanup()
 
-    def test_generic_arch_emits_no_override_and_others_still_do(self):
-        for api in _APIS:
-            seen = set()
-            for name, text in self.sources[api].items():
-                arch = _arch(name)
-                seen.add(arch)
-                with self.subTest(api=api, file=name):
-                    if arch == "gfx11":
-                        self.assertNotIn(_MACRO, text)
-                    elif arch == "gfx12":
-                        self.assertEqual(_ids(text), ["0x1201"])
-            with self.subTest(api=api):
-                self.assertLessEqual({"gfx11", "gfx12"}, seen)
+class TestGenericTargetLast(_GeneratedSources):
+    """The build-wide list starts with gfx12 here, so gfx11 files need the override."""
+
+    TARGETS = "gfx1201,gfx11-generic"
+
+    def test_generic_target_selects_its_generic_id(self):
+        self._assert_ids({"gfx11": ["0x11FF"], "gfx12": ["0x1201"]})
 
 
 if __name__ == "__main__":
