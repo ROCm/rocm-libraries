@@ -6307,6 +6307,9 @@ class KernelWriterAssembly(KernelWriter):
 
       if kernel["LdsInitCVgprs"]:
         self.vgprPool.checkIn(tmpAddr)
+        if self.doShadowInit != 2:
+          # Outside shadow init, a zero-iteration path can bypass the loop waits.
+          kStr += inst("s_waitcnt", "lgkmcnt(0)", "wait for accumulator initialization")
 
     if kernel["PersistentKernel"]:
       # Move to next serial wg early since SerialWorkGroupIter is checked in several places below including tail loop which has multiple entry points
