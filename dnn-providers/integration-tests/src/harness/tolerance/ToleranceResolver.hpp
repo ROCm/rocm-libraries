@@ -28,7 +28,8 @@
 // DynamicTolerances upgrade path. The engine harness (compareAgainst() in
 // IntegrationBundleVerificationHarness.cpp) grades half, bfloat16 and float convolution-forward
 // engine outputs with ConvFwdDynamicTolerance.hpp instead of calling these defaults;
-// reference validation still uses them.
+// reference validation still uses them. The model runner (CaseExecutor.cpp) grades half,
+// bfloat16 and float SDPA backward outputs with SdpaBwdDynamicTolerance.hpp in the same way.
 
 namespace hipdnn_integration_tests::tolerance
 {

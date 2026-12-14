@@ -100,6 +100,7 @@ add_executable(hipdnn_integration_tests_unit_tests
     TestToleranceResolver.cpp
     TestConvFwdDynamicTolerance.cpp
     TestConvFwdToleranceGrading.cpp
+    TestSdpaBwdDynamicTolerance.cpp
     TestVerificationModePaths.cpp
     TestVerifierTally.cpp
     TestExpectedRejection.cpp

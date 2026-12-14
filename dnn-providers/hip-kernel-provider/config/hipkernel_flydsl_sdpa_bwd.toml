@@ -137,6 +137,15 @@ reason = "gfx90a MFMA flushes fp16 subnormal operands: P is about 1.5e-5 (below 
 
 # -- Model runner --
 [[tolerance_overrides]]
+op = "sdpa_bwd"
+reason = "TODO: this row keeps the old flat fp32 tolerance for dV on gfx950, where the provisional dynamic constants flag 3 of 1153 correct outputs; revisit it when the final constants are chosen"
+archs = ["gfx950"]
+when = { dtype_io = "fp32" }
+tensors = ["sdpa_bwd::dV"]
+atol = 1e-5
+rtol = 1e-5
+
+[[tolerance_overrides]]
 ticket = "greenfield-spike-findings.md#F2"
 op = "sdpa_bwd"
 reason = "an unscaled bf16 SDPA backward needs this engine's class U tolerance; the runner's default SDPA tolerance is too tight. Measured on the split engine; not measured on gfx942 for the merged engine (it is gfx950-only)"

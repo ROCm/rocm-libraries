@@ -41,6 +41,7 @@
 #include "harness/input-init/FillInputs.hpp"
 #include "harness/input-init/InputFillRecipes.hpp"
 #include "harness/tolerance/ConvFwdDynamicTolerance.hpp"
+#include "harness/tolerance/SdpaBwdDynamicTolerance.hpp"
 #include "harness/tolerance/ToleranceResolver.hpp"
 #include "model-runner/Capacity.hpp"
 #include "model-runner/CaseKey.hpp"
@@ -882,6 +883,16 @@ CaseOutcome CaseExecutor::run(const Case& c,
             }
             return found;
         };
+        const auto expectedFor = [&](int64_t uid) -> hipdnn_data_sdk::utilities::ITensor& {
+            return *refOutputs.at(uid);
+        };
+        const auto site = resolveValidationSite(
+            ValidatorDevice::AUTO, refDevice ? ValidationSite::DEVICE : ValidationSite::HOST);
+        // A half, bfloat16 or float output of an SDPA backward graph gets a tolerance computed
+        // from the largest magnitude of the reference output.
+        const auto readMaxAbs = [&](int64_t uid) {
+            return tolerance::referenceMaxAbs(expectedFor(uid), tensors.at(uid)->data_type(), site);
+        };
         const auto toleranceFor = [&](const std::string& label,
                                       hipdnn_flatbuffers_sdk::data_objects::DataType dataType) {
             const auto outputUid = tolerance::hasDynamicToleranceFor(dataType)
@@ -911,6 +922,24 @@ CaseOutcome CaseExecutor::run(const Case& c,
                     }
                 }
             }
+            if(tolerance::hasSdpaBwdDynamicToleranceFor(dataType))
+            {
+                const auto sdpaOutputUid = outputUidOf(label);
+                const bool hasLiveRows
+                    = sdpaOutputUid.has_value() && liveRows.count(*sdpaOutputUid) != 0;
+                const auto& constants = tolerance::librarySdpaBwdConstants();
+                const auto band = tolerance::sdpaBwdDynamicBand(
+                    wrapper, sdpaOutputUid, hasLiveRows, readMaxAbs, constants);
+                if(band.has_value())
+                {
+                    return gradingForTensor(name,
+                                            label,
+                                            findTomlValidatorOverride(settings, name, label),
+                                            toleranceOverrideFor(label),
+                                            static_cast<float>(band->atol),
+                                            static_cast<float>(band->rtol));
+                }
+            }
             const auto value = tolerance::defaultTolerance(wrapper, dataType);
             return gradingForTensor(name,
                                     label,
@@ -919,11 +948,6 @@ CaseOutcome CaseExecutor::run(const Case& c,
                                     value.atol,
                                     value.rtol);
         };
-        const auto expectedFor = [&](int64_t uid) -> hipdnn_data_sdk::utilities::ITensor& {
-            return *refOutputs.at(uid);
-        };
-        const auto site = resolveValidationSite(
-            ValidatorDevice::AUTO, refDevice ? ValidationSite::DEVICE : ValidationSite::HOST);
         const auto comparedUids = itb::comparedOutputUids(bundle->outputTensorUids, dump);
         if(comparedUids.empty())
         {
