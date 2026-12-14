@@ -10,18 +10,14 @@ import hostnumerics as hv
 
 
 class BlockDequantizationTests(unittest.TestCase):
-    def test_decodes_stored_unsigned_codes(self):
-        # Tutorial. The low nibbles come first, so these bytes store [0, 7, 15].
-        data = hv.Tensor.from_storage(
-            hv.ScalarType.UInt4, hv.Layout(hv.Shape([1, 3]), [3, 1], 0), b"\x70\x0f"
+    def test_decodes_unsigned_codes_with_a_shared_zero_point(self):
+        # Tutorial. Three codes at block size two require two scales.
+        exact = hv.ScalarConversionOptions(
+            hv.IntegerRounding.TowardZero, hv.IntegerOverflow.Identity
         )
-        # The second scale applies to the partial final block, which contains 15.
-        scales = hv.copy_from_numpy(
-            np.array([[2, 0.5]], dtype=np.float32), layout="compact"
-        )
-        zero = hv.Tensor.from_storage(
-            hv.ScalarType.UInt4, hv.Layout(hv.Shape([]), [], 0), b"\x08"
-        )
+        data = hv.Tensor.from_values(hv.ScalarType.UInt4, [1, 3], [0, 7, 15], exact)
+        scales = hv.Tensor.from_values(hv.ScalarType.Float32, [1, 2], [2, 0.5], exact)
+        zero = hv.Tensor.from_values(hv.ScalarType.UInt4, [], [8], exact)
         result = hv.dequantize_blocks(
             data,
             scales,
@@ -130,7 +126,7 @@ class BlockDequantizationTests(unittest.TestCase):
             RuntimeError, "requires Float16, BFloat16 or Float32"
         ):
             hv.dequantize_blocks(data, scales, 0, 32, hv.ScalarType.Int4)
-        wrong_type_zero = hv.Tensor(hv.ScalarType.Int32, hv.Shape([]))
+        wrong_type_zero = hv.Tensor(hv.ScalarType.UInt4, hv.Shape([]))
         with self.assertRaisesRegex(RuntimeError, "same type"):
             hv.dequantize_blocks(data, scales, 0, 32, output, wrong_type_zero)
         zeros = hv.copy_from_numpy(np.zeros(4, dtype=ml_dtypes.int4), layout="compact")

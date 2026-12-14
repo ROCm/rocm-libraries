@@ -16,14 +16,19 @@ void registerMxBindings(nb::module_& module) {
     module.def("dequantize_blocks", &dequantizeBlocks, "data"_a, "scales"_a, "block_axis"_a,
                "block_size"_a, "output_type"_a, "zero_points"_a = nb::none(),
                R"doc(
-Decode a matrix of codes of at most eight bits whose block_size consecutive
-elements along block_axis share one scale. scales has the data's axes, with the
-blocked extent replaced by the block count. Each result is
-(code - zero_point) * scale computed in Float32, then rounded once to
-output_type: Float16, BFloat16 or Float32. zero_points uses the data type and
-broadcasts to the scale shape. Invalid metadata raises RuntimeError.
-test_block_dequantization.py decodes [0, 7, 15] with zero point 8 and scales
-[2, 0.5] to [-16, -2, 3.5].
+Decode a matrix of integer or floating-point codes of at most eight bits.
+The scale shape matches the data shape except on block_axis, where the extent
+is ceil(data_extent / block_size). Scales are floating-point values of at most
+32 bits. Optional zero_points must have exactly the same ScalarType as data
+and a shape broadcastable to scales.shape.
+
+Compute (code - zero_point) * scale in Float32 and store the result as Float16,
+BFloat16 or Float32. The default zero point is 0. Invalid metadata raises
+RuntimeError.
+
+UInt4 data [[0, 7, 15]] with block_axis=1 and block_size=2 uses a scale shape
+of [1, ceil(3 / 2)] = [1, 2]. Scales [[2, 0.5]] and a UInt4 zero point of 8
+give [[-16, -2, 3.5]].
 )doc");
 
     nb::class_<MxTensor>(module, "MxTensor", R"doc(
