@@ -261,10 +261,9 @@ class PagedKVCopies:
             return ptr, rsrc, voff, soff
         page_b = b.mul(page, self.page_stride_b)
         if self.page_base_in_soffset:
-            # The hardware range check of a raw buffer access counts soffset with
-            # voffset (platform/tests/core/test_buffer_oob_facts.py asserts it on the
-            # GPU present), so a page base past the whole-cache resource reads zeros,
-            # the same as when it is added to voffset.
+            # The raw-buffer range check counts soffset with voffset, and their sum
+            # does not wrap (platform/tests/core/test_buffer_oob_facts.py), so a page
+            # base past the whole-cache resource reads zeros.
             return src, src_rsrc, voff, page_b
         return src, src_rsrc, b.add(voff, page_b), self.zero_soff
 
