@@ -93,58 +93,48 @@ constexpr uint32_t kReducedClusterBarrierIntervalCycles = 2000;
 /// would need per-edge accounting for no extra overlap.
 constexpr int kMaxSegmentHops = 1;
 
-/// Serial for the labels the pass inserts, so the same input always gets the
-/// same assembly text. `run` resets it before it inserts anything. Thread-local
-/// because kernels may be compiled on several threads at once.
-///
-/// A name only has to be unique within the function: each kernel is assembled
-/// on its own, as the fixed names the generator already emits (label_GSU_1,
-/// label_openLoopL) assume.
-unsigned& labelSerial() {
-    static thread_local unsigned serial = 0;
-    return serial;
-}
-
-/// The serial in a label this pass named, or nothing for any other label.
-std::optional<unsigned> labelSerialOf(std::string_view label) {
-    const std::string_view waveNzInfix = kWaveNzLabelInfix;
-    const std::string_view lclPrefix = kSkipLabelPrefixLCL;
-    const std::string_view skipPrefix = kSkipLabelPrefix;
-    std::string_view digits;
-    if (const size_t at = label.rfind(waveNzInfix); at != std::string_view::npos)
-        digits = label.substr(at + waveNzInfix.size());
-    else if (label.starts_with(lclPrefix))
-        digits = label.substr(lclPrefix.size());
-    else if (label.starts_with(skipPrefix))
-        digits = label.substr(skipPrefix.size());
-    if (digits.empty()) return std::nullopt;
-    unsigned serial = 0;
+/// The serial a label this pass named ends with, if any.
+std::optional<uint32_t> labelSerialOf(std::string_view label) {
+    if (!label.starts_with(kSkipLabelPrefix) &&
+        label.find(kWaveNzLabelInfix) == std::string_view::npos)
+        return std::nullopt;
+    const std::string_view digits = label.substr(label.rfind('_') + 1);
+    uint32_t serial = 0;
     const auto [end, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), serial);
     if (ec != std::errc{} || end != digits.data() + digits.size()) return std::nullopt;
     return serial;
 }
 
-/// Start the serial past every one already in \p func, so a second run of the
-/// pass on the same function cannot reuse a name from the first.
-void resetLabelSerial(Function& func) {
-    unsigned next = 0;
-    auto note = [&next](const std::string& label) {
-        if (const auto serial = labelSerialOf(label)) next = std::max(next, *serial + 1);
-    };
-    for (BasicBlock& bb : func) {
-        note(bb.getLabel());
-        for (IRBase& node : bb) {
-            auto* inst = dyn_cast<StinkyInstruction>(&node);
-            if (inst == nullptr) continue;
-            if (const auto* labelData = inst->getModifier<LabelData>()) note(labelData->label);
+/// Numbers the labels one run of the pass inserts, so the same input always
+/// gets the same assembly text. Numbering starts past every serial already in
+/// the function, so a second run cannot reuse a name from the first. A name
+/// only has to be unique within the function: each kernel is assembled on its
+/// own, as the fixed names the generator emits (label_GSU_1) assume.
+class LabelSerials {
+   public:
+    explicit LabelSerials(Function& func) {
+        for (BasicBlock& bb : func) {
+            note(bb.getLabel());
+            for (IRBase& node : bb) {
+                auto* inst = dyn_cast<StinkyInstruction>(&node);
+                if (inst == nullptr) continue;
+                if (const auto* labelData = inst->getModifier<LabelData>()) note(labelData->label);
+            }
         }
     }
-    labelSerial() = next;
-}
 
-std::string nextLabelSerial() {
-    return std::to_string(labelSerial()++);
-}
+    std::string next() {
+        return std::to_string(next_++);
+    }
+
+   private:
+    void note(std::string_view label) {
+        if (const auto serial = labelSerialOf(label))
+            next_ = std::max(next_, uint64_t{*serial} + 1);
+    }
+
+    uint64_t next_ = 0;
+};
 
 /// An SGPR identified only by its `.set` symbol. The index is a placeholder
 /// that names a real register, so `resolveSymbolicOperands` at the end of `run`
@@ -484,9 +474,9 @@ void insertSccRestoreBefore(IRBase* anchor, const StinkyRegister& spill, AsmIRBu
 
 /// The signal goes above the `s_wait_dscnt` run in front of \p anchor.
 void insertClusterBarrierSignalOnlyBefore(IRBase* anchor, AsmIRBuilder& irBuilder, GfxArchID archId,
-                                          bool preserveLiveScc = true) {
+                                          LabelSerials& serials, bool preserveLiveScc = true) {
     anchor = hoistSignalAboveLeadingDsCntWaits(anchor);
-    const std::string labelName = kSkipLabelPrefix + nextLabelSerial();
+    const std::string labelName = kSkipLabelPrefix + serials.next();
     auto* anchorInst = dyn_cast<StinkyInstruction>(anchor);
     const bool preserveScc = preserveLiveScc && anchorInst != nullptr && isSccLiveIn(anchorInst);
 
@@ -554,8 +544,8 @@ std::pair<StinkyInstruction*, StinkyInstruction*> insertWorkgroupBarrierSyncBefo
 }
 
 void insertRule1ClusterBarrierSignalBefore(IRBase* anchor, AsmIRBuilder& irBuilder,
-                                           GfxArchID archId) {
-    const std::string lclLabelName = std::string(kSkipLabelPrefixLCL) + nextLabelSerial();
+                                           GfxArchID archId, LabelSerials& serials) {
+    const std::string lclLabelName = std::string(kSkipLabelPrefixLCL) + serials.next();
     auto* anchorInst = dyn_cast<StinkyInstruction>(anchor);
     const bool preserveScc = anchorInst != nullptr && isSccLiveIn(anchorInst);
 
@@ -581,7 +571,8 @@ void insertRule1ClusterBarrierSignalBefore(IRBase* anchor, AsmIRBuilder& irBuild
 
     insertWorkgroupBarrierSyncBefore(anchor, irBuilder, archId);
     // The outer Rule 1 gate already owns SCC preservation for the complete nested handshake.
-    insertClusterBarrierSignalOnlyBefore(anchor, irBuilder, archId, /*preserveLiveScc=*/false);
+    insertClusterBarrierSignalOnlyBefore(anchor, irBuilder, archId, serials,
+                                         /*preserveLiveScc=*/false);
 
     static const HwInstDesc labelMCID{
         GFX::LABEL, GFX::LABEL, 0, 0, 0, 0, "LABEL", makeFlagSet({InstFlag::IF_HasSideEffect})};
@@ -602,8 +593,8 @@ void insertClusterBarrierWaitBefore(IRBase* anchor, const char* comment, AsmIRBu
 /// WaveIdx-gated cluster signal at \p signalAnchor, then wait at \p waitAnchor
 /// (the trigger).
 void insertRule3HandshakeBefore(IRBase* signalAnchor, IRBase* waitAnchor, AsmIRBuilder& irBuilder,
-                                GfxArchID archId) {
-    insertClusterBarrierSignalOnlyBefore(signalAnchor, irBuilder, archId);
+                                GfxArchID archId, LabelSerials& serials) {
+    insertClusterBarrierSignalOnlyBefore(signalAnchor, irBuilder, archId, serials);
     insertClusterBarrierWaitBefore(waitAnchor, "cluster barrier wait", irBuilder, archId);
 }
 
@@ -1552,7 +1543,7 @@ void retargetBranch(StinkyInstruction& branch, const std::string& newLabel) {
 /// them on a token nobody posted, so they are routed past it instead.
 bool emitLoopCarriedCompensation(StinkyInstruction* loopHead, const std::string& exitLabelName,
                                  const PreLoopSignalAnchor& pre, BasicBlock& preLoopBlock,
-                                 Function& func, GfxArchID archId) {
+                                 Function& func, GfxArchID archId, LabelSerials& serials) {
     if (exitLabelName.empty() || loopHead == nullptr) return false;
 
     // The exit label may be an instruction inside a block or the header of the
@@ -1691,7 +1682,7 @@ bool emitLoopCarriedCompensation(StinkyInstruction* loopHead, const std::string&
         if (pre.needsWorkgroupBarrier) {
             insertWorkgroupBarrierSyncBefore(pre.anchor, entryBuilder, archId);
         }
-        insertClusterBarrierSignalOnlyBefore(pre.anchor, entryBuilder, archId);
+        insertClusterBarrierSignalOnlyBefore(pre.anchor, entryBuilder, archId, serials);
     }
     return true;
 }
@@ -1810,7 +1801,8 @@ std::vector<StinkyInstruction*> collectOuterRule3LoopHeads(BasicBlock& bb) {
 ///
 /// SCC live at the entrance keeps the original single loop: the compare would
 /// clobber it. A head this function already produced is left alone.
-void splitLoopBodyByWave(StinkyInstruction* loopHead, BasicBlock& bb, GfxArchID archId) {
+void splitLoopBodyByWave(StinkyInstruction* loopHead, BasicBlock& bb, GfxArchID archId,
+                         LabelSerials& serials) {
     const auto* headData = loopHead->getModifier<LabelData>();
     if (headData == nullptr || isSplitWaveLoopHeadName(headData->label)) return;
     StinkyInstruction* latch = findLatchBranchFor(loopHead);
@@ -1832,8 +1824,8 @@ void splitLoopBodyByWave(StinkyInstruction* loopHead, BasicBlock& bb, GfxArchID 
 
     const std::string headName = headData->label;
     const std::string wave0Name = headName + kWave0HeadSuffix;
-    const std::string waveNzName = std::string(kSkipLabelPrefix) + nextLabelSerial();
-    const std::string tag = nextLabelSerial();
+    const std::string waveNzName = std::string(kSkipLabelPrefix) + serials.next();
+    const std::string tag = serials.next();
 
     std::unordered_map<std::string, std::string> labelMap;
     labelMap.emplace(headName, waveNzName);
@@ -2075,7 +2067,7 @@ class InsertClusterBarrierPassImpl : public Pass {
     PreservedAnalyses run(Function& func, PassContext& passCtx, AnalysisManager& AM) override {
         const auto& arch = passCtx.getGemmTileConfig().arch;
         const GfxArchID archId = getGfxArchID(arch[0], arch[1], arch[2]);
-        resetLabelSerial(func);
+        LabelSerials serials(func);
 
         static const std::unordered_map<const StinkyInstruction*, uint32_t> kEmptyCycleMap;
         const std::unordered_map<const StinkyInstruction*, uint32_t>& cycleMap =
@@ -2101,7 +2093,7 @@ class InsertClusterBarrierPassImpl : public Pass {
             if (gsu1Anchors.empty()) continue;
             AsmIRBuilder irBuilder(bb, archId);
             for (IRBase* anchor : gsu1Anchors) {
-                insertRule1ClusterBarrierSignalBefore(anchor, irBuilder, archId);
+                insertRule1ClusterBarrierSignalBefore(anchor, irBuilder, archId, serials);
             }
         }
 
@@ -2137,7 +2129,7 @@ class InsertClusterBarrierPassImpl : public Pass {
             // Each copy then gets its own handshake: signal only, or wait only.
             if (splitWaveLoop_) {
                 for (StinkyInstruction* head : collectOuterRule3LoopHeads(bb))
-                    splitLoopBodyByWave(head, bb, archId);
+                    splitLoopBodyByWave(head, bb, archId, serials);
             }
 
             // Collect every trigger in the block before any search runs. A scan that
@@ -2431,14 +2423,15 @@ class InsertClusterBarrierPassImpl : public Pass {
                     insertClusterBarrierWaitBefore(waitAnchor, "cluster barrier wait", irBuilder,
                                                    archId);
                 } else {
-                    insertRule3HandshakeBefore(signalAnchor, waitAnchor, irBuilder, archId);
+                    insertRule3HandshakeBefore(signalAnchor, waitAnchor, irBuilder, archId,
+                                               serials);
                 }
                 (void)trigger;
             }
             // kRule3CrossLoop true only: drain / skipCBWait for hoisted loops.
             for (const LoopCompensation& comp : hoistedLoops) {
                 emitLoopCarriedCompensation(comp.head, comp.exitLabel, comp.preLoopSignal, bb, func,
-                                            archId);
+                                            archId, serials);
             }
             // Producer-side drain right after each cooperative tensor_load
             // group (retire the async cooperative load before the back-edge so
@@ -2449,7 +2442,7 @@ class InsertClusterBarrierPassImpl : public Pass {
             if (tailWait != nullptr) {
                 IRBase* anchor =
                     (tailWaitNextIt != bb.end()) ? tailWaitNextIt.getNodePtr() : nullptr;
-                insertClusterBarrierSignalOnlyBefore(anchor, irBuilder, archId);
+                insertClusterBarrierSignalOnlyBefore(anchor, irBuilder, archId, serials);
             }
             if (tailTL != nullptr) {
                 insertClusterBarrierWaitBefore(hoistAboveLeadingWaitCnts(tailTL),
