@@ -25,13 +25,15 @@
 // AISPARSE-1050: hipsparseSpGEMM_copy with HIP_R_16F / HIP_R_16BF data and compute type
 // reads beta in the pointer mode of the handle and gives the f16/bf16 Axpby float scalars.
 
+#include "hipsparse.h"
+
 #include "hipsparse-bfloat16.h"
 #include "hipsparse-float16.h"
-#include "hipsparse.h"
 
 #include <gtest/gtest.h>
 #include <hip/hip_runtime_api.h>
 
+#include <cstdint>
 #include <memory>
 #include <type_traits>
 #include <vector>
