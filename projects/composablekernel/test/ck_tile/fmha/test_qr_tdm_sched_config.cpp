@@ -478,6 +478,9 @@ TYPED_TEST(QrTdmSchedM256Config, EightWaveThreeSlotLdsAndPolicyContract)
     using NoLseProblem                   = typename TypeParam::NoLseProblem;
     static_assert(Problem::kStoreLSE && Problem::Traits::kStoreLSE);
     static_assert(!NoLseProblem::kStoreLSE && !NoLseProblem::Traits::kStoreLSE);
+    static_assert(!std::is_aggregate_v<typename P::UniformWarpId>);
+    static_assert(!std::is_default_constructible_v<typename P::UniformWarpId>);
+    static_assert(!std::is_constructible_v<typename P::UniformWarpId, int>);
     static_assert(P::template UseM256UnifiedUnroll3<Problem>() == kExpectUnifiedWithLse);
     static_assert(P::template UseCombinedPvQkKBase<Problem>() == kExpectUnifiedWithLse);
     static_assert(P::template UseM256UnifiedUnroll3<NoLseProblem>());

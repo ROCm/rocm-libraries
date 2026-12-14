@@ -1361,7 +1361,7 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                              Policy::template MakeQRegTileDistribution<Problem>());
 
         const auto warp_id    = Policy::GetUniformWarpId();
-        const bool is_hi_wave = (warp_id.value >= Geometry::kWaves / 2);
+        const bool is_hi_wave = Policy::IsHighWave(warp_id);
         load_tile_tdm(tdm_config_q, q_lds_store_window, q_dram_window);
         if(is_hi_wave)
         {
@@ -1625,6 +1625,8 @@ struct BlockFmhaPipelineQRKSVSTdmSched
         }
         else if constexpr(Policy::template UseM256UnifiedUnroll3<Problem>())
         {
+            static_assert(Policy::template UseCombinedPvQkKBase<Problem>(),
+                          "UseM256UnifiedUnroll3 requires UseCombinedPvQkKBase");
             // Issue V(1) -> V_slot[1] once all waves have finished reading Q from V1+V2.
             if(is_hi_wave)
                 issue_v_prefetch(v_slots[1], kN0);
