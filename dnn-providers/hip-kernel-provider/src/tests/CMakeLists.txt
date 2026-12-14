@@ -1164,6 +1164,33 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             "gfx950, so its census is not registered.")
     endif()
 
+    # Census for the shape-generic weight-gradient AOT-instance pack,
+    # hipkernel:Gfx950ConvWgradAot.
+    hkp_product_ships_engine_for_arch(_hkp_gfx950_conv_wgrad_aot
+                                      "hipkernel:Gfx950ConvWgradAot" gfx950)
+    if(_hkp_gfx950_conv_wgrad_aot)
+        hkp_register_census_tests(
+            TARGET hip_kernel_provider_census_tests
+            PACK_NAME product
+            ARCHES gfx950
+            SUITES TestGfx950ConvWgradAotPacks
+            EXPECTED_CASES
+                LoadsExactlyTheEmittedPacks
+                LoadsExactlyTheEmittedKernels
+                EveryLoadedDescriptorCoversTheRequestedArch
+                EveryKernelDeclaresTheEmittedRuntimeSourceKind
+                DeclaresTheConfiguredSdkVersion
+                ExposesTheConfiguredKnobs
+                DeclaresItsConfiguredBehaviorNotes
+                CarriesNoGraphScopedMatcher
+                CarriesExactlyOneSharedKernelScopedMatcher
+        )
+    else()
+        message(STATUS
+            "hkp: this configuration does not ship hipkernel:Gfx950ConvWgradAot for "
+            "gfx950, so its census is not registered.")
+    endif()
+
     # ... its gfx942 sibling, hipkernel:Gfx942ConvDgradAot ...
     hkp_product_ships_engine_for_arch(_hkp_gfx942_conv_dgrad_aot
                                       "hipkernel:Gfx942ConvDgradAot" gfx942)
