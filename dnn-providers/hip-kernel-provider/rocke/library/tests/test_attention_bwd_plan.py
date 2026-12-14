@@ -37,6 +37,7 @@ from tests.sdpa.bwd_kernel_cases import (
 )
 
 from kernels.common import attention_bwd_plan as plan_mod
+from kernels.common._strided_view_overlap import sorted_strides_prove_disjoint
 from kernels.common.attention_bwd import AttnBwdSpec, attn_bwd_params
 from kernels.common.attention_bwd_plan import (
     ATTN_BWD_DECLARATION_VERSION,
@@ -607,7 +608,7 @@ def test_interleaved_disjoint_outputs_are_admitted():
     req = _req(
         b=1, h_q=2, h_k=2, h_v=2, s_q=3, s_kv=3, d_qk=32, d_v=32, strides=strides
     )
-    assert plan_mod._overlaps_sorted((1, 2, 3, 32), strides["dq"])
+    assert not sorted_strides_prove_disjoint((1, 2, 3, 32), strides["dq"])
     assert attn_bwd_support(req, "gfx942", policy=FULL).ok
     # one more token row lands on the next head's first row: overlap
     over = dict(strides, dq=(512, 96, 48, 1))
@@ -646,7 +647,7 @@ def test_overlap_test_is_exact_on_random_small_layouts():
         want = _brute_overlap(dims, strides)
         assert plan_mod._overlaps(dims, strides) == want, (dims, strides)
         checked += 1
-        interleaved += plan_mod._overlaps_sorted(dims, strides) and not want
+        interleaved += not sorted_strides_prove_disjoint(dims, strides) and not want
     # the sample really exercises layouts the sorted test cannot prove
     assert checked == 4000 and interleaved > 50, interleaved
 

@@ -54,6 +54,7 @@ from rocke.helpers.attention_band import I32_FAR
 from rocke.helpers.spec import align_up, ceil_div, require_bool, require_bool_fields
 
 from kernels.common._attention_bwd_worklist import worklist_words
+from kernels.common._strided_view_overlap import sorted_strides_prove_disjoint
 from kernels.common.attention_bwd_aux import (
     CONVERT_VECS,
     attn_bwd_aux_block_threads,
@@ -867,24 +868,14 @@ def _rows(req: AttnBwdRequest) -> tuple[int, int]:
 _OVERLAP_BUDGET = 1 << 16
 
 
-def _overlaps_sorted(dims, strides) -> bool:
-    """Sufficient non-overlap test: each stride clears the extent of the
-    smaller ones (``False`` proves the layout disjoint)."""
-    extent = 1
-    for s, n in sorted((s, n) for n, s in zip(dims, strides) if n > 1):
-        if s < extent:
-            return True
-        extent += (n - 1) * s
-    return False
-
-
 def _overlaps(dims, strides) -> bool:
     """Whether two distinct indices of a non-negatively strided tensor share
     an element (exact for the backward's output layouts).
 
-    The sorted test proves most layouts disjoint. Otherwise, with the unit
-    stride dim ``u`` (the head dim; extent 1 when absent) and one more dim
-    ``j`` solved in closed form, the remaining dims' index differences are
+    :func:`sorted_strides_prove_disjoint` proves most layouts disjoint.
+    Otherwise, with the unit stride dim ``u`` (the head dim; extent 1 when
+    absent) and one more dim ``j`` solved in closed form, the remaining dims'
+    index differences are
     enumerated (at most :data:`_OVERLAP_BUDGET` combinations, else ``True``,
     a conservative decline): an overlap is a
     nonzero difference vector ``delta`` (``|delta_i| < n_i``) with
@@ -892,7 +883,7 @@ def _overlaps(dims, strides) -> bool:
     head stride 96 and token stride 64 with ``D = 32``) are disjoint and
     pass.
     """
-    if not _overlaps_sorted(dims, strides):
+    if sorted_strides_prove_disjoint(dims, strides):
         return False
     live = [(int(n), int(s)) for n, s in zip(dims, strides) if n > 1]
     if any(s == 0 for _n, s in live):

@@ -77,6 +77,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 
 from kernels.common._launch_aliasing import refuse_span_overlap
 from kernels.common._sdpa_fwd_strides import contiguous_strides
+from kernels.common._strided_view_overlap import sorted_strides_prove_disjoint
 from kernels.common.attention_dense_spec import INT32_LIMIT
 
 if TYPE_CHECKING:
@@ -508,19 +509,6 @@ def _raise_declined(verdict: DenseStrideVerdict) -> None:
     )
 
 
-def _overlap_free(dims: Sequence[int], strides: Sequence[int]) -> bool:
-    """No two index tuples of the view share an element: walking the axes of
-    extent > 1 by increasing stride, each stride clears the span of the axes
-    before it."""
-    axes = sorted((s, n) for n, s in zip(dims, strides) if n > 1)
-    span = 1
-    for stride, extent in axes:
-        if stride < span:
-            return False
-        span += (extent - 1) * stride
-    return True
-
-
 def dense_strides_admit(
     spec: DenseProblem, operands: Mapping[str, DenseOperand]
 ) -> DenseStrideVerdict:
@@ -604,7 +592,7 @@ def dense_strides_admit(
                 )
     for t in names:
         op = operands[t]
-        if not _overlap_free(op.dims, op.strides):
+        if not sorted_strides_prove_disjoint(op.dims, op.strides):
             return _decline(
                 "overlap",
                 f"{t} dims {tuple(op.dims)} with strides {tuple(op.strides)} "
