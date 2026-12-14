@@ -29,6 +29,8 @@
 // IntegrationBundleVerificationHarness.cpp) grades half, bfloat16 and float convolution engine
 // outputs (forward, backward data, backward weights) with ConvDynamicTolerance.hpp instead of
 // calling these defaults; reference validation still uses them.
+// The engine harness and the model runner (CaseExecutor.cpp) grade half, bfloat16 and float SDPA
+// backward outputs with SdpaBwdDynamicTolerance.hpp in the same way.
 
 namespace hipdnn_integration_tests::tolerance
 {

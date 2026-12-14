@@ -1,0 +1,248 @@
+{
+  "compute_data_type": "float",
+  "intermediate_data_type": "float",
+  "io_data_type": "${case.io_data_type}",
+  "is_override_shape_enabled": false,
+  "min_required_engine_api_version": {
+    "major": 1,
+    "minor": 0,
+    "patch": 0
+  },
+  "name": "",
+  "nodes": [
+    {
+      "type": "SdpaBackwardAttributes",
+      "name": "sdpa_bwd",
+      "compute_data_type": "float",
+      "parameters": {
+        "alibi_mask": "${case.alibi_mask}",
+        "attn_scale_value": "${case.attn_scale_value}",
+        "causal_mask": false,
+        "causal_mask_bottom_right": false,
+        "diagonal_alignment": "${case.diagonal_alignment}",
+        "dropout_probability": "${case.dropout_probability}",
+        "left_bound": "${case.left_bound}",
+        "padding_mask": "${case.padding_mask}",
+        "right_bound": "${case.right_bound}"
+      },
+      "inputs": {
+        "q_tensor_uid": "${case.Q.uid}",
+        "k_tensor_uid": "${case.K.uid}",
+        "v_tensor_uid": "${case.V.uid}",
+        "o_tensor_uid": "${case.O.uid}",
+        "do_tensor_uid": "${case.dO.uid}",
+        "stats_tensor_uid": "${case.Stats.uid}",
+        "scale_tensor_uid": "${case.Scale.uid}",
+        "attn_mask_tensor_uid": "${case.Bias.uid}",
+        "seq_len_q_tensor_uid": "${case.SeqLenQ.uid}",
+        "seq_len_kv_tensor_uid": "${case.SeqLenKv.uid}",
+        "seed_tensor_uid": null,
+        "offset_tensor_uid": null,
+        "dropout_mask_tensor_uid": "${case.DropoutMask.uid}",
+        "dropout_scale_tensor_uid": "${case.DropoutScale.uid}",
+        "dropout_scale_inv_tensor_uid": "${case.DropoutScaleInv.uid}"
+      },
+      "outputs": {
+        "dq_tensor_uid": "${case.dQ.uid}",
+        "dk_tensor_uid": "${case.dK.uid}",
+        "dv_tensor_uid": "${case.dV.uid}",
+        "dbias_tensor_uid": "${case.dBias.uid}"
+      }
+    }
+  ],
+  "tensors": [
+    {
+      "alignment": 16,
+      "data_type": "${case.Q.data_type}",
+      "dims": "${case.Q.dims}",
+      "is_runtime_pass_by_value": false,
+      "name": "q",
+      "ragged_offset_multiplier": 1,
+      "strides": "${case.Q.strides}",
+      "uid": "${case.Q.uid}",
+      "virtual": false
+    },
+    {
+      "alignment": 16,
+      "data_type": "${case.K.data_type}",
+      "dims": "${case.K.dims}",
+      "is_runtime_pass_by_value": false,
+      "name": "k",
+      "ragged_offset_multiplier": 1,
+      "strides": "${case.K.strides}",
+      "uid": "${case.K.uid}",
+      "virtual": false
+    },
+    {
+      "alignment": 16,
+      "data_type": "${case.V.data_type}",
+      "dims": "${case.V.dims}",
+      "is_runtime_pass_by_value": false,
+      "name": "v",
+      "ragged_offset_multiplier": 1,
+      "strides": "${case.V.strides}",
+      "uid": "${case.V.uid}",
+      "virtual": false
+    },
+    {
+      "alignment": 16,
+      "data_type": "${case.O.data_type}",
+      "dims": "${case.O.dims}",
+      "is_runtime_pass_by_value": false,
+      "name": "o",
+      "ragged_offset_multiplier": 1,
+      "strides": "${case.O.strides}",
+      "uid": "${case.O.uid}",
+      "virtual": false
+    },
+    {
+      "alignment": 16,
+      "data_type": "${case.dO.data_type}",
+      "dims": "${case.dO.dims}",
+      "is_runtime_pass_by_value": false,
+      "name": "do",
+      "ragged_offset_multiplier": 1,
+      "strides": "${case.dO.strides}",
+      "uid": "${case.dO.uid}",
+      "virtual": false
+    },
+    {
+      "alignment": 16,
+      "data_type": "${case.Stats.data_type}",
+      "dims": "${case.Stats.dims}",
+      "is_runtime_pass_by_value": false,
+      "name": "stats",
+      "ragged_offset_multiplier": 1,
+      "strides": "${case.Stats.strides}",
+      "uid": "${case.Stats.uid}",
+      "virtual": false
+    },
+    {
+      "alignment": 16,
+      "data_type": "${case.dQ.data_type}",
+      "dims": "${case.dQ.dims}",
+      "is_runtime_pass_by_value": false,
+      "name": "sdpa_bwd::dQ",
+      "ragged_offset_multiplier": 1,
+      "strides": "${case.dQ.strides}",
+      "uid": "${case.dQ.uid}",
+      "virtual": false
+    },
+    {
+      "alignment": 16,
+      "data_type": "${case.dK.data_type}",
+      "dims": "${case.dK.dims}",
+      "is_runtime_pass_by_value": false,
+      "name": "sdpa_bwd::dK",
+      "ragged_offset_multiplier": 1,
+      "strides": "${case.dK.strides}",
+      "uid": "${case.dK.uid}",
+      "virtual": false
+    },
+    {
+      "alignment": 16,
+      "data_type": "${case.dV.data_type}",
+      "dims": "${case.dV.dims}",
+      "is_runtime_pass_by_value": false,
+      "name": "sdpa_bwd::dV",
+      "ragged_offset_multiplier": 1,
+      "strides": "${case.dV.strides}",
+      "uid": "${case.dV.uid}",
+      "virtual": false
+    },
+    {
+      "alignment": 16,
+      "data_type": "${case.Bias.data_type}",
+      "dims": "${case.Bias.dims}",
+      "is_runtime_pass_by_value": false,
+      "name": "bias",
+      "ragged_offset_multiplier": 1,
+      "strides": "${case.Bias.strides}",
+      "uid": "${case.Bias.uid}",
+      "virtual": false
+    },
+    {
+      "alignment": 16,
+      "data_type": "${case.dBias.data_type}",
+      "dims": "${case.dBias.dims}",
+      "is_runtime_pass_by_value": false,
+      "name": "sdpa_bwd::dBias",
+      "ragged_offset_multiplier": 1,
+      "strides": "${case.dBias.strides}",
+      "uid": "${case.dBias.uid}",
+      "virtual": false
+    },
+    {
+      "alignment": 16,
+      "data_type": "${case.Scale.data_type}",
+      "dims": "${case.Scale.dims}",
+      "is_runtime_pass_by_value": false,
+      "name": "attn_scale",
+      "ragged_offset_multiplier": 1,
+      "strides": "${case.Scale.strides}",
+      "uid": "${case.Scale.uid}",
+      "virtual": false,
+      "value_type": "Float32Value",
+      "value": "${case.attn_scale}"
+    },
+    {
+      "alignment": 16,
+      "data_type": "${case.SeqLenQ.data_type}",
+      "dims": "${case.SeqLenQ.dims}",
+      "is_runtime_pass_by_value": false,
+      "name": "seq_len_q",
+      "ragged_offset_multiplier": 1,
+      "strides": "${case.SeqLenQ.strides}",
+      "uid": "${case.SeqLenQ.uid}",
+      "virtual": false
+    },
+    {
+      "alignment": 16,
+      "data_type": "${case.SeqLenKv.data_type}",
+      "dims": "${case.SeqLenKv.dims}",
+      "is_runtime_pass_by_value": false,
+      "name": "seq_len_kv",
+      "ragged_offset_multiplier": 1,
+      "strides": "${case.SeqLenKv.strides}",
+      "uid": "${case.SeqLenKv.uid}",
+      "virtual": false
+    },
+    {
+      "alignment": 16,
+      "data_type": "${case.DropoutMask.data_type}",
+      "dims": "${case.DropoutMask.dims}",
+      "is_runtime_pass_by_value": false,
+      "name": "dropout_mask",
+      "ragged_offset_multiplier": 1,
+      "strides": "${case.DropoutMask.strides}",
+      "uid": "${case.DropoutMask.uid}",
+      "virtual": false
+    },
+    {
+      "alignment": 16,
+      "data_type": "${case.DropoutScale.data_type}",
+      "dims": "${case.DropoutScale.dims}",
+      "is_runtime_pass_by_value": false,
+      "name": "dropout_scale",
+      "ragged_offset_multiplier": 1,
+      "strides": "${case.DropoutScale.strides}",
+      "uid": "${case.DropoutScale.uid}",
+      "virtual": false,
+      "value_type": "Float32Value",
+      "value": "${case.dropout_scale}"
+    },
+    {
+      "alignment": 16,
+      "data_type": "${case.DropoutScaleInv.data_type}",
+      "dims": "${case.DropoutScaleInv.dims}",
+      "is_runtime_pass_by_value": false,
+      "name": "dropout_scale_inv",
+      "ragged_offset_multiplier": 1,
+      "strides": "${case.DropoutScaleInv.strides}",
+      "uid": "${case.DropoutScaleInv.uid}",
+      "virtual": false,
+      "value_type": "Float32Value",
+      "value": "${case.dropout_scale_inv}"
+    }
+  ]
+}

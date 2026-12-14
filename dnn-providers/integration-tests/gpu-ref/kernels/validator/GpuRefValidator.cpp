@@ -63,6 +63,21 @@ __device__ inline void decomposeAndComputeOffsets(long long linearIdx,
     }
 }
 
+// Strided offset of one tensor for a linear element index.
+__device__ inline long long decomposeAndComputeOffset(long long linearIdx,
+                                                      const long long* dims,
+                                                      const long long* strides,
+                                                      int ndim)
+{
+    long long offset = 0;
+    for(int d = ndim - 1; d >= 0; --d)
+    {
+        offset += (linearIdx % dims[d]) * strides[d];
+        linearIdx /= dims[d];
+    }
+    return offset;
+}
+
 // Floating-point allClose validation kernel.
 // For each element i: passes if |impl[i] - ref[i]| <= atol + rtol * |ref[i]|
 // Fails on NaN or Inf in either tensor.
@@ -223,5 +238,48 @@ extern "C" __global__ void validateRms(RmsValidatorArgs args)
                   static_cast<unsigned long long>(__double_as_longlong(maxRefMagnitude[0])));
         atomicMax(&args.accumulators->maxImplMagnitudeBits,
                   static_cast<unsigned long long>(__double_as_longlong(maxImplMagnitude[0])));
+    }
+}
+
+// Max-abs kernel: leaves max|x| over the tensor in args.maxAbsBits. A magnitude is
+// non-negative, so the integer order of its double bit pattern is the numeric order, and
+// a NaN or an Inf sorts above every finite value. A NaN or an Inf in the tensor
+// therefore makes the result non-finite. Each block reduces its slice in shared memory
+// and folds it in with one atomicMax.
+extern "C" __global__ void validateMaxAbs(MaxAbsArgs args)
+{
+    __shared__ unsigned long long maxBits[LOCAL_SIZE];
+
+    const unsigned int lid = threadIdx.x;
+    const auto idx = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+
+    unsigned long long bits = 0;
+    if(idx < args.totalElements)
+    {
+        const auto* ref = static_cast<const DATA_TYPE*>(args.reference);
+        long long refIdx = idx;
+        if(args.ndim > 0)
+        {
+            refIdx = decomposeAndComputeOffset(idx, args.dims, args.refStrides, args.ndim);
+        }
+        const double magnitude = fabs(static_cast<double>(toAccum(ref[refIdx])));
+        bits = static_cast<unsigned long long>(__double_as_longlong(magnitude));
+    }
+
+    maxBits[lid] = bits;
+    __syncthreads();
+
+    for(unsigned int stride = LOCAL_SIZE >> 1; stride > 0; stride >>= 1)
+    {
+        if(lid < stride && maxBits[lid + stride] > maxBits[lid])
+        {
+            maxBits[lid] = maxBits[lid + stride];
+        }
+        __syncthreads();
+    }
+
+    if(lid == 0)
+    {
+        atomicMax(args.maxAbsBits, maxBits[0]);
     }
 }

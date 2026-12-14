@@ -18,7 +18,7 @@ version = 1
 # -- Tolerance Overrides --
 # Override default tolerances for specific tests or groups of tests.
 # Each entry requires:
-#   filters: array of glob patterns matched against the full GTest name
+#   filters: array of glob patterns matched against the full GTest name (required unless 'when' is present)
 #   atol: absolute tolerance
 #   rtol: relative tolerance
 #
@@ -138,3 +138,74 @@ filters = [
     "full_SdpaFwdPlan_AmaxO_Dq_Dk_Dv.bf16_c536156446281786",
 ]
 reason = "ALMIOPEN-3132: no reference accepts a Q, K or V descale on non-fp8 inputs, so the result cannot be checked"
+
+# -- Model runner --
+[[tolerance_overrides]]
+ticket = "greenfield-spike-findings.md#F2"
+op = "sdpa_bwd"
+reason = "an unscaled bf16 SDPA backward needs the test plan's class U tolerance; the runner's default SDPA tolerance is too tight"
+when = { dtype_io = "bf16", scale_source = "unset" }
+atol = 2.5e-2
+rtol = 1.6e-2
+
+[[tolerance_overrides]]
+ticket = "ALMIOPEN-3046"
+op = "sdpa_bwd"
+reason = "on gfx942 the fp16 backward of this engine has a median error above twice the reference's error, so no dynamic constant is fitted to it; fixed tolerance with rtol 1.95e-3 (2 * 2^-10 rounded) and, per gradient, the smallest two-digit atol above the largest need measured at rtol 2 * 2^-10 (dQ 6.58e-3, dK 3.38e-3, dV 7.31e-3)"
+archs = ["gfx942"]
+when = { dtype_io = "fp16" }
+tensors = ["sdpa_bwd::dQ"]
+atol = 6.6e-3
+rtol = 1.95e-3
+
+[[tolerance_overrides]]
+ticket = "ALMIOPEN-3046"
+op = "sdpa_bwd"
+reason = "on gfx942 the fp16 backward of this engine has a median error above twice the reference's error, so no dynamic constant is fitted to it; fixed tolerance with rtol 1.95e-3 (2 * 2^-10 rounded) and, per gradient, the smallest two-digit atol above the largest need measured at rtol 2 * 2^-10 (dQ 6.58e-3, dK 3.38e-3, dV 7.31e-3)"
+archs = ["gfx942"]
+when = { dtype_io = "fp16" }
+tensors = ["sdpa_bwd::dK"]
+atol = 3.4e-3
+rtol = 1.95e-3
+
+[[tolerance_overrides]]
+ticket = "ALMIOPEN-3046"
+op = "sdpa_bwd"
+reason = "on gfx942 the fp16 backward of this engine has a median error above twice the reference's error, so no dynamic constant is fitted to it; fixed tolerance with rtol 1.95e-3 (2 * 2^-10 rounded) and, per gradient, the smallest two-digit atol above the largest need measured at rtol 2 * 2^-10 (dQ 6.58e-3, dK 3.38e-3, dV 7.31e-3)"
+archs = ["gfx942"]
+when = { dtype_io = "fp16" }
+tensors = ["sdpa_bwd::dV"]
+atol = 7.4e-3
+rtol = 1.95e-3
+
+[[defect_skips]]
+ticket = "greenfield-spike-findings.md#F11"
+op = "sdpa_bwd"
+cause = "engine"
+reason = "on gfx950 the head-dim 96 backward leaves NaN in some dK results. The kernel is not named, so the skip is provisional"
+archs = ["gfx950"]
+when = { head_dim_qk = "d96" }
+
+[[defect_skips]]
+ticket = "greenfield-spike-findings.md#F16"
+op = "sdpa_bwd"
+cause = "engine"
+reason = "with 17 key rows and 1500 or more query rows, bf16 dK and dV differ from the reference by 1 to 2 bf16 steps near 2, above the default SDPA tolerance"
+archs = ["gfx942", "gfx950"]
+when = { dtype_io = "bf16", seq_q_vs_seq_kv = "kv_short" }
+
+[[defect_skips]]
+ticket = "greenfield-spike-findings.md#F18"
+op = "sdpa_bwd"
+cause = "engine"
+reason = "a batch of 512 with one query row and one key row stops the process with a GPU memory fault in the dqdkdv kernel. The trigger is not isolated, so the skip is provisional"
+archs = ["gfx942"]
+when = { seq_q = "one", seq_kv = "one", batch_size = "b512" }
+
+[[defect_skips]]
+ticket = "greenfield-spike-findings.md#F20"
+op = "sdpa_bwd"
+cause = "engine"
+reason = "on gfx950 a batch of 256 or more with K stored sequence-outermost gave wrong dK. The trigger is not isolated, so the skip is provisional"
+archs = ["gfx950"]
+when = { dim_order_k = "other_permutation", batch_size = ["b256", "b512"] }

@@ -9,9 +9,10 @@ Every output tensor of a bundle is compared element by element with its oracle
 
 One element outside the band fails the tensor. This document says where
 `atol` and `rtol` come from, and explains the dynamic tolerance that grades
-half, bfloat16 and float convolution outputs: forward, backward data (dgrad)
-and backward weights (wrw). That tolerance is a statistical acceptance band,
-not a bound: see "What kind of tolerance this is".
+half, bfloat16 and float convolution outputs (forward, backward data (dgrad) and backward
+weights (wrw)) and the one that grades half, bfloat16 and float SDPA-backward outputs. The
+convolution tolerance is a statistical acceptance band, not a bound: see "What kind of
+tolerance this is".
 
 ## Where the numbers come from
 
@@ -21,8 +22,9 @@ applies:
 | Source | Applies to | Where |
 |---|---|---|
 | A `[[validator_overrides]]` entry | The tensors its glob names | The engine's TOML (see [File Formats](file-formats.md)) |
-| A `[[tolerance_overrides]]` entry | The tests its glob names | The engine's TOML |
+| A `[[tolerance_overrides]]` entry | The tests its glob names; the model runner also its `when` settings and, with a non-empty `tensors`, only the output tensors it names | The engine's TOML |
 | The convolution dynamic tolerance | half, bfloat16 and float outputs of a graph with one `ConvolutionFwd`, `ConvolutionBwd` or `ConvolutionWrw` node that accumulates in float, whose pointwise nodes and intermediates are half, bfloat16, float or double | `src/harness/tolerance/ConvDynamicTolerance.hpp` |
+| The SDPA-backward dynamic tolerance | half, bfloat16 and float dQ, dK, dV and dBias outputs of a graph with one SDPA backward node | `src/harness/tolerance/SdpaBwdDynamicTolerance.hpp` |
 | The per-op default | Everything else; the loosest node of the graph wins, and the same value is used for `atol` and `rtol` | `TestTolerances.hpp` through `src/harness/tolerance/ToleranceResolver.hpp` |
 
 TOML overrides describe how far one engine may drift. They are never applied
@@ -277,12 +279,17 @@ and `[conv_wrw_tolerance.<type>]`, with `<type>` one of `float`, `half` and
 `gfx90a:sramecc+:xnack-`), and replaces the type table whole on them: a
 key it leaves unset is the SDK's value, not the type table's. Another type or
 key, a top-level table other than `[meta]`, `[[tolerance_overrides]]`,
-`[[validator_overrides]]`, `[[test_skips]]` and the three above, and two arch
-tables that match one device are errors (see [File Formats](file-formats.md)). An arch name is
-not checked against a list: a misspelt one loads without error and never matches, so the type
-table applies; check the name against the device's `gcnArchName`.
-Only the bundle harness reads the tables. A `[[tolerance_overrides]]` entry that
-matches a test still replaces the dynamic tolerance whole.
+`[[validator_overrides]]`, `[[test_skips]]`, the three above,
+`[sdpa_bwd_tolerance]`, `[model_runner]` and `[[defect_skips]]`, and two arch
+tables that match one device are errors (see [File Formats](file-formats.md)).
+An arch name is not checked against a list: a misspelt one loads without error
+and never matches, so the type table applies; check the name against the
+device's `gcnArchName`. The bundle harness and the model runner read the
+tables. The bundle harness matches the raw `gcnArchName` of the device; the
+model runner matches the name up to the first `:`, so a name that needs the
+part after it (`sramecc+`) matches only in the bundle harness. A
+`[[tolerance_overrides]]` entry that matches a test still replaces the dynamic
+tolerance whole.
 
 An engine value replaces the SDK's, also where it is lower (a table that sets
 `lambda` to 0 for backward-data float drops the SDK's 1). It is priced on
@@ -1673,3 +1680,90 @@ documented instead. A
 errs more than the model describes, or that is wrong. Find the solver and the
 element that failed before you add one, and name the ticket that tracks the
 accuracy in its comment, as for any override.
+
+## The SDPA-backward dynamic tolerance
+
+The bundle harness and the model runner grade the dQ, dK, dV and dBias outputs
+of an SDPA backward graph with a band that follows the size of the output. For
+each element `i` of one output tensor, with `M` the largest `|ref|` of the whole
+reference tensor of that output:
+
+```text
+|impl_i - ref_i| <= atol + rtol * |ref_i|
+rtol = 2 * eps
+atol = max(lambda * eps * M, floor)
+```
+
+`eps` is the machine epsilon of the output tensor's own type: 2^-10 for half,
+2^-7 for bfloat16 and 2^-23 for float. `lambda` depends on the gradient (dQ, dK,
+dV or dBias) and on the type. `floor` depends on the type. There is no
+threshold: the `max` form makes `atol` grow with `M`, and it never decreases
+when `M` grows. Each output uses the constants of its own type, so a graph with
+a half dQ and a float dK grades each with its own row.
+
+`M` comes from the reference output, never from the engine output. The harness
+reads it only for an output that none of the cases below excludes.
+
+The library table holds these numbers:
+
+| Type | `lambda` dQ | `lambda` dK | `lambda` dV | `lambda` dBias | `floor` |
+|---|---|---|---|---|---|
+| bfloat16 | 0.64 | 0.56 | 0.516 | 0.238 | 1.75e-06 |
+| half | 0.599 | 0.553 | 0.526 | 0.279 | 2.4e-05 |
+| float | 73.7 | 107 | 82.1 | 6.02 | 1.77e-05 |
+
+An output keeps the flat default (1e-2 for half and bfloat16, 1e-5 for float;
+see the per-op default in "Where the numbers come from") when any of these
+holds:
+
+- The graph is not exactly one SDPA backward node.
+- The output is not dQ, dK, dV or dBias, or its type is not half, bfloat16 or
+  float.
+- The output is ragged or has live rows.
+- Two outputs share a label.
+- The reference output holds a NaN or an infinity.
+- `atol` does not fit a float.
+
+A `[[tolerance_overrides]]` entry that matches an output replaces the dynamic
+band whole: its fixed `atol` and `rtol` grade the output. Of the sources in
+"Where the numbers come from", the order is: a matching
+`[[tolerance_overrides]]` entry, the dynamic band, the flat default.
+
+### The SDPA-backward constants of an engine
+
+An engine whose outputs need other constants sets them in its TOML, next to
+`[[tolerance_overrides]]`:
+
+```toml
+[sdpa_bwd_tolerance.fp16]
+lambda_dq = 1.0
+floor = 3e-5
+
+[sdpa_bwd_tolerance.fp16.gfx950]
+lambda_dk = 0.8
+```
+
+The table is per output type: `bf16`, `fp16` or `fp32`. A type that is not one
+of these is a load error. The keys are `lambda_dq`, `lambda_dk`, `lambda_dv`,
+`lambda_dbias` and `floor`. Each key is optional, and a key that is not set
+keeps the number of the library table. A `lambda` is a finite number that is
+not negative (0 is allowed). `floor` is a finite number above zero. Another
+key, a value that is not a number, or a value out of range is a load error.
+
+A sub-table `[sdpa_bwd_tolerance.<type>.<arch>]` sets the same keys, and no
+others, for the devices whose architecture name contains `<arch>`. The merge
+goes key by key: the library table first, then the keys of
+`[sdpa_bwd_tolerance.<type>]`, then the keys of each matching sub-table. Of the
+matching sub-tables, the one with the longest name wins for each key; of equal
+length, the later name in name order wins. A sub-table name without `:` (for
+example `gfx942`) matches in both graders. The bundle harness matches the full
+name of the device (`gfx942:sramecc+:xnack-`), and the model runner matches the
+name up to the first `:` (`gfx942`).
+
+This table follows its own architecture rule, not that of the
+`[conv_fwd_tolerance]`, `[conv_dgrad_tolerance]` and `[conv_wrw_tolerance]`
+tables ("SDK defaults and an engine's allowance"): there an architecture table
+replaces the output type's table whole, nested architecture names are load
+errors, and the output types are named `half`, `bfloat16` and `float`. Here a
+sub-table overlays only the keys it gives, nested names are allowed, and the
+output types are named `fp16`, `bf16` and `fp32`.

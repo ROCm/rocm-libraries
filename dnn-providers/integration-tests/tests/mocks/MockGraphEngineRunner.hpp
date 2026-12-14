@@ -38,6 +38,11 @@ public:
                  VariantPack& variantPack),
                 (override));
 
+    MOCK_METHOD(EngineOpResult,
+                executeBuilt,
+                (GraphSession & session, VariantPack& variantPack),
+                (override));
+
     MOCK_METHOD(hipdnn_frontend::AutotuneResult,
                 benchmark,
                 (GraphSession & session,

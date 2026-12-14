@@ -1,0 +1,65 @@
+{
+  "compute_data_type": "float",
+  "intermediate_data_type": "float",
+  "io_data_type": "${case.io_data_type}",
+  "is_override_shape_enabled": false,
+  "min_required_engine_api_version": {
+    "major": 1,
+    "minor": 0,
+    "patch": 0
+  },
+  "name": "",
+  "nodes": [
+    {
+      "compute_data_type": "float",
+      "inputs": {
+        "w_tensor_uid": "${case.Wt.uid}",
+        "x_tensor_uid": "${case.X.uid}"
+      },
+      "name": "conv_fwd",
+      "outputs": {
+        "y_tensor_uid": "${case.Y.uid}"
+      },
+      "parameters": {
+        "conv_mode": "CROSS_CORRELATION",
+        "dilation": "${case.dilation}",
+        "post_padding": "${case.post_padding}",
+        "pre_padding": "${case.pre_padding}",
+        "stride": "${case.stride}"
+      },
+      "type": "ConvolutionFwdAttributes"
+    }
+  ],
+  "tensors": [
+    {
+      "alignment": 16,
+      "data_type": "${case.Y.data_type}",
+      "dims": "${case.Y.dims}",
+      "is_runtime_pass_by_value": false,
+      "name": "y",
+      "strides": "${case.Y.strides}",
+      "uid": "${case.Y.uid}",
+      "virtual": false
+    },
+    {
+      "alignment": 16,
+      "data_type": "${case.Wt.data_type}",
+      "dims": "${case.Wt.dims}",
+      "is_runtime_pass_by_value": false,
+      "name": "w",
+      "strides": "${case.Wt.strides}",
+      "uid": "${case.Wt.uid}",
+      "virtual": false
+    },
+    {
+      "alignment": 16,
+      "data_type": "${case.X.data_type}",
+      "dims": "${case.X.dims}",
+      "is_runtime_pass_by_value": false,
+      "name": "x",
+      "strides": "${case.X.strides}",
+      "uid": "${case.X.uid}",
+      "virtual": false
+    }
+  ]
+}

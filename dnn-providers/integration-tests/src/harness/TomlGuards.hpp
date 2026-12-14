@@ -6,17 +6,52 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 #include <gtest/gtest.h>
 
+#include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_plugin_sdk/PluginLogging.hpp>
 
 #include "harness/CurrentTestName.hpp"
 #include "harness/TestConfig.hpp"
 #include "harness/bundle/OutputComparison.hpp"
+#include "harness/tolerance/SdpaBwdDynamicTolerance.hpp"
 
 namespace hipdnn_integration_tests
 {
+
+// The [sdpa_bwd_tolerance] constants of `settings` for an output of `outputType` on the device
+// `arch`. The output's own type selects the section: half is "fp16", bfloat16 is "bf16" and
+// float is "fp32". Every field is empty for no settings, another type or no entry.
+inline tolerance::SdpaBwdTypeOverride
+    findTomlSdpaBwdOverride(const TestSettings* settings,
+                            hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
+                            std::string_view arch)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::DataType;
+    if(settings == nullptr)
+    {
+        return {};
+    }
+    std::string_view typeName;
+    switch(outputType)
+    {
+    case DataType::BFLOAT16:
+        typeName = "bf16";
+        break;
+    case DataType::HALF:
+        typeName = "fp16";
+        break;
+    case DataType::FLOAT:
+        typeName = "fp32";
+        break;
+    default:
+        return {};
+    }
+    const auto found = settings->sdpaBwdToleranceOverride(typeName, arch);
+    return {found.lambdaDq, found.lambdaDk, found.lambdaDv, found.lambdaDbias, found.floorAtol};
+}
 
 // The [[tolerance_overrides]] entry of `settings` that matches `testName`; nullopt for no
 // settings, an empty name, or no matching entry.

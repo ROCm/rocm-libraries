@@ -46,9 +46,9 @@
 #
 #   ``INSTALL_SUBDIR``
 #     Optional. When provided, also stage an install-tree ``add_test()``
-#     entry so this test appears in the installed ``CTestTestfile.cmake``
-#     produced by ``install_provider_ctest_files(<subdir>)``. The value
-#     must match the subdir passed to that helper. The test config TOML
+#     entry in ``EXTERNAL_TEST_INSTALL_STAGING_<subdir>``, which the
+#     provider appends to the ``CTestTestfile.cmake`` that it installs to
+#     ``bin/<subdir>``. The value must match that subdir. The test config TOML
 #     (if any) is installed alongside the CTestTestfile so it resolves
 #     relative to ctest's working directory.
 #
@@ -497,8 +497,8 @@ function(add_external_integration_test_target)
         endif()
     endif()
 
-    # Stage an install-tree add_test() snippet so install_provider_ctest_files
-    # can include this test in the installed CTestTestfile.cmake. Required for
+    # Stage an install-tree add_test() snippet so the provider can include
+    # this test in its installed CTestTestfile.cmake. Required for
     # CI flows that invoke ctest from the install tree (e.g. TheRock).
     _stage_external_integration_install_test()
     _add_benchmark_reference_smoke()

@@ -53,6 +53,19 @@ struct RmsValidatorArgs
     long long dims[8];
     int ndim;
 };
+
+// Arguments of the max-abs kernel. maxAbsBits holds the bit pattern of the largest
+// |element| as a double, zero-initialised by the host. Same layout contract as
+// ValidatorArgs: ndim == 0 is packed.
+struct MaxAbsArgs
+{
+    const void* reference;
+    unsigned long long* maxAbsBits;
+    long long totalElements;
+    long long refStrides[8];
+    long long dims[8];
+    int ndim;
+};
 // NOLINTEND(misc-non-private-member-variables-in-classes,
 //           readability-identifier-naming,
 //           modernize-avoid-c-arrays)

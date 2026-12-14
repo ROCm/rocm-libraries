@@ -8,7 +8,7 @@ version = 1
 
 # -- Tolerance Overrides --
 # Each entry requires:
-#   filters: array of glob patterns matched against the full GTest name
+#   filters: array of glob patterns matched against the full GTest name (required unless 'when' is present)
 #   atol: absolute tolerance
 #   rtol: relative tolerance
 #
@@ -134,3 +134,36 @@ rtol = 1.6e-2
 archs = ["gfx90a"]
 filters = ["full_SdpaBackward_Default.x06_b1h1k1v1_64x65536_d128_fp16_none_dom128to128_told"]
 reason = "gfx90a MFMA flushes fp16 subnormal operands: P is about 1.5e-5 (below 2^-14) for this shape, so dV is 0"
+
+# -- Model runner --
+[[tolerance_overrides]]
+ticket = "greenfield-spike-findings.md#F2"
+op = "sdpa_bwd"
+reason = "an unscaled bf16 SDPA backward needs this engine's class U tolerance; the runner's default SDPA tolerance is too tight. Measured on the split engine; not measured on gfx942 for the merged engine (it is gfx950-only)"
+when = { dtype_io = "bf16", scale_source = "unset" }
+atol = 4e-2
+rtol = 1.6e-2
+
+[[tolerance_overrides]]
+ticket = "greenfield-spike-findings.md#F2"
+op = "sdpa_bwd"
+reason = "a bf16 SDPA backward with head dim 256 and a positive scale other than 1/sqrt(d) is class U as well; the runner's default SDPA tolerance is too tight. Measured on the split engine; not measured on gfx942 for the merged engine (it is gfx950-only)"
+when = { dtype_io = "bf16", head_dim_qk = "d256", scale_value = "other_positive" }
+atol = 4e-2
+rtol = 1.6e-2
+
+[[tolerance_overrides]]
+ticket = "greenfield-spike-findings.md#F15"
+op = "sdpa_bwd"
+reason = "an unscaled fp32 SDPA backward differs from the reference by up to 1.9e-5, above the fp32 tolerance of 1e-5, so these cases use atol 5e-5 (measured on a thin basis: the quick and standard tiers only). Measured on the split engine; not measured on gfx942 for the merged engine (it is gfx950-only)"
+when = { dtype_io = "fp32", scale_source = "unset" }
+atol = 5e-5
+rtol = 1e-5
+
+[[defect_skips]]
+ticket = "greenfield-spike-findings.md#F19"
+op = "sdpa_bwd"
+cause = "engine"
+reason = "a causal bf16 SDPA backward with 32 or more query heads per key head gives dV values up to 3 bf16 steps from the reference, above the default SDPA tolerance"
+archs = ["gfx942", "gfx950"]
+when = { dtype_io = "bf16", k_head_sharing = ["gqa_r32", "gqa_r48", "gqa_r64"], causal_mask = "present" }

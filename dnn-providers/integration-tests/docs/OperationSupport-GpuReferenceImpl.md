@@ -376,7 +376,13 @@ oracle:
 | `createGpuRmsValidator` | `GpuFpReferenceRmsValidation<T>` (relative RMS error, on the device) | FP32, FP16, BFP16, FP64 |
 
 Unsupported datatypes throw. `[[validator_overrides]]` of type `allclose_matching_infinities` have only a
-host validator.
+host validator. The bundle and model-runner comparison works as follows at the device site. A default
+allclose output of a datatype with no device validator (BOOLEAN, FP8) goes straight to the host. A
+default allclose output of a datatype with a device validator (the table above), or a
+matching-infinities output of a floating-point one, that fails on the device is graded again on the
+host, which compares integers exactly. A relative-RMS output is not graded again: the device result
+stands. Direct use of the factory, and the C++ graph tests, do not fall back
+to the host.
 
 ## CPU and GPU Coverage Comparison
 
