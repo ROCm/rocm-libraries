@@ -20,6 +20,11 @@
 //
 // With rocjitsu's race plugin writing to file sinks under RJ_SINK_DIR, each case
 // also requires exactly one dispatch of the solution's kernel and no race reports.
+// A grouped case runs twice, reading its per-GEMM arguments first from
+// hipBLASLt's internal layout and then from device UserArguments
+// (hipblaslt_ext::GroupedGemm::run with a device pointer). The two runs take
+// different argument-loading paths in the kernel, and each run is checked
+// separately.
 
 #include "solution_index_case.hpp"
 
@@ -358,9 +363,21 @@ namespace
             GTEST_SKIP() << unsupported->reason;
 
         RaceLog log;
-        testing_matmul(*std::get<std::shared_ptr<Arguments const>>(c.plan));
+        auto const& arg = *std::get<std::shared_ptr<Arguments const>>(c.plan);
+        testing_matmul(arg);
         if(!IsSkipped())
             log.check(c.kernel);
+
+        if(arg.grouped_gemm > 0 && !HasFailure() && !IsSkipped())
+        {
+            SCOPED_TRACE("device UserArguments");
+            Arguments userArgs     = arg;
+            userArgs.use_user_args = true;
+            RaceLog userArgsLog;
+            testing_matmul(userArgs);
+            if(!IsSkipped())
+                userArgsLog.check(c.kernel);
+        }
     }
 
     INSTANTIATE_TEST_SUITE_P(Library,
