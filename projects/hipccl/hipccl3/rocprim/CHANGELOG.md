@@ -12,6 +12,10 @@ Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projec
 
 * Temporary storage size now includes padding so its pointers are aligned.
 
+### Optimizations
+
+* Reduced branching in `device_search` and `device_find_end`.
+
 ### Resolved issues
 
 * Fixed an issue that was preventing the use of trivially copyable data types with no default constructor in device merge sort and device merge.
@@ -131,10 +135,9 @@ Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projec
 
 * Added a parallel `device_topk`, which finds the largest/smallest K elements from an input array of keys.
 
-### Optimized
+### Optimizations
 
 * Improved performance for the fallback path of lookback scan where the flag can't be fit into the same atomic load/store.
-* Reduced branching in `device_search` and `device_find_end`.
 
 ### Changed
 
