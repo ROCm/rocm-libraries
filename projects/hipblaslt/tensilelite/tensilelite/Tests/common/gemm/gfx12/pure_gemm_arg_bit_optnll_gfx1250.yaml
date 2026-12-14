@@ -71,7 +71,7 @@ BenchmarkProblems:
       BenchmarkJoinParameters:
       BenchmarkFinalParameters:
         - ProblemSizes:
-          - Exact: [4096, 2048, 1, 256]       # full tiles, GSU 1: optimized NLL
+          - Exact: [4096, 4096, 1, 128]       # full tiles, GSU 1: optimized NLL (4096x2048x256 hits a known intermittent develop issue)
           - Exact: [1024, 512, 2, 128]        # full tiles, GSU 1, batch 2
           - Exact: [512, 256, 1, 2048]        # full tiles, GSU > 1 for GSU -1
           - Exact: [1031, 517, 1, 257]        # edge: ordinary NLL

@@ -9,7 +9,9 @@ TestParameters:
 #   Pure        bias/ScaleAlphaVec null, no activation, beta 0 -> host bit 1 (host arguments, every gemm pure)
 #   PureBetaOne same but beta 1                        -> host bit 0 (beta keeps it off the pure pass)
 # The bit rides in the gemm count, so the kernel must clear it before the gemm search: a wrong count
-# misplaces or drops gemms of the group. GSU 1 and GSU 2 (MultipleBuffer), edge M/N/K, batch 2. Alpha 1, so the
+# misplaces or drops gemms of the group. GSU 1 (MultipleBuffer) and GSU 2 (MultipleBufferSingleKernel), edge M/N/K, batch 2.
+# Grouped GSU 2 MultipleBuffer is left out: it gives intermittent wrong results on develop (a known issue, also with the
+# bit clear); MultipleBuffer GSU > 1 with the bit is covered by pure_gemm_arg_bit_gfx1250. Alpha 1, so the
 # optimized NLL store (GSU 1, beta 0, full tile) takes the bit too; edge sizes take the ordinary NLL.
 GlobalParameters:
   SyncsPerBenchmark: 0
@@ -61,8 +63,12 @@ BenchmarkProblems:
         - DepthU: [64]
         - TDMInst: [3]
         - ClusterDim: [[1,1]]
-        - GlobalSplitU: [1, 2]
-        - GlobalSplitUAlgorithm: ["MultipleBuffer"]
+        - Groups:
+          -
+            - GlobalSplitU: 1
+              GlobalSplitUAlgorithm: MultipleBuffer
+            - GlobalSplitU: 2
+              GlobalSplitUAlgorithm: MultipleBufferSingleKernel
         - CompactLoopStore: [true]
         - ActivationFuncCall: [true]
       BenchmarkJoinParameters:

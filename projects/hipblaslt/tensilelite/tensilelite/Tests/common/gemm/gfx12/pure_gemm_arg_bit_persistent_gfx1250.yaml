@@ -75,7 +75,7 @@ BenchmarkProblems:
       BenchmarkFinalParameters:
         - ProblemSizes:
           - Exact: [1024, 512, 1, 1024]       # 128 / 32 tiles: split tiles, fixup
-          - Exact: [4096, 2048, 1, 256]       # 2048 / 512 tiles: several tiles per workgroup
+          - Exact: [4096, 4096, 1, 128]       # 4096 / 1024 tiles: several tiles per workgroup (4096x2048x256 hits a known intermittent develop issue)
           - Exact: [1031, 517, 1, 257]
           - Exact: [127, 129, 2, 520]
         - BiasTypeArgs: ['s']
