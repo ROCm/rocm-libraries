@@ -1011,23 +1011,25 @@ class LocalReadMFMA(LocalRead):
             #       UnrollStride = MT * mxUnit  (M-blocks interleaved on K)
             #   - NoSwizzle (canonical): LDS layout follows UnrollMajorLDS<tc>,
             #     which is mirrored from UnrollMajorLDS<A/B> = not TLU<A/B>:
-            #       UMLDS=1 (K-major LDS):  addr(m,k) = k + m*(_DepthU_MXS + LdsPad)
-            #         tileStride   = _DepthU_MXS + LdsPad
+            #       UMLDS=1 (K-major LDS):  addr(m,k) = k + m*row(_DepthU_MXS)
+            #         tileStride   = row(_DepthU_MXS)
             #         UnrollStride = mxUnit
-            #       UMLDS=0 (M-major LDS):  addr(m,k) = m + k*(MT + LdsPad)
+            #       UMLDS=0 (M-major LDS):  addr(m,k) = m + k*row(MT)
             #         tileStride   = 1
-            #         UnrollStride = MT + LdsPad
+            #         UnrollStride = row(MT)
+            # The scale image is one region, so the row is the full extent plus pad.
             mxScaleFormat = kernel.get("MXScaleFormat", "NoSwizzle")
             isMxSwizzled  = mxScaleFormat in ("InMemorySwizzle", "HostPreSwizzle")
             if isMxSwizzled:
                 tileStride = mxUnit
                 UnrollStride = kernel["MacroTile%s" % tP["tensorChar"]] * mxUnit
             elif kernel["UnrollMajorLDS%s" % tP["tensorChar"]]:
-                tileStride = kernel["_DepthU%s" % tc] + LdsPad
+                tileStride = region_row_elems(kernel["_DepthU%s" % tc], LdsPad, True, 1)
                 UnrollStride = mxUnit
             else:
                 tileStride = 1
-                UnrollStride = kernel["MacroTile%s" % tP["tensorChar"]] + LdsPad
+                UnrollStride = region_row_elems(
+                    kernel["MacroTile%s" % tP["tensorChar"]], LdsPad, False, 1)
 
         enableLDSTr = tP["enableLDSTr"]
         matrixInstT = kernel["MatrixInstM"] if (tile01 == 0) else kernel["MatrixInstN"]
