@@ -648,6 +648,10 @@ def summarize(
         Tuple[pd.DataFrame, pd.DataFrame]: DataFrames with summarized and unique GEMM operations, filtered by threshold
             if specified.
 
+    Raises:
+        RuntimeError: If the benchmark did not produce a result for every
+            GEMM, for example because a device hung.
+
     Note:
         - When keep_thr > 0: runs benchmarks and filters by contribution percentage.
         - Creates CSV files with performance analysis and unique GEMM list.
@@ -694,6 +698,15 @@ def summarize(
                 hipblaslt_path, log_file, output_file,
                 custom_lib_dir=custom_lib_dir,
                 devices=devices, cache=cache, bench_freq=bench_freq,
+            )
+
+        # The summary ranks every GEMM by its share of the total time, so it
+        # cannot be built from part of the workload.
+        retry_file = bench.incomplete_file(output_file)
+        if retry_file.is_file():
+            raise RuntimeError(
+                f"Benchmark of '{log_file}' is incomplete, so the workload was not summarized. "
+                f"The GEMMs without a result are in '{retry_file}'"
             )
 
         # add lib_source column

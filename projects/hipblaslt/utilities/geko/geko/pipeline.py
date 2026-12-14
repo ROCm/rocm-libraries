@@ -101,7 +101,10 @@ def run_bench(
             Defaults to True.
 
     Returns:
-        0 on success; 1 if hipBLASLt or workload path is missing (logged).
+        0 on success; 1 if hipBLASLt or workload path is missing, or if some
+        GEMMs could not be benchmarked (both logged). In the second case the
+        results that were produced are still saved, and the GEMMs without a
+        result are in bench.incomplete_file(<output_dir>/<workload>.out).
     """
     hip_path = Path(hipblaslt_path)
     log_path = Path(workload_path)
@@ -163,6 +166,14 @@ def run_bench(
     csv_path = out / f"{log_path.stem}.csv"
     df.to_csv(csv_path, index=False)
     logger.info(f"Benchmark results saved to '{csv_path}'")
+
+    retry_file = bench.incomplete_file(bench_out)
+    if retry_file.is_file():
+        logger.error(
+            f"Benchmark is incomplete: '{csv_path}' has no results for the GEMMs in '{retry_file}'. "
+            "Benchmark that file to retry them"
+        )
+        return 1
     return 0
 
 

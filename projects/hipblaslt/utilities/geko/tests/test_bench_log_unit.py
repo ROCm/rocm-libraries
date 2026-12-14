@@ -475,6 +475,29 @@ def test_summarize_keep_thr_positive_uses_bench_run_path(monkeypatch: pytest.Mon
     assert called["bench_freq"] is True
 
 
+def test_summarize_refuses_an_incomplete_benchmark(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    hip = tmp_path / "hip"
+    (hip / "build/release/device-library").mkdir(parents=True)
+    workload = tmp_path / "w.yaml"
+    workload.write_text("[]\n")
+    out_dir = tmp_path / "o"
+
+    monkeypatch.setattr(blog, "parse", lambda *_a, **_k: [_row(call_count=2), _row(call_count=3)])
+    monkeypatch.setattr(blog, "update", lambda data, **_k: (data,))
+    monkeypatch.setattr(blog, "dump", lambda _data, p: Path(p).write_text("[]\n"))
+
+    def _run(_hip, _bench_file, output_file, **_k):
+        # What bench.run leaves behind when a device hung part way through.
+        blog.bench.incomplete_file(output_file).write_text("[]\n")
+        return pd.DataFrame([{"us": 2.0}])
+
+    monkeypatch.setattr(blog.bench, "run", _run)
+
+    with pytest.raises(RuntimeError, match="is incomplete"):
+        blog.summarize(hip, workload, output_dir=out_dir, keep_thr=0.01, use_standard_benchmark=False, devices=[0, 1])
+    assert not (out_dir / "summary.csv").exists(), "no summary may be written from part of the workload"
+
+
 def test_summarize_device_alias_overrides_devices(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     hip = tmp_path / "hip"
     hip.mkdir()
