@@ -75,8 +75,12 @@ class ScalarEncodingOracleTests(unittest.TestCase):
             finite = np.array(
                 [finite_binary_value(fmt, i) for i in range(fmt.maximum_finite_raw + 1)]
             )
+            if fmt.finite_overflow_raw == fmt.infinity_raw:
+                # The next power of two sets the overflow threshold. For FP16,
+                # 65504 and 65536 have midpoint 65520, which rounds to infinity.
+                finite = np.append(finite, finite[-1] + (finite[-1] - finite[-2]))
+            lower = np.arange(len(finite) - 1, dtype=np.uint16)
             midpoint = ((finite[:-1] + finite[1:]) / 2).astype(np.float32)
-            lower = np.arange(fmt.maximum_finite_raw, dtype=np.uint16)
             for values, expected in (
                 (np.nextafter(midpoint, -np.float32(np.inf)), lower),
                 (midpoint, lower + (lower % 2)),
@@ -156,11 +160,6 @@ class ScalarEncodingOracleTests(unittest.TestCase):
 
             with self.subTest(format=format_spec.name):
                 self.assertEqual(encode_codes(format_spec, values), expected)
-                if not format_spec.signed:
-                    for invalid in (-1.0, -np.inf):
-                        with self.subTest(format=format_spec.name, invalid=invalid):
-                            with self.assertRaises(RuntimeError):
-                                encode_codes(format_spec, [invalid])
 
         e8m0 = hv.copy_from_numpy_converted(
             np.asarray(
@@ -177,14 +176,14 @@ class ScalarEncodingOracleTests(unittest.TestCase):
             CAST,
         )
         self.assertEqual(e8m0.storage, bytes([0xFE, 0xFE, 0xFE, 0xFF, 0xFF]))
-        for invalid in (-1.0, -np.inf):
-            with self.subTest(format="e8m0", invalid=invalid):
-                with self.assertRaises(RuntimeError):
-                    hv.copy_from_numpy_converted(
-                        np.asarray([invalid], dtype=np.float32),
-                        hv.ScalarType.E8M0,
-                        CAST,
-                    )
+
+    def test_unsigned_scales_reject_negative_inputs(self):
+        for scalar_type in (hv.ScalarType.E4M3, hv.ScalarType.E5M3, hv.ScalarType.E8M0):
+            for invalid in (-1.0, -np.inf):
+                values = np.array([invalid], dtype=np.float32)
+                with self.subTest(format=scalar_type, value=invalid):
+                    with self.assertRaisesRegex(RuntimeError, "negative values"):
+                        hv.copy_from_numpy_converted(values, scalar_type, CAST)
 
     def test_subbyte_codes_pack_across_byte_boundaries(self):
         for format_spec in PACKED_FORMATS:
