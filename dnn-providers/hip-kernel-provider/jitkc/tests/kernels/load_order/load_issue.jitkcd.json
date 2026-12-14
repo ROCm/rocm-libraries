@@ -1,0 +1,86 @@
+{
+  "schema": "jitkc.descriptor/v0",
+  "name": "load_issue",
+  "kernel": "load_issue.jitkc",
+  "doc": "Test kernel: a loop trip loads a row of x, then rows of y; the x row is consumed only under a branch. With pin 2 (default) an empty asm statement that takes x's base as an operand and clobbers memory keeps the x load issued ahead of the y loads, so the branch waits for it alone. pin 0 (nothing) and pin 1 (a memory clobber without the operand: x is noalias, so the statement is known not to touch it) let LLVM move the load into the branch, behind the y loads, and the branch waits vmcnt(0); so does fence 1 (std.sched.fence, a scheduling barrier only).",
+  "params": [
+    {
+      "name": "x",
+      "type": "ptr<f32,global>",
+      "noalias": true,
+      "readonly": true,
+      "doc": "the row consumed under the branch"
+    },
+    {
+      "name": "y",
+      "type": "ptr<f32,global>",
+      "noalias": true,
+      "readonly": true,
+      "doc": "the rows consumed after it"
+    },
+    {
+      "name": "z",
+      "type": "ptr<f32,global>",
+      "noalias": true,
+      "writeonly": true,
+      "doc": "the branch's output"
+    },
+    {
+      "name": "out",
+      "type": "ptr<f32,global>",
+      "noalias": true,
+      "writeonly": true,
+      "doc": "the sums"
+    },
+    {
+      "name": "n",
+      "type": "i32",
+      "facts": [
+        "n >= 1"
+      ],
+      "doc": "loop trips"
+    }
+  ],
+  "knobs": [
+    {
+      "name": "pin",
+      "type": "int",
+      "values": [
+        0,
+        1,
+        2
+      ],
+      "default": 2,
+      "doc": "0: nothing after the x load; 1: jitkc.asm(\"\", \"~{memory}\") after it; 2: the same statement with x's base (pointer or buffer resource) as an SGPR operand"
+    },
+    {
+      "name": "fence",
+      "type": "int",
+      "values": [
+        0,
+        1
+      ],
+      "default": 0,
+      "doc": "1: std.sched.fence() after the first row's load (a scheduling barrier only)"
+    },
+    {
+      "name": "buf",
+      "type": "int",
+      "values": [
+        0,
+        1
+      ],
+      "default": 1,
+      "doc": "1: the loads go through buffer resources (std.buffer); 0: global loads"
+    }
+  ],
+  "launch": {
+    "workgroup": [
+      "64"
+    ],
+    "grid": [
+      "1"
+    ]
+  },
+  "std": "1"
+}

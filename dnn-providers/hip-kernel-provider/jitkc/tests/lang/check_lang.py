@@ -569,6 +569,48 @@ check(
     [l for l in ll.splitlines() if "asm sideeffect" in l][:2],
 )
 
+# --- a load whose result is used only under a branch: LLVM sinks it into the branch behind later loads, and the
+# branch waits vmcnt(0), unless an asm statement that takes the load's base and clobbers memory follows it. A bare
+# memory clobber does not hold the load (the base is a noalias parameter), nor does std.sched.fence()
+# (kb/language/pitfalls.md row 46).
+LI = os.path.join(B, "tests", "kernels", "load_order", "load_issue.jitkcd.json")
+
+
+def vm0(*knobs):
+    o = os.path.join(tmp, "load_issue." + "_".join(knobs))
+    args = []
+    for k in knobs:
+        args += ["--knob", k]
+    jitkc("compile", LI, "--target", "gfx942", "-o", o, "--emit", "isa", *args)
+    s = open(o + ".s").read() if os.path.exists(o + ".s") else ""
+    return len(re.findall(r"s_waitcnt[^\n]*vmcnt\(0\)", s)) if s else -1
+
+
+li = {
+    k: vm0(*k.split())
+    for k in (
+        "pin=2 buf=1",
+        "pin=2 buf=0",
+        "pin=0 buf=1",
+        "pin=1 buf=1",
+        "pin=0 fence=1",
+        "pin=0 buf=0",
+    )
+}
+check(
+    "load issue: base operand holds the load",
+    li["pin=2 buf=1"] == 1 and li["pin=2 buf=0"] == 1,
+    li,
+)
+check(
+    "load issue: sinks without it",
+    all(
+        li[k] == 2
+        for k in ("pin=0 buf=1", "pin=1 buf=1", "pin=0 fence=1", "pin=0 buf=0")
+    ),
+    li,
+)
+
 r = subprocess.run(
     [JITKC, "bir", DESC, "--target", "gfx942", "--knob", "case=ok"],
     capture_output=True,
