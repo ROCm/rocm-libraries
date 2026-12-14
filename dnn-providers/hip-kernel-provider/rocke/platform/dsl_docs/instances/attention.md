@@ -195,9 +195,9 @@ kernels add the bias before the mask, raise it to at least `-2**97` and write ze
 a row with no unmasked key (the contract above).
 Numerics:
 [test_attention_dense_bias_gfx950_gpu.py](../../../library/tests/test_attention_dense_bias_gfx950_gpu.py),
-which the CI GPU lane runs; five bias-on cases (including the windowed start-tile
-clamp; [known_gaps.md](../development/known_gaps.md) names them) pin its IR in the
-representative golden. The hipDNN engine `hipkernel:Gfx950AttentionDense` serves an fp32
+which the CI GPU lane runs; the bias-on cases that
+[known_gaps.md](../development/known_gaps.md) names (the windowed start-tile clamp
+included) pin its IR in the representative golden. The hipDNN engine `hipkernel:Gfx950AttentionDense` serves an fp32
 `attn_mask` through its `use_additive_bias` variants (128/64 tile).
 
 The gfx942 dense kernel (`Gfx942AttentionDenseSpec.use_additive_bias`) serves the

@@ -297,9 +297,9 @@ back part of an overlap the address changes had removed (section 4). The 8-10% o
 block_m 128 non-causal 1K-2K shapes (g01, g02, g05, p01) is in every arm, the strides alone
 included: at LLVM 22 the baseline's block_m 128 non-causal persistent kernel runs all softmax exps
 before the PV MFMAs, and every changed kernel of those shapes overlaps them. So that part of the
-gain is a compiler schedule effect, not the effect of either body change. On the grid the same arms give: strides alone +0.74% [-0.21,
-+1.83], the scalar destination alone -0.08% [-0.99, +0.86], both +0.40% [-0.54, +1.51]; the PV
-order moves the grid by less than 0.1 point. Limits: LLVM 22 only, one 304-CU part, scratch
+gain is a compiler schedule effect, not the effect of either body change. On the grid the same
+arms give: strides alone +0.74% [-0.21, +1.83], the scalar destination alone -0.08% [-0.99,
++0.86], both +0.40% [-0.54, +1.51]; the PV order moves the grid by less than 0.1 point. Limits: LLVM 22 only, one 304-CU part, scratch
 versions of the harness in two jobs, and the same 30 shapes that chose the destination form and
 the PV order, so the intervals are post-selection. At LLVM 23 and 24 the baseline kernel's
 schedule differs (offline ISA), so these sizes do not carry over.
@@ -876,8 +876,9 @@ python $HARN bar <each result>
    B/C for the PV issue order on the causal D128 persistent rows (q01, q02, q04, q06, q08, q09),
    B/G for the per-row exception on q11G and q12G, B/D for the scalar base. An interval across 0
    means "no measured effect on held-out shapes". An F/B upper bound below 0 on the causal D128
-   rows is evidence for a `k_major` default; switching it is a separate change (it keeps every kernel name while changing the code, so it needs a
-   golden re-bless and a check of every name-keyed cache).
+   rows is evidence for a `k_major` default; switching it is a separate change (it keeps every
+   kernel name while changing the code, so it needs a golden re-bless and a check of every
+   name-keyed cache).
 5. D and E are expected to spill to scratch on q14G and q20K (the per-row form on causal bf16
    D128), so their times there are diagnostic only. (Result: q14G spilled, q20K did not, so the
    q20K times were taken as measurements.)
