@@ -98,7 +98,9 @@ namespace
             descs.push_back(*desc);
         }
 
-        // Sets *created to false when no kernel runs the problem.
+        // Sets *created to false only on a device without kernels for the operation
+        // (ARCH_MISMATCH); any other failure, NOT_SUPPORTED included, means the library refused
+        // a problem it must plan, and fails the test.
         // Call it through ASSERT_NO_FATAL_FAILURE.
         void createPlan(bool* created)
         {
@@ -106,8 +108,7 @@ namespace
                           handle, &pref, HIPTENSOR_ALGO_DEFAULT, HIPTENSOR_JIT_MODE_NONE),
                       HIPTENSOR_STATUS_SUCCESS);
             auto const status = hiptensorCreatePlan(handle, &plan, opDesc, pref, 0);
-            *created          = status != HIPTENSOR_STATUS_NOT_SUPPORTED
-                       && status != HIPTENSOR_STATUS_ARCH_MISMATCH;
+            *created          = status != HIPTENSOR_STATUS_ARCH_MISMATCH;
             if(*created)
             {
                 ASSERT_EQ(status, HIPTENSOR_STATUS_SUCCESS);
@@ -245,10 +246,10 @@ TEST_F(PlanCacheCollisionTest, UnaryOperatorsGetTheirOwnEntries)
     bool ran = false;
     ASSERT_NO_FATAL_FAILURE(runPermute(mHandle, a, HIPTENSOR_OP_IDENTITY, b, &ran));
     if(!ran)
-        GTEST_SKIP() << "no kernel for the identity permutation";
+        GTEST_SKIP() << "the device has no kernel for the identity permutation";
     ASSERT_NO_FATAL_FAILURE(runPermute(mHandle, a, HIPTENSOR_OP_SQRT, b, &ran));
     if(!ran)
-        GTEST_SKIP() << "no kernel for the square root permutation";
+        GTEST_SKIP() << "the device has no kernel for the square root permutation";
 
     uint32_t count = 0;
     ASSERT_NO_FATAL_FAILURE(countCachelines(&count));
@@ -266,10 +267,10 @@ TEST_F(PlanCacheCollisionTest, RanksGetTheirOwnEntries)
     bool ran = false;
     ASSERT_NO_FATAL_FAILURE(runBinary(mHandle, {{4, 5}, {1, 4}, {m, n}}, {{4}, {1}, {m}}, d, &ran));
     if(!ran)
-        GTEST_SKIP() << "no kernel for D(m, n) = A(m, n) + C(m)";
+        GTEST_SKIP() << "the device has no kernel for D(m, n) = A(m, n) + C(m)";
     ASSERT_NO_FATAL_FAILURE(runBinary(mHandle, {{4}, {1}, {m}}, {{5, 4}, {4, 1}, {n, m}}, d, &ran));
     if(!ran)
-        GTEST_SKIP() << "no kernel for D(m, n) = A(m) + C(n, m)";
+        GTEST_SKIP() << "the device has no kernel for D(m, n) = A(m) + C(n, m)";
 
     uint32_t count = 0;
     ASSERT_NO_FATAL_FAILURE(countCachelines(&count));
