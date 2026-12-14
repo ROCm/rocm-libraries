@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <span>
 #include <stdexcept>
 
@@ -68,6 +69,26 @@ TEST(BlockDequantization, RoundsOnceAtTheOutput) {
     EXPECT_EQ(value(ScalarType::Float32), 3.0f + 3 * 0x1p-10f);
     EXPECT_EQ(value(ScalarType::Float16), 3.0f + 0x1p-8f);
     EXPECT_EQ(value(ScalarType::BFloat16), 3.0f);
+}
+
+TEST(BlockDequantization, DecodesPartialColumnBlocksAcrossUnevenChunks) {
+    constexpr size_t rows = 131;
+    constexpr size_t columns = 65;
+    constexpr size_t blockSize = 8;
+    constexpr size_t blocks = 17;
+    const auto data = Tensor(int8_t{3}).broadcastTo({rows, columns});
+    std::array<float, blocks * columns> scaleValues;
+    for (size_t i = 0; i < scaleValues.size(); ++i) scaleValues[i] = static_cast<float>(i + 1);
+    const auto scales =
+        Tensor::copyNativeStorage(Layout::contiguousFirstDimensionFastest({blocks, columns}),
+                                  std::span<const float>(scaleValues));
+
+    // The 1105 blocks split unevenly between two workers on an OpenMP team.
+    const auto result = dequantizeBlocks(data, scales, 0, blockSize, ScalarType::Float32);
+    for (size_t col = 0; col < columns; ++col)
+        for (size_t row = 0; row < rows; ++row)
+            EXPECT_EQ(result.loadAs<float>({row, col}, truncateAndWrap),
+                      3.0f * scaleValues[col * blocks + row / blockSize]);
 }
 
 TEST(BlockDequantization, ValidatesEmptyMatricesAndMetadata) {
