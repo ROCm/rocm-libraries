@@ -56,6 +56,7 @@ its ``_emit_score`` seam.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from numbers import Integral
 from typing import Tuple
 
 from rocke.core.ir import F32, I32, IRBuilder, KernelDef, PtrType
@@ -98,6 +99,13 @@ _LDS_MISC_SLOTS = 2
 # tile no gate had ever seen. Exported so a candidate states this rather than
 # transcribing it. Widen it by adding golden and numeric cases first.
 TOPK_BITS_PER_PASS: Tuple[int, ...] = (4, 8)
+# Block sizes that are actually built, recorded in the golden and run on GPU.
+# "Multiple of wave_size and a power of two" admitted 128 and 512 as well, so
+# dispatch could hand back (128, 4), (512, 4), (512, 8) or (1024, 4) with no
+# golden and no numeric case behind them. The golden and numeric tile tables
+# are derived from the cross product of this and TOPK_BITS_PER_PASS, so
+# widening either here is what adds the coverage, not a separate edit.
+TOPK_BLOCK_SIZES: Tuple[int, ...] = (64, 256, 1024)
 # Width of the key the radix passes consume. f32 maps to a 32-bit
 # order-preserving unsigned key (see ``f32_to_sortable_u32`` in the host oracle).
 TOPK_KEY_BITS = 32
@@ -201,10 +209,13 @@ def validate_causal_base(
     The bound is on ``q_pos_base + q + 1``, not on ``q_pos_base + q``. The
     candidate count is the position *plus one*, so the last row needs
     ``q_pos_base + seqlen_q`` to fit i32, one tighter than the position alone.
-    This is exactly where the indexer's bound differs, and why the two are not
-    shared: its kernel adds no ``+ 1``, so its ceiling is one looser. The top-k
-    copy began as a transcription of the indexer's and inherited that looser
-    ceiling, which let the last row's count wrap.
+
+    The indexer's bound is not shared, and not because it is one looser, which
+    is what this said before and is wrong. Its MFMA body forms
+    ``q_pos_base + q_tile_base + 15`` on a ceiling grid, so it reaches
+    ``round_up(seqlen_q, 16) - 1`` past the base, which for an unaligned
+    seqlen_q is *tighter* than this one. Two kernels, two largest positions,
+    two bounds.
 
     The device clamps its base before the add and so no longer *depends* on
     this check. It is still worth running: a clamped launch silently computes
@@ -239,6 +250,17 @@ def validate_runtime_dims(seqlen_q: int, seqlen_k: int, k: int) -> Tuple[bool, s
     is the point. Both used to carry their own transcription of the arithmetic,
     and a fix to one would have missed the other.
     """
+    # Reject, never coerce. int() used to run here, so a spec built directly
+    # (not through dispatch, which does check) with seqlen_k=1024.9 or k=True
+    # passed every gate: the validator saw the truncated value while
+    # dsa_topk_grid and the kernarg packer saw the raw one. Integral rather
+    # than int so a numpy integer still passes, and bool excluded because it is
+    # an Integral subclass but a flag, never a count. Same rule as
+    # dispatch/dsa/topk.py, which can no longer be the only place that holds
+    # it.
+    for name, value in (("seqlen_q", seqlen_q), ("seqlen_k", seqlen_k), ("k", k)):
+        if isinstance(value, bool) or not isinstance(value, Integral):
+            return False, f"{name} must be an int, got {value!r}"
     seqlen_q, seqlen_k, k = int(seqlen_q), int(seqlen_k), int(k)
     if k <= 0:
         return False, f"k must be positive (got {k})"
@@ -317,12 +339,12 @@ def is_valid_spec(spec: TopkSpec, arch: str = "gfx942") -> Tuple[bool, str]:
             f"{TOPK_KEY_BITS} but is not built or tested; supported widths are "
             f"{TOPK_BITS_PER_PASS}",
         )
-    if bs & (bs - 1) != 0:
+    if bs not in TOPK_BLOCK_SIZES:
         return (
             False,
-            f"NOT_YET_IMPLEMENTED: block_size {bs} is not a power of two; the "
-            f"compaction's chunk walk is only built and tested at power-of-two "
-            f"widths",
+            f"NOT_YET_IMPLEMENTED: block_size {bs} clears the wave-multiple "
+            f"check but is not built or tested; supported widths are "
+            f"{TOPK_BLOCK_SIZES}",
         )
     # The bin scan is single-block: block_exclusive_scan_i32 refuses a length
     # greater than block_size, and no multi-pass scan exists to fall back on.
@@ -487,13 +509,48 @@ def build_dsa_topk(spec: TopkSpec, arch: str = "gfx942") -> KernelDef:
     return b.kernel
 
 
+def topk_tile_space() -> Tuple[Tuple[int, int], ...]:
+    """Every ``(block_size, bits_per_pass)`` the validator admits, in order.
+
+    The golden and the GPU numeric tables are built from this rather than
+    hand-curated beside it. They used to be curated, and covered 4 of the 8
+    tiles admission allowed, so a tile could become dispatchable without
+    gaining a recorded lowering or a single run. Deriving them means widening
+    ``TOPK_BLOCK_SIZES`` or ``TOPK_BITS_PER_PASS`` is what adds the coverage.
+
+    Combinations the validator refuses for a structural reason are filtered
+    out, not listed: (64, 8) needs 256 bins through a 64-wide single-block
+    scan, which has no primitive.
+    """
+    out = []
+    for block in TOPK_BLOCK_SIZES:
+        for bits in TOPK_BITS_PER_PASS:
+            spec = TopkSpec(
+                seqlen_q=8,
+                seqlen_k=1024,
+                k=64,
+                tile=TopkTileSpec(block_size=block, bits_per_pass=bits),
+            )
+            if is_valid_spec(spec, arch="gfx942")[0]:
+                out.append((block, bits))
+    return tuple(out)
+
+
 def dsa_topk_grid(spec: TopkSpec) -> Tuple[int, int, int]:
     """Launch grid: one workgroup per query row.
 
     Each row's selection is an independent global reduction over its own score
-    row, so rows carry no shared state and the grid is flat in seqlen_q. In
-    decode seqlen_q is the batch, which is small; in prefill it is the packed
-    query count, which supplies the parallelism.
+    row, so rows carry no shared state and the grid is flat in seqlen_q.
+
+    ``seqlen_q`` is the query rows of **one** sequence, not a batch and not a
+    packed query count. The whole kernel reads a single score matrix against a
+    single scalar ``q_pos_base``, with ``pos(q) = q_pos_base + q``, so packing
+    several sequences into ``seqlen_q`` under one base would give every row
+    after the first sequence the wrong causal bound and silently select the
+    wrong keys. Batched decode is one launch per sequence with ``seqlen_q = 1``
+    and ``q_pos_base = seqlen_k - 1``. Packed varlen prefill has no form here
+    yet, which is a dispatch and ABI change rather than a kernel one. See the
+    Delta table in ``dsl_docs/instances/dsa_topk.md``.
     """
     return (spec.seqlen_q, 1, 1)
 

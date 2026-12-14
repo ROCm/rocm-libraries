@@ -48,6 +48,8 @@ _GOLDEN = Path(__file__).resolve().parent / "golden" / "dsa_topk_ir_sha256.json"
 # This golden's name in the golden index, printed in its re-record command.
 _GOLDEN_NAME = "dsa_topk"
 _SCHEMA = "dsa_topk.ir_golden_sha256/v2"
+from kernels.common.dsa_topk import topk_tile_space  # noqa: E402
+
 _ARCHES = ("gfx942", "gfx950")
 
 # Pin the ``library/`` root ahead of everything on sys.path. When this file is
@@ -63,12 +65,7 @@ if sys.path and sys.path[0] != _LIB_ROOT:
 # and the block size sets the scan width. The cases cover the shipped 8-bit
 # tile, the narrower 4-bit tile (twice the passes, a sixteenth of the bins), a
 # single-wave block, and the widest block the validator admits.
-_TILES = {
-    "radix8_b256": (256, 8),
-    "radix4_b256": (256, 4),
-    "radix4_b64": (64, 4),
-    "radix8_b1024": (1024, 8),
-}
+_TILES = {f"radix{bits}_b{block}": (block, bits) for block, bits in topk_tile_space()}
 
 
 def _cases() -> dict[str, tuple[str, Callable]]:

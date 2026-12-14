@@ -23,6 +23,7 @@ point back here.
 | Streaming argmax-k is the working default algorithm | Counting-only radix select | The DSL has `atomic_add` and no `atomic_max`, `atomic_min` or `atomic_cas`, so the running best-set has no primitive to stand on. §4.1 lists a threshold pass as a fallback worth measuring, and that is what this is. |
 | §7.2 prices the standalone form's on-chip state as algorithm-dependent, and the fused form at tens of KB per query | A few KB, independent of k | The counting form holds a histogram and one scan buffer, never k entries. This removes the LDS pressure §7.4 was asked to check. |
 | Sorted-ascending output "when the sort is cheap enough to be worth it", a point to measure | Always sorted, at no cost | The compaction walks positions in ascending order, so sortedness falls out of the algorithm rather than being paid for. That also fixes the tie-break to lowest-position-wins, which is what lets the gate be an exact index match instead of a tolerance. |
+| §4.2 declares `topk_idx` as `[total_q, k]` for prefill and `[B, k]` for decode | `[seqlen_q, k]`, one sequence's query rows, no batch or varlen axis | There is no batch dimension and no cu_seqlens, so packed varlen prefill and batched decode are not supported yet. A uniform decode step maps on as `seqlen_q = 1` per sequence with `q_pos_base = seqlen_k - 1`, one launch per sequence. Lifting this is a dispatch and ABI change, not a kernel one. |
 
 ## Role in the DSA pipeline
 
@@ -41,6 +42,10 @@ onto the indexer's score loop, so a score row never reaches memory, is a later
 phase, and it is what the indexer's `_emit_score` seam exists for.
 
 ## Output contract
+
+> **Experimental ABI.** `rocke-dsa-topk/v1-experimental`. The output layout, the sentinel and the `topk_count` contract may change until the subset gather that consumes them exists. Do not depend on them from outside this family.
+
+`seqlen_q` is the number of query rows of **one** sequence, not a batch axis: the whole kernel reads a single score matrix against a single scalar `q_pos_base`, with `pos(q) = q_pos_base + q`. See the Delta table above for how that narrows DESIGN.md §4.2.
 
 | Tensor | Shape | Notes |
 |---|---|---|
@@ -202,7 +207,7 @@ from "this cannot work".
 |---|---|---|
 | `seqlen_q * seqlen_k < 2^31` | The score read index `q*seqlen_k + s` and the write index `q*k + slot` are computed in i32 on device | 64-bit offsets through the index arithmetic. The write-offset gate is unreachable today because `seqlen_k > k` is refused first, so the score gate always fires before it |
 | `bits_per_pass` in (4, 8) | `32 % w == 0` also admits 1, 2, 16 and 32, and the kernel would lower them, but nothing records or runs those | Golden and GPU numeric cases for the new width, then widening `TOPK_BITS_PER_PASS` |
-| Block size must be a power of two | The compaction's chunk walk is only built and tested at power-of-two widths, though any multiple of wave_size clears the wave check | A numeric case at a non-power-of-two block, for example 192 |
+| Block size must be one of `TOPK_BLOCK_SIZES = (64, 256, 1024)` | Any multiple of wave_size clears the wave check, so 128, 512 and 192 all reach the validator, but only the three listed widths have a recorded lowering and a GPU case | A golden and a GPU numeric shape for the new width, then widening `TOPK_BLOCK_SIZES`. `test_every_admitted_tile_has_a_gpu_case` fails until the shape exists |
 | Standalone only | Fusing selection onto the indexer's score loop is a later phase | The `_emit_score` seam exists for it |
 
 ## Coverage

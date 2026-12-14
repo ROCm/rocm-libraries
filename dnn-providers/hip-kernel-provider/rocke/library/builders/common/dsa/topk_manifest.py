@@ -48,6 +48,10 @@ _DEFAULT_SHAPE = (8, 1024, 64)
 # kernel exactly as it is by a correct one, and the test would pass regardless.
 _POISON_SCORE = 1.0e30
 
+# Byte-filled 0x7F7F7F7F, which the kernel never writes: not a valid index
+# (it exceeds any tested seqlen_k), not a valid count, and not the sentinel.
+_GUARD_FILL = 0x7F7F7F7F
+
 
 def _validate_q_pos_base(
     q_pos_base: int, seqlen_q: int, *, allow_negative: bool = False
@@ -120,11 +124,15 @@ def make_scores(
     scores[positions > bound] = np.float32(_POISON_SCORE)
     if inject_nan:
         # One positive NaN per row, inside the causally valid prefix so the
-        # kernel actually ranks it. Out of contract on purpose: this exists to
-        # assert that the exact-match gate FAILS, which is the only half of a
-        # NaN breach this stage detects. See validate the claim in
-        # test_dsa_topk_spec.test_a_negative_nan_slips_through_the_exact_match_gate
-        # for the half it does not.
+        # kernel actually ranks it. Out of contract on purpose: the row is
+        # graded against _nan_expectation, not the ordinary oracle, so the run
+        # pins that the device keeps the NaN plus the normal top k-1. A correct
+        # kernel passes. It fails if the device stops ranking a positive NaN
+        # highest, which includes becoming NaN-aware without saying so.
+        #
+        # Only a positive NaN is visible at all. The negative one agrees with
+        # the oracle and slips through, pinned in
+        # test_dsa_topk_spec.test_a_negative_nan_slips_through_the_exact_match_gate.
         for q in range(seqlen_q):
             valid = int(min(seqlen_k, max(0, q_pos_base + q + 1)))
             if valid > 0:
@@ -143,6 +151,7 @@ def make_dsa_topk_manifest(
     signed_zeros: bool = False,
     inject_nan: bool = False,
     allow_negative_q_pos_base: bool = False,
+    grid_pad: int = 0,
     warmup_iters: int = 5,
     timed_iters: int = 100,
     notes: str = "",
@@ -188,8 +197,58 @@ def make_dsa_topk_manifest(
             "signed_zeros": bool(signed_zeros),
             "inject_nan": bool(inject_nan),
             "allow_negative_q_pos_base": bool(allow_negative_q_pos_base),
+            "grid_pad": int(grid_pad),
         },
     )
+
+
+def _nan_expectation(scores, k: int, q_pos_base: int):
+    """What a row must select when a positive NaN is in it.
+
+    NaN is out of contract, so ``ref_topk_select`` is not the reference here:
+    it sorts on the floats and numpy ranks any NaN last, which is the opposite
+    of what the kernel's key does. Grading against the kernel's own key instead
+    would be worse, because then the expectation and the kernel would share the
+    special case and the test would prove nothing.
+
+    So the expectation is built from the real algorithm on finite data plus one
+    stated extra element: the top ``k - 1`` of the row with the NaN masked out,
+    chosen by the ordinary oracle, with the NaN's own position added. That says
+    exactly the claim under test, that a positive NaN outranks every real
+    score, and it fails if the device merely gets the row wrong in some other
+    way, which an assertion on the mismatch count alone would not.
+    """
+    np = require_numpy()
+    nan_mask = np.isnan(scores)
+    masked = np.where(nan_mask, np.float32(-np.inf), scores)
+    idx, count = ref_topk_select(masked, max(k - 1, 0), q_pos_base)
+    out_idx = np.full((scores.shape[0], k), TOPK_SENTINEL, dtype=np.int32)
+    out_count = np.zeros(scores.shape[0], dtype=np.int32)
+    for q in range(scores.shape[0]):
+        nan_cols = np.nonzero(nan_mask[q])[0]
+        picked = list(idx[q, : count[q]]) + [int(c) for c in nan_cols]
+        picked = sorted(set(picked))[:k]
+        out_count[q] = len(picked)
+        out_idx[q, : len(picked)] = np.array(picked, dtype=np.int32)
+    return out_idx, out_count
+
+
+def _flag(manifest: Mapping[str, Any], name: str) -> bool:
+    """Read a JSON boolean, refusing anything that merely looks like one.
+
+    ``bool()`` was used here, and ``bool("false")`` is ``True``: a manifest
+    written by hand, or round-tripped through a tool that stringifies, could
+    turn on ``allow_negative_q_pos_base`` while reading as if it turned it off.
+    These flags change what the run means, so a wrong one is a silently
+    different test rather than an error.
+    """
+    value = manifest.get(name, False)
+    if type(value) is not bool:
+        raise ValueError(
+            f"{KIND} manifest field {name!r} must be a JSON boolean, got "
+            f"{value!r} ({type(value).__name__})"
+        )
+    return value
 
 
 def run_dsa_topk_manifest_problem(
@@ -204,11 +263,17 @@ def run_dsa_topk_manifest_problem(
     _validate_q_pos_base(
         q_pos_base,
         Q,
-        allow_negative=bool(manifest.get("allow_negative_q_pos_base", False)),
+        allow_negative=_flag(manifest, "allow_negative_q_pos_base"),
     )
     _validate_offsets(Q, Sk, K)
     threads = int(manifest["threads_per_block"])
-    bits = int(manifest.get("bits_per_pass", 8))
+    if "bits_per_pass" not in manifest:
+        raise ValueError(
+            f"{KIND} manifest is missing bits_per_pass; it is compiled into "
+            f"the binary and the traffic model counts passes with it, so a "
+            f"default would silently describe a different kernel"
+        )
+    bits = int(manifest["bits_per_pass"])
     # block_size and bits_per_pass are compiled into the binary, so a shape
     # that would need a different one is a wrong launch, not a reshape. The
     # manifest carried "block_size" for this and nothing read it, which left
@@ -220,9 +285,9 @@ def run_dsa_topk_manifest_problem(
             f"threads_per_block {threads}: the binary was compiled for one "
             f"block size and cannot be launched at another"
         )
-    ties = bool(manifest.get("ties", False))
-    signed_zeros = bool(manifest.get("signed_zeros", False))
-    inject_nan = bool(manifest.get("inject_nan", False))
+    ties = _flag(manifest, "ties")
+    signed_zeros = _flag(manifest, "signed_zeros")
+    inject_nan = _flag(manifest, "inject_nan")
     signature = list(manifest["args_signature"])
 
     scores = make_scores(
@@ -235,7 +300,10 @@ def run_dsa_topk_manifest_problem(
     )
     topk_idx = np.full((Q, K), TOPK_SENTINEL, dtype=np.int32)
     topk_count = np.zeros(Q, dtype=np.int32)
-    ref_idx, ref_count = ref_topk_select(scores, K, q_pos_base)
+    if inject_nan:
+        ref_idx, ref_count = _nan_expectation(scores, K, q_pos_base)
+    else:
+        ref_idx, ref_count = ref_topk_select(scores, K, q_pos_base)
 
     # Grid from the kernel's own helper (never a hand copy, so it cannot drift):
     # rebuild the spec for the resolved shape and ask it. The rebuilt spec is
@@ -248,6 +316,16 @@ def run_dsa_topk_manifest_problem(
             tile=TopkTileSpec(block_size=threads, bits_per_pass=bits),
         )
     )
+    # Test-only: launch more workgroups than there are query rows. The kernel's
+    # in_grid guard exists for a padded or fused launch, and dsa_topk_grid
+    # always returns exactly seqlen_q, so without this no fixture could reach
+    # the guard at all and deleting it passed every test. The surplus
+    # workgroups must write nothing, which the guard region below checks.
+    grid_pad = int(manifest.get("grid_pad", 0))
+    if grid_pad < 0:
+        raise ValueError(f"{KIND} grid_pad must be >= 0, got {grid_pad}")
+    if grid_pad:
+        grid = (grid[0] + grid_pad, grid[1], grid[2])
     block = (threads, 1, 1)
     # Selection is comparison work, not arithmetic; report no flops rather than
     # invent a number. The traffic is the real cost: the radix passes plus the
@@ -263,17 +341,24 @@ def run_dsa_topk_manifest_problem(
     )
     bytes_xfer = float(valid_elems * scores.itemsize * (n_passes + 1) + topk_idx.nbytes)
 
+    # Guard rows past the real extent of each output, sized for the surplus
+    # workgroups. A guarded workgroup that wrote anyway lands here instead of
+    # in another allocation, so the failure is an assertion rather than a
+    # corrupted neighbour that only shows up somewhere else.
+    guard_idx = np.full((max(grid_pad, 0), K), _GUARD_FILL, dtype=np.int32)
+    guard_count = np.full(max(grid_pad, 0), _GUARD_FILL, dtype=np.int32)
+
     def make_args(rt: Runtime):
         s_dev = rt.alloc(nbytes(scores))
-        i_dev = rt.alloc(nbytes(topk_idx))
-        c_dev = rt.alloc(nbytes(topk_count))
+        i_dev = rt.alloc(nbytes(topk_idx) + nbytes(guard_idx))
+        c_dev = rt.alloc(nbytes(topk_count) + nbytes(guard_count))
         rt.memcpy_h2d(s_dev, as_u8_buffer(scores), nbytes(scores))
         # Prefill with a byte pattern the kernel never writes (0x7F7F7F7F).
         # Zero-filling hid missing writes: zero is a valid index and a valid
         # count, so a slot the kernel never touched read back as a plausible
         # answer and the exact-match gate could pass on an unwritten buffer.
-        rt.memset(i_dev, 0x7F, nbytes(topk_idx))
-        rt.memset(c_dev, 0x7F, nbytes(topk_count))
+        rt.memset(i_dev, 0x7F, nbytes(topk_idx) + nbytes(guard_idx))
+        rt.memset(c_dev, 0x7F, nbytes(topk_count) + nbytes(guard_count))
         ptrs = (s_dev, i_dev, c_dev)
         args = pack_args(
             signature,
@@ -299,6 +384,18 @@ def run_dsa_topk_manifest_problem(
         # wrong count makes the index diff hard to read.
         bad = int((topk_count != ref_count).sum())
         bad += int((topk_idx != ref_idx).sum())
+        if grid_pad:
+            rt.memcpy_d2h(
+                as_u8_buffer(guard_idx), ptrs[1] + nbytes(topk_idx), nbytes(guard_idx)
+            )
+            rt.memcpy_d2h(
+                as_u8_buffer(guard_count),
+                ptrs[2] + nbytes(topk_count),
+                nbytes(guard_count),
+            )
+            bad += int((guard_idx != _GUARD_FILL).sum())
+            bad += int((guard_count != _GUARD_FILL).sum())
+            total += int(guard_idx.size + guard_count.size)
         return float(bad), bad, total
 
     return make_args, grid, block, flop, bytes_xfer, check

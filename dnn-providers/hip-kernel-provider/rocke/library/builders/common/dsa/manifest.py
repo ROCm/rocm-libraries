@@ -40,20 +40,34 @@ _DEFAULT_SHAPE = (8, 64, 4)
 _DEFAULT_TOL = 1e-3
 
 
-def _validate_q_pos_base(q_pos_base: int, seqlen_q: int) -> None:
-    """Reject a causal base that makes ``pos(q) = q_pos_base + q`` wrap i32.
+#: Query rows per workgroup tile. The grid ceils, so the last tile reaches
+#: ``round_up(seqlen_q, Q_TILE) - 1`` even when seqlen_q is not a multiple.
+_Q_TILE = 16
 
-    ``q_pos_base`` is an unchecked runtime i32. The kernel forms the position of
-    the last query row as ``q_pos_base + (seqlen_q - 1)`` in both bodies; if that
-    exceeds ``INT32_MAX`` it wraps negative and the causal compare stores the
-    sentinel for keys that are actually valid. Reject at the host boundary rather
-    than silently miscompute on device.
+
+def _validate_q_pos_base(q_pos_base: int, seqlen_q: int) -> None:
+    """Reject a causal base that makes the kernel's largest position wrap i32.
+
+    ``q_pos_base`` is an unchecked runtime i32. The bound is on the largest
+    position the *kernel* forms, not the largest real query row, and those
+    differ: the MFMA body's causal-skip test computes
+    ``q_pos_base + q_tile_base + 15`` (``lightning_indexer.py``), where
+    ``q_tile_base`` is a multiple of 16 and the grid ceils. An unaligned
+    ``seqlen_q`` therefore reaches ``round_up(seqlen_q, 16) - 1``, up to 15 past
+    the last real row.
+
+    This used to be ``I32_MAX - (seqlen_q - 1)``, and its docstring claimed the
+    kernel formed only ``q_pos_base + (seqlen_q - 1)``. At the admitted ceiling
+    with an unaligned seqlen_q that add overflowed, and ``add nsw`` makes the
+    result poison rather than merely wrong.
     """
-    hi = I32_MAX - (max(int(seqlen_q), 1) - 1)
+    rounded = -(-max(int(seqlen_q), 1) // _Q_TILE) * _Q_TILE
+    hi = I32_MAX - (rounded - 1)
     if not 0 <= int(q_pos_base) <= hi:
         raise ValueError(
             f"q_pos_base {q_pos_base} out of range [0, {hi}] for seqlen_q "
-            f"{seqlen_q}: pos(q) = q_pos_base + q must fit i32"
+            f"{seqlen_q}: the kernel's largest position, "
+            f"q_pos_base + round_up(seqlen_q, {_Q_TILE}) - 1, must fit i32"
         )
 
 
@@ -95,8 +109,13 @@ def make_lightning_indexer_manifest(
 ) -> Dict[str, Any]:
     """Emit a v1 manifest the remote ``run_manifest`` path can execute."""
     # Fail fast on a causal base that would wrap i32 before baking it into the manifest.
-    _validate_q_pos_base(q_pos_base, int(spec.seqlen_q))
+    # Both checks read the shape that will be launched, not the spec's. They
+    # used to disagree, exactly as the top-k copy did: q_pos_base was checked
+    # against spec.seqlen_q while the offsets were checked against
+    # default_shape, so a larger default_shape passed the base check and then
+    # overflowed on device.
     Q, Sk, HI = (int(x) for x in default_shape)
+    _validate_q_pos_base(q_pos_base, Q)
     note = notes or (
         "gfx942 lightning indexer. --shape is seqlen_q,seqlen_k,n_index_heads; "
         f"pack/check live in {RUNNER_MODULE}."

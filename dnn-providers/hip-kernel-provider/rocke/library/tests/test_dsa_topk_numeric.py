@@ -44,6 +44,10 @@ _SHAPES = [
     (4, 256, 32, 256, 8, 1024, True, "ties_at_threshold"),
     (4, 256, 32, 256, 4, 1024, False, "bits_per_pass_4"),
     (4, 256, 32, 64, 4, 1024, False, "single_wave_block"),
+    # The fifth admitted tile. It had no golden and no GPU case until the tile
+    # tables were derived from the admitted set rather than curated beside it,
+    # yet dispatch would hand it back.
+    (4, 512, 128, 1024, 4, 4096, False, "wide_block_narrow_digit"),
     (2, 64, 48, 256, 8, 0, False, "k_near_seqlen_k_causal"),
     # The size the models actually ship: k=2048 over a long context, at the
     # widest block the validator admits. Everything above runs a small k and a
@@ -143,33 +147,67 @@ def test_a_causal_base_before_the_sequence_start_selects_nothing(arch):
 
 
 @pytest.mark.parametrize("arch", _ARCHES)
-def test_a_positive_nan_fails_the_gate_on_device(arch):
-    """The one NaN the exact-match gate catches, asserted on hardware.
+def test_device_ranks_a_positive_nan_above_every_score(arch):
+    """A positive NaN must be selected first, then the normal top ``k - 1``.
 
-    This test expects a FAILURE, which is the point. Scores are finite by
-    contract and the kernel runs no ``fcmp uno``, so it neither rejects nor
-    keeps NaN. A positive NaN keeps its bits through the key mapping and ranks
-    above every real score, while the oracle sorts on the floats and ranks any
-    NaN last, so the two disagree and the mismatch surfaces. The host test
-    pins the key arithmetic; this pins that the device agrees with it.
+    This asserts a PASS. It used to assert a nonzero mismatch count, and the
+    name and prose below described that version long after the assertion
+    changed, which is the opposite reading: someone following the old text
+    would have treated a correct pass as a regression.
+
+    Scores are finite by contract and the kernel runs no ``fcmp uno``, so it
+    neither rejects nor keeps NaN. A positive NaN keeps its bits through the
+    key mapping and so ranks above every real score. The expectation is built
+    from the real algorithm on finite data, the ordinary oracle over the row
+    with the NaN masked to ``-inf`` at ``k - 1``, plus the NaN's own position.
+    It deliberately does not reuse the kernel's key, or expectation and kernel
+    would share the special case and the test would prove nothing.
+
+    So this fails if the device stops ranking a positive NaN highest, which
+    includes the kernel becoming NaN-aware without the contract being updated,
+    and it also fails if the row is merely wrong in some ordinary way, which a
+    mismatch-count assertion could not distinguish.
 
     A negative NaN is NOT caught: it takes the inverting branch, ranks below
     every score, and the oracle also ranks it last, so both agree and the row
-    silently drops a key. That half is documented in
+    silently drops a key. That half is pinned in
     ``test_dsa_topk_spec.test_a_negative_nan_slips_through_the_exact_match_gate``
     and is deliberately not closed here.
-
-    If this ever passes, somebody made the kernel NaN-aware without saying so,
-    or the key mapping's sign branch changed. Either way, re-read the numerics
-    contract before touching this test.
     """
     if arch not in _gpu_arch():
         pytest.skip(f"needs a {arch} GPU")
     summary = _launch(arch, 4, 256, 32, 256, 8, 1024, inject_nan=True)
-    assert summary.bad_count > 0, (
-        f"{arch}: a positive NaN in the scores must break the exact-match gate; "
-        f"it passed, so the kernel and the oracle now agree about NaN and the "
-        f"only NaN this stage detects would slip through"
+    assert summary.bad_count == 0, (
+        f"{arch}: {summary.bad_count}/{summary.total} entries differ from the "
+        f"NaN-aware expectation; the device must rank a positive NaN above "
+        f"every real score and otherwise select normally"
+    )
+
+
+@pytest.mark.parametrize("arch", _ARCHES)
+def test_surplus_workgroups_write_nothing(arch):
+    """The in_grid guard, reached on device for the first time.
+
+    ``seqlen_q`` rides in the ABI and the kernel zeroes both loop bounds when
+    ``q >= seqlen_q``, so a grid launched wider than the extent writes neither
+    output. Nothing could reach that: ``dsa_topk_grid`` returns exactly
+    ``seqlen_q`` workgroups, so deleting the guard passed every test.
+
+    The manifest takes a test-only ``grid_pad`` that launches surplus
+    workgroups, and sizes a guard region past each output's real extent,
+    prefilled with a pattern the kernel never writes. A guarded workgroup that
+    wrote anyway lands in the guard rather than in a neighbouring allocation,
+    so this fails here instead of corrupting something that only shows up
+    elsewhere. The real rows are graded against the oracle as usual, so a guard
+    that passed by the kernel writing nothing at all would still fail.
+    """
+    if arch not in _gpu_arch():
+        pytest.skip(f"needs a {arch} GPU")
+    summary = _launch(arch, 4, 256, 32, 256, 8, 1024, grid_pad=3)
+    assert summary.bad_count == 0, (
+        f"{arch}: {summary.bad_count}/{summary.total} entries wrong; either the "
+        f"real rows diverge from the oracle or a surplus workgroup wrote past "
+        f"the end of topk_idx or topk_count"
     )
 
 
@@ -195,6 +233,29 @@ def test_signed_zeros_astride_the_threshold_rank_together(arch):
     assert summary.bad_count == 0, (
         f"{arch}: {summary.bad_count}/{summary.total} entries differ; -0.0 and "
         f"+0.0 must produce equal keys and tie-break on position"
+    )
+
+
+def test_every_admitted_tile_has_a_gpu_case():
+    """Coverage must follow admission, not trail it by an edit.
+
+    The golden derives its tile table from ``topk_tile_space()`` so a newly
+    admitted tile fails there until it is recorded. This file's shapes are
+    hand-written, because each one also picks a sequence length, a k and a
+    causal base that the tile alone does not imply, so the same derivation
+    would not say anything useful. This test is the substitute: widen
+    ``TOPK_BLOCK_SIZES`` or ``TOPK_BITS_PER_PASS`` and it fails here until a
+    shape exists for the new tile.
+
+    Runs on any host. It reads the shape table, it does not launch.
+    """
+    from kernels.common.dsa_topk import topk_tile_space
+
+    covered = {(block, bits) for _, _, _, block, bits, _, _, _ in _SHAPES}
+    missing = sorted(set(topk_tile_space()) - covered)
+    assert not missing, (
+        f"dispatch admits {missing} but no GPU numeric shape exercises them; "
+        f"add a shape or narrow TOPK_BLOCK_SIZES / TOPK_BITS_PER_PASS"
     )
 
 

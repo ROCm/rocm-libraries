@@ -169,14 +169,22 @@ def main(argv: list[str] | None = None) -> int:
     ns = ap.parse_args(argv)
     resolve_arch(ap, ns)
 
+    qpb = "seqlen_k-seqlen_q" if ns.q_pos_base is None else str(ns.q_pos_base)
     print(
         f"# dsa top-k sweep ({ns.arch}), seqlen_q={ns.seqlen_q}, "
-        f"block_size={ns.block_size}, ties={int(ns.ties)}, reps={ns.reps}"
+        f"block_size={ns.block_size}, q_pos_base={qpb}, "
+        f"ties={int(ns.ties)}, reps={ns.reps}"
     )
-    # GB/s counts the traffic each config actually issues, which grows with the
-    # pass count, so it is comparable down a column and not across bits values.
-    # Compare bits settings on med_ms.
-    print("# bits  seqlen_k  k      passes  med_ms     spread_ms  GB/s      verify")
+    # model_GB/s is MODELLED, not measured: valid_elems * 4 * (passes + 1) plus
+    # the output, divided by med_ms (see topk_manifest). No counter is read, so
+    # it says what the algorithm should move, not what the memory system saw. It
+    # scales with the pass count, so it is comparable down a column and never
+    # across bits values. Compare bits settings on med_ms.
+    #
+    # q_pos_base is in the header because it changes the timed work: it sets how
+    # much of each row is causally valid, and the default puts the queries at the
+    # cache tail rather than at the start.
+    print("# bits  seqlen_k  k      passes  med_ms     spread_ms  model_GB/s  verify")
     for bits in ints(ns.bits_per_pass):
         for k in ints(ns.k):
             for sk in ints(ns.seqlen_k):

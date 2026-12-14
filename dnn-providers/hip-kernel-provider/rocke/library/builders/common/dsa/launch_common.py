@@ -7,14 +7,22 @@ The indexer manifest and the top-k manifest both pack a v1 manifest for the
 numpy ``run_manifest`` path, so the pieces that are genuinely the same live here
 rather than in two copies that drift apart.
 
-What is NOT here, deliberately: the ``q_pos_base`` bound. The two kernels need
-different bounds and look identical only by accident. The indexer needs
-``q_pos_base + q`` to fit i32, so its ceiling is ``I32_MAX - (seqlen_q - 1)``.
-The top-k kernel's candidate count is the position *plus one*, so it needs
-``q_pos_base + seqlen_q`` to fit, one tighter. The top-k copy started as a
-transcription of the indexer's and inherited the looser bound, which let the
-last row's count wrap. Sharing one function would have forced one of the two to
-be wrong, so each keeps its own next to the kernel whose arithmetic it bounds.
+What is NOT here, deliberately: the ``q_pos_base`` bound. Each kernel forms a
+different largest position, so a shared function would have to be wrong for one
+of them.
+
+* The indexer's MFMA body computes ``q_pos_base + q_tile_base + 15`` for its
+  causal skip, with ``q_tile_base`` a multiple of 16 and a ceiling grid, so it
+  reaches ``q_pos_base + round_up(seqlen_q, 16) - 1``.
+* Top-k's candidate count is the position *plus one* and it has no tile, so it
+  reaches ``q_pos_base + seqlen_q``.
+
+Both bounds were wrong before, and in the same way: each was written as
+``I32_MAX - (seqlen_q - 1)``, the ceiling for the last *real* query row, which
+is neither kernel's largest position. Top-k inherited it by transcription from
+the indexer. Each now lives beside the kernel whose arithmetic it bounds, in
+``kernels.common.dsa_topk.validate_causal_base`` and in this package's
+``manifest._validate_q_pos_base``.
 """
 
 from __future__ import annotations

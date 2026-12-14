@@ -90,9 +90,12 @@ def test_dense_fallback_boundary_is_refused() -> None:
         # Divides 32 and would lower, but nothing builds or runs it, so the
         # validator must not hand dispatch a tile no gate has seen.
         (dict(bits_per_pass=2), "NOT_YET_IMPLEMENTED: bits_per_pass 2"),
-        # A multiple of wave_size but not a power of two: it clears the wave
+        # A multiple of wave_size but not in the built set: it clears the wave
         # check and used to be admitted.
-        (dict(block_size=192), "not a power of two"),
+        (dict(block_size=192), "NOT_YET_IMPLEMENTED: block_size 192"),
+        # A power of two and a wave multiple, so the old gate let it through,
+        # but no golden records it and no GPU case runs it.
+        (dict(block_size=512), "NOT_YET_IMPLEMENTED: block_size 512"),
     ],
 )
 def test_validator_refusals(over: dict, needle: str) -> None:
