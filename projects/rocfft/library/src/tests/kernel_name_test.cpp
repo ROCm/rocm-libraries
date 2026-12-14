@@ -76,7 +76,10 @@ TEST(rocfft_internal, transpose_kernel_names_are_unique)
                                 for(auto cb : callbacks)
                                     for(bool diagonal : {false, true})
                                         for(bool tileAligned : {false, true})
-                                            for(bool grid3D : {false, true})
+                                            for(auto gridMode : {TransposeGridMode::Grid3D,
+                                                                 TransposeGridMode::Grid1D,
+                                                                 TransposeGridMode::GridFlat32,
+                                                                 TransposeGridMode::GridFlat64})
                                             {
                                                 TransposeSpecs specs{};
                                                 specs.itype             = itype;
@@ -91,8 +94,7 @@ TEST(rocfft_internal, transpose_kernel_names_are_unique)
                                                 specs.diagonal          = diagonal;
                                                 specs.tileAligned       = tileAligned;
                                                 specs.cbtype            = cb;
-                                                specs.grid3D            = grid3D;
-
+                                                specs.gridMode          = gridMode;
                                                 const auto name = transpose_rtc_kernel_name(specs);
                                                 ASSERT_TRUE(names.insert(name).second)
                                                     << "duplicate kernel name " << name;

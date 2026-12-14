@@ -42,6 +42,19 @@ struct DeviceCallIn;
 class TreeNode;
 class LeafNode;
 struct GridParam;
+
+// Launch grid layout for transpose and real/complex even-transpose kernels:
+// - Grid3D: natural 3-D grid `{gridX, gridY, gridZ}`
+// - Grid1D: flattened 1-D grid `{gridX * gridY * gridZ, 1, 1}` (32-bit block index)
+// - GridFlat32: flattened 2-D/3-D grid whose launch block count fits in uint32_t
+// - GridFlat64: flattened 2-D/3-D grid whose launch block count exceeds uint32_t
+enum class TransposeGridMode
+{
+    Grid3D,
+    Grid1D,
+    GridFlat32,
+    GridFlat64,
+};
 // Helper class that handles alignment of kernel arguments
 class RTCKernelArgs
 {
