@@ -1,6 +1,6 @@
 {
   "claims": {
-    "HIP_MLOPS_ENGINE": [
+    "hipkernel:RmsNormBwd": [
       {
         "cases": [
           "2_3_1_1_nchw_rlo0_norslope_norhi_08f51f",

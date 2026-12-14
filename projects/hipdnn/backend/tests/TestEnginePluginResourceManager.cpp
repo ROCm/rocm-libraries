@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <deque>
 #include <filesystem>
 #include <limits>
 #include <memory>
@@ -47,6 +48,7 @@
 #include <hipdnn_flatbuffers_sdk/data_objects/engine_prediction_generated.h>
 #include <hipdnn_plugin_sdk/PluginVersionConstants.hpp>
 #include <hipdnn_plugin_sdk/engine_api_version.h>
+#include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
 #include <hipdnn_test_sdk/utilities/LogRecorder.hpp>
 
 using namespace hipdnn_backend;
@@ -3600,6 +3602,100 @@ struct DualEnginePluginHarness
 
 } // namespace
 
+namespace
+{
+struct SdpaBwdRoutingCase
+{
+    const char* name;
+    bool admitsOldPlugin;
+    bool withSink = false;
+    bool withDsink = false;
+    bool withRngDump = false;
+    bool deterministic = false;
+};
+
+class TestEnginePluginResourceManagerSdpaBwdFloor : public TestWithParam<SdpaBwdRoutingCase>
+{
+protected:
+    static constexpr int64_t K_OLD_ENGINE = 100;
+    static constexpr int64_t K_CURRENT_ENGINE = 200;
+
+    void SetUp() override
+    {
+        using hipdnn_flatbuffers_sdk::data_objects::DataType;
+        using hipdnn_test_sdk::utilities::createValidSdpaBwdGraph;
+        const auto& testCase = GetParam();
+        const std::vector<int64_t> dims{2, 8, 16, 64};
+        const std::vector<int64_t> strides{8192, 1024, 64, 1};
+        const auto builder = createValidSdpaBwdGraph(dims,
+                                                     strides,
+                                                     dims,
+                                                     strides,
+                                                     dims,
+                                                     strides,
+                                                     dims,
+                                                     strides,
+                                                     DataType::HALF,
+                                                     /*withScale=*/false,
+                                                     /*alibiMask=*/false,
+                                                     /*paddingMask=*/false,
+                                                     /*causalMask=*/false,
+                                                     /*overrideShapeEnabled=*/false,
+                                                     testCase.withSink,
+                                                     testCase.withDsink,
+                                                     testCase.withRngDump,
+                                                     testCase.deterministic);
+        ASSERT_NO_THROW(_graph.deserializeGraph(builder.GetBufferPointer(), builder.GetSize()));
+        ASSERT_NO_THROW(_graph.buildSerializedGraph());
+
+        EXPECT_CALL(*_plugins.firstPlugin, apiVersion())
+            .WillRepeatedly(Return(std::string_view{"1.6.0"}));
+        EXPECT_CALL(*_plugins.secondPlugin, apiVersion())
+            .WillRepeatedly(Return(std::string_view{"1.7.0"}));
+        ON_CALL(*_plugins.firstPlugin, getApplicableEngineIds(K_HARNESS_HANDLE, _))
+            .WillByDefault(Return(std::vector<int64_t>{K_OLD_ENGINE}));
+        EXPECT_CALL(*_plugins.firstPlugin, getApplicableEngineIds(K_HARNESS_HANDLE, _))
+            .Times(testCase.admitsOldPlugin ? 1 : 0);
+        EXPECT_CALL(*_plugins.secondPlugin, getApplicableEngineIds(K_HARNESS_SECOND_HANDLE, _))
+            .WillOnce(Return(std::vector<int64_t>{K_CURRENT_ENGINE}));
+    }
+
+    const DualEnginePluginHarness _plugins{K_OLD_ENGINE, K_CURRENT_ENGINE};
+    GraphDescriptor _graph;
+};
+} // namespace
+
+TEST_P(TestEnginePluginResourceManagerSdpaBwdFloor, FiltersEnumeration)
+{
+    const EnginePluginResourceManager resources(_plugins.pluginManager);
+    const auto engineIds = resources.getApplicableEngineIds(&_graph, /*findFirst=*/false);
+    if(GetParam().admitsOldPlugin)
+    {
+        EXPECT_THAT(engineIds, UnorderedElementsAre(K_OLD_ENGINE, K_CURRENT_ENGINE));
+    }
+    else
+    {
+        EXPECT_THAT(engineIds, ElementsAre(K_CURRENT_ENGINE));
+    }
+}
+
+TEST_P(TestEnginePluginResourceManagerSdpaBwdFloor, FiltersPinnedEngine)
+{
+    const EnginePluginResourceManager resources(_plugins.pluginManager);
+    EXPECT_EQ(resources.isEngineApplicable(K_OLD_ENGINE, &_graph), GetParam().admitsOldPlugin);
+    EXPECT_TRUE(resources.isEngineApplicable(K_CURRENT_ENGINE, &_graph));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    SdpaBwdFeatures,
+    TestEnginePluginResourceManagerSdpaBwdFloor,
+    Values(SdpaBwdRoutingCase{"Default", true},
+           SdpaBwdRoutingCase{"SinkOnly", true, true},
+           SdpaBwdRoutingCase{"Dsink", false, true, true},
+           SdpaBwdRoutingCase{"RngDump", false, false, false, true},
+           SdpaBwdRoutingCase{"Deterministic", false, false, false, false, true}),
+    [](const TestParamInfo<SdpaBwdRoutingCase>& info) { return info.param.name; });
+
 TEST(TestEnginePluginResourceManager, GetEngineInfosUsesPluginSuppliedEngineName)
 {
     const SingleEnginePluginHarness harness(100);
@@ -4799,6 +4895,63 @@ TEST(TestEnginePluginResourceManager, CodegenFixtureResolvesToHexThroughResource
         EXPECT_EQ(infos[0].engineName, "0x000000000000C0DE");
         EXPECT_EQ(infos[0].pluginName, "codegen_fixture_plugin");
     }
+}
+
+// The backend shares one plugin handle per engine id across threads, so engine-details buffers
+// are stored and removed on the fixture's handle from several threads at once. Fails (the map is
+// corrupted and the test crashes under this load) if that access is not synchronized.
+TEST(TestEnginePluginResourceManager, CodegenFixtureHandleSerializesEngineDetailsBuffers)
+{
+    constexpr int NUM_THREADS = 8;
+    constexpr int NUM_PAIRS = 2000;
+    // Removal trails the store by a window so the map holds entries (and rehashes) while the
+    // other threads insert and erase.
+    constexpr size_t WINDOW = 16;
+
+    codegen_fixture::CodegenFixtureHandle handle;
+
+    std::vector<std::thread> threads;
+    threads.reserve(NUM_THREADS);
+    for(int t = 0; t < NUM_THREADS; ++t)
+    {
+        threads.emplace_back([&handle]() {
+            // Keyed by the buffer's own address, as the engine does.
+            std::deque<const void*> pending;
+            for(int i = 0; i < NUM_PAIRS; ++i)
+            {
+                flatbuffers::FlatBufferBuilder builder;
+                builder.Finish(builder.CreateString("details"));
+                auto buffer = std::make_unique<flatbuffers::DetachedBuffer>(builder.Release());
+                const void* key = buffer->data();
+                handle.storeEngineDetailsDetachedBuffer(key, std::move(buffer));
+                pending.push_back(key);
+
+                if(pending.size() > WINDOW)
+                {
+                    handle.removeEngineDetailsDetachedBuffer(pending.front());
+                    pending.pop_front();
+                }
+            }
+            for(const void* key : pending)
+            {
+                handle.removeEngineDetailsDetachedBuffer(key);
+            }
+        });
+    }
+    for(auto& thread : threads)
+    {
+        thread.join();
+    }
+
+    // After the concurrent load the map still round-trips a buffer, and removing the same key a
+    // second time is a silent no-op.
+    flatbuffers::FlatBufferBuilder builder;
+    builder.Finish(builder.CreateString("after"));
+    auto buffer = std::make_unique<flatbuffers::DetachedBuffer>(builder.Release());
+    const void* key = buffer->data();
+    EXPECT_NO_THROW(handle.storeEngineDetailsDetachedBuffer(key, std::move(buffer)));
+    EXPECT_NO_THROW(handle.removeEngineDetailsDetachedBuffer(key));
+    EXPECT_NO_THROW(handle.removeEngineDetailsDetachedBuffer(key));
 }
 
 namespace

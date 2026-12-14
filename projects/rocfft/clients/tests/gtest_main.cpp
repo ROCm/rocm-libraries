@@ -268,8 +268,10 @@ void precompile_test_kernels(const std::string& precompile_file)
 
                     params_forward.free();
 
-                    // some adhoc tokens might be inverse already
-                    if(params_forward.is_forward())
+                    // some adhoc tokens might be inverse already; transforms with fields
+                    // don't run a round-trip inverse (yet)
+                    if(params_forward.is_forward() && params_forward.ifields.empty()
+                       && params_forward.ofields.empty())
                     {
                         rocfft_params params_inverse;
                         params_inverse.inverse_from_forward(params_forward);
@@ -445,7 +447,7 @@ int main(int argc, char* argv[])
                 // should complete under 2 hours in the simulation environment (configuration parameters
                 // based on observations)
                 vramgb_limit     = 2;
-                emulation_prob   = 0.002;
+                emulation_prob   = 0.0554;
                 test_prob        = 0;
                 unittest_prob    = 0;
                 quick_tests_only = true;
@@ -454,7 +456,7 @@ int main(int argc, char* argv[])
             {
                 // 2GB vram limit, approx 1 minute GPU time with short tests.
                 vramgb_limit     = 2;
-                emulation_prob   = 0.005;
+                emulation_prob   = 0.1385;
                 test_prob        = 0;
                 unittest_prob    = 0;
                 quick_tests_only = true;
@@ -645,7 +647,8 @@ int main(int argc, char* argv[])
 
     app.add_option("--repro-db",
                    repro_db_path,
-                   "Database file full path name for bitwise reproducibility tests");
+                   "Database file full path name for bitwise reproducibility tests. Tests "
+                   "comparing results to the database are only generated if this is set.");
     app.add_option("--precompile",
                    precompile_file,
                    "Precompile kernels to a file for all test cases before running tests")
@@ -670,6 +673,10 @@ int main(int argc, char* argv[])
     {
         return app.exit(e);
     }
+
+    // InitGoogleTest() evaluates the bitwise_repro_test generators, which read repro_db.
+    if(!repro_db_path.empty() && !*opt_help)
+        repro_db = std::make_unique<fft_hash_db>(repro_db_path);
 
     // extract remaining arguments for subsequent gtest initialization
     std::vector<std::string> remaining_args = app.remaining();
@@ -804,9 +811,6 @@ int main(int argc, char* argv[])
         fftwf_import_wisdom_from_string(fftwf_wisdom.c_str());
     }
 
-    if(!repro_db_path.empty())
-        repro_db.reset(new fft_hash_db(repro_db_path));
-
     if(!test_token.empty())
     {
         std::cout << "Reading fft params from token:\n" << test_token << std::endl;
@@ -896,6 +900,9 @@ int main(int argc, char* argv[])
     return retval;
 }
 
+// TODO: align rocfft-test and hipfft-test: instantiate accuracy_test for the manual
+// test. A manual_test probability could be used as well, 0 by default and set to 1
+// iff some manual test option is used (e.g. "--token")
 TEST(manual, vs_fftw) // MANUAL TESTS HERE
 {
     rocfft_params params(manual_params);

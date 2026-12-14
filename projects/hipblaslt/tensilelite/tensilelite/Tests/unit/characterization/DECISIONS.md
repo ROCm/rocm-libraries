@@ -719,3 +719,19 @@ fields expose one new parser default; no existing saved value was re-recorded.
 
 Replace the four arbitrary-input snapshots with Solution-derived padding
 assertions and codegen checks in `test_LdsPadding.py`; production is unchanged.
+
+## D52 — Do not snapshot counts of recorded lists
+
+**ADR:** [`adr/0040-do-not-snapshot-counts-of-recorded-lists.md`](adr/0040-do-not-snapshot-counts-of-recorded-lists.md)
+
+**Decision:** Drop counts stored beside complete recorded lists in the
+SolutionClass, ProblemType, and Contractions snapshots; identical count edits
+from independent parameter additions merged silently into a broken golden
+(#16807). Test-only; production is unchanged.
+
+## D53 — Store matrix instruction shapes without enumerating wave layouts
+
+**ADR:** [0041](adr/0041-store-matrix-instruction-shapes-only.md)
+
+The three instruction-table snapshots no longer include nine-field layouts.
+YAML layout conversion and validation still use the same base shapes.

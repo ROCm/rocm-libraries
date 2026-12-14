@@ -68,7 +68,11 @@ from kernels.attention_bwd_cdna import (
     fmha_common_gfx1201 as fmha,
 )  # noqa: F401  (kept for the shared row addressing)
 from kernels.attention_bwd_cdna.fmha_bwd_bias_exp_gfx950 import FM_BIAS_EXP
-from kernels.attention_bwd_cdna.fmha_dualwave_gfx950 import _fmul, _fsub
+from kernels.attention_bwd_cdna.fmha_dualwave_gfx950 import (
+    _fmul,
+    _fsub,
+    store_run_exact,
+)
 from kernels.attention_bwd_cdna.fmha_dualwave_gfx950 import (  # ParityKernelContext documents the base this rides on
     ParityKernelContext,  # noqa: F401
     _ds_read_tr_v4f16_imm,
@@ -498,7 +502,7 @@ class M16DqSoftmax:
         `M16TileBody` loop), so there is no wide case to keep.
         """
         ctx = self.ctx
-        row_base = q_row * fx.Index(ctx.stride_b_seq_q)
+        row_base = (q_row - ctx.q_start) * fx.Index(ctx.stride_b_seq_q)
         lists = self.to_lists(v_s)
         log2e = fx.Float32(dualwave._LOG2E)
         for step in range_constexpr(2):
@@ -713,17 +717,18 @@ class M16DqStore:
 
     Suppression past `hdim_qk` is by address, as everywhere else here: pushing
     the offset past the descriptor's `num_records` makes the hardware drop it.
-    A run may write up to three columns into the caller's pad, which the 8xD
-    contract guarantees exists -- and is stricter than the 32-row path, whose
-    128-bit store can overrun by eight.
+    On a padded head the store is element-exact (`store_run_exact`): a run
+    wholly inside `hdim_qk` is one 8-byte write, a run straddling it writes only
+    its live columns, a run at or past it writes nothing, so no column past
+    `hdim_qk` is written on any row, the last included. An unpadded head writes
+    every run as one 8-byte write.
 
-    The descriptor is bounded at the last row's last real element rather than
-    at `rows * stride`, which is what makes that pad claim true for the *last*
-    (batch, head) slab of a BSHD dQ, where the row stride is `num_heads * hdim`
-    and the pad it would otherwise write into is off the end of the tensor.
-    See `_slab_span_elems`. `oob` stays the untightened span: a sentinel only
-    has to sit at or past `num_records`, and shrinking the bound moves it
-    further out of range rather than back into it.
+    The descriptor is bounded at the last row's last accessed element rather
+    than at `rows * stride` (`_slab_span_elems`), so no access of the whole
+    slab can reach past the end of the last (batch, head) slab of a BSHD dQ.
+    `oob` stays the untightened span: a sentinel only has to sit at or past
+    `num_records`, and shrinking the bound moves it further out of range rather
+    than back into it.
     """
 
     def __init__(self, ctx):
@@ -748,15 +753,24 @@ class M16DqStore:
                 for r in range_constexpr(n)
             ]
             pack = Vec.from_elements(vals, ctx.elem_dtype)
-            live = in_row
             if const_expr(ctx.PADDED_HEAD):
                 # `hdim_qk`, not `hdim_vo`: dQ is Q-shaped. The two extents are
                 # used the other way round in this kernel than in the forward.
-                live = live & (col < fx.Index(ctx.hdim_qk))
-            off = fx.Index(live.select(row_base + col, self.oob))
-            buffer_ops.buffer_store(
-                as_mlir_value(pack), self.rsrc, as_mlir_value(fx.Int32(off))
-            )
+                store_run_exact(
+                    pack,
+                    self.rsrc,
+                    row_base + col,
+                    col,
+                    ctx.hdim_qk,
+                    self.oob,
+                    n,
+                    row_live=in_row,
+                )
+            else:
+                off = fx.Index(in_row.select(row_base + col, self.oob))
+                buffer_ops.buffer_store(
+                    as_mlir_value(pack), self.rsrc, as_mlir_value(fx.Int32(off))
+                )
 
 
 def make_m16_dq_body(

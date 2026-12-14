@@ -63,6 +63,7 @@ from dataclasses import dataclass, replace
 from rocke.core.arch import ArchTarget
 from rocke.core.ir import BF16, F16, F32, I32, I64, IRBuilder, KernelDef, PtrType, Value
 from rocke.helpers.attention_fwd_ext import LOG2E
+from rocke.helpers.spec import require_annotated_bool_fields
 
 from ._attention_bwd_addr import (
     PagedCacheAddr,
@@ -137,6 +138,8 @@ class AttnBwdAuxSpec:
     name: str = "rocke_attn_bwd"
 
     def __post_init__(self) -> None:
+        # Every flag changes the kernel: refuse a truthy non-bool such as "false".
+        require_annotated_bool_fields(self)
         if self.head_size not in _HEAD_SIZES:
             raise ValueError(f"head_size must be one of {_HEAD_SIZES}")
         if self.dtype not in _DTYPES:
@@ -153,8 +156,6 @@ class AttnBwdAuxSpec:
             raise ValueError("rows_per_cta must be positive")
         if self.convert_vec not in CONVERT_VECS:
             raise ValueError(f"convert_vec must be one of {CONVERT_VECS}")
-        if not isinstance(self.worklist, bool):
-            raise ValueError(f"worklist must be a bool, got {self.worklist!r}")
         if self.worklist and (self.seq_mode != "thd" or self.kv_target != "contiguous"):
             raise ValueError(
                 "worklist=True needs seq_mode='thd' and kv_target='contiguous'"

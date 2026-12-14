@@ -117,6 +117,13 @@ FAMILY_MAP = {
             "retarget": True,
             "runs": [{"cu": 54, "param": "gfx1101_27", "db": "gfx110136"}],
         },
+        # gfx110220, RX 7600 XT. No upstream config, so derived from the gfx1100 one.
+        {
+            "arch": "gfx1102",
+            "rj_config": "gfx1100_w7900.json",
+            "retarget": True,
+            "runs": [{"cu": 32, "param": "gfx1102_0", "db": "gfx110220"}],
+        },
     ],
     "gfx120X-all": [
         # gfx120020, RX 9060 XT. No upstream config; derived from the gfx1201 one.
@@ -147,19 +154,12 @@ FAMILY_MAP = {
 
 # Shipped Navi SystemDBs a family covers that this runner does not validate yet, with the reason
 # main() prints for each. Move an arch into FAMILY_MAP once its DB passes StaticFDBSync.
-# - gfx1102 (gfx110220, RX 7600 XT): the find-db still has wrong workspace sizes (known issue in
-#   #14519, not yet corrected), so StaticFDBSync fails. Entry once corrected (no upstream config,
-#   derived from the gfx1100 one): {"arch": "gfx1102", "rj_config": "gfx1100_w7900.json",
-#   "retarget": True, "runs": [{"cu": 32, "param": "gfx1102_0", "db": "gfx110220"}]}.
 # - gfx1151 (gfx115128, Strix Halo 40 CU): #14519 corrected the find-db, but StaticFDBSync still
 #   reports wrong workspace sizes for GemmWrwUniversal and ConvWinoFuryRxS<2-3>. Entry once fixed:
 #   "gfx1151": [{"arch": "gfx1151", "rj_config": "gfx1151.json",
 #   "runs": [{"cu": 40, "param": "gfx1151_0", "db": "gfx115128"}]}]. The upstream config declares
 #   a 32 CU part, so the CU-correction is load-bearing there.
 NOT_VALIDATED = {
-    "gfx110X-all": {
-        "gfx1102": "gfx110220 find-db has wrong workspace sizes (#14519 known issue)",
-    },
     "gfx1151": {
         "gfx1151": "gfx115128 find-db still has wrong workspace sizes after #14519",
     },

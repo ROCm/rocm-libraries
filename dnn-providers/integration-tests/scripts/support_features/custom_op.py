@@ -6,10 +6,11 @@ A plugin's own operation: hipDNN carries the tensors in, the tensors out and
 an opaque byte payload to whichever plugin claims ``custom_op_id``, and the
 plugin alone says what the op computes. The features come from
 ``custom_op_attributes.fbs``. The serializer
-(``utilities/json/CustomOpAttributes.hpp``) writes the four fields at the
-top of the node, an empty list as ``[]``; its reader requires all four. What
-hipDNN itself does with the op is the transport, so the features are the
-transport's, by group:
+(``utilities/json/CustomOpAttributes.hpp``) writes the five fields at the
+top of the node, an empty list as ``[]`` and an undeclared
+``declared_flops`` as ``null``; its reader requires the other four and
+reads ``declared_flops`` when present. What hipDNN itself does with the op
+is the transport, so the features are the transport's, by group:
 
 - ``inputs`` (exclusive): ``none``, ``one`` or ``multi`` tensors in.
 - ``outputs`` (exclusive): the same, out.
@@ -38,6 +39,7 @@ SCHEMA_TABLE = "CustomOpAttributes"
 OP_ID = "custom_op_id"
 INPUTS, OUTPUTS = "input_tensor_uids", "output_tensor_uids"
 DATA = "data"
+DECLARED_FLOPS = "declared_flops"
 
 FEATURES = (
     Feature("inputs:none", (INPUTS,), "no tensor in"),
@@ -53,6 +55,8 @@ FEATURES = (
 NOT_FEATURES: dict[str, str] = {
     OP_ID: "names a plugin's operation: an open set, each its own op, whose "
     "features only that plugin defines",
+    DECLARED_FLOPS: "the op's declared logical work, read only by UHD heuristics: "
+    "it changes neither what the op computes nor what an engine must support",
 }
 
 

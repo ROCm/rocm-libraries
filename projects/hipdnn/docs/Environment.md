@@ -541,7 +541,7 @@ Controls graph structure logging. When set to a non-empty directory path, graphs
 
 Graph JSON files are written to the directory specified by `HIPDNN_LOG_GRAPH_DIR`. If the directory does not exist, it is created automatically. Relative paths are resolved against the current working directory. Files are named `graph_<id>.json` after the graph's own ID, so finalizing a graph again, or replaying a serialized one, reuses a single file. A graph rebuilt from scratch is a new graph with a new ID and is written separately; point the variable at a per-process directory if many processes share one output location.
 
-Names that are not valid UTF-8 are written with the invalid bytes replaced by U+FFFD. A graph that cannot be written is reported as a warning in the log; finalization succeeds regardless.
+Names that are not valid UTF-8 are written with the invalid bytes replaced by U+FFFD. A graph that cannot be written is reported as a warning in the log; finalization succeeds regardless. A graph holding a NaN or infinity is not written at all, because JSON cannot represent it; the warning names the field.
 
 This variable is independent of `HIPDNN_LOG_LEVEL` and `HIPDNN_LOG_FILE`.
 
