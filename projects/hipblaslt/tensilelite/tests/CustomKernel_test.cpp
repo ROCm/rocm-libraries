@@ -40,7 +40,7 @@
 
 #include <Tensile/ContractionSolution.hpp>
 #include <Tensile/FusedA2AKernArg.hpp>
-#include <Tensile/RocRollerStreamKGrid.hpp>
+#include <Tensile/KernelArguments/Rocroller/RocRollerStreamKGrid.hpp>
 #include <Tensile/hip/HipHardware.hpp>
 #include <origami/hardware.hpp>
 #ifndef TENSILE_YAML

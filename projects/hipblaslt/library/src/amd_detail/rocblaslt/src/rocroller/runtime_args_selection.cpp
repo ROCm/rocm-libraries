@@ -6,7 +6,7 @@
 #include "rocroller_interop.hpp"
 #include "runtime_args_selection.hpp"
 
-#include <Tensile/RocRollerStreamKGrid.hpp>
+#include <Tensile/KernelArguments/Rocroller/RocRollerStreamKGrid.hpp>
 
 #include <stdexcept>
 

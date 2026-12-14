@@ -9,8 +9,8 @@
 #include <Tensile/MagicDivision.hpp>
 #include <Tensile/Utils.hpp>
 #include <Tensile/hip/HipHardware.hpp>
-#include <Tensile/RocRollerStreamKGrid.hpp>
-#include <Tensile/RocRollerStreamKKernargs.hpp>
+#include <Tensile/KernelArguments/Rocroller/RocRollerStreamKGrid.hpp>
+#include <Tensile/KernelArguments/Rocroller/RocRollerStreamKKernargs.hpp>
 #include <Tensile/UtilsOrigami.hpp>
 
 #include <origami/streamk.hpp>

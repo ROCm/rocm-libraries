@@ -14,7 +14,7 @@
 #include <Tensile/AMDGPU.hpp>
 #include <Tensile/ContractionProblem.hpp>
 #include <Tensile/ContractionSolution.hpp>
-#include <Tensile/RocRollerStreamKKernargs.hpp>
+#include <Tensile/KernelArguments/Rocroller/RocRollerStreamKKernargs.hpp>
 
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
