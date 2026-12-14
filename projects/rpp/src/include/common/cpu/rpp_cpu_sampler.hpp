@@ -33,6 +33,12 @@ SOFTWARE.
 
 namespace rpp {
 
+inline vfloat8 wcos(vfloat8 x) {
+    __m256 s, c;
+    sincos_ps(x.v, &s, &c);
+    return {c};
+}
+
 // Tap indices i along an axis of n texels, as border B resolves them into [0, n). The indices lie
 // within [-kPad, n + kPad) of a folded coordinate, so two reflections reach the ROI. valid is
 // all-ones where the tap reads the image; only the constant border clears it.

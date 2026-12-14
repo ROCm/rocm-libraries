@@ -52,6 +52,9 @@ RPP_HOST_DEVICE inline float wabs(float x) {
 RPP_HOST_DEVICE inline float wsqrt(float x) {
     return sqrtf(x);
 }
+RPP_HOST_DEVICE inline float wcos(float x) {
+    return cosf(x);
+}
 RPP_HOST_DEVICE inline float wexp(float x) {
     return expf(x);
 }

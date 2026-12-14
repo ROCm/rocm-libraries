@@ -203,11 +203,13 @@ struct FisheyeMaps {
 
 // Sine displacement along x driven by y, cosine along y driven by x.
 struct WaterMap {
-    static constexpr bool kVector = false;
+    static constexpr bool kVector = true;
     float amplitudeX, amplitudeY, frequencyX, frequencyY, phaseX, phaseY;
-    RPP_HOST_DEVICE void operator()(int x, int y, float& sx, float& sy) const {
-        sx = x + amplitudeX * sinf(frequencyX * y + phaseX);
-        sy = y + amplitudeY * cosf(frequencyY * x + phaseY);
+    template <typename V>
+    RPP_HOST_DEVICE void operator()(int x, int y, V& sx, V& sy) const {
+        const V fx = Lanes<V>::x(x);
+        sx = fx + amplitudeX * sinf(frequencyX * y + phaseX);
+        sy = wcos(fx * frequencyY + phaseY) * amplitudeY + static_cast<float>(y);
     }
 };
 
