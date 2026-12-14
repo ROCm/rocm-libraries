@@ -492,4 +492,3 @@ void rocke_gemm_emit_kloop_prefetch(rocke_gemm_build_ctx_t* ctx)
         ctx->num_for_results = num_tail;
     }
 }
-

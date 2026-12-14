@@ -190,13 +190,12 @@ extern "C" {
  *     rocke_gfx950_dense_runtime_args_t are renamed to the corresponding
  *     rocke_attention_dense_* types; ROCKE_GFX950_DENSE_MAX_RUNTIME_FIELDS
  *     is renamed ROCKE_DENSE_MAX_RUNTIME_FIELDS. Clean cutover, no aliases.
- * 25: rocke_gemm_trait_spec_t gained the WMMA K-loop placement, raster and
- *     stagger fields (lds_store_after_mma, group_m, k_stagger,
- *     k_stagger_step), which changes its size again.
- * 26: rocke_gemm_trait_spec_t gained lds_db_allow_1wg, changing its layout.
- * 27: rocke_gemm_trait_spec_t gained global_addressing for prepared reads.
- * 28: rocke_gemm_trait_spec_t gained row_strides at its end. */
-#define ROCKE_ABI_VERSION 28
+ * 25: rocke_gemm_trait_spec_t gained the gfx1201 WMMA GEMM trait fields: the
+ *     K-loop placement, raster and stagger fields (lds_store_after_mma,
+ *     group_m, k_stagger, k_stagger_step), lds_db_allow_1wg, global_addressing
+ *     for prepared reads and row_strides, which changes its size and the layout
+ *     of every GEMM spec that embeds it. */
+#define ROCKE_ABI_VERSION 25
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.
