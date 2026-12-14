@@ -45,6 +45,7 @@ equivalents. See the TheRock page above for what each label does.
 | `ci:multi-gpu` | `test_filter:comprehensive` on a PR that changes rocFFT or hipFFT | Multi-GPU test jobs exist for rocFFT and hipFFT only, and run only at the `comprehensive` and `full` test levels, on gfx94X and gfx950. At those levels they run without `ci:run-multi-gpu`, and at lower levels that label does not add them. |
 | (none) | `ci:asan` | Builds and tests with ASAN (host and device code). Add `test:<project>` to limit the test jobs. ASAN builds are much slower, and not every component supports ASAN yet, so expect failures unrelated to your change. The nightly run builds `asan-debug`. |
 | (none) | `ci:host-asan` | Like `ci:asan`, but checks host code only, not GPU kernels. |
+| `ci:debug` | `ci:debug` | Builds rocBLAS as Debug and runs its `standard` tests (`*quick*:*pre_checkin*`) on gfx94X, in `therock-multi-arch-ci-debug.yml`. develop also runs it weekly. |
 
 A pull request that changes a library runs the `standard` test level, and the
 nightly run uses `comprehensive`. Not every project has a `test:<project>`
@@ -62,5 +63,5 @@ other families:
 | `ci:build:gfx<family>` | Builds the family without testing it. |
 | `ci:test:gfx<family>` | Tests a family that is already built. gfx950 and gfx90a are always built here, so `ci:test:gfx950` or `ci:test:gfx90a` is enough for them. |
 
-math-ci jobs not listed here, such as `ci:weekly` and `ci:debug`, have no
-TheRock CI equivalent yet.
+math-ci jobs not listed here, such as `ci:weekly`, have no TheRock CI
+equivalent yet.
