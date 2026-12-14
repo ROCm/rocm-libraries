@@ -11,8 +11,8 @@ namespace stinkytofu {
 class Pass;
 
 /// Creates a pass that makes a 32-bit `v_nop` the next instruction after every tensor op
-/// (`tensor_load_to_lds`, `tensor_store_from_lds`), on an arch whose HWModel sets
-/// `tensor.vNopAfterTensorOp`.
+/// (`tensor_load_to_lds`, `tensor_store_from_lds`), on an arch with the
+/// `RequiresVNopAfterTensorOp` capability (AsmCapsConfig::requiresVNopAfterTensorOp).
 ///
 /// - The v_nop goes directly after the tensor op, in its block, so it also precedes a label,
 ///   a branch or s_endpgm, and sits between back-to-back tensor ops. A v_nop already there is
