@@ -1,0 +1,3522 @@
+{
+ "schema": "rocke_attention_specs/v1",
+ "meta": {
+  "source": "ua_ndjson",
+  "files": [
+   "aiter_ua_prefill_bench.json",
+   "d256_gfx942_prefill_shapes.json",
+   "gpt_oss_sink_prefill_batched.json",
+   "gpt_oss_sink_prefill_shapes.json"
+  ]
+ },
+ "specs": [
+  {
+   "schema_version": 1,
+   "dtype": "fp16",
+   "heads": {
+    "q": 32,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 512,
+    "kv": 512
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h32kv8_q512_k512_ns1_tq512",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:1",
+    "kind": "2d",
+    "call_idx": 0,
+    "model": "Llama-3-8B",
+    "variant": "prefill_fp16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "fp16",
+   "heads": {
+    "q": 32,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 1024,
+    "kv": 1024
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h32kv8_q1024_k1024_ns1_tq1024",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:2",
+    "kind": "2d",
+    "call_idx": 1,
+    "model": "Llama-3-8B",
+    "variant": "prefill_fp16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "fp16",
+   "heads": {
+    "q": 32,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 2048,
+    "kv": 2048
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h32kv8_q2048_k2048_ns1_tq2048",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:3",
+    "kind": "2d",
+    "call_idx": 2,
+    "model": "Llama-3-8B",
+    "variant": "prefill_fp16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "fp16",
+   "heads": {
+    "q": 32,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 4096,
+    "kv": 4096
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h32kv8_q4096_k4096_ns1_tq4096",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:4",
+    "kind": "2d",
+    "call_idx": 3,
+    "model": "Llama-3-8B",
+    "variant": "prefill_fp16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "fp16",
+   "heads": {
+    "q": 32,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 8192,
+    "kv": 8192
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h32kv8_q8192_k8192_ns1_tq8192",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:5",
+    "kind": "2d",
+    "call_idx": 4,
+    "model": "Llama-3-8B",
+    "variant": "prefill_fp16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 32,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 512,
+    "kv": 512
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h32kv8_q512_k512_ns1_tq512__1",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:6",
+    "kind": "2d",
+    "call_idx": 5,
+    "model": "Llama-3-8B",
+    "variant": "prefill_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 32,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 1024,
+    "kv": 1024
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h32kv8_q1024_k1024_ns1_tq1024__1",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:7",
+    "kind": "2d",
+    "call_idx": 6,
+    "model": "Llama-3-8B",
+    "variant": "prefill_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 32,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 2048,
+    "kv": 2048
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h32kv8_q2048_k2048_ns1_tq2048__1",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:8",
+    "kind": "2d",
+    "call_idx": 7,
+    "model": "Llama-3-8B",
+    "variant": "prefill_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 32,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 4096,
+    "kv": 4096
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h32kv8_q4096_k4096_ns1_tq4096__1",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:9",
+    "kind": "2d",
+    "call_idx": 8,
+    "model": "Llama-3-8B",
+    "variant": "prefill_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 32,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 8192,
+    "kv": 8192
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h32kv8_q8192_k8192_ns1_tq8192__1",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:10",
+    "kind": "2d",
+    "call_idx": 9,
+    "model": "Llama-3-8B",
+    "variant": "prefill_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "fp16",
+   "heads": {
+    "q": 40,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 512,
+    "kv": 512
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h40kv8_q512_k512_ns1_tq512",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:11",
+    "kind": "2d",
+    "call_idx": 10,
+    "model": "Qwen3-14B",
+    "variant": "prefill_fp16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "fp16",
+   "heads": {
+    "q": 40,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 1024,
+    "kv": 1024
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h40kv8_q1024_k1024_ns1_tq1024",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:12",
+    "kind": "2d",
+    "call_idx": 11,
+    "model": "Qwen3-14B",
+    "variant": "prefill_fp16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "fp16",
+   "heads": {
+    "q": 40,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 2048,
+    "kv": 2048
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h40kv8_q2048_k2048_ns1_tq2048",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:13",
+    "kind": "2d",
+    "call_idx": 12,
+    "model": "Qwen3-14B",
+    "variant": "prefill_fp16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "fp16",
+   "heads": {
+    "q": 40,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 4096,
+    "kv": 4096
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h40kv8_q4096_k4096_ns1_tq4096",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:14",
+    "kind": "2d",
+    "call_idx": 13,
+    "model": "Qwen3-14B",
+    "variant": "prefill_fp16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "fp16",
+   "heads": {
+    "q": 40,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 8192,
+    "kv": 8192
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h40kv8_q8192_k8192_ns1_tq8192",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:15",
+    "kind": "2d",
+    "call_idx": 14,
+    "model": "Qwen3-14B",
+    "variant": "prefill_fp16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 40,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 512,
+    "kv": 512
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h40kv8_q512_k512_ns1_tq512__1",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:16",
+    "kind": "2d",
+    "call_idx": 15,
+    "model": "Qwen3-14B",
+    "variant": "prefill_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 40,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 1024,
+    "kv": 1024
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h40kv8_q1024_k1024_ns1_tq1024__1",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:17",
+    "kind": "2d",
+    "call_idx": 16,
+    "model": "Qwen3-14B",
+    "variant": "prefill_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 40,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 2048,
+    "kv": 2048
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h40kv8_q2048_k2048_ns1_tq2048__1",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:18",
+    "kind": "2d",
+    "call_idx": 17,
+    "model": "Qwen3-14B",
+    "variant": "prefill_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 40,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 4096,
+    "kv": 4096
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h40kv8_q4096_k4096_ns1_tq4096__1",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:19",
+    "kind": "2d",
+    "call_idx": 18,
+    "model": "Qwen3-14B",
+    "variant": "prefill_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 40,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 8192,
+    "kv": 8192
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h40kv8_q8192_k8192_ns1_tq8192__1",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:20",
+    "kind": "2d",
+    "call_idx": 19,
+    "model": "Qwen3-14B",
+    "variant": "prefill_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "fp16",
+   "heads": {
+    "q": 28,
+    "kv": 4
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 512,
+    "kv": 512
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h28kv4_q512_k512_ns1_tq512",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:21",
+    "kind": "2d",
+    "call_idx": 20,
+    "model": "Qwen2.5-7B",
+    "variant": "prefill_fp16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "fp16",
+   "heads": {
+    "q": 28,
+    "kv": 4
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 1024,
+    "kv": 1024
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h28kv4_q1024_k1024_ns1_tq1024",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:22",
+    "kind": "2d",
+    "call_idx": 21,
+    "model": "Qwen2.5-7B",
+    "variant": "prefill_fp16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "fp16",
+   "heads": {
+    "q": 28,
+    "kv": 4
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 2048,
+    "kv": 2048
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h28kv4_q2048_k2048_ns1_tq2048",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:23",
+    "kind": "2d",
+    "call_idx": 22,
+    "model": "Qwen2.5-7B",
+    "variant": "prefill_fp16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "fp16",
+   "heads": {
+    "q": 28,
+    "kv": 4
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 4096,
+    "kv": 4096
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h28kv4_q4096_k4096_ns1_tq4096",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:24",
+    "kind": "2d",
+    "call_idx": 23,
+    "model": "Qwen2.5-7B",
+    "variant": "prefill_fp16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "fp16",
+   "heads": {
+    "q": 28,
+    "kv": 4
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 8192,
+    "kv": 8192
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h28kv4_q8192_k8192_ns1_tq8192",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:25",
+    "kind": "2d",
+    "call_idx": 24,
+    "model": "Qwen2.5-7B",
+    "variant": "prefill_fp16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 28,
+    "kv": 4
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 512,
+    "kv": 512
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h28kv4_q512_k512_ns1_tq512__1",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:26",
+    "kind": "2d",
+    "call_idx": 25,
+    "model": "Qwen2.5-7B",
+    "variant": "prefill_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 28,
+    "kv": 4
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 1024,
+    "kv": 1024
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h28kv4_q1024_k1024_ns1_tq1024__1",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:27",
+    "kind": "2d",
+    "call_idx": 26,
+    "model": "Qwen2.5-7B",
+    "variant": "prefill_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 28,
+    "kv": 4
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 2048,
+    "kv": 2048
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h28kv4_q2048_k2048_ns1_tq2048__1",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:28",
+    "kind": "2d",
+    "call_idx": 27,
+    "model": "Qwen2.5-7B",
+    "variant": "prefill_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 28,
+    "kv": 4
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 4096,
+    "kv": 4096
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h28kv4_q4096_k4096_ns1_tq4096__1",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:29",
+    "kind": "2d",
+    "call_idx": 28,
+    "model": "Qwen2.5-7B",
+    "variant": "prefill_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 28,
+    "kv": 4
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 8192,
+    "kv": 8192
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h28kv4_q8192_k8192_ns1_tq8192__1",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:30",
+    "kind": "2d",
+    "call_idx": 29,
+    "model": "Qwen2.5-7B",
+    "variant": "prefill_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "fp16",
+   "heads": {
+    "q": 64,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 512,
+    "kv": 512
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h64kv8_q512_k512_ns1_tq512",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:31",
+    "kind": "2d",
+    "call_idx": 30,
+    "model": "Llama-3-70B",
+    "variant": "prefill_fp16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "fp16",
+   "heads": {
+    "q": 64,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 1024,
+    "kv": 1024
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h64kv8_q1024_k1024_ns1_tq1024",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:32",
+    "kind": "2d",
+    "call_idx": 31,
+    "model": "Llama-3-70B",
+    "variant": "prefill_fp16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "fp16",
+   "heads": {
+    "q": 64,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 2048,
+    "kv": 2048
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h64kv8_q2048_k2048_ns1_tq2048",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:33",
+    "kind": "2d",
+    "call_idx": 32,
+    "model": "Llama-3-70B",
+    "variant": "prefill_fp16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "fp16",
+   "heads": {
+    "q": 64,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 4096,
+    "kv": 4096
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h64kv8_q4096_k4096_ns1_tq4096",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:34",
+    "kind": "2d",
+    "call_idx": 33,
+    "model": "Llama-3-70B",
+    "variant": "prefill_fp16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "fp16",
+   "heads": {
+    "q": 64,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 8192,
+    "kv": 8192
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h64kv8_q8192_k8192_ns1_tq8192",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:35",
+    "kind": "2d",
+    "call_idx": 34,
+    "model": "Llama-3-70B",
+    "variant": "prefill_fp16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 64,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 512,
+    "kv": 512
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h64kv8_q512_k512_ns1_tq512__1",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:36",
+    "kind": "2d",
+    "call_idx": 35,
+    "model": "Llama-3-70B",
+    "variant": "prefill_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 64,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 1024,
+    "kv": 1024
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h64kv8_q1024_k1024_ns1_tq1024__1",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:37",
+    "kind": "2d",
+    "call_idx": 36,
+    "model": "Llama-3-70B",
+    "variant": "prefill_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 64,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 2048,
+    "kv": 2048
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h64kv8_q2048_k2048_ns1_tq2048__1",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:38",
+    "kind": "2d",
+    "call_idx": 37,
+    "model": "Llama-3-70B",
+    "variant": "prefill_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 64,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 4096,
+    "kv": 4096
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h64kv8_q4096_k4096_ns1_tq4096__1",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:39",
+    "kind": "2d",
+    "call_idx": 38,
+    "model": "Llama-3-70B",
+    "variant": "prefill_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 64,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 8192,
+    "kv": 8192
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h64kv8_q8192_k8192_ns1_tq8192__1",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:40",
+    "kind": "2d",
+    "call_idx": 39,
+    "model": "Llama-3-70B",
+    "variant": "prefill_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "fp16",
+   "heads": {
+    "q": 128,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 512,
+    "kv": 512
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h128kv8_q512_k512_ns1_tq512",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:41",
+    "kind": "2d",
+    "call_idx": 40,
+    "model": "Llama-3.1-405B",
+    "variant": "prefill_fp16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "fp16",
+   "heads": {
+    "q": 128,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 1024,
+    "kv": 1024
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h128kv8_q1024_k1024_ns1_tq1024",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:42",
+    "kind": "2d",
+    "call_idx": 41,
+    "model": "Llama-3.1-405B",
+    "variant": "prefill_fp16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "fp16",
+   "heads": {
+    "q": 128,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 2048,
+    "kv": 2048
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h128kv8_q2048_k2048_ns1_tq2048",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:43",
+    "kind": "2d",
+    "call_idx": 42,
+    "model": "Llama-3.1-405B",
+    "variant": "prefill_fp16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "fp16",
+   "heads": {
+    "q": 128,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 4096,
+    "kv": 4096
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h128kv8_q4096_k4096_ns1_tq4096",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:44",
+    "kind": "2d",
+    "call_idx": 43,
+    "model": "Llama-3.1-405B",
+    "variant": "prefill_fp16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "fp16",
+   "heads": {
+    "q": 128,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 8192,
+    "kv": 8192
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h128kv8_q8192_k8192_ns1_tq8192",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:45",
+    "kind": "2d",
+    "call_idx": 44,
+    "model": "Llama-3.1-405B",
+    "variant": "prefill_fp16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 128,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 512,
+    "kv": 512
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h128kv8_q512_k512_ns1_tq512__1",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:46",
+    "kind": "2d",
+    "call_idx": 45,
+    "model": "Llama-3.1-405B",
+    "variant": "prefill_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 128,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 1024,
+    "kv": 1024
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h128kv8_q1024_k1024_ns1_tq1024__1",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:47",
+    "kind": "2d",
+    "call_idx": 46,
+    "model": "Llama-3.1-405B",
+    "variant": "prefill_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 128,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 2048,
+    "kv": 2048
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h128kv8_q2048_k2048_ns1_tq2048__1",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:48",
+    "kind": "2d",
+    "call_idx": 47,
+    "model": "Llama-3.1-405B",
+    "variant": "prefill_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 128,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 4096,
+    "kv": 4096
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h128kv8_q4096_k4096_ns1_tq4096__1",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:49",
+    "kind": "2d",
+    "call_idx": 48,
+    "model": "Llama-3.1-405B",
+    "variant": "prefill_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 128,
+    "kv": 8
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 8192,
+    "kv": 8192
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h128kv8_q8192_k8192_ns1_tq8192__1",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:50",
+    "kind": "2d",
+    "call_idx": 49,
+    "model": "Llama-3.1-405B",
+    "variant": "prefill_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "fp16",
+   "heads": {
+    "q": 64,
+    "kv": 4
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 2048,
+    "kv": 2048
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h64kv4_q2048_k2048_ns1_tq2048",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:51",
+    "kind": "2d",
+    "call_idx": 50,
+    "model": "Qwen3-235B-A22B",
+    "variant": "prefill_fp16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "fp16",
+   "heads": {
+    "q": 64,
+    "kv": 4
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 4096,
+    "kv": 4096
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h64kv4_q4096_k4096_ns1_tq4096",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:52",
+    "kind": "2d",
+    "call_idx": 51,
+    "model": "Qwen3-235B-A22B",
+    "variant": "prefill_fp16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "fp16",
+   "heads": {
+    "q": 64,
+    "kv": 4
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 8192,
+    "kv": 8192
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h64kv4_q8192_k8192_ns1_tq8192",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:53",
+    "kind": "2d",
+    "call_idx": 52,
+    "model": "Qwen3-235B-A22B",
+    "variant": "prefill_fp16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 64,
+    "kv": 4
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 512,
+    "kv": 512
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h64kv4_q512_k512_ns1_tq512",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:54",
+    "kind": "2d",
+    "call_idx": 53,
+    "model": "Qwen3-235B-A22B",
+    "variant": "prefill_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 64,
+    "kv": 4
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 1024,
+    "kv": 1024
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h64kv4_q1024_k1024_ns1_tq1024",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:55",
+    "kind": "2d",
+    "call_idx": 54,
+    "model": "Qwen3-235B-A22B",
+    "variant": "prefill_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 64,
+    "kv": 4
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 2048,
+    "kv": 2048
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h64kv4_q2048_k2048_ns1_tq2048__1",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:56",
+    "kind": "2d",
+    "call_idx": 55,
+    "model": "Qwen3-235B-A22B",
+    "variant": "prefill_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 64,
+    "kv": 4
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 4096,
+    "kv": 4096
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h64kv4_q4096_k4096_ns1_tq4096__1",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:57",
+    "kind": "2d",
+    "call_idx": 56,
+    "model": "Qwen3-235B-A22B",
+    "variant": "prefill_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 64,
+    "kv": 4
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 8192,
+    "kv": 8192
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h64kv4_q8192_k8192_ns1_tq8192__1",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:58",
+    "kind": "2d",
+    "call_idx": 57,
+    "model": "Qwen3-235B-A22B",
+    "variant": "prefill_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "fp16",
+   "heads": {
+    "q": 32,
+    "kv": 32
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 512,
+    "kv": 512
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h32kv32_q512_k512_ns1_tq512",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:59",
+    "kind": "2d",
+    "call_idx": 58,
+    "model": "Llama-2-7B",
+    "variant": "prefill_fp16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "fp16",
+   "heads": {
+    "q": 32,
+    "kv": 32
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 1024,
+    "kv": 1024
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h32kv32_q1024_k1024_ns1_tq1024",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:60",
+    "kind": "2d",
+    "call_idx": 59,
+    "model": "Llama-2-7B",
+    "variant": "prefill_fp16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "fp16",
+   "heads": {
+    "q": 32,
+    "kv": 32
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 2048,
+    "kv": 2048
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h32kv32_q2048_k2048_ns1_tq2048",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:61",
+    "kind": "2d",
+    "call_idx": 60,
+    "model": "Llama-2-7B",
+    "variant": "prefill_fp16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "fp16",
+   "heads": {
+    "q": 32,
+    "kv": 32
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 4096,
+    "kv": 4096
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h32kv32_q4096_k4096_ns1_tq4096",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:62",
+    "kind": "2d",
+    "call_idx": 61,
+    "model": "Llama-2-7B",
+    "variant": "prefill_fp16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "fp16",
+   "heads": {
+    "q": 32,
+    "kv": 32
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 8192,
+    "kv": 8192
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h32kv32_q8192_k8192_ns1_tq8192",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:63",
+    "kind": "2d",
+    "call_idx": 62,
+    "model": "Llama-2-7B",
+    "variant": "prefill_fp16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 32,
+    "kv": 32
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 512,
+    "kv": 512
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h32kv32_q512_k512_ns1_tq512__1",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:64",
+    "kind": "2d",
+    "call_idx": 63,
+    "model": "Llama-2-7B",
+    "variant": "prefill_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 32,
+    "kv": 32
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 1024,
+    "kv": 1024
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h32kv32_q1024_k1024_ns1_tq1024__1",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:65",
+    "kind": "2d",
+    "call_idx": 64,
+    "model": "Llama-2-7B",
+    "variant": "prefill_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 32,
+    "kv": 32
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 2048,
+    "kv": 2048
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h32kv32_q2048_k2048_ns1_tq2048__1",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:66",
+    "kind": "2d",
+    "call_idx": 65,
+    "model": "Llama-2-7B",
+    "variant": "prefill_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 32,
+    "kv": 32
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 4096,
+    "kv": 4096
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h32kv32_q4096_k4096_ns1_tq4096__1",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:67",
+    "kind": "2d",
+    "call_idx": 66,
+    "model": "Llama-2-7B",
+    "variant": "prefill_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 32,
+    "kv": 32
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 8192,
+    "kv": 8192
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h32kv32_q8192_k8192_ns1_tq8192__1",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:68",
+    "kind": "2d",
+    "call_idx": 67,
+    "model": "Llama-2-7B",
+    "variant": "prefill_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "fp16",
+   "heads": {
+    "q": 40,
+    "kv": 40
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 512,
+    "kv": 512
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h40kv40_q512_k512_ns1_tq512",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:69",
+    "kind": "2d",
+    "call_idx": 68,
+    "model": "GPT-3-13B-class",
+    "variant": "prefill_fp16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "fp16",
+   "heads": {
+    "q": 40,
+    "kv": 40
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 1024,
+    "kv": 1024
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h40kv40_q1024_k1024_ns1_tq1024",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:70",
+    "kind": "2d",
+    "call_idx": 69,
+    "model": "GPT-3-13B-class",
+    "variant": "prefill_fp16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "fp16",
+   "heads": {
+    "q": 40,
+    "kv": 40
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 2048,
+    "kv": 2048
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h40kv40_q2048_k2048_ns1_tq2048",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:71",
+    "kind": "2d",
+    "call_idx": 70,
+    "model": "GPT-3-13B-class",
+    "variant": "prefill_fp16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "fp16",
+   "heads": {
+    "q": 40,
+    "kv": 40
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 4096,
+    "kv": 4096
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h40kv40_q4096_k4096_ns1_tq4096",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:72",
+    "kind": "2d",
+    "call_idx": 71,
+    "model": "GPT-3-13B-class",
+    "variant": "prefill_fp16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "fp16",
+   "heads": {
+    "q": 40,
+    "kv": 40
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 8192,
+    "kv": 8192
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h40kv40_q8192_k8192_ns1_tq8192",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:73",
+    "kind": "2d",
+    "call_idx": 72,
+    "model": "GPT-3-13B-class",
+    "variant": "prefill_fp16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 40,
+    "kv": 40
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 512,
+    "kv": 512
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h40kv40_q512_k512_ns1_tq512__1",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:74",
+    "kind": "2d",
+    "call_idx": 73,
+    "model": "GPT-3-13B-class",
+    "variant": "prefill_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 40,
+    "kv": 40
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 1024,
+    "kv": 1024
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h40kv40_q1024_k1024_ns1_tq1024__1",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:75",
+    "kind": "2d",
+    "call_idx": 74,
+    "model": "GPT-3-13B-class",
+    "variant": "prefill_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 40,
+    "kv": 40
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 2048,
+    "kv": 2048
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h40kv40_q2048_k2048_ns1_tq2048__1",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:76",
+    "kind": "2d",
+    "call_idx": 75,
+    "model": "GPT-3-13B-class",
+    "variant": "prefill_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 40,
+    "kv": 40
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 4096,
+    "kv": 4096
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h40kv40_q4096_k4096_ns1_tq4096__1",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:77",
+    "kind": "2d",
+    "call_idx": 76,
+    "model": "GPT-3-13B-class",
+    "variant": "prefill_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 40,
+    "kv": 40
+   },
+   "head_dim": 128,
+   "batch": 1,
+   "seq_len": {
+    "q": 8192,
+    "kv": 8192
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 64
+   },
+   "fwd": {},
+   "id": "ua_d128_b64_h40kv40_q8192_k8192_ns1_tq8192__1",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:78",
+    "kind": "2d",
+    "call_idx": 77,
+    "model": "GPT-3-13B-class",
+    "variant": "prefill_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 64,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 64,
+    "kv": 8
+   },
+   "head_dim": 64,
+   "batch": 1,
+   "seq_len": {
+    "q": 2048,
+    "kv": 2048
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 32
+   },
+   "fwd": {},
+   "id": "ua_d64_b32_h64kv8_q2048_k2048_ns1_tq2048",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:79",
+    "kind": "2d",
+    "call_idx": 78,
+    "model": "d64-serving-GQA8",
+    "variant": "prefill_d64_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 32,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 64,
+    "kv": 8
+   },
+   "head_dim": 64,
+   "batch": 1,
+   "seq_len": {
+    "q": 4096,
+    "kv": 4096
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 32
+   },
+   "fwd": {},
+   "id": "ua_d64_b32_h64kv8_q4096_k4096_ns1_tq4096",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:80",
+    "kind": "2d",
+    "call_idx": 79,
+    "model": "d64-serving-GQA8",
+    "variant": "prefill_d64_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 32,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 64,
+    "kv": 8
+   },
+   "head_dim": 64,
+   "batch": 1,
+   "seq_len": {
+    "q": 8192,
+    "kv": 8192
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 32
+   },
+   "fwd": {},
+   "id": "ua_d64_b32_h64kv8_q8192_k8192_ns1_tq8192",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:81",
+    "kind": "2d",
+    "call_idx": 80,
+    "model": "d64-serving-GQA8",
+    "variant": "prefill_d64_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 32,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 64,
+    "kv": 8
+   },
+   "head_dim": 64,
+   "batch": 2,
+   "seq_len": {
+    "q": 1024,
+    "kv": 1024
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 32
+   },
+   "fwd": {},
+   "id": "ua_d64_b32_h64kv8_q1024_k1024_ns2_tq2048",
+   "labels": {
+    "source": "aiter_ua_prefill_bench.json:82",
+    "kind": "2d",
+    "call_idx": 81,
+    "model": "d64-serving-GQA8",
+    "variant": "prefill_d64_bf16",
+    "aiter_config": {
+     "BLOCK_M": 128,
+     "BLOCK_Q": 16,
+     "TILE_SIZE": 32,
+     "num_stages": 1,
+     "num_warps": 4,
+     "waves_per_eu": 2
+    }
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 16,
+    "kv": 2
+   },
+   "head_dim": 256,
+   "batch": 1,
+   "seq_len": {
+    "q": 4096,
+    "kv": 4096
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 16
+   },
+   "fwd": {},
+   "id": "ua_d256_b16_h16kv2_q4096_k4096_ns1_tq4096",
+   "labels": {
+    "source": "d256_gfx942_prefill_shapes.json:1",
+    "kind": "2d",
+    "call_idx": 0
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 16,
+    "kv": 2
+   },
+   "head_dim": 256,
+   "batch": 1,
+   "seq_len": {
+    "q": 8192,
+    "kv": 8192
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 16
+   },
+   "fwd": {},
+   "id": "ua_d256_b16_h16kv2_q8192_k8192_ns1_tq8192",
+   "labels": {
+    "source": "d256_gfx942_prefill_shapes.json:2",
+    "kind": "2d",
+    "call_idx": 1
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 64,
+    "kv": 8
+   },
+   "head_dim": 64,
+   "batch": 4,
+   "seq_len": {
+    "q": 512,
+    "kv": 512
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 16
+   },
+   "sinks": true,
+   "fwd": {},
+   "id": "ua_d64_b16_h64kv8_q512_k512_ns4_tq2048",
+   "labels": {
+    "source": "gpt_oss_sink_prefill_batched.json:1",
+    "kind": "2d",
+    "call_idx": 0,
+    "model": "gpt-oss-120b/20b",
+    "variant": "full_sink_prefill_b4_s512"
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 64,
+    "kv": 8
+   },
+   "head_dim": 64,
+   "batch": 4,
+   "seq_len": {
+    "q": 1024,
+    "kv": 1024
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 16
+   },
+   "sinks": true,
+   "fwd": {},
+   "id": "ua_d64_b16_h64kv8_q1024_k1024_ns4_tq4096",
+   "labels": {
+    "source": "gpt_oss_sink_prefill_batched.json:2",
+    "kind": "2d",
+    "call_idx": 1,
+    "model": "gpt-oss-120b/20b",
+    "variant": "full_sink_prefill_b4_s1024"
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 64,
+    "kv": 8
+   },
+   "head_dim": 64,
+   "batch": 4,
+   "seq_len": {
+    "q": 2048,
+    "kv": 2048
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 16
+   },
+   "sinks": true,
+   "fwd": {},
+   "id": "ua_d64_b16_h64kv8_q2048_k2048_ns4_tq8192",
+   "labels": {
+    "source": "gpt_oss_sink_prefill_batched.json:3",
+    "kind": "2d",
+    "call_idx": 2,
+    "model": "gpt-oss-120b/20b",
+    "variant": "full_sink_prefill_b4_s2048"
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 64,
+    "kv": 8
+   },
+   "head_dim": 64,
+   "batch": 4,
+   "seq_len": {
+    "q": 512,
+    "kv": 512
+   },
+   "layout": "bshd",
+   "mask": {
+    "type": "sliding_window",
+    "left": 128,
+    "right": 0,
+    "align": "bottom_right"
+   },
+   "kv_cache": {
+    "paged": true,
+    "page_size": 16
+   },
+   "sinks": true,
+   "fwd": {},
+   "id": "ua_d64_b16_h64kv8_q512_k512_ns4_tq2048__1",
+   "labels": {
+    "source": "gpt_oss_sink_prefill_batched.json:4",
+    "kind": "2d",
+    "call_idx": 3,
+    "model": "gpt-oss-120b/20b",
+    "variant": "swa_sink_prefill_b4_s512"
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 64,
+    "kv": 8
+   },
+   "head_dim": 64,
+   "batch": 4,
+   "seq_len": {
+    "q": 2048,
+    "kv": 2048
+   },
+   "layout": "bshd",
+   "mask": {
+    "type": "sliding_window",
+    "left": 128,
+    "right": 0,
+    "align": "bottom_right"
+   },
+   "kv_cache": {
+    "paged": true,
+    "page_size": 16
+   },
+   "sinks": true,
+   "fwd": {},
+   "id": "ua_d64_b16_h64kv8_q2048_k2048_ns4_tq8192__1",
+   "labels": {
+    "source": "gpt_oss_sink_prefill_batched.json:5",
+    "kind": "2d",
+    "call_idx": 4,
+    "model": "gpt-oss-120b/20b",
+    "variant": "swa_sink_prefill_b4_s2048"
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 64,
+    "kv": 8
+   },
+   "head_dim": 64,
+   "batch": 1,
+   "seq_len": {
+    "q": 512,
+    "kv": 512
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 16
+   },
+   "sinks": true,
+   "fwd": {},
+   "id": "ua_d64_b16_h64kv8_q512_k512_ns1_tq512",
+   "labels": {
+    "source": "gpt_oss_sink_prefill_shapes.json:1",
+    "kind": "2d",
+    "call_idx": 0,
+    "model": "gpt-oss-120b/20b",
+    "variant": "full_sink_prefill_s512"
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 64,
+    "kv": 8
+   },
+   "head_dim": 64,
+   "batch": 1,
+   "seq_len": {
+    "q": 1024,
+    "kv": 1024
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 16
+   },
+   "sinks": true,
+   "fwd": {},
+   "id": "ua_d64_b16_h64kv8_q1024_k1024_ns1_tq1024",
+   "labels": {
+    "source": "gpt_oss_sink_prefill_shapes.json:2",
+    "kind": "2d",
+    "call_idx": 1,
+    "model": "gpt-oss-120b/20b",
+    "variant": "full_sink_prefill_s1024"
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 64,
+    "kv": 8
+   },
+   "head_dim": 64,
+   "batch": 1,
+   "seq_len": {
+    "q": 2048,
+    "kv": 2048
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 16
+   },
+   "sinks": true,
+   "fwd": {},
+   "id": "ua_d64_b16_h64kv8_q2048_k2048_ns1_tq2048",
+   "labels": {
+    "source": "gpt_oss_sink_prefill_shapes.json:3",
+    "kind": "2d",
+    "call_idx": 2,
+    "model": "gpt-oss-120b/20b",
+    "variant": "full_sink_prefill_s2048"
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 64,
+    "kv": 8
+   },
+   "head_dim": 64,
+   "batch": 1,
+   "seq_len": {
+    "q": 4096,
+    "kv": 4096
+   },
+   "layout": "bshd",
+   "mask": "causal",
+   "kv_cache": {
+    "paged": true,
+    "page_size": 16
+   },
+   "sinks": true,
+   "fwd": {},
+   "id": "ua_d64_b16_h64kv8_q4096_k4096_ns1_tq4096",
+   "labels": {
+    "source": "gpt_oss_sink_prefill_shapes.json:4",
+    "kind": "2d",
+    "call_idx": 3,
+    "model": "gpt-oss-120b/20b",
+    "variant": "full_sink_prefill_s4096"
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 64,
+    "kv": 8
+   },
+   "head_dim": 64,
+   "batch": 1,
+   "seq_len": {
+    "q": 512,
+    "kv": 512
+   },
+   "layout": "bshd",
+   "mask": {
+    "type": "sliding_window",
+    "left": 128,
+    "right": 0,
+    "align": "bottom_right"
+   },
+   "kv_cache": {
+    "paged": true,
+    "page_size": 16
+   },
+   "sinks": true,
+   "fwd": {},
+   "id": "ua_d64_b16_h64kv8_q512_k512_ns1_tq512__1",
+   "labels": {
+    "source": "gpt_oss_sink_prefill_shapes.json:5",
+    "kind": "2d",
+    "call_idx": 4,
+    "model": "gpt-oss-120b/20b",
+    "variant": "swa_sink_prefill_s512"
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 64,
+    "kv": 8
+   },
+   "head_dim": 64,
+   "batch": 1,
+   "seq_len": {
+    "q": 1024,
+    "kv": 1024
+   },
+   "layout": "bshd",
+   "mask": {
+    "type": "sliding_window",
+    "left": 128,
+    "right": 0,
+    "align": "bottom_right"
+   },
+   "kv_cache": {
+    "paged": true,
+    "page_size": 16
+   },
+   "sinks": true,
+   "fwd": {},
+   "id": "ua_d64_b16_h64kv8_q1024_k1024_ns1_tq1024__1",
+   "labels": {
+    "source": "gpt_oss_sink_prefill_shapes.json:6",
+    "kind": "2d",
+    "call_idx": 5,
+    "model": "gpt-oss-120b/20b",
+    "variant": "swa_sink_prefill_s1024"
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 64,
+    "kv": 8
+   },
+   "head_dim": 64,
+   "batch": 1,
+   "seq_len": {
+    "q": 2048,
+    "kv": 2048
+   },
+   "layout": "bshd",
+   "mask": {
+    "type": "sliding_window",
+    "left": 128,
+    "right": 0,
+    "align": "bottom_right"
+   },
+   "kv_cache": {
+    "paged": true,
+    "page_size": 16
+   },
+   "sinks": true,
+   "fwd": {},
+   "id": "ua_d64_b16_h64kv8_q2048_k2048_ns1_tq2048__1",
+   "labels": {
+    "source": "gpt_oss_sink_prefill_shapes.json:7",
+    "kind": "2d",
+    "call_idx": 6,
+    "model": "gpt-oss-120b/20b",
+    "variant": "swa_sink_prefill_s2048"
+   }
+  },
+  {
+   "schema_version": 1,
+   "dtype": "bf16",
+   "heads": {
+    "q": 64,
+    "kv": 8
+   },
+   "head_dim": 64,
+   "batch": 1,
+   "seq_len": {
+    "q": 4096,
+    "kv": 4096
+   },
+   "layout": "bshd",
+   "mask": {
+    "type": "sliding_window",
+    "left": 128,
+    "right": 0,
+    "align": "bottom_right"
+   },
+   "kv_cache": {
+    "paged": true,
+    "page_size": 16
+   },
+   "sinks": true,
+   "fwd": {},
+   "id": "ua_d64_b16_h64kv8_q4096_k4096_ns1_tq4096__1",
+   "labels": {
+    "source": "gpt_oss_sink_prefill_shapes.json:8",
+    "kind": "2d",
+    "call_idx": 7,
+    "model": "gpt-oss-120b/20b",
+    "variant": "swa_sink_prefill_s4096"
+   }
+  }
+ ]
+}

@@ -39,7 +39,9 @@ spec_identity(spec, "fwd")               # stable SHA-256 of the forward problem
 | `features.py` | Generates [`FEATURES.md`](FEATURES.md), what each arch serves. |
 | `examples/` | Example specs; every one is loaded by the tests and run by the GPU tests. |
 
-The attention benchmark harness builds on `run()` too.
+The attention benchmark harness (`rocke-attention-bench`) runs spec lists through
+`run()`. Converters turn the older benchmark shape files into spec lists. See
+[benchmarks/specs/](../../benchmarks/specs/README.md).
 
 ## Fields
 
