@@ -3,7 +3,7 @@
 
 """Codegen in a worker process must leave the solutions as in-process codegen does.
 
-writeSolutionsAndKernels generates the kernels with ParallelMap2. In-process (one process,
+The source generation phase can run in a worker or inline. In-process (one process,
 e.g. CpuThreads: 1) the kernel objects are the solutions themselves, so whatever codegen writes
 onto a kernel lands on its solution. In a worker the kernel is a pickled copy: only what
 passPostKernelInfoToSolution copies back from the KernelCodeGenResult reaches the solutions,
@@ -91,9 +91,11 @@ def _solutionStates(solutions):
 
 
 def _codegen(solutions, assembler, inWorker):
-    """The codegen + copy-back part of writeSolutionsAndKernels, with ParallelMap2 running
-    in-process (``inWorker`` False) or handing each task pickled arguments, as joblib does for
-    a worker process (``inWorker`` True)."""
+    """Run source generation and copy its metadata back to the solutions.
+
+    With inWorker=True, serialize each task's inputs to simulate the copy a process
+    worker sees. Otherwise pass the original objects as the inline path does.
+    """
     kernels = [kernel for solution in solutions for kernel in solution.getKernels()]
     representatives = [group.representative for group in groupKernelRecords(kernels, False)]
     writer = KernelWriterAssembly(assembler, DebugConfig())

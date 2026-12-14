@@ -50,7 +50,7 @@ inline auto
 {
     namespace keys = hipdnn_flatbuffers_sdk::block_scale_dequantize_json_keys;
 
-    auto& inputs = entry[keys::INPUTS];
+    auto& inputs = entry.at(keys::INPUTS);
 
     std::vector<int32_t> blockSize;
     if(entry.contains(keys::BLOCK_SIZE))
@@ -67,7 +67,7 @@ inline auto
         isNegativeScale = entry[keys::IS_NEGATIVE_SCALE].get<bool>();
     }
 
-    auto blockSizeVector = builder.CreateVector(blockSize);
+    const auto blockSizeVector = builder.CreateVector(blockSize);
 
     return data_objects::CreateBlockScaleDequantizeAttributes(
         builder,

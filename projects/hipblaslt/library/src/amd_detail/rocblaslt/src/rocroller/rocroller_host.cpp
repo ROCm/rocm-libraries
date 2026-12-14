@@ -6,6 +6,7 @@
  *********************************************************/
 
 #include "rocroller_host.hpp"
+#include "analytical_utils.hpp"
 #include "custom_kernels.hpp"
 #include "gemm.hpp"
 #include "kernel_type.hpp"
@@ -53,14 +54,14 @@ struct RocRollerHandle
  */
 void rocroller_create_handle(void** handle)
 {
-    auto rr_handle = new RocRollerHandle();
-    *handle        = rr_handle;
+    auto rr_handle = std::make_unique<RocRollerHandle>();
 
     if(getenv("HIPBLASLT_ROCROLLER_NO_CUSTOM_KERNEL") == nullptr)
     {
         // If these kernels are loaded, they are used instead of RocRoller kernels
         preloadCustomKernels(rr_handle->cache);
     }
+    *handle = rr_handle.release();
 }
 
 /**
@@ -305,13 +306,15 @@ inline void logExtendedProfile(const RocblasltContractionProblem& prob,
  * Generate a kernel from a given SolutionIndexParameters value.
  */
 rocblaslt_status
-    genKernelFromSolutionIndexParameters(RocRollerHandle*             rocroller_handle,
+    genKernelFromSolutionIndexParameters(rocblaslt_handle             handle,
                                          KernelType                   kernelType,
                                          SolutionIndexParameters      solutionIndexParameter,
                                          int                          solutionIndex,
                                          std::shared_ptr<GemmKernel>& kernel)
 {
-    auto params = genSolutionParameters(kernelType, solutionIndexParameter);
+    RocRollerHandle* rocroller_handle
+        = static_cast<RocRollerHandle*>(handle->rocroller_handle.get());
+    auto             params           = genSolutionParameters(kernelType, solutionIndexParameter);
 
     // Kernels whose LDS ops leave diverging waitcnt states at the KLoop labels are rejected by
     // rocRoller; regenerating them with the LDS queue drained at those labels makes the states
@@ -322,6 +325,9 @@ rocblaslt_status
         try
         {
             kernel = RocRollerGemmKernel::generate(params);
+            if(solutionIndexParameter.streamK)
+                kernel->streamKHardware.emplace(origami::hardware_t::get_hardware_for_device(
+                    handle->device, handle->properties));
             rocroller_handle->cache.addKernel(kernelType, solutionIndexParameter, kernel);
             return rocblaslt_status_success;
         }
@@ -354,7 +360,7 @@ static bool supportsBlockScaling(rocblaslt_handle handle, const KernelType& kern
         return true;
 
     auto& hasBlockScaling
-        = static_cast<RocRollerHandle*>(handle->rocroller_handle)->hasBlockScaling;
+        = static_cast<RocRollerHandle*>(handle->rocroller_handle.get())->hasBlockScaling;
     if(!hasBlockScaling)
     {
         hasBlockScaling = false;
@@ -404,7 +410,8 @@ rocblaslt_status
                               size_t                             maxWorkSpaceBytes,
                               int*                               returnAlgoCount)
 {
-    RocRollerHandle* rocroller_handle = static_cast<RocRollerHandle*>(handle->rocroller_handle);
+    RocRollerHandle* rocroller_handle
+        = static_cast<RocRollerHandle*>(handle->rocroller_handle.get());
     auto             kernelType       = genKernelType(prob);
     int              index;
     *returnAlgoCount = 0;
@@ -438,9 +445,13 @@ rocblaslt_status
     }
 
     std::vector<SolutionIndexParameters> solutionIndexParameters;
-    if(supportsBlockScaling(handle, kernelType))
-        solutionIndexParameters
-            = chooseSolutionIndexParameters(kernelType, prob, requestedAlgoCount);
+    if(!origamiHasHardwareModel(handle->properties.gcnArchName))
+        log_info(__func__,
+                 "no origami hardware model to rank rocRoller kernels for ",
+                 handle->properties.gcnArchName);
+    else if(supportsBlockScaling(handle, kernelType))
+        solutionIndexParameters = chooseSolutionIndexParameters(
+            kernelType, prob, requestedAlgoCount, handle->device, handle->properties);
     else
         log_info(
             __func__, "no block-scaled rocRoller kernels for ", handle->properties.gcnArchName);
@@ -473,7 +484,7 @@ rocblaslt_status
             }
 
             auto status = genKernelFromSolutionIndexParameters(
-                rocroller_handle, kernelType, solutionIndexParameter, index, kernel);
+                handle, kernelType, solutionIndexParameter, index, kernel);
             if(status != rocblaslt_status_success)
                 continue;
         }
@@ -572,11 +583,27 @@ rocblaslt_status getKernelFromAlgo(rocblaslt_handle                   handle,
         return rocblaslt_status_invalid_value;
     }
 
-    RocRollerHandle* rocroller_handle = static_cast<RocRollerHandle*>(handle->rocroller_handle);
+    RocRollerHandle* rocroller_handle
+        = static_cast<RocRollerHandle*>(handle->rocroller_handle.get());
     auto             kernelType       = genKernelType(prob);
 
     auto solutionIndexParameters = indexToParameters(solutionIndex);
-    auto existingKernel          = rocroller_handle->cache.getKernel(
+
+    // rocRoller's StreamK implementation is not USO compliant.
+    if(solutionIndexParameters.streamK && prob.uniform_summation_order != 0)
+    {
+        log_info(__func__, "Stream-K solution under uniform summation order: ", solutionIndex);
+        return rocblaslt_status_invalid_value;
+    }
+
+    // A Stream-K kernel sizes its grid with origami's model of the handle's device.
+    if(solutionIndexParameters.streamK && !origamiHasHardwareModel(handle->properties.gcnArchName))
+    {
+        log_info(__func__, "Stream-K solution without an origami hardware model: ", solutionIndex);
+        return rocblaslt_status_invalid_value;
+    }
+
+    auto existingKernel = rocroller_handle->cache.getKernel(
         kernelType, solutionIndexParameters, ProblemDims{prob.m, prob.n, prob.k});
     if(existingKernel)
     {
@@ -586,7 +613,7 @@ rocblaslt_status getKernelFromAlgo(rocblaslt_handle                   handle,
     else
     {
         auto status = genKernelFromSolutionIndexParameters(
-            rocroller_handle, kernelType, solutionIndexParameters, solutionIndex, kernel);
+            handle, kernelType, solutionIndexParameters, solutionIndex, kernel);
         return status;
     }
 }

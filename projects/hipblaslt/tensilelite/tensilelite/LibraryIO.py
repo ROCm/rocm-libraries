@@ -37,7 +37,7 @@ from .SolutionStructs.Solution import getTypeMismatchCollector, resetTypeMismatc
 from .SolutionStructs.Problem import ProblemType, problemTypeToEnum
 from .Utilities import BinaryLibraryIO
 
-from typing import IO, NamedTuple, List, Dict, Optional, Any
+from typing import IO, NamedTuple, List, Dict, Optional, Any, Union
 from .Common.GlobalParameters import defaultSolution
 from .SolutionStructs.Solution import BiasTypeArgs, ActivationArgs, GateTypeArgs
 from copy import deepcopy
@@ -253,6 +253,31 @@ def writeYAML(filename, data, **kwargs):
 
     with open(filename, "w") as f:
         yaml.dump(data, f, Dumper=yamlDumper, **kwargs)
+
+
+def writeLogicYAML(filename: str, data: Union[Dict[str, Any], List[Any]]) -> None:
+    """Write a library logic file in the layout of its format.
+
+    Dict-format logic is written in the layout ``createLibraryLogic``
+    produces (:func:`layoutLogicDict`). List-format logic keeps its legacy
+    layout, with every mapping's keys sorted. Neither has YAML document
+    markers.
+
+    Args:
+        filename: Output path.
+        data: Dict- or list-format library logic. Not mutated.
+
+    Returns:
+        None.
+
+    Raises:
+        OSError: If *filename* cannot be written.
+    """
+    if isinstance(data, dict):
+        writeYAML(filename, layoutLogicDict(data), explicit_start=False, explicit_end=False, sort_keys=False)
+    else:
+        writeYAML(filename, data, explicit_start=False, explicit_end=False)
+
 
 def writeJson(filename, data):
     """Writes data to file in json format."""
@@ -630,6 +655,68 @@ def _validateTableSolutionIndices(table, solutions, sourcePath):
         )
 
 
+#: ``MeshRegions`` dimension names, in the order of the mesh table key.
+MESH_REGION_DIMS = ("M", "N", "Batch", "K")
+#: Largest bound the runtime can hold; it reads each bound into an ``int64_t``.
+MESH_REGION_BOUND_MAX = 2**63 - 1
+
+
+def _parseMeshRegion(region: Any, position: int) -> List[int]:
+    """Flatten one ``MeshRegions`` entry to ``[M_min, M_max, N_min, N_max, B_min, B_max, K_min, K_max]``.
+
+    Bounds are inclusive and at most ``MESH_REGION_BOUND_MAX``. An omitted dimension, or -1
+    on either side, is unbounded.
+
+    Raises:
+        ValueError: If the entry is not a mapping of known dimensions to ``[min, max]``.
+    """
+    where = f"MeshRegions[{position}]"
+    if not isinstance(region, dict) or not region:
+        raise ValueError(f"{where} must be a non-empty mapping of {list(MESH_REGION_DIMS)} "
+                         f"to [min, max], got {region!r}")
+    unknown = set(region) - set(MESH_REGION_DIMS)
+    if unknown:
+        raise ValueError(f"{where} has unknown dimension(s) {sorted(unknown)}; "
+                         f"expected a subset of {list(MESH_REGION_DIMS)}")
+    flat: List[int] = []
+    for dim in MESH_REGION_DIMS:
+        bounds = region.get(dim, [-1, -1])
+        if (not isinstance(bounds, (list, tuple)) or len(bounds) != 2
+                or not all(isinstance(b, int) and not isinstance(b, bool) for b in bounds)):
+            raise ValueError(f"{where}.{dim} must be [min, max] integers, got {bounds!r}")
+        lo, hi = bounds
+        if lo < -1 or hi < -1:
+            raise ValueError(f"{where}.{dim} bounds must be >= 0, or -1 for unbounded, got {bounds!r}")
+        if lo > MESH_REGION_BOUND_MAX or hi > MESH_REGION_BOUND_MAX:
+            raise ValueError(f"{where}.{dim} bounds must be at most {MESH_REGION_BOUND_MAX} "
+                             f"(INT64_MAX), got {bounds!r}")
+        if lo != -1 and hi != -1 and lo > hi:
+            raise ValueError(f"{where}.{dim} min exceeds max: {bounds!r}")
+        flat += [lo, hi]
+    return flat
+
+
+def _promoteMeshRegions(data: dict[str, Any]) -> None:
+    """Validate ``MeshRegions`` and carry it onto ``data["Library"]["meshRegions"]``.
+
+    Carried only when declared, so a mesh file without it produces exactly the library it did
+    before the key existed (mesh active everywhere).
+
+    Raises:
+        ValueError: On a malformed region, or the key outside a MeshBased file.
+    """
+    if "MeshRegions" not in data:
+        return
+    if data["Library"].get("distance") != "MeshBased":
+        raise ValueError("MeshRegions only applies to LibraryType MeshBased")
+
+    regions = data["MeshRegions"]
+    if not isinstance(regions, list) or not regions:
+        raise ValueError("MeshRegions must be a non-empty list; omit it to make the mesh "
+                         "active for every problem size")
+    data["Library"]["meshRegions"] = [_parseMeshRegion(r, i) for i, r in enumerate(regions)]
+
+
 def prepareLibraryLogicDict(data: dict[str, Any]) -> None:
     """Attach runtime ``Library`` fields for dict-format library logic.
 
@@ -640,7 +727,8 @@ def prepareLibraryLogicDict(data: dict[str, Any]) -> None:
     (the in-memory shape ``MasterSolutionLibrary.FromOriginalState`` expects).
     ``FreeSize`` and ``Prediction`` keep their top-level type and get a reduced
     ``Library`` shape. Other ``LibraryType`` values (e.g. ``MLPClassification``)
-    are left unchanged (mutates *data* in place).
+    are left unchanged (mutates *data* in place). MeshBased files may also
+    declare ``MeshRegions``; see :func:`_promoteMeshRegions`.
 
     Args:
         data: Root mapping loaded from dict-format library logic.
@@ -649,7 +737,7 @@ def prepareLibraryLogicDict(data: dict[str, Any]) -> None:
         None.
 
     Raises:
-        None.
+        ValueError: If ``MeshRegions`` is malformed or misplaced.
     """
     libraryType = data["LibraryType"]
     if libraryType in ("FreeSize", "Prediction"):
@@ -665,6 +753,8 @@ def prepareLibraryLogicDict(data: dict[str, Any]) -> None:
         data["Library"]["distance"] = libraryType
         if data.get("UseKdTree", False):
             data["Library"]["useKdTree"] = True
+    if "Library" in data:
+        _promoteMeshRegions(data)
 
 
 def reorderSolutionsParams(data: Dict[str, Any]) -> None:
@@ -708,11 +798,6 @@ def reorderSolutionDictForDictMerge(state: Dict[str, Any]) -> Dict[str, Any]:
     dict), then applies :func:`reorderSolutionsParams` so the three naming
     fields lead each solution block, matching merge output.
 
-    ``InternalSupportParams.KernArgsVersion`` is dropped: it is bound to the
-    generator version rather than being a tuning result, so logic files follow
-    ``defaultInternalSupportParams`` instead of pinning a layout that goes
-    stale. The ``.s`` metadata and benchmark solution files still carry it.
-
     Args:
         state: One solution entry after library-logic serialization.
 
@@ -726,13 +811,88 @@ def reorderSolutionDictForDictMerge(state: Dict[str, Any]) -> Dict[str, Any]:
     for key in sorted(state.keys()):
         value = state[key]
         if key == "InternalSupportParams" and isinstance(value, dict):
-            out[key] = {k: v for k, v in sorted(value.items())
-                        if k != "KernArgsVersion"}
+            out[key] = dict(sorted(value.items()))
         else:
             out[key] = value
     bundle = {"Solutions": [out]}
     reorderSolutionsParams(bundle)
     return bundle["Solutions"][0]
+
+
+def dropKernArgsVersion(state: Dict[str, Any]) -> Dict[str, Any]:
+    """Drop ``InternalSupportParams.KernArgsVersion`` from one solution dict.
+
+    ``InternalSupportParams.KernArgsVersion`` is dropped: it is bound to the
+    generator version rather than being a tuning result, so logic files follow
+    ``defaultInternalSupportParams`` instead of pinning a layout that goes
+    stale. The ``.s`` metadata and benchmark solution files still carry it.
+
+    Args:
+        state: One solution entry after library-logic serialization.
+
+    Returns:
+        New mapping without ``KernArgsVersion`` (does not mutate *state*).
+
+    Raises:
+        None.
+    """
+    out: Dict[str, Any] = {}
+    for key, value in state.items():
+        if key == "InternalSupportParams" and isinstance(value, dict):
+            out[key] = {k: v for k, v in sorted(value.items())
+                        if k != "KernArgsVersion"}
+        else:
+            out[key] = value
+    return out
+
+
+#: Root key order ``createLibraryLogic`` writes; other keys follow in their own order.
+LOGIC_ROOT_KEY_ORDER = (
+    "MinimumRequiredVersion",
+    "ScheduleName",
+    "ArchitectureName",
+    "CUCount",
+    "DeviceNames",
+    "ProblemType",
+    "DefaultSolution",
+    "Solutions",
+    "IndexOrder",
+    "ExactLogic",
+    "RangeLogic",
+    "TileSelectionIndices",
+    "PerfMetric",
+    "LibraryType",
+)
+
+
+def layoutLogicDict(data: Dict[str, Any]) -> Dict[str, Any]:
+    """Lay out dict-format library logic the way ``createLibraryLogic`` writes it.
+
+    Root keys follow ``LOGIC_ROOT_KEY_ORDER``; keys not in it follow, in
+    their existing order. ``ProblemType`` and ``DefaultSolution`` keys are
+    sorted and each solution goes through
+    ``reorderSolutionDictForDictMerge``. No key is added or removed, so a
+    file missing an optional root key stays without it.
+
+    Args:
+        data: Dict-format library logic.
+
+    Returns:
+        New mapping with reordered keys (does not mutate *data*).
+
+    Raises:
+        None.
+    """
+    out: Dict[str, Any] = {k: data[k] for k in LOGIC_ROOT_KEY_ORDER if k in data}
+    out.update((k, v) for k, v in data.items() if k not in out)
+    for key in ("ProblemType", "DefaultSolution"):
+        if isinstance(out.get(key), dict):
+            out[key] = dict(sorted(out[key].items()))
+    if isinstance(out.get("Solutions"), list):
+        out["Solutions"] = [
+            reorderSolutionDictForDictMerge(s) if isinstance(s, dict) else s for s in out["Solutions"]
+        ]
+    return out
 
 
 def _warnReplacedPredicates(customKernelName, customConfig, declared, srcFile):
@@ -877,7 +1037,9 @@ def parseLibraryLogicData(
                 rawConfig = readCustomKernelConfig(customKernelName)
                 # getCustomKernelConfig drops Features, so keep the declaration.
                 features = rawConfig.get("Features")
-                customConfig = getCustomKernelConfig(customKernelName, isp, kernelConfig=rawConfig)
+                customConfig = getCustomKernelConfig(
+                    customKernelName, isp, kernelConfig=rawConfig, problemType=problemType
+                )
             except (RuntimeError, KeyError, TypeError) as e:
                 printWarning(f"Skipping custom kernel '{customKernelName}': "
                              f"missing or invalid custom.config ({e})")
@@ -1181,7 +1343,7 @@ def createLibraryLogic(
 
     problemTypeForDict = dict(sorted(problemTypeState.items()))
     solutionsForDict = [
-        reorderSolutionDictForDictMerge(dict(s)) for s in solutionList
+        reorderSolutionDictForDictMerge(dropKernArgsVersion(dict(s))) for s in solutionList
     ]
     cuCount = CUCount if architectureName == "gfx942" and CUCount and CUCount != 304 else None
     data: dict[str, Any] = {

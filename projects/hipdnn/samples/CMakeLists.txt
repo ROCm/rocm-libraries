@@ -158,6 +158,8 @@ add_hipdnn_sample(hipdnn_sample_conv_fprop_deterministic convolution/ConvFpropDe
 if(HIPDNN_ENABLE_SDPA)
     add_hipdnn_sample(hipdnn_sample_sdpa_fprop sdpa/SdpaFprop.cpp)
     add_hipdnn_sample(hipdnn_sample_sdpa_ragged_fprop sdpa/SdpaRaggedFprop.cpp)
+    add_hipdnn_sample(hipdnn_sample_sdpa_bprop sdpa/SdpaBprop.cpp)
+    add_hipdnn_sample(hipdnn_sample_sdpa_ragged_bprop sdpa/SdpaRaggedBprop.cpp)
 endif()
 
 add_hipdnn_sample(hipdnn_sample_serialization_roundtrip serialization/SerializationRoundTrip.cpp)
@@ -349,6 +351,8 @@ add_hipdnn_sample_test(hipdnn_sample_fused_bn_inference_variance_activ)
 # check properly gates on architecture, data type, and head dimension.
 # add_hipdnn_sample_test(hipdnn_sample_sdpa_fprop)
 # add_hipdnn_sample_test(hipdnn_sample_sdpa_ragged_fprop)
+# add_hipdnn_sample_test(hipdnn_sample_sdpa_bprop)
+# add_hipdnn_sample_test(hipdnn_sample_sdpa_ragged_bprop)
 
 # Register serialization samples as tests
 add_hipdnn_sample_test(hipdnn_sample_serialization_roundtrip)
@@ -402,9 +406,10 @@ if(HIPDNN_SAMPLES_CUDNN_COMPATIBILITY)
     add_hipdnn_cudnn_v8_sample_test(matmul_bias_act_v8 0)
     add_hipdnn_cudnn_v8_sample_test(layernorm_v8 0)
     add_hipdnn_cudnn_v8_sample_test(resample_v8 0)
-    # No provider implements reduction, so this sample always reports Skipped; it starts checking
-    # results when a provider claims the reduction operation.
-    add_hipdnn_cudnn_v8_sample_test(reduction_v8 0)
+    # The sample writes y in fp32, and the MIOpen provider needs x and y in one data type, so it
+    # runs the fp32 reductions only; the fp16 and bf16 variants are skipped.
+    add_hipdnn_cudnn_v8_sample_test(reduction_v8 4
+        "reduction add fp32 [NCHW]" "reduction max fp32 [NCHW]")
 
     # The v8 samples run the heuristics' first engine config, so an engine preference must be
     # refused rather than ignored.

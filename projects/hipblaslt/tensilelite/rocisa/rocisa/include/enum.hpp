@@ -535,8 +535,10 @@ namespace rocisa
         switch(type)
         {
         case DelayALUType::VALU:
+            return "VALU_DEP_" + std::to_string(cnt);
         case DelayALUType::TRANS:
-            return toString(type) + "_DEP_" + std::to_string(cnt);
+            // The assembler spells transcendental dependencies TRANS32_DEP_n.
+            return "TRANS32_DEP_" + std::to_string(cnt);
         case DelayALUType::SALU:
             return "SALU_CYCLE_" + std::to_string(cnt);
         case DelayALUType::OTHER:

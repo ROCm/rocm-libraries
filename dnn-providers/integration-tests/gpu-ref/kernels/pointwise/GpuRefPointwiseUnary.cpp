@@ -14,41 +14,41 @@ struct UnaryOp
 template <typename ComputeType, typename OutputType>
 struct UnaryOp<POINTWISE_UNARY_OP_IDENTITY, ComputeType, OutputType>
 {
-    __device__ UnaryOp(float, float, float, float) {}
+    __device__ UnaryOp(float, float, float, float, float, float) {}
 
     template <typename X>
     static __forceinline__ __device__ OutputType impl(const X& x)
     {
-        ComputeType xCompute = static_cast<ComputeType>(x);
-        return static_cast<OutputType>(xCompute);
+        ComputeType xCompute = safeConvert<ComputeType>(x);
+        return safeConvert<OutputType>(xCompute);
     }
 };
 
 template <typename ComputeType, typename OutputType>
 struct UnaryOp<POINTWISE_UNARY_OP_ABS, ComputeType, OutputType>
 {
-    __device__ UnaryOp(float, float, float, float) {}
+    __device__ UnaryOp(float, float, float, float, float, float) {}
 
     template <typename X>
     static __forceinline__ __device__ OutputType impl(const X& x)
     {
-        ComputeType xCompute = static_cast<ComputeType>(x);
+        ComputeType xCompute = safeConvert<ComputeType>(x);
         ComputeType result = fabs(xCompute);
-        return static_cast<OutputType>(result);
+        return safeConvert<OutputType>(result);
     }
 };
 
 template <typename ComputeType, typename OutputType>
 struct UnaryOp<POINTWISE_UNARY_OP_NEG, ComputeType, OutputType>
 {
-    __device__ UnaryOp(float, float, float, float) {}
+    __device__ UnaryOp(float, float, float, float, float, float) {}
 
     template <typename X>
     static __forceinline__ __device__ OutputType impl(const X& x)
     {
-        ComputeType xCompute = static_cast<ComputeType>(x);
+        ComputeType xCompute = safeConvert<ComputeType>(x);
         ComputeType result = -xCompute;
-        return static_cast<OutputType>(result);
+        return safeConvert<OutputType>(result);
     }
 };
 
@@ -59,17 +59,17 @@ struct UnaryOp<POINTWISE_UNARY_OP_RELU_FWD, ComputeType, OutputType>
     const ComputeType _upperClip;
     const ComputeType _lowerSlope;
 
-    __device__ UnaryOp(float lowerClip, float upperClip, float lowerSlope, float)
-        : _lowerClip(lowerClip)
-        , _upperClip(upperClip)
-        , _lowerSlope(lowerSlope)
+    __device__ UnaryOp(float lowerClip, float upperClip, float lowerSlope, float, float, float)
+        : _lowerClip(safeConvert<ComputeType>(lowerClip))
+        , _upperClip(safeConvert<ComputeType>(upperClip))
+        , _lowerSlope(safeConvert<ComputeType>(lowerSlope))
     {
     }
 
     template <typename X>
     __forceinline__ __device__ OutputType impl(const X& x)
     {
-        ComputeType xCompute = static_cast<ComputeType>(x);
+        ComputeType xCompute = safeConvert<ComputeType>(x);
 
         ComputeType result;
         if(xCompute <= _lowerClip)
@@ -84,61 +84,61 @@ struct UnaryOp<POINTWISE_UNARY_OP_RELU_FWD, ComputeType, OutputType>
         {
             result = xCompute;
         }
-        return static_cast<OutputType>(result);
+        return safeConvert<OutputType>(result);
     }
 };
 
 template <typename ComputeType, typename OutputType>
 struct UnaryOp<POINTWISE_UNARY_OP_SIGMOID_FWD, ComputeType, OutputType>
 {
-    __device__ UnaryOp(float, float, float, float) {}
+    __device__ UnaryOp(float, float, float, float, float, float) {}
 
     template <typename X>
     static __forceinline__ __device__ OutputType impl(const X& x)
     {
-        ComputeType xCompute = static_cast<ComputeType>(x);
+        ComputeType xCompute = safeConvert<ComputeType>(x);
         auto result = ComputeType{1} / (ComputeType{1} + exp(-xCompute));
-        return static_cast<OutputType>(result);
+        return safeConvert<OutputType>(result);
     }
 };
 
 template <typename ComputeType, typename OutputType>
 struct UnaryOp<POINTWISE_UNARY_OP_TANH_FWD, ComputeType, OutputType>
 {
-    __device__ UnaryOp(float, float, float, float) {}
+    __device__ UnaryOp(float, float, float, float, float, float) {}
 
     template <typename X>
     static __forceinline__ __device__ OutputType impl(const X& x)
     {
-        ComputeType xCompute = static_cast<ComputeType>(x);
+        ComputeType xCompute = safeConvert<ComputeType>(x);
         ComputeType result = tanh(xCompute);
-        return static_cast<OutputType>(result);
+        return safeConvert<OutputType>(result);
     }
 };
 
 template <typename ComputeType, typename OutputType>
 struct UnaryOp<POINTWISE_UNARY_OP_GELU_FWD, ComputeType, OutputType>
 {
-    __device__ UnaryOp(float, float, float, float) {}
+    __device__ UnaryOp(float, float, float, float, float, float) {}
 
     static constexpr ComputeType s_kSqrt2 = ComputeType{1.4142135623731};
 
     template <typename X>
     static __forceinline__ __device__ OutputType impl(const X& x)
     {
-        ComputeType xCompute = static_cast<ComputeType>(x);
+        ComputeType xCompute = safeConvert<ComputeType>(x);
 
         // GELU(x) = 0.5 * x * (1 + erf(x / sqrt(2)))
         ComputeType result
             = ComputeType{0.5} * xCompute * (ComputeType{1} + erf(xCompute / s_kSqrt2));
-        return static_cast<OutputType>(result);
+        return safeConvert<OutputType>(result);
     }
 };
 
 template <typename ComputeType, typename OutputType>
 struct UnaryOp<POINTWISE_UNARY_OP_GELU_APPROX_TANH_FWD, ComputeType, OutputType>
 {
-    __device__ UnaryOp(float, float, float, float) {}
+    __device__ UnaryOp(float, float, float, float, float, float) {}
 
     static constexpr ComputeType s_kCoeff = ComputeType{0.044715};
     static constexpr ComputeType s_kSqrt2OverPi = ComputeType{0.797884561258723};
@@ -146,10 +146,10 @@ struct UnaryOp<POINTWISE_UNARY_OP_GELU_APPROX_TANH_FWD, ComputeType, OutputType>
     template <typename X>
     static __forceinline__ __device__ OutputType impl(const X& x)
     {
-        ComputeType xCompute = static_cast<ComputeType>(x);
+        ComputeType xCompute = safeConvert<ComputeType>(x);
         ComputeType inner = s_kSqrt2OverPi * (xCompute + s_kCoeff * xCompute * xCompute * xCompute);
         ComputeType result = ComputeType{0.5} * xCompute * (ComputeType{1} + tanh(inner));
-        return static_cast<OutputType>(result);
+        return safeConvert<OutputType>(result);
     }
 };
 
@@ -158,17 +158,202 @@ struct UnaryOp<POINTWISE_UNARY_OP_SWISH_FWD, ComputeType, OutputType>
 {
     const ComputeType _beta;
 
-    __device__ UnaryOp(float, float, float, float beta)
-        : _beta(beta)
+    __device__ UnaryOp(float, float, float, float beta, float, float)
+        : _beta(safeConvert<ComputeType>(beta))
     {
     }
 
     template <typename X>
     __forceinline__ __device__ OutputType impl(const X& x)
     {
-        ComputeType xCompute = static_cast<ComputeType>(x);
+        ComputeType xCompute = safeConvert<ComputeType>(x);
         ComputeType result = xCompute / (ComputeType{1} + exp(-_beta * xCompute));
-        return static_cast<OutputType>(result);
+        return safeConvert<OutputType>(result);
+    }
+};
+
+template <typename ComputeType, typename OutputType>
+struct UnaryOp<POINTWISE_UNARY_OP_EXP, ComputeType, OutputType>
+{
+    __device__ UnaryOp(float, float, float, float, float, float) {}
+
+    template <typename X>
+    static __forceinline__ __device__ OutputType impl(const X& x)
+    {
+        ComputeType xCompute = safeConvert<ComputeType>(x);
+        ComputeType result = exp(xCompute);
+        return safeConvert<OutputType>(result);
+    }
+};
+
+template <typename ComputeType, typename OutputType>
+struct UnaryOp<POINTWISE_UNARY_OP_LOG, ComputeType, OutputType>
+{
+    __device__ UnaryOp(float, float, float, float, float, float) {}
+
+    template <typename X>
+    static __forceinline__ __device__ OutputType impl(const X& x)
+    {
+        ComputeType xCompute = safeConvert<ComputeType>(x);
+        ComputeType result = log(xCompute);
+        return safeConvert<OutputType>(result);
+    }
+};
+
+template <typename ComputeType, typename OutputType>
+struct UnaryOp<POINTWISE_UNARY_OP_SQRT, ComputeType, OutputType>
+{
+    __device__ UnaryOp(float, float, float, float, float, float) {}
+
+    template <typename X>
+    static __forceinline__ __device__ OutputType impl(const X& x)
+    {
+        ComputeType xCompute = safeConvert<ComputeType>(x);
+        ComputeType result = sqrt(xCompute);
+        return safeConvert<OutputType>(result);
+    }
+};
+
+template <typename ComputeType, typename OutputType>
+struct UnaryOp<POINTWISE_UNARY_OP_RSQRT, ComputeType, OutputType>
+{
+    __device__ UnaryOp(float, float, float, float, float, float) {}
+
+    template <typename X>
+    static __forceinline__ __device__ OutputType impl(const X& x)
+    {
+        ComputeType xCompute = safeConvert<ComputeType>(x);
+        ComputeType result = ComputeType{1} / sqrt(xCompute);
+        return safeConvert<OutputType>(result);
+    }
+};
+
+template <typename ComputeType, typename OutputType>
+struct UnaryOp<POINTWISE_UNARY_OP_RECIPROCAL, ComputeType, OutputType>
+{
+    __device__ UnaryOp(float, float, float, float, float, float) {}
+
+    template <typename X>
+    static __forceinline__ __device__ OutputType impl(const X& x)
+    {
+        ComputeType xCompute = safeConvert<ComputeType>(x);
+        ComputeType result = ComputeType{1} / xCompute;
+        return safeConvert<OutputType>(result);
+    }
+};
+
+template <typename ComputeType, typename OutputType>
+struct UnaryOp<POINTWISE_UNARY_OP_SIN, ComputeType, OutputType>
+{
+    __device__ UnaryOp(float, float, float, float, float, float) {}
+
+    template <typename X>
+    static __forceinline__ __device__ OutputType impl(const X& x)
+    {
+        ComputeType xCompute = safeConvert<ComputeType>(x);
+        ComputeType result = sin(xCompute);
+        return safeConvert<OutputType>(result);
+    }
+};
+
+template <typename ComputeType, typename OutputType>
+struct UnaryOp<POINTWISE_UNARY_OP_TAN, ComputeType, OutputType>
+{
+    __device__ UnaryOp(float, float, float, float, float, float) {}
+
+    template <typename X>
+    static __forceinline__ __device__ OutputType impl(const X& x)
+    {
+        ComputeType xCompute = safeConvert<ComputeType>(x);
+        ComputeType result = tan(xCompute);
+        return safeConvert<OutputType>(result);
+    }
+};
+
+template <typename ComputeType, typename OutputType>
+struct UnaryOp<POINTWISE_UNARY_OP_ERF, ComputeType, OutputType>
+{
+    __device__ UnaryOp(float, float, float, float, float, float) {}
+
+    template <typename X>
+    static __forceinline__ __device__ OutputType impl(const X& x)
+    {
+        ComputeType xCompute = safeConvert<ComputeType>(x);
+        ComputeType result = erf(xCompute);
+        return safeConvert<OutputType>(result);
+    }
+};
+
+template <typename ComputeType, typename OutputType>
+struct UnaryOp<POINTWISE_UNARY_OP_CEIL, ComputeType, OutputType>
+{
+    __device__ UnaryOp(float, float, float, float, float, float) {}
+
+    template <typename X>
+    static __forceinline__ __device__ OutputType impl(const X& x)
+    {
+        ComputeType xCompute = safeConvert<ComputeType>(x);
+        ComputeType result = ceil(xCompute);
+        return safeConvert<OutputType>(result);
+    }
+};
+
+template <typename ComputeType, typename OutputType>
+struct UnaryOp<POINTWISE_UNARY_OP_FLOOR, ComputeType, OutputType>
+{
+    __device__ UnaryOp(float, float, float, float, float, float) {}
+
+    template <typename X>
+    static __forceinline__ __device__ OutputType impl(const X& x)
+    {
+        ComputeType xCompute = safeConvert<ComputeType>(x);
+        ComputeType result = floor(xCompute);
+        return safeConvert<OutputType>(result);
+    }
+};
+
+// ELU(x) = x for x > 0, alpha * expm1(x) otherwise. expm1 is evaluated in double, as on the CPU.
+template <typename ComputeType, typename OutputType>
+struct UnaryOp<POINTWISE_UNARY_OP_ELU_FWD, ComputeType, OutputType>
+{
+    const ComputeType _alpha;
+
+    __device__ UnaryOp(float, float, float, float, float alpha, float)
+        : _alpha(safeConvert<ComputeType>(alpha))
+    {
+    }
+
+    template <typename X>
+    __forceinline__ __device__ OutputType impl(const X& x)
+    {
+        ComputeType xCompute = safeConvert<ComputeType>(x);
+        ComputeType result
+            = xCompute > ComputeType{0}
+                  ? xCompute
+                  : _alpha * safeConvert<ComputeType>(expm1(static_cast<double>(xCompute)));
+        return safeConvert<OutputType>(result);
+    }
+};
+
+// Softplus(x) = log1p(exp(beta * x)) / beta, evaluated in double until the final result, with a
+// fall back to x above a threshold of 20. Matches the CPU reference.
+template <typename ComputeType, typename OutputType>
+struct UnaryOp<POINTWISE_UNARY_OP_SOFTPLUS_FWD, ComputeType, OutputType>
+{
+    const double _beta;
+
+    __device__ UnaryOp(float, float, float, float, float, float beta)
+        : _beta(static_cast<double>(safeConvert<ComputeType>(beta)))
+    {
+    }
+
+    template <typename X>
+    __forceinline__ __device__ OutputType impl(const X& x)
+    {
+        const double xDouble = static_cast<double>(safeConvert<ComputeType>(x));
+        const double scaled = _beta * xDouble;
+        const double result = scaled > 20.0 ? xDouble : log1p(exp(scaled)) / _beta;
+        return safeConvert<OutputType>(safeConvert<ComputeType>(result));
     }
 };
 
@@ -205,7 +390,11 @@ extern "C" __global__ void PointwiseUnaryRef(PointwiseUnaryArgs args)
         outIdx += coord * args.outputStrides[d];
     }
 
-    output[outIdx] = UnaryOp<OP, COMPUTE_TYPE, OUTPUT_TYPE>(
-                         args.lowerClip, args.upperClip, args.lowerSlope, args.swishBeta)
+    output[outIdx] = UnaryOp<OP, COMPUTE_TYPE, OUTPUT_TYPE>(args.lowerClip,
+                                                            args.upperClip,
+                                                            args.lowerSlope,
+                                                            args.swishBeta,
+                                                            args.eluAlpha,
+                                                            args.softplusBeta)
                          .impl(input[inIdx]);
 }

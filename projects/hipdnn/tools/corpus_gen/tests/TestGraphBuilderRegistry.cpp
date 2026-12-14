@@ -22,7 +22,10 @@
 #include <map>
 #include <numeric>
 #include <optional>
+#include <random>
+#include <set>
 #include <string>
+#include <tuple>
 #include <variant>
 #include <vector>
 
@@ -184,7 +187,7 @@ TEST(TestGraphBuilderRegistry, ArgumentsAreMatchedByNameNotByPosition)
 {
     // §4.2's example declares dims before strides, but the builder takes (strides, dims, ...);
     // positional dispatch would swap them and still build.
-    auto reordered = nlohmann::json::parse(R"({
+    const auto reordered = nlohmann::json::parse(R"({
       "schema_version": "1.0",
       "operation": "matmul",
       "parameters": { "M": { "type": "int64" }, "N": { "type": "int64" },
@@ -225,7 +228,7 @@ TEST(TestGraphBuilderRegistry, ArgumentsAreMatchedByNameNotByPosition)
 TEST(TestGraphBuilderRegistry, NamesTheBuilderItCannotFind)
 {
     // §4.4 check 5: the error must name the missing builder.
-    auto unknown = nlohmann::json::parse(R"({
+    const auto unknown = nlohmann::json::parse(R"({
       "schema_version": "1.0", "operation": "x",
       "parameters": { "M": { "type": "int64" } },
       "stratification_axis": "working_set", "regimes": {},
@@ -277,7 +280,7 @@ TEST(TestGraphBuilderRegistry, AMoeModeThatNeedsIndexTensorsIsRefusedByName)
 TEST(TestGraphBuilderRegistry, DeclinesAnIncompleteDeclaration)
 {
     // Adapters must not fill in what the declaration omits.
-    auto partial = nlohmann::json::parse(R"({
+    const auto partial = nlohmann::json::parse(R"({
       "schema_version": "1.0", "operation": "matmul",
       "parameters": { "M": { "type": "int64" }, "K": { "type": "int64" } },
       "stratification_axis": "arithmetic_intensity", "regimes": {},
@@ -380,28 +383,18 @@ TEST(TestGraphBuilderRegistry, TheShippedConvolutionMetadataBuildsRealGraphs)
     ASSERT_TRUE(parsed.ok()) << (parsed.errors.empty() ? "" : parsed.errors.front());
 
     // ResNet50 conv1: 224x224x3 -> 112x112x64, 7x7 filter, stride 2, pad 3.
-    const ProblemPoint conv1{{"N", int64_t{64}},
-                             {"C", int64_t{3}},
-                             {"K", int64_t{64}},
-                             {"groups", int64_t{1}},
-                             {"H", int64_t{224}},
-                             {"W", int64_t{224}},
-                             {"R", int64_t{7}},
-                             {"S", int64_t{7}},
-                             {"pad_h", int64_t{3}},
-                             {"pad_w", int64_t{3}},
-                             {"stride_h", int64_t{2}},
-                             {"stride_w", int64_t{2}},
-                             {"dilation_h", int64_t{1}},
-                             {"dilation_w", int64_t{1}},
-                             {"spatial", std::string("2d")},
-                             {"layout", std::string("channels_first")},
-                             {"D", int64_t{1}},
-                             {"T", int64_t{1}},
-                             {"pad_d", int64_t{0}},
-                             {"stride_d", int64_t{1}},
-                             {"dilation_d", int64_t{1}},
-                             {"dtype", std::string("fp16")}};
+    const auto conv1 = test::convolutionPoint(*parsed.metadata,
+                                              {{"N", int64_t{64}},
+                                               {"C", int64_t{3}},
+                                               {"K", int64_t{64}},
+                                               {"H", int64_t{224}},
+                                               {"W", int64_t{224}},
+                                               {"R", int64_t{7}},
+                                               {"S", int64_t{7}},
+                                               {"pad_h", int64_t{3}},
+                                               {"pad_w", int64_t{3}},
+                                               {"stride_h", int64_t{2}},
+                                               {"stride_w", int64_t{2}}});
 
     const auto built = buildGraphFor(*parsed.metadata, conv1);
     ASSERT_TRUE(built.ok()) << built.error;
@@ -432,28 +425,11 @@ TEST(TestGraphBuilderRegistry, AConvolutionNodeCarriesItsOwnStrideDilationAndPad
     ASSERT_TRUE(parsed.ok()) << (parsed.errors.empty() ? "" : parsed.errors.front());
 
     // Every per-axis value differs from its neighbours, so a swapped field or axis shows.
-    const ProblemPoint layer{{"N", int64_t{2}},
-                             {"C", int64_t{8}},
-                             {"K", int64_t{16}},
-                             {"groups", int64_t{1}},
-                             {"H", int64_t{56}},
-                             {"W", int64_t{56}},
-                             {"R", int64_t{3}},
-                             {"S", int64_t{3}},
-                             {"pad_h", int64_t{3}},
-                             {"pad_w", int64_t{1}},
-                             {"stride_h", int64_t{2}},
-                             {"stride_w", int64_t{1}},
-                             {"dilation_h", int64_t{1}},
-                             {"dilation_w", int64_t{2}},
-                             {"spatial", std::string("2d")},
-                             {"layout", std::string("channels_first")},
-                             {"D", int64_t{1}},
-                             {"T", int64_t{1}},
-                             {"pad_d", int64_t{0}},
-                             {"stride_d", int64_t{1}},
-                             {"dilation_d", int64_t{1}},
-                             {"dtype", std::string("fp32")}};
+    const auto layer = test::convolutionPoint(*parsed.metadata,
+                                              {{"pad_h", int64_t{3}},
+                                               {"stride_h", int64_t{2}},
+                                               {"dilation_w", int64_t{2}},
+                                               {"dtype", std::string("fp32")}});
 
     const auto built = buildGraphFor(*parsed.metadata, layer);
     ASSERT_TRUE(built.ok()) << built.error;
@@ -468,6 +444,33 @@ TEST(TestGraphBuilderRegistry, AConvolutionNodeCarriesItsOwnStrideDilationAndPad
     EXPECT_EQ(values(attributes->pre_padding()), (std::vector<int64_t>{3, 1}));
     EXPECT_EQ(values(attributes->post_padding()), (std::vector<int64_t>{3, 1}));
 }
+
+namespace
+{
+
+/// The elements per token of the fused QKV projection @p name is a view of, when @p point lays
+/// Q, K and V (and their gradients) out that way: Q's heads, then K's, then V's, at V's width.
+std::optional<int64_t> fusedQkvRow(const ProblemPoint& point, const std::string& name)
+{
+    const auto layout = point.find("layout");
+    if(layout == point.end() || std::get<std::string>(layout->second) != "qkv_packed")
+    {
+        return std::nullopt;
+    }
+    static const std::set<std::string> s_views{"q", "k", "v", "dq", "dk", "dv"};
+    if(s_views.count(name) == 0)
+    {
+        return std::nullopt;
+    }
+    const auto integer = [&point](const char* key) { return std::get<int64_t>(point.at(key)); };
+    const auto headDim = integer("head_dim");
+    const auto valueHead = point.find("value_head_dim");
+    const bool mla = valueHead != point.end() && std::get<std::string>(valueHead->second) == "mla";
+    const auto valueDim = mla ? headDim - 64 : headDim;
+    return (integer("heads") + integer("heads_kv")) * headDim + integer("heads_kv") * valueDim;
+}
+
+} // namespace
 
 TEST(TestGraphBuilderRegistry, EveryShippedTensorIsPackedInItsLayout)
 {
@@ -488,12 +491,16 @@ TEST(TestGraphBuilderRegistry, EveryShippedTensorIsPackedInItsLayout)
                                  << (parsed.errors.empty() ? "" : parsed.errors.front());
         auto metadata = *parsed.metadata;
 
-        // Element type and activation never reach a stride; one value of each keeps the sweep
-        // to the combinations that change a shape (layout, rank, fusion, spatial dims).
+        // Element type, activation and storage never reach a packed stride (storage is the one
+        // that departs from it, checked in StorageSlicesTheActivationsOrReordersTheFilter); one
+        // value of each keeps the sweep to the combinations that change a shape (layout, rank,
+        // fusion, padding, spatial dims).
         bool declaresStride = false;
         for(auto& parameter : metadata.parameters)
         {
-            if((parameter.name == "dtype" || parameter.name == "mode") && !parameter.values.empty())
+            if((parameter.name == "dtype" || parameter.name == "mode"
+                || parameter.name == "storage")
+               && !parameter.values.empty())
             {
                 parameter.values.resize(1);
             }
@@ -501,15 +508,8 @@ TEST(TestGraphBuilderRegistry, EveryShippedTensorIsPackedInItsLayout)
         }
 
         // A few points per combination; the walk's extents and strides are rarely divisible.
-        ExplorationRequest request;
-        request.pointsPerCombination = 4;
-        request.budgetPerCombination = 400;
-        request.probeBudget = 400;
-        request.restarts = 2;
-        request.stepsPerStart = 40;
-        request.maxSkeleton = 32;
+        auto request = test::shortWalk(4, 41);
         request.numericCeiling = 256;
-        request.seed = 41;
         const auto problems = exploreProblemSpace(metadata, request, [](const ProblemPoint&) {
                                   return true;
                               }).problems();
@@ -529,10 +529,19 @@ TEST(TestGraphBuilderRegistry, EveryShippedTensorIsPackedInItsLayout)
                 const std::vector<int64_t> dims(tensor->dims()->begin(), tensor->dims()->end());
                 const std::vector<int64_t> strides(tensor->strides()->begin(),
                                                    tensor->strides()->end());
+                const auto name = tensor->name()->str();
+                const auto row = fusedQkvRow(point, name);
+                if(row.has_value())
+                {
+                    // A view of one fused QKV projection: its rows step over the others' heads.
+                    ASSERT_EQ(dims.size(), 4U) << name;
+                    EXPECT_EQ(strides, (std::vector<int64_t>{dims[2] * *row, dims[3], *row, 1}))
+                        << metadata.operation << " " << name << " " << detail::describe(point);
+                    continue;
+                }
                 ASSERT_TRUE(isPacked(dims, strides))
-                    << metadata.operation << " tensor '" << tensor->name()->str()
-                    << "' is not packed, " << detail::describe(point)
-                    << "\n  dims:    " << ::testing::PrintToString(dims)
+                    << metadata.operation << " tensor '" << name << "' is not packed, "
+                    << detail::describe(point) << "\n  dims:    " << ::testing::PrintToString(dims)
                     << "\n  strides: " << ::testing::PrintToString(strides);
             }
         }
@@ -598,28 +607,15 @@ TEST(TestGraphBuilderRegistry, TheShippedMetadataCoversEveryDeclaredDtype)
     ASSERT_NE(dtype, nullptr);
     for(const auto& value : dtype->enumerable())
     {
-        ProblemPoint point{{"N", int64_t{1}},
-                           {"C", int64_t{2}},
-                           {"K", int64_t{2}},
-                           {"groups", int64_t{1}},
-                           {"H", int64_t{8}},
-                           {"W", int64_t{8}},
-                           {"R", int64_t{3}},
-                           {"S", int64_t{3}},
-                           {"pad_h", int64_t{0}},
-                           {"pad_w", int64_t{0}},
-                           {"stride_h", int64_t{1}},
-                           {"stride_w", int64_t{1}},
-                           {"dilation_h", int64_t{1}},
-                           {"dilation_w", int64_t{1}},
-                           {"spatial", std::string("2d")},
-                           {"layout", std::string("channels_first")},
-                           {"D", int64_t{1}},
-                           {"T", int64_t{1}},
-                           {"pad_d", int64_t{0}},
-                           {"stride_d", int64_t{1}},
-                           {"dilation_d", int64_t{1}}};
-        point["dtype"] = value;
+        const auto point = test::convolutionPoint(*parsed.metadata,
+                                                  {{"N", int64_t{1}},
+                                                   {"C", int64_t{2}},
+                                                   {"K", int64_t{2}},
+                                                   {"H", int64_t{8}},
+                                                   {"W", int64_t{8}},
+                                                   {"pad_h", int64_t{0}},
+                                                   {"pad_w", int64_t{0}},
+                                                   {"dtype", value}});
 
         const auto built = buildGraphFor(*parsed.metadata, point);
         EXPECT_TRUE(built.ok()) << std::get<std::string>(value) << ": " << built.error;
@@ -634,28 +630,14 @@ TEST(TestGraphBuilderRegistry, TheShippedConvolutionAdmitsARealLayer)
     const auto parsed = parseOperationMetadata(nlohmann::json::parse(file));
     ASSERT_TRUE(parsed.ok()) << (parsed.errors.empty() ? "" : parsed.errors.front());
 
-    const ProblemPoint resnetLayer3{{"N", int64_t{64}},
-                                    {"C", int64_t{512}},
-                                    {"K", int64_t{512}},
-                                    {"groups", int64_t{1}},
-                                    {"H", int64_t{28}},
-                                    {"W", int64_t{28}},
-                                    {"R", int64_t{3}},
-                                    {"S", int64_t{3}},
-                                    {"pad_h", int64_t{0}},
-                                    {"pad_w", int64_t{0}},
-                                    {"stride_h", int64_t{1}},
-                                    {"stride_w", int64_t{1}},
-                                    {"dilation_h", int64_t{1}},
-                                    {"dilation_w", int64_t{1}},
-                                    {"spatial", std::string("2d")},
-                                    {"layout", std::string("channels_first")},
-                                    {"D", int64_t{1}},
-                                    {"T", int64_t{1}},
-                                    {"pad_d", int64_t{0}},
-                                    {"stride_d", int64_t{1}},
-                                    {"dilation_d", int64_t{1}},
-                                    {"dtype", std::string("fp16")}};
+    const auto resnetLayer3 = test::convolutionPoint(*parsed.metadata,
+                                                     {{"N", int64_t{64}},
+                                                      {"C", int64_t{512}},
+                                                      {"K", int64_t{512}},
+                                                      {"H", int64_t{28}},
+                                                      {"W", int64_t{28}},
+                                                      {"pad_h", int64_t{0}},
+                                                      {"pad_w", int64_t{0}}});
 
     EXPECT_TRUE(detail::satisfiesConstraints(*parsed.metadata, resnetLayer3))
         << "the shipped declaration rejects a 3x3 filter on a 28x28 input";
@@ -668,7 +650,9 @@ TEST(TestGraphBuilderRegistry, TheShippedConvolutionAdmitsARealLayer)
 TEST(TestGraphBuilderRegistry, EveryDeclaredParameterReachesTheGraph)
 {
     // Test SDK fixtures may ignore parameters (createValidLayernormFpropGraph ignores its
-    // dtypes), which is fatal for a corpus. Perturb each parameter and require the bytes change.
+    // dtypes), which is fatal for a corpus. Perturb each parameter and require the bytes change,
+    // at the baseline or, for a parameter another facet gates (an SDPA sink's type reaches only
+    // a sink form's graph), with one other categorical parameter at another of its values.
     for(const auto& entry :
         std::filesystem::directory_iterator(hipdnn_corpus_gen::test::operationsDir()))
     {
@@ -710,32 +694,50 @@ TEST(TestGraphBuilderRegistry, EveryDeclaredParameterReachesTheGraph)
             continue;
         }
 
-        for(const auto& parameter : metadata.parameters)
-        {
-            auto perturbed = baseline;
+        // @p point with @p parameter moved off its baseline value.
+        const auto perturb = [](ProblemPoint point, const Parameter& parameter) {
             if(parameter.type == ParameterType::ENUM)
             {
-                if(parameter.values.size() < 2)
-                {
-                    continue;
-                }
-                perturbed[parameter.name] = parameter.values.back();
+                point[parameter.name] = parameter.values.back();
             }
             else if(parameter.type == ParameterType::BOOL)
             {
-                perturbed[parameter.name] = true;
+                point[parameter.name] = true;
             }
             else
             {
-                perturbed[parameter.name] = int64_t{16};
+                point[parameter.name] = int64_t{16};
             }
+            return point;
+        };
 
-            const auto changed = buildGraphFor(metadata, perturbed);
+        for(const auto& parameter : metadata.parameters)
+        {
+            if(parameter.type == ParameterType::ENUM && parameter.values.size() < 2)
+            {
+                continue;
+            }
+            const auto changed = buildGraphFor(metadata, perturb(baseline, parameter));
             ASSERT_TRUE(changed.ok())
                 << metadata.operation << "." << parameter.name << ": " << changed.error;
-            EXPECT_NE(changed.bytes, reference.bytes)
-                << metadata.operation << " declares '" << parameter.name
-                << "' but changing it does not change the graph";
+            bool reached = changed.bytes != reference.bytes;
+            for(const auto& gate : metadata.parameters)
+            {
+                if(reached || gate.name == parameter.name || gate.type != ParameterType::ENUM)
+                {
+                    continue;
+                }
+                for(size_t i = 1; i < gate.values.size() && !reached; ++i)
+                {
+                    auto context = baseline;
+                    context[gate.name] = gate.values[i];
+                    const auto gated = buildGraphFor(metadata, context);
+                    const auto moved = buildGraphFor(metadata, perturb(context, parameter));
+                    reached = gated.ok() && moved.ok() && gated.bytes != moved.bytes;
+                }
+            }
+            EXPECT_TRUE(reached) << metadata.operation << " declares '" << parameter.name
+                                 << "' but changing it changes no graph";
         }
     }
 }
@@ -799,14 +801,25 @@ TEST(TestGraphBuilderRegistry, ADeclaredDtypeReachesTheGraphHeaderAndEveryTensor
             EXPECT_EQ(graph->io_data_type(), *expected)
                 << metadata.operation << " with dtype=" << declared
                 << ": graph io_data_type does not follow the declaration";
-            // Compute type is `computeDataType` when declared (e.g. fp16 storage with fp32
-            // accumulate, which MIOpen convolution requires), else the operand type.
+            // Compute type is `computeDataType` when declared -- a constant (fp16 storage with
+            // fp32 accumulate, which MIOpen convolution requires) or the dtype a parameter
+            // names -- else the operand type.
             auto expectedCompute = expected;
             for(const auto& argument : metadata.graphBuilder.arguments)
             {
-                if(argument.name == "computeDataType" && argument.constant.is_string())
+                if(argument.name != "computeDataType")
+                {
+                    continue;
+                }
+                if(argument.constant.is_string())
                 {
                     expectedCompute = detail::dataTypeFor(argument.constant.get<std::string>());
+                }
+                else if(argument.kind == BuilderArgument::Kind::DTYPE_OF
+                        && argument.source.rfind("$q.", 0) == 0)
+                {
+                    expectedCompute = detail::dataTypeFor(
+                        std::get<std::string>(point.at(argument.source.substr(3))));
                 }
             }
             ASSERT_TRUE(expectedCompute.has_value());
@@ -938,17 +951,15 @@ TEST(TestGraphBuilderRegistry, TheShippedSdpaMetadataBuildsGraphsTheEnginesAccep
     ASSERT_TRUE(parsed.ok()) << (parsed.errors.empty() ? "" : parsed.errors.front());
 
     // GQA and Sq != Sk, so a wrong head count or sequence length in a stride shows.
-    const ProblemPoint point{{"batch", int64_t{2}},
-                             {"heads", int64_t{8}},
-                             {"heads_kv", int64_t{2}},
-                             {"seqlen_q", int64_t{16}},
-                             {"seqlen_k", int64_t{32}},
-                             {"head_dim", int64_t{64}},
-                             {"is_causal", false},
-                             {"alignment", std::string("top_left")},
-                             {"generate_stats", false},
-                             {"form", std::string("plain")},
-                             {"dtype", std::string("fp16")}};
+    const auto point = test::withDefaultCategoricals(*parsed.metadata,
+                                                     ProblemPoint{{"batch", int64_t{2}},
+                                                                  {"heads", int64_t{8}},
+                                                                  {"heads_kv", int64_t{2}},
+                                                                  {"seqlen_q", int64_t{16}},
+                                                                  {"seqlen_k", int64_t{32}},
+                                                                  {"head_dim", int64_t{64}},
+                                                                  {"is_causal", false},
+                                                                  {"dtype", std::string("fp16")}});
     const auto built = buildGraphFor(*parsed.metadata, point);
     ASSERT_TRUE(built.ok()) << built.error;
     const auto* graph = asGraph(built.bytes);
@@ -1003,17 +1014,17 @@ TEST(TestGraphBuilderRegistry, ACausalSdpaGraphSaysCausalWithBoundsNotTheDepreca
             {"top_left", DiagonalAlignment::TOP_LEFT},
             {"bottom_right", DiagonalAlignment::BOTTOM_RIGHT}})
     {
-        const ProblemPoint point{{"batch", int64_t{1}},
-                                 {"heads", int64_t{8}},
-                                 {"heads_kv", int64_t{8}},
-                                 {"seqlen_q", int64_t{16}},
-                                 {"seqlen_k", int64_t{32}},
-                                 {"head_dim", int64_t{128}},
-                                 {"is_causal", true},
-                                 {"alignment", anchor},
-                                 {"generate_stats", false},
-                                 {"form", std::string("plain")},
-                                 {"dtype", std::string("bf16")}};
+        const auto point
+            = test::withDefaultCategoricals(*parsed.metadata,
+                                            ProblemPoint{{"batch", int64_t{1}},
+                                                         {"heads", int64_t{8}},
+                                                         {"heads_kv", int64_t{8}},
+                                                         {"seqlen_q", int64_t{16}},
+                                                         {"seqlen_k", int64_t{32}},
+                                                         {"head_dim", int64_t{128}},
+                                                         {"is_causal", true},
+                                                         {"alignment", anchor},
+                                                         {"dtype", std::string("bf16")}});
         const auto built = buildGraphFor(*parsed.metadata, point);
         ASSERT_TRUE(built.ok()) << anchor << ": " << built.error;
         const auto* attributes
@@ -1064,17 +1075,16 @@ TEST(TestGraphBuilderRegistry, TheTrainingForwardWritesTheStatisticsItPromises)
     const auto parsed = parseOperationMetadata(nlohmann::json::parse(file));
     ASSERT_TRUE(parsed.ok()) << (parsed.errors.empty() ? "" : parsed.errors.front());
 
-    const ProblemPoint point{{"batch", int64_t{2}},
-                             {"heads", int64_t{8}},
-                             {"heads_kv", int64_t{8}},
-                             {"seqlen_q", int64_t{64}},
-                             {"seqlen_k", int64_t{64}},
-                             {"head_dim", int64_t{128}},
-                             {"is_causal", false},
-                             {"alignment", std::string("top_left")},
-                             {"generate_stats", true},
-                             {"form", std::string("plain")},
-                             {"dtype", std::string("bf16")}};
+    const auto point = test::withDefaultCategoricals(*parsed.metadata,
+                                                     ProblemPoint{{"batch", int64_t{2}},
+                                                                  {"heads", int64_t{8}},
+                                                                  {"heads_kv", int64_t{8}},
+                                                                  {"seqlen_q", int64_t{64}},
+                                                                  {"seqlen_k", int64_t{64}},
+                                                                  {"head_dim", int64_t{128}},
+                                                                  {"is_causal", false},
+                                                                  {"generate_stats", true},
+                                                                  {"dtype", std::string("bf16")}});
     const auto built = buildGraphFor(*parsed.metadata, point);
     ASSERT_TRUE(built.ok()) << built.error;
     const auto* graph = asGraph(built.bytes);
@@ -1211,6 +1221,324 @@ TEST(TestGraphBuilderRegistry, TheNormBackwardsReadTheStatisticsTheTrainingForwa
     expectStatistics(batch.bytes, batchNode->mean_tensor_uid(), {1, 8, 1, 1}, "batchnorm mean");
     expectStatistics(
         batch.bytes, batchNode->inv_variance_tensor_uid(), {1, 8, 1, 1}, "batchnorm inv_variance");
+}
+
+namespace
+{
+
+/// GQA with seqlen_q != seqlen_k, so a wrong head count or sequence length in any stride shows.
+ProblemPoint attentionPoint(const OperationMetadata& metadata, const std::string& layout)
+{
+    return test::withDefaultCategoricals(metadata,
+                                         ProblemPoint{{"batch", int64_t{2}},
+                                                      {"heads", int64_t{8}},
+                                                      {"heads_kv", int64_t{2}},
+                                                      {"seqlen_q", int64_t{16}},
+                                                      {"seqlen_k", int64_t{32}},
+                                                      {"head_dim", int64_t{64}},
+                                                      {"is_causal", false},
+                                                      {"dtype", std::string("fp16")},
+                                                      {"layout", layout}});
+}
+
+std::map<std::string, std::vector<int64_t>> stridesByName(const GraphBytes& bytes)
+{
+    std::map<std::string, std::vector<int64_t>> byName;
+    for(const auto* tensor : *asGraph(bytes)->tensors())
+    {
+        byName[tensor->name()->str()]
+            = std::vector<int64_t>(tensor->strides()->begin(), tensor->strides()->end());
+    }
+    return byName;
+}
+
+/// The scale and band the node carries, whichever direction it runs in.
+struct SdpaScaleAndBand
+{
+    std::optional<float> scale;
+    std::optional<int64_t> left;
+    std::optional<int64_t> right;
+};
+
+SdpaScaleAndBand scaleAndBand(const GraphBytes& bytes)
+{
+    const auto* node = asGraph(bytes)->nodes()->Get(0);
+    SdpaScaleAndBand out;
+    const auto take = [&out](const auto* attributes) {
+        ASSERT_NE(attributes, nullptr);
+        out.scale = attributes->attn_scale_value();
+        out.left = attributes->left_bound();
+        out.right = attributes->right_bound();
+    };
+    if(node->attributes_as_SdpaAttributes() != nullptr)
+    {
+        take(node->attributes_as_SdpaAttributes());
+    }
+    else
+    {
+        take(node->attributes_as_SdpaBackwardAttributes());
+    }
+    return out;
+}
+
+} // namespace
+
+TEST(TestGraphBuilderRegistry, EverySdpaLayoutStridesEachOperandAsItIsNamed)
+{
+    // BSHD = [S*H*D, D, H*D, 1]; BHSD = [H*S*D, S*D, D, 1]. kv_bhsd is the decode KV cache: the
+    // query side token-major and the key/value side head-major, in both directions. SBHD =
+    // [H*D, D, B*H*D, 1]. qkv_packed views Q, K and V (and dQ, dK, dV) in one fused projection
+    // row of R = (8 + 2 + 2) * 64 per token, [S*R, D, R, 1]; O and dO stay token-major.
+    constexpr int64_t BATCH = 2;
+    constexpr int64_t ROW = int64_t{8 + 2 + 2} * 64;
+    const std::vector<int64_t> tokenQ{int64_t{16} * 8 * 64, 64, int64_t{8} * 64, 1};
+    const std::vector<int64_t> headQ{int64_t{8} * 16 * 64, int64_t{16} * 64, 64, 1};
+    const std::vector<int64_t> sequenceQ{int64_t{8} * 64, 64, BATCH * 8 * 64, 1};
+    const std::vector<int64_t> packedQ{int64_t{16} * ROW, 64, ROW, 1};
+    const std::vector<int64_t> tokenKv{int64_t{32} * 2 * 64, 64, int64_t{2} * 64, 1};
+    const std::vector<int64_t> headKv{int64_t{2} * 32 * 64, int64_t{32} * 64, 64, 1};
+    const std::vector<int64_t> sequenceKv{int64_t{2} * 64, 64, BATCH * 2 * 64, 1};
+    const std::vector<int64_t> packedKv{int64_t{32} * ROW, 64, ROW, 1};
+
+    struct Layout
+    {
+        std::string name;
+        const std::vector<int64_t>& query;
+        const std::vector<int64_t>& output;
+        const std::vector<int64_t>& keyValue;
+    };
+    const std::vector<Layout> layouts{{"bshd", tokenQ, tokenQ, tokenKv},
+                                      {"bhsd", headQ, headQ, headKv},
+                                      {"kv_bhsd", tokenQ, tokenQ, headKv},
+                                      {"sbhd", sequenceQ, sequenceQ, sequenceKv},
+                                      {"qkv_packed", packedQ, tokenQ, packedKv}};
+
+    for(const std::string operation : {"sdpa_fwd", "sdpa_bwd"})
+    {
+        const auto metadata = test::shippedOperation(operation);
+        const std::vector<std::string> queryTensors = operation == "sdpa_fwd"
+                                                          ? std::vector<std::string>{"q"}
+                                                          : std::vector<std::string>{"q", "dq"};
+        const std::vector<std::string> outputTensors = operation == "sdpa_fwd"
+                                                           ? std::vector<std::string>{"o"}
+                                                           : std::vector<std::string>{"o", "dO"};
+        const std::vector<std::string> keyValueTensors
+            = operation == "sdpa_fwd" ? std::vector<std::string>{"k", "v"}
+                                      : std::vector<std::string>{"k", "v", "dk", "dv"};
+        const auto* declared = metadata.find("layout");
+        ASSERT_NE(declared, nullptr) << operation;
+        ASSERT_EQ(declared->values.size(), layouts.size()) << operation << ": a layout untested";
+
+        for(const auto& layout : layouts)
+        {
+            const auto built = buildGraphFor(metadata, attentionPoint(metadata, layout.name));
+            ASSERT_TRUE(built.ok()) << operation << " " << layout.name << ": " << built.error;
+            const auto strides = stridesByName(built.bytes);
+            const auto expect
+                = [&](const std::vector<std::string>& names, const std::vector<int64_t>& expected) {
+                      for(const auto& name : names)
+                      {
+                          EXPECT_EQ(strides.at(name), expected)
+                              << operation << " " << layout.name << " " << name;
+                      }
+                  };
+            expect(queryTensors, layout.query);
+            expect(outputTensors, layout.output);
+            expect(keyValueTensors, layout.keyValue);
+        }
+    }
+}
+
+TEST(TestGraphBuilderRegistry, AnMlaValueHeadNarrowsVAndOAndTheirGradientsBy64)
+{
+    // DeepSeek's prefill shape: Q and K 192 wide, V (so O, dO and dV) 128. The strides follow
+    // each tensor's own width.
+    for(const std::string operation : {"sdpa_fwd", "sdpa_bwd"})
+    {
+        const auto metadata = test::shippedOperation(operation);
+        auto point = attentionPoint(metadata, "bshd");
+        point["head_dim"] = int64_t{192};
+        point["value_head_dim"] = std::string("mla");
+        const auto built = buildGraphFor(metadata, point);
+        ASSERT_TRUE(built.ok()) << operation << ": " << built.error;
+
+        std::map<std::string, std::vector<int64_t>> dims;
+        for(const auto* tensor : *asGraph(built.bytes)->tensors())
+        {
+            dims[tensor->name()->str()]
+                = std::vector<int64_t>(tensor->dims()->begin(), tensor->dims()->end());
+        }
+        const auto strides = stridesByName(built.bytes);
+        const std::vector<std::pair<std::string, std::vector<int64_t>>> expected
+            = operation == "sdpa_fwd"
+                  ? std::vector<std::pair<std::string, std::vector<int64_t>>>{{"q",
+                                                                               {2, 8, 16, 192}},
+                                                                              {"k",
+                                                                               {2, 2, 32, 192}},
+                                                                              {"v",
+                                                                               {2, 2, 32, 128}},
+                                                                              {"o",
+                                                                               {2, 8, 16, 128}}}
+                  : std::vector<std::pair<std::string, std::vector<int64_t>>>{
+                        {"q", {2, 8, 16, 192}},
+                        {"k", {2, 2, 32, 192}},
+                        {"v", {2, 2, 32, 128}},
+                        {"o", {2, 8, 16, 128}},
+                        {"dO", {2, 8, 16, 128}},
+                        {"dq", {2, 8, 16, 192}},
+                        {"dk", {2, 2, 32, 192}},
+                        {"dv", {2, 2, 32, 128}}};
+        for(const auto& [name, shape] : expected)
+        {
+            EXPECT_EQ(dims.at(name), shape) << operation << " " << name;
+            const int64_t width = shape[3];
+            const int64_t heads = shape[1];
+            const int64_t sequence = shape[2];
+            EXPECT_EQ(strides.at(name),
+                      (std::vector<int64_t>{sequence * heads * width, width, heads * width, 1}))
+                << operation << " " << name;
+        }
+    }
+}
+
+TEST(TestGraphBuilderRegistry, EverySdpaScaleWritesTheAttributeItNames)
+{
+    // head_dim 64: 1/sqrt(D) = 0.125. jitter scales it by 0.5 + 0.15 * r with
+    // r = (seqlen_k + 3 * seqlen_q + batch + head_dim) % 13: here seqlen_k 32 gives r = 146 % 13 =
+    // 3, a factor of 0.95, and seqlen_k 37 gives r = 8, a factor of 1.7.
+    for(const std::string operation : {"sdpa_fwd", "sdpa_bwd"})
+    {
+        const auto metadata = test::shippedOperation(operation);
+        const std::vector<std::tuple<std::string, int64_t, float>> cases{{"inv_sqrt_d", 32, 0.125F},
+                                                                         {"inv_sqrt_d", 37, 0.125F},
+                                                                         {"unit", 32, 1.0F},
+                                                                         {"jitter", 32, 0.11875F},
+                                                                         {"jitter", 37, 0.2125F}};
+        for(const auto& [scale, seqlenK, expected] : cases)
+        {
+            auto point = attentionPoint(metadata, "bshd");
+            point["scale"] = scale;
+            point["seqlen_k"] = seqlenK;
+            const auto built = buildGraphFor(metadata, point);
+            ASSERT_TRUE(built.ok()) << operation << " " << scale << ": " << built.error;
+            const auto node = scaleAndBand(built.bytes);
+            ASSERT_TRUE(node.scale.has_value())
+                << operation << " " << scale << " left the scale unset";
+            EXPECT_FLOAT_EQ(*node.scale, expected)
+                << operation << " " << scale << " seqlen_k " << seqlenK;
+        }
+    }
+}
+
+TEST(TestGraphBuilderRegistry, JitterIsNeverTheStandardScaleAndSpreadsOverTheShapesAModelUses)
+{
+    // The failure it guards: a factor that is 0.5 on every power-of-two extent (so the scale is
+    // a function of head_dim again), or exactly 1 on some residue (so jitter is the inv_sqrt_d
+    // graph under another name, which deduplicates away).
+    for(const std::string operation : {"sdpa_fwd", "sdpa_bwd"})
+    {
+        const auto metadata = test::shippedOperation(operation);
+        const auto scaleFor = [&](const ProblemPoint& base, const std::string& scale) {
+            auto point = base;
+            point["scale"] = scale;
+            const auto built = buildGraphFor(metadata, point);
+            EXPECT_TRUE(built.ok()) << built.error;
+            return built.ok() ? scaleAndBand(built.bytes).scale.value_or(0.0F) : 0.0F;
+        };
+
+        // Every residue of seqlen_k: thirteen distinct factors, none the standard scale.
+        std::set<float> residues;
+        for(int64_t seqlenK = 32; seqlenK < 32 + 13; ++seqlenK)
+        {
+            auto point = attentionPoint(metadata, "bshd");
+            point["seqlen_k"] = seqlenK;
+            const auto jitter = scaleFor(point, "jitter");
+            EXPECT_NE(jitter, scaleFor(point, "inv_sqrt_d"))
+                << operation << " seqlen_k " << seqlenK;
+            EXPECT_GE(jitter, 0.125F * 0.5F - 1e-6F) << operation;
+            EXPECT_LE(jitter, 0.125F * 2.3F + 1e-6F) << operation;
+            residues.insert(jitter);
+        }
+        EXPECT_EQ(residues.size(), 13U) << operation;
+
+        // The recorded configurations: power-of-two sequence lengths and few batches. The
+        // factor must still vary across them rather than sit on one value.
+        std::mt19937_64 rng(3);
+        // Factors to three decimals: the ratio of two float scales carries rounding noise.
+        std::set<int64_t> onArchetypes;
+        for(const auto& archetype : metadata.archetypes)
+        {
+            for(int i = 0; i < 40; ++i)
+            {
+                auto categorical = test::withDefaultCategoricals(
+                    metadata,
+                    ProblemPoint{{"dtype", std::string("fp16")}, {"scale", std::string("jitter")}});
+                // The archetypes say whether their mask is causal.
+                categorical.erase("is_causal");
+                const auto drawn = detail::drawFromArchetype(metadata, archetype, categorical, rng);
+                if(!drawn.has_value())
+                {
+                    continue;
+                }
+                const auto jitter = scaleFor(*drawn, "jitter");
+                const auto standard = scaleFor(*drawn, "inv_sqrt_d");
+                EXPECT_NE(jitter, standard) << operation << " " << archetype.name;
+                onArchetypes.insert(std::llround(1000.0 * static_cast<double>(jitter)
+                                                 / static_cast<double>(standard)));
+            }
+        }
+        EXPECT_GE(onArchetypes.size(), 6U) << operation << " jitter barely varies on archetypes";
+    }
+}
+
+TEST(TestGraphBuilderRegistry, ASlidingWindowWritesItsLeftBoundAndNoWindowWritesNone)
+{
+    const std::vector<std::pair<std::string, std::optional<int64_t>>> cases{
+        {"none", std::nullopt}, {"local_128", 128}, {"local_1024", 1024}, {"local_4096", 4096}};
+    for(const std::string operation : {"sdpa_fwd", "sdpa_bwd"})
+    {
+        const auto metadata = test::shippedOperation(operation);
+        for(const auto& [window, expected] : cases)
+        {
+            auto point = attentionPoint(metadata, "bshd");
+            point["is_causal"] = true;
+            point["seqlen_k"] = int64_t{16};
+            point["window"] = window;
+            const auto built = buildGraphFor(metadata, point);
+            ASSERT_TRUE(built.ok()) << operation << " " << window << ": " << built.error;
+            const auto node = scaleAndBand(built.bytes);
+            EXPECT_EQ(node.left, expected) << operation << " " << window;
+            // The causal right bound is the mask's, not the window's.
+            ASSERT_TRUE(node.right.has_value()) << operation << " " << window;
+            EXPECT_EQ(*node.right, 0) << operation << " " << window;
+        }
+    }
+}
+
+TEST(TestGraphBuilderRegistry, SingleFloatIsADeclaredSdpaDtypeAndBuildsFloatOperands)
+{
+    for(const std::string operation : {"sdpa_fwd", "sdpa_bwd"})
+    {
+        const auto metadata = test::shippedOperation(operation);
+        const auto* dtype = metadata.find("dtype");
+        ASSERT_NE(dtype, nullptr) << operation;
+        EXPECT_NE(std::find(dtype->values.begin(), dtype->values.end(), "fp32"),
+                  dtype->values.end())
+            << operation << " does not declare fp32";
+
+        auto point = attentionPoint(metadata, "bshd");
+        point["dtype"] = std::string("fp32");
+        const auto built = buildGraphFor(metadata, point);
+        ASSERT_TRUE(built.ok()) << operation << ": " << built.error;
+        const auto* graph = asGraph(built.bytes);
+        EXPECT_EQ(graph->io_data_type(), hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT)
+            << operation;
+        for(const auto* tensor : *graph->tensors())
+        {
+            EXPECT_EQ(tensor->data_type(), hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT)
+                << operation << " " << tensor->name()->str();
+        }
+    }
 }
 
 } // namespace hipdnn_corpus_gen

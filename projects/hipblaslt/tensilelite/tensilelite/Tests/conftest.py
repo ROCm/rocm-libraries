@@ -58,9 +58,15 @@ def pytest_addoption(parser):
     parser.addoption("--tensile-options")
     parser.addoption("--global-parameters")
     parser.addoption("--prebuilt-client")
+    parser.addoption("--client-lock-scope", choices=("gpu", "worker"), default=None,
+        help="Serialize clients per physical GPU (gpu) or per worker (worker, "
+             "emulators only). Default: worker under an emulator, else gpu.")
     parser.addoption("--no-common-build", action="store_true")
     parser.addoption("--builddir", "--client-dir")
     parser.addoption("--timing-file", default=None)
+    parser.addoption("--client-timeout", type=int, default=0,
+        help="Seconds one client run may take before it is killed and its test fails "
+             "(Tensile's ClientTimeout). 0, the default, means no limit.")
     parser.addoption("--gpu-targets", default=None,
         help="Semicolon-separated GPU targets (e.g. gfx942). "
              "Overrides hardware auto-detection.")
@@ -156,27 +162,21 @@ def worker_gpu_id(worker_id):
     return str(worker_num % detectAvailableGpus())
 
 @pytest.fixture(scope="session")
-def worker_lock_path(tmp_path_factory, worker_id, worker_gpu_id):
+def worker_lock_path(tmp_path_factory, worker_id, worker_gpu_id, pytestconfig):
     if not worker_id:
         return None
+    from client_lock import client_lock_path
 
-    # Under FFM each worker gets its own emulator instance, so there is
-    # no GPU contention — give each worker a private lock so client
-    # invocations can run in parallel across workers.
-    if os.environ.get("HSA_MODEL_MEMFILE"):
-        return tmp_path_factory.getbasetemp().parent / f"client_execution_{worker_id}.lock"
-
-    # On real hardware, workers only avoid GPU contention when
-    # assign_gpu_to_worker() gave them *distinct* physical GPUs. If the
-    # worker count exceeds the number of visible GPUs (e.g. a single GPU
-    # pinned via ROCR_VISIBLE_DEVICES), multiple workers wrap around onto
-    # the same physical device. Key the lock by GPU id rather than worker
-    # id so those workers still serialize their client subprocesses
-    # instead of racing unsynchronized on the same GPU.
-    if worker_gpu_id is not None:
-        return tmp_path_factory.getbasetemp().parent / f"client_execution_gpu{worker_gpu_id}.lock"
-
-    return tmp_path_factory.getbasetemp().parent / f"client_execution_{worker_id}.lock"
+    # On real hardware, workers avoid GPU contention only when
+    # assign_gpu_to_worker() gave them distinct GPUs; with more workers than
+    # GPUs (e.g. one GPU pinned via ROCR_VISIBLE_DEVICES) several workers share
+    # one, so the lock is keyed by GPU id.
+    return client_lock_path(
+        tmp_path_factory.getbasetemp().parent,
+        worker_id,
+        worker_gpu_id,
+        pytestconfig.getoption("--client-lock-scope"),
+    )
 
 @pytest.fixture(scope="session", autouse=True)
 def assign_gpu_to_worker(worker_id, worker_gpu_id):
@@ -260,28 +260,9 @@ def worker_lock_instance(worker_lock_path):
 
 @pytest.fixture
 def tensile_args(request, pytestconfig, builddir, worker_lock_path):
-    rv = []
-    if worker_lock_path:
-        rv += ["--client-lock", str(worker_lock_path)]
-
-    extraOptions = pytestconfig.getoption("--tensile-options")
-    if extraOptions is not None:
-        rv += extraOptions.split(",")
-    if pytestconfig.getoption("--global-parameters"):
-        rv += ["--global-parameters", pytestconfig.getoption("--global-parameters")]
+    from tensile_args import tensileArgs
     world = request.node.get_closest_marker("world")
-    if world:
-        rv += ["--global-parameters", f"WorldFilter={list(world.args)}"]
-    if not pytestconfig.getoption("--no-common-build"):
-        if pytestconfig.getoption("--prebuilt-client"):
-            rv += ["--prebuilt-client", pytestconfig.getoption("--prebuilt-client")]
-
-    # Forward --gpu-targets to tensilelite. Do NOT forward --build-only or
-    # --use-cache here — those are hardcoded in each test function's args.
-    if pytestconfig.getoption("--gpu-targets"):
-        rv += ["--gpu-targets", pytestconfig.getoption("--gpu-targets")]
-
-    return rv
+    return tensileArgs(pytestconfig.getoption, worker_lock_path, world.args if world else None)
 
 def visibleDeviceCount():
     """

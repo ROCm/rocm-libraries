@@ -74,7 +74,18 @@ def _parse_args(argv):
             "the first\n"
             "                 variant that fails to compile stops the pack and "
             "the queued\n"
-            "                 variants are cancelled."
+            "                 variants are cancelled.\n"
+            "  HKP_OP_SCHEMA_REGISTRY\n"
+            "                 The op-schema registry JSON when "
+            "--op-schema-registry is not\n"
+            "                 given.\n"
+            "  HKP_OP_SCHEMA_REGISTRY_UNAVAILABLE\n"
+            "                 Why the build has no registry. Used only when "
+            "neither the\n"
+            "                 argument nor HKP_OP_SCHEMA_REGISTRY names one: a "
+            "UED with a\n"
+            "                 graph_match.nodes pattern then fails with this "
+            "text."
         ),
     )
     p.add_argument(
@@ -100,9 +111,21 @@ def _parse_args(argv):
         "internally over the full list in one run. Empty installs nothing.",
     )
     p.add_argument(
-        "--hipcc",
+        "--hip-compiler",
         required=True,
-        help="Path to the hipcc driver used for --genco compilation.",
+        help="Path to the HIP compiler (clang++ or amdclang++) used for "
+        "--offload-device-only compilation.",
+    )
+    p.add_argument(
+        "--hip-path",
+        default=None,
+        help="HIP runtime root passed as --hip-path to the compiler.",
+    )
+    p.add_argument(
+        "--hip-device-lib-path",
+        default=None,
+        help="Device bitcode library directory passed as "
+        "--hip-device-lib-path to the compiler.",
     )
     p.add_argument(
         "--inter-root",
@@ -167,6 +190,15 @@ def _parse_args(argv):
         "Repeatable; an unknown kind is an error.",
     )
     p.add_argument(
+        "--op-schema-registry",
+        default=None,
+        help="Path to the op-schema registry JSON a UED's graph_match.nodes "
+        "pattern resolves against. Defaults to HKP_OP_SCHEMA_REGISTRY, then "
+        "to the committed projects/hipdnn/flatbuffers_sdk/op_schema_registry.json "
+        "of the repository this tool lives in. Read only when a UED carries a "
+        "pattern.",
+    )
+    p.add_argument(
         "--require-dvc",
         action="store_true",
         help="A model file that is absent while its `<model>.dvc` pointer exists "
@@ -183,7 +215,7 @@ def main(argv=None):
         source_root=Path(args.source_root),
         arches=arches,
         out_root=Path(args.out_root),
-        hipcc=args.hipcc,
+        hip_compiler=args.hip_compiler,
         generic_targets_json=Path(args.generic_targets_json),
         rocm_kpack_dir=args.kpack_python_dir,
         inter_root=Path(args.inter_root),
@@ -192,7 +224,10 @@ def main(argv=None):
         source_label=args.source_label,
         exclude_folders=tuple(args.exclude_folder),
         disabled_kinds=tuple(args.disable_kind),
+        op_schema_registry=args.op_schema_registry,
         require_dvc=args.require_dvc,
+        hip_path=args.hip_path,
+        device_lib_path=args.hip_device_lib_path,
     )
     return 0
 

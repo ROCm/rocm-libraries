@@ -98,7 +98,7 @@ int main(int argc, char** argv) noexcept
     // runs, so per-fixture SKIP_IF_NO_DEVICES is too late. Bail early on a
     // no-GPU runner so ctest reports PASS.
     int deviceCount = 0;
-    auto deviceStatus = hipGetDeviceCount(&deviceCount);
+    const auto deviceStatus = hipGetDeviceCount(&deviceCount);
     if(deviceStatus == hipErrorNoDevice || deviceCount == 0)
     {
         std::cout << "No HIP devices available; skipping " << argv[0] << "\n";
@@ -131,6 +131,13 @@ int main(int argc, char** argv) noexcept
         parser.add_argument("--reference-executor")
             .help("Reference executor for validation: 'cpu' (default) or 'gpu'. "
                   "Can also be set via HIPDNN_TEST_REFERENCE_EXECUTOR env var.");
+        parser.add_argument("--reference-compute")
+            .help("Precision the reference executors compute in for nodes whose compute type is "
+                  "a floating-point type narrower than float (half, bfloat16, fp8, fp6, fp4): "
+                  "'float' (default; computed in float, the references being the oracle the "
+                  "engines are compared against) or 'graph' (the node's own compute type). "
+                  "Float, double, integer, boolean and unset compute types are never changed. "
+                  "Can also be set via HIPDNN_TEST_REFERENCE_COMPUTE env var.");
         parser.add_argument("--generate-support-matrix")
             .default_value(std::string("support_matrix.md"))
             .implicit_value(std::string("support_matrix.md"))
@@ -220,9 +227,32 @@ int main(int argc, char** argv) noexcept
             .help("After a bundle test verifies the engine's outputs, capture the same "
                   "execution into a HIP graph on the handle's stream, replay it a few "
                   "times into reset outputs and verify the replayed outputs against the "
-                  "same oracle. Engines that do not report the SUPPORTS_GRAPH_CAPTURE "
-                  "behavior note are skipped. Needs a GPU; cannot be combined with "
-                  "--benchmark.");
+                  "same oracle. The captured plan has already executed once. The "
+                  "capture does not stage a bundle's start_offsets: the eager run is "
+                  "staged, but its capture and replays use aligned (unstaged) buffers. "
+                  "Engines that do not report the SUPPORTS_GRAPH_CAPTURE behavior note "
+                  "are skipped. Needs a GPU; cannot be combined with --benchmark or "
+                  "--graph-capture-first-execute.");
+        parser.add_argument("--graph-capture-first-execute")
+            .default_value(false)
+            .implicit_value(true)
+            .help("Build a plan for the bundle's graph and capture its first execute (no "
+                  "eager run beforehand) into a HIP graph in the Global stream capture "
+                  "mode. That capture is the verified run: its replay supplies the "
+                  "outputs the test is graded on. After verification, a fresh plan for "
+                  "the same graph is captured in the ThreadLocal mode and in the Relaxed "
+                  "mode, and each replay is verified against the same oracle. A change in "
+                  "free device memory across execute() fails the test; the check reads "
+                  "the whole device, so another process on the same GPU can fail it. The "
+                  "three captures run in one process, so the free-memory check is "
+                  "meaningful for the first capture that loads each kernel code object "
+                  "in the process; the ThreadLocal and Relaxed captures verify "
+                  "capturability and replay. This lane does not stage a bundle's "
+                  "start_offsets: bundles that have them are captured on aligned "
+                  "(unstaged) buffers. A decline or failure of the Global-mode "
+                  "capture shows as a skipped or failed test. Engines that do not report "
+                  "the SUPPORTS_GRAPH_CAPTURE behavior note are skipped. Needs a GPU; "
+                  "cannot be combined with --graph-capture or --benchmark.");
 
         std::vector<std::string> remainingArgs;
         try
@@ -242,13 +272,13 @@ int main(int argc, char** argv) noexcept
         {
             engineName = parser.get<std::string>("--test-engine");
         }
-        auto failOnUnsupported = parser.get<bool>("--fail-on-unsupported");
-        auto skipGraphValidation = parser.get<bool>("--skip-graph-validation");
+        const auto failOnUnsupported = parser.get<bool>("--fail-on-unsupported");
+        const auto skipGraphValidation = parser.get<bool>("--skip-graph-validation");
 
         std::optional<std::filesystem::path> configPath;
         if(parser.is_used("--test-config"))
         {
-            auto configPathArg = parser.get<std::string>("--test-config");
+            const auto configPathArg = parser.get<std::string>("--test-config");
             try
             {
                 configPath = std::filesystem::canonical(configPathArg);
@@ -283,9 +313,22 @@ int main(int argc, char** argv) noexcept
             }
         }
 
+        // Parse --reference-compute (case-insensitive); invalid value -> exit 1.
+        std::optional<hipdnn_test_sdk::utilities::ReferenceComputePolicy> refComputePolicy;
+        if(parser.is_used("--reference-compute"))
+        {
+            refComputePolicy = hipdnn_test_sdk::utilities::parseReferenceComputePolicy(
+                parser.get<std::string>("--reference-compute"));
+            if(!refComputePolicy.has_value())
+            {
+                std::cerr << "Error: --reference-compute must be 'float' or 'graph'\n";
+                return 1;
+            }
+        }
+
         // Bundles are on by default; --no-bundles is the explicit opt-out.
         // HIPDNN_TEST_ALLOW_BUNDLES (handled in TestConfig) overrides.
-        auto allowBundles = !parser.get<bool>("--no-bundles");
+        const auto allowBundles = !parser.get<bool>("--no-bundles");
 
         std::optional<std::filesystem::path> goldenDataDir;
         if(parser.is_used("--golden-data-dir"))
@@ -349,7 +392,7 @@ int main(int argc, char** argv) noexcept
         if(parser.is_used("--test-article"))
         {
             // Validate and canonicalize article path (resolves relative paths)
-            auto articlePathArg = parser.get<std::string>("--test-article");
+            const auto articlePathArg = parser.get<std::string>("--test-article");
             try
             {
                 articlePath = std::filesystem::canonical(articlePathArg);
@@ -374,7 +417,7 @@ int main(int argc, char** argv) noexcept
         // Enable support matrix generation if requested
         if(parser.is_used("--generate-support-matrix"))
         {
-            auto outputFile = parser.get<std::string>("--generate-support-matrix");
+            const auto outputFile = parser.get<std::string>("--generate-support-matrix");
             hipdnn_integration_tests::SupportMatrixCollector::get().setEnabled(true);
             hipdnn_integration_tests::SupportMatrixCollector::get().setOutputPath(outputFile);
         }
@@ -435,6 +478,7 @@ int main(int argc, char** argv) noexcept
 
         hipdnn_integration_tests::CaptureRequest captureRequest;
         captureRequest.enabled = parser.get<bool>("--graph-capture");
+        captureRequest.firstExecute = parser.get<bool>("--graph-capture-first-execute");
         captureRequest.benchmark = benchmarkRequest.enabled;
         captureRequest.skipGraphValidation = skipGraphValidation;
         captureRequest.captureBundles = captureDir.has_value();
@@ -465,6 +509,7 @@ int main(int argc, char** argv) noexcept
         opts.skipGraphValidation = skipGraphValidation;
         opts.configPath = std::move(configPath);
         opts.referenceExecutorType = refExecType;
+        opts.referenceComputePolicy = refComputePolicy;
         opts.allowBundles = allowBundles;
         opts.goldenDataDir = std::move(goldenDataDir);
         opts.verificationMode = verificationMode;
@@ -643,7 +688,8 @@ int main(int argc, char** argv) noexcept
 
         if(hipdnn_integration_tests::TestConfig::get().writeSupportClaims())
         {
-            auto& observationLog = hipdnn_integration_tests::bundle::SupportObservationLog::get();
+            const auto& observationLog
+                = hipdnn_integration_tests::bundle::SupportObservationLog::get();
 
             // Named field assignment, not designated initializers: this is C++17.
             hipdnn_integration_tests::bundle::AuthoringRunSummary runSummary;
@@ -772,10 +818,10 @@ int main(int argc, char** argv) noexcept
                 const auto captures = hipdnn_integration_tests::CaptureTally::get().counts();
                 std::cerr << "Graph capture: replayed " << captures.replayed << ", mismatch "
                           << captures.mismatch << ", declined " << captures.declined << ", failed "
-                          << captures.failed << "\n";
+                          << captures.failed << ", allocated " << captures.allocated << "\n";
 
                 // A pass that never reached the capture step (an enforcement-level rung,
-                // or a C++ graph test) checks nothing --graph-capture asked for. A run
+                // or a C++ graph test) checks nothing the capture flag asked for. A run
                 // whose passes were all of that kind would otherwise report success
                 // having captured nothing. A run where every test skipped is left
                 // alone: on another architecture an engine-pinned lane skips by design.
@@ -787,7 +833,11 @@ int main(int argc, char** argv) noexcept
                 const int capturablePasses = passed > rejected ? passed - rejected : 0;
                 if(capturablePasses > 0 && captures.replayed == 0)
                 {
-                    std::cerr << "\nFATAL: --graph-capture is active and " << capturablePasses
+                    std::cerr << "\nFATAL: "
+                              << (graphCapture.settings->firstExecute
+                                      ? "--graph-capture-first-execute"
+                                      : "--graph-capture")
+                              << " is active and " << capturablePasses
                               << " test(s) passed other than expected rejections, but not one "
                                  "graph was captured and replayed.\n";
                     exitCode = 1;
