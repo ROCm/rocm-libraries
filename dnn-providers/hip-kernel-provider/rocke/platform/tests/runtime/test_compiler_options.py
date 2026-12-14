@@ -30,9 +30,12 @@ from unittest import mock
 
 import pytest
 from rocke.core.ir import KernelDef, Region
+import rocke.helpers.compile as compile_helpers
 from rocke.helpers.compile import (
     KernelModule,
     accepted_comgr_options,
+    comgr_isa_name,
+    comgr_options_for_kernel,
     compile_kernel,
     compile_module,
     lower_kernel_for_comgr,
@@ -335,6 +338,74 @@ def test_options_without_mllvm_need_no_compiler_identity() -> None:
     table.require_accepted(["-O3"], compiler=_compiler(), needed_by="k")
     with pytest.raises(ValueError, match="LLVM version is unknown"):
         table.require_accepted(["-mllvm", OPTION], compiler=_compiler(), needed_by="k")
+
+
+# --- the options a kernel implies, without a compiler ---------------------------------
+
+
+def _kernel_with(**attrs: object) -> KernelDef:
+    kernel = KernelDef("k", [], Region("entry"))
+    kernel.attrs.update(attrs)
+    return kernel
+
+
+@pytest.mark.parametrize(
+    ("attrs", "expected"),
+    [
+        ({}, ["-O3"]),
+        ({"mfma_vgpr_form": True}, ["-O3", "-mllvm", OPTION]),
+        ({"agpr_alloc": (0, 0)}, ["-O3", "-mllvm", OPTION]),
+        ({"agpr_alloc": "0,0"}, ["-O3", "-mllvm", OPTION]),
+        ({"agpr_alloc": (0, 256)}, ["-O3"]),
+        ({"agpr_alloc": "0"}, ["-O3"]),
+    ],
+    ids=[
+        "default",
+        "vgpr_form",
+        "zero_agprs",
+        "zero_agprs_text",
+        "some_agprs",
+        "one_bound",
+    ],
+)
+def test_comgr_options_for_kernel_follows_the_kernel_attrs(
+    attrs: dict[str, object], expected: list[str]
+) -> None:
+    assert comgr_options_for_kernel(_kernel_with(**attrs)) == expected
+
+
+def test_comgr_options_for_kernel_needs_no_compiler() -> None:
+    """A host without COMGR still gets the options; only the accepted check
+    needs the loaded compiler."""
+    kernel = _vgpr_form_kernel("k_vgpr_form")
+    with mock.patch.object(comgr, "loaded_compiler_info", return_value=None):
+        assert comgr_options_for_kernel(kernel) == ["-O3", "-mllvm", OPTION]
+        with pytest.raises(comgr.ComgrError):
+            accepted_comgr_options(kernel)
+
+
+def test_the_private_options_name_is_the_public_function() -> None:
+    assert compile_helpers._comgr_options_for_kernel is comgr_options_for_kernel
+
+
+def test_comgr_isa_name_names_the_processor_for_its_compiler() -> None:
+    assert comgr_isa_name("gfx942", 24) == ISA
+
+
+@pytest.mark.parametrize("llvm_major", [None, 20, 24])
+@pytest.mark.parametrize(
+    "arch", ["gfx942", "gfx950", "gfx1100", "gfx942:sramecc+:xnack-"]
+)
+def test_comgr_isa_name_is_what_a_compile_passes(
+    arch: str, llvm_major: int | None
+) -> None:
+    """The name a host without COMGR computes is the one a compile with that
+    compiler hands COMGR."""
+    with mock.patch.object(
+        compile_helpers, "_comgr_llvm_major", return_value=llvm_major
+    ):
+        _lower_arch, isa = compile_helpers._resolve_compile_target(arch, "")
+    assert comgr_isa_name(arch, llvm_major) == isa
 
 
 # --- every public entry point refuses, in this process ------------------------------
