@@ -1341,13 +1341,15 @@ def test_dgrad_stride1_offers_mfma_pipeline_and_scalar(cache):
     plans, _ = dks.direct_plans(cache, _problem(), "dgrad", _ARCH)
     # cpg = kpg = 16 has the fixed-channel MFMA entries and also the
     # runtime-channel ones (one K-atom, one M-tile), the single-kernel
-    # fused-weight generic dgrad, and the native-NCHW grouped dgrad (P3).
+    # fused-weight generic dgrad, the native-NCHW grouped dgrad (P3) and the
+    # same through the native-NCHW forward (I1).
     assert _variants(plans) == {
         "direct_grouped_dgrad",
         "direct_grouped_dgrad_mfma",
         "direct_dgrad_mfma_rtc",
         _FUSED,
         "direct_nchw_dgrad",
+        "direct_nchw_dgrad_fprop",
     }
     for plan in plans:
         if plan.identity.algorithm not in (

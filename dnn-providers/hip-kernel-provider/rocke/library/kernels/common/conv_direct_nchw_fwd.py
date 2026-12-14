@@ -248,6 +248,13 @@ class DirectNchwFwdSpec:
     # Dilated filters (dil_h > 1, stride 1): stage the KH bands of tile_i
     # rows the filter rows read instead of the whole dilated row span.
     row_bands: bool = False
+    # The stride-1 dgrad through this kernel (variant direct_nchw_dgrad_fprop,
+    # problem = dgrad_4c_transposed_problem): W is the dgrad's CYXK repack
+    # (repack_weights_cyxk, = [K'][KH][KW][C'] of the transposed problem) read
+    # with the taps reversed -- tap (r, s) loads (KH-1-r, KW-1-s), the 180
+    # degree filter rotation -- so no weight pre-pass. Only the W source
+    # offsets change.
+    w_flip: bool = False
 
     # ---- derived ----------------------------------------------------------
 
@@ -478,11 +485,19 @@ class DirectNchwFwdSpec:
             "cm" if self.c_mask else "",
             "gr" if self.grouped else "",
             "rb" if self.row_bands else "",
+            "wf" if self.w_flip else "",
             "bf16" if p.dtype == "bf16" else "",
         )
 
     def validate(self) -> None:
         p = self.problem
+        if self.w_flip and (
+            self.smallk or self.S != 1 or p.is_dilated or p.PAD < 0 or p.pad_w < -1
+        ):
+            raise ValueError(
+                "w_flip (dgrad via the forward): stride 1, no dilation, no small-K, "
+                "padding within the filter (KH-1-PAD, KW-1-PAD_W >= 0)"
+            )
         if self.row_bands and (self.smallk or self.S != 1 or p.KH < 2 or p.dil_h < 2):
             raise ValueError(
                 "row_bands: a dilated filter (dil_h > 1, KH > 1), stride 1"
@@ -736,6 +751,11 @@ def build_direct_conv_nchw_fwd(
     CT = spec.c_tail or CM
     GR = spec.grouped
     RB = spec.row_bands
+    WF = spec.w_flip
+
+    def w_tap(tap: Value) -> Value:
+        """The W source tap of ``tap`` (w_flip: the rotated filter)."""
+        return b.sub(b.const_i32(N_TAPS - 1), tap) if WF else tap
 
     b = IRBuilder(spec.kernel_name())
     b.kernel.attrs["max_workgroup_size"] = THREADS
@@ -1057,7 +1077,8 @@ def build_direct_conv_nchw_fwd(
                 lds_idx = b.select(in_tile, lds_idx, b.const_i32(w_dump))
             k_row = b.add(g_k0, k_out) if GR else k_out
             elems = b.add(
-                b.mul(b.add(b.mul(k_row, b.const_i32(N_TAPS)), tap), C_W), c_in
+                b.mul(b.add(b.mul(k_row, b.const_i32(N_TAPS)), w_tap(tap)), C_W),
+                c_in,
             )
             w_meta.append((b.select(valid, b.mul(elems, c_eb), oob), lds_idx))
         return body + halos, w_meta
@@ -1401,7 +1422,7 @@ def build_direct_conv_nchw_fwd(
                 ok = b.land(ok, tail_in(b, b.sub(ho, T["i0"]), TI))
                 ok = b.land(ok, tail_in(b, b.sub(wo, T["j0"]), TJ))
                 w_el = b.add(
-                    b.mul(b.add(b.mul(k_row, b.const_i32(N_TAPS)), tap), C_W),
+                    b.mul(b.add(b.mul(k_row, b.const_i32(N_TAPS)), w_tap(tap)), C_W),
                     b.sub(C, c1),
                 )
                 y_el = b.add(
@@ -1610,7 +1631,8 @@ def build_direct_conv_nchw_fwd(
 # atom, tile_i, tile_j, tile_k, ck, waves_m, waves_n, stage_group,
 # waves_per_eu, lds_pad, split_c, chiplet chunk (0 = no chiplet_swizzle),
 # commit_skew, load_spread, flags). Flags: "wh" whole_halo, "cs" col_split,
-# "sk" smallk, "ps<N>" persist N, "pe" persist_ep.
+# "sk" smallk, "ps<N>" persist N, "pe" persist_ep, "wt" w_tail, "ct" c_tail
+# (the last two only in tables of their own, e.g. the dgrad-via-forward picks).
 _AOT_GEOMS = (
     (1, 0, "16x16x32", 4, 16, 32, 32, 1, 4, 4, 0, 16, 1, 0, 0, 4, "wh"),
     (1, 0, "16x16x32", 4, 16, 32, 32, 1, 4, 4, 0, 16, 1, 64, 5, 4, "wh"),
@@ -1907,7 +1929,13 @@ def nchw_fwd_knobs(stride: int, kpg: int = 0, rows=_AOT_GEOMS):
             knobs["commit_skew"] = skew
         if ls:
             knobs["load_spread"] = ls
-        for flag, knob in (("wh", "whole_halo"), ("cs", "col_split"), ("sk", "smallk")):
+        for flag, knob in (
+            ("wh", "whole_halo"),
+            ("cs", "col_split"),
+            ("sk", "smallk"),
+            ("wt", "w_tail"),
+            ("ct", "c_tail"),
+        ):
             if flag in flags.split("+"):
                 knobs[knob] = True
         for flag in flags.split("+"):
