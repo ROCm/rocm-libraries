@@ -13,9 +13,9 @@
 # with CK_TILE_INST_PREFETCH_NORMALIZED, without which the requests are left out.
 #
 # An OBJECT library has no link step to hook. For one, the call creates the target
-# <target-name>_prefetch_patch, which patches the library's object files; every
-# target that links the library must be made to depend on it:
-#   add_dependencies(<consumer> <target-name>_prefetch_patch)
+# <target-name>_prefetch_patch, which patches the library's object files, and at the
+# end of the configure step makes every target that links the library or takes its
+# $<TARGET_OBJECTS:...> depend on it.
 #
 # The PRE_LINK hook runs patch_prefetch_offset.py with --skip-build-round1
 # (round 1 = the normal cmake build that just compiled the .o) so the script
@@ -36,6 +36,23 @@ if(NOT DEFINED CK_INST_PREFETCH_PATCH_DEFINED)
     # Capture at include-time; CMAKE_CURRENT_LIST_DIR inside a function()
     # resolves to the *caller's* directory, not the defining file's directory.
     set(_CK_INST_PREFETCH_SCRIPT_DIR "${CMAKE_CURRENT_LIST_DIR}" CACHE INTERNAL "")
+
+    # Every target under DIR that consumes the OBJECT library LIB waits for its patch.
+    function(_ck_inst_prefetch_patch_consumers LIB DIR)
+        get_property(_targets DIRECTORY ${DIR} PROPERTY BUILDSYSTEM_TARGETS)
+        foreach(_t IN LISTS _targets)
+            get_target_property(_uses ${_t} LINK_LIBRARIES)
+            get_target_property(_srcs ${_t} SOURCES)
+            if(NOT _t STREQUAL LIB AND NOT _t STREQUAL "${LIB}_prefetch_patch" AND
+               (LIB IN_LIST _uses OR "$<TARGET_OBJECTS:${LIB}>" IN_LIST _srcs))
+                add_dependencies(${_t} ${LIB}_prefetch_patch)
+            endif()
+        endforeach()
+        get_property(_subdirs DIRECTORY ${DIR} PROPERTY SUBDIRECTORIES)
+        foreach(_d IN LISTS _subdirs)
+            _ck_inst_prefetch_patch_consumers(${LIB} ${_d})
+        endforeach()
+    endfunction()
 
     function(ck_inst_prefetch_patch TARGET_NAME)
         if(NOT ENABLE_INST_PREFETCH_PATCH)
@@ -79,10 +96,13 @@ if(NOT DEFINED CK_INST_PREFETCH_PATCH_DEFINED)
             # Runs in every build; a run over patched objects writes the same bytes.
             add_custom_target(${TARGET_NAME}_prefetch_patch
                 COMMAND ${_patch_command}
-                COMMENT "[inst-prefetch-patch] Patching prefetch offsets for ${TARGET_NAME} — log: ${_log_file}"
+                COMMENT "[inst-prefetch-patch] Patching prefetch offsets for ${TARGET_NAME}, log: ${_log_file}"
                 VERBATIM
             )
             add_dependencies(${TARGET_NAME}_prefetch_patch ${TARGET_NAME})
+            # EVAL: a deferred call expands its arguments when it runs, not here.
+            cmake_language(EVAL CODE "cmake_language(DEFER DIRECTORY [[${CMAKE_SOURCE_DIR}]]
+                CALL _ck_inst_prefetch_patch_consumers [[${TARGET_NAME}]] [[${CMAKE_SOURCE_DIR}]])")
             return()
         endif()
         add_custom_command(

@@ -81,17 +81,15 @@
 #endif
 
 // INST_PREFETCH_AHEAD(offset_cachelines, num_cachelines)
-// Request num_cachelines lines of code (1 to 32, what the encoding holds), the first one
-// offset_cachelines behind INST_PREFETCH_AHEAD_TARGET(). The target is the next one the
-// assembler meets, so it must follow the requests in the same function. The assembler fills
-// in the offset, so no .s file is involved; the request is written as raw words because the
-// operand of s_prefetch_inst_pc_rel takes no label expression. The range is neither aligned to
-// cache lines nor kept inside the function: script/patch_prefetch_offset.py --normalize does both
-// on the compiled object. A request that reaches unmapped memory is not safe, so the requests
-// exist only in targets the script runs over: ck_inst_prefetch_patch(<target> NORMALIZE)
-// defines CK_TILE_INST_PREFETCH_NORMALIZED. On gfx1250 a scalar prefetch must not follow
-// address translations that are still outstanding, hence the s_wait_xcnt in the same asm
-// statement.
+// Request num_cachelines lines (1 to 32) of code, the first one offset_cachelines behind
+// INST_PREFETCH_AHEAD_TARGET(): the next one the assembler meets, so it must follow the
+// requests in the same function. Written as raw words with a label difference, which the
+// operand of s_prefetch_inst_pc_rel does not take; no .s file is involved.
+// The range is not bounded here and a request past the code is not safe:
+// script/patch_prefetch_offset.py --normalize aligns it and cuts it at the function's end on
+// the compiled object, and the macro is empty unless ck_inst_prefetch_patch(<target>
+// NORMALIZE) defined CK_TILE_INST_PREFETCH_NORMALIZED. gfx125 needs XCNT == 0 ahead of a
+// scalar prefetch, hence the s_wait_xcnt.
 #if defined(__gfx12__) && defined(CK_TILE_INST_PREFETCH_NORMALIZED)
 #define CK_TILE_HAS_INST_PREFETCH_AHEAD 1
 #if defined(__gfx125__)

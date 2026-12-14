@@ -540,7 +540,7 @@ def find_best_koffset_hybrid(merged_funcs: dict[str, list[tuple[int | None, str]
     Returns {funcname: {marker ordinal: Patch}} for each function containing
     the label.  klength is clamped so the prefetch does not extend past the end
     of the function; if no cachelines are in bounds, klength is set to
-    NOP_KLENGTH_SENTINEL and the prefetch will be replaced with 2× s_nop.  A
+    NOP_KLENGTH_SENTINEL and the prefetch will be replaced with 2x s_nop.  A
     site that an earlier run turned into s_nop stays one.
     """
     # [ck_prefetch] marks INST_PREFETCH sites, [ck_label] marks INST_PREFETCH_TARGET targets.
@@ -708,14 +708,14 @@ def patch_asm_s(asm_file: Path, func_patches: FuncPatches) -> bool:
         elif pending is not None and is_asm_instruction(line):
             patch, pending = pending, None
             if patch.klength == NOP_KLENGTH_SENTINEL:
-                # Replace 8-byte prefetch with 2× 4-byte s_nop 0
+                # Replace 8-byte prefetch with 2x 4-byte s_nop 0
                 m_full = prefetch_full_re.match(line.rstrip('\n\r'))
                 if m_full:
                     indent = m_full.group(1)
                     trailing = m_full.group(2)  # e.g. comment
                     eol = line[len(line.rstrip('\n\r')):]  # preserve \n
-                    print(f"[patch-s] {current_func[:60]}: prefetch[{n_markers - 1}] → "
-                          f"2× s_nop 0 (OOB)")
+                    print(f"[patch-s] {current_func[:60]}: prefetch[{n_markers - 1}] -> "
+                          f"2x s_nop 0 (OOB)")
                     n_nopped += 1
                     n_patched += 1
                     out_lines.append(f"{indent}s_nop 0{trailing}{eol}"
@@ -726,7 +726,7 @@ def patch_asm_s(asm_file: Path, func_patches: FuncPatches) -> bool:
                 new_line, n = prefetch_re.subn(
                     rf'\g<1>{koffset_str}\g<2>{patch.klength}', line)
                 if n:
-                    print(f"[patch-s] {current_func[:60]}: prefetch[{n_markers - 1}] → "
+                    print(f"[patch-s] {current_func[:60]}: prefetch[{n_markers - 1}] -> "
                           f"koffset={koffset_str} klength={patch.klength}")
                     n_patched += n
                     out_lines.append(new_line)
@@ -947,7 +947,7 @@ def replace_gpu_in_fatobj(fat_obj: Path, mcpu: str, objdump_path: str,
             instr_pos = abs_gpu_start + text_foff + (instr_va - text_va)
             instr = instr_at.get(instr_va, "")
             if patch.klength == NOP_KLENGTH_SENTINEL and _is_nop_pair(fat_data, instr_pos):
-                print(f"[patch-obj] VA 0x{instr_va:x}: prefetch[{idx}] is 2× s_nop 0 already")
+                print(f"[patch-obj] VA 0x{instr_va:x}: prefetch[{idx}] is 2x s_nop 0 already")
             elif 's_prefetch_inst_pc_rel' in instr:
                 _patch_one_prefetch(fat_data, instr_pos, instr_va, idx,
                                     patch.koffset, patch.klength)
@@ -1020,7 +1020,7 @@ def verify_patched_obj(fat_obj: Path, mcpu: str, objdump_path: str,
             if patch.klength == NOP_KLENGTH_SENTINEL:
                 good = _is_nop_pair(data, abs_start + text_foff + (instr_va - text_va))
                 print(f"[verify] {'OK' if good else 'MISMATCH'}: {fname[:60]}  prefetch[{idx}]  "
-                      f"VA 0x{instr_va:x} → 2× s_nop")
+                      f"VA 0x{instr_va:x} -> 2x s_nop")
             else:
                 m2 = prefetch_re.search(instr_at.get(instr_va, ""))
                 actual = (int(m2.group(1), 0) & KOFFSET_MASK, int(m2.group(2))) if m2 else None
@@ -1046,10 +1046,19 @@ def _iter_gpu_elfs(data: bytes | bytearray):
     """Yield (absolute offset, size) of every GPU ELF of every offload bundle in *data*.
 
     An object file holds one bundle, a linked executable one per translation unit.
-    A GPU entry that is no ELF (compressed, bitcode) cannot be checked: ValueError.
+    A GPU entry that is no ELF (bitcode) and a compressed bundle (--offload-compress)
+    cannot be checked: ValueError.
     """
     import struct as _s
     MAGIC = b'__CLANG_OFFLOAD_BUNDLE__'
+    # Compressed bundle header: "CCOB", u16 version, u16 method (zlib 0, zstd 1).
+    ccob = data.find(b'CCOB')
+    while ccob >= 0:
+        if len(data) >= ccob + 8:
+            version, method = _s.unpack_from('<HH', data, ccob + 4)
+            if 1 <= version <= 3 and method <= 1:
+                raise ValueError("compressed offload bundle: build without --offload-compress")
+        ccob = data.find(b'CCOB', ccob + 4)
     magic_idx = data.find(MAGIC)
     while magic_idx >= 0:
         cur = magic_idx + len(MAGIC)
@@ -1154,7 +1163,7 @@ def normalize_requests(path: Path, dry_run: bool) -> tuple[int, int, int]:
                 f.flush()
                 _os.fsync(f.fileno())
             _os.chmod(tmp, st.st_mode & 0o7777)
-            _os.utime(tmp, (st.st_atime, st.st_mtime))
+            _os.utime(tmp, ns=(st.st_atime_ns, st.st_mtime_ns))
             _os.replace(tmp, path)
         finally:
             if tmp.exists():
@@ -1238,7 +1247,7 @@ def _patch_object(obj_file: Path, asm_file: Path, objdump_path: str, mcpu: str,
         objdump_dump.write_text(objdump_text, encoding="utf-8")
         print(f"[dump] Raw objdump written to {objdump_dump}")
 
-    # ── Merge .s ↔ objdump (once per function), compute koffsets per label ───
+    # -- Merge .s <-> objdump (once per function), compute koffsets per label ---
     merged_funcs = _merge_all_functions(asm_text, objdump_text, dump_dir=dump_dir)
     func_patches: FuncPatches = {}
     for lbl in labels:
@@ -1273,10 +1282,10 @@ def _patch_object(obj_file: Path, asm_file: Path, objdump_path: str, mcpu: str,
     patched = replace_gpu_in_fatobj(obj_file, mcpu, objdump_path, func_patches)
 
     # Restore original mtimes so build-system dependency tracking is not disrupted.
-    _os.utime(obj_file, (obj_stat.st_atime, obj_stat.st_mtime))
-    _os.utime(asm_file, (asm_stat.st_atime, asm_stat.st_mtime))
+    _os.utime(obj_file, ns=(obj_stat.st_atime_ns, obj_stat.st_mtime_ns))
+    _os.utime(asm_file, ns=(asm_stat.st_atime_ns, asm_stat.st_mtime_ns))
     if obj_dep_stat is not None and obj_dep_file.exists():
-        _os.utime(obj_dep_file, (obj_dep_stat.st_atime, obj_dep_stat.st_mtime))
+        _os.utime(obj_dep_file, ns=(obj_dep_stat.st_atime_ns, obj_dep_stat.st_mtime_ns))
 
     if not patched:
         print("[error] Direct binary patching of fat .o failed.")
@@ -1409,7 +1418,7 @@ def main() -> None:
             tee.close()
         return
 
-    # ── Locate the .s of the .o files ────────────────────────────────────────
+    # -- Locate the .s of the .o files ----------------------------------------
     asm_index = index_gpu_asm_files(
         sorted({o.parent.parent.parent for o in obj_files}), build_dir)
     dump_dir = build_dir if args.dump_intermediates else None
@@ -1456,7 +1465,7 @@ def main() -> None:
     if not patched_objs:
         print("=== Done (nothing patched) ===")
     elif args.skip_build_round1:
-        # Invoked from PRE_LINK: do NOT call cmake_build again — the linker is about
+        # Invoked from PRE_LINK: do NOT call cmake_build again - the linker is about
         # to run and will consume the patched .o files.
         print("=== Done (PRE_LINK mode) ===")
     else:
@@ -1468,7 +1477,7 @@ def main() -> None:
         recompiled = [o for o in patched_objs
                       if _hashlib.md5(o.read_bytes()).hexdigest() != before[o]]
         for o in recompiled:
-            print(f"[diag] WARNING: {o.name} was RECOMPILED by cmake_build — binary patches lost!")
+            print(f"[diag] WARNING: {o.name} was RECOMPILED by cmake_build - binary patches lost!")
         if not recompiled:
             print("[diag] .o unchanged — binary patches preserved.")
         print("=== Done ===")
