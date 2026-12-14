@@ -7470,6 +7470,9 @@ namespace TensileLite
                     .a_dtype     = datatypeToAnalyticalDatatype(problem.a().dataType()),
                     .b_dtype     = datatypeToAnalyticalDatatype(problem.b().dataType()),
                     .mi_dtype    = datatypeToAnalyticalDatatype(problem.computeInputTypeA()),
+                    // As PredictionLibrary ranks: DRAM channel camping depends on them.
+                    .lda = problem.a().dimensions() > 1 ? problem.a().strides()[1] : 0,
+                    .ldb = problem.b().dimensions() > 1 ? problem.b().strides()[1] : 0,
                 };
                 if(Debug::Instance().printPropertyEvaluation() && self.sizeMapping.CUOccupancy <= 0)
                 {
