@@ -43,7 +43,7 @@ from .SubtileGeometry import (
     sharedSwizzleBpe,
 )
 from .SubtileLdsRing import advanceLdsRingSgpr, initLdsRingSgpr, ldsRingDepth
-from .SubtileRlp import rlpPeriod, rlpSliceBytes, rlpStepDelta
+from .SubtileRlp import rlpFirstDelta, rlpPeriod, rlpSliceBytes, rlpStepDelta
 from .SubtileLsu import (emitAddLsuSgprOffset, emitLsuGlobalKOffset, ldsGroupStride,
                          lsuEnabled, waveIdInLsuGroup)
 from .SubtileScaleEmit import emitScaleGRLDSSwap
@@ -120,12 +120,14 @@ _stub = lambda *args, **kwargs: None
 
 
 def emitSrdAdvance(module, tc, inc, writer, kernel=None, holdOnLastIter=False,
-                   tightenLimit=False, rlpDelta=None):
+                   tightenLimit=False, rlpDelta=None, rlpFirst=None):
   """Advance Srd{tc}'s base pointer by inc bytes.
 
   rlpDelta names an SGPR holding a per-step advance instead, for rotating-leader
   prefetch. It is mutually exclusive with holdOnLastIter, which belongs to the
-  pre-loop rather than the steady-state body.
+  pre-loop rather than the steady-state body. rlpFirst is the pre-loop's own
+  phase-dependent advance, and does compose with the hold: holding still means
+  advancing by nothing, it is only the not-held value that changes.
 
   tightenLimit shrinks Srd+2 by the same inc. Srd+2 is a byte count measured from
   the base, so an advance that leaves it alone moves the end of the window forward
@@ -170,6 +172,13 @@ def emitSrdAdvance(module, tc, inc, writer, kernel=None, holdOnLastIter=False,
     return
 
   if not holdOnLastIter or not isMxf4SubtilePath(kernel):
+    if rlpFirst:
+      module.add(SAddU32(dst=sgpr(f"Srd{tc}"), src0=sgpr(f"Srd{tc}"), src1=sgpr(rlpFirst),
+                         comment=f"{tc}: pre-loop advance from {rlpFirst}"))
+      module.add(SAddCU32(dst=sgpr(f"Srd{tc}+1"), src0=sgpr(f"Srd{tc}+1"), src1=0,
+                          comment=f"{tc}: carry"))
+      _emitSrdLimitShrink(module, tc, inc, tightenLimit)
+      return
     module.add(SAddU32(dst=sgpr(f"Srd{tc}"), src0=sgpr(f"Srd{tc}"), src1=inc,
                        comment=f"{tc}: advance SRD by {inc} bytes"))
     module.add(SAddCU32(dst=sgpr(f"Srd{tc}+1"), src0=sgpr(f"Srd{tc}+1"), src1=0,
@@ -188,7 +197,8 @@ def emitSrdAdvance(module, tc, inc, writer, kernel=None, holdOnLastIter=False,
                          comment="hold threshold: 1 without a tail, 0 with one"))
   module.add(SCmpLeU32(src0=sgpr("LoopCounterL"), src1=sgpr(tmp),
                        comment="sizeL <= DepthU? (cluster 2 has no K-block to read)"))
-  module.add(SCSelectB32(dst=sgpr(tmp), src0=0, src1=inc,
+  module.add(SCSelectB32(dst=sgpr(tmp), src0=0,
+                         src1=sgpr(rlpFirst) if rlpFirst else inc,
                          comment=f"{tc}: hold SRD rather than read past the tensor"))
   module.add(SAddU32(dst=sgpr(f"Srd{tc}"), src0=sgpr(f"Srd{tc}"), src1=sgpr(tmp),
                      comment=f"{tc}: advance SRD by {inc} bytes"))
@@ -435,10 +445,10 @@ def _emitGRPtrUpdate_TLU0(tag, tile, ti, writer, kernel, holdOnLastIter=False,
   # tile, so advancing one DepthU consumes 16 contiguous row fragments.
   inc = rlpSliceBytes(ti, tc)
   period = rlpPeriod(kernel)
-  rlpDelta = (rlpStepDelta(tc, rlpStep, period)
-              if period and rlpStep is not None and not holdOnLastIter else None)
+  steady = period and rlpStep is not None and not holdOnLastIter
   emitSrdAdvance(module, tc, inc, writer, kernel, holdOnLastIter, tightenLimit,
-                 rlpDelta=rlpDelta)
+                 rlpDelta=rlpStepDelta(tc, rlpStep, period) if steady else None,
+                 rlpFirst=rlpFirstDelta(tc) if period and holdOnLastIter else None)
   return module
 
 

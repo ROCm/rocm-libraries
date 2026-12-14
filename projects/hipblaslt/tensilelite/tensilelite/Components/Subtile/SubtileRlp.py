@@ -25,8 +25,9 @@ slice pairs whose pairing is offset by the phase:
     p=0:  0, 2,1, 4,3, 6,5, ...      steady deltas -1, +3, -1, +3, ...
     p=1:  1,0, 3,2, 5,4, 7,6, ...    steady deltas +3, -1, +3, -1, ...
 
-so one delta pair ``D = (+3, -1)`` serves both phases, with phase ``p`` reading
-it at ``D[(step + p) mod P]``.  Neither workgroup leads permanently, which is
+so one delta pair ``D = (-1, +3)`` serves both phases, with unrolled body copy
+``ui`` reading it at ``D[(ui + p) mod P]``.  The mainloop advance precedes its
+load, so body copy ``ui`` carries the advance that positions its own read.  Neither workgroup leads permanently, which is
 what stops the skew from collapsing: with a fixed skew the unburdened
 workgroups would overtake the leader, since nothing synchronises them.
 
@@ -42,7 +43,7 @@ import os
 from rocisa.code import Module
 from rocisa.container import sgpr
 from rocisa.instruction import (
-    SAddU32, SAndB32, SCmpEQU32, SCSelectB32, SMovB32,
+    SAddCU32, SAddU32, SAndB32, SCmpEQU32, SCSelectB32, SMovB32,
 )
 
 # One switch, read once.  M1.1 is a scaffold: it is deliberately not a solution
@@ -53,7 +54,16 @@ _ENV = "TENSILE_SUBTILE_RLP"
 # length, so a full cycle advances by exactly as many slices as it has steps
 # and the traversal ends where the non-RLP one would.
 _DELTAS = {
-    2: (3, -1),
+    2: (-1, 3),
+}
+
+# The advance between the two pre-loop prefetch clusters, per phase.  Phase 0
+# cannot move slice 0 earlier than position 0, so it opens with a short step
+# instead of the steady one; phase 1 is already periodic from its first.  This
+# cannot be folded into the start offset -- starting anywhere and then running
+# steady deltas still skips a slice.
+_FIRST = {
+    2: (2, -1),
 }
 
 
@@ -85,21 +95,23 @@ _warned = [False]
 
 
 def _warnIncomplete():
-  """Say plainly that the steady-state loop is not yet a complete traversal.
+  """Say plainly that the traversal is complete everywhere but its last load.
 
-  The prologue still starts every phase at slice 0 and still makes the first
-  advance a steady one, so phase 0 never loads slice 1 and phase 1 reads slice
-  -1.  A buffer load clamps out of range to zero instead of faulting, so the
-  kernel runs and quietly returns wrong results.  Anything measured in this
-  state is measuring a kernel that skips a K slice.
+  One phase carries a singleton slice at each end of its order -- phase 0 when
+  the unroll count is even, phase 1 when it is odd -- and the loop runs a
+  steady delta where that tail singleton needs a short one.  That phase
+  therefore overshoots its final load by one slice and never reads the
+  second-to-last.  The overshoot clamps to zero instead of faulting, so the
+  kernel runs and quietly returns wrong results for the workgroups on that
+  phase.  Everything before the final load is correct.
   """
   if _warned[0]:
     return
   _warned[0] = True
   print("Tensile::WARNING: TENSILE_SUBTILE_RLP is set. The rotating-leader "
-        "prefetch scaffold has its steady-state loop only; the prologue start "
-        "offset and the end-of-K correction are not implemented, so generated "
-        "kernels skip a K slice and their results are WRONG. Assembly "
+        "prefetch scaffold is correct through the mainloop but its end-of-K "
+        "correction is not implemented, so one of the two phases misses its "
+        "second-to-last K slice and its results are WRONG. Assembly "
         "inspection only -- do not validate or benchmark.")
 
 
@@ -150,6 +162,7 @@ def rlpSgprNames(kernel: dict, period: int):
   names = ["RlpPhase"]
   for tc in rlpTensors(kernel):
     names.extend("RlpDelta%s%d" % (tc, step) for step in range(period))
+    names.append("RlpFirst%s" % tc)
   return names
 
 
@@ -172,14 +185,21 @@ def initRlpPhase(writer, module, kernel, period):
 
 
 def initRlpDeltas(writer, module, kernel, period, tc, incBytes):
-  """Materialise this phase's rotation of the delta table for one tensor.
+  """Set up one tensor: its rotated delta table, its first advance, its start.
 
-  Phase ``p`` reads step ``k`` as ``D[(k + p) mod P]``, so at P=2 the table is
-  either ``D`` or ``D`` reversed and a single comparison picks between them.
+  Phase ``p`` reads body copy ``ui`` as ``D[(ui + p) mod P]``, so at P=2 the
+  table is either ``D`` or ``D`` reversed and one comparison picks between
+  them.  Phase ``p`` also begins at slice ``p`` rather than slice 0.
+
+  ``s_cselect`` reads SCC without writing it, so every select here still sees
+  the one comparison above; the start-offset add goes last because it is the
+  first instruction that clobbers SCC.
   """
   if not period:
     return
+  assert period == 2, "start offset and first advance assume two phases"
   deltas = rlpDeltas(period)
+  first = _FIRST[period]
   module.addComment1("RLP: %s per-step SRD deltas, rotated by the phase" % tc)
   module.add(SCmpEQU32(src0=sgpr("RlpPhase"), src1=0, comment="phase 0?"))
   for step in range(period):
@@ -188,9 +208,28 @@ def initRlpDeltas(writer, module, kernel, period, tc, incBytes):
         dst=sgpr("RlpDelta%s%d" % (tc, step)),
         src0=hex((deltas[step] * incBytes) & 0xFFFFFFFF),
         src1=hex((rotated * incBytes) & 0xFFFFFFFF),
-        comment="%s step %u: %+d or %+d slices" % (tc, step, deltas[step], rotated)))
+        comment="%s body copy %u: %+d or %+d slices" % (tc, step, deltas[step], rotated)))
+  module.add(SCSelectB32(
+      dst=sgpr("RlpFirst%s" % tc),
+      src0=hex((first[0] * incBytes) & 0xFFFFFFFF),
+      src1=hex((first[1] * incBytes) & 0xFFFFFFFF),
+      comment="%s pre-loop advance: %+d or %+d slices" % (tc, first[0], first[1])))
+  # Phase p's first load is slice p, so only phase 1 shifts off the tile base.
+  with writer.allocTmpSgpr(1) as tmpRes:
+    tmp = tmpRes.idx
+    module.add(SCSelectB32(dst=sgpr(tmp), src0=0, src1=incBytes,
+               comment="%s starts at slice 0 or slice 1" % tc))
+    module.add(SAddU32(dst=sgpr("Srd%s" % tc), src0=sgpr("Srd%s" % tc), src1=sgpr(tmp),
+               comment="%s: RLP start offset" % tc))
+    module.add(SAddCU32(dst=sgpr("Srd%s" % tc + "+1"), src0=sgpr("Srd%s" % tc + "+1"),
+               src1=0, comment="%s: carry" % tc))
 
 
 def rlpStepDelta(tc: str, step: int, period: int) -> str:
   """SGPR holding the slice advance for one unrolled body copy."""
   return "RlpDelta%s%d" % (tc, step % period)
+
+
+def rlpFirstDelta(tc: str) -> str:
+  """SGPR holding the advance between the two pre-loop prefetch clusters."""
+  return "RlpFirst%s" % tc
