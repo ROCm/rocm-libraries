@@ -8,7 +8,8 @@ from hkp_pack import agreement
 from hkp_pack.hip_compile import hip_variant_key as variant_key
 from hkp_pack.descriptors import load_flat_input, reachable_generic_ids
 from hkp_pack.errors import HkpPackError
-from hkp_pack.kernel_signature import kernel_signature
+from hkp_pack.kernel_signature import kernel_launch_limits, kernel_signature
+from hkp_pack.sources import LAUNCH_LIMITS
 from pack_helpers import GENERIC_TARGETS, read_shipped, run_pipeline
 
 ARCHES = ["gfx942", "gfx950", "gfx90a"]
@@ -278,7 +279,8 @@ def test_rewrite_kpack_form_and_provenance(built):
     assert ukd["metadata"] == {"dtype": "FLOAT", "block_size": 64}
     assert ukd["priority"] == 0
     # A hip compile stamps its code identity, which the selector revision hashes
-    # in place of `sha256`; carrying it raises the inline UKD to version 1.2.
+    # in place of `sha256`, and every packed kernel source records its launch
+    # limits; both raise the inline UKD to version 1.2.
     assert len(ks["identity"]) == 64
     # The KDP file and each inline UKD carry their own version: the KDP's
     # survives the rewrite.
@@ -313,6 +315,24 @@ def test_rewrite_stamps_the_signature_read_from_the_object(built, rocm_kpack_dir
         # pointers each, and no names -- clang records none for HIP.
         assert [a["kind"] for a in ks["signature"]] == ["global_buffer"] * 3
         assert all("name" not in a for a in ks["signature"])
+
+
+def test_rewrite_stamps_the_launch_limits_read_from_the_object(built, rocm_kpack_dir):
+    """`max_flat_workgroup_size` and `group_segment_fixed_size` are what the
+    archived blob's metadata records for each kernel, inline or standalone."""
+    kpack = _load_kpack(rocm_kpack_dir)
+    archive = kpack.PackedKernelArchive.read(
+        built["out"] / "gfx942" / "kpack" / "hip_kernel_provider_gfx942.kpack"
+    )
+    ukds = [
+        *_inline_ukds(built["out"] / "gfx942", "pointwise.kdp.json"),
+        read_shipped(built["out"] / "gfx942" / _STANDALONE_UKD_FILE),
+    ]
+    for ukd in ukds:
+        ks = ukd["kernel_source"]
+        blob = bytes(archive.get_kernel(ks["toc_key"], "gfx942"))
+        recorded = {key: ks[key] for key in LAUNCH_LIMITS}
+        assert recorded == kernel_launch_limits(blob, ks["symbol"], "test")
 
 
 def test_distinct_variant_storage(built):
@@ -851,7 +871,16 @@ def test_standalone_ukd_matches_inline_kpack_shape(built):
     ukd = read_shipped(built["out"] / "gfx942" / _STANDALONE_UKD_FILE)
     ks = ukd["kernel_source"]
     assert set(
-        ["kind", "library", "toc_key", "symbol", "sha256", "signature"]
+        [
+            "kind",
+            "library",
+            "toc_key",
+            "symbol",
+            "sha256",
+            "signature",
+            "max_flat_workgroup_size",
+            "group_segment_fixed_size",
+        ]
     ).issubset(ks)
     assert "file" not in ks and "build" not in ks
     assert ks["symbol"] == "PointwiseAdd"
@@ -860,7 +889,8 @@ def test_standalone_ukd_matches_inline_kpack_shape(built):
     assert prov["source"] == "PointwiseAdd.cpp"
     assert prov["entry"] == "PointwiseAdd"
     assert prov["build"]["defines"]["HIP_PLUGIN_POINTWISE_ADD_BLOCK_SIZE"] == 128
-    # Like an inline UKD's, it carries the compile's identity, at version 1.2.
+    # Like an inline UKD's, it carries the compile's identity and launch limits,
+    # raising its version to 1.2.
     assert len(ks["identity"]) == 64
     assert ukd["version"] == "1.2"
 

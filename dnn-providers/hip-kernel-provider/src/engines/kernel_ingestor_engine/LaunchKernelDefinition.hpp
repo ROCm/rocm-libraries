@@ -83,7 +83,8 @@ inline hipdnn_plugin_sdk::ingestor::KernelDefinition
                                                          kernel.treeRoot,
                                                          {},
                                                          kernel.prepared,
-                                                         kernel.preparedBy};
+                                                         kernel.preparedBy,
+                                                         kernel.launch};
 }
 
 /// The definition of entry point @p entryPoint of the `embedded_source` kernel @p kernel.

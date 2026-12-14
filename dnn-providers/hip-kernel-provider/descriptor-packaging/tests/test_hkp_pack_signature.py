@@ -1,4 +1,4 @@
-"""Kernel argument signatures read out of a compiled code object.
+"""Kernel argument signatures and launch limits read out of a compiled code object.
 
 Two levels. The `quick` tests drive the parser against synthesised objects, so
 every branch -- bundle unwrapping, hidden-argument exclusion, absent names, the
@@ -22,7 +22,12 @@ from synthesised_objects import (
 )
 from hkp_pack.errors import HkpPackError
 from hkp_pack.hip_compile import compile_hip_variant
-from hkp_pack.kernel_signature import amdgcn_object, kernel_signature
+from hkp_pack.kernel_signature import (
+    amdgcn_object,
+    kernel_launch_limits,
+    kernel_signature,
+    packed_kernel_fields,
+)
 
 ARCH = "gfx942"
 WHERE = "test object"
@@ -250,6 +255,88 @@ def test_something_that_is_neither_elf_nor_bundle_is_rejected():
 
 
 # ---------------------------------------------------------------------------
+# Launch limits
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.quick
+def test_launch_limits_are_read_per_symbol():
+    """Two kernels in one object, each with its own limits: a reader that took the
+    first entry, or one object-wide value, gives one of them the other's."""
+    code = _object(
+        [
+            _kernel(
+                "Bounded",
+                THREE_BUFFERS,
+                max_flat_workgroup_size=256,
+                group_segment_fixed_size=4096,
+            ),
+            _kernel(
+                "Unbounded",
+                [],
+                max_flat_workgroup_size=1024,
+                group_segment_fixed_size=0,
+            ),
+        ]
+    )
+
+    assert kernel_launch_limits(code, "Bounded", WHERE) == {
+        "max_flat_workgroup_size": 256,
+        "group_segment_fixed_size": 4096,
+    }
+    assert kernel_launch_limits(code, "Unbounded", WHERE) == {
+        "max_flat_workgroup_size": 1024,
+        "group_segment_fixed_size": 0,
+    }
+    assert packed_kernel_fields(code, "Bounded", WHERE) == {
+        "signature": [
+            {"kind": "global_buffer", "size": 8, "offset": 0},
+            {"kind": "global_buffer", "size": 8, "offset": 8},
+            {"kind": "global_buffer", "size": 8, "offset": 16},
+        ],
+        "max_flat_workgroup_size": 256,
+        "group_segment_fixed_size": 4096,
+    }
+
+
+@pytest.mark.quick
+@pytest.mark.parametrize(
+    "field", [".max_flat_workgroup_size", ".group_segment_fixed_size"]
+)
+@pytest.mark.parametrize("reader", [kernel_launch_limits, packed_kernel_fields])
+def test_a_kernel_lacking_a_launch_limit_is_rejected(field, reader):
+    """The pack fails rather than shipping a source without its limits."""
+    kernel = _kernel("PointwiseAdd", THREE_BUFFERS)
+    del kernel[field]
+
+    with pytest.raises(HkpPackError, match=f"'PointwiseAdd' lacks '{field}'"):
+        reader(_object([kernel]), "PointwiseAdd", WHERE)
+
+
+@pytest.mark.quick
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        (".max_flat_workgroup_size", 0),
+        (".max_flat_workgroup_size", -1),
+        (".max_flat_workgroup_size", 2**32),
+        (".max_flat_workgroup_size", True),
+        (".max_flat_workgroup_size", 256.0),
+        (".max_flat_workgroup_size", "256"),
+        (".group_segment_fixed_size", -1),
+        (".group_segment_fixed_size", 2**32),
+        (".group_segment_fixed_size", False),
+    ],
+)
+def test_a_launch_limit_outside_its_range_is_rejected(field, value):
+    kernel = _kernel("PointwiseAdd", THREE_BUFFERS)
+    kernel[field] = value
+
+    with pytest.raises(HkpPackError, match=f"has '{field}' .*not an integer in"):
+        packed_kernel_fields(_object([kernel]), "PointwiseAdd", WHERE)
+
+
+# ---------------------------------------------------------------------------
 # Oracle: the signature follows the compiled object
 # ---------------------------------------------------------------------------
 
@@ -262,14 +349,10 @@ extern "C" __global__ void SignatureProbe(float* a, float* b, float* out{extra})
 """
 
 
-def _compile_probe(
-    hip_compiler, hip_path, device_lib_path, tmp_path, extra_parameters, tag
-):
+def _compile(hip_compiler, hip_path, device_lib_path, tmp_path, text, tag):
     source_root = tmp_path / tag
     source_root.mkdir(parents=True, exist_ok=True)
-    (source_root / "probe.hip").write_text(
-        _KERNEL_TEMPLATE.format(extra=extra_parameters), encoding="utf-8"
-    )
+    (source_root / "probe.hip").write_text(text, encoding="utf-8")
     out_dir = tmp_path / f"{tag}-out"
     out_dir.mkdir(parents=True, exist_ok=True)
     co_path, _observations = compile_hip_variant(
@@ -284,6 +367,19 @@ def _compile_probe(
         device_lib_path=device_lib_path,
     )
     return co_path.read_bytes()
+
+
+def _compile_probe(
+    hip_compiler, hip_path, device_lib_path, tmp_path, extra_parameters, tag
+):
+    return _compile(
+        hip_compiler,
+        hip_path,
+        device_lib_path,
+        tmp_path,
+        _KERNEL_TEMPLATE.format(extra=extra_parameters),
+        tag,
+    )
 
 
 def test_signature_follows_the_kernel_it_was_compiled_from(
@@ -331,3 +427,48 @@ def test_hip_kernels_carry_no_argument_names(
     )
 
     assert all("name" not in argument for argument in signature)
+
+
+_PLAIN_KERNEL = """
+#include <hip/hip_runtime.h>
+
+extern "C" __global__ void LimitsProbe(float* a, float* out)
+{
+    out[threadIdx.x] = a[threadIdx.x];
+}
+"""
+
+# 64 floats of static LDS, used across a barrier so the compiler keeps it.
+_BOUNDED_KERNEL = """
+#include <hip/hip_runtime.h>
+
+extern "C" __global__ void __launch_bounds__(256) LimitsProbe(float* a, float* out)
+{
+    __shared__ float tile[64];
+    tile[threadIdx.x % 64] = a[threadIdx.x];
+    __syncthreads();
+    out[threadIdx.x] = tile[(threadIdx.x + 1) % 64];
+}
+"""
+
+
+def test_launch_limits_follow_the_kernel_they_were_compiled_from(
+    hip_compiler, hip_path, device_lib_path, tmp_path
+):
+    """The launch-limit oracle: `__launch_bounds__` and static `__shared__` move
+    the limits read back, and a kernel with neither reads the compiler's defaults,
+    which are what the runtime assumes for a source that records no limits."""
+    plain, bounded = (
+        kernel_launch_limits(
+            _compile(hip_compiler, hip_path, device_lib_path, tmp_path, text, tag),
+            "LimitsProbe",
+            WHERE,
+        )
+        for text, tag in ((_PLAIN_KERNEL, "plain"), (_BOUNDED_KERNEL, "bounded"))
+    )
+
+    assert plain == {"max_flat_workgroup_size": 1024, "group_segment_fixed_size": 0}
+    assert bounded == {
+        "max_flat_workgroup_size": 256,
+        "group_segment_fixed_size": 64 * 4,
+    }
