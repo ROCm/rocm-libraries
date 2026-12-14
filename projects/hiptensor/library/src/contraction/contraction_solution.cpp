@@ -73,6 +73,9 @@ namespace hiptensor
                              std::vector<std::size_t> const& b_ns_ks_lengths,
                              std::vector<std::size_t> const& b_ns_ks_strides,
                              std::vector<int32_t> const&     b_ns_ks_modes,
+                             std::vector<std::size_t> const& ds_ms_ns_lengths,
+                             std::vector<std::size_t> const& ds_ms_ns_strides,
+                             std::vector<int32_t> const&     ds_ms_ns_modes,
                              std::vector<std::size_t> const& e_ms_ns_lengths,
                              std::vector<std::size_t> const& e_ms_ns_strides,
                              std::vector<int32_t> const&     e_ms_ns_modes)
@@ -114,6 +117,8 @@ namespace hiptensor
         std::vector<std::size_t> normal_b_ns_ks_lengths(MaxNumDimsK + MaxNumDimsN, 1);
         std::vector<std::size_t> normal_b_ns_ks_strides(MaxNumDimsK + MaxNumDimsN, 1);
         std::vector<int32_t>     normal_b_ns_ks_modes(MaxNumDimsK + MaxNumDimsN, -1);
+        std::vector<std::size_t> normal_ds_ms_ns_lengths(MaxNumDimsM + MaxNumDimsN, 1);
+        std::vector<std::size_t> normal_ds_ms_ns_strides(MaxNumDimsM + MaxNumDimsN, 1);
         std::vector<std::size_t> normal_e_ms_ns_lengths(MaxNumDimsM + MaxNumDimsN, 1);
         std::vector<std::size_t> normal_e_ms_ns_strides(MaxNumDimsM + MaxNumDimsN, 1);
         std::vector<int32_t>     normal_e_ms_ns_modes(MaxNumDimsM + MaxNumDimsN, -1);
@@ -209,7 +214,36 @@ namespace hiptensor
             else
             {
                 normal_e_ms_ns_lengths[i] = 1;
-                normal_e_ms_ns_strides[i] = normal_e_ms_ns_strides[i - 1];
+                normal_e_ms_ns_strides[i] = (i > 0) ? normal_e_ms_ns_strides[i - 1] : 1;
+            }
+        }
+
+        // reorder m, n in D by D's own modes: D may be laid out differently from E.
+        // A D given without modes carries E's modes. Without D (scale contractions),
+        // D mirrors E.
+        auto const& ds_modes = ds_ms_ns_modes.empty() ? e_ms_ns_modes : ds_ms_ns_modes;
+        if(ds_ms_ns_lengths.size() != ds_modes.size() || ds_ms_ns_strides.size() != ds_modes.size())
+        {
+            normal_ds_ms_ns_lengths = normal_e_ms_ns_lengths;
+            normal_ds_ms_ns_strides = normal_e_ms_ns_strides;
+        }
+        else
+        {
+            for(int i = 0; i < contraction_result_modes.size(); i++)
+            {
+                auto it
+                    = std::find(ds_modes.cbegin(), ds_modes.cend(), contraction_result_modes[i]);
+                if(it != ds_modes.cend())
+                {
+                    auto offset                = std::distance(ds_modes.cbegin(), it);
+                    normal_ds_ms_ns_lengths[i] = ds_ms_ns_lengths[offset];
+                    normal_ds_ms_ns_strides[i] = ds_ms_ns_strides[offset];
+                }
+                else
+                {
+                    normal_ds_ms_ns_lengths[i] = 1;
+                    normal_ds_ms_ns_strides[i] = (i > 0) ? normal_ds_ms_ns_strides[i - 1] : 1;
+                }
             }
         }
 
@@ -218,31 +252,34 @@ namespace hiptensor
             normal_a_ms_ks_strides,
             normal_b_ns_ks_lengths,
             normal_b_ns_ks_strides,
-            normal_e_ms_ns_lengths,
-            normal_e_ms_ns_strides,
+            normal_ds_ms_ns_lengths,
+            normal_ds_ms_ns_strides,
             normal_e_ms_ns_lengths,
             normal_e_ms_ns_strides,
         };
     }
 
-    bool isColMajorLayout(std::vector<std::size_t> const& strides,
-                          std::vector<std::size_t> const& lengths)
+    bool isPackedColMajorLayout(std::vector<std::size_t> const& strides,
+                                std::vector<std::size_t> const& lengths)
     {
-        if(strides.empty())
+        if(strides.size() != lengths.size())
         {
-            using hiptensor::HiptensorOptions;
-            auto& options = HiptensorOptions::instance();
-            return options->isColMajorStrides();
+            return false;
         }
 
-        if(strides.size() > 0 && strides[0] != 1)
-            return false;
-        for(int i = 1; i < static_cast<int>(strides.size()); i++)
+        // Unit-length modes never contribute to an offset, so their strides are free.
+        std::size_t packedStride = 1;
+        for(std::size_t i = 0; i < lengths.size(); i++)
         {
-            if(strides[i] != strides[i - 1] * lengths[i - 1])
+            if(lengths[i] == 1)
+            {
+                continue;
+            }
+            if(strides[i] != packedStride)
             {
                 return false;
             }
+            packedStride *= lengths[i];
         }
         return true;
     }
@@ -381,42 +418,29 @@ namespace hiptensor
 
     namespace
     {
-        // Whether the problem's mode groups fit the kernels, grouped as normalizeTensorModes groups
-        // them (by mode, whatever the extent): 1 to MaxNumDimsM output modes of A (M), 1 to
-        // MaxNumDimsN other output modes of B (N), and at most MaxNumDimsK modes of A that are
-        // also modes of B (K). An output mode that neither input carries has no group.
+        // Whether the kernels can address the problem's modes, as normalizeTensorModes checks:
+        // an output mode that neither input carries must have extent 1 (it moves no element and
+        // is left out), and the M, N and K groups must fit the kernels (see contractionModeGroups).
         bool fitsModeGroups(ContractionProblem const& problem)
         {
             auto isModeOf = [](std::vector<int32_t> const& modes, int32_t mode) {
                 return std::find(modes.begin(), modes.end(), mode) != modes.end();
             };
-            std::size_t numM = 0;
-            std::size_t numN = 0;
-            std::size_t numK = 0;
-            for(auto mode : problem.eModes)
+            if(problem.eLengths.size() != problem.eModes.size())
             {
-                if(isModeOf(problem.aModes, mode))
+                return false;
+            }
+            for(std::size_t i = 0; i < problem.eModes.size(); i++)
+            {
+                auto mode = problem.eModes[i];
+                if(!isModeOf(problem.aModes, mode) && !isModeOf(problem.bModes, mode)
+                   && problem.eLengths[i] != 1)
                 {
-                    numM++;
-                }
-                else
-                {
-                    if(!isModeOf(problem.bModes, mode))
-                    {
-                        return false;
-                    }
-                    numN++;
+                    return false;
                 }
             }
-            for(auto mode : problem.aModes)
-            {
-                if(isModeOf(problem.bModes, mode))
-                {
-                    numK++;
-                }
-            }
-            return numM > 0 && numM <= MaxNumDimsM && numN > 0 && numN <= MaxNumDimsN
-                   && numK <= MaxNumDimsK;
+            return contractionModeGroups(problem.aModes, problem.bModes, problem.eModes)
+                .fitKernels();
         }
     } // namespace
 
@@ -493,5 +517,34 @@ namespace hiptensor
         }
         return needsMoreWorkspace ? HIPTENSOR_STATUS_INSUFFICIENT_WORKSPACE
                                   : HIPTENSOR_STATUS_NOT_SUPPORTED;
+    }
+
+    std::optional<std::size_t>
+        candidatesWorkspaceSize(std::vector<ContractionSolution*> const& candidates,
+                                std::vector<ContractionProblem> const&   problems,
+                                bool                                     least)
+    {
+        std::optional<std::size_t> result;
+        for(auto const* solution : candidates)
+        {
+            std::optional<std::size_t> needed = 0u;
+            for(auto const& problem : problems)
+            {
+                auto workspaceSize = runnableWorkspaceSize(*solution, problem);
+                if(!workspaceSize)
+                {
+                    needed.reset();
+                    break;
+                }
+                needed = std::max(*needed, *workspaceSize);
+            }
+            if(needed)
+            {
+                result = !result ? *needed
+                         : least ? std::min(*result, *needed)
+                                 : std::max(*result, *needed);
+            }
+        }
+        return result;
     }
 } // namespace hiptensor

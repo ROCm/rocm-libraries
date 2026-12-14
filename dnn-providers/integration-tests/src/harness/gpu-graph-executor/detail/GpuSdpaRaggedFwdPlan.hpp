@@ -77,21 +77,22 @@ public:
                                           _params.raggedOffsetLseTensor->strides);
         }
 
-        // seq_len_q bounds Q, O and the LSE; seq_len_kv bounds K and V. Both or neither are bound
-        // (the gate's padding rule).
+        // seq_len_q or cu_seq_len_q bounds Q, O and the LSE; seq_len_kv or cu_seq_len_kv bounds
+        // K and V.
         std::optional<hipdnn_gpu_ref::ShallowGpuTensor<int32_t>> seqLenQTensor;
         std::optional<hipdnn_gpu_ref::ShallowGpuTensor<int32_t>> seqLenKvTensor;
-        if(_params.seqLenQTensor.has_value())
+        const auto& qLenAttr
+            = _params.cuSeqLenQTensor.has_value() ? _params.cuSeqLenQTensor : _params.seqLenQTensor;
+        const auto& kvLenAttr = _params.cuSeqLenKvTensor.has_value() ? _params.cuSeqLenKvTensor
+                                                                     : _params.seqLenKvTensor;
+        if(qLenAttr.has_value())
         {
-            seqLenQTensor.emplace(variantPack.at(_params.seqLenQTensor->uid),
-                                  _params.seqLenQTensor->dims,
-                                  _params.seqLenQTensor->strides);
+            seqLenQTensor.emplace(variantPack.at(qLenAttr->uid), qLenAttr->dims, qLenAttr->strides);
         }
-        if(_params.seqLenKvTensor.has_value())
+        if(kvLenAttr.has_value())
         {
-            seqLenKvTensor.emplace(variantPack.at(_params.seqLenKvTensor->uid),
-                                   _params.seqLenKvTensor->dims,
-                                   _params.seqLenKvTensor->strides);
+            seqLenKvTensor.emplace(
+                variantPack.at(kvLenAttr->uid), kvLenAttr->dims, kvLenAttr->strides);
         }
 
         // A pass-by-value descale (baked or runtime) is staged in a one-element tensor.
@@ -165,7 +166,9 @@ public:
             descaleV,
             multipliers,
             seqLenQTensor.has_value() ? &seqLenQTensor.value() : nullptr,
-            seqLenKvTensor.has_value() ? &seqLenKvTensor.value() : nullptr);
+            seqLenKvTensor.has_value() ? &seqLenKvTensor.value() : nullptr,
+            _params.cuSeqLenQTensor.has_value(),
+            _params.cuSeqLenKvTensor.has_value());
     }
 
 private:
