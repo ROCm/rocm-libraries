@@ -944,14 +944,14 @@ namespace
             // The device predicate name stays `processor` (matches the physical
             // device for Tensile solution selection); the catalog key may diverge
             // to select the strict device library by GPU revision. The strict
-            // variant is the base arch with a "-strict" suffix.
-            std::string catalog_key    = processor;
+            // variant is the base arch with a "-strict" suffix. Libraries are
+            // cached per catalog_key so that same-arch devices of different
+            // revisions in one process do not share a library.
             std::string strict_catalog = processor + "-strict";
-            if(rocblas_internal_is_strict_target(deviceId)
-               && TestPath(base_path + "/" + strict_catalog))
-            {
-                catalog_key = strict_catalog;
-            }
+            std::string catalog_key    = rocblas_tensile_catalog_key(
+                processor, rocblas_internal_is_strict_target(deviceId), [&](const std::string& n) {
+                    return TestPath(base_path + "/" + n);
+                });
 
             path = base_path;
             // Probe subdirectories from most-specific to least-specific so that shard
@@ -1007,7 +1007,7 @@ namespace
                                                     "will use hipBLASLt or source kernels.");
 
                             std::lock_guard<std::mutex> lock(m_libraryMapMutex);
-                            return m_libraryMap[processor];
+                            return m_libraryMap[catalog_key];
                         }
 
                         rocblas_internal_ostream msg;
@@ -1036,7 +1036,7 @@ namespace
                         // print_tensile_init_warning(msg, processor);
                         //
                         // std::lock_guard<std::mutex> lock(m_libraryMapMutex);
-                        // return m_libraryMap[processor];
+                        // return m_libraryMap[catalog_key];
                         rocblas_cerr << msg.str() << std::endl;
                         rocblas_abort();
                     }
@@ -1074,9 +1074,9 @@ namespace
             {
                 // Launch async solution library load for gfx specific library
                 std::lock_guard<std::mutex> ftrLock(ftr_lib_map_mutex);
-                if(ftr_lib_map.find(processor) == ftr_lib_map.end())
+                if(ftr_lib_map.find(catalog_key) == ftr_lib_map.end())
                 {
-                    ftr_lib_map[processor]
+                    ftr_lib_map[catalog_key]
                         = std::async(std::launch::async,
                                      Tensile::LoadLibraryFilePreload<Tensile::ContractionProblem>,
                                      tensileLibraryPath,
@@ -1177,7 +1177,7 @@ namespace
                 // Load library for this specific architecture if not already loaded
 
                 std::lock_guard<std::mutex> libLock(m_libraryMapMutex);
-                if(m_libraryMap.find(processor) == m_libraryMap.end())
+                if(m_libraryMap.find(catalog_key) == m_libraryMap.end())
                 {
                     // Get the future for this architecture
                     std::future<
@@ -1186,7 +1186,7 @@ namespace
                         = nullptr;
                     {
                         std::lock_guard<std::mutex> ftrLock(ftr_lib_map_mutex);
-                        auto                        it = ftr_lib_map.find(processor);
+                        auto                        it = ftr_lib_map.find(catalog_key);
                         if(it != ftr_lib_map.end())
                         {
                             ftr_lib_ptr = &(it->second);
@@ -1210,13 +1210,13 @@ namespace
                                 Tensile::MasterSolutionLibrary<Tensile::ContractionProblem>>(lib);
                             if(masterLib)
                             {
-                                m_libraryMap[processor] = masterLib;
+                                m_libraryMap[catalog_key] = masterLib;
                             }
                         }
                     }
                 }
 
-                if(m_libraryMap.find(processor) == m_libraryMap.end())
+                if(m_libraryMap.find(catalog_key) == m_libraryMap.end())
                 {
                     rocblas_internal_ostream msg;
                     print_tensile_init_warning(
@@ -1224,7 +1224,7 @@ namespace
                                "architecture: "
                             << processor << "; GEMM will use hipBLASLt or source kernels.",
                         processor);
-                    return m_libraryMap[processor];
+                    return m_libraryMap[catalog_key];
                 }
             }
 
@@ -1237,7 +1237,7 @@ namespace
                     = Tensile::hip::GetDevice(*(get_device_property(processor)));
 
                 std::lock_guard<std::mutex> libLock(m_libraryMapMutex);
-                auto                        archLib = m_libraryMap[processor];
+                auto                        archLib = m_libraryMap[catalog_key];
                 if(archLib)
                 {
                     bool success = archLib->setOverridesFromFile(
@@ -1252,7 +1252,7 @@ namespace
             }
 
             std::lock_guard<std::mutex> lock(m_libraryMapMutex);
-            return m_libraryMap[processor];
+            return m_libraryMap[catalog_key];
         }
     };
 

@@ -441,6 +441,23 @@ namespace
         CATCH_SIGNALS_AND_EXCEPTIONS_AS_FAILURES(testing_tensile_library_filename<>{}(GetParam()));
     }
     INSTANTIATE_TEST_CATEGORIES(tensile_library_filename);
+
+    // The catalog key is also the Tensile library cache key, so strict and
+    // non-strict devices of the same arch must not share it.
+    TEST(tensile_catalog_key, quick_strict_and_non_strict_get_distinct_keys)
+    {
+        auto has_strict = [](const std::string& n) { return n == "gfx1250-strict"; };
+        auto none       = [](const std::string&) { return false; };
+
+        EXPECT_EQ(rocblas_tensile_catalog_key("gfx1250", true, has_strict), "gfx1250-strict");
+        EXPECT_EQ(rocblas_tensile_catalog_key("gfx1250", false, has_strict), "gfx1250");
+
+        // A strict device without a strict catalog falls back to the base catalog.
+        EXPECT_EQ(rocblas_tensile_catalog_key("gfx1250", true, none), "gfx1250");
+
+        // Archs without a strict catalog are unaffected.
+        EXPECT_EQ(rocblas_tensile_catalog_key("gfx942", true, has_strict), "gfx942");
+    }
 #endif // BUILD_WITH_TENSILE
 
     //
