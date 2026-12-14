@@ -51,6 +51,34 @@ make tile_example_gemm_multi_d_fp16 -j
 ```
 This will result in an executable `build/bin/tile_example_gemm_multi_d_fp16`
 
+### BF16 GEMM with column bias and ReLU (gfx942, gfx950)
+
+[`gemm_bias_relu.hpp`](gemm_bias_relu.hpp) computes
+`Y[m,n] = BF16_RNE(max(0, dot(X[m,:], W[n,:]) + bias[n]))` in one kernel.
+All buffers are contiguous BF16. The column-major view of `W` needs no transpose
+or packing. Pass the `N`-element bias as the only row-major D with stride zero.
+
+The default CShuffle applies D after converting the accumulator to the shuffle
+type, normally the output type. `CShuffleEpilogue<Problem, CShuffleRowBroadcast>`
+instead loads each lane's bias columns once and broadcasts them across its rows.
+The composed `Add` and `Relu` operate on FP32 registers. Only then does the
+shuffle convert to BF16. The example and test targets select round-to-nearest-even
+(`CK_TILE_FLOAT_TO_BFLOAT16_DEFAULT=CK_TILE_FLOAT_TO_BFLOAT16_STANDARD`).
+Use `k_batch=1`; split-K and additional scales are unsupported.
+
+From a configured CK build directory:
+
+```sh
+cmake --build . --target tile_example_gemm_bias_relu test_gemm_bias_relu_bf16
+./bin/test_gemm_bias_relu_bf16
+./bin/tile_example_gemm_bias_relu -m=1152 -n=12288 -k=256
+./bin/tile_example_gemm_bias_relu -m=131 -n=264 -k=136
+```
+
+The example checks every output bit against a host FP32 reference. Use `-v=0`
+to time just the kernel without running validation. Partial tiles are supported;
+`N` and `K` must be multiples of eight for vectorized memory access.
+
 ### Arguments
 
 ```

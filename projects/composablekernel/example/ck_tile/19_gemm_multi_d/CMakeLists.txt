@@ -9,3 +9,13 @@ if(NOT GPU_TARGETS MATCHES "gfx10")
     endif()
     target_compile_options(tile_example_gemm_multi_d_fp16 PRIVATE ${EXAMPLE_GEMM_COMPILE_OPTIONS})
 endif()
+
+set(BIAS_RELU_TARGETS ${SUPPORTED_GPU_TARGETS})
+list(FILTER BIAS_RELU_TARGETS INCLUDE REGEX "^gfx(942|950)")
+if(BIAS_RELU_TARGETS)
+    set_source_files_properties(gemm_bias_relu.cpp PROPERTIES LANGUAGE HIP)
+    add_executable(tile_example_gemm_bias_relu gemm_bias_relu.cpp)
+    set_property(TARGET tile_example_gemm_bias_relu PROPERTY HIP_ARCHITECTURES ${BIAS_RELU_TARGETS})
+    target_compile_definitions(tile_example_gemm_bias_relu PRIVATE
+        CK_TILE_FLOAT_TO_BFLOAT16_DEFAULT=CK_TILE_FLOAT_TO_BFLOAT16_STANDARD)
+endif()
