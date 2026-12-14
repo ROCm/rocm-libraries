@@ -1343,14 +1343,14 @@ double compute_cvt_overhead_x1(const problem_t& problem,
 
 // Whether the kernel converts A to the MI type between the global read and the LDS write
 // (int4 weights dequantized to bf16/fp16).  Any other quantized-A scheme (W4A8, ...) belongs here.
-static bool converts_a_in_kernel(const problem_t& problem) {
-  return problem.a_dtype == data_type_t::Int4 &&
-         (problem.mi_dtype == data_type_t::BFloat16 || problem.mi_dtype == data_type_t::Half);
+// Only where the conversion cost was measured (gfx1150, gfx1151; is_w4a16).
+static bool converts_a_in_kernel(const problem_t& problem, const hardware_t& hardware) {
+  return is_w4a16(problem, hardware);
 }
 
 // The type A has in LDS: the MI type when the kernel converts A on the way, else A's own type.
-data_type_t lds_dtype_a(const problem_t& problem, [[maybe_unused]] const hardware_t& hardware) {
-  return converts_a_in_kernel(problem) ? problem.mi_dtype : problem.a_dtype;
+data_type_t lds_dtype_a(const problem_t& problem, const hardware_t& hardware) {
+  return converts_a_in_kernel(problem, hardware) ? problem.mi_dtype : problem.a_dtype;
 }
 
 // Cost of converting A to the MI type inside the kernel (dequant_params_t), per K-iteration of
@@ -1360,7 +1360,7 @@ static double compute_dequant_latency(const problem_t& problem,
                                       const hardware_t& hardware,
                                       const config_t& config) {
   using d = dequant_params_t;
-  if (!converts_a_in_kernel(problem)) return 0.0;
+  if (!converts_a_in_kernel(problem, hardware)) return 0.0;
   const bool bf16          = problem.mi_dtype == data_type_t::BFloat16;
   const double valu_per_elem = bf16 ? d::INT4_TO_BF16_VALU_PER_ELEM : d::INT4_TO_F16_VALU_PER_ELEM;
   const double valu_cycles   = bf16 ? d::INT4_TO_BF16_VALU_CYCLES : d::INT4_TO_F16_VALU_CYCLES;

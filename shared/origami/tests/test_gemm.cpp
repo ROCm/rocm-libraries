@@ -340,10 +340,15 @@ TEST_CASE("GEMM: W4A16 tiles pay the in-kernel dequantize", "[gemm][w4a16]") {
     return origami::gemm::compute_total_latency(problem, gfx1150, c);
   };
   REQUIRE(small(origami::data_type_t::BFloat16) > small(origami::data_type_t::Half));
-  // The conversion term is not W4A16-specific: int4 A converted in-kernel costs VALU on any
-  // architecture.
-  const auto gfx950 = make_hardware(950);
-  REQUIRE(tile(gfx950, origami::data_type_t::BFloat16) > tile(gfx950, origami::data_type_t::Half));
+  // The conversion was measured on gfx1150 and gfx1151 only; elsewhere int4 A stays int4 in LDS and
+  // costs no conversion, as before.
+  auto int4_problem = make_problem(4096, 4096, 4096);
+  int4_problem.a_dtype = origami::data_type_t::Int4;
+  int4_problem.b_dtype = int4_problem.c_dtype = int4_problem.d_dtype = int4_problem.mi_dtype =
+      origami::data_type_t::BFloat16;
+  for (int arch : {942, 950, 1250})
+    REQUIRE(origami::gemm::lds_dtype_a(int4_problem, make_hardware(arch)) == origami::data_type_t::Int4);
+  REQUIRE(origami::gemm::lds_dtype_a(int4_problem, gfx1151) == origami::data_type_t::BFloat16);
 }
 
 // A W4A16 decode kernel as hipBLASLt describes it: dot2 (MI 1x1x64), MT_M weight rows x
