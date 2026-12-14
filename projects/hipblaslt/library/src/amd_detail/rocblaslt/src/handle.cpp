@@ -47,7 +47,50 @@ namespace
     constexpr const char* kEnvScanUntil     = "HIPBLASLT_CHECK_NUMERICS_SCAN_UNTIL";
     constexpr const char* kEnvStopOnFirst   = "HIPBLASLT_CHECK_NUMERICS_STOP_ON_FIRST";
     constexpr const char* kEnvCheckSynchronizer = "HIPBLASLT_CHECK_SYNCHRONIZER";
+
+    // A required setup step failed: log it, and throw the status hipblasLtCreate returns.
+    void throwIfFailed(hipError_t err, const char* what)
+    {
+        if(err == hipSuccess)
+            return;
+        log_best_effort([&] { log_error("hipblasLtCreate", what, hipGetErrorName(err)); });
+        throw get_rocblaslt_status_for_hip_status(err);
+    }
+
+    // Writes one HIPBLASLT_CHECK_NUMERICS diagnostic where the others go
+    // (the library log, or stderr), best effort.
+    template <typename F>
+    void checkNumericsNote(F&& write) noexcept
+    {
+        log_best_effort([&] {
+            std::lock_guard<std::mutex> lk(log_mutex);
+            std::ostream*               sink = get_logger_os();
+            write(sink ? *sink : std::cerr);
+        });
+    }
 } // namespace
+
+void rocblaslt::logReleaseError(const char* what, hipError_t err) noexcept
+{
+    log_best_effort([&] {
+        log_error("_rocblaslt_handle", "could not free (leaked)", what, hipGetErrorName(err));
+    });
+}
+
+void rocblaslt_check_numerics_log_release(const char* what, hipError_t err) noexcept
+{
+    checkNumericsNote([&](std::ostream& sink) {
+        sink << hipblaslt_check_numerics_ts() << "[hipBLASLt CHECK_NUMERICS] could not free the "
+             << what << " (" << hipGetErrorName(err) << "); it is leaked." << std::endl;
+    });
+}
+
+#ifdef HIPBLASLT_USE_ROCROLLER
+void rocblaslt_rocroller_deleter::operator()(void* rocroller_handle) const noexcept
+{
+    rocroller_destroy_handle(rocroller_handle);
+}
+#endif
 
 /*******************************************************************************
  * constructor
@@ -55,8 +98,19 @@ namespace
 _rocblaslt_handle::_rocblaslt_handle()
 {
     // Default device is active device
-    THROW_IF_HIP_ERROR(hipGetDevice(&device));
-    THROW_IF_HIP_ERROR(hipGetDeviceProperties(&properties, device));
+    throwIfFailed(hipGetDevice(&device), "hipGetDevice");
+    throwIfFailed(hipGetDeviceProperties(&properties, device), "hipGetDeviceProperties");
+
+    // Two flag regions with different shapes: GSU reduction keeps the large
+    // per-problem buffer it has always had, Stream-K gets a small one that can
+    // afford a private region per stream. Both are allocated here so that no
+    // matmul path allocates device memory, which would break hipGraph capture.
+    constexpr size_t gsuBytes = c_syncGsuTotalElements * sizeof(int);
+    constexpr size_t skBytes  = c_syncSkTotalElements * sizeof(int);
+    throwIfFailed(Synchronizer.allocate(gsuBytes, device), "hipMalloc(Synchronizer)");
+    throwIfFailed(hipMemset(Synchronizer.get(), 0, gsuBytes), "hipMemset(Synchronizer)");
+    throwIfFailed(StreamKFlags.allocate(skBytes, device), "hipMalloc(StreamKFlags)");
+    throwIfFailed(hipMemset(StreamKFlags.get(), 0, skBytes), "hipMemset(StreamKFlags)");
 
     // Device wavefront size
     wavefront_size = properties.warpSize;
@@ -74,7 +128,9 @@ _rocblaslt_handle::_rocblaslt_handle()
         uniform_summation_order = 0;
 
 #ifdef HIPBLASLT_USE_ROCROLLER
-    rocroller_create_handle(&rocroller_handle);
+    void* rocroller = nullptr;
+    rocroller_create_handle(&rocroller);
+    rocroller_handle.reset(rocroller);
 #endif
     const char* rocRollerEnvVal = std::getenv("HIPBLASLT_USE_ROCROLLER");
     if((std::string(properties.gcnArchName).find("gfx1250") != std::string::npos))
@@ -128,16 +184,12 @@ _rocblaslt_handle::_rocblaslt_handle()
     // restore defaults.
     if(check_numerics_scan_from > check_numerics_scan_until)
     {
-        std::lock_guard<std::mutex> lk(log_mutex);
-        std::ostream*               sink = get_logger_os();
-        if(!sink)
-            sink = &std::cerr;
-        *sink << hipblaslt_check_numerics_ts()
-              << "[hipBLASLt CHECK_NUMERICS] " << kEnvScanFrom << "="
-              << check_numerics_scan_from << " > " << kEnvScanUntil << "="
-              << check_numerics_scan_until
-              << " is inverted; resetting to defaults (full range scanned)."
-              << std::endl;
+        checkNumericsNote([&](std::ostream& sink) {
+            sink << hipblaslt_check_numerics_ts() << "[hipBLASLt CHECK_NUMERICS] " << kEnvScanFrom
+                 << "=" << check_numerics_scan_from << " > " << kEnvScanUntil << "="
+                 << check_numerics_scan_until
+                 << " is inverted; resetting to defaults (full range scanned)." << std::endl;
+        });
         check_numerics_scan_from  = 1u;
         check_numerics_scan_until = ~uint32_t(0);
     }
@@ -147,9 +199,6 @@ _rocblaslt_handle::_rocblaslt_handle()
         const std::string s          = rocblaslt::normalizeEnv(sof);
         check_numerics_stop_on_first = (s == "1" || s == "on" || s == "true");
     }
-
-    adaptive_sm = rocblaslt::adaptive_sm::Controller::create(
-        c_syncSkStreamSlots, uint32_t(properties.multiProcessorCount));
 
     // Allocate the device flag the scanner claims with atomicCAS. The atomic
     // stays in device memory: targeting hipHostMalloc(MAPPED) makes it a PCIe
@@ -163,62 +212,40 @@ _rocblaslt_handle::_rocblaslt_handle()
     // unaffected.
     if(check_numerics != hipblaslt_check_numerics_mode_no_check)
     {
-        const hipError_t alloc_err = hipMalloc(&check_numerics_flag, sizeof(uint32_t));
+        const hipError_t alloc_err = check_numerics_flag.allocate(sizeof(uint32_t), device);
         const hipError_t memset_err
-            = (alloc_err == hipSuccess)
-                  ? hipMemset(check_numerics_flag, 0, sizeof(uint32_t))
-                  : hipSuccess;
+            = (alloc_err == hipSuccess) ? hipMemset(check_numerics_flag.get(), 0, sizeof(uint32_t))
+                                        : hipSuccess;
         if(alloc_err != hipSuccess || memset_err != hipSuccess)
         {
-            if(check_numerics_flag)
-            {
-                static_cast<void>(hipFree(check_numerics_flag));
-                check_numerics_flag = nullptr;
-            }
+            static_cast<void>(hipGetLastError());
+            static_cast<void>(check_numerics_flag.release());
             check_numerics = hipblaslt_check_numerics_mode_no_check;
-            std::lock_guard<std::mutex> lk(log_mutex);
-            std::ostream*               sink = get_logger_os();
-            if(!sink)
-                sink = &std::cerr;
-            *sink << hipblaslt_check_numerics_ts()
-                  << "[hipBLASLt CHECK_NUMERICS] scanner disabled: hipMalloc(4B) failed (hipError="
-                  << static_cast<int>(alloc_err != hipSuccess ? alloc_err : memset_err) << "). "
-                  << kEnvCheckNumerics
-                  << " was set but no scans will run for this handle." << std::endl;
+            checkNumericsNote([&](std::ostream& sink) {
+                sink << hipblaslt_check_numerics_ts()
+                     << "[hipBLASLt CHECK_NUMERICS] scanner disabled: hipMalloc(4B) failed "
+                        "(hipError="
+                     << static_cast<int>(alloc_err != hipSuccess ? alloc_err : memset_err) << "). "
+                     << kEnvCheckNumerics << " was set but no scans will run for this handle."
+                     << std::endl;
+            });
         }
         else if(check_numerics_stop_on_first)
         {
-            hipError_t mapped_err
-                = hipHostMalloc(reinterpret_cast<void**>(&check_numerics_flag_host),
-                                sizeof(uint32_t),
-                                hipHostMallocMapped | hipHostMallocCoherent);
-            if(mapped_err == hipSuccess && check_numerics_flag_host)
+            const hipError_t mapped_err = check_numerics_flag_host.allocate(
+                sizeof(uint32_t), hipHostMallocMapped | hipHostMallocCoherent, device);
+            if(mapped_err == hipSuccess)
+                __atomic_store_n(check_numerics_flag_host.get<uint32_t>(), 0u, __ATOMIC_RELAXED);
+            else
             {
-                __atomic_store_n(check_numerics_flag_host, 0u, __ATOMIC_RELAXED);
-                mapped_err = hipHostGetDevicePointer(
-                    reinterpret_cast<void**>(&check_numerics_flag_host_dev),
-                    check_numerics_flag_host,
-                    0);
-            }
-            if(mapped_err != hipSuccess || !check_numerics_flag_host
-               || !check_numerics_flag_host_dev)
-            {
-                if(check_numerics_flag_host)
-                {
-                    static_cast<void>(hipHostFree(check_numerics_flag_host));
-                    check_numerics_flag_host = nullptr;
-                }
-                check_numerics_flag_host_dev = nullptr;
-                std::lock_guard<std::mutex> lk(log_mutex);
-                std::ostream*               sink = get_logger_os();
-                if(!sink)
-                    sink = &std::cerr;
-                *sink << hipblaslt_check_numerics_ts()
-                      << "[hipBLASLt CHECK_NUMERICS] " << kEnvStopOnFirst
-                      << ": host-mapped mirror unavailable (hipError="
-                      << static_cast<int>(mapped_err)
-                      << "); host-peek auto-drain disabled. Explicit drains and"
-                      << " handle teardown still report the first NaN." << std::endl;
+                static_cast<void>(hipGetLastError());
+                checkNumericsNote([&](std::ostream& sink) {
+                    sink << hipblaslt_check_numerics_ts() << "[hipBLASLt CHECK_NUMERICS] "
+                         << kEnvStopOnFirst << ": host-mapped mirror unavailable (hipError="
+                         << static_cast<int>(mapped_err)
+                         << "); host-peek auto-drain disabled. Explicit drains and"
+                         << " handle teardown still report the first NaN." << std::endl;
+                });
             }
         }
     }
@@ -230,12 +257,55 @@ _rocblaslt_handle::_rocblaslt_handle()
         const std::string s = rocblaslt::normalizeEnv(cs);
         check_synchronizer  = (s == "1" || s == "on" || s == "true");
     }
+
+    adaptive_sm = rocblaslt::adaptive_sm::Controller::create(
+        c_syncSkStreamSlots, uint32_t(properties.multiProcessorCount), device);
 }
 
-_rocblaslt_handle::~_rocblaslt_handle()
+_rocblaslt_handle::~_rocblaslt_handle() = default;
+
+hipError_t _rocblaslt_handle::release_all() noexcept
 {
-    if(!check_numerics_flag)
-        return;
+    // The drain and the frees run on this handle's device; the caller may be
+    // on any device and thread. If that device can't be made current, the
+    // frees still run, because HIP frees by address on any device, but the
+    // drain would synchronize the wrong device, so it is skipped. A failed
+    // switch is the first error; a failed restore is returned if nothing
+    // failed before it.
+    rocblaslt::DeviceGuard guard(device);
+    hipError_t             first = guard.switched();
+    const auto             note  = [&first](hipError_t err) {
+        if(first == hipSuccess)
+            first = err;
+    };
+    if(adaptive_sm)
+    {
+        note(adaptive_sm->release());
+        adaptive_sm.reset();
+    }
+    note(release_check_numerics(guard.switched() == hipSuccess));
+#ifdef HIPBLASLT_USE_ROCROLLER
+    rocroller_handle.reset();
+#endif
+    note(StreamKFlags.release());
+    note(Synchronizer.release());
+    // An earlier failure can mask this one in the status, so it is logged.
+    const hipError_t restored = guard.restore();
+    if(restored != hipSuccess)
+        log_best_effort([&] {
+            log_error("hipblasLtDestroy",
+                      "could not make the caller's device current again after freeing on device",
+                      device,
+                      hipGetErrorName(restored));
+        });
+    note(restored);
+    return first;
+}
+
+hipError_t _rocblaslt_handle::release_check_numerics(bool drain) noexcept
+{
+    if(!check_numerics_flag.get())
+        return hipSuccess;
 
     // The dtor does NOT relaunch a scanner for the unscanned tail: the user's
     // last.D pointer may already have been hipFree'd, making any kernel launch
@@ -244,33 +314,36 @@ _rocblaslt_handle::~_rocblaslt_handle()
     const uint32_t call_id_snapshot
         = check_numerics_call_id.load(std::memory_order_relaxed);
 
-    // Pin the thread to this handle's device: drain runs hipDeviceSynchronize
-    // + hipMemcpy on the current device, and the dtor may run on any thread.
-    int prev_device = -1;
-    static_cast<void>(hipGetDevice(&prev_device));
-    if(prev_device != device)
-        static_cast<void>(hipSetDevice(device));
-    const uint32_t first_nan
-        = hipblaslt_drain_check_numerics_window(check_numerics_flag,
-                                                check_numerics,
-                                                1u,
-                                                call_id_snapshot,
-                                                every,
-                                                check_numerics_scan_from,
-                                                check_numerics_scan_until,
-                                                "handle teardown",
-                                                check_numerics_stop_on_first,
-                                                &check_numerics_short_circuit);
-    // Free while this handle's device is current. The flag is device memory.
-    if(check_numerics_flag_host)
-        static_cast<void>(hipHostFree(check_numerics_flag_host));
-    static_cast<void>(hipFree(check_numerics_flag));
-    check_numerics_flag_host     = nullptr;
-    check_numerics_flag_host_dev = nullptr;
-    check_numerics_flag          = nullptr;
-    if(prev_device != -1 && prev_device != device)
-        static_cast<void>(hipSetDevice(prev_device));
+    uint32_t first_nan = 0;
+    if(drain)
+        log_best_effort([&] {
+            first_nan = hipblaslt_drain_check_numerics_window(check_numerics_flag.get<uint32_t>(),
+                                                              check_numerics,
+                                                              1u,
+                                                              call_id_snapshot,
+                                                              every,
+                                                              check_numerics_scan_from,
+                                                              check_numerics_scan_until,
+                                                              "handle teardown",
+                                                              check_numerics_stop_on_first,
+                                                              &check_numerics_short_circuit);
+        });
+    else
+        checkNumericsNote([&](std::ostream& sink) {
+            sink << hipblaslt_check_numerics_ts()
+                 << "[hipBLASLt CHECK_NUMERICS] handle teardown: " << "could not make device "
+                 << device << " current, so the flag was not read." << std::endl;
+        });
+    const hipError_t mirror_err = check_numerics_flag_host.release();
+    const hipError_t flag_err   = check_numerics_flag.release();
+    log_best_effort([&] { report_check_numerics_tail(first_nan, call_id_snapshot, every); });
+    return mirror_err != hipSuccess ? mirror_err : flag_err;
+}
 
+void _rocblaslt_handle::report_check_numerics_tail(uint32_t first_nan,
+                                                   uint32_t call_id_snapshot,
+                                                   uint32_t every)
+{
     // Tail report: the slice of [scan_from..min(call_id, scan_until)] that
     // never had a scanner fire. Under STOP_ON_FIRST we report the deliberately
     // skipped post-NaN range instead so the user isn't told to chase calls

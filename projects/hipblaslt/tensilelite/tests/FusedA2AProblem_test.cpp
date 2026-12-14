@@ -290,10 +290,10 @@ TEST(FusedA2AProblem, A2AGemmShapePredicate)
     // (K / W) * bpeB / 16 > 2^14
     EXPECT_TRUE(du64(a2aGemmProblem(524288, 4)));
     EXPECT_FALSE(du64(a2aGemmProblem(524544, 4)));
-    // N * (K / W) * bpeB % 128 != 0
+    // (K / W) * bpeB % 128 != 0
     Predicates::Contraction::A2AGemmShape du8(8);
-    EXPECT_TRUE(du8(a2aGemmProblem(16, 2, 0, 1, 8)));
-    EXPECT_FALSE(du8(a2aGemmProblem(16, 2, 0, 1, 1)));
+    EXPECT_TRUE(du8(a2aGemmProblem(128, 2)));
+    EXPECT_FALSE(du8(a2aGemmProblem(16, 2, 0, 1, 8)));
     // ldb != K
     EXPECT_FALSE(du64(a2aGemmProblem(4096, 4, 4096 + 64)));
     EXPECT_FALSE(du64(a2aGemmProblem(4096, 4, 0, 2)));
@@ -349,12 +349,11 @@ TEST(FusedA2AClientProblemFactory, A2AGemmExtentDefaultsToK)
     setOption(args, "world", std::vector<int>{2});
     Client::ClientProblemFactory factory(args);
     ASSERT_EQ(factory.problems().size(), 1u);
-    auto const&  p      = gemmAt(factory, 0);
-    size_t const kShard = 2048 / 2;
+    auto const& p = gemmAt(factory, 0);
     EXPECT_EQ(p.fusedA2AExtent(), 2048);
     auto const& gathered = p.tensors()[ContractionProblemGemm::TENSOR::A2A_BUF];
-    EXPECT_EQ(gathered.sizes(), (std::vector<size_t>{kShard, 512, 2}));
-    EXPECT_EQ(gathered.strides(), (std::vector<size_t>{1, kShard, kShard * 512}));
+    EXPECT_EQ(gathered.sizes(), (std::vector<size_t>{2048, 512}));
+    EXPECT_EQ(gathered.strides(), (std::vector<size_t>{1, 2048}));
 }
 
 TEST(FusedA2AClientProblemFactory, A2AGemmAcceptsKBeyondM)
