@@ -678,16 +678,56 @@ def cmd_runs_append(a):
     atomic_write(path, existing + "\t".join(cells) + "\n")
 
 
-def _normalize_dash_values(raw_argv):
+_DEFAULT_KNOWN_OPTS = frozenset(
+    {
+        "-h",
+        "--help",
+        "--",
+        "--arch",
+        "--component",
+        "--cycles",
+        "--date",
+        "--earlier-run",
+        "--findings",
+        "--head",
+        "--introduced",
+        "--known-blackbox",
+        "--known-ref",
+        "--lane",
+        "--lanes-worked",
+        "--md",
+        "--merged-into",
+        "--reachable",
+        "--reason",
+        "--repo",
+        "--run",
+        "--set-triage",
+        "--severity",
+        "--since",
+        "--status",
+        "--test",
+        "--title",
+        "--verdict",
+        "--window",
+        "--window-start",
+    }
+)
+
+
+def _normalize_dash_values(raw_argv, known_opts=_DEFAULT_KNOWN_OPTS):
     """Bind leading-dash values (e.g. `--reason "-inf ..."`) with `=` so argparse accepts them."""
     dash_opts = ("--reason", "--title")
     out, i = [], 0
     while i < len(raw_argv):
         tok = raw_argv[i]
+        if tok == "--":
+            out.extend(raw_argv[i:])
+            break
         if (
             tok in dash_opts
             and i + 1 < len(raw_argv)
             and raw_argv[i + 1].startswith("-")
+            and raw_argv[i + 1].split("=", 1)[0] not in known_opts
         ):
             out.append(f"{tok}={raw_argv[i + 1]}")
             i += 2
@@ -768,8 +808,12 @@ def main(argv=None):
     s.add_argument("--lanes-worked", required=True)
     s.add_argument("--findings", required=True)
 
+    known_opts = {"-h", "--help", "--"}
+    for parser in (p, *sub.choices.values()):
+        for action in parser._actions:
+            known_opts.update(action.option_strings)
     raw = list(sys.argv[1:] if argv is None else argv)
-    args = p.parse_args(_normalize_dash_values(raw))
+    args = p.parse_args(_normalize_dash_values(raw, known_opts=known_opts))
     try:
         args.fn(args)
     except XtError as e:

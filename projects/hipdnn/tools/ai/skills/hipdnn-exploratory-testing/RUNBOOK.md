@@ -65,7 +65,7 @@ xt_runner.py fetch <run-dir> <runner> <job>
 xt_run.py init <run-dir> --update --smoke-engines <runner>=<csv>
 ```
 
-**Gate:** Device runners require `PASS` on every smoke outcome; host-only runners allow `SKIP` on `Device*` smoke tests (`PASS` required on host smoke tests). Advance to `scope`.
+**Gate:** Device runners require `PASS` on every smoke outcome; host-only runners require `PASS` on `test_python_import`, allow `SKIP` on `Smoke.Device*`, `test_device_*`, and `Smoke.HostConvGraphBuildsAndPlans` (when it skips with `HOST-ONLY LIMIT`), and forbid any `FAIL`/`ERROR`. Advance to `scope`.
 
 ## 5. Scope (`scope`)
 
@@ -189,12 +189,13 @@ xt_run.py set-status <run-dir> --phase critical-review --cycle <N>
 
 ## 10. Critical review (`critical-review`)
 
-1. **Cold review:** Spawn a fresh cold [roles/critical-reviewer.md](roles/critical-reviewer.md) over every entry `<id>` in `$EVIDENCE/ledger.json` with `status == "OPEN"` and `review_verdict == ""` (leaving `PENDING-DEVICE`, `UNVERIFIED`, and `UNCONFIRMED` in `## Pending device work`), **only if** `<run-dir>/c<N>/critical-review.md` does not already exist for those entries. Immediately persist the raw reviewer reply to `<run-dir>/c<N>/critical-review.md` **before** mutating any ledger or issue file. (When 0 entries qualify and no prior `<run-dir>/c<N>/critical-review.md` exists, skip spawning the reviewer and run item 2 below (idempotent reconciliation).)
+1. **Cold review:** Spawn a fresh cold [roles/critical-reviewer.md](roles/critical-reviewer.md) over every entry `<id>` in `$EVIDENCE/ledger.json` with `status == "OPEN"` and `review_verdict == ""` (leaving `PENDING-DEVICE`, `UNVERIFIED`, and `UNCONFIRMED` in `## Pending device work`), passing prior-cycle `OPEN` and `DISMISSED` ledger entries plus candidate prior-cycle `OPEN` `$EVIDENCE/issues/<id>.md` files as read-only dedup context, **only if** `<run-dir>/c<N>/critical-review.md` does not already exist for those entries. Immediately persist the raw reviewer reply to `<run-dir>/c<N>/critical-review.md` **before** mutating any ledger or issue file. (When 0 entries qualify and no prior `<run-dir>/c<N>/critical-review.md` exists, skip spawning the reviewer and run item 2 below (idempotent reconciliation).)
 2. **Idempotent reconciliation (always runs on entry and crash resume):**
-   - From `<run-dir>/c<N>/critical-review.md`, run `xt_ledger.py review` for each entry `<id>` whose `review_verdict == ""` (skipping `xt_ledger.py review` for entries already recorded), with `<verdict>`, optional `--severity <sev>` (required on `adjusted`), optional `--component <comp>`, optional `--merged-into <XT-NNN>` (required on `merged`), and non-empty `--reason "<reason>"`; then reconcile `- Severity:`, `- Status:`, and `## Critical review` in `$EVIDENCE/issues/<id>.md` for every entry in `<run-dir>/c<N>/critical-review.md` (covering crash resume after `xt_ledger.py review` and survivor updates for merged duplicates).
+   - Pre-validate `<run-dir>/c<N>/critical-review.md` before mutating `<ledger>`: verify no `--merged-into` target is itself `dismissed` or `merged` (if violated, halt and fix `<run-dir>/c<N>/critical-review.md` first). Apply `confirmed`, `adjusted`, and `dismissed` verdicts before `merged` verdicts.
+   - From `<run-dir>/c<N>/critical-review.md`, run `xt_ledger.py review` for each audited entry `<id>` whose `review_verdict == ""` (skipping `xt_ledger.py review` for entries already recorded), with `<verdict>`, optional `--severity <sev>` (required on `adjusted`), optional `--component <comp>`, optional `--merged-into <XT-NNN>` (required on `merged`), and non-empty `--reason "<reason>"`. Then reconcile `- Severity:`, `- Status:`, and `## Critical review` in `$EVIDENCE/issues/<id>.md` for audited entries in `<run-dir>/c<N>/critical-review.md` (covering crash resume after `xt_ledger.py review`); for any already-reviewed prior-cycle survivor referenced by a `merged` verdict, append only the merged-duplicate addendum under its existing `## Critical review` block without overwriting `- Severity:`, `- Status:`, or prior `## Critical review` prose.
    - For every `DISMISSED` or `MERGED:*` entry whose draft files still exist in `<run-dir>/lanes/<lane>/drafts/`, run `xt_run.py` `dispose`.
    - Refresh `<run-dir>/known-blackbox.md` via `xt_ledger.py` `render`.
-   - Write `<run-dir>/c<N>/REPORT.md` (sourcing `### Culled and merged findings` from `<run-dir>/c<N>/critical-review.md` and listing per-runner `smoke_engines`) and advance to `awaiting-user`:
+   - Write `<run-dir>/c<N>/REPORT.md` (scoping `### Actionable findings` to entries audited as `confirmed` or `adjusted` in cycle `N` from `<run-dir>/c<N>/critical-review.md` — keeping any summary of prior-run carried `OPEN` entries in a separate subsection or note so `RUNS.tsv` `--findings` never double-counts them — sourcing `### Culled and merged findings` from `<run-dir>/c<N>/critical-review.md`, and listing per-runner `smoke_engines`) and advance to `awaiting-user`:
 
 ```bash
 xt_ledger.py review <ledger> <id> --verdict <verdict> [--severity <sev>] [--component <comp>] [--merged-into <XT-NNN>] --reason "<reason>"

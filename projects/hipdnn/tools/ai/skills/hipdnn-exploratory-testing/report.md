@@ -103,7 +103,7 @@ Valid `status.phase` values (14): `host-check`, `pin`, `awaiting-envelope`, `ins
 | `<run-dir>/DEVICE-QUEUE.md` | Table `request lane test arch variant runner status job` | Tester / orchestrator |
 | `$EVIDENCE/DECISIONS.md` | Table `id question ruling grounding lanes` | Orchestrator |
 | `<run-dir>/c<N>/critical-review.md` | Cold critical-review verdict table and per-entry `## Critical review` blocks | Orchestrator (persisted verbatim from Critical Reviewer before ledger/issue reconciliation) |
-| `<run-dir>/c<N>/REPORT.md` | Sections: `## Findings` (`### Actionable findings`, `### Culled and merged findings` sourced from `c<N>/critical-review.md` for cycle `N`, plus per-runner `smoke_engines`), `## Coverage`, `## Waves`, `## Pending device work`, `## Decisions needed` | Orchestrator |
+| `<run-dir>/c<N>/REPORT.md` | Sections: `## Findings` (`### Actionable findings` scoped strictly to entries audited as `confirmed` or `adjusted` in cycle `N` from `c<N>/critical-review.md`, any summary of prior-run carried `OPEN` entries in a separate subsection/note so `RUNS.tsv` `--findings` never double-counts them, `### Culled and merged findings` sourced from `c<N>/critical-review.md` for cycle `N`, plus per-runner `smoke_engines`), `## Coverage`, `## Waves`, `## Pending device work`, `## Decisions needed` | Orchestrator |
 | `<run-dir>/c<N>/gate/reconcile-<runner>.txt` | `unlisted:`, `unreported:`, `unfetched:` lines, or `ok` | `xt_runner.py reconcile` |
 | `$EVIDENCE/issues/XT-NNN.md` | Sections from `$SKILL/harness/issues/TEMPLATE.md` | Orchestrator + triager (orchestrator writes `## Critical review` from `c<N>/critical-review.md`) |
 

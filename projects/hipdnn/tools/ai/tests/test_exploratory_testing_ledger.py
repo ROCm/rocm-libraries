@@ -1437,3 +1437,99 @@ def test_update_ledger_skips_terminal_and_clears_review_on_reopen(xl, tmp_path, 
         assert entry(ledger, idx)["status"] == "OPEN"
         assert entry(ledger, idx)["review_verdict"] == ""
         assert entry(ledger, idx)["review_note"] == ""
+
+
+def test_normalize_dash_values_preserves_help_flags_and_double_dash(
+    xl, tmp_path, capsys
+):
+    ledger = tmp_path / "ledger.json"
+    assert (
+        xl.main(
+            [
+                "add",
+                str(ledger),
+                "--title",
+                "-inf bug",
+                "--severity",
+                "High",
+                "--reachable",
+                "yes",
+                "--lane",
+                "WB_HKP",
+                "--test",
+                "Issue_WB_HKP_01_dash",
+                "--arch",
+                "gfx942",
+                "--head",
+                "a" * 12,
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert entry(ledger)["title"] == "-inf bug"
+    before = ledger.read_text(encoding="utf-8")
+
+    for help_flag in ("--help", "-h"):
+        with pytest.raises(SystemExit) as exc:
+            xl.main(
+                [
+                    "review",
+                    str(ledger),
+                    "XT-001",
+                    "--verdict",
+                    "confirmed",
+                    "--reason",
+                    help_flag,
+                ]
+            )
+        assert exc.value.code == 2
+        assert "expected one argument" in capsys.readouterr().err
+        assert ledger.read_text(encoding="utf-8") == before
+
+        with pytest.raises(SystemExit) as exc:
+            xl.main(
+                [
+                    "review",
+                    str(ledger),
+                    "XT-001",
+                    "--verdict",
+                    "confirmed",
+                    "--reason",
+                    "ok",
+                    help_flag,
+                ]
+            )
+        assert exc.value.code == 0
+        assert "usage:" in capsys.readouterr().out
+        assert ledger.read_text(encoding="utf-8") == before
+
+    for bad_args in (
+        ["--reason", "--component", "docs"],
+        ["--reason", "--component=docs"],
+        ["--reason", "--", "-inf mask"],
+    ):
+        with pytest.raises(SystemExit) as exc:
+            xl.main(
+                ["review", str(ledger), "XT-001", "--verdict", "confirmed", *bad_args]
+            )
+        assert exc.value.code == 2
+        capsys.readouterr()
+        assert ledger.read_text(encoding="utf-8") == before
+
+    assert (
+        xl.main(
+            [
+                "review",
+                str(ledger),
+                "XT-001",
+                "--verdict",
+                "confirmed",
+                "--reason",
+                "-inf mask",
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert entry(ledger)["review_note"] == "-inf mask"
