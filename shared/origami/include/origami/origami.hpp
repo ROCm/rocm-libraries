@@ -87,9 +87,10 @@ ORIGAMI_EXPORT staggerU_t select_staggerU(const problem_t& problem,
  * @param hardware Hardware characteristics (@see origami::hardware_t)
  * @param configs List of candidate configurations to rank
  * @param model Model type to use for ranking (gemm or attention)
- * @return std::vector<prediction_result_t> Configurations with latencies ranked by performance
- * (best first). If every candidate is rejected, returns a ranking of the rejected configs
- * (max latency) instead of throwing.
+ * @return std::vector<prediction_result_t> One result per candidate configuration. Non-rejected
+ * configurations are ranked by predicted performance (best first), followed by rejected
+ * configurations with maximum latency. If every candidate is rejected, secondary tie-breakers
+ * rank the rejected configurations.
  *
  * Non-temporal availability is read from each config
  * (config_t::non_temporal_a_available / non_temporal_b_available). Call
@@ -109,6 +110,20 @@ ORIGAMI_EXPORT std::vector<prediction_result_t> rank_configs(const problem_t& pr
  * then loads the two bools and does not rebuild this map.
  */
 ORIGAMI_EXPORT void memoize_non_temporal_availability(std::vector<config_t>& configs);
+
+/**
+ * @brief Rank configurations using analytical or ML inference options.
+ *
+ * @param problem Problem description (M, N, K, etc.)
+ * @param hardware Hardware characteristics (@see origami::hardware_t)
+ * @param configs List of candidate configurations to rank
+ * @param options Inference mode, backend selection, and NN knobs
+ * @return std::vector<prediction_result_t> Configurations ranked by predicted performance
+ */
+ORIGAMI_EXPORT std::vector<prediction_result_t> rank_configs(const problem_t& problem,
+                                              const hardware_t& hardware,
+                                              const std::vector<config_t>& configs,
+                                              rank_options_t options);
 
 /**
  * @brief Select best configuration based only on M, N, K dimensions with default settings.

@@ -6,7 +6,7 @@ bits: [32]
 variants:
   - {arch: gfx942, encoding: "native XF32 matrix input"}
   - {arch: gfx950, encoding: "emulated by three bf16 MFMAs"}
-status: on develop
+status: implemented
 related: [platform/python/rocke/core/ir.py, platform/python/rocke/core/tf32.py, platform/python/rocke/core/lower_llvm.py]
 ---
 

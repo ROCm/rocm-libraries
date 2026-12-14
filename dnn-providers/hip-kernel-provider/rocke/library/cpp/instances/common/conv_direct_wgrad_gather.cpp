@@ -48,7 +48,7 @@ int n_atoms(const rocke_direct_wgrad_gather_spec_t* s)
     return cdiv(s->problem.KW * s->problem.cpg, kAtom);
 }
 
-/* c_staged: input channels per staged X pixel (block_k when grouped). */
+/* WgradGatherSpec.c_staged: input channels per staged X pixel. */
 int c_staged(const rocke_direct_wgrad_gather_spec_t* s)
 {
     return s->grouped ? block_k(s) : s->problem.cpg;
@@ -121,7 +121,6 @@ extern "C" rocke_direct_wgrad_gather_spec_t rocke_direct_wgrad_gather_spec_defau
     s.prefetch = 2;
     s.rows_per_seg = 16;
     s.target_blocks = 1024;
-    s.grouped = false;
     return s;
 }
 
@@ -217,9 +216,10 @@ extern "C" bool rocke_direct_wgrad_gather_is_valid_spec(const rocke_direct_wgrad
     }
     const char* why = NULL;
     int acc = p->KH * s->wave_k16 * n_atoms(s) * 4;
-    if(s->grouped && (p->groups < 2 || p->cpg != p->kpg || (p->kpg != 8 && p->kpg != 16)))
+    if(s->grouped
+       && (p->groups < 2 || p->cpg != p->kpg || (p->kpg != 4 && p->kpg != 8 && p->kpg != 16)))
     {
-        why = "grouped needs groups > 1 and cpg == kpg in (8, 16)";
+        why = "grouped needs groups > 1 and cpg == kpg in (4, 8, 16)";
     }
     else if(!s->grouped && p->groups != 1)
     {
@@ -229,15 +229,9 @@ extern "C" bool rocke_direct_wgrad_gather_is_valid_spec(const rocke_direct_wgrad
     {
         why = "fp16/bf16 only";
     }
-    else if(!target->memory.has_ds_read_tr)
+    else if(rocke_direct_lds_dma_mfma_caps_reason(
+                target, arch, "wgrad_gather", 64, true, problem_is_bf16(p), msg, sizeof msg))
     {
-        ROCKE_ERR_SNPRINTF(msg, sizeof msg, "needs ds_read_b64_tr_b16 (absent on %s)", arch);
-        why = msg;
-    }
-    else if(target->wave_size != 64 || rocke_archtarget_async_lds_max_dwords(target) < 4)
-    {
-        ROCKE_ERR_SNPRINTF(
-            msg, sizeof msg, "needs wave64 + 16-byte buffer_load_lds (absent on %s)", arch);
         why = msg;
     }
     else if(p->kpg % kVec)
@@ -294,7 +288,7 @@ namespace
 
 struct Chunk
 {
-    V a, b, ok; /* X: (element, -, ok); dY: (row, k element, ok) */
+    V a, b, ok; /* X: (element, -, ok), grouped (pixel, channel, ok); dY: (row, k element, ok) */
 };
 
 struct Off
@@ -340,6 +334,11 @@ rocke_kernel_def_t*
     /* When a pixel row of the strip (S * C elements) and the phase keep every
      * lane's 8-byte read aligned, the X operand is a transpose read too. */
     const bool X_TR = (S * CS) % 4 == 0 && PH % 4 == 0;
+    if(G && !X_TR)
+    {
+        fail_invalid(b, "build_wgrad_gather", "grouped needs the transpose X read");
+        return NULL;
+    }
     const int Y_ELEMS = dy_slot_elems(spec);
     const int PER_STEP = S * IX + IY;
 
@@ -423,8 +422,7 @@ rocke_kernel_def_t*
         return e.add(slot, lane);
     };
 
-    /* X: chunk L of a row is elements [8 L, 8 L + 8) from the aligned start.
-     * Grouped: chunk L is pixel L / (CS / 8), channels 8 * (L % (CS / 8)) on. */
+    /* X: chunk L of a row is elements [8 L, 8 L + 8) from the aligned start. */
     std::vector<Chunk> x_chunks;
     for(int i = 0; i < IX; ++i)
     {
@@ -432,6 +430,7 @@ rocke_kernel_def_t*
         Chunk ch;
         if(G)
         {
+            /* Grouped: chunk L is pixel L // (CS / 8), channels 8 * (L % (CS / 8)) on. */
             ch.a = e.divi(slot, CS / kVec);
             ch.b = e.muli(e.modi(slot, CS / kVec), kVec);
         }
@@ -514,8 +513,8 @@ rocke_kernel_def_t*
         }
     }
 
-    /* Grouped: atom nj is filter column s = nj over the 16 input channels of k
-     * atom mi: elements s * CS + (wave_k0 + 16 mi) + 0..15 of each pixel. */
+    /* Grouped: atom nj is filter column s = nj over the 16 input channels of
+     * k atom mi: elements s * CS + (wave_k0 + 16 mi) + 0..15 of each pixel. */
     std::vector<std::vector<std::vector<V>>> xg_tr_idx; /* [nj][mi][rd] */
     if(G)
     {
@@ -526,7 +525,8 @@ rocke_kernel_def_t*
             {
                 for(int rd = 0; rd < 2; ++rd)
                 {
-                    V k0 = e.add(e.ci(nj * CS + mi * kAtom), wave_k0);
+                    V k0 = e.ci(nj * CS + mi * kAtom);
+                    k0 = e.add(k0, wave_k0);
                     V t = e.add(e.muli(lane_hi, 8), lane_q);
                     t = e.addi(t, rd * 4);
                     t = e.muli(t, S * CS);
@@ -550,9 +550,8 @@ rocke_kernel_def_t*
     auto read_x = [&](int buf, int nj, int mi) {
         if(G)
         {
-            const std::vector<V>& idx = xg_tr_idx[nj][mi];
-            V lo = e.ds_read_tr(x_bufs[buf], c0, idx[0], io_type);
-            V hi = e.ds_read_tr(x_bufs[buf], c0, idx[1], io_type);
+            V lo = e.ds_read_tr(x_bufs[buf], c0, xg_tr_idx[nj][mi][0], io_type);
+            V hi = e.ds_read_tr(x_bufs[buf], c0, xg_tr_idx[nj][mi][1], io_type);
             return rocke_b_vec_concat(b, lo, hi);
         }
         if(X_TR)
@@ -617,8 +616,8 @@ rocke_kernel_def_t*
             V pad_hi0 = e.add(kph, e.muli(cols_in, C));
             V edge = e.lt(col0, c0);
             edge = e.lor(edge, e.lti(pad_hi0, XE));
-            /* Grouped, per chunk: its pixel's column bounds and offset within
-             * the row. */
+
+            /* Grouped, per chunk: its pixel's column bounds and offset within the row. */
             std::vector<Off> xg_offs;
             if(G)
             {
@@ -646,8 +645,9 @@ rocke_kernel_def_t*
                     for(int i = 0; i < (int)xg_offs.size(); ++i)
                     {
                         V okk = e.land(xg_offs[i].ok, ok_r);
-                        V voff = e.add(xg_offs[i].off, e.mul(hi, P.p_B_stride_hi));
-                        voff = e.select(okk, e.mul(voff, c2), oob);
+                        V row = e.mul(hi, P.p_B_stride_hi);
+                        V voff = e.mul(e.add(xg_offs[i].off, row), c2);
+                        voff = e.select(okk, voff, oob);
                         dma(b_rsrc, x_addr[slot], IX, i, voff);
                     }
                     return;
@@ -799,8 +799,8 @@ rocke_kernel_def_t*
                      * only the products inside one group are kept. */
                     ch = e.add(k_blk0, wave_k0);
                     ch = e.add(ch, e.addi(lane_n, mi * kAtom));
-                    V kt_g = e.ci((r * KW + nj) * C);
-                    tap = e.add(kt_g, e.modi(ch, C));
+                    V kt2 = e.ci((r * KW + nj) * C);
+                    tap = e.add(kt2, e.modi(ch, C));
                     row_base = e.add(e.muli(part, TAPS), tap);
                     row_base = e.mul(row_base, p_K);
                 }
@@ -810,10 +810,9 @@ rocke_kernel_def_t*
                     V ok;
                     if(G)
                     {
-                        V in_k = e.lt(kk, p_K);
+                        V a = e.lt(kk, p_K);
                         V gk = e.divi(kk, C);
-                        V gc = e.divi(ch, C);
-                        ok = e.land(in_k, e.eq(gk, gc));
+                        ok = e.land(a, e.eq(gk, e.divi(ch, C)));
                     }
                     else
                     {

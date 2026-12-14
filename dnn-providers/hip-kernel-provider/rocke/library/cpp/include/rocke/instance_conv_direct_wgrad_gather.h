@@ -11,7 +11,7 @@
  * S * C keeps every lane 8-byte aligned). It stores one partial slot per block,
  * ws[part][(r, s, c)][k], folded into dW by the DwWgradFoldSpec kernel
  * (rocke/instance_conv_direct_dw_wgrad.h) with taps = KH * KW * C and
- * channels = groups * kpg.
+ * channels = K.
  *
  *   Python (conv_direct_wgrad_gather.py)       C (this header)
  *   ------------------------------------   -----------------------------------
@@ -49,7 +49,7 @@ extern "C" {
  *      prefetch: int = 2
  *      rows_per_seg: int = 16
  *      target_blocks: int = 1024
- *      grouped: bool = False
+ *      grouped: bool = False               # WIP
  * ===================================================================== */
 typedef struct rocke_direct_wgrad_gather_spec
 {
@@ -60,17 +60,17 @@ typedef struct rocke_direct_wgrad_gather_spec
     int prefetch; /* default 2 */
     int rows_per_seg; /* default 16 */
     int target_blocks; /* default 1024 */
-    /* default false; grouped layers with cpg == kpg in {8, 16} (any
-     * stride): a block owns block_k output channels = whole groups and stages
-     * only their X channels; the cross-group products are dropped. */
-    bool grouped;
+    /* WIP: grouped layers with cpg == kpg in {4, 8, 16}; a block owns whole
+     * groups and stages only their X channels, the cross-group products are
+     * dropped by the epilogue. */
+    bool grouped; /* default false */
 } rocke_direct_wgrad_gather_spec_t;
 
 rocke_direct_wgrad_gather_spec_t rocke_direct_wgrad_gather_spec_default(void);
 int rocke_direct_wgrad_gather_threads(const rocke_direct_wgrad_gather_spec_t* spec);
 long rocke_direct_wgrad_gather_lds_bytes(const rocke_direct_wgrad_gather_spec_t* spec);
 int rocke_direct_wgrad_gather_n_partitions(const rocke_direct_wgrad_gather_spec_t* spec);
-/* fold_taps() = KH * KW * C; fold_channels() = groups * kpg. */
+/* fold_taps() = KH * KW * C; fold_channels() = groups * K. */
 int rocke_direct_wgrad_gather_fold_taps(const rocke_direct_wgrad_gather_spec_t* spec);
 long rocke_direct_wgrad_gather_workspace_bytes(const rocke_direct_wgrad_gather_spec_t* spec);
 void rocke_direct_wgrad_gather_launch_geometry(const rocke_direct_wgrad_gather_spec_t* spec,

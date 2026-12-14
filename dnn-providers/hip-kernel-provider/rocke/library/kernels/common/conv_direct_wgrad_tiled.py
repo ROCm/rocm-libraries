@@ -39,13 +39,14 @@ from __future__ import annotations
 import itertools
 import math
 from dataclasses import dataclass
-from functools import lru_cache, partial
+from functools import lru_cache
 from typing import List, Optional, Tuple
 
 from rocke.core.ir import I64, IRBuilder, KernelDef, Value
 from rocke.helpers.spec import ceil_div
 
 from kernels.common.conv_direct_grouped import (
+    direct_lds_dma_mfma_caps_reason,
     DirectConvProblem,
     _io_type,
     _mfma,
@@ -91,7 +92,7 @@ class DirectWgradTiledSpec:
     # half a row behind the first (one extra barrier at the start), so one
     # group's MFMA phase covers the other's DMA issue and fragment reads.
     # With ``q_groups == 1`` the two ping-pong groups are the two halves of
-    # the block's waves, which share one row stream. ``q_groups == 4``
+    # the block's waves, which share one row stream. ``q_groups == 4`` (WIP)
     # runs four segments at once, one per wave group (the group index is the
     # wave index's fastest digit), and ping-pongs the halves of every group:
     # the first half of the block's waves against the second, so each SIMD
@@ -99,35 +100,35 @@ class DirectWgradTiledSpec:
     # two groups.
     q_groups: int = 1
     pingpong: bool = False
-    # Ping-pong in halves: no extra row buffer; each half waits for its
+    # WIP (ping-pong in halves): no extra row buffer; each half waits for its
     # own LDS reads at the barrier that ends its read phase instead, so a
     # buffer is free again one barrier after its last read.
     pp_tight: bool = False
-    # Auto launch only: run the strip's H rows as whole unrolled blocks
+    # WIP (auto launch only): run the strip's H rows as whole unrolled blocks
     # plus a tail of nested row tests, instead of rounding H up to the
     # unroll (a 15-row unroll on a 32-row strip runs 13 empty rows).
     row_tail: bool = False
-    # Small images: one block per channel tile walks every segment, so
+    # WIP (small images): one block per channel tile walks every segment, so
     # nothing else adds into its dW tile and the epilogue stores instead of
     # adding atomically (dW-bound layers: big C x K, few pixels).
     one_split: bool = False
-    # one_split only: store dW in the activation dtype, so the call is
+    # WIP (one_split only): store dW in the activation dtype, so the call is
     # this one launch (no fp32 dW to zero and cast afterwards).
     dw16: bool = False
-    # Atomic tiles: add packed 16-bit pairs (adjacent c, lane pairs
+    # WIP (atomic tiles): add packed 16-bit pairs (adjacent c, lane pairs
     # joined by a DPP swap) into the 16-bit dW: the call is a zero-fill and
     # this launch, with half the atomics and no cast.
     pk16: bool = False
-    # Grouped, small groups: every wave owns a whole group (kpg ==
+    # WIP (grouped, small groups): every wave owns a whole group (kpg ==
     # wave_k, cpg == wave_c), so a block covers n_waves consecutive groups,
     # whose dY / X channels are one contiguous run each.
     gpack: bool = False
-    # Atomic tiles: block ``split`` stores (no atomics) its fp32 tile
+    # WIP (atomic tiles): block ``split`` stores (no atomics) its fp32 tile
     # into slab ``split`` of a ``[n_splits][dW]`` scratch, which the slab fold
     # (WgradSlabFoldSpec) sums into the 16-bit dW: the call is this launch and
     # the fold, with no zero-fill and no cast.
     slab: bool = False
-    # L64: each segment addresses dY / X through descriptors rebased
+    # WIP (L64): each segment addresses dY / X through descriptors rebased
     # (64-bit) to its first image, so one launch covers a batch whose
     # operands pass the 2^31-byte buffer range (A_bytes / B_bytes unused).
     l64: bool = False
@@ -329,15 +330,15 @@ def is_valid_wgrad_tiled_spec(spec: DirectWgradTiledSpec, arch: str = "gfx950"):
         return False, f"unsupported dtype {p.dtype!r}"
     if p.stride != 1:
         return False, f"stride-1 algorithm (got stride={p.stride})"
-    if target.wave_size != 64 or not target.memory.has_ds_read_tr:
-        return False, f"needs wave64 + ds_read_b64_tr_b16 (absent on {arch})"
-    if target.async_lds_max_dwords < 4:
-        return False, f"needs 16-byte buffer_load_lds (absent on {arch})"
-    ab = "bf16" if p.dtype == "bf16" else "f16"
-    if not target.mma.has_shape(
-        a_dtype=ab, b_dtype=ab, c_dtype="fp32", m=16, n=16, k=32
-    ):
-        return False, f"missing mfma_f32_16x16x32_{ab} on {arch}"
+    why = direct_lds_dma_mfma_caps_reason(
+        target,
+        arch,
+        family="wgrad_tiled",
+        bf16=p.dtype == "bf16",
+        needs_ds_read_tr=True,
+    )
+    if why is not None:
+        return False, why
     if spec.wave_k16 not in (1, 2, 4) or spec.wave_c16 not in (1, 2, 4):
         return False, "wave_k16 / wave_c16 must be 1, 2 or 4"
     for n, v in (("waves_k", spec.waves_k), ("waves_c", spec.waves_c)):
@@ -1118,15 +1119,11 @@ def build_direct_wgrad_tiled(
 
     def _emit(ptr, off, val, ok):
         """``_put`` under ``ok``; pk16: even lanes add (own, odd neighbour's)
-        as one packed pair (c even, cpg % 8 == 0: the pair shares ``ok``).
-        ``val`` may be a thunk, built inside the guard where no lane needs it
-        outside (the pk16 swap needs it before)."""
+        as one packed pair (c even, cpg % 8 == 0: the pair shares ``ok``)."""
         if not spec.pk16:
             with b.scf_if(ok):
-                _put(ptr, off, val() if callable(val) else val)
+                _put(ptr, off, val)
             return
-        if callable(val):
-            val = val()
         from rocke.helpers.io import pack_f32_to
 
         nb = b.warp_shuffle_xor_dpp(val, 1)
@@ -1275,7 +1272,7 @@ def build_direct_wgrad_tiled(
                                     b.add(b.mul(k_glb, k_stride), c_in),
                                     b.mul(ci(tap), rs_stride),
                                 )
-                                _emit(D_ptr, off, partial(b.vec_extract, tot, slot), ok)
+                                _emit(D_ptr, off, b.vec_extract(tot, slot), ok)
         return b.kernel
     for ni in range(WC16):
         c_in = b.add(c_lane0, ci(ni * _ATOM))
@@ -1295,7 +1292,7 @@ def build_direct_wgrad_tiled(
 
 
 # ---------------------------------------------------------------------------
-# Slab fold: dW[e] = sum_split ws[split][e] (the ``slab`` epilogue's reduce)
+# WIP slab fold: dW[e] = sum_split ws[split][e] (the ``slab`` epilogue's reduce)
 # ---------------------------------------------------------------------------
 
 _FOLD_THREADS = 256
@@ -1310,9 +1307,9 @@ class WgradSlabFoldSpec:
     A block owns ``4 * 256 / slices`` consecutive dW elements: its threads are
     ``slices`` slices of quads, each slice loads every ``slices``-th slab as
     16-byte vectors through a buffer descriptor (an index past the last slab
-    loads out of range, i.e. 0), and the slices meet in LDS. ``parts`` and
-    ``n`` are kernargs; ``n`` must be a multiple of 4 (the one-slice store
-    guards a quad by its first element; the plan refuses other counts).
+    loads out of range, i.e. 0), and the slices meet in LDS. Shape-generic: ``parts`` and ``n`` are
+    kernargs; ``n`` must be a multiple of 4 (the one-slice store guards a quad
+    by its first element; the plan refuses other counts).
     """
 
     out: str = "fp16"
@@ -1338,6 +1335,29 @@ class WgradSlabFoldSpec:
 
 # Kernargs after the A/D pointers and byte sizes, in order.
 WGRAD_SLAB_FOLD_ARGS = ("parts", "n_elems")
+
+
+def check_wgrad_slab_fold_launch(
+    n_splits: int, parts: int, n_elems: int, a_bytes: int
+) -> None:
+    """Refuse a slab fold that does not read exactly the slabs the tiled wgrad
+    launch wrote, where the two launches are planned together.
+
+    Nothing on the device ties the fold's ``parts`` / ``A_bytes`` kernargs to
+    the wgrad grid: a smaller ``parts`` drops slabs, a larger one adds stale
+    scratch (or zeros past ``A_bytes``), and either gives a wrong dW without a
+    fault. ``n_splits`` is the wgrad spec's ``n_splits()``.
+    """
+    if parts != n_splits:
+        raise ValueError(
+            f"slab fold: parts={parts}, but the wgrad launch writes {n_splits} slabs"
+        )
+    need = 4 * parts * n_elems
+    if a_bytes < need:
+        raise ValueError(
+            f"slab fold: A_bytes={a_bytes} < {need}, the {parts} fp32 slabs of "
+            f"{n_elems} elements"
+        )
 
 
 def wgrad_slab_fold_signature(spec: WgradSlabFoldSpec) -> list:

@@ -14,11 +14,11 @@ from rocisa.enum import CacheScope, NonVolatile, TemporalHint
 
 from tensilelite.Common.DataType import DataType
 from tensilelite.Common.GlobalParameters import defaultSolution
-from tensilelite.Common.ValidParameters import validParameters
+from tensilelite.Common.ValidParameters import checkParametersAreValid, validParameters
 from tensilelite.Components.GlobalWriteBatch import GlobalWriteBatchWriter
 from tensilelite.Components.TDMStoreInst import DS_OFFSET_MAX, hasEpilogueSideEffects, \
-  TDM_TILE_DIM_MAX, storesFinalD, tdmStoreBlocks, tdmStoreSinglePath, tdmStoreLdsBytes, tdmStoreLdsSplit, tdmStoreModifiers, \
-  tdmStoreRejectReason, tdmStoreVectorRejectReason
+  TDM_TILE_DIM_MAX, storesFinalD, tdmStoreBlocks, tdmStoreSinglePath, tdmStoreLdsBytes, tdmStoreLdsPads, tdmStoreLdsSplit, \
+  tdmStoreModifiers, tdmStorePitch, tdmStoreRejectReason, tdmStoreVectorRejectReason
 from tensilelite.SolutionStructs.Naming import getKernelNameMin
 
 from emit_test_helpers import assert_every_vector_preload_barriers, emit_asm
@@ -76,6 +76,7 @@ def _state(**overrides):
     "_VectorStore": 1,
     "StoreVectorWidth": 8,
     "VectorWidthA": 1,
+    "VectorWidthB": 8,
     "AdaptiveGemm": 0,
     "LocalSplitU": 1,
     "PackedC0IndicesX": [0],
@@ -204,6 +205,8 @@ _ZGEMM_STATE = {"DestDataType": DataType("z"), "ComputeDataType": DataType("z"),
   ({"MacroTile0": TDM_TILE_DIM_MAX + 1}, _TILE),
   (dict(_ZGEMM_STATE, MacroTile0=TDM_TILE_DIM_MAX // 2 + 1), _TILE),
   ({"MacroTile1": 4 * TDM_TILE_DIM_MAX + 1}, _TILE),
+  ({"_TDMStoreLdsPad": 2, "MacroTile0": TDM_TILE_DIM_MAX - 1}, _TILE),
+  (dict(_ZGEMM_STATE, _TDMStoreLdsPad=1, MacroTile0=TDM_TILE_DIM_MAX // 2), _TILE),
 ])
 def test_rejects_unsupported(overrides, reason):
   assert tdmStoreRejectReason(_state(**overrides)) == reason
@@ -252,6 +255,109 @@ def test_accepts_the_largest_tile_the_descriptor_holds(overrides):
   """tile_dim0 holds MacroTile0 in data_size units, two per complex double element, and tile_dim1 the columns of a
   wave, MacroTile1 over the four waves rounded up: up to 0xFFFF each."""
   assert tdmStoreRejectReason(_state(**overrides)) is None
+
+
+@pytest.mark.parametrize("overrides", [
+  {"_TDMStoreLdsPad": 16, "MacroTile0": TDM_TILE_DIM_MAX - 16},
+  dict(_ZGEMM_STATE, _TDMStoreLdsPad=1, MacroTile0=TDM_TILE_DIM_MAX // 2 - 1),
+], ids=["largest_tile", "largest_tile_complex_double"])
+def test_accepts_the_largest_padded_tile_the_descriptor_holds(overrides):
+  """The pad Solution derives adds its elements to tile_dim0, which still fits 16 bits at the largest padded tile, in
+  data_size units, two per complex double element."""
+  assert tdmStoreRejectReason(_state(**overrides)) is None
+
+
+@pytest.mark.parametrize("dest, pads", [
+  ("b", [4, 2, 0]), ("h", [4, 2, 0]), ("s", [2, 1, 0]), ("i", [2, 1, 0]), ("f8", [8, 4, 0]), ("i8", [8, 4, 0]),
+  ("d", [1, 0]), ("c", [1, 0]), ("z", [1, 0]),
+])
+def test_pad_is_8_bytes_per_column_without_source_swap(dest, pads):
+  """Without SourceSwap the staged tile's columns get 8 bytes, or one element of 8 bytes or more, then 4 bytes and 0
+  while the padded tile does not fit the LDS; every pad is a whole number of DWORDs."""
+  bpe = int(DataType(dest).numBytes())
+  assert tdmStoreLdsPads(_state(DestDataType=DataType(dest), SourceSwap=False)) == pads
+  assert pads[0] * bpe == max(8, bpe) and all(pad * bpe % 4 == 0 for pad in pads)
+
+
+def test_pad_is_0_with_source_swap_or_without_the_switch():
+  """With SourceSwap at a VectorWidthB of 8 a half-wave stages 32 contiguous bytes of one column, which no pitch moves
+  to other banks, and without TDMStoreInst there is no staged tile: neither gets a pad."""
+  assert tdmStoreLdsPads(_state(SourceSwap=True)) == [0]
+  assert tdmStoreLdsPads(_state(TDMStoreInst=False, SourceSwap=False)) == [0]
+  assert tdmStoreLdsPads(_state(TDMStoreInst=False, SourceSwap=True, StoreVectorWidth=1, VectorWidthB=1)) == [0]
+  assert tdmStoreRejectReason(_state(TDMStoreInst=False)) is None
+
+
+@pytest.mark.parametrize("vwb", [1, 3])
+@pytest.mark.parametrize("dest, svw, pads", [
+  ("b", 8, [8, 4, 2, 0]), ("h", 8, [8, 4, 2, 0]), ("s", 4, [4, 2, 1, 0]), ("i", 4, [4, 2, 1, 0]),
+  ("f8", 16, [16, 8, 4, 0]), ("i8", 16, [16, 8, 4, 0]), ("d", 2, [2, 1, 0]), ("c", 2, [2, 1, 0]), ("z", 1, [1, 0]),
+  ("b", 16, [8, 4, 2, 0]), ("s", 8, [4, 2, 1, 0]), ("d", 4, [2, 1, 0]),
+])
+def test_pad_is_16_bytes_per_column_at_an_odd_vector_width_b(dest, svw, pads, vwb):
+  """At an odd VectorWidthB neighbouring lanes of a staging store are an odd number of columns apart, so with 16-byte
+  stores per lane, one or, for a wider vector, several at the same lane spacing, 16 bytes per column, or whole elements
+  of 8 bytes or more, put them an odd multiple of 16 bytes apart; then 8 and 4 bytes and 0 while the padded tile does
+  not fit the LDS. Every pad is a whole number of DWORDs."""
+  bpe = int(DataType(dest).numBytes())
+  state = _state(DestDataType=DataType(dest), SourceSwap=False, StoreVectorWidth=svw, VectorWidthB=vwb)
+  assert svw * bpe >= 16 and tdmStoreLdsPads(state) == pads
+  assert pads[0] * bpe == max(16, bpe) and all(pad * bpe % 4 == 0 for pad in pads)
+
+
+@pytest.mark.parametrize("vwb", [1, 3])
+@pytest.mark.parametrize("dest, svw, pads", [
+  ("b", 1, [4, 2, 0]), ("b", 2, [4, 2, 0]), ("b", 4, [4, 2, 0]), ("s", 1, [2, 1, 0]), ("s", 2, [2, 1, 0]),
+  ("f8", 4, [8, 4, 0]), ("f8", 8, [8, 4, 0]), ("d", 1, [1, 0]),
+])
+def test_odd_vector_width_b_keeps_8_bytes_with_narrower_stores(dest, svw, pads, vwb):
+  """The 16 bytes need 16-byte staging stores: a narrower store, such as the 2-byte store of bf16 at StoreVectorWidth
+  1, keeps 8 bytes, or one element of 8 bytes or more, at an odd VectorWidthB too."""
+  bpe = int(DataType(dest).numBytes())
+  state = _state(DestDataType=DataType(dest), SourceSwap=False, StoreVectorWidth=svw, VectorWidthB=vwb)
+  assert svw * bpe < 16 and tdmStoreLdsPads(state) == pads
+  assert pads[0] * bpe == max(8, bpe)
+
+
+@pytest.mark.parametrize("vwb", [2, 4, 6, 8])
+def test_pad_stays_8_bytes_per_column_at_an_even_vector_width_b(vwb):
+  """At an even VectorWidthB the pad stays at 8 bytes per column, which keeps the 16-byte staging stores 8-byte
+  aligned; 4 bytes is only the fallback."""
+  assert tdmStoreLdsPads(_state(SourceSwap=False, VectorWidthB=vwb)) == [4, 2, 0]
+
+
+@pytest.mark.parametrize("overrides", [{"MacroTile0": 48, "DestDataType": DataType("f8"), "StoreVectorWidth": 16},
+                                       {"EnableMatrixInstruction": False}], ids=["pitch_16_mod_32", "valu"])
+def test_odd_vector_width_b_keeps_8_bytes_outside_its_layout(overrides):
+  """An odd VectorWidthB with one 16-byte store per lane takes 16 bytes only with the matrix-instruction layout and an
+  unpadded pitch of a multiple of 32 bytes, where 16 bytes put neighbouring lanes an odd multiple of 16 bytes apart;
+  otherwise the pad stays at 8 bytes."""
+  state = _state(SourceSwap=False, VectorWidthB=1, **overrides)
+  bpe = int(state["ProblemType"]["DestDataType"].numBytes())
+  assert tdmStoreLdsPads(state)[0] * bpe == 8
+
+
+@pytest.mark.parametrize("dest, svw, vwb", [
+  ("b", 1, 1), ("b", 1, 2), ("h", 1, 1), ("f8", 1, 1), ("f8", 2, 2), ("b", 1, 4), ("b", 1, 8), ("b", 2, 1), ("s", 1, 1),
+])
+def test_source_swap_pad_is_0_at_every_vector_width_b(dest, svw, vwb):
+  """With SourceSwap a staging store serializes at most two ways without a pad, so the staged tile gets none at any
+  VectorWidthB, also at a VectorWidthB of 1 or 2 with staged elements of at most 2 bytes, where 4 bytes per column
+  would move the second half-wave onto other banks."""
+  state = _state(DestDataType=DataType(dest), SourceSwap=True, StoreVectorWidth=svw, VectorWidthB=vwb)
+  assert tdmStoreLdsPads(state) == [0]
+
+
+def test_derived_pads_keep_tile_dim0_within_16_bits():
+  """A pad that would take tile_dim0 past 0xFFFF data_size units is left out, so the derived pad never makes
+  tdmStoreRejectReason reject a tile it accepts unpadded."""
+  assert tdmStoreLdsPads(_state(SourceSwap=False, MacroTile0=TDM_TILE_DIM_MAX - 3)) == [2, 0]
+  assert tdmStoreLdsPads(_state(SourceSwap=False, MacroTile0=TDM_TILE_DIM_MAX)) == [0]
+  assert tdmStoreLdsPads(_state(SourceSwap=False, MacroTile0=TDM_TILE_DIM_MAX // 2, **_ZGEMM_STATE)) == [0]
+  for mt0 in (TDM_TILE_DIM_MAX - 4, TDM_TILE_DIM_MAX - 3, TDM_TILE_DIM_MAX):
+    state = _state(SourceSwap=False, MacroTile0=mt0)
+    state["_TDMStoreLdsPad"] = tdmStoreLdsPads(state)[0]
+    assert tdmStoreRejectReason(state) is None, mt0
 
 
 def test_tdm_descriptor_refuses_a_tile_the_16_bit_field_cannot_hold():
@@ -435,6 +541,18 @@ def test_lds_bytes_cover_the_columns_of_every_wave():
   assert tdmStoreLdsBytes(state) == 128 * 81 * 2
 
 
+@pytest.mark.parametrize("pad, pitch", [(None, 256), (0, 256), (2, 258), (8, 264)])
+def test_pad_widens_the_pitch_and_the_lds_bytes_of_the_staged_tile(pad, pitch):
+  """The pad adds its elements to the pitch of the staged tile, so the tile takes pad more elements in each column of
+  every wave, the columns past MacroTile1 of the last wave included. A kernel without _TDMStoreLdsPad has none."""
+  state = {"TDMStoreInst": True, "MacroTile0": 256, "MacroTile1": 128, "NumThreads": 96,
+           "WavefrontSize": 32, "ProblemType": {"DestDataType": DataType("b")}}
+  if pad is not None:
+    state["_TDMStoreLdsPad"] = pad
+  assert tdmStorePitch(state) == pitch
+  assert tdmStoreLdsBytes(state) == pitch * 129 * 2
+
+
 def test_store_modifiers_follow_the_hints_of_d():
   """tensor_store_from_lds takes NonTemporalD, TemporalHintD and NonVolatileD as addStore decodes them.
 
@@ -489,6 +607,24 @@ def test_kernel_name_token_only_when_enabled():
   split, both = getKernelNameMin(split, False), getKernelNameMin(both, False)
   assert "_TDMS1_" in split and "TDMSI" not in split
   assert "_TDMS1_" in both and "_TDMSI%u_" % tdm in both
+
+
+def test_kernel_name_carries_no_pad():
+  """_TDMStoreLdsPad follows from parameters the kernel name already holds, as _TailFolding does, so a padded kernel
+  keeps the name of the unpadded one and the name has no pad token."""
+  plain, padded = _kernel(1), _kernel(1)
+  padded["_TDMStoreLdsPad"] = 4
+  plain, padded = getKernelNameMin(plain, False), getKernelNameMin(padded, False)
+  assert padded == plain and "TDMSLP" not in padded
+
+
+@pytest.mark.parametrize("name", ["TDMStoreLdsPad", "_TDMStoreLdsPad", "_TailFolding"])
+def test_the_pad_is_not_a_parameter(name):
+  """The pad is derived, as _TailFolding is: neither its former name nor the internal one is a parameter, so a config
+  that sets either is refused with an invalid parameter name."""
+  assert name not in validParameters and name not in defaultSolution
+  with pytest.raises(Exception, match="Invalid parameter name: %s" % name):
+    checkParametersAreValid((name, [4]), validParameters)
 
 
 def _params(gfx1250_iim, mi=None, **overrides):
@@ -751,12 +887,26 @@ def test_wide_vectors_split_into_16_byte_ds_ops(gp_gfx1250, gfx1250_iim, assembl
   tdm = 1
   sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=tdm, StoreVectorWidth=8, ProblemType={"DestDataType": "S"})
   assert sol.get("Valid"), capsys.readouterr().out
-  assert tdmStoreLdsBytes(sol) == sol["MacroTile0"] * sol["MacroTile1"] * 4
+  assert tdmStoreLdsBytes(sol) == tdmStorePitch(sol) * sol["MacroTile1"] * 4
   for beta, tag, op in (("0", "stage D element", "ds_store_b128"), ("1", "load C element", "ds_load_b128")):
     lines = [line for line in _tdmBlock(asm, beta, 8).splitlines() if tag in line]
     assert lines and {line.split()[0] for line in lines} == {op}, (beta, lines[:2])
     coords = Counter(re.search(r"%s \((\d+), (\d+)\)" % tag, line).groups() for line in lines)
     assert set(coords.values()) == {2}, (beta, lines[:4])
+
+
+def test_32_byte_vectors_take_16_bytes_at_an_odd_vector_width_b(gp_gfx1250, gfx1250_iim, assembler, capsys):
+  """fp32 D at StoreVectorWidth 8 stages each 32-byte vector as two 16-byte stores at the lane spacing of one, so at a
+  VectorWidthB of 1 the derived pad is 4 elements, 16 bytes per column, and every staging store is a ds_store_b128."""
+  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, SourceSwap=False, VectorWidthA=1, VectorWidthB=1,
+                       StoreVectorWidth=8, ProblemType={"DestDataType": "S"})
+  assert sol.get("Valid"), capsys.readouterr().out
+  assert sol["VectorWidthB"] == 1 and sol["StoreVectorWidth"] == 8 and sol["_TDMStoreLdsPad"] == 4
+  assert tdmStoreLdsBytes(sol) == tdmStorePitch(sol) * sol["MacroTile1"] * 4 and "TDMSLP" not in asm
+  lines = [line for line in _tdmBlock(asm, "0", 8).splitlines() if "stage D element" in line]
+  assert lines and {line.split()[0] for line in lines} == {"ds_store_b128"}, lines[:2]
+  coords = Counter(re.search(r"stage D element \((\d+), (\d+)\)", line).groups() for line in lines)
+  assert set(coords.values()) == {2}, lines[:4]
 
 
 _INT32 = {"DataType": "I8", "MacDataTypeA": "I8", "MacDataTypeB": "I8", "DestDataType": "I",
@@ -771,7 +921,7 @@ def test_int32_d_stages_4_byte_elements(gp_gfx1250, gfx1250_iim, assembler, caps
   sol, asm = _emit_asm(gfx1250_iim, assembler, mi=[16, 16, 64, 1, 1, 2, 2, 2, 2], TDMStoreInst=tdm,
                        StoreVectorWidth=1, ProblemType=_INT32)
   assert sol.get("Valid"), capsys.readouterr().out
-  assert tdmStoreLdsBytes(sol) == sol["MacroTile0"] * sol["MacroTile1"] * 4
+  assert tdmStoreLdsBytes(sol) == tdmStorePitch(sol) * sol["MacroTile1"] * 4
   assert "tensor_store_from_lds" in asm
   for tag, op in (("stage D element", "ds_store_b32"), ("load C element", "ds_load_b32")):
     assert {line.split()[0] for line in asm.splitlines() if tag in line} == {op}, tag
@@ -786,7 +936,7 @@ def test_one_byte_d_stages_with_ds_store_b8_at_vw1(gp_gfx1250, gfx1250_iim, asse
                        StoreVectorWidth=1, ProblemType={"DataType": "F8", "MacDataTypeA": "F8", "MacDataTypeB": "F8",
                                                        "DestDataType": "F8", "ComputeDataType": "S"})
   assert sol.get("Valid"), capsys.readouterr().out
-  assert tdmStoreLdsBytes(sol) == sol["MacroTile0"] * sol["MacroTile1"]
+  assert tdmStoreLdsBytes(sol) == tdmStorePitch(sol) * sol["MacroTile1"]
   assert "tensor_store_from_lds" in asm
   for tag, op in (("stage D element", "ds_store_b8"), ("load C element", "ds_load_u8")):
     assert {line.split()[0] for line in asm.splitlines() if tag in line} == {op}, tag
@@ -817,7 +967,7 @@ def test_eight_byte_d_stages_two_registers_per_element(gp_gfx1250, gfx1250_iim, 
   tdm = 1
   sol, asm = emit_asm(gfx1250_iim, assembler, _fp64_params(TDMStoreInst=tdm, StoreVectorWidth=1))
   assert sol.get("Valid"), capsys.readouterr().out
-  assert tdmStoreLdsBytes(sol) == sol["MacroTile0"] * sol["MacroTile1"] * 8
+  assert tdmStoreLdsBytes(sol) == tdmStorePitch(sol) * sol["MacroTile1"] * 8
   assert "tensor_store_from_lds" in asm
   for tag, op in (("stage D element", "ds_store_b64"), ("load C element", "ds_load_b64")):
     assert {line.split()[0] for line in asm.splitlines() if tag in line} == {op}, tag
@@ -835,15 +985,22 @@ def test_complex_double_descriptor_uses_8_byte_units(gp_gfx1250, gfx1250_iim, as
   """Complex double D on a VALU kernel: TDM data_size is at most 8 bytes, so every descriptor of D and C counts
   8-byte units, two per element, with data_size 3 and tensor_dim0, tile0 and the stride doubled. At store vector
   width 1 every D element is one ds_store_b128 of its four registers, ValuC + 4*sumIdx as addStore stores it, into a
-  staged tile of 16 bytes per element, and with beta != 0 every C element is read back with one ds_load_b128."""
+  staged tile of 16 bytes per element, and with beta != 0 every C element is read back with one ds_load_b128. The
+  derived pad of one element makes tile0 twice the padded pitch, and tensor_dim0 is clamped to MacroTile0 elements
+  before it is doubled."""
   tdm = 1
   sol, asm = emit_asm(gfx1250_iim, assembler, _fp64_params(TDMStoreInst=tdm, StoreVectorWidth=1, ProblemType=_ZGEMM))
   assert sol.get("Valid"), capsys.readouterr().out
-  assert tdmStoreLdsBytes(sol) == sol["MacroTile0"] * sol["MacroTile1"] * 16
+  pad = sol["_TDMStoreLdsPad"]
+  assert pad == 1
+  assert tdmStoreLdsBytes(sol) == (sol["MacroTile0"] + pad) * sol["MacroTile1"] * 16
   descriptors = asm.count("tensor_dim0 = SizeI - wg0*MT0")
   assert descriptors and set(re.findall(r"Set data_size to (\d+)", asm)) == {"3"}
-  assert re.findall(r"set tile0 to (\d+)", asm) == [str(2 * sol["MacroTile0"])] * descriptors
+  assert re.findall(r"set tile0 to (\d+)", asm) == [str(2 * (sol["MacroTile0"] + pad))] * descriptors
   assert asm.count("tensor_dim0 in 8-byte units") == descriptors
+  tags = "".join("c" if "pad rows lie outside the tensor" in line else "d" for line in asm.splitlines()
+                 if "pad rows lie outside the tensor" in line or "tensor_dim0 in 8-byte units" in line)
+  assert tags == ("cd" if pad else "d") * descriptors, tags
   assert asm.count("stride in data_size units") == descriptors
   for tag, op in (("stage D element", "ds_store_b128"), ("load C element", "ds_load_b128")):
     assert {line.split()[0] for line in asm.splitlines() if tag in line} == {op}, tag
@@ -1104,7 +1261,7 @@ def test_mt1_not_a_multiple_of_the_waves(gp_gfx1250, gfx1250_iim, assembler, cap
   waves = sol["NumThreads"] // sol["WavefrontSize"]
   assert sol["MacroTile1"] % waves
   columns = -(-sol["MacroTile1"] // waves)
-  assert tdmStoreLdsBytes(sol) == sol["MacroTile0"] * -(-sol["MacroTile1"] // columns) * columns * 2
+  assert tdmStoreLdsBytes(sol) == tdmStorePitch(sol) * -(-sol["MacroTile1"] // columns) * columns * 2
   assert sol["LdsNumBytes"] >= sol["_TDMStoreLdsOffset"] + tdmStoreLdsBytes(sol)
   blocks = len(re.findall(r"^label_TDMStore(?:LoadC)?Skip\w*:", asm, re.M))
   bounds = [line for line in asm.splitlines() if _code(line).startswith("s_min_u32") and "column bound" in line]
@@ -1381,11 +1538,9 @@ _MT128 = [16, 16, 32, 1, 1, 4, 4, 2, 2]
                                         (None, {"StreamK": 4}), (None, {"StreamK": 3, "ClusterDim": [2, 1]})],
                          ids=["sk3", "dp", "sk4", "sk3_cluster"])
 def test_flush_has_no_duplicate_persistent_barrier(gp_gfx1250, gfx1250_iim, assembler, capsys, mi, policy):
-  """With TDM loads the persistent tile handoff ends with a workgroup barrier before the next tile's work, so the
-  TDM flush adds none: from the end of every store section with a TDM store to the handoff barrier nothing writes
-  LDS. Without TDM
-  loads a StaticGrid StreamK 3 handoff has no barrier, and the flush keeps its own. The control is
-  MT128x128."""
+  """A multi-wave persistent tile handoff ends with a workgroup barrier before the next tile's work, so the TDM flush
+  adds none: from the end of every store section with a TDM store to the handoff barrier nothing writes LDS. The
+  control, MT128x128 without TDM loads, has no flush barrier either."""
   sol, asm = _emit_asm(gfx1250_iim, assembler, mi=mi, TDMStoreInst=True, TDMInst=3, **policy)
   assert sol.get("Valid"), capsys.readouterr().out
   assert _FLUSH_BARRIER not in asm and "tensor_store_from_lds " in asm
@@ -1401,17 +1556,14 @@ def test_flush_has_no_duplicate_persistent_barrier(gp_gfx1250, gfx1250_iim, asse
     assert not writes, (lines[end], writes[:2])
   csol, control = _emit_asm(gfx1250_iim, assembler, mi=_MT128, TDMStoreInst=True, TDMInst=0, StreamK=3)
   assert csol.get("Valid") and control, capsys.readouterr().out
-  assert _FLUSH_BARRIER in control
+  assert _FLUSH_BARRIER not in control
 
 
 @pytest.mark.parametrize("streamk", [4, 5], ids=["sk4", "sk5"])
 def test_queue_handoff_barrier_fences_the_flush(gp_gfx1250, gfx1250_iim, assembler, capsys, streamk):
-  """Without TDM loads, epilogue vectors or a cluster only the queue fences the tile handoff:
-  DynamicWorkQueue.closeLoop ends every tile with a workgroup barrier before its back-edge, and the next work
-  item is checked for exhaustion after it. From the end of every store section with a TDM store to that barrier
-  nothing writes LDS. A StreamK 4 kernel therefore has no flush barrier. A StreamK 5 kernel runs
-  StaticGrid.closeLoop, which has no queue barrier, on its static arm, so its flush keeps a barrier that the
-  dynamic arm branches around."""
+  """Without TDM loads, epilogue vectors or a cluster the multi-wave tile handoff still ends with a workgroup barrier
+  on every arm, including the static arm of a Hybrid kernel. From the end of every store section with a TDM store to
+  that barrier nothing writes LDS, so the flush adds no barrier."""
   sol, asm = _emit_asm(gfx1250_iim, assembler, mi=_MT128, TDMStoreInst=True, TDMInst=0, StreamK=streamk)
   assert sol.get("Valid"), capsys.readouterr().out
   assert "tensor_store_from_lds " in asm
@@ -1424,19 +1576,7 @@ def test_queue_handoff_barrier_fences_the_flush(gp_gfx1250, gfx1250_iim, assembl
     assert handoff is not None and "Sync before persistent re-entry" in lines[handoff], lines[end]
     writes = [code for code in map(_code, lines[end:handoff]) if code.startswith(("ds_store", "ds_write", "tensor_load_to_lds"))]
     assert not writes, (lines[end], writes[:2])
-  flushes = [i for i, line in enumerate(lines) if _FLUSH_BARRIER in line]
-  if streamk == 4:
-    assert not flushes
-    return
-  assert flushes
-  for flush in flushes:
-    branch = next(i for i in range(flush, -1, -1) if _code(lines[i]).startswith("s_cbranch_scc0"))
-    target = _code(lines[branch]).split()[1]
-    # WorkAssignmentMode 0 is the static arm, whose handoff has no barrier: scc0 skips the barrier on the other arm.
-    assert "TDMStoreFlushDynamicArm" in target, lines[branch]
-    assert re.fullmatch(r"s_cmp_eq_u32\s+s\[sgprWorkAssignmentMode\],\s*0", _code(lines[branch - 1])), \
-      lines[branch - 1:branch + 1]
-    assert any(_code(line) == target + ":" for line in lines[flush + 1:flush + 4]), target
+  assert not any(_FLUSH_BARRIER in line for line in lines)
 
 
 @pytest.mark.parametrize("policy", [{"StreamK": 3, "StreamKForceDPOnly": 1}, {"StreamK": 4}], ids=["dp", "sk4"])
@@ -1466,7 +1606,7 @@ def test_staged_tile_goes_after_the_epilogue_vectors(gp_gfx1250, gfx1250_iim, as
   sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, StreamK=streamk,
                        ProblemType={"UseBias": useBias, "UseScaleAlphaVec": useBias})
   assert sol.get("Valid"), capsys.readouterr().out
-  staged = sol["MacroTile0"] * sol["MacroTile1"] * 2
+  staged = tdmStorePitch(sol) * sol["MacroTile1"] * 2
   assert tdmStoreLdsBytes(sol) == staged
   assert sol["LdsOffsetBias"] == sol["LdsOffsetBiasNonGSU"] == sol["LdsOffsetBiasGSU"] == 0
   offset = sol["_TDMStoreLdsOffset"]
@@ -1548,6 +1688,148 @@ def test_store_vector_width_1_stores_one_tdm_block(gp_gfx1250, gfx1250_iim, asse
     assert lines[end + 1:end + 3] == ["label_GW_B%s_FD0_VW1_GSU1_%s:" % (beta, part) for part in ("Else", "Then")]
     direct = on[("GSU1", beta)]
     assert direct["then"] == direct["tdm"] == [1] and not direct["nonEdge"] and not direct["buffer"], (beta, direct)
+
+
+def _descriptorTile0(lines):
+  """tile0 of each D and C descriptor, in order: the "set tile0 to" that follows its "tensor_dim0 = SizeI - wg0*MT0".
+  The A and B descriptors of the TDM loads set their own tile0 without that line."""
+  tile0, pending = [], False
+  for line in lines:
+    if "tensor_dim0 = SizeI - wg0*MT0" in line:
+      pending = True
+    elif pending and "set tile0 to" in line:
+      tile0.append(int(re.search(r"set tile0 to (\d+)", line).group(1)))
+      pending = False
+  return tile0
+
+
+@pytest.mark.parametrize("policy", [{}, dict(_DATA_PARALLEL, mi=_MT128)], ids=["gsu1", "sk3"])
+def test_pad_lays_out_the_staged_tile_at_the_padded_pitch(gp_gfx1250, gfx1250_iim, assembler, capsys, policy):
+  """With the pad it derives a bf16 kernel stages D and reads C back at a pitch of MacroTile0 + pad elements: the
+  thread's base and every wave's LDS address at that pitch, every element below 64 KiB at DS offset
+  (column * pitch + row) * 2, every descriptor of D and C with tile0 the pitch and tensor_dim0 at most MT0, so that the
+  pad rows lie outside the tensor, and the staged tile pitch x MacroTile1 x 2 bytes in LDS, for MT256x256 at
+  GlobalSplitU 1 and MT128x128 with data-parallel StreamK 3."""
+  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, **policy)
+  assert sol.get("Valid"), capsys.readouterr().out
+  pad = sol["_TDMStoreLdsPad"]
+  assert pad > 0
+  pitch, bpe = sol["MacroTile0"] + pad, 2
+  assert tdmStoreLdsBytes(sol) == pitch * sol["MacroTile1"] * bpe
+  assert sol["LdsNumBytes"] >= sol["_TDMStoreLdsOffset"] + tdmStoreLdsBytes(sol)
+  lines = asm.splitlines()
+  setups = [_code(line) for line in lines if "* MT0 + pad" in line]
+  bases = [_code(line) for line in lines if "its LDS address" in line]
+  assert setups and all(int(code.rsplit(",", 1)[1], 0) == pitch for code in setups), setups[:2]
+  assert bases and all(int(code.rsplit(",", 1)[1], 0) == pitch * bpe for code in bases), bases[:2]
+  descriptors = asm.count("tensor_dim0 = SizeI - wg0*MT0")
+  assert descriptors and _descriptorTile0(lines) == [pitch] * descriptors
+  clamps = [_code(line) for line in lines if "pad rows lie outside the tensor" in line]
+  assert len(clamps) == descriptors, clamps[:2]
+  mt0 = sol["MacroTile0"]
+  assert all(re.match(r"s_min_u32 (s\[?\d+\]?), \1, (%u|%s)$" % (mt0, hex(mt0)), clamp) for clamp in clamps), clamps[:2]
+  checked = Counter()
+  for line in lines:
+    m = re.search(r"//.*(stage D|load C) element \((\d+), (\d+)\)", line)
+    if not m or not _code(line).startswith("ds_"):
+      continue
+    full = (int(m.group(3)) * pitch + int(m.group(2))) * bpe
+    if full + 16 <= DS_OFFSET_MAX:
+      offset = re.search(r"offset:(\d+)", _code(line))
+      assert (int(offset.group(1)) if offset else 0) == full, line
+      checked[m.group(1)] += 1
+  assert checked["stage D"] and checked["load C"], checked
+
+
+def test_pad_steps_the_compact_loop_store_by_the_padded_pitch(gp_gfx1250, gfx1250_iim, assembler, capsys,
+                                                             monkeypatch):
+  """In the CompactLoopStore loop the staged tile's base steps by each iteration's rows at the padded pitch: the same
+  kernel with its derived pad replaced by 0 (tdmStoreLdsPads patched to the 0 it ends with) steps by the same rows at
+  MT0, so step * MT0 == unpadded step * (MT0 + pad). VAddU32 is v_add_nc_u32 on gfx1250."""
+  import importlib
+  # The package re-exports the Solution class under the module's name, so the module comes from sys.modules.
+  solution = importlib.import_module("tensilelite.SolutionStructs.Solution")
+  steps = {}
+  for unpadded in (True, False):
+    with monkeypatch.context() as patch:
+      if unpadded:
+        patch.setattr(solution, "tdmStoreLdsPads", lambda state: [0])
+      sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, ProblemType=_AUX_E,
+                           **dict(_AUX_E_SOLUTION, CompactLoopStore=True))
+    assert sol.get("Valid") and sol["CompactLoopStore"], capsys.readouterr().out
+    code = [_code(line) for line in asm.splitlines() if "next iteration's rows of the staged tile" in line]
+    assert code, "no TDM block loops more than once"
+    found = [re.match(r"v_add(?:_nc)?_u32 \S+, (\w+), ", step) for step in code]
+    assert all(found), code[:2]
+    steps[sol["_TDMStoreLdsPad"]] = [int(m.group(1), 0) for m in found]
+  pad = max(steps)
+  assert sorted(steps) == [0, pad] and pad > 0, steps
+  mt0 = sol["MacroTile0"]
+  assert len(steps[pad]) == len(steps[0]), steps
+  assert all(s0 > 0 and s * mt0 == s0 * (mt0 + pad) for s, s0 in zip(steps[pad], steps[0])), steps
+  assert all(s % ((mt0 + pad) * 2) == 0 for s in steps[pad]), steps
+
+
+@pytest.mark.parametrize("swap", [True, False], ids=["source_swap", "stepped_down_to_0"])
+def test_no_pad_keeps_the_unpadded_tile(gp_gfx1250, gfx1250_iim, assembler, capsys, monkeypatch, swap):
+  """SourceSwap, whose derived pad is 0, and a kernel without SourceSwap whose pad steps down to 0 (tdmStoreLdsPads
+  patched to the 0 it ends with) keep the pitch at MacroTile0: tile0 MT0, no clamp of tensor_dim0 and the unpadded LDS
+  bytes."""
+  import importlib
+  solution = importlib.import_module("tensilelite.SolutionStructs.Solution")
+  if not swap:
+    monkeypatch.setattr(solution, "tdmStoreLdsPads", lambda state: [0])
+  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, SourceSwap=swap)
+  assert sol.get("Valid"), capsys.readouterr().out
+  assert sol["_TDMStoreLdsPad"] == 0
+  tile0 = _descriptorTile0(asm.splitlines())
+  assert tile0 and set(tile0) == {sol["MacroTile0"]}
+  assert "pad rows lie outside the tensor" not in asm and "* MT0 + pad" not in asm and "TDMSLP" not in asm
+  assert tdmStoreLdsBytes(sol) == sol["MacroTile0"] * sol["MacroTile1"] * 2
+
+
+def test_source_swap_0_derives_8_bytes_per_column(gp_gfx1250, gfx1250_iim, assembler, capsys):
+  """The bf16 kernel without SourceSwap derives a pad of 4 elements, 8 bytes per column, which the solution keeps:
+  every descriptor of D and C has tile0 MacroTile0 + 4 and clamps tensor_dim0 to MacroTile0, and the kernel name
+  carries no pad token."""
+  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True)
+  assert sol.get("Valid"), capsys.readouterr().out
+  assert sol["_TDMStoreLdsPad"] == 4 and tdmStorePitch(sol) == sol["MacroTile0"] + 4
+  tile0 = _descriptorTile0(asm.splitlines())
+  assert tile0 and set(tile0) == {sol["MacroTile0"] + 4}
+  assert asm.count("pad rows lie outside the tensor") == len(tile0)
+  assert "TDMSLP" not in asm
+
+
+@pytest.mark.parametrize("swap, vwb, svw, pad", [(False, 1, 8, 8), (False, 1, 4, 4), (False, 2, 8, 4), (False, 8, 8, 4),
+                                                 (True, 1, 1, 0), (True, 2, 1, 0), (True, 8, 1, 0)],
+                         ids=["source_swap_0_vwb1", "source_swap_0_vwb1_svw4", "source_swap_0_vwb2",
+                              "source_swap_0_vwb8", "source_swap_1_vwb1", "source_swap_1_vwb2", "source_swap_1_vwb8"])
+def test_vector_width_b_selects_the_derived_pad(gp_gfx1250, gfx1250_iim, assembler, capsys, swap, vwb, svw, pad):
+  """The bf16 kernel derives a pad of 8 elements, 16 bytes per column, without SourceSwap at a VectorWidthB of 1 and
+  StoreVectorWidth 8; at StoreVectorWidth 4 its 8-byte stores keep 4 elements, 8 bytes, as an even VectorWidthB does;
+  with SourceSwap it derives 0 at every VectorWidthB. Every descriptor of D and C has tile0 MacroTile0 + pad, and the
+  kernel name carries no pad token."""
+  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, SourceSwap=swap, VectorWidthA=1, VectorWidthB=vwb,
+                       StoreVectorWidth=svw)
+  assert sol.get("Valid"), capsys.readouterr().out
+  assert sol["VectorWidthB"] == vwb and sol["StoreVectorWidth"] == svw and sol["_TDMStoreLdsPad"] == pad
+  tile0 = _descriptorTile0(asm.splitlines())
+  assert tile0 and set(tile0) == {sol["MacroTile0"] + pad}
+  assert "TDMSLP" not in asm
+
+
+@pytest.mark.parametrize("maxLds, pad", [(264192, 2), (263168, 1), (262144, 0)])
+def test_pad_steps_down_while_the_padded_tile_does_not_fit_the_lds(gp_gfx1250, gfx1250_iim, assembler, capsys,
+                                                                   maxLds, pad):
+  """fp32 D at MT256x256 stages (256 + pad) x 256 x 4 bytes over the main-loop buffers, more than they take, and
+  derives the pads 2, 1 and 0. With MaxLDS below the tile of a pad the kernel takes the next pad instead of being
+  rejected, down to the unpadded tile."""
+  sol, asm = _emit_asm(gfx1250_iim, assembler, TDMStoreInst=True, StoreVectorWidth=8, MaxLDS=maxLds,
+                       ProblemType={"DestDataType": "S"})
+  assert sol.get("Valid"), capsys.readouterr().out
+  assert sol["_TDMStoreLdsPad"] == pad
+  assert tdmStoreLdsBytes(sol) == (sol["MacroTile0"] + pad) * sol["MacroTile1"] * 4 <= sol["LdsNumBytes"] <= maxLds
 
 
 def test_solution_checks_the_d_vectors_once_their_widths_are_final(gp_gfx1250, gfx1250_iim, assembler, capsys,
@@ -1982,3 +2264,637 @@ def test_one_wave_cluster_kernel_keeps_the_flush_barrier(gp_gfx1250, gfx1250_iim
   assert sol["NumThreads"] == sol["WavefrontSize"] and sol["ClusterBarrier"]
   flushes = [line for line in asm.splitlines() if _FLUSH_BARRIER in line]
   assert flushes and all(_code(line).startswith("s_barrier") for line in flushes), flushes
+
+
+# The LDS no-op atomic (AsmMemoryHelpers.ldsNoopAtomic): six lanes OR 0 into LDS dword 0 between DS stores and a tensor
+# access of LDS, and s_wait_dscnt 0 then completes it. On ISA 12.5 a TDMStoreInst kernel runs one before every
+# tensor_store_from_lds, one before the TDM load of C, one per wave ahead of its first tensor load of A, B or the
+# metadata, one at each persistent tile handoff ahead of the next tile's tensor loads, and one at each work-item mailbox
+# of a DynamicWorkQueue or Hybrid kernel; nothing else emits one.
+
+_SAVE_EXEC = re.compile(r"^s_mov_b32 (s\d+), exec_lo$")
+_DSCNT_0 = re.compile(r"^s_wait_dscnt 0(x0)?$")
+_NOOP_MI = [16, 16, 32, 1, 1, 4, 4, 2, 2]
+
+
+def _noopAtomics(lines):
+  """(index of every ds_or_b32, problems). Each must be a whole no-op atomic: exec saved to an SGPR after the last DS
+  store or tensor instruction before it, exactly six lanes, an address register and a data register set to 0 in
+  between, exec restored from that SGPR before the next DS store or tensor instruction, and s_wait_dscnt 0 before the
+  next tensor instruction."""
+  atomics, problems = [], []
+  for i, line in enumerate(lines):
+    if not line.startswith("ds_or_b32 "):
+      continue
+    atomics.append(i)
+    saves = [j for j in range(i) if _SAVE_EXEC.match(lines[j])]
+    if not saves:
+      problems.append("%u: no exec save" % i)
+      continue
+    between = lines[saves[-1]:i]
+    addr, data = (op.strip() for op in line[len("ds_or_b32 "):].split(",")[:2])
+    if any(prior.startswith(("ds_store", "tensor_")) for prior in between):
+      problems.append("%u: a DS store or tensor instruction inside the no-op atomic" % i)
+    if "s_mov_b32 exec_lo, 0x3f" not in between:
+      problems.append("%u: not exactly six lanes" % i)
+    if not any(prior.startswith("v_mov_b32 %s, " % addr) for prior in between):
+      problems.append("%u: address register not set" % i)
+    if not any(re.match(r"^v_mov_b32 %s, 0(x0)?$" % re.escape(data), prior) for prior in between):
+      problems.append("%u: data register not 0" % i)
+    after = next((j for j in range(i + 1, len(lines)) if lines[j].startswith(("ds_store", "tensor_"))), len(lines))
+    if "s_mov_b32 exec_lo, " + _SAVE_EXEC.match(lines[saves[-1]]).group(1) not in lines[i + 1:after]:
+      problems.append("%u: exec not restored before the next DS store or tensor instruction" % i)
+    tensor = next((j for j in range(i + 1, len(lines)) if lines[j].startswith("tensor_")), len(lines))
+    if not any(_DSCNT_0.match(later) for later in lines[i + 1:tensor]):
+      problems.append("%u: no s_wait_dscnt 0 before the next tensor instruction" % i)
+  return atomics, problems
+
+
+def _ordersDword0(lines, atomic):
+  """Whether the address register of the ds_or_b32 at index atomic was last set to 0 before it."""
+  addr = lines[atomic][len("ds_or_b32 "):].split(",")[0].strip()
+  sets = [line.split(",", 1)[1].strip() for line in lines[:atomic] if line.startswith("v_mov_b32 %s, " % addr)]
+  return bool(sets) and re.fullmatch(r"0x[0-9a-fA-F]+|\d+", sets[-1]) is not None and int(sets[-1], 0) == 0
+
+
+# Over the kernel's control flow a DS write is pending until a no-op atomic pushes it, and the push is complete only at
+# a later s_wait_dscnt 0: a plain wait does not complete a write that no atomic pushed.
+_TENSOR_ACCESS = ("tensor_load_to_lds ", "tensor_store_from_lds ")
+_DS_READS = ("ds_load", "ds_read", "ds_swizzle", "ds_permute", "ds_bpermute", "ds_nop", "ds_gws", "ds_param_load",
+             "ds_direct_load")
+_NOOP_OR = re.compile(r"^ds_or_b32 (v\S+), \1$")
+_LABEL_ADD = re.compile(r"^s_add_i32 (\S+), (label_\w+), ")
+
+
+def _sgprBase(reg):
+  """The first SGPR of an operand: s82 and s[82:83] give 82, s[sgprX:sgprX+1] gives sgprX."""
+  return re.sub(r"^s\[?", "", reg.strip()).split(":")[0].rstrip("]")
+
+
+def _longBranchTarget(lines, labels, i):
+  """The label of the long branch ending at the s_setpc_b64 of line i: s_getpc_b64 into the pair, s_add_i32 of the
+  label's offset into a temporary, then the temporary added into the pair (forward) or, after s_abs_i32, subtracted
+  from it (backward). None when the pair was not loaded so."""
+  pair = _sgprBase(lines[i][len("s_setpc_b64 "):])
+  for j in range(i - 1, max(-1, i - 7), -1):
+    m = _LABEL_ADD.match(lines[j])
+    if m:
+      into = re.compile(r"^s_(?:add|sub)_u32 (\S+), \1, %s$" % re.escape(m.group(1)))
+      hit = next((into.match(later) for later in lines[j + 1:i] if into.match(later)), None)
+      return labels[m.group(2)] if hit and _sgprBase(hit.group(1)) == pair else None
+  return None
+
+
+def _successors(lines):
+  """The control flow successors of each code line of a kernel: branches, long branches to their label, and the next
+  line otherwise. Any other computed jump fails, so the dataflow below never misses a path."""
+  labels = {line[:-1]: i for i, line in enumerate(lines) if line.endswith(":") and " " not in line}
+
+  def succ(i):
+    line = lines[i]
+    op = line.split()[0] if line else ""
+    if op == "s_endpgm":
+      return []
+    if op == "s_branch":
+      return [labels[line.split()[1]]]
+    if op.startswith("s_cbranch_"):
+      return [labels[line.split()[1]], i + 1]
+    if op in ("s_setpc_b64", "s_swappc_b64", "s_rfe_b64"):
+      target = _longBranchTarget(lines, labels, i) if op == "s_setpc_b64" else None
+      assert target is not None, "line %u: a computed jump that is not a long branch: %s" % (i, line)
+      return [target]
+    return [i + 1] if i + 1 < len(lines) else []
+  return succ
+
+
+def _dsWritesReachingTensorAccesses(lines):
+  """[(index of a tensor access of LDS, indices of the DS writes that reach it)]: the DS writes that reach the access
+  over the kernel's control flow (branches, the main loop and the persistent loop back-edges) without an LDS no-op
+  atomic and a later s_wait_dscnt 0 in between."""
+  succ = _successors(lines)
+  state, work, found = {0: (frozenset(), frozenset())}, [0], {}
+  while work:
+    i = work.pop()
+    pending, pushed = state[i]
+    line = lines[i]
+    if line.startswith(_TENSOR_ACCESS) and (pending or pushed):
+      found[i] = pending | pushed
+    if _NOOP_OR.match(line):
+      pending, pushed = frozenset(), pushed | pending
+    elif line.startswith("ds_") and not line.startswith(_DS_READS):
+      pending = pending | {i}
+    elif _DSCNT_0.match(line):
+      pushed = frozenset()
+    for nxt in succ(i):
+      old = state.get(nxt)
+      new = (pending, pushed) if old is None else (old[0] | pending, old[1] | pushed)
+      if new != old:
+        state[nxt] = new
+        work.append(nxt)
+  return sorted(found.items())
+
+
+def _handoffNoopAtomics(lines):
+  """The no-op atomics of the persistent tile handoff: inside the persistent loop, and followed by the loop start,
+  through the back-edge, before any tensor access of LDS."""
+  if "label_PersistentLoopStart:" not in lines:
+    return []
+  succ = _successors(lines)
+  start = lines.index("label_PersistentLoopStart:")
+  handoff = []
+  for atomic in (i for i, line in enumerate(lines) if i > start and line.startswith("ds_or_b32 ")):
+    seen, work, loops, tensor = {atomic}, [atomic], False, False
+    while work and not tensor:
+      for nxt in succ(work.pop()):
+        if nxt == start:
+          loops = True
+        elif nxt not in seen:
+          tensor = tensor or lines[nxt].startswith(_TENSOR_ACCESS)
+          seen.add(nxt)
+          work.append(nxt)
+    if loops and not tensor:
+      handoff.append(atomic)
+  return handoff
+
+
+def _storeNoopAtomicProblems(lines):
+  """What breaks the rule that each tensor_store_from_lds follows its own no-op atomic on LDS dword 0, with no DS store
+  after the no-op atomic and the staging wait and a barrier between it and the store. The staging wait completes the
+  no-op atomic too, so no other dscnt wait lies between it and the barrier."""
+  atomics, problems = _noopAtomics(lines)
+  stores = [i for i, line in enumerate(lines) if line.startswith("tensor_store_from_lds ")]
+  if not stores:
+    return problems + ["no tensor_store_from_lds"]
+  guards = []
+  for store in stores:
+    before = [a for a in atomics if a < store]
+    if not before:
+      problems.append("%u: no no-op atomic before the TDM store" % store)
+      continue
+    atomic = before[-1]
+    guards.append(atomic)
+    if any(line.startswith("ds_store") for line in lines[atomic:store]):
+      problems.append("%u: a DS store between the no-op atomic and the TDM store" % store)
+    if not _ordersDword0(lines, atomic):
+      problems.append("%u: the no-op atomic does not OR LDS dword 0" % store)
+    waits = [j for j in range(atomic + 1, store) if lines[j].startswith("s_wait_dscnt")]
+    if not waits or not any(line.startswith("s_barrier_wait") for line in lines[waits[0] + 1:store]):
+      problems.append("%u: no staging wait and barrier between the no-op atomic and the TDM store" % store)
+    barrier = next((j for j in range(atomic + 1, store) if lines[j].startswith("s_barrier_wait")), store)
+    if sum(bool(_DSCNT_0.match(line)) for line in lines[atomic + 1:barrier]) > 1:
+      problems.append("%u: a dscnt wait of the no-op atomic's own besides the staging wait" % store)
+  if len(set(guards)) != len(guards):
+    problems.append("TDM stores share a no-op atomic")
+  return problems
+
+
+def _cLoads(lines):
+  """The index of each TDM load of C: the tensor_load_to_lds right before a TDMStoreLoadCSkip label."""
+  return [i for i, line in enumerate(lines) if line.startswith("tensor_load_to_lds ")
+          and any(later.startswith("label_TDMStoreLoadCSkip") for later in lines[i + 1:i + 6])]
+
+
+def _cLoadNoopAtomicProblems(lines):
+  """What breaks the rule that each TDM load of C follows its own no-op atomic on LDS dword 0, with no DS store or
+  tensor instruction after it and a dscnt wait and a barrier between it and the load, and no second dscnt wait between
+  it and the barrier."""
+  atomics, problems = _noopAtomics(lines)
+  loads = _cLoads(lines)
+  if not loads:
+    return problems + ["no TDM load of C"]
+  guards = []
+  for load in loads:
+    before = [a for a in atomics if a < load]
+    if not before:
+      problems.append("%u: no no-op atomic before the TDM load of C" % load)
+      continue
+    atomic = before[-1]
+    guards.append(atomic)
+    if any(line.startswith(("ds_store", "tensor_")) for line in lines[atomic + 1:load]):
+      problems.append("%u: a DS store or tensor instruction between the no-op atomic and the TDM load of C" % load)
+    if not _ordersDword0(lines, atomic):
+      problems.append("%u: the no-op atomic does not OR LDS dword 0" % load)
+    waits = [j for j in range(atomic + 1, load) if _DSCNT_0.match(lines[j])]
+    if not waits or not any(line.startswith("s_barrier_wait") for line in lines[waits[0] + 1:load]):
+      problems.append("%u: no dscnt wait and barrier between the no-op atomic and the TDM load of C" % load)
+    barrier = next((j for j in range(atomic + 1, load) if lines[j].startswith("s_barrier_wait")), load)
+    if sum(bool(_DSCNT_0.match(line)) for line in lines[atomic + 1:barrier]) > 1:
+      problems.append("%u: more than one dscnt wait between the no-op atomic and the barrier" % load)
+  if len(set(guards)) != len(guards):
+    problems.append("TDM loads of C share a no-op atomic")
+  return problems
+
+
+def _strayNoopAtomics(lines):
+  """The ds_or_b32 lines of a kernel without a work-item mailbox that are none of TDMStoreInst's placements: the last
+  one before each tensor_store_from_lds, the last one before each TDM load of C, the wave-start one and the
+  tile-handoff one."""
+  atomics = [i for i, line in enumerate(lines) if line.startswith("ds_or_b32 ")]
+  guarded = [i for i, line in enumerate(lines) if line.startswith("tensor_store_from_lds ")] + _cLoads(lines)
+  known = {max(a for a in atomics if a < g) for g in guarded if any(a < g for a in atomics)}
+  known.update(_waveStartNoopAtomics(lines))
+  known.update(_handoffNoopAtomics(lines))
+  return [a for a in atomics if a not in known]
+
+
+@pytest.mark.parametrize("persistent", [False, True], ids=["one_tile", "data_parallel"])
+@pytest.mark.parametrize("tdmInst", [3, 0], ids=["tdm_loads", "buffer_loads"])
+def test_noop_atomic_precedes_every_tdm_store(gp_gfx1250, gfx1250_iim, assembler, capsys, tdmInst, persistent):
+  """Each tensor_store_from_lds follows its own no-op atomic on LDS dword 0, after the last staging ds_store and before
+  the staging wait and the barrier, with TDM loads or buffer loads, in one-tile and persistent kernels."""
+  sol, asm = _emit_asm(gfx1250_iim, assembler, mi=_NOOP_MI, TDMStoreInst=True, TDMInst=tdmInst,
+                       **(_DATA_PARALLEL if persistent else {}))
+  assert sol.get("Valid"), capsys.readouterr().out
+  problems = _storeNoopAtomicProblems([_code(line) for line in asm.splitlines()])
+  assert not problems, problems
+
+
+@pytest.mark.parametrize("persistent", [False, True], ids=["one_tile", "data_parallel"])
+@pytest.mark.parametrize("tdmInst", [0, 3], ids=["buffer_loads", "tdm_loads"])
+def test_noop_atomic_precedes_every_tdm_c_load(gp_gfx1250, gfx1250_iim, assembler, capsys, tdmInst, persistent):
+  """Each TDM load of C follows its own no-op atomic on LDS dword 0, then the dscnt wait and the barrier of the TDM
+  block's setup: with a main loop that writes LDS with DS stores (buffer loads) and with TDM loads, in one-tile and
+  persistent kernels."""
+  sol, asm = _emit_asm(gfx1250_iim, assembler, mi=_NOOP_MI, TDMStoreInst=True, TDMInst=tdmInst,
+                       **(_DATA_PARALLEL if persistent else {}))
+  assert sol.get("Valid"), capsys.readouterr().out
+  problems = _cLoadNoopAtomicProblems([_code(line) for line in asm.splitlines()])
+  assert not problems, problems
+
+
+@pytest.mark.parametrize("persistent", [False, True], ids=["one_tile", "data_parallel"])
+@pytest.mark.parametrize("tdmInst, tdmStore", [(3, True), (0, True), (3, False), (0, False)],
+                         ids=["tdm_loads_tdm_store", "buffer_loads_tdm_store", "tdm_loads", "buffer_loads"])
+def test_noop_atomics_only_in_tdm_store_inst(gp_gfx1250, gfx1250_iim, assembler, capsys, tdmInst, tdmStore,
+                                             persistent):
+  """Only TDMStoreInst emits the LDS no-op atomic: with it every ds_or_b32 is one of its placements, the tile-handoff
+  one only in a persistent kernel with tensor loads, and without it the kernel has no ds_or_b32, with TDM loads or
+  buffer loads, in one-tile and persistent kernels."""
+  sol, asm = _emit_asm(gfx1250_iim, assembler, mi=_NOOP_MI, TDMStoreInst=tdmStore, TDMInst=tdmInst,
+                       **(_DATA_PARALLEL if persistent else {}))
+  assert sol.get("Valid"), capsys.readouterr().out
+  lines = [_code(line) for line in asm.splitlines()]
+  if tdmStore:
+    assert not _strayNoopAtomics(lines), _strayNoopAtomics(lines)
+    assert bool(_handoffNoopAtomics(lines)) == (persistent and tdmInst == 3)
+  else:
+    assert not any(line.startswith("ds_or_b32 ") for line in lines)
+
+
+def test_noop_atomic_fences_only_where_stinkytofu_schedules(gfx1250_iim):
+  """The scheduling fences around the no-op atomic go only into a kernel StinkyTofu reschedules, the only pipeline that
+  consumes them; elsewhere the six instructions keep their emitted order and no fence reaches the assembler."""
+  from rocisa import rocIsa
+  from rocisa_test_state import preserve_rocisa_kernel_state
+  from tensilelite.AsmMemoryHelpers import ldsNoopAtomic, stinkyTofuSchedules
+  assert stinkyTofuSchedules({"_StinkyTofuOptLevel": 0}) and not stinkyTofuSchedules({"_StinkyTofuOptLevel": None})
+  assert not stinkyTofuSchedules({}) and not stinkyTofuSchedules({"_StinkyTofuOptLevel": 0, "UseSubtileImpl": True})
+  # The exec register is spelled for rocisa's active kernel, which an earlier test may have left at any target.
+  with preserve_rocisa_kernel_state():
+    rocIsa.getInstance().setKernel((12, 5, 0), 32)
+    text = {fences: str(ldsNoopAtomic(4, 4, 6, 32, 0, [0], "test", fences)) for fences in (False, True)}
+  assert text[True].count("scheduling_fence") == 4 and "scheduling_fence" not in text[False]
+  for fences in (False, True):
+    lines = [_code(line) for line in text[fences].splitlines() if _code(line) and _code(line) != "scheduling_fence"]
+    assert lines == ["s_mov_b32 s6, exec_lo", "v_mov_b32 v4, 0x0", "s_mov_b32 exec_lo, 0x3f", "ds_or_b32 v4, v4",
+                     "s_mov_b32 exec_lo, s6"], lines
+
+
+def test_noop_atomic_checks_fail_on_mutations(gp_gfx1250, gfx1250_iim, assembler, capsys, monkeypatch):
+  """Mutation controls for the store-side, load-of-C and placement tests: their checks fail when the store-side or
+  load-of-C no-op atomic is dropped, when a no-op atomic moves past the TDM store or the TDM load of C it orders, gets a
+  dscnt wait of its own besides the one ahead of the barrier or ORs another dword than 0, and when a ds_or_b32 appears
+  outside TDMStoreInst's placements."""
+  import tensilelite.Components.TDMStoreInst as tdmStoreInst
+  from rocisa.code import Module
+
+  def emit():
+    sol, asm = _emit_asm(gfx1250_iim, assembler, mi=_NOOP_MI, TDMStoreInst=True, TDMInst=3, **_DATA_PARALLEL)
+    assert sol.get("Valid"), capsys.readouterr().out
+    return [_code(line) for line in asm.splitlines()]
+
+  lines = emit()
+  assert not _storeNoopAtomicProblems(lines) and not _cLoadNoopAtomicProblems(lines)
+  assert not _strayNoopAtomics(lines)
+  for guarded, check in ((next(i for i, line in enumerate(lines) if line.startswith("tensor_store_from_lds ")),
+                          _storeNoopAtomicProblems), (_cLoads(lines)[0], _cLoadNoopAtomicProblems)):
+    atomic = max(i for i in range(guarded) if lines[i].startswith("ds_or_b32 "))
+    assert check(lines[:atomic] + lines[atomic + 1:guarded + 1] + [lines[atomic]] + lines[guarded + 1:])
+    assert check(lines[:atomic + 1] + ["s_wait_dscnt 0x0"] + lines[atomic + 1:])
+    addr = lines[atomic][len("ds_or_b32 "):].split(",")[0].strip()
+    assert check(lines[:atomic] + ["v_mov_b32 %s, 0x100" % addr] + lines[atomic:])
+  first = next(i for i, line in enumerate(lines) if line.startswith("ds_or_b32 "))
+  store = next(i for i, line in enumerate(lines) if line.startswith("tensor_store_from_lds "))
+  staged = max(i for i in range(store) if lines[i].startswith("ds_store"))
+  assert _strayNoopAtomics(lines[:staged] + [lines[first]] + lines[staged:])
+
+  for name, check in (("_storeNoopAtomic", _storeNoopAtomicProblems), ("_cLoadNoopAtomic", _cLoadNoopAtomicProblems)):
+    monkeypatch.setattr(tdmStoreInst, name, lambda *args, **kwargs: Module("dropped"))
+    assert check(emit()), name
+    monkeypatch.undo()
+
+
+def _waveStartNoopAtomics(lines):
+  """The no-op atomics ahead of the first tensor_load_to_lds that is not a TDM load of C."""
+  cLoads = set(_cLoads(lines))
+  first = next((i for i, line in enumerate(lines) if line.startswith("tensor_load_to_lds ") and i not in cLoads), None)
+  return [] if first is None else [i for i in range(first) if lines[i].startswith("ds_or_b32 ")]
+
+
+def _waveStartProblems(lines, expected, persistent):
+  """What breaks the rule for the wave-start no-op atomic: expected, exactly one whole no-op atomic on LDS dword 0
+  ahead of the first tensor load of A, B or the metadata, and of the persistent loop in a persistent kernel; not
+  expected, none there."""
+  atomics, problems = _noopAtomics(lines)
+  start = _waveStartNoopAtomics(lines)
+  if not expected:
+    return problems + (["no-op atomics at the wave start: %s" % start] if start else [])
+  if len(start) != 1:
+    return problems + ["%u no-op atomics at the wave start" % len(start)]
+  if persistent and start[0] > lines.index("label_PersistentLoopStart:"):
+    problems.append("the wave-start no-op atomic is inside the persistent loop")
+  if not _ordersDword0(lines, start[0]):
+    problems.append("the wave-start no-op atomic does not OR LDS dword 0")
+  return problems
+
+
+@pytest.mark.parametrize("persistent", [False, True], ids=["one_tile", "data_parallel"])
+@pytest.mark.parametrize("tdmInst, tdmStore", [(3, True), (0, True), (3, False), (0, False)],
+                         ids=["tdm_loads_tdm_store", "buffer_loads_tdm_store", "tdm_loads", "buffer_loads"])
+def test_wave_start_noop_atomic(gp_gfx1250, gfx1250_iim, assembler, capsys, tdmInst, tdmStore, persistent):
+  """In a TDMStoreInst kernel that loads A or B with tensor loads, each wave runs one no-op atomic on LDS dword 0 ahead
+  of its first tensor load, outside the persistent loop; without TDMStoreInst, or with buffer loads, none."""
+  sol, asm = _emit_asm(gfx1250_iim, assembler, mi=_NOOP_MI, TDMStoreInst=tdmStore, TDMInst=tdmInst,
+                       **(_DATA_PARALLEL if persistent else {}))
+  assert sol.get("Valid"), capsys.readouterr().out
+  problems = _waveStartProblems([_code(line) for line in asm.splitlines()], tdmStore and tdmInst == 3, persistent)
+  assert not problems, problems
+
+
+def test_wave_start_checks_fail_on_mutations(gp_gfx1250, gfx1250_iim, assembler, capsys, monkeypatch):
+  """Mutation controls for test_wave_start_noop_atomic: its check fails when the wave-start no-op atomic is dropped or
+  loses its wait, and when a kernel without TDMStoreInst gets one."""
+  import tensilelite.KernelWriter as kernelWriter
+  from rocisa.code import Module
+
+  def emit(tdmStore):
+    sol, asm = _emit_asm(gfx1250_iim, assembler, mi=_NOOP_MI, TDMStoreInst=tdmStore, TDMInst=3, **_DATA_PARALLEL)
+    assert sol.get("Valid"), capsys.readouterr().out
+    return [_code(line) for line in asm.splitlines()]
+
+  lines = emit(True)
+  assert not _waveStartProblems(lines, True, True)
+  start = _waveStartNoopAtomics(lines)[0]
+  first = next(i for i in range(start, len(lines)) if lines[i].startswith("tensor_load_to_lds "))
+  assert _waveStartProblems(lines[:start] + lines[start + 1:], True, True)
+  assert _waveStartProblems([line for i, line in enumerate(lines) if not (start < i < first and _DSCNT_0.match(line))],
+                            True, True)
+  monkeypatch.setattr(kernelWriter, "tensorLoadNoopAtomic", lambda *args, **kwargs: Module("dropped"))
+  assert _waveStartProblems(emit(True), True, True)
+  monkeypatch.undo()
+  monkeypatch.setattr(kernelWriter, "isTensorLoadNoopAtomic", lambda kernel: True)
+  assert _waveStartProblems(emit(False), False, True)
+
+
+_DYNAMIC = {"StreamK": 4}
+_HYBRID = {"StreamK": 5}
+
+
+def _fetchMailboxes(raw):
+  """[(index of the mailbox ds_store, index of its publish barrier)] of the mailboxes of work items popped from the
+  queue, found from the v_mov of the work item index ahead of the mailbox ds_store."""
+  lines = [_code(line) for line in raw]
+  boxes = []
+  for i, line in enumerate(raw):
+    if "Move work item index to vgpr" not in line:
+      continue
+    store = next((j for j in range(i + 1, len(lines)) if lines[j].startswith("ds_store_b32 ")), None)
+    barrier = next((j for j in range(store + 1, len(lines)) if lines[j].startswith("s_barrier_signal")), None) \
+      if store is not None else None
+    if barrier is not None:
+      boxes.append((store, barrier))
+  return boxes
+
+
+def _mailboxNoopAtomicProblems(raw, expected):
+  """What breaks the rule for the work-item mailboxes of a queue-based kernel with tensor loads: expected, at each
+  mailbox of a popped work item one whole no-op atomic between the mailbox ds_store and the publish barrier, with
+  s_wait_dscnt 0 before the barrier and none between the store and the no-op atomic, so one wait completes both, and
+  every other ds_or_b32 at one of TDMStoreInst's placements; not expected, none at any such mailbox."""
+  lines = [_code(line) for line in raw]
+  atomics, problems = _noopAtomics(lines)
+  boxes = _fetchMailboxes(raw)
+  if not boxes:
+    problems.append("no mailbox of a popped work item")
+  inBoxes = set()
+  for store, publish in boxes:
+    inside = [a for a in atomics if store < a < publish]
+    inBoxes.update(inside)
+    if not expected:
+      if inside:
+        problems.append("%u: a no-op atomic at the mailbox" % publish)
+    elif len(inside) != 1:
+      problems.append("%u: %u no-op atomics between the mailbox store and the publish barrier" % (publish, len(inside)))
+    elif not any(_DSCNT_0.match(line) for line in lines[inside[0] + 1:publish]):
+      problems.append("%u: no s_wait_dscnt 0 between the no-op atomic and the publish barrier" % publish)
+    elif any(_DSCNT_0.match(line) for line in lines[store + 1:inside[0]]):
+      problems.append("%u: a dscnt wait between the mailbox store and the no-op atomic" % publish)
+  stray = [a for a in _strayNoopAtomics(lines) if a not in inBoxes]
+  if stray:
+    problems.append("no-op atomics outside the placements: %s" % stray)
+  return problems
+
+
+@pytest.mark.parametrize("tdmStore", [True, False], ids=["tdm_store", "no_tdm_store"])
+@pytest.mark.parametrize("assignment, workAssignment", [(_DYNAMIC, "DynamicWorkQueue"), (_HYBRID, "Hybrid")],
+                         ids=["dynamic", "hybrid"])
+def test_mailbox_noop_atomic(gp_gfx1250, gfx1250_iim, assembler, capsys, assignment, workAssignment, tdmStore):
+  """Each work-item mailbox of a DynamicWorkQueue or Hybrid TDMStoreInst kernel with tensor loads runs one no-op atomic
+  per wave between the mailbox ds_store and the publish barrier, ahead of the tile's tensor loads; without
+  TDMStoreInst, none."""
+  sol, asm = _emit_asm(gfx1250_iim, assembler, mi=_NOOP_MI, TDMStoreInst=tdmStore, TDMInst=3, **assignment)
+  assert sol.get("Valid"), capsys.readouterr().out
+  assert sol["WorkAssignment"] == workAssignment
+  problems = _mailboxNoopAtomicProblems(asm.splitlines(), tdmStore)
+  assert not problems, problems
+
+
+def test_mailbox_checks_fail_on_mutations(gp_gfx1250, gfx1250_iim, assembler, capsys, monkeypatch):
+  """Mutation controls for test_mailbox_noop_atomic: its check fails when the mailbox no-op atomic is dropped, moved
+  behind the publish barrier or loses its wait, when a dscnt wait comes back between the mailbox store and the no-op
+  atomic, when the kernel emits it nowhere, and when a kernel without TDMStoreInst gets one."""
+  import tensilelite.Components.WorkAssignment as workAssignment
+
+  def emit(tdmStore):
+    sol, asm = _emit_asm(gfx1250_iim, assembler, mi=_NOOP_MI, TDMStoreInst=tdmStore, TDMInst=3, **_DYNAMIC)
+    assert sol.get("Valid"), capsys.readouterr().out
+    return asm.splitlines()
+
+  raw = emit(True)
+  assert not _mailboxNoopAtomicProblems(raw, True)
+  publish = _fetchMailboxes(raw)[0][1]
+  atomic = max(i for i in range(publish) if _code(raw[i]).startswith("ds_or_b32 "))
+  assert _mailboxNoopAtomicProblems(raw[:atomic] + raw[atomic + 1:], True)
+  assert _mailboxNoopAtomicProblems(raw[:atomic] + raw[atomic + 1:publish + 1] + [raw[atomic]] + raw[publish + 1:], True)
+  assert _mailboxNoopAtomicProblems([line for i, line in enumerate(raw)
+                                     if not (atomic < i < publish and _DSCNT_0.match(_code(line)))], True)
+  store = max(i for i in range(atomic) if _code(raw[i]).startswith("ds_store_b32 "))
+  assert _mailboxNoopAtomicProblems(raw[:store + 1] + ["s_wait_dscnt 0x0"] + raw[store + 1:], True)
+  monkeypatch.setattr(workAssignment, "_mailboxNoopAtomicOn", lambda kernel: False)
+  assert _mailboxNoopAtomicProblems(emit(True), True)
+  monkeypatch.setattr(workAssignment, "_mailboxNoopAtomicOn", lambda kernel: True)
+  assert _mailboxNoopAtomicProblems(emit(False), False)
+
+
+# Persistent TDMStoreInst kernels with tensor loads, one per way a tile ends and the next one starts: StaticGrid
+# StreamK 3 with bias and scaleAlphaVec, whose epilogue stages the vectors in LDS and whose partial tiles end without a
+# TDM store; data-parallel; DynamicWorkQueue; Hybrid, which also runs StaticGrid's arm; and one wave, whose handoff has
+# no wait or barrier of its own.
+_ONE_WAVE_MI = [16, 16, 32, 1, 1, 4, 4, 1, 1]
+_REENTRY = {
+  "static_grid_partials_vectors": ({"StreamK": 3, **_VECTORS}, _NOOP_MI),
+  "data_parallel": (_DATA_PARALLEL, _NOOP_MI),
+  "dynamic_work_queue": (_DYNAMIC, _NOOP_MI),
+  "hybrid": (_HYBRID, _NOOP_MI),
+  "one_wave": (_DATA_PARALLEL, _ONE_WAVE_MI),
+}
+
+
+def _biasStagingStores(lines):
+  """The DS stores that stage the bias in LDS: between a label_Load_Bias label and label_Load_Bias_End."""
+  stores, inside = [], False
+  for i, line in enumerate(lines):
+    if line.startswith("label_Load_Bias_End"):
+      inside = False
+    elif line.startswith("label_Load_Bias"):
+      inside = True
+    elif inside and line.startswith("ds_store"):
+      stores.append(i)
+  return stores
+
+
+def _emitReentry(gfx1250_iim, assembler, capsys, path):
+  overrides, mi = _REENTRY[path]
+  sol, asm = _emit_asm(gfx1250_iim, assembler, mi=mi, TDMStoreInst=True, TDMInst=3, **overrides)
+  assert sol.get("Valid"), capsys.readouterr().out
+  return sol, asm.splitlines()
+
+
+@pytest.mark.parametrize("path", sorted(_REENTRY))
+def test_ds_writes_reach_tensor_accesses_only_through_noop_atomics(gp_gfx1250, gfx1250_iim, assembler, capsys, path):
+  """In persistent TDMStoreInst kernels with tensor loads no DS write reaches a tensor access of LDS without a no-op
+  atomic and a later s_wait_dscnt 0 in between, over the kernel's control flow: within a tile, through the tile handoff
+  and the persistent loop's back-edge into the next tile's tensor loads, and on the StreamK partial-tile path, which
+  ends without a TDM store. Each kernel has a tile-handoff no-op atomic besides its work-item mailboxes."""
+  sol, raw = _emitReentry(gfx1250_iim, assembler, capsys, path)
+  lines = [_code(line) for line in raw]
+  assert "label_PersistentLoopStart:" in lines
+  if path == "static_grid_partials_vectors":
+    assert _biasStagingStores(lines) and any(line.startswith("label_SK_Partials") for line in lines)
+  if path == "one_wave":
+    assert sol["NumThreads"] == sol["WavefrontSize"]
+  boxes = _fetchMailboxes(raw)
+  assert [a for a in _handoffNoopAtomics(lines) if not any(store < a < publish for store, publish in boxes)]
+  problems = _dsWritesReachingTensorAccesses(lines)
+  assert not problems, [(lines[t], sorted(lines[w] for w in writes)[:3]) for t, writes in problems[:3]]
+
+
+def test_reentry_checks_fail_on_mutations(gp_gfx1250, gfx1250_iim, assembler, capsys, monkeypatch):
+  """Mutation controls for test_ds_writes_reach_tensor_accesses_only_through_noop_atomics: its check fails when the
+  tile-handoff no-op atomic is dropped, on the bias staging stores of a partial tile, and when the store-side no-op
+  atomic is dropped."""
+  import tensilelite.Components.TDMStoreInst as tdmStoreInst
+  import tensilelite.Components.WorkAssignment as workAssignment
+  from rocisa.code import Module
+
+  def emit():
+    return [_code(line) for line in _emitReentry(gfx1250_iim, assembler, capsys, "static_grid_partials_vectors")[1]]
+
+  assert not _dsWritesReachingTensorAccesses(emit())
+  monkeypatch.setattr(workAssignment, "tensorLoadNoopAtomic", lambda *args, **kwargs: Module("dropped"))
+  lines = emit()
+  bias = set(_biasStagingStores(lines))
+  assert any(bias & writes for _, writes in _dsWritesReachingTensorAccesses(lines))
+  monkeypatch.undo()
+  monkeypatch.setattr(tdmStoreInst, "_storeNoopAtomic", lambda *args, **kwargs: Module("dropped"))
+  assert _dsWritesReachingTensorAccesses(emit())
+
+
+_ISA_GATE_POLICIES = {"one_tile": {}, "data_parallel": _DATA_PARALLEL, "dynamic": _DYNAMIC}
+
+
+def _emitGated(gfx1250_iim, assembler, capsys, policy):
+  """The lines of a gfx1250 TDMStoreInst kernel with TDM loads and beta."""
+  sol, asm = _emit_asm(gfx1250_iim, assembler, mi=_NOOP_MI, TDMStoreInst=True, TDMInst=3, **_ISA_GATE_POLICIES[policy])
+  assert sol.get("Valid"), capsys.readouterr().out
+  return asm.splitlines()
+
+
+def _isaGateProblems(raw, gate, policy):
+  """Problems of the no-op atomics of an _emitGated kernel against the ISA gate. Open (ISA 12.5): one at each TDM
+  store, each TDM load of C and the wave start, and at the tile handoff only in the data-parallel kernel; the work-item
+  mailbox one in the DynamicWorkQueue kernel. Closed (any other ISA): no ds_or_b32, while the TDM stores remain."""
+  lines = [_code(line) for line in raw]
+  if not any(line.startswith("tensor_store_from_lds ") for line in lines):
+    return ["no tensor_store_from_lds"]
+  if not gate:
+    return ["%u: ds_or_b32 with the ISA gate closed" % i for i, line in enumerate(lines)
+            if line.startswith("ds_or_b32 ")]
+  if policy == "dynamic":
+    return list(_mailboxNoopAtomicProblems(raw, True))
+  persistent = policy == "data_parallel"
+  problems = list(_storeNoopAtomicProblems(lines)) + list(_cLoadNoopAtomicProblems(lines)) + \
+    list(_waveStartProblems(lines, True, persistent))
+  if bool(_handoffNoopAtomics(lines)) != persistent:
+    problems.append("tile-handoff no-op atomic %s" % ("missing" if persistent else "in a one-tile kernel"))
+  return problems
+
+
+@pytest.mark.parametrize("version", [(12, 5, 0), (12, 5, 1), (12, 6, 0), (11, 5, 0), (9, 5, 0)],
+                         ids=["isa_12_5_0", "isa_12_5_1", "isa_12_6_0", "isa_11_5_0", "isa_9_5_0"])
+def test_noop_atomic_only_on_isa_12_5(version):
+  """The LDS no-op atomic is emitted only on ISA 12.5 (gfx125x): isLdsNoopAtomicIsa, which the TDM store and C-load
+  placements check, holds for 12.5.0 and 12.5.1 and for no other ISA, and so do isTensorLoadNoopAtomic (wave start,
+  tile handoff) and the mailbox check of a DynamicWorkQueue TDMStoreInst kernel with tensor loads."""
+  import tensilelite.Components.WorkAssignment as workAssignment
+  from tensilelite.AsmMemoryHelpers import isLdsNoopAtomicIsa, isTensorLoadNoopAtomic
+
+  kernel = {"ISA": version, "TDMStoreInst": True, "enableTDMA": True, "enableTDMB": True,
+            "WorkAssignment": "DynamicWorkQueue"}
+  checks = (isLdsNoopAtomicIsa(kernel), isTensorLoadNoopAtomic(kernel), workAssignment._mailboxNoopAtomicOn(kernel))
+  assert checks == (version[:2] == (12, 5),) * 3, checks
+
+
+@pytest.mark.parametrize("gate", [True, False], ids=["open", "closed"])
+@pytest.mark.parametrize("policy", sorted(_ISA_GATE_POLICIES))
+def test_noop_atomic_placements_follow_the_isa_gate(gp_gfx1250, gfx1250_iim, assembler, capsys, monkeypatch, policy,
+                                                    gate):
+  """Every no-op atomic of a gfx1250 TDMStoreInst kernel with tensor loads goes through isLdsNoopAtomicIsa: open, as
+  on ISA 12.5, the kernel has every placement of its policy; closed, as on any other ISA, it has no ds_or_b32 while
+  its TDM stores remain, one-tile, data-parallel and DynamicWorkQueue."""
+  import tensilelite.AsmMemoryHelpers as asmMemoryHelpers
+  import tensilelite.Components.TDMStoreInst as tdmStoreInst
+
+  if not gate:
+    for module in (asmMemoryHelpers, tdmStoreInst):
+      monkeypatch.setattr(module, "isLdsNoopAtomicIsa", lambda kernel: False)
+  problems = _isaGateProblems(_emitGated(gfx1250_iim, assembler, capsys, policy), gate, policy)
+  assert not problems, problems
+
+
+def test_isa_gate_checks_fail_on_mutations(gp_gfx1250, gfx1250_iim, assembler, capsys, monkeypatch):
+  """Mutation controls for the ISA gate tests: the closed-gate check fails when the gate is closed on one side only,
+  the TDM store and C-load placements of TDMStoreInst or those of isTensorLoadNoopAtomic (wave start, tile handoff,
+  work-item mailbox), and an ISA 12.6 kernel takes the no-op atomics once the ISA check is dropped."""
+  import tensilelite.AsmMemoryHelpers as asmMemoryHelpers
+  import tensilelite.Components.TDMStoreInst as tdmStoreInst
+  import tensilelite.Components.WorkAssignment as workAssignment
+
+  for module in (tdmStoreInst, asmMemoryHelpers):
+    with monkeypatch.context() as patch:
+      patch.setattr(module, "isLdsNoopAtomicIsa", lambda kernel: False)
+      found = _isaGateProblems(_emitGated(gfx1250_iim, assembler, capsys, "dynamic"), False, "dynamic")
+      assert found and all("ds_or_b32" in problem for problem in found), (module.__name__, found)
+  monkeypatch.setattr(asmMemoryHelpers, "isLdsNoopAtomicIsa", lambda kernel: True)
+  kernel = {"ISA": (12, 6, 0), "TDMStoreInst": True, "enableTDMA": True, "WorkAssignment": "DynamicWorkQueue"}
+  assert asmMemoryHelpers.isTensorLoadNoopAtomic(kernel) and workAssignment._mailboxNoopAtomicOn(kernel)

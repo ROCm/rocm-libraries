@@ -26,7 +26,7 @@
 
 #include "rocke/arch_target.h" /* rocke_set_unknown_arch_reason */
 #include "rocke/helper_rocke.core.arch.h" /* rocke_archtarget_from_gfx */
-#include "rocke/helper_rocke.helpers.io.h" /* rocke_b_pack_f32_to, rocke_b_io_ir_type */
+#include "rocke/helper_rocke.helpers.io.h" /* rocke_b_pack_f32_to */
 #include "rocke/helper_rocke.helpers.spec.h" /* rocke_kernel_name_join */
 #include "rocke/instance_conv_direct_grouped_internal.h" /* rocke_dconv_emit_params */
 #include "rocke/instance_conv_direct_wgrad_internal.hpp"
@@ -43,6 +43,9 @@ constexpr int kVec = 8;
  * ds_read_b64 serviced per pass. */
 constexpr int kBanks = 64;
 constexpr int kHalf = 32;
+/* pk16 adds every split's partial into the fp16 dW: past this many splits the
+ * rounding error of the running sum leaves the fp16 accuracy bar. */
+constexpr int kPk16MaxSplits = 64;
 
 int wave_k(const rocke_direct_wgrad_tiled_spec_t* s)
 {
@@ -59,8 +62,6 @@ int n_waves(const rocke_direct_wgrad_tiled_spec_t* s)
     return s->waves_k * s->waves_c;
 }
 
-/* DirectWgradTiledSpec.block_k / block_c: gpack spreads the block's waves
- * over whole groups, one group per wave. */
 int block_k(const rocke_direct_wgrad_tiled_spec_t* s)
 {
     return wave_k(s) * (s->gpack ? n_waves(s) : s->waves_k);
@@ -71,14 +72,14 @@ int block_c(const rocke_direct_wgrad_tiled_spec_t* s)
     return wave_c(s) * (s->gpack ? n_waves(s) : s->waves_c);
 }
 
-/* DirectWgradTiledSpec.pingpong_halves: ping-pong between the halves of the
- * block's waves (q_groups 1, or every group's halves with q_groups 4). */
+/* DirectWgradTiledSpec.pingpong_halves: the two ping-pong groups are the
+ * block's wave halves (q_groups 1, or 4 with every group split in halves). */
 bool pingpong_halves(const rocke_direct_wgrad_tiled_spec_t* s)
 {
     return s->pingpong && (s->q_groups == 1 || s->q_groups == 4);
 }
 
-/* The ping-pong in halves keeps one more row buffer, unless pp_tight. */
+/* The ping-pong in halves keeps one more row buffer (not with pp_tight). */
 int n_buffers(const rocke_direct_wgrad_tiled_spec_t* s)
 {
     if(pingpong_halves(s) && !s->pp_tight)
@@ -111,14 +112,13 @@ long red_slice_bytes(const rocke_direct_wgrad_tiled_spec_t* s)
     return (long)n_waves(s) * s->wave_k16 * s->wave_c16 * kWave * 16;
 }
 
-/* red_slices(): two groups hand over the sender's slice, four every group's. */
+/* red_slices(): two groups, the sender's slice; four, every group's. */
 int red_slices(const rocke_direct_wgrad_tiled_spec_t* s)
 {
     return s->q_groups == 2 ? 1 : s->q_groups;
 }
 
-/* red_buffers(): the q-group reduction's LDS buffers, two (one barrier per
- * tap) where they fit, else one (two barriers per tap). */
+/* red_buffers(): LDS buffers of the q-group reduction, two where they fit. */
 int red_buffers(const rocke_direct_wgrad_tiled_spec_t* s)
 {
     if(s->q_groups == 2)
@@ -128,7 +128,7 @@ int red_buffers(const rocke_direct_wgrad_tiled_spec_t* s)
     long rings = (long)n_buffers(s) * s->q_groups * n_waves(s)
                  * (dma_instrs_dy(s) + dma_instrs_x(s)) * kWave * kVec * 2;
     long one = red_slices(s) * red_slice_bytes(s);
-    return rings + 2 * one <= 160L * 1024 ? 2 : 1;
+    return rings + 2 * one <= 160 * 1024 ? 2 : 1;
 }
 
 /* ---- pick_swizzle ------------------------------------------------------ */
@@ -396,7 +396,7 @@ extern "C" rocke_status_t rocke_direct_wgrad_tiled_kernel_name(
         return ROCKE_ERR_VALUE;
     }
     const rocke_direct_conv_problem_t* p = &s->problem;
-    char f_buf[64], wt_buf[32], w_buf[32], rps_buf[24], pf_buf[24], tb_buf[24];
+    char f_buf[48], wt_buf[32], w_buf[32], rps_buf[24], pf_buf[24], tb_buf[24];
     char u_buf[24], un_buf[24], qg_buf[24];
     const int pad_w = rocke_direct_conv_problem_pad_w(p);
     if(pad_w != p->PAD)
@@ -494,20 +494,11 @@ extern "C" bool rocke_direct_wgrad_tiled_is_valid_spec(const rocke_direct_wgrad_
     {
         ROCKE_SPEC_FAIL(reason, reason_cap, "stride-1 algorithm (got stride=%d)", p->stride);
     }
-    if(target->wave_size != 64 || !target->memory.has_ds_read_tr)
+    if(rocke_direct_lds_dma_mfma_caps_reason(
+           target, arch, "wgrad_tiled", 64, true, problem_is_bf16(p), msg, sizeof msg))
     {
-        ROCKE_SPEC_FAIL(
-            reason, reason_cap, "needs wave64 + ds_read_b64_tr_b16 (absent on %s)", arch);
-    }
-    if(rocke_archtarget_async_lds_max_dwords(target) < 4)
-    {
-        ROCKE_SPEC_FAIL(reason, reason_cap, "needs 16-byte buffer_load_lds (absent on %s)", arch);
-    }
-    const char* ab = problem_is_bf16(p) ? "bf16" : "f16";
-    if(!rocke_mma_catalog_has_shape(
-           rocke_archtarget_mma(target), "mma", ab, ab, "fp32", 16, 16, 32))
-    {
-        ROCKE_SPEC_FAIL(reason, reason_cap, "missing mfma_f32_16x16x32_%s on %s", ab, arch);
+        rocke_spec_set_reason(reason, reason_cap, msg);
+        return false;
     }
     auto in124 = [](int v) { return v == 1 || v == 2 || v == 4; };
     if(!in124(s->wave_k16) || !in124(s->wave_c16))
@@ -522,18 +513,19 @@ extern "C" bool rocke_direct_wgrad_tiled_is_valid_spec(const rocke_direct_wgrad_
     {
         ROCKE_SPEC_FAIL(reason, reason_cap, "waves_c must be a power of two");
     }
-    if(!in124(s->unfold_n) && s->unfold_n != 8 && s->unfold_n != 16 && s->unfold_n != 32)
     {
-        ROCKE_SPEC_FAIL(reason, reason_cap, "unfold_n must be a power of two up to 32");
+        int un = s->unfold_n;
+        if(un != 1 && un != 2 && un != 4 && un != 8 && un != 16 && un != 32)
+        {
+            ROCKE_SPEC_FAIL(reason, reason_cap, "unfold_n must be a power of two up to 32");
+        }
     }
     if(s->unfold_n > 4 && p->KW != 1)
     {
-        /* A lane's 8 reduction elements must be 8 consecutive X tile rows:
-         * with fewer than 8 columns per image that holds only without a
-         * column halo (KW == 1). */
+        /* A lane's 8 reduction elements must be 8 consecutive X tile rows. */
         ROCKE_SPEC_FAIL(reason, reason_cap, "unfold_n above 4 needs KW == 1");
     }
-    if(s->q_groups != 1 && s->q_groups != 2 && s->q_groups != 4)
+    if(!in124(s->q_groups))
     {
         ROCKE_SPEC_FAIL(reason, reason_cap, "q_groups must be 1, 2 or 4");
     }
@@ -557,16 +549,14 @@ extern "C" bool rocke_direct_wgrad_tiled_is_valid_spec(const rocke_direct_wgrad_
     }
     if(p->cpg % kVec || p->kpg % 4)
     {
-        /* dY's 16-byte chunks need only 8-byte alignment (kpg % 4): a chunk
-         * that runs past kpg reads the next pixel's channels into dW rows the
-         * epilogue does not store. */
+        /* dY's 16-byte chunks need only 8-byte alignment (kpg % 4). */
         ROCKE_SPEC_FAIL(reason, reason_cap, "cpg must be a multiple of 8 and kpg of 4");
     }
     if(s->dw16 && !s->one_split)
     {
         ROCKE_SPEC_FAIL(reason, reason_cap, "dw16 stores dW whole: needs one_split");
     }
-    if(s->pk16 && !(p->dtype != NULL && strcmp(p->dtype, "fp16") == 0))
+    if(s->pk16 && strcmp(p->dtype, "fp16") != 0)
     {
         ROCKE_SPEC_FAIL(reason, reason_cap, "pk16: bf16 pair atomics lose too much precision");
     }
@@ -583,9 +573,10 @@ extern "C" bool rocke_direct_wgrad_tiled_is_valid_spec(const rocke_direct_wgrad_
     {
         ROCKE_SPEC_FAIL(reason, reason_cap, "wave tile wider than the group's channels");
     }
-    if(s->pk16 && rocke_direct_wgrad_tiled_n_splits(s) > 64)
+    if(s->pk16 && rocke_direct_wgrad_tiled_n_splits(s) > kPk16MaxSplits)
     {
-        ROCKE_SPEC_FAIL(reason, reason_cap, "pk16 sums its splits in fp16: at most 64");
+        ROCKE_SPEC_FAIL(
+            reason, reason_cap, "pk16 sums its splits in fp16: at most %d", kPk16MaxSplits);
     }
     if(rocke_direct_wgrad_tiled_acc_vgprs(s) > 192)
     {
@@ -605,10 +596,9 @@ extern "C" bool rocke_direct_wgrad_tiled_is_valid_spec(const rocke_direct_wgrad_
     }
     if(s->l64)
     {
-        /* unfold_n * 2 * max(Ho * Wo * total_k, H * W * total_c) in Python ints. */
-        int64_t dy = (int64_t)problem_ho(p) * problem_wo(p) * ((int64_t)p->groups * p->kpg);
-        int64_t x = (int64_t)p->H * p->W * ((int64_t)p->groups * p->cpg);
-        if((int64_t)s->unfold_n * 2 * (dy > x ? dy : x) >= ((int64_t)1 << 31) - 1)
+        long long dy = (long long)problem_ho(p) * problem_wo(p) * p->groups * p->kpg;
+        long long x = (long long)p->H * p->W * p->groups * p->cpg;
+        if((long long)s->unfold_n * 2 * (dy > x ? dy : x) >= (1LL << 31) - 1)
         {
             ROCKE_SPEC_FAIL(
                 reason, reason_cap, "l64: a segment's images exceed the i32 buffer range");
@@ -677,8 +667,7 @@ struct Ctx
     const rocke_type_t* io_type;
     bool bf16;
 
-    int KH, KW, PAD, PAD_W, NW, WK16, WC16, BK, BC, CHK, CHC, UN, WU, SEG, STRIP, D, NB, HPB, U,
-        T_PRO;
+    int KH, KW, PAD, NW, WK16, WC16, BK, BC, CHK, CHC, UN, WU, SEG, STRIP, D, NB, HPB, U, T_PRO;
     bool AUTO; /* rows_per_seg == 0: whole strips, one-round grid */
     bool GP, L64, PPS; /* gpack, l64, pp_sched */
     int IK, IC, N_INSTR, QG, GDY_ELEMS, GX_ELEMS;
@@ -696,8 +685,8 @@ struct Ctx
     std::vector<DmaLane> dy_lanes, x_lanes;
     std::vector<std::vector<V>> dy_idx; /* [mi][rd] */
     std::vector<std::vector<std::vector<V>>> x_idx; /* [s][ni][rd] */
-    V zero_frag, zero_acc;
-    V n_rb = NULL; /* AUTO: row-loop trip count, ceil(H / U) (H / U with row_tail) */
+    V zero_frag;
+    V n_rb = NULL; /* AUTO: row-loop trip count, ceil(H / U) (floor with row_tail) */
     V n_tail = NULL; /* row_tail: H - n_rb * U */
     int n_acc;
 };
@@ -732,32 +721,30 @@ std::vector<DmaLane>
     return out;
 }
 
-/* seg_rsrcs(n0): L64 dY / X descriptors of the segment's images
- * n0 .. n0 + UN - 1 (a 64-bit rebased base; images past N are masked by the
- * lanes). */
-void seg_rsrcs(Ctx& c, V n0, V& a_rsrc, V& b_rsrc)
+/* seg_rsrcs(n0): L64 dY / X descriptors of the segment's images n0 ..
+ * n0 + UN - 1 (a 64-bit rebased base; images past N are masked by the lanes). */
+void seg_rsrcs(Ctx& c, V n0, V* a_rsrc, V* b_rsrc)
 {
     const Em& e = c.e;
     const rocke_dconv_params_t& P = c.params;
     n0 = rocke_b_readfirstlane(e.b, n0);
-    V out[2];
     V ptrs[2] = {P.A, P.Bp};
     V sns[2] = {P.p_A_stride_n, P.p_B_stride_n};
+    V* outs[2] = {a_rsrc, b_rsrc};
     for(int i = 0; i < 2; ++i)
     {
         V img_b = e.mul(sns[i], c.c_two);
         V n64 = e.zext64(n0);
-        V i64 = e.zext64(img_b);
-        V base = rocke_b_global_ptr_offset(e.b, ptrs[i], e.mul(n64, i64));
-        V k = e.ci(c.UN);
-        out[i] = rocke_b_buffer_rsrc(e.b, base, e.mul(k, img_b));
+        V off = e.mul(n64, e.zext64(img_b));
+        V base = rocke_b_global_ptr_offset(e.b, ptrs[i], off);
+        V k_un = e.ci(c.UN);
+        *outs[i] = rocke_b_buffer_rsrc(e.b, base, e.mul(k_un, img_b));
     }
-    a_rsrc = out[0];
-    b_rsrc = out[1];
 }
 
 /* seg_lane_offsets(n0, q0) */
-void seg_lane_offsets(Ctx& c, V n0, V q0, std::vector<LaneOff>& dy, std::vector<LaneOff>& xs)
+void seg_lane_offsets(
+    Ctx& c, V n0, V q0, std::vector<LaneOff>& dy, std::vector<LaneOff>& xs, V* a_rsrc, V* b_rsrc)
 {
     const Em& e = c.e;
     const rocke_dconv_params_t& P = c.params;
@@ -777,7 +764,7 @@ void seg_lane_offsets(Ctx& c, V n0, V q0, std::vector<LaneOff>& dy, std::vector<
     for(const DmaLane& d : c.x_lanes)
     {
         V n_i = e.add(n0, d.img);
-        V wi = e.add(q0, e.subi(d.col, c.PAD_W));
+        V wi = e.add(q0, e.subi(d.col, rocke_direct_conv_problem_pad_w(&c.p)));
         V a = e.ge(wi, c.c0);
         V bq = e.lt(wi, P.p_Wi);
         V ab = e.land(a, bq);
@@ -789,13 +776,22 @@ void seg_lane_offsets(Ctx& c, V n0, V q0, std::vector<LaneOff>& dy, std::vector<
         V t = e.add(c.c_glb0, d.ch);
         xs.push_back({e.add(s, t), ok});
     }
+    if(c.L64)
+    {
+        seg_rsrcs(c, n0, a_rsrc, b_rsrc);
+    }
+    else
+    {
+        *a_rsrc = c.a_rsrc;
+        *b_rsrc = c.b_rsrc;
+    }
 }
 
 struct Seg
 {
     V h0, h_end, t_end;
     std::vector<LaneOff> dy, xs;
-    V a_rsrc, b_rsrc; /* the block's descriptors, or the segment's (L64) */
+    V a_rsrc, b_rsrc;
 };
 
 /* A segment's first image, strip and row range (seg_origin). */
@@ -1016,16 +1012,7 @@ std::vector<V> segment(Ctx& c, std::vector<V> accs, V n0, V q, V h0, V h_end, V 
     Seg sg;
     sg.h0 = h0;
     sg.h_end = h_end;
-    seg_lane_offsets(c, n0, e.muli(q, c.WU), sg.dy, sg.xs);
-    if(c.L64)
-    {
-        seg_rsrcs(c, n0, sg.a_rsrc, sg.b_rsrc);
-    }
-    else
-    {
-        sg.a_rsrc = c.a_rsrc;
-        sg.b_rsrc = c.b_rsrc;
-    }
+    seg_lane_offsets(c, n0, e.muli(q, c.WU), sg.dy, sg.xs, &sg.a_rsrc, &sg.b_rsrc);
     /* A whole strip needs no tail cut (see the Python builder). */
     sg.t_end = e.ci(c.AUTO ? (1 << 30) : c.T_PRO + c.HPB);
     if(valid != NULL)
@@ -1080,7 +1067,7 @@ std::vector<V> segment(Ctx& c, std::vector<V> accs, V n0, V q, V h0, V h_end, V 
               return out;
           });
     std::vector<V> accs_out(res.begin(), res.begin() + std::min((size_t)c.n_acc, res.size()));
-    if(c.spec->row_tail && c.U > 1 && res.size() == inits.size())
+    if(c.spec->row_tail && c.U > 1 && (int)res.size() == c.n_acc + (c.KH - 1) * c.WK16)
     {
         Ring ring_t;
         ring_t.push_back(std::vector<V>(c.WK16, c.zero_frag));
@@ -1090,36 +1077,34 @@ std::vector<V> segment(Ctx& c, std::vector<V> accs, V n0, V q, V h0, V h_end, V 
                                             res.begin() + c.n_acc + j * c.WK16));
         }
         V t_tail = e.addi(e.muli(c.n_rb, c.U), c.T_PRO);
-        const rocke_type_t* acc_type = c.zero_acc->type;
-        std::vector<const rocke_type_t*> acc_types(c.n_acc, acc_type);
+        const rocke_type_t* acc_t = rocke_vector_type(e.b, rocke_f32(), 4);
+        std::vector<const rocke_type_t*> acc_types(c.n_acc, acc_t);
         /* Tail rows u.. of the strip, each nested in the previous row's test
          * (one straight path with exits off it). */
         std::function<std::vector<V>(int, Ring, std::vector<V>)> tail
-            = [&](int u, Ring ring_u, std::vector<V> accs_u) -> std::vector<V> {
-            V k = e.ci(u);
-            V cond = e.lt(k, c.n_tail);
-            rocke_if_else_t ife = rocke_b_scf_if_else_results(e.b, cond, acc_types.data(), c.n_acc);
-            if(ife.op == NULL || ife.then_region == NULL || ife.else_region == NULL)
-            {
-                return std::vector<V>();
-            }
-            rocke_b_region_enter(e.b, ife.then_region);
-            {
-                Ring ring_n = ring_u;
-                std::vector<V> accs_n = accs_u;
-                step(c, sg, (c.T_PRO + u) % c.NB, e.addi(t_tail, u), ring_n, accs_n, true);
-                if(u + 1 < c.U - 1)
-                {
-                    accs_n = tail(u + 1, ring_n, accs_n);
-                }
-                rocke_b_scf_yield(e.b, accs_n.data(), (int)accs_n.size());
-            }
-            rocke_b_region_leave(e.b);
-            rocke_b_region_enter(e.b, ife.else_region);
-            rocke_b_scf_yield(e.b, accs_u.data(), (int)accs_u.size());
-            rocke_b_region_leave(e.b);
-            return std::vector<V>(ife.op->results, ife.op->results + ife.op->num_results);
-        };
+            = [&](int u, Ring ring_u, std::vector<V> accs_u) {
+                  V k_u = e.ci(u);
+                  V cond = e.lt(k_u, c.n_tail);
+                  rocke_if_else_t ife
+                      = rocke_b_scf_if_else_results(e.b, cond, acc_types.data(), c.n_acc);
+                  if(ife.op == NULL || ife.then_region == NULL || ife.else_region == NULL)
+                  {
+                      return std::vector<V>();
+                  }
+                  rocke_b_region_enter(e.b, ife.then_region);
+                  std::vector<V> accs_n = accs_u;
+                  step(c, sg, (c.T_PRO + u) % c.NB, e.addi(t_tail, u), ring_u, accs_n, true);
+                  if(u + 1 < c.U - 1)
+                  {
+                      accs_n = tail(u + 1, ring_u, accs_n);
+                  }
+                  rocke_b_scf_yield(e.b, accs_n.data(), (int)accs_n.size());
+                  rocke_b_region_leave(e.b);
+                  rocke_b_region_enter(e.b, ife.else_region);
+                  rocke_b_scf_yield(e.b, accs_u.data(), (int)accs_u.size());
+                  rocke_b_region_leave(e.b);
+                  return std::vector<V>(ife.op->results, ife.op->results + ife.op->num_results);
+              };
         accs_out = tail(0, ring_t, accs_out);
     }
     rocke_b_s_waitcnt(e.b, 0, 0, -1);
@@ -1187,15 +1172,14 @@ rocke_kernel_def_t*
     c.KH = p.KH;
     c.KW = p.KW;
     c.PAD = p.PAD;
-    c.PAD_W = rocke_direct_conv_problem_pad_w(&p);
     c.NW = n_waves(spec);
     c.WK16 = spec->wave_k16;
     c.WC16 = spec->wave_c16;
-    c.BK = block_k(spec);
-    c.BC = block_c(spec);
     c.GP = spec->gpack;
     c.L64 = spec->l64;
     c.PPS = spec->pp_sched;
+    c.BK = block_k(spec);
+    c.BC = block_c(spec);
     c.CHK = c.BK / kVec;
     c.CHC = c.BC / kVec;
     c.UN = spec->unfold_n;
@@ -1310,8 +1294,7 @@ rocke_kernel_def_t*
     V total_segs;
     if(c.AUTO)
     {
-        /* One segment per strip: all H rows, the trip count rounded up (or
-         * whole unrolled blocks plus a row tail). */
+        /* One segment per strip: all H rows, the trip count rounded up. */
         if(spec->row_tail)
         {
             c.n_rb = e.divi(p_H, c.U);
@@ -1385,8 +1368,7 @@ rocke_kernel_def_t*
         wave_c_id = e.divi(c.wave, spec->waves_k);
     }
 
-    c.a_rsrc = NULL;
-    c.b_rsrc = NULL;
+    c.a_rsrc = c.b_rsrc = NULL;
     if(!c.L64)
     {
         c.a_rsrc = rocke_b_buffer_rsrc(b, P.A, P.A_bytes);
@@ -1465,7 +1447,6 @@ rocke_kernel_def_t*
     }
 
     V zero_acc = rocke_b_zero_vec_f32(b, 4);
-    c.zero_acc = zero_acc;
     c.zero_frag = rocke_b_zero_vec(b, c.io_type, kVec);
 
     /* ---- persistent segment loop ---- */
@@ -1549,47 +1530,44 @@ rocke_kernel_def_t*
         /* Slab `split` of the scratch starts dW's element count past slab 0. */
         ws_shift = e.mul(split, e.mul(P.p_total_k, k_stride));
     }
-    /* _put(ptr, off, val) */
-    auto put = [&](V off, V val) {
+    auto put = [&](V ptr, V off, V val) {
         if(spec->slab)
         {
-            rocke_b_global_store(b, D_ptr, e.add(off, ws_shift), val, 4);
+            rocke_b_global_store(b, ptr, e.add(off, ws_shift), val, 4);
         }
         else if(spec->dw16)
         {
-            rocke_b_global_store(b, D_ptr, off, rocke_b_cast_f32_to(b, val, c.io_type), 2);
+            rocke_b_global_store(b, ptr, off, rocke_b_cast_f32_to(b, val, c.io_type), 2);
         }
         else if(spec->one_split)
         {
-            rocke_b_global_store(b, D_ptr, off, val, 4);
+            rocke_b_global_store(b, ptr, off, val, 4);
         }
         else
         {
-            rocke_b_global_atomic_add(b, D_ptr, off, val, NULL);
+            rocke_b_global_atomic_add(b, ptr, off, val, NULL);
         }
     };
-    /* _emit(ptr, off, val, ok): put under ok; pk16: even lanes add (own, odd
-     * neighbour's) as one packed pair. `val` builds the value: inside the
-     * guard, or before the swap for pk16. */
-    auto emit = [&](V off, const std::function<V()>& val, V ok) {
+    /* put under ok; pk16: even lanes add (own, odd neighbour's) as one packed
+     * pair (c even, cpg % 8 == 0: the pair shares ok). */
+    auto emit = [&](V ptr, V off, V val, V ok) {
         if(!spec->pk16)
         {
-            e.if_(ok, [&]() { put(off, val()); });
+            e.if_(ok, [&]() { put(ptr, off, val); });
             return;
         }
-        V v = val();
-        V nb = rocke_b_warp_shuffle_xor_dpp(b, v, 1);
+        V nb = rocke_b_warp_shuffle_xor_dpp(b, val, 1);
         V even = e.eq(e.modi(c.lane, 2), c.c0);
         e.if_(e.land(ok, even), [&]() {
-            V pair_in[2] = {v, nb};
-            V pair = rocke_b_pack_f32_to(b, pair_in, 2, c.bf16 ? "bf16" : "fp16");
+            V pv[2] = {val, nb};
+            V pair = rocke_b_pack_f32_to(b, pv, 2, c.p.dtype);
             if(c.bf16)
             {
-                rocke_b_global_atomic_add_pk_bf16(b, D_ptr, off, pair, NULL);
+                rocke_b_global_atomic_add_pk_bf16(b, ptr, off, pair, NULL);
             }
             else
             {
-                rocke_b_global_atomic_add_pk_f16(b, D_ptr, off, pair, NULL);
+                rocke_b_global_atomic_add_pk_f16(b, ptr, off, pair, NULL);
             }
         });
     };
@@ -1600,7 +1578,7 @@ rocke_kernel_def_t*
     if(c.GP)
     {
         /* In-group c is the lane's column alone; groups past the last are
-         * masked through c (test the group). */
+         * masked through the group. */
         c_lane0 = e.modi(c.lane, 16);
         c_cpg_ok = e.select(e.lt(c.group, p_groups), c.c_cpg, c.c0);
     }
@@ -1614,8 +1592,8 @@ rocke_kernel_def_t*
     {
         /* Every group hands a tap's accumulators over through LDS, and group
          * g sums its quarter of the tap's floats over the four slices, so all
-         * waves issue the atomics. Double-buffered on the tap parity (one
-         * barrier per tap) where it fits. */
+         * waves issue the stores. Double-buffered on the tap parity where it
+         * fits. */
         const int n_atoms = c.WK16 * c.WC16;
         const int per_g = n_atoms * 4 / c.QG; /* floats of a lane a group sums per tap */
         const int vw = per_g < 4 ? per_g : 4;
@@ -1627,7 +1605,7 @@ rocke_kernel_def_t*
             std::string h = "red" + std::to_string(i);
             red.push_back(rocke_b_smem_alloc_f32(b, shape, 2, h.c_str()));
         }
-        /* red_index(src, flt), flt = atom * 4 + slot of this lane */
+        /* flt = atom * 4 + slot of this lane */
         auto red_index = [&](V src, V flt) {
             V atom = e.divi(flt, 4);
             V a = e.muli(src, slice_f);
@@ -1643,14 +1621,14 @@ rocke_kernel_def_t*
         {
             for(int s = 0; s < c.KW; ++s)
             {
-                int tap = r * c.KW + s;
+                const int tap = r * c.KW + s;
                 V buf = red[tap % red.size()];
                 for(int mi = 0; mi < c.WK16; ++mi)
                 {
                     for(int ni = 0; ni < c.WC16; ++ni)
                     {
-                        V flt = e.ci((mi * c.WC16 + ni) * 4);
-                        V idx = red_index(c.qg, flt);
+                        V k = e.ci((mi * c.WC16 + ni) * 4);
+                        V idx = red_index(c.qg, k);
                         e.smem_store_f32(buf, c.c0, idx, accs[acc_index(c, r, s, mi, ni)], 4);
                     }
                 }
@@ -1658,15 +1636,16 @@ rocke_kernel_def_t*
                 rocke_b_s_barrier_bare(b);
                 for(int q = 0; q < per_g / vw; ++q)
                 {
-                    V flt = e.addi(e.muli(c.qg, per_g), q * vw);
+                    V flt = e.muli(c.qg, per_g);
+                    flt = e.addi(flt, q * vw);
                     V atom = e.divi(flt, 4);
                     V mi_v = e.divi(atom, c.WC16);
                     V ni_v = e.modi(atom, c.WC16);
                     V tot = NULL;
                     for(int src = 0; src < c.QG; ++src)
                     {
-                        V sv = e.ci(src);
-                        V v = e.smem_load_f32(buf, c.c0, red_index(sv, flt), vw);
+                        V ks = e.ci(src);
+                        V v = e.smem_load_f32(buf, c.c0, red_index(ks, flt), vw);
                         tot = tot == NULL ? v : rocke_b_fadd(b, tot, v);
                     }
                     V c_in = e.add(c_lane0, e.muli(ni_v, kAtom));
@@ -1674,8 +1653,7 @@ rocke_kernel_def_t*
                     for(int el = 0; el < vw; ++el)
                     {
                         V k_off = e.muli(mi_v, kAtom);
-                        V k_sl = e.addi(e.modi(flt, 4), el);
-                        k_off = e.add(k_off, k_sl);
+                        k_off = e.add(k_off, e.addi(e.modi(flt, 4), el));
                         V k_in = e.add(k_in_grp0, k_off);
                         V k_glb = e.add(k_lane0, k_off);
                         V ok = e.land(c_ok, e.lt(k_in, c.c_kpg));
@@ -1683,7 +1661,7 @@ rocke_kernel_def_t*
                         V tk = e.ci(tap);
                         off = e.add(off, e.mul(tk, rs_stride));
                         V val = rocke_b_vec_extract(b, tot, el);
-                        emit(off, [&]() { return val; }, ok);
+                        emit(D_ptr, off, val, ok);
                     }
                 }
                 if(red.size() == 1)
@@ -1751,7 +1729,7 @@ rocke_kernel_def_t*
                                 V off = e.add(e.mul(k_glb, k_stride), c_in);
                                 V tk = e.ci(tap);
                                 off = e.add(off, e.mul(tk, rs_stride));
-                                emit(off, [&]() { return rocke_b_vec_extract(b, tot, slot); }, ok);
+                                emit(D_ptr, off, rocke_b_vec_extract(b, tot, slot), ok);
                             }
                         }
                     }
@@ -1779,7 +1757,7 @@ rocke_kernel_def_t*
                         V val = rocke_b_vec_extract(b, accs[acc_index(c, r, s, mi, ni)], slot);
                         V tk = e.ci(r * c.KW + s);
                         V off = e.add(base, e.mul(tk, rs_stride));
-                        emit(off, [&]() { return val; }, ok);
+                        emit(D_ptr, off, val, ok);
                     }
                 }
             }
@@ -1835,7 +1813,7 @@ extern "C" rocke_status_t
 }
 
 /* ===================================================================== *
- *  Slab fold: dW[e] = sum_split ws[split][e] (the slab epilogue's reduce)
+ *  WgradSlabFoldSpec (WIP): dW[e] = sum_split ws[split][e]
  * ===================================================================== */
 namespace
 {
@@ -1844,62 +1822,131 @@ constexpr int kFoldThreads = 256;
 /* Slab loads each thread keeps in flight. */
 constexpr int kFoldUnroll = 4;
 
-int fold_quads(const rocke_direct_wgrad_slab_fold_spec_t* s)
+/* The dW element type, NULL when `out` is not fp32 / fp16 / bf16. */
+const rocke_type_t* slab_out_type(const rocke_wgrad_slab_fold_spec_t* s)
 {
-    return kFoldThreads / s->slices;
-}
-
-bool fold_out_is(const rocke_direct_wgrad_slab_fold_spec_t* s, const char* dt)
-{
-    return s->out != NULL && strcmp(s->out, dt) == 0;
-}
-
-rocke_kernel_def_t* build_slab_fold(rocke_ir_builder_t* b,
-                                    const rocke_direct_wgrad_slab_fold_spec_t* spec,
-                                    const char* arch)
-{
-    (void)arch;
-    char reason[ROCKE_ERR_MSG_CAP];
-    if(!rocke_direct_wgrad_slab_fold_is_valid_spec(spec, reason, sizeof reason))
+    if(s->out == NULL)
     {
-        std::string prefix = std::string("invalid WgradSlabFoldSpec for ") + arch;
-        fail_invalid(b, prefix.c_str(), reason);
+        return NULL;
+    }
+    if(strcmp(s->out, "fp32") == 0)
+    {
+        return rocke_f32();
+    }
+    if(strcmp(s->out, "fp16") == 0)
+    {
+        return rocke_f16();
+    }
+    if(strcmp(s->out, "bf16") == 0)
+    {
+        return rocke_bf16();
+    }
+    return NULL;
+}
+
+} // namespace
+
+extern "C" rocke_wgrad_slab_fold_spec_t rocke_wgrad_slab_fold_spec_default(void)
+{
+    rocke_wgrad_slab_fold_spec_t s;
+    memset(&s, 0, sizeof(s));
+    s.out = "fp16";
+    s.slices = 8;
+    s.name = "direct_wgrad_slab_fold";
+    return s;
+}
+
+extern "C" rocke_status_t rocke_wgrad_slab_fold_kernel_name(const rocke_wgrad_slab_fold_spec_t* s,
+                                                            char* out,
+                                                            size_t out_cap)
+{
+    if(s == NULL || out == NULL || out_cap == 0 || s->out == NULL)
+    {
+        return ROCKE_ERR_VALUE;
+    }
+    char s_buf[24];
+    snprintf(s_buf, sizeof s_buf, "s%d", s->slices);
+    const char* parts[2] = {s_buf, s->out};
+    return rocke_kernel_name_join(s->name, parts, 2, NULL, NULL, 0, out, out_cap, NULL);
+}
+
+extern "C" void rocke_wgrad_slab_fold_launch_geometry(const rocke_wgrad_slab_fold_spec_t* s,
+                                                      int n_elems,
+                                                      int grid[3],
+                                                      int block[3])
+{
+    int per_block = 4 * (kFoldThreads / s->slices);
+    grid[0] = cdiv(n_elems, per_block);
+    grid[1] = 1;
+    grid[2] = 1;
+    block[0] = kFoldThreads;
+    block[1] = 1;
+    block[2] = 1;
+}
+
+extern "C" bool rocke_wgrad_slab_fold_is_valid_spec(const rocke_wgrad_slab_fold_spec_t* s,
+                                                    char* reason,
+                                                    size_t reason_cap)
+{
+    if(s == NULL)
+    {
+        rocke_spec_set_reason(reason, reason_cap, "null spec");
+        return false;
+    }
+    if(slab_out_type(s) == NULL)
+    {
+        if(s->out == NULL)
+        {
+            ROCKE_SPEC_FAIL(reason, reason_cap, "unsupported out dtype None");
+        }
+        ROCKE_SPEC_FAIL(reason, reason_cap, "unsupported out dtype '%s'", s->out);
+    }
+    if(s->slices < 1 || kFoldThreads % s->slices || s->slices > 64)
+    {
+        ROCKE_SPEC_FAIL(reason, reason_cap, "slices must divide 256 (at most 64)");
+    }
+    rocke_spec_set_reason(reason, reason_cap, "ok");
+    return true;
+}
+
+namespace
+{
+
+rocke_kernel_def_t* build_slab_fold(rocke_ir_builder_t* b, const rocke_wgrad_slab_fold_spec_t* spec)
+{
+    char reason[ROCKE_ERR_MSG_CAP];
+    if(!rocke_wgrad_slab_fold_is_valid_spec(spec, reason, sizeof reason))
+    {
+        fail_invalid(b, "invalid WgradSlabFoldSpec", reason);
         return NULL;
     }
     Em e{b};
-    const int S = spec->slices;
-    const int Q = fold_quads(spec);
-    const int E = rocke_direct_wgrad_slab_fold_elems_per_block(spec);
-    const int U = kFoldUnroll;
-    const bool f32_out = fold_out_is(spec, "fp32");
+    const int S = spec->slices, Q = kFoldThreads / S, E = 4 * Q, U = kFoldUnroll;
+    const rocke_type_t* out_t = slab_out_type(spec);
+    const bool out_f32 = strcmp(spec->out, "fp32") == 0;
     rocke_attr_set_int(b, &b->kernel->attrs, "max_workgroup_size", kFoldThreads);
-
-    rocke_param_opts_t o;
-    memset(&o, 0, sizeof(o));
-    o.noalias = true;
-    o.noalias_set = true;
-    o.readonly = true;
-    o.readonly_set = true;
-    o.align = 16;
-    o.align_set = true;
-    V ws = rocke_b_param(b, "A", rocke_ptr_type(b, rocke_f32(), "global"), &o);
-    const rocke_type_t* out_t = f32_out ? rocke_f32() : rocke_b_io_ir_type(b, spec->out);
-    if(out_t == NULL || !rocke_ir_builder_ok(b))
-    {
-        return NULL;
-    }
-    memset(&o, 0, sizeof(o));
-    o.noalias = true;
-    o.noalias_set = true;
-    o.writeonly = true;
-    o.writeonly_set = true;
-    o.align = f32_out ? 4 : 2;
-    o.align_set = true;
-    V dw = rocke_b_param(b, "D", rocke_ptr_type(b, out_t, "global"), &o);
+    rocke_param_opts_t ro;
+    memset(&ro, 0, sizeof(ro));
+    ro.noalias = ro.noalias_set = true;
+    ro.readonly = ro.readonly_set = true;
+    ro.align = 16;
+    ro.align_set = true;
+    rocke_param_opts_t wo;
+    memset(&wo, 0, sizeof(wo));
+    wo.noalias = wo.noalias_set = true;
+    wo.writeonly = wo.writeonly_set = true;
+    wo.align = out_f32 ? 4 : 2;
+    wo.align_set = true;
+    V ws = rocke_b_param(b, "A", rocke_ptr_type(b, rocke_f32(), "global"), &ro);
+    V dw = rocke_b_param(b, "D", rocke_ptr_type(b, out_t, "global"), &wo);
     V ws_bytes = rocke_b_param(b, "A_bytes", rocke_i32(), NULL);
     rocke_b_param(b, "D_bytes", rocke_i32(), NULL);
     V parts = rocke_b_param(b, "parts", rocke_i32(), NULL);
     V n_el = rocke_b_param(b, "n_elems", rocke_i32(), NULL);
+    if(!rocke_ir_builder_ok(b))
+    {
+        return NULL;
+    }
 
     V rsrc = rocke_b_buffer_rsrc(b, ws, ws_bytes);
     V tid = rocke_b_thread_id_x(b);
@@ -1907,35 +1954,34 @@ rocke_kernel_def_t* build_slab_fold(rocke_ir_builder_t* b,
     V slc = e.divi(tid, Q);
     V e0 = e.muli(rocke_b_block_id_x(b), E);
     /* Byte offset of this thread's quad in slab 0 and the slab stride. A slab
-     * index past the last loads from offset -16 (past any buffer), which
-     * reads 0: the scratch may be bigger than this call's slabs. */
-    V q_bytes = e.muli(e.add(e0, e.muli(q, 4)), 4);
+     * index past the last loads from offset -16 (past any buffer), which reads
+     * 0: the scratch may be bigger than this call's slabs. */
+    V q_bytes = e.add(e0, e.muli(q, 4));
+    q_bytes = e.muli(q_bytes, 4);
     V slab_bytes = e.muli(n_el, 4);
-    V zero = rocke_b_const_f32(b, 0.0);
-    V zeros[4] = {zero, zero, zero, zero};
-    V zero4 = rocke_b_vec_pack(b, zeros, 4, rocke_f32());
+    V zf = rocke_b_const_f32(b, 0.0);
+    V zs[4] = {zf, zf, zf, zf};
+    V zero4 = rocke_b_vec_pack(b, zs, 4, rocke_f32());
     V n_it = e.cdivi(parts, S * U);
     V lo = e.ci(0);
-    V st = e.ci(1);
+    V one = e.ci(1);
+    std::vector<std::string> names;
+    for(int j = 0; j < U; ++j)
+    {
+        names.push_back("a" + std::to_string(j));
+    }
     std::vector<V> res = e.for_iter(
-        lo,
-        n_it,
-        st,
-        iter_names("a", U),
-        std::vector<V>(U, zero4),
-        "it",
-        [&](V it, std::vector<V> acc) {
+        lo, n_it, one, names, std::vector<V>(U, zero4), "it", [&](V it, std::vector<V> acc) {
             std::vector<V> vals;
             for(int j = 0; j < U; ++j)
             {
                 V pidx = e.addi(e.muli(it, U), j);
-                pidx = e.muli(pidx, S);
-                pidx = e.add(slc, pidx);
-                V cond = e.lt(pidx, parts);
-                V voff = e.add(q_bytes, e.mul(pidx, slab_bytes));
-                voff = e.select(cond, voff, e.ci(-16));
-                V soff = e.ci(0);
-                vals.push_back(rocke_b_buffer_load_vN(b, rsrc, voff, soff, rocke_f32(), 4));
+                pidx = e.add(slc, e.muli(pidx, S));
+                V in = e.lt(pidx, parts);
+                V off = e.add(q_bytes, e.mul(pidx, slab_bytes));
+                V voff = e.select(in, off, e.ci(-16));
+                V k0 = e.ci(0);
+                vals.push_back(rocke_b_buffer_load_vN(b, rsrc, voff, k0, rocke_f32(), 4));
             }
             for(int j = 0; j < U; ++j)
             {
@@ -1943,7 +1989,7 @@ rocke_kernel_def_t* build_slab_fold(rocke_ir_builder_t* b,
             }
             return acc;
         });
-    if((int)res.size() != U || !rocke_ir_builder_ok(b))
+    if((int)res.size() != U)
     {
         return NULL;
     }
@@ -1956,18 +2002,18 @@ rocke_kernel_def_t* build_slab_fold(rocke_ir_builder_t* b,
     {
         V el = e.add(e0, e.muli(q, 4));
         e.if_(e.lt(el, n_el), [&]() {
-            if(f32_out)
+            if(out_f32)
             {
                 rocke_b_global_store_vN(b, dw, el, tot, 4, 0);
             }
             else
             {
-                V v4[4];
+                V vs[4];
                 for(int i = 0; i < 4; ++i)
                 {
-                    v4[i] = rocke_b_vec_extract(b, tot, i);
+                    vs[i] = rocke_b_vec_extract(b, tot, i);
                 }
-                rocke_b_global_store_vN(b, dw, el, rocke_b_pack_f32_to(b, v4, 4, spec->out), 4, 0);
+                rocke_b_global_store_vN(b, dw, el, rocke_b_pack_f32_to(b, vs, 4, spec->out), 4, 0);
             }
         });
         return rocke_ir_builder_ok(b) ? b->kernel : NULL;
@@ -1975,10 +2021,10 @@ rocke_kernel_def_t* build_slab_fold(rocke_ir_builder_t* b,
     int shape[2] = {1, S * E};
     V red = rocke_b_smem_alloc_f32(b, shape, 2, "slabfold");
     {
-        V z = e.ci(0);
-        V lo_i = e.muli(slc, E);
-        V idx = e.add(lo_i, e.muli(q, 4));
-        e.smem_store_f32(red, z, idx, tot, 4);
+        V k0 = e.ci(0);
+        V idx = e.muli(slc, E);
+        idx = e.add(idx, e.muli(q, 4));
+        e.smem_store_f32(red, k0, idx, tot, 4);
     }
     rocke_b_sync(b);
     for(int i = 0; i < cdiv(E, kFoldThreads); ++i)
@@ -1994,11 +2040,12 @@ rocke_kernel_def_t* build_slab_fold(rocke_ir_builder_t* b,
             V t = NULL;
             for(int sl = 0; sl < S; ++sl)
             {
-                V z = e.ci(0);
-                V v = rocke_b_vec_extract(b, e.smem_load_f32(red, z, e.addi(le, sl * E), 1), 0);
+                V k0 = e.ci(0);
+                V v = e.smem_load_f32(red, k0, e.addi(le, sl * E), 1);
+                v = rocke_b_vec_extract(b, v, 0);
                 t = t == NULL ? v : rocke_b_fadd(b, t, v);
             }
-            if(f32_out)
+            if(out_f32)
             {
                 rocke_b_global_store(b, dw, el, t, 4);
             }
@@ -2013,110 +2060,48 @@ rocke_kernel_def_t* build_slab_fold(rocke_ir_builder_t* b,
 
 } // namespace
 
-extern "C" rocke_direct_wgrad_slab_fold_spec_t rocke_direct_wgrad_slab_fold_spec_default(void)
+extern "C" rocke_kernel_def_t* rocke_build_wgrad_slab_fold(rocke_ir_builder_t* b,
+                                                           const rocke_wgrad_slab_fold_spec_t* spec,
+                                                           const char* arch)
 {
-    rocke_direct_wgrad_slab_fold_spec_t s;
-    memset(&s, 0, sizeof(s));
-    s.out = "fp16";
-    s.slices = 8;
-    s.name = "direct_wgrad_slab_fold";
-    return s;
-}
-
-extern "C" int
-    rocke_direct_wgrad_slab_fold_elems_per_block(const rocke_direct_wgrad_slab_fold_spec_t* s)
-{
-    return 4 * fold_quads(s);
-}
-
-extern "C" void rocke_direct_wgrad_slab_fold_launch_geometry(
-    const rocke_direct_wgrad_slab_fold_spec_t* s, int n_elems, int grid[3], int block[3])
-{
-    grid[0] = cdiv(n_elems, rocke_direct_wgrad_slab_fold_elems_per_block(s));
-    grid[1] = 1;
-    grid[2] = 1;
-    block[0] = kFoldThreads;
-    block[1] = 1;
-    block[2] = 1;
-}
-
-extern "C" rocke_status_t rocke_direct_wgrad_slab_fold_kernel_name(
-    const rocke_direct_wgrad_slab_fold_spec_t* s, char* out, size_t out_cap)
-{
-    if(s == NULL || out == NULL || out_cap == 0 || s->out == NULL)
-    {
-        return ROCKE_ERR_VALUE;
-    }
-    char s_buf[24];
-    snprintf(s_buf, sizeof s_buf, "s%d", s->slices);
-    const char* parts[2] = {s_buf, s->out};
-    return rocke_kernel_name_join(s->name, parts, 2, NULL, NULL, 0, out, out_cap, NULL);
-}
-
-extern "C" bool rocke_direct_wgrad_slab_fold_is_valid_spec(
-    const rocke_direct_wgrad_slab_fold_spec_t* s, char* reason, size_t reason_cap)
-{
-    if(s == NULL)
-    {
-        rocke_spec_set_reason(reason, reason_cap, "null spec");
-        return false;
-    }
-    if(!fold_out_is(s, "fp32") && !fold_out_is(s, "fp16") && !fold_out_is(s, "bf16"))
-    {
-        ROCKE_SPEC_FAIL(
-            reason, reason_cap, "unsupported out dtype '%s'", s->out != NULL ? s->out : "None");
-    }
-    if(s->slices < 1 || kFoldThreads % s->slices || s->slices > 64)
-    {
-        ROCKE_SPEC_FAIL(reason, reason_cap, "slices must divide 256 (at most 64)");
-    }
-    rocke_spec_set_reason(reason, reason_cap, "ok");
-    return true;
-}
-
-extern "C" rocke_kernel_def_t* rocke_build_direct_wgrad_slab_fold(
-    rocke_ir_builder_t* b, const rocke_direct_wgrad_slab_fold_spec_t* spec, const char* arch)
-{
+    (void)arch;
     if(b == NULL || spec == NULL)
     {
         return NULL;
     }
-    return build_slab_fold(b, spec, arch ? arch : "gfx950");
+    return build_slab_fold(b, spec);
 }
 
-extern "C" rocke_kernel_def_t* rocke_build_direct_wgrad_slab_fold_new(
-    rocke_ir_builder_t* b, const rocke_direct_wgrad_slab_fold_spec_t* spec, const char* arch)
+extern "C" rocke_kernel_def_t* rocke_build_wgrad_slab_fold_new(
+    rocke_ir_builder_t* b, const rocke_wgrad_slab_fold_spec_t* spec, const char* arch)
 {
     return build_new(
         b,
         spec != NULL,
         "build_wgrad_slab_fold",
-        [&](char* out, size_t cap) {
-            return rocke_direct_wgrad_slab_fold_kernel_name(spec, out, cap);
-        },
-        [&]() { return rocke_build_direct_wgrad_slab_fold(b, spec, arch); });
+        [&](char* out, size_t cap) { return rocke_wgrad_slab_fold_kernel_name(spec, out, cap); },
+        [&]() { return rocke_build_wgrad_slab_fold(b, spec, arch); });
 }
 
 extern "C" rocke_status_t
-    rocke_direct_wgrad_slab_fold_lower_to_llvm(const rocke_direct_wgrad_slab_fold_spec_t* spec,
-                                               const char* arch,
-                                               rocke_llvm_flavor_t flavor,
-                                               char** out_ll,
-                                               char* err,
-                                               size_t err_cap)
+    rocke_wgrad_slab_fold_lower_to_llvm(const rocke_wgrad_slab_fold_spec_t* spec,
+                                        const char* arch,
+                                        rocke_llvm_flavor_t flavor,
+                                        char** out_ll,
+                                        char* err,
+                                        size_t err_cap)
 {
     if(arch == NULL)
     {
         arch = "gfx950";
     }
-    return lower_to_llvm(spec != NULL,
-                         arch,
-                         flavor,
-                         out_ll,
-                         err,
-                         err_cap,
-                         "build_wgrad_slab_fold failed",
-                         [&](rocke_ir_builder_t* b) {
-                             return rocke_build_direct_wgrad_slab_fold_new(b, spec, arch);
-                         });
+    return lower_to_llvm(
+        spec != NULL,
+        arch,
+        flavor,
+        out_ll,
+        err,
+        err_cap,
+        "build_wgrad_slab_fold failed",
+        [&](rocke_ir_builder_t* b) { return rocke_build_wgrad_slab_fold_new(b, spec, arch); });
 }

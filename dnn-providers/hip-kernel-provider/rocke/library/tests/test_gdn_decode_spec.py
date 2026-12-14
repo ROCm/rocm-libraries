@@ -25,6 +25,7 @@ import unittest
 from itertools import product
 
 import pytest
+from dispatch.gdn.rules import is_dispatchable_spec
 from kernels.gfx950.gdn_decode import (
     GdnDecodeSpec,
     build_gdn_decode,
@@ -33,6 +34,7 @@ from kernels.gfx950.gdn_decode import (
     is_valid_spec,
     register_budget,
     register_demand,
+    register_error,
 )
 from rocke.core.arch import ArchTarget
 from rocke.tests.compiler_tools import require_hsaco_tools
@@ -177,8 +179,10 @@ def _one_wave(**overrides) -> GdnDecodeSpec:
 
 
 class TestRegisterAdmission(unittest.TestCase):
-    """is_valid_spec refuses a warp-tiled spec whose live arrays cannot fit
-    its wave's registers (``register_demand`` over ``register_budget``)."""
+    """Dispatch declines a warp-tiled spec whose live arrays cannot fit its
+    wave's registers (``register_demand`` over ``register_budget``). It is
+    compile-time policy, not a kernel limit: ``is_valid_spec`` admits such a
+    spec and ``build_gdn_decode`` builds it."""
 
     def test_demand_counts_q_k_and_the_state_a_lane_holds(self):
         # K = head_k_dim / warp_threads_k columns per lane; rows_per_lane rows.
@@ -218,9 +222,9 @@ class TestRegisterAdmission(unittest.TestCase):
                 spec = dc.replace(GdnDecodeSpec(), waves_per_eu=floor)
                 self.assertEqual(register_budget(spec, ARCH), vgprs // max(floor, 1))
 
-    def test_a_spec_over_its_budget_is_refused_with_its_numbers(self):
+    def test_a_spec_over_its_budget_is_declined_with_its_numbers(self):
         spec = _one_wave(warp_threads_k=1)
-        ok, why = is_valid_spec(spec, arch=ARCH)
+        ok, why = is_dispatchable_spec(spec, arch=ARCH)
         self.assertFalse(ok)
         self.assertTrue(
             why.startswith(
@@ -229,11 +233,10 @@ class TestRegisterAdmission(unittest.TestCase):
             ),
             why,
         )
-        with self.assertRaisesRegex(ValueError, "register demand 1024 per lane"):
-            build_gdn_decode(spec, arch=ARCH)
+        self.assertEqual(why, register_error(spec, ARCH))
         # Under a floor the message names it: 64 rows x 16 bf16 values and q, k
         # need 544 registers, a floor of 4 leaves 128.
-        ok, why = is_valid_spec(_one_wave(warp_threads_k=16, waves_per_eu=4))
+        ok, why = is_dispatchable_spec(_one_wave(warp_threads_k=16, waves_per_eu=4))
         self.assertFalse(ok)
         self.assertIn(
             "exceeds the 128 registers a wave has on gfx950 at waves_per_eu=4", why
@@ -255,10 +258,24 @@ class TestRegisterAdmission(unittest.TestCase):
             stream_rows=True,
         )
         self.assertEqual(register_demand(spec), register_budget(spec, ARCH))
-        self.assertTrue(is_valid_spec(spec, arch=ARCH)[0], is_valid_spec(spec)[1])
+        self.assertTrue(
+            is_dispatchable_spec(spec, arch=ARCH)[0], is_dispatchable_spec(spec)[1]
+        )
 
     def test_the_reference_path_is_not_modelled(self):
-        self.assertTrue(is_valid_spec(_one_wave(simple=True), arch=ARCH)[0])
+        self.assertTrue(is_dispatchable_spec(_one_wave(simple=True), arch=ARCH)[0])
+
+    def test_the_kernel_builds_a_spec_dispatch_declines_for_its_registers(self):
+        # The register rule is policy: the kernel validator admits the spec,
+        # the builder builds it, and dispatch alone declines it.
+        declined = _one_wave(warp_threads_k=1)
+        self.assertEqual(is_valid_spec(declined, arch=ARCH), (True, ""))
+        self.assertIn(declined.kernel_name(), build_gdn_decode(declined, ARCH).name)
+        self.assertFalse(is_dispatchable_spec(declined, arch=ARCH)[0])
+        # A spec the kernel refuses is refused for that reason first.
+        bad = dc.replace(declined, head_k_dim=100)
+        self.assertEqual(is_dispatchable_spec(bad, arch=ARCH), is_valid_spec(bad, ARCH))
+        self.assertFalse(is_valid_spec(bad, ARCH)[0])
 
     def test_at_dk256_one_wave_admits_only_auto_streaming_its_rows(self):
         """Every single-wave fuse_conv row_loads spec at DK = DV = 256 (WTK 1,
@@ -278,7 +295,7 @@ class TestRegisterAdmission(unittest.TestCase):
                         gate, state_dtype, 256, "bf16", wtk, norm, variant
                     )
                     for spec in (auto, row_loads_forced(auto)):
-                        ok, why = is_valid_spec(spec, arch=ARCH)
+                        ok, why = is_dispatchable_spec(spec, arch=ARCH)
                         fits = spec is auto and variant == "heavy" and wtk >= 8
                         self.assertIs(ok, fits, why)
                         if not ok:
@@ -556,6 +573,80 @@ class TestEmission(unittest.TestCase):
                         self.assertLessEqual(scratch, spill_budget_bytes[gate_kind])
                     else:
                         self.assertEqual(scratch, 0)
+
+    @pytest.mark.rocke_shard_cost(8)
+    def test_the_register_estimate_agrees_with_the_code_object(self):
+        """The register rule against what the compiler does. Each spec the
+        estimate refuses fills the wave's registers (``.vgpr_count``, VGPRs
+        and AGPRs together, at the budget) and still spills to scratch: the
+        dk256 row_loads pairs, the conv_once pairs under a waves_per_eu floor
+        of 4 at DK = DV = 128, and the head_k_dim 192 tile (1, 1, 1) that was
+        the auto fallback before the rule, fused with an f32 state (its bf16
+        unfused twin compiles for over half a minute with LLVM 24, the cost the
+        rule exists to avoid). Each admitted control compiles with
+        no scratch, within the budget and at no fewer registers than the
+        estimate counts: the default tile, a dk256 single wave streaming its
+        rows, a single wave over two V blocks at DK = DV = 128, and the
+        head_k_dim 192 f32 fallback tile (1, 2, 2).
+
+        ``.vgpr_count`` at the budget pins what the compiler does with a spec it
+        cannot fit (ROCm 7.1 and CI's LLVM 24 both fill the wave). The test
+        compiles 13 kernels in worker processes: about 6 s on four cores with
+        LLVM 24."""
+        require_hsaco_tools()
+        heads = dict(num_k_heads=16, num_v_heads=16)
+        hkd192 = dc.replace(GdnDecodeSpec(), head_k_dim=192)
+        refused = [
+            row_loads_auto("gdn", "bf16", 256, "bf16", 8, False, "plain"),
+            row_loads_auto("kda", "bf16", 256, "bf16", 16, False, "conv_once"),
+            row_loads_auto("gdn", "bf16", 128, "bf16", 8, False, "conv_once_wpe4"),
+            row_loads_auto("kda", "f32", 128, "bf16", 4, False, "conv_once_wpe4"),
+            dc.replace(
+                hkd192,
+                **heads,
+                num_warps=1,
+                warp_threads_k=1,
+                blocks_per_v_dim=1,
+                state_dtype="f32",
+                fuse_conv=True,
+                fuse_out_norm=True,
+            ),
+        ]
+        refused += [row_loads_forced(spec) for spec in refused[:4]]
+        admitted = [
+            GdnDecodeSpec(),
+            row_loads_auto("gdn", "bf16", 256, "bf16", 8, False, "heavy"),
+            dc.replace(
+                GdnDecodeSpec(), num_warps=1, warp_threads_k=1, blocks_per_v_dim=2
+            ),
+            dc.replace(
+                hkd192,
+                state_dtype="f32",
+                num_warps=1,
+                warp_threads_k=2,
+                blocks_per_v_dim=2,
+            ),
+        ]
+        for spec in refused:
+            self.assertIsNotNone(register_error(spec), spec.kernel_name())
+        for spec in admitted:
+            self.assertTrue(
+                is_dispatchable_spec(spec)[0], is_dispatchable_spec(spec)[1]
+            )
+        outcomes = compile_each(
+            [build_gdn_decode(spec) for spec in refused + admitted], ARCH
+        )
+        for spec, outcome in zip(refused + admitted, outcomes):
+            with self.subTest(spec=spec.kernel_name()):
+                resources = outcome.resources()
+                budget = register_budget(spec)
+                if spec in refused:
+                    self.assertEqual(resources.vgpr_count, budget)
+                    self.assertGreater(resources.scratch_bytes, 0)
+                else:
+                    self.assertEqual(resources.scratch_bytes, 0)
+                    self.assertLessEqual(resources.vgpr_count, budget)
+                    self.assertGreaterEqual(resources.vgpr_count, register_demand(spec))
 
     def test_every_auto_configuration_compiles_without_spilling(self):
         from dispatch.gdn import GdnDecodeRequest, dispatch_gdn_decode

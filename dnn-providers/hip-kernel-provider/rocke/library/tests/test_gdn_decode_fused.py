@@ -23,6 +23,7 @@ from rocke.tests.pending_lanes import (
     measured_scratch_allowance,
 )
 
+from dispatch.gdn.rules import is_dispatchable_spec
 from kernels.gfx950.gdn_decode import (
     GdnDecodeSpec,
     build_gdn_decode,
@@ -256,7 +257,7 @@ class TestFusedEmission(unittest.TestCase):
                                 fuse_conv=conv,
                                 fuse_out_norm=norm,
                             )
-                            if not is_valid_spec(s, arch=ARCH)[0]:
+                            if not is_dispatchable_spec(s, arch=ARCH)[0]:
                                 continue
                             with self.subTest(name=s.kernel_name()):
                                 kernel = build_gdn_decode(s, arch=ARCH)

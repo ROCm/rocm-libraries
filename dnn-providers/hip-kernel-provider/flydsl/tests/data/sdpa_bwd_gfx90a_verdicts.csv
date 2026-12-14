@@ -151,7 +151,7 @@ lay-f16-d20-tight-v,layout,f16,20,20,none,-1,-1,0,none,0,none,4,4,2,128,128,24,2
 lay-f16-d251-pad8,layout,f16,251,251,none,-1,-1,0,none,0,none,4,4,2,128,128,256,256,none,served,162629518ca9,3cc36f1af550,942993e8102f,,,selection:f16/plain/0/-/256;DT-8
 lay-f16-d64-packed-qkv,layout,f16,64,64,none,-1,-1,0,none,0,none,4,4,2,128,128,192,64,none,served,97c150823a04,ac6ec80b93cb,a7209d9cc044,,,selection:f16/plain/0/-/64;LY-4
 lay-f16-d64-packed-qkv-v,layout,f16,64,64,none,-1,-1,0,none,0,none,4,4,2,128,128,192,192,none,served,97c150823a04,ac6ec80b93cb,a7209d9cc044,,,selection:f16/plain/0/-/64;LY-4
-lay-f16-d64-slab-over-int32,layout,f16,64,64,none,-1,-1,0,none,0,none,1,1,1,1048577,128,1024,64,none,declined,,,,,DT-9,contract:DT-9
+lay-f16-d64-slab-over-int32,layout,f16,64,64,none,-1,-1,0,none,0,none,1,1,1,1048577,128,2048,64,none,declined,,,,,DT-9,contract:DT-9
 lay-f16-d64-stride0,layout,f16,64,64,none,-1,-1,0,none,0,none,4,4,2,128,128,0,64,none,declined,,,,,LY-6,contract:LY-6
 lay-f16-d64-stride60,layout,f16,64,64,none,-1,-1,0,none,0,none,4,4,2,128,128,60,64,none,declined,,,,,LY-3,contract:LY-3
 lay-f16-d64-stride68,layout,f16,64,64,none,-1,-1,0,none,0,none,4,4,2,128,128,68,64,none,declined,,,,,LY-3,contract:LY-3

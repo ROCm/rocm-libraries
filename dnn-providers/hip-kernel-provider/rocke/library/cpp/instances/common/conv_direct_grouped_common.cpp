@@ -46,15 +46,13 @@
 /* Direct conv pointers: D is the output, the rest are inputs. The operand
  * element type rides in `user`. Under wgrad D is the fp32 dW the kernel
  * global_atomic_adds into: an atomic reads its target, so it is not
- * writeonly, and a scalar f32 atomic only needs dword alignment. A d16 wgrad
- * D is the io_type dW a kernel stores whole, a d16_atomic one the io_type dW
- * it adds packed pairs into. */
+ * writeonly, and a scalar f32 atomic only needs dword alignment. */
 typedef struct dconv_ptr_decl
 {
     const rocke_type_t* io_type;
     bool wgrad;
-    bool d16;
-    bool d16_atomic;
+    bool d16; /* wgrad: D is the io_type dW, stored whole */
+    bool d16_atomic; /* wgrad: D is the io_type dW, packed-pair atomics */
 } dconv_ptr_decl_t;
 
 static rocke_value_t* dconv_declare_ptr(rocke_ir_builder_t* b,

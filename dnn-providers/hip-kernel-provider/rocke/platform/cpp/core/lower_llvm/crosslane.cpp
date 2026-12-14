@@ -1071,7 +1071,16 @@ static void _op_tile_inline_asm(rocke_lower_t* L, const rocke_op_t* op)
         {
             rocke_strbuf_append(&args.sb, ", ");
         }
-        rocke_strbuf_append(&args.sb, rocke_ll_operand_with_type(L, op->operands[i]));
+        const char* name = rocke_ll_operand(L, op->operands[i]);
+        if(rocke_ll_is_rsrc_name(L, name))
+        {
+            rocke_strbuf_append(&args.sb, "ptr addrspace(8) ");
+            rocke_strbuf_append(&args.sb, name);
+        }
+        else
+        {
+            rocke_strbuf_append(&args.sb, rocke_ll_operand_with_type(L, op->operands[i]));
+        }
     }
     if(args.sb.oom)
     {

@@ -906,9 +906,16 @@ if(ROCKE_INSTALL_TESTS)
     # Would every entry of this registration fit its CI shard budget? Run
     # from the CTest directory, the check lists the registration there.
     # It is one case of its own, so a sharded tier runs it on one shard only.
+    # A build that makes the C++ engine's Python modules selects tests CI's
+    # build does not run, so the check does not judge entries' growth there.
     if(EXISTS "${_ROCKE_ENTRY_TIME_CHECK}")
+      get_property(_rocke_built_engine_modules GLOBAL PROPERTY ROCKE_ENGINE_PYTHON_MODULES)
+      set(_rocke_entry_time_check_options "")
+      if(_rocke_built_engine_modules)
+        set(_rocke_entry_time_check_options " --build-makes-engine-modules")
+      endif()
       string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
-             "add_test(rocke_entry_time_check python \"${ROCKE_TEST_CTEST_REL}tests/tools/check_entry_times.py\" check --ctest-dir . --rocke-shard-from-gtest-env)\n"
+             "add_test(rocke_entry_time_check python \"${ROCKE_TEST_CTEST_REL}tests/tools/check_entry_times.py\" check --ctest-dir . --rocke-shard-from-gtest-env${_rocke_entry_time_check_options})\n"
              "set_tests_properties(rocke_entry_time_check PROPERTIES\n"
              "  LABELS \"ckc;python;host;standard\"\n"
              "  ENVIRONMENT \"PYTHONPATH=${_ROCKE_INSTALLED_PYTHONPATH}\"\n"
@@ -966,12 +973,19 @@ if(ROCKE_INSTALL_TESTS)
     # LLVM IR at each LLVM flavor (the flavor is a lowering argument, so one host
     # checks all of them) and canonical IR. tests/instances/differential/golden/README.md.
     set(_ROCKE_RUN_DIFF "${ROCKE_TEST_CTEST_REL}tests/instances/differential/run_diff.py")
+    # The dense gfx950 matrix runs in rocke_library_gfx950_dense_builder_pytest
+    # when its native emitter is installed. That standard entry compares both
+    # engines and checks these same golden hashes, one sharded item per config.
+    set(_rocke_standard_goldens "")
+    if(TARGET rocke_gfx950_dense_parity_emit)
+      set(_rocke_standard_goldens " --exclude attention_dense_gfx950")
+    endif()
     string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
-           "add_test(rocke_differential_golden_ll python \"${_ROCKE_RUN_DIFF}\" --mode ll --python-only --check-golden --flavor all --rocke-shard-from-gtest-env)\n")
+           "add_test(rocke_differential_golden_ll python \"${_ROCKE_RUN_DIFF}\" --mode ll --python-only --check-golden --flavor all${_rocke_standard_goldens} --rocke-shard-from-gtest-env)\n")
     string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
            "set_tests_properties(rocke_differential_golden_ll PROPERTIES LABELS \"ckc;python;golden;host;standard\" ENVIRONMENT \"PYTHONPATH=${_ROCKE_INSTALLED_PYTHONPATH}\" TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})\n")
     string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
-           "add_test(rocke_differential_golden_canonical python \"${_ROCKE_RUN_DIFF}\" --mode ir --canonical --python-only --check-golden --rocke-shard-from-gtest-env)\n")
+           "add_test(rocke_differential_golden_canonical python \"${_ROCKE_RUN_DIFF}\" --mode ir --canonical --python-only --check-golden${_rocke_standard_goldens} --rocke-shard-from-gtest-env)\n")
     string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
            "set_tests_properties(rocke_differential_golden_canonical PROPERTIES LABELS \"ckc;python;golden;host;standard\" ENVIRONMENT \"PYTHONPATH=${_ROCKE_INSTALLED_PYTHONPATH}\" TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})\n")
 

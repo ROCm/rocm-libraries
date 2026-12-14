@@ -106,6 +106,7 @@ ProblemType:
   isMixMode: false
 Solutions:
 - SolutionIndex: 0
+  SolutionUID: 0uZr0wlxQ62F
   CustomKernelName: rocke_gemm_mx_e3m2_e3m2_e8m0b32_f32acc_bf16_rcr_256x256x128_w2x2_16x16x128_s3_4096x4096x65536_c0c1_k4b371438f4
   KernelLanguage: Assembly
   Valid: true
@@ -122,6 +123,7 @@ Solutions:
   MIInputPerThread: 32
   MXScaleFormat: HostPreSwizzle128x4
 - SolutionIndex: 1
+  SolutionUID: 0uZr0wlxxBFK
   CustomKernelName: rocke_gemm_mx_e3m2_e3m2_e8m0b32_f32acc_bf16_rcr_256x256x128_w2x2_16x16x128_s3_4096x4096x131584_c0c1
   KernelLanguage: Assembly
   Valid: true
@@ -138,6 +140,7 @@ Solutions:
   MIInputPerThread: 32
   MXScaleFormat: HostPreSwizzle128x4
 - SolutionIndex: 2
+  SolutionUID: 0uZr0wlxaFaq
   CustomKernelName: rocke_gemm_mx_e3m2_e3m2_e8m0b32_f32acc_bf16_rcr_256x256x128_w2x2_16x16x128_s3_4096x4096x2048_c0c1_kbd6c3ec4bc
   KernelLanguage: Assembly
   Valid: true
@@ -154,6 +157,7 @@ Solutions:
   MIInputPerThread: 32
   MXScaleFormat: HostPreSwizzle128x4
 - SolutionIndex: 3
+  SolutionUID: 0uZr0wlyKGQM
   CustomKernelName: rocke_gemm_mx_e3m2_e3m2_e8m0b32_f32acc_bf16_rcr_256x256x128_w2x2_16x16x128_s3_4096x4096x6144_c0c1_ke767b25fce
   KernelLanguage: Assembly
   Valid: true
@@ -170,6 +174,7 @@ Solutions:
   MIInputPerThread: 32
   MXScaleFormat: HostPreSwizzle128x4
 - SolutionIndex: 4
+  SolutionUID: 0uZr0wlxY236
   CustomKernelName: rocke_gemm_mx_e3m2_e3m2_e8m0b32_f32acc_bf16_rcr_256x256x128_w2x2_16x16x128_s3_32768x4096x2048_c0c1_kd369500cb3
   KernelLanguage: Assembly
   Valid: true
@@ -186,6 +191,7 @@ Solutions:
   MIInputPerThread: 32
   MXScaleFormat: HostPreSwizzle128x4
 - SolutionIndex: 5
+  SolutionUID: 0uZr0wly8Xbj
   CustomKernelName: rocke_gemm_mx_e3m2_e3m2_e8m0b32_f32acc_bf16_rcr_256x256x128_w2x2_16x16x128_s3_32768x4096x6144_c0c1_k3063b64df0
   KernelLanguage: Assembly
   Valid: true

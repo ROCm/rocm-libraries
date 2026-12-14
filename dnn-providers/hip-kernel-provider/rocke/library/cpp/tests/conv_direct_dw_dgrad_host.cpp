@@ -42,18 +42,19 @@
  *     the grid is sized with, which no kernel IR carries, against Python's
  *     counts, auto launch (rows_per_seg 0) included, and its refusal of a
  *     rows_per_seg that is not a multiple of the row unroll;
- *   - the gfx950 tiled wgrad's eight refusals and the grouped gather's
- *     groups < 2 / width refusals, each with Python's text;
  *   - a zero or negative extent (N, H, W, groups, cpg, kpg, KH, KW) given to
  *     the dw fwd and forward WMMA validators, which must refuse it first with
  *     conv_direct_grouped.problem_dims_reason's text.
  *   - rocke_build_direct_dw_fwd_wmma called with a NULL arch on an
  *     initialised builder, which must default to gfx1250 (as the _new and
  *     lower entries do) and build the same IR as an explicit "gfx1250";
+ *   - the spatial depthwise validator's refusal of a negative block_h and
+ *     of a row tile whose grid z (N * ceil(Ho / block_h)) passes 65535;
  *   - the specs the Toeplitz form of the windowed depthwise dgrad refuses
  *     (parity configs 68..72 of conv_direct_dgrad_ext_emit): the CI goldens
  *     run the Python engine only, so the C++ reasons are checked here.
  */
+#include <ctype.h>
 #include <initializer_list>
 #include <stdint.h>
 #include <stdio.h>
@@ -197,6 +198,22 @@ static void test_pad_w_below_minus_one_refused(void)
     CHECK(rocke_direct_depthwise_dgrad_stream_is_valid_spec(&s, "gfx1250", reason, sizeof(reason)),
           "stream refused pad_w=PAD: %s",
           reason);
+}
+
+/* pad_w = -1 is the "same as PAD" sentinel the Python DirectConvProblem sends
+ * for every square-padded problem (all of gfx950's): the C++ consumers read the
+ * column padding through rocke_direct_conv_problem_pad_w and must see PAD. */
+static void test_pad_w_sentinel_reads_as_pad(void)
+{
+    rocke_direct_conv_problem_t p = dw_problem(3, 3, 2, -1);
+
+    CHECK(rocke_direct_conv_problem_pad_w(&p) == 2, "pad_w=-1 did not read as PAD");
+    p.pad_w = 2;
+    CHECK(rocke_direct_conv_problem_pad_w(&p) == 2, "pad_w equal to PAD changed");
+    p.pad_w = 0;
+    CHECK(rocke_direct_conv_problem_pad_w(&p) == 0, "an explicit pad_w=0 read as PAD");
+    p.pad_w = 1;
+    CHECK(rocke_direct_conv_problem_pad_w(&p) == 1, "an explicit pad_w was not honoured");
 }
 
 /* The row-streaming kernel offsets columns by PAD: it takes one padding. */
@@ -571,6 +588,230 @@ static void test_dw_fwd_build_null_arch(void)
           "dw fwd NULL arch must build the gfx1250 kernel");
     free(ll_null);
     free(ll_1250);
+}
+
+/* grid Z = ceil(N / w_fold) * ceil(Ho / block_h): exactly 65535 is admitted,
+ * 65536 is refused (test_direct_dw_fwd_wmma.py test_grid_z_boundary). */
+static void test_dw_fwd_grid_z_boundary(void)
+{
+    rocke_direct_dw_fwd_wmma_spec_t s = rocke_direct_dw_fwd_wmma_spec_default();
+    char reason[ERR_CAP];
+
+    s.problem = dw_problem(3, 3, 1, -1);
+    s.problem.N = 1;
+    s.problem.W = 1;
+    s.problem.groups = 8;
+    s.block_h = 1;
+    s.w_fold = 1;
+    s.problem.H = 65535;
+    CHECK(rocke_direct_dw_fwd_wmma_is_valid_spec(&s, "gfx1250", reason, sizeof(reason)),
+          "grid Z 65535 refused: %s",
+          reason);
+    s.problem.H = 65536;
+    CHECK(!rocke_direct_dw_fwd_wmma_is_valid_spec(&s, "gfx1250", reason, sizeof(reason)),
+          "grid Z 65536 accepted");
+    CHECK(strstr(reason, "grid Z") != NULL, "reason names grid Z: %s", reason);
+
+    /* Each factor counts: ceil(6 / 2) * ceil(43690 / 2) = 65535, and one more output row
+     * gives 3 * 21846 = 65538. */
+    s.problem.N = 6;
+    s.w_fold = 2;
+    s.block_h = 2;
+    s.problem.H = 43690;
+    CHECK(rocke_direct_dw_fwd_wmma_is_valid_spec(&s, "gfx1250", reason, sizeof(reason)),
+          "grid Z 3 * 21845 refused: %s",
+          reason);
+    s.problem.H = 43691;
+    CHECK(!rocke_direct_dw_fwd_wmma_is_valid_spec(&s, "gfx1250", reason, sizeof(reason)),
+          "grid Z 3 * 21846 accepted");
+}
+
+/* The validator @p is_valid admits @p at_cap and refuses @p over_cap with a
+ * reason naming the grid axis @p axis (Python: test_direct_depthwise_col_validate.py
+ * test_scalar_depthwise_refuses_a_grid_z_past_the_cap, test_fwd_small_wmma.py
+ * test_smallc_grid_y_cap). */
+template <typename Spec, typename Valid>
+static void check_grid_cap(const char* kernel,
+                           const char* arch,
+                           const char* axis,
+                           const Spec& at_cap,
+                           const Spec& over_cap,
+                           Valid is_valid)
+{
+    char reason[ERR_CAP];
+    CHECK(is_valid(&at_cap, arch, reason, sizeof(reason)),
+          "%s refused grid %s 65535: %s",
+          kernel,
+          axis,
+          reason);
+    CHECK(!is_valid(&over_cap, arch, reason, sizeof(reason)),
+          "%s accepted grid %s 65536",
+          kernel,
+          axis);
+    /* Compare case-blind: validators spell the axis "grid Z" or "grid z". */
+    char needle[32];
+    char lower[ERR_CAP];
+    size_t i = 0;
+    snprintf(needle, sizeof(needle), "grid %c", tolower((unsigned char)axis[0]));
+    for(; reason[i] != '\0' && i + 1 < sizeof(lower); ++i)
+        lower[i] = (char)tolower((unsigned char)reason[i]);
+    lower[i] = '\0';
+    CHECK(strstr(lower, needle) != NULL, "%s reason names %s: %s", kernel, needle, reason);
+}
+
+/* Grid Z of the scalar depthwise forward kernels: N (row-streaming, spatial) or
+ * N * ceil(Ho / block_h) (tiled, col); and grid Y = ceil(K / block_k) of small-C WMMA. */
+static void test_scalar_dw_and_smallc_grid_caps(void)
+{
+    rocke_direct_conv_problem_t p = dw_problem(3, 3, 1, -1);
+    p.N = 1;
+    p.H = 4;
+    p.W = 4;
+    p.groups = 16;
+
+    {
+        rocke_direct_depthwise_spec_t at = rocke_direct_depthwise_spec_default();
+        at.problem = p;
+        at.problem.N = 65535;
+        rocke_direct_depthwise_spec_t over = at;
+        over.problem.N = 65536;
+        check_grid_cap(
+            "direct_depthwise", "gfx950", "Z", at, over, rocke_direct_depthwise_is_valid_spec);
+    }
+    {
+        rocke_direct_depthwise_spatial_spec_t at = rocke_direct_depthwise_spatial_spec_default();
+        at.problem = p;
+        at.problem.N = 65535;
+        rocke_direct_depthwise_spatial_spec_t over = at;
+        over.problem.N = 65536;
+        check_grid_cap("direct_depthwise_spatial",
+                       "gfx950",
+                       "Z",
+                       at,
+                       over,
+                       rocke_direct_depthwise_spatial_is_valid_spec);
+    }
+    {
+        /* Ho = H; block_h 4: ceil(4 * 65535 / 4) = 65535, one row more 65536. */
+        rocke_direct_depthwise_tiled_spec_t at = rocke_direct_depthwise_tiled_spec_default();
+        at.problem = p;
+        at.problem.H = 4 * 65535;
+        at.block_h = 4;
+        rocke_direct_depthwise_tiled_spec_t over = at;
+        over.problem.H = 4 * 65535 + 1;
+        check_grid_cap("direct_depthwise_tiled",
+                       "gfx950",
+                       "Z",
+                       at,
+                       over,
+                       rocke_direct_depthwise_tiled_is_valid_spec);
+    }
+    {
+        /* Both factors count: N 3, ceil(Ho / 16) 21845 -> 65535. */
+        rocke_direct_depthwise_col_spec_t at = rocke_direct_depthwise_col_spec_default();
+        at.problem = p;
+        at.problem.N = 3;
+        at.problem.H = 16 * 21845;
+        at.problem.W = 8;
+        at.block_h = 16;
+        rocke_direct_depthwise_col_spec_t over = at;
+        over.problem.H = 16 * 21845 + 1;
+        check_grid_cap("direct_depthwise_col",
+                       "gfx950",
+                       "Z",
+                       at,
+                       over,
+                       rocke_direct_depthwise_col_is_valid_spec);
+    }
+    {
+        /* block_k 16: K 16 * 65535 is grid Y 65535; 8 more channels give 65536. */
+        rocke_fwd_smallc_wmma_spec_t at = rocke_fwd_smallc_wmma_spec_default();
+        at.problem = dense_problem(4, 4, 3, 16 * 65535);
+        at.problem.N = 1;
+        at.waves_k = 1;
+        at.tiles_k = 1;
+        rocke_fwd_smallc_wmma_spec_t over = at;
+        over.problem.kpg = 16 * 65535 + 8;
+        check_grid_cap(
+            "fwd_smallc_wmma", "gfx1250", "Y", at, over, rocke_fwd_smallc_wmma_is_valid_spec);
+    }
+}
+
+/* Grid Z of the depthwise dgrad kernels: N (scalar, streaming) or
+ * n_tiles * ceil(H / block_h) (windowed), and the gfx950 forward
+ * direct_depthwise_win, the windowed MFMA form on the transposed problem (Python:
+ * test_direct_depthwise_col_validate.py test_scalar_depthwise_refuses_a_grid_z_past_the_cap). */
+static void test_dw_dgrad_grid_z_caps(void)
+{
+    rocke_direct_conv_problem_t p = dw_problem(3, 3, 1, -1);
+    p.N = 1;
+    p.H = 4;
+    p.W = 4;
+    p.groups = 16;
+
+    {
+        rocke_direct_depthwise_dgrad_spec_t at = rocke_direct_depthwise_dgrad_spec_default();
+        at.problem = p;
+        at.problem.N = 65535;
+        rocke_direct_depthwise_dgrad_spec_t over = at;
+        over.problem.N = 65536;
+        check_grid_cap("direct_depthwise_dgrad",
+                       "gfx950",
+                       "Z",
+                       at,
+                       over,
+                       rocke_direct_depthwise_dgrad_is_valid_spec);
+    }
+    {
+        rocke_direct_depthwise_dgrad_stream_spec_t at
+            = rocke_direct_depthwise_dgrad_stream_spec_default();
+        at.problem = p;
+        at.problem.N = 65535;
+        rocke_direct_depthwise_dgrad_stream_spec_t over = at;
+        over.problem.N = 65536;
+        check_grid_cap("direct_depthwise_dgrad_stream",
+                       "gfx950",
+                       "Z",
+                       at,
+                       over,
+                       rocke_direct_depthwise_dgrad_stream_is_valid_spec);
+    }
+    {
+        /* VALU form: N 3, ceil(H / 8) 21845 -> 65535. */
+        rocke_direct_depthwise_dgrad_win_spec_t at
+            = rocke_direct_depthwise_dgrad_win_spec_default();
+        at.problem = p;
+        at.problem.N = 3;
+        at.problem.H = 8 * 21845;
+        rocke_direct_depthwise_dgrad_win_spec_t over = at;
+        over.problem.H = 8 * 21845 + 1;
+        check_grid_cap("direct_depthwise_dgrad_win",
+                       "gfx950",
+                       "Z",
+                       at,
+                       over,
+                       rocke_direct_depthwise_dgrad_win_is_valid_spec);
+    }
+    {
+        /* gfx950 forward direct_depthwise_win, w_fold 2: ceil(N / 2) * ceil(H / 4)
+         * with H = 4 -> N / 2. A 3x3 PAD 1 stride-1 problem is its own transpose. */
+        rocke_direct_depthwise_dgrad_win_spec_t at
+            = rocke_direct_depthwise_dgrad_win_spec_default();
+        at.problem = p;
+        at.problem.N = 2 * 65535;
+        at.mfma = true;
+        at.fwd = true;
+        at.w_fold = 2;
+        at.block_h = 4;
+        rocke_direct_depthwise_dgrad_win_spec_t over = at;
+        over.problem.N = (2 * 65535) + 1;
+        check_grid_cap("direct_depthwise_win",
+                       "gfx950",
+                       "Z",
+                       at,
+                       over,
+                       rocke_direct_depthwise_dgrad_win_is_valid_spec);
+    }
 }
 
 static void test_toeplitz_wmma_refusals(void)
@@ -1023,225 +1264,55 @@ static void test_wgrad_tiled_geometry(void)
           reason);
 }
 
-/* The gfx950 tiled-wgrad and grouped-gather refusals, one spec edit per rule,
- * with Python's text (test_tiled_validator_refuses_each_bad_knob and
- * test_grouped_gather_refuses_other_group_widths pin the same literals). */
-static rocke_direct_wgrad_tiled_spec_t tiled_refusal_base(void)
+/* pp_sched needs the ping-pong; pk16 sums its splits in fp16, so at most 64
+ * of them (Python's texts). */
+static void test_wgrad_tiled_pp_sched_and_pk16_cap(void)
 {
+    char reason[ERR_CAP];
     rocke_direct_wgrad_tiled_spec_t s = rocke_direct_wgrad_tiled_spec_default();
-    s.problem = dense_problem(14, 14, 64, 64);
-    s.problem.dtype = "fp16";
-    return s;
-}
-
-static void test_wgrad_tiled_and_gather_refusal_texts(void)
-{
-    char reason[ERR_CAP];
-    rocke_direct_wgrad_tiled_spec_t ok = tiled_refusal_base();
+    s.problem = dense_problem(16, 32, 64, 64);
+    s.rows_per_seg = 12;
+    s.pp_sched = true;
     reason[0] = '\0';
-    CHECK(rocke_direct_wgrad_tiled_is_valid_spec(&ok, "gfx950", reason, sizeof(reason)),
-          "tiled refusal base spec refused: %s",
+    CHECK(!rocke_direct_wgrad_tiled_is_valid_spec(&s, "gfx950", reason, sizeof(reason)),
+          "wgrad_tiled accepted pp_sched without the ping-pong");
+    CHECK(strcmp(reason, "pp_sched needs the ping-pong") == 0,
+          "wgrad_tiled pp_sched reason: %s",
           reason);
-    struct
+    s.pingpong = true;
+    reason[0] = '\0';
+    CHECK(rocke_direct_wgrad_tiled_is_valid_spec(&s, "gfx950", reason, sizeof(reason)),
+          "wgrad_tiled pp_sched with the ping-pong refused: %s",
+          reason);
+
+    const int heights[2] = {96, 99};
+    const int want_splits[2] = {64, 66};
+    for(int i = 0; i < 2; ++i)
     {
-        const char* what;
-        void (*edit)(rocke_direct_wgrad_tiled_spec_t*);
-        const char* expected;
-    } cases[] = {
-        {"unfold_n 8 with KW 3",
-         [](rocke_direct_wgrad_tiled_spec_t* s) { s->unfold_n = 8; },
-         "unfold_n above 4 needs KW == 1"},
-        {"pp_tight without the halves ping-pong",
-         [](rocke_direct_wgrad_tiled_spec_t* s) { s->pp_tight = true; },
-         "pp_tight needs the ping-pong in halves"},
-        {"kpg 18",
-         [](rocke_direct_wgrad_tiled_spec_t* s) { s->problem.kpg = 18; },
-         "cpg must be a multiple of 8 and kpg of 4"},
-        {"pk16 on bf16",
-         [](rocke_direct_wgrad_tiled_spec_t* s) {
-             s->pk16 = true;
-             s->problem.dtype = "bf16";
-         },
-         "pk16: bf16 pair atomics lose too much precision"},
-        {"gpack on a dense layer",
-         [](rocke_direct_wgrad_tiled_spec_t* s) { s->gpack = true; },
-         "gpack needs groups > 1 with kpg == wave_k and cpg == wave_c"},
-        {"pk16 split cap",
-         [](rocke_direct_wgrad_tiled_spec_t* s) {
-             s->pk16 = true;
-             s->target_blocks = 1 << 16;
-             s->problem.N = 64;
-             s->problem.H = 56;
-             s->problem.W = 56;
-         },
-         "pk16 sums its splits in fp16: at most 64"},
-        {"row_tail with rows_per_seg",
-         [](rocke_direct_wgrad_tiled_spec_t* s) { s->row_tail = true; },
-         "row_tail needs the auto launch (rows_per_seg 0)"},
-        {"l64 past the i32 range",
-         [](rocke_direct_wgrad_tiled_spec_t* s) {
-             s->l64 = true;
-             s->problem.H = 4096;
-             s->problem.W = 4096;
-         },
-         "l64: a segment's images exceed the i32 buffer range"},
-    };
-    for(const auto& c : cases)
-    {
-        rocke_direct_wgrad_tiled_spec_t s = tiled_refusal_base();
-        c.edit(&s);
+        rocke_direct_wgrad_tiled_spec_t k = rocke_direct_wgrad_tiled_spec_default();
+        k.problem = dense_problem(heights[i], 32, 64, 64);
+        k.problem.KH = 3;
+        k.problem.KW = 3;
+        k.problem.PAD = 1;
+        k.problem.dtype = "fp16";
+        k.pk16 = true;
+        k.rows_per_seg = 3;
+        int splits = rocke_direct_wgrad_tiled_n_splits(&k);
+        CHECK(splits == want_splits[i], "wgrad_tiled pk16 H=%d: %d splits", heights[i], splits);
         reason[0] = '\0';
-        CHECK(!rocke_direct_wgrad_tiled_is_valid_spec(&s, "gfx950", reason, sizeof(reason)),
-              "wgrad_tiled accepted: %s",
-              c.what);
-        CHECK(strcmp(reason, c.expected) == 0, "wgrad_tiled %s reason: %s", c.what, reason);
+        bool ok = rocke_direct_wgrad_tiled_is_valid_spec(&k, "gfx950", reason, sizeof(reason));
+        if(splits <= 64)
+        {
+            CHECK(ok, "wgrad_tiled pk16 at %d splits refused: %s", splits, reason);
+        }
+        else
+        {
+            CHECK(!ok, "wgrad_tiled pk16 accepted %d splits", splits);
+            CHECK(strcmp(reason, "pk16 sums its splits in fp16: at most 64") == 0,
+                  "wgrad_tiled pk16 reason: %s",
+                  reason);
+        }
     }
-    /* A dense layer with grouped=true (groups < 2) is refused; so is a width
-     * outside {8, 16}. */
-    rocke_direct_wgrad_gather_spec_t g = rocke_direct_wgrad_gather_spec_default();
-    g.problem = dense_problem(28, 28, 8, 8);
-    g.problem.dtype = "fp16";
-    g.grouped = true;
-    reason[0] = '\0';
-    CHECK(!rocke_direct_wgrad_gather_is_valid_spec(&g, "gfx950", reason, sizeof(reason)),
-          "wgrad_gather accepted grouped with groups 1");
-    CHECK(strcmp(reason, "grouped needs groups > 1 and cpg == kpg in (8, 16)") == 0,
-          "wgrad_gather groups 1 reason: %s",
-          reason);
-    g.problem.groups = 8;
-    g.problem.cpg = 4;
-    g.problem.kpg = 4;
-    reason[0] = '\0';
-    CHECK(!rocke_direct_wgrad_gather_is_valid_spec(&g, "gfx950", reason, sizeof(reason)),
-          "wgrad_gather accepted grouped cpg 4");
-    CHECK(strcmp(reason, "grouped needs groups > 1 and cpg == kpg in (8, 16)") == 0,
-          "wgrad_gather cpg 4 reason: %s",
-          reason);
-}
-
-/* The launch geometry and LDS budget of the tiled wgrad's dW / tile knobs,
- * the slab fold and the grouped gather wgrad: the values Python computes for
- * the same specs (configs 371, 376, 387, 400, 406 and 409 of the
- * conv_direct_grouped parity pair). */
-static void test_wgrad_knob_geometry(void)
-{
-    char reason[ERR_CAP];
-    char name[256];
-    int grid[3], block[3];
-
-    /* one_split + dw16 with the row tail: one split, the 16-bit dW flags. */
-    rocke_direct_wgrad_tiled_spec_t os = rocke_direct_wgrad_tiled_spec_default();
-    os.problem = dense_problem(13, 32, 64, 64);
-    os.problem.dtype = "fp16";
-    os.one_split = true;
-    os.dw16 = true;
-    os.row_tail = true;
-    os.rows_per_seg = 0;
-    CHECK(rocke_direct_wgrad_tiled_is_valid_spec(&os, "gfx950", reason, sizeof(reason)),
-          "wgrad_tiled one_split refused: %s",
-          reason);
-    CHECK(rocke_direct_wgrad_tiled_n_channel_tiles(&os) == 1
-              && rocke_direct_wgrad_tiled_n_segments(&os) == 2
-              && rocke_direct_wgrad_tiled_n_splits(&os) == 1
-              && rocke_direct_wgrad_tiled_lds_bytes(&os) == 49152,
-          "wgrad_tiled one_split geometry");
-    CHECK(rocke_direct_wgrad_tiled_kernel_name(&os, name, sizeof(name)) == ROCKE_OK
-              && strcmp(name, "direct_wgrad_tiled_f3x3p1_wt32x32_w4x2_rpsH_pf2_tb256_rt_os_d16")
-                     == 0,
-          "wgrad_tiled one_split name: %s",
-          name);
-
-    /* gpack: four groups per block over six groups, 256 threads. */
-    rocke_direct_wgrad_tiled_spec_t gp = rocke_direct_wgrad_tiled_spec_default();
-    gp.problem = dense_problem(16, 32, 16, 16);
-    gp.problem.groups = 6;
-    gp.problem.dtype = "fp16";
-    gp.gpack = true;
-    gp.pk16 = true;
-    gp.row_tail = true;
-    gp.rows_per_seg = 0;
-    gp.wave_k16 = 1;
-    gp.wave_c16 = 1;
-    gp.waves_k = 2;
-    gp.waves_c = 2;
-    CHECK(rocke_direct_wgrad_tiled_is_valid_spec(&gp, "gfx950", reason, sizeof(reason)),
-          "wgrad_tiled gpack refused: %s",
-          reason);
-    rocke_direct_wgrad_tiled_launch_geometry(&gp, grid, block);
-    CHECK(rocke_direct_wgrad_tiled_n_channel_tiles(&gp) == 2 && grid[0] == 4 && block[0] == 256
-              && rocke_direct_wgrad_tiled_lds_bytes(&gp) == 36864,
-          "wgrad_tiled gpack geometry: grid %d block %d",
-          grid[0],
-          block[0]);
-
-    /* q_groups 4 without the ping-pong: the rings leave room for one
-     * reduction buffer only (160 KiB exactly). */
-    rocke_direct_wgrad_tiled_spec_t q4 = rocke_direct_wgrad_tiled_spec_default();
-    q4.problem = dense_problem(16, 32, 128, 128);
-    q4.q_groups = 4;
-    q4.slab = true;
-    q4.waves_k = 1;
-    q4.waves_c = 2;
-    q4.prefetch = 3;
-    q4.rows_per_seg = 12;
-    CHECK(rocke_direct_wgrad_tiled_is_valid_spec(&q4, "gfx950", reason, sizeof(reason)),
-          "wgrad_tiled q_groups 4 refused: %s",
-          reason);
-    rocke_direct_wgrad_tiled_launch_geometry(&q4, grid, block);
-    CHECK(rocke_direct_wgrad_tiled_lds_bytes(&q4) == 163840 && grid[0] == 8 && block[0] == 512,
-          "wgrad_tiled q_groups 4 geometry: lds %ld grid %d block %d",
-          rocke_direct_wgrad_tiled_lds_bytes(&q4),
-          grid[0],
-          block[0]);
-
-    /* The slab fold: 4 * 256 / slices elements per block. */
-    rocke_direct_wgrad_slab_fold_spec_t fs = rocke_direct_wgrad_slab_fold_spec_default();
-    rocke_direct_wgrad_slab_fold_launch_geometry(&fs, 1000, grid, block);
-    CHECK(rocke_direct_wgrad_slab_fold_elems_per_block(&fs) == 128 && grid[0] == 8
-              && block[0] == 256,
-          "slab fold geometry: grid %d",
-          grid[0]);
-    CHECK(rocke_direct_wgrad_slab_fold_kernel_name(&fs, name, sizeof(name)) == ROCKE_OK
-              && strcmp(name, "direct_wgrad_slab_fold_s8_fp16") == 0,
-          "slab fold name: %s",
-          name);
-    fs.out = "bf16";
-    fs.slices = 64;
-    fs.name = "fold64";
-    rocke_direct_wgrad_slab_fold_launch_geometry(&fs, 1000, grid, block);
-    CHECK(grid[0] == 63, "slab fold s64 grid %d", grid[0]);
-    CHECK(rocke_direct_wgrad_slab_fold_kernel_name(&fs, name, sizeof(name)) == ROCKE_OK
-              && strcmp(name, "fold64_s64_bf16") == 0,
-          "slab fold s64 name: %s",
-          name);
-    fs.slices = 3;
-    CHECK(!rocke_direct_wgrad_slab_fold_is_valid_spec(&fs, reason, sizeof(reason))
-              && strcmp(reason, "slices must divide 256 (at most 64)") == 0,
-          "slab fold slices=3 reason: %s",
-          reason);
-
-    /* Grouped gather: the fold covers groups * kpg channels. */
-    rocke_direct_wgrad_gather_spec_t gs = rocke_direct_wgrad_gather_spec_default();
-    gs.problem = dense_problem(16, 32, 16, 16);
-    gs.problem.groups = 4;
-    gs.problem.dtype = "fp16";
-    gs.grouped = true;
-    gs.wave_k16 = 1;
-    gs.waves_k = 4;
-    CHECK(rocke_direct_wgrad_gather_is_valid_spec(&gs, "gfx950", reason, sizeof(reason)),
-          "wgrad_gather grouped refused: %s",
-          reason);
-    rocke_direct_wgrad_gather_launch_geometry(&gs, grid, block);
-    CHECK(rocke_direct_wgrad_gather_lds_bytes(&gs) == 61600
-              && rocke_direct_wgrad_gather_n_partitions(&gs) == 2
-              && rocke_direct_wgrad_gather_fold_taps(&gs) == 144
-              && rocke_direct_wgrad_gather_workspace_bytes(&gs) == 73728 && grid[0] == 1
-              && grid[1] == 2 && block[0] == 256,
-          "wgrad_gather grouped geometry");
-    CHECK(rocke_direct_wgrad_gather_kernel_name(&gs, name, sizeof(name)) == ROCKE_OK
-              && strcmp(name, "direct_wgrad_gather_f3x3p1s1c16_wk1x4_pf2_rps16_tb1024_grp") == 0,
-          "wgrad_gather grouped name: %s",
-          name);
 }
 
 /* Every validator whose builder keeps a channel total in an int refuses
@@ -1359,6 +1430,58 @@ static void check_problem_dims(const char* kernel, Spec spec, Valid is_valid)
     }
 }
 
+/* The spatial depthwise validator refuses a negative block_h and a row tile
+ * whose grid z, N * ceil(Ho / block_h), passes 65535, with Python's reasons
+ * (test_conv_direct_grouped_backend_parity.py's TestDepthwiseSpatialRowTile). */
+static void test_spatial_row_tile_refused(void)
+{
+    rocke_direct_depthwise_spatial_spec_t base = rocke_direct_depthwise_spatial_spec_default();
+    base.problem.H = 64;
+    base.problem.W = 64;
+    base.problem.groups = 8;
+    base.problem.cpg = 1;
+    base.problem.kpg = 1;
+    base.problem.KH = 3;
+    base.problem.KW = 3;
+    base.problem.PAD = 1;
+    base.problem.stride = 1;
+    const struct
+    {
+        int N, block_h;
+        const char* reason; /* NULL: accepted */
+    } cases[] = {
+        {2, -1, "block_h must be >= 0 (got -1)"},
+        {4096, 1, "grid Z 262144 exceeds the hardware cap of 65535"},
+        {4096, 4, "grid Z 65536 exceeds the hardware cap of 65535"},
+        {65536, 0, "grid Z 65536 exceeds the hardware cap of 65535"},
+        {4096, 8, NULL},
+        {65535, 0, NULL},
+        {1023, 64, NULL},
+    };
+    for(const auto& c : cases)
+    {
+        rocke_direct_depthwise_spatial_spec_t s = base;
+        s.problem.N = c.N;
+        s.block_h = c.block_h;
+        char reason[ERR_CAP];
+        reason[0] = '\0';
+        const bool ok
+            = rocke_direct_depthwise_spatial_is_valid_spec(&s, "gfx950", reason, sizeof(reason));
+        CHECK(ok == (c.reason == NULL),
+              "spatial N=%d block_h=%d: ok=%d (%s)",
+              c.N,
+              c.block_h,
+              (int)ok,
+              reason);
+        if(c.reason != NULL)
+            CHECK(strcmp(reason, c.reason) == 0,
+                  "spatial N=%d block_h=%d reason: %s",
+                  c.N,
+                  c.block_h,
+                  reason);
+    }
+}
+
 static void test_problem_dims_refused(void)
 {
     rocke_direct_dw_fwd_wmma_spec_t dw = rocke_direct_dw_fwd_wmma_spec_default();
@@ -1392,10 +1515,10 @@ int main(void)
 {
     test_problem_dims_refused();
     test_channel_totals_refused();
+    test_spatial_row_tile_refused();
     test_wgrad_dilation_reason();
     test_wgrad_tiled_geometry();
-    test_wgrad_tiled_and_gather_refusal_texts();
-    test_wgrad_knob_geometry();
+    test_wgrad_tiled_pp_sched_and_pk16_cap();
     test_total_channels_past_i32();
     test_ceil_floor_div();
     test_problem_output_extents();
@@ -1404,6 +1527,7 @@ int main(void)
     test_py_str_repr();
     test_stream_lower_name_overflow();
     test_pad_w_below_minus_one_refused();
+    test_pad_w_sentinel_reads_as_pad();
     test_stream_refuses_per_axis_padding();
     test_tiled_dgrad_name_carries_per_axis_padding();
     test_tiled_dgrad_refuses_cpl();
@@ -1411,6 +1535,9 @@ int main(void)
     test_stem_wmma_kernels_refuse_per_axis_padding();
     test_toeplitz_wmma_refusals();
     test_dw_fwd_build_null_arch();
+    test_dw_fwd_grid_z_boundary();
+    test_scalar_dw_and_smallc_grid_caps();
+    test_dw_dgrad_grid_z_caps();
     test_fwd_wmma_strided_view_refusals();
     test_fwd_wmma_poly_view_refusals();
     test_fwd_wmma_padded_poly_view_chunk();

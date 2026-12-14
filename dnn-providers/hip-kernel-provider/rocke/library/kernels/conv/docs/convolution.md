@@ -469,7 +469,7 @@ M-outer default for dgrad, and matches the fp32 reference for wgrad.
 ### Backward Knob Changes
 
 - `pipeline="basic"`: now uses a bounded runtime `scf.for` K-loop (load → sync → MFMA → sync per tile), identical to the `"mem"` path. No K-trip-count limit. dgrad has no `basic` branch.
-- `prefetch_global_regs` (wgrad, MFMA only) is the register-prefetch form of the plain single-buffer synchronous K loop shared by `mem`/`compv3`/`compv4`/`basic`. A prologue issues tile `k_lo`'s global reads into VGPRs (`CoalescedTileLoader.load_global`). Each iteration writes the carried tile to LDS (`store_lds`), publishes it with an LDS-only barrier (`sync_lds_only`: `lgkmcnt(0)` + `s_barrier`), issues tile k+1's reads, runs tile k's MFMAs and closes with a second LDS-only barrier, so the global reads stay in flight under the MFMAs instead of being drained at every barrier. The reads of the last iteration lie past the slice and are never stored. It is rejected with `async_dma`, `unroll_k`, `prefetch_addr`, stream-K and on WMMA, and when a tile needs more than 32 global loads per thread per operand (each one is a carried loop value; both engines share the limit), and tags the kernel name `pgr` (identity field `prefetch_global_regs`, out of the hash while False). It is a different loop from `register_prefetch` (tag `rpf`), which only applies to compv3 with `prefetch_addr` and carries the load offsets. On gfx950 the AOT grid builds it next to the plain loop of the 8/8-wide kernels on the `CACHE_WGRAD_PREFETCH_GLOBAL_REGS_GEOMETRIES` cover (cshuffle epilogue with `split_k` 1 or the atomic split, and two-stage split-K).
+- `prefetch_global_regs` (wgrad and forward, MFMA only; one loop, `emit_prefetch_global_regs_kloop` in Python and `rocke_conv_emit_kloop_prefetch_global_regs` in C++) is the register-prefetch form of the plain single-buffer synchronous K loop shared by `mem`/`compv3`/`compv4`/`basic`. A prologue issues tile `k_lo`'s global reads into VGPRs (`CoalescedTileLoader.load_global`). Each iteration writes the carried tile to LDS (`store_lds`), publishes it with an LDS-only barrier (`sync_lds_only`: `lgkmcnt(0)` + `s_barrier`), issues tile k+1's reads, runs tile k's MFMAs and closes with a second LDS-only barrier, so the global reads stay in flight under the MFMAs instead of being drained at every barrier. The reads of the last iteration lie past the slice and are never stored. It is rejected with `async_dma`, `unroll_k`, `prefetch_addr`, stream-K and on WMMA, and when a tile needs more than 32 global loads per thread per operand (each one is a carried loop value; both engines share the limit), and tags the kernel name `pgr` (identity field `prefetch_global_regs`, out of the hash while False). It is a different loop from `register_prefetch` (tag `rpf`), which only applies to compv3 with `prefetch_addr` and carries the load offsets. On gfx950 the AOT grid builds it next to the plain loop of the 8/8-wide kernels on the `CACHE_WGRAD_PREFETCH_GLOBAL_REGS_GEOMETRIES` cover (cshuffle epilogue with `split_k` 1 or the atomic split, and two-stage split-K). On the forward kernel (`ImplicitGemmConvSpec.prefetch_global_regs`) it is rejected with `async_dma`, `unroll_k`, the `wavelet` pipeline, an A load override and on WMMA, under the same 32-loads limit, and is admitted with split-K, `group_merge`, either epilogue and any `lds_k_pad`; on gfx950 (fp16 / bf16) the AOT grid builds it next to the plain loop of the 8/8/8 cshuffle `mem`/`compv3`/`compv4` kernels on the `CACHE_FWD_PREFETCH_GLOBAL_REGS_GEOMETRIES` cover.
 - The packed 16-bit split-K atomic (wgrad, cshuffle epilogue) stores `vector_size_c` elements per thread from the LDS-staged tile, one `<2 x dtype>` atomic per pair. On gfx950 the AOT grid builds these kernels at `vector_size_c` = 2 (`CACHE_WGRAD_ATOMIC_VEC_C`): one pair per lane, so a wave's atomics cover consecutive dwords of a dW row instead of a 16-byte run per lane. Other arches keep dW at the X width.
 - dgrad split-K (`split_k` > 1, MFMA; the degree is baked, tag `sk<N>`, grid z = `split_k`) with the cshuffle epilogue stages the tile in LDS as the plain cshuffle store does and atomic-adds it into dX through the tilde address function (`CShuffleEpilogue.atomic_store(addr_fn=...)`; C++ `rocke_cshuffle_epilogue_atomic_store_addr`): scalar f32 atomics for an fp32 dX, one `<2 x dtype>` atomic per pair for fp16 / bf16, so the store width the epilogue picks must be even (`_dgrad_split_k_cshuffle_store_vec`, refused by the validator otherwise). The default epilogue keeps the per-fragment atomic epilogue. dX must be zeroed before every launch. On gfx950 the AOT grid builds one split-K copy, at dX width 2, of each 8/8 cshuffle tilde kernel on the `CACHE_DGRAD_SPLIT_K_GEOMETRIES` cover (nine `mem` kernels up to 64 x 128 tiles at degree 8 or 16, `_dgrad_split_ks`), for the small-M, deep-K problems a single K pass leaves most CUs idle on; `benchmark_implicit_gemm_conv --run-from-cache` zeroes dX before each launch of one. They are cache-served only: the packaged backward-data catalog does not include them.
 - `async_dma` is a swept axis on the wgrad sweep driver, not a run-level flag. Unlike `lds_k_outer` it is not deducible from `(arch, spec)`: it removes the register staging of the tile, but it also forces the K-outer row pad to 0 and coarsens the load-width ladder to the widths the intrinsic accepts, and both terms are functions of tile width and channel run, which are themselves sweep axes.
@@ -1828,11 +1828,14 @@ in fp32.
   launch), `pk16` (atomic tiles add packed 16-bit pairs into the 16-bit dW,
   after a zero-fill), and `slab` (block `split` stores its fp32 tile into
   slab `split` of an `[n_splits][dW]` scratch that `WgradSlabFoldSpec`
-  sums into the 16-bit dW, so no zero-fill and no cast). The `dw16` kernarg /
-  output-dtype flag is on the direct wgrad signature
-  (`conv_direct_args_signature(..., direction="wgrad", dw16=...)`, `conv_direct_output_dtype`).
-  Other knobs: `q_groups=4` and `pp_tight` (half ping-pong), `pp_sched`
-  (schedule fences around the ping-pong DMA setup), `row_tail` (auto launch
+  sums into the 16-bit dW, so no zero-fill and no cast). `pk16` sums every
+  split's partial in fp16, so it is refused above 64 splits. A 16-bit dW
+  binds through the direct wgrad signature
+  (`conv_direct_args_signature(..., direction="wgrad", dw16=True)`: `D` in the
+  activation dtype). Other knobs: `q_groups=4` and `pp_tight` (half ping-pong), `pp_sched`
+  (schedule fences keep the ping-pong's next-row DMA setup inside the memory
+  phase, and a row's DMA addresses are all formed before its first DMA),
+  `row_tail` (auto launch
   runs whole unrolled blocks plus a tail of row tests instead of rounding `H`
   up), 16x16 wave tiles for 5x5, `gpack` (small groups: each wave owns a whole
   group), `unfold_n` above 4 for a 1xN layer run as its Nx1 exchanged view, and
@@ -1877,19 +1880,20 @@ in fp32.
 C++ engine twins: `rocke_build_direct_wgrad_tiled` (`library/cpp/instances/common/conv_direct_wgrad_tiled.cpp`,
 also `rocke_direct_wgrad_pick_swizzle`), `rocke_build_dw_wgrad_{fold,cols,lds}`
 (`conv_direct_dw_wgrad.cpp`), `rocke_build_direct_wgrad_gather`
-(`conv_direct_wgrad_gather.cpp`), `rocke_direct_wgrad_slab_fold_*` (the slab fold, in `conv_direct_wgrad_tiled.cpp`), `rocke_build_dw_wgrad_mfma`
+(`conv_direct_wgrad_gather.cpp`), `rocke_build_wgrad_slab_fold` (the slab fold, in `conv_direct_wgrad_tiled.cpp`), `rocke_build_dw_wgrad_mfma`
 (`conv_direct_dw_wgrad_mfma.cpp`), `rocke_build_grouped_wgrad_mfma`
 (`conv_direct_grouped_wgrad_mfma.cpp`); byte-identity gated by
 `library/tests/parity/conv_direct_grouped_emit.{c,py}` (configs 114+; auto
-launch 359+; single-group ping-pong 364+), Python IR golden
+launch 359+; single-group ping-pong 364+; tiled knobs, slab fold and grouped
+gather 371+; `pp_sched` and the `pk16` split cap 480+), Python IR golden
 `conv_direct_wgrad/*` in `library/tests/test_conv_ir_golden.py`.
 On-GPU numeric coverage: `TestDirectWgradAotKernelsCorrectness` in
 `library/tests/test_direct_conv_correctness.py` (built on the cache probe,
 launched on other shapes); the two-step plans:
 `library/tests/test_direct_kernel_cache.py`. The tiled knobs and the grouped
 gather have `library/tests/test_direct_wgrad_tiled_gather.py` (CPU: label
-counts, kept-set tables, job round trip, kernel builds, `dw16` ABI, launch
-plans; GPU, gfx950 runner lane: atomic, `dw16`, `pk16`, slab + fold, `l64`,
+counts, kept-set tables, job round trip, kernel builds, `dw16` signature,
+launch plans, refusals, the 1xN routes; GPU, gfx950 runner lane: atomic, `dw16`, `pk16`, slab + fold, `l64`,
 grouped and dense gather against a float64 reference). On gfx950 (fp16 /
 bf16) the direct AOT grid serves these variants per layer cell.
 

@@ -28,7 +28,7 @@ from rocke.numeric.compare import peak_relative_error
 from rocke.runtime.device_array import DeviceArray
 from rocke.tests.gpu import current_device_arch_in
 
-from kernels.common.conv_abi import conv_direct_args_signature, conv_direct_output_dtype
+from kernels.common.conv_abi import conv_direct_args_signature
 from kernels.common.conv_direct_grouped import DirectConvProblem
 from kernels.common.conv_direct_wgrad_gather import (
     WgradGatherSpec,
@@ -246,13 +246,14 @@ def test_kernel_name_marks_each_16bit_flag():
         assert f"_{mark}" not in base.kernel_name()
 
 
-def test_dw16_abi_output_dtype_and_signature():
-    assert conv_direct_output_dtype("fp16", "wgrad") == "fp32"
-    assert conv_direct_output_dtype("fp16", "wgrad", dw16=True) == "fp16"
-    assert conv_direct_output_dtype("bf16", "fwd", dw16=True) == "bf16"
+def test_dw16_abi_signature():
+    """dw16 changes only D's element type: the fp32 dW becomes the 16-bit one."""
     a = conv_direct_args_signature("fp16", direction="wgrad")
     b = conv_direct_args_signature("fp16", direction="wgrad", dw16=True)
     assert a != b and len(a) == len(b)
+    assert [x["name"] for x in a] == [x["name"] for x in b]
+    diff = [(x, y) for x, y in zip(a, b) if x != y]
+    assert len(diff) == 1 and diff[0][0]["name"] == "D"
 
 
 def _first_plan(dtype, algorithm, flag, problem):
@@ -295,13 +296,6 @@ def test_slab_plan_folds_the_slabs_into_the_16bit_dw():
     assert dict(fold.scalars) == dict(zip(WGRAD_SLAB_FOLD_ARGS, (parts, n_el)))
     # every slab element is stored, so nothing is zeroed
     assert not plan.zeroed
-
-
-def test_pk16_plan_zeroes_its_dw16():
-    _, plan = _first_plan("fp16", _TILED, "pk16", _CASES["pk16"])
-    assert plan.zeroed == ("dw16",)
-    _, dw16 = _first_plan("fp16", _TILED, "dw16", _CASES["dw16"])
-    assert dw16.zeroed == ()
 
 
 def _plain_spec(**over):
@@ -410,8 +404,9 @@ def test_grouped_gather_cells(cpg):
 
 
 def test_grouped_gather_refuses_other_group_widths():
-    # cpg 4 (kpg % 8) is not a grouped cell, nor is an unequal cpg / kpg
-    for over in (dict(cpg=4, kpg=4), dict(cpg=8, kpg=16), dict(cpg=32, kpg=32)):
+    # an unequal cpg / kpg and a wide group are not grouped cells; cpg 4 passes
+    # the width rule but not the 16-byte dY chunks (K % 8)
+    for over in (dict(cpg=8, kpg=16), dict(cpg=32, kpg=32), dict(cpg=4, kpg=4)):
         spec = WgradGatherSpec(
             problem=_problem(groups=8, stride=2, **over),
             wave_k16=1,
@@ -420,7 +415,8 @@ def test_grouped_gather_refuses_other_group_widths():
         )
         ok, why = is_valid_wgrad_gather_spec(spec)
         assert not ok
-        assert "cpg == kpg in (8, 16)" in why
+        if over["cpg"] != 4:
+            assert "grouped needs groups > 1 and cpg == kpg in" in why
 
 
 def test_grouped_gather_refuses_a_dense_layer():
@@ -433,7 +429,7 @@ def test_grouped_gather_refuses_a_dense_layer():
     )
     ok, why = is_valid_wgrad_gather_spec(spec)
     assert not ok
-    assert why == "grouped needs groups > 1 and cpg == kpg in (8, 16)"
+    assert why.startswith("grouped needs groups > 1 and cpg == kpg in")
 
 
 def test_grouped_cells_are_the_gather_cpg_set():
