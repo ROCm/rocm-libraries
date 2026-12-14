@@ -34,9 +34,9 @@ void testing_gemm_ex_get_solutions(const Arguments& arg)
 
     bool alpha_isnan = arg.alpha_isnan<Tc>();
     bool beta_isnan  = arg.beta_isnan<Tc>();
-    if(!std::is_same_v<
-           To,
-           float> && !std::is_same_v<To, double> && !std::is_same_v<To, rocblas_half> && !rocblas_is_complex<To> && (alpha_isnan || beta_isnan))
+    if(!std::is_same_v<To, float> && !std::is_same_v<To, double>
+       && !std::is_same_v<To, rocblas_half> && !rocblas_is_complex<To>
+       && (alpha_isnan || beta_isnan))
         return; // Exclude integers or other types which don't support NaN
 
     Tc h_alpha_Tc = arg.get_alpha<Tc>();
@@ -90,6 +90,38 @@ void testing_gemm_ex_get_solutions(const Arguments& arg)
                                               solution_index,
                                               flags),
                               rocblas_status_invalid_size);
+        return;
+    }
+
+    if(!M || !N)
+    {
+        rocblas_int size = -1;
+        CHECK_ROCBLAS_ERROR(rocblas_gemm_ex_get_solutions(handle,
+                                                          transA,
+                                                          transB,
+                                                          M,
+                                                          N,
+                                                          K,
+                                                          &h_alpha_Tc,
+                                                          nullptr,
+                                                          arg.a_type,
+                                                          lda,
+                                                          nullptr,
+                                                          arg.b_type,
+                                                          ldb,
+                                                          &h_beta_Tc,
+                                                          nullptr,
+                                                          arg.c_type,
+                                                          ldc,
+                                                          nullptr,
+                                                          d_type,
+                                                          ldd,
+                                                          arg.compute_type,
+                                                          algo,
+                                                          rocblas_gemm_flags_none,
+                                                          nullptr,
+                                                          &size));
+        EXPECT_EQ(size, 0);
         return;
     }
 

@@ -61,6 +61,9 @@ rocblas_status rocblas_gemm_ex_get_solutions(rocblas_handle    handle,
         if(!handle)
             return rocblas_status_invalid_handle;
 
+        if(!list_size)
+            return rocblas_status_invalid_pointer;
+
         const bool HPA = compute_type == rocblas_datatype_f32_r
                          && (a_type == rocblas_datatype_f16_r || a_type == rocblas_datatype_bf16_r);
 
@@ -94,7 +97,7 @@ rocblas_status rocblas_gemm_ex_get_solutions(rocblas_handle    handle,
             if(validArgs == rocblas_status_success)
             {
                 RETURN_ZERO_DEVICE_MEMORY_SIZE_IF_QUERIED(handle);
-                if(!list_array && list_size)
+                if(!list_array)
                     *list_size = 0;
             }
             return validArgs;
