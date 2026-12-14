@@ -50,6 +50,7 @@ from benchmarks.common import wgrad_nchw_transpose_common as base
 from benchmarks.common.nchw_transpose_common import (
     decoded,
     nchw_wgrad_reference,
+    rel_err,
     stored_uniform,
 )
 from benchmarks.common.wgrad_nchw_transpose_common import (
@@ -58,7 +59,6 @@ from benchmarks.common.wgrad_nchw_transpose_common import (
     _Art,
     _fenced,
     _launcher,
-    _rel_err,
     _repack,
     _time_us,
     _transpose,
@@ -501,7 +501,7 @@ def _tune_f32(
         synchronize_and_release(0)
         out = np.empty((shape.K, shape.KS, shape.KS, shape.C), dtype=np.float32)
         rt.memcpy_d2h(_u8(out), c.out_dev, nbytes)
-        c.rel = _rel_err(out, ref)
+        c.rel = rel_err(out, ref)
         if c.rel >= _TOL:
             n_fail += 1
             print(f"  [{label}] FAIL verify {c.desc}: rel_err={c.rel:.3e}", flush=True)
@@ -740,13 +740,13 @@ def run_phase(shape: Shape, data: dict, tiled: list, arch: str, args) -> Optiona
             pf()
             synchronize_and_release(0)
             rt.memcpy_d2h(_u8(out), dev["dWr"], dw_nb)
-            rel[name] = _rel_err(out, ref)
+            rel[name] = rel_err(out, ref)
         for name, c in (("dnat", best_d),):
             rt.memset(c.out_dev, 0xFF, dw_nb)
             c.fn()
             synchronize_and_release(0)
             rt.memcpy_d2h(_u8(out), c.out_dev, dw_nb)
-            rel[name] = _rel_err(out, ref)
+            rel[name] = rel_err(out, ref)
         if best_t is not None:
             rel["tiled"] = best_t.rel
         if max(rel.values()) >= _TOL:

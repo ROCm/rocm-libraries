@@ -102,15 +102,17 @@ def nchw_wgrad_reference(x, dy, filter_hw, stride: int, pad: int):
     )
 
 
-def peak_rel_err(out, ref, dtype: str = "fp16") -> float:
-    """``max|out - ref| / max(max|ref|, 1)`` of a stored ``dtype`` output;
-    ``inf`` when it holds a non-finite value."""
+def rel_err(out, ref) -> float:
+    """``max|out - ref| / max(max|ref|, 1)`` of the float values ``out``
+    (:func:`rocke.numeric.compare.peak_relative_error`); ``inf`` when ``out``
+    holds a non-finite value (an unwritten, NaN-poisoned element)."""
     import numpy as np
+    from rocke.numeric.compare import peak_relative_error
 
-    values = decoded(out, dtype).astype(np.float64)
-    if not np.isfinite(values).all():
+    out = np.asarray(out, dtype=np.float64)
+    if not np.isfinite(out).all():
         return float("inf")
-    return float(np.abs(values - ref).max() / max(float(np.abs(ref).max()), 1.0))
+    return peak_relative_error(out, ref, floor=1.0)
 
 
 def _fit_to_arch(spec, arch: str, is_valid: Callable) -> Tuple[object, bool]:
