@@ -6,13 +6,14 @@
 //
 // The target's test kernel (gemm_sched_mfma on CDNA, gemm_sched_wmma on WMMA targets) runs C = A B^T
 // (256 x 256 x 512, f16 and bf16) with LDS layouts pad and auto, every sched value and, on gemm_sched_mfma, the
-// main loops overlap and fused (std.block.gemm compute_fused) (VARIANTS):
+// main loops overlap and fused (std.block.gemm compute_fused) (VARIANTS), each for the atom shapes in SHAPES
+// (gemm_sched_mfma: the default atom as std.block.gemm runs it, 32x32x16 on gfx950, and 32x32x8):
 //   - small-integer inputs: the output equals the CPU product bit for bit (gfx11: within the f32 bound, as random
 //     inputs: its WMMA is not exact on integer inputs, an exact 0 sum came out -7.9e-6 on gfx1151; the std.mma
 //     self-test records the same, tests/std/selftest/mma.jitkc);
 //   - random inputs: within the rounding bound of the output type and f32 accumulation;
-//   - every variant gives the reference's output bits (a schedule hint never changes the arithmetic: each
-//     accumulator sees its MFMAs / WMMAs in the same order).
+//   - every variant of a shape gives that shape's reference bits (a schedule hint never changes the arithmetic:
+//     each accumulator sees its MFMAs / WMMAs in the same order).
 // Exit 77 (skipped) on a target with neither kernel.
 #include "jitkc/jitkc.h"
 
@@ -151,6 +152,8 @@ const std::array<Variant, 9> VARIANTS = {{{"pad", "none", ""},
                                           {"pad", "none", "fused"},
                                           {"auto", "none", "fused"}}};
 
+const std::array<const char*, 2> SHAPES = {"auto", "32x32x8"};
+
 constexpr int M = 256;
 constexpr int N = 256;
 constexpr int K = 512;
@@ -254,55 +257,62 @@ int main(int argc, char** argv)
     for(const char* kernel : {"gemm_sched_mfma", "gemm_sched_wmma"})
     {
         const std::string desc = dir + "/" + kernel + ".jitkcd.json";
-        for(const char* dt : {"f16", "bf16"})
+        const bool mfma = std::string(kernel) == "gemm_sched_mfma";
+        for(size_t si = 0; si < (mfma ? SHAPES.size() : 1); ++si)
         {
-            std::array<std::vector<uint8_t>, 2> base{};
-            bool first = true;
-            for(const auto& [lds, sched, loop] : VARIANTS)
+            for(const char* dt : {"f16", "bf16"})
             {
-                const bool mfma = std::string(kernel) == "gemm_sched_mfma";
-                if(*loop != '\0' && !mfma)
+                const std::string shape = mfma ? SHAPES.at(si) : "";
+                std::array<std::vector<uint8_t>, 2> base{};
+                bool first = true;
+                for(const auto& [lds, sched, loop] : VARIANTS)
                 {
-                    continue;
-                }
-                Loaded l;
-                std::string why;
-                const std::string knobs
-                    = std::string(R"({"dtype":")") + dt + R"(","lds":")" + lds + R"(","sched":")"
-                      + sched + "\""
-                      + (*loop != '\0' ? std::string(R"(,"loop":")") + loop + "\"" : "") + "}";
-                const int r = build(ctx, desc, knobs, target, l, why);
-                if(r == 2)
-                {
-                    break; // this kernel is not for this target
-                }
-                const std::string label = std::string(kernel).substr(11) + "/" + lds + "/" + sched
-                                          + (*loop != '\0' ? std::string("/") + loop : "");
-                if(r != 0)
-                {
-                    std::printf("  %s %s: FAIL (%s)\n", label.c_str(), dt, why.c_str());
-                    ++failures;
-                    continue;
-                }
-                ++ran;
-                for(int e = 0; e < 2; ++e)
-                {
-                    std::vector<uint8_t> out;
-                    failures += run(l, dt, e == 0, !gfx11, label, out);
-                    if(first)
+                    if(*loop != '\0' && !mfma)
                     {
-                        base.at(static_cast<size_t>(e)) = out;
+                        continue;
                     }
-                    else if(out != base.at(static_cast<size_t>(e)))
+                    Loaded l;
+                    std::string why;
+                    const std::string knobs
+                        = std::string(R"({"dtype":")") + dt + R"(","lds":")" + lds
+                          + R"(","sched":")" + sched + "\""
+                          + (*loop != '\0' ? std::string(R"(,"loop":")") + loop + "\"" : "")
+                          + (!shape.empty() ? R"(,"shape":")" + shape + "\"" : "") + "}";
+                    const int r = build(ctx, desc, knobs, target, l, why);
+                    if(r == 2)
                     {
-                        std::printf("  %s %s: FAIL (output bits differ from lds pad, sched none)\n",
-                                    label.c_str(),
-                                    dt);
+                        break; // this kernel is not for this target
+                    }
+                    const std::string label
+                        = std::string(kernel).substr(11) + (!shape.empty() ? "/" + shape : "") + "/"
+                          + lds + "/" + sched + (*loop != '\0' ? std::string("/") + loop : "");
+                    if(r != 0)
+                    {
+                        std::printf("  %s %s: FAIL (%s)\n", label.c_str(), dt, why.c_str());
                         ++failures;
+                        continue;
                     }
+                    ++ran;
+                    for(int e = 0; e < 2; ++e)
+                    {
+                        std::vector<uint8_t> out;
+                        failures += run(l, dt, e == 0, !gfx11, label, out);
+                        if(first)
+                        {
+                            base.at(static_cast<size_t>(e)) = out;
+                        }
+                        else if(out != base.at(static_cast<size_t>(e)))
+                        {
+                            std::printf("  %s %s: FAIL (output bits differ from this shape's lds "
+                                        "pad, sched none)\n",
+                                        label.c_str(),
+                                        dt);
+                            ++failures;
+                        }
+                    }
+                    first = false;
+                    unload(l);
                 }
-                first = false;
-                unload(l);
             }
         }
     }

@@ -15,8 +15,8 @@
   ],
   "knobs": [
     {"name": "dtype", "type": "enum", "values": ["f16", "bf16"], "default": "f16", "role": "semantic"},
-    {"name": "shape", "type": "enum", "values": ["32x32x8", "16x16x16", "32x32x16", "16x16x32"], "default": "32x32x8",
-     "doc": "std.mfma atom shape (32x32x16 and 16x16x32: gfx950)"},
+    {"name": "shape", "type": "enum", "values": ["auto", "32x32x8", "16x16x16", "32x32x16", "16x16x32"], "default": "auto",
+     "doc": "std.mfma atom shape (32x32x16 and 16x16x32: gfx950); auto: the default atom as std.block.gemm runs it (32x32x16 on gfx950, 32x32x8 elsewhere)"},
     {"name": "bm", "type": "int", "values": [64, 128, 256], "default": 128},
     {"name": "bn", "type": "int", "values": [64, 128, 256], "default": 128},
     {"name": "bk", "type": "int", "values": [32, 64], "default": 32},

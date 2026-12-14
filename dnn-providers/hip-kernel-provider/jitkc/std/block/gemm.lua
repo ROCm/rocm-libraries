@@ -24,6 +24,11 @@
 -- the padded row-major one (any object with offset, frag_base, frag_at, load_frag and total, e.g. a k-major tile
 -- whose fragment reads gather), allocated by the block in its place; the copy plan then targets it too. Barrier contract: commit ends with jitkc.barrier("lds"); compute
 -- emits none; mainloop's prime commits tile 0 with its barrier.
+-- Atom (gfx950 16-bit): an atom made without a shape (std.mma / std.mfma default) runs as its double-K form
+-- (32x32x16 / 16x16x32: half the MFMAs for the tile at the same issue cycles each) where bk >= 32 is a multiple of
+-- its K and every block-owned pad layout keeps 16-byte rows ((bk + pad) x element bytes a multiple of 16; lds = "auto"
+-- and caller layouts always qualify); wide_k = false keeps the atom as given. M.atom(p) is the atom new(p) runs
+-- (G.atom after new). A shape given explicitly is never changed.
 -- Hook contract: store passes every f32 element through jitkc.epilogue(hook, v, {m = row, n = col}).
 -- Schedule (mainloop opts.sched): "none" (default: no hints) | "auto" (the target's measured rule, std.target
 -- facts().sched_hotloop: never, or tiles with at least that many MMA issue cycles per wave and K tile) |
@@ -39,7 +44,7 @@
 -- the way to LDS (issue, transform, commit by hand).
 
 local M = {}
-M.VERSION = 4
+M.VERSION = 5
 
 local lds_mod, copy, frag, pipeline = jitkc.import("std.lds"), jitkc.import("std.copy"), jitkc.import("std.frag"),
                                       jitkc.import("std.pipeline")
@@ -48,10 +53,27 @@ local types = jitkc.import("std.types")
 local G = {}
 G.__index = G
 
+-- The atom the block runs (header "Atom"): p.atom, or on gfx950 16-bit the double-K form of a default-shaped one.
+function M.atom(p)
+  local A = p.atom
+  if p.wide_k == false or not A.auto_shape or A.kind ~= "mfma" or A.mod0 or A.cbsz then return A end
+  local mfma = jitkc.import("std.mfma")
+  local sh = mfma.wide_shape(A.math, A.shape)
+  if not sh then return A end
+  local W = mfma.atom{ab = A.math, acc = A.acc, shape = sh}
+  if p.bk < 32 or p.bk % W.k ~= 0 then return A end
+  if p.lds ~= "auto" and ((p.bk + (p.pad or 8)) * types.bytes(W.ab)) % 16 ~= 0
+     and (not p.layout_a or not p.layout_b) then
+    return A   -- a block-owned pad layout whose rows are not 16-byte aligned: 16-byte fragment reads would not be
+  end
+  W.auto_shape = true
+  return W
+end
+
 -- The two tile layouts: pad (default 8), or lds = "auto": std.lds derives each from the target's LDS model for the
 -- accesses this block makes (the atom's fragment reads and the copy plan's 16-byte stores).
 local function layouts(p, nt)
-  local A, ST = p.atom, p.stages or 2
+  local A, ST = M.atom(p), p.stages or 2
   if p.lds ~= "auto" then
     return lds_mod.layout{rows = p.bm, cols = p.bk, pad = p.pad or 8, buffers = ST},
            lds_mod.layout{rows = p.bn, cols = p.bk, pad = p.pad or 8, buffers = ST}
@@ -78,7 +100,7 @@ function M.lds_need(p)
 end
 
 function M.new(p)
-  local A = p.atom
+  local A = M.atom(p)
   jitkc.require(A.kind == "mfma" or A.kind == "wmma_gfx11" or A.kind == "wmma_gfx12" or A.kind == "wmma_gfx1250",
               "std.block.gemm: needs a matrix atom (mfma / wmma), got " .. tostring(A.kind))
   if A.lowp then error("std.block.gemm: low-precision atoms (" .. A.ab .. ") have no element type for the LDS tiles") end

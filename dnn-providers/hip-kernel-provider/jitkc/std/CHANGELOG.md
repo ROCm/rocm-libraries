@@ -5,6 +5,14 @@ One line per API change: `[major|minor|patch] module: change`. The library versi
 
 ## Unreleased
 
+- [minor] block.gemm (5), mfma (4), mma (4): gfx950 16-bit tiles run the double-K atom. `std.block.gemm` runs an atom
+  made without a shape as its double-K form (`32x32x8` -> `32x32x16`, `16x16x16` -> `16x16x32`: the same matrix-pipe
+  cycles each, half the MFMAs a K tile) when bk >= 32 is a multiple of its K and the block's own pad layouts keep
+  16-byte rows; `M.atom(p)` is the atom `new(p)` runs, `wide_k = false` keeps the given one, an explicit shape is
+  never changed. `std.mfma.wide_shape(ab, shape)`; `mfma.atom{ab, bk}` / `mma.atom{ab, bk}` with no shape pick the
+  double-K form where bk allows; atoms made without a shape carry `auto_shape`. Code objects change on gfx950 only,
+  for 16-bit tiles of default atoms with bk >= 32 and 16-byte rows (tests/kernels gemm_blocks and gemm_sched_mfma
+  at shape `auto`, its new default); every other target and kernel is unchanged.
 - [minor] block.gemm (4), pipeline (4): the level-3 GEMM APIs. `new{layout_a, layout_b}`: a caller's LDS layout for
   an operand instead of the padded row-major one (any object with `offset`, `frag_base`, `frag_at`, `load_frag` and
   `total`; allocated by the block in its place; fragments read through its `load_frag`, a gathering layout gives

@@ -156,3 +156,27 @@ only 40-41: the overheads are latency, not bandwidth (LP).
 
 MFMA wide-K atoms, AGPR accumulators, direct-to-LDS buffer loads, XCD-aware traversal and `iglp_opt`
 interleaving apply on gfx942/gfx950 only; see `kb/gpu/gfx942.md`, `kb/gpu/gfx950.md`.
+
+### 16-bit GEMM tiles against hipBLASLt
+
+On 16-bit pointwise-convolution GEMMs (NCHW, the activation as the K-major operand) the explicit-GEMM conv
+engine's best `std.block.gemm` tile ran 0.66x (gfx950) and 0.73x (gfx942) of hipBLASLt's heuristic kernel.
+The ISA and counters of both sides name the causes, largest first. VERIFIED(ISA, counters, MI355X / MI325X).
+
+| Cause | jitkc tile | hipBLASLt | Fix in `std.block.gemm` |
+|---|---|---|---|
+| gfx950 ran the CDNA3-rate `v_mfma_f32_32x32x8_f16` | 1.94x the MFMA-busy cycles for the same FLOPs | `16x16x32` / `32x32x16` (double-K) | default atom in its double-K form (below) |
+| The K-major operand's fragments gathered with `ds_read_u16` | 64-128 a K loop; `SQ_WAIT_INST_LDS` 36x | gfx942: 16-byte global loads packed with `v_perm` (~1 VALU per 4 MFMAs); gfx950: loaded straight to LDS, read with `ds_read_b128` | open: k-major tile read with `ds_read_b64_tr_b16` (gfx950), register transpose (gfx942) |
+| VGPR accumulators, 64x64 wave tiles | 221-228 VGPRs, 0 AGPRs | 384 AGPR accumulators, 256x256 and 512x128 workgroup tiles | open |
+| No direct-to-LDS loads | 12 `ds_write_b128` a loop | gfx950 16-bit: `buffer_load_dwordx4 ... lds`, no LDS writes | open |
+
+**Double-K atom (gfx950 16-bit).** `std.block.gemm` runs an atom made without a shape (`std.mma.atom{ab}`,
+`std.mfma.atom{ab}`) as its double-K form, `32x32x16` for `32x32x8` and `16x16x32` for `16x16x16`, when bk >= 32 is a
+multiple of its K and the block's own pad layouts keep 16-byte rows ((bk + pad) x 2 bytes a multiple of 16; `lds =
+"auto"` and caller layouts always qualify). The pair takes the same matrix-pipe cycles per instruction (CDNA4 ISA,
+SOURCED), so a K tile issues half the MFMAs. An explicit `shape` is never changed; `wide_k = false` keeps the atom;
+`std.mma.atom{ab, bk}` makes the same choice for a kernel that does not use the block. `gemm_sched_mfma` 128x128x32
+f16 (shape `auto`) on gfx950: per K loop (two K tiles) 16 `v_mfma_f32_32x32x16_f16` read through 16 `ds_read_b128`,
+in place of 32 `v_mfma_f32_32x32x8_f16` through 16 `ds_read2_b64`, 89 instructions in place of 106; the gfx942 code
+object is byte-identical. VERIFIED(compiler). A tile whose rows are 8-byte aligned (pad 4, which
+suits 8-byte fragment reads) keeps 32x32x8: move it to pad 8 or `lds = "auto"` to get the double-K atom.

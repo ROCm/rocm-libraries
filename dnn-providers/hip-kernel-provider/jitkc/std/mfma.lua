@@ -59,6 +59,12 @@
 -- MI355X); gfx942 fp8 and the other gfx950 6- / 4-bit pairs meet the f32 accumulation bound (worst 2^-21).
 -- Default shape (M.default_shape): "32x32x8"; bf16 on gfx908 (no .1k forms) "32x32x4"; xf32 "32x32x4"; f32
 -- "32x32x2". M.has(ab [, shape]) / M.has_sparse(): whether this target has the atom (never declines).
+-- Double-K atoms (gfx950 f16 / bf16): 32x32x16 and 16x16x32 take as many matrix-pipe cycles as 32x32x8 and
+-- 16x16x16 (CDNA4 ISA sec. 7.1.2, SOURCED) and do twice the K, so a tile needs half the MFMAs (a 32x32x8 GEMM
+-- kept the matrix pipe busy 1.94x as long as a double-K one for the same FLOPs, VERIFIED(counters, MI355X)). M.wide_shape(ab, shape) gives a 16-bit shape's double-K form on
+-- this target (nil where there is none). mfma.atom{ab, bk = BK} with no shape: the default shape, or its double-K
+-- form where BK >= 32 is a multiple of its K. An atom whose shape was not given carries auto_shape = true:
+-- std.block.gemm may widen it for its tile.
 -- xf32: A.ab = "f32" (the element type in memory and registers), A.math = "xf32". The instruction itself
 -- drops the low 13 mantissa bits; A:round(v) rounds f32 values to nearest-even TF32 first (NaN stays a
 -- quiet NaN, inf stays inf), once where a fragment is loaded, not at every MFMA that reuses it.
@@ -86,7 +92,7 @@
 -- Do not use when: the target is wave32 (gfx1250's WMMA is a different atom: std.mma).
 
 local M = {}
-M.VERSION = 3
+M.VERSION = 4
 
 local types = jitkc.import("std.types")
 
@@ -178,6 +184,15 @@ function M.default_shape(ab, name)
   return "32x32x8"
 end
 
+-- The double-K form of a 16-bit shape on this target (gfx950: 32x32x8 -> 32x32x16, 16x16x16 -> 16x16x32), else nil.
+local WIDE = {["32x32x8"] = "32x32x16", ["16x16x16"] = "16x16x32"}
+function M.wide_shape(ab, shape)
+  if ab ~= "f16" and ab ~= "bf16" then return nil end
+  local w = WIDE[shape]
+  if not w or not G950[jitkc.import("std.target").facts().name] then return nil end
+  return w
+end
+
 -- The SHAPES-style entry of (ab, shape, b): {suffix, operand type, targets, element type, acc}; nil if none.
 local function entry(ab, sh, b)
   if F8[ab] then
@@ -231,13 +246,19 @@ local function check_mods(mods, blocks)
   return cbsz, abid, blgp
 end
 
--- mfma.atom{ab, b, acc, shape, mods = "inline" | "const" | {cbsz, abid, blgp}} (or mfma.atom(ab, acc, shape)).
+-- mfma.atom{ab, b, acc, shape, bk, mods = "inline" | "const" | {cbsz, abid, blgp}} (or mfma.atom(ab, acc, shape)).
+-- bk (no shape): the K tile the atom runs over; picks the double-K form of the default shape where it fits.
 function M.atom(p, acc, shape)
   if type(p) == "string" then p = {ab = p, acc = acc, shape = shape} end
   local ab = p.ab
   local base = jitkc.import("std.target").facts()
   jitkc.require(base.mma == "mfma", "std.mfma: no MFMA on " .. target.name)
   local sh = p.shape or M.default_shape(ab, base.name)
+  if not p.shape and p.bk then
+    local w = M.wide_shape(ab, sh)
+    local _, _, wk = w and shape_dims(w)
+    if w and p.bk >= 32 and p.bk % wk == 0 then sh = w end
+  end
   if not SHAPES[sh] and not I8[sh] then error("std.mfma.atom: unknown shape '" .. tostring(sh) .. "'") end
   local e = entry(ab, sh, p.b)
   if not e then
@@ -278,6 +299,7 @@ function M.atom(p, acc, shape)
     k_lane_invariant = groups == 1, ab_replicated = false, c_layout = "mfma",
     issue_cycles = issue_cycles(m, k, ab, false, base.name),
     lowp = lowp or nil,                -- 8-bit operands: no element type of their own (std.block.gemm declines)
+    auto_shape = not p.shape or nil,   -- the shape was not given: a block may widen it (M.wide_shape)
   }, Atom)
   if p.mods == "const" then a.mod0 = jitkc.const("i32", 0)
   elseif type(p.mods) == "table" then

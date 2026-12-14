@@ -4,10 +4,10 @@
  "schema": "jitkc.golden/v0",
  "targets": {
   "gfx11-generic": {
-   "unsupported": "compile/unsupported: constraint violated: target.has_mfma (knobs: {\"bk\":32,\"bm\":128,\"bn\":128,\"dtype\":\"f16\",\"lds\":\"pad\",\"sched\":\"auto\",\"shape\":\"32x32x8\"}, target gfx11-generic)"
+   "unsupported": "compile/unsupported: constraint violated: target.has_mfma (knobs: {\"bk\":32,\"bm\":128,\"bn\":128,\"dtype\":\"f16\",\"lds\":\"pad\",\"loop\":\"kloop\",\"sched\":\"auto\",\"shape\":\"auto\"}, target gfx11-generic)"
   },
   "gfx1151": {
-   "unsupported": "compile/unsupported: constraint violated: target.has_mfma (knobs: {\"bk\":32,\"bm\":128,\"bn\":128,\"dtype\":\"f16\",\"lds\":\"pad\",\"sched\":\"auto\",\"shape\":\"32x32x8\"}, target gfx1151)"
+   "unsupported": "compile/unsupported: constraint violated: target.has_mfma (knobs: {\"bk\":32,\"bm\":128,\"bn\":128,\"dtype\":\"f16\",\"lds\":\"pad\",\"loop\":\"kloop\",\"sched\":\"auto\",\"shape\":\"auto\"}, target gfx1151)"
   },
   "gfx942": {
    "loops": [
@@ -57,11 +57,11 @@
      "barrier": 2,
      "branch": 1,
      "global.load.b128": 8,
-     "instructions": 106,
-     "lds.load.b64": 16,
+     "instructions": 89,
+     "lds.load.b128": 16,
      "lds.store.b128": 8,
-     "matrix": 32,
-     "s_waitcnt": 12,
+     "matrix": 16,
+     "s_waitcnt": 11,
      "salu": 3,
      "valu": 24
     }
@@ -75,7 +75,7 @@
     "sgpr_spill": 0,
     "sgpr_spill_lanes": 0,
     "sgpr_spill_memory": 0,
-    "vgpr": 156,
+    "vgpr": 148,
     "vgpr_spill": 0
    },
    "totals": {
@@ -83,14 +83,14 @@
     "branch": 3,
     "global.load.b128": 16,
     "global.store.b16": 64,
-    "instructions": 665,
-    "lds.load.b64": 32,
+    "instructions": 622,
+    "lds.load.b128": 32,
     "lds.store.b128": 16,
-    "matrix": 64,
-    "s_waitcnt": 27,
-    "salu": 90,
+    "matrix": 32,
+    "s_waitcnt": 26,
+    "salu": 88,
     "scalar_load": 3,
-    "valu": 346
+    "valu": 338
    }
   }
  },

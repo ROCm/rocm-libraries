@@ -12,7 +12,8 @@ language: jkl
 code:
   local mfma, gemm, grid = jitkc.import("std.mfma"), jitkc.import("std.block.gemm"), jitkc.import("std.grid")
   local pipeline = jitkc.import("std.pipeline")
-  local A = mfma.atom{ab = knob.dtype, shape = knob.shape}
+  -- shape auto: the default atom, which std.block.gemm runs in its double-K form on gfx950 (bk >= 32)
+  local A = mfma.atom{ab = knob.dtype, shape = knob.shape ~= "auto" and knob.shape or nil}
   local tid = jitkc.thread_id(0)
   local m0, n0 = grid.grouped(jitkc.block_id(0), {tiles_m = M / knob.bm, tiles_n = N / knob.bn, group_m = 8,
                                                  bm = knob.bm, bn = knob.bn})

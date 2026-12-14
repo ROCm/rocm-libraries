@@ -23,7 +23,8 @@
 -- b_math (B's type), and load_row(bp, rowbase, ln) for K-contiguous packed rows. The scaled f8f6f4 forms
 -- (std.mfma.scaled_atom, std.wmma.scaled_atom) take scale operands and are not std.mma atoms.
 -- opts.family forces a family ("dot" works everywhere: the portable fallback).
--- opts.shape picks an MFMA shape (std.mfma); WMMA has one shape.
+-- opts.shape picks an MFMA shape (std.mfma); WMMA has one shape. opts.bk (no shape): the K tile the atom runs
+-- over; on gfx950 16-bit the default MFMA shape's double-K form where bk >= 32 is a multiple of its K (std.mfma).
 --
 -- The contract (fields every atom carries; std.lds, std.epilogue, std.frag and blocks read only these):
 --   kind            family name above            wave           32 | 64
@@ -52,7 +53,7 @@
 -- Targets: per family above; an unknown family is an error.
 
 local M = {}
-M.VERSION = 3
+M.VERSION = 4
 
 local FIELDS = {"kind", "wave", "m", "n", "k", "k_per_lane", "ab", "acc", "frag_type", "operand_type", "acc_type",
                 "acc_slots", "c_layout"}
@@ -107,7 +108,7 @@ function Dot:c_col(_, base) return base or 0 end
 
 -- ---- dispatch --------------------------------------------------------------------------------
 
--- mma.atom{ab, acc = "f32" [, family, shape, mods, b, k]} (b: B's type for mixed low-precision pairs; k: the
+-- mma.atom{ab, acc = "f32" [, family, shape, bk, mods, b, k]} (b: B's type for mixed low-precision pairs; k: the
 -- WMMA K of a low-precision form; std.mfma / std.wmma headers).
 function M.atom(p)
   local ab, acc = p.ab, p.acc or "f32"
@@ -116,7 +117,7 @@ function M.atom(p)
   if fam == "wmma_gfx11" or fam == "wmma_gfx12" or fam == "wmma_gfx1250" then
     A = jitkc.import("std.wmma").atom(ab, p.acc, {b = p.b, k = p.k})
   elseif fam == "mfma" then
-    A = jitkc.import("std.mfma").atom{ab = ab, b = p.b, acc = p.acc, shape = p.shape, mods = p.mods}
+    A = jitkc.import("std.mfma").atom{ab = ab, b = p.b, acc = p.acc, shape = p.shape, mods = p.mods, bk = p.bk}
   elseif fam == "dot" then
     A = dot_atom(ab, acc)
   else
