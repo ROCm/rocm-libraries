@@ -2265,8 +2265,10 @@ public:
                                               const KernelDefinition& kernel) const override
     {
         const auto params = backwardParams(context);
-        const auto build = batchnorm::buildBatchnormBwdKernel(
-            params, context.deviceProperties.gcnArchName, spatialConfigOf(kernel));
+        const auto build = batchnorm::buildBatchnormBwdKernel(params,
+                                                              context.deviceProperties.gcnArchName,
+                                                              context.deviceProperties.warpSize,
+                                                              spatialConfigOf(kernel));
 
         return std::make_unique<PreparedBatchnormBackward>(
             compileBatchnormLaunches(_compiler, _loader, context, kernel, build),

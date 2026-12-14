@@ -194,7 +194,7 @@ extrema(execution_policy<Derived>& policy, InputIt first, Size num_items, Binary
   size_t temp_storage_bytes = 0;
   hipStream_t stream        = hip_rocprim::stream(policy);
 
-  bool debug_sync           = THRUST_HIP_DEBUG_SYNC_FLAG;
+  bool debug_sync = THRUST_HIP_DEBUG_SYNC_FLAG;
 
   // Determine temporary device storage requirements.
   hip_rocprim::throw_on_error(
@@ -250,7 +250,7 @@ element(execution_policy<Derived>& policy, ItemsIt first, ItemsIt last, BinaryPr
   using arg_min_t = ArgFunctor<InputType, IndexType, BinaryPred>;
   using T         = tuple<InputType, IndexType>;
 
-  zip_iterator begin = make_zip_iterator(iter_tuple);
+  zip_iterator begin = thrust::make_zip_iterator(iter_tuple);
 
   T result = extrema(policy, begin, num_items, arg_min_t(binary_pred), (T*) (nullptr));
   return first + thrust::get<1>(result);

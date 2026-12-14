@@ -101,7 +101,8 @@ namespace hipblaslt_bench
         void* recvPtrs[kRecvSlices][HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD] = {};
 
         // A2AGemm only. peerB[rank] aliases dB; the rest are IPC maps.
-        void*                            dGather = nullptr;
+        bool                             stagingKeep = false;
+        void*                            dGather    = nullptr;
         void*                            peerB[HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD] = {};
         hipblasLtMatmulDesc_t            plainMm   = nullptr;
         hipblasLtMatmulHeuristicResult_t plainHeur = {};
@@ -251,7 +252,7 @@ namespace hipblaslt_bench
     }
 
     // Writes this rank's B for the launch, and C when beta is nonzero, and poisons
-    // the gather buffer.
+    // the staging buffer.
     inline bool a2a_gemm_write_input(const LauncherEnv& env,
                                      const Arguments&   arg,
                                      RankResources&     res,
@@ -271,7 +272,8 @@ namespace hipblaslt_bench
     }
 
     // D must equal a plain GEMM of A with the gathered B, and the same C: K block s
-    // of the gathered B is block `rank` of rank s's B.
+    // of the gathered B is block `rank` of rank s's B. With stagingKeep the staging
+    // buffer must hold the gathered B too.
     inline bool a2a_gemm_check(const LauncherEnv& env,
                                const Arguments&   arg,
                                RankResources&     res,
@@ -286,6 +288,22 @@ namespace hipblaslt_bench
                 std::memcpy(gathered.data() + t * k + s * kLocal,
                             peer.data() + (size_t(env.rank) * n + t) * kLocal,
                             kLocal * sizeof(hipblasLtBfloat16));
+        }
+
+        size_t keptMismatches = 0;
+        if(res.stagingKeep)
+        {
+            std::vector<hipblasLtBfloat16> landed(k * n);
+            CHECK_HIP_RC(hipMemcpy(landed.data(),
+                                   res.dGather,
+                                   landed.size() * sizeof(landed[0]),
+                                   hipMemcpyDeviceToHost));
+            for(size_t i = 0; i < landed.size(); ++i)
+                keptMismatches += std::memcmp(&landed[i], &gathered[i], sizeof(landed[i])) != 0;
+            if(keptMismatches != 0)
+                hipblaslt_cerr << "error: rank " << env.rank << " launch " << launchIndex << ": "
+                               << keptMismatches << " of " << landed.size()
+                               << " staging buffer elements differ\n";
         }
         CHECK_HIP_RC(hipMemcpy(res.dRefB,
                                gathered.data(),
@@ -332,7 +350,7 @@ namespace hipblaslt_bench
         if(mismatches != 0)
             hipblaslt_cerr << "error: rank " << env.rank << " launch " << launchIndex << ": "
                            << mismatches << " of " << count << " D elements differ\n";
-        return mismatches == 0;
+        return mismatches == 0 && keptMismatches == 0;
     }
 
     inline bool fill_hpl(const LauncherEnv& env, const Arguments& arg, RankResources& res)
@@ -590,9 +608,12 @@ namespace hipblaslt_bench
                 arg.a2a_world * sizeof(res.peerB[0])));
             CHECK_LT_RC(hipblasLtExperimentalFusionSetAttribute(
                 res.fused,
-                HIPBLASLT_EXPERIMENTAL_FUSION_A2A_GATHER_BUFFER,
+                HIPBLASLT_EXPERIMENTAL_FUSION_A2A_STAGING_BUFFER,
                 &res.dGather,
                 sizeof(res.dGather)));
+            const uint32_t keep = res.stagingKeep ? 1u : 0u;
+            CHECK_LT_RC(hipblasLtExperimentalFusionSetAttribute(
+                res.fused, HIPBLASLT_EXPERIMENTAL_FUSION_A2A_STAGING_KEEP, &keep, sizeof(keep)));
         }
         else
         {

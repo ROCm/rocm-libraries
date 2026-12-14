@@ -45,11 +45,11 @@ Supported MX input element types are **FP8 OCP** (`FP8_E4M3` / `FP8_E5M2`), **OC
 > `-DHIPBLASLTPROVIDER_ENABLE_MX_GEMM=ON` to enable it. With the flag ON the plugin
 > needs HIPRTC (`hiprtc`) to build and links it: it compiles its scale relayout kernel
 > at run time, for the device in use, when the first plan that needs swizzled scales is
-> built; if that compile fails, building the plan (and the workspace query) fails instead
+> built; if that compile fails, building the plan fails instead
 > of falling back to rocRoller.
 >
 > On gfx1250, which has no fallback, `GetApplicableEngineIds` reports the graph
-> applicable and a failed compile shows at the workspace query and at execution-context
+> applicable and a failed compile shows at execution-context
 > creation. With `HIPBLASLT_USE_ROCROLLER=1`, hipBLASLt serves the gfx950 FP4 and E4M3
 > pre-swizzled requests on Tensile.
 
