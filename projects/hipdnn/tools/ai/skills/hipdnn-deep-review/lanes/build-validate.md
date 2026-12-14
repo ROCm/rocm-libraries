@@ -32,7 +32,110 @@ them. Provider builds and tests use [hipdnn-superbuild](../../hipdnn-superbuild/
    | Core C++ or CMake with new options or install rules | Also configure only: tests OFF, in the superbuild and (Linux) the standalone `projects/hipdnn` build (`projects/hipdnn/docs/Building.md`, `projects/hipdnn/CMakePresets.json`) | The configure exits 0 | — |
    | ASAN | Host-only configure with `-DBUILD_ADDRESS_SANITIZER=ON`; device ASAN (Linux, `HSA_XNACK=1`) needs a GPU: an approval request (`projects/hipdnn/docs/testing/KNOWN_TESTING_GAPS.md`, § "Sanitizers and platforms") | Host-runnable tests that exercise the ownership paths in question | `ctest -R <regex>` |
    | `plugin_sdk`, `data_sdk`, `flatbuffers_sdk` or `test_sdk` | The consumer providers' host builds, hipdnn-superbuild | The consumer providers' host tests that **Consumers** (`CONTEXT.md`) lists, hipdnn-superbuild-test | Those tests |
+   | Ingestor descriptors, `.dvc` pack pointers, `packs/` dispatch code, the packer or plugin SDK ingestor headers; any `IMPACT` `heuristic` row | The census build below | The host census of every touched arch, unfiltered (below) | `ctest -R` of the census regex below |
    | Anything | — | `pre-commit run --files <changed files>`, only in `$SCRATCH/RUN/head` (hooks include `verify-support-claims`, `check-yaml`) | Changed files |
+
+   **Shipped heuristic models.** Such a change can move the selector revision a shipped model recorded, and no other test fails when
+   it does. What the host census of an arch is, and what it checks, is in
+   [../../hipdnn-ingestor-impact/reference.md](../../hipdnn-ingestor-impact/reference.md) *Shipped heuristics*. Touched arches are
+   the arches of the `changed` `heuristic` rows plus the arches the change names. `RUN` starts in the first fan-out, before
+   `IMPACT` returns, so get the rows yourself with the refs `IMPACT` uses
+   ([runtime-impact.md](runtime-impact.md) step 1); `IMPACT`'s Handoffs census list is the cross-check, and a disagreement is
+   reported:
+
+   ```bash
+   ( . ./env.sh; python3 "$SKILL/../hipdnn-ingestor-impact/scripts/impact.py" heuristics \
+       --repo "$CLONE" --base "$BASE" --head "$HEAD" --target-tip "$TARGET_TIP" )
+   ```
+
+   Census entry names take concrete targets only. Run the census of every touched arch the way PR CI's `HipDNN Linux L1 Census`
+   job (`hipdnn-linux-l1-census` in
+   `.github/workflows/hipdnn-superbuild-ci.yml`) does, in `$SCRATCH/RUN/head`:
+
+   1. Pull the production descriptors:
+
+      ```bash
+      dvc pull --recursive dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/descriptors
+      ```
+
+      With `-DHIPKERNELPROVIDER_ENABLE_ROCKE=ON`, configure also checks the rocKE integration descriptors, and
+      `-DHIPKERNELPROVIDER_REQUIRE_DVC_DESCRIPTORS=ON` makes an unpulled one a `FATAL_ERROR`. Pull those too:
+
+      ```bash
+      dvc pull --recursive dnn-providers/hip-kernel-provider/src/engines/kernel_ingestor_engine/test_descriptors/integration/rocKE
+      ```
+
+   2. Configure the superbuild with the job's flags. `<archs>` is the touched arches, `;`-separated. `<rocm>`, `<python>` and
+      `<kpack>` are what the job's earlier steps set up. `<rocm>` is the ROCm SDK. `<python>` is the interpreter of a virtual
+      environment with `.github/requirements-hipdnn-superbuild-ci.txt` installed and `rocm_kpack` installed into it from
+      `shared/kpack` of `rocm-systems` at the `kpack-ref` of `.github/actions/ci-env`: the requirements file lacks `msgpack` and
+      `zstandard`, which that install brings in. `<kpack>` is the directory that contains `rocm_kpack/` (its parent, not
+      `rocm_kpack/` itself): the environment's `site-packages`, or `<rocm-systems>/shared/kpack/python` when `<python>` already
+      has `msgpack` and `zstandard`. Configure fails with `FATAL_ERROR` when `<kpack>/rocm_kpack/kpack.py` does not exist
+      (`dnn-providers/hip-kernel-provider/cmake/KpackPython.cmake`). Add `-DHIPKERNELPROVIDER_ENABLE_ROCKE=ON` when a row's
+      engine is under `descriptors/rocKE/`, after the `dvc pull` of that engine's integration descriptors in step 1; the job
+      leaves it off.
+
+      ```bash
+      cmake --preset hip-kernel-provider -GNinja \
+        -DROCM_PATH="<rocm>" \
+        -DCMAKE_PROGRAM_PATH="<rocm>/lib/llvm/bin" \
+        -DGPU_TARGETS="<archs>" \
+        -DROCM_LIBS_ENABLE_ROOT_CTEST=ON \
+        -DENABLE_CLANG_FORMAT=OFF \
+        -DENABLE_CLANG_TIDY=OFF \
+        -DHIPKERNELPROVIDER_REQUIRE_DVC_DESCRIPTORS=ON \
+        -DHIPKERNELPROVIDER_ENABLE_FLYDSL=ON \
+        -DHIPDNN_ENABLE_KERNEL_INGESTOR=ON \
+        -DHIPDNN_ENABLE_SDPA=ON \
+        -DHIPKERNELPROVIDER_KPACK_PYTHON_DIR="<kpack>" \
+        -DPython_EXECUTABLE="<python>" \
+        -DPython3_EXECUTABLE="<python>" \
+        -DHIPKERNELPROVIDER_ENABLE_PACKAGING_PROBES=ON \
+        -DHIPKERNELPROVIDER_MIN_PACKAGING_PROBES=1
+      ```
+
+   3. Check the entries before the build. Configure registers census entries only for an arch whose product shard it wires, so a
+      dropped arch would leave the run green without it. An arch with no entry voids its census:
+
+      ```bash
+      for arch in <arch> ...; do
+        ctest --test-dir build -N --show-only=json-v1 \
+            -R "^hip-kernel-provider-hkp-census-${arch}-TestShippedEnginePredictors\$" \
+          | jq -e '.tests | length == 1' > /dev/null \
+          || { echo "no TestShippedEnginePredictors census entry for $arch" >&2; exit 1; }
+      done
+      ```
+
+      Record each arch's `ctest --test-dir build -N -R '^hip-kernel-provider-hkp-census-<arch>-'` listing: it is the entry set
+      the run must cover.
+   4. Build the census binary; it depends on `hkp_packaging_product`, so this also packs every shard:
+
+      ```bash
+      cmake --build build --target hip_kernel_provider_census_tests
+      ```
+
+   5. Run every entry of the touched arches, with `-V` so the log keeps the output of passing entries:
+
+      ```bash
+      ctest --test-dir build -V -R '^hip-kernel-provider-hkp-census-(<arch>|...)-' --no-tests=error
+      ```
+
+   6. A `[  NOTE    ]` line that names an engine this build did not pack is not a pass for that engine: the census checked nothing
+      for it. Configure again with that engine's family enabled, or count the arch as not run.
+
+   **PR CI coverage.** This is the only case where PR CI stands in for the census. The `HipDNN Linux L1 Census` job covers an arch
+   only for FlyDSL engines, and only for the entries its log at `$HEAD` shows it ran. Read the job log, not the job name or its
+   conclusion: the log shows which archs the job configured and which entries it ran, and the job runs fewer entries than an arch
+   registers. A row whose engine is under `descriptors/rocKE/` is never covered. Run the entries of a covered arch that the log
+   does not show, and record the job, the run and the entries it covered under **Checked, no finding**.
+
+   File **at most one finding per arch**: a `process` finding at `IMPORTANT` for each touched arch whose census `RUN` neither ran
+   green on every entry the arch registers nor credited from PR CI. **Where**: the arch and its `IMPACT` rows' model paths. A run
+   `RUN` executes, or credits from PR CI, that is filtered to fewer entries than step 3 lists for the arch is incomplete. An
+   author's census log is not credited here: its omitted entries are `AUTH`'s `test-gap`
+   ([author-testing.md](author-testing.md) *Red flags*), and `RUN` lists them as `UNVERIFIED` as
+   [../RUNBOOK.md](../RUNBOOK.md) *Borrowed evidence and dropped lanes* says.
 
    A raw standalone build is used only when the PR's own steps or the change itself requires it (options the superbuild does not expose), and never on Windows: it skips the superbuild's DLL staging (`amd_comgr.dll`, `amdhip64_<N>.dll`), so load failures would also occur at `$BASE`, be labelled pre-existing and drop coverage.
 
@@ -75,3 +178,5 @@ them. Provider builds and tests use [hipdnn-superbuild](../../hipdnn-superbuild/
 - New tests not registered, not labeled, not installed, or skipped where they should run.
 - Failures introduced at `$HEAD`, with the `$HEAD` and `$BASE` logs.
 - Results that contradict the PR's testing claims.
+- A touched arch whose census was neither run green on every entry it registers nor covered by PR CI: one `process` finding
+  per arch (step 3, *Shipped heuristic models*).
