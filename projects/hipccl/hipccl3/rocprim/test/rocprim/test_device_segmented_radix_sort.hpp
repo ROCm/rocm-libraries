@@ -380,6 +380,13 @@ inline void sort_keys_large_segments()
                                                       : start_bit + (sort_passes - 1) * radix_bits
                                                             + (bits - (passes - 1) * radix_bits);
 
+    // Under ASAN, each radix pass over the large segment takes several minutes, so skip the
+    // configurations that need more than two passes.
+    if constexpr(sort_passes > 2)
+    {
+        GTEST_SKIP_ASAN();
+    }
+
     using offset_type = size_t;
 
     hipStream_t stream = 0;
