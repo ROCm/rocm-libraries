@@ -72,6 +72,9 @@
 #include <Tensile/LocalKernelIndex.hpp>
 #include <Tensile/LongPath.hpp>
 #include <Tensile/MasterSolutionLibrary.hpp>
+#if ORIGAMI_ENABLE_OLC
+#include <Tensile/OrigamiOLC.hpp>
+#endif
 #include <Tensile/PlaceholderLibrary.hpp>
 #include <Tensile/ScaleAlphaVec.hpp>
 #include <Tensile/Tensile.hpp>
@@ -3574,6 +3577,21 @@ namespace
                     // rocblaslt_abort();
                 }
 
+#if ORIGAMI_ENABLE_OLC
+                // Origami Learned Correction (OLC) models load with the prediction rows
+                // that use them (OrigamiOLC::loadForLogic), so the sinks are set before the
+                // library.
+                if(TensileLite::OrigamiOLC::enabled())
+                {
+                    TensileLite::OrigamiOLC::setLoadLoggers(
+                        [](std::string const& msg) { log_info("loadLibrary", msg); },
+                        [](std::string const& msg) { log_error("loadLibrary", msg); });
+                    if(get_logger_layer_mode() & rocblaslt_layer_mode_log_info)
+                        TensileLite::OrigamiOLC::setCallLogger(
+                            [](std::string const& msg) { log_info("findTopSolutions", msg); });
+                }
+#endif
+
 #if ROCBLASLT_TENSILE_LAZY_LOAD
                 // Get devices
                 hipDeviceProp_t prop;
@@ -6366,6 +6384,15 @@ static bool readsStreamKFlags(const TensileLite::ContractionSolution& solution)
     // Same predicate as ContractionSolution::usesRocRollerStreamK and the
     // client synchronizer scan: grid, workspace type, or any RR_SK kernarg.
     if(solution.usesRocRollerStreamK())
+        return true;
+
+    // A K-split custom kernel (TilesKPartials) keeps its arrival counters in its
+    // Synchronizer and leaves them at zero; in the stream's block, two streams
+    // sharing a handle never meet in them. Its predicates bound m so the
+    // counters fit the whole block.
+    static_assert(_rocblaslt_handle::c_syncSkStreamBlockElements == 32768,
+                  "the TilesKPartials kernels' predicates assume a 32,768-int block");
+    if(solution.customKernel.workspaceType == TensileLite::CustomWorkspaceType::TilesKPartials)
         return true;
 
     // Amax uses Synchronizer for its counter, so retain its GSU region.

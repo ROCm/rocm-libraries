@@ -36,5 +36,6 @@ rocke_unified_attention_reduce_tiled_spec_t rocke_unified_attention_reduce_tiled
     s.has_waves_per_eu = false;
     s.waves_per_eu = 0;
     s.emit_lse = false;
+    s.use_scalar_reduce = false;
     return s;
 }

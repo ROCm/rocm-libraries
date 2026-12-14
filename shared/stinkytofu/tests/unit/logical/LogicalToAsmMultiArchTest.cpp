@@ -551,6 +551,8 @@ static LogicalInstruction* createTestInstruction(logical::Opcode opcode) {
             return GlobalLoadB32(vgpr(0), vgpr(1), sgpr(0, 2));
         case logical::GlobalLoadB64:
             return GlobalLoadB64(vgpr(0, 2), vgpr(2), sgpr(0, 2));
+        case logical::GlobalLoadB128:
+            return GlobalLoadB128(vgpr(0, 4), vgpr(4), sgpr(0, 2));
         case logical::GlobalStoreB32:
             return GlobalStoreB32(vgpr(0), vgpr(1), sgpr(0, 2));
         case logical::GlobalStoreB64:
@@ -826,6 +828,7 @@ static const std::vector<OpcodeMnemonicPair> EXPECTED_LOWERING_GFX1250 = {
     {logical::GlobalAtomicMaxU64Saddr, "global_atomic_max_u64"},
     {logical::GlobalLoadB32, "global_load_b32"},
     {logical::GlobalLoadB64, "global_load_b64"},
+    {logical::GlobalLoadB128, "global_load_b128"},
     {logical::GlobalStoreB32, "global_store_b32"},
     {logical::GlobalStoreB64, "global_store_b64"},
     {logical::GlobalStoreB128, "global_store_b128"},

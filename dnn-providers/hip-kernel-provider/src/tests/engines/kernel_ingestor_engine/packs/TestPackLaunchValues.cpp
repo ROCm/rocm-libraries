@@ -388,6 +388,36 @@ TEST(TestPackLaunchValues, ConvFwdRefusesMalformedValues)
     expectReadRefusal(&readConvFwdLaunchInputs, filterTooTall, "must not exceed 'h' and 'width'");
 }
 
+TEST(TestPackLaunchValues, ConvFwdEnforcesTheLaunchAxisWorkItemLimit)
+{
+    // block_size = 256: 16,777,215 blocks = 4,294,967,040 work-items <= UINT32_MAX (fits).
+    SavedLaunchInputs atLimit = savedConvFwd();
+    atLimit.values["n"] = int64_t{16777215};
+    atLimit.values["c"] = int64_t{1};
+    atLimit.values["h"] = int64_t{256};
+    atLimit.values["width"] = int64_t{1};
+    atLimit.values["k"] = int64_t{1};
+    atLimit.values["r"] = int64_t{1};
+    atLimit.values["s"] = int64_t{1};
+    atLimit.values["block_size"] = int64_t{256};
+    const auto restored = readConvFwdLaunchInputs(atLimit);
+    EXPECT_EQ(restored.extents.n, 16777215);
+    EXPECT_EQ(restored.blockSize, 256);
+
+    // 16,777,216 blocks fits uint32_t, but blocks * block_size = 2^32 exceeds UINT32_MAX.
+    SavedLaunchInputs pastLimit = atLimit;
+    pastLimit.values["n"] = int64_t{16777216};
+    expectReadRefusal(&readConvFwdLaunchInputs, pastLimit, "work-item launch axis limit");
+
+    // total = 65537 * 65535 = 4,294,967,295 (UINT32_MAX) rounds up to 16,777,216 blocks,
+    // so blocks * 256 = 2^32 still exceeds the launch axis limit.
+    SavedLaunchInputs roundedPastLimit = atLimit;
+    roundedPastLimit.values["n"] = int64_t{65537};
+    roundedPastLimit.values["h"] = int64_t{1};
+    roundedPastLimit.values["k"] = int64_t{65535};
+    expectReadRefusal(&readConvFwdLaunchInputs, roundedPastLimit, "work-item launch axis limit");
+}
+
 TEST(TestPackLaunchValues, Gfx950AttentionDenseRefusesMalformedValues)
 {
     const auto valid = savedGfx950AttentionDense();

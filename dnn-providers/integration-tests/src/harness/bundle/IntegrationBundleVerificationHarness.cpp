@@ -75,6 +75,36 @@ const char* modeName(VerificationMode mode)
     }
 }
 
+// In place, because a captured graph has its buffer addresses baked in. The device
+// upload is a plain copy, so it must not run inside a capture.
+void resetOutputsToSentinel(OutputTensors& outputs, bool useDevice)
+{
+    for(auto& [uid, tensor] : outputs)
+    {
+        tensor->fillWithSentinelValue();
+        tensor->markHostModified();
+        if(useDevice)
+        {
+            static_cast<void>(tensor->rawDeviceData());
+        }
+    }
+}
+
+const char* captureModeName(hipStreamCaptureMode mode)
+{
+    switch(mode)
+    {
+    case hipStreamCaptureModeGlobal:
+        return "Global";
+    case hipStreamCaptureModeThreadLocal:
+        return "ThreadLocal";
+    case hipStreamCaptureModeRelaxed:
+        return "Relaxed";
+    default:
+        return "unknown mode";
+    }
+}
+
 // The dynamic tolerance of one convolution output, with the coefficients the engine's settings
 // file sets for the direction of the scale's convolution, the output type
 // and the device's architecture ([conv_<direction>_tolerance.<type>], or its table for `arch`, the
@@ -757,6 +787,11 @@ VerificationOutcome IntegrationBundleVerificationHarness::runGoldenMode(GraphSes
             "data; run `dvc pull` for it, or use --verification-mode=auto");
     }
 
+    if(_deps.policy.graphCapture.has_value() && _deps.policy.graphCapture->firstExecute)
+    {
+        return runGoldenModeViaFirstExecuteCapture(session);
+    }
+
     auto engine = runEngine(session);
     if(engine.status != EngineStatus::RAN)
     {
@@ -771,6 +806,11 @@ VerificationOutcome IntegrationBundleVerificationHarness::runGoldenMode(GraphSes
 
 VerificationOutcome IntegrationBundleVerificationHarness::runReferenceMode(GraphSession& session)
 {
+    if(_deps.policy.graphCapture.has_value() && _deps.policy.graphCapture->firstExecute)
+    {
+        return runReferenceModeViaFirstExecuteCapture(session);
+    }
+
     // The engine runs before any oracle is looked at. A decline (a SKIP) or a break
     // (the engine's FAIL) needs no oracle to report, so only an engine that ran
     // creates or probes a reference.
@@ -780,32 +820,32 @@ VerificationOutcome IntegrationBundleVerificationHarness::runReferenceMode(Graph
         return engineDidNotRun(engine);
     }
 
+    auto outcome = verifyAgainstReferenceOracles(engine.outputs);
+    benchmarkIfVerified(session, engine.outputs, outcome);
+    captureIfVerified(session, engine.outputs, outcome);
+    return outcome;
+}
+
+VerificationOutcome IntegrationBundleVerificationHarness::verifyAgainstReferenceOracles(
+    OutputTensors& engineOutputs)
+{
     auto oracles = resolveOracles(_deps.policy.mode);
-    std::optional<VerificationOutcome> outcome;
     if(oracles.mode == VerificationMode::AUTO)
     {
         // Golden data is auto mode's first oracle; when the bundle has it, no
         // reference is consulted.
         if(_bundle->hasGoldenOutputs)
         {
-            outcome = compareAgainstGolden(engine.outputs);
+            auto outcome = compareAgainstGolden(engineOutputs);
             _replayVerifier
                 = [this](OutputTensors& outputs) { return compareAgainstGolden(outputs); };
+            return outcome;
         }
-        else
-        {
-            oracles.declined("golden (absent)");
-        }
+        oracles.declined("golden (absent)");
     }
-    if(!outcome.has_value())
-    {
-        // After golden, so a message lists what the chain tried in the order it tried it.
-        dropDisabledReferences(oracles);
-        outcome = runOracleChain(engine.outputs, oracles);
-    }
-    benchmarkIfVerified(session, engine.outputs, *outcome);
-    captureIfVerified(session, engine.outputs, *outcome);
-    return *outcome;
+    // After golden, so a message lists what the chain tried in the order it tried it.
+    dropDisabledReferences(oracles);
+    return runOracleChain(engineOutputs, oracles);
 }
 
 VerificationOutcome
@@ -1006,13 +1046,13 @@ std::optional<VerificationOutcome> IntegrationBundleVerificationHarness::prepare
     return std::nullopt;
 }
 
-const std::unordered_map<int64_t, int64_t>&
+const std::unordered_map<int64_t, hipdnn_test_sdk::utilities::RaggedLengthUid>&
     IntegrationBundleVerificationHarness::cachedRaggedLengthUids() const
 {
     if(!_raggedLengthUidsCache.has_value())
     {
         _raggedLengthUidsCache
-            = hipdnn_test_sdk::utilities::raggedLengthUids(_bundle->graphWrapper().getGraph());
+            = hipdnn_test_sdk::utilities::raggedLengthSpecs(_bundle->graphWrapper().getGraph());
     }
     return *_raggedLengthUidsCache;
 }
@@ -1024,7 +1064,7 @@ std::optional<VerificationOutcome> IntegrationBundleVerificationHarness::fillBun
 
     // Random offsets would send the engine reading out of bounds, so every offset and
     // seq_len tensor of a ragged graph must have its exact values in the metadata.
-    std::unordered_map<int64_t, int64_t> lengthUids;
+    std::unordered_map<int64_t, hipdnn_test_sdk::utilities::RaggedLengthUid> lengthUids;
     try
     {
         lengthUids = cachedRaggedLengthUids();
@@ -1170,7 +1210,8 @@ std::optional<VerificationOutcome> IntegrationBundleVerificationHarness::fillBun
 }
 
 std::optional<VerificationOutcome> IntegrationBundleVerificationHarness::checkRaggedLayouts(
-    const std::unordered_map<int64_t, int64_t>& lengthUids) const
+    const std::unordered_map<int64_t, hipdnn_test_sdk::utilities::RaggedLengthUid>& lengthUids)
+    const
 {
     const auto wrapper = _bundle->graphWrapper();
     for(const auto& [uid, attrs] : wrapper.getTensorMap())
@@ -1282,23 +1323,15 @@ detail::StartOffsetStaging IntegrationBundleVerificationHarness::stageStartOffse
 IntegrationBundleVerificationHarness::EngineRunResult
     IntegrationBundleVerificationHarness::runEngine(GraphSession& session)
 {
-    EngineRunResult run;
-
     // Decided once, in openGraph(), so applicability is one fact rather than three
     // opinions. A test states what it is simulating by setting engines.accepted on
     // the session it hands back.
     if(!session.engines.accepted)
     {
-        const auto summary
-            = std::to_string(_bundle->outputTensorUids.size()) + " output tensor(s), "
-              + std::to_string(session.engines.rankedIds.size()) + " ranked engine(s)";
-        run.status = EngineStatus::DECLINED;
-        run.message = _engineUnderTest.has_value()
-                          ? "Engine " + _engineUnderTest->name + " does not support this graph ("
-                                + summary + ")"
-                          : "No engine supports this graph (" + summary + ")";
-        return run;
+        return declinedByApplicability(session);
     }
+
+    EngineRunResult run;
 
     run.outputs = allocateSentinelOutputs(_deps.policy.useDevice());
     auto variantPack = buildVariantPack(run.outputs, _deps.policy.useDevice());
@@ -1345,6 +1378,132 @@ IntegrationBundleVerificationHarness::EngineRunResult
     markOutputsModified(run.outputs);
     run.status = EngineStatus::RAN;
     return run;
+}
+
+IntegrationBundleVerificationHarness::EngineRunResult
+    IntegrationBundleVerificationHarness::declinedByApplicability(const GraphSession& session) const
+{
+    const auto summary = std::to_string(_bundle->outputTensorUids.size()) + " output tensor(s), "
+                         + std::to_string(session.engines.rankedIds.size()) + " ranked engine(s)";
+    EngineRunResult run;
+    run.status = EngineStatus::DECLINED;
+    run.message = _engineUnderTest.has_value()
+                      ? "Engine " + _engineUnderTest->name + " does not support this graph ("
+                            + summary + ")"
+                      : "No engine supports this graph (" + summary + ")";
+    return run;
+}
+
+IntegrationBundleVerificationHarness::EngineRunResult
+    IntegrationBundleVerificationHarness::runEngineViaFirstExecuteCapture(
+        GraphSession& session, hipStreamCaptureMode mode, CaptureResult& captureResult)
+{
+    // Applicability is one fact, decided once in openGraph().
+    if(!session.engines.accepted)
+    {
+        return declinedByApplicability(session);
+    }
+
+    EngineRunResult run;
+
+    // build_plans() only: this session's plan must still be unexecuted when the
+    // capture below runs, or the capture is not the plan's first execute.
+    const EngineOpResult built = _deps.engineRunner->buildPlans(session, _engineUnderTest);
+    run.plansBuilt = built.plansBuilt;
+    if(built.declined)
+    {
+        run.status = EngineStatus::DECLINED;
+        run.message = built.message;
+        return run;
+    }
+    if(!built.ok)
+    {
+        run.status = EngineStatus::ERRORED;
+        run.message = built.message;
+        return run;
+    }
+
+    const bool useDevice = _deps.policy.useDevice();
+    run.outputs = allocateSentinelOutputs(useDevice);
+    auto variantPack = buildVariantPack(run.outputs, useDevice);
+
+    CaptureSettings settings = *_deps.policy.graphCapture;
+    settings.mode = mode;
+    // One replay is enough to populate run.outputs for the comparison below; the
+    // remaining modes replay the configured number of times once an oracle exists.
+    settings.replays = 1;
+    ReplayHooks hooks;
+    hooks.resetOutputs = [&] { resetOutputsToSentinel(run.outputs, useDevice); };
+    hooks.checkOutputs = [&] {
+        // No oracle exists yet: the caller compares run.outputs once this returns.
+        markOutputsModified(run.outputs);
+        return true;
+    };
+
+    captureResult = _deps.engineRunner->captureReplay(session, variantPack, settings, hooks);
+
+    if(captureResult.status == CaptureResult::Status::DECLINED)
+    {
+        run.status = EngineStatus::DECLINED;
+        run.message = captureResult.message;
+        return run;
+    }
+    if(captureResult.status != CaptureResult::Status::REPLAYED)
+    {
+        run.status = EngineStatus::ERRORED;
+        run.message
+            = captureResult.message.empty() ? "graph capture failed" : captureResult.message;
+        return run;
+    }
+
+    run.status = EngineStatus::RAN;
+    return run;
+}
+
+// In the first-execute lane the Global-mode capture is the engine run itself: it runs
+// inside runEngineViaFirstExecuteCapture(), and its replay supplies the output the
+// verdict is graded on. A decline or failure there ends the test as skipped or failed
+// before any capture is reported, so it shows in the test counts and not in the capture
+// tally's declined or failed counts. The Global-mode capture is reported, and counted,
+// only once the engine has run.
+VerificationOutcome
+    IntegrationBundleVerificationHarness::runGoldenModeViaFirstExecuteCapture(GraphSession& session)
+{
+    CaptureResult globalCapture;
+    auto engine
+        = runEngineViaFirstExecuteCapture(session, hipStreamCaptureModeGlobal, globalCapture);
+    if(engine.status != EngineStatus::RAN)
+    {
+        return engineDidNotRun(engine);
+    }
+    auto outcome = compareAgainstGolden(engine.outputs);
+    _replayVerifier = [this](OutputTensors& outputs) { return compareAgainstGolden(outputs); };
+    recordFirstExecuteCapture(hipStreamCaptureModeGlobal, std::move(globalCapture));
+    if(outcome.status == OutcomeStatus::PASSED && outcome.depth == VerificationDepth::VERIFIED)
+    {
+        captureRemainingFirstExecuteModes();
+    }
+    return outcome;
+}
+
+VerificationOutcome IntegrationBundleVerificationHarness::runReferenceModeViaFirstExecuteCapture(
+    GraphSession& session)
+{
+    CaptureResult globalCapture;
+    auto engine
+        = runEngineViaFirstExecuteCapture(session, hipStreamCaptureModeGlobal, globalCapture);
+    if(engine.status != EngineStatus::RAN)
+    {
+        return engineDidNotRun(engine);
+    }
+
+    auto outcome = verifyAgainstReferenceOracles(engine.outputs);
+    recordFirstExecuteCapture(hipStreamCaptureModeGlobal, std::move(globalCapture));
+    if(outcome.status == OutcomeStatus::PASSED && outcome.depth == VerificationDepth::VERIFIED)
+    {
+        captureRemainingFirstExecuteModes();
+    }
+    return outcome;
 }
 
 IntegrationBundleVerificationHarness::RefRunResult
@@ -1458,32 +1617,12 @@ void IntegrationBundleVerificationHarness::benchmarkIfVerified(GraphSession& ses
     }
 }
 
-namespace
-{
-
-// In place, because a captured graph has its buffer addresses baked in. The device
-// upload is a plain copy, so it must not run inside a capture.
-void resetOutputsToSentinel(OutputTensors& outputs, bool useDevice)
-{
-    for(auto& [uid, tensor] : outputs)
-    {
-        tensor->fillWithSentinelValue();
-        tensor->markHostModified();
-        if(useDevice)
-        {
-            static_cast<void>(tensor->rawDeviceData());
-        }
-    }
-}
-
-} // namespace
-
 void IntegrationBundleVerificationHarness::captureIfVerified(GraphSession& session,
                                                              OutputTensors& engineOutputs,
                                                              const VerificationOutcome& outcome)
 {
-    if(!_deps.policy.graphCapture.has_value() || outcome.status != OutcomeStatus::PASSED
-       || outcome.depth != VerificationDepth::VERIFIED)
+    if(!_deps.policy.graphCapture.has_value() || _deps.policy.graphCapture->firstExecute
+       || outcome.status != OutcomeStatus::PASSED || outcome.depth != VerificationDepth::VERIFIED)
     {
         return;
     }
@@ -1507,6 +1646,73 @@ void IntegrationBundleVerificationHarness::captureIfVerified(GraphSession& sessi
     catch(const std::exception& e)
     {
         _capture = CaptureResult::failed(e.what());
+    }
+}
+
+void IntegrationBundleVerificationHarness::recordFirstExecuteCapture(hipStreamCaptureMode mode,
+                                                                     CaptureResult result)
+{
+    const std::string label = std::string("first execute, ") + captureModeName(mode);
+    result.message = result.message.empty() ? label : label + ": " + result.message;
+    _firstExecuteCaptures.emplace_back(mode, std::move(result));
+}
+
+void IntegrationBundleVerificationHarness::captureRemainingFirstExecuteModes()
+{
+    const bool useDevice = _deps.policy.useDevice();
+    // The three captures share one process, and a kernel code object loaded by the
+    // Global-mode capture stays loaded for the next two. The free-memory check is
+    // therefore meaningful for the first capture that loads each kernel code object in
+    // the process; the ThreadLocal and Relaxed captures verify capturability and replay.
+    for(const auto mode : {hipStreamCaptureModeThreadLocal, hipStreamCaptureModeRelaxed})
+    {
+        CaptureResult result;
+        // A throw here must not reach TestBody()'s catch: the Global-mode capture
+        // already decided the verdict runGoldenModeViaFirstExecuteCapture() /
+        // runReferenceModeViaFirstExecuteCapture() return, same reason as
+        // benchmarkIfVerified().
+        try
+        {
+            // A session of its own, whose execute() never runs: the captured call is
+            // the first execute of a freshly built plan.
+            auto session = _deps.engineRunner->openGraph(*_bundle, _engineUnderTest);
+            const EngineOpResult built = _deps.engineRunner->buildPlans(session, _engineUnderTest);
+            if(!built.ok)
+            {
+                result = CaptureResult::failed("building a fresh plan failed: " + built.message);
+            }
+            else
+            {
+                auto outputs = allocateSentinelOutputs(useDevice);
+                auto variantPack = buildVariantPack(outputs, useDevice);
+
+                ReplayHooks hooks;
+                hooks.resetOutputs = [&] { resetOutputsToSentinel(outputs, useDevice); };
+                hooks.checkOutputs = [&] {
+                    SCOPED_TRACE("graph-capture first-execute replay");
+                    markOutputsModified(outputs);
+                    return _replayVerifier(outputs).status == OutcomeStatus::PASSED;
+                };
+
+                CaptureSettings settings = *_deps.policy.graphCapture;
+                settings.mode = mode;
+                result = _deps.engineRunner->captureReplay(session, variantPack, settings, hooks);
+            }
+        }
+        catch(const std::exception& e)
+        {
+            result = CaptureResult::failed(e.what());
+        }
+
+        const bool declined = result.status == CaptureResult::Status::DECLINED;
+        recordFirstExecuteCapture(mode, std::move(result));
+        // An engine without the note declines every mode alike; it would already
+        // have declined the Global-mode capture, so this should not be reached, but
+        // stop here too rather than pile on redundant declines.
+        if(declined)
+        {
+            break;
+        }
     }
 }
 
