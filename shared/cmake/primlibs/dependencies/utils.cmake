@@ -22,27 +22,38 @@
 
 include_guard(GLOBAL)
 
-# Stores the content of '_variable' in 'OLD_${_variable}' and sets '_variable'
-# to '_value'. Also adds the variable name to 'OVERRIDDEN_CACHE_VARIABLES' to
-# easily restore them.
+# Set '_variable' to '_value', remembering the previous content on a stack so
+# nested overrides can be undone with 'restore_variable'.
 #
 # Example:
 #   # Set 'FOO' temporarily to '123'.
 #   override_variable(FOO 123)
 #   # Use 'FOO'.
 #   do_thing(FOO)
-#   # Set 'FOO' to its original value.
-#   restore_variables()
+#   # Set 'FOO' back, or unset it if it was unset before.
+#   restore_variable(FOO)
 macro(override_variable _variable _value)
-  list(APPEND OLD_${_variable} ${${_variable}})
+  if(DEFINED ${_variable})
+    # Escape semicolons: list(APPEND) would otherwise split a list value into
+    # several stack entries and restore_variable could not pop it back.
+    string(REPLACE ";" "\\;" _old_value "${${_variable}}")
+    list(APPEND OLD_${_variable} "${_old_value}")
+  else()
+    list(APPEND OLD_${_variable} "__primlibs_undefined__")
+  endif()
   set(${_variable} ${_value})
 endmacro()
 
-# Restores the content of '_variable'. If original was unset,
-# then unsets '_variable'.
+# Undo the most recent override_variable of '_variable'. If it was unset when
+# overridden, it is unset again.
 macro(restore_variable _variable)
   list(POP_BACK OLD_${_variable} _value)
-  set(${_variable} ${_value})
+  if("${_value}" STREQUAL "__primlibs_undefined__")
+    unset(${_variable})
+  else()
+    string(REPLACE "\\;" ";" _value "${_value}")
+    set(${_variable} "${_value}")
+  endif()
 endmacro()
 
 # Filters out unused C++ flags from a variable into a out variable. This is
