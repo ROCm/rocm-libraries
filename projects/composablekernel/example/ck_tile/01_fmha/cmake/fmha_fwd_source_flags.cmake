@@ -14,6 +14,19 @@ function(ck_tile_fmha_fwd_get_source_compile_options fwd_blob_name out_var)
                   AND CMAKE_HIP_COMPILER_VERSION VERSION_LESS 24)))
     list(APPEND compile_options -mllvm -amdgpu-expert-scheduling-mode)
   endif()
+  if(fwd_blob_name MATCHES "^fmha_fwd_d128_bf16_batch_.*_qr_tdm_cr_vr_npad_nlogits_nbias_(nmask|mask)_nlse_ndropout_nskip_nqscale_ntrload_nsink_gfx125\\.cpp$")
+    # Clang before 24 needs dependency checks for native BF16 masked CR.
+    # Override a global expert-scheduling option for these sources as well.
+    if(fwd_blob_name MATCHES "_nbias_mask_" AND
+       (NOT DEFINED CMAKE_HIP_COMPILER_VERSION OR CMAKE_HIP_COMPILER_VERSION VERSION_LESS 24))
+      list(APPEND compile_options -mllvm -amdgpu-expert-scheduling-mode=false)
+    else()
+      list(APPEND compile_options -mllvm -amdgpu-expert-scheduling-mode
+        -mllvm -amdgpu-sched-strategy=max-ilp
+        -mllvm -amdgpu-barrier-signal-wait-latency=32)
+    endif()
+  endif()
+
   # Break large PHIs so blockscale and non-MX D64 keep the loop-carried K group in dwords.
   if(fwd_blob_name MATCHES "^fmha_fwd_d[0-9]+_[a-z0-9]+_.*_qr_tdm_fp8_sched_.*_blockscale_ntrload_.*_gfx125\\.cpp$"
      OR fwd_blob_name MATCHES "^fmha_fwd_d64_[a-z0-9]+_.*_qr_tdm_fp8_sched_.*_(nqscale|pertensor|perhead)_ntrload_.*_gfx125\\.cpp$")

@@ -364,6 +364,23 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
             "generic group M64" "64,128"
             "fmha_fwd_d*_*_group_b64x128x32x*_r4x1x1_r4x1x1_w16x16x32_w16x16x32_o*_qr_tdm_sched_vr_*_nlogits_nbias_m[cg]_*_ndropout_nskip_nqscale_ntrload_nsink"
             13)
+        set(fmha_test_dispatch "${CMAKE_CURRENT_BINARY_DIR}/fmha_fwd_test_dispatch.cpp")
+        set(fmha_test_sources "${CMAKE_CURRENT_BINARY_DIR}/fmha_fwd_test_sources.txt")
+        file(GENERATE OUTPUT "${fmha_test_sources}"
+            CONTENT "$<JOIN:$<TARGET_PROPERTY:${FMHA_FWD_INSTANCES},SOURCES>,\n>\n")
+        file(GLOB_RECURSE fmha_test_codegen CONFIGURE_DEPENDS
+            "${PROJECT_SOURCE_DIR}/example/ck_tile/01_fmha/codegen/*.py")
+        add_custom_command(OUTPUT "${fmha_test_dispatch}"
+            COMMAND ${Python3_EXECUTABLE}
+                "${CMAKE_CURRENT_SOURCE_DIR}/generate_fmha_fwd_test_dispatch.py"
+                --sources "${fmha_test_sources}" --output "${fmha_test_dispatch}"
+            DEPENDS "${fmha_test_sources}" ${fmha_test_codegen}
+                "${CMAKE_CURRENT_SOURCE_DIR}/generate_fmha_fwd_test_dispatch.py"
+            VERBATIM)
+        # Like the production dispatcher, these declarations are specialized in
+        # the instance translation units linked below.
+        set_source_files_properties("${fmha_test_dispatch}" PROPERTIES
+            LANGUAGE HIP COMPILE_OPTIONS -Wno-undefined-func-template)
     endif()
 
     foreach(dtype IN ITEMS bf16 fp16)
@@ -377,6 +394,9 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
         if(TARGET ${FMHA_FWD_INSTANCES})
             set(target test_ck_tile_fmha_qr_tdm_sched_fwd_${dtype})
             add_qr_tdm_sched_gtest(${target} test_qr_tdm_sched_fwd.cpp)
+            target_sources(${target} PRIVATE "${fmha_test_dispatch}")
+            target_include_directories(${target} PRIVATE
+                "${PROJECT_SOURCE_DIR}/example/ck_tile/01_fmha")
             target_link_libraries(${target} PRIVATE ${FMHA_FWD_INSTANCES})
             if(dtype STREQUAL "fp16")
                 target_compile_definitions(${target} PRIVATE DataTypeConfig=FmhaFwdFp16)
@@ -441,6 +461,87 @@ if(SUPPORTED_GPU_TARGETS MATCHES "gfx125")
                 -mllvm -amdgpu-expert-scheduling-mode -fgpu-flush-denormals-to-zero)
         endforeach()
     endforeach()
+endif()
+
+# Direct CR tests exercise its own kernel and host adapter even when codegen
+# filters omit CR from the default dispatcher.
+set(FMHA_QR_TDM_CR_TEST_TARGETS)
+if(SUPPORTED_GPU_TARGETS MATCHES "gfx1250")
+    set(FMHA_QR_TDM_CR_GPU_TARGETS ${SUPPORTED_GPU_TARGETS})
+    list(FILTER FMHA_QR_TDM_CR_GPU_TARGETS INCLUDE REGEX "^gfx1250")
+    include(${PROJECT_SOURCE_DIR}/example/ck_tile/01_fmha/cmake/fmha_fwd_source_flags.cmake)
+    # Mixed direct-test TUs include native BF16 masked CR. Keep the compiler
+    # dependency checks required by that instance on older compilers.
+    string(CONCAT cr_native_source
+        "fmha_fwd_d128_bf16_batch_b128x128x32x128x32x128_"
+        "r4x1x1_r4x1x1_w16x16x32_w16x16x32_o1_qr_tdm_cr_vr_npad_"
+        "nlogits_nbias_mask_nlse_ndropout_nskip_nqscale_ntrload_nsink_gfx125.cpp")
+    ck_tile_fmha_fwd_get_source_compile_options("${cr_native_source}" cr_test_options)
+    string(JOIN " " cr_test_options_string ${cr_test_options})
+    foreach(suffix IN ITEMS "" "_d64" "_long" "_head_dim" "_numerics" "_d64_numerics")
+        set(target "test_ck_tile_fmha_qr_tdm_cr_fwd${suffix}")
+        list(APPEND REGRESSION_TESTS ${target})
+        add_gtest_executable(${target} test_qr_tdm_cr_fwd.cpp)
+        target_compile_definitions(${target} PRIVATE CK_TILE_FMHA_FWD_FAST_EXP2=1)
+        target_compile_options(${target} PRIVATE -Wno-float-equal -fgpu-flush-denormals-to-zero)
+        # SHELL preserves the repeated -mllvm pairs from option de-duplication.
+        target_compile_options(${target} PRIVATE "SHELL:${cr_test_options_string}")
+        if(suffix MATCHES "_numerics$")
+            target_compile_definitions(${target} PRIVATE CK_TILE_TEST_CR_NUMERICS=1)
+        endif()
+        # D64 direct tests retain their packed register allocation independently
+        # of the BF16 D128 production inventory.
+        if(suffix MATCHES "^_d64")
+            target_compile_definitions(${target} PRIVATE CK_TILE_TEST_CR_D64=1)
+            target_compile_options(${target} PRIVATE
+                "SHELL:-Xclang -target-feature -Xclang -real-true16")
+        endif()
+        if(suffix STREQUAL "_head_dim")
+            target_compile_definitions(${target} PRIVATE CK_TILE_TEST_CR_HEAD_DIM=1)
+        elseif(suffix STREQUAL "_long")
+            target_compile_definitions(${target} PRIVATE CK_TILE_TEST_CR_LONG=1)
+            set_tests_properties(${target} PROPERTIES TIMEOUT 300)
+        endif()
+        set_property(TARGET ${target} PROPERTY HIP_ARCHITECTURES ${FMHA_QR_TDM_CR_GPU_TARGETS})
+        get_test_property(${target} LABELS common_labels)
+        set_tests_properties(${target} PROPERTIES
+            LABELS "${common_labels};${TEST_NAME};CK_TILE_FMHA_TESTS")
+        list(APPEND FMHA_QR_TDM_CR_TEST_TARGETS ${target})
+    endforeach()
+    add_dependencies(${TEST_NAME} ${FMHA_QR_TDM_CR_TEST_TARGETS})
+
+    # Keep bounded numerical smoke on production-generated instances. The direct
+    # numerical and repeated-race suites exceed the emulator smoke time budget.
+    if(TARGET test_ck_tile_fmha_qr_tdm_sched_fwd_bf16)
+        set(cr_smoke_cases
+            "*CrD128TopLeftK512NoLseSignedV"
+            "*CrD128BatchDenseM128NoLseSignedV"
+            "*CrD128BatchCausalM128NoLseSignedV"
+            "*CrD128BshdDenseNoLseSignedV"
+            "*CrD128BshdCausalNoLseSignedV")
+        list(JOIN cr_smoke_cases ":" cr_smoke_filter)
+        add_test(NAME test_ck_tile_fmha_qr_tdm_cr_smoke
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_gtest_smoke.py
+                $<TARGET_FILE:test_ck_tile_fmha_qr_tdm_sched_fwd_bf16>
+                "${cr_smoke_filter}" 5)
+        set_tests_properties(test_ck_tile_fmha_qr_tdm_cr_smoke PROPERTIES
+            LABELS "SMOKE_TEST;${TEST_NAME};CK_TILE_FMHA_TESTS"
+            SKIP_RETURN_CODE 77)
+        add_dependencies(smoke test_ck_tile_fmha_qr_tdm_sched_fwd_bf16)
+    endif()
+    add_test(NAME test_ck_tile_fmha_qr_tdm_cr_argument_smoke
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_gtest_smoke.py
+            $<TARGET_FILE:test_ck_tile_fmha_qr_tdm_cr_fwd> "CrArgumentContract.*" 3)
+    add_test(NAME test_ck_tile_fmha_qr_tdm_cr_mask_smoke
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/run_gtest_smoke.py
+            $<TARGET_FILE:test_ck_tile_fmha_qr_tdm_cr_fwd_numerics>
+            CrRowRangeMask.MatchesElementPredicate 1)
+    set_tests_properties(test_ck_tile_fmha_qr_tdm_cr_argument_smoke
+        test_ck_tile_fmha_qr_tdm_cr_mask_smoke PROPERTIES
+        LABELS "SMOKE_TEST;${TEST_NAME};CK_TILE_FMHA_TESTS"
+        SKIP_RETURN_CODE 77)
+    add_dependencies(smoke test_ck_tile_fmha_qr_tdm_cr_fwd
+        test_ck_tile_fmha_qr_tdm_cr_fwd_numerics)
 endif()
 
 # The independent arithmetic reference is a host test on every FMHA architecture.
@@ -537,6 +638,7 @@ set_tests_properties(${FMHA_BWD_RECEIPT4_DET_PY_TEST}
 add_custom_target(ck_tile_fmha_tests
     COMMAND ${CMAKE_CTEST_COMMAND} --output-on-failure -C ${CMAKE_CFG_INTDIR} -L "CK_TILE_FMHA_TESTS"
     DEPENDS ${TEST_NAME} ${FMHA_QR_TDM_TEST_TARGETS} ${FMHA_QR_TDM_SCHED_TEST_TARGETS}
+        ${FMHA_QR_TDM_CR_TEST_TARGETS}
         test_ck_tile_fmha_fwd_workgroup_mapping
         test_ck_tile_fmha_qr_tdm_simplified_ratio_mask
     USES_TERMINAL
