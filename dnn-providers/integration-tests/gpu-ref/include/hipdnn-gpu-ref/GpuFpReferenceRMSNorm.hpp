@@ -19,6 +19,56 @@ namespace hipdnn_gpu_ref
 namespace detail
 {
 
+// The kernel defines from graph data types. The kernels read and write the inverse RMS as
+// INV_RMS_TYPE, which defaults to the compute type, so the define is only added when the two
+// differ (the same-type kernels stay the ones the typed path compiles).
+inline std::vector<std::string>
+    buildRMSNormFwdDefines(hipdnn_flatbuffers_sdk::data_objects::DataType inputType,
+                           hipdnn_flatbuffers_sdk::data_objects::DataType scaleType,
+                           hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
+                           hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
+                           hipdnn_flatbuffers_sdk::data_objects::DataType invRmsType,
+                           unsigned int localSize,
+                           bool hasBias)
+{
+    std::vector<std::string> defines;
+    defines.emplace_back(typeDefine("INPUT_TYPE", inputType));
+    defines.emplace_back(typeDefine("SCALE_TYPE", scaleType));
+    defines.emplace_back(typeDefine("OUTPUT_TYPE", outputType));
+    defines.emplace_back(typeDefine("COMPUTE_TYPE", computeType));
+    if(invRmsType != computeType)
+    {
+        defines.emplace_back(typeDefine("INV_RMS_TYPE", invRmsType));
+    }
+    defines.emplace_back(std::string("-DLOCAL_SIZE=") + std::to_string(localSize));
+    defines.emplace_back(std::string("-DHAS_BIAS=") + std::to_string(hasBias ? 1 : 0));
+    return defines;
+}
+
+inline std::vector<std::string>
+    buildRMSNormBwdDefines(hipdnn_flatbuffers_sdk::data_objects::DataType gradOutputType,
+                           hipdnn_flatbuffers_sdk::data_objects::DataType inputType,
+                           hipdnn_flatbuffers_sdk::data_objects::DataType scaleType,
+                           hipdnn_flatbuffers_sdk::data_objects::DataType gradInputType,
+                           hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
+                           hipdnn_flatbuffers_sdk::data_objects::DataType invRmsType,
+                           unsigned int localSize)
+{
+    std::vector<std::string> defines;
+    defines.emplace_back(typeDefine("GRAD_OUTPUT_TYPE", gradOutputType));
+    defines.emplace_back(typeDefine("INPUT_TYPE", inputType));
+    defines.emplace_back(typeDefine("SCALE_TYPE", scaleType));
+    defines.emplace_back(typeDefine("GRAD_INPUT_TYPE", gradInputType));
+    defines.emplace_back(typeDefine("COMPUTE_TYPE", computeType));
+    if(invRmsType != computeType)
+    {
+        defines.emplace_back(typeDefine("INV_RMS_TYPE", invRmsType));
+    }
+    defines.emplace_back(std::string("-DLOCAL_SIZE=") + std::to_string(localSize));
+    return defines;
+}
+
+// The typed path's inverse RMS has the compute type, so no INV_RMS_TYPE define is emitted.
 template <typename InputDataType,
           typename ScaleDataType,
           typename OutputDataType,
@@ -26,14 +76,13 @@ template <typename InputDataType,
           unsigned int localSize>
 inline std::vector<std::string> buildRMSNormFwdDefines(bool hasBias)
 {
-    std::vector<std::string> defines;
-    defines.emplace_back(std::string("-DINPUT_TYPE=") + HipRtcTypeName<InputDataType>::VALUE);
-    defines.emplace_back(std::string("-DSCALE_TYPE=") + HipRtcTypeName<ScaleDataType>::VALUE);
-    defines.emplace_back(std::string("-DOUTPUT_TYPE=") + HipRtcTypeName<OutputDataType>::VALUE);
-    defines.emplace_back(std::string("-DCOMPUTE_TYPE=") + HipRtcTypeName<ComputeDataType>::VALUE);
-    defines.emplace_back(std::string("-DLOCAL_SIZE=") + std::to_string(localSize));
-    defines.emplace_back(std::string("-DHAS_BIAS=") + std::to_string(hasBias ? 1 : 0));
-    return defines;
+    return buildRMSNormFwdDefines(nativeTypeToDataType<InputDataType>(),
+                                  nativeTypeToDataType<ScaleDataType>(),
+                                  nativeTypeToDataType<OutputDataType>(),
+                                  nativeTypeToDataType<ComputeDataType>(),
+                                  nativeTypeToDataType<ComputeDataType>(),
+                                  localSize,
+                                  hasBias);
 }
 
 template <typename GradOutputDataType,
@@ -44,16 +93,13 @@ template <typename GradOutputDataType,
           unsigned int localSize>
 inline std::vector<std::string> buildRMSNormBwdDefines()
 {
-    std::vector<std::string> defines;
-    defines.emplace_back(std::string("-DGRAD_OUTPUT_TYPE=")
-                         + HipRtcTypeName<GradOutputDataType>::VALUE);
-    defines.emplace_back(std::string("-DINPUT_TYPE=") + HipRtcTypeName<InputDataType>::VALUE);
-    defines.emplace_back(std::string("-DSCALE_TYPE=") + HipRtcTypeName<ScaleDataType>::VALUE);
-    defines.emplace_back(std::string("-DGRAD_INPUT_TYPE=")
-                         + HipRtcTypeName<GradInputDataType>::VALUE);
-    defines.emplace_back(std::string("-DCOMPUTE_TYPE=") + HipRtcTypeName<ComputeDataType>::VALUE);
-    defines.emplace_back(std::string("-DLOCAL_SIZE=") + std::to_string(localSize));
-    return defines;
+    return buildRMSNormBwdDefines(nativeTypeToDataType<GradOutputDataType>(),
+                                  nativeTypeToDataType<InputDataType>(),
+                                  nativeTypeToDataType<ScaleDataType>(),
+                                  nativeTypeToDataType<GradInputDataType>(),
+                                  nativeTypeToDataType<ComputeDataType>(),
+                                  nativeTypeToDataType<ComputeDataType>(),
+                                  localSize);
 }
 
 } // namespace detail
@@ -75,6 +121,21 @@ private:
         }
     };
 
+    // The kernels take one type for a group of tensors (scale/bias/gradients) and the compute
+    // type for the inverse RMS, so a launch whose operands disagree would read them wrongly.
+    template <typename T>
+    static void requireType(const char* name,
+                            const T* operand,
+                            const hipdnn_flatbuffers_sdk::data_objects::DataType type)
+    {
+        if(operand != nullptr && operand->type != type)
+        {
+            throw std::invalid_argument(
+                std::string("RMSNorm requires ") + name + " to have the data type "
+                + hipdnn_flatbuffers_sdk::data_objects::EnumNameDataType(type) + ".");
+        }
+    }
+
 public:
     static constexpr unsigned int BLOCK_SIZE = 256;
 
@@ -93,11 +154,11 @@ public:
     {
         validateFwdInput(input, scale, output, invRms, bias);
 
-        auto defines = detail::buildRMSNormFwdDefines<InputDataType,
-                                                      ScaleDataType,
-                                                      OutputDataType,
-                                                      ComputeDataType,
-                                                      BLOCK_SIZE>(bias != nullptr);
+        const auto defines = detail::buildRMSNormFwdDefines<InputDataType,
+                                                            ScaleDataType,
+                                                            OutputDataType,
+                                                            ComputeDataType,
+                                                            BLOCK_SIZE>(bias != nullptr);
 
         launchFprop(input.memory().deviceData(),
                     input.dims(),
@@ -135,12 +196,12 @@ public:
     {
         validateBwdInput(gradOutput, input, scale, invRms, gradInput, gradScale, gradBias);
 
-        auto defines = detail::buildRMSNormBwdDefines<GradOutputDataType,
-                                                      InputDataType,
-                                                      ScaleDataType,
-                                                      GradInputDataType,
-                                                      ComputeDataType,
-                                                      BLOCK_SIZE>();
+        const auto defines = detail::buildRMSNormBwdDefines<GradOutputDataType,
+                                                            InputDataType,
+                                                            ScaleDataType,
+                                                            GradInputDataType,
+                                                            ComputeDataType,
+                                                            BLOCK_SIZE>();
 
         // Launch backward data kernel
         launchDgrad(gradOutput.memory().deviceData(),
@@ -171,6 +232,147 @@ public:
         {
             gradBias->memory().markDeviceModified();
         }
+    }
+
+    /// One tensor of a launch with run-time data types: its data type, device pointer and layout.
+    struct Operand
+    {
+        hipdnn_flatbuffers_sdk::data_objects::DataType type;
+        void* data;
+        const std::vector<int64_t>* dims;
+        const std::vector<int64_t>* strides;
+    };
+
+    /// RMSNorm forward propagation with the data types read at run time. The kernel is compiled
+    /// by HipRTC for this type combination the first time it is launched and cached after that;
+    /// a compile failure throws. The kernel shares one type for scale and bias; the inverse RMS
+    /// may have its own type, converted from the compute type when written.
+    static void fprop(const Operand& input,
+                      const Operand& scale,
+                      const Operand& output,
+                      const Operand* invRms,
+                      const Operand* bias,
+                      const hipdnn_flatbuffers_sdk::data_objects::DataType computeType,
+                      const double epsilon)
+    {
+        requireType("bias", bias, scale.type);
+
+        std::vector<TensorProps> otherIOTensorProps;
+        otherIOTensorProps.emplace_back("output", output.dims, output.strides);
+        std::vector<TensorProps> affineTensorProps;
+        affineTensorProps.emplace_back("scale", scale.dims, scale.strides);
+        if(bias != nullptr)
+        {
+            affineTensorProps.emplace_back("bias", bias->dims, bias->strides);
+        }
+        validateConsistentDimensions(*input.dims,
+                                     otherIOTensorProps,
+                                     affineTensorProps,
+                                     invRms != nullptr ? invRms->dims : nullptr);
+
+        std::vector<TensorProps> otherTensorProps;
+        otherTensorProps.emplace_back("scale", scale.dims, scale.strides);
+        otherTensorProps.emplace_back("output", output.dims, output.strides);
+        if(invRms != nullptr)
+        {
+            otherTensorProps.emplace_back("invRms", invRms->dims, invRms->strides);
+        }
+        if(bias != nullptr)
+        {
+            otherTensorProps.emplace_back("bias", bias->dims, bias->strides);
+        }
+        validateConsistentLayouts(*input.dims, *input.strides, otherTensorProps);
+
+        const auto defines
+            = detail::buildRMSNormFwdDefines(input.type,
+                                             scale.type,
+                                             output.type,
+                                             computeType,
+                                             invRms != nullptr ? invRms->type : computeType,
+                                             BLOCK_SIZE,
+                                             bias != nullptr);
+
+        launchFprop(input.data,
+                    *input.dims,
+                    *input.strides,
+                    scale.data,
+                    *scale.dims,
+                    output.data,
+                    defines,
+                    invRms != nullptr ? invRms->data : nullptr,
+                    bias != nullptr ? bias->data : nullptr,
+                    epsilon);
+    }
+
+    /// RMSNorm backward propagation with the data types read at run time; see fprop above.
+    /// gradScale and gradBias share the scale's type; invRms is read and converted to the compute
+    /// type.
+    static void bprop(const Operand& gradOutput,
+                      const Operand& input,
+                      const Operand& scale,
+                      const Operand& invRms,
+                      const Operand& gradInput,
+                      const Operand& gradScale,
+                      const Operand* gradBias,
+                      const hipdnn_flatbuffers_sdk::data_objects::DataType computeType)
+    {
+        requireType("gradScale", &gradScale, scale.type);
+        requireType("gradBias", gradBias, scale.type);
+
+        std::vector<TensorProps> otherIOTensorProps;
+        otherIOTensorProps.emplace_back("gradOutput", gradOutput.dims, gradOutput.strides);
+        otherIOTensorProps.emplace_back("gradInput", gradInput.dims, gradInput.strides);
+        std::vector<TensorProps> affineTensorProps;
+        affineTensorProps.emplace_back("scale", scale.dims, scale.strides);
+        affineTensorProps.emplace_back("gradScale", gradScale.dims, gradScale.strides);
+        if(gradBias != nullptr)
+        {
+            affineTensorProps.emplace_back("gradBias", gradBias->dims, gradBias->strides);
+        }
+        validateConsistentDimensions(
+            *input.dims, otherIOTensorProps, affineTensorProps, invRms.dims);
+
+        std::vector<TensorProps> otherTensorProps;
+        otherTensorProps.emplace_back("scale", scale.dims, scale.strides);
+        otherTensorProps.emplace_back("invRms", invRms.dims, invRms.strides);
+        otherTensorProps.emplace_back("gradOutput", gradOutput.dims, gradOutput.strides);
+        otherTensorProps.emplace_back("gradInput", gradInput.dims, gradInput.strides);
+        otherTensorProps.emplace_back("gradScale", gradScale.dims, gradScale.strides);
+        if(gradBias != nullptr)
+        {
+            otherTensorProps.emplace_back("gradBias", gradBias->dims, gradBias->strides);
+        }
+        validateConsistentLayouts(*input.dims, *input.strides, otherTensorProps);
+
+        const auto defines = detail::buildRMSNormBwdDefines(gradOutput.type,
+                                                            input.type,
+                                                            scale.type,
+                                                            gradInput.type,
+                                                            computeType,
+                                                            invRms.type,
+                                                            BLOCK_SIZE);
+
+        // Launch backward data kernel
+        launchDgrad(gradOutput.data,
+                    input.data,
+                    *input.dims,
+                    *input.strides,
+                    scale.data,
+                    *scale.dims,
+                    invRms.data,
+                    gradInput.data,
+                    defines);
+
+        // Launch backward weight/bias kernel
+        launchWgrad(gradOutput.data,
+                    input.data,
+                    *input.dims,
+                    *input.strides,
+                    *scale.dims,
+                    invRms.data,
+                    gradScale.data,
+                    defines,
+                    gradBias != nullptr ? gradBias->data : nullptr);
     }
 
 private:
@@ -556,7 +758,7 @@ private:
                              size_t normalizeDim)
     {
         int64_t stride = 1;
-        auto isLayoutNHWC = isChannelLastLayout(inputStrides);
+        const auto isLayoutNHWC = isChannelLastLayout(inputStrides);
         if(normalizeDim > 1 && isLayoutNHWC)
         {
             stride = inputDims[1];

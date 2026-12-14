@@ -100,7 +100,7 @@ unsigned getNumWaitStates(const StinkyInstruction& inst) {
 bool instructionWaitsForVALU(const StinkyInstruction& inst) {
     return isDSRead(inst) || isDSWrite(inst) || isDSAtomic(inst) || isFLATLoad(inst) ||
            isFLATStore(inst) || isFLATAtomic(inst) || isMUBUFLoad(inst) || isMUBUFStore(inst) ||
-           isMUBUFAtomic(inst) || isGLOBALOrAtomic(inst) || isTensorLoad(inst);
+           isMUBUFAtomic(inst) || isGLOBALOrAtomic(inst) || isTensorOp(inst);
 }
 
 // ---------------------------------------------------------------------------
@@ -300,12 +300,18 @@ class InsertDelayAluPassImpl : public Pass {
         if (!hasId1 && lastDelayAlu) {
             auto* prevData = lastDelayAlu->getModifier<SDelayAluData>();
             if (prevData && !prevData->hasInstId1) {
-                // Count skip distance (non-pseudo instructions between prev delay_alu and here)
+                // Count skip distance (non-pseudo instructions between prev delay_alu and here).
+                // Don't pack across a tensor op: the v_nop placed after it later
+                // (InsertTensorOpVNopPass) would change the count.
                 unsigned skip = 0;
                 for (auto it = IRList::iterator(lastDelayAlu);;) {
                     ++it;
                     if (it.getNodePtr() == insertBefore) break;
                     auto* si = dyn_cast<StinkyInstruction>(it.getNodePtr());
+                    if (si && isTensorOp(*si)) {
+                        skip = 6;
+                        break;
+                    }
                     if (si && !isPseudoInst(si)) ++skip;
                 }
                 if (skip < 6) {

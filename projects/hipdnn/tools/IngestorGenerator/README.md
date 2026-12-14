@@ -423,7 +423,11 @@ rankers are per slot. Without `engine.heuristics` every output is unchanged.
 
 The descriptor directory mirrors the authored root, so the emitted tree copies across
 verbatim. `direct_load` emits under `test_descriptors/<set>/<slug>/`, `<set>` being the
-`authored_subpath` the config must name; `packaged` emits under
+`authored_subpath` the config must name. A `direct_load` bundle the plugin ships instead
+names `authored_subpath: descriptors/<producer>/<bundle>` and emits there verbatim: the
+packer passes its `embedded_source` descriptors into the production shard unchanged, and
+its kernel sources must be embedded in `hip_kernel_provider_impl` under keys equal to each
+`source_file` (`hkp_verify_embedded_sources` checks both). `packaged` emits under
 `descriptors/<producer>/<bundle>/`, defaulting the subpath to `<kernel_source_kind>/<slug>`.
 `<slug>` is the engine slug, the snake_case of the engine's local name; it names the files.
 The folder is the `authored_subpath` and may differ from it:
@@ -433,7 +437,8 @@ The folder is the `authored_subpath` and may differ from it:
 ```
 <output-dir>/
   <descriptor-dir>/                 # test_descriptors/<set>/<slug>/ (direct_load)
-                                    # descriptors/<producer>/<bundle>/ (packaged)
+                                    # descriptors/<producer>/<bundle>/ (packaged, or
+                                    # direct_load shipped by the plugin)
     <slug>.kmd.json                 # KMD -- the engine's per-kernel metadata schema
     <slug>.ued.json                 # UED -- the engine descriptor
     <slug>.udd.json                 # UDD -- dispatch symbol (a slotted engine: one
@@ -474,6 +479,51 @@ every pack of an engine declares a `discriminator` or none does.
 placeholder. Returning `std::nullopt` from `graph_match` empties the **whole** engine
 catalog; it is not a per-candidate decline. A heuristic-disabled engine has no scorer
 declaration, implementation or registration, and no UHD.
+
+### `graph_match` arms
+
+A UED's `graph_match` takes one of two arms. The generator emits the `native` arm:
+`<slug>.ued.json` carries `"graph_match": {"native": "<namespace>.graph_match"}`, and
+`packs/<Name>Native.cpp` declares and registers that symbol. Keep the `native` arm when
+an engine uses `shared_workspace` or computed tokens that a declarative pattern cannot
+publish. The declarative `nodes` arm
+([RFC 0020 §4.3](../../docs/rfcs/0020_UniversalEngineDescriptor.md#43-the-nodes-pattern-normative))
+is also supported. The generator does not emit it, so write it by hand:
+
+1. In the emitted UED, replace the `native` key with a `nodes` array. Take each opcode,
+   operand name and result name from the op-schema registry
+   (`projects/hipdnn/flatbuffers_sdk/op_schema_registry.json`). A binary pointwise engine
+   looks like this:
+
+   ```json
+   "graph_match": {
+     "nodes": [
+       {"kind": "op", "id": "pointwise", "op": "pointwise",
+        "operands": {"in_0": "$input_a", "in_1": "$input_b"},
+        "results": {"out_0": "$output"}}
+     ]
+   }
+   ```
+
+2. Name the node `id` values and the `$` variables as your criteria and dispatch read
+   them. The pattern publishes each variable as a tensor root and each node `id` as a
+   node root (RFC 0020 §6). When converting from `native` to `nodes`, preserve any
+   applicability checks beyond graph topology in your criteria or dispatch logic.
+3. Delete the stub's graph_match function and its registration, or leave them (applies
+   only to bundles that emit native stubs). Nothing resolves the symbol once the UED
+   names no `native` arm.
+4. For a single-pack engine bundle that emits pack-shape tests, change
+   `CarriesNoGraphScopedMatcher` in `tests/Test<Name>Packs.cpp`. It asserts the `native`
+   arm.
+5. Validate the bundle and verify kernel selection. `hkp_pack` checks the pattern
+   against the registry when it packs the root, and `hipdnn_validate_descriptors`
+   compiles it when it loads the bundle
+   ([The generate -> validate round trip](#the-generate---validate-round-trip)). Both
+   reject a pattern the runtime would refuse. Also run a representative graph through
+   the engine to confirm the expected kernel selects.
+
+A `--force` regeneration writes the `native` arm back. Regenerate into a scratch
+directory and copy the pattern across.
 
 ### Matcher-test stub
 
@@ -630,7 +680,7 @@ namespace, declares it in `IngestorPacks.hpp` and names it in the spliced row.
 ## The generate -> validate round trip
 
 `hipdnn_validate_descriptors` requires a build configured with
-`-DHIPDNN_ENABLE_KERNEL_INGESTOR=ON` (default **OFF**) and the validator target built; a
+`-DHIPDNN_ENABLE_KERNEL_INGESTOR=ON` (default **ON**) and the validator target built; a
 missing binary means an unbuilt target, disabled capability or wrong build/install path.
 Feed it runtime descriptors -- authored direct-load output or packed per-architecture
 output, never unlowered rocKE authoring input.
@@ -926,6 +976,19 @@ engine:
                                   # rejected here though the scoped-name regex takes it.
   sdk_version: "1.0.0"            # optional, three components, default "1.0.0"
   behavior_notes: [runtime_compilation]   # optional, closed vocabulary
+  numerical_notes: [nondeterministic]     # optional, closed vocabulary of the ten lowercase
+                                  # cuDNN numerical-note names (tensor_core,
+                                  # down_convert_inputs, reduced_precision_reduction, fft,
+                                  # nondeterministic, winograd, winograd_tile_4x4,
+                                  # winograd_tile_6x6, winograd_tile_13x13,
+                                  # strict_nan_prop); an unknown, repeated or wrong-case
+                                  # name is a config error. Absent emits no key (the engine
+                                  # states nothing); an explicit [] is emitted as
+                                  # "numerical_notes": [] (a claim that no note applies);
+                                  # an explicit null is a config error. Any list without
+                                  # nondeterministic is also a determinism claim to
+                                  # hipDNN's consumers, so list nondeterministic with any
+                                  # other note unless a test proves bitwise reproducibility.
   slug: conv_fwd                  # optional; the descriptor directory, file stem and native
                                   # symbol namespace. Derived by default by splitting the
                                   # local name before every capital, which turns a name ending
@@ -976,7 +1039,10 @@ kernel_source_kind: embedded_source   # direct-load example; packaged sources us
 authored_subpath: unit            # REQUIRED for direct_load, naming one of the four
                                     # authored sets: shared | unit | integration |
                                     # archive_fixture. Each is a separate pack target
-                                    # reaching a different binary. Optional for
+                                    # reaching a different binary. A direct_load
+                                    # bundle the plugin ships states
+                                    # descriptors/<producer>/<bundle> instead (relative,
+                                    # under descriptors/). Optional for
                                     # packaged, defaulting to <kernel_source_kind>/<slug>;
                                     # must be RELATIVE and stay under descriptors/.
 workspace_policy: none | fixed | derived

@@ -37,10 +37,10 @@ namespace
 // here only so the class is concrete. The constructor guarantees TestConfig is
 // ready before gtest's own SetUp() call reaches checkTomlSkip(), regardless of
 // what order other suites in this binary run in.
-class TestGraphVerificationHarness : public IntegrationGraphVerificationHarness<float, int>
+class TestGraphVerificationHarnessDevice : public IntegrationGraphVerificationHarness<float, int>
 {
 public:
-    TestGraphVerificationHarness()
+    TestGraphVerificationHarnessDevice()
     {
         bundle::testing_support::ensureTestConfigInitialized();
     }
@@ -66,7 +66,7 @@ protected:
 
 } // namespace
 
-TEST_F(TestGraphVerificationHarness, RejectsInvalidFill)
+TEST_F(TestGraphVerificationHarnessDevice, RejectsInvalidFill)
 {
     ::testing::TestPartResultArray results;
     {
@@ -79,7 +79,7 @@ TEST_F(TestGraphVerificationHarness, RejectsInvalidFill)
     EXPECT_FALSE(bundle::testing_support::anySkipped(results));
 }
 
-TEST_F(TestGraphVerificationHarness, SkipsUnsupportedFill)
+TEST_F(TestGraphVerificationHarnessDevice, SkipsUnsupportedFill)
 {
     ::testing::TestPartResultArray results;
     {
@@ -102,7 +102,7 @@ TEST_F(TestGraphVerificationHarnessHostOnly, Fp8ToleranceReachesValidatorWithAto
     ASSERT_TRUE(fp8Step.has_value());
     ASSERT_NE(fp8Step->atol, fp8Step->rtol);
 
-    auto output = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
+    const auto output = std::make_shared<hipdnn_frontend::graph::TensorAttributes>();
     output->set_uid(7).set_name("y").set_data_type(hipdnn_frontend::DataType::FP8_E4M3);
     output->set_dim({1}).set_stride({1});
 

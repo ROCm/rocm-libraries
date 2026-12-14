@@ -19,9 +19,7 @@ from rocisa.instruction import (
     SAddU32,
     SAndB32,
     SCBranchSCC0,
-    SCBranchSCC1,
     SCmpEQU32,
-    SCmpGtU32,
     SLShiftRightB32,
     SMinU32,
     SMulI32,
@@ -36,11 +34,7 @@ _NUM_QUEUES = 8
 _ITEM = 40  # SGPR holding the popped work item
 _KERNEL = {"WorkGroupMappingXCC": -1, "WavefrontSize": 64}
 
-# Strategy -> (grid, split-tile count) SGPRs read by the gate.
-_STRATEGIES = {
-    StreamKDynamic: ("skGrid", "skTiles"),
-    StreamKHybrid: ("SKGrid", "SKTiles"),
-}
+_STRATEGIES = (StreamKDynamic, StreamKHybrid)
 
 
 class _Pool:
@@ -104,9 +98,7 @@ def _imm_in(inst, value):
 def test_emitted_sequence(strategy):
     _, items = _emit(strategy)
     assert [type(i) for i in items] == [
-        SCmpGtU32, SCBranchSCC1,             # TotalItems > grid
-        SCmpEQU32, SCBranchSCC0,             # split tiles == 0
-        SAndB32, SCmpEQU32, SCBranchSCC0,    # static uses the contiguous remap
+        SAndB32, SCmpEQU32, SCBranchSCC0,    # static uses a block order
         SAndB32, SLShiftRightB32,            # q, cnt
         SLShiftRightB32, SMulI32, SAddU32,   # + q * floor(T / numQueues)
         SAndB32, SMinU32, SAddU32,           # + min(q, T % numQueues)
@@ -117,38 +109,57 @@ def test_emitted_sequence(strategy):
 def test_gate_branches_to_the_end(strategy):
     _, items = _emit(strategy)
     done = items[-1].getLabelName()
-    branches = [i for i in items if isinstance(i, (SCBranchSCC0, SCBranchSCC1))]
-    assert len(branches) == 3
-    assert all(_params(b)[0] == done for b in branches)
+    branches = [i for i in items if isinstance(i, SCBranchSCC0)]
+    assert len(branches) == 1 and _params(branches[0])[0] == done
 
 
 def test_gate_operands(strategy):
     _, items = _emit(strategy)
-    rounds, tiles, wgm, mode = items[0], items[2], items[4], items[5]
-    grid, splitTiles = _STRATEGIES[strategy]
-    assert _params(rounds) == ["s[sgprTotalItems]", "s[sgpr%s]" % grid]
-    assert isinstance(items[1], SCBranchSCC1), "more items than workgroups: skip"
-    assert _params(tiles)[0] == "s[sgpr%s]" % splitTiles and _imm_in(tiles, 0)
-    assert isinstance(items[3], SCBranchSCC0), "split tiles: skip"
-    # WGM bits: WGMXCC [13:10], chunk [21:14] with bit 14 masked out.
-    assert "s[sgprWGM]" in _params(wgm) and _imm_in(wgm, 0x3FBC00)
+    wgm, mode, branch = items[:3]
+    # WGM bits: WGMXCC [13:10], chunk [21:14] (any), K [31:22] with bit 22 masked out.
+    assert "s[sgprWGM]" in _params(wgm) and _imm_in(wgm, 0xFF803C00)
     assert _params(mode)[0] == _params(wgm)[0] and _imm_in(mode, _NUM_QUEUES << 10)
-    assert isinstance(items[6], SCBranchSCC0), "other WGMXCC modes: skip"
+    assert isinstance(branch, SCBranchSCC0), "other WGMXCC or K-coherent: skip"
+
+
+@pytest.mark.parametrize("wgmxcc,chunk,k,taken", [
+    (_NUM_QUEUES, 0, 0, True),
+    (_NUM_QUEUES, 1, 0, True),
+    (_NUM_QUEUES, 30, 0, True),
+    (_NUM_QUEUES, 255, 1, True),
+    (_NUM_QUEUES, 30, 2, False),
+    (_NUM_QUEUES, 0, 1023, False),
+    (4, 0, 0, False),
+    (1, 30, 0, False),
+])
+def test_gate_mask_on_wgm_values(strategy, wgmxcc, chunk, k, taken):
+    _, items = _emit(strategy)
+    mask = next(int(str(p), 0) for p in items[0].getParams() if str(p).startswith("0x"))
+    wgm = 1 | wgmxcc << 10 | chunk << 14 | k << 22
+    assert ((wgm & mask) == _NUM_QUEUES << 10) == taken
+
+
+@pytest.mark.parametrize("low", [0, 1, 4, 0x3FF])
+def test_gate_ignores_the_wgm_low_field(strategy, low):
+    # A negative WGM reaches the kernel as wgm & 0x3FF in bits 9:0.
+    _, items = _emit(strategy)
+    mask = next(int(str(p), 0) for p in items[0].getParams() if str(p).startswith("0x"))
+    assert ((low | _NUM_QUEUES << 10) & mask) == _NUM_QUEUES << 10
 
 
 def test_queue_and_count_immediates(strategy):
     _, items = _emit(strategy)
-    q, cnt, floorT, modT = items[7], items[8], items[9], items[12]
+    _wgm, _mode, _branch, q, cnt, floorT, mul, add1, modT, minQ, add2, _done = items
     assert _params(q)[1] == "s%d" % _ITEM and _imm_in(q, _NUM_QUEUES - 1)
     assert _params(cnt)[:2] == ["s%d" % _ITEM, "s%d" % _ITEM] and _imm_in(cnt, 3)
     assert "s[sgprTotalItems]" in _params(floorT) and _imm_in(floorT, 3)
     assert "s[sgprTotalItems]" in _params(modT) and _imm_in(modT, _NUM_QUEUES - 1)
     item, sQ, sTmp = "s%d" % _ITEM, _params(q)[0], _params(floorT)[0]
     assert sQ not in (item, sTmp) and sTmp != item
-    assert _params(items[10]) == [sTmp, sQ, sTmp], "q * floor(T / numQueues)"
-    assert _params(items[11]) == [item, item, sTmp]
-    assert _params(items[13]) == [sTmp, sTmp, sQ], "min(q, T % numQueues)"
-    assert _params(items[14]) == [item, item, sTmp], "the renumbered item replaces the popped one"
+    assert _params(mul) == [sTmp, sQ, sTmp], "q * floor(T / numQueues)"
+    assert _params(add1) == [item, item, sTmp]
+    assert _params(minQ) == [sTmp, sTmp, sQ], "min(q, T % numQueues)"
+    assert _params(add2) == [item, item, sTmp], "the renumbered item replaces the popped one"
 
 
 def test_temporaries_checked_back_in(strategy):

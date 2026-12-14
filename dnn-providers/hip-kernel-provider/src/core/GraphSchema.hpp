@@ -15,7 +15,8 @@
  *
  * The provider declares hipDNN's newest engine plugin API (PluginPublic.cpp), so hipDNN's
  * backend routes it graphs that use any schema field up to it: ragged tensors and declared
- * alignments (1.3.0), ragged offset multipliers (1.4.0), cumulative sequence lengths (1.6.0).
+ * alignments (1.3.0), ragged offset multipliers (1.4.0), cumulative sequence lengths (1.6.0),
+ * and SDPA backward dSink, RNG dump, and determinism (1.7.0).
  * An engine reads those fields only once it says so: each engine declares the newest graph
  * schema its matchers were reviewed against (Container's engine table),
  * PROVIDER_BASELINE_GRAPH_SCHEMA unless it opts in, and the
@@ -45,6 +46,7 @@ inline hipdnn_data_sdk::utilities::Version
     bool aligned = false;
     bool multiplier = false;
     bool cuSeqLen = false;
+    bool hasSdpaBwdExtensions = false;
     if(const auto* tensors = graph.tensors())
     {
         for(const auto* tensor : *tensors)
@@ -64,6 +66,13 @@ inline hipdnn_data_sdk::utilities::Version
                 cuSeqLen = cuSeqLen || sdpa->cu_seq_len_q_tensor_uid().has_value()
                            || sdpa->cu_seq_len_kv_tensor_uid().has_value();
             }
+            else if(const auto* sdpaBwd = node->attributes_as_SdpaBackwardAttributes())
+            {
+                hasSdpaBwdExtensions = hasSdpaBwdExtensions
+                                       || sdpaBwd->dsink_token_tensor_uid().has_value()
+                                       || sdpaBwd->rng_dump_tensor_uid().has_value()
+                                       || sdpaBwd->is_deterministic_algorithm();
+            }
         }
     }
     const auto implied
@@ -72,7 +81,8 @@ inline hipdnn_data_sdk::utilities::Version
                                                                   ragged,
                                                                   aligned,
                                                                   multiplier,
-                                                                  cuSeqLen);
+                                                                  cuSeqLen,
+                                                                  hasSdpaBwdExtensions);
     const auto stamped
         = hipdnn_plugin_sdk::fromEngineApiVersion(graph.min_required_engine_api_version());
     return std::max(implied, stamped, [](const auto& lhs, const auto& rhs) { return lhs < rhs; });

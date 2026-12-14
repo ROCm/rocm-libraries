@@ -9,7 +9,9 @@
 # captured into a HIP graph, replayed, and checked again with the same oracle.
 #
 # The patterns name a few quick bundle suites that each claiming engine serves: the
-# HIP_MLOPS_ENGINE batchnorm, layernorm and RMSNorm suites, the FlyDSL RMSNorm forward
+# resample, batchnorm, layernorm and RMSNorm suites of the nine HIP MLOps engines
+# (hipkernel:ResampleFwd, ResampleBwd, LayernormFwd, LayernormBwd, RmsNormFwd, RmsNormBwd,
+# BatchnormInference, BatchnormTraining and BatchnormBackward), the FlyDSL RMSNorm forward
 # and backward suites, and the SDPA forward and backward suites of the attention
 # engines. A pinned engine declines the suites it does not serve, and an unclaimed
 # decline skips, so one list serves every lane.
@@ -22,7 +24,11 @@
 _graph_capture_patterns: &graph_capture_patterns
   - "quick_Batchnorm_Default.*"
   - "quick_BatchnormBackward_Default.*"
+  - "quick_BatchnormInference_Default.*"
   - "quick_Layernorm_Default.*"
+  - "quick_LayernormBackward_Default.*"
+  - "quick_ResampleFwd_Default.*"
+  - "quick_ResampleBwd_Default.*"
   - "quick_RMSNorm_Default.*"
   - "quick_RMSNorm_Variant2.*"
   - "quick_RMSNorm_Variant3.*"
