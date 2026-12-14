@@ -35,11 +35,11 @@ cmake_minimum_required(VERSION 3.25.2)
 # NOTE(hipccl3): this versions the hipCCL umbrella only - the CPack package
 # and find_package(hipccl) - NOT the individual components, which keep their
 # own version lines (see the Component versioning note below). It tracks the CCCL
-# major.minor line this layout snapshots (3.1, matching HIPCUB_CCCL_VERSION_*), so
-# find_package(hipccl 3.1.0) lines up with find_package(CCCL 3.1.0). hipccl2
+# major.minor line this layout snapshots (3.2, matching HIPCUB_CCCL_VERSION_*), so
+# find_package(hipccl 3.2.0) lines up with find_package(CCCL 3.2.0). hipccl2
 # is the CCCL 2.x snapshot and is versioned 2.8.0.
 set(HIPCCL_VERSION_MAJOR 3)
-set(HIPCCL_VERSION_MINOR 1)
+set(HIPCCL_VERSION_MINOR 2)
 set(HIPCCL_VERSION_PATCH 0)
 set(HIPCCL_VERSION "${HIPCCL_VERSION_MAJOR}.${HIPCCL_VERSION_MINOR}.${HIPCCL_VERSION_PATCH}")
 
@@ -87,7 +87,7 @@ option(HIPCCL_INSTALL_LEGACY_HEADER_SYMLINKS
 # --- Component versioning ---
 # NOTE(hipccl3): HIPCCL_VERSION above versions the hipCCL *umbrella* package
 # (the CPack package and find_package(hipccl)) only. rocprim/hipcub/rocthrust
-# keep their own independent VERSION_STRING (5.1.0) and their own
+# keep their own independent VERSION_STRING (5.2.0) and their own
 # find_package(rocprim) etc. versions - this root deliberately does NOT force
 # them to match. See ../docs/migration-notes.md ("Versioning: umbrella vs
 # components"); the short version is that those components
