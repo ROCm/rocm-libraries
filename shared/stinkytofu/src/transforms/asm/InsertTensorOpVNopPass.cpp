@@ -9,7 +9,6 @@
 #include "stinkytofu/core/Function.hpp"
 #include "stinkytofu/core/PassManager.hpp"
 #include "stinkytofu/hardware/ArchHelper.hpp"
-#include "stinkytofu/hardware/HWModel.hpp"
 #include "stinkytofu/ir/asm/StinkyAsmIR.hpp"
 
 namespace {
@@ -53,7 +52,9 @@ class InsertTensorOpVNopPass : public Pass {
     }
 
     PreservedAnalyses run(Function& func, PassContext& passCtx, AnalysisManager& /*AM*/) override {
-        if (!passCtx.getHWModel().tensor.vNopAfterTensorOp) return PreservedAnalyses::all();
+        if (!passCtx.getAsmCapsConfig().requiresVNopAfterTensorOp) {
+            return PreservedAnalyses::all();
+        }
         const auto arch = passCtx.getGemmTileConfig().arch;
         const HwInstDesc* nopDesc =
             getMCIDByUOp(GFX::v_nop, getGfxArchID(arch[0], arch[1], arch[2]));

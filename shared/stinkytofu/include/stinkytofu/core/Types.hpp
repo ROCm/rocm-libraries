@@ -259,5 +259,12 @@ struct AsmCapsConfig {
     /// sets it -- `Backend::configurePassManager` from `ModuleOptions`, and
     /// `stinkytofu-opt` from its `--arch` target ID.
     bool enableXnackReplay = false;
+
+    /// rocisa archCaps `RequiresVNopAfterTensorOp`: a 32-bit v_nop must be the next
+    /// instruction after every tensor op (InsertTensorOpVNopPass). False on the
+    /// standalone path, which has no rocisa to ask. Every in-tree entry point sets it --
+    /// `Backend::configurePassManager` from `ModuleOptions`, and `stinkytofu-opt` from its
+    /// `--arch` target ID and `--no-tensor-op-vnop`.
+    bool requiresVNopAfterTensorOp = false;
 };
 }  // namespace stinkytofu
