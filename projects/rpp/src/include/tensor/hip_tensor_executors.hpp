@@ -571,6 +571,14 @@ RppStatus hip_exec_box_filter_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPt
                                      RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                                      rpp::Handle& handle);
 
+// -------------------- prewitt_filter --------------------
+
+template <typename T>
+RppStatus hip_exec_prewitt_filter_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
+                                         RpptDescPtr dstDescPtr, Rpp32u prewittType,
+                                         RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                         rpp::Handle& handle);
+
 // -------------------- gaussian_filter --------------------
 
 template <typename T>

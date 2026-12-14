@@ -34,7 +34,8 @@ struct BoxFilterSpec {
         configs(config(src(DTypes{U8, F16, F32, I8}, Layouts{NCHW, NHWC}, Channels{1, 3}),
                        dst(kSameDType, Layouts{NCHW, NHWC}, kSameChannels)));
 
-    static RppStatus check(const DescView*, RpptImageBorderType borderType) {
+    static RppStatus check(const DescView*, Rpp32u kernelSize, RpptImageBorderType borderType) {
+        if (kernelSize == 0) return RPP_ERROR_INVALID_ARGUMENTS;
         if (borderType != RpptImageBorderType::REPLICATE) return RPP_ERROR_NOT_IMPLEMENTED;
         return RPP_SUCCESS;
     }

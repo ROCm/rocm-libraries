@@ -811,15 +811,7 @@ template <typename T>
 RppStatus gaussian_filter_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
                                       RpptDescPtr dstDescPtr, Rpp32f* stdDevTensor,
                                       Rpp32u kernelSize, RpptROIPtr roiTensorPtrSrc,
-                                      RpptRoiType roiType, RppLayoutParams layoutParams,
-                                      rpp::Handle& handle);
-
-template <typename T>
-RppStatus gaussian_filter_generic_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
-                                              RpptDescPtr dstDescPtr, Rpp32f* stdDevTensor,
-                                              Rpp32u kernelSize, RpptROIPtr roiTensorPtrSrc,
-                                              RpptRoiType roiType, RppLayoutParams layoutParams,
-                                              rpp::Handle& handle);
+                                      RpptRoiType roiType, rpp::Handle& handle);
 
 // -------------------- bilateral_filter --------------------
 
@@ -828,22 +820,15 @@ RppStatus bilateral_filter_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dst
                                        RpptDescPtr dstDescPtr, Rpp32f* stdDevSpaceTensor,
                                        Rpp32f* stdDevRangeTensor, Rpp32u kernelSize,
                                        RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                       RppLayoutParams layoutParams, rpp::Handle& handle);
+                                       rpp::Handle& handle);
 
 // -------------------- box_filter --------------------
 
 template <typename T>
-RppStatus box_filter_char_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
-                                      RpptDescPtr dstDescPtr, Rpp32u kernelSize,
-                                      RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                      RppLayoutParams layoutParams, rpp::Handle& handle);
-
-// F32 and F16 bitdepth
-template <typename T>
-RppStatus box_filter_float_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
-                                       RpptDescPtr dstDescPtr, Rpp32u kernelSize,
-                                       RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                       RppLayoutParams layoutParams, rpp::Handle& handle);
+RppStatus box_filter_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
+                                 RpptDescPtr dstDescPtr, Rpp32u kernelSize,
+                                 RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                 rpp::Handle& handle);
 
 // -------------------- sobel_filter --------------------
 template <typename T>
@@ -858,29 +843,22 @@ template <typename T>
 RppStatus prewitt_filter_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
                                      RpptDescPtr dstDescPtr, Rpp32u prewittType,
                                      RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                     RppLayoutParams layoutParams, rpp::Handle& handle);
+                                     rpp::Handle& handle);
 
 // -------------------- median_filter --------------------
 
 template <typename T>
-RppStatus median_filter_generic_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
-                                            RpptDescPtr dstDescPtr, Rpp32u kernelSize,
-                                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                            RppLayoutParams layoutParams, rpp::Handle& handle);
+RppStatus median_filter_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
+                                    RpptDescPtr dstDescPtr, Rpp32u kernelSize,
+                                    RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                    rpp::Handle& handle);
 
 // -------------------- emboss --------------------
 
 template <typename T>
 RppStatus emboss_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, RpptDescPtr dstDescPtr,
                              Rpp32f* strength, Rpp32u kernelSize, RpptROIPtr roiTensorPtrSrc,
-                             RpptRoiType roiType, RppLayoutParams layoutParams,
-                             rpp::Handle& handle);
-
-template <typename T>
-RppStatus emboss_generic_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
-                                     RpptDescPtr dstDescPtr, Rpp32f* strength, Rpp32u kernelSize,
-                                     RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                     RppLayoutParams layoutParams, rpp::Handle& handle);
+                             RpptRoiType roiType, rpp::Handle& handle);
 
 /**************************************** GEOMETRIC AUGMENTATIONS
  * ****************************************/
@@ -970,32 +948,16 @@ RppStatus crop_mirror_normalize_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPt
 // -------------------- erode --------------------
 
 template <typename T>
-RppStatus erode_char_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
-                                 RpptDescPtr dstDescPtr, Rpp32u kernelSize,
-                                 RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                 RppLayoutParams layoutParams, rpp::Handle& handle);
-
-// F32 and F16 bitdepth
-template <typename T>
-RppStatus erode_float_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
-                                  RpptDescPtr dstDescPtr, Rpp32u kernelSize,
-                                  RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                  RppLayoutParams layoutParams, rpp::Handle& handle);
+RppStatus erode_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, RpptDescPtr dstDescPtr,
+                            Rpp32u kernelSize, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                            rpp::Handle& handle);
 
 // -------------------- erode --------------------
 
 template <typename T>
-RppStatus dilate_char_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
-                                  RpptDescPtr dstDescPtr, Rpp32u kernelSize,
-                                  RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                  RppLayoutParams layoutParams, rpp::Handle& handle);
-
-// F32 and F16 bitdepth
-template <typename T>
-RppStatus dilate_float_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
-                                   RpptDescPtr dstDescPtr, Rpp32u kernelSize,
-                                   RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                   RppLayoutParams layoutParams, rpp::Handle& handle);
+RppStatus dilate_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, RpptDescPtr dstDescPtr,
+                             Rpp32u kernelSize, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                             rpp::Handle& handle);
 
 // -------------------- flip --------------------
 

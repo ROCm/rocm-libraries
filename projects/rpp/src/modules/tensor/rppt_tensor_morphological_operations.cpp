@@ -27,7 +27,6 @@ SOFTWARE.
 #include "host_tensor_executors.hpp"
 #include "rpp_dispatch.hpp"
 #include "rppdefs.h"
-#include "rppt_validate.hpp"
 #include "spec/morphology_spec.hpp"
 
 #ifdef GPU_SUPPORT
@@ -44,19 +43,13 @@ RppStatus rppt_erode(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
     RPP_RETURN_IF_ERROR(
         rpp::validate<rpp::MorphologySpec>(views, handle.GetBatchSize(), kernelSize));
     return rpp::dispatch_dtypes<rpp::MorphologySpec>(views, [&](auto s, auto d) {
-        using T = typename decltype(s)::type;
         auto* src = rpp::tensor_ptr(srcPtr, srcDescPtr, s);
         auto* dst = rpp::tensor_ptr(dstPtr, dstDescPtr, d);
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                RppLayoutParams layoutParams = get_layout_params(srcDescPtr->layout, srcDescPtr->c);
-                if constexpr (std::is_same_v<T, Rpp8u> || std::is_same_v<T, Rpp8s>)
-                    return erode_char_host_tensor(src, srcDescPtr, dst, dstDescPtr, kernelSize,
-                                                  roiTensorPtrSrc, roiType, layoutParams, handle);
-                else
-                    return erode_float_host_tensor(src, srcDescPtr, dst, dstDescPtr, kernelSize,
-                                                   roiTensorPtrSrc, roiType, layoutParams, handle);
+                return erode_host_tensor(src, srcDescPtr, dst, dstDescPtr, kernelSize,
+                                         roiTensorPtrSrc, roiType, handle);
             },
             [&] {
                 return RPP_HIP_CALL(hip_exec_erode_tensor(rpp::hip_ptr(src), srcDescPtr,
@@ -83,19 +76,13 @@ RppStatus rppt_dilate(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
     RPP_RETURN_IF_ERROR(
         rpp::validate<rpp::MorphologySpec>(views, handle.GetBatchSize(), kernelSize));
     return rpp::dispatch_dtypes<rpp::MorphologySpec>(views, [&](auto s, auto d) {
-        using T = typename decltype(s)::type;
         auto* src = rpp::tensor_ptr(srcPtr, srcDescPtr, s);
         auto* dst = rpp::tensor_ptr(dstPtr, dstDescPtr, d);
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                RppLayoutParams layoutParams = get_layout_params(srcDescPtr->layout, srcDescPtr->c);
-                if constexpr (std::is_same_v<T, Rpp8u> || std::is_same_v<T, Rpp8s>)
-                    return dilate_char_host_tensor(src, srcDescPtr, dst, dstDescPtr, kernelSize,
-                                                   roiTensorPtrSrc, roiType, layoutParams, handle);
-                else
-                    return dilate_float_host_tensor(src, srcDescPtr, dst, dstDescPtr, kernelSize,
-                                                    roiTensorPtrSrc, roiType, layoutParams, handle);
+                return dilate_host_tensor(src, srcDescPtr, dst, dstDescPtr, kernelSize,
+                                          roiTensorPtrSrc, roiType, handle);
             },
             [&] {
                 return RPP_HIP_CALL(hip_exec_dilate_tensor(

@@ -28,7 +28,6 @@ SOFTWARE.
 #include "rpp_dispatch.hpp"
 #include "rppdefs.h"
 #include "rppt_tensor_data_exchange_operations.h"
-#include "rppt_validate.hpp"
 #include "spec/bilateral_filter_spec.hpp"
 #include "spec/box_filter_spec.hpp"
 #include "spec/emboss_spec.hpp"
@@ -50,27 +49,17 @@ RppStatus rppt_box_filter(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstP
     rpp::Handle& handle = rpp::deref(rppHandle);
     const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
     RPP_RETURN_IF_ERROR(
-        rpp::validate<rpp::BoxFilterSpec>(views, handle.GetBatchSize(), borderType));
+        rpp::validate<rpp::BoxFilterSpec>(views, handle.GetBatchSize(), kernelSize, borderType));
     return rpp::dispatch_dtypes<rpp::BoxFilterSpec>(views, [&](auto s, auto d) {
-        using T = typename decltype(s)::type;
         auto* src = rpp::tensor_ptr(srcPtr, srcDescPtr, s);
         auto* dst = rpp::tensor_ptr(dstPtr, dstDescPtr, d);
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                RppLayoutParams layoutParams = get_layout_params(srcDescPtr->layout, srcDescPtr->c);
-                if constexpr (std::is_same_v<T, Rpp8u> || std::is_same_v<T, Rpp8s>)
-                    return box_filter_char_host_tensor(src, srcDescPtr, dst, dstDescPtr, kernelSize,
-                                                       roiTensorPtrSrc, roiType, layoutParams,
-                                                       handle);
-                else
-                    return box_filter_float_host_tensor(src, srcDescPtr, dst, dstDescPtr,
-                                                        kernelSize, roiTensorPtrSrc, roiType,
-                                                        layoutParams, handle);
+                return box_filter_host_tensor(src, srcDescPtr, dst, dstDescPtr, kernelSize,
+                                              roiTensorPtrSrc, roiType, handle);
             },
             [&] {
-                if (kernelSize != 3 && kernelSize != 5 && kernelSize != 7 && kernelSize != 9)
-                    return RPP_ERROR_NOT_IMPLEMENTED;
                 return RPP_HIP_CALL(hip_exec_box_filter_tensor(
                     rpp::hip_ptr(src), srcDescPtr, rpp::hip_ptr(dst), dstDescPtr, kernelSize,
                     roiTensorPtrSrc, roiType, handle));
@@ -95,9 +84,8 @@ RppStatus rppt_median_filter(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t d
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                return median_filter_generic_host_tensor(
-                    src, srcDescPtr, dst, dstDescPtr, kernelSize, roiTensorPtrSrc, roiType,
-                    get_layout_params(srcDescPtr->layout, srcDescPtr->c), handle);
+                return median_filter_host_tensor(src, srcDescPtr, dst, dstDescPtr, kernelSize,
+                                                 roiTensorPtrSrc, roiType, handle);
             },
             [&] {
                 return RPP_HIP_CALL(hip_exec_median_filter_tensor(
@@ -124,9 +112,8 @@ RppStatus rppt_gaussian_filter(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                return gaussian_filter_host_tensor(
-                    src, srcDescPtr, dst, dstDescPtr, stdDevTensor, kernelSize, roiTensorPtrSrc,
-                    roiType, get_layout_params(srcDescPtr->layout, srcDescPtr->c), handle);
+                return gaussian_filter_host_tensor(src, srcDescPtr, dst, dstDescPtr, stdDevTensor,
+                                                   kernelSize, roiTensorPtrSrc, roiType, handle);
             },
             [&] {
                 return RPP_HIP_CALL(hip_exec_gaussian_filter_tensor(
@@ -226,9 +213,8 @@ RppStatus rppt_emboss(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                return emboss_host_tensor(
-                    src, srcDescPtr, dst, dstDescPtr, strength, kernelSize, roiTensorPtrSrc,
-                    roiType, get_layout_params(srcDescPtr->layout, srcDescPtr->c), handle);
+                return emboss_host_tensor(src, srcDescPtr, dst, dstDescPtr, strength, kernelSize,
+                                          roiTensorPtrSrc, roiType, handle);
             },
             [&] {
                 return RPP_HIP_CALL(hip_exec_emboss_tensor(
@@ -257,10 +243,9 @@ RppStatus rppt_bilateral_filter(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                return bilateral_filter_host_tensor(
-                    src, srcDescPtr, dst, dstDescPtr, stdDevSpaceTensor, stdDevRangeTensor,
-                    kernelSize, roiTensorPtrSrc, roiType,
-                    get_layout_params(srcDescPtr->layout, srcDescPtr->c), handle);
+                return bilateral_filter_host_tensor(src, srcDescPtr, dst, dstDescPtr,
+                                                    stdDevSpaceTensor, stdDevRangeTensor,
+                                                    kernelSize, roiTensorPtrSrc, roiType, handle);
             },
             [&] {
                 return RPP_HIP_CALL(hip_exec_bilateral_filter_tensor(
@@ -287,10 +272,13 @@ RppStatus rppt_prewitt_filter(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t 
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                return prewitt_filter_host_tensor(
-                    src, srcDescPtr, dst, dstDescPtr, prewittType, roiTensorPtrSrc, roiType,
-                    get_layout_params(srcDescPtr->layout, srcDescPtr->c), handle);
+                return prewitt_filter_host_tensor(src, srcDescPtr, dst, dstDescPtr, prewittType,
+                                                  roiTensorPtrSrc, roiType, handle);
             },
-            [&] { return RPP_ERROR_NOT_IMPLEMENTED; });
+            [&] {
+                return RPP_HIP_CALL(hip_exec_prewitt_filter_tensor(
+                    rpp::hip_ptr(src), srcDescPtr, rpp::hip_ptr(dst), dstDescPtr, prewittType,
+                    roiTensorPtrSrc, roiType, handle));
+            });
     });
 }
