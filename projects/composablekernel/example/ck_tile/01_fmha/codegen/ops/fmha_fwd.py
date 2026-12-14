@@ -1754,32 +1754,42 @@ class KernelComponentFactoryGfx1151(KernelComponentFactoryGfx115):
         return tile.F_bk0 == tile.F_bk0max
 
     @staticmethod
-    def _is_plain(pipeline) -> bool:
-        # Whole-K staging is validated with padded head dims, but not consistently
-        # faster there. Dropout is not measured.
-        return pipeline.F_dropout == "f" and pipeline.F_dpad == "f"
+    def _is_biased(pipeline) -> bool:
+        # Measured faster only with elementwise bias and no dropout or head padding;
+        # plain, masked-only and ALiBi inputs keep the gfx115 tiles.
+        return (
+            pipeline.F_bias == "bias"
+            and pipeline.F_dropout == "f"
+            and pipeline.F_dpad == "f"
+        )
 
     @classmethod
     def check_d128_tile(cls, tile, pipeline) -> bool:
         if cls._stages_whole_k(tile):
-            return cls._is_plain(pipeline)
+            return cls._is_biased(pipeline)
         return super().check_d128_tile(tile, pipeline)
 
     @classmethod
     def get_hdim_tile_size_dict(cls, dtype: str) -> Optional[dict]:
         result = super().get_hdim_tile_size_dict(dtype)
         if dtype in cls._DT_FP16_BF16:
-            # 64 rows and 32-key steps for short queries; 128 rows and 64-key steps (the
-            # gfx115 tile shape, K and V staged once per step) for longer ones. Short
-            # queries over long keys keep the gfx115 tiles.
-            m64_d128_constraint = "a.max_seqlen_q <= 384 && a.seqlen_k <= 4096"
-            # ALiBi already stages K in 64-dim chunks and loses 2-4% beyond 4096.
-            m128_d128_constraint = (
-                "a.max_seqlen_q > 384 && "
-                "(t.bias_type != bias_enum::alibi || a.max_seqlen_q <= 4096)"
+            # With elementwise bias: 64 rows and 32-key steps for short queries (not a single
+            # row), 128 rows and 64-key steps for longer ones; both stage K once per step.
+            # Short queries over long keys keep the gfx115 tiles.
+            biased = "t.bias_type == bias_enum::elementwise_bias"
+            m64_d128_constraint = (
+                f"{biased} && a.max_seqlen_q >= 64 && a.max_seqlen_q <= 384 && "
+                "a.seqlen_k <= 4096"
             )
-            result[(128, 128)] = [FmhaFwdTileSize( 64,  32, 128, 128,  32,  128,  4, 1, 1,  4, 1, 1,  16, 16, 16,  16, 16, 16,  -1, CppConstraint(m64_d128_constraint)),
-                                 FmhaFwdTileSize(128,  64, 128, 128,  64,  128,  8, 1, 1,  8, 1, 1,  16, 16, 16,  16, 16, 16,   6, CppConstraint(m128_d128_constraint))] + result[(128, 128)]  # fmt: skip
+            m128_d128_constraint = f"{biased} && a.max_seqlen_q > 384"
+            m64 = FmhaFwdTileSize( 64,  32, 128, 128,  32,  128,  4, 1, 1,  4, 1, 1,  16, 16, 16,  16, 16, 16,  -1, CppConstraint(m64_d128_constraint))  # fmt: skip
+            m128 = FmhaFwdTileSize(128,  64, 128, 128,  64,  128,  8, 1, 1,  8, 1, 1,  16, 16, 16,  16, 16, 16,   6, CppConstraint(m128_d128_constraint))  # fmt: skip
+            # Tiles stay ordered by bm0; any family M64 tile keeps priority.
+            tiles = result[(128, 128)]
+            first_m128 = next(
+                (i for i, t in enumerate(tiles) if t.F_bm0 >= 128), len(tiles)
+            )
+            result[(128, 128)] = tiles[:first_m128] + [m64, m128] + tiles[first_m128:]
         return result
 
 
