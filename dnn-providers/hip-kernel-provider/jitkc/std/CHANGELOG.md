@@ -5,6 +5,15 @@ One line per API change: `[major|minor|patch] module: change`. The library versi
 
 ## Unreleased
 
+- [minor] mfma (5), mma (5), block.gemm (7): AGPR accumulators. `mfma.atom{..., acc_file = "agpr"}` (and `mma.atom`):
+  on gfx90a / gfx942 / gfx950 (one register file of 512) each MFMA is one inline-assembly instruction whose result and
+  SrcC are one AGPR tuple, so the accumulators stay in AGPRs through the K loop; the atom keeps the hazard waits LLVM
+  cannot see (s_nop 1 before each MFMA, `A:acc_out(values)` 24 waits before the accumulators are read). gfx908 (separate
+  AGPRs) runs the intrinsic, which uses AGPRs already. `gemm.new{acc = "vgpr" (default) | "agpr" | "auto"}` ("auto":
+  "agpr" on a unified-file target when the block's register estimate passes 256); `G:acc_ready()`; store, total and
+  fold read the accumulators through it; schedule hints are off with AGPR accumulators. tools/gemm_tile_plan.py:
+  macro tiles (non-power-of-two too) that fill a GPU's CUs in the fewest rounds within the LDS and register budgets.
+  Code objects of kernels that leave `acc` unset are unchanged.
 - [minor] block.gemm (6): K-major operands. `new{a_kmajor = true}` / `new{b_kmajor = true}`: A (B) stored K x M (K x N),
   kept k-major in LDS (`M.kmajor_layout`: [K][rows + pad], the copy plan's 16-byte chunks along the rows, no register
   transpose) and read per `kmajor` = "auto" (default) | "tr16" | "gather": "tr16" (gfx950 16-bit MFMA atoms) one

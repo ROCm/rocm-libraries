@@ -18,8 +18,14 @@
     {"name": "dtype", "type": "enum", "values": ["f16", "bf16"], "default": "f16", "role": "semantic"},
     {"name": "shape", "type": "enum", "values": ["auto", "32x32x8", "16x16x16", "32x32x16", "16x16x32"], "default": "auto",
      "doc": "std.mfma atom shape (32x32x16 and 16x16x32: gfx950); auto: the default atom as std.block.gemm runs it (32x32x16 on gfx950, 32x32x8 elsewhere)"},
-    {"name": "bm", "type": "int", "values": [64, 128, 256], "default": 128},
-    {"name": "bn", "type": "int", "values": [64, 128, 256], "default": 128},
+    {"name": "bm", "type": "int", "values": [64, 128, 144, 160, 192, 224, 256, 288], "default": 128},
+    {"name": "bn", "type": "int", "values": [64, 128, 144, 160, 192, 224, 256, 288], "default": 128},
+    {"name": "wm", "type": "int", "values": [1, 2, 4], "default": 2, "doc": "waves along M (std.block.gemm waves_m)"},
+    {"name": "wn", "type": "int", "values": [1, 2, 4], "default": 2, "doc": "waves along N"},
+    {"name": "stages", "type": "int", "values": [1, 2], "default": 2, "doc": "LDS buffers"},
+    {"name": "depth", "type": "int", "values": [1, 2], "default": 2, "doc": "register prefetch of G:mainloop (loop kloop)"},
+    {"name": "acc", "type": "enum", "values": ["vgpr", "agpr", "auto"], "default": "vgpr",
+     "doc": "accumulator register file (std.block.gemm acc): agpr = MFMA accumulators held in AGPRs; auto = agpr where the block's registers pass 256"},
     {"name": "bk", "type": "int", "values": [32, 64], "default": 32},
     {"name": "lds", "type": "enum", "values": ["pad", "auto"], "default": "pad",
      "doc": "LDS tile layouts: derived from the target's LDS model (std.block.gemm lds = \"auto\") or pad 8"},
@@ -36,15 +42,16 @@
   ],
   "constraints": [
     "target.has_mfma",
-    "bm % 64 == 0", "bn % 64 == 0",
-    "(bm + bn) * (bk + 8) * 4 <= target.lds_bytes"
+    "bm % (16 * wm) == 0", "bn % (16 * wn) == 0",
+    "(bm + bn) * (bk + 8) * 2 * stages <= target.lds_bytes",
+    "loop == \"kloop\" || stages == 2"
   ],
   "applicability": [
     "M % bm == 0", "N % bn == 0", "K % bk == 0", "(K / bk) % 2 == 0",
     "M * K < 2147483647", "N * K < 2147483647", "M * N < 2147483647"
   ],
   "launch": {
-    "workgroup": [256],
+    "workgroup": ["64 * wm * wn"],
     "grid": ["(N / bn) * (M / bm)"]
   },
   "op": {"name": "gemm"}

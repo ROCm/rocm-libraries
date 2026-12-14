@@ -4,10 +4,10 @@
  "schema": "jitkc.golden/v0",
  "targets": {
   "gfx11-generic": {
-   "unsupported": "compile/unsupported: constraint violated: target.has_mfma (knobs: {\"a_major\":\"m\",\"b_major\":\"k\",\"bk\":32,\"bm\":128,\"bn\":128,\"dtype\":\"f16\",\"kread\":\"auto\",\"lds\":\"pad\",\"loop\":\"kloop\",\"sched\":\"auto\",\"shape\":\"auto\"}, target gfx11-generic)"
+   "unsupported": "compile/unsupported: constraint violated: target.has_mfma (knobs: {\"a_major\":\"m\",\"acc\":\"vgpr\",\"b_major\":\"k\",\"bk\":32,\"bm\":128,\"bn\":128,\"depth\":2,\"dtype\":\"f16\",\"kread\":\"auto\",\"lds\":\"pad\",\"loop\":\"kloop\",\"sched\":\"auto\",\"shape\":\"auto\",\"stages\":2,\"wm\":2,\"wn\":2}, target gfx11-generic)"
   },
   "gfx1151": {
-   "unsupported": "compile/unsupported: constraint violated: target.has_mfma (knobs: {\"a_major\":\"m\",\"b_major\":\"k\",\"bk\":32,\"bm\":128,\"bn\":128,\"dtype\":\"f16\",\"kread\":\"auto\",\"lds\":\"pad\",\"loop\":\"kloop\",\"sched\":\"auto\",\"shape\":\"auto\"}, target gfx1151)"
+   "unsupported": "compile/unsupported: constraint violated: target.has_mfma (knobs: {\"a_major\":\"m\",\"acc\":\"vgpr\",\"b_major\":\"k\",\"bk\":32,\"bm\":128,\"bn\":128,\"depth\":2,\"dtype\":\"f16\",\"kread\":\"auto\",\"lds\":\"pad\",\"loop\":\"kloop\",\"sched\":\"auto\",\"shape\":\"auto\",\"stages\":2,\"wm\":2,\"wn\":2}, target gfx1151)"
   },
   "gfx942": {
    "loops": [

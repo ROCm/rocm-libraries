@@ -8,7 +8,9 @@
 // (256 x 256 x 512, f16 and bf16) with LDS layouts pad and auto, every sched value and, on gemm_sched_mfma, the
 // main loops overlap and fused (std.block.gemm compute_fused) and K-major A / B operands (std.block.gemm
 // a_kmajor / b_kmajor: ds_read_b64_tr_b16 reads on gfx950, gathers elsewhere and with kread gather; the same
-// fragments, so the same bits) (VARIANTS), each for the atom shapes in SHAPES
+// fragments, so the same bits) and AGPR accumulators on other tiles (std.block.gemm acc; the same MFMAs in the same
+// order, so the same bits) (VARIANTS), each for the atom shapes in SHAPES; plus non-power-of-two AGPR tiles on their
+// own M (ODD, against the CPU only)
 // (gemm_sched_mfma: the default atom as std.block.gemm runs it, 32x32x16 on gfx950, and 32x32x8):
 //   - small-integer inputs: the output equals the CPU product bit for bit (gfx11: within the f32 bound, as random
 //     inputs: its WMMA is not exact on integer inputs, an exact 0 sum came out -7.9e-6 on gfx1151; the std.mma
@@ -146,29 +148,48 @@ struct Variant
     const char*
         major; // "", "a", "b" or "ab": the operands stored K-major (gemm_sched_mfma a_major / b_major k)
     const char* kread; // "" (auto) or the k-major fragment read
+    const char* extra; // more gemm_sched_mfma knobs, a JSON fragment (",\"acc\":\"agpr\"") or ""
 };
-const std::array<Variant, 13> VARIANTS = {{{"pad", "none", "", "", ""},
-                                           {"pad", "hotloop", "", "", ""},
-                                           {"pad", "auto", "", "", ""},
-                                           {"auto", "none", "", "", ""},
-                                           {"auto", "hotloop", "", "", ""},
-                                           {"auto", "auto", "", "", ""},
-                                           {"pad", "none", "overlap", "", ""},
-                                           {"pad", "none", "fused", "", ""},
-                                           {"auto", "none", "fused", "", ""},
-                                           {"pad", "none", "kloop", "b", ""},
-                                           {"pad", "none", "fused", "a", ""},
-                                           {"pad", "none", "kloop", "ab", "gather"},
-                                           {"auto", "none", "overlap", "ab", ""}}};
+// AGPR accumulators (acc agpr: the same MFMAs in the same order) and other tiles (each output element sums its K
+// products in the same order whatever the tile) give the reference's bits too.
+const std::array<Variant, 17> VARIANTS
+    = {{{"pad", "none", "", "", "", ""},
+        {"pad", "hotloop", "", "", "", ""},
+        {"pad", "auto", "", "", "", ""},
+        {"auto", "none", "", "", "", ""},
+        {"auto", "hotloop", "", "", "", ""},
+        {"auto", "auto", "", "", "", ""},
+        {"pad", "none", "overlap", "", "", ""},
+        {"pad", "none", "fused", "", "", ""},
+        {"auto", "none", "fused", "", "", ""},
+        {"pad", "none", "kloop", "b", "", ""},
+        {"pad", "none", "fused", "a", "", ""},
+        {"pad", "none", "kloop", "ab", "gather", ""},
+        {"auto", "none", "overlap", "ab", "", ""},
+        {"pad", "none", "kloop", "", "", R"(,"acc":"agpr")"},
+        {"pad", "none", "fused", "b", "", R"(,"acc":"agpr")"},
+        {"pad", "none", "kloop", "", "", R"(,"acc":"agpr","bm":256,"wn":1)"},
+        {"pad", "none", "kloop", "", "", R"(,"acc":"auto","bm":256,"wn":1,"stages":1)"}}};
+
+// Non-power-of-two and AGPR tiles on their own problem (M a multiple of the tile), against the CPU: {M, knobs}.
+struct Odd
+{
+    int m;
+    const char* knobs;
+};
+const std::array<Odd, 2> ODD
+    = {{{576, R"(,"bm":288,"bn":128,"wm":1,"wn":4,"stages":1,"acc":"agpr")"},
+        {512, R"(,"bm":256,"bn":128,"wm":2,"wn":1,"stages":1,"acc":"auto")"}}};
 
 const std::array<const char*, 2> SHAPES = {"auto", "32x32x8"};
 
-constexpr int M = 256;
+constexpr int MDEF = 256;
 constexpr int N = 256;
 constexpr int K = 512;
 
 // One run: fills A and B (exact: small integers), checks C against the CPU, returns C's bytes in `out`.
 int run(Loaded& l,
+        int M,
         const std::string& dt,
         const std::string& major,
         bool exact,
@@ -281,7 +302,7 @@ int main(int argc, char** argv)
                 const std::string shape = mfma ? SHAPES.at(si) : "";
                 std::array<std::vector<uint8_t>, 2> base{};
                 bool first = true;
-                for(const auto& [lds, sched, loop, major, kread] : VARIANTS)
+                for(const auto& [lds, sched, loop, major, kread, extra] : VARIANTS)
                 {
                     if(*loop != '\0' && !mfma)
                     {
@@ -297,7 +318,7 @@ int main(int argc, char** argv)
                           + (std::strchr(major, 'a') != nullptr ? R"(,"a_major":"k")" : "")
                           + (std::strchr(major, 'b') != nullptr ? R"(,"b_major":"k")" : "")
                           + (*kread != '\0' ? std::string(R"(,"kread":")") + kread + "\"" : "")
-                          + "}";
+                          + extra + "}";
                     const int r = build(ctx, desc, knobs, target, l, why);
                     if(r == 2)
                     {
@@ -307,7 +328,7 @@ int main(int argc, char** argv)
                         = std::string(kernel).substr(11) + (!shape.empty() ? "/" + shape : "") + "/"
                           + lds + "/" + sched + (*loop != '\0' ? std::string("/") + loop : "")
                           + (*major != '\0' ? std::string("/kmajor-") + major : "")
-                          + (*kread != '\0' ? std::string("/") + kread : "");
+                          + (*kread != '\0' ? std::string("/") + kread : "") + extra;
                     if(r != 0)
                     {
                         std::printf("  %s %s: FAIL (%s)\n", label.c_str(), dt, why.c_str());
@@ -318,7 +339,7 @@ int main(int argc, char** argv)
                     for(int e = 0; e < 2; ++e)
                     {
                         std::vector<uint8_t> out;
-                        failures += run(l, dt, major, e == 0, !gfx11, label, out);
+                        failures += run(l, MDEF, dt, major, e == 0, !gfx11, label, out);
                         if(first)
                         {
                             base.at(static_cast<size_t>(e)) = out;
@@ -333,6 +354,34 @@ int main(int argc, char** argv)
                         }
                     }
                     first = false;
+                    unload(l);
+                }
+                for(const auto& [m, oknobs] : ODD)
+                {
+                    if(!mfma)
+                    {
+                        break;
+                    }
+                    Loaded l;
+                    std::string why;
+                    const std::string knobs
+                        = std::string(R"({"dtype":")") + dt + "\""
+                          + (!shape.empty() ? R"(,"shape":")" + shape + "\"" : "") + oknobs + "}";
+                    const std::string label = std::string(kernel).substr(11) + "/" + shape + "/M"
+                                              + std::to_string(m) + oknobs;
+                    const int r = build(ctx, desc, knobs, target, l, why);
+                    if(r != 0)
+                    {
+                        std::printf("  %s %s: FAIL (%s)\n", label.c_str(), dt, why.c_str());
+                        ++failures;
+                        continue;
+                    }
+                    ++ran;
+                    for(int e = 0; e < 2; ++e)
+                    {
+                        std::vector<uint8_t> out;
+                        failures += run(l, m, dt, "", e == 0, !gfx11, label, out);
+                    }
                     unload(l);
                 }
             }

@@ -1,0 +1,15 @@
+{
+ "schema": "jitkc.kernel-test/v0",
+ "isa": [
+  {"target": "gfx9[!0]*", "where": "each_loop", "count": "accvgpr_*", "max": 0,
+   "why": "AGPR accumulators (std.block.gemm acc = \"agpr\") stay in their AGPR tuples across the K loop: no v_accvgpr_read / write / mov in it"},
+  {"target": "gfx9[!0]*", "where": "each_loop", "count": "matrix.dst.vgpr", "max": 0,
+   "why": "every MFMA of the loop writes AGPRs"},
+  {"target": "gfx9[!0]*", "where": "each_loop", "count": "matrix.srcc.vgpr", "max": 0,
+   "why": "every MFMA of the loop accumulates from AGPRs"},
+  {"target": "gfx9[!0]*", "where": "each_loop", "count": "matrix", "min": 32,
+   "why": "a 128x128 wave tile: 16 atoms x the K steps of one K tile (32 with the double-K atom on gfx950, 64 otherwise)"},
+  {"target": "*", "where": "kernel", "count": "scratch_ops", "max": 0,
+   "why": "no scratch traffic: 256 accumulators in AGPRs, the rest in VGPRs (with register prefetch 2 LLVM spilled two lane values, 8 bytes, around the loop)"}
+ ]
+}

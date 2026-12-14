@@ -53,7 +53,7 @@
 -- Targets: per family above; an unknown family is an error.
 
 local M = {}
-M.VERSION = 4
+M.VERSION = 5
 
 local FIELDS = {"kind", "wave", "m", "n", "k", "k_per_lane", "ab", "acc", "frag_type", "operand_type", "acc_type",
                 "acc_slots", "c_layout"}
@@ -108,8 +108,8 @@ function Dot:c_col(_, base) return base or 0 end
 
 -- ---- dispatch --------------------------------------------------------------------------------
 
--- mma.atom{ab, acc = "f32" [, family, shape, bk, mods, b, k]} (b: B's type for mixed low-precision pairs; k: the
--- WMMA K of a low-precision form; std.mfma / std.wmma headers).
+-- mma.atom{ab, acc = "f32" [, family, shape, bk, acc_file, mods, b, k]} (acc_file: MFMA only, std.mfma)
+-- (b: B's type for mixed low-precision pairs; k: the WMMA K of a low-precision form; std.mfma / std.wmma headers).
 function M.atom(p)
   local ab, acc = p.ab, p.acc or "f32"
   local fam = p.family or M.family()
@@ -117,7 +117,8 @@ function M.atom(p)
   if fam == "wmma_gfx11" or fam == "wmma_gfx12" or fam == "wmma_gfx1250" then
     A = jitkc.import("std.wmma").atom(ab, p.acc, {b = p.b, k = p.k})
   elseif fam == "mfma" then
-    A = jitkc.import("std.mfma").atom{ab = ab, b = p.b, acc = p.acc, shape = p.shape, mods = p.mods, bk = p.bk}
+    A = jitkc.import("std.mfma").atom{ab = ab, b = p.b, acc = p.acc, shape = p.shape, mods = p.mods, bk = p.bk,
+                                             acc_file = p.acc_file}
   elseif fam == "dot" then
     A = dot_atom(ab, acc)
   else

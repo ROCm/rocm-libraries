@@ -72,6 +72,19 @@
 -- opts.mods = "const" creates one i32 0 at atom() and passes it three times (one shared constant); "inline"
 -- (default) passes jkl 0s (a fresh constant per call, the FlyDSL ports' form). Same instruction; the BIR text
 -- (and so the byte-identity of a migration) depends on it.
+-- Accumulator register file (opts.acc_file): "vgpr" (default) leaves it to LLVM, which on gfx90a / gfx942 / gfx950
+-- selects the MFMAs' VGPR form and, past 256 registers, copies accumulators between VGPRs and AGPRs inside the K loop
+-- (a 128x128 wave tile of 32x32x8 f16 on gfx942: 280-336 v_accvgpr moves and 474-569 VALU per loop of 64 MFMAs,
+-- VERIFIED(compiler)). "agpr" keeps them in AGPRs on those unified-file targets: each MFMA is one inline-assembly
+-- instruction whose result and SrcC are one AGPR tuple ("=a" tied to C), so the accumulators never leave the AGPR
+-- file inside the loop (the same tile: no AGPR moves, 59 VALU). LLVM's hazard pass does not see into inline assembly,
+-- so the atom keeps the waits itself: each MFMA is preceded by s_nop 1 (a VALU write, such as an AGPR copy or a
+-- packed operand, needs 2 waits before an MFMA reads it) and A:acc_out(values) passes the accumulators through 24
+-- waits (s_nop 7 x 3: the longest MFMA result-to-VALU read needs 20 on gfx950, 19 on gfx942) before anything else
+-- reads them; std.block.gemm calls it before every read of its accumulators. Schedule hints (sched_group_barrier)
+-- do not classify inline assembly as MFMAs. gfx908 has a separate AGPR file and MFMAs only in their AGPR form: "agpr"
+-- is the intrinsic there. 16- and 32-bit float atoms only (not the low-precision, 4x4x4 or modifier forms); A.acc_file
+-- says which applies. SOURCED waits: kb/gpu/cdna-common.md "MFMA latency and dependency hazards".
 -- Contract fields (std.mma): family = "mfma", wave = 64, m, n, k, k_per_lane, frag_type, operand_type,
 -- acc_type, acc_slots, intrinsic, k_lane_invariant, ab_replicated = false, c_layout = "mfma"; also
 -- math (ab, or "xf32"), b_math (B's type), bits, lowp, fp8_format, blocks (1, or 16 for 4x4x4: std.block.gemm
@@ -92,7 +105,7 @@
 -- Do not use when: the target is wave32 (gfx1250's WMMA is a different atom: std.mma).
 
 local M = {}
-M.VERSION = 4
+M.VERSION = 5
 
 local types = jitkc.import("std.types")
 
@@ -246,7 +259,7 @@ local function check_mods(mods, blocks)
   return cbsz, abid, blgp
 end
 
--- mfma.atom{ab, b, acc, shape, bk, mods = "inline" | "const" | {cbsz, abid, blgp}} (or mfma.atom(ab, acc, shape)).
+-- mfma.atom{ab, b, acc, shape, bk, acc_file, mods = "inline" | "const" | {cbsz, abid, blgp}} (or mfma.atom(ab, acc, shape)).
 -- bk (no shape): the K tile the atom runs over; picks the double-K form of the default shape where it fits.
 function M.atom(p, acc, shape)
   if type(p) == "string" then p = {ab = p, acc = acc, shape = shape} end
@@ -308,7 +321,41 @@ function M.atom(p, acc, shape)
                   "std.mfma: blgp (B lane-group pattern) on a single-block shape is described for gfx908 / gfx90a only, "
                   .. "not " .. target.name)
   end
+  if p.acc_file and p.acc_file ~= "vgpr" then
+    if p.acc_file ~= "agpr" then error("std.mfma.atom: acc_file is \"vgpr\" or \"agpr\", got " .. tostring(p.acc_file)) end
+    if lowp or blocks > 1 or (p.mods and p.mods ~= "inline") then
+      error("std.mfma.atom: acc_file = \"agpr\" takes the 16- / 32-bit float atoms without modifiers")
+    end
+    a.acc_file = "agpr"
+    if target.agpr == "unified" then
+      -- the assembler's name: gfx90a the intrinsic's suffix (32x32x8f16, 32x32x8bf16_1k), gfx94x shape_type
+      local mn
+      if base.name == "gfx90a" then
+        local t = {}
+        for i = 1, #e[1] do local ch = e[1]:sub(i, i); t[i] = ch == "." and "_" or ch end
+        mn = "v_mfma_f32_" .. table.concat(t)
+      else mn = "v_mfma_f32_" .. sh .. "_" .. ab end
+      a.asm_text = "s_nop 1\n\t" .. mn .. " $0, $1, $2, $3"
+    end
+  end
   return a
+end
+
+-- The accumulator values `vals` (a jkl list) made safe to read outside the MFMA chain: with acc_file "agpr" on a
+-- unified-file target, one inline-assembly block of waits that passes them through in place (AGPR outputs tied to the
+-- inputs, up to 64 a block); otherwise `vals` as they are.
+function Atom:acc_out(vals)
+  if not self.asm_text then return vals end
+  local out = {}
+  for base = 1, #vals, 64 do
+    local n = math.min(64, #vals - base + 1)
+    local cons, types_, args = {}, {}, {}
+    for i = 1, n do cons[#cons + 1] = "=a"; types_[i] = self.acc_type end
+    for i = 1, n do cons[#cons + 1] = tostring(i - 1); args[i] = vals[base + i - 1] end
+    local r = {jitkc.asm("s_nop 7\n\ts_nop 7\n\ts_nop 7", table.concat(cons, ","), types_, table.unpack(args))}
+    for i = 1, n do out[base + i - 1] = r[i] end
+  end
+  return out
 end
 
 -- This lane's coordinates from its lane id in the wave (0..63): idx = lane % m, grp = lane / m.
@@ -342,6 +389,7 @@ end
 
 -- D = A * B + C.
 function Atom:mma(a, b, c)
+  if self.asm_text then return jitkc.asm(self.asm_text, "=a,v,v,0", {self.acc_type}, a, b, c) end
   local z = self.mod0
   if z then return jitkc.intrinsic(self.intrinsic, self.acc_type, a, b, c, z, z, z) end
   return jitkc.intrinsic(self.intrinsic, self.acc_type, a, b, c, self.cbsz or 0, self.abid or 0, self.blgp or 0)

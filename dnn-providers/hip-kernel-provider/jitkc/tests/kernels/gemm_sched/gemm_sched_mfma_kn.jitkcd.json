@@ -100,7 +100,12 @@
       "values": [
         64,
         128,
-        256
+        144,
+        160,
+        192,
+        224,
+        256,
+        288
       ],
       "default": 128
     },
@@ -110,7 +115,12 @@
       "values": [
         64,
         128,
-        256
+        144,
+        160,
+        192,
+        224,
+        256,
+        288
       ],
       "default": 128
     },
@@ -185,13 +195,67 @@
       ],
       "default": "auto",
       "doc": "fragment reads of a k-major tile: tr16 = ds_read_b64_tr_b16 (gfx950 16-bit), gather = one element a read; auto = tr16 where the target has it"
+    },
+    {
+      "name": "wm",
+      "type": "int",
+      "values": [
+        1,
+        2,
+        4
+      ],
+      "default": 2,
+      "doc": "waves along M (std.block.gemm waves_m)"
+    },
+    {
+      "name": "wn",
+      "type": "int",
+      "values": [
+        1,
+        2,
+        4
+      ],
+      "default": 2,
+      "doc": "waves along N"
+    },
+    {
+      "name": "stages",
+      "type": "int",
+      "values": [
+        1,
+        2
+      ],
+      "default": 2,
+      "doc": "LDS buffers"
+    },
+    {
+      "name": "depth",
+      "type": "int",
+      "values": [
+        1,
+        2
+      ],
+      "default": 2,
+      "doc": "register prefetch of G:mainloop (loop kloop)"
+    },
+    {
+      "name": "acc",
+      "type": "enum",
+      "values": [
+        "vgpr",
+        "agpr",
+        "auto"
+      ],
+      "default": "vgpr",
+      "doc": "accumulator register file (std.block.gemm acc)"
     }
   ],
   "constraints": [
     "target.has_mfma",
-    "bm % 64 == 0",
-    "bn % 64 == 0",
-    "(bm + bn) * (bk + 8) * 4 <= target.lds_bytes"
+    "bm % (16 * wm) == 0",
+    "bn % (16 * wn) == 0",
+    "(bm + bn) * (bk + 8) * 2 * stages <= target.lds_bytes",
+    "loop == \"kloop\" || stages == 2"
   ],
   "applicability": [
     "M % bm == 0",
@@ -204,7 +268,7 @@
   ],
   "launch": {
     "workgroup": [
-      256
+      "64 * wm * wn"
     ],
     "grid": [
       "(N / bn) * (M / bm)"

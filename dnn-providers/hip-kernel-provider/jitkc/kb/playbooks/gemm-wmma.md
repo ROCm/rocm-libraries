@@ -167,7 +167,7 @@ The ISA and counters of both sides name the causes, largest first. VERIFIED(ISA,
 |---|---|---|---|
 | gfx950 ran the CDNA3-rate `v_mfma_f32_32x32x8_f16` | 1.94x the MFMA-busy cycles for the same FLOPs | `16x16x32` / `32x32x16` (double-K) | default atom in its double-K form (below) |
 | The K-major operand's fragments gathered with `ds_read_u16` | 64-128 a K loop; `SQ_WAIT_INST_LDS` 36x | gfx942: 16-byte global loads packed with `v_perm` (~1 VALU per 4 MFMAs); gfx950: loaded straight to LDS, read with `ds_read_b128` | gfx950: k-major tile read with `ds_read_b64_tr_b16` (below); gfx942: open |
-| VGPR accumulators, 64x64 wave tiles | 221-228 VGPRs, 0 AGPRs | 384 AGPR accumulators, 256x256 and 512x128 workgroup tiles | open |
+| VGPR accumulators, 64x64 wave tiles | 221-228 VGPRs, 0 AGPRs | 384 AGPR accumulators, 256x256 and 512x128 workgroup tiles | AGPR accumulators (`acc = "agpr"`, below); tile planner `tools/gemm_tile_plan.py` |
 | No direct-to-LDS loads | 12 `ds_write_b128` a loop | gfx950 16-bit: `buffer_load_dwordx4 ... lds`, no LDS writes | open |
 
 **Double-K atom (gfx950 16-bit).** `std.block.gemm` runs an atom made without a shape (`std.mma.atom{ab}`,
@@ -193,3 +193,24 @@ pad. `gemm_sched_mfma_kn` (128x128x32 f16, B stored K x N) on gfx950: per K loop
 `ds_read_b64_tr_b16` and no `ds_read_u16` (the gather variant: 64 `ds_read_u16`, 194 instructions against 102).
 VERIFIED(compiler). On gfx942, which has no transposing read, a k-major operand is gathered (`ds_read_u16`); the
 register-transpose / direct-to-VGPR form that hipBLASLt uses there is open.
+
+**AGPR accumulators (`acc = "agpr"`).** On gfx90a / gfx942 / gfx950 LLVM selects the MFMAs' VGPR form, so a block
+whose accumulators and operands pass the 256 arch VGPRs has its accumulators copied between VGPRs and AGPRs inside
+the K loop. `gemm.new{acc = "agpr"}` (or `"auto"`, which asks for it when the block's register estimate passes 256)
+runs each MFMA as one inline-assembly instruction on an AGPR tuple (`"=a"` tied to SrcC), so the accumulators stay
+put. A 128x128 wave tile (256x256, 2x2 waves, 32x32x8 f16, one LDS stage, register prefetch 1) on gfx942: per K tile
+in VGPR form 548 instructions, 426 VALU and hundreds of `v_accvgpr` moves for 64 MFMAs; with AGPR accumulators 225
+instructions, 30 VALU, none (256 AGPRs). VERIFIED(compiler). LLVM does not see hazards inside inline assembly, so the
+atom keeps them: `s_nop 1` before each MFMA (a VALU write before an MFMA reads it needs 2 waits) and 24 waits before
+the accumulators are read (`G:acc_ready()`; store, total and fold call it). Schedule hints are off with AGPR
+accumulators (`sched_group_barrier` does not classify inline assembly). With all 256 AGPRs taken and register
+prefetch 2, LLVM spilled two lane values (8 bytes) around the loop; prefetch 1 did not. gfx908 has a separate AGPR
+file and runs its MFMAs in AGPR form anyway.
+
+**Macro tiles that fill the GPU (`tools/gemm_tile_plan.py`).** hipBLASLt's kernels on the f32 and xf32 layers above
+use tiles such as 288x128, 144x256 and 160x256: a grid of 288 workgroups on 304 CUs runs in one round. The planner
+lists, per GEMM shape, the tiles (any multiple of the atom times the waves) that fill the CUs in the fewest rounds
+within the LDS and register budgets of `std.block.gemm` (accumulators past the arch VGPRs in AGPRs), ranked by fill,
+then operand reuse. For the f32 backward-data class it proposes 144x256 (1x4 waves, AGPR accumulators, 288
+workgroups, one round on 304 CUs, fill 0.91), the macro tile of hipBLASLt's TF32-class kernel on that shape. A
+proposed tile is a candidate to time.

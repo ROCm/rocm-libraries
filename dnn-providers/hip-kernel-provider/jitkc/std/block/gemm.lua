@@ -43,6 +43,12 @@
 -- one K tile, pads 0 .. 64 elements in steps of 8; gfx950 tr16 at 128 or 256 rows: 32, conflict-free).
 -- M.kmajor_layout{rows, bk, elem, atom, buffers, read, pad, threads} builds the same layout for a caller's own loader
 -- (pass it as layout_a / layout_b; its :store_offset(buf, k, row) is the element offset of K row k, tile row `row`).
+-- Accumulators (acc): "vgpr" (default: LLVM's choice, which keeps them in VGPRs and copies them to and from AGPRs
+-- past 256 registers) | "agpr" (MFMA atoms: std.mfma acc_file = "agpr", one AGPR tuple per accumulator for the whole
+-- loop; schedule hints off) | "auto" ("agpr" on a unified-file target, gfx90a / gfx942 / gfx950, when the block's
+-- register estimate, accumulators + two K steps of fragments + two tiles of loads + 48, passes 256; else "vgpr").
+-- Wave tiles past 64x128 need it: 128x128 of 32x32x8 f16 on gfx942 copied 280-336 accumulators a K loop in VGPR
+-- form and none in AGPRs. G:acc_ready() makes G.C readable (store, total and fold call it).
 -- Hook contract: store passes every f32 element through jitkc.epilogue(hook, v, {m = row, n = col}).
 -- Schedule (mainloop opts.sched): "none" (default: no hints) | "auto" (the target's measured rule, std.target
 -- facts().sched_hotloop: never, or tiles with at least that many MMA issue cycles per wave and K tile) |
@@ -58,7 +64,7 @@
 -- the way to LDS (issue, transform, commit by hand).
 
 local M = {}
-M.VERSION = 6
+M.VERSION = 7
 
 local lds_mod, copy, frag, pipeline = jitkc.import("std.lds"), jitkc.import("std.copy"), jitkc.import("std.frag"),
                                       jitkc.import("std.pipeline")
@@ -68,7 +74,7 @@ local G = {}
 G.__index = G
 
 -- The atom the block runs (header "Atom"): p.atom, or on gfx950 16-bit the double-K form of a default-shaped one.
-function M.atom(p)
+local function widen(p)
   local A = p.atom
   if p.wide_k == false or not A.auto_shape or A.kind ~= "mfma" or A.mod0 or A.cbsz then return A end
   local mfma = jitkc.import("std.mfma")
@@ -81,6 +87,41 @@ function M.atom(p)
     return A   -- a block-owned pad layout whose rows are not 16-byte aligned: 16-byte fragment reads would not be
   end
   W.auto_shape = true
+  return W
+end
+
+-- Registers a lane needs for this block (the register guard's estimate, below): accumulators, two K steps of
+-- fragments, two tiles of copy-plan loads (register prefetch depth 2), 48 for addresses and temporaries.
+local function reg_need(p, A)
+  local wm, wn = p.waves_m or 1, p.waves_n or 1
+  local tm, tn = p.bm // (A.m * wm), p.bn // (A.n * wn)
+  local nt = A.wave * wm * wn
+  local vec = 16 // types.bytes(A.ab)
+  local chunks = (p.bm * p.bk // vec + nt - 1) // nt + (p.bn * p.bk // vec + nt - 1) // nt
+  return tm * tn * A.acc_slots + 2 * (tm + tn) * (types.bytes(A.frag_type) // 4) + 2 * chunks * 4 + 48, tm * tn * A.acc_slots
+end
+
+-- The atom new(p) runs (header "Atom", "Accumulators"): widened, then in the accumulator register file p.acc asks for.
+function M.atom(p)
+  local A = widen(p)
+  local acc = p.acc or "vgpr"
+  if acc == "vgpr" then return A end
+  if acc ~= "agpr" and acc ~= "auto" then
+    error("std.block.gemm: acc must be \"vgpr\", \"agpr\" or \"auto\", got " .. tostring(acc))
+  end
+  if A.kind ~= "mfma" or A.lowp or (A.blocks or 1) > 1 or A.mod0 or A.cbsz or A.acc_file == "agpr" then
+    if acc == "agpr" and A.kind ~= "mfma" then
+      error("std.block.gemm: acc = \"agpr\" needs an MFMA atom (CDNA), got " .. tostring(A.kind))
+    end
+    return A
+  end
+  if acc == "auto" then
+    -- AGPR accumulators where the arch VGPRs cannot hold the block (a unified file: gfx90a, gfx942, gfx950)
+    local need = reg_need(p, A)
+    if target.agpr ~= "unified" or need <= 256 then return A end
+  end
+  local W = jitkc.import("std.mfma").atom{ab = A.math, acc = A.acc, shape = A.shape, acc_file = "agpr"}
+  W.auto_shape = A.auto_shape
   return W
 end
 
@@ -336,6 +377,13 @@ function G:compute(buf)
   end
 end
 
+-- A fenced schedule region with `pattern`; with AGPR accumulators (inline-assembly MFMAs, which sched_group_barrier
+-- does not classify) the code in its order, no region.
+local function region(self, pattern, fn)
+  if self.atom.asm_text then return fn() end
+  return jitkc.schedule(pattern, fn, {fence = true})
+end
+
 -- overlap (new{overlap = true}): one schedule region over the tile's k-steps in which the fragments of step s + 1
 -- are read while the MFMAs of step s issue (two fragment sets live). An MFMA keeps the matrix pipe busy for tens of
 -- cycles and a wave issues in order, so reads placed after a block of MFMAs start that much later; with them
@@ -356,7 +404,7 @@ function G:compute_overlapped(buf)
   end
   local carry = self.cv ~= nil
   if carry then table.remove(pattern, 1) end   -- step 0's fragments were read by the fused step before
-  jitkc.schedule(pattern, function()
+  region(self, pattern, function()
     local af, bf
     if carry then af, bf = self:carried() else af, bf = self:fragments(buf, 0) end
     for s = 0, steps - 1 do
@@ -365,7 +413,7 @@ function G:compute_overlapped(buf)
       frag.mma(self.C, af, bf)
       af, bf = naf, nbf
     end
-  end, {fence = true})
+  end)
 end
 
 -- Carried fragments: step 0 of the next tile, read inside the fused step, kept in variables so they cross the
@@ -416,7 +464,7 @@ function G:compute_fused(buf, nbuf, item)
       end
     end
   end
-  local naf, nbf = jitkc.schedule(pattern, function()
+  local naf, nbf = region(self, pattern, function()
     local af, bf = self:carried()
     item.emit()
     if steps == 1 then jitkc.barrier("lds") end
@@ -433,7 +481,7 @@ function G:compute_fused(buf, nbuf, item)
       af, bf = paf, pbf
     end
     return xaf, xbf
-  end, {fence = true})
+  end)
   self:carry_set(naf, nbf)
 end
 
@@ -442,6 +490,23 @@ end
 -- the last chunk and returns T as a std.frag (in place of G.C for the store). With every chunk summed from zero and
 -- the chunk sums added in chunk order, ((0 + P0) + P1) + ..., a tile computed in pieces at chunk boundaries and
 -- reduced in that order gives the same bits as the tile computed whole. Without chunked(), G.C as before.
+-- The accumulators made readable outside the MFMA chain (AGPR accumulators: the atom's waits, std.mfma acc_out);
+-- every read of G.C in this block goes through it, and a caller that reads G.C itself calls it first.
+function G:acc_ready()
+  local A = self.atom
+  if not A.acc_out or not A.asm_text then return self.C end
+  local vals = {}
+  for i = 0, self.tm - 1 do
+    for j = 0, self.tn - 1 do vals[#vals + 1] = self.C.vars[i][j]:get() end
+  end
+  local out = A:acc_out(vals)
+  local n = 0
+  for i = 0, self.tm - 1 do
+    for j = 0, self.tn - 1 do n = n + 1; self.C.vars[i][j]:set(out[n]) end
+  end
+  return self.C
+end
+
 function G:chunked()
   local A = self.atom
   self.T = frag.zero(A, "c", {tm = self.tm, tn = self.tn, ln = self.ln})
@@ -449,6 +514,7 @@ function G:chunked()
 end
 function G:fold()
   local A = self.atom
+  self:acc_ready()
   for i = 0, self.tm - 1 do
     for j = 0, self.tn - 1 do
       self.T.vars[i][j]:set(self.T.vars[i][j]:get() + self.C.vars[i][j]:get())
@@ -457,6 +523,7 @@ function G:fold()
   end
 end
 function G:total()
+  self:acc_ready()
   if not self.T then return self.C end
   local A = self.atom
   for i = 0, self.tm - 1 do
@@ -492,6 +559,11 @@ end
 local function sched_of(self, opts)
   local mode = (opts and opts.sched) or "none"
   if mode == "none" then return nil end
+  if self.atom.asm_text then
+    -- AGPR accumulators: the MFMAs are inline assembly, which sched_group_barrier does not classify
+    jitkc.note("std.sched.hotloop", {form = "off", reason = "agpr accumulators"})
+    return nil
+  end
   if mode == "auto" then
     -- the target's measured rule: never (false), or from this many MMA issue cycles per wave and K tile
     local min = jitkc.import("std.target").facts().sched_hotloop
@@ -535,6 +607,7 @@ end
 
 -- Element-wise epilogue: rows m0 + wave row + tile row, columns likewise; f32 through the hook, then dtype.
 function G:store(p)
+  self:acc_ready()
   frag.store(self.C, {ptr = p.ptr, ld = p.ld, row0 = self.m0 + self.wrow, col0 = self.n0 + self.wcol, dtype = p.dtype,
                       hook = p.hook, coords = p.coords, valid = p.valid})
 end
