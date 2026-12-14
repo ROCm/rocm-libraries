@@ -1,0 +1,23 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+#
+# RUN: %stinkytofu-opt --arch gfx1250 %s --no-tensor-op-vnop --InsertTensorOpVNopPass --print-output
+#
+# With the RequiresVNopAfterTensorOp capability off, InsertTensorOpVNopPass places no v_nop
+# after a tensor op, also not in front of s_wait_alu.
+
+# CHECK-LABEL: @tensor_op_no_vnop
+# CHECK-NOT: v_nop
+# CHECK: tensor_load_to_lds
+# CHECK-NEXT: s_mov_b32
+# CHECK-NEXT: tensor_store_from_lds
+# CHECK-NEXT: s_wait_alu
+# CHECK-NEXT: s_endpgm
+st.func @tensor_op_no_vnop() {
+^entry:
+  "st.tensor_load_to_lds"(s[0:3], s[4:11])
+  s40 = "st.s_mov_b32"(s41)
+  "st.tensor_store_from_lds"(s[0:3], s[4:11])
+  "st.s_wait_alu"() { mod.waitalu = { va_vdst = 0 } }
+  "st.s_endpgm"()
+}
