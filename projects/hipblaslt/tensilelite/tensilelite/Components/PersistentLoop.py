@@ -9,6 +9,7 @@ from rocisa.code import Module, Label
 from rocisa.container import sgpr, vgpr
 from rocisa.instruction import SMovB32, VMovB32, VReadfirstlaneB32, SCmpEQU32, SCBranchSCC1, SBranch, SWaitCnt, SBitcmp1B32, SBarrier, SLShiftRightB32, SLongBranchNegative
 from ..ExecutionPolicy import isPersistent
+from ..Components.LoopModel.Program import loop_end_label
 from math import ceil, log2
 from ..Component import Component
 from ..Common import persistentSpatialCluster
@@ -228,7 +229,7 @@ class PersistentKernelState:
       loopChar = self.states.indexChars[kernel["ProblemType"]["IndicesSummation"][loopIdx]]
       strNta = "" if kernel["AdaptiveGemmNTAB"] == 0 else "_NTA%s"%nta
       strNtb = "" if kernel["AdaptiveGemmNTAB"] == 0 else "_NTB%s"%ntb
-      return self.rapLabel("LoopEnd%s%s%s"%(loopChar, strNta, strNtb))
+      return self.rapLabel(loop_end_label(loopChar, strNta, strNtb))
 
     def rapGetName(self, name):
       """labels.getName with the reuse copy's suffix applied.
