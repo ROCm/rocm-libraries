@@ -12,8 +12,12 @@ built around them:
                        DepthU, loaded as whole cachelines.  An image is
                        refilled with the next macro tile once the K steps
                        reading it are done.
-  pre-shuffled operand a ring of two K-step slots: the GR of K step k fills
-                       slot k % 2, two K steps before its LRs.
+  pre-shuffled operand a ring of two K-step slots: K step k lives in slot
+                       k % 2.  Subiteration k reads K step k + 1 (PLR1) and,
+                       behind a barrier after those reads, refills that slot
+                       with K step k + 3, one K step earlier in the ring's GR
+                       order, so a load has up to three K steps to land (all
+                       three when the scheduler places it in subiteration k).
 
 Every other kernel, and a canonical operand with more than four waves along
 the other axis, uses the generic per-K-step images, double-buffered in LDS.
