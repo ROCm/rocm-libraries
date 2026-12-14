@@ -257,7 +257,7 @@ struct FmhaFwdKernel
     static_assert(!kIsPersistent || kTakesGroupBatchKargs,
                   "run_persistent_ reads num_batch from FmhaFwdGroupBatchKargs");
 
-    // Pipelines that take the descale arguments; GetSoftmaxScale folds them as for qr_tdm
+    // Pipelines that take the descale arguments; GetSoftmaxScale folds the descales as for qr_tdm
     // (QuantScaleArgs' block scales and merged rows' per-head ones: see kQScaleOnScores).
     static constexpr bool kTakesTdmDescales =
         kPipelineName == "qr_tdm" || kPipelineName == "qr_tdm_fp8_sched" || kTakesQuantScaleArgs;
@@ -267,10 +267,10 @@ struct FmhaFwdKernel
                   "pipelines that take QuantScaleArgs");
     // qr_tdm_fp8_sched reads per-head data (sink logits, per-head and MX descales) of merged
     // rows itself (MergedHeads); a kTakesMergedHeadRows pipeline takes the merged rows' q
-    // descales, MX scales and sink logits by their heads (QuantScaleArgs), the kernel's Q/O
+    // descales, MX scales and sink logits by head (QuantScaleArgs), the kernel's Q/O
     // views carrying the rest.
     static_assert(!kTakesMergedHeadRows || kTakesQuantScaleArgs,
-                  "merged head rows pass their per-head data through QuantScaleArgs");
+                  "merged head rows pass per-head data through QuantScaleArgs");
     static_assert(!kMergeNumHeadGroupsSeqLenQ || kPipelineName == "qr_tdm_fp8_sched" ||
                       kTakesMergedHeadRows,
                   "merged query heads are implemented for qr_tdm_fp8_sched and the pipelines "
@@ -2224,7 +2224,7 @@ struct FmhaFwdKernel
     CK_TILE_DEVICE void run_persistent_(const Kargs& kargs) const
     {
         // K and V without the near-cache allocation (see kKVCoherence): an item reads its K and
-        // V once, nothing reuses them
+        // V once, nothing reuses the rows
 #if defined(__gfx125__)
         constexpr auto kPersistentKVCoherence = amd_buffer_coherence_enum::NT_HT;
 #else
@@ -2239,14 +2239,14 @@ struct FmhaFwdKernel
             // Workgroup w takes head w % num_head of a run of consecutive batches, the w /
             // num_head-th (PersistentGridSize: a workgroup a slot or kRounds, the runs equal). The
             // workgroups of a run's heads start together and walk its batches in step, so the K and
-            // V rows they read (a key's heads side by side) come from HBM once, where a workgroup
-            // taking a batch's heads one after another would read each row twice. The hardware
-            // hands the workgroups out as others finish, which balances jagged batches.
+            // V rows the workgroups read (a key's heads side by side) come from HBM once, where a
+            // workgroup taking a batch's heads one after another would read each row twice. The
+            // hardware hands the workgroups out as others finish, which balances jagged batches.
             const index_t num_head = kargs.num_head_q;
             const index_t num_runs = static_cast<index_t>(gridDim.x) / num_head;
             const index_t run      = static_cast<index_t>(blockIdx.x) / num_head;
             const index_t i_nhead  = static_cast<index_t>(blockIdx.x) - run * num_head;
-            // the batches split evenly over the runs, the first num_batch % num_runs of them
+            // the batches split evenly over the runs, the first num_batch % num_runs runs
             // one more
             const index_t per_run   = kargs.num_batch / num_runs;
             const index_t more_runs = kargs.num_batch - per_run * num_runs;
@@ -2295,12 +2295,12 @@ struct FmhaFwdKernel
             static_assert(kArgWords * sizeof(uint32_t) == sizeof(ItemArgs) && kArgWords % 2 == 0);
             // A part of the run, up to kPart batches: lane l of lane_q / lane_k holds the query
             // / key start of batch part + l (and lane num_local the end of the part's last
-            // batch), loaded at once. Loaded in the loop, past the items' stores, they would be
-            // vector loads (the compiler cannot tell the stores leave them alone), one a
+            // batch), loaded at once. Loaded in the loop, past the items' stores, the lengths would
+            // be vector loads (the compiler cannot tell the stores leave the lengths alone), one a
             // transfer to wait for.
             // The lanes from kArgLane on hold ItemArgs, a dword a lane (the even dwords in
             // lane_q, the odd ones in lane_k): the items' main loops leave too few SGPRs to
-            // hold them.
+            // hold the arguments.
             constexpr index_t kArgLane = get_warp_size() - kArgWords / 2;
             constexpr index_t kPart    = kArgLane - 1;
             static_assert(kPart > 0);
@@ -4057,7 +4057,7 @@ struct FmhaFwdKernel
             // Same scale_s the pipeline receives, so the sink recovers its logit in the same
             // units it was seeded in. Dividing by the folded scale_s the pipeline re-applies is
             // what makes the descales cancel.
-            // QuantScaleArgs' merged rows take their own q descales on the scores, so scale_s
+            // QuantScaleArgs' merged rows take per-row q descales on the scores, so scale_s
             // then folds none (and every row its block's at block scales)
             constexpr bool kQScaleOnScores =
                 kTakesQuantScaleArgs &&
@@ -4468,7 +4468,7 @@ struct FmhaFwdKernel
                         const auto o_dram_naive = [&] {
                             {
                                 // merged query heads of a kTakesMergedHeadRows pipeline:
-                                // their rows
+                                // the merged rows
                                 constexpr bool kMergedRows =
                                     kMergeNumHeadGroupsSeqLenQ && kTakesMergedHeadRows;
                                 return make_naive_tensor_view<address_space_enum::global>(

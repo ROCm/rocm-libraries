@@ -62,7 +62,7 @@ inline constexpr bool qr_tdm_row_partials_pair_lane_halves_v = [] {
 }();
 
 // Completes a row reduction across the lanes that hold partials of the same row. With one
-// partial in each 16-lane half of a wave32 the halves swap them on VALU, which keeps a
+// partial in each 16-lane half of a wave32 the halves swap the partials on VALU, which keeps a
 // bpermute out of the LDS dependency queue; other layouts take block_tile_reduce_sync.
 template <typename Tensor, typename ReduceFunc>
 CK_TILE_DEVICE void qr_tdm_reduce_row_sync(Tensor& tensor, const ReduceFunc& reduce)
@@ -110,7 +110,7 @@ CK_TILE_HOST_DEVICE constexpr index_t qr_tdm_block_per_cu()
 }
 
 // The number of distributed indices sweep_tile_span visits in a span, and an index's position
-// among them (in sweep order).
+// in the sweep order.
 template <index_t... Ls>
 CK_TILE_HOST_DEVICE constexpr index_t qr_tdm_tile_span_size(tile_distributed_span<Ls...>)
 {

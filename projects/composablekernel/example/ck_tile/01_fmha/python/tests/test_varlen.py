@@ -761,7 +761,7 @@ def test_fmha_varlen_equal_and_uneven_lengths(lengths, d):
     """Batches of equal, nearly equal and uneven query and key lengths give each batch's
     reference result. The length mix decides whether the call sets
     fmha_fwd_args::uniform_seqlens (the longest length within 1/8 of the mean; the two
-    bound cases have their longest key length on either side of it: 8 * longest * 96 <=
+    bound cases have the longest key length on either side of the bound: 8 * longest * 96 <=
     9 * (95 * 800 + longest) holds up to 901); the test checks the results on both sides
     of that hint, not the workgroup order the hint selects, which it cannot observe."""
     device, dtype = "cuda", torch.bfloat16

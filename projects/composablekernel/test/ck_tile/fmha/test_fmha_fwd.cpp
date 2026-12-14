@@ -914,8 +914,8 @@ TEST_P(QrTdmNewHeadDim, DataTypeConfig)
 // General reaches 256 through HDimValues but never 512. Keeping 512 out of
 // HDimValues is a deliberate cost choice rather than a hard constraint: AllLong crosses that list
 // with dropout and bias tuples, qr_tdm emits no dropout instance and the qr fallback stops at head
-// dim 256 (the hdim <= 256 gate in fmha_fwd.py), so those rows would only ever CHECK_RESULT-skip --
-// paying full d512 codegen and build time to produce skips.
+// dim 256 (the hdim <= 256 gate in fmha_fwd.py), so the d512 rows would only ever CHECK_RESULT-skip
+// -- paying full d512 codegen and build time to produce skips.
 //
 // Beyond the numerics these cases pin what the dispatcher hands out: the head dim's own
 // qr_tdm_pingpong instance, bm0 64 at every seqlen_q (the crossover QrTdmNewHeadDim checks does not
@@ -1253,8 +1253,8 @@ void ExpectFp8QrTdm(const std::string& kernel_name, bool is_v_rowmajor)
     } while(0)
 
 // Whether this build's instance list has the FP8 scale kind at the head dim: a build may hold
-// the per-head and block descales at some head dims only (the test's CMake reads them from the
-// generated sources). An instance serves the head dims above the next smaller one of 64, 128,
+// the per-head and block descales at some head dims only (the test's CMake reads the head dims from
+// the generated sources). An instance serves the head dims above the next smaller one of 64, 128,
 // 192, 256 and 512 up to its own.
 inline bool BuildHasFp8Scale(std::string_view qscale, int hdim)
 {
@@ -1288,8 +1288,8 @@ inline bool BuildHasFp8Scale(std::string_view qscale, int hdim)
         CHECK_FP8_TDM_RESULT(result, is_v_rowmajor);                                    \
     } while(0)
 
-// FP8 head dims qr_tdm_fp8_sched does not cover; they run on qr_tdm, or on a wider bucket's
-// padded qr_tdm_pingpong instance where the build has no bucket of their own.
+// FP8 head dims qr_tdm_fp8_sched does not cover: qr_tdm, or a wider bucket's padded
+// qr_tdm_pingpong instance where the build has no bucket of that head dim.
 bool IsFp8QrTdmHdim(int hdim) { return hdim == 32 || hdim == 96 || hdim == 160 || hdim == 512; }
 
 void ExpectFp8Pipeline(int hdim, const std::string& kernel_name, bool is_v_rowmajor)
@@ -1300,7 +1300,7 @@ void ExpectFp8Pipeline(int hdim, const std::string& kernel_name, bool is_v_rowma
         ExpectFp8Tdm(kernel_name, is_v_rowmajor);
 }
 
-// CHECK_FP8_TDM_RESULT_AT and ExpectFp8Tdm, or their qr_tdm forms, by head dim.
+// CHECK_FP8_TDM_RESULT_AT and ExpectFp8Tdm, or the qr_tdm forms, by head dim.
 #define CHECK_FP8_PIPELINE(result, kernel_name, hdim, is_v_rowmajor, qscale) \
     do                                                                       \
     {                                                                        \
@@ -2026,7 +2026,7 @@ class QuantScaleMergedDecode
 {
 };
 
-// "other": neither qr_tdm_fp8_sched nor qr_tdm_pingpong; "unmerged": one of them on unmerged
+// "other": neither qr_tdm_fp8_sched nor qr_tdm_pingpong; "unmerged": one of the two on unmerged
 // heads; "packgqa": on merged heads.
 std::string DecodeKernelOf(const std::string& kernel_name)
 {

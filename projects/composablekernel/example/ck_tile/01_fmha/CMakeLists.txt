@@ -135,7 +135,7 @@ elseif(BUILD_TESTING)
   set(FMHA_FWD_DEFAULT_FILTER "*_nlogits*_nskip*")
   if(FMHA_FWD_HAS_GFX125 AND FMHA_FWD_CODEGEN_RECEIPT EQUAL 0)
     # FP8's per-head descales are tested at d128 and its block descales at d64 and d128 (the
-    # other head dims share their code; the tests skip a missing instance).
+    # other head dims share the code; the tests skip a missing instance).
     string(JOIN "|" FMHA_FWD_DEFAULT_FILTER
       "*_fp16_*_nlogits*_ndropout*_nskip*"
       "*_bf16_*_nlogits*_ndropout*_nskip*"

@@ -105,7 +105,7 @@ function(add_gtest_fwd test_group)
                     target_compile_definitions(${name} PRIVATE CK_TILE_TEST_FMHA_NO_FP8_BIAS)
                 endif()
                 # The head dims this build has FP8's per-head and block descales at; the tests
-                # skip those scale kinds at the others.
+                # skip the two scale kinds at the other head dims.
                 if(type MATCHES "^(fp8|fp8bf16)$")
                     foreach(scale perhead blockscale)
                         string(REGEX MATCHALL "fmha_fwd_d[0-9]+_${type}_[^;]*_${scale}_"
@@ -558,7 +558,7 @@ add_test(
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
 )
 # Its tests that compile or run CMake scripts use this configuration's tools: named here,
-# a tool that does not run fails them instead of skipping them.
+# a tool that does not run fails the tests instead of skipping.
 set(fmha_fwd_codegen_test_tools
     "CK_FMHA_TEST_HOST_CXX=${CMAKE_CXX_COMPILER}"
     "CK_FMHA_TEST_CMAKE=${CMAKE_COMMAND}"

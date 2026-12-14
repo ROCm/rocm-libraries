@@ -37,20 +37,20 @@ struct QrTdmPingPongTileSchedule
         kM0 >= 128 || (kM0 >= 64 && kHeaddim <= 64 && kMasking) || (kM0 >= 64 && kHeaddim >= 512);
 
     // The V fragments the PV gemm keeps alive behind its WMMAs (its warp gemm hook,
-    // detail::QrTdmPingPongKeepBFragments). 16-bit d128's 128-row, 128-key trips keep those of
-    // three WMMAs back: the next slice's reads then leave the registers the last WMMAs read (expert
-    // scheduling mode waits for a WMMA before a read into its source), with the K reads one slice
-    // ahead (kTwoKSlicesAheadFit).
+    // detail::QrTdmPingPongKeepBFragments). 16-bit d128's 128-row, 128-key trips keep the fragments
+    // of three WMMAs back: the next slice's reads then leave the registers the last WMMAs read
+    // (expert scheduling mode waits for a WMMA before a read into its source), with the K reads one
+    // slice ahead (kTwoKSlicesAheadFit).
     static constexpr index_t kKeepVFragments =
         kHeaddim == 128 && kM0 == 128 && kN0 == 128 && sizeof(typename Problem::VDataType) == 2 ? 3
                                                                                                 : 0;
 
     // B-operand read-ahead of the main-loop gemms, in WMMAs (a B fragment serves MIterPerWarp
-    // of them). Where the waves of a SIMD cannot cover each other's LDS read latency the
+    // WMMAs). Where the waves of a SIMD cannot cover each other's LDS read latency the
     // reads run six WMMAs ahead: the 128-row tiles from d128 and the 64-row tiles from d256,
-    // capped at three (two at d512) waves a SIMD by their O accumulators, and the masked
+    // capped at three (two at d512) waves a SIMD by the O accumulators, and the masked
     // 128-row tiles, whose per-tile mask work stretches the trip. The other tiles run two
-    // ahead: deeper read-ahead takes VGPRs their occupancy needs.
+    // ahead: deeper read-ahead takes VGPRs the tile's occupancy needs.
     static constexpr index_t kReadAheadWmma =
         (kM0 >= 128 && (kHeaddim >= 128 || kMasking)) || (kM0 >= 64 && kHeaddim >= 256) ? 6 : 2;
 
@@ -74,7 +74,7 @@ struct QrTdmPingPongTileSchedule
     // live state leaves no registers for a third); the plain 128-row tiles up to d64 (d32 and
     // below: unmasked only) four; the other 128-row tiles up to d96 without dropout, and the
     // fp8 128-row tiles up to d128 on trips of 64 keys or fewer, three; the 128-row tiles past
-    // d128 two; the rest the occupancy qr_tdm_tile_block_per_cu gives their head dim.
+    // d128 two; the rest the occupancy qr_tdm_tile_block_per_cu gives the head dim.
     static constexpr index_t BlockPerCu(bool plain_softmax, bool row_max_by_sum)
     {
         if(kM0 <= 16)
@@ -97,14 +97,14 @@ namespace detail {
 
 // qr_tdm_pingpong applies the logits soft cap itself, with qr_tdm_apply_logits_soft_cap,
 // instead of through an attention variant, and implements only its tanh form: a build selecting
-// another CK_TILE_ATTENTION_LOGITS_SOFT_CAP_DEFAULT must not let their results differ from the
-// other pipelines', so they refuse it.
+// another CK_TILE_ATTENTION_LOGITS_SOFT_CAP_DEFAULT would give results that differ from the
+// other pipelines', so the pingpong instances refuse such a build.
 inline constexpr bool kQrTdmLogitsSoftCapIsTanh =
     CK_TILE_ATTENTION_LOGITS_SOFT_CAP_DEFAULT == CK_TILE_ATTENTION_LOGITS_SOFT_CAP_TANH;
 
 // The soft cap of the exp2-domain attention variant (LogitsSoftCap<true>: scale_s carries
 // log2(e)) on every score, applied after scale_s and before the bias (the reference's order).
-// The variant's parameters take a mask they do not use here.
+// The variant's parameters take a mask that is not used here.
 template <typename SaccTile>
 CK_TILE_DEVICE void qr_tdm_apply_logits_soft_cap(SaccTile& s_acc,
                                                  float scale_s,
@@ -121,8 +121,8 @@ CK_TILE_DEVICE void qr_tdm_apply_logits_soft_cap(SaccTile& s_acc,
 }
 
 // A block gemm policy's warp gemm hook that keeps the B fragments of the last kFragments warp
-// gemms alive until the next one, by an empty use of their registers ahead of it (one 32-bit
-// operand a dword): a B read issued after a WMMA then takes other registers than the ones
+// gemms alive until the next one, by an empty use of the fragments' registers ahead of it (one
+// 32-bit operand a dword): a B read issued after a WMMA then takes other registers than the ones
 // that WMMA has just read.
 template <typename BWarpTensor, index_t kFragments>
 struct QrTdmPingPongKeepBFragments
@@ -181,7 +181,7 @@ CK_TILE_HOST_DEVICE constexpr index_t qr_tdm_randval_lds_bytes()
 } // namespace detail
 
 // qr_tdm's policy with qr_tdm_pingpong's gemms and the register layouts and LDS descriptors
-// that follow from them; the alignments, the Q/K DRAM distributions and the Q/K/S LDS
+// that follow from the gemms; the alignments, the Q/K DRAM distributions and the Q/K/S LDS
 // descriptors are qr_tdm's. QrTdmPingPongLdsArenaLayout sizes its regions from this part, and
 // BlockFmhaPipelineQRKSVSTdmPingPongPolicyFor adds that layout and the pipeline's options.
 struct BlockFmhaPipelineQRKSVSTdmPingPongBasePolicy : BlockFmhaPipelineQRKSVSTdmDefaultPolicy
@@ -413,8 +413,8 @@ CK_TILE_HOST_DEVICE constexpr auto make_qr_tdm_pingpong_lds_descriptor()
     }
 }
 
-// Rows of whole 16-byte LDS accesses; power-of-2 rows are padded once (at their end), the
-// others every power-of-2 interval, as qr_tdm pads them.
+// Rows of whole 16-byte LDS accesses; power-of-2 rows are padded once (at the end), the
+// others every power-of-2 interval, as in qr_tdm.
 template <typename Problem>
 inline constexpr bool is_qr_tdm_pingpong_padding_enabled_v =
     is_qr_tdm_padding_supported_arch_v &&
@@ -514,7 +514,7 @@ struct QrTdmPingPongLdsArenaLayout
     // same in both K buffers (an interval is one K row: 1 KB at d512).
     static constexpr index_t kKAlignment =
         KPadding::kEnabled ? max(kRegionAlignment, KPadding::kIntervalBytes) : kRegionAlignment;
-    // The 16-row tiles hold one K buffer: their QK gemm is short, so the next K goes out once
+    // The 16-row tiles hold one K buffer: the QK gemm is short, so the next K goes out once
     // it has read the current one, and the buffer it saves leaves room for another resident
     // block (see the pipeline's kSingleK).
     static constexpr bool kSingleK     = Shape::kM0 <= 16;
@@ -613,9 +613,9 @@ struct QrTdmPingPongLdsArenaLayout
 //
 // HeadCluster_ (0: none): GQA's query heads of a KV head launched in clusters of that many
 // along grid x (the heads): a cluster's workgroups take the same query tile of heads that
-// share a KV head, so they walk the same key tiles under any mask, and each K / V transfer
-// goes to all of them at once (TDM workgroup_mask, up to 16 workgroups): the keys are read
-// once for the cluster. nhead_q / nhead_k is a multiple of it
+// share a KV head, so the workgroups walk the same key tiles under any mask, and each K / V
+// transfer goes to the whole cluster at once (TDM workgroup_mask, up to 16 workgroups): the keys
+// are read once for the cluster. nhead_q / nhead_k is a multiple of it
 // (FmhaFwdKernel::IsSupportedArgument).
 template <bool Persistent_, index_t HeadCluster_>
 struct BlockFmhaPipelineQRKSVSTdmPingPongPolicyFor : BlockFmhaPipelineQRKSVSTdmPingPongBasePolicy

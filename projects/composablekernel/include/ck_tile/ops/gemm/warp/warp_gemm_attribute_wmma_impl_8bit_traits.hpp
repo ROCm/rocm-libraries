@@ -248,7 +248,7 @@ struct WmmaTraits<gfx125_t, fp8_t, fp8_t, float, 16, 16, 64>
     }
     // MX: with E8M0 scale operands. There is no K64 scaled WMMA: the K64 operands are the low
     // eight dwords of K128 ones (the K128 lane order keeps K64's there) whose upper half is
-    // zero, and each scale's upper two bytes meet those zeros: they must be finite (not the
+    // zero, and each scale's upper two bytes meet the zero half: the bytes must be finite (not the
     // E8M0 NaN 0xFF), as 0 * NaN is NaN.
     template <typename... Params>
     CK_TILE_DEVICE static CVecType wmma_intrinsic(const AVecType& a_vec,

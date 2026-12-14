@@ -957,7 +957,7 @@ auto fmha_fwd_create_kargs_and_grids(fmha_fwd_args args)
 }
 
 // The XCD-locality hint (fmha_fwd_args::uniform_seqlens) of one side: the longest of `count`
-// sequences is within 1/8 of their mean length (`total` rows over all of them).
+// sequences is within 1/8 of the mean length (`total` rows over all `count`).
 inline bool fmha_fwd_seqlens_near_mean(int64_t longest, int64_t count, int64_t total)
 {
     return 8 * longest * count <= 9 * total;
@@ -1922,7 +1922,7 @@ ck_tile::index_t fmha_fwd_block_scale_size_kv(const std::string& data_type,
                                               ck_tile::index_t hdim_v);
 
 // Generated: whether dispatch's head-dim case for these traits holds a qr_tdm_pingpong 16-row
-// tile serving them.
+// tile serving these traits.
 bool fmha_fwd_has_short_query_tile(fmha_fwd_traits traits);
 
 struct fmha_fwd_pagedkv_traits

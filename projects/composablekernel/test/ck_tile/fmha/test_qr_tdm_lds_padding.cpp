@@ -856,7 +856,7 @@ constexpr bool validate_exchange_s_pingpong_layout()
 }
 
 // The gemm layouts and warp gemm hook that the pipeline's policy asks of the block gemm. With
-// the key split gemm_0's warps take contiguous key columns and gemm_1's their own K ranges;
+// the key split gemm_0's warps take contiguous key columns and each of gemm_1's warps a K range;
 // the 16-bit d128 128-row tile with 128-key trips keeps V fragments through the hook.
 constexpr bool validate_pingpong_gemm_policies()
 {
@@ -919,7 +919,7 @@ constexpr bool validate_pingpong_tail_regions()
     return true;
 }
 
-// The persistent option (d64, 128 rows x 64 keys, group mode): Q and O in regions of their own
+// The persistent option (d64, 128 rows x 64 keys, group mode): Q and O in separate regions
 // behind V1, O's rows padded off the LDS bank period; four blocks' arenas fit a CU.
 using PersistentShape  = ck_tile::TileFmhaShape<ck_tile::sequence<128, 64, 32, 64, 32, 64>,
                                                 ck_tile::sequence<4, 1, 1>,
@@ -980,7 +980,7 @@ constexpr bool validate_persistent_pingpong_layout()
     return true;
 }
 
-// The capabilities FmhaFwdKernel detects: qr_tdm_pingpong declares them, qr_tdm gets the
+// The capabilities FmhaFwdKernel detects: declared by qr_tdm_pingpong; qr_tdm gets the
 // defaults.
 template <typename Pipeline, bool Declared>
 constexpr bool validate_kernel_capabilities()

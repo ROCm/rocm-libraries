@@ -13,8 +13,8 @@
 
 // 1 in a translation unit that the example's per-source options
 // (ck_tile_fmha_fwd_get_source_compile_options) put in the compiler's expert scheduling mode
-// (-mllvm -amdgpu-expert-scheduling-mode): they define it together with the option. A build
-// that passes the option to every translation unit by other means leaves it 0.
+// (-mllvm -amdgpu-expert-scheduling-mode): the compile options define the macro with the option. A
+// build that passes the option to every translation unit by other means leaves it 0.
 #ifndef CK_TILE_FMHA_FWD_EXPERT_SCHEDULING
 #define CK_TILE_FMHA_FWD_EXPERT_SCHEDULING 0
 #endif
@@ -22,8 +22,8 @@
 namespace ck_tile {
 
 namespace detail {
-// Whether a mask's rows can start their keys in later tiles: its IsLocal (a window) where it
-// has one, else true (a generic mask may).
+// Whether a row of the mask can start at a later key tile: the mask's IsLocal (a window)
+// where the mask has one, else true (a generic mask may).
 template <typename Mask, typename = void>
 struct qr_tdm_mask_starts_rows_late : std::true_type
 {
@@ -343,8 +343,8 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     // with and without the LSE, and the LSE store is all the LSE adds. Each thread keeps its
     // part of l; the lanes are synced once, after the main loop.
     static constexpr bool kRowMaxBySum = !kExchangeS && !kHasDropout;
-    // The build keeps the 16-bit instances that store the LSE and sync their row sums every
-    // trip out of expert scheduling mode: the hardware, not the compiler, orders their ALU
+    // The build keeps the 16-bit instances that store the LSE and sync the row sums every
+    // trip out of expert scheduling mode: the hardware, not the compiler, orders the ALU
     // dependencies.
     static_assert(!CK_TILE_FMHA_FWD_EXPERT_SCHEDULING || kFp8P || !kStoreLSE || kRowMaxBySum,
                   "qr_tdm_pingpong: ck_tile_fmha_fwd_get_source_compile_options must leave "
@@ -542,7 +542,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                                 [&](auto k) { w(k) = w[k] + w[k + number<half>{}]; });
                         });
                         // opaque per row: the vectorizer would otherwise pair the two
-                        // rows' trees, and with them the rows' exps and S
+                        // rows' trees, and then the rows' exps and S
                         auto row = w[number<0>{}][0] + w[number<0>{}][1];
                         detail::optimization_barrier_vgpr(row);
                         rowsum(make_tuple(idx0)) = row;
@@ -639,11 +639,6 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
             __builtin_amdgcn_s_setprio(kGemm ? 1 : 0);
     }
 
-    // A trip of the main loop issues its transfers and runs its QK gemm (run_qk_stage in
-    // operator()), the score scaling, bias and mask (ApplyScaleAndBias, MaskScores),
-    // RunSoftmaxStage and RunPvStage; the sink and the LSE / O finalization follow the loop
-    // (MergeSink, StoreLse, NormalizeO).
-
     // Scheduling groups that issue the WMMAs' B-operand reads kAheadWmma WMMAs ahead: a
     // prelude of kAheadWmma WMMAs' reads, then one WMMA and the reads of the WMMA
     // kAheadWmma later, alternating. A B fragment takes kReadsPerFragment ds reads and is
@@ -726,7 +721,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     }
 
     // LSE of a block with no K tile to visit: the sink alone, or -inf. Merged rows (packed
-    // GQA) take their own head's sink logit (sink_v only marks that there is one); row0 is
+    // GQA) take the sink logit of the row's head (sink_v only marks that there is one); row0 is
     // the tile's first row.
     template <typename LSEaccDramBlockWindowTmp, typename RowTile>
     CK_TILE_DEVICE static void StoreLseOfEmptyRows(LSEaccDramBlockWindowTmp& lse_acc_dram_window,
@@ -956,15 +951,14 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     // The persistent option's tiles (no mask, short key ranges, a masked tile an item) mask
     // the keys past seqlen_k of the tile that crosses it by column block (MaskColumns). The
     // other tiles keep the per-score mask: the block test holds registers through every trip
-    // and only their last one is masked.
+    // and only the last trip is masked.
     static constexpr bool kMaskTailByColumnBlock = kPersistent;
     static_assert(!kMaskTailByColumnBlock || (kPadSeqLenK && !kHasSink),
                   "qr_tdm_pingpong: the persistent option's key ranges end at seqlen_k");
 
     // -inf on the scores the K tile at k_start must not see: past seqlen_k_end on the last
-    // tile (a key range that ends inside it) and outside the mask on edge tiles. Each branch
-    // takes k_start through an opaque copy: the two share the scores' key indices, which the
-    // compiler would otherwise compute ahead of both branches, on every trip.
+    // tile and outside the mask on edge tiles. Each branch takes k_start through an opaque
+    // copy, or the compiler computes the key indices ahead of both branches on every trip.
     CK_TILE_DEVICE static index_t OpaqueIndex(index_t v)
     {
         detail::optimization_barrier_sgpr(v);
@@ -1172,11 +1166,9 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
             return mask.IsEdgeTile(q_row0, k_start, number<kM0>{}, number<kN0>{});
     }
 
-    // The key split's merge (kKeySplit): each warp's row maxima m_base, row sums l and o_acc
-    // cover its own keys; the block's are M = max over the warps of m_base and the sums of l
-    // and O, each warp's scaled by 2^(m_base - M) (0 for a warp whose rows saw no score).
-    // Through LDS, once after the main loop; every warp ends up with the merged values of its
-    // V columns (o_acc is replicated over the key warps).
+    // The key split's merge (kKeySplit), through LDS, once after the main loop: M = max over
+    // the warps of m_base, and the sums of l and O, each warp's scaled by 2^(m_base - M) (0
+    // for a warp whose rows saw no score). o_acc is replicated over the key warps.
     template <typename RowTile, typename OAccTile>
     CK_TILE_DEVICE static void MergeKeySplit(
         RowTile& m_base, RowTile& l, OAccTile& o_acc, void* smem_arena, float scale_s, float o_unit)
@@ -1252,7 +1244,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                 auto big_m = stat(0, 0, row);
                 static_for<1, kKeyWarps, 1>{}([&](auto v) { big_m = max(big_m, stat(v, 0, row)); });
                 // a warp whose keys of a row were all masked (or past seqlen_k) adds nothing:
-                // its sums and O may be NaN there (no row max to take p against), so they are
+                // the warp's sums and O may be NaN there (no row max to take p against) and are
                 // skipped, not scaled by 0
                 const auto m_w    = stat(w, 0, row);
                 const bool scored = m_w != -numeric<SMPLComputeDataType>::infinity();
@@ -1345,9 +1337,9 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         });
     }
 
-    // m = max(m, rowmax(s)). At 16 bits and on the fp8 tiles that rank their phases
+    // m = max(m, rowmax(s)). At 16 bits and on the fp8 tiles that rank the phases
     // (TileSchedule::kPhasePriority) a row's elements are reduced pairwise: one chain over
-    // them leaves every maximum waiting for the one before it.
+    // the elements leaves every maximum waiting for the one before.
     template <typename STile, typename RowTile>
     CK_TILE_DEVICE static void UpdateRowMax(const STile& s, RowTile& m)
     {
@@ -1598,7 +1590,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
 
         // The persistent option's last tile: a slice wholly past seqlen_k (its P 0, V the
         // transfer's fill) is skipped. The QK warp gemms of such key blocks are not:
-        // skipping them would split the trip's schedule at every block.
+        // skipping the gemms would split the trip's schedule at every block.
         if constexpr(kPersistent && kPvSlices > 1)
         {
             if((kPvSlices - 1) * kK1 < keys_left)
@@ -1617,8 +1609,8 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                                   kVReadsPerFragment>();
     }
 
-    // A finite sink logit's seed in the row sums (sink_v; merged rows take their own head's,
-    // args.sink; row0 is the tile's first row): a last rebase to M = max(m_base, sink) takes
+    // A finite sink logit's seed in the row sums (sink_v; a merged row takes the logit of the row's
+    // head, args.sink; row0 is the tile's first row): a last rebase to M = max(m_base, sink) takes
     // o_acc and the sums to M's frame (a row without scores, m_base -inf, to 0), and the sink
     // adds 2^(sink - M) there, at most 2^kPExp2Offset.
     template <typename RowTile, typename OAcc>
@@ -1634,7 +1626,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         constexpr auto o_spans = OAcc::get_distributed_spans();
         sweep_tile_span(o_spans[I0], [&](auto idx0) {
             constexpr auto i_idx = make_tuple(idx0);
-            // merged rows: their own head's sink logit
+            // merged rows: the sink logit of the row's head
             const auto sink_m = [&]() {
                 if constexpr(Problem::kMergeNumHeadGroupsSeqLenQ)
                 {
@@ -1746,10 +1738,8 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         using MLBlockTileType = decltype(block_tile_reduce<SMPLComputeDataType>(
             SBlockTileType{}, sequence<1>{}, f_max, SMPLComputeDataType{0}));
 
-        // m starts at -inf (a sink joins after the loop). l, the row sum of P (of the rounded P
-        // for an fp8 one), and l_lse, the unrounded one kept for an fp8 LSE, start at 0 and take
-        // the sink's seed after the main loop; with kRowMaxBySum l holds each lane's part until
-        // then, l_lse always does.
+        // m starts at -inf; l and l_lse start at 0 and take the sink's seed after the main
+        // loop. With kRowMaxBySum l holds each lane's part until then, l_lse always does.
         auto m = MLBlockTileType{};
         auto l = MLBlockTileType{};
         // row max o_acc and l are normalised to (m as of the last rebase, see the main loop)
@@ -2040,8 +2030,9 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                                        i_total_loops);
             }
 
-            // Software-pipeline the K reads ahead of their consumer (TileSchedule::kReadAheadWmma);
-            // left alone the scheduler waits on dscnt before every WMMA.
+            // Software-pipeline the K reads ahead of the consuming WMMA
+            // (TileSchedule::kReadAheadWmma); left alone the scheduler waits on dscnt before every
+            // WMMA.
             static_assert(QkGemm::WarpGemm::kK == kK0, "one K iteration per QK warp gemm");
             if constexpr(!kPrefetchNextSlice)
                 SchedReadsAheadOfWmma<QkGemm::MIterPerWarp,
@@ -2113,8 +2104,8 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
             }
 
             // Next K, into the buffer the last trip's gemm_0 read: the barrier above
-            // retired those reads, so it goes out with V, a whole trip ahead of its
-            // gemm_0. The last trip has no next tile and issues nothing. With one K buffer
+            // retired the reads of that buffer, so the next K goes out with V, a whole trip ahead
+            // of its gemm_0. The last trip has no next tile and issues nothing. With one K buffer
             // it waits for this trip's gemm_0 instead.
             const auto issue_next_k = [&]() {
                 if constexpr(kHasSink)
@@ -2371,7 +2362,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         CK_TILE_DEVICE void issue_next_v(VDataType* buf) const { issue_v(buf); }
     };
 
-    // The workgroup's items are 0 .. num_items - 1 (FmhaFwdKernel maps them to its (batch,
+    // The workgroup's items are 0 .. num_items - 1 (FmhaFwdKernel maps the items to (batch,
     // head) pairs). item_views(item) gives an item's (seqlen_q, seqlen_k, Q, K, V, O, LSE)
     // windows at the item's first row and key.
     template <typename ItemViews>
@@ -2422,7 +2413,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         };
 
         // the transfers of an item's Q and first K and V tiles, into Q's region and the given
-        // K and V buffers (as qr_tdm_pingpong's prologue issues them)
+        // K and V buffers (as in qr_tdm_pingpong's prologue)
         const TDMConfig tdm_config_q =
             detail::make_qr_tdm_config<typename Policy::template LdsPaddingConfigQ<Problem>>();
         const TDMConfig tdm_config_k =

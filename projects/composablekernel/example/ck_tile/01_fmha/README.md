@@ -70,7 +70,7 @@ FP16/BF16 has up to three tiles (no 128-row one at d256 and d512). FP8 has the
 
 d96, d160 and d192/128 keep the 128-row tile under any window. FP16/BF16 d128
 also runs the 64-row tile on queries of up to 256 rows and, below 640 rows, on
-those whose last 128-row block would hold 64 rows or fewer.
+queries whose last 128-row block would hold 64 rows or fewer.
 
 The 16-row tile splits each trip's keys over its warps (flash decoding within
 the block; not at d512): every warp runs its own online softmax and the warps
@@ -87,7 +87,7 @@ FP16/BF16 d64, d128 and d192/128 have four more kinds of tile for prefill:
 - a 64-by-128 tile for grids with fewer 128-row query blocks than CUs (d128 in
   batch mode, except under windows with
   `window_size_left + window_size_right <= 256`; d192/128 in either mode);
-- head clusters on those 128-key trips (d128, masked batch-mode GQA whose
+- head clusters on the 128-key trips (d128, masked batch-mode GQA whose
   `nhead_q / nhead_k` is a multiple of 4, on the queries the 64-row tile leaves
   to the 128-row tiles and on a device whose cluster launch holds four
   workgroups): the query heads of a K/V head run in clusters of four and share
@@ -114,13 +114,13 @@ prefill on the grids `qr_tdm_sched` takes (see "Scheduled TDM forward
 pipeline"); the FP16/BF16 inventories hold no `qr_tdm`.
 
 For FP8 and MX the generated API tries its instances ahead of
-`qr_tdm_fp8_sched`, `qr_tdm` and the generic `qr`, and they take:
+`qr_tdm_fp8_sched`, `qr_tdm` and the generic `qr`, and the instances take:
 
 - queries of 16 rows or fewer without sink tokens, at every scale kind (block
   scales with K/V blocks of whole 32-key groups), except:
   - at the head dims 64, 128, 192/128 and 256 themselves, GQA whose query heads
     do not fold into one 16-row tile (`fmha_fwd_can_merge_head_groups`: more
-    than 16 rows per K/V head, or head strides that do not pack them) on a grid
+    than 16 rows per K/V head, or head strides that do not pack the heads) on a grid
     of more blocks than the tile keeps resident (three a CU at d64, two at
     d128, one at d192/128 and d256);
   - MX in the d64 bucket on a grid of more than three and at most five blocks
@@ -129,7 +129,7 @@ For FP8 and MX the generated API tries its instances ahead of
 - FP8 without scales or with per-tensor or per-head scales, where the 16-row
   tile does not take the call: calls with an elementwise bias; head dims below
   the bucket's (such as d96 in the d128 bucket and d160 in the d256 one, where
-  the build generates no bucket of their own) and a sink logit (`sink_ptr`)
+  the build generates no d96 / d160 bucket) and a sink logit (`sink_ptr`)
   without sink tokens, in the d256 bucket both under a mask only; and unmasked
   calls and causal ones without a window whose grid fills the CUs with 128-row
   query blocks: at d256 from 128 query rows and two blocks a CU on and, in
@@ -140,7 +140,7 @@ For FP8 and MX the generated API tries its instances ahead of
   two 128-row query blocks a CU.
 
 Every other FP8 and MX call runs the other pipelines: `qr_tdm_fp8_sched` at the
-head dims 64, 128, 192/128 and 256 with their own head dim (and its descale
+head dims 64, 128, 192/128 and 256 with the bucket's own head dim (and the bucket's descale
 layouts), `qr_tdm` for the rest, and the generic `qr` for FP8 head dims of
 partial 8-element rows.
 
@@ -159,7 +159,7 @@ The forward inventories contain only TDM pipelines (and FP8's generic `qr`
 fallback for head dims of partial 8-element rows), with head buckets up to 512.
 D192/V128 generates no dropout or ALiBi. The logits soft cap with a bias is
 generated for the TDM pipelines (scale_s, the soft cap, then the bias). The
-split-KV/paged-KV APIs retain their separate inventories. The gfx125 FP16/BF16
+split-KV/paged-KV APIs retain separate inventories. The gfx125 FP16/BF16
 inventory only includes dropout with LSE (`-lse=1`). D512 does not generate
 logits soft cap, dropout, or group skip instances; FP8 and MX generate no
 logits soft cap, ALiBi, dropout or group skip, and MX no bias.

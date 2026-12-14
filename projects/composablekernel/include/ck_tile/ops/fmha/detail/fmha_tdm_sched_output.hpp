@@ -99,7 +99,7 @@ static_assert(FmhaTdmSchedOutputFragmentsFor<4, 1>::kNumFragments == 8 &&
               FmhaTdmSchedOutputFragmentsFor<4, 1>::ValidateMapping());
 
 // The O tile through the K0 slot (fmha_store_o_tile_async_from_lds), its stores waited for:
-// the workgroup's LDS must not be released while they still read it.
+// the workgroup's LDS must not be released while the stores still read the LDS.
 template <typename FmhaPipeline, typename ODataType, typename OAccTile>
 CK_TILE_DEVICE void fmha_tdm_sched_store_o_tile_async_from_lds(void* o_lds,
                                                                ODataType* o_tile_ptr,

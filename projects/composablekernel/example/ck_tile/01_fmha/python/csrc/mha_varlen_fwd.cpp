@@ -675,7 +675,7 @@ std::vector<at::Tensor> mha_varlen_fwd(
 
             traits.qscale_type = qscale_type;
             // the XCD-locality hint (fmha_fwd_args::uniform_seqlens), from the rows of q and k
-            // (the packed totals their shapes promise)
+            // (the packed totals the shapes of q and k promise)
             args.uniform_seqlens =
                 fmha_fwd_seqlens_near_mean(max_seqlen_k, batch_size, k.size(0)) &&
                 fmha_fwd_seqlens_near_mean(max_seqlen_q, batch_size, q.size(0));

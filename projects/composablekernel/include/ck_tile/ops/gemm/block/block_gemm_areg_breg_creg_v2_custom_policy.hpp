@@ -47,8 +47,8 @@ struct BlockGemmARegBRegCRegV2CustomPolicy
     static constexpr index_t kNWarps = BlockWarps::at(number<1>{});
     static constexpr index_t kKWarps = BlockWarps::at(number<2>{});
     // warps on K: each of the kKWarps takes its own K range, and C holds every warp's partial
-    // sum (replicated over the warps; the caller reduces them). Without it the block gemm
-    // takes the whole K on every warp and kKWarps is 1.
+    // sum (replicated over the warps; the caller reduces the partial sums). Without it the block
+    // gemm takes the whole K on every warp and kKWarps is 1.
     static constexpr bool kWarpsOnK = WarpsOnK_;
     // warps on N outermost: warp w takes the contiguous columns [w, w + 1) * N / NWarp,
     // instead of every NWarp-th warp tile

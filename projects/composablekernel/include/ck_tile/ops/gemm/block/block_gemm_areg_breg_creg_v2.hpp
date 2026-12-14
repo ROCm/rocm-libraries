@@ -88,7 +88,7 @@ struct BlockGemmARegBRegCRegV2
     static constexpr bool kNWarpMajor = Traits::kNWarpMajor;
     static constexpr index_t RWarp    = Traits::RWarp;
     // warps on K or N-major warps (the policy's options) take the general layouts below; the
-    // others keep the plain ones (other pipelines build those encodings themselves)
+    // others keep the plain ones (other pipelines build the plain encodings by hand)
     static constexpr bool kGeneralWarps = Traits::kGeneralWarps;
     static constexpr bool kKMN          = Traits::BlockGemmLoopOrder == GemmLoopOrder::KMN;
 

@@ -38,7 +38,7 @@ constexpr bool IsHdimBuilt(int) { return true; }
 #endif
 
 // d64 / d128 / d256 dispatch to qr_tdm_fp8_sched; the other head dims to qr_tdm_pingpong's
-// padded instances or, where the build has a bucket of their own, to qr_tdm.
+// padded instances or, where the build has a bucket of that head dim, to qr_tdm.
 constexpr bool is_sched_hdim(int hdim) { return hdim == 64 || hdim == 128 || hdim == 256; }
 
 // qr_tdm_fp8_sched normalizes O by sum(q(P)) for per-tensor scales only, so no_scale keeps the

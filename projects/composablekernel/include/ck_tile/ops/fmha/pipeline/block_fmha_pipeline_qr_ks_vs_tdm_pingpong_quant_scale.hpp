@@ -59,7 +59,7 @@ struct QrTdmPingPongQuantScaleStaging
 // The K/V scales of a trip are staged in LDS (QrTdmPingPongQuantScaleStaging, the region the
 // pipeline hands to Begin), three buffers in turn: the block copies trip i + 2's with async
 // global->LDS loads in trip i, once trip i - 1 has read the buffer and trip i its own
-// (IssueTrip), and the barrier of trip i + 2 makes them visible (WaitTrip before it).
+// (IssueTrip), and the barrier of trip i + 2 makes the loads visible (WaitTrip before it).
 // The copies go out once the trip has read its own scales (ReadTrip, PinTrip): read at the
 // gemms instead, each read's dscnt wait would also retire the K/V fragment reads ahead of it,
 // and the reads could not move above copies into the same LDS.
@@ -78,7 +78,7 @@ struct QrTdmPingPongQuantScales
     static constexpr index_t kThreads  = Shape::NumWarps * get_warp_size();
     static constexpr bool kMx          = Staging::kMx;
     static constexpr bool kBlock       = Staging::kBlock;
-    // rows with their own q descales (scale_s holds none then)
+    // per-row q descales (scale_s holds none then)
     static constexpr bool kRowQDescale =
         kBlock || (Problem::kMergeNumHeadGroupsSeqLenQ &&
                    QScaleEnum == BlockAttentionQuantScaleEnum::PERHEAD);
@@ -89,8 +89,8 @@ struct QrTdmPingPongQuantScales
     static_assert(!kMx || ((kK0 == 128 || kK0 == 64) && (kPvK == 128 || kPvK == 64)),
                   "MX takes 64- or 128-deep QK slices and PV warp gemms");
     // MX V scale operands per PV warp gemm's K of a trip: kVChunks in the trip,
-    // kVChunksPerWarp read by each warp (all of them, or with gemm_1's warps on K, see
-    // qr_tdm_pingpong's key split, its own range's). They are staged a dword (128 keys) at
+    // kVChunksPerWarp read by each warp (all kVChunks, or with gemm_1's warps on K, see
+    // qr_tdm_pingpong's key split, the warp's range). The operands are staged a dword (128 keys) at
     // a time, kVDwords a trip (see QrTdmPingPongQuantScaleStaging), and a 64-deep chunk takes its
     // half.
     static constexpr index_t kKeyWarps = PvGemm::KWarp;
@@ -169,7 +169,7 @@ struct QrTdmPingPongQuantScales
     // ---- prologue -------------------------------------------------------------------------
 
     // The rows' q descales (kRowQDescale) and MX Q scale operands; row0: the tile's first row.
-    // KTile, VTile: the gemms' B operand tiles (their lanes' K rows and V columns).
+    // KTile, VTile: the gemms' B operand tiles (the lanes' K rows and V columns).
     // staging_lds: the block's LDS for the staged trips, Staging::kBytes.
     template <typename QTile, typename KTile, typename VTile>
     CK_TILE_DEVICE void Begin(index_t row0, [[maybe_unused]] void* staging_lds)
@@ -283,7 +283,7 @@ struct QrTdmPingPongQuantScales
                                       k_dst + sl * kN0 + key);
                         });
                     });
-                    // whole dwords where the trip's keys fill them (the last trip's may not)
+                    // whole dwords the trip's keys fill (the last trip's may not)
                     const bool v_words    = v_words_ && v_start + kVDwords * 128 <= args_.keys;
                     const index_t v_bytes = integer_divide_ceil(args_.keys, 32);
                     ForEachSlot<kN1>([&](index_t col) {
@@ -319,7 +319,7 @@ struct QrTdmPingPongQuantScales
         }
     }
 
-    // Before the barrier of a trip: its copies landed (the barrier shares them); the next
+    // Before the barrier of a trip: its copies landed (the barrier shares the copies); the next
     // trip's, issued a trip later, may still be in flight. The last trip has no next one in
     // flight, so it waits for every copy.
     CK_TILE_DEVICE static void WaitTrip(bool last_trip)
@@ -337,7 +337,7 @@ struct QrTdmPingPongQuantScales
 
     // Past a trip's barrier: its MX scale operands, read into VGPRs (ReadTrip), landed
     // before its gemms (PinTrip: left alone the compiler sinks each read to its WMMA). The
-    // next copies go out after PinTrip, so no read waits on them.
+    // next copies go out after PinTrip, so no read waits on the copies.
     CK_TILE_DEVICE void ReadTrip([[maybe_unused]] index_t trip, [[maybe_unused]] index_t kv_start)
     {
         if constexpr(kMx)
@@ -437,8 +437,8 @@ struct QrTdmPingPongQuantScales
 
     // gemm_1 on PV slice i_k1 of trip `trip`. With block scales o_acc is held in units of the
     // current v block descale (O takes it at the end, see GetOScale()); the slice's block takes it
-    // over, and a zero descale's keys add nothing (their P stays in l). A slice whose 32-key
-    // chunks lie in blocks of different descales takes a gemm a chunk, P zeroed past it.
+    // over, and a zero descale's keys add nothing (the P of such keys stays in l). A slice whose
+    // 32-key chunks lie in blocks of different descales takes a gemm a chunk, P zeroed past it.
     template <typename Gemm, typename OAcc, typename PSlice, typename VSlice, typename IK1>
     CK_TILE_DEVICE void RunPvGemm(const Gemm& gemm,
                                   OAcc& o_acc,
@@ -552,7 +552,7 @@ struct QrTdmPingPongQuantScales
         return ((reinterpret_cast<uintptr_t>(p) | static_cast<uintptr_t>(stride)) & 3) == 0;
     }
     // Q/K scale rows read a dword a slice: whole slices of four bytes in word-aligned rows
-    // that hold them (K64 slices take two bytes, read bytewise)
+    // that hold whole slices (K64 slices take two bytes, read bytewise)
     CK_TILE_DEVICE bool QkWords(const uint8_t* p, index_t stride) const
     {
         return kQkScaleBytes % 4 == 0 && Words(p, stride) &&

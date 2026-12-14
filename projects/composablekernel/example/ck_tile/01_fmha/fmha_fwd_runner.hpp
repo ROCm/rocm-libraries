@@ -1417,8 +1417,8 @@ fwd_result fmha_fwd_run(mode_enum mode,
                       << shape_seqlen_q << " % " << block_scale_size_q_
                       << "). ignoring the 'pack_gqa' option" << std::endl;
         }
-        // (a split of the keys, num_splits above 1, gives the folded heads their parallelism
-        // back: the fold stays then)
+        // (a split of the keys, num_splits above 1, restores the folded heads' parallelism:
+        // the fold stays then)
         else if(num_splits == 1 && pack_gqa_leaves_grid_short_)
         {
             std::cerr << "pack_gqa would fold a short query whose heads make fewer than two "
@@ -2313,7 +2313,7 @@ fwd_result fmha_fwd_run(mode_enum mode,
                 // Fix group-mode tile selection: use the longest sequence length instead of
                 // the total Q length, which incorrectly selected large tiles for short sequences.
                 // (gfx125 too: the total would size the grid by the packed rows, batch times
-                // too many workgroups, most of them empty)
+                // too many workgroups, most empty)
                 if(mode == mode_enum::group &&
                    (ck_tile::is_gfx11_supported() || ck_tile::is_gfx117_supported() ||
                     ck_tile::is_gfx120_supported() || ck_tile::is_gfx125_supported()))
@@ -4040,7 +4040,7 @@ fwd_result fmha_fwd_run(mode_enum mode,
                 // P on the host, so both sides deviate from exact independently. The derived
                 // bound below models a quantized-descale path, so these keep the original
                 // tolerance.
-                // The other types take the scale for their own P rounding (see the OUT check).
+                // The other types take the scale for P's rounding (see the OUT check).
                 if constexpr(!supports_qscale)
                 {
                     ck_tile::reference_batched_gemm<SMPLComputeDataType,
