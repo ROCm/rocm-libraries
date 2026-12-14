@@ -89,106 +89,6 @@ TEST(TestMiopenConvFwdBiasResAddActivPlanBuilder, NoCollisionWithConvFwdBiasActi
     EXPECT_FALSE(MiopenConvFwdBiasActivPlanBuilder::isGraphApplicable(scaledGraph));
 }
 
-TEST(TestMiopenConvFwdBiasResAddActivPlanBuilder, GetMaxWorkspaceSizeReturnsZeroOrThrowsBadParam)
-{
-    const MiopenConvFwdBiasResAddActivPlanBuilder builder;
-    const HipdnnMiopenHandle dummyHandle;
-    const HipdnnMiopenSettings settings;
-
-    {
-        const ConvFwdBiasResAddActivGraphSpec spec;
-        const auto fbb = createConvFwdBiasResAddActivGraph(spec);
-        const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
-        EXPECT_EQ(builder.getMaxWorkspaceSize(dummyHandle, graph, settings), 0u);
-    }
-
-    {
-        ConvFwdBiasResAddActivGraphSpec spec;
-        spec.initScaledResidualDefaults();
-        const auto fbb = createConvFwdBiasResAddActivGraph(spec);
-        const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
-        EXPECT_EQ(builder.getMaxWorkspaceSize(dummyHandle, graph, settings), 0u);
-    }
-
-    {
-        const auto fbb = createConvFwdBiasResAddActivGraph(invalidSpec());
-        const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
-        try
-        {
-            static_cast<void>(builder.getMaxWorkspaceSize(dummyHandle, graph, settings));
-            FAIL() << "Expected HipdnnPluginException";
-        }
-        catch(const hipdnn_plugin_sdk::HipdnnPluginException& e)
-        {
-            EXPECT_EQ(e.getStatus(), HIPDNN_PLUGIN_STATUS_BAD_PARAM);
-        }
-    }
-}
-
-TEST(TestMiopenConvFwdBiasResAddActivPlanBuilder, BuildPlanCreatesZeroWorkspacePlanOrThrows)
-{
-    const MiopenConvFwdBiasResAddActivPlanBuilder builder;
-    const HipdnnMiopenHandle dummyHandle;
-    const MockEngineConfig engineConfig;
-
-    {
-        const ConvFwdBiasResAddActivGraphSpec spec;
-        const auto fbb = createConvFwdBiasResAddActivGraph(spec);
-        const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
-
-        HipdnnMiopenContext context;
-        ASSERT_NO_THROW(builder.buildPlan(dummyHandle, graph, engineConfig, context));
-        ASSERT_TRUE(context.hasValidPlan());
-        EXPECT_EQ(context.plan().getWorkspaceSize(dummyHandle), 0u);
-    }
-
-    {
-        ConvFwdBiasResAddActivGraphSpec spec;
-        spec.initScaledResidualDefaults();
-        const auto fbb = createConvFwdBiasResAddActivGraph(spec);
-        const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
-
-        HipdnnMiopenContext context;
-        ASSERT_NO_THROW(builder.buildPlan(dummyHandle, graph, engineConfig, context));
-        ASSERT_TRUE(context.hasValidPlan());
-        EXPECT_EQ(context.plan().getWorkspaceSize(dummyHandle), 0u);
-    }
-
-    {
-        const auto fbb = createConvFwdBiasResAddActivGraph(invalidSpec());
-        const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
-
-        HipdnnMiopenContext context;
-        try
-        {
-            builder.buildPlan(dummyHandle, graph, engineConfig, context);
-            FAIL() << "Expected HipdnnPluginException";
-        }
-        catch(const hipdnn_plugin_sdk::HipdnnPluginException& e)
-        {
-            EXPECT_EQ(e.getStatus(), HIPDNN_PLUGIN_STATUS_BAD_PARAM);
-        }
-        EXPECT_FALSE(context.hasValidPlan());
-    }
-}
-
-TEST(TestMiopenConvFwdBiasResAddActivPlanBuilder, CustomKnobsEmptyAndInitSettingsNoOp)
-{
-    const MiopenConvFwdBiasResAddActivPlanBuilder builder;
-    const HipdnnMiopenHandle dummyHandle;
-    const MockEngineConfig engineConfig;
-    const ConvFwdBiasResAddActivGraphSpec spec;
-    const auto fbb = createConvFwdBiasResAddActivGraph(spec);
-    const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
-
-    EXPECT_TRUE(builder.getCustomKnobs(dummyHandle, graph).empty());
-
-    HipdnnMiopenSettings settings;
-    EXPECT_NO_THROW(
-        builder.initializeExecutionSettings(dummyHandle, graph, engineConfig, settings));
-    EXPECT_FALSE(settings.benchmarkingEnabled());
-}
-
 class TestGpuMiopenConvFwdBiasResAddActivPlanBuilder : public ::testing::Test
 {
 protected:
@@ -200,6 +100,103 @@ protected:
 
     std::unique_ptr<HipdnnMiopenHandle> _handle;
 };
+
+TEST_F(TestGpuMiopenConvFwdBiasResAddActivPlanBuilder,
+       GetMaxWorkspaceSizeReturnsZeroOrThrowsBadParam)
+{
+    const MiopenConvFwdBiasResAddActivPlanBuilder builder;
+    const HipdnnMiopenSettings settings;
+
+    {
+        const ConvFwdBiasResAddActivGraphSpec spec;
+        const auto fbb = createConvFwdBiasResAddActivGraph(spec);
+        const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
+        EXPECT_EQ(builder.getMaxWorkspaceSize(*_handle, graph, settings), 0u);
+    }
+
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.initScaledResidualDefaults();
+        const auto fbb = createConvFwdBiasResAddActivGraph(spec);
+        const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
+        EXPECT_EQ(builder.getMaxWorkspaceSize(*_handle, graph, settings), 0u);
+    }
+
+    {
+        const auto fbb = createConvFwdBiasResAddActivGraph(invalidSpec());
+        const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
+        try
+        {
+            static_cast<void>(builder.getMaxWorkspaceSize(*_handle, graph, settings));
+            FAIL() << "Expected HipdnnPluginException";
+        }
+        catch(const hipdnn_plugin_sdk::HipdnnPluginException& e)
+        {
+            EXPECT_EQ(e.getStatus(), HIPDNN_PLUGIN_STATUS_BAD_PARAM);
+        }
+    }
+}
+
+TEST_F(TestGpuMiopenConvFwdBiasResAddActivPlanBuilder, BuildPlanCreatesZeroWorkspacePlanOrThrows)
+{
+    const MiopenConvFwdBiasResAddActivPlanBuilder builder;
+    const MockEngineConfig engineConfig;
+
+    {
+        const ConvFwdBiasResAddActivGraphSpec spec;
+        const auto fbb = createConvFwdBiasResAddActivGraph(spec);
+        const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
+
+        HipdnnMiopenContext context;
+        ASSERT_NO_THROW(builder.buildPlan(*_handle, graph, engineConfig, context));
+        ASSERT_TRUE(context.hasValidPlan());
+        EXPECT_EQ(context.plan().getWorkspaceSize(*_handle), 0u);
+    }
+
+    {
+        ConvFwdBiasResAddActivGraphSpec spec;
+        spec.initScaledResidualDefaults();
+        const auto fbb = createConvFwdBiasResAddActivGraph(spec);
+        const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
+
+        HipdnnMiopenContext context;
+        ASSERT_NO_THROW(builder.buildPlan(*_handle, graph, engineConfig, context));
+        ASSERT_TRUE(context.hasValidPlan());
+        EXPECT_EQ(context.plan().getWorkspaceSize(*_handle), 0u);
+    }
+
+    {
+        const auto fbb = createConvFwdBiasResAddActivGraph(invalidSpec());
+        const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
+
+        HipdnnMiopenContext context;
+        try
+        {
+            builder.buildPlan(*_handle, graph, engineConfig, context);
+            FAIL() << "Expected HipdnnPluginException";
+        }
+        catch(const hipdnn_plugin_sdk::HipdnnPluginException& e)
+        {
+            EXPECT_EQ(e.getStatus(), HIPDNN_PLUGIN_STATUS_BAD_PARAM);
+        }
+        EXPECT_FALSE(context.hasValidPlan());
+    }
+}
+
+TEST_F(TestGpuMiopenConvFwdBiasResAddActivPlanBuilder, CustomKnobsEmptyAndInitSettingsNoOp)
+{
+    const MiopenConvFwdBiasResAddActivPlanBuilder builder;
+    const MockEngineConfig engineConfig;
+    const ConvFwdBiasResAddActivGraphSpec spec;
+    const auto fbb = createConvFwdBiasResAddActivGraph(spec);
+    const GraphWrapper graph(fbb.GetBufferPointer(), fbb.GetSize());
+
+    EXPECT_TRUE(builder.getCustomKnobs(*_handle, graph).empty());
+
+    HipdnnMiopenSettings settings;
+    EXPECT_NO_THROW(builder.initializeExecutionSettings(*_handle, graph, engineConfig, settings));
+    EXPECT_FALSE(settings.benchmarkingEnabled());
+}
 
 TEST_F(TestGpuMiopenConvFwdBiasResAddActivPlanBuilder, DeterministicEngineDeclinesFourNodeGraph)
 {

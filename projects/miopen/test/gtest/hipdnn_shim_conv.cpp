@@ -63,11 +63,7 @@ std::vector<FusedCase> FusedCases()
              {1, 4, 14, 11, 1},
              {8, 4, 3, 3, 3},
              {{1, 1, 1}, {1, 1, 1}, {1, 1, 1}}},
-            {"2d-nhwc",
-             miopenTensorNHWC,
-             {1, 16, 8, 8},
-             {16, 16, 3, 3},
-             {{1, 1}, {1, 1}, {1, 1}}}};
+            {"2d-nhwc", miopenTensorNHWC, {1, 16, 8, 8}, {16, 16, 3, 3}, {{1, 1}, {1, 1}, {1, 1}}}};
 }
 
 // One value per output channel. Unit strides throughout: the bias is one value per channel,

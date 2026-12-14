@@ -349,12 +349,12 @@ TEST_P(GPU_ConvFwdBiasResAddActiv2D_FP16, ConvFusedAPIMatchesCpuReference)
         << "Non finite number found in the CPU data";
     const double threshold = std::numeric_limits<T>::epsilon() * 80; // same as the 3-D fixture
     const auto error       = miopen::rms_range(ref_out, output);
-    EXPECT_TRUE(error < threshold) << "Error beyond tolerance Error:" << error
-                                   << ",  Threshold: " << threshold;
+    EXPECT_TRUE(error < threshold)
+        << "Error beyond tolerance Error:" << error << ",  Threshold: " << threshold;
 }
 
 INSTANTIATE_TEST_SUITE_P(Quick,
                          GPU_ConvFwdBiasResAddActiv2D_FP16,
-                         testing::Combine(testing::Bool(),             // plain conv first
-                                          testing::Values(1.0f, 2.0f), // alpha1
+                         testing::Combine(testing::Bool(),               // plain conv first
+                                          testing::Values(1.0f, 2.0f),   // alpha1
                                           testing::Values(0.0f, 1.0f))); // alpha2
