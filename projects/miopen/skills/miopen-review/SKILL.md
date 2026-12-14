@@ -27,7 +27,8 @@ skills directory, for example `ln -s "$PWD/projects/miopen/skills/miopen-review"
 `git merge-base HEAD develop`. `ARG` that is a number, `#number` or a GitHub PR URL selects **PR
 mode** (`gh` takes either form). Anything else: ask, then stop.
 
-Gather in parallel: PR metadata (`gh pr view <PR> --json number,title,author,baseRefName,headRefName,url,additions,deletions,changedFiles,body`)
+Gather in parallel: PR metadata (`gh pr view <PR> --json number,title,author,baseRefName,headRefName,headRefOid,url,additions,deletions,changedFiles,body`,
+plus `gh api repos/<owner>/<repo>/pulls/<PR> --jq '{base: .base.sha, head: .head.sha}'` for `<baseSha>` and `<headSha>`)
 or the commit log, and the file-level summary. Stop and report if there is nothing to review or `gh`
 fails.
 
@@ -285,7 +286,7 @@ are dropped or edited. The line (including any `[diff]` link) is local review me
 the approved comment body.
 Start an Optional or Nit comment body with `Optional:` or `Nit:` before presenting
 it for approval. Keep that prefix when posting.
-For example:
+For example (local mode):
 
 ```text
 6. P2 · projects/miopen/src/kernels/MIOpenBatchNormBwdSpatial.cpp:485

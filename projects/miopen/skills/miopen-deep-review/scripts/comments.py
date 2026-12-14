@@ -15,6 +15,7 @@ import hashlib
 import json
 import re
 import sys
+import urllib.parse
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -34,12 +35,14 @@ def pr_anchor_link(pr_url, head, path, line, inside):
     """Hybrid GitHub link suffix for PR mode: `[diff]` for in-hunk lines, `[file]` otherwise."""
     if not pr_url:
         return ""
+    norm = re.sub(r"^(?:\./)+", "", path)
     if inside:
-        digest = hashlib.sha256(path.encode("utf-8")).hexdigest()
+        digest = hashlib.sha256(norm.encode("utf-8")).hexdigest()
         return f" ([diff]({pr_url}/files#diff-{digest}R{line}))"
     if head:
         repo_url = pr_url.rsplit("/pull/", 1)[0]
-        return f" ([file]({repo_url}/blob/{head}/{path}#L{line}))"
+        encoded = urllib.parse.quote(norm, safe="/")
+        return f" ([file]({repo_url}/blob/{head}/{encoded}#L{line}))"
     return ""
 
 
@@ -171,7 +174,10 @@ def cmd_draft(a):
     another anchor form) it is a `## General` item with one `path:line` anchor. A `$HEAD:`
     prefix is dropped before the anchor match. OPEN SUGGESTION and FUTURE WORK findings are
     one General item each, with the same anchor, below a `**<tier>: <kind>**` line per tier
-    and kind (`###` stays reserved for inline entries). Pasted text loses fenced code,
+    and kind (`###` stays reserved for inline entries). In PR mode (when PIN.md's `Change:`
+    starts with a PR URL), `path:line` anchors (inline and General; not `$BASE:` removed
+    anchors) get a `([diff](...))` suffix when inside a changed hunk and `([file](...))`
+    otherwise. Pasted text loses fenced code,
     provisional IDs, lane reports, `$EVIDENCE`
     paths and `$HEAD:`/`$BASE:` prefixes."""
     rp = rl.round_dir(a.evidence, a.round)
@@ -203,15 +209,16 @@ def cmd_draft(a):
             anchor = re.split(r"[,;]\s*", strip_fences(where))[0]
         fix = strip_fences(block.get("Fix", ""))
         fix_text = f" Fix: {fix}" if fix else ""
+        path, line = (m.group(1), int(m.group(2))) if m else (None, None)
+        inside = False
+        if m:
+            if path not in ranges:
+                ranges[path] = new_side_ranges(
+                    pins["CLONE"], pins["BASE"], pins["HEAD"], path
+                )
+            inside = any(lo <= line <= hi for lo, hi in ranges[path])
+        link = pr_anchor_link(pr_url, pins["HEAD"], path, line, inside) if m else ""
         if tier in rl.TIERS[:2]:
-            inside = False
-            if m:
-                path, line = m.group(1), int(m.group(2))
-                if path not in ranges:
-                    ranges[path] = new_side_ranges(
-                        pins["CLONE"], pins["BASE"], pins["HEAD"], path
-                    )
-                inside = any(lo <= line <= hi for lo, hi in ranges[path])
             if inside:
                 narrowed = row["Verdict"] == "PARTIAL" or "Actual" not in block
                 body = [
@@ -226,29 +233,16 @@ def cmd_draft(a):
                         rl.TIERS.index(tier),
                         path,
                         line,
-                        f"### {path}:{line}"
-                        f"{pr_anchor_link(pr_url, pins['HEAD'], path, line, True)}"
-                        f" ({fid}, {tier}){note}\n\n" + "\n\n".join(body),
+                        f"### {path}:{line}{link} ({fid}, {tier}){note}\n\n"
+                        + "\n\n".join(body),
                     )
                 )
             else:
-                link = (
-                    pr_anchor_link(
-                        pr_url, pins["HEAD"], m.group(1), int(m.group(2)), False
-                    )
-                    if m
-                    else ""
-                )
                 general.append(
                     f"- {anchor or fid}{link} ({fid}, {tier}; not in a changed hunk){note}: {claim}"
                     + fix_text
                 )
         else:
-            link = (
-                pr_anchor_link(pr_url, pins["HEAD"], m.group(1), int(m.group(2)), False)
-                if m
-                else ""
-            )
             groups.setdefault((tier, row["Kind"]), []).append(
                 f"- {anchor or fid}{link} ({fid}): {claim}{fix_text}"
             )

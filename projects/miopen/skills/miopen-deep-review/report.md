@@ -139,8 +139,10 @@ unverified findings, pending approvals, open decisions, `STOP:` rows, FAILED lan
 
 Keep `path:line` plain so editors and terminals can open it locally. In PR mode, append a separate
 `([diff](https://github.com/<owner>/<repo>/pull/<pr>/files#diff-<sha256(path)>R<line>))` for
-in-diff lines or `([file](https://github.com/<owner>/<repo>/blob/<headSha>/<path>#L<line>))` for
-out-of-diff lines; in local mode (no PR), omit GitHub links.
+in-diff lines (where `<sha256(path)>` is the SHA-256 hex digest of the repo-relative path with no
+trailing newline, e.g. `printf '%s' "$path" | sha256sum`) or
+`([file](https://github.com/<owner>/<repo>/blob/<headSha>/<path>#L<line>))` for out-of-diff lines;
+in local mode (no PR), omit GitHub links.
 
 ## COMMENTS.md
 
@@ -155,7 +157,8 @@ one item per finding, below a `**<tier>: <kind>**` line.
 problem, consequence, smallest
 fix). The hunk ranges come from `-U0` `@@ +<start>,<count>` headers; a count of 0 is an empty
 range. A finding outside every hunk or about removed content (`$BASE:` anchors) goes under
-`## General` with one `path:line` anchor and its one-line claim. A `$HEAD:path:line` anchor
+`## General` with one `path:line` anchor (plus `([diff](...))` or `([file](...))` in PR mode for
+non-removed anchors, including `SUGGESTION` and `FUTURE WORK` items) and its one-line claim. A `$HEAD:path:line` anchor
 counts as `path:line`. Pasted text carries no code fences, `$VAR`s, lane stems,
 provisional IDs or `$EVIDENCE` paths. Edit the draft before the user sees it.
 
