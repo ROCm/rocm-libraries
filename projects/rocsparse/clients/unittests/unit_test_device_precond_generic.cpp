@@ -78,44 +78,62 @@ TYPED_TEST(PrecondIluIc, csr_types_policies_batches_and_index_base)
 }
 
 // IC(0) inner sums with several non-zero terms (rows that share columns below the
-// diagonal) through the hash and the binary-search kernel, with real-valued entries.
+// diagonal) through the hash and the binary-search kernel.
 TEST_F(PrecondGeneric, spic0_csr_nonzero_inner_sums_hash)
 {
     run_options opt;
-    // Longest rows of 3, 6, 21 and 41 entries.
-    for(const int32_t w : {2, 5, 20, 40})
+    // Longest rows of 3, 6, 21, 32 and 41 entries.
+    for(const int32_t w : {2, 5, 20, 31, 40})
+    {
+        for_all_types([&](auto tag) {
+            using T = decltype(tag);
+            check_csr_matrix<Kind::ic, T>(handle, make_lower_band_matrix<T>(60, w), opt, "band");
+        });
+    }
+    // A dense last row over narrow band rows: lengths below and equal to the table sizes
+    // 32 .. 512 (the latter take the next size or binsearch) and band 3 so that the sums
+    // have three terms.
+    for(const int32_t fat : {8, 32, 40, 64, 100, 128, 256, 300, 511, 512})
     {
         for_all_types([&](auto tag) {
             using T = decltype(tag);
             check_csr_matrix<Kind::ic, T>(
-                handle, make_lower_band_matrix<T>(60, w, false), opt, "band");
+                handle, make_fat_row_matrix<T>(fat, 3), opt, "fat " + std::to_string(fat));
         });
     }
-    // A dense last row over narrow band rows: table sizes 32 .. 512 (lengths below
-    // the sizes) and band 3 so that the sums have three terms.
-    for(const int32_t fat : {8, 40, 100, 300, 511})
-    {
-        check_csr_matrix<Kind::ic, double>(
-            handle, make_fat_row_matrix<double>(fat, false, 3), opt, "fat " + std::to_string(fat));
-        check_csr_matrix<Kind::ic, float>(
-            handle, make_fat_row_matrix<float>(fat, false, 3), opt, "fat " + std::to_string(fat));
-    }
+    // 64-bit indices with a row as long as a table.
+    check_csr_matrix<Kind::ic, double, int64_t, int64_t>(
+        handle, make_fat_row_matrix<double>(64, 3), opt, "fat 64 i64");
     // Band and fat-row matrices (non-zero inner sums) in the other index base.
     const auto one = rocsparse_index_base_one;
     check_csr_matrix<Kind::ic, double>(
-        handle, make_lower_band_matrix<double>(60, 5, false), opt, "band", one);
+        handle, make_lower_band_matrix<double>(60, 5), opt, "band", one);
     check_csr_matrix<Kind::ic, double>(
-        handle, make_fat_row_matrix<double>(520, false, 3), opt, "fat 520", one);
+        handle, make_fat_row_matrix<double>(520, 3), opt, "fat 520", one);
     check_csr_matrix<Kind::ilu, double>(
         handle, with_upper_triangle(make_lower_band_matrix<double>(60, 5)), opt, "band", one);
     check_csr_matrix<Kind::ilu, double>(
-        handle,
-        with_upper_triangle(make_fat_row_matrix<double>(520, true, 3)),
-        opt,
-        "fat 520",
-        one);
+        handle, with_upper_triangle(make_fat_row_matrix<double>(520, 3)), opt, "fat 520", one);
     check_csr_matrix<Kind::ildlt, double>(
-        handle, make_fat_row_matrix<double>(40, true, 3), opt, "fat 40", one);
+        handle, make_fat_row_matrix<double>(40, 3), opt, "fat 40", one);
+}
+
+// On a Hermitian positive definite matrix with every entry stored, IC(0) drops no fill and
+// is the exact Cholesky factorization, so the factor is compared with L itself and not only
+// with the host reference (issue #15943).
+TEST_F(PrecondGeneric, spic0_csr_exact_cholesky_factor)
+{
+    const run_options opt;
+    for_all_types([&](auto tag) {
+        using T      = decltype(tag);
+        const auto r = make_cholesky_reproducer<T>();
+        for(const auto base : {rocsparse_index_base_zero, rocsparse_index_base_one})
+        {
+            run_result<T> out;
+            check_csr_matrix<Kind::ic, T>(handle, r.a, opt, "exact cholesky", base, &out);
+            expect_close(keep_lower_only(r.a, out.values), r.factor);
+        }
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -642,6 +660,54 @@ TEST_F(PrecondGeneric, spic0_bsr_long_block_rows)
     }
 }
 
+// The matrix of spic0_csr_exact_cholesky_factor as one 3 x 3 block (inner sums inside
+// the block) and as 1 x 1 blocks (inner sums across block rows).
+TEST_F(PrecondGeneric, spic0_bsr_exact_cholesky_factor)
+{
+    const run_options opt;
+    for_all_types([&](auto tag) {
+        using T      = decltype(tag);
+        const auto r = make_cholesky_reproducer<T>();
+        for(const auto dir : {rocsparse_direction_row, rocsparse_direction_column})
+        {
+            for(const int32_t block_dim : {1, 3})
+            {
+                SCOPED_TRACE("block_dim=" + std::to_string(block_dim));
+                bsr_matrix<T> m;
+                m.block_dim = block_dim;
+                m.dir       = dir;
+                if(block_dim == 1)
+                {
+                    m.mb  = r.a.n;
+                    m.ptr = r.a.ptr;
+                    m.ind = r.a.ind;
+                    m.val = r.a.val;
+                }
+                else
+                {
+                    m.mb  = 1;
+                    m.ptr = {0, 1};
+                    m.ind = {0};
+                    m.val.resize(9);
+                    for(int32_t i = 0; i < 3; ++i)
+                        for(int32_t j = 0; j < 3; ++j)
+                            m.val[dir == rocsparse_direction_row ? 3 * i + j : 3 * j + i]
+                                = r.a.val[3 * i + j];
+                }
+                dev_bsr<T> d;
+                d.init(m);
+                ASSERT_NE(d.A, nullptr);
+                run_result<T> out;
+                run_factorization<Kind::ic, T>(handle, d.A, d.val, 1, opt, out);
+                ASSERT_EQ(out.compute_status, rocsparse_status_success);
+                EXPECT_EQ(out.singularity[0], rocsparse_singularity_none);
+                m.val = out.values;
+                expect_close(keep_lower_only(r.a, expand_bsr(m).val), r.factor);
+            }
+        }
+    });
+}
+
 // ---------------------------------------------------------------------------
 // Row-length regimes of ILDLT(0): hash kernel up to 512 entries (the binary-search kernels
 // are covered by the value and index type combinations below)
@@ -649,16 +715,19 @@ TEST_F(PrecondGeneric, spic0_bsr_long_block_rows)
 TEST_F(PrecondGeneric, spildlt0_csr_hash_row_lengths)
 {
     // Row lengths up to 512 select the hash kernel; the table size grows with the length.
+    // The lengths equal to a wave32 table size (32, 64, ..., 512) take the next size or
+    // binsearch.
     run_options opt;
-    for(const int32_t fat : {8, 31, 33, 63, 65, 127, 129, 255, 257, 511})
+    for(const int32_t fat : {8, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 257, 511, 512})
     {
         check_csr_matrix<Kind::ildlt, double>(
             handle, make_fat_row_matrix<double>(fat), opt, "fat=" + std::to_string(fat));
-        check_csr_matrix<Kind::ildlt, double>(handle,
-                                              make_fat_row_matrix<double>(fat, true, 3),
-                                              opt,
-                                              "band 3 fat=" + std::to_string(fat));
+        check_csr_matrix<Kind::ildlt, double>(
+            handle, make_fat_row_matrix<double>(fat, 3), opt, "band 3 fat=" + std::to_string(fat));
     }
+    // Complex values and 64-bit indices with a row as long as a table.
+    check_csr_matrix<Kind::ildlt, rocsparse_double_complex, int64_t, int64_t>(
+        handle, make_fat_row_matrix<rocsparse_double_complex>(32, 3), opt, "fat 32 i64 complex");
 }
 
 // ---------------------------------------------------------------------------
@@ -910,8 +979,6 @@ namespace
     void check_all_row_shapes(rocsparse_handle handle, const std::string& what)
     {
         const run_options opt;
-        // spic0 gets no imaginary parts (AISPARSE-903).
-        constexpr bool real_only = (K == Kind::ic);
         // ILU(0) gets the upper triangle as well, or its update would have nothing to do.
         const auto shape = [](const csr_matrix<T>& lower) {
             return (K == Kind::ilu) ? with_upper_triangle(lower) : lower;
@@ -919,19 +986,13 @@ namespace
 
         // Short rows: hash kernel with the smallest table.
         check_csr_matrix<K, T, I, J>(
-            handle, shape(make_lower_band_matrix<T>(12, 3, !real_only)), opt, what + " short rows");
+            handle, shape(make_lower_band_matrix<T>(12, 3)), opt, what + " short rows");
         // A row of 100 entries: hash kernel with a table of 128.
         check_csr_matrix<K, T, I, J>(
-            handle, shape(make_fat_row_matrix<T>(100, !real_only, 3)), opt, what + " fat row 100");
+            handle, shape(make_fat_row_matrix<T>(100, 3)), opt, what + " fat row 100");
         // A row of 520 entries: binary-search kernel.
-        // Not for spildlt0 i32 rows / i64 cols: find_csrildlt0_kernel_binsearch_launch
-        // dispatches <int32_t, int32_t> whenever row_type is i32 without looking at
-        // col_type, so 64-bit column indices are read as 32-bit (AISPARSE-920).
-        if constexpr(!(K == Kind::ildlt && sizeof(I) == 4 && sizeof(J) == 8))
-            check_csr_matrix<K, T, I, J>(handle,
-                                         shape(make_fat_row_matrix<T>(520, !real_only, 3)),
-                                         opt,
-                                         what + " fat row 520");
+        check_csr_matrix<K, T, I, J>(
+            handle, shape(make_fat_row_matrix<T>(520, 3)), opt, what + " fat row 520");
     }
 
     template <Kind K, typename T>
@@ -966,6 +1027,77 @@ TEST_F(PrecondGeneric, spic0_csr_value_and_index_type_combinations)
 TEST_F(PrecondGeneric, spildlt0_csr_value_and_index_type_combinations)
 {
     check_value_types<Kind::ildlt>(handle, "spildlt0");
+    // The column base of the binary-search kernel with 32-bit row offsets and 64-bit columns.
+    check_csr_matrix<Kind::ildlt, double, int32_t, int64_t>(handle,
+                                                            make_fat_row_matrix<double>(520, 3),
+                                                            run_options{},
+                                                            "spildlt0 double i32/i64 fat row 520",
+                                                            rocsparse_index_base_one);
+}
+
+// An integer matrix with a matching compute type passes the analysis, the binary-search
+// kernel then rejects the value type and the matrix is left untouched.
+TEST_F(PrecondGeneric, spildlt0_binsearch_unsupported_value_type)
+{
+    using A                       = api<Kind::ildlt>;
+    const csr_matrix<double> base = make_fat_row_matrix<double>(520, 3);
+    std::vector<int32_t>     hval(base.nnz());
+    for(int32_t p = 0; p < base.nnz(); ++p)
+        hval[p] = p + 1;
+    device_vector<int32_t> row(base.ptr);
+    device_vector<int32_t> col(base.ind);
+    device_vector<int32_t> val(hval);
+    ASSERT_TRUE(row.ptr && col.ptr && val.ptr);
+
+    rocsparse_spmat_descr mat = nullptr;
+    ASSERT_EQ(rocsparse_create_csr_descr(&mat,
+                                         base.n,
+                                         base.n,
+                                         base.nnz(),
+                                         row.ptr,
+                                         col.ptr,
+                                         val.ptr,
+                                         rocsparse_indextype_i32,
+                                         rocsparse_indextype_i32,
+                                         rocsparse_index_base_zero,
+                                         rocsparse_datatype_i32_r),
+              rocsparse_status_success);
+    std::unique_ptr<_rocsparse_spmat_descr, decltype(&rocsparse_destroy_spmat_descr)> mat_guard(
+        mat, &rocsparse_destroy_spmat_descr);
+
+    descr_guard<Kind::ildlt> guard(handle);
+    auto&                    descr = guard.descr;
+    ASSERT_EQ(A::create(handle, &descr), rocsparse_status_success);
+    const rocsparse_datatype dtype = rocsparse_datatype_i32_r;
+    ASSERT_EQ(A::set(handle, descr, A::input(In::dtype), &dtype, sizeof(dtype)),
+              rocsparse_status_success);
+    const rocsparse_analysis_policy policy = rocsparse_analysis_policy_reuse;
+    ASSERT_EQ(A::set(handle, descr, A::input(In::policy), &policy, sizeof(policy)),
+              rocsparse_status_success);
+
+    size_t size = 0;
+    ASSERT_EQ(A::buffer_size(handle, descr, mat, mat, A::stage(Stage::analysis), &size),
+              rocsparse_status_success);
+    device_vector<char> buffer{size ? size : size_t{1}};
+    ASSERT_TRUE(buffer.ptr);
+    ASSERT_EQ(A::run(handle, descr, mat, mat, A::stage(Stage::analysis), size, buffer.ptr),
+              rocsparse_status_success);
+
+    size_t compute_size = 0;
+    ASSERT_EQ(A::buffer_size(handle, descr, mat, mat, A::stage(Stage::compute), &compute_size),
+              rocsparse_status_success);
+    device_vector<char> compute_buffer{compute_size ? compute_size : size_t{1}};
+    ASSERT_TRUE(compute_buffer.ptr);
+    EXPECT_EQ(A::run(handle,
+                     descr,
+                     mat,
+                     mat,
+                     A::stage(Stage::compute),
+                     compute_size,
+                     compute_size ? compute_buffer.ptr : nullptr),
+              rocsparse_status_invalid_value);
+    ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+    EXPECT_EQ(to_host(val), hval);
 }
 
 namespace

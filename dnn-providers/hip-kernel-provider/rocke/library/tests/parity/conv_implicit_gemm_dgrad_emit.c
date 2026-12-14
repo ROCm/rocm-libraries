@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "parity_stdio.h"
 #include "rocke/instance_conv_implicit_gemm_dgrad.h"
 #include "rocke/ir.h"
 #include "rocke/ir_serialize.h"
@@ -137,6 +138,69 @@ static int make_cfg_split_k_cshuffle(int idx, rocke_dgrad_conv_spec_t* spec, con
     return 0;
 }
 
+/* The register-prefetch uniform-K loop, the patch dgrad's XCD-grouped tile
+ * order and patch split-K with the cshuffle epilogue (configs 71-77; 74, 75,
+ * 76 and 77 are rejected by both engines). Keep in
+ * lockstep with _ukd_patch_knob_spec() in conv_implicit_gemm_dgrad_emit.py. */
+static int make_cfg_ukd_patch_knobs(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
+{
+    *arch = "gfx950";
+    if(idx == 73 || idx == 74 || idx == 76)
+    {
+        spec->problem
+            = rocke_conv_problem_make(4, 32, 32, idx == 73 ? 3 : 4, 64, 4, 4, 4, 4, 0, 0, 1, 1);
+        spec->tile_m = 128;
+        spec->warp_tile_m = 16;
+        spec->warp_tile_n = 16;
+        spec->warp_tile_k = 32;
+        spec->epilogue = "cshuffle";
+        spec->has_vector_size_a = true;
+        spec->vector_size_a = 8;
+        spec->has_vector_size_b = true;
+        spec->vector_size_b = 4;
+        spec->has_vector_size_c = true;
+        spec->vector_size_c = 4;
+        spec->lds_k_outer = true;
+        spec->uniform_k_decode = true;
+        spec->patch = true;
+        if(idx == 73)
+            spec->chiplet_swizzle = true;
+        else
+            spec->split_k = 2;
+        if(idx == 76)
+            spec->epilogue = "default";
+        return 0;
+    }
+    if(idx == 72)
+    {
+        spec->problem = rocke_conv_problem_make(2, 16, 16, 128, 192, 1, 1, 2, 2, 0, 0, 1, 1);
+        spec->problem.groups = 2;
+        spec->dtype_a = "bf16";
+        spec->dtype_b = "bf16";
+        spec->dtype_d = "bf16";
+        spec->epilogue = "cshuffle";
+        spec->uniform_k_decode = true;
+        spec->prefetch_global_regs = true;
+        return 0;
+    }
+    spec->problem = rocke_conv_problem_make(2, 16, 16, 64, 64, 3, 3, 2, 2, 1, 1, 1, 1);
+    switch(idx)
+    {
+    case 71:
+        spec->uniform_k_decode = true;
+        spec->prefetch_global_regs = true;
+        return 0;
+    case 75:
+        spec->prefetch_global_regs = true;
+        return 0;
+    case 77:
+        spec->chiplet_swizzle = true;
+        return 0;
+    default:
+        return -1;
+    }
+}
+
 static int make_cfg(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
 {
     *spec = rocke_dgrad_conv_spec_default();
@@ -155,6 +219,8 @@ static int make_cfg(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
         return make_cfg_tf32(idx, spec, arch);
     if(idx >= 67 && idx <= 70)
         return make_cfg_split_k_cshuffle(idx, spec, arch);
+    if(idx >= 71 && idx <= 77)
+        return make_cfg_ukd_patch_knobs(idx, spec, arch);
 
     switch(idx)
     {
@@ -712,6 +778,7 @@ static int make_cfg(int idx, rocke_dgrad_conv_spec_t* spec, const char** arch)
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: %s <config_index>\n", argv[0]);

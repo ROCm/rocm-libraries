@@ -71,7 +71,11 @@ from rocke.core.codegen_policy import (
 from rocke.core.ir import F32, I32, I64, IRBuilder, PtrType
 from rocke.helpers.attention_band import AttnRuntimeBounds
 from rocke.helpers.grid import xcd_remap_plane
-from rocke.helpers.spec import non_default_fields, salted_kernel_name
+from rocke.helpers.spec import (
+    non_default_fields,
+    require_annotated_bool_fields,
+    salted_kernel_name,
+)
 
 from kernels.common._attention_bwd_addr import (
     PackedRows,
@@ -421,6 +425,8 @@ class AttnBwdDqSpec:
     name: str = "rocke_attn_bwd"
 
     def __post_init__(self) -> None:
+        # Every flag changes the kernel: refuse a truthy non-bool such as "false".
+        require_annotated_bool_fields(self)
         _check_in("head_size", self.head_size, BWD_HEAD_SIZES)
         _check_in("dtype", self.dtype, BWD_DTYPES)
         _check_in("seq_mode", self.seq_mode, SEQ_MODES)
@@ -447,11 +453,6 @@ class AttnBwdDqSpec:
             v = getattr(self, fname)
             if v is not None:
                 _check_in(fname, v, allowed)
-        for fname in ("stats_prescale", "edge_tiles", "kv_prefetch", "xcd_remap"):
-            if not isinstance(getattr(self, fname), bool):
-                raise ValueError(
-                    f"{fname} must be a bool, got {getattr(self, fname)!r}"
-                )
         if self.agpr_alloc is not None:
             a = self.agpr_alloc
             a = a if isinstance(a, str) else tuple(a)
@@ -978,7 +979,7 @@ def _emit_dq(spec: AttnBwdDqSpec, arch: str, *, sentinel: bool = True):
         )
     dq = step.zero_dq(b)  # after the range: the accumulators start here
     fm, fn = geom.g4t.frags_m, geom.g4t.frags_n
-    for (s0, _e, edge), trip, name in zip(ranges, trips, ("k", "ki_", "ke_")):
+    for (s0, _e, edge), trip, name in zip(ranges, trips, ("k", "ki", "ke")):
         flat = [v for row in dq for v in row]
         loop = b.scf_for_iter(
             zero, trip, one,

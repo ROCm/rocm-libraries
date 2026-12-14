@@ -46,7 +46,6 @@ _CMD = "MIOpenDriver {kw} -n 2 -c 64 -H 28 -W 28 -k 64 -y 3 -x 3 -p 1 -q 1 -u 1 
 
 @pytest.fixture(scope="module")
 def parse():
-    pytest.importorskip("torch")  # the benchmark module imports the reference
     from benchmarks.common.benchmark_direct_conv import parse_miopen_cmd_direct
 
     return parse_miopen_cmd_direct
@@ -138,14 +137,14 @@ def test_unknown_dtype_is_refused(dtype):
         dks.direct_verify_tol(dtype, _ARCH)
 
 
-def test_torch_dtype_map():
-    torch = pytest.importorskip("torch")
-    from benchmarks.common.benchmark_direct_conv import _abi_dtype, _torch_dtype_of
+def test_abi_dtype_is_the_storage_dtype():
+    """The launch signature spells a direct problem in its storage dtype:
+    fp32 for tf32, the dtype itself otherwise."""
+    from benchmarks.common.benchmark_direct_conv import _abi_dtype
 
-    assert _torch_dtype_of(torch, "fp16") is torch.float16
-    assert _torch_dtype_of(torch, "bf16") is torch.bfloat16
-    assert _torch_dtype_of(torch, "fp32") is torch.float32
-    assert _torch_dtype_of(torch, "tf32") is torch.float32
+    assert _abi_dtype("fp16") == "fp16"
+    assert _abi_dtype("bf16") == "bf16"
+    assert _abi_dtype("fp32") == "fp32"
     assert _abi_dtype("tf32") == "fp32"
 
 
@@ -639,7 +638,9 @@ def mixed_cache(tmp_path_factory, tf32_jobs):
 def test_plans_serve_only_their_dtype(mixed_cache, direction, shape, dtype):
     p = _problem(dtype=dtype, **shape)
     plans, _ = dks.direct_plans(mixed_cache, p, direction, _ARCH)
-    names = ("x", "w", "y", "dy", "dx", "dw", "ws_t", "ws_coa", "ws_split")
+    # every plan's workspaces too (ws, ws_wf, ...)
+    names = ["x", "w", "y", "dy", "dx", "dw", "dw16", "ws_t", "ws_coa", "ws_split"]
+    names += sorted({w for plan in plans for w in plan.workspaces} - set(names))
     ptrs = {n: 0x1000 * (i + 1) for i, n in enumerate(names)}
     sizes = {n: 1 << 20 for n in names}
     for plan in plans:
@@ -661,7 +662,6 @@ def test_plans_serve_only_their_dtype(mixed_cache, direction, shape, dtype):
 
 
 def test_best_ranks_only_verified_kernels(capsys):
-    pytest.importorskip("torch")
     from benchmarks.common.benchmark_direct_conv import _rank_verified
 
     results = [

@@ -51,6 +51,8 @@ def make_corpus(rows: list[dict]) -> pd.DataFrame:
         }
         if "regime" in row:
             record["regime"] = row["regime"]
+        if "regime.source" in row:
+            record["regime.source"] = row["regime.source"]
         filled.append(record)
     return pd.DataFrame(filled)
 
@@ -813,6 +815,65 @@ def test_absent_regime_is_stated_not_omitted():
     assert metrics["per_regime"] is None
     assert metrics["per_regime_status"].startswith("UNAVAILABLE")
     assert "regime" in metrics["per_regime_status"]
+
+
+def test_per_source_regret_when_the_corpus_carries_a_source():
+    """Model-sourced shapes read apart from sweeps, for the model and each reference."""
+    df = make_corpus(
+        [
+            {
+                "benchmark": graph,
+                "kernel": kernel,
+                "minTimeMs": time,
+                "regime.source": source,
+            }
+            for graph, kernel, time, source in (
+                ("m1", "k1", 1.0, "model"),
+                ("m1", "k2", 3.0, "model"),
+                ("s1", "k1", 1.0, "sweep"),
+                ("s1", "k2", 1.1, "sweep"),
+            )
+        ]
+    )
+    metrics = evaluate_all(
+        df, worst_scorer("minTimeMs", "min"), target="minTimeMs", objective="min"
+    ).report["metrics"]
+
+    # model: 3/1 - 1 = 2.0.  sweep: 1.1/1 - 1 = 0.1.
+    assert metrics["per_source"] == {
+        "model": {"problems": 1, "mean_regret": pytest.approx(2.0)},
+        "sweep": {"problems": 1, "mean_regret": pytest.approx(0.1)},
+    }
+    assert metrics["per_source_status"] == "from column 'regime.source'"
+    references = metrics["references"]
+    # Static order picks each problem's first row, the oracle here.
+    assert references["static_order"]["per_source"]["model"]["mean_regret"] == 0.0
+    assert references["random"]["per_source"]["model"]["mean_regret"] == (
+        pytest.approx(1.0)
+    )
+    assert references["random"]["per_source"]["sweep"]["mean_regret"] == (
+        pytest.approx(0.05)
+    )
+    assert metrics["per_regime"] is None, "a source is not a regime"
+
+
+def test_absent_source_is_stated_not_omitted():
+    df = make_corpus(
+        [
+            {"benchmark": "g1", "kernel": "k1", "minTimeMs": 1.0, "regime": "decode"},
+            {"benchmark": "g1", "kernel": "k2", "minTimeMs": 2.0, "regime": "decode"},
+        ]
+    )
+    metrics = evaluate_all(
+        df, oracle_scorer("minTimeMs", "min"), target="minTimeMs", objective="min"
+    ).report["metrics"]
+
+    assert "per_source" in metrics, "the key must be present even when it is null"
+    assert metrics["per_source"] is None
+    assert metrics["per_source_status"].startswith("UNAVAILABLE")
+    assert "regime.source" in metrics["per_source_status"]
+    assert metrics["references"]["static_order"]["per_source"] is None
+    assert metrics["per_regime"] == {"decode": {"problems": 1, "mean_regret": 0.0}}
 
 
 # ---------------------------------------------------------------------------------

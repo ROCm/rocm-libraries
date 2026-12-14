@@ -2,8 +2,8 @@
 // SPDX-License-Identifier:  MIT
 
 // GPU reference Layernorm backward kernel.
-// Compiled via HipRTC with -DX_TYPE=<type> -DY_TYPE=<type> -DSCALE_BIAS_TYPE=<type>
-// -DMEAN_RSTD_TYPE=<type> -DCOMPUTE_TYPE=<type> -DLOCAL_SIZE=<value>
+// Compiled via HipRTC with -DX_TYPE=<type> -DY_TYPE=<type> (the dy type) -DDX_TYPE=<type>
+// -DSCALE_BIAS_TYPE=<type> -DMEAN_RSTD_TYPE=<type> -DCOMPUTE_TYPE=<type> -DLOCAL_SIZE=<value>
 // -DOUTER_SIZE=<value> -DINNER_SIZE=<value> -DSTRIDE=<value>. In the first kernel, each
 // thread block computes one normalization group (outerSize) reducing over the innerSize
 // elements in parallel across the threads to compute the mean and inverse variance if
@@ -15,6 +15,21 @@
 
 using namespace gpu_ref;
 
+// 1 / sqrt(variance + epsilon). In float, half and bfloat16 compute this is the float rsqrtf,
+// as it always was; in double compute the double rsqrt, so the statistic keeps its precision.
+template <typename T>
+__device__ inline auto layernormRsqrt(T variance, double epsilon)
+{
+    if constexpr(__is_same(T, double))
+    {
+        return rsqrt(variance + epsilon);
+    }
+    else
+    {
+        return rsqrtf(variance + epsilon);
+    }
+}
+
 extern "C" __global__ void LayernormBwdRef(LayernormBwdArgs args)
 {
     auto* dy = static_cast<const Y_TYPE*>(args.dy);
@@ -22,7 +37,7 @@ extern "C" __global__ void LayernormBwdRef(LayernormBwdArgs args)
     auto* scale = static_cast<const SCALE_BIAS_TYPE*>(args.scale);
     auto* mean = static_cast<const MEAN_RSTD_TYPE*>(args.mean);
     auto* rstd = static_cast<const MEAN_RSTD_TYPE*>(args.rstd);
-    auto* dx = static_cast<X_TYPE*>(args.dx);
+    auto* dx = static_cast<DX_TYPE*>(args.dx);
     auto* workspace = static_cast<COMPUTE_TYPE*>(args.workspace);
     auto epsilon = args.epsilon;
 
@@ -33,8 +48,8 @@ extern "C" __global__ void LayernormBwdRef(LayernormBwdArgs args)
 
     __shared__ COMPUTE_TYPE ltmp1[LOCAL_SIZE];
     __shared__ COMPUTE_TYPE ltmp2[LOCAL_SIZE];
-    auto pmean = mean ? static_cast<COMPUTE_TYPE>(mean[gid]) : static_cast<COMPUTE_TYPE>(0.0);
-    auto prstd = rstd ? static_cast<COMPUTE_TYPE>(rstd[gid]) : static_cast<COMPUTE_TYPE>(0.0);
+    auto pmean = mean ? toAccum(mean[gid]) : static_cast<COMPUTE_TYPE>(0.0);
+    auto prstd = rstd ? toAccum(rstd[gid]) : static_cast<COMPUTE_TYPE>(0.0);
     if(!mean || !rstd)
     {
         __shared__ unsigned int ltmp3[LOCAL_SIZE];
@@ -46,7 +61,7 @@ extern "C" __global__ void LayernormBwdRef(LayernormBwdArgs args)
         {
             size_t x_idx = o * INNER_SIZE * STRIDE + i * STRIDE + s;
 
-            auto px = static_cast<COMPUTE_TYPE>(x[x_idx]);
+            auto px = toAccum(x[x_idx]);
             ++pcount;
             auto delta = px - tmpmean;
             tmpmean += delta / static_cast<COMPUTE_TYPE>(pcount);
@@ -68,17 +83,18 @@ extern "C" __global__ void LayernormBwdRef(LayernormBwdArgs args)
                 unsigned int rightcount = ltmp3[lid + i];
                 unsigned int count = leftcount + rightcount;
                 auto delta = rightmean - leftmean;
-                ltmp1[lid]
-                    = count > 0 ? (leftcount * leftmean + rightcount * rightmean) / count : 0.0f;
+                ltmp1[lid] = count > 0 ? (leftcount * leftmean + rightcount * rightmean) / count
+                                       : static_cast<COMPUTE_TYPE>(0.0);
                 ltmp2[lid] += ltmp2[lid + i]
-                              + (count > 0 ? delta * delta * leftcount * rightcount / count : 0.0f);
+                              + (count > 0 ? delta * delta * leftcount * rightcount / count
+                                           : static_cast<COMPUTE_TYPE>(0.0));
                 ltmp3[lid] = count;
             }
             __syncthreads();
         }
         tmpmean = ltmp1[0];
         auto pvar = ltmp2[0] / ltmp3[0];
-        tmprstd = rsqrtf(pvar + epsilon);
+        tmprstd = safeConvert<COMPUTE_TYPE>(layernormRsqrt(pvar, epsilon));
         __syncthreads();
         workspace[gid] = tmpmean;
         workspace[gid + OUTER_SIZE * STRIDE] = tmprstd;
@@ -93,20 +109,20 @@ extern "C" __global__ void LayernormBwdRef(LayernormBwdArgs args)
     }
 
     auto sum_dy_scale = static_cast<COMPUTE_TYPE>(0.0);
-    auto sum_dy_scale_x = static_cast<COMPUTE_TYPE>(0.0);
+    auto sum_dy_scale_xc = static_cast<COMPUTE_TYPE>(0.0);
 
     for(unsigned int i = lid; i < INNER_SIZE; i += LOCAL_SIZE)
     {
         size_t idx = o * INNER_SIZE * STRIDE + i * STRIDE + s;
 
-        auto pdy_pscale = static_cast<COMPUTE_TYPE>(dy[idx]) * static_cast<COMPUTE_TYPE>(scale[i]);
+        auto pdy_pscale = toAccum(dy[idx]) * toAccum(scale[i]);
 
         sum_dy_scale += pdy_pscale;
-        sum_dy_scale_x += pdy_pscale * static_cast<COMPUTE_TYPE>(x[idx]);
+        sum_dy_scale_xc += pdy_pscale * (toAccum(x[idx]) - pmean);
     }
 
     ltmp1[lid] = sum_dy_scale;
-    ltmp2[lid] = sum_dy_scale_x;
+    ltmp2[lid] = sum_dy_scale_xc;
     __syncthreads();
     for(unsigned int i = LOCAL_SIZE >> 1; i > 0; i >>= 1)
     {
@@ -119,20 +135,20 @@ extern "C" __global__ void LayernormBwdRef(LayernormBwdArgs args)
     }
 
     sum_dy_scale = ltmp1[0];
-    sum_dy_scale_x = ltmp2[0];
+    sum_dy_scale_xc = ltmp2[0];
     constexpr COMPUTE_TYPE pscale = static_cast<COMPUTE_TYPE>(1.0 / INNER_SIZE);
-    auto a = prstd * prstd * prstd * pscale * (sum_dy_scale_x - sum_dy_scale * pmean);
-    auto b = prstd * sum_dy_scale * pscale - a * pmean;
+    auto a = prstd * prstd * prstd * pscale * sum_dy_scale_xc;
+    auto b = prstd * sum_dy_scale * pscale;
 
     for(unsigned int i = lid; i < INNER_SIZE; i += LOCAL_SIZE)
     {
         size_t idx = o * INNER_SIZE * STRIDE + i * STRIDE + s;
 
-        auto pdy = static_cast<COMPUTE_TYPE>(dy[idx]);
-        auto pscale = static_cast<COMPUTE_TYPE>(scale[i]);
+        auto pdy = toAccum(dy[idx]);
+        auto pscale = toAccum(scale[i]);
 
-        auto value = prstd * pdy * pscale - a * static_cast<COMPUTE_TYPE>(x[idx]) - b;
-        dx[idx] = static_cast<X_TYPE>(value);
+        auto value = prstd * pdy * pscale - a * (toAccum(x[idx]) - pmean) - b;
+        dx[idx] = fromAccum<DX_TYPE>(value);
     }
 }
 
@@ -161,17 +177,17 @@ extern "C" __global__ void LayernormBwdWeightsRef(LayernormBwdWeightsArgs args)
         {
             unsigned int idx = o * INNER_SIZE * STRIDE + gid * STRIDE + s;
 
-            auto pmean = mean != nullptr ? static_cast<COMPUTE_TYPE>(mean[o * STRIDE + s])
-                                         : workspace[o * STRIDE + s];
-            auto prstd = rstd != nullptr ? static_cast<COMPUTE_TYPE>(rstd[o * STRIDE + s])
+            auto pmean
+                = mean != nullptr ? toAccum(mean[o * STRIDE + s]) : workspace[o * STRIDE + s];
+            auto prstd = rstd != nullptr ? toAccum(rstd[o * STRIDE + s])
                                          : workspace[o * STRIDE + s + OUTER_SIZE * STRIDE];
-            auto pdy = static_cast<COMPUTE_TYPE>(dy[idx]);
+            auto pdy = toAccum(dy[idx]);
 
-            sum_ds += prstd * pdy * (static_cast<COMPUTE_TYPE>(x[idx]) - pmean);
+            sum_ds += prstd * pdy * (toAccum(x[idx]) - pmean);
             sum_db += pdy;
         }
     }
 
-    dscale[gid] = static_cast<SCALE_BIAS_TYPE>(sum_ds);
-    dbias[gid] = static_cast<SCALE_BIAS_TYPE>(sum_db);
+    dscale[gid] = fromAccum<SCALE_BIAS_TYPE>(sum_ds);
+    dbias[gid] = fromAccum<SCALE_BIAS_TYPE>(sum_db);
 }

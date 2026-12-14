@@ -660,23 +660,26 @@ struct DeviceGroupedConvBwdDataMultipleD_Xdl_CShuffleV3
     // TODO: Add support for different A and B data types.
     using ABDataType = ADataType;
 
-    using ConvToGemmBwdDataTransform = TransformConvBwdDataToGemm_v1<NDimSpatial,
-                                                                     ConvBackwardDataSpecialization,
-                                                                     AK1,
-                                                                     BK1,
-                                                                     MPerBlock,
-                                                                     NPerBlock,
-                                                                     KPerBlock,
-                                                                     DoPadGemmM,
-                                                                     DoPadGemmN,
-                                                                     ALayout,
-                                                                     BLayout,
-                                                                     ELayout,
-                                                                     false, /*SplitConvN*/
-                                                                     ABDataType,
-                                                                     EDataType,
-                                                                     1,
-                                                                     IndexType>;
+    using ConvToGemmBwdDataTransform =
+        TransformConvBwdDataToGemm_v1<NDimSpatial,
+                                      ConvBackwardDataSpecialization,
+                                      AK1,
+                                      BK1,
+                                      MPerBlock,
+                                      NPerBlock,
+                                      KPerBlock,
+                                      DoPadGemmM,
+                                      DoPadGemmN,
+                                      ALayout,
+                                      BLayout,
+                                      ELayout,
+                                      false, /*SplitConvN*/
+                                      ABDataType,
+                                      EDataType,
+                                      1,
+                                      IndexType,
+                                      false,                         /*CTranspose*/
+                                      WaveletEnabled && DirectLoad>; // MergeOutPadding
 
     // Dummy function just used to create an alias to Grid Descriptors
     static auto
@@ -1080,6 +1083,8 @@ struct DeviceGroupedConvBwdDataMultipleD_Xdl_CShuffleV3
                         }();
 
                         const IndexType GemmM = a_grid_desc_m_k.GetLength(I0);
+                        padding_range_supported_ &=
+                            conv_to_gemm_transform_.IsMergedOutPaddingRangeSupported(GemmM);
                         const IndexType GemmN = b_grid_desc_n_k.GetLength(I0);
 
                         const auto e_grid_desc_mblock_mperblock_nblock_nperblock =
@@ -1205,6 +1210,8 @@ struct DeviceGroupedConvBwdDataMultipleD_Xdl_CShuffleV3
         index_t gemms_count_ = 0;
         std::vector<std::array<GemmArgs, MaxGroupedGemmGroupsNum>> gemm_kernel_args_;
 
+        // false if the padding merged in the custom transform can not be reported (poison range)
+        bool padding_range_supported_ = true;
         bool bwd_needs_zero_out;
         long_index_t e_space_size_bytes;
         bool stride_overflow;
@@ -1569,6 +1576,23 @@ struct DeviceGroupedConvBwdDataMultipleD_Xdl_CShuffleV3
             return false;
         }
 
+        // The custom transform reports the GEMM padding through a poison of the Ho coordinate. The
+        // 2GB checks are in bytes and do not bound the number of elements of 8-bit types, so the
+        // range of the poison and of the offsets of the lower coordinates (also of the N, K and Wo
+        // terms) is checked explicitly.
+        if(!arg.padding_range_supported_)
+        {
+            if(ck::EnvIsEnabled(CK_ENV(CK_LOGGING)))
+            {
+                std::cout << "The lower coordinates or their offsets are out of the range of "
+                             "the custom transform!"
+                          << " In " << __FILE__ << ":" << __LINE__ << ", in function: " << __func__
+                          << std::endl;
+            }
+
+            return false;
+        }
+
         const index_t ConvK = static_cast<index_t>(arg.b_g_k_c_xs_lengths_[1]);
         const index_t ConvC = static_cast<index_t>(arg.b_g_k_c_xs_lengths_[2]);
 
@@ -1608,6 +1632,27 @@ struct DeviceGroupedConvBwdDataMultipleD_Xdl_CShuffleV3
                         std::cout << "ConvBwdDataSpecialization is unsupported!" << " In "
                                   << __FILE__ << ":" << __LINE__ << ", in function: " << __func__
                                   << std::endl;
+                    }
+
+                    return false;
+                }
+            }
+
+            // With 32-bit indices the 1x1 descriptor does not pad GemmK: the K dimension is split
+            // into (AK0 * k_batch, AK1) tiles of KPerBlock, so loads past ConvK are not marked
+            // invalid. The direct loads of gfx125 (global_load_async_to_lds) have no bounds
+            // check, so they would read past the tensor. On gfx950 the buffer loads are bounded
+            // by the descriptor element space.
+            if constexpr(DirectLoad && !LargeTensors)
+            {
+                if(is_gfx125_supported() && ConvK % (KPerBlock * arg.k_batch_) != 0)
+                {
+                    if(ck::EnvIsEnabled(CK_ENV(CK_LOGGING)))
+                    {
+                        std::cout << "ConvK must be divisible by KPerBlock * SplitK for the 1x1 "
+                                     "specialization with direct loads on gfx125!"
+                                  << " In " << __FILE__ << ":" << __LINE__
+                                  << ", in function: " << __func__ << std::endl;
                     }
 
                     return false;

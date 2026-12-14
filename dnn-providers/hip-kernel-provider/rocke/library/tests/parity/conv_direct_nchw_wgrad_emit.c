@@ -21,8 +21,8 @@
 #include "rocke/lower_llvm.h"
 #include "rocke/verify.h"
 
-static rocke_direct_conv_problem_t make_problem(int KH, int KW, int stride, int PAD,
-                                                const char* dtype)
+static rocke_direct_conv_problem_t
+    make_problem(int KH, int KW, int stride, int PAD, const char* dtype)
 {
     rocke_direct_conv_problem_t p = rocke_direct_conv_problem_default();
     p.N = 2;
@@ -51,14 +51,19 @@ static int make_cfg(int idx, rocke_direct_nchw_wgrad_spec_t* spec)
     case 1: /* bf16 3x3 s1 p1, default knobs */
         spec->problem = make_problem(3, 3, 1, 1, "bf16");
         break;
-    case 2: /* fp16 3x3 s2 p1 */
+    case 2: /* fp16 3x3 s2 p1, tile_w=16 (the default 32 spills at stride 2) */
         spec->problem = make_problem(3, 3, 2, 1, "fp16");
+        spec->tile_w = 16;
         break;
-    case 3: /* fp16 5x5 s1 p2, default knobs (pad=2) */
+    case 3: /* fp16 5x5 s1 p2 (pad=2), y_groups=5 + epilogue="direct" */
         spec->problem = make_problem(5, 5, 1, 2, "fp16");
+        spec->y_groups = 5;
+        spec->epilogue = "direct";
         break;
-    case 4: /* fp16 5x5 s2 p2 */
+    case 4: /* fp16 5x5 s2 p2, y_groups=5 + epilogue="direct" */
         spec->problem = make_problem(5, 5, 2, 2, "fp16");
+        spec->y_groups = 5;
+        spec->epilogue = "direct";
         break;
     case 5: /* fp16 3x3 s1 p1, lds_pad=0, stage_group=8 */
         spec->problem = make_problem(3, 3, 1, 1, "fp16");
@@ -77,9 +82,11 @@ static int make_cfg(int idx, rocke_direct_nchw_wgrad_spec_t* spec)
         spec->problem = make_problem(3, 3, 1, 1, "fp16");
         spec->xcd_remap = false;
         break;
-    case 9: /* fp16 3x3 s1 p1, waves_per_eu=2 */
+    case 9: /* fp16 3x3 s1 p1, waves_per_eu=2, tile_c=32 (64x64 spills under
+             * the 256-register cap of two waves per EU) */
         spec->problem = make_problem(3, 3, 1, 1, "fp16");
         spec->waves_per_eu = 2;
+        spec->tile_c = 32;
         break;
     case 10: /* fp16 3x3 s1 p1, epilogue="direct" + y_groups=3 */
         spec->problem = make_problem(3, 3, 1, 1, "fp16");
@@ -115,8 +122,9 @@ static int make_cfg(int idx, rocke_direct_nchw_wgrad_spec_t* spec)
         spec->waves_c = 1;
         spec->waves_t = 5;
         break;
-    case 15: /* fp16 3x3 s1 p0 (pad=0), small tiles / wave split */
-        spec->problem = make_problem(3, 3, 1, 0, "fp16");
+    case 15: /* fp16 3x3 s1 p1, small tiles / wave split (no pad-0 config: W and
+              * Wo = W - 2 cannot both be multiples of 8) */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
         spec->tile_m = 32;
         spec->tile_c = 32;
         spec->waves_m = 1;
@@ -128,6 +136,66 @@ static int make_cfg(int idx, rocke_direct_nchw_wgrad_spec_t* spec)
         spec->tile_h = 2;
         spec->lds_pad = 8;
         spec->lds_buffers = 2;
+        break;
+    case 17: /* rejected by both engines: groups 2 */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->problem.groups = 2;
+        break;
+    case 18: /* rejected by both engines: fp32 storage */
+        spec->problem = make_problem(3, 3, 1, 1, "fp32");
+        break;
+    case 19: /* rejected by both engines: dilation 2 */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->problem.dil_h = 2;
+        spec->problem.dil_w = 2;
+        break;
+    case 20: /* rejected by both engines: stride 3 */
+        spec->problem = make_problem(3, 3, 3, 1, "fp16");
+        break;
+    case 21: /* rejected by both engines: W 12 (not a multiple of 8) */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->problem.W = 12;
+        break;
+    case 22: /* rejected by both engines: tile_m 0 */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->tile_m = 0;
+        break;
+    case 23: /* rejected by both engines: tile_c 0 */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->tile_c = 0;
+        break;
+    case 24: /* rejected by both engines: tile_h 0 */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->tile_h = 0;
+        break;
+    case 25: /* rejected by both engines: tile_w 0 */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->tile_w = 0;
+        break;
+    case 26: /* rejected by both engines: waves_m 0 */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->waves_m = 0;
+        break;
+    case 27: /* rejected by both engines: waves_c 0 */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->waves_c = 0;
+        break;
+    case 28: /* rejected by both engines: waves_t 0 */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->waves_t = 0;
+        break;
+    case 29: /* rejected by both engines: y_groups 0 */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->y_groups = 0;
+        break;
+    case 30: /* rejected by both engines: waves_m -1 */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->waves_m = -1;
+        break;
+    case 31: /* rejected by both engines: N 16384 makes X 2 GiB, past the
+              * masked-access offset (the operand-size refusal) */
+        spec->problem = make_problem(3, 3, 1, 1, "fp16");
+        spec->problem.N = 16384;
         break;
     default:
         return -1;

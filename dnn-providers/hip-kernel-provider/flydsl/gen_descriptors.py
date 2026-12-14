@@ -104,13 +104,12 @@ DESCRIPTOR_VERSION = "1.0"
 # here stays at the baseline (1.0.0).
 #
 # * RMSNorm reads a runtime pass-by-value epsilon: K_PASS_BY_VALUE_MIN_API_VERSION, 1.2.0.
-# * The SDPA engines read and gate every field the schema has added through
-#   K_CU_SEQ_LEN_MIN_API_VERSION, 1.6.0, which is K_MAX_SUPPORTED_API_VERSION:
+# * The forward SDPA engines read or gate the graph fields through
+#   K_CU_SEQ_LEN_MIN_API_VERSION (1.6.0):
 #   overridable shapes (1.1.0, declined), runtime pass-by-value tensors (1.2.0), ragged
 #   tensors and declared alignments (1.3.0), ragged offset multipliers (1.4.0), cumulative
 #   sequence lengths (1.6.0, declined; 1.5.0 added no graph field). COVERAGE.md's
-#   "Graph schema" lists the gate for each; TestFlydslSdpaObjects pins the claim against the
-#   SDK's maximum, so an SDK that adds a version fails it until those fields are reviewed.
+#   "Graph schema" lists the gate for each field.
 SDPA_OPS = (
     "sdpa_rdna",
     "sdpa_rdna_decode",
@@ -121,16 +120,12 @@ SDPA_OPS = (
 )
 PASS_BY_VALUE_SDK_VERSION = "1.2.0"
 SDPA_SDK_VERSION = "1.6.0"
-# The backward engines stay at the schema that introduced the last field they read (ragged
-# offset multipliers, K_RAGGED_OFFSET_MULTIPLIER_MIN_VERSION): cumulative sequence lengths
-# exist on the forward node only, so a backward graph never carries them.
-SDPA_BWD_SDK_VERSION = "1.4.0"
+# The backward matchers handle or decline dSink, RNG dump, and deterministic requests
+# (K_SDPA_BWD_EXTENSIONS_MIN_API_VERSION). Cumulative sequence lengths are forward-only.
+SDPA_BWD_SDK_VERSION = "1.7.0"
 SDK_VERSION_BY_OP: dict[str, str] = {
     "rmsnorm": PASS_BY_VALUE_SDK_VERSION,
     **{op: SDPA_SDK_VERSION for op in SDPA_OPS},
-    # The backward engines read ragged tensors (1.3.0), non-default tensor alignment (1.3.0)
-    # and ragged offset multipliers (1.4.0) straight from the graph, so they declare the
-    # schema that introduced the last of them.
     "sdpa_bwd_split": SDPA_BWD_SDK_VERSION,
     "sdpa_bwd_merged": SDPA_BWD_SDK_VERSION,
 }
@@ -158,6 +153,20 @@ GRAPH_CAPTURE_OPS: tuple[str, ...] = (
     "sdpa_bwd_merged",
     "sdpa_bwd_split",
 )
+# Ops whose engines author `numerical_notes: []`, the claim that the engine's results are
+# bit-for-bit repeatable (no NONDETERMINISTIC note). The claim is per engine and holds for
+# every plan, knob setting and target the engine ships; membership needs a launch-structure
+# proof from the kernel source (no atomics, fixed reduction order, no data-dependent split)
+# and a passing repeat-bitwise device test on each shipped arch family. An op outside the
+# set authors no `numerical_notes` key at all: an absent key is not a claim and reads as
+# NONDETERMINISTIC.
+DETERMINISTIC_OPS: tuple[str, ...] = (
+    "sdpa_cdna_dualwave",
+    "sdpa_cdna_decode",
+    "sdpa_rdna_decode",
+    "sdpa_bwd_merged",
+    "sdpa_bwd_split",
+)
 
 # The slotted descriptor formats (RFC 0021 section 9): UED and KDP are 1.1 only when
 # slotted; every other document stays at DESCRIPTOR_VERSION.
@@ -171,10 +180,12 @@ SPLIT_SHARED_WORKSPACE = "ws.bytes"
 # pack, on its own dispatch (RFC 0021: a pack's launch set is uniform). A dQ or merged row that stores dB through the dBias reduce is the
 # ``reduce`` pack of its op, launched as a ``dbias_reduce`` entry of its ``sources`` (a standalone companion object on gfx11, a second
 # kernel of the row's own object on gfx950); a dK-only row of the value-head split (``u2=dk``), which launches its dV-only partner beside
-# it, is the ``u2`` pack of dkdv; a V-head dQ row (``u2=dq``), whose kernel takes ``num_head_v``, is the ``u2`` pack of dq.
+# it, is the ``u2`` pack of dkdv; a V-head dQ row (``u2=dq``), whose kernel takes ``num_head_v``, is the ``u2`` pack of dq; a sink-twin
+# prep row (``sink=1``), which launches the dSink reduce after the twin, is the ``sink`` pack of prep.
 # Per op: the dispatch suffix of each pack (its dispatch symbol ``<symbols>_<suffix>``, its UDD ``<stem>_<suffix>.udd.json``) and the
 # stem of its file ``<arch>.<stem>.kdp.json``; ``extra_pack`` names the pack a row belongs to.
 EXTRA_PACKS = {
+    "sdpa_bwd_prep": {"sink": "sink"},
     "sdpa_bwd_dq": {"reduce": "reduce", "u2": "dq_u2"},
     "sdpa_bwd_dkdv": {"u2": "u2"},
     "sdpa_bwd_merged": {"reduce": "reduce"},
@@ -187,12 +198,18 @@ TAILZERO_ROLE = "tailzero"
 # (``u2=dv``), the second launch of its dK-only partner. Neither is a KMD kernel of its own.
 TAILZERO_HV_ROLE = "tailzero_hv"
 DVONLY_ROLE = "dvonly"
+# The dSink reduce (``generators/gen_sdpa_bwd_dsink_reduce.py``): the second launch of a sink-twin prep row (``sink=1``), after the twin
+# has written the per-row sink terms. It is the product of a content op of its own, ``sdpa_bwd_dsink_reduce``, whose objects no row of
+# any slot is (``COMPANION_ONLY_OPS``); a prep row names its object of the row's dtype by a path into that op's folder, as the
+# merged rows name the dQ tail-zero objects. The prep manifest therefore carries no companion and its digest is the prep op's alone.
+DSINK_REDUCE_ROLE = "dsink_reduce"
+COMPANION_ONLY_OPS = ("sdpa_bwd_dsink_reduce",)
 # The launches of a row, in launch order, and the ops whose rows are launched through ``sources``: the op's own object first, then
 # its dBias reduce when it has one, then the tail-zero companion. A dQ row that stores no dB is ``{dq, tailzero}`` and a merged row
 # without a reduce is ``{merged, tailzero}``; with a reduce they are ``{dq, dbias_reduce, tailzero}`` and ``{merged, dbias_reduce, tailzero}``.
 MAIN_LAUNCH = {"sdpa_bwd_dq": "dq", "sdpa_bwd_merged": "merged"}
 # The same, with the ops whose rows are multi-launch only in their extra pack (a dK-only row launches ``dkdv`` then ``dvonly``).
-LAUNCH_NAME = {**MAIN_LAUNCH, "sdpa_bwd_dkdv": "dkdv"}
+LAUNCH_NAME = {**MAIN_LAUNCH, "sdpa_bwd_dkdv": "dkdv", "sdpa_bwd_prep": "prep"}
 # The packed-tile bound the engines enforce (``PACK_MAX_BLOCK_Q`` in ``FlydslSdpaBwdNativeShared.hpp``), read from the header at
 # generation time. The ops whose ``gqa_pack`` rows carry a resolved ``block_q``, which must be in ``(0, bound]``.
 NATIVE_SHARED_HEADER = (
@@ -244,7 +261,8 @@ SHAPE_KNOBS = {"N", "head_dim", "head_dim_v"}
 # serves a graph at all (dtype, causal or window, dropout, has_bias, the reduce kernel).
 # The runtime also requires the kernels that serve one graph to have distinct knob tuples
 # (GenericPlanBuilder's enumeration), so a field that tells apart kernels serving the same
-# graph must be a knob, whatever else it is; ALTERNATIVE_KNOBS below lists those per op.
+# graph must be a knob, whatever else it is; ALTERNATIVE_KNOBS (SDPA backward) and
+# FORWARD_ALTERNATIVE_KNOBS (SDPA forward) below list those per op.
 #
 # Fields the graph fixes rather than the tuner choosing. They belong in the
 # metadata schema -- the matcher needs every one of them to pick a variant --
@@ -269,8 +287,9 @@ SHAPE_KNOBS = {"N", "head_dim", "head_dim_v"}
 # staged in LDS, directly where a staged row serves the graph too, or directly with no
 # staged alternative) and `u2_role` (the value-head split: which of Hk == Hv or Hk != Hv
 # graphs a row serves) say which graphs an object serves. The matchers keep
-# reading all of them; the ones several kernels of an SDPA backward op share a graph on
-# are also knobs of that op (ALTERNATIVE_KNOBS).
+# reading all of them; the ones several kernels of an SDPA op share a graph on
+# are also knobs of that op (ALTERNATIVE_KNOBS for the backward ops,
+# FORWARD_ALTERNATIVE_KNOBS for the forward engines).
 GRAPH_DETERMINED_FIELDS = {
     "N",
     "dtype",
@@ -365,6 +384,36 @@ ALTERNATIVE_KNOBS: dict[str, frozenset[str]] = {
     "sdpa_bwd_merged": frozenset({"padded", "gqa_pack", "store_db"}),
 }
 
+# Graph-determined fields that are also knobs of one SDPA forward engine, because the kernels of that
+# engine that serve one graph differ in them. Same rule as ALTERNATIVE_KNOBS, kept apart because the
+# backward enumeration tests parametrize over ALTERNATIVE_KNOBS and require backward-only keys.
+# The forward engines' candidates are every kernel the graph and kernel matchers accept, and
+# `tests/test_sdpa_fwd_enumeration.py` and the `Test<Engine>KnobTuples` census suites (one per engine
+# below) check the sets. Per engine, the values the kernels serving one graph differ in are:
+#   head_dim       the Q/K head dim an object is built for: a graph is served by its own tile and
+#                  by a wider or generic one (on `sdpa_cdna`, gfx90a and gfx942 separate the
+#                  Dv != D classes by it)
+#   head_dim_v     (`sdpa_cdna`) the V head dim an object is built for (gfx950 separates the
+#                  Dv != D classes by it)
+#   head_dim_max   (`sdpa_aiw`, `sdpa_rdna`) the widest head dim a generic object serves: several
+#                  generic tiers serve one graph
+#   qk_mask        an object that masks Q/K columns beyond the head dim and an exact-width one
+#   kv_align       a key-aligned and an any-key-length object
+#   bias_kstrided  a vectorized and a key-strided bias object
+#   any_diagonal   (dual-wave) an object for a zero diagonal offset and one for any offset
+# Each set is the smallest that separates every pair of kernels serving one graph on every shipped
+# arch. `sdpa_cdna_decode` has no entry: its tuning knobs already tell apart the candidates of every
+# graph, which `TestFlydslSdpaCdnaDecodeKnobTuples` checks.
+FORWARD_ALTERNATIVE_KNOBS: dict[str, frozenset[str]] = {
+    "sdpa_cdna": frozenset(
+        {"head_dim", "head_dim_v", "qk_mask", "kv_align", "bias_kstrided"}
+    ),
+    "sdpa_cdna_dualwave": frozenset({"any_diagonal"}),
+    "sdpa_aiw": frozenset({"head_dim", "head_dim_max", "bias_kstrided"}),
+    "sdpa_rdna": frozenset({"head_dim", "head_dim_max"}),
+    "sdpa_rdna_decode": frozenset({"head_dim"}),
+}
+
 
 # Per op, the knobs an instance row may leave out, which the KMD reads at the value given here. The KMD of an op is one for every arch,
 # so its schema holds these knobs whichever arch's rows are being described: prep's ``vec_tail`` is set only on the padded gfx942 and
@@ -372,18 +421,22 @@ ALTERNATIVE_KNOBS: dict[str, frozenset[str]] = {
 KMD_DEFAULTS: dict[str, dict[str, Any]] = {"sdpa_bwd_prep": {"vec_tail": -1}}
 
 
+def alternative_knobs(op: str) -> frozenset[str]:
+    """The graph-determined fields that @p op's engine exposes as knobs."""
+    return ALTERNATIVE_KNOBS.get(op, frozenset()) | FORWARD_ALTERNATIVE_KNOBS.get(
+        op, frozenset()
+    )
+
+
 def knob_fields(op: str, fields: Any) -> list[str]:
     """The fields of @p fields that @p op's engine exposes as knobs, in schema order."""
-    return [
-        f
-        for f in fields
-        if f in TUNING_FIELDS or f in ALTERNATIVE_KNOBS.get(op, frozenset())
-    ]
+    alternatives = alternative_knobs(op)
+    return [f for f in fields if f in TUNING_FIELDS or f in alternatives]
 
 
-# Every op that owns its engine carries an engine estimate (RFC 0019 §3.1 `predict_engine`,
-# L1); the slotted split engine (`sdpa_bwd_split`) writes a UED of its own but has none, and no
-# slot is planned for it. The estimate is the expected tflops of the engine's own pick, which engine
+# Every engine carries an engine estimate (RFC 0019 §3.1 `predict_engine`, L1); the slotted
+# split engine's (`sdpa_bwd_split`) is engine-level and models the whole program (RFC 0021),
+# like its UED. The estimate is the expected tflops of the engine's own pick, which engine
 # selection reads before any catalog is enumerated. An engine without one is ordered by
 # static rules whatever the graph, and FlyDSL's engines compete for graphs: on gfx1201
 # sdpa_rdna, sdpa_rdna_decode and sdpa_aiw each match nearly every graph of the others'
@@ -466,6 +519,73 @@ def installed_models(
             )
         models.append((metric, doc["id"]))
     return installed
+
+
+RoleMaps = dict[str, dict[str, list[tuple[str | None, str]]]]
+
+
+def bind_installed(roles: RoleMaps, installed: RoleMaps) -> None:
+    """Bind every installed model into @p roles, in place of the slot of its metric."""
+    for role, by_arch in installed.items():
+        for arch, models in by_arch.items():
+            slot = roles.setdefault(role, {}).setdefault(arch, [])
+            for metric, model_id in models:
+                # A trained model takes its metric's place, as promote's rebinding does.
+                slot[:] = [entry for entry in slot if entry[0] != metric]
+                slot.append((metric, model_id))
+
+
+def role_maps(
+    roles: RoleMaps, installed: RoleMaps
+) -> dict[str, dict[str, str | list[str]]]:
+    """The UED form of @p roles, each value as `uhd_gen promote` writes it.
+
+    Promoting into the UED and regenerating then bind the same values (promote appends a new
+    arch key; this sorts, `default` first): a key a trained model is bound under is a list (one
+    UHD per metric), as promote's rebinding leaves it; a key only the generator fills (the
+    native ranker, the estimate's slot) stays the bare id it writes.
+    """
+    trained = {
+        model
+        for by_arch in installed.values()
+        for models in by_arch.values()
+        for _, model in models
+    }
+
+    def bound(ids: list[tuple[str | None, str]]) -> str | list[str]:
+        models = [model for _, model in ids]
+        if trained.intersection(models):
+            return models
+        return models[0] if len(models) == 1 else models
+
+    return {
+        role: {
+            arch: bound(ids)
+            for arch, ids in sorted(
+                by_arch.items(), key=lambda item: (item[0] != "default", item[0])
+            )
+        }
+        for role, by_arch in roles.items()
+    }
+
+
+def estimate_document(uhd_id: str, name: str, symbol: str) -> dict[str, Any]:
+    """The engine estimate's `default` slot: a native UHD no scorer is registered under."""
+    return {
+        "version": DESCRIPTOR_VERSION,
+        "id": uhd_id,
+        "name": f"flydsl {name} engine estimate",
+        "provenance": (
+            "Default slot for the engine estimate: a trained model installed "
+            "under heuristics/ for an arch takes precedence there. No scorer is "
+            "registered under this symbol, so on any other arch the loader "
+            "disables the estimate and keeps the engine."
+        ),
+        "adapter": "native",
+        "objective": "max",
+        "score": {"metric": ENGINE_ESTIMATE_METRIC},
+        "native": {"symbol": symbol},
+    }
 
 
 def _is_uuid(text: str) -> bool:
@@ -559,7 +679,11 @@ def collect(content_dir: Path, arch: str) -> list[KernelEntry]:
     that is absent, on one whose bytes do not hash to the recorded SHA256, and on
     one built for a processor other than the one its directory names.
     """
-    manifests = sorted(content_dir.glob(f"*/{arch}/{MANIFEST_NAME}"))
+    # The objects of a companion-only op (``COMPANION_ONLY_OPS``) are read first: the rows that launch them are in other manifests.
+    manifests = sorted(
+        content_dir.glob(f"*/{arch}/{MANIFEST_NAME}"),
+        key=lambda path: (path.parent.parent.name not in COMPANION_ONLY_OPS, path),
+    )
     if not manifests:
         raise FileNotFoundError(
             f"no */{arch}/{MANIFEST_NAME} under {content_dir}; run the generators "
@@ -567,6 +691,7 @@ def collect(content_dir: Path, arch: str) -> list[KernelEntry]:
         )
 
     entries: list[KernelEntry] = []
+    companion_only: dict[tuple[str, str], dict[str, Any]] = {}
     for manifest_path in manifests:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         op = manifest["op"]
@@ -651,6 +776,17 @@ def collect(content_dir: Path, arch: str) -> list[KernelEntry]:
             where = str(path)
             verify_arch(describe(data, where, record["symbol"]), arch, where)
             verify_generic(data, arch, where)
+            if op in COMPANION_ONLY_OPS:
+                # Named from a sibling op's folder, as the merged rows name the dQ tail-zero objects.
+                key = companion_identity(record)
+                if key in companion_only:
+                    raise ValueError(f"{manifest_path}: two objects for {key}")
+                companion_only[key] = {
+                    **record,
+                    "file": f"../../{op}/{arch}/{record['file']}",
+                    "path": path,
+                }
+                continue
             knobs = record["knobs"]
             # A value-head split object defines the kernel of its own (the dV-only object that of the dK-only one).
             u2 = knobs.get("u2")
@@ -701,6 +837,15 @@ def collect(content_dir: Path, arch: str) -> list[KernelEntry]:
                         f"the {bias_dtype} companion is {reduce['symbol']!r}"
                     )
                 row_companions[REDUCE_ROLE] = reduce
+            if op == "sdpa_bwd_prep" and knobs.get("sink") == 1:
+                # The sink twin writes the per-row sink terms; the dSink reduce of its dtype folds them into dSink.
+                dsink = companion_only.get((DSINK_REDUCE_ROLE, record["dtype"]))
+                if dsink is None:
+                    raise ValueError(
+                        f"{path}: a sink-twin prep row launches the {DSINK_REDUCE_ROLE} object of dtype {record['dtype']}, "
+                        f"but no {COMPANION_ONLY_OPS[0]}/{arch} manifest has one; generate it first, into the same content root"
+                    )
+                row_companions[DSINK_REDUCE_ROLE] = dsink
             if op in MAIN_LAUNCH and TAILZERO_ROLE not in row_companions:
                 raise ValueError(
                     f"{path}: {op} rows launch the {tailzero_role} companion, but {manifest_path} has none "
@@ -933,19 +1078,13 @@ class OpDescriptors:
         }
         # Role -> arch key -> [(metric, UHD id)]: the UHD that orders the engine's kernel
         # catalog on every arch, and the engine estimate's slot.
-        roles: dict[str, dict[str, list[tuple[str | None, str]]]] = {
+        roles: RoleMaps = {
             "sort_kernel_catalog": {"default": [(None, self.uhd_id)]},
             "predict_engine": {
                 "default": [(ENGINE_ESTIMATE_METRIC, self.estimate_uhd_id)]
             },
         }
-        for role, by_arch in self.installed.items():
-            for arch, models in by_arch.items():
-                slot = roles.setdefault(role, {}).setdefault(arch, [])
-                for metric, model_id in models:
-                    # A trained model takes its metric's place, as promote's rebinding does.
-                    slot[:] = [entry for entry in slot if entry[0] != metric]
-                    slot.append((metric, model_id))
+        bind_installed(roles, self.installed)
         # The UHD pipeline keys every role of an engine one way: once a ranker is bound for
         # an arch, it trains an estimate for that arch only if `predict_engine` binds the
         # arch too. So each such arch gets the estimate's slot, which the loader disables
@@ -956,52 +1095,18 @@ class OpDescriptors:
             roles["predict_engine"].setdefault(
                 arch, [(ENGINE_ESTIMATE_METRIC, self.estimate_uhd_id)]
             )
-        # Each value as `uhd_gen promote` writes it, so promoting into this UED and
-        # regenerating bind the same values (promote appends a new arch key; this sorts): a
-        # key a trained model is bound under is a list (one UHD per metric), as promote's
-        # rebinding leaves it; a key only the generator fills (the native ranker, the
-        # estimate's slot) stays the bare id it writes.
-        trained = {
-            model
-            for by_arch in self.installed.values()
-            for models in by_arch.values()
-            for _, model in models
-        }
-
-        def bound(ids: list[tuple[str | None, str]]) -> str | list[str]:
-            models = [model for _, model in ids]
-            if trained.intersection(models):
-                return models
-            return models[0] if len(models) == 1 else models
-
-        for role, by_arch in roles.items():
-            engine[role] = {
-                arch: bound(ids)
-                for arch, ids in sorted(
-                    by_arch.items(), key=lambda item: (item[0] != "default", item[0])
-                )
-            }
+        engine.update(role_maps(roles, self.installed))
         estimate = {
-            f"{self.stem}_engine_estimate.uhd.json": {
-                "version": DESCRIPTOR_VERSION,
-                "id": self.estimate_uhd_id,
-                "name": f"flydsl {self.op} engine estimate",
-                "provenance": (
-                    "Default slot for the engine estimate: a trained model installed "
-                    "under heuristics/ for an arch takes precedence there. No scorer is "
-                    "registered under this symbol, so on any other arch the loader "
-                    "disables the estimate and keeps the engine."
-                ),
-                "adapter": "native",
-                "objective": "max",
-                "score": {"metric": ENGINE_ESTIMATE_METRIC},
-                "native": {"symbol": f"{self.symbols}.engine_estimate"},
-            }
+            f"{self.stem}_engine_estimate.uhd.json": estimate_document(
+                self.estimate_uhd_id, self.op, f"{self.symbols}.engine_estimate"
+            )
         }
         engine["metadata"] = self.kmd_id
         engine["knobs"] = knob_fields(self.op, self.fields)
         if self.op in GRAPH_CAPTURE_OPS:
             engine["behavior_notes"] = ["supports_graph_capture"]
+        if self.op in DETERMINISTIC_OPS:
+            engine["numerical_notes"] = []
 
         return {
             **extra_udd,
@@ -1173,7 +1278,7 @@ def _fields_for_op(entries: list[KernelEntry]) -> dict[str, str]:
                 f"{entries[0].op}: metadata field '{name}' must be in exactly one of "
                 f"GRAPH_DETERMINED_FIELDS, SELECTION_FIELDS and TUNING_FIELDS "
                 f"(found in {homes or 'none'}); only TUNING_FIELDS and the op's "
-                f"ALTERNATIVE_KNOBS become knobs"
+                f"ALTERNATIVE_KNOBS and FORWARD_ALTERNATIVE_KNOBS become knobs"
             )
     return fields
 
@@ -1182,7 +1287,7 @@ def extra_pack(entry: KernelEntry) -> str | None:
     """The dispatch suffix of the extra pack (``EXTRA_PACKS``) @p entry belongs to, None for a row of its op's standard pack.
 
     A dQ or merged row that stores dB through a reduce is ``reduce``; a V-head dQ row (``u2=dq``) is ``u2``; a dK-only row (it has a
-    dV-only partner) is ``u2``.
+    dV-only partner) is ``u2``; a sink-twin prep row (it has a dSink reduce) is ``sink``.
     """
     companions = entry.companions or {}
     if entry.op == "sdpa_bwd_dq":
@@ -1193,6 +1298,8 @@ def extra_pack(entry: KernelEntry) -> str | None:
         return "reduce" if REDUCE_ROLE in companions else None
     if entry.op == "sdpa_bwd_dkdv":
         return "u2" if DVONLY_ROLE in companions else None
+    if entry.op == "sdpa_bwd_prep":
+        return "sink" if DSINK_REDUCE_ROLE in companions else None
     return None
 
 
@@ -1241,7 +1348,7 @@ def _arch_documents(
         else:
             # A row launched through `sources`: its own object, then its dBias reduce (a dB-storing dQ or merged row: a
             # standalone companion object on gfx11, a second kernel of the row's own object on gfx950), its dV-only partner (a
-            # dK-only row) and its tail-zero companion, in launch order.
+            # dK-only row), its tail-zero companion and its dSink reduce (a sink-twin prep row), in launch order.
             reduce = entry.companions.get(REDUCE_ROLE)
             if (
                 reduce is not None
@@ -1263,7 +1370,12 @@ def _arch_documents(
                         "file": entry.companions[role]["file"],
                         "symbol": entry.companions[role]["symbol"],
                     }
-                    for role in (REDUCE_ROLE, DVONLY_ROLE, TAILZERO_ROLE)
+                    for role in (
+                        REDUCE_ROLE,
+                        DVONLY_ROLE,
+                        TAILZERO_ROLE,
+                        DSINK_REDUCE_ROLE,
+                    )
                     if role in entry.companions
                 },
             }
@@ -1337,31 +1449,52 @@ def _require_disjoint_ids(slots: dict[str, list[dict[str, Any]]]) -> None:
 
 
 class SplitEngine:
-    """The split engine's descriptor-only content: its UED 1.1.
+    """The split engine's descriptor-only content: its UED 1.1 and engine estimate.
 
     Each slot names its own KMD and carries only the tuning fields of its own schema as
     knobs. The engine has no ranker (the loader falls back to priority, then id), no
     top-level ``metadata``, ``sort_kernel_catalog``, ``knobs`` or
-    ``predict_applicable_kernels``, and does not author the serialization note: a slotted
-    engine's plans cannot be saved.
+    ``predict_applicable_kernels``, and does not author the serialization note: the runtime
+    computes it from the dispatch handlers of the slots' packs. Its estimate is engine-level
+    and models the whole program (RFC 0021): like every engine's, the `default` slot plus
+    each trained model installed under ``sdpa_bwd_split/heuristics/``.
     """
 
-    def __init__(self, slot_ops: dict[str, OpDescriptors], engine_id: str) -> None:
+    def __init__(
+        self,
+        slot_ops: dict[str, OpDescriptors],
+        engine_id: str,
+        installed: RoleMaps | None = None,
+    ) -> None:
         self.ued_id = engine_id
         self.slot_ops = slot_ops
         self.stem = f"flydsl_{SPLIT_ENGINE}"
         self.symbols = f"hipkernel.{self.stem}"
+        self.estimate_uhd_id = _uuid(f"uhd/{SPLIT_ENGINE}/predict_engine")
+        self.installed = installed or {}
+        # A slot ranker belongs to one slot (RFC 0021), which the installed layout has no
+        # level for; binding one engine-wide would order every slot's catalog with it.
+        if "sort_kernel_catalog" in self.installed:
+            raise HkpPackError(
+                f"{SPLIT_ENGINE}: a sort_kernel_catalog model is installed, but the split "
+                "engine ranks per slot; only predict_engine models bind engine-wide"
+            )
 
     def documents(self) -> dict[str, dict[str, Any]]:
+        roles: RoleMaps = {
+            "predict_engine": {
+                "default": [(ENGINE_ESTIMATE_METRIC, self.estimate_uhd_id)]
+            },
+        }
+        bind_installed(roles, self.installed)
         ued: dict[str, Any] = {
             "version": SLOTTED_VERSION,
             "id": self.ued_id,
             "name": f"hipkernel:{self.stem}",
-            # Pass-by-value scalars (softmax scale, dropout seed and offset), ragged
-            # tensors, non-default alignment and ragged offset multipliers.
             "sdk_version": SDK_VERSION_BY_OP[SPLIT_ENGINE],
             "graph_match": {"native": f"{self.symbols}.graph_match"},
             "shared_workspace": SPLIT_SHARED_WORKSPACE,
+            **role_maps(roles, self.installed),
             "slots": [
                 {
                     "name": slot.slot,
@@ -1373,7 +1506,14 @@ class SplitEngine:
         }
         if SPLIT_ENGINE in GRAPH_CAPTURE_OPS:
             ued["behavior_notes"] = ["supports_graph_capture"]
-        return {f"{self.stem}.ued.json": ued}
+        if SPLIT_ENGINE in DETERMINISTIC_OPS:
+            ued["numerical_notes"] = []
+        return {
+            f"{self.stem}.ued.json": ued,
+            f"{self.stem}_engine_estimate.uhd.json": estimate_document(
+                self.estimate_uhd_id, SPLIT_ENGINE, f"{self.symbols}.engine_estimate"
+            ),
+        }
 
 
 def build_documents(
@@ -1423,7 +1563,11 @@ def build_documents(
                 f"no content for {missing}"
             )
         _require_disjoint_ids(slot_packs)
-        engine = SplitEngine({op: slot_ops[op] for op in SPLIT_SLOT_OPS}, split_id)
+        engine = SplitEngine(
+            {op: slot_ops[op] for op in SPLIT_SLOT_OPS},
+            split_id,
+            installed_models(content_dir / SPLIT_ENGINE, split_id),
+        )
         folders[Path(SPLIT_ENGINE)] = engine.documents()
     return folders
 

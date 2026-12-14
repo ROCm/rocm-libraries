@@ -33,7 +33,7 @@ stride-phase trick of dgrad does not apply; instead the MFMA reads the
   ``W % 8 == 0``), and the ``PAD``-wide left / ``KW-PAD-S``-wide right halos
   are one narrow aligned load per row. ``stage_group`` channels are moved to
   the innermost LDS axis per position (register transpose, ``G``-wide LDS
-  writes), exactly as in the dgrad prototype.
+  writes), exactly as in the native dgrad kernel.
 * **LDS layout**: ``[row][col][c]`` (``c`` contiguous, padded by ``lds_pad``;
   each row padded by ``lds_wpad`` positions). With ``col_split`` (stride 2)
   the columns are stored as two planes, even input columns then odd ones, so
@@ -42,12 +42,12 @@ stride-phase trick of dgrad does not apply; instead the MFMA reads the
   16-byte units (bank-conflict free, see :func:`x_read_conflict_ways`).
 * **W staging**: weights repacked once at plan time to ``[K][KH][KW][C]``
   (KRSC, ``c`` contiguous, :func:`repack_weights_krsc`); fragment-slot LDS
-  layout as in the dgrad prototype.
+  layout as in the native dgrad kernel.
 * **MFMA**: operands swapped (the X fragment is the A operand) so the
   accumulator rows are output positions and each lane holds 4 consecutive
   ``wo`` of one ``k``; the epilogue stores them as one ``dwordx2`` along
   NKHW's contiguous axis, masked per element only on edge tiles.
-* **Levers** (as in the wgrad direct prototype): ``waves_per_eu``,
+* **Levers** (as in the native wgrad kernel): ``waves_per_eu``,
   ``pin_prefetch`` (a scheduling barrier keeps the next chunk's register
   prefetch ahead of the MFMA stream) and the LDS pads.
 
@@ -71,28 +71,27 @@ from kernels.common.conv_direct_grouped import (
     _trunc_f32,
     emit_direct_params,
 )
-
-_DTYPES = ("fp16", "bf16")
-_OOB_BASE = 0x7F000000
-_ALIGN = 8  # elements in 16 bytes of a 16-bit dtype
-
-# Atom name -> (tile, K, frag).
-_ATOMS = {
-    "32x32x16": (32, 16, 8),
-    "32x32x8": (32, 8, 4),
-    "16x16x32": (16, 32, 8),
-    "16x16x16": (16, 16, 4),
-}
+from kernels.common.conv_direct_nchw_common import (
+    ALIGN as _ALIGN,
+    OOB_BASE as _OOB_BASE,
+    NchwMfmaTiling,
+    NchwStageEmitter,
+    check_nchw_problem,
+    check_positive,
+    is_valid_nchw_mfma_spec,
+    max_operand_bytes,
+)
 
 
 def repack_weights_krsc(W_kcyx):
-    """Plan-time repack of torch KCYX weights into this kernel's ``[K][KH][KW][C]``."""
-    return W_kcyx.permute(0, 2, 3, 1).contiguous()
+    """Plan-time repack of numpy KCYX weights into this kernel's ``[K][KH][KW][C]``
+    (a C-contiguous copy)."""
+    return W_kcyx.transpose(0, 2, 3, 1).copy()
 
 
 @dataclass(frozen=True)
-class DirectNchwFwdSpec:
-    """One native-NCHW forward prototype configuration.
+class DirectNchwFwdSpec(NchwMfmaTiling):
+    """One native-NCHW forward kernel configuration.
 
     Tile sizes are in output units: a workgroup writes ``tile_i`` rows,
     ``tile_j`` columns and ``tile_k`` channels of ``Y``.
@@ -153,48 +152,8 @@ class DirectNchwFwdSpec:
     # ---- derived ----------------------------------------------------------
 
     @property
-    def S(self) -> int:
-        return self.problem.stride
-
-    @property
-    def atom_tile(self) -> int:
-        return _ATOMS[self.atom][0]
-
-    @property
-    def atom_k(self) -> int:
-        return _ATOMS[self.atom][1]
-
-    @property
-    def frag(self) -> int:
-        return _ATOMS[self.atom][2]
-
-    @property
-    def acc_per_lane(self) -> int:
-        return self.atom_tile * self.atom_tile // self.wave_size
-
-    @property
-    def n_col_blocks(self) -> int:
-        return self.tile_j // self.atom_tile
-
-    @property
     def m_tiles_total(self) -> int:
         return self.tile_k // self.atom_tile
-
-    @property
-    def m_tiles_per_wave(self) -> int:
-        return self.m_tiles_total // self.waves_m
-
-    @property
-    def rows_per_wave(self) -> int:
-        return self.tile_i // self.waves_n
-
-    @property
-    def k_atoms(self) -> int:
-        return self.ck // self.atom_k
-
-    @property
-    def threads_per_block(self) -> int:
-        return self.waves_m * self.waves_n * self.wave_size
 
     @property
     def halo_l(self) -> int:
@@ -240,17 +199,6 @@ class DirectNchwFwdSpec:
         if not self.whole_halo:
             return 0
         return max(self.wh_lead, _ALIGN - self.halo_r if self.halo_r else 0)
-
-    @staticmethod
-    def _halo_vec(h: int) -> int:
-        v = 2  # at least one dword
-        while v < h:
-            v *= 2
-        return v
-
-    @property
-    def c_stride(self) -> int:
-        return self.ck + self.lds_pad
 
     @property
     def row_stride(self) -> int:
@@ -322,6 +270,72 @@ class DirectNchwFwdSpec:
         p = self.problem
         return 4 * self.split_c * p.N * p.total_k * p.Ho * p.Wo
 
+    def check_launch_extents(self, problem) -> None:
+        """Refuse kernargs from a problem other than the one this spec was
+        validated and sized for.
+
+        N, H, W, C and K are kernargs, but everything derived from them is
+        host-side and fixed by the spec's own problem: the grid
+        (:meth:`grid`), the split-C workspace (:attr:`workspace_bytes`), and
+        the preconditions :meth:`validate` proves (``W % 8``, ``C % ck``, even
+        ``Wo`` and a small enough tensor for the masked-access offset of the
+        small-K kernel). A launch whose extents differ would cover too few
+        tiles, fold zeros out of a short workspace, or run the unmasked loads
+        past a row or a channel plane, all without a fault.
+        """
+        p = self.problem
+
+        def key(q):
+            return (
+                (q.N, q.H, q.W, q.groups, q.cpg, q.kpg),
+                (q.KH, q.KW, q.PAD, q.PAD_W, q.stride, q.dil_h, q.dil_w, q.dtype),
+            )
+
+        if key(problem) != key(p):
+            raise ValueError(
+                f"{self.kernel_name()}: launch problem {key(problem)} differs "
+                f"from the {key(p)} the grid, workspace and preconditions are "
+                f"sized for"
+            )
+
+    def check_split_c_workspace(self, problem, d_bytes: int) -> None:
+        """Refuse a split-C launch whose ``D`` binding cannot hold the
+        ``split_c`` fp32 slabs of ``problem``: the device slab offsets follow
+        the launch extents, so a short binding drops the later slabs (the fold
+        then sums zeros) and a long write runs past the allocation."""
+        if self.split_c == 1:
+            return
+        need = 4 * self.split_c * problem.N * problem.total_k * problem.Ho * problem.Wo
+        if d_bytes < need:
+            raise ValueError(
+                f"{self.kernel_name()}: D binding of {d_bytes} B is smaller than "
+                f"the {need} B of {self.split_c} fp32 slabs for the launch problem"
+            )
+
+    def fold_problem(self) -> DirectConvProblem:
+        """The flat problem the split-C fold (``direct_split_reduce``) runs on.
+
+        The ``split_c`` slabs are one flat fp32 array of ``N * K * Ho * Wo``
+        elements, summed elementwise into Y, so the fold sees a single "pixel"
+        with that many output channels. It reads only N, Ho, Wo and K, never
+        C; ``cpg=8`` is a placeholder that keeps the kernarg block a valid
+        forward problem. The launch planner and the GPU test both take the
+        fold's problem from here, so they cannot drift from each other.
+        """
+        p = self.problem
+        return DirectConvProblem(
+            N=1,
+            H=1,
+            W=1,
+            groups=1,
+            cpg=8,
+            kpg=p.N * p.total_k * p.Ho * p.Wo,
+            KH=1,
+            KW=1,
+            PAD=0,
+            dtype=p.dtype,
+        )
+
     def kernel_name(self) -> str:
         from rocke.helpers.spec import kernel_name_join
 
@@ -348,65 +362,61 @@ class DirectNchwFwdSpec:
                 if self.chiplet_swizzle and self.chiplet_chunk != 64
                 else ""
             ),
+            (
+                f"nx{self.num_xcds}"
+                if self.chiplet_swizzle and self.num_xcds != 8
+                else ""
+            ),
             f"ks{self.commit_skew}" if self.commit_skew else "",
             f"ls{self.load_spread}" if self.load_spread else "",
             f"ps{self.persist}" if self.persist else "",
             f"pe{self.persist_ep}" if self.persist_ep else "",
+            f"nc{self.num_cus}" if self.persist and self.num_cus != 256 else "",
             "bf16" if p.dtype == "bf16" else "",
         )
 
     def validate(self) -> None:
         p = self.problem
+        check_nchw_problem(p)
+        if self.smallk:
+            # The small-K kernel's tile / wave geometry is its own
+            # (smallk_reason); only positivity is shared.
+            check_positive(
+                tile_i=self.tile_i,
+                tile_j=self.tile_j,
+                tile_k=self.tile_k,
+                ck=self.ck,
+                waves_m=self.waves_m,
+                waves_n=self.waves_n,
+                wave_size=self.wave_size,
+            )
+        else:
+            self.check_tiling("tile_k", self.tile_k)
+        check_positive(num_xcds=self.num_xcds, chiplet_chunk=self.chiplet_chunk)
+        if self.lds_wpad < 0:
+            raise ValueError("lds_wpad must be >= 0")
+        if self.waves_per_eu < 0:
+            raise ValueError("waves_per_eu must be >= 0")
+        if self.commit_skew < 0 or self.load_spread < 0 or self.swizzle_wgm < 1:
+            raise ValueError("commit_skew / load_spread >= 0, swizzle_wgm >= 1")
+        if self.persist < 0 or self.num_cus < 1 or self.num_cus % self.num_xcds:
+            raise ValueError("persist >= 0, num_cus a multiple of num_xcds")
+        eb = 2
+        if max_operand_bytes(p, eb) + eb * self.ck * p.H * p.W > _OOB_BASE:
+            raise ValueError("tensors must fit below the masked-access offset")
         if self.smallk:
             from kernels.common.conv_direct_nchw_fwd_smallk import smallk_reason
 
             why = smallk_reason(self)
             if why:
                 raise ValueError(why)
-            if p.dtype not in _DTYPES or p.groups != 1 or p.is_dilated:
-                raise ValueError("smallk: fp16/bf16, groups 1, no dilation")
-            if p.cpg % self.ck or p.W % _ALIGN:
-                raise ValueError("smallk: C % ck, W % 8")
             return
-        if p.dtype not in _DTYPES:
-            raise ValueError(f"unsupported dtype {p.dtype!r} (16-bit storage only)")
-        if p.groups != 1:
-            raise ValueError("groups==1 only")
-        if p.is_dilated:
-            raise ValueError("dilation is not supported")
-        if p.stride not in (1, 2):
-            raise ValueError(f"stride {p.stride} not supported (1 or 2)")
-        if self.atom not in _ATOMS:
-            raise ValueError(f"unknown atom {self.atom!r}")
-        t = self.atom_tile
-        if self.tile_j % t or self.tile_j % _ALIGN:
-            raise ValueError(f"tile_j must be a multiple of {t} and {_ALIGN}")
-        if self.tile_k % t:
-            raise ValueError(f"tile_k must be a multiple of {t}")
-        if self.m_tiles_total % self.waves_m:
-            raise ValueError("tile_k / atom not divisible by waves_m")
-        if self.tile_i % self.waves_n:
-            raise ValueError("tile_i not divisible by waves_n")
-        if self.ck % self.atom_k or self.ck % _ALIGN:
-            raise ValueError(f"ck must be a multiple of {self.atom_k} and {_ALIGN}")
-        if self.stage_group not in (1, 2, 4, 8) or self.ck % self.stage_group:
-            raise ValueError("stage_group must be 1/2/4/8 and divide ck")
-        if self.lds_pad < 0 or self.lds_pad % _ALIGN:
-            raise ValueError(f"lds_pad must be a non-negative multiple of {_ALIGN}")
-        if self.lds_wpad < 0:
-            raise ValueError("lds_wpad must be >= 0")
         if self.whole_halo and self.col_split:
             raise ValueError("whole_halo does not support col_split")
         if self.col_split and self.S != 2:
             raise ValueError("col_split needs stride 2")
-        if self.waves_per_eu < 0:
-            raise ValueError("waves_per_eu must be >= 0")
-        if self.commit_skew < 0 or self.load_spread < 0 or self.swizzle_wgm < 1:
-            raise ValueError("commit_skew / load_spread >= 0, swizzle_wgm >= 1")
         if p.cpg % self.ck:
             raise ValueError(f"C {p.cpg} not divisible by ck {self.ck}")
-        if self.persist < 0 or self.num_cus < 1 or self.num_cus % self.num_xcds:
-            raise ValueError("persist >= 0, num_cus a multiple of num_xcds")
         if self.persist_ep not in (0, 1) or (self.persist_ep and not self.persist):
             raise ValueError("persist_ep must be 0 or 1 and needs persist")
         if self.persist and self.split_c > 1:
@@ -427,41 +437,10 @@ class DirectNchwFwdSpec:
             raise ValueError("too many threads")
         if self.acc_vgprs > 256:
             raise ValueError(f"accumulators need {self.acc_vgprs} registers per lane")
-        eb = 2
-        big = max(
-            eb * p.N * p.total_c * p.H * p.W,
-            eb * p.total_c * p.total_k * p.KH * p.KW,
-            eb * p.N * p.total_k * p.Ho * p.Wo,
-        )
-        if big + eb * self.ck * p.H * p.W > _OOB_BASE:
-            raise ValueError("tensors must fit below the masked-access offset")
 
 
 def is_valid_direct_nchw_fwd_spec(spec: DirectNchwFwdSpec, arch: str = "gfx950"):
-    from rocke.core.arch import ArchTarget
-
-    try:
-        target = ArchTarget.from_gfx(arch)
-        spec.validate()
-        p = spec.problem
-        t, k = spec.atom_tile, spec.atom_k
-        ab = "bf16" if p.dtype == "bf16" else "f16"
-        if not target.mma.has_shape(
-            a_dtype=ab, b_dtype=ab, c_dtype="fp32", m=t, n=t, k=k
-        ):
-            return False, f"missing mfma {spec.atom} {ab} on {arch}"
-        if spec.wave_size != target.wave_size:
-            return False, "wave size mismatch"
-        if spec.threads_per_block > target.max_threads_per_block:
-            return False, "too many threads for arch"
-        if not target.fits_lds(spec.lds_bytes):
-            return (
-                False,
-                f"LDS {spec.lds_bytes} B exceeds {target.lds_capacity_bytes} B",
-            )
-    except (ValueError, KeyError) as e:
-        return False, str(e)
-    return True, "ok"
+    return is_valid_nchw_mfma_spec(spec, arch)
 
 
 # ---------------------------------------------------------------------------
@@ -517,7 +496,7 @@ def with_conflict_free_pad(spec: DirectNchwFwdSpec, pads=(0, 8, 16, 24, 32)):
 def build_direct_conv_nchw_fwd(
     spec: DirectNchwFwdSpec, arch: str = "gfx950"
 ) -> KernelDef:
-    """Build the IR of one native-NCHW forward prototype kernel.
+    """Build the IR of one native-NCHW forward kernel.
 
     Kernargs: the direct-conv forward ABI (:func:`emit_direct_params`) with
     ``A`` = X (NCHW), ``B`` = W repacked to ``[K][KH][KW][C]``, ``D`` = Y
@@ -543,7 +522,6 @@ def build_direct_conv_nchw_fwd(
     ACC = spec.acc_per_lane
     QUADS = ACC // 4
     NCB = spec.n_col_blocks
-    M_TILES = spec.m_tiles_total
     MT_W = spec.m_tiles_per_wave
     ROWS_W = spec.rows_per_wave
     KATOMS = spec.k_atoms
@@ -554,7 +532,6 @@ def build_direct_conv_nchw_fwd(
     HV_L = spec._halo_vec(HALO_L) if HALO_L else 0
     HV_R = spec._halo_vec(HALO_R) if HALO_R else 0
     BODY = spec.body_w
-    N_TAPS = KH * KW
     SPLIT = spec.col_split
     SC = spec.split_c
     WH = spec.whole_halo
@@ -591,7 +568,6 @@ def build_direct_conv_nchw_fwd(
     X_smem = b.smem_alloc(io, [1, x_stage], name_hint="lds_x")
     W_smem = b.smem_alloc(io, [1, w_stage], name_hint="lds_w")
     x_dump = b.const_i32(spec.lds_x_elems)
-    w_dump = spec.lds_w_elems
 
     tid = b.thread_id_x()
     lane = b.mod(tid, b.const_i32(WAVE))
@@ -605,6 +581,21 @@ def build_direct_conv_nchw_fwd(
     n_jt = b.div(b.add(p_Wo, b.const_i32(TJ - 1)), b.const_i32(TJ))
     n_it = b.div(b.add(p_Ho, b.const_i32(TI - 1)), b.const_i32(TI))
     n_kt = b.div(b.add(K, b.const_i32(TK - 1)), b.const_i32(TK))
+
+    stage = NchwStageEmitter(
+        b,
+        spec,
+        tid=tid,
+        c0=c0,
+        c1=c1,
+        c_eb=c_eb,
+        oob=oob,
+        x_rsrc=x_rsrc,
+        w_rsrc=w_rsrc,
+        X_smem=X_smem,
+        W_smem=W_smem,
+        x_stride=x_c_stride,
+    )
 
     def decode(wgid: Value):
         """Tile coordinates of (virtual) workgroup ``wgid``."""
@@ -670,27 +661,11 @@ def build_direct_conv_nchw_fwd(
         n_kg = CK // G
         NV = BODY // _ALIGN
 
-        def _unit_passes(n_units: int):
-            out = []
-            for j in range(ceil_div(n_units, THREADS)):
-                u = b.add(tid, b.const_i32(j * THREADS)) if j else tid
-                in_tile = (
-                    b.cmp_lt(u, b.const_i32(n_units)) if n_units % THREADS else None
-                )
-                out.append((u, in_tile))
-            return out
-
         def _row_meta(u, n_inner):
             """Split ``u`` = (cg, row, inner) with inner fastest."""
-            inner = b.mod(u, b.const_i32(n_inner)) if n_inner > 1 else c0
-            rest = b.div(u, b.const_i32(n_inner)) if n_inner > 1 else u
-            row = b.mod(rest, b.const_i32(LDS_H))
-            cg = b.div(rest, b.const_i32(LDS_H))
-            h = b.add(row0, row)
-            ok_h = b.land(b.cmp_ge(h, c0), b.cmp_lt(h, p_Hi))
-            cc0 = b.mul(cg, b.const_i32(G))
-            src = b.add(b.add(x_img, b.mul(cc0, x_c_stride)), b.mul(h, p_Wi))
-            return inner, row, cg, ok_h, src
+            return stage.row_meta(
+                u, n_inner, row0=row0, h_bound=p_Hi, img=x_img, row_w=p_Wi
+            )
 
         def _pos(row, x_const_or_val, cg):
             """LDS element index of window (row, column x), channel group cg."""
@@ -715,7 +690,7 @@ def build_direct_conv_nchw_fwd(
             # are the halo runs, their unused columns fall into the row slack.
             VLO = 0 if HALO_L else 1
             n_runs = NV + (1 if HALO_L else 0) + (1 if HALO_R else 0)
-            for u, in_tile in _unit_passes(n_kg * LDS_H * n_runs):
+            for u, in_tile in stage.unit_passes(n_kg * LDS_H * n_runs):
                 v, row, cg, ok_h, src = _row_meta(u, n_runs)
                 w0 = b.add(xcol0, b.mul(v, b.const_i32(_ALIGN)))
                 if VLO == 0:
@@ -734,7 +709,7 @@ def build_direct_conv_nchw_fwd(
                         d = b.select(in_tile, d, x_dump)
                     dsts.append(d)
                 body.append((off, list(range(_ALIGN)), dsts, _ALIGN))
-        for u, in_tile in _unit_passes(0 if WH else n_kg * LDS_H * NV):
+        for u, in_tile in stage.unit_passes(0 if WH else n_kg * LDS_H * NV):
             v, row, cg, ok_h, src = _row_meta(u, NV)
             w0 = b.add(xcol0, b.mul(v, b.const_i32(_ALIGN)))
             valid = b.land(ok_h, b.cmp_lt(w0, p_Wi))
@@ -765,7 +740,7 @@ def build_direct_conv_nchw_fwd(
         for side, h, hv in (("l", HALO_L, HV_L), ("r", HALO_R, HV_R)):
             if not h or WH:
                 continue
-            for u, in_tile in _unit_passes(n_kg * LDS_H):
+            for u, in_tile in stage.unit_passes(n_kg * LDS_H):
                 _, row, cg, ok_h, src = _row_meta(u, 1)
                 if side == "l":
                     w0 = b.sub(xcol0, b.const_i32(hv))
@@ -788,41 +763,15 @@ def build_direct_conv_nchw_fwd(
                     dsts.append(d)
                 halos.append((off, elems, dsts, hv))
 
-        x_units = body + halos
-
         # ---- W staging metadata: fragment-slot layout, [K][KH][KW][C] source --
-        W_SLOTS = N_TAPS * M_TILES * KATOMS * WAVE
-        w_meta = []
-        for j in range(ceil_div(W_SLOTS, THREADS)):
-            g = b.add(tid, b.const_i32(j * THREADS))
-            g_lane = b.mod(g, b.const_i32(WAVE))
-            rest = b.div(g, b.const_i32(WAVE))
-            katom = b.mod(rest, b.const_i32(KATOMS))
-            rest2 = b.div(rest, b.const_i32(KATOMS))
-            m_tile = b.mod(rest2, b.const_i32(M_TILES))
-            tap = b.div(rest2, b.const_i32(M_TILES))
-            k_out = b.add(
-                k_base,
-                b.add(b.mul(m_tile, b.const_i32(AT)), b.mod(g_lane, b.const_i32(AT))),
-            )
-            c_in = b.add(
-                b.mul(katom, b.const_i32(AK)),
-                b.mul(b.div(g_lane, b.const_i32(AT)), b.const_i32(FRAG)),
-            )
-            valid = b.cmp_lt(k_out, K)
-            lds_idx = b.mul(g, b.const_i32(FRAG))
-            if W_SLOTS % THREADS:
-                in_tile = b.cmp_lt(g, b.const_i32(W_SLOTS))
-                valid = b.land(valid, in_tile)
-                lds_idx = b.select(in_tile, lds_idx, b.const_i32(w_dump))
-            elems = b.add(b.mul(b.add(b.mul(k_out, b.const_i32(N_TAPS)), tap), C), c_in)
-            w_meta.append((b.select(valid, b.mul(elems, c_eb), oob), lds_idx))
+        stage.w_meta = []
+        stage.stage_w(k_base, K, C)
+        w_meta = stage.w_meta
         return body + halos, w_meta
 
     x_units, w_meta = stage_meta(T0)
 
-    x_chunk_bytes = b.mul(b.mul(b.const_i32(CK), x_c_stride), c_eb)
-    w_chunk_bytes = b.const_i32(CK * EB)
+    x_chunk_bytes, w_chunk_bytes = stage.x_chunk_bytes, stage.w_chunk_bytes
 
     def load_thunks(cx: Value, cw: Value, x_offs=None, w_offs=None):
         """(x loads, w loads) as deferred emitters, in issue order."""
@@ -877,25 +826,9 @@ def build_direct_conv_nchw_fwd(
         lane_col = lane_lo  # j*2 + s -> plane s%2, position j + s//2
     else:
         lane_col = b.mul(lane_lo, b.const_i32(S)) if S > 1 else lane_lo
-    x_base = b.add(
-        b.mul(
-            b.add(b.mul(wave_n, b.const_i32(ROWS_W * S * LDS_ROW)), lane_col),
-            b.const_i32(CSTRIDE),
-        ),
-        b.mul(lane_hi, b.const_i32(FRAG)),
+    stage.read_bases(
+        wave_m, wave_n, lane, lane_col, lane_hi, ROWS_W * S * LDS_ROW, x_lead=LEAD
     )
-    if LEAD:
-        x_base = b.add(x_base, b.const_i32(LEAD))
-    w_base = b.add(
-        b.mul(wave_m, b.const_i32(MT_W * KATOMS * WAVE * FRAG)),
-        b.mul(lane, b.const_i32(FRAG)),
-    )
-
-    def read_w(tap: int, mt: int, katom: int) -> Value:
-        off = ((tap * M_TILES + mt) * KATOMS + katom) * WAVE * FRAG
-        return b.smem_load_vN(
-            W_smem, c0, b.add(w_base, b.const_i32(off)), dtype=io, n=FRAG
-        )
 
     def _col_off(cb: int, s: int) -> int:
         if SPLIT:
@@ -929,14 +862,7 @@ def build_direct_conv_nchw_fwd(
             return b.smem_load_vN(
                 X_smem, c0, b.add(_skew_base(r), b.const_i32(off)), dtype=io, n=FRAG
             )
-        off = (lrow * LDS_ROW + _col_off(cb, s)) * CSTRIDE + katom * AK
-        return b.smem_load_vN(
-            X_smem, c0, b.add(x_base, b.const_i32(off)), dtype=io, n=FRAG
-        )
-
-    def _mfma(a: Value, bv: Value, acc: Value) -> Value:
-        fn = getattr(b, f"mfma_f32_{spec.atom}_{'bf16' if dtype == 'bf16' else 'f16'}")
-        return fn(a, bv, acc)
+        return stage.read_x((lrow * LDS_ROW + _col_off(cb, s)) * CSTRIDE + katom * AK)
 
     acc_idx: Dict[Tuple[int, int, int], int] = {}
     for row in range(ROWS_W):
@@ -959,7 +885,7 @@ def build_direct_conv_nchw_fwd(
                     tap = r * KW + s
                     for mt in range(MT_W):
                         if (tap, mt) not in wf:
-                            wf[(tap, mt)] = read_w(tap, mt, katom)
+                            wf[(tap, mt)] = stage.read_w(tap, mt, katom)
                     for row in range(ROWS_W):
                         lrow = row * S + r
                         for cb in range(NCB):
@@ -971,7 +897,7 @@ def build_direct_conv_nchw_fwd(
                                     hook(n)
                                 n += 1
                                 ix = acc_idx[(row, cb, mt)]
-                                accs[ix] = _mfma(xf[key], wf[(tap, mt)], accs[ix])
+                                accs[ix] = stage.mfma(xf[key], wf[(tap, mt)], accs[ix])
 
     def epilogue(accs_out, T):
         k_base, i0, j0, n_img, s_idx = (
@@ -1475,43 +1401,50 @@ _AOT_GEOMS = (
 )
 
 
+def nchw_fwd_row_knobs(row) -> dict:
+    """Knob dict of one :data:`_AOT_GEOMS` row (the one decoder of the row
+    format: the AOT grid and the parity emitter both read rows through it)."""
+    _s, _k, atom, ti, tj, tk, ck, wm, wn, sg, wpe, pad, sc, xc, skew, ls, flags = row
+    knobs = dict(
+        atom=atom,
+        tile_i=ti,
+        tile_j=tj,
+        tile_k=tk,
+        ck=ck,
+        waves_m=wm,
+        waves_n=wn,
+        stage_group=sg,
+        waves_per_eu=wpe,
+        lds_pad=pad,
+    )
+    if sc > 1:
+        knobs["split_c"] = sc
+    if xc:
+        knobs["chiplet_swizzle"] = True
+        if xc != 64:
+            knobs["chiplet_chunk"] = xc
+    if skew:
+        knobs["commit_skew"] = skew
+    if ls:
+        knobs["load_spread"] = ls
+    for flag in flags.split("+"):
+        if flag in _AOT_FLAG_KNOBS:
+            knobs[_AOT_FLAG_KNOBS[flag]] = True
+        elif flag.startswith("ps"):
+            knobs["persist"] = int(flag[2:])
+        elif flag == "pe":
+            knobs["persist_ep"] = 1
+    return knobs
+
+
+_AOT_FLAG_KNOBS = {"wh": "whole_halo", "cs": "col_split", "sk": "smallk"}
+
+
 def nchw_fwd_knobs(stride: int, kpg: int = 0):
     """Knob dicts of the AOT geometry table for a ``stride`` / baked-K caps row."""
     for row in _AOT_GEOMS:
-        s, kk, atom, ti, tj, tk, ck, wm, wn, sg, wpe, pad, sc, xc, skew, ls, flags = row
-        if s != stride or kk != kpg:
-            continue
-        knobs = dict(
-            atom=atom,
-            tile_i=ti,
-            tile_j=tj,
-            tile_k=tk,
-            ck=ck,
-            waves_m=wm,
-            waves_n=wn,
-            stage_group=sg,
-            waves_per_eu=wpe,
-            lds_pad=pad,
-        )
-        if sc > 1:
-            knobs["split_c"] = sc
-        if xc:
-            knobs["chiplet_swizzle"] = True
-            if xc != 64:
-                knobs["chiplet_chunk"] = xc
-        if skew:
-            knobs["commit_skew"] = skew
-        if ls:
-            knobs["load_spread"] = ls
-        for flag, knob in (("wh", "whole_halo"), ("cs", "col_split"), ("sk", "smallk")):
-            if flag in flags.split("+"):
-                knobs[knob] = True
-        for flag in flags.split("+"):
-            if flag.startswith("ps"):
-                knobs["persist"] = int(flag[2:])
-            elif flag == "pe":
-                knobs["persist_ep"] = 1
-        yield knobs
+        if row[0] == stride and row[1] == kpg:
+            yield nchw_fwd_row_knobs(row)
 
 
 __all__: List[str] = [
@@ -1519,6 +1452,7 @@ __all__: List[str] = [
     "build_direct_conv_nchw_fwd",
     "is_valid_direct_nchw_fwd_spec",
     "nchw_fwd_knobs",
+    "nchw_fwd_row_knobs",
     "repack_weights_krsc",
     "with_conflict_free_pad",
     "x_read_conflict_ways",

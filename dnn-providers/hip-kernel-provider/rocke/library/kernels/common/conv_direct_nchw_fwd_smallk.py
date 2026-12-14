@@ -104,6 +104,13 @@ def smallk_reason(spec) -> "str | None":
         return "smallk: tile_j % 16"
     if spec.ck % 32:
         return "smallk: ck % 32"
+    # Preconditions of the channel and column loads, which are not masked: a
+    # tail chunk would read the next image's planes, a ragged row the next
+    # row's columns.
+    if p.cpg % spec.ck:
+        return f"smallk: C {p.cpg} not divisible by ck {spec.ck}"
+    if p.W % 8:
+        return f"smallk: W {p.W} must be a multiple of 8"
     if spec.split_c != 1 or spec.col_split or spec.whole_halo:
         return "smallk: no split_c/col_split/whole_halo"
     if spec.commit_skew or spec.load_spread:

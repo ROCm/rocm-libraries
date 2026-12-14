@@ -47,6 +47,7 @@
 #include <cstddef>
 #include <numeric>
 #include <random>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -336,6 +337,19 @@ inline void sort_keys_empty_data()
     }
 }
 
+// Radix bits of the config, or 0 if they are not known at compile time (e.g. default_config).
+template<class Config, class = void>
+struct config_radix_bits
+{
+    static constexpr unsigned int value = 0;
+};
+
+template<class Config>
+struct config_radix_bits<Config, std::void_t<decltype(Config::radix_bits)>>
+{
+    static constexpr unsigned int value = Config::radix_bits;
+};
+
 template<typename TestFixture>
 inline void sort_keys_large_segments()
 {
@@ -349,8 +363,24 @@ inline void sort_keys_large_segments()
     constexpr unsigned int start_bit  = TestFixture::params::start_bit;
     constexpr unsigned int end_bit    = TestFixture::params::end_bit;
     static constexpr bool  use_graphs = TestFixture::params::use_graph;
+    constexpr std::size_t  uint_max   = ::std::numeric_limits<unsigned int>::max();
 
-    using offset_type = unsigned int;
+    // A large segment is sorted by a single block, so the runtime is proportional to the number of
+    // radix passes and can be quite long. To keep it reasonable, we only sort as many bits as
+    // needed to keep the parity of the number of passes, and with that every transition between
+    // the input, output and temporary buffers of the full bit range: 3 passes if it is odd, 4 if
+    // it is even. The last pass sorts as many bits as the last pass of the full bit range, which
+    // may be fewer than radix_bits. Sorting the full bit range is covered by the other tests.
+    constexpr unsigned int radix_bits = config_radix_bits<config>::value;
+    constexpr unsigned int bits       = end_bit - start_bit;
+    constexpr unsigned int passes     = radix_bits == 0 ? 0 : (bits + radix_bits - 1) / radix_bits;
+    constexpr unsigned int sort_passes
+        = passes % 2 == 1 ? std::min(passes, 3u) : std::min(passes, 4u);
+    constexpr unsigned int sort_end_bit = passes == 0 ? end_bit
+                                                      : start_bit + (sort_passes - 1) * radix_bits
+                                                            + (bits - (passes - 1) * radix_bits);
+
+    using offset_type = size_t;
 
     hipStream_t stream = 0;
     if(use_graphs)
@@ -358,8 +388,16 @@ inline void sort_keys_large_segments()
         HIP_CHECK(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking));
     }
 
-    size_t size           = 1 << 20;
-    size_t segments_count = 2;
+    constexpr size_t size           = uint_max + 1;
+    constexpr size_t segments_count = 1;
+    constexpr size_t offsets_count  = segments_count + 1;
+    // Generating the whole input on the host is slow and needs a lot of host memory. Instead,
+    // a random tile is generated and repeated on the device.
+    constexpr size_t tile_size = std::min(size_t{1} << 20, size);
+
+    SCOPED_TRACE(testing::Message() << "with size= " << size);
+    SCOPED_TRACE(testing::Message()
+                 << "with sorted bits= [" << start_bit << ", " << sort_end_bit << ")");
 
     for(size_t seed_index = 0; seed_index < number_of_runs; seed_index++)
     {
@@ -368,21 +406,41 @@ inline void sort_keys_large_segments()
         SCOPED_TRACE(testing::Message() << "with seed = " << seed_value);
 
         // Generate data
-        std::vector<key_type> keys_input = test_utils::get_random_data_wrapped<key_type>(
-            size,
+        std::vector<key_type> keys_tile = test_utils::get_random_data_wrapped<key_type>(
+            tile_size,
             common::generate_limits<key_type>::min(),
             common::generate_limits<key_type>::max(),
             seed_value);
 
-        std::vector<offset_type> offsets(3);
+        std::vector<offset_type> offsets(offsets_count);
         offsets[0] = 0;
-        offsets[1] = static_cast<offset_type>(size / 2);
-        offsets[2] = static_cast<offset_type>(size);
+        offsets[1] = static_cast<offset_type>(size);
 
-        common::device_ptr<key_type> d_keys_input(keys_input);
-        common::device_ptr<key_type> d_keys_output(size);
+        common::device_ptr<key_type>    d_keys_input;
+        common::device_ptr<key_type>    d_keys_output;
+        common::device_ptr<offset_type> d_offsets;
 
-        common::device_ptr<offset_type> d_offsets(offsets);
+        if(!d_keys_input.resize_with_memory_check(size)
+           || !d_keys_output.resize_with_memory_check(size)
+           || !d_offsets.resize_with_memory_check(offsets_count))
+        {
+            std::cout << "Out of memory. Skipping test for size = " << size << std::endl;
+            break;
+        }
+        d_keys_input.store(keys_tile);
+        for(size_t filled = tile_size; filled < size; filled *= 2)
+        {
+            HIP_CHECK(hipMemcpy(d_keys_input.get() + filled,
+                                d_keys_input.get(),
+                                std::min(filled, size - filled) * sizeof(key_type),
+                                hipMemcpyDeviceToDevice));
+        }
+        // Fill the output with the unsorted input, so a sort that writes nothing is always detected
+        HIP_CHECK(hipMemcpy(d_keys_output.get(),
+                            d_keys_input.get(),
+                            size * sizeof(key_type),
+                            hipMemcpyDeviceToDevice));
+        d_offsets.store(offsets);
 
         test_utils::test_kernel_wrapper(
             [&](void* d_temporary_storage, auto& temporary_storage_bytes)
@@ -398,7 +456,7 @@ inline void sort_keys_large_segments()
                                                                            d_offsets.get(),
                                                                            d_offsets.get() + 1,
                                                                            start_bit,
-                                                                           end_bit,
+                                                                           sort_end_bit,
                                                                            stream);
                 }
                 else
@@ -412,7 +470,7 @@ inline void sort_keys_large_segments()
                                                                       d_offsets.get(),
                                                                       d_offsets.get() + 1,
                                                                       start_bit,
-                                                                      end_bit,
+                                                                      sort_end_bit,
                                                                       stream);
                 }
             },
@@ -425,7 +483,7 @@ inline void sort_keys_large_segments()
             all_blocks_sorted &= test_utils::device_sort_check(
                 d_keys_output.get() + offsets[s],
                 offsets[s + 1] - offsets[s],
-                test_utils::key_comparator<key_type, descending, start_bit, end_bit>());
+                test_utils::key_comparator<key_type, descending, start_bit, sort_end_bit>());
         }
         ASSERT_TRUE(all_blocks_sorted);
     }
@@ -433,6 +491,143 @@ inline void sort_keys_large_segments()
     if(use_graphs)
     {
         HIP_CHECK(hipStreamDestroy(stream));
+    }
+}
+
+template<typename TestFixture>
+inline void sort_keys_large_num_segments()
+{
+    int device_id = test_common_utils::obtain_device_from_ctest();
+    SCOPED_TRACE(testing::Message() << "with device_id= " << device_id);
+    HIP_CHECK(hipSetDevice(device_id));
+
+    using key_type                    = typename TestFixture::params::key_type;
+    using value_type                  = rocprim::empty_type;
+    using config                      = typename TestFixture::params::config;
+    constexpr bool         descending = TestFixture::params::descending;
+    constexpr unsigned int start_bit  = TestFixture::params::start_bit;
+    constexpr unsigned int end_bit    = TestFixture::params::end_bit;
+    static constexpr bool  use_graphs = TestFixture::params::use_graph;
+
+    using offset_type        = size_t;
+    using segment_index_type = size_t;
+    using segments_index_to_offset_op_t
+        = test_utils::segments_index_to_offset_op<offset_type, segment_index_type>;
+
+    constexpr size_t num_launch = 2;
+
+    hipStream_t stream = 0;
+    if(use_graphs)
+    {
+        HIP_CHECK(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking));
+    }
+
+    const rocprim::detail::target current_target(stream);
+    using Selector = rocprim::detail::segmented_radix_sort_config_selector<key_type, value_type>;
+    using Config   = rocprim::default_config;
+    const auto         params     = rocprim::detail::get_config<Selector>(Config{}, current_target);
+    const unsigned int block_size = params.kernel_config.block_size;
+
+    for(size_t seed_index = 0; seed_index < number_of_runs; seed_index++)
+    {
+        unsigned int seed_value
+            = seed_index < random_seeds_count ? rand() : seeds[seed_index - random_seeds_count];
+        SCOPED_TRACE(testing::Message() << "with seed = " << seed_value);
+
+        std::default_random_engine                  gen(seed_value);
+        std::uniform_int_distribution<unsigned int> segment_length_dis(
+            TestFixture::params::min_segment_length,
+            TestFixture::params::max_segment_length);
+        const segment_index_type segments_count
+            = ::std::numeric_limits<unsigned int>::max() / block_size * num_launch;
+        const unsigned int           segment_length       = segment_length_dis(gen);
+        constexpr segment_index_type full_segments_count  = 5U;
+        const segment_index_type     empty_segments_count = segments_count - full_segments_count;
+        offset_type                  size                 = full_segments_count * segment_length;
+
+        SCOPED_TRACE(testing::Message() << "with segments_count= " << segments_count);
+        SCOPED_TRACE(testing::Message() << "with segment_length= " << segment_length);
+        SCOPED_TRACE(testing::Message() << "with size= " << size);
+
+        // Generate data
+        std::vector<key_type> keys_input;
+        try
+        {
+            keys_input = test_utils::get_random_data_wrapped<key_type>(
+                size,
+                common::generate_limits<key_type>::min(),
+                common::generate_limits<key_type>::max(),
+                seed_value);
+        }
+        catch(const std::bad_alloc&)
+        {
+            SCOPED_TRACE(testing::Message() << "Out of (host) memory. Skipping size = " << size);
+            GTEST_SKIP();
+            return;
+        }
+
+        common::device_ptr<key_type> d_keys_input;
+        common::device_ptr<key_type> d_keys_output;
+
+        if(!d_keys_input.resize_with_memory_check(size)
+           || !d_keys_output.resize_with_memory_check(size))
+        {
+            std::cout << "Out of memory. Skipping test for size = " << size << std::endl;
+            break;
+        }
+        d_keys_input.store(keys_input);
+
+        auto offsets
+            = ::rocprim::make_transform_iterator(::rocprim::make_counting_iterator(offset_type{0}),
+                                                 segments_index_to_offset_op_t{empty_segments_count,
+                                                                               segments_count,
+                                                                               segment_length,
+                                                                               size});
+
+        test_utils::test_kernel_wrapper(
+            [&](void* d_temporary_storage, auto& temporary_storage_bytes)
+            {
+                if constexpr(descending)
+                {
+                    return rocprim::segmented_radix_sort_keys_desc<config>(d_temporary_storage,
+                                                                           temporary_storage_bytes,
+                                                                           d_keys_input.get(),
+                                                                           d_keys_output.get(),
+                                                                           size,
+                                                                           segments_count,
+                                                                           offsets,
+                                                                           offsets + 1,
+                                                                           start_bit,
+                                                                           end_bit,
+                                                                           stream);
+                }
+                else
+                {
+                    return rocprim::segmented_radix_sort_keys<config>(d_temporary_storage,
+                                                                      temporary_storage_bytes,
+                                                                      d_keys_input.get(),
+                                                                      d_keys_output.get(),
+                                                                      size,
+                                                                      segments_count,
+                                                                      offsets,
+                                                                      offsets + 1,
+                                                                      start_bit,
+                                                                      end_bit,
+                                                                      stream);
+                }
+            },
+            stream,
+            use_graphs);
+
+        bool all_blocks_sorted = true;
+        for(segment_index_type s = empty_segments_count; s < segments_count; ++s)
+        {
+            all_blocks_sorted &= test_utils::device_sort_check(
+                d_keys_output.get() + offsets[s],
+                offsets[s + 1] - offsets[s],
+                test_utils::key_comparator<key_type, descending, start_bit, end_bit>());
+        }
+        ASSERT_TRUE(all_blocks_sorted);
     }
 }
 

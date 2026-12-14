@@ -48,10 +48,13 @@
  *   - rocke_build_direct_dw_fwd_wmma called with a NULL arch on an
  *     initialised builder, which must default to gfx1250 (as the _new and
  *     lower entries do) and build the same IR as an explicit "gfx1250";
+ *   - the spatial depthwise validator's refusal of a negative block_h and
+ *     of a row tile whose grid z (N * ceil(Ho / block_h)) passes 65535;
  *   - the specs the Toeplitz form of the windowed depthwise dgrad refuses
  *     (parity configs 68..72 of conv_direct_dgrad_ext_emit): the CI goldens
  *     run the Python engine only, so the C++ reasons are checked here.
  */
+#include <ctype.h>
 #include <initializer_list>
 #include <stdint.h>
 #include <stdio.h>
@@ -93,13 +96,13 @@ static_assert(sizeof(rocke_direct_fwd_wmma_spec_t) == 152 && ROCKE_ABI_VERSION >
 
 /* Layout canary for the public native-NCHW fwd spec: a caller allocates
  * rocke_direct_nchw_fwd_spec_t from its own header, so growing it must move
- * ROCKE_ABI_VERSION too (21 added the smallk/swizzle/skew/persist knobs). Editing
+ * ROCKE_ABI_VERSION too (25 added the smallk/swizzle/skew/persist knobs). Editing
  * the struct fails the build here; the fix is to bump ROCKE_ABI_VERSION in
  * platform/cpp/include/rocke/abi.h and BINARY_ABI in
- * platform/python/rocke/portable_ir/src/abi.py, then update this pin.
+ * platform/python/rocke/core/native_engine.py, then update this pin.
  * 64-bit only. */
 #if INTPTR_MAX == INT64_MAX
-static_assert(sizeof(rocke_direct_nchw_fwd_spec_t) == 176 && ROCKE_ABI_VERSION >= 21,
+static_assert(sizeof(rocke_direct_nchw_fwd_spec_t) == 176 && ROCKE_ABI_VERSION >= 25,
               "rocke_direct_nchw_fwd_spec_t changed size: bump ROCKE_ABI_VERSION in "
               "rocke/abi.h, then update this pin");
 #endif
@@ -169,7 +172,7 @@ static void test_stream_lower_name_overflow(void)
     s.name = long_name;
     err[0] = '\0';
     st = rocke_direct_depthwise_dgrad_stream_lower_to_llvm(
-        &s, "gfx1250", ROCKE_LLVM_FLAVOR_AUTO, &ll, err, sizeof(err));
+        &s, "gfx1250", ROCKE_LLVM_FLAVOR_LLVM20, &ll, err, sizeof(err));
     CHECK(st != ROCKE_OK, "an overflowing kernel name must fail the lowering");
     CHECK(ll == NULL, "no IR on failure");
     CHECK(err[0] != '\0', "the failure carries a reason");
@@ -178,7 +181,7 @@ static void test_stream_lower_name_overflow(void)
     /* The same spec with its default name still lowers. */
     s = stream(dw_problem(3, 3, 1, -1));
     st = rocke_direct_depthwise_dgrad_stream_lower_to_llvm(
-        &s, "gfx1250", ROCKE_LLVM_FLAVOR_AUTO, &ll, err, sizeof(err));
+        &s, "gfx1250", ROCKE_LLVM_FLAVOR_LLVM20, &ll, err, sizeof(err));
     CHECK(st == ROCKE_OK && ll != NULL, "default-name lowering failed: %s", err);
     free(ll);
 }
@@ -209,6 +212,22 @@ static void test_pad_w_below_minus_one_refused(void)
     CHECK(rocke_direct_depthwise_dgrad_stream_is_valid_spec(&s, "gfx1250", reason, sizeof(reason)),
           "stream refused pad_w=PAD: %s",
           reason);
+}
+
+/* pad_w = -1 is the "same as PAD" sentinel the Python DirectConvProblem sends
+ * for every square-padded problem (all of gfx950's): the C++ consumers read the
+ * column padding through rocke_direct_conv_problem_pad_w and must see PAD. */
+static void test_pad_w_sentinel_reads_as_pad(void)
+{
+    rocke_direct_conv_problem_t p = dw_problem(3, 3, 2, -1);
+
+    CHECK(rocke_direct_conv_problem_pad_w(&p) == 2, "pad_w=-1 did not read as PAD");
+    p.pad_w = 2;
+    CHECK(rocke_direct_conv_problem_pad_w(&p) == 2, "pad_w equal to PAD changed");
+    p.pad_w = 0;
+    CHECK(rocke_direct_conv_problem_pad_w(&p) == 0, "an explicit pad_w=0 read as PAD");
+    p.pad_w = 1;
+    CHECK(rocke_direct_conv_problem_pad_w(&p) == 1, "an explicit pad_w was not honoured");
 }
 
 /* The row-streaming kernel offsets columns by PAD: it takes one padding. */
@@ -557,7 +576,7 @@ static char* dw_fwd_build_ll(const rocke_direct_dw_fwd_wmma_spec_t* s, const cha
     {
         err[0] = '\0';
         CHECK(rocke_lower_kernel_to_llvm_ex(
-                  k, ROCKE_LLVM_FLAVOR_AUTO, "gfx1250", &ll, err, sizeof(err))
+                  k, ROCKE_LLVM_FLAVOR_LLVM20, "gfx1250", &ll, err, sizeof(err))
                   == ROCKE_OK,
               "dw fwd lowering failed: %s",
               err);
@@ -583,6 +602,230 @@ static void test_dw_fwd_build_null_arch(void)
           "dw fwd NULL arch must build the gfx1250 kernel");
     free(ll_null);
     free(ll_1250);
+}
+
+/* grid Z = ceil(N / w_fold) * ceil(Ho / block_h): exactly 65535 is admitted,
+ * 65536 is refused (test_direct_dw_fwd_wmma.py test_grid_z_boundary). */
+static void test_dw_fwd_grid_z_boundary(void)
+{
+    rocke_direct_dw_fwd_wmma_spec_t s = rocke_direct_dw_fwd_wmma_spec_default();
+    char reason[ERR_CAP];
+
+    s.problem = dw_problem(3, 3, 1, -1);
+    s.problem.N = 1;
+    s.problem.W = 1;
+    s.problem.groups = 8;
+    s.block_h = 1;
+    s.w_fold = 1;
+    s.problem.H = 65535;
+    CHECK(rocke_direct_dw_fwd_wmma_is_valid_spec(&s, "gfx1250", reason, sizeof(reason)),
+          "grid Z 65535 refused: %s",
+          reason);
+    s.problem.H = 65536;
+    CHECK(!rocke_direct_dw_fwd_wmma_is_valid_spec(&s, "gfx1250", reason, sizeof(reason)),
+          "grid Z 65536 accepted");
+    CHECK(strstr(reason, "grid Z") != NULL, "reason names grid Z: %s", reason);
+
+    /* Each factor counts: ceil(6 / 2) * ceil(43690 / 2) = 65535, and one more output row
+     * gives 3 * 21846 = 65538. */
+    s.problem.N = 6;
+    s.w_fold = 2;
+    s.block_h = 2;
+    s.problem.H = 43690;
+    CHECK(rocke_direct_dw_fwd_wmma_is_valid_spec(&s, "gfx1250", reason, sizeof(reason)),
+          "grid Z 3 * 21845 refused: %s",
+          reason);
+    s.problem.H = 43691;
+    CHECK(!rocke_direct_dw_fwd_wmma_is_valid_spec(&s, "gfx1250", reason, sizeof(reason)),
+          "grid Z 3 * 21846 accepted");
+}
+
+/* The validator @p is_valid admits @p at_cap and refuses @p over_cap with a
+ * reason naming the grid axis @p axis (Python: test_direct_depthwise_col_validate.py
+ * test_scalar_depthwise_refuses_a_grid_z_past_the_cap, test_fwd_small_wmma.py
+ * test_smallc_grid_y_cap). */
+template <typename Spec, typename Valid>
+static void check_grid_cap(const char* kernel,
+                           const char* arch,
+                           const char* axis,
+                           const Spec& at_cap,
+                           const Spec& over_cap,
+                           Valid is_valid)
+{
+    char reason[ERR_CAP];
+    CHECK(is_valid(&at_cap, arch, reason, sizeof(reason)),
+          "%s refused grid %s 65535: %s",
+          kernel,
+          axis,
+          reason);
+    CHECK(!is_valid(&over_cap, arch, reason, sizeof(reason)),
+          "%s accepted grid %s 65536",
+          kernel,
+          axis);
+    /* Compare case-blind: validators spell the axis "grid Z" or "grid z". */
+    char needle[32];
+    char lower[ERR_CAP];
+    size_t i = 0;
+    snprintf(needle, sizeof(needle), "grid %c", tolower((unsigned char)axis[0]));
+    for(; reason[i] != '\0' && i + 1 < sizeof(lower); ++i)
+        lower[i] = (char)tolower((unsigned char)reason[i]);
+    lower[i] = '\0';
+    CHECK(strstr(lower, needle) != NULL, "%s reason names %s: %s", kernel, needle, reason);
+}
+
+/* Grid Z of the scalar depthwise forward kernels: N (row-streaming, spatial) or
+ * N * ceil(Ho / block_h) (tiled, col); and grid Y = ceil(K / block_k) of small-C WMMA. */
+static void test_scalar_dw_and_smallc_grid_caps(void)
+{
+    rocke_direct_conv_problem_t p = dw_problem(3, 3, 1, -1);
+    p.N = 1;
+    p.H = 4;
+    p.W = 4;
+    p.groups = 16;
+
+    {
+        rocke_direct_depthwise_spec_t at = rocke_direct_depthwise_spec_default();
+        at.problem = p;
+        at.problem.N = 65535;
+        rocke_direct_depthwise_spec_t over = at;
+        over.problem.N = 65536;
+        check_grid_cap(
+            "direct_depthwise", "gfx950", "Z", at, over, rocke_direct_depthwise_is_valid_spec);
+    }
+    {
+        rocke_direct_depthwise_spatial_spec_t at = rocke_direct_depthwise_spatial_spec_default();
+        at.problem = p;
+        at.problem.N = 65535;
+        rocke_direct_depthwise_spatial_spec_t over = at;
+        over.problem.N = 65536;
+        check_grid_cap("direct_depthwise_spatial",
+                       "gfx950",
+                       "Z",
+                       at,
+                       over,
+                       rocke_direct_depthwise_spatial_is_valid_spec);
+    }
+    {
+        /* Ho = H; block_h 4: ceil(4 * 65535 / 4) = 65535, one row more 65536. */
+        rocke_direct_depthwise_tiled_spec_t at = rocke_direct_depthwise_tiled_spec_default();
+        at.problem = p;
+        at.problem.H = 4 * 65535;
+        at.block_h = 4;
+        rocke_direct_depthwise_tiled_spec_t over = at;
+        over.problem.H = 4 * 65535 + 1;
+        check_grid_cap("direct_depthwise_tiled",
+                       "gfx950",
+                       "Z",
+                       at,
+                       over,
+                       rocke_direct_depthwise_tiled_is_valid_spec);
+    }
+    {
+        /* Both factors count: N 3, ceil(Ho / 16) 21845 -> 65535. */
+        rocke_direct_depthwise_col_spec_t at = rocke_direct_depthwise_col_spec_default();
+        at.problem = p;
+        at.problem.N = 3;
+        at.problem.H = 16 * 21845;
+        at.problem.W = 8;
+        at.block_h = 16;
+        rocke_direct_depthwise_col_spec_t over = at;
+        over.problem.H = 16 * 21845 + 1;
+        check_grid_cap("direct_depthwise_col",
+                       "gfx950",
+                       "Z",
+                       at,
+                       over,
+                       rocke_direct_depthwise_col_is_valid_spec);
+    }
+    {
+        /* block_k 16: K 16 * 65535 is grid Y 65535; 8 more channels give 65536. */
+        rocke_fwd_smallc_wmma_spec_t at = rocke_fwd_smallc_wmma_spec_default();
+        at.problem = dense_problem(4, 4, 3, 16 * 65535);
+        at.problem.N = 1;
+        at.waves_k = 1;
+        at.tiles_k = 1;
+        rocke_fwd_smallc_wmma_spec_t over = at;
+        over.problem.kpg = 16 * 65535 + 8;
+        check_grid_cap(
+            "fwd_smallc_wmma", "gfx1250", "Y", at, over, rocke_fwd_smallc_wmma_is_valid_spec);
+    }
+}
+
+/* Grid Z of the depthwise dgrad kernels: N (scalar, streaming) or
+ * n_tiles * ceil(H / block_h) (windowed), and the gfx950 forward
+ * direct_depthwise_win, the windowed MFMA form on the transposed problem (Python:
+ * test_direct_depthwise_col_validate.py test_scalar_depthwise_refuses_a_grid_z_past_the_cap). */
+static void test_dw_dgrad_grid_z_caps(void)
+{
+    rocke_direct_conv_problem_t p = dw_problem(3, 3, 1, -1);
+    p.N = 1;
+    p.H = 4;
+    p.W = 4;
+    p.groups = 16;
+
+    {
+        rocke_direct_depthwise_dgrad_spec_t at = rocke_direct_depthwise_dgrad_spec_default();
+        at.problem = p;
+        at.problem.N = 65535;
+        rocke_direct_depthwise_dgrad_spec_t over = at;
+        over.problem.N = 65536;
+        check_grid_cap("direct_depthwise_dgrad",
+                       "gfx950",
+                       "Z",
+                       at,
+                       over,
+                       rocke_direct_depthwise_dgrad_is_valid_spec);
+    }
+    {
+        rocke_direct_depthwise_dgrad_stream_spec_t at
+            = rocke_direct_depthwise_dgrad_stream_spec_default();
+        at.problem = p;
+        at.problem.N = 65535;
+        rocke_direct_depthwise_dgrad_stream_spec_t over = at;
+        over.problem.N = 65536;
+        check_grid_cap("direct_depthwise_dgrad_stream",
+                       "gfx950",
+                       "Z",
+                       at,
+                       over,
+                       rocke_direct_depthwise_dgrad_stream_is_valid_spec);
+    }
+    {
+        /* VALU form: N 3, ceil(H / 8) 21845 -> 65535. */
+        rocke_direct_depthwise_dgrad_win_spec_t at
+            = rocke_direct_depthwise_dgrad_win_spec_default();
+        at.problem = p;
+        at.problem.N = 3;
+        at.problem.H = 8 * 21845;
+        rocke_direct_depthwise_dgrad_win_spec_t over = at;
+        over.problem.H = 8 * 21845 + 1;
+        check_grid_cap("direct_depthwise_dgrad_win",
+                       "gfx950",
+                       "Z",
+                       at,
+                       over,
+                       rocke_direct_depthwise_dgrad_win_is_valid_spec);
+    }
+    {
+        /* gfx950 forward direct_depthwise_win, w_fold 2: ceil(N / 2) * ceil(H / 4)
+         * with H = 4 -> N / 2. A 3x3 PAD 1 stride-1 problem is its own transpose. */
+        rocke_direct_depthwise_dgrad_win_spec_t at
+            = rocke_direct_depthwise_dgrad_win_spec_default();
+        at.problem = p;
+        at.problem.N = 2 * 65535;
+        at.mfma = true;
+        at.fwd = true;
+        at.w_fold = 2;
+        at.block_h = 4;
+        rocke_direct_depthwise_dgrad_win_spec_t over = at;
+        over.problem.N = (2 * 65535) + 1;
+        check_grid_cap("direct_depthwise_win",
+                       "gfx950",
+                       "Z",
+                       at,
+                       over,
+                       rocke_direct_depthwise_dgrad_win_is_valid_spec);
+    }
 }
 
 static void test_toeplitz_wmma_refusals(void)
@@ -1150,6 +1393,58 @@ static void check_problem_dims(const char* kernel, Spec spec, Valid is_valid)
     }
 }
 
+/* The spatial depthwise validator refuses a negative block_h and a row tile
+ * whose grid z, N * ceil(Ho / block_h), passes 65535, with Python's reasons
+ * (test_conv_direct_grouped_backend_parity.py's TestDepthwiseSpatialRowTile). */
+static void test_spatial_row_tile_refused(void)
+{
+    rocke_direct_depthwise_spatial_spec_t base = rocke_direct_depthwise_spatial_spec_default();
+    base.problem.H = 64;
+    base.problem.W = 64;
+    base.problem.groups = 8;
+    base.problem.cpg = 1;
+    base.problem.kpg = 1;
+    base.problem.KH = 3;
+    base.problem.KW = 3;
+    base.problem.PAD = 1;
+    base.problem.stride = 1;
+    const struct
+    {
+        int N, block_h;
+        const char* reason; /* NULL: accepted */
+    } cases[] = {
+        {2, -1, "block_h must be >= 0 (got -1)"},
+        {4096, 1, "grid Z 262144 exceeds the hardware cap of 65535"},
+        {4096, 4, "grid Z 65536 exceeds the hardware cap of 65535"},
+        {65536, 0, "grid Z 65536 exceeds the hardware cap of 65535"},
+        {4096, 8, NULL},
+        {65535, 0, NULL},
+        {1023, 64, NULL},
+    };
+    for(const auto& c : cases)
+    {
+        rocke_direct_depthwise_spatial_spec_t s = base;
+        s.problem.N = c.N;
+        s.block_h = c.block_h;
+        char reason[ERR_CAP];
+        reason[0] = '\0';
+        const bool ok
+            = rocke_direct_depthwise_spatial_is_valid_spec(&s, "gfx950", reason, sizeof(reason));
+        CHECK(ok == (c.reason == NULL),
+              "spatial N=%d block_h=%d: ok=%d (%s)",
+              c.N,
+              c.block_h,
+              (int)ok,
+              reason);
+        if(c.reason != NULL)
+            CHECK(strcmp(reason, c.reason) == 0,
+                  "spatial N=%d block_h=%d reason: %s",
+                  c.N,
+                  c.block_h,
+                  reason);
+    }
+}
+
 static void test_problem_dims_refused(void)
 {
     rocke_direct_dw_fwd_wmma_spec_t dw = rocke_direct_dw_fwd_wmma_spec_default();
@@ -1179,10 +1474,11 @@ static void test_problem_dims_refused(void)
     check_problem_dims("fwd_smallk_wmma", sk, rocke_fwd_smallk_wmma_is_valid_spec);
 }
 
-/* The small-K builder runs one tile per workgroup, so persist / persist_ep are
- * refused (mirrors test_smallk_refuses_persist in
- * library/tests/test_conv_direct_nchw_fwd.py). */
-static void test_nchw_fwd_smallk_refuses_persist(void)
+/* One bad native-NCHW forward spec per refusal, main and small-K path alike
+ * (mirrors test_refusal_table in library/tests/test_conv_direct_nchw_fwd.py): the
+ * shared problem / knob checks run before the small-K ones, and a spec past the
+ * masked-access offset is refused on both paths. */
+static rocke_direct_nchw_fwd_spec_t nchw_fwd_main_spec(void)
 {
     rocke_direct_nchw_fwd_spec_t s = rocke_direct_nchw_fwd_spec_default();
     rocke_direct_conv_problem_t p = rocke_direct_conv_problem_default();
@@ -1190,9 +1486,17 @@ static void test_nchw_fwd_smallk_refuses_persist(void)
     p.H = 32;
     p.W = 32;
     p.groups = 1;
-    p.cpg = 64;
-    p.kpg = 3;
+    p.cpg = 128;
+    p.kpg = 64;
     s.problem = p;
+    return s;
+}
+
+static rocke_direct_nchw_fwd_spec_t nchw_fwd_smallk_spec(void)
+{
+    rocke_direct_nchw_fwd_spec_t s = nchw_fwd_main_spec();
+    s.problem.cpg = 64;
+    s.problem.kpg = 3;
     s.atom = "16x16x32";
     s.tile_i = 4;
     s.tile_j = 64;
@@ -1202,27 +1506,302 @@ static void test_nchw_fwd_smallk_refuses_persist(void)
     s.waves_n = 4;
     s.lds_pad = 0;
     s.smallk = true;
+    return s;
+}
+
+struct NchwFwdRefusal
+{
+    const char* label;
+    bool smallk;
+    void (*mutate)(rocke_direct_nchw_fwd_spec_t*);
+    const char* piece;
+};
+
+static void test_nchw_fwd_refusals(void)
+{
+    static const NchwFwdRefusal cases[] = {
+        {"main fp32",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->problem.dtype = "fp32"; },
+         "unsupported dtype"},
+        {"main groups",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->problem.groups = 2; },
+         "groups==1"},
+        {"main dilation",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) {
+             s->problem.dil_h = 2;
+             s->problem.dil_w = 2;
+         },
+         "dilation"},
+        {"main stride 3",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->problem.stride = 3; },
+         "stride 3"},
+        {"main tile_i 0",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->tile_i = 0; },
+         "tile_i must be a positive"},
+        {"main num_xcds 0",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->num_xcds = 0; },
+         "num_xcds must be a positive"},
+        {"main num_xcds -8",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) {
+             s->chiplet_swizzle = true;
+             s->num_xcds = -8;
+         },
+         "num_xcds must be a positive"},
+        {"main chunk 0",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) {
+             s->chiplet_swizzle = true;
+             s->chiplet_chunk = 0;
+         },
+         "chiplet_chunk must be a positive"},
+        {"main lds_wpad",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->lds_wpad = -1; },
+         "lds_wpad"},
+        {"main waves_per_eu",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->waves_per_eu = -1; },
+         "waves_per_eu"},
+        {"main swizzle_wgm 0",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->swizzle_wgm = 0; },
+         "swizzle_wgm"},
+        {"main commit_skew",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->commit_skew = -1; },
+         "commit_skew"},
+        {"main load_spread",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->load_spread = -1; },
+         "load_spread"},
+        {"main persist",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->persist = -1; },
+         "persist >= 0"},
+        {"main num_cus 0",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) {
+             s->persist = 1;
+             s->num_cus = 0;
+         },
+         "num_cus"},
+        {"main num_cus % xcds",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) {
+             s->persist = 1;
+             s->num_cus = 100;
+         },
+         "num_cus"},
+        {"main oversize",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) {
+             s->problem.N = 4096;
+             s->problem.H = 512;
+             s->problem.W = 512;
+         },
+         "masked-access offset"},
+        {"main col_split s1",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->col_split = true; },
+         "col_split needs"},
+        {"main C % ck",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->problem.cpg = 48; },
+         "not divisible by ck"},
+        {"main W % 8",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->problem.W = 12; },
+         "multiple of 8"},
+        {"main persist_ep",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->persist_ep = 1; },
+         "persist_ep"},
+        {"main persist split",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) {
+             s->persist = 1;
+             s->split_c = 2;
+         },
+         "split_c 1 only"},
+        {"main split_c 3",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->split_c = 3; },
+         "split_c must be"},
+        {"main split_c 8",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->split_c = 8; },
+         "not divisible by split_c"},
+        {"sk fp32",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->problem.dtype = "fp32"; },
+         "unsupported dtype"},
+        {"sk groups",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->problem.groups = 2; },
+         "groups==1"},
+        {"sk dilation",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) {
+             s->problem.dil_h = 2;
+             s->problem.dil_w = 2;
+         },
+         "dilation"},
+        {"sk tile_i 0",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->tile_i = 0; },
+         "tile_i must be a positive"},
+        {"sk num_xcds 0",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->num_xcds = 0; },
+         "num_xcds must be a positive"},
+        {"sk chunk 0",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->chiplet_chunk = 0; },
+         "chiplet_chunk must be a positive"},
+        {"sk lds_wpad",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->lds_wpad = -1; },
+         "lds_wpad"},
+        {"sk waves_per_eu",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->waves_per_eu = -1; },
+         "waves_per_eu"},
+        {"sk swizzle_wgm 0",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->swizzle_wgm = 0; },
+         "swizzle_wgm"},
+        {"sk persist -1",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->persist = -1; },
+         "persist >= 0"},
+        {"sk oversize",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) {
+             s->problem.N = 4096;
+             s->problem.H = 512;
+             s->problem.W = 512;
+         },
+         "masked-access offset"},
+        {"sk stride 2",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->problem.stride = 2; },
+         "smallk: stride 1"},
+        {"sk K 9",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->problem.kpg = 9; },
+         "smallk: K 9 > 8"},
+        {"sk atom",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->atom = "32x32x16"; },
+         "smallk: atom"},
+        {"sk waves_n",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->waves_n = 3; },
+         "smallk: waves_n"},
+        {"sk tile_j",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->tile_j = 24; },
+         "smallk: tile_j % 16"},
+        {"sk ck", true, [](rocke_direct_nchw_fwd_spec_t* s) { s->ck = 16; }, "smallk: ck % 32"},
+        {"sk C % ck",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->problem.cpg = 48; },
+         "smallk: C 48 not divisible"},
+        {"sk W % 8",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->problem.W = 12; },
+         "smallk: W 12"},
+        {"sk Wo odd",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) {
+             s->problem.KH = 4;
+             s->problem.KW = 4;
+         },
+         "smallk: Wo % 2"},
+        {"sk split_c",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->split_c = 2; },
+         "smallk: no split_c"},
+        {"sk skew",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->commit_skew = 2; },
+         "smallk: no commit_skew"},
+        {"sk persist",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->persist = 1; },
+         "smallk: no persist"},
+        {"sk persist_ep",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) {
+             s->persist = 1;
+             s->persist_ep = 1;
+         },
+         "smallk: no persist/persist_ep"},
+        {"sk lds_pad",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) { s->lds_pad = 8; },
+         "smallk: keep lds_pad"},
+    };
     char why[ERR_CAP];
     why[0] = '\0';
-    CHECK(rocke_direct_nchw_fwd_is_valid_spec(&s, "gfx950", why, sizeof why),
+    rocke_direct_nchw_fwd_spec_t ok_main = nchw_fwd_main_spec();
+    CHECK(rocke_direct_nchw_fwd_is_valid_spec(&ok_main, "gfx950", why, sizeof why),
+          "main base spec refused: %s",
+          why);
+    rocke_direct_nchw_fwd_spec_t ok_sk = nchw_fwd_smallk_spec();
+    why[0] = '\0';
+    CHECK(rocke_direct_nchw_fwd_is_valid_spec(&ok_sk, "gfx950", why, sizeof why),
           "smallk base spec refused: %s",
           why);
-    for(int ep = 0; ep < 2; ++ep)
+    for(const NchwFwdRefusal& c : cases)
     {
-        s.persist = 1;
-        s.persist_ep = ep;
+        rocke_direct_nchw_fwd_spec_t s = c.smallk ? nchw_fwd_smallk_spec() : nchw_fwd_main_spec();
+        c.mutate(&s);
         why[0] = '\0';
         CHECK(!rocke_direct_nchw_fwd_is_valid_spec(&s, "gfx950", why, sizeof why),
-              "smallk persist accepted (persist_ep %d)",
-              ep);
-        CHECK(strstr(why, "smallk: no persist/persist_ep") != NULL, "reason: %s", why);
+              "%s accepted",
+              c.label);
+        CHECK(strstr(why, c.piece) != NULL, "%s: reason '%s' lacks '%s'", c.label, why, c.piece);
     }
+}
+
+/* num_xcds / num_cus change the emitted code only where they are read, so only
+ * then do they join the kernel name (mirrors test_label_pieces). */
+static void test_nchw_fwd_name_pieces(void)
+{
+    char name[NAME_CAP];
+    rocke_direct_nchw_fwd_spec_t s = nchw_fwd_main_spec();
+    CHECK(rocke_direct_nchw_fwd_kernel_name(&s, name, sizeof name) == ROCKE_OK, "name");
+    CHECK(strstr(name, "_nx") == NULL && strstr(name, "_nc256") == NULL,
+          "default name carries nx / nc: %s",
+          name);
+    s.num_xcds = 4;
+    rocke_direct_nchw_fwd_kernel_name(&s, name, sizeof name);
+    CHECK(strstr(name, "_nx") == NULL, "num_xcds named without a swizzle: %s", name);
+    s.chiplet_swizzle = true;
+    rocke_direct_nchw_fwd_kernel_name(&s, name, sizeof name);
+    CHECK(strstr(name, "_nx4") != NULL, "num_xcds 4 not named: %s", name);
+    s = nchw_fwd_main_spec();
+    s.num_cus = 64;
+    rocke_direct_nchw_fwd_kernel_name(&s, name, sizeof name);
+    CHECK(strstr(name, "_nc64") == NULL, "num_cus named without persist: %s", name);
+    s.persist = 1;
+    rocke_direct_nchw_fwd_kernel_name(&s, name, sizeof name);
+    CHECK(strstr(name, "_nc64") != NULL, "num_cus 64 not named: %s", name);
 }
 
 int main(void)
 {
     test_problem_dims_refused();
     test_channel_totals_refused();
+    test_spatial_row_tile_refused();
     test_wgrad_dilation_reason();
     test_wgrad_tiled_geometry();
     test_total_channels_past_i32();
@@ -1233,6 +1812,7 @@ int main(void)
     test_py_str_repr();
     test_stream_lower_name_overflow();
     test_pad_w_below_minus_one_refused();
+    test_pad_w_sentinel_reads_as_pad();
     test_stream_refuses_per_axis_padding();
     test_tiled_dgrad_name_carries_per_axis_padding();
     test_tiled_dgrad_refuses_cpl();
@@ -1240,11 +1820,15 @@ int main(void)
     test_stem_wmma_kernels_refuse_per_axis_padding();
     test_toeplitz_wmma_refusals();
     test_dw_fwd_build_null_arch();
+    test_dw_fwd_grid_z_boundary();
+    test_scalar_dw_and_smallc_grid_caps();
+    test_dw_dgrad_grid_z_caps();
     test_fwd_wmma_strided_view_refusals();
     test_fwd_wmma_poly_view_refusals();
     test_fwd_wmma_padded_poly_view_chunk();
     test_fwd_tapouter_tdm_split_stages();
-    test_nchw_fwd_smallk_refuses_persist();
+    test_nchw_fwd_refusals();
+    test_nchw_fwd_name_pieces();
     if(g_failures != 0)
     {
         fprintf(stderr, "%d check(s) failed\n", g_failures);

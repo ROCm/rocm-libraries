@@ -29,8 +29,11 @@
 #include "rocke/arch_target.h"
 #include "rocke/helper_helper_rocke.helpers.spec.h" /* rocke_kernel_name_join */
 #include "rocke/instance_conv_direct_grouped_internal.h" /* rocke_dconv_* */
+#include "rocke/instance_conv_direct_nchw_common_internal.hpp" /* rocke_dnchw:: */
 #include "rocke/instance_conv_direct_wgrad_internal.hpp" /* Em, V, cdiv, fail_invalid, build_new */
 
+using rocke_dnchw::halo_vec;
+using rocke_dnchw::kOobBase;
 using rocke_dwg::cdiv;
 using rocke_dwg::Em;
 using rocke_dwg::fail_invalid;
@@ -41,23 +44,12 @@ using rocke_dwg::V;
 namespace
 {
 
-constexpr int32_t kOobBase = 0x7F000000;
 constexpr int kAtom = 16; /* mfma 16x16x32 */
 constexpr int kAk = 32; /* reduction depth of one MFMA */
 constexpr int kRun = 8; /* 16-bit elements in one dwordx4 */
 constexpr int kWave = 64;
 constexpr int kXcds = 8; /* gfx950 XCDs per device */
 constexpr int kDyPad = 8; /* dY row stride pad: conflict-free ds_read_b128 */
-
-int halo_vec(int h)
-{
-    int v = 2;
-    while(v < h)
-    {
-        v *= 2;
-    }
-    return v;
-}
 
 /* Every host-computed (compile-time) geometry constant of the spec: the C++
  * twin of DirectNchwWgradSpec's @property methods. */
@@ -166,6 +158,21 @@ bool validate_host(const rocke_direct_nchw_wgrad_spec_t* s,
             reason, reason_cap, "W %d and Wo %lld must be multiples of %d", p->W, Wo, kRun);
         return false;
     }
+    /* Every one of these divides somewhere in derive(). */
+    const rocke_dnchw::PositiveKnob knobs[] = {
+        {"tile_m", s->tile_m},
+        {"tile_c", s->tile_c},
+        {"tile_h", s->tile_h},
+        {"tile_w", s->tile_w},
+        {"waves_m", s->waves_m},
+        {"waves_c", s->waves_c},
+        {"waves_t", s->waves_t},
+        {"y_groups", s->y_groups},
+    };
+    if(!rocke_dnchw::check_positive(knobs, reason, reason_cap))
+    {
+        return false;
+    }
     Derived d = derive(s);
     *derived = d;
     if(d.halo_l > kRun || d.halo_r > kRun)
@@ -181,7 +188,8 @@ bool validate_host(const rocke_direct_nchw_wgrad_spec_t* s,
     }
     if(s->tile_h < 1 || (s->tile_h * tw) % kAk != 0)
     {
-        rocke_spec_set_reason(reason, reason_cap, "tile_h * tile_w must be a positive multiple of 32");
+        rocke_spec_set_reason(
+            reason, reason_cap, "tile_h * tile_w must be a positive multiple of 32");
         return false;
     }
     if(s->y_groups < 1 || p->KH % s->y_groups != 0)
@@ -199,19 +207,22 @@ bool validate_host(const rocke_direct_nchw_wgrad_spec_t* s,
     int tpw = d.taps_per_wave, kw = p->KW;
     if((tpw % kw != 0) && (kw % tpw != 0))
     {
-        rocke_spec_set_reason(reason, reason_cap, "taps per wave must be a multiple or a divisor of KW");
+        rocke_spec_set_reason(
+            reason, reason_cap, "taps per wave must be a multiple or a divisor of KW");
         return false;
     }
     long long total_k = rocke_direct_conv_problem_total_k(p);
     long long total_c = rocke_direct_conv_problem_total_c(p);
     if(s->tile_m % (s->waves_m * kAtom) != 0 || total_k % s->tile_m != 0)
     {
-        rocke_spec_set_reason(reason, reason_cap, "tile_m must divide K and be a multiple of waves_m*16");
+        rocke_spec_set_reason(
+            reason, reason_cap, "tile_m must divide K and be a multiple of waves_m*16");
         return false;
     }
     if(s->tile_c % (s->waves_c * kAtom) != 0 || total_c % s->tile_c != 0)
     {
-        rocke_spec_set_reason(reason, reason_cap, "tile_c must divide C and be a multiple of waves_c*16");
+        rocke_spec_set_reason(
+            reason, reason_cap, "tile_c must divide C and be a multiple of waves_c*16");
         return false;
     }
     int g = s->stage_group;
@@ -222,7 +233,8 @@ bool validate_host(const rocke_direct_nchw_wgrad_spec_t* s,
     }
     if(s->lds_pad < 0 || s->lds_pad % g != 0)
     {
-        rocke_spec_set_reason(reason, reason_cap, "lds_pad must be a non-negative multiple of stage_group");
+        rocke_spec_set_reason(
+            reason, reason_cap, "lds_pad must be a non-negative multiple of stage_group");
         return false;
     }
     if(total_c % 2 != 0)
@@ -250,7 +262,8 @@ bool validate_host(const rocke_direct_nchw_wgrad_spec_t* s,
     bool epi_direct = strcmp(s->epilogue, "direct") == 0;
     if(!epi_lds && !epi_direct)
     {
-        rocke_spec_set_reasonf(reason, reason_cap, "epilogue %s must be 'lds' or 'direct'", s->epilogue);
+        rocke_spec_set_reasonf(
+            reason, reason_cap, "epilogue %s must be 'lds' or 'direct'", s->epilogue);
         return false;
     }
     if(epi_lds && s->y_groups != 1)
@@ -267,11 +280,11 @@ bool validate_host(const rocke_direct_nchw_wgrad_spec_t* s,
     }
     if(kmap_2row && (s->tile_w % 16 != 0 || s->tile_h % 2 != 0))
     {
-        rocke_spec_set_reason(reason, reason_cap, "kmap '2row' needs tile_w % 16 == 0 and an even tile_h");
+        rocke_spec_set_reason(
+            reason, reason_cap, "kmap '2row' needs tile_w % 16 == 0 and an even tile_h");
         return false;
     }
-    if((s->lds_buffers != 1 && s->lds_buffers != 2)
-       || (s->lds_buffers == 2 && !s->prefetch))
+    if((s->lds_buffers != 1 && s->lds_buffers != 2) || (s->lds_buffers == 2 && !s->prefetch))
     {
         rocke_spec_set_reason(reason, reason_cap, "lds_buffers must be 1, or 2 with prefetch");
         return false;
@@ -290,7 +303,8 @@ bool validate_host(const rocke_direct_nchw_wgrad_spec_t* s,
     bool order_ks = strcmp(s->mfma_order, "ks") == 0;
     if(!order_row && !order_ks)
     {
-        rocke_spec_set_reasonf(reason, reason_cap, "mfma_order %s must be 'row' or 'ks'", s->mfma_order);
+        rocke_spec_set_reasonf(
+            reason, reason_cap, "mfma_order %s must be 'row' or 'ks'", s->mfma_order);
         return false;
     }
     const long long eb = 2;
@@ -956,10 +970,8 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
     V bC11 = e.muli(wave_c, CT_W * kAtom);
     V b_base = e.add(bC10, bC11);
 
-    auto mfma = [&](V a, V bb, V acc) -> V {
-        return bf16 ? rocke_b_mfma_f32_16x16x32_bf16(b, a, bb, acc)
-                    : rocke_b_mfma_f32_16x16x32_f16(b, a, bb, acc);
-    };
+    const rocke_dconv_nongrouped_mfma_fn mfma_fn = rocke_dnchw::atom_mfma("16x16x32", bf16);
+    auto mfma = [&](V a, V bb, V acc) -> V { return mfma_fn(b, a, bb, acc); };
     auto acc_i = [&](int mt, int t, int ct) { return (mt * TPW + t) * CT_W + ct; };
     auto trunc = [&](V v) -> V {
         return bf16 ? rocke_b_trunc_f32_to_bf16(b, v) : rocke_b_trunc_f32_to_f16(b, v);
@@ -1026,7 +1038,8 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
         }
         for(const auto& kv : uses)
         {
-            int wrow = std::get<0>(kv.first), ck = std::get<1>(kv.first), xx = std::get<2>(kv.first);
+            int wrow = std::get<0>(kv.first), ck = std::get<1>(kv.first),
+                xx = std::get<2>(kv.first);
             for(int ct = 0; ct < CT_W; ++ct)
             {
                 V b_fr = read_b(wrow, ck, xx, ct);
@@ -1151,8 +1164,7 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
     };
     n_x = (names.size() - (size_t)n_acc) - n_dy;
     (void)n_x;
-    std::vector<V> loop_results
-        = e.for_iter(t_lo, t_hi, c1, names, inits, "tile", body_fn);
+    std::vector<V> loop_results = e.for_iter(t_lo, t_hi, c1, names, inits, "tile", body_fn);
     accs_out.assign(loop_results.begin(), loop_results.begin() + n_acc);
 
     /* ---- epilogue: packed 16-bit atomics into KCYX dW --------------------- */
@@ -1275,9 +1287,8 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
                         V idx = e.add(i3, i4);
                         if(n_dw % THREADS)
                         {
-                            e.if_(e.lt(dd, e.ci(n_dw)), [&]() {
-                                atomic_add(idx, e.smem_load(x_lds, c0, lds_i, io, 2));
-                            });
+                            e.if_(e.lt(dd, e.ci(n_dw)),
+                                  [&]() { atomic_add(idx, e.smem_load(x_lds, c0, lds_i, io, 2)); });
                         }
                         else
                         {
@@ -1309,13 +1320,16 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
                         std::vector<V> vals;
                         for(int t = 0; t < TPW; ++t)
                         {
-                            vals.push_back(trunc(rocke_b_vec_extract(b, accs_out[acc_i(mt, t, ct)], i)));
+                            vals.push_back(
+                                trunc(rocke_b_vec_extract(b, accs_out[acc_i(mt, t, ct)], i)));
                         }
-                        auto vv = [&](int t) -> V { return (t >= 0 && t < TPW) ? vals[t] : zero16; };
+                        auto vv
+                            = [&](int t) -> V { return (t >= 0 && t < TPW) ? vals[t] : zero16; };
                         for(size_t q = 0; q < n_pairs; ++q)
                         {
                             int s0 = p0v[q], s1 = p1v[q];
-                            V lo = e.select(odd, pad1[q] ? zero16 : vv(s1), pad0[q] ? zero16 : vv(s0));
+                            V lo = e.select(
+                                odd, pad1[q] ? zero16 : vv(s1), pad0[q] ? zero16 : vv(s0));
                             V hi = e.select(
                                 odd, pad1[q] ? zero16 : vv(s1 + 1), pad0[q] ? zero16 : vv(s0 + 1));
                             V idxHi = e.addi(flat0, s1);
@@ -1335,9 +1349,8 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
 
 } // namespace
 
-extern "C" rocke_kernel_def_t* rocke_build_direct_nchw_wgrad(rocke_ir_builder_t* b,
-                                                              const rocke_direct_nchw_wgrad_spec_t* spec,
-                                                              const char* arch)
+extern "C" rocke_kernel_def_t* rocke_build_direct_nchw_wgrad(
+    rocke_ir_builder_t* b, const rocke_direct_nchw_wgrad_spec_t* spec, const char* arch)
 {
     if(b == NULL || spec == NULL)
     {
@@ -1363,10 +1376,8 @@ extern "C" rocke_kernel_def_t* rocke_build_direct_nchw_wgrad(rocke_ir_builder_t*
     return build_kernel(b, spec, d);
 }
 
-extern "C" rocke_kernel_def_t*
-    rocke_build_direct_nchw_wgrad_new(rocke_ir_builder_t* b,
-                                      const rocke_direct_nchw_wgrad_spec_t* spec,
-                                      const char* arch)
+extern "C" rocke_kernel_def_t* rocke_build_direct_nchw_wgrad_new(
+    rocke_ir_builder_t* b, const rocke_direct_nchw_wgrad_spec_t* spec, const char* arch)
 {
     return rocke_dwg::build_new(
         b,

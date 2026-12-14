@@ -188,7 +188,10 @@ one of these:
 
 - **add golden data** produced by an independent implementation (see
   [Golden data with DVC](#golden-data-with-dvc)), or
-- **add the op to a reference executor**, or
+- **add the op to a reference executor**. Then search the bundle metadata
+  (`*.meta.json`, `cases[].metadata`) for the matching `no_cpu_reference` or
+  `no_gpu_reference` flag, and try removing it for the ops and shapes the
+  executor now handles ([Disable a reference for a bundle](#disable-a-reference-for-a-bundle)), or
 - **set `enforcement_level`** in the metadata to `applicability` (the engine
   accepts the graph) or `buildable` (its plans compile), so that the bundle
   claims only what the harness can check today, or
@@ -207,6 +210,13 @@ it. The harness never uses a disabled reference as an oracle
 { "format_version": 1, "generator": "…", "reference_source": "…", "no_cpu_reference": true }
 ```
 
+- **Record why in `notes`.** Put the reason the reference is disabled (wrong
+  result, too slow, op or shape it does not support) in the `notes` metadata
+  field, so a later reader can tell whether it still applies.
+- **Remove the flag once the reference supports the bundle.** A disabled
+  reference never runs the bundle, so nothing notices when it gains the op or
+  shape. When you add an op or shape to a reference executor, search the bundle
+  metadata for the flag and try removing it.
 - **Disabling both requires golden data.** Add it first
   ([Golden data with DVC](#golden-data-with-dvc)). A bundle with both flags and
   no declared golden data fails to load. `verify_golden_bundles.py` reports it
@@ -612,8 +622,14 @@ Edit the engine's `config/<ENGINE_NAME>.toml`
 - **The engine has no kernel for a case on some arch** → `[[test_skips]]` with
   `archs`/`platforms` as narrow as the evidence supports, and a `reason` that
   links the tracking issue. Every run shows the skip as `[arch …] <reason>`.
-- **The engine's numerics legitimately differ** → `[[tolerance_overrides]]`
-  for the affected tests only.
+- **The engine's numerics legitimately differ** → for a convolution output, the
+  engine's allowance tables (`[conv_fwd_tolerance.<type>]`,
+  `[conv_dgrad_tolerance.<type>]`, `[conv_wrw_tolerance.<type>]`; see
+  [When an engine needs more](tolerances.md#when-an-engine-needs-more) and
+  [file-formats.md](file-formats.md)); where no allowance covers it (any other
+  operation, or a kernel that errs beyond the convolution model),
+  `[[tolerance_overrides]]` for the affected tests only, which replaces the dynamic
+  tolerance whole.
 - **Per-element comparison is not suitable for an output** (long
   reductions whose elements cancel toward zero) → `[[validator_overrides]]`
   with `validator = "rms"` for those tensors only.

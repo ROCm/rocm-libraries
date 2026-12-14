@@ -53,15 +53,9 @@ import unittest.mock
 from dataclasses import dataclass, replace
 
 import numpy as np
+from rocke.runtime.hip_module import get_device_arch
+from rocke.tests.lanes import arch_skip_reason
 
-try:
-    # Optional. When torch is installed its bundled HIP runtime must load
-    # before rocke's launcher does; otherwise the launcher pulls in a second
-    # libamdhip64 and torch.cuda reports no GPUs for every later test in this
-    # pytest process.
-    import torch  # noqa: F401
-except ImportError:
-    pass
 from kernels.common.conv_direct_grouped import (
     DW_DGRAD_MFMA_CH,
     DW_DGRAD_WIN_MAX_UNROLL,
@@ -71,7 +65,6 @@ from kernels.common.conv_direct_grouped import (
     direct_launch_geometry,
     is_valid_depthwise_dgrad_win_spec,
 )
-from rocke.runtime.hip_module import get_device_arch
 
 GPU_ARCH = get_device_arch(0)
 _TOL = 1e-2
@@ -229,7 +222,9 @@ class TestMfmaSpec(unittest.TestCase):
             ({"w_fold": 3}, "w_fold must be 1, 2 or 4"),
             ({"prefetch_rows": 0}, "prefetch_rows must be >= 1"),
             ({"prefetch_rows": 5}, "prefetch_rows must be <= 4"),
-            ({"block_waves": 16}, "block_waves <= 8"),
+            # 16 waves (DW_DGRAD_MFMA_MAX_WAVES) are 1024 threads at wave64,
+            # so the thread limit refuses the next count first.
+            ({"block_waves": 17}, "1..1024 threads"),
             ({"problem": _problem(1, 24, 24, 64, 15, 15, 7)}, "VGPRs"),
             ({"block_h": 224}, "MFMAs"),
         ]
@@ -790,7 +785,10 @@ def _mfma_spec(c: _MfmaCase) -> DirectDepthwiseDgradWindowedSpec:
     )
 
 
-@unittest.skipUnless(GPU_ARCH == "gfx950", f"needs gfx950, got {GPU_ARCH!r}")
+@unittest.skipUnless(
+    GPU_ARCH == "gfx950",
+    arch_skip_reason(("gfx950",), f"needs gfx950, got {GPU_ARCH!r}"),
+)
 class TestMfmaNumerics(unittest.TestCase):
     def test_adversarial_shapes(self):
         for c in _MFMA_CASES:
@@ -851,7 +849,10 @@ class TestWmmaMfmaCaseCoverage(unittest.TestCase):
                     self.assertTrue(ok, f"{c.id}: {why}")
 
 
-@unittest.skipUnless(GPU_ARCH == "gfx1250", f"needs gfx1250, got {GPU_ARCH!r}")
+@unittest.skipUnless(
+    GPU_ARCH == "gfx1250",
+    arch_skip_reason(("gfx1250",), f"needs gfx1250, got {GPU_ARCH!r}"),
+)
 class TestWmmaNumerics(unittest.TestCase):
     def test_mfma_cases_at_wave32(self):
         """The MFMA form's adversarial set, on the WMMA where it fits."""
@@ -892,7 +893,10 @@ def _mfma_spread_zone(p: DirectConvProblem, bad_inputs) -> np.ndarray:
     return zone
 
 
-@unittest.skipUnless(GPU_ARCH == "gfx950", f"needs gfx950, got {GPU_ARCH!r}")
+@unittest.skipUnless(
+    GPU_ARCH == "gfx950",
+    arch_skip_reason(("gfx950",), f"needs gfx950, got {GPU_ARCH!r}"),
+)
 class TestNonFiniteGradients(unittest.TestCase):
     """An Inf in dY reaches only the dX columns in its receptive field.
 
@@ -1116,7 +1120,10 @@ _FWD_CASES = (
 )
 
 
-@unittest.skipUnless(GPU_ARCH == "gfx950", f"needs gfx950, got {GPU_ARCH!r}")
+@unittest.skipUnless(
+    GPU_ARCH == "gfx950",
+    arch_skip_reason(("gfx950",), f"needs gfx950, got {GPU_ARCH!r}"),
+)
 class TestForwardNumerics(unittest.TestCase):
     def test_depthwise_and_grouped_forward(self):
         for N, H, W, G, cpg, K, S, dtype, knobs in _FWD_CASES:

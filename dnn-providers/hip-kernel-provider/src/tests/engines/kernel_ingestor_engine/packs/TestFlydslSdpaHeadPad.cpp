@@ -4,12 +4,18 @@
 // Redundant with the CMake gate on purpose; see FlydslSdpaRdnaNative.cpp.
 #if defined(HIPDNN_ENABLE_KERNEL_INGESTOR) && defined(HIPDNN_ENGINE_FLYDSL)
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -20,7 +26,10 @@
 #include <hipdnn_plugin_sdk/ingestor/IKernelDispatchHandler.hpp>
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
 #include <hipdnn_plugin_sdk/ingestor/MatchContext.hpp>
+#include <hipdnn_test_sdk/utilities/LogRecorder.hpp>
 
+#include "compilation/ICompiledProgram.hpp"
+#include "compilation/IRunnableKernel.hpp"
 #include "compilation/KpackKernelLoader.hpp"
 #include "compilation/KpackModuleCache.hpp"
 #include "core/Handle.hpp"
@@ -197,6 +206,42 @@ TEST(TestFlydslSdpaHeadPad, PacksTheCopiesTokenMajorThroughTheSameTables)
     }
 }
 
+// A packed one-token sequence keeps the real token stride instead of the extent-1 zero every
+// other axis gets: the copy's source and destination rows would otherwise collapse every
+// sequence onto token 0.
+TEST(TestFlydslSdpaHeadPad, KeepsThePackedTokenStrideForAOneTokenSequence)
+{
+    auto spec = compactSpec(7);
+    spec.seqLenQ = 1;
+    spec.seqLenKv = 1;
+    setPacked(spec, {1, 1}, {1, 1});
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+    const auto padded = flydsl_sdpa::buildHeadPadGraph(fixture.context());
+    ASSERT_NE(padded, nullptr);
+    const auto plan = flydsl_sdpa::headPadPlan(fixture.context(), *padded, 0);
+    ASSERT_EQ(plan.inputs.size(), 3U);
+    EXPECT_EQ(plan.inputs[0].uid, FLYDSL_SDPA_RDNA_Q_UID);
+    EXPECT_EQ(plan.inputs[0].strideSequence, spec.heads * spec.headDim);
+    EXPECT_EQ(plan.inputs[1].uid, FLYDSL_SDPA_RDNA_K_UID);
+    EXPECT_EQ(plan.inputs[1].strideSequence, spec.kvHeads * spec.headDim);
+    EXPECT_EQ(plan.inputs[2].uid, FLYDSL_SDPA_RDNA_V_UID);
+    EXPECT_EQ(plan.inputs[2].strideSequence, spec.kvHeads * spec.headDim);
+    EXPECT_EQ(plan.output.strideSequence, spec.heads * spec.headDim);
+}
+
+// A packed one-token sequence whose token stride is zero cannot be addressed: the copy has
+// nothing to tell one sequence's row from another's.
+TEST(TestFlydslSdpaHeadPad, DeclinesAPackedOneTokenSequenceWithAZeroStride)
+{
+    auto spec = compactSpec(7);
+    spec.seqLenQ = 1;
+    spec.seqLenKv = 1;
+    setPacked(spec, {1, 1}, {1, 1});
+    spec.querySequenceStride = 0;
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+    EXPECT_EQ(flydsl_sdpa::buildHeadPadGraph(fixture.context()), nullptr);
+}
+
 TEST(TestFlydslSdpaHeadPad, DeclinesOperandsTheCopyCannotRead)
 {
     {
@@ -242,7 +287,7 @@ TEST(TestFlydslSdpaHeadPad, DeclinesOperandsTheCopyCannotRead)
 flatbuffers::FlatBufferBuilder withKeyAsQuery(const SdpaGraphSpec& spec)
 {
     const auto built = buildFlydslSdpaRdnaGraph(spec);
-    std::unique_ptr<hipdnn_flatbuffers_sdk::data_objects::GraphT> graph(
+    const std::unique_ptr<hipdnn_flatbuffers_sdk::data_objects::GraphT> graph(
         hipdnn_flatbuffers_sdk::data_objects::GetGraph(built.GetBufferPointer())->UnPack());
     auto* sdpa = graph->nodes.front()->attributes.AsSdpaAttributes();
     EXPECT_NE(sdpa, nullptr);
@@ -258,13 +303,57 @@ flatbuffers::FlatBufferBuilder withKeyAsQuery(const SdpaGraphSpec& spec)
                 queryTable = tensor->ragged_offset_tensor_uid;
             }
         }
-        for(auto& tensor : graph->tensors)
+        for(const auto& tensor : graph->tensors)
         {
             if(tensor != nullptr && tensor->uid == sdpa->v_tensor_uid)
             {
                 tensor->ragged_offset_tensor_uid = queryTable;
             }
         }
+    }
+    flatbuffers::FlatBufferBuilder builder;
+    builder.Finish(hipdnn_flatbuffers_sdk::data_objects::Graph::Pack(builder, graph.get()));
+    return builder;
+}
+
+using hipdnn_flatbuffers_sdk::data_objects::SdpaAttributesT;
+using hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT;
+
+/// @p spec's graph with tensor @p uid changed by @p edit.
+flatbuffers::FlatBufferBuilder withTensorEdit(const SdpaGraphSpec& spec,
+                                              int64_t uid,
+                                              const std::function<void(TensorAttributesT&)>& edit)
+{
+    const auto built = buildFlydslSdpaRdnaGraph(spec);
+    const std::unique_ptr<hipdnn_flatbuffers_sdk::data_objects::GraphT> graph(
+        hipdnn_flatbuffers_sdk::data_objects::GetGraph(built.GetBufferPointer())->UnPack());
+    bool found = false;
+    for(const auto& tensor : graph->tensors)
+    {
+        if(tensor != nullptr && tensor->uid == uid)
+        {
+            edit(*tensor);
+            found = true;
+        }
+    }
+    EXPECT_TRUE(found) << uid;
+    flatbuffers::FlatBufferBuilder builder;
+    builder.Finish(hipdnn_flatbuffers_sdk::data_objects::Graph::Pack(builder, graph.get()));
+    return builder;
+}
+
+/// @p spec's graph with its SDPA node's attributes changed by @p edit.
+flatbuffers::FlatBufferBuilder withSdpaEdit(const SdpaGraphSpec& spec,
+                                            const std::function<void(SdpaAttributesT&)>& edit)
+{
+    const auto built = buildFlydslSdpaRdnaGraph(spec);
+    const std::unique_ptr<hipdnn_flatbuffers_sdk::data_objects::GraphT> graph(
+        hipdnn_flatbuffers_sdk::data_objects::GetGraph(built.GetBufferPointer())->UnPack());
+    auto* sdpa = graph->nodes.front()->attributes.AsSdpaAttributes();
+    EXPECT_NE(sdpa, nullptr);
+    if(sdpa != nullptr)
+    {
+        edit(*sdpa);
     }
     flatbuffers::FlatBufferBuilder builder;
     builder.Finish(hipdnn_flatbuffers_sdk::data_objects::Graph::Pack(builder, graph.get()));
@@ -291,8 +380,10 @@ TEST(TestFlydslSdpaHeadPad, DeclinesATensorInTwoRolesWithDifferentLengths)
 }
 
 // The copies read the lengths the attention kernels read: the binding their matchers take,
-// servablePackedVarlenWithLengths(), on the padded graph. Q and O its query lengths, unless they
-// are Q's own table (seq_len_kv alone), K and V its key lengths.
+// servablePackedVarlenWithLengths(), on the graph as given. Q and O its query lengths, unless
+// they are Q's own table (seq_len_kv alone), K and V its key lengths. A side with lengths is
+// rebased (its copies' workspace side compact), a side without keeps its table; the LSE is
+// copied out only when Q is rebased.
 TEST(TestFlydslSdpaHeadPad, CopiesReadTheLengthBindingTheKernelsRead)
 {
     struct Case
@@ -302,19 +393,30 @@ TEST(TestFlydslSdpaHeadPad, CopiesReadTheLengthBindingTheKernelsRead)
         bool omitSeqLenQ;
         int64_t query;
         int64_t key;
+        bool queryRebased;
+        bool keyRebased;
     };
-    for(const auto& form :
-        {Case{"both lengths",
-              true,
-              false,
-              FLYDSL_SDPA_RDNA_SEQ_LEN_Q_UID,
-              FLYDSL_SDPA_RDNA_SEQ_LEN_KV_UID},
-         Case{"seq_len_kv alone",
-              true,
-              true,
-              flydsl_sdpa::NO_SEQ_LEN,
-              FLYDSL_SDPA_RDNA_SEQ_LEN_KV_UID},
-         Case{"no lengths", false, false, flydsl_sdpa::NO_SEQ_LEN, flydsl_sdpa::NO_SEQ_LEN}})
+    for(const auto& form : {Case{"both lengths",
+                                 true,
+                                 false,
+                                 FLYDSL_SDPA_RDNA_SEQ_LEN_Q_UID,
+                                 FLYDSL_SDPA_RDNA_SEQ_LEN_KV_UID,
+                                 true,
+                                 true},
+                            Case{"seq_len_kv alone",
+                                 true,
+                                 true,
+                                 flydsl_sdpa::NO_SEQ_LEN,
+                                 FLYDSL_SDPA_RDNA_SEQ_LEN_KV_UID,
+                                 false,
+                                 true},
+                            Case{"no lengths",
+                                 false,
+                                 false,
+                                 flydsl_sdpa::NO_SEQ_LEN,
+                                 flydsl_sdpa::NO_SEQ_LEN,
+                                 false,
+                                 false}})
     {
         SCOPED_TRACE(form.name);
         auto spec = compactSpec(53);
@@ -334,6 +436,18 @@ TEST(TestFlydslSdpaHeadPad, CopiesReadTheLengthBindingTheKernelsRead)
         EXPECT_EQ(plan.inputs[1].lengths, form.key);
         EXPECT_EQ(plan.inputs[2].lengths, form.key);
         EXPECT_EQ(plan.output.lengths, form.query);
+        const auto compact = [](bool rebased, int32_t side) { return rebased ? side : 0; };
+        EXPECT_EQ(plan.inputs[0].compact,
+                  compact(form.queryRebased, flydsl_sdpa::HEAD_PAD_COMPACT_DESTINATION));
+        EXPECT_EQ(plan.inputs[1].compact,
+                  compact(form.keyRebased, flydsl_sdpa::HEAD_PAD_COMPACT_DESTINATION));
+        EXPECT_EQ(plan.inputs[2].compact,
+                  compact(form.keyRebased, flydsl_sdpa::HEAD_PAD_COMPACT_DESTINATION));
+        EXPECT_EQ(plan.output.compact,
+                  compact(form.queryRebased, flydsl_sdpa::HEAD_PAD_COMPACT_SOURCE));
+        EXPECT_EQ(plan.stats.has_value(), form.queryRebased);
+        EXPECT_EQ(plan.tables.size(),
+                  static_cast<size_t>(form.queryRebased) + static_cast<size_t>(form.keyRebased));
     }
 }
 
@@ -342,9 +456,9 @@ TEST(TestFlydslSdpaHeadPad, CopiesReadTheLengthBindingTheKernelsRead)
 flatbuffers::FlatBufferBuilder withHeadDim(const SdpaGraphSpec& spec, int64_t uid, int64_t headDim)
 {
     const auto built = buildFlydslSdpaRdnaGraph(spec);
-    std::unique_ptr<hipdnn_flatbuffers_sdk::data_objects::GraphT> graph(
+    const std::unique_ptr<hipdnn_flatbuffers_sdk::data_objects::GraphT> graph(
         hipdnn_flatbuffers_sdk::data_objects::GetGraph(built.GetBufferPointer())->UnPack());
-    for(auto& tensor : graph->tensors)
+    for(const auto& tensor : graph->tensors)
     {
         if(tensor != nullptr && tensor->uid == uid)
         {
@@ -498,6 +612,11 @@ public:
         buffersSeen = deviceBuffers;
         countSeen = numDeviceBuffers;
         workspaceSeen = workspace;
+        buffersCopy.assign(deviceBuffers, deviceBuffers + numDeviceBuffers);
+        if(onLaunch)
+        {
+            onLaunch(deviceBuffers, numDeviceBuffers, workspace);
+        }
     }
 
     static constexpr size_t INNER_BYTES = 123;
@@ -505,6 +624,10 @@ public:
     mutable const hipdnnPluginDeviceBuffer_t* buffersSeen = nullptr;
     mutable uint32_t countSeen = 0;
     mutable void* workspaceSeen = nullptr;
+    /// The buffers of the last launch, by value (the caller's array may be a temporary).
+    mutable std::vector<hipdnnPluginDeviceBuffer_t> buffersCopy;
+    /// Run inside launch(), when set.
+    std::function<void(const hipdnnPluginDeviceBuffer_t*, uint32_t, void*)> onLaunch;
 };
 
 TEST(TestFlydslSdpaHeadPad, AGraphOnMultiplesOfEightReachesTheEngineUntouched)
@@ -583,12 +706,22 @@ TEST(TestFlydslSdpaHeadPad, AGraphOffEightReachesTheEnginePadded)
     EXPECT_GE(plan.innerOffset, plan.output.offset + plan.output.bytes);
     EXPECT_EQ(plan.totalBytes, plan.innerOffset + StandInHandler::INNER_BYTES);
     EXPECT_EQ(handler.workspaceBytes(context, bound, KernelDefinition{}), plan.totalBytes);
-    // The copy moves the head dim and zeroes the rest; O's copy back moves only the head dim.
+    // The copy moves the head dim and zeroes the rest, one thread per 8-unit chunk of each
+    // destination row; O's copy back moves only the head dim.
     EXPECT_EQ(plan.inputs[0].units, 37);
     EXPECT_EQ(plan.inputs[0].paddedUnits, 40);
-    EXPECT_EQ(plan.inputs[0].planeThreads, int64_t{37} * 40);
-    EXPECT_EQ(plan.inputs[0].planes, int64_t{2} * 4);
-    EXPECT_EQ(plan.output.planeThreads, int64_t{37} * 37);
+    EXPECT_EQ(plan.inputs[0].planeThreads, int64_t{37} * 5);
+    EXPECT_EQ(plan.output.planeThreads, int64_t{37} * 5);
+    // The grid is (grid_x, heads, batch): Q's 37 * 5 threads at 128 to a workgroup, its 4 heads
+    // down y and its 2 batches down z; K's 61 * 5 threads, 2 heads and 2 batches.
+    const auto queryGrid = flydsl_sdpa::headPadCopyGrid(plan.inputs[0], 128);
+    EXPECT_EQ(queryGrid.x, 2);
+    EXPECT_EQ(queryGrid.y, 4);
+    EXPECT_EQ(queryGrid.z, 2);
+    const auto keyGrid = flydsl_sdpa::headPadCopyGrid(plan.inputs[1], 128);
+    EXPECT_EQ(keyGrid.x, 3);
+    EXPECT_EQ(keyGrid.y, 2);
+    EXPECT_EQ(keyGrid.z, 2);
 }
 
 TEST(TestFlydslSdpaHeadPad, CopiesF32AsTwoUnitsPerElement)
@@ -604,6 +737,1851 @@ TEST(TestFlydslSdpaHeadPad, CopiesF32AsTwoUnitsPerElement)
     EXPECT_EQ(plan.inputs[0].strideSequence, int64_t{2} * spec.heads * 7);
     EXPECT_EQ(plan.inputs[0].padded.sequence, int64_t{2} * spec.heads * 8);
     EXPECT_EQ(plan.inputs[0].bytes, size_t{2} * 37 * 4 * 8 * 4);
+}
+
+// ---------------------------------------------------------------------------
+// Rebasing: a packed operand whose sequences the graph gives lengths for goes through a compact
+// token table in the workspace, whatever origins the graph's table holds.
+// ---------------------------------------------------------------------------
+
+/// A packed graph at head dim 61 with per-batch lengths: both (cuDNN's form 2), or `seq_len_kv`
+/// alone (form 3, PyTorch's seqused_k) when @p seqLenQ is false. K's and V's sequence extent is
+/// @p seqLenKv.
+SdpaGraphSpec rebaseSpec(int64_t heads, bool seqLenQ, int64_t seqLenKv = 61)
+{
+    auto spec = compactSpec(61);
+    spec.heads = heads;
+    spec.kvHeads = heads;
+    spec.seqLenKv = seqLenKv;
+    setPacked(spec, {37, 11}, {static_cast<int32_t>(seqLenKv), 29});
+    setPadding(spec, {30, 11}, {static_cast<int32_t>(seqLenKv) - 11, 5});
+    spec.omitSeqLenQ = !seqLenQ;
+    return spec;
+}
+
+int64_t highestUid(const MatchContext& context)
+{
+    int64_t top = 0;
+    for(const auto& entry : context.graph.getTensorMap())
+    {
+        top = std::max(top, entry.first);
+    }
+    return top;
+}
+
+int64_t raggedOf(const MatchContext& context, int64_t uid)
+{
+    return tensorOf(context, uid).ragged_offset_tensor_uid().value_or(-1);
+}
+
+void expectCompactTable(const MatchContext& context, const flydsl_sdpa::HeadPadTable& table)
+{
+    const auto& tensor = tensorOf(context, table.uid);
+    EXPECT_EQ(dimsOf(tensor), (std::vector<int64_t>{table.batch + 1, 1, 1, 1})) << table.uid;
+    EXPECT_EQ(stridesOf(tensor), (std::vector<int64_t>{1, 1, 1, 1})) << table.uid;
+    EXPECT_EQ(tensor.data_type(), DataType::INT32) << table.uid;
+    EXPECT_EQ(tensor.alignment(), 16) << table.uid;
+    EXPECT_FALSE(tensor.virtual_()) << table.uid;
+    EXPECT_FALSE(tensor.ragged_offset_tensor_uid().has_value()) << table.uid;
+}
+
+// Form 2 rebases Q, K, V and O (each side through a table of its own) and rewrites the LSE as a
+// scratch tensor packed through Q's compact table; form 3 rebases K and V only and leaves Q, O
+// and the LSE as the graph has them; a graph without lengths rebases nothing.
+TEST(TestFlydslSdpaHeadPad, RebasesExactlyTheSidesWhoseLengthsTheGraphGives)
+{
+    constexpr int64_t HEADS = 4;
+    constexpr int64_t Q_TABLE = FLYDSL_SDPA_RDNA_RAGGED_OFFSET_Q_UID;
+    constexpr int64_t KV_TABLE = FLYDSL_SDPA_RDNA_RAGGED_OFFSET_KV_UID;
+    constexpr int64_t STATS = FLYDSL_SDPA_RDNA_STATS_UID;
+    {
+        SCOPED_TRACE("seq_len_q and seq_len_kv");
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(rebaseSpec(HEADS, true)));
+        const auto context = fixture.context();
+        const auto padded = flydsl_sdpa::buildHeadPadGraph(context);
+        ASSERT_NE(padded, nullptr);
+        const int64_t top = highestUid(context);
+        ASSERT_EQ(padded->tables.size(), 2U);
+        EXPECT_EQ(padded->tables[0].uid, top + 1);
+        EXPECT_EQ(padded->tables[0].original, Q_TABLE);
+        EXPECT_EQ(padded->tables[0].batch, 2);
+        EXPECT_EQ(padded->tables[0].sequence, 37);
+        EXPECT_EQ(padded->tables[1].uid, top + 2);
+        EXPECT_EQ(padded->tables[1].original, KV_TABLE);
+        EXPECT_EQ(padded->tables[1].batch, 2);
+        EXPECT_EQ(padded->tables[1].sequence, 61);
+        EXPECT_EQ(padded->rebased,
+                  (std::set<int64_t>{FLYDSL_SDPA_RDNA_Q_UID,
+                                     FLYDSL_SDPA_RDNA_K_UID,
+                                     FLYDSL_SDPA_RDNA_V_UID,
+                                     FLYDSL_SDPA_RDNA_O_UID}));
+        const auto inner = padded->contextFor(context);
+        EXPECT_EQ(inner.graph.getTensorMap().size(), context.graph.getTensorMap().size() + 2);
+        expectCompactTable(inner, padded->tables[0]);
+        expectCompactTable(inner, padded->tables[1]);
+        // Q and O through Q's compact table, K and V through K's; multipliers still the padded
+        // sequence strides, and the graph's own tables still there.
+        for(const int64_t uid : {FLYDSL_SDPA_RDNA_Q_UID, FLYDSL_SDPA_RDNA_O_UID})
+        {
+            EXPECT_EQ(raggedOf(inner, uid), top + 1) << uid;
+            EXPECT_EQ(tensorOf(inner, uid).ragged_offset_multiplier(), HEADS * 64) << uid;
+        }
+        for(const int64_t uid : {FLYDSL_SDPA_RDNA_K_UID, FLYDSL_SDPA_RDNA_V_UID})
+        {
+            EXPECT_EQ(raggedOf(inner, uid), top + 2) << uid;
+            EXPECT_EQ(tensorOf(inner, uid).ragged_offset_multiplier(), HEADS * 64) << uid;
+        }
+        EXPECT_EQ(raggedOf(context, FLYDSL_SDPA_RDNA_Q_UID), Q_TABLE);
+        EXPECT_NE(flydsl_sdpa::findTensor(inner, Q_TABLE), nullptr);
+        EXPECT_NE(flydsl_sdpa::findTensor(inner, KV_TABLE), nullptr);
+        // The LSE: token-major through Q's compact table, one float per (token, head).
+        EXPECT_EQ(padded->scratchStats, STATS);
+        const auto& stats = tensorOf(inner, STATS);
+        EXPECT_EQ(dimsOf(stats), dimsOf(tensorOf(context, STATS)));
+        EXPECT_EQ(stridesOf(stats), (std::vector<int64_t>{37 * HEADS, 1, HEADS, 1}));
+        EXPECT_EQ(raggedOf(inner, STATS), top + 1);
+        EXPECT_EQ(stats.ragged_offset_multiplier(), HEADS);
+        EXPECT_EQ(stats.alignment(), 4);
+        EXPECT_EQ(stats.data_type(), DataType::FLOAT);
+    }
+    {
+        SCOPED_TRACE("seq_len_kv alone");
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(rebaseSpec(HEADS, false)));
+        const auto context = fixture.context();
+        const auto padded = flydsl_sdpa::buildHeadPadGraph(context);
+        ASSERT_NE(padded, nullptr);
+        const int64_t top = highestUid(context);
+        ASSERT_EQ(padded->tables.size(), 1U);
+        EXPECT_EQ(padded->tables[0].uid, top + 1);
+        EXPECT_EQ(padded->tables[0].original, KV_TABLE);
+        EXPECT_EQ(padded->tables[0].sequence, 61);
+        EXPECT_EQ(padded->rebased,
+                  (std::set<int64_t>{FLYDSL_SDPA_RDNA_K_UID, FLYDSL_SDPA_RDNA_V_UID}));
+        EXPECT_EQ(padded->scratchStats, flydsl_sdpa::NO_SEQ_LEN);
+        const auto inner = padded->contextFor(context);
+        expectCompactTable(inner, padded->tables[0]);
+        for(const int64_t uid : {FLYDSL_SDPA_RDNA_K_UID, FLYDSL_SDPA_RDNA_V_UID})
+        {
+            EXPECT_EQ(raggedOf(inner, uid), top + 1) << uid;
+        }
+        // Q, O and the LSE keep Q's own table, and the LSE its strides.
+        for(const int64_t uid : {FLYDSL_SDPA_RDNA_Q_UID, FLYDSL_SDPA_RDNA_O_UID, STATS})
+        {
+            EXPECT_EQ(raggedOf(inner, uid), Q_TABLE) << uid;
+        }
+        EXPECT_EQ(stridesOf(tensorOf(inner, STATS)), stridesOf(tensorOf(context, STATS)));
+        EXPECT_EQ(tensorOf(inner, STATS).alignment(), tensorOf(context, STATS).alignment());
+    }
+    {
+        SCOPED_TRACE("no lengths");
+        auto spec = rebaseSpec(HEADS, true);
+        spec.paddingMask = false;
+        spec.seqLensQ.clear();
+        spec.seqLensKv.clear();
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        const auto context = fixture.context();
+        const auto padded = flydsl_sdpa::buildHeadPadGraph(context);
+        ASSERT_NE(padded, nullptr);
+        EXPECT_TRUE(padded->tables.empty());
+        EXPECT_TRUE(padded->rebased.empty());
+        EXPECT_EQ(padded->scratchStats, flydsl_sdpa::NO_SEQ_LEN);
+        const auto inner = padded->contextFor(context);
+        EXPECT_EQ(inner.graph.getTensorMap().size(), context.graph.getTensorMap().size());
+        for(const int64_t uid : {FLYDSL_SDPA_RDNA_Q_UID,
+                                 FLYDSL_SDPA_RDNA_O_UID,
+                                 STATS,
+                                 FLYDSL_SDPA_RDNA_K_UID,
+                                 FLYDSL_SDPA_RDNA_V_UID})
+        {
+            EXPECT_EQ(raggedOf(inner, uid), raggedOf(context, uid)) << uid;
+        }
+    }
+}
+
+// Q and K sharing one table: one compact table when their sequence extents agree, two when they
+// do not (each table is `[0, S, ..., B * S]` for its own S).
+TEST(TestFlydslSdpaHeadPad, GivesQAndKSharingATableTablesOfTheirOwnWhenTheirSequencesDiffer)
+{
+    const auto sharedSpec = [](int64_t seqLenKv) {
+        auto spec = rebaseSpec(2, true, seqLenKv);
+        spec.raggedOffsetOf[FLYDSL_SDPA_RDNA_K_UID] = FLYDSL_SDPA_RDNA_RAGGED_OFFSET_Q_UID;
+        spec.raggedOffsetOf[FLYDSL_SDPA_RDNA_V_UID] = FLYDSL_SDPA_RDNA_RAGGED_OFFSET_Q_UID;
+        return spec;
+    };
+    {
+        SCOPED_TRACE("equal extents");
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(sharedSpec(37)));
+        const auto context = fixture.context();
+        const auto padded = flydsl_sdpa::buildHeadPadGraph(context);
+        ASSERT_NE(padded, nullptr);
+        ASSERT_EQ(padded->tables.size(), 1U);
+        const auto inner = padded->contextFor(context);
+        for(const int64_t uid : {FLYDSL_SDPA_RDNA_Q_UID,
+                                 FLYDSL_SDPA_RDNA_K_UID,
+                                 FLYDSL_SDPA_RDNA_V_UID,
+                                 FLYDSL_SDPA_RDNA_O_UID})
+        {
+            EXPECT_EQ(raggedOf(inner, uid), padded->tables[0].uid) << uid;
+        }
+        const auto plan = flydsl_sdpa::headPadPlan(context, *padded, 0);
+        ASSERT_EQ(plan.inputs.size(), 3U);
+        // One copy writes the table: the first through it, Q's.
+        EXPECT_EQ(plan.inputs[0].tableIndex, 0);
+        EXPECT_EQ(plan.inputs[1].tableIndex, -1);
+        EXPECT_EQ(plan.inputs[2].tableIndex, -1);
+        EXPECT_EQ(plan.output.tableIndex, -1);
+    }
+    {
+        SCOPED_TRACE("different extents");
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(sharedSpec(61)));
+        const auto context = fixture.context();
+        const auto padded = flydsl_sdpa::buildHeadPadGraph(context);
+        ASSERT_NE(padded, nullptr);
+        ASSERT_EQ(padded->tables.size(), 2U);
+        EXPECT_EQ(padded->tables[0].original, FLYDSL_SDPA_RDNA_RAGGED_OFFSET_Q_UID);
+        EXPECT_EQ(padded->tables[1].original, FLYDSL_SDPA_RDNA_RAGGED_OFFSET_Q_UID);
+        EXPECT_EQ(padded->tables[0].sequence, 37);
+        EXPECT_EQ(padded->tables[1].sequence, 61);
+        EXPECT_NE(padded->tables[0].uid, padded->tables[1].uid);
+        const auto inner = padded->contextFor(context);
+        EXPECT_EQ(raggedOf(inner, FLYDSL_SDPA_RDNA_Q_UID), padded->tables[0].uid);
+        EXPECT_EQ(raggedOf(inner, FLYDSL_SDPA_RDNA_O_UID), padded->tables[0].uid);
+        EXPECT_EQ(raggedOf(inner, FLYDSL_SDPA_RDNA_K_UID), padded->tables[1].uid);
+        EXPECT_EQ(raggedOf(inner, FLYDSL_SDPA_RDNA_V_UID), padded->tables[1].uid);
+        const auto plan = flydsl_sdpa::headPadPlan(context, *padded, 0);
+        ASSERT_EQ(plan.inputs.size(), 3U);
+        EXPECT_EQ(plan.inputs[0].tableIndex, 0);
+        EXPECT_EQ(plan.inputs[1].tableIndex, 1);
+        EXPECT_EQ(plan.inputs[2].tableIndex, -1);
+    }
+}
+
+// The rebased form-2 graph (LSE included) still matches the CDNA and RDNA matchers. At one head
+// every LSE layout is the same, so H = 2 and 4 are what pin its token-major strides.
+TEST(TestFlydslSdpaHeadPad, TheRebasedFormTwoGraphStillMatchesTheEngines)
+{
+    for(const int64_t heads : {1, 2, 4})
+    {
+        SCOPED_TRACE("heads " + std::to_string(heads));
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(rebaseSpec(heads, true)));
+        const auto context = fixture.context();
+        const auto padded = flydsl_sdpa::buildHeadPadGraph(context);
+        ASSERT_NE(padded, nullptr);
+        ASSERT_EQ(padded->tables.size(), 2U);
+        ASSERT_EQ(padded->scratchStats, FLYDSL_SDPA_RDNA_STATS_UID);
+        for(const auto* engine : {&FLYDSL_SDPA_RDNA, &FLYDSL_SDPA_CDNA})
+        {
+            EXPECT_TRUE(matchesGraph(*engine, context).has_value()) << engine->engineName;
+        }
+        // The RDNA matcher on the rebased graph itself binds the compact tables and the scratch
+        // LSE.
+        const auto inner = padded->contextFor(context);
+        EXPECT_FALSE(flydsl_sdpa::needsHeadPad(inner));
+        const auto bound = matchesGraph(FLYDSL_SDPA_RDNA, inner);
+        ASSERT_TRUE(bound.has_value());
+        EXPECT_EQ(hipdnn_plugin_sdk::ingestor::tryGetBoundInt(
+                      *bound, FLYDSL_SDPA_RDNA_RAGGED_OFFSET_Q_TOKEN),
+                  padded->tables[0].uid);
+        EXPECT_EQ(hipdnn_plugin_sdk::ingestor::tryGetBoundInt(
+                      *bound, FLYDSL_SDPA_RDNA_RAGGED_OFFSET_KV_TOKEN),
+                  padded->tables[1].uid);
+        EXPECT_EQ(hipdnn_plugin_sdk::ingestor::tryGetBoundInt(*bound, FLYDSL_SDPA_RDNA_STATS_TOKEN),
+                  FLYDSL_SDPA_RDNA_STATS_UID);
+    }
+}
+
+// Form 3 (`seq_len_kv` alone) at K origins past B * S = 122 tokens: only K and V are rebased,
+// and both the original and the rebased graph still match the aiw engine's graph matcher.
+// (Form 2 never reaches aiw: its kernel matcher declines query lengths that are not Q's offset
+// table.)
+TEST(TestFlydslSdpaHeadPad, TheAiwEngineTakesTheKeySideRebase)
+{
+    auto keySide = rebaseSpec(2, false);
+    keySide.packedOriginsKv = {200, 0};
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(keySide));
+    const auto context = fixture.context();
+    const auto padded = flydsl_sdpa::buildHeadPadGraph(context);
+    ASSERT_NE(padded, nullptr);
+    ASSERT_EQ(padded->tables.size(), 1U);
+    EXPECT_EQ(padded->rebased, (std::set<int64_t>{FLYDSL_SDPA_RDNA_K_UID, FLYDSL_SDPA_RDNA_V_UID}));
+    EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_AIW, context).has_value());
+    const auto inner = padded->contextFor(context);
+    EXPECT_FALSE(flydsl_sdpa::needsHeadPad(inner));
+    EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_AIW, inner).has_value());
+}
+
+// The workspace: each distinct operand's copy, O's, the LSE scratch, each compact table (B + 1
+// int32 entries), then the engine's own workspace, every part 256-byte aligned.
+TEST(TestFlydslSdpaHeadPad, LaysOutTheWorkspaceWithTheLseScratchAndTheCompactTables)
+{
+    constexpr int64_t HEADS = 4;
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(rebaseSpec(HEADS, true)));
+    const auto context = fixture.context();
+    const auto padded = flydsl_sdpa::buildHeadPadGraph(context);
+    ASSERT_NE(padded, nullptr);
+    const auto plan = flydsl_sdpa::headPadPlan(context, *padded, StandInHandler::INNER_BYTES);
+    ASSERT_EQ(plan.inputs.size(), 3U);
+    const size_t q = size_t{2} * 37 * HEADS * 64 * 2;
+    const size_t kv = size_t{2} * 61 * HEADS * 64 * 2;
+    EXPECT_EQ(plan.inputs[0].offset, 0U);
+    EXPECT_EQ(plan.inputs[0].bytes, q);
+    EXPECT_EQ(plan.inputs[1].offset, flydsl_sdpa::headPadAlignUp(q));
+    EXPECT_EQ(plan.inputs[1].bytes, kv);
+    EXPECT_EQ(plan.inputs[2].offset, flydsl_sdpa::headPadAlignUp(plan.inputs[1].offset + kv));
+    EXPECT_EQ(plan.output.offset, flydsl_sdpa::headPadAlignUp(plan.inputs[2].offset + kv));
+    EXPECT_EQ(plan.output.bytes, q);
+    // The LSE scratch: one float per (token, head) of B * Sq tokens.
+    ASSERT_TRUE(plan.stats.has_value());
+    const auto& stats = *plan.stats;
+    EXPECT_EQ(stats.uid, FLYDSL_SDPA_RDNA_STATS_UID);
+    EXPECT_EQ(stats.offset, flydsl_sdpa::headPadAlignUp(plan.output.offset + q));
+    EXPECT_EQ(stats.bytes, size_t{2} * 37 * HEADS * 4);
+    EXPECT_EQ(stats.rowOffset, FLYDSL_SDPA_RDNA_RAGGED_OFFSET_Q_UID);
+    EXPECT_EQ(stats.lengths, FLYDSL_SDPA_RDNA_SEQ_LEN_Q_UID);
+    EXPECT_EQ(stats.batch, 2);
+    EXPECT_EQ(stats.heads, HEADS);
+    EXPECT_EQ(stats.sequence, 37);
+    EXPECT_EQ(stats.units, 2);
+    EXPECT_EQ(stats.paddedUnits, 2);
+    // The graph's LSE strides in units, but for its batch stride, which a packed tensor does not
+    // read; the scratch's token-major ones.
+    EXPECT_EQ(stats.strideBatch, 0);
+    EXPECT_EQ(stats.strideHead, 2);
+    EXPECT_EQ(stats.strideSequence, 2 * HEADS);
+    EXPECT_EQ(stats.padded.batch, HEADS * 2 * 37);
+    EXPECT_EQ(stats.padded.head, 2);
+    EXPECT_EQ(stats.padded.sequence, 2 * HEADS);
+    EXPECT_EQ(stats.compact, flydsl_sdpa::HEAD_PAD_COMPACT_SOURCE);
+    EXPECT_EQ(stats.planeThreads, int64_t{37});
+    const auto statsGrid = flydsl_sdpa::headPadCopyGrid(stats, 128);
+    EXPECT_EQ(statsGrid.x, 1);
+    EXPECT_EQ(statsGrid.y, HEADS);
+    EXPECT_EQ(statsGrid.z, 2);
+    // The tables: B + 1 = 3 int32 entries each.
+    ASSERT_EQ(plan.tables.size(), 2U);
+    EXPECT_EQ(plan.tables[0].uid, padded->tables[0].uid);
+    EXPECT_EQ(plan.tables[0].bytes, 12U);
+    EXPECT_EQ(plan.tables[0].offset, flydsl_sdpa::headPadAlignUp(stats.offset + stats.bytes));
+    EXPECT_EQ(plan.tables[1].uid, padded->tables[1].uid);
+    EXPECT_EQ(plan.tables[1].bytes, 12U);
+    EXPECT_EQ(plan.tables[1].offset, flydsl_sdpa::headPadAlignUp(plan.tables[0].offset + 12));
+    EXPECT_EQ(plan.innerOffset, flydsl_sdpa::headPadAlignUp(plan.tables[1].offset + 12));
+    EXPECT_EQ(plan.totalBytes, plan.innerOffset + StandInHandler::INNER_BYTES);
+    // The copies: the workspace side compact, Q's and K's the writers of their tables.
+    for(size_t index = 0; index < 3; ++index)
+    {
+        EXPECT_EQ(plan.inputs[index].compact, flydsl_sdpa::HEAD_PAD_COMPACT_DESTINATION) << index;
+    }
+    EXPECT_EQ(plan.output.compact, flydsl_sdpa::HEAD_PAD_COMPACT_SOURCE);
+    EXPECT_EQ(plan.inputs[0].tableIndex, 0);
+    EXPECT_EQ(plan.inputs[1].tableIndex, 1);
+    EXPECT_EQ(plan.inputs[2].tableIndex, -1);
+    EXPECT_EQ(plan.output.tableIndex, -1);
+    EXPECT_EQ(stats.tableIndex, -1);
+}
+
+// ---------------------------------------------------------------------------
+// The whole launch on host memory: the copy kernel's contract (sdpa_head_pad.py), executed from
+// the arguments the wrapper gives it, around a stand-in engine that reads and writes the
+// rebased graph's tensors through the buffers it is handed.
+// ---------------------------------------------------------------------------
+
+/// One launch of a copy, decoded as headPadSignature() lays its arguments out.
+struct CopyCall
+{
+    size_t copy = 0;
+    void* source = nullptr;
+    void* destination = nullptr;
+    void* rowOffset = nullptr;
+    void* lengths = nullptr;
+    void* tableOut = nullptr;
+    int32_t batch = 0;
+    int32_t heads = 0;
+    int32_t sequence = 0;
+    int32_t copyUnits = 0;
+    int32_t dstUnits = 0;
+    int32_t compact = 0;
+    std::array<int64_t, 3> sourceStrides{};
+    std::array<int64_t, 3> destinationStrides{};
+};
+
+class RecordingCopyKernel : public compilation::IRunnableKernel
+{
+public:
+    RecordingCopyKernel(size_t index, std::function<void(const CopyCall&)> sink)
+        : _index(index)
+        , _sink(std::move(sink))
+    {
+    }
+
+    void setBlockSize(unsigned int /*x*/, unsigned int /*y*/, unsigned int /*z*/) override {}
+    void setGridSize(unsigned int /*x*/, unsigned int /*y*/, unsigned int /*z*/) override {}
+    void setSharedMemBytes(unsigned int /*bytes*/) override {}
+
+protected:
+    void launchImpl(hipStream_t /*stream*/, void** params) const override
+    {
+        const auto pointer = [&](size_t i) { return *static_cast<void**>(params[i]); };
+        const auto i32 = [&](size_t i) { return *static_cast<const int32_t*>(params[i]); };
+        const auto i64 = [&](size_t i) { return *static_cast<const int64_t*>(params[i]); };
+        CopyCall call;
+        call.copy = _index;
+        call.source = pointer(0);
+        call.destination = pointer(1);
+        call.rowOffset = pointer(2);
+        call.lengths = pointer(3);
+        call.tableOut = pointer(4);
+        call.batch = i32(5);
+        call.heads = i32(6);
+        call.sequence = i32(7);
+        call.copyUnits = i32(8);
+        call.dstUnits = i32(9);
+        call.compact = i32(10);
+        call.sourceStrides = {i64(11), i64(12), i64(13)};
+        call.destinationStrides = {i64(14), i64(15), i64(16)};
+        _sink(call);
+    }
+
+private:
+    size_t _index;
+    std::function<void(const CopyCall&)> _sink;
+};
+
+class NoProgram : public compilation::ICompiledProgram
+{
+public:
+    std::unique_ptr<compilation::IRunnableKernel>
+        getKernel(const std::string& /*name*/) const override
+    {
+        return nullptr;
+    }
+};
+
+/// The copy kernel's contract, run on host memory: which rows move, where from and to, and the
+/// compact token table. Any access outside the registered allocations fails the test.
+class CopyModel
+{
+public:
+    template <typename T>
+    void allow(const std::vector<T>& memory)
+    {
+        allow(memory.data(), memory.size() * sizeof(T));
+    }
+
+    void allow(const void* begin, size_t bytes)
+    {
+        _ranges.emplace_back(reinterpret_cast<uintptr_t>(begin), bytes);
+    }
+
+    void run(const CopyCall& call) const
+    {
+        const auto* source = static_cast<const uint16_t*>(call.source);
+        auto* destination = static_cast<uint16_t*>(call.destination);
+        const auto* rowOffset = static_cast<const int32_t*>(call.rowOffset);
+        const auto* lengths = static_cast<const int32_t*>(call.lengths);
+        if(call.tableOut != nullptr)
+        {
+            auto* table = static_cast<int32_t*>(call.tableOut);
+            for(int32_t entry = 0; entry <= call.batch; ++entry)
+            {
+                store(table + entry, entry * call.sequence);
+            }
+        }
+        const bool packed = rowOffset != nullptr;
+        for(int64_t b = 0; b < call.batch; ++b)
+        {
+            for(int64_t h = 0; h < call.heads; ++h)
+            {
+                for(int64_t s = 0; s < call.sequence; ++s)
+                {
+                    int64_t first = 0;
+                    int64_t rows = call.sequence;
+                    if(packed)
+                    {
+                        first = load(rowOffset + b);
+                        rows = lengths != nullptr ? load(lengths + b)
+                                                  : load(rowOffset + b + 1) - first;
+                    }
+                    if(s >= rows)
+                    {
+                        continue;
+                    }
+                    const int64_t token = first + s;
+                    const int64_t compactToken = b * call.sequence + s;
+                    const auto& ss = call.sourceStrides;
+                    const auto& ds = call.destinationStrides;
+                    const int64_t sourceToken = (call.compact & 1) != 0 ? compactToken : token;
+                    const int64_t destinationToken = (call.compact & 2) != 0 ? compactToken : token;
+                    const int64_t sourceRow = packed ? sourceToken * ss[2] : b * ss[0] + s * ss[2];
+                    const int64_t destinationRow
+                        = packed ? destinationToken * ds[2] : b * ds[0] + s * ds[2];
+                    for(int64_t c = 0; c < call.dstUnits; ++c)
+                    {
+                        const uint16_t value = c < call.copyUnits
+                                                   ? load(source + sourceRow + h * ss[1] + c)
+                                                   : uint16_t{0};
+                        store(destination + destinationRow + h * ds[1] + c, value);
+                    }
+                }
+            }
+        }
+    }
+
+private:
+    bool covered(const void* pointer, size_t bytes) const
+    {
+        const auto address = reinterpret_cast<uintptr_t>(pointer);
+        for(const auto& [begin, size] : _ranges)
+        {
+            if(address >= begin && address + bytes <= begin + size)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    template <typename T>
+    T load(const T* pointer) const
+    {
+        if(!covered(pointer, sizeof(T)))
+        {
+            ADD_FAILURE() << "the copy read outside its allocations";
+            return T{};
+        }
+        return *pointer;
+    }
+
+    template <typename T>
+    void store(T* pointer, T value) const
+    {
+        if(!covered(pointer, sizeof(T)))
+        {
+            ADD_FAILURE() << "the copy wrote outside its allocations";
+            return;
+        }
+        *pointer = value;
+    }
+
+    std::vector<std::pair<uintptr_t, size_t>> _ranges;
+};
+
+/**
+ * Launches the wrapper over a packed f16 graph (B 2, H 2, D 7 padded to 8) whose origins are
+ * gapped past B * S tokens, with a stand-in engine that reads Q, K and V through the inner
+ * graph's tables, sets O to Q and the LSE to a per-(token, head) value, and checks what it was
+ * given. Form 2 gives both lengths and K, V and Q, O at origins {30, 0} and {20, 3}; form 3
+ * gives seq_len_kv alone, K at {30, 0} and Q end to end.
+ */
+void expectGappedOriginsLaunchCorrectly(bool bothLengths, bool shadowedTable = false)
+{
+    constexpr int64_t B = 2;
+    constexpr int64_t H = 2;
+    constexpr int64_t D = 7;
+    constexpr int64_t W = 8;
+    constexpr int64_t SQ = 6;
+    constexpr int64_t SKV = 8;
+    constexpr int64_t QUERY_TOKENS = 24;
+    constexpr int64_t KEY_TOKENS = 37;
+    constexpr uint16_t UNWRITTEN = 0x7777;
+
+    SdpaGraphSpec spec;
+    spec.dataType = DataType::HALF;
+    spec.batch = B;
+    spec.heads = H;
+    spec.kvHeads = H;
+    spec.seqLenQ = SQ;
+    spec.seqLenKv = SKV;
+    spec.headDim = D;
+    spec.stats = SdpaStats::LSE;
+    const std::vector<int32_t> lensQ{4, 5};
+    const std::vector<int32_t> lensKv{7, 3};
+    setPacked(spec, lensQ, lensKv);
+    setPadding(spec, lensQ, lensKv);
+    spec.omitSeqLenQ = !bothLengths;
+    // Q's regions end at token 24 and K's at 37, past B * Sq = 12 and B * Skv = 16 (form 3: Q's
+    // table lists its sequences end to end).
+    std::vector<int32_t> tableQ
+        = bothLengths ? std::vector<int32_t>{20, 3, 0} : std::vector<int32_t>{0, 4, 9};
+    std::vector<int32_t> tableKv{30, 0, 0};
+    std::vector<int32_t> lengthsQ = lensQ;
+    std::vector<int32_t> lengthsKv = lensKv;
+
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+    const auto context = fixture.context();
+    const auto padded = flydsl_sdpa::buildHeadPadGraph(context);
+    ASSERT_NE(padded, nullptr);
+    const auto plan = flydsl_sdpa::headPadPlan(context, *padded, StandInHandler::INNER_BYTES);
+    ASSERT_EQ(plan.tables.size(), bothLengths ? 2U : 1U);
+    ASSERT_EQ(plan.stats.has_value(), bothLengths);
+
+    std::vector<uint16_t> q(QUERY_TOKENS * H * D);
+    std::vector<uint16_t> k(KEY_TOKENS * H * D);
+    std::vector<uint16_t> v(KEY_TOKENS * H * D);
+    for(size_t i = 0; i < q.size(); ++i)
+    {
+        q[i] = static_cast<uint16_t>(1 + i);
+    }
+    for(size_t i = 0; i < k.size(); ++i)
+    {
+        k[i] = static_cast<uint16_t>(1000 + i);
+        v[i] = static_cast<uint16_t>(5000 + i);
+    }
+    std::vector<uint16_t> o(q.size(), UNWRITTEN);
+    std::vector<float> lse(QUERY_TOKENS * H, -1.0F);
+    std::vector<uint8_t> workspace(plan.totalBytes, 0xCD);
+
+    std::vector<hipdnnPluginDeviceBuffer_t> device{
+        {FLYDSL_SDPA_RDNA_Q_UID, q.data()},
+        {FLYDSL_SDPA_RDNA_K_UID, k.data()},
+        {FLYDSL_SDPA_RDNA_V_UID, v.data()},
+        {FLYDSL_SDPA_RDNA_O_UID, o.data()},
+        {FLYDSL_SDPA_RDNA_STATS_UID, lse.data()},
+        {FLYDSL_SDPA_RDNA_SEQ_LEN_KV_UID, lengthsKv.data()},
+        {FLYDSL_SDPA_RDNA_RAGGED_OFFSET_Q_UID, tableQ.data()},
+        {FLYDSL_SDPA_RDNA_RAGGED_OFFSET_KV_UID, tableKv.data()}};
+    if(bothLengths)
+    {
+        device.push_back({FLYDSL_SDPA_RDNA_SEQ_LEN_Q_UID, lengthsQ.data()});
+    }
+    // A caller buffer at each compact table's uid, as a uid-to-pointer map shared across graphs
+    // carries.
+    std::vector<std::vector<uint8_t>> shadows(shadowedTable ? plan.tables.size() : 0,
+                                              std::vector<uint8_t>(16, 0));
+    for(size_t index = 0; index < shadows.size(); ++index)
+    {
+        device.push_back({plan.tables[index].uid, shadows[index].data()});
+    }
+
+    CopyModel model;
+    model.allow(q);
+    model.allow(k);
+    model.allow(v);
+    model.allow(o);
+    model.allow(lse);
+    model.allow(tableQ);
+    model.allow(tableKv);
+    model.allow(lengthsQ);
+    model.allow(lengthsKv);
+    model.allow(workspace);
+
+    std::vector<CopyCall> calls;
+    std::vector<std::string> events;
+    const size_t copyCount = plan.inputs.size() + 1 + (plan.stats.has_value() ? 1 : 0);
+    std::vector<IngestorKernelCode> copies;
+    copies.reserve(copyCount);
+    for(size_t index = 0; index < copyCount; ++index)
+    {
+        copies.emplace_back(std::make_unique<NoProgram>(),
+                            std::make_unique<RecordingCopyKernel>(index, [&](const CopyCall& call) {
+                                calls.push_back(call);
+                                events.push_back("copy " + std::to_string(call.copy));
+                                model.run(call);
+                            }));
+    }
+    const flydsl_sdpa::HeadPadPrepared prepared(
+        std::make_unique<StandInPrepared>(), plan, std::move(copies));
+
+    const auto innerContext = padded->contextFor(context);
+    StandInHandler inner;
+    inner.onLaunch = [&](const hipdnnPluginDeviceBuffer_t* buffers, uint32_t count, void*) {
+        events.emplace_back("inner");
+        const auto find = [&](int64_t uid) {
+            return hipdnn_plugin_sdk::findDeviceBuffer(uid, buffers, count).ptr;
+        };
+        const auto tableOf = [&](int64_t operand) {
+            return static_cast<const int32_t*>(find(raggedOf(innerContext, operand)));
+        };
+        const auto* queryTable = tableOf(FLYDSL_SDPA_RDNA_Q_UID);
+        const auto* keyTable = tableOf(FLYDSL_SDPA_RDNA_K_UID);
+        const auto* queryCopy = static_cast<const uint16_t*>(find(FLYDSL_SDPA_RDNA_Q_UID));
+        const auto* keyCopy = static_cast<const uint16_t*>(find(FLYDSL_SDPA_RDNA_K_UID));
+        const auto* valueCopy = static_cast<const uint16_t*>(find(FLYDSL_SDPA_RDNA_V_UID));
+        auto* outputCopy = static_cast<uint16_t*>(find(FLYDSL_SDPA_RDNA_O_UID));
+        auto* stats = static_cast<float*>(find(FLYDSL_SDPA_RDNA_STATS_UID));
+        for(int64_t b = 0; b < B; ++b)
+        {
+            // Q's rows: its lengths, or its table's differences (form 3).
+            const int64_t queryRows = bothLengths ? lengthsQ[static_cast<size_t>(b)]
+                                                  : queryTable[b + 1] - queryTable[b];
+            for(int64_t s = 0; s < queryRows; ++s)
+            {
+                const int64_t token = queryTable[b] + s;
+                ASSERT_GE(token, 0);
+                ASSERT_LT(token, B * SQ) << "Q's token is outside the workspace copy";
+                const int64_t origin = tableQ[static_cast<size_t>(b)] + s;
+                for(int64_t h = 0; h < H; ++h)
+                {
+                    for(int64_t d = 0; d < W; ++d)
+                    {
+                        const auto at = static_cast<size_t>((token * H + h) * W + d);
+                        const uint16_t expected
+                            = d < D ? q[static_cast<size_t>((origin * H + h) * D + d)]
+                                    : uint16_t{0};
+                        EXPECT_EQ(queryCopy[at], expected) << b << " " << s << " " << h << " " << d;
+                        outputCopy[at] = queryCopy[at];
+                    }
+                    stats[token * H + h] = static_cast<float>(100 * b + 10 * s + h) + 0.5F;
+                }
+            }
+            for(int64_t s = 0; s < lengthsKv[static_cast<size_t>(b)]; ++s)
+            {
+                const int64_t token = keyTable[b] + s;
+                ASSERT_GE(token, 0);
+                ASSERT_LT(token, B * SKV) << "K's token is outside the workspace copy";
+                const int64_t origin = tableKv[static_cast<size_t>(b)] + s;
+                for(int64_t h = 0; h < H; ++h)
+                {
+                    for(int64_t d = 0; d < W; ++d)
+                    {
+                        const auto at = static_cast<size_t>((token * H + h) * W + d);
+                        const auto from = static_cast<size_t>((origin * H + h) * D + d);
+                        EXPECT_EQ(keyCopy[at], d < D ? k[from] : uint16_t{0});
+                        EXPECT_EQ(valueCopy[at], d < D ? v[from] : uint16_t{0});
+                    }
+                }
+            }
+        }
+    };
+
+    compilation::KpackModuleCache cache;
+    const compilation::KpackKernelLoader loader(cache);
+    const flydsl_sdpa::HeadPadDispatchHandler handler(inner, loader);
+    const Handle handle;
+    handler.launch(
+        handle, prepared, device.data(), static_cast<uint32_t>(device.size()), workspace.data());
+
+    // O and the LSE hold the engine's values at the graph's own origins and nothing anywhere else.
+    std::vector<uint16_t> expectedO(o.size(), UNWRITTEN);
+    std::vector<float> expectedLse(lse.size(), -1.0F);
+    for(int64_t b = 0; b < B; ++b)
+    {
+        for(int64_t s = 0; s < lensQ[static_cast<size_t>(b)]; ++s)
+        {
+            const int64_t origin = tableQ[static_cast<size_t>(b)] + s;
+            for(int64_t h = 0; h < H; ++h)
+            {
+                for(int64_t d = 0; d < D; ++d)
+                {
+                    const auto at = static_cast<size_t>((origin * H + h) * D + d);
+                    expectedO[at] = q[at];
+                }
+                expectedLse[static_cast<size_t>(origin * H + h)]
+                    = static_cast<float>(100 * b + 10 * s + h) + 0.5F;
+            }
+        }
+    }
+    EXPECT_EQ(o, expectedO);
+    EXPECT_EQ(lse, expectedLse);
+
+    // The launch: the copies in, the engine, then O's and the LSE's copies out.
+    std::vector<std::string> expectedEvents;
+    expectedEvents.reserve(plan.inputs.size());
+    for(size_t index = 0; index < plan.inputs.size(); ++index)
+    {
+        expectedEvents.push_back("copy " + std::to_string(index));
+    }
+    expectedEvents.emplace_back("inner");
+    for(size_t index = plan.inputs.size(); index < copyCount; ++index)
+    {
+        expectedEvents.push_back("copy " + std::to_string(index));
+    }
+    EXPECT_EQ(events, expectedEvents);
+    ASSERT_EQ(calls.size(), copyCount);
+
+    // Each compact table is written by exactly one copy, the first through it, and every other
+    // launch gets null.
+    auto* ws = workspace.data();
+    size_t writers = 0;
+    for(const auto& call : calls)
+    {
+        writers += call.tableOut != nullptr ? 1 : 0;
+    }
+    EXPECT_EQ(writers, plan.tables.size());
+    if(bothLengths)
+    {
+        EXPECT_EQ(calls[0].tableOut, static_cast<void*>(ws + plan.tables[0].offset));
+        EXPECT_EQ(calls[1].tableOut, static_cast<void*>(ws + plan.tables[1].offset));
+        EXPECT_EQ(calls[2].tableOut, nullptr);
+        EXPECT_EQ(calls[3].tableOut, nullptr);
+        EXPECT_EQ(calls[4].tableOut, nullptr);
+        for(size_t index = 0; index < 3; ++index)
+        {
+            EXPECT_EQ(calls[index].compact, flydsl_sdpa::HEAD_PAD_COMPACT_DESTINATION) << index;
+            EXPECT_EQ(calls[index].lengths,
+                      static_cast<void*>(index == 0 ? lengthsQ.data() : lengthsKv.data()))
+                << index;
+        }
+        EXPECT_EQ(calls[3].compact, flydsl_sdpa::HEAD_PAD_COMPACT_SOURCE);
+        EXPECT_EQ(calls[4].compact, flydsl_sdpa::HEAD_PAD_COMPACT_SOURCE);
+        EXPECT_EQ(calls[3].lengths, static_cast<void*>(lengthsQ.data()));
+        EXPECT_EQ(calls[4].lengths, static_cast<void*>(lengthsQ.data()));
+        // The copies read and write the graph's own tables, and the LSE goes out through Q's.
+        EXPECT_EQ(calls[0].rowOffset, static_cast<void*>(tableQ.data()));
+        EXPECT_EQ(calls[3].rowOffset, static_cast<void*>(tableQ.data()));
+        EXPECT_EQ(calls[4].rowOffset, static_cast<void*>(tableQ.data()));
+        EXPECT_EQ(calls[4].destination, static_cast<void*>(lse.data()));
+        EXPECT_EQ(calls[4].source, static_cast<void*>(ws + plan.stats->offset));
+    }
+    else
+    {
+        // Q has no lengths: its copies are the unrebased ones, and the LSE is the engine's.
+        EXPECT_EQ(calls[0].tableOut, nullptr);
+        EXPECT_EQ(calls[1].tableOut, static_cast<void*>(ws + plan.tables[0].offset));
+        EXPECT_EQ(calls[2].tableOut, nullptr);
+        EXPECT_EQ(calls[3].tableOut, nullptr);
+        EXPECT_EQ(calls[0].compact, 0);
+        EXPECT_EQ(calls[1].compact, flydsl_sdpa::HEAD_PAD_COMPACT_DESTINATION);
+        EXPECT_EQ(calls[2].compact, flydsl_sdpa::HEAD_PAD_COMPACT_DESTINATION);
+        EXPECT_EQ(calls[3].compact, 0);
+        EXPECT_EQ(calls[0].lengths, nullptr);
+        EXPECT_EQ(calls[1].lengths, static_cast<void*>(lengthsKv.data()));
+        EXPECT_EQ(calls[3].lengths, nullptr);
+    }
+    EXPECT_EQ(calls[1].rowOffset, static_cast<void*>(tableKv.data()));
+    EXPECT_EQ(calls[2].rowOffset, static_cast<void*>(tableKv.data()));
+    // The workspace side of each copy carries the compact strides of its padded layout.
+    EXPECT_EQ(calls[1].destinationStrides[2], H * W);
+    EXPECT_EQ(calls[1].sequence, SKV);
+
+    // The engine's buffers: Q, K, V and O at their workspace copies, the LSE at its scratch
+    // (form 2), each new table at its workspace place, and the caller's other buffers as given.
+    const auto bufferOf = [&](int64_t uid) -> void* {
+        for(const auto& buffer : inner.buffersCopy)
+        {
+            if(buffer.uid == uid)
+            {
+                return buffer.ptr;
+            }
+        }
+        return nullptr;
+    };
+    EXPECT_EQ(inner.buffersCopy.size(), device.size() + plan.tables.size() - shadows.size());
+    EXPECT_EQ(bufferOf(FLYDSL_SDPA_RDNA_Q_UID), static_cast<void*>(ws + plan.inputs[0].offset));
+    EXPECT_EQ(bufferOf(FLYDSL_SDPA_RDNA_K_UID), static_cast<void*>(ws + plan.inputs[1].offset));
+    EXPECT_EQ(bufferOf(FLYDSL_SDPA_RDNA_V_UID), static_cast<void*>(ws + plan.inputs[2].offset));
+    EXPECT_EQ(bufferOf(FLYDSL_SDPA_RDNA_O_UID), static_cast<void*>(ws + plan.output.offset));
+    EXPECT_EQ(bufferOf(FLYDSL_SDPA_RDNA_STATS_UID),
+              plan.stats.has_value() ? static_cast<void*>(ws + plan.stats->offset)
+                                     : static_cast<void*>(lse.data()));
+    EXPECT_EQ(bufferOf(FLYDSL_SDPA_RDNA_RAGGED_OFFSET_Q_UID), static_cast<void*>(tableQ.data()));
+    EXPECT_EQ(bufferOf(FLYDSL_SDPA_RDNA_RAGGED_OFFSET_KV_UID), static_cast<void*>(tableKv.data()));
+    for(const auto& table : plan.tables)
+    {
+        EXPECT_EQ(bufferOf(table.uid), static_cast<void*>(ws + table.offset)) << table.uid;
+    }
+}
+
+TEST(TestFlydslSdpaHeadPad, FormTwoWithOriginsPastTheTokenCountLaunchesInsideItsWorkspace)
+{
+    expectGappedOriginsLaunchCorrectly(true);
+}
+
+TEST(TestFlydslSdpaHeadPad, FormThreeWithKeyOriginsPastTheTokenCountLaunchesInsideItsWorkspace)
+{
+    expectGappedOriginsLaunchCorrectly(false);
+}
+
+TEST(TestFlydslSdpaHeadPad, GivesTheInnerLaunchItsCompactTableOverACallerBufferAtItsUid)
+{
+    expectGappedOriginsLaunchCorrectly(true, true);
+}
+
+// A head-major packed graph (`[H, T, D]` with `ragged_offset_multiplier == D`) is served:
+// buildHeadPadGraph pads and rebases/rewrites it to token-major for the inner engines, and
+// headPadPlan copies from the head-major strides. Overlapping packed strides still decline.
+TEST(TestFlydslSdpaHeadPad, ServesAHeadMajorPackedGraph)
+{
+    for(const bool lengths : {false, true})
+    {
+        SCOPED_TRACE(lengths ? "seq_len_q and seq_len_kv" : "no lengths");
+        auto spec = rebaseSpec(4, true);
+        spec.layout = SdpaLayout::BHSD;
+        if(!lengths)
+        {
+            spec.paddingMask = false;
+            spec.seqLensQ.clear();
+            spec.seqLensKv.clear();
+        }
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        const auto padded = flydsl_sdpa::buildHeadPadGraph(fixture.context());
+        ASSERT_NE(padded, nullptr);
+        const auto inner = padded->contextFor(fixture.context());
+        const auto& q = tensorOf(inner, FLYDSL_SDPA_RDNA_Q_UID);
+        EXPECT_EQ(stridesOf(q),
+                  (std::vector<int64_t>{int64_t{37} * 4 * 64, 64, int64_t{4} * 64, 1}));
+        EXPECT_EQ(q.ragged_offset_multiplier(), q.strides()->Get(2));
+        const auto plan = flydsl_sdpa::headPadPlan(fixture.context(), *padded, 0);
+        ASSERT_FALSE(plan.inputs.empty());
+        EXPECT_EQ(plan.inputs[0].strideHead, int64_t{48} * 61);
+        EXPECT_EQ(plan.inputs[0].strideSequence, 61);
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_RDNA, fixture.context()).has_value());
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_AIW, fixture.context()).has_value());
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_CDNA, fixture.context()).has_value());
+    }
+    {
+        SCOPED_TRACE("overlapping sequence stride");
+        auto spec = rebaseSpec(4, false);
+        spec.querySequenceStride = 8;
+        spec.raggedMultiplierOf[FLYDSL_SDPA_RDNA_Q_UID] = 8;
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        EXPECT_EQ(flydsl_sdpa::buildHeadPadGraph(fixture.context()), nullptr);
+        EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_RDNA, fixture.context()).has_value());
+        EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_AIW, fixture.context()).has_value());
+        EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_CDNA, fixture.context()).has_value());
+    }
+    {
+        SCOPED_TRACE("Sq == 1 valid token-major B=2");
+        auto spec = rebaseSpec(4, false);
+        spec.seqLenQ = 1;
+        spec.packedSeqLensQ = {1, 1};
+        spec.seqLensQ = {1, 1};
+        spec.layout = SdpaLayout::BSHD;
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        EXPECT_NE(flydsl_sdpa::buildHeadPadGraph(fixture.context()), nullptr);
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_RDNA, fixture.context()).has_value());
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_AIW, fixture.context()).has_value());
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_CDNA, fixture.context()).has_value());
+    }
+    {
+        SCOPED_TRACE("Sq == 1 valid head-major B=2");
+        auto spec = rebaseSpec(4, false);
+        spec.seqLenQ = 1;
+        spec.packedSeqLensQ = {1, 1};
+        spec.seqLensQ = {1, 1};
+        spec.layout = SdpaLayout::BHSD;
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        EXPECT_NE(flydsl_sdpa::buildHeadPadGraph(fixture.context()), nullptr);
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_RDNA, fixture.context()).has_value());
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_AIW, fixture.context()).has_value());
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_CDNA, fixture.context()).has_value());
+    }
+    {
+        SCOPED_TRACE("Sq == 1 single-batch head-major B=1");
+        auto spec = rebaseSpec(4, false);
+        spec.batch = 1;
+        spec.seqLenQ = 1;
+        spec.packedSeqLensQ = {1};
+        spec.packedSeqLensKv = {61};
+        spec.seqLensQ = {1};
+        spec.seqLensKv = {50};
+        spec.layout = SdpaLayout::BHSD;
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        EXPECT_NE(flydsl_sdpa::buildHeadPadGraph(fixture.context()), nullptr);
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_RDNA, fixture.context()).has_value());
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_AIW, fixture.context()).has_value());
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_CDNA, fixture.context()).has_value());
+    }
+    {
+        SCOPED_TRACE("Sq == 1 overlapping token-major O B=2");
+        auto spec = rebaseSpec(4, false);
+        spec.seqLenQ = 1;
+        spec.packedSeqLensQ = {1, 1};
+        spec.seqLensQ = {1, 1};
+        spec.layout = SdpaLayout::BSHD;
+        spec.outputHeadStride = 61;
+        spec.outputSequenceStride = 122;
+        spec.raggedMultiplierOf[FLYDSL_SDPA_RDNA_O_UID] = 122;
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        EXPECT_EQ(flydsl_sdpa::buildHeadPadGraph(fixture.context()), nullptr);
+        EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_RDNA, fixture.context()).has_value());
+        EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_AIW, fixture.context()).has_value());
+        EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_CDNA, fixture.context()).has_value());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The LSE of a rebased Q: held as a scratch tensor and copied out through Q's table only where
+// the engines would serve it at a multiple of 8 (headPadStatsCopyable()). Otherwise the wrapper
+// leaves the LSE as the graph has it, and the engines decline the padded graph, because their
+// matchers need a present LSE packed through the table Q now goes through (Q's compact one).
+// ---------------------------------------------------------------------------
+
+/// Q rebased (seq_len_q and seq_len_kv), the LSE as @p fixture's graph has it: the wrapper builds
+/// no scratch LSE and no LSE copy-out, the LSE keeps its dims, strides and table, and neither the
+/// CDNA nor the RDNA matcher serves the graph.
+void expectLseLeftToTheEngines(const GraphFixture& fixture)
+{
+    constexpr int64_t STATS = FLYDSL_SDPA_RDNA_STATS_UID;
+    const auto context = fixture.context();
+    const auto padded = flydsl_sdpa::buildHeadPadGraph(context);
+    ASSERT_NE(padded, nullptr);
+    EXPECT_EQ(padded->rebased.count(FLYDSL_SDPA_RDNA_Q_UID), 1U);
+    EXPECT_EQ(padded->scratchStats, flydsl_sdpa::NO_SEQ_LEN);
+    const auto inner = padded->contextFor(context);
+    const auto& before = tensorOf(context, STATS);
+    const auto& after = tensorOf(inner, STATS);
+    EXPECT_EQ(dimsOf(after), dimsOf(before));
+    EXPECT_EQ(stridesOf(after), stridesOf(before));
+    EXPECT_EQ(after.alignment(), before.alignment());
+    EXPECT_EQ(after.ragged_offset_tensor_uid(), before.ragged_offset_tensor_uid());
+    EXPECT_EQ(after.ragged_offset_multiplier(), before.ragged_offset_multiplier());
+    const auto plan = flydsl_sdpa::headPadPlan(context, *padded, 0);
+    EXPECT_FALSE(plan.stats.has_value());
+    EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_RDNA, context).has_value());
+    EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_CDNA, context).has_value());
+}
+
+void expectLseLeftToTheEngines(const SdpaGraphSpec& spec)
+{
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+    expectLseLeftToTheEngines(fixture);
+}
+
+/// Q rebased, the LSE as @p fixture's graph has it: held as a scratch tensor and copied out
+/// through Q's table, with a batch stride the copy does not read, and both engines serve the
+/// padded graph.
+void expectLseCopiedOut(const GraphFixture& fixture)
+{
+    constexpr int64_t STATS = FLYDSL_SDPA_RDNA_STATS_UID;
+    const auto context = fixture.context();
+    const auto padded = flydsl_sdpa::buildHeadPadGraph(context);
+    ASSERT_NE(padded, nullptr);
+    EXPECT_EQ(padded->rebased.count(FLYDSL_SDPA_RDNA_Q_UID), 1U);
+    EXPECT_EQ(padded->scratchStats, STATS);
+    const auto plan = flydsl_sdpa::headPadPlan(context, *padded, 0);
+    ASSERT_TRUE(plan.stats.has_value());
+    EXPECT_EQ(plan.stats->strideBatch, 0);
+    EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_RDNA, context).has_value());
+    EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_CDNA, context).has_value());
+}
+
+void expectLseCopiedOut(const SdpaGraphSpec& spec)
+{
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+    expectLseCopiedOut(fixture);
+}
+
+TEST(TestFlydslSdpaHeadPad, LeavesALseTheEnginesWouldDeclineOnItsOwnTable)
+{
+    // Control: the harness's token-major FLOAT LSE packed through Q's table is held as a scratch
+    // tensor and the engines serve the graph.
+    {
+        const GraphFixture control(buildFlydslSdpaRdnaGraph(rebaseSpec(4, true)));
+        const auto padded = flydsl_sdpa::buildHeadPadGraph(control.context());
+        ASSERT_NE(padded, nullptr);
+        EXPECT_EQ(padded->scratchStats, FLYDSL_SDPA_RDNA_STATS_UID);
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_RDNA, control.context()).has_value());
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_CDNA, control.context()).has_value());
+    }
+    {
+        SCOPED_TRACE("packed through K's table, not Q's");
+        auto spec = rebaseSpec(4, true);
+        spec.raggedOffsetOf[FLYDSL_SDPA_RDNA_STATS_UID] = FLYDSL_SDPA_RDNA_RAGGED_OFFSET_KV_UID;
+        expectLseLeftToTheEngines(spec);
+    }
+    {
+        SCOPED_TRACE("dense, packed through no table");
+        auto spec = rebaseSpec(4, true);
+        spec.packedStats = false;
+        expectLseLeftToTheEngines(spec);
+    }
+    {
+        SCOPED_TRACE("multiplier other than the sequence stride");
+        auto spec = rebaseSpec(4, true);
+        spec.raggedMultiplierOf[FLYDSL_SDPA_RDNA_STATS_UID] = 1;
+        expectLseLeftToTheEngines(spec);
+    }
+    {
+        SCOPED_TRACE("elements within a plane overlapping");
+        // Head and sequence strides of 1: a plane's 4 heads x 37 rows share 40 elements.
+        const GraphFixture fixture(withTensorEdit(
+            rebaseSpec(4, true), FLYDSL_SDPA_RDNA_STATS_UID, [](TensorAttributesT& tensor) {
+                tensor.strides = {int64_t{4} * 37, 1, 1, 1};
+                tensor.ragged_offset_multiplier = 1;
+            }));
+        expectLseLeftToTheEngines(fixture);
+    }
+    {
+        SCOPED_TRACE("bf16");
+        auto spec = rebaseSpec(4, true);
+        spec.stats = SdpaStats::LSE_BF16;
+        expectLseLeftToTheEngines(spec);
+    }
+    {
+        SCOPED_TRACE("head axis of 2");
+        auto spec = rebaseSpec(4, true);
+        spec.stats = SdpaStats::LSE_WRONG_SHAPE;
+        expectLseLeftToTheEngines(spec);
+    }
+}
+
+TEST(TestFlydslSdpaHeadPad, BuildsNoLseScratchForARebasedGraphWithoutAnLse)
+{
+    auto spec = rebaseSpec(4, true);
+    spec.stats = SdpaStats::NONE;
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+    const auto context = fixture.context();
+    const auto padded = flydsl_sdpa::buildHeadPadGraph(context);
+    ASSERT_NE(padded, nullptr);
+    EXPECT_EQ(padded->rebased.count(FLYDSL_SDPA_RDNA_Q_UID), 1U);
+    EXPECT_EQ(padded->scratchStats, flydsl_sdpa::NO_SEQ_LEN);
+    const auto plan = flydsl_sdpa::headPadPlan(context, *padded, 0);
+    EXPECT_FALSE(plan.stats.has_value());
+    ASSERT_EQ(plan.tables.size(), 2U);
+    // The operand copies, then the tables, and no engine workspace.
+    EXPECT_EQ(plan.innerOffset,
+              flydsl_sdpa::headPadAlignUp(plan.tables[1].offset + plan.tables[1].bytes));
+    EXPECT_EQ(plan.tables[0].offset,
+              flydsl_sdpa::headPadAlignUp(plan.output.offset + plan.output.bytes));
+    EXPECT_EQ(plan.totalBytes, plan.innerOffset);
+}
+
+// ---------------------------------------------------------------------------
+// Limits that need only dims: a rebased operand's compact table holds int32 token indices, and
+// the LSE copy's plane arguments are int32.
+// ---------------------------------------------------------------------------
+
+/// One packed sequence of @p seqLenQ query tokens, form 2.
+SdpaGraphSpec singleSequenceSpec(int64_t seqLenQ)
+{
+    auto spec = compactSpec(61);
+    spec.batch = 1;
+    spec.heads = 1;
+    spec.kvHeads = 1;
+    spec.seqLenQ = seqLenQ;
+    setPacked(spec, {37}, {61});
+    setPadding(spec, {30}, {50});
+    return spec;
+}
+
+/// Two packed sequences of @p seqLenQ query tokens at head dim 7 (1 chunk/row, so
+/// planeThreads == seqLenQ), isolating the batch * sequence compact-table token-count bound.
+SdpaGraphSpec twoSequenceTokenBoundSpec(int64_t seqLenQ)
+{
+    auto spec = compactSpec(7);
+    spec.batch = 2;
+    spec.heads = 1;
+    spec.kvHeads = 1;
+    spec.seqLenQ = seqLenQ;
+    setPacked(spec, {37, 11}, {61, 29});
+    setPadding(spec, {30, 10}, {50, 20});
+    return spec;
+}
+
+TEST(TestFlydslSdpaHeadPad, DeclinesARebasedOperandWhoseTokenCountPassesInt32)
+{
+    constexpr int64_t LIMIT = flydsl_sdpa::INT32_LIMIT;
+    constexpr int64_t MAX_SEQ = LIMIT / 2;
+    {
+        SCOPED_TRACE("B * S = 2 * (INT32_LIMIT / 2) <= INT32_LIMIT");
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(twoSequenceTokenBoundSpec(MAX_SEQ)));
+        const auto padded = flydsl_sdpa::buildHeadPadGraph(fixture.context());
+        ASSERT_NE(padded, nullptr);
+        ASSERT_FALSE(padded->tables.empty());
+        EXPECT_EQ(padded->tables[0].sequence, MAX_SEQ);
+    }
+    {
+        SCOPED_TRACE("B * S = 2 * (INT32_LIMIT / 2 + 1) > INT32_LIMIT");
+        const GraphFixture fixture(
+            buildFlydslSdpaRdnaGraph(twoSequenceTokenBoundSpec(MAX_SEQ + 1)));
+        EXPECT_EQ(flydsl_sdpa::buildHeadPadGraph(fixture.context()), nullptr);
+    }
+}
+
+void expectDeclinedAndPlanThrows(const MatchContext& context)
+{
+    EXPECT_EQ(flydsl_sdpa::buildHeadPadGraph(context), nullptr);
+    const auto view = context.graph.bytes();
+    const flydsl_sdpa::HeadPadGraph unguarded(
+        std::vector<uint8_t>(view.data, view.data + view.size));
+    EXPECT_THROW(flydsl_sdpa::headPadPlan(context, unguarded, 0),
+                 hipdnn_plugin_sdk::HipdnnPluginException);
+}
+
+// headPadPlan() still throws defensively if called on an unguarded HeadPadGraph whose operand
+// exceeds the plane-thread limit.
+TEST(TestFlydslSdpaHeadPad, ThrowsWhereAnOperandIsTooLargeForTheCopy)
+{
+    constexpr int64_t SEQUENCE = int64_t{1} << 30;
+    auto spec = compactSpec(57);
+    spec.batch = 1;
+    spec.heads = 1;
+    spec.kvHeads = 1;
+    spec.seqLenQ = SEQUENCE;
+    spec.seqLenKv = 1;
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+    expectDeclinedAndPlanThrows(fixture.context());
+}
+
+TEST(TestFlydslSdpaHeadPad, DeclinesOnePastPlaneThreadBound)
+{
+    constexpr int64_t CHUNKS_PER_ROW = 8; // D=57 padded to 64 in bf16 -> 64 / 8 = 8 chunks
+    constexpr int64_t SEQUENCE = (flydsl_sdpa::INT32_LIMIT / CHUNKS_PER_ROW) + 1;
+    auto spec = compactSpec(57);
+    spec.batch = 1;
+    spec.heads = 1;
+    spec.kvHeads = 1;
+    spec.seqLenQ = SEQUENCE;
+    spec.seqLenKv = 1;
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+    EXPECT_EQ(flydsl_sdpa::buildHeadPadGraph(fixture.context()), nullptr);
+    EXPECT_TRUE(
+        recorder.hasLogContaining(HIPDNN_SEV_INFO, "flydsl_sdpa declined the graph [head pad]"));
+    EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_RDNA, fixture.context()).has_value());
+    EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_AIW, fixture.context()).has_value());
+    EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_CDNA, fixture.context()).has_value());
+}
+
+TEST(TestFlydslSdpaHeadPad, AcceptsAtExactPlaneThreadBound)
+{
+    struct Case
+    {
+        const char* label;
+        int64_t headDim;
+        int64_t seqLenQ;
+    };
+    for(const auto& c :
+        {Case{"D=7 (1 chunk/row), Sq = INT32_LIMIT", 7, flydsl_sdpa::INT32_LIMIT},
+         Case{"D=57 (8 chunks/row), Sq = INT32_LIMIT / 8", 57, flydsl_sdpa::INT32_LIMIT / 8}})
+    {
+        SCOPED_TRACE(c.label);
+        auto spec = compactSpec(c.headDim);
+        spec.batch = 1;
+        spec.heads = 1;
+        spec.kvHeads = 1;
+        spec.seqLenQ = c.seqLenQ;
+        spec.seqLenKv = 1;
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        const auto padded = flydsl_sdpa::buildHeadPadGraph(fixture.context());
+        ASSERT_NE(padded, nullptr);
+        EXPECT_NO_THROW(flydsl_sdpa::headPadPlan(fixture.context(), *padded, 0));
+    }
+}
+
+TEST(TestFlydslSdpaHeadPad, DeclinesOnElementCountOverflow)
+{
+    // Single-tensor elements/bytes int64_t overflow on Q (D=57, padded width 64).
+    for(const int64_t sequence : {int64_t{20000000}, int64_t{35000000}})
+    {
+        SCOPED_TRACE(sequence);
+        auto spec = compactSpec(57);
+        spec.batch = flydsl_sdpa::HEAD_PAD_GRID_YZ_LIMIT;
+        spec.heads = flydsl_sdpa::HEAD_PAD_GRID_YZ_LIMIT;
+        spec.kvHeads = 1;
+        spec.seqLenQ = sequence;
+        spec.seqLenKv = 1;
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        const auto recorder
+            = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+        EXPECT_EQ(flydsl_sdpa::buildHeadPadGraph(fixture.context()), nullptr);
+        EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO,
+                                              "flydsl_sdpa declined the graph [head pad]"));
+        EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_RDNA, fixture.context()).has_value());
+        EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_CDNA, fixture.context()).has_value());
+    }
+    // Cumulative size_t workspace overflow across Q + K + V when each individual tensor fits int64:
+    // B = H = 65535, S = 134217727, D = 7 (padded width 8, 2 bytes): ~9.22e18 B per tensor
+    // (< INT64_MAX), so Q + K + V exceeds SIZE_MAX (~1.84e19 B).
+    {
+        SCOPED_TRACE("cumulative workspace size_t overflow");
+        auto spec = compactSpec(7);
+        spec.batch = flydsl_sdpa::HEAD_PAD_GRID_YZ_LIMIT;
+        spec.heads = flydsl_sdpa::HEAD_PAD_GRID_YZ_LIMIT;
+        spec.kvHeads = flydsl_sdpa::HEAD_PAD_GRID_YZ_LIMIT;
+        spec.seqLenQ = 134217727;
+        spec.seqLenKv = 134217727;
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        const auto recorder
+            = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+        EXPECT_EQ(flydsl_sdpa::buildHeadPadGraph(fixture.context()), nullptr);
+        EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO,
+                                              "flydsl_sdpa declined the graph [head pad]"));
+        EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_RDNA, fixture.context()).has_value());
+        EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_CDNA, fixture.context()).has_value());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The copies launch (grid_x, heads, batch): the head count and the batch each fit a grid axis
+// on their own, and a graph with more of either in any copy is declined, whatever their product.
+// ---------------------------------------------------------------------------
+
+/// A graph of @p batch x @p heads query planes over @p kvHeads key and value heads, dense.
+SdpaGraphSpec planesSpec(int64_t batch, int64_t heads, int64_t kvHeads)
+{
+    auto spec = compactSpec(7);
+    spec.batch = batch;
+    spec.heads = heads;
+    spec.kvHeads = kvHeads;
+    spec.seqLenQ = 1;
+    spec.seqLenKv = 1;
+    return spec;
+}
+
+TEST(TestFlydslSdpaHeadPad, DeclinesAGraphWithABatchOrHeadCountPastAGridAxis)
+{
+    constexpr int64_t LIMIT = flydsl_sdpa::HEAD_PAD_GRID_YZ_LIMIT;
+    ASSERT_EQ(LIMIT, 65535);
+    {
+        SCOPED_TRACE("a batch of 65535");
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(planesSpec(LIMIT, 1, 1)));
+        EXPECT_NE(flydsl_sdpa::buildHeadPadGraph(fixture.context()), nullptr);
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_RDNA, fixture.context()).has_value());
+    }
+    {
+        SCOPED_TRACE("a batch of 65536");
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(planesSpec(LIMIT + 1, 1, 1)));
+        EXPECT_EQ(flydsl_sdpa::buildHeadPadGraph(fixture.context()), nullptr);
+        EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_RDNA, fixture.context()).has_value());
+        EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_CDNA, fixture.context()).has_value());
+    }
+    {
+        SCOPED_TRACE("65535 heads");
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(planesSpec(1, LIMIT, LIMIT)));
+        EXPECT_NE(flydsl_sdpa::buildHeadPadGraph(fixture.context()), nullptr);
+    }
+    {
+        SCOPED_TRACE("65536 query heads over one key and value head");
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(planesSpec(1, LIMIT + 1, 1)));
+        EXPECT_EQ(flydsl_sdpa::buildHeadPadGraph(fixture.context()), nullptr);
+        EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_RDNA, fixture.context()).has_value());
+        EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_CDNA, fixture.context()).has_value());
+    }
+    {
+        SCOPED_TRACE("65536 key and value heads");
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(planesSpec(1, LIMIT + 1, LIMIT + 1)));
+        EXPECT_EQ(flydsl_sdpa::buildHeadPadGraph(fixture.context()), nullptr);
+    }
+    {
+        SCOPED_TRACE("packed form 2 with the LSE copy-out, only Q, O and the LSE past the limit");
+        const auto packedPlanes = [](int64_t heads, int64_t kvHeads) {
+            auto spec = singleSequenceSpec(37);
+            spec.heads = heads;
+            spec.kvHeads = kvHeads;
+            return spec;
+        };
+        const GraphFixture accepted(buildFlydslSdpaRdnaGraph(packedPlanes(LIMIT, 5)));
+        const auto padded = flydsl_sdpa::buildHeadPadGraph(accepted.context());
+        ASSERT_NE(padded, nullptr);
+        EXPECT_EQ(padded->scratchStats, FLYDSL_SDPA_RDNA_STATS_UID);
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(packedPlanes(LIMIT + 1, 2)));
+        EXPECT_EQ(flydsl_sdpa::buildHeadPadGraph(fixture.context()), nullptr);
+        EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_RDNA, fixture.context()).has_value());
+    }
+}
+
+// More than 65535 (batch, head) planes launch when each axis fits: 1025 x 64 planes are
+// (grid_x, 64, 1025) workgroups.
+TEST(TestFlydslSdpaHeadPad, LaunchesMoreThan65535PlanesWithBatchAndHeadsOnTheirOwnAxes)
+{
+    constexpr int64_t BATCH = 1025;
+    constexpr int64_t HEADS = 64;
+    static_assert(BATCH * HEADS > flydsl_sdpa::HEAD_PAD_GRID_YZ_LIMIT);
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(planesSpec(BATCH, HEADS, HEADS)));
+    const auto context = fixture.context();
+    const auto padded = flydsl_sdpa::buildHeadPadGraph(context);
+    ASSERT_NE(padded, nullptr);
+    EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_RDNA, context).has_value());
+    const auto plan = flydsl_sdpa::headPadPlan(context, *padded, 0);
+    ASSERT_EQ(plan.inputs.size(), 3U);
+    for(const auto* operand : {plan.inputs.data(), &plan.inputs[1], &plan.inputs[2], &plan.output})
+    {
+        const auto grid = flydsl_sdpa::headPadCopyGrid(*operand, 256);
+        EXPECT_EQ(grid.x, 1) << operand->uid;
+        EXPECT_EQ(grid.y, HEADS) << operand->uid;
+        EXPECT_EQ(grid.z, BATCH) << operand->uid;
+    }
+}
+
+TEST(TestFlydslSdpaHeadPad, CopyGridIsGridXThenHeadsThenBatch)
+{
+    flydsl_sdpa::HeadPadOperand operand;
+    operand.planeThreads = 1000;
+    operand.heads = 64;
+    operand.batch = 1025;
+    const auto grid = flydsl_sdpa::headPadCopyGrid(operand, 256);
+    EXPECT_EQ(grid.x, 4);
+    EXPECT_EQ(grid.y, 64);
+    EXPECT_EQ(grid.z, 1025);
+    operand.planeThreads = 1024;
+    EXPECT_EQ(flydsl_sdpa::headPadCopyGrid(operand, 256).x, 4);
+    operand.planeThreads = 1025;
+    EXPECT_EQ(flydsl_sdpa::headPadCopyGrid(operand, 256).x, 5);
+}
+
+TEST(TestFlydslSdpaHeadPad, SaysWhyItDeclinedAGraphWithTooLargeABatch)
+{
+    const GraphFixture fixture(buildFlydslSdpaRdnaGraph(planesSpec(65536, 1, 1)));
+    const auto recorder
+        = hipdnn_test_sdk::utilities::SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+    EXPECT_EQ(flydsl_sdpa::buildHeadPadGraph(fixture.context()), nullptr);
+    EXPECT_TRUE(
+        recorder.hasLogContaining(HIPDNN_SEV_INFO, "flydsl_sdpa declined the graph [head pad]"));
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "has batch 65536 and 1 heads"));
+    EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "per-axis limit of 65535"));
+}
+
+// A grid-limit decline is remembered with the graph's bytes, and each call that declines for it
+// logs once: on a miss where the decline is found, on a hit from the remembered message, which
+// stays available when INFO logging was off at the miss. A decline for another cause leaves no
+// message to repeat.
+TEST(TestFlydslSdpaHeadPad, RepeatsACachedGridLimitDeclineOncePerCall)
+{
+    using hipdnn_test_sdk::utilities::SharedLogRecorder;
+    constexpr std::string_view DECLINE = "flydsl_sdpa declined the graph [head pad]";
+    const auto declineLogs = [&](const SharedLogRecorder& recorder) {
+        size_t count = 0;
+        for(const auto& log : recorder.getRecordedLogs())
+        {
+            count += log.severity == HIPDNN_SEV_INFO
+                     && log.message.find(DECLINE) != std::string::npos;
+        }
+        return count;
+    };
+    const GraphFixture elsewhere(buildFlydslSdpaRdnaGraph(compactSpec(37)));
+    const GraphFixture declined(buildFlydslSdpaRdnaGraph(planesSpec(65536, 1, 1)));
+    const GraphFixture declinedByHeads(buildFlydslSdpaRdnaGraph(planesSpec(1, 65536, 1)));
+    auto unreadable = compactSpec(37);
+    unreadable.queryHeadDimStride = 2;
+    const GraphFixture declinedElsewhere(buildFlydslSdpaRdnaGraph(unreadable));
+    ASSERT_NE(declined.context().graph.bytes().data, nullptr);
+
+    // A different graph first, so the declined one is a miss.
+    ASSERT_NE(flydsl_sdpa::headPadGraph(elsewhere.context()), nullptr);
+    {
+        const auto recorder = SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_OFF);
+        EXPECT_EQ(flydsl_sdpa::headPadGraph(declined.context()), nullptr);
+        EXPECT_EQ(declineLogs(recorder), 0U);
+    }
+
+    // INFO logging on from the second call: every call logs the reason once.
+    auto recorder = SharedLogRecorder::withOverrideLevel(HIPDNN_SEV_INFO);
+    for(int call = 0; call < 3; ++call)
+    {
+        recorder.clearLogs();
+        EXPECT_EQ(flydsl_sdpa::headPadGraph(declined.context()), nullptr) << call;
+        EXPECT_EQ(declineLogs(recorder), 1U) << call;
+    }
+
+    // A miss logs once, in the build, and its repeats once each.
+    for(int call = 0; call < 3; ++call)
+    {
+        recorder.clearLogs();
+        EXPECT_EQ(flydsl_sdpa::headPadGraph(declinedByHeads.context()), nullptr) << call;
+        EXPECT_EQ(declineLogs(recorder), 1U) << call;
+        EXPECT_TRUE(recorder.hasLogContaining(HIPDNN_SEV_INFO, "and 65536 heads")) << call;
+    }
+
+    // A decline with no grid-limit message leaves none of the previous graph's to repeat.
+    for(int call = 0; call < 3; ++call)
+    {
+        recorder.clearLogs();
+        EXPECT_EQ(flydsl_sdpa::headPadGraph(declinedElsewhere.context()), nullptr) << call;
+        EXPECT_EQ(declineLogs(recorder), 0U) << call;
+    }
+
+    // A served graph is remembered too, silently.
+    for(int call = 0; call < 2; ++call)
+    {
+        recorder.clearLogs();
+        EXPECT_NE(flydsl_sdpa::headPadGraph(elsewhere.context()), nullptr) << call;
+        EXPECT_EQ(declineLogs(recorder), 0U) << call;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Packed LSE layouts and strides the copy reads through Q's table: head-major `(H, T)` and
+// token-major, a batch stride that is never read, a positive sequence stride even for one row.
+// ---------------------------------------------------------------------------
+
+TEST(TestFlydslSdpaHeadPad, CopiesAnLseTheEnginesWouldDeclineOnItsOwnTableThroughQsTable)
+{
+    {
+        SCOPED_TRACE("head-major [B, H, S]");
+        auto spec = rebaseSpec(4, true);
+        spec.statsSequenceMajor = false;
+        expectLseCopiedOut(spec);
+    }
+    {
+        SCOPED_TRACE("batches overlapping");
+        auto spec = rebaseSpec(4, true);
+        spec.statsBatchStride = 100; // a batch's 148 elements start every 100
+        expectLseCopiedOut(spec);
+    }
+    {
+        SCOPED_TRACE("batch stride zero");
+        auto spec = rebaseSpec(4, true);
+        spec.statsBatchStride = 0;
+        expectLseCopiedOut(spec);
+    }
+}
+
+// The `(H, T)` layout: a head's tokens run at sequence stride 1, a head's row T tokens apart
+// (T the packed token count, not a batch's rows), the batch stride a dummy.
+TEST(TestFlydslSdpaHeadPad, CopiesAHeadMajorTokenLseOutWithItsOwnStrides)
+{
+    constexpr int64_t TOKENS = 64;
+    constexpr int64_t HEADS = 4;
+    const GraphFixture fixture(withTensorEdit(
+        rebaseSpec(HEADS, true), FLYDSL_SDPA_RDNA_STATS_UID, [](TensorAttributesT& tensor) {
+            tensor.strides = {0, TOKENS, 1, 1};
+            tensor.ragged_offset_multiplier = 1;
+        }));
+    expectLseCopiedOut(fixture);
+    const auto context = fixture.context();
+    const auto padded = flydsl_sdpa::buildHeadPadGraph(context);
+    ASSERT_NE(padded, nullptr);
+    const auto plan = flydsl_sdpa::headPadPlan(context, *padded, 0);
+    ASSERT_TRUE(plan.stats.has_value());
+    // The copy-out's destination strides are the graph's own, in units; its source the
+    // scratch, token-major.
+    EXPECT_EQ(plan.stats->strideBatch, 0);
+    EXPECT_EQ(plan.stats->strideHead, TOKENS * 2);
+    EXPECT_EQ(plan.stats->strideSequence, 2);
+    EXPECT_EQ(plan.stats->padded.head, 2);
+    EXPECT_EQ(plan.stats->padded.sequence, 2 * HEADS);
+}
+
+// A packed LSE of one row still has to say where its token is: a sequence stride of zero or
+// below would put every sequence's row on one address.
+TEST(TestFlydslSdpaHeadPad, DeclinesAnLseWithOneRowAndANonPositiveSequenceStride)
+{
+    auto spec = singleSequenceSpec(1);
+    spec.packedStats = true;
+    const auto copyable = [&](int64_t sequenceStride) {
+        const GraphFixture fixture(withTensorEdit(
+            spec, FLYDSL_SDPA_RDNA_STATS_UID, [sequenceStride](TensorAttributesT& tensor) {
+                tensor.strides = {1, 1, sequenceStride, 1};
+                tensor.ragged_offset_multiplier = sequenceStride;
+            }));
+        const auto context = fixture.context();
+        return flydsl_sdpa::headPadStatsCopyable(tensorOf(context, FLYDSL_SDPA_RDNA_STATS_UID),
+                                                 tensorOf(context, FLYDSL_SDPA_RDNA_Q_UID));
+    };
+    EXPECT_TRUE(copyable(1));
+    EXPECT_TRUE(copyable(4));
+    EXPECT_FALSE(copyable(0));
+    EXPECT_FALSE(copyable(-1));
+}
+
+// ---------------------------------------------------------------------------
+// A packed operand's batch stride is never read: its sequences start at their table entries.
+// ---------------------------------------------------------------------------
+
+TEST(TestFlydslSdpaHeadPad, IgnoresThePackedBatchStrideOfEveryOperandAndTheLse)
+{
+    const auto operandOf = [](const flydsl_sdpa::HeadPadPlan& plan, int64_t uid) {
+        std::vector<const flydsl_sdpa::HeadPadOperand*> all;
+        all.reserve(plan.inputs.size() + 2);
+        for(const auto& input : plan.inputs)
+        {
+            all.push_back(&input);
+        }
+        all.push_back(&plan.output);
+        if(plan.stats.has_value())
+        {
+            all.push_back(&*plan.stats);
+        }
+        for(const auto* operand : all)
+        {
+            if(operand->uid == uid)
+            {
+                return operand;
+            }
+        }
+        return static_cast<const flydsl_sdpa::HeadPadOperand*>(nullptr);
+    };
+    for(const int64_t batchStride : {int64_t{0}, int64_t{-5}, std::numeric_limits<int64_t>::max()})
+    {
+        for(const int64_t uid : {FLYDSL_SDPA_RDNA_Q_UID,
+                                 FLYDSL_SDPA_RDNA_K_UID,
+                                 FLYDSL_SDPA_RDNA_V_UID,
+                                 FLYDSL_SDPA_RDNA_O_UID,
+                                 FLYDSL_SDPA_RDNA_STATS_UID})
+        {
+            SCOPED_TRACE("tensor " + std::to_string(uid) + ", batch stride "
+                         + std::to_string(batchStride));
+            const GraphFixture fixture(
+                withTensorEdit(rebaseSpec(4, true), uid, [batchStride](TensorAttributesT& tensor) {
+                    tensor.strides.at(0) = batchStride;
+                }));
+            const auto context = fixture.context();
+            const auto padded = flydsl_sdpa::buildHeadPadGraph(context);
+            ASSERT_NE(padded, nullptr);
+            const auto plan = flydsl_sdpa::headPadPlan(context, *padded, 0);
+            const auto* operand = operandOf(plan, uid);
+            ASSERT_NE(operand, nullptr);
+            EXPECT_EQ(operand->strideBatch, 0);
+            EXPECT_GT(operand->strideSequence, 0);
+        }
+    }
+}
+
+// A dense operand's batch stride is read, so a zero or negative one is still declined.
+TEST(TestFlydslSdpaHeadPad, DeclinesADenseOperandWithANonPositiveBatchStride)
+{
+    for(const int64_t batchStride : {int64_t{0}, int64_t{-5}})
+    {
+        SCOPED_TRACE(batchStride);
+        const GraphFixture fixture(
+            withTensorEdit(compactSpec(37), FLYDSL_SDPA_RDNA_Q_UID, [batchStride](auto& tensor) {
+                tensor.strides.at(0) = batchStride;
+            }));
+        EXPECT_EQ(flydsl_sdpa::buildHeadPadGraph(fixture.context()), nullptr);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Output uids that alias an input, a table or each other would have the launch write what it
+// reads or what another output holds.
+// ---------------------------------------------------------------------------
+
+TEST(TestFlydslSdpaHeadPad, DeclinesAnOutputUidThatAliasesAnInputATableOrAnotherOutput)
+{
+    const auto spec = rebaseSpec(4, true);
+    {
+        SCOPED_TRACE("control: distinct uids");
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        EXPECT_NE(flydsl_sdpa::buildHeadPadGraph(fixture.context()), nullptr);
+    }
+    const std::vector<std::pair<const char*, std::function<void(SdpaAttributesT&)>>> aliased{
+        {"LSE aliases O", [](SdpaAttributesT& a) { a.stats_tensor_uid = a.o_tensor_uid; }},
+        {"LSE aliases V", [](SdpaAttributesT& a) { a.stats_tensor_uid = a.v_tensor_uid; }},
+        {"O aliases Q", [](SdpaAttributesT& a) { a.o_tensor_uid = a.q_tensor_uid; }},
+        {"LSE aliases Q's table",
+         [](SdpaAttributesT& a) { a.stats_tensor_uid = FLYDSL_SDPA_RDNA_RAGGED_OFFSET_Q_UID; }},
+        {"O aliases K's table",
+         [](SdpaAttributesT& a) { a.o_tensor_uid = FLYDSL_SDPA_RDNA_RAGGED_OFFSET_KV_UID; }},
+        {"O aliases seq_len_q",
+         [](SdpaAttributesT& a) { a.o_tensor_uid = *a.seq_len_q_tensor_uid; }}};
+    for(const auto& [name, edit] : aliased)
+    {
+        SCOPED_TRACE(name);
+        const GraphFixture fixture(withSdpaEdit(spec, edit));
+        EXPECT_EQ(flydsl_sdpa::buildHeadPadGraph(fixture.context()), nullptr);
+        EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_RDNA, fixture.context()).has_value());
+        EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_CDNA, fixture.context()).has_value());
+    }
+}
+
+// The kernels only read their inputs, so inputs may share a tensor.
+TEST(TestFlydslSdpaHeadPad, StillPadsAGraphWhoseKeyAndValueAreOneTensor)
+{
+    const GraphFixture fixture(
+        withSdpaEdit(compactSpec(37), [](SdpaAttributesT& a) { a.k_tensor_uid = a.v_tensor_uid; }));
+    EXPECT_NE(flydsl_sdpa::buildHeadPadGraph(fixture.context()), nullptr);
+}
+
+// ---------------------------------------------------------------------------
+// The grid has one thread per 8-unit chunk of a row, as the kernel indexes it, and a padded row
+// of units past int32 less the chunk's rounding is no copy the kernel can address.
+// ---------------------------------------------------------------------------
+
+TEST(TestFlydslSdpaHeadPad, SizesTheGridToOneThreadPerEightUnitChunk)
+{
+    auto spec = compactSpec(61);
+    spec.seqLenQ = 4096;
+    spec.seqLenKv = 4096;
+    {
+        SCOPED_TRACE("f16: 61 columns padded to 64");
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        const auto padded = flydsl_sdpa::buildHeadPadGraph(fixture.context());
+        ASSERT_NE(padded, nullptr);
+        const auto plan = flydsl_sdpa::headPadPlan(fixture.context(), *padded, 0);
+        EXPECT_EQ(plan.inputs[0].planeThreads, int64_t{4096} * 8);
+        EXPECT_EQ(flydsl_sdpa::headPadCopyGrid(plan.inputs[0], 256).x, 128);
+        // O's copy back: 61 units are 8 chunks a row.
+        EXPECT_EQ(plan.output.planeThreads, int64_t{4096} * 8);
+        EXPECT_EQ(flydsl_sdpa::headPadCopyGrid(plan.output, 256).x, 128);
+    }
+    {
+        SCOPED_TRACE("f32: 122 units padded to 128");
+        spec.dataType = DataType::FLOAT;
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        const auto padded = flydsl_sdpa::buildHeadPadGraph(fixture.context());
+        ASSERT_NE(padded, nullptr);
+        const auto plan = flydsl_sdpa::headPadPlan(fixture.context(), *padded, 0);
+        EXPECT_EQ(plan.inputs[0].planeThreads, int64_t{4096} * 16);
+        EXPECT_EQ(plan.output.planeThreads, int64_t{4096} * 16);
+    }
+    {
+        SCOPED_TRACE("a one-row copy of a few units is one chunk");
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(planesSpec(2, 4, 4)));
+        const auto padded = flydsl_sdpa::buildHeadPadGraph(fixture.context());
+        ASSERT_NE(padded, nullptr);
+        const auto plan = flydsl_sdpa::headPadPlan(fixture.context(), *padded, 0);
+        EXPECT_EQ(plan.inputs[0].planeThreads, 1);
+        EXPECT_EQ(plan.output.planeThreads, 1);
+    }
+}
+
+TEST(TestFlydslSdpaHeadPad, ThrowsWherePaddedUnitsPassWhatTheKernelsChunkCountHolds)
+{
+    constexpr int64_t LIMIT = flydsl_sdpa::INT32_LIMIT - (flydsl_sdpa::HEAD_PAD_CHUNK - 1);
+    // The widest padded row, 2^31 - 8 units, is the largest multiple of 8 the kernel's int32
+    // chunk arithmetic addresses; its head dims run from LIMIT - 7 up.
+    constexpr int64_t LARGEST_HEAD_DIM = LIMIT - 7;
+    {
+        SCOPED_TRACE("padded units at the limit");
+        auto spec = compactSpec(LARGEST_HEAD_DIM);
+        spec.seqLenQ = 1;
+        spec.seqLenKv = 1;
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        const auto padded = flydsl_sdpa::buildHeadPadGraph(fixture.context());
+        ASSERT_NE(padded, nullptr);
+        const auto plan = flydsl_sdpa::headPadPlan(fixture.context(), *padded, 0);
+        EXPECT_EQ(plan.inputs[0].paddedUnits, LIMIT);
+    }
+    {
+        SCOPED_TRACE("padded units past the limit");
+        auto spec = compactSpec(LIMIT + 1);
+        spec.seqLenQ = 1;
+        spec.seqLenKv = 1;
+        const GraphFixture fixture(buildFlydslSdpaRdnaGraph(spec));
+        expectDeclinedAndPlanThrows(fixture.context());
+    }
+}
+
+// Synthetic compact-table uids are allocated lazily (only when a side is rebased) from the
+// non-negative integers absent from the graph, so a tensor at INT64_MAX never overflows or
+// forces a decline on either dense or rebased graphs.
+TEST(TestFlydslSdpaHeadPad, AllocatesUnusedCompactTableUidsWhenGraphUsesMaxInt64)
+{
+    constexpr int64_t MAX_UID = std::numeric_limits<int64_t>::max();
+    const auto remapUids = [](const SdpaGraphSpec& spec,
+                              const std::vector<std::pair<int64_t, int64_t>>& remaps) {
+        const auto built = buildFlydslSdpaRdnaGraph(spec);
+        const std::unique_ptr<hipdnn_flatbuffers_sdk::data_objects::GraphT> unpacked(
+            hipdnn_flatbuffers_sdk::data_objects::GetGraph(built.GetBufferPointer())->UnPack());
+        auto* sdpa = unpacked->nodes.front()->attributes.AsSdpaAttributes();
+        for(const auto& [from, to] : remaps)
+        {
+            for(auto& tensor : unpacked->tensors)
+            {
+                if(tensor != nullptr && tensor->uid == from)
+                {
+                    tensor->uid = to;
+                }
+            }
+            if(sdpa->q_tensor_uid == from)
+            {
+                sdpa->q_tensor_uid = to;
+            }
+            if(sdpa->k_tensor_uid == from)
+            {
+                sdpa->k_tensor_uid = to;
+            }
+        }
+        flatbuffers::FlatBufferBuilder builder;
+        builder.Finish(hipdnn_flatbuffers_sdk::data_objects::Graph::Pack(builder, unpacked.get()));
+        return builder;
+    };
+    {
+        SCOPED_TRACE("dense graph with Q at INT64_MAX allocates no compact table");
+        const GraphFixture fixture(remapUids(compactSpec(37), {{FLYDSL_SDPA_RDNA_Q_UID, MAX_UID}}));
+        const auto padded = flydsl_sdpa::buildHeadPadGraph(fixture.context());
+        ASSERT_NE(padded, nullptr);
+        EXPECT_TRUE(padded->tables.empty());
+        EXPECT_NO_THROW(static_cast<void>(flydsl_sdpa::headPadPlan(fixture.context(), *padded, 0)));
+    }
+    {
+        SCOPED_TRACE("rebased graph with Q at INT64_MAX and K at INT64_MAX - 1 gets two free uids");
+        const GraphFixture fixture(
+            remapUids(rebaseSpec(4, true),
+                      {{FLYDSL_SDPA_RDNA_Q_UID, MAX_UID}, {FLYDSL_SDPA_RDNA_K_UID, MAX_UID - 1}}));
+        const auto context = fixture.context();
+        const auto padded = flydsl_sdpa::buildHeadPadGraph(context);
+        ASSERT_NE(padded, nullptr);
+        ASSERT_EQ(padded->tables.size(), 2U);
+        EXPECT_NE(padded->tables[0].uid, padded->tables[1].uid);
+        for(const auto& table : padded->tables)
+        {
+            EXPECT_GE(table.uid, 0);
+            EXPECT_EQ(context.graph.getTensorMap().count(table.uid), 0U) << table.uid;
+        }
+        EXPECT_NO_THROW(static_cast<void>(flydsl_sdpa::headPadPlan(context, *padded, 0)));
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_CDNA, context).has_value());
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_RDNA, context).has_value());
+    }
+    {
+        SCOPED_TRACE("rebased graph with max uid INT64_MAX - 1 uses INT64_MAX then falls back");
+        const GraphFixture fixture(
+            remapUids(rebaseSpec(4, true), {{FLYDSL_SDPA_RDNA_Q_UID, MAX_UID - 1}}));
+        const auto context = fixture.context();
+        const auto padded = flydsl_sdpa::buildHeadPadGraph(context);
+        ASSERT_NE(padded, nullptr);
+        ASSERT_EQ(padded->tables.size(), 2U);
+        EXPECT_EQ(padded->tables[0].uid, MAX_UID);
+        EXPECT_GE(padded->tables[1].uid, 0);
+        EXPECT_LT(padded->tables[1].uid, MAX_UID);
+        EXPECT_EQ(context.graph.getTensorMap().count(padded->tables[1].uid), 0U);
+        EXPECT_NO_THROW(static_cast<void>(flydsl_sdpa::headPadPlan(context, *padded, 0)));
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_CDNA, context).has_value());
+        EXPECT_TRUE(matchesGraph(FLYDSL_SDPA_RDNA, context).has_value());
+    }
+}
+
+// Strides scaled into 16-bit copy units in headPadPlan() must not overflow signed int64 on
+// either FP32 operands (units == 2) or rebased packed LSEs (HEAD_PAD_STATS_UNITS == 2).
+TEST(TestFlydslSdpaHeadPad, DeclinesStridesThatOverflowUnitScaling)
+{
+    constexpr int64_t MAX_I64 = std::numeric_limits<int64_t>::max();
+    {
+        SCOPED_TRACE("FP32 packed single-token Q with sequence stride INT64_MAX");
+        auto spec = singleSequenceSpec(1);
+        spec.dataType = DataType::FLOAT;
+        const GraphFixture fixture(
+            withTensorEdit(spec, FLYDSL_SDPA_RDNA_Q_UID, [](TensorAttributesT& tensor) {
+                tensor.dims = {1, 1, 1, 7};
+                tensor.strides = {0, 0, MAX_I64, 1};
+                tensor.ragged_offset_multiplier = MAX_I64;
+            }));
+        const auto context = fixture.context();
+        EXPECT_FALSE(flydsl_sdpa::headPadCopyable(tensorOf(context, FLYDSL_SDPA_RDNA_Q_UID)));
+        EXPECT_EQ(flydsl_sdpa::buildHeadPadGraph(context), nullptr);
+    }
+    {
+        SCOPED_TRACE("FP32 dense Q with batch stride INT64_MAX");
+        auto spec = compactSpec(7);
+        spec.dataType = DataType::FLOAT;
+        spec.batch = 2;
+        spec.heads = 1;
+        spec.seqLenQ = 1;
+        spec.seqLenKv = 1;
+        const GraphFixture fixture(
+            withTensorEdit(spec, FLYDSL_SDPA_RDNA_Q_UID, [](TensorAttributesT& tensor) {
+                tensor.strides = {MAX_I64, 1, 1, 1};
+            }));
+        const auto context = fixture.context();
+        EXPECT_FALSE(flydsl_sdpa::headPadCopyable(tensorOf(context, FLYDSL_SDPA_RDNA_Q_UID)));
+        EXPECT_EQ(flydsl_sdpa::buildHeadPadGraph(context), nullptr);
+    }
+    {
+        SCOPED_TRACE("rebased packed single-token LSE with sequence stride INT64_MAX");
+        auto spec = singleSequenceSpec(1);
+        spec.packedStats = true;
+        const GraphFixture fixture(
+            withTensorEdit(spec, FLYDSL_SDPA_RDNA_STATS_UID, [](TensorAttributesT& tensor) {
+                tensor.strides = {0, 0, MAX_I64, 1};
+                tensor.ragged_offset_multiplier = MAX_I64;
+            }));
+        const auto context = fixture.context();
+        EXPECT_FALSE(
+            flydsl_sdpa::headPadStatsCopyable(tensorOf(context, FLYDSL_SDPA_RDNA_STATS_UID),
+                                              tensorOf(context, FLYDSL_SDPA_RDNA_Q_UID)));
+        const auto padded = flydsl_sdpa::buildHeadPadGraph(context);
+        ASSERT_NE(padded, nullptr);
+        EXPECT_EQ(padded->scratchStats, flydsl_sdpa::NO_SEQ_LEN);
+        EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_CDNA, context).has_value());
+        EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_RDNA, context).has_value());
+    }
+    {
+        SCOPED_TRACE("rebased packed multi-head LSE with head stride INT64_MAX / 2 + 1");
+        const GraphFixture fixture(withTensorEdit(
+            rebaseSpec(2, true), FLYDSL_SDPA_RDNA_STATS_UID, [](TensorAttributesT& tensor) {
+                tensor.strides = {0, MAX_I64 / 2 + 1, 1, 1};
+                tensor.ragged_offset_multiplier = 1;
+            }));
+        const auto context = fixture.context();
+        EXPECT_FALSE(
+            flydsl_sdpa::headPadStatsCopyable(tensorOf(context, FLYDSL_SDPA_RDNA_STATS_UID),
+                                              tensorOf(context, FLYDSL_SDPA_RDNA_Q_UID)));
+        EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_CDNA, context).has_value());
+        EXPECT_FALSE(matchesGraph(FLYDSL_SDPA_RDNA, context).has_value());
+    }
 }
 
 } // namespace

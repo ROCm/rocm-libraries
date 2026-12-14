@@ -47,7 +47,7 @@ lives with them. `pooling.py` is a platform instance documented in `instances/sm
 
 | File | Spec | Doc |
 |-----------------------------------|-------------------------------------------------------------------|------------------------------|
-| `conv_implicit_gemm.py` | `ConvProblem`, `ImplicitGemmConvSpec` (incl. split-K forward: `split_k`, `split_k_cluster`) | `library/kernels/conv/docs/convolution.md` |
+| `conv_implicit_gemm.py` | `ConvProblem`, `ImplicitGemmConvSpec` (incl. split-K forward: `split_k`, `split_k_cluster`; the register-prefetch K loop `prefetch_global_regs`) | `library/kernels/conv/docs/convolution.md` |
 | `conv_fwd_split_k_reduce.py` | `FwdSplitKReduceSpec` (split-K forward Stage 2) | `library/kernels/conv/docs/convolution.md` |
 | `conv_implicit_gemm_dgrad.py` | `DgradConvSpec` (backward data; tilde and stride-1 binaries, `tap_outer_k`, `dy_halo`) | `library/kernels/conv/docs/convolution.md`, [`README_conv_implicit_gemm_dgrad.md`](../../../library/kernels/common/README_conv_implicit_gemm_dgrad.md) |
 | `conv_direct_grouped.py` | `DirectConvProblem`, `DirectConv16cSpec`, `DirectConv4cSpec` (incl. 4c dgrad), `DirectConvSpec` (incl. fused-weight dgrad), `DirectDepthwiseDgradWindowedSpec`, `DirectDepthwiseDgradStreamSpec` (incl. channel-packed `cpl`), `DirectDepthwiseTiledSpec` (incl. the rotated-filter `dgrad` mode), `DirectConvWgradSpec` (incl. the gfx1250 image-per-block and small-C wgrad), `DirectDepthwiseWgradSpec` (VALU depthwise wgrad, cached for the wave32 targets) | `library/kernels/conv/docs/convolution.md`, [`README_conv_direct_grouped.md`](../../../library/kernels/common/README_conv_direct_grouped.md) |
@@ -129,7 +129,7 @@ row above is a separate, older scalar backward.
 | `common/attention_bwd_dq.py` | `AttnBwdDqSpec`, `build_attn_bwd_dq` (split dQ kernel) | `instances/attention_bwd.md` |
 | `common/attention_bwd_aux.py` | `AttnBwdAuxSpec`, `build_attn_bwd_prep`, `build_attn_bwd_convert`, `build_attn_bwd_reduce`, `build_attn_bwd_page_zero`, `build_attn_bwd_page_convert` | `instances/attention_bwd.md` |
 | `common/attention_bwd_plan.py` | `AttnBwdRequest`, `attn_bwd_support`, `attn_bwd_plan`, `attn_bwd_declaration`, `AttnBwdPolicy` | `instances/attention_bwd.md` |
-| `common/attention_bwd_run.py`, `attention_bwd_cache.py`, `attention_bwd_comgr.py` | launch glue, the on-disk code-object cache, the torch-free production comgr pin | `instances/attention_bwd.md` |
+| `common/attention_bwd_run.py`, `attention_bwd_cache.py`, `attention_bwd_comgr.py` | launch glue, the on-disk code-object cache, the process-tree comgr cache directory | `instances/attention_bwd.md` |
 | `common/attention_dense_bwd_spec.py`, `attention_dense_bwd_plan.py`, `attention_dense_bwd_dq.py`; `gfx942/attention_dense_bwd.py`, `gfx950/attention_dense_bwd.py` | `AttentionDenseBwdSpec`, `ArchAttentionDenseBwdSpec` (bound per target by `Gfx942AttentionDenseBwdSpec`, `Gfx950AttentionDenseBwdSpec`), `build_attention_dense_bwd`, `AttentionDenseBwdDqSpec`, `attn_dense_bwd_plan` (dense family) | `instances/attention_bwd.md` (8.2) |
 | `common/attention_bwd_unified.py`, `attention_bwd_unified_plan.py`, `attention_bwd_unified_run.py` | `AttnBwdUnifiedSpec`, `build_attn_bwd_unified_main`, `AttnBwdUnifiedRequest`, `attn_bwd_unified_support`, `attn_bwd_unified_plan` (paged KV) | `instances/attention_bwd_unified.md` |
 | `common/_attention_bwd_*.py`, `_attention_dense_bwd_shell.py`, `_lse_store.py` | family glue (tile step, LDS planner, rings, schedules, addressing, sinks, refusals); the forward LSE store | `instances/attention_bwd.md` (0.2) |
@@ -181,6 +181,7 @@ the natural grid starves, and costs redundant tile reads once it does not.
 | `reduce.py` | `Reduce2DSpec`, `ReduceOp` | `instances/small_ops.md` |
 | `layernorm2d.py` | `LayerNorm2DSpec` | `instances/small_ops.md` |
 | `rmsnorm2d.py` | `RMSNorm2DSpec` | `instances/small_ops.md` |
+| `batchnorm2d.py` | `BatchNorm2DSpec` | `instances/small_ops.md` |
 | `transpose.py` | `Transpose2DSpec` | `instances/small_ops.md` |
 
 ## MoE Family
@@ -207,6 +208,7 @@ Elementwise binary: (A, B, C, N)
 Reduce2D: (X, Y, M, N)
 LayerNorm2D: (X, Gamma, Beta, Y[, mean, invstd], M, N, eps)
 RMSNorm2D: (X, Gamma, Y[, inv_rms], M, N, eps)
+BatchNorm2D: (X, Gamma, Beta, Y, RunningMean, RunningVar[, mean, invstd], N, C, H, W, eps, momentum)
 Transpose2D: (X, Y, M, N)
 ```
 
@@ -245,6 +247,7 @@ From `helpers/README.md`:
 | elementwise | yes | - | - | yes | - | yes | - | - |
 | layernorm2d | yes | - | yes | yes | yes | yes | - | - |
 | rmsnorm2d | yes | - | yes | yes | yes | yes | - | - |
+| batchnorm2d | yes | - | yes | yes | yes | yes | - | - |
 | reduce | yes | - | yes | yes | yes | yes | - | - |
 | transpose | yes | - | - | yes | - | yes | - | - |
 | gemm_universal | yes | partial (view strides) | - | - | - | yes | - | `MfmaAtom`, `WarpGrid`, `LdsLayout`, `CoalescedTileLoader`, `AsyncTileLoader`, `CShuffleEpilogue`, `DirectEpilogue`, `SchedulePolicy`, `SoftwarePipeline` |

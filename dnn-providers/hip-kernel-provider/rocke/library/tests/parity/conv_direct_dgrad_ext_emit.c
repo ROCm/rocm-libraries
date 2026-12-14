@@ -20,19 +20,24 @@
  * Indices 45..49: the Toeplitz MFMA form with fwd (the rotated filter; 48,
  * fwd without mfma, both reject; 49, a 9x9 depthwise filter) -- mirrors
  * _WIN_FWD_CFGS.
- * Indices 50..58: its grouped forward form (cpg = kpg = 8 / 16 / 32; 52
- * without fwd and 55, a block narrower than a group, both reject) and the
+ * Indices 50..58: its grouped forward form (cpg = kpg = 8 / 16 / 32; 52 the
+ * grouped dgrad without fwd; 55, a block narrower than a group, both reject) and the
  * forward form at stride 2 (56..58; 58, an odd block_h, both reject). Indices
  * 59..61: the non-power-of-two group sizes cpg 24 and cpg 56 (stride 1) and
  * cpg 64 (stride 2) -- mirrors _WIN_G8_CFGS.
  * Indices 62..72: the Toeplitz WMMA form (mfma at wave_size 32, gfx1250);
  * 68..70 and 72 (fwd at stride 2, a wave64 mode) both reject, 71 is the
  * depthwise fwd at stride 1 -- mirrors _WMMA_WIN_CFGS.
+ * Indices 73..88: the fp32-storage configs -- mirrors _F32_CFG_BASE.
+ * Indices 89..112: the later windowed knobs (grouped and stride-2 dgrad, cpg
+ * 2 / 4 packing, dense, lds_swz, xcd_tiles); 105..112 both reject -- mirrors
+ * _WIN_EXT_CFGS.
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "parity_stdio.h"
 #include "rocke/instance_conv_direct_grouped.h"
 #include "rocke/ir.h"
 #include "rocke/ir_serialize.h"
@@ -345,8 +350,8 @@ static int
 
 /* The grouped forward form (cpg = kpg = 8, G counts groups), emitted as
  * WIN_G8_CFG_BASE + idx (mirrors _WIN_G8_CFGS); WIN_G8_FWD / WIN_G8_CPG /
- * WIN_G8_STRIDE hold each config's fwd, cpg and out_stride. 52 (no fwd) both
- * reject. 59..61: cpg 24 and cpg 56 (not powers of two, stride 1) and cpg 64
+ * WIN_G8_STRIDE hold each config's fwd, cpg and out_stride. 52 (no fwd) is
+ * the grouped dgrad. 59..61: cpg 24 and cpg 56 (not powers of two, stride 1) and cpg 64
  * (the DW_WIN_MAX_GROUP_CH cap, stride 2). */
 #define WIN_G8_CFG_BASE 50
 static const win_cfg_t WIN_G8_CFGS[] = {
@@ -452,8 +457,87 @@ static int make_f32_cfg(int idx,
     return 0;
 }
 
+/* The windowed knobs added after the grouped forward form, emitted as
+ * WIN_EXT_CFG_BASE + idx (mirrors _WIN_EXT_CFGS), after the fp32-storage ones:
+ * the grouped dgrad, the cpg 2 / 4 forward packing, the dense form, lds_swz,
+ * xcd_tiles, 16-wave blocks and the stride-2 dgrad; 105..112 both reject. */
+#define WIN_EXT_CFG_BASE 89
+typedef struct win_ext_cfg
+{
+    int N, H, W, G, cpg, stride, KH, KW, PAD;
+    const char* dtype;
+    const char* arch;
+    int block_w, block_waves, block_h, mfma, w_fold, prefetch_rows, wave_size, fwd, out_stride;
+    int dense, lds_swz, xcd_tiles;
+} win_ext_cfg_t;
+/* clang-format off */
+static const win_ext_cfg_t WIN_EXT_CFGS[] = {
+    {2, 13, 21, 6, 8, 1, 3, 3, 1, "fp16", "gfx950", 8, 4, 8, 1, 2, 2, 64, 0, 1, 0, 0, 0},
+    {2, 11, 13, 5, 16, 1, 5, 5, 2, "bf16", "gfx950", 8, 8, 6, 1, 1, 1, 64, 0, 1, 0, 0, 0},
+    {3, 12, 17, 4, 32, 1, 3, 3, 1, "fp16", "gfx950", 8, 8, 6, 1, 2, 2, 64, 0, 1, 0, 1, 1},
+    {2, 12, 14, 16, 2, 1, 3, 3, 1, "fp16", "gfx950", 8, 4, 8, 1, 2, 2, 64, 1, 1, 0, 0, 0},
+    {2, 12, 14, 10, 4, 1, 3, 3, 1, "bf16", "gfx950", 8, 2, 8, 1, 1, 2, 64, 1, 2, 0, 0, 0},
+    {2, 9, 19, 3, 32, 1, 3, 3, 1, "fp16", "gfx950", 8, 4, 4, 1, 1, 2, 64, 1, 1, 1, 0, 0},
+    {3, 10, 11, 2, 64, 1, 3, 3, 1, "bf16", "gfx950", 8, 4, 6, 1, 2, 1, 64, 0, 1, 1, 0, 0},
+    {2, 9, 19, 3, 32, 1, 3, 3, 1, "bf16", "gfx950", 8, 4, 4, 1, 2, 2, 64, 1, 1, 1, 1, 1},
+    {2, 15, 30, 64, 1, 1, 7, 7, 3, "bf16", "gfx950", 8, 8, 14, 1, 2, 2, 64, 0, 1, 0, 1, 1},
+    {5, 13, 9, 128, 1, 1, 7, 7, 3, "fp16", "gfx950", 8, 16, 10, 1, 4, 2, 64, 0, 1, 0, 1, 0},
+    {2, 14, 14, 64, 1, 1, 3, 3, 1, "fp16", "gfx950", 8, 8, 8, 1, 1, 2, 64, 1, 2, 0, 1, 0},
+    {2, 13, 37, 40, 1, 1, 5, 5, 2, "bf16", "gfx950", 8, 8, 12, 1, 1, 3, 64, 0, 1, 0, 0, 1},
+    {2, 20, 22, 128, 1, 1, 3, 3, 1, "bf16", "gfx950", 8, 16, 10, 1, 1, 2, 64, 0, 1, 0, 0, 0},
+    {2, 15, 17, 32, 1, 2, 3, 3, 1, "fp16", "gfx950", 8, 4, 8, 1, 2, 2, 64, 0, 1, 0, 0, 0},
+    {2, 14, 13, 4, 8, 2, 5, 5, 2, "bf16", "gfx950", 8, 4, 6, 1, 1, 2, 64, 0, 1, 0, 1, 0},
+    {2, 12, 14, 2, 32, 2, 3, 3, 1, "fp16", "gfx950", 8, 4, 4, 1, 2, 2, 64, 0, 1, 1, 0, 0},
+    {2, 15, 17, 32, 1, 2, 3, 3, 1, "fp16", "gfx950", 8, 4, 7, 1, 2, 2, 64, 0, 1, 0, 0, 0},
+    {2, 15, 17, 32, 1, 2, 3, 3, 1, "fp16", "gfx950", 8, 4, 8, 1, 2, 2, 64, 1, 1, 0, 0, 0},
+    {2, 12, 14, 16, 2, 1, 3, 3, 1, "fp16", "gfx950", 8, 4, 8, 1, 2, 2, 64, 0, 1, 0, 0, 0},
+    {2, 13, 21, 4, 16, 1, 3, 3, 1, "fp16", "gfx950", 8, 4, 8, 1, 1, 1, 64, 1, 1, 1, 0, 0},
+    {2, 9, 9, 64, 1, 1, 5, 5, 2, "fp16", "gfx942", 8, 4, 7, 0, 1, 1, 64, 0, 1, 0, 0, 1},
+    {2, 9, 9, 64, 1, 1, 5, 5, 2, "fp16", "gfx950", 8, 4, 7, 0, 1, 1, 64, 0, 1, 0, 1, 0},
+    {2, 14, 14, 64, 1, 1, 7, 7, 3, "bf16", "gfx1250", 8, 8, 14, 1, 2, 2, 32, 0, 1, 0, 1, 0},
+    {2, 9, 9, 64, 1, 1, 5, 5, 2, "fp16", "gfx950", 8, 4, 7, 0, 1, 1, 64, 0, 1, 1, 0, 0},
+};
+/* clang-format on */
+
+static int
+    make_win_ext_cfg(int idx, rocke_direct_depthwise_dgrad_win_spec_t* spec, const char** arch)
+{
+    const int n = (int)(sizeof(WIN_EXT_CFGS) / sizeof(WIN_EXT_CFGS[0]));
+    if(idx < 0 || idx >= n)
+        return -1;
+    const win_ext_cfg_t* c = &WIN_EXT_CFGS[idx];
+    *spec = rocke_direct_depthwise_dgrad_win_spec_default();
+    spec->problem = rocke_direct_conv_problem_default();
+    spec->problem.N = c->N;
+    spec->problem.H = c->H;
+    spec->problem.W = c->W;
+    spec->problem.groups = c->G;
+    spec->problem.cpg = c->cpg;
+    spec->problem.kpg = c->cpg;
+    spec->problem.KH = c->KH;
+    spec->problem.KW = c->KW;
+    spec->problem.PAD = c->PAD;
+    spec->problem.stride = c->stride;
+    spec->problem.dtype = c->dtype;
+    spec->block_w = c->block_w;
+    spec->block_waves = c->block_waves;
+    spec->block_h = c->block_h;
+    spec->mfma = c->mfma != 0;
+    spec->w_fold = c->w_fold;
+    spec->prefetch_rows = c->prefetch_rows;
+    spec->wave_size = c->wave_size;
+    spec->fwd = c->fwd != 0;
+    spec->out_stride = c->out_stride;
+    spec->dense = c->dense != 0;
+    spec->lds_swz = c->lds_swz != 0;
+    spec->xcd_tiles = c->xcd_tiles != 0;
+    *arch = c->arch;
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: %s <config_index>\n", argv[0]);
@@ -468,7 +552,15 @@ int main(int argc, char** argv)
     const char* arch = "gfx950";
     int is_4c = 0;
     int is_generic = 0;
-    if(idx >= F32_CFG_BASE)
+    if(idx >= WIN_EXT_CFG_BASE)
+    {
+        if(make_win_ext_cfg(idx - WIN_EXT_CFG_BASE, &spec, &arch) != 0)
+        {
+            fprintf(stderr, "unknown config index %d\n", idx);
+            return 2;
+        }
+    }
+    else if(idx >= F32_CFG_BASE)
     {
         const int k = make_f32_cfg(idx - F32_CFG_BASE, &specgen, &spec4c, &arch);
         if(k == 0)

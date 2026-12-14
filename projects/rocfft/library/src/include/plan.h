@@ -231,6 +231,17 @@ struct rocfft_field_t
         return bricks.empty();
     }
 
+    inline std::set<size_t> ranks() const
+    {
+        return std::accumulate(bricks.begin(),
+                               bricks.end(),
+                               std::set<size_t>{},
+                               [](std::set<size_t> ranks, const rocfft_brick_t& brick) {
+                                   ranks.insert(brick.location.comm_rank);
+                                   return ranks;
+                               });
+    }
+
 private:
     /**
      * @return true iff all parts of the field's full range of logical indices are covered
@@ -283,9 +294,7 @@ private:
 
 struct rocfft_plan_description_t
 {
-    rocfft_array_type inArrayType  = rocfft_array_type_unset;
-    rocfft_array_type outArrayType = rocfft_array_type_unset;
-
+    // Array types of the I/O data sets are stored in input_layout/output_layout
     data_set_t input_layout;
     data_set_t output_layout;
 
@@ -329,7 +338,10 @@ struct rocfft_plan_description_t
     /**
      * @brief Finalizes the plan description by
      * 
-     * - assigning default values for structure members that have not been explicitly set yet;
+     * - assigning default values for structure members that have not been explicitly set yet
+     *   (including unset I/O array types in `input_layout` and `output_layout`);
+     * 
+     * - setting the precision of `input_layout` and `output_layout`;
      * 
      * - gathering all the fields' bricks on all processes involved in the description's
      *   communicator, if any;
@@ -364,6 +376,7 @@ struct rocfft_plan_description_t
      *
      * @param[in] dft_type user-provided type of transform for the owning plan.
      * @param[in] placement user-provided placement of transform results for the owning plan.
+     * @param[in] precision user-provided precision of the owning plan.
      * @param[in] user_lengths user-provided lengths of the transform for the owning plan.
      * @param[in] len_rank user-provided number of length dimensions for the owning plan.
      * @param[in] number_of_transforms user-provided batch size for the owning plan.
@@ -374,6 +387,7 @@ struct rocfft_plan_description_t
      */
     rocfft_status finalize_and_validate_for(rocfft_transform_type   dft_type,
                                             rocfft_result_placement placement,
+                                            rocfft_precision        precision,
                                             const size_t*           user_lengths,
                                             const size_t            len_rank,
                                             const size_t            number_of_transforms);
@@ -465,10 +479,6 @@ struct rocfft_plan_description_t
         }
     }
 
-    // returns true if a field has bricks such that any rank has
-    // bricks on more than one device
-    static bool multiple_devices_in_rank(const rocfft_field_t& field);
-
 private:
 #ifdef ROCFFT_MPI_ENABLE
     // Communicate bricks on all ranks to all other ranks
@@ -491,11 +501,11 @@ struct rocfft_plan_t
     rocfft_plan_description_t desc;
 
 #ifdef ROCFFT_RCCL_ENABLE
-    // RCCL communicator used by GlobalTransposeRCCL.  Populated only
-    // when the plan runs in a single process (local_comm_size == 1)
-    // and has >= 2 local devices; empty otherwise, in which case
-    // GlobalTransposeP2P / GlobalTransposeA2A handle the transpose.
-    // Value-semantic handle; copies share state via shared_ptr<Impl>.
+    // RCCL communicator used by GlobalTransposeRCCL.  Populated for
+    // single-process multi-GPU plans, and for multi-process plans when
+    // every MPI rank's bricks use exactly one device. Empty otherwise,
+    // in which case GlobalTransposeP2P / GlobalTransposeA2A handle the
+    // transpose.
     rocfft_rccl_comm_t rccl;
 #endif
 
@@ -534,10 +544,11 @@ struct rocfft_plan_t
     bool BuildEmbarrassinglyParallelPlan();
 
 #ifdef ROCFFT_RCCL_ENABLE
-    // populate the rccl communicator from the description's local devices,
-    // before any communicating plan-building path is chosen, empty when not
-    // applicable. any failure is swallowed internally, leaving rccl empty so
-    // the caller falls back to the P2P / A2A paths
+    // populate the rccl communicator from the plan's brick locations
+    // before any plan-building path is chosen. empty when not applicable.
+    // multi-process init is collective; local failure is synchronized so
+    // no rank enters ncclCommInitRank alone. on failure rccl is left
+    // empty so the caller falls back to P2P / A2A.
     void InitRCCLCommunicator() noexcept;
 #endif
 
@@ -815,9 +826,8 @@ private:
                                            const std::vector<size_t>& antecedents);
 
 #ifdef ROCFFT_RCCL_ENABLE
-    // RCCL-based global transpose for single-process multi-GPU plans.
-    // Dispatches to ncclAllToAll for uniform NxN patterns and to a
-    // grouped ncclSend/ncclRecv path for everything else.
+    // RCCL-based global transpose. Dispatches to ncclAlltoAll for
+    // uniform NxN patterns and to grouped ncclSend/ncclRecv otherwise.
     std::vector<size_t> GlobalTransposeRCCL(const field_view_t&        input,
                                             const field_view_t&        output,
                                             const std::vector<size_t>& antecedents);

@@ -18,6 +18,7 @@ try:
 except ImportError:  # pragma: no cover - older reference tree
     from rocke import lower_kernel_to_llvm as _native_lower
 from rocke.core.ir_serialize import serialize
+from _emit_common import MODES, hip_case
 from rocke.core.verify import verify
 
 
@@ -67,22 +68,32 @@ CONFIGS = [
     # --- block 512 + two-pass ---
     (66560, 512, 2, "f16", False),  # 33  elems=130 two-pass, block 512 (512*2*65)
     (133120, 512, 4, "bf16", True),  # 34  elems=260 two-pass + save mv (512*4*65)
+    # --- dynamic (AOT-generic) variant ---
+    (4096, 256, 4, "f16", False, True),  # 35
+    (2048, 128, 4, "bf16", True, True),  # 36
 ]
 
 
 def _spec(idx: int) -> LayerNorm2DSpec:
     if idx < 0 or idx >= len(CONFIGS):
         raise SystemExit(f"unknown config index {idx}")
-    n, bs, v, dt, smv = CONFIGS[idx]
+    cfg = CONFIGS[idx]
+    n, bs, v, dt, smv = cfg[:5]
+    dynamic = cfg[5] if len(cfg) > 5 else False
     return LayerNorm2DSpec(
-        n_per_block=n, block_size=bs, vec=v, dtype=dt, save_mean_invstd=smv
+        n_per_block=n,
+        block_size=bs,
+        vec=v,
+        dtype=dt,
+        save_mean_invstd=smv,
+        dynamic=dynamic,
     )
 
 
 def main() -> int:
     if len(sys.argv) < 2:
         sys.stderr.write(
-            f"usage: layernorm2d_emit.py <config_index 0..{len(CONFIGS) - 1}> [ll|ir|verify]\n"
+            f"usage: layernorm2d_emit.py <config_index 0..{len(CONFIGS) - 1}> [ll|ir|verify|hip-case]\n"
         )
         return 2
     if sys.argv[1] == "--count":
@@ -90,7 +101,7 @@ def main() -> int:
         return 0
     idx = int(sys.argv[1])
     mode = sys.argv[2] if len(sys.argv) > 2 else "ll"
-    if mode not in ("ll", "ir", "verify"):
+    if mode not in MODES:
         sys.stderr.write(f"unknown mode {mode}\n")
         return 2
     spec = _spec(idx)
@@ -100,6 +111,8 @@ def main() -> int:
         sys.stdout.write(text)
     elif mode == "ir":
         sys.stdout.write(serialize(kernel))
+    elif mode == "hip-case":
+        sys.stdout.write(hip_case(kernel, "gfx950"))
     else:  # verify
         sys.stdout.write("".join(str(d) + "\n" for d in verify(kernel)))
     return 0

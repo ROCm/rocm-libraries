@@ -27,9 +27,15 @@
 #include "rocke/helper_helper_rocke.helpers.spec.h" /* rocke_kernel_name_join */
 #include "rocke/helper_rocke.helpers.grid.h" /* rocke_chiplet_aware_super_tile_dynamic */
 #include "rocke/instance_conv_direct_grouped_internal.h" /* rocke_dconv_* */
+#include "rocke/instance_conv_direct_nchw_common_internal.hpp" /* rocke_dnchw:: */
 #include "rocke/instance_conv_direct_nchw_fwd_internal.hpp" /* rocke_dnf::smallk_* */
 #include "rocke/instance_conv_direct_wgrad_internal.hpp" /* Em, V, cdiv, fail_invalid, build_new */
 
+using rocke_dnchw::Atom;
+using rocke_dnchw::atom_lookup;
+using rocke_dnchw::halo_vec;
+using rocke_dnchw::kAlign;
+using rocke_dnchw::kOobBase;
 using rocke_dwg::cdiv;
 using rocke_dwg::Em;
 using rocke_dwg::fail_invalid;
@@ -41,53 +47,6 @@ using rocke_dwg::V;
 
 namespace
 {
-
-constexpr int kAlign = 8; /* elements in 16 bytes of a 16-bit dtype */
-constexpr int32_t kOobBase = 0x7F000000;
-
-struct Atom
-{
-    int tile, k, frag;
-};
-
-bool atom_lookup(const char* atom, Atom* out)
-{
-    if(atom == NULL)
-    {
-        return false;
-    }
-    if(strcmp(atom, "32x32x16") == 0)
-    {
-        *out = {32, 16, 8};
-        return true;
-    }
-    if(strcmp(atom, "32x32x8") == 0)
-    {
-        *out = {32, 8, 4};
-        return true;
-    }
-    if(strcmp(atom, "16x16x32") == 0)
-    {
-        *out = {16, 32, 8};
-        return true;
-    }
-    if(strcmp(atom, "16x16x16") == 0)
-    {
-        *out = {16, 16, 4};
-        return true;
-    }
-    return false;
-}
-
-int halo_vec(int h)
-{
-    int v = 2;
-    while(v < h)
-    {
-        v *= 2;
-    }
-    return v;
-}
 
 /* Every host-computed (compile-time) geometry constant of the spec: the C++
  * twin of DirectNchwFwdSpec's @property methods, computed once the atom is
@@ -196,110 +155,66 @@ bool validate_host(const rocke_direct_nchw_fwd_spec_t* s,
                    size_t reason_cap)
 {
     const rocke_direct_conv_problem_t* p = &s->problem;
-    if(s->smallk)
+    if(!rocke_dnchw::check_nchw_problem(p, reason, reason_cap))
     {
-        if(!rocke_dnf::smallk_ok(s, reason, reason_cap))
-        {
-            return false;
-        }
-        if(!problem_dtype_ok(p) || p->groups != 1 || p->dil_h != 1 || p->dil_w != 1)
-        {
-            rocke_spec_set_reason(reason, reason_cap, "smallk: fp16/bf16, groups 1, no dilation");
-            return false;
-        }
-        if(p->cpg % s->ck != 0 || p->W % kAlign != 0)
-        {
-            rocke_spec_set_reason(reason, reason_cap, "smallk: C % ck, W % 8");
-            return false;
-        }
-        /* smallk_ok pinned the atom to 16x16x32. */
-        atom_lookup(s->atom, atom);
-        *derived = derive(s, *atom);
-        return true;
-    }
-    if(!problem_dtype_ok(p))
-    {
-        rocke_spec_set_reasonf(
-            reason, reason_cap, "unsupported dtype %s (16-bit storage only)", p->dtype);
         return false;
     }
-    if(p->groups != 1)
+    const rocke_dnchw::PositiveKnob tile_knobs[] = {
+        {"tile_i", s->tile_i},
+        {"tile_j", s->tile_j},
+        {"tile_k", s->tile_k},
+        {"ck", s->ck},
+        {"waves_m", s->waves_m},
+        {"waves_n", s->waves_n},
+        {"wave_size", s->wave_size},
+    };
+    if(!rocke_dnchw::check_positive(tile_knobs, reason, reason_cap))
     {
-        rocke_spec_set_reason(reason, reason_cap, "groups==1 only");
-        return false;
-    }
-    if(p->dil_h != 1 || p->dil_w != 1)
-    {
-        rocke_spec_set_reason(reason, reason_cap, "dilation is not supported");
-        return false;
-    }
-    if(p->stride != 1 && p->stride != 2)
-    {
-        rocke_spec_set_reasonf(reason, reason_cap, "stride %d not supported (1 or 2)", p->stride);
         return false;
     }
     Atom a;
     if(!atom_lookup(s->atom, &a))
     {
+        if(s->smallk)
+        {
+            /* smallk_ok names the atom it needs. */
+            return rocke_dnf::smallk_ok(s, reason, reason_cap);
+        }
         rocke_spec_set_reasonf(reason, reason_cap, "unknown atom %s", s->atom ? s->atom : "(null)");
         return false;
     }
     *atom = a;
     Derived d = derive(s, a);
     *derived = d;
-    int t = d.atom_tile;
-    if(s->tile_j % t != 0 || s->tile_j % kAlign != 0)
+    /* The small-K kernel's tile / wave geometry is its own (smallk_ok); only
+     * positivity (above) is shared. */
+    if(!s->smallk
+       && !rocke_dnchw::check_tiling(a,
+                                     s->tile_i,
+                                     s->tile_j,
+                                     "tile_k",
+                                     s->tile_k,
+                                     s->ck,
+                                     s->waves_m,
+                                     s->waves_n,
+                                     s->stage_group,
+                                     s->lds_pad,
+                                     reason,
+                                     reason_cap))
     {
-        rocke_spec_set_reasonf(
-            reason, reason_cap, "tile_j must be a multiple of %d and %d", t, kAlign);
         return false;
     }
-    if(s->tile_k % t != 0)
+    const rocke_dnchw::PositiveKnob chiplet_knobs[] = {
+        {"num_xcds", s->num_xcds},
+        {"chiplet_chunk", s->chiplet_chunk},
+    };
+    if(!rocke_dnchw::check_positive(chiplet_knobs, reason, reason_cap))
     {
-        rocke_spec_set_reasonf(reason, reason_cap, "tile_k must be a multiple of %d", t);
-        return false;
-    }
-    if(d.m_tiles_total % s->waves_m != 0)
-    {
-        rocke_spec_set_reason(reason, reason_cap, "tile_k / atom not divisible by waves_m");
-        return false;
-    }
-    if(s->tile_i % s->waves_n != 0)
-    {
-        rocke_spec_set_reason(reason, reason_cap, "tile_i not divisible by waves_n");
-        return false;
-    }
-    if(s->ck % d.atom_k != 0 || s->ck % kAlign != 0)
-    {
-        rocke_spec_set_reasonf(
-            reason, reason_cap, "ck must be a multiple of %d and %d", d.atom_k, kAlign);
-        return false;
-    }
-    if((s->stage_group != 1 && s->stage_group != 2 && s->stage_group != 4 && s->stage_group != 8)
-       || s->ck % s->stage_group != 0)
-    {
-        rocke_spec_set_reason(reason, reason_cap, "stage_group must be 1/2/4/8 and divide ck");
-        return false;
-    }
-    if(s->lds_pad < 0 || s->lds_pad % kAlign != 0)
-    {
-        rocke_spec_set_reasonf(
-            reason, reason_cap, "lds_pad must be a non-negative multiple of %d", kAlign);
         return false;
     }
     if(s->lds_wpad < 0)
     {
         rocke_spec_set_reason(reason, reason_cap, "lds_wpad must be >= 0");
-        return false;
-    }
-    if(s->whole_halo && s->col_split)
-    {
-        rocke_spec_set_reason(reason, reason_cap, "whole_halo does not support col_split");
-        return false;
-    }
-    if(s->col_split && p->stride != 2)
-    {
-        rocke_spec_set_reason(reason, reason_cap, "col_split needs stride 2");
         return false;
     }
     if(s->waves_per_eu < 0)
@@ -313,14 +228,35 @@ bool validate_host(const rocke_direct_nchw_fwd_spec_t* s,
             reason, reason_cap, "commit_skew / load_spread >= 0, swizzle_wgm >= 1");
         return false;
     }
+    if(s->persist < 0 || s->num_cus < 1 || s->num_cus % s->num_xcds != 0)
+    {
+        rocke_spec_set_reason(reason, reason_cap, "persist >= 0, num_cus a multiple of num_xcds");
+        return false;
+    }
+    const long long eb = 2;
+    if(rocke_dnchw::max_operand_bytes(p, eb) + eb * s->ck * p->H * p->W > kOobBase)
+    {
+        rocke_spec_set_reason(
+            reason, reason_cap, "tensors must fit below the masked-access offset");
+        return false;
+    }
+    if(s->smallk)
+    {
+        return rocke_dnf::smallk_ok(s, reason, reason_cap);
+    }
+    if(s->whole_halo && s->col_split)
+    {
+        rocke_spec_set_reason(reason, reason_cap, "whole_halo does not support col_split");
+        return false;
+    }
+    if(s->col_split && p->stride != 2)
+    {
+        rocke_spec_set_reason(reason, reason_cap, "col_split needs stride 2");
+        return false;
+    }
     if(p->cpg % s->ck != 0)
     {
         rocke_spec_set_reasonf(reason, reason_cap, "C %d not divisible by ck %d", p->cpg, s->ck);
-        return false;
-    }
-    if(s->persist < 0 || s->num_cus < 1 || s->num_xcds == 0 || s->num_cus % s->num_xcds != 0)
-    {
-        rocke_spec_set_reason(reason, reason_cap, "persist >= 0, num_cus a multiple of num_xcds");
         return false;
     }
     if((s->persist_ep != 0 && s->persist_ep != 1) || (s->persist_ep && !s->persist))
@@ -378,28 +314,6 @@ bool validate_host(const rocke_direct_nchw_fwd_spec_t* s,
             reason, reason_cap, "accumulators need %lld registers per lane", d.acc_vgprs);
         return false;
     }
-    const long long eb = 2;
-    long long total_c = rocke_direct_conv_problem_total_c(p);
-    long long total_k = rocke_direct_conv_problem_total_k(p);
-    long long Ho = rocke_direct_conv_problem_Ho(p);
-    long long Wo = rocke_direct_conv_problem_Wo(p);
-    long long big = eb * p->N * total_c * p->H * p->W;
-    long long b2 = eb * total_c * total_k * p->KH * p->KW;
-    long long b3 = eb * p->N * total_k * Ho * Wo;
-    if(b2 > big)
-    {
-        big = b2;
-    }
-    if(b3 > big)
-    {
-        big = b3;
-    }
-    if(big + eb * s->ck * p->H * p->W > kOobBase)
-    {
-        rocke_spec_set_reason(
-            reason, reason_cap, "tensors must fit below the masked-access offset");
-        return false;
-    }
     return true;
 }
 
@@ -450,7 +364,7 @@ extern "C" rocke_status_t rocke_direct_nchw_fwd_kernel_name(const rocke_direct_n
     }
     const rocke_direct_conv_problem_t* p = &s->problem;
     char f[64], t[64], ck[32], w[32], a[48], g[32], lp[32], wp[32], wpe[32];
-    char sc[32], xg[32], xc[32], ks[32], ls[32], ps[32], pe[32];
+    char sc[32], xg[32], xc[32], nx[32], ks[32], ls[32], ps[32], pe[32], nc[32];
     snprintf(f, sizeof f, "f%dx%ds%dp%d", p->KH, p->KW, p->stride, p->PAD);
     snprintf(t, sizeof t, "t%dx%dx%d", s->tile_i, s->tile_j, s->tile_k);
     snprintf(ck, sizeof ck, "ck%d", s->ck);
@@ -468,7 +382,7 @@ extern "C" rocke_status_t rocke_direct_nchw_fwd_kernel_name(const rocke_direct_n
     {
         snprintf(wpe, sizeof wpe, "wpe%d", s->waves_per_eu);
     }
-    sc[0] = xg[0] = xc[0] = ks[0] = ls[0] = ps[0] = pe[0] = '\0';
+    sc[0] = xg[0] = xc[0] = nx[0] = ks[0] = ls[0] = ps[0] = pe[0] = nc[0] = '\0';
     if(s->split_c > 1)
     {
         snprintf(sc, sizeof sc, "sc%d", s->split_c);
@@ -479,6 +393,10 @@ extern "C" rocke_status_t rocke_direct_nchw_fwd_kernel_name(const rocke_direct_n
         if(s->chiplet_chunk != 64)
         {
             snprintf(xc, sizeof xc, "xc%d", s->chiplet_chunk);
+        }
+        if(s->num_xcds != 8)
+        {
+            snprintf(nx, sizeof nx, "nx%d", s->num_xcds);
         }
     }
     if(s->commit_skew)
@@ -492,6 +410,10 @@ extern "C" rocke_status_t rocke_direct_nchw_fwd_kernel_name(const rocke_direct_n
     if(s->persist)
     {
         snprintf(ps, sizeof ps, "ps%d", s->persist);
+        if(s->num_cus != 256)
+        {
+            snprintf(nc, sizeof nc, "nc%d", s->num_cus);
+        }
     }
     if(s->persist_ep)
     {
@@ -514,10 +436,12 @@ extern "C" rocke_status_t rocke_direct_nchw_fwd_kernel_name(const rocke_direct_n
         s->smallk ? "sk" : "",
         xg,
         xc,
+        nx,
         ks,
         ls,
         ps,
         pe,
+        nc,
         problem_is_bf16(p) ? "bf16" : "",
     };
     return rocke_kernel_name_join(
@@ -566,51 +490,23 @@ extern "C" bool rocke_direct_nchw_fwd_is_valid_spec(const rocke_direct_nchw_fwd_
     {
         return false;
     }
-    const char* ab = problem_is_bf16(&s->problem) ? "bf16" : "f16";
-    if(!rocke_mma_catalog_has_shape(
-           &target->mma, "mma", ab, ab, "fp32", atom.tile, atom.tile, atom.k))
-    {
-        rocke_spec_set_reasonf(reason, reason_cap, "missing mfma %s %s on %s", s->atom, ab, arch);
-        return false;
-    }
-    if(s->wave_size != target->wave_size)
-    {
-        rocke_spec_set_reason(reason, reason_cap, "wave size mismatch");
-        return false;
-    }
-    if(d.threads_per_block > rocke_arch_max_threads_per_block(target))
-    {
-        rocke_spec_set_reason(reason, reason_cap, "too many threads for arch");
-        return false;
-    }
-    if(!rocke_arch_fits_lds(target, d.lds_bytes))
-    {
-        rocke_spec_set_reasonf(
-            reason, reason_cap, "LDS %lld B exceeds %d B", d.lds_bytes, target->lds_capacity_bytes);
-        return false;
-    }
-    return true;
+    return rocke_dnchw::mfma_arch_check(target,
+                                        arch,
+                                        s->atom,
+                                        atom,
+                                        problem_is_bf16(&s->problem),
+                                        s->wave_size,
+                                        d.threads_per_block,
+                                        d.lds_bytes,
+                                        reason,
+                                        reason_cap);
 }
 
 namespace
 {
 
-/* One X staging unit: a byte offset select (OOB-masked), the window columns
- * it writes, their LDS destinations (OOB-dumped), and its vector width. */
-struct XUnit
-{
-    V off;
-    std::vector<int> elems;
-    std::vector<V> dsts;
-    int width;
-};
-
-/* One W staging slot: (global byte offset, LDS element index). */
-struct WSlot
-{
-    V off;
-    V lds_idx;
-};
+using rocke_dnchw::WSlot;
+using rocke_dnchw::XUnit;
 
 rocke_kernel_def_t*
     build_kernel(rocke_ir_builder_t* b, const rocke_direct_nchw_fwd_spec_t* spec, const Derived& d)
@@ -629,7 +525,6 @@ rocke_kernel_def_t*
     const int ACC = d.acc_per_lane;
     const int QUADS = ACC / 4;
     const int NCB = d.n_col_blocks;
-    const int M_TILES = d.m_tiles_total;
     const int MT_W = d.m_tiles_per_wave;
     const int ROWS_W = d.rows_per_wave;
     const int KATOMS = d.k_atoms;
@@ -682,7 +577,6 @@ rocke_kernel_def_t*
     V X_smem = rocke_b_smem_alloc(b, io, x_shape, 2, "lds_x");
     V W_smem = rocke_b_smem_alloc(b, io, w_shape, 2, "lds_w");
     V x_dump = e.ci((int64_t)d.lds_x_elems);
-    long long w_dump = d.lds_w_elems;
 
     V tid = rocke_b_thread_id_x(b);
     V lane = e.mod(tid, e.ci(WAVE));
@@ -699,6 +593,22 @@ rocke_kernel_def_t*
     V n_it = e.div(n_it_a, e.ci(TI));
     V n_kt_a = e.add(K, e.ci(TK - 1));
     V n_kt = e.div(n_kt_a, e.ci(TK));
+
+    rocke_dnchw::NchwStage stage(b,
+                                 rocke_dnchw::stage_geom(d, WAVE, G, CK, N_TAPS),
+                                 spec->atom,
+                                 bf16,
+                                 io,
+                                 tid,
+                                 c0,
+                                 c1,
+                                 c_eb,
+                                 oob,
+                                 x_rsrc,
+                                 w_rsrc,
+                                 X_smem,
+                                 W_smem,
+                                 x_c_stride);
     /* Tile coordinates of (virtual) workgroup wgid. */
     struct Tile
     {
@@ -784,43 +694,8 @@ rocke_kernel_def_t*
         const int n_kg = CK / G;
         const int NV = BODY / kAlign;
 
-        auto unit_passes = [&](int n_units) {
-            std::vector<std::pair<V, V>> out;
-            int npass = cdiv(n_units, THREADS);
-            for(int j = 0; j < npass; ++j)
-            {
-                V u = j ? e.add(tid, e.ci(j * THREADS)) : tid;
-                V in_tile = NULL;
-                if(n_units % THREADS)
-                {
-                    in_tile = e.lt(u, e.ci(n_units));
-                }
-                out.push_back({u, in_tile});
-            }
-            return out;
-        };
-
         auto row_meta = [&](V u, int n_inner, V* inner, V* row, V* cg, V* ok_h, V* src) {
-            if(n_inner > 1)
-            {
-                *inner = e.mod(u, e.ci(n_inner));
-            }
-            else
-            {
-                *inner = c0;
-            }
-            V rest = (n_inner > 1) ? e.div(u, e.ci(n_inner)) : u;
-            *row = e.mod(rest, e.ci(LDS_H));
-            *cg = e.div(rest, e.ci(LDS_H));
-            V h = e.add(row0, *row);
-            V ok_lo = e.ge(h, c0);
-            V ok_hi = e.lt(h, p_Hi);
-            *ok_h = e.land(ok_lo, ok_hi);
-            V cc0 = e.mul(*cg, e.ci(G));
-            V t1 = e.mul(cc0, x_c_stride);
-            V t2 = e.add(x_img, t1);
-            V t3 = e.mul(h, p_Wi);
-            *src = e.add(t2, t3);
+            stage.row_meta(u, n_inner, row0, p_Hi, x_img, p_Wi, inner, row, cg, ok_h, src);
         };
 
         auto pos = [&](V row, V x_const_or_val, V cg) -> V {
@@ -852,7 +727,7 @@ rocke_kernel_def_t*
              * are the halo runs, their unused columns fall into the row slack. */
             const int VLO = HALO_L ? 0 : 1;
             const int n_runs = NV + (HALO_L ? 1 : 0) + (HALO_R ? 1 : 0);
-            for(const auto& up : unit_passes(n_kg * LDS_H * n_runs))
+            for(const auto& up : stage.unit_passes(n_kg * LDS_H * n_runs))
             {
                 V u = up.first, in_tile = up.second;
                 V v, row, cg, ok_h, src;
@@ -892,7 +767,7 @@ rocke_kernel_def_t*
                 x_units.push_back({off, elems, dsts, kAlign});
             }
         }
-        for(const auto& up : unit_passes(WH ? 0 : n_kg * LDS_H * NV))
+        for(const auto& up : stage.unit_passes(WH ? 0 : n_kg * LDS_H * NV))
         {
             V u = up.first, in_tile = up.second;
             V v, row, cg, ok_h, src;
@@ -953,7 +828,7 @@ rocke_kernel_def_t*
         }
         for(const HaloSide& hs : halo_sides)
         {
-            for(const auto& up : unit_passes(n_kg * LDS_H))
+            for(const auto& up : stage.unit_passes(n_kg * LDS_H))
             {
                 V u = up.first, in_tile = up.second;
                 V ignore_v, row, cg, ok_h, src;
@@ -1003,50 +878,16 @@ rocke_kernel_def_t*
         }
 
         /* W staging metadata: fragment-slot layout, [K][KH][KW][C] source. */
-        const int W_SLOTS = N_TAPS * M_TILES * KATOMS * WAVE;
-        std::vector<WSlot>& w_meta = *w_out;
-        int w_passes = cdiv(W_SLOTS, THREADS);
-        for(int j = 0; j < w_passes; ++j)
-        {
-            V g = e.add(tid, e.ci(j * THREADS));
-            V g_lane = e.mod(g, e.ci(WAVE));
-            V rest = e.div(g, e.ci(WAVE));
-            V katom = e.mod(rest, e.ci(KATOMS));
-            V rest2 = e.div(rest, e.ci(KATOMS));
-            V m_tile = e.mod(rest2, e.ci(M_TILES));
-            V tap = e.div(rest2, e.ci(M_TILES));
-            V kb1 = e.mul(m_tile, e.ci(AT));
-            V kb2 = e.mod(g_lane, e.ci(AT));
-            V kb3 = e.add(kb1, kb2);
-            V k_out = e.add(k_base, kb3);
-            V ci1 = e.mul(katom, e.ci(AK));
-            V ci2 = e.div(g_lane, e.ci(AT));
-            V ci3 = e.mul(ci2, e.ci(FRAG));
-            V c_in = e.add(ci1, ci3);
-            V valid = e.lt(k_out, K);
-            V lds_idx = e.mul(g, e.ci(FRAG));
-            if(W_SLOTS % THREADS)
-            {
-                V in_tile = e.lt(g, e.ci(W_SLOTS));
-                valid = e.land(valid, in_tile);
-                lds_idx = e.select(in_tile, lds_idx, e.ci((int64_t)w_dump));
-            }
-            V em1 = e.mul(k_out, e.ci(N_TAPS));
-            V em2 = e.add(em1, tap);
-            V em3 = e.mul(em2, C);
-            V elems = e.add(em3, c_in);
-            V em4 = e.mul(elems, c_eb);
-            V off = e.select(valid, em4, oob);
-            w_meta.push_back({off, lds_idx});
-        }
+        stage.w_meta.clear();
+        stage.stage_w(k_base, K, C);
+        *w_out = stage.w_meta;
     };
     std::vector<XUnit> x_units;
     std::vector<WSlot> w_meta;
     stage_meta(T0, &x_units, &w_meta);
 
-    V x_chunk_bytes_a = e.mul(e.ci(CK), x_c_stride);
-    V x_chunk_bytes = e.mul(x_chunk_bytes_a, c_eb);
-    V w_chunk_bytes = e.ci(CK * EB);
+    V x_chunk_bytes = stage.x_chunk_bytes;
+    V w_chunk_bytes = stage.w_chunk_bytes;
 
     /* load_thunks: the X load of run ee of unit u, the W load of slot ws. */
     /* `off` is the unit's / slot's tile offset (tile T0's unless a
@@ -1129,24 +970,7 @@ rocke_kernel_def_t*
 
     /* ---- LDS read bases ---------------------------------------------- */
     V lane_col = SPLIT ? lane_lo : (S > 1 ? e.muli(lane_lo, S) : lane_lo);
-    V x_base_1 = e.muli(wave_n, ROWS_W * S * LDS_ROW);
-    V x_base_2 = e.add(x_base_1, lane_col);
-    V x_base_3 = e.mul(x_base_2, e.ci(CSTRIDE));
-    V x_base_4 = e.mul(lane_hi, e.ci(FRAG));
-    V x_base = e.add(x_base_3, x_base_4);
-    if(LEAD)
-    {
-        x_base = e.addi(x_base, LEAD);
-    }
-    V w_base_1 = e.muli(wave_m, MT_W * KATOMS * WAVE * FRAG);
-    V w_base_2 = e.mul(lane, e.ci(FRAG));
-    V w_base = e.add(w_base_1, w_base_2);
-
-    auto read_w = [&](int tap, int mt, int katom) -> V {
-        int off = ((tap * M_TILES + mt) * KATOMS + katom) * WAVE * FRAG;
-        V idx = e.addi(w_base, off);
-        return e.smem_load(W_smem, c0, idx, io, FRAG);
-    };
+    stage.read_bases(wave_m, wave_n, lane, lane_col, lane_hi, ROWS_W * S * LDS_ROW, LEAD);
 
     auto col_off = [&](int cb, int s) -> int {
         if(SPLIT)
@@ -1188,29 +1012,7 @@ rocke_kernel_def_t*
             V idx = e.addi(base, off);
             return e.smem_load(X_smem, c0, idx, io, FRAG);
         }
-        int off = (lrow * LDS_ROW + col_off(cb, s)) * CSTRIDE + katom * AK;
-        V idx = e.addi(x_base, off);
-        return e.smem_load(X_smem, c0, idx, io, FRAG);
-    };
-
-    auto mfma = [&](V a, V bb, V acc) -> V {
-        if(strcmp(spec->atom, "32x32x16") == 0)
-        {
-            return bf16 ? rocke_b_mfma_f32_32x32x16_bf16(b, a, bb, acc)
-                        : rocke_b_mfma_f32_32x32x16_f16(b, a, bb, acc);
-        }
-        if(strcmp(spec->atom, "32x32x8") == 0)
-        {
-            return bf16 ? rocke_b_mfma_f32_32x32x8_bf16(b, a, bb, acc)
-                        : rocke_b_mfma_f32_32x32x8_f16(b, a, bb, acc);
-        }
-        if(strcmp(spec->atom, "16x16x32") == 0)
-        {
-            return bf16 ? rocke_b_mfma_f32_16x16x32_bf16(b, a, bb, acc)
-                        : rocke_b_mfma_f32_16x16x32_f16(b, a, bb, acc);
-        }
-        return bf16 ? rocke_b_mfma_f32_16x16x16_bf16(b, a, bb, acc)
-                    : rocke_b_mfma_f32_16x16x16_f16(b, a, bb, acc);
+        return stage.read_x((lrow * LDS_ROW + col_off(cb, s)) * CSTRIDE + katom * AK);
     };
 
     std::map<std::tuple<int, int, int>, int> acc_idx;
@@ -1247,7 +1049,7 @@ rocke_kernel_def_t*
                         auto key = std::make_pair(tap, mt);
                         if(wf.find(key) == wf.end())
                         {
-                            wf[key] = read_w(tap, mt, katom);
+                            wf[key] = stage.read_w(tap, mt, katom);
                         }
                     }
                     for(int row = 0; row < ROWS_W; ++row)
@@ -1268,7 +1070,7 @@ rocke_kernel_def_t*
                                 }
                                 n += 1;
                                 int ix = acc_idx[{row, cb, mt}];
-                                accs[ix] = mfma(xf[key], wf[{tap, mt}], accs[ix]);
+                                accs[ix] = stage.mfma(xf[key], wf[{tap, mt}], accs[ix]);
                             }
                         }
                     }

@@ -17,6 +17,7 @@
 
 #include <initializer_list>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <unordered_map>
 #include <vector>
@@ -3944,6 +3945,17 @@ struct PerformanceConfigHipImplicitGemm3DGroupWrwXdlops
 private:
     void InitValidKernels(const miopen::conv::ProblemDescription& problem);
     mutable bool use_tf32 = false;
+
+    template <class Config, class State, class RunAI>
+    friend void InitHeuristicConfigFromCache(Config&,
+                                             State&,
+                                             const ExecutionContext&,
+                                             const miopen::conv::ProblemDescription&,
+                                             std::string_view,
+                                             bool,
+                                             bool,
+                                             bool,
+                                             RunAI&&);
 };
 
 struct MIOPEN_INTERNALS_EXPORT ConvHipImplicitGemm3DGroupWrwXdlops final
@@ -3981,6 +3993,7 @@ struct MIOPEN_INTERNALS_EXPORT ConvHipImplicitGemm3DGroupWrwXdlops final
     size_t GetWorkspaceSize(const ExecutionContext&,
                             const miopen::conv::ProblemDescription&) const override;
     bool MayNeedWorkspace() const override { return true; }
+    bool WorkspaceDependsOnConfig() const override { return true; }
 
 private:
     size_t GetCKMaxWorkspaceSize(const miopen::conv::ProblemDescription& problem) const;
@@ -4159,9 +4172,6 @@ struct MIOPEN_INTERNALS_EXPORT ConvHipImplicitGemmGroupBwdXdlops final
     size_t GetWorkspaceSize(const ExecutionContext&,
                             const miopen::conv::ProblemDescription&) const override;
     bool MayNeedWorkspace() const override { return true; }
-
-private:
-    size_t GetCKMaxWorkspaceSize(const miopen::conv::ProblemDescription& problem) const;
 };
 
 struct PerformanceConfigHipImplicitGemmGroupWrwXdlops
@@ -4227,6 +4237,17 @@ private:
     template <typename DataType>
     bool CheckIsSupportCKArgs(const miopen::conv::ProblemDescription&) const;
     mutable bool use_tf32 = false;
+
+    template <class Config, class State, class RunAI>
+    friend void InitHeuristicConfigFromCache(Config&,
+                                             State&,
+                                             const ExecutionContext&,
+                                             const miopen::conv::ProblemDescription&,
+                                             std::string_view,
+                                             bool,
+                                             bool,
+                                             bool,
+                                             RunAI&&);
 };
 
 struct MIOPEN_INTERNALS_EXPORT ConvHipImplicitGemmGroupWrwXdlops final
@@ -4263,6 +4284,7 @@ struct MIOPEN_INTERNALS_EXPORT ConvHipImplicitGemmGroupWrwXdlops final
     size_t GetWorkspaceSize(const ExecutionContext&,
                             const miopen::conv::ProblemDescription&) const override;
     bool MayNeedWorkspace() const override { return true; }
+    bool WorkspaceDependsOnConfig() const override { return true; }
 
 private:
     size_t GetCKMaxWorkspaceSize(const miopen::conv::ProblemDescription& problem) const;
@@ -4413,6 +4435,13 @@ struct ConvWinogradNHWCTransposingBase : TransposingSolver<Derived,
     using Problem      = miopen::conv::ProblemDescription;
     using InvokeParams = miopen::conv::TransposeConvInvokeParams;
     using Base         = TransposingSolver<Derived, SolverBase, Problem, InvokeParams, Inner>;
+
+    /// A transposing wrapper is as dynamic as the solver it wraps. The transpose kernels take the
+    /// tensor sizes as run-time arguments, and the transpose buffers are part of the workspace that
+    /// GetWorkspaceSize() reports, as for any other solver that needs workspace. A non-dynamic
+    /// wrapper would be dropped from the Find that runs on a find-db miss in the default
+    /// (dynamic hybrid) find mode, and from immediate mode, although the inner solver is not.
+    bool IsDynamic() const override { return Inner{}.IsDynamic(); }
 
     /// Convert from API params to TransposeConvInvokeParams.
     /// The API passes DataInvokeParams for Fwd/Bwd and WrWInvokeParams for WrW.
@@ -4709,6 +4738,7 @@ struct MIOPEN_INTERNALS_EXPORT ConvHipConv final : ConvTunableSolver<Performance
     size_t GetWorkspaceSize(const ExecutionContext&,
                             const miopen::conv::ProblemDescription&) const override;
     bool MayNeedWorkspace() const override { return true; }
+    bool WorkspaceDependsOnConfig() const override { return true; }
     PerformanceConfigConvHipConv
     GetDefaultPerformanceConfig(const ExecutionContext&,
                                 const miopen::conv::ProblemDescription&) const override;

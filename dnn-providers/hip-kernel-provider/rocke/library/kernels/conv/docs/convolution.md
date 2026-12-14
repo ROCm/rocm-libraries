@@ -469,7 +469,7 @@ M-outer default for dgrad, and matches the fp32 reference for wgrad.
 ### Backward Knob Changes
 
 - `pipeline="basic"`: now uses a bounded runtime `scf.for` K-loop (load → sync → MFMA → sync per tile), identical to the `"mem"` path. No K-trip-count limit. dgrad has no `basic` branch.
-- `prefetch_global_regs` (wgrad, MFMA only) is the register-prefetch form of the plain single-buffer synchronous K loop shared by `mem`/`compv3`/`compv4`/`basic`. A prologue issues tile `k_lo`'s global reads into VGPRs (`CoalescedTileLoader.load_global`). Each iteration writes the carried tile to LDS (`store_lds`), publishes it with an LDS-only barrier (`sync_lds_only`: `lgkmcnt(0)` + `s_barrier`), issues tile k+1's reads, runs tile k's MFMAs and closes with a second LDS-only barrier, so the global reads stay in flight under the MFMAs instead of being drained at every barrier. The reads of the last iteration lie past the slice and are never stored. It is rejected with `async_dma`, `unroll_k`, `prefetch_addr`, stream-K and on WMMA, and when a tile needs more than 32 global loads per thread per operand (each one is a carried loop value; both engines share the limit), and tags the kernel name `pgr` (identity field `prefetch_global_regs`, out of the hash while False). It is a different loop from `register_prefetch` (tag `rpf`), which only applies to compv3 with `prefetch_addr` and carries the load offsets. On gfx950 the AOT grid builds it next to the plain loop of the 8/8-wide kernels on the `CACHE_WGRAD_PREFETCH_GLOBAL_REGS_GEOMETRIES` cover (cshuffle epilogue with `split_k` 1 or the atomic split, and two-stage split-K).
+- `prefetch_global_regs` (wgrad and forward, MFMA only; one loop, `emit_prefetch_global_regs_kloop` in Python and `rocke_conv_emit_kloop_prefetch_global_regs` in C++) is the register-prefetch form of the plain single-buffer synchronous K loop shared by `mem`/`compv3`/`compv4`/`basic`. A prologue issues tile `k_lo`'s global reads into VGPRs (`CoalescedTileLoader.load_global`). Each iteration writes the carried tile to LDS (`store_lds`), publishes it with an LDS-only barrier (`sync_lds_only`: `lgkmcnt(0)` + `s_barrier`), issues tile k+1's reads, runs tile k's MFMAs and closes with a second LDS-only barrier, so the global reads stay in flight under the MFMAs instead of being drained at every barrier. The reads of the last iteration lie past the slice and are never stored. It is rejected with `async_dma`, `unroll_k`, `prefetch_addr`, stream-K and on WMMA, and when a tile needs more than 32 global loads per thread per operand (each one is a carried loop value; both engines share the limit), and tags the kernel name `pgr` (identity field `prefetch_global_regs`, out of the hash while False). It is a different loop from `register_prefetch` (tag `rpf`), which only applies to compv3 with `prefetch_addr` and carries the load offsets. On gfx950 the AOT grid builds it next to the plain loop of the 8/8-wide kernels on the `CACHE_WGRAD_PREFETCH_GLOBAL_REGS_GEOMETRIES` cover (cshuffle epilogue with `split_k` 1 or the atomic split, and two-stage split-K). On the forward kernel (`ImplicitGemmConvSpec.prefetch_global_regs`) it is rejected with `async_dma`, `unroll_k`, the `wavelet` pipeline, an A load override and on WMMA, under the same 32-loads limit, and is admitted with split-K, `group_merge`, either epilogue and any `lds_k_pad`; on gfx950 (fp16 / bf16) the AOT grid builds it next to the plain loop of the 8/8/8 cshuffle `mem`/`compv3`/`compv4` kernels on the `CACHE_FWD_PREFETCH_GLOBAL_REGS_GEOMETRIES` cover.
 - The packed 16-bit split-K atomic (wgrad, cshuffle epilogue) stores `vector_size_c` elements per thread from the LDS-staged tile, one `<2 x dtype>` atomic per pair. On gfx950 the AOT grid builds these kernels at `vector_size_c` = 2 (`CACHE_WGRAD_ATOMIC_VEC_C`): one pair per lane, so a wave's atomics cover consecutive dwords of a dW row instead of a 16-byte run per lane. Other arches keep dW at the X width.
 - dgrad split-K (`split_k` > 1, MFMA; the degree is baked, tag `sk<N>`, grid z = `split_k`) with the cshuffle epilogue stages the tile in LDS as the plain cshuffle store does and atomic-adds it into dX through the tilde address function (`CShuffleEpilogue.atomic_store(addr_fn=...)`; C++ `rocke_cshuffle_epilogue_atomic_store_addr`): scalar f32 atomics for an fp32 dX, one `<2 x dtype>` atomic per pair for fp16 / bf16, so the store width the epilogue picks must be even (`_dgrad_split_k_cshuffle_store_vec`, refused by the validator otherwise). The default epilogue keeps the per-fragment atomic epilogue. dX must be zeroed before every launch. On gfx950 the AOT grid builds one split-K copy, at dX width 2, of each 8/8 cshuffle tilde kernel on the `CACHE_DGRAD_SPLIT_K_GEOMETRIES` cover (nine `mem` kernels up to 64 x 128 tiles at degree 8 or 16, `_dgrad_split_ks`), for the small-M, deep-K problems a single K pass leaves most CUs idle on; `benchmark_implicit_gemm_conv --run-from-cache` zeroes dX before each launch of one. They are cache-served only: the packaged backward-data catalog does not include them.
 - `async_dma` is a swept axis on the wgrad sweep driver, not a run-level flag. Unlike `lds_k_outer` it is not deducible from `(arch, spec)`: it removes the register staging of the tile, but it also forces the K-outer row pad to 0 and coarsens the load-width ladder to the widths the intrinsic accepts, and both terms are functions of tile width and channel run, which are themselves sweep axes.
@@ -1645,7 +1645,7 @@ builder `build_direct_conv_nchw_fwd` (C++ twin
 other family in this document, but **not yet wired into runtime dispatch**:
 it is absent from `library/dispatch/grouped_convolution.py` and its instance
 JSONs, so `algorithm="auto"` never reaches it. Reach it explicitly, through
-`build_direct_conv_nchw_fwd` directly or the AOT sweep
+`build_direct_conv_nchw_fwd` directly or the AOT sweep with `layout="NCHW"`
 (`kernels/conv/direct_variants.py` / `kernels/conv/direct_aot_jobs.py`,
 variant `direct_nchw_fwd`).
 
@@ -1662,22 +1662,75 @@ side, unlike dgrad's output-side stride-phase trick). At stride 2 the
 fragment lanes read adjacent positions (bank-conflict free, see
 `x_read_conflict_ways`). `waves_per_eu` and `pin_prefetch` (a scheduling
 barrier that keeps the next chunk's prefetch ahead of the MFMA stream) are
-the remaining levers.
+scheduling levers. Further levers, all baked into the binary:
+
+- `split_c` (1/2/4/8/16): the channel chunks of one output tile are split over
+  that many workgroups, each writing an fp32 slab of a packed
+  `[split_c, N, K, Ho, Wo]` workspace bound to `D`; the shared
+  `direct_split_reduce` pass folds the slabs into `Y`. The fold sees the slabs
+  as one flat array, so its problem comes from `DirectNchwFwdSpec.fold_problem`
+  (one place, used by the launch planner and the GPU test). The device slab
+  offsets follow the launch extents, so
+  `DirectNchwFwdSpec.check_split_c_workspace` refuses a `D` binding smaller than
+  the `split_c` slabs of the launch problem.
+- `whole_halo`: the halos are staged as whole aligned 8-column runs together
+  with the body (one load shape instead of a body plus two narrow halo
+  loads); not with `col_split`.
+- `chiplet_swizzle` (with `swizzle_wgm`, `chiplet_chunk`, `num_xcds`): the
+  workgroup order is remapped so neighbouring tiles share an XCD, then
+  super-tile swizzled; with `split_c` the split index is an outer cell axis.
+- `commit_skew`: dead 16-byte units after every 8 window columns of the LDS
+  rows, to spread the commit stores over banks. `load_spread`: the next
+  chunk's loads are issued in that many groups among the MFMAs.
+- `persist` / `persist_ep` / `num_cus`: `persist * num_cus` workgroups walk the
+  tiles in one flattened (tile, chunk) loop, prefetching the next tile's first
+  chunk; `persist_ep` runs a tile's epilogue in the next iteration, after its
+  commit. Not with `split_c`.
+- `smallk` (K baked from the problem, K <= 8, stride 1): a separate builder
+  (`kernels/common/conv_direct_nchw_fwd_smallk.py`, C++
+  `conv_direct_nchw_fwd_smallk.cpp`) that computes, per input pixel, the
+  `(r, s, k)` products as one GEMM over `C` and overlap-adds them from an fp32
+  copy in LDS. It has its own tile / wave geometry and takes none of the
+  levers above.
 
 Runtime (kernargs, the direct-conv forward block): batch, extents and both
 channel counts. Build-time: the filter, stride, padding and every knob
 (`tile_i`, `tile_j`, `tile_k`, `ck`, `waves_m`, `waves_n`, `atom`, `lds_pad`,
-`lds_wpad`, `stage_group`, `col_split`, `waves_per_eu`, `pin_prefetch`).
+`lds_wpad`, `stage_group`, `col_split`, `waves_per_eu`, `pin_prefetch`,
+`split_c`, `whole_halo`, `smallk`, `chiplet_swizzle`, `swizzle_wgm`,
+`chiplet_chunk`, `num_xcds`, `commit_skew`, `load_spread`, `persist`,
+`persist_ep`, `num_cus`).
 Constraints (`DirectNchwFwdSpec.validate`, checked by
 `is_valid_direct_nchw_fwd_spec` against the target): `groups == 1`, fp16 /
-bf16 storage only, dilation 1, stride 1 or 2, `W` a multiple of 8 (whole
-aligned runs along `w`), `col_split` only at stride 2, and the usual tile /
-atom / LDS-capacity checks. The AOT grid is
-`DIRECT_CAPABILITIES["direct_nchw_fwd"]` (3x3 and 5x5, stride 1 and 2,
-"same" padding, `cpg = kpg = 0`) times a small lever grid over `lds_pad`,
-`waves_per_eu`, `pin_prefetch` and (at stride 2) `col_split`
-(`kernels/conv/direct_aot_jobs.py`, variant `direct_nchw_fwd`); the activation
-layout a variant reads is `kernels.conv.direct_variants.variant_layout`. The
+bf16 storage only, dilation 1, stride 1 or 2, every tile, wave, chunk,
+`num_xcds` and `chiplet_chunk` knob at least 1, `W` a multiple of 8 (whole
+aligned runs along `w`), `C` a multiple of `ck` (and `C / ck` of `split_c`),
+`col_split` only at stride 2, every operand (plus one `ck` chunk of `X`)
+below the masked-access offset, and the usual tile / atom / LDS-capacity
+checks. The shared problem and knob checks run first for the small-K kernel
+too, then its own (`smallk_reason`: stride 1, atom `16x16x32`, `waves_n`
+2/4/8, `C % ck`, `W % 8`, an even `Wo`, none of the main kernel's levers).
+`N`, `H`, `W`, `C`, `K` are kernargs but the grid, the split-C workspace and
+the checks above are fixed by the spec's own problem, so a launch must bind
+the extents it was planned for (`check_launch_extents`, called for every
+native-NCHW forward step of the launch planner). The AOT grid is
+`DIRECT_NCHW_CAPABILITIES["direct_nchw_fwd"]` (3x3 and 5x5, stride 1 and 2,
+"same" padding, `cpg = kpg = 0`, plus two small-K rows, 3x3 stride 1 with
+`kpg` 3 and 4) times a small lever grid over `lds_pad`, `waves_per_eu`,
+`pin_prefetch` and (at stride 2) `col_split`, with `ck = 16` on the 5x5
+stride-2 row, whose input window outgrows the LDS at the default `ck = 32`.
+The 3x3 rows also take the searched geometries of `_AOT_GEOMS` (read through
+`nchw_fwd_knobs`: tile shapes, `split_c`, `whole_halo`, chiplet swizzle,
+`commit_skew`, `load_spread`, `persist`), and the small-K rows only their own
+geometries (`kernels/conv/direct_aot_jobs.py`, variant `direct_nchw_fwd`).
+The kernel name carries every knob that changes the binary, `num_xcds` and
+`num_cus` only where they are read (with `chiplet_swizzle` and `persist`).
+`DIRECT_NCHW_CAPABILITIES` is its own table, walked only by
+`enumerate_direct_jobs(..., layout="NCHW")`: the NHWC table
+`DIRECT_CAPABILITIES` and its readers (the NHWC launch planner
+`direct_plans`, the packaged-identity checks) never see these rows. The
+activation layout a variant reads is
+`kernels.conv.direct_variants.variant_layout`. The
 C++ twin covers every knob; the byte-identity gate is
 `library/tests/parity/conv_direct_nchw_fwd_emit.{c,py}`, the GPU numeric test
 `library/tests/test_conv_direct_nchw_fwd.py`.
@@ -1690,7 +1743,7 @@ builder `build_direct_conv_nchw_dgrad` (C++ twin
 every other family in this document, but **not yet wired into runtime
 dispatch**: it is absent from `library/dispatch/grouped_convolution.py` and
 its instance JSONs, so `algorithm="auto"` never reaches it. Reach it
-explicitly, through `build_direct_conv_nchw_dgrad` directly or the AOT sweep
+explicitly, through `build_direct_conv_nchw_dgrad` directly or the AOT sweep with `layout="NCHW"`
 (`kernels/conv/direct_variants.py` / `kernels/conv/direct_aot_jobs.py`,
 variant `direct_nchw_dgrad`).
 
@@ -1720,9 +1773,10 @@ filter, stride, padding and every knob (`tile_i`, `tile_j`, `tile_c`, `ck`,
 against the target): `groups == 1`, fp16 / bf16 storage only, dilation 1,
 stride 1 or 2, `Wo` a multiple of 8 (whole aligned `dY` runs), and the usual
 tile / atom / LDS-capacity checks. The AOT grid is
-`DIRECT_CAPABILITIES["direct_nchw_dgrad"]` (3x3 and 5x5, stride 1 and 2,
-"same" padding, `cpg = kpg = 0`) times a small lever grid over `lds_pad` and
-every `stage_group` value (`kernels/conv/direct_aot_jobs.py`, variant
+`DIRECT_NCHW_CAPABILITIES["direct_nchw_dgrad"]` (3x3 and 5x5, stride 1 and
+2, "same" padding, `cpg = kpg = 0`; the separate native-NCHW table, see the
+forward family) times a small lever grid over `lds_pad` and every
+`stage_group` value (`kernels/conv/direct_aot_jobs.py`, variant
 `direct_nchw_dgrad`); the activation layout a variant reads is
 `kernels.conv.direct_variants.variant_layout`. The C++ twin covers every
 knob; the byte-identity gate is
@@ -1733,13 +1787,13 @@ test `library/tests/test_conv_direct_nchw_dgrad.py`.
 
 `library/kernels/common/conv_direct_nchw_wgrad.py`, spec `DirectNchwWgradSpec`,
 builder `build_direct_conv_nchw_wgrad` (C++ twin
-`instance_conv_direct_nchw_wgrad.h`). AOT-buildable and C++-mirrored like
-every other family in this document, but **not yet wired into runtime
+`instance_conv_direct_nchw_wgrad.h`). C++-mirrored like every other family
+in this document, but **neither AOT-cached nor wired into runtime
 dispatch**: it is absent from `library/dispatch/grouped_convolution.py` and
-its instance JSONs, so `algorithm="auto"` never reaches it. Reach it
-explicitly, through `build_direct_conv_nchw_wgrad` directly or the AOT sweep
-(`kernels/conv/direct_variants.py` / `kernels/conv/direct_aot_jobs.py`,
-variant `direct_nchw_wgrad`).
+its instance JSONs, so `algorithm="auto"` never reaches it, and it has no
+AOT capability row because its binary bakes every extent (see below). Reach
+it explicitly, through `build_direct_conv_nchw_wgrad` (JIT, one binary per
+shape).
 
 A dense (`groups == 1`) backward-weight pass that consumes `X` in NCHW and
 `dY` in NKHW and produces `dW` in KCYX directly -- no host transpose of
@@ -1778,11 +1832,11 @@ bf16 storage only, dilation 1, stride 1 or 2, `W` and `Wo` multiples of 8,
 epilogue needs `y_groups == 1`, `kmap == "2row"` needs `tile_w % 16 == 0` and
 an even `tile_h`, `lds_buffers == 2` needs `prefetch`, `atomic=False` needs
 the `"lds"` epilogue, and the usual accumulator / thread / LDS-capacity
-checks. The AOT grid is `DIRECT_CAPABILITIES["direct_nchw_wgrad"]` (3x3 and
-5x5, stride 1 and 2, "same" padding, `cpg = kpg = 0`) times a small lever
-grid over `lds_pad`, `stage_group` and one-at-a-time variations of the rest
-of the knob space (`kernels/conv/direct_aot_jobs.py`, variant
-`direct_nchw_wgrad`); the activation layout a variant reads is
+checks. Because `N`, `H`, `W`, `C` and `K` are all baked into the addressing
+and the reduction bounds, a capability key (filter, stride, padding,
+channels) cannot tell two shapes' binaries apart, so the family has no row in
+`DIRECT_NCHW_CAPABILITIES` until those extents become kernargs. The
+activation layout a variant reads is
 `kernels.conv.direct_variants.variant_layout`. The C++ twin covers every
 knob; the byte-identity gate is
 `library/tests/parity/conv_direct_nchw_wgrad_emit.{c,py}`, the GPU numeric

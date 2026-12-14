@@ -29,7 +29,7 @@ from __future__ import annotations
 
 from typing import Callable, List, Literal, Tuple
 
-from ..core.ir import F32, F64, I32, IRBuilder, Value
+from ..core.ir import F32, F64, I32, I64, IRBuilder, Value, VectorType
 
 
 __all__ = [
@@ -41,9 +41,11 @@ __all__ = [
     "block_lds_reduce_pair",
     "block_lds_reduce_with_index",
     "block_lds_reduce_with_wave_prologue",
+    "butterfly_allreduce",
     "tree_reduce",
     "welford_block_reduce",
     "welford_block_reduce_stable",
+    "welford_block_reduce_stable_wave_prologue",
 ]
 
 
@@ -221,6 +223,65 @@ def block_lds_reduce_pair(
     return out_a, out_c
 
 
+# Lanes an ascending XOR butterfly can reach: masks 1 .. 32 of a 64-lane wave.
+_BUTTERFLY_MAX_STAGES = 6
+
+
+def butterfly_allreduce(
+    b: IRBuilder,
+    value: Value,
+    combine: Callable[[Value, Value], Value],
+    *,
+    stages: int,
+) -> Value:
+    """Reduce ``value`` across ``2**stages`` lanes with an ascending XOR
+    butterfly; every one of those lanes ends up holding the result.
+
+    Stage ``k`` (``k = 0, 1, ...``) exchanges ``value`` with lane ``l ^ 2**k``
+    and folds with ``combine(own, remote)``. ``combine`` must be commutative,
+    so that the two partners of a stage hold the same value afterwards (a sum,
+    a max, the larger of two keys).
+
+    For an f32 or i32 value the stages inside one 16-lane DPP row ride
+    :meth:`IRBuilder.warp_shuffle_xor_dpp` (VALU DPP: no LDS crossbar, no
+    ``lgkmcnt(0)`` wait). Masks 1 and 2 go as themselves (``quad_perm`` on
+    gfx9); masks 4 and 8 go as DPP masks 7 and 15 (``row_half_mirror`` /
+    ``row_mirror``), which pair lane ``i`` with ``i ^ 7`` (``i ^ 15``). After
+    the lower stages every lane of a quad (half-row) holds one value, so that
+    partner delivers what lane ``i ^ 4`` (``i ^ 8``) holds. Masks 16 and up,
+    and other types, take :meth:`IRBuilder.warp_shuffle_xor` (``ds_swizzle``
+    / ``ds_bpermute``). An i64 value crosses lanes as its two i32 halves,
+    each exchanged as above.
+
+    Raises ``ValueError`` unless ``stages`` is in ``0 .. 6`` (the masks of a
+    64-lane wave).
+    """
+    if not 0 <= stages <= _BUTTERFLY_MAX_STAGES:
+        raise ValueError(
+            f"butterfly_allreduce failed - stages={stages}, expected 0 .. "
+            f"{_BUTTERFLY_MAX_STAGES}"
+        )
+    for stage in range(stages):
+        value = combine(value, _butterfly_exchange(b, value, 1 << stage))
+    return value
+
+
+def _butterfly_exchange(b: IRBuilder, value: Value, lane_xor: int) -> Value:
+    """One exchange of :func:`butterfly_allreduce`: what lane ``l ^ lane_xor``
+    holds, once the stages below ``lane_xor`` ran."""
+    if value.type.name == "i64":
+        halves = b.bitcast(value, VectorType(I32, 2))
+        remote_halves = [
+            _butterfly_exchange(b, b.vec_extract(halves, half), lane_xor)
+            for half in range(2)
+        ]
+        return b.bitcast(b.vec_pack(remote_halves, I32), I64)
+    if lane_xor <= 8 and value.type.name in ("f32", "i32"):
+        dpp_mask = lane_xor if lane_xor <= 2 else 2 * lane_xor - 1
+        return b.warp_shuffle_xor_dpp(value, dpp_mask)
+    return b.warp_shuffle_xor(value, lane_xor)
+
+
 def _warp_xor_reduce(
     b: IRBuilder,
     val: Value,
@@ -231,35 +292,29 @@ def _warp_xor_reduce(
     """Wave-internal XOR butterfly reduce — no LDS round-trip.
 
     For ``wave_size = 2^n``, performs ``n`` cross-lane XOR-mask
-    shuffles. For f32/i32 values the stages inside one 16-lane DPP row
-    ride ``warp_shuffle_xor_dpp`` (VALU DPP, no LDS crossbar / no
-    ``lgkmcnt(0)`` wait): masks 1 and 2 as themselves (``quad_perm`` on
-    gfx9 CDNA), masks 4 and 8 as dpp masks 7 and 15 (``row_half_mirror``
-    / ``row_mirror``). Those pair lane ``i`` with ``i ^ 7`` (``i ^ 15``)
-    rather than ``i ^ 4`` (``i ^ 8``), which is equivalent because the
-    stages run in ascending order: when one runs, every lane of the quad
-    (half-row) already holds that group's value. That makes the result
-    bitwise identical for ``sum`` and ``prod``. For ``max`` / ``min``
+    shuffles: a :func:`butterfly_allreduce`, so f32/i32 stages inside one
+    16-lane DPP row ride DPP. Its partner for masks 4 and 8 is ``i ^ 7``
+    (``i ^ 15``), which makes the result bitwise identical to the plain XOR
+    butterfly for ``sum`` and ``prod``. For ``max`` / ``min``
     (``maxnum`` / ``minnum``) only the sign of a zero result can differ,
-    since those may return either zero for ``(+0, -0)``. Masks 16 and 32 leave
-    the row and use ``ds_swizzle_xor`` / ``ds_bpermute``. After the last
+    since those may return either zero for ``(+0, -0)``. After the last
     stage every lane in the wave holds the wave-local reduction.
 
     Promoted from the working prototype in ``instances/reduce.py::
     _warp_xor_reduce`` (P20).
     """
+    if wave_size <= 0:
+        # 0 & -1 == 0 passes the power-of-two test below, would run no stage
+        # and hand an unreduced value to a caller that then divides by 0.
+        raise ValueError(f"wave_size {wave_size} must be positive")
     if wave_size & (wave_size - 1):
         raise ValueError(f"wave_size {wave_size} is not a power of two")
-    stages = wave_size.bit_length() - 1
-    cur = val
-    for k in range(stages):
-        mask = 1 << k
-        if mask <= 8 and cur.type.name in ("f32", "i32"):
-            remote = b.warp_shuffle_xor_dpp(cur, mask if mask <= 2 else 2 * mask - 1)
-        else:
-            remote = b.warp_shuffle_xor(cur, mask)
-        cur = _emit_combine(b, combine, cur, remote)
-    return cur
+    return butterfly_allreduce(
+        b,
+        val,
+        lambda own, remote: _emit_combine(b, combine, own, remote),
+        stages=wave_size.bit_length() - 1,
+    )
 
 
 def tree_reduce(
@@ -501,8 +556,6 @@ def welford_block_reduce_stable(
     b.smem_store_vN_f32(lds_count, [tid], count_val, 1)
     b.sync()
 
-    zero = b.const_f32(0.0)
-
     n = block_size
     while n > 1:
         half = n // 2
@@ -517,20 +570,9 @@ def welford_block_reduce_stable(
             m2_b = b.vec_extract(b.smem_load_vN_f32(lds_m2, j, n=1), 0)
             cnt_b = b.vec_extract(b.smem_load_vN_f32(lds_count, j, n=1), 0)
 
-            # count = count_a + count_b
-            count = b.fadd(cnt_a, cnt_b)
-            # count_b_over_count = count == 0 ? 0 : count_b / count
-            is_empty = b.fcmp("oeq", count, zero)
-            ratio = b.fmul(cnt_b, b.rcp(count))
-            count_b_over_count = b.select(is_empty, zero, ratio)
-            # delta = mean_b - mean_a
-            delta = b.fsub(mean_b, mean_a)
-            # mean_a += delta * count_b_over_count
-            new_mean = b.fadd(mean_a, b.fmul(delta, count_b_over_count))
-            # M2_a += M2_b + delta*delta * count_a * count_b_over_count
-            dd = b.fmul(delta, delta)
-            cross = b.fmul(b.fmul(dd, cnt_a), count_b_over_count)
-            new_m2 = b.fadd(m2_a, b.fadd(m2_b, cross))
+            new_mean, new_m2, count = _welford_merge_pair(
+                b, mean_a, m2_a, cnt_a, mean_b, m2_b, cnt_b
+            )
 
             b.smem_store_vN_f32(lds_mean, [tid], new_mean, 1)
             b.smem_store_vN_f32(lds_m2, [tid], new_m2, 1)
@@ -542,6 +584,183 @@ def welford_block_reduce_stable(
     m2_out = b.vec_extract(b.smem_load_vN_f32(lds_m2, b.const_i32(0), n=1), 0)
     count_out = b.vec_extract(b.smem_load_vN_f32(lds_count, b.const_i32(0), n=1), 0)
     var_out = b.fmul(m2_out, b.rcp(count_out))
+    return mean_out, var_out
+
+
+def _welford_merge_pair(
+    b: IRBuilder,
+    mean_a: Value,
+    m2_a: Value,
+    cnt_a: Value,
+    mean_b: Value,
+    m2_b: Value,
+    cnt_b: Value,
+) -> Tuple[Value, Value, Value]:
+    """One Welford pairwise merge of two ``(mean, M2, count)`` triples.
+
+    The scalar form of the merge step inside :func:`welford_block_reduce_stable`'s
+    halving loop, factored out so the wave-butterfly prologue below can call it
+    once per shuffle stage without duplicating the formula.
+    """
+    zero = b.const_f32(0.0)
+    count = b.fadd(cnt_a, cnt_b)
+    is_empty = b.fcmp("oeq", count, zero)
+    ratio = b.fmul(cnt_b, b.rcp(count))
+    count_b_over_count = b.select(is_empty, zero, ratio)
+    delta = b.fsub(mean_b, mean_a)
+    new_mean = b.fadd(mean_a, b.fmul(delta, count_b_over_count))
+    dd = b.fmul(delta, delta)
+    cross = b.fmul(b.fmul(dd, cnt_a), count_b_over_count)
+    new_m2 = b.fadd(m2_a, b.fadd(m2_b, cross))
+    return new_mean, new_m2, count
+
+
+def _check_wave_prologue_geometry(block_size: int, wave_size: int) -> None:
+    """Refuse a ``(block_size, wave_size)`` the wave prologue cannot reduce.
+
+    ``wave_size`` must be a positive power of two (the butterfly runs
+    ``log2(wave_size)`` stages, and ``0 & -1 == 0`` would pass the power-of-two
+    test alone), and ``block_size`` a whole number of waves, at least one:
+    ``num_warps = block_size // wave_size`` would otherwise drop the partial
+    wave's lanes (``block_size % wave_size != 0``) or be 0 and leave the fold
+    with no operand (``block_size < wave_size``). The C++ twin
+    (``rocke_welford_block_reduce_stable_wave_prologue``) refuses the same
+    geometries with the same texts.
+    """
+    if wave_size <= 0:
+        raise ValueError(f"wave_size {wave_size} must be positive")
+    if wave_size & (wave_size - 1):
+        raise ValueError(f"wave_size {wave_size} is not a power of two")
+    if block_size < wave_size:
+        raise ValueError(
+            f"block_size {block_size} is smaller than wave_size {wave_size}"
+        )
+    if block_size % wave_size != 0:
+        raise ValueError(
+            f"block_size {block_size} is not a multiple of wave_size {wave_size}"
+        )
+
+
+def welford_block_reduce_stable_wave_prologue(
+    b: IRBuilder,
+    mean_val: Value,
+    m2_val: Value,
+    count_val: Value,
+    lds_mean: Value,
+    lds_m2: Value,
+    lds_count: Value,
+    tid: Value,
+    *,
+    block_size: int,
+    wave_size: int = 64,
+) -> Tuple[Value, Value]:
+    """Wave-shuffle-first Welford block reduction = warp butterfly + small cross-warp LDS tree.
+
+    Same contract as :func:`welford_block_reduce_stable` (each lane supplies
+    its own partial ``(mean, M2, count)`` triple; returns ``(mean_block,
+    var_block)`` broadcast to every lane), but mirrors
+    :func:`block_lds_reduce_with_wave_prologue`'s two-stage shape instead of
+    :func:`welford_block_reduce_stable`'s flat ``block_size``-wide LDS tree:
+
+    1. **Wave stage** -- ``log2(wave_size)`` butterfly-shuffle merges
+       (``warp_shuffle_xor_dpp`` for masks <= 8, ``warp_shuffle_xor`` above
+       that, matching :func:`_warp_xor_reduce`'s DPP-row trick), each stage
+       applying :func:`_welford_merge_pair` to the local triple and its
+       shuffled partner -- no LDS, no ``sync`` at all. After this every lane
+       in the wave holds the full wave-local Welford triple.
+    2. **Cross-warp stage** -- only when ``block_size > wave_size``: lane 0 of
+       each wave writes its triple into a ``num_warps``-wide slice of the
+       three LDS buffers (the caller's ``block_size``-wide allocations are
+       reused; only the first ``num_warps`` slots are touched), one
+       ``sync``, then every lane reads all ``num_warps`` slots and folds
+       them in registers with :func:`_welford_merge_pair`.
+
+    For ``block_size=256``, ``wave_size=64`` this is 6 shuffle stages (no
+    barrier) + 1 barrier + a 4-slot register fold, versus the flat tree's 9
+    barriers -- mirroring MIOpen's
+    ``shfl_interleaved_reduction_welford`` + ``lds_reduce2_welford`` spatial-
+    batchnorm reduction shape. Numerically identical merge formula to
+    :func:`welford_block_reduce_stable` (same associative/commutative
+    count-weighted combiner), applied in a different (but still
+    deterministic) pairing order.
+
+    Caller contract (reuse of the LDS buffers): the fold reads the
+    ``num_warps`` slots after the helper's only ``sync`` and no barrier
+    follows it, so the helper leaves those slots *being read*. A caller that
+    runs it again over the same three buffers in one CTA (batchnorm2d's
+    ``channels_per_block > 1`` loop) must put a ``sync`` between the calls,
+    or a fast wave's lane 0 could overwrite a slot a slow wave has not read
+    yet. batchnorm2d's builders (both engines) emit that ``sync`` at the top
+    of every channel after the first; a trailing barrier here would only
+    double it. :func:`welford_block_reduce_stable` has the same contract
+    (its final slot-0 read follows its last ``sync``).
+
+    Raises ``ValueError`` unless ``wave_size`` is a positive power of two and
+    ``block_size`` a whole number (at least one) of waves; see
+    :func:`_check_wave_prologue_geometry`.
+    """
+    if mean_val.type.name != "f32":
+        raise ValueError(
+            "welford_block_reduce_stable_wave_prologue expects f32 mean_val"
+        )
+    if m2_val.type.name != "f32":
+        raise ValueError("welford_block_reduce_stable_wave_prologue expects f32 m2_val")
+    if count_val.type.name != "f32":
+        raise ValueError(
+            "welford_block_reduce_stable_wave_prologue expects f32 count_val"
+        )
+    _check_wave_prologue_geometry(block_size, wave_size)
+
+    mean_w, m2_w, cnt_w = mean_val, m2_val, count_val
+    stages = wave_size.bit_length() - 1
+    for k in range(stages):
+        mask = 1 << k
+        dpp_mask = mask if mask <= 2 else 2 * mask - 1
+        if mask <= 8:
+            mean_r = b.warp_shuffle_xor_dpp(mean_w, dpp_mask)
+            m2_r = b.warp_shuffle_xor_dpp(m2_w, dpp_mask)
+            cnt_r = b.warp_shuffle_xor_dpp(cnt_w, dpp_mask)
+        else:
+            mean_r = b.warp_shuffle_xor(mean_w, mask)
+            m2_r = b.warp_shuffle_xor(m2_w, mask)
+            cnt_r = b.warp_shuffle_xor(cnt_w, mask)
+        mean_w, m2_w, cnt_w = _welford_merge_pair(
+            b, mean_w, m2_w, cnt_w, mean_r, m2_r, cnt_r
+        )
+
+    num_warps = block_size // wave_size
+    if num_warps == 1:
+        var_w = b.fmul(m2_w, b.rcp(cnt_w))
+        return mean_w, var_w
+
+    c_wave = b.const_i32(wave_size)
+    lane = b.mod(tid, c_wave)
+    warp = b.div(tid, c_wave)
+    with b.scf_if(b.cmp_eq(lane, b.const_i32(0))):
+        b.smem_store_vN_f32(lds_mean, [warp], mean_w, 1)
+        b.smem_store_vN_f32(lds_m2, [warp], m2_w, 1)
+        b.smem_store_vN_f32(lds_count, [warp], cnt_w, 1)
+    b.sync()
+
+    # Every lane (not just a subset gated by `tid`) redundantly reads all
+    # `num_warps` slots and folds them in registers -- avoids indexing the
+    # small per-warp LDS slice by raw `tid` (which is NOT the warp id: many
+    # lanes share one warp slot), matching
+    # :func:`block_lds_reduce_with_wave_prologue`'s same redundant-read shape.
+    mean_out = m2_out = cnt_out = None
+    for w in range(num_warps):
+        c_w = b.const_i32(w)
+        mean_p = b.vec_extract(b.smem_load_vN_f32(lds_mean, c_w, n=1), 0)
+        m2_p = b.vec_extract(b.smem_load_vN_f32(lds_m2, c_w, n=1), 0)
+        cnt_p = b.vec_extract(b.smem_load_vN_f32(lds_count, c_w, n=1), 0)
+        if w == 0:
+            mean_out, m2_out, cnt_out = mean_p, m2_p, cnt_p
+        else:
+            mean_out, m2_out, cnt_out = _welford_merge_pair(
+                b, mean_out, m2_out, cnt_out, mean_p, m2_p, cnt_p
+            )
+
+    var_out = b.fmul(m2_out, b.rcp(cnt_out))
     return mean_out, var_out
 
 
