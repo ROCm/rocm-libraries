@@ -408,7 +408,7 @@ FORWARD_ALTERNATIVE_KNOBS: dict[str, frozenset[str]] = {
     "sdpa_cdna": frozenset(
         {"head_dim", "head_dim_v", "qk_mask", "kv_align", "bias_kstrided"}
     ),
-    "sdpa_cdna_dualwave": frozenset({"any_diagonal"}),
+    "sdpa_cdna_dualwave": frozenset({"any_diagonal", "qk_mask"}),
     "sdpa_aiw": frozenset({"head_dim", "head_dim_max", "bias_kstrided"}),
     "sdpa_rdna": frozenset({"head_dim", "head_dim_max"}),
     "sdpa_rdna_decode": frozenset({"head_dim"}),

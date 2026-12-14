@@ -128,6 +128,13 @@ VARLEN_CU_SEQ_Q = 16
 VARLEN_CU_SEQ_KV = 32
 
 
+def _tile_q_rows(seqlen_q, q_start, block_m):
+    """Number of live query rows in the tile starting at @p q_start, clamped to [0, block_m]."""
+    rem_q = fx.Index((seqlen_q > q_start).select(seqlen_q - q_start, fx.Index(0)))
+    block_m_idx = fx.Index(block_m)
+    return fx.Index((rem_q < block_m_idx).select(rem_q, block_m_idx))
+
+
 def _load_i32(tensor, index):
     """The wave-uniform int32 at @p tensor's base + @p index."""
     gep = buffer_ops.get_element_ptr(
@@ -1971,12 +1978,16 @@ def _make_flash_attn_generic_traits(
     dv_split=1,
     k_chunk=None,
     v_mask=False,
+    q_stream=None,
+    enable_dma=None,
+    block_n=None,
 ):
     """Build compile-time traits for ``flash_attn_generic``."""
     # f32 (modification 35): exact-f32 operands take the gfx942-class path on every arch (no HW
     # transpose, no K16, no permlane O store, no DMA, no KV global prefetch).
     is_f32 = dtype_str == "f32"
-    block_n = 64
+    block_n = 64 if block_n is None else int(block_n)
+    assert block_n in (32, 64), f"block_n must be 32 or 64, got {block_n}"
     k_sub_n = 32
     warp_size = 64
 
@@ -2014,8 +2025,12 @@ def _make_flash_attn_generic_traits(
     enable_dma = enable_gfx942_dma or (
         has_lds_load_b128
         and (
-            path == "N128"
-            or (os.getenv("FLYDSL_FLASH_ATTN_FUNC_ENABLE_DMA", "0") == "1")
+            bool(enable_dma)
+            if enable_dma is not None
+            else (
+                path == "N128"
+                or (os.getenv("FLYDSL_FLASH_ATTN_FUNC_ENABLE_DMA", "0") == "1")
+            )
         )
     )
     if is_f32:
@@ -2025,7 +2040,7 @@ def _make_flash_attn_generic_traits(
         not is_f32
         and _is_gfx942_class(gpu_arch)
         and not enable_prefetch_3buf
-        and (not enable_dma or enable_gfx942_dma)
+        and (not enable_dma)
         and os.getenv("FLYDSL_FLASH_ATTN_FUNC_ENABLE_KV_GPFETCH", "1") == "1"
     )
     enable_gfx942_vec_k = (
@@ -2077,12 +2092,16 @@ def _make_flash_attn_generic_traits(
     v_width = head_dim if (head_dim_v == head_dim and dv_split == 1) else dv_tile
     # Past 256 the Q packs would fill the register file: re-read per K-step.
     # f32's packs are twice as wide: from 256 they are re-read too (modification 35).
-    q_stream = head_dim > 256 or (is_f32 and head_dim >= 256)
+    q_stream = (
+        (head_dim > 256 or (is_f32 and head_dim >= 256))
+        if q_stream is None
+        else bool(q_stream)
+    )
     # A Q/K bucket whose V is as wide: V and O follow the runtime head dim (modification
     # 17). The merge kernel knows only baked widths; a column split compares each slice's
     # columns where they land in O (modification 39).
     v_follows_qk = bool(qk_mask) and head_dim_v == head_dim
-    assert not (v_follows_qk and split_kv)
+    assert not (v_mask and split_kv)
     # V's runtime width of its own (modification 40) is one V_FOLLOWS_QK reads: a bucket
     # build whose V is staged at the bucket's width.
     v_mask = bool(v_mask)
@@ -2161,10 +2180,10 @@ def _make_flash_attn_generic_traits(
         kv_needs_guard = False
 
     # The masked and narrow-V loads (modification 13) are on the plain load paths.
-    narrow = head_dim_v != head_dim or bool(qk_mask) or dv_split > 1 or k_chunks > 1
+    narrow = head_dim_v != head_dim or bool(qk_mask) or k_chunks > 1
     # Guarded rows run on the plain load paths too (modification 26).
     narrow = narrow or k_load_guard or (v_width & (v_width - 1)) != 0
-    if narrow and (enable_dma or paged):
+    if (narrow and enable_dma) or ((narrow or dv_split > 1) and paged):
         raise NotImplementedError(
             "a narrow V or a runtime Q/K head dim needs the dense, non-DMA path"
         )
@@ -2186,17 +2205,25 @@ def _make_flash_attn_generic_traits(
         v_needs_guard = False
 
     v_perm_tr_env = os.getenv("FLYDSL_FLASH_ATTN_FUNC_V_PERM_TR", "1") == "1"
+    _vp_total_threads = threads_per_row_load_v * (block_n // 2)
+    _vp_batches_ok = (
+        _vp_total_threads <= block_size
+        and (v_width > 64 or _vp_total_threads == block_size)
+    ) or (_vp_total_threads == 2 * block_size and block_n % 4 == 0)
     v_perm_tr = (
-        not narrow
-        and v_perm_tr_env
+        v_perm_tr_env
         and (not use_hw_tr)
         and (not enable_dma)
         and (not enable_prefetch_3buf)
-        and dtype_str == "bf16"
+        and (not kv_vectorized)
+        and dtype_str in ("bf16", "f16")
         and vec_width == 16
-        and num_batches_kv == 1
-        and (not kv_needs_guard)
-        and (vt_stride == block_n + 2)
+        and _vp_batches_ok
+        and (
+            vt_stride == block_n + 2
+            if _vp_total_threads > block_size
+            else vt_stride % 2 == 0
+        )
         and (block_n % 2 == 0)
     )
     k_vec_size = k_step_qk
@@ -2205,10 +2232,13 @@ def _make_flash_attn_generic_traits(
     if enable_gfx942_kv_gpfetch and not enable_gfx942_vec_k:
         qk_prefetch_depth = int(os.getenv("FLYDSL_FLASH_ATTN_FUNC_QK_PF_DEPTH", "3"))
     else:
-        qk_prefetch_depth = (
-            4
-            if (enable_gfx942_kv_gpfetch or enable_gfx942_vec_k)
-            else (3 if enable_dma else 2)
+        qk_prefetch_depth = min(
+            (
+                4
+                if (enable_gfx942_kv_gpfetch or enable_gfx942_vec_k)
+                else (3 if enable_dma else 2)
+            ),
+            k_steps_qk,
         )
 
     lds_k_tile_size = block_n * k_stride
@@ -3352,11 +3382,17 @@ class GenericFlashAttnContext:
         if const_expr(traits.V_PERM_TR):
             self.vp_rows_per_thread = 2
             self.vp_num_row_groups = traits.BLOCK_N // self.vp_rows_per_thread
-            self.vp_active_threads = (
-                traits.THREADS_PER_ROW_LOAD * self.vp_num_row_groups
-            )
-            self.vp_col_group = self.tid % traits.THREADS_PER_ROW_LOAD
-            self.vp_row_group = self.tid // traits.THREADS_PER_ROW_LOAD
+            vp_total_threads = traits.THREADS_PER_ROW_LOAD_V * self.vp_num_row_groups
+            if vp_total_threads <= traits.BLOCK_SIZE:
+                self.vp_batches = 1
+                self.vp_rows_per_batch = traits.BLOCK_N
+                self.vp_active_threads = vp_total_threads
+            else:
+                self.vp_batches = vp_total_threads // traits.BLOCK_SIZE
+                self.vp_rows_per_batch = traits.BLOCK_N // self.vp_batches
+                self.vp_active_threads = traits.BLOCK_SIZE
+            self.vp_col_group = self.tid % traits.THREADS_PER_ROW_LOAD_V
+            self.vp_row_group = self.tid // traits.THREADS_PER_ROW_LOAD_V
             self.vp_col_base = self.vp_col_group * traits.VEC_WIDTH
             self.vp_row_base = self.vp_row_group * self.vp_rows_per_thread
             self.vp_sel_lo = fx.Int32(0x05040100)
@@ -3377,6 +3413,7 @@ class GenericFlashAttnContext:
         else:
             # A runtime scale argument (modification 2).
             self.c_sm_scale_log2e = self.c_sm_scale * fx.Float32(_LOG2E)
+        self.halve_bias_scores = False
         if getattr(self, "bias_rsrc", None) is not None:
             # A bias build scales its scores and adds the bias before the softmax, as
             # the reference does (modification 28), so the running max, the exponent
@@ -3388,8 +3425,12 @@ class GenericFlashAttnContext:
             self.c_sm_scale_log2e = fx.Float32(_LOG2E)
             self.c_neg_floor = fx.Float32(_BIAS_NEG_FLOOR)
             self.c_masked_score = fx.Float32(_BIAS_MASKED_SCORE)
-            if self.bias_kstrided:
-                # Halved scores (modification 31): an f32 bias reaches -FLT_MAX.
+            # Halved scores (modification 31): an f32 bias (strided or vectorized)
+            # reaches -FLT_MAX, so halve scores and bias to keep -FLT_MAX/2 above floor.
+            self.halve_bias_scores = bool(self.bias_kstrided) or (
+                self.traits.DTYPE_STR == "f32"
+            )
+            if self.halve_bias_scores:
                 self.c_score_scale = self.c_score_scale * fx.Float32(0.5)
                 self.c_sm_scale = fx.Float32(2.0)
                 self.c_sm_scale_log2e = fx.Float32(2.0 * _LOG2E)
@@ -3605,19 +3646,13 @@ class GenericFlashAttnContext:
         on every other row."""
         self.bias_stride0_v = fx.Index(bias_stride0)
         self.bias_kstrided = kstrided is not None
-        rem_q = fx.Index(
-            (self.seqlen_q_b > self.q_start).select(
-                self.seqlen_q_b - self.q_start, fx.Index(0)
-            )
-        )
-        block_m = fx.Index(self.traits.BLOCK_M)
-        tile_q_rows = fx.Index((rem_q < block_m).select(rem_q, block_m))
+        tile_q_rows = _tile_q_rows(self.seqlen_q_b, self.q_start, self.traits.BLOCK_M)
         if kstrided is None:
             row_keys = (
                 self.seqlen_kv_b if self.varlen_flags is None else self.seq_len_kv_v
             )
             span = (tile_q_rows - fx.Index(1)) * self.bias_stride0_v + row_keys
-            elem_bytes = fx.Index(2)
+            elem_bytes = fx.Index(4 if self.traits.DTYPE_STR == "f32" else 2)
         else:
             stride_k, f32_on = kstrided
             self.bias_stride_k_i32 = fx.Int32(stride_k)
@@ -4084,7 +4119,7 @@ class GenericFlashAttnContext:
         return col_idx ^ mask
 
     def v_swizzle(self, row_idx, col_idx):
-        mask = (row_idx & fx.Index(0x3)) << fx.Index(4)
+        mask = (row_idx & fx.Index(min(0x3, self.traits.K_SWZ_ROWMASK))) << fx.Index(4)
         return col_idx ^ mask
 
     def sigma_kv(self, n):
@@ -4519,12 +4554,21 @@ class GenericKvGmemToLdsLoader:
         vecs = []
         if const_expr(traits.PAGED):
             pid = self._tile_page_id(tile_start)
-        for r in range_constexpr(ctx.vp_rows_per_thread):
-            if const_expr(traits.PAGED):
-                row_idx = pid * fx.Index(traits.PAGE_SIZE) + ctx.vp_row_base + r
-            else:
-                row_idx = self.v_row_clamp(tile_start + ctx.vp_row_base + r)
-            vecs.append(self.load_v_cols(row_idx, ctx.vp_col_base))
+        for b in range_constexpr(ctx.vp_batches):
+            batch_row_off = b * ctx.vp_rows_per_batch
+            for r in range_constexpr(ctx.vp_rows_per_thread):
+                if const_expr(traits.PAGED):
+                    row_idx = (
+                        pid * fx.Index(traits.PAGE_SIZE)
+                        + ctx.vp_row_base
+                        + batch_row_off
+                        + r
+                    )
+                else:
+                    row_idx = self.v_row_clamp(
+                        tile_start + ctx.vp_row_base + batch_row_off + r
+                    )
+                vecs.append(self.load_v_cols(row_idx, ctx.vp_col_base))
         return vecs
 
     @flyc.jit
@@ -4542,31 +4586,54 @@ class GenericKvGmemToLdsLoader:
     def _coop_store_v_lds_perm_body(self, vecs, buf_id):
         ctx = self.ctx
         traits = ctx.traits
+        if const_expr(traits.V_LOAD_GUARD):
+            _if_then(
+                ctx.vp_col_base < fx.Index(traits.V_WIDTH),
+                lambda: self._coop_store_v_lds_perm_inner(vecs, buf_id),
+            )
+        else:
+            self._coop_store_v_lds_perm_inner(vecs, buf_id)
+
+    def _coop_store_v_lds_perm_inner(self, vecs, buf_id):
+        ctx = self.ctx
+        traits = ctx.traits
         v_base = self.v_buf_base(buf_id)
-        dwords = [
-            Vec(vecs[r]).bitcast(fx.Int32)
-            for r in range_constexpr(ctx.vp_rows_per_thread)
-        ]
         ndw = traits.VEC_WIDTH // 2
-        for w in range_constexpr(ndw):
-            a = dwords[0][w]
-            b = dwords[1][w]
-            dl = ctx.vp_col_base + fx.Index(2 * w)
-            dh = dl + fx.Index(1)
-            lo_01 = rocdl.perm_b32(b, a, ctx.vp_sel_lo)
-            v_lo = Vec.from_elements([lo_01], fx.Int32).bitcast(ctx.elem_dtype)
-            fx.ptr_store(
-                v_lo,
-                ctx.lds_kv
-                + fx.Int64(v_base + dl * fx.Index(traits.VT_STRIDE) + ctx.vp_row_base),
-            )
-            hi_01 = rocdl.perm_b32(b, a, ctx.vp_sel_hi)
-            v_hi = Vec.from_elements([hi_01], fx.Int32).bitcast(ctx.elem_dtype)
-            fx.ptr_store(
-                v_hi,
-                ctx.lds_kv
-                + fx.Int64(v_base + dh * fx.Index(traits.VT_STRIDE) + ctx.vp_row_base),
-            )
+        for b in range_constexpr(ctx.vp_batches):
+            batch_row_off = b * ctx.vp_rows_per_batch
+            dwords = [
+                Vec(vecs[b * ctx.vp_rows_per_thread + r]).bitcast(fx.Int32)
+                for r in range_constexpr(ctx.vp_rows_per_thread)
+            ]
+            for w in range_constexpr(ndw):
+                a = dwords[0][w]
+                b_dw = dwords[1][w]
+                dl = ctx.vp_col_base + fx.Index(2 * w)
+                dh = dl + fx.Index(1)
+                lo_01 = rocdl.perm_b32(b_dw, a, ctx.vp_sel_lo)
+                v_lo = Vec.from_elements([lo_01], fx.Int32).bitcast(ctx.elem_dtype)
+                fx.ptr_store(
+                    v_lo,
+                    ctx.lds_kv
+                    + fx.Int64(
+                        v_base
+                        + dl * fx.Index(traits.VT_STRIDE)
+                        + ctx.vp_row_base
+                        + batch_row_off
+                    ),
+                )
+                hi_01 = rocdl.perm_b32(b_dw, a, ctx.vp_sel_hi)
+                v_hi = Vec.from_elements([hi_01], fx.Int32).bitcast(ctx.elem_dtype)
+                fx.ptr_store(
+                    v_hi,
+                    ctx.lds_kv
+                    + fx.Int64(
+                        v_base
+                        + dh * fx.Index(traits.VT_STRIDE)
+                        + ctx.vp_row_base
+                        + batch_row_off
+                    ),
+                )
 
     def init_dma_nomajor(self):
         # KV_VECTORIZED V: no-major GM->LDS DMA constants (one aligned v8 per lane).
@@ -4647,7 +4714,20 @@ class GenericKvGmemToLdsLoader:
                 base_byte_offset=ctx.kv_batch_byte_off,
             )
         )
-        self.NUM_DMA_K = (traits.BLOCK_N * traits.K_STRIDE * 2) // self.DMA_BATCH_BYTES
+        wave_dma_bytes = traits.WARP_SIZE * self.DMA_BYTES
+        k_tile_bytes = traits.BLOCK_N * traits.K_STRIDE * 2
+        if k_tile_bytes >= self.DMA_BATCH_BYTES:
+            assert (
+                k_tile_bytes % self.DMA_BATCH_BYTES == 0
+            ), f"K tile ({k_tile_bytes} B) not divisible by DMA_BATCH_BYTES ({self.DMA_BATCH_BYTES} B)"
+            self.NUM_DMA_K = k_tile_bytes // self.DMA_BATCH_BYTES
+            self.DMA_ACTIVE_WAVES_K = traits.NUM_WAVES
+        else:
+            assert (
+                k_tile_bytes > 0 and k_tile_bytes % wave_dma_bytes == 0
+            ), f"K tile ({k_tile_bytes} B) not divisible by wave DMA bytes ({wave_dma_bytes} B)"
+            self.NUM_DMA_K = 1
+            self.DMA_ACTIVE_WAVES_K = k_tile_bytes // wave_dma_bytes
         self.LANES_PER_K_ROW = traits.HEAD_DIM * 2 // self.DMA_BYTES
         self.ROWS_PER_DMA_BATCH = self.DMA_BATCH_BYTES // (traits.HEAD_DIM * 2)
         self.v_rsrc = fx.rocdl.get_buffer_rsrc(
@@ -4658,9 +4738,25 @@ class GenericKvGmemToLdsLoader:
                 base_byte_offset=ctx.v_batch_byte_off,
             )
         )
-        self.NUM_DMA_V = (traits.BLOCK_N * traits.V_STRIDE * 2) // self.DMA_BATCH_BYTES
-        self.LANES_PER_V_ROW = traits.HEAD_DIM * 2 // self.DMA_BYTES
-        self.ROWS_PER_DMA_BATCH_V = self.DMA_BATCH_BYTES // (traits.HEAD_DIM * 2)
+        v_tile_bytes = (
+            traits.BLOCK_N
+            * (traits.V_STRIDE if traits.USE_HW_TR else traits.V_WIDTH)
+            * 2
+        )
+        if v_tile_bytes >= self.DMA_BATCH_BYTES:
+            assert (
+                v_tile_bytes % self.DMA_BATCH_BYTES == 0
+            ), f"V tile ({v_tile_bytes} B) not divisible by DMA_BATCH_BYTES ({self.DMA_BATCH_BYTES} B)"
+            self.NUM_DMA_V = v_tile_bytes // self.DMA_BATCH_BYTES
+            self.DMA_ACTIVE_WAVES_V = traits.NUM_WAVES
+        else:
+            assert (
+                v_tile_bytes > 0 and v_tile_bytes % wave_dma_bytes == 0
+            ), f"V tile ({v_tile_bytes} B) not divisible by wave DMA bytes ({wave_dma_bytes} B)"
+            self.NUM_DMA_V = 1
+            self.DMA_ACTIVE_WAVES_V = v_tile_bytes // wave_dma_bytes
+        self.LANES_PER_V_ROW = traits.V_WIDTH * 2 // self.DMA_BYTES
+        self.ROWS_PER_DMA_BATCH_V = self.DMA_BATCH_BYTES // (traits.V_WIDTH * 2)
 
     def init_dma_v_window(self):
         """A causal build's V view: the keys some row of the block sees, [v_lo, v_end)
@@ -4672,6 +4768,7 @@ class GenericKvGmemToLdsLoader:
         lo = fx.Index(ctx.v_lo_i32)
         skip = lo * row_bytes
         span = (fx.Index(ctx.v_last_i32) + fx.Index(1) - lo) * row_bytes
+        # Never past the keys' own view (a strided view ends at the last row's width).
         tail = fx.Index(ctx.v_nrec_bytes) - skip
         nrec = fx.Index((tail < span).select(tail, span))
         nrec = fx.Index((nrec > fx.Index(0)).select(nrec, fx.Index(0)))
@@ -4693,39 +4790,55 @@ class GenericKvGmemToLdsLoader:
         rows_per_batch,
         tile_start,
         xor_and,
-        stride_token,
+        col_offset_bytes=None,
+        stride_token_v=None,
+        active_waves=None,
     ):
         ctx = self.ctx
         traits = ctx.traits
-        for d in range_constexpr(num_dma):
-            lds_addr = (
-                lds_byte_base
-                + ctx.wave_id * fx.Index(traits.WARP_SIZE * self.DMA_BYTES)
-                + fx.Index(d * self.DMA_BATCH_BYTES)
-            )
-            lds_lane0 = rocdl.readfirstlane(fx.Int64.ir_type, fx.Int64(lds_addr))
-            lds_ptr = buffer_ops.create_llvm_ptr(lds_lane0, address_space=3)
-            row_in_tile = ctx.tid // lanes_per_row + fx.Index(d * rows_per_batch)
-            swiz_col_f16 = (ctx.tid % lanes_per_row) * (self.DMA_BYTES // 2)
-            xor_mask = (row_in_tile & fx.Index(xor_and)) << fx.Index(4)
-            col_byte = (swiz_col_f16 ^ xor_mask) * 2
-            global_row = (
-                tile_start + row_in_tile
-            )  # 0-based: batch base folded into k/v_rsrc
-            global_byte = (
-                global_row * (stride_token * fx.Index(2))
-                + ctx.kv_head_byte_offset
-                + col_byte
-            )
-            rocdl.raw_ptr_buffer_load_lds(
-                rsrc,
-                lds_ptr,
-                self._dma_size,
-                fx.Int32(global_byte),
-                self._dma_soff,
-                self._dma_off,
-                self._dma_aux,
-            )
+        row_stride_elems = (
+            ctx.stride_token_kv_v if stride_token_v is None else stride_token_v
+        )
+
+        def _emit():
+            for d in range_constexpr(num_dma):
+                lds_addr = (
+                    lds_byte_base
+                    + ctx.wave_id * fx.Index(traits.WARP_SIZE * self.DMA_BYTES)
+                    + fx.Index(d * self.DMA_BATCH_BYTES)
+                )
+                lds_lane0 = rocdl.readfirstlane(fx.Int64.ir_type, fx.Int64(lds_addr))
+                lds_ptr = buffer_ops.create_llvm_ptr(lds_lane0, address_space=3)
+                row_in_tile = ctx.tid // lanes_per_row + fx.Index(d * rows_per_batch)
+                swiz_col_f16 = (ctx.tid % lanes_per_row) * (self.DMA_BYTES // 2)
+                xor_mask = (row_in_tile & fx.Index(xor_and)) << fx.Index(4)
+                col_byte = (swiz_col_f16 ^ xor_mask) * 2
+                global_row = (
+                    tile_start + row_in_tile
+                )  # 0-based: batch base folded into k/v_rsrc
+                global_byte = (
+                    global_row * (row_stride_elems * fx.Index(2))
+                    + ctx.kv_head_byte_offset
+                    + (
+                        col_byte + col_offset_bytes
+                        if col_offset_bytes is not None
+                        else col_byte
+                    )
+                )
+                rocdl.raw_ptr_buffer_load_lds(
+                    rsrc,
+                    lds_ptr,
+                    self._dma_size,
+                    fx.Int32(global_byte),
+                    self._dma_soff,
+                    self._dma_off,
+                    self._dma_aux,
+                )
+
+        if const_expr(active_waves is not None and active_waves < traits.NUM_WAVES):
+            _if_then(ctx.wave_id < fx.Index(active_waves), _emit)
+        else:
+            _emit()
 
     def coop_dma_k(self, tile_start, buf_id=0):
         """Load K tile via DMA with XOR-swizzled global fetch."""
@@ -4774,8 +4887,8 @@ class GenericKvGmemToLdsLoader:
                 self.LANES_PER_K_ROW,
                 self.ROWS_PER_DMA_BATCH,
                 tile_start,
-                0x7,
-                ctx.stride_token_kv_v,
+                traits.K_SWZ_ROWMASK,
+                active_waves=self.DMA_ACTIVE_WAVES_K,
             )
 
     def coop_dma_v(self, tile_start, buf_id=0):
@@ -4793,8 +4906,12 @@ class GenericKvGmemToLdsLoader:
             # A causal build's view starts at v_lo (init_dma_v_window): a row below
             # it is a negative offset, out of range as one past v_end is.
             tile_start - fx.Index(self.ctx.v_lo_i32) if traits.CAUSAL else tile_start,
-            0x3,
-            self.ctx.stride_token_v_v,
+            min(0x3, traits.K_SWZ_ROWMASK),
+            col_offset_bytes=(
+                (self.ctx.dv_col_base * fx.Index(2)) if traits.DV_SPLIT > 1 else None
+            ),
+            stride_token_v=self.ctx.stride_token_v_v,
+            active_waves=self.DMA_ACTIVE_WAVES_V,
         )
 
 
@@ -4841,16 +4958,19 @@ class GenericKvLdsToVgprLoader:
 
         depth = traits.QK_PREFETCH_DEPTH
         lo = [None] * traits.K_STEPS_QK
-        hi = [None] * traits.K_STEPS_QK
+        hi = [None] * traits.K_STEPS_QK if traits.BLOCK_N > 32 else None
         for p in range_constexpr(depth):
             lo[p] = fx.ptr_load(
                 ctx.lds_kv + fx.Int64(_idx(p, False)), result_type=ctx.mfma_pack_type
             ).ir_value()
-            hi[p] = fx.ptr_load(
-                ctx.lds_kv + fx.Int64(_idx(p, True)), result_type=ctx.mfma_pack_type
-            ).ir_value()
+            if const_expr(traits.BLOCK_N > 32):
+                hi[p] = fx.ptr_load(
+                    ctx.lds_kv + fx.Int64(_idx(p, True)), result_type=ctx.mfma_pack_type
+                ).ir_value()
         if const_expr(traits.ENABLE_GFX942_VEC_K or traits.ENABLE_GFX942_KV_GPFETCH):
-            rocdl.sched_group_barrier(rocdl.mask_dsrd, depth * 2, 0)
+            rocdl.sched_group_barrier(
+                rocdl.mask_dsrd, depth * (2 if traits.BLOCK_N > 32 else 1), 0
+            )
         self._k_idx = _idx
         self._k_depth = depth
         return lo, hi
@@ -4861,9 +4981,14 @@ class GenericKvLdsToVgprLoader:
             ctx.lds_kv + fx.Int64(self._k_idx(ks, False)),
             result_type=ctx.mfma_pack_type,
         ).ir_value()
-        hi = fx.ptr_load(
-            ctx.lds_kv + fx.Int64(self._k_idx(ks, True)), result_type=ctx.mfma_pack_type
-        ).ir_value()
+        hi = (
+            fx.ptr_load(
+                ctx.lds_kv + fx.Int64(self._k_idx(ks, True)),
+                result_type=ctx.mfma_pack_type,
+            ).ir_value()
+            if const_expr(ctx.traits.BLOCK_N > 32)
+            else None
+        )
         return lo, hi
 
     def read_v_pack(self, step_idx, v_base):
@@ -4889,9 +5014,13 @@ class GenericKvLdsToVgprLoader:
                 ctx.lds_kv + fx.Int64(v_lane_base + fx.Index(lo_off)),
                 result_type=ctx.mfma_pack_type,
             )
-            vh = fx.ptr_load(
-                ctx.lds_kv + fx.Int64(v_lane_base + fx.Index(hi_off)),
-                result_type=ctx.mfma_pack_type,
+            vh = (
+                fx.ptr_load(
+                    ctx.lds_kv + fx.Int64(v_lane_base + fx.Index(hi_off)),
+                    result_type=ctx.mfma_pack_type,
+                )
+                if const_expr(traits.BLOCK_N > 32)
+                else None
             )
             return vl, vh
         if const_expr(traits.USE_HW_TR):
@@ -4910,19 +5039,34 @@ class GenericKvLdsToVgprLoader:
                 vl_a = self.ds_read_tr_v4f16(lds_lo)
                 vl_b = self.ds_read_tr_v4f16(lds_lo + fx.Index(8 * traits.V_STRIDE))
                 vl = Vec(vl_a).shuffle(Vec(vl_b), [0, 1, 2, 3, 4, 5, 6, 7]).ir_value()
-                vh_a = self.ds_read_tr_v4f16(lds_hi)
-                vh_b = self.ds_read_tr_v4f16(lds_hi + fx.Index(8 * traits.V_STRIDE))
-                vh = Vec(vh_a).shuffle(Vec(vh_b), [0, 1, 2, 3, 4, 5, 6, 7]).ir_value()
+                if const_expr(traits.BLOCK_N > 32):
+                    vh_a = self.ds_read_tr_v4f16(lds_hi)
+                    vh_b = self.ds_read_tr_v4f16(lds_hi + fx.Index(8 * traits.V_STRIDE))
+                    vh = (
+                        Vec(vh_a)
+                        .shuffle(Vec(vh_b), [0, 1, 2, 3, 4, 5, 6, 7])
+                        .ir_value()
+                    )
+                else:
+                    vh = None
             else:
                 vl = self.ds_read_tr_v4f16(lds_lo)
-                vh = self.ds_read_tr_v4f16(lds_hi)
+                vh = (
+                    self.ds_read_tr_v4f16(lds_hi)
+                    if const_expr(traits.BLOCK_N > 32)
+                    else None
+                )
             return vl, vh
         d_pos = fx.Index(dc * traits.D_CHUNK) + ctx.lane_mod_32
         k_col = fx.Index(pks * traits.PV_K_STEP) + ctx.lane_div_32 * 4
         v_lo_idx = v_base + d_pos * traits.VT_STRIDE + k_col
         v_hi_idx = v_lo_idx + fx.Index(traits.K_SUB_N)
         vl = fx.ptr_load(ctx.lds_kv + fx.Int64(v_lo_idx), result_type=ctx.v4f16_type)
-        vh = fx.ptr_load(ctx.lds_kv + fx.Int64(v_hi_idx), result_type=ctx.v4f16_type)
+        vh = (
+            fx.ptr_load(ctx.lds_kv + fx.Int64(v_hi_idx), result_type=ctx.v4f16_type)
+            if const_expr(traits.BLOCK_N > 32)
+            else None
+        )
         return vl, vh
 
 
@@ -5021,7 +5165,12 @@ class GenericGemmHelper:
         # A K chunk's pass continues the previous chunks' scores and reads Q from its
         # first step on (modification 18).
         s_lo, s_hi = (
-            (ctx.c_zero_v16f32, ctx.c_zero_v16f32) if s_init is None else s_init
+            (
+                ctx.c_zero_v16f32,
+                ctx.c_zero_v16f32 if traits.BLOCK_N > 32 else None,
+            )
+            if s_init is None
+            else s_init
         )
         for ks in range_constexpr(traits.K_STEPS_QK):
             if const_expr(
@@ -5034,11 +5183,15 @@ class GenericGemmHelper:
                 rocdl.sched_barrier(0)
             q_pack = q_b_packs[ks + ks_off]
             s_lo = self.mfma_acc(k_lo[ks], q_pack, s_lo)
-            s_hi = self.mfma_acc(k_hi[ks], q_pack, s_hi)
+            if const_expr(traits.BLOCK_N > 32):
+                s_hi = self.mfma_acc(k_hi[ks], q_pack, s_hi)
             if const_expr(ks + depth < traits.K_STEPS_QK):
-                k_lo[ks + depth], k_hi[ks + depth] = kv_lds_to_vgpr.load_k_pack_at(
-                    ks + depth
-                )
+                if const_expr(traits.BLOCK_N > 32):
+                    k_lo[ks + depth], k_hi[ks + depth] = kv_lds_to_vgpr.load_k_pack_at(
+                        ks + depth
+                    )
+                else:
+                    k_lo[ks + depth], _ = kv_lds_to_vgpr.load_k_pack_at(ks + depth)
         return s_lo, s_hi
 
     def gemm2_pv(
@@ -5060,14 +5213,16 @@ class GenericGemmHelper:
             if const_expr(si + 1 < total):
                 v_lo_nxt, v_hi_nxt = kv_lds_to_vgpr.read_v_pack(si + 1, v_base)
             o_accs[dc] = self.mfma_acc(v_lo_cur, p_packs_lo[pks], o_accs[dc])
-            o_accs[dc] = self.mfma_acc(v_hi_cur, p_packs_hi[pks], o_accs[dc])
+            if const_expr(traits.BLOCK_N > 32):
+                o_accs[dc] = self.mfma_acc(v_hi_cur, p_packs_hi[pks], o_accs[dc])
             if const_expr(
                 not traits.USE_HW_TR and dc == 0 and pks < traits.D_CHUNKS - 1
             ):
                 o_accs[pks + 1] = Vec(o_accs[pks + 1]) * corr_vec
             if const_expr(si + 1 < total):
                 v_lo_cur = v_lo_nxt
-                v_hi_cur = v_hi_nxt
+                if const_expr(traits.BLOCK_N > 32):
+                    v_hi_cur = v_hi_nxt
         return o_accs
 
 
@@ -5084,6 +5239,8 @@ class GenericSoftmaxHelper:
         return fx.Float32(v_f32).shuffle_xor(ctx.shuf_32_i32, ctx.width_i32)
 
     def split_scores(self, s_acc_lo, s_acc_hi):
+        if const_expr(self.ctx.traits.BLOCK_N <= 32):
+            return [Vec(s_acc_lo)[r] for r in range_constexpr(16)], None
         return _score_pair_to_lists((s_acc_lo, s_acc_hi))
 
     def _kv_mask_lane_off(self, kv_start_i32):
@@ -5106,15 +5263,21 @@ class GenericSoftmaxHelper:
         col_base_i32, moff = self._kv_mask_lane_off(fx.Int32(kv_start))
         row_off = (ctx.q_row - ctx.q_start) * ctx.bias_stride0_v
         out_lo = list(s_raw_lo)
-        out_hi = list(s_raw_hi)
+        out_hi = list(s_raw_hi) if traits.BLOCK_N > 32 else None
         if const_expr(ctx.bias_kstrided):
             # One key at a time, at a runtime key stride (0 broadcasts the keys), in f32
             # or the query's dtype (modification 31): each lane's first key's offset in a
             # register, every other key's distance from it a scalar.
             base_i32 = fx.Int32(row_off) + col_base_i32 * ctx.bias_stride_k_i32
-            cols = [moff[r] + extra for extra in (0, traits.K_SUB_N) for r in range(16)]
+            halves = (0, traits.K_SUB_N) if traits.BLOCK_N > 32 else (0,)
+            cols = [moff[r] + extra for extra in halves for r in range(16)]
             return self._add_bias_kstrided(out_lo, out_hi, base_i32, cols)
-        for scores, extra in ((out_lo, 0), (out_hi, traits.K_SUB_N)):
+        halves_scores = (
+            ((out_lo, 0), (out_hi, traits.K_SUB_N))
+            if traits.BLOCK_N > 32
+            else ((out_lo, 0),)
+        )
+        for scores, extra in halves_scores:
             for g in range_constexpr(4):
                 idx = row_off + fx.Index(col_base_i32 + fx.Int32(moff[4 * g] + extra))
                 raw = buffer_ops.buffer_load(
@@ -5122,10 +5285,15 @@ class GenericSoftmaxHelper:
                 )
                 vals = Vec(Vec(raw, (4,), ctx.elem_dtype).to(fx.Float32))
                 for e in range_constexpr(4):
+                    bias_val = (
+                        vals[e] * fx.Float32(0.5)
+                        if const_expr(ctx.halve_bias_scores)
+                        else vals[e]
+                    )
                     scores[4 * g + e] = fx.fma(
                         scores[4 * g + e],
                         ctx.c_score_scale,
-                        vals[e],
+                        bias_val,
                         fastmath=ctx.fm_fast,
                     )
         return out_lo, out_hi
@@ -5173,10 +5341,12 @@ class GenericSoftmaxHelper:
         def _add(s_lo, s_hi):
             if f32_on:
                 s_lo = biased(s_lo, 0, 4, T.f32)
-                s_hi = biased(s_hi, 16, 4, T.f32)
+                if const_expr(self.ctx.traits.BLOCK_N > 32):
+                    s_hi = biased(s_hi, 16, 4, T.f32)
             else:
                 s_lo = biased(s_lo, 0, 2, ctx.elem_dtype)
-                s_hi = biased(s_hi, 16, 2, ctx.elem_dtype)
+                if const_expr(self.ctx.traits.BLOCK_N > 32):
+                    s_hi = biased(s_hi, 16, 2, ctx.elem_dtype)
             return s_lo, s_hi
 
         return _add(s_lo, s_hi)
@@ -5237,7 +5407,40 @@ class GenericSoftmaxHelper:
                 tile_needs_mask = tile_needs_mask | (kv_start_i32 < last_row_lo_i32)
 
             masked_lo = list(s_raw_lo)
-            masked_hi = list(s_raw_hi)
+            if const_expr(traits.BLOCK_N > 32):
+                masked_hi = list(s_raw_hi)
+                if tile_needs_mask:
+                    if const_expr(ctx.win_lo_i32 is None):
+                        masked_lo = [
+                            (
+                                col_base_i32 + fx.Int32(moff[r]) > q_mask_limit_i32
+                            ).select(c_neg_inf, s_raw_lo[r])
+                            for r in range(16)
+                        ]
+                        masked_hi = [
+                            (
+                                col_base_i32
+                                + fx.Int32(moff[r])
+                                + fx.Int32(traits.K_SUB_N)
+                                > q_mask_limit_i32
+                            ).select(c_neg_inf, s_raw_hi[r])
+                            for r in range(16)
+                        ]
+                    else:
+                        masked_lo = []
+                        masked_hi = []
+                        for r in range_constexpr(16):
+                            col_lo = col_base_i32 + fx.Int32(moff[r])
+                            col_hi = col_lo + fx.Int32(traits.K_SUB_N)
+                            out_lo = (col_lo > q_mask_limit_i32) | (
+                                col_lo < q_window_lo_i32
+                            )
+                            out_hi = (col_hi > q_mask_limit_i32) | (
+                                col_hi < q_window_lo_i32
+                            )
+                            masked_lo.append(out_lo.select(c_neg_inf, s_raw_lo[r]))
+                            masked_hi.append(out_hi.select(c_neg_inf, s_raw_hi[r]))
+                return masked_lo, masked_hi
             if tile_needs_mask:
                 if const_expr(ctx.win_lo_i32 is None):
                     masked_lo = [
@@ -5246,28 +5449,15 @@ class GenericSoftmaxHelper:
                         )
                         for r in range(16)
                     ]
-                    masked_hi = [
-                        (
-                            col_base_i32 + fx.Int32(moff[r]) + fx.Int32(traits.K_SUB_N)
-                            > q_mask_limit_i32
-                        ).select(c_neg_inf, s_raw_hi[r])
-                        for r in range(16)
-                    ]
                 else:
                     masked_lo = []
-                    masked_hi = []
                     for r in range_constexpr(16):
                         col_lo = col_base_i32 + fx.Int32(moff[r])
-                        col_hi = col_lo + fx.Int32(traits.K_SUB_N)
                         out_lo = (col_lo > q_mask_limit_i32) | (
                             col_lo < q_window_lo_i32
                         )
-                        out_hi = (col_hi > q_mask_limit_i32) | (
-                            col_hi < q_window_lo_i32
-                        )
                         masked_lo.append(out_lo.select(c_neg_inf, s_raw_lo[r]))
-                        masked_hi.append(out_hi.select(c_neg_inf, s_raw_hi[r]))
-            return masked_lo, masked_hi
+            return masked_lo, None
 
         # Non-causal: mask physical KV columns outside seqlen so tail rows stay out of softmax.
         seq_len_i32 = fx.Int32(ctx.seqlen_kv_b)
@@ -5278,11 +5468,12 @@ class GenericSoftmaxHelper:
             for r in range_constexpr(16):
                 kv_col = col_base_i32 + fx.Int32(moff[r])
                 masked_lo = (kv_col >= seq_len_i32).select(c_masked, s_raw_lo[r])
-                masked_hi = (kv_col + fx.Int32(traits.K_SUB_N) >= seq_len_i32).select(
-                    c_masked, s_raw_hi[r]
-                )
                 s_raw_lo[r] = (needs_pad_mask).select(masked_lo, s_raw_lo[r])
-                s_raw_hi[r] = (needs_pad_mask).select(masked_hi, s_raw_hi[r])
+                if const_expr(traits.BLOCK_N > 32):
+                    masked_hi = (
+                        kv_col + fx.Int32(traits.K_SUB_N) >= seq_len_i32
+                    ).select(c_masked, s_raw_hi[r])
+                    s_raw_hi[r] = (needs_pad_mask).select(masked_hi, s_raw_hi[r])
         return s_raw_lo, s_raw_hi
 
     def _exp2(self, x):
@@ -5300,13 +5491,17 @@ class GenericSoftmaxHelper:
             def _max_pair(a, b):
                 return fx.maxnumf(a, b)
 
-            local_max = _tree_reduce(list(s_raw_lo) + list(s_raw_hi), _max_pair)
+            local_max = _tree_reduce(
+                list(s_raw_lo) + (list(s_raw_hi) if traits.BLOCK_N > 32 else []),
+                _max_pair,
+            )
         else:
             local_max = s_raw_lo[0]
             for r in range_constexpr(15):
                 local_max = fx.maxnumf(local_max, s_raw_lo[r + 1])
-            for r in range_constexpr(16):
-                local_max = fx.maxnumf(local_max, s_raw_hi[r])
+            if const_expr(traits.BLOCK_N > 32):
+                for r in range_constexpr(16):
+                    local_max = fx.maxnumf(local_max, s_raw_hi[r])
         row_max = fx.maxnumf(local_max, self.reduction_peer(local_max))
         m_new_raw = fx.maxnumf(m_running, row_max)
         # A bias can mask a whole row as causal masking does (modification 28).
@@ -5377,19 +5572,19 @@ class GenericSoftmaxHelper:
         )
 
         p_vals_lo = []
-        p_vals_hi = []
+        p_vals_hi = [] if self.ctx.traits.BLOCK_N > 32 else None
         local_sum = ctx.c_zero_f
         for r in range_constexpr(16):
             diff_lo = self._exp2_arg(s_raw_lo[r], m_new_raw, neg_scaled_max)
             p_lo = self._prob(diff_lo)
             p_vals_lo.append(p_lo)
             local_sum = local_sum + p_lo
-        for r in range_constexpr(16):
-            diff_hi = self._exp2_arg(s_raw_hi[r], m_new_raw, neg_scaled_max)
-            p_hi = self._prob(diff_hi)
-            p_vals_hi.append(p_hi)
-            local_sum = local_sum + p_hi
-
+        if const_expr(self.ctx.traits.BLOCK_N > 32):
+            for r in range_constexpr(16):
+                diff_hi = self._exp2_arg(s_raw_hi[r], m_new_raw, neg_scaled_max)
+                p_hi = self._prob(diff_hi)
+                p_vals_hi.append(p_hi)
+                local_sum = local_sum + p_hi
         tile_sum = local_sum + self.reduction_peer(local_sum)
         l_new = corr * l_running + tile_sum
         return m_new_raw, l_new, corr, p_vals_lo, p_vals_hi
@@ -5429,7 +5624,10 @@ class GenericSoftmaxHelper:
         traits = self.ctx.traits
         for first in range_constexpr(0, 16, 4):
             p_vals_lo = self.dropout_group(p_vals_lo, first, kv_start, 0)
-            p_vals_hi = self.dropout_group(p_vals_hi, first, kv_start, traits.K_SUB_N)
+            if const_expr(traits.BLOCK_N > 32):
+                p_vals_hi = self.dropout_group(
+                    p_vals_hi, first, kv_start, traits.K_SUB_N
+                )
         return p_vals_lo, p_vals_hi
 
     def rescale_o_accs(self, o_accs, corr):
@@ -5438,10 +5636,19 @@ class GenericSoftmaxHelper:
         corr_vec = Vec.from_elements([corr], fx.Float32).broadcast_to(16)
         if const_expr(not traits.USE_HW_TR):
             o_accs[0] = Vec(o_accs[0]) * corr_vec
-        else:
-            for dc in range_constexpr(traits.D_CHUNKS):
-                o_accs[dc] = Vec(o_accs[dc]) * corr_vec
-        return o_accs, corr_vec
+            return o_accs, corr_vec
+        need_rescale = fx.Int64(
+            rocdl.ballot(T.i64, as_mlir_value(fx.Float32(corr) != fx.Float32(1.0)))
+        ) != fx.Int64(0)
+
+        @flyc.jit
+        def _rescale(o_list):
+            if fx.Boolean(need_rescale):
+                for dc in range_constexpr(traits.D_CHUNKS):
+                    o_list[dc] = Vec(o_list[dc]) * corr_vec
+            return o_list
+
+        return _rescale(list(o_accs)), corr_vec
 
     def build_p_packs(self, p_vals):
         ctx = self.ctx
@@ -5548,44 +5755,51 @@ class GenericSoftmaxHelper:
         for pks in range_constexpr(traits.PV_K_STEPS):
             p_base = pks * traits.MFMA_LANE_K
             p_exp_lo = []
-            p_exp_hi = []
+            p_exp_hi = [] if traits.BLOCK_N > 32 else None
             for j in range_constexpr(traits.MFMA_LANE_K):
                 diff_lo = self._exp2_arg(
                     s_raw_lo[p_base + j], m_new_raw, neg_scaled_max
                 )
                 p_exp_lo.append(self._prob(diff_lo))
-                diff_hi = self._exp2_arg(
-                    s_raw_hi[p_base + j], m_new_raw, neg_scaled_max
-                )
-                p_exp_hi.append(self._prob(diff_hi))
+                if const_expr(traits.BLOCK_N > 32):
+                    diff_hi = self._exp2_arg(
+                        s_raw_hi[p_base + j], m_new_raw, neg_scaled_max
+                    )
+                    p_exp_hi.append(self._prob(diff_hi))
             for j in range_constexpr(traits.MFMA_LANE_K):
                 local_sum = local_sum + p_exp_lo[j]
-                local_sum = local_sum + p_exp_hi[j]
+                if const_expr(traits.BLOCK_N > 32):
+                    local_sum = local_sum + p_exp_hi[j]
             if const_expr(ctx.dropout):
                 # Dropped after the sum, so l stays undropped (modification 33).
                 for first in range_constexpr(0, traits.MFMA_LANE_K, 4):
                     p_exp_lo = self.dropout_group(
                         p_exp_lo, first, kv_start, 0, score=p_base + first
                     )
-                    p_exp_hi = self.dropout_group(
-                        p_exp_hi,
-                        first,
-                        kv_start,
-                        traits.K_SUB_N,
-                        score=p_base + first,
-                    )
+                    if const_expr(traits.BLOCK_N > 32):
+                        p_exp_hi = self.dropout_group(
+                            p_exp_hi,
+                            first,
+                            kv_start,
+                            traits.K_SUB_N,
+                            score=p_base + first,
+                        )
             p_lo = self.bf16_round_pack_v4(p_exp_lo)
-            p_hi = self.bf16_round_pack_v4(p_exp_hi)
+            p_hi = self.bf16_round_pack_v4(p_exp_hi) if traits.BLOCK_N > 32 else None
             v_lo = [None] * traits.D_CHUNKS
-            v_hi = [None] * traits.D_CHUNKS
+            v_hi = [None] * traits.D_CHUNKS if traits.BLOCK_N > 32 else None
             for dc in range_constexpr(traits.D_CHUNKS):
-                v_lo[dc], v_hi[dc] = kv_lds_to_vgpr.read_v_pack(
+                vl, vh = kv_lds_to_vgpr.read_v_pack(
                     dc * traits.PV_K_STEPS + pks, v_base
                 )
+                v_lo[dc] = vl
+                if const_expr(traits.BLOCK_N > 32):
+                    v_hi[dc] = vh
             for dc in range_constexpr(traits.D_CHUNKS):
                 o_accs[dc] = gemm_helper.mfma_acc(v_lo[dc], p_lo, o_accs[dc])
-            for dc in range_constexpr(traits.D_CHUNKS):
-                o_accs[dc] = gemm_helper.mfma_acc(v_hi[dc], p_hi, o_accs[dc])
+            if const_expr(traits.BLOCK_N > 32):
+                for dc in range_constexpr(traits.D_CHUNKS):
+                    o_accs[dc] = gemm_helper.mfma_acc(v_hi[dc], p_hi, o_accs[dc])
         tile_sum = local_sum + self.reduction_peer(local_sum)
         l_new = corr * l_running + tile_sum
         return o_accs, l_new
@@ -5767,7 +5981,11 @@ class GenericStoreHelper:
             as_mlir_value(fx.Int32(part_row)),
             mask=lse_mask,
         )
-        dv = fx.Index(traits.HEAD_DIM_V)
+        dv = (
+            ctx.head_dim_qk_v
+            if const_expr(traits.V_FOLLOWS_QK)
+            else fx.Index(traits.HEAD_DIM_V)
+        )
         ws_o = buffer_ops.create_buffer_resource(
             ctx.ws_o,
             max_size=False,
@@ -5794,8 +6012,21 @@ class GenericStoreHelper:
                     ],
                     fx.Float32,
                 )
+                store_mask = (
+                    row_ok
+                    & (
+                        (
+                            ctx.dv_col_base + d_col
+                            if const_expr(traits.DV_SPLIT > 1)
+                            else d_col
+                        )
+                        < ctx.head_dim_qk_v
+                    )
+                    if const_expr(traits.V_FOLLOWS_QK)
+                    else row_ok
+                )
                 buffer_ops.buffer_store(
-                    vals, ws_o, as_mlir_value(fx.Int32(o_row + d_col)), mask=row_ok
+                    vals, ws_o, as_mlir_value(fx.Int32(o_row + d_col)), mask=store_mask
                 )
 
     def finalize_o(self, loop_results):
@@ -6030,6 +6261,9 @@ class DualwaveKernelContext:
         lse_on=None,
         diag_offset=None,
         view_strides=None,
+        window_lo=None,
+        stride_v_n=None,
+        qk_mask=False,
     ):
         if isinstance(traits_or_ctx, DualwaveKernelContext):
             self.__dict__.update(traits_or_ctx.__dict__)
@@ -6059,6 +6293,9 @@ class DualwaveKernelContext:
         self.lse_on = lse_on
         self.diag_offset = diag_offset
         self.view_strides = view_strides
+        self.window_lo = window_lo
+        self.stride_v_n = stride_v_n
+        self.qk_mask = bool(qk_mask)
 
     def init_types_and_constants(self, head_dim_runtime=None, scaled_scores=False):
         if head_dim_runtime is None:
@@ -6122,6 +6359,14 @@ class DualwaveKernelContext:
         self.seq_len_kv_v = fx.Index(seq_len_kv)
         self.stride_q_n_v = fx.Index(stride_q_n)
         self.stride_kv_n_v = fx.Index(stride_kv_n)
+        self.stride_v_n_v = (
+            fx.Index(self.stride_v_n) if self.stride_v_n is not None else None
+        )
+        self.head_dim_runtime_v = fx.Index(
+            self.head_dim_runtime
+            if self.head_dim_runtime is not None
+            else self.traits.HEAD_DIM
+        )
 
     def dualwave_v_rows(self):
         """The keys a causal build's V view spans (modification 45): up to the last
@@ -6333,13 +6578,27 @@ class DualwaveKernelContext:
         if const_expr(traits.PAGED or traits.VARLEN or traits.SPLITK):
             raise ValueError("runtime strides serve the dense, unsplit kernel only")
         elem_bytes = fx.Index(traits.BF16_BYTES)
-        head_dim = fx.Index(traits.HEAD_DIM)
+        head_dim = (
+            self.head_dim_runtime_v
+            if const_expr(self.qk_mask)
+            else fx.Index(traits.HEAD_DIM)
+        )
         batch = fx.Index(self.batch_idx)
 
-        def view(tensor, stride_b, stride_n, stride_h, head, rows, record_rows=None):
-            base_bytes = (
-                batch * fx.Index(stride_b) + head * fx.Index(stride_h)
-            ) * elem_bytes
+        def view(
+            tensor,
+            stride_b,
+            stride_n,
+            stride_h,
+            head,
+            rows,
+            record_rows=None,
+            row_skip=None,
+        ):
+            base_elems = batch * fx.Index(stride_b) + head * fx.Index(stride_h)
+            if row_skip is not None:
+                base_elems = base_elems + row_skip * fx.Index(stride_n)
+            base_bytes = base_elems * elem_bytes
             elems = (rows - fx.Index(1)) * fx.Index(stride_n) + head_dim
             nrec = elems * elem_bytes
             if record_rows is not None:
@@ -6383,14 +6642,32 @@ class DualwaveKernelContext:
             self.kv_head_idx,
             self.seqlen_kv_v,
         )
+        v_row_skip = None
+        v_record_rows = self.dualwave_v_rows() if traits.CAUSAL else None
+        if (
+            const_expr(traits.CAUSAL and traits.CROSS_SEQLEN)
+            and self.window_lo is not None
+        ):
+            v_lo_raw = fx.Int32(self.q_start) + fx.Int32(self.window_lo)
+            v_lo = fx.Index((v_lo_raw > fx.Int32(0)).select(v_lo_raw, fx.Int32(0)))
+            v_lo = fx.Index((v_lo < v_record_rows).select(v_lo, v_record_rows))
+            v_lo = fx.Index(rocdl.readfirstlane(fx.Int32.ir_type, fx.Int32(v_lo)))
+            v_row_skip = v_lo
+            v_record_rows = v_record_rows - v_lo
+            self.v_lo_offset = v_lo
         self.v_div = view(
             v_tensor,
-            strides["kv_b"],
-            self.stride_kv_n_v,
-            strides["kv_h"],
+            strides.get("v_b", strides["kv_b"]),
+            (
+                self.stride_v_n_v
+                if getattr(self, "stride_v_n_v", None) is not None
+                else self.stride_kv_n_v
+            ),
+            strides.get("v_h", strides["kv_h"]),
             self.kv_head_idx,
             self.seqlen_kv_v,
-            record_rows=self.dualwave_v_rows() if traits.CAUSAL else None,
+            record_rows=v_record_rows,
+            row_skip=v_row_skip,
         )
         self.o_stride_n_v = fx.Index(strides["o_n"])
         self.o_head_elem_offset = fx.Index(0)
@@ -6531,7 +6808,22 @@ class DualwaveKernelContext:
             )
             self.split_nonempty = self.split_t0 + fx.Index(4) <= self.max_num_tiles
         else:
-            self.split_t0 = 0
+            if (
+                const_expr(traits.CAUSAL and traits.CROSS_SEQLEN)
+                and self.window_lo is not None
+            ):
+                lower_raw_i32 = fx.Int32(self.q_start) + fx.Int32(self.window_lo)
+                lower_i32 = fx.Int32(
+                    (lower_raw_i32 > fx.Int32(0)).select(lower_raw_i32, fx.Int32(0))
+                )
+                kv_lower_tile = fx.Index(lower_i32) // self.kv_tile_size
+                even_lower = (kv_lower_tile // fx.Index(2)) * fx.Index(2)
+                max_t0 = self.max_num_tiles - fx.Index(4)
+                self.split_t0 = fx.Index(
+                    (even_lower < max_t0).select(even_lower, max_t0)
+                )
+            else:
+                self.split_t0 = 0
             self.split_t_end = self.max_num_tiles
 
     def compute_active_guard(self):
@@ -6668,6 +6960,14 @@ class DualwaveQLoader(DualwaveKernelContext):
             q_div=self.q_div,
             q_load_i32x4_type=self.q_load_i32x4_type,
         )
+        if const_expr(self.qk_mask):
+            col = (
+                fx.Index(ks * self.traits.K_STEP_QK)
+                + self.lane_div_32 * self.traits.MFMA_LANE_K
+            )
+            in_bounds = col < self.head_dim_runtime_v
+            zero_pack = Vec.filled(4, 0, fx.Int32).ir_value()
+            q_i32_pack = in_bounds.select(q_i32_pack, zero_pack)
         return Vec(q_i32_pack, (4,), fx.Int32).bitcast(self.elem_dtype).ir_value()
 
     def load_all(self):
@@ -6695,6 +6995,10 @@ class DualwaveQLoader(DualwaveKernelContext):
             q_all = _concat_vectors(
                 _concat_vectors(q_32_packs[0], q_32_packs[1]),
                 _concat_vectors(q_32_packs[2], q_32_packs[3]),
+            )
+        elif const_expr(traits.K_STEPS_QK == 12):
+            q_all = _concat_vectors(
+                _concat_vectors(q_32_packs[0], q_32_packs[1]), q_32_packs[2]
             )
         else:
             q_all = (
@@ -6881,11 +7185,15 @@ class DualwaveSoftmaxHelper(DualwaveKernelContext):
         l_row = l_row * corr
         return v_o, m_new, l_row, v_p
 
-    def fold_sink(self, v_o, m_row, l_row, sink_log2):
-        m_new = fx.maxnumf(m_row, sink_log2)
-        corr = rocdl.exp2(T.f32, as_mlir_value(m_row - m_new))
+    def fold_sink(self, v_o, m_row, l_row, sink_log2, no_keys=None):
+        with fx.arith.fastmath(fx.arith.FastMathFlags.none):
+            m_new = fx.maxnumf(m_row, sink_log2)
+            corr = rocdl.exp2(T.f32, as_mlir_value(m_row - m_new))
+            sink_w = rocdl.exp2(T.f32, as_mlir_value(sink_log2 - m_new))
+            if no_keys is not None:
+                corr = no_keys.select(self.c_zero_f, corr)
+                sink_w = no_keys.select(self.c_zero_f, sink_w)
         self.scale_o(v_o, corr)
-        sink_w = rocdl.exp2(T.f32, as_mlir_value(sink_log2 - m_new))
         l_row = l_row * corr + sink_w
         return m_new, l_row
 
@@ -6970,6 +7278,30 @@ class DualwaveSoftmaxHelper(DualwaveKernelContext):
         pair_thresholds = _causal_pair_thresholds(traits.KV_VECTORIZED)
         _apply_dualwave_causal_mask_pair(s_lo, rel_lo_i32, neg_inf_i32, pair_thresholds)
         _apply_dualwave_causal_mask_pair(s_hi, rel_hi_i32, neg_inf_i32, pair_thresholds)
+        if self.window_lo is not None:
+            q_win_lo_i32 = fx.Int32(q_row_i32 + fx.Int32(self.window_lo))
+            col_base_lo = kv_start_i32 + lane_off_i32
+            col_base_hi = col_base_lo + fx.Int32(32)
+            for p in range_constexpr(len(pair_thresholds)):
+                thr_x, thr_y = pair_thresholds[p]
+                idx_x = p * 2
+                idx_y = p * 2 + 1
+                col_x_lo = col_base_lo + fx.Int32(thr_x)
+                col_y_lo = col_base_lo + fx.Int32(thr_y)
+                s_lo[idx_x] = (col_x_lo < q_win_lo_i32).select(
+                    self.c_neg_inf, s_lo[idx_x]
+                )
+                s_lo[idx_y] = (col_y_lo < q_win_lo_i32).select(
+                    self.c_neg_inf, s_lo[idx_y]
+                )
+                col_x_hi = col_base_hi + fx.Int32(thr_x)
+                col_y_hi = col_base_hi + fx.Int32(thr_y)
+                s_hi[idx_x] = (col_x_hi < q_win_lo_i32).select(
+                    self.c_neg_inf, s_hi[idx_x]
+                )
+                s_hi[idx_y] = (col_y_hi < q_win_lo_i32).select(
+                    self.c_neg_inf, s_hi[idx_y]
+                )
 
     def causal_mask_prologue_if_needed(
         self,
@@ -6990,13 +7322,22 @@ class DualwaveSoftmaxHelper(DualwaveKernelContext):
             q_start_pos_i32 = self.ctx_ref.q_start_pos_i32
         if q_row_i32 is None:
             q_row_i32 = self.ctx_ref.q_row_i32
+        kv_start_pos = self.tile_start(tile_idx)
 
         @flyc.jit
         def _causal_mask_prologue_if_needed(
-            v_s, tile_idx, kv_end_pos, q_start_pos_i32, q_row_i32
+            v_s, tile_idx, kv_start_pos, kv_end_pos, q_start_pos_i32, q_row_i32
         ):
             s_lo, s_hi = v_s
-            if q_start_pos_i32 + self.delta_i32 < fx.Int32(kv_end_pos):
+            need_mask = q_start_pos_i32 + self.delta_i32 < fx.Int32(kv_end_pos)
+            if self.window_lo is not None:
+                win_lo_i32 = fx.Int32(self.window_lo)
+                q_end_win_lo_i32 = (win_lo_i32 != fx.Int32(-1073741824)).select(
+                    q_start_pos_i32 + fx.Int32(self.traits.BLOCK_M - 1) + win_lo_i32,
+                    fx.Int32(0),
+                )
+                need_mask = need_mask | (fx.Int32(kv_start_pos) < q_end_win_lo_i32)
+            if need_mask:
                 lo_list, hi_list = self.v_s_vec_to_lists(v_s)
                 self._causal_mask_inplace(
                     (lo_list, hi_list), tile_idx, q_row_i32=q_row_i32
@@ -7005,7 +7346,7 @@ class DualwaveSoftmaxHelper(DualwaveKernelContext):
             return s_lo, s_hi
 
         return _causal_mask_prologue_if_needed(
-            v_s, tile_idx, kv_end_pos, q_start_pos_i32, q_row_i32
+            v_s, tile_idx, kv_start_pos, kv_end_pos, q_start_pos_i32, q_row_i32
         )
 
     def causal_mask_split_prologue_if_needed(
@@ -7079,8 +7420,8 @@ class DualwaveKvGmemToLdsLoader(DualwaveKernelContext):
             )
         return dense_div
 
-    def _async_load_kv_linear(
-        self, dma_m0, buf_id, src_div, src_base, soffset, num_dma
+    def _async_load_kv_linear_strided(
+        self, dma_m0, buf_id, src_div, src_base, soffset, num_dma, stride_n_v
     ):
         for d in range_constexpr(num_dma):
             self._issue_kv_dma(
@@ -7093,10 +7434,17 @@ class DualwaveKvGmemToLdsLoader(DualwaveKernelContext):
                     n_in_warp=self.n_in_warp,
                     wave_id=self.wave_id,
                     d_bucket=self.d_bucket,
-                    stride_kv_n_v=self.stride_kv_n_v,
+                    stride_kv_n_v=stride_n_v,
                 ),
                 soffset,
             )
+
+    def _async_load_kv_linear(
+        self, dma_m0, buf_id, src_div, src_base, soffset, num_dma
+    ):
+        self._async_load_kv_linear_strided(
+            dma_m0, buf_id, src_div, src_base, soffset, num_dma, self.stride_kv_n_v
+        )
 
     def load_k(self, tile_start, buf_id, page_id=None):
         ctx = self.ctx_ref
@@ -7137,13 +7485,32 @@ class DualwaveKvGmemToLdsLoader(DualwaveKernelContext):
 
     def load_v(self, tile_start, buf_id, page_id=None):
         ctx = self.ctx_ref
-        src_base, soffset = _kv_tile_addr(
-            self.traits,
-            tile_start,
-            kv_gmem_elem_offset=self.kv_gmem_elem_offset,
-            kv_head_elem_offset=self.kv_head_elem_offset,
-            stride_kv_n_v=self.stride_kv_n_v,
+        v_stride = (
+            self.stride_v_n_v
+            if getattr(self, "stride_v_n_v", None) is not None
+            else self.stride_kv_n_v
         )
+        v_lo_off = getattr(self, "v_lo_offset", None)
+        if v_lo_off is not None and not const_expr(self.traits.PAGED):
+            # Fold (tile_start - v_lo_off) into voffset so a tile starting below v_lo
+            # produces negative voffset only for rows < v_lo (OOB=0) and non-negative
+            # voffset for rows >= v_lo, avoiding 33-bit unsigned soffset overflow.
+            v_tile_off = fx.Index(
+                rocdl.readfirstlane(
+                    fx.Int32.ir_type,
+                    fx.Int32((tile_start - v_lo_off) * v_stride),
+                )
+            )
+            src_base = self.kv_gmem_elem_offset + v_tile_off
+            soffset = 0
+        else:
+            src_base, soffset = _kv_tile_addr(
+                self.traits,
+                tile_start,
+                kv_gmem_elem_offset=self.kv_gmem_elem_offset,
+                kv_head_elem_offset=self.kv_head_elem_offset,
+                stride_kv_n_v=v_stride,
+            )
         src_div = self._kv_src_div(
             self.V, self.v_div, page_id, "DualwaveKvGmemToLdsLoader.load_v"
         )
@@ -7162,9 +7529,25 @@ class DualwaveKvGmemToLdsLoader(DualwaveKernelContext):
                     soffset,
                 )
         else:
-            self._async_load_kv_linear(
-                ctx.v_dma_m0, buf_id, src_div, src_base, soffset, self.num_dma_v
-            )
+            if getattr(self, "stride_v_n", None) is not None:
+                self._async_load_kv_linear_strided(
+                    ctx.v_dma_m0,
+                    buf_id,
+                    src_div,
+                    src_base,
+                    soffset,
+                    self.num_dma_v,
+                    self.stride_v_n_v,
+                )
+            else:
+                self._async_load_kv_linear(
+                    ctx.v_dma_m0,
+                    buf_id,
+                    src_div,
+                    src_base,
+                    soffset,
+                    self.num_dma_v,
+                )
 
     def load_v_tile(self, tile_idx, buf_id, page_id=None):
         self.load_v(self.tile_start(tile_idx), buf_id, page_id=page_id)
@@ -7213,12 +7596,30 @@ class DualwaveKvLdsToVgprLoader(DualwaveKernelContext):
                         lane_mod_32=self.lane_mod_32,
                     ),
                 )
+                if const_expr(self.qk_mask):
+                    col = (
+                        fx.Index(ks * self.traits.K_STEP_QK)
+                        + self.lane_div_32 * self.traits.MFMA_LANE_K
+                    )
+                    in_bounds = col < self.head_dim_runtime_v
+                    zero_kv = Vec.filled(8, 0.0, self.elem_dtype).ir_value()
+                    k_lo[ks] = in_bounds.select(k_lo[ks], zero_kv)
+                    k_hi[ks] = in_bounds.select(k_hi[ks], zero_kv)
             return (k_lo, k_hi)
 
         for ks in range_constexpr(self.traits.K_STEPS_QK):
             k_lo[ks], k_hi[ks] = self._load_k_pair(
                 buf_id, k_base + urk_base + _swizzled_ks_offset(self.traits, ks)
             )
+            if const_expr(self.qk_mask):
+                col = (
+                    fx.Index(ks * self.traits.K_STEP_QK)
+                    + self.lane_div_32 * self.traits.MFMA_LANE_K
+                )
+                in_bounds = col < self.head_dim_runtime_v
+                zero_kv = Vec.filled(8, 0.0, self.elem_dtype).ir_value()
+                k_lo[ks] = in_bounds.select(k_lo[ks], zero_kv)
+                k_hi[ks] = in_bounds.select(k_hi[ks], zero_kv)
         return (k_lo, k_hi)
 
     def load_v(self, buf_id, urv_base=None):
@@ -7312,7 +7713,13 @@ class DualwaveStoreHelper(DualwaveKernelContext):
         )
 
     def _final_o_global(self, o_base, dc, g):
-        return o_base + (dc * self.traits.D_CHUNK + 2 * g * 8)
+        idx = o_base + (dc * self.traits.D_CHUNK + 2 * g * 8)
+        if const_expr(self.qk_mask):
+            col = fx.Index(dc * self.traits.D_CHUNK + 2 * g * 8) + self.lane_div_32 * 8
+            in_bounds = col < self.head_dim_runtime_v
+            # Redirect out-of-bounds 128-bit stores past o_div's 32-bit num_records so hardware drops them.
+            idx = in_bounds.select(idx, fx.Index(0x3FFFFFFF))
+        return idx
 
     def _store_final_o_128(self, v_o, dc, g, o_base):
         _buffer_store_128(
@@ -7351,7 +7758,9 @@ class DualwaveStoreHelper(DualwaveKernelContext):
                     v_o, dc, g, local_opart_row_base, opart_rsrc
                 )
 
-    def zero_o_block_if_needed(self, causal_end_raw_i32=None, sink_log2=None):
+    def zero_o_block_if_needed(
+        self, causal_end_raw_i32=None, sink_log2=None, sink_val=None
+    ):
         if causal_end_raw_i32 is None:
             causal_end_raw_i32 = self.causal_end_raw_i32
         traits = self.traits
@@ -7360,8 +7769,12 @@ class DualwaveStoreHelper(DualwaveKernelContext):
         lane_mod_32 = self.lane_mod_32
         seq_len_v = self.seq_len_v
 
-        lse_m_z = self.c_zero_f if sink_log2 is None else sink_log2
-        lse_l_z = self.c_zero_f if sink_log2 is None else fx.Float32(1.0)
+        if sink_val is not None:
+            lse_m_z = self.c_zero_f
+            lse_l_z = self.c_zero_f
+        else:
+            lse_m_z = self.c_zero_f if sink_log2 is None else sink_log2
+            lse_l_z = self.c_zero_f if sink_log2 is None else fx.Float32(1.0)
 
         @flyc.jit
         def _zero_o_block_if_needed():
@@ -7383,7 +7796,9 @@ class DualwaveStoreHelper(DualwaveKernelContext):
                                 o_div=self.o_div,
                             )
                     if const_expr(traits.RETURN_LSE):
-                        self._store_lse_row(lse_m_z, lse_l_z, q_row_z)
+                        self._store_lse_row(
+                            lse_m_z, lse_l_z, q_row_z, sink_val=sink_val
+                        )
 
         _zero_o_block_if_needed()
 
@@ -7450,9 +7865,9 @@ class DualwaveStoreHelper(DualwaveKernelContext):
 
         _store_empty_split()
 
-    def _store_lse_row(self, m_row, l_row, q_row):
+    def _store_lse_row(self, m_row, l_row, q_row, sink_val=None):
         # LSE = m_row * ln2 + ln(l_row); natural log, scale folded (m_row is
-        # sm_scale*log2e-scaled). Fully-masked row has l_row == 0 -> -inf.
+        # sm_scale*log2e-scaled). Fully-masked row has l_row == 0 -> -inf (or sink_val).
         traits = self.traits
         lse_base_i64 = fx.Int64(fx.ptrtoint(fx.get_iter(self.LSE)))
         num_heads_q = getattr(self, "num_heads_q", None)
@@ -7465,12 +7880,13 @@ class DualwaveStoreHelper(DualwaveKernelContext):
         lse_rsrc = _make_ws_rsrc(
             lse_base_i64, self.batch_idx * lse_per_batch_bytes, lse_records
         )
-        # -inf for a row no key reached, selected rather than left to a fast-math
-        # -inf + log(0) that LLVM may drop as poison (modification 23).
-        # "No keys" is l == +0 (`_no_keys`), so a NaN row keeps a NaN LSE
+        # -inf for a row no key reached (or exact sink_val when sink is active), selected
+        # rather than left to a fast-math -inf + log(0) that LLVM may drop as poison
+        # (modification 23). "No keys" is l == +0 (`_no_keys`), so a NaN row keeps a NaN LSE
         # (modification 29).
+        keyless_lse = self.c_neg_inf if sink_val is None else sink_val
         lse_val = _no_keys(l_row).select(
-            self.c_neg_inf,
+            keyless_lse,
             fx.Float32(
                 m_row * self.c_ln2_f
                 + fx.log(l_row, fastmath=fx.arith.FastMathFlags.none)
@@ -7484,10 +7900,10 @@ class DualwaveStoreHelper(DualwaveKernelContext):
         )
         _ws_store_f32(lse_val, lse_off, lse_rsrc)
 
-    def store_final_o(self, v_o, q_row, m_row=None, l_row=None):
+    def store_final_o(self, v_o, q_row, m_row=None, l_row=None, sink_val=None):
         self._store_final_o_row(v_o, q_row)
         if const_expr(self.traits.RETURN_LSE):
-            self._store_lse_row(m_row, l_row, q_row)
+            self._store_lse_row(m_row, l_row, q_row, sink_val=sink_val)
 
     def store_splitk_partial_o(self, v_o, m_row, l_row, q_row):
         _opart_rsrc, _mrow_rsrc, _lrow_rsrc = self._splitk_workspace_resources()
