@@ -2126,17 +2126,17 @@ class KernelWriterAssembly(KernelWriter):
       if not tdmPairOnEveryWave(kernel, "A", "B"):
         module.add(self.defineSgpr("tdmABIncs", 1))
 
-      # Multi-wave TDMSplit recomputes the LDS/global split increments (and the
-      # dim1 H0/H1 boundaries) transiently at point of use (see
-      # _tdmSplitMultiWaveInc); nothing is persisted here.
+    # Multi-wave TDMSplit recomputes the LDS/global split increments (and the
+    # dim1 H0/H1 boundaries) transiently at point of use (see
+    # _tdmSplitMultiWaveInc); nothing is persisted here.
 
       # Shared-scale sets select no second scale increment.
       if kernel["ProblemType"]["MXBlockA"] and kernel["ProblemType"]["MXBlockB"] \
          and not tdmSharedScaleSetActive(kernel):
         module.add(self.defineSgpr("tdmMXSAMXSBIncs", 1))
 
-    # HalfPLR's last-iteration mask zeroes the GlobalReadIncs of a set that advances by its
-    # own increment; removeStagger rebases that set for the K tail from this intact copy.
+    # The last-iteration mask zeroes the GlobalReadIncs of a set that advances by its own
+    # increment; the K tail rebases that set from this intact copy.
     for tc in self.removeStaggerCopies(kernel):
       module.add(self.defineSgpr("tdmRemoveStaggerIncs%s" % tc, 1))
     # Single-wave (NumWaves == 1): descriptors are independent, so TDMSplit
@@ -7543,7 +7543,7 @@ class KernelWriterAssembly(KernelWriter):
     if loopIdx == self.states.unrollIdx and not self.states.globalReadIncsUseVgpr \
         and tc in self.removeStaggerCopies(kernel):
       module.add(SMovB32(dst=sgpr("tdmRemoveStaggerIncs%s" % tc), src=self.globalReadIncsOperand(tc, loopIdx),
-                         comment="HalfPLR's mask zeroes GlobalReadIncs%s; removeStagger reads this copy" % tc))
+                         comment="the last-iteration mask zeroes GlobalReadIncs%s; the tail reads this copy" % tc))
     return Module("graIncrements (Empty)") if self.dontAppendCode else module
 
   ##############################################################################
@@ -29555,29 +29555,21 @@ class KernelWriterAssembly(KernelWriter):
       mod.add(comp.incrementGlobalAddr(self, "tdmMetadataGroup0", "GlobalReadIncsMetadata"))
 
   def tdmWrapUSelHoisted(self, kernel) -> bool:
-    """True when hoistWaveParityWrapUSel folds the wave-parity WrapU choice into WrapU{tcEven}.
-
-    The two-way parity select covers the A/B pair only. A scale's wrap offset lives in
-    WrapUMXSA/WrapUMXSB, which calculateStagger fills from that scale's strides, so an
-    A/B-selected WrapU would be the wrong offset for a scale descriptor on the wrap
-    iteration; _hoistTdmSharedScaleWrapUSel instead folds each scale's own WrapU on the
-    wave that carries it.
-    """
+    """True when stagger and wave separation hoist the WrapU select."""
     return bool(self.states.staggerUCode and self.isTdmWaveSeparated(kernel))
 
   def packTdmParityIntoArgType(self, kernel) -> Module:
-    """Pack required WaveIdx bits into ArgType[8+], then callers may release WaveIdx.
+    """Pack WaveIdx into named ArgType from bit 8 up, then callers may release WaveIdx.
 
-    In-place s_and / s_bitcmp1 / s_cbranch / s_or. No allocTmpSgpr (WaveIdx is
+    In-place shift/or through WaveIdx itself, restored after. No allocTmpSgpr (WaveIdx is
     still live at a low index; a nested 1-wide checkout can grow the monotone
-    high-water mark). ClusterBarrier, subtile and RAP keep WaveIdx and must not
-    pack.
+    high-water mark). ClusterBarrier and subtile keep WaveIdx and must not pack.
     """
     mod = Module("PackTdmParityIntoArgType")
+    # These keep WaveIdx (see releaseWaveIdxAfterStagger), so the packed copy is never read.
     if (kernel.get("UseLoopModel", False) or kernel.get("ClusterBarrier")
         or kernel.get("UseSubtileImpl") or kernel.get("ReuseAcrossPersistent")):
       return mod
-    # WaveIdx is not released here, so the packed copy would never be read.
     if self.tdmWaveIdxReadAfterPrologue(kernel):
       return mod
     if not (self.states.staggerUCode and self.isTdmWaveSeparated(kernel)):
