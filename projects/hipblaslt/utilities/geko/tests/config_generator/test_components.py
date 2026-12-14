@@ -323,7 +323,7 @@ def _policy_group(cfg: dict, size: tuple) -> tuple[dict, list]:
 @pytest.mark.cg_components
 @pytest.mark.parametrize(
     "library_type,strategies",
-    [("OOB", {"StreamK", "DataParallel"}), ("Equality", {"None", "StreamK", "DataParallel"})],
+    [("OOB", {"StreamK"}), ("Equality", {"None", "StreamK", "DataParallel"})],
 )
 def test_gfx1250_generic_policy_entries_are_valid_tensile_policies(
     library_type: str,

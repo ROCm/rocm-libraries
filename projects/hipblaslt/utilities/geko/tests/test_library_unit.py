@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import sys
 from copy import deepcopy
 from pathlib import Path
 
@@ -12,6 +13,17 @@ import yaml
 from geko.bench.log import ADAPTIVE_ROW_KEYS
 from geko.library import Library, LibraryCollection
 from geko.library.library import SUPPORTED_INITIALIZATIONS
+
+
+@pytest.fixture(autouse=True)
+def _tensilelite_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Use the parameter-based trim key even if an earlier test imported TensileLite."""
+    for mod in (
+        "tensilelite.Common.GlobalParameters",
+        "tensilelite.ExecutionPolicy",
+        "tensilelite.SolutionStructs.Naming",
+    ):
+        monkeypatch.setitem(sys.modules, mod, None)
 
 
 def _mk_lib(problem_overrides=None, sizes=None, solutions=None, name="lib.yaml") -> Library:
