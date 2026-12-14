@@ -19,7 +19,7 @@ import sys
 import pytest
 import yaml
 
-from codegen_harness import canonicalize_asm
+from codegen_harness import canonicalize_asm, normalize_cluster_barrier_labels
 from config_harness import emit_kernels_from_config
 
 
@@ -80,14 +80,6 @@ def _config(fused=True, cls=True, extra=()):
     }
 
 
-def _stableLabels(src):
-    # StinkyTofu suffixes labels with a random 16-char [0-9a-zA-Z] hash, which
-    # canonicalize_asm only renames when it happens to be all [A-Z0-9]. Run this
-    # first, on the raw source, so every hash takes the same path in both emits.
-    ids = {}
-    return re.sub(r"_[A-Za-z0-9]{16}(?![A-Za-z0-9])", lambda m: ids.setdefault(m.group(0), f"_L{len(ids)}"), src)
-
-
 def _emit(tmp_path, config, name):
     path = tmp_path / name
     path.write_text(yaml.safe_dump(config))
@@ -95,7 +87,7 @@ def _emit(tmp_path, config, name):
     assert len(results) == 1
     _, assembly, error = results[0]
     assert error == 0
-    return canonicalize_asm(_stableLabels(assembly))
+    return canonicalize_asm(normalize_cluster_barrier_labels(assembly))
 
 
 def _solution_module():
