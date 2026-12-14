@@ -36,9 +36,9 @@ namespace rpp {
 // One thread per output pixel of one image. The taps are resolved once and read for every
 // channel; a tap the border sends to the constant reads black.
 template <typename Interp, BorderMode B, typename T, typename MakeMap>
-__global__ void sampler_hip_kernel(const T* src, HipPlaneSteps s, T* dst, HipPlaneSteps d,
-                                   int channels, const RpptROI* roi, RpptRoiType roiType,
-                                   MakeMap makeMap) {
+__global__ void sampler_hip_kernel(const T* __restrict__ src, HipPlaneSteps s, T* __restrict__ dst,
+                                   HipPlaneSteps d, int channels, const RpptROI* roi,
+                                   RpptRoiType roiType, MakeMap makeMap) {
     constexpr int K = Interp::kTaps;
     const int x = hipBlockIdx_x * hipBlockDim_x + hipThreadIdx_x;
     const int y = hipBlockIdx_y * hipBlockDim_y + hipThreadIdx_y;
