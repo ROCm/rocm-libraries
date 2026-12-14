@@ -22949,7 +22949,14 @@ class KernelWriterAssembly(KernelWriter):
     subtileImplDest16b = kernel.get("UseSubtileImpl") and (destType.isHalf() or destType.isBFloat16())
     if (srcType.isHalf() or srcType.isBFloat16() or subtileImplDest16b):
       # only do an even number of halves - since these share hi/lo pieces of some registers?
-      if numElementsPerBatch > 1:
+      # Odd MIWaveTile[0]: a batch of whole N columns has an odd element count, and that is
+      # what keeps every (sba=0, sba=1) pair of a column in one batch -- rounding it down to
+      # even moves the batch boundary one tile per column, through a pair every other column.
+      # The column's last tile has no partner in either case and takes the single-tile store.
+      _wholeColumns = (kernel.get("UseSubtileImpl") and kernel.get("EnableMatrixInstruction")
+                       and kernel["MIWaveTile"][0] > 1 and kernel["MIWaveTile"][0] % 2 == 1
+                       and numElementsPerBatch % kernel["MIWaveTile"][0] == 0)
+      if numElementsPerBatch > 1 and not _wholeColumns:
         numElementsPerBatch = int(numElementsPerBatch/2)*2
         # UseSubtileImpl paired-store: batch must be aligned to MIWaveTile[0]
         # (the number of M-tiles per N-column) so that batch boundaries don't
