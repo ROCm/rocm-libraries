@@ -29,10 +29,13 @@ filter_cxx_flags_for_deps(CMAKE_CXX_FLAGS filtered_cmake_cxx_flags)
 override_variable(ROCM_DISABLE_CHECKS ON)
 override_variable(CMAKE_CXX_FLAGS ${filtered_cmake_cxx_flags})
 
-if(WIN32)
-  find_package(GTest 1.11.0)
-else()
-  find_package(GTest)
+# Either force-download variable asks to skip the system search.
+if(NOT DEPENDENCIES_FORCE_DOWNLOAD AND NOT EXTERNAL_DEPS_FORCE_DOWNLOAD)
+  if(WIN32)
+    find_package(GTest 1.11.0)
+  else()
+    find_package(GTest)
+  endif()
 endif()
 
 if(NOT TARGET GTest::GTest AND NOT TARGET GTest::gtest)
