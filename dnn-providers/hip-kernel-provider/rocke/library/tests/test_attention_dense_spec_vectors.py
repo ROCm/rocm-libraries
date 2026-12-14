@@ -197,6 +197,10 @@ _CASES: tuple[dict, ...] = (
     dict(sliding_window=-64),
     dict(causal=False, sliding_window=64),
     dict(sliding_window=100),
+    # The window cap (I32_FAR): it comes before the block_n multiple check.
+    dict(sliding_window=1 << 30),
+    dict(sliding_window=2147483647),
+    dict(sliding_window=(1 << 30) - 64),
     dict(varlen=True, persistent=True),
     dict(varlen=True, causal=False),
     dict(waves_per_eu=0),
@@ -1114,6 +1118,8 @@ def _gfx950_cases():
         ),
         dict(right_bound=1, varlen=True),
         dict(right_bound=2147483647),
+        dict(right_bound=1 << 30),
+        dict(right_bound=(1 << 30) - 1),
         dict(
             paged=True,
             causal=False,
