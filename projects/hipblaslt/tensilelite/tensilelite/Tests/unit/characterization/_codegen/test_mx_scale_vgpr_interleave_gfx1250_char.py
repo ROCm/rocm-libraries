@@ -7,13 +7,17 @@ remapMXScaleInterleave and the interleaved RegSets in macroAndSet.
 
 v_wmma_scale costs one cycle when its two scale VGPRs share a VGPR bank
 (index % 8). The interleave is on by default (KernelWriter.do["MXScaleVgprInterleave"]).
-Where it applies, every MXS reference must resolve inside v0-v255 and no VGPR may be reached
-through two different scale blocks. By default it never raises the VGPR count: when the
-bank-conflict-free layout needs a larger scale region than the default, the kernel gets the layout
-with the fewest bank conflicts that fits the default region (kernels already at the 1024 VGPR
-limit would not assemble otherwise). With the parameter MXScaleVgprInterleaveExtraVgpr the region grows
-instead and every v_wmma_scale reads its two scales from disjoint banks. With the switch off every
+Where it applies, every v_wmma_scale must read its two scales from disjoint banks, every MXS
+reference must resolve inside v0-v255, and no VGPR may be reached through two different scale
+blocks. Each v_wmma_scale must still read the scales the same ds_loads wrote as in the default
+layout. It never raises the VGPR count: a layout that needs a larger scale region than the default
+is taken only when the accumulators keep their place, and otherwise the kernel keeps the default
+layout (kernels already at the 1024 VGPR limit would not assemble). With the switch off every
 kernel keeps the default layout, whose scale banks collide.
+
+The loop-model cases keep a different number of MXSA and MXSB buffers, and their drain names a
+later MXSA buffer through an earlier one's symbol. The three-buffer case needs one VGPR past the
+default span, and StinkyTofu recolours its VGPRs, so its scales are read as registers.
 
 pytestmark = pytest.mark.unit. CPU-only; no GPU.
 """
@@ -40,7 +44,12 @@ _CONFIGS = [
     ("streamk_cluster_multicast_pgr2.yaml", False),
     ("streamk_tdm_prefetchgl2.yaml", False),
     ("streamk_tdm_prefetchgl2_f4.yaml", False),
+    ("loopmodel_mxf8_scale_buffers.yaml", False),
+    ("loopmodel_mxf8_three_mxsa_buffers.yaml", False),
 ]
+
+# Where MXScaleVgprInterleaveExtraVgpr changes the emitted kernel.
+_EXTRA_VGPR_CHANGES = {"loopmodel_mxf8_three_mxsa_buffers.yaml"}
 _IDS = [name for name, _ in _CONFIGS]
 _VGPRS = re.compile(r"\.amdhsa_next_free_vgpr\s+(\d+)")
 
@@ -259,8 +268,8 @@ def _emit_with_extra_vgpr(name, tmp_path_factory, values="true", limit=8):
 
 @pytest.fixture(scope="module", params=_CONFIGS, ids=_IDS)
 def kernels_extra_requested(request, tmp_path_factory):
-    name, tight = request.param
-    return tight, _emit(name), _emit_with_extra_vgpr(name, tmp_path_factory)
+    name, _tight = request.param
+    return name in _EXTRA_VGPR_CHANGES, _emit(name), _emit_with_extra_vgpr(name, tmp_path_factory)
 
 
 @pytest.fixture(scope="module", params=[c for c in _CONFIGS if c[1]], ids=[c[0] for c in _CONFIGS if c[1]])
@@ -279,11 +288,11 @@ def test_extra_vgpr_is_folded_unless_the_layout_needs_it(kernels_extra_requested
     # Solution folds True into False when the conflict-free layout fits the default span: the kernel is
     # then identical to the one without the parameter. Where it does not fit, True changes the layout.
     # (The harness canonicalizes kernel names, so the sources are compared.)
-    tight, default, extra = kernels_extra_requested
+    changes, default, extra = kernels_extra_requested
     assert default and len(default) == len(extra)
     for (_, defaultSrc, _), (_, extraSrc, extraErr) in zip(default, extra):
         assert extraErr == 0
-        assert (_without_random_labels(defaultSrc) != _without_random_labels(extraSrc)) == tight
+        assert (_without_random_labels(defaultSrc) != _without_random_labels(extraSrc)) == changes
 
 
 def test_extra_vgpr_on_a_non_mx_kernel_is_rejected(tmp_path_factory):

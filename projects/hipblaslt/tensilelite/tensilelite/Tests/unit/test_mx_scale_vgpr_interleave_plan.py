@@ -350,6 +350,53 @@ def _threeBufferWriter():
   return writer
 
 
+def _accStart(writer, kernel, between=0, vgprIdx=0):
+  """A stand-in for _layoutMXScaleVgprs when `between` VGPRs of packs or G2L follow the scales:
+  the accumulators start on the even VGPR after them."""
+  def start(regionLen):
+    if regionLen is None:
+      regionLen = KernelWriter._alignMXSB(writer, kernel, vgprIdx + writer.states.mxsa.numVgprValu) \
+        + writer.states.mxsb.numVgprValu - vgprIdx
+    return (vgprIdx + regionLen + between + 1) // 2 * 2
+  return start
+
+
+def test_three_mxsa_buffers_need_a_vgpr_past_the_default_span():
+  # The conflict-free layout is 20 VGPRs against the default's 19. Without an accStart to say
+  # the extra one is free, the region stays at the default and takes the layout with the fewest
+  # conflicts that fits -- better than keeping the default layout, which this used to assert.
+  writer, kernel = _threeBufferWriter(), _kernel(UseLoopModel=True)
+  plan, regionLen, reason = KernelWriter._mxsInterleaveRegion(
+    writer, kernel, _tensor(4), _tensor(), 0, False)
+  assert reason is None and regionLen == 19
+  stacked, _ = _plan(writer, kernel, widthA=4)
+  assert sum(g["span"] for g in stacked["groups"]) == 20
+  before, _pairs = KernelWriter._mxsLayoutConflicts(writer, stacked, 0)
+  assert plan["conflicts"] < before
+
+
+def test_a_longer_region_is_taken_when_the_accumulators_keep_their_place():
+  # The default's 19 VGPRs end on v18, so the accumulators start at v20 either way.
+  writer, kernel = _threeBufferWriter(), _kernel(UseLoopModel=True)
+  plan, regionLen, reason = KernelWriter._mxsInterleaveRegion(
+    writer, kernel, _tensor(4), _tensor(), 0, False, _accStart(writer, kernel))
+  assert reason is None and regionLen == 20
+  (grp,) = plan["groups"]
+  regs = {tc: {c for pc, p in grp["cells"].items() if pc[0] == tc for c in range(p, p + plan["piece"][tc])}
+          for tc in "AB"}
+  assert regs == {"A": {0, 1, 2, 3, 8, 9, 10, 11, 16, 17, 18, 19}, "B": {4, 5, 6, 7, 12}}
+
+
+def test_a_longer_region_is_refused_when_it_moves_the_accumulators():
+  # One more VGPR after the scales ends the default on v19, so the longer region would push the
+  # accumulators from v20 to v22.
+  writer, kernel = _threeBufferWriter(), _kernel(UseLoopModel=True)
+  plan, regionLen, reason = KernelWriter._mxsInterleaveRegion(
+    writer, kernel, _tensor(4), _tensor(), 0, False, _accStart(writer, kernel, between=1))
+  assert (plan, regionLen) == (None, 0)
+  assert "20 VGPRs, more than the default's 19, and would move the accumulators from v20 to v22" in reason
+
+
 def test_default_blocks_follow_each_operands_own_buffers():
   writer = _loopModelWriter()
   assert KernelWriter._mxsDefaultBlocks(writer, _kernel(), "A") == {(0, 0): 0, (1, 0): 4}
