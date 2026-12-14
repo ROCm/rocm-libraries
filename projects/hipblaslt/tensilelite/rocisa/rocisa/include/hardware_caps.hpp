@@ -359,6 +359,8 @@ private:
 
         rv["HasLDSTrB64B8"] = tryAssembler("ds_load_tr8_b64 v[0:1], v0 offset: 0");
 
+        rv["HasLDSReadTrB64B8"] = tryAssembler("ds_read_b64_tr_b8 v[0:1], v0 offset: 0");
+
         rv["HasLDSTrB64B4"] = tryAssembler("ds_load_tr4_b64 v[0:1], v0 offset: 0");
 
         rv["HasLDSTrB96B6"] = tryAssembler("ds_load_tr6_b96 v[0:2], v0 offset: 0");
