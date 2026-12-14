@@ -203,12 +203,28 @@ void hipsparselt_test_sigaction()
 #endif
 }
 
+// ROCM_TEST_TIMEOUT_MULTIPLIER: how many times slower than a GPU this runner is (a GPU
+// emulator sets it, e.g. 5), so the default watchdog below stretches with ctest's own
+// limits (shared/ctest/README.md). Same rule as the installed ctest files: a positive
+// integer of up to 4 digits with no leading zero; anything else, or unset, means 1.
+static unsigned rocm_test_timeout_multiplier()
+{
+    const char* env = getenv("ROCM_TEST_TIMEOUT_MULTIPLIER");
+    if(!env || env[0] < '1' || env[0] > '9' || strlen(env) > 4
+       || strspn(env, "0123456789") != strlen(env))
+        return 1;
+    return static_cast<unsigned>(atoi(env));
+}
+
 static const unsigned test_timeout = [] {
     // Number of seconds each test is allowed to take before all testing is killed.
+    // HIPSPARSELT_TEST_TIMEOUT overrides this as an absolute value; otherwise the default is
+    // multiplied by ROCM_TEST_TIMEOUT_MULTIPLIER.
     constexpr unsigned TEST_TIMEOUT = 600;
     unsigned           timeout;
     const char*        env = getenv("HIPSPARSELT_TEST_TIMEOUT");
-    return env && sscanf(env, "%u", &timeout) == 1 ? timeout : TEST_TIMEOUT;
+    return env && sscanf(env, "%u", &timeout) == 1 ? timeout
+                                                   : TEST_TIMEOUT * rocm_test_timeout_multiplier();
 }();
 
 // Lambda wrapper which detects signals and exceptions in an invokable function
