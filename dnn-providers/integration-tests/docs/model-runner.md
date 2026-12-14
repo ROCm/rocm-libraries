@@ -780,9 +780,13 @@ through a reference executor and writes its O and Stats. The pack uses the hooks
 forward model (`ops/sdpa/Hooks.cpp`). A setting that the backward model does not have takes its
 default in the hooks.
 
-SDPA backward outputs get the default SDPA tolerance (1e-2 for fp16 and bf16, 1e-5 for fp32).
-The bundle harness grades its SDPA backward cases with the per-class rows of the test plan instead.
-These rows are mostly tighter, so a runner PASS is a weaker check.
+A `[[tolerance_overrides]]` entry that matches an SDPA backward output sets its tolerance. Every
+other half, bfloat16 or float SDPA backward output (dQ, dK, dV and dBias) gets the dynamic
+tolerance, which follows the largest magnitude of the reference output; see
+[Tolerances](tolerances.md#the-sdpa-backward-dynamic-tolerance). An output that the dynamic
+tolerance does not cover gets the default SDPA tolerance (1e-2 for fp16 and bf16, 1e-5 for fp32).
+The bundle harness grades its SDPA backward cases in the same order, with the per-class rows of
+the test plan as the `[[tolerance_overrides]]` entries.
 
 CTests:
 

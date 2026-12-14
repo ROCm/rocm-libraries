@@ -970,7 +970,8 @@ summation_order = 9.0   # optional; replaces the base coefficient of float conv-
 | `[[tolerance_overrides]]` | `atol` and `rtol` are required, and so is `filters` unless `when` is present. **Later entries win** when several match. The keys are `filters`, `atol`, `rtol`, `ticket`, `reason`, `op`, `archs`, `platforms`, `when` and `tensors`; any other key is a load error that names the key and the entry. Model runner keys: see below the table. |
 | `[[validator_overrides]]` | Applies when a `filters` glob matches the test **and** a `tensors` glob matches the output tensor's label (its name, or `uid=N` when unnamed). `validator` is `allclose`, `allclose_matching_infinities` or `rms`. `rms_threshold` is required and positive for `rms`, and forbidden for the other two. **Later entries win.** Allclose is the default everywhere. Only this table changes it. Use it for outputs where per-element comparison is the wrong question, not to get more tolerance. See the validators below. |
 | `[[test_skips]]` | `filters` and `reason` are required. **The first matching entry wins** — this is the opposite order from the two tables above. `archs` is a substring match against the raw `gcnArchName` (so `gfx11` covers `gfx1100` and `gfx1151`). `platforms` is `linux` / `windows`. The skip message is `[arch <current gcnArchName>] <reason>`. |
-| `[conv_fwd_tolerance.float]` | One key, `summation_order`: a finite positive number that replaces the base coefficient (4) of the summation-order terms of the dynamic tolerance of a float convolution-forward output. No other output type and no other key load. A matching `[[tolerance_overrides]]` entry still replaces the dynamic tolerance whole. Read by bundle tests only. See [Tolerances](tolerances.md#float-outputs). |
+| `[conv_fwd_tolerance.float]` | One key, `summation_order`: a finite positive number that replaces the base coefficient (4) of the summation-order terms of the dynamic tolerance of a float convolution-forward output. No other output type and no other key load. A matching `[[tolerance_overrides]]` entry still replaces the dynamic tolerance whole. Read by the bundle tests and the model runner. See [Tolerances](tolerances.md#float-outputs). |
+| `[sdpa_bwd_tolerance.<type>]` | Constants of the dynamic tolerance of the SDPA backward outputs of one type. `<type>` is `bf16`, `fp16` or `fp32`; another type is a load error. The keys are `lambda_dq`, `lambda_dk`, `lambda_dv`, `lambda_dbias` (each a finite number that is not negative) and `floor` (a finite number above zero). A key that is not set keeps the library number; another key is a load error. `[sdpa_bwd_tolerance.<type>.<arch>]` sets the same keys for the devices whose architecture name contains `<arch>`; for each key the longest matching name wins. A matching `[[tolerance_overrides]]` entry still replaces the dynamic tolerance whole. Read by the bundle tests and the model runner. See [Tolerances](tolerances.md#the-sdpa-backward-constants-of-an-engine). |
 
 A `[[tolerance_overrides]]` entry can also carry `when` (setting ids, as for `[[defect_skips]]`),
 `archs`, `platforms`, `op` and `tensors`. The model runner applies it only to the cases that
@@ -1027,9 +1028,10 @@ Neither validator is defined for integer outputs. If a glob selects an integer
 output, that tensor fails with a message that names the glob. Narrow the glob to
 float outputs.
 
-The TOML applies to bundle and C++ graph tests alike, except `[conv_fwd_tolerance.float]`,
-which only bundle tests read: the C++ graph harness does not grade with the dynamic
-tolerance. A top-level key other than the five tables above is a load error, so a
+The TOML applies to bundle and C++ graph tests alike, except
+`[conv_fwd_tolerance.float]` and `[sdpa_bwd_tolerance]`, which the bundle tests and
+the model runner read: the C++ graph harness does not grade with the dynamic
+tolerance. A top-level key other than the six tables above is a load error, so a
 misspelt section name does not go unnoticed. The TOML never applies to
 `hipdnn_golden_data_tests`. The config of an engine describes how far that engine
 is allowed to drift. It cannot skip or loosen a check on our own golden data. The
