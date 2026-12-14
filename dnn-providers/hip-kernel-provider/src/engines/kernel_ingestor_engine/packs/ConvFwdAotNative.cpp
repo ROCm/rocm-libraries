@@ -1153,7 +1153,10 @@ std::optional<ConvLaunch> aotKernelFits(const MatchedProblem& matched,
         return std::nullopt;
     }
     launch->staging = stagingOf(matched, launch->workspaceBytes);
-    if(!conv_nchw::stagingVariants(E.name, conv_nchw::archiveOf(kernel), launch->staging))
+    // An all-NHWC graph stages nothing: skip resolving the archive (filesystem calls) per
+    // candidate kernel.
+    if(!launch->staging.operands.empty()
+       && !conv_nchw::stagingVariants(E.name, conv_nchw::archiveOf(kernel), launch->staging))
     {
         return std::nullopt;
     }

@@ -600,7 +600,9 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
         }
     }
     auto staging = stagingOf(matched, *plan);
-    if(!conv_nchw::stagingVariants(E.name, archiveOf(kernel), staging))
+    // An all-NHWC graph stages nothing: skip resolving the archive (filesystem calls) per
+    // candidate kernel.
+    if(!staging.operands.empty() && !conv_nchw::stagingVariants(E.name, archiveOf(kernel), staging))
     {
         return std::nullopt;
     }
