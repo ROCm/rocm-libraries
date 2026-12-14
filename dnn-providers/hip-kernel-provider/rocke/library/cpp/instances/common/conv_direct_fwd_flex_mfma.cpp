@@ -314,7 +314,10 @@ V opaque(rocke_ir_builder_t* b, V v, bool sgpr)
 
 void dma_lds(rocke_ir_builder_t* b, V rsrc, V dst, V voff, V soff)
 {
-    /* soff is an "s" operand: readfirstlane it (it is wave-uniform) */
+    /* soff is an "s" operand: readfirstlane it (it is wave-uniform). The
+     * hazard recognizer cannot see inside the asm: on GFX9 an LDS DMA reading
+     * M0 right after an SALU write of M0 needs one wait state, so the s_nop 0
+     * is explicit (here and in dma_lds_at). */
     V so = rocke_b_readfirstlane(b, soff);
     V m0 = rocke_b_readfirstlane(b, rocke_b_trunc(b, dst, rocke_i32()));
     V ops[4] = {voff, rsrc, so, m0};
@@ -322,7 +325,7 @@ void dma_lds(rocke_ir_builder_t* b, V rsrc, V dst, V voff, V soff)
     opts.sideeffect = true;
     opts.sideeffect_set = true;
     rocke_b_inline_asm(b,
-                       "s_mov_b32 m0, $3\n\tbuffer_load_dwordx4 $0, $1, $2 offen lds",
+                       "s_mov_b32 m0, $3\n\ts_nop 0\n\tbuffer_load_dwordx4 $0, $1, $2 offen lds",
                        "v,s,s,s,~{m0},~{memory}",
                        ops,
                        4,
@@ -335,7 +338,7 @@ void dma_lds_at(rocke_ir_builder_t* b, V rsrc, V base, int imm, V voff, V soff)
 {
     V ops[4] = {voff, rsrc, rocke_b_readfirstlane(b, soff), base};
     std::string tmpl = "s_add_u32 m0, $3, " + std::to_string(imm)
-                       + "\n\tbuffer_load_dwordx4 $0, $1, $2 offen lds";
+                       + "\n\ts_nop 0\n\tbuffer_load_dwordx4 $0, $1, $2 offen lds";
     rocke_inline_asm_opts_t opts = {};
     opts.sideeffect = true;
     opts.sideeffect_set = true;

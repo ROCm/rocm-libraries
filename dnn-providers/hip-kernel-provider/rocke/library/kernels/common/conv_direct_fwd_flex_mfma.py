@@ -276,9 +276,11 @@ def _dma_lds(b: IRBuilder, rsrc: Value, dst: Value, voff: Value, soff: Value) ->
     """16-byte ``buffer_load ... lds`` of every lane into LDS at ``dst``. As
     inline asm the waitcnt pass does not track it: the kernels' explicit
     waits are the only ones (the pass's own waits before fragment reads of
-    the other stage cost a DMA round trip per step)."""
+    the other stage cost a DMA round trip per step). Nor does the hazard
+    recognizer: on GFX9 an LDS DMA that reads M0 right after an SALU write of
+    M0 needs one wait state, so the ``s_nop 0`` is explicit."""
     b.inline_asm(
-        "s_mov_b32 m0, $3\n\tbuffer_load_dwordx4 $0, $1, $2 offen lds",
+        "s_mov_b32 m0, $3\n\ts_nop 0\n\tbuffer_load_dwordx4 $0, $1, $2 offen lds",
         "v,s,s,s,~{m0},~{memory}",
         [voff, rsrc, b.readfirstlane(soff), b.readfirstlane(b.trunc(dst, I32))],
     )
@@ -288,9 +290,11 @@ def _dma_lds_at(
     b: IRBuilder, rsrc: Value, base: Value, imm: int, voff: Value, soff: Value
 ) -> None:
     """:func:`_dma_lds` into LDS at the wave-uniform ``base`` (an SGPR) plus
-    the constant ``imm``: one SGPR per stage instead of one per instruction."""
+    the constant ``imm``: one SGPR per stage instead of one per instruction
+    (with the same explicit ``s_nop 0`` after the M0 write)."""
     b.inline_asm(
-        f"s_add_u32 m0, $3, {imm}\n\tbuffer_load_dwordx4 $0, $1, $2 offen lds",
+        f"s_add_u32 m0, $3, {imm}\n\ts_nop 0\n\t"
+        "buffer_load_dwordx4 $0, $1, $2 offen lds",
         "v,s,s,s,~{m0},~{scc},~{memory}",
         [voff, rsrc, b.readfirstlane(soff), base],
     )

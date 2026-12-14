@@ -344,6 +344,22 @@ def test_ir_is_shape_independent():
     assert ir() == ir(N=5, H=64, W=17, C=256, K=512)
 
 
+@pytest.mark.parametrize("sw", [False, True])
+def test_lds_dma_waits_one_state_after_the_m0_write(sw):
+    """GFX9 needs one wait state between an SALU write of M0 and an LDS DMA
+    reading it. The hazard recognizer cannot see inside the inline asm, so
+    every M0 write of both DMA forms (``s_mov_b32`` per instruction, ``sw``'s
+    ``s_add_u32`` off one stage base) is followed by an ``s_nop 0``."""
+    from rocke.core.lower_llvm import lower_kernel_to_llvm
+
+    spec = FwdFlexMfmaSpec(problem=_problem(), sw=sw)
+    ir = lower_kernel_to_llvm(build_fwd_flex_mfma(spec, arch="gfx950"), arch="gfx950")
+    n_m0 = ir.count("s_mov_b32 m0, ") + ir.count("s_add_u32 m0, ")
+    assert n_m0 > 0
+    assert ir.count("s_add_u32 m0, " if sw else "s_mov_b32 m0, ") > 0
+    assert ir.count("\\0A\\09s_nop 0\\0A\\09buffer_load_dwordx4 ") == n_m0
+
+
 def test_aot_grid():
     from kernels.conv.direct_aot_jobs import (
         DIRECT_CAPABILITIES,
