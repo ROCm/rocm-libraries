@@ -360,3 +360,20 @@ st.func @branch_target_boundary_no_xcnt() {
 ^after:
   v0 = "st.v_mov_b32"(v1) { issueCycles = 1, latencyCycles = 5 }
 }
+
+#--- P(0)=32640 on the v_nop after a tensor op: the prefetch goes in front of the tensor op,
+# which must be directly followed by its v_nop (the totals leave no room between them).
+# CHECK-LABEL: [.align 32624 padding=
+# CHECK: {{.*}}total=32632 bytes{{.*}}s_prefetch_inst_pc_rel{{.*}}(0, null, 31)
+# CHECK: {{.*}}total=32644 bytes{{.*}}tensor_load_to_lds
+# CHECK: {{.*}}total=32648 bytes{{.*}}v_nop
+# CHECK: [AccumulateInstructionSizePass] total size = 32652 bytes
+
+st.func @at_p0_tensor_op_vnop_pair() {
+^entry:
+  v0 = "st.v_add_f32"(v1, v2) { issueCycles = 1, latencyCycles = 5 }
+  "st.asm_directive"(".align", "32624")
+  "st.tensor_load_to_lds"(s[0:3], s[4:11])
+  "st.v_nop"()
+  v3 = "st.v_add_f32"(v4, v5) { issueCycles = 1, latencyCycles = 5 }
+}

@@ -76,6 +76,8 @@ constexpr bool is_hermitian_domain(rocfft_transform_type fft_type, io_data_label
            || (fft_type == rocfft_transform_type_real_inverse && io == io_data_label::INPUT);
 }
 
+struct NodeMetaData;
+
 /**
  * @brief Describes a data set in a buffer: a hyper-rectangular logical index range
  * (full or partial) and the locations ("offsets") of its elements within the data
@@ -138,31 +140,6 @@ struct data_set_t
                                  const std::vector<size_t>& strides,
                                  size_t                     batch,
                                  size_t                     distance);
-
-    /**
-     * @brief Constructs a new `data_set_t` object capturing a full range of logical
-     * indices with possibly many batch axes, and default in-buffer strides (enforcing
-     * in-buffer contiguity for the innermost length axis).
-     * 
-     * @param[in] lengths spans of the logical index range along all length axes.
-     * @param[in] batches spans of the logical index range along all batch axes.
-     * @param[in] real_case_with_padding flag setting the in-buffer stride of the
-     * data set's first non-contiguous axis to the value that is required in real
-     * domain for real, in-place Discrete Fourier Transforms.
-     * 
-     * @throw An `std::invalid_argument` is thrown if `lengths` is empty.
-     */
-    static data_set_t default_full_range(const std::vector<size_t>& lengths,
-                                         const std::vector<size_t>& batches,
-                                         bool                       real_case_with_padding = false);
-
-    // convenience overload for the common unidimensional batch case
-    inline static data_set_t default_full_range(const std::vector<size_t>& lengths,
-                                                size_t                     batch,
-                                                bool real_case_with_padding = false)
-    {
-        return default_full_range(lengths, std::vector<size_t>(1, batch), real_case_with_padding);
-    }
 
     /**
      * @return The number of length axes.
@@ -346,7 +323,7 @@ struct data_set_t
     /**
      * @param[in] real_inplace_padding flag setting the in-buffer stride of the first
      * non-contiguous axis to the value required in real domain for real, in-place
-     * Discrete Fourier Transforms (see `default_full_range`).
+     * Discrete Fourier Transforms (see `full_range_reset`).
      * @return A data set with this object's logical range, precision and array type,
      * default contiguous in-buffer strides (possibly padded), and no embedding.
      */
@@ -395,15 +372,6 @@ struct data_set_t
     bool has_same_batch_range_as(const data_set_t& other) const;
 
     /**
-     * @param[in] other data set to be compared to this one.
-     * @return `true` iff all length and batch axes of this object and `other` are
-     * identical, regardless of their precisions, array types and embeddings.
-     * @note Temporary helper for comparing typed description data sets with untyped
-     * brick data sets: to be removed once bricks get types (AIFFT-563).
-     */
-    bool has_same_axes_as(const data_set_t& other) const;
-
-    /**
      * @param[in] first a data_set_t object
      * @param[in] second a data_set_t object that's dimensionally consistent with `first`
      * @return A data_set_t object capturing the intersection of the logical ranges
@@ -427,43 +395,25 @@ struct data_set_t
     bool is_dimensionally_consistent_with(const data_set_t& other) const;
 
     /**
-     * @brief Reports the order of length axis indices if sorting them by increasing
-     * in-buffer strides (possibly pinning the innermost axis).
-     * 
-     * @param[in] pin_innermost_axis flag enforcing the front element of the returned
-     * vector to be 0 regardless of the actual stride associated with the innermost
-     * length axis.
-     * @return A vector `v` that's a permutation of `{0, 1, ..., get_len_rank() - 1}`
-     * and such that `len_axes[v[i]].stride` is no greater than `len_axes[v[j]].stride`
-     * if `i` < `j` (excluding `i == 0` and `j == 0` if `pin_innermost_axis` is true)
+     * @return A permutation of the length axis indices sorted by increasing
+     * in-buffer stride. For real and Hermitian data, axis 0 stays first regardless
+     * of its stride, and the remaining axes are sorted by stride.
+     * @throw std::logic_error if the array type is unset.
      */
-    std::vector<size_t> length_axes_by_increasing_strides(bool pin_innermost_axis) const;
+    std::vector<size_t> length_axes_by_increasing_strides() const;
 
     /**
-     * @brief Verifies whether this object's layout is consistent as input
-     * (resp. output) for specific types of in-place Discrete Fourier Transforms
-     * and, if so, returns the corresponding output (resp. input) data set. This
-     * object must have full data range representation for all length axes (all
-     * lower bounds equal to zero).
-     * 
-     * @param[in] other_io I/O label for the data set to be returned. Explicitly,
-     * the calling object is considered an input (resp. output) data set
-     * if the argument value is `io_data_label::OUTPUT` (resp. `io_data_label::INPUT`)
-     * @param[in] fft_type intended type of (in-place) Fourier Transform
-     * @param[in] other_innermost_length_is_odd flag indicating whether the
-     * logical span of the innermost length axis in the corresponding data set is
-     * odd (if `true`) or not (if `false`). This is ignored (and can be safely
-     * omitted in calls) *unless* the data set to be returned corresponds to
-     * the input of a real forward transform or the output of a real inverse
-     * transform.
-     * 
-     * @return An `std::optional<data_set_t>` object which has a value set
-     * iff a corresponding data set for in-place operation does actually exist. Its
-     * precision is this object's. For complex transforms, its array type is this
-     * object's; for real transforms, it is `rocfft_array_type_real` (resp.
-     * `rocfft_array_type_hermitian_interleaved`) if the returned data set is in real
-     * (resp. Hermitian) domain, unless this object's array type is unset, in which
-     * case it remains unset.
+     * @brief Returns the corresponding input or output layout for an in-place
+     * Fourier transform, inferred from this object's array type. All length axes
+     * must have zero lower bounds.
+     *
+     * @param[in] other_innermost_length_is_odd Whether the returned layout's
+     * innermost length is odd. Only used when converting Hermitian interleaved
+     * to real.
+     * @return The counterpart layout, or `std::nullopt` if the array type
+     * (Hermitian planar) or strides prevent an in-place transform. Complex layouts
+     * are copied unchanged. Real and Hermitian interleaved layouts convert to each
+     * other and retain precision.
      * 
      * @note This function does not verify if either data set is self-aliasing and
      * ignores offsets as `data_set_t` objects do not capture them.
@@ -471,21 +421,13 @@ struct data_set_t
      * @warning Should not be used for distributed data sets, unless length axes are
      * all undistributed.
      * 
-     * @throw An `std::logic_error` is thrown if the current object is an empty
-     * data set, has any non-zero lower bound for a length axis, or has a set array
-     * type that does not match its side of the transform (complex interleaved or
-     * planar for complex transforms; real or Hermitian interleaved for real ones,
-     * since in-place real transforms do not support planar data).
-     * An `std::invalid_argument` is thrown if `fft_type` is not an expected value
-     * or if `other_io` is not an expected value, or if a real data set is to be returned
-     * for a Hermitian innermost length of 1 with `other_innermost_length_is_odd` set
-     * to `false` (would result in a real innermost length of 0).
-     * 
+     * @throw std::logic_error if the data set is empty, has a nonzero length-axis
+     * lower bound, or has an unset array type.
+     * @throw std::invalid_argument if an even real innermost length is requested
+     * for a Hermitian innermost length of 1 (which would give a real length of 0).
      */
-    std::optional<data_set_t> get_other_inplace_data_set_for(io_data_label         other_io,
-                                                             rocfft_transform_type fft_type,
-                                                             bool other_innermost_length_is_odd
-                                                             = false) const;
+    std::optional<data_set_t> get_other_inplace_data_set(bool other_innermost_length_is_odd
+                                                         = false) const;
 
     /**
      * @return The data set corresponding to a (possibly) sub-dimensional data set
@@ -663,7 +605,9 @@ private:
      * embedding data set is maintained under this re-ordering operation.
      * 
      * @throw An `std::invalid_argument` is thrown if `len_axis_order`
-     * is not a permutation of `{0, 1, ..., get_len_rank() - 1}`.
+     * is not a permutation of `{0, 1, ..., get_len_rank() - 1}` or if it moves
+     * axis 0 of real or Hermitian data.
+     * An `std::logic_error` is thrown if the array type is unset.
      */
     void reorder_length_axes(const std::vector<size_t>& len_axis_order);
 
@@ -699,6 +643,12 @@ private:
                           const std::vector<size_t>& distances,
                           bool                       real_case_with_padding);
 
+    /**
+     * @return `true` iff length axis 0 must stay in place (real and Hermitian data).
+     * @throw std::logic_error if the array type is unset.
+     */
+    bool must_pin_innermost_length_axis() const;
+
     // Friends that need access to private members and/or default constructor below.
     // -----------------------------------------------------------------------------
     // Strides/distances are set by users via descriptions before even knowing the
@@ -721,7 +671,9 @@ private:
     // Fields need access to private members to erase or reorder length axes in their bricks'
     // layouts and to compare individual axes for undistributed-dimension detection.
     friend struct rocfft_field_t;
-    // rocfft-internal-test drives private members directly (defined in data_set_test.cpp),
+    // Node metadata supplies the array type and precision of its I/O layouts.
+    friend struct NodeMetaData;
+    // rocfft-internal-test drives private members directly (see tests/data_set_test_access.h),
     // e.g., reorder_length_axes, or setting array types and precisions as friends do.
     friend struct data_set_test_access;
 };

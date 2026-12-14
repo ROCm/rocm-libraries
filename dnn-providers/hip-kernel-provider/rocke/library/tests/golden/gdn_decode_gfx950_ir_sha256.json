@@ -1,6 +1,6 @@
 {
   "aliases": {},
-  "fingerprint": "f7537ba33fa9f196da424e2fd2a171fe2ae57c26524c1f5835a2408cd2cf0da4",
+  "fingerprint": "b486acecf674eeebf98b75a28e2f598b1b528b20607d1b4def6ea3b2cffc1911",
   "flavors": {
     "llvm20": {
       "cases": {
@@ -691,6 +691,58 @@
         "knob_state_load_hint_kda_stf32_simple": {
           "bytes": 291124,
           "sha256": "c94313d879f5e1b2f4878c3166cc7f46bdd91c094f36efecd7744ca5d0da6679"
+        },
+        "knob_state_saddr": {
+          "bytes": 28383,
+          "sha256": "64fa8394ab3cc2c6270987cf3a6c3f10d72eaa9abafd38d3d0d7d4fd90f939a4"
+        },
+        "knob_state_saddr_dk256dv256_fused_cv_rn": {
+          "bytes": 229209,
+          "sha256": "f4d0d9c95023d3e1970f9fa3fbbc776dd06c1db8c63a038b0d6e27c8542ef476"
+        },
+        "knob_state_saddr_dk256dv256_plain": {
+          "bytes": 78780,
+          "sha256": "cdf6cf3b166f78e3e348b0e004742d615925dcbee15259ca54a07bf16ed8a177"
+        },
+        "knob_state_saddr_dk64dv64_fused_cv_rn": {
+          "bytes": 98714,
+          "sha256": "5dcfee435e2e0d919445b27fab2b2ab8ad1f8a203c423cde9c69a47e406a42eb"
+        },
+        "knob_state_saddr_dk64dv64_plain": {
+          "bytes": 32874,
+          "sha256": "0f58d822389bb1e62fe39b6ef2558bc58d01bdd3118118872b64efe7fd1e35e2"
+        },
+        "knob_state_saddr_gdn_stbf16_fused_cv_rn": {
+          "bytes": 145222,
+          "sha256": "0485eafa2873a5c8b81227687666c6da44b195957a501b2d269268d55a851f2b"
+        },
+        "knob_state_saddr_gdn_stf32_fused_cv_rn": {
+          "bytes": 138916,
+          "sha256": "3b49a0c5ec951ed5557926a0cf5586734f972f6a4baa3ebe9b679c734c6d3c22"
+        },
+        "knob_state_saddr_gdn_stf32_plain": {
+          "bytes": 26861,
+          "sha256": "3c8c5bad1183f61914c42768f7cc49c0f172c3af41216ffd9526053e65e1d29f"
+        },
+        "knob_state_saddr_interleave_cols_stf32": {
+          "bytes": 28434,
+          "sha256": "44a7ad8527909f346f5bd2b180e937f2cc0b27673c08b824ad8339f67730446f"
+        },
+        "knob_state_saddr_kda_stbf16_fused_cv_rn": {
+          "bytes": 152602,
+          "sha256": "34aeb2f36a678e2b2f9d14786ac150b21eacc7593369d5a445d1b544affab883"
+        },
+        "knob_state_saddr_kda_stbf16_plain": {
+          "bytes": 35780,
+          "sha256": "ace08398cc2d01a4615d3c717526184c0834ba1a1741b5be42d8e1bd4c65d0be"
+        },
+        "knob_state_saddr_kda_stf32_fused_cv_rn": {
+          "bytes": 146303,
+          "sha256": "7fbc62aae3ad378ff7e540a2653ea976a178a6d7306ff8c19abf22beff4a6bba"
+        },
+        "knob_state_saddr_kda_stf32_plain": {
+          "bytes": 34258,
+          "sha256": "130a5447aa8a3c8b61cd1851742ebbd9895cc378c2dc1facec5122468c974764"
         },
         "knob_state_store_hint": {
           "bytes": 27886,
@@ -2048,6 +2100,58 @@
           "bytes": 291131,
           "sha256": "bbe62902b64e4fdd064256c087493865a2da4f04f935f6e1d966d5acf1793786"
         },
+        "knob_state_saddr": {
+          "bytes": 28390,
+          "sha256": "f27d6871d7efa7b08490573e7c3ed5c4afb48e59e8427d8c5f3db3675993d8cb"
+        },
+        "knob_state_saddr_dk256dv256_fused_cv_rn": {
+          "bytes": 229216,
+          "sha256": "d7d79f0c060c3ebdb1e34e294c4aeb4643f5ce6d739218d187281ead25681092"
+        },
+        "knob_state_saddr_dk256dv256_plain": {
+          "bytes": 78787,
+          "sha256": "5f3659e0bb810e1f4d1fdf4616d283633dfea2ee1ffb15747a6a34143982c1ac"
+        },
+        "knob_state_saddr_dk64dv64_fused_cv_rn": {
+          "bytes": 98721,
+          "sha256": "da550ef40986f227e7fc65b8af350be159f535b76a1e6d989647a1752b950525"
+        },
+        "knob_state_saddr_dk64dv64_plain": {
+          "bytes": 32881,
+          "sha256": "968e378249613d27b195674edf3e44cc7d2d64f1766bd5df58c2334288278843"
+        },
+        "knob_state_saddr_gdn_stbf16_fused_cv_rn": {
+          "bytes": 145229,
+          "sha256": "1cfc6c92f5b0cdd96d897e676a0c5880729c8463f70ad1a38ba529e4e1346110"
+        },
+        "knob_state_saddr_gdn_stf32_fused_cv_rn": {
+          "bytes": 138923,
+          "sha256": "a6c6771a7c0d0303ca8e676a2ea91e23e80af47305c46e8c6e232e9156de7942"
+        },
+        "knob_state_saddr_gdn_stf32_plain": {
+          "bytes": 26868,
+          "sha256": "01459edf7506d62e493ed7c25b8686d321c5231666720c98474147369b4c0643"
+        },
+        "knob_state_saddr_interleave_cols_stf32": {
+          "bytes": 28441,
+          "sha256": "c69b35d647f64dc473f344413e66b0d61702d70baef3383b3419f5ef53718a22"
+        },
+        "knob_state_saddr_kda_stbf16_fused_cv_rn": {
+          "bytes": 152609,
+          "sha256": "8e520a406f9cce8ca99e0acea1ae1adcc97f3312c438c9af37bb6877f111eb5d"
+        },
+        "knob_state_saddr_kda_stbf16_plain": {
+          "bytes": 35787,
+          "sha256": "bbd67b2deb3f71ba54c98abeac69a0fd5f4720d919bd2be830f4ce980307caf3"
+        },
+        "knob_state_saddr_kda_stf32_fused_cv_rn": {
+          "bytes": 146310,
+          "sha256": "75c4e507b9a62cf15c9b318aa02c90e2fb8aa347a9ef92b846f4967683e65db5"
+        },
+        "knob_state_saddr_kda_stf32_plain": {
+          "bytes": 34265,
+          "sha256": "5ff54dc54d8df3f9b4740057c0311640ef934cb27faadd5e92c248e940752ac0"
+        },
         "knob_state_store_hint": {
           "bytes": 27893,
           "sha256": "c392b59d7d1795cbe31ea4f53a51705a5dfccae4e11f6db9695756fe2277e873"
@@ -3404,6 +3508,58 @@
           "bytes": 291195,
           "sha256": "8d61045f9a88a554fbcc4bccf7551e8216471f2feb7cde27a94b2f023029c26f"
         },
+        "knob_state_saddr": {
+          "bytes": 28454,
+          "sha256": "27a41568d8bbcbb077cebf9920ff4d1600ed2a88499ba5ae0b7b10c82d13b6fc"
+        },
+        "knob_state_saddr_dk256dv256_fused_cv_rn": {
+          "bytes": 229280,
+          "sha256": "b6728154d29b9629f69855b9a34bd1f01e856dd66f5f925029926fdc96d46a3a"
+        },
+        "knob_state_saddr_dk256dv256_plain": {
+          "bytes": 78851,
+          "sha256": "8caa4de878baa0abbe468d062a9c2cd83634f0ba600f1c3fa0baafe60e5c107f"
+        },
+        "knob_state_saddr_dk64dv64_fused_cv_rn": {
+          "bytes": 98785,
+          "sha256": "34841d1ec7a538d40ede1e8e388e29d31ee93055842d90d2898a4dad0c014e0c"
+        },
+        "knob_state_saddr_dk64dv64_plain": {
+          "bytes": 32945,
+          "sha256": "4286f29123391db402dbe30a069a8b691f0bd8de13c496b9cc14977beffa6662"
+        },
+        "knob_state_saddr_gdn_stbf16_fused_cv_rn": {
+          "bytes": 145293,
+          "sha256": "520fb7be8129c7dd13aa2d0a70d5e6860ae41ed9330c4e6c1c960bd071d02e25"
+        },
+        "knob_state_saddr_gdn_stf32_fused_cv_rn": {
+          "bytes": 138987,
+          "sha256": "b49289efacd8ff38fb4d35546ce7c2d05df2d07eae1eac71ce2d2b74b25f2bc6"
+        },
+        "knob_state_saddr_gdn_stf32_plain": {
+          "bytes": 26932,
+          "sha256": "af889225eb4a4c1368383c0e8d66f1347235c85b9f8e82c73a1428c62bcb8131"
+        },
+        "knob_state_saddr_interleave_cols_stf32": {
+          "bytes": 28505,
+          "sha256": "d07e62d585a4f98ee682e870cd4742998e9add81d711932075da624aec5cb36b"
+        },
+        "knob_state_saddr_kda_stbf16_fused_cv_rn": {
+          "bytes": 152673,
+          "sha256": "d9658e9adb06933690ee4e5f6f4dff650619a5dbf438945b7a68ff61674c790e"
+        },
+        "knob_state_saddr_kda_stbf16_plain": {
+          "bytes": 35851,
+          "sha256": "887894b16e4e3e7aad331b9810bb4c97662caef9ee7de598f4ce416e94350a88"
+        },
+        "knob_state_saddr_kda_stf32_fused_cv_rn": {
+          "bytes": 146374,
+          "sha256": "8323e69a95d0628911dcbffd8ddf05d127fb7094ecf91a318ce65f61fb65b1e5"
+        },
+        "knob_state_saddr_kda_stf32_plain": {
+          "bytes": 34329,
+          "sha256": "f1317f818ba0c9e05d05dbde5bd8e3778816a627bb3c30bc3651b4e9d5f74748"
+        },
         "knob_state_store_hint": {
           "bytes": 27957,
           "sha256": "c0eeb6a99dce329ae14cfb74372a2e34c6107b33f55322b5177eb1c45a2ba0b2"
@@ -4759,6 +4915,58 @@
         "knob_state_load_hint_kda_stf32_simple": {
           "bytes": 291195,
           "sha256": "8d61045f9a88a554fbcc4bccf7551e8216471f2feb7cde27a94b2f023029c26f"
+        },
+        "knob_state_saddr": {
+          "bytes": 28454,
+          "sha256": "27a41568d8bbcbb077cebf9920ff4d1600ed2a88499ba5ae0b7b10c82d13b6fc"
+        },
+        "knob_state_saddr_dk256dv256_fused_cv_rn": {
+          "bytes": 229280,
+          "sha256": "b6728154d29b9629f69855b9a34bd1f01e856dd66f5f925029926fdc96d46a3a"
+        },
+        "knob_state_saddr_dk256dv256_plain": {
+          "bytes": 78851,
+          "sha256": "8caa4de878baa0abbe468d062a9c2cd83634f0ba600f1c3fa0baafe60e5c107f"
+        },
+        "knob_state_saddr_dk64dv64_fused_cv_rn": {
+          "bytes": 98785,
+          "sha256": "34841d1ec7a538d40ede1e8e388e29d31ee93055842d90d2898a4dad0c014e0c"
+        },
+        "knob_state_saddr_dk64dv64_plain": {
+          "bytes": 32945,
+          "sha256": "4286f29123391db402dbe30a069a8b691f0bd8de13c496b9cc14977beffa6662"
+        },
+        "knob_state_saddr_gdn_stbf16_fused_cv_rn": {
+          "bytes": 145293,
+          "sha256": "520fb7be8129c7dd13aa2d0a70d5e6860ae41ed9330c4e6c1c960bd071d02e25"
+        },
+        "knob_state_saddr_gdn_stf32_fused_cv_rn": {
+          "bytes": 138987,
+          "sha256": "b49289efacd8ff38fb4d35546ce7c2d05df2d07eae1eac71ce2d2b74b25f2bc6"
+        },
+        "knob_state_saddr_gdn_stf32_plain": {
+          "bytes": 26932,
+          "sha256": "af889225eb4a4c1368383c0e8d66f1347235c85b9f8e82c73a1428c62bcb8131"
+        },
+        "knob_state_saddr_interleave_cols_stf32": {
+          "bytes": 28505,
+          "sha256": "d07e62d585a4f98ee682e870cd4742998e9add81d711932075da624aec5cb36b"
+        },
+        "knob_state_saddr_kda_stbf16_fused_cv_rn": {
+          "bytes": 152673,
+          "sha256": "d9658e9adb06933690ee4e5f6f4dff650619a5dbf438945b7a68ff61674c790e"
+        },
+        "knob_state_saddr_kda_stbf16_plain": {
+          "bytes": 35851,
+          "sha256": "887894b16e4e3e7aad331b9810bb4c97662caef9ee7de598f4ce416e94350a88"
+        },
+        "knob_state_saddr_kda_stf32_fused_cv_rn": {
+          "bytes": 146374,
+          "sha256": "8323e69a95d0628911dcbffd8ddf05d127fb7094ecf91a318ce65f61fb65b1e5"
+        },
+        "knob_state_saddr_kda_stf32_plain": {
+          "bytes": 34329,
+          "sha256": "f1317f818ba0c9e05d05dbde5bd8e3778816a627bb3c30bc3651b4e9d5f74748"
         },
         "knob_state_store_hint": {
           "bytes": 27957,

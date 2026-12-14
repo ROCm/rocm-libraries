@@ -3867,11 +3867,18 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       if papPrefetchUsesStagger:
         module.add(self.declareStaggerParms(kernel))
       skip2ndWaitForDtl = kernel["DirectToLds%s" % tensorParameters1st["tensorChar"]]
-      _emitGlobalReadsSplatFirst(
-        kernel, tensorParameters1st, tensorParameters2nd,
-        lambda: emitTensorLoad(tensorParameters1st),
-        lambda tP: emitTensorLoad(tP["MX"], skipWait=True),
-        lambda: emitTensorLoad(tensorParameters2nd, skipWait=skip2ndWaitForDtl))
+      # Tag the loads with the bank they write (_papWriteToken); the token
+      # state after the issue is unchanged.
+      previousToken = self.states.ldsTensorTokenIdx
+      self.states.ldsTensorTokenIdx = self._papWriteToken(kernel)
+      try:
+        _emitGlobalReadsSplatFirst(
+          kernel, tensorParameters1st, tensorParameters2nd,
+          lambda: emitTensorLoad(tensorParameters1st),
+          lambda tP: emitTensorLoad(tP["MX"], skipWait=True),
+          lambda: emitTensorLoad(tensorParameters2nd, skipWait=skip2ndWaitForDtl))
+      finally:
+        self.states.ldsTensorTokenIdx = previousToken
 
     # A next K range holding only the partial last iteration runs no unrolled
     # iteration, so its first PGR group is never consumed. Its full-DepthU TDM
@@ -6108,6 +6115,14 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
     # Add a label at the end of the asm for indexing.
     module.add(Label("ASM_End", "The end of the kernel"))
+
+    # gfx1250: a v_nop must follow every tensor op, plus a second one before s_wait_alu /
+    # s_delay_alu / s_set_vgpr_msb. StinkyTofu places them for other kernels; this path skips
+    # it, so put both after each tensor op of the final stream.
+    module.setParent()
+    for item in module.flatitems():
+      if isinstance(item, (TensorLoadToLds, TensorStoreFromLds)):
+        item.parent.add(VNop(2, "required after a tensor op"), item.parent.findIndex(item) + 1)
 
     moduleKernelBody.addBody(module)
     self.checkResources(kernel, moduleKernelBody) # check resource available or not
@@ -8477,6 +8492,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # - workgroup cluster: staggerU offsets each WG's K start so WGs sharing the
     #   same B never request the same address at the same time, which defeats
     #   cross-WG multicast. Disable stagger so K phases stay aligned.
+    # - PAP with TDM, ReuseAcrossPersistent, PrefetchGL2, A2AGemm
     self.states.staggerUCode = True
     if self.states.tailloopInNll or \
        not kernel["BufferLoad"] or \
@@ -8484,7 +8500,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         hasMx and isgfx950) or \
        disableStaggerForMxPap or \
        kernel["UseSubtileImpl"] or \
-       clusterEnabled(kernel["ClusterDim"]):
+       clusterEnabled(kernel["ClusterDim"]) or \
+       (kernel["PrefetchAcrossPersistent"] and kernel["TDMInst"] == 3) or \
+       kernel.get("ReuseAcrossPersistent", 0) or \
+       kernel["PrefetchGL2"] > 0 or \
+       kernel["ProblemType"]["FusedA2A"] == "A2AGemm":
       self.states.staggerUCode = False
     
     self.states.tailloopInNllmaxUnit = 1
@@ -10896,6 +10916,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # - no staggerUCode
       # - TLUA false for A, TLUB false for B
       # - numSgprGlobalReadIncs is 1
+      # - the tensor's unroll dimension is not mirrored
       # - the MX scale layout is not swizzled: a swizzled (HostPreSwizzle /
       #   InMemorySwizzle) scale block advances by Size{tile}/MXBlockFree *
       #   DepthU/MXBlock*bpe per unroll step (MXBlockFree=1 is 1D; see
@@ -10909,27 +10930,29 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       #   increments, the paired selects, the StreamK K-offset, the HalfPLR mask)
       mxSwizzledScale = kernel.get("MXScaleFormat", "NoSwizzle") in ("InMemorySwizzle", "HostPreSwizzle") \
                         and not kernel["UseSubtileImpl"]
+      unrollDim = kernel["ProblemType"]["IndicesSummation"][self.states.unrollIdx]
+      unrollMirrored = lambda tc: unrollDim in kernel["ProblemType"]["MirrorDims%s" % tc]
       if isPersistent(kernel) and (not self.states.staggerUCode) and not self.tdmSeparateABDescriptors(kernel):
         if kernel["ProblemType"]["TLUA"] == False:
-          if self.states.a.numSgprGlobalReadIncs == 1:
+          if self.states.a.numSgprGlobalReadIncs == 1 and not unrollMirrored("A"):
             # use const GR Inc
             self.states.a.useConstSgprGlobalReadIncs = True
             # do not allocate GRInc sgpr
             self.states.a.numSgprGlobalReadIncs = 0
           if kernel["ProblemType"]["MXBlockA"] and not mxSwizzledScale:
-            if self.states.mxsa.numSgprGlobalReadIncs == 1:
+            if self.states.mxsa.numSgprGlobalReadIncs == 1 and not unrollMirrored("MXSA"):
               # use const GR Inc
               self.states.mxsa.useConstSgprGlobalReadIncs = True
               # do not allocate GRInc sgpr
               self.states.mxsa.numSgprGlobalReadIncs = 0
         if kernel["ProblemType"]["TLUB"] == False:
-          if self.states.b.numSgprGlobalReadIncs == 1:
+          if self.states.b.numSgprGlobalReadIncs == 1 and not unrollMirrored("B"):
             # use const GR Inc
             self.states.b.useConstSgprGlobalReadIncs = True
             # do not allocate GRInc sgpr
             self.states.b.numSgprGlobalReadIncs = 0
           if kernel["ProblemType"]["MXBlockB"] and not mxSwizzledScale:
-            if self.states.mxsb.numSgprGlobalReadIncs == 1:
+            if self.states.mxsb.numSgprGlobalReadIncs == 1 and not unrollMirrored("MXSB"):
               # use const GR Inc
               self.states.mxsb.useConstSgprGlobalReadIncs = True
               # do not allocate GRInc sgpr
@@ -12651,6 +12674,37 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       and (stOptLevel == 3 or dcpThickGateFromTokenPasses(kernel)) \
       and kernel["enableTDMA"] and kernel["enableTDMB"] \
       and numWaves > 1
+
+  def _papWriteToken(self, kernel):
+    """Token of the LDS bank a PAP group writes.
+
+    The group refills the bank the trip before it read: the NGLL with PGR2,
+    the last main-loop iteration with PGR1, the last RAP k-tile, or the
+    HalfPLR loop copy. The reads after it use the other bank. With
+    numItersPLR == 0 the read token still names that bank at the issue, since
+    the next trip swaps it at the start of its body. With numItersPLR >= 1 the
+    read-ahead has already swapped it to the bank read next, so the group
+    writes the other one. ldsTensorTokenIdx is no guide: no load advances it
+    in the NLLs.
+    The token barrier planner drops the barrier ahead of the issue and rebuilds
+    barriers from the tags alone, so a tag naming the other bank hides the other
+    waves' reads of this one from it.
+    The HalfPLR body, shared by every loop copy, has no single static bank; each
+    entry follows its copy's own TDM issue and the barrier ahead of it, after
+    which the copy reads only the other bank.
+    A spatial cluster keeps ldsTensorTokenIdx: persistentClusterPrefetchHandoff
+    already drains the reads, barriers and syncs the cluster ahead of the
+    group, and a bank tag would make the planner and the cluster barrier pass
+    add a second barrier and cluster sync of their own.
+    The decoupled-wave token mode tags from ldsTensorTokenIdxA/B, which this
+    does not touch; PAP rejects it.
+    """
+    assert not self.states.dcpTokenGate, "PAP write tag: decoupled-wave tokens are not supported"
+    if persistentSpatialCluster(kernel):
+      return self.states.ldsTensorTokenIdx
+    if self.states.numItersPLR == 0:
+      return self.states.ldsReadTokenIdx
+    return self._nextLdsToken(self.states.ldsReadTokenIdx)
 
   def _needsSingleLoopPGRSync(self, kernel):
     # PGL1+ and a pre-loop local-read transition drain tensorcnt and barrier
