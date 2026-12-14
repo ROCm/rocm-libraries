@@ -1648,6 +1648,7 @@ PENDING: tuple[PendingTest, ...] = (
 
 _ATTENTION_BUILDS = "library/tests/test_attention_builds.py"
 _GDN_DECODE_FUSED = "library/tests/test_gdn_decode_fused.py"
+_GDN_DECODE_SPEC = "library/tests/test_gdn_decode_spec.py"
 _MLA_PREFILL = "library/tests/test_mla_prefill_gfx942.py"
 _COMPILER_20 = "ROCm 7.1 (AMD clang 20.0.0git, roc-7.1.0 25425)"
 # The llvm-project commits of four LLVM 24 compiler builds: the one CI pinned
@@ -1666,6 +1667,11 @@ _LLVM_24 = Compilers(llvm_major=24)
 # CI's current LLVM 24 build (TheRock ed701ce717a4, a ROCm 10.4 development build).
 _LLVM_24_THEROCK_ED701CE = Compilers(
     llvm_major=24, llvm_commits=(_LLVM_24_THEROCK_ED701CE_COMMIT,)
+)
+# CI's LLVM 24 builds before its TheRock update to ed701ce717a4.
+_LLVM_24_CI_BEFORE_ED701CE = Compilers(
+    llvm_major=24,
+    llvm_commits=(_LLVM_24_CI_COMMIT, _LLVM_24_THEROCK_38FAAE6_COMMIT),
 )
 # The LLVM 24 builds of the ROCm 10.1 and 10.2 releases. A kernel measured on several
 # builds gets one record per build, each with that build's own count.
@@ -1796,9 +1802,33 @@ MEASURED_BUDGETS: tuple[MeasuredBudget, ...] = (
             "rocke_gdn_decode_bf16_kh16_vh16_dk128_dv128_w1k4b1_stf32_lhnt_shnt_l2_cv_rn_xcd_sr_co",
             36,
         ),
+    ),
+    # Its interleaved-columns twin spills a different amount on the LLVM 24
+    # build of llvm-project 0b12d57f0b92, so it holds one record per measured
+    # count. The ROCm 10.1 and 10.2 releases' builds spill neither.
+    *_measured(
+        _GDN_DECODE_FUSED,
+        _LLVM_24_CI_BEFORE_ED701CE,
+        "gfx950 single-wave conv_once decode, f32 state, WTK 4, conv only, "
+        "interleaved columns: the LLVM 24 builds of llvm-project "
+        f"{_LLVM_24_CI_COMMIT} and {_LLVM_24_THEROCK_38FAAE6_COMMIT} spill this "
+        "many bytes more loading the rows first than late (0 B late); ROCm 7.1 "
+        "(LLVM 20) spills neither",
         (
             "rocke_gdn_decode_bf16_kh16_vh16_dk128_dv128_w1k4b1_stf32_lhnt_shnt_l2_cv_rn_xcd_sr_ic_co",
             36,
+        ),
+    ),
+    *_measured(
+        _GDN_DECODE_FUSED,
+        _LLVM_24_THEROCK_ED701CE,
+        "gfx950 single-wave conv_once decode, f32 state, WTK 4, conv only, "
+        "interleaved columns: CI's LLVM 24 build (llvm-project "
+        f"{_LLVM_24_THEROCK_ED701CE_COMMIT}) spills this many bytes more loading "
+        "the rows first than late (0 B late)",
+        (
+            "rocke_gdn_decode_bf16_kh16_vh16_dk128_dv128_w1k4b1_stf32_lhnt_shnt_l2_cv_rn_xcd_sr_ic_co",
+            84,
         ),
     ),
     *_measured(
@@ -1816,6 +1846,16 @@ MEASURED_BUDGETS: tuple[MeasuredBudget, ...] = (
             "rocke_gdn_decode_bf16_kh16_vh16_dk128_dv128_w1k4b1_stf32_kda_lhnt_shnt_l2_cv_rn_xcd_sr_ic_co_ngo_olds",
             24,
         ),
+    ),
+    *_measured(
+        _GDN_DECODE_SPEC,
+        _LLVM_24_THEROCK_ED701CE,
+        "gfx950 unfused decode, f32 state, head_k_dim 192: the tile (1, 2, 2) "
+        "that auto dispatch picks there, the first its register rule admits. CI's "
+        f"LLVM 24 build (llvm-project {_LLVM_24_THEROCK_ED701CE_COMMIT}) fills the "
+        "wave's 512 registers and spills this many bytes; the build of "
+        f"{_LLVM_24_THEROCK_38FAAE6_COMMIT} holds it at 484 with no scratch",
+        ("rocke_gdn_decode_bf16_kh16_vh32_dk192_dv128_w1k2b2_stf32_l2", 60),
     ),
     # Keyed by MlaPrefillSpec.fwd_kernel_identity(), the name without the
     # device's XCD count: the 6- and 8-XCD variants spill the same bytes. Keyed
