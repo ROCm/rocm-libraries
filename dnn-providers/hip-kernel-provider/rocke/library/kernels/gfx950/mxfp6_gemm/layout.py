@@ -555,7 +555,7 @@ def lds_chunk_slot(row: int, chunk: int, swizzle: str) -> int:
 #   c0: block bytes [16 o, 16 o + 16)          c1: block bytes [64 R + 8 o, 64 R + 8 o + 8)
 
 
-def pack_operand_c0c1(op: Operand, block_rows: int, pair: bool = False) -> np.ndarray:
+def pack_operand_c0c1(op: Operand, block_rows: int, pair: bool = False, planar: bool = True) -> np.ndarray:
     """Canonical codes -> the c0c1 pre-tiled byte stream ``[rows / R][K / 128][R * 96]``.
 
     ``pair`` (``operand_layout="c0c1p"``, 16x16x128 fragments): the 24-byte lane chunks of the
@@ -564,11 +564,16 @@ def pack_operand_c0c1(op: Operand, block_rows: int, pair: bool = False) -> np.nd
     ``block bytes [3072 j + 1024 p + 16 l, +16) = (frag(2 j, l) ++ frag(2 j + 1, l))[16 p, 16 p + 16)``.
     Three conflict-free ``ds_read_b128`` (p = 0, 1, 2) fill 12 consecutive registers that hold both
     6-register MFMA operands (vs two b128 + two b64 reads with ``pair=False``).
+
+    ``planar=False`` (``operand_layout="c0c1p48"``, record8: the hipBLASLt comboAS3W in-tile order) keeps the lane's
+    48 bytes contiguous: ``block bytes [3072 j + 48 l, +48) = frag(2 j, l) ++ frag(2 j + 1, l)``, i.e. row r / K group kg
+    at ``3072 (r / 32) + 768 kg + 48 (r % 16) + 24 ((r / 16) % 2)`` (lane l = 16 kg + r % 16): three b128 at +0 / +16
+    / +32 (conflict-free: 16 lanes at a 48-byte stride cover 64 distinct banks).
     """
     R = block_rows
     if op.rows % R and op.rows > R and R % (32 if pair else 16) == 0 and op.k % 128 == 0:
         # edge_tiles: whole blocks, the last one shifted to rows [rows - R, rows) (the kernel's last tile origin)
-        return pack_operand_c0c1(_edge_blocks(op, R), R, pair)
+        return pack_operand_c0c1(_edge_blocks(op, R), R, pair, planar)
     if op.rows % R or R % (32 if pair else 16) or op.k % 128:
         raise ValueError("rows must be a multiple of block_rows (a multiple of 16 / 32 paired), K of 128")
     nr, nt = op.rows // R, op.k // 128
@@ -576,6 +581,8 @@ def pack_operand_c0c1(op: Operand, block_rows: int, pair: bool = False) -> np.nd
     if pair:
         y = x.transpose(0, 3, 1, 4, 2, 5).reshape(nr, nt, R // 32, 2, 64, 24)  # blk s j par lane byte
         z = np.concatenate([y[:, :, :, 0], y[:, :, :, 1]], axis=-1)  # blk s j lane 48
+        if not planar:  # c0c1p48: lane-major
+            return np.ascontiguousarray(z).reshape(-1)
         z = z.reshape(nr, nt, R // 32, 64, 3, 16).transpose(0, 1, 2, 4, 3, 5)  # blk s j plane lane 16
         return np.ascontiguousarray(z).reshape(-1)
     c0 = x[..., :16].transpose(0, 3, 1, 4, 2, 5).reshape(nr, nt, R * 64)
@@ -593,6 +600,22 @@ def _edge_blocks(op: "Operand", R: int) -> "Operand":
     keep = op.rows - op.rows % R
     idx = np.concatenate([np.arange(keep), np.arange(op.rows - R, op.rows)])
     return Operand(len(idx), op.k, np.ascontiguousarray(op.codes[idx]), np.ascontiguousarray(op.scales[idx]), op.fmt)
+
+
+def wmajor_image(img: np.ndarray, tile_n: int, k_tiles: int, slices) -> np.ndarray:
+    """``b_wmajor`` (MoE lane): the plain c0c1 B image (row blocks of ``k_tiles`` K-tile images, ``tile_n`` x 96 B
+    each) -> per row block, slice s of every K tile back to back, then slice s + 1 (a byte-exact permutation).
+    ``slices``: ``gemm.wmajor_slices(spec)`` -- per slice the (byte offset, length) runs inside one K-tile image,
+    every slice the same length."""
+    flat = np.ascontiguousarray(img).view(np.uint8).reshape(-1)
+    tb = tile_n * ROW_BYTES
+    if flat.size % (tb * k_tiles):
+        raise ValueError("wmajor_image: not whole row blocks of k_tiles K-tile images")
+    t = flat.reshape(-1, k_tiles, tb)
+    parts = [np.concatenate([t[:, :, o:o + n] for o, n in runs], axis=2) for runs in slices]
+    if len({x.shape[2] for x in parts}) != 1:
+        raise ValueError("wmajor_image: slices of different lengths")
+    return np.ascontiguousarray(np.concatenate(parts, axis=1)).reshape(-1)  # [block][slice][K tile][slice bytes]
 
 
 def pad_k(op: "Operand", mult: int = 128) -> "Operand":
@@ -638,12 +661,152 @@ def tr_b6_model(rows96: np.ndarray) -> np.ndarray:
     return pack_codes(np.ascontiguousarray(codes.T))  # [t][j]
 
 
+# ----------------------------------------------------------------- record8: the AID-placed layout (gemm aid_place)
+#
+# MI355X SPX + NPS1: the home die of an 8 KiB granule of a naturally aligned contiguous arena is c ^ b13 ^ b21 ^ b28 of
+# its arena offset (c: one bit per arena). Every operand buffer starts 512 MiB-aligned in the arena, so b21 / b28 of the
+# buffer offset are the arena's. Per K step s an operand tile's 24 KiB image (any pre-tiled in-tile order) becomes wave
+# pieces in a 64 KiB block: wave w's 6 KiB [6 K w, 6 K w + 6 K) as two 3 KiB pieces at 16 K w + 8 K h + 4 K i (i = 0, 1).
+#   A (rows m, read by one XCD group): block (m & 7) nK + s holds tiles m and m ^ 8, tile m in half
+#      h = (m >> 3) ^ b21 ^ b28 of the block offset -- the layout needs no c;
+#   B (read by both groups): block n nK + s, the tile in both halves.
+# Scales: A dense (pack_scales_tile); B per K step 32 KiB = 2 granules (n >> 3) of two identical 8 KiB halves, tile n's
+# 1 KiB at (n & 7) KiB.
+
+AID_BLOCK = 65536
+
+
+def _aid_half(off: int) -> int:
+    return ((off >> 21) ^ (off >> 28)) & 1
+
+
+AID_PAGE = 2 << 20
+
+
+def _pageskip(out: np.ndarray, unit: int, phase: int) -> np.ndarray:
+    """gemm aid_addr "pageskip": the logical image in 2 MiB pages, logical page q at arena page 2 q + (bit 6 of q ^
+    phase) -- only pages whose b21 ^ b28 equals ``phase`` are used (b28 of page P = bit 7 of P = bit 6 of q); twice
+    the bytes, the skipped pages zero."""
+    del unit
+    flat = out.reshape(-1)
+    if flat.size % AID_PAGE:
+        raise ValueError("pageskip: the logical image must be whole 2 MiB pages")
+    npg = flat.size // AID_PAGE
+    res = np.zeros(2 * npg * AID_PAGE, np.uint8)
+    for q in range(npg):
+        p = 2 * q + (((q >> 6) & 1) ^ phase)
+        res[p * AID_PAGE:(p + 1) * AID_PAGE] = flat[q * AID_PAGE:(q + 1) * AID_PAGE]
+    return res
+
+
+def _page24_operand(out: np.ndarray, X: str, rows: int, nk: int, phase: int, rowoff: int = 0) -> np.ndarray:
+    """gemm aid_addr "page24": block row r's step s (the 64 KiB block of the plain placed image, row-major [r][s])
+    at arena page P(q) = 2 q + (bit 6 of q ^ phase), q = 32 r + s / 24, slot s % 24."""
+    nr = rows // 256 // (2 if X == "A" else 1)
+    if nk > 24 * 32:
+        raise ValueError("page24: at most 768 K steps per row")
+    blocks = out.reshape(nr, nk, AID_BLOCK)
+    res = np.zeros(((2 * 32 * nr + 2) * AID_PAGE,), np.uint8)
+    for r in range(nr):
+        for s in range(nk):
+            q = 32 * r + s // 24
+            sh = (r & (8 // rowoff - 1)) * rowoff * AID_BLOCK if rowoff else 0  # gemm aid_rowoff: the row's shift
+            o = (2 * q + (((q >> 6) & 1) ^ phase)) * AID_PAGE + (s % 24) * AID_BLOCK + sh
+            res[o:o + AID_BLOCK] = blocks[r, s]
+    return res
+
+
+def _page24_stack(out: np.ndarray, X: str, rows: int, nk: int, phase: int) -> np.ndarray:
+    """record9 gemm aid_stack (page24): block row r's step s (a 128 KiB block) at arena page P = 128 (r >> 1) +
+    2 (s / 8) + (bit 0 of (r >> 1) ^ phase), in-page offset 512 K beta + 1 M ((s % 8) / 4) + 128 K (s % 4),
+    beta = o26 of the page ^ (r & 1): rows r and r ^ 1 share the pages, each in the quarters of its parity."""
+    nr = rows // 256 // (2 if X == "A" else 1)
+    if nk > 8 * 64:
+        raise ValueError("aid_stack: at most 512 K steps per row")
+    blocks = out.reshape(nr, nk, 2 * AID_BLOCK)
+    res = np.zeros((128 * ((nr + 1) // 2) * AID_PAGE,), np.uint8)
+    for r in range(nr):
+        for s in range(nk):
+            P = 128 * (r >> 1) + 2 * (s // 8) + (((r >> 1) & 1) ^ phase)
+            beta = ((P >> 5) & 1) ^ (r & 1)  # rows r, r ^ 1 share the page: row r in the quarters o19 = o26 ^ (r & 1)
+            o = P * AID_PAGE + 524288 * beta + 1048576 * ((s % 8) // 4) + 131072 * (s % 4)
+            res[o:o + 2 * AID_BLOCK] = blocks[r, s]
+    return res
+
+
+def place_operand(img: np.ndarray, X: str, rows: int, k: int, R: int = 256, nodup: bool = False,
+                  pageskip: bool = False, phase: int = 0, rot: int = 0, page24: bool = False,
+                  rowoff: int = 0, stack: bool = False) -> np.ndarray:
+    """The AID-placed image of a pre-tiled operand ``img`` ([rows / R][K / 128][R * 96] bytes, any pre-tiled in-tile
+    order) for operand ``X`` ("A": the GEMM rows, split over the XCD groups; "B": read by both). ``nodup`` (B, test
+    only: a must-fail layout) writes only half 0. ``pageskip`` (gemm aid_addr "pageskip"): A tile m in half m >> 3 of
+    every block, the blocks in the pages of b21 ^ b28 = ``phase`` only (``_pageskip``)."""
+    if R != 256 or rows % (16 * R if X == "A" else R) or k % 128:
+        raise ValueError("place_operand: 256-row tiles (A: 16 of them), K a multiple of 128")
+    nk, tb = k // 128, R * 96
+    t = np.ascontiguousarray(img).view(np.uint8).reshape(rows // R, nk, 4, 2, 3072)  # tile s wave piece bytes
+    if stack:  # record9 aid_stack: per step 128 KiB = wave (32 K) x sigma copy (16 K) x half (8 K) x piece (4 K)
+        if not page24 or rot or rowoff or pageskip:
+            raise ValueError("aid_stack: page24 only (no rot / rowoff)")
+        nblk = (rows // R // 2 if X == "A" else rows // R) * nk
+        out = np.zeros((nblk, 4, 2, 2, 2, 4096), np.uint8)  # blk wave sigma half piece bytes
+        for m in range(rows // R):
+            for s in range(nk):
+                blk = ((m & 7) if X == "A" else m) * nk + s
+                halves = [(m >> 3) & 1] if X == "A" else ([0] if nodup else [0, 1])
+                for h in halves:
+                    out[blk, :, :, h, :, :3072] = t[m, s][:, None]
+        return _page24_stack(out, X, rows, nk, phase)
+    nblk = (rows // R // 2 if X == "A" else rows // R) * nk
+    out = np.zeros((nblk, 4, 2, 2, 4096), np.uint8)  # blk granule(wave) half piece(4 KiB slot) bytes
+    for m in range(rows // R):
+        for s in range(nk):
+            r = (m & 7) if X == "A" else m
+            blk = r * nk + ((s + rot * r) % nk if rot else s)  # gemm aid_rot: the row's rotated step slot
+            if X == "A":
+                halves = [((m >> 3) ^ (0 if (pageskip or page24) else _aid_half(blk * AID_BLOCK))) & 1]
+            else:
+                halves = [0] if nodup else [0, 1]
+            for h in halves:
+                out[blk, :, h, :, :3072] = t[m, s]
+    del tb
+    if page24:
+        return _page24_operand(out, X, rows, nk, phase, rowoff)
+    return _pageskip(out, AID_BLOCK, phase) if pageskip else out.reshape(-1)
+
+
+def place_scales_b(sc_img: np.ndarray, rows: int, k: int, nodup: bool = False, pageskip: bool = False,
+                   phase: int = 0, page24: bool = False) -> np.ndarray:
+    """B's tile scale image (``pack_scales_tile``: per K step s, tile n's 1 KiB at (16 s + n) KiB for rows = 4096) in
+    the placed layout: per K step 32 KiB, granule n >> 3, both halves, tile n & 7."""
+    nk, nt = k // 128, rows // 256
+    if nt != 16:
+        raise ValueError("place_scales_b: 16 tiles of 256 rows")
+    s_ = np.ascontiguousarray(sc_img).view(np.uint8).reshape(nk, 2, 8, 1024)  # s granule tile bytes
+    out = np.zeros((nk, 2, 2, 8, 1024), np.uint8)  # s granule half tile bytes
+    out[:, :, 0] = s_
+    if not nodup:
+        out[:, :, 1] = s_
+    if page24:  # step s's 32 KiB at page 2 (s / 24) + phase, slot s % 24 (s / 24 < 64: bit 6 of q is 0)
+        flat = out.reshape(nk, 32768)
+        res = np.zeros(((2 * ((nk + 23) // 24) + 2) * AID_PAGE,), np.uint8)
+        for s in range(nk):
+            o = (2 * (s // 24) + phase) * AID_PAGE + (s % 24) * 32768
+            res[o:o + 32768] = flat[s]
+        return res
+    if pageskip:  # 64 K steps per 2 MiB page (padded to whole pages)
+        flat = out.reshape(-1)
+        pad = (-flat.size) % AID_PAGE
+        return _pageskip(np.concatenate([flat, np.zeros(pad, np.uint8)]), 32768, phase)
+    return out.reshape(-1)
+
+
 def pack_operand(op: Operand, layout: str, block_rows: int) -> np.ndarray:
     """The device byte image of an operand for ``operand_layout``."""
     if layout == "canonical":
         return np.ascontiguousarray(op.codes).reshape(-1)
-    if layout in ("c0c1", "c0c1p"):
-        return pack_operand_c0c1(op, block_rows, pair=layout == "c0c1p")
+    if layout in ("c0c1", "c0c1p", "c0c1p48"):
+        return pack_operand_c0c1(op, block_rows, pair=layout != "c0c1", planar=layout != "c0c1p48")
     if layout == "mcontig":  # rows % 16 != 0: the M-padded producer layout (gemm.mcontig_rows), zero padding rows
         return np.ascontiguousarray(mcontig_codes(pad_rows(op, -(-op.rows // 16) * 16))).reshape(-1)
     raise ValueError(f"unknown operand layout {layout!r}")

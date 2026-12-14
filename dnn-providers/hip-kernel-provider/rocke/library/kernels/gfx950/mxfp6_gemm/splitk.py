@@ -37,12 +37,15 @@ along M are ceil(M / tile_m) without the edge shift, and C stores of rows >= M a
 M rows (the per-call A scale image is built per CTA tile as usual).
 
 Knobs (all default-off / host-only where noted): ``sk_static`` (the split count baked in: the reducer issues every
-partial load of a group of atoms before its first add), ``sk_release`` ("fence" | "wt" write-through sc0 sc1 |
-"wt1" sc1 only), ``sk_fix`` ("last" | "owner": split s - 1 polls its peers' flags; co-residency-gated by
-``problem_ok``), ``sk_hybrid`` / ``sk_wave`` / ``sk_split`` (host plan). An **exact-K short build** (reference k =
-128 c, ``short_spec`` / ``unit_spec``) serves units shorter than the library's two-iteration minimum. K tails
-(``k_tail``) run on data-parallel units only (s = 1). ``select`` / ``select_config`` / ``predict_us``: the per-problem
-choice ``library.dispatch`` uses for M < MT1 and short grids.
+partial load of a group of atoms before its first add; with ``sk_split`` 1: data-parallel units only, no unit map or
+fix-up code), ``sk_release`` ("fence" | "wt" write-through sc0 sc1 | "wt1" sc1 only), ``sk_fix`` ("last" | "owner":
+split s - 1 polls its peers' flags | "tag": one round trip -- (payload, tag) pairs polled in place by split s - 1, no
+counter, no acquire; both co-residency-gated by ``problem_ok``), ``sk_kargs`` ("packed": 128-byte kernel arguments,
+one kernarg round trip | "wide"), ``sk_hybrid`` / ``sk_wave`` / ``sk_split`` (host plan). An **exact-K short build**
+(reference k = 128 c, ``short_spec`` / ``unit_spec``) serves units shorter than the library's two-iteration minimum.
+K tails (``k_tail``) run on data-parallel units only (s = 1). ``select`` / ``select_config`` / ``predict_us``: the
+per-problem choice ``library.dispatch`` uses for M < MT1, short grids and am with M % 16 != 0 (M-padded producer
+layout, ``gemm.mcontig_rows``); ``predict_us`` is fitted on GPU-bound times (launch contract "prequeue").
 """
 
 from __future__ import annotations
@@ -53,11 +56,15 @@ from rocke.core.ir import F32, I32, I64, PtrType, Value, VectorType
 
 SPLITK_MODES = ("none", "fused")
 SK_RELEASES = ("fence", "wt", "wt1")
-SK_FIXES = ("last", "owner")
+SK_FIXES = ("last", "owner", "tag")
 SK_MUTANTS = ("sk_drop", "sk_order", "sk_noflag", "sk_noreset", "sk_arrival")
 MASK_MUTANTS = ("mask_over", "mask_under")  # m_mask must-fails: C rows < M + 1 stored (row M of the last row tile:
 #   past C -- required when M % tile_m != 0, caught by the harness's guard after C) / rows < M - 1 (row M - 1 unwritten)
-SK_SHOULD_FAIL = ("sk_arrival",)  # arrival-dependent: fails in practice, not by construction
+SK_SHOULD_FAIL = ("sk_arrival",)
+SK_TAG_SPLITS = (2, 4, 8)  # sk_fix "tag" without sk_static: the owner's poll / fold is built for these split counts
+#: (uniform branches; every s in 2 .. 8 was one branch each, which pushed large work-group kernels past the direct
+#: compiler's branch range)
+SK_TAG_SMAX = max(SK_TAG_SPLITS)  # arrival-dependent: fails in practice, not by construction
 #: workspace stores of the "wt" release: sc0 sc1 (write-through at system scope, as MXFP4 TensileLite's partials)
 CP_WT = 1 | 16
 CP_WT1 = 16  # "wt1": sc1 only (agent scope, as LLVM's gfx940 agent-scope atomic store)
@@ -82,6 +89,11 @@ def validate(spec) -> Tuple[bool, str]:
         return False, f"sk_release must be one of {SK_RELEASES}"
     if spec.sk_kargs not in ("packed", "wide"):
         return False, "sk_kargs must be packed or wide"
+    if getattr(spec, "sk_map", "grouped") not in ("grouped", "magic"):
+        return False, "sk_map must be grouped or magic"
+    if getattr(spec, "sk_map", "grouped") == "magic" and not (spec.splitk == "fused" and spec.sk_static
+                                                               and spec.sk_split == 1 and spec.sk_kargs == "packed"):
+        return False, "sk_map magic: data-parallel-only units (fused, sk_static, sk_split 1, packed kargs)"
     if not isinstance(spec.sk_split, int) or not 1 <= spec.sk_split <= 64:
         return False, "sk_split must be 1..64"
     if spec.mutant in SK_MUTANTS and spec.splitk == "none":
@@ -92,11 +104,12 @@ def validate(spec) -> Tuple[bool, str]:
         return False, "m_mask: splitk fused (the masked C stores are the fix-up's)"
     if spec.splitk == "none":
         return True, ""
-    if not spec.runtime_shape or spec.rt_tail != "fixed":
-        return False, "splitk: runtime_shape, rt_tail fixed (a unit's K range is a runtime K of the build's residue)"
-    if spec.schedule != "dp" or spec.persist_overlap or getattr(spec, "group_table", False):
-        return False, "splitk: schedule dp, no persist_overlap / group_table"
-    if getattr(spec, "k_tail", False) and (spec.sk_split != 1 or spec.sk_hybrid):
+    if not spec.runtime_shape or spec.rt_tail not in ("fixed", "loop"):
+        return False, ("splitk: runtime_shape, rt_tail fixed (a unit's K range in the build's residue class) or loop "
+                       "(any unit length, the runtime contract)")
+    if spec.schedule not in ("dp", "persistent") or spec.persist_overlap or getattr(spec, "group_table", False):
+        return False, "splitk: schedule dp or persistent (the unified stream-K walk), no persist_overlap / group_table"
+    if getattr(spec, "k_tail", False) and (spec.sk_split != 1 or spec.sk_hybrid) and spec.rt_tail != "loop":
         return False, "splitk with k_tail: data-parallel units only (sk_split 1; split units are whole 128-K tiles)"
     if spec.atom != "16x16x128" or spec.scale_layout != "wtile" or spec.scale_raw:
         return False, "splitk: the 16x16x128 atom and wtile scales (not scale_raw)"
@@ -118,6 +131,13 @@ def validate(spec) -> Tuple[bool, str]:
         return False, "sk_fix owner: sk_static (the owner's reduction is built for the split count)"
     if spec.sk_fix == "owner" and spec.mutant in ("sk_noflag", "sk_noreset", "sk_arrival"):
         return False, f"sk_fix owner: mutant {spec.mutant} does not apply (a missing flag hangs the owner)"
+    if spec.sk_fix == "tag":
+        if spec.sk_static and spec.sk_split < 2:
+            return False, "sk_fix tag: a static build needs sk_split >= 2 (runtime builds: s in 2 .. SK_TAG_SMAX)"
+        if (spec.tile_m // (16 * spec.waves_m)) * (spec.tile_n // (16 * spec.waves_n)) > 32:
+            return False, "sk_fix tag: <= 32 accumulator atoms per wave (the owner keeps its own partial in VGPRs)"
+        if spec.mutant in ("sk_noflag", "sk_arrival"):
+            return False, f"sk_fix tag: mutant {spec.mutant} does not apply (a tag that never matches hangs the owner)"
     # (sk_static with sk_split 1: data-parallel units only -- no unit map, no fix-up code; the masked / exact-K decode
     # units of select)
     if spec.mutant in ("sk_order", "sk_arrival") and spec.sk_split < 3:
@@ -160,6 +180,10 @@ def plan(spec, m: int, n: int, k: int, batch: int = 1, n_cu: int = N_CU) -> Dict
     T = n_tiles(spec, "A", m) * n_tiles(spec, "B", n)
     s = spec.sk_split
     KT = -(-k // 128) if getattr(spec, "k_tail", False) else k // 128
+    if getattr(spec, "k_tail", False) and spec.rt_tail == "loop":  # the tiles the kernel's loop runs (image-padded)
+        from .gemm import rt_loop_tiles
+
+        KT = rt_loop_tiles(spec, k)
     if s <= 1:
         D = T
     elif spec.sk_hybrid:
@@ -171,12 +195,16 @@ def plan(spec, m: int, n: int, k: int, batch: int = 1, n_cu: int = N_CU) -> Dict
         D = 0
     if D == T:
         s = 1
+    # K tiles per split unit: equal parts (rt_tail loop, any unit length: floor, the last split takes the rest)
     c = KT // s if s > 1 else KT
     nw = spec.waves_m * spec.waves_n
     tb = spec.tile_m * spec.tile_n * 4
-    return {"T": T, "D": D, "s": s, "c": c, "KT": KT, "units": D + (T - D) * s, "nsk": T - D,
-            "ws_bytes": batch * (T - D) * s * tb, "tile_bytes": tb,
-            "cnt_bytes": batch * (T - D) * nw * 4 * (s if spec.sk_fix == "owner" else 1)}
+    out = {"T": T, "D": D, "s": s, "c": c, "KT": KT, "units": D + (T - D) * s, "nsk": T - D,
+           "ws_bytes": batch * (T - D) * s * tb, "tile_bytes": tb,
+           "cnt_bytes": batch * (T - D) * nw * 4 * (s if spec.sk_fix == "owner" else 1)}
+    if spec.sk_fix == "tag":  # (payload, tag) pairs: twice the fp32 partial
+        out["ws_bytes"] *= 2
+    return out
 
 
 def problem_ok(spec, m: int, n: int, k: int, batch: int = 1) -> Tuple[bool, str]:
@@ -212,6 +240,14 @@ def problem_ok(spec, m: int, n: int, k: int, batch: int = 1) -> Tuple[bool, str]
         return False, f"K tiles per split {p['c']} must be < {1 << (32 - SC_SHIFT)} (kernel argument sk_sc)"
 
     def k_ok(kt: int, what: str) -> Tuple[bool, str]:
+        if spec.rt_tail == "loop":  # any unit length in whole runtime-K steps past the static head + tail
+            from .gemm import rt_kquant, rt_min_tiles
+
+            q = rt_kquant(spec)
+            lo = rt_min_tiles(spec) if getattr(spec, "k_tail", False) else T0
+            if kt % q or kt < lo:
+                return False, f"{what}: K tiles {kt} must be a multiple of {q}, >= {lo} (rt_tail loop, k = {spec.k})"
+            return True, ""
         if L < 2 and kt != T0:  # a short build: its vmcnt model holds for exactly its own K (no extra iterations)
             return False, f"{what}: K tiles {kt} must be exactly {T0} (short split build, k = {spec.k})"
         if kt < T0 or (kt - T0) % U:
@@ -224,27 +260,48 @@ def problem_ok(spec, m: int, n: int, k: int, batch: int = 1) -> Tuple[bool, str]
             return ok, why
     if p["D"] < p["T"]:
         s, c = p["s"], p["c"]
-        if p["KT"] % s:
+        if p["KT"] % s and spec.rt_tail != "loop":
             return False, f"K / 128 = {p['KT']} must split into {s} equal parts"
         if c % granule(spec):
             return False, f"K tiles per split ({c}) must be a multiple of {granule(spec)}"
         ok, why = k_ok(c, "split units")
         if not ok:
             return ok, why
+        rest = p["KT"] - (s - 1) * c  # the last split's K tiles (uneven splits: rt_tail loop)
+        if rest != c:
+            ok, why = k_ok(rest, "the last split unit") if rest > 0 else (False, f"split {s}: no K left for the last")
+            if not ok:
+                return ok, why
     if p["units"] > 2 ** 31 - 1:
         return False, "too many work units"
-    if spec.sk_fix == "owner" and p["D"] < p["T"] and batch * p["units"] > N_CU * occupancy_wgs(spec):
-        return False, (f"sk_fix owner: {batch * p['units']} units exceed the {N_CU} x {occupancy_wgs(spec)} co-resident "
-                       "slots (the owner waits for its peers)")
+    if spec.sk_fix in ("owner", "tag") and p["D"] < p["T"] and spec.schedule != "persistent" and (
+            batch * p["units"] > N_CU * occupancy_wgs(spec)):
+        return False, (f"sk_fix {spec.sk_fix}: {batch * p['units']} units exceed the {N_CU} x {occupancy_wgs(spec)} "
+                       "co-resident slots (the owner waits for its peers)")
     return True, ""
 
 
 def grid(spec, m: int, n: int, k: int, batch: int = 1) -> Tuple[Tuple[int, int, int], Tuple[int, int, int]]:
     p = plan(spec, m, n, k, batch)
+    if spec.schedule == "persistent":
+        return (persistent_ngrid(spec, m, n, k, batch), 1, 1), (64 * spec.waves_m * spec.waves_n, 1, 1)
     return (p["units"], 1, batch), (64 * spec.waves_m * spec.waves_n, 1, 1)
 
 
-def kargs_tail(spec, m: int, n: int, k: int, batch: int, ws: int, cnt: int) -> bytes:
+def persistent_ngrid(spec, m: int, n: int, k: int, batch: int = 1, n_cu: int = N_CU) -> int:
+    """The unified kernel's grid: min(all units, CUs x co-resident WGs per CU), a multiple of 8 (the XCDs) when
+    there are >= 8 units (the persistent schedule's XCD-chunked walk)."""
+    p = plan(spec, m, n, k, batch)
+    units = batch * p["units"]
+    slots = n_cu * occupancy_wgs(spec)
+    if units <= slots:  # one wave: one unit per CTA (the walk is the data-parallel grid's order)
+        # (more units than slots: a persistent grid even without split units -- one CTA per unit measured 0.90-0.98
+        # of the persistent walk on S / G, gate4)
+        return units
+    return slots - slots % 8
+
+
+def kargs_tail(spec, m: int, n: int, k: int, batch: int, ws: int, cnt: int, ngrid: int = 0) -> bytes:
     """The split-K kernel arguments after the runtime ones (and the magic numbers): ws, cnt, D, s, c."""
     import struct
 
@@ -254,9 +311,25 @@ def kargs_tail(spec, m: int, n: int, k: int, batch: int, ws: int, cnt: int) -> b
                          f"({p['ws_bytes']} / {p['cnt_bytes']} bytes: splitk.plan)")
     # (s, c) share one dword: the kernel arguments end at 128 bytes, so the prologue fetches them with two
     # s_load_dwordx16 behind ONE wait (a 129th+ byte cost a second, serialized kernarg round trip)
+    tail = b""
+    if spec.schedule == "persistent":  # the walk's trip bound and magic divisors (units per entry, split count)
+        from .gemm import NUM_XCDS, magic_u31
+
+        units = batch * p["units"]
+        ng = ngrid or persistent_ngrid(spec, m, n, k, batch)
+        if units % NUM_XCDS == 0 and ng % NUM_XCDS == 0 and ng < units:
+            trips = -(-(units // NUM_XCDS) // (ng // NUM_XCDS))
+        else:
+            trips = -(-units // ng)
+        tail = struct.pack("<iIIII", trips, *magic_u31(max(1, p["units"])), *magic_u31(max(1, p["s"])))
     if spec.sk_kargs == "wide":
-        return struct.pack("<QQiii", ws, cnt, p["D"], p["s"], p["c"])
-    return struct.pack("<QQii", ws, cnt, p["D"], p["s"] | p["c"] << SC_SHIFT)
+        return struct.pack("<QQiii", ws, cnt, p["D"], p["s"], p["c"]) + tail
+    if getattr(spec, "sk_map", "grouped") == "magic":  # data-parallel-only: the magic divisor of the N tile count
+        from .gemm import magic_u31, n_tiles
+
+        mg, sh = magic_u31(n_tiles(spec, "B", n))
+        return struct.pack("<QQII", ws, cnt, mg, sh) + tail
+    return struct.pack("<QQii", ws, cnt, p["D"], p["s"] | p["c"] << SC_SHIFT) + tail
 
 
 def buffers(spec, m: int, n: int, k: int, batch: int = 1) -> Tuple[int, int]:
@@ -271,15 +344,28 @@ def buffers(spec, m: int, n: int, k: int, batch: int = 1) -> Tuple[int, int]:
 #: tile-library.md "Stream-K / split-K lane"): a unit streams its K range at a per-CU rate set by the bytes its ring
 #: keeps in flight (latency-bound below ~175 busy CUs, HBM-bound above), computes at the per-CU MFMA rate, and pays a
 #: fixed cost per unit run in sequence on a CU plus the fix-up once per launch when it splits.
-SEL_LAT_US = 1.8  # load latency the ring hides: per-CU rate = (stages - 1) x stage bytes / latency
-SEL_RCU_MIN, SEL_RCU_MAX = 30e9, 60e9  # per-CU streaming rate clamp (bytes / s)
+#: refit 2026-11-12 on GPU-bound times (prequeue contract: launches queued behind a fill, so the host launch cost is
+#: out; jobs cal1 68380105 + xk2 68379252 + tag3 68380634, 504 verified arms, 26 problems, measured specs; sk/calfit.py,
+#: latency / rate / fixed costs only, HBM and MFMA rates kept). Validated on what ships (62 final-round problems, MXFP4
+#: GPU-bound): job sel3 (shipped / MXFP4 medians dec 0.93, dense 0.89, oddk 1.03, edge 0.75, sq 0.80). A refit of all
+#: rates on 902 arms (2026-11-13) scored better on the measured arms but shipped worse picks (job sel4: dec 0.88,
+#: dense 0.76, oddk 0.94, edge 0.69): reverted to these.
+SEL_LAT_US = 0.988  # load latency the ring hides: per-CU rate = (stages - 1) x stage bytes / latency
+SEL_RCU_MIN, SEL_RCU_MAX = 33.75e9, 61.65e9  # per-CU streaming rate clamp (bytes / s)
 SEL_HBM = 5.4e12  # sustained HBM rate of the GEMM streams (bytes / s; 85 % of the measured 6.33 TB/s copy roof)
 SEL_CU_FLOPS = 16e12  # sustained MXFP6 MFMA rate per CU (FLOP / s; ~4.1 PF chip-wide at the power cap)
-SEL_UNIT_US = 3.0  # per-unit fixed cost (setup + prologue fill + epilogue), per unit a CU runs in sequence
-SEL_FIX_US = 2.0  # the split fix-up's critical path (partial store ack + counter + reduction)
+SEL_UNIT_US = 1.75  # per-unit fixed cost (setup + prologue fill + epilogue), per unit a CU runs in sequence
+SEL_FIX_US = 5.89  # the split fix-up's critical path (partial store ack + counter + reduction; sk_fix "last")
+SEL_FIX_TAG_US = 1.43  # sk_fix "tag": one poll round trip + the fold (tag3: 1.29x the last-arriver median)
+SEL_MAGIC = True  # select: single-wave data-parallel-only units take sk_map "magic" (selx, GPU-bound: +1.8 % median,
+#: 24 pairs, min +0.0 %, max +3.9 %)
+SEL_NT_BYTES = 32e6  # select: decode units stream their weights non-temporal (b_aux 2) from this many bytes per call
+SEL_TAG = True  # select: split units take the tagged one-round-trip fix-up where it is admitted (co-resident units)
+SEL_TAG_M = 32  # ... for M <= this (tag3, M <= 32: 1.29x median; sel3: 0.87x at 1x64x5056x7168, 0.86x at 1x159)
 SEL_MAX_SPLIT = 32
 SEL_MARGIN = 0.9  # a split / fused build replaces a library kernel that runs the problem only below this time ratio
-SEL_DP_STATIC = False  # s = 1 units built static (sk_static: no unit map / fix-up code); on once its A/B wins
+SEL_DP_STATIC = True  # s = 1 units built static (sk_static: no unit map / fix-up code): +0.8 % median (46 pairs,
+#: min +0.1 %, max +2.5 %; job 68380105, GPU-bound)
 #: compute-bound short grids (M > SEL_BW_M): measured (final round, 47 ship / plain pairs) a split only pays while the
 #: grid is far below the GPU and every unit keeps a long K range; HBM-bound ones (decode / small M) split freely
 SEL_BW_M = 160
@@ -316,7 +402,7 @@ def predict_us(spec, m: int, n: int, k: int, batch: int = 1, s: int = 1, n_cu: i
     stream and its MFMAs -- the CU's rate and MFMA pipe shared by the units resident on it -- plus a fixed cost; plus
     the fix-up when it splits. ``cal``: constant overrides (calibration)."""
     g = {**{k_: globals()[k_] for k_ in ("SEL_LAT_US", "SEL_RCU_MIN", "SEL_RCU_MAX", "SEL_HBM", "SEL_CU_FLOPS",
-                                          "SEL_UNIT_US", "SEL_FIX_US")}, **cal}
+                                          "SEL_UNIT_US", "SEL_FIX_US", "SEL_FIX_TAG_US")}, **cal}
     tm = spec.tile_m
     T = batch * -(-m // tm) * -(-n // spec.tile_n)  # tiles (edge / masked tiles included)
     KT = -(-k // 128)
@@ -334,7 +420,7 @@ def predict_us(spec, m: int, n: int, k: int, batch: int = 1, s: int = 1, n_cu: i
     mfma = c * 2.0 * spec.tile_m * spec.tile_n * 128 * q / g["SEL_CU_FLOPS"]
     t = waves * (max(per_unit_stream, hbm, mfma) + g["SEL_UNIT_US"] * 1e-6)
     if s > 1:
-        t += g["SEL_FIX_US"] * 1e-6
+        t += (g["SEL_FIX_TAG_US"] if spec.sk_fix == "tag" else g["SEL_FIX_US"]) * 1e-6
     return t * 1e6
 
 
@@ -362,7 +448,8 @@ def select(spec, m: int, n: int, k: int, batch: int = 1, n_cu: int = N_CU, split
     if getattr(spec, "k_tail", False):  # K tails (K % 128 != 0): data-parallel units only (splits are whole K tiles)
         if not mask and runtime_problem_ok(orig, m, n, k, batch)[0]:
             return orig
-        sp = replace(spec, schedule="dp", persist_overlap=False, splitk="fused", sk_split=1, m_mask=mask)
+        sp = replace(spec, schedule="dp", persist_overlap=False, splitk="fused", sk_split=1, m_mask=mask,
+                     sk_static=SEL_DP_STATIC)
         for cand in (sp, unit_spec(sp, -(-k // 128))):  # (the exact-K build when the residue class misses K)
             if validate_spec(cand)[0] and runtime_problem_ok(cand, m, n, k, batch)[0]:
                 return cand
@@ -375,13 +462,21 @@ def select(spec, m: int, n: int, k: int, batch: int = 1, n_cu: int = N_CU, split
         return orig
     best = None
     cands = splits or [s for s in range(1, SEL_MAX_SPLIT + 1) if KT % s == 0]
+    if not splits and T >= 2 * n_cu:
+        # the grid already fills the GPU (>= 2 tiles per CU): splitting adds fix-up work and no fill -- masked /
+        # exact-K data-parallel units only (am lane, 256x4x7168x2048: a split-4 plan over 229k units measured 0.08x)
+        cands = [1]
 
     def unit(s: int, c: int):
         bases = [spec] + ([replace(spec, stages=2)] if spec.stages > 2 else [])  # a shallower ring: shorter units
         if m <= 64 and (spec.stages, spec.occupancy) != (4, 1):
-            # decode units: 4 stages at occupancy 1 (r2c: +3-4 % over the family's shallower, occupied rings; deeper
-            # rings lose)
+            # decode units: 4 stages at occupancy 1 (ring1, GPU-bound: stages 6 0.64x, 8 0.58x of 4; occupancy 2 =
+            # 1.00x)
             bases.insert(0, replace(spec, stages=4, occupancy=1))
+        if m <= 64 and batch * n * k * 0.78125 >= SEL_NT_BYTES and spec.b_aux < 0:
+            # weight streams past the MALL: non-temporal weight loads (ring1: 1.02-1.10x at >= 45 MB of weights per
+            # call, 0.70-0.80x at <= 16 MB, where the rotated weights stay MALL-resident)
+            bases = [replace(b_, b_aux=2) for b_ in bases]
         for base in bases:
             if c < min_unit_tiles(base) or c % granule(base):
                 continue
@@ -393,6 +488,15 @@ def select(spec, m: int, n: int, k: int, batch: int = 1, n_cu: int = N_CU, split
             except ValueError:
                 continue
             if validate_spec(sp)[0] and runtime_problem_ok(sp, m, n, k, batch)[0]:
+                if SEL_MAGIC and s == 1 and sp.sk_static and T <= n_cu:
+                    mg = replace(sp, sk_map="magic")
+                    if validate_spec(mg)[0] and runtime_problem_ok(mg, m, n, k, batch)[0]:
+                        return mg
+                if SEL_TAG and s >= 2 and m <= SEL_TAG_M:
+                    tg = replace(sp, sk_fix="tag")
+                    if validate_spec(tg)[0] and runtime_problem_ok(tg, m, n, k, batch)[0] and (
+                            predict_us(tg, m, n, k, batch, s, n_cu) < predict_us(sp, m, n, k, batch, s, n_cu)):
+                        return tg
                 return sp
         return None
 
@@ -440,6 +544,18 @@ def select_config(mt0: int, mt1: int, du: int, family: str, fmt: str, m: int, n:
     from .gemm import runtime_problem_ok
 
     sel = select(sp, m, n, k, batch)
+    if runtime_problem_ok(sel, m, n, k, batch)[0] and (sp.tile_m, sp.tile_n) != (mt1, mt0):
+        # the shipped work group is a multiple of the config's tile (WG_MULT): on a short grid the native tile's
+        # units (more CTAs) may win -- the faster of the two by predict_us (cal1: 128 x 2048 x 4096 on 32x32x512,
+        # the 64x64 work group's split-4 10.5 us predicted vs the native tile's data-parallel 7.3 us measured)
+        try:
+            nat = LIB.family_spec(mt0, mt1, du, family, fmt, k_target=k, **{"edge_tiles": True, **over})
+            sel_n = select(nat, m, n, k, batch)
+            if runtime_problem_ok(sel_n, m, n, k, batch)[0] and _plan_us(sel_n, m, n, k, batch) < _plan_us(
+                    sel, m, n, k, batch):
+                sel = sel_n
+        except ValueError:
+            pass
     if not runtime_problem_ok(sel, m, n, k, batch)[0] and sp.canon_ring != "stage":
         # a line ring's 8-tile K pattern / long loop body leaves no unit length: the stage ring of the same tile
         try:
@@ -452,10 +568,67 @@ def select_config(mt0: int, mt1: int, du: int, family: str, fmt: str, m: int, n:
     return sel
 
 
+def unified_spec(spec, fix: str = "auto"):
+    """The runtime-contract form of a library kernel ``spec`` (its tile, waves, rings and knobs): ONE persistent
+    stream-K code object -- schedule persistent, splitk fused with a runtime split (not sk_static), the runtime K loop
+    (rt_tail loop + k_tail: any K multiple of 32, any unit of >= rt_min_tiles K tiles) at the library's reference K
+    (>= 2 main-loop iterations, the static head + tail within the image's K padding: as ``library.runtime_spec``),
+    ``m_mask`` where the A ring allows it (else edge tiles), the tagged fix-up for tiles of <= 32 atoms per wave (else
+    the wait-free last-arriver; ``fix`` overrides). magic_div on (the CTA map's host divisors), no persist_overlap (the unit walk owns the schedule).
+    Raises ValueError when nothing validates."""
+    from dataclasses import replace
+
+    from .gemm import K_IMG_QUANT, library_k_ref, loop_plan, rt_min_tiles, validate_spec
+
+    atoms = (spec.tile_m // (16 * spec.waves_m)) * (spec.tile_n // (16 * spec.waves_n))
+    # the tagged fix-up on tiles of <= 64 rows (tag3: 1.29x the last-arriver at M <= 32; gate3 / gate4: tag ahead on
+    # the 64-row work groups, behind on 160 rows), the wait-free last-arriver elsewhere
+    f = fix if fix != "auto" else ("tag" if atoms <= 32 and spec.tile_m <= 64 else "last")
+    u = replace(spec, schedule="persistent", persist_overlap=False, magic_div=True, splitk="fused", sk_split=1,
+                sk_static=False, sk_hybrid=False, sk_release="wt", sk_fix=f, sk_map="grouped", rt_tail="loop",
+                k_tail=True, runtime_shape=True, mutant="none", probe="none")
+    why = ""
+    for mask in (True, False):
+        c = replace(u, m_mask=mask, edge_tiles=True if not mask else u.edge_tiles)
+        try:
+            c = replace(c, k=library_k_ref(c))
+        except Exception as e:  # noqa: BLE001
+            why = str(e)
+            continue
+        if rt_min_tiles(c) > K_IMG_QUANT:  # a longer static tail at this K: the next reference K with a short one
+            U = loop_plan(c)[0]
+            for kk in range(c.k + 128, c.k + 128 * U + 1, 128):
+                c2 = replace(c, k=kk)
+                if validate_spec(c2)[0] and rt_min_tiles(c2) <= K_IMG_QUANT:
+                    c = c2
+                    break
+        ok, why = validate_spec(c)
+        if ok:
+            return c
+    raise ValueError(f"unified_spec: nothing validates ({why})")
+
+
+def unified_static_tail(spec):
+    """The unified persistent stream-K kernel of ``spec`` with ``spec``'s own static K tail (rt_tail / k / k_tail of the
+    shipped kernel): the form that passed the 1 % gate on S / G / record (gate3: 11 of 14 cells; jobs 68384160-61).
+    An extra solution next to ``library.dispatch``'s kernels, which stay the shipped default."""
+    from dataclasses import replace
+
+    return replace(unified_spec(spec), rt_tail=spec.rt_tail, k=spec.k, k_tail=spec.k_tail)
+
+
+def _plan_us(sp, m: int, n: int, k: int, batch: int) -> float:
+    """predict_us of a selected kernel (its plan's split count; 1 for a plain library kernel)."""
+    s_ = plan(sp, m, n, k, batch)["s"] if sp.splitk != "none" else 1
+    return predict_us(sp, m, n, k, batch, s_)
+
+
 # ===================================================================================================== device side
 def emit(B) -> None:
-    """Build the split-K kernel body into ``B`` (a ``gemm._Builder`` whose params a .. c, the runtime ones and the
-    magic numbers are declared)."""
+    """Build the split-K kernel body into ``B`` (a ``gemm._Builder`` whose params a .. c, the runtime ones, the
+    magic numbers and -- ``schedule="persistent"`` -- nbatch / ngrid are declared). ``schedule="dp"``: one work unit
+    per CTA (x = unit, z = batch entry). ``schedule="persistent"`` (the unified stream-K kernel): ngrid CTAs walk the
+    batch's units, every grid / split / partition value a kernel argument (``_persistent_walk``)."""
     b, spec = B.b, B.spec
     c32 = B.c32
     # the reducer's acquire needs no L2 write-back (it only reads what the others released): the direct compiler's
@@ -463,38 +636,138 @@ def emit(B) -> None:
     # levers (dlevers: a direct compiler that reads them, rustgemm crate-up)
     lv = [x for x in (spec.dlevers or "").split(",") if x]
     b.kernel.attrs["dlevers"] = ",".join(lv + ["acqfence"])
-    p_ws = b.param("ws", PtrType(F32, "global"))
-    p_cnt = b.param("cnt", PtrType(I32, "global"))
-    p_dp = b.param("sk_dp", I32)
+    P = _Params()
+    P.ws = b.param("ws", PtrType(F32, "global"))
+    P.cnt = b.param("cnt", PtrType(I32, "global"))
+    P.dp = b.param("sk_dp", I32)
     if spec.sk_kargs == "wide":
-        p_ns, p_sc = b.param("sk_ns", I32), b.param("sk_kc", I32)
+        p_ns, P.sc = b.param("sk_ns", I32), b.param("sk_kc", I32)
     else:
-        p_sc = b.param("sk_sc", I32)  # s | c << SC_SHIFT (kargs_tail)
+        P.sc = b.param("sk_sc", I32)  # s | c << SC_SHIFT (kargs_tail)
+    if spec.schedule == "persistent":  # the walk's host-computed bound and magic divisors (kargs_tail)
+        P.trips = b.param("sk_trips", I32)
+        P.ue_mg = (b.param("sk_ue_m", I32), b.param("sk_ue_s", I32))
+        P.s_mg = (b.param("sk_s_m", I32), b.param("sk_s_s", I32))
+    P.gm, P.gn = B._ntile_rows("A"), B._ntile_rows("B")
+    P.T = b.to_sgpr_u32(b.mul(P.gm, P.gn))
+    if spec.sk_kargs == "wide":
+        P.s, P.D, P.c = (c32(spec.sk_split) if spec.sk_static else p_ns), P.dp, P.sc
+    else:
+        P.s = c32(spec.sk_split) if spec.sk_static else b.to_sgpr_u32(b.land(P.sc, c32((1 << SC_SHIFT) - 1)))
+        P.D, P.c = P.dp, b.to_sgpr_u32(b.lshr(P.sc, c32(SC_SHIFT)))
+    P.dp_only = spec.sk_static and spec.sk_split == 1  # every unit a whole tile: unit = tile, no fix-up
+    P.KT_full = getattr(B, "k_tiles_full", None)  # (k_tail + loop: the image's padded row-block stride)
+    P.KT = B.k_tiles  # the whole K's loop tiles (captured once: every unit overwrites B.k_tiles with its own range)
+    if P.dp_only:
+        P.D = P.T  # (sk_dp / sk_sc carry the magic divisor under sk_map "magic")
+    if spec.schedule == "persistent":
+        _persistent_walk(B, P)
+        return
     # entry z of a strided batch: every pointer moves by z x its stride
     z32 = b.block_id_z()
     z = b.zext(z32, I64)
     B.pa, B.pb, B.psa, B.psb, B.pc = (b.global_ptr_add(p, b.mul(z, s_))
                                       for p, s_ in zip((B.pa, B.pb, B.psa, B.psb, B.pc), B.p_bs))
-    u = b.block_id_x()
-    gm, gn = B._ntile_rows("A"), B._ntile_rows("B")
-    T = b.to_sgpr_u32(b.mul(gm, gn))
-    if spec.sk_kargs == "wide":
-        s, D, c = (c32(spec.sk_split) if spec.sk_static else p_ns), p_dp, p_sc
+    if spec.epilogue == "runtime":
+        B.pcin = b.global_ptr_add(B.p_cin, b.mul(z, B.p_bs_cin))
+    _unit(B, P, b.block_id_x(), z32)
+
+
+class _Params:
+    """The split kernel arguments and the values derived from them once per kernel."""
+
+
+def _persistent_walk(B, P) -> None:
+    """The unified stream-K schedule: U = D + (T - D) s units per batch entry (data-parallel tiles first, then the
+    split tiles' s units each), nbatch x U in all, walked by the ngrid CTAs in the persistent schedule's order (CTA
+    w = XCD x + 8 j takes x C + j + i G8 when 8 divides the units and the grid, else w + i ngrid). Each unit: a barrier
+    (every wave left the previous unit's LDS stages), the entry's pointers, then ``_unit``. The fix-up's waits only go
+    to lower unit indices, which every CTA walks in increasing order: deadlock-free while the ngrid CTAs are
+    co-resident (``problem_ok``)."""
+    from .gemm import NUM_XCDS
+
+    b, spec = B.b, B.spec
+    c32 = B.c32
+    one = c32(1)
+    if P.dp_only:
+        Ue = P.T
     else:
-        s = c32(spec.sk_split) if spec.sk_static else b.to_sgpr_u32(b.land(p_sc, c32((1 << SC_SHIFT) - 1)))
-        D, c = p_dp, b.to_sgpr_u32(b.lshr(p_sc, c32(SC_SHIFT)))
-    dp_only = spec.sk_static and spec.sk_split == 1  # every unit a whole tile: unit = tile, no fix-up
-    KT = B.k_tiles  # the whole K (strides)
+        Ue = b.to_sgpr_u32(b.add(P.D, b.mul(b.sub(P.T, P.D), P.s)))
+    Nu = b.to_sgpr_u32(b.mul(B.p_nbatch, Ue))
+    wg = b.block_id_x()
+    nx = c32(NUM_XCDS)
+    x, jx = b.land(wg, c32(NUM_XCDS - 1)), b.lshr(wg, c32(3))  # (8 XCDs)
+    g8 = b.to_sgpr_u32(b.lshr(B.p_ngrid, c32(3)))
+    C = b.to_sgpr_u32(b.lshr(Nu, c32(3)))
+    # the XCD-chunked walk when 8 divides units and grid and there is more than one round (one round: the data-parallel
+    # grid's order, unit = CTA)
+    even = b.land(b.land(b.cmp_eq(b.land(Nu, c32(7)), c32(0)), b.cmp_eq(b.land(B.p_ngrid, c32(7)), c32(0))),
+                  b.cmp_lt(B.p_ngrid, Nu))
+    trips = P.trips  # host bound: ceil(C / g8) (XCD-chunked walk) or ceil(units / ngrid); each trip checks its unit
+    if spec.mutant == "persist_drop":  # must-fail: every CTA skips its last work unit
+        trips = b.to_sgpr_u32(b.select(b.cmp_lt(c32(0), trips), b.sub(trips, one), trips))
+    base_e = b.add(b.mul(x, C), jx)
+    orig = (B.pa, B.pb, B.psa, B.psb, B.pc)
+    assert NUM_XCDS == 8
+    with b.scf_for(c32(0), trips, one, iv_name="unit") as it:
+        je = b.add(jx, b.mul(it, g8))
+        g = b.to_sgpr_u32(b.select(even, b.add(base_e, b.mul(it, g8)), b.add(wg, b.mul(it, B.p_ngrid))))
+        live = b.select(even, b.cmp_lt(je, C), b.cmp_lt(g, Nu))
+        with b.scf_if(live):
+            _walk_unit(B, P, g, Ue, orig)
+
+
+def _mdiv_rt(B, n: Value, mg) -> Value:
+    """n / d (0 <= n < 2^31) by the host's magic_u31(d) = (m, s): mulhi(2 n, m) >> s."""
+    b = B.b
+    hi = b.inline_asm("s_mul_hi_u32 $0, $1, $2", "=s,s,s", [b.to_sgpr_u32(b.add(n, n)), mg[0]], I32, sideeffect=False)
+    return b.to_sgpr_u32(b.lshr(hi, mg[1]))
+
+
+def _walk_unit(B, P, g: Value, Ue, orig) -> None:
+    """One unit of the persistent walk: its batch entry (magic divisor of the units per entry), pointers, barrier."""
+    b, spec = B.b, B.spec
+    if True:
+        entry = _mdiv_rt(B, g, P.ue_mg)
+        u = b.to_sgpr_u32(b.sub(g, b.mul(entry, Ue)))
+        ze = b.zext(entry, I64)
+        B.pa, B.pb, B.psa, B.psb, B.pc = (b.global_ptr_add(p, b.mul(ze, st)) for p, st in zip(orig, B.p_bs))
+        if spec.epilogue == "runtime":
+            B.pcin = b.global_ptr_add(B.p_cin, b.mul(ze, B.p_bs_cin))
+        b.s_waitcnt(lgkmcnt=0)  # every wave finished reading the previous unit's stages
+        b.s_barrier_bare()
+        _unit(B, P, u, entry)
+
+
+def _unit(B, P, u: Value, z32: Value) -> None:
+    """One work unit u of batch entry z32: its tile and K range, the K loop, and the data-parallel store or the
+    fix-up."""
+    b, spec = B.b, B.spec
+    c32 = B.c32
+    T, D, s, c, gm, gn = P.T, P.D, P.s, P.c, P.gm, P.gn
+    p_ws, p_cnt, p_dp, p_sc = P.ws, P.cnt, P.dp, P.sc
+    dp_only = P.dp_only
+    KT = P.KT  # the whole K's loop tiles
     if dp_only:
         is_sk, j, t, k0, klen = None, c32(0), u, c32(0), KT
+        if spec.sk_map == "magic":  # t -> (t / gn, t % gn): q = mulhi(2 t, m) >> s (magic_u31 of gn, host-packed)
+            hi = b.inline_asm("s_mul_hi_u32 $0, $1, $2", "=s,s,s", [b.to_sgpr_u32(b.add(u, u)), p_dp], I32,
+                              sideeffect=False)
+            q = b.to_sgpr_u32(b.lshr(hi, p_sc))
+            B.cta_rc = (q, b.to_sgpr_u32(b.sub(u, b.mul(q, B._ntile_rows("B")))))
     else:
         is_sk = b.cmp_ge(u, D)
         v = b.select(is_sk, b.sub(u, D), c32(0))
-        q = b.div(v, s)
+        q = _mdiv_rt(B, b.to_sgpr_u32(v), P.s_mg) if (spec.schedule == "persistent" and not spec.sk_static) else \
+            b.div(v, s)
         j = b.to_sgpr_u32(b.select(is_sk, b.sub(v, b.mul(q, s)), c32(0)))
         t = b.to_sgpr_u32(b.select(is_sk, b.add(D, q), u))
         k0 = b.to_sgpr_u32(b.mul(j, c))
-        klen = b.to_sgpr_u32(b.select(is_sk, c, KT))
+        if spec.rt_tail == "loop":  # uneven splits: the last split takes K - (s - 1) c tiles
+            last_len = b.sub(KT, b.mul(b.sub(s, c32(1)), c))
+            klen = b.to_sgpr_u32(b.select(is_sk, b.select(b.cmp_eq(j, b.sub(s, c32(1))), last_len, c), KT))
+        else:
+            klen = b.to_sgpr_u32(b.select(is_sk, c, KT))
     # the unit's K range: operand / scale bases move by k0 K tiles
     from .gemm import ROW_BYTES, operand_layout_of, scale_img_bytes
 
@@ -502,6 +775,7 @@ def emit(B) -> None:
     la, lb = operand_layout_of(spec, "A"), operand_layout_of(spec, "B")
     if la == "canonical":
         sha = b.mul(k064, b.const_i64(ROW_BYTES))
+        B.sk_a_canon_shift = b.to_sgpr_u32(b.mul(k0, c32(ROW_BYTES)))
     elif la == "mcontig":
         lda = B.p_ld["A"]
         B.sk_a_shift32 = b.to_sgpr_u32(b.mul(k0, b.mul(lda, c32(128))))
@@ -517,15 +791,26 @@ def emit(B) -> None:
             B.psa = b.global_ptr_add(B.psa, sh)
         else:
             B.psb = b.global_ptr_add(B.psb, sh)
-    B.k_tiles_full = KT
+    B.k_tiles_full = P.KT_full if P.KT_full is not None else KT
     B.k_tiles = klen
     B.persist_t = t  # _cta_map: the unit's tile (grouped order, no XCD chunking)
     if spec.m_mask:
         B.sk_m = B.p_dim["A"]
+    gen = None
+    if spec.sk_fix == "tag" and not dp_only:
+        # the tile's generation (cnt[tid][wave]), fetched before any DMA of the unit: an extra VMEM load older than
+        # the ring's (VMEM loads complete in order, so the ring's vmcnt waits stay exact); used after the K loop
+        wv = b.to_sgpr_u32(b.lshr(b.thread_id_x(), c32(6)))
+        tid0 = b.to_sgpr_u32(b.select(is_sk, b.add(b.mul(z32, b.sub(T, D)), b.sub(t, D)), c32(0)))
+        rs_c = b.buffer_rsrc(p_cnt, c32(0x7FFFFFF0))
+        soff_g = b.to_sgpr_u32(b.mul(b.add(b.mul(tid0, c32(B.nw)), wv), c32(4)))
+        gen = b._op("tile.buffer_load_cp", [rs_c, c32(0), soff_g], [I32], attrs={"dwords": 1, "aux": 17},
+                    result_name_hint="skgen").result
     B.epilogue_done = False
     B._setup()
     B._mainloop()
     B.persist_t = None
+    B.cta_rc = None
     # the fix-up's / epilogue's lane-only address math must not be hoisted above the K loop (LICM would keep it
     # live through the loop's register peak): an opaque copy of the lane id pins it after the loop
     B.lane = b.inline_asm("v_mov_b32 $0, $1", "=v,v", [B.lane], I32, sideeffect=True)
@@ -560,6 +845,9 @@ def emit(B) -> None:
         if spec.sk_fix == "owner":
             _owner_fixup(B, p_cnt, tid, j, s, rs, voff, tb, acc, store_partial)
             return
+        if spec.sk_fix == "tag":
+            _tag_fixup(B, p_ws, p_cnt, tid, j, gen, acc, s_rt=s)
+            return
         store_partial()
         if spec.sk_release != "fence":
             b.s_waitcnt(vmcnt=0)  # write-through stores acknowledged before the signal
@@ -582,6 +870,167 @@ def emit(B) -> None:
                 _reduce(B, rs, voff, j, s, tb, acc)
             if spec.mutant != "sk_noreset":
                 b.global_store(p_cnt, cidx, c32(0), align=4)
+
+
+def _tag_fixup(B, p_ws, p_cnt, tid: Value, j: Value, gen: Value, acc: List[Value], s_rt=None) -> None:
+    """``sk_fix="tag"``: one round trip. Every partial value travels with a tag word (``(payload, tag)`` pairs, two
+    ``dwordx4`` per lane and atom, write-through); the tag is the tile's generation + 1 (``cnt[tid][wave]``, read
+    before the K loop). Splits 0 .. s - 2 store their pairs and exit: no wait, no counter. Split s - 1 (the owner)
+    keeps its own partial in registers, polls its peers' pairs in place until every tag matches (``tile.tagged_poll``:
+    the payload is checked by its own tag, so no acquire fence follows), folds them in split order with its own last,
+    stores C and advances the generation (stale pairs of the last launch carry the old tag and never match). The owner
+    spins, so ``problem_ok`` admits the mode only when every unit is co-resident (as ``sk_fix="owner"``).
+    Mutants: ``sk_drop`` / ``sk_order`` as the other reducers; ``sk_noreset`` keeps the generation (the next launch
+    accepts the stale pairs)."""
+    b, spec = B.b, B.spec
+    c32 = B.c32
+    n_acc = len(acc)
+    tb2 = spec.tile_m * spec.tile_n * 8
+    wb2 = n_acc * 2048
+    tag = b.to_sgpr_u32(b.add(b.readfirstlane(gen), c32(1)))
+    if spec.sk_static:
+        s_v = c32(spec.sk_split)
+        base = b.add(b.mul(b.zext(tid, I64), b.const_i64(spec.sk_split * tb2)), b.zext(b.mul(B.wave, c32(wb2)), I64))
+        rs = b.buffer_rsrc(b.global_ptr_add(p_ws, base), c32(spec.sk_split * tb2))
+    else:  # runtime s: the tile's s slots of tb2 bytes
+        s_v = s_rt
+        base = b.add(b.mul(b.zext(tid, I64), b.mul(b.zext(s_v, I64), b.const_i64(tb2))),
+                     b.zext(b.mul(B.wave, c32(wb2)), I64))
+        rs = b.buffer_rsrc(b.global_ptr_add(p_ws, base), b.to_sgpr_u32(b.mul(s_v, c32(tb2))))
+    lane32 = b.mul(B.lane, c32(32))
+    last_j = b.to_sgpr_u32(b.sub(s_v, c32(1)))
+    with b.scf_if(b.cmp_ne(j, last_j)):  # a peer: its (payload, tag) pairs, then done
+        jsoff = b.to_sgpr_u32(b.mul(j, c32(tb2)))
+        for mi in range(B.fm):
+            with _rows_live(B, mi):
+                for a in range(mi * B.fn, (mi + 1) * B.fn):
+                    w = b.vec_bitcast(acc[a], VectorType(I32, 4))
+                    e = [b.vec_extract(w, x) for x in range(4)]
+                    for h, (p0, p1) in enumerate(((e[0], e[1]), (e[2], e[3]))):
+                        soff = b.to_sgpr_u32(b.add(jsoff, c32(a * 2048 + 16 * h)))
+                        b._op("tile.buffer_store_vN", [rs, lane32, soff, b.vec_pack([p0, tag, p1, tag], I32)],
+                              attrs={"cachepolicy": CP_WT})
+    if spec.sk_static:
+        with b.scf_if(b.cmp_eq(j, last_j)):
+            _tag_owner(B, spec.sk_split, rs, lane32, tag, tid, acc, p_cnt)
+        return
+    other = b.cmp_eq(j, last_j)
+    for S_ in SK_TAG_SPLITS:  # runtime s: the owner's poll / fold per split count (uniform branches)
+        with b.scf_if(b.land(b.cmp_eq(j, last_j), b.cmp_eq(s_v, c32(S_)))):
+            _tag_owner(B, S_, rs, lane32, tag, tid, acc, p_cnt)
+        other = b.land(other, b.cmp_ne(s_v, c32(S_)))
+    with b.scf_if(other):  # any other s: the peers polled one at a time (a runtime loop)
+        _tag_owner_rt(B, s_v, rs, lane32, tag, tid, acc, p_cnt)
+
+
+def _tag_owner_rt(B, s: Value, rs, lane32, tag, tid, acc, p_cnt) -> None:
+    """The tagged owner for a runtime split count s outside ``SK_TAG_SPLITS``: per group of atoms, a loop over the
+    peers 0 .. s - 2 (one in-place poll each, the fold carried in split order), then its own partial last."""
+    b, spec = B.b, B.spec
+    c32 = B.c32
+    tb2 = spec.tile_m * spec.tile_n * 8
+
+    def add4(x: Value, y: Value) -> Value:
+        return b.vec_pack([b.fadd(b.vec_extract(x, e_), b.vec_extract(y, e_)) for e_ in range(4)], F32)
+
+    def peer(jj: Value, grp: List[int]) -> List[Value]:
+        base = b.mul(jj, c32(tb2))
+        ops, specs = [], []
+        for a in grp:
+            for h in range(2):
+                ops += [rs, b.add(lane32, b.add(base, c32(a * 2048 + 16 * h)))]
+                specs.append((a, h))
+        got = b._op("tile.tagged_poll", [tag] + ops, [VectorType(I32, 4)] * len(specs),
+                    attrs={"dwords": [4] * len(specs), "aux": 17, "pause": "s_nop 0"},
+                    result_name_hint="skpollrt").results
+        out = []
+        for i in range(0, len(got), 2):
+            lo, hi = got[i], got[i + 1]
+            f = [b.vec_extract(lo, 0), b.vec_extract(lo, 2), b.vec_extract(hi, 0), b.vec_extract(hi, 2)]
+            out.append(b.vec_bitcast(b.vec_pack(f, I32), VectorType(F32, 4)))
+        return out
+
+    G = max(1, min(B.fn, 12))
+    groups = [(mi, list(range(mi * B.fn + n0, mi * B.fn + min(B.fn, n0 + G)))) for mi in range(B.fm)
+              for n0 in range(0, B.fn, G)]
+    for mi, grp in groups:
+        with _rows_live(B, mi):
+            g0 = grp[0]
+            if spec.mutant == "sk_order":  # must-fail: own partial first, then the peers s - 2 .. 0
+                init = [acc[a] for a in grp]
+            elif spec.mutant == "sk_drop":  # must-fail: peer 0 skipped
+                init = [b.zero_vec_f32(4) for _ in grp]
+            else:
+                init = peer(c32(0), grp)
+            lo = c32(0) if spec.mutant == "sk_order" else c32(1)
+            loop = b.scf_for_iter(lo, b.sub(s, c32(1)), c32(1), [(f"tr{g0}_{i}", x) for i, x in enumerate(init)],
+                                  iv_name=f"tj{g0}", elide_trailing_barrier=False)
+            with loop as (jj, vs):
+                src = b.sub(b.sub(s, c32(2)), jj) if spec.mutant == "sk_order" else jj
+                xs = peer(src, grp)
+                b.scf_yield(*[add4(v, x) for v, x in zip(vs, xs)])
+            res = list(loop.results)
+            sums = res if spec.mutant == "sk_order" else [add4(v, acc[a]) for v, a in zip(res, grp)]
+            _put(B, grp, sums)
+    _flush(B, len(acc))
+    if spec.mutant != "sk_noreset":
+        cidx = b.to_sgpr_u32(b.add(b.mul(tid, c32(B.nw)), B.wave))
+        with b.scf_if(b.cmp_eq(B.lane, c32(0))):
+            b.global_store(p_cnt, cidx, tag, align=4)
+
+
+def _tag_owner(B, S: int, rs, lane32, tag, tid, acc, p_cnt) -> None:
+    """The tagged fix-up's owner (split S - 1) for split count S: poll the S - 1 peers' pairs, fold in split order
+    with its own partial last, store C, advance the generation."""
+    b, spec = B.b, B.spec
+    c32 = B.c32
+    tb2 = spec.tile_m * spec.tile_n * 8
+    if True:
+        budget = max(1, 96 // (8 * (S - 1)))  # atoms whose S - 1 peers' pairs fit in flight (VGPRs)
+
+        def add4(x: Value, y: Value) -> Value:
+            return b.vec_pack([b.fadd(b.vec_extract(x, e_), b.vec_extract(y, e_)) for e_ in range(4)], F32)
+
+        G = max(1, min(B.fn, budget))
+        groups = [(mi, list(range(mi * B.fn + n0, mi * B.fn + min(B.fn, n0 + G)))) for mi in range(B.fm)
+                  for n0 in range(0, B.fn, G)]
+        for mi, grp in groups:
+            with _rows_live(B, mi):
+                ops, specs = [], []
+                for jj in range(S - 1):
+                    for a in grp:
+                        for h in range(2):
+                            ops += [rs, b.add(lane32, c32(jj * tb2 + a * 2048 + 16 * h))]
+                            specs.append((jj, a, h))
+                got = b._op("tile.tagged_poll", [tag] + ops, [VectorType(I32, 4)] * len(specs),
+                            attrs={"dwords": [4] * len(specs), "aux": 17, "pause": "s_nop 0"},
+                            result_name_hint="skpoll").results
+                parts = {}
+                for (jj, a, h), v in zip(specs, got):
+                    parts.setdefault((jj, a), [None, None])[h] = v
+                partial = {}
+                for (jj, a), (lo, hi) in parts.items():
+                    f = [b.vec_extract(lo, 0), b.vec_extract(lo, 2), b.vec_extract(hi, 0), b.vec_extract(hi, 2)]
+                    partial[(jj, a)] = b.vec_bitcast(b.vec_pack(f, I32), VectorType(F32, 4))
+                for a in grp:
+                    partial[(S - 1, a)] = acc[a]
+                order = list(range(S))
+                if spec.mutant == "sk_order":  # must-fail: the splits folded in reverse
+                    order = order[::-1]
+                if spec.mutant == "sk_drop":  # must-fail: peer split 0's partial is skipped
+                    order = [x for x in order if x != 0]
+                sums = []
+                for a in grp:
+                    acc_ = partial[(order[0], a)]
+                    for jj in order[1:]:
+                        acc_ = add4(acc_, partial[(jj, a)])
+                    sums.append(acc_)
+                _put(B, grp, sums)
+        _flush(B, len(acc))
+        if spec.mutant != "sk_noreset":  # the next launch's tag (stale pairs keep the old one)
+            cidx = b.to_sgpr_u32(b.add(b.mul(tid, c32(B.nw)), B.wave))
+            with b.scf_if(b.cmp_eq(B.lane, c32(0))):
+                b.global_store(p_cnt, cidx, tag, align=4)
 
 
 def _owner_fixup(B, p_flag, tid: Value, j: Value, s: Value, rs, voff, tb: int, acc: List[Value], store_partial) -> None:
@@ -667,7 +1116,8 @@ def _reduce_static(B, rs, voff, j: Value, S: int, tb: int, own: List[Value]) -> 
                 sums = parts[order[0]]
                 for jj in order[1:]:
                     sums = [add4(x, y) for x, y in zip(sums, parts[jj])]
-            store_atoms(B, grp, sums)
+            _put(B, grp, sums)
+    _flush(B, n_acc)
 
 
 def _reduce(B, rs, voff, j: Value, s: Value, tb: int, own: List[Value]) -> None:
@@ -725,8 +1175,31 @@ def _reduce(B, rs, voff, j: Value, s: Value, tb: int, own: List[Value]) -> None:
                 keep = b.cmp_eq(jj, j)
                 nxt = [b.select(keep, vs[i], y) for i, y in enumerate(nxt)]
             b.scf_yield(*nxt)
-        store_atoms(B, grp, list(loop.results))
+        _put(B, grp, list(loop.results))
         rl.__exit__(None, None, None)
+    _flush(B, n_acc)
+
+
+def _put(B, grp: List[int], sums: List[Value]) -> None:
+    """The reduced atoms ``grp`` of a fix-up group: stored now (fixed epilogue), or collected for the one runtime
+    epilogue of the tile (``_flush``)."""
+    if B.spec.epilogue == "runtime":
+        col = getattr(B, "_sk_col", None)
+        if col is None:
+            col = B._sk_col = {}
+        col.update(zip(grp, sums))
+        return
+    store_atoms(B, grp, sums)
+
+
+def _flush(B, n_acc: int) -> None:
+    """Runtime epilogue: the fix-up's whole reduced tile through ``store_c`` (one ``B._epilogue()``)."""
+    if B.spec.epilogue != "runtime":
+        return
+    col = getattr(B, "_sk_col", None) or {}
+    zero = B.b.zero_vec_f32(4)
+    store_c(B, [col.get(a, zero) for a in range(n_acc)])
+    B._sk_col = None
 
 
 class _Null:
@@ -739,7 +1212,7 @@ class _Null:
 
 def _rows_live(B, mi: int):
     """m_mask: a uniform branch on atom row block ``mi`` of this wave holding rows < M (else a no-op context)."""
-    if not B.spec.m_mask:
+    if not B.spec.m_mask or B.spec.epilogue == "runtime":  # (the runtime epilogue masks rows >= M itself)
         return _Null()
     b = B.b
     r0 = b.add(b.add(B.row0["A"], B.wrow0["A"]), B.c32(mi * B.T))
@@ -759,7 +1232,7 @@ def _mask_m(B):
 def store_c(B, vals: List[Value]) -> None:
     """bf16 C of the CTA tile from ``vals`` (one f32x4 per atom): the builder's own epilogue, or with ``m_mask`` the
     row-predicated stores."""
-    if not B.spec.m_mask:
+    if not B.spec.m_mask or B.spec.epilogue == "runtime":
         B.acc = list(vals)
         B._epilogue()
         return

@@ -540,6 +540,9 @@ def _comgr_options_for_kernel(kernel: KernelDef) -> List[str]:
         # despite ``amdgpu-agpr-alloc`` and then shuffle the accumulators
         # between the register files; force the AGPR (srcC / vdst) form.
         options.extend(["-mllvm", "-amdgpu-mfma-vgpr-form=0"])
+    # Extra LLVM codegen options a kernel asks for (e.g. ``("-mllvm", "-vectorize-slp=false")``): a tuple of
+    # strings in the kernel attr ``comgr_options``. Absent by default, so every other kernel's options are unchanged.
+    options.extend(str(o) for o in kernel.attrs.get("comgr_options", ()) or ())
     return options
 
 

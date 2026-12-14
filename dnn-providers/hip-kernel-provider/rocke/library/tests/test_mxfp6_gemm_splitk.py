@@ -97,7 +97,8 @@ def test_validate_rules():
     ok = lambda s: G.validate_spec(s)[0]  # noqa: E731
     assert ok(_sk())
     assert not ok(replace(_sk(), runtime_shape=False))
-    assert not ok(replace(_sk(), schedule="persistent"))
+    assert ok(replace(_sk(), schedule="persistent"))  # the unified stream-K kernel
+    assert ok(replace(_sk(), schedule="persistent", magic_div=True))
     assert not ok(replace(_sk(), rt_tail="switch"))
     assert not ok(replace(_sk(), probe="mfma_only"))
     assert not ok(replace(_sk(), sk_release="xx"))
@@ -324,3 +325,125 @@ def test_static_single_split_is_data_parallel_only():
         assert ok(replace(sx, mutant=mu))
     p = SK.plan(sx, 5, 8192, 2048)
     assert p["D"] == p["T"] and p["s"] == 1
+
+
+def test_tag_fixup_rules():
+    """sk_fix="tag": static split >= 2, <= 32 atoms per wave, co-resident units; (payload, tag) pairs double the
+    workspace; the IR polls in place (tile.tagged_poll) and has no counter atomic; the split mutants that would hang
+    the owner do not apply, sk_noreset (the generation kept) does."""
+    ok = lambda s: G.validate_spec(s)[0]  # noqa: E731
+    tg = _sk(sk_split=4, sk_static=True, sk_release="wt", sk_fix="tag")
+    assert ok(tg) and ok(replace(tg, sk_static=False)) and not ok(replace(tg, sk_split=1))  # runtime s: 2 .. 8
+    for mu in ("sk_noflag", "sk_arrival"):
+        assert not ok(replace(tg, mutant=mu))
+    for mu in ("sk_drop", "sk_order", "sk_noreset"):
+        assert ok(replace(tg, mutant=mu))
+    big = replace(LIB.family_spec(256, 256, 256, "ak", k_target=2048), splitk="fused", sk_split=4, sk_static=True,
+                  sk_fix="tag")
+    assert not ok(big)
+    last = replace(tg, sk_fix="last")
+    pt, pl = SK.plan(tg, 32, 8192, 8192), SK.plan(last, 32, 8192, 8192)
+    assert pt["ws_bytes"] == 2 * pl["ws_bytes"] and pt["cnt_bytes"] == pl["cnt_bytes"]
+    assert G.runtime_problem_ok(tg, 32, 8192, 8192)[0]
+    assert not G.runtime_problem_ok(tg, 32, 7 * 8192, 8192)[0]  # 896 units > 256 co-resident slots
+    ir = str(G.build_mxfp6_gemm(tg))
+    assert "tile.tagged_poll" in ir and "atomic" not in ir and "tile.buffer_load_cp" in ir
+    assert [x.name for x in G.build_mxfp6_gemm(tg).params][-4:] == ["ws", "cnt", "sk_dp", "sk_sc"]
+    for mu in ("sk_drop", "sk_order", "sk_noreset"):
+        assert str(G.build_mxfp6_gemm(replace(tg, mutant=mu))) != ir
+
+
+def test_short_problem_ranking_and_native_tile():
+    """Routed problems (every config fused): select_candidates ranks by splitk.predict_us of each plan, fastest
+    first; select_config keeps the faster (by predict_us) of the work-group tile and the native tile; s = 1 units ship
+    static (SEL_DP_STATIC); a grid that fills the GPU never splits."""
+    c = LIB.select_candidates(16, 4096, 4096, 1, "ak", top=4)
+    assert [x[0] for x in c] == sorted(x[0] for x in c)
+    for t_, cfg, sp in c:
+        assert sp.splitk == "fused"
+        assert abs(t_ * 1e6 - SK._plan_us(sp, 16, 4096, 4096, 1)) < 1e-6
+        if sp.sk_split == 1:
+            assert sp.sk_static == SK.SEL_DP_STATIC
+    sel = SK.select_config(32, 32, 512, "ak", "e2m3", 128, 2048, 4096)
+    nat = SK.select(LIB.family_spec(32, 32, 512, "ak", "e2m3", k_target=4096, edge_tiles=True), 128, 2048, 4096)
+    assert SK._plan_us(sel, 128, 2048, 4096, 1) <= SK._plan_us(nat, 128, 2048, 4096, 1) + 1e-9
+    big = SK.select_config(128, 32, 512, "ak", "e2m3", 4, 7168, 2048, 256)
+    assert big.splitk == "fused" and big.sk_split == 1
+
+
+def test_magic_map_dp_units():
+    """sk_map="magic": data-parallel-only units only; the host packs magic_u31(N tiles) into sk_dp / sk_sc; the IR has
+    no runtime division left in the unit map (the grouped order's two are gone)."""
+    ok = lambda s: G.validate_spec(s)[0]  # noqa: E731
+    sx = _sk(sk_split=1, m_mask=True, sk_static=True)
+    mg = replace(sx, sk_map="magic")
+    assert ok(mg) and not ok(replace(mg, sk_static=False)) and not ok(replace(mg, sk_split=4))
+    assert not ok(replace(mg, sk_kargs="wide")) and not ok(replace(sx, sk_map="x"))
+    m, n, k = 5, 8192, 2048
+    ka = G.kernargs(mg, 1, 2, 3, 4, 5, m, n, k)
+    assert len(ka) == 128 and struct.unpack("<II", ka[-8:]) == G.magic_u31(G.n_tiles(mg, "B", n))
+    ir0, ir1 = str(G.build_mxfp6_gemm(sx)), str(G.build_mxfp6_gemm(mg))
+    assert ir1.count("arith.div") + ir1.count("arith.mod") < ir0.count("arith.div") + ir0.count("arith.mod")
+    assert G.kernel_name(mg) != G.kernel_name(sx)
+    for t in range(0, 70000, 13):
+        mm, sh = G.magic_u31(G.n_tiles(mg, "B", n))
+        assert ((2 * t * mm) >> 32) >> sh == t // G.n_tiles(mg, "B", n)
+
+
+@pytest.mark.parametrize("over", [dict(sk_split=1, sk_static=True), dict(sk_split=1, sk_static=True, sk_map="magic"),
+                                  dict(sk_split=4, sk_static=True, sk_release="wt"),
+                                  dict(sk_split=4, sk_static=True, sk_release="wt", sk_fix="tag"), dict(sk_split=2)])
+def test_unified_persistent_kernel(over):
+    """schedule persistent + splitk fused: one kernel whose grid (ngrid), batch, split and data-parallel count are
+    kernel arguments; ngrid CTAs walk nbatch x units; the grid is persistent_ngrid (<= co-resident slots); the
+    kernarg tail is ..., nbatch, ngrid, ws, cnt, sk_dp, sk_sc."""
+    import struct as _st
+
+    sp = replace(_sk(**over), schedule="persistent", m_mask=True)
+    if sp.sk_split > 1:
+        sp = SK.unit_spec(sp, 64 // sp.sk_split)
+    m, n, k, b = 5, 8192, 8192, 3
+    assert G.validate_spec(sp)[0] and G.runtime_problem_ok(sp, m, n, k, b)[0]
+    p = SK.plan(sp, m, n, k, b)
+    g = G.grid_for(sp, m, n, b)[0]
+    assert g[1:] == (1, 1) and g[0] == SK.persistent_ngrid(sp, m, n, k, b) <= 256 * SK.occupancy_wgs(sp)
+    assert g[0] <= b * p["units"]
+    ka = G.kernargs(sp, 1, 2, 3, 4, 5, m, n, k, b, ws=16, cnt=32)
+    nb, ng = _st.unpack_from("<ii", ka, 104)
+    assert (nb, ng) == (b, g[0])
+    names = [x.name for x in G.build_mxfp6_gemm(sp).params]
+    tail = ["ws", "cnt", "sk_dp", "sk_sc", "sk_trips", "sk_ue_m", "sk_ue_s", "sk_s_m", "sk_s_s"]
+    assert names[-11:] == ["nbatch", "ngrid"] + tail and G.descriptor(sp)["params"][-11:] == ["nbatch", "ngrid"] + tail
+    assert "scf.for" in str(G.build_mxfp6_gemm(sp))
+
+
+def test_unified_walk_covers_every_unit_once():
+    """Host model of the unified kernel's walk (kargs_tail's trip bound, each trip's live check, the XCD-chunked or
+    round-robin order): every unit of nbatch x U exactly once over the ngrid CTAs; the packed magic divisors divide
+    exactly."""
+    import struct as _st
+
+    sp = replace(_sk(sk_split=1), schedule="persistent", m_mask=True)
+    for m, n, k, b, s_ in ((5, 8192, 8192, 3, 1), (64, 4096, 8192, 1, 4), (33, 1408, 4096, 7, 2), (1, 640, 4096, 1, 3)):
+        u = replace(sp, sk_split=s_)
+        if not G.runtime_problem_ok(u, m, n, k, b)[0]:
+            continue
+        p = SK.plan(u, m, n, k, b)
+        units = b * p["units"]
+        for ng in sorted({SK.persistent_ngrid(u, m, n, k, b), 8, 24, 7, 1, max(1, units // 3)}):
+            ka = G.kernargs(u, 1, 2, 3, 4, 5, m, n, k, b, ws=16, cnt=16, sk_grid=ng)
+            trips, uem, ues, smm, sms = _st.unpack("<iIIII", ka[-20:])
+            even = units % 8 == 0 and ng % 8 == 0 and ng < units
+            C, g8 = units // 8, ng // 8
+            seen = []
+            for w in range(ng):
+                x, j = w % 8, w // 8
+                for it in range(trips):
+                    g = x * C + j + it * g8 if even else w + it * ng
+                    live = (j + it * g8 < C) if even else (g < units)
+                    if live:
+                        seen.append(g)
+            assert sorted(seen) == list(range(units)), (m, n, k, b, s_, ng)
+            for g in range(0, units, max(1, units // 50)):
+                assert ((2 * g * uem) >> 32) >> ues == g // p["units"]
+                assert ((2 * g * smm) >> 32) >> sms == g // p["s"]

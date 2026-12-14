@@ -638,7 +638,7 @@ def test_afill_full_output(runtime, data, var):
         spec = preset(name, **SHAPE, **over, elem_fmt=fmt)
         assert validate_spec(spec)[0], validate_spec(spec)
         for dname, (a, b, (ref, abs_sum)) in data[fmt].items():
-            outs = _run(runtime, spec, a, b, levers=PRESET_LEVERS[name])
+            outs = _run(runtime, spec, a, b, levers=PRESET_LEVERS.get(name))
             assert all(np.array_equal(outs[0], o) for o in outs[1:]), f"{var}/{fmt}/{dname}: launches differ"
             r = L.check_against_reference(outs[0], ref, abs_sum, exact=(dname == "int"))
             assert r["pass"], f"{var}/{fmt}/{dname}: {r}"
@@ -654,3 +654,71 @@ def test_afill_mutants_fail(runtime, data, over):
     a, b, (ref, abs_sum) = data["e2m3"]["gauss"]
     r = L.check_against_reference(_run(runtime, spec, a, b, launches=1, levers=PRESET_LEVERS[name])[0], ref, abs_sum)
     assert not r["pass"], f"{over}: the mutant passed"
+
+
+@pytest.mark.parametrize("var", ["mixed", "mixed-e3", "mixed-merge-epi"])
+def test_line_read_b128u_full_output(runtime, data, var):
+    """best_mixed with line_read b128u (unaligned ds_read_b128 + ds_read_b64 per line-ring fragment, inline asm tagged
+    by the ring: levers + trtag): bitwise int, Gaussian / uniform within tolerance, launches identical."""
+    from kernels.gfx950.mxfp6_gemm.gemm import PRESET_LEVERS, preset, validate_spec
+
+    over = {"line_read": "b128u"}
+    if var == "mixed-merge-epi":
+        over.update(epi_lds=True)
+    for fmt in (("e3m2",) if var == "mixed-e3" else ("e2m3",)):
+        spec = preset("best_mixed", **SHAPE, **over, elem_fmt=fmt)
+        assert validate_spec(spec)[0], validate_spec(spec)
+        for name, (a, b, (ref, abs_sum)) in data[fmt].items():
+            outs = _run(runtime, spec, a, b, levers=PRESET_LEVERS["best_mixed"] + ",trtag")
+            assert all(np.array_equal(outs[0], o) for o in outs[1:]), f"{var}/{fmt}/{name}: launches differ"
+            r = L.check_against_reference(outs[0], ref, abs_sum, exact=(name == "int"))
+            assert r["pass"], f"{var}/{fmt}/{name}: {r}"
+
+
+@pytest.mark.parametrize("over", [{"mutant": "k_order"}, {"probe": "l2m_lead4"}])
+def test_line_read_b128u_mutants_fail(runtime, data, over):
+    from kernels.gfx950.mxfp6_gemm.gemm import PRESET_LEVERS, preset, validate_spec
+
+    spec = preset("best_mixed", **SHAPE, line_read="b128u", **over)
+    assert validate_spec(spec)[0], validate_spec(spec)
+    a, b, (ref, abs_sum) = data["e2m3"]["gauss"]
+    r = L.check_against_reference(_run(runtime, spec, a, b, launches=1,
+                                       levers=PRESET_LEVERS["best_mixed"] + ",trtag")[0], ref, abs_sum)
+    assert not r["pass"], f"{over}: the mutant passed"
+
+
+#: canon_ring line3 with jit fragments (tile u reads its own lines; refills two tiles ahead after the acquire, no
+#: release barrier): with direct B, and with a 2-stage B ring
+L3J = {"bd": {"canon_ring": "line3", "frag_mode": "jit", "acq_slot": -1, "line_early": True, "b_direct": True,
+              "unroll": 4, "stages": 3},
+       "stage": {"canon_ring": "line3", "frag_mode": "jit", "acq_slot": -1, "line_early": True, "unroll": 4,
+                 "stages": 2},
+       "bd-late": {"canon_ring": "line3", "frag_mode": "jit", "acq_slot": -1, "b_direct": True, "unroll": 4,
+                   "stages": 3}}
+
+
+@pytest.mark.parametrize("var", list(L3J))
+def test_line3_jit_full_output(runtime, data, var):
+    from kernels.gfx950.mxfp6_gemm.gemm import PRESET_LEVERS, preset, validate_spec
+
+    for fmt in ("e2m3", "e3m2"):
+        spec = preset("best_mixed", **SHAPE, **L3J[var], elem_fmt=fmt)
+        assert validate_spec(spec)[0], validate_spec(spec)
+        for name, (a, b, (ref, abs_sum)) in data[fmt].items():
+            outs = _run(runtime, spec, a, b, levers=PRESET_LEVERS["best_mixed"] + ",bankocc")
+            assert all(np.array_equal(outs[0], o) for o in outs[1:]), f"{var}/{fmt}/{name}: launches differ"
+            r = L.check_against_reference(outs[0], ref, abs_sum, exact=(name == "int"))
+            assert r["pass"], f"{var}/{fmt}/{name}: {r}"
+
+
+@pytest.mark.parametrize("over", [{"mutant": "l3j_lead"}, {"mutant": "k_order"}, {"mutant": "drop_kstep"}])
+@pytest.mark.parametrize("var", ["bd", "stage"])
+def test_line3_jit_mutants_fail(runtime, data, var, over):
+    from kernels.gfx950.mxfp6_gemm.gemm import PRESET_LEVERS, preset, validate_spec
+
+    spec = preset("best_mixed", **SHAPE, **L3J[var], **over)
+    assert validate_spec(spec)[0], validate_spec(spec)
+    a, b, (ref, abs_sum) = data["e2m3"]["gauss"]
+    r = L.check_against_reference(_run(runtime, spec, a, b, launches=1,
+                                       levers=PRESET_LEVERS["best_mixed"] + ",bankocc")[0], ref, abs_sum)
+    assert not r["pass"], f"{var} {over}: the mutant passed"

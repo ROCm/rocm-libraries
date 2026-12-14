@@ -393,7 +393,7 @@ def pack_operand_grid(rows: int, k: int, wg_rows: int = 128, wg_tiles: int = 4) 
 
 def build_pack_operand(rows: int, k: int, *, wg_rows: int = 128, wg_tiles: int = 4, c1_wide: bool = False,
                        order: str = "xcd", nt_load: bool = False, nt_store: bool = False, block_rows: int = 256,
-                       scales: bool = True, mutant: str = "none") -> KernelDef:
+                       scales: bool = True, mutant: str = "none", layout_out: str = "c0c1") -> KernelDef:
     """One-launch operand pack: canonical codes (dense 6-bit rows) + raw E8M0 scales -> the c0c1 image
     (``layout.pack_operand_c0c1``, ``block_rows`` = GEMM tile rows) + ``layout.pack_scales_tile`` (16x16x128).
 
@@ -406,7 +406,9 @@ def build_pack_operand(rows: int, k: int, *, wg_rows: int = 128, wg_tiles: int =
     every lane writes its c0c1 slot (16-byte c0 store, 8-byte c1 store, or with ``c1_wide`` 16-byte c1 stores of slot
     pairs) and the tile-layout scale dwords. A wave's stores cover one contiguous 1 KiB (c0) / 512 B (c1) run.
     ``order``: work-group walk ("k": K tiles fastest, "row": row blocks fastest, "xcd": "k" with each XCD on one
-    contiguous eighth). ``nt_load`` / ``nt_store``: streaming (nt) cache hints. ``mutant`` (tests only): "kg" swaps
+    contiguous eighth). ``layout_out`` (record8): "c0c1" | "c0c1p" (paired planes) | "c0c1p48" (the hipBLASLt in-tile
+    order) -- ``layout.pack_operand(op, layout_out, block_rows)``; the paired layouts store each slot's 24 bytes as one
+    16-byte + one 8-byte store (c0c1p) or three 8-byte stores (c0c1p48). ``nt_load`` / ``nt_store``: streaming (nt) cache hints. ``mutant`` (tests only): "kg" swaps
     two 32-K groups, "scale" picks the wrong scale byte. Defaults = the measured best on MI355X for pack + GEMM
     (128 rows x 4 tiles, XCD walk, plain stores: the packed operand stays in the MALL for the GEMM that reads it next,
     +0.6-3.7 % end to end; ``nt_store=True`` is the faster pack alone, 96 % of the best device-copy bandwidth).
@@ -414,6 +416,8 @@ def build_pack_operand(rows: int, k: int, *, wg_rows: int = 128, wg_tiles: int =
     R, WR, T = block_rows, wg_rows, wg_tiles
     if order not in PACK_ORDERS or mutant not in PACK_MUTANTS:
         raise ValueError(f"order must be one of {PACK_ORDERS}, mutant one of {PACK_MUTANTS}")
+    if layout_out not in ("c0c1", "c0c1p", "c0c1p48") or (layout_out != "c0c1" and (c1_wide or R % 32)):
+        raise ValueError("layout_out: c0c1 | c0c1p | c0c1p48 (paired: no c1_wide, block_rows a multiple of 32)")
     if R % 16 or rows % R or k % 128 or rows % 128:
         raise ValueError("rows must be a multiple of block_rows (multiple of 16) and of 128, K of 128")
     if WR % 64 or R % WR or T not in (1, 2, 4, 8) or (k // 128) % T or (WR * T) % 128:
@@ -424,7 +428,8 @@ def build_pack_operand(rows: int, k: int, *, wg_rows: int = 128, wg_tiles: int =
     n_wg = ng * nrb
     row_dw, nbd = k * 3 // 16, k // 128  # dwords per canonical code row / per raw scale row
     PW = (T * 96 + 16) // 4  # LDS row pitch (dwords)
-    sfx = (f"_w{WR}t{T}_{order}" + ("_c1w" if c1_wide else "") + ("_ntl" if nt_load else "")
+    sfx = (f"_w{WR}t{T}_{order}" + ("" if layout_out == "c0c1" else f"_{layout_out}")
+           + ("_c1w" if c1_wide else "") + ("_ntl" if nt_load else "")
            + ("_nts" if nt_store else "") + ("" if scales else "_nosc") + ("" if mutant == "none" else f"_mut{mutant}"))
     b = IRBuilder(f"rocke_mxfp6_pack_op_{rows}x{k}_r{R}{sfx}")
     b.kernel.attrs["max_workgroup_size"] = THREADS
@@ -480,6 +485,26 @@ def build_pack_operand(rows: int, k: int, *, wg_rows: int = 128, wg_tiles: int =
         q = [b.smem_load_vN(smem, b.add(li, c(2 * e)), dtype=I32, n=2) for e in range(2 if c1_wide else 3)]
         base = block_dw(sl)
         ob = b.add(o_base, o)
+        if layout_out != "c0c1":  # record8: slot ob = 64 rb + l of the row block -> pair j = rb / 2, half rb % 2
+            rb, l_ = _udiv(b, ob, 64), _umod(b, ob, 64)
+            jj, par = _udiv(b, rb, 2), _umod(b, rb, 2)
+            pb = b.add(base, b.mul(jj, c(768)))  # the pair's 3 KiB
+            if layout_out == "c0c1p48":  # lane l's 48 bytes at 48 l, this half's 24 at + 24 par
+                o48 = b.add(pb, b.add(b.mul(l_, c(12)), b.mul(par, c(6))))
+                for e in range(3):
+                    b.global_store_vN(cdst, b.add(o48, c(2 * e)), q[e], 2, temporal_hint=_hint(nt_store))
+                return
+            # c0c1p planes (16 B per lane each): half 0 = plane 0 + the low 8 B of plane 1; half 1 = the high 8 B of
+            # plane 1 + plane 2
+            one = b.cmp_eq(par, c(1))
+            w = [b.vec_extract(q[e], h) for e in range(3) for h in range(2)]
+            v16 = b.vec_pack([b.select(one, w[2 + i], w[i]) for i in range(4)], I32)
+            v8 = b.vec_pack([b.select(one, w[i], w[4 + i]) for i in range(2)], I32)
+            b.global_store_vN(cdst, b.add(pb, b.add(b.mul(l_, c(4)), b.mul(par, c(512)))), v16, 4,
+                              temporal_hint=_hint(nt_store))
+            b.global_store_vN(cdst, b.add(pb, b.add(c(256), b.add(b.mul(l_, c(4)), b.mul(par, c(2))))), v8, 2,
+                              temporal_hint=_hint(nt_store))
+            return
         c0 = b.vec_pack([b.vec_extract(q[0], 0), b.vec_extract(q[0], 1), b.vec_extract(q[1], 0),
                          b.vec_extract(q[1], 1)], I32)
         b.global_store_vN(cdst, b.add(base, b.mul(ob, c(4))), c0, 4, temporal_hint=_hint(nt_store))

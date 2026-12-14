@@ -229,7 +229,7 @@ def _compile_rust(kernel, out: Path) -> dict:
                            env={**os.environ, "ROCKE_DIRECT_LEVERS": levers})
         hs = Path(td) / f"{out.stem}.hsaco"
         if r.returncode != 0 or not hs.exists():
-            raise RuntimeError(f"direct compiler failed: {(r.stderr or r.stdout)[-1500:]}")
+            raise RuntimeError(f"direct compiler failed: {((r.stdout or '') + (r.stderr or ''))[-1500:]}")
         out.write_bytes(hs.read_bytes())
     return {"compiler": "rust", "rust_levers": levers, "rust_tool": tool, "rust_levers_checked": checked,
             "rust_tool_sha256": hashlib.sha256(Path(tool).read_bytes()).hexdigest(),

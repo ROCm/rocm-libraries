@@ -145,3 +145,71 @@ def test_grouped_spec(fam):
     assert G.runtime_problem_ok(pre, 128 * 1156, 4096, 7168, 1)[0]
     _, pad = LG.base_spec("256x32x256", fam, "e2m3", 7168, "grouped", {}, n=4096, max_tokens=16)
     assert not pad.group_table and pad.tile_n == 512
+
+
+@pytest.mark.parametrize("fam", ["ak", "am"])
+def test_grouped_k_tail(fam, tmp_path):
+    """gpt-oss experts (K = 2880, not a multiple of 128): grouped_spec takes dispatch's SB-5 path (``k_tail``, the
+    base K rounded up to 128) and libgroup pads B and both scale images to whole 128-K tiles (``layout.pad_k``)
+    while A's codes stay as produced."""
+    from builders.gfx950.mxfp6_gemm import libbench as LB
+    from kernels.gfx950.mxfp6_gemm import library as LIB
+
+    for mt, (t0, t1) in ((32, (256, 32)), (512, (256, 128))):
+        s = LIB.grouped_spec(t0, t1, 256, fam, "e2m3", 2880, mt, k_target=2880)
+        assert s.k_tail and s.group_table and s.k % 128 == 0 and G.validate_spec(s)[0]
+        assert G.runtime_problem_ok(s, s.tile_m * 4, 2880, 2880, 1)[0]
+    with pytest.raises(ValueError):
+        LIB.grouped_spec(256, 32, 256, fam, "e2m3", 2880, 32, k_target=2880 + 16)
+    ms = [5, 0, 31, 32]
+    sg, sp = LG.base_spec("256x32x256", fam, "e2m3", 2880, "grouped", {}, n=512, max_tokens=32)
+    assert sg.k_tail and sp.k_tail and not sp.group_table
+    gd = LG.GroupData(LB.Data(tmp_path, 42, 1), L, G, sg, sp, ms, 512, 2880, "int", 2)
+    b = gd.src[0][1]
+    lb = G.operand_layout_of(sg, "B")
+    for spec, grouped in ((sg, True), (sp, False)):
+        im = gd.images(L, G, spec, grouped)
+        assert im["stride_b"] == L.pack_operand(L.pad_k(b), lb, spec.tile_n).nbytes
+        with pytest.raises(ValueError):  # the pre-tiled image exists for whole 128-K tiles only
+            L.pack_operand(b, lb, spec.tile_n)
+        a = gd.a_grp if grouped else gd.a_pad[0]
+        sla = G.scale_layout_of(spec, "A")
+        n_sa = L.pack_scales_for(L.pad_k(a).scales, spec.atom, sla).nbytes
+        assert im["sa"].nbytes == n_sa * (1 if grouped else len(ms))
+
+
+def test_b_wmajor_layout():
+    """``b_wmajor`` (MoE lane): the slices partition one K-tile B image exactly (direct B: a wave column's c0 + c1
+    rows; DTL: a wave's even chunk range); ``layout.wmajor_image`` is the byte permutation the kernel reads (slice s
+    of K tile t at (s KT + t) S); the IR differs only under the knob; ``bwm_rot`` is legal only with it."""
+    from kernels.gfx950.mxfp6_gemm import library as LIB
+    from rocke.core.ir_serialize import serialize
+
+    rng = np.random.default_rng(0)
+    for a, b_, fam in ((64, 64, "ak"), (128, 32, "ak"), (64, 64, "am")):
+        s = replace(LIB.dispatch(a, b_, 256, fam, "e2m3", b_, 4096, 64, k_target=8192), b_wmajor=True)
+        assert G.validate_spec(s)[0] and G.validate_spec(replace(s, mutant="bwm_rot"))[0]
+        assert not G.validate_spec(replace(s, b_wmajor=False, mutant="bwm_rot"))[0]
+        sl = G.wmajor_slices(s)
+        tb = s.tile_n * L.ROW_BYTES
+        cover = np.zeros(tb, np.int32)
+        for runs in sl:
+            for o, n in runs:
+                cover[o:o + n] += 1
+        assert (cover == 1).all() and len({sum(n for _, n in r) for r in sl}) == 1
+        S = sum(n for _, n in sl[0])
+        blocks, kt = 3, 5
+        img = rng.integers(0, 256, blocks * kt * tb, dtype=np.uint8)
+        wm = L.wmajor_image(img, s.tile_n, kt, sl)
+        t = img.reshape(blocks, kt, tb)
+        for blk in range(blocks):
+            for si, runs in enumerate(sl):
+                for k in range(kt):
+                    o0 = blk * kt * tb + (si * kt + k) * S
+                    assert (wm[o0:o0 + S] == np.concatenate([t[blk, k, o:o + n] for o, n in runs])).all()
+        assert serialize(G.build_mxfp6_gemm(s)) != serialize(G.build_mxfp6_gemm(replace(s, b_wmajor=False)))
+    s = LIB.dispatch(64, 64, 256, "ak", "e2m3", 64, 4096, 64, k_target=8192)
+    assert not G.validate_spec(replace(s, b_wmajor=True, k_rot=1))[0]
+    # libgroup: an arm with another B layout gets its own B image (not the grouped arm's shared one)
+    assert LG.Bufs._bkey(G, s) != LG.Bufs._bkey(G, replace(s, b_wmajor=True))
+    assert LG.Bufs._bkey(G, s) == LG.Bufs._bkey(G, replace(s, group_m=8, cta_order="linear"))

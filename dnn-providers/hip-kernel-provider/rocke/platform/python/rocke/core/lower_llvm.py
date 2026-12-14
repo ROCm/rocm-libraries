@@ -743,6 +743,9 @@ _INTRINSIC_DECLS: Dict[str, str] = {
     # so a single call covers BOTH register exchanges.
     # Not overloaded, so the name needs no suffix, but the two flags are
     # immarg like every other permlane* flag pair.
+    # gfx950 ``v_permlane16_swap_b32``: swaps the odd 16-lane rows of the first operand with the even rows of the
+    # second (one VALU op, both results returned as a struct).
+    "amdgcn.permlane16.swap": ("declare { i32, i32 } @llvm.amdgcn.permlane16.swap(i32, i32, i1 immarg, i1 immarg)"),
     "amdgcn.permlane32.swap": (
         "declare { i32, i32 } @llvm.amdgcn.permlane32.swap("
         "i32, i32, i1 immarg, i1 immarg)"
@@ -5222,6 +5225,19 @@ class _Lowerer:
         self._current().emit(f"  {r0.name} = extractvalue {{ i32, i32 }} {tmp}, 0")
         self._current().emit(f"  {r1.name} = extractvalue {{ i32, i32 }} {tmp}, 1")
 
+    def _op_tile_permlane16_swap(self, op: Op) -> None:
+        """``v_permlane16_swap_b32``: the odd 16-lane rows of ``a`` swap with the even rows of ``b`` (gfx950)."""
+        a, b = op.operands
+        self._need("amdgcn.permlane16.swap")
+        tmp = self._fresh("p16.tmp")
+        self._current().emit(
+            f"  {tmp} = call {{ i32, i32 }} @llvm.amdgcn.permlane16.swap("
+            f"i32 {self._operand(a)}, i32 {self._operand(b)}, i1 false, i1 false)"
+        )
+        r0, r1 = op.results
+        self._current().emit(f"  {r0.name} = extractvalue {{ i32, i32 }} {tmp}, 0")
+        self._current().emit(f"  {r1.name} = extractvalue {{ i32, i32 }} {tmp}, 1")
+
     def _op_tile_perm_b32(self, op: Op) -> None:
         """``v_perm_b32`` — in-lane byte select across two VGPRs (pure VALU)."""
         src0, src1, sel = op.operands
@@ -5366,7 +5382,13 @@ class _Lowerer:
         # attr is accepted at the IR level (forward-compat) but is NOT
         # rendered as a flag here.
         flag_str = (" " + " ".join(flags)) if flags else ""
-        arglist = ", ".join(self._operand_with_type(v) for v in op.operands)
+        # A buffer descriptor (tile.buffer_rsrc) is an LLVM ``ptr addrspace(8)``, not its printed <4 x i32>: pass it
+        # as such so an SMEM ``s_buffer_load`` template can take the descriptor in an SGPR quad.
+        arglist = ", ".join(
+            (f"ptr addrspace(8) {self._operand(v)}" if getattr(getattr(v, "op", None), "name", "") == "tile.buffer_rsrc"
+             else self._operand_with_type(v))
+            for v in op.operands
+        )
         asm_expr = f'asm{flag_str} "{template}", "{constraints}"({arglist})'
         if len(op.results) > 1:
             # Multi-output asm: LLVM returns a literal struct; unpack each

@@ -98,6 +98,24 @@ VARIANTS = {
     "line2m-bdir-256x256": ((256, 256, 256), {"b_direct": True, "ring": "line2m"}),
     "line2m-bdir3-256x256": ((256, 256, 256), {"b_direct": True, "ring": "line2m", "b_depth": 3}),
     "line2m-merge-256x256": ((256, 256, 256), {"line_merge": True}),
+    "line2m-b128u-256x256": ((256, 256, 256), {"line_read": "b128u"}),
+    # line3 ring + jit fragments (tile u reads its own lines, no release barrier), direct B: 384 A rows, persistent
+    "line3jit-192x384-bd": ((192, 384, 256), {"ring": "stage", "waves": (2, 2), "b_direct": True, "canon_ring": "line3",
+                                              "frag_mode": "jit", "acq_slot": -1, "line_early": True, "stages": 3,
+                                              "unroll": 4, "schedule": "persistent"}),
+    # line_pad: 192 / 320 A rows in a line ring with the 256 / 384-row geometry (DMA lanes past the rows clamp)
+    "line3jit-pad-384x192-bd": ((384, 192, 256), {"ring": "stage", "waves": (1, 4), "b_direct": True,
+                                                  "canon_ring": "line3", "frag_mode": "jit", "acq_slot": -1,
+                                                  "line_early": True, "line_pad": True, "stages": 3, "unroll": 4,
+                                                  "schedule": "persistent"}),
+    "line3jit-pad-256x320-bd": ((256, 320, 256), {"ring": "stage", "waves": (2, 2), "b_direct": True,
+                                                  "canon_ring": "line3", "frag_mode": "jit", "acq_slot": -1,
+                                                  "line_early": True, "line_pad": True, "stages": 3, "unroll": 4}),
+    "line3jit-256x256-bd": ((256, 256, 256), {"ring": "stage", "waves": (2, 2), "b_direct": True, "canon_ring": "line3",
+                                              "frag_mode": "jit", "acq_slot": -1, "line_early": True, "stages": 3,
+                                              "unroll": 4}),
+    "line2m-b128u-256x256-pers": ((256, 256, 256), {"line_read": "b128u", "schedule": "persistent", "read_every": 3}),
+    "line2m-b128u-64x384": ((64, 384, 256), {"line_read": "b128u"}),
     # canonical A, its c0c1 stage image built by the DMAs (a_fill): dp and persistent + edge (library specs)
     "afill-256x256": ((256, 256, 256), {"ring": "stage", "a_fill": "c0c1"}),
     "afill-128x128-pers": ((128, 128, 256), {"ring": "stage", "a_fill": "c0c1", "schedule": "persistent"}),
@@ -282,7 +300,8 @@ def test_family_full_output(runtime, case, fam, fmt):
 @pytest.mark.parametrize("fam", ["ak", "am"])
 def test_variant_full_output(runtime, var, fam):
     cfg, over = VARIANTS[var]
-    if (var.startswith("line2m") or var.startswith("b128b64") or var.startswith("adir")) and fam != "ak":
+    if (var.startswith("line2m") or var.startswith("b128b64") or var.startswith("adir") or var.startswith("afill")
+            or var.startswith("line3")) and fam != "ak":
         pytest.skip("the line rings hold K-contiguous (canonical) activations")
     spec = LB.family_spec(*cfg, fam, "e2m3", **over)
     kern = _Kernel(runtime, spec)
@@ -682,7 +701,7 @@ def test_k_tail_full_output(runtime, cfg, fam):
         kern.close()
 
 
-def _launch_images(runtime, kern, spec, imgs, m, n, k):
+def _launch_images(runtime, kern, spec, imgs, m, n, k, lda=0):
     """One launch of ``kern`` on prebuilt device images (one entry); C NaN-filled first."""
     def put(x):
         x = np.ascontiguousarray(x).view(np.uint8).reshape(-1)
@@ -695,9 +714,443 @@ def _launch_images(runtime, kern, spec, imgs, m, n, k):
     c = runtime.alloc(out.nbytes)
     runtime.memset(c, 0xFF, out.nbytes)
     grid, block = G.grid_for(spec, m, n, 1)
-    runtime.launch(kern.fn, grid, block, G.runtime_kargs(spec, (*ptrs, c), m, n, k, 1))
+    runtime.launch(kern.fn, grid, block, G.runtime_kargs(spec, (*ptrs, c), m, n, k, 1, lda=lda))
     runtime.wait_stream(0)
     runtime.memcpy_d2h((ctypes.c_ubyte * out.nbytes).from_buffer(out), c, out.nbytes)
     for p in ptrs + [c]:
         runtime.free(p)
     return out
+
+
+@pytest.mark.parametrize("cfg", [(256, 256, 256), (128, 128, 256), (288, 256, 256)])
+@pytest.mark.parametrize("fam", ["ak", "am"])
+def test_short_k_full_output(runtime, cfg, fam):
+    """K below the library's loop minimum (dsv3 kv_b prefill: K = 512): dispatch builds a k_tail kernel, the host
+    launches it with K' = launch_k(spec, K), B and both scale images zero-padded to K', A as produced with its own
+    row stride; every output element against the fp64 reference of K."""
+    for k in (512, 256, 96):
+        m, n = 2 * 256 + 32, 3 * 256 + 16
+        spec = LB.dispatch(*cfg, fam, "e2m3", m, n, 1, k_target=k)
+        kl = LB.launch_k(spec, k)
+        assert spec.k_tail and kl >= k and G.runtime_problem_ok(spec, m, n, kl, 1)[0], (cfg, fam, k, kl)
+        kern = _Kernel(runtime, spec)
+        try:
+            for dist, exact in ((L.DIST_INT, True), (L.DIST_GAUSS, False)):
+                a = L.generate(m, k, dist, seed=5, tag=1, fmt="e2m3")
+                bo = L.generate(n, k, dist, seed=5, tag=2, fmt="e2m3")
+                ap, bp = L.pad_k(a, kl), L.pad_k(bo, kl)
+                la = G.operand_layout_of(spec, "A")
+                a_img = L.mcontig_codes(a).reshape(-1) if la == "mcontig" else L.pack_operand(a, la, spec.tile_m)
+                b_img = L.pack_operand(bp, G.operand_layout_of(spec, "B"), spec.tile_n)
+                sa = L.pack_scales_for(ap.scales, spec.atom, G.scale_layout_of(spec, "A")).view(np.uint8)
+                sb = L.pack_scales_for(bp.scales, spec.atom, G.scale_layout_of(spec, "B")).view(np.uint8)
+                lda = 0 if la == "mcontig" else k * 6 // 8
+                out = _launch_images(runtime, kern, spec, (a_img, b_img, sa, sb), m, n, kl, lda=lda)
+                ref, s_abs = L.reference_f64(a, bo)
+                r = L.check_against_reference(out, ref, s_abs, exact=exact)
+                assert r["pass"], (cfg, fam, k, kl, dist, r)
+        finally:
+            kern.close()
+
+
+@pytest.mark.parametrize("mutant", ["rt_rem", "rt_skiptail"])
+@pytest.mark.parametrize("cfg", [((128, 128, 256), {}), ((256, 256, 256), {}), ((256, 256, 256), {"ring": "line2m", "k_target": 8192})])
+@pytest.mark.parametrize("fam", ["ak", "am"])
+def test_rt_tail_switch_any_k_and_tail_mutants(runtime, cfg, fam, mutant):
+    """rt_tail switch (the K-generic form: every K >= the reference K, one static tail branch per residue): every
+    residue r of the loop body runs correct, and the tail must-fails (the branch of the next residue, the tail tiles
+    skipped) fail on a non-zero residue."""
+    tile, over = cfg
+    if over.get("ring") == "line2m" and fam != "ak":
+        pytest.skip("the line rings hold K-contiguous (canonical) activations")
+    spec = LB.family_spec(*tile, fam, "e2m3", rt_tail="switch", **{"k_target": 2048, **over})
+    U = G.loop_plan(spec)[0]
+    kern = _Kernel(runtime, spec)
+    try:
+        m, n = 2 * spec.tile_m, 2 * spec.tile_n
+        for r in sorted({0, 1, U - 1}):
+            _check_all(kern, spec, m, n, spec.k + 128 * (U + r), "e2m3", nb=1)
+    finally:
+        kern.close()
+    bad = replace(spec, mutant=mutant)
+    kern = _Kernel(runtime, bad)
+    try:
+        m, n = 2 * spec.tile_m, 2 * spec.tile_n
+        k = spec.k + 128 * (U + max(1, U - 1))
+        a, b = _entries(m, n, k, L.DIST_GAUSS, "e2m3", 1)[0]
+        out = kern.run([(a, b)])[0][0]
+        ref, s_abs = L.reference_f64(a, b)
+        assert not L.check_against_reference(out, ref, s_abs)["pass"], (tile, fam, mutant)
+    finally:
+        kern.close()
+
+
+@pytest.mark.parametrize("cfg", [((128, 128, 256), {}), ((128, 128, 256), {"stages": 3, "unroll": 2}),
+                                 ((256, 256, 256), {"ring": "line2m", "k_target": 8192})])
+@pytest.mark.parametrize("fam", ["ak", "am"])
+def test_rt_tail_loop_any_k_and_tail_mutants(runtime, cfg, fam):
+    """rt_tail loop (main loop, U0-tile remainder loop, one residue tail branch, one epilogue): K = k + 128 i runs
+    correct for residues with and without remainder-loop iterations; the must-fails (the next residue's branch,
+    the tail tiles skipped, the remainder loop skipped) fail."""
+    tile, over = cfg
+    if over.get("ring") == "line2m" and fam != "ak":
+        pytest.skip("the line rings hold K-contiguous (canonical) activations")
+    spec = LB.family_spec(*tile, fam, "e2m3", rt_tail="loop", **{"k_target": 2048, **over})
+    U, u0 = G.loop_plan(spec)[0], G.rt_unit(spec)
+    kern = _Kernel(runtime, spec)
+    m, n = 2 * spec.tile_m, 2 * spec.tile_n
+    kq = G.rt_kquant(spec)  # line rings: K in whole line periods
+    rs = sorted({kq * x for x in (0, 1, u0 // kq - 1, u0 // kq, u0 // kq + 1, U // kq - 1, U // kq + 1)}
+                & set(range(0, 2 * U, kq)))
+    try:
+        for r in rs:
+            _check_all(kern, spec, m, n, spec.k + 128 * r, "e2m3", nb=1)
+    finally:
+        kern.close()
+    muts = ["rt_rem", "rt_skiptail"] + (["rt_noloop"] if u0 < U else [])
+    for mutant in muts:
+        bad = replace(spec, mutant=mutant)
+        assert G.validate_spec(bad)[0], (mutant, G.validate_spec(bad))
+        kern = _Kernel(runtime, bad)
+        try:
+            r = u0 + kq if mutant == "rt_noloop" else max(kq, u0 - kq)
+            a, b = _entries(m, n, spec.k + 128 * r, L.DIST_GAUSS, "e2m3", 1)[0]
+            out = kern.run([(a, b)])[0][0]
+            ref, s_abs = L.reference_f64(a, b)
+            assert not L.check_against_reference(out, ref, s_abs)["pass"], (tile, fam, mutant)
+        finally:
+            kern.close()
+
+
+def _contract_ks(spec):
+    """The runtime-contract K sweep of a code object: tiny K, K tails 32 / 64 / 96, every loop region (static part
+    only, main loop, remainder loop, each residue class mod U0), the reference and a large K."""
+    U, H, Lp, T = G.loop_plan(spec)
+    u0, tmin = G.rt_unit(spec), G.rt_min_tiles(spec)
+    base = [32, 96, 128 * tmin - 32, 128 * tmin, 128 * tmin + 32]
+    for r in sorted({1, u0 - 1, u0, u0 + 1, U - 1, U, U + 1, 2 * U + u0 + 1}):
+        base += [128 * (tmin + r) - 96, 128 * (tmin + r)]
+    base += [spec.k, spec.k + 64, 8192, 8192 + 96]
+    return sorted({k for k in base if k >= 32})
+
+
+def _run_contract(runtime, kern, spec, m, n, k, dist, seed=5):
+    a = L.generate(m, k, dist, seed=seed, tag=1, fmt=spec.elem_fmt)
+    bo = L.generate(n, k, dist, seed=seed, tag=2, fmt=spec.elem_fmt)
+    a_img, b_img, sa, sb, lda = LB.runtime_images(spec, a, bo)
+    out = _launch_images(runtime, kern, spec, (a_img, b_img, sa, sb), m, n, k, lda=lda)
+    return out, a, bo
+
+
+@pytest.mark.parametrize("cfg", [(256, 256, 256, "ak"), (64, 64, 256, "ak"), (128, 128, 256, "am")])
+def test_runtime_contract_k_sweep(runtime, cfg):
+    """Runtime contract item 1: one code object (LB.runtime_spec) runs every K multiple of 32 -- tails 32 / 64 / 96,
+    K below the reference (the main loop 0 .. L times), each residue mod the remainder unit -- with edge M / N; every
+    output element against the fp64 reference (int exact, Gaussian tolerance); then the tail must-fails fail."""
+    spec = LB.runtime_spec(*cfg)
+    m, n = 2 * spec.tile_m + 16, spec.tile_n + 32
+    kern = _Kernel(runtime, spec)
+    try:
+        for k in _contract_ks(spec):
+            assert G.runtime_problem_ok(spec, m, n, k, 1)[0], (cfg, k)
+            for dist, exact in ((L.DIST_INT, True), (L.DIST_GAUSS, False)):
+                out, a, bo = _run_contract(runtime, kern, spec, m, n, k, dist)
+                ref, s_abs = L.reference_f64(a, bo)
+                r = L.check_against_reference(out, ref, s_abs, exact=exact)
+                assert r["pass"], (cfg, k, dist, r)
+    finally:
+        kern.close()
+    U, u0, tmin = G.loop_plan(spec)[0], G.rt_unit(spec), G.rt_min_tiles(spec)
+    kq = G.rt_kquant(spec)
+    for mutant in ["rt_rem", "rt_skiptail"] + (["rt_noloop"] if u0 < U else []):
+        bad = replace(spec, mutant=mutant)
+        assert G.validate_spec(bad)[0], (mutant, G.validate_spec(bad))
+        kern = _Kernel(runtime, bad)
+        try:
+            r_ = u0 + kq if mutant == "rt_noloop" else max(kq, u0 - kq)
+            out, a, bo = _run_contract(runtime, kern, bad, m, n, 128 * (tmin + U + r_), L.DIST_GAUSS)
+            ref, s_abs = L.reference_f64(a, bo)
+            assert not L.check_against_reference(out, ref, s_abs)["pass"], (cfg, mutant)
+        finally:
+            kern.close()
+
+
+_EPI_MODES = {
+    "plain": {},
+    "alpha": {"alpha": 0.375},
+    "beta": {"beta": 0.75, "_c": True},
+    "beta_alias": {"beta": -1.25, "alpha": 2.0, "_c": True, "_alias": True},
+    "bias_f32": {"_bias": "f32"},
+    "bias_bf16": {"_bias": "bf16"},
+    "bias_rows": {"_bias": "f32", "bias_rows": True},
+    "alphavec": {"_avec": True, "alpha": 0.5},
+    "relu": {"act": "relu", "_bias": "f32", "beta": 0.5, "_c": True},
+    "gelu": {"act": "gelu", "_bias": "bf16", "alpha": 0.25},
+    "sigmoid": {"act": "sigmoid", "alpha": 0.125},
+    "silu": {"act": "silu", "_bias": "f32", "alpha": 0.25, "beta": 0.5, "_c": True},
+    "clamp": {"act": "clamp", "act0": -2.0, "act1": 3.0, "alpha": 0.25},
+}
+
+
+def _epi_ref(y, mode, cf, bias, avec):
+    """f64 hipBLASLt epilogue of the f64 product ``y`` (rows m, cols n)."""
+    rows = mode.get("bias_rows", False)
+    av = 1.0 if avec is None else (avec[:, None] if rows else avec[None, :])
+    y = mode.get("alpha", 1.0) * y * av
+    if cf is not None:
+        y = y + mode.get("beta", 0.0) * cf
+    if bias is not None:
+        y = y + (bias[:, None] if rows else bias[None, :])
+    act = mode.get("act", "none")
+    sig = lambda x: 1.0 / (1.0 + np.exp(-x))  # noqa: E731
+    if act == "relu":
+        y = np.maximum(y, 0.0)
+    elif act == "gelu":
+        y = 0.5 * y * (1.0 + np.tanh(0.7978845608028654 * y * (1.0 + 0.044715 * y * y)))
+    elif act == "sigmoid":
+        y = sig(y)
+    elif act == "silu":
+        y = y * sig(y)
+    elif act == "clamp":
+        y = np.maximum(mode["act0"], np.minimum(y, mode["act1"]))
+    return y
+
+
+def _run_epi(runtime, kern, spec, m, n, k, dist, mode, seed=9):
+    """One launch with the runtime epilogue ``mode``; returns (out bits, f64 reference, tolerance scale)."""
+    rng = np.random.default_rng(seed)
+    a = L.generate(m, k, dist, seed=seed, tag=1, fmt=spec.elem_fmt)
+    bo = L.generate(n, k, dist, seed=seed, tag=2, fmt=spec.elem_fmt)
+    a_img, b_img, sa, sb, lda = LB.runtime_images(spec, a, bo)
+    rows = mode.get("bias_rows", False)
+    cvals = L.f32_to_bf16_bits(rng.normal(0, 4, (m, n)).astype(np.float32)) if mode.get("_c") else None
+    bias = avec = None
+    nb_ = m if rows else n
+    if mode.get("_bias"):
+        bias = rng.normal(0, 8, nb_).astype(np.float32)
+        if mode["_bias"] == "bf16":
+            bias = L.bf16_bits_to_f32(L.f32_to_bf16_bits(bias))
+    if mode.get("_avec"):
+        avec = rng.uniform(0.25, 2.0, nb_).astype(np.float32)
+
+    def put(x):
+        x = np.ascontiguousarray(x).view(np.uint8).reshape(-1)
+        p = runtime.alloc(max(x.nbytes, 4))
+        runtime.memcpy_h2d(p, (ctypes.c_ubyte * x.nbytes).from_buffer(x), x.nbytes)
+        return p
+
+    ptrs = [put(x) for x in (a_img, b_img, sa, sb)]
+    out = np.empty((m, n), np.uint16)
+    if mode.get("_alias"):
+        c = put(cvals)
+        cin = c
+    else:
+        c = runtime.alloc(out.nbytes)
+        runtime.memset(c, 0xFF, out.nbytes)
+        cin = put(cvals) if cvals is not None else 0
+    extra = []
+    bptr = 0
+    if bias is not None:
+        bptr = put(L.f32_to_bf16_bits(bias) if mode["_bias"] == "bf16" else bias)
+        extra.append(bptr)
+    aptr = put(avec) if avec is not None else 0
+    if aptr:
+        extra.append(aptr)
+    epi = {kk: v for kk, v in mode.items() if not kk.startswith("_")}
+    epi.update(cin=cin, bias=bptr, alphavec=aptr, bias_type=mode.get("_bias", "f32"))
+    grid, block = G.grid_for(spec, m, n, 1)
+    runtime.launch(kern.fn, grid, block, G.runtime_kargs(spec, (*ptrs, c), m, n, k, 1, lda=lda, epi=epi))
+    runtime.wait_stream(0)
+    runtime.memcpy_d2h((ctypes.c_ubyte * out.nbytes).from_buffer(out), c, out.nbytes)
+    for p in ptrs + [c] + extra + ([cin] if cin and cin != c else []):
+        runtime.free(p)
+    ref, s_abs = L.reference_f64(a, bo)
+    cf = L.bf16_bits_to_f32(cvals).astype(np.float64) if cvals is not None else None
+    want = _epi_ref(ref, mode, cf, None if bias is None else bias.astype(np.float64),
+                    None if avec is None else avec.astype(np.float64))
+    av = 1.0 if avec is None else float(np.max(avec))
+    scale = abs(mode.get("alpha", 1.0)) * av * 1.2 * s_abs
+    return out, want, scale
+
+
+def _epi_ok(out, want, scale):
+    c = L.bf16_bits_to_f32(out).astype(np.float64)
+    tol = np.ldexp(scale, -11) + np.abs(want) * 2.0**-8 + 2.0**-20
+    err = np.abs(c - want)
+    return bool(np.isfinite(c).all() and (err <= tol).all()), float(np.max(err / tol))
+
+
+@pytest.mark.parametrize("cfg", [(256, 256, 256, "ak"), (64, 64, 256, "ak"), (128, 128, 256, "am")])
+def test_runtime_contract_epilogue(runtime, cfg):
+    """Runtime contract item 4: one code object, every epilogue mode (alpha, beta with a separate / aliased C, bias
+    f32 / bf16 over N or M, alpha vector, each hipBLASLt activation) against the f64 hipBLASLt reference, edge M / N
+    and a K tail; then the epilogue must-fails fail."""
+    spec = LB.runtime_spec(*cfg, epilogue="runtime")
+    m, n, k = 2 * spec.tile_m + 16, spec.tile_n + 32, 4096 + 96
+    kern = _Kernel(runtime, spec)
+    try:
+        for name, mode in _EPI_MODES.items():
+            for dist in (L.DIST_INT, L.DIST_GAUSS):
+                out, want, scale = _run_epi(runtime, kern, spec, m, n, k, dist, mode)
+                ok, worst = _epi_ok(out, want, scale)
+                assert ok, (cfg, name, dist, worst)
+    finally:
+        kern.close()
+    # gelu vs silu differ where |y| ~ 1: scale the (exact, integer) product there for the activation swap
+    ref0 = L.reference_f64(L.generate(m, k, L.DIST_INT, seed=9, tag=1, fmt=spec.elem_fmt),
+                           L.generate(n, k, L.DIST_INT, seed=9, tag=2, fmt=spec.elem_fmt))[0]
+    unit = {"act": "gelu", "alpha": float(2.0 ** -np.round(np.log2(np.std(ref0) + 1e-30)))}
+    for mutant, mode, dist in (("epi_nobeta", _EPI_MODES["beta"], L.DIST_GAUSS),
+                               ("epi_bias1", _EPI_MODES["bias_f32"], L.DIST_GAUSS), ("epi_actswap", unit, L.DIST_INT)):
+        kern = _Kernel(runtime, replace(spec, mutant=mutant))
+        try:
+            out, want, scale = _run_epi(runtime, kern, spec, m, n, k, dist, mode)
+            assert not _epi_ok(out, want, scale)[0], (cfg, mutant)
+        finally:
+            kern.close()
+
+
+@pytest.mark.parametrize("cfg", [(256, 256, 256, "ak"), (64, 64, 256, "ak"), (128, 128, 256, "am"), (64, 192, 256, "ak")])
+def test_runtime_contract_mn(runtime, cfg):
+    """Runtime contract item 2: one code object runs M / N below the tile (masked general store), edge tiles and the
+    exact tile multiple, with and without an epilogue; every output element against the f64 reference (C NaN-filled:
+    an unwritten element fails, a write past M / N lands outside the checked array -- checked by a guard row)."""
+    spec = LB.runtime_spec(*cfg, epilogue="runtime")
+    am = cfg[3] == "am"
+    shapes = [(16, 32), (48, 16), (spec.tile_m - 16, spec.tile_n + 48), (spec.tile_m, spec.tile_n),
+              (2 * spec.tile_m + 32, 3 * spec.tile_n - 16), (16, 17), (spec.tile_m - 16, 2 * spec.tile_n + 9),
+              (2 * spec.tile_m, spec.tile_n + 1), (144, 256), (192, 512)]  # (odd N: a lone last column, an odd edge-tile origin)
+    if not am:
+        shapes += [(1, 2), (5, 34)]
+    kern = _Kernel(runtime, spec)
+    try:
+        for m, n in shapes:
+            for k in (32, 96, 288, 2048 + 32):  # (small K x M below the tile: harness rt-128am-r4 faults)
+                for name in ("plain", "silu"):
+                    assert G.runtime_problem_ok(spec, m, n, k, 1)[0], (cfg, m, n, k)
+                    out, want, scale = _run_epi(runtime, kern, spec, m, n, k, L.DIST_INT, _EPI_MODES[name])
+                    ok, worst = _epi_ok(out, want, scale)
+                    assert ok, (cfg, m, n, k, name, worst)
+    finally:
+        kern.close()
+
+
+_BATCH_CFGS = [((128, 128, 256, "ak"), "S"), ((192, 64, 256, "ak"), "G"), ((128, 96, 512, "am"), "S"),
+               ((128, 64, 512, "ak"), "G"),
+               # rc2 group 0 hangs / faults on batch cells (stage 74edfbe2)
+               ((192, 128, 256, "ak"), "S"), ((256, 192, 256, "ak"), "S"), ((256, 32, 256, "am"), "S"),
+               ((256, 96, 256, "am"), "S"), ((32, 384, 256, "am"), "S"), ((384, 96, 256, "ak"), "G"),
+               ((448, 64, 256, "ak"), "S"), ((512, 32, 256, "am"), "S"), ((64, 128, 256, "ak"), "G"),
+               ((64, 256, 256, "am"), "S"), ((96, 384, 256, "ak"), "S"), ((384, 32, 256, "ak"), "G")]
+
+
+@pytest.mark.parametrize("cfg", _BATCH_CFGS)
+def test_runtime_contract_batch(runtime, cfg):
+    """Runtime contract: batched launches (entries packed back to back, gemm.packed_strides = the runtime_images
+    entry sizes), M below / above the tile, K tails; every entry against its f64 reference (integer: exact)."""
+    (mt0, mt1, du, fam), regime = cfg
+    spec = LB.runtime_spec(mt0, mt1, du, fam, "e2m3", regime=regime, epilogue="runtime")
+    kern = _Kernel(runtime, spec)
+
+    def put(x):
+        x = np.ascontiguousarray(x).view(np.uint8).reshape(-1)
+        p = runtime.alloc(max(x.nbytes, 4))
+        runtime.memcpy_h2d(p, (ctypes.c_ubyte * x.nbytes).from_buffer(x), x.nbytes)
+        return p
+
+    try:
+        for nb, m, n, k in ((3, 144, 227, 1056), (5, 256, 224, 2048), (64, 16, 256, 288), (8, 7, 130, 96),
+                            (3, 112, 387, 1056), (5, 192, 384, 2048)):
+            if fam == "am" and m % 16:
+                continue
+            ents = [(L.generate(m, k, L.DIST_INT, seed=3 + e, tag=1, fmt="e2m3"),
+                     L.generate(n, k, L.DIST_INT, seed=3 + e, tag=2, fmt="e2m3")) for e in range(nb)]
+            imgs = [LB.runtime_images(spec, a, b) for a, b in ents]
+            lda = imgs[0][4]
+            st = G.packed_strides(spec, m, n, k)
+            for j in range(4):
+                assert imgs[0][j].view(np.uint8).nbytes == st[j], (cfg, j)
+            ptrs = [put(np.concatenate([im[j].view(np.uint8).reshape(-1) for im in imgs])) for j in range(4)]
+            out = np.empty((nb, m, n), np.uint16)
+            c = runtime.alloc(out.nbytes)
+            runtime.memset(c, 0xFF, out.nbytes)
+            grid, block = G.grid_for(spec, m, n, nb)
+            runtime.launch(kern.fn, grid, block, G.runtime_kargs(spec, (*ptrs, c), m, n, k, nb, lda=lda))
+            runtime.wait_stream(0)
+            runtime.memcpy_d2h((ctypes.c_ubyte * out.nbytes).from_buffer(out), c, out.nbytes)
+            for p in ptrs + [c]:
+                runtime.free(p)
+            for e, (a, b) in enumerate(ents):
+                ref, s_abs = L.reference_f64(a, b)
+                r = L.check_against_reference(out[e], ref, s_abs, exact=True)
+                assert r["pass"], (cfg, nb, m, n, k, e, r)
+    finally:
+        kern.close()
+
+
+@pytest.mark.parametrize("case", [((144, 384, 1056), "silu"), ((144, 227, 1024), "silu"), ((144, 384, 1024), "silu"),
+                                  ((144, 227, 1056), "plain")])
+def test_runtime_contract_g_probe(runtime, case):
+    """192x64 ak G object: the general store with / without a K residue and N below the tile (fault bisection)."""
+    (m, n, k), mode = case
+    spec = LB.runtime_spec(192, 64, 256, "ak", "e2m3", regime="G", epilogue="runtime")
+    kern = _Kernel(runtime, spec)
+    try:
+        out, want, scale = _run_epi(runtime, kern, spec, m, n, k, L.DIST_INT, _EPI_MODES[mode])
+        ok, worst = _epi_ok(out, want, scale)
+        assert ok, (case, worst)
+    finally:
+        kern.close()
+
+
+@pytest.mark.parametrize("cfg", [(256, 160, 256, "ak", "e2m3"), (256, 160, 256, "ak", "e3m2")])
+def test_runtime_contract_rt_plain(runtime, cfg):
+    """rt-plain objects (runtime K, plain epilogue, M / N at least the tile): the K sweep, edge M / N above the tile and
+    batch against the f64 reference (integer: exact); then the K-tail must-fails that apply fail."""
+    spec = LB.runtime_spec(*cfg, epilogue="fixed", rt_merge="branch")
+    kern = _Kernel(runtime, spec)
+
+    def put(x):
+        x = np.ascontiguousarray(x).view(np.uint8).reshape(-1)
+        p = runtime.alloc(max(x.nbytes, 4))
+        runtime.memcpy_h2d(p, (ctypes.c_ubyte * x.nbytes).from_buffer(x), x.nbytes)
+        return p
+
+    def run(kn, sp, nb, m, n, k, dist=L.DIST_INT):
+        ents = [(L.generate(m, k, dist, seed=4 + e, tag=1, fmt=sp.elem_fmt),
+                 L.generate(n, k, dist, seed=4 + e, tag=2, fmt=sp.elem_fmt)) for e in range(nb)]
+        imgs = [LB.runtime_images(sp, a, b) for a, b in ents]
+        ptrs = [put(np.concatenate([im[j].view(np.uint8).reshape(-1) for im in imgs])) for j in range(4)]
+        out = np.empty((nb, m, n), np.uint16)
+        c = runtime.alloc(out.nbytes)
+        runtime.memset(c, 0xFF, out.nbytes)
+        grid, block = G.grid_for(sp, m, n, nb)
+        runtime.launch(kn.fn, grid, block, G.runtime_kargs(sp, (*ptrs, c), m, n, k, nb, lda=imgs[0][4]))
+        runtime.wait_stream(0)
+        runtime.memcpy_d2h((ctypes.c_ubyte * out.nbytes).from_buffer(out), c, out.nbytes)
+        for p in ptrs + [c]:
+            runtime.free(p)
+        return all(L.check_against_reference(out[e], *L.reference_f64(a, b), exact=(dist == L.DIST_INT))["pass"]
+                   for e, (a, b) in enumerate(ents))
+
+    tm, tn = spec.tile_m, spec.tile_n
+    try:
+        for k in _contract_ks(spec):
+            assert run(kern, spec, 1, tm + 16, tn + 32, k), (cfg, "k", k)
+        for nb, m, n, k in ((1, tm, tn, 1056), (1, 2 * tm + 48, 3 * tn - 16, 2048), (3, tm + 16, tn + 9, 1056),
+                            (5, 2 * tm, 2 * tn, 2048), (64, tm, tn, 288)):
+            assert run(kern, spec, nb, m, n, k), (cfg, nb, m, n, k)
+    finally:
+        kern.close()
+    U, u0, tmin = G.loop_plan(spec)[0], G.rt_unit(spec), G.rt_min_tiles(spec)
+    kq = G.rt_kquant(spec)
+    for mutant in ("rt_rem", "rt_skiptail", "rt_noloop"):
+        bad = replace(spec, mutant=mutant)
+        if not G.validate_spec(bad)[0]:
+            continue  # not applicable to this object (validate_spec says why)
+        kb = _Kernel(runtime, bad)
+        try:
+            r_ = u0 + kq if mutant == "rt_noloop" else max(kq, u0 - kq)
+            assert not run(kb, bad, 1, tm + 16, tn + 32, 128 * (tmin + U + r_), L.DIST_GAUSS), (cfg, mutant)
+        finally:
+            kb.close()

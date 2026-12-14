@@ -107,6 +107,9 @@ class Config:
     #: workspace, then the config's ``ak`` kernel (spec base as above); "plan": ``library.am_plan`` decides per problem
     via: str = ""
     tr: Dict[str, object] = field(default_factory=dict)
+    #: speed gate (runtime contract): the specialized kernel this config is timed against, interleaved in the same
+    #: process with the twin ({"spec": overrides, "base": spec base, "levers": ...}); the cell gets a "base" arm
+    against: Optional[Dict[str, object]] = None
 
 
 @dataclass
@@ -122,6 +125,9 @@ class Manifest:
     verify_dists: Tuple[str, ...] = ("int", "gauss", "uniform")
     time_dists: Tuple[str, ...] = ("gauss",)
     mutants: bool = True
+    #: the A-vs-A twin (second module load: bitwise check + the timing gate); False only for SCREEN rounds (a short
+    #: ranking pass whose best few are re-timed with the full protocol), never for scored cells
+    twin: bool = True
     ceiling_probe: bool = True  # time the config's own probe="mfma_only" build next to it (when it builds)
     n_src: int = 3  # distinct data sources cycled over the batch entries in verification
     #: per GPU worker process: run a build's must-fail mutants once (on its first cell) and reuse the verdict for its
@@ -132,14 +138,35 @@ class Manifest:
     warm_windows: int = 3
     warm_s: float = 2.0
     gap_ms: float = 25.0
+    #: timed-loop launcher: "prepared" -- every launch's ctypes arguments built once (``rt.prepare_launch``), the loop
+    #: only enqueues (host cost per call = hipModuleLaunchKernel's, the contract of the MXFP4 C++ harness);
+    #: "plain" -- ``rt.launch`` rebuilds them per call, which bounds small kernels at ~11-13 us per launch (sk lane
+    #: K sweep, jobs 68378490 / 68379252)
+    launcher: str = "prepared"
     seed: int = 42
+    #: the fast measurement path (fastpath.py): device caches, GPU float64 reference + compare, mutants once per code
+    #: object (persisted), adaptive CI-stopped batch timing (fast_budget_ms per arm, fast_ci, batch_ms, min_batches)
+    fast: bool = False
+    fast_budget_ms: Optional[float] = None
+    fast_ci: Optional[float] = None
+    batch_ms: Optional[float] = None
+    min_batches: Optional[int] = None
+    #: runtime-contract matrix: a mutant must fail on at least one case (reported per mutant), not on every cell
+    mutants_any: bool = False
+    #: more must-fail mutants (``Mxfp6GemmSpec.mutant`` values) for every cell whose spec validates them
+    extra_mutants: Tuple[str, ...] = ()
+    #: contract matrix: stop running a mutant object once it has failed on this many cells (per worker process)
+    mutant_quota: Optional[int] = None
+    #: runtime-contract tool metadata (contract.py: kind matrix | gate, threshold, ...)
+    contract: Dict[str, object] = field(default_factory=dict)
 
 
 def load_manifest(path_or_dict) -> Manifest:
     d = path_or_dict if isinstance(path_or_dict, Mapping) else json.loads(Path(path_or_dict).read_text())
     d = dict(d)
     cfgs = [Config(**c) for c in d.pop("configs")]
-    for k in ("formats", "sets", "verify_dists", "time_dists", "problems"):
+    d = {k: v for k, v in d.items() if v is not None}
+    for k in ("formats", "sets", "verify_dists", "time_dists", "problems", "extra_mutants"):
         if k in d:
             d[k] = tuple(d[k])
     return Manifest(configs=cfgs, **d)
@@ -165,6 +192,8 @@ def problems_of(tile: T.Tile, sets: Sequence[str], explicit: Sequence[Mapping[st
     out = []
     for e in explicit:
         p = T.Problem(str(e.get("set", "X")), tile.name, int(e["batch"]), int(e["m"]), int(e["n"]), int(e["k"]))
+        # runtime-contract cases: the epilogue mode ("epi") and stream-K split ("sk") of the launch (cell problem)
+        p._extra = {k: e[k] for k in ("epi", "sk") if e.get(k)}
         p.tiles = p.batch * (p.m // tile.tile_m) * (p.n // tile.tile_n)
         p.rotate = int(e["rotate"]) if "rotate" in e else max(1, -(-2 * T.MALL_BYTES // int(p.in_bytes)))
         out.append(p)
@@ -203,6 +232,9 @@ class Cell:
     compiler: str = "rust"
     #: am lane: the transpose kernel run before the GEMM (``transpose.TrSpec`` fields; None: the GEMM alone)
     pre: Optional[Dict[str, object]] = None
+    #: speed gate: build id + full spec of the specialized kernel timed as the "base" arm (Config.against)
+    base: Optional[str] = None
+    base_spec: Optional[Dict[str, object]] = None
 
 
 def _validate(over: Mapping[str, object], prob: Optional[T.Problem] = None) -> Tuple[bool, str]:
@@ -252,8 +284,20 @@ def cell_spec(tile: T.Tile, family: str, fmt: str, prob: T.Problem, over: Mappin
 
             sp = SK.select_config(tile.mt0, tile.mt1, tile.du, family, fmt, prob.m, prob.n, prob.k, prob.batch,
                                   **dict(over))
+        elif base == "runtime":  # the runtime-contract code object (any K / runtime epilogue): library.runtime_spec
+            sp = lib.runtime_spec(tile.mt0, tile.mt1, tile.du, family, fmt, **dict(over))
+        elif base == "runtime_plain":  # its plain-epilogue variant (library.runtime_objects "plain"; picked at epi == 0)
+            o_ = dict(over)
+            var = o_.pop("variant", "plain")  # "plain" (G-plain) | "rt-plain" (a runtime-shape, plain-epilogue object)
+            objs = dict(lib.runtime_objects(tile.mt0, tile.mt1, tile.du, family, fmt, o_.pop("regime", "S")))
+            if objs.get(var) is None:
+                raise ValueError(f"no plain variant for this object ({var})")
+            sp = replace(objs[var], **{k_: v_ for k_, v_ in o_.items() if k_ != "epilogue"})
+        elif base == "spec":  # a complete spec used as is (e.g. one splitk.select plan of the exhaustive screen): no
+            # re-derivation through family_spec, which would move a split unit's build K off the plan; format of the cell
+            sp = replace(_kmod().Mxfp6GemmSpec(), **{**dict(over), "elem_fmt": fmt})
         else:
-            raise ValueError(f"unknown spec base {base!r} (family | config | dispatch | select)")
+            raise ValueError(f"unknown spec base {base!r} (family | config | dispatch | select | runtime | spec)")
         d = asdict(sp)
         if not d.get("runtime_shape"):
             d.update(problem_spec(prob))
@@ -273,8 +317,15 @@ def _via(tile: T.Tile, c: "Config", fmt: str, p: T.Problem) -> Tuple[str, Option
         return "am", None
     ts = replace(TR.pick(p.m, p.k, p.batch), **{**LB.AM_TRANSPOSE, **dict(c.tr)})
     ok, why = TR.validate(ts)
-    if not ok or p.m < 1 or p.k % ts.tk:  # any M (the M-padded input, transpose.padded_m)
-        raise ValueError(f"transpose: {why or 'K a multiple of tk'}")
+    if not ok or p.m < 1 or p.k % 32:  # any M (the M-padded input), K % 32 (the transpose's tail step)
+        raise ValueError(f"transpose: {why or 'K a multiple of 32'}")
+    if (getattr(LB, "AM_TR_C0C1", False) and "store" not in dict(c.tr) and "a_layout" not in c.spec
+            and c.base != "runtime"):  # (the runtime-contract object reads canonical A rows: rt_tail loop + k_tail)
+        # the library's transpose path: the c0c1 A image + the c0c1-A ak where that pair runs (library.am_c0c1_pair);
+        # the GEMM cell gets a_layout "" + canon_ring "stage" (_via_over) and c0c1_rows its tile_m (at the call site)
+        c0 = LB.am_c0c1_pair(tile.mt0, tile.mt1, tile.du, fmt, p.m, p.n, p.k, p.batch, ts, {})
+        if c0 is not None:
+            return "ak", {**asdict(c0[1]), "_over": {"a_layout": "", "canon_ring": "stage"}}
     return "ak", asdict(ts)
 
 
@@ -296,6 +347,25 @@ MEMO: Dict[str, Dict[str, object]] = {"mut": {}, "probe": {}}
 
 #: the arm the GPU worker last launched (fault attribution in the ledger)
 CURRENT_ARM: List[Optional[str]] = [None]
+
+#: per-cell wall-time phases (seconds, inclusive; reset per cell, written to the cell result as "phases"):
+#: data_gen (operand generation / disk load), pack (host packing), h2d, reference (float64), check (host compare),
+#: launch (verify launches + sync + D2H), load (module loads), verify / mutants (section totals), timing_setup,
+#: cold, warm, teardown
+PH: Dict[str, float] = {}
+
+
+class _ph:
+    """``with _ph("name"):`` adds the block's wall time to ``PH["name"]`` (phases nest: inclusive times)."""
+
+    def __init__(self, k: str):
+        self.k = k
+
+    def __enter__(self):
+        self.t = time.perf_counter()
+
+    def __exit__(self, *exc):
+        PH[self.k] = PH.get(self.k, 0.0) + time.perf_counter() - self.t
 
 
 def _lib_mutants(family: str) -> List[str]:
@@ -355,6 +425,7 @@ def plan(man: Manifest, run: Path) -> dict:
     builds: Dict[str, dict] = {}
     cells: List[Cell] = []
     refused: List[dict] = []
+    mut_refused: Dict[str, str] = {}
 
     def add_build(over: Mapping[str, object], levers: str, compiler: str, role: str) -> str:
         key = {"spec": dict(over), "levers": levers if compiler != "llvm" else "", "compiler": compiler,
@@ -381,9 +452,13 @@ def plan(man: Manifest, run: Path) -> dict:
                 pre = None
                 try:
                     fam = c.family
+                    extra = {}
                     if c.via:  # am lane: the transpose path (or the library's per-problem plan)
                         fam, pre = _via(tile, c, fmt, p)
-                    over = cell_spec(tile, fam, fmt, p, {**man.defaults, **c.spec}, c.base)
+                        extra = dict((pre or {}).pop("_over", {}))
+                    over = cell_spec(tile, fam, fmt, p, {**man.defaults, **c.spec, **extra}, c.base)
+                    if pre and pre.get("store") == "c0c1":  # the image's block rows = the GEMM's tile_m
+                        pre["c0c1_rows"] = int(over.get("tile_m", pre["c0c1_rows"]))
                 except ValueError as e:  # the kernel's family_spec found no fit
                     refused.append({"config": c.id, "cell": cid, "why": f"family_spec: {e}"})
                     continue
@@ -391,15 +466,32 @@ def plan(man: Manifest, run: Path) -> dict:
                 if not ok:
                     refused.append({"config": c.id, "cell": cid, "why": f"validate: {why}"})
                     continue
-                cell = Cell(cid, c.id, c.tile, c.family, fmt, asdict(p), over, add_build(over, levers, c.compiler, "cand"),
-                            levers=levers, compiler=c.compiler, pre=pre)
+                cell = Cell(cid, c.id, c.tile, c.family, fmt, {**asdict(p), **getattr(p, "_extra", {})}, over,
+                            add_build(over, levers, c.compiler, "cand"), levers=levers, compiler=c.compiler, pre=pre)
+                if c.against:  # speed gate: the specialized kernel on the same problem
+                    try:
+                        bo = cell_spec(tile, c.against.get("family", fam), fmt, p,
+                                       {**man.defaults, **dict(c.against.get("spec", {}))},
+                                       str(c.against.get("base", "config")))
+                        okb, whyb = _validate(bo, p)
+                    except ValueError as e:
+                        okb, whyb = False, str(e)
+                    if not okb:
+                        refused.append({"config": c.id, "cell": cid, "why": f"against (specialized base): {whyb}"})
+                        continue
+                    cell.base = add_build(bo, c.against.get("levers") or levers, c.compiler, "base")
+                    cell.base_spec = bo
                 if man.mutants:
-                    for mu in list(MUTANTS) + _lib_mutants("ak" if pre else c.family):
+                    for mu in list(dict.fromkeys(list(MUTANTS) + _lib_mutants("ak" if pre else c.family)
+                                                 + list(man.extra_mutants))):
                         if mu == "scale_sel" and _wave_rows(over) == (16, 16):
                             continue  # one scale byte per wave side: op_sel has nothing to mis-select (scale_lane)
                         mo = {**over, "mutant": mu}
-                        if _validate(mo, p)[0]:
+                        okm, whym = _validate(mo, p)
+                        if okm:
                             cell.mutants[mu] = add_build(mo, levers, c.compiler, "mutant")
+                        elif mu in man.extra_mutants:
+                            mut_refused.setdefault(mu, whym)  # the kernel says it does not apply to this object
                 if man.ceiling_probe:
                     po, note = _probe_over(over)
                     cell.probe_note = note
@@ -408,7 +500,8 @@ def plan(man: Manifest, run: Path) -> dict:
                 cells.append(cell)
     out = {"manifest": {**asdict(man), "configs": [asdict(c) for c in man.configs]}, "compiler": tool,
            "compiler_sha": tool_sha, "known_levers": sorted(known) if known else None,
-           "cells": [asdict(c) for c in cells], "builds": builds, "refused": refused, "created": time.time()}
+           "cells": [asdict(c) for c in cells], "builds": builds, "refused": refused, "mutants_refused": mut_refused,
+           "created": time.time()}
     (run / "plan.json").write_text(json.dumps(out, indent=1, default=str))
     (run / "ledger").mkdir(exist_ok=True)
     (run / "objs").mkdir(exist_ok=True)
@@ -663,8 +756,11 @@ def _ir_job(arg) -> Tuple[str, Optional[dict], Optional[str]]:
         if not ok:
             raise ValueError(why)
         g.check_compiler(spec, "rust")
-        with _no_gc():
-            text = serialize(g.build_mxfp6_gemm(spec, arch="gfx950"))
+        if hasattr(g, "build_ir_text"):  # the kernel's own fast path (cyclic GC paused; identical IR)
+            text = g.build_ir_text(spec, arch="gfx950")
+        else:
+            with _no_gc():
+                text = serialize(g.build_mxfp6_gemm(spec, arch="gfx950"))
         name, desc = g.kernel_name(spec), g.descriptor(spec)
     except Exception as e:  # noqa: BLE001 -- a spec the builder refuses
         return sk, None, f"build: {e!r}"[-1500:]
@@ -714,6 +810,15 @@ class CompileServer:
 
     def __init__(self, tool: str, cache: Path, jobs: int = 8, batch: int = 32, pool: Optional[bool] = None):
         self.tool, self.cache, self.jobs, self.batch = tool, Path(cache), jobs, batch
+        try:  # ~3 descriptors per compiler process + 2 per pool worker + copies in flight: lift the soft fd limit
+            import resource
+
+            soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+            want = hard if hard != resource.RLIM_INFINITY else 65536
+            if soft != resource.RLIM_INFINITY and soft < want:
+                resource.setrlimit(resource.RLIMIT_NOFILE, (want, hard))
+        except (ImportError, ValueError, OSError):
+            pass
         # the forked IR / meta process pool: opt-in (compile_shard, the build service, LIBBENCH_BUILD_POOL=1); a
         # caller that already initialized the GPU runtime keeps the in-process path (no fork after HIP init)
         self.use_pool = bool(pool if pool is not None else os.environ.get("LIBBENCH_BUILD_POOL") == "1") and jobs > 1
@@ -757,6 +862,10 @@ class CompileServer:
             from rocke.core.ir_serialize import serialize as _s  # noqa: F401
 
             _kmod()
+            import gc
+
+            gc.collect()
+            gc.freeze()  # the imported modules: never scanned again, and shared copy-on-write by the forked workers
             ctx = mp.get_context("fork") if "fork" in mp.get_all_start_methods() else None
             self.pool = ProcessPoolExecutor(max(1, self.jobs), mp_context=ctx)
         return self.pool
@@ -1302,17 +1411,55 @@ def occupancy_of(notes: Mapping, waves: int) -> int:
 
 
 class Data:
-    """Host operands per (dist, fmt, rows, k, source) with a disk cache, and float64 references per entry shape."""
+    """Host operands per (dist, fmt, rows, k, source) with a disk cache, and float64 references per entry shape.
+
+    Operand files live in ``cache`` (node-local); with ``LIBBENCH_DATA_SHARED`` set (a directory every job sees) a
+    missing local file is copied from there, and a newly generated one is published there (atomic rename), so each
+    (problem, data set, seed, format) is generated once for the whole lane, not once per job."""
 
     def __init__(self, cache: Path, seed: int, workers: int):
         self.cache, self.seed, self.workers = cache, seed, workers
         self.mem: Dict[tuple, object] = {}
+        sh = os.environ.get("LIBBENCH_DATA_SHARED")
+        self.shared = Path(sh) if sh else None
+
+    def _op_files(self, dist: str, fmt: str, m: int, n: int, k: int, src: int) -> List[str]:
+        """The operand file names ``bench.cached_operands`` uses (none for derived / generated-in-memory sets)."""
+        from benchmarks.gfx950.mxfp6_gemm import bench as B
+
+        if dist.startswith("order") or dist in B.E.DATASETS:
+            return []
+        sfx = "" if fmt == "e2m3" else f"_{fmt}"
+        sd = self.seed + 1000 * src
+        return [f"op_{dist}_{rows}x{k}_s{sd}_t{tag}{sfx}.bin" for rows, tag in ((m, 1), (n, 2))]
+
+    def _sync_shared(self, names: Sequence[str], to_local: bool) -> None:
+        import shutil
+
+        if not self.shared:
+            return
+        for nm in names:
+            src, dst = (self.shared / nm, self.cache / nm) if to_local else (self.cache / nm, self.shared / nm)
+            if dst.exists() or not src.exists():
+                continue
+            if not to_local and src.stat().st_size > float(os.environ.get("LIBBENCH_DATA_SHARED_MAX_MB", "256")) * 1e6:
+                continue  # big operands stay node-local (the shared tier is a slow network filesystem)
+            try:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                tmp = dst.with_name(f".{nm}.tmp{os.getpid()}")
+                shutil.copyfile(src, tmp)
+                os.replace(tmp, dst)
+            except OSError:
+                pass  # a cache tier is an optimisation: generation still works without it
 
     def operands(self, dist: str, fmt: str, m: int, n: int, k: int, src: int):
         from benchmarks.gfx950.mxfp6_gemm import bench as B
 
         key = ("op", dist, fmt, m, n, k, src)
-        if key not in self.mem:
+        if key in self.mem:
+            self.mem[key] = self.mem.pop(key)  # most recently used last (eviction order)
+            return self.mem[key]
+        with _ph("data_gen"):
             if dist.startswith("order"):  # split-K order set ("order<s>": skbench.order_operands; every source alike)
                 from builders.gfx950.mxfp6_gemm.skbench import order_operands
 
@@ -1320,9 +1467,33 @@ class Data:
                 self.mem[("want", dist, fmt, m, n, k)] = want
                 self.mem[key] = (a, b)
             else:
+                names = self._op_files(dist, fmt, m, n, k, src)
+                self._sync_shared(names, to_local=True)
                 self.mem[key] = B.cached_operands(self.cache, m, n, k, dist, self.seed + 1000 * src, self.workers,
                                                   fmt)
+                self._sync_shared(names, to_local=False)
+        self._bound()
         return self.mem[key]
+
+    def _bound(self) -> None:
+        """Keep the in-memory operands / references under LIBBENCH_HOST_CACHE_GB (oldest first; disk keeps them)."""
+        cap = float(os.environ.get("LIBBENCH_HOST_CACHE_GB", "48")) * 1e9
+
+        def nb(v) -> int:
+            if isinstance(v, np.ndarray):
+                return v.nbytes
+            if isinstance(v, (tuple, list)):
+                return sum(nb(x) for x in v)
+            return sum(getattr(v, f).nbytes for f in ("codes", "scales") if hasattr(v, f))
+
+        sizes = {k_: nb(v) for k_, v in self.mem.items()}
+        tot = sum(sizes.values())
+        for k_ in list(self.mem):
+            if tot <= cap or len(self.mem) <= 2:
+                break
+            if k_[0] in ("op", "ref"):
+                tot -= sizes[k_]
+                del self.mem[k_]
 
     def reference(self, dist: str, fmt: str, m: int, n: int, k: int, src: int):
         from benchmarks.gfx950.mxfp6_gemm import bench as B
@@ -1337,16 +1508,27 @@ class Data:
         if key not in self.mem:
             a, b = self.operands(dist, fmt, m, n, k, src)
             sfx = "" if fmt == "e2m3" else f"_{fmt}"
-            self.mem[key] = B.cached_reference(self.cache, a, b, f"{dist}_{m}x{n}x{k}_s{self.seed + 1000 * src}{sfx}")
+            with _ph("reference"):
+                self.mem[key] = B.cached_reference(self.cache, a, b,
+                                                   f"{dist}_{m}x{n}x{k}_s{self.seed + 1000 * src}{sfx}")
         return self.mem[key]
 
 
-def kernargs(mod, spec, ptrs: Mapping[str, int], prob: Mapping[str, int], strides: Mapping[str, int]) -> bytes:
+def kernargs(mod, spec, ptrs: Mapping[str, int], prob: Mapping[str, int], strides: Mapping[str, int],
+             extra: Optional[Mapping[str, object]] = None) -> bytes:
     """Kernel arguments of a build: the kernel module's own ``kernargs`` helper when it has one, else the static
-    form ``a, b, sa, sb, c`` (anything else is refused: the harness never guesses an argument layout)."""
+    form ``a, b, sa, sb, c`` (anything else is refused: the harness never guesses an argument layout). ``extra``:
+    the runtime-contract launch arguments (epilogue: alpha, beta, c_in, bias, bias_type, bias_dim, act, act_arg0,
+    act_arg1; stream-K: sk_split, sk_grid, ws, cnt), passed as keywords; a kernel whose ``kernargs`` does not take
+    them is refused ("ABI")."""
     if hasattr(mod, "kernargs"):
-        return mod.kernargs(spec, **ptrs, **{k: v for k, v in prob.items() if k in ("m", "n", "k", "batch")},
-                            **strides)
+        kw = {**ptrs, **{k: v for k, v in prob.items() if k in ("m", "n", "k", "batch")}, **strides, **dict(extra or {})}
+        try:
+            return mod.kernargs(spec, **kw)
+        except TypeError as e:
+            if extra and "unexpected keyword" in str(e):
+                raise RuntimeError(f"ABI: kernargs does not take the runtime-contract arguments {sorted(extra)}: {e}")
+            raise
     params = list(mod.descriptor(spec).get("params", []))
     if params != ["a", "b", "sa", "sb", "c"]:
         raise RuntimeError(f"kernel params {params}: the kernel module needs a kernargs(spec, a, b, sa, sb, c, m, n, k, "
@@ -1370,9 +1552,10 @@ class GpuCell:
     def _put(self, arr: np.ndarray) -> int:
         import ctypes
 
-        arr = np.ascontiguousarray(arr)
-        ptr = self.rt.alloc(arr.nbytes)
-        self.rt.memcpy_h2d(ptr, (ctypes.c_ubyte * int(arr.nbytes)).from_buffer(arr), arr.nbytes)
+        with _ph("h2d"):
+            arr = np.ascontiguousarray(arr)
+            ptr = self.rt.alloc(arr.nbytes)
+            self.rt.memcpy_h2d(ptr, (ctypes.c_ubyte * int(arr.nbytes)).from_buffer(arr), arr.nbytes)
         self.allocs.append(ptr)
         return ptr
 
@@ -1382,9 +1565,15 @@ class GpuCell:
         key = (dist, n_src, set_idx, self.mod.operand_layout_of(spec, "A"), self.mod.operand_layout_of(spec, "B"),
                self.mod.scale_layout_of(spec, "A"), self.mod.scale_layout_of(spec, "B"), spec.tile_m, spec.tile_n,
                spec.atom) + ((True,) if getattr(spec, "m_mask", False) else ()) + (
-                   ("kt",) if getattr(spec, "k_tail", False) else ())  # m_mask: A scales padded; k_tail: K padded
+                   ("kt", spec.rt_tail) if getattr(spec, "k_tail", False) else ()) + (
+                   (("wm",) + tuple(map(tuple, self.mod.wmajor_slices(spec))),) if getattr(spec, "b_wmajor", False)
+                   else ())  # m_mask: A scales padded; k_tail: K padded; b_wmajor: B wave-major (its slices)
         if key in self.bufs:
             return self.bufs[key]
+        with _ph("inputs"):
+            return self._inputs(key, spec, dist, n_src)
+
+    def _inputs(self, key, spec, dist: str, n_src: int) -> dict:
         L = self.L
         la, lb, sla, slb = key[3:7]
         imgs = []
@@ -1392,11 +1581,15 @@ class GpuCell:
             a, b = self.data.operands(dist, spec.elem_fmt, self.m, self.n, self.k, s)
             sa = a.scales
             if getattr(spec, "k_tail", False):  # K % 128 != 0 (SB-5): B and both scale images padded to whole 128-K
-                b = L.pad_k(b)                   # tiles (zero codes / scales); A's tail is bounded by its descriptor
-                sa = L.pad_k(a).scales
+                _kq = 1024 if getattr(spec, 'rt_tail', 'fixed') == 'loop' else 128  # runtime K: K_IMG_QUANT tiles
+                b = L.pad_k(b, _kq)                   # tiles (zero codes / scales); A's tail is bounded by its descriptor
+                sa = L.pad_k(a, _kq).scales
             if getattr(spec, "m_mask", False) and a.rows % spec.tile_m:  # splitk m_mask: whole tile rows, zero-padded
                 sa = np.concatenate([sa, np.zeros((spec.tile_m - a.rows % spec.tile_m, sa.shape[1]), dtype=np.uint8)])
-            imgs.append((L.pack_operand(a, la, spec.tile_m), L.pack_operand(b, lb, spec.tile_n),
+            bi = L.pack_operand(b, lb, spec.tile_n)
+            if getattr(spec, "b_wmajor", False):  # MoE lane: each wave's B slice contiguous over K
+                bi = L.wmajor_image(bi, spec.tile_n, b.k // 128, self.mod.wmajor_slices(spec))
+            imgs.append((L.pack_operand(a, la, spec.tile_m), bi,
                          L.pack_scales_for(sa, spec.atom, sla), L.pack_scales_for(b.scales, spec.atom, slb)))
         cat = [np.concatenate([imgs[e % n_src][i].view(np.uint8).reshape(-1) for e in range(self.batch)])
                for i in range(4)]
@@ -1424,11 +1617,13 @@ class GpuCell:
     def run_once(self, fn, grid, block, ka: bytes) -> np.ndarray:
         import ctypes
 
-        self.rt.memset(self.c, 0xFF, self.c_host.nbytes)  # NaN fill
-        self.rt.launch(fn, grid, block, ka)
-        self.rt.wait_stream(0)
-        self.rt.memcpy_d2h((ctypes.c_ubyte * int(self.c_host.nbytes)).from_buffer(self.c_host), self.c, self.c_host.nbytes)
-        return self.c_host.copy()
+        with _ph("launch"):
+            self.rt.memset(self.c, 0xFF, self.c_host.nbytes)  # NaN fill
+            self.rt.launch(fn, grid, block, ka)
+            self.rt.wait_stream(0)
+            self.rt.memcpy_d2h((ctypes.c_ubyte * int(self.c_host.nbytes)).from_buffer(self.c_host), self.c,
+                               self.c_host.nbytes)
+            return self.c_host.copy()
 
     def free(self) -> None:
         for p in self.allocs:
@@ -1440,6 +1635,11 @@ class GpuCell:
 
 def _check_cell(L, data: Data, out: np.ndarray, dist: str, fmt: str, m: int, n: int, k: int, n_src: int) -> dict:
     """Every entry against its source's float64 reference (integer set bit-exact)."""
+    with _ph("check"):
+        return _check_cell_(L, data, out, dist, fmt, m, n, k, n_src)
+
+
+def _check_cell_(L, data: Data, out: np.ndarray, dist: str, fmt: str, m: int, n: int, k: int, n_src: int) -> dict:
     worst, bad, n_tot, finite = 0.0, 0, 0, True
     bad_entries = []
     for e in range(out.shape[0]):
@@ -1529,7 +1729,7 @@ def serve(run_root: Path, inbox: Path, cache: Path, workers: int = 16, poll_s: f
             run = Path(r["run"]) if os.path.isabs(r["run"]) else run_root / r["run"]
             cells = r.get("cells") or Path(r["cells_file"]).read_text().split()
             res = gpu_shard(run, cells=cells, session=ses, redo_failed=bool(r.get("redo_failed")),
-                            cache=cache, workers=workers)
+                            cache=cache, workers=workers, skip_done=bool(r.get("skip_done")))
         except SystemExit:
             work.with_suffix(".done").write_text(json.dumps({"error": "HIP fault (worker exits 86)"}))
             raise
@@ -1542,7 +1742,7 @@ def serve(run_root: Path, inbox: Path, cache: Path, workers: int = 16, poll_s: f
 
 def gpu_shard(run: Path, shard: int = 0, nshards: int = 1, cache: Optional[Path] = None, workers: int = 16,
               cells: Optional[Sequence[str]] = None, redo_failed: bool = False, redo_noisy: bool = False,
-              session: Optional[GpuSession] = None) -> dict:
+              session: Optional[GpuSession] = None, skip_done: bool = False) -> dict:
     """Verify and time this shard's cells on the visible GPU (resumable: done cells are skipped; ``redo_noisy``:
     also the done cells whose twin gate failed)."""
     pl = json.loads((run / "plan.json").read_text())
@@ -1551,8 +1751,9 @@ def gpu_shard(run: Path, shard: int = 0, nshards: int = 1, cache: Optional[Path]
     st = Ledger.state(run)
     all_cells = {c["id"]: c for c in pl["cells"]}
     ids = list(cells) if cells else _shard(list(all_cells), shard, nshards)
-    if cells:  # an explicit list is run as given (re-measurement), done or not
-        todo = [c for c in ids if c in all_cells]
+    if cells:  # an explicit list is run as given (re-measurement), done or not -- unless skip_done (a restarted
+        # worker resuming a request: done cells are not run again)
+        todo = [c for c in ids if c in all_cells and not (skip_done and st.get(f"cell:{c}") == "done")]
     else:
         todo = [c for c in ids if (st.get(f"cell:{c}") != "done" or (redo_noisy and _noisy(run, c))) and
                 (redo_failed or st.get(f"cell:{c}") not in ("verify_failed", "build_missing", "error"))]
@@ -1571,20 +1772,43 @@ def gpu_shard(run: Path, shard: int = 0, nshards: int = 1, cache: Optional[Path]
     n_done = 0
     for cid in todo:
         cell = all_cells[cid]
+        fc = _fault_of(run, f"cell-{_sha(cid)}")
+        if fc is not None:
+            led.add(item=f"cell:{cid}", status="error", error=f"GPU fault (earlier attempt): {fc}")
+            continue
         missing = [b for b in [cell["build"]] if obj_path(run, b) is None]
         if missing:
             led.add(item=f"cell:{cid}", status="build_missing", builds=missing)
             continue
         t0 = time.time()
+        PH.clear()
+        try:  # the cell in flight (a job-side watchdog kills a worker whose cell makes no progress: HANG)
+            _inflight(run, cid, "cand")
+        except OSError:
+            pass
         try:
             res = _run_cell(run, rt, g, L, TU, clk, data, cell, man, rng)
         except Exception as e:  # noqa: BLE001 -- a fault ends this process (HIP context poisoned): record and stop
-            led.add(item=f"cell:{cid}", status="error", arm=CURRENT_ARM[0], error=repr(e)[-2000:])
+            arm0 = CURRENT_ARM[0] or ""
+            hip = "hipError" in repr(e) or "HipError" in repr(e)
+            # a must-fail mutant that faulted only interrupted this cell: "retry" (re-run by the next worker without
+            # that mutant); anything else is the cell's own error
+            st_ = "retry" if hip and arm0.startswith("mut_") and cell.get("mutants", {}).get(arm0[4:]) else "error"
+            led.add(item=f"cell:{cid}", status=st_, arm=arm0, error=repr(e)[-2000:])
             print(f"[gpu] {cid}: ERROR in arm {CURRENT_ARM[0]}: {e!r}", flush=True)
             if "hipError" in repr(e) or "HipError" in repr(e):
+                arm = CURRENT_ARM[0] or ""
+                if arm.startswith("mut_") and cell.get("mutants", {}).get(arm[4:]):
+                    # a must-fail mutant that faults the GPU has failed (loudly): remember it so this and every
+                    # later cell skip loading it (the worker restarts; the caller re-runs this cell)
+                    _fault_mark(run, cell["mutants"][arm[4:]], repr(e)[-300:])
+                else:  # the cell's own arms faulted: recorded, never re-run; after 3 the object's remaining cells
+                    hang_record(run, cid, 0, max_per_object=3, kind="FAULT",
+                                why=f"FAULT arm {arm}: {repr(e)[-300:]}")
                 raise SystemExit(86)
             continue
-        res.update({"bdf": bdf, "node": node, "job": os.environ.get("SLURM_JOB_ID"), "s": round(time.time() - t0, 1)})
+        res.update({"bdf": bdf, "node": node, "job": os.environ.get("SLURM_JOB_ID"), "s": round(time.time() - t0, 3),
+                    "phases": {k: round(v, 4) for k, v in PH.items()}})
         (run / "cells" / f"{_sha(cid)}.json").write_text(json.dumps(res, indent=1, default=str))
         status = "done" if res["verify"]["ok"] else "verify_failed"
         led.add(item=f"cell:{cid}", status=status, s=res["s"])
@@ -1594,6 +1818,26 @@ def gpu_shard(run: Path, shard: int = 0, nshards: int = 1, cache: Optional[Path]
               flush=True)
     led.add(item=f"gpu:{shard}", status="end")
     return {"done": n_done}
+
+
+def _launcher(rt, kind: str, fn, grid, block, ka):
+    """One timed launch as a zero-argument callable: "prepared" builds every ctypes argument now
+    (``prepare_launch``; a ``_PrePair`` = its transpose + GEMM, both prepared), "plain" calls ``rt.launch``."""
+    import functools
+
+    if kind != "prepared":
+        return functools.partial(rt.launch, fn, grid, block, ka)
+    base = getattr(rt, "_rt", rt)
+    if isinstance(fn, _PrePair):
+        tr = base.prepare_launch(*fn.tr)
+        gm = base.prepare_launch(fn.fn, grid, block, ka)
+
+        def pair():
+            tr()
+            gm()
+
+        return pair
+    return base.prepare_launch(fn, grid, block, ka)
 
 
 class _PrePair:
@@ -1645,11 +1889,82 @@ def _tr_module(rt, run: Path, ts: Mapping[str, object]):
     return m, m.get_function(nm), spec
 
 
+def _fault_mark(run: Path, bid: str, why: str) -> None:
+    d = run / "faults"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / bid).write_text(why)
+
+
+def _fault_of(run: Path, bid: str) -> Optional[str]:
+    p = run / "faults" / bid
+    return p.read_text() if p.exists() else None
+
+
+def _inflight(run: Path, cid: str, arm: str) -> None:
+    """The cell + arm in flight (``cid<TAB>arm``; its mtime is the job-side watchdog's clock)."""
+    try:
+        Path(os.environ.get("LIBBENCH_INFLIGHT") or (run / "inflight")).write_text(f"{cid}	{arm}")
+    except OSError:
+        pass
+
+
+def mutant_hang(run: Path, cid: str, arm: str, secs: float) -> None:
+    """The watchdog killed the worker on a must-fail mutant: it is DETECTED (failed as required) -- recorded on the
+    mutant build (never loaded again, every later cell reports it as failed) -- and the cell is re-run ("retry")."""
+    pl = json.loads((run / "plan.json").read_text())
+    cell = next((c for c in pl["cells"] if c["id"] == cid), None)
+    bid = (cell or {}).get("mutants", {}).get(arm[4:]) if arm.startswith("mut_") else None
+    if bid:
+        _fault_mark(run, bid, f"HANG (must-fail mutant {arm}: no progress for {secs} s; detected)")
+    Ledger(run, "gpu", "watchdog").add(item=f"cell:{cid}", status="retry", arm=arm,
+                                       error=f"mutant {arm} hung (detected); cell re-run without it")
+
+
+def hang_record(run: Path, cid: str, secs: float, max_per_object: int = 2, kind: str = "HANG",
+                why: Optional[str] = None) -> int:
+    """A job-side watchdog killed the worker on cell ``cid`` (no progress for ``secs``): the cell is recorded (fault
+    marker + ledger error "HANG") and never re-run; once an object (config x format) has hung ``max_per_object``
+    times, its remaining cells are recorded the same way (an object that hangs hangs everywhere; each hang costs the
+    watchdog's timeout). Returns the number of cells marked."""
+    led = Ledger(run, "gpu", "watchdog")
+    why = why or f"{kind}: no progress for {secs} s (worker killed)"
+    _fault_mark(run, f"cell-{_sha(cid)}", why)
+    led.add(item=f"cell:{cid}", status="error", error=why)
+    obj = cid.rsplit("|", 1)[0]
+    log = run / f"{kind.lower()}s.jsonl"
+    with open(log, "a") as f:
+        f.write(json.dumps({"cell": cid, "object": obj, "s": secs, "t": time.time()}) + chr(10))
+    n_obj = sum(1 for line in log.read_text().splitlines()
+                if line.strip() and json.loads(line).get("object") == obj)
+    marked = 1
+    if n_obj >= max_per_object:
+        st = Ledger.state(run)
+        pl = json.loads((run / "plan.json").read_text())
+        rows = []
+        for c in pl["cells"]:
+            if c["id"].rsplit("|", 1)[0] == obj and st.get(f"cell:{c['id']}") != "done" and                     _fault_of(run, f"cell-{_sha(c['id'])}") is None:
+                w_ = f"{kind} (object {obj}: {n_obj} {kind.lower()}s; not run)"
+                _fault_mark(run, f"cell-{_sha(c['id'])}", w_)
+                rows.append({"item": f"cell:{c['id']}", "status": "error", "error": w_})
+        if rows:
+            led.add_many(rows)
+        marked += len(rows)
+    return marked
+
+
 def _run_cell(run: Path, rt, g, L, TU, clk, data: Data, cell: Mapping, man: Mapping, rng: random.Random) -> dict:
     spec = replace(g.Mxfp6GemmSpec(), **cell["spec"])
     if cell.get("pre"):  # am lane: transpose (M-contiguous A -> the GEMM's canonical A buffer), then the ak GEMM
         rt = _PreRuntime(rt)
-    gc = GpuCell(rt, L, g, data, cell, man)
+    fast = bool(man.get("fast"))  # the fast measurement path (fastpath.py): device caches, GPU reference, adaptive timing
+    if (cell["problem"].get("epi") or cell["problem"].get("sk")) and not fast:
+        raise RuntimeError("runtime-contract cases (epi / sk) need a fast manifest (\"fast\": true)")
+    if fast:
+        from builders.gfx950.mxfp6_gemm import fastpath as FP
+
+        gc = FP.FastGpuCell(rt, L, g, data, cell, man)
+    else:
+        gc = GpuCell(rt, L, g, data, cell, man)
     arms: Dict[str, dict] = {}
     mods = []
 
@@ -1660,22 +1975,45 @@ def _run_cell(run: Path, rt, g, L, TU, clk, data: Data, cell: Mapping, man: Mapp
         mods.append(m)
         p = cell["problem"]
         if getattr(sp, "runtime_shape", False):
-            grid, block = g.grid_for(sp, int(p["m"]), int(p["n"]), int(p["batch"]))
+            skp = p.get("sk") or {}
+            if skp and getattr(sp, "splitk", "none") != "none":  # runtime stream-K: the launch's split / grid
+                grid, block = g.grid_for(sp, int(p["m"]), int(p["n"]), int(p["batch"]), sk_split=int(skp.get("split", 1)),
+                                         sk_grid=int(skp.get("grid", 0)) or None)
+            else:
+                grid, block = g.grid_for(sp, int(p["m"]), int(p["n"]), int(p["batch"]))
         else:
             grid, block = g.grid_of(sp)
         arms[name] = {"fn": m.get_function(meta["name"]), "grid": grid, "block": block, "spec": sp, "meta": meta}
 
+    _t_load = time.perf_counter()
     builds = json.loads((run / "plan.json").read_text())["builds"]
     load("cand", cell["build"], cell["spec"])
-    load("twin", cell["build"], cell["spec"])  # A-vs-A: second module load of the same code object
+    if man.get("twin", True):
+        load("twin", cell["build"], cell["spec"])  # A-vs-A: second module load of the same code object
     probe_memo = MEMO["probe"].get(cell.get("probe")) if man.get("probe_once") else None
     if cell.get("probe") and probe_memo is None and obj_path(run, cell["probe"]) is not None:
         load("probe", cell["probe"], builds[cell["probe"]]["spec"])
+    if cell.get("base") and obj_path(run, cell["base"]) is not None:
+        load("base", cell["base"], cell["base_spec"])
     mut_memo = MEMO["mut"].get(cell["build"]) if man.get("mutants_once") else None
+    if fast and man.get("mutants_once") and mut_memo is None and cell.get("mutants"):
+        mut_memo = FP.mutants_cached(run, cell["build"])  # once per code object, across problems / jobs / runs
+        if mut_memo is not None:
+            MEMO["mut"][cell["build"]] = mut_memo
+    faulted: Dict[str, str] = {}
     for mu, bid in cell.get("mutants", {}).items():
+        fm = _fault_of(run, bid)
+        if fm is not None:  # faulted the GPU on an earlier cell: failed as required, never loaded again
+            faulted[f"mut_{mu}"] = fm
+            continue
+        q = man.get("mutant_quota")
+        if q and MEMO.setdefault("mutq", {}).get(bid, 0) >= int(q):  # contract matrix: this mutant object has
+            faulted[f"mut_{mu}"] = f"quota: failed on {q} earlier cells"  # already failed on enough cases
+            continue
         if mut_memo is None and obj_path(run, bid) is not None:
             load(f"mut_{mu}", bid, builds[bid]["spec"])
     n_src = int(man["n_src"])
+    PH["load"] = PH.get("load", 0.0) + time.perf_counter() - _t_load
 
     def ka(name: str, dist: str, set_idx: int = 0, nsrc: int = n_src) -> bytes:
         x = arms[name]
@@ -1683,7 +2021,8 @@ def _run_cell(run: Path, rt, g, L, TU, clk, data: Data, cell: Mapping, man: Mapp
         ptrs = buf["ptrs"]
         if getattr(x["spec"], "splitk", "none") != "none":  # split-K: per-arm workspace + counters (zeroed once)
             ptrs = {**ptrs, **gc.sk_buffers(name, x["spec"])}
-        return kernargs(g, x["spec"], ptrs, cell["problem"], buf["strides"])
+        extra = gc.contract_args(name, x["spec"]) if fast and name != "base" else None  # epilogue / runtime split
+        return kernargs(g, x["spec"], ptrs, cell["problem"], buf["strides"], extra)
 
     if cell.get("pre"):  # am lane: every GEMM arm is a (transpose, GEMM) pair per input set; + the transpose mutant
         from kernels.gfx950.mxfp6_gemm import transpose as TR
@@ -1719,7 +2058,17 @@ def _run_cell(run: Path, rt, g, L, TU, clk, data: Data, cell: Mapping, man: Mapp
             return arms[name]["fn"]
 
     # ---------------- verify (distinct sources cycled over entries; determinism; mutants must fail)
+    _t_ver = time.perf_counter()
     ver: Dict[str, dict] = {}
+
+    def check(out, dist: str) -> dict:  # fast: on the GPU against the GPU float64 reference (order sets: host)
+        if fast and not dist.startswith("order"):
+            return FP.check_gpu(data, out, dist, spec.elem_fmt, gc.m, gc.n, gc.k, n_src, gc)
+        if fast:
+            out = FP.host_of(out)
+        return _check_cell(L, data, out, dist, spec.elem_fmt, gc.m, gc.n, gc.k, n_src)
+
+    same = FP.same if fast else (lambda a, b: bool(np.array_equal(a, b)))
     vdists = list(man["verify_dists"])
     if getattr(spec, "splitk", "none") != "none":
         # split-K with s >= 3 split tiles: + the order set (exact partials whose sum depends on the fold order), the
@@ -1734,14 +2083,21 @@ def _run_cell(run: Path, rt, g, L, TU, clk, data: Data, cell: Mapping, man: Mapp
         CURRENT_ARM[0] = "cand"
         outs = [gc.run_once(fn_of("cand", dist, clobber=True), arms["cand"]["grid"], arms["cand"]["block"],
                             ka("cand", dist)) for _ in range(2)]
-        CURRENT_ARM[0] = "twin"
-        chk = _check_cell(L, data, outs[0], dist, spec.elem_fmt, gc.m, gc.n, gc.k, n_src)
-        chk["deterministic"] = bool(np.array_equal(outs[0], outs[1]))
-        tw = gc.run_once(fn_of("twin", dist, clobber=True), arms["twin"]["grid"], arms["twin"]["block"],
-                         ka("twin", dist))
-        chk["twin_bitwise"] = bool(np.array_equal(outs[0], tw))
+        chk = check(outs[0], dist)
+        chk["deterministic"] = same(outs[0], outs[1])
+        if "twin" in arms:
+            CURRENT_ARM[0] = "twin"
+            tw = gc.run_once(fn_of("twin", dist, clobber=True), arms["twin"]["grid"], arms["twin"]["block"],
+                             ka("twin", dist))
+            chk["twin_bitwise"] = same(outs[0], tw)
+        else:
+            chk["twin_bitwise"] = None  # screen round: no twin
         ver[dist] = chk
+    PH["verify"] = PH.get("verify", 0.0) + time.perf_counter() - _t_ver
+    _t_mut = time.perf_counter()
     muts = {k: {**v, "reused": True} for k, v in (mut_memo or {}).items()}
+    for k_, why in faulted.items():
+        muts[k_] = {"failed_as_required": True, "fault": why}
     for name in [a for a in arms if a.startswith("mut_")]:
         fails = False
         try:  # the kernel refuses a mutant that does not apply to this problem (batch_swap at batch < 2)
@@ -1753,31 +2109,39 @@ def _run_cell(run: Path, rt, g, L, TU, clk, data: Data, cell: Mapping, man: Mapp
             if dist == "int" and "scale_sel" in name:
                 continue  # all scales 2^0 on the integer set: op_sel cannot show
             CURRENT_ARM[0] = name
+            _inflight(run, cell["id"], name)  # the watchdog gives a must-fail mutant a short leash (a hang = detected)
             o = gc.run_once(fn_of(name, dist, clobber=True), arms[name]["grid"], arms[name]["block"], ka(name, dist))
-            if not _check_cell(L, data, o, dist, spec.elem_fmt, gc.m, gc.n, gc.k, n_src)["pass"]:
+            if not check(o, dist)["pass"]:
                 fails = True
                 break
         muts[name] = {"failed_as_required": fails}
+        if fails and man.get("mutant_quota"):
+            mb = cell["mutants"].get(name[4:])
+            MEMO.setdefault("mutq", {})[mb] = MEMO["mutq"].get(mb, 0) + 1
     if cell.get("pre"):  # the transpose's own must-fail mutant inside the pair (with the candidate GEMM)
         fails = False
         for dist in man["verify_dists"]:
             CURRENT_ARM[0] = "pre_noswz"
+            _inflight(run, cell["id"], "mut_pre_noswz")
             o = gc.run_once(fn_of("cand", dist, trk="tr_mut", clobber=True), arms["cand"]["grid"],
                             arms["cand"]["block"], ka("cand", dist))
-            if not _check_cell(L, data, o, dist, spec.elem_fmt, gc.m, gc.n, gc.k, n_src)["pass"]:
+            if not check(o, dist)["pass"]:
                 fails = True
                 break
         muts["pre_noswz"] = {"failed_as_required": fails}
-    ok = all(v["pass"] and v["deterministic"] and v["twin_bitwise"] for v in ver.values()) and \
-        all(m["failed_as_required"] for m in muts.values() if not m.get("not_applicable"))
+    PH["mutants"] = PH.get("mutants", 0.0) + time.perf_counter() - _t_mut
+    ok = all(v["pass"] and v["deterministic"] and v["twin_bitwise"] is not False for v in ver.values()) and (
+        bool(man.get("mutants_any")) or all(m["failed_as_required"] for m in muts.values() if not m.get("not_applicable")))
     if man.get("mutants_once") and mut_memo is None and muts:
         MEMO["mut"][cell["build"]] = {k: v for k, v in muts.items()}
+        if fast:
+            FP.mutants_store(run, cell["build"], MEMO["mut"][cell["build"]])
     out = {"cell": dict(cell), "verify": {"ok": ok, "dists": ver, "mutants": muts},
            "build": {k: arms["cand"]["meta"].get(k) for k in ("name", "compiler", "notes", "loop", "rust_levers",
                                                               "rust_tool", "rust_tool_sha256", "ir_sha256")}}
     if "probe" in arms:
         out["probe_build"] = {k: arms["probe"]["meta"].get(k) for k in ("name", "notes", "loop")}
-    if not ok:
+    if not ok or not man.get("time_dists"):  # failed, or a verify-only run (runtime-contract matrix)
         for m in mods:
             m.unload()
         gc.free()
@@ -1785,13 +2149,55 @@ def _run_cell(run: Path, rt, g, L, TU, clk, data: Data, cell: Mapping, man: Mapp
     # ---------------- time (rotated replicated input sets; cand / twin / probe interleaved)
     p = cell["problem"]
     rot = max(1, int(p.get("rotate", 1)))
-    timed = [a for a in ("cand", "twin", "probe") if a in arms]
+    timed = [a for a in ("cand", "twin", "probe", "base") if a in arms]
     timing: Dict[str, dict] = {"rotate": rot, "dists": {}}
     CURRENT_ARM[0] = "timing:" + "/".join(timed)
     for dist in man["time_dists"]:
-        seqs = {a: [(fn_of(a, dist, s, 1) if a != "probe" else arms[a]["fn"], arms[a]["grid"], arms[a]["block"],
-                     ka(a, dist, s, 1)) for s in range(rot)] for a in timed}
+        lk = man.get("launcher", "plain")  # (plans made before the field: their original contract)
+        with _ph("timing_setup"):
+            seqs = {a: [_launcher(rt, lk, fn_of(a, dist, s, 1) if a != "probe" else arms[a]["fn"], arms[a]["grid"],
+                                  arms[a]["block"], ka(a, dist, s, 1)) for s in range(rot)] for a in timed}
+        timing["launcher"] = lk
+        if fast:
+            screen = "twin" not in arms
+            res = FP.time_fast(rt, seqs, timed, gc.flop, man, clk, rng, screen)
+            retimes = 0
+            while "twin" in res and retimes < TWIN_RETRIES:
+                ci = TU.bootstrap_ci([x["tflops"] for x in res["cand"]["warm"]], [x["tflops"] for x in res["twin"]["warm"]])
+                if ci["median"] is not None and abs(ci["median"] - 1.0) <= TWIN_TOL and (ci["hi"] - ci["lo"]) <= 2 * TWIN_TOL:
+                    break
+                retimes += 1  # a throttling / neighbour episode: re-time (fresh interleaved batches), then re-judge
+                res = FP.time_fast(rt, seqs, timed, gc.flop, man, clk, rng, screen)
+            d = {"arms": res, "retimes": retimes, "fast": {a: {k: res[a][k] for k in ("ci_half", "batches", "host_us",
+                                                                                      "host_bound")} for a in timed}}
+            for a in timed:
+                d[f"{a}_warm_tflops"] = _median([x["tflops"] for x in res[a]["warm"]])
+                d[f"{a}_cold_tflops"] = _median(res[a]["cold"])
+                d[f"{a}_warm_mj"] = _median([x.get("mj") for x in res[a]["warm"] if x.get("mj")])
+                d[f"{a}_warm_sclk"] = _median([x.get("sclk_med") for x in res[a]["warm"] if x.get("sclk_med")])
+                d[f"{a}_warm_watts"] = _median([x.get("watts_med") for x in res[a]["warm"] if x.get("watts_med")])
+                for x in res[a]["warm"]:  # compact per-batch records
+                    for k_ in ("sclk_min", "sclk_max", "n", "sclk_med", "watts_med"):
+                        x.pop(k_, None)
+            if "twin" in res:
+                d["twin_ratio_warm"] = TU.bootstrap_ci([x["tflops"] for x in res["cand"]["warm"]],
+                                                       [x["tflops"] for x in res["twin"]["warm"]])
+                d["twin_ratio_cold"] = TU.bootstrap_ci(res["cand"]["cold"], res["twin"]["cold"])
+                tw = d["twin_ratio_warm"]
+                d["twin_gate"] = (tw["median"] is not None and abs(tw["median"] - 1.0) <= TWIN_TOL
+                                  and (tw["hi"] - tw["lo"]) <= 2 * TWIN_TOL)
+            else:
+                d["twin_gate"] = None
+            if "probe" in res:
+                d["of_probe_warm"] = TU.bootstrap_ci([x["tflops"] for x in res["cand"]["warm"]],
+                                                     [x["tflops"] for x in res["probe"]["warm"]])
+            if "base" in res:  # speed gate: runtime kernel / specialized kernel, paired by round
+                d["of_base_warm"] = TU.bootstrap_ci([x["tflops"] for x in res["cand"]["warm"]],
+                                                    [x["tflops"] for x in res["base"]["warm"]])
+            timing["dists"][dist] = d
+            continue
         res = {a: {"cold": [], "warm": []} for a in timed}
+        _t_cold = time.perf_counter()
         for _ in range(int(man["cold_rounds"])):  # cold-start (post-idle): gap, 1 warmup + 3 timed
             order = list(timed)
             rng.shuffle(order)
@@ -1799,16 +2205,18 @@ def _run_cell(run: Path, rt, g, L, TU, clk, data: Data, cell: Mapping, man: Mapp
                 s = seqs[a]
                 rt.wait_stream(0)
                 time.sleep(float(man["gap_ms"]) / 1000.0)
-                rt.launch(*s[0])
+                s[0]()
                 e0, e1 = rt.event(), rt.event()
                 e0.record()
                 for i in range(3):
-                    rt.launch(*s[(i + 1) % rot])
+                    s[(i + 1) % rot]()
                 e1.record()
                 e1.synchronize()
                 res[a]["cold"].append(3 * gc.flop / (e0.elapsed_to(e1) * 1e9))
                 e0.destroy()
                 e1.destroy()
+
+        PH["cold"] = PH.get("cold", 0.0) + time.perf_counter() - _t_cold
 
         def warm_windows(n: int) -> None:  # warm (steady-state) windows, arms shuffled, SCLK / power sampling
             for _ in range(n):
@@ -1819,17 +2227,17 @@ def _run_cell(run: Path, rt, g, L, TU, clk, data: Data, cell: Mapping, man: Mapp
                     rt.wait_stream(0)
                     t0 = time.time()
                     for i in range(5):
-                        rt.launch(*s[i % rot])
+                        s[i % rot]()
                     rt.wait_stream(0)
                     est_ms = max(0.01, (time.time() - t0) * 1000.0 / 5)
                     iters = max(50, int(float(man["warm_s"]) * 1000.0 / est_ms))
                     for i in range(20):
-                        rt.launch(*s[i % rot])
+                        s[i % rot]()
                     clk.start()
                     e0, e1 = rt.event(), rt.event()
                     e0.record()
                     for i in range(iters):
-                        rt.launch(*s[i % rot])
+                        s[i % rot]()
                     e1.record()
                     e1.synchronize()
                     ms = e0.elapsed_to(e1) / iters
@@ -1842,13 +2250,16 @@ def _run_cell(run: Path, rt, g, L, TU, clk, data: Data, cell: Mapping, man: Mapp
                                            "pj_per_flop": w / tf if w else None, **cs})
 
         def twin_ok() -> bool:
+            if "twin" not in res:  # screen round: no gate
+                return True
             ci = TU.bootstrap_ci([x["tflops"] for x in res["cand"]["warm"]], [x["tflops"] for x in res["twin"]["warm"]])
             return (ci["median"] is not None and abs(ci["median"] - 1.0) <= TWIN_TOL
                     and (ci["hi"] - ci["lo"]) <= 2 * TWIN_TOL)
 
         n_win, retimes = int(man["warm_windows"]), 0
         while True:
-            warm_windows(n_win)
+            with _ph("warm"):
+                warm_windows(n_win)
             if twin_ok() or retimes >= TWIN_RETRIES:
                 break
             retimes += 1  # a throttling / neighbour episode spoiled windows: more interleaved windows, then re-judge
@@ -1862,9 +2273,12 @@ def _run_cell(run: Path, rt, g, L, TU, clk, data: Data, cell: Mapping, man: Mapp
             d[f"{a}_warm_mj"] = _median([x["mj"] for x in res[a]["warm"]])
             d[f"{a}_warm_sclk"] = _median([x.get("sclk_med") for x in res[a]["warm"]])
             d[f"{a}_warm_watts"] = _median([x.get("watts_med") for x in res[a]["warm"]])
-        d["twin_ratio_warm"] = TU.bootstrap_ci([x["tflops"] for x in res["cand"]["warm"]],
-                                               [x["tflops"] for x in res["twin"]["warm"]])
-        d["twin_ratio_cold"] = TU.bootstrap_ci(res["cand"]["cold"], res["twin"]["cold"])
+        if "twin" in res:
+            d["twin_ratio_warm"] = TU.bootstrap_ci([x["tflops"] for x in res["cand"]["warm"]],
+                                                   [x["tflops"] for x in res["twin"]["warm"]])
+            d["twin_ratio_cold"] = TU.bootstrap_ci(res["cand"]["cold"], res["twin"]["cold"])
+        else:
+            d["twin_gate"] = None  # screen round: ungated
         if "probe" in res:
             d["of_probe_warm"] = TU.bootstrap_ci([x["tflops"] for x in res["cand"]["warm"]],
                                                  [x["tflops"] for x in res["probe"]["warm"]])
@@ -1877,9 +2291,10 @@ def _run_cell(run: Path, rt, g, L, TU, clk, data: Data, cell: Mapping, man: Mapp
         elif timing.get("probe_warm_tflops"):
             MEMO["probe"][cell["probe"]] = timing["probe_warm_tflops"]
     out["timing"] = timing
-    for m in mods:
-        m.unload()
-    gc.free()
+    with _ph("teardown"):
+        for m in mods:
+            m.unload()
+        gc.free()
     return out
 
 
@@ -1925,6 +2340,13 @@ def ceiling_of(cell: Mapping, res: Mapping, ceil: Mapping, same_job: Optional[Ma
     if sj and sj_ref and sj < 0.7 * sj_ref:
         out["probe_rejected"] = sj
         sj = None
+    # an MFMA-only rate below the kernel's own measured rate cannot be its ceiling: the kernel's probe arm then ran
+    # something unrepresentative (e.g. the mfma_only body of a masked / split-K / transpose-path cell read 178 TF/s
+    # beside a 1170 TF/s kernel, suite-r3): rejected, the flat same-GPU / table ceilings take over
+    cand_tf = timing.get("cand_warm_tflops")
+    if out["mfma_probe"] and cand_tf and out["mfma_probe"] < 0.95 * cand_tf:
+        out["kernel_probe_rejected"] = out["mfma_probe"]
+        out["mfma_probe"] = None
     same = [(v, k) for v, k in ((out["mfma_probe"], "kernel probe"), (sj, "same-job C++ probe"),
                                 (mf_gpu, "family table x same-GPU ref")) if v]
     if not same and sj_ref:

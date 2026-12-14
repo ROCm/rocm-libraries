@@ -335,7 +335,7 @@ def lib_table(mod, base, family: str, levers: str, lever_axes: Sequence[str] = L
             "mini_layout": first("mini_layout", ("v2", "v4")),
             "mini_src": first("mini_src", ("copy", "dtl")),
             "line_dtl_order": first("line_dtl_order", ("strided", "wave")),
-            "line_merge": first("line_merge", (False, True)),
+            # line_merge: not an axis (kernel agent 2026-11-12: its per-tile vmcnt(0) is inherent; 0.77-0.97 measured)
         })
     if family == "am":
         knobs["mc_dma"] = first("mc_dma", ("x4", "x3"))
@@ -438,8 +438,6 @@ def structural_seeds(sp: LibSpace, family: str, max_seeds: int = 24) -> List[Tup
         for bd in (2, 3):  # persistent + direct B b_depth >= 2 compiles since out-68377488 (branch relaxation)
             if add({"b_direct": True, "b_depth": bd, "schedule": "persistent"}, f"struct:line2m+b_direct/d{bd}+persistent"):
                 break
-    if "line_merge" in sp.knobs and getattr(sp.base_spec, "canon_ring", "stage") == "line2m":
-        complete({"line_merge": True}, "struct:line_merge")
     if "mc_copy" in sp.knobs:
         for mc in ("late", "fence"):
             complete({"mc_copy": mc}, f"struct:mc_copy/{mc}")
@@ -1240,11 +1238,22 @@ def make_space(args, structure_only: bool = False) -> Tuple[LibSpace, dict]:
         axes = [x for x in axes if x in known]
     knobs, pseudo, exclude = lib_table(mod, base, args.family, levers, axes, structure_only=structure_only)
     extra = dict(knobs)
+    ek: Dict[str, object] = {}
     if args.extra_knobs:
         ek = json.loads(Path(args.extra_knobs).read_text()) if os.path.exists(args.extra_knobs) else json.loads(
             args.extra_knobs)
-        extra.update(ek)
-    excl = exclude + [x for x in re.split(r"[,:+]", args.exclude) if x]
+        # explicit, never silent: a name that is not a spec field is refused; a spec field outside lib_table's knobs
+        # is ACCEPTED (taken out of the KNOBS-derived exclude list below, which used to drop it without a word)
+        spec_fields = set(asdict(mod.Mxfp6GemmSpec()))
+        bad = sorted(k for k in ek if k not in spec_fields)
+        if bad:
+            raise SystemExit(f"--extra-knobs: not Mxfp6GemmSpec fields: {bad}")
+        for k, v in ek.items():
+            if not isinstance(v, (list, tuple)) or not v:
+                raise SystemExit(f"--extra-knobs: {k!r} needs a non-empty list of levels")
+        extra.update({k: tuple(v) for k, v in ek.items()})
+        say(f"[space] extra knobs accepted: {sorted(ek)}")
+    excl = [x for x in exclude if x not in ek] + [x for x in re.split(r"[,:+]", args.exclude) if x]
     base_over = overrides_of(mod, base)
     base_over.update({kk: v for kk, v in base_over_in.items() if TU.is_pseudo(kk)})
     base_over.setdefault(LAY, lay_of(base))
@@ -1419,6 +1428,34 @@ def cmd_run(args) -> int:
 # ===================================================================== confirm
 
 
+def _vcache_key(hsaco: str, mutant_hsacos: Sequence[str], dists: str) -> str:
+    import hashlib
+    h = hashlib.sha256()
+    for f in [hsaco, *sorted(mutant_hsacos)]:
+        h.update(hashlib.sha256(Path(f).read_bytes()).digest())
+    h.update(dists.encode())
+    return h.hexdigest()[:32]
+
+
+def _vcache_get(d: str, key: str):
+    f = Path(d) / f"{key}.json"
+    try:
+        v = json.loads(f.read_text())
+        return v if v.get("ok") else None
+    except (OSError, ValueError):
+        return None
+
+
+def _vcache_put(d: str, key: str, v: Mapping) -> None:
+    try:
+        Path(d).mkdir(parents=True, exist_ok=True)
+        tmp = Path(d) / f".{key}.{os.getpid()}.tmp"
+        tmp.write_text(json.dumps(v, default=TU._jd))
+        os.replace(tmp, Path(d) / f"{key}.json")
+    except OSError:
+        pass
+
+
 def cmd_confirm(args) -> int:
     """Family default (ref) vs the winner(s) on one GPU: verified (+ mutants), cold-start rounds and warm windows,
     twins of ref and best, the best's mfma_only probe; paired bootstrap CIs."""
@@ -1433,7 +1470,9 @@ def cmd_confirm(args) -> int:
     arms_in = json.loads(Path(args.arms).read_text()) if os.path.exists(args.arms) else json.loads(args.arms)
     cfgs: Dict[str, dict] = {"ref": dict(sp.overrides(sp.base_genome))}
     for nm, over in arms_in.items():
-        cfgs[nm] = dict(over)
+        # the format is the run's (--fmt), not the arm's: an arm from an E2M3 search leaves elem_fmt at the spec
+        # default, so without this an E3M2 confirmation would build (and fail to verify) E2M3 kernels
+        cfgs[nm] = {**dict(over), "elem_fmt": sp.base_spec.elem_fmt}
     if "best" not in cfgs:
         raise SystemExit("--arms needs a 'best' arm")
     lev = args.rust_levers
@@ -1492,9 +1531,21 @@ def cmd_confirm(args) -> int:
                 continue
             mlist.append({"mu": mu, "hsaco": mm["hsaco"], "spec": full({**ov, "mutant": mu}), "kernel": mm["name"]})
         w.call("load", name=nm, hsaco=meta["hsaco"], spec=full(ov), kernel=meta["name"])
-        v = w.call("verify", name=nm, dists=[d for d in args.verify_dists.split(",") if d], launches=2,
-                   keep=(nm == "ref"), compare="" if nm == "ref" else "ref", ulp=True, mutants=mlist,
-                   hang_s=max(args.hang_s, 300))
+        # verify + must-fail mutants once per code object (--vcache): the key is the arm's code object and its
+        # mutants' code objects; a hit skips the mutants (ref still verifies plainly: its output is the compare base)
+        vkey = _vcache_key(meta["hsaco"], [x["hsaco"] for x in mlist], args.verify_dists) if args.vcache else ""
+        hit = _vcache_get(args.vcache, vkey) if vkey else None
+        if hit is not None and nm != "ref":
+            v = {**hit, "cached": vkey}
+        else:
+            v = w.call("verify", name=nm, dists=[d for d in args.verify_dists.split(",") if d], launches=2,
+                       keep=(nm == "ref"), compare="" if nm == "ref" else "ref", ulp=True,
+                       mutants=[] if hit is not None else mlist, hang_s=max(args.hang_s, 300))
+            if hit is not None:  # ref: plain verify ran here, the mutant verdicts come from the cache
+                v = {**v, "ok": v["ok"] and hit["ok"],
+                     "dists": {**v["dists"], "mutants": (hit.get("dists") or {}).get("mutants")}, "cached": vkey}
+            elif vkey and v["ok"] and not bad:
+                _vcache_put(args.vcache, vkey, v)
         report["arms"][nm]["verify"] = v
         say(f"[confirm] verify {nm}: {'PASS' if v['ok'] and not bad else 'FAIL'} "
             f"mutants {(v['dists'].get('mutants') or {}).get('results')}")
@@ -1647,6 +1698,7 @@ def main(argv=None) -> int:
     _common(q)
     q.add_argument("--arms", required=True, help="JSON {name: overrides} (needs 'best'; 'ref' = the family default)")
     q.add_argument("--cold-rounds", type=int, default=15)
+    q.add_argument("--vcache", default="", help="dir: verify + mutant verdicts per code object (skip repeats)")
     q.add_argument("--warm-windows", type=int, default=10)
     q.add_argument("--warm-s", type=float, default=2.0)
     rp = sub.add_parser("report")

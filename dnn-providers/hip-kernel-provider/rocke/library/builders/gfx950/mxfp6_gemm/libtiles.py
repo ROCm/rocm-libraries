@@ -237,7 +237,8 @@ def roofline(w: Work, bw: Dict[str, float], occ: int, problem: Optional["Problem
         wg_xcd = (N_CU // N_XCD) * max(occ, 1)
         tt = Tile.parse(w.tile)
         tm0, tm1, du = tt.tile_m, tt.tile_n, tt.du  # M (token) and N (weight) tile extents
-        gm, gn = problem.m // tm0, problem.n // tm1
+        # tiles per entry, partial (edge / masked) tiles included: a decode problem (M < the tile) is one tile row
+        gm, gn = max(1, -(-problem.m // tm0)), max(1, -(-problem.n // tm1))
         # square-ish block of tiles per XCD inside one batch entry (>= 1 x 1)
         best = None
         for bm in range(1, wg_xcd + 1):

@@ -236,6 +236,9 @@ LIB_SPECS = {
     "rt-vgpr-scales": {"scale_src": "vgpr"},
     "static-batch": {"runtime_shape": False, "batch": 3, "m": 512, "n": 512, "k": 4096},
     "rt-switch": {"rt_tail": "switch"},
+    "rt-loop": {"rt_tail": "loop"},
+    "rt-loop-s3-unroll4": {"rt_tail": "loop", "stages": 3, "unroll": 4},
+    "rt-loop-line2m": {**LB.LINE2M, "tile_m": 256, "tile_n": 256, "stages": 3, "rt_tail": "loop"},
     "rt-line2m": {**LB.LINE2M, "tile_m": 256, "tile_n": 256, "stages": 3},
     "rt-deep-ring": {"stages": 8, "tile_m": 64, "tile_n": 64},
 }
@@ -257,7 +260,7 @@ def test_library_vm_issue_order_matches_the_vmcnt_model(name):
     for tag, kinds in got.items():
         if isinstance(tag, int):
             # (switch tail: every residue's tail tiles carry their static index; they match the T + r model)
-            if spec.rt_tail != "switch" or not spec.runtime_shape:
+            if spec.rt_tail == "fixed" or not spec.runtime_shape:
                 assert kinds == model.get(tag, []), (tag, kinds, model.get(tag))
     counts = bd._acquire_counts()
     assert all(0 <= v < 64 for v in counts.values())
@@ -315,8 +318,10 @@ def test_runtime_problem_predicates():
     assert not G.runtime_problem_ok(s, 640 + 32, 1280, s.k, 1)[0]
     assert not G.runtime_problem_ok(s, 640, 1280, s.k + 128, 1)[0] or U == 1
     assert not G.runtime_problem_ok(s, 640, 1280, s.k - 128 * U, 1)[0]
-    sw = replace(s, rt_tail="switch")
-    assert G.runtime_problem_ok(sw, 640, 1280, s.k + 128, 1)[0]
+    for tail in ("switch", "loop"):
+        sw = replace(s, rt_tail=tail)
+        assert G.runtime_problem_ok(sw, 640, 1280, s.k + 128, 1)[0]
+        assert not G.runtime_problem_ok(sw, 640, 1280, s.k - 128, 1)[0]
 
 
 @pytest.mark.parametrize("gm,gn,G_", [(4, 8, 8), (16, 16, 8), (5, 3, 2), (7, 9, 4), (32, 32, 16), (1, 64, 8), (3, 8, 1)])
@@ -461,7 +466,10 @@ def test_persistent_spec_grid_kargs(cfg, fam):
         G.runtime_kargs(spec, ptrs, m, n, spec.k, 2, ngrid=12)
     assert G.validate_spec(replace(spec, mutant="persist_drop"))[0]
     assert not G.validate_spec(replace(spec, schedule="dp", mutant="persist_drop"))[0]
-    assert not G.validate_spec(replace(spec, runtime_shape=False))[0]
+    # a static shape may run persistent too (shapes lane: constant grid / trips) -- then with the static grid
+    st = replace(spec, runtime_shape=False)
+    if G.validate_spec(st)[0]:
+        assert G.grid_of(st) == G.persistent_grid(st, st.m, st.n, st.batch)
 
 
 # ------------------------------------------------------------------ wtile period scale loads (wtile_period)
@@ -793,7 +801,8 @@ def test_select_plan_routes_am_through_am_plan():
         cfg, pl = LB.select_plan(*prob, family="am")
         assert pl.path in ("native", "transpose")
         if pl.path == "transpose":
-            assert pl.gemm.a_layout == "canonical" and LB.am_predicted(*cfg, *prob) >= LB.AM_MARGIN
+            # canonical A rows, or the c0c1 A image (AM_TR_C0C1: the transpose writes the c0c1-A ak's pre-tiled A)
+            assert pl.gemm.a_layout in ("canonical", "") and LB.am_predicted(*cfg, *prob) >= LB.AM_MARGIN
         else:
             assert pl.gemm.a_layout == "mcontig"
     assert any(LB.select_plan(*p, family="am")[1].path == "transpose" for p in ((8192, 8192, 8192, 1),
@@ -897,3 +906,98 @@ def test_a_fill_c0c1_dma_map_builds_the_c0c1_image():
     assert G.validate_spec(s)[0] and s.a_layout == "canonical"
     G.build_mxfp6_gemm(s, arch="gfx950")
     assert not G.validate_spec(replace(LB.family_spec(256, 256, 256, "ak"), a_fill="c0c1"))[0]  # line2m: refused
+
+
+def test_every_per_config_table_entry_records_its_formats():
+    """PROMOTED / STRUCT / EPI_LDS / AM_JIT_TUNE / AM_MC_COPY: every entry records the formats it was measured to win
+    in (TABLE_FMTS), and dispatch applies it only in those formats (an E2M3-only entry leaves the E3M2 kernel on
+    the path without it)."""
+    tables = {"PROMOTED": LB.PROMOTED, "STRUCT": LB.STRUCT, "EPI_LDS": LB.EPI_LDS, "AM_JIT_TUNE": LB.AM_JIT_TUNE,
+              "AM_MC_COPY": LB.AM_MC_COPY, "PROMOTED_G": LB.PROMOTED_G}
+    for name, tab in tables.items():
+        for k in tab:
+            f = LB.TABLE_FMTS.get((name, k))
+            assert f and f <= {"e2m3", "e3m2"} and "e2m3" in f, (name, k)
+    k = next(k for k in LB.STRUCT if LB.table_fmts("STRUCT", k) == {"e2m3"} and k not in LB.PROMOTED
+             and LB.STRUCT[k].get("b_direct"))
+    a = LB.config_spec(*k[:3], k[3], "e2m3")
+    b = LB.config_spec(*k[:3], k[3], "e3m2")
+    assert a.b_direct and not b.b_direct  # the E2M3-only structure is not applied to E3M2
+    p = next(k for k in LB.PROMOTED if LB.table_fmts("PROMOTED", k) == {"e2m3", "e3m2"} and k[3] == "ak")
+    assert LB.config_spec(*p[:3], p[3], "e3m2") == replace(LB.config_spec(*p[:3], p[3], "e2m3"), elem_fmt="e3m2")
+
+
+def test_persistent_am_mc_copy_auto_where_late_spills():
+    """192x128 am: the persistent kernel takes mc_copy "auto" (the "late" build spills); data-parallel keeps "late"."""
+    for k in LB.PERSIST_MC_AUTO:
+        mt0, mt1, du, fam = k
+        p = LB.dispatch(mt0, mt1, du, fam, "e2m3", 2048, 1536, batch=32, k_target=8192)
+        assert p.schedule == "persistent" and p.mc_copy == "auto", (k, p.schedule, p.mc_copy)
+        d = LB.dispatch(mt0, mt1, du, fam, "e2m3", 2048, 1536, batch=1, k_target=8192)
+        assert d.schedule == "dp" and d.mc_copy == LB.AM_MC_COPY[k[:3]], (k, d.schedule, d.mc_copy)
+        assert LB.dispatch(mt0, mt1, du, fam, "e2m3", 2048, 1536, batch=32, k_target=8192,
+                           mc_copy="late").mc_copy == "late"
+
+
+def test_promoted_g_routes_g_problems_only():
+    """PROMOTED_G: a G problem (MT1 <= M < 2 MT1, batch >= 2, E2M3) gets the measured spec as built (no EPI_LDS /
+    mc_copy / sremat on top); an S problem, batch 1, E3M2 or an explicit knob keep the regular path."""
+    assert LB.PROMOTED_G
+    for k, sd in LB.PROMOTED_G.items():
+        mt0, mt1, du, fam = k
+        g = LB.dispatch(mt0, mt1, du, fam, "e2m3", mt1, 4096, batch=64, k_target=8192)
+        want = replace(G.Mxfp6GemmSpec(), **{**sd, "elem_fmt": "e2m3"})
+        want = replace(want, m=16 * want.tile_m, n=16 * want.tile_n)
+        want = replace(want, k=LB.library_k_ref(want, k_target=8192))
+        assert g == want, k
+        assert LB.dispatch(mt0, mt1, du, fam, "e2m3", 2 * mt1, 4096, batch=64, k_target=8192) != g, k
+        assert LB.dispatch(mt0, mt1, du, fam, "e2m3", mt1, 4096, batch=1, k_target=8192) != g, k
+        assert LB.dispatch(mt0, mt1, du, fam, "e3m2", mt1, 4096, batch=64, k_target=8192) != replace(
+            g, elem_fmt="e3m2"), k
+
+
+def test_rt_unit_divides_the_body_and_covers_every_phase():
+    """rt_tail loop: the remainder-loop body U0 divides the loop body and is a multiple of every static phase period
+    (stages, scale period, depth_u, line-ring pattern, line2m remnant copies, scale-ring slots)."""
+    cases = [{}, {"stages": 3, "unroll": 4}, {"depth_u": 256}, {**LB.LINE2M, "tile_m": 256, "tile_n": 256, "stages": 3},
+             {"stages": 3, "unroll": 8, "canon_ring": "line3"}]
+    for over in cases:
+        s = replace(_lib(**over), rt_tail="loop")
+        U = G.loop_plan(s)[0]
+        u0 = G.rt_unit(s)
+        assert U % u0 == 0 and u0 % s.stages == 0 and u0 % (s.depth_u // 128) == 0, (over, U, u0)
+        if G.ring_slots(s):
+            assert u0 % G.line_period(s) == 0
+        if s.canon_ring == "line2m":
+            assert u0 % 4 == 0
+    s = _lib(rt_tail="loop", stages=3, unroll=4)
+    assert G.rt_unit(s) == 3 and G.loop_plan(s)[0] == 12
+    assert G.validate_spec(replace(s, mutant="rt_noloop"))[0]
+    assert not G.validate_spec(replace(s, rt_tail="switch", mutant="rt_noloop"))[0]
+    assert not G.validate_spec(replace(s, k_rot=1))[0]
+
+
+@pytest.mark.parametrize("key", [(192, 384, 256, "ak"), (512, 32, 256, "am")])
+def test_direct_b_from_the_paired_image_keeps_the_vmcnt_model(key):
+    """b_direct with a c0c1p B (three dwordx4 per fragment pair): the VM issue order matches the static model (2 loads
+    at a pair's first fragment, 1 at its second), and the build issues 3 / 4 of the plain direct-B loads."""
+    s = replace(LB.dispatch(*key, "e2m3", 4096, 4096, 32, k_target=8192), operand_layout="c0c1p")
+    assert s.b_direct and G.validate_spec(s)[0], G.validate_spec(s)
+    bd = G._Builder(s)
+    bd.build()
+    model = {}
+    for tile, _slot, kind, _tgt in bd._vm_events():
+        model.setdefault(tile, []).append(kind)
+    got = {}
+    for tag, kind in bd.vm_trace:
+        got.setdefault(tag, []).append(kind)
+    assert got.get(None, []) == model.get(-1, [])
+    for tag, kinds in got.items():
+        if isinstance(tag, int):
+            assert kinds == model.get(tag, []), (tag, kinds, model.get(tag))
+    plain = replace(s, operand_layout="c0c1")
+    n_p = sum(1 for k in G._Builder(plain)._vm_events() if k[2] == "bdir")
+    n_q = sum(1 for k in bd._vm_events() if k[2] == "bdir")
+    assert 4 * n_q == 3 * n_p
+    assert G.validate_spec(replace(s, mutant="bdp_swap"))[0]
+    assert not G.validate_spec(replace(plain, mutant="bdp_swap"))[0]

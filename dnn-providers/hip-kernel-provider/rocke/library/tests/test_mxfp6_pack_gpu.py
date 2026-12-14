@@ -169,6 +169,27 @@ def test_pack_operand_matches_host_packers(runtime, rows, k, kw):
                 assert (res[0][1] == 0xAB).all() and (res[1][1] == 0x54).all()
 
 
+_PAIR_CFGS = [(lo, r, k, kw) for lo in ("c0c1p", "c0c1p48") for r, k, kw in (
+    (512, 4096, dict()), (256, 512, dict(wg_rows=64, wg_tiles=4)), (768, 1024, dict(wg_rows=128, wg_tiles=2)),
+    (512, 4096, dict(scales=False)))]
+
+
+@pytest.mark.parametrize("lo,rows,k,kw", _PAIR_CFGS, ids=[f"{lo}-{r}x{k}-" + "-".join(f"{a}{b}" for a, b in kw.items())
+                                                       for lo, r, k, kw in _PAIR_CFGS])
+def test_pack_operand_paired_layouts_match_host(runtime, lo, rows, k, kw):
+    """record8: the paired outputs (c0c1p planes, c0c1p48 = the hipBLASLt in-tile order) = layout.pack_operand."""
+    from kernels.gfx950.mxfp6_gemm import layout as LY
+
+    kfn = P.build_pack_operand(rows, k, layout_out=lo, **kw)
+    grid = P.pack_operand_grid(rows, k, kw.get("wg_rows", 128), kw.get("wg_tiles", 4))
+    for fmt in FMTS:
+        for op in _operands(rows, k, fmt):
+            img = LY.pack_operand(op, lo, 256)
+            sc = P.pack_ref(op)[1]
+            res = _launch(runtime, kfn, grid, [op.codes, op.scales], [img.nbytes, sc.nbytes])
+            _assert_same([[r[0]] for r in res], [img], kfn.name)
+
+
 @pytest.mark.parametrize("mutant", [m for m in P.PACK_MUTANTS if m != "none"])
 def test_pack_mutants_fail(runtime, mutant):
     rows, k = 512, 4096

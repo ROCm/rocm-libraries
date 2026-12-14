@@ -65,15 +65,30 @@ def arm_spec(case: Mapping, over: Mapping):
     base = over.pop("base", case.get("base", "config"))
     m, n, k, batch = int(case["m"]), int(case["n"]), int(case["k"]), int(case.get("batch", 1))
 
-    if base == "select":  # the lane's per-problem choice (splitk.select_config); over: sk_release / sk_static / sk_fix / sk_kargs only
+    if base == "dspec":  # the shipped dispatch kernel with explicit field overrides (A/B and bisection arms)
+        return replace(LIB.dispatch(mt0, mt1, du, fam, fmt, m, n, batch, k_target=k), **over)
+    if base == "uni":
+        # the unified stream-K kernel (splitk.unified_spec) of the shipped dispatch kernel: the same tile / knobs,
+        # one persistent runtime-split code object; the launch plan of the shipped kernel (split, hybrid) when it is a
+        # split plan, else data-parallel (s = 1); over: sk_split / sk_fix / sk_hybrid / sk_wave overrides
+        shp = LIB.dispatch(mt0, mt1, du, fam, fmt, m, n, batch, k_target=k)
+        u = SK.unified_spec(shp, fix=over.get("sk_fix", "auto"))
+        if shp.splitk != "none":
+            u = replace(u, sk_split=shp.sk_split, sk_hybrid=shp.sk_hybrid, sk_wave=shp.sk_wave)
+        if over.get("rt_tail") == "fixed":  # the shipped kernel's static K tail (isolates the schedule's cost)
+            u = replace(u, rt_tail="fixed", k=shp.k, k_tail=shp.k_tail)
+        return replace(u, **{kk: v for kk, v in over.items() if kk in ("sk_split", "sk_hybrid", "sk_wave", "b_aux",
+                                                                      "mutant", "schedule", "sk_static", "sk_fix",
+                                                                      "sk_map", "m_mask", "magic_div")})
+
+    if base == "select":  # the lane's per-problem choice (splitk.select_config); over: sk_release / sk_static /
+        # sk_fix / sk_kargs only
         sp = SK.select_config(mt0, mt1, du, fam, fmt, m, n, k, batch)
         if sp.splitk != "none":
             sp = replace(sp, **{kk: v for kk, v in over.items() if kk in ("sk_release", "sk_static", "sk_fix", "sk_kargs")})
-            if sp.sk_fix == "owner" and (sp.sk_split < 2 or not sp.sk_static
+            if sp.sk_fix in ("owner", "tag") and (sp.sk_split < 2 or not sp.sk_static
                                          or not G.runtime_problem_ok(sp, m, n, k, batch)[0]):
                 sp = replace(sp, sk_fix="last")  # (owner mode needs co-resident units)
-            if sp.sk_static and sp.sk_split < 2:
-                sp = replace(sp, sk_static=False)
         return sp
 
     def mk(k_target):
@@ -110,11 +125,17 @@ def order_operands(m: int, n: int, k: int, s: int, fmt: str = "e2m3"):
     """The order set of an s-way split (s >= 3): A = 1.0 everywhere; B row n: split ``(n + 0) % s`` holds +2^E per
     element (its partial is +P, P in [2^25, 2^26)), split ``(n + 1) % s`` the same negated (-P), split ``(n + 2) % s``
     a single 1.0 (partial 1), the rest 0. Every partial is exact; adding them in a different order changes whether
-    the 1 survives. Returns (A, B, expected f32 [n] per column = the float32 fold in split order)."""
+    the 1 survives. Splits are the kernel's: c = floor(K / 128 / s) tiles each, the last taking the rest; the +-P
+    values fill the first L elements of their split, L the shortest split's length.
+    Returns (A, B, expected f32 [n] per column = the float32 fold in split order)."""
     _, _, _, _, L, _, _ = _mods()
     if s < 3:
         raise ValueError("order set: s >= 3")
-    kc = k // s
+    KT = k // 128
+    c = KT // s
+    lo = [j * c * 128 for j in range(s)]
+    hi = [(j + 1) * c * 128 if j < s - 1 else KT * 128 for j in range(s)]
+    kc = min(h - l for l, h in zip(lo, hi))
     e = 0
     while kc * 2 ** e < 2 ** 25:
         e += 1
@@ -126,11 +147,11 @@ def order_operands(m: int, n: int, k: int, s: int, fmt: str = "e2m3"):
     parts = np.zeros((n, s), dtype=np.float64)
     for r in range(n):
         jp, jn, j1 = r % s, (r + 1) % s, (r + 2) % s
-        b_codes[r, jp * kc:(jp + 1) * kc] = one
-        b_sc[r, jp * kc // 32:(jp + 1) * kc // 32] = 127 + e
-        b_codes[r, jn * kc:(jn + 1) * kc] = neg
-        b_sc[r, jn * kc // 32:(jn + 1) * kc // 32] = 127 + e
-        b_codes[r, j1 * kc] = one
+        b_codes[r, lo[jp]:lo[jp] + kc] = one
+        b_sc[r, lo[jp] // 32:(lo[jp] + kc) // 32] = 127 + e
+        b_codes[r, lo[jn]:lo[jn] + kc] = neg
+        b_sc[r, lo[jn] // 32:(lo[jn] + kc) // 32] = 127 + e
+        b_codes[r, lo[j1]] = one
         parts[r, jp], parts[r, jn], parts[r, j1] = kc * 2.0 ** e, -kc * 2.0 ** e, 1.0
     A = L.Operand(m, k, L.pack_codes(a_codes), np.full((m, k // 32), 127, dtype=np.uint8), fmt)
     B = L.Operand(n, k, L.pack_codes(b_codes), b_sc, fmt)
@@ -147,8 +168,9 @@ def pack_inputs(spec, a, b):
     la, lb = G.operand_layout_of(spec, "A"), G.operand_layout_of(spec, "B")
     sla, slb = G.scale_layout_of(spec, "A"), G.scale_layout_of(spec, "B")
     if getattr(spec, "k_tail", False):  # K % 128 != 0: B and both scale images padded to whole 128-K tiles
-        b = L.pad_k(b)
-        sa = L.pad_k(a).scales
+        _kq = 1024 if getattr(spec, 'rt_tail', 'fixed') == 'loop' else 128  # runtime K: K_IMG_QUANT tiles
+        b = L.pad_k(b, _kq)
+        sa = L.pad_k(a, _kq).scales
     else:
         sa = a.scales
     if getattr(spec, "m_mask", False) and a.rows % spec.tile_m:
@@ -288,7 +310,8 @@ def run_case(rt, cs, levers: str, data, clk, case: Mapping, rng: random.Random) 
     def inputs(sp, dist: str, setix: int = 0, nsrc: int = 3):
         key = (dist, setix, nsrc, G.operand_layout_of(sp, "A"), G.operand_layout_of(sp, "B"), G.scale_layout_of(sp, "A"),
                G.scale_layout_of(sp, "B"), sp.tile_m, sp.tile_n, bool(getattr(sp, "m_mask", False)),
-               case.get("_order_s") if dist == "order" else None)
+               case.get("_order_s") if dist == "order" else None,
+               (getattr(sp, "k_tail", False), sp.rt_tail if getattr(sp, "k_tail", False) else None))  # (K padding)
         if key in inp:
             return inp[key]
         imgs = []
@@ -328,6 +351,15 @@ def run_case(rt, cs, levers: str, data, clk, case: Mapping, rng: random.Random) 
     guard_hit = [0]
 
     def check(bid, dist, nl=int(case.get("launches", 3))) -> dict:
+        if dist == "alt":
+            # alternating data, launch after launch (int, gauss, int, ...), every output against its own reference: a
+            # fix-up that reuses the previous launch's partials (stale tags / flags) shows here, not on repeated data
+            res = {"pass": True, "bad": 0, "deterministic": True}
+            for i in range(int(case.get("alt_launches", 8))):
+                r = check(bid, ("int", "gauss")[i % 2], nl=1)
+                res["bad"] += r["bad"]
+                res["pass"] = res["pass"] and r["pass"]
+            return res
         ka = kargs(bid, dist)
         guard_hit[0] = 0
         outs = [launch_out(bid, ka) for _ in range(nl)]
@@ -367,6 +399,10 @@ def run_case(rt, cs, levers: str, data, clk, case: Mapping, rng: random.Random) 
             r = check(bid, "order")
             v["order"] = r
             okall &= r["pass"] and r["deterministic"]
+        if p and p["D"] < p["T"] and getattr(sp, "sk_fix", "last") == "tag":
+            r = check(bid, "alt")
+            v["alt"] = r
+            okall &= r["pass"]
         name = first if bid == "~twin" else bid
         tgt = out["arms"].setdefault(name, {})
         if bid == "~twin":
@@ -380,7 +416,8 @@ def run_case(rt, cs, levers: str, data, clk, case: Mapping, rng: random.Random) 
         for mb in [x for x in funcs if x.startswith(bid + "~")]:
             mu = mb.split("~", 1)[1]
             fails, why = False, ""
-            for dist in dists + (["order"] if (p and p["D"] < p["T"] and p["s"] >= 3) else []):
+            for dist in dists + (["order"] if (p and p["D"] < p["T"] and p["s"] >= 3) else []) + (
+                    ["alt"] if (p and p["D"] < p["T"] and getattr(sp, "sk_fix", "last") == "tag") else []):
                 try:
                     r = check(mb, dist)
                 except Exception as e:  # noqa: BLE001 -- a failing mutant may fault

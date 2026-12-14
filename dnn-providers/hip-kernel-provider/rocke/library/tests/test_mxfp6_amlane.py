@@ -80,7 +80,7 @@ def _emulate(spec: T.TrSpec, mc: np.ndarray, m: int, k: int) -> np.ndarray:
                             tr = L.tr_b6_model(rows96)  # lane t: row 16 blk + t, K values 16 kg' .. + 15
                             for t in range(16):
                                 row = m0 + 16 * blk + t + (1 if spec.mutant == "rowoff" else 0)
-                                if row >= m:
+                                if row >= m or k0 + 64 * q + 16 * u >= k:  # (K tail: never past K)
                                     continue
                                 o = row * ldd + (k0 + 64 * q) * 3 // 4 + 12 * u
                                 out[o:o + 12] = tr[t]
@@ -90,9 +90,10 @@ def _emulate(spec: T.TrSpec, mc: np.ndarray, m: int, k: int) -> np.ndarray:
 @pytest.mark.parametrize("spec", [T.TrSpec(tm=64, tk=64, kc=64, waves=1), T.TrSpec(tm=128, tk=128, kc=256),
                                   T.TrSpec(tm=64, tk=128, kc=128, waves=2)])
 @pytest.mark.parametrize("dm", [16, 11, 0])
-def test_emulated_kernel_matches_reference_and_mutants_fail(spec, dm):
+@pytest.mark.parametrize("dk", [0, 32])
+def test_emulated_kernel_matches_reference_and_mutants_fail(spec, dm, dk):
     assert T.validate(spec)[0]
-    m, k = (2 * spec.tm - dm if dm else 3), 2 * spec.tk  # a partial last M range; M % 16 != 0; M < 16
+    m, k = (2 * spec.tm - dm if dm else 3), 2 * spec.tk + dk  # partial M range; M % 16 != 0; M < 16; a K tail
     op = _op(m, k, seed=5)
     mc = L.pack_operand(op, "mcontig", 16)
     ref = T.reference(mc, m, k).reshape(-1)
@@ -105,7 +106,9 @@ def test_emulated_kernel_matches_reference_and_mutants_fail(spec, dm):
 
 def test_specs_build_and_names_unique():
     names = set()
-    for s in T.variants() + [replace(T.TrSpec(), scales="kmajor")] + [replace(T.TrSpec(), mutant=x) for x in T.MUTANTS]:
+    muts = [replace(T.TrSpec(), mutant=x) for x in T.MUTANTS if x != "c0swap"]
+    muts.append(replace(T.TrSpec(tk=128), store="c0c1", c0c1_rows=256, mutant="c0swap"))
+    for s in T.variants() + [replace(T.TrSpec(), scales="kmajor")] + muts:
         ok, why = T.validate(s)
         assert ok, why
         k = T.build_transpose(s)
@@ -129,7 +132,7 @@ def test_kargs_and_grid():
     with pytest.raises(ValueError):
         T.kargs(s, 1, 2, 0, 8192)
     with pytest.raises(ValueError):
-        T.kargs(s, 1, 2, 2048, 8192 + 64)
+        T.kargs(s, 1, 2, 2048, 8192 + 16)  # K a multiple of 32 (the MX block): a K tail of 64 is fine
     assert len(T.kargs(replace(s, scales="kmajor"), 1, 2, 2048, 8192, 3, 4)) == 72
     assert T.traffic_bytes(2048, 8192, 4) == 2 * 4 * 2048 * 8192 * 6 // 8
 
@@ -167,16 +170,18 @@ def test_am_plan():
         p = LB.am_plan(256, 256, 256, "e2m3", 2048, 2048, 8192, 64)
         assert p.path == "native" and p.gemm == LB.dispatch(256, 256, 256, "am", "e2m3", 2048, 2048, 64)
         t = LB.am_plan(256, 256, 256, "e2m3", 2048, 28672, 8192, 1, path="transpose")
-        assert t.path == "transpose" and t.gemm.a_layout == "canonical" and t.transpose is not None
-        assert t.workspace_bytes(2048, 8192, 1) == 2048 * 8192 * 6 // 8
+        assert t.path == "transpose" and t.transpose is not None
+        if LB.AM_TR_C0C1:  # the c0c1 A image + the c0c1-A ak
+            assert t.gemm.a_layout == "" and t.transpose.store == "c0c1" and t.transpose.c0c1_rows == t.gemm.tile_m
+        assert t.workspace_bytes(2048, 8192, 1) == T.out_bytes(t.transpose, 2048, 8192)
         LB.AM_MODEL[(256, 256, 256)] = (1.2, 1.25, 600.0, 6e9)
         assert LB.am_plan(256, 256, 256, "e2m3", 2048, 28672, 8192, 1).path == "transpose"
         assert LB.am_plan(256, 256, 256, "e2m3", 2048, 512, 8192, 1).path == "native"
         # any M: the transpose reads the M-padded input; K must divide by the transpose's K step
         odd = LB.am_plan(256, 256, 256, "e2m3", 2041, 28672, 8192, 1, path="transpose")
-        assert odd.path == "transpose" and odd.workspace_bytes(2041, 8192, 1) == 2041 * 8192 * 6 // 8
+        assert odd.path == "transpose" and odd.workspace_bytes(2041, 8192, 1) == T.out_bytes(odd.transpose, 2041, 8192)
         with pytest.raises(ValueError):
-            LB.am_plan(256, 256, 256, "e2m3", 2048, 28672, 8192 + 32, 1, path="transpose")
+            LB.am_plan(256, 256, 256, "e2m3", 2048, 28672, 8192 + 16, 1, path="transpose")
     finally:
         LB.AM_MODEL.clear()
         LB.AM_MODEL.update(keep)
@@ -262,7 +267,9 @@ def test_am_mc_copy_table():
     theirs."""
     for (mt0, mt1, du), mc in LB.AM_MC_COPY.items():
         sp = LB.dispatch(mt0, mt1, du, "am", "e2m3", 2048, 2048, 32, k_target=8192)
-        assert sp.mc_copy == mc and G.validate_spec(sp)[0], (mt0, mt1, du)
+        # (persistent builds whose "late" copies spill keep the alignment copy: PERSIST_MC_AUTO)
+        want = "auto" if (mt0, mt1, du, "am") in LB.PERSIST_MC_AUTO and sp.schedule == "persistent" else mc
+        assert sp.mc_copy == want and G.validate_spec(sp)[0], (mt0, mt1, du)
         assert LB.dispatch(mt0, mt1, du, "ak", "e2m3", 2048, 2048, 32, k_target=8192).mc_copy == "auto"
         assert LB.config_spec(mt0, mt1, du, "am", mc_copy="auto").mc_copy == "auto"
     assert LB.dispatch(160, 256, 256, "am", "e2m3", 2048, 2560, 32, k_target=8192).mc_copy == "auto"
@@ -270,11 +277,64 @@ def test_am_mc_copy_table():
 
 def test_am_plan_masked_regime_matches_measurement():
     """In the masked native regime am_plan's auto path is the measured winner on every AM_PLAN_MEASURED cell; other
-    masked problems follow the M >= 16, K >= AM_MASKED_TR_K rule."""
+    masked problems follow the batch == 1, N >= AM_MASKED_TR_N rule."""
     for (mt0, mt1, du, b, m, n, k), r in LB.AM_PLAN_MEASURED.items():
         want = "transpose" if r >= LB.AM_MARGIN else "native"
         assert LB.am_plan(mt0, mt1, du, "e2m3", m, n, k, b).path == want, (mt0, mt1, du, b, m, n, k)
     # unmeasured masked problems: the rule
     assert LB.am_plan(64, 64, 256, "e2m3", 645, 7168, 8192, 1).path == "transpose"
-    assert LB.am_plan(64, 64, 256, "e2m3", 645, 7168, 4096, 1).path == "native"
-    assert LB.am_plan(64, 64, 256, "e2m3", 5, 7168, 16384, 1).path == "native"
+    assert LB.am_plan(64, 64, 256, "e2m3", 645, 2048, 8192, 1).path == "native"
+    assert LB.am_plan(64, 64, 256, "e2m3", 5, 7168, 8192, 4).path == "native"
+
+
+def test_am_jit_tune_table():
+    """AM_JIT_TUNE applies to the shipped jit kernel measured at its read_lead; a changed base read_lead or a caller
+    override keeps the caller's / structure's value."""
+    for (mt0, mt1, du), (rl0, f) in LB.AM_JIT_TUNE.items():
+        sp = LB.config_spec(mt0, mt1, du, "am")
+        if sp.frag_mode == "jit":
+            assert all(getattr(sp, k) == v for k, v in f.items()), (mt0, mt1, du)
+            assert G.validate_spec(sp)[0]
+        assert LB.config_spec(mt0, mt1, du, "am", read_lead=rl0).read_lead == rl0
+        assert LB.config_spec(mt0, mt1, du, "ak").mc_copy == "auto"
+
+
+def test_transpose_c0c1_store():
+    """store "c0c1": the output is the ak kernel's pre-tiled A image (layout.pack_operand c0c1, edge blocks included)."""
+    s = replace(T.TrSpec(tk=128), store="c0c1", c0c1_rows=256)
+    assert T.validate(s)[0] and "_c0c1_R256" in T.kernel_name(s)
+    assert not T.validate(replace(s, c0c1_rows=0))[0] and not T.validate(replace(s, c0c1_rows=200))[0]
+    assert not T.validate(replace(T.TrSpec(), c0c1_rows=256))[0]
+    assert not T.validate(replace(T.TrSpec(), mutant="c0swap"))[0]
+    for m, k in ((512, 256), (640, 384), (300, 128)):  # whole blocks; an edge block (rows [M - R, M) twice)
+        op = _op(m, k, seed=7)
+        mc = L.pack_operand(op, "mcontig", 16)
+        got = T.reference_out(s, mc, m, k)
+        assert np.array_equal(got, L.pack_operand(op, "c0c1", 256))
+        assert got.size == T.out_bytes(s, m, k) == -(-m // 256) * (k // 128) * 96 * 256
+    assert T.out_bytes(T.TrSpec(), 640, 384) == 640 * 384 * 6 // 8
+    with pytest.raises(ValueError):
+        T.kargs(s, 1, 2, 200, 8192)  # M < R
+    with pytest.raises(ValueError):
+        T.kargs(s, 1, 2, 512, 8192 + 16)
+
+
+def test_am_plan_c0c1_path():
+    """AM_TR_C0C1: the transpose path writes the c0c1 A image for the c0c1-A ak where that pair runs; canonical rows
+    otherwise (decode M < tile, K % 128) or with the switch off."""
+    p = LB.am_plan(256, 256, 256, "e2m3", 2048, 28672, 8192, 1, path="transpose")
+    keep = LB.AM_TR_C0C1
+    try:
+        LB.AM_TR_C0C1 = True
+        p = LB.am_plan(256, 256, 256, "e2m3", 2048, 28672, 8192, 1, path="transpose")
+        assert p.gemm.a_layout == "" and p.gemm.canon_ring == "stage" and T.validate(p.transpose)[0]
+        assert p.transpose.store == "c0c1" and p.transpose.c0c1_rows == p.gemm.tile_m
+        e = LB.am_plan(64, 64, 256, "e2m3", 645, 7168, 16384, 1, path="transpose")  # edge block
+        assert e.transpose.store == "c0c1" and e.workspace_bytes(645, 16384) == -(-645 // e.gemm.tile_m) * 128 * 96 * e.gemm.tile_m
+        d = LB.am_plan(128, 32, 256, "e2m3", 2, 9728, 10752, 1, path="transpose")  # decode: canonical rows
+        assert d.transpose.store != "c0c1" and d.gemm.a_layout == "canonical"
+        LB.AM_TR_C0C1 = False
+        q = LB.am_plan(256, 256, 256, "e2m3", 2048, 28672, 8192, 1, path="transpose")
+        assert q.gemm.a_layout == "canonical" and q.transpose.store != "c0c1"
+    finally:
+        LB.AM_TR_C0C1 = keep

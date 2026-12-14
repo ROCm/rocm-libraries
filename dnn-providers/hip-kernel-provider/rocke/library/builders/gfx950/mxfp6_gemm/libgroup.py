@@ -185,8 +185,15 @@ class GroupData:
         """Byte images + strides for ``spec`` (grouped: the packed A; else the padded entries)."""
         la, lb = g.operand_layout_of(spec, "A"), g.operand_layout_of(spec, "B")
         sla, slb = g.scale_layout_of(spec, "A"), g.scale_layout_of(spec, "B")
-        bimg = [(L.pack_operand(b, lb, spec.tile_n), L.pack_scales_for(b.scales, spec.atom, slb))
-                for _, b in self.src]
+        kt = getattr(spec, "k_tail", False)  # K % 128 != 0 (SB-5): B and both scale images padded to 128-K tiles
+        padk = (lambda op: L.pad_k(op)) if kt else (lambda op: op)
+        def bpack(b):  # b_wmajor (MoE lane): each wave's B slice contiguous over K
+            img = L.pack_operand(b, lb, spec.tile_n)
+            if getattr(spec, "b_wmajor", False):
+                img = L.wmajor_image(img, spec.tile_n, b.k // 128, g.wmajor_slices(spec))
+            return img
+
+        bimg = [(bpack(padk(b)), L.pack_scales_for(padk(b).scales, spec.atom, slb)) for _, b in self.src]
         E = len(self.ms)
         out = {"b": np.concatenate([bimg[e % self.n_src][0].view(np.uint8).reshape(-1) for e in range(E)]),
                "sb": np.concatenate([bimg[e % self.n_src][1].view(np.uint8).reshape(-1) for e in range(E)]),
@@ -197,14 +204,15 @@ class GroupData:
                                                          scales=self.a_grp.scales[r:r + tm], fmt=self.a_grp.fmt),
                                                        la, tm).view(np.uint8).reshape(-1)
                                        for r in range(0, self.mpad, tm)])
-            out["sa"] = L.pack_scales_for(self.a_grp.scales, spec.atom, sla).view(np.uint8).reshape(-1)
+            out["sa"] = L.pack_scales_for(padk(self.a_grp).scales, spec.atom, sla).view(np.uint8).reshape(-1)
             out["stride_a"] = out["stride_sa"] = out["stride_c"] = 0
         elif grouped:
             out["a"] = L.pack_operand(self.a_grp, la, spec.tile_m).view(np.uint8).reshape(-1)
-            out["sa"] = L.pack_scales_for(self.a_grp.scales, spec.atom, sla).view(np.uint8).reshape(-1)
+            out["sa"] = L.pack_scales_for(padk(self.a_grp).scales, spec.atom, sla).view(np.uint8).reshape(-1)
             out["stride_a"] = out["stride_sa"] = out["stride_c"] = 0
-        else:
-            ia = [(L.pack_operand(a, la, spec.tile_m), L.pack_scales_for(a.scales, spec.atom, sla)) for a in self.a_pad]
+        else:  # A codes as produced (k_tail: the tail multiplies B's zero codes / past the matrix reads 0)
+            ia = [(L.pack_operand(a, la, spec.tile_m), L.pack_scales_for(padk(a).scales, spec.atom, sla))
+                  for a in self.a_pad]
             out["a"] = np.concatenate([x[0].view(np.uint8).reshape(-1) for x in ia])
             out["sa"] = np.concatenate([x[1].view(np.uint8).reshape(-1) for x in ia])
             out["stride_a"], out["stride_sa"] = ia[0][0].nbytes, ia[0][1].nbytes
@@ -265,6 +273,22 @@ class Bufs:
         self.ig = {k: v for k, v in ig.items() if k.startswith("stride")}
         self.ip = {k: v for k, v in ip.items() if k.startswith("stride")}
         self.gd = gd
+        self.g, self.L = g, L
+        self._bimg = {self._bkey(g, spec_g): (self.b, self.ig["stride_b"])}  # B image per B layout (an arm with
+        #   another B layout, e.g. b_wmajor, gets its own image instead of reading the shared one)
+
+    @staticmethod
+    def _bkey(g, spec) -> tuple:
+        wm = tuple(map(tuple, g.wmajor_slices(spec))) if getattr(spec, "b_wmajor", False) else ()
+        return (g.operand_layout_of(spec, "B"), spec.tile_n, getattr(spec, "k_tail", False), wm)
+
+    def b_for(self, spec):
+        """(B pointer, B batch stride) of ``spec``'s B layout (built on first use)."""
+        key = self._bkey(self.g, spec)
+        if key not in self._bimg:
+            im = self.gd.images(self.L, self.g, spec, True)
+            self._bimg[key] = (self._put(im["b"]), im["stride_b"])
+        return self._bimg[key]
 
     def _put(self, arr: np.ndarray) -> int:
         arr = np.ascontiguousarray(arr)
@@ -275,11 +299,12 @@ class Bufs:
 
     def kargs(self, g, spec, grouped: bool) -> bytes:
         gd = self.gd
+        bp, sbs = self.b_for(spec)
         if grouped:
-            return g.kernargs(spec, self.ga, self.b, self.gsa, self.sb, self.gc, gd.mpad, gd.n, gd.k, 1,
-                              stride_b=self.ig["stride_b"], stride_sb=self.ig["stride_sb"], gtab=self.tab)
-        return g.kernargs(spec, self.pa, self.b, self.psa, self.sb, self.pc, gd.mp, gd.n, gd.k, len(gd.ms),
-                          **self.ip)
+            return g.kernargs(spec, self.ga, bp, self.gsa, self.sb, self.gc, gd.mpad, gd.n, gd.k, 1,
+                              stride_b=sbs, stride_sb=self.ig["stride_sb"], gtab=self.tab)
+        return g.kernargs(spec, self.pa, bp, self.psa, self.sb, self.pc, gd.mp, gd.n, gd.k, len(gd.ms),
+                          **{**self.ip, "stride_b": sbs})
 
     def grid(self, g, spec, grouped: bool):
         gd = self.gd
@@ -385,6 +410,7 @@ def cmd_run(args) -> int:
     over = json.loads(Path(args.over).read_text()) if args.over and os.path.exists(args.over) else (
         json.loads(args.over) if args.over else {})
     ref_over = json.loads(args.ref_over) if args.ref_over else {}
+    probe_over = json.loads(args.probe_over) if args.probe_over else {}
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     g = LB._kmod()
@@ -400,6 +426,8 @@ def cmd_run(args) -> int:
         items[f"mut_{mu}"] = replace(spec_g, mutant=mu)
     for nm, ro in ref_over.items():  # extra grouped arms (e.g. another schedule), timed against grp
         items[f"ref_{nm}"] = replace(spec_g, **ro)
+    for nm, ro in probe_over.items():  # timing-only diagnosis arms (e.g. mutant gt_zero: no table load); never verified
+        items[f"probe_{nm}"] = replace(spec_g, **ro)
     t0 = time.time()
     metas = cs.compile(items, levers)
     say(f"compiled {len(items)} builds in {time.time() - t0:.1f} s:",
@@ -471,6 +499,8 @@ def cmd_run(args) -> int:
         ok &= all(mres.values()) and len(mres) == len(muts)
         record["verify"] = {"ok": bool(ok), "dists": ver, "mutants_failed": mres}
         say(f"verify {rs}: ok={ok} mutants={mres}")
+        for nm in probe_over:  # timed after verification only, labelled probe_*: not a shippable arm
+            arms[f"probe_{nm}"] = (Arm(ses, metas[f"probe_{nm}"], items[f"probe_{nm}"], flop), True)
         if ok and not args.verify_only:
             gd = GroupData(data, L, g, spec_g, spec_p, ms, args.n, args.k, args.time_dist, args.n_src)
             bufs = Bufs(ses, gd, g, L, spec_g, spec_p)
@@ -503,6 +533,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     r.add_argument("--base", choices=("family", "config", "grouped"), default="family")
     r.add_argument("--over", default="")
     r.add_argument("--ref-over", default="", help="JSON {name: overrides}: extra grouped arms timed against grp")
+    r.add_argument("--probe-over", default="", help="JSON {name: overrides}: timing-only grouped arms (diagnosis, "
+                   "e.g. a mutant); not verified, never shippable")
     r.add_argument("--levers", default="")
     r.add_argument("--tool", default="")
     r.add_argument("--out", required=True)

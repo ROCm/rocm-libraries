@@ -530,21 +530,88 @@ def _promoted_spec(key, fmt: str, over: Dict[str, object]) -> Mxfp6GemmSpec:
 
 #: am lane, mid-tile core loop: configs whose shipped am kernel takes ``mc_copy`` (the second-half tr_b6 copies as
 #: explicit v_movs at their MFMA, gemm.py), measured head to head on the S problem against the same kernel with the
-#: compiler's alignment copy (h/cells/mcc*.json, job 68376885 n01-09, compiler out-68373490; twins within 0.2 %, every
-#: mutant incl. mc_copyswap fails): 128x224 1.056, 128x256 1.042, 128x384 1.006, 192x128 1.021, 192x256 1.009,
-#: 256x128 1.013, 256x160 1.017, 256x192 1.016, 320x192 1.074 (energy per GEMM -0.6 .. -6.8 %). Not taken: 160x256 /
-#: 320x128 (their direct-B jit kernel: 0.997).
+#: compiler's alignment copy (twins within 0.2 %, every mutant incl. mc_copyswap fails). Re-checked on compiler
+#: out-68377488 / stage rk18 (h/cells/mcn*.json, job 68376885 n01-09): 128x224 1.052, 128x256 1.044, 128x384 1.005,
+#: 192x128 1.024, 192x256 1.005, 224x256 1.018, 256x128 1.015, 256x160 1.016, 256x192 1.019, 320x192 1.076 (energy
+#: per GEMM -0.5 .. -7.1 %); first measured on out-68373490 (h/cells/mcc*.json). Not taken: 160x256 / 320x128 (0.997).
 AM_MC_COPY: Dict[Tuple[int, int, int], str] = {
     (128, 224, 256): "late", (128, 256, 256): "late", (128, 384, 256): "late", (192, 128, 256): "late",
     (192, 256, 256): "late", (256, 128, 256): "late", (256, 160, 256): "late", (256, 192, 256): "late",
-    (320, 192, 256): "late",
+    (320, 192, 256): "late", (224, 256, 256): "late",
 }
 
 
+#: am lane, round 4: the just-in-time fragment kernels (frag_mode "jit") with a retuned ``read_lead`` and / or
+#: ``mc_copy`` -- measured over the shipped kernel on the S problem, same GPU, twins + every mutant failing (h/cells/rl*
+#: .json; round 2 for the range-edge winners h/cells/rm*.json; compiler out-68377488 / stages rk18-rk19, job 68376885
+#: n01-09; median, CI low > 1.005). Key -> (the shipped
+#: read_lead the arm was measured against, the fields); applied only while the shipped jit kernel still has that
+#: read_lead (a restructured config keeps its own until re-measured).
+AM_JIT_TUNE: Dict[Tuple[int, int, int], Tuple[int, Dict[str, object]]] = {
+    (32, 384, 256): (1, {"read_lead": 3, "mc_copy": "auto"}),  # 1.012, energy -0.6 %
+    (64, 192, 512): (4, {"read_lead": 3, "mc_copy": "auto"}),  # 1.015, energy -1.5 %
+    (64, 384, 256): (3, {"read_lead": 5, "mc_copy": "auto"}),  # 1.017, energy -1.6 %
+    (96, 384, 256): (2, {"read_lead": 4, "mc_copy": "late"}),  # 1.020, energy -1.9 %
+    (128, 128, 256): (6, {"read_lead": 7, "mc_copy": "late"}),  # 1.044, energy -4.2 %
+    (128, 128, 512): (4, {"read_lead": 5, "mc_copy": "late"}),  # 1.044, energy -4.2 %
+    (128, 320, 256): (4, {"read_lead": 5, "mc_copy": "late"}),  # 1.019, energy -2.0 %
+    (160, 384, 256): (4, {"mc_copy": "late"}),  # 1.023, energy -2.3 %
+    (192, 192, 256): (4, {"read_lead": 5, "mc_copy": "late"}),  # 1.051, energy -4.6 %
+    (192, 384, 256): (2, {"read_lead": 5, "mc_copy": "late"}),  # 1.058 (rl 4) x 1.007 (rl 5, round 2)
+    (224, 256, 256): (3, {"read_lead": 4, "mc_copy": "late"}),  # 1.018, energy -1.8 %
+    (256, 256, 256): (2, {"read_lead": 6, "mc_copy": "late"}),  # 1.062 (rl 4) x 1.040 (rl 6, round 2), energy -9.4 %
+    (256, 288, 256): (2, {"read_lead": 4, "mc_copy": "late"}),  # 1.040, energy -4.0 %
+    (288, 256, 256): (4, {"read_lead": 5, "mc_copy": "late"}),  # 1.044, energy -4.1 %
+    (384, 64, 256): (4, {"read_lead": 5, "mc_copy": "late"}),  # 1.038, energy -3.7 %
+    (384, 96, 256): (4, {"read_lead": 5, "mc_copy": "late"}),  # 1.087, energy -7.9 %
+    (448, 64, 256): (4, {"read_lead": 5, "mc_copy": "late"}),  # 1.052, energy -4.9 %
+    (512, 32, 256): (4, {"mc_copy": "late"}),  # 1.006, energy -1.0 %
+}
+
+
+#: Formats each per-config table entry was measured to win in (PROMOTED, STRUCT, EPI_LDS, AM_JIT_TUNE, AM_MC_COPY): an
+#: entry applies to a format only when measured there (``table_fmts``). Every entry so far was measured in E2M3; E3M2
+#: entries come from same-tree E3M2 head-to-heads -- PROMOTED: promoted vs the family path, job 68379858 (n01-09,
+#: S problem; the promotion wins > 1 % on these, x 1.011-1.280).
+E2M3_ONLY = frozenset({"e2m3"})
+BOTH_FMTS = frozenset({"e2m3", "e3m2"})
+TABLE_FMTS: Dict[Tuple[str, tuple], frozenset] = {}
+for _t, _tab in (("PROMOTED", PROMOTED), ("STRUCT", STRUCT), ("AM_MC_COPY", AM_MC_COPY), ("AM_JIT_TUNE", AM_JIT_TUNE)):
+    for _k in _tab:
+        TABLE_FMTS[(_t, _k)] = E2M3_ONLY
+for _k in (
+    (128, 128, 256, 'ak'), (128, 128, 256, 'am'), (128, 256, 256, 'ak'), (128, 256, 256, 'am'),
+    (128, 384, 256, 'ak'), (128, 384, 256, 'am'), (128, 448, 256, 'am'), (160, 256, 256, 'ak'),
+    (160, 256, 256, 'am'), (160, 384, 256, 'ak'), (192, 192, 256, 'ak'), (192, 192, 256, 'am'),
+    (192, 256, 256, 'ak'), (192, 256, 256, 'am'), (192, 320, 256, 'am'), (224, 256, 256, 'ak'),
+    (224, 256, 256, 'am'), (256, 128, 256, 'ak'), (256, 160, 256, 'ak'), (256, 192, 256, 'ak'),
+    (256, 256, 256, 'ak'), (256, 288, 256, 'ak'), (256, 320, 256, 'am'), (288, 256, 256, 'ak'),
+    (320, 128, 256, 'am'), (320, 192, 256, 'am'), (320, 256, 256, 'ak'), (320, 256, 256, 'am'),
+    (384, 128, 256, 'am'), (384, 192, 256, 'am'), (448, 128, 256, 'ak'), (448, 128, 256, 'am'),
+):
+    TABLE_FMTS[("PROMOTED", _k)] = BOTH_FMTS
+
+
+def table_fmts(table: str, key: tuple) -> frozenset:
+    """The formats ``table``'s entry ``key`` was measured to win in (E2M3 when unrecorded)."""
+    return TABLE_FMTS.get((table, key), E2M3_ONLY)
+
+
+def _applies(table: str, key: tuple, fmt: str) -> bool:
+    return fmt in table_fmts(table, key)
+
+
 def _am_mc_copy(key, spec: Mxfp6GemmSpec, over) -> Mxfp6GemmSpec:
-    """``spec`` with the config's ``AM_MC_COPY`` (am, M-contiguous A, rust compiler; not when the caller sets it)."""
-    mc = AM_MC_COPY.get(key[:3]) if key[3] == "am" else None
-    if mc and "mc_copy" not in over and spec.a_layout == "mcontig" and spec.required_compiler == "rust":
+    """``spec`` with the config's am-lane tuning (am, M-contiguous A, rust compiler; fields the caller sets win):
+    ``AM_JIT_TUNE`` (read_lead / mc_copy of jit kernels measured at their shipped read_lead), else ``AM_MC_COPY``."""
+    if key[3] != "am" or spec.a_layout != "mcontig" or spec.required_compiler != "rust":
+        return spec
+    jt = AM_JIT_TUNE.get(key[:3]) if _applies("AM_JIT_TUNE", key[:3], spec.elem_fmt) else None
+    if jt and spec.frag_mode == "jit" and spec.read_lead == jt[0]:
+        f = {k: v for k, v in jt[1].items() if k not in over}
+        return replace(spec, **f) if f else spec
+    mc = AM_MC_COPY.get(key[:3]) if _applies("AM_MC_COPY", key[:3], spec.elem_fmt) else None
+    if mc and "mc_copy" not in over:
         return replace(spec, mc_copy=mc)
     return spec
 
@@ -554,10 +621,11 @@ def config_spec(mt0: int, mt1: int, du: int, family: str = "ak", fmt: str = "e2m
     """The kernel the library ships for config ``MT0 x MT1 x DepthU`` / ``family``: its ``PROMOTED`` search spec
     (``promoted`` and no override but ``k_target``), else the family default of its work-group tile (``WG_MULT``,
     native when absent) with ``edge_tiles`` on. ``family_spec`` builds native tiles."""
-    if promoted and (mt0, mt1, du, family) in PROMOTED and set(over) <= {"k_target"}:
+    if (promoted and (mt0, mt1, du, family) in PROMOTED and set(over) <= {"k_target"}
+            and _applies("PROMOTED", (mt0, mt1, du, family), fmt)):
         return _am_mc_copy((mt0, mt1, du, family), _promoted_spec((mt0, mt1, du, family), fmt, dict(over)), over)
     g0, g1 = WG_MULT.get((mt0, mt1, du, family), (1, 1))
-    st = STRUCT.get((mt0, mt1, du, family), {})
+    st = STRUCT.get((mt0, mt1, du, family), {}) if _applies("STRUCT", (mt0, mt1, du, family), fmt) else {}
     spec = family_spec(mt0 * g0, mt1 * g1, du, family, fmt, **{"edge_tiles": True, **st, **over})
     if family == "am" and "dlevers" not in over:  # copysink: the tr_b6 second-half copies sink to their MFMA (am)
         spec = replace(spec, dlevers=",".join(x for x in (spec.dlevers, "copysink") if x))
@@ -591,15 +659,181 @@ EPI_LDS: frozenset = frozenset({
     (128, 320, 256, 'ak'), (128, 384, 256, 'ak'), (128, 384, 256, 'am'), (256, 64, 256, 'ak'), (256, 96, 256, 'ak'),
     (256, 128, 256, 'ak'), (256, 256, 256, 'ak'), (512, 64, 256, 'ak'),
 })
+for _k in EPI_LDS:
+    TABLE_FMTS[("EPI_LDS", _k)] = E2M3_ONLY
+
+#: line3 ring + jit fragments + direct B for the large ak tiles that shipped the partial-line canonical stage ring
+#: (whole-line A DMAs, one barrier per tile; line_pad for 192 / 320 A rows). Job 68381913 (n01-09, S + G, verified,
+#: twins 0.993-1.008; GPU suite job 68381912 incl. the l3j_lead mutant): 192x384 ak S 1.182 / G 1.150, 256x320 ak
+#: S 1.080 / G 1.096, 384x192 ak S 1.066 / G 1.042 (mJ 0.85-0.96). 320x192 ak keeps its prefetch kernel (0.90).
+_L3J = {"ring": "stage", "b_direct": True, "canon_ring": "line3", "frag_mode": "jit", "acq_slot": -1, "line_early": True,
+        "stages": 3, "unroll": 4}
+for _k, _w, _pad in (((192, 384, 256, "ak"), (2, 2), False), ((256, 320, 256, "ak"), (2, 2), True),
+                     ((384, 192, 256, "ak"), (1, 4), True)):
+    STRUCT[_k] = {**_L3J, "waves": _w, **({"line_pad": True} if _pad else {})}
+    TABLE_FMTS[("STRUCT", _k)] = E2M3_ONLY
+
+#: E3M2 head-to-head of every per-config table entry on the same tree (job 68381658, n01-09, S problem; EPI_LDS also
+#: G): with vs without the entry in E3M2, taken where it wins (> 1 % and less mJ, or > 5 % and < 3 % more mJ; EPI_LDS:
+#: one problem >= 1 % and none < 0.995) and builds without spills (192x128 / 256x128 am mc_copy late spill in E3M2)
+for _t, _k in (
+    ('AM_JIT_TUNE', (128, 128, 256)),
+    ('AM_JIT_TUNE', (128, 320, 256)),
+    ('AM_JIT_TUNE', (192, 192, 256)),
+    ('AM_MC_COPY', (128, 224, 256)),
+    ('AM_MC_COPY', (128, 256, 256)),
+    ('AM_MC_COPY', (256, 160, 256)),
+    ('AM_MC_COPY', (256, 192, 256)),
+    ('AM_MC_COPY', (320, 192, 256)),
+    ('EPI_LDS', (32, 128, 256, 'ak')),
+    ('EPI_LDS', (32, 256, 256, 'ak')),
+    ('EPI_LDS', (64, 64, 256, 'ak')),
+    ('EPI_LDS', (64, 64, 512, 'ak')),
+    ('EPI_LDS', (64, 128, 256, 'ak')),
+    ('EPI_LDS', (64, 128, 512, 'ak')),
+    ('EPI_LDS', (64, 192, 256, 'ak')),
+    ('EPI_LDS', (64, 256, 256, 'ak')),
+    ('EPI_LDS', (128, 64, 256, 'ak')),
+    ('EPI_LDS', (128, 128, 256, 'ak')),
+    ('EPI_LDS', (128, 128, 512, 'ak')),
+    ('EPI_LDS', (128, 256, 256, 'ak')),
+    ('EPI_LDS', (128, 256, 256, 'am')),
+    ('EPI_LDS', (128, 384, 256, 'ak')),
+    ('EPI_LDS', (256, 64, 256, 'ak')),
+    ('EPI_LDS', (256, 128, 256, 'ak')),
+    ('EPI_LDS', (256, 256, 256, 'ak')),
+    ('EPI_LDS', (512, 64, 256, 'ak')),
+    ('STRUCT', (32, 384, 256, 'am')),
+    ('STRUCT', (32, 512, 256, 'ak')),
+    ('STRUCT', (64, 192, 256, 'am')),
+    ('STRUCT', (64, 192, 512, 'am')),
+    ('STRUCT', (64, 320, 256, 'am')),
+    ('STRUCT', (64, 384, 256, 'am')),
+    ('STRUCT', (64, 448, 256, 'ak')),
+    ('STRUCT', (64, 512, 256, 'ak')),
+    ('STRUCT', (96, 384, 256, 'am')),
+    ('STRUCT', (128, 128, 512, 'am')),
+    ('STRUCT', (128, 224, 256, 'am')),
+    ('STRUCT', (128, 320, 256, 'ak')),
+    ('STRUCT', (128, 320, 256, 'am')),
+    ('STRUCT', (128, 448, 256, 'ak')),
+    ('STRUCT', (160, 384, 256, 'am')),
+    ('STRUCT', (192, 384, 256, 'am')),
+    ('STRUCT', (256, 128, 256, 'am')),
+    ('STRUCT', (256, 160, 256, 'am')),
+    ('STRUCT', (256, 256, 256, 'am')),
+    ('STRUCT', (256, 288, 256, 'am')),
+    ('STRUCT', (288, 256, 256, 'am')),
+    ('STRUCT', (384, 32, 256, 'ak')),
+    ('STRUCT', (384, 64, 256, 'am')),
+    ('STRUCT', (384, 96, 256, 'ak')),
+    ('STRUCT', (384, 96, 256, 'am')),
+    ('STRUCT', (448, 64, 256, 'ak')),
+    ('STRUCT', (448, 64, 256, 'am')),
+    ('STRUCT', (512, 32, 256, 'ak')),
+    ('STRUCT', (512, 32, 256, 'am')),
+):
+    TABLE_FMTS[(_t, _k)] = BOTH_FMTS
+#: problems with K below this run on a k_tail kernel built for K_SHORT, launched with K' = ``launch_k(spec, K)``
+K_SHORT = 1024
+K_SHORT_TARGETS = (1024, 2048, 4096, 8192)
+
+
+def launch_k(spec: Mxfp6GemmSpec, k: int) -> int:
+    """The runtime K a ``k_tail`` kernel is launched with for a problem of K: ceil(K / 128) 128, raised to the
+    smallest K the kernel's loop accepts. The host zero-pads B and both scale images to it (``layout.pad_k(op,
+    mult)`` with K' columns) and keeps A's own row stride (``runtime_kargs(..., lda=K 6 / 8)`` for K-contiguous A)."""
+    from .gemm import runtime_problem_ok
+
+    kk = -(-k // 128) * 128
+    if not spec.k_tail:
+        return k
+    while not runtime_problem_ok(spec, spec.tile_m, spec.tile_n, kk, 1)[0]:
+        kk += 128
+        if kk > max(spec.k, k) + 4096:
+            raise ValueError(f"no launch K for K = {k}")
+    return kk
+
+
+#: configs whose G-problem kernel takes the compiler's sremat lever (bubble loop b53 / b54, out-68377488, verified +
+#: mutants: 256x256 ak G 1.015, S neutral)
+SREMAT_G: frozenset = frozenset({(256, 256, 256, "ak")})
 #: promotions measured worse than the family path on the G problem (job 68378376: 160x256 am 0.977)
 PROMOTED_SKIP_G: frozenset = frozenset({(160, 256, 256, "am")})
+
+#: G-problem promotions (large / square lane, tilesearch/results/cg/promote_G.json: specs searched on the config's G
+#: problem, one token tile row per entry): (MT0, MT1, DepthU, family) -> the complete spec (as PROMOTED), shipped on G
+#: problems (MT1 <= M < 2 MT1, batch >= 2, only ``k_target`` given) in the formats of ``TABLE_FMTS``. Head to head vs
+#: the dispatched kernel on one GPU (job 68382164, n01-09, G problem, E2M3, ship + twin; ratio = TF/s vs ship, every
+#: winner also less mJ per GEMM); taken above 1 % and clear of the twin spread. Not taken (0.997-1.010 or within the
+#: twin spread): 128x320 am, 160x384 ak, 192x256 ak, 192x320 ak, 256x288 ak / am, 288x256 ak, 320x192 ak.
+PROMOTED_G: Dict[Tuple[int, int, int, str], Dict[str, object]] = {
+    (128, 448, 256, 'am'):  # x1.018
+        {'required_compiler': 'rust', 'tile_m': 448, 'tile_n': 128, 'waves_m': 4, 'waves_n': 1, 'stages': 2, 'canon_dtl': 'interleave', 'a_layout': 'mcontig', 'scale_layout': 'wtile', 'scale_src': 'vgpr', 'swap_ab': False, 'pin_mfma': False, 'frag_mode': 'prefetch', 'read_delay': 8, 'dtl_spread': 1, 'scale_slot': 28, 'tile_lgkm0': True, 'rsrc_once': True, 'xcd_block': 'none', 'runtime_shape': True, 'cta_order': 'grouped', 'group_m': 4, 'stage_kib': True, 'edge_tiles': True, 'dlevers': 'dmafree,dmaexplicit'},
+    (160, 256, 256, 'am'):  # x1.034
+        {'required_compiler': 'rust', 'dlevers': 'copysink', 'tile_n': 320, 'waves_m': 1, 'waves_n': 4, 'canon_dtl': 'interleave', 'a_layout': 'mcontig', 'mc_dma': 'x3', 'scale_layout': 'wtile', 'scale_src': 'vgpr', 'swap_ab': False, 'acc_vgpr_spill': True, 'read_delay': 1, 'read_lead': 3, 'dtl_delay': 1, 'scale_slot': 35, 'tile_lgkm0': True, 'unroll': 2, 'rsrc_once': True, 'b_aux': 0, 'b_direct': True, 'b_every': 4, 'xcd_block': 'none', 'runtime_shape': True, 'cta_order': 'grouped', 'group_m': 16, 'stage_kib': True, 'schedule': 'persistent', 'edge_tiles': True, 'tile_m': 256},
+    (192, 192, 256, 'ak'):  # x1.022
+        {'required_compiler': 'rust', 'tile_m': 192, 'tile_n': 384, 'waves_m': 1, 'waves_n': 4, 'stages': 4, 'mini_copy_gap': 4, 'canon_dtl': 'interleave', 'a_layout': 'canonical', 'scale_layout': 'wtile', 'swap_ab': False, 'acc_vgpr_spill': True, 'peel_first': True, 'dtl_delay': 1, 'setprio': 1, 'tile_lgkm0': True, 'scale_dtl': 'split', 'rsrc_once': True, 'b_direct': True, 'xcd_block': 'none', 'runtime_shape': True, 'cta_order': 'grouped', 'stage_kib': True, 'schedule': 'persistent', 'edge_tiles': True, 'dlevers': ''},
+    (320, 128, 256, 'ak'):  # x1.017
+        {'required_compiler': 'rust', 'dlevers': 'm0sharebase,peepwaits', 'tile_m': 128, 'tile_n': 320, 'waves_m': 1, 'waves_n': 4, 'swizzle': 'none', 'canon_ring': 'line2m', 'mini_copy_gap': 4, 'line_reads_first': True, 'line_release': 27, 'canon_read': 'b96x2', 'canon_dtl': 'interleave', 'a_layout': 'canonical', 'scale_layout': 'wtile', 'swap_ab': False, 'line_dtl_order': 'wave', 'peel_first': True, 'frag_mode': 'prefetch', 'acq_slot': 0, 'dtl_delay': 2, 'dtl_spread': 4, 'scale_slot': 20, 'tile_lgkm0': True, 'unroll': 8, 'b_direct': True, 'xcd_block': 'none', 'store_nt': True, 'runtime_shape': True, 'cta_order': 'grouped', 'stage_kib': True, 'schedule': 'persistent', 'edge_tiles': True},
+    (320, 128, 256, 'am'):  # x1.014
+        {'required_compiler': 'rust', 'tile_m': 128, 'tile_n': 320, 'waves_m': 1, 'waves_n': 4, 'canon_dtl': 'interleave', 'a_layout': 'mcontig', 'mc_dma': 'x3', 'scale_layout': 'wtile', 'swap_ab': False, 'frag_mode': 'prefetch', 'acq_slot': 8, 'read_every': 3, 'dtl_delay': 1, 'tile_lgkm0': True, 'unroll': 2, 'rsrc_once': True, 'xcd_block': 'none', 'runtime_shape': True, 'cta_order': 'grouped', 'stage_kib': True, 'schedule': 'persistent', 'edge_tiles': True, 'dlevers': ''},
+    (384, 128, 256, 'ak'):  # x1.025
+        {'required_compiler': 'rust', 'dlevers': 'm0sharebase,ldsexact', 'tile_m': 128, 'tile_n': 384, 'waves_m': 1, 'waves_n': 4, 'stages': 4, 'swizzle': 'none', 'canon_ring': 'line2m', 'mini_copy_gap': 4, 'line_reads_first': True, 'line_release': 34, 'canon_read': 'b96x2', 'canon_dtl': 'interleave', 'a_layout': 'canonical', 'scale_layout': 'wtile', 'swap_ab': False, 'peel_first': True, 'm_outer': False, 'frag_mode': 'prefetch', 'acq_slot': 0, 'dtl_delay': 1, 'scale_slot': 24, 'tile_lgkm0': True, 'unroll': 4, 'dtl_imm': True, 'b_direct': True, 'xcd_block': 'none', 'store_nt': True, 'runtime_shape': True, 'cta_order': 'grouped', 'stage_kib': True, 'schedule': 'persistent', 'edge_tiles': True},
+    (384, 192, 256, 'am'):  # x1.015
+        {'required_compiler': 'rust', 'tile_m': 192, 'tile_n': 384, 'waves_m': 1, 'waves_n': 4, 'stages': 6, 'canon_dtl': 'interleave', 'a_layout': 'mcontig', 'scale_layout': 'wtile', 'scale_src': 'vgpr', 'swap_ab': False, 'acc_vgpr_spill': True, 'm_outer': False, 'read_lead': 3, 'scale_slot': 1, 'tile_lgkm0': True, 'rsrc_once': True, 'b_direct': True, 'xcd_block': 'none', 'runtime_shape': True, 'cta_order': 'grouped', 'stage_kib': True, 'schedule': 'persistent', 'edge_tiles': True, 'dlevers': 'dmaexplicit'},
+}
+
+
+def _promoted_g(mt0: int, mt1: int, du: int, family: str, fmt: str, m: int, n: int, batch: int,
+                over) -> Optional[Mxfp6GemmSpec]:
+    """The ``PROMOTED_G`` kernel for a G problem of the config (None off the G regime / table / format)."""
+    key = (mt0, mt1, du, family)
+    if (key not in PROMOTED_G or batch < 2 or not mt1 <= m < 2 * mt1 or not set(over) <= {"k_target"}
+            or not _applies("PROMOTED_G", key, fmt)):
+        return None
+    spec = replace(Mxfp6GemmSpec(), **{**PROMOTED_G[key], "elem_fmt": fmt})
+    spec = replace(spec, m=16 * spec.tile_m, n=16 * spec.tile_n)
+    spec = replace(spec, k=library_k_ref(spec, k_target=over.get("k_target", 8192)) if spec.runtime_shape else spec.k)
+    ok, why = validate_spec(spec)
+    if not ok:
+        raise ValueError(f"{key} G promotion: {why}")
+    return spec if m >= spec.tile_m and n >= spec.tile_n else None
+
+
+for _k in PROMOTED_G:
+    TABLE_FMTS[("PROMOTED_G", _k)] = E2M3_ONLY
 
 
 def dispatch(mt0: int, mt1: int, du: int, family: str, fmt: str, m: int, n: int, batch: int = 1,
              **over) -> Mxfp6GemmSpec:
     """``_dispatch`` plus the per-config C staging (``EPI_LDS``) on the kernel it picks."""
+    kt = over.get("k_target")
+    if kt and kt < K_SHORT and "k_tail" not in over:
+        # K shorter than the library's two-loop-iteration minimum (e.g. K = 512): a k_tail kernel built for the
+        # smallest reference K that builds, launched with K' = launch_k(spec, K) -- the host zero-pads B and both
+        # scale images to K' and passes A as produced with its own row stride (lda = K 6 / 8): A's K tiles past K
+        # read the next row (x zero B) or 0 past the matrix (exact-range descriptor)
+        if kt % 32:
+            raise ValueError(f"K = {kt}: MX needs a multiple of 32")
+        err = None
+        for kk in K_SHORT_TARGETS:
+            try:
+                return dispatch(mt0, mt1, du, family, fmt, m, n, batch,
+                                **{**over, "k_target": kk, "k_tail": True,
+                                   **({"ring": "stage"} if family == "ak" and "ring" not in over else {})})
+            except ValueError as e:
+                err = e
+        raise err
+    g = _promoted_g(mt0, mt1, du, family, fmt, m, n, batch, over)
+    if g is not None:  # the G promotion as measured (its own levers / staging)
+        return g
     spec = _dispatch(mt0, mt1, du, family, fmt, m, n, batch, **over)
-    if ((mt0, mt1, du, family) in EPI_LDS and "epi_lds" not in over and "_sk_base" not in over
+    if ((mt0, mt1, du, family) in SREMAT_G and mt1 <= m < 2 * mt1 and "dlevers" not in over
+            and "sremat" not in spec.dlevers.split(",")):
+        spec = replace(spec, dlevers=",".join(x for x in (spec.dlevers, "sremat") if x))
+    if ((mt0, mt1, du, family) in EPI_LDS and _applies("EPI_LDS", (mt0, mt1, du, family), fmt) and "epi_lds" not in over
+            and "_sk_base" not in over
             and spec.splitk == "none" and not spec.epi_lds):
         e = replace(spec, epi_lds=True)
         if validate_spec(e)[0]:
@@ -648,12 +882,14 @@ def _dispatch(mt0: int, mt1: int, du: int, family: str, fmt: str, m: int, n: int
         while g0 > 1 and n < mt0 * g0:
             g0 //= 2
         return family_spec(mt0 * g0, mt1 * g1, du, family, fmt, **{"edge_tiles": True, "schedule": sched, **over})
-    if batch >= 2 and key in PROMOTED and set(over) <= {"k_target"} and not (
+    if batch >= 2 and key in PROMOTED and set(over) <= {"k_target"} and _applies("PROMOTED", key, fmt) and not (
             key in PROMOTED_SKIP_G and mt1 <= m < 2 * mt1):
         spec = config_spec(mt0, mt1, du, family, fmt, **over)  # the promoted search spec, its own schedule
         if m >= spec.tile_m and n >= spec.tile_n:
             return spec
     extra = dict(PERSIST_KNOBS.get(key, {})) if sched == "persistent" else {}
+    if sched == "persistent" and key in PERSIST_MC_AUTO and "mc_copy" not in over:
+        extra["mc_copy"] = "auto"
     return config_spec(mt0, mt1, du, family, fmt, promoted=False, **{"schedule": sched, **extra, **over})
 
 
@@ -781,6 +1017,11 @@ def grouped_spec(mt0: int, mt1: int, du: int, family: str, fmt: str, n: int, max
     row (its N tiles back to back: +2-15 %), the default ``group_m`` 8 when groups span several tile rows (their
     rows share each weight panel: g1 0.95-0.96x there)."""
     single = max_tokens <= mt1
+    if k_target and k_target % 128 and "k_tail" not in over:  # SB-5 as in dispatch (gpt-oss experts: K = 2880)
+        if k_target % 32:
+            raise ValueError(f"K = {k_target}: MX needs a multiple of 32")
+        over = {**over, "k_tail": True, **({"ring": "stage"} if family == "ak" else {})}
+        k_target = -(-k_target // 128) * 128
     base = {"edge_tiles": True, "group_table": True, "schedule": "dp", "k_target": k_target,
             **({"group_m": 1} if single else {})}
     gw = g_wg(mt0, mt1, du, family, mt1, n) if single else None
@@ -804,6 +1045,11 @@ PERSIST_KNOBS: Dict[Tuple[int, int, int, str], Dict[str, object]] = {
 #: persistent builds that still spill (8-wave am work groups at the 256-VGPR budget): data-parallel until fixed
 #: (persistent would be ~1.07x, job 68372085 -- the am-family agent's item)
 PERSIST_SPILL: frozenset = frozenset({(128, 320, 256, "am"), (256, 160, 256, "am"), (256, 320, 256, "am")})
+
+#: persistent am builds whose AM_MC_COPY "late" copies spill (192x128 am: 7 VGPRs, compile gate): the persistent
+#: kernel keeps the compiler's alignment copy (mc_copy "auto", spill-free); data-parallel keeps "late". Job 68382013
+#: (n01-09, S problem): persistent auto 0.991x the spilling persistent late and 1.12x data-parallel late.
+PERSIST_MC_AUTO: frozenset = frozenset({(192, 128, 256, "am")})
 
 
 def line2m_ok(mt0: int, mt1: int, family: str = "ak", waves: Optional[Tuple[int, int]] = None) -> bool:
@@ -894,75 +1140,78 @@ AM_TRANSPOSE: Dict[str, object] = {}
 #: decisions right or within 2 %, no transpose pick that loses); rho_x3 of 32 configs refitted on the current tree
 #: (shipped x3 + STRUCT / round-5 direct-B kernels vs the shipped ak, job 68375138: 32 / 32 decisions right) with the
 #: transpose terms of the first fit -- amlane/h/fit_model.py
+#: Refit 2026-11-13 for the c0c1 transpose path (AM_TR_C0C1): all 68 configs on their S problem, native am vs the
+#: c0c1-A ak vs transpose(c0c1) + that ak, same GPU, verified + mutants (h/cells/cf*.json, job 68381889, stage rk22,
+#: out-68377488): 67 / 68 decisions right or within 2 %, worst regret 1.032 (x3 = x4 columns: x3 ships).
 AM_MODEL: Dict[Tuple[int, int, int], Tuple[float, float, float, float]] = {  # (rho_x3, rho_x4, kappa, f0)
-    (32, 32, 512): (1.391, 1.434, 175, 1.67e+09),
-    (32, 128, 256): (1.391, 1.426, 276, 2.64e+09),
-    (32, 128, 512): (1.035, 1.241, 271, 2.59e+09),
-    (32, 256, 256): (0.916, 0.996, 275, 2.63e+09),
-    (32, 384, 256): (1.148, 1.413, 336, 3.21e+09),
-    (32, 512, 256): (0.875, 0.847, 264, 2.52e+09),
-    (64, 64, 256): (1.444, 1.485, 408, 3.9e+09),
-    (64, 64, 512): (1.470, 1.505, 413, 3.95e+09),
-    (64, 128, 256): (1.088, 1.126, 457, 4.37e+09),
-    (64, 128, 512): (1.086, 1.124, 457, 4.37e+09),
-    (64, 192, 256): (1.129, 1.350, 491, 4.69e+09),
-    (64, 192, 512): (1.242, 1.347, 488, 4.66e+09),
-    (64, 256, 256): (1.030, 1.105, 463, 4.43e+09),
-    (64, 320, 256): (0.956, 1.096, 410, 3.92e+09),
-    (64, 384, 256): (1.156, 1.333, 497, 4.75e+09),
-    (64, 448, 256): (0.886, 0.893, 363, 3.47e+09),
-    (64, 512, 256): (0.798, 0.879, 369, 3.53e+09),
-    (96, 128, 256): (1.094, 1.153, 543, 5.2e+09),
-    (96, 128, 512): (1.085, 1.155, 554, 5.3e+09),
-    (96, 256, 256): (1.098, 1.164, 558, 5.33e+09),
-    (96, 384, 256): (0.791, 0.987, 415, 3.96e+09),
-    (128, 32, 256): (1.143, 1.151, 314, 3.01e+09),
-    (128, 32, 512): (1.142, 1.144, 312, 2.98e+09),
-    (128, 64, 256): (1.153, 1.181, 497, 4.75e+09),
-    (128, 64, 512): (1.122, 1.151, 469, 4.49e+09),
-    (128, 96, 256): (0.980, 1.083, 513, 4.9e+09),
-    (128, 96, 512): (0.991, 1.094, 503, 4.81e+09),
-    (128, 128, 256): (1.261, 1.300, 608, 5.82e+09),
-    (128, 128, 512): (1.232, 1.292, 606, 5.79e+09),
-    (128, 160, 512): (1.013, 1.019, 483, 4.62e+09),
-    (128, 192, 256): (0.982, 1.092, 508, 4.86e+09),
-    (128, 224, 256): (1.148, 1.203, 534, 5.1e+09),
-    (128, 256, 256): (1.231, 1.250, 623, 5.95e+09),
-    (128, 320, 256): (1.016, 1.019, 484, 4.63e+09),
-    (128, 384, 256): (1.237, 1.429, 520, 4.97e+09),
-    (128, 448, 256): (0.895, 0.901, 370, 3.54e+09),
-    (160, 128, 512): (1.140, 1.163, 510, 4.88e+09),
-    (160, 256, 256): (1.000, 1.010, 539, 5.15e+09),
-    (160, 384, 256): (1.062, 1.230, 517, 4.94e+09),
-    (192, 64, 256): (1.372, 1.411, 552, 5.28e+09),
-    (192, 64, 512): (1.387, 1.430, 564, 5.4e+09),
-    (192, 128, 256): (1.109, 1.175, 563, 5.38e+09),
-    (192, 256, 256): (1.131, 1.167, 573, 5.48e+09),
-    (192, 320, 256): (1.023, 1.134, 493, 4.71e+09),
-    (192, 384, 256): (0.915, 1.011, 468, 4.47e+09),
-    (224, 256, 256): (1.176, 1.207, 592, 5.65e+09),
-    (256, 32, 256): (1.022, 1.081, 287, 2.74e+09),
-    (256, 64, 256): (1.068, 1.089, 489, 4.68e+09),
-    (256, 96, 256): (0.976, 1.101, 513, 4.91e+09),
-    (256, 128, 256): (1.283, 1.314, 608, 5.81e+09),
-    (256, 160, 256): (0.960, 1.093, 511, 4.88e+09),
-    (256, 192, 256): (0.977, 1.191, 509, 4.86e+09),
-    (256, 256, 256): (1.176, 1.254, 606, 5.79e+09),
-    (256, 288, 256): (1.067, 1.021, 545, 5.21e+09),
-    (256, 320, 256): (0.967, 1.012, 517, 4.94e+09),
-    (288, 256, 256): (1.129, 1.021, 582, 5.56e+09),
-    (320, 64, 256): (1.137, 1.157, 508, 4.86e+09),
-    (320, 128, 256): (0.960, 0.991, 515, 4.92e+09),
-    (320, 192, 256): (1.118, 1.283, 548, 5.24e+09),
-    (384, 32, 256): (1.099, 1.200, 359, 3.44e+09),
-    (384, 64, 256): (1.372, 1.425, 560, 5.35e+09),
-    (384, 96, 256): (1.072, 0.974, 552, 5.28e+09),
-    (384, 128, 256): (1.135, 1.393, 563, 5.38e+09),
-    (384, 192, 256): (1.096, 1.100, 547, 5.23e+09),
-    (448, 64, 256): (1.109, 1.082, 483, 4.62e+09),
-    (448, 128, 256): (1.080, 1.095, 476, 4.55e+09),
-    (512, 32, 256): (1.348, 1.169, 383, 3.66e+09),
-    (512, 64, 256): (1.084, 1.098, 501, 4.79e+09),
+    (32, 32, 512): (1.679, 1.679, 165, 1.95e+09),
+    (32, 128, 256): (1.679, 1.679, 260, 3.07e+09),
+    (32, 128, 512): (1.139, 1.139, 260, 3.07e+09),
+    (32, 256, 256): (1.117, 1.117, 261, 3.08e+09),
+    (32, 384, 256): (1.291, 1.291, 295, 3.49e+09),
+    (32, 512, 256): (1.160, 1.160, 274, 3.24e+09),
+    (64, 64, 256): (1.521, 1.521, 336, 3.96e+09),
+    (64, 64, 512): (1.492, 1.492, 329, 3.89e+09),
+    (64, 128, 256): (1.171, 1.171, 388, 4.58e+09),
+    (64, 128, 512): (1.169, 1.169, 388, 4.58e+09),
+    (64, 192, 256): (1.328, 1.328, 446, 5.27e+09),
+    (64, 192, 512): (1.319, 1.319, 442, 5.23e+09),
+    (64, 256, 256): (1.117, 1.117, 390, 4.6e+09),
+    (64, 320, 256): (1.256, 1.256, 416, 4.91e+09),
+    (64, 384, 256): (1.326, 1.326, 447, 5.28e+09),
+    (64, 448, 256): (1.197, 1.197, 372, 4.39e+09),
+    (64, 512, 256): (1.186, 1.186, 416, 4.92e+09),
+    (96, 128, 256): (1.191, 1.191, 462, 5.46e+09),
+    (96, 128, 512): (1.187, 1.187, 462, 5.45e+09),
+    (96, 256, 256): (1.176, 1.176, 464, 5.49e+09),
+    (96, 384, 256): (0.889, 0.889, 371, 4.38e+09),
+    (128, 32, 256): (1.261, 1.261, 269, 3.18e+09),
+    (128, 32, 512): (1.266, 1.266, 270, 3.18e+09),
+    (128, 64, 256): (1.231, 1.231, 405, 4.78e+09),
+    (128, 64, 512): (1.209, 1.209, 399, 4.71e+09),
+    (128, 96, 256): (1.160, 1.160, 462, 5.46e+09),
+    (128, 96, 512): (1.158, 1.158, 462, 5.46e+09),
+    (128, 128, 256): (1.215, 1.215, 497, 5.87e+09),
+    (128, 128, 512): (1.233, 1.233, 496, 5.86e+09),
+    (128, 160, 512): (1.183, 1.183, 435, 5.14e+09),
+    (128, 192, 256): (1.158, 1.158, 464, 5.48e+09),
+    (128, 224, 256): (1.310, 1.310, 494, 5.83e+09),
+    (128, 256, 256): (1.208, 1.208, 503, 5.94e+09),
+    (128, 320, 256): (1.113, 1.113, 466, 5.5e+09),
+    (128, 384, 256): (1.324, 1.324, 448, 5.29e+09),
+    (128, 448, 256): (1.141, 1.141, 374, 4.42e+09),
+    (160, 128, 512): (1.178, 1.178, 416, 4.91e+09),
+    (160, 256, 256): (1.028, 1.028, 439, 5.19e+09),
+    (160, 384, 256): (1.026, 1.026, 397, 4.69e+09),
+    (192, 64, 256): (1.380, 1.380, 434, 5.13e+09),
+    (192, 64, 512): (1.383, 1.383, 436, 5.15e+09),
+    (192, 128, 256): (1.086, 1.086, 436, 5.15e+09),
+    (192, 256, 256): (1.141, 1.141, 469, 5.53e+09),
+    (192, 320, 256): (1.219, 1.219, 470, 5.56e+09),
+    (192, 384, 256): (1.088, 1.088, 458, 5.41e+09),
+    (224, 256, 256): (1.241, 1.241, 492, 5.81e+09),
+    (256, 32, 256): (1.174, 1.174, 259, 3.06e+09),
+    (256, 64, 256): (1.136, 1.136, 405, 4.79e+09),
+    (256, 96, 256): (1.163, 1.163, 469, 5.54e+09),
+    (256, 128, 256): (1.306, 1.306, 504, 5.95e+09),
+    (256, 160, 256): (1.019, 1.019, 426, 5.03e+09),
+    (256, 192, 256): (1.142, 1.142, 471, 5.56e+09),
+    (256, 256, 256): (1.144, 1.144, 500, 5.9e+09),
+    (256, 288, 256): (1.207, 1.207, 499, 5.9e+09),
+    (256, 320, 256): (1.051, 1.051, 443, 5.23e+09),
+    (288, 256, 256): (1.039, 1.039, 435, 5.14e+09),
+    (320, 64, 256): (1.167, 1.167, 411, 4.85e+09),
+    (320, 128, 256): (0.962, 0.962, 411, 4.85e+09),
+    (320, 192, 256): (1.134, 1.134, 472, 5.57e+09),
+    (384, 32, 256): (1.208, 1.208, 304, 3.59e+09),
+    (384, 64, 256): (1.205, 1.205, 435, 5.14e+09),
+    (384, 96, 256): (1.090, 1.090, 470, 5.55e+09),
+    (384, 128, 256): (1.080, 1.080, 438, 5.17e+09),
+    (384, 192, 256): (1.087, 1.087, 469, 5.54e+09),
+    (448, 64, 256): (1.081, 1.081, 412, 4.87e+09),
+    (448, 128, 256): (1.088, 1.088, 414, 4.89e+09),
+    (512, 32, 256): (1.209, 1.209, 314, 3.71e+09),
+    (512, 64, 256): (1.107, 1.107, 396, 4.67e+09),
 }
 #: the transpose path is taken when its predicted speed over native am is at least this
 AM_MARGIN = 1.03
@@ -982,7 +1231,9 @@ class AmPlan:
     def workspace_bytes(self, m: int, k: int, batch: int = 1) -> int:
         if self.path != "transpose":
             return 0
-        return (self.chunk or batch) * m * k * 6 // 8
+        from .transpose import out_bytes
+
+        return (self.chunk or batch) * out_bytes(self.transpose, m, k)  # (c0c1 image: whole blocks + the edge block)
 
     def __repr__(self) -> str:
         return f"AmPlan({self.path}, chunk={self.chunk}, predicted={self.predicted:.3f})"
@@ -1009,7 +1260,7 @@ def am_plan(mt0: int, mt1: int, du: int, fmt: str, m: int, n: int, k: int, batch
         raise ValueError("path must be auto, native or transpose")
     ch0 = am_chunk(m, k, batch) if chunk < 0 else chunk
     tr = replace(tr_pick(m, k, ch0 or batch), **AM_TRANSPOSE)
-    usable = m >= 1 and k % tr.tk == 0 and tr_validate(tr)[0]  # any M (the M-padded input, transpose.padded_m)
+    usable = m >= 1 and k % 32 == 0 and tr_validate(tr)[0]  # any M (M-padded input) and K % 32 (the tail step)
     auto, pred = _am_auto(mt0, mt1, du, fmt, m, n, k, batch, over, usable)
     pred = pred or 1.0
     if path == "auto":
@@ -1017,40 +1268,73 @@ def am_plan(mt0: int, mt1: int, du: int, fmt: str, m: int, n: int, k: int, batch
     if path == "native":
         return AmPlan("native", dispatch(mt0, mt1, du, "am", fmt, m, n, batch, k_target=k, **over), predicted=pred)
     if not usable:
-        raise ValueError(f"transpose path: K a multiple of {tr.tk}")
+        raise ValueError("transpose path: K a multiple of 32")
     ch = ch0
     gb = ch if ch else batch
+    if AM_TR_C0C1 and "a_layout" not in over:
+        c0 = am_c0c1_pair(mt0, mt1, du, fmt, m, n, k, gb, tr, over)
+        if c0 is not None:
+            return AmPlan("transpose", c0[0], c0[1], ch, pred)
     gemm = dispatch(mt0, mt1, du, "ak", fmt, m, n, gb, k_target=k, **over)
     return AmPlan("transpose", gemm, tr, ch, pred)
+
+
+#: am lane: the transpose path writes the ak kernel's pre-tiled c0c1 A image (transpose store "c0c1") and runs the
+#: c0c1-A ak (a_layout "" + canon_ring "stage": full 1 KiB DMA lines of A instead of 96-byte canonical rows) wherever
+#: that pair builds and runs the problem (M >= its tile_m, K a multiple of 128). Over the canonical transpose path,
+#: same GPU, both verified + mutants (h/cells/c0*.json, job 68376885 n01-09, stage rk21, out-68377488): S 1.046 /
+#: 1.099 / 1.109 / 1.047 / 1.060, N = 28672 1.036 / 1.105 / 1.067 / 1.007 / 1.036 on 256x256 / 224x256 / 192x256 /
+#: 384x128 / 128x256. AM_MODEL / AM_PLAN_MEASURED were fit on the canonical path (the c0c1 path is at least as fast).
+AM_TR_C0C1 = True
+
+
+def am_c0c1_pair(mt0: int, mt1: int, du: int, fmt: str, m: int, n: int, k: int, batch: int, tr, over):
+    """(the c0c1-A ak kernel, the c0c1-store transpose spec) of the transpose path, or None where it does not apply."""
+    from .gemm import runtime_problem_ok
+    from .transpose import TrSpec, validate as tr_validate
+
+    if k % 128:
+        return None
+    try:
+        g = dispatch(mt0, mt1, du, "ak", fmt, m, n, batch, k_target=k, **{"a_layout": "", "canon_ring": "stage", **over})
+    except (ValueError, TypeError):
+        return None
+    if g.splitk != "none" or g.m_mask or m < g.tile_m or not runtime_problem_ok(g, m, n, k, batch)[0]:
+        return None
+    t = TrSpec(tm=256, tk=128, kc=max(128, tr.kc - tr.kc % 128), store="c0c1", c0c1_rows=g.tile_m)
+    return (g, t) if tr_validate(t)[0] else None
 
 
 #: The masked native regime (the problem's native am kernel masks rows past M, ``m_mask``: M % 16 != 0 or M < the
 #: tile, sk lane): AM_MODEL (fit on the plain kernels) does not apply there. Measured transpose-path speed over native
 #: am, same GPU, both paths verified + mutants (h/lb_anym.json: the suite's 24 am gap problems on their select_plan
-#: config; job 68376885 n01-09, lbanyT2): key (MT0, MT1, DepthU, batch, M, N, K).
+#: config; lbanyC, job 68381889, stage rk22 + out-68377488, transpose path = c0c1 where AM_TR_C0C1 applies):
+#: key (MT0, MT1, DepthU, batch, M, N, K). The native masked units move between trees (decodes 1.02 -> 1.65 from rk18
+#: to rk22): re-measure (h/lb_anym.json) after sk-lane changes.
 AM_PLAN_MEASURED: Dict[Tuple[int, int, int, int, int, int, int], float] = {
-    (32, 32, 512, 128, 30, 3072, 4096): 0.758, (32, 32, 512, 256, 4, 7168, 2048): 0.080,
-    (32, 128, 512, 1, 25, 5120, 2880): 0.735, (64, 64, 256, 1, 8, 6336, 3328): 0.590,
-    (64, 64, 256, 1, 645, 7168, 16384): 1.588, (64, 64, 256, 1, 889, 2321, 3584): 0.785,
-    (64, 64, 256, 1, 2811, 645, 4608): 0.742, (64, 64, 512, 256, 51, 4096, 7168): 1.147,
-    (64, 128, 512, 1, 667, 1391, 6144): 0.788, (64, 128, 512, 1, 2109, 2997, 2048): 1.274,
-    (64, 128, 512, 1, 3749, 1797, 3840): 0.810, (64, 192, 512, 128, 174, 5760, 2880): 0.813,
-    (64, 256, 256, 1, 219, 4096, 8192): 1.044, (96, 128, 256, 1, 75, 36864, 7168): 1.152,
-    (96, 128, 512, 1, 1185, 835, 2816): 0.601, (96, 128, 512, 1, 1581, 1077, 2816): 0.599,
-    (128, 32, 256, 1, 2, 9728, 10752): 1.047, (128, 32, 256, 1, 3, 8192, 8192): 0.678,
-    (128, 32, 256, 1, 4, 14976, 4608): 0.792, (128, 32, 256, 1, 9, 24576, 1536): 0.520,
-    (128, 256, 256, 1, 1896, 57344, 8192): 1.257, (256, 32, 256, 128, 1, 2880, 2880): 0.955,
-    (256, 32, 256, 128, 1, 4096, 1536): 0.911, (256, 32, 256, 128, 1, 5760, 2880): 0.975,
+    (32, 32, 512, 128, 30, 3072, 4096): 0.838, (32, 32, 512, 256, 4, 7168, 2048): 0.979,
+    (32, 128, 512, 1, 25, 5120, 2880): 1.418, (64, 64, 256, 1, 8, 6336, 3328): 1.250,
+    (64, 64, 256, 1, 645, 7168, 16384): 1.676, (64, 64, 256, 1, 889, 2321, 3584): 1.072,
+    (64, 64, 256, 1, 2811, 645, 4608): 1.016, (64, 64, 512, 256, 51, 4096, 7168): 1.133,
+    (64, 128, 512, 1, 667, 1391, 6144): 0.871, (64, 128, 512, 1, 2109, 2997, 2048): 1.613,
+    (64, 128, 512, 1, 3749, 1797, 3840): 1.012, (64, 192, 512, 128, 174, 5760, 2880): 0.817,
+    (64, 256, 256, 1, 219, 4096, 8192): 0.999, (96, 128, 256, 1, 75, 36864, 7168): 0.837,
+    (96, 128, 512, 1, 1185, 835, 2816): 0.827, (96, 128, 512, 1, 1581, 1077, 2816): 0.798,
+    (128, 32, 256, 1, 2, 9728, 10752): 1.722, (128, 32, 256, 1, 3, 8192, 8192): 1.653,
+    (128, 32, 256, 1, 4, 14976, 4608): 1.776, (128, 32, 256, 1, 9, 24576, 1536): 1.209,
+    (128, 256, 256, 1, 1896, 57344, 8192): 1.267, (256, 32, 256, 128, 1, 2880, 2880): 0.962,
+    (256, 32, 256, 128, 1, 4096, 1536): 0.913, (256, 32, 256, 128, 1, 5760, 2880): 0.981,
 }
-#: masked regime, problems not in AM_PLAN_MEASURED: the transpose path when M >= 16 and K >= this (every measured cell
-#: with both won, 1.04-1.59x: 645 / 1896 / 75 / 219 x 7168-16384, 256 x 51 x 7168; every loss has K <= 6144 or M < 16)
-AM_MASKED_TR_K = 7168
+#: masked regime, problems not in AM_PLAN_MEASURED: the transpose path for single-entry problems with N >= this
+#: (lbanyN: every batch-1 cell with N >= 4096 won, 1.02-1.57x, decodes included; the batch-1 losses are the edge
+#: shapes, N <= 2321; the batched MoE cells lose or tie except 256 x 51 x 4096 x 7168, carried by the table)
+AM_MASKED_TR_N = 4096
 
 
 def _am_auto(mt0: int, mt1: int, du: int, fmt: str, m: int, n: int, k: int, batch: int, over,
              usable: bool = True) -> Tuple[str, Optional[float]]:
     """am_plan's "auto" path and its predicted transpose-path speed over native (None: unknown, e.g. no native kernel):
-    no native kernel -> transpose; the masked native regime -> AM_PLAN_MEASURED, else the AM_MASKED_TR_K rule; plain
+    no native kernel -> transpose; the masked native regime -> AM_PLAN_MEASURED, else the AM_MASKED_TR_N rule; plain
     native kernels -> AM_MODEL (am_predicted) against AM_MARGIN."""
     from .gemm import runtime_problem_ok
 
@@ -1067,7 +1351,7 @@ def _am_auto(mt0: int, mt1: int, du: int, fmt: str, m: int, n: int, k: int, batc
         r = AM_PLAN_MEASURED.get((mt0, mt1, du, batch, m, n, k))
         if r is not None:
             return ("transpose" if r >= AM_MARGIN else "native"), r
-        return ("transpose" if (m >= 16 and k >= AM_MASKED_TR_K) else "native"), None
+        return ("transpose" if (batch == 1 and n >= AM_MASKED_TR_N) else "native"), None
     pred = am_predicted(mt0, mt1, du, m, n, k, batch)
     return ("transpose" if pred >= AM_MARGIN else "native"), pred
 
@@ -1199,7 +1483,7 @@ def predict_seconds(mt0: int, mt1: int, du: int, family: str, m: int, n: int, k:
         # the transpose + ak launch pair without a measured / modeled ratio (no native kernel, masked-regime rule)
         return predict_seconds(mt0, mt1, du, "ak", m, n, k, batch) + am_transpose_seconds(m, k, batch)
     spec = dispatch(mt0, mt1, du, family, "e2m3", m, n, batch, k_target=k)
-    t = _sb3_kernel_seconds(spec, EFF_S.get((mt0, mt1, du, family), 0.1) * MFMA_PEAK_TFS, m, n, k, batch)
+    t = _sb3_kernel_seconds(spec, EFF_S.get((mt0, mt1, du, family), 0.1) * MFMA_PEAK_TFS, m, n, launch_k(spec, k), batch)
     if path == "transpose":
         t /= pred
     return t
@@ -1213,6 +1497,10 @@ def select_candidates(m: int, n: int, k: int, batch: int = 1, family: str = "ak"
     return list(_select_ranked(m, n, k, batch, family, fmt, tuple(configs or LIBRARY))[:top])
 
 
+#: rank short-grid / decode problems by splitk.predict_us (the sk lane's GPU-bound refit) instead of predict_seconds
+SK_RANK = True
+
+
 @functools.lru_cache(maxsize=4096)
 def _select_ranked(m: int, n: int, k: int, batch: int, family: str, fmt: str, configs: tuple):
     from .gemm import runtime_problem_ok
@@ -1221,7 +1509,7 @@ def _select_ranked(m: int, n: int, k: int, batch: int, family: str, fmt: str, co
     for cfg in configs:
         try:
             spec = dispatch(*cfg, family, fmt, m, n, batch, k_target=k)
-            ok = runtime_problem_ok(spec, m, n, k, batch)[0]
+            ok = runtime_problem_ok(spec, m, n, launch_k(spec, k), batch)[0]
         except (ValueError, ImportError):
             spec, ok = None, False
         try:
@@ -1234,6 +1522,20 @@ def _select_ranked(m: int, n: int, k: int, batch: int, family: str, fmt: str, co
                 out.append((predict_seconds(*cfg, family, m, n, k, batch), tuple(cfg), spec))
         except (ValueError, ImportError):
             continue
+    if SK_RANK and out and all(getattr(x[2], "splitk", "none") != "none" for x in out):
+        # a short-grid / decode problem (every config routes it to split-K / masked units): rank the candidates by
+        # splitk.predict_us, the model refit on GPU-bound times of these units (rank-1 regret 0.990 geo-mean on 26
+        # problems; SB-3's predict_seconds ties them -- one S-rate per config)
+        from . import splitk as _SK
+
+        def _us(sp):
+            s_ = _SK.plan(sp, m, n, k, batch)["s"] if sp.splitk != "none" else 1
+            return _SK.predict_us(sp, m, n, k, batch, s_) * 1e-6
+
+        out = [(_us(sp), cfg, sp) for _, cfg, sp in out]
+        # ties (HBM-bound plans predict alike to < 0.05 us): the smaller CTA tile (no wasted MFMA rows / LDS)
+        out.sort(key=lambda x: (round(x[0] * 1e6, 1), x[2].tile_m * x[2].tile_n))
+        return tuple(out)
     out.sort(key=lambda x: x[0])
     return tuple(out)
 
@@ -1259,3 +1561,162 @@ def select_plan(m: int, n: int, k: int, batch: int = 1, family: str = "ak", fmt:
         return cfg, am_plan(*cfg, fmt, m, n, k, batch)
     except ValueError:  # the transpose path's ak kernel does not take the problem: native am
         return cfg, AmPlan("native", spec, predicted=am_predicted(*cfg, m, n, k, batch))
+
+
+# ----------------------------------------------------------------------------------------------- runtime contract
+#: notes/runtime-contract.md: one code object per (MT0 x MT1 x DU, family, format) serving every problem -- runtime
+#: M / N / batch / strides, any K multiple of 32 (rt_tail loop + k_tail: main loop, remainder loop, residue tail,
+#: tiles past K against the zero-padded B image) -- built at the smallest reference K (the static head + tail fit
+#: the image's K padding).
+#: runtime contract, G regime: (MT0, MT1, DU, family, format) whose G object (G work group / G promotion baked in)
+#: spills or measures slower than the S object on the config's G problem -- G problems run the S object (jobs
+#: 68388996 / 68388997: G vs S object, same GPU, G problem): the G object spills (64 / 128 / 256 x 64 ak, 512x32 ak,
+#: 384x192 am e2m3) or measured > 1 % slower than the S object; elsewhere the G object stays (the S object on a G
+#: problem can be far slower: 64x192 ak 0.51x, 128x128 ak 0.62x, job 68389327)
+RUNTIME_G_TO_S: frozenset = frozenset({(64, 64, 256, 'ak', 'e2m3'), (64, 64, 256, 'ak', 'e3m2'), (128, 64, 256, 'ak', 'e2m3'), (128, 64, 256, 'ak', 'e3m2'), (256, 64, 256, 'ak', 'e2m3'), (256, 64, 256, 'ak', 'e3m2'), (384, 192, 256, 'am', 'e2m3'), (512, 32, 256, 'ak', 'e2m3'), (512, 32, 256, 'ak', 'e3m2')})
+
+
+#: runtime contract: (MT0, MT1, DU, family, format, regime) with a second, plain-epilogue code object (variant
+#: "plain": epilogue fixed -- D = acc, no general store copy) selected at launch when epi == 0; the general runtime
+#: object serves every other epilogue. Kept only where measured spill-free and >= 1 % faster than the general object
+#: (filled from the rc1 gate); its sidecar tag is ``epilogue: plain``. G: the spilling G objects' plain G-work-group
+#: variants, job 68389551 (G problem, same GPU, vs the S object: x1.11-1.27, at the specialized kernel x1.00-1.03;
+#: 384x192 am's plain variant spills: not kept)
+RUNTIME_PLAIN: frozenset = frozenset({(64, 64, 256, 'ak', 'e2m3', 'G'), (64, 64, 256, 'ak', 'e3m2', 'G'), (128, 64, 256, 'ak', 'e2m3', 'G'), (128, 64, 256, 'ak', 'e3m2', 'G'), (256, 64, 256, 'ak', 'e2m3', 'G'), (256, 64, 256, 'ak', 'e3m2', 'G'), (512, 32, 256, 'ak', 'e2m3', 'G'), (512, 32, 256, 'ak', 'e3m2', 'G')})
+
+
+def runtime_objects(mt0: int, mt1: int, du: int, family: str = "ak", fmt: str = "e2m3", regime: str = "S"):
+    """The runtime-contract code objects of a config / regime: [("runtime", general object)] plus ("plain", the
+    plain-epilogue variant) where RUNTIME_PLAIN lists it. The plain variant of a G regime routed to S is the G
+    object's (its G work group) with the plain epilogue."""
+    if (mt0, mt1, du, family) in RUNTIME_EXCLUDE:  # (the specialized kernel; dispatch picks it per problem)
+        if (mt0, mt1, du, family) in RUNTIME_RT_PLAIN:
+            return [("rt-plain", runtime_spec(mt0, mt1, du, family, fmt, regime=regime, epilogue="fixed",
+                                              rt_merge="branch"))]
+        return [("specialized", None)]
+    out = [("runtime", runtime_spec(mt0, mt1, du, family, fmt, regime=regime, epilogue="runtime"))]
+    if (mt0, mt1, du, family, fmt, regime) in RUNTIME_PLAIN:
+        out.append(("plain", runtime_plain_spec(mt0, mt1, du, family, fmt, regime)))
+    return out
+
+
+def runtime_plain_spec(mt0: int, mt1: int, du: int, family: str = "ak", fmt: str = "e2m3", regime: str = "S"):
+    """The plain-epilogue variant (epilogue fixed) of the regime's own object (G: the G work group even where the
+    general G object is routed to S)."""
+    key = (mt0, mt1, du, family, fmt)
+    if regime == "G" and key in RUNTIME_G_TO_S:
+        s = runtime_spec(mt0, mt1, du, family, fmt, regime="G", _no_g_fallback=True, epilogue="fixed")
+    else:
+        s = runtime_spec(mt0, mt1, du, family, fmt, regime=regime, epilogue="fixed")
+    return s
+
+
+def runtime_select(objects, epi_flags: int, m: Optional[int] = None, n: Optional[int] = None, k: int = 1024,
+                   batch: int = 1):
+    """Launch-time choice among ``runtime_objects``: the plain variant when the epilogue is plain (epi == 0) and it
+    runs the problem (M / N at least its tile: its fixed store is unmasked), else the general runtime object."""
+    from .gemm import runtime_problem_ok
+
+    tags = dict(objects)
+    if "rt-plain" in tags:  # (plain epilogue only; None: an epilogue request -> the nearest runtime tile's objects)
+        rp = tags["rt-plain"]
+        return rp if epi_flags == 0 and (m is None or runtime_problem_ok(rp, m, n, k, batch)[0]) else None
+    if "specialized" in tags:
+        return None
+    p = tags.get("plain")
+    if epi_flags == 0 and p is not None and (m is None or runtime_problem_ok(p, m, n, k, batch)[0]):
+        return p
+    return tags["runtime"]
+
+
+def runtime_regime(mt0: int, mt1: int, m: int, batch: int) -> str:
+    """The runtime object's regime for a problem: G (one token tile row per entry, several entries) or S."""
+    return "G" if batch >= 2 and mt1 <= m < 2 * mt1 else "S"
+
+
+#: runtime contract: configs (MT0, MT1, DU, family) whose runtime object spills at every knob tried (rt_merge carry /
+#: branch, epi_split off, dp, mc_copy auto, one stage less; jobs 68391356 / 68391466: 0.10-0.56x) -- they ship their
+#: specialized kernels (``runtime_objects`` tag "specialized"), outside the runtime contract
+RUNTIME_EXCLUDE: frozenset = frozenset({(192, 256, 256, "am"), (256, 160, 256, "ak"), (384, 128, 256, "am")})
+#: excluded configs with an "rt-plain" object (runtime K / M / N / batch, plain epilogue only, branch residue tails;
+#: M / N at least the tile): spill-free and >= 0.99 of specialized on S / G / record, contract-tested (epi == 0);
+#: epilogue requests go to the nearest runtime tile. Jobs 68392488 / 68392563 / 68392564
+RUNTIME_RT_PLAIN: frozenset = frozenset({(256, 160, 256, "ak")})
+
+
+#: runtime contract: residue tails up to this many take the branch form (rt_merge "branch")
+RT_BRANCH_MAX = 4
+
+
+def runtime_spec(mt0: int, mt1: int, du: int, family: str = "ak", fmt: str = "e2m3", regime: str = "S",
+                 _no_g_fallback: bool = False, **over) -> Mxfp6GemmSpec:
+    """The runtime-contract code object of a config: the shipped kernel of the regime (``dispatch`` on a large batched
+    problem; ``regime="G"``: on a G problem -- one token tile row per entry, the G work group / G promotion baked in)
+    with rt_tail loop + k_tail at its minimal reference K."""
+    from .gemm import loop_plan, operand_layout_of, rt_min_tiles, K_IMG_QUANT
+
+    if regime == "G" and (mt0, mt1, du, family, fmt) in RUNTIME_G_TO_S and not _no_g_fallback:
+        regime = "S"  # the G object spills or loses to the S object on the G problem: G runs the S object
+    if regime == "G":
+        s = dispatch(mt0, mt1, du, family, fmt, mt1, 4096, 64, k_target=8192)
+        if s.splitk != "none":  # (the decode lane's path: not a runtime-contract object yet)
+            raise ValueError(f"runtime_spec {mt0}x{mt1}x{du} {family} G: split-K kernel")
+    else:
+        s = dispatch(mt0, mt1, du, family, fmt, 4096, 4096, 2, k_target=8192)
+    s = replace(s, rt_tail="loop", k_tail=True, **over)
+    s = replace(s, k=library_k_ref(s))
+    if rt_min_tiles(s) > K_IMG_QUANT:  # a longer static tail at this K: the next reference K with a short one
+        U = loop_plan(s)[0]
+        for k in range(s.k + 128, s.k + 128 * U + 1, 128):
+            c = replace(s, k=k)
+            if validate_spec(c)[0] and rt_min_tiles(c) <= K_IMG_QUANT:
+                s = c
+                break
+    if operand_layout_of(s, "A") == "canonical" and not s.canon_rsrc_once:
+        # one exact-range A descriptor: rows past M (problems below the tile) and the last row's K tail read 0
+        c = replace(s, canon_rsrc_once=True)
+        if validate_spec(c)[0]:
+            s = c
+    if "rt_merge" not in over:
+        # a few residue tails: one if / else path each with its own epilogue (no accumulator phis -- the carry form
+        # spills the 256-accumulator tiles: 256x256 ak 365+ scratch ops); many: the carry form (code size)
+        from .gemm import rt_kquant, rt_unit
+
+        U = loop_plan(s)[0]
+        u0 = rt_unit(s)
+        n_res = (u0 if u0 < U else U) // rt_kquant(s)
+        s = replace(s, rt_merge="branch" if n_res <= RT_BRANCH_MAX else "carry")
+    ok, why = validate_spec(s)
+    if not ok:
+        raise ValueError(f"runtime_spec {mt0}x{mt1}x{du} {family} {fmt}: {why}")
+    return s
+
+
+def runtime_images(spec: Mxfp6GemmSpec, a, b):
+    """Device images of one entry under the runtime contract (``a`` / ``b``: layout.Operand of the problem's K): B and
+    both scale images zero-padded to rt_img_tiles(K) K tiles; canonical A as produced (row stride K 6 / 8) when the
+    code object bounds its rows (stage ring with one exact-range descriptor), else its rows zero-padded to the image
+    K (the producer's padded row stride). Returns (a_img, b_img, sa_img, sb_img, lda)."""
+    import numpy as np
+
+    from . import layout as L
+    from .gemm import operand_layout_of, rt_img_tiles, scale_layout_of
+
+    kp = rt_img_tiles(spec, a.k) * 128
+    ap, bp = L.pad_k(a, kp), L.pad_k(b, kp)
+    # problems below the tile: the weights' image padded to one row block (zero rows), A's scales to the tile rows
+    bp = L.pad_rows(bp, spec.tile_n)
+    a_sc = L.pad_rows(ap, spec.tile_m) if a.rows < spec.tile_m else ap
+    la = operand_layout_of(spec, "A")
+    if la == "mcontig" and a_sc.rows % 16:  # am: the scale rows of the M-padded producer layout (edge tile at ceil16(M))
+        a_sc = L.pad_rows(a_sc, -(-a_sc.rows // 16) * 16)
+    if la == "mcontig":  # [K][ceil16(M)] codes (M % 16 != 0: the M-padded producer layout, gemm.mcontig_rows)
+        a_img, lda = L.pack_operand(a, "mcontig", 16), 0
+    elif la == "canonical" and not (spec.canon_ring == "stage" and spec.canon_rsrc_once):
+        a_img, lda = L.pack_operand(ap, la, spec.tile_m), kp * 6 // 8
+    else:
+        a_img, lda = L.pack_operand(a, la, spec.tile_m), (a.k * 6 // 8 if la == "canonical" else 0)
+    b_img = L.pack_operand(bp, operand_layout_of(spec, "B"), spec.tile_n)
+    sa = L.pack_scales_for(a_sc.scales, spec.atom, scale_layout_of(spec, "A")).view(np.uint8)
+    sb = L.pack_scales_for(bp.scales, spec.atom, scale_layout_of(spec, "B")).view(np.uint8)
+    return a_img, b_img, sa, sb, lda

@@ -703,20 +703,20 @@ def _kflag_builder_class():
             with self.b.scf_if(self.b.cmp_ge(polls, self.kf_limit)):  # the hang guard fired: count it
                 self.b.global_atomic_add(self.ptmo, self.c32(0), self.c32(1))
 
-        def _prologue(self):
+        def _prologue(self, between=None):
             self._kf_wait(self.c32(min(self.kf_n - 1, (self.ahead - 1) // self.kf_G)))
-            out = super()._prologue()
+            out = super()._prologue(between)
             if self.kf_mut != "noflag":  # the first loop body's chunk, checked at its top
                 self._kf_pf = _flag_load_asm(self.b, self._kf_addr(self._kf_q(self.c32(self.kf_U - 1 + self.ahead))))
             else:
                 self._kf_pf = self.c32(0)
             return out
 
-        def _sc_lds_read(self, stage, X):
+        def _sc_lds_read(self, stage, X, u8=None):
             if self._kf_issue is not None:  # right after the acquire of the body's first tile
                 self._kf_new = _flag_load_asm(self.b, self._kf_issue)
                 self._kf_issue = None
-            return super()._sc_lds_read(stage, X)
+            return super()._sc_lds_read(stage, X, u8=u8)
 
         def _emit_loop(self, tag, trips, U, H, P, A, acc, fr, sc_cur, frag_keys, sc_keys, body_wait):
             b = self.b

@@ -26,10 +26,19 @@ Work group: ``waves`` x 64 lanes, an M range of ``tm`` rows (``nblk = tm / 16`` 
    ``(g, t)`` row ``16 b + t``'s 16 K values ``16 kg .. 16 kg + 15`` (``layout.tr_b6_model``). A wave read unit is
    4 blocks (lane groups) x 4 K groups (four reads): each lane then holds 48 contiguous bytes of its output row.
 4. **Store** (``store="row48"``): three 16-byte stores per lane and unit (64 rows x 48 bytes per wave).
+   ``store="c0c1"`` (am lane): the output is the ak kernel's pre-tiled c0c1 A image instead of canonical rows
+   (``layout.pack_operand(op, "c0c1", c0c1_rows)``: per block of ``c0c1_rows`` rows and K tile of 128, the 16-byte
+   c0 then the 8-byte c1 part of every 24-byte, 32-value K chunk; ``edge_tiles``: whole blocks + a last block of rows
+   [M - R, M), rows in both written twice). Per lane and unit: two chunks = two 16-byte + two 8-byte stores. The
+   GEMM half of the transpose path then streams full 1 KiB DMA lines of A (no canonical partial-line rows). Needs K a
+   multiple of 128 and M >= c0c1_rows.
 
 Edges: any M >= 1 (the padded input's last 16-row block is transposed whole; its rows >= M, like those of a partial
-last M range, land past the output's exact-range descriptor and are dropped), K a multiple of ``tk``; the exact-range
-buffer descriptors read 0 past the entry's input and drop stores past its output.
+last M range, land past the output's exact-range descriptor and are dropped). Any K that is a multiple of 32 (the MX
+block; runtime-contract K tail): the full ``tk`` steps run in the K loop, a partial last step of ``K % tk`` values runs
+once after it (its K rows past K read 0 through the exact-range input descriptor; canonical stores past K are
+predicated off at 8-byte granularity, so the next row is never touched; the c0c1 image keeps ceil(K / 128) K tiles, the
+tail tile zero-filled).
 
 Mutants (``mutant``, must fail the byte-exact check): ``noswz`` (reads ignore the slot swizzle), ``kgswap`` (the
 unit's K groups 1 and 2 swapped), ``rowoff`` (stores one row down), ``bstride`` (batch entries read the next
@@ -47,9 +56,9 @@ from rocke.core.ir import I32, I64, IRBuilder, KernelDef, PtrType, VectorType
 
 #: knob values
 LOADS = ("x4", "ovl")
-STORES = ("row48", "staged")
+STORES = ("row48", "staged", "c0c1")
 SCALES = ("none", "kmajor")
-MUTANTS = ("noswz", "kgswap", "rowoff", "bstride", "scoff")
+MUTANTS = ("noswz", "kgswap", "rowoff", "bstride", "scoff", "c0swap")
 
 
 @dataclass(frozen=True)
@@ -66,6 +75,7 @@ class TrSpec:
     occupancy: int = 0  # waves_per_eu hint (0: none)
     depth: int = 1  # steps of global loads in flight ahead of the step being transposed (registers: depth sets)
     ring: int = 2  # slot buffers: 2 (one barrier per step) | 1 (half the LDS, a second barrier before each refill)
+    c0c1_rows: int = 0  # store "c0c1": the GEMM's A block rows R (its tile_m; a multiple of 16)
     mutant: str = ""
 
 
@@ -99,6 +109,10 @@ def validate(spec: TrSpec) -> Tuple[bool, str]:
         return False, "staged: row pieces per step not a multiple of the work-group lanes"
     if lds_bytes(spec) > 160 * 1024:
         return False, "LDS"
+    if (spec.store == "c0c1") != (spec.c0c1_rows > 0) or spec.c0c1_rows % 16:
+        return False, "store c0c1 needs c0c1_rows (a multiple of 16), and only it"
+    if spec.mutant == "c0swap" and spec.store != "c0c1":
+        return False, "mutant c0swap needs store c0c1"
     if spec.depth < 1 or spec.depth > 4:
         return False, "depth 1 .. 4"
     if spec.ring not in (1, 2):
@@ -116,6 +130,8 @@ def kernel_name(spec: TrSpec = TrSpec()) -> str:
         s += f"_d{spec.depth}"
     if spec.ring != 2:
         s += f"_r{spec.ring}"
+    if spec.c0c1_rows:
+        s += f"_R{spec.c0c1_rows}"
     if spec.mutant:
         s += f"__mut_{spec.mutant}"
     return s
@@ -170,7 +186,17 @@ def build_transpose(spec: TrSpec = TrSpec()) -> KernelDef:
     ldd = b.to_sgpr_u32(b.lshr(b.mul(p_k, c(3)), c(2)))  # bytes per M row (K 6 / 8)
     in_bytes = b.to_sgpr_u32(b.mul(lda, p_k))
     rs_src = b.buffer_rsrc(src, in_bytes)
-    rs_dst = b.buffer_rsrc(dst, b.to_sgpr_u32(b.mul(ldd, p_m)))
+    if spec.store == "c0c1":  # the c0c1 image: ceil(M / R) blocks (edge_tiles: + the shifted last block) x K/128 x 96 R
+        R = spec.c0c1_rows
+        ntk = b.to_sgpr_u32(b.lshr(b.add(p_k, c(127)), c(7)))  # ceil(K / 128): the tail tile zero-filled
+        nfull = b.to_sgpr_u32(b.div(p_m, c(R)))
+        nblk_out = b.to_sgpr_u32(b.div(b.add(p_m, c(R - 1)), c(R)))
+        rs_dst = b.buffer_rsrc(dst, b.to_sgpr_u32(b.mul(b.mul(nblk_out, ntk), c(96 * R))))
+        keep = b.to_sgpr_u32(b.mul(nfull, c(R)))
+        edge0 = b.to_sgpr_u32(b.sub(p_m, c(R)))
+        has_edge = b.cmp_ne(keep, p_m)
+    else:
+        rs_dst = b.buffer_rsrc(dst, b.to_sgpr_u32(b.mul(ldd, p_m)))
     m0 = b.to_sgpr_u32(b.mul(b.block_id_x(), c(tm)))
     col0 = b.to_sgpr_u32(b.lshr(b.mul(m0, c(3)), c(2)))  # byte of M value m0 in a K row
     k_lo = b.to_sgpr_u32(b.mul(b.block_id_y(), c(spec.kc)))
@@ -231,6 +257,7 @@ def build_transpose(spec: TrSpec = TrSpec()) -> KernelDef:
 
     rd_lane = []  # per unit: the lane's slot byte address within a step buffer (K group 0)
     out_row = []
+    out_rowc = []  # (store c0c1: the absolute output row)
     for i in range(per_wave):
         bq, q = unit_of(i)
         blk = b.add(b.mul(bq, c(4)), g)
@@ -239,6 +266,7 @@ def build_transpose(spec: TrSpec = TrSpec()) -> KernelDef:
         if spec.mutant == "rowoff":
             row = b.add(row, c(1))
         out_row.append((b.mul(row, ldd), q, b.sub(row, m0)))
+        out_rowc.append(row)
 
     # staged stores: the transposed rows go to an LDS row image (pitch OP: 16 B of padding keeps the 16-row groups'
     # 16-byte accesses conflict free), then whole 16-byte row pieces go out lane-contiguously along each row
@@ -257,7 +285,7 @@ def build_transpose(spec: TrSpec = TrSpec()) -> KernelDef:
             else:
                 r2 = r
             rd_pieces.append((b.add(b.mul(r, c(OP)), b.mul(cc, c(16))),
-                              b.add(b.mul(b.add(m0, r2), ldd), b.mul(cc, c(16)))))
+                              b.add(b.mul(b.add(m0, r2), ldd), b.mul(cc, c(16))), b.mul(cc, c(16))))
 
     def load_step(k0, valid=None):
         """The step's pieces (``valid`` False: out-of-range offsets, no memory traffic, zeros)."""
@@ -271,8 +299,14 @@ def build_transpose(spec: TrSpec = TrSpec()) -> KernelDef:
 
     kgs = [0, 1, 2, 3] if spec.mutant != "kgswap" else [0, 2, 1, 3]
 
-    def step(k0, vs, buf):
-        """Transpose the step at K ``k0`` held in ``vs`` through slot buffer ``buf`` (an int or a runtime Value)."""
+    def step(k0, vs, buf, kvalid=None):
+        """Transpose the step at K ``k0`` held in ``vs`` through slot buffer ``buf`` (an int or a runtime Value).
+        ``kvalid`` (the tail step): K values of the step inside K (a multiple of 32); canonical stores past them are
+        predicated off (8-byte granularity: a 32-value chunk is 24 bytes)."""
+        oob = c(0x7FFFFFF0)
+
+        def pred(ok, off):
+            return b.select(ok, off, oob)
         if spec.ring == 1:  # one slot buffer: every wave has finished the previous step's transposing reads
             buf = 0
             b.sync_lds_only()
@@ -298,6 +332,10 @@ def build_transpose(spec: TrSpec = TrSpec()) -> KernelDef:
                                    result_types=[VectorType(I32, 3)] * 4)
             words = [b.vec_extract(r[u], x) for u in range(4) for x in range(3)]
             rowb, q2, rrel = out_row[i]
+            if spec.store == "c0c1":
+                _c0c1_store(b, spec, c, rs_dst, words, out_rowc[i], b.add(k0, b.mul(q2, c(64))), ntk, p_m, keep, edge0,
+                            has_edge, nfull)
+                continue
             if spec.store == "staged":
                 a0 = b.add(b.mul(rrel, c(OP)), b.mul(q2, c(48)))
                 for s3 in range(3):
@@ -305,20 +343,41 @@ def build_transpose(spec: TrSpec = TrSpec()) -> KernelDef:
                     b.smem_store_vN(ostg, [w], b.vec_pack(words[4 * s3:4 * s3 + 4], I32), 4)
                 continue
             off = b.add(rowb, b.lshr(b.mul(b.add(k0, b.mul(q2, c(64))), c(3)), c(2)))
-            for s3 in range(3):
-                b.buffer_store_vN(rs_dst, b.add(off, c(16 * s3)), c(0), b.vec_pack(words[4 * s3:4 * s3 + 4], I32))
+            if kvalid is None:
+                for s3 in range(3):
+                    b.buffer_store_vN(rs_dst, b.add(off, c(16 * s3)), c(0), b.vec_pack(words[4 * s3:4 * s3 + 4], I32))
+                continue
+            vb = b.mul(b.sub(kvalid, b.mul(q2, c(64))), c(3))  # 4 x the unit's valid bytes (<= 0: none)
+            for s3 in range(3):  # 16-byte stores wholly inside K
+                ok = b.cmp_ge(vb, c(4 * 16 * (s3 + 1)))
+                b.buffer_store_vN(rs_dst, pred(ok, b.add(off, c(16 * s3))), c(0),
+                                  b.vec_pack(words[4 * s3:4 * s3 + 4], I32))
+            # 32 valid values = 24 bytes: the first half of store 1 (bytes 16..23)
+            half = b.land(b.cmp_ge(vb, c(4 * 24)), b.cmp_lt(vb, c(4 * 32)))
+            b.buffer_store_vN(rs_dst, pred(half, b.add(off, c(16))), c(0), b.vec_pack(words[4:6], I32))
         if spec.store == "staged":
             b.sync_lds_only()
             kb = b.lshr(b.mul(k0, c(3)), c(2))
-            vals = [b.smem_load_vN(ostg, b.lshr(la, c(2)), dtype=I32, n=4) for la, _ in rd_pieces]
-            for (la, go), v in zip(rd_pieces, vals):
-                b.buffer_store_vN(rs_dst, b.add(go, kb), c(0), v)
+            vals = [b.smem_load_vN(ostg, b.lshr(la, c(2)), dtype=I32, n=4) for la, _, _ in rd_pieces]
+            if kvalid is None:
+                for (la, go, _), v in zip(rd_pieces, vals):
+                    b.buffer_store_vN(rs_dst, b.add(go, kb), c(0), v)
+                return
+            vbr = b.lshr(b.mul(kvalid, c(3)), c(2))  # the step's valid bytes per row (a multiple of 24)
+            for (la, go, lo), v in zip(rd_pieces, vals):  # lo: the piece's byte within the step's row bytes
+                full = b.cmp_le(b.add(lo, c(16)), vbr)
+                half = b.land(b.cmp_le(b.add(lo, c(8)), vbr), b.lnot(full))
+                b.buffer_store_vN(rs_dst, pred(full, b.add(go, kb)), c(0), v)
+                b.buffer_store_vN(rs_dst, pred(half, b.add(go, kb)), c(0),
+                                  b.vec_pack([b.vec_extract(v, 0), b.vec_extract(v, 1)], I32))
 
     # ---- K loop: one step per iteration, ``depth`` steps of loads in flight ahead, two slot buffers (one barrier
     # per step: a buffer is rewritten two steps later, after every wave passed the next step's barrier)
-    nsteps = b.to_sgpr_u32(b.div(b.sub(k_hi, k_lo), c(tk)))
+    nsteps = b.to_sgpr_u32(b.div(b.sub(k_hi, k_lo), c(tk)))  # whole steps
+    krem = b.to_sgpr_u32(b.sub(b.sub(k_hi, k_lo), b.mul(nsteps, c(tk))))  # the tail step's K values (K % 32 == 0)
+    nall = b.to_sgpr_u32(b.add(nsteps, b.select(b.cmp_lt(c(0), krem), c(1), c(0))))
     D = spec.depth
-    sets = [load_step(b.add(k_lo, c(tk * d)), b.cmp_lt(c(d), nsteps) if d else None) for d in range(D)]
+    sets = [load_step(b.add(k_lo, c(tk * d)), b.cmp_lt(c(d), nall) if d else None) for d in range(D)]
     init = [(f"pf{d}_{i}", v) for d in range(D) for i, v in enumerate(sets[d])]
     loop = b.scf_for_iter(c(0), nsteps, c(1), init, iv_name="ks", elide_trailing_barrier=False)
     with loop as (it, vs):
@@ -326,14 +385,48 @@ def build_transpose(spec: TrSpec = TrSpec()) -> KernelDef:
         cur = [vs[d * npc:(d + 1) * npc] for d in range(D)]
         k0 = b.to_sgpr_u32(b.add(k_lo, b.mul(it, c(tk))))
         nxt = b.add(it, c(D))  # past the range: out-of-range offsets (no traffic)
-        vn = load_step(b.add(k0, c(tk * D)), b.cmp_lt(nxt, nsteps))
+        vn = load_step(b.add(k0, c(tk * D)), b.cmp_lt(nxt, nall))
         step(k0, cur[0], b.to_sgpr_u32(b.land(it, c(1))))
         b.scf_yield(*[v for d in range(1, D) for v in cur[d]], *vn)
+    res = list(loop.results)
+    with b.scf_if(b.cmp_lt(c(0), krem)):  # the partial last step (uniform: K % tk != 0 at this work group's K end)
+        kt = b.to_sgpr_u32(b.add(k_lo, b.mul(nsteps, c(tk))))
+        step(kt, res[:npc], b.to_sgpr_u32(b.land(nsteps, c(1))), kvalid=krem)
 
     if spec.scales == "kmajor":
         _scales(b, spec, p_ssrc, p_sdst, p_sss, p_sds, p_m, p_k, m0, k_lo, k_hi, tid, c)
     b.ret()
     return b.kernel
+
+
+def _c0c1_store(b, spec, c, rs_dst, words, row, kk, ntk, p_m, keep, edge0, has_edge, nfull) -> None:  # noqa: C901
+    """store "c0c1": the lane's 48 bytes of output row ``row``, K values ``kk`` .. ``kk`` + 63 (two 32-value chunks of K
+    tile kk / 128) -> their c0 (16 B) and c1 (8 B) places in the regular block (rows < keep) and, under edge_tiles, in
+    the shifted last block (rows [M - R, M)); every other row (>= M) is dropped."""
+    R = spec.c0c1_rows
+    oob = c(0x7FFFFFF0)
+    s_t = b.lshr(kk, c(7))
+    in_k = b.cmp_lt(s_t, ntk)  # (a tail step's K groups past the last K tile would alias the next block's tile 0)
+    kg0 = b.lshr(b.land(kk, c(127)), c(5))
+    regs = []
+    blk_r = b.div(row, c(R))
+    regs.append((b.cmp_lt(row, keep), blk_r, b.sub(row, b.mul(blk_r, c(R)))))
+    rr = b.sub(row, edge0)
+    regs.append((b.land(has_edge, b.land(b.cmp_ge(row, edge0), b.cmp_lt(row, p_m))), nfull, rr))
+    for ok, blk, rin in regs:
+        ok = b.land(ok, in_k)
+        base = b.mul(b.add(b.mul(blk, ntk), s_t), c(96 * R))
+        rb, r16 = b.lshr(rin, c(4)), b.land(rin, c(15))
+        for ch in range(2):
+            kg = b.add(kg0, c(ch))
+            slot = b.add(b.mul(b.add(b.mul(rb, c(4)), kg), c(16)), r16)
+            a0 = b.select(ok, b.add(base, b.mul(slot, c(16))), oob)
+            a1 = b.select(ok, b.add(b.add(base, c(64 * R)), b.mul(slot, c(8))), oob)
+            w = words[6 * ch:6 * ch + 6]
+            if spec.mutant == "c0swap":  # must-fail: the two chunks' c1 parts trade places
+                w = words[6 * ch:6 * ch + 4] + words[6 * (1 - ch) + 4:6 * (1 - ch) + 6]
+            b.buffer_store_vN(rs_dst, a0, c(0), b.vec_pack(w[0:4], I32))
+            b.buffer_store_vN(rs_dst, a1, c(0), b.vec_pack(w[4:6], I32))
 
 
 def _scales(b, spec, p_ssrc, p_sdst, p_sss, p_sds, p_m, p_k, m0, k_lo, k_hi, tid, c) -> None:
@@ -382,9 +475,11 @@ def grid(spec: TrSpec, m: int, k: int, batch: int = 1) -> Tuple[Tuple[int, int, 
 
 def kargs(spec: TrSpec, src: int, dst: int, m: int, k: int, src_stride: int = 0, dst_stride: int = 0,
           ssrc: int = 0, sdst: int = 0, ss_stride: int = 0, sd_stride: int = 0) -> bytes:
-    if m < 1 or k % spec.tk:
-        raise ValueError(f"transpose: M >= 1, K a multiple of {spec.tk}")
-    out = struct.pack("<QQiiqq", src, dst, m, k, src_stride or in_bytes(m, k), dst_stride or m * k * 6 // 8)
+    if m < 1 or k < 32 or k % 32:
+        raise ValueError("transpose: M >= 1, K a positive multiple of 32")
+    if spec.store == "c0c1" and m < spec.c0c1_rows:
+        raise ValueError(f"transpose c0c1: M >= {spec.c0c1_rows}")
+    out = struct.pack("<QQiiqq", src, dst, m, k, src_stride or in_bytes(m, k), dst_stride or out_bytes(spec, m, k))
     if spec.scales == "kmajor":
         se = m * (k // 32)
         out += struct.pack("<QQqq", ssrc, sdst, ss_stride or se, sd_stride or se)
@@ -402,6 +497,27 @@ def padded_m(m: int) -> int:
 def in_bytes(m: int, k: int) -> int:
     """Bytes of one entry's M-contiguous input (``[K][ceil16(M)]`` codes)."""
     return padded_m(m) * k * 6 // 8
+
+
+def out_bytes(spec: "TrSpec", m: int, k: int) -> int:
+    """Bytes of one entry's output: canonical M x K * 6 / 8, or the c0c1 image (whole blocks + the edge block)."""
+    if spec.store == "c0c1":
+        return -(-m // spec.c0c1_rows) * -(-k // 128) * 96 * spec.c0c1_rows
+    return m * k * 6 // 8
+
+
+def reference_out(spec: "TrSpec", mcontig: np.ndarray, m: int, k: int) -> np.ndarray:
+    """Host model of one entry's output bytes for ``spec`` (canonical rows, or the c0c1 image)."""
+    canon = reference(mcontig, m, k)
+    if spec.store != "c0c1":
+        return canon
+    from .layout import Operand, pack_operand
+
+    kp = -(-k // 128) * 128  # the image's K tiles: the tail tile zero-filled
+    codes = np.zeros((m, kp * 6 // 8), np.uint8)
+    codes[:, :k * 6 // 8] = canon.reshape(m, k * 6 // 8)
+    op = Operand(m, kp, codes, np.zeros((m, kp // 32), np.uint8))
+    return pack_operand(op, "c0c1", spec.c0c1_rows)
 
 
 def reference(mcontig: np.ndarray, m: int, k: int) -> np.ndarray:

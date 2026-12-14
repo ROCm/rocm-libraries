@@ -1,0 +1,534 @@
+{
+ "analytic_fingerprint": "b2320c85f3c24c23",
+ "arch": "gfx950",
+ "default_on": false,
+ "default_on_reason": "not yet validated on the GPU (opt-in: ROCKE_MXFP6_SELECTOR=1)",
+ "eval_geo_oracle_over_pick": {
+  "am_path": {
+   "D1": {
+    "am_rule": 0.9714,
+    "model": 0.9966
+   },
+   "G": {
+    "am_rule": 0.9157,
+    "model": 1.0
+   },
+   "S": {
+    "am_rule": 0.9826,
+    "model": 0.9949
+   },
+   "all": {
+    "am_rule": 0.9737,
+    "model": 0.996
+   },
+   "decode": {
+    "am_rule": 0.9371,
+    "model": 1.0
+   }
+  },
+  "arms": {
+   "D1": {
+    "library_kernel": 0.9135,
+    "model": 0.9753
+   },
+   "G": {
+    "library_kernel": 0.9838,
+    "model": 0.988
+   },
+   "S": {
+    "library_kernel": 0.9341,
+    "model": 0.9825
+   },
+   "all": {
+    "library_kernel": 0.9442,
+    "model": 0.981
+   },
+   "decode": {
+    "library_kernel": 0.9537,
+    "model": 0.9748
+   }
+  },
+  "configs": {
+   "D1": {
+    "lib": 0.9257,
+    "model": 0.976,
+    "model+margin": 0.9765,
+    "sb3": 0.9125,
+    "sk": 0.8902
+   },
+   "G": {
+    "lib": 0.9523,
+    "model": 0.9843,
+    "model+margin": 0.982,
+    "sb3": 0.9679,
+    "sk": 0.9588
+   },
+   "S": {
+    "lib": 0.9238,
+    "model": 0.9825,
+    "model+margin": 0.9811,
+    "sb3": 0.9035,
+    "sk": 0.8955
+   },
+   "all": {
+    "lib": 0.9309,
+    "model": 0.9799,
+    "model+margin": 0.981,
+    "sb3": 0.919,
+    "sk": 0.9062
+   },
+   "decode": {
+    "lib": 0.9483,
+    "model": 0.9809,
+    "model+margin": 0.9918,
+    "sb3": 0.9314,
+    "sk": 0.9296
+   }
+  },
+  "split": {
+   "D1": {
+    "model": 0.9779,
+    "predict_us": 0.8964
+   },
+   "G": {
+    "model": 0.9941,
+    "predict_us": 0.9958
+   },
+   "S": {
+    "model": 0.9913,
+    "predict_us": 0.985
+   },
+   "all": {
+    "model": 0.9775,
+    "predict_us": 0.9391
+   },
+   "decode": {
+    "model": 0.9743,
+    "predict_us": 0.9506
+   }
+  }
+ },
+ "feature_version": "mx6-v1",
+ "features": [
+  "p_ln_b",
+  "p_ln_m",
+  "p_ln_n",
+  "p_ln_k",
+  "p_ln_bm",
+  "p_ln_mn",
+  "p_ln_flop",
+  "p_m_a16",
+  "p_m_a32",
+  "p_m_a64",
+  "p_m_a128",
+  "p_m_a256",
+  "p_n_a128",
+  "p_n_a256",
+  "p_k_a128",
+  "p_k_a256",
+  "p_k_a512",
+  "p_e3m2",
+  "p_am",
+  "p_ln_tcomp",
+  "p_ln_tmem",
+  "p_ln_roof",
+  "p_comp_share",
+  "p_reg_decode",
+  "p_reg_g",
+  "p_reg_s",
+  "p_reg_d1",
+  "d_mt0",
+  "d_mt1",
+  "d_du",
+  "d_tm",
+  "d_tn",
+  "d_g0",
+  "d_g1",
+  "d_tm_over_m",
+  "d_tn_over_n",
+  "d_wm",
+  "d_wn",
+  "d_nwave",
+  "d_fm",
+  "d_fn",
+  "d_acc",
+  "d_lds_kb",
+  "d_occ",
+  "d_occ_eff",
+  "d_tiles_m",
+  "d_tiles_n",
+  "d_ln_tiles",
+  "d_split",
+  "d_ln_units",
+  "d_waves",
+  "d_last_fill",
+  "d_wave_eff",
+  "d_fill_m",
+  "d_fill_n",
+  "d_fill",
+  "d_ln_kiters",
+  "d_ktail",
+  "d_kdu_tail",
+  "d_ai",
+  "d_ln_tq",
+  "d_ln_tq_over_roof",
+  "d_ln_tmem_over_roof",
+  "d_ln_sk_us",
+  "d_ln_sk_over_roof",
+  "d_route_sk",
+  "d_route_g",
+  "d_route_persist",
+  "d_mask",
+  "d_path",
+  "d_ln_tr",
+  "d_tr_share",
+  "sp_elem_fmt",
+  "sp_tile_m",
+  "sp_tile_n",
+  "sp_waves_m",
+  "sp_waves_n",
+  "sp_stages",
+  "sp_swizzle",
+  "sp_canon_ring",
+  "sp_ring_ops",
+  "sp_mini_copy_gap",
+  "sp_mini_copy_at",
+  "sp_mini_layout",
+  "sp_ring_kib",
+  "sp_line_spread",
+  "sp_line_reads_first",
+  "sp_line_early",
+  "sp_line_release",
+  "sp_line_release_b",
+  "sp_canon_rsrc_once",
+  "sp_canon_read",
+  "sp_canon_dtl",
+  "sp_operand_layout",
+  "sp_a_layout",
+  "sp_mc_dma",
+  "sp_mc_copy",
+  "sp_scale_src",
+  "sp_acc_agpr",
+  "sp_line_dtl_order",
+  "sp_acc_vgpr_spill",
+  "sp_acc_pin",
+  "sp_peel_first",
+  "sp_serpentine",
+  "sp_m_outer",
+  "sp_pin_mfma",
+  "sp_read_split",
+  "sp_lds_alias_scopes",
+  "sp_frag_mode",
+  "sp_acq_slot",
+  "sp_read_every",
+  "sp_read_delay",
+  "sp_read_lead",
+  "sp_dtl_delay",
+  "sp_dtl_spread",
+  "sp_scale_slot",
+  "sp_setprio",
+  "sp_tile_lgkm0",
+  "sp_unroll",
+  "sp_scale_dtl",
+  "sp_mma_order",
+  "sp_rsrc_once",
+  "sp_dtl_imm",
+  "sp_dtl_aux",
+  "sp_b_aux",
+  "sp_b_direct",
+  "sp_b_wmajor",
+  "sp_b_depth",
+  "sp_b_slot",
+  "sp_b_every",
+  "sp_store_nt",
+  "sp_epi_lds",
+  "sp_cta_order",
+  "sp_group_m",
+  "sp_occupancy",
+  "sp_stage_kib",
+  "sp_schedule",
+  "sp_magic_div",
+  "sp_kernarg_preload",
+  "sp_persist_overlap",
+  "sp_k_tail",
+  "sp_edge_tiles",
+  "sp_wtile_period",
+  "sp_rt_tail",
+  "sp_splitk",
+  "sp_sk_split",
+  "sp_sk_hybrid",
+  "sp_sk_fix",
+  "sp_sk_static",
+  "sp_sk_release",
+  "sp_sk_kargs",
+  "sp_sk_map",
+  "sp_m_mask",
+  "lv_bankocc",
+  "lv_bufoffany",
+  "lv_copysink",
+  "lv_dmafree",
+  "lv_dsb96",
+  "lv_ldsexact",
+  "lv_ldsgroup",
+  "lv_licm",
+  "lv_litreuse",
+  "lv_litshare",
+  "lv_m0fill",
+  "lv_m0share",
+  "lv_m0sharebase",
+  "lv_nofence",
+  "lv_soffshare",
+  "lv_sreassoc",
+  "lv_trtag",
+  "lv_vmemfirst",
+  "lv_wpecap",
+  "lv_count"
+ ],
+ "levers": [
+  "bankocc",
+  "bufoffany",
+  "copysink",
+  "dmafree",
+  "dsb96",
+  "ldsexact",
+  "ldsgroup",
+  "licm",
+  "litreuse",
+  "litshare",
+  "m0fill",
+  "m0share",
+  "m0sharebase",
+  "nofence",
+  "soffshare",
+  "sreassoc",
+  "trtag",
+  "vmemfirst",
+  "wpecap"
+ ],
+ "margins": {
+  "D1": 0.02,
+  "G": 0.02,
+  "S": 0.02,
+  "decode": 0.02,
+  "default": 0.03,
+  "origin:library": 0.0,
+  "origin:neighbour": 0.05
+ },
+ "min_margin": 0.02,
+ "neighbour_levers": [
+  "sk_split",
+  "schedule",
+  "b_aux"
+ ],
+ "target": "ln(t) - ln(roof_seconds)",
+ "train": {
+  "arms": 5993,
+  "folds": 5,
+  "lightgbm": "4.6.0",
+  "oof_rmse_log": 0.1257,
+  "params": {
+   "bagging_fraction": 0.8,
+   "bagging_freq": 1,
+   "deterministic": true,
+   "feature_fraction": 0.8,
+   "force_row_wise": true,
+   "lambda_l2": 1.0,
+   "learning_rate": 0.05,
+   "min_data_in_leaf": 8,
+   "num_leaves": 15,
+   "num_threads": 2,
+   "objective": "regression",
+   "seed": 7,
+   "verbose": -1
+  },
+  "problems": 243,
+  "selection_problems": 743,
+  "sources": {
+   "amlane": 593,
+   "libruns": 554,
+   "moe": 362,
+   "scoreboard": 1779,
+   "sk": 1316,
+   "sklib": 28,
+   "tilek": 428,
+   "tilesearch": 605,
+   "tsm": 328
+  },
+  "trees": 600,
+  "walker_max_abs_diff": 0.0
+ },
+ "vocab": {
+  "a_fill": [
+   "dtl"
+  ],
+  "a_layout": [
+   "",
+   "canonical",
+   "mcontig"
+  ],
+  "a_scale_src": [
+   "tile"
+  ],
+  "atom": [
+   "16x16x128"
+  ],
+  "b_scale_src": [
+   "tile"
+  ],
+  "canon_dtl": [
+   "band",
+   "interleave"
+  ],
+  "canon_read": [
+   "b128b64",
+   "b64x3",
+   "b96x2"
+  ],
+  "canon_ring": [
+   "line2",
+   "line2m",
+   "line3",
+   "stage"
+  ],
+  "cta_order": [
+   "grouped",
+   "linear",
+   "mfast"
+  ],
+  "dlevers": [
+   "",
+   "-ldsgroup,-litshare",
+   "-litshare",
+   "-m0share,-soffshare",
+   "bankpref,copysink",
+   "bufoffany,loadfirst,nofence,pinvmem,sreassoc,wpecap,-dmamanualringw,-ldsgroup,-litshare,-scalesep",
+   "copysink",
+   "copysink,-dmamanualringw",
+   "copysink,-soffshare",
+   "copysink,dmafree,vmemfirst,-ldsgroup,-soffshare",
+   "copysink,nofence,vmemfirst,-soffshare",
+   "copysink,sreassoc,licm,dmafree,litreuse,wpecap,nofence,ldsquads,-dshoist,-m0fill,-m0cse,-m0share,-ldsgroup,-litshare",
+   "copysink,sreassoc,vmemfirst",
+   "copysink,wpecap",
+   "dmafree,ldsquads,licm,litreuse,nofence,sreassoc,wpecap,-dshoist,-ldsgroup,-litshare,-m0cse,-m0fill,-m0share",
+   "ldsquads",
+   "ldsspillhi",
+   "litreuse",
+   "m0sharebase",
+   "m0sharebase,litreuse",
+   "m0sharebase,sremat",
+   "sreassoc,-litshare",
+   "sremat,-soffshare"
+  ],
+  "elem_fmt": [
+   "e2m3",
+   "e3m2"
+  ],
+  "epilogue": [
+   "fixed"
+  ],
+  "frag_mode": [
+   "jit",
+   "prefetch"
+  ],
+  "line_dtl_order": [
+   "strided",
+   "wave"
+  ],
+  "line_read": [
+   "b64x3"
+  ],
+  "mc_copy": [
+   "auto",
+   "late"
+  ],
+  "mc_dma": [
+   "x3",
+   "x4"
+  ],
+  "mini_layout": [
+   "v2",
+   "v3",
+   "v4"
+  ],
+  "mini_src": [
+   "copy"
+  ],
+  "mma_order": [
+   "blk2",
+   "pairs",
+   "rows"
+  ],
+  "mutant": [
+   "none"
+  ],
+  "operand_layout": [
+   "c0c1",
+   "c0c1p"
+  ],
+  "probe": [
+   "none"
+  ],
+  "required_compiler": [
+   "rust"
+  ],
+  "ring_ops": [
+   "A",
+   "all"
+  ],
+  "rt_merge": [
+   "carry"
+  ],
+  "rt_tail": [
+   "fixed",
+   "loop"
+  ],
+  "scale_dtl": [
+   "dword",
+   "split"
+  ],
+  "scale_layout": [
+   "wtile"
+  ],
+  "scale_src": [
+   "lds",
+   "vgpr"
+  ],
+  "schedule": [
+   "dp",
+   "persistent"
+  ],
+  "sk_fix": [
+   "last",
+   "owner",
+   "tag"
+  ],
+  "sk_kargs": [
+   "packed",
+   "wide"
+  ],
+  "sk_map": [
+   "grouped",
+   "magic"
+  ],
+  "sk_release": [
+   "fence",
+   "wt",
+   "wt1"
+  ],
+  "splitk": [
+   "fused",
+   "none"
+  ],
+  "swizzle": [
+   "none",
+   "rot48"
+  ],
+  "tail_mode": [
+   "static"
+  ],
+  "xcd_block": [
+   "none"
+  ]
+ }
+}

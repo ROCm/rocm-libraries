@@ -11,6 +11,7 @@ explicit re-measurement, table and status.
 from __future__ import annotations
 
 import json
+import os
 import math
 
 import pytest
@@ -89,6 +90,76 @@ def test_pipeline_fake(fake, tmp_path):
     assert len(rows) == len(pl["cells"]) and all(r["verify"] == "ok" for r in rows)
     assert LB.status(run)["cell"] == {"done": len(pl["cells"])}
     assert len(LB.families(run)) >= 1
+
+
+def test_module_entry_smoke(tmp_path):
+    """`python -m builders.gfx950.mxfp6_gemm.libbench` (plan, compile, status) as a subprocess: run as __main__,
+    the module executes top to bottom and calls main() at the guard, so a helper defined below the guard is a
+    NameError only on this path (2026-11-12: every `python -m` build failed in 0.04 s that way)."""
+    import subprocess
+    import sys
+
+    man = tmp_path / "m.json"
+    man.write_text(json.dumps({"name": "smoke", "formats": ["e2m3"], "sets": ["S"],
+                               "configs": [{"id": "a", "tile": "256x256x256", "family": "ak"}]}))
+    env = {**os.environ, "MXFP6_LIBBENCH_FAKE": "1"}
+    lib = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env["PYTHONPATH"] = os.pathsep.join([lib, os.path.join(os.path.dirname(lib), "platform", "python"),
+                                         env.get("PYTHONPATH", "")])
+    run = tmp_path / "run"
+    for args in (["plan", "--manifest", str(man), "--run", str(run)], ["compile", "--run", str(run), "--jobs", "2"],
+                 ["status", "--run", str(run)]):
+        r = subprocess.run([sys.executable, "-m", "builders.gfx950.mxfp6_gemm.libbench"] + args, cwd=lib, env=env,
+                           capture_output=True, text=True, timeout=300)
+        assert r.returncode == 0, (args, r.stderr[-2000:])
+    assert json.loads(r.stdout)["build"].get("ok", 0) >= 1
+
+
+def _main_guard_last(path: str) -> bool:
+    import ast
+
+    body = ast.parse(open(path, encoding="utf-8").read()).body
+    idx = [i for i, n in enumerate(body) if isinstance(n, ast.If) and "__main__" in ast.dump(n.test)]
+    return not idx or idx[-1] == len(body) - 1
+
+
+def test_main_guard_is_last():
+    """`python -m` runs main() at the `if __name__ == "__main__"` guard: anything defined below it does not exist
+    yet (the build paths raised NameError for a helper placed there). The guard must be the last statement."""
+    lib = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for rel in ("builders/gfx950/mxfp6_gemm/libbench.py", "builders/gfx950/mxfp6_gemm/libsearch.py",
+                "benchmarks/gfx950/mxfp6_gemm/bench.py"):
+        p = os.path.join(lib, *rel.split("/"))
+        if os.path.exists(p):
+            assert _main_guard_last(p), f"{rel}: a statement follows the __main__ guard"
+
+
+def test_main_guard_check_catches(tmp_path):
+    bad = tmp_path / "m.py"
+    bad.write_text("def main():\n    return helper()\n\nif __name__ == '__main__':\n    main()\n\ndef helper():\n    pass\n")
+    good = tmp_path / "g.py"
+    good.write_text("def helper():\n    pass\n\nif __name__ == '__main__':\n    helper()\n")
+    assert not _main_guard_last(str(bad)) and _main_guard_last(str(good))
+
+
+def test_ceiling_never_below_the_kernel():
+    """A roofline cannot be exceeded: a kernel probe arm reading below the kernel's own rate (an unrepresentative
+    mfma_only body) is rejected, and the cell's % of ceiling stays <= ~105 % (suite-r3 showed 405-702 %)."""
+    cell = {"tile": "64x64x256", "family": "am", "fmt": "e2m3", "spec": {"tile_m": 64, "tile_n": 64},
+            "problem": {"set": "tw", "tile": "64x64x256", "batch": 1, "m": 10496, "n": 352, "k": 4096, "tiles": 1,
+                        "rotate": 1, "note": ""}}
+    ref = "16x16x128_t8x8_k2_w4_o1"
+    ceil = {"families": {ref: {"gauss_e2m3": 5600.0}}, "bw": {"lds_b128": 234.6, "l2": 63.1, "hbm": 7.17e12}}
+    sj = {("1", "b"): {f"{ref}/gauss_e2m3": 5500.0}}
+    res = {"job": "1", "bdf": "b", "build": {"notes": {"vgpr_count": 128, "agpr_count": 128,
+                                                        "group_segment_fixed_size": 60000}},
+           "timing": {"probe_warm_tflops": 178.0, "cand_warm_tflops": 1168.0, "cand_warm_sclk": 2000.0}}
+    c = LB.ceiling_of(cell, res, ceil, sj)
+    assert c.get("kernel_probe_rejected") == 178.0
+    assert c["ceiling"] >= 0.95 * 1168.0 and 100.0 * 1168.0 / c["ceiling"] <= 105.0
+    res["timing"]["probe_warm_tflops"] = 1300.0  # a representative probe above the kernel is kept
+    c = LB.ceiling_of(cell, res, ceil, sj)
+    assert "kernel_probe_rejected" not in c and c["mfma_probe"] == 1300.0
 
 
 def test_compile_server_api():
@@ -225,3 +296,108 @@ def test_serve_fake(fake, tmp_path):
     assert json.loads((inbox / "r1.done").read_text()) == {"done": 1}
     assert json.loads((inbox / "r2.done").read_text()) == {"done": len(ids) - 1}
     assert LB.status(run)["cell"] == {"done": len(ids)}
+
+
+class _FakeEvt:
+    """A GPU event stand-in: the fake GPU clock advances by each enqueued launch's duration."""
+
+    def __init__(self, clock):
+        self.clock, self.t = clock, None
+
+    def record(self, stream: int = 0):
+        self.t = self.clock[0]
+
+    def synchronize(self):
+        pass
+
+    def elapsed_to(self, end):
+        return end.t - self.t
+
+    def destroy(self):
+        pass
+
+
+class _FakeRt:
+    def __init__(self):
+        self.clock = [0.0]
+
+    def event(self):
+        return _FakeEvt(self.clock)
+
+    def wait_stream(self, s):
+        pass
+
+
+def _seqs(rt, ms_of, noise, rng):
+    def launch(ms):
+        def f():
+            rt.clock[0] += ms * (1.0 + rng.uniform(-noise, noise))
+        return f
+    return {a: [launch(ms)] * 4 for a, ms in ms_of.items()}
+
+
+def test_fast_timing_converges_and_stops():
+    """Adaptive batches: quiet arms stop at the CI target after the minimum batches; a noisy arm stops on the budget
+    (with at least 3 batches); the median batch time is the launch time; screen rounds take no cold rounds."""
+    import random
+
+    from builders.gfx950.mxfp6_gemm import fastpath as FP
+
+    rng = random.Random(1)
+    rt = _FakeRt()
+    man = {"fast_ci": 0.005, "min_batches": 12, "fast_budget_ms": 300, "cold_rounds": 3, "gap_ms": 0.0}
+    res = FP.time_fast(rt, _seqs(rt, {"cand": 0.03, "twin": 0.03}, 0.001, rng), ["cand", "twin"], 1e12, man, None,
+                       rng, screen=False)
+    for a in ("cand", "twin"):
+        assert 12 <= res[a]["batches"] <= 13 and res[a]["ci_half"] <= 0.005  # + the round in flight
+        med = sorted(x["ms"] for x in res[a]["warm"])[6]
+        assert abs(med / 0.03 - 1) < 0.002
+        assert len(res[a]["cold"]) == 3
+    res = FP.time_fast(rt, _seqs(rt, {"cand": 0.03}, 0.5, rng), ["cand"], 1e12, {"fast_budget_ms": 1.0, "fast_ci": 1e-9},
+                       None, rng, screen=True)
+    assert res["cand"]["batches"] >= 3 and res["cand"]["cold"] == []
+    assert res["cand"]["ci_half"] > 1e-9  # stopped by the budget, not the target
+
+
+def test_lru_budget():
+    from builders.gfx950.mxfp6_gemm import fastpath as FP
+
+    lru = FP.LRU(10)
+    made = []
+    for k in "abcab":
+        lru.get(k, lambda k=k: made.append(k) or k, lambda v: 4)
+    assert made == ["a", "b", "c", "a", "b"]  # a evicted by c (budget 10 / 4 bytes each), then b by a
+    assert lru.used <= 10
+
+
+def test_contract_matrix_and_gate_fake(fake, tmp_path):
+    """contract.py: the matrix covers every K multiple of 32 up to its max, the edges, batch, every epilogue mode and
+    the splits; cells carry epi / sk; the gate cells carry the specialized base arm; the report counts per axis and
+    requires the requested mutants."""
+    from builders.gfx950.mxfp6_gemm import contract as C
+
+    probs = C.matrix_problems("256x256x256", "am", kquant=1, splits=3)
+    ks = sorted(p["k"] for p in probs if p["set"].startswith("k") and not p["set"].startswith("kL"))
+    assert ks == list(range(32, 128 * 5 + 1, 32))
+    assert {p["k"] % 128 for p in probs if p["set"].startswith("kL")} == {0, 32, 64, 96}
+    assert any(p["m"] % 16 for p in probs if p["set"].startswith("m"))
+    epi = [p for p in probs if p.get("epi")]
+    assert {"c"} <= set().union(*[set(p["epi"]) for p in epi]) and any(p["epi"].get("c") == "alias" for p in epi)
+    assert sorted(p["sk"]["split"] for p in probs if p.get("sk") and p["set"].startswith("sk") and "edge" not in p["set"]) == [1, 2, 3]
+    m = tmp_path / "m.json"
+    assert C.main(["matrix", "--tile", "256x256x256", "--family", "ak", "--formats", "e2m3", "--axes", "epi,sk",
+                   "--splits", "2", "--mutants", "rt_x", "--out", str(m)]) == 0
+    run = tmp_path / "rm"
+    pl = LB.plan(LB.load_manifest(json.loads(m.read_text())), run)
+    assert any(c["problem"].get("epi") for c in pl["cells"]) and any(c["problem"].get("sk") for c in pl["cells"])
+    LB.compile_shard(run, jobs=1)
+    LB.gpu_shard(run)
+    rep = C.report(run)
+    assert rep["kind"] == "matrix" and rep["by_axis"]["epi"]["pass"] > 0
+    assert rep["mutants_missing"] == ["mut_rt_x"] and rep["accepted"] is False  # a requested mutant never ran
+    g = tmp_path / "g.json"
+    assert C.main(["gate", "--tile", "256x256x256", "--family", "ak", "--formats", "e2m3", "--out", str(g)]) == 0
+    run = tmp_path / "rg"
+    pl = LB.plan(LB.load_manifest(json.loads(g.read_text())), run)
+    assert pl["cells"] and all(c["base"] for c in pl["cells"])
+    assert {c["problem"]["set"] for c in pl["cells"]} == {"S", "G", "record", "decode"}
