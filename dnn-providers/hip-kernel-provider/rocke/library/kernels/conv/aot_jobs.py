@@ -140,7 +140,7 @@ from __future__ import annotations
 
 import itertools
 from dataclasses import dataclass
-from typing import Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
 from kernels.common.conv_split_k import FWD_SPLIT_K_ARCHS
 from kernels.conv.kernel_identity import KernelIdentity, current_llvm_flavor
@@ -2931,6 +2931,61 @@ def count_jobs(
 
 
 def _direction_jobs(
+    direction: str,
+    arch: str,
+    dtype: str,
+    target,
+    split_ks: Sequence[int],
+    max_sub_gemms: int,
+    *,
+    streamk_modes: Sequence[str] = (),
+    streamk_reductions: Sequence[str] = CACHE_WGRAD_STREAMK_REDUCTIONS,
+    **kw,
+) -> Iterator[BuildJob]:
+    wave_size = target.wave_size
+    mma_family = "wmma" if wave_size == 32 else "mma"
+    if direction in ("fwd", "dgrad") and arch in CACHE_OUT_NCHW_ARCHS:
+        return _with_out_nchw_twins(
+            _direction_jobs_base(
+                direction, arch, dtype, target, split_ks, max_sub_gemms, **kw
+            )
+        )
+    return _direction_jobs_base(
+        direction,
+        arch,
+        dtype,
+        target,
+        split_ks,
+        max_sub_gemms,
+        streamk_modes=streamk_modes,
+        streamk_reductions=streamk_reductions,
+        **kw,
+    )
+
+
+#: WIP (gfx950): NCHW-output twins (ImplicitGemmConvSpec.out_nchw /
+#: DgradConvSpec.out_nchw) of the listed fwd / dgrad labels only, at the store
+#: widths listed per label (kernels/conv/out_nchw_cells.py).
+CACHE_OUT_NCHW_ARCHS = frozenset({"gfx950"})
+
+
+def _with_out_nchw_twins(jobs: Iterable[BuildJob]) -> Iterator[BuildJob]:
+    from dataclasses import replace
+
+    from kernels.conv.out_nchw_cells import OUT_NCHW_CELLS
+
+    for job in jobs:
+        yield job
+        widths = OUT_NCHW_CELLS.get(job.identity.label()) if OUT_NCHW_CELLS else None
+        for v in widths or ():
+            yield replace(
+                job,
+                identity=replace(job.identity, out_nchw=v),
+                spec_kwargs={**job.spec_kwargs, "out_nchw": v},
+            )
+
+
+def _direction_jobs_base(
     direction: str,
     arch: str,
     dtype: str,

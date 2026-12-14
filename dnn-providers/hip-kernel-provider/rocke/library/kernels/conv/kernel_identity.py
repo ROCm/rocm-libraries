@@ -174,6 +174,11 @@ class KernelIdentity:
     dy_halo_kouter_pad: int = 0
     num_load_waves: int = 0
     cshuffle_no_alias: bool = False
+    # fwd and dgrad (ImplicitGemmConvSpec.out_nchw / DgradConvSpec.out_nchw):
+    # the output (Y / dX) is stored NCHW, ``out_nchw`` GEMM-M elements per
+    # store. Changes the store and the problems served (see
+    # identity_supports_problem). Left out of the hash at 0.
+    out_nchw: int = 0
     # ---- capability: bounds which problems this binary can serve ----
     is_3d: bool = False
     is_pointwise: bool = False
@@ -282,6 +287,8 @@ class KernelIdentity:
                 del fields[name]
         if not fields["split_k_cluster"]:
             del fields["split_k_cluster"]
+        if not fields["out_nchw"]:
+            del fields["out_nchw"]
         # Same for the stream-K pair at "no stream-K".
         if fields["streamk"] == "off" and not fields["streamk_reduction"]:
             del fields["streamk"], fields["streamk_reduction"]
@@ -549,6 +556,21 @@ def identity_supports_problem(
                     f"chunk may not cross a row), got K={int(problem.K)}, "
                     f"Y*X*C={yxc}"
                 )
+    if identity.out_nchw:
+        # NCHW output: a store vector of out_nchw GEMM-M elements must stay in
+        # one image's (h, w) plane; dgrad only at stride 1, where GEMM-M is
+        # (n, hi, wi) itself.
+        v = int(identity.out_nchw)
+        if identity.direction == "fwd":
+            hw = int(getattr(problem, "Ho", 0)) * int(getattr(problem, "Wo", 0))
+        elif identity.direction == "dgrad":
+            if int(getattr(problem, "sH", 1)) != 1 or int(getattr(problem, "sW", 1)) != 1:
+                return False, "NCHW-output dgrad kernel serves stride 1 only"
+            hw = int(getattr(problem, "Hi", 0)) * int(getattr(problem, "Wi", 0))
+        else:
+            return False, "out_nchw is fwd / dgrad only"
+        if bool(getattr(problem, "is_3d", False)) or hw % v:
+            return False, f"output H*W={hw} not a multiple of out_nchw={v}"
     gm = max(1, int(identity.group_merge))
     if gm > 1:
         ok, why = _group_merge_fits(identity, problem, gm)

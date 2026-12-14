@@ -106,6 +106,7 @@ _BASELINE: Dict[str, Any] = dict(
     async_chunk_a=0,
     async_chunk_b=0,
     knobs="",
+    out_nchw=0,
 )
 
 # Direct conv is not a GEMM: its identities zero the GEMM fields, so those are
@@ -285,6 +286,7 @@ _TAGS: Tuple[_Tag, ...] = (
     _num(("halo_max_wo",), "hwo"),
     _num(("max_sub_gemms",), "msg"),
     _num(("block_h",), "bh"),
+    _num(("out_nchw",), "onchw"),
 )
 
 _WAVE = _num(("wave_size",), "wave")

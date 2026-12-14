@@ -5706,6 +5706,13 @@ def _fast_rank_candidates(
         owned[i] = mine
         held["bytes"] += sum(_extras_bytes(e) for e in mine)
         run, labels[i] = bound
+        if getattr(ident, "out_nchw", 0):
+            # An NCHW-output kernel: marked so a caller timing a layout route
+            # around the launch can tell it needs no output transpose.
+            def run(_run=run):
+                _run()
+
+            run.out_nchw = True
         return run
 
     def on_drop(i) -> None:
@@ -5720,6 +5727,18 @@ def _fast_rank_candidates(
             flush=True,
         )
 
+    ref_nchw = {}
+
+    def _ref_for(i):
+        # An NCHW-output kernel's D holds the reference's channels-first copy.
+        if not getattr(items[i][0], "out_nchw", 0):
+            return ref_out
+        if "t" not in ref_nchw:
+            ref_nchw["t"] = (
+                ref_out.permute(0, 3, 1, 2).contiguous().reshape(ref_out.shape)
+            )
+        return ref_nchw["t"]
+
     def on_finalist(i, run):
         if ref_out is None:
             return None
@@ -5731,7 +5750,7 @@ def _fast_rank_candidates(
                 out_t=D_t,
                 out_dtype=storage_dtype(case_dtype),
                 zero_init_out=True,
-                ref_out=ref_out,
+                ref_out=_ref_for(i),
                 kernel_name=labels[i],
                 dump_fail=args.dump_fail,
                 u8=u8,
