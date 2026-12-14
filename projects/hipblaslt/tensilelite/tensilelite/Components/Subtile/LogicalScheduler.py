@@ -1799,6 +1799,9 @@ class LogicalScheduler:
         # id of each main-loop LR/GR instruction -> (label, kind, tensor,
         # mtIteration, tiles) of its placement, for checkMainLoopLdsOverwrites.
         self._mainLoopOrigins = {}
+        # id of each copy _takeEntryScaleReads or spillC0ScaleRefreshes made
+        # of an entry scale read -> (the copy, the read it copies), for SyncCheck.
+        self._entryScaleCopies = {}
         # The A/B ds_reads emitted into _mainloopC0Schedule.
         self._mainloopC0DataReads = []
         # (tensor, atom tile start) -> half its GR issues in, or None without
@@ -3394,6 +3397,12 @@ class LogicalScheduler:
             self._annotate_deps_partition(pi, slots, cfg, lr_by_data,
                                           gr_by_tensor, lr_by_tensor)
         self._markIssueEarly()
+        # The hazards as annotated, before later passes prune or chain them;
+        # SyncCheck verifies the emitted loop against these.
+        for slots in self._partitions:
+            for slot in slots:
+                for p in slot.lrs + slot.grs:
+                    p.syncDeps = [(d.ref, d.mt_offset) for d in p.deps]
 
     def _markIssueEarly(self):
         """Let ring and cacheline-image slots issue some GRs before their LRs.
@@ -7004,7 +7013,7 @@ class LogicalScheduler:
                     # `python -O`; an `assert` would strip the spill and silently
                     # drop those reads. Call it, then raise on failure.
                     if not spillC0ScaleRefreshes(
-                            self._mainloopC0Schedule, leftovers):
+                            self._mainloopC0Schedule, leftovers, self._entryScaleCopies):
                         raise RuntimeError(
                             "the loop tail's entry scale reads could not spill "
                             "into the next C0")
@@ -7380,10 +7389,11 @@ class LogicalScheduler:
                     for em in em_list:
                         if em.moduleId in taken:
                             use = em.source.entryScale
-                            entries.extend(
-                                scaleRefreshEntry(copy.deepcopy(read), em.source.tensor,
-                                                  use.firstUse, use.lastUse)
-                                for read in em.instructions)
+                            for read in em.instructions:
+                                entryRead = copy.deepcopy(read)
+                                self._entryScaleCopies[id(entryRead)] = (entryRead, read)
+                                entries.append(scaleRefreshEntry(
+                                    entryRead, em.source.tensor, use.firstUse, use.lastUse))
                     em_list = self._rewire_before(
                         [copy.copy(em) for em in em_list], taken)
                 cells.append(em_list)
@@ -9418,6 +9428,74 @@ class LogicalScheduler:
                 module, bodies[ui], setups[ui], branches[ui], hoist=isGfx1250)
         return module
 
+    @staticmethod
+    def _syncKey(p):
+        """Placement identity that survives the per-unroll deep copies.
+
+        LR keys ignore unrollBody: placements it alone tells apart share a
+        key, which can only make the check stricter.
+        """
+        t = p.tiles
+        return (type(p).__name__, p.tensor, p.mtIteration, p.partition, p.subIterK_slot,
+                (t.subIterK_start, t.subIterK_end, t.tileId_start, t.tileId_end) if t else None,
+                getattr(p, "unrollId", 0))
+
+    def _syncCheckMainloop(self, bodies):
+        """Check the main-loop bodies, in their final order, against the annotated hazards (SyncCheck)."""
+        from .InstructionScheduler import _isBarrier, _isBufferLoad, _isDsRead, _isWaitCnt
+        from .SyncCheck import BARRIER, LOAD, READ, Event, checkLoopSync, waitEvent
+
+        numCopies = len(self._emitted_per_unroll)
+        if len(bodies) != numCopies:
+            raise RuntimeError("SyncCheck: %u main-loop bodies for %u unroll copies"
+                               % (len(bodies), numCopies))
+        owner = {}
+        for ui, emitted_3d in enumerate(self._emitted_per_unroll):
+            for partition in emitted_3d:
+                for group in partition:
+                    for em in group:
+                        if isinstance(em.source, (GRPlacement, LRPlacement)):
+                            for inst in em.instructions:
+                                if _isBufferLoad(inst) or _isDsRead(inst):
+                                    owner[id(inst)] = (ui, em.source)
+        unmatched = set(owner)
+        events = []
+        for body, (_, module) in enumerate(bodies):
+            for inst in module.flatitems():
+                if _isWaitCnt(inst):
+                    events.append(waitEvent(body, inst))
+                    continue
+                if _isBarrier(inst):
+                    events.append(Event(copy=body, kind=BARRIER))
+                    continue
+                if not (_isBufferLoad(inst) or _isDsRead(inst)):
+                    continue
+                kind = LOAD if _isBufferLoad(inst) else READ
+                orig = inst
+                while id(orig) in self._entryScaleCopies:
+                    orig = self._entryScaleCopies[id(orig)][1]
+                if id(orig) not in owner:
+                    events.append(Event(copy=body, kind=kind))
+                    continue
+                unmatched.discard(id(orig))
+                ui, src = owner[id(orig)]
+                deps = [(self._syncKey(ref), d) for ref, d in getattr(src, "syncDeps", ())
+                        if isinstance(ref, (GRPlacement, LRPlacement))]
+                # A read the next body issues for this one (an entry scale
+                # read spilled past the back edge) belongs to the pass before.
+                events.append(Event(copy=ui if ui <= body else ui - numCopies, kind=kind,
+                                    owner=self._syncKey(src), deps=deps,
+                                    text=str(inst).split("//")[0].strip()))
+        if unmatched:
+            raise RuntimeError("SyncCheck: %s not found in the main loop" % ", ".join(sorted(
+                {str(self._syncKey(owner[i][1])) for i in unmatched})))
+        errors, stats = checkLoopSync(events, numCopies=numCopies)
+        if errors:
+            raise RuntimeError("Subtile main loop sync check failed:\n  " + "\n  ".join(errors[:20]))
+        # A pass that rebuilt the tagged instructions would leave nothing to check.
+        if not stats["checked"]:
+            raise RuntimeError("SyncCheck: no hazard of the main loop was checked")
+
     def emitMainAndExitLoops(self, writer, kernel, tensorParametersA=None, tensorParametersB=None):
         """Emit preloop + mainloop + NGLL + NLL exit paths (no tail).
 
@@ -9447,6 +9525,7 @@ class LogicalScheduler:
         self._nextEpochScaleReads = []
         self._preloopSchedule = None
         self._mainLoopOrigins = {}
+        self._entryScaleCopies = {}
         self._entryScaleSpill = None
 
         module = Module("MainAndExitLoops")
@@ -9689,7 +9768,10 @@ class LogicalScheduler:
             raise RuntimeError("the main-loop MFMA operand check found no MFMA")
         for path in exitPaths:
             checkLocalReadsRetireBeforeMfmas(path)
+        if tuple(self._kernel.get("ISA", ())) == (9, 5, 0):
+            self._syncCheckMainloop(bodies)
         self._mainLoopOrigins = {}
+        self._entryScaleCopies = {}
         self._fusedExitArms = {}
 
         return module

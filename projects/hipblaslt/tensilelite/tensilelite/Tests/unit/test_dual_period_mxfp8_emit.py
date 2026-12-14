@@ -32,6 +32,8 @@ _MI_8X4 = (16, 16, 128, 1, 1, 8, 4, 2, 4)
 # MT256x320, MIWT 8x10, MIWG 2x2 (library sol 102): its halves are long enough
 # for planHalfDisjointBalance to move wrap A tiles into a current-cell read.
 _MI_8X10 = (16, 16, 128, 1, 1, 8, 10, 2, 2)
+# MT128x128, MIWT 4x4, MIWG 2x2: the plain FP8 kernels' geometry.
+_MI_4X4 = (16, 16, 128, 1, 1, 4, 4, 2, 2)
 
 
 def _emit_dual_period_kernel(plr=1, mi=_MI_8X4):
@@ -142,7 +144,7 @@ def test_refused_half_disjoint_plan_rejects_the_kernel(monkeypatch, capsys):
 
 def test_plain_fp8_kernel_ignores_the_half_disjoint_plan(monkeypatch):
     _refuse_half_disjoint_plans(monkeypatch)
-    assert _codegen_kernel(mx=False, mi=(16, 16, 128, 1, 1, 4, 4, 2, 2)).err == 0
+    assert _codegen_kernel(mx=False, mi=_MI_4X4).err == 0
 
 
 def _mainloop_lines(src):
@@ -1696,21 +1698,26 @@ def _emit_loop_errors(monkeypatch, label, before):
     return raised
 
 
+def _spill_entry_scale_reads(monkeypatch):
+    """Leave the loop tail no gap, so C1's entry scale reads spill into C0."""
+    from tensilelite.Components.Subtile import InstructionScheduler, SchedulePasses
+    place = InstructionScheduler.placeScaleShadowReads
+
+    def noGap(entries, gaps, start, **kwargs):
+        return place(entries, gaps, start, **dict(kwargs, tiers=()))
+
+    monkeypatch.setattr(InstructionScheduler, "placeScaleShadowReads", noGap)
+    monkeypatch.setattr(SchedulePasses, "placeScaleShadowReads", noGap)
+
+
 @pytest.mark.parametrize("spill", [False, True], ids=["tail-has-gaps", "tail-spills"])
 def test_entry_scale_reads_with_no_c0_schedule_fail_the_build_by_name(monkeypatch, spill):
     """C1's entry scale reads are held to C0's schedule: the reads its tail
     has no gap for spill into it, and the wait ahead of them is sized from
     its scale loads. A C1 built with no C0 schedule says so, whether or not
     its tail spills."""
-    from tensilelite.Components.Subtile import InstructionScheduler, SchedulePasses
     if spill:
-        place = InstructionScheduler.placeScaleShadowReads
-
-        def noGap(entries, gaps, start, **kwargs):
-            return place(entries, gaps, start, **dict(kwargs, tiers=()))
-
-        monkeypatch.setattr(InstructionScheduler, "placeScaleShadowReads", noGap)
-        monkeypatch.setattr(SchedulePasses, "placeScaleShadowReads", noGap)
+        _spill_entry_scale_reads(monkeypatch)
 
     def forgetC0(scheduler, _emitted_3d):
         scheduler._mainloopC0Schedule = None
@@ -1779,6 +1786,90 @@ def test_a_main_loop_check_that_finds_nothing_to_check_fails_the_build(
     monkeypatch.setattr(ls.LogicalScheduler, "emitMainAndExitLoops", spy)
     assert _codegen_kernel().err != 0
     assert raised == [message]
+
+
+@pytest.mark.parametrize("mx, spill", [(True, False), (True, True), (False, False)],
+                         ids=["dual-period", "dual-period-spill", "fp8"])
+def test_the_sync_check_replays_the_final_main_loop(monkeypatch, mx, spill):
+    """SyncCheck matches every load and read of the emitted main loop to its
+    placement, the copies of the entry scale reads included, so it checks
+    hazards and takes none for one from outside the loop.  The dual-period
+    kernel is half-disjoint; the FP8 one is not."""
+    from tensilelite.Components.Subtile import SyncCheck
+    from tensilelite.Components.Subtile.SyncCheck import LOAD, READ
+    if spill:
+        _spill_entry_scale_reads(monkeypatch)
+    real = SyncCheck.checkLoopSync
+    runs = []
+
+    def spy(events, numCopies, **kwargs):
+        errors, stats = real(events, numCopies, **kwargs)
+        runs.append((events, stats))
+        return errors, stats
+
+    monkeypatch.setattr(SyncCheck, "checkLoopSync", spy)
+    mi = _MI_8X4 if mx else _MI_4X4
+    assert _codegen_kernel(mx=mx, mi=mi).err == 0
+    [(events, stats)] = runs
+    assert stats["checked"] > 0 and stats["outside"] == 0
+    assert all(ev.owner is not None for ev in events if ev.kind in (LOAD, READ))
+    # A read spilled past the back edge counts toward the pass before.
+    assert any(ev.copy < 0 for ev in events) == spill
+
+
+def _sync_check_errors(monkeypatch):
+    """Wrap _syncCheckMainloop; returns the list its RuntimeErrors are added to."""
+    from tensilelite.Components.Subtile import LogicalScheduler as ls
+    check = ls.LogicalScheduler._syncCheckMainloop
+    raised = []
+
+    def spy(self, *args, **kwargs):
+        try:
+            return check(self, *args, **kwargs)
+        except RuntimeError as error:
+            raised.append(str(error))
+            raise
+
+    monkeypatch.setattr(ls.LogicalScheduler, "_syncCheckMainloop", spy)
+    return raised
+
+
+@pytest.mark.parametrize("mx", [True, False], ids=["dual-period", "fp8"])
+@pytest.mark.parametrize("mutation", ["no-barrier", "no-vmcnt", "no-lgkmcnt"])
+def test_the_sync_check_fails_a_main_loop_missing_a_fence(monkeypatch, mx, mutation):
+    """The emitted main loop with its barriers, or its vmcnt or lgkmcnt
+    waits, taken out leaves an LDS hazard uncovered."""
+    import dataclasses
+    from tensilelite.Components.Subtile import SyncCheck
+    from tensilelite.Components.Subtile.SyncCheck import BARRIER, WAIT
+    real = SyncCheck.checkLoopSync
+
+    def mutate(ev):
+        if mutation == "no-barrier":
+            return None if ev.kind == BARRIER else ev
+        if ev.kind != WAIT:
+            return ev
+        return dataclasses.replace(ev, **{mutation[3:]: None})
+
+    monkeypatch.setattr(SyncCheck, "checkLoopSync", lambda events, numCopies, **kwargs: real(
+        [m for m in map(mutate, events) if m is not None], numCopies, **kwargs))
+    raised = _sync_check_errors(monkeypatch)
+    mi = _MI_8X4 if mx else _MI_4X4
+    assert _codegen_kernel(mx=mx, mi=mi).err != 0
+    assert len(raised) == 1 and raised[0].startswith("Subtile main loop sync check failed")
+
+
+def test_an_unmatched_main_loop_placement_fails_the_sync_check(monkeypatch):
+    """Entry scale reads spilled into C0 with no record of what they copy
+    match no placement, which fails the build rather than going unchecked."""
+    from tensilelite.Components.Subtile import SchedulePasses
+    _spill_entry_scale_reads(monkeypatch)
+    spillC0 = SchedulePasses.spillC0ScaleRefreshes
+    monkeypatch.setattr(SchedulePasses, "spillC0ScaleRefreshes",
+                        lambda schedule, entries, copies=None: spillC0(schedule, entries))
+    raised = _sync_check_errors(monkeypatch)
+    assert _codegen_kernel().err != 0
+    assert len(raised) == 1 and raised[0].startswith("SyncCheck: ") and raised[0].endswith("not found in the main loop")
 
 
 def test_exit_bodies_schedule_the_two_cells_of_a_split_partition_together(monkeypatch):
