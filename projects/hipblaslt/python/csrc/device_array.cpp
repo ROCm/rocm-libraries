@@ -19,6 +19,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace nb = nanobind;
 
@@ -332,10 +333,11 @@ void init_device_array(nb::module_& m)
              "Release the device memory after any in-flight copy. If a stream capture prevents "
              "the release, keep the array alive and retry after capture.")
         .def_prop_ro("freed", &DeviceArray::freed)
-        .def_prop_ro("ptr",
-                     [](const DeviceArray& a) { return reinterpret_cast<uintptr_t>(a.raw()); },
-                     "Borrow the device address. Keep the array alive and delay free() until "
-                     "operations using the address finish.")
+        .def_prop_ro(
+            "ptr",
+            [](const DeviceArray& a) { return reinterpret_cast<uintptr_t>(a.raw()); },
+            "Borrow the device address. Keep the array alive and delay free() until "
+            "operations using the address finish.")
         .def_prop_ro("nbytes", &DeviceArray::nbytes)
         .def_prop_ro("dtype", &DeviceArray::dtype)
         .def_prop_ro("shape",

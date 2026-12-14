@@ -6,6 +6,7 @@
 #include <hipblaslt/hipblaslt.h>
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <mutex>
 #include <vector>
@@ -18,17 +19,17 @@ namespace hipblaslt_py
     class DeviceArray
     {
     public:
-        DeviceArray(size_t nbytes, hipDataType dtype, std::vector<int64_t> shape);
+        DeviceArray(std::size_t nbytes, hipDataType dtype, std::vector<int64_t> shape);
         ~DeviceArray();
         DeviceArray(const DeviceArray&)            = delete;
         DeviceArray& operator=(const DeviceArray&) = delete;
 
         void free();
-        void copy_from_host(const void* src, size_t nbytes);
-        void copy_to_host(void* dst, size_t nbytes) const;
+        void copy_from_host(const void* src, std::size_t nbytes);
+        void copy_to_host(void* dst, std::size_t nbytes) const;
 
-        void*  raw() const;
-        size_t nbytes() const
+        void*       raw() const;
+        std::size_t nbytes() const
         {
             return nbytes_;
         }
@@ -51,7 +52,7 @@ namespace hipblaslt_py
         // free() runs without the GIL, so the ptr and freed properties can read these while it
         // writes them.
         std::atomic<void*> d_{nullptr};
-        size_t             nbytes_ = 0;
+        std::size_t        nbytes_ = 0;
         std::atomic<bool>  freed_{false};
         // Copies run without the GIL, so free() waits for one in flight to finish.
         mutable std::mutex   mu_;
