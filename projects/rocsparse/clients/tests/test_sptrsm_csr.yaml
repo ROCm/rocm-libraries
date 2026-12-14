@@ -75,6 +75,8 @@ Tests:
   K: [8, 32]
   alpha_alphai:
     - { alpha: 1.0, alphai: 0.0 }
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_none]
   diag: [rocsparse_diag_type_non_unit]
@@ -99,6 +101,8 @@ Tests:
   K: [16]
   alpha_alphai:
     - { alpha: 1.0, alphai: 0.0 }
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_none]
   diag: [rocsparse_diag_type_non_unit]
@@ -120,6 +124,8 @@ Tests:
   K: [8]
   alpha_alphai:
     - { alpha: 1.0, alphai: 0.0 }
+  ld_multiplier_B: [2]
+  ld_multiplier_C: [2]
   transA: [rocsparse_operation_none]
   transB: [rocsparse_operation_none]
   diag: [rocsparse_diag_type_non_unit]

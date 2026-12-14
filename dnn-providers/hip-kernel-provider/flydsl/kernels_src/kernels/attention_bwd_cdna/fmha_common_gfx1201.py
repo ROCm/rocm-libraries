@@ -1436,7 +1436,7 @@ WINDOW_TOPLEFT = -2147483647  # 0x80000001
 WINDOW_BOTRIGHT = -2147483646  # 0x80000002
 
 
-def resolve_window(window_left, window_right, seqlen_q, seqlen_k):
+def resolve_window(window_left, window_right, seqlen_q, seqlen_k, varlen_bits=0):
     """`(window_left, window_right)` with the causal sentinels resolved.
 
     `Window_left` / `Window_right` may carry `WINDOW_TOPLEFT` or
@@ -1446,6 +1446,11 @@ def resolve_window(window_left, window_right, seqlen_q, seqlen_k):
     one length to resolve against, and under varlen bottom-right needs
     `seqlen_k[z] - seqlen_q[z]`, which differs per sequence. Matches
     AOTriton's `parse_window`.
+
+    When bit 18 of `varlen_bits` is set (bottom-right alignment under
+    `padding_mask` for non-causal windows), numeric bounds are alignment-relative
+    and shift per sequence by `d = seqlen_k - seqlen_q`: `left -= d`,
+    `right += d`. Sentinels are never shifted.
 
     Both sentinels give an unbounded left edge -- no row reaches further back
     than the start of its own sequence -- so they differ only in the right one.
@@ -1461,12 +1466,17 @@ def resolve_window(window_left, window_right, seqlen_q, seqlen_k):
     left_is_sentinel = (left == fx.Int32(WINDOW_TOPLEFT)) | (
         left == fx.Int32(WINDOW_BOTRIGHT)
     )
-    left = common_utils.ssel(left_is_sentinel, seqlen_q, left)
-    right = common_utils.ssel(right == fx.Int32(WINDOW_TOPLEFT), fx.Int32(0), right)
+    shift_br = ((fx.Int32(varlen_bits) >> fx.Int32(18)) & fx.Int32(1)) != fx.Int32(0)
+    d = common_utils.ssel(shift_br, seqlen_k - seqlen_q, fx.Int32(0))
+    left = common_utils.ssel(left_is_sentinel, seqlen_q, left - d)
     right = common_utils.ssel(
-        fx.Int32(window_right) == fx.Int32(WINDOW_BOTRIGHT),
-        seqlen_k - seqlen_q,
-        right,
+        right == fx.Int32(WINDOW_TOPLEFT),
+        fx.Int32(0),
+        common_utils.ssel(
+            right == fx.Int32(WINDOW_BOTRIGHT),
+            seqlen_k - seqlen_q,
+            right + d,
+        ),
     )
     return left, right
 

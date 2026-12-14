@@ -1039,13 +1039,13 @@ void expectPastTheGridRule(Stage stage, const StageLaunches& shape, const EditIn
     expectRestoreReachesTheCode(stage, shape, inputsEdited(stage, shape, edit), "grid exceeds");
 }
 
-// A split launch's batch is its grid's z extent, limited to 65535.
+// A split launch's batch is its grid's z extent, limited to 65536.
 TEST(TestFlydslSdpaBwdHandlerRestore, RefusesASplitProblemWhoseBatchPutsItsGridPastTheLimit)
 {
     constexpr StageLaunches NO_TAILS{false, false};
 
-    expectGridRefusal(Stage::SPLIT_DQ, NO_TAILS, withBatch(65536), "limits for kernel");
-    expectPastTheGridRule(Stage::SPLIT_DQ, NO_TAILS, withBatch(65535));
+    expectGridRefusal(Stage::SPLIT_DQ, NO_TAILS, withBatch(65537), "limits for kernel");
+    expectPastTheGridRule(Stage::SPLIT_DQ, NO_TAILS, withBatch(65536));
 }
 
 // The dV-only launch of a dkdv_u2 stage runs the dK-only object's grid spelling over the V heads:
