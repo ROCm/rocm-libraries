@@ -253,6 +253,85 @@ def test_staged_cacheline_align_gate(change, active):
     assert _writer(**change)._stagedCachelineAlignActive() is active
 
 
+# ---------------------------------------------------------------- serial fused store
+
+def _serialWriter(elements=((3, 0), (3, 1), (3, 2), (3, 3), (3, 4)), **kw):
+    """The fused full-tile store that is neither woven nor staged: one column of five tiles in a batch."""
+    w = _writer(stages=0, **kw)
+    w._weaveMode = True
+    w.parentWriter.states.subtileWeaveMfmaGroups = None
+    w.kernel["MIWaveTile"] = [5, 4]
+    w.batchElements = list(elements)
+    w.ss.elementAddr = [_addr(32 * tt0) for _n, tt0 in elements]
+    w._emit16bitSubtilePairedStore = lambda *a, **k: Module("plainPairedStore")
+    return w
+
+
+def test_serial_line_start_is_held_without_a_store():
+    w = _serialWriter()
+    m = w._emitSerialCachelineAlignPair(w.ss.elementAddr[0], 16, 20, 0, 0, 0, 3, False, 1)
+    assert not any(isinstance(i, BufferStoreB128) for i in _insts(m))
+    hold = w.parentWriter.states.subtileStagedHold
+    assert hold["tt0"] == 0 and hold["H"] == H_EVEN and hold["blockIdxN"] == 3
+
+
+def test_serial_partner_cacheline_aligns_and_clears_the_hold():
+    w = _serialWriter()
+    w._emitSerialCachelineAlignPair(w.ss.elementAddr[0], 16, 20, 0, 0, 0, 3, False, 1)
+    m = w._emitSerialCachelineAlignPair(w.ss.elementAddr[2], 24, 28, 0, 2, 2, 3, False, 3)
+    insts = _insts(m)
+    stores = [i for i in insts if isinstance(i, BufferStoreB128)]
+    assert len(stores) == 2
+    assert w.parentWriter.states.subtileStagedHold is None
+    # pair B was packed into its own ValuC registers, not into the held quad
+    assert _text(stores[0]).split()[1].startswith("v[vgprValuC+24")
+    assert _text(stores[1]).split()[1].startswith("v[%d:" % H_EVEN)
+    # the next pair converts into the held quad: the store that read it needs two wait states
+    assert isinstance(insts[-1], SNop)
+
+
+@pytest.mark.parametrize("elements", [
+    ((3, 0), (3, 1)),                          # the batch ends with this pair
+    ((3, 0), (3, 1), (3, 2)),                  # the partner pair is cut by the batch boundary
+    ((3, 0), (3, 1), (4, 0), (4, 1)),          # the next pair is in another N column
+])
+def test_serial_pair_whose_partner_is_not_next_in_the_batch_is_stored_as_is(elements):
+    w = _serialWriter(elements=elements)
+    m = w._emitSerialCachelineAlignPair(w.ss.elementAddr[0], 16, 20, 0, 0, 0, 3, False, 1)
+    assert m.name == "plainPairedStore"
+    assert w.parentWriter.states.subtileStagedHold is None
+
+
+def test_serial_second_half_of_a_line_does_not_start_a_hold():
+    w = _serialWriter()
+    m = w._emitSerialCachelineAlignPair(w.ss.elementAddr[2], 24, 28, 0, 2, 2, 3, False, 3)
+    assert m.name == "plainPairedStore"
+    assert w.parentWriter.states.subtileStagedHold is None
+
+
+@pytest.mark.parametrize("change, active", [
+    ({}, True),
+    ({"align": False}, False),
+    ({"fused": False}, False),
+    ({"cachelineAlignTmp": -1}, False),
+    ({"ring": -1}, True),                      # no pack ring needed: B is packed in place
+])
+def test_serial_cacheline_align_gate(change, active):
+    assert _serialWriter(**change)._serialCachelineAlignActive() is active
+
+
+def test_serial_cacheline_align_is_off_on_a_woven_or_staged_store():
+    woven = _serialWriter()
+    woven.parentWriter.states.subtileWeaveMfmaGroups = {}
+    assert woven._serialCachelineAlignActive() is False
+    staged = _serialWriter()
+    staged.parentWriter.states.subtileStoreStages = 8
+    assert staged._serialCachelineAlignActive() is False
+    plain = _serialWriter()
+    plain._weaveMode = False
+    assert plain._serialCachelineAlignActive() is False
+
+
 # ---------------------------------------------------------------- plain store
 
 @pytest.mark.parametrize("change, active", [

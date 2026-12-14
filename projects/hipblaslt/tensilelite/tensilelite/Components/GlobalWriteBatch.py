@@ -2902,6 +2902,9 @@ class GlobalWriteBatchWriter:
                     storeCodeModule.add(self._emitStaggerCachelineAlign(_prevPending, self._pendingPhase2b))
                   elif _prevPending is not None:
                     storeCodeModule.add(self._commitPendingPhase2b(_prevPending))  # store(K-1) after prep(K)
+                elif self._serialCachelineAlignActive():
+                  storeCodeModule.add(self._emitSerialCachelineAlignPair(partnerAddrCalc, sumIdx0, sumIdx1, prefixOffset, tt0 - 1,
+                                                                         blockIdxM, blockIdxN, fusedA2APushPass, elementIdx))
                 elif self._stagedCachelineAlignActive():
                   tmpStoreCode = self._emitStagedCachelineAlignPair(partnerAddrCalc, sumIdx0, sumIdx1, prefixOffset, tt0 - 1,
                                                           blockIdxM, blockIdxN, fusedA2APushPass)
@@ -5393,6 +5396,70 @@ class GlobalWriteBatchWriter:
             and getattr(self, "_permlane16Active", False)
             and getattr(c, "vgprCachelineAlignTmp", -1) >= 0
             and getattr(c, "vgprPairPackRing", -1) >= 0)
+
+  def _serialCachelineAlignActive(self) -> bool:
+    """Store cacheline align on the fused store that is neither woven nor staged (the
+    large-tile "lend every operand" arm): pairs are stored one after the other, so the
+    line-start pair is held in the cvt block's quad for one pair and blended with the next."""
+    c = self.cvtVgprStruct
+    states = self.parentWriter.states
+    return (storeCachelineAlignEnabled(self.kernel)
+            and bool(self._weaveMode) and self._weaveMfmaGroups() is None
+            and not getattr(states, "subtileStoreStages", 0)
+            and self._fusedFullTileNoGuards()
+            and getattr(self, "_permlane16Active", False)
+            and getattr(c, "vgprCachelineAlignTmp", -1) >= 0)
+
+  def _emitSerialCachelineAlignPair(self, addrCalc, sumIdx0, sumIdx1, prefixOffset, tt0, blockIdxM, blockIdxN, forceSlc, elementIdx) -> Module:
+    """Pair A (first half of a line, its partner statically the next paired store of this
+    N group): packed into H = the cvt block's quad, not stored.  Pair B: packed in place
+    into its own ValuC quad, blended with H, both full-line stores issued.  Any other
+    pair: the ordinary paired store.  H is only live from A's pack to B's blend; nothing
+    between them (B's accumulator reads and epilogue) writes the cvt block's quad."""
+    states = self.parentWriter.states
+    c = self.cvtVgprStruct
+    H = c.vgprBf16Temp
+    X = ('c', sumIdx0 - prefixOffset)
+    W = "ValuC+" + str(sumIdx1 - prefixOffset)
+    bpeCurr = states.bpeCexternal
+    bpeDest = states.bpeCexternalGSU1
+    module = Module("16bitSubtileSerialCachelineAlign")
+    hold = getattr(states, "subtileStagedHold", None)
+
+    def prep(vPack):
+      module.add(self._emit16bitSubtilePairedStorePhase1(
+        addrCalc, sumIdx0, sumIdx1, prefixOffset, tt0=tt0, blockIdxM=blockIdxM, blockIdxN=blockIdxN,
+        vPackOverride=vPack))
+      module.add(self._emit16bitSubtilePairedStorePhase2(addrCalc, tt0=tt0, forceSlc=forceSlc,
+                                                         vPackOverride=vPack, emitStore=False))
+
+    if hold is not None:
+      a = hold["addrCalc"]
+      partner = (hold["blockIdxN"] == blockIdxN and tt0 == hold["tt0"] + 2
+                 and a.addrDVgpr == addrCalc.addrDVgpr and a.coordOffset1 == addrCalc.coordOffset1
+                 and (addrCalc.globalOffset - a.globalOffset) * bpeDest // bpeCurr == 64)
+      # The hold is only taken when the partner is the next paired store; a miss would
+      # leave the held store behind an SrdD advance.
+      assert partner, "serial store cacheline align: held pair tt0=%u got tt0=%u" % (hold["tt0"], tt0)
+      prep(X)
+      self._emitCachelineAlignBlendAndStores(module, a, hold["tt0"], forceSlc, H, X, W, rebuildMask=False)
+      module.add(SNop(waitState=1, comment="2 wait states: WAR hazard between store src and next pack dst"))
+      states.subtileStagedHold = None
+      return module
+    # The partner has to be the next two elements of this batch: a pair cut by a batch
+    # boundary is stored as two single tiles, and a batch boundary can carry an SrdD advance.
+    nxt = self.batchElements[elementIdx + 1:elementIdx + 3]
+    partnerNext = (len(nxt) == 2 and nxt[0][0] == blockIdxN and nxt[0][1] == tt0 + 2
+                   and nxt[1][0] == blockIdxN and nxt[1][1] == tt0 + 3
+                   and self.ss.elementAddr[elementIdx + 1].addrDVgpr == addrCalc.addrDVgpr
+                   and (self.ss.elementAddr[elementIdx + 1].globalOffset - addrCalc.globalOffset) * bpeDest // bpeCurr == 64)
+    if (tt0 // 2) % 2 == self._cachelineAlignLineStartParity() and partnerNext:
+      prep(H)
+      states.subtileStagedHold = {"addrCalc": addrCalc, "tt0": tt0, "blockIdxN": blockIdxN,
+                                  "stage": -1, "H": H, "forceSlc": forceSlc}
+      return module
+    return self._emit16bitSubtilePairedStore(addrCalc, sumIdx0, sumIdx1, prefixOffset, tt0, blockIdxM=blockIdxM,
+                                             blockIdxN=blockIdxN, forceSlc=forceSlc)
 
   def _flushStagedHold(self) -> Module:
     """A held pair whose line partner never came: store it unblended."""

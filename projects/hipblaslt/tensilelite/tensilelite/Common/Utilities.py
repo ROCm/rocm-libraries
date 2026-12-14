@@ -127,17 +127,15 @@ def storeCachelineAlignEnabled(kernel) -> bool:
     and same name as without the parameter, instead of carrying its bookkeeping (the
     address temp, a per-store address add) for no aligned store.
 
-    Held off when an operand is fp8. The align was measured on the MXF4 store it
-    was written for; on the fp8 fused store it is a cost rather than a win, and it
-    grows as the store's share of the kernel grows -- at MT256x256 it is worth
-    about 0.4% of the kernel on average and over 2% once K is short enough that
-    the store stops being hidden behind the mainloop. The hold is on the operand
-    type rather than the tile because the parameter is not part of the fp8 kernel
-    name, so an fp8 kernel cannot express both settings.
+    Not held by operand type: an MX-scaled fp8 kernel takes it like an fp4 one. What
+    decides whether it pays is the store, not the operand. A non-temporal paired store
+    (NonTemporalD 4) sends each half line to memory on its own, 2.5 to 3.2 write requests
+    per line where a full-line store needs 2; a cached store is merged by the L2 and has
+    nothing for the align to remove, so there it is a small cost. The parameter is part
+    of the kernel name on the MXF4 path only (Naming.py), so two fp8 solutions that
+    differ in nothing but StoreCachelineAlign would share a name.
     """
     if not kernel.get("StoreCachelineAlign", False):
-        return False
-    if plsinFp8Operand(kernel):
         return False
     miWaveTile = kernel.get("MIWaveTile")
     return miWaveTile is None or miWaveTile[0] >= 4
