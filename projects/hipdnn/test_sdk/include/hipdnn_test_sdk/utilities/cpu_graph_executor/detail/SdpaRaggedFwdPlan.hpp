@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -19,6 +20,7 @@
 #include <hipdnn_flatbuffers_sdk/data_objects/sdpa_attributes_generated.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceSdpaRagged.hpp>
+#include <hipdnn_test_sdk/utilities/CumulativeSeqLenUtils.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/IGraphNodePlanBuilder.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/IGraphNodePlanExecutor.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/PlanUtils.hpp>
@@ -55,8 +57,16 @@ public:
 
     void execute(const std::unordered_map<int64_t, void*>& variantPack) override
     {
-        const auto seqLenQ = bindLengths(_params.seqLenQTensor, variantPack);
-        const auto seqLenKv = bindLengths(_params.seqLenKvTensor, variantPack);
+        const auto seqLenQ = bindLengths(_params.seqLenQTensor,
+                                         _params.cuSeqLenQTensor,
+                                         _params.qTensor.dims.at(0),
+                                         _params.qTensor.dims.at(2),
+                                         variantPack);
+        const auto seqLenKv = bindLengths(_params.seqLenKvTensor,
+                                          _params.cuSeqLenKvTensor,
+                                          _params.kTensor.dims.at(0),
+                                          _params.kTensor.dims.at(2),
+                                          variantPack);
 
         auto qTensor
             = RaggedFloatTensor::load(_params.qTensor,
@@ -148,11 +158,21 @@ private:
             variantPack.at(raggedOffset.uid), raggedOffset.dims, raggedOffset.strides);
     }
 
-    // The INT32 seq_len aux viewed in place; null when the node has none.
+    // The INT32 seq_len aux viewed in place, or derived from cu_seq_len ([B+1, 1, 1, 1] stride 1)
+    // as clamp(cu[b + 1] - cu[b], 0, maxSeq); null when the node has neither.
     static std::shared_ptr<hipdnn_data_sdk::utilities::ITensor> bindLengths(
         const std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT>& seqLen,
+        const std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT>& cuSeqLen,
+        int64_t batch,
+        int64_t maxSeq,
         const std::unordered_map<int64_t, void*>& variantPack)
     {
+        if(cuSeqLen.has_value())
+        {
+            const auto cuTensor
+                = createShallowTensor<int32_t>(*cuSeqLen, variantPack.at(cuSeqLen->uid));
+            return utilities::materializeCumulativeSeqLenTensor(*cuTensor, batch, maxSeq);
+        }
         if(!seqLen.has_value())
         {
             return nullptr;

@@ -53,7 +53,10 @@ from kernels.common._lse_store import (
     lse_store,
     unified_lse_offset,
 )
-from kernels.common.attention_mask_type import band_mask_type
+from kernels.common.attention_mask_type import (
+    band_mask_type,
+    is_unified_band_below_i32_far,
+)
 from kernels.common.attention_tiled_2d_rules import (
     validate_grouped_kv2_and_early_v,
     validate_skip_legacy_qreg,
@@ -145,6 +148,16 @@ def _mfma_32x32_c_row(b, lane, elem_idx: int):
     y1 = b.const_i32(elem_idx % 4)
     row, _col = _C32_DIST.calculate_x(b, ys=[y0, y1], ps=[[m_blk, n]])
     return row
+
+
+def _mfma_32x32_c_row_elem_offset(elem_idx: int) -> int:
+    """Lane-invariant MFMA-local output row offset for ``32x32x16`` C element ``elem_idx`` (0..15).
+
+    Matches ``_mfma_32x32_c_row(b, lane, elem_idx) - _mfma_32x32_c_row(b, lane, 0)``.
+    """
+    if not (0 <= elem_idx < 16):
+        raise ValueError(f"mfma_32x32x16 elem_idx must be 0..15, got {elem_idx}")
+    return (elem_idx // 4) * 8 + (elem_idx % 4)
 
 
 def _mfma_32x32_c_col(b, lane, n_tile32: int = 0):
@@ -570,6 +583,15 @@ class UnifiedAttention2DTiledSpec:
             raise ValueError(
                 f"right_bound must be >= -1 (-1 = unbounded), got {self.right_bound}"
             )
+        # Both band bounds stay below I32_FAR so every i32 band term fits: the
+        # right side's _upper_lim/_upper_ok (causal_lim + RIGHT) and
+        # const_i32(bm1_div_nqk + 1 + RIGHT), and the left side's window literal and
+        # first_allowed_key. Relies on KV lengths < I32_FAR (unchecked).
+        ok, why = is_unified_band_below_i32_far(
+            sliding_window=self.sliding_window, right_bound=self.right_bound
+        )
+        if not ok:
+            raise ValueError(why)
         if self.right_bound != 0 and (self.use_alibi or self.use_qq_bias):
             raise ValueError(
                 "right_bound != 0 is incompatible with use_alibi / use_qq_bias "

@@ -449,6 +449,31 @@ class TestDenseBottomRightWiring(unittest.TestCase):
                 self.assertFalse(spec.causal_bottom_right)
                 self.assertEqual(spec.sliding_window, kw.get("sliding_window", 0))
 
+    def test_right_bound_past_every_key_uses_the_non_causal_body(self):
+        """Top-left, row 0 sees key R: R >= sk - 1 keeps every key on every row, so
+        it is served non-causally (and INT_MAX never reaches the i32 kernel math)."""
+        sk = 2048
+        for right in (2**31 - 1, 1 << 30, sk - 1):
+            for window in (0, 256):
+                with self.subTest(right_bound=right, sliding_window=window):
+                    spec = _spec(
+                        self._moving_req(
+                            AttentionMaskType.NO_MASK,
+                            seqlen_q=sk,
+                            seqlen_k=sk,
+                            sliding_window=window,
+                            right_bound=right,
+                        )
+                    )
+                    self.assertEqual((spec.causal, spec.right_bound), (False, 0))
+                    self.assertEqual(spec.sliding_window, window)
+        spec = _spec(
+            self._moving_req(
+                AttentionMaskType.NO_MASK, seqlen_q=sk, seqlen_k=sk, right_bound=sk - 2
+            )
+        )
+        self.assertEqual((spec.causal, spec.right_bound), (True, sk - 2))
+
     def test_band_names_are_distinct_and_default_names_unchanged(self):
         base = dict(
             seqlen_q=2048,

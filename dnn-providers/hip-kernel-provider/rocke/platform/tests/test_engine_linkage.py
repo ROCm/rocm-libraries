@@ -151,6 +151,7 @@ PYTHON_ENGINE_ONLY_PLUGIN = ["-p", "rocke.tests.python_engine_only"]
 EXPLICIT_GATES = {
     "rocke_library_counted_structural_gate",
     "rocke_library_counted_compiler_gate",
+    "rocke_library_scalar_reduce_compiler_gate",
 }
 
 
@@ -859,6 +860,9 @@ def test_installed_ctest_entries_get_scoped_environment_contracts(
                 f"{test_ctest_rel}tests/support/probe_isa_inspect.py"
             ),
         }
+        expected_scalar_reduce_compiler_environment = dict(
+            expected_counted_ir_environment
+        )
         if sys.platform == "linux" and rocm_path is not None:
             compiler_environment = {
                 "PATH": os.pathsep.join(
@@ -876,6 +880,7 @@ def test_installed_ctest_entries_get_scoped_environment_contracts(
             expected_backend_width_environment["ROCKE_REQUIRE_COMPILER_TOOLS"] = "1"
             expected_mla_environment["ROCKE_REQUIRE_COMPILER_TOOLS"] = "1"
             expected_counted_isa_environment.update(compiler_environment)
+            expected_scalar_reduce_compiler_environment.update(compiler_environment)
 
         platform_pytest_parts = [
             test["name"] for test in tests if test["name"].startswith("rocke_pytest_")
@@ -933,6 +938,22 @@ def test_installed_ctest_entries_get_scoped_environment_contracts(
             assert counted_properties["RESOURCE_LOCK"] == ["rocke_counted_sync_gate"]
             # Off its reference toolchain the gate ends with 77, a skip.
             assert counted_properties["SKIP_RETURN_CODE"] == 77
+            assert (
+                environment_for(tests, "rocke_library_scalar_reduce_compiler_gate")
+                == expected_scalar_reduce_compiler_environment
+            )
+            scalar_reduce = next(
+                test
+                for test in tests
+                if test["name"] == "rocke_library_scalar_reduce_compiler_gate"
+            )
+            scalar_reduce_properties = {
+                prop["name"]: prop["value"] for prop in scalar_reduce["properties"]
+            }
+            assert scalar_reduce_properties["PROCESSORS"] == 4
+            assert scalar_reduce_properties["RESOURCE_LOCK"] == [
+                "rocke_scalar_reduce_compiler_gate"
+            ]
         # COMGR-only gates get the package and nothing compiler-specific.
         comgr_only_environment = environment_for(
             tests, "rocke_arch_domain_reproducibility"

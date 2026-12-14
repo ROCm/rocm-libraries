@@ -113,15 +113,28 @@ struct rocfft_brick_t
     std::string str() const;
 };
 
+/**
+ * @brief Distributed data field composed of bricks covering a global data range.
+ *
+ * Fields constructed through the public constructors are finalized upon construction
+ * (non-empty, dimensionally consistent, valid tessellation, uniform set array type
+ * and precision). Fields built incrementally through the public C API remain
+ * unfinalized until `finalize()` succeeds.
+ *
+ * @note Apart from brick addition and `finalize()`, all member functions require a
+ * finalized field and throw `std::logic_error` if called on an unfinalized one.
+ */
 struct rocfft_field_t
 {
     /**
      * @return The field's global data range (as a contiguous layout), i.e.,
      * the minimal full layout that logically includes all bricks' partial layouts.
-     * @note In-buffer strides are meaningless in this object.
-    */
+     * @note The layout carries the field's array type and precision. Its in-buffer
+     * strides do not describe the storage of the individual bricks.
+     */
     const data_set_t& get_global_data_range() const
     {
+        require_finalized();
         return global_data_range;
     }
 
@@ -131,6 +144,7 @@ struct rocfft_field_t
      */
     const std::set<size_t>& get_undistributed_length_dimensions() const
     {
+        require_finalized();
         return undistributed_length_dimensions;
     }
 
@@ -140,45 +154,50 @@ struct rocfft_field_t
      */
     inline bool has_undistributed_length_axes() const
     {
+        require_finalized();
         return undistributed_length_dimensions.size() == global_data_range.get_len_rank();
     }
 
     /**
-     * @brief Verifies whether this field is consistent as input (resp. output)
-     * for embarrassingly-parallel computations of specific types of Fourier
-     * Transforms and, if so, returns the corresponding output (resp. input)
-     * field. All of this object's length axes must be undistributed (see
-     * `has_undistributed_length_axes()`).
-     * 
-     * @param[in] other_io I/O label for the field to be returned. Explicitly,
-     * the calling object's layout is considered an input (resp. output) layout
-     * if the argument value is `io_data_label::OUTPUT` (resp. `io_data_label::INPUT`)
-     * @param[in] fft_type intended type of Fourier Transform
-     * @param[in] placement intended placement of each brick's results for the
-     * desired transform. For out-of-place operations, each brick in the
-     * returned field is given a default, contiguous data layout.
-     * @param[in] other_innermost_length_is_odd flag indicating whether the
-     * logical span of the innermost length axis in the corresponding field's
-     * full data range is odd (if `true`) or not (if `false`). This is ignored
-     * (and can be safely omitted in calls) *unless* the field to be returned
-     * corresponds to the input of a real forward transform or the output of a
-     * real inverse transform.
+     * @return The array type shared by all bricks of the field.
+     */
+    rocfft_array_type get_array_type() const;
+
+    /**
+     * @return The precision shared by all bricks of the field.
+     */
+    rocfft_precision get_precision() const;
+
+    /**
+     * @param[in] new_array_type array type to be given to all bricks.
+     * @return A field with all bricks relabeled to `new_array_type`.
+     * @throw Whatever `data_set_t::reinterpret_as` throws for any brick.
+     */
+    rocfft_field_t reinterpret_as(rocfft_array_type new_array_type) const;
+
+    /**
+     * @brief Returns the corresponding input or output field for an
+     * embarrassingly-parallel Fourier transform. All length axes must be
+     * undistributed. Complex fields retain their array type; real and Hermitian
+     * interleaved fields convert to each other.
+     *
+     * @param[in] placement Intended placement of each brick's results. For
+     * out-of-place transforms, the returned bricks have contiguous layouts.
+     * @param[in] other_innermost_length_is_odd Whether the returned field's
+     * innermost length is odd. Only used when converting Hermitian interleaved
+     * to real.
      * @return An `std::optional<rocfft_field_t>` object which has a value set
      * iff a corresponding field for the desired operation does actually exist.
-     * The returned value may have no value set for in-place operations. When a
-     * value is set, the returned field has as many bricks as the current object
-     * (sharing the same locations, brick-wise).
+     * The returned value may have no value set for in-place operations or for
+     * Hermitian planar fields. When a value is set, the returned field has as many
+     * bricks as the current object (sharing the same locations, brick-wise).
      * 
-     * @throw An `std::logic_error` is thrown if the current object has no brick,
-     * or if any of its length axes is distributed (see
-     * `has_undistributed_length_axes()`).
+     * @throw std::logic_error if the field has a distributed length axis.
+     * @throw std::invalid_argument if an even real innermost length is requested
+     * for a Hermitian innermost length of 1 (which would give a real length of 0).
      */
-    std::optional<rocfft_field_t>
-        get_other_embarrassingly_parallel_io_field(io_data_label           other_io,
-                                                   rocfft_transform_type   fft_type,
-                                                   rocfft_result_placement placement,
-                                                   bool other_innermost_length_is_odd
-                                                   = false) const;
+    std::optional<rocfft_field_t> get_other_embarrassingly_parallel_io_field(
+        rocfft_result_placement placement, bool other_innermost_length_is_odd = false) const;
 
     inline bool operator==(const rocfft_field_t& other) const
     {
@@ -199,13 +218,25 @@ struct rocfft_field_t
      *
      * @param[in] field_bricks vector of bricks composing the field. Must be
      * non-empty and dimensionally consistent (all bricks must have the same
-     * length rank and batch rank).
+     * length rank and batch rank), and all bricks must have the same, set
+     * array type and precision.
      *
-     * @throw std::invalid_argument if @p field_bricks is empty, if bricks are
-     * not dimensionally consistent, or if the bricks do not form a valid
-     * tessellation of the field's global data range.
+     * @throw std::invalid_argument if @p field_bricks is empty, if any brick has
+     * an unset array type or precision, if bricks have different array types or
+     * precisions, if bricks are not dimensionally consistent, or if the bricks do
+     * not form a valid tessellation of the field's global data range.
      */
     rocfft_field_t(std::vector<rocfft_brick_t> field_bricks);
+
+    /**
+     * @brief Constructs a field, assigning the given array type and precision to
+     * bricks that lack them before validating the field as above.
+     * @throw std::invalid_argument if `array_type` is unset, an existing brick's
+     * array type or precision conflicts with the given values, or validation fails.
+     */
+    rocfft_field_t(std::vector<rocfft_brick_t> field_bricks,
+                   rocfft_array_type           array_type,
+                   rocfft_precision            precision);
 
     rocfft_field_t(const rocfft_field_t&) = default;
     rocfft_field_t& operator=(const rocfft_field_t&) = default;
@@ -214,25 +245,30 @@ struct rocfft_field_t
 
     inline const std::vector<rocfft_brick_t>& get_bricks() const
     {
+        require_finalized();
         return bricks;
     }
     inline const rocfft_brick_t& get_brick(size_t brick_idx) const
     {
+        require_finalized();
         if(brick_idx >= bricks.size())
             throw std::out_of_range("Brick index out of range in " + ROCFFT_CURRENT_FUNCTION);
         return bricks[brick_idx];
     }
     inline size_t num_bricks() const
     {
+        require_finalized();
         return bricks.size();
     }
     inline bool empty() const
     {
+        require_finalized();
         return bricks.empty();
     }
 
     inline std::set<size_t> ranks() const
     {
+        require_finalized();
         return std::accumulate(bricks.begin(),
                                bricks.end(),
                                std::set<size_t>{},
@@ -243,6 +279,16 @@ struct rocfft_field_t
     }
 
 private:
+    static std::vector<rocfft_brick_t> type_bricks(std::vector<rocfft_brick_t> field_bricks,
+                                                   rocfft_array_type           array_type,
+                                                   rocfft_precision            precision);
+
+    inline void require_finalized() const
+    {
+        if(!global_data_range.has_array_type())
+            throw std::logic_error("Operation requires a finalized rocfft_field_t.");
+    }
+
     /**
      * @return true iff all parts of the field's full range of logical indices are covered
      * once and only once by the field's bricks.
@@ -258,14 +304,14 @@ private:
      * @brief Validates and refreshes the derived state of a field whose bricks were
      * added incrementally (and thus unvalidated) through the public C API
      * (`rocfft_field_create` + `rocfft_field_add_brick`), by re-running the
-     * brick-vector constructor over the current bricks. Intended solely for
-     * finalizing such externally, incrementally-defined fields.
+     * typed brick-vector constructor. Intended solely for finalizing such externally,
+     * incrementally-defined fields.
      *
      * @note If validation fails, the object is left in an undefined state.
      */
-    inline void finalize()
+    inline void finalize(rocfft_array_type array_type, rocfft_precision precision)
     {
-        rocfft_field_t finalized_field(std::move(bricks));
+        rocfft_field_t finalized_field(std::move(bricks), array_type, precision);
         std::swap(*this, finalized_field);
     }
 
@@ -286,10 +332,12 @@ private:
     friend rocfft_status rocfft_field_add_brick(rocfft_field, rocfft_brick);
     // The `rocfft_plan_description_t` finalizes the user-defined fields by
     // - all-gathering bricks across all processes in the description's communicator;
+    // - setting the array type and precision of all bricks;
     // - erasing non-distributed unit-length axes from all bricks;
     // - re-ordering length axes by increasing in-buffer strides.
     // These operations require access to the private members of this class.
     friend struct rocfft_plan_description_t;
+    friend struct field_test_access;
 };
 
 struct rocfft_plan_description_t
@@ -346,7 +394,8 @@ struct rocfft_plan_description_t
      * - gathering all the fields' bricks on all processes involved in the description's
      *   communicator, if any;
      * 
-     * - finalizing, and validating all member fields;
+     * - setting the I/O array types and precision on all bricks of the I/O fields, then
+     *   finalizing and validating all member fields;
      * 
      * - removing trivial unit-span axes from all layouts (including bricks' if any)
      * and sorting length axes by increasing strides if that can be done consistently
@@ -737,13 +786,26 @@ private:
 
         inline bool operator==(const field_view_t& other) const
         {
-            // group_name is irrelevant for logical comparisons of field views
-            // Do not use a strict equality of `array_type` as that would prevent simple
-            // re-interpretation of `rocfft_array_type_hermitian_interleaved` into
-            // `rocfft_array_type_complex_interleaved` and vice-versa.
-            return field == other.field && precision == other.precision
-                   && array_type_is_complex(array_type) == array_type_is_complex(other.array_type)
-                   && buffers == other.buffers;
+            // Ignore group names. Hermitian and complex views of the same storage
+            // format compare equal if their buffers, precision and brick layouts match.
+            if(precision != other.precision || buffers != other.buffers
+               || (array_type != other.array_type
+                   && !(array_type_is_complex(array_type) && array_type_is_complex(other.array_type)
+                        && array_type_is_planar(array_type)
+                               == array_type_is_planar(other.array_type))))
+                return false;
+            if(field.empty() || other.field.empty())
+                return field.empty() && other.field.empty();
+
+            const auto type       = field.get_array_type();
+            const auto other_type = other.field.get_array_type();
+            if(type == other_type)
+                return field == other.field;
+
+            return array_type_is_complex(type) && array_type_is_complex(other_type)
+                   && array_type_is_planar(type) == array_type_is_planar(other_type)
+                   && field.get_precision() == other.field.get_precision()
+                   && field.reinterpret_as(other_type) == other.field;
         }
         inline bool operator!=(const field_view_t& other) const
         {
