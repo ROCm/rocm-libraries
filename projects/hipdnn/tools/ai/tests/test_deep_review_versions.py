@@ -69,6 +69,7 @@ BE_H = f"{HD}/backend/include/hipdnn_backend.h"
 BE_ORDER = f"{HD}/backend/include/utilities/EngineOrdering.hpp"
 BE_SRC = f"{HD}/backend/src/Handle.cpp"
 BE_ENGINE = f"{HD}/backend/src/plugin/EnginePlugin.cpp"
+BE_CORE = f"{HD}/backend/src/plugin/PluginCore.cpp"
 BE_HEUR = f"{HD}/backend/src/plugin/HeuristicPlugin.cpp"
 BE_CONFIG = f"{HD}/backend/cmake/hipdnn_backendConfig.cmake.in"
 BE_CMAKE = f"{HD}/backend/CMakeLists.txt"
@@ -83,6 +84,9 @@ DS_CACHE = f"{HD}/data_sdk/include/hipdnn_data_sdk/utilities/CacheRootDefaults.h
 DS_VER_IN = f"{HD}/data_sdk/version.h.in"
 FB_FBS = f"{HD}/flatbuffers_sdk/schemas/graph.fbs"
 FB_GEN = f"{HD}/flatbuffers_sdk/include/hipdnn_flatbuffers_sdk/data_objects/graph_generated.h"
+FB_CACHEKEY = f"{HD}/flatbuffers_sdk/include/hipdnn_flatbuffers_sdk/data_objects/cachekey_generated.h"
+FB_OPERANDS = f"{HD}/flatbuffers_sdk/include/hipdnn_flatbuffers_sdk/data_objects/node_operands_generated.h"
+PS_TARGETS_IN = f"{HD}/plugin_sdk/cmake/GpuGenericTargetsTable.hpp.in"
 FB_JSON = (
     f"{HD}/flatbuffers_sdk/include/hipdnn_flatbuffers_sdk/utilities/json/Graph.hpp"
 )
@@ -531,6 +535,30 @@ void HeuristicPlugin::resolveSymbols()
 """
 
 
+PLUGIN_CORE_CPP = """\
+// Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier:  MIT
+
+#include "PluginCore.hpp"
+
+namespace hipdnn_backend
+{
+namespace plugin
+{
+
+void PluginBase::resolveSymbols()
+{
+    _funcGetName = _lib.getSymbol<decltype(_funcGetName)>("hipdnnPluginGetName");
+    _funcGetVersion = _lib.getSymbol<decltype(_funcGetVersion)>("hipdnnPluginGetVersion");
+    tryAssignSymbol(_funcGetApiVersion, "hipdnnPluginGetApiVersion");
+    tryAssignSymbol(_funcSetLogLevel, "hipdnnPluginSetLogLevel");
+}
+
+} // namespace plugin
+} // namespace hipdnn_backend
+"""
+
+
 def template():
     """The tree every world starts from: each package with its `version.json`, public
     headers, sources, tests and build files; three providers and the sample."""
@@ -540,6 +568,7 @@ def template():
         BE_SRC: '#include "Handle.hpp"\n\nint hipdnnHandleImpl()\n{\n    return 0;\n}\n',
         BE_ENGINE: ENGINE_PLUGIN_CPP,
         BE_HEUR: HEUR_PLUGIN_CPP,
+        BE_CORE: PLUGIN_CORE_CPP,
         BE_CONFIG: "@PACKAGE_INIT@\n\ninclude(CMakeFindDependencyMacro)\n",
         BE_CMAKE: "add_library(hipdnn_backend)\n",
         BE_VER_IN: '#define HIPDNN_BACKEND_VERSION "@VERSION@"\n',
@@ -1201,6 +1230,20 @@ def floor(name, version="1.7.0", comment=None):
     return {PS_FLOORS: after(FLOOR_ANCHOR, text)}
 
 
+CORE_TAIL = '    tryAssignSymbol(_funcSetLogLevel, "hipdnnPluginSetLogLevel");\n'
+GET_HINTS_DECL = (
+    "\n// Introduced in hipdnn_plugin_sdk 1.2.0\n"
+    "HIPDNN_PLUGIN_NODISCARD HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t\n"
+    "    hipdnnEnginePluginGetHints(void* handle, int* hints);\n"
+)
+GET_HINTS_LOAD = '    tryAssignSymbol(_funcGetHints, "hipdnnEnginePluginGetHints");\n'
+# The optional engine entry point of `optional_entry_point`, present at base only.
+GET_HINTS_ENTRY = {
+    PS_ENGINE_API: before(API_END, GET_HINTS_DECL),
+    BE_ENGINE: before("}\n" + ENGINE_TAIL, GET_HINTS_LOAD),
+}
+
+
 def include_in(path, target):
     """An `#include <target>` after the `#pragma once` line of `path`."""
     return {path: after("#pragma once\n", f"\n#include <{target}>\n")}
@@ -1464,19 +1507,12 @@ CASES = [
         },
         signals={
             sig("engine_api", "required-entry-point-no-major"),
-            sig("engine_api", "api-version-collision"),
             sig("plugin_sdk", "plugin-sdk-bump-filter-tests"),
         },
         proofs=[
             (
                 "engine_api",
                 "required-entry-point-no-major",
-                "evidence",
-                "hipdnnEnginePluginFrobnicate",
-            ),
-            (
-                "engine_api",
-                "api-version-collision",
                 "evidence",
                 "hipdnnEnginePluginFrobnicate",
             ),
@@ -1705,6 +1741,34 @@ CASES = [
         head=docs_in("backend"),
         components={"backend": BE_DEFAULT},
     ),
+    # A tip-only provider bump prints no row; a provider whose own number moved prints one.
+    case(
+        "provider-tip-only-bump",
+        tips=[
+            (
+                "chore(miopen): take miopen_provider 0.3.0",
+                vers(miopen_provider="0.3.0"),
+            )
+        ],
+        head=docs_in("backend"),
+        components={"backend": BE_DEFAULT},
+    ),
+    case(
+        "provider-bumped-with-tip-bump",
+        tips=[
+            (
+                "chore(miopen): take miopen_provider 0.3.0",
+                vers(miopen_provider="0.3.0"),
+            )
+        ],
+        head=vers(miopen_provider="0.4.0"),
+        components={"backend": BE_DEFAULT},
+        humans={
+            "miopen_provider": dict(
+                base="0.2.0", tip="0.3.0", head="0.4.0", release="0.2.0", changed="0"
+            ),
+        },
+    ),
     # Range review: no tip comparison.
     case(
         "range-review",
@@ -1889,6 +1953,68 @@ CASES = [
         "generated-only",
         head={FB_GEN: rep("struct GraphT {};", "struct GraphT { int x; };")},
         components={"flatbuffers_sdk": D("flatbuffers_sdk", "none", surface="0")},
+    ),
+    # Python-generated installed headers have no .fbs, so they are surface.
+    case(
+        "python-generated-header-is-surface",
+        common={
+            FB_CACHEKEY: "#pragma once\ninline int cacheKeyVersion() { return 1; }\n"
+        },
+        head=merge(
+            vers(flatbuffers_sdk="0.2.1"),
+            {FB_CACHEKEY: rep("return 1;", "return 2;")},
+        ),
+        components={
+            "flatbuffers_sdk": C("0.2.0", "0.2.0", "0.2.1", "!none", surface="1")
+        },
+    ),
+    case(
+        "python-generated-operands-is-surface",
+        common={FB_OPERANDS: "#pragma once\ninline int operandCount() { return 1; }\n"},
+        head=merge(
+            vers(flatbuffers_sdk="0.2.1"),
+            {FB_OPERANDS: rep("return 1;", "return 2;")},
+        ),
+        components={
+            "flatbuffers_sdk": C("0.2.0", "0.2.0", "0.2.1", "!none", surface="1")
+        },
+    ),
+    case(
+        "plugin-sdk-generic-targets-template",
+        common={PS_TARGETS_IN: "constexpr int kRows = @ROWS@;\n"},
+        head={PS_TARGETS_IN: rep("@ROWS@", "@HIPDNN_GENERIC_TARGET_ROWS@")},
+        components={"plugin_sdk": D("plugin_sdk", "needs-judgement", surface="1")},
+        signals={sig("plugin_sdk", "not-above-tip")},
+        judges=[("plugin_sdk", "config-changed", "GpuGenericTargetsTable.hpp.in")],
+    ),
+    case(
+        "fbs-field-attribute-change",
+        head=merge(
+            vers(flatbuffers_sdk="0.3.0"),
+            {FB_FBS: rep("  name:string;\n", "  name:string (cache_uid);\n")},
+        ),
+        components={"flatbuffers_sdk": C("0.2.0", "0.2.0", "0.3.0", "needs-judgement")},
+        judges=[
+            (
+                "flatbuffers_sdk",
+                "schema-field-reordered-or-retyped",
+                "graph.fbs",
+                r"^name:string -> name:string \(cache_uid\)$",
+            )
+        ],
+    ),
+    case(
+        "fbs-enum-value-attribute-kept",
+        common={
+            FB_FBS: before(
+                "table Node {", "enum Mode : byte {\n  A = 0,\n  B = 1\n}\n\n"
+            )
+        },
+        head=merge(
+            vers(flatbuffers_sdk="0.3.0"),
+            {FB_FBS: rep("  B = 1\n}", "  B = 1 (deprecated)\n}")},
+        ),
+        components={"flatbuffers_sdk": C("0.2.0", "0.2.0", "0.3.0", "!breaking")},
     ),
     # Installed package configs, cmake files and data json.
     case(
@@ -2460,7 +2586,10 @@ CASES = [
             "data_sdk": C("0.2.0", "0.3.0", "0.3.0", "none"),
             "test_sdk": C("0.4.0", "0.4.0", "0.4.0", "none"),
         },
-        signals={sig("test_sdk", "dependent-not-bumped")},
+        signals={
+            sig("data_sdk", "not-above-tip"),
+            sig("test_sdk", "dependent-not-bumped"),
+        },
         proofs=[
             ("test_sdk", "dependent-not-bumped", "numbers"),
             (
@@ -2470,6 +2599,26 @@ CASES = [
                 "data_sdk (0.2.0 -> 0.3.0)",
             ),
         ],
+    ),
+    # A dependent bumped only to satisfy dependent-not-bumped, to the number the tip took.
+    case(
+        "dependent-only-bump-collides-with-tip",
+        common=merge(
+            vers(test_sdk="0.4.0"),
+            {
+                TS_H: after(
+                    "#pragma once\n",
+                    "\n#include <hipdnn_data_sdk/utilities/Half.hpp>\n",
+                )
+            },
+        ),
+        tips=[("chore(hipdnn): take hipdnn_test_sdk 0.5.0", vers(test_sdk="0.5.0"))],
+        head=vers(data_sdk="0.3.0", test_sdk="0.5.0"),
+        components={
+            "data_sdk": C("0.2.0", "0.2.0", "0.3.0", "none"),
+            "test_sdk": C("0.4.0", "0.5.0", "0.5.0", "none"),
+        },
+        signals={sig("test_sdk", "not-above-tip")},
     ),
     case(
         "patch-taken-between",
@@ -2974,11 +3123,8 @@ CASES = [
             "engine_api": C("1.6.0", "1.6.0", "1.6.0", "none"),
             "plugin_sdk": C("1.1.0", "1.1.0", "1.2.0", "minor"),
         },
-        # The unresolved name changes the entry-point set at an unchanged API number.
-        signals={
-            sig("plugin_sdk", "plugin-sdk-bump-filter-tests"),
-            sig("engine_api", "api-version-collision"),
-        },
+        # The unresolved name is an unbumped change: no collision, no signal of its own.
+        signals={sig("plugin_sdk", "plugin-sdk-bump-filter-tests")},
         judges=[
             (
                 "engine_api",
@@ -2986,6 +3132,190 @@ CASES = [
                 "EnginePluginApi.h",
                 r"^hipdnnEnginePluginProbe declared -> no loader resolves it$",
             )
+        ],
+    ),
+    # A name newly declared in PluginApi.h that neither PluginCore.cpp nor the row's own
+    # loader resolves is unresolved for both API rows, reported against PluginApi.h.
+    case(
+        "plugin-api-entry-point-unresolved",
+        head=merge(
+            {
+                PS_API: before(
+                    API_END,
+                    "\n// Introduced in hipdnn_plugin_sdk 1.2.0\n"
+                    "HIPDNN_PLUGIN_NODISCARD HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t\n"
+                    "    hipdnnPluginProbe(void* handle);\n",
+                )
+            },
+            vers(plugin_sdk="1.2.0"),
+        ),
+        components={
+            "engine_api": C("1.6.0", "1.6.0", "1.6.0", "none"),
+            "heuristic_api": C("0.1.0", "0.1.0", "0.1.0", "none"),
+            "plugin_sdk": C("1.1.0", "1.1.0", "1.2.0", "minor"),
+        },
+        signals={sig("plugin_sdk", "plugin-sdk-bump-filter-tests")},
+        judges=[
+            (
+                comp,
+                "entry-point-unresolved",
+                "/PluginApi.h",
+                r"^hipdnnPluginProbe declared -> no loader resolves it$",
+            )
+            for comp in ("engine_api", "heuristic_api")
+        ],
+    ),
+    # A required entry point of PluginApi.h resolved in PluginCore.cpp reaches both rows.
+    case(
+        "plugin-api-required-entry-point-no-major",
+        head=merge(
+            {
+                PS_API: before(
+                    API_END,
+                    "\n// Introduced in hipdnn_plugin_sdk 1.2.0\n"
+                    "HIPDNN_PLUGIN_NODISCARD HIPDNN_PLUGIN_EXPORT hipdnnPluginStatus_t\n"
+                    "    hipdnnPluginGetLastErrorString(const char** message);\n",
+                ),
+                BE_CORE: after(
+                    CORE_TAIL,
+                    '    _funcGetLastErrorString = _lib.getSymbol<decltype(_funcGetLastErrorString)>("hipdnnPluginGetLastErrorString");\n',
+                ),
+            },
+            vers(plugin_sdk="1.2.0", backend="0.5.1"),
+        ),
+        components={
+            "engine_api": C("1.6.0", "1.6.0", "1.6.0", "breaking"),
+            "heuristic_api": C("0.1.0", "0.1.0", "0.1.0", "breaking"),
+            "plugin_sdk": C("1.1.0", "1.1.0", "1.2.0", "minor"),
+        },
+        signals={
+            sig("engine_api", "required-entry-point-no-major"),
+            sig("heuristic_api", "required-entry-point-no-major"),
+            sig("plugin_sdk", "plugin-sdk-bump-filter-tests"),
+        },
+        proofs=[
+            (
+                "engine_api",
+                "required-entry-point-no-major",
+                "evidence",
+                "hipdnnPluginGetLastErrorString with API 1.6.0 -> 1.6.0",
+            ),
+            (
+                "heuristic_api",
+                "required-entry-point-no-major",
+                "evidence",
+                "hipdnnPluginGetLastErrorString with API 0.1.0 -> 0.1.0",
+            ),
+            ("plugin_sdk", "plugin-sdk-bump-filter-tests", "numbers"),
+        ],
+    ),
+    # Another PR took a higher API number first: head sits between base and tip with a
+    # different floor set.
+    case(
+        "api-collision-head-below-tip",
+        tips=[
+            (
+                "feat(hipdnn): engine API 1.8.0 for feature A",
+                merge(vers(engine_api="1.8.0"), floor("K_FEATURE_A_MIN_API_VERSION")),
+            )
+        ],
+        head=merge(
+            vers(engine_api="1.7.0", plugin_sdk="1.2.0"),
+            floor("K_FEATURE_B_MIN_API_VERSION", comment="1.2.0"),
+        ),
+        components={"engine_api": C("1.6.0", "1.8.0", "1.7.0", "minor")},
+        signals={
+            sig("engine_api", "api-version-collision"),
+            sig("plugin_sdk", "plugin-sdk-bump-filter-tests"),
+        },
+        proofs=[
+            (
+                "engine_api",
+                "api-version-collision",
+                "evidence",
+                "head 1.7.0 not above tip 1.8.0 with different sets: K_FEATURE_A_MIN_API_VERSION, K_FEATURE_B_MIN_API_VERSION",
+            ),
+            ("plugin_sdk", "plugin-sdk-bump-filter-tests", "numbers"),
+        ],
+        judges=[("plugin_sdk", "macro-or-constant-changed", "engine_api_version.h")],
+    ),
+    # Head at the base number and the tip at the base number: an unbumped optional entry
+    # point is the no-minor signal's, not a collision.
+    case(
+        "optional-entry-point-unbumped-no-collision",
+        head=optional_entry_point(),
+        components={"engine_api": C("1.6.0", "1.6.0", "1.6.0", "minor")},
+        signals={
+            sig("engine_api", "optional-entry-point-no-minor"),
+            sig("plugin_sdk", "plugin-sdk-bump-filter-tests"),
+        },
+        proofs=[
+            (
+                "engine_api",
+                "optional-entry-point-no-minor",
+                "evidence",
+                "hipdnnEnginePluginGetHints with API 1.6.0 -> 1.6.0",
+            ),
+            ("plugin_sdk", "plugin-sdk-bump-filter-tests", "numbers"),
+        ],
+    ),
+    # A required -> optional relaxation at an unchanged API number raises no signal.
+    case(
+        "required-to-optional-unbumped-no-collision",
+        head=merge(
+            {
+                BE_ENGINE: rep(
+                    "    _funcCreateHandle = _lib.getSymbol<decltype(_funcCreateHandle)>(funcNameCreateHandle);\n",
+                    "    tryAssignSymbol(_funcCreateHandle, funcNameCreateHandle);\n",
+                )
+            },
+            vers(backend="0.5.1"),
+        ),
+        components={"engine_api": C("1.6.0", "1.6.0", "1.6.0", "none")},
+    ),
+    # A floor constant added without an API bump is an addition at patch level.
+    case(
+        "floor-only-addition-no-minor",
+        head=merge(
+            floor("K_FEATURE_C_MIN_API_VERSION", comment="1.2.0"),
+            vers(plugin_sdk="1.2.0"),
+        ),
+        components={"engine_api": C("1.6.0", "1.6.0", "1.6.0", "minor")},
+        signals={
+            sig("engine_api", "optional-entry-point-no-minor"),
+            sig("plugin_sdk", "plugin-sdk-bump-filter-tests"),
+        },
+        proofs=[
+            (
+                "engine_api",
+                "optional-entry-point-no-minor",
+                "evidence",
+                "K_FEATURE_C_MIN_API_VERSION with API 1.6.0 -> 1.6.0",
+            ),
+            ("plugin_sdk", "plugin-sdk-bump-filter-tests", "numbers"),
+        ],
+    ),
+    # An entry point declared at base and absent at head is a break: the API major did not
+    # rise. The entry point is unreleased, so the package surface row is unaffected.
+    case(
+        "removed-entry-point-no-major",
+        base=GET_HINTS_ENTRY,
+        head=merge(
+            {
+                PS_ENGINE_API: rep(GET_HINTS_DECL, ""),
+                BE_ENGINE: rep(GET_HINTS_LOAD, ""),
+            },
+            vers(backend="0.5.1"),
+        ),
+        components={"engine_api": C("1.6.0", "1.6.0", "1.6.0", "breaking")},
+        signals={sig("engine_api", "required-entry-point-no-major")},
+        proofs=[
+            (
+                "engine_api",
+                "required-entry-point-no-major",
+                "evidence",
+                "removed entry points hipdnnEnginePluginGetHints with API 1.6.0 -> 1.6.0",
+            ),
         ],
     ),
     # Every include mapping of the dependency edges: a public header of the dependent

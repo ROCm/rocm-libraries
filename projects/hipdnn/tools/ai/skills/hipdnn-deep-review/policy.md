@@ -115,13 +115,13 @@ only here: step 7 of [lanes/public-api.md](lanes/public-api.md) cites them, and 
 |---|---|
 | Break of API the newest release ships, with no major bump (0.x included) | BLOCKING |
 | Version number at head below $BASE (a revert PR goes to Needs human decision) | BLOCKING |
-| Required plugin entry point, or changed plugin contract, without an engine or heuristic API major bump | BLOCKING |
-| Head and target tip use the same engine API version for different floors or entry points | BLOCKING |
+| Required plugin entry point, removed plugin entry point, or changed plugin contract, without an engine or heuristic API major bump | BLOCKING |
+| API version bumped above $BASE to the same engine API version as the target tip, or a lower one, for different floors or entry points | BLOCKING |
 | $TARGET is a release branch, and a changed component is not above its tip | BLOCKING |
 | Changed component not above the target tip on develop: a missing bump, a number taken on the target, or a number already bumped this cycle by another PR | IMPORTANT |
 | Dependent of a bumped public dependency not bumped | IMPORTANT |
 | Addition bumped only at patch level | IMPORTANT |
-| Optional plugin entry point, or heuristic-facing addition, without a minor API bump | IMPORTANT |
+| Optional plugin entry point or added floor constant, or heuristic-facing addition, without a minor API bump | IMPORTANT |
 | plugin_sdk bump, and the PR does not show the plugin-filter tests ran. Test plugins report the plugin_sdk package version as their engine API version (TestPluginCommon.hpp), so a bump can lift a fixture over a floor | IMPORTANT |
 | New public declaration without an "Introduced in" comment | SUGGESTION |
 | Behavior-only change with no patch bump | SUGGESTION |

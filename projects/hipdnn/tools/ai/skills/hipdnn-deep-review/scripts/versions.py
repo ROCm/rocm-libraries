@@ -94,7 +94,15 @@ COMPONENTS = {
             "cmake/*Config.cmake.in",
             "cmake/hipdnn_flatbuffers_version_check.cmake",
         ),
+        # flatc writes <name>_generated.h from schemas/<name>.fbs, so the .fbs is the surface and
+        # the header is regenerated noise. cachekey_generated.h and node_operands_generated.h
+        # come from Python generators, have no .fbs and install: `keep` returns them to the
+        # surface.
         "exclude": ("include/**/data_objects/*_generated.h",),
+        "keep": (
+            "include/**/data_objects/cachekey_generated.h",
+            "include/**/data_objects/node_operands_generated.h",
+        ),
     },
     "plugin_sdk": {
         "root": f"{HIPDNN}/plugin_sdk",
@@ -104,6 +112,7 @@ COMPONENTS = {
             "include/**/*.hpp",
             "include/**/*.inl",
             "data/*.json",
+            "cmake/GpuGenericTargetsTable.hpp.in",
             "cmake/*Config.cmake.in",
         ),
         "exclude": (),
@@ -130,7 +139,8 @@ COMPONENTS = {
 PACKAGES = tuple(c for c in COMPONENTS if COMPONENTS[c]["surface"])
 APIS = tuple(c for c in COMPONENTS if not COMPONENTS[c]["surface"])
 
-# Providers print a HUMAN row only when they changed; no tier is computed for them.
+# Providers print a HUMAN row only when the change touches their files or moves their
+# version.json (head != base); a tip-only bump prints nothing. No tier is computed for them.
 PROVIDERS = {
     "hip_kernel_provider": "dnn-providers/hip-kernel-provider",
     "hipblaslt_provider": "dnn-providers/hipblaslt-provider",
@@ -146,8 +156,11 @@ PLUGIN_API_HEADERS = (
 FLOOR_CONSTANTS = f"{API_HEADERS}/PluginVersionConstants.hpp"
 ENGINE_LOADER = f"{HIPDNN}/backend/src/plugin/EnginePlugin.cpp"
 HEURISTIC_LOADER = f"{HIPDNN}/backend/src/plugin/HeuristicPlugin.cpp"
+PLUGIN_BASE_LOADER = f"{HIPDNN}/backend/src/plugin/PluginCore.cpp"
 # API row -> (its own plugin-API header, the backend source that resolves its entry points).
-# The shared PluginApi.h counts for an API row only where that row's loader resolves a name.
+# PluginBase::resolveSymbols() in PluginCore.cpp resolves the shared PluginApi.h entry points
+# for both rows, so each row reads that source too; the row's own loader wins on a conflict.
+# A PluginApi.h declaration that neither source resolves is unresolved for both rows.
 API_SOURCES = {
     "engine_api": (PLUGIN_API_HEADERS[0], ENGINE_LOADER),
     "heuristic_api": (PLUGIN_API_HEADERS[1], HEURISTIC_LOADER),
@@ -370,6 +383,7 @@ GLOBS = {
     c: (
         [_glob_re(p) for p in spec["surface"]],
         [_glob_re(p) for p in spec["exclude"]],
+        [_glob_re(p) for p in spec.get("keep", ())],
     )
     for c, spec in COMPONENTS.items()
 }
@@ -401,9 +415,9 @@ def file_class(comp, rel):
         return "none"
     if name != "CMakeLists.txt" and is_doc(parts):
         return "none"
-    surface, exclude = GLOBS[comp]
+    surface, exclude, keep = GLOBS[comp]
     if any(g.match(rel) for g in surface):
-        if any(g.match(rel) for g in exclude):
+        if any(g.match(rel) for g in exclude) and not any(g.match(rel) for g in keep):
             return "none"
         return "patch" if "detail" in parts[:-1] else "surface"
     if (
@@ -518,9 +532,11 @@ def cut(text):
 
 
 def preprocess(code):
-    """(code without preprocessor lines, macros name -> value, include targets)."""
+    """(code without preprocessor lines, macros name -> value, include targets). A macro
+    defined more than once, as the alternatives of a conditional, takes every definition in
+    order as its value, `<empty>` for an empty one, joined by ` | `."""
     code = re.sub(r"\\\r?\n", " ", code)
-    macros, includes, lines = {}, [], []
+    defs, includes, lines = {}, [], []
     for line in code.split("\n"):
         s = line.strip()
         if s.startswith("#"):
@@ -528,13 +544,17 @@ def preprocess(code):
             if m:
                 includes.append(m.group(1))
             m = re.match(r"#\s*define\s+([A-Za-z_]\w*)(\([^)]*\))?\s*(.*)$", s)
-            if m and (m.group(3).strip() or m.group(2)):
-                macros.setdefault(
-                    m.group(1), collapse((m.group(2) or "") + " " + m.group(3))
+            if m:
+                defs.setdefault(m.group(1), []).append(
+                    collapse((m.group(2) or "") + " " + m.group(3))
                 )
             lines.append("")
         else:
             lines.append(line)
+    macros = {}
+    for name, values in defs.items():
+        if any(values):
+            macros[name] = " | ".join(v or "<empty>" for v in values)
     return "\n".join(lines), macros, includes
 
 
@@ -665,6 +685,41 @@ def _attributes(text):
     return text, deprecated
 
 
+def template_shape(tmpl):
+    """The kinds of a template parameter list, without parameter names and defaults:
+    `template <typename T, int N = 3>` is `template<typename,int>`; empty for no list.
+    """
+    if not tmpl:
+        return ""
+    inner = tmpl[tmpl.index("<") + 1 : tmpl.rindex(">")]
+    kinds = []
+    for p in split_top(inner):
+        eq = _top_level(p, "=")
+        p = collapse(p[: eq[0]] if eq else p)
+        if not p:
+            continue
+        if re.match(r"(?:typename|class)\b", p):
+            kinds.append("typename..." if "..." in p else "typename")
+        elif p.startswith("template"):
+            kinds.append(compact(re.sub(r"\s*\b[A-Za-z_]\w*\s*$", "", p)))
+        else:
+            kinds.append(param_types(p)[0][0])
+    return "template<" + ",".join(kinds) + ">"
+
+
+def _strip_angles(text):
+    """`text` without the contents of its balanced `<...>` groups, `->` not a bracket."""
+    out, depth = [], 0
+    for k, c in enumerate(text):
+        if c == "<":
+            depth += 1
+        elif c == ">" and depth and text[k - 1 : k] != "-":
+            depth -= 1
+        elif not depth:
+            out.append(c)
+    return "".join(out)
+
+
 def fnptr_declarator(text):
     """(name or None, type) of a function-pointer declaration `R (*name)(params)`: the type
     drops the name and the parameter names of its parameter list. None for other text.
@@ -750,6 +805,7 @@ class CxxParser:
     def __init__(self, path, cset):
         self.path, self.cset = path, cset
         self.decls = []
+        self._shaped = []  # (function decl, defined out of class) pairs
 
     # -- recording --
 
@@ -789,7 +845,10 @@ class CxxParser:
                 i = _skip_quoted(code, i)
                 continue
             if c == "(":
-                i = _match(code, i, "(", ")")
+                close = _match(code, i, "(", ")")
+                if self._macro_call(code, start, i, close, stack[-1]):
+                    start = close
+                i = close
                 continue
             if c == "[":
                 i = _match(code, i, "[", "]")
@@ -815,6 +874,49 @@ class CxxParser:
                 i, start = self.block(code, start, i, stack)
                 continue
             i += 1
+        self._adopt_declared_shapes()
+
+    @staticmethod
+    def _is_macro_name(name):
+        return re.fullmatch(r"[A-Z][A-Z0-9_]{2,}", name) is not None
+
+    def _macro_call(self, code, start, open_, close, scope):
+        """Record `NAME(args)` as a declaration when it is a whole namespace-scope statement
+        with no `;`: nothing precedes the name, and what follows is a closing brace, the end
+        of the text, or a new line that starts another statement. `NAME(args) type f();` on
+        one line is a prefix macro of the declaration, not a statement."""
+        if scope.kind not in ("ns", "extern"):
+            return False
+        name = code[start:open_].strip()
+        if not self._is_macro_name(name):
+            return False
+        tail = code[close:]
+        nxt = tail.lstrip()
+        gap = tail[: len(tail) - len(nxt)]
+        if nxt and not (
+            nxt[0] == "}" or ("\n" in gap and (nxt[0].isalpha() or nxt[0] == "_"))
+        ):
+            return False
+        args = compact(code[open_ + 1 : close - 1])
+        self.add(
+            scope.flag(), "macro-call", scope.q, name, (args,), ("macro-call",), None,
+            f"{name}({args})",
+        )  # fmt: skip
+        return True
+
+    def _adopt_declared_shapes(self):
+        """An out-of-class definition `template <...> R C::f(...)` is the definition of a
+        member declared in the class; its template header may be the class's own. When the
+        declaration of the same function has one template shape, the definition takes it.
+        """
+        declared = {}
+        for d, qualified in self._shaped:
+            if not qualified:
+                declared.setdefault(d.ident[:-1], set()).add(d.ident[-1])
+        for d, qualified in self._shaped:
+            shapes = declared.get(d.ident[:-1])
+            if qualified and shapes and d.ident[-1] not in shapes and len(shapes) == 1:
+                d.ident = d.ident[:-1] + (next(iter(shapes)),)
 
     def _labels(self, text, scope):
         while True:
@@ -879,7 +981,7 @@ class CxxParser:
                     scope.ns,
                     scope.detail,
                     "private" if is_class else "public",
-                    name,
+                    name.split("<")[0].split("::")[-1],
                     hidden=scope.flag() == "skipped",
                 )
             )
@@ -905,23 +1007,37 @@ class CxxParser:
         return prev.isalnum() or prev in "_>"
 
     @staticmethod
-    def _is_class(h):
-        h = re.sub(r"^friend\s+", "", h)
-        m = re.match(r"(?:typedef\s+)?(class|struct|union)\b", h)
-        return m is not None and "(" not in h
-
-    @staticmethod
-    def _class_name(h):
+    def _class_head(h):
+        """The class head `h` without its keyword and its base clause."""
         h = re.sub(r"^(?:typedef\s+)?(class|struct|union)\b", "", h)
         colon = [
             k
             for k in _top_level(h, ":")
             if h[k + 1 : k + 2] != ":" and h[k - 1 : k] != ":"
         ]
-        if colon:
-            h = h[: colon[0]]
+        return collapse(h[: colon[0]] if colon else h)
+
+    @staticmethod
+    def _is_class(h):
+        h = re.sub(r"^friend\s+", "", h)
+        if re.match(r"(?:typedef\s+)?(class|struct|union)\b", h) is None:
+            return False
+        return "(" not in _strip_angles(CxxParser._class_head(h))
+
+    @staticmethod
+    def _class_name(h):
+        """The declared name, with its template arguments for a specialization:
+        `struct Has<T, std::void_t<X>> : std::true_type` is `Has<T,std::void_t<X>>`."""
+        head = CxxParser._class_head(h)
+        m = re.fullmatch(
+            r"(?:[^<\s]+\s+)*?([A-Za-z_][\w:]*)\s*(<.*>)?(?:\s+final)?", head
+        )
+        if m and not (
+            MACRO_TOKEN_RE.fullmatch(m.group(1)) and not m.group(2) and " " in head
+        ):
+            return m.group(1) + compact(m.group(2) or "")
         words = [
-            w for w in h.split() if w != "final" and not MACRO_TOKEN_RE.fullmatch(w)
+            w for w in head.split() if w != "final" and not MACRO_TOKEN_RE.fullmatch(w)
         ]
         return words[-1] if words else ""
 
@@ -1150,14 +1266,23 @@ class CxxParser:
         post = rest[close:]
         prefix = rest[:k]
         m = re.search(
-            r"(operator\s*(?:\(\)|\[\]|[^\w\s(]+|\s[\w:<>\s*&]+?)|[~\w:]+)\s*(<[^()]*>)?\s*$",
+            r"((?:(?:::\s*)?(?:[A-Za-z_]\w*\s*(?:<[^()]*?>)?\s*::\s*)*)"
+            r"operator\s*(?:\(\)|\[\]|[^\w\s(]+|\s[\w:<>\s*&]+?)|[~\w:]+)"
+            r"\s*(<[^()]*>)?\s*$",
             prefix,
         )
         if not m:
             return
         full = collapse(m.group(1))
+        targs = compact(m.group(2) or "")
         ret_text = prefix[: m.start()]
-        qual = full.split("::")
+        mo = re.search(r"(?<!\w)operator\b", full)
+        if mo:
+            qual = _strip_angles(full[: mo.start()]).split("::")[:-1] + [
+                full[mo.start() :]
+            ]
+        else:
+            qual = full.split("::")
         name = qual[-1]
         if not name or name in NON_NAMES:
             return
@@ -1222,13 +1347,15 @@ class CxxParser:
             "func",
             qparts,
             name,
-            (types, cv, ref),
+            (types, cv, ref, targs, template_shape(tmpl)),
             key,
             None if body is None else compact(body),
             display,
             defaults=defaults,
             bare=bare,
         )
+        if not bare:
+            self._shaped.append((self.decls[-1], len(qual) > 1))
 
     @staticmethod
     def _skip_angle(text, i):
@@ -1334,14 +1461,14 @@ def parse_fbs(path, text):
                     f"{name}.{fname}",
                     ("field", compact(ftype), compact(fattrs or "")),
                     compact(default or ""),
-                    f"{fname}:{ftype}",
+                    f"{fname}:{ftype}" + (f" {fattrs}" if fattrs else ""),
                     pos=pos,
                     enum=name,
                 )
         else:
             last, offset = None, 0
             for pos, item in enumerate(i.strip() for i in body.split(",")):
-                em = re.match(r"([\w.]+)\s*(?:=\s*(\S+))?$", item)
+                em = re.match(r"([\w.]+)\s*(?:=\s*([^\s(]+))?\s*(?:\([^)]*\))?$", item)
                 if not em:
                     continue
                 if em.group(2) is not None:
@@ -1636,6 +1763,7 @@ class Check:
             FLOOR_CONSTANTS,
             ENGINE_LOADER,
             HEURISTIC_LOADER,
+            PLUGIN_BASE_LOADER,
         )
         for sha in refs.values():
             specs += [f"{sha}:{COMPONENTS[c]['version']}" for c in COMPONENTS]
@@ -2088,17 +2216,24 @@ class Check:
         for k, sha in self.refs().items():
             if not sha:
                 continue
-            kinds = loader_entries(self.blob(sha, loader))
+            kinds = {
+                **loader_entries(self.blob(sha, PLUGIN_BASE_LOADER)),
+                **loader_entries(self.blob(sha, loader)),
+            }
             own = c_functions(header, self.blob(sha, header))
             common = c_functions(shared, self.blob(sha, shared))
-            entries = {n: kinds.get(n, "unresolved") for n in own}
-            entries.update({n: kinds[n] for n in common if n in kinds})
+            entries = {n: kinds.get(n, "unresolved") for n in (*common, *own)}
             floors = (
                 floor_set(self.blob(sha, FLOOR_CONSTANTS))
                 if comp == "engine_api"
                 else frozenset()
             )
-            sets[k] = {"entries": entries, "floors": floors, "decls": {**common, **own}}
+            sets[k] = {
+                "entries": entries,
+                "floors": floors,
+                "decls": {**common, **own},
+                "own": frozenset(own),
+            }
         info = {"sets": sets, "cls": "none"}
         nums = self.nums[comp]
         base, head = sets["base"], sets["head"]
@@ -2122,11 +2257,16 @@ class Check:
             n for n, kind in head["entries"].items()
             if kind == "unresolved" and n not in base["entries"]
         )  # fmt: skip
+        removed = sorted(n for n in base["entries"] if n not in head["entries"])
+        base_floor_names = {name for name, _ in base["floors"]}
+        new_floors = sorted(
+            name for name, _ in head["floors"] if name not in base_floor_names
+        )
         for n in unresolved:
             self.report.judge(
                 comp,
                 "entry-point-unresolved",
-                header,
+                header if n in head["own"] else PLUGIN_API_HEADERS[2],
                 f"{n} declared -> no loader resolves it",
             )
         if comp == "heuristic_api":
@@ -2152,18 +2292,24 @@ class Check:
                 f"numbers base={bv} tip={nums['tip']} head={hv}",
             )
         if (
-            (new_required or changed_sig)
+            (new_required or changed_sig or removed)
             and present(hv)
             and present(bv)
             and vkey(hv)[0] <= vkey(bv)[0]
         ):
+            parts = []
+            if new_required or changed_sig:
+                names = ", ".join(new_required + changed_sig)
+                parts.append(f"required entry points {names}")
+            if removed:
+                parts.append(f"removed entry points {', '.join(removed)}")
             self.report.signal(
                 comp,
                 "required-entry-point-no-major",
-                f"evidence required entry points {', '.join(new_required + changed_sig)} with API {bv} -> {hv}",
+                f"evidence {'; '.join(parts)} with API {bv} -> {hv}",
             )
         if (
-            new_optional
+            (new_optional or new_floors)
             and present(hv)
             and present(bv)
             and vkey(hv)[:2] <= vkey(bv)[:2]
@@ -2171,18 +2317,21 @@ class Check:
             self.report.signal(
                 comp,
                 "optional-entry-point-no-minor",
-                f"evidence optional entry points {', '.join(new_optional)} with API {bv} -> {hv}",
+                f"evidence optional entry points {', '.join(new_optional + new_floors)} with API {bv} -> {hv}",
             )
         # The row's class describes the change, whatever the version bump.
-        if new_required or changed_sig:
+        if new_required or changed_sig or removed:
             info["cls"] = "breaking"
         elif new_optional or head["floors"] != base["floors"]:
             info["cls"] = "minor"
+        # Two PRs that took the same API number, or one that sits below the tip's, with
+        # different sets; an unbumped change (head at base) belongs to the no-major and
+        # no-minor signals.
         tip = sets.get("tip")
         if (
             tip is not None
-            and present(nums["tip"])
-            and hv == nums["tip"]
+            and gt(hv, bv)
+            and le(hv, nums["tip"])
             and (head["entries"], head["floors"]) != (tip["entries"], tip["floors"])
             and (head["entries"], head["floors"]) != (base["entries"], base["floors"])
         ):
@@ -2192,7 +2341,7 @@ class Check:
             self.report.signal(
                 comp,
                 "api-version-collision",
-                f"evidence head and tip both at {hv} with different sets: {', '.join(str(x[0]) for x in diff)}",
+                f"evidence head {hv} not above tip {nums['tip']} with different sets: {', '.join(str(x[0]) for x in diff)}",
             )
         return info
 
@@ -2243,11 +2392,7 @@ class Check:
                         cls in ("minor", "breaking", "needs-judgement")
                         and le(n["head"], n["tip"])
                     )
-                    or (
-                        cls == "patch"
-                        and gt(n["head"], n["base"])
-                        and le(n["head"], n["tip"])
-                    )
+                    or (gt(n["head"], n["base"]) and le(n["head"], n["tip"]))
                 )
             )
             if p_holds and COMPONENTS[comp]["version"] in self.conflicts:
@@ -2364,7 +2509,7 @@ class Check:
                 for p in self.changed
                 if p.startswith(root + "/") and provider_counts(p[len(root) + 1 :])
             )
-            differs = len({n[k] for k in ("base", "tip", "head") if n[k] != NA}) > 1
+            differs = n["head"] != n["base"]
             if changed or differs:
                 lines.append(
                     f"HUMAN {prov} base={n['base']} tip={n['tip']} head={n['head']} "

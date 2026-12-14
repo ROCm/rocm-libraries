@@ -106,8 +106,9 @@ Run step 7's `versions.py check` before step 3: step 3 depends on its `SIGNAL` a
      **Needs human decision** with the three numbers; every other decrease is the `BLOCKING` finding.
    - **Needs human decision.** List under **Needs human decision**, in the [../findings.md](../findings.md) format, every
      `HUMAN` row (a provider with non-test, non-doc files changed in `$BASE..$HEAD`, counted as `changed=<n>`, or whose
-     `version.json` differs across base, tip and head, so a tip-only bump prints a row with `changed=0`; providers have no
-     written bump rule, so their numbers are never tiered, and an unchanged provider prints no row), every `UNKNOWN` row (a
+     `version.json` differs between base and head, so a version bump with no file change prints a row with `changed=0`;
+     providers have no written bump rule, so their numbers are never tiered, and an unchanged provider, including one a
+     tip-only bump moved, prints no row), every `UNKNOWN` row (a
      `version.json` in a component directory the script does not know), and every minor-versus-patch call left undecided,
      with the three numbers.
    - **Plugin-filter tests.** Drop `plugin-sdk-bump-filter-tests` when the PR shows that the plugin-filter tests ran.

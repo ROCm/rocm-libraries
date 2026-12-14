@@ -265,6 +265,23 @@ def test_runbook_reopen_fetches_once_without_cleanup_or_init():
     assert not missing, f"RUNBOOK reopen paragraph lacks {missing}"
 
 
+def test_runbook_reopen_followup_dedupes_and_verifier_reads_versions_txt():
+    # catches: an API-f<k> follow-up that refiles signals already filed in the round's
+    # lanes/API.md, or a Verifier dispatch without the live tip that versions.txt carries.
+    opener = "On the same head, after a decision"
+    para = next(
+        p for p in _paragraphs(_runbook_section("Iterate")) if p.startswith(opener)
+    )
+    assert re.search(
+        r"skips any SIGNAL or HUMAN row already filed.*lanes/API\.md", _flat(para)
+    ), "RUNBOOK reopen paragraph does not deduplicate API-f<k> against lanes/API.md"
+    inputs = re.search(r"^Inputs:.*?(?=^\S)", _read("RUNBOOK.md"), re.M | re.S)
+    assert inputs, "RUNBOOK has no dispatch `Inputs:` block"
+    assert re.search(
+        r"Verifier:[^.]*versions\.txt", _flat(inputs.group(0))
+    ), "RUNBOOK Verifier Inputs omit versions.txt"
+
+
 def test_build_packaging_version_bullet_points_to_step_7():
     # catches: the BUILD lane keeping its own version rule, so two lanes file the same bump
     # with different tiers.

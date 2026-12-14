@@ -267,7 +267,8 @@ Inputs:    under $EVIDENCE/r<N>/: PIN.md; pr/body.md or intent.md; CONTEXT.md an
            files for its areas (verifier: the areas of its findings' Where paths);
            packets/<LANE>.md; LEDGER.md rows in scope (round 2 on).
            Scout: area, slug, changed paths, prior area file or none. SYNTH: orient/*.md.
-           Verifier: finding IDs and report paths. WRITER: LEDGER.md, verify/, PIN.md,
+           Verifier: finding IDs and report paths; `versions.txt` (its `Version tip:` line is the live tip SHA the numbers were
+           read at, which after a reopen can differ from PIN.md's `TARGET_TIP`). WRITER: LEDGER.md, verify/, PIN.md,
            pr/pr.json (title), CONTEXT.md, lanes/*.md (M-rule lines, RUN execution counts,
            ROCK not-run items). `RUN`, `ROCK`, `AUTH`, `IMPACT`: the **Options and guards** and
            **Consumers** sections of `CONTEXT.md` and the area files. `EXEC`: the **Options and guards**
@@ -422,9 +423,9 @@ Re-run the `API` lane's version step (step 7, *Package versions*) every round an
 re-run, whether or not the delta touches a `version.json`, after a fresh `versions.py fetch`: the target can take a number
 while the head stays the same. Round N+1 dispatches `API` whole (steps 1-7) when the delta touches a file in the `API`
 trigger or `API` was `FAILED`, and for step 7 only otherwise (dispatched with `Overrides: step 7 only`). A step 7 only run writes the round's `API` lane file
-(`lanes/<LANE>.md`, LANE = `API`) holding step 7's findings (IDs continue the lane's `API-p<n>` numbering) and fresh
-`Version tip:` and `Release ref:` lines; the Coverage and Lanes rows of steps 1-6 are copied from the earlier round,
-marked `carried from r<M>`, and the two version lines are not carried.
+(`lanes/<LANE>.md`, LANE = `API`) holding step 7's findings (`API-p<n>` counts from 1 in this round's report, per
+[findings.md](findings.md)) and fresh `Version tip:` and `Release ref:` lines; the `API` lane's `LEDGER.md` Coverage
+and Lanes rows are copied from the earlier round, marked `carried from r<M>`, and the two version lines are not carried.
 Re-verify every affected `OPEN` or `UNVERIFIED` finding, and every finding in `reply-affected.txt`
 (a reply by someone other than the reviewer on its linked thread), whatever its status. A lane not re-run carries forward
 (Coverage and Lanes rows copied, marked `carried from r<M>`).
@@ -445,7 +446,8 @@ verify*. First re-run `versions.py fetch` once (`python3 "$SKILL/scripts/version
 with no `pin.py cleanup` and no `init`: the reopen keeps its pinned `TARGET_TIP` and `drift.txt`. When that `fetch` fails,
 stop the reopen and report. Otherwise dispatch the step 7 only follow-up `API-f<k>` (with `Overrides: step 7 only`): it
 writes its own lane file (`lanes/<LANE>.md`, LANE = `API-f<k>`) and never overwrites the `API` lane file, its finding IDs
-continue the lane's `API-p<n>` numbering (never `API-f<k>-p<n>`), and its candidates are verified like any lane's.
+continue after the lane's last `API-p<n>` (never `API-f<k>-p<n>`), it skips any SIGNAL or HUMAN row already filed as a
+finding in the same round's `lanes/API.md`, and its candidates are verified like any lane's.
 Next, link any new `posted.tsv` (*Pin and intake*), then
 `pin.py threads --evidence "$EVIDENCE" --round <N> --owner-repo <owner>/<repo> --pr <pr> [--reviewer <login>] [--since <time>]`
 re-fetches the threads and refreshes `threads.md` and `reply-affected.txt`. A reply is new when it
