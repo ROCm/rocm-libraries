@@ -1,6 +1,6 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
-"""alpha == 0 short-circuit of the static StreamK paths (SK3 and SK5 static).
+"""alpha == 0 short-circuit of static StreamK (StaticGrid, and the static sub-path of Hybrid).
 
 With alpha == 0 a part that does not start its tile skips to
 PersistentLoopClose, which is right for the tree reduction (the starting part

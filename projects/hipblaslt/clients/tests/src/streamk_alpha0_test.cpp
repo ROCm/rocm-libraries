@@ -65,8 +65,8 @@ namespace
         return f;
     }
 
-    // Whether a captured launch summary shows the parallel reduction on a
-    // static grid (SK3, or SK5 on its static sub-path) with split tiles.
+    // Whether a captured launch summary shows the parallel reduction with split
+    // tiles on a static grid (StaticGrid, or the static sub-path of Hybrid).
     bool isStaticParallel(std::string summary)
     {
         summary.erase(std::remove(summary.begin(), summary.end(), ' '), summary.end());
