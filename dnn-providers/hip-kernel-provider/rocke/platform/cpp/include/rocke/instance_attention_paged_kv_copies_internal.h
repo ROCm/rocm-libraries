@@ -395,6 +395,10 @@ static inline void rocke_kv_page_copies_copy(const rocke_kv_page_copies_t* pc,
     *out_rsrc = src_rsrc;
     if(pc->page_base_in_soffset)
     {
+        /* The raw-buffer range check counts soffset with voffset
+         * (platform/tests/core/test_buffer_oob_facts.py), so a page base past
+         * the whole-cache resource reads zeros, the same as when it is added
+         * to voffset. */
         *out_soff = page_b;
         return;
     }
