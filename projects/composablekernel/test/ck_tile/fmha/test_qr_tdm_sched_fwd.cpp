@@ -3634,7 +3634,11 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M256ThreeSlotDenseDispatchAndRingLoops)
             ref_seq.query_dimension    = kDim;
             ref_seq.value_dimension    = kDim;
             ref_seq.score_scale        = args.scale_s;
-            ref_seq.sampled_query_rows = {0, 127, 128, 255, 256, 299};
+            // Sample every warp 0..7 (q_local = m_iter * 128 + warp_id * 16 + lane_row),
+            // explicitly covering both PhaseBarrier LO/HI boundaries at 63/64 and 191/192
+            // (warp 3 vs warp 4) plus the partial second M256 tile (256..299).
+            ref_seq.sampled_query_rows = {
+                0, 16, 32, 48, 63, 64, 80, 96, 112, 127, 128, 191, 192, 255, 256, 299};
             const std::vector<reference::Sequence> ref_seqs{ref_seq};
             const auto expected = reference::Compute(ref_seqs);
             reference::Output out{o_layout.View(o_float, 0), std::nullopt};
@@ -3754,7 +3758,8 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M256ThreeSlotDenseDispatchAndRingLoops)
             input.value_dimension = kDim;
             input.score_scale     = args.scale_s;
             if(seq == batch - 1)
-                input.sampled_query_rows = {0, 63, 64, 127, 128, 191, 192, 255};
+                input.sampled_query_rows = {
+                    0, 16, 32, 48, 63, 64, 80, 96, 112, 127, 128, 191, 192, 255};
             ref_seqs.push_back(input);
             reference::Output out{
                 o_layout.View(o_float, o_layout.SequenceOffset(seq, q_starts[seq], true)),
@@ -3875,8 +3880,11 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M256ThreeSlotDenseDispatchAndRingLoops)
         input.score_scale     = args.scale_s;
         input.is_masked       = [](std::size_t, std::size_t) { return false; };
         // Sample across both the 4 full 256-WG packed waves (tiles 0..63) and the 16-WG partial
-        // tail wave (tile 64, rows 16384..16499).
-        input.sampled_query_rows = {0, 127, 255, 256, 8192, 16128, 16383, 16384, 16450, 16499};
+        // tail wave (tile 64, rows 16384..16499), including PhaseBarrier LO/HI split boundaries
+        // (63/64 and 191/192 -> warps 3 and 4).
+        input.sampled_query_rows = {
+            0, 48, 63, 64, 80, 127, 128, 191, 192, 255, 256, 8192, 16128, 16383, 16384, 16450,
+            16499};
         const std::vector<reference::Sequence> ref_seqs{std::move(input)};
         reference::Output out{o_layout.View(o_float, 0), std::nullopt};
         if(lse)

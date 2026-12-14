@@ -587,14 +587,17 @@ CK_TILE_HOST_DEVICE constexpr bool CanUseFmhaFwdPersistentDoubleQ(bool enable_25
 // Eligibility predicate for M256 1-WG/CU long-sequence KV-stream-major workgroup mapping:
 // - Unmasked (G = T * R >= 256, i.e. ceil(max_seqlen_q / 256) * nhead_ratio_qk >= 256 such as
 //   >= 64k MHA or >= 16k GQA>=4; G depends only on Q-tile x GQA count while codegen separately
-//   gates M256 Dense on average K >= 16384): each (batch, kv_head) stream fills at least one
-//   full 256-WG wave, so grouping Q-tiles and GQA heads by stream (and packing full 256-WG waves
-//   into 32-CU XCC chunks on 256-CU / 8-XCC gfx1250) lets all 256 CUs share one KV stream in MALL
-//   with 32:1 private GL2C reuse. Below G = 256, fall through to Path::GridXcd / Path::Grid.
+//   gates M256 Dense on average K >= 16384 at >= 1 wave or average K >= 8192 at >= 2 waves):
+//   each (batch, kv_head) stream fills at least one full 256-WG wave, so grouping Q-tiles and GQA
+//   heads by stream (and packing full 256-WG waves into 32-CU XCC chunks on 256-CU / 8-XCC
+//   gfx1250) lets all 256 CUs share one KV stream in MALL with 32:1 private GL2C reuse. Below
+//   G = 256, fall through to Path::GridXcd / Path::Grid.
 // - Masked Causal/left-window SWA (causal_or_left_window): dispatch stream-major in descending
-//   Q-tile order so heavy tiles execute first, applying 16-WG snake reversal (`local ^= 7u`) on
-//   256-CU / 8-XCC gfx125 (`enable_256cu_wgp_l2`) so each XCC (`L % 8`) pairs `x` and `15 - x`
-//   with zero 8-XCC causal skew while non-8-XCC partitions preserve monotonic stream-major order.
+//   Q-tile order so heavy tiles execute first (codegen gates M256 masked on >= 32k Q/K at >= 1
+//   wave, >= 16k Q/K at >= 20 waves, or chunked causal K - Q >= 24576 from Q >= 2048), applying
+//   16-WG snake reversal (`local ^= 7u`) across full 16-WG chunks on 256-CU / 8-XCC gfx125
+//   (`enable_256cu_wgp_l2`) so each XCC (`L % 8`) pairs `x` and `15 - x` with zero 8-XCC causal
+//   skew while partial tail chunks and non-8-XCC partitions preserve monotonic stream-major order.
 template <bool HasMask>
 CK_TILE_HOST_DEVICE constexpr bool
 CanMapFmhaFwdM256StreamOrder(const FmhaFwdWorkgroupFeatures& features,

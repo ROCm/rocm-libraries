@@ -114,17 +114,22 @@ when the 128-row grid leaves CUs idle or fills each CU once with at least 2048
 query rows on `no_mask` (including zero-initialized `window_size_left >= 0`) or
 unrestricted causal launches (`GFX125_D128_SCHED_M64_CONSTRAINT`), tries an
 8-wave 256-by-128 tile (`GFX125_D128_SCHED_M256_N128_CONSTRAINT`, 3-slot
-210 KiB LDS ring with 1-barrier `PV(u-1)+QK(u)` anti-phase `LO/HI` execution,
-split `LO->K` / `HI->V` 4-wave clamped TDM prefetches, depth-3 WMMA source
-keep-alive, immediate-offset `pv_k0` reuse across masked `PV->QK` stages, and
-KV-stream-major workgroup mapping) on
+210 KiB LDS ring with 1-barrier `PV(u-1)+QK(u)` execution — unified one-sided
+`PhaseBarrier` + 3-step constant-slot unrolling on unmasked BF16 / no-LSE FP16
+and split anti-phase `LO/HI` loops on masked / LSE-storing FP16 — split `LO->K`
+/ `HI->V` 4-wave TDM prefetches, depth-3 WMMA source keep-alive,
+immediate-offset `pv_k0` reuse across masked and unified unmasked `PV->QK`
+stages, and KV-stream-major workgroup mapping) on
 launches without K length pointers when `max_seqlen_q >= 256` and
 `get_num_blocks(256) >= num_cus` for unmasked Dense with average K length at
-least 16384 or top-left/bottom-right Causal (`window_size_left < 0`) and wide
-`-m simplified` sliding-window (`window_size_left >= 16384`; `-m generic`
-`CausalMask` rejects finite `window_size_left >= 0`) attention with
-`window_size_right == 0`, `max_seqlen_q >= 32768`, and average Q and K lengths
-at least 32768, and
+least 16384 (or at least 8192 when `get_num_blocks(256) >= 2 * num_cus`) or
+top-left/bottom-right Causal (`window_size_left < 0`) and wide `-m simplified`
+sliding-window (`window_size_left >= 16384`; `-m generic` `CausalMask` rejects
+finite `window_size_left >= 0`) attention with `window_size_right == 0` when Q
+and average Q/K are at least 32768 (or at least 16384 when
+`get_num_blocks(256) >= 20 * num_cus`) or chunked Causal (`window_size_left < 0`)
+with `Q >= 2048` and average `K - Q >= 24576` outside 256-CU `<= 512`-WG grids,
+and
 falls back to a 128-by-128 tile (in batch mode yielding queries shorter than 640
 rows on large grids to `qr_tdm_pingpong`, while in group mode `qr_tdm_sched`
 runs from 128 rows and unsupported features fall through to `qr_tdm_pingpong` or
@@ -292,7 +297,9 @@ D128 `128x128` skipping finite unchanged-max row-group rescales via
 `v_ballot_b32`); BF16 D192 `128x128` keeps per-stage `P` slicing and streams
 rescale through the first PV stage, while D64 `128x64` rescales after Part2. Two-WG-per-CU M128 tiles (D128 `128x128` and D192 `128x64` / `128x96`)
 assign wave priorities `2 / 0 / 1` across QK (including iteration setup),
-score/softmax (through `P` materialization), and PV. Compile-time checks enforce
+score/softmax (through `P` materialization), and PV, while 8-wave D128 `256x128`
+assigns `2 / 0 / 2` under `UseCombinedPvQkKBase` (`2 / 0 / 1` otherwise).
+Compile-time checks enforce
 matching geometry, stage counts, WMMA counts, and rescale modes.
 
 For a new placement, supply a policy's third template argument (the tile

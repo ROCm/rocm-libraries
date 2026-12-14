@@ -1196,10 +1196,12 @@ struct BlockFmhaPipelineQRKSVSTdmSched
         return output;
     }
 
-    // 8-wave M256xN128 3-slot LDS 1-barrier anti-phase (LO waves 0..3 / HI waves 4..7) pipeline.
-    // Concatenates PV(u-1) + QK(u) into one continuous 128-WMMA block (~1,024 cycles) paired
-    // against the peer half's Softmax (~800 VALU/TRANS cycles) across a single s_barrier per
-    // 128-column KV tile, sharing one 3-slot K+V LDS ring across all 256 query rows.
+    // 8-wave M256xN128 3-slot LDS 1-barrier pipeline (LO waves 0..3 / HI waves 4..7).
+    // Pairs PV(u-1) + QK(u) (128 WMMAs, priority 2) against the peer half's Softmax (~800
+    // VALU/TRANS cycles, priority 0) across one hardware barrier per 128-column KV tile over a
+    // shared 3-slot K+V LDS ring: unmasked BF16 and no-LSE FP16 run a unified one-sided
+    // PhaseBarrier + 3-step constant-slot unrolled loop (UseM256UnifiedUnroll3), while masked
+    // and LSE-storing FP16 variants run split anti-phase LO/HI loops.
     template <typename QDramBlockWindowTmp,
               typename KDramBlockWindowTmp,
               typename VDramBlockWindowTmp,
@@ -1290,6 +1292,10 @@ struct BlockFmhaPipelineQRKSVSTdmSched
         KDataType* k_slots[3]         = {static_cast<KDataType* __restrict__>(smem_ptrk0),
                                          static_cast<KDataType* __restrict__>(smem_ptrk1),
                                          static_cast<KDataType* __restrict__>(smem_ptrk2)};
+        assert(((reinterpret_cast<uintptr_t>(smem_ptrk0) |
+                 reinterpret_cast<uintptr_t>(smem_ptrk1) |
+                 reinterpret_cast<uintptr_t>(smem_ptrk2)) &
+                (Policy::kKVectorByteAlignment - 1u)) == 0u);
         VDataType* v_slots[3]         = {static_cast<VDataType* __restrict__>(smem_ptrv0),
                                          static_cast<VDataType* __restrict__>(smem_ptrv1),
                                          static_cast<VDataType* __restrict__>(smem_ptrv2)};
@@ -1631,8 +1637,7 @@ struct BlockFmhaPipelineQRKSVSTdmSched
             auto k_su0_cur = k_su0_init;
             Policy::EnterQkWavePriority();
 
-            constexpr index_t kLoSteadyTensorWait = 0;
-            auto run_steady_step                  = [&](auto slot_curr_c) {
+            auto run_steady_step = [&](auto slot_curr_c) {
                 constexpr index_t kSlotCurr  = decltype(slot_curr_c)::value;
                 constexpr index_t kSlotNext  = (kSlotCurr + 1) % 3;
                 constexpr index_t kSlotNext2 = (kSlotCurr + 2) % 3;
@@ -1659,9 +1664,7 @@ struct BlockFmhaPipelineQRKSVSTdmSched
                     issue_k_prefetch(k_next2_ptr, kN0);
                 PTileType p_tile = run_softmax_tile(s_acc);
 
-                Policy::template PhaseBarrier<false,
-                                              kLoSteadyTensorWait,
-                                              Geometry::kVStageLoadCount>(warp_id);
+                Policy::template PhaseBarrier<false, 0, Geometry::kVStageLoadCount>(warp_id);
 
                 auto [next_k_su0, next_pv_ctx] =
                     run_pv_tile(p_tile, v_tile0, v_curr_ptr, k_next_ptr);
@@ -1720,13 +1723,7 @@ struct BlockFmhaPipelineQRKSVSTdmSched
 
                 if(has_next)
                 {
-                    if(has_prefetch2)
-                        Policy::template PhaseBarrier<false,
-                                                      kLoSteadyTensorWait,
-                                                      Geometry::kVStageLoadCount>(warp_id);
-                    else
-                        Policy::template PhaseBarrier<false, 0, Geometry::kVStageLoadCount>(
-                            warp_id);
+                    Policy::template PhaseBarrier<false, 0, Geometry::kVStageLoadCount>(warp_id);
                 }
 
                 auto [next_k_su0, next_pv_ctx] = run_pv_tile(p_tile, v_tile0, v_c_ptr, k_n_ptr);

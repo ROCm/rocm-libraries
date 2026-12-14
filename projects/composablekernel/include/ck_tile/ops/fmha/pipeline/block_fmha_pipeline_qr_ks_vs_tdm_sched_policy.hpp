@@ -17,6 +17,8 @@
 #include "ck_tile/ops/fmha/detail/fmha_tdm_affine_k_read.hpp"
 #include "ck_tile/ops/fmha/detail/fmha_tdm_affine_v_read.hpp"
 
+#include <cassert>
+
 namespace ck_tile {
 
 namespace detail {
@@ -123,7 +125,8 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     // M128xN128, which streams rescale through PV Stage 0) so v_pk_mul_f32 does not sink toward
     // PV WMMAs, and materialize converted P fragments upfront so v_cvt_pk_bf16/fp16_f32 frees
     // FP32 score registers before PV begins. Two-WG-per-CU M128 tiles (D128 128x128 and D192
-    // 128x64 / 128x96) assign wave priorities QK=2, Softmax=0, PV=1.
+    // 128x64 / 128x96) assign wave priorities QK=2, Softmax=0, PV=1; 8-wave D128 256x128 uses
+    // QK=2, Softmax=0, PV=2 under UseCombinedPvQkKBase (and PV=1 otherwise).
     static constexpr bool kStreamOutputRescale =
         std::is_same_v<Geometry, FmhaTdmSchedBf16D192N128Geometry>;
     static constexpr bool kEarlyOutputRescale =
@@ -182,9 +185,11 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr bool UseCombinedPvQkKBase()
     {
-        // Unified phase-barrier M256xN128 eliminates the HI loop's 128-VGPR s_acc back-edge carry,
-        // leaving VGPR headroom on both masked and unmasked M256 to reuse PV's pv_k0 base across
-        // QK stages 0..2 as immediate DS offsets with zero PV->QK va_vdst(0) drain.
+        // Masked M256xN128 (split LO/HI loop, 474..491 VGPRs) and unified phase-barrier unmasked
+        // M256xN128 (UseM256UnifiedUnroll3: BF16 LSE/no-LSE and no-LSE FP16, fitting within the
+        // 512-VGPR 2-waves/SIMD budget with zero scratch spills once HI's 128-VGPR s_acc no longer
+        // spans a loop back-edge) share PV's pv_k0 LDS base across QK stages 0..2 via immediate DS
+        // offsets, reducing PV->QK s_wait_alu depctr_va_vdst(0) drains.
         return Geometry::kM == 256 && kKFootprintBytes <= 65535 &&
                (Problem::FmhaMask::IsMasking || UseM256UnifiedUnroll3<Problem>()) &&
                UseEarlyLdsBases<Problem>();
@@ -358,10 +363,20 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
         return ctx;
     }
 
+    // Power-of-two upper bound covering gfx125's 320 KiB per-CU LDS plus 16-byte K vector-load
+    // alignment: bits [31:19] and [3:0] of any 16-byte-aligned K LDS byte offset are zero,
+    // enabling LLVM LSR to fold stage 0..2 byte deltas into immediate DS offsets without carry.
+    static constexpr index_t kGfx125PerCuLdsBytes   = 320 * 1024;
+    static constexpr uint32_t kLdsMaxAddressBound   = 512u * 1024u;
+    static constexpr uint32_t kKVectorByteAlignment = 16u;
+    static constexpr uint32_t kPvK0InvalidBitsMask =
+        ~(kLdsMaxAddressBound - 1u) | (kKVectorByteAlignment - 1u);
+
     CK_TILE_DEVICE static void AssumeValidPvK0Base(const FmhaTdmPreparedKRead::Address& pv_k0)
     {
 #if defined(__HIP_DEVICE_COMPILE__)
-        __builtin_assume((pv_k0.byte_address & 0xFFF8000Fu) == 0u);
+        assert((pv_k0.byte_address & kPvK0InvalidBitsMask) == 0u);
+        __builtin_assume((pv_k0.byte_address & kPvK0InvalidBitsMask) == 0u);
 #else
         (void)pv_k0;
 #endif
@@ -528,8 +543,14 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
                   2 * kKFootprintBytes);
     static_assert(kLdsOffsetK0 % 16 == 0 && kLdsOffsetK1 % 16 == 0 && kLdsOffsetV0 % 16 == 0 &&
                   kLdsOffsetV1 % 16 == 0 && kLdsOffsetK2 % 16 == 0 && kLdsOffsetV2 % 16 == 0);
-    static_assert(kLdsArenaSize <= 320 * 1024,
+    static_assert(kLdsArenaSize <= kGfx125PerCuLdsBytes,
                   "qr_tdm_sched LDS arena exceeds gfx125 320 KiB per-CU limit");
+    static_assert(static_cast<uint32_t>(kGfx125PerCuLdsBytes) <= kLdsMaxAddressBound &&
+                  (kLdsMaxAddressBound & (kLdsMaxAddressBound - 1u)) == 0u);
+    static_assert((kKPhysicalStride * sizeof(typename Geometry::KDataType)) %
+                      kKVectorByteAlignment ==
+                  0u);
+    static_assert(kPvK0InvalidBitsMask == 0xFFF8000Fu);
 
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr auto GetQKBlockGemmSu()

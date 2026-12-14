@@ -512,6 +512,23 @@ TYPED_TEST(QrTdmSchedM256Config, EightWaveThreeSlotLdsAndPolicyContract)
     using SimplifiedMaskedProblem = MaskProblem<Problem, SimplifiedGenericAttentionMask<true>>;
     using GenericCausalProblem    = MaskProblem<Problem, GenericAttentionMask<true, false>>;
     using GenericWindowProblem    = MaskProblem<Problem, GenericAttentionMask<true, true>>;
+    using GenericUnmaskedProblem  = MaskProblem<Problem, GenericAttentionMask<false, false>>;
+    using GenericUnmaskedNoLseProblem =
+        MaskProblem<NoLseProblem, GenericAttentionMask<false, false>>;
+    static_assert(!GenericUnmaskedProblem::FmhaMask::IsMasking);
+    static_assert(P::template UseM256UnifiedUnroll3<GenericUnmaskedProblem>() ==
+                  kExpectUnifiedWithLse);
+    static_assert(P::template UseCombinedPvQkKBase<GenericUnmaskedProblem>() ==
+                  kExpectUnifiedWithLse);
+    static_assert(P::template UseM256UnifiedUnroll3<GenericUnmaskedNoLseProblem>());
+    static_assert(P::template UseCombinedPvQkKBase<GenericUnmaskedNoLseProblem>());
+    EXPECT_TRUE((P::template IsSupportedProblem<GenericUnmaskedProblem>()));
+    EXPECT_EQ((P::template UseM256UnifiedUnroll3<GenericUnmaskedProblem>()),
+              kExpectUnifiedWithLse);
+    EXPECT_EQ((P::template UseCombinedPvQkKBase<GenericUnmaskedProblem>()),
+              kExpectUnifiedWithLse);
+    EXPECT_TRUE((P::template UseM256UnifiedUnroll3<GenericUnmaskedNoLseProblem>()));
+    EXPECT_TRUE((P::template UseCombinedPvQkKBase<GenericUnmaskedNoLseProblem>()));
     EXPECT_TRUE((P::template IsSupportedProblem<SimplifiedMaskedProblem>()));
     EXPECT_TRUE((P::template IsSupportedProblem<GenericCausalProblem>()));
     EXPECT_TRUE((P::template IsSupportedProblem<GenericWindowProblem>()));
