@@ -60,9 +60,9 @@ int main()
     float alpha = 1.0f;
     float beta  = 0.0f;
 
-    std::vector<int>   hcsr_row_ptr = {0, 3, 5, 8};
-    std::vector<int>   hcsr_col_ind = {0, 1, 3, 1, 2, 0, 3, 4};
-    std::vector<float> hcsr_val     = {1, 2, 3, 4, 5, 6, 7, 8};
+    std::vector<rocsparse_int> hcsr_row_ptr = {0, 3, 5, 8};
+    std::vector<rocsparse_int> hcsr_col_ind = {0, 1, 3, 1, 2, 0, 3, 4};
+    std::vector<float>         hcsr_val     = {1, 2, 3, 4, 5, 6, 7, 8};
 
     // Set dimension n of B
     rocsparse_int n = 64;
@@ -75,21 +75,21 @@ int main()
     }
     std::vector<float> hC(m * n);
 
-    int*   dcsr_row_ptr;
-    int*   dcsr_col_ind;
-    float* dcsr_val;
-    float* dB;
-    float* dC;
-    HIP_CHECK(hipMalloc(&dcsr_row_ptr, sizeof(int) * (m + 1)));
-    HIP_CHECK(hipMalloc(&dcsr_col_ind, sizeof(int) * nnz));
+    rocsparse_int* dcsr_row_ptr;
+    rocsparse_int* dcsr_col_ind;
+    float*         dcsr_val;
+    float*         dB;
+    float*         dC;
+    HIP_CHECK(hipMalloc(&dcsr_row_ptr, sizeof(rocsparse_int) * (m + 1)));
+    HIP_CHECK(hipMalloc(&dcsr_col_ind, sizeof(rocsparse_int) * nnz));
     HIP_CHECK(hipMalloc(&dcsr_val, sizeof(float) * nnz));
     HIP_CHECK(hipMalloc(&dB, sizeof(float) * k * n));
     HIP_CHECK(hipMalloc(&dC, sizeof(float) * m * n));
 
-    HIP_CHECK(
-        hipMemcpy(dcsr_row_ptr, hcsr_row_ptr.data(), sizeof(int) * (m + 1), hipMemcpyHostToDevice));
-    HIP_CHECK(
-        hipMemcpy(dcsr_col_ind, hcsr_col_ind.data(), sizeof(int) * nnz, hipMemcpyHostToDevice));
+    HIP_CHECK(hipMemcpy(
+        dcsr_row_ptr, hcsr_row_ptr.data(), sizeof(rocsparse_int) * (m + 1), hipMemcpyHostToDevice));
+    HIP_CHECK(hipMemcpy(
+        dcsr_col_ind, hcsr_col_ind.data(), sizeof(rocsparse_int) * nnz, hipMemcpyHostToDevice));
     HIP_CHECK(hipMemcpy(dcsr_val, hcsr_val.data(), sizeof(float) * nnz, hipMemcpyHostToDevice));
     HIP_CHECK(hipMemcpy(dB, hB.data(), sizeof(float) * k * n, hipMemcpyHostToDevice));
     HIP_CHECK(hipMemcpy(dC, hC.data(), sizeof(float) * m * n, hipMemcpyHostToDevice));

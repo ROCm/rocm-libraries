@@ -781,7 +781,7 @@ TEST(internal_level2_csrsv_grid_x_chunk, sptrsv_batched_small_grids)
         }
     }
 
-    for(rocsparse_int grid : {rocsparse_int(2), row_blocks(A.m) - 1})
+    for(int grid : {2, static_cast<int>(row_blocks(A.m) - 1)})
     {
         std::vector<double> got;
         ASSERT_NO_FATAL_FAILURE(sptrsv_batched(A, batch_count, alpha, x, grid, got));
