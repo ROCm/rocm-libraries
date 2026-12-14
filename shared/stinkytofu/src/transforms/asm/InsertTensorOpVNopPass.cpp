@@ -14,11 +14,6 @@
 namespace {
 using namespace stinkytofu;
 
-bool isVNop(const IRBase* node) {
-    const auto* inst = dyn_cast<StinkyInstruction>(node);
-    return inst != nullptr && inst->getUnifiedOpcode() == GFX::v_nop;
-}
-
 /// The next instruction to issue from \p it in \p bbIt on, in layout order: labels, other
 /// pseudo instructions and directives emit nothing. nullptr at the end of the function.
 const StinkyInstruction* nextIssued(Function& func, BasicBlockList::iterator bbIt,
@@ -70,8 +65,11 @@ class InsertTensorOpVNopPass : public Pass {
             for (auto it = bb.begin(); it != bb.end(); ++it) {
                 const auto* inst = dyn_cast<StinkyInstruction>(it.getNodePtr());
                 if (inst == nullptr || !isTensorOp(*inst)) continue;
-                ++it;
-                if (it == bb.end() || !isVNop(it.getNodePtr())) it = insertVNop(bb, it);
+                // The passes before this one costed these v_nops as part of the tensor op, so
+                // a v_nop that already follows it (a co-issue hazard filler, say) is not one
+                // of them: always insert our own.
+                const int count = trailingVNops(*inst, passCtx);
+                for (int i = 0; i < count; ++i) it = insertVNop(bb, std::next(it));
                 const StinkyInstruction* next = nextIssued(func, bbIt, std::next(it));
                 if (next != nullptr && needsSecondVNop(*next)) it = insertVNop(bb, std::next(it));
             }
@@ -84,6 +82,10 @@ char InsertTensorOpVNopPass::ID = 0;
 }  // namespace
 
 namespace stinkytofu {
+int trailingVNops(const StinkyInstruction& inst, const PassContext& passCtx) {
+    return passCtx.getAsmCapsConfig().requiresVNopAfterTensorOp && isTensorOp(inst) ? 1 : 0;
+}
+
 std::unique_ptr<Pass> createInsertTensorOpVNopPass() {
     return std::make_unique<InsertTensorOpVNopPass>();
 }

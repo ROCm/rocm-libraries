@@ -46,6 +46,7 @@
 #include "stinkytofu/ir/asm/StinkyModifiers.hpp"
 #include "stinkytofu/support/Casting.hpp"
 #include "stinkytofu/support/LoopDetection.hpp"
+#include "stinkytofu/transforms/asm/InsertTensorOpVNopPass.hpp"
 
 #define DEBUG_TYPE "EstimateAsmCyclesPass"
 
@@ -221,12 +222,13 @@ enum class BlockCycleScope { Legacy, LoopBody, EntireBlock };
 // The DAG issue model charges s_set_vgpr_msb its own issue cycle. On gfx1250 it can
 // issue in the same cycle as the instruction immediately before it when that
 // instruction is a SALU other than a barrier, a VALU, or a v_wmma (including the
-// scaled v_wmma forms).
+// scaled v_wmma forms). After a tensor op that instruction is its last trailing v_nop.
 bool isSetVgprMsb(const StinkyInstruction& inst) {
     return inst.getUnifiedOpcode() == GFX::s_set_vgpr_msb;
 }
 
-bool msbCoIssuesWith(const StinkyInstruction& prev) {
+bool msbCoIssuesWith(const StinkyInstruction& prev, const PassContext& passCtx) {
+    if (trailingVNops(prev, passCtx) > 0) return true;
     if (isBarrier(prev)) return false;
     return isScalarALU(prev) || isVectorALU(prev) || isWMMA(prev) || isMXWMMA(prev);
 }
@@ -586,7 +588,7 @@ class EstimateAsmCyclesPassImpl : public Pass {
                 // Co-issued s_set_vgpr_msb stays on the previous instruction's cycle.
                 const bool coIssuedMsb = !isLabel(*inst) && isSetVgprMsb(*inst) &&
                                          replay.prevIssued != nullptr &&
-                                         msbCoIssuesWith(*replay.prevIssued);
+                                         msbCoIssuesWith(*replay.prevIssued, passCtx);
                 if (coIssuedMsb) {
                     // Clock stays on the previous instruction.
                 } else if (const std::optional<int> keep = dsWaitKeepCount(*inst)) {

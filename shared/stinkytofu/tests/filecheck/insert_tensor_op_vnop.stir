@@ -1,11 +1,12 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 #
-# RUN: %stinkytofu-opt --arch gfx1250 %s --InsertTensorOpVNopPass --InsertTensorOpVNopPass --print-output
+# RUN: %stinkytofu-opt --arch gfx1250 %s --InsertTensorOpVNopPass --print-output
 #
 # A 32-bit v_nop is the next instruction after every tensor op. A second v_nop goes in front of
 # s_wait_alu, s_delay_alu or s_set_vgpr_msb when that is what follows the first. The pass runs
-# twice here: the second run must change nothing.
+# once here. It is not idempotent: every run adds the tensor op's own v_nop, so a v_nop that
+# already follows a tensor op is kept and a second one is added in front of it.
 
 #--- One tensor op; back-to-back tensor ops; a v_nop already there is kept.
 # CHECK-LABEL: @tensor_op_vnop
@@ -18,6 +19,7 @@
 # CHECK-NEXT: v_nop
 # CHECK-NEXT: s_mov_b32
 # CHECK-NEXT: tensor_load_to_lds
+# CHECK-NEXT: v_nop
 # CHECK-NEXT: v_nop
 # CHECK-NEXT: s_mov_b32
 st.func @tensor_op_vnop() {
