@@ -90,6 +90,44 @@ class GL2PrefetchLoad(GL2Prefetch):
         tp["gl2nc"] = tp["gl2ncp"] * tp["gl2ncc"]
         tp["gl2nl"] = max(1, ceil(tp["gl2nc"] / numCooperativeThreads))
 
+    # Prefetch lead model for a multi-stage (HalfPLR) loop. A workgroup's GL2 prefetch requests
+    # (one per GlobalPrefetchSize chunk) leave through the same request path as the tensor_load
+    # that follows them. A tensor_load issued while prefetch chunks are still queued starts late
+    # by their drain time, and the wave waits for it at s_wait_tensorcnt. The lead is the time
+    # the group needs to drain before the load, plus a fixed margin.
+    # Both values were measured on one gfx1250 part; they are not hardware constants.
+    LEAD_CHUNKS_PER_CYCLE = 1   # request-path drain rate (microbenchmark: 1 chunk per cycle)
+    LEAD_MARGIN_CYCLES = 75     # fixed margin chosen from GPU measurements: without it some
+                                # kernels stayed slightly slower than with the constant lead
+
+    @staticmethod
+    def chunksPerInst(kernel: Mapping, tp: Mapping) -> list:
+        """Prefetch chunks one workgroup issues, per instruction of tp.
+
+        Instruction i covers chunks [i * ncPerInst, (i + 1) * ncPerInst) of the cluster's
+        block (calculateStartAddr), shared evenly by the cluster's workgroups.
+        """
+        numCooperativeWGs: int = kernel["ClusterDim"][0] * kernel["ClusterDim"][1]
+        nc: int = tp["gl2nc"]
+        nl: int = tp["gl2nl"]
+        ncPerInst: int = ceil(nc / nl)
+        return [ceil(min(ncPerInst, nc - i * ncPerInst) / numCooperativeWGs) for i in range(nl)]
+
+    @classmethod
+    def leadCycles(cls, kernel: Mapping, tpList) -> int:
+        """Cycles the prefetch group of one tensor_load needs ahead of it (PrefetchLeadCycles).
+
+        The scheduler staggers the n prefetches over the lead in issue order (the j-th at
+        lead * (n - j) / n), so every suffix j of the group must drain in its share of it.
+        With the largest prefetches first the whole group (j = 0) binds.
+        """
+        chunks = [c for tp in tpList for c in cls.chunksPerInst(kernel, tp)]
+        n = len(chunks)
+        drain = 0.0
+        for j in range(n):
+            drain = max(drain, sum(chunks[j:]) / cls.LEAD_CHUNKS_PER_CYCLE * n / (n - j))
+        return ceil(drain + cls.LEAD_MARGIN_CYCLES)
+
     @staticmethod
     def numIncSgpr(kernel: Mapping) -> int:
         """Width of GL2PrefetchInc{tc}: 2 sgprs (64-bit) if PrefetchGL2Inc64Bit, else 1."""
@@ -440,10 +478,14 @@ class GL2PrefetchLoad(GL2Prefetch):
                 if isMX:
                     mod.add(SLShiftRightB32(dst=sgpr(kLimIdx), shiftHex=hex(kUnitShift), src=sgpr(kLimIdx),
                                             comment="TailFolding: last scale K group = (K-1) / MatrixInstK(%u)" % kernel["MatrixInstK"]))
-                if writer.tailFoldGsu(kernel):
-                    # this GSU split's first k-tile (calculateGSUIterOffset: GSUC ? contiguous : GSUSumIdx) * DU
-                    assert gsuIterSgpr is not None, "TailFolding with GSU needs the GSU start iteration"
-                    mod.add(SLShiftLeftB32(dst=sgpr(kTmpIdx), shiftHex=hex(int(log2(kernel["DepthU"])) - kUnitShift), src=sgpr(gsuIterSgpr),
+                if writer.tailFoldGsu(kernel) or kStartSgprName is not None:
+                    # this GSU split's first k-tile (calculateGSUIterOffset: GSUC ? contiguous : GSUSumIdx) * DU, or
+                    # the StreamK work unit's first k-tile (StreamKLocalStart, added to the base after this clamp)
+                    startSgpr = sgpr(kStartSgprName) if kStartSgprName is not None else None
+                    if startSgpr is None:
+                        assert gsuIterSgpr is not None, "TailFolding with GSU needs the GSU start iteration"
+                        startSgpr = sgpr(gsuIterSgpr)
+                    mod.add(SLShiftLeftB32(dst=sgpr(kTmpIdx), shiftHex=hex(int(log2(kernel["DepthU"])) - kUnitShift), src=startSgpr,
                                            comment="TailFolding: split start = start k-tile * DU" + (" / MatrixInstK" if isMX else "")))
                     mod.add(SSubI32(sgpr(kLimIdx), sgpr(kLimIdx), sgpr(kTmpIdx), comment="TailFolding: last K index from the split start"))
                     mod.add(SMaxI32(dst=sgpr(kLimIdx), src0=sgpr(kLimIdx), src1=0, comment="TailFolding: >= 0"))

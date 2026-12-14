@@ -73,7 +73,7 @@ namespace
                 handle, rocblas_rot_name<T, V>, n, x, incx, y, incy, c, s, batch_count);
         if(layer_mode & rocblas_layer_mode_log_bench)
             logger.log_bench(handle,
-                             ROCBLAS_API_BENCH "-f rot_batched --a_type",
+                             ROCBLAS_API_BENCH " -f rot_batched --a_type",
                              rocblas_precision_string<T>,
                              "--b_type",
                              rocblas_precision_string<U>,

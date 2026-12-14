@@ -93,10 +93,14 @@ inline std::optional<int64_t> checkedProduct(std::initializer_list<int64_t> fact
 /// Whether no two elements of @p tensor share an address, which an output needs: concurrent
 /// workgroups writing one location race. Its axes of more than one element, ordered by
 /// stride, must each step past everything the axes inside it span. With @p ignoreBatch the
-/// batch axis is left out (a ragged tensor's batches are placed by its offsets). Conservative:
-/// a layout interleaving two axes inside one another's gaps declines too.
+/// batch axis is left out (a ragged tensor's batches are placed by its offsets); when
+/// @p packedSequenceStepsBatches is also set on a rank-4 tensor with batch > 1 and seq == 1,
+/// the sequence axis is still checked as extent 2 because forward packed tensors step batches
+/// by its stride. Conservative: a layout interleaving two axes inside one another's gaps
+/// declines too.
 inline bool elementsDoNotOverlap(const data_objects::TensorAttributes& tensor,
-                                 bool ignoreBatch = false)
+                                 bool ignoreBatch = false,
+                                 bool packedSequenceStepsBatches = false)
 {
     const auto* dims = tensor.dims();
     const auto* strides = tensor.strides();
@@ -104,12 +108,18 @@ inline bool elementsDoNotOverlap(const data_objects::TensorAttributes& tensor,
     {
         return false;
     }
+    const bool stepSingleSeqAcrossBatches = ignoreBatch && packedSequenceStepsBatches
+                                            && dims->size() == SDPA_RANK
+                                            && dims->Get(BATCH_AXIS) > 1;
     std::vector<std::pair<int64_t, int64_t>> axes; // (stride, extent)
     for(flatbuffers::uoffset_t axis = 0; axis < dims->size(); ++axis)
     {
-        if(dims->Get(axis) > 1 && (!ignoreBatch || axis != 0))
+        const int64_t dim = dims->Get(axis);
+        const int64_t extent
+            = (stepSingleSeqAcrossBatches && axis == SEQ_AXIS && dim == 1) ? 2 : dim;
+        if(extent > 1 && (!ignoreBatch || axis != BATCH_AXIS))
         {
-            axes.emplace_back(strides->Get(axis), dims->Get(axis));
+            axes.emplace_back(strides->Get(axis), extent);
         }
     }
     std::sort(axes.begin(), axes.end());

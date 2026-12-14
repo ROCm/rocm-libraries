@@ -1,84 +1,30 @@
 # Origami: Analytical Solution Selection for GEMM Kernels
 
-**Origami** provides a fast, analytical, deterministic methodology to select optimal GEMM configuration (such as tile size) for out-of-the-box GEMM performance. Origami estimates performance by sweeping over candidate configs (tile sizes and mapping) to select the optimal configuration based on **compute** and **memory latencies**.
+Origami predicts GEMM kernel performance and ranks candidate configurations.
+The native library builds independently of Python. Its Python bindings live in
+[bindings/python/rocm-origami](../../bindings/python/rocm-origami).
 
-## Documentation
+Native headers, implementation, and tests remain in `include/`, `src/`, and
+`tests/` under this directory.
 
-- [Quick Start Guide](#quick-start-guide)
-  - [Prerequisites](#prerequisites)
-  - [Install](#install)
-- [API Example](#api-example)
-  - [Python API](#python-api)
-  - [C++ API](#c-api)
-- [Supported GPUs](#supported-gpus)
-- [Build and Install](#build-and-install)
-  - [Python](#build-and-install-origami-python)
-  - [C++](#build-and-install-origami-c)
-  - [CMake Options](#cmake-options)
-  - [Origami Tests](#origami-tests)
-- [Neural Network (NN) Backend](#neural-network-nn-backend)
-  - [Supported Backends](#supported-backends)
-  - [Building with NN On or Off](#building-with-nn-on-or-off)
-  - [Model Weights](#model-weights)
-  - [Runtime Configuration](#runtime-configuration)
-  - [hipBLASLt Integration](#hipblaslt-integration)
-  - [NN Tests](#nn-tests)
-- [Debug Logging](#debug-logging)
-  - [Text Log](#text-log)
-  - [CSV Log](#csv-log)
-  - [Environment Variables](#environment-variables)
-- [Contribute](#contribute)
-- [How to Cite](#how-to-cite)
+## Build and test
 
-## Quick Start Guide
+Use an installed ROCm development environment through `CMAKE_PREFIX_PATH`:
 
-### Prerequisites
-
-**ROCm/HIP**: This package requires ROCm/HIP to be installed on your system. ROCm cannot be installed via pip and must be installed separately. See the [ROCm Quick Start Guide](https://rocm.docs.amd.com/en/latest/deploy/linux/quick_start.html) for installation instructions. Ensure `CMAKE_PREFIX_PATH` includes your ROCm install (default: `/opt/rocm`).
-
-### Install
-
-```bash
-pip install git+https://github.com/ROCm/rocm-libraries.git#subdirectory=shared/origami/python
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_PREFIX_PATH=/opt/rocm -DORIGAMI_BUILD_TESTING=ON
+cmake --build build
+ctest --test-dir build --output-on-failure
+cmake --install build --prefix /path/to/install
 ```
 
-## API Example
+`ORIGAMI_BUILD_SHARED_LIBS` defaults to `ON`. Explicit static consumers remain
+supported. `ORIGAMI_BUILD_TESTING` defaults to `OFF`, and
+`ORIGAMI_ENABLE_FETCH` controls dependency fetching. The native build has no
+Python options and installs no Python package.
 
-### Python API
-
-```python
-import origami
-
-# Get hardware information for device 0
-hardware = origami.get_hardware_for_device(0)
-
-# Create a problem description
-problem = origami.problem_t()
-problem.size = origami.dim3_t(2048, 2048, 2048)  # M, N, K dimensions
-problem.batch = 1
-problem.a_transpose = origami.transpose_t.T
-problem.b_transpose = origami.transpose_t.N
-problem.a_dtype = origami.data_type_t.Half
-problem.b_dtype = origami.data_type_t.Half
-problem.c_dtype = origami.data_type_t.Half
-problem.d_dtype = origami.data_type_t.Half
-problem.mi_dtype = origami.data_type_t.Half
-problem.a_mx_block_size = 0
-problem.b_mx_block_size = 0
-
-# Create candidate configurations
-configs = []
-config = origami.config_t()
-config.mt = origami.dim3_t(256, 256, 64)  # Macro tile dimensions
-config.mi = origami.dim3_t(16, 16, 32)    # Matrix instruction dimensions
-config.occupancy = 4
-configs.append(config)
-
-# Select best configuration
-best_result = origami.select_config(problem, hardware, configs)
-print(f"Best latency: {best_result.latency}")
-print(f"Best config: MT=({best_result.config.mt.m}, {best_result.config.mt.n}, {best_result.config.mt.k})")
-```
+## API example
 
 NN mode, `rank_options_t`, and the model loader are C++ only for now; the Python `rank_configs` takes only the analytical `model` argument.
 
@@ -168,160 +114,6 @@ int main() {
 
 For more information on GPU hardware specifications, check out [ROCm documentation](https://rocm.docs.amd.com/en/latest/reference/gpu-arch-specs.html).
 
-## Build and Install
-
-### Build and Install Origami (Python)
-
-Origami provides Python bindings that allow you to use Origami's functionality directly from Python.
-
-#### Installation
-
-Install directly from the rocm-libraries repository (this could take some time due to the size of the rocm-libraries repo):
-
-```bash
-pip install git+https://github.com/ROCm/rocm-libraries.git#subdirectory=shared/origami/python
-```
-
-To efficiently install directly from the rocm-libraries repository use do the following:
-
-```bash
-TEMP_DIR=$(mktemp -d)
-git clone --no-checkout --filter=blob:none --sparse https://github.com/ROCm/rocm-libraries.git $TEMP_DIR
-git -C $TEMP_DIR sparse-checkout set shared/origami cmake/modules
-git -C $TEMP_DIR checkout develop
-pip install $TEMP_DIR/shared/origami/python -v
-rm -rf $TEMP_DIR
-```
-
-If you have already cloned the repository:
-
-```bash
-cd shared/origami/python
-pip install -e .
-```
-
-The build system uses `pyproject.toml` with scikit-build-core, which integrates with CMake for building the Python bindings.
-
-#### CMake Build (Alternative)
-
-When building with CMake, you'll need to manually install the Python dependencies listed in `shared/origami/python/requirements.txt`:
-
-```bash
-pip install -r shared/origami/python/requirements.txt
-```
-
-Build Python bindings using CMake from the `shared/origami` directory:
-
-```bash
-cd shared/origami
-
-# configure with python bindings and tests enabled 
-cmake -S . -B build/ \
-  -DCMAKE_PREFIX_PATH=/opt/rocm \
-  -DCMAKE_CXX_COMPILER=/opt/rocm/bin/amdclang++ \
-  -DCMAKE_INSTALL_PREFIX=/opt/rocm \
-  -DORIGAMI_ENABLE_PYTHON=ON \
-  -DORIGAMI_BUILD_TESTING=ON
-
-# build 
-cmake --build build/ --parallel
-
-# run tests
-cd build/
-ctest --output-on-failure
-```
-
-### Build and Install Origami (C++)
-
-Build the C++ library from the `shared/origami` directory:
-
-```bash
-cd shared/origami
-
-# configure
-cmake -S . -B build/ \
-  -DCMAKE_PREFIX_PATH=/opt/rocm \
-  -DCMAKE_CXX_COMPILER=/opt/rocm/bin/amdclang++ \
-  -DCMAKE_INSTALL_PREFIX=/opt/rocm
-
-# build
-cmake --build build/ --parallel
-```
-
-After configuring and building, run the following command to install:
-
-```bash
-# install
-cmake --install build/
-```
-
-### CMake Options
-
-| Option | Description | Default |
-|--------|-------------|---------|
-| `ORIGAMI_BUILD_SHARED_LIBS` | Build shared libraries | `ON` |
-| `ORIGAMI_ENABLE_PYTHON` | Enable Python bindings | `OFF` |
-| `ORIGAMI_BUILD_TESTING` | Build the C++ tests (and the Python binding tests when `ORIGAMI_ENABLE_PYTHON=ON`) | `OFF` |
-| `ORIGAMI_ENABLE_NN` | Build NN inference stack (`origami::nn`, TWREC loader, tilewright ranking in `rank_configs`). | `OFF` |
-| `ORIGAMI_ENABLE_FETCH` | Auto-fetch dependencies with FetchContent | `ON` |
-
-
-## Origami Tests
-
-### Build and Run All Tests
-
-Build with both C++ and Python tests enabled:
-
-```bash
-cd shared/origami
-
-cmake -S . -B build/ \
-  -DCMAKE_PREFIX_PATH=/opt/rocm \
-  -DCMAKE_CXX_COMPILER=/opt/rocm/bin/amdclang++ \
-  -DORIGAMI_BUILD_TESTING=ON \
-  -DORIGAMI_ENABLE_PYTHON=ON
-
-cmake --build build/ --parallel
-
-cd build/
-ctest --output-on-failure
-```
-
-> [!NOTE]
-> Python tests are automatically added when `ORIGAMI_BUILD_TESTING=ON` and `ORIGAMI_ENABLE_PYTHON=ON`.
-
-### Running Specific Tests
-
-Run only C++ tests:
-
-```bash
-./build/tests/origami-tests
-```
-
-Run a specific C++ test by name:
-
-```bash
-./build/tests/origami-tests "Origami: select_config_mnk unit test"
-```
-
-Run only Python tests (from `shared/origami/python`):
-
-```bash
-pip install -e .
-python -m pytest tests/ -v
-```
-
-Run Python tests excluding slow tests:
-
-```bash
-python -m pytest tests/ -m "not slow"
-```
-
-Run selector tests (requires torch):
-
-```bash
-python -m pytest tests/test_selector.py -v
-```
 ## Neural Network (NN) Backend
 
 Origami can rank GEMM kernel candidates with an optional **neural-network backend** in addition to the default analytical roofline model. NN inference is wired through `origami::rank_configs` via `rank_options_t`: callers choose **analytical**, **NN-only**, or **NN with analytical fallback**.
@@ -333,6 +125,7 @@ When `ORIGAMI_ENABLE_NN=OFF`, all NN code is compiled out and `rank_configs` alw
 | Backend | `nn_backend_t` | Status | Weights format |
 |---------|----------------|--------|----------------|
 | **tilewright** | `tilewright` | Implemented (TWREC loader + in-tree inference) | TWREC YAML manifest (`.tilewright.yaml`) + int4 sidecar (`.tilewright.wts.yaml`) |
+| **olc** (Origami Learned Correction) | `olc` | Re-rank only (`analytical_rerank`), `ORIGAMI_ENABLE_OLC` | ORIOLC binary (`.orr`) |
 
 **tilewright** is a split-tree, per-cell two-tower MLP recommender. Models are keyed by Tensile logic-library stem (dtype + transpose) and discovered from `origami_nn_index` colocated with the kernel library.
 
@@ -496,6 +289,12 @@ Use `ORIGAMI_INFERENCE_MODE=nn` to require ML ranking (no silent analytical fall
 |----------|-------------|
 | `TENSILE_PREDICTION_LIB=1` | Use `PredictionMatching` rows in `ExactLogicLibrary`, so tuned Equality and Range rows do not pre-empt ranking |
 
+Developer tooling, off unless the variable names a file (read once, at the first re-rank):
+
+| Variable | Description |
+|----------|-------------|
+| `ORIGAMI_OLC_DUMP_FEATURES=<file>` | Training-data capture: every re-rank appends one `F` row per candidate (problem, Origami latency, all feature columns) after a single `H` header row, followed by one `C` row per candidate with what the caller calls it (hipBLASLt: the kernel's library index and name) |
+
 The NN path is reached through the `PredictionMatching` rows, so a shape that matches an Equality or Range row is not ranked by NN unless this variable is set. Shapes that match no such row reach NN without it. `TENSILE_PREDICTION_LIB=1` makes hipBLASLt skip every `EqualityMatching` and `RangeMatching` logic row. Hand-written kernels that only appear in those rows, such as the gfx950 skinny `n == 1` TN kernel, are then never candidates. Set it only for the process under test. Exporting it globally makes tests that expect those kernels, such as `HandwrittenAlgoReuse_smoke`, fail.
 
 ### NN Tests
@@ -543,6 +342,95 @@ Some test failures are expected after a model or feature change, and the fix is 
 | Manifest format: weight dtype, tier sizes (`embed_dim`, `hidden_dim`, `inter_hidden`), or the sidecar layout | Real-weight loads are rejected. The fixture stops loading too if the loader's expected layout changes | Update the loader and the fixture generator together, and regenerate the fixture |
 
 Without weights, the score test and the real-weight tests are skipped, so a retrained model is only checked where the weights are present. Run the `[nn][tilewright]` tests on a machine that has them before you publish new weights.
+
+### Origami Learned Correction (OLC)
+
+`ORIGAMI_ENABLE_OLC` (`ON` by default; no yaml-cpp) builds the `olc` re-rank backend
+(`nn_backend_t::olc`, `backend_id_t::olc_v1`, `inference_mode_t::analytical_rerank`) and the
+`origami::nn` registry and dispatch it uses, with or without `ORIGAMI_ENABLE_NN`. Models are ORIOLC
+binaries (`.orr`).
+
+**olc** (OLC) is a gradient-boosted tree ensemble that predicts each candidate's `log(measured / origami_latency)`. With `inference_mode_t::analytical_rerank`, `rank_configs` ranks analytically and hands the results to the caller's `rerank_source_t::prepare` (its own adjustment of the order, if any); the backend then takes the first `top_n` results the caller accepts (the model's own count, 10 by default), orders them by `origami_latency * exp(yhat)` (the prepared order on ties) and moves them to the front; every other result keeps its prepared order. It never adds a candidate and never ranks by the correction alone. Its 163 features (`features/gemm_olc`, schema c6-5.1: schema c6-5's 159 plus the problem's K modulo 2 and 4 and the kernel's multicast cluster dimensions) are a name mapping of Origami's own intermediates (`compute_gemm_intermediates` in `origami/gemm_intermediates.hpp`, also in the Python bindings), including the Stream-K launch the candidate's context models (`gemm_intermediates_t::launch_terms`), plus the coalesced-load counts the caller supplies per candidate (`nn/olc/types.hpp`: `rerank_source_t`, `kernel_fields_t`). One model serves a dtype class on one arch, shared by the class's logic stems: bf16 (A/B BFloat16), tf32 (A/B/C/D f32 with xf32 math) or fp8 (F8BS: A/B Float8 into Float8 math, C/D BFloat16, no MX blocks).
+
+An OLC model is checked when it loads (`nn/olc/load_validate.hpp`) and refused unless it matches: arch, dtype class and feature-schema hash, and the kernel library by manifest diff (`nn/olc/library_stamp.hpp`): kernels may be removed, and added when their gated structural values (DTL, MFMA, LDS mode, one LDS buffer, MT_K) were seen in training. Every call it declines (problem of another dtype class or outside the training M/N/K/batch ranges, fewer than two candidates, a feature it cannot compute) leaves the prepared order unchanged and reports why to the caller (`rerank_source_t::outcome`). A CU budget (`problem_t::num_cus`) is not a range: the features see it. A model's RNGE section holds exactly M, N, K and batch, each once; a file with any other range (for example `num_cus`) is refused at load.
+
+OLC models live under `shared/origami/data/nn/olc/<arch>/` (`origami_nn_index` tracked, the `origami_olc_<arch>_<dtype>.orr` models, all tracked) with index lines
+
+```
+<logic_stem>  olc  origami_olc_<arch>_<dtype>.orr
+```
+
+An OLC model is loaded for the library it serves, since its checks need that library's manifest:
+
+```cpp
+#include "origami/nn/nn.hpp"
+
+const std::string path =
+    origami::nn::index_weights_path(logic_stem, origami::nn::backend_id_t::olc_v1, library_dir);
+origami::nn::olc::deployment_t target{"gfx950", "bf16", &library_manifest};
+origami::nn::olc::status_t status;
+std::string detail;
+auto handle = origami::nn::load_olc_model(path, target, &status, &detail);
+// handle >= 0 on success; -1 with status / detail saying why the model was refused
+```
+
+#### Shipped OLC models
+
+`data/nn/olc/gfx950/` ships one model per dtype class (`origami_olc_gfx950_{bf16,tf32,fp8}.orr`, 2.3–2.7 MB each). hipBLASLt colocates them next to the gfx950 kernel library and installs them with it; they are used only with `HIPBLASLT_ORIGAMI_OLC=1` (off by default). They were trained on hipBLASLt's default uniform summation order (on), on the general training set plus a workload-like round (3,742 shapes: test-workload shapes with one dimension scaled by 0.7 or 1.4, the other two kept).
+
+Measured on MI350X (gfx950) on the test set (plain shapes), OLC off vs on with the same build, library and card at 256 CUs; speedup is time off / time on, the per-shape geometric mean with a 95% bootstrap interval; slower beyond noise counts shapes more than max(5%, 0.5 µs) slower:
+
+| dtype | shapes | speedup | slower beyond noise | worst shape | strict holdout (shapes): speedup |
+|-------|-------:|---------|--------------------:|------------:|---------------------------------|
+| BF16 | 715 | 1.0314 [1.0255, 1.0376] | 3.2% | 0.84× | (143) 1.0152 [1.0032, 1.0315] |
+| TF32 | 573 | 1.0382 [1.0314, 1.0452] | 3.0% | 0.81× | (137) 1.0253 [1.0133, 1.0381] |
+| FP8 | 713 | 1.0573 [1.0491, 1.0659] | 2.1% | 0.79× | (143) 1.0761 [1.0590, 1.0947] |
+
+No training shape matches a test shape in M, N, K and batch, or comes within 5% of it in all of M, N and K. The workload-like round was derived from about 80% of the test shapes, so on those the table measures this workload rather than unseen shapes. The other ~20%, the strict holdout (whole clusters of test shapes; no training shape within distance 1 in log2(M, N, K, batch)), measures generalization: there the models are as fast as the previous ones (trained without the workload-like round), 1.0018 [0.9953, 1.0085] (BF16), 1.0043 [0.9977, 1.0121] (TF32) and 0.9973 [0.9903, 1.0037] (FP8), against 1.0108, 1.0112 and 1.0081 on the whole test set. The models were trained at 256 CUs; a CU budget (`--sm_count_target`) reaches them through their features.
+
+OLC adds about +117 µs (BF16), +115 µs (TF32) and +145 µs (FP8) to a warm `hipblasLtMatmulAlgoGetHeuristic` call (hipblaslt-bench "Solution selection time", uniform summation order on, the default), and +0.12–0.27 s once, to a process's first call, which loads the model and checks it against the kernel library. That is a few µs more than the previous models in the same session (+6, +8 and +14 µs warm): the trees have 6–10% more leaves. Host-only on one core, the previous models' warm extra was +96 / +86 / +111 µs with uniform summation order on and +63 / +55 / +58 µs with it off.
+
+Most of the difference comes from develop's uniform-summation-order predicate, which OLC evaluates on about 10 candidates per call (stock stops at the first valid one). Its ResolvedStaggerU clause (`uniformSummationOrderLaunchObstacle` in `ContractionSolution.cpp`) recomputes AutoWGM and AutoStaggerU, two Origami predictions, for every candidate, although under uniform summation order `calculateAutoStaggerU()` leaves only mapping 1 or StaggerU 0, so the clause cannot refuse. Fixing that clause in develop will remove most of the extra.
+
+A model reads Origami's values through its features, so a change to the Origami sources matters to it only if it changes those. Nothing is checked against the sources at load: the Origami commit and source hash a model carries (`origami_commit`, `origami_source_hash`) are provenance, reported when the model loads. These checks keep a model, its inputs and its kernel library together:
+
+* `origami-tests "[shipped]"` (`OLC: shipped models load in this build`): every shipped model must be readable and match this build's arch, dtype and feature schema, and the model features on the feature-parity samples (`tests/data/olc/parity_reference_v5*.csv`) must equal, bit for bit, the ones the models were validated with (`tests/data/olc/feature_digests.txt`). A source change that leaves the features alone passes with nothing to do; one that changes them fails, names the changed columns, and the models must be retrained. The bit-for-bit comparison fails on Linux x86-64, where the digests were recorded, and warns elsewhere (another platform's libm may differ in the last bit).
+* The hipBLASLt build, target `origami-olc-library-check-<arch>` (`origami-olc-library-check <library arch directory> <arch>`, on the host, no device): right after the kernel library of an arch with models is built, every model is checked against it. A library change the model was not trained for is reported as a warning, because OLC is off unless `HIPBLASLT_ORIGAMI_OLC=1` and hipBLASLt keeps Origami's order for a model it refuses; configure with `-DHIPBLASLT_OLC_LIBRARY_CHECK_STRICT=ON` (the tool's `--strict`) to fail the build instead, which is the setting to use once OLC is on by default. The library is read in the format the build wrote (`.dat`, `.dat.zlib`, or `.yaml` with `HIPBLASLT_ENABLE_YAML`); a filtered or custom library (`TENSILELITE_LOGIC_FILTER`, `HIPBLASLT_LIBLOGIC_PATH`) is not checked. Two things decide (`origami::nn::olc::check_library`):
+  * the manifest diff hipBLASLt runs at load: an added kernel with a gated structural value the model never saw is `RETRAIN-REQUIRED`;
+  * the coverage of what the model would be given. Over a fixed grid of 64 problem sizes inside the model's training ranges, on every PredictionMatching row whose logic file resolves to the model (its `origami_nn_index` entry, the base model of a variant, or a variant fine-tune), Origami ranks the row's kernels on a nominal device of the arch; the model's candidates are the first `top_n` of distinct names. Training kernels must be at least 95% of those candidates, and at least 95% of Origami's first picks. A training kernel is one whose name and gated structural values are in the model's manifest: ungated values that moved are reported (`present with other ungated values`) and do not count against a library, and neither do removed kernels or kernels that never reach the candidates.
+* `tensilelite-tests` `OrigamiOLCLibrary.ShippedModelsAcceptBuiltLibrary`: every shipped model is loaded against the kernel library the build made, and the library directory's copies must be the shipped files. A model the library refuses is a warning, and a failure with `HIPBLASLT_OLC_LIBRARY_CHECK_STRICT`. It reads `<HIPBLASLT_TENSILE_LIBPATH>/library` (or the installed `lib/hipblaslt/library`, or `HIPBLASLT_ORIGAMI_OLC_TEST_LIBRARY`) and skips where no library of a model's arch is at hand.
+
+The feature extractor itself (`src/nn/features/gemm_olc.cpp`) is also covered on every run by `OLC: features match the training feature builder`, which compares the 159 columns of schema c6-5 with the training pipeline's values on the parity samples (integer-valued columns exactly, the others to a relative 1e-6).
+
+When the features changed, or the kernel library check asks for a retrain, the models must be retrained. Training and export live outside this repository (OrigamiML and its ORIOLC exporter); contact the OLC owners (@ROCm/origami-reviewers; models: @aliry95amd). A retrained model replaces the file here, and the digests are recorded at the same time:
+
+```bash
+ORIGAMI_OLC_RECORD_FEATURE_DIGESTS=$PWD/shared/origami/tests/data/olc/feature_digests.txt \
+    ./build/tests/origami-tests "[shipped]"
+```
+
+| Variable | Description |
+|----------|-------------|
+| `ORIGAMI_NN_DIAG` | Also print a line when an OLC model loads (`arch`, dtype, schema, columns, trees) |
+| `HIPBLASLT_ORIGAMI_OLC=1` | hipBLASLt: load OLC models with the prediction rows that use them and re-rank their candidates (default off) |
+| `TENSILE_PREDICTION_LIB=1` | hipBLASLt: skip the tuned `Equality`/`Range` rows so the `PredictionMatching` row decides (how the re-rank is measured) |
+
+Example: hipblaslt-bench on gfx950, bf16 TN, with the OLC re-rank:
+
+```bash
+export TENSILE_PREDICTION_LIB=1
+export HIPBLASLT_ORIGAMI_OLC=1
+
+hipblaslt-bench -m 3405 -n 4000 -k 5000 -r bf16_r \
+  --transA T --transB N --bias_vector
+```
+
+The models must sit next to the kernel library hipBLASLt loads (its build or install directory, or `HIPBLASLT_TENSILE_LIBPATH` if set); with the variable pointing at a copy of the library without them, every call keeps Origami's order.
+
+hipBLASLt loads a prediction row's OLC model when it deserializes the row (`OrigamiOLC::loadForLogic`: once per model file, against the build and the library directory's prediction-row manifest) and passes `analytical_rerank` with a `rerank_source_t`: the re-rank sees Origami's order as is, and its candidates are the configs that pass the row's predicates, one per kernel name; their kernel fields are the solution's `NumLoadsCoalesced`. The Stream-K launch features come from Origami's own launch model, which matches the launch `ContractionSolution::computeStreamKDecisions` takes with the prediction row's inputs (the kernel's per-element workspace and per-tile-extras capability, the call's CU budget and uniform summation order); hipBLASLt's `TENSILE_STREAMK_*` and persistent-grid overrides, a workspace smaller than a launch's partial tiles need, and the dynamic sub-mode of StreamK=5 under a CU budget are not in that model. FP8 re-ranks plain F8BS calls (Float8 compute input, A/B scales unset or scalar); vector-scaled (A/B or alpha), MX and swizzled calls keep Origami's order. Tuned `Equality`/`Range` rows still take precedence: only the `PredictionMatching` row's candidates are re-ranked. With `HIPBLASLT_LOG_MASK` including info, each call logs `OLC ok ...` or `OLC fallback (<reason>) ...`.
+
+`./build/tests/origami-tests "[nn][olc]"` runs the OLC tests; their models and feature-parity
+samples (bf16, tf32, fp8) are the small fixtures in `tests/data/olc/`; `[shipped]` checks the shipped models in `data/nn/olc/` (see "Shipped OLC models"). Both are installed with the tests (`<bindir>/origami/test-data/`), where an installed `origami-tests` finds them next to itself; a missing data directory fails these tests instead of skipping them.
 
 
 ## Debug Logging

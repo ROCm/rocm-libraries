@@ -246,7 +246,7 @@ typedef struct rocke_gfx950_attention_tiled_3d_build_ctx
     rocke_value_t* softcap_p; /* F32 softcap                                 */
     rocke_value_t* num_seqs_p; /* I32 num_seqs                                */
     rocke_value_t* bt_stride_p; /* I32 block_table_stride                      */
-    rocke_value_t* qq_bias_stride0_p; /* I32 qq_bias_stride_0                        */
+    rocke_value_t* qq_bias_stride0_p; /* I32 qq_bias_stride0                         */
     /* RUNTIME_KERNARG_FIELDS params, in declaration order. */
     rocke_value_t* num_qh_p; /* I32 num_query_heads                          */
     rocke_value_t* num_kv_p; /* I32 num_kv_heads                             */
@@ -381,6 +381,8 @@ typedef struct rocke_gfx950_attention_tiled_3d_build_ctx
     /* ---------- reduce state (lines 1061-1132) ---------- */
     rocke_value_t* base_ml; /* ml_desc_red.offset(q_token,q_head,0)      */
     rocke_value_t* factor_lds; /* smem_alloc_f32([NUM_SEG])                 */
+    bool use_readlane_factor; /* use_scalar_reduce && SEG_PER_LANE == 1     */
+    rocke_value_t* factor_reg; /* per-lane factor VGPR when readlane-factored*/
     rocke_value_t* overall_max; /* wave64_reduce_max(local_max)              */
     rocke_value_t* overall_expsum; /* wave64_reduce_sum(local_den)              */
     rocke_value_t* inv_l; /* safe reciprocal of overall_expsum         */

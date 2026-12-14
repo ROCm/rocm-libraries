@@ -494,11 +494,10 @@ TEST(TestContainer, GetEngineNameRejectsANullNameArgument)
 // graph schema 1.4.0 (it gates ragged tensors, declared alignments and offset multipliers), and
 // so do the nine HIP MLOps engines on the ingestor (their UEDs' sdk_version; their graph matches
 // gate the same fields), and the ASM SDPA engine and the six FlyDSL SDPA forward engines claim
-// 1.6.0, the SDK's newest (their forward matchers also gate cu_seq_len), and the two FlyDSL SDPA
-// backward engines claim 1.4.0 (their UEDs' sdk_version; their matchers reviewed against every field
-// up to it, and a backward graph never carries cu_seq_len). So does the RDNA WMMA prefill engine,
-// whose matcher gates paged K/V, ragged Q / O and their offset multipliers, and every declared
-// alignment. The gfx950 rocKE conv dgrad engine
+// 1.6.0 (their forward matchers also gate cu_seq_len). The two FlyDSL SDPA backward engines
+// declare 1.7.0 in their UEDs for the backward extensions. The RDNA WMMA prefill engine
+// declares 1.4.0; its matcher gates paged K/V, ragged Q / O and their offset multipliers,
+// and every declared alignment. The gfx950 rocKE conv dgrad engine
 // claims 1.3.0: its graph matcher gates alignment (multiples of 16 bytes) and declines ragged
 // tensors. Every other engine stays at or below the 1.2.0 baseline, so ragged, aligned and
 // multiplier graphs never reach it. Opting an engine in is an edit here, reviewed with that
@@ -525,8 +524,8 @@ TEST(TestContainer, PinsEveryEnginesDeclaredGraphSchema)
         {"hipkernel:flydsl_sdpa_cdna", "1.6.0"},
         {"hipkernel:flydsl_sdpa_cdna_dualwave", "1.6.0"},
         {"hipkernel:flydsl_sdpa_cdna_decode", "1.6.0"},
-        {"hipkernel:flydsl_sdpa_bwd_merged", "1.4.0"},
-        {"hipkernel:flydsl_sdpa_bwd_split", "1.4.0"}};
+        {"hipkernel:flydsl_sdpa_bwd_merged", "1.7.0"},
+        {"hipkernel:flydsl_sdpa_bwd_split", "1.7.0"}};
     Container container;
     const auto& manager = container.getEngineManager();
     const auto baseline = providerBaselineGraphSchema();

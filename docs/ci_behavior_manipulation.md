@@ -20,7 +20,7 @@ this page went stale before.
   by TheRock, and is spelled differently from TheRock's own
   `ci:build-native-linux`.
 - Changed projects and the resulting test set are resolved by TheRock's
-  [`configure_external_repo_ci.py`](https://github.com/ROCm/TheRock/blob/main/build_tools/github_actions/configure_external_repo_ci.py)
+  [`configure_multi_arch_ci.py`](https://github.com/ROCm/TheRock/blob/main/build_tools/github_actions/configure_multi_arch_ci.py)
   against this repo's [`repos-config.json`](../.github/repos-config.json).
   Paths listed in [`skip-ci-config.toml`](../.github/skip-ci-config.toml) do
   not trigger a build.

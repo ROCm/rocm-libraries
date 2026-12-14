@@ -376,6 +376,9 @@ HIPDNN_BACKEND_EXPORT void hipdnnPeekLastErrorString_ext(char* message, size_t m
  * @retval HIPDNN_STATUS_SUCCESS                The graph was successfully deserialized and stored in the descriptor.
  * @retval HIPDNN_STATUS_BAD_PARAM_NULL_POINTER  descriptor or serializedGraph is null.
  * @retval HIPDNN_STATUS_BAD_PARAM               graphByteSize is zero.
+ * @retval HIPDNN_STATUS_NOT_SUPPORTED           The graph requires a newer engine plugin API version than
+ *                                               this build supports, or a node has a type that no backend
+ *                                               descriptor implements.
  * @retval HIPDNN_STATUS_ALLOC_FAILED            Memory allocation for the descriptor or graph failed.
  * @retval HIPDNN_STATUS_INTERNAL_ERROR          An internal error occurred during deserialization.
  */
@@ -437,6 +440,8 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t
  *                                                 descriptor.
  * @retval HIPDNN_STATUS_BAD_PARAM_SIZE_INSUFFICIENT  The requestedByteSize is smaller than the
  *                                                     JSON graph size.
+ * @retval HIPDNN_STATUS_NOT_SUPPORTED            The graph contains a non-finite floating-point
+ *                                                 value that JSON cannot represent.
  * @retval HIPDNN_STATUS_INTERNAL_ERROR            An internal error occurred during serialization.
  */
 HIPDNN_BACKEND_EXPORT hipdnnStatus_t
@@ -602,9 +607,24 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnBackendGetSerializedBinaryContents_ex
  * @retval HIPDNN_STATUS_SUCCESS                The graph was successfully deserialized and stored in
  *                                              the descriptor.
  * @retval HIPDNN_STATUS_BAD_PARAM_NULL_POINTER  descriptor or jsonGraph is null.
- * @retval HIPDNN_STATUS_BAD_PARAM               jsonByteSize is zero.
+ * @retval HIPDNN_STATUS_BAD_PARAM               jsonByteSize is zero, the text is not valid JSON, or
+ *                                              the graph data is invalid: a required key is
+ *                                              missing, an enum value is not a known name, or the
+ *                                              version stamp is malformed (a component that is
+ *                                              not an integer in the unsigned 32-bit range, or a
+ *                                              major component of zero).
+ * @retval HIPDNN_STATUS_NOT_SUPPORTED          The version stamp is valid but names an engine
+ *                                              plugin API version newer than this build supports,
+ *                                              or a node has a type that no backend descriptor
+ *                                              implements.
  * @retval HIPDNN_STATUS_ALLOC_FAILED            Memory allocation for the descriptor or graph failed.
  * @retval HIPDNN_STATUS_INTERNAL_ERROR          An internal error occurred during deserialization.
+ *
+ * A JSON graph without a version stamp is read as the baseline 1.0.0. The version rules above
+ * apply to JSON text only: binary graph import compares the stamp against the same newest
+ * supported version and does not keep it. The descriptor derives the stamp again from the graph
+ * whenever it serializes or finalizes the graph, so binary import does not reject a zero major
+ * component.
  */
 HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnBackendCreateAndDeserializeJsonGraph_ext(
     hipdnnBackendDescriptor_t* descriptor, const char* jsonGraph, size_t jsonByteSize);

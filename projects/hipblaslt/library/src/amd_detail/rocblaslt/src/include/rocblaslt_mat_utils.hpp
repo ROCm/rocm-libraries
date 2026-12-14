@@ -633,11 +633,33 @@ inline rocblaslt_status validateMatmulArgs(int64_t                       m,
     }
 
     // sizes must not be negative
-    if(batch_stride_a < 0 || batch_stride_b < 0 || batch_stride_c < 0 || batch_stride_d < 0)
+    if(m < 0 || n < 0 || k < 0 || lda < 0 || ldb < 0 || ldc < 0 || ldd < 0 || batch_stride_a < 0
+       || batch_stride_b < 0 || batch_stride_c < 0 || batch_stride_d < 0)
     {
-#ifndef CODE_COVERAGE
-        std::cerr << "matrix and stride size must be zero or positive" << std::endl;
-#endif
+        log_error(__func__,
+                  "sizes, leading dimensions and batch strides must be zero or positive",
+                  "m",
+                  m,
+                  "n",
+                  n,
+                  "k",
+                  k,
+                  "lda",
+                  lda,
+                  "ldb",
+                  ldb,
+                  "ldc",
+                  ldc,
+                  "ldd",
+                  ldd,
+                  "stride_a",
+                  batch_stride_a,
+                  "stride_b",
+                  batch_stride_b,
+                  "stride_c",
+                  batch_stride_c,
+                  "stride_d",
+                  batch_stride_d);
         return rocblaslt_status_invalid_size;
     }
 

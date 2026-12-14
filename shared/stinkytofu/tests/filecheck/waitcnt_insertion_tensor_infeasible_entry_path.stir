@@ -1,0 +1,102 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+# RUN: %stinkytofu-opt --arch gfx1250 %s --NumWaves=4 --StinkyWaitCntInsertionPass --print-output
+#
+# A PrefetchGlobalRead=2 prologue skips the second tensor load when the loop
+# counter is 1, and the same unchanged test then sends that path to the
+# one-trip exit. Its single in-flight load must not drain the loop top: the
+# loop waits only for the bank it reads (one load stays in flight), while the
+# exit still drains everything. The hex immediate is how rocisa spells it.
+# The other functions are paths that can run and must keep the drain.
+
+# CHECK-LABEL: @one_trip_path_skips_loop
+# CHECK: ^label_loop:
+# CHECK-NEXT: "st.s_wait_tensorcnt"(1)
+# CHECK-NEXT: LDS0 = "st.s_barrier_signal"
+# CHECK: ^label_one:
+# CHECK-NEXT: "st.s_wait_tensorcnt"(0)
+# CHECK-NEXT: LDS0 = "st.s_barrier_signal"
+
+st.func @one_trip_path_skips_loop() {
+^entry:
+  LDS0 = "st.tensor_load_to_lds"(s[0:3], s[4:11]) { mod.memtoken = { tokens = [0] } }
+  SCC0 = "st.s_cmp_eq_u32"(s9, 0x1)
+  "st.s_cbranch_scc1"(label_skip, SCC0) { mod.label = { label = "label_skip", alignment = 1 } }
+  Successors: ^label_skip, ^entry_1
+^entry_1:
+  LDS1 = "st.tensor_load_to_lds"(s[0:3], s[4:11]) { mod.memtoken = { tokens = [1] } }
+  Successors: ^label_skip
+^label_skip:
+  SCC0 = "st.s_cmp_eq_u32"(s9, 0x1)
+  "st.s_cbranch_scc1"(label_one, SCC0) { mod.label = { label = "label_one", alignment = 1 } }
+  Successors: ^label_one, ^label_loop
+^label_loop:
+  LDS0 = "st.s_barrier_signal"(-1, LDS0) { mod.memtoken = { tokens = [0] } }
+  LDS0 = "st.s_barrier_wait"(-1, LDS0) { mod.memtoken = { tokens = [0] } }
+  v[0:3] = "st.ds_load_b128"(v10, LDS0) { mod.memtoken = { tokens = [0] } }
+  LDS0 = "st.s_barrier_signal"(-1, LDS0) { mod.memtoken = { tokens = [0] } }
+  LDS0 = "st.s_barrier_wait"(-1, LDS0) { mod.memtoken = { tokens = [0] } }
+  LDS0 = "st.tensor_load_to_lds"(s[0:3], s[4:11]) { mod.memtoken = { tokens = [0] } }
+  s9, SCC0 = "st.s_sub_u32"(s9, 1)
+  "st.s_cbranch_scc0"(label_loop, SCC0) { mod.label = { label = "label_loop", alignment = 1 } }
+  Successors: ^label_loop, ^label_one
+^label_one:
+  LDS0 = "st.s_barrier_signal"(-1, LDS0) { mod.memtoken = { tokens = [0] } }
+  LDS0 = "st.s_barrier_wait"(-1, LDS0) { mod.memtoken = { tokens = [0] } }
+  v[0:3] = "st.ds_load_b128"(v10, LDS0) { mod.memtoken = { tokens = [0] } }
+}
+
+# label_b is also reached from entry with no load in flight, so load 1's queue
+# stands for that path too and must not keep the s9 == 1 fact of entry_1.
+# CHECK-LABEL: @uncovered_path
+# CHECK: ^label_c:
+# CHECK-NEXT: "st.s_wait_tensorcnt"(0)
+
+st.func @uncovered_path() {
+^entry:
+  SCC0 = "st.s_cmp_eq_u32"(s5, 0)
+  "st.s_cbranch_scc1"(label_b, SCC0) { mod.label = { label = "label_b", alignment = 1 } }
+  Successors: ^label_b, ^entry_1
+^entry_1:
+  LDS0 = "st.tensor_load_to_lds"(s[0:3], s[4:11]) { mod.memtoken = { tokens = [0] } }
+  SCC0 = "st.s_cmp_eq_u32"(s9, 0x1)
+  "st.s_cbranch_scc1"(label_b, SCC0) { mod.label = { label = "label_b", alignment = 1 } }
+  Successors: ^label_b, ^label_end
+^label_b:
+  LDS1 = "st.tensor_load_to_lds"(s[0:3], s[4:11]) { mod.memtoken = { tokens = [1] } }
+  SCC0 = "st.s_cmp_eq_u32"(s9, 0x1)
+  "st.s_cbranch_scc1"(label_end, SCC0) { mod.label = { label = "label_end", alignment = 1 } }
+  Successors: ^label_end, ^label_c
+^label_c:
+  LDS1 = "st.s_barrier_signal"(-1, LDS1) { mod.memtoken = { tokens = [1] } }
+  LDS1 = "st.s_barrier_wait"(-1, LDS1) { mod.memtoken = { tokens = [1] } }
+  v[0:3] = "st.ds_load_b128"(v10, LDS1) { mod.memtoken = { tokens = [1] } }
+  Successors: ^label_end
+^label_end:
+  "st.s_nop"(0)
+}
+
+# The fall-through of "s9 == 1" proves s9 != 1, which says nothing about
+# s9 == 2, so label_c (s9 != 2) can run with load 0 in flight.
+# CHECK-LABEL: @not_equal_keeps_other_value
+# CHECK: ^label_c:
+# CHECK-NEXT: "st.s_wait_tensorcnt"(0)
+
+st.func @not_equal_keeps_other_value() {
+^entry:
+  LDS0 = "st.tensor_load_to_lds"(s[0:3], s[4:11]) { mod.memtoken = { tokens = [0] } }
+  SCC0 = "st.s_cmp_eq_u32"(s9, 0x1)
+  "st.s_cbranch_scc1"(label_end, SCC0) { mod.label = { label = "label_end", alignment = 1 } }
+  Successors: ^label_end, ^entry_1
+^entry_1:
+  SCC0 = "st.s_cmp_eq_u32"(s9, 0x2)
+  "st.s_cbranch_scc1"(label_end, SCC0) { mod.label = { label = "label_end", alignment = 1 } }
+  Successors: ^label_end, ^label_c
+^label_c:
+  LDS0 = "st.s_barrier_signal"(-1, LDS0) { mod.memtoken = { tokens = [0] } }
+  LDS0 = "st.s_barrier_wait"(-1, LDS0) { mod.memtoken = { tokens = [0] } }
+  v[0:3] = "st.ds_load_b128"(v10, LDS0) { mod.memtoken = { tokens = [0] } }
+  Successors: ^label_end
+^label_end:
+  "st.s_nop"(0)
+}
