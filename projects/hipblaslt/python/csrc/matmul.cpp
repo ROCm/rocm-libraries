@@ -20,12 +20,15 @@
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <limits>
 #include <map>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace nb = nanobind;
@@ -41,12 +44,80 @@ namespace
         std::optional<int> heuristic_rank;
     };
 
+    // What a solution is chosen for, besides the sizes: the descriptor's and layouts' settings a
+    // solution is built around. A result can't be reused after one of them changes.
+    struct ProblemType
+    {
+        std::array<int64_t, 13> values{};
+        bool                    operator==(const ProblemType& o) const
+        {
+            return values == o.values;
+        }
+    };
+
     struct HeuristicResult
     {
         Algo   algo;
         size_t workspace_size = 0;
         float  waves_count    = 0.0f;
+        // The problem type heuristic() was asked about.
+        std::optional<ProblemType> problem;
     };
+
+    template <typename T>
+    T desc_attr(const MatmulDesc& d, hipblasLtMatmulDescAttributes_t attr)
+    {
+        T      v{};
+        size_t written = 0;
+        HIPBLASLT_CHECK(hipblasLtMatmulDescGetAttribute(d.raw(), attr, &v, sizeof(v), &written));
+        return v;
+    }
+
+    template <typename T>
+    T layout_attr(const MatrixLayout& l, hipblasLtMatrixLayoutAttribute_t attr)
+    {
+        T      v{};
+        size_t written = 0;
+        HIPBLASLT_CHECK(hipblasLtMatrixLayoutGetAttribute(l.raw(), attr, &v, sizeof(v), &written));
+        return v;
+    }
+
+    const char* const problem_fields[13] = {"TRANSA",
+                                            "TRANSB",
+                                            "EPILOGUE",
+                                            "the compute type",
+                                            "the scale type",
+                                            "A's type",
+                                            "B's type",
+                                            "C's type",
+                                            "D's type",
+                                            "A's order",
+                                            "B's order",
+                                            "C's order",
+                                            "D's order"};
+
+    ProblemType problem_type(const MatmulDesc&   desc,
+                             const MatrixLayout& a,
+                             const MatrixLayout& b,
+                             const MatrixLayout& c,
+                             const MatrixLayout& d)
+    {
+        ProblemType p;
+        p.values = {desc_attr<int32_t>(desc, HIPBLASLT_MATMUL_DESC_TRANSA),
+                    desc_attr<int32_t>(desc, HIPBLASLT_MATMUL_DESC_TRANSB),
+                    desc_attr<int32_t>(desc, HIPBLASLT_MATMUL_DESC_EPILOGUE),
+                    static_cast<int64_t>(desc.compute_type()),
+                    static_cast<int64_t>(desc.scale_type()),
+                    layout_attr<uint32_t>(a, HIPBLASLT_MATRIX_LAYOUT_TYPE),
+                    layout_attr<uint32_t>(b, HIPBLASLT_MATRIX_LAYOUT_TYPE),
+                    layout_attr<uint32_t>(c, HIPBLASLT_MATRIX_LAYOUT_TYPE),
+                    layout_attr<uint32_t>(d, HIPBLASLT_MATRIX_LAYOUT_TYPE),
+                    layout_attr<int32_t>(a, HIPBLASLT_MATRIX_LAYOUT_ORDER),
+                    layout_attr<int32_t>(b, HIPBLASLT_MATRIX_LAYOUT_ORDER),
+                    layout_attr<int32_t>(c, HIPBLASLT_MATRIX_LAYOUT_ORDER),
+                    layout_attr<int32_t>(d, HIPBLASLT_MATRIX_LAYOUT_ORDER)};
+        return p;
+    }
 
     std::vector<HeuristicResult> heuristic(Handle&       handle,
                                            MatmulDesc&   desc,
@@ -73,6 +144,7 @@ namespace
                                                         &returned));
         std::vector<HeuristicResult> out;
         int                          dropped = 0;
+        ProblemType                  problem = problem_type(desc, a, b, c, d);
         for(int i = 0; i < returned; ++i)
         {
             if(raw[i].state != HIPBLAS_STATUS_SUCCESS)
@@ -85,6 +157,7 @@ namespace
             hr.algo.heuristic_rank = static_cast<int>(out.size());
             hr.workspace_size      = raw[i].workspaceSize;
             hr.waves_count         = raw[i].wavesCount;
+            hr.problem             = problem;
             out.push_back(hr);
         }
         if(dropped)
@@ -168,9 +241,12 @@ namespace
         // numbers.Real covers NumPy's floating and integer scalars, but not its bool or complex
         // ones. ml_dtypes' scalars (bfloat16, the fp8 formats) are real but not registered.
         static nb::handle real = nb::object(nb::module_::import_("numbers").attr("Real")).release();
-        PyObject*         o    = value.ptr();
-        bool              index          = PyIndex_Check(o);
-        auto              from_ml_dtypes = [](PyObject* o) {
+        // NumPy 1.x's bool supplies an integer through __index__.
+        static nb::handle np_bool
+            = nb::object(nb::module_::import_("numpy").attr("bool_")).release();
+        PyObject* o              = value.ptr();
+        bool      index          = PyIndex_Check(o);
+        auto      from_ml_dtypes = [](PyObject* o) {
             PyObject* mod
                 = PyObject_GetAttrString(reinterpret_cast<PyObject*>(Py_TYPE(o)), "__module__");
             if(!mod)
@@ -183,7 +259,8 @@ namespace
             Py_DECREF(mod);
             return yes;
         };
-        if(PyBool_Check(o) || !(index || nb::isinstance(value, real) || from_ml_dtypes(o)))
+        if(PyBool_Check(o) || nb::isinstance(value, np_bool)
+           || !(index || nb::isinstance(value, real) || from_ml_dtypes(o)))
             throw nb::type_error((what + " must be a real number").c_str());
         double v;
         if(index)
@@ -204,6 +281,17 @@ namespace
             if(e.matches(PyExc_TypeError))
                 nb::raise_from(e, PyExc_TypeError, "%s must be a real number", what.c_str());
             throw e;
+        }
+        // A type wider than a double (NumPy's longdouble, a Fraction) can hold a finite value
+        // that became an infinity, or a nonzero one that became zero.
+        if((std::isinf(v) || v == 0.0) && !index && !PyFloat_CheckExact(o))
+        {
+            nb::object back = nb::steal(PyFloat_FromDouble(v));
+            int        same = PyObject_RichCompareBool(o, back.ptr(), Py_EQ);
+            if(same < 0)
+                throw nb::python_error();
+            if(!same)
+                throw nb::value_error((what + " doesn't fit in a float64").c_str());
         }
         return v;
     }
@@ -239,15 +327,6 @@ namespace
                                    + " isn't supported yet; use R_32F, R_64F or R_32I")
                                       .c_str());
         }
-    }
-
-    template <typename T>
-    T layout_attr(const MatrixLayout& l, hipblasLtMatrixLayoutAttribute_t attr)
-    {
-        T      v{};
-        size_t written = 0;
-        HIPBLASLT_CHECK(hipblasLtMatrixLayoutGetAttribute(l.raw(), attr, &v, sizeof(v), &written));
-        return v;
     }
 
     // The operand's type must be the layout's, and it must hold every element the layout reaches.
@@ -337,6 +416,65 @@ namespace
                     .c_str());
     }
 
+    // op(A) is m x k, op(B) is k x n, and C and D are m x n, with m and n from D.
+    void check_dimensions(const MatmulDesc&   desc,
+                          const MatrixLayout& la,
+                          const MatrixLayout& lb,
+                          const MatrixLayout& lc,
+                          const MatrixLayout& ld)
+    {
+        auto dims = [](const MatrixLayout& l) {
+            return std::make_pair(layout_attr<uint64_t>(l, HIPBLASLT_MATRIX_LAYOUT_ROWS),
+                                  layout_attr<uint64_t>(l, HIPBLASLT_MATRIX_LAYOUT_COLS));
+        };
+        auto op = [](std::pair<uint64_t, uint64_t> rc, int32_t trans) {
+            return trans == HIPBLAS_OP_N ? rc : std::make_pair(rc.second, rc.first);
+        };
+        auto text = [](std::pair<uint64_t, uint64_t> rc) {
+            return std::to_string(rc.first) + "x" + std::to_string(rc.second);
+        };
+        auto [m, n] = dims(ld);
+        auto     a  = op(dims(la), desc_attr<int32_t>(desc, HIPBLASLT_MATMUL_DESC_TRANSA));
+        auto     b  = op(dims(lb), desc_attr<int32_t>(desc, HIPBLASLT_MATMUL_DESC_TRANSB));
+        auto     c  = dims(lc);
+        uint64_t k  = a.second;
+        if(a.first != m)
+            throw nb::value_error(
+                ("matmul: op(A) is " + text(a) + ", but D has " + std::to_string(m) + " rows")
+                    .c_str());
+        if(b != std::make_pair(k, n))
+            throw nb::value_error(
+                ("matmul: op(B) is " + text(b) + ", but op(A) and D make it " + text({k, n}))
+                    .c_str());
+        if(c != std::make_pair(m, n))
+            throw nb::value_error(
+                ("matmul: C is " + text(c) + ", but D is " + text({m, n})).c_str());
+    }
+
+    // C and D can be one buffer, but only with one layout: otherwise a batch can overwrite C
+    // that another batch still reads.
+    void check_in_place(const DeviceArray&  c,
+                        const MatrixLayout& lc,
+                        const DeviceArray&  d,
+                        const MatrixLayout& ld)
+    {
+        // Each DeviceArray owns its own memory, so only the same array can share it.
+        if(&c != &d)
+            return;
+        auto key = [](const MatrixLayout& l) {
+            return std::make_tuple(
+                layout_attr<uint64_t>(l, HIPBLASLT_MATRIX_LAYOUT_ROWS),
+                layout_attr<uint64_t>(l, HIPBLASLT_MATRIX_LAYOUT_COLS),
+                layout_attr<int64_t>(l, HIPBLASLT_MATRIX_LAYOUT_LD),
+                layout_attr<int32_t>(l, HIPBLASLT_MATRIX_LAYOUT_ORDER),
+                layout_attr<int32_t>(l, HIPBLASLT_MATRIX_LAYOUT_BATCH_COUNT),
+                layout_attr<int64_t>(l, HIPBLASLT_MATRIX_LAYOUT_STRIDED_BATCH_OFFSET));
+        };
+        if(key(lc) != key(ld))
+            throw nb::value_error(
+                "matmul: C and D are the same buffer, so their layouts must match");
+    }
+
     void matmul(Handle&                handle,
                 MatmulDesc&            desc,
                 nb::handle             alpha,
@@ -368,6 +506,19 @@ namespace
         check_operand(b, lb, "B");
         check_operand(c, lc, "C");
         check_operand(d, ld, "D", true);
+        check_dimensions(desc, la, lb, lc, ld);
+        check_in_place(c, lc, d, ld);
+        if(result.problem)
+        {
+            ProblemType now = problem_type(desc, la, lb, lc, ld);
+            for(size_t i = 0; i < now.values.size(); ++i)
+                if(now.values[i] != result.problem->values[i])
+                    throw nb::value_error(
+                        (std::string("matmul: this result is from heuristic() for a different "
+                                     "problem: ")
+                         + problem_fields[i] + " has changed since; ask heuristic() again")
+                            .c_str());
+        }
 
         size_t have = workspace ? workspace->nbytes() : 0;
         if(have < result.workspace_size)
@@ -376,6 +527,17 @@ namespace
                                    + (workspace ? "the one given has " + std::to_string(have)
                                                 : std::string("none was given")))
                                       .c_str());
+        // Hold every buffer against free() from another thread until the GEMM is done, taking the
+        // locks in address order so two calls sharing buffers can't deadlock.
+        std::vector<const DeviceArray*> arrays{&a, &b, &c, &d};
+        if(workspace)
+            arrays.push_back(workspace);
+        std::sort(arrays.begin(), arrays.end());
+        arrays.erase(std::unique(arrays.begin(), arrays.end()), arrays.end());
+        nb::gil_scoped_release                    release;
+        std::vector<std::unique_lock<std::mutex>> held;
+        for(const DeviceArray* arr : arrays)
+            held.push_back(arr->hold());
         void* ws = workspace && have ? workspace->raw() : nullptr;
 
         auto stream = reinterpret_cast<hipStream_t>(stream_ptr);

@@ -615,12 +615,13 @@ def test_row_order_operands_compute_correctly(handle, row):
 
 def test_matmul_runs_on_the_given_stream_and_waits_for_it(handle):
     # A stream that's capturing refuses hipStreamSynchronize, so matmul() raises that error only
-    # if it both ran on that stream and synchronized it. Ignoring the stream, or not
-    # synchronizing, returns normally.
+    # if it synchronized that stream. And a GEMM queued on a capturing stream is recorded, not
+    # run, so D keeps its old contents only if the GEMM went to that stream too.
     import ctypes
 
     hip = ctypes.CDLL(hipblaslt.library.hip_runtime)
     p = Problem(np.float32, 16, 16, 16)
+    p.dd = hipblaslt.from_numpy(np.full((16, 16), 7, np.float32))
     r = p.heuristic(handle)[0]
     n = r.workspace_size
     ws = c.DeviceArray.empty([n], c.DataType.R_8I) if n else None
@@ -642,6 +643,8 @@ def test_matmul_runs_on_the_given_stream_and_waits_for_it(handle):
                 hip.hipGraphDestroy(graph)
             hip.hipStreamDestroy(stream)
         hip.hipGetLastError()
+    assert hip.hipDeviceSynchronize() == 0
+    assert (p.dd.to_numpy() == 7).all(), "the GEMM ran outside the capturing stream"
 
 
 def _batched(handle, m, n, k, batch, d_ld=None, d_stride=None, c_stride=None, beta=0.0):
@@ -746,3 +749,80 @@ def test_an_error_converting_alpha_comes_through_as_itself(handle):
     p = Problem(np.float32, 8, 8, 8)
     with pytest.raises(RuntimeError, match="no float for you"):
         p.run(handle, p.heuristic(handle)[0], alpha=Broken(1, 2))
+
+
+@pytest.mark.parametrize(
+    "operand, layout, match",
+    [
+        ("lb", (32, 1, 32), r"op\(B\) is 32x1, but op\(A\) and D make it 32x64"),
+        ("la", (8, 32, 8), r"op\(A\) is 8x32, but D has 16 rows"),
+        ("lc", (16, 8, 16), r"C is 16x8, but D is 16x64"),
+    ],
+)
+def test_operands_must_agree_with_the_problem(handle, operand, layout, match):
+    # Each buffer is big enough for its own layout, so only the cross-check catches a B whose
+    # layout says 1 column while the GEMM reads 64.
+    p = Problem(np.float32, 16, 64, 32)
+    r = p.heuristic(handle)[0]
+    setattr(p, operand, c.MatrixLayout(p.t, *layout))
+    _refused(handle, p, r, match)
+
+
+def test_a_result_for_another_problem_type_is_refused(handle):
+    # A solution is built for its transposes: run with TRANSB changed, it would still compute
+    # A @ B.
+    p = Problem(np.float32, 16, 16, 16)
+    r = p.heuristic(handle)[0]
+    p.desc.set_attribute(c.MatmulDescAttr.TRANSB, c.Operation.T)
+    _refused(handle, p, r, "TRANSB has changed since")
+
+
+def test_c_and_d_sharing_a_buffer_need_one_layout(handle):
+    # One C broadcast to two batches, written over by D's second batch while the first still
+    # reads it.
+    p = Problem(np.float32, 8, 8, 8)
+    r = p.heuristic(handle)[0]
+    for layout, stride in ((p.la, 0), (p.lb, 0), (p.lc, 0), (p.ld, 64)):
+        layout.set_attribute(c.MatrixLayoutAttr.BATCH_COUNT, 2)
+        layout.set_attribute(c.MatrixLayoutAttr.STRIDED_BATCH_OFFSET, stride)
+    p.dd = c.DeviceArray.empty([128], p.t)
+    with pytest.raises(ValueError, match="C and D are the same buffer"):
+        c.matmul(
+            handle, p.desc, 1.0, p.da, p.la, p.db, p.lb, 1.0, p.dd, p.lc,
+            p.dd, p.ld, r, None,
+        )  # fmt: skip
+
+
+_WIDE_FLOAT = np.finfo(np.longdouble).max > np.finfo(np.float64).max
+
+
+@pytest.mark.parametrize(
+    "alpha",
+    [
+        pytest.param(
+            "longdouble-1e400",
+            marks=pytest.mark.skipif(
+                not _WIDE_FLOAT, reason="longdouble is a double here"
+            ),
+        ),
+        pytest.param(
+            "longdouble-1e-400",
+            marks=pytest.mark.skipif(
+                not _WIDE_FLOAT, reason="longdouble is a double here"
+            ),
+        ),
+        "fraction-1e-400",
+    ],
+)
+def test_an_alpha_wider_than_a_double_must_fit_one(handle, alpha):
+    # Converting first would turn a finite value into an infinity, or a nonzero one into zero.
+    import fractions
+
+    value = {
+        "longdouble-1e400": lambda: np.longdouble("1e400"),
+        "longdouble-1e-400": lambda: np.longdouble("1e-400"),
+        "fraction-1e-400": lambda: fractions.Fraction(1, 10**400),
+    }[alpha]()
+    p = Problem(np.float64, 8, 8, 8)
+    with pytest.raises(ValueError, match="alpha doesn't fit in a float64"):
+        p.run(handle, p.heuristic(handle)[0], alpha=value)
