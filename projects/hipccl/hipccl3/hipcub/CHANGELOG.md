@@ -35,6 +35,17 @@ Full documentation for hipCUB is available at [https://rocm.docs.amd.com/project
 * Removed the deprecated `hipcub::AliasTemporaries`.
 * Deprecated `hipcub::MergePathSearch`.
 
+### Changed
+
+* CMake dependency fetching now goes through the shared `primlibs` modules.
+* `ROCPRIM_FETCH_METHOD` accepts only `PACKAGE` (default) and `MONOREPO`. An unmet `PACKAGE` search fails with a hint instead of downloading the monorepo.
+* Tests fetch Google Test v1.17.0. The bundled rocm-cmake fallback tag is rocm-7.2.4. These only affect building from source.
+* Building from source now requires CMake 3.25 or later. Consuming the installed package is unaffected.
+
+### Removed
+
+* The `DOWNLOAD` value of `ROCPRIM_FETCH_METHOD`. Use `MONOREPO` instead. It adds missing directories to an existing sparse checkout.
+
 ### Resolved issues
 
 * Fixed `BUILD_OFFLOAD_COMPRESS` having no effect when `USE_HIPCXX` is `OFF`. Device code is compiled as `CXX` in that case, but `--offload-compress` was only passed to `HIP` sources, so the tests, benchmarks, and examples contained uncompressed device code.

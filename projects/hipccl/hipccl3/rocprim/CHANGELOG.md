@@ -16,6 +16,12 @@ Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projec
 ### Changed
 
 * Temporary storage size now includes padding so its pointers are aligned.
+* Dependencies now go through the shared `primlibs` modules. Tests fetch Google Test v1.17.0 and the bundled rocm-cmake fallback tag becomes rocm-7.2.4 (minimum 0.11.0). An optional rocRAND (`WITH_ROCRAND`) is fetched via FetchContent instead of ExternalProject.
+* Building from source now requires CMake 3.25 or later. Consuming the installed header-only library is unaffected.
+
+### Removed
+
+* The bundled `DownloadProject.cmake` helper and its ExternalProject-based rocRAND download.
 
 ### Optimizations
 
