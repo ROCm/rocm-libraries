@@ -22,6 +22,7 @@ nanobind_add_module(
     hostnumerics-python
     NB_STATIC
     src/bindings.cpp
+    src/block_dequantization_bindings.cpp
     src/core_bindings.cpp
     src/index_range_bindings.cpp
     src/permutation_bindings.cpp
