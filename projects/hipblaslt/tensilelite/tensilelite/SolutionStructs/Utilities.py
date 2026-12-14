@@ -92,6 +92,20 @@ def reject(state: dict, printSolutionRejectionReason: bool = True, *args) -> boo
     state["Valid"] = False
     return True
 
+
+def note(printSolutionRejectionReason: bool = True, *args) -> None:
+  """
+  Print a note on a solution that stays valid, the way reject prints its reason: a path the solution falls back to.
+
+  Args:
+      printSolutionRejectionReason: If True, print the note.
+      *args: The note to print.
+  """
+  if printSolutionRejectionReason:
+    sys.stdout.write("\nnote: ")
+    for a in args:
+      print(a)
+
 # print a labled variable
 def pvar(state, field):
   return field + "=" + str(state[field])
