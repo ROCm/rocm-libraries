@@ -1,0 +1,39 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+BenchmarkProblems:
+  - - OperationType: GEMM
+      DataType: B
+      DestDataType: B
+      ComputeDataType: S
+      HighPrecisionAccumulate: True
+      UseBeta: True
+      Batched: True
+      TransposeA: False
+      TransposeB: False
+    - ForkParameters:
+        - MatrixInstruction: [[16, 16, 32, 1, 1, 8, 8, 2, 2]]
+        - WorkGroup: [[32, 8, 1]]
+        - DepthU: [64]
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - ScheduleIterAlg: [3]
+        - DirectToLds: [1]
+        - TransposeLDS: [1]
+        - LdsPadA: [0]
+        - LdsPadB: [16]
+        - LdsBlockSizePerPadA: [1024]
+        - LdsBlockSizePerPadB: [1024]
+        - GlobalReadVectorWidthA: [8]
+        - GlobalReadVectorWidthB: [8]
+        - LocalReadVectorWidth: [8]
+        - VectorWidthA: [8]
+        - VectorWidthB: [8]
+        - SourceSwap: [True]
+        - ClusterLocalRead: [1]
+        - ExpandPointerSwap: [False]
+        - StreamK: [3]
+        - StaggerU: [0]
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+            - Exact: [256, 256, 1, 512]
