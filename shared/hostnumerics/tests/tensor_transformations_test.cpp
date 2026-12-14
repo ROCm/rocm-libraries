@@ -8,6 +8,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <utility>
@@ -107,6 +109,25 @@ TEST(TensorCore, SelectChecksBoundsAndPreservesEmptyOffsets) {
     EXPECT_EQ(scalar.shape(), Shape{});
     EXPECT_EQ(scalar.item<float>(truncateAndWrap), 7.0f);
     EXPECT_THROW(scalar.select(0, 0), std::runtime_error);
+}
+
+TEST(TensorCore, SelectedPermutedViewKeepsExternalStorageAlive) {
+    using namespace roc::hostnumerics;
+    auto owner = std::make_shared<std::array<int32_t, 6>>(std::array<int32_t, 6>{0, 1, 2, 3, 4, 5});
+    const std::weak_ptr<void> lifetime = owner;
+    std::optional<Tensor> column;
+    {
+        const Tensor source = Tensor::shareExternalMutableBackingStorage(
+            ScalarType::Int32, Layout::contiguousLastDimensionFastest(Shape{2, 3}), owner,
+            std::as_writable_bytes(std::span(*owner)));
+        owner.reset();
+        column = source.permute(Permutation{1, 0}).select(0, 2);
+    }
+    ASSERT_FALSE(lifetime.expired());
+    EXPECT_EQ(column->loadAs<int>({0}, truncateAndWrap), 2);
+    EXPECT_EQ(column->loadAs<int>({1}, truncateAndWrap), 5);
+    column.reset();
+    EXPECT_TRUE(lifetime.expired());
 }
 
 TEST(TensorCore, ReshapeSharesPackedSubspanWithSingletonAxis) {
