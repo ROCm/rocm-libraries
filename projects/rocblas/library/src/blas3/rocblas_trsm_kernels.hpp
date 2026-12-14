@@ -2441,7 +2441,7 @@ rocblas_trsm_small_64_right_device(rocblas_fill      uplo,
  * Uses the substitution method to solve a small problem XA = B.
  */
 template <const int NB, const int STEP_SIZE, bool LOWER, typename T>
-__device__ __attribute__((noinline)) void rocblas_trsm_small_left_device_calc(rocblas_operation transA,
+__device__ void rocblas_trsm_small_left_device_calc(rocblas_operation transA,
                                                     rocblas_diagonal  diag,
                                                     int               m,
                                                     int               n,
@@ -2661,7 +2661,7 @@ rocblas_trsm_small_left_device(rocblas_fill      uplo,
 }
 
 template <const int NB, const int STEP_SIZE, bool LOWER, typename T>
-__device__ __attribute__((noinline)) void rocblas_trsm_small_left_device_sharedB_calc(rocblas_operation transA,
+__device__ void rocblas_trsm_small_left_device_sharedB_calc(rocblas_operation transA,
                                                             rocblas_diagonal  diag,
                                                             int               m,
                                                             int               n,
