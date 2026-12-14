@@ -234,6 +234,28 @@ def test_config_sections_generator_paths(monkeypatch) -> None:
         gen_bad._build_ductile(e.fork_params, e.sizes, "x", False, False)
 
 
+@pytest.mark.parametrize("arch", ["gfx950", "gfx1250"])
+@pytest.mark.parametrize("n_groups", [1, 2])
+@pytest.mark.parametrize("auto_pop_size", [None, True, False])
+def test_ductile_section_emits_auto_pop_size_only_when_disabled(arch, n_groups, auto_pop_size) -> None:
+    cfg = _section_cfg(backend="ductile", search_space="generic")
+    cfg["ARCH"] = arch
+    if auto_pop_size is not None:
+        cfg["AUTO_POP_SIZE"] = auto_pop_size
+    groups = [
+        {"MatrixInstruction": _fp("MatrixInstruction", [i], metadata={"MT": (64 * i, 64), "wave": (2, 2), "GSU": i, "LSU": 1})}
+        for i in range(1, n_groups + 1)
+    ]
+    e = _mk_entry((32, 32, 1, 32), {"Groups": _fp("Groups", [groups])})
+    conf = csg.ConfigSectionGenerator(cfg).build_config(e, backend="ductile", config_name="x")["Backend"]["Config"]
+    if auto_pop_size is False:
+        assert conf["auto_pop_size"] is False
+    else:
+        assert "auto_pop_size" not in conf
+    assert "n_gen" not in conf
+    assert ("weights" in conf) == (n_groups > 1)
+
+
 @pytest.mark.parametrize(
     "arch", ["gfx950", "gfx1250-strict", "gfx1250-strict_96cu", "gfx1250-strict_192cu", "gfx942_80cu"]
 )
