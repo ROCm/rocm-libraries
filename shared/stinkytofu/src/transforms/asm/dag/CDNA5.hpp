@@ -922,6 +922,7 @@ class CDNA5ReadyQueue : public ReadyQueue {
     void advanceTime(int cycles, TimeKind kind);
     void modelInstIssue(const StinkyInstruction& inst);
     int trailingValuStall(const StinkyInstruction& inst, int waitBefore) const;
+    int issueWait(DAGNode* node) const;
     void modelMatrixIssue(const StinkyInstruction& inst);
     void stampDataReady(const StinkyInstruction& inst, int extraDelay = 0);
     void touchOperands(const StinkyInstruction& inst);
@@ -1339,6 +1340,13 @@ int CDNA5ReadyQueue::trailingValuStall(const StinkyInstruction& inst, int waitBe
     return timeline.valuAdvanceCycles(vnops) - vnops;
 }
 
+// Cycles before \p node issues without a stall: its source data, then the co-issue slot its
+// trailing v_nops need (trailingValuStall).
+int CDNA5ReadyQueue::issueWait(DAGNode* node) const {
+    const int srcWait = getMaxSrcDataWait(node);
+    return srcWait + trailingValuStall(*node->inst, srcWait);
+}
+
 // WMMA window update: wait until the hardware queue has room, append its
 // co-issue window, then advance by its issue cycles and stamp dest data-ready.
 void CDNA5ReadyQueue::modelMatrixIssue(const StinkyInstruction& inst) {
@@ -1408,7 +1416,9 @@ DAGNode* CDNA5ReadyQueue::popNonWmma(DAGNode* node, int pickKind) {
     }
     // Only VALU-pipe ops fill a coexec slot: a VALU, or a tensor op's trailing v_nops.
     if (pickKind == kValu) nonWmmaFillsSinceActiveWmma_++;
-    nonWmmaFillsSinceActiveWmma_ += trailingVNops(*node->inst, getPassContext());
+    const int vnops = trailingVNops(*node->inst, getPassContext());
+    nonWmmaFillsSinceActiveWmma_ += vnops;
+    fillsThisWindow_ += vnops;  // and take a slot of this window
     if (pickKind == kOther || pickKind == kValu) {
         fillsThisWindow_++;  // a prefetch issued from otherQueue (no lead) still takes a slot
         if (!isGlobalPrefetch(*node->inst)) fillersIssuedThisRegion_++;  // as regionFillerCount
@@ -1630,8 +1640,7 @@ DAGNode* CDNA5ReadyQueue::pickFreeBest(const ReadySetByDAGid& queue, int* outWai
         if (heldBackForLead(n) || needsWaitAlu(n, need) || prefetchHeldForLead(n) ||
             unplacedMemWaitsOut(n))
             continue;
-        const int srcWait = getMaxSrcDataWait(n);
-        const int wait = srcWait + trailingValuStall(*n->inst, srcWait);
+        const int wait = issueWait(n);
         // Tolerate a wait only if it fits the WMMA latency shadow and the dest does
         // not clobber a live WMMA src, or if the node finishes issuing before the
         // first WMMA's own source stall ends (then the stall is free).
@@ -1888,7 +1897,7 @@ bool CDNA5ReadyQueue::findOldestFallbackNonWmma(DAGNode* pickedDS, DAGNode** out
 
     auto consider = [&](DAGNode* cand, int candKind) {
         if (cand == nullptr) return;
-        const int wait = getMaxSrcDataWait(cand);
+        const int wait = issueWait(cand);
         if (considerBest(cand, std::make_tuple(wait, (int)cand->id), best, bestKey))
             kind = candKind;
     };
