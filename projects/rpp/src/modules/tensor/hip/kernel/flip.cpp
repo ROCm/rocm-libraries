@@ -24,14 +24,13 @@ SOFTWARE.
 
 #include "hip_tensor_executors.hpp"
 
-// The last block of a mirrored row is copied pixel by pixel, since an 8-pixel load would start left
-// of the ROI.
+// The last, partial block of a row is copied pixel by pixel, so it neither reads left of the ROI
+// (mirrored rows) nor writes past the ROI's right edge.
 template <typename T>
-__device__ void flip_mirror_tail_hip_copy(T* srcPtr, uint srcIdx, uint srcPixelStride,
-                                          uint srcChannelStride, T* dstPtr, uint dstIdx,
-                                          uint dstPixelStride, uint dstChannelStride, int channels,
-                                          int pixels) {
-    for (int i = 0; i < pixels; i++, srcIdx -= srcPixelStride, dstIdx += dstPixelStride)
+__device__ void flip_tail_hip_copy(T* srcPtr, uint srcIdx, int srcPixelStep, uint srcChannelStride,
+                                   T* dstPtr, uint dstIdx, uint dstPixelStride,
+                                   uint dstChannelStride, int channels, int pixels) {
+    for (int i = 0; i < pixels; i++, srcIdx += srcPixelStep, dstIdx += dstPixelStride)
         for (int c = 0; c < channels; c++)
             dstPtr[dstIdx + c * dstChannelStride] = srcPtr[srcIdx + c * srcChannelStride];
 }
@@ -58,10 +57,11 @@ __global__ void flip_pkd_hip_tensor(T* srcPtr, uint2 srcStridesNH, T* dstPtr, ui
 
     RpptRoiLtrb roi = roiTensorPtrSrc[id_z].ltrbROI;
     int roiWidth = roi.rb.x - roi.lt.x + 1;
-    if (horizontalFlag && (id_x + 8 > roiWidth)) {
+    if (id_x + 8 > roiWidth) {
         srcIdx += ((verticalFlag ? roi.rb.y - id_y : roi.lt.y + id_y) * srcStridesNH.y) +
-                  (roi.rb.x - id_x) * 3;
-        flip_mirror_tail_hip_copy(srcPtr, srcIdx, 3, 1, dstPtr, dstIdx, 3, 1, 3, roiWidth - id_x);
+                  (horizontalFlag ? roi.rb.x - id_x : roi.lt.x + id_x) * 3;
+        flip_tail_hip_copy(srcPtr, srcIdx, horizontalFlag ? -3 : 3, 1, dstPtr, dstIdx, 3, 1, 3,
+                           roiWidth - id_x);
         return;
     }
 
@@ -108,11 +108,11 @@ __global__ void flip_pln_hip_tensor(T* srcPtr, uint3 srcStridesNCH, T* dstPtr, u
 
     RpptRoiLtrb roi = roiTensorPtrSrc[id_z].ltrbROI;
     int roiWidth = roi.rb.x - roi.lt.x + 1;
-    if (horizontalFlag && (id_x + 8 > roiWidth)) {
+    if (id_x + 8 > roiWidth) {
         srcIdx += ((verticalFlag ? roi.rb.y - id_y : roi.lt.y + id_y) * srcStridesNCH.z) +
-                  (roi.rb.x - id_x);
-        flip_mirror_tail_hip_copy(srcPtr, srcIdx, 1, srcStridesNCH.y, dstPtr, dstIdx, 1,
-                                  dstStridesNCH.y, channelsDst, roiWidth - id_x);
+                  (horizontalFlag ? roi.rb.x - id_x : roi.lt.x + id_x);
+        flip_tail_hip_copy(srcPtr, srcIdx, horizontalFlag ? -1 : 1, srcStridesNCH.y, dstPtr, dstIdx,
+                           1, dstStridesNCH.y, channelsDst, roiWidth - id_x);
         return;
     }
 
@@ -192,11 +192,11 @@ __global__ void flip_pkd3_pln3_hip_tensor(T* srcPtr, uint2 srcStridesNH, T* dstP
 
     RpptRoiLtrb roi = roiTensorPtrSrc[id_z].ltrbROI;
     int roiWidth = roi.rb.x - roi.lt.x + 1;
-    if (horizontalFlag && (id_x + 8 > roiWidth)) {
+    if (id_x + 8 > roiWidth) {
         srcIdx += ((verticalFlag ? roi.rb.y - id_y : roi.lt.y + id_y) * srcStridesNH.y) +
-                  (roi.rb.x - id_x) * 3;
-        flip_mirror_tail_hip_copy(srcPtr, srcIdx, 3, 1, dstPtr, dstIdx, 1, dstStridesNCH.y, 3,
-                                  roiWidth - id_x);
+                  (horizontalFlag ? roi.rb.x - id_x : roi.lt.x + id_x) * 3;
+        flip_tail_hip_copy(srcPtr, srcIdx, horizontalFlag ? -3 : 3, 1, dstPtr, dstIdx, 1,
+                           dstStridesNCH.y, 3, roiWidth - id_x);
         return;
     }
 
@@ -245,11 +245,11 @@ __global__ void flip_pln3_pkd3_hip_tensor(T* srcPtr, uint3 srcStridesNCH, T* dst
 
     RpptRoiLtrb roi = roiTensorPtrSrc[id_z].ltrbROI;
     int roiWidth = roi.rb.x - roi.lt.x + 1;
-    if (horizontalFlag && (id_x + 8 > roiWidth)) {
+    if (id_x + 8 > roiWidth) {
         srcIdx += ((verticalFlag ? roi.rb.y - id_y : roi.lt.y + id_y) * srcStridesNCH.z) +
-                  (roi.rb.x - id_x);
-        flip_mirror_tail_hip_copy(srcPtr, srcIdx, 1, srcStridesNCH.y, dstPtr, dstIdx, 3, 1, 3,
-                                  roiWidth - id_x);
+                  (horizontalFlag ? roi.rb.x - id_x : roi.lt.x + id_x);
+        flip_tail_hip_copy(srcPtr, srcIdx, horizontalFlag ? -1 : 1, srcStridesNCH.y, dstPtr, dstIdx,
+                           3, 1, 3, roiWidth - id_x);
         return;
     }
 
