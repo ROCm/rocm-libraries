@@ -141,7 +141,6 @@
         "rocke_library_mla_pytest",
         "rocke_native_golden_ll",
         "rocke_optimization_barrier_hip_pair",
-        "rocke_pytest_instances_dispatch",
         "rocke_pytest_runtime_tools",
         "rocke_reference_common_pytest"
       ],
@@ -173,11 +172,12 @@
         "rocke_batchnorm2d_spec_guards",
         "rocke_welford_wave_prologue_geometry"
       ],
-      "Linux gfx94X TheRock Multi-Arch CI run 48584372560 at 403b86f91b1, 2026-12-10: all four standard hipkernelprovider shards": [
-        "rocke_library_conv_pytest"
-      ],
       "Linux gfx94X TheRock Multi-Arch CI run 48841592507 at 2aa672cf0cb, 2026-12-11: all four standard hipkernelprovider shards, with the entry's --durations report": [
         "rocke_library_conv_fwd_aot_packaging_pytest"
+      ],
+      "PR #16927 run 49176300465 (head 8a8c358c22c), Linux gfx94X-dcgpu hipkernelprovider shards 1-4, 2026-12-13": [
+        "rocke_library_conv_pytest",
+        "rocke_pytest_instances_dispatch"
       ]
     },
     "seconds": {
@@ -258,7 +258,7 @@
       "rocke_library_attention_strided_gpu_pytest": 20.04,
       "rocke_library_conv_fwd_aot_packaging_pytest": 140.51,
       "rocke_library_conv_ir_pytest": 19.77,
-      "rocke_library_conv_pytest": 157.11,
+      "rocke_library_conv_pytest": 143.1,
       "rocke_library_conv_tf32_lowering_pytest": 21.83,
       "rocke_library_conv_tf32_pytest": 35.13,
       "rocke_library_dsa_pytest": 3.0,
@@ -292,7 +292,7 @@
       "rocke_portable_ir_dom_decoders": 0.0,
       "rocke_portable_ir_recipe_vm_replay": 0.01,
       "rocke_pytest_core": 51.59,
-      "rocke_pytest_instances_dispatch": 25.34,
+      "rocke_pytest_instances_dispatch": 60.66,
       "rocke_pytest_other": 49.92,
       "rocke_pytest_runtime_tools": 16.82,
       "rocke_python_import_smoke": 0.67,
@@ -906,7 +906,6 @@
       "rocke_library_attention_strided_gpu_pytest": 59,
       "rocke_library_conv_fwd_aot_packaging_pytest": 114,
       "rocke_library_conv_ir_pytest": 390,
-      "rocke_library_conv_pytest": 2129,
       "rocke_library_conv_tf32_lowering_pytest": 12,
       "rocke_library_conv_tf32_pytest": 258,
       "rocke_library_dsa_pytest": 49,
@@ -922,7 +921,6 @@
       "rocke_oracle_free_pytest": 4,
       "rocke_platform_gpu_pytest": 977,
       "rocke_pytest_core": 13402,
-      "rocke_pytest_instances_dispatch": 880,
       "rocke_pytest_other": 1779,
       "rocke_pytest_runtime_tools": 1155,
       "rocke_reference_common_pytest": 483,
