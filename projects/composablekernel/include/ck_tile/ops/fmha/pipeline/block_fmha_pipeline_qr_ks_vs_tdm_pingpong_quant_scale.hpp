@@ -4,7 +4,6 @@
 #pragma once
 
 #include "ck_tile/core.hpp"
-#include "ck_tile/core/utility/optimization_barrier.hpp"
 #include "ck_tile/ops/fmha/block/block_attention_quant_scale_enum.hpp"
 #include "ck_tile/ops/fmha/pipeline/block_fmha_pipeline_qr_ks_vs_tdm_common.hpp"
 
@@ -373,9 +372,9 @@ struct QrTdmPingPongQuantScales
         if constexpr(kMx)
         {
             static_for<0, QkGemm::NIterPerWarp * kQkSlices, 1>{}(
-                [&](auto i) { optimization_barrier_vgpr(mx_k_(i)); });
+                [&](auto i) { detail::optimization_barrier_vgpr(mx_k_(i)); });
             static_for<0, PvGemm::NIterPerWarp * kVChunksPerWarp, 1>{}(
-                [&](auto i) { optimization_barrier_vgpr(mx_v_(i)); });
+                [&](auto i) { detail::optimization_barrier_vgpr(mx_v_(i)); });
         }
     }
 

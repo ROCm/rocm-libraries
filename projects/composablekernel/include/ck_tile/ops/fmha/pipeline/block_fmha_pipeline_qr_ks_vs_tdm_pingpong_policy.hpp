@@ -4,7 +4,6 @@
 #pragma once
 
 #include "ck_tile/core.hpp"
-#include "ck_tile/core/utility/optimization_barrier.hpp"
 #include "ck_tile/ops/fmha/block/block_dropout.hpp"
 #include "ck_tile/ops/fmha/block/variants.hpp"
 #include "ck_tile/ops/fmha/pipeline/block_fmha_pipeline_qr_ks_vs_tdm_common.hpp"
@@ -156,7 +155,7 @@ struct QrTdmPingPongKeepBFragments
         for(index_t i = 0; i < kDwords; ++i)
         {
             const float dword = dwords[i];
-            keep_alive_vgpr(dword);
+            detail::keep_alive_vgpr(dword);
         }
 #else
         ignore = t;

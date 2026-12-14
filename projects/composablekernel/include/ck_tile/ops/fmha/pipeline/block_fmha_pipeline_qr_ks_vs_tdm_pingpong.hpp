@@ -4,7 +4,6 @@
 #pragma once
 
 #include "ck_tile/core.hpp"
-#include "ck_tile/core/utility/optimization_barrier.hpp"
 #include "ck_tile/ops/fmha/block/block_attention_bias_enum.hpp"
 #include "ck_tile/ops/fmha/detail/fmha_o_tile_async_store.hpp"
 #include "ck_tile/ops/fmha/pipeline/block_fmha_pipeline_qr_ks_vs_tdm_common.hpp"
@@ -569,7 +568,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                         // opaque per row: the vectorizer would otherwise pair the two
                         // rows' trees, and with them the rows' exps and S
                         auto row = w[number<0>{}][0] + w[number<0>{}][1];
-                        optimization_barrier_vgpr(row);
+                        detail::optimization_barrier_vgpr(row);
                         rowsum(make_tuple(idx0)) = row;
                         return;
                     }
@@ -587,7 +586,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
 
                     auto row = v[number<0>{}];
                     if constexpr(!kSyncLanes)
-                        optimization_barrier_vgpr(row);
+                        detail::optimization_barrier_vgpr(row);
                     rowsum(make_tuple(idx0)) = row;
                 },
                 row_lengths);
@@ -996,7 +995,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     // compiler would otherwise compute ahead of both branches, on every trip.
     CK_TILE_DEVICE static index_t OpaqueIndex(index_t v)
     {
-        optimization_barrier_sgpr(v);
+        detail::optimization_barrier_sgpr(v);
         return v;
     }
     template <typename SaccTile, typename QOrigin>
@@ -1104,7 +1103,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         // right edge only: c - r >= diag_end; with a left window, one unsigned compare of
         // c - r - diag_start against the band's width
         index_t lane_rel = lane_part - (kLeft ? diag_start : diag_end);
-        optimization_barrier_vgpr(lane_rel);
+        detail::optimization_barrier_vgpr(lane_rel);
         [[maybe_unused]] const uint32_t width =
             diag_start < diag_end ? uint32_t(diag_end) - uint32_t(diag_start) : 0u;
         sweep_tile_span(spans[I0], [&](auto idx0) {
@@ -1146,7 +1145,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         });
         // a score is masked when lane_part + c >= col_end, i.e. c >= lim
         index_t lim = col_end - lane_part;
-        optimization_barrier_vgpr(lim);
+        detail::optimization_barrier_vgpr(lim);
         // The tile's columns in blocks of kMaskBlock: a block all at or past col_end is masked
         // and a block all before it kept on one wave-uniform (scalar) test, and only the block
         // col_end cuts takes a per-lane compare a score. A score's block is its column's
@@ -1497,7 +1496,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         constexpr auto p_spans = PCompute::get_distributed_spans();
         // scale_s in one VGPR, which v_pk_fma_f32 broadcasts
         auto scale_v = scale_s;
-        optimization_barrier_vgpr(scale_v);
+        detail::optimization_barrier_vgpr(scale_v);
         sweep_tile_span(p_spans[I0], [&](auto idx0) {
             constexpr auto i_idx = make_tuple(idx0);
             auto row_max         = RowExp(m_base[i_idx], scale_s);
