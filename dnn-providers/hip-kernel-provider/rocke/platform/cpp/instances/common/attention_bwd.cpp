@@ -1299,6 +1299,25 @@ std::string kernel_name(const rocke_attn_bwd_spec_t& s, const std::string& stage
 }
 
 std::string salted_kernel_name(const std::string& base,
+                               std::vector<std::pair<std::string, std::string>> salted)
+{
+    std::stable_sort(salted.begin(), salted.end(), [](const auto& a, const auto& b) {
+        return a.first < b.first;
+    });
+    if(salted.empty())
+        return base;
+    std::string r = "[";
+    for(size_t i = 0; i < salted.size(); ++i)
+    {
+        if(i)
+            r += ", ";
+        r += py_tuple_of_reprs({py_repr(salted[i].first), salted[i].second});
+    }
+    r += "]";
+    return base + "_" + sha1_hex(r).substr(0, 10);
+}
+
+std::string salted_kernel_name(const std::string& base,
                                const rocke_attn_bwd_spec_t& s,
                                const std::vector<std::string>& skip)
 {
@@ -1306,19 +1325,7 @@ std::string salted_kernel_name(const std::string& base,
     for(const auto& kv : non_default_fields(s))
         if(std::find(skip.begin(), skip.end(), kv.first) == skip.end())
             items.push_back(kv);
-    std::stable_sort(
-        items.begin(), items.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-    if(items.empty())
-        return base;
-    std::string r = "[";
-    for(size_t i = 0; i < items.size(); ++i)
-    {
-        if(i)
-            r += ", ";
-        r += "(" + py_repr(items[i].first) + ", " + items[i].second + ")";
-    }
-    r += "]";
-    return base + "_" + sha1_hex(r).substr(0, 10);
+    return salted_kernel_name(base, std::move(items));
 }
 
 /* ====================================================================== *

@@ -473,25 +473,6 @@ void check_dense_bwd_arch(const char* arch)
                           + ", expected one of " + py_tuple(DENSE_BWD_ARCHS));
 }
 
-std::string salted_kernel_name(const std::string& base,
-                               std::vector<std::pair<std::string, std::string>> salted)
-{
-    std::stable_sort(salted.begin(), salted.end(), [](const auto& a, const auto& b) {
-        return a.first < b.first;
-    });
-    if(salted.empty())
-        return base;
-    std::string r = "[";
-    for(size_t i = 0; i < salted.size(); ++i)
-    {
-        if(i)
-            r += ", ";
-        r += "(" + py_repr(salted[i].first) + ", " + salted[i].second + ")";
-    }
-    r += "]";
-    return base + "_" + sha1_hex(r).substr(0, 10);
-}
-
 std::string dense_mask_token(int left, int right, bool bottom_right)
 {
     std::string diag = bottom_right ? "br" : "tl";

@@ -463,7 +463,7 @@ std::string agpr_alloc_repr(const rocke_attn_bwd_agpr_alloc_t& a)
         return "None";
     if(a.kind == ROCKE_ATTN_BWD_AGPR_STR)
         return py_repr(a.str ? a.str : "");
-    return "(" + std::to_string(a.a) + ", " + std::to_string(a.b) + ")";
+    return py_tuple_of_reprs({std::to_string(a.a), std::to_string(a.b)});
 }
 
 /* _AGPR_ALLOC */
