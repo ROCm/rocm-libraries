@@ -2580,11 +2580,17 @@ GFX125_QR_TDM_PINGPONG_FP8_TWO_BLOCKS_A_CU = (
 # mask's kernel (no window): (query rows, 128-row query blocks a CU, modes, scales, extra
 # condition) of the calls. Its tile keeps more blocks resident in a CU than
 # qr_tdm_fp8_sched's, so it takes the grids that fill the CUs several times over: at d64 on
-# long queries only, at d128 with keys of the query's length only, and with descales at
-# both. Group mode's packed grids take d256's rule alone. The rows and blocks a CU are
-# tuning bounds.
+# long queries with keys of the query's length or more, at d128 with keys of the query's
+# length only, and with descales at both. Group mode's packed grids take d256's rule alone.
+# The rows and blocks a CU are tuning bounds.
 GFX125_QR_TDM_PINGPONG_FP8_PREFILL_GRID = {
-    (64, 64): (2048, 8, ("batch",), ("pertensor", "perhead"), ""),
+    (64, 64): (
+        2048,
+        8,
+        ("batch",),
+        ("pertensor", "perhead"),
+        " && a.seqlen_k >= a.seqlen_q",
+    ),
     (128, 128): (
         128,
         8,
@@ -2592,7 +2598,7 @@ GFX125_QR_TDM_PINGPONG_FP8_PREFILL_GRID = {
         ("pertensor", "perhead"),
         " && a.seqlen_q == a.seqlen_k",
     ),
-    (256, 256): (128, 2, ("batch", "group"), ("no", "pertensor", "perhead"), ""),
+    (256, 256): (192, 2, ("batch", "group"), ("no", "pertensor", "perhead"), ""),
 }
 
 # Head dims qr_tdm_pingpong serves, at every input width.
@@ -2734,9 +2740,9 @@ def gfx125_qr_tdm_pingpong_fp8_prefill(hdim_pair, pipeline, mode) -> Optional[st
     """The calls an fp8-family qr_tdm_pingpong tile of more than 16 rows takes on an
     (unpacked) pipeline: None (it has no such instance, and qr_tdm_fp8_sched or qr_tdm takes
     the call), "true" (every call) or the instance's constraint.
-    - MX (which has such tiles at GFX125_QR_TDM_PINGPONG_MX_PREFILL_HDIMS): past 16 rows (a
-      decode grid the 16-row tile leaves goes to the pipelines behind), but 128 rows or more
-      on a grid under two blocks a CU.
+    - MX (which has such tiles at GFX125_QR_TDM_PINGPONG_MX_PREFILL_HDIMS): 33 to 64 rows
+      (the 64-row tile, a block a sequence and head) and 128 rows or more (the 128-row
+      tile), on a grid of two blocks a CU or more.
     - fp8 without scales or with per-tensor or per-head ones (no block scales):
       - an elementwise bias;
       - head dims other than the tile's and, without sink tokens, a sink logit
@@ -2749,8 +2755,9 @@ def gfx125_qr_tdm_pingpong_fp8_prefill(hdim_pair, pipeline, mode) -> Optional[st
     hdim, hdim_v = hdim_pair
     if p.F_qscale == "mx":
         return (
-            "a.max_seqlen_q > 16"
-            f" && (a.max_seqlen_q < 128 || {GFX125_QR_TDM_PINGPONG_FP8_TWO_BLOCKS_A_CU})"
+            "(a.max_seqlen_q > 32 && a.max_seqlen_q <= 64"
+            " && 1LL * a.batch * a.nhead_q >= 2LL * num_cus)"
+            f" || (a.max_seqlen_q >= 128 && {GFX125_QR_TDM_PINGPONG_FP8_TWO_BLOCKS_A_CU})"
         )
     if p.F_qscale == "blockscale":
         return None
@@ -3031,12 +3038,13 @@ def _gfx125_qr_tdm_pingpong_tile(
 
 
 # qr_tdm_pingpong's 16-row tile per input width and (hdim, hdim_v): (key warps, keys a trip,
-# keys a trip from that many keys on). Key warps kw split each trip's keys through both gemms
+# keys a trip of the second tile). Key warps kw split each trip's keys through both gemms
 # (the pipeline's kKeySplit), the other 4 / kw warps V's columns: kw is smaller at the wider
 # rows, whose O and V operands take more warps on V's columns to stay at two blocks a CU. A
 # trip is one PV warp gemm per key warp (32 keys at 16 bits, 64 at fp8, 128 for MX), so kw
-# gives it. Where the third entry is larger, a second tile of that trip takes the key ranges
-# from that length on (d128 at 16 bits and fp8). kw 1 (d512) exchanges S instead.
+# gives it. Where the third entry is larger, a second tile of that trip takes the calls of
+# GFX125_QR_TDM_PINGPONG_DECODE_LONG_KEYS (d128 at 16 bits and fp8). kw 1 (d512) exchanges S
+# instead.
 GFX125_QR_TDM_PINGPONG_DECODE = {
     "16bit": {
         (32, 32): (4, 128, 128), (64, 64): (4, 128, 128), (96, 96): (4, 128, 128),
@@ -3052,6 +3060,12 @@ GFX125_QR_TDM_PINGPONG_DECODE = {
         (256, 256): (2, 256, 256),
     },
 }  # fmt: skip
+
+
+# The calls of the 16-row tile with the longer trip: (keys, blocks a CU, keys on any grid).
+# From the first key count on a grid of up to that many blocks a CU (counted a block a
+# sequence and query head), from the last one on any grid.
+GFX125_QR_TDM_PINGPONG_DECODE_LONG_KEYS = (512, 4, 16384)
 
 
 def _gfx125_qr_tdm_pingpong_tiles(hdim_pair, fp8, mx):
@@ -3129,7 +3143,13 @@ def _gfx125_qr_tdm_pingpong_tiles(hdim_pair, fp8, mx):
 
         short_tiles = (decode_tile(min_trip, short_q),)
         if long_trip > min_trip:
-            long_q = f"{short_q} && {_gfx125_seqlen_k_at_least(long_trip)}"
+            keys, blocks, any_grid = GFX125_QR_TDM_PINGPONG_DECODE_LONG_KEYS
+            assert keys >= long_trip
+            long_q = (
+                f"{short_q} && (({_gfx125_seqlen_k_at_least(any_grid)})"
+                f" || (({_gfx125_seqlen_k_at_least(keys)})"
+                f" && 1LL * a.batch * a.nhead_q <= {blocks}LL * num_cus))"
+            )
             short_tiles = (decode_tile(long_trip, long_q, "decode_long"),) + short_tiles
 
     if hdim_pair in QR_TDM_PINGPONG_WIDEST_HDIMS:

@@ -974,7 +974,7 @@ inline bool fmha_fwd_pack_gqa_leaves_grid_short(ck_tile::index_t batch,
                                                 unsigned num_cus)
 {
     constexpr ck_tile::index_t smallest_tile_rows = 16; // of qr_tdm_pingpong's Q tiles
-    constexpr long long min_blocks_per_cu         = 2;
+    constexpr long long min_blocks_per_cu         = 4;
     return seqlen_q >= 1 && seqlen_q <= smallest_tile_rows &&
            nhead_ratio * seqlen_q > smallest_tile_rows &&
            1LL * batch * nhead_q < min_blocks_per_cu * num_cus;

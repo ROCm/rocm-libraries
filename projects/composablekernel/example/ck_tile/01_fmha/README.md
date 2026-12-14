@@ -75,7 +75,8 @@ queries whose last 128-row block would hold 64 rows or fewer.
 The 16-row tile splits each trip's keys over its warps (flash decoding within
 the block; not at d512): every warp runs its own online softmax and the warps
 merge through LDS after the K loop. At d128, FP16/BF16 and FP8 have a second
-16-row tile with longer trips for long key ranges. GQA decode also folds the
+16-row tile with longer trips for long key ranges
+(`GFX125_QR_TDM_PINGPONG_DECODE_LONG_KEYS`: from fewer keys on a small grid). GQA decode also folds the
 query heads of a K/V head into one tile's rows (`_packgqa` instances,
 `fmha_fwd_can_merge_head_groups`), so each K/V tile is read once per group. MX
 runs its tiles on the scaled WMMA (16x16x128, one E8M0 scale per 32 elements).
@@ -132,12 +133,12 @@ For FP8 and MX the generated API tries its instances ahead of
   the build generates no d96 / d160 bucket) and a sink logit (`sink_ptr`)
   without sink tokens, in the d256 bucket both under a mask only; and unmasked
   calls and causal ones without a window whose grid fills the CUs with 128-row
-  query blocks: at d256 from 128 query rows and two blocks a CU on and, in
+  query blocks: at d256 from 192 query rows and two blocks a CU on and, in
   batch mode with per-tensor or per-head scales, at d128 from 128 rows and
   eight blocks a CU with as many keys as query rows, at d64 from 2048 rows and
-  eight blocks a CU;
-- MX at d192/128 from 17 query rows on, except 128 rows or more on fewer than
-  two 128-row query blocks a CU.
+  eight blocks a CU with keys of the query's length or more;
+- MX at d192/128 on grids of two query blocks a CU or more: 33 to 64 query
+  rows (64-row blocks) and 128 rows or more (128-row blocks).
 
 Every other FP8 and MX call runs the other pipelines: `qr_tdm_fp8_sched` at the
 head dims 64, 128, 192/128 and 256 with the bucket's own head dim (and the bucket's descale

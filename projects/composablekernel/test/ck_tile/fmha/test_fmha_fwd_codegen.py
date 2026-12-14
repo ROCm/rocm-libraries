@@ -29,6 +29,7 @@ from codegen.ops.fmha_fwd_splitkv import (  # noqa: E402
     get_fwd_splitkv_blobs,
 )
 from codegen.ops.fmha_fwd import (  # noqa: E402
+    GFX125_QR_TDM_PINGPONG_DECODE_LONG_KEYS,
     CppConstraint,
     FMHA_FWD_API_FOOTER,
     FMHA_FWD_API_HEADER,
@@ -1906,11 +1907,11 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
         features = dict(mode="batch", hdim=128, pipeline="qr_tdm_pingpong", mask="s_no")
         features.update(lse="f", sink="f", dpad="f", spad="f")
         self.assertEqual(
-            dispatch.run(batch=8, **mqa),
+            dispatch.run(batch=16, **mqa),
             [dispatch.expected_id(bm0=64, packgqa="t", **features)],
         )
         self.assertEqual(
-            dispatch.run(batch=7, **mqa),
+            dispatch.run(batch=15, **mqa),
             [dispatch.expected_id(bm0=16, bn0=128, **features)],
         )
 
@@ -4061,7 +4062,8 @@ class TestGfx125V128Codegen(unittest.TestCase):
     def test_pingpong_decode_tiles(self):
         # Dispatch tries a head dim's 16-row pingpong tiles before the head dim's wider
         # pingpong tiles, a 16-row tile of longer trips first; the last 16-row tile takes
-        # every short query, an earlier 16-row tile only sequences of at least a trip's keys.
+        # every short query, an earlier 16-row tile only the key counts of
+        # GFX125_QR_TDM_PINGPONG_DECODE_LONG_KEYS.
         factory = KernelComponentFactoryGfx125
         for dtype in ("bf16", "fp8bf16", "mxfp8bf16"):
             for hdim_pair, tiles in factory.get_hdim_tile_size_dict(dtype).items():
@@ -4074,8 +4076,15 @@ class TestGfx125V128Codegen(unittest.TestCase):
                     self.assertEqual(tiles[: len(decode)], decode)
                     trips = [t.F_bn0 for t in decode]
                     self.assertEqual(trips, sorted(set(trips), reverse=True))
+                    keys, blocks, any_grid = GFX125_QR_TDM_PINGPONG_DECODE_LONG_KEYS
                     for t in decode[:-1]:
-                        self.assertIn(f"a.seqlen_k >= {t.F_bn0}LL", str(t.F_constraint))
+                        self.assertGreaterEqual(keys, t.F_bn0)
+                        constraint = str(t.F_constraint)
+                        self.assertIn(f"a.seqlen_k >= {any_grid}LL", constraint)
+                        self.assertIn(f"a.seqlen_k >= {keys}LL", constraint)
+                        self.assertIn(
+                            f"a.batch * a.nhead_q <= {blocks}LL * num_cus", constraint
+                        )
                     self.assertNotIn("seqlen_k", str(decode[-1].F_constraint))
                     for t in decode:
                         self.assertIn("a.max_seqlen_q <= 16", str(t.F_constraint))
@@ -4505,7 +4514,8 @@ int main() {
                         self.assertEqual(len(got), 1)
                         self.assertEqual(tag.get(got[0]), expected)
         # 64 x 8 heads of seqlen_q rows on 256 CUs: 16 128-row blocks a CU at 1024 rows
-        # (d128 with as many keys as query rows, with descales)
+        # (d128 with as many keys as query rows, with descales), 8 a CU at 2048 rows (d64
+        # with keys of the query's length or more, with descales)
         perhead = _QSCALE_CODES["perhead"]
         for hdim, seqlen_q, seqlen_k, scale, has_sink_ptr, expected in (
             (128, 1024, 1024, pertensor, 0, pingpong),
@@ -4515,8 +4525,10 @@ int main() {
             (128, 1024, 2048, pertensor, 0, sched),
             (128, 1024, 1024, blockscale, 0, sched),
             (64, 1024, 1024, pertensor, 0, sched),
-            (64, 2048, 1024, pertensor, 0, pingpong),
-            (64, 2048, 1024, 0, 0, sched),
+            (64, 2048, 2048, pertensor, 0, pingpong),
+            (64, 2048, 4096, pertensor, 0, pingpong),
+            (64, 2048, 1024, pertensor, 0, sched),
+            (64, 2048, 2048, 0, 0, sched),
         ):
             block = 128 if scale == blockscale else 0
             with self.subTest(
@@ -5201,14 +5213,16 @@ int main() {
             (120, dict(batch=9, **gqa), (pingpong, 16)),
             (64, dict(batch=100, **mha), (pingpong, 16)),
             (64, dict(batch=200, **folded), (pingpong, 16)),
-            # d256 prefill at 128 rows: 2 blocks a CU, and 31 blocks on the 16 CUs
-            (256, dict(batch=4, nhead_q=8, nhead_k=8), (pingpong, 128)),
-            (256, dict(batch=31, **one_head), (sched, 128)),
-            (256, dict(nhead_q=8, nhead_k=8, **group(4, 128)), (pingpong, 128)),
-            (256, dict(**one_head, **group(31, 128)), (sched, 128)),
-            (256, dict(batch=4, nhead_q=8, nhead_k=8, **causal), (pingpong, 128)),
-            # (127 rows: under the tile's 128)
-            (256, dict(batch=8, nhead_q=8, nhead_k=8, seqlen_q=127), (sched, 128)),
+            # d256 prefill from 192 rows on: 2 128-row blocks a CU (4096 rows on the 16
+            # CUs), and 21 sequences of 192 rows (4032 rows)
+            (256, dict(batch=4, nhead_q=8, nhead_k=8, seqlen_q=192), (pingpong, 128)),
+            (256, dict(batch=22, **one_head, seqlen_q=192), (pingpong, 128)),
+            (256, dict(batch=21, **one_head, seqlen_q=192), (sched, 128)),
+            (256, dict(nhead_q=8, nhead_k=8, **group(4, 192)), (pingpong, 128)),
+            (256, dict(**one_head, **group(21, 192)), (sched, 128)),
+            (256, dict(batch=4, nhead_q=8, nhead_k=8, seqlen_q=192, **causal), (pingpong, 128)),
+            # (191 rows: under the bound)
+            (256, dict(batch=8, nhead_q=8, nhead_k=8, seqlen_q=191), (sched, 128)),
         ]
         mxfp8 = [
             # decode: the GQA rounds of fp8
@@ -5234,13 +5248,16 @@ int main() {
             (56, dict(batch=12, **mha), (pingpong, 16)),
             (56, dict(batch=16, **mha), (qr_tdm, 128)),
             (128, dict(batch=20, **mha), (pingpong, 16)),
-            # d192 past 16 rows: the 64-row tile under 128 rows on any grid, the 128-row
-            # tile from 2 blocks a CU on
+            # d192 past 16 rows, from 2 blocks a CU on: the 64-row tile at 33 to 64 rows,
+            # the 128-row tile from 128 rows on
             (192, dict(batch=1, **four_heads, seqlen_q=16), (pingpong, 16)),
-            (192, dict(batch=1, **four_heads, seqlen_q=17), (pingpong, 64)),
-            (192, dict(batch=1, **four_heads, seqlen_q=64), (pingpong, 64)),
-            (192, dict(batch=1, **four_heads, seqlen_q=127), (pingpong, 64)),
-            (192, dict(batch=16, **four_heads, seqlen_q=127), (pingpong, 64)),
+            (192, dict(batch=8, **four_heads, seqlen_q=32), (sched, 128)),
+            (192, dict(batch=8, **four_heads, seqlen_q=33), (pingpong, 64)),
+            (192, dict(batch=7, **four_heads, seqlen_q=33), (sched, 128)),
+            (192, dict(batch=8, **four_heads, seqlen_q=64), (pingpong, 64)),
+            (192, dict(batch=7, **four_heads, seqlen_q=64), (sched, 128)),
+            (192, dict(batch=8, **four_heads, seqlen_q=65), (sched, 128)),
+            (192, dict(batch=16, **four_heads, seqlen_q=127), (sched, 128)),
             (192, dict(batch=1, **four_heads, seqlen_q=128), (sched, 128)),
             (192, dict(batch=31, **one_head), (sched, 128)),
             (192, dict(batch=32, **one_head), (pingpong, 128)),
@@ -5427,7 +5444,7 @@ int main() {
         # group-mode prefill instance without skip at 512 rows)
         for hdim, hdim_v, batch_cus, group_cus, decode_trip, prefill in (
             (64, 64, 256, 256, 128, ("qr_tdm_sched", 64, 128, 64)),
-            (128, 128, 64, 256, 256, ("qr_tdm_sched", 128, 64, 128)),
+            (128, 128, 64, 256, 128, ("qr_tdm_sched", 128, 64, 128)),
             (192, 128, 64, 64, 128, ("qr_tdm_sched", 192, 128, 64)),
         ):
             for seqlen_q, tile in (
@@ -5909,8 +5926,9 @@ class TestCompiledGfx125DispatchInvariants(unittest.TestCase):
     # Reachability witnesses: query rows, keys and (batch, query heads, KV heads).
     # (2048 rows: d64's fp8 prefill on GFX125_QR_TDM_PINGPONG_FP8_PREFILL_GRID)
     WITNESS_ROWS = (1, 16, 17, 24, 64, 128, 1024, 2048)
-    # (128 keys: d128's fp8 prefill of the grid above takes as many keys as query rows)
-    WITNESS_KEYS = (100, 128, 512)
+    # (128 keys: d128's fp8 prefill of the grid above takes as many keys as query rows,
+    # 2048: d64's keys of the query's length or more)
+    WITNESS_KEYS = (100, 128, 512, 2048)
     WITNESS_GRIDS = (
         (1, 1, 1),
         (2, 8, 2),
