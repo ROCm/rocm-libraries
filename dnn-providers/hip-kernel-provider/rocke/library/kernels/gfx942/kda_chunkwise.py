@@ -414,6 +414,23 @@ def _scan_atom(tile: KdaTileSpec, default: MfmaAtom) -> MfmaAtom:
 
 def is_valid_spec(spec: KdaChunkPrepSpec, arch: str = "gfx942") -> Tuple[bool, str]:
     """Return ``(ok, reason)`` for a prep spec on ``arch``."""
+    ok, why = _check_prep_geometry(spec, arch)
+    if not ok:
+        return False, why
+    # The prep kernel always overlaps Kt with the wave-0 solve on the threads
+    # outside wave 0 (``BLOCK - 64`` workers); a single-wave block has none.
+    # The fused kernel only overlaps at block_size >= 512, so it validates the
+    # geometry alone (``_check_prep_geometry``).
+    if spec.tile.block_size <= 64:
+        return False, (
+            f"block_size ({spec.tile.block_size}) must exceed 64 so the prep "
+            "kernel has threads outside wave 0 to overlap Kt with the solve"
+        )
+    return True, "ok"
+
+
+def _check_prep_geometry(spec: KdaChunkPrepSpec, arch: str) -> Tuple[bool, str]:
+    """Tile/LDS geometry rules shared by the prep and fused validators."""
     if arch != "gfx942":
         return False, f"kda_chunk_prep is gfx942-only (got {arch})"
     if spec.dtype not in _DTYPE_IR:
@@ -452,7 +469,11 @@ def is_valid_spec(spec: KdaChunkPrepSpec, arch: str = "gfx942") -> Tuple[bool, s
     # The cumulative sum gives one thread a whole (row-group, channel) column,
     # so the block has to be a whole number of copies of the channel extent, and
     # the chunk has to split evenly into that many groups.
-    if t.block_size % spec.head_k or t.block_size < 2 * spec.head_k:
+    if (
+        spec.head_k <= 0
+        or t.block_size % spec.head_k
+        or t.block_size < 2 * spec.head_k
+    ):
         return False, (
             f"block_size ({t.block_size}) must be a multiple of head_k "
             f"({spec.head_k}), at least 2x, for the grouped cumulative sum"
@@ -1619,7 +1640,7 @@ def is_valid_fused_spec(
     spec: KdaChunkFusedSpec, arch: str = "gfx942"
 ) -> Tuple[bool, str]:
     """Return ``(ok, reason)`` for a fused spec on ``arch``."""
-    ok, why = is_valid_spec(spec.prep, arch=arch)
+    ok, why = _check_prep_geometry(spec.prep, arch)
     if not ok:
         return False, why
 

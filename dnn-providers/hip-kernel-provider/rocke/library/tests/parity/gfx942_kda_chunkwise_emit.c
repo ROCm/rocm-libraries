@@ -6,7 +6,7 @@
  *
  * Mirrors library/tests/parity/gfx942_kda_chunkwise_emit.py index-for-index:
  *   0..17  valid prep, fused, and scan configs
- *   18..51 invalid specs exercising every reachable refusal path
+ *   18..62 invalid specs exercising every reachable refusal path
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -155,6 +155,25 @@ static int make_case(long idx, kda_case_t* c)
         SCAN(49, s->min_occupancy = 2);
         SCAN(50, s->min_occupancy = 0);
         SCAN(51, s->min_occupancy = -1);
+
+        /* ---- 52..62: non-positive head_k, single-wave prep, str repr escaping ---- */
+        PREP(52, p->head_k = 0);
+        PREP(53, p->head_k = -16);
+        FUSED(54, f->head_k = 0);
+        PREP(55, p->head_k = 32; p->tile.block_size = 64);
+        PREP(56, p->dtype = "fp16\n");
+        PREP(57, p->dtype = "fp16\t");
+        PREP(58,
+             p->dtype = "a\x01"
+                        "b");
+        PREP(59, p->dtype = "it's\n");
+        PREP(60,
+             p->dtype = "a\x7f"
+                        "b\\c\rd");
+        PREP(61,
+             p->dtype = "x\xc2\x85"
+                        "y\xc3\xa9");
+        PREP(62, p->dtype = "a'b\"c\n");
     default:
         return -1;
     }
@@ -170,7 +189,7 @@ int main(int argc, char** argv)
     rocke_parity_stdio_binary();
     if(argc < 2 || argc > 3)
     {
-        fprintf(stderr, "usage: %s <config_index 0..51> [ll|ir|verify]\n", argv[0]);
+        fprintf(stderr, "usage: %s <config_index 0..62> [ll|ir|verify]\n", argv[0]);
         return 2;
     }
     const char* mode = argc == 3 ? argv[2] : "ll";

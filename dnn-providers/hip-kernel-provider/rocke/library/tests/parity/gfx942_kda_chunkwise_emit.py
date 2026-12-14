@@ -286,6 +286,30 @@ _CONFIGS = (
     ("scan", KdaChunkScanSpec(min_occupancy=0), _ARCH),
     # 51: negative min_occupancy (-1)
     ("scan", KdaChunkScanSpec(min_occupancy=-1), _ARCH),
+    # ---- 52..62: invalid specs added for non-positive head_k, single-wave prep
+    # blocks, and Python str repr escaping of the refusal text ----
+    # 52: prep head_k == 0 (would divide by zero in the cumsum grouping)
+    ("prep", KdaChunkPrepSpec(head_k=0), _ARCH),
+    # 53: prep head_k < 0
+    ("prep", KdaChunkPrepSpec(head_k=-16), _ARCH),
+    # 54: fused head_k == 0 (rejected through the shared prep geometry check)
+    ("fused", KdaChunkFusedSpec(head_k=0), _ARCH),
+    # 55: single-wave prep block (no helper waves to overlap Kt with the solve)
+    ("prep", KdaChunkPrepSpec(head_k=32, tile=KdaTileSpec(block_size=64)), _ARCH),
+    # 56: dtype repr spells \n
+    ("prep", KdaChunkPrepSpec(dtype="fp16\n"), _ARCH),
+    # 57: dtype repr spells \t
+    ("prep", KdaChunkPrepSpec(dtype="fp16\t"), _ARCH),
+    # 58: dtype repr escapes ASCII controls as \xNN
+    ("prep", KdaChunkPrepSpec(dtype="a\x01b"), _ARCH),
+    # 59: single quote inside text -> double-quoted repr, plus \n
+    ("prep", KdaChunkPrepSpec(dtype="it's\n"), _ARCH),
+    # 60: DEL, backslash and \r
+    ("prep", KdaChunkPrepSpec(dtype="a\x7fb\\c\rd"), _ARCH),
+    # 61: C1 control (U+0085) escapes as \x85; non-ASCII printable text is kept
+    ("prep", KdaChunkPrepSpec(dtype="x\x85y\u00e9"), _ARCH),
+    # 62: both quote kinds -> single-quoted repr with the single quote escaped
+    ("prep", KdaChunkPrepSpec(dtype="a'b\"c\n"), _ARCH),
 )
 
 
