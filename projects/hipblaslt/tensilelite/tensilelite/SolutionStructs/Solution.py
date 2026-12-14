@@ -8051,6 +8051,27 @@ class Solution(collections.abc.Mapping):
     else:
       ldsNumBytesAB = state["LdsOffsetB"] + ldsNumBytesB
     state["NumLdsBlk"] = numLdsBlk
+
+    # Rotating-leader prefetch permutes slices within a period, so a partial
+    # period leaves the traversal mid-permutation. K is a runtime value, so the
+    # constraint travels as a solution predicate (BoundSizeMultiple) and the
+    # library simply does not select this kernel for a K it cannot serve --
+    # the same mechanism the tail-loop exclusions above use.
+    from ..Components.Subtile.SubtileRlp import rlpPeriod
+    rlpP = rlpPeriod(state)
+    if rlpP:
+      state["AssertSummationElementMultiple"] = max(
+          state["AssertSummationElementMultiple"], rlpP * state["DepthU"])
+      # A whole number of periods is not enough on its own: the permutation
+      # also needs the mainloop to run, and at PGR=2 a two-slice K is served
+      # entirely by the prologue and the drain, where the steady state the
+      # deltas describe never happens. One period of slack is the floor.
+      kIdx = state["ProblemType"]["IndicesSummation"][0]
+      floor = rlpP * state["DepthU"]
+      asgt = state.get("AssertSizeGreaterThan", -1)
+      asgt = dict(asgt) if isinstance(asgt, dict) else {}
+      asgt[kIdx] = max(asgt.get(kIdx, 0), floor)
+      state["AssertSizeGreaterThan"] = asgt
     # The subtile mainloop keeps pgr slices in flight and rotates them through
     # NumLdsBlk stages, so fewer stages than slices would have a global read
     # land on a stage still being read. PGR>=3 sets numLdsBlk from PGR above and

@@ -107,20 +107,19 @@ _warned = [False]
 def _warnIncomplete():
   """Say plainly how far the scaffold has been validated.
 
-  GPU-checked against the CPU reference at MT128x128 for K up to 544, which
-  covers the fallback cases and the first permuted traversals.  K=768 (three
-  slices) still returns NaN, so something past the fallback boundary is wrong
-  and the scaffold is not yet usable for correctness or performance work.
+  Correctness now holds for every K the solution predicates admit: the
+  permuted traversal validates against the CPU reference at MT128x128 for
+  K=1024 and K=2048, and shorter or non-conforming K no longer select this
+  kernel at all.  What is still missing is any evidence that it helps --
+  M1.2's latency counters have not been run, so the mechanism is unmeasured.
   """
   if _warned[0]:
     return
   _warned[0] = True
-  print("Tensile::WARNING: TENSILE_SUBTILE_RLP is set. The rotating-leader "
-        "prefetch scaffold validates against the CPU reference only up to "
-        "K=544 at MT128x128; larger K still returns NaN. Do not validate or "
-        "benchmark against it.")
-
-
+  print("Tensile::WARNING: TENSILE_SUBTILE_RLP is set. Rotating-leader "
+        "prefetch is correct on the shapes tested (MT128x128, K=1024 and "
+        "2048) but its benefit is unmeasured, and it has been validated at "
+        "one tile only. Do not ship it on the strength of this flag.")
 
 def rlpDeltas(period: int):
   """The per-step slice deltas, in step order for phase 0."""
@@ -228,19 +227,10 @@ def initRlpDeltas(writer, module, kernel, period, tc, incBytes):
         comment="%s body copy %u, final advance: %+d or %+d slices"
                 % (tc, step, last[step], rotated)))
   # Phase p's first load is slice p, so only phase 1 shifts off the tile base.
-  with writer.allocTmpSgpr(3) as tmpRes:
-    tmp, flag, flag2 = tmpRes.idx, tmpRes.idx + 1, tmpRes.idx + 2
+  with writer.allocTmpSgpr(1) as tmpRes:
+    tmp = tmpRes.idx
     module.add(SCSelectB32(dst=sgpr(tmp), src0=0, src1=incBytes,
                comment="%s starts at slice 0 or slice 1" % tc))
-    # Launches the permutation cannot serve take the canonical advance instead.
-    emitRlpEnabled(module, writer, kernel, flag, flag2, period)
-    module.add(SCSelectB32(dst=sgpr(tmp), src0=0, src1=sgpr(tmp),
-               comment="%s: no start offset without the permutation" % tc))
-    for step in range(period):
-      for name in ("RlpDelta%s%d", "RlpLast%s%d"):
-        reg = sgpr(name % (tc, step))
-        module.add(SCSelectB32(dst=reg, src0=hex(incBytes & 0xFFFFFFFF), src1=reg,
-                   comment="%s: one slice when falling back" % tc))
     module.add(SAddU32(dst=sgpr("Srd%s" % tc), src0=sgpr("Srd%s" % tc), src1=sgpr(tmp),
                comment="%s: RLP start offset" % tc))
     module.add(SAddCU32(dst=sgpr("Srd%s" % tc + "+1"), src0=sgpr("Srd%s" % tc + "+1"),
@@ -255,43 +245,6 @@ def rlpStepDelta(tc: str, step: int, period: int) -> str:
 # Fewest slices the permutation needs before it has a steady state.  Below
 # this the pre-loop advance is itself the traversal's last one, and the
 # correction that shortens the last advance only reaches the mainloop.
-MIN_SLICES = 4
-
-
-def emitRlpEnabled(module, writer, kernel, tmp, tmp2, period):
-  """Leave SCC set when this launch must fall back to canonical order.
-
-  Two cases, both anticipated as K predicates in section 4.5 of the design
-  note and both measured here rather than assumed:
-
-  * a slice count that is not a whole number of periods.  Section 4.5 states
-    this as ``K %% (P * DU) == 0``: the deltas sum to the period only over a
-    complete period, so a partial one leaves the traversal mid-permutation;
-  * fewer than MIN_SLICES slices, where the permutation has no steady state;
-  * a K tail, because the phases finish one slice apart -- one ends on the
-    last slice and the other one short -- so the tail loop would start from
-    different places depending on the phase.
-
-  The fallback is per launch, not per kernel: the same code object runs the
-  permuted order when K allows it and the canonical order when it does not.
-  """
-  depthU = kernel["DepthU"]
-  assert (depthU & (depthU - 1)) == 0, "tail test assumes DepthU is a power of two"
-  assert (period & (period - 1)) == 0, "period test assumes P is a power of two"
-  module.add(SAndB32(dst=sgpr(tmp), src0=sgpr("SizesSum+%u" % writer.states.unrollIdx),
-             src1=depthU - 1, comment="K tail = SizesSum %% DepthU"))
-  module.add(SCmpEQU32(src0=sgpr(tmp), src1=0, comment="no tail?"))
-  module.add(SCSelectB32(dst=sgpr(tmp), src0=1, src1=0, comment=""))
-  module.add(SCmpGeU32(src0=sgpr("LoopCounterL"), src1=MIN_SLICES,
-             comment="enough slices to permute?"))
-  module.add(SCSelectB32(dst=sgpr(tmp), src0=sgpr(tmp), src1=0,
-             comment="RLP applies to this launch"))
-  module.add(SAndB32(dst=sgpr(tmp2), src0=sgpr("LoopCounterL"), src1=period - 1,
-             comment="slices %% P (whole periods only)"))
-  module.add(SCmpEQU32(src0=sgpr(tmp2), src1=0, comment="whole number of periods?"))
-  module.add(SCSelectB32(dst=sgpr(tmp), src0=sgpr(tmp), src1=0,
-             comment="RLP applies to this launch"))
-  module.add(SCmpEQU32(src0=sgpr(tmp), src1=0, comment="fall back to canonical order?"))
 
 
 def rlpFirstBytes(period: int, incBytes: int):

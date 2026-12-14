@@ -44,7 +44,7 @@ from .SubtileGeometry import (
 )
 from .SubtileLdsRing import advanceLdsRingSgpr, initLdsRingSgpr, ldsRingDepth
 from .SubtileRlp import (
-    emitRlpEnabled, rlpFinalCounter, rlpFirstBytes, rlpLastDelta, rlpPeriod,
+    rlpFinalCounter, rlpFirstBytes, rlpLastDelta, rlpPeriod,
     rlpSliceBytes, rlpStepDelta)
 from .SubtileLsu import (emitAddLsuSgprOffset, emitLsuGlobalKOffset, ldsGroupStride,
                          lsuEnabled, waveIdInLsuGroup)
@@ -256,19 +256,12 @@ def emitSrdAdvance(module, tc, inc, writer, kernel=None, holdOnLastIter=False,
 
 def _emitRlpFirst(module, writer, kernel, tc, rlpFirst, dst):
   """Select this phase's pre-loop advance into dst."""
-  lo, hi, canonical = rlpFirst
+  lo, hi, _canonical = rlpFirst
   module.add(SCmpEQU32(src0=sgpr("RlpPhase"), src1=0, comment=f"{tc}: phase 0?"))
   # One unique literal per s_cselect, and s_mov leaves SCC alone.
   module.add(SMovB32(dst=sgpr(dst), src=hex(hi & 0xFFFFFFFF), comment=""))
   module.add(SCSelectB32(dst=sgpr(dst), src0=hex(lo & 0xFFFFFFFF), src1=sgpr(dst),
                          comment=f"{tc}: pre-loop advance, phase 0 opens short"))
-  flag = writer.sgprPool.checkOut(1, tag=f"rlpOn_{tc}", preventOverflow=False)
-  flag2 = writer.sgprPool.checkOut(1, tag=f"rlpOn2_{tc}", preventOverflow=False)
-  emitRlpEnabled(module, writer, kernel, flag, flag2, rlpPeriod(kernel))
-  module.add(SCSelectB32(dst=sgpr(dst), src0=hex(canonical & 0xFFFFFFFF), src1=sgpr(dst),
-                         comment=f"{tc}: one slice when falling back"))
-  writer.sgprPool.checkIn(flag2)
-  writer.sgprPool.checkIn(flag)
 
 
 def _emitSrdLimitShrink(module, tc, inc, tightenLimit):
