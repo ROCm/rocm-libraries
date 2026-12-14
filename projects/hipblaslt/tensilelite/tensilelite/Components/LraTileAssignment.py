@@ -69,7 +69,9 @@ def mx2dFreeOffset(writer, kernel, tP, dstReg, dummy, tmpVgprRes, dividendReg="S
         strideTile = kernel["MatrixInstK"] // kernel["ProblemType"]["MXBlock%s" % tc[3]]
     else:
         LdsPad = kernel["LdsPad%s" % tc] if kernel["LdsBlockSizePerPad%s" % tc] == 0 else 0
-        strideTile = kernel["_DepthU%s" % tc] + LdsPad if kernel["UnrollMajorLDS%s" % tc] else 1
+        # The scale image is one region. The row is the full K extent plus pad.
+        strideTile = (region_row_elems(kernel["_DepthU%s" % tc], LdsPad, True, 1)
+                      if kernel["UnrollMajorLDS%s" % tc] else 1)
     strideWave = matrixInstT * num1DBlocks * strideTile * vectorWidth
 
     if tileSpan and not tileSpanWaveSplit:

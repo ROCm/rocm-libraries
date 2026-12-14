@@ -27916,12 +27916,21 @@ class KernelWriterAssembly(KernelWriter):
         dataBytes = kernel["LDSSegInterleaveOffsets"]["mxsaStrideBytes"]
     # The interleaved layout has NumWaves // 2 components, so a tensor moved in more
     # pieces packs consecutive pieces into each component.
-    piecesPerComp = numComp // (kernel["NumWaves"] // 2) if _segFootprint else 1
+    piecesPerComp, pieceStride = 1, 0
+    if _segFootprint:
+      # `writeStrideBytes` steps between LDS COMPONENTS, so only a component index may scale it.
+      piecesPerComp, pieceStride = seg_component_fold(
+          numComp, kernel["NumWaves"] // 2, pieceBytes,
+          kernel["LDSSegInterleaveOffsets"]["writeStrideBytes"])
+      # The component jump is post-pad, so the within-component step must be too.
+      if pieceStride and ldsBlockSizePerPad != 0 and ldsPadSize != 0:
+        pieceStride += pieceStride // ldsBlockSizePerPad * ldsPadSize
     if piecesPerComp > 1:
-      piecePad = pieceBytes // ldsBlockSizePerPad * ldsPadSize if ldsBlockSizePerPad != 0 and ldsPadSize != 0 else 0
+      assert piecesPerComp & (piecesPerComp - 1) == 0, \
+          "pieces per LDS component must be a power of two, got %d" % piecesPerComp
       mod.add(SAndB32(dst=sgpr(tmpIdx), src0=sgpr(offsetIdx), src1=piecesPerComp - 1,
                       comment="piece within its component"))
-      mod.add(SMulI32(sgpr(tmpIdx), sgpr(tmpIdx), pieceBytes + piecePad, "pieceOffset = piece * padded piece bytes"))
+      mod.add(SMulI32(sgpr(tmpIdx), sgpr(tmpIdx), pieceStride, "pieceOffset = piece * padded piece bytes"))
       mod.add(SLShiftRightB32(sgpr(offsetIdx), int(log2(piecesPerComp)), sgpr(offsetIdx), "wId = component of the piece"))
     mod.add(SMulI32(sgpr(offsetIdx), sgpr(offsetIdx), dataBytes, f"woffset = wId * (mt // numComp * du * bpe // dim1Divisor)"))
     if piecesPerComp > 1:
