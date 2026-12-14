@@ -800,6 +800,25 @@ def test_c_and_d_sharing_a_buffer_need_one_layout(handle):
         )  # fmt: skip
 
 
+@pytest.mark.parametrize(
+    "d, workspace, match",
+    [
+        ("da", None, "D can't be the same buffer as A or B"),
+        ("db", None, "D can't be the same buffer as A or B"),
+        ("dd", "dd", "the workspace can't be one of the operands"),
+        ("dd", "da", "the workspace can't be one of the operands"),
+    ],
+)
+def test_a_buffer_the_gemm_writes_cant_be_one_it_reads(handle, d, workspace, match):
+    # On gfx1201, some float32 solutions for 512x512x512 give a wrong D when D is A or B, and
+    # some fp16 solutions that split K give a wrong D when the workspace is D.
+    p = Problem(np.float32, 16, 16, 16)
+    r = p.heuristic(handle)[0]
+    p.dd = getattr(p, d)
+    ws = getattr(p, workspace) if workspace else None
+    _refused(handle, p, r, match, workspace=ws)
+
+
 _WIDE_FLOAT = np.finfo(np.longdouble).max > np.finfo(np.float64).max
 
 

@@ -439,14 +439,22 @@ namespace
                 ("matmul: C is " + text(c) + ", but D is " + text({m, n})).c_str());
     }
 
-    // C and D can be one buffer, but only with one layout: otherwise a batch can overwrite C
-    // that another batch still reads.
-    void check_in_place(const DeviceArray&  c,
-                        const MatrixLayout& lc,
-                        const DeviceArray&  d,
-                        const MatrixLayout& ld)
+    // The GEMM writes D and the workspace while it still reads A, B and C, so a buffer it writes
+    // can't be one it reads. C and D can be one buffer, but only with one layout: otherwise a
+    // batch can overwrite C that another batch still reads.
+    void check_shared_buffers(const DeviceArray&  a,
+                              const DeviceArray&  b,
+                              const DeviceArray&  c,
+                              const MatrixLayout& lc,
+                              const DeviceArray&  d,
+                              const MatrixLayout& ld,
+                              const DeviceArray*  workspace)
     {
         // Each DeviceArray owns its own memory, so only the same array can share it.
+        if(&d == &a || &d == &b)
+            throw nb::value_error("matmul: D can't be the same buffer as A or B");
+        if(workspace == &a || workspace == &b || workspace == &c || workspace == &d)
+            throw nb::value_error("matmul: the workspace can't be one of the operands");
         if(&c != &d)
             return;
         auto key = [](const MatrixLayout& l) {
@@ -495,7 +503,7 @@ namespace
         check_operand(c, lc, "C");
         check_operand(d, ld, "D", true);
         check_dimensions(desc, la, lb, lc, ld);
-        check_in_place(c, lc, d, ld);
+        check_shared_buffers(a, b, c, lc, d, ld, workspace);
         if(result.problem)
         {
             Problem now = problem_of(desc, la, lb, lc, ld);
