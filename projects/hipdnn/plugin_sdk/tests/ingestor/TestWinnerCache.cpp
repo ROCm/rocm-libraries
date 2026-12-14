@@ -253,8 +253,16 @@ TEST(TestIngestorWinnerCache, HashedRecordFunctionsAgreeWithTheLinearScansOnRand
         }
 
         const auto served = orderIfFullyCovered(record, view);
-        const bool expectServed
-            = referenceRecordCovers(record, kernels) && expected.size() == kernels.size();
+        const bool everyCandidateOrdered = std::all_of(
+            kernels.begin(), kernels.end(), [&expected](const KernelDefinition& kernel) {
+                return std::any_of(
+                    expected.begin(), expected.end(), [&kernel](const KernelDefinition& placed) {
+                        return placed.kernelId == kernel.kernelId && placed.packId == kernel.packId
+                               && placed.dispatchId == kernel.dispatchId;
+                    });
+            });
+        const bool expectServed = referenceRecordCovers(record, kernels)
+                                  && expected.size() == kernels.size() && everyCandidateOrdered;
         ASSERT_EQ(served.has_value(), expectServed) << "trial " << trial;
     }
 }
@@ -272,6 +280,16 @@ TEST(TestIngestorWinnerCache, OrderByRecordResolvesARepeatedTripleToItsFirstCand
     ASSERT_EQ(ordered.size(), 2U) << "a repeated record entry repeats its kernel";
     EXPECT_EQ(ordered[0]->priority, 1);
     EXPECT_EQ(ordered[1]->priority, 1);
+}
+
+TEST(TestIngestorWinnerCache, RepeatedEntryDoesNotMakeUpForADroppedStaleCandidate)
+{
+    const auto a = definitionFor(0x01);
+    const auto b = definitionFor(0x02, 0xA1);
+    const WinnerRecord record{
+        entryFor(a, 1.0), entryFor(a, 2.0), entryFor(definitionFor(0x02, 0xB2), 3.0)};
+
+    EXPECT_FALSE(orderIfFullyCovered(record, {&a, &b}).has_value());
 }
 
 TEST(TestIngestorWinnerCache, KeysDifferingOnlyInDeviceAreDistinct)

@@ -210,6 +210,24 @@ std::optional<std::vector<Entry>> orderIfFullyCoveredImpl(const WinnerRecord& re
     {
         return std::nullopt;
     }
+    // A repeated record entry can pad the size while a candidate was dropped.
+    std::unordered_set<detail::RecordedKernelKey, detail::RecordedKernelKeyHash> present;
+    for(const auto& entry : ordered)
+    {
+        const auto& kernel = detail::kernelOf(entry);
+        present.insert(
+            detail::RecordedKernelKey{kernel.kernelId, kernel.packId, kernel.dispatchId});
+    }
+    for(const auto& entry : kernels)
+    {
+        const auto& kernel = detail::kernelOf(entry);
+        if(present.find(
+               detail::RecordedKernelKey{kernel.kernelId, kernel.packId, kernel.dispatchId})
+           == present.end())
+        {
+            return std::nullopt;
+        }
+    }
     return ordered;
 }
 
