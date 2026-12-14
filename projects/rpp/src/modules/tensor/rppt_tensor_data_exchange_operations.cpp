@@ -28,8 +28,11 @@ SOFTWARE.
 #include "rpp_dispatch.hpp"
 #include "rppdefs.h"
 #include "rppt_validate.hpp"
+#include "spec/bayer_to_rgb_spec.hpp"
 #include "spec/channel_permute_spec.hpp"
+#include "spec/color_to_greyscale_spec.hpp"
 #include "spec/copy_spec.hpp"
+#include "spec/yuv_to_rgb_spec.hpp"
 
 #ifdef GPU_SUPPORT
 #include "hip_tensor_executors.hpp"
@@ -85,9 +88,9 @@ RppStatus rppt_channel_permute(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t
 RppStatus rppt_color_to_greyscale(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
                                   RpptDescPtr dstDescPtr, RpptSubpixelLayout srcSubpixelLayout,
                                   rppHandle_t rppHandle, RppBackend executionBackend) {
-    if (srcDescPtr->c != 3) return RPP_ERROR_INVALID_SRC_CHANNELS;
-    if (dstDescPtr->c != 1) return RPP_ERROR_INVALID_DST_CHANNELS;
-    if (dstDescPtr->layout != RpptLayout::NCHW) return RPP_ERROR_INVALID_DST_LAYOUT;
+    rpp::Handle& handle = rpp::deref(rppHandle);
+    const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
+    RPP_RETURN_IF_ERROR(rpp::validate<rpp::ColorToGreyscaleSpec>(views, handle.GetBatchSize()));
 
     Rpp32f channelWeights[3];
     if (srcSubpixelLayout == RpptSubpixelLayout::RGBtype) {
@@ -100,103 +103,47 @@ RppStatus rppt_color_to_greyscale(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPt
         channelWeights[2] = RGB_TO_GREY_WEIGHT_RED;
     }
 
-    rpp::Handle& handle = rpp::deref(rppHandle);
-    [[maybe_unused]] RppBackend handleBackend = handle.GetBackend();
-
-    if (executionBackend == RppBackend::RPP_HOST_BACKEND) {
-        RppLayoutParams layoutParams = get_layout_params(srcDescPtr->layout, srcDescPtr->c);
-        if ((srcDescPtr->dataType == RpptDataType::U8) &&
-            (dstDescPtr->dataType == RpptDataType::U8)) {
-            return color_to_greyscale_host_tensor(
-                static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr, channelWeights,
-                layoutParams, handle);
-        } else if ((srcDescPtr->dataType == RpptDataType::F16) &&
-                   (dstDescPtr->dataType == RpptDataType::F16)) {
-            return color_to_greyscale_host_tensor(
-                (Rpp16f*)(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes), srcDescPtr,
-                (Rpp16f*)(static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes), dstDescPtr,
-                channelWeights, layoutParams, handle);
-        } else if ((srcDescPtr->dataType == RpptDataType::F32) &&
-                   (dstDescPtr->dataType == RpptDataType::F32)) {
-            return color_to_greyscale_host_tensor(
-                reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes),
-                srcDescPtr,
-                reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes),
-                dstDescPtr, channelWeights, layoutParams, handle);
-        } else if ((srcDescPtr->dataType == RpptDataType::I8) &&
-                   (dstDescPtr->dataType == RpptDataType::I8)) {
-            return color_to_greyscale_host_tensor(
-                static_cast<Rpp8s*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                static_cast<Rpp8s*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr, channelWeights,
-                layoutParams, handle);
-        } else {
-            return RPP_ERROR_INVALID_SRC_OR_DST_DATATYPE;
-        }
-    }
-#ifdef GPU_SUPPORT
-    else if ((handleBackend == RppBackend::RPP_HIP_BACKEND) &&
-             (executionBackend == RppBackend::RPP_HIP_BACKEND)) {
-        if ((srcDescPtr->dataType == RpptDataType::U8) &&
-            (dstDescPtr->dataType == RpptDataType::U8)) {
-            return hip_exec_color_to_greyscale_tensor(
-                static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr, channelWeights,
-                handle);
-        } else if ((srcDescPtr->dataType == RpptDataType::F16) &&
-                   (dstDescPtr->dataType == RpptDataType::F16)) {
-            return hip_exec_color_to_greyscale_tensor(
-                reinterpret_cast<half*>(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes),
-                srcDescPtr,
-                reinterpret_cast<half*>(static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes),
-                dstDescPtr, channelWeights, handle);
-        } else if ((srcDescPtr->dataType == RpptDataType::F32) &&
-                   (dstDescPtr->dataType == RpptDataType::F32)) {
-            return hip_exec_color_to_greyscale_tensor(
-                reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes),
-                srcDescPtr,
-                reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes),
-                dstDescPtr, channelWeights, handle);
-        } else if ((srcDescPtr->dataType == RpptDataType::I8) &&
-                   (dstDescPtr->dataType == RpptDataType::I8)) {
-            return hip_exec_color_to_greyscale_tensor(
-                static_cast<Rpp8s*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                static_cast<Rpp8s*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr, channelWeights,
-                handle);
-        } else {
-            return RPP_ERROR_INVALID_SRC_OR_DST_DATATYPE;
-        }
-    }
-#endif
-
-    return RPP_ERROR_INCOMPATIBLE_BACKEND;
+    return rpp::dispatch_dtypes<rpp::ColorToGreyscaleSpec>(views, [&](auto s, auto d) {
+        auto* src = rpp::tensor_ptr(srcPtr, srcDescPtr, s);
+        auto* dst = rpp::tensor_ptr(dstPtr, dstDescPtr, d);
+        return rpp::dispatch_backend(
+            handle, executionBackend,
+            [&] {
+                return color_to_greyscale_host_tensor(
+                    src, srcDescPtr, dst, dstDescPtr, channelWeights,
+                    get_layout_params(srcDescPtr->layout, srcDescPtr->c), handle);
+            },
+            [&] {
+                return RPP_HIP_CALL(hip_exec_color_to_greyscale_tensor(
+                    rpp::hip_ptr(src), srcDescPtr, rpp::hip_ptr(dst), dstDescPtr, channelWeights,
+                    handle));
+            });
+    });
 }
 
 /******************** yuv_to_rgb ********************/
 
+// The NV12 ops ignore offsetInBytes: the planes start at the pointers given.
 RppStatus rppt_yuv_to_rgb(RppPtr_t srcYPtr, RppPtr_t srcUVPtr, RpptDescPtr srcDescPtr,
                           RppPtr_t dstPtr, RpptDescPtr dstDescPtr, Rpp32u src_y_pitch,
                           Rpp32u src_uv_pitch, Rpp32u dst_pitch, Rpp32u width, Rpp32u height,
                           RpptColorStandard col_standard, RpptColorRange color_range,
                           rppHandle_t rppHandle, RppBackend executionBackend) {
-    if (executionBackend != RppBackend::RPP_HIP_BACKEND) return RPP_ERROR_INCOMPATIBLE_BACKEND;
-    if (srcDescPtr->dataType != RpptDataType::U8 || dstDescPtr->dataType != RpptDataType::U8)
-        return RPP_ERROR_INVALID_SRC_OR_DST_DATATYPE;
-
     rpp::Handle& handle = rpp::deref(rppHandle);
-    [[maybe_unused]] RppBackend handleBackend = handle.GetBackend();
-
-#ifdef GPU_SUPPORT
-    if ((handleBackend == RppBackend::RPP_HIP_BACKEND) &&
-        (executionBackend == RppBackend::RPP_HIP_BACKEND)) {
-        return hip_exec_yuv_to_rgb<Rpp8u>(static_cast<Rpp8u*>(srcYPtr), src_y_pitch,
-                                          static_cast<Rpp8u*>(srcUVPtr), src_uv_pitch,
-                                          static_cast<Rpp8u*>(dstPtr), dst_pitch, width, height,
-                                          col_standard, color_range, handle);
-    }
-#endif
-
-    return RPP_ERROR_INCOMPATIBLE_BACKEND;
+    const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
+    RPP_RETURN_IF_ERROR(rpp::validate<rpp::YuvToRgbSpec>(views, handle.GetBatchSize()));
+    return rpp::dispatch_dtypes<rpp::YuvToRgbSpec>(views, [&](auto s, auto d) {
+        using S [[maybe_unused]] = typename decltype(s)::type;
+        using D [[maybe_unused]] = typename decltype(d)::type;
+        return rpp::dispatch_backend(
+            handle, executionBackend, [&] { return RPP_ERROR_INCOMPATIBLE_BACKEND; },
+            [&] {
+                return RPP_HIP_CALL(hip_exec_yuv_to_rgb(static_cast<S*>(srcYPtr), src_y_pitch,
+                                                        static_cast<S*>(srcUVPtr), src_uv_pitch,
+                                                        static_cast<D*>(dstPtr), dst_pitch, width,
+                                                        height, col_standard, color_range, handle));
+            });
+    });
 }
 
 /******************** yuv_to_rgb_cubic_v ********************/
@@ -207,25 +154,22 @@ RppStatus rppt_yuv_to_rgb_cubic_v(RppPtr_t srcYPtr, RppPtr_t srcUVPtr, RpptDescP
                                   Rpp32u height, RpptColorStandard col_standard,
                                   RpptColorRange color_range, rppHandle_t rppHandle,
                                   RppBackend executionBackend) {
-    if (executionBackend != RppBackend::RPP_HIP_BACKEND) return RPP_ERROR_INCOMPATIBLE_BACKEND;
-    if (srcDescPtr->dataType != RpptDataType::U8 || dstDescPtr->dataType != RpptDataType::U8)
-        return RPP_ERROR_INVALID_SRC_OR_DST_DATATYPE;
-    if (height < 2 || width < 2) return RPP_ERROR_INVALID_ARGUMENTS;
-
     rpp::Handle& handle = rpp::deref(rppHandle);
-    [[maybe_unused]] RppBackend handleBackend = handle.GetBackend();
-
-#ifdef GPU_SUPPORT
-    if ((handleBackend == RppBackend::RPP_HIP_BACKEND) &&
-        (executionBackend == RppBackend::RPP_HIP_BACKEND)) {
-        return hip_exec_yuv_to_rgb_cubic_v<Rpp8u>(static_cast<Rpp8u*>(srcYPtr), src_y_pitch,
-                                                  static_cast<Rpp8u*>(srcUVPtr), src_uv_pitch,
-                                                  static_cast<Rpp8u*>(dstPtr), dst_pitch, width,
-                                                  height, col_standard, color_range, handle);
-    }
-#endif
-
-    return RPP_ERROR_INCOMPATIBLE_BACKEND;
+    const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
+    RPP_RETURN_IF_ERROR(
+        rpp::validate<rpp::YuvToRgbVerticalSpec>(views, handle.GetBatchSize(), width, height));
+    return rpp::dispatch_dtypes<rpp::YuvToRgbVerticalSpec>(views, [&](auto s, auto d) {
+        using S [[maybe_unused]] = typename decltype(s)::type;
+        using D [[maybe_unused]] = typename decltype(d)::type;
+        return rpp::dispatch_backend(
+            handle, executionBackend, [&] { return RPP_ERROR_INCOMPATIBLE_BACKEND; },
+            [&] {
+                return RPP_HIP_CALL(hip_exec_yuv_to_rgb_cubic_v(
+                    static_cast<S*>(srcYPtr), src_y_pitch, static_cast<S*>(srcUVPtr), src_uv_pitch,
+                    static_cast<D*>(dstPtr), dst_pitch, width, height, col_standard, color_range,
+                    handle));
+            });
+    });
 }
 
 /******************** yuv_to_rgb_linear_v ********************/
@@ -236,25 +180,22 @@ RppStatus rppt_yuv_to_rgb_linear_v(RppPtr_t srcYPtr, RppPtr_t srcUVPtr, RpptDesc
                                    Rpp32u height, RpptColorStandard col_standard,
                                    RpptColorRange color_range, rppHandle_t rppHandle,
                                    RppBackend executionBackend) {
-    if (executionBackend != RppBackend::RPP_HIP_BACKEND) return RPP_ERROR_INCOMPATIBLE_BACKEND;
-    if (srcDescPtr->dataType != RpptDataType::U8 || dstDescPtr->dataType != RpptDataType::U8)
-        return RPP_ERROR_INVALID_SRC_OR_DST_DATATYPE;
-    if (height < 2 || width < 2) return RPP_ERROR_INVALID_ARGUMENTS;
-
     rpp::Handle& handle = rpp::deref(rppHandle);
-    [[maybe_unused]] RppBackend handleBackend = handle.GetBackend();
-
-#ifdef GPU_SUPPORT
-    if ((handleBackend == RppBackend::RPP_HIP_BACKEND) &&
-        (executionBackend == RppBackend::RPP_HIP_BACKEND)) {
-        return hip_exec_yuv_to_rgb_linear_v<Rpp8u>(static_cast<Rpp8u*>(srcYPtr), src_y_pitch,
-                                                   static_cast<Rpp8u*>(srcUVPtr), src_uv_pitch,
-                                                   static_cast<Rpp8u*>(dstPtr), dst_pitch, width,
-                                                   height, col_standard, color_range, handle);
-    }
-#endif
-
-    return RPP_ERROR_INCOMPATIBLE_BACKEND;
+    const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
+    RPP_RETURN_IF_ERROR(
+        rpp::validate<rpp::YuvToRgbVerticalSpec>(views, handle.GetBatchSize(), width, height));
+    return rpp::dispatch_dtypes<rpp::YuvToRgbVerticalSpec>(views, [&](auto s, auto d) {
+        using S [[maybe_unused]] = typename decltype(s)::type;
+        using D [[maybe_unused]] = typename decltype(d)::type;
+        return rpp::dispatch_backend(
+            handle, executionBackend, [&] { return RPP_ERROR_INCOMPATIBLE_BACKEND; },
+            [&] {
+                return RPP_HIP_CALL(hip_exec_yuv_to_rgb_linear_v(
+                    static_cast<S*>(srcYPtr), src_y_pitch, static_cast<S*>(srcUVPtr), src_uv_pitch,
+                    static_cast<D*>(dstPtr), dst_pitch, width, height, col_standard, color_range,
+                    handle));
+            });
+    });
 }
 
 /******************** bayer_to_rgb ********************/
@@ -264,65 +205,30 @@ RppStatus rppt_bayer_to_rgb(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t ds
                             RpptImageBorderType borderType, RpptROIPtr roiTensorPtrSrc,
                             RpptRoiType roiType, rppHandle_t rppHandle,
                             RppBackend executionBackend) {
-    if ((bayerPattern < RpptBayerPattern_RGGB) || (bayerPattern > RpptBayerPattern_GBRG))
-        return RPP_ERROR_INVALID_ARGUMENTS;
-    if (borderType != RpptImageBorderType::REFLECT_NO_EDGE) return RPP_ERROR_NOT_IMPLEMENTED;
-    if (srcDescPtr->c != 1) return RPP_ERROR_INVALID_SRC_CHANNELS;
-    if (dstDescPtr->c != 3) return RPP_ERROR_INVALID_DST_CHANNELS;
-    if (srcDescPtr->layout != RpptLayout::NCHW) return RPP_ERROR_INVALID_SRC_LAYOUT;
-    if ((dstDescPtr->layout != RpptLayout::NCHW) && (dstDescPtr->layout != RpptLayout::NHWC))
-        return RPP_ERROR_INVALID_DST_LAYOUT;
-    if (srcDescPtr->dataType != dstDescPtr->dataType) return RPP_ERROR_INVALID_SRC_OR_DST_DATATYPE;
-    if (srcDescPtr->n != dstDescPtr->n) return RPP_ERROR_INVALID_ARGUMENTS;
-
     rpp::Handle& handle = rpp::deref(rppHandle);
-    [[maybe_unused]] RppBackend handleBackend = handle.GetBackend();
-
-    if (executionBackend == RppBackend::RPP_HOST_BACKEND) {
-        RpptROI roiDefault = rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
-        for (Rpp32u i = 0; i < srcDescPtr->n; i++) {
-            RpptROI roi = roiDefault;
-            if (roiTensorPtrSrc != nullptr)
-                compute_roi_validation_host(&roiTensorPtrSrc[i], &roi, &roiDefault, roiType);
-            if ((roi.xywhROI.roiWidth < 2) || (roi.xywhROI.roiHeight < 2))
-                return RPP_ERROR_INVALID_ARGUMENTS;
-        }
-
-        if ((srcDescPtr->dataType == RpptDataType::U8) &&
-            (dstDescPtr->dataType == RpptDataType::U8)) {
-            return bayer_to_rgb_host_tensor(
-                static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr, bayerPattern,
-                roiTensorPtrSrc, roiType, handle);
-        } else if ((srcDescPtr->dataType == RpptDataType::F16) &&
-                   (dstDescPtr->dataType == RpptDataType::F16)) {
-            return bayer_to_rgb_host_tensor(
-                reinterpret_cast<Rpp16f*>(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes),
-                srcDescPtr,
-                reinterpret_cast<Rpp16f*>(static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes),
-                dstDescPtr, bayerPattern, roiTensorPtrSrc, roiType, handle);
-        } else if ((srcDescPtr->dataType == RpptDataType::F32) &&
-                   (dstDescPtr->dataType == RpptDataType::F32)) {
-            return bayer_to_rgb_host_tensor(
-                reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(srcPtr) + srcDescPtr->offsetInBytes),
-                srcDescPtr,
-                reinterpret_cast<Rpp32f*>(static_cast<Rpp8u*>(dstPtr) + dstDescPtr->offsetInBytes),
-                dstDescPtr, bayerPattern, roiTensorPtrSrc, roiType, handle);
-        } else if ((srcDescPtr->dataType == RpptDataType::I8) &&
-                   (dstDescPtr->dataType == RpptDataType::I8)) {
-            return bayer_to_rgb_host_tensor(
-                static_cast<Rpp8s*>(srcPtr) + srcDescPtr->offsetInBytes, srcDescPtr,
-                static_cast<Rpp8s*>(dstPtr) + dstDescPtr->offsetInBytes, dstDescPtr, bayerPattern,
-                roiTensorPtrSrc, roiType, handle);
-        } else
-            return RPP_ERROR_NOT_IMPLEMENTED;
-    }
-#ifdef GPU_SUPPORT
-    else if ((handleBackend == RppBackend::RPP_HIP_BACKEND) &&
-             (executionBackend == RppBackend::RPP_HIP_BACKEND)) {
-        return RPP_ERROR_NOT_IMPLEMENTED;  // HIP kernel not yet available
-    }
-#endif
-
-    return RPP_ERROR_INCOMPATIBLE_BACKEND;
+    const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
+    RPP_RETURN_IF_ERROR(
+        rpp::validate<rpp::BayerToRgbSpec>(views, handle.GetBatchSize(), bayerPattern, borderType));
+    return rpp::dispatch_dtypes<rpp::BayerToRgbSpec>(views, [&](auto s, auto d) {
+        auto* src = rpp::tensor_ptr(srcPtr, srcDescPtr, s);
+        auto* dst = rpp::tensor_ptr(dstPtr, dstDescPtr, d);
+        return rpp::dispatch_backend(
+            handle, executionBackend,
+            [&] {
+                // Demosaicing needs a 2x2 neighbourhood in every ROI.
+                RpptROI roiDefault =
+                    rpp_make_roi_xywh_full((Rpp32s)srcDescPtr->w, (Rpp32s)srcDescPtr->h);
+                for (Rpp32u i = 0; i < srcDescPtr->n; i++) {
+                    RpptROI roi = roiDefault;
+                    if (roiTensorPtrSrc != nullptr)
+                        compute_roi_validation_host(&roiTensorPtrSrc[i], &roi, &roiDefault,
+                                                    roiType);
+                    if ((roi.xywhROI.roiWidth < 2) || (roi.xywhROI.roiHeight < 2))
+                        return RPP_ERROR_INVALID_ARGUMENTS;
+                }
+                return bayer_to_rgb_host_tensor(src, srcDescPtr, dst, dstDescPtr, bayerPattern,
+                                                roiTensorPtrSrc, roiType, handle);
+            },
+            [&] { return RPP_ERROR_NOT_IMPLEMENTED; });
+    });
 }
