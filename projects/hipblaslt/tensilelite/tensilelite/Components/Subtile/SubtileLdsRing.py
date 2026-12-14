@@ -27,8 +27,12 @@ from rocisa.instruction import (
 
 
 def ldsRingDepth(kernel: dict) -> int:
-  """Number of LDS stages the mainloop rotates through."""
-  return max(1, int(kernel["NumLdsBlk"]))
+  """Number of LDS stages the mainloop rotates through.
+
+  Hand-built kernel dicts in the unit tests omit NumLdsBlk; they all describe
+  the two-block layout that predates the ring.
+  """
+  return max(1, int(kernel.get("NumLdsBlk", 2)))
 
 
 def ringSpan(writer, kernel) -> int:
