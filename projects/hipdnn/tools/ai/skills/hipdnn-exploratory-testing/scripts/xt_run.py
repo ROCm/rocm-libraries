@@ -570,6 +570,7 @@ def cmd_init(a):
                 )
             data = read_json(rj, "run.json")
             data.setdefault("smoke_engines", {})
+            data.setdefault("repo", "")
             if a.install is not None:
                 data["install"] = a.install
             if a.install_flags is not None:
@@ -582,6 +583,8 @@ def cmd_init(a):
                     name, argv = parse_runner_spec(spec)
                     runners[name] = argv
                 data["runners"] = runners
+            if data.get("install") == "none" and not data.get("runners"):
+                raise XtError("--install none requires at least one --runner")
             if a.smoke_engines:
                 smoke_engines = dict(data.get("smoke_engines", {}))
                 runners_map = data.get("runners", {})
@@ -658,6 +661,8 @@ def cmd_init(a):
         for spec in a.runner or ():
             name, argv = parse_runner_spec(spec)
             runners[name] = argv
+        if a.install == "none" and not runners:
+            raise XtError("--install none requires at least one --runner")
 
         bb = 3 if a.black_box is None else a.black_box
         wb = 3 if a.white_box is None else a.white_box
@@ -691,6 +696,7 @@ def cmd_init(a):
             "grace": grace,
             "lanes_spec": parse_lanes_spec(a.lanes),
             "install": a.install if a.install is not None else "",
+            "repo": a.repo if a.repo is not None else "",
             "install_flags": a.install_flags if a.install_flags is not None else "",
             "therock_revision": (
                 a.therock_revision if a.therock_revision is not None else ""
@@ -1026,7 +1032,11 @@ def cmd_resume(a):
             action = "request-envelope"
             detail = f"ask user to approve c{env_cyc} envelope for: {' '.join(missing)}"
         else:
-            nxt = "install" if cyc == 0 else f"testing wave {next_wave}"
+            nxt = (
+                ("prepare" if data.get("install") == "none" else "install")
+                if cyc == 0
+                else f"testing wave {next_wave}"
+            )
             action = "advance"
             detail = f"envelope in place; set status to cycle {cyc} {nxt}"
     elif phase in ("testing", "gating"):

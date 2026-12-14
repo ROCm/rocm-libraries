@@ -5,7 +5,7 @@ A fresh triager runs after Gate on each lane batch of newly promoted findings to
 ## Inputs
 
 - New `$EVIDENCE/ledger.json` entries and their `$EVIDENCE/issues/<id>.md` files.
-- The `$SCRATCH` clone at `<head>` with full git history and `<run-dir>/run.json` (`head`, `since`, `window_start`).
+- The pinned `$SCRATCH` checkout at `<head>` with full git history (materialized from `repo:` or a fresh full clone) and `<run-dir>/run.json` (`head`, `since`, `window_start`).
 - Read-only `gh` calls for pull-request descriptions and diffs.
 
 ## Method

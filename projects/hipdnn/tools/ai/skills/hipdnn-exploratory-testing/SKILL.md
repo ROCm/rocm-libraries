@@ -1,7 +1,7 @@
 ---
 name: hipdnn-exploratory-testing
 description: "Time-boxed exploratory testing of hipDNN's public surface. Waves of black-box and white-box tester agents probe lane after lane, with extra focus on areas changed since a last-tested commit, and turn each confirmed defect into a ledger entry backed by a failing test at the pinned head and a fresh reviewer's audit. Device work runs through registered runners inside an approved job envelope. Cycles end in a report and the user decides whether to continue; state lives in JSON and TSV files so a run resumes after a crash or compaction. For a single PR or commit range, use hipdnn-deep-review."
-argument-hint: "evidence:<dir> scratch:<dir> [head:<commit>] [since:<commit>] [black-box:<N>] [white-box:<N>] [agents:<N>] [cores:<N>] [cycle-time:<d>] [wave-time:<d>] [grace:<d>] [runners:<name> <exe> [args]]... [install:<prefix>] [lanes:<id,-id>] [known:<file>]... [hazard-knowledge:<dir>] [contract-knowledge:<file>]... [terms:<file>]"
+argument-hint: "evidence:<dir> scratch:<dir> [repo:<dir>] [head:<commit>] [since:<commit>] [black-box:<N>] [white-box:<N>] [agents:<N>] [cores:<N>] [cycle-time:<d>] [wave-time:<d>] [grace:<d>] [runners:<name> <exe> [args]]... [install:<prefix>|none] [lanes:<id,-id>] [known:<file>]... [hazard-knowledge:<dir>] [contract-knowledge:<file>]... [terms:<file>]"
 allowed-tools: Bash, Read, Write, Edit, Grep, Glob, Task
 ---
 
@@ -21,7 +21,7 @@ A run proceeds in time-boxed cycles (`testing` waves → `gating` → `triage` �
 
 ## Prerequisites and host check
 
-- Linux with `bash`, `git` 2.38+, authenticated read-only `gh`, Python 3.10+, ROCm, CMake, Ninja, GTest, and disk space for a hipDNN build plus per-runner installs.
+- Linux with `bash`, `git` 2.38+, authenticated read-only `gh`, and Python 3.10+. Unless `install:none` is passed (with at least one registered runner), also requires ROCm, CMake, Ninja, GTest, and disk space for a host hipDNN build plus per-runner installs.
 - At least one registered device runner; without one, device results remain `UNVERIFIED`.
 - **Host check:** Confirm the host provides subagents, agent cancellation, and a way to list live agents. Without all three, stop and report the host as unsupported.
 
@@ -33,6 +33,7 @@ Ask the user for any missing required input and record all values in `<run-dir>/
 |---|---|---|---|
 | `evidence:` | `evidence` | required | `$EVIDENCE` directory outside the repo, readable/writable by all runners |
 | `scratch:` | `scratch` | required | `$SCRATCH` directory for disposable clones, builds, and installs |
+| `repo:` | `repo` | fresh clone under `$SCRATCH` | Existing full-history (non-shallow, non-partial) checkout used via `git clone --shared` to materialize the pinned `$SCRATCH` checkout; must remain intact for the run |
 | `head:` | `head` | `origin/develop` | Pinned commit under test; later commits require a new run |
 | `since:` | `since` | `null` (sweep) | Last-tested commit; non-ancestor resolves to `merge-base(since, head)` |
 | `black-box:` | `black_box` | `3` | Black-box tester slots per wave |
@@ -43,14 +44,14 @@ Ask the user for any missing required input and record all values in `<run-dir>/
 | `wave-time:` | `wave_time` | `60 min` | Wall-clock budget per tester wave |
 | `grace:` | `grace` | `15 min` | Grace period past tester deadline before cancellation |
 | `runners:` | `runners` | `{}` | Repeatable `<name> <exe> [fixed args...]`; optional for host-only runs (`UNVERIFIED` device results); register multi-arch runners once per arch |
-| `install:` | `install` | built at `head` | Prebuilt install prefix at `head` (skips default superbuild) |
+| `install:` | `install` | built at `head` | Prebuilt install prefix at `head` (skips default superbuild), or `none` (requires ≥1 runner; skips host install and builds via runners) |
 | `lanes:` | `lanes_spec` | default 11 lanes | Comma list of lane IDs or `-<id>` exclusions (`T_TSAN` is optional) |
 | `known:` | `known` | `[]` | Repeatable extra known-issue files |
 | `hazard-knowledge:` | `hazard_knowledge` | `null` | Optional directory of per-provider property checklists |
 | `contract-knowledge:` | `contract_knowledge` | `[]` | Repeatable files defining execution/data contracts for `DECISIONS.md` |
 | `terms:` | `terms` | `null` | Optional private file of fixed strings forbidden in published outputs |
 
-**Runner registration:** Each runner is invoked without a shell as `<exe> [fixed args...] <command> ...` with `XT_RUN_ID` in the environment. Envelopes, locks, and job counters are tracked per registered runner name.
+**Runner registration:** Each runner is invoked without a shell as `<exe> [fixed args...] <command> ...` with `XT_RUN_ID` set. Envelopes, locks, and job counters are tracked per registered runner name. Because `$SCRATCH` is not required to be runner-visible, `prepare` takes only `<head> <variant>`; source-building runners receive their source repo via `[fixed args...]` or runner-specific env/config and must resolve and build exact `<head>` in an isolated checkout/worktree.
 
 ## Rules and default install
 
@@ -58,4 +59,4 @@ Ask the user for any missing required input and record all values in `<run-dir>/
 - Never execute remote writes (GitHub/Jira edits, pushes) or device jobs outside an explicitly approved cycle envelope.
 - Testers never spawn subagents, never build hipDNN, and access devices only via `xt_runner.py`.
 - Redirect build and test output to log files; show only a short tail on failure.
-- **Default install:** Without `install:`, build at `head` with [hipdnn-superbuild](../hipdnn-superbuild/SKILL.md) using preset `hipdnn-providers-all`, `hipdnn-python` in `ROCM_LIBS_ENABLE_COMPONENTS`, `HIPDNN_ENABLE_CUDNN_COMPATIBILITY=ON`, and TheRock's hipDNN flags from `FLAGS.cmake` and `ml-libs/CMakeLists.txt` (record `install`, `install_flags`, and `therock_revision` in `run.json`). Create the kpack Python venv under `$SCRATCH` and stage Python bindings into the install prefix.
+- **Default install:** Without `install:`, build at `head` with [hipdnn-superbuild](../hipdnn-superbuild/SKILL.md) using preset `hipdnn-providers-all`, `hipdnn-python` in `ROCM_LIBS_ENABLE_COMPONENTS`, `HIPDNN_ENABLE_CUDNN_COMPATIBILITY=ON`, and TheRock's hipDNN flags from `FLAGS.cmake` and `ml-libs/CMakeLists.txt` (record `install`, `install_flags`, and `therock_revision` in `run.json`). Create the kpack Python venv under `$SCRATCH` and stage Python bindings into the install prefix. With `install:none` (requires at least one runner), skip the host superbuild; all hipDNN and lane builds run via registered runners. When the orchestrator host and a local runner share OS/ROCm/Python and filesystem, passing that host-compatible prefix via `install:<prefix>` (or reusing it in the local runner's `prepare <head> default`) avoids building hipDNN twice.

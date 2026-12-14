@@ -2,7 +2,7 @@
 
 Execute phases in order using `$SKILL/scripts/{xt_run.py,xt_runner.py,xt_ledger.py}` under `python3`. Always check each phase gate before advancing `status.phase` with `xt_run.py set-status`. Formats live in [report.md](report.md); rules live in [policy.md](policy.md).
 
-Conventions: `<run-dir>` is `$EVIDENCE/runs/<run-id>/`, `<N>` is the cycle (`0` for setup, `1+` for execution), `<k>` is the run-wide wave number, `<lane>` is a lane ID, `<runner>` is a registered runner name (`<exe>` executable), `<draft>` is `Issue_<lane>_<nn>_<slug>`, `<head>` is the 40-char pinned SHA, `<repo>` is the `$SCRATCH` (`<scratch>`) clone, `<evidence>` is `$EVIDENCE`, `<prefix>` is the install prefix (`<rev>` TheRock revision), `<agent-id>` is a host subagent ID, `<sev>` is a rubric severity, `<commit>` is an introducing SHA or `pre-window`/`unknown`, `<briefs>` is `$SKILL/lanes`, and `<ledger>` is `$EVIDENCE/ledger.json`. Redirect all build/test output to log files under `nice -n 19`.
+Conventions: `<run-dir>` is `$EVIDENCE/runs/<run-id>/`, `<N>` is the cycle (`0` for setup, `1+` for execution), `<k>` is the run-wide wave number, `<lane>` is a lane ID, `<runner>` is a registered runner name (`<exe>` executable), `<draft>` is `Issue_<lane>_<nn>_<slug>`, `<head>` is the 40-char pinned SHA, `<repo>` is the pinned detached checkout under `$SCRATCH` (`<scratch>`, materialized either from `repo:` or a fresh full clone), `<evidence>` is `$EVIDENCE`, `<prefix>` is the install prefix (`<rev>` TheRock revision), `<agent-id>` is a host subagent ID, `<sev>` is a rubric severity, `<commit>` is an introducing SHA or `pre-window`/`unknown`, `<briefs>` is `$SKILL/lanes`, and `<ledger>` is `$EVIDENCE/ledger.json`. Redirect all build/test output to log files under `nice -n 19`.
 
 ## 1. Host check and crash recovery (`host-check`)
 
@@ -18,7 +18,18 @@ Handle any `overrun: <lane> <reason>` lines first (step 7), then execute the pri
 
 ## 2. Pin (`pin`)
 
-1. Collect missing [SKILL.md](SKILL.md) entry inputs (`since:` may suggest the newest `head` in `$EVIDENCE/RUNS.tsv`, never applied unasked). Clone `<repo>` with full history under `$SCRATCH` at `<head>`.
+1. Collect missing [SKILL.md](SKILL.md) entry inputs (`since:` may suggest the newest `head` in `$EVIDENCE/RUNS.tsv`, never applied unasked). Materialize `<repo>` as a detached checkout under `$SCRATCH` with full git history. When optional `repo:` (`<source-repo>`) is supplied, verify `<source-repo>` is non-shallow (`false`), non-partial (no promisor remotes), and contains `<head>` (and `<since>` if given); resolve `<head>` (and `<since>`) to full 40-char SHAs (`<head-sha>` and `<since-sha>`) in `<source-repo>` first, then run `git clone --shared --no-checkout` and `checkout --detach` (requiring `<source-repo>` to remain intact and unpruned for the life of the run; fall back to a fresh full clone when `repo:` is omitted or `<source-repo>` fails those checks):
+
+```bash
+git -C <source-repo> rev-parse --is-shallow-repository
+git -C <source-repo> config --get-regexp '^remote\..*\.promisor$'
+git -C <source-repo> rev-parse --verify "<head>^{commit}"
+git -C <source-repo> rev-parse --verify "<since>^{commit}"
+git clone --shared --no-checkout <source-repo> <repo>
+git -C <repo> checkout --detach <head-sha>
+```
+
+   When `since:` is given without `repo:`, `<since-sha>` resolves in `<repo>` after the fresh full clone.
 2. Allocate `<run-id>` and initialize `<run-dir>/run.json`:
 
 ```bash
@@ -40,11 +51,11 @@ xt_ledger.py render <ledger> --known-blackbox <run-dir>/known-blackbox.md
 
 Before cycle 1 and each subsequent cycle, ask the user to approve an envelope per runner whose `describe` states `approval: per-cycle`: approved total jobs, `tester_share`, `orch_share`, `at_once`, `walltime`, arch/partition, and payload. Propose `2 * testers * waves` for `tester_share` and an equal `orch_share` (setup jobs count against cycle 1). Write `<run-dir>/c<N>/envelope.json` ([report.md](report.md)).
 
-**Gate:** User approval recorded in `<run-dir>/c<N>/envelope.json`. Advance with `xt_run.py set-status <run-dir> --phase install --cycle 0` (or `testing --cycle <N> --wave <k>` on later cycles).
+**Gate:** User approval recorded in `<run-dir>/c<N>/envelope.json`. Advance with `xt_run.py set-status <run-dir> --phase install --cycle 0` (or `--phase prepare --cycle 0` when `install:none`, or `testing --cycle <N> --wave <k>` on later cycles).
 
 ## 4. Install, prepare, smoke (`install`, `prepare`, `smoke`)
 
-1. **Install:** Build at `<head>` into `$SCRATCH` ([SKILL.md](SKILL.md)) or verify `install:`. Record install metadata:
+1. **Install:** If `install:none` (valid only with at least one registered runner), skip Step 4.1 and advance directly to Step 4.2 (`prepare`). If `install:<prefix>` is set, verify it instead of rebuilding. Otherwise, build at `<head>` into `$SCRATCH` ([SKILL.md](SKILL.md)). For both verified and newly built host installs, record install metadata:
 
 ```bash
 xt_run.py init <run-dir> --update --install <prefix> --install-flags "<flags>" --therock-revision <rev>

@@ -1251,3 +1251,136 @@ def test_smoke_engines_validation_backfill_and_per_runner_replace(tmp_path):
         "r1": ["EngC"],
         "r2": ["EngX"],
     }
+
+
+def test_init_repo_persistence_backfill_and_immutability(tmp_path):
+    repo = init_git_repo(tmp_path / "src_repo")
+    commit_file(repo, "README.md", "init\n", "init")
+    rd_with = tmp_path / "run_with_repo"
+    run_cli(
+        "init",
+        rd_with,
+        "--run",
+        "r-repo",
+        "--head",
+        "HEAD",
+        "--repo",
+        repo,
+        "--evidence",
+        tmp_path / "ev",
+        "--scratch",
+        tmp_path / "sc",
+    )
+    assert read_run(rd_with)["repo"] == str(repo)
+    bad = run_cli("init", rd_with, "--update", "--repo", "/tmp/other", check=False)
+    assert bad.returncode == 1
+    assert "immutable" in bad.stderr
+
+    rd_without = tmp_path / "run_without_repo"
+    run_cli(
+        "init",
+        rd_without,
+        "--run",
+        "r-norepo",
+        "--head",
+        HEAD_A,
+        "--evidence",
+        tmp_path / "ev",
+        "--scratch",
+        tmp_path / "sc",
+    )
+    assert read_run(rd_without)["repo"] == ""
+
+    # Legacy v2 run.json lacking repo gets backfilled on init --update
+    legacy = read_run(rd_without)
+    del legacy["repo"]
+    write_run(rd_without, legacy)
+    run_cli("init", rd_without, "--update", "--install", "/opt/hipdnn")
+    assert read_run(rd_without)["repo"] == ""
+
+
+def test_init_install_none_requires_runner_and_resume_advances(tmp_path):
+    rd_bad = tmp_path / "run_none_bad"
+    bad = run_cli(
+        "init",
+        rd_bad,
+        "--run",
+        "r-none-bad",
+        "--head",
+        HEAD_A,
+        "--evidence",
+        tmp_path / "ev",
+        "--scratch",
+        tmp_path / "sc",
+        "--install",
+        "none",
+        check=False,
+    )
+    assert bad.returncode == 1
+    assert "--install none requires at least one --runner" in bad.stderr
+    assert not (rd_bad / "run.json").exists()
+
+    # --update to --install none without runners fails, with --runner succeeds
+    rd_upd = tmp_path / "run_none_upd"
+    run_cli(
+        "init",
+        rd_upd,
+        "--run",
+        "r-none-upd",
+        "--head",
+        HEAD_A,
+        "--evidence",
+        tmp_path / "ev",
+        "--scratch",
+        tmp_path / "sc",
+    )
+    bad_upd = run_cli("init", rd_upd, "--update", "--install", "none", check=False)
+    assert bad_upd.returncode == 1
+    assert "--install none requires at least one --runner" in bad_upd.stderr
+    assert read_run(rd_upd)["install"] == ""
+
+    run_cli(
+        "init",
+        rd_upd,
+        "--update",
+        "--install",
+        "none",
+        "--runner",
+        "gpu /bin/gpu",
+    )
+    assert read_run(rd_upd)["install"] == "none"
+
+    # Fresh init with --install none and --runner succeeds; resume c0 -> prepare
+    rd = tmp_path / "run_none_ok"
+    run_cli(
+        "init",
+        rd,
+        "--run",
+        "r-none-ok",
+        "--head",
+        HEAD_A,
+        "--evidence",
+        tmp_path / "ev",
+        "--scratch",
+        tmp_path / "sc",
+        "--install",
+        "none",
+        "--runner",
+        "gpu /bin/gpu",
+    )
+    c1 = rd / "c1"
+    c1.mkdir(parents=True, exist_ok=True)
+    (c1 / "envelope.json").write_text(
+        json.dumps({"schema_version": 2, "runners": {"gpu": {"approved": 2}}}),
+        encoding="utf-8",
+    )
+    run_cli("set-status", rd, "--phase", "awaiting-envelope", "--cycle", "0")
+    res_none = run_cli("resume", rd)
+    assert "action: advance" in res_none.stdout
+    assert "cycle 0 prepare" in res_none.stdout
+
+    # Explicit prefix install still advances cycle 0 to install
+    run_cli("init", rd, "--update", "--install", "/opt/hipdnn")
+    res_prefix = run_cli("resume", rd)
+    assert "action: advance" in res_prefix.stdout
+    assert "cycle 0 install" in res_prefix.stdout

@@ -17,9 +17,7 @@ in gtest or `test_Device...` in pytest).
 
 1. Populate `COVERAGE.md` from the lane brief as a freeform Markdown checklist under `## Focus` and
    `## Checklist` (`- [ ]` items; never machine-parsed).
-2. Build with `harness-common/build-lane.sh <lane-dir> <install> <build-dir>`; run device probes
-   through `xt_runner.py` inside the cycle envelope, never directly. Use `DEVICE-QUEUE.md` only for
-   device work outside the envelope.
+2. Optionally compile-check or run host-only probes locally with `harness-common/build-lane.sh <lane-dir> <install> <build-dir>` using a `<build-dir>` under `$SCRATCH` (such as `<scratch>/lane-builds/<lane>/`, never inside `<lane-dir>`, and skipped when `run.json["install"] == "none"`). Run `xt_runner.py submit` (which rebuilds the lane inside each runner's environment) inside the cycle envelope, never directly. Use `DEVICE-QUEUE.md` only for device work outside the envelope.
 3. Guard device sweeps with `DeviceHealth` (`harness::deviceHealthy()`) after each config and
    report coverage with `ProbeTally` (`HARNESS_REPORT_PROBE_TALLY`).
 4. On a red probe: minimize it, write `drafts/Issue_<lane>_<nn>_<slug>.md` from
