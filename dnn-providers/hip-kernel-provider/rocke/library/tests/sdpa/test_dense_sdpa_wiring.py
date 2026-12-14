@@ -287,7 +287,10 @@ _BIAS_ADMITTED = {
     "full": packed((2, 4, S, S)),
     "batch_head_broadcast": packed((1, 1, S, S)),
     "per_key": packed((1, 1, 1, S)),
-    "rank_2": packed((S, S)),
+    "head_broadcast": packed((2, 1, S, S)),
+    "row_padded": SdpaTensor(
+        "fp32", (2, 4, S, S), (4 * S * (S + 8), S * (S + 8), S + 8, 1)
+    ),
     "expanded": SdpaTensor("fp32", (2, 4, S, S), (0, 0, S, 1)),
 }
 
@@ -305,28 +308,49 @@ def test_an_fp32_bias_is_admitted_by_the_candidates_that_declare_attn_bias(arch,
     assert set(_admitted(req)) <= declaring
 
 
-# id -> (bias, text its decline reason must carry)
+# id -> (bias, text its decline reason must carry, whether the decline is a
+# NOT_YET_IMPLEMENTED binding shortcut rather than a kernel limit)
 _BIAS_DECLINED = {
-    "fp16": (packed((2, 4, S, S), "fp16"), "fp32 bias in place; fp16 is not converted"),
-    "bf16": (packed((2, 4, S, S), "bf16"), "fp32 bias in place; bf16 is not converted"),
-    "key_broadcast": (packed((2, 4, S, 1)), f"key dim must equal seqlen_kv={S}, got 1"),
+    "fp16": (
+        packed((2, 4, S, S), "fp16"),
+        "fp32 bias in place; fp16 is not converted",
+        True,
+    ),
+    "bf16": (
+        packed((2, 4, S, S), "bf16"),
+        "fp32 bias in place; bf16 is not converted",
+        True,
+    ),
+    "key_broadcast": (
+        packed((2, 4, S, 1)),
+        f"key dim must equal seqlen_kv={S}, got 1",
+        True,
+    ),
     # A [B, H, S_kv, S_q] tensor transposed to [B, H, S_q, S_kv].
     "key_stride": (
         SdpaTensor("fp32", (2, 4, S, S), (4 * S * S, S * S, 1, S)),
         "contiguous along Skv",
+        True,
     ),
-    "past_i32": (_bias_reaching(2**31), "past the kernels' i32 bias addressing"),
+    "past_i32": (
+        _bias_reaching(2**31),
+        "exceeds the kernels' i32 bias addressing",
+        False,
+    ),
 }
 
 
 @pytest.mark.parametrize("arch", ARCHES)
-@pytest.mark.parametrize("bias,why", _BIAS_DECLINED.values(), ids=list(_BIAS_DECLINED))
+@pytest.mark.parametrize(
+    "bias,why,shortcut", _BIAS_DECLINED.values(), ids=list(_BIAS_DECLINED)
+)
 def test_a_bias_the_kernels_cannot_read_in_place_is_declined_with_its_reason(
-    arch, bias, why
+    arch, bias, why, shortcut
 ):
     reason = _declined(_biased(bias, arch))
     assert reason.startswith("bias: ")
     assert why in reason
+    assert ("NOT_YET_IMPLEMENTED" in reason) == shortcut
 
 
 def test_the_i32_bias_limit_is_on_the_largest_element_index():

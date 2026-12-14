@@ -25,7 +25,8 @@ entries; :func:`additive_bias_strides` (strides derived from a tensor, its layou
 rules those of :func:`additive_bias_layout`, which a gate can ask with no tensor)
 or the unified kernels' ``_validate_additive_bias`` (strides passed by the
 caller) validates a launch, both through :func:`check_additive_bias_tensor` and
-:func:`check_additive_bias_reach`; :func:`validate_dense_additive_bias` is the
+:func:`check_additive_bias_reach` (whose i32 bound a gate can ask with no tensor,
+:func:`check_additive_bias_index`); :func:`validate_dense_additive_bias` is the
 dense runners' entry point (presence and strides; a varlen runner also bounds
 its offsets by the spec maxima); :func:`additive_bias_launch_values` packs it.
 """
@@ -46,7 +47,7 @@ _STRIDES = ("batch", "head", "sq")
 # in i32 (additive_bias_elem_ptr also zero-extends the index, so it relies on it
 # being non-negative too; the x4 loads then add only a host-constant offset); every
 # host validator of a bias launch bounds the largest element index by this
-# (through check_additive_bias_reach). The gfx1151 dispatch binding keeps its own
+# (through check_additive_bias_index). The gfx1151 dispatch binding keeps its own
 # copy of the bound; the hipDNN dense packs (shared AttentionDenseNative.cpp) state
 # it once, as the inclusive MAX_BIAS_INDEX = 2**31 - 1.
 ADDITIVE_BIAS_INDEX_LIMIT = 2**31
@@ -335,17 +336,24 @@ def check_additive_bias_tensor(bias: Any, device: Any | None) -> None:
         )
 
 
-def check_additive_bias_reach(bias: Any, max_idx: int) -> None:
-    """Check ``max_idx``, the largest element index a launch reads, against the
-    kernels' i32 addressing (``NotImplementedError``: a too-big bias, not a
-    malformed one) and against the elements ``bias``'s storage backs from its
-    offset (``ValueError``: strides that do not fit the tensor)."""
+def check_additive_bias_index(max_idx: int) -> None:
+    """Raise ``NotImplementedError`` (a too-big bias, not a malformed one) when
+    ``max_idx``, the largest element index a launch reads, does not fit the
+    kernels' i32 addressing. Needs no tensor."""
     if max_idx >= ADDITIVE_BIAS_INDEX_LIMIT:
         raise NotImplementedError(
             f"additive_bias max element index {max_idx} exceeds the kernels' i32 "
             "bias addressing (< 2**31, i.e. 8 GiB of f32); broadcast a dimension "
             "(stride 0) or split the launch"
         )
+
+
+def check_additive_bias_reach(bias: Any, max_idx: int) -> None:
+    """Check ``max_idx``, the largest element index a launch reads, against the
+    kernels' i32 addressing (:func:`check_additive_bias_index`) and against the
+    elements ``bias``'s storage backs from its offset (``ValueError``: strides
+    that do not fit the tensor)."""
+    check_additive_bias_index(max_idx)
     avail = bias.untyped_storage().nbytes() // bias.element_size() - int(
         bias.storage_offset()
     )

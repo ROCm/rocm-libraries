@@ -20,6 +20,7 @@ from _dense_bias_common import assert_kernel_bias_constants
 from kernels.common._attention_additive_bias import (
     additive_bias_layout,
     additive_bias_strides,
+    check_additive_bias_index,
 )
 from kernels.common._attention_dense_strides import DENSE_STRIDE_NAMES
 from kernels.common.attention_dense_spec import attention_dense_cache_key
@@ -824,6 +825,15 @@ def test_layout_leaves_the_index_bound_to_its_caller():
     strides = (2**31, 2**28, _SKV, 1)
     _, max_idx = additive_bias_layout((_B, _H, _SQ, _SKV), strides, **_LAYOUT_DIMS)
     assert max_idx >= 2**31
+
+
+def test_the_index_check_needs_no_tensor():
+    check_additive_bias_index(2**31 - 1)
+    with pytest.raises(
+        NotImplementedError,
+        match=r"max element index 2147483648 exceeds the kernels' i32 bias addressing",
+    ):
+        check_additive_bias_index(2**31)
 
 
 # --------------------------------------------------------------------------- #

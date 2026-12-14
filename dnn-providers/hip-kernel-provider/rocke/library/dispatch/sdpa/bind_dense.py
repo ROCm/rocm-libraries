@@ -28,8 +28,8 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from kernels.common._attention_additive_bias import (
-    ADDITIVE_BIAS_INDEX_LIMIT,
     additive_bias_layout,
+    check_additive_bias_index,
 )
 from rocke.core.arch import known_arches
 from rocke.dispatch.core import TorchBinding, opt_in_probe
@@ -184,16 +184,18 @@ def _bias_reject(req: SdpaRequest) -> tuple[bool, str] | None:
     another dtype, or in a layout their validator refuses (the key dim
     broadcast, a non-unit key stride), is declined: nothing converts or expands
     it. The layout rules are
-    :func:`~kernels.common._attention_additive_bias.additive_bias_layout`'s. A
-    ragged bias never gets here: it makes the request ``ragged``.
+    :func:`~kernels.common._attention_additive_bias.additive_bias_layout`'s. The
+    dtype and layout declines are ``NOT_YET_IMPLEMENTED`` (the unified binding
+    converts and expands); an index past the kernels' i32 addressing is a kernel
+    limit. A ragged bias never gets here: it makes the request ``ragged``.
     """
     if req.bias is None:
         return None
     bias = req.bias.tensor
     if bias.dtype != "fp32":
         return False, (
-            f"bias: the dense kernels read an fp32 bias in place; {bias.dtype} is "
-            "not converted"
+            "bias: NOT_YET_IMPLEMENTED: the dense kernels read an fp32 bias in "
+            f"place; {bias.dtype} is not converted"
         )
     try:
         _, max_idx = additive_bias_layout(
@@ -205,12 +207,11 @@ def _bias_reject(req: SdpaRequest) -> tuple[bool, str] | None:
             seqlen_kv=req.s_kv,
         )
     except ValueError as exc:
+        return False, f"bias: NOT_YET_IMPLEMENTED: {exc}"
+    try:
+        check_additive_bias_index(max_idx)
+    except NotImplementedError as exc:
         return False, f"bias: {exc}"
-    if max_idx >= ADDITIVE_BIAS_INDEX_LIMIT:
-        return False, (
-            f"bias: dims {bias.dims} with strides {bias.strides} reach element "
-            f"{max_idx}, past the kernels' i32 bias addressing (2**31)"
-        )
     return None
 
 
