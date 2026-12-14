@@ -513,6 +513,8 @@ TYPED_TEST(QrTdmSchedM256Config, EightWaveThreeSlotLdsAndPolicyContract)
     EXPECT_NE(kernel_ptr, nullptr);
 
     using SimplifiedMaskedProblem = MaskProblem<Problem, SimplifiedGenericAttentionMask<true>>;
+    using SimplifiedMaskedNoLseProblem =
+        MaskProblem<NoLseProblem, SimplifiedGenericAttentionMask<true>>;
     using GenericCausalProblem    = MaskProblem<Problem, GenericAttentionMask<true, false>>;
     using GenericWindowProblem    = MaskProblem<Problem, GenericAttentionMask<true, true>>;
     using GenericUnmaskedProblem  = MaskProblem<Problem, GenericAttentionMask<false, false>>;
@@ -548,20 +550,39 @@ TYPED_TEST(QrTdmSchedM256Config, EightWaveThreeSlotLdsAndPolicyContract)
         Default2DEpilogue<Default2DEpilogueProblem<float, typename Problem::ODataType, true, true>>;
     using BatchM256UnmaskedKernel =
         FmhaFwdKernel<BlockFmhaPipelineQRKSVSTdmSched<Problem>, Epilogue>;
+    using BatchM256UnmaskedNoLseKernel =
+        FmhaFwdKernel<BlockFmhaPipelineQRKSVSTdmSched<NoLseProblem>, Epilogue>;
     using BatchM256MaskKernel =
         FmhaFwdKernel<BlockFmhaPipelineQRKSVSTdmSched<SimplifiedMaskedProblem>, Epilogue>;
+    using BatchM256MaskNoLseKernel =
+        FmhaFwdKernel<BlockFmhaPipelineQRKSVSTdmSched<SimplifiedMaskedNoLseProblem>, Epilogue>;
     using BatchD128MaskProb = typename test::
         Model<128, false, true, true, typename Problem::QDataType, 128, 128, 128>::Problem;
     using BatchD128MaskKernel =
         FmhaFwdKernel<BlockFmhaPipelineQRKSVSTdmSched<BatchD128MaskProb>, Epilogue>;
-    using BatchD128UnmaskedProb = typename test::
+    using BatchD128MaskNoLseProb = typename test::
         Model<128, false, true, false, typename Problem::QDataType, 128, 128, 128>::Problem;
+    using BatchD128MaskNoLseKernel =
+        FmhaFwdKernel<BlockFmhaPipelineQRKSVSTdmSched<BatchD128MaskNoLseProb>, Epilogue>;
+    using BatchD128UnmaskedProb = typename test::
+        Model<128, false, false, true, typename Problem::QDataType, 128, 128, 128>::Problem;
     using BatchD128UnmaskedKernel =
         FmhaFwdKernel<BlockFmhaPipelineQRKSVSTdmSched<BatchD128UnmaskedProb>, Epilogue>;
+    using BatchD128UnmaskedNoLseProb = typename test::
+        Model<128, false, false, false, typename Problem::QDataType, 128, 128, 128>::Problem;
+    using BatchD128UnmaskedNoLseKernel =
+        FmhaFwdKernel<BlockFmhaPipelineQRKSVSTdmSched<BatchD128UnmaskedNoLseProb>, Epilogue>;
     using BatchD192N128MaskProb = typename test::
         Model<192, false, true, true, typename Problem::QDataType, 128, 128, 128>::Problem;
     using BatchD192N128MaskKernel =
         FmhaFwdKernel<BlockFmhaPipelineQRKSVSTdmSched<BatchD192N128MaskProb>, Epilogue>;
+    using BatchD192N128MaskNoLseProb = typename test::
+        Model<192, false, true, false, typename Problem::QDataType, 128, 128, 128>::Problem;
+    using BatchD192N128MaskNoLseKernel =
+        FmhaFwdKernel<BlockFmhaPipelineQRKSVSTdmSched<BatchD192N128MaskNoLseProb>, Epilogue>;
+    static_assert(!BatchD128UnmaskedProb::FmhaMask::IsMasking && BatchD128UnmaskedProb::kStoreLSE);
+    static_assert(!BatchD128UnmaskedNoLseProb::FmhaMask::IsMasking &&
+                  !BatchD128UnmaskedNoLseProb::kStoreLSE);
     static_assert(BatchM256UnmaskedKernel::kSupportsM256StreamOrder);
     static_assert(BatchM256MaskKernel::kSupportsM256StreamOrder);
     static_assert(!BatchD128MaskKernel::kSupportsM256StreamOrder);
@@ -584,6 +605,12 @@ TYPED_TEST(QrTdmSchedM256Config, EightWaveThreeSlotLdsAndPolicyContract)
     static_assert(sizeof(typename BatchM256MaskKernel::Kargs) ==
                   sizeof(typename BatchD192N128MaskKernel::Kargs) +
                       alignof(typename BatchD192N128MaskKernel::Kargs));
+    static_assert(sizeof(typename BatchM256UnmaskedNoLseKernel::Kargs) ==
+                  sizeof(typename BatchD128UnmaskedNoLseKernel::Kargs));
+    static_assert(sizeof(typename BatchM256MaskNoLseKernel::Kargs) ==
+                  sizeof(typename BatchD128MaskNoLseKernel::Kargs));
+    static_assert(sizeof(typename BatchM256MaskNoLseKernel::Kargs) ==
+                  sizeof(typename BatchD192N128MaskNoLseKernel::Kargs));
 
     // Default-argument M256 pipelines disable kEnableVirtualSink, so IsSupportedArgument visibly
     // rejects non-null sink_ptr rather than ignoring finite virtual sinks at runtime.

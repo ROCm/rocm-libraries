@@ -5,8 +5,8 @@
 
 The default codegen emits SimplifiedGenericAttentionMask kernels; generate.py -m generic
 emits the same pipelines with GenericAttentionMask. The dedicated generic-forward suites
-numerically check the D64 M128xN128, D128/D192 M128, and D128 M256xN128 generic masked
-instances (test_qr_tdm_sched_generic_fwd) and the group-mode M64 instances;
+numerically check the D64 M128xN128, D128/D192 M128, and D128 M256xN128 generic masked and
+unmasked instances (test_qr_tdm_sched_generic_fwd) and the group-mode M64 instances;
 this test also checks template compatibility
 across the remaining generic pipeline paths. It generates the -m generic
 qr_tdm_sched blobs and runs device-side semantic analysis (-fsyntax-only, so every template
@@ -64,6 +64,14 @@ _SELECTED_BLOBS = {
     ),
     "d128_m256_fp16_unmasked_nlse": (
         r"^fmha_fwd_d128_fp16_batch_b256x128x.*_nbias_nmask_nlse_",
+        "NoMask",
+    ),
+    "d128_m256_fp16_unmasked_lse": (
+        r"^fmha_fwd_d128_fp16_batch_b256x128x.*_nbias_nmask_lse_",
+        "NoMask",
+    ),
+    "d128_m128_batch_unmasked": (
+        r"^fmha_fwd_d128_bf16_batch_b128x128x.*_nbias_nmask_lse_",
         "NoMask",
     ),
     "d128_group_causal": (
@@ -238,6 +246,12 @@ class TestQrTdmSchedGenericMask(unittest.TestCase):
     def test_d128_m256_fp16_unmasked_nlse(self):
         self.check("d128_m256_fp16_unmasked_nlse")
 
+    def test_d128_m256_fp16_unmasked_lse(self):
+        self.check("d128_m256_fp16_unmasked_lse")
+
+    def test_d128_m128_batch_unmasked(self):
+        self.check("d128_m128_batch_unmasked")
+
     def test_d128_group_causal(self):
         self.check("d128_group_causal")
 
@@ -304,6 +318,60 @@ __global__ void instantiate_index_loop_generic_mask(Kernel::Kargs kargs) { Kerne
         result = self.compile_blob(sink_src)
         errors = "\n".join(_ERROR_LINE.findall(result.stdout)[:10])
         self.assertEqual(result.returncode, 0, errors or result.stdout[-4000:])
+
+    def test_m256_unmasked_non_ndebug_codegen(self):
+        if not self.gpu_target.startswith("gfx125"):
+            self.skipTest(f"M256 wave-uniform ballot assert check is gfx125-specific ({self.gpu_target})")
+        obj_out = self.blob_dir / "d128_m256_batch_unmasked_non_ndebug.o"
+        filtered_defines = [d for d in self.defines if d != "NDEBUG" and not d.startswith("NDEBUG=")]
+        argv = [
+            self.compiler,
+            "-x",
+            "hip",
+            "-std=c++20",
+            f"--offload-arch={self.gpu_target}",
+            "--offload-device-only",
+            "-O3",
+            "-UNDEBUG",
+            "-fno-color-diagnostics",
+            "-fgpu-flush-denormals-to-zero",
+            "-fno-offload-uniform-block",
+            "-mllvm",
+            "--lsr-drop-solution=1",
+            "-mllvm",
+            "-enable-post-misched=0",
+            "-mllvm",
+            "-amdgpu-early-inline-all=true",
+            "-mllvm",
+            "-amdgpu-function-calls=false",
+            "-mllvm",
+            "-amdgpu-kernarg-preload-count=15",
+            "-mllvm",
+            "-amdgpu-expert-scheduling-mode",
+            "-mllvm",
+            "-structurizecfg-skip-uniform-regions",
+            "-DCK_TILE_FMHA_FWD_FAST_EXP2=1",
+            *("-D" + define for define in filtered_defines),
+            "-I" + str(self.ck_build / "include"),
+            "-I" + str(self.ck_root / "include"),
+            "-I" + str(self.ck_root / "library" / "include"),
+            "-I" + str(self.ck_root / "example" / "ck_tile" / "01_fmha"),
+            "-c",
+            str(self.selected["d128_m256_batch_unmasked"]),
+            "-o",
+            str(obj_out),
+        ]
+        result = subprocess.run(
+            argv,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=900,
+            check=False,
+        )
+        errors = "\n".join(_ERROR_LINE.findall(result.stdout)[:10])
+        self.assertEqual(result.returncode, 0, errors or result.stdout[-4000:])
+        self.assertTrue(obj_out.is_file() and obj_out.stat().st_size > 0)
 
 
 if __name__ == "__main__":

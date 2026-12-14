@@ -231,9 +231,10 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
 #endif
     }
 
+    template <index_t Zero = 0>
     CK_TILE_HOST_DEVICE static constexpr bool IsHighWave(UniformWarpId warp_id)
     {
-        static_assert(Geometry::kWaves == 8 && Geometry::kWaves % 2 == 0,
+        static_assert(Zero == 0 && Geometry::kWaves == 8 && Geometry::kWaves % 2 == 0,
                       "IsHighWave requires an 8-wave workgroup");
         return warp_id.value_ >= Geometry::kWaves / 2;
     }
