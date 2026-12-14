@@ -52,3 +52,9 @@ is within the threshold of `check_snapshot_diff.py`, so this ADR carries no
 `Bulk-Snapshot-Update` marker. A later diff to these goldens that changes a
 default, drops a key, or moves a kernel name is a behavior change and needs its
 own ADR.
+
+## Addendum: `PrefetchGL2` accepts 3 and 4
+
+`PrefetchGL2` accepts 3 and 4 as well as 0 to 2, and `test_builders_char.ambr`
+records the longer list, from 3 to 5 entries. No default, key or kernel name
+moves, so this needs no ADR of its own.
