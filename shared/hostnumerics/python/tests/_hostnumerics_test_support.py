@@ -266,6 +266,7 @@ def expected_value(scalar_type, raw):
         if (raw & 0x7F) == 0x7C:
             return -math.inf if raw & 0x80 else math.inf
         return math.nan
+    # ONNX "Float stored in 8 bits" defines 0x80 as the sole FNUZ NaN.
     if kind == "fnuz" and raw == 0x80:
         return math.nan
     if kind == "e5m3_scale" and raw == 0xFF:
