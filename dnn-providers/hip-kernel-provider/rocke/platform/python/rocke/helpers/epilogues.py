@@ -382,6 +382,14 @@ class CShuffleEpilogue:
     atom: Optional[MfmaAtom] = None
     # WMMA path: set by from_grid_op(); uses dst.frag_len / dst_layout().coord().
     mma_op: Optional["MmaOp"] = None
+    # M-major store (0 = off, the default N-major store above): the C tile is
+    # staged transposed (``[tile_n, tile_m + pad]``) and each thread stores
+    # ``m_major_vec`` consecutive GEMM-M elements of one GEMM-N column, for an
+    # output whose M axis is the contiguous one (an NCHW Y / dX: M = (n, h, w),
+    # N = channel). ``addr_fn`` returns the first element's offset; the caller
+    # guarantees the ``m_major_vec`` elements are contiguous (the spatial
+    # extent of one image is a multiple of it). MFMA only.
+    m_major_vec: int = 0
 
     @property
     def barrier_count(self) -> int:
@@ -503,6 +511,11 @@ class CShuffleEpilogue:
             raise RuntimeError(
                 "CShuffleEpilogue: must set either atom (MFMA) or mma_op (WMMA)"
             )
+        if self.m_major_vec:
+            self._store_m_major(
+                b, accs=accs, addr_fn=addr_fn, d_rsrc=d_rsrc, bounds=bounds
+            )
+            return
 
         # Resolve per-lane count and atom tile size from whichever ISA is active.
         if op is not None:
@@ -709,6 +722,136 @@ class CShuffleEpilogue:
                         v = b.smem_load_vN_f16(c_smem, row, col, n=sv)
                     dwords = sv // 2
                     b.buffer_store_vN_f16(d_rsrc, safe, b.const_i32(0), v, dwords)
+
+    # Row pad (elements) of the transposed M-major staging tile: 16 bytes keeps
+    # every row start 16-byte aligned for the wide reads and moves the 16
+    # column-writers of an MFMA atom onto different banks.
+    M_MAJOR_LDS_PAD = 8
+
+    def _store_m_major(
+        self,
+        b: IRBuilder,
+        *,
+        accs: Sequence[Value],
+        addr_fn: AddrFn,
+        d_rsrc: Value,
+        bounds: Optional[Tuple[Value, Value]] = None,
+    ) -> None:
+        """:meth:`store` with the tile staged ``[N][M]`` and M-contiguous stores."""
+        atom = self.atom
+        grid = self.grid
+        if atom is None or self.mma_op is not None:
+            raise ValueError("CShuffleEpilogue: m_major_vec is MFMA-only")
+        if self.out_dtype not in ("f16", "fp16", "bf16"):
+            raise ValueError("CShuffleEpilogue: m_major_vec needs a 16-bit output")
+        sv = int(self.m_major_vec)
+        if sv not in (1, 2, 4, 8) or grid.tile_m % sv:
+            raise ValueError(f"m_major_vec {sv} does not divide tile_m {grid.tile_m}")
+        mfmas_m = grid.mfmas_per_warp_m
+        mfmas_n = grid.mfmas_per_warp_n
+        if len(accs) != mfmas_m * mfmas_n:
+            raise ValueError(
+                f"CShuffleEpilogue: expected {mfmas_m * mfmas_n} accs, got {len(accs)}"
+            )
+        _bf16_out = self.out_dtype == "bf16"
+        _lds_dtype = BF16 if _bf16_out else F16
+        warp_m_off = grid.warp_m_off(b)
+        warp_n_off = grid.warp_n_off(b)
+        row_stride = grid.tile_m + self.M_MAJOR_LDS_PAD
+        c_view = make_lds_view(
+            b,
+            dtype=_lds_dtype,
+            shape=(grid.tile_n, row_stride),
+            name_hint=self.smem_name_hint,
+            exclusive=self.no_alias,
+        )
+        c_smem = c_view.base
+        c_window = c_view.tile(
+            [grid.tile_n, row_stride], [b.const_i32(0), b.const_i32(0)]
+        )
+        dist = _cshuffle_acc_distribution(atom.c_per_lane)
+        traits = LoadStoreTraits(distribution=dist, vector_dim_y=1, scalar_per_vector=1)
+        if not self.no_alias:
+            for _ in range(self.war_barriers):
+                b.sync()
+        for mi in range(mfmas_m):
+            for ni in range(mfmas_n):
+                acc = accs[mi * mfmas_n + ni]
+                if _bf16_out:
+                    acc_staged = b.vec_trunc_f32_to_bf16(acc)
+                    dt = make_static_distributed_tensor(dist, dtype=BF16)
+                else:
+                    acc_staged = b.vec_trunc_f32_to_f16(acc)
+                    dt = make_static_distributed_tensor(dist, dtype=F16)
+                for i in range(atom.c_per_lane):
+                    dt.set([i, 0], b.vec_extract(acc_staged, i))
+                tile_m_base = b.add(warp_m_off, b.const_i32(mi * atom.m))
+                tile_n_base = b.add(warp_n_off, b.const_i32(ni * atom.n))
+
+                def coord_fn(
+                    b_,
+                    y_base,
+                    k,
+                    *,
+                    _mb=tile_m_base,
+                    _nb=tile_n_base,
+                    _atom=atom,
+                    _lane=grid.lane,
+                ):
+                    i = int(y_base[0])
+                    row_in_atom, col_in_atom = _atom.lane_to_output(b_, _lane, i)
+                    # Transposed: LDS row = GEMM-N, column = GEMM-M.
+                    return [b_.add(_nb, col_in_atom), b_.add(_mb, row_in_atom)]
+
+                store_tile_cshuffle(b, c_window, dt, traits=traits, coord_fn=coord_fn)
+        b.sync()
+
+        threads = grid.block_size
+        m_vecs = grid.tile_m // sv
+        total = grid.tile_n * m_vecs
+        vecs_per_thread = -(-total // threads)
+        c_threads = b.const_i32(threads)
+        c_m_vecs = b.const_i32(m_vecs)
+        c_total = b.const_i32(total)
+        c_elem_bytes = b.const_i32(2)
+        oob_sentinel = b.const_i32((1 << 31) - 1)
+        for e in range(vecs_per_thread):
+            vec_idx = b.add(b.mul(b.const_i32(e), c_threads), grid.tid)
+            # Clamp the LDS index of a thread past the tile's last vector (its
+            # store is masked below) so its read stays inside the tile.
+            in_tile = None
+            if total % threads:
+                in_tile = b.cmp_lt(vec_idx, c_total)
+                vec_idx = b.select(in_tile, vec_idx, b.const_i32(0))
+            row = b.div(vec_idx, c_m_vecs)  # GEMM-N within the tile
+            col_v = b.mod(vec_idx, c_m_vecs)
+            col = b.mul(col_v, b.const_i32(sv)) if sv > 1 else col_v  # GEMM-M
+            m_val = b.add(grid.block_m_off, col)
+            n_val = b.add(grid.block_n_off, row)
+            ok = DirectEpilogue._bounds_check(b, m_val, n_val, bounds, vec_n=1)
+            if in_tile is not None:
+                ok = b.land(ok, in_tile) if ok is not None else in_tile
+            off_elems, valid = addr_fn(b, m_val, n_val)
+            ok = (
+                b.land(ok, valid)
+                if (ok is not None and valid is not None)
+                else (ok if ok is not None else valid)
+            )
+            off_bytes = b.mul(off_elems, c_elem_bytes)
+            safe = (
+                b.select(ok, off_bytes, oob_sentinel) if ok is not None else off_bytes
+            )
+            v = b.smem_load_vN(c_smem, row, col, dtype=_lds_dtype, n=sv)
+            if sv == 1:
+                h = b.vec_extract(v, 0)
+                if _bf16_out:
+                    b.buffer_store_bf16(d_rsrc, safe, b.const_i32(0), h)
+                else:
+                    b.buffer_store_f16(d_rsrc, safe, b.const_i32(0), h)
+            elif _bf16_out:
+                b.buffer_store_vN_bf16(d_rsrc, safe, b.const_i32(0), v, sv // 2)
+            else:
+                b.buffer_store_vN_f16(d_rsrc, safe, b.const_i32(0), v, sv // 2)
 
     def atomic_store(
         self,
