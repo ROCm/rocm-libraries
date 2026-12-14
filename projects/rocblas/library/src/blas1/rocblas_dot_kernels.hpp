@@ -267,7 +267,7 @@ rocblas_dot_kernel_gfx942_float_double(rocblas_int n,
 #endif
 }
 
-// 16-byte vector type for the gfx1250 dot kernel. Only float and double get a
+// 16-byte vector type for the gfx125x dot kernel. Only float and double get a
 // real vector type; every other T (the launcher template is instantiated for all
 // of them) degrades to a scalar so the kernel still compiles, and is never launched.
 template <typename T>
@@ -294,7 +294,7 @@ struct rocblas_dot_vec16<double>
 //   const T* const*   -> T
 // The launcher is also instantiated with mixed types (e.g. dot_ex with half inputs
 // and float compute/result, where T = V = float but U = const rocblas_half*). The
-// gfx1250 path must only run when the input element type is exactly T, because it
+// gfx125x path must only run when the input element type is exactly T, because it
 // reinterprets the input pointers as 16-byte vectors of T.
 template <typename U>
 struct rocblas_dot_gfx1250_elem
@@ -314,9 +314,9 @@ __device__ __forceinline__ vec_t rocblas_dot_stream_load(const vec_t* p)
     return __builtin_nontemporal_load(p);
 }
 
-// gfx1250 kernel for very large N.
+// gfx125x kernel for very large N.
 // The generic kernel launches n / (NB*WIN) workgroups that each load 2-4 elements
-// per lane and then run a full block reduction, which on gfx1250 is bound by
+// per lane and then run a full block reduction, which on gfx125x is bound by
 // workgroup dispatch and reduction overhead at ~20% of HBM bandwidth. This kernel
 // instead launches a fixed, CU-count-proportional number of persistent workgroups
 // that stream the vectors with 16-byte nontemporal loads (float4 / double2) in a
@@ -339,8 +339,9 @@ rocblas_dot_kernel_gfx1250_float_double(int64_t n,
                                         V* __restrict__ workspace,
                                         T* __restrict__ out)
 {
-// gfx1250 kernels
-#if defined(__SPIRV__) || defined(__gfx1250__)
+// gfx125x kernels (the grid is derived from the device CU count, so no per-part
+// constants are needed)
+#if defined(__SPIRV__) || defined(__gfx1250__) || defined(__gfx1251__)
     using vec_t              = typename rocblas_dot_vec16<T>::type;
     static constexpr int VEC = rocblas_dot_vec16<T>::VEC; // elements per 16-byte load
 
@@ -425,7 +426,7 @@ rocblas_dot_kernel_gfx1250_float_double(int64_t n,
 #endif
 }
 
-// Host-side launch of the gfx1250 large-N path, shared by the 32-bit and 64-bit
+// Host-side launch of the gfx125x large-N path, shared by the 32-bit and 64-bit
 // launchers. Handles any n in a single kernel launch plus one small part2
 // reduction. Workspace use (blocks + 1) * batch_count values of V is always a
 // subset of what the callers allocate for the generic path, because
@@ -446,7 +447,7 @@ rocblas_status rocblas_internal_dot_gfx1250_launch(rocblas_handle __restrict__ h
                                                    T* __restrict__ results,
                                                    V* __restrict__ workspace)
 {
-    // Tuned on MI450 (256 CUs) with a parameter sweep over lanes {128..1024},
+    // Tuned on gfx125x (256 CUs) with a parameter sweep over lanes {128..1024},
     // loads in flight {1..8}, workgroups/CU {2..32}, normal vs nontemporal loads,
     // at n = 2^24, 2^26, 2^30 and two allocation footprints. 512 lanes x 2
     // workgroups per CU x 4 loads in flight is within 1-2% of the best at 2^30+
@@ -653,7 +654,8 @@ rocblas_status rocblas_internal_dot_launcher(rocblas_handle __restrict__ handle,
     //Identifying the architecture to have an appropriate optimization
     int  arch_major = handle->getArchMajor();
     bool is_gfx942  = handle->getArch() == 942 ? true : false;
-    bool is_gfx1250 = handle->getArch() == 1250;
+    // the gfx125x family shares the large-N dot path
+    bool is_gfx125x = handle->getArch() == 1250 || handle->getArch() == 1251;
 
     static constexpr int WIN = rocblas_dot_WIN<T>();
 
@@ -880,10 +882,10 @@ rocblas_status rocblas_internal_dot_launcher(rocblas_handle __restrict__ handle,
             RETURN_IF_HIP_ERROR(hipStreamSynchronize(handle->get_stream()));
         }
     }
-    //optimized gfx1250 kernel for very large N: persistent grid-stride workgroups.
+    //optimized gfx125x kernel for very large N: persistent grid-stride workgroups.
     // Only when the input element type is T itself (not e.g. half inputs with
     // float compute), as the kernel streams the inputs as 16-byte vectors of T.
-    else if(is_gfx1250 && (is_float || is_double) && rocblas_dot_gfx1250_same_elem_v<T, U>
+    else if(is_gfx125x && (is_float || is_double) && rocblas_dot_gfx1250_same_elem_v<T, U>
             && n > sddot_gfx1250_lower_threshold
             && (x != y || incx != incy || offsetx != offsety || stridex != stridey))
     {

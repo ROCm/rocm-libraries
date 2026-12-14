@@ -70,11 +70,11 @@ rocblas_status rocblas_internal_dot_launcher_64(rocblas_handle __restrict__ hand
         return rocblas_status_success;
     }
 
-    // gfx1250 large-N path: the persistent kernel takes a 64-bit n, so each batch
+    // gfx125x large-N path: the persistent kernel takes a 64-bit n, so each batch
     // chunk is a single launch plus one small reduction instead of n / 2^28 passes
     // (each with its own launch and part2) followed by a pass-major reduction.
     // Only the batch dimension is chunked, to stay within the grid.z limit.
-    if(handle->getArch() == 1250
+    if((handle->getArch() == 1250 || handle->getArch() == 1251)
        && ((std::is_same_v<T, float> && std::is_same_v<V, float>)
            || (std::is_same_v<T, double> && std::is_same_v<V, double>))
        && rocblas_dot_gfx1250_same_elem_v<T, U> // input element type must be T (not half-in/float-out)
