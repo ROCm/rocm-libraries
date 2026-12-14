@@ -17,8 +17,8 @@ target_sources(hip_kernel_provider_impl PRIVATE
     # lane points the production source root. Gfx950AttentionDense, Gfx950AttentionUnified2D,
     # Gfx950AttentionUnified3D, Gfx942AttentionUnified2D, Gfx942AttentionDense,
     # Gfx950ConvFwdAot, Gfx1250ConvFwdAot, Gfx950ConvDgradAot, Gfx942ConvDgradAot,
-    # Gfx1250ConvDgradAot and Gfx950ConvWgradAot ship from descriptors/; the two dense
-    # attention engines share AttentionDenseNative.cpp, the two fwd engines
+    # Gfx1250ConvDgradAot, Gfx950ConvWgradAot and AttentionGeneralBwd ship from descriptors/;
+    # the two dense attention engines share AttentionDenseNative.cpp, the two fwd engines
     # ConvFwdAotNative.cpp and the three dgrad engines ConvDgradAotNative.cpp.
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/PointwiseNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/StandalonePointwiseNative.cpp
@@ -27,6 +27,7 @@ target_sources(hip_kernel_provider_impl PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/AttentionDenseNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/Gfx950AttentionDenseNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/Gfx942AttentionUnified3dNative.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/packs/AttentionGeneralBwdNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/Gfx950AttentionUnified2DNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/Gfx950AttentionUnified3DNative.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/packs/Gfx942AttentionUnified2DNative.cpp

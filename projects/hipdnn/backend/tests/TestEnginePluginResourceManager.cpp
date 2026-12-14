@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <deque>
 #include <filesystem>
 #include <limits>
 #include <memory>
@@ -4894,6 +4895,63 @@ TEST(TestEnginePluginResourceManager, CodegenFixtureResolvesToHexThroughResource
         EXPECT_EQ(infos[0].engineName, "0x000000000000C0DE");
         EXPECT_EQ(infos[0].pluginName, "codegen_fixture_plugin");
     }
+}
+
+// The backend shares one plugin handle per engine id across threads, so engine-details buffers
+// are stored and removed on the fixture's handle from several threads at once. Fails (the map is
+// corrupted and the test crashes under this load) if that access is not synchronized.
+TEST(TestEnginePluginResourceManager, CodegenFixtureHandleSerializesEngineDetailsBuffers)
+{
+    constexpr int NUM_THREADS = 8;
+    constexpr int NUM_PAIRS = 2000;
+    // Removal trails the store by a window so the map holds entries (and rehashes) while the
+    // other threads insert and erase.
+    constexpr size_t WINDOW = 16;
+
+    codegen_fixture::CodegenFixtureHandle handle;
+
+    std::vector<std::thread> threads;
+    threads.reserve(NUM_THREADS);
+    for(int t = 0; t < NUM_THREADS; ++t)
+    {
+        threads.emplace_back([&handle]() {
+            // Keyed by the buffer's own address, as the engine does.
+            std::deque<const void*> pending;
+            for(int i = 0; i < NUM_PAIRS; ++i)
+            {
+                flatbuffers::FlatBufferBuilder builder;
+                builder.Finish(builder.CreateString("details"));
+                auto buffer = std::make_unique<flatbuffers::DetachedBuffer>(builder.Release());
+                const void* key = buffer->data();
+                handle.storeEngineDetailsDetachedBuffer(key, std::move(buffer));
+                pending.push_back(key);
+
+                if(pending.size() > WINDOW)
+                {
+                    handle.removeEngineDetailsDetachedBuffer(pending.front());
+                    pending.pop_front();
+                }
+            }
+            for(const void* key : pending)
+            {
+                handle.removeEngineDetailsDetachedBuffer(key);
+            }
+        });
+    }
+    for(auto& thread : threads)
+    {
+        thread.join();
+    }
+
+    // After the concurrent load the map still round-trips a buffer, and removing the same key a
+    // second time is a silent no-op.
+    flatbuffers::FlatBufferBuilder builder;
+    builder.Finish(builder.CreateString("after"));
+    auto buffer = std::make_unique<flatbuffers::DetachedBuffer>(builder.Release());
+    const void* key = buffer->data();
+    EXPECT_NO_THROW(handle.storeEngineDetailsDetachedBuffer(key, std::move(buffer)));
+    EXPECT_NO_THROW(handle.removeEngineDetailsDetachedBuffer(key));
+    EXPECT_NO_THROW(handle.removeEngineDetailsDetachedBuffer(key));
 }
 
 namespace

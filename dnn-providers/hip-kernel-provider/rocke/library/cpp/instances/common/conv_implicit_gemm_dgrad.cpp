@@ -4778,20 +4778,25 @@ static rocke_kernel_def_t*
                 if(spec->stage_ab_sequential)
                 {
                     /* Stage A through LDS and fence before issuing B global loads. */
-                    rocke_coalesced_tile_loader_load_global(
-                        b, &a_sync_loader, tid, _uk_dy_descriptor, &uk_dy, dy_rsrc, NULL, &a_staged);
+                    rocke_coalesced_tile_loader_load_global(b,
+                                                            &a_sync_loader,
+                                                            tid,
+                                                            _uk_dy_descriptor,
+                                                            &uk_dy,
+                                                            dy_rsrc,
+                                                            NULL,
+                                                            &a_staged);
                     rocke_coalesced_tile_loader_store_lds(b, &a_sync_loader, A_smem, &a_staged);
                     rocke_b_sched_barrier(b, 0);
-                    rocke_coalesced_tile_loader_load_global(b,
-                                                            &b_sync_loader,
-                                                            tid,
-                                                            spec->lds_k_outer
-                                                                ? _uk_w_descriptor_kouter
-                                                                : _uk_w_descriptor,
-                                                            &uk_w,
-                                                            w_rsrc,
-                                                            NULL,
-                                                            &b_staged);
+                    rocke_coalesced_tile_loader_load_global(
+                        b,
+                        &b_sync_loader,
+                        tid,
+                        spec->lds_k_outer ? _uk_w_descriptor_kouter : _uk_w_descriptor,
+                        &uk_w,
+                        w_rsrc,
+                        NULL,
+                        &b_staged);
                     rocke_coalesced_tile_loader_store_lds(b, &b_sync_loader, B_smem, &b_staged);
                 }
                 else
