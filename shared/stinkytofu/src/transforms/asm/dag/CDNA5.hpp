@@ -468,8 +468,9 @@ class CDNA5ReadyQueue : public ReadyQueue {
     }
 
     // DsSpread paces this region's ds_loads, unless every one of them is marked NoDsSpreadData:
-    // a no-load loop (or a PLR0 no-global-load loop) runs once and its ds_loads feed its own
-    // WMMAs, so a held load has no next trip to hide behind. Then the credit queue alone paces.
+    // in a loop without local-read prefetch (unroll, no-global-load or no-load loop) each ds_load
+    // feeds a WMMA of the same trip, so a held load has no later trip to hide behind. Then the
+    // credit queue alone paces.
     bool regionNoDsSpread_ = false;
     bool dsSpreadOn() const {
         return getPassContext().getPassFeatureConfig().dagFeatures.dsSpread && !regionNoDsSpread_;

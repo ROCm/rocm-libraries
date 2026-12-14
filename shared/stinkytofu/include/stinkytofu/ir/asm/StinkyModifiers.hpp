@@ -1196,9 +1196,9 @@ struct WmmaPoolData : public TypedModifier<WmmaPoolData> {
 
 /// Name of the rocisa Module (an instruction group) whose ds_loads the DAG scheduler issues as
 /// soon as they are ready instead of spreading them over the WMMAs (DsSpread). TensileLite puts
-/// the no-load loop there, and the no-global-load loop of a kernel with no local-read prefetch:
-/// both run once and their ds_loads feed their own WMMAs, so there is no next trip whose WMMAs
-/// could cover a load that was held back.
+/// the unroll loop, the no-global-load loop and the no-load loop of a kernel without local-read
+/// prefetch there: every ds_load of those loops feeds a WMMA of the same trip, so there is no
+/// later trip whose WMMAs could cover a load that was held back.
 inline constexpr const char* kNoDsSpreadGroupName = "noDsSpread";
 
 /// Marks a ds_load emitted inside kNoDsSpreadGroupName. Set during rocisa -> StinkyTofu
