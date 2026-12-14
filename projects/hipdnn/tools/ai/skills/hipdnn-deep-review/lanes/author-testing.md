@@ -21,13 +21,20 @@ reports after `RUN` returns and does only *Reconcile with `RUN`*.
      device line in the log or per-test output that is not `[  SKIPPED ]`.
    - `.github/workflows/therock-multi-arch-ci.yml`: read the setup job's `tests disabled (...)` lines; count a family only from
      executed test counts ([../policy.md](../policy.md) *Review rules*, green is not coverage).
+     With no executed multi-arch run at `$HEAD` (a draft PR without `ci:run-on-draft` gets none), `AUTH` does not infer tested
+     families from the workflow's family list (`linux_amdgpu_families`, `windows_amdgpu_families`): the workflow builds families
+     PR CI does not test. For each family step 3 requires, it states whether PR CI tests that family (its `tests_on_trigger`, as
+     [therock.md](therock.md) section 2 **Families** resolves it) and names the `ci:gfx*` opt-in label or the off-CI run that
+     covers a family PR CI does not test. A skipped test job counts as not run, and a required family with neither an executed nor
+     a planned run is a missing pair under step 4.
 3. **Required.** Classify the diff: arch-independent → standard PR CI; behavior-shifting → multi-arch; arch-scoped → exactly
    those archs; support-surface expanding → every supported family. Take arch scope from the code (gfx names in paths,
    descriptors, kernel tables, `#if` guards, CMake arch lists). Do not over-escalate: tooling- or docs-only changes need only the
    author's run of that tooling. hipDNN adds:
    - Provider op or support-surface change under `dnn-providers/**` → full multi-arch sweep, or only the op's archs.
    - Newly enabled integration suite → every supported family, not the routine-CI subset.
-4. **Compare.** Every required (arch, suite) pair needs a claimed or CI execution; report each missing pair. Reconcile against
+4. **Compare.** Every required (arch, suite) pair needs a claimed or CI execution; report each missing pair, including each family
+   step 2 finds with neither an executed nor a planned run. Reconcile against
    the PR body's `## ASIC Coverage` (or `## Device / Architecture Coverage`) section: report it missing or narrower than step 3.
 5. **M4, M5 and PR bot.** Resolve every tracker key and link in the description (`gh issue view`, `gh pr view`, HTTP HEAD). Read
    the `therock-pr-bot` check result and the policy under `tools/libraries_pr_bot/` at `$HEAD`. Give the M-lines in the

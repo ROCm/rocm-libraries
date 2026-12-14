@@ -1,14 +1,18 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 """Cross-artifact contract tests for the hipdnn-deep-review capture-coverage pointers: the
-section a TESTQ packet points to, and the TESTB dimension EXEC's handoff cites. The lane rules
-themselves are checked by trial runs, not by these tests."""
+section a TESTQ packet points to, the TESTB dimension EXEC's handoff cites, and the harness
+flags EXEC names. The lane rules themselves are checked by trial runs, not by these tests.
+"""
 
 import importlib.util
 import re
 from pathlib import Path
 
+import pytest
+
 SKILL = Path(__file__).resolve().parent.parent / "skills" / "hipdnn-deep-review"
+REPO_ROOT = Path(__file__).resolve().parents[5]
 
 
 def section(path: Path, heading: str) -> str:
@@ -71,3 +75,17 @@ def test_exec_capture_handoff_cites_an_existing_testb_dimension():
     assert any(
         ln.startswith(f"- **{cite.group(2)}.**") for ln in dims
     ), f"test-breadth.md Dimensions has no `- **{cite.group(2)}.**` bullet"
+
+
+@pytest.mark.skipif(
+    not (REPO_ROOT / "dnn-providers").is_dir(), reason="needs the rocm-libraries tree"
+)
+def test_exec_names_only_harness_flags_the_integration_tests_define():
+    # catches: the EXEC lane naming a harness flag the integration tests no longer define
+    lane = (SKILL / "lanes" / "execution-contract.md").read_text(encoding="utf-8")
+    flags = sorted(set(re.findall(r"--graph-capture(?:-[a-z]+)*", lane)))
+    assert flags, "execution-contract.md names no --graph-capture flag"
+    main_cpp = REPO_ROOT / "dnn-providers" / "integration-tests" / "src" / "main.cpp"
+    main = main_cpp.read_text(encoding="utf-8")
+    missing = [f for f in flags if f'parser.add_argument("{f}")' not in main]
+    assert not missing, f"integration-tests main.cpp defines no {missing}"

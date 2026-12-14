@@ -179,7 +179,7 @@ when a claim cannot be proved from source at all.
 | Failed or all-unusable timing pass kept or serialized as the choice (step 12): `capture-bake` | `IMPORTANT` | Tuning lost without a status; benchmarking is off by default, so the note stays true; results are correct |
 | `lazy-load` by eviction of a module, table or buffer a live plan's captured work references (contract 7) | `BLOCKING` when the finding shows the eviction path and that the plan's captured work still reads the evicted resource; `IMPORTANT` when the eviction is reachable only under a non-default option or the plan's hold on the resource is not shown | Replay reads freed memory or an unloaded module; the policy's correctness rule |
 | `host-heap` | `IMPORTANT`; `BLOCKING` when growth is unbounded | The policy's leak rule |
-| Delegated library: allocation or sync the provider's section does not document, an extension of a documented exception to another op, or a new engine relying on one | `IMPORTANT` | Undocumented library behavior |
+| Delegated library: allocation or sync the docs (*Delegated libraries*) do not state, an extension of a documented behavior to another op, engine or stage, or a new engine relying on one | `IMPORTANT` | Undocumented library behavior |
 | Docs that misstate a library's behavior or claim capture support: `capture-support` | `IMPORTANT` | Docs must match the library |
 | A required `capture-hipgraph.rst` statement missing (step 10) when the change adds the note to an engine, adds or changes a delegated-library exception or a capture-relevant restore path, or changes `capture-hipgraph.rst`: `capture-support` | `IMPORTANT`, each missing statement its own finding | The change sets the capture contract the docs must state |
 | Required `capture-hipgraph.rst` statements missing (step 10) when the change only keeps the note: it changes an engine that reports the note and none of the above | `SUGGESTION`: one `capture-support` finding per review, listing the missing statements | A pre-existing gap the change does not widen |
@@ -218,22 +218,46 @@ and `path:line`.
 Checked, not exempted. A library call reached from `execute()` that can load, compile, Find or allocate on first use is a
 `lazy-load` or `alloc` candidate unless plan build warms it: hipBLASLt solution and matrix-transform code-object loading, MIOpen
 Find, compile and the default allocator, rocBLAS handle scratch that regrows above a size. A library compile or Find reached
-from an Applicability or Options query (MIOpen `compile=true` in `isApplicable`) is `query-prep`.
+from an Applicability or Options query that the docs below do not state is `query-prep`.
 
-A library behavior is accepted only when the provider's documentation section states it (today the first-execute Find of MIOpen
-convolution plans, in `capture-hipgraph.rst` and the provider docs). It is then neither re-filed nor a `capture-support` finding,
-and its engines do not report the note. Anything else the library does, including MIOpen Find, compile or allocation at
-applicability, build or destroy, is reported. Check the provider docs for accuracy against the code.
+A library behavior is documented only when `capture-hipgraph.rst` or the provider's docs state it. Today these are:
+
+- MIOpen convolution plans run Find on the first `execute()`; the MIOpen engines do not report the note (`capture-hipgraph.rst`,
+  *MIOpen provider*; `dnn-providers/miopen-provider/docs/Knobs.md`).
+- MIOpen fused convolution, bias and activation plans can allocate and synchronize at the applicability query and at plan
+  build: the fusion compile runs MIOpen's fusion Find fallback, with the default `MIOPEN_FIND_MODE_FUSION=FAST` only when no
+  fusion solver applies to the problem. This is a build-stage behavior, not a first-execute one (`capture-hipgraph.rst`,
+  *MIOpen provider* and *Plan build on another thread*; `Knobs.md`).
+- `HIPBLASLT_ENGINE` reports the note, and its first `execute()` loads the kernel code object, which allocates device memory;
+  the fix is pending a hipBLASLt API (`capture-hipgraph.rst`, *Engines that support capture*).
+
+A documented behavior is neither re-filed nor a `capture-support` finding, whether or not the engine reports the note. A change
+that extends one (another engine, another stage, a case the docs do not state) is reported (*Severity*). Anything else the
+library does, including MIOpen Find, compile or allocation at applicability, build or destroy outside the documented fusion
+case, is reported. Check the provider docs for accuracy against the code.
 
 ## Device checks
 
 Capture semantics the source cannot settle are `[INFERENCE]` in **Proof**: a module load inside a capture, implicit syncs in the
-runtime. A pageable copy is settled from source (step 5), not an inference. Put a reproducer under **Approval requests**. The
-integration-test `--graph-capture` run fits only an `execute()` finding on an engine that reports the note: the harness skips
-engines without the note, and it captures one execute in `hipStreamCaptureModeGlobal` after the plan is built and has run
-eagerly. For any other finding, propose a short program that shows `hipErrorStreamCaptureInvalidated`: capture the first
-`execute()` of a fresh plan, or build or destroy a plan on a second thread during a Global capture on the first. A reproducer
-strengthens a finding; it never holds closure.
+runtime. A pageable copy is settled from source (step 5), not an inference. Put a reproducer under **Approval requests**. A
+reproducer strengthens a finding; it never holds closure.
+
+The integration tests have two capture flags (`capture-hipgraph.rst`, *Test an engine with the integration tests*;
+`dnn-providers/integration-tests/docs/running-tests.md`, *Check stream capture*). The two are mutually exclusive, and both skip
+engines without the note:
+
+- `--graph-capture` captures one execute in `hipStreamCaptureModeGlobal` after the plan is built and has run eagerly. It fits
+  a warm `execute()` finding.
+- `--graph-capture-first-execute` captures the first `execute()` of a freshly built plan in Global, ThreadLocal and Relaxed
+  modes, and fails the test when free device memory changes across the captured `execute()`. It is the route for a
+  first-execute finding. The memory reading covers the whole device, so another process on the GPU can change it. The
+  ThreadLocal and Relaxed captures run after the Global one in the same process, so process-wide code-object caches are warm
+  for them: only the first capture that loads a code object shows its load.
+
+Each hip-kernel-provider engine with a graph-capture lane also has a first-execute lane; `HIPBLASLT_ENGINE` has none, because
+its first `execute()` loads its code object (*Delegated libraries*). For a finding the harness cannot reach (a plan build or
+destroy on a second thread during a Global capture, an engine without the note), propose a short program that shows
+`hipErrorStreamCaptureInvalidated`.
 
 ## Contract knowledge
 
