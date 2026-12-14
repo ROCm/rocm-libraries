@@ -25,12 +25,23 @@ SOFTWARE.
 #include "rppt_tensor_audio_augmentations.h"
 
 #include "host_tensor_executors.hpp"
+#include "rpp_dispatch.hpp"
 #include "rppdefs.h"
-#include "rppt_validate.hpp"
+#include "spec/audio_tensor_add_tensor_spec.hpp"
+#include "spec/audio_tensor_mul_scalar_spec.hpp"
+#include "spec/down_mixing_spec.hpp"
+#include "spec/mel_filter_bank_spec.hpp"
+#include "spec/non_silent_region_detection_spec.hpp"
+#include "spec/pre_emphasis_filter_spec.hpp"
+#include "spec/resample_spec.hpp"
+#include "spec/spectrogram_spec.hpp"
+#include "spec/to_decibels_spec.hpp"
 
 #ifdef GPU_SUPPORT
 #include "hip_tensor_executors.hpp"
 #endif  // GPU_SUPPORT
+
+// The numDims checks below are HIP-only: HOST callers (MIVisionX) do not set numDims yet.
 
 /******************** non_silent_region_detection ********************/
 
@@ -40,43 +51,26 @@ RppStatus rppt_non_silent_region_detection(RppPtr_t srcPtr, RpptDescPtr srcDescP
                                            Rpp32s windowLength, Rpp32f referencePower,
                                            Rpp32s resetInterval, rppHandle_t rppHandle,
                                            RppBackend executionBackend) {
-    // Disabled this check for now.
-    // This check will be re-enabled when the numDims based changes are added in MIVisionX */
-    // Rpp32u tensorDims = srcDescPtr->numDims - 1; // exclude batchsize from input dims
-    // if (tensorDims != 1)
-    //     return RPP_ERROR_INVALID_SRC_DIMS;
-
     rpp::Handle& handle = rpp::deref(rppHandle);
-    [[maybe_unused]] RppBackend handleBackend = handle.GetBackend();
-
-    if (executionBackend == RppBackend::RPP_HOST_BACKEND) {
-        if (srcDescPtr->dataType == RpptDataType::F32) {
-            return non_silent_region_detection_host_tensor(
-                static_cast<Rpp32f*>(srcPtr), srcDescPtr, srcLengthTensor, detectedIndexTensor,
-                detectionLengthTensor, cutOffDB, windowLength, referencePower, resetInterval,
-                handle);
-        } else {
-            return RPP_ERROR_NOT_IMPLEMENTED;
-        }
-        return RPP_SUCCESS;
-    }
-#ifdef GPU_SUPPORT
-    else if ((handleBackend == RppBackend::RPP_HIP_BACKEND) &&
-             (executionBackend == RppBackend::RPP_HIP_BACKEND)) {
-        Rpp32u tensorDims = srcDescPtr->numDims - 1;  // exclude batchsize from input dims
-        if (tensorDims != 1) return RPP_ERROR_INVALID_SRC_DIMS;
-
-        if (srcDescPtr->dataType == RpptDataType::F32) {
-            return hip_exec_non_silent_region_detection_tensor(
-                static_cast<Rpp32f*>(srcPtr), srcDescPtr, srcLengthTensor, detectedIndexTensor,
-                detectionLengthTensor, cutOffDB, windowLength, referencePower, resetInterval,
-                handle);
-        } else {
-            return RPP_ERROR_NOT_IMPLEMENTED;
-        }
-    }
-#endif
-    return RPP_ERROR_INCOMPATIBLE_BACKEND;
+    const rpp::DescView views[] = {rpp::view(srcDescPtr)};
+    RPP_RETURN_IF_ERROR(
+        rpp::validate<rpp::NonSilentRegionDetectionSpec>(views, handle.GetBatchSize()));
+    return rpp::dispatch_dtypes<rpp::NonSilentRegionDetectionSpec>(views, [&](auto s) {
+        auto* src = rpp::tensor_ptr(srcPtr, srcDescPtr, s);
+        return rpp::dispatch_backend(
+            handle, executionBackend,
+            [&] {
+                return non_silent_region_detection_host_tensor(
+                    src, srcDescPtr, srcLengthTensor, detectedIndexTensor, detectionLengthTensor,
+                    cutOffDB, windowLength, referencePower, resetInterval, handle);
+            },
+            [&]() -> RppStatus {
+                if (srcDescPtr->numDims - 1 != 1) return RPP_ERROR_INVALID_SRC_DIMS;
+                return RPP_HIP_CALL(hip_exec_non_silent_region_detection_tensor(
+                    src, srcDescPtr, srcLengthTensor, detectedIndexTensor, detectionLengthTensor,
+                    cutOffDB, windowLength, referencePower, resetInterval, handle));
+            });
+    });
 }
 
 /******************** to_decibels ********************/
@@ -85,46 +79,27 @@ RppStatus rppt_to_decibels(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dst
                            RpptDescPtr dstDescPtr, RpptImagePatchPtr srcDims, Rpp32f cutOffDB,
                            Rpp32f multiplier, Rpp32f referenceMagnitude, rppHandle_t rppHandle,
                            RppBackend executionBackend) {
-    if (!multiplier) return RPP_ERROR_ZERO_DIVISION;
-
     rpp::Handle& handle = rpp::deref(rppHandle);
-    [[maybe_unused]] RppBackend handleBackend = handle.GetBackend();
-
-    if (executionBackend == RppBackend::RPP_HOST_BACKEND) {
-        // Disabled this check for now.
-        // This check will be re-enabled when the numDims based changes are added in MIVisionX */
-        // Rpp32u tensorDims = srcDescPtr->numDims - 1; // exclude batchsize from input dims
-        // if (tensorDims != 1 && tensorDims != 2)
-        //     return RPP_ERROR_INVALID_SRC_DIMS;
-
-        if ((srcDescPtr->dataType == RpptDataType::F32) &&
-            (dstDescPtr->dataType == RpptDataType::F32)) {
-            return to_decibels_host_tensor(static_cast<Rpp32f*>(srcPtr), srcDescPtr,
-                                           static_cast<Rpp32f*>(dstPtr), dstDescPtr, srcDims,
-                                           cutOffDB, multiplier, referenceMagnitude, handle);
-        } else
-            return RPP_ERROR_NOT_IMPLEMENTED;
-
-        return RPP_SUCCESS;
-    }
-#ifdef GPU_SUPPORT
-    else if ((handleBackend == RppBackend::RPP_HIP_BACKEND) &&
-             (executionBackend == RppBackend::RPP_HIP_BACKEND)) {
-        Rpp32u tensorDims = srcDescPtr->numDims - 1;  // exclude batchsize from input dims
-        if (tensorDims != 1 && tensorDims != 2) return RPP_ERROR_INVALID_SRC_DIMS;
-
-        if ((srcDescPtr->dataType == RpptDataType::F32) &&
-            (dstDescPtr->dataType == RpptDataType::F32)) {
-            return hip_exec_to_decibels_tensor(static_cast<Rpp32f*>(srcPtr), srcDescPtr,
-                                               static_cast<Rpp32f*>(dstPtr), dstDescPtr, srcDims,
-                                               cutOffDB, multiplier, referenceMagnitude, handle);
-        } else {
-            return RPP_ERROR_NOT_IMPLEMENTED;
-        }
-        return RPP_SUCCESS;
-    }
-#endif
-    return RPP_ERROR_INCOMPATIBLE_BACKEND;
+    const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
+    RPP_RETURN_IF_ERROR(
+        rpp::validate<rpp::ToDecibelsSpec>(views, handle.GetBatchSize(), multiplier));
+    return rpp::dispatch_dtypes<rpp::ToDecibelsSpec>(views, [&](auto s, auto d) {
+        auto* src = rpp::tensor_ptr(srcPtr, srcDescPtr, s);
+        auto* dst = rpp::tensor_ptr(dstPtr, dstDescPtr, d);
+        return rpp::dispatch_backend(
+            handle, executionBackend,
+            [&] {
+                return to_decibels_host_tensor(src, srcDescPtr, dst, dstDescPtr, srcDims, cutOffDB,
+                                               multiplier, referenceMagnitude, handle);
+            },
+            [&]() -> RppStatus {
+                Rpp32u tensorDims = srcDescPtr->numDims - 1;
+                if (tensorDims != 1 && tensorDims != 2) return RPP_ERROR_INVALID_SRC_DIMS;
+                return RPP_HIP_CALL(hip_exec_to_decibels_tensor(src, srcDescPtr, dst, dstDescPtr,
+                                                                srcDims, cutOffDB, multiplier,
+                                                                referenceMagnitude, handle));
+            });
+    });
 }
 
 /******************** pre_emphasis_filter ********************/
@@ -134,40 +109,25 @@ RppStatus rppt_pre_emphasis_filter(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppP
                                    Rpp32f* coeffTensor, RpptAudioBorderType borderType,
                                    rppHandle_t rppHandle, RppBackend executionBackend) {
     rpp::Handle& handle = rpp::deref(rppHandle);
-    [[maybe_unused]] RppBackend handleBackend = handle.GetBackend();
-
-    if (executionBackend == RppBackend::RPP_HOST_BACKEND) {
-        // Disabled this check for now.
-        // This check will be re-enabled when the numDims based changes are added in MIVisionX */
-        // if (srcDescPtr->numDims != 2)
-        //     return RPP_ERROR_INVALID_SRC_DIMS;
-
-        if ((srcDescPtr->dataType == RpptDataType::F32) &&
-            (dstDescPtr->dataType == RpptDataType::F32)) {
-            return pre_emphasis_filter_host_tensor(
-                static_cast<Rpp32f*>(srcPtr), srcDescPtr, static_cast<Rpp32f*>(dstPtr), dstDescPtr,
-                srcLengthTensor, coeffTensor, borderType, handle);
-        } else {
-            return RPP_ERROR_NOT_IMPLEMENTED;
-        }
-        return RPP_SUCCESS;
-    }
-#ifdef GPU_SUPPORT
-    else if ((handleBackend == RppBackend::RPP_HIP_BACKEND) &&
-             (executionBackend == RppBackend::RPP_HIP_BACKEND)) {
-        if (srcDescPtr->numDims != 2) return RPP_ERROR_INVALID_SRC_DIMS;
-
-        if ((srcDescPtr->dataType == RpptDataType::F32) &&
-            (dstDescPtr->dataType == RpptDataType::F32)) {
-            return hip_exec_pre_emphasis_filter_tensor(
-                static_cast<Rpp32f*>(srcPtr), srcDescPtr, static_cast<Rpp32f*>(dstPtr), dstDescPtr,
-                coeffTensor, srcLengthTensor, borderType, handle);
-        } else {
-            return RPP_ERROR_NOT_IMPLEMENTED;
-        }
-    }
-#endif
-    return RPP_ERROR_INCOMPATIBLE_BACKEND;
+    const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
+    RPP_RETURN_IF_ERROR(rpp::validate<rpp::PreEmphasisFilterSpec>(views, handle.GetBatchSize()));
+    return rpp::dispatch_dtypes<rpp::PreEmphasisFilterSpec>(views, [&](auto s, auto d) {
+        auto* src = rpp::tensor_ptr(srcPtr, srcDescPtr, s);
+        auto* dst = rpp::tensor_ptr(dstPtr, dstDescPtr, d);
+        return rpp::dispatch_backend(
+            handle, executionBackend,
+            [&] {
+                return pre_emphasis_filter_host_tensor(src, srcDescPtr, dst, dstDescPtr,
+                                                       srcLengthTensor, coeffTensor, borderType,
+                                                       handle);
+            },
+            [&]() -> RppStatus {
+                if (srcDescPtr->numDims != 2) return RPP_ERROR_INVALID_SRC_DIMS;
+                return RPP_HIP_CALL(hip_exec_pre_emphasis_filter_tensor(
+                    src, srcDescPtr, dst, dstDescPtr, coeffTensor, srcLengthTensor, borderType,
+                    handle));
+            });
+    });
 }
 
 /******************** down_mixing ********************/
@@ -176,43 +136,24 @@ RppStatus rppt_down_mixing(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dst
                            RpptDescPtr dstDescPtr, Rpp32s* srcDimsTensor, bool normalizeWeights,
                            rppHandle_t rppHandle, RppBackend executionBackend) {
     rpp::Handle& handle = rpp::deref(rppHandle);
-    [[maybe_unused]] RppBackend handleBackend = handle.GetBackend();
-
-    if (executionBackend == RppBackend::RPP_HOST_BACKEND) {
-        // Disabled this check for now.
-        // This check will be re-enabled when the numDims based changes are added in MIVisionX */
-        // Rpp32u tensorDims = srcDescPtr->numDims - 1; // exclude batchsize from input dims
-        // if (tensorDims != 1 && tensorDims != 2)
-        //     return RPP_ERROR_INVALID_SRC_DIMS;
-
-        if ((srcDescPtr->dataType == RpptDataType::F32) &&
-            (dstDescPtr->dataType == RpptDataType::F32)) {
-            return down_mixing_host_tensor(static_cast<Rpp32f*>(srcPtr), srcDescPtr,
-                                           static_cast<Rpp32f*>(dstPtr), dstDescPtr, srcDimsTensor,
-                                           normalizeWeights, handle);
-        } else {
-            return RPP_ERROR_NOT_IMPLEMENTED;
-        }
-        return RPP_SUCCESS;
-    }
-#ifdef GPU_SUPPORT
-    else if ((handleBackend == RppBackend::RPP_HIP_BACKEND) &&
-             (executionBackend == RppBackend::RPP_HIP_BACKEND)) {
-        Rpp32u tensorDims = srcDescPtr->numDims - 1;  // exclude batchsize from input dims
-        if (tensorDims != 1 && tensorDims != 2) return RPP_ERROR_INVALID_SRC_DIMS;
-
-        if ((srcDescPtr->dataType == RpptDataType::F32) &&
-            (dstDescPtr->dataType == RpptDataType::F32)) {
-            return hip_exec_down_mixing_tensor(static_cast<Rpp32f*>(srcPtr), srcDescPtr,
-                                               static_cast<Rpp32f*>(dstPtr), dstDescPtr,
-                                               srcDimsTensor, normalizeWeights, handle);
-        } else {
-            return RPP_ERROR_NOT_IMPLEMENTED;
-        }
-        return RPP_SUCCESS;
-    }
-#endif
-    return RPP_ERROR_INCOMPATIBLE_BACKEND;
+    const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
+    RPP_RETURN_IF_ERROR(rpp::validate<rpp::DownMixingSpec>(views, handle.GetBatchSize()));
+    return rpp::dispatch_dtypes<rpp::DownMixingSpec>(views, [&](auto s, auto d) {
+        auto* src = rpp::tensor_ptr(srcPtr, srcDescPtr, s);
+        auto* dst = rpp::tensor_ptr(dstPtr, dstDescPtr, d);
+        return rpp::dispatch_backend(
+            handle, executionBackend,
+            [&] {
+                return down_mixing_host_tensor(src, srcDescPtr, dst, dstDescPtr, srcDimsTensor,
+                                               normalizeWeights, handle);
+            },
+            [&]() -> RppStatus {
+                Rpp32u tensorDims = srcDescPtr->numDims - 1;
+                if (tensorDims != 1 && tensorDims != 2) return RPP_ERROR_INVALID_SRC_DIMS;
+                return RPP_HIP_CALL(hip_exec_down_mixing_tensor(
+                    src, srcDescPtr, dst, dstDescPtr, srcDimsTensor, normalizeWeights, handle));
+            });
+    });
 }
 
 /******************** spectrogram ********************/
@@ -222,64 +163,28 @@ RppStatus rppt_spectrogram(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dst
                            bool reflectPadding, Rpp32f* windowFunction, Rpp32s nfft, Rpp32s power,
                            Rpp32s windowLength, Rpp32s windowStep, rppHandle_t rppHandle,
                            RppBackend executionBackend) {
-    if ((dstDescPtr->layout != RpptLayout::NFT) && (dstDescPtr->layout != RpptLayout::NTF))
-        return RPP_ERROR_INVALID_DST_LAYOUT;
-
-    // Boundary validation belongs here rather than in either kernel, so that both backends reject
-    // the same inputs. nfft == 0 means "use windowLength"; any other nfft must be able to hold a
-    // whole window, otherwise the transform input is shorter than the data written into it.
-    if ((windowLength <= 0) || (windowStep <= 0)) return RPP_ERROR_INVALID_ARGUMENTS;
-    if ((nfft != 0) && (nfft < windowLength)) return RPP_ERROR_INVALID_ARGUMENTS;
-    // Neither backend implements a general exponent: power selects magnitude (1) or power
-    // spectrum (2), and the two disagree on what any other value means. Reject the rest here so
-    // that out-of-contract values fail the same way on HOST and HIP.
-    if ((power != 1) && (power != 2)) return RPP_ERROR_INVALID_ARGUMENTS;
-
     rpp::Handle& handle = rpp::deref(rppHandle);
-    [[maybe_unused]] RppBackend handleBackend = handle.GetBackend();
-
-    if (executionBackend == RppBackend::RPP_HOST_BACKEND) {
-        // Disabled this checks for now.
-        // This check will be re-enabled when the numDims based changes are added in MIVisionX */
-        // Rpp32u srcTensorDims = srcDescPtr->numDims - 1; // exclude batchsize from input dims
-        // Rpp32u dstTensorDims = dstDescPtr->numDims - 1; // exclude batchsize from output dims
-        // if (srcTensorDims != 1)
-        //     return RPP_ERROR_INVALID_SRC_DIMS;
-        // if (dstTensorDims != 2)
-        //     return RPP_ERROR_INVALID_DST_DIMS;
-
-        if ((srcDescPtr->dataType == RpptDataType::F32) &&
-            (dstDescPtr->dataType == RpptDataType::F32)) {
-            return spectrogram_host_tensor(
-                static_cast<Rpp32f*>(srcPtr), srcDescPtr, static_cast<Rpp32f*>(dstPtr), dstDescPtr,
-                srcLengthTensor, centerWindows, reflectPadding, windowFunction, nfft, power,
-                windowLength, windowStep, handle);
-        } else {
-            return RPP_ERROR_NOT_IMPLEMENTED;
-        }
-        return RPP_SUCCESS;
-    }
-#ifdef GPU_SUPPORT
-    else if ((handleBackend == RppBackend::RPP_HIP_BACKEND) &&
-             (executionBackend == RppBackend::RPP_HIP_BACKEND)) {
-        Rpp32u srcTensorDims = srcDescPtr->numDims - 1;  // exclude batchsize from input dims
-        Rpp32u dstTensorDims = dstDescPtr->numDims - 1;  // exclude batchsize from output dims
-        if (srcTensorDims != 1) return RPP_ERROR_INVALID_SRC_DIMS;
-        if (dstTensorDims != 2) return RPP_ERROR_INVALID_DST_DIMS;
-
-        if ((srcDescPtr->dataType == RpptDataType::F32) &&
-            (dstDescPtr->dataType == RpptDataType::F32)) {
-            return hip_exec_spectrogram_tensor(
-                static_cast<Rpp32f*>(srcPtr), srcDescPtr, static_cast<Rpp32f*>(dstPtr), dstDescPtr,
-                srcLengthTensor, centerWindows, reflectPadding, windowFunction, nfft, power,
-                windowLength, windowStep, handle);
-        } else {
-            return RPP_ERROR_NOT_IMPLEMENTED;
-        }
-        return RPP_SUCCESS;
-    }
-#endif
-    return RPP_ERROR_INCOMPATIBLE_BACKEND;
+    const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
+    RPP_RETURN_IF_ERROR(rpp::validate<rpp::SpectrogramSpec>(views, handle.GetBatchSize(), nfft,
+                                                            power, windowLength, windowStep));
+    return rpp::dispatch_dtypes<rpp::SpectrogramSpec>(views, [&](auto s, auto d) {
+        auto* src = rpp::tensor_ptr(srcPtr, srcDescPtr, s);
+        auto* dst = rpp::tensor_ptr(dstPtr, dstDescPtr, d);
+        return rpp::dispatch_backend(
+            handle, executionBackend,
+            [&] {
+                return spectrogram_host_tensor(src, srcDescPtr, dst, dstDescPtr, srcLengthTensor,
+                                               centerWindows, reflectPadding, windowFunction, nfft,
+                                               power, windowLength, windowStep, handle);
+            },
+            [&]() -> RppStatus {
+                if (srcDescPtr->numDims - 1 != 1) return RPP_ERROR_INVALID_SRC_DIMS;
+                if (dstDescPtr->numDims - 1 != 2) return RPP_ERROR_INVALID_DST_DIMS;
+                return RPP_HIP_CALL(hip_exec_spectrogram_tensor(
+                    src, srcDescPtr, dst, dstDescPtr, srcLengthTensor, centerWindows,
+                    reflectPadding, windowFunction, nfft, power, windowLength, windowStep, handle));
+            });
+    });
 }
 
 /******************** mel_filter_bank ********************/
@@ -289,51 +194,28 @@ RppStatus rppt_mel_filter_bank(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t
                                Rpp32f minFreq, RpptMelScaleFormula melFormula, Rpp32s numFilter,
                                Rpp32f sampleRate, bool normalize, rppHandle_t rppHandle,
                                RppBackend executionBackend) {
-    if (srcDescPtr->layout != RpptLayout::NFT) return RPP_ERROR_INVALID_SRC_LAYOUT;
-    if (dstDescPtr->layout != RpptLayout::NFT) return RPP_ERROR_INVALID_DST_LAYOUT;
-
     rpp::Handle& handle = rpp::deref(rppHandle);
-    [[maybe_unused]] RppBackend handleBackend = handle.GetBackend();
-
-    if (executionBackend == RppBackend::RPP_HOST_BACKEND) {
-        // Disabled this check for now.
-        // This check will be re-enabled when the numDims based changes are added in MIVisionX */
-        // if (maxFreq < 0 || maxFreq > sampleRate / 2)
-        //     return RPP_ERROR_INVALID_ARGUMENTS;
-        // if (minFreq < 0 || minFreq > sampleRate / 2)
-        //     return RPP_ERROR_INVALID_ARGUMENTS;
-
-        if ((srcDescPtr->dataType == RpptDataType::F32) &&
-            (dstDescPtr->dataType == RpptDataType::F32)) {
-            return mel_filter_bank_host_tensor(static_cast<Rpp32f*>(srcPtr), srcDescPtr,
-                                               static_cast<Rpp32f*>(dstPtr), dstDescPtr,
-                                               srcDimsTensor, maxFreq, minFreq, melFormula,
-                                               numFilter, sampleRate, normalize, handle);
-        } else {
-            return RPP_ERROR_NOT_IMPLEMENTED;
-        }
-        return RPP_SUCCESS;
-    }
-#ifdef GPU_SUPPORT
-    else if ((handleBackend == RppBackend::RPP_HIP_BACKEND) &&
-             (executionBackend == RppBackend::RPP_HIP_BACKEND)) {
-        Rpp32u tensorDims = srcDescPtr->numDims - 1;  // exclude batchsize from input dims
-        if (tensorDims != 2) return RPP_ERROR_INVALID_SRC_DIMS;
-        if (maxFreq < 0 || maxFreq > sampleRate / 2) return RPP_ERROR_INVALID_ARGUMENTS;
-        if (minFreq < 0 || minFreq > sampleRate / 2) return RPP_ERROR_INVALID_ARGUMENTS;
-
-        if ((srcDescPtr->dataType == RpptDataType::F32) &&
-            (dstDescPtr->dataType == RpptDataType::F32)) {
-            return hip_exec_mel_filter_bank_tensor(static_cast<Rpp32f*>(srcPtr), srcDescPtr,
-                                                   static_cast<Rpp32f*>(dstPtr), dstDescPtr,
-                                                   srcDimsTensor, maxFreq, minFreq, melFormula,
-                                                   numFilter, sampleRate, normalize, handle);
-        } else {
-            return RPP_ERROR_NOT_IMPLEMENTED;
-        }
-    }
-#endif
-    return RPP_ERROR_INCOMPATIBLE_BACKEND;
+    const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
+    RPP_RETURN_IF_ERROR(rpp::validate<rpp::MelFilterBankSpec>(views, handle.GetBatchSize()));
+    return rpp::dispatch_dtypes<rpp::MelFilterBankSpec>(views, [&](auto s, auto d) {
+        auto* src = rpp::tensor_ptr(srcPtr, srcDescPtr, s);
+        auto* dst = rpp::tensor_ptr(dstPtr, dstDescPtr, d);
+        return rpp::dispatch_backend(
+            handle, executionBackend,
+            [&] {
+                return mel_filter_bank_host_tensor(src, srcDescPtr, dst, dstDescPtr, srcDimsTensor,
+                                                   maxFreq, minFreq, melFormula, numFilter,
+                                                   sampleRate, normalize, handle);
+            },
+            [&]() -> RppStatus {
+                if (srcDescPtr->numDims - 1 != 2) return RPP_ERROR_INVALID_SRC_DIMS;
+                if (maxFreq < 0 || maxFreq > sampleRate / 2) return RPP_ERROR_INVALID_ARGUMENTS;
+                if (minFreq < 0 || minFreq > sampleRate / 2) return RPP_ERROR_INVALID_ARGUMENTS;
+                return RPP_HIP_CALL(hip_exec_mel_filter_bank_tensor(
+                    src, srcDescPtr, dst, dstDescPtr, srcDimsTensor, maxFreq, minFreq, melFormula,
+                    numFilter, sampleRate, normalize, handle));
+            });
+    });
 }
 
 /******************** resample ********************/
@@ -343,43 +225,25 @@ RppStatus rppt_resample(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr
                         Rpp32s* srcDimsTensor, RpptResamplingWindow& window, rppHandle_t rppHandle,
                         RppBackend executionBackend) {
     rpp::Handle& handle = rpp::deref(rppHandle);
-    [[maybe_unused]] RppBackend handleBackend = handle.GetBackend();
-
-    if (executionBackend == RppBackend::RPP_HOST_BACKEND) {
-        // Disabled this check for now.
-        // This check will be re-enabled when the numDims based changes are added in MIVisionX */
-        // Rpp32u tensorDims = srcDescPtr->numDims - 1; // exclude batchsize from input dims
-        // if (tensorDims != 1 && tensorDims != 2)
-        //     return RPP_ERROR_INVALID_SRC_DIMS;
-
-        if ((srcDescPtr->dataType == RpptDataType::F32) &&
-            (dstDescPtr->dataType == RpptDataType::F32)) {
-            return resample_host_tensor(static_cast<Rpp32f*>(srcPtr), srcDescPtr,
-                                        static_cast<Rpp32f*>(dstPtr), dstDescPtr, inRateTensor,
-                                        outRateTensor, srcDimsTensor, window, handle);
-        } else {
-            return RPP_ERROR_NOT_IMPLEMENTED;
-        }
-        return RPP_SUCCESS;
-    }
-#ifdef GPU_SUPPORT
-    else if ((handleBackend == RppBackend::RPP_HIP_BACKEND) &&
-             (executionBackend == RppBackend::RPP_HIP_BACKEND)) {
-        Rpp32u tensorDims = srcDescPtr->numDims - 1;  // exclude batchsize from input dims
-        if (tensorDims != 1 && tensorDims != 2) return RPP_ERROR_INVALID_SRC_DIMS;
-
-        if ((srcDescPtr->dataType == RpptDataType::F32) &&
-            (dstDescPtr->dataType == RpptDataType::F32)) {
-            return hip_exec_resample_tensor(static_cast<Rpp32f*>(srcPtr), srcDescPtr,
-                                            static_cast<Rpp32f*>(dstPtr), dstDescPtr, inRateTensor,
+    const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
+    RPP_RETURN_IF_ERROR(rpp::validate<rpp::ResampleSpec>(views, handle.GetBatchSize()));
+    return rpp::dispatch_dtypes<rpp::ResampleSpec>(views, [&](auto s, auto d) {
+        auto* src = rpp::tensor_ptr(srcPtr, srcDescPtr, s);
+        auto* dst = rpp::tensor_ptr(dstPtr, dstDescPtr, d);
+        return rpp::dispatch_backend(
+            handle, executionBackend,
+            [&] {
+                return resample_host_tensor(src, srcDescPtr, dst, dstDescPtr, inRateTensor,
                                             outRateTensor, srcDimsTensor, window, handle);
-        } else {
-            return RPP_ERROR_NOT_IMPLEMENTED;
-        }
-        return RPP_SUCCESS;
-    }
-#endif
-    return RPP_ERROR_INCOMPATIBLE_BACKEND;
+            },
+            [&]() -> RppStatus {
+                Rpp32u tensorDims = srcDescPtr->numDims - 1;
+                if (tensorDims != 1 && tensorDims != 2) return RPP_ERROR_INVALID_SRC_DIMS;
+                return RPP_HIP_CALL(hip_exec_resample_tensor(src, srcDescPtr, dst, dstDescPtr,
+                                                             inRateTensor, outRateTensor,
+                                                             srcDimsTensor, window, handle));
+            });
+    });
 }
 
 /******************** audio_tensor_add_tensor ********************/
@@ -389,34 +253,23 @@ RppStatus rppt_audio_tensor_add_tensor(RppPtr_t srcPtr1, RppPtr_t srcPtr2, RpptD
                                        Rpp32s* srcLengthTensor, rppHandle_t rppHandle,
                                        RppBackend executionBackend) {
     rpp::Handle& handle = rpp::deref(rppHandle);
-    [[maybe_unused]] RppBackend handleBackend = handle.GetBackend();
-
-    if (executionBackend == RppBackend::RPP_HOST_BACKEND) {
-        if ((srcDescPtr->dataType == RpptDataType::F32) &&
-            (dstDescPtr->dataType == RpptDataType::F32)) {
-            return audio_tensor_add_tensor_host(
-                static_cast<Rpp32f*>(srcPtr1), static_cast<Rpp32f*>(srcPtr2), srcDescPtr,
-                static_cast<Rpp32f*>(dstPtr), dstDescPtr, srcLengthTensor, handle);
-        } else {
-            return RPP_ERROR_NOT_IMPLEMENTED;
-        }
-        return RPP_SUCCESS;
-    }
-#ifdef GPU_SUPPORT
-    else if ((handleBackend == RppBackend::RPP_HIP_BACKEND) &&
-             (executionBackend == RppBackend::RPP_HIP_BACKEND)) {
-        if ((srcDescPtr->dataType == RpptDataType::F32) &&
-            (dstDescPtr->dataType == RpptDataType::F32)) {
-            return hip_exec_audio_tensor_add_tensor(
-                static_cast<Rpp32f*>(srcPtr1), static_cast<Rpp32f*>(srcPtr2), srcDescPtr,
-                static_cast<Rpp32f*>(dstPtr), dstDescPtr, srcLengthTensor, handle);
-        } else {
-            return RPP_ERROR_NOT_IMPLEMENTED;
-        }
-        return RPP_SUCCESS;
-    }
-#endif
-    return RPP_ERROR_INCOMPATIBLE_BACKEND;
+    const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
+    RPP_RETURN_IF_ERROR(rpp::validate<rpp::AudioTensorAddTensorSpec>(views, handle.GetBatchSize()));
+    return rpp::dispatch_dtypes<rpp::AudioTensorAddTensorSpec>(views, [&](auto s, auto d) {
+        auto* src1 = rpp::tensor_ptr(srcPtr1, srcDescPtr, s);
+        auto* src2 = rpp::tensor_ptr(srcPtr2, srcDescPtr, s);
+        auto* dst = rpp::tensor_ptr(dstPtr, dstDescPtr, d);
+        return rpp::dispatch_backend(
+            handle, executionBackend,
+            [&] {
+                return audio_tensor_add_tensor_host(src1, src2, srcDescPtr, dst, dstDescPtr,
+                                                    srcLengthTensor, handle);
+            },
+            [&] {
+                return RPP_HIP_CALL(hip_exec_audio_tensor_add_tensor(
+                    src1, src2, srcDescPtr, dst, dstDescPtr, srcLengthTensor, handle));
+            });
+    });
 }
 
 /******************** audio_tensor_mul_scalar ********************/
@@ -426,32 +279,20 @@ RppStatus rppt_audio_tensor_mul_scalar(RppPtr_t srcPtr, Rpp32f scalarValue, Rppt
                                        Rpp32s* srcLengthTensor, rppHandle_t rppHandle,
                                        RppBackend executionBackend) {
     rpp::Handle& handle = rpp::deref(rppHandle);
-    [[maybe_unused]] RppBackend handleBackend = handle.GetBackend();
-
-    if (executionBackend == RppBackend::RPP_HOST_BACKEND) {
-        if ((srcDescPtr->dataType == RpptDataType::F32) &&
-            (dstDescPtr->dataType == RpptDataType::F32)) {
-            return audio_tensor_mul_scalar_host(static_cast<Rpp32f*>(srcPtr), scalarValue,
-                                                srcDescPtr, static_cast<Rpp32f*>(dstPtr),
-                                                dstDescPtr, srcLengthTensor, handle);
-        } else
-            return RPP_ERROR_NOT_IMPLEMENTED;
-
-        return RPP_SUCCESS;
-    }
-#ifdef GPU_SUPPORT
-    else if ((handleBackend == RppBackend::RPP_HIP_BACKEND) &&
-             (executionBackend == RppBackend::RPP_HIP_BACKEND)) {
-        if ((srcDescPtr->dataType == RpptDataType::F32) &&
-            (dstDescPtr->dataType == RpptDataType::F32)) {
-            return hip_exec_audio_tensor_mul_scalar(static_cast<Rpp32f*>(srcPtr), scalarValue,
-                                                    srcDescPtr, static_cast<Rpp32f*>(dstPtr),
-                                                    dstDescPtr, srcLengthTensor, handle);
-        } else
-            return RPP_ERROR_NOT_IMPLEMENTED;
-
-        return RPP_SUCCESS;
-    }
-#endif
-    return RPP_ERROR_INCOMPATIBLE_BACKEND;
+    const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
+    RPP_RETURN_IF_ERROR(rpp::validate<rpp::AudioTensorMulScalarSpec>(views, handle.GetBatchSize()));
+    return rpp::dispatch_dtypes<rpp::AudioTensorMulScalarSpec>(views, [&](auto s, auto d) {
+        auto* src = rpp::tensor_ptr(srcPtr, srcDescPtr, s);
+        auto* dst = rpp::tensor_ptr(dstPtr, dstDescPtr, d);
+        return rpp::dispatch_backend(
+            handle, executionBackend,
+            [&] {
+                return audio_tensor_mul_scalar_host(src, scalarValue, srcDescPtr, dst, dstDescPtr,
+                                                    srcLengthTensor, handle);
+            },
+            [&] {
+                return RPP_HIP_CALL(hip_exec_audio_tensor_mul_scalar(
+                    src, scalarValue, srcDescPtr, dst, dstDescPtr, srcLengthTensor, handle));
+            });
+    });
 }
