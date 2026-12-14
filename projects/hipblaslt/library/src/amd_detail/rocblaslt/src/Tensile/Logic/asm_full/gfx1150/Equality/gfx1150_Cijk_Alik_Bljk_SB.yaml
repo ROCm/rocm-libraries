@@ -282,6 +282,7 @@ DefaultSolution:
   WorkQueueStealing: 0
 Solutions:
 - SolutionIndex: 0
+  SolutionUID: 0ubFXopJG2Ls
   ActivationFuncCall: false
   AssertFree1ElementMultiple: 128
   AssertStrideAEqual: {1: 4112}
@@ -500,6 +501,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 1
+  SolutionUID: 0ubFXopJSqgA
   ActivationFuncCall: false
   AssertFree1ElementMultiple: 128
   AssertStrideAEqual: {1: 4112}
