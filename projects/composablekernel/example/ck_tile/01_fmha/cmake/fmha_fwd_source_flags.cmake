@@ -4,18 +4,9 @@
 function(ck_tile_fmha_fwd_get_source_compile_options fwd_blob_name out_var)
   set(compile_options)
   # Expert scheduling mode (the compiler, not the hardware, inserts the ALU dependency waits)
-  # for the qr_tdm_sched (fp16/bf16) and qr_tdm_fp8_sched instances and the forward
-  # qr_tdm_pingpong ones at either input width, but the 16-bit ones that store the LSE and
-  # sync an fp32 row sum across lanes every trip: dropout's, and the 16-row tiles that
-  # exchange S (d512's). Those stay in the default mode, where the hardware holds an
-  # instruction until its operands are written; the other instances sync their row sums once,
-  # after the main loop. The pipeline refuses to compile such an instance with
-  # CK_TILE_FMHA_FWD_EXPERT_SCHEDULING, defined with the option here and by the global
-  # CK_ENABLE_EXPERT_SCHEDULING option, so an instance the pipeline refuses cannot be built in
-  # this mode either way; an instance the name match leaves out builds in the default mode.
-  # (The split-KV instances, fmha_fwd_splitkv_*, keep the default.)
-  # Clang before 24 omits a required wait after the MX async scale loads in this mode (both
-  # pipelines stage MX scales so).
+  # for the qr_tdm_sched, qr_tdm_fp8_sched and forward qr_tdm_pingpong instances. Left out: the
+  # 16-bit pingpong instances that store the LSE with dropout or an S exchange (the pipeline's
+  # static_assert on CK_TILE_FMHA_FWD_EXPERT_SCHEDULING enforces that), and MX before Clang 24.
   set(expert_scheduling
       -mllvm -amdgpu-expert-scheduling-mode -DCK_TILE_FMHA_FWD_EXPERT_SCHEDULING=1)
   set(pingpong_or_fp8_sched

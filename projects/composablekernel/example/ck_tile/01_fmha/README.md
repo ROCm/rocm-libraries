@@ -438,8 +438,10 @@ Currently we support both `batch mode` and `group mode` (or `varlen`, in FA's te
 By setting `-h`(nhead for q) and `-h_k`(nhead for k/v) with different number, you can achieve MQA/GQA. Please pay attention that `h % h_K == 0` when you set different numbers.
 
 `-pack_gqa=1` (the default) folds the `h / h_k` query heads that share a K/V head into the
-query length for non-causal batch-mode runs without bias or sink, so each K/V tile is
-loaded once per group. On gfx125 it is skipped (with a note) for up to
+query length, so each K/V tile is loaded once per group. The runner folds batch-mode runs
+with no mask, bias, sink or padding, in the `i_perm` / `o_perm` layout, without MX or
+per-head scales, and with block scales only when `seqlen_q` is a multiple of the Q block
+size. On gfx125 it is skipped (with a note) for up to
 16 query rows that it would fold into more than 16 rows on a grid under two (batch, head)
 pairs a CU: the query would leave the 16-row tile for a tile with `h / h_k`
 times fewer blocks.

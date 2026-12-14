@@ -2004,8 +2004,6 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
             for(index_t i = 0; i < min(num_total_loop, index_t{2}); ++i)
                 quant_scales.IssueTrip(trip_start(i), i);
         }
-        // One trip of the main loop. Only edge trips (kEdgeTrip) carry the score mask: a
-        // branch for it inside every trip's body would split every trip's schedule in two.
         // A trip's QK gemm: s_acc = Q K^T over the kK0 slices of the K buffer under
         // k_lds_read_window, which it leaves at the first slice. With kPrefetchNextSlice k_tile
         // holds the first slice, read at the loop head.
@@ -2096,6 +2094,8 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                                       kKReadsPerFragment>();
         };
 
+        // One trip of the main loop. Only edge trips (kEdgeTrip) carry the score mask: a
+        // branch for it inside every trip's body would split every trip's schedule in two.
         const auto run_trip = [&](auto edge_trip) {
             constexpr bool kEdgeTrip = decltype(edge_trip)::value;
             // trip i reads K buffer (i & 1) and stages trip i+1 into the other
