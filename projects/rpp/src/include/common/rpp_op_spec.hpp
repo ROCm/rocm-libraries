@@ -198,6 +198,21 @@ inline DescView view(RpptDescPtr d) {
     return {d->dataType, d->layout, pair, d->c, static_cast<Rpp32u>(d->numDims), d->n};
 }
 
+// c is the channel dim of an image or voxel layout, else 0.
+inline DescView view(RpptGenericDescPtr d) {
+    const auto nd = static_cast<Rpp32u>(d->numDims);
+    Rpp32u c = 0;
+    if ((d->layout == RpptLayout::NCHW && nd == 4) || (d->layout == RpptLayout::NCDHW && nd == 5))
+        c = d->dims[1];
+    else if ((d->layout == RpptLayout::NHWC && nd == 4) ||
+             (d->layout == RpptLayout::NDHWC && nd == 5))
+        c = d->dims[nd - 1];
+    RpptLayout pair = d->layout;
+    if (c == 1 && d->layout == RpptLayout::NHWC) pair = RpptLayout::NCHW;
+    if (c == 1 && d->layout == RpptLayout::NDHWC) pair = RpptLayout::NCDHW;
+    return {d->dataType, d->layout, pair, c, nd, nd ? d->dims[0] : 0};
+}
+
 struct AxisErrors {
     RppStatus src, dst, rel;
     constexpr RppStatus of(Side s) const {

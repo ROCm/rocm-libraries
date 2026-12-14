@@ -47,6 +47,10 @@ constexpr RpptDataType dtype_of() {
     if constexpr (std::is_same_v<T, Rpp16f>) return RpptDataType::F16;
     if constexpr (std::is_same_v<T, Rpp32f>) return RpptDataType::F32;
     if constexpr (std::is_same_v<T, Rpp8s>) return RpptDataType::I8;
+    if constexpr (std::is_same_v<T, Rpp16s>) return RpptDataType::I16;
+    if constexpr (std::is_same_v<T, Rpp16u>) return RpptDataType::U16;
+    if constexpr (std::is_same_v<T, Rpp32s>) return RpptDataType::I32;
+    if constexpr (std::is_same_v<T, Rpp32u>) return RpptDataType::U32;
 }
 
 namespace detail {
@@ -63,6 +67,14 @@ RppStatus switch_dtype(RpptDataType dt, Fn&& fn) {
             return fn(type_tag<Rpp32f>{});
         case RpptDataType::I8:
             return fn(type_tag<Rpp8s>{});
+        case RpptDataType::I16:
+            return fn(type_tag<Rpp16s>{});
+        case RpptDataType::U16:
+            return fn(type_tag<Rpp16u>{});
+        case RpptDataType::I32:
+            return fn(type_tag<Rpp32s>{});
+        case RpptDataType::U32:
+            return fn(type_tag<Rpp32u>{});
         default:
             return RPP_ERROR_NOT_IMPLEMENTED;
     }
@@ -113,8 +125,8 @@ RppStatus dispatch_backend(Handle& handle, RppBackend executionBackend, HostFn&&
 }
 
 // A tensor's first element: the base pointer advanced by the descriptor's byte offset.
-template <typename T>
-T* tensor_ptr(RppPtr_t ptr, RpptDescPtr desc, type_tag<T>) {
+template <typename T, typename Desc>
+T* tensor_ptr(RppPtr_t ptr, Desc* desc, type_tag<T>) {
     return reinterpret_cast<T*>(static_cast<Rpp8u*>(ptr) + desc->offsetInBytes);
 }
 
