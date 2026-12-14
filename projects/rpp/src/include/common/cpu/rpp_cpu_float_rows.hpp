@@ -152,37 +152,6 @@ void load_padded_row(const T* roiSrc, PlaneSteps s, int channels, RoiXywh r, int
     }
 }
 
-// One image's ROI in the working range as float planes, padded by `pad` on every side with what
-// border B reads there.
-template <BorderMode B>
-struct PaddedPlanes {
-    RoiXywh r;
-    int channels, pad, pitch;
-    std::ptrdiff_t planeSize;
-    std::vector<float> data;
-
-    template <typename T>
-    PaddedPlanes(const T* src, PlaneSteps s, int channels_, RoiXywh r_, int pad_,
-                 Rpp32u intraThreads)
-        : r(r_),
-          channels(channels_),
-          pad(pad_),
-          pitch(r_.w + 2 * pad_),
-          planeSize(static_cast<std::ptrdiff_t>(pitch) * (r_.h + 2 * pad_)),
-          data(planeSize * channels_) {
-        const T* roiSrc = src + r.y0 * s.h + r.x0 * s.w;
-        for_each_row(r.h + 2 * pad, intraThreads, [&](int py) {
-            load_padded_row<B>(roiSrc, s, channels, r, pad, py - pad,
-                               data.data() + static_cast<std::ptrdiff_t>(py) * pitch, planeSize);
-        });
-    }
-
-    // Pixel (x, y) of channel c, ROI-local; -pad <= x, y.
-    const float* at(int c, int x, int y) const {
-        return data.data() + c * planeSize + static_cast<std::ptrdiff_t>(y + pad) * pitch + x + pad;
-    }
-};
-
 }  // namespace rpp
 
 #endif  // RPP_CPU_FLOAT_ROWS_HPP

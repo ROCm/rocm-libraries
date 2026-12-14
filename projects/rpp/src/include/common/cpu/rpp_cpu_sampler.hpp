@@ -25,51 +25,101 @@ SOFTWARE.
 #ifndef RPP_CPU_SAMPLER_HPP
 #define RPP_CPU_SAMPLER_HPP
 
+#include <type_traits>
+
 #include "rpp_cpu_float_rows.hpp"
+#include "rpp_cpu_simd_math.hpp"
 #include "rpp_sampler_ops.hpp"
 
 namespace rpp {
 
-// Index of the texel at (fx, fy) in a plane of row pitch `pitch`, for one lane or eight.
-inline int plane_index(float fx, float fy, int pitch) {
-    return static_cast<int>(fy) * pitch + static_cast<int>(fx);
-}
-inline __m256i plane_index(vfloat8 fx, vfloat8 fy, int pitch) {
-    return _mm256_add_epi32(_mm256_mullo_epi32(_mm256_cvttps_epi32(fy.v), _mm256_set1_epi32(pitch)),
-                            _mm256_cvttps_epi32(fx.v));
-}
-inline float tap(const float* p, int i) {
-    return p[i];
-}
-inline vfloat8 tap(const float* p, __m256i i) {
-    return {_mm256_i32gather_ps(p, i, 4)};
-}
-
-// Calls out(c, value) for every channel of image, sampled at the ROI-local (sx, sy). The padding
-// covers every clamped tap, so each is a plain load.
-template <typename Interp, BorderMode B, typename V, typename Out>
-void sample_padded(const PaddedPlanes<B>& image, V sx, V sy, const Out& out) {
-    constexpr int K = Interp::kTaps;
-    const RoiXywh& r = image.r;
-    const AxisTaps<Interp, B, V> ax(sx, r.w), ay(sy, r.h);
-    const auto i0 =
-        plane_index(ax.first + float(image.pad), ay.first + float(image.pad), image.pitch);
-    for (int c = 0; c < image.channels; c++) {
-        const float* p = image.data.data() + c * image.planeSize;
-        if constexpr (K == 1) {
-            out(c, tap(p, i0));
-        } else {
-            V acc;
-            for (int j = 0; j < K; j++) {
-                const float* pj = p + j * image.pitch;
-                V row = tap(pj, i0) * ax.w[0];
-                for (int i = 1; i < K; i++) row = row + tap(pj + i, i0) * ax.w[i];
-                acc = j == 0 ? row * ay.w[0] : acc + row * ay.w[j];
+// Tap indices i along an axis of n texels, as border B resolves them into [0, n). The indices lie
+// within [-kPad, n + kPad) of a folded coordinate, so two reflections reach the ROI. valid is
+// all-ones where the tap reads the image; only the constant border clears it.
+template <BorderMode B>
+inline __m256i resolve_lanes(__m256i i, int n, __m256i& valid) {
+    const __m256i nv = _mm256_set1_epi32(n), last = _mm256_set1_epi32(n - 1);
+    valid = _mm256_set1_epi32(-1);
+    if constexpr (B == BorderMode::Constant) {
+        valid = _mm256_andnot_si256(_mm256_cmpgt_epi32(_mm256_setzero_si256(), i),
+                                    _mm256_cmpgt_epi32(nv, i));
+        return i;
+    } else if constexpr (B != BorderMode::Replicate) {
+        for (int pass = 0; pass < 2; pass++) {
+            const __m256i low = _mm256_cmpgt_epi32(_mm256_setzero_si256(), i);
+            const __m256i high = _mm256_cmpgt_epi32(i, last);
+            __m256i lo, hi;
+            if constexpr (B == BorderMode::Wrap) {
+                lo = _mm256_add_epi32(i, nv);
+                hi = _mm256_sub_epi32(i, nv);
+            } else if constexpr (B == BorderMode::Reflect) {
+                lo = _mm256_sub_epi32(_mm256_set1_epi32(-1), i);
+                hi = _mm256_sub_epi32(_mm256_set1_epi32(2 * n - 1), i);
+            } else {
+                lo = _mm256_sub_epi32(_mm256_setzero_si256(), i);
+                hi = _mm256_sub_epi32(_mm256_set1_epi32(2 * n - 2), i);
             }
-            out(c, acc);
+            i = _mm256_blendv_epi8(_mm256_blendv_epi8(i, lo, low), hi, high);
         }
     }
+    return _mm256_max_epi32(_mm256_min_epi32(i, last), _mm256_setzero_si256());
 }
+
+// Reads 8 texels of one image at element offsets off from img, as floats in the working range; a
+// lane outside mask reads 0. Elements narrower than 4 bytes are gathered as 4-byte words from no
+// further than lim, the last offset a word may start at, and shifted down.
+template <typename T>
+struct TexelGather {
+    static constexpr int kSize = sizeof(T);
+    static constexpr int kWordSlack = 4 / kSize - 1;  // elements a word reads past its first
+
+    // Word lanes holding the element at off in their low bits.
+    static __m256i words(const T* img, __m256i off, __m256i mask, __m256i lim) {
+        const __m256i start = _mm256_min_epi32(off, lim);
+        const __m256i w = _mm256_mask_i32gather_epi32(
+            _mm256_setzero_si256(), reinterpret_cast<const int*>(img), start, mask, kSize);
+        return _mm256_srlv_epi32(
+            w, _mm256_slli_epi32(_mm256_sub_epi32(off, start), kSize == 1 ? 3 : 4));
+    }
+
+    // The low byte of each word lane in the working range.
+    static vfloat8 byte_lanes(__m256i w, __m256i mask) {
+        __m256i b = _mm256_and_si256(w, _mm256_set1_epi32(0xFF));
+        if constexpr (std::is_same_v<T, Rpp8s>) b = _mm256_xor_si256(b, _mm256_set1_epi32(0x80));
+        return {_mm256_and_ps(_mm256_cvtepi32_ps(b), _mm256_castsi256_ps(mask))};
+    }
+
+    static vfloat8 read(const T* img, __m256i off, __m256i mask, __m256i lim) {
+        if constexpr (std::is_same_v<T, Rpp32f>) {
+            return {_mm256_mask_i32gather_ps(_mm256_setzero_ps(), img, off,
+                                             _mm256_castsi256_ps(mask), 4)};
+        } else if constexpr (kSize == 2) {
+            const __m256i h =
+                _mm256_and_si256(words(img, off, mask, lim), _mm256_set1_epi32(0xFFFF));
+            const __m256i p = _mm256_permute4x64_epi64(_mm256_packus_epi32(h, h), 0x08);
+            return {_mm256_and_ps(_mm256_cvtph_ps(_mm256_castsi256_si128(p)),
+                                  _mm256_castsi256_ps(mask))};
+        } else {
+            return byte_lanes(words(img, off, mask, lim), mask);
+        }
+    }
+
+    // Every channel of 8 texels at off, the offset of channel 0. A packed byte pixel comes in one
+    // word.
+    template <int C, bool Pkd3>
+    static void read_pixels(const T* img, PlaneSteps s, __m256i off, __m256i mask, __m256i lim,
+                            vfloat8 (&v)[C]) {
+        if constexpr (Pkd3 && kSize == 1) {
+            const __m256i w = words(img, off, mask, lim);
+            v[0] = byte_lanes(w, mask);
+            v[1] = byte_lanes(_mm256_srli_epi32(w, 8), mask);
+            v[2] = byte_lanes(_mm256_srli_epi32(w, 16), mask);
+        } else {
+            for (int c = 0; c < C; c++)
+                v[c] = read(img, _mm256_add_epi32(off, _mm256_set1_epi32(c * s.c)), mask, lim);
+        }
+    }
+};
 
 // Eight lanes of map, one lane at a time for a scalar map.
 template <typename Map>
@@ -84,33 +134,104 @@ void map_lanes(const Map& map, int x, int y, vfloat8& sx, vfloat8& sy) {
     }
 }
 
+// The source of one image: its first element, steps, ROI and the last offset a gathered word may
+// start at (negative when the image is smaller than one word).
+template <typename T>
+struct SamplerSource {
+    const T* img;
+    PlaneSteps s;
+    int channels;
+    RoiXywh r;
+    int lim;
+
+    // Calls out(c, value) for every channel of the sample at the ROI-local (sx, sy), one lane.
+    template <typename Interp, BorderMode B, typename Out>
+    void sample(float sx, float sy, const Out& out) const {
+        constexpr int K = Interp::kTaps;
+        const AxisTaps<Interp, B, float> ax(sx, r.w), ay(sy, r.h);
+        for (int c = 0; c < channels; c++) {
+            float acc = 0.0f;
+            for (int j = 0; j < K; j++) {
+                const int iy = resolve_index<B>(static_cast<int>(ay.first) + j, r.h);
+                float row = 0.0f;
+                for (int i = 0; i < K; i++) {
+                    const int ix = resolve_index<B>(static_cast<int>(ax.first) + i, r.w);
+                    const float t = (ix < 0 || iy < 0)
+                                        ? 0.0f
+                                        : HostPixelIO<T>::to_float(
+                                              img[(r.y0 + iy) * s.h + (r.x0 + ix) * s.w + c * s.c]);
+                    row = K == 1 ? t : row + t * ax.w[i];
+                }
+                acc = K == 1 ? row : acc + row * ay.w[j];
+            }
+            out(c, acc);
+        }
+    }
+
+    // The same for eight lanes of a C-channel image, gathered.
+    template <typename Interp, BorderMode B, int C, bool Pkd3, typename Out>
+    void sample(vfloat8 sx, vfloat8 sy, const Out& out) const {
+        constexpr int K = Interp::kTaps;
+        const AxisTaps<Interp, B, vfloat8> ax(sx, r.w), ay(sy, r.h);
+        __m256i ox[K], oy[K], vx[K], vy[K];
+        const __m256i fx = _mm256_cvttps_epi32(ax.first.v), fy = _mm256_cvttps_epi32(ay.first.v);
+        for (int t = 0; t < K; t++) {
+            const __m256i ix =
+                resolve_lanes<B>(_mm256_add_epi32(fx, _mm256_set1_epi32(t)), r.w, vx[t]);
+            const __m256i iy =
+                resolve_lanes<B>(_mm256_add_epi32(fy, _mm256_set1_epi32(t)), r.h, vy[t]);
+            ox[t] = _mm256_mullo_epi32(_mm256_add_epi32(ix, _mm256_set1_epi32(r.x0)),
+                                       _mm256_set1_epi32(static_cast<int>(s.w)));
+            oy[t] = _mm256_mullo_epi32(_mm256_add_epi32(iy, _mm256_set1_epi32(r.y0)),
+                                       _mm256_set1_epi32(static_cast<int>(s.h)));
+        }
+        const __m256i lim8 = _mm256_set1_epi32(lim);
+        vfloat8 acc[C], row[C], v[C];
+        for (int j = 0; j < K; j++)
+            for (int i = 0; i < K; i++) {
+                TexelGather<T>::template read_pixels<C, Pkd3>(
+                    img, s, _mm256_add_epi32(oy[j], ox[i]), _mm256_and_si256(vx[i], vy[j]), lim8,
+                    v);
+                for (int c = 0; c < C; c++) {
+                    if constexpr (K == 1) {
+                        acc[c] = v[c];
+                    } else {
+                        row[c] = i == 0 ? v[c] * ax.w[0] : row[c] + v[c] * ax.w[i];
+                        if (i == K - 1)
+                            acc[c] = j == 0 ? row[c] * ay.w[0] : acc[c] + row[c] * ay.w[j];
+                    }
+                }
+            }
+        for (int c = 0; c < C; c++) out(c, acc[c]);
+    }
+};
+
 // Samples one image at map(x, y) for every pixel of its ROI-sized output at the dst origin.
-template <typename Interp, BorderMode B, typename T, typename Map>
-void sampler_host_image(const T* src, RpptDescPtr srcDesc, T* dst, RpptDescPtr dstDesc, RoiXywh r,
-                        const Map& map, Rpp32u intraThreads) {
-    if (r.w <= 0 || r.h <= 0) return;
-    const int channels = static_cast<int>(srcDesc->c);
-    const PaddedPlanes<B> image(src, plane_steps(srcDesc), channels, r, Interp::kPad, intraThreads);
-    const PlaneSteps d = plane_steps(dstDesc);
+template <typename Interp, BorderMode B, int C, bool Pkd3, typename T, typename Map>
+void sampler_host_image(const SamplerSource<T>& src, T* dst, PlaneSteps d, const Map& map,
+                        Rpp32u intraThreads) {
+    const RoiXywh& r = src.r;
     const int rowPitch = (r.w + 7) & ~7;
-    for_each_row_buffered(
-        r.h, intraThreads, static_cast<std::size_t>(rowPitch) * channels, [&](int y, float* row) {
-            int x = 0;
-            for (; x + 8 <= r.w; x += 8) {
-                vfloat8 sx, sy;
-                map_lanes(map, x, y, sx, sy);
-                sample_padded<Interp>(image, sx, sy, [&](int c, vfloat8 v) {
-                    _mm256_storeu_ps(row + c * rowPitch + x, v.v);
-                });
-            }
-            for (; x < r.w; x++) {
-                float sx, sy;
-                map(x, y, sx, sy);
-                sample_padded<Interp>(image, sx, sy,
-                                      [&](int c, float v) { row[c * rowPitch + x] = v; });
-            }
-            store_row_planes(row, rowPitch, channels, r.w, dst + y * d.h, d);
-        });
+    const int vectorEnd = src.lim < 0 ? 0 : r.w;
+    for_each_row_buffered(r.h, intraThreads, static_cast<std::size_t>(rowPitch) * src.channels,
+                          [&](int y, float* row) {
+                              int x = 0;
+                              for (; x + 8 <= vectorEnd; x += 8) {
+                                  vfloat8 sx, sy;
+                                  map_lanes(map, x, y, sx, sy);
+                                  src.template sample<Interp, B, C, Pkd3>(
+                                      sx, sy, [&](int c, vfloat8 v) {
+                                          _mm256_storeu_ps(row + c * rowPitch + x, v.v);
+                                      });
+                              }
+                              for (; x < r.w; x++) {
+                                  float sx, sy;
+                                  map(x, y, sx, sy);
+                                  src.template sample<Interp, B>(
+                                      sx, sy, [&](int c, float v) { row[c * rowPitch + x] = v; });
+                              }
+                              store_row_planes(row, rowPitch, src.channels, r.w, dst + y * d.h, d);
+                          });
 }
 
 // Samples every image b at the ROI-local source coordinates of makeMap(b, roi), with interpolation
@@ -119,17 +240,33 @@ template <BorderMode B = BorderMode::Constant, typename T, typename MakeMap>
 RppStatus sampler_host(T* src, RpptDescPtr srcDesc, T* dst, RpptDescPtr dstDesc,
                        RpptInterpolationType interp, RpptROIPtr roiTensor, RpptRoiType roiType,
                        Handle& handle, const MakeMap& makeMap) {
-    return with_interp(interp, [&](auto policy) {
+    const PlaneSteps s = plane_steps(srcDesc), d = plane_steps(dstDesc);
+    const int channels = static_cast<int>(srcDesc->c);
+    // The last element of an image, less the elements a gathered word reads past its first.
+    const long last = (static_cast<long>(srcDesc->h) - 1) * s.h +
+                      (static_cast<long>(srcDesc->w) - 1) * s.w + (channels - 1L) * s.c;
+    const int lim = static_cast<int>(last - TexelGather<T>::kWordSlack);
+    const auto run = [&](auto policy, auto c, auto pkd3) {
         using Interp = decltype(policy);
-        return for_each_image(handle, srcDesc, dstDesc, roiTensor, roiType,
-                              [&](int b, const RpptROI& roi, Rpp32u intraThreads) {
-                                  const RoiXywh r{roi.xywhROI.xy.x, roi.xywhROI.xy.y,
-                                                  roi.xywhROI.roiWidth, roi.xywhROI.roiHeight};
-                                  sampler_host_image<Interp, B>(
-                                      src + b * srcDesc->strides.nStride, srcDesc,
-                                      dst + b * dstDesc->strides.nStride, dstDesc, r, makeMap(b, r),
-                                      intraThreads);
-                              });
+        return for_each_image(
+            handle, srcDesc, dstDesc, roiTensor, roiType,
+            [&](int b, const RpptROI& roi, Rpp32u intraThreads) {
+                const RoiXywh r{roi.xywhROI.xy.x, roi.xywhROI.xy.y, roi.xywhROI.roiWidth,
+                                roi.xywhROI.roiHeight};
+                if (r.w <= 0 || r.h <= 0) return;
+                const SamplerSource<T> source{src + b * srcDesc->strides.nStride, s, channels, r,
+                                              lim};
+                sampler_host_image<Interp, B, decltype(c)::value, decltype(pkd3)::value>(
+                    source, dst + b * dstDesc->strides.nStride, d, makeMap(b, r), intraThreads);
+            });
+    };
+    if (channels != 1 && channels != 3) return RPP_ERROR_NOT_IMPLEMENTED;
+    return with_interp(interp, [&](auto policy) {
+        using One = std::integral_constant<int, 1>;
+        using Three = std::integral_constant<int, 3>;
+        if (channels == 1) return run(policy, One{}, std::false_type{});
+        if (is_pkd3(s, channels)) return run(policy, Three{}, std::true_type{});
+        return run(policy, Three{}, std::false_type{});
     });
 }
 
