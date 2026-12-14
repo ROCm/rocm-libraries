@@ -347,6 +347,7 @@ set(_ROCKE_LIBRARY_ATTENTION_CPU_TESTS
     "test_attention_tiled_3d_module.py"
     "test_attention_tiled_3d_module_gfx942.py"
     "test_attention_tiled_3d_reduce_lds.py"
+    "test_attention_tiled_3d_scalar_reduce.py"
     "test_attention_unified_masked_tile_ir.py"
     "test_attention_unified_2d_lse_ir.py"
     "test_gfx942_cfvst_i64_kv_addr.py"
@@ -624,7 +625,8 @@ rocke_library_pytest_entry(rocke_library_attention_cache_key_sweep_pytest
 # when it checks the installed pytest entries.
 set(_ROCKE_EXPLICIT_PYTEST_GATES
     rocke_library_counted_structural_gate
-    rocke_library_counted_compiler_gate)
+    rocke_library_counted_compiler_gate
+    rocke_library_scalar_reduce_compiler_gate)
 string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
        "add_test(rocke_library_counted_structural_gate python -m pytest -p pytest_timeout \"${ROCKE_TEST_CTEST_REL}tests/library/tests/gates/attention_bwd_counted_structural_gate.py\" -v -rs --timeout=60)\n"
        "set_tests_properties(rocke_library_counted_structural_gate PROPERTIES\n"
@@ -654,6 +656,24 @@ string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
        "  RESOURCE_LOCK rocke_counted_sync_gate\n"
        "  SKIP_RETURN_CODE 77\n"
        "  TIMEOUT ${ROCKE_TEST_TIMEOUT_COUNTED_COMPILER_GATE})\n")
+string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
+       "set(_rocke_scalar_reduce_compiler_environment\n"
+       "    \"PYTHONPATH=${_ROCKE_LIBRARY_PYTHONPATH}\"\n"
+       "    \"PYTEST_ADDOPTS=\"\n"
+       "    \"PYTEST_PLUGINS=\"\n"
+       "    \"PYTEST_DISABLE_PLUGIN_AUTOLOAD=1\"\n"
+       "    \"ROCKE_EXPLICIT_GATE_RUN=1\"\n"
+       "    \"ROCKE_EXPLICIT_GATE_PARTIAL=0\"\n"
+       "    \"ROCKE_EXPLICIT_GATE_PREFLIGHT=\")\n"
+       "list(APPEND _rocke_scalar_reduce_compiler_environment\n"
+       "     \${_rocke_compiler_tool_environment})\n"
+       "add_test(rocke_library_scalar_reduce_compiler_gate python -m pytest -p pytest_timeout \"${ROCKE_TEST_CTEST_REL}tests/library/tests/gates/attention_tiled_3d_scalar_reduce_compiler_gate.py\" -v -rs --timeout=120)\n"
+       "set_tests_properties(rocke_library_scalar_reduce_compiler_gate PROPERTIES\n"
+       "  LABELS \"ckc;python;attention;host;compiler;comprehensive;full;hip-kernel-provider\"\n"
+       "  ENVIRONMENT \"\${_rocke_scalar_reduce_compiler_environment}\"\n"
+       "  PROCESSORS 4\n"
+       "  RESOURCE_LOCK rocke_scalar_reduce_compiler_gate\n"
+       "  TIMEOUT ${ROCKE_TEST_TIMEOUT_SCHEDULED})\n")
 
 # DSA lightning-indexer CPU tests (no GPU: validator and dispatch wiring; the
 # emitted IR is pinned by the corpus family lightning_indexer, checked by
@@ -986,6 +1006,7 @@ set(_ROCKE_LIBRARY_GPU_TESTS
     "test_attention_unified_2d_masked_tile_numeric.py"
     "test_attention_unified_scalar_masked_tile_numeric.py"
     "test_attention_tiled_3d_wave_page_id_load.py"
+    "test_attention_tiled_3d_scalar_reduce.py::TestScalarReduceGpu"
     "test_kda_chunkwise_gfx942_numeric.py"
     "test_kda_chunkwise_gfx950_numeric.py"
     "test_kda_gdn_gfx950_numeric.py"
