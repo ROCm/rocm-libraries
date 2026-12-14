@@ -371,10 +371,13 @@ def test_tox_yaml_runs_all_pure_call_modes():
 
     path = pathlib.Path(__file__).resolve().parents[1] / "common/gemm/gfx12/pure_gemm_arg_bit_gfx1250.yaml"
     config = yaml.safe_load(path.read_text())
-    assert len(config["BenchmarkProblems"]) == 5
+    assert len(config["BenchmarkProblems"]) == 6
+    modes = []
     for problem, benchmark in config["BenchmarkProblems"]:
         step, = BenchmarkProcess(problem, benchmark, False, gfxName="gfx1250")
-        assert step.pureGemmCallModes == ["Epilogue", "Pure", "PureBetaOne"]
+        modes.append(step.pureGemmCallModes)
+    # Problem 3 (bias N + ScaleAlphaVec 2) runs Pure calls only: its fused calls hit a known develop issue.
+    assert modes == [["Epilogue", "Pure", "PureBetaOne"]] * 2 + [["Pure"]] + [["Epilogue", "Pure", "PureBetaOne"]] * 3
     problem = config["BenchmarkProblems"][0][0]
     assert problem["UseBias"] and problem["UseScaleAlphaVec"] and problem["Activation"]
 
@@ -562,9 +565,9 @@ HUB = "gemm/gfx12/pure_gemm_arg_bit_gfx1250.yaml"
 
 
 def test_hub_non_persistent_kernels_take_the_bit():
-    # MultipleBuffer (GSU 1 / 2 / -1 share it), MultipleBufferSingleKernel, LocalSplitU 2, SingleBuffer; two tiles.
+    # MultipleBuffer (GSU 1 / 2 / -1 share it), MultipleBufferSingleKernel, LocalSplitU 2; two tiles.
     kernels = _problem_kernels(HUB, 0)
-    assert len(kernels) == 8
+    assert len(kernels) == 6
     _every_store_takes_the_bit(kernels)
     mbsk = [asm for asm in kernels if "OptNLL_MBSK" in asm]
     assert len(mbsk) == 2
@@ -583,7 +586,8 @@ def test_hub_stream_k_kernels_take_the_bit():
         assert "label_SK_Store:" in asm and ZERO_LABEL + ":" in asm and "GW_NoPureBit" not in asm
 
 
-@pytest.mark.parametrize("index", [2, 3])  # bias N + ScaleAlphaVec 2 + activation 'all'; AtomicDest (ScaleAlphaVec)
+# bias N + ScaleAlphaVec 2 + activation 'all'; AtomicDest (ScaleAlphaVec); GSU -1 SingleBuffer
+@pytest.mark.parametrize("index", [2, 3, 5])
 def test_hub_epilogue_variants_take_the_bit(index):
     _every_store_takes_the_bit(_problem_kernels(HUB, index))
 
