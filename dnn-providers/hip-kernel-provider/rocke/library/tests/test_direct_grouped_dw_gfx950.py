@@ -366,6 +366,21 @@ def test_win_dma_waits_one_state_after_the_m0_write(rid):
     assert ir.count("\\0A\\09s_nop 0\\0A\\09buffer_load_dwordx4 ") == n_m0
 
 
+@pytest.mark.parametrize("rid", ["f_dense_dma", "d_dense_dma"])
+@pytest.mark.parametrize("arch", ["gfx942", "gfx1250"])
+def test_win_dma_is_gfx950_only(rid, arch):
+    """The 16-byte LDS DMA and ds_read_b64_tr_b16 (dma / wdma) are gfx950
+    instructions: the dense form's wave64 MFMA arch gate refuses every other
+    target, and the builder refuses the spec."""
+    spec = _win_spec(next(r for r in _WIN_ROWS if r[0] == rid), "fp16")
+    assert spec.dma and spec.wdma
+    for s in (spec, replace(spec, wdma=False)):
+        ok, why = is_valid_depthwise_dgrad_win_spec(s, arch=arch)
+        assert not ok and f"mfma needs one of ('gfx950',) (got {arch})" in why
+        with pytest.raises(ValueError, match="mfma needs one of"):
+            build_direct_depthwise_dgrad_windowed(s, arch=arch)
+
+
 def test_win_kernel_names_are_unique():
     """The flags are all in the name, so no two rows share a symbol."""
     names = [
