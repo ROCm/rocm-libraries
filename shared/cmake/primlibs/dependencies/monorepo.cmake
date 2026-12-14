@@ -131,6 +131,96 @@ macro(fetch_monorepo_dep)
   endif()
 endmacro()
 
+# Locates <package> within the monorepo and stores its source directory in
+# 'dep_source_dir', adding it to the sparse checkout if missing.
+#
+# This macro is called by fetch_monorepo_dep.
+macro(resolve_dep_source_dir _package)
+  # Locating the dependency needs git, both to find the repository root and
+  # to restore a sparse checkout below.
+  find_git()
+
+  execute_process(
+    COMMAND
+    ${GIT_PATH} "rev-parse" "--show-toplevel"
+    WORKING_DIRECTORY "${_monorepo_module_dir}"
+    COMMAND_ERROR_IS_FATAL ANY
+    OUTPUT_VARIABLE monorepo_root
+  )
+  string(REGEX MATCH "^[^\r\n]*" monorepo_root "${monorepo_root}")
+  cmake_path(
+    RELATIVE_PATH CMAKE_CURRENT_SOURCE_DIR
+    BASE_DIRECTORY "${monorepo_root}/"
+    OUTPUT_VARIABLE current_relative_path
+  )
+  # Check if the current source directory is a hipccl directory.
+  set(is_currently_in_hipccl FALSE)
+  if ("${current_relative_path}" MATCHES "hipccl")
+    set(is_currently_in_hipccl TRUE)
+  endif()
+
+  # Check if the required sub project is in hipccl.
+  set(is_hipccl_subproject FALSE)
+  if(
+    ${_package} STREQUAL "rocprim" OR
+    ${_package} STREQUAL "hipcub" OR
+    ${_package} STREQUAL "rocthrust" OR
+    ${_package} STREQUAL "libhipcxx"
+  )
+    set(is_hipccl_subproject TRUE)
+  endif()
+
+  # Get the absolute path of the required subproject.
+  if (${is_hipccl_subproject})
+    # for hipCCL we can get the right hipccl{2,3} directory by
+    # Using the relative direcotry. This does not work when we
+    # are not in a hipccl sub directory.
+    if(${is_currently_in_hipccl})
+      get_filename_component(
+        dep_source_dir
+        "${CMAKE_CURRENT_SOURCE_DIR}/../${_package}"
+        ABSOLUTE
+      )
+    else()
+      message(FATAL_ERROR
+        "Cannot fetch ${_package} as a hipCCL monorepo dependency"
+        " from '${CMAKE_CURRENT_SOURCE_DIR}'. Build through hipccl's root"
+        " CMakeLists.txt, or set ${fetch_method_name} to 'PACKAGE'."
+      )
+    endif()
+  else()
+    # For non-hipCCL depedencies, we can get it from the repo
+    # root directory.
+    get_filename_component(
+      dep_source_dir
+      "${monorepo_root}/projects/${_package}"
+      ABSOLUTE
+    )
+  endif()
+
+  message(STATUS "Looking for '${_package}' in: ${dep_source_dir}")
+  if(NOT IS_DIRECTORY "${dep_source_dir}")
+    # The source directory of the dependency does not exist in the monorepo.
+    # Maybe this is a sparse checkout and we need to add it.
+
+    # Git wants a repo-relative path here. In cone mode it rejects an
+    # absolute path outright. The path is read relative to the repo root,
+    # not WORKING_DIRECTORY.
+    cmake_path(
+      RELATIVE_PATH dep_source_dir
+      BASE_DIRECTORY "${monorepo_root}/"
+      OUTPUT_VARIABLE dep_relative_dir
+    )
+
+    execute_process(
+      COMMAND
+      ${GIT_PATH} "sparse-checkout" "add" "${dep_relative_dir}"
+      WORKING_DIRECTORY "${_monorepo_module_dir}"
+      COMMAND_ERROR_IS_FATAL ANY
+    )
+  endif()
+endmacro()
+
 # The actual fetching for fetch_monorepo_dep().
 #
 # TODO: once we hit CMake >= 3.24 change macro to function. This is because
@@ -161,81 +251,7 @@ macro(fetch_monorepo_dep_impl)
       )
     endif()
   elseif(${fetch_method_name} STREQUAL "MONOREPO")
-    # This branch needs git, both to find the repository root and to restore a
-    # sparse checkout below.
-    find_git()
-
-    execute_process(
-      COMMAND
-      ${GIT_PATH} "rev-parse" "--show-toplevel"
-      WORKING_DIRECTORY "${_monorepo_module_dir}"
-      COMMAND_ERROR_IS_FATAL ANY
-      OUTPUT_VARIABLE monorepo_root
-    )
-    string(REGEX MATCH "^[^\r\n]*" monorepo_root "${monorepo_root}")
-    cmake_path(
-      RELATIVE_PATH CMAKE_CURRENT_SOURCE_DIR
-      BASE_DIRECTORY "${monorepo_root}/"
-      OUTPUT_VARIABLE current_relative_path
-    )
-    # Check if the current source directory is a hipccl directory.
-    set(is_currently_in_hipccl FALSE)
-    if ("${current_relative_path}" MATCHES "hipccl")
-      set(is_currently_in_hipccl TRUE)
-    endif()
-
-    # Check if the required sub project is in hipccl.
-    set(is_hipccl_subproject FALSE)
-    if(
-      ${arg_fetch_PACKAGE} STREQUAL "rocprim" OR
-      ${arg_fetch_PACKAGE} STREQUAL "hipcub" OR
-      ${arg_fetch_PACKAGE} STREQUAL "rocthrust" OR
-      ${arg_fetch_PACKAGE} STREQUAL "libhipcxx"
-    )
-      set(is_hipccl_subproject TRUE)
-    endif()
-
-    # Get the absolute path of the required subproject.
-    if (${is_hipccl_subproject} AND ${is_currently_in_hipccl})
-      # for hipCCL we can get the right hipccl{2,3} directory by
-      # Using the relative direcotry. This does not work when we
-      # are not in a hipccl sub directory.
-      get_filename_component(
-        dep_source_dir
-        "${CMAKE_CURRENT_SOURCE_DIR}/../${arg_fetch_PACKAGE}"
-        ABSOLUTE
-      )
-    elseif(NOT ${is_hipccl_subproject})
-      # For non-hipCCL depedencies, we can get it from the repo
-      # root directory.
-      get_filename_component(
-        dep_source_dir
-        "${monorepo_root}/projects/${arg_fetch_PACKAGE}"
-        ABSOLUTE
-      )
-    endif()
-
-    message(STATUS "Looking for '${arg_fetch_PACKAGE}' in: ${dep_source_dir}")
-    if(NOT IS_DIRECTORY "${dep_source_dir}")
-      # The source directory of the dependency does not exist in the monorepo.
-      # Maybe this is a sparse checkout and we need to add it.
-
-      # Git wants a repo-relative path here. In cone mode it rejects an
-      # absolute path outright. The path is read relative to the repo root,
-      # not WORKING_DIRECTORY.
-      cmake_path(
-        RELATIVE_PATH dep_source_dir
-        BASE_DIRECTORY "${monorepo_root}/"
-        OUTPUT_VARIABLE dep_relative_dir
-      )
-
-      execute_process(
-        COMMAND
-        ${GIT_PATH} "sparse-checkout" "add" "${dep_relative_dir}"
-        WORKING_DIRECTORY "${_monorepo_module_dir}"
-        COMMAND_ERROR_IS_FATAL ANY
-      )
-    endif()
+    resolve_dep_source_dir(${arg_fetch_PACKAGE})
 
     # TODO: remove this once all monorepo dependencies stop throwing warnings
     override_variable(ROCM_DISABLE_CHECKS ON)
