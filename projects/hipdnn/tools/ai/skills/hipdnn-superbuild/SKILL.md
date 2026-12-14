@@ -24,24 +24,10 @@ Infer options from the user request:
 
 ## Presets
 
-Read `CMakePresets.json` from the repository root if exact preset contents matter. Common hipDNN presets:
+Read `CMakePresets.json` from `<repo-root>` (`configurePresets[].cacheVariables.ROCM_LIBS_ENABLE_COMPONENTS`) to discover available presets and the exact components each preset enables.
 
-| Preset | Components |
-|--------|------------|
-| `hipdnn` | hipDNN only |
-| `hipdnn-integration-tests` | hipDNN, hipdnn-integration-tests |
-| `hipdnn-providers` *(default)* | hipDNN, miopen-provider, hipblaslt-provider, hipdnn-integration-tests (omits hip-kernel-provider and FlyDSL) |
-| `hipdnn-providers-all` | hipDNN, miopen-provider, hipblaslt-provider, hip-kernel-provider (FlyDSL/ASM SDPA/HIP MLops), hipdnn-integration-tests |
-| `miopen-provider` | hipDNN, miopen-provider, hipdnn-integration-tests |
-| `hipblaslt-provider` | hipDNN, hipblaslt-provider, hipdnn-integration-tests |
-| `hip-kernel-provider` | hipDNN, hip-kernel-provider, hipdnn-integration-tests |
-| `hipdnn-python` | hipDNN, hipdnn-python |
-| `hipdnn-samples` | hipDNN, miopen-provider, hipblaslt-provider, hipdnn-integration-tests, hipdnn-samples |
-| `hipdnn-dev-all` | hipDNN, miopen-provider, hipblaslt-provider, hip-kernel-provider, hipdnn-integration-tests, hipdnn-samples, hipdnn-python |
-| `miopen-with-provider` | miopen (in-tree), hipDNN, miopen-provider, hipdnn-integration-tests |
-| `miopen-hipdnn-dev-all` | miopen (in-tree), hipDNN, miopen-provider, hipblaslt-provider, hip-kernel-provider, hipdnn-integration-tests, hipdnn-samples, hipdnn-python |
-
-Presets containing `hipdnn-python` (`hipdnn-python`, `hipdnn-dev-all`, `miopen-hipdnn-dev-all`) require Python 3.12+ with `Development.Module` and `Development.SABIModule` dev headers. To override the Python interpreter for `hipdnn-python` presets, pass `-DPython_EXECUTABLE=<path>` (`projects/hipdnn/python/frontend_bindings/CMakeLists.txt` uses `FindPython`, not `FindPython3`; pass both `-DPython_EXECUTABLE` and `-DPython3_EXECUTABLE` when also building `hip-kernel-provider`).
+- **Default preset (`hipdnn-providers`)**: omits `hip-kernel-provider` (and therefore FlyDSL/ASM SDPA/HIP MLops). Choose a preset whose `ROCM_LIBS_ENABLE_COMPONENTS` includes `hip-kernel-provider` (such as `hipdnn-providers-all` or `hip-kernel-provider`) when building it.
+- **Presets including `hipdnn-python`**: require Python 3.12+ with `Development.Module` and `Development.SABIModule` dev headers. To override the Python interpreter, pass `-DPython_EXECUTABLE=<path>` (`projects/hipdnn/python/frontend_bindings/CMakeLists.txt` uses `FindPython`, not `FindPython3`; pass both `-DPython_EXECUTABLE` and `-DPython3_EXECUTABLE` when `ROCM_LIBS_ENABLE_COMPONENTS` also includes `hip-kernel-provider`).
 
 ## Workflow
 
@@ -68,7 +54,7 @@ on Windows the wheel venv's `_rocm_sdk_devel/bin`.
 
 5. If a clean rebuild was requested, remove the selected build directory using the active host's normal approval/safety flow.
 
-6. Derive active TheRock feature flags for the chosen `<preset>`'s components:
+6. Derive active TheRock feature flags for the chosen `<preset>`'s components (from `ROCM_LIBS_ENABLE_COMPONENTS` in `<repo-root>/CMakePresets.json`):
 
    a. Read `outputs.therock-ref.value` by key from `.github/actions/ci-env/action.yml` (`<therock-ref>`).
 
@@ -97,7 +83,7 @@ on Windows the wheel venv's `_rocm_sdk_devel/bin`.
       - Emit `-DVAR=VALUE` from `CMAKE_VARS` for each enabled flag whose `SUB_PROJECTS` intersects the preset's components, and from `GLOBAL_CMAKE_VARS` (which applies regardless of `SUB_PROJECTS`, restricted to hipDNN/provider-owned options `HIPDNN_*`, `HIPKERNELPROVIDER_*`, `HIPBLASLTPROVIDER_*`, `MIOPENPROVIDER_*` so generic variables like `BUILD_TESTING` or `ENABLE_CLANG_TIDY` are never pulled in), when `VAR` exists in the component's CMake files (`projects/hipdnn/` for `hipdnn`/`hipdnn-python`, `projects/hipdnn/samples/` for `hipdnn-samples`, `dnn-providers/integration-tests/` for `hipdnn-integration-tests`, and `dnn-providers/<provider>/` for providers, verified via grep).
       - Pass `-DHIPDNN_ENABLE_KERNEL_INGESTOR=ON` explicitly when enabled to protect warm build caches.
       - Read only `FLAGS.cmake`—do not copy `CMAKE_ARGS` plumbing from `ml-libs/CMakeLists.txt` (`-DROCM_PATH=`, `-DROCM_DIR=`, `-DHIP_DNN_BUILD_PLUGINS=OFF`, `-DHIP_DNN_GENERATE_SDK_HEADERS=OFF`, `-DROCKE_KPACK_PYTHON_DIR=...`).
-      - `MIOPEN_ENABLE_HIPDNN_WRAPPER=ON` is opt-in only for `miopen` presets (`miopen-with-provider`, `miopen-hipdnn-dev-all`).
+      - `MIOPEN_ENABLE_HIPDNN_WRAPPER=ON` is opt-in only for presets whose `ROCM_LIBS_ENABLE_COMPONENTS` includes `miopen`.
       - Optional: pass `-DHIPDNN_ENABLE_CUDNN_COMPATIBILITY=OFF` for faster non-shim local iteration (cuDNN compatibility adds tests across hipDNN presets and sample targets when `hipdnn-samples` is enabled).
 
 7. For `hip-kernel-provider` presets with `HIPDNN_ENABLE_KERNEL_INGESTOR=ON` and (`HIPKERNELPROVIDER_ENABLE_FLYDSL=ON` or `HIPKERNELPROVIDER_ENABLE_ROCKE=ON`) (`HIPDNN_ENABLE_KERNEL_INGESTOR=OFF` disables ingestor/DVC checks; both FlyDSL and rocKE `OFF` need no DVC pull), pull DVC descriptors from `<repo-root>`:
@@ -155,7 +141,7 @@ on Windows the wheel venv's `_rocm_sdk_devel/bin`.
    | `ROCM_LIBS_ENABLE_ROOT_CTEST` | env / OFF | Enables root superbuild CTest aggregation across enabled components. |
    | `ENABLE_CLANG_TIDY` | ON on Linux, OFF on Windows | Runs clang-tidy on every `clang_tidy_check()` C++ compile across hipDNN and providers. `-DENABLE_CLANG_TIDY=OFF` is fine for local iteration; run `hipdnn-tidy` on changed files before a PR. |
 
-   These `hip-kernel-provider` flags only take effect on presets that build `hip-kernel-provider`: `hipdnn-providers-all`, `hip-kernel-provider`, `hipdnn-dev-all`, and `miopen-hipdnn-dev-all` (not the default `hipdnn-providers` preset).
+   These `hip-kernel-provider` flags only take effect on presets whose `ROCM_LIBS_ENABLE_COMPONENTS` in `CMakePresets.json` includes `hip-kernel-provider` (not the default `hipdnn-providers` preset).
 
    **There is no per-producer production switch.** Producer selection is per-UKD on `kernel_source.kind`, so one source root feeds every producer and the descriptors under the root decide what gets built. With `HIPKERNELPROVIDER_ENABLE_ROCKE=ON`, rocKE is resolved once for *every* root, test roots included, so an unresolvable comgr is fatal at configure even in a hip-only build (`HIPKERNELPROVIDER_ROCKE_COMGR_LIB` names an explicit `libamd_comgr` when needed). With it OFF, no root resolves comgr or runs the rocKE producer.
 
