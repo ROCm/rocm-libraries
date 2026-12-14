@@ -3348,6 +3348,13 @@ def _build_custom_tune_factory(cfg: dict):
     if not target:
         raise ValueError("[CustomTuneFactory] JSON 'target' field is required")
     base = _tune_config_pick_base(target)
+    if base is KernelComponentFactoryGfx1151:
+        # User tiles are not restricted to the elementwise-bias pipelines.
+        base = type(
+            "KernelComponentFactoryGfx1151Tune",
+            (KernelComponentFactoryGfx115,),
+            {"arch": KernelComponentFactoryGfx1151.arch},
+        )
 
     tiles_by_dtype = _parse_tune_config_tiles(cfg.get("tiles", {}))
     dtypes_whitelist = tuple(cfg.get("dtypes", ()))
@@ -3359,7 +3366,11 @@ def _build_custom_tune_factory(cfg: dict):
     )
 
     class CustomTuneFactory(base):
-        # arch inherited from base
+        # arch inherited from base, except that a gfx115 config also covers gfx1151,
+        # which the gfx115 factory itself leaves to KernelComponentFactoryGfx1151.
+        arch = (
+            ArchTrait("gfx115") if base is KernelComponentFactoryGfx115 else base.arch
+        )
 
         @classmethod
         def supported_dtypes(cls) -> Tuple[str]:
@@ -3390,7 +3401,10 @@ def _build_custom_tune_factory(cfg: dict):
 
 def _expand_family_targets(targets: List[str]) -> List[str]:
     # The gfx115 family target also covers gfx1151, which has its own factory.
+    # A tune config replaces the factories, so there is nothing to add.
     expanded = list(targets)
+    if _load_custom_tune_config() is not None:
+        return expanded
     if "gfx115" in expanded and "gfx1151" not in expanded:
         expanded.append("gfx1151")
     return expanded
