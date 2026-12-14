@@ -106,6 +106,15 @@ _FWD_ROWS = [
         dict(tile_m=64, tile_n=64, tile_k=32, dtl=True),
         ("dtl",),
     ),
+    # Y * C = 80 is not a whole number of tile_k = 64 tiles: the K tail's A rows
+    # (y >= Y) and B columns (kg >= Y * C) lie inside their tensors and must be
+    # masked by the descriptors' validity, not by the tensor end.
+    (
+        "patch_dtl_ktail",
+        dict(_FWD_PATCH, C=40),
+        dict(chiplet_swizzle=True, dtl=True),
+        ("dtl",),
+    ),
     ("kpad16", _FWD_PLAIN, dict(lds_k_pad=16), ()),
     (
         "grouped_kpad16",
@@ -241,6 +250,13 @@ _DGRAD_ROWS = [
         dict(_DG_PATCH, K=192),
         dict(split_k=2, uniform_k_decode=False),
         ("patch", "spk2"),
+    ),
+    # K = 72: the second K tile holds one chunk of dY columns / W rows past K.
+    (
+        "patch_chip_dtl_ktail",
+        dict(_DG_PATCH, K=72),
+        _DG_CHIP_DTL,
+        ("patch", "dtl", "chip"),
     ),
     (
         "k96_peel_1x1_s2",
