@@ -19,8 +19,8 @@
 
 #include "rocke/error.hpp"
 #include "rocke/helper_rocke.helpers.attention.h"
+#include "rocke/helper_rocke.helpers.reduction.h"
 #include "rocke/ir.h"
-#include "rocke/ir_internal.h" /* rocke_i_type_is */
 
 /* ----------------------------------------------------------------- helpers */
 
@@ -163,34 +163,19 @@ int rocke_wave_reduce_stages(rocke_ir_builder_t* b, int wave_size, int lanes_per
 
 /* -------------------------------------------------- cross-lane sum reduction */
 
+/* b.fadd as a butterfly_allreduce combine. */
+static rocke_value_t*
+    rocke_attn_fadd_cb(rocke_ir_builder_t* b, rocke_value_t* own, rocke_value_t* remote, void* user)
+{
+    (void)user;
+    return rocke_b_fadd(b, own, remote);
+}
+
 rocke_value_t* rocke_warp_xor_reduce_sum(rocke_ir_builder_t* b, rocke_value_t* v, int stages)
 {
-    /* cur = v
-     * for k in range(stages):
-     *     mask = 1 << k
-     *     if mask <= 8 and cur.type in (f32, i32):  # inside the 16-lane DPP row
-     *         # 1, 2 -> quad_perm; 4, 8 -> dpp 7, 15 (row_half_mirror / row_mirror)
-     *         remote = b.warp_shuffle_xor_dpp(cur, mask if mask <= 2 else 2 * mask - 1)
-     *     else:
-     *         remote = b.warp_shuffle_xor(cur, mask)      # ds_swizzle
-     *     cur = b.fadd(cur, remote)
-     * return cur
-     * The stages ascend, so each quad (half-row) already holds one sum and the
-     * i ^ 7 (i ^ 15) partner adds the same value as i ^ 4 (i ^ 8).
-     * Mirrors helpers/attention.py::warp_xor_reduce_sum (same f32/i32 guard). */
-    rocke_value_t* cur = v;
-    int k;
-    for(k = 0; k < stages; ++k)
-    {
-        int mask = 1 << k;
-        rocke_value_t* remote;
-        if(mask <= 8 && (rocke_i_type_is(cur->type, "f32") || rocke_i_type_is(cur->type, "i32")))
-            remote = rocke_b_warp_shuffle_xor_dpp(b, cur, mask <= 2 ? mask : 2 * mask - 1);
-        else
-            remote = rocke_b_warp_shuffle_xor(b, cur, mask);
-        cur = rocke_b_fadd(b, cur, remote);
-    }
-    return cur;
+    /* butterfly_allreduce(b, v, b.fadd, stages=stages).
+     * Mirrors helpers/attention.py::warp_xor_reduce_sum. */
+    return rocke_butterfly_allreduce(b, v, rocke_attn_fadd_cb, NULL, stages);
 }
 
 /* ------------------------------------------------------ fp8 in-register dequant */
@@ -272,4 +257,44 @@ rocke_value_t* rocke_dequant_fp8x8_to_dtype(rocke_ir_builder_t* b,
 
     /* return b.vec_pack(deq, dtype) */
     return rocke_b_vec_pack(b, deq, 8, dtype);
+}
+
+// pv32_v_load_paired: two transpose reads provide one 32x32x16 PV A operand.
+rocke_value_t* rocke_pv32_v_load_paired(rocke_ir_builder_t* b,
+                                        rocke_value_t* V_lds,
+                                        rocke_value_t* v_buf,
+                                        int n,
+                                        int k,
+                                        rocke_value_t* lane_half32,
+                                        rocke_value_t* lane_col32,
+                                        const rocke_type_t* dtype)
+{
+    /* col_group16 = (lane_col32 / 16) * 16. Python emits the div (with its const
+     * 16) BEFORE the mul's const 16; bind the div first. */
+    rocke_value_t* col_div16 = rocke_b_div(b, lane_col32, rocke_b_const_i32(b, 16));
+    rocke_value_t* col_group16 = rocke_b_mul(b, col_div16, rocke_b_const_i32(b, 16));
+    /* tr_col32 = col_group16 + (lane_col32 % 4) * 4. Bind the mod first. */
+    rocke_value_t* tr_col_mod = rocke_b_mod(b, lane_col32, rocke_b_const_i32(b, 4));
+    rocke_value_t* tr_col_rhs = rocke_b_mul(b, tr_col_mod, rocke_b_const_i32(b, 4));
+    rocke_value_t* tr_col32 = rocke_b_add(b, col_group16, tr_col_rhs);
+    /* tr_row_base32 = (k*16 + lane_half32*4) + ((lane_col32 / 4) % 4). Python
+     * evaluates the inner add (const(k*16), mul(lane_half32,4)) BEFORE the mod. */
+    rocke_value_t* tr_row_k = rocke_b_const_i32(b, (int64_t)(k * 16));
+    rocke_value_t* tr_row_inner
+        = rocke_b_add(b, tr_row_k, rocke_b_mul(b, lane_half32, rocke_b_const_i32(b, 4)));
+    rocke_value_t* tr_row_div4 = rocke_b_div(b, lane_col32, rocke_b_const_i32(b, 4));
+    rocke_value_t* tr_row_mod = rocke_b_mod(b, tr_row_div4, rocke_b_const_i32(b, 4));
+    rocke_value_t* tr_row_base32 = rocke_b_add(b, tr_row_inner, tr_row_mod);
+
+    /* Python computes col = add(const(n*32), tr_col32) INLINE inside EACH
+     * ds_read call (helpers/attention.py 844-846, 851-853), so it is emitted
+     * TWICE -- once per read. Mirror that (do NOT hoist) for value numbering. */
+    rocke_value_t* col0 = rocke_b_add(b, rocke_b_const_i32(b, (int64_t)(n * 32)), tr_col32);
+    rocke_value_t* idx0[3] = {v_buf, tr_row_base32, col0};
+    rocke_value_t* A_r0 = rocke_b_ds_read_tr16_b64(b, V_lds, idx0, 3, dtype);
+    rocke_value_t* row1 = rocke_b_add(b, tr_row_base32, rocke_b_const_i32(b, 8));
+    rocke_value_t* col1 = rocke_b_add(b, rocke_b_const_i32(b, (int64_t)(n * 32)), tr_col32);
+    rocke_value_t* idx1[3] = {v_buf, row1, col1};
+    rocke_value_t* A_r1 = rocke_b_ds_read_tr16_b64(b, V_lds, idx1, 3, dtype);
+    return rocke_b_vec_concat(b, A_r0, A_r1);
 }

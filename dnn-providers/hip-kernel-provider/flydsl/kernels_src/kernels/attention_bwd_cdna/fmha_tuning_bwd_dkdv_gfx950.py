@@ -1064,7 +1064,7 @@ def check_launch_limits(
     - **Slab bytes.** Each `(batch, head)` slab is bounded at `rows * stride_seq` elements (its suppression sentinel; the descriptor itself ends at
       `(rows - 1) * stride_seq + ceil8(D)`, below it), and `gqa_pack` extends the Q and dO slabs by `group - 1` head steps. Reaching
       `SLAB_BYTES_LIMIT` bytes wraps the offsets, and a "suppressed" padded-row or padded-column store lands in bounds and overwrites real data.
-    - **Bias.** The slab is `(seqlen_q - 1) * stride_seq_q + seqlen_k` elements (plus the group extension under `gqa_pack`), bounded the same way.
+    - **Bias.** Non-`gqa_pack` kernels rebase per Q tile (`block_q` rows when `seqlen_q > 1`, else 1), so the tile span is `(tile_rows - 1) * stride_seq_q + seqlen_k` elements; `gqa_pack` keeps the full slab plus `group - 1` head steps.
     - **`gqa_pack`.** `pack_split` is exact for every packed row, pad to the tile count included, only while `Sq * (Sq * group + 2 * block_q) < 2^31`.
     """
     extra_heads = group - 1 if gqa_pack else 0
@@ -1089,13 +1089,16 @@ def check_launch_limits(
             )
     if bias is not None:
         stride_head, stride_seq = bias
-        elems = max(seqlen_q - 1, 0) * stride_seq + seqlen_k + extra_heads * stride_head
+        tile_rows = (block_q if seqlen_q > 1 else 1) if not gqa_pack else seqlen_q
+        elems = (
+            max(tile_rows - 1, 0) * stride_seq + seqlen_k + extra_heads * stride_head
+        )
         if (
             elems * (elem_bytes if bias_elem_bytes is None else bias_elem_bytes)
             >= SLAB_BYTES_LIMIT
         ):
             raise ValueError(
-                f"the bias slab of {seqlen_q} rows at stride {stride_seq} by {seqlen_k} columns is {elems * (elem_bytes if bias_elem_bytes is None else bias_elem_bytes)} B, at or over "
+                f"the bias tile of {tile_rows} rows at stride {stride_seq} by {seqlen_k} columns is {elems * (elem_bytes if bias_elem_bytes is None else bias_elem_bytes)} B, at or over "
                 f"the kernel's 32-bit limit of {SLAB_BYTES_LIMIT} B"
             )
     if gqa_pack and seqlen_q * (seqlen_q * group + 2 * block_q) >= PACK_SPLIT_LIMIT:

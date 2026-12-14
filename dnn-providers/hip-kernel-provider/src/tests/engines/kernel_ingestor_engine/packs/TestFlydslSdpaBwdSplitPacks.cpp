@@ -29,8 +29,8 @@
 #include <hipdnn_plugin_sdk/PluginVersionConstants.hpp>
 #include <hipdnn_plugin_sdk/ingestor/Descriptors.hpp>
 
-#include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdNoSerialization.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdSchemaGate.hpp"
+#include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdSerialization.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaBwdVerdictTable.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaObjectTestSupport.hpp"
 #include "engines/kernel_ingestor_engine/packs/IngestorPackTestSupport.hpp"
@@ -45,17 +45,17 @@
  * (HIPDNN_TEST_EXPECTED_ARCH) and which selects the inventory below; the descriptors never
  * choose their own expectation.
  *
- * - gfx950: 86 prep (34 bf16, 34 f16, 18 fp32), 1313 dkdv (547, 484, 282) and 962 dq (369,
- *   368, 225) rows over tiles 32..512 in the rt and bk dQ forms, prep with sink twins (a pack
- *   of their own: the twin and the dSink reduce kernel as two launches). The 301
+ * - gfx950: 86 prep (34 bf16, 34 f16, 18 fp32), 1313 dkdv (547, 484, 282) and 954 dq (369,
+ *   368, 217) rows over tiles 32..512 in the rt and bk dQ forms, prep with sink twins (a pack
+ *   of their own: the twin and the dSink reduce kernel as two launches). The 297
  *   dq rows that serve a dB-storing bias name the dBias reduce kernel by symbol, a second
  *   entry point of the same code object: the fp32 one for an fp32 query or an f32 bias. Every
  *   dq row is a multi-launch pack: its `sources` hold the dQ kernel, the dBias reduce kernel
  *   on a dB-storing row (an entry naming the row's own object and the reduce symbol) and the
  *   tail-zero kernel, one of three tail-zero objects shared by dtype.
- * - gfx11-generic (every gfx11 member's shard): 33 prep, 222 dkdv (78, 78, 66) and 230 dq (82,
- *   82, 66) rows (11 rungs 16..256 times three dtypes, bk form only, no sink, plus the V-head
- *   and f32-bias rows). The 74 dq rows that serve a dB-storing bias carry `sources` of the dQ
+ * - gfx11-generic (every gfx11 member's shard): 33 prep, 234 dkdv (84, 84, 66) and 242 dq (88,
+ *   88, 66) rows (11 rungs 16..256 times three dtypes, bk form only, no sink, plus the V-head
+ *   and f32-bias rows). The 78 dq rows that serve a dB-storing bias carry `sources` of the dQ
  *   kernel, the dBias reduce kernel and the tail-zero kernel as code objects, the reduce one of
  *   three companions shared by dtype; the other dq rows (including the f32-bias rows built
  *   without the dBias store) carry the dQ and tail-zero kernels, the latter one of three
@@ -183,14 +183,14 @@ struct SplitContent
 };
 
 const SplitContent GFX950_CONTENT{
-    {{{"prep", 86, 34, 34, 18}, {"dkdv", 1313, 547, 484, 282}, {"dq", 962, 369, 368, 225}}},
+    {{{"prep", 86, 34, 34, 18}, {"dkdv", 1313, 547, 484, 282}, {"dq", 954, 369, 368, 217}}},
     {{32, 64, 96, 128, 160, 192, 224, 256, 384, 512}, false, false},
     {{32, 64, 96, 128, 160, 192, 224, 256, 384, 512}, false, false},
     {"rt", "bk"},
     32,
     {-1, 1},
     {-1, 1},
-    301,
+    297,
     "fmha_bwd_dbias_reduce_gfx950_kernel_1",
     "fmha_bwd_dbias_reduce_f32_gfx950_kernel_1",
     "fmha_bwd_dbias_reduce_f32_gfx950_kernel_1",
@@ -203,14 +203,14 @@ const SplitContent GFX950_CONTENT{
     "fmha_bwd_tailzero_gfx950_kernel_0"};
 
 const SplitContent GFX11_CONTENT{
-    {{{"prep", 33, 11, 11, 11}, {"dkdv", 222, 78, 78, 66}, {"dq", 230, 82, 82, 66}}},
+    {{{"prep", 33, 11, 11, 11}, {"dkdv", 234, 84, 84, 66}, {"dq", 242, 88, 88, 66}}},
     {{16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256}, true, true},
     {{16, 32, 48, 64, 80, 96, 128, 160, 192, 224, 256}, true, true},
     {"bk"},
     0,
     {0},
     {0},
-    74,
+    78,
     "fmha_bwd_dbias_reduce_gfx11_kernel_0",
     "fmha_bwd_dbias_reduce_f32_gfx11_kernel_0",
     "fmha_bwd_dbias_reduce_f32_gfx11_kernel_0",
@@ -1903,11 +1903,11 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, ServesStampedRaggedGraphsAndDeclinesTheField
     EXPECT_FALSE(invisible.has_value()) << invisible.value_or("");
 }
 
-// Pins that neither engine advertises or performs plan saving. Remove or invert when RFC 0021
-// slot-program saving lands (split) or the merged dispatch handler implements save/restore.
-TEST_F(TestFlydslSdpaBwdSplitPacks, RefusesPlanSerialization)
+// The engine computes the plan serialization note: every handler of every slot's packs saves
+// and restores every launch.
+TEST_F(TestFlydslSdpaBwdSplitPacks, ReportsThePlanSerializationNote)
 {
-    expectEngineRefusesPlanSerialization(loadedSet(ENGINE_NAME));
+    expectEngineReportsPlanSerialization(loadedSet(ENGINE_NAME));
 }
 
 // The engine's UED authors `numerical_notes: []`, the claim that no note applies: the engine is
@@ -1919,6 +1919,75 @@ TEST_F(TestFlydslSdpaBwdSplitPacks, DeclaresItsNumericalNotes)
 
     ASSERT_TRUE(set.engine.numericalNotes.has_value());
     EXPECT_TRUE(set.engine.numericalNotes->empty());
+}
+
+TEST_F(TestFlydslSdpaBwdSplitPacks, ServesFloatUnequalHeadDimsOnPaddedRows)
+{
+    if(arch() != "gfx942" && arch() != "gfx950")
+    {
+        return;
+    }
+    const auto installed = installedKernels(loadedSet(ENGINE_NAME));
+    DeviceProperties properties;
+    properties.gcnArchName = arch();
+    properties.warpSize = 64;
+
+    struct Case
+    {
+        int64_t qk;
+        int64_t v;
+        int64_t expectedTile;
+    };
+    for(const auto& c : {Case{64, 32, 64}, Case{64, 96, 96}, Case{32, 24, 32}})
+    {
+        SCOPED_TRACE(std::to_string(c.qk) + "/" + std::to_string(c.v));
+        SdpaBwdSpec dense;
+        dense.dtype = DataType::FLOAT;
+        dense.batch = 2;
+        dense.heads = 4;
+        dense.kvHeads = 4;
+        dense.seqQ = 64;
+        dense.seqKv = 64;
+        dense.headDimQk = c.qk;
+        dense.headDimV = c.v;
+
+        const SdpaBwdSpec ragged = raggedOf(dense);
+
+        for(const auto& spec : {dense, ragged})
+        {
+            const GraphFixture fixture(buildSdpaBwdGraph(spec), properties);
+            const auto context = fixture.context();
+            for(const size_t slotIndex : {size_t{0}, size_t{1}, size_t{2}})
+            {
+                const auto bound = matchesGraph(splitSymbols(SLOT_ORDER[slotIndex]), context);
+                ASSERT_TRUE(bound.has_value()) << slotName(SLOT_ORDER[slotIndex]);
+                bool matchedPadded = false;
+                bool matchedAny = false;
+                for(const auto& kernel : installed[slotIndex])
+                {
+                    if(!matchesKernel(splitSymbols(SLOT_ORDER[slotIndex]), context, kernel, *bound))
+                    {
+                        continue;
+                    }
+                    matchedAny = true;
+                    const auto* dtype = tryGetMetadataField<std::string>(kernel.metadata, "dtype");
+                    const auto* tile = tryGetMetadataField<int64_t>(kernel.metadata, "head_dim");
+                    const auto* padded = tryGetMetadataField<int64_t>(kernel.metadata, "padded");
+                    if(dtype != nullptr && *dtype == "fp32" && tile != nullptr && padded != nullptr
+                       && *padded == 1 && *tile == c.expectedTile)
+                    {
+                        matchedPadded = true;
+                    }
+                }
+                EXPECT_TRUE(matchedAny) << slotName(SLOT_ORDER[slotIndex]);
+                if(slotIndex > 0)
+                {
+                    EXPECT_TRUE(matchedPadded)
+                        << slotName(SLOT_ORDER[slotIndex]) << " tile " << c.expectedTile;
+                }
+            }
+        }
+    }
 }
 
 } // namespace

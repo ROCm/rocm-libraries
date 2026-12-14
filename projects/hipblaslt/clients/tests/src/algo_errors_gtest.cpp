@@ -346,6 +346,184 @@ namespace
         EXPECT_EQ(algosFor(past, kSize, kSize, past), 0);
     }
 
+    // The kernels would read a negative M, N, K or leading dimension as a huge unsigned value,
+    // so problem creation refuses one (ROCM-34592). None of these calls launches a kernel.
+    TEST_F(AlgoErrors, smoke_SetProblemRefusesNegativeSizes)
+    {
+        struct Sizes
+        {
+            const char*     name;
+            hipblasStatus_t expected;
+            int64_t         m, n, k, lda, ldb, ldc, ldd;
+        };
+        constexpr int64_t s       = kSize;
+        constexpr auto    ok      = HIPBLAS_STATUS_SUCCESS;
+        constexpr auto    refused = HIPBLAS_STATUS_INVALID_VALUE;
+        const Sizes       cases[] = {{"control", ok, s, s, s, s, s, s, s},
+                                     {"negative M", refused, -s, s, s, s, s, s, s},
+                                     {"negative N", refused, s, -s, s, s, s, s, s},
+                                     {"negative K", refused, s, s, -64, s, s, s, s},
+                                     {"negative M and K", refused, -s, s, -64, s, s, s, s},
+                                     {"negative lda", refused, s, s, s, -1, s, s, s},
+                                     {"negative ldb", refused, s, s, s, s, -1, s, s},
+                                     {"negative ldc", refused, s, s, s, s, s, -1, s},
+                                     {"negative ldd", refused, s, s, s, s, s, s, -1}};
+        const int64_t     stride  = s * s;
+        for(const Sizes& sizes : cases)
+        {
+            hipblaslt_ext::Gemm            gemm(handle,
+                                     HIPBLAS_OP_N,
+                                     HIPBLAS_OP_N,
+                                     kType,
+                                     kType,
+                                     kType,
+                                     kType,
+                                     HIPBLAS_COMPUTE_32F);
+            hipblaslt_ext::GemmProblemType type = gemm.getProblemTypes();
+            hipblaslt_ext::GemmEpilogue    epilogue;
+            hipblaslt_ext::GemmInputs      in = inputs();
+            EXPECT_EQ(gemm.setProblem(sizes.m,
+                                      sizes.n,
+                                      sizes.k,
+                                      1,
+                                      sizes.lda,
+                                      sizes.ldb,
+                                      sizes.ldc,
+                                      sizes.ldd,
+                                      stride,
+                                      stride,
+                                      stride,
+                                      stride,
+                                      epilogue,
+                                      in,
+                                      type),
+                      sizes.expected)
+                << "Gemm, " << sizes.name;
+
+            // The bad values go in the second of two problems.
+            hipblaslt_ext::GroupedGemm     grouped(handle,
+                                               HIPBLAS_OP_N,
+                                               HIPBLAS_OP_N,
+                                               kType,
+                                               kType,
+                                               kType,
+                                               kType,
+                                               HIPBLAS_COMPUTE_32F);
+            hipblaslt_ext::GemmProblemType groupedType = grouped.getProblemTypes()[0];
+            std::vector<int64_t>           m{s, sizes.m}, n{s, sizes.n}, k{s, sizes.k}, batch(2, 1);
+            std::vector<int64_t>           lda{s, sizes.lda}, ldb{s, sizes.ldb};
+            std::vector<int64_t>           ldc{s, sizes.ldc}, ldd{s, sizes.ldd}, strides(2, stride);
+            std::vector<hipblaslt_ext::GemmEpilogue> epilogues(2);
+            std::vector<hipblaslt_ext::GemmInputs>   ins(2, inputs());
+            EXPECT_EQ(grouped.setProblem(m,
+                                         n,
+                                         k,
+                                         batch,
+                                         lda,
+                                         ldb,
+                                         ldc,
+                                         ldd,
+                                         strides,
+                                         strides,
+                                         strides,
+                                         strides,
+                                         epilogues,
+                                         ins,
+                                         groupedType),
+                      sizes.expected)
+                << "GroupedGemm, " << sizes.name;
+        }
+
+        // A layout carries M and N unsigned, but its leading dimension is signed. The
+        // heuristic reports no algorithms for it, as it does for sizes past 32 bits.
+        hipblasLtMatmulHeuristicResult_t result{};
+        int                              returned = 0;
+        ASSERT_EQ(hipblasLtMatmulAlgoGetHeuristic(
+                      handle, desc, layout, layout, layout, layout, pref, 1, &result, &returned),
+                  HIPBLAS_STATUS_SUCCESS);
+        EXPECT_GT(returned, 0) << "control";
+        hipblasLtMatrixLayout_t negative = nullptr;
+        ASSERT_EQ(hipblasLtMatrixLayoutCreate(&negative, kType, kSize, kSize, -1),
+                  HIPBLAS_STATUS_SUCCESS);
+        const LayoutPtr negativeOwner(negative, &hipblasLtMatrixLayoutDestroy);
+        for(int index = 0; index < 4; index++)
+        {
+            hipblasLtMatrixLayout_t mats[4] = {layout, layout, layout, layout};
+            mats[index]                     = negative;
+            hipblaslt_ext::Gemm gemm(handle,
+                                     HIPBLAS_OP_N,
+                                     HIPBLAS_OP_N,
+                                     kType,
+                                     kType,
+                                     kType,
+                                     kType,
+                                     HIPBLAS_COMPUTE_32F);
+            EXPECT_EQ(gemm.setProblem(
+                          desc, &alpha, a, mats[0], b, mats[1], &beta, c, mats[2], d, mats[3]),
+                      HIPBLAS_STATUS_INVALID_VALUE)
+                << "layout with a negative ld as " << "ABCD"[index];
+
+            returned = -1;
+            EXPECT_EQ(
+                hipblasLtMatmulAlgoGetHeuristic(
+                    handle, desc, mats[0], mats[1], mats[2], mats[3], pref, 1, &result, &returned),
+                HIPBLAS_STATUS_SUCCESS)
+                << "heuristic, negative ld as " << "ABCD"[index];
+            EXPECT_EQ(returned, 0) << "heuristic, negative ld as " << "ABCD"[index];
+        }
+    }
+
+    // An empty problem (M = 0) returns before a kernel is chosen, so hipblasLtMatmul refuses
+    // a negative leading dimension without a launch, which shows the check comes first
+    // (ROCM-34592).
+    TEST_F(AlgoErrors, smoke_EmptyMatmulRefusesNegativeLeadingDimension)
+    {
+        // With both operations N, A is M x K, B is K x N, and C and D are M x N.
+        auto make = [](uint64_t rows, uint64_t cols, int64_t ld) {
+            hipblasLtMatrixLayout_t l = nullptr;
+            EXPECT_EQ(hipblasLtMatrixLayoutCreate(&l, kType, rows, cols, ld),
+                      HIPBLAS_STATUS_SUCCESS);
+            return LayoutPtr(l, &hipblasLtMatrixLayoutDestroy);
+        };
+        const LayoutPtr la = make(0, kSize, 1), lb = make(kSize, kSize, kSize);
+        const LayoutPtr lcd  = make(0, kSize, 1);
+        const LayoutPtr negA = make(0, kSize, -1), negB = make(kSize, kSize, -1);
+        const LayoutPtr negCD = make(0, kSize, -1);
+
+        struct Case
+        {
+            const char*             name;
+            hipblasStatus_t         expected;
+            hipblasLtMatrixLayout_t a, b, c, d;
+        };
+        constexpr auto refused = HIPBLAS_STATUS_INVALID_VALUE;
+        const Case     cases[]
+            = {{"control", HIPBLAS_STATUS_SUCCESS, la.get(), lb.get(), lcd.get(), lcd.get()},
+               {"A ld -1", refused, negA.get(), lb.get(), lcd.get(), lcd.get()},
+               {"B ld -1", refused, la.get(), negB.get(), lcd.get(), lcd.get()},
+               {"C ld -1", refused, la.get(), lb.get(), negCD.get(), lcd.get()},
+               {"D ld -1", refused, la.get(), lb.get(), lcd.get(), negCD.get()}};
+        for(const Case& call : cases)
+            EXPECT_EQ(hipblasLtMatmul(handle,
+                                      desc,
+                                      &alpha,
+                                      a,
+                                      call.a,
+                                      b,
+                                      call.b,
+                                      &beta,
+                                      c,
+                                      call.c,
+                                      d,
+                                      call.d,
+                                      nullptr,
+                                      nullptr,
+                                      0,
+                                      nullptr),
+                      call.expected)
+                << "M = 0, " << call.name;
+    }
+
     // Before the fix the search ran on these anyway: minutes on gfx942, SIGFPE on gfx950.
     TEST_F(AlgoErrors, smoke_HeuristicReportsNoAlgosForEmptyOrInvalidProblems)
     {
@@ -399,6 +577,31 @@ namespace
             },
             ::testing::ExitedWithCode(0),
             "");
+    }
+
+    TEST_F(AlgoErrors, smoke_IsSolutionSupportedChecksIndexZero)
+    {
+        hipblasLtMatmulHeuristicResult_t result    = {};
+        size_t                           workspace = 0;
+        int                              count     = 0;
+        const hipblasStatus_t            status    = hipblaslt_ext::isSolutionSupported(&result,
+                                                                          handle,
+                                                                          desc,
+                                                                          &alpha,
+                                                                          layout,
+                                                                          layout,
+                                                                          &beta,
+                                                                          layout,
+                                                                          layout,
+                                                                          &workspace,
+                                                                          &count);
+        EXPECT_EQ(count, status == HIPBLAS_STATUS_SUCCESS ? 1 : 0);
+
+        hipblasLtMatmulAlgo_t algo          = {};
+        size_t                algoWorkspace = 0;
+        const hipblasStatus_t direct        = hipblaslt_ext::matmulIsAlgoSupported(
+            handle, desc, &alpha, layout, layout, &beta, layout, layout, algo, algoWorkspace);
+        EXPECT_EQ(status == HIPBLAS_STATUS_SUCCESS, direct == HIPBLAS_STATUS_SUCCESS);
     }
 
 #ifdef HIPBLASLT_USE_ROCROLLER
@@ -491,7 +694,7 @@ namespace
 
     // rocRoller's Stream-K kernels split K across workgroups, so an algo naming one is
     // refused once uniform summation order is on, even when it was chosen with it off.
-    TEST_F(AlgoErrors, smoke_RocRollerStreamKAlgoIsRefusedUnderUniformSummationOrder)
+    TEST_F(AlgoErrors, pre_checkin_RocRollerStreamKAlgoIsRefusedUnderUniformSummationOrder)
     {
         int             device = 0;
         hipDeviceProp_t props{};
@@ -591,7 +794,7 @@ namespace
 
     // Under uniform summation order, a tile rocRoller would run as Stream-K is kept with
     // Stream-K off, so the problem still gets kernels.
-    TEST_F(AlgoErrors, smoke_RocRollerKeepsStreamKTilesWithoutStreamKUnderUniformSummationOrder)
+    TEST_F(AlgoErrors, pre_checkin_RocRollerKeepsStreamKTilesWithoutStreamKUnderUniformSummationOrder)
     {
         int             device = 0;
         hipDeviceProp_t props{};
@@ -1645,4 +1848,106 @@ namespace
         if(rejected == 0)
             GTEST_SKIP() << "no solution in the loaded library requires a fixed workspace";
     }
+
+#ifndef HIPBLASLT_USE_ROCROLLER
+    // The rocRoller-off walk lives in tensile_host.cpp. Host-unit tests compile
+    // the header only, so they never mark those lines. This calls the public
+    // heuristic, which is what the coverage build executes.
+    TEST(RocRollerOffSelection, smoke_BlockScaledHeuristicEntersCheckedInWalk)
+    {
+        int device = 0;
+        if(hipGetDevice(&device) != hipSuccess)
+            GTEST_SKIP() << "no HIP device";
+        hipDeviceProp_t props{};
+        ASSERT_EQ(hipGetDeviceProperties(&props, device), hipSuccess);
+
+        hipblasLtHandle_t handle = nullptr;
+        ASSERT_EQ(hipblasLtCreate(&handle), HIPBLAS_STATUS_SUCCESS);
+        const std::unique_ptr<void, decltype(&hipblasLtDestroy)> handleOwner(handle,
+                                                                             &hipblasLtDestroy);
+
+        const hipblasOperation_t opA  = HIPBLAS_OP_T;
+        const hipblasOperation_t opB  = HIPBLAS_OP_N;
+        const uint32_t           mode = HIPBLASLT_MATMUL_MATRIX_SCALE_VEC32_UE8M0;
+        hipblasLtMatmulDesc_t    desc = nullptr;
+        ASSERT_EQ(hipblasLtMatmulDescCreate(&desc, HIPBLAS_COMPUTE_32F, HIP_R_32F),
+                  HIPBLAS_STATUS_SUCCESS);
+        const std::unique_ptr<hipblasLtMatmulDescOpaque_t, decltype(&hipblasLtMatmulDescDestroy)>
+            descOwner(desc, &hipblasLtMatmulDescDestroy);
+        ASSERT_EQ(hipblasLtMatmulDescSetAttribute(
+                      desc, HIPBLASLT_MATMUL_DESC_TRANSA, &opA, sizeof(opA)),
+                  HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtMatmulDescSetAttribute(
+                      desc, HIPBLASLT_MATMUL_DESC_TRANSB, &opB, sizeof(opB)),
+                  HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtMatmulDescSetAttribute(
+                      desc, HIPBLASLT_MATMUL_DESC_A_SCALE_MODE, &mode, sizeof(mode)),
+                  HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtMatmulDescSetAttribute(
+                      desc, HIPBLASLT_MATMUL_DESC_B_SCALE_MODE, &mode, sizeof(mode)),
+                  HIPBLAS_STATUS_SUCCESS);
+
+        constexpr int64_t       m = 128, n = 128, k = 128;
+        hipblasLtMatrixLayout_t la = nullptr, lb = nullptr, lcd = nullptr;
+        ASSERT_EQ(hipblasLtMatrixLayoutCreate(&la, HIP_R_8F_E4M3, k, m, k), HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtMatrixLayoutCreate(&lb, HIP_R_8F_E4M3, k, n, k), HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(hipblasLtMatrixLayoutCreate(&lcd, HIP_R_16F, m, n, m), HIPBLAS_STATUS_SUCCESS);
+        const std::unique_ptr<hipblasLtMatrixLayoutOpaque_t, decltype(&hipblasLtMatrixLayoutDestroy)>
+            ownA(la, &hipblasLtMatrixLayoutDestroy);
+        const std::unique_ptr<hipblasLtMatrixLayoutOpaque_t, decltype(&hipblasLtMatrixLayoutDestroy)>
+            ownB(lb, &hipblasLtMatrixLayoutDestroy);
+        const std::unique_ptr<hipblasLtMatrixLayoutOpaque_t, decltype(&hipblasLtMatrixLayoutDestroy)>
+            ownCD(lcd, &hipblasLtMatrixLayoutDestroy);
+
+        hipblasLtMatmulPreference_t pref = nullptr;
+        ASSERT_EQ(hipblasLtMatmulPreferenceCreate(&pref), HIPBLAS_STATUS_SUCCESS);
+        const std::unique_ptr<hipblasLtMatmulPreferenceOpaque_t,
+                              decltype(&hipblasLtMatmulPreferenceDestroy)>
+            prefOwner(pref, &hipblasLtMatmulPreferenceDestroy);
+        constexpr size_t workspace = size_t(32) << 20;
+        ASSERT_EQ(hipblasLtMatmulPreferenceSetAttribute(pref,
+                                                        HIPBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES,
+                                                        &workspace,
+                                                        sizeof(workspace)),
+                  HIPBLAS_STATUS_SUCCESS);
+
+        const float                      alpha = 1.f, beta = 0.f;
+        hipblasLtMatmulHeuristicResult_t result{};
+        int                              count = 0;
+        // Bias is declined before the architecture gate, on every device.
+        void* bias = nullptr;
+        ASSERT_EQ(hipMalloc(&bias, sizeof(float) * static_cast<size_t>(m)), hipSuccess);
+        const std::unique_ptr<void, decltype(&hipFree)> biasOwner(bias, &hipFree);
+        ASSERT_EQ(hipblasLtMatmulDescSetAttribute(
+                      desc, HIPBLASLT_MATMUL_DESC_BIAS_POINTER, &bias, sizeof(bias)),
+                  HIPBLAS_STATUS_SUCCESS);
+        // Rank rejects bias before the architecture gate, so a routed problem
+        // comes back invalid. The Windows library stubs the ranker, gfx1250
+        // forces rocRoller off, and HIPBLASLT_USE_ROCROLLER other than 1 does
+        // the same: the ranker is not called, and the heuristic reports no
+        // algorithm.
+        const hipblasStatus_t biasStatus = hipblasLtMatmulAlgoGetHeuristic(
+            handle, desc, la, lb, lcd, lcd, pref, 1, &result, &count);
+        const char*       rocRollerEnv = std::getenv("HIPBLASLT_USE_ROCROLLER");
+        const std::string arch(props.gcnArchName);
+#ifdef _WIN32
+        const bool routed = false;
+#else
+        const bool routed = arch.find("gfx1250") == std::string::npos
+                            && !(rocRollerEnv != nullptr && rocRollerEnv[0] != '1');
+#endif
+        EXPECT_EQ(biasStatus,
+                  routed ? HIPBLAS_STATUS_INVALID_VALUE : HIPBLAS_STATUS_SUCCESS);
+
+        void* noBias = nullptr;
+        ASSERT_EQ(hipblasLtMatmulDescSetAttribute(
+                      desc, HIPBLASLT_MATMUL_DESC_BIAS_POINTER, &noBias, sizeof(noBias)),
+                  HIPBLAS_STATUS_SUCCESS);
+        // On gfx950 this walks the checked-in kernels. Elsewhere it returns
+        // before that walk, because block-scaled rocRoller kernels are gfx950.
+        EXPECT_EQ(hipblasLtMatmulAlgoGetHeuristic(
+                      handle, desc, la, lb, lcd, lcd, pref, 1, &result, &count),
+                  HIPBLAS_STATUS_SUCCESS);
+    }
+#endif
 } // namespace

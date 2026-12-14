@@ -13,6 +13,7 @@ GlobalParameters:
   EnqueuesPerSync: 3
   RotatingBufferSize: 1024
   ValidateAfterEnqueues: True
+  A2AStagingKeep: True
   DataInitTypeAlpha: 1
   DataInitTypeBeta: 2
   Device: 0
@@ -39,7 +40,8 @@ BenchmarkProblems:
         - KernelLanguage: ["Assembly"]
       ForkParameters:
         - MatrixInstruction:
-          - [16, 16, 32, 1,  1, 8, 8,  2, 2]   # MT 256x256
+          - [16, 16, 32, 1,  1, 4, 8,  2, 2]   # MT 128x256
+          - [16, 16, 32, 1,  1, 8, 8,  2, 2]   # MT 256x256, custom main-loop schedule
         - DepthU: [64]
         - PrefetchGlobalRead: [2]
         - PrefetchLocalRead: [1]
@@ -79,7 +81,7 @@ BenchmarkProblems:
         - KernelLanguage: ["Assembly"]
       ForkParameters:
         - MatrixInstruction:
-          - [16, 16, 32, 1,  1, 4, 4,  2, 2]   # MT 128x128
+          - [16, 16, 32, 1,  1, 8, 4,  2, 2]   # MT 256x128
         - DepthU: [64]
         - PrefetchGlobalRead: [0, 1, 2]
         - PrefetchLocalRead: [1]
@@ -112,7 +114,7 @@ BenchmarkProblems:
         - KernelLanguage: ["Assembly"]
       ForkParameters:
         - MatrixInstruction:
-          - [16, 16, 32, 1,  1, 4, 4,  2, 2]   # MT 128x128
+          - [16, 16, 32, 1,  1, 4, 8,  4, 1]   # MT 256x128, waves 4x1
         - DepthU: [64]
         - PrefetchGlobalRead: [0, 1, 2, 3]
         - PrefetchLocalRead: [1]
@@ -145,7 +147,7 @@ BenchmarkProblems:
         - KernelLanguage: ["Assembly"]
       ForkParameters:
         - MatrixInstruction:
-          - [16, 16, 32, 1,  1, 4, 4,  2, 2]   # MT 128x128
+          - [16, 16, 32, 1,  1, 4, 8,  2, 2]   # MT 128x256
         - DepthU: [64]
         - PrefetchGlobalRead: [2, 3]
         - PrefetchLocalRead: [1]
@@ -177,8 +179,8 @@ BenchmarkProblems:
         - KernelLanguage: ["Assembly"]
       ForkParameters:
         - MatrixInstruction:
-          - [16, 16, 32, 1,  1, 4, 4,  2, 2]   # MT 128x128
-        - DepthU: [64]
+          - [16, 16, 32, 1,  1, 8, 4,  2, 2]   # MT 256x128
+        - DepthU: [64, 32]
         - PrefetchGlobalRead: [1, 2]
         - PrefetchLocalRead: [1]
         - ExpandPointerSwap: [False]
@@ -201,8 +203,8 @@ BenchmarkProblems:
         - KernelLanguage: ["Assembly"]
       ForkParameters:
         - MatrixInstruction:
-          - [16, 16, 32, 1,  1, 8, 8,  2, 2]   # MT 256x256
-          - [16, 16, 32, 1,  1, 4, 4,  2, 2]   # MT 128x128
+          - [16, 16, 32, 1,  1, 8, 4,  2, 2]   # MT 256x128
+          - [16, 16, 32, 1,  1, 4, 8,  2, 2]   # MT 128x256
         - DepthU: [64]
         - PrefetchGlobalRead: [0, 1, 2]
         - PrefetchLocalRead: [1]

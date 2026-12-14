@@ -20,6 +20,7 @@ from tensilelite.SolutionStructs.Solution import (
     Solution,
     _supportStreamKArrivalFixup,
     _supportStreamKDynamicUnevenParts,
+    _supportStreamKDynamicParallel,
     _supportStreamKPerTileExtraIters,
 )
 from tensilelite.Toolchain.Component import Assembler
@@ -135,6 +136,26 @@ def test_assign_custom_kernel_params_split_k_grid_is_accepted(grid):
     Solution._assignCustomKernelParameters(state)
     assert state["_GlobalAccumulation"] == "MultipleBufferSingleKernel"
     assert state["InternalSupportParams"]["SupportUserGSU"] is True
+
+
+def test_assign_custom_kernel_params_rocroller_streamk_rejects_gsu():
+    # The kernel does not implement GlobalSplitU. A TilesXY grid already
+    # raises; RocRollerStreamK must too, or the launch returns success with
+    # D unwritten.
+    state = _ck_state(GlobalSplitU=4, GlobalSplitUAlgorithm="MultipleBuffer")
+    state["CustomKernel"]["grid"] = ["RocRollerStreamK", "One", "One"]
+    state["CustomKernel"]["workspaceType"] = "RocRollerStreamK"
+    state["CustomKernel"]["args"] = [{"semantic": "RR_SKNumWGs"}]
+    with pytest.raises(RuntimeError, match="one GSU slice per tile"):
+        Solution._assignCustomKernelParameters(state)
+
+
+def test_assign_custom_kernel_params_rocroller_streamk_pieces_must_agree():
+    state = _ck_state()
+    state["CustomKernel"]["args"] = [{"semantic": "RR_SKNumWGs"}]
+    state["CustomKernel"]["workspaceType"] = "None"
+    with pytest.raises(RuntimeError, match="mixes rocRoller Stream-K"):
+        Solution._assignCustomKernelParameters(state)
 
 
 @pytest.mark.parametrize("over", [
@@ -326,6 +347,19 @@ def test_custom_kernel_state_carries_uniform_summation_order():
     assert CustomKernel.FromOriginalState({**base, "uniformSummationOrder": True}).uniformSummationOrder is True
 
 
+def test_custom_kernel_state_carries_unroll():
+    # hipBLASLt matches a rocRoller kernel to rocRoller's pick on its declared
+    # unroll. 0, the default, is omitted from the serialized record.
+    base = {"name": "k", "args": [], "macrotile": [16, 16, 16], "threads": [64, 1, 1],
+            "grid": ["One", "One", "One"]}
+    absent = CustomKernel.FromOriginalState(base)
+    assert absent.unroll == 0
+    assert "unroll" not in absent.state()
+    declared = CustomKernel.FromOriginalState({**base, "unroll": 2})
+    assert declared.unroll == 2
+    assert declared.state()["unroll"] == 2
+
+
 def test_uso_capability_assignment_survives_missing_custom_kernel_name():
     # The merge-time KeyError was state["CustomKernelName"] inside
     # assignDerivedParameters. Drive the same assignment the derivation uses.
@@ -375,6 +409,27 @@ def test_arrival_fixup_capability(state, hasSAtomic, expected):
 )
 def test_dynamic_uneven_parts_capability(state, expected):
     assert _supportStreamKDynamicUnevenParts(state) is expected
+
+
+_HYBRID = {"TileProcessingStrategy": "StreamK", "WorkAssignment": "Hybrid"}
+
+
+@pytest.mark.parametrize(
+    "state, expected",
+    [
+        (_HYBRID, True),
+        (dict(_HYBRID, StreamKAtomic=1), False),
+        (dict(_HYBRID, DebugStreamK=1), False),
+        (dict(_HYBRID, _PrefetchAcrossPersistentEnabled=True), False),
+        (dict(_HYBRID, CustomKernel={"name": "handwritten"}), False),
+        (dict(_HYBRID, CustomKernel={"name": "gen", "generated": True}), True),
+        ({"TileProcessingStrategy": "StreamK", "WorkAssignment": "StaticGrid"}, False),
+        ({"TileProcessingStrategy": "StreamK", "WorkAssignment": "DynamicWorkQueue"}, False),
+        ({}, False),
+    ],
+)
+def test_dynamic_parallel_capability(state, expected):
+    assert _supportStreamKDynamicParallel(state) is expected
 
 
 # --------------------------------------------------------------------------- #

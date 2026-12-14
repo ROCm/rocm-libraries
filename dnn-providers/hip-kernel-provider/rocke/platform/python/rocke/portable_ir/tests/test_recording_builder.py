@@ -26,6 +26,7 @@ from rocke.portable_ir.src.recording_builder import (
     RecordingIRBuilder,
     kernel_to_recipe,
 )
+from rocke.tests.lanes import SOURCE_TREE, skip_until
 
 
 # --------------------------------------------------------------------------
@@ -210,7 +211,7 @@ def build_inline_asm_multi(b):
 
 
 def build_if_else_results(b):
-    """scf.if_else that yields a value; portable IR refuses to carry it."""
+    """scf.if_else that yields a value, each arm ending in an scf.yield."""
     C = b.param("C", PtrType(F32, "global"))
     n = b.param("n", I32)
     tid = b.thread_id_x()
@@ -224,13 +225,6 @@ def build_if_else_results(b):
     b.ret()
 
 
-# Kept out of KERNELS: recording it is refused, not replayed.
-IF_ELSE_RESULTS_MESSAGE = (
-    "portable IR does not support an scf.if_else with results; "
-    "lower the kernel directly"
-)
-
-
 KERNELS = {
     "scalar": build_scalar,
     "memory": build_memory,
@@ -241,6 +235,7 @@ KERNELS = {
     "if_else": build_if_else,
     "if_else_nested": build_if_else_nested,
     "if_else_in_for": build_if_else_in_for,
+    "if_else_results": build_if_else_results,
     "inline_asm": build_inline_asm,
     "inline_asm_multi": build_inline_asm_multi,
 }
@@ -270,22 +265,25 @@ def _count_instrs(prog):
 
 
 class TestRecordingBuilder(unittest.TestCase):
-    def test_refuses_an_if_else_with_results(self):
-        """The recipe's scf_if_else carries no result types, so a recorded
-        result-bearing if/else would replay with its results unbound: the live
-        recorder and both post-hoc walks refuse it instead."""
+    def test_if_else_records_its_results(self):
+        """An if/else that yields values records each result's bind and type,
+        which the C recipe VM needs to build the op; both post-hoc walks spell
+        it the same way."""
         from rocke.portable_ir.src.kerneldef_to_recipe import kerneldef_to_recipe
 
-        with self.assertRaises(NotImplementedError) as live:
-            build_if_else_results(RecordingIRBuilder("if_else_results"))
-        self.assertEqual(str(live.exception), IF_ELSE_RESULTS_MESSAGE)
-        plain = IRBuilder("if_else_results")
-        build_if_else_results(plain)
+        rb = RecordingIRBuilder("if_else_results")
+        build_if_else_results(rb)
+        recipe = rb.recipe()
+        (instr,) = [i for i in recipe["program"] if i.get("op") == "scf_if_else"]
+        (op,) = [o for o in rb.kernel.body.ops if o.name == "scf.if_else"]
+        self.assertEqual(
+            instr["results"], [{"bind": op.results[0].name[1:], "type": "f32"}]
+        )
+        self.assertEqual([i["opcode"] for i in instr["then"]][-1], "scf.yield")
+        self.assertEqual([i["opcode"] for i in instr["else"]][-1], "scf.yield")
         for walk in (kernel_to_recipe, kerneldef_to_recipe):
             with self.subTest(walk=walk.__name__):
-                with self.assertRaises(NotImplementedError) as posthoc:
-                    walk(plain.kernel)
-                self.assertEqual(str(posthoc.exception), IF_ELSE_RESULTS_MESSAGE)
+                self.assertEqual(walk(rb.kernel), recipe)
 
     def test_non_invasive(self):
         """RecordingIRBuilder must build the IDENTICAL KernelDef as IRBuilder."""
@@ -409,7 +407,7 @@ class TestRecordingBuilder(unittest.TestCase):
         same way the recorder does."""
         from rocke.portable_ir.src.kerneldef_to_recipe import kerneldef_to_recipe
 
-        for name in ("if_else", "if_else_nested", "if_else_in_for"):
+        for name in ("if_else", "if_else_nested", "if_else_in_for", "if_else_results"):
             with self.subTest(kernel=name):
                 rb = RecordingIRBuilder(name)
                 KERNELS[name](rb)
@@ -421,14 +419,16 @@ class TestRecordingBuilder(unittest.TestCase):
         from rocke.portable_ir.src import abi
         from rocke.portable_ir.utils import recipe_expand
 
-        for name in ("if_else", "if_else_nested", "if_else_in_for"):
+        for name in ("if_else", "if_else_nested", "if_else_in_for", "if_else_results"):
             with self.subTest(kernel=name):
                 rb = RecordingIRBuilder(name)
                 KERNELS[name](rb)
                 recipe = rb.recipe()
                 flat = recipe_expand.expand_recipe(recipe, {})
                 self.assertEqual(recipe_expand.equiv_reason(flat, recipe), "")
-                self.assertEqual(abi.recipe_min_reader(recipe), 3)
+                # Results on an if/else need the level that reads them.
+                expected = 5 if name == "if_else_results" else 3
+                self.assertEqual(abi.recipe_min_reader(recipe), expected)
         # Dropping the else arm is a detected difference, not a silent match.
         rb = RecordingIRBuilder("if_else")
         build_if_else(rb)
@@ -490,7 +490,12 @@ class TestIfElseReplay(unittest.TestCase):
         os.environ["ROCKE_LLVM_FLAVOR"] = "llvm20"
         try:
             online.load()
-            for name in ("if_else", "if_else_nested", "if_else_in_for"):
+            for name in (
+                "if_else",
+                "if_else_nested",
+                "if_else_in_for",
+                "if_else_results",
+            ):
                 for arch in ("gfx942", "gfx950"):
                     rb = RecordingIRBuilder(name)
                     KERNELS[name](rb)
@@ -512,10 +517,12 @@ class TestIfElseReplay(unittest.TestCase):
                 else:
                     os.environ[k] = v
 
-    def test_engine_refuses_an_if_else_with_results(self):
-        """Both C readers refuse an if/else that yields values with the
-        recorder's text: the IR JSON of one (whose results the JSON lists) and
-        a recipe whose scf_if_else lists results (no recorder writes one)."""
+    def test_engine_refuses_if_else_results_without_names(self):
+        """Both C readers refuse if/else results they cannot read: a result
+        without its bind (recipe) or id (IR JSON), and results that are not a
+        list."""
+        import copy
+        import json
         import os
 
         from rocke.core import ir_export
@@ -525,26 +532,48 @@ class TestIfElseReplay(unittest.TestCase):
         os.environ["ROCKE_ONLINE_LIB"] = _online_lib()
         try:
             online.load()
-            plain = IRBuilder("if_else_results")
-            build_if_else_results(plain)
+            rb = RecordingIRBuilder("if_else_results")
+            build_if_else_results(rb)
             for arch in ("gfx942", "gfx950"):
-                with self.subTest(path="ir_json", arch=arch):
-                    text = ir_export.export_kernel_ir_json(plain.kernel)
-                    with self.assertRaises(RuntimeError) as imported:
-                        online.ir_json_to_llvm(text, arch=arch)
-                    self.assertIn(IF_ELSE_RESULTS_MESSAGE, str(imported.exception))
                 with self.subTest(path="recipe", arch=arch):
-                    rb = RecordingIRBuilder("if_else_carry")
-                    build_if_else(rb)
-                    recipe = rb.recipe()
+                    recipe = copy.deepcopy(rb.recipe())
                     (instr,) = [
                         i for i in recipe["program"] if i["op"] == "scf_if_else"
                     ]
-                    instr["results"] = ["if0"]
+                    del instr["results"][0]["bind"]
                     cbor = recipe_bundle.cbor_encode(recipe)
                     with self.assertRaises(RuntimeError) as replayed:
                         online.recipe_cbor_to_llvm(cbor, arch=arch)
-                    self.assertIn(IF_ELSE_RESULTS_MESSAGE, str(replayed.exception))
+                    self.assertIn(
+                        "scf_if_else result 0 has no bind", str(replayed.exception)
+                    )
+                    instr["results"] = {}
+                    with self.assertRaises(RuntimeError) as replayed:
+                        online.recipe_cbor_to_llvm(
+                            recipe_bundle.cbor_encode(recipe), arch=arch
+                        )
+                    self.assertIn(
+                        "scf_if_else results not an array", str(replayed.exception)
+                    )
+                with self.subTest(path="ir_json", arch=arch):
+                    exported = json.loads(ir_export.export_kernel_ir_json(rb.kernel))
+                    (op,) = [
+                        o
+                        for o in exported["kernel"]["body"]["ops"]
+                        if o["opcode"] == "scf.if_else"
+                    ]
+                    del op["results"][0]["id"]
+                    with self.assertRaises(RuntimeError) as imported:
+                        online.ir_json_to_llvm(json.dumps(exported), arch=arch)
+                    self.assertIn(
+                        "scf.if_else result 0 has no id", str(imported.exception)
+                    )
+                    op["results"] = {}
+                    with self.assertRaises(RuntimeError) as imported:
+                        online.ir_json_to_llvm(json.dumps(exported), arch=arch)
+                    self.assertIn(
+                        "scf.if_else results not an array", str(imported.exception)
+                    )
         finally:
             if saved is None:
                 os.environ.pop("ROCKE_ONLINE_LIB", None)
@@ -638,7 +667,12 @@ class TestRecordCoverage(unittest.TestCase):
         from rocke.portable_ir.drivers import record_coverage
 
         if not record_coverage._PARITY_DIRS:
-            self.skipTest("parity emitter dirs not present")
+            skip_until(
+                SOURCE_TREE,
+                reason="needs the parity emitters of a source tree "
+                "(platform/tests/instances/parity), which the installed test "
+                "tree omits",
+            )
         paths = sorted(
             os.path.join(d, f)
             for d in record_coverage._PARITY_DIRS

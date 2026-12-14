@@ -10,60 +10,74 @@ from pathlib import Path
 from typing import NoReturn
 
 import pytest
-from rocke.core.llvm_profile import _flavor_for_llvm
+from rocke.core.llvm_profile import measured_flavor_for_llvm
 from rocke.runtime.comgr import loaded_compiler_info
 
 from tests._attention_bwd_counted_cases import MFMA_ARCHS, selected_isa_arch
-from tests._attention_bwd_resources import (
-    GATE_COMGR_ROCM,
-    GATE_FLAVOR,
-    comgr_is_production,
-)
 from tests._explicit_gate_policy import (
     configured_selection_is_partial,
     selection_is_partial,
 )
-from tests.gates import mark_preflight_loaded
+from tests.gates import find_objdump, mark_preflight_loaded, validate_objdump
 
 _COMPILER_GATE = "attention_bwd_counted_compiler_gate.py"
-_GATE_FILES = (_COMPILER_GATE, "attention_bwd_counted_structural_gate.py")
-_OPTIONAL_ENV = "ROCKE_COUNTED_ISA_OPTIONAL"
+_SCALAR_REDUCE_COMPILER_GATE = "attention_tiled_3d_scalar_reduce_compiler_gate.py"
+_GATE_FILES = (
+    _COMPILER_GATE,
+    "attention_bwd_counted_structural_gate.py",
+    _SCALAR_REDUCE_COMPILER_GATE,
+)
 _SENTINEL_ENV = "ROCKE_EXPLICIT_GATE_SENTINEL"
 
 
 def _stop(message: str) -> NoReturn:
-    optional = os.environ.get(_OPTIONAL_ENV, "").strip() not in ("", "0")
-    suffix = " (optional gate skipped)" if optional else ""
-    pytest.exit(message + suffix, returncode=77 if optional else 1)
+    """End the gate session as a failure (exit 1) at preflight: a misused
+    selection or a broken toolchain fails every run of the gate, installed or
+    from the source runner."""
+    pytest.exit(message, returncode=1)
 
 
-def _qualification_gap(
-    requested_flavor: str,
+def _unanswered_query(
+    active_flavor: str | None, targets: frozenset[str] | None
+) -> str | None:
+    """Which toolchain query failed, or ``None``: a broken toolchain, not
+    merely another one, fails the gate."""
+    if active_flavor is None:
+        return "could not query the active comgr compiler flavor"
+    if targets is None:
+        return "could not query comgr ISA targets"
+    return None
+
+
+def _comgr_targets() -> frozenset[str] | None:
+    """The processors the loaded COMGR has an ISA for (None: it cannot be asked)."""
+    from rocke.runtime.comgr import ComgrError
+    from rocke.tests.comgr import comgr_targets
+
+    try:
+        return comgr_targets()
+    except ComgrError:
+        return None
+
+
+# What the preflight does about a broken toolchain: fail the gate.
+_STOP = "stop"
+
+
+def _preflight_outcome(
     active_flavor: str | None,
     comgr: str | None,
     targets: frozenset[str] | None,
     arches: tuple[str, ...],
-) -> str | None:
-    """Why a compiler cannot run the counted gate, or ``None`` when qualified."""
-    if requested_flavor != GATE_FLAVOR:
-        return (
-            f"resource gate requires LLVM flavor {GATE_FLAVOR}, "
-            f"got {requested_flavor!r}"
-        )
-    if active_flavor is None:
-        return "could not query the active comgr compiler flavor"
-    if requested_flavor != active_flavor:
-        return (
-            f"requested flavor {requested_flavor} does not match active comgr "
-            f"flavor {active_flavor}"
-        )
-    if not comgr_is_production(comgr):
-        return f"resource gate requires ROCm {GATE_COMGR_ROCM} comgr, got {comgr}"
-    if targets is None:
-        return "could not query comgr ISA targets"
+) -> tuple[str, str] | None:
+    """``(_STOP, why)`` for a broken toolchain (a query that fails, or a
+    loaded compiler without a gate arch), else ``None``: the gate judges the
+    loaded compiler, whichever it is."""
+    if failed := _unanswered_query(active_flavor, targets):
+        return _STOP, failed
     missing = [arch for arch in arches if arch not in targets]
     if missing:
-        return f"comgr {comgr} does not support {', '.join(missing)}"
+        return _STOP, f"comgr {comgr} does not support {', '.join(missing)}"
     return None
 
 
@@ -141,7 +155,12 @@ def pytest_deselected(items) -> None:
 
 
 def pytest_sessionfinish(session, exitstatus) -> None:
-    """Attest that pytest created a real gate session for the parent runner."""
+    """End a session whose cases all skipped for a recorded reason
+    (``_rocke_gate_skipped_for``) with exit 77, and attest that pytest created
+    a real gate session for the parent runner."""
+    skipped_for = getattr(session.config, "_rocke_gate_skipped_for", None)
+    if skipped_for is not None and exitstatus == pytest.ExitCode.OK:
+        session.exitstatus = exitstatus = 77
     output = os.environ.get(_SENTINEL_ENV, "").strip()
     if output and _gate_invoked(session):
         Path(output).write_text(
@@ -149,6 +168,7 @@ def pytest_sessionfinish(session, exitstatus) -> None:
                 {
                     "collected": session.testscollected,
                     "exitstatus": int(exitstatus),
+                    "skipped_for": skipped_for,
                 }
             ),
             encoding="utf-8",
@@ -171,17 +191,12 @@ def pytest_collection_finish(session) -> None:
         _stop("explicit gate selection filters need explicit partial mode")
     if getattr(session.config, "_rocke_gate_deselected", 0) and not partial:
         _stop("explicit gate item deselection needs explicit partial mode")
-    if not any(Path(item.path).name == _COMPILER_GATE for item in session.items):
+    collected_names = {Path(item.path).name for item in session.items}
+    if _SCALAR_REDUCE_COMPILER_GATE in collected_names:
+        _preflight_scalar_reduce_compiler_gate(session)
+    if _COMPILER_GATE not in collected_names:
         return
-
-    from tests._attention_bwd_resources import (
-        _probe_isa_inspect,
-        comgr_targets,
-        comgr_version,
-        current_flavor,
-        find_objdump,
-        validate_objdump,
-    )
+    from tests._attention_bwd_resources import _probe_isa_inspect, loaded_compiler
 
     selected_arch = selected_isa_arch()
     if selected_arch and not partial:
@@ -193,19 +208,19 @@ def pytest_collection_finish(session) -> None:
     arches = (selected_arch,) if selected_arch else MFMA_ARCHS
 
     try:
-        flavor = current_flavor()
         info = loaded_compiler_info()
         active_flavor = (
-            _flavor_for_llvm(info.llvm_version[0])
+            measured_flavor_for_llvm(info.llvm_version[0])
             if info is not None and info.llvm_version is not None
             else None
         )
-        comgr = comgr_version()
-        targets = comgr_targets()
+        comgr = loaded_compiler()
+        targets = _comgr_targets()
     except Exception as exc:  # noqa: BLE001 - one gate-level diagnostic
         _stop(f"counted ISA gate toolchain preflight failed: {exc}")
-    if gap := _qualification_gap(flavor, active_flavor, comgr, targets, arches):
-        _stop(f"counted ISA gate {gap}")
+    outcome = _preflight_outcome(active_flavor, comgr, targets, arches)
+    if outcome is not None:
+        _stop(f"counted ISA gate {outcome[1]}")
     reporter = session.config.pluginmanager.get_plugin("terminalreporter")
     if reporter is not None:
         reporter.write_line(
@@ -221,3 +236,39 @@ def pytest_collection_finish(session) -> None:
         _probe_isa_inspect()
     except Exception as exc:  # noqa: BLE001 - one gate-level diagnostic
         _stop(f"counted ISA gate cannot load disassembly support: {exc}")
+
+
+def _preflight_scalar_reduce_compiler_gate(session) -> None:
+    """Validate comgr (gfx950) and HSACO disassembly tools once for the gate."""
+    from tests._attention_bwd_resources import loaded_compiler
+
+    arches = ("gfx950",)
+    try:
+        info = loaded_compiler_info()
+        active_flavor = (
+            measured_flavor_for_llvm(info.llvm_version[0])
+            if info is not None and info.llvm_version is not None
+            else None
+        )
+        comgr = loaded_compiler()
+        targets = _comgr_targets()
+    except Exception as exc:  # noqa: BLE001 - one gate-level diagnostic
+        _stop(f"scalar-reduce compiler gate toolchain preflight failed: {exc}")
+    outcome = _preflight_outcome(active_flavor, comgr, targets, arches)
+    if outcome is not None:
+        _stop(f"scalar-reduce compiler gate {outcome[1]}")
+    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+    if reporter is not None:
+        reporter.write_line(
+            "scalar-reduce-compiler-toolchain: "
+            f"flavor={active_flavor} comgr={comgr} arches={','.join(arches)}"
+        )
+    for tool, env_var in (
+        ("llvm-objdump", "LLVM_OBJDUMP"),
+        ("llvm-readelf", "LLVM_READELF"),
+    ):
+        path = find_objdump(tool, env_var=env_var)
+        if path is None:
+            _stop(f"scalar-reduce compiler gate needs {tool}")
+        if gap := validate_objdump(path):
+            _stop(f"scalar-reduce compiler gate {tool} is unusable: {gap}")

@@ -460,8 +460,7 @@ def test_att_rank_configs(hardware):
     ranked_configs = origami.rank_configs(
         problem, hardware, configs, origami.model_t.attention
     )
-    assert len(ranked_configs) > 0
-    assert len(ranked_configs) <= len(configs)
+    assert len(ranked_configs) == len(configs)
 
     # Check that results are sorted by latency (best first)
     for i in range(len(ranked_configs) - 1):

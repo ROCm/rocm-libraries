@@ -190,6 +190,16 @@ naively introduces.  Gfx950 only; see the gfx950 attention
 [README](../gfx950/attention/README.md) "Single-batch d128" section for measured
 results.
 
+**`use_qq_bias`** — Feature flag, not a perf lever.  Adds a float32
+query-to-query bias to the scores (section 1 of the gfx950 attention
+[ALGORITHM](../gfx950/attention/ALGORITHM.md) gives the formula).  Enabled by
+`UnifiedAttentionProblem.use_qq_bias`; the tensor and its first-axis stride, in
+elements, are passed to `run_unified_attention_torch(qq_bias=...,
+qq_bias_stride_0=...)`.  The kernels take that stride as their
+`qq_bias_stride0` argument, the name packed kernel descriptors and the
+provider's argument lists use: the keyword `qq_bias_stride_0` feeds the
+argument `qq_bias_stride0`.
+
 **`use_additive_bias`** — Feature flag, not a perf lever.  Adds a float32
 additive bias to the scaled QK scores before the online softmax, on both the
 2D tiled and 3D split-KV kernels:

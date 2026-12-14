@@ -48,6 +48,7 @@ For workflow dispatch triggers, TheRock CI will run builds and tests for whichev
 
 Component CI runs extra checks for selected components on pull requests, pushes to `develop` and `release/therock-*`, and workflow dispatches. It is implemented by [`component-ci.yml`](../.github/workflows/component-ci.yml), whose Configure CI job runs [`component_ci.py`](../.github/scripts/component_ci.py) to decide which component workflows run:
 - A component runs when a changed file matches one of its path patterns. Both sides of a rename count.
+- On a pull request, the changed files are what the pull request changes. On a push, they are everything the push landed, diffed from the branch's previous tip, so a push of several commits covers all of them. A push that creates a branch or force-pushes one runs every component, as does a push whose previous tip cannot be fetched. A push that deletes a branch runs none.
 - A component can exclude files that its checks never read.
 - A change to the Component CI workflow, `component_ci.py`, or the `ci-env` action runs every component, as does a workflow dispatch.
 

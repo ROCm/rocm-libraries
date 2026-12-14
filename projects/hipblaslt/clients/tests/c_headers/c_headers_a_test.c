@@ -10,6 +10,9 @@
 #include <hipblaslt/hipblaslt-local-kernel.h>
 #include <hipblaslt/hipblaslt.h>
 
+#define ROCM_ENABLE_EXPERIMENTAL_APIS 1
+#include <hipblaslt/hipblaslt-experimental.h>
+
 #include <stdint.h>
 #include <string.h>
 

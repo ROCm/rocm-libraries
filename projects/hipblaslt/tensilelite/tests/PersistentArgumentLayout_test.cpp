@@ -1100,6 +1100,65 @@ TEST(PersistentArgumentLayout, OccupancyProbeDisabledForMultiDimGridBelowMinGrid
               call.numWorkGroups.x * call.numWorkGroups.y * call.numWorkGroups.z);
 }
 
+// gemm_count carries ContractionSolution::PureGemmArgBit only when the kernel
+// reads it and the call needs none of the epilogue the pure-gemm pass skips.
+TEST(PersistentArgumentLayout, PureGemmArgBitInGemmCount)
+{
+    auto  problem = persistentProblem();
+    auto  device  = persistentDevice(7);
+    float vector  = 0.0f;
+    auto  pure    = 1u | ContractionSolution::PureGemmArgBit;
+
+    ContractionSolution solution;
+    configurePersistentSolution(solution, 3, 1);
+    solution.problemType.useBias          = 1;
+    solution.problemType.useScaleAlphaVec = 1;
+    solution.problemType.activationType   = ActivationType::Relu;
+
+    auto gemmCount = [&](ContractionInputs const& inputs) {
+        auto launch = solution.resolvePersistentSettings(problem, device);
+        auto call
+            = solution.generateSingleCall<true>(problem, inputs, device, launch, GSUSettings{});
+        EXPECT_EQ(value<uint32_t>(call.args, "gemm_count"),
+                  solution.pureGemmCall(problem, inputs) ? pure : 1u);
+        return value<uint32_t>(call.args, "gemm_count");
+    };
+
+    auto zeroBeta = persistentInputs();
+    zeroBeta.beta = 0.0f;
+    EXPECT_EQ(gemmCount(zeroBeta), 1u) << "kernel without the capability";
+
+    solution.internalArgsSupport.pureGemmArgBit = true;
+    EXPECT_EQ(gemmCount(zeroBeta), pure);
+    EXPECT_EQ(gemmCount(persistentInputs()), 1u) << "beta != 0";
+
+    auto negZeroBeta = zeroBeta;
+    negZeroBeta.beta = -0.0f;
+    EXPECT_EQ(gemmCount(negZeroBeta), 1u) << "the kernel tests the bits of beta";
+
+    auto withBias = zeroBeta;
+    withBias.bias = &vector;
+    EXPECT_EQ(gemmCount(withBias), 1u) << "bias";
+
+    auto withScaleAlphaVec          = zeroBeta;
+    withScaleAlphaVec.scaleAlphaVec = &vector;
+    EXPECT_EQ(gemmCount(withScaleAlphaVec), 1u) << "scaleAlphaVec";
+
+    problem.setParams().setActivationEnum(ActivationType::Relu);
+    EXPECT_EQ(gemmCount(zeroBeta), 1u) << "activation";
+    problem.setParams().setActivationEnum(ActivationType::None);
+
+    solution.problemType.useE = true;
+    EXPECT_EQ(gemmCount(zeroBeta), 1u) << "a feature the pure-gemm pass has no copy of";
+    solution.problemType.useE = false;
+
+    solution.problemType.useBias = 0;
+    EXPECT_EQ(gemmCount(withBias), pure) << "a bias pointer the kernel does not read";
+
+    solution.problemType.groupedGemm = true;
+    EXPECT_FALSE(solution.pureGemmCall(problem, zeroBeta)) << "grouped gemm";
+}
+
 namespace
 {
     // Generated static two-tile StreamK on the linear (non-cluster) layout.
