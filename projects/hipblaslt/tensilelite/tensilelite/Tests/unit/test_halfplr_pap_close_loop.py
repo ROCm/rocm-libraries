@@ -166,12 +166,16 @@ def test_block_refuses_a_last_trip_without_a_pap_entry():
 
 
 def _cluster_halfplr_pap_asm(gfx1250_iim, assembler, capsys, **params):
+    """(solution, the HalfPLR PAP block's text); ProblemType=None keeps the default MX problem."""
     from test_PrefetchAcrossPersistent import _NO_MX_EMIT, _emit_asm
-    _, asm = _emit_asm(gfx1250_iim, assembler, **_NO_MX_EMIT, ClusterDim=[2, 2], PrefetchAcrossPersistent=1,
-                       ForceDisableShadowInit=True, ClusterLocalRead=0, HalfPLR=1, **params)
+    params = {**_NO_MX_EMIT, **params}
+    if params["ProblemType"] is None:
+        del params["ProblemType"]
+    sol, asm = _emit_asm(gfx1250_iim, assembler, ClusterDim=[2, 2], PrefetchAcrossPersistent=1,
+                         ForceDisableShadowInit=True, ClusterLocalRead=0, HalfPLR=1, **params)
     assert asm, capsys.readouterr().out
     block = asm[asm.index("No next persistent iteration"):]
-    return asm, block[:re.search(r"^label_PersistentSkipPrefetch\w*:", block, re.M).start()]
+    return sol, block[:re.search(r"^label_PersistentSkipPrefetch\w*:", block, re.M).start()]
 
 
 def test_cluster_halfplr_pap_releases_the_bank_before_the_setup(_gp_gfx1250, gfx1250_iim, assembler, capsys):
@@ -209,6 +213,28 @@ def test_pgr1_cluster_halfplr_pap_keeps_the_in_block_issue(_gp_gfx1250, gfx1250_
     assert "tensor_load_to_lds" in block
     assert "undo the last trip's increment" not in block
     assert "s_barrier_wait -3" in block
+
+
+def test_cluster_halfplr_pap_without_a_record_issues_a_stashed_scale_before_the_identity_restore(
+        monkeypatch, _gp_gfx1250, gfx1250_iim, assembler, capsys):
+    """Without the next-tile record (a kernel generated again without it, papRecordDisabled)
+    the block maps the next tile into WorkGroup0/1 and restores the current tile's after the
+    setup. MXSB, stashed on MXSA's wave, writes its rows left from WorkGroup0/1 at its issue,
+    which waits for the cluster acquire. So the acquire and the issue come before the
+    restore; otherwise a full -> edge tile change would pair the next tile's MXSB address
+    with the current tile's bounds."""
+    from tensilelite.Components.TDMFuse import tdmStashedMembers
+    from test_PrefetchAcrossPersistent import _MI_W2
+    monkeypatch.setattr(KernelWriterAssembly, "papRecordPossible", lambda self, kernel: False)
+    sol, block = _cluster_halfplr_pap_asm(gfx1250_iim, assembler, capsys,
+                                          ProblemType=None, mi=_MI_W2, TDMFuse=2, DepthU=256)
+    assert tdmStashedMembers(sol._state) == ("MXSB",)
+    assert "PapNext" not in block and "tensor_load_to_lds" in block
+    acquire = block.index("s_barrier_wait -3")
+    rewrite = block.index("MXSB rows left from the tile start")
+    restores = [m.start() for m in re.finditer(r"restore current WorkGroup[01] after PAP", block)]
+    assert len(restores) == 2
+    assert acquire < rewrite < min(restores)
 
 
 @pytest.fixture(scope="module")
