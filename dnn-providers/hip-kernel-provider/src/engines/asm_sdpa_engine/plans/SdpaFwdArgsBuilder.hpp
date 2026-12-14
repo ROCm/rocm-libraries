@@ -58,7 +58,7 @@ inline fmha_fwd_v3_args buildFwdKernelArgs(const SdpaFwdParams& params,
     // and s_kv_seq_len to size provisional buffer descriptors, then replace those sizes with
     // per-batch sizes from the offset tables before accessing tensor data; their Q tile
     // starts at blockIdx.z * 128, and neither length controls tiling, loop bounds or
-    // masks. The gfx942 hd192x128 causal group kernel does NOT overwrite it:
+    // masks. The gfx942 hd192x128 causal group kernel uses s_seq_len before overwriting it:
     // it derives its tile index as ceil(s_seq_len / 128) - 1 - blockIdx.z, so s_seq_len
     // MUST come from the same value as the grid's Q-tile count (computeFwdLaunchParams
     // uses seqLenQ for both). Pinned by TestSdpaFwdPlanGridMath.
