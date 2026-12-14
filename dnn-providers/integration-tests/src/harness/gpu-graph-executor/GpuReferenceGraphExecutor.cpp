@@ -3,6 +3,7 @@
 
 #include "harness/gpu-graph-executor/GpuReferenceGraphExecutor.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -16,6 +17,7 @@
 #include <hip/hip_runtime_api.h>
 #include <hipdnn-gpu-ref/detail/GpuRefHipError.hpp>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
+#include <hipdnn_test_sdk/utilities/CumulativeSeqLenUtils.hpp>
 #include <hipdnn_test_sdk/utilities/ReferenceComputePolicy.hpp>
 #include <hipdnn_test_sdk/utilities/detail/FlatbufferTensorAttributesUtils.hpp>
 #include <hipdnn_test_sdk/utilities/detail/RaggedSdpaDensify.hpp>
@@ -259,10 +261,22 @@ struct GpuReferenceGraphExecutor::Impl
         // Host copy of the graph's own seq_len tensors (INT32 [B, 1, 1, 1], element b at b * stride); empty
         // where the rewrite adds them.
         const auto readOwnSeqLen = [&](const std::optional<int64_t>& added,
+                                       const std::optional<int64_t>& cuUid,
                                        int64_t uid,
-                                       int64_t stride) {
+                                       int64_t stride,
+                                       int64_t maxSeq) {
             std::vector<int32_t> raw;
-            if(!added.has_value())
+            if(cuUid.has_value())
+            {
+                std::vector<int32_t> cu(static_cast<size_t>(dense.batch + 1));
+                copyBytes(cu.data(),
+                          variantPack.at(*cuUid),
+                          cu.size() * sizeof(int32_t),
+                          hipMemcpyDeviceToHost);
+                raw = hipdnn_test_sdk::utilities::cumulativeToSeqLens<int32_t>(
+                    cu.data(), dense.batch, maxSeq);
+            }
+            else if(!added.has_value())
             {
                 raw.resize(rd::stridedAuxSpan(dense.batch, stride, "ragged SDPA densify: seq_len"));
                 copyBytes(raw.data(),
@@ -272,10 +286,16 @@ struct GpuReferenceGraphExecutor::Impl
             }
             return raw;
         };
-        const auto ownSeqLenQ
-            = readOwnSeqLen(dense.addedSeqLenQUid, dense.seqLenQUid, dense.seqLenQStride);
-        const auto ownSeqLenKv
-            = readOwnSeqLen(dense.addedSeqLenKvUid, dense.seqLenKvUid, dense.seqLenKvStride);
+        const auto ownSeqLenQ = readOwnSeqLen(dense.addedSeqLenQUid,
+                                              dense.cuSeqLenQUid,
+                                              dense.seqLenQUid,
+                                              dense.seqLenQStride,
+                                              dense.maxSeqQ);
+        const auto ownSeqLenKv = readOwnSeqLen(dense.addedSeqLenKvUid,
+                                               dense.cuSeqLenKvUid,
+                                               dense.seqLenKvUid,
+                                               dense.seqLenKvStride,
+                                               dense.maxSeqKv);
         std::vector<std::vector<int64_t>> offsets;
         std::vector<std::vector<int64_t>> lengths;
         for(const auto& primary : primaries)
@@ -287,11 +307,13 @@ struct GpuReferenceGraphExecutor::Impl
                       hipMemcpyDeviceToHost);
             offsets.push_back(rd::raggedElementOffsets(primary, table.data(), dense.batch));
             const auto& seqLen = primary.queryPacking ? ownSeqLenQ : ownSeqLenKv;
-            lengths.push_back(rd::raggedLengths(primary,
-                                                offsets.back(),
-                                                seqLen.empty() ? nullptr : seqLen.data(),
-                                                primary.queryPacking ? dense.seqLenQStride
-                                                                     : dense.seqLenKvStride));
+            const bool hasCu = primary.queryPacking ? dense.cuSeqLenQUid.has_value()
+                                                    : dense.cuSeqLenKvUid.has_value();
+            const int64_t rawStride
+                = primary.queryPacking ? dense.seqLenQStride : dense.seqLenKvStride;
+            const int64_t stride = hasCu ? 1 : rawStride;
+            lengths.push_back(rd::raggedLengths(
+                primary, offsets.back(), seqLen.empty() ? nullptr : seqLen.data(), stride));
         }
         const auto [qLengths, kvLengths] = rd::raggedGroupLengths(dense, lengths);
 
@@ -335,8 +357,14 @@ struct GpuReferenceGraphExecutor::Impl
                             hipMemcpyHostToDevice);
                   densePack[*added] = deviceBuffers.back()->ptr;
               };
-        bindAddedSeqLens(dense.addedSeqLenQUid, qLengths);
-        bindAddedSeqLens(dense.addedSeqLenKvUid, kvLengths);
+        bindAddedSeqLens(dense.addedSeqLenQUid,
+                         dense.cuSeqLenQUid.has_value()
+                             ? std::vector<int64_t>(ownSeqLenQ.begin(), ownSeqLenQ.end())
+                             : qLengths);
+        bindAddedSeqLens(dense.addedSeqLenKvUid,
+                         dense.cuSeqLenKvUid.has_value()
+                             ? std::vector<int64_t>(ownSeqLenKv.begin(), ownSeqLenKv.end())
+                             : kvLengths);
 
         executeAsIs(dense.graph.data(), dense.graph.size(), densePack);
 

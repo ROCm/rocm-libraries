@@ -54,6 +54,7 @@
 #include "rocke/error_boundary.hpp" /* ckc::guard_builder boundary shim */
 #include "rocke/helper_rocke.core.arch.h" /* rocke_archtarget_from_gfx, op_for_shape    */
 #include "rocke/helper_rocke.helpers.atoms.h" /* rocke_mfma_atom, make_c_warp_dstr_encoding */
+#include "rocke/helper_rocke.helpers.attention_band.h" /* rocke_is_sliding_window_below_i32_far */
 #include "rocke/helper_rocke.helpers.distribution.h" /* make_static_tile_distribution            */
 #include "rocke/helper_rocke.helpers.spec.h" /* rocke_kernel_name_join                     */
 #include "rocke/helper_rocke.instances.common._fmha_common.h" /* rocke_attention_check_head_counts */
@@ -192,7 +193,8 @@ static bool rocke_attn3d950_validate_arch(const char* eff_arch,
     return false;
 }
 
-/* __post_init__: kv_storage_dtype must be None or 'fp8e4m3'. */
+/* __post_init__: the sliding window below I32_FAR, kv_storage_dtype None or
+ * 'fp8e4m3', then the rest of the spec rules below. */
 bool rocke_gfx950_unified_attention_3d_tiled_spec_validate(
     rocke_ir_builder_t* b, const rocke_unified_attention_3d_tiled_spec_t* s)
 {
@@ -204,6 +206,16 @@ bool rocke_gfx950_unified_attention_3d_tiled_spec_validate(
     {
         rocke_i_set_err(b, ROCKE_ERR_VALUE, "attention_tiled_3d spec is NULL");
         return false;
+    }
+    /* The spec struct has no right_bound (the C engine builds the causal band
+     * only), so the band check reaches only the window. */
+    {
+        char why[ROCKE_ERR_MSG_CAP];
+        if(!rocke_is_sliding_window_below_i32_far(s->sliding_window, why, sizeof(why)))
+        {
+            rocke_i_set_err(b, ROCKE_ERR_VALUE, "%s", why);
+            return false;
+        }
     }
     if(s->kv_storage_dtype != NULL && !rocke_attn3d950_streq(s->kv_storage_dtype, "fp8e4m3"))
     {

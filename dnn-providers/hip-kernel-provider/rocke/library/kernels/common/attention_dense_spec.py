@@ -15,6 +15,7 @@ from dataclasses import dataclass, field, fields as _dataclass_fields
 from types import MappingProxyType
 
 from rocke.core.ir import BF16, F16
+from rocke.helpers.attention_band import is_sliding_window_below_i32_far
 from rocke.helpers.spec import kernel_name_join, require_annotated_bool_fields
 
 from kernels.common._attention_dense_paged import (
@@ -280,6 +281,10 @@ class AttentionDenseSpec:
                 raise ValueError(why)
         if self.sliding_window < 0:
             raise ValueError(f"sliding_window must be >= 0, got {self.sliding_window}")
+        # The kernels build q - sliding_window in i32 (the window's first key).
+        ok, why = is_sliding_window_below_i32_far(self.sliding_window)
+        if not ok:
+            raise ValueError(why)
         if self.sliding_window > 0:
             if not self.causal and not self._supports_noncausal_window():
                 raise ValueError("sliding_window>0 requires causal=True")
