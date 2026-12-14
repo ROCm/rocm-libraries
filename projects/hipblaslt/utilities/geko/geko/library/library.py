@@ -412,12 +412,16 @@ class Library:
             s = left + "_UserArgs" + right
             return s.replace("_UserArgs", suffix)
 
-
         for sol in self.solutions:
             sol["ActivationFuncCall"] = False
             for key in ["BaseName", "KernelNameMin", "SolutionNameMin"]:
-                if key in sol and epilogue_suffix not in sol[key]:
-                    sol[key] = update_epilogue_string(sol[key], epilogue_suffix)
+                if key in sol:
+                    if epilogue_suffix not in sol[key]:
+                        sol[key] = update_epilogue_string(sol[key], epilogue_suffix)
+                    sol[key] = sol[key].replace("_AFC1_", "_AFC0_")
+            ck = sol.get("CustomKernel")
+            if isinstance(ck, dict) and ck.get("generated", False):
+                del sol["CustomKernel"]
 
         if epilogue_suffix not in self.name:
             self.name = update_epilogue_string(self.name, epilogue_suffix)

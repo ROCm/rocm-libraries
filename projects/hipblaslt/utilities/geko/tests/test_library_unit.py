@@ -183,6 +183,41 @@ def test_add_epilogues_i8_name_update_is_idempotent() -> None:
     assert lib.solutions[0]["BaseName"] == once
 
 
+def test_add_epilogues_switches_activation_func_call_off() -> None:
+    names = {
+        key: f"Cijk_BBS_BH_UserArgs_MT64x64_LDSB0_AFC1_AG0_{key}"
+        for key in ("BaseName", "KernelNameMin", "SolutionNameMin")
+    }
+    solutions = [{"SolutionIndex": 0, "StaggerU": 0, "ActivationFuncCall": True, **names}]
+    lib = _mk_lib(problem_overrides={"DataType": 7, "DestDataType": 7}, solutions=solutions)
+    lib.add_epilogues()
+    sol = lib.solutions[0]
+    assert sol["ActivationFuncCall"] is False
+    for key in names:
+        assert "_AFC0_" in sol[key] and "_AFC1_" not in sol[key]
+
+
+def test_add_epilogues_drops_generated_custom_kernel_only() -> None:
+    generated = {"name": "Cijk_BBS_BH_UserArgs_MT64x64_AFC1", "generated": True}
+    handwritten = {"name": "Cijk_HandwrittenKernel"}
+    solutions = [
+        {"SolutionIndex": 0, "StaggerU": 0, "BaseName": "a_UserArgs", "CustomKernel": generated},
+        {"SolutionIndex": 1, "StaggerU": 0, "BaseName": "b_UserArgs", "CustomKernel": handwritten},
+    ]
+    lib = _mk_lib(problem_overrides={"DataType": 7, "DestDataType": 7}, solutions=solutions)
+    lib.add_epilogues()
+    assert "CustomKernel" not in lib.solutions[0]
+    assert lib.solutions[1]["CustomKernel"] == handwritten
+
+
+@pytest.mark.parametrize("placeholder", [-1, None])
+def test_add_epilogues_keeps_non_dict_custom_kernel(placeholder) -> None:
+    solutions = [{"SolutionIndex": 0, "StaggerU": 0, "BaseName": "a_UserArgs", "CustomKernel": placeholder}]
+    lib = _mk_lib(problem_overrides={"DataType": 7, "DestDataType": 7}, solutions=solutions)
+    lib.add_epilogues()
+    assert lib.solutions[0]["CustomKernel"] == placeholder
+
+
 def test_create_bench_input_i8_forces_rand_int(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     lib = _mk_i8_lib(compute=0)
     with caplog.at_level("WARNING"):
