@@ -51,11 +51,12 @@
 #include <Tensile/DataTypes.hpp>
 #include <Tensile/EnumStrings.hpp>
 #include <Tensile/KernelArguments/CustomArgSemantic.hpp>
+#include <Tensile/KernelArguments/CustomKernelLaunchAttributes.hpp>
 #include <Tensile/MXScaleFormat.hpp>
 #include <Tensile/PersistentLaunchSettings.hpp>
-#include <Tensile/StreamK.hpp>
 #include <Tensile/Predicates.hpp>
 #include <Tensile/ReadMostlyMap.hpp>
+#include <Tensile/StreamK.hpp>
 #include <Tensile/Task.hpp>
 #include <Tensile/Utils.hpp>
 
@@ -87,7 +88,7 @@ namespace TensileLite
         bool generated = false;
         // Workgroups this kernel can keep resident per CU, captured from its
         // static resource usage. 0 means not recorded. Only the rocRoller
-        // Stream-K grid reads it (see rocRollerStreamKGrid).
+        // Stream-K grid reads it (see streamKGrid).
         size_t occupancy = 0;
         // Declared by a hand-written kernel that reduces every row of D in the
         // same order. A data-parallel RR_GEMM kernel runs without it. Other
@@ -388,17 +389,6 @@ namespace TensileLite
     };
 
     /**
-     * Which of a launch's C and D operands go through the workspace, and whether
-     * its C/D strides are the packed workspace strides.
-     */
-    struct WorkspaceRouting
-    {
-        bool useWsC      = false;
-        bool useWsD      = false;
-        bool useWsStride = false;
-    };
-
-    /**
      * Thrown when a launch requests uniform summation order but the resolved
      * kernel configuration is not row-uniform. A distinct type so the rocblaslt
      * host layer can map it to rocblaslt_status_invalid_value; a generic
@@ -408,34 +398,6 @@ namespace TensileLite
     {
     public:
         explicit UniformSummationOrderError(const std::string& what)
-            : std::runtime_error(what)
-        {
-        }
-    };
-
-    /**
-     * Thrown when a rocRoller Stream-K launch would run data-parallel tiles.
-     * The kernel cannot execute that regime. A distinct type so the rocblaslt
-     * host maps it to invalid_value; a generic runtime_error is an internal error.
-     */
-    class RocRollerStreamKDataParallelError : public std::runtime_error
-    {
-    public:
-        explicit RocRollerStreamKDataParallelError(const std::string& what)
-            : std::runtime_error(what)
-        {
-        }
-    };
-
-    /**
-     * Thrown when a rocRoller Stream-K launch is asked for a batch other than 1.
-     * The kernargs do not count batch. A distinct type so the host maps it to
-     * invalid_value, the same as the data-parallel refusal.
-     */
-    class RocRollerStreamKBatchError : public std::runtime_error
-    {
-    public:
-        explicit RocRollerStreamKBatchError(const std::string& what)
             : std::runtime_error(what)
         {
         }
@@ -504,6 +466,12 @@ namespace TensileLite
             Others, // Default
         };
 
+        ContractionSolution()                                      = default;
+        ContractionSolution(ContractionSolution const&)            = delete;
+        ContractionSolution(ContractionSolution&&)                 = delete;
+        ContractionSolution& operator=(ContractionSolution const&) = delete;
+        ContractionSolution& operator=(ContractionSolution&&)      = delete;
+
         static std::shared_ptr<ContractionSolution>
             Create(CustomKernel&& descriptor, int persistentLoopArgsVersion = 0);
 
@@ -531,11 +499,6 @@ namespace TensileLite
         }
 
         virtual bool isFallbackForHW(Hardware const&) const;
-
-        bool isStreamK() const
-        {
-            return sizeMapping.isStreamK();
-        }
 
         /**
          * @brief Returns the string representation of the solution's matching type.
@@ -875,7 +838,6 @@ namespace TensileLite
         static constexpr uint32_t kInternalArg0StaggerUShift = 16;
         static constexpr uint32_t kInternalArg0StaggerUMask  = 0xFF;
 
-        template <bool T_Debug>
         void calculateInternalArgs(uint32_t&                           internalArg0,
                                    uint32_t&                           internalArg1,
                                    Hardware const*                     hardware,
@@ -888,7 +850,8 @@ namespace TensileLite
                                    size_t                              autoStaggerU,
                                    size_t                              autoStaggerUStrideShift,
                                    uint32_t                            autoGsuVal,
-                                   AdaptiveGemmNTAB                    ntab) const;
+                                   AdaptiveGemmNTAB                    ntab,
+                                   bool                                debug) const;
 
         // Bit of the gemm_count arg (ArgType is bits 30-31) set for a single call that is a
         // pure gemm, see pureGemmCall. Only grouped gemm reads the count.
@@ -1213,42 +1176,213 @@ namespace TensileLite
         // the two apart when sizeMapping alone cannot (tensile_host.cpp).
         bool isHandwrittenCustomKernel() const;
 
-        // True for a hand-written custom kernel launched on rocRoller's Stream-K
-        // grid: one whose grid or workspace is RocRollerStreamK, or that reads
-        // an RR_SK kernarg derived from that grid.
-        bool usesRocRollerStreamK() const;
+        // The generator of the class this solution was made as.
+        virtual Generator getGeneratorType() const
+        {
+            return kGeneratorType;
+        }
 
-        // True when this solution is a rocRoller Stream-K kernel and the launch
-        // for problem would run data-parallel tiles, which the kernel cannot do
-        // (see rocRollerStreamKHasDataParallelTiles in RocRollerStreamKKernargs.hpp).
-        // The launch throws in that case; selection must refuse the solution.
-        //
-        // The grid origami picks depends on problem.workspaceSize(): a workspace
-        // too small for the partial tiles forces the grid to the tile count.
-        // A support check with a small workspace can therefore report no
-        // data-parallel tiles, and a later launch of the same problem with a
-        // larger workspace can throw. The check fails safe. It is not a
-        // function of the problem sizes alone.
-        bool rocRollerStreamKHasDataParallelTiles(Problem const&  problem,
-                                                  Hardware const& hardware) const;
+        // A generated kernel says so in sizeMapping, a handwritten one in its
+        // workspace type.
+        virtual bool isStreamK() const
+        {
+            return sizeMapping.isStreamK()
+                   || m_customKernel.workspaceType == CustomWorkspaceType::StreamK
+                   || m_customKernel.workspaceType == CustomWorkspaceType::StreamKWithReduction;
+        }
+
+        // Additional launch restrictions beyond the standard solution predicates.
+        // Evaluate with the workspace budget intended for the launch.
+        virtual bool isSolutionSupported(Problem const&, Hardware const&) const
+        {
+            return true;
+        }
+
+    protected:
+        CustomKernelLaunchAttributes
+            prepareCustomLaunchAttributes(Problem const&                  problem,
+                                          Hardware const&                 hardware,
+                                          PersistentLaunchSettings const& launch,
+                                          GSUSettings const&              gsuSettings) const;
+
+        dim3 getGridSize(CustomKernelLaunchAttributes const& attributes,
+                         Problem const&                      problem) const;
+        size_t getGridExtent(CustomGridSize                      mode,
+                             CustomKernelLaunchAttributes const& attributes,
+                             Problem const&                      problem) const;
+
+        // Apply the shared launch rules to the raw grid returned by getGridSize().
+        void finalizeCustomLaunchGeometry(CustomKernelLaunchAttributes& attributes) const;
+
+        struct CustomCallRequest
+        {
+            Problem const&                  problem;
+            ContractionInputs const&        inputs;
+            Hardware const&                 hardware;
+            PersistentLaunchSettings const& launch;
+            GSUSettings const&              gsuSettings;
+            bool                            debug;
+        };
+
+        // The shared generator state for one launch. A generator with semantics of
+        // its own extends it with the state they need and overrides append.
+        struct LaunchState
+        {
+            LaunchState(ContractionSolution const&          solution,
+                        CustomCallRequest const&            request,
+                        CustomKernelLaunchAttributes const& attributes)
+                : routing(attributes.routing)
+                , usesDataParallelArgsV1(
+                      solution.internalArgsSupport.persistentLoopArgsVersion == 1)
+                , startStrideCD(solution.problemType.useInitialStridesCD ? 0 : 1)
+                , descriptorStrideAB(
+                      usesDataParallelArgsV1 && solution.problemType.useInitialStridesAB ? 0 : 1)
+                , descriptorStrideCD(usesDataParallelArgsV1 ? startStrideCD : 1)
+                , descriptorA(solution.problemType.sparse == 1 ? request.problem.compressed()
+                                                               : request.problem.a())
+                , descriptorB(solution.problemType.sparse == 2 ? request.problem.compressed()
+                                                               : request.problem.b())
+                , aAddress(solution.problemType.sparse == 1 ? request.inputs.compressed
+                                                            : request.inputs.a)
+                , bAddress(solution.problemType.sparse == 2 ? request.inputs.compressed
+                                                            : request.inputs.b)
+                , pointerArrayBatch(request.problem.batchMode()
+                                    == ContractionProblemGemm::BATCHMODE::POINTER_ARRAY)
+                , m_d(request.problem.d())
+            {
+                auto const& problem  = request.problem;
+                auto const* hardware = &request.hardware;
+
+                auto [autoWGM, autoWGMXCC, autoWGMXCCCHUNK, autoWGMXCCSPLITK]
+                    = solution.calculateAutoWGM(problem, hardware, request.launch.grid);
+                auto [autoStaggerUMapping, autoStaggerU, autoStaggerUStrideShift]
+                    = solution.calculateAutoStaggerU(
+                        problem, hardware, request.launch.grid, autoWGM);
+                solution.calculateInternalArgs(internalArg0,
+                                               internalArg1,
+                                               hardware,
+                                               problem.getParams(),
+                                               autoWGM,
+                                               autoWGMXCC,
+                                               autoWGMXCCCHUNK,
+                                               autoWGMXCCSPLITK,
+                                               autoStaggerUMapping,
+                                               autoStaggerU,
+                                               autoStaggerUStrideShift,
+                                               attributes.autoGsu,
+                                               solution.calculateAdaptiveGemmNTAB(
+                                                   problem, hardware),
+                                               request.debug);
+            }
+
+            LaunchState(LaunchState const&)            = delete;
+            LaunchState(LaunchState&&)                 = delete;
+            LaunchState& operator=(LaunchState const&) = delete;
+            LaunchState& operator=(LaunchState&&)      = delete;
+            virtual ~LaunchState()                     = default;
+
+            // Packs a semantic the shared generator does not own. Returns whether it did.
+            virtual bool append(KernelArguments&, CustomArgDefinition const&)
+            {
+                return false;
+            }
+
+            size_t wsStride(size_t idx) const
+            {
+                size_t s = startStrideCD ? m_d.sizes()[0] : 1;
+                for(size_t i = startStrideCD; i < idx; ++i)
+                    s *= m_d.sizes()[i];
+                return s;
+            }
+
+            static size_t scaleStride(TensorDescriptor const& scaleDesc,
+                                      TensorDescriptor const& dataDesc,
+                                      bool                    packed,
+                                      size_t                  boundIdx,
+                                      size_t                  mxBlock,
+                                      size_t                  idx)
+            {
+                if(!packed)
+                    return scaleDesc.strides()[idx];
+                std::vector<size_t> sizes = dataDesc.sizes();
+                if(mxBlock && boundIdx < sizes.size())
+                    sizes[boundIdx] = CeilDivide(sizes[boundIdx], mxBlock);
+                size_t stride = 1;
+                for(size_t ii = 0; ii < idx && ii < sizes.size(); ii++)
+                    stride *= sizes[ii];
+                return stride;
+            }
+
+            WorkspaceRouting        routing;
+            bool                    usesDataParallelArgsV1;
+            size_t                  startStrideCD;
+            size_t                  descriptorStrideAB;
+            size_t                  descriptorStrideCD;
+            TensorDescriptor const& descriptorA;
+            TensorDescriptor const& descriptorB;
+            void const*             aAddress;
+            void const*             bAddress;
+            bool                    pointerArrayBatch;
+
+            uint32_t internalArg0 = 0;
+            uint32_t internalArg1 = 0;
+            uint32_t debugPattern = 0xDB000001;
+
+        private:
+            TensorDescriptor const& m_d;
+        };
+
+        virtual KernelInvocation buildCustomInvocation(CustomCallRequest const& request) const;
+        // Packs the args. A semantic the shared generator does not own gets sent
+        // to the generator specific append.
+        KernelInvocation packCustomCall(CustomCallRequest const&            request,
+                                        CustomKernelLaunchAttributes const& attributes,
+                                        LaunchState&                        state) const;
+
+        virtual size_t      customWorkspaceSize(CustomWorkspaceType workspace,
+                                                Problem const&      problem,
+                                                Hardware const&     hardware) const;
+        virtual std::string customUniformSummationOrderObstacle(Problem const&  problem,
+                                                                Hardware const& hardware,
+                                                                char const** obstacleToken) const;
 
     private:
-        // Checks the scheduling arguments against the layout version.
-        static void checkCustomKernelArgs(CustomKernel const& descriptor,
-                                          int                 persistentLoopArgsVersion);
+        // The generator this class implements: every semantic that isn't owned by a
+        // more specific generator's subclass.
+        static constexpr Generator kGeneratorType = Generator::Shared;
+
+        static std::shared_ptr<ContractionSolution>
+            scanCustomKernelArgs(CustomKernel const& descriptor, int persistentLoopArgsVersion);
+
+        // Hands a grid, workspace or argument semantic to the solution of the generator
+        // that owns it, making that solution on the first one. Semantics the base class
+        // owns belong to every generator. Defined in ContractionSolution.cpp.
+        template <typename Semantic>
+        static void registerGeneratorOwner(std::shared_ptr<ContractionSolution>& solution,
+                                           std::string const&                    kernelName,
+                                           Semantic                              semantic);
+
+        // What a generator's solution learns from each semantic it owns, during the
+        // descriptor scan and before the solution is published.
+        virtual void registerFeature(CustomArgSemantic)
+        {
+        }
+
+        virtual void registerFeature(CustomGridSize)
+        {
+        }
+
+        virtual void registerFeature(CustomWorkspaceType)
+        {
+        }
 
         CustomKernel m_customKernel;
+        // Read off the descriptor's args by the scan, for handwritten kernels only.
+        bool m_hasNumWorkGroupsArg = false;
 
         WorkspaceRouting workspaceRouting(size_t                          resolvedAccumulation,
                                           size_t                          gsu,
                                           PersistentLaunchSettings const& launch) const;
-
-        dim3 getGridSize(Problem const&                    problem,
-                         dim3 const&                       tiles,
-                         uint32_t                          gsu,
-                         int                               computeUnits,
-                         size_t                            persistentGrid,
-                         std::function<uint32_t()> const& rocRollerStreamKGrid) const;
 
         void validateStreamKClusterDescriptor() const;
 
@@ -1308,46 +1442,6 @@ namespace TensileLite
         size_t requiredWorkspaceSizeForSplitTiles(Problem const& problem,
                                                  size_t         gsu,
                                                  size_t         tiles) const;
-
-        // The Stream-K grid for a rocRoller custom kernel: the single source of
-        // truth for both the launch geometry and the numWGs kernarg, which must
-        // never disagree, and for the partial-tile workspace sized from it.
-        //
-        // Deliberately NOT getPersistentGridImpl() / resolveStreamKSettings():
-        // rocRoller partitions work differently and substituting Tensile's
-        // decomposition would silently corrupt its fixup pass.
-        //
-        // A port of rocRoller's chooseStreamKGridSize
-        // (library/src/amd_detail/rocblaslt/src/rocroller/runtime_args_selection.cpp):
-        // origami::streamk::select_reduction then select_grid_size, both in
-        // k_split_aware mode, over the same field set rocRoller populates. The
-        // marshalling lives in RocRollerStreamKGrid.hpp so the oracle test
-        // (tests/RocRollerStreamKGrid_test.cpp) can hold it against a verbatim
-        // transcription of that function.
-        //
-        // Deliberately NOT getPersistentGridImpl()'s origami adapter: that one
-        // also sets a_transpose, b_transpose, mi and workgroup_mapping and uses
-        // depthU for mt.k, which selects a different grid.
-        //
-        // One deviation, documented at the definition: customKernel.occupancy
-        // == 0 (not recorded by the logic file) means the grid cannot be
-        // reproduced at all, so this falls back to the CU count honouring
-        // smCountTarget and persistentMaxCUs, clamped to StreamKFlagElements.
-        // So does missing analytical hardware, and an empty problem (M, N or
-        // batch 0), on which origami divides by the zero tile count.
-        // chooseStreamKGridSize returns the origami answer unchanged. The
-        // launch keeps that answer when no workgroup holds a partial tile
-        // (tiles % grid == 0), which is a data-parallel grid of one workgroup
-        // per tile and may exceed StreamKFlagElements. A grid that does write
-        // flags (tiles % grid != 0) and is wider than that slot is clamped to
-        // it: each problem's flag slot is StreamKFlagElements ints.
-        // Defined in StreamK.cpp, next to the other Stream-K launch helpers.
-        uint32_t rocRollerStreamKGrid(Problem const& problem, Hardware const& hardware) const;
-
-        // The grid a launch uses, or a throw when that grid would run
-        // data-parallel tiles. Memoised by the caller.
-        uint32_t rocRollerStreamKCheckedGrid(Problem const&  problem,
-                                             Hardware const& hardware) const;
 
         // Same StreamK grid / reduction solve() packs, including the
         // insufficient-workspace fall back to tree + grid==tiles.

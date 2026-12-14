@@ -33,6 +33,7 @@
 #include <Tensile/ExactLogicLibrary.hpp>
 #include <Tensile/FreeSizeLibrary.hpp>
 #include <Tensile/GranularitySelectionLibrary.hpp>
+#include <Tensile/KernelArguments/Rocroller/RocRollerSolution.hpp>
 #include <Tensile/MLPClassificationLibrary.hpp>
 #include <Tensile/MapLibrary.hpp>
 #include <Tensile/MasterSolutionLibrary.hpp>
@@ -1208,6 +1209,30 @@ TEST(MessagePackWritingTest, RejectsReadingIntoAnExistingSolution)
     EXPECT_EQ(existing.kernelName, "unchanged");
 }
 
+TEST(MessagePackWritingTest, ReconstructsRocRollerSolutionWithoutANewWireTag)
+{
+    CustomKernel descriptor;
+    descriptor.name          = "rr_probe";
+    descriptor.workspaceType = CustomWorkspaceType::RocRollerStreamK;
+    auto solution            = makeSolution(7, descriptor);
+    auto bytes               = MessagePackWriteSolutionListData({solution});
+
+    auto loaded = loadSolutions(bytes, 7);
+    ASSERT_NE(loaded, nullptr);
+    auto reloaded = loaded->solutions.at(7);
+    EXPECT_TRUE(RocRoller::areRocRollerSemanticsUsed(*reloaded));
+    EXPECT_TRUE(reloaded->isStreamK());
+    EXPECT_EQ(MessagePackWriteSolutionListData({reloaded}), bytes);
+
+    descriptor.generated = true;
+    solution             = makeSolution(7, descriptor);
+    loaded               = loadSolutions(MessagePackWriteSolutionListData({solution}), 7);
+    ASSERT_NE(loaded, nullptr);
+    reloaded = loaded->solutions.at(7);
+    EXPECT_FALSE(RocRoller::areRocRollerSemanticsUsed(*reloaded));
+    EXPECT_FALSE(reloaded->isStreamK());
+}
+
 // A problem type the cluster schedule does not support is refused at load.
 TEST(MessagePackWritingTest, ClusterProblemTypeLimitsFailTheLoad)
 {
@@ -1239,6 +1264,37 @@ TEST(MessagePackWritingTest, ClusterProblemTypeLimitsFailTheLoad)
     // A cluster the schedule cannot run for any problem type fails the load too.
     solution->sizeMapping.clusterDim  = {3, 1, 1};
     EXPECT_EQ(reload(), nullptr);
+}
+
+TEST(MessagePackWritingTest, IndexedLibraryMaterializesRocRollerSolution)
+{
+    CustomKernel descriptor;
+    descriptor.name          = "rr_probe";
+    descriptor.workspaceType = CustomWorkspaceType::RocRollerStreamK;
+    descriptor.args          = {{CustomArgType::int64, CustomArgSemantic::RR_NumTilesM}};
+    auto handwritten         = makeSolution(7, descriptor);
+
+    descriptor.generated = true;
+    auto generated       = makeSolution(8, descriptor);
+
+    Master original;
+    original.solutions.emplace(handwritten->index, handwritten);
+    original.solutions.emplace(generated->index, generated);
+    original.library = std::make_shared<SingleContractionLibrary>(handwritten);
+
+    auto indexed = loadData(MessagePackWriteIndexedLibraryData(original));
+    ASSERT_NE(indexed, nullptr);
+    ASSERT_NE(indexed->blobCache, nullptr);
+    EXPECT_EQ(indexed->blobCache->materializedCount(), 0u);
+
+    auto reloaded = indexed->blobCache->get(handwritten->index);
+    ASSERT_TRUE(RocRoller::areRocRollerSemanticsUsed(*reloaded));
+    EXPECT_TRUE(reloaded->isStreamK());
+
+    auto reloadedGenerated = indexed->blobCache->get(generated->index);
+    ASSERT_NE(reloadedGenerated, nullptr);
+    EXPECT_FALSE(RocRoller::areRocRollerSemanticsUsed(*reloadedGenerated));
+    EXPECT_FALSE(reloadedGenerated->isStreamK());
 }
 
 TEST(MessagePackWritingTest, ReportsWhatCannotBeWritten)

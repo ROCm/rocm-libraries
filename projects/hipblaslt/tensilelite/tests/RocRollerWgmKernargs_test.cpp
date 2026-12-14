@@ -15,6 +15,7 @@
 #include <Tensile/KernelArguments/Rocroller/RocRollerWgmKernargs.hpp>
 
 using namespace TensileLite;
+using namespace TensileLite::RocRoller;
 
 namespace
 {

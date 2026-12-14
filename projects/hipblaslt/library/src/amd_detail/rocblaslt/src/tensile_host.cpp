@@ -71,6 +71,7 @@
 #include <Tensile/Debug.hpp>
 #include <Tensile/EmbeddedLibrary.hpp>
 #include <Tensile/FusedA2AKernArg.hpp>
+#include <Tensile/KernelArguments/Rocroller/RocRollerSolution.hpp>
 #include <Tensile/LocalKernelIndex.hpp>
 #include <Tensile/LongPath.hpp>
 #include <Tensile/MasterSolutionLibrary.hpp>
@@ -6437,21 +6438,13 @@ static void storeSelectionProblem(TensileDataGemm& data, const RocblasltContract
 }
 #endif
 
-static bool isCheckedInRocRollerSolution(TensileLite::ContractionSolution const& solution)
-{
-    // unroll > 0 marks rocRoller: getCustomKernelConfig refuses unroll on any other origin.
-    return !solution.getCustomKernel().generated && !solution.getCustomKernel().name.empty()
-           && solution.getCustomKernel().unroll > 0;
-}
-
 static rocblaslt_status
     requireCheckedInRocRollerSolution(const char*                              caller,
                                       TensileLite::ContractionSolution const& solution)
 {
-    if(isCheckedInRocRollerSolution(solution))
+    if(TensileLite::RocRoller::isRocRollerKernel(solution))
         return rocblaslt_status_success;
-    if(!solution.getCustomKernel().generated && !solution.getCustomKernel().name.empty()
-       && solution.getCustomKernel().unroll <= 0)
+    if(solution.isHandwrittenCustomKernel())
     {
         log_error(caller,
                   "a GEMM routed to rocRoller was given an algorithm that declares no unroll");
@@ -6464,13 +6457,11 @@ static rocblaslt_status
 
 static bool readsStreamKFlags(const TensileLite::ContractionSolution& solution)
 {
-    // A handwritten rocRoller Stream-K custom kernel has sizeMapping.isStreamK()
-    // == false. Its Stream-K flags live on customKernel: one int per workgroup,
-    // zeroed before and after each launch, private to the stream. The GSU
-    // region is shared across streams.
-    // Same predicate as ContractionSolution::usesRocRollerStreamK and the
-    // client synchronizer scan: grid, workspace type, or any RR_SK kernarg.
-    if(solution.usesRocRollerStreamK())
+    // A rocRoller Stream-K kernel has one flag per workgroup, zeroed before and
+    // after each launch, private to the stream. The GSU region is shared across
+    // streams.
+    if(TensileLite::RocRoller::areRocRollerSemanticsUsed(solution)
+       && solution.isStreamK())
         return true;
 
     // A K-split custom kernel (TilesKPartials) keeps its arrival counters in its
@@ -7552,12 +7543,12 @@ rocblaslt_status runContractionProblem(rocblaslt_handle                   handle
     }
     // Must precede the generic handler: a user-input rejection, not an internal
     // failure.
-    catch(const TensileLite::RocRollerStreamKDataParallelError& e)
+    catch(const TensileLite::RocRoller::StreamKDataParallelError& e)
     {
         log_error(__func__, e.what());
         status = rocblaslt::statusForRocRollerStreamKDataParallel(e);
     }
-    catch(const TensileLite::RocRollerStreamKBatchError& e)
+    catch(const TensileLite::RocRoller::StreamKBatchError& e)
     {
         log_error(__func__, e.what());
         status = rocblaslt::statusForRocRollerStreamKBatch(e);
@@ -8103,12 +8094,12 @@ rocblaslt_status makeArgument(rocblaslt_handle             handle,
         }
         status = rocblaslt_status_success;
     }
-    catch(const TensileLite::RocRollerStreamKDataParallelError& e)
+    catch(const TensileLite::RocRoller::StreamKDataParallelError& e)
     {
         log_error(__func__, e.what());
         status = rocblaslt::statusForRocRollerStreamKDataParallel(e);
     }
-    catch(const TensileLite::RocRollerStreamKBatchError& e)
+    catch(const TensileLite::RocRoller::StreamKBatchError& e)
     {
         log_error(__func__, e.what());
         status = rocblaslt::statusForRocRollerStreamKBatch(e);
@@ -9942,7 +9933,7 @@ rocblaslt_status isSolutionSupported(rocblaslt_handle        handle,
             log_error(__func__, "Solution is not supported");
             return rocblaslt_status_invalid_value;
         }
-        if(solution->rocRollerStreamKHasDataParallelTiles(tensile_prob, *hardware))
+        if(!solution->isSolutionSupported(tensile_prob, *hardware))
         {
             log_error(__func__,
                       "rocRoller Stream-K solution would run data-parallel tiles for this "
