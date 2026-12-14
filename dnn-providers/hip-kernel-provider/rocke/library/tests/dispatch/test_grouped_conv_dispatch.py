@@ -1315,6 +1315,17 @@ def test_wgrad_request_can_refuse_the_16bit_atomic_split_k():
     )
 
 
+@pytest.mark.parametrize("bad", ["false", "", 0, 1, None])
+def test_wgrad_request_rejects_non_bool_16bit_atomic_setting(bad):
+    """A non-bool ``allow_16bit_atomic_split_k`` (a truthy string such as
+    "false") must be refused, not read by truthiness: it would otherwise admit
+    the atomic instances the caller meant to opt out of."""
+    req = dataclasses.replace(_req(direction="wgrad"), allow_16bit_atomic_split_k=bad)
+    with pytest.raises(ValueError, match="allow_16bit_atomic_split_k"):
+        gc.dispatch_conv_grouped(req)
+    assert not gc.dispatch_conv_grouped_all(req)
+
+
 # ---------------------------------------------------------------------------
 # The list file: canonical, and its loader refuses a broken one
 # ---------------------------------------------------------------------------

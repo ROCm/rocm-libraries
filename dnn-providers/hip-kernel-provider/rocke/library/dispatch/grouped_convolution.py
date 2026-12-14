@@ -490,6 +490,11 @@ def _request_errors(req: OperatorRequest) -> tuple[str, ...]:
         errors.append(f"unsupported dtype {req.dtype!r}; fp16 or bf16 only")
     if req.layout.upper() != "NHWC":
         errors.append(f"unsupported layout {req.layout!r}; NHWC only")
+    if type(req.allow_16bit_atomic_split_k) is not bool:
+        errors.append(
+            "allow_16bit_atomic_split_k must be a bool, got "
+            f"{req.allow_16bit_atomic_split_k!r}"
+        )
     flavor = req.resolved_llvm_flavor()
     if flavor not in LLVM_FLAVORS:
         errors.append(
