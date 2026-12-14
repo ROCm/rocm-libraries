@@ -72,7 +72,7 @@ class PersistentKernelState:
     def callHalfPlrPrefetchAcrossPersistent(self, kernel, loopCopy):
       """Jump to the shared PAP block before the final HalfPLR loop trip."""
       module = Module("callHalfPlrPrefetchAcrossPersistent")
-      if not (kernel["HalfPLR"] and kernel["PrefetchAcrossPersistent"]):
+      if not (kernel["_HalfPLR"] and kernel["PrefetchAcrossPersistent"]):
         return module
 
       module.add(SCmpEQU32(
@@ -89,7 +89,7 @@ class PersistentKernelState:
         self, kernel, tensorParametersA, tensorParametersB):
       """Emit one PAP body shared by all three rotating HalfPLR loop copies."""
       module = Module("halfPlrPrefetchAcrossPersistentBlock")
-      if not (kernel["HalfPLR"] and kernel["PrefetchAcrossPersistent"]):
+      if not (kernel["_HalfPLR"] and kernel["PrefetchAcrossPersistent"]):
         return module
 
       afterLabel = Label(self.labels.getNameInc("AfterHalfPlrPAPBlock"), "")
@@ -140,7 +140,7 @@ class PersistentKernelState:
                              kernel.get("PrefetchAcrossPersistent", 0)))
 
     # ReuseAcrossPersistent has no predicate of its own: emitters read
-    # kernel["ReuseAcrossPersistent"] the way they read kernel["HalfPLR"]. Every
+    # kernel["ReuseAcrossPersistent"] the way they read kernel["_HalfPLR"]. Every
     # precondition RAP has is a reject in Solution.assignDerivedParameters -- or,
     # for nonpersistent work, a clear of the flag itself -- so a solution that
     # reaches codegen with the flag set has already been checked.
@@ -635,7 +635,7 @@ class PersistentLoop(Component):
             finally:
                 writer.states.rapInPapNextTilePrefetch = rapOuter
             module.add(writer.papRestoreCurrentTileIdentity(kernel, previous, subtile=subtile))
-        if (not subtile and kernel["enableTDMA"] and kernel["enableTDMB"] and not kernel["NoTailLoop"] and not kernel["HalfPLR"]):
+        if (not subtile and kernel["enableTDMA"] and kernel["enableTDMB"] and not kernel["NoTailLoop"] and not kernel["_HalfPLR"]):
             module.add(writer.papTdmUpdateDescriptor(kernel, tPA, tPB, preservePapBank=False))
             if kernel["ProblemType"]["MXBlockA"] and kernel["ProblemType"]["MXBlockB"]:
                 module.add(writer.papTdmUpdateDescriptor(kernel, tPA["MX"], tPB["MX"], preservePapBank=False))
@@ -649,7 +649,7 @@ class PersistentLoop(Component):
             if kernel["ProblemType"]["MXBlockA"] and kernel["ProblemType"]["MXBlockB"]:
                 module.add(writer.papTdmUpdateDescriptor(kernel, tPA["MX"], tPB["MX"]))
         loopCounterName = writer.loopCounterName(kernel, writer.states.unrollIdx)
-        snapshotLoopCounter = kernel["HalfPLR"] or writer.states.currentTileWork.k_start is not None
+        snapshotLoopCounter = kernel["_HalfPLR"] or writer.states.currentTileWork.k_start is not None
         if snapshotLoopCounter:
             previous = writer.vgprPool.checkOutAligned(2, 1, "PAP loop counters")
             module.add(VMovB32(dst=vgpr(previous), src=sgpr(loopCounterName), comment="checkpoint LoopCounter for PAP restore"))

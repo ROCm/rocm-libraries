@@ -138,6 +138,22 @@ class TestGetBuildClientLibraryArguments:
         )
         assert "--keep-build-tmp" in result
 
+    def test_loopmodel_schedule_flags(self, monkeypatch, tmp_path):
+        """OutputLoopIR and the GIR schedule paths are argv entries, not a shell string."""
+        _default_globalParameters_overrides(monkeypatch)
+        monkeypatch.setitem(globalParameters, "OutputLoopIR", True)
+        monkeypatch.setitem(globalParameters, "GIRScheduleDumpPath", "/tmp/gir-dump")
+        monkeypatch.setitem(globalParameters, "GIRScheduleLoadPath", "/tmp/gir-load")
+        result = CW.getBuildClientLibraryArguments(
+            buildPath=str(tmp_path),
+            libraryLogicPath=str(tmp_path / "logic"),
+            cxxCompiler="/usr/bin/hipcc",
+            targetGfx="gfx942",
+        )
+        assert "--output-loop-ir" in result
+        assert "--dump-gir-schedule=/tmp/gir-dump" in result
+        assert "--load-gir-schedule=/tmp/gir-load" in result
+
     def test_disable_asm_comments_flag(self, monkeypatch, tmp_path):
         """Line 283-284: --disable-asm-comments appended when DisableAsmComments is True."""
         _default_globalParameters_overrides(monkeypatch)
