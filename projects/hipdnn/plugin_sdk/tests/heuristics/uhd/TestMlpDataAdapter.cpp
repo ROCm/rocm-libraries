@@ -393,6 +393,56 @@ TEST(TestMlpDataAdapter, ARowTheModelCannotEncodeIsDeclined)
     EXPECT_TRUE(std::isfinite(adapter->score({NAN_VALUE, NAN_VALUE, NAN_VALUE, NAN_VALUE})));
 }
 
+TEST(TestMlpDataAdapter, AnInputBeyondFloatRangeIsDeclined)
+{
+    const auto adapter = loadTiny([](fb::MlpModelT& model) { model.inputs[0]->scale = 1e-300; });
+    ASSERT_NE(adapter, nullptr);
+    EXPECT_TRUE(std::isnan(adapter->score({1.0})));
+    EXPECT_TRUE(std::isnan(adapter->score({-1.0})));
+    EXPECT_TRUE(std::isfinite(adapter->score({0.0})));
+}
+
+TEST(TestMlpDataAdapter, AnOverflowingNetworkOutputIsDeclined)
+{
+    const auto single = loadTiny([](fb::MlpModelT& model) {
+        model.inputs[0]->scale = 1e-30;
+        model.networks[0]->layers[0]->weights = {1e30F};
+    });
+    ASSERT_NE(single, nullptr);
+    EXPECT_TRUE(std::isnan(single->score({1.0})));
+
+    // Multi-layer overflow through silu: layer 0 produces +/-inf, layer 1 combines them to NaN
+    // before silu so the NaN-safe clamp is exercised.
+    const auto multi = loadTiny([](fb::MlpModelT& model) {
+        model.inputs[0]->scale = 1e-30;
+        model.networks[0]->layers.clear();
+
+        auto layer0 = std::make_unique<fb::MlpLayerT>();
+        layer0->inputs = 1;
+        layer0->outputs = 2;
+        layer0->weights = {1e30F, -1e30F};
+        layer0->biases = {0.0F, 0.0F};
+
+        auto layer1 = std::make_unique<fb::MlpLayerT>();
+        layer1->inputs = 2;
+        layer1->outputs = 1;
+        layer1->weights = {1.0F, 1.0F};
+        layer1->biases = {0.0F};
+
+        auto layer2 = std::make_unique<fb::MlpLayerT>();
+        layer2->inputs = 1;
+        layer2->outputs = 1;
+        layer2->weights = {1.0F};
+        layer2->biases = {0.0F};
+
+        model.networks[0]->layers.push_back(std::move(layer0));
+        model.networks[0]->layers.push_back(std::move(layer1));
+        model.networks[0]->layers.push_back(std::move(layer2));
+    });
+    ASSERT_NE(multi, nullptr);
+    EXPECT_TRUE(std::isnan(multi->score({1.0})));
+}
+
 TEST(TestMlpDataAdapter, AnEmptyBatchScoresNothing)
 {
     const auto adapter = loadFixture();

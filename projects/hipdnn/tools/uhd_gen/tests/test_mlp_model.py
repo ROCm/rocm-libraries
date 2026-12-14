@@ -171,6 +171,47 @@ def test_a_row_the_runtime_would_decline_scores_nan():
         ensemble.predict(np.zeros((2, 3)))
 
 
+def test_an_input_beyond_float32_range_or_overflowing_output_scores_nan():
+    tiny_scale = MlpEnsemble(
+        num_features=1,
+        input_slots=np.array([0], dtype=np.int64),
+        input_mean=np.array([0.0]),
+        input_scale=np.array([1e-300]),
+        missing_slots=np.array([], dtype=np.int64),
+        networks=[
+            [
+                (
+                    np.array([[2.0]], dtype=np.float32),
+                    np.array([0.5], dtype=np.float32),
+                )
+            ]
+        ],
+        target_mean=1.0,
+        target_scale=2.0,
+    )
+    scores = tiny_scale.predict(np.array([[1.0], [-1.0], [0.0]]))
+    assert np.isnan(scores[0]) and np.isnan(scores[1]) and np.isfinite(scores[2])
+
+    overflowing = MlpEnsemble(
+        num_features=1,
+        input_slots=np.array([0], dtype=np.int64),
+        input_mean=np.array([0.0]),
+        input_scale=np.array([1e-30]),
+        missing_slots=np.array([], dtype=np.int64),
+        networks=[
+            [
+                (
+                    np.array([[1e30]], dtype=np.float32),
+                    np.array([0.0], dtype=np.float32),
+                )
+            ]
+        ],
+        target_mean=1.0,
+        target_scale=2.0,
+    )
+    assert np.isnan(overflowing.predict(np.array([[1.0]]))[0])
+
+
 def test_the_cpp_test_embeds_this_fixture_and_these_scores():
     """TestMlpDataAdapter.cpp must test the bytes the writer produces, scored as here."""
     if not CPP_TEST.exists():
