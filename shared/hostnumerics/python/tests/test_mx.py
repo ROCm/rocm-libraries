@@ -5,16 +5,14 @@ from _hostnumerics_test_support import *  # noqa: F403
 
 
 class MxTests(unittest.TestCase):  # noqa: F405
-    def test_dequantize_blocks_uses_stored_unsigned_codes(self):
-        data = hv.Tensor.from_storage(
-            hv.ScalarType.UInt4, hv.Layout(hv.Shape([1, 3]), [3, 1], 0), b"\x70\x0f"
+    def test_decodes_unsigned_codes_with_a_shared_zero_point(self):
+        # Tutorial. Three codes at block size two require two scales.
+        exact = hv.ScalarConversionOptions(
+            hv.IntegerRounding.TowardZero, hv.IntegerOverflow.Identity
         )
-        scales = hv.copy_from_numpy(
-            np.array([[2, 0.5]], dtype=np.float32), layout="compact"
-        )
-        zero = hv.Tensor.from_storage(
-            hv.ScalarType.UInt4, hv.Layout(hv.Shape([]), [], 0), b"\x08"
-        )
+        data = hv.Tensor.from_values(hv.ScalarType.UInt4, [1, 3], [0, 7, 15], exact)
+        scales = hv.Tensor.from_values(hv.ScalarType.Float32, [1, 2], [2, 0.5], exact)
+        zero = hv.Tensor.from_values(hv.ScalarType.UInt4, [], [8], exact)
         result = hv.dequantize_blocks(
             data,
             scales,
