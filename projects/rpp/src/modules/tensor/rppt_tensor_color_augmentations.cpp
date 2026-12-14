@@ -314,27 +314,25 @@ RppStatus rppt_lut(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr, Rpp
                    RppPtr_t lutPtr, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                    rppHandle_t rppHandle, RppBackend executionBackend) {
     rpp::Handle& handle = rpp::deref(rppHandle);
-    RPP_RETURN_IF_ERROR(rpp::validate<rpp::LutSpec>({rpp::view(srcDescPtr), rpp::view(dstDescPtr)},
-                                                    handle.GetBatchSize()));
-    return rpp::dispatch_dtype_pair<rpp::LutSpec>(
-        srcDescPtr->dataType, dstDescPtr->dataType, [&](auto s, auto d) {
-            using S = typename decltype(s)::type;
-            using D = typename decltype(d)::type;
-            S* src = rpp::tensor_ptr<S>(srcPtr, srcDescPtr);
-            D* dst = rpp::tensor_ptr<D>(dstPtr, dstDescPtr);
-            D* lut = static_cast<D*>(lutPtr);
-            return rpp::dispatch_backend(
-                handle, executionBackend,
-                [&] {
-                    return lut_host_tensor(src, srcDescPtr, dst, dstDescPtr, lut, roiTensorPtrSrc,
-                                           roiType, handle);
-                },
-                [&] {
-                    return RPP_HIP_CALL(hip_exec_lut_tensor(
-                        rpp::hip_ptr(src), srcDescPtr, rpp::hip_ptr(dst), dstDescPtr,
-                        rpp::hip_ptr(lut), roiTensorPtrSrc, roiType, handle));
-                });
-        });
+    const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
+    RPP_RETURN_IF_ERROR(rpp::validate<rpp::LutSpec>(views, handle.GetBatchSize()));
+    return rpp::dispatch_dtypes<rpp::LutSpec>(views, [&](auto s, auto d) {
+        using D = typename decltype(d)::type;
+        auto* src = rpp::tensor_ptr(srcPtr, srcDescPtr, s);
+        auto* dst = rpp::tensor_ptr(dstPtr, dstDescPtr, d);
+        D* lut = static_cast<D*>(lutPtr);
+        return rpp::dispatch_backend(
+            handle, executionBackend,
+            [&] {
+                return lut_host_tensor(src, srcDescPtr, dst, dstDescPtr, lut, roiTensorPtrSrc,
+                                       roiType, handle);
+            },
+            [&] {
+                return RPP_HIP_CALL(hip_exec_lut_tensor(
+                    rpp::hip_ptr(src), srcDescPtr, rpp::hip_ptr(dst), dstDescPtr, rpp::hip_ptr(lut),
+                    roiTensorPtrSrc, roiType, handle));
+            });
+    });
 }
 
 /******************** color_temperature ********************/
