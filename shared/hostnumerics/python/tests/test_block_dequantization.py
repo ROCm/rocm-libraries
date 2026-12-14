@@ -26,6 +26,9 @@ class BlockDequantizationTests(unittest.TestCase):
             output_type=hv.ScalarType.Float16,
             zero_points=zero,
         )
+        # Codes 0 and 7 form the first block and use scale 2. Code 15 forms the
+        # partial second block and uses scale 0.5. Each code subtracts zero point 8:
+        # (0 - 8) * 2 = -16, (7 - 8) * 2 = -2 and (15 - 8) * 0.5 = 3.5.
         np.testing.assert_array_equal(hv.decode_to_numpy(result), [[-16, -2, 3.5]])
 
     def test_scale_and_code_format_examples(self):
