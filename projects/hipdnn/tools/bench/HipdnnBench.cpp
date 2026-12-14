@@ -554,7 +554,8 @@ hipdnn_frontend::Error engineIdentity(hipdnnHandle_t handle,
     output["device_ordinal"] = device;
     // The kind of device, as the catalog page names it: a row is of a device kind, so a
     // shape measured on two GPUs of one SKU is one problem.
-    output["device_id"] = hipdnn_bench::deviceKindId(properties);
+    output["device_id"]
+        = hipdnn_bench::deviceKindId(hipdnn_bench::devicePropertiesForDevice(device, properties));
 
     // Which physical GPU ran it, for diagnosing one bad board; never a training identity.
     hipUUID uuid{};
@@ -1402,7 +1403,8 @@ int runBench(const std::vector<std::string>& args)
     }
     // The device, then the problem as the runtime sees it: a sweep has the catalog page's
     // extracted features, and a run without one is identified by its --query alone.
-    auto featureColumns = hipdnn_bench::deviceColumns(deviceProperties);
+    auto featureColumns = hipdnn_bench::deviceColumns(
+        hipdnn_bench::devicePropertiesForDevice(device, deviceProperties));
     for(auto& column : hipdnn_bench::problemColumns(catalog.problemFeatures))
     {
         featureColumns.push_back(std::move(column));
