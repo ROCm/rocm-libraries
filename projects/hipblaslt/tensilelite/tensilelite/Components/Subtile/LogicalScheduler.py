@@ -4870,6 +4870,19 @@ class LogicalScheduler:
       """
       return "NGLL" if step == 1 else "NGLLd%d" % (self.config.pgr - step + 1)
 
+    def _ngllEntryHere(self, chainIndex, step, uf):
+      """The entry label that starts a drain at this body, or None.
+
+      A prologue skip arrives on unroll copy 0, so an entry point for a given
+      depth belongs to whichever drain chain reaches that depth on copy 0 --
+      the same rule the NLL entry already follows with (ui + pgr) %% uf == 0.
+      Step 1 is the deepest entry and always lands on the fall-through, which
+      carries SkipToNGLL above.
+      """
+      if step == 1 or (chainIndex + step) % uf != 0:
+        return None
+      return "SkipTo" + self._ngllEntryLabel(step)
+
     def _preloopNgllGuards(self):
       """Preloop skip guards for every drain entry deeper than the NLL.
 
@@ -8353,11 +8366,9 @@ class LogicalScheduler:
         # load-free iterations, so they sit ahead of the spanNgll merge, which
         # only ever folds the body the NLL follows.
         for step in list(self._drainNgllSteps())[:-1]:
-            # step 1 is the deepest entry and already carries SkipToNGLL, added
-            # above so that everything branching there lands before the a2a
-            # segment switch.
-            if step > 1:
-                module.add(Label("SkipTo" + self._ngllEntryLabel(step), ""))
+            entry = self._ngllEntryHere(last, step, uf)
+            if entry:
+                module.add(Label(entry, ""))
             module.addComment0(f"NGLL_C{last}_d{pgr - step + 1}")
             module.add(self._emitNgllMaybeFused(
                 writer, kernel, f"NGLL_C{last}_d{pgr - step + 1}",
@@ -8404,8 +8415,9 @@ class LogicalScheduler:
             nll_ft_ui = 0
             nll_ft_3d = self._tail_merged_emitted
         if hasNGLL and not spanNgll:
-            if pgr > 2:
-                module.add(Label("SkipTo" + self._ngllEntryLabel(pgr - 1), ""))
+            entry = self._ngllEntryHere(last, pgr - 1, uf)
+            if entry:
+                module.add(Label(entry, ""))
             module.addComment0(f"NGLL_C{last}")
             module.add(self._emitNgllMaybeFused(writer, kernel, f"NGLL_C{last}",
                                       self._ngll_per_unroll[(last + pgr - 1) % uf]))
@@ -8442,6 +8454,9 @@ class LogicalScheduler:
                 name = f"NGLL_C{ui}" if lastBody else f"NGLL_C{ui}_d{pgr - step + 1}"
                 bodies = (self._ngll_per_unroll if lastBody
                           else self._ngll_noinc_per_unroll)
+                entry = self._ngllEntryHere(ui, step, uf)
+                if entry:
+                    module.add(Label(entry, ""))
                 module.addComment0(name)
                 module.add(self._emitNgllMaybeFused(
                     writer, kernel, name, bodies[(ui + step) % uf]))
