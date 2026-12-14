@@ -512,8 +512,10 @@ spelling, or a flag that is not a real bool, raises `ValueError` when the
 request is built. Broadcast, expanded, permuted, and row-padded views are
 accepted without copies; invalid dtype, rank, extent, or key stride raises
 `ValueError`. (This contract is the RDNA WMMA candidates'; the gfx950 unified
-2D/3D path also takes a bias, f32 only, and needs a pinned tuning spec that
-declares `attn_bias` -- see `AttentionRequest.use_attn_bias`'s comment in
+2D/3D path also takes a bias, f32 only: unpinned, the generic unified 2D/3D
+candidates serve it and the runner (`run_unified_attention_torch`) takes it as
+`additive_bias`; a pinned tuning spec that declares `attn_bias` binds it from
+`tensors["attn_bias"]` -- see `AttentionRequest.use_attn_bias`'s comment in
 `common.py`.) `emit_lse=True`
 requires a caller-owned FP32 `lse` tensor; direct dispatch accepts
 `[B,Hq,Sq]`, `[Hq,total_q]`, and layout-shaped forms, while the hipDNN graph

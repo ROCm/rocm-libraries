@@ -125,7 +125,7 @@ builder `build_attention_dense`). Engine: `hipkernel:Gfx950AttentionDense`.
   shown a bias graph.** They were retrained on this catalog (52 collapsed kernels plus 8
   additive-bias kernels), and `engine.trained_catalog_sha256` pins it. The corpus tool
   cannot yet emit a graph that carries an `attn_mask`, so no training graph has a bias
-  candidate (AICK-3322). That does not change a choice today: the 8 bias kernels are one
+  candidate. That does not change a choice today: the 8 bias kernels are one
   per head size, dtype and mask, all at 128/64, so a graph with an `attn_mask` has one
   bias kernel to pick. It starts to matter when a second bias tile is added, which needs
   that corpus option and another retrain.

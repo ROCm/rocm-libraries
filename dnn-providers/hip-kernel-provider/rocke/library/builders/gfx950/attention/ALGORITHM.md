@@ -8,7 +8,8 @@ split-KV) the production dispatcher chooses between. §8 additionally documents 
 **dense prefill kernel** — a peak-TFLOPS sibling (persistent grid-stride + on-chip
 ragged support) for the `[B, S, H, d]` prefill regime, with a single-sequence paged
 K/V mode. Most of its grid and persistent bodies read Q/K/V/O as strided views;
-§8, *Launch-time ABI*, lists the bodies that take packed tensors only.
+the [launch-time strides contract](../../../../platform/dsl_docs/instances/attention.md#launch-time-strides)
+lists the bodies that take packed tensors only.
 
 > The harness in this folder benchmarks against AITER's Triton
 > `unified_attention`; the CK DSL kernels mirror that Triton reference 1:1 in
