@@ -6,7 +6,9 @@
 //
 // The target's test kernel (gemm_sched_mfma on CDNA, gemm_sched_wmma on WMMA targets) runs C = A B^T
 // (256 x 256 x 512, f16 and bf16) with LDS layouts pad and auto, every sched value and, on gemm_sched_mfma, the
-// main loops overlap and fused (std.block.gemm compute_fused) (VARIANTS), each for the atom shapes in SHAPES
+// main loops overlap and fused (std.block.gemm compute_fused) and K-major A / B operands (std.block.gemm
+// a_kmajor / b_kmajor: ds_read_b64_tr_b16 reads on gfx950, gathers elsewhere and with kread gather; the same
+// fragments, so the same bits) (VARIANTS), each for the atom shapes in SHAPES
 // (gemm_sched_mfma: the default atom as std.block.gemm runs it, 32x32x16 on gfx950, and 32x32x8):
 //   - small-integer inputs: the output equals the CPU product bit for bit (gfx11: within the f32 bound, as random
 //     inputs: its WMMA is not exact on integer inputs, an exact 0 sum came out -7.9e-6 on gfx1151; the std.mma
@@ -141,16 +143,23 @@ struct Variant
     const char* lds;
     const char* sched;
     const char* loop;
+    const char*
+        major; // "", "a", "b" or "ab": the operands stored K-major (gemm_sched_mfma a_major / b_major k)
+    const char* kread; // "" (auto) or the k-major fragment read
 };
-const std::array<Variant, 9> VARIANTS = {{{"pad", "none", ""},
-                                          {"pad", "hotloop", ""},
-                                          {"pad", "auto", ""},
-                                          {"auto", "none", ""},
-                                          {"auto", "hotloop", ""},
-                                          {"auto", "auto", ""},
-                                          {"pad", "none", "overlap"},
-                                          {"pad", "none", "fused"},
-                                          {"auto", "none", "fused"}}};
+const std::array<Variant, 13> VARIANTS = {{{"pad", "none", "", "", ""},
+                                           {"pad", "hotloop", "", "", ""},
+                                           {"pad", "auto", "", "", ""},
+                                           {"auto", "none", "", "", ""},
+                                           {"auto", "hotloop", "", "", ""},
+                                           {"auto", "auto", "", "", ""},
+                                           {"pad", "none", "overlap", "", ""},
+                                           {"pad", "none", "fused", "", ""},
+                                           {"auto", "none", "fused", "", ""},
+                                           {"pad", "none", "kloop", "b", ""},
+                                           {"pad", "none", "fused", "a", ""},
+                                           {"pad", "none", "kloop", "ab", "gather"},
+                                           {"auto", "none", "overlap", "ab", ""}}};
 
 const std::array<const char*, 2> SHAPES = {"auto", "32x32x8"};
 
@@ -161,6 +170,7 @@ constexpr int K = 512;
 // One run: fills A and B (exact: small integers), checks C against the CPU, returns C's bytes in `out`.
 int run(Loaded& l,
         const std::string& dt,
+        const std::string& major,
         bool exact,
         bool bitExact,
         const std::string& label,
@@ -178,13 +188,19 @@ int run(Loaded& l,
         }
         return static_cast<float>(static_cast<double>(splitmix(s) >> 11) * 0x1.0p-52 - 1.0);
     };
+    // logical element (row, kk) of A (M x K) and B (N x K) at its place in memory: K-major operands are stored
+    // K x M / K x N
+    const bool akm = major.find('a') != std::string::npos;
+    const bool bkm = major.find('b') != std::string::npos;
+    const auto aAt = [&](size_t r, size_t kk) { return akm ? kk * M + r : r * K + kk; };
+    const auto bAt = [&](size_t r, size_t kk) { return bkm ? kk * N + r : r * K + kk; };
     for(size_t i = 0; i < a.n; ++i)
     {
-        a.set(i, value(i, 7, 3, 5));
+        a.set(aAt(i / K, i % K), value(i, 7, 3, 5));
     }
     for(size_t i = 0; i < b.n; ++i)
     {
-        b.set(i, value(i, 5, 1, 3));
+        b.set(bAt(i / K, i % K), value(i, 5, 1, 3));
     }
     a.up();
     b.up();
@@ -211,8 +227,8 @@ int run(Loaded& l,
             double mag = 0.0;
             for(int kk = 0; kk < K; ++kk)
             {
-                const double x = a.get(static_cast<size_t>(i) * K + kk);
-                const double y = b.get(static_cast<size_t>(j) * K + kk);
+                const double x = a.get(aAt(i, kk));
+                const double y = b.get(bAt(j, kk));
                 ref += x * y;
                 mag += std::fabs(x * y);
             }
@@ -265,7 +281,7 @@ int main(int argc, char** argv)
                 const std::string shape = mfma ? SHAPES.at(si) : "";
                 std::array<std::vector<uint8_t>, 2> base{};
                 bool first = true;
-                for(const auto& [lds, sched, loop] : VARIANTS)
+                for(const auto& [lds, sched, loop, major, kread] : VARIANTS)
                 {
                     if(*loop != '\0' && !mfma)
                     {
@@ -277,7 +293,11 @@ int main(int argc, char** argv)
                         = std::string(R"({"dtype":")") + dt + R"(","lds":")" + lds
                           + R"(","sched":")" + sched + "\""
                           + (*loop != '\0' ? std::string(R"(,"loop":")") + loop + "\"" : "")
-                          + (!shape.empty() ? R"(,"shape":")" + shape + "\"" : "") + "}";
+                          + (!shape.empty() ? R"(,"shape":")" + shape + "\"" : "")
+                          + (std::strchr(major, 'a') != nullptr ? R"(,"a_major":"k")" : "")
+                          + (std::strchr(major, 'b') != nullptr ? R"(,"b_major":"k")" : "")
+                          + (*kread != '\0' ? std::string(R"(,"kread":")") + kread + "\"" : "")
+                          + "}";
                     const int r = build(ctx, desc, knobs, target, l, why);
                     if(r == 2)
                     {
@@ -285,7 +305,9 @@ int main(int argc, char** argv)
                     }
                     const std::string label
                         = std::string(kernel).substr(11) + (!shape.empty() ? "/" + shape : "") + "/"
-                          + lds + "/" + sched + (*loop != '\0' ? std::string("/") + loop : "");
+                          + lds + "/" + sched + (*loop != '\0' ? std::string("/") + loop : "")
+                          + (*major != '\0' ? std::string("/kmajor-") + major : "")
+                          + (*kread != '\0' ? std::string("/") + kread : "");
                     if(r != 0)
                     {
                         std::printf("  %s %s: FAIL (%s)\n", label.c_str(), dt, why.c_str());
@@ -296,7 +318,7 @@ int main(int argc, char** argv)
                     for(int e = 0; e < 2; ++e)
                     {
                         std::vector<uint8_t> out;
-                        failures += run(l, dt, e == 0, !gfx11, label, out);
+                        failures += run(l, dt, major, e == 0, !gfx11, label, out);
                         if(first)
                         {
                             base.at(static_cast<size_t>(e)) = out;

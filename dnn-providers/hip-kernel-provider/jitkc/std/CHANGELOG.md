@@ -5,6 +5,15 @@ One line per API change: `[major|minor|patch] module: change`. The library versi
 
 ## Unreleased
 
+- [minor] block.gemm (6): K-major operands. `new{a_kmajor = true}` / `new{b_kmajor = true}`: A (B) stored K x M (K x N),
+  kept k-major in LDS (`M.kmajor_layout`: [K][rows + pad], the copy plan's 16-byte chunks along the rows, no register
+  transpose) and read per `kmajor` = "auto" (default) | "tr16" | "gather": "tr16" (gfx950 16-bit MFMA atoms) one
+  `ds_read_b64_tr_b16` per 4 K elements of a fragment, with the lane map the gfx950 attention kernel's V reads verified on hardware (kb/gpu/gfx950.md);
+  "gather" one element-wide read per K element (every target). The pad is the cheapest of 0 .. 64 elements under the
+  target's LDS model (std.lds.cost over one K tile's fragment reads and copy stores; gfx950 tr16 at 128 or 256 rows:
+  32, conflict-free, 136 against 232 predicted cycles unpadded for a 128 x 32 tile). `M.kmajor_layout{...}` builds the
+  layout for a caller's own loader (layout_a / layout_b; `store_offset(buf, k, row)`). `G:hotloop` counts a layout's
+  `reads_per_frag`. Code objects of kernels that do not ask for a k-major operand are unchanged.
 - [minor] block.gemm (5), mfma (4), mma (4): gfx950 16-bit tiles run the double-K atom. `std.block.gemm` runs an atom
   made without a shape as its double-K form (`32x32x8` -> `32x32x16`, `16x16x16` -> `16x16x32`: the same matrix-pipe
   cycles each, half the MFMAs a K tile) when bk >= 32 is a multiple of its K and the block's own pad layouts keep

@@ -4,10 +4,10 @@
  "schema": "jitkc.golden/v0",
  "targets": {
   "gfx11-generic": {
-   "unsupported": "compile/unsupported: constraint violated: target.has_mfma (knobs: {\"bk\":32,\"bm\":128,\"bn\":128,\"dtype\":\"f16\",\"lds\":\"pad\",\"loop\":\"kloop\",\"sched\":\"auto\",\"shape\":\"auto\"}, target gfx11-generic)"
+   "unsupported": "compile/unsupported: constraint violated: target.has_mfma (knobs: {\"a_major\":\"m\",\"b_major\":\"n\",\"bk\":32,\"bm\":128,\"bn\":128,\"dtype\":\"f16\",\"kread\":\"auto\",\"lds\":\"pad\",\"loop\":\"kloop\",\"sched\":\"auto\",\"shape\":\"auto\"}, target gfx11-generic)"
   },
   "gfx1151": {
-   "unsupported": "compile/unsupported: constraint violated: target.has_mfma (knobs: {\"bk\":32,\"bm\":128,\"bn\":128,\"dtype\":\"f16\",\"lds\":\"pad\",\"loop\":\"kloop\",\"sched\":\"auto\",\"shape\":\"auto\"}, target gfx1151)"
+   "unsupported": "compile/unsupported: constraint violated: target.has_mfma (knobs: {\"a_major\":\"m\",\"b_major\":\"n\",\"bk\":32,\"bm\":128,\"bn\":128,\"dtype\":\"f16\",\"kread\":\"auto\",\"lds\":\"pad\",\"loop\":\"kloop\",\"sched\":\"auto\",\"shape\":\"auto\"}, target gfx1151)"
   },
   "gfx942": {
    "loops": [

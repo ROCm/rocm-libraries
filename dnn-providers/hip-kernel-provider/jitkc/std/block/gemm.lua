@@ -29,6 +29,20 @@
 -- its K and every block-owned pad layout keeps 16-byte rows ((bk + pad) x element bytes a multiple of 16; lds = "auto"
 -- and caller layouts always qualify); wide_k = false keeps the atom as given. M.atom(p) is the atom new(p) runs
 -- (G.atom after new). A shape given explicitly is never changed.
+-- K-major operands (a_kmajor / b_kmajor = true): that operand is stored K x M (K x N) in memory, rows lda (ldb)
+-- elements apart, M (N) contiguous. The block keeps it k-major in LDS too (M.kmajor_layout: [K][rows + pad], the
+-- copy plan's 16-byte chunks along the rows, no register transpose) and reads each fragment
+--   "tr16"   gfx950 16-bit: ds_read_b64_tr_b16, k_per_lane / 4 reads a fragment (one per 4 K elements); the lane
+--            map is the one the gfx950 attention V reads verified on hardware (kb/gpu/gfx950.md): lane l reads 8
+--            bytes at K row k0 + 4 r + ((l >> 2) & 3), rows (idx - l % 16) + 4 (l & 3) .. + 3; each 16-lane group
+--            gets them back transposed, lane l the K run of its own row
+--   "gather" every target: one element-wide read per K element (k_per_lane reads a fragment: ds_read_u16 for
+--            16-bit)
+-- (kmajor = "auto", the default: tr16 where the target has it and the atom's k_per_lane is a multiple of 4, else
+-- gather). The pad comes from the target's LDS model (std.lds.cost over the fragment reads and the copy stores of
+-- one K tile, pads 0 .. 64 elements in steps of 8; gfx950 tr16 at 128 or 256 rows: 32, conflict-free).
+-- M.kmajor_layout{rows, bk, elem, atom, buffers, read, pad, threads} builds the same layout for a caller's own loader
+-- (pass it as layout_a / layout_b; its :store_offset(buf, k, row) is the element offset of K row k, tile row `row`).
 -- Hook contract: store passes every f32 element through jitkc.epilogue(hook, v, {m = row, n = col}).
 -- Schedule (mainloop opts.sched): "none" (default: no hints) | "auto" (the target's measured rule, std.target
 -- facts().sched_hotloop: never, or tiles with at least that many MMA issue cycles per wave and K tile) |
@@ -44,7 +58,7 @@
 -- the way to LDS (issue, transform, commit by hand).
 
 local M = {}
-M.VERSION = 5
+M.VERSION = 6
 
 local lds_mod, copy, frag, pipeline = jitkc.import("std.lds"), jitkc.import("std.copy"), jitkc.import("std.frag"),
                                       jitkc.import("std.pipeline")
@@ -62,12 +76,128 @@ function M.atom(p)
   if not sh then return A end
   local W = mfma.atom{ab = A.math, acc = A.acc, shape = sh}
   if p.bk < 32 or p.bk % W.k ~= 0 then return A end
-  if p.lds ~= "auto" and ((p.bk + (p.pad or 8)) * types.bytes(W.ab)) % 16 ~= 0
-     and (not p.layout_a or not p.layout_b) then
+  local own_a, own_b = not p.layout_a and not p.a_kmajor, not p.layout_b and not p.b_kmajor
+  if p.lds ~= "auto" and ((p.bk + (p.pad or 8)) * types.bytes(W.ab)) % 16 ~= 0 and (own_a or own_b) then
     return A   -- a block-owned pad layout whose rows are not 16-byte aligned: 16-byte fragment reads would not be
   end
   W.auto_shape = true
   return W
+end
+
+-- ---- k-major tiles ([K][rows + pad]) --------------------------------------------------------------------------
+
+local KM = {}
+KM.__index = KM
+
+-- LDS cycles of one K tile of a k-major tile under the target's model (std.lds.cost): the fragment reads of every
+-- wave (reads, each priced at its lane addresses for K step 0, row block 0: the other steps and blocks shift every
+-- lane by the same multiple of 32 bytes) and the copy plan's 16-byte stores (chunks of 8 rows at one K, consecutive
+-- threads along the rows). stride in elements.
+local function km_cycles(q, stride)
+  local model = jitkc.import("std.target").lds()
+  local W, es = q.atom, types.bytes(q.elem)
+  local function entry(cls)
+    local e = model[cls]
+    if not e then return nil end
+    return {phase = e.phase, period = e.period, passes = e.passes or 1, floor = e.floor or 0}
+  end
+  local total = 0
+  -- fragment reads: per fragment and K step, `n` instructions of one lane pattern
+  local addrs, cls, dw, n = {}, nil, nil, nil
+  for lane = 0, W.wave - 1 do
+    local ln = W:lanes_static(lane)
+    if q.read == "tr16" then
+      addrs[lane + 1] = ((W:k0(ln) + (lane >> 2) % 4) * stride + (ln.idx - lane % 16) + 4 * (lane % 4)) * es
+    else
+      addrs[lane + 1] = (W:k0(ln) * stride + ln.idx) * es
+    end
+  end
+  if q.read == "tr16" then cls, dw, n = "read_tr16_b64", 2, W.k_per_lane // 4 else cls, dw, n = "read_b16", 1, W.k_per_lane end
+  local e = entry(cls) or entry("read_b32")
+  local frags = (q.rows // W.m) * (q.bk // W.k)        -- every wave's fragments of this operand, one K tile
+  total = total + frags * n * lds_mod.cost(e, addrs, dw, W.wave)
+  -- copy stores: 8-row (16-byte) chunks, thread t of round u at chunk t + u * threads
+  local vec = 16 // es
+  local cpr = q.rows // vec
+  local chunks = cpr * q.bk
+  local we = entry("write_b128")
+  if we then
+    for base = 0, chunks - 1, W.wave do
+      local wa = {}
+      for lane = 0, W.wave - 1 do
+        local i = base + lane
+        wa[lane + 1] = i < chunks and (((i // cpr) * stride + (i % cpr) * vec) * es) or false
+      end
+      total = total + lds_mod.cost(we, wa, 4, W.wave)
+    end
+  end
+  return total
+end
+
+-- kmajor_layout{rows, bk, elem, atom, buffers = 2, read = "auto" | "tr16" | "gather", pad = nil (derived)}
+function M.kmajor_layout(q)
+  local W = q.atom
+  local tr_ok = jitkc.import("std.target").facts().has_ds_read_tr16 and (q.elem == "f16" or q.elem == "bf16")
+                and W.kind == "mfma" and W.k_per_lane % 4 == 0
+  local read = q.read or "auto"
+  if read == "auto" then read = tr_ok and "tr16" or "gather" end
+  if read == "tr16" then
+    jitkc.require(tr_ok, "std.block.gemm: tr16 k-major reads need gfx950, a 16-bit MFMA atom and k_per_lane % 4 == 0")
+  elseif read ~= "gather" then
+    error("std.block.gemm: kmajor read must be \"auto\", \"tr16\" or \"gather\", got " .. tostring(read))
+  end
+  local L = setmetatable({rows = q.rows, cols = q.bk, bk = q.bk, kmajor = true, read = read, elem = q.elem,
+                          atom = W, buffers = q.buffers or 2}, KM)
+  local pad, cyc = q.pad, nil
+  if not pad then
+    local plain
+    for cand = 0, 64, 8 do
+      local c = km_cycles(L, q.rows + cand)
+      if cand == 0 then plain = c end
+      if not cyc or c < cyc then pad, cyc = cand, c end
+    end
+    L.derived = {pad = pad, read = read, cycles = cyc, plain_cycles = plain}
+  end
+  L.pad = pad
+  L.stride = q.rows + pad
+  L.size = q.bk * L.stride
+  L.total = L.size * L.buffers
+  return L
+end
+
+function KM:alloc(elem) return jitkc.lds(elem, self.total) end
+-- (r, c) = (tile row, K): the block's operand coordinates
+function KM:offset(buf, r, c) return buf * self.size + c * self.stride + r end
+function KM:store_offset(buf, k, r) return buf * self.size + k * self.stride + r end
+-- the copy plan's view: rows = K, columns = tile rows
+function KM:copy_view()
+  local L = self
+  return {offset = function(_, buf, r, c) return L:store_offset(buf, r, c) end}
+end
+function KM:frag_base(W, ln, row0)
+  if self.read == "tr16" then
+    local lane = ln.lane
+    return row0 + (ln.idx - (lane & 15)) + (lane & 3) * 4 + (W:k0(ln) + ((lane / 4) & 3)) * self.stride
+  end
+  return row0 + ln.idx + W:k0(ln) * self.stride
+end
+function KM:frag_at(base, buf, drow, k) return buf * self.size + base + (drow + k * self.stride) end
+function KM:reads_per_frag(W) return self.read == "tr16" and W.k_per_lane // 4 or W.k_per_lane end
+function KM:load_frag(W, ptr, base, buf, drow, k)
+  local at = self:frag_at(base, buf, drow, k)
+  local e = {}
+  if self.read == "tr16" then
+    local tr16 = lds_mod.read_tr16
+    if W.k_per_lane == 4 then return tr16(ptr, at) end
+    for r = 0, W.k_per_lane // 4 - 1 do
+      local v = tr16(ptr, at + 4 * r * self.stride)
+      for j = 0, 3 do e[#e + 1] = v:extract(j) end
+    end
+  else
+    if W.k_per_lane == 1 then return W:load(ptr, at) end
+    for j = 0, W.k_per_lane - 1 do e[j + 1] = ptr:load(at + j * self.stride, W.ab, types.bytes(W.ab)) end
+  end
+  return jitkc.vec(table.unpack(e))
 end
 
 -- The two tile layouts: pad (default 8), or lds = "auto": std.lds derives each from the target's LDS model for the
@@ -90,7 +220,20 @@ end
 function M.lds_need(p)
   local esz = types.bytes(p.atom.ab)
   local per
-  if p.lds == "auto" then
+  if p.a_kmajor or p.b_kmajor then
+    local A, ST = M.atom(p), p.stages or 2
+    local function one(rows, km_)
+      if km_ then
+        return M.kmajor_layout{rows = rows, bk = p.bk, elem = A.ab, atom = A, buffers = ST, read = p.kmajor}.total
+      end
+      if p.lds == "auto" then
+        local LA, LB = layouts(p, A.wave * (p.waves_m or 1) * (p.waves_n or 1))
+        return (rows == p.bm and LA or LB).total
+      end
+      return rows * (p.bk + (p.pad or 8)) * ST
+    end
+    per = one(p.bm, p.a_kmajor) + one(p.bn, p.b_kmajor)
+  elseif p.lds == "auto" then
     local LA, LB = layouts(p, p.atom.wave * (p.waves_m or 1) * (p.waves_n or 1))
     per = LA.total + LB.total
   else
@@ -116,16 +259,33 @@ function M.new(p)
   local g = setmetatable({atom = A, bm = BM, bn = BN, bk = BK, stages = ST, nt = NT, tm = BM // (A.m * WMn),
                           tn = BN // (A.n * WNn), m0 = p.m0, n0 = p.n0, overlap = p.overlap}, G)
   local LA, LB = layouts(p, NT)
+  local function km(rows, read)
+    return M.kmajor_layout{rows = rows, bk = BK, elem = A.ab, atom = A, buffers = ST, read = read}
+  end
+  if p.a_kmajor and not p.layout_a then LA = km(BM, p.kmajor) end
+  if p.b_kmajor and not p.layout_b then LB = km(BN, p.kmajor) end
   g.LA = p.layout_a or LA
   g.LB = p.layout_b or LB
+  if p.a_kmajor or p.b_kmajor then
+    jitkc.note("std.block.gemm.kmajor", {a = p.a_kmajor and g.LA.derived or nil, b = p.b_kmajor and g.LB.derived or nil})
+  end
   if p.lds == "auto" then
     jitkc.note("std.block.gemm.lds", {a = g.LA.derived, b = g.LB.derived})
   end
   local function alloc(L) return L.alloc and L:alloc(A.ab) or jitkc.lds(A.ab, L.total) end
   g.As, g.Bs = alloc(g.LA), alloc(g.LB)
   local tid = p.tid
-  g.cpA = copy.plan{rows = BM, cols = BK, vec = VEC, threads = NT, tid = tid, src = p.a, ld = p.lda, lds = g.As, layout = g.LA}
-  g.cpB = copy.plan{rows = BN, cols = BK, vec = VEC, threads = NT, tid = tid, src = p.b, ld = p.ldb, lds = g.Bs, layout = g.LB}
+  -- a k-major operand's plan copies BK rows of K x bm (bn) elements: chunks along the tile rows
+  local function plan(km_, rows, src, ld, S, L)
+    if km_ then
+      return copy.plan{rows = BK, cols = rows, vec = VEC, threads = NT, tid = tid, src = src, ld = ld, lds = S,
+                       layout = L:copy_view()}
+    end
+    return copy.plan{rows = rows, cols = BK, vec = VEC, threads = NT, tid = tid, src = src, ld = ld, lds = S, layout = L}
+  end
+  g.akm, g.bkm = p.a_kmajor or nil, p.b_kmajor or nil
+  g.cpA = plan(g.akm, BM, p.a, p.lda, g.As, g.LA)
+  g.cpB = plan(g.bkm, BN, p.b, p.ldb, g.Bs, g.LB)
   local wave, lane = tid / A.wave, tid % A.wave
   local wm, wn = wave / WNn, wave % WNn
   g.ln = A:lanes(A.kind == "mfma" and lane or tid)
@@ -136,7 +296,11 @@ function M.new(p)
   return g
 end
 
-function G:issue(k) return {self.cpA:issue(self.m0, k), self.cpB:issue(self.n0, k)} end
+function G:issue(k)
+  local a = self.akm and self.cpA:issue(k, self.m0) or self.cpA:issue(self.m0, k)
+  local b = self.bkm and self.cpB:issue(k, self.n0) or self.cpB:issue(self.n0, k)
+  return {a, b}
+end
 
 function G:commit(buf, regs)
   if self.stages == 1 then jitkc.barrier("lds") end
@@ -308,10 +472,18 @@ function G:hotloop(depth)
   local A = self.atom
   local ksteps = self.bk // A.k
   local fbytes = types.bytes(A.frag_type)
-  local function reads(n) return n * ksteps * ((fbytes + 15) // 16) end
+  -- a layout that reads a fragment in several instructions (k-major tiles: reads_per_frag) counts those
+  local function reads(n, L)
+    if L.reads_per_frag then return n * ksteps * L:reads_per_frag(A) end
+    return n * ksteps * ((fbytes + 15) // 16)
+  end
+  local function rbytes(L)
+    if L.reads_per_frag then return math.max(2, fbytes // L:reads_per_frag(A)) end
+    return math.min(16, fbytes)
+  end
   return jitkc.import("std.sched").hotloop{
     mma = self.tm * self.tn * ksteps, ksteps = ksteps, mma_cycles = A.issue_cycles, carried = (depth or 1) >= 2,
-    ds_read = {reads(self.tm), reads(self.tn)}, read_bytes = {math.min(16, fbytes), math.min(16, fbytes)},
+    ds_read = {reads(self.tm, self.LA), reads(self.tn, self.LB)}, read_bytes = {rbytes(self.LA), rbytes(self.LB)},
     vmem = {#self.cpA.entries, #self.cpB.entries}, ds_write = {#self.cpA.entries, #self.cpB.entries},
   }
 end

@@ -7,7 +7,10 @@
 # Knob loop: "kloop" G:mainloop; "overlap" the same pipeline with new{overlap = true} (each tile's next k-step
 # fragments read under the current step's MFMAs) and kloop's `last`; "fused" G:compute_fused (tile t's MFMAs with
 # tile t + 1's LDS writes and one barrier, step-0 fragments carried across the loop's back edge).
-kernel: gemm_sched_mfma
+# Knobs a_major / b_major = "k": that operand is stored K-major (A as K x M, B as K x N) and the block keeps it k-major
+# in LDS (std.block.gemm a_kmajor / b_kmajor), its fragments read per knob kread (auto: ds_read_b64_tr_b16 on gfx950,
+# else element gathers).
+# No `kernel:` line: the descriptors gemm_sched_mfma and gemm_sched_mfma_kn (B stored K-major) share this file.
 language: jkl
 code:
   local mfma, gemm, grid = jitkc.import("std.mfma"), jitkc.import("std.block.gemm"), jitkc.import("std.grid")
@@ -19,8 +22,10 @@ code:
                                                  bm = knob.bm, bn = knob.bn})
   local BK = knob.bk
   local G = gemm.new{atom = A, bm = knob.bm, bn = knob.bn, bk = BK, waves_m = 2, waves_n = 2, stages = 2,
-                     lds = knob.lds, tid = tid, a = a, lda = K, b = b, ldb = K, m0 = m0, n0 = n0,
-                     overlap = knob.loop ~= "kloop" or nil}
+                     lds = knob.lds, tid = tid, a = a, lda = knob.a_major == "k" and M or K, b = b,
+                     ldb = knob.b_major == "k" and N or K, m0 = m0, n0 = n0, overlap = knob.loop ~= "kloop" or nil,
+                     a_kmajor = knob.a_major == "k" or nil, b_kmajor = knob.b_major == "k" or nil,
+                     kmajor = knob.kread ~= "auto" and knob.kread or nil}
   if knob.loop == "kloop" then
     G:mainloop(0, K / BK, {depth = 2, sched = knob.sched})
   elseif knob.loop == "overlap" then

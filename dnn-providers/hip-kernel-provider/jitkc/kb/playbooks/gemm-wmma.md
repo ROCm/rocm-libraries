@@ -166,7 +166,7 @@ The ISA and counters of both sides name the causes, largest first. VERIFIED(ISA,
 | Cause | jitkc tile | hipBLASLt | Fix in `std.block.gemm` |
 |---|---|---|---|
 | gfx950 ran the CDNA3-rate `v_mfma_f32_32x32x8_f16` | 1.94x the MFMA-busy cycles for the same FLOPs | `16x16x32` / `32x32x16` (double-K) | default atom in its double-K form (below) |
-| The K-major operand's fragments gathered with `ds_read_u16` | 64-128 a K loop; `SQ_WAIT_INST_LDS` 36x | gfx942: 16-byte global loads packed with `v_perm` (~1 VALU per 4 MFMAs); gfx950: loaded straight to LDS, read with `ds_read_b128` | open: k-major tile read with `ds_read_b64_tr_b16` (gfx950), register transpose (gfx942) |
+| The K-major operand's fragments gathered with `ds_read_u16` | 64-128 a K loop; `SQ_WAIT_INST_LDS` 36x | gfx942: 16-byte global loads packed with `v_perm` (~1 VALU per 4 MFMAs); gfx950: loaded straight to LDS, read with `ds_read_b128` | gfx950: k-major tile read with `ds_read_b64_tr_b16` (below); gfx942: open |
 | VGPR accumulators, 64x64 wave tiles | 221-228 VGPRs, 0 AGPRs | 384 AGPR accumulators, 256x256 and 512x128 workgroup tiles | open |
 | No direct-to-LDS loads | 12 `ds_write_b128` a loop | gfx950 16-bit: `buffer_load_dwordx4 ... lds`, no LDS writes | open |
 
@@ -180,3 +180,16 @@ f16 (shape `auto`) on gfx950: per K loop (two K tiles) 16 `v_mfma_f32_32x32x16_f
 in place of 32 `v_mfma_f32_32x32x8_f16` through 16 `ds_read2_b64`, 89 instructions in place of 106; the gfx942 code
 object is byte-identical. VERIFIED(compiler). A tile whose rows are 8-byte aligned (pad 4, which
 suits 8-byte fragment reads) keeps 32x32x8: move it to pad 8 or `lds = "auto"` to get the double-K atom.
+
+**K-major operands (`a_kmajor` / `b_kmajor`).** An operand stored K-major in memory (the activation of an NCHW
+pointwise convolution, the B of an "NN" GEMM) stays k-major in LDS, `[K][rows + pad]`, filled by 16-byte chunks along
+its rows. A fragment then needs one lane's K run of one row, which lies `rows + pad` elements apart per K element.
+On gfx950 `ds_read_b64_tr_b16` reads it transposed: lane l reads 8 bytes at K row `k0 + 4 r + ((l >> 2) & 3)`, rows
+`(idx - l % 16) + 4 (l & 3)` .. + 3, and each 16-lane group gets the 4 x 16 block back transposed, so lane l holds the
+4 K elements of its own row (the map of the attention kernel's V reads, VERIFIED(hw) there). A 32x32x16 fragment
+takes 2 reads in place of 8 `ds_read_u16`; the LDS model prices the read conflict-free at a pad of 32 elements (8
+cycles at pad 0 or 8, 4 at pad 16; 2 cycles against 16 for the gather, SIMULATED), and `kmajor_layout` picks that
+pad. `gemm_sched_mfma_kn` (128x128x32 f16, B stored K x N) on gfx950: per K loop (two K tiles) 16
+`ds_read_b64_tr_b16` and no `ds_read_u16` (the gather variant: 64 `ds_read_u16`, 194 instructions against 102).
+VERIFIED(compiler). On gfx942, which has no transposing read, a k-major operand is gathered (`ds_read_u16`); the
+register-transpose / direct-to-VGPR form that hipBLASLt uses there is open.
