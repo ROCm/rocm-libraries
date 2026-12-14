@@ -20726,8 +20726,7 @@ class KernelWriterAssembly(KernelWriter):
     module = Module("SubtileStoreLaneMath")
     self.states.subtileHoistedLaneGroupDelta = False
     self.states.subtileHoistedPermAddr = False
-    # Feeds the permlane16 store, so it follows the same scope: fp4 always,
-    # fp8 only where PLSIN is built.
+    # Feeds the permlane16 store, so it follows the same scope (plsinStoreScope).
     if not plsinStoreScope(kernel) or cvtVgprStruct is None:
       return module
     if getattr(cvtVgprStruct, "vgprLaneGroupDelta", -1) < 0:

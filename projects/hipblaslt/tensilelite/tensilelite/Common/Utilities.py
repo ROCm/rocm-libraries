@@ -302,25 +302,31 @@ def isSubtileSwizzledTensor(kernel) -> bool:
 
 
 def plsinStoreScope(kernel) -> bool:
-    """Where the PLSIN store emitters may act.
+    """Where the permlane16 paired-store emitters may act.
 
-    Two disjuncts, deliberately asymmetric:
+    MXF4 has its unconditional scope, PLSIN on or off. Several of these emitters
+    are shared with the plain subtile store and fp4 has always taken them.
 
-    MXF4 keeps its existing unconditional scope, PLSIN on or off, so not one
-    fp4 kernel changes shape. Several of these emitters are shared with the
-    plain subtile store and fp4 has always taken them.
+    MX-scaled fp8 has the same scope on the TN subtile path (isPlsinSubtilePath),
+    with or without the fused store. It used to join only where PLSIN is built,
+    which left the plain post-loop store of the DepthU 256 kernels on the
+    ds_bpermute path. Those kernels store non-temporally, each paired store sends
+    half a line to memory on its own (about 2.9 write requests per line), and the
+    plain store cacheline align that removes it needs the permlane16 layout.
 
-    MXFP8 joins only where PLSIN is actually built for that kernel. A non-PLSIN
-    fp8 kernel keeps develop's store path untouched, which matters because the
-    same emitters are reached by every 16-bit subtile store: scoping on the
-    type alone would move fp8 kernels that never asked for a fused store.
+    Only on gfx950, where the permlane16 store exists. On every other target fp8
+    joins only where PLSIN is built, as before: the scope also decides an SGPR
+    borrow and the hoisted lane math of the ds_bpermute store, and widening it
+    there would move kernels that gain nothing from it.
 
-    Reads PostLoopStoreInNll, so unlike isPlsinSubtilePath this is only
-    answerable after assignPostLoopStoreInNll has run. Emit-time only.
+    Reads PostLoopStoreInNll off gfx950, so there it is only answerable after
+    assignPostLoopStoreInNll has run. Emit-time only.
     """
     if isMxf4SubtilePath(kernel):
         return True
-    return isPlsinSubtilePath(kernel) and bool(kernel.get("PostLoopStoreInNll"))
+    if not isPlsinSubtilePath(kernel):
+        return False
+    return tuple(kernel.get("ISA", ())[:2]) == (9, 5) or bool(kernel.get("PostLoopStoreInNll"))
 
 
 def plsinBlockSchedTile(kernel) -> bool:

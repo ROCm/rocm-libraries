@@ -3073,7 +3073,12 @@ class GlobalWriteBatchWriter:
     # already fall out of the test below -- but the guarded path re-emits
     # them for A/B, so gate on the arm itself rather than relying on that side effect.
     inFusedNllStore = self.parentWriter.states.subtileFusedFullTileStore
-    peelInterior = (is16bitSubtileMxf4
+    # MX-fp8 with even tile counts takes the interior peel as well: the guard-free body is
+    # where the plain store cacheline align lives. Odd dimensions are left out, the interior
+    # body does not know the mod tile or the single-tile store of a column's last tile.
+    _mxf8Peel = (is16bitSubtileMxf8 and getattr(self, "_permlane16Active", False)
+                 and self.kernel["MIWaveTile"][0] % 2 == 0 and self.kernel["MIWaveTile"][1] % 2 == 0)
+    peelInterior = ((is16bitSubtileMxf4 or _mxf8Peel)
                     and not self.kernel["CompactLoopStore"]
                     and not inFusedNllStore
                     and (mGuardSgpr is not None or nGuardSgpr is not None)

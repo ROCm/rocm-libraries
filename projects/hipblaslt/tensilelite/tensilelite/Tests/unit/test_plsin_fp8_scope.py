@@ -262,6 +262,33 @@ class TestStoreScope:
         del withoutKey["PostLoopStoreInNll"]
         assert plsinStoreScope(withoutKey) is False
 
+    def test_gfx950_fp8_is_in_scope_without_the_fused_store(self):
+        """The plain post-loop store of a gfx950 fp8 kernel takes the permlane16 store.
+
+        The DepthU 256 mxfp8 kernels have no fused store and store non-temporally;
+        the plain store cacheline align that removes their write amplification
+        lives on the permlane16 layout.
+        """
+        for plsin in (True, False):
+            assert plsinStoreScope(dict(kern(plsin=plsin), ISA=(9, 5, 0))) is True
+        withoutKey = dict(kern(), ISA=(9, 5, 0))
+        del withoutKey["PostLoopStoreInNll"]
+        assert plsinStoreScope(withoutKey) is True
+
+    @pytest.mark.parametrize("isa", [(12, 5, 0), (9, 4, 2), (9, 0, 10)])
+    def test_other_targets_keep_the_fused_store_condition(self, isa):
+        """Off gfx950 the scope also decides an SGPR borrow and the hoisted lane
+        math of the ds_bpermute store, so it stays where PLSIN is built."""
+        assert plsinStoreScope(dict(kern(plsin=True), ISA=isa)) is True
+        assert plsinStoreScope(dict(kern(plsin=False), ISA=isa)) is False
+
+    def test_gfx950_scope_still_needs_the_tn_subtile_path_and_the_types(self):
+        isa = dict(ISA=(9, 5, 0))
+        assert plsinStoreScope(dict(kern(plsin=False, subtile=False), **isa)) is False
+        assert plsinStoreScope(dict(kern(plsin=False, transA=False), **isa)) is False
+        assert plsinStoreScope(dict(kern(plsin=False, dtA=BF16, dtB=BF16), **isa)) is False
+        assert plsinStoreScope(dict(kern(plsin=False, dtD=FP32), **isa)) is False
+
     def test_out_of_scope_types_are_out_of_scope_however_plsin_is_set(self):
         for plsin in (True, False):
             assert plsinStoreScope(kern(dtA=BF16, dtB=BF16, plsin=plsin)) is False
