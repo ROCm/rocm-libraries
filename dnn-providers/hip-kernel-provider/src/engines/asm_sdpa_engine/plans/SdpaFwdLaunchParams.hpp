@@ -69,10 +69,10 @@ inline SdpaFwdLaunchParams computeFwdLaunchParams(const SdpaFwdParams& params)
 
     // tune_opt: default 5; downgrade to 3 when masked and either nhead is
     // not 8-aligned or seqLen exceeds 16K; override 0 for hd192x128/gfx942.
-    // In group mode seqLen is hipDNN's S_q, the maximum per-batch length, where AITER
-    // keys the same test on the packed total_q. The two give identical tuneOpt output for
-    // the group rows measured on gfx942 (ALMIOPEN-3398); they can differ only for a
-    // packed total above 16K with S_q at or below it.
+    // In group mode seqLen is hipDNN's S_q, the per-batch bound, while AITER tests the
+    // packed total_q. The two can select different tune_opt values when the lengths
+    // straddle 16384 (e.g. S_q = 16385 with a short real batch gives 3 here, 5 there).
+    // Measured gfx942 attention output was identical under either rule (ALMIOPEN-3398).
     uint32_t tuneOpt = 5;
     if(masked && ((params.numHeadsQ % 8 != 0) || (params.seqLenQ > 16384U)))
     {
@@ -100,10 +100,14 @@ inline SdpaFwdLaunchParams computeFwdLaunchParams(const SdpaFwdParams& params)
     // design: the gfx942 hd192x128 causal group kernel computes its tile index from
     // ceil(s_seq_len / 128), so the two must not diverge (pinned by TestSdpaFwdPlanGridMath.
     // GroupGridDimZMatchesCeilOfKernelArgSeqLenForEveryRegistryRow). The gfx950 bf16 hd256
-    // group kernels do not read it (disassembly: it only seeds buffer descriptors that are
-    // overwritten from the seqstart table). Precondition, not checked:
-    // S_q >= max_b(table[b+1] - table[b]). An understated S_q launches too few tiles and
-    // silently leaves the tail rows of the longer batches unwritten. Checking it would
+    // group kernels read s_seq_len and s_kv_seq_len only to size provisional buffer
+    // descriptors, then replace those sizes with per-batch sizes from the offset tables
+    // before touching tensor data; their Q tile starts at blockIdx.z * 128, and neither
+    // length controls tiling, loop bounds or masks (disassembly). Precondition, not
+    // checked: S_q >= max_b(table[b+1] - table[b]). Understating S_q can launch too few
+    // tiles and silently leave tail rows of the longer batches unwritten (599 vs 600 still
+    // needs the same number of 128-row tiles, so not every understatement loses one).
+    // Checking it would
     // need a device-to-host copy of that table and a stream sync before every launch, so
     // it stays a caller contract (ALMIOPEN-3361).
     const unsigned int qTiles = (params.seqLenQ + params.tileSizeQo - 1U) / params.tileSizeQo;

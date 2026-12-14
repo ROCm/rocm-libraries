@@ -351,9 +351,10 @@ TEST(TestSdpaFwdPlanGridMath, GroupHd256Fp8Gfx950CausalKeepsTgDivTwoAnd512BlockD
 //
 // The gfx942 hd192x128 causal group kernel computes its Q-tile index as
 // ceil(s_seq_len / 128) - 1 - blockIdx.z, so a kernarg s_seq_len that disagrees with the
-// grid's source leaves tiles unwritten or writes the wrong rows. Every other group kernel
-// (including the gfx950 bf16 hd256 pair, see SdpaFwdArgsBuilder.hpp) overwrites s_seq_len
-// from the seqstart table, so the invariant only bites for one row today, but it is pinned
+// grid's source leaves tiles unwritten or writes the wrong rows. The other group kernels
+// either overwrite s_seq_len from the seqstart table or (gfx950 bf16 hd256 pair, see
+// SdpaFwdArgsBuilder.hpp) use it only for provisional buffer sizes, so the invariant only
+// bites for one row today, but it is pinned
 // for all of them: a future registry row or a max_total_seq_len_q wiring must not split
 // the two values.
 
