@@ -3,6 +3,11 @@
 
 //! rustgemm lever `sgb`: `tile.sched_group_barrier` orders the instructions before it, as LLVM's IGroupLP does.
 //!
+//! `tile.iglp_opt {level = 1}` (LLVM's `MFMASmallGemmSingleWaveOpt`, lever `iglp`) uses the same mechanism: the strategy's
+//! groups are built here from the scheduling region it starts. Per DS write, one DS-write group then one
+//! MFMA group; per DS read, one DS-read group then one MFMA group. Its region is the instructions after the op up to the
+//! next fence or barrier, so each LDS read is issued next to an MFMA instead of in a burst ahead of them.
+//!
 //! Without the lever the op emits nothing (the compiler ignored it before). With it, instruction selection leaves a
 //! marker (`SchedBarrier` with `SGB` in its immediate: mask, count, sync group) and, before scheduling, this pass
 //! builds the block's order from the groups: the markers of one scheduling region (between fences) are a pipeline
@@ -20,6 +25,17 @@ use crate::rir::mir::*;
 
 /// The immediate tag of a group marker (bit 62; bits 0-31 mask, 32-47 count, 48-55 sync group).
 pub const SGB: i64 = 1 << 62;
+
+/// The immediate tag of an `iglp_opt` marker (bit 61; bits 0-7 the strategy level).
+pub const IGLP: i64 = 1 << 61;
+
+pub fn iglp_marker(level: i64) -> MInst {
+    MInst::new(Opc::SchedBarrier, [], []).with_imm(IGLP | (level & 0xff))
+}
+
+fn is_iglp(inst: &MInst) -> bool {
+    inst.op == Opc::SchedBarrier && inst.imm & IGLP != 0
+}
 
 pub fn marker(mask: i64, count: i64, group: i64) -> MInst {
     MInst::new(Opc::SchedBarrier, [], []).with_imm(SGB | (mask & 0xffff_ffff) | (count & 0xffff) << 32 | (group & 0xff) << 48)
@@ -64,28 +80,38 @@ pub fn matches(inst: &MInst, mask: u32) -> bool {
 struct Group {
     mask: u32,
     left: u32,
+    /// The scheduling region its candidates are in (`ANY`: whatever region they are in).
     region: u32,
-    /// The marker's position among the block's other instructions: candidates come before it.
+    /// Candidates are the instructions at positions `from..before` (the marker's: those before it).
+    from: usize,
     before: usize,
 }
+
+const ANY: u32 = u32::MAX;
 
 /// Orders every block of `f` that has group markers; returns how many groups were placed.
 pub fn run(f: &mut MFunc) -> usize {
     let mut placed = 0;
     for b in 0..f.blocks.len() {
-        if !f.blocks[b].insts.iter().any(is_marker) {
+        if !f.blocks[b].insts.iter().any(|i| is_marker(i) || is_iglp(i)) {
             continue;
         }
         let all = std::mem::take(&mut f.blocks[b].insts);
         let mut insts = Vec::with_capacity(all.len());
         let mut groups = Vec::new();
+        // `iglp_opt` markers: (position in `insts`, region) until the region's end is known.
+        let mut iglp = Vec::new();
         let mut region = 0u32;
         for inst in all {
             if is_marker(&inst) {
                 let (mask, count) = fields(&inst);
                 if count > 0 {
-                    groups.push(Group { mask, left: count, region, before: insts.len() });
+                    groups.push(Group { mask, left: count, region, from: 0, before: insts.len() });
                 }
+                continue;
+            }
+            if is_iglp(&inst) {
+                iglp.push(insts.len());
                 continue;
             }
             let fence = inst.op.flags() & F_FENCE != 0 && !(inst.op == Opc::SchedBarrier && inst.imm != 0);
@@ -94,10 +120,58 @@ pub fn run(f: &mut MFunc) -> usize {
                 region += 1;
             }
         }
+        // Each op's region ends where the next op starts (two ops in one region would pipeline its instructions twice).
+        for (k, &at) in iglp.iter().enumerate() {
+            let next = iglp.get(k + 1).copied().unwrap_or(insts.len());
+            groups.extend(iglp_groups(&insts, at, next));
+        }
         f.blocks[b].insts = insts;
         placed += order_block(f, b, groups);
     }
     placed
+}
+
+/// DS reads issued before the first MFMA of an `iglp_opt` region (on the gfx950 unified 2D kernel 2 to 4 schedule
+/// best, 6 and 8 do not).
+const IGLP_LEAD: usize = 4;
+
+/// The groups of an `iglp_opt` at `at`. Its region runs from the op to the next `iglp_opt` (`next`), the next
+/// `sched_barrier` of mask 0, or the block's end: neither barriers nor LDS DMA loads end it, as they do not end
+/// LLVM's scheduling regions (the block DAG keeps each instruction on its side of a barrier). Per DS write one
+/// DS-write group and one MFMA group (LLVM's `MFMASmallGemmSingleWaveOpt` pairs them); the DS reads are then paired
+/// with the MFMAs (see `IGLP_LEAD`). A DS read is an LDS load: `ds_bpermute` is no LDS access.
+fn iglp_groups(insts: &[MInst], at: usize, next: usize) -> Vec<Group> {
+    let fence = (at..insts.len()).find(|&j| insts[j].op == Opc::SchedBarrier && insts[j].imm == 0).unwrap_or(insts.len());
+    let end = fence.min(next);
+    let members = &insts[at..end];
+    let count = |mask: u32| members.iter().filter(|i| matches(i, mask) && i.op != Opc::DsBpermuteB32).count();
+    let (writes, reads, mfmas) = (count(0x200), count(0x100), count(0x8));
+    let group = |mask| Group { mask, left: 1, region: ANY, from: at, before: end };
+    let mut groups = Vec::with_capacity(2 * (writes + reads + mfmas));
+    for _ in 0..writes {
+        groups.push(group(0x200));
+        groups.push(group(0x8));
+    }
+    // The first `IGLP_LEAD` reads issue before any MFMA, as LLVM's schedule issues the first QK operands; the rest are
+    // spread evenly over the MFMAs, each MFMA group followed by the reads that come after it.
+    let lead = IGLP_LEAD.min(reads);
+    for _ in 0..lead {
+        groups.push(group(0x100));
+    }
+    let rest = reads - lead;
+    let mut emitted = 0usize;
+    for j in 0..mfmas {
+        groups.push(group(0x8));
+        let upto = (j + 1) * rest / mfmas;
+        for _ in emitted..upto {
+            groups.push(group(0x100));
+        }
+        emitted = upto;
+    }
+    for _ in emitted..rest {
+        groups.push(group(0x100));
+    }
+    groups
 }
 
 fn order_block(f: &mut MFunc, b: usize, groups: Vec<Group>) -> usize {
@@ -117,11 +191,11 @@ fn order_block(f: &mut MFunc, b: usize, groups: Vec<Group>) -> usize {
     let mut member: Vec<Option<usize>> = vec![None; n];
     let mut left: Vec<u32> = vec![0; groups.len()];
     for (g, grp) in groups.iter().enumerate() {
-        for i in 0..grp.before.min(n) {
+        for i in grp.from..grp.before.min(n) {
             if left[g] == grp.left {
                 break;
             }
-            if member[i].is_none() && region[i] == grp.region && matches(&insts[i], grp.mask) {
+            if member[i].is_none() && (grp.region == ANY || region[i] == grp.region) && matches(&insts[i], grp.mask) {
                 member[i] = Some(g);
                 left[g] += 1;
             }
@@ -298,6 +372,41 @@ mod tests {
         assert_eq!(class(&dma), 0x10 | 0x20 | 0x40);
         assert_eq!(class(&valu), 0x1 | 0x2);
         assert_eq!(class(&salu), 0x1 | 0x4);
+    }
+
+    /// `iglp_opt` level 1 over eight LDS reads and the eight MFMAs each reads (program order, reads first): the first
+    /// four reads issue before any MFMA, then the rest alternate with the MFMAs (`IGLP_LEAD`). Without the op the
+    /// block keeps its order.
+    #[test]
+    fn iglp_opt_spreads_lds_reads_among_mfmas() {
+        use crate::rir::mir::*;
+        use crate::target::gfx9::gen_isa::Gfx9Op;
+        let r = |reg: u32, n: u8| Opnd::R(VRef { reg, off: 0, n });
+        let build = |with_op: bool| {
+            let mut insts = Vec::new();
+            if with_op {
+                insts.push(super::iglp_marker(1));
+            }
+            for k in 0..8u32 {
+                insts.push(MInst::new(Opc::DsLoadB128, [r(8 + 4 * k, 4)], [r(0, 1)]).with_imm(16 * k as i64));
+            }
+            for k in 0..8u32 {
+                insts.push(MInst::new(Opc::Gfx9(Gfx9Op::VMfma32x32x16Bf16), [r(40 + 16 * k, 16)], [r(8 + 4 * k, 4), r(200, 4), r(40 + 16 * k, 16)]));
+            }
+            let mut f = MFunc { target: crate::target::Target::Gfx950, ..MFunc::default() };
+            f.blocks.push(MBlock { insts, ..MBlock::default() });
+            f
+        };
+        let order = |mut f: MFunc| {
+            super::run(&mut f);
+            f.blocks[0].insts.iter().filter_map(|i| match i.op {
+                Opc::DsLoadB128 => Some('r'),
+                Opc::Gfx9(Gfx9Op::VMfma32x32x16Bf16) => Some('m'),
+                _ => None,
+            }).collect::<String>()
+        };
+        assert_eq!(order(build(false)), "rrrrrrrrmmmmmmmm");
+        assert_eq!(order(build(true)), "rrrrmmrmmrmmrmrm");
     }
 
     #[test]

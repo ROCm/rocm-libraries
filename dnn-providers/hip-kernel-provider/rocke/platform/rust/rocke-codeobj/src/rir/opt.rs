@@ -831,14 +831,25 @@ impl<'k> Simplifier<'k> {
             OpKind::If | OpKind::IfElse => {
                 let cond = op.operands[0];
                 if let Some(c) = self.int(cond) {
-                    // Statically known branch: splice the taken region in place.
-                    let taken = if c != 0 {
+                    // Statically known branch: splice the taken region in place. Its yields, if the op has results,
+                    // are what the results are: they are replaced and the yield is dropped.
+                    let mut taken = if c != 0 {
                         op.regions.first().is_some().then(|| op.regions.swap_remove(0))
                     } else if op.kind == OpKind::IfElse {
                         op.regions.pop()
                     } else {
                         None
                     };
+                    if !op.results.is_empty() {
+                        let region = taken.as_mut().ok_or_else(|| malformed("an scf.if with results and no else"))?;
+                        let last = region.ops.pop().filter(|y| y.kind == OpKind::Yield).ok_or_else(|| {
+                            malformed("a branch of an scf.if_else with results does not end in scf.yield")
+                        })?;
+                        for (&result, &value) in op.results.iter().zip(last.operands.iter()) {
+                            let value = self.resolve(value);
+                            self.replace(result, value);
+                        }
+                    }
                     self.changed = true;
                     self.rewrote = true;
                     self.step = taken.map_or(Step::Done, Step::Splice);
@@ -1798,6 +1809,7 @@ fn may_clobber_lds(kind: OpKind) -> bool {
                 | OpKind::IglpOpt
                 | OpKind::DppXor
                 | OpKind::QuadPerm
+                | OpKind::DppRowMirror
                 | OpKind::MovDpp8
                 | OpKind::BufferLoadScalar
                 | OpKind::BufferStoreScalar
@@ -3359,9 +3371,11 @@ fn optimize_with(kernel: &mut Kernel, lds: &mut FxHashMap<ValueId, u32>, mut ws:
     sweep(kernel, &mut ws)?;
     compact(kernel, &mut ws, lds);
     // rustgemm lever `sreassoc`: LDS DMA soffsets as (leaves) + constant, before LICM / CSE share the leaves.
-    if super::kernel_lever("sreassoc") || super::scoped_anywhere(kernel, "sreassoc") {
+    if super::kernel_lever("sreassoc") || super::scoped_anywhere(kernel, "sreassoc") || super::kernel_lever("cmpreassoc") || super::scoped_anywhere(kernel, "cmpreassoc") {
         super::reassoc::run(kernel);
     }
+    // gfx950: LDS DMA lane offsets as (shared sum) + (a scalar per load), before LICM / CSE share the sum.
+    super::voff_split::run(kernel);
     // rustgemm lever `m0share`: an LDS DMA next to one at a constant LDS distance reads its M0 value.
     if super::kernel_lever("m0share") || super::scoped_anywhere(kernel, "m0share") {
         super::reassoc::share_m0(kernel, lds);
