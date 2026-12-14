@@ -55,14 +55,18 @@ hiptensorStatus_t contractionGetWorkspaceSize(const hiptensorHandle_t           
 // trinary contraction (hiptensor_contraction.cpp).
 hiptensorStatus_t contractionCheckPlan(const hiptensorOperationDescriptor_t desc,
                                        char const*                          apiFuncName);
-// Whether a CK elementwise kernel exists for a permutation, an elementwise operation or a
-// reduction that keeps the rank (elementwise/elementwise_check_plan.cpp).
+// Whether a CK elementwise kernel exists for a permutation or an elementwise operation
+// (elementwise/elementwise_check_plan.cpp).
 hiptensorStatus_t elementwiseCheckPlan(const hiptensorOperationDescriptor_t desc,
                                        char const*                          apiFuncName);
 // Whether the CK reduction kernels serve a reduction's data types and, when it reduces at least
 // one mode, its rank and number of reduced modes (reduction/reduction_check_plan.cpp).
 hiptensorStatus_t reductionCheckPlan(const hiptensorOperationDescriptor_t desc,
                                      char const*                          apiFuncName);
+// Whether the CK path can run a reduction whose output keeps every mode of A
+// (reduction/hiptensor_reduction.cpp).
+hiptensorStatus_t reductionKeepAllModesCheckPlan(const hiptensorOperationDescriptor_t desc,
+                                                 char const*                          apiFuncName);
 hiptensorStatus_t
     contractionTrinaryGetWorkspaceSize(const hiptensorHandle_t              handle,
                                        const hiptensorOperationDescriptor_t desc,
@@ -233,7 +237,7 @@ namespace hiptensor
                         status = reductionCheckPlan(desc, "hiptensorCreatePlan");
                         if(status == HIPTENSOR_STATUS_SUCCESS)
                         {
-                            status = elementwiseCheckPlan(desc, "hiptensorCreatePlan");
+                            status = reductionKeepAllModesCheckPlan(desc, "hiptensorCreatePlan");
                         }
                         break;
                     case OpKind::Contraction:
@@ -332,8 +336,13 @@ namespace hiptensor
                         if(problem.kind == OpKind::Reduction)
                         {
                             status = reductionCheckPlan(desc, "hiptensorEstimateWorkspaceSize");
+                            if(status == HIPTENSOR_STATUS_SUCCESS)
+                            {
+                                status = reductionKeepAllModesCheckPlan(
+                                    desc, "hiptensorEstimateWorkspaceSize");
+                            }
                         }
-                        if(status == HIPTENSOR_STATUS_SUCCESS)
+                        else
                         {
                             status = elementwiseCheckPlan(desc, "hiptensorEstimateWorkspaceSize");
                         }

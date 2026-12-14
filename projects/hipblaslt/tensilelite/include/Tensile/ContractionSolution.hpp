@@ -667,6 +667,7 @@ namespace TensileLite
 
         void                 calculateTiles(dim3& tiles,
                                             ContractionSolution::Problem const& problem) const;
+        size_t               customTilesK(ContractionSolution::Problem const& problem) const;
         void                 calculateGrid(dim3&                               workGroupSize,
                                            dim3&                               numWorkGroups,
                                            ContractionSolution::Problem const& problem) const;
@@ -720,6 +721,8 @@ namespace TensileLite
         bool                 deviceScalarAlphaSupported(Problem const& problem) const;
         bool                 deviceScalarAlphaSupported(std::vector<Problem> const& problems) const;
         size_t               partialTileSize(size_t skGrid) const;
+        // Threads in one workgroup of the kernel.
+        size_t threadsPerWorkGroup() const;
         // StreamK::Dynamic::computeSplit() for this solution, problem and hardware.
         // Every consumer of the dynamic decomposition calls it, so they agree.
         // Handwritten kernels (handwrittenCustomKernel()) keep every tile whole.

@@ -212,6 +212,11 @@ struct _rocblaslt_handle
     // Problem slots inside one stream's block: grouped GEMM does select Stream-K
     // solutions, so each problem in a group needs its own region.
     static constexpr size_t c_syncSkSlotsPerStream = 16;
+    // A single-problem launch has its stream's whole block from slot 0: only
+    // grouped launches use the other slots, and a stream runs its launches in
+    // turn. The TilesKPartials custom kernels keep their counters there.
+    static constexpr size_t c_syncSkStreamBlockElements
+        = c_syncSkSlotsPerStream * c_syncSkSlotElements;
     // Distinct streams one handle can serve. A block is claimed on a stream's
     // first Stream-K matmul and held until the handle is destroyed, so this
     // bounds distinct streams per handle rather than concurrent ones. PyTorch
