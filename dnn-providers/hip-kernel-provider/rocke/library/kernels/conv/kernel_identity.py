@@ -805,6 +805,8 @@ def identity_supports_problem(
 #: and stands in for it.
 IDENTITY_CAPABILITY_FIELDS = (
     "llvm_flavor",
+    # NCHW output: serves only problems whose output H*W the store width divides.
+    "out_nchw",
     "direction",
     "is_direct",
     "is_3d",
