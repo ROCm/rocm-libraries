@@ -975,14 +975,37 @@ rocblas_status runContractionProblemHipBlasLT(const RocblasContractionProblem<Ti
 
         hipblaslt_ext::UserArguments* userArgs;
         RETURN_IF_HIP_ERROR(hipHostMalloc(&userArgs, userArgsSize));
-        gemm.getDefaultValueForDeviceUserArguments(userArgs);
 
-        // Copy them to device memory
+        // The host buffer is only populated on success; on failure it still holds
+        // uninitialized memory, so the status must be checked before it is copied to
+        // the device and handed to the kernel as its argument structure.
+        rocblas_status user_args_status = rocblas_status_success;
+        if(gemm.getDefaultValueForDeviceUserArguments(userArgs) != HIPBLAS_STATUS_SUCCESS)
+        {
+            rocblas_internal_ostream msg;
+            print_if_verbose(
+                msg << "rocBLAS error: hipBLASLt user argument initialization failed!");
+            user_args_status = rocblas_status_internal_error;
+        }
+
+        // Copy them to device memory. The user arguments live in the tail of the GSU
+        // workspace that setMaxWorkspaceBytes above excluded from the GEMM workspace,
+        // so both must be measured against the same allocated size.
         hipblaslt_ext::UserArguments* d_userArgs
             = (hipblaslt_ext::UserArguments*)((char*)(prob.handle->gsu_workspace)
-                                              + (workspace_size - userArgsSize));
-        RETURN_IF_HIP_ERROR(hipMemcpy(d_userArgs, userArgs, userArgsSize, hipMemcpyHostToDevice));
+                                              + (prob.handle->gsu_workspace_size - userArgsSize));
+        if(user_args_status == rocblas_status_success)
+        {
+            hipError_t copy_status
+                = hipMemcpy(d_userArgs, userArgs, userArgsSize, hipMemcpyHostToDevice);
+            if(copy_status != hipSuccess)
+                user_args_status = rocblas_internal_convert_hip_to_rocblas_status(copy_status);
+        }
+
         RETURN_IF_HIP_ERROR(hipHostFree(userArgs));
+
+        if(user_args_status != rocblas_status_success)
+            return map_explicit_solution_index_status(user_args_status, algo, solution_index);
 
         if(gemm.run(d_userArgs, prob.handle->get_stream()) != HIPBLAS_STATUS_SUCCESS)
         {
