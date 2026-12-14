@@ -18,6 +18,8 @@
 #include "harness/bundle/OutputComparison.hpp"
 #include "harness/input-init/TensorAliases.hpp"
 
+#include <hipdnn_test_sdk/utilities/RaggedLengthUids.hpp>
+
 namespace hipdnn_integration_tests::bundle::detail
 {
 
@@ -78,7 +80,7 @@ OutputTensors allocateSentinelOutputs(
         tensorAttributes,
     const std::vector<int64_t>& outputTensorUids,
     const TensorMap& loadedTensors,
-    const std::unordered_map<int64_t, int64_t>& lengthUids,
+    const std::unordered_map<int64_t, hipdnn_test_sdk::utilities::RaggedLengthUid>& lengthUids,
     bool onDevice);
 
 // Moves the engine's view of some tensors to a copy that starts a given number of bytes
