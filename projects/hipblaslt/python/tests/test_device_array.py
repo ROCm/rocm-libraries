@@ -130,6 +130,8 @@ def test_non_contiguous_arrays_are_refused_not_copied():
     # Every other row: the last dimension is dense, so only the outer stride shows it.
     with pytest.raises(TypeError, match="must be C-contiguous"):
         c.DeviceArray.from_numpy(np.zeros((4, 4), np.float32)[::2], c.DataType.R_32F)
+    with pytest.raises(TypeError, match="must be C-contiguous"):
+        hipblaslt.from_numpy(np.zeros(4, ml_dtypes.bfloat16)[::2])
 
 
 def test_copy_to_host_needs_a_writable_array():

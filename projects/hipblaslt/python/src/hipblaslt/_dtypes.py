@@ -47,9 +47,9 @@ def _wire(arr: np.ndarray, what: str) -> tuple[np.ndarray, str | None]:
     width = {1: np.uint8, 2: np.uint16, 4: np.uint32, 8: np.uint64}.get(
         arr.dtype.itemsize
     )
-    if width is None or not arr.flags.c_contiguous:
-        # Viewing a strided array fails; let the C++ side say why.
+    if width is None:
         return arr, None
+    # A same-width view preserves the strides for C++ to validate.
     return arr.view(width), arr.dtype.name
 
 
