@@ -569,6 +569,37 @@ check(
     [l for l in ll.splitlines() if "asm sideeffect" in l][:2],
 )
 
+# --- the arguments the code after an LDS loop uses up to the next loop are read before it: a prologue split by a
+# zeroing loop makes one scalar-load round trip (an lgkmcnt(0) with scalar loads issued since the last), not one
+# before the zeroing loop and one after it.
+KP = os.path.join(B, "tests", "kernels", "load_order", "kernarg_prologue.jitkcd.json")
+
+
+def smem_round_trips(s):
+    n = pend = 0
+    for l in s.splitlines():
+        t = l.strip()
+        if t.startswith(("s_load", "s_buffer_load")):
+            pend += 1
+        elif t.startswith("s_waitcnt") and "lgkmcnt(0)" in t:
+            n += 1 if pend else 0
+            pend = 0
+    return n
+
+
+trips = {}
+for t in ("gfx950", "gfx942", "gfx1151"):
+    o = os.path.join(tmp, "kernarg_prologue." + t)
+    jitkc("compile", KP, "--target", t, "-o", o, "--emit", "isa")
+    trips[t] = (
+        smem_round_trips(open(o + ".s").read()) if os.path.exists(o + ".s") else -1
+    )
+check(
+    "kernarg prologue: one scalar-load round trip",
+    all(v == 1 for v in trips.values()),
+    trips,
+)
+
 # --- a load whose result is used only under a branch: LLVM sinks it into the branch behind later loads, and the
 # branch waits vmcnt(0), unless an asm statement that takes the load's base and clobbers memory follows it. A bare
 # memory clobber does not hold the load (the base is a noalias parameter), nor does std.sched.fence()

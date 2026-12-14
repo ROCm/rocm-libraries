@@ -27,6 +27,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
@@ -834,7 +835,11 @@ private:
     // top on every trip (its state merges the preheader's with the backedge's), and as scalar loads can return
     // out of order, the loop's first counted LDS wait becomes lgkmcnt(0): the first LDS reads of every trip are
     // drained instead of counted down. With the statement the loads complete before the loop. An argument the
-    // loop uses is live through the loop anyway; arguments used only before or after the loop are not taken.
+    // loop uses is live through the loop anyway. The statement also takes the arguments the code after the loop
+    // uses up to and including the next loop of its region (a prologue's setup and the main loop after a zeroing
+    // loop): sunk past this loop, their loads would issue after it and be waited on at once, a second round trip
+    // where one suffices. Arguments used only before the loop, or only after the last loop of its region, are
+    // not taken.
     // Only loops with LDS operations (usesLdsCounter): elsewhere the in-flight load costs at most one wait a
     // trip with nothing else outstanding, and moving the loads would only reshuffle the code. Not on targets
     // whose scalar loads have a counter of their own (gfx12 and later: kmcnt beside dscnt), where a pending
@@ -875,6 +880,25 @@ private:
         return false;
     }
 
+    static bool containsLoop(const Op& o)
+    {
+        if(o.kind == OpKind::FOR || o.kind == OpKind::WHILE || o.kind == OpKind::REPEAT)
+        {
+            return true;
+        }
+        for(const auto& r : o.regions)
+        {
+            for(const Op* sub : r->ops)
+            {
+                if(containsLoop(*sub))
+                {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     void fetchKernargsBeforeLoop(const Op& loop)
     {
         if(_entryFetched || !_smemSharesLdsCounter
@@ -900,6 +924,25 @@ private:
             }
         };
         walk(loop);
+        // The ops after the loop up to and including the next loop of its region: a kernel-argument load whose
+        // first use is there is sunk past this loop, issued after it and waited on at once.
+        bool nextLoop = false;
+        std::unordered_set<uint32_t> after;
+        std::swap(used, after);
+        for(const Op* o : _rest)
+        {
+            walk(*o);
+            if(containsLoop(*o))
+            {
+                nextLoop = true;
+                break;
+            }
+        }
+        std::swap(used, after);
+        if(nextLoop)
+        {
+            used.insert(after.begin(), after.end());
+        }
         std::vector<LLVMValueRef> args;
         for(const auto& [val, dw] : fetchableKernargs())
         {
@@ -1276,9 +1319,11 @@ private:
 
     std::string region(const Region& r)
     {
-        for(const Op* op : r.ops)
+        for(size_t i = 0; i < r.ops.size(); ++i)
         {
-            if(auto e = emit(*op); !e.empty())
+            // The ops after this one in its region, for fetchKernargsBeforeLoop (read before emit recurses).
+            _rest = {r.ops.data() + i + 1, r.ops.size() - i - 1};
+            if(auto e = emit(*r.ops[i]); !e.empty())
             {
                 return e;
             }
@@ -2463,6 +2508,8 @@ private:
     bool _entryFetched = false;
     /// Scalar loads and LDS operations share one wait counter (lgkmcnt: up to gfx11).
     bool _smemSharesLdsCounter = true;
+    /// The ops after the one being emitted in its region (set by region()).
+    std::span<const Op* const> _rest;
     /// Loops being emitted around the current op (0: outside every loop).
     unsigned _loopDepth = 0;
     std::string _schedStrategy
