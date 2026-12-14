@@ -51,6 +51,7 @@ class ScalarEncodingOracleTests(unittest.TestCase):
                         )
 
     def test_negative_zero_overflow_infinity_and_nan(self):
+        # IEEE 754 binary32 quiet NaNs with only the top fraction bit set.
         positive_nan, negative_nan = np.array(
             [0x7FC00000, 0xFFC00000], dtype=np.uint32
         ).view(np.float32)
@@ -76,8 +77,10 @@ class ScalarEncodingOracleTests(unittest.TestCase):
                 np.testing.assert_array_equal(encode_codes(fmt, values), expected)
 
     def test_e8m0_encoding(self):
-        # Zero clamps to 2**-127. Unlike ml_dtypes 0.6.0, HostNumerics rounds
-        # ties to the even exponent code, so 0.75 rounds down and 1.5 rounds up.
+        # OCP MX v1.0, Table 7 puts 2**127 at 0xFE and NaN at 0xFF.
+        # HostNumerics clamps zero and infinity to the finite endpoints and
+        # selects the even exponent code on ties (0.75 -> 0.5, 1.5 -> 2).
+        # ml_dtypes 0.6.0 selects the upper code at both ties.
         ties = np.array([0.75, 1.5], dtype=np.float32)
         for values, expected in (
             ([0.0, -0.0, 2.0**-127, 2.0**-126], [0, 0, 0, 1]),

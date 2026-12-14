@@ -57,6 +57,8 @@ class CodecTests(unittest.TestCase):
                 )
 
     def test_e8m0_has_no_zero_encoding(self):
+        # OCP MX v1.0, Table 7. Codes 0x00 through 0xFE encode 2**(code - 127).
+        # Code 0xFF encodes NaN.
         raw = bytes([0, 1, 127, 128, 254, 255])
         tensor = hv.Tensor.from_storage(
             hv.ScalarType.E8M0,
@@ -78,6 +80,7 @@ class CodecTests(unittest.TestCase):
         assert_float_values_equal(observed, expected)
 
     def test_e8m0_zero_uses_exponent_field_with_zero_sentinel(self):
+        # E8M0Zero decodes code 0 as zero and all other codes as in E8M0.
         raw = bytes([0, 1, 127, 128, 254, 255])
         tensor = hv.Tensor.from_storage(
             hv.ScalarType.E8M0Zero,
