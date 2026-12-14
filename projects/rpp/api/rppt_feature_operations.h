@@ -166,9 +166,10 @@ RppStatus rppt_orb_feature_detector(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, Rpp
  */
 RppStatus rppt_compute_orb_descriptors(RppPtr_t srcPtr, RpptDescPtr srcDescPtr,
                                        RppPtr_t keypointsPtr, Rpp32u* numKeypointsPtr,
-                                       RppPtr_t descriptorsPtr, Rpp32u patchSize,
-                                       RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                       rppHandle_t rppHandle, RppBackend executionBackend);
+                                       Rpp32u maxKeypoints, RppPtr_t descriptorsPtr,
+                                       Rpp32u patchSize, RpptROIPtr roiTensorPtrSrc,
+                                       RpptRoiType roiType, rppHandle_t rppHandle,
+                                       RppBackend executionBackend);
 
 #ifdef __cplusplus
 }

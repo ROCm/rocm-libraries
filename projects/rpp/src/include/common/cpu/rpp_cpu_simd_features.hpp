@@ -45,60 +45,109 @@ inline void make_fast_circle_offsets(int* offsets, int rowStride) {
     }
 }
 
-// High-speed FAST test: check pixels at positions 0, 4, 8, 12 (top, right, bottom, left)
+// High-speed FAST test: check pixels at positions 0, 8 then 2, 10 then 4, 12 then 6, 14
+// Uses OpenCV's bitwise approach for early rejection
 inline bool fast_high_speed_test(const Rpp8u* center, const int* offsets, Rpp8u threshold) {
-    Rpp8u centerVal = *center;
+    int v = *center;
+    int vt_bright = v + threshold;
+    int vt_dark = v - threshold;
+
     Rpp8u p0 = center[offsets[0]];
-    Rpp8u p4 = center[offsets[4]];
     Rpp8u p8 = center[offsets[8]];
+
+    // d bits: 1 = darker, 2 = brighter
+    int d = ((p0 < vt_dark) | ((p0 > vt_bright) << 1)) | ((p8 < vt_dark) | ((p8 > vt_bright) << 1));
+    if (d == 0) return false;
+
+    Rpp8u p2 = center[offsets[2]];
+    Rpp8u p10 = center[offsets[10]];
+    d &= ((p2 < vt_dark) | ((p2 > vt_bright) << 1)) | ((p10 < vt_dark) | ((p10 > vt_bright) << 1));
+    if (d == 0) return false;
+
+    Rpp8u p4 = center[offsets[4]];
     Rpp8u p12 = center[offsets[12]];
+    d &= ((p4 < vt_dark) | ((p4 > vt_bright) << 1)) | ((p12 < vt_dark) | ((p12 > vt_bright) << 1));
+    if (d == 0) return false;
 
-    int brightCount = (p0 > centerVal + threshold) + (p4 > centerVal + threshold) +
-                      (p8 > centerVal + threshold) + (p12 > centerVal + threshold);
-    int darkCount = (p0 < centerVal - threshold) + (p4 < centerVal - threshold) +
-                    (p8 < centerVal - threshold) + (p12 < centerVal - threshold);
+    Rpp8u p6 = center[offsets[6]];
+    Rpp8u p14 = center[offsets[14]];
+    d &= ((p6 < vt_dark) | ((p6 > vt_bright) << 1)) | ((p14 < vt_dark) | ((p14 > vt_bright) << 1));
 
-    return (brightCount >= 3) || (darkCount >= 3);
+    return d != 0;
 }
 
-// Full FAST circle test: find longest contiguous sequence
-inline int fast_contiguous_test(const Rpp8u* center, const int* offsets, Rpp8u threshold) {
-    Rpp8u centerVal = *center;
-    int maxContiguous = 0;
-    int contiguousBright = 0;
-    int contiguousDark = 0;
+// Full FAST-16 circle test: check for 9+ contiguous pixels (OpenCV style)
+// Returns true if corner detected, false otherwise
+inline bool fast_contiguous_test(const Rpp8u* center, const int* offsets, Rpp8u threshold) {
+    constexpr int N = 16;
+    constexpr int K = 8;  // need > K consecutive, i.e., 9 for FAST-16
+    int v = *center;
+    int vt_dark = v - threshold;
+    int vt_bright = v + threshold;
 
-    for (int i = 0; i < 25; i++) {
-        int idx = i % 16;
-        Rpp8u pixel = center[offsets[idx]];
-
-        if (pixel > centerVal + threshold) {
-            contiguousBright++;
-            contiguousDark = 0;
-            maxContiguous = std::max(maxContiguous, contiguousBright);
-        } else if (pixel < centerVal - threshold) {
-            contiguousDark++;
-            contiguousBright = 0;
-            maxContiguous = std::max(maxContiguous, contiguousDark);
+    // Check for dark corner (9+ consecutive darker pixels)
+    int count = 0;
+    for (int k = 0; k < N + K; k++) {
+        int x = center[offsets[k % N]];
+        if (x < vt_dark) {
+            if (++count > K) return true;
         } else {
-            contiguousBright = 0;
-            contiguousDark = 0;
+            count = 0;
         }
     }
 
-    return maxContiguous;
-}
-
-// Compute FAST corner response (sum of absolute differences)
-inline Rpp32f compute_fast_response(const Rpp8u* center, const int* offsets) {
-    Rpp32f response = 0.0f;
-    Rpp8u centerVal = *center;
-
-    for (int i = 0; i < 16; i++) {
-        response += std::abs(static_cast<Rpp32f>(center[offsets[i]]) - centerVal);
+    // Check for bright corner (9+ consecutive brighter pixels)
+    count = 0;
+    for (int k = 0; k < N + K; k++) {
+        int x = center[offsets[k % N]];
+        if (x > vt_bright) {
+            if (++count > K) return true;
+        } else {
+            count = 0;
+        }
     }
 
-    return response;
+    return false;
+}
+
+// Compute FAST-16 corner score (OpenCV style)
+// Returns the maximum threshold at which the pixel still qualifies as a corner
+inline int compute_fast_response(const Rpp8u* center, const int* offsets) {
+    constexpr int N = 16;
+    constexpr int K = 8;
+    int v = *center;
+
+    // Compute differences: d[k] = v - pixel[k]
+    // Positive d means pixel is darker, negative means brighter
+    int d[N + K];
+    for (int k = 0; k < N; k++) {
+        d[k] = v - center[offsets[k]];
+    }
+    for (int k = 0; k < K; k++) {
+        d[N + k] = d[k];
+    }
+
+    // Find max threshold for dark corners (min of K+1 consecutive positive differences)
+    int a0 = 0;
+    for (int k = 0; k < N; k++) {
+        int minVal = d[k];
+        for (int j = 1; j <= K; j++) {
+            minVal = std::min(minVal, d[k + j]);
+        }
+        a0 = std::max(a0, minVal);
+    }
+
+    // Find max threshold for bright corners (min of K+1 consecutive negative differences, negated)
+    int b0 = 0;
+    for (int k = 0; k < N; k++) {
+        int minVal = -d[k];
+        for (int j = 1; j <= K; j++) {
+            minVal = std::min(minVal, -d[k + j]);
+        }
+        b0 = std::max(b0, minVal);
+    }
+
+    return std::max(a0, b0) - 1;
 }
 
 #ifdef __AVX2__

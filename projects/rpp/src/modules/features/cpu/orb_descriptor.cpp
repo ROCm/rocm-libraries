@@ -24,24 +24,26 @@ SOFTWARE.
 
 #include "host_feature_executors.hpp"
 
-
 template <typename T>
-RppStatus orb_descriptor_host_tensor(T *srcPtr,
-                                     RpptDescPtr srcDescPtr,
-                                     RpptKeypoint *keypointsPtr,
-                                     Rpp32u *numKeypointsPtr,
-                                     Rpp8u *descriptorsPtr,
-                                     Rpp32u patchSize,
-                                     RpptROIPtr roiTensorPtrSrc,
-                                     RpptRoiType roiType,
-                                     rpp::Handle &handle)
-{
+RppStatus orb_descriptor_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, RpptKeypoint* keypointsPtr,
+                                     Rpp32u* numKeypointsPtr, Rpp32u maxKeypoints,
+                                     Rpp8u* descriptorsPtr, Rpp32u patchSize,
+                                     RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                     rpp::Handle& handle) {
     // TODO: Implement ORB descriptor computation
     return RPP_ERROR_NOT_IMPLEMENTED;
 }
 
 // Explicit template instantiations
-template RppStatus orb_descriptor_host_tensor<Rpp8u>(Rpp8u *, RpptDescPtr, RpptKeypoint *, Rpp32u *, Rpp8u *, Rpp32u, RpptROIPtr, RpptRoiType, rpp::Handle &);
-template RppStatus orb_descriptor_host_tensor<Rpp16f>(Rpp16f *, RpptDescPtr, RpptKeypoint *, Rpp32u *, Rpp8u *, Rpp32u, RpptROIPtr, RpptRoiType, rpp::Handle &);
-template RppStatus orb_descriptor_host_tensor<Rpp32f>(Rpp32f *, RpptDescPtr, RpptKeypoint *, Rpp32u *, Rpp8u *, Rpp32u, RpptROIPtr, RpptRoiType, rpp::Handle &);
-template RppStatus orb_descriptor_host_tensor<Rpp8s>(Rpp8s *, RpptDescPtr, RpptKeypoint *, Rpp32u *, Rpp8u *, Rpp32u, RpptROIPtr, RpptRoiType, rpp::Handle &);
+template RppStatus orb_descriptor_host_tensor<Rpp8u>(Rpp8u*, RpptDescPtr, RpptKeypoint*, Rpp32u*,
+                                                     Rpp32u, Rpp8u*, Rpp32u, RpptROIPtr,
+                                                     RpptRoiType, rpp::Handle&);
+template RppStatus orb_descriptor_host_tensor<Rpp16f>(Rpp16f*, RpptDescPtr, RpptKeypoint*, Rpp32u*,
+                                                      Rpp32u, Rpp8u*, Rpp32u, RpptROIPtr,
+                                                      RpptRoiType, rpp::Handle&);
+template RppStatus orb_descriptor_host_tensor<Rpp32f>(Rpp32f*, RpptDescPtr, RpptKeypoint*, Rpp32u*,
+                                                      Rpp32u, Rpp8u*, Rpp32u, RpptROIPtr,
+                                                      RpptRoiType, rpp::Handle&);
+template RppStatus orb_descriptor_host_tensor<Rpp8s>(Rpp8s*, RpptDescPtr, RpptKeypoint*, Rpp32u*,
+                                                     Rpp32u, Rpp8u*, Rpp32u, RpptROIPtr,
+                                                     RpptRoiType, rpp::Handle&);

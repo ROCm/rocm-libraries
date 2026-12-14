@@ -26,73 +26,47 @@ SOFTWARE.
 #define HIP_FEATURE_EXECUTORS_HPP
 
 #include <hip/hip_runtime.h>
+
 #include "rpp_hip_load_store.hpp"
 
 #ifdef GPU_SUPPORT
 
 // FAST corner detection - HIP launcher
-RppStatus hip_exec_fast_corner_tensor(Rpp8u *srcPtr,
-                                      RpptDescPtr srcDescPtr,
-                                      RpptKeypoint *keypointsPtr,
-                                      Rpp32u *numKeypointsPtr,
-                                      Rpp32u maxKeypointsPerImage,
-                                      Rpp32f *threshold,
-                                      Rpp32u nonmaxSuppression,
-                                      RpptFastType fastType,
-                                      RpptROIPtr roiTensorPtrSrc,
-                                      RpptRoiType roiType,
-                                      rpp::Handle &handle);
+RppStatus hip_exec_fast_corner_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr,
+                                      RpptKeypoint* keypointsPtr, Rpp32u* numKeypointsPtr,
+                                      Rpp32u maxKeypointsPerImage, Rpp32f* threshold,
+                                      Rpp32u nonmaxSuppression, RpptFastType fastType,
+                                      RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                      rpp::Handle& handle);
 
 // Harris corner response - HIP launcher
-RppStatus hip_exec_harris_response_tensor(Rpp8u *srcPtr,
-                                          RpptDescPtr srcDescPtr,
-                                          Rpp32f *dstPtr,
-                                          RpptDescPtr dstDescPtr,
-                                          Rpp32u blockSize,
-                                          Rpp32u kSize,
-                                          Rpp32f *k,
-                                          RpptROIPtr roiTensorPtrSrc,
-                                          RpptRoiType roiType,
-                                          rpp::Handle &handle);
+RppStatus hip_exec_harris_response_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
+                                          RpptDescPtr dstDescPtr, Rpp32u blockSize, Rpp32u kSize,
+                                          Rpp32f* k, RpptROIPtr roiTensorPtrSrc,
+                                          RpptRoiType roiType, rpp::Handle& handle);
 
 // Feature orientation - HIP launcher
-RppStatus hip_exec_feature_orientation_tensor(Rpp8u *srcPtr,
-                                              RpptDescPtr srcDescPtr,
-                                              RpptKeypoint *keypointsPtr,
-                                              Rpp32u *numKeypointsPtr,
-                                              Rpp32u patchRadius,
-                                              RpptROIPtr roiTensorPtrSrc,
-                                              RpptRoiType roiType,
-                                              rpp::Handle &handle);
+RppStatus hip_exec_feature_orientation_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr,
+                                              RpptKeypoint* keypointsPtr, Rpp32u* numKeypointsPtr,
+                                              Rpp32u patchRadius, RpptROIPtr roiTensorPtrSrc,
+                                              RpptRoiType roiType, rpp::Handle& handle);
 
 // ORB detector (full pipeline) - HIP launcher
-RppStatus hip_exec_orb_detector_tensor(Rpp8u *srcPtr,
-                                       RpptDescPtr srcDescPtr,
-                                       RpptKeypoint *keypointsPtr,
-                                       Rpp8u *descriptorsPtr,
-                                       Rpp32u *numKeypointsPtr,
-                                       Rpp32u nFeatures,
-                                       Rpp32f *fastThreshold,
-                                       Rpp32u nLevels,
-                                       Rpp32f scaleFactor,
-                                       Rpp32u edgeThreshold,
-                                       Rpp32u patchSize,
-                                       RpptOrbScoreType scoreType,
-                                       RpptROIPtr roiTensorPtrSrc,
-                                       RpptRoiType roiType,
-                                       rpp::Handle &handle);
+RppStatus hip_exec_orb_detector_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr,
+                                       RpptKeypoint* keypointsPtr, Rpp8u* descriptorsPtr,
+                                       Rpp32u* numKeypointsPtr, Rpp32u nFeatures,
+                                       Rpp32f* fastThreshold, Rpp32u nLevels, Rpp32f scaleFactor,
+                                       Rpp32u edgeThreshold, Rpp32u patchSize,
+                                       RpptOrbScoreType scoreType, RpptROIPtr roiTensorPtrSrc,
+                                       RpptRoiType roiType, rpp::Handle& handle);
 
 // ORB descriptor computation - HIP launcher
-RppStatus hip_exec_orb_descriptor_tensor(Rpp8u *srcPtr,
-                                         RpptDescPtr srcDescPtr,
-                                         RpptKeypoint *keypointsPtr,
-                                         Rpp32u *numKeypointsPtr,
-                                         Rpp8u *descriptorsPtr,
-                                         Rpp32u patchSize,
-                                         RpptROIPtr roiTensorPtrSrc,
-                                         RpptRoiType roiType,
-                                         rpp::Handle &handle);
+RppStatus hip_exec_orb_descriptor_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr,
+                                         RpptKeypoint* keypointsPtr, Rpp32u* numKeypointsPtr,
+                                         Rpp32u maxKeypoints, Rpp8u* descriptorsPtr,
+                                         Rpp32u patchSize, RpptROIPtr roiTensorPtrSrc,
+                                         RpptRoiType roiType, rpp::Handle& handle);
 
-#endif // GPU_SUPPORT
+#endif  // GPU_SUPPORT
 
-#endif // HIP_FEATURE_EXECUTORS_HPP
+#endif  // HIP_FEATURE_EXECUTORS_HPP

@@ -30,70 +30,50 @@ SOFTWARE.
 
 // FAST corner detection - HOST kernels
 template <typename T>
-RppStatus fast_corner_host_tensor(T *srcPtr,
-                                  RpptDescPtr srcDescPtr,
-                                  RpptKeypoint *keypointsPtr,
-                                  Rpp32u *numKeypointsPtr,
-                                  Rpp32u maxKeypointsPerImage,
-                                  Rpp32f *threshold,
-                                  Rpp32u nonmaxSuppression,
-                                  RpptFastType fastType,
-                                  RpptROIPtr roiTensorPtrSrc,
-                                  RpptRoiType roiType,
-                                  rpp::Handle &handle);
+RppStatus fast_corner_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, RpptKeypoint* keypointsPtr,
+                                  Rpp32u* numKeypointsPtr, Rpp32u maxKeypointsPerImage,
+                                  Rpp32f* threshold, Rpp32u nonmaxSuppression,
+                                  RpptFastType fastType, RpptROIPtr roiTensorPtrSrc,
+                                  RpptRoiType roiType, rpp::Handle& handle);
 
-// Harris corner response - HOST kernels
+// Harris corner response (dense output) - HOST kernels
 template <typename T>
-RppStatus harris_response_host_tensor(T *srcPtr,
-                                      RpptDescPtr srcDescPtr,
-                                      Rpp32f *dstPtr,
-                                      RpptDescPtr dstDescPtr,
-                                      Rpp32u blockSize,
-                                      Rpp32u kSize,
-                                      Rpp32f *k,
-                                      RpptROIPtr roiTensorPtrSrc,
-                                      RpptRoiType roiType,
-                                      rpp::Handle &handle);
+RppStatus harris_response_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
+                                      RpptDescPtr dstDescPtr, Rpp32u blockSize, Rpp32u kSize,
+                                      Rpp32f* k, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                      rpp::Handle& handle);
+
+// Harris corner response at keypoints (sparse output) - HOST kernels
+template <typename T>
+RppStatus harris_response_at_keypoints_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr,
+                                                   RpptKeypoint* keypointsPtr,
+                                                   Rpp32u* numKeypointsPtr, Rpp32u maxKeypoints,
+                                                   Rpp32u blockSize, Rpp32f k,
+                                                   RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                                   rpp::Handle& handle);
 
 // Feature orientation (intensity centroid) - HOST kernels
 template <typename T>
-RppStatus feature_orientation_host_tensor(T *srcPtr,
-                                          RpptDescPtr srcDescPtr,
-                                          RpptKeypoint *keypointsPtr,
-                                          Rpp32u *numKeypointsPtr,
-                                          Rpp32u patchRadius,
-                                          RpptROIPtr roiTensorPtrSrc,
-                                          RpptRoiType roiType,
-                                          rpp::Handle &handle);
+RppStatus feature_orientation_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr,
+                                          RpptKeypoint* keypointsPtr, Rpp32u* numKeypointsPtr,
+                                          Rpp32u patchRadius, RpptROIPtr roiTensorPtrSrc,
+                                          RpptRoiType roiType, rpp::Handle& handle);
 
-// ORB detector (full pipeline) - HOST kernels
-template <typename T>
-RppStatus orb_detector_host_tensor(T *srcPtr,
-                                   RpptDescPtr srcDescPtr,
-                                   RpptKeypoint *keypointsPtr,
-                                   Rpp8u *descriptorsPtr,
-                                   Rpp32u *numKeypointsPtr,
-                                   Rpp32u nFeatures,
-                                   Rpp32f *fastThreshold,
-                                   Rpp32u nLevels,
-                                   Rpp32f scaleFactor,
-                                   Rpp32u edgeThreshold,
-                                   Rpp32u patchSize,
-                                   RpptOrbScoreType scoreType,
-                                   RpptROIPtr roiTensorPtrSrc,
-                                   RpptRoiType roiType,
-                                   rpp::Handle &handle);
+// ORB detector (full pipeline) - HOST kernels (U8 only)
+RppStatus orb_detector_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr,
+                                   RpptKeypoint* keypointsPtr, Rpp8u* descriptorsPtr,
+                                   Rpp32u* numKeypointsPtr, Rpp32u nFeatures, Rpp32f* fastThreshold,
+                                   Rpp32u nLevels, Rpp32f scaleFactor, Rpp32u edgeThreshold,
+                                   Rpp32u patchSize, RpptOrbScoreType scoreType,
+                                   RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                   rpp::Handle& handle);
 
 // ORB descriptor computation - HOST kernels
 template <typename T>
-RppStatus orb_descriptor_host_tensor(T *srcPtr,
-                                     RpptDescPtr srcDescPtr,
-                                     RpptKeypoint *keypointsPtr,
-                                     Rpp32u *numKeypointsPtr,
-                                     Rpp8u *descriptorsPtr,
-                                     Rpp32u patchSize,
-                                     RpptROIPtr roiTensorPtrSrc,
-                                     RpptRoiType roiType,
-                                     rpp::Handle &handle);
+RppStatus orb_descriptor_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, RpptKeypoint* keypointsPtr,
+                                     Rpp32u* numKeypointsPtr, Rpp32u maxKeypoints,
+                                     Rpp8u* descriptorsPtr, Rpp32u patchSize,
+                                     RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                     rpp::Handle& handle);
 
-#endif // HOST_FEATURE_EXECUTORS_HPP
+#endif  // HOST_FEATURE_EXECUTORS_HPP

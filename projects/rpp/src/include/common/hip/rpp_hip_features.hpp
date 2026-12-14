@@ -34,65 +34,113 @@ SOFTWARE.
 __constant__ int d_fastCircleOffsetsX[16] = {0, 1, 2, 3, 3, 3, 2, 1, 0, -1, -2, -3, -3, -3, -2, -1};
 __constant__ int d_fastCircleOffsetsY[16] = {-3, -3, -2, -1, 0, 1, 2, 3, 3, 3, 2, 1, 0, -1, -2, -3};
 
-// High-speed FAST test on GPU
+// High-speed FAST test on GPU (OpenCV style bitwise approach)
 __device__ __forceinline__ bool fast_high_speed_test_hip(const Rpp8u* center, int stride,
                                                          Rpp8u threshold) {
-    Rpp8u centerVal = *center;
+    int v = *center;
+    int vt_bright = v + threshold;
+    int vt_dark = v - threshold;
+
     Rpp8u p0 = center[d_fastCircleOffsetsY[0] * stride + d_fastCircleOffsetsX[0]];
-    Rpp8u p4 = center[d_fastCircleOffsetsY[4] * stride + d_fastCircleOffsetsX[4]];
     Rpp8u p8 = center[d_fastCircleOffsetsY[8] * stride + d_fastCircleOffsetsX[8]];
+
+    int d = ((p0 < vt_dark) | ((p0 > vt_bright) << 1)) | ((p8 < vt_dark) | ((p8 > vt_bright) << 1));
+    if (d == 0) return false;
+
+    Rpp8u p2 = center[d_fastCircleOffsetsY[2] * stride + d_fastCircleOffsetsX[2]];
+    Rpp8u p10 = center[d_fastCircleOffsetsY[10] * stride + d_fastCircleOffsetsX[10]];
+    d &= ((p2 < vt_dark) | ((p2 > vt_bright) << 1)) | ((p10 < vt_dark) | ((p10 > vt_bright) << 1));
+    if (d == 0) return false;
+
+    Rpp8u p4 = center[d_fastCircleOffsetsY[4] * stride + d_fastCircleOffsetsX[4]];
     Rpp8u p12 = center[d_fastCircleOffsetsY[12] * stride + d_fastCircleOffsetsX[12]];
+    d &= ((p4 < vt_dark) | ((p4 > vt_bright) << 1)) | ((p12 < vt_dark) | ((p12 > vt_bright) << 1));
+    if (d == 0) return false;
 
-    int brightCount = (p0 > centerVal + threshold) + (p4 > centerVal + threshold) +
-                      (p8 > centerVal + threshold) + (p12 > centerVal + threshold);
-    int darkCount = (p0 < centerVal - threshold) + (p4 < centerVal - threshold) +
-                    (p8 < centerVal - threshold) + (p12 < centerVal - threshold);
+    Rpp8u p6 = center[d_fastCircleOffsetsY[6] * stride + d_fastCircleOffsetsX[6]];
+    Rpp8u p14 = center[d_fastCircleOffsetsY[14] * stride + d_fastCircleOffsetsX[14]];
+    d &= ((p6 < vt_dark) | ((p6 > vt_bright) << 1)) | ((p14 < vt_dark) | ((p14 > vt_bright) << 1));
 
-    return (brightCount >= 3) || (darkCount >= 3);
+    return d != 0;
 }
 
-// Full FAST contiguous test on GPU
-__device__ __forceinline__ int fast_contiguous_test_hip(const Rpp8u* center, int stride,
-                                                        Rpp8u threshold) {
-    Rpp8u centerVal = *center;
-    int maxContiguous = 0;
-    int contiguousBright = 0;
-    int contiguousDark = 0;
+// Full FAST-16 contiguous test on GPU (OpenCV style)
+__device__ __forceinline__ bool fast_contiguous_test_hip(const Rpp8u* center, int stride,
+                                                         Rpp8u threshold) {
+    constexpr int N = 16;
+    constexpr int K = 8;
+    int v = *center;
+    int vt_dark = v - threshold;
+    int vt_bright = v + threshold;
 
+    // Check for dark corner
+    int count = 0;
 #pragma unroll
-    for (int i = 0; i < 25; i++) {
-        int idx = i % 16;
-        Rpp8u pixel = center[d_fastCircleOffsetsY[idx] * stride + d_fastCircleOffsetsX[idx]];
-
-        if (pixel > centerVal + threshold) {
-            contiguousBright++;
-            contiguousDark = 0;
-            maxContiguous = max(maxContiguous, contiguousBright);
-        } else if (pixel < centerVal - threshold) {
-            contiguousDark++;
-            contiguousBright = 0;
-            maxContiguous = max(maxContiguous, contiguousDark);
+    for (int k = 0; k < N + K; k++) {
+        int idx = k % N;
+        int x = center[d_fastCircleOffsetsY[idx] * stride + d_fastCircleOffsetsX[idx]];
+        if (x < vt_dark) {
+            if (++count > K) return true;
         } else {
-            contiguousBright = 0;
-            contiguousDark = 0;
+            count = 0;
         }
     }
 
-    return maxContiguous;
-}
-
-// Compute FAST corner response on GPU
-__device__ __forceinline__ Rpp32f compute_fast_response_hip(const Rpp8u* center, int stride) {
-    Rpp32f response = 0.0f;
-    Rpp8u centerVal = *center;
-
+    // Check for bright corner
+    count = 0;
 #pragma unroll
-    for (int i = 0; i < 16; i++) {
-        Rpp8u pixel = center[d_fastCircleOffsetsY[i] * stride + d_fastCircleOffsetsX[i]];
-        response += fabsf(static_cast<Rpp32f>(pixel) - centerVal);
+    for (int k = 0; k < N + K; k++) {
+        int idx = k % N;
+        int x = center[d_fastCircleOffsetsY[idx] * stride + d_fastCircleOffsetsX[idx]];
+        if (x > vt_bright) {
+            if (++count > K) return true;
+        } else {
+            count = 0;
+        }
     }
 
-    return response;
+    return false;
+}
+
+// Compute FAST-16 corner score on GPU (OpenCV style)
+__device__ __forceinline__ int compute_fast_response_hip(const Rpp8u* center, int stride) {
+    constexpr int N = 16;
+    constexpr int K = 8;
+    int v = *center;
+
+    int d[N + K];
+#pragma unroll
+    for (int k = 0; k < N; k++) {
+        d[k] = v - center[d_fastCircleOffsetsY[k] * stride + d_fastCircleOffsetsX[k]];
+    }
+#pragma unroll
+    for (int k = 0; k < K; k++) {
+        d[N + k] = d[k];
+    }
+
+    // Max threshold for dark corners
+    int a0 = 0;
+#pragma unroll
+    for (int k = 0; k < N; k++) {
+        int minVal = d[k];
+        for (int j = 1; j <= K; j++) {
+            minVal = min(minVal, d[k + j]);
+        }
+        a0 = max(a0, minVal);
+    }
+
+    // Max threshold for bright corners
+    int b0 = 0;
+#pragma unroll
+    for (int k = 0; k < N; k++) {
+        int minVal = -d[k];
+        for (int j = 1; j <= K; j++) {
+            minVal = min(minVal, -d[k + j]);
+        }
+        b0 = max(b0, minVal);
+    }
+
+    return max(a0, b0) - 1;
 }
 
 // Sobel gradient computation on GPU

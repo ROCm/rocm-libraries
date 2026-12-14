@@ -27,17 +27,12 @@ SOFTWARE.
 #ifdef GPU_SUPPORT
 #include <hip/hip_runtime.h>
 
-RppStatus hip_exec_orb_descriptor_tensor(Rpp8u *srcPtr,
-                                         RpptDescPtr srcDescPtr,
-                                         RpptKeypoint *keypointsPtr,
-                                         Rpp32u *numKeypointsPtr,
-                                         Rpp8u *descriptorsPtr,
-                                         Rpp32u patchSize,
-                                         RpptROIPtr roiTensorPtrSrc,
-                                         RpptRoiType roiType,
-                                         rpp::Handle &handle)
-{
+RppStatus hip_exec_orb_descriptor_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr,
+                                         RpptKeypoint* keypointsPtr, Rpp32u* numKeypointsPtr,
+                                         Rpp32u maxKeypoints, Rpp8u* descriptorsPtr,
+                                         Rpp32u patchSize, RpptROIPtr roiTensorPtrSrc,
+                                         RpptRoiType roiType, rpp::Handle& handle) {
     return RPP_ERROR_NOT_IMPLEMENTED;
 }
 
-#endif // GPU_SUPPORT
+#endif  // GPU_SUPPORT
