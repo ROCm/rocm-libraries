@@ -27,6 +27,7 @@
 #define main conv_implicit_gemm_emit_main
 #include "conv_implicit_gemm_emit.c"
 #undef main
+#include "rocke/instance_conv_implicit_gemm_internal.h"
 
 namespace
 {
@@ -177,6 +178,39 @@ int main()
     };
     for(const Case& c : cases)
         run(c);
+
+    /* dtl names the arch: no 16-byte DRAM->LDS DMA on gfx942 (config 100 is an
+     * accepted dtl spec; is_valid_spec itself refuses gfx942 earlier, on the
+     * MFMA atom, so the gate is checked directly). arch-free validate passes. */
+    {
+        rocke_implicit_gemm_conv_spec_t spec;
+        const char* arch = "gfx950";
+        char reason[512] = {0};
+        if(make_cfg(100, &spec, &arch) != 0 || !spec.dtl)
+        {
+            fprintf(stderr, "FAIL dtl arch gate: config 100 is not a dtl spec\n");
+            ++g_failures;
+        }
+        else if(rocke_conv_fwd_dtl_reason(&spec, NULL, reason, sizeof(reason))
+                || rocke_conv_fwd_dtl_reason(&spec, "gfx950", reason, sizeof(reason)))
+        {
+            fprintf(stderr, "FAIL dtl arch gate: refused on gfx950/arch-free: %s\n", reason);
+            ++g_failures;
+        }
+        else if(!rocke_conv_fwd_dtl_reason(&spec, "gfx942", reason, sizeof(reason))
+                || strcmp(reason,
+                          "dtl: gfx942 has no 16-byte DRAM->LDS DMA (the dtl K loop is "
+                          "buffer_load_dwordx4 ... lds)")
+                       != 0)
+        {
+            fprintf(stderr, "FAIL dtl arch gate: gfx942 gave \"%s\"\n", reason);
+            ++g_failures;
+        }
+        else
+        {
+            printf("ok   dtl on gfx942: %s\n", reason);
+        }
+    }
     if(g_failures != 0)
     {
         fprintf(stderr, "%d failure(s)\n", g_failures);

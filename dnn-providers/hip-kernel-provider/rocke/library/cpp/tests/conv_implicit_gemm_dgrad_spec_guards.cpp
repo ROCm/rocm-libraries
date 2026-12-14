@@ -102,6 +102,32 @@ void run(const Case& c)
     printf("ok   config %d (%s): %s\n", c.idx, arch, reason);
 }
 
+/* A parity-emitter spec changed by `mutate`, then checked against the verdict
+ * and reason Python's is_valid_dgrad_spec gives it on `arch`. */
+template <typename Mutate>
+void run_mutated(int idx, const char* arch, Mutate mutate, const char* want, const char* what)
+{
+    rocke_dgrad_conv_spec_t spec;
+    const char* spec_arch = "gfx950";
+    if(make_cfg(idx, &spec, &spec_arch) != 0)
+    {
+        fprintf(stderr, "FAIL %s: config %d not in the parity emitter\n", what, idx);
+        ++g_failures;
+        return;
+    }
+    mutate(&spec);
+    char reason[512] = {0};
+    const bool ok = rocke_dgrad_conv_is_valid_spec(&spec, arch, reason, sizeof(reason));
+    if(ok || strcmp(reason, want) != 0)
+    {
+        fprintf(
+            stderr, "FAIL %s: expected \"%s\", got ok=%d \"%s\"\n", what, want, (int)ok, reason);
+        ++g_failures;
+        return;
+    }
+    printf("ok   %s: %s\n", what, reason);
+}
+
 } // namespace
 
 int main()
@@ -140,6 +166,42 @@ int main()
     };
     for(const Case& c : cases)
         run(c);
+
+    /* dtl: the 16-byte DMA only gfx950 encodes, and whole 16-byte chunks per
+     * dY row (K) and per W row (Y*X*C). Config 78 is the accepted dtl spec. */
+    run_mutated(
+        78,
+        "gfx942",
+        [](rocke_dgrad_conv_spec_t*) {},
+        "dtl: gfx942 has no 16-byte DRAM->LDS DMA (the dtl K loop is buffer_load_dwordx4 ... "
+        "lds)",
+        "dtl on gfx942");
+    run_mutated(
+        78,
+        "gfx950",
+        [](rocke_dgrad_conv_spec_t* sp) { sp->problem.K = 68; },
+        "dtl: K and Y*X*C must be divisible by 8 (a 16-byte chunk may not cross a row)",
+        "dtl with K % 8 != 0");
+    run_mutated(
+        78,
+        "gfx950",
+        [](rocke_dgrad_conv_spec_t* sp) { sp->problem.C = 65; },
+        "dtl: K and Y*X*C must be divisible by 8 (a 16-byte chunk may not cross a row)",
+        "dtl with Y*X*C % 8 != 0");
+    /* pgr: more than 32 (ROCKE_CTL_MAX_VECS_PER_THREAD) carried loads per operand
+     * (config 81 is an accepted pgr spec; a one-wide dY vector and a tile of
+     * twice the 32-load cap's rows). */
+    run_mutated(
+        81,
+        "gfx950",
+        [](rocke_dgrad_conv_spec_t* sp) {
+            sp->has_vector_size_a = true;
+            sp->vector_size_a = 1;
+            sp->tile_m = 2 * 32 * rocke_dgrad_conv_spec_block_size(sp) / sp->tile_k;
+        },
+        "prefetch_global_regs carries at most 32 global loads per thread per operand; the A "
+        "tile needs 64 (use a wider vector or a smaller tile)",
+        "pgr over the staging cap");
     if(g_failures != 0)
     {
         fprintf(stderr, "%d failure(s)\n", g_failures);

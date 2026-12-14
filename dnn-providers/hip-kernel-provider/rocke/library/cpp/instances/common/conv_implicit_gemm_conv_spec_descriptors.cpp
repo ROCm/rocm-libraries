@@ -1083,9 +1083,27 @@ bool rocke_conv_fwd_patch_reason(const rocke_implicit_gemm_conv_spec_t* s,
     return true;
 }
 
+/* Python dtl_arch_reason. Reasons verbatim. */
+bool rocke_conv_dtl_arch_reason(const char* arch, char* reason, size_t reason_cap)
+{
+    if(arch == NULL)
+        return false;
+    const rocke_archtarget_t* target = rocke_archtarget_from_gfx(arch);
+    if(target == NULL || rocke_archtarget_async_lds_max_dwords(target) >= 4)
+        return false;
+    if(reason && reason_cap)
+        snprintf(reason,
+                 reason_cap,
+                 "dtl: %s has no 16-byte DRAM->LDS DMA (the dtl K loop is "
+                 "buffer_load_dwordx4 ... lds)",
+                 arch);
+    return true;
+}
+
 /* Python _fwd_dtl_conflict: true (reason filled) when spec->dtl cannot be
- * honoured. Reasons verbatim. */
+ * honoured (on ``arch``, if non-NULL). Reasons verbatim. */
 bool rocke_conv_fwd_dtl_reason(const rocke_implicit_gemm_conv_spec_t* s,
+                               const char* arch,
                                char* reason,
                                size_t reason_cap)
 {
@@ -1119,7 +1137,7 @@ bool rocke_conv_fwd_dtl_reason(const rocke_implicit_gemm_conv_spec_t* s,
                 why = "dtl: a tile must be whole passes of 16-byte chunks";
     }
     if(why == NULL)
-        return false;
+        return rocke_conv_dtl_arch_reason(arch, reason, reason_cap);
     if(reason && reason_cap)
         snprintf(reason, reason_cap, "%s", why);
     return true;
@@ -1264,7 +1282,7 @@ bool rocke_implicit_gemm_conv_spec_validate(const rocke_implicit_gemm_conv_spec_
         return false;
     }
     /* _dtl_why = _fwd_dtl_conflict(self) */
-    if(rocke_conv_fwd_dtl_reason(s, reason, reason_cap))
+    if(rocke_conv_fwd_dtl_reason(s, NULL, reason, reason_cap))
     {
         return false;
     }
@@ -1530,8 +1548,8 @@ bool rocke_implicit_gemm_conv_is_valid_spec(const rocke_implicit_gemm_conv_spec_
     {
         return false;
     }
-    /* _dtl_why = _fwd_dtl_conflict(spec) */
-    if(rocke_conv_fwd_dtl_reason(s, reason, reason_cap))
+    /* _dtl_why = _fwd_dtl_conflict(spec, arch) */
+    if(rocke_conv_fwd_dtl_reason(s, arch, reason, reason_cap))
     {
         return false;
     }

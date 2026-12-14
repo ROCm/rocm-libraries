@@ -158,6 +158,9 @@ when a tile needs more than 32 global loads per thread per operand. Name tag
   waits), one barrier per K tile, with the bank swizzle applied to the global
   address on the load side. 16-bit operands, wave64, `mem` pipeline, no split-K,
   `async_dma`, `unroll_k` or `prefetch_global_regs`; `tile_k / 8` a power of two.
+  Only an arch whose DRAM-to-LDS DMA moves 16 bytes per lane (gfx950) builds it:
+  the arch-aware validator refuses it elsewhere, and a cached `dtl` identity
+  serves a problem only if `C % 8 == 0`.
 - `lds_k_pad=16` (tag `kp16`) replaces the default 8 where a `tile_k = 64` row
   stride bank-conflicts on the MFMA fragment reads; it composes with
   `prefetch_global_regs`.

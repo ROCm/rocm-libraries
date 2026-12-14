@@ -90,9 +90,11 @@ from kernels.common._conv_implicit_gemm_common import (
     ConvAccumulatorEpilogue,
     ConvDataSpec,
     ConvProblem,
+    PGR_MAX_STAGED_CHUNKS,
     _apply_accumulator_epilogue,
     _choose_load_vec_for,
     coalesced_load_reason,
+    dtl_arch_reason,
     vector_width_reason,
     _emit_frag_smem_load,
     _emit_mfma,
@@ -1395,8 +1397,8 @@ def _patch_conflict(spec: "DgradConvSpec") -> str:
     return ""
 
 
-def _dtl_conflict(spec: "DgradConvSpec") -> str:
-    """Why ``spec.dtl`` cannot be honoured, or ``""`` if it can."""
+def _dtl_conflict(spec: "DgradConvSpec", arch: Optional[str] = None) -> str:
+    """Why ``spec.dtl`` cannot be honoured (on ``arch``, if given), or ``""``."""
     if not spec.dtl:
         return ""
     if not spec.patch or not spec.lds_k_outer:
@@ -1417,7 +1419,16 @@ def _dtl_conflict(spec: "DgradConvSpec") -> str:
             return "dtl: tiles must be whole passes of 16-byte chunks"
     if spec.tile_n < 16:
         return "dtl: tile_n >= 16"
-    return ""
+    # A 16-byte chunk starting inside the tensor but ending past a row reads the
+    # next row's elements, which the buffer bound cannot zero: dY chunks run
+    # along K and W chunks along the Y*X*C row, so both must be whole chunks.
+    p = spec.problem
+    if p.K % 8 or (p.Y * p.X * p.C) % 8:
+        return (
+            "dtl: K and Y*X*C must be divisible by 8 (a 16-byte chunk may not "
+            "cross a row)"
+        )
+    return dtl_arch_reason(arch)
 
 
 def _pgr_conflict(spec: "DgradConvSpec") -> str:
@@ -1436,7 +1447,67 @@ def _pgr_conflict(spec: "DgradConvSpec") -> str:
         )
     if spec.tap_outer_k or spec.dy_halo:
         return "prefetch_global_regs is not supported with tap_outer_k or dy_halo"
+    # The loop carries every global load of the next tile as a loop value; the
+    # C++ engine stages them in a fixed number of slots per operand, so both
+    # engines refuse more (the forward and wgrad gates do the same).
+    chunks = _pgr_staged_chunks(spec)
+    if chunks is not None:
+        for operand, n in zip("AB", chunks):
+            if n > PGR_MAX_STAGED_CHUNKS:
+                return (
+                    f"prefetch_global_regs carries at most {PGR_MAX_STAGED_CHUNKS} "
+                    f"global loads per thread per operand; the {operand} tile "
+                    f"needs {n} (use a wider vector or a smaller tile)"
+                )
     return ""
+
+
+def _pgr_staged_chunks(spec: "DgradConvSpec") -> Optional[Tuple[int, int]]:
+    """Global loads per thread of the dY (A) and W (B) tiles under the
+    uniform_k_decode loop, mirroring the builder's load-width choice, or
+    ``None`` when no width fits (the validator reports that itself). C++
+    twin: ``_dgrad_pgr_staged_chunks``."""
+    p = spec.problem
+    threads = spec.block_size
+    def_a, def_b, _ = DgradConvSpec.default_vector_sizes(
+        p.cpg, p.kpg, spec.data.dtype_a
+    )
+    try:
+        if spec.split_k <= 1:
+            safe_a = min(
+                def_a,
+                _choose_load_vec_for(
+                    spec.tile_m, spec.tile_n, spec.tile_k, threads, spec.data.dtype_a
+                ),
+            )
+            vec_a = spec.vector_size_a if spec.vector_size_a is not None else safe_a
+        else:
+            vec_a = 1
+        cap_b = def_b if spec.vector_size_b is None else min(def_b, spec.vector_size_b)
+        if spec.lds_k_outer:
+            vec_b = CoalescedTileLoader.choose_vec(
+                tile_rows=spec.tile_k,
+                tile_cols=spec.tile_n,
+                block_size=threads,
+                max_vec=cap_b,
+                vector_axis="col",
+            )
+        else:
+            vec_b = CoalescedTileLoader.choose_vec(
+                tile_rows=spec.tile_n,
+                tile_cols=spec.tile_k,
+                block_size=threads,
+                max_vec=cap_b if spec.vector_size_b is not None else def_b,
+                vector_axis="row",
+            )
+    except ValueError:
+        return None
+    if vec_a < 1 or vec_b < 1:
+        return None
+    return (
+        spec.tile_m * spec.tile_k // (vec_a * threads),
+        spec.tile_n * spec.tile_k // (vec_b * threads),
+    )
 
 
 def _tap_outer_k_conflict(spec: DgradConvSpec) -> str:
@@ -1734,7 +1805,7 @@ def is_valid_dgrad_spec(spec: DgradConvSpec, arch: str = "gfx950") -> Tuple[bool
     _pgr_why = _pgr_conflict(spec)
     if _pgr_why:
         return False, _pgr_why
-    _dtl_why = _dtl_conflict(spec)
+    _dtl_why = _dtl_conflict(spec, arch)
     if _dtl_why:
         return False, _dtl_why
     _n_sub = len(spec.compute_sub_gemms())

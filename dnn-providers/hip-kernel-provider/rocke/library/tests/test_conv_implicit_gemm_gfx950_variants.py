@@ -42,12 +42,14 @@ from builders.common.convolution_backward_data import _dx_fully_written
 from kernels.common._conv_implicit_gemm_common import ConvDataSpec, ConvProblem
 from kernels.common.conv_implicit_gemm import (
     ImplicitGemmConvSpec,
+    _fwd_dtl_conflict,
     build_implicit_gemm_conv,
     implicit_gemm_conv_grid,
     is_valid_spec_for_problem,
 )
 from kernels.common.conv_implicit_gemm_dgrad import (
     DgradConvSpec,
+    _pgr_conflict,
     build_implicit_gemm_conv_dgrad,
     is_valid_dgrad_spec,
     pack_sub_gemm_buffer,
@@ -397,6 +399,12 @@ def test_fwd_refusals():
     for arch in ("gfx942", "gfx1250"):
         spec = _fwd_spec(row, "fp16", dtl=True)
         assert not is_valid_spec_for_problem(spec, spec.problem, arch)[0]
+    # The dtl gate itself names the arch: no 16-byte DMA on gfx942 (arch-free
+    # validate, which has no target, leaves it to is_valid_spec).
+    spec = _fwd_spec(row, "fp16", dtl=True)
+    assert _fwd_dtl_conflict(spec) == ""
+    assert _fwd_dtl_conflict(spec, _ARCH) == ""
+    assert "no 16-byte DRAM->LDS DMA" in _fwd_dtl_conflict(spec, "gfx942")
 
 
 def test_dgrad_refusals():
@@ -454,6 +462,19 @@ def test_dgrad_refusals():
         if why_build != "":
             with pytest.raises(ValueError, match=re.escape(why_build or why)):
                 spec.validate()
+    # The dtl K loop is built on a 16-byte DMA only gfx950 encodes: the gate
+    # refuses it on gfx942 with a reason instead of leaving it to the assembler.
+    ok, reason = is_valid_dgrad_spec(_dgrad_spec(patch, "fp16"), "gfx942")
+    assert not ok and "no 16-byte DRAM->LDS DMA" in reason, reason
+    # A 16-byte chunk may not cross a dY row (K) or a W row (Y*X*C).
+    for bad in (dict(_DG_PATCH, K=68), dict(_DG_PATCH, C=65)):
+        ok, reason = is_valid_dgrad_spec(
+            _dgrad_spec((patch[0], bad, patch[2], patch[3]), "fp16"), _ARCH
+        )
+        assert not ok and "dtl: K and Y*X*C must be divisible by 8" in reason, (
+            bad,
+            reason,
+        )
     # Accepted off the refused flag: the same rows with it dropped.
     for row, kw in ((patch, dict(dtl=False, tile_k=128)), (patch, dict(lds_k_pad=16))):
         ok, reason = is_valid_dgrad_spec(_dgrad_spec(row, "fp16", **kw), _ARCH)
@@ -731,6 +752,29 @@ def test_new_forward_identities_are_not_packageable(grid_jobs, dtype):
         assert not any(f in why for f in fields.values()), (name, why)
 
 
+@pytest.mark.parametrize("dtype", _DTYPES)
+def test_dtl_identity_refuses_unaligned_problems(grid_jobs, dtype):
+    """A cached dtl identity is matched to a problem only if the 16-byte chunks it
+    copies stay inside a row: fwd C % 8 == 0, dgrad K and Y*X*C % 8 == 0 (the
+    buffer bound cannot clip a chunk that stays inside the tensor)."""
+    from kernels.conv.kernel_identity import identity_supports_problem
+
+    for direction, good_kw, bad_kw in (
+        ("fwd", _FWD_PATCH, dict(_FWD_PATCH, C=68)),
+        ("dgrad", _DG_PATCH, dict(_DG_PATCH, K=68)),
+        ("dgrad", _DG_PATCH, dict(_DG_PATCH, C=65)),
+    ):
+        job = next(
+            j
+            for j in grid_jobs[dtype]
+            if j.identity.direction == direction and j.identity.dtl
+        )
+        ok, why = identity_supports_problem(job.identity, ConvProblem(**good_kw))
+        assert ok, why
+        ok, why = identity_supports_problem(job.identity, ConvProblem(**bad_kw))
+        assert not ok and "dtl kernel needs" in why, (direction, bad_kw, why)
+
+
 # ------------------------------------------------------------------ C++ engine
 
 
@@ -890,3 +934,27 @@ def test_dgrad_matches_the_reference(row, dtype):
     dx, ref = _dgrad_run(spec, dtype)
     assert not np.isnan(dx).any(), "the kernel left a dX element unwritten"
     assert peak_relative_error(dx, ref, floor=1.0) < _tol(dtype)
+
+
+def test_dgrad_pgr_staged_load_cap():
+    """The register-prefetch loop carries every global load of the next tile; the
+    C++ engine stages 32 per operand, so a dgrad spec just over that is refused
+    with the forward and wgrad gates' reason (at the cap it is accepted)."""
+    from kernels.common._conv_implicit_gemm_common import PGR_MAX_STAGED_CHUNKS
+
+    row = _DGRAD_ROWS[3]  # patch_chip_pgr_kpad16
+    base = dict(vector_size_a=1, tile_k=64)
+    threads = _dgrad_spec(row, "fp16", **base).block_size
+    # chunks per thread = tile_m * tile_k / (vec * threads); one warp-tile step
+    # of tile_m (32) past the cap is the smallest spec over it.
+    m_cap = PGR_MAX_STAGED_CHUNKS * threads // base["tile_k"]
+    at_cap = _dgrad_spec(row, "fp16", tile_m=m_cap, **base)
+    over = _dgrad_spec(row, "fp16", tile_m=m_cap + 32, **base)
+    assert _pgr_conflict(at_cap) == ""
+    why = _pgr_conflict(over)
+    assert f"at most {PGR_MAX_STAGED_CHUNKS} global loads" in why, why
+    assert "the A tile needs" in why
+    ok, reason = is_valid_dgrad_spec(over, _ARCH)
+    assert not ok and reason == why
+    with pytest.raises(ValueError, match="global loads per thread"):
+        over.validate()

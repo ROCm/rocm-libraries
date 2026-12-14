@@ -323,7 +323,9 @@ uniform loop: tile k+1's global reads are issued into VGPRs right after tile k
 is published to LDS and stay in flight under tile k's MFMAs, behind LDS-only
 barriers (the forward knob of the same name). It needs `uniform_k_decode` and is
 rejected with `async_dma`, `unroll_k`, `tap_outer_k`, `dy_halo` and the wavelet
-pipeline. Default False.
+pipeline, and when a tile needs more than 32 global loads per thread per
+operand (each is a carried loop value; both engines share the limit, as in the
+forward knob). Default False.
 
 ### Patch-embedding dgrad (`patch`, `dtl`, split-K)
 
@@ -335,7 +337,8 @@ padded K is `roundup(dg_K, tile_k * split_k)` and each slice is whole K tiles
 remaps its `(m, n)` tiles in XCD groups. `dtl=True` (tag `dtl`, gfx950) is the
 two-stage DRAM-to-LDS DMA K loop on the K-outer patch GEMM (16-bit operands,
 wave64, 16-byte-chunk MFMA fragments, no split-K / `async_dma` / `unroll_k` /
-`pgr` / `uniform_k_decode` / `tap_outer_k` / `dy_halo`); it double-buffers both
+`pgr` / `uniform_k_decode` / `tap_outer_k` / `dy_halo`, `K` and `Y*X*C` divisible
+by 8, and an arch whose DMA moves 16 bytes per lane); it double-buffers both
 tiles. The AOT grid builds these on the `CACHE_DGRAD_VARIANT_GEOMETRIES`,
 `CACHE_DGRAD_PATCH_*` and `CACHE_DGRAD_A_PADS` (A row pad 16) covers on gfx950
 fp16 / bf16, cache-served only. Tests: `test_conv_dgrad_patch.py`,

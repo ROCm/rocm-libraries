@@ -528,6 +528,25 @@ def identity_supports_problem(
         C, X, Y = int(problem.C), int(problem.X), int(problem.Y)
         run = math.gcd(X * C, int(problem.sW) * C, int(problem.Wi) * C)
         extents = ((kpg, "kpg"), (Y * X * C, "Y*X*C"), (run, "dX run"))
+    if identity.dtl:
+        # The DMA-staged K loops move whole 16-byte chunks that the buffer
+        # bound cannot clip inside the tensor, so the contiguous runs they
+        # copy must be whole chunks: fwd C (one filter row's channels), dgrad
+        # K (dY) and Y*X*C (one W row). Mirrors _fwd_dtl_conflict / _dtl_conflict.
+        if identity.direction == "fwd":
+            if int(problem.C) % 8:
+                return False, (
+                    f"dtl kernel needs C % 8 == 0 (a 16-byte chunk may not cross "
+                    f"a filter row), got C={int(problem.C)}"
+                )
+        elif identity.direction == "dgrad":
+            yxc = int(problem.Y) * int(problem.X) * int(problem.C)
+            if int(problem.K) % 8 or yxc % 8:
+                return False, (
+                    f"dtl kernel needs K % 8 == 0 and Y*X*C % 8 == 0 (a 16-byte "
+                    f"chunk may not cross a row), got K={int(problem.K)}, "
+                    f"Y*X*C={yxc}"
+                )
     gm = max(1, int(identity.group_merge))
     if gm > 1:
         ok, why = _group_merge_fits(identity, problem, gm)

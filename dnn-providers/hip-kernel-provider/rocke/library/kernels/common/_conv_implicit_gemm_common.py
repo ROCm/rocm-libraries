@@ -1448,6 +1448,31 @@ def dma_lds_at(
     )
 
 
+def dtl_arch_reason(arch: Optional[str]) -> str:
+    """Why ``arch`` cannot run the dtl K loops' 16-byte DRAM->LDS DMA, or ``""``.
+
+    :func:`dma_lds_at` is ``buffer_load_dwordx4 ... lds``, which only an arch
+    whose per-lane DMA moves four dwords encodes (CDNA4); on CDNA3 the
+    assembler would refuse it late. ``arch=None`` (``validate``, which has no
+    target) skips the check. Shared by the forward and dgrad dtl gates; C++
+    twin: ``rocke_conv_dtl_arch_reason``.
+    """
+    if arch is None:
+        return ""
+    from rocke.core.arch import ArchTarget
+
+    try:
+        max_dwords = ArchTarget.from_gfx(arch).async_lds_max_dwords
+    except ValueError:
+        return ""  # an unknown arch is refused by the caller itself
+    if max_dwords < 4:
+        return (
+            f"dtl: {arch} has no 16-byte DRAM->LDS DMA (the dtl K loop is "
+            f"buffer_load_dwordx4 ... lds)"
+        )
+    return ""
+
+
 # -----------------------------------------------------------------------
 # Dynamic (AOT) descriptor builders — shared by all conv directions
 # -----------------------------------------------------------------------

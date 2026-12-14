@@ -660,10 +660,15 @@ bool rocke_conv_fwd_patch_reason(const rocke_implicit_gemm_conv_spec_t* s,
                                  char* reason,
                                  size_t reason_cap);
 /* Python _fwd_dtl_conflict: true (reason filled) when spec->dtl cannot be
- * honoured. */
+ * honoured (on ``arch``, if non-NULL). */
 bool rocke_conv_fwd_dtl_reason(const rocke_implicit_gemm_conv_spec_t* s,
+                               const char* arch,
                                char* reason,
                                size_t reason_cap);
+/* Python dtl_arch_reason: true (reason filled) when ``arch`` has no 16-byte
+ * DRAM->LDS DMA for the dtl K loops. arch == NULL (the arch-free validate)
+ * never refuses; an unknown arch is refused by the caller itself. */
+bool rocke_conv_dtl_arch_reason(const char* arch, char* reason, size_t reason_cap);
 bool rocke_conv_fwd_prefetch_global_regs_reason(const rocke_implicit_gemm_conv_spec_t* s,
                                                 char* reason,
                                                 size_t reason_cap);

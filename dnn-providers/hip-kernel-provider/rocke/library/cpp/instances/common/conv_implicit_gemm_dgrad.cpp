@@ -537,6 +537,57 @@ static bool _dgrad_patch_reason(const rocke_dgrad_conv_spec_t* s, char* reason, 
     return true;
 }
 
+/* Python _pgr_staged_chunks: global loads per thread of the dY (A) and W (B)
+ * tiles under the uniform_k_decode loop, mirroring the builder's load-width
+ * choice. False when no width fits (the validator reports that itself). */
+static bool _dgrad_pgr_staged_chunks(const rocke_dgrad_conv_spec_t* s, int* n_a, int* n_b)
+{
+    const rocke_conv_problem_t* p = &s->problem;
+    const int threads = rocke_dgrad_conv_spec_block_size(s);
+    const int cpg = rocke_conv_problem_cpg(p);
+    const int kpg = rocke_conv_problem_kpg(p);
+    if(threads < 1)
+        return false;
+    const bool fp32_a = s->dtype_a && strcmp(s->dtype_a, "fp32") == 0;
+    const bool fp32_b = s->dtype_b && strcmp(s->dtype_b, "fp32") == 0;
+    /* DgradConvSpec.default_vector_sizes(cpg, kpg, dtype_a) */
+    int def_a = 1;
+    for(int v : {fp32_a ? 4 : 8, 4, 2, 1})
+        if(kpg % v == 0)
+        {
+            def_a = v;
+            break;
+        }
+    int def_b = 1;
+    for(int v : {fp32_b ? 4 : 8, 4, 2, 1})
+        if(cpg % v == 0)
+        {
+            def_b = v;
+            break;
+        }
+    int vec_a = 1;
+    if(s->split_k <= 1)
+    {
+        int safe_a = def_a;
+        rocke_coalesced_tile_loader_choose_vec(s->tile_m, s->tile_k, threads, def_a, &safe_a);
+        vec_a = s->has_vector_size_a ? s->vector_size_a : safe_a;
+    }
+    const int cap_b = (s->has_vector_size_b && s->vector_size_b < def_b) ? s->vector_size_b : def_b;
+    int vec_b = 1;
+    rocke_status_t st;
+    if(s->lds_k_outer)
+        st = rocke_coalesced_tile_loader_choose_vec_axis(
+            s->tile_k, s->tile_n, threads, cap_b, false, &vec_b);
+    else
+        st = rocke_coalesced_tile_loader_choose_vec_axis(
+            s->tile_n, s->tile_k, threads, cap_b, true, &vec_b);
+    if(st != ROCKE_OK || vec_a < 1 || vec_b < 1)
+        return false;
+    *n_a = s->tile_m * s->tile_k / (vec_a * threads);
+    *n_b = s->tile_n * s->tile_k / (vec_b * threads);
+    return true;
+}
+
 /* Python _pgr_conflict: only the uniform_k_decode loop has the
  * register-prefetch form. True (reason filled) on a conflict. */
 static bool _dgrad_pgr_reason(const rocke_dgrad_conv_spec_t* s, char* reason, size_t reason_cap)
@@ -552,13 +603,37 @@ static bool _dgrad_pgr_reason(const rocke_dgrad_conv_spec_t* s, char* reason, si
     else if(s->tap_outer_k || s->dy_halo)
         why = "prefetch_global_regs is not supported with tap_outer_k or dy_halo";
     if(why == NULL)
+    {
+        /* Both engines refuse more than ROCKE_CTL_MAX_VECS_PER_THREAD staged
+         * loads per operand (Python PGR_MAX_STAGED_CHUNKS). */
+        int n[2] = {0, 0};
+        if(_dgrad_pgr_staged_chunks(s, &n[0], &n[1]))
+        {
+            for(int i = 0; i < 2; ++i)
+                if(n[i] > ROCKE_CTL_MAX_VECS_PER_THREAD)
+                {
+                    snprintf(reason,
+                             reason_cap,
+                             "prefetch_global_regs carries at most %d global loads per "
+                             "thread per operand; the %s tile needs %d (use a wider vector "
+                             "or a smaller tile)",
+                             ROCKE_CTL_MAX_VECS_PER_THREAD,
+                             i == 0 ? "A" : "B",
+                             n[i]);
+                    return true;
+                }
+        }
         return false;
+    }
     snprintf(reason, reason_cap, "%s", why);
     return true;
 }
 
 /* Python _dtl_conflict. True (reason filled) on a conflict. */
-static bool _dgrad_dtl_reason(const rocke_dgrad_conv_spec_t* s, char* reason, size_t reason_cap)
+static bool _dgrad_dtl_reason(const rocke_dgrad_conv_spec_t* s,
+                              const char* arch,
+                              char* reason,
+                              size_t reason_cap)
 {
     const char* why = NULL;
     if(!s->dtl)
@@ -592,9 +667,12 @@ static bool _dgrad_dtl_reason(const rocke_dgrad_conv_spec_t* s, char* reason, si
         }
         if(why == NULL && s->tile_n < 16)
             why = "dtl: tile_n >= 16";
+        if(why == NULL
+           && ((s->problem.K % 8) || ((s->problem.Y * s->problem.X * s->problem.C) % 8)))
+            why = "dtl: K and Y*X*C must be divisible by 8 (a 16-byte chunk may not cross a row)";
     }
     if(why == NULL)
-        return false;
+        return rocke_conv_dtl_arch_reason(arch, reason, reason_cap);
     snprintf(reason, reason_cap, "%s", why);
     return true;
 }
@@ -651,7 +729,7 @@ bool rocke_dgrad_conv_is_valid_spec(const rocke_dgrad_conv_spec_t* s,
     if(_dgrad_patch_reason(s, reason, reason_cap))
         return false;
     /* Python: _pgr_conflict, then _dtl_conflict. */
-    if(_dgrad_pgr_reason(s, reason, reason_cap) || _dgrad_dtl_reason(s, reason, reason_cap))
+    if(_dgrad_pgr_reason(s, reason, reason_cap) || _dgrad_dtl_reason(s, arch, reason, reason_cap))
         return false;
     {
         rocke_tilde_decomposition_t tl = rocke_compute_tilde(p);
@@ -5079,7 +5157,7 @@ rocke_kernel_def_t* rocke_build_implicit_gemm_conv_dgrad(rocke_ir_builder_t* b,
      * _patch_conflict, _dtl_conflict, _pgr_conflict (is_valid_dgrad_spec
      * checks pgr before dtl). */
     if(_dgrad_patch_reason(spec, reason, sizeof(reason))
-       || _dgrad_dtl_reason(spec, reason, sizeof(reason))
+       || _dgrad_dtl_reason(spec, NULL, reason, sizeof(reason))
        || _dgrad_pgr_reason(spec, reason, sizeof(reason)))
     {
         rocke_i_set_err(b, ROCKE_ERR_VALUE, "%s", reason);

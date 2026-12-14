@@ -106,6 +106,7 @@ from kernels.common._conv_implicit_gemm_common import (  # noqa: F401 — re-exp
     _build_wavelet_loaders,
     compute_wavelet_epi_barriers,
     PGR_MAX_STAGED_CHUNKS,
+    dtl_arch_reason,
     emit_param_block,
     emit_direct_epilogue_wmma,
     emit_prefetch_global_regs_kloop,
@@ -203,8 +204,8 @@ def _fwd_patch_conflict(spec: "ImplicitGemmConvSpec") -> str:
     return ""
 
 
-def _fwd_dtl_conflict(spec: "ImplicitGemmConvSpec") -> str:
-    """Why ``spec.dtl`` cannot be honoured, or ``""`` if it can."""
+def _fwd_dtl_conflict(spec: "ImplicitGemmConvSpec", arch: Optional[str] = None) -> str:
+    """Why ``spec.dtl`` cannot be honoured (on ``arch``, if given), or ``""``."""
     if not spec.dtl:
         return ""
     if not spec.patch:
@@ -227,7 +228,7 @@ def _fwd_dtl_conflict(spec: "ImplicitGemmConvSpec") -> str:
     for rows in (spec.tile_m, spec.tile_n):
         if (rows * cpr) % spec.block_size:
             return "dtl: a tile must be whole passes of 16-byte chunks"
-    return ""
+    return dtl_arch_reason(arch)
 
 
 def _fwd_prefetch_global_regs_conflict(spec: "ImplicitGemmConvSpec") -> str:
@@ -1211,7 +1212,7 @@ def is_valid_spec(spec: ImplicitGemmConvSpec, arch: str = "gfx950") -> Tuple[boo
     _patch_why = _fwd_patch_conflict(spec)
     if _patch_why:
         return False, _patch_why
-    _dtl_why = _fwd_dtl_conflict(spec)
+    _dtl_why = _fwd_dtl_conflict(spec, arch)
     if _dtl_why:
         return False, _dtl_why
 
