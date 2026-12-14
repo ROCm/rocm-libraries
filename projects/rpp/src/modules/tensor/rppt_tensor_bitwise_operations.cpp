@@ -43,21 +43,23 @@ RppStatus bitwise_binary(RppPtr_t srcPtr1, RppPtr_t srcPtr2, RpptDescPtr srcDesc
                          RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType, rppHandle_t rppHandle,
                          RppBackend executionBackend) {
     rpp::Handle& handle = rpp::deref(rppHandle);
-    RPP_RETURN_IF_ERROR(rpp::validate<rpp::BitwiseBinarySpec>(
-        {rpp::view(srcDescPtr), rpp::view(dstDescPtr)}, handle.GetBatchSize()));
-    Rpp8u* src1 = rpp::tensor_ptr<Rpp8u>(srcPtr1, srcDescPtr);
-    Rpp8u* src2 = rpp::tensor_ptr<Rpp8u>(srcPtr2, srcDescPtr);
-    Rpp8u* dst = rpp::tensor_ptr<Rpp8u>(dstPtr, dstDescPtr);
-    return rpp::dispatch_backend(
-        handle, executionBackend,
-        [&] {
-            return bitwise_binary_host_tensor(src1, src2, srcDescPtr, dst, dstDescPtr, op,
-                                              roiTensorPtrSrc, roiType, handle);
-        },
-        [&] {
-            return RPP_HIP_CALL(hip_exec_bitwise_binary_tensor(
-                src1, src2, srcDescPtr, dst, dstDescPtr, op, roiTensorPtrSrc, roiType, handle));
-        });
+    const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
+    RPP_RETURN_IF_ERROR(rpp::validate<rpp::BitwiseBinarySpec>(views, handle.GetBatchSize()));
+    return rpp::dispatch_dtypes<rpp::BitwiseBinarySpec>(views, [&](auto s, auto d) {
+        auto* src1 = rpp::tensor_ptr(srcPtr1, srcDescPtr, s);
+        auto* src2 = rpp::tensor_ptr(srcPtr2, srcDescPtr, s);
+        auto* dst = rpp::tensor_ptr(dstPtr, dstDescPtr, d);
+        return rpp::dispatch_backend(
+            handle, executionBackend,
+            [&] {
+                return bitwise_binary_host_tensor(src1, src2, srcDescPtr, dst, dstDescPtr, op,
+                                                  roiTensorPtrSrc, roiType, handle);
+            },
+            [&] {
+                return RPP_HIP_CALL(hip_exec_bitwise_binary_tensor(
+                    src1, src2, srcDescPtr, dst, dstDescPtr, op, roiTensorPtrSrc, roiType, handle));
+            });
+    });
 }
 
 }  // namespace
@@ -97,20 +99,22 @@ RppStatus rppt_bitwise_not(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dst
                            RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                            rppHandle_t rppHandle, RppBackend executionBackend) {
     rpp::Handle& handle = rpp::deref(rppHandle);
-    RPP_RETURN_IF_ERROR(rpp::validate<rpp::BitwiseNotSpec>(
-        {rpp::view(srcDescPtr), rpp::view(dstDescPtr)}, handle.GetBatchSize()));
-    Rpp8u* src = rpp::tensor_ptr<Rpp8u>(srcPtr, srcDescPtr);
-    Rpp8u* dst = rpp::tensor_ptr<Rpp8u>(dstPtr, dstDescPtr);
-    return rpp::dispatch_backend(
-        handle, executionBackend,
-        [&] {
-            return bitwise_not_host_tensor(src, srcDescPtr, dst, dstDescPtr, roiTensorPtrSrc,
-                                           roiType, handle);
-        },
-        [&] {
-            return RPP_HIP_CALL(hip_exec_bitwise_not_tensor(src, srcDescPtr, dst, dstDescPtr,
-                                                            roiTensorPtrSrc, roiType, handle));
-        });
+    const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
+    RPP_RETURN_IF_ERROR(rpp::validate<rpp::BitwiseNotSpec>(views, handle.GetBatchSize()));
+    return rpp::dispatch_dtypes<rpp::BitwiseNotSpec>(views, [&](auto s, auto d) {
+        auto* src = rpp::tensor_ptr(srcPtr, srcDescPtr, s);
+        auto* dst = rpp::tensor_ptr(dstPtr, dstDescPtr, d);
+        return rpp::dispatch_backend(
+            handle, executionBackend,
+            [&] {
+                return bitwise_not_host_tensor(src, srcDescPtr, dst, dstDescPtr, roiTensorPtrSrc,
+                                               roiType, handle);
+            },
+            [&] {
+                return RPP_HIP_CALL(hip_exec_bitwise_not_tensor(src, srcDescPtr, dst, dstDescPtr,
+                                                                roiTensorPtrSrc, roiType, handle));
+            });
+    });
 }
 
 /******************** tensor AND tensor ********************/
