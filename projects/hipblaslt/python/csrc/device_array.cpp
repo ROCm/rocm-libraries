@@ -329,10 +329,13 @@ void init_device_array(nb::module_& m)
         .def("free",
              &DeviceArray::free,
              nb::call_guard<nb::gil_scoped_release>(),
-             "Release the device memory now. Waits for a copy in flight on another thread.")
+             "Release the device memory after any in-flight copy. If a stream capture prevents "
+             "the release, keep the array alive and retry after capture.")
         .def_prop_ro("freed", &DeviceArray::freed)
         .def_prop_ro("ptr",
-                     [](const DeviceArray& a) { return reinterpret_cast<uintptr_t>(a.raw()); })
+                     [](const DeviceArray& a) { return reinterpret_cast<uintptr_t>(a.raw()); },
+                     "Borrow the device address. Keep the array alive and delay free() until "
+                     "operations using the address finish.")
         .def_prop_ro("nbytes", &DeviceArray::nbytes)
         .def_prop_ro("dtype", &DeviceArray::dtype)
         .def_prop_ro("shape",
