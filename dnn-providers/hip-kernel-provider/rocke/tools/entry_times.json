@@ -154,8 +154,7 @@
         "rocke_differential_golden_ll",
         "rocke_library_attention_bwd_cpu_pytest",
         "rocke_library_attention_bwd_hipdnn_pytest",
-        "rocke_library_attention_pytest",
-        "rocke_pytest_other"
+        "rocke_library_attention_pytest"
       ],
       "one gfx942 pybind11 run of the four standard shards at b10fe865e92 in the CI container": [
         "rocke_library_engine_parity_pytest"
@@ -167,6 +166,9 @@
         "rocke_library_attention_strided_gpu_pytest",
         "rocke_library_gpu_pytest",
         "rocke_library_sdpa_pytest"
+      ],
+      "Linux gfx942 CI test job run in emulation at 351520328fe, 2026-12-14, the four standard shards": [
+        "rocke_pytest_other"
       ]
     },
     "seconds": {
@@ -280,7 +282,7 @@
       "rocke_portable_ir_recipe_vm_replay": 0.01,
       "rocke_pytest_core": 51.59,
       "rocke_pytest_instances_dispatch": 25.34,
-      "rocke_pytest_other": 44.92,
+      "rocke_pytest_other": 49.92,
       "rocke_pytest_runtime_tools": 16.82,
       "rocke_python_import_smoke": 0.67,
       "rocke_qk_scale_spec_validate": 0.0,
@@ -911,7 +913,7 @@
       "rocke_platform_gpu_pytest": 977,
       "rocke_pytest_core": 13402,
       "rocke_pytest_instances_dispatch": 880,
-      "rocke_pytest_other": 1778,
+      "rocke_pytest_other": 1779,
       "rocke_pytest_runtime_tools": 1155,
       "rocke_reference_common_pytest": 483,
       "rocke_sdpa_gpu_gfx942_pytest": 11,
