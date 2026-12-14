@@ -10,7 +10,8 @@
 //
 //   Bytes 0-3    int32 build index: the solution's index in this build of the
 //                library. This is what the library runs.
-//   Byte 4       flags: bit 0 = adaptive-SM tagged (rocblaslt_adaptive_sm_count.hpp)
+//   Byte 4       flags (rocblaslt_algo_flags.hpp):
+//                       bit 0 = adaptive-SM tagged (c_adaptiveSmTagged)
 //                       bit 1 = SolutionUID present (c_uidPresent)
 //                       bits 2-7 reserved
 //   Byte 5       adaptive-SM tag version
@@ -21,6 +22,7 @@
 // rocblaslt-types.h checks the offsets with static_assert.
 
 #include "rocblaslt-types.h"
+#include "rocblaslt_algo_flags.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -28,18 +30,6 @@
 
 namespace rocblaslt::algo
 {
-    // Byte of data[] that holds the flag bits.
-    constexpr size_t c_flagsByte = 4;
-
-    // Set and tested by tagAlgo / algoTag in rocblaslt_adaptive_sm_count.hpp.
-    // Named here only so the bit assignments are listed in one place.
-    constexpr uint8_t c_adaptiveSmTagged = 1u << 0;
-
-    // Bytes 8-15 hold a valid SolutionUID.
-    constexpr uint8_t c_uidPresent = 1u << 1;
-
-    static_assert((c_adaptiveSmTagged & c_uidPresent) == 0, "flag bits overlap");
-
     namespace detail
     {
         // Bytes 0-3 of either struct's data array.

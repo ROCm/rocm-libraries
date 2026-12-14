@@ -187,11 +187,16 @@ namespace
         using rocblaslt::adaptive_sm::algoTag;
         using rocblaslt::adaptive_sm::tagAlgo;
 
+        // The byte 4 values are literals, not the named constants, so the test
+        // fails if either flag moves to a different bit.
+
         // Tag first, then store a UID.
         rocblaslt_matmul_algo algo{};
         setBuildIndex(algo, 5);
         tagAlgo(algo.data, 96);
+        EXPECT_EQ(algo.data[4], 0x01);
         setUid(algo, kUid);
+        EXPECT_EQ(algo.data[4], 0x03);
         uint32_t hint = 0;
         EXPECT_TRUE(algoTag(algo.data, &hint));
         EXPECT_EQ(hint, 96u);
@@ -200,15 +205,26 @@ namespace
 
         // Clearing the UID leaves the tag.
         setUid(algo, 0);
+        EXPECT_EQ(algo.data[4], 0x01);
         EXPECT_TRUE(algoTag(algo.data, &hint));
         EXPECT_EQ(hint, 96u);
 
         // Store a UID first, then tag.
         rocblaslt_matmul_algo other{};
         setSolution(other, 6, kOtherUid);
+        EXPECT_EQ(other.data[4], 0x02);
         tagAlgo(other.data, 128);
+        EXPECT_EQ(other.data[4], 0x03);
         EXPECT_EQ(uid(other), kOtherUid);
         EXPECT_TRUE(algoTag(other.data, &hint));
         EXPECT_EQ(hint, 128u);
+
+        // An algo tagged before this byte was shared (bit 0 only) still reads
+        // as tagged.
+        rocblaslt_matmul_algo old{};
+        old.data[4] = 0x01;
+        old.data[5] = rocblaslt::adaptive_sm::c_algoTagVersion;
+        EXPECT_TRUE(algoTag(old.data, &hint));
+        EXPECT_EQ(uid(old), 0u);
     }
 } // namespace
