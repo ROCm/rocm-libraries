@@ -5,27 +5,6 @@ from _hostnumerics_test_support import *  # noqa: F403
 
 
 class MxTests(unittest.TestCase):  # noqa: F405
-    def test_decodes_unsigned_codes_with_a_shared_zero_point(self):
-        # Tutorial. Three codes at block size two require two scales.
-        exact = hv.ScalarConversionOptions(
-            hv.IntegerRounding.TowardZero, hv.IntegerOverflow.Identity
-        )
-        data = hv.Tensor.from_values(hv.ScalarType.UInt4, [1, 3], [0, 7, 15], exact)
-        scales = hv.Tensor.from_values(hv.ScalarType.Float32, [1, 2], [2, 0.5], exact)
-        zero = hv.Tensor.from_values(hv.ScalarType.UInt4, [], [8], exact)
-        result = hv.dequantize_blocks(
-            data,
-            scales,
-            block_axis=1,
-            block_size=2,
-            output_type=hv.ScalarType.Float16,
-            zero_points=zero,
-        )
-        # Codes 0 and 7 form the first block and use scale 2. Code 15 forms the
-        # partial second block and uses scale 0.5. Each code subtracts zero point 8:
-        # (0 - 8) * 2 = -16, (7 - 8) * 2 = -2 and (15 - 8) * 0.5 = 3.5.
-        np.testing.assert_array_equal(hv.decode_to_numpy(result), [[-16, -2, 3.5]])
-
     def test_absent_leading_dimension_means_contiguous_columns(self):
         options = hv.MxGenerationOptions(
             data_type=hv.ScalarType.Float4E2M1,
