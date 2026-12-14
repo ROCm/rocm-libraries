@@ -15,10 +15,11 @@ namespace roc::hostnumerics {
 // ceil(dataExtent / blockSize). Optional zero points must have the same ScalarType
 // as data and a shape broadcastable to scales.shape().
 //
-// Compute (value - zeroPoint) * scale in Float32 (default zero point 0). Scales are
-// floating-point values of at most 32 bits. The result has compact columns and is
-// stored as Float16, BFloat16 or Float32. Throws std::runtime_error for
-// any other rank, axis, block size, type or scale shape.
+// Compute (code - zeroPoint) * scale in Float32 (default zero point 0). Scales are
+// floating-point values of at most 32 bits. The result is stored as Float16, BFloat16
+// or Float32 with the first dimension fastest: element (row, column) is at offset
+// row + column * rows. Throws std::runtime_error for any other rank, axis, block size,
+// type, scale shape or zero-point shape.
 //
 // For example, UInt4 data [[0, 7, 15]] with block axis 1 and block size 2 uses scales
 // of shape [1, ceil(3 / 2)] = [1, 2]. Scales [[2, 0.5]] and a UInt4 zero point of 8
