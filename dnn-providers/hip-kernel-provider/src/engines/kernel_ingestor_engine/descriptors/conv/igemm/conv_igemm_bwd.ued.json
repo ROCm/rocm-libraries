@@ -1,0 +1,38 @@
+{
+  "version": "1.0",
+  "id": "82b9bc59-fe45-4cf1-914b-f788afdc0639",
+  "name": "hipkernel:CONV_IGEMM_BWD",
+  "graph_match": {
+    "native": "hipkernel.conv_igemm_bwd.graph_match"
+  },
+  "metadata": "5e114dbb-f0d3-59bf-b91b-7f3629b724db",
+  "knobs": [
+    "atom",
+    "math",
+    "bm",
+    "bn",
+    "bk",
+    "wm",
+    "wn",
+    "threads",
+    "vec",
+    "stages",
+    "xcd",
+    "halo",
+    "wdirect",
+    "pack",
+    "cf",
+    "swz",
+    "dma",
+    "fuse",
+    "large",
+    "patch",
+    "split_policy",
+    "cfx",
+    "flex"
+  ],
+  "behavior_notes": [
+    "runtime_compilation"
+  ],
+  "numerical_notes": []
+}

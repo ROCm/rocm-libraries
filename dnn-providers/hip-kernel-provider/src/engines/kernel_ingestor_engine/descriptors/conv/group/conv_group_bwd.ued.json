@@ -1,0 +1,34 @@
+{
+  "version": "1.0",
+  "id": "893cde03-49a4-4a03-b3db-f1e04f4e0e22",
+  "name": "hipkernel:CONV_GROUP_BWD",
+  "graph_match": {
+    "native": "hipkernel.conv_group_bwd.graph_match"
+  },
+  "metadata": "828aab00-518d-5254-aa31-5f5b2635c782",
+  "knobs": [
+    "atom",
+    "t",
+    "r",
+    "s",
+    "stride",
+    "th",
+    "wp",
+    "cb",
+    "cf",
+    "cg",
+    "oc",
+    "px",
+    "pf",
+    "nbi",
+    "nbo",
+    "tw",
+    "bpu",
+    "math",
+    "rs"
+  ],
+  "behavior_notes": [
+    "runtime_compilation"
+  ],
+  "numerical_notes": []
+}

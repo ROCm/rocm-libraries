@@ -1,0 +1,28 @@
+{
+  "version": "1.0",
+  "id": "06705373-e23a-48ca-8953-02852b325567",
+  "name": "hipkernel:CONV_DEPTHWISE_ROWS_BWD",
+  "graph_match": {
+    "native": "hipkernel.conv_depthwise_rows_bwd.graph_match"
+  },
+  "metadata": "bfffbadf-4366-555b-8e37-90df8fb60c4b",
+  "knobs": [
+    "variant",
+    "kh",
+    "kw",
+    "tx",
+    "ty",
+    "rw",
+    "rh",
+    "bh",
+    "threads",
+    "stride",
+    "q",
+    "lds",
+    "mmax"
+  ],
+  "behavior_notes": [
+    "runtime_compilation"
+  ],
+  "numerical_notes": []
+}
