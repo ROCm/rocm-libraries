@@ -248,10 +248,11 @@ void expectUniqueObjectsAndOneTopServeAllPerClass(const CdnaEngine& engine)
 /// its three strides, V's three strides and the Q/K head dim, then the split workspace's two
 /// tensors and the split count, then the sink tensor, its head stride and the sink switch,
 /// then the LSE's three strides, then the bias's key stride and f32 switch (vendored-kernel
-/// modification 31), then four tensors (packed sequences' row offsets, the dropout seed and
-/// offset) and four scalars (the offset's two by-value words, the keep threshold, the scale;
-/// modification 32), then V's own group size, Hq / Hv (modification 42). Every scalar slot is
-/// 4 bytes.
+/// modification 31), then four tensors (Q/K row offsets, dropout seed and offset) and four
+/// scalars (the offset's two by-value words, the keep threshold, the scale; modification 32),
+/// then V's own group size, Hq / Hv (modification 42), then three per-operand row-offset
+/// tensors (V, O, LSE) and five per-operand offset multipliers (Q, K, V, O, LSE). Every
+/// scalar slot is 4 bytes.
 void expectEveryKernelDeclaresItsFamilysSignature(const CdnaEngine& engine)
 {
     const auto& set = loadedSet(engine.name);
@@ -293,6 +294,8 @@ void expectEveryKernelDeclaresItsFamilysSignature(const CdnaEngine& engine)
         tensors(4);
         scalars(4);
         scalars(1);
+        tensors(3);
+        scalars(5);
     }
 
     size_t checked = 0;
@@ -567,13 +570,13 @@ TEST(TestFlydslSdpaCdnaPacks, ShipsUniqueObjectsAndOneTopServeAllPerClass)
 
 /// The exact-f32 objects (vendored-kernel modification 35) on every arch, on the generic kernel
 /// only, each causal and not: the plain buckets up to 64, 128 and 256 (and on gfx942 and gfx90a
-/// head_dim 256 exactly, both splitting O's columns there); and every bucket's builds with
-/// dropout, a bias read one key at a time, and both (AOTriton's fp32 suite). No sink, V following
-/// Q/K.
+/// head_dim 256 exactly, both splitting O's columns there); every bucket's builds with dropout,
+/// a bias read one key at a time, and both (AOTriton's fp32 suite); and the pair buckets
+/// (`v_mask == 1`) at 64 and 128. No sink.
 TEST(TestFlydslSdpaCdnaPacks, ShipsTheF32Objects)
 {
     const auto& set = loadedSet(GENERIC.name);
-    using Class = std::tuple<int64_t, int64_t, int64_t, int64_t, int64_t>;
+    using Class = std::tuple<int64_t, int64_t, int64_t, int64_t, int64_t, int64_t>;
     std::map<std::string, std::multiset<Class>> classes;
     for(const auto& pack : set.packs)
     {
@@ -597,6 +600,7 @@ TEST(TestFlydslSdpaCdnaPacks, ShipsTheF32Objects)
             {
                 classes[arch].emplace(value("head_dim"),
                                       value("qk_mask"),
+                                      value("v_mask"),
                                       value("causal"),
                                       value("has_dropout"),
                                       value("bias_kstrided"));
@@ -614,12 +618,16 @@ TEST(TestFlydslSdpaCdnaPacks, ShipsTheF32Objects)
                 for(const auto& [dropout, kstrided] :
                     {std::pair<int64_t, int64_t>{0, 0}, {1, 0}, {0, 1}, {1, 1}})
                 {
-                    expected.emplace(bucket, 1, causal, dropout, kstrided);
+                    expected.emplace(bucket, 1, 0, causal, dropout, kstrided);
                 }
+            }
+            for(const int64_t bucket : {64, 128})
+            {
+                expected.emplace(bucket, 1, 1, causal, 0, 0);
             }
             if(arch != "gfx950")
             {
-                expected.emplace(256, 0, causal, 0, 0);
+                expected.emplace(256, 0, 0, causal, 0, 0);
             }
         }
         EXPECT_EQ(shipped, expected) << arch;
@@ -745,6 +753,8 @@ TEST(TestFlydslSdpaCdnaPacks, ShipsTheWideAndPairBuckets)
     }
     ASSERT_FALSE(pairs.empty()) << "no pair bucket loaded";
     std::set<std::tuple<std::string, std::string, int64_t>> classes;
+    size_t sixteenBitPairs = 0;
+    size_t f32PairClasses = 0;
     for(const auto& [key, widths] : pairs)
     {
         const auto& [arch, dtype, causal, bias] = key;
@@ -752,12 +762,6 @@ TEST(TestFlydslSdpaCdnaPacks, ShipsTheWideAndPairBuckets)
         text << arch << " " << dtype << " causal " << causal << " bias " << bias.first
              << " read one key at a time " << bias.second;
         const auto where = text.str();
-        if(dtype == "f32")
-        {
-            ADD_FAILURE() << where << ": an f32 pair bucket";
-            continue;
-        }
-        classes.emplace(arch, dtype, causal);
         std::set<int64_t> shipped;
         int64_t previous = std::numeric_limits<int64_t>::max();
         for(const auto& [width, priority] : widths) // ascending width
@@ -767,6 +771,15 @@ TEST(TestFlydslSdpaCdnaPacks, ShipsTheWideAndPairBuckets)
                 << where << ": pair bucket " << width << " outranks a narrower";
             previous = priority;
         }
+        if(dtype == "f32")
+        {
+            EXPECT_EQ(bias, (Bias{0, 0})) << where;
+            EXPECT_EQ(shipped, (std::set<int64_t>{64, 128})) << where;
+            ++f32PairClasses;
+            continue;
+        }
+        ++sixteenBitPairs;
+        classes.emplace(arch, dtype, causal);
         EXPECT_EQ(shipped, (std::set<int64_t>{64, 128, 256, 512})) << where;
         EXPECT_EQ(wide[key], (std::set<int64_t>{512})) << where;
         if(bias == Bias{1, 1})
@@ -782,9 +795,11 @@ TEST(TestFlydslSdpaCdnaPacks, ShipsTheWideAndPairBuckets)
             }
         }
     }
-    // Every class ships all three ways, and no wide bucket ships apart from a pair bucket.
-    EXPECT_EQ(pairs.size(), classes.size() * ways.size());
-    EXPECT_EQ(wide.size(), pairs.size());
+    // Every 16-bit class ships all three ways, no wide bucket ships apart from a 16-bit pair
+    // bucket, and each loaded arch ships both causal modes of f32 pair buckets (64, 128).
+    EXPECT_EQ(sixteenBitPairs, classes.size() * ways.size());
+    EXPECT_EQ(wide.size(), sixteenBitPairs);
+    EXPECT_GT(f32PairClasses, 0U);
 }
 
 /// The plain head_dim 256 prefill objects (16-bit, V as wide, no mask, bias, sink or dropout)

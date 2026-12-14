@@ -309,6 +309,33 @@ void testing_herk_ex(const Arguments& arg)
 
     hipblasLocalHandle handle(arg);
 
+#ifdef __HIP_PLATFORM_NVCC__
+    // cublasCherkEx: A in {HIP_C_8I, HIP_C_32F}, C and compute are HIP_C_32F,
+    // with real float alpha and beta.
+    const bool cuda_supported = computeType == HIP_C_32F && cType == HIP_C_32F
+                                && (aType == HIP_C_8I || aType == HIP_C_32F);
+    if(!cuda_supported)
+    {
+        DAPI_EXPECT(HIPBLAS_STATUS_NOT_SUPPORTED,
+                    hipblasHerkExFn,
+                    (handle,
+                     uplo,
+                     transA,
+                     N,
+                     K,
+                     &h_alpha,
+                     nullptr,
+                     aType,
+                     lda,
+                     &h_beta,
+                     nullptr,
+                     cType,
+                     ldc,
+                     computeType));
+        return;
+    }
+#endif
+
     // argument sanity check, quick return if input parameters are invalid before allocating invalid
     // memory
     bool invalid_size = N < 0 || K < 0 || ldc < N || (transA == HIPBLAS_OP_N && lda < N)

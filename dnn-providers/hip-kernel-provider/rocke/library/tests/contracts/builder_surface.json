@@ -220,7 +220,6 @@
           ["num_queries_per_kv", "KEYWORD_ONLY", "required"],
           ["use_alibi", "KEYWORD_ONLY", "required"],
           ["use_qq_bias", "KEYWORD_ONLY", "required"],
-          ["use_additive_bias", "KEYWORD_ONLY", "optional"],
           ["use_fp8", "KEYWORD_ONLY", "optional"],
           ["q_dtype", "KEYWORD_ONLY", "optional"],
           ["num_warps", "KEYWORD_ONLY", "optional"],
@@ -258,7 +257,6 @@
           ["num_queries_per_kv", "KEYWORD_ONLY", "required"],
           ["use_alibi", "KEYWORD_ONLY", "required"],
           ["use_qq_bias", "KEYWORD_ONLY", "required"],
-          ["use_additive_bias", "KEYWORD_ONLY", "optional"],
           ["use_fp8", "KEYWORD_ONLY", "optional"],
           ["q_dtype", "KEYWORD_ONLY", "optional"],
           ["kv_storage_dtype", "KEYWORD_ONLY", "optional"],
@@ -274,7 +272,8 @@
         ],
         "supports_unified_attention_3d_tiled_module": [
           ["spec", "POSITIONAL_OR_KEYWORD", "required"],
-          ["arch", "KEYWORD_ONLY", "optional"]
+          ["arch", "KEYWORD_ONLY", "optional"],
+          ["reduce_spec", "KEYWORD_ONLY", "optional"]
         ]
       }
     }
@@ -431,7 +430,9 @@
       "causal_diag_split": ["bool", "optional"],
       "window_wave_skip": ["bool", "optional"],
       "emit_lse": ["bool", "optional"],
-      "kv_segments": ["int", "optional"]
+      "kv_segments": ["int", "optional"],
+      "use_additive_bias": ["bool", "optional"],
+      "use_bias_x4": ["bool | None", "optional"]
     },
     "kernels.gfx942.attention_tiled_2d.UnifiedAttention2DTiledSpec": {
       "head_size": ["int", "required"],
@@ -545,6 +546,7 @@
       "emit_lse": ["bool", "optional"],
       "right_bound": ["int", "optional"],
       "kv_segments": ["int", "optional"],
+      "use_additive_bias": ["bool", "optional"],
       "kv_storage_dtype": ["str | None", "optional"],
       "lds_num_buffers": ["int", "optional"],
       "lds_k_row_pad": ["int", "optional"],
@@ -560,7 +562,9 @@
       "iglp_mode": ["int | None", "optional"],
       "pv_loop_order": ["str | None", "optional"],
       "causal_diag_split": ["bool", "optional"],
-      "o_store_width": ["int", "optional"]
+      "o_store_width": ["int", "optional"],
+      "scalar_dma_offset": ["bool", "optional"],
+      "scalar_mask_key": ["bool", "optional"]
     },
     "kernels.gfx950.attention_tiled_2d.UnifiedAttention2DTiledSpec": {
       "head_size": ["int", "required"],

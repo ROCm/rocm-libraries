@@ -32,6 +32,11 @@
 #include <Tensile/ContractionProblemPredicates.hpp>
 #include <Tensile/Predicates.hpp>
 
+#include <algorithm>
+#include <string>
+#include <tuple>
+#include <vector>
+
 #include <tensilelitehost/export.h>
 
 namespace TensileLite
@@ -507,10 +512,71 @@ namespace TensileLite
         {
         };
 
+        // The regions are stored under "value" and are optional: libraries written before
+        // mesh regions existed carry a bare MeshBasedMatching, active everywhere.
         template <typename IO>
         struct MappingTraits<Predicates::Contraction::MeshBasedMatching, IO>
-            : public AutoMappingTraits<Predicates::Contraction::MeshBasedMatching, IO>
         {
+            using iot        = IOTraits<IO>;
+            using MeshRegion = Predicates::Contraction::MeshRegion;
+
+            static void mapping(IO& io, Predicates::Contraction::MeshBasedMatching& pred)
+            {
+                // Rows go through variable-length vectors so a row of the wrong length is
+                // reported instead of being zero-filled or written past the fixed array.
+                // An empty default keeps a bare predicate bare when it is written back.
+                std::vector<std::vector<int64_t>> const noRegions;
+                std::vector<std::vector<int64_t>>       rows;
+
+                if(iot::outputting(io))
+                {
+                    for(auto const& r : pred.regions)
+                        rows.emplace_back(r.begin(), r.end());
+                    iot::mapOptional(io, "value", rows, noRegions);
+                    return;
+                }
+
+                iot::mapOptional(io, "value", rows, noRegions);
+
+                std::vector<MeshRegion> regions;
+                regions.reserve(rows.size());
+                for(size_t i = 0; i < rows.size(); ++i)
+                {
+                    auto error = invalidRegion(rows[i]);
+                    if(!error.empty())
+                    {
+                        iot::setError(io, concatenate("MeshBasedMatching region ", i, ": ", error));
+                        return;
+                    }
+                    MeshRegion r;
+                    std::copy(rows[i].begin(), rows[i].end(), r.begin());
+                    regions.push_back(r);
+                }
+                pred.regions = std::move(regions);
+            }
+
+            /// Empty when row holds exactly eight bounds, each -1 (unbounded) or >= 0, with
+            /// min <= max wherever both sides are bounded; otherwise the reason it does not.
+            static std::string invalidRegion(std::vector<int64_t> const& row)
+            {
+                if(row.size() != std::tuple_size<MeshRegion>::value)
+                    return concatenate("expected ",
+                                       std::tuple_size<MeshRegion>::value,
+                                       " bounds, got ",
+                                       row.size());
+
+                for(size_t d = 0; d < row.size(); d += 2)
+                {
+                    auto lo = row[d], hi = row[d + 1];
+                    if(lo < -1 || hi < -1)
+                        return concatenate("bound ", lo < -1 ? lo : hi, " is below -1");
+                    if(lo != -1 && hi != -1 && lo > hi)
+                        return concatenate("min ", lo, " exceeds max ", hi);
+                }
+                return {};
+            }
+
+            const static bool flow = true;
         };
 
         template <typename IO>

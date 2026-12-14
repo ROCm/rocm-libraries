@@ -19,6 +19,16 @@ incoming  dst=401 src=400 gen=400 value=0
 incoming  dst=402 src=401 gen=400 value=1 relative=1
 incoming  dst=403 src=402 gen=400 value=1 relative=1
 incoming  dst=401 src=403 gen=400 value=1 relative=1
+gen 600  ring=2 entry=0
+gen 700  ring=3 entry=0
+incoming  dst=610 src=600 gen=700 value=1
+incoming  dst=620 src=600 gen=700 value=2
+incoming  dst=601 src=610 gen=600 value=0
+incoming  dst=601 src=620 gen=600 value=0
+incoming  dst=602 src=601 gen=600 value=1 relative=1
+incoming  dst=603 src=602 gen=600 value=1 relative=1
+incoming  dst=601 src=603 gen=600 value=1 relative=1
+requires  dst=602 src=601 gen=700 values=2
 }
 
 st.func @gir_slot_tokens_separate_buffers() {
@@ -80,6 +90,49 @@ st.func @gir_slot_tokens_three_copy_rotation() {
   Successors: ^copy2
 ^copy2:
   "st.tensor_load_to_lds"(s[12:15], s[20:27]) { mod.gir_action = { action = 403, anchor = 403, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 2, access0_gen = 400 } }
+  "st.s_cbranch_scc1"("copy0", SCC0)
+  Successors: ^copy0, ^exit
+^exit:
+}
+
+#
+# A guard that refuses copy0 -> copy1 leaves the short arm running a single copy. That arm's
+# projection of copy0 therefore cannot describe copy0's tokens, which also serve the path into
+# copy1; taking it strands copy1 and copy2, and seeding them independently restamps copy1 with
+# copy0's buffer. The rotation must still be 0 -> 1 -> 0.
+#
+# CHECK-LABEL: @gir_slot_tokens_guarded_short_arm_rotation
+# CHECK: LDS0 = "st.tensor_load_to_lds"(s[0:3]
+# CHECK: ^copy0:
+# CHECK-NEXT: LDS0 = "st.tensor_load_to_lds"(s[4:7]
+# CHECK: ^copy1:
+# CHECK-NEXT: LDS1 = "st.tensor_load_to_lds"(s[8:11]
+# CHECK: ^copy2:
+# CHECK-NEXT: LDS0 = "st.tensor_load_to_lds"(s[12:15]
+
+st.func @gir_slot_tokens_guarded_short_arm_rotation() {
+^entry:
+  "st.tensor_load_to_lds"(s[0:3], s[20:27]) { mod.gir_action = { action = 600, anchor = 600, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 2, access0_abs = 0 } }
+  "st.s_cbranch_scc1"("long", SCC0)
+  Successors: ^short, ^long
+^short:
+  "st.s_nop"(0) { mod.gir_action = { action = 610, anchor = 610, kind = other } }
+  "st.s_branch"("copy0")
+  Successors: ^copy0
+^long:
+  "st.s_nop"(0) { mod.gir_action = { action = 620, anchor = 620, kind = other } }
+  "st.s_branch"("copy0")
+  Successors: ^copy0
+^copy0:
+  "st.tensor_load_to_lds"(s[4:7], s[20:27]) { mod.gir_action = { action = 601, anchor = 601, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 2, access0_gen = 600 } }
+  "st.s_cbranch_scc1"("exit", SCC0)
+  Successors: ^exit, ^copy1
+^copy1:
+  "st.tensor_load_to_lds"(s[8:11], s[20:27]) { mod.gir_action = { action = 602, anchor = 602, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 2, access0_gen = 600 } }
+  "st.s_branch"("copy2")
+  Successors: ^copy2
+^copy2:
+  "st.tensor_load_to_lds"(s[12:15], s[20:27]) { mod.gir_action = { action = 603, anchor = 603, kind = tensor, access0_write = 1, access0_operand = 0, access0_ring = 2, access0_gen = 600 } }
   "st.s_cbranch_scc1"("copy0", SCC0)
   Successors: ^copy0, ^exit
 ^exit:
