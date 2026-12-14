@@ -13,7 +13,6 @@ import hostnumerics as hv
 
 @dataclass(frozen=True)
 class BinaryFormat:
-    name: str
     scalar_type: hv.ScalarType
     storage_bits: int
     exponent_bits: int
@@ -23,93 +22,36 @@ class BinaryFormat:
     infinity_raw: int | None = None
     nan_raw: int | None = None
     signed: bool = True
-    signed_zero: bool = True
 
     @property
     def sign_mask(self):
         return 1 << (self.storage_bits - 1) if self.signed else 0
 
     @property
-    def finite_overflow_raw(self):
+    def negative_zero_raw(self):
+        # FNUZ reserves the sign bit alone for NaN.
+        return 0 if self.sign_mask == self.nan_raw else self.sign_mask
+
+    @property
+    def overflow_to_infinity(self):
         # FP16 and BF16 overflow to infinity. OCP E5M2 saturates finite
         # overflow even though it can represent an infinity input.
-        return self.infinity_raw if self.storage_bits == 16 else self.maximum_finite_raw
+        return self.scalar_type in (hv.ScalarType.Float16, hv.ScalarType.BFloat16)
 
 
-FP16 = BinaryFormat(
-    "fp16", hv.ScalarType.Float16, 16, 5, 10, 15, 0x7BFF, 0x7C00, 0x7E00
-)
-BF16 = BinaryFormat(
-    "bf16", hv.ScalarType.BFloat16, 16, 8, 7, 127, 0x7F7F, 0x7F80, 0x7FC0
-)
-FP4_E2M1 = BinaryFormat("fp4_e2m1", hv.ScalarType.Float4E2M1, 4, 2, 1, 1, 0x07)
-FP6_E2M3 = BinaryFormat("fp6_e2m3", hv.ScalarType.Float6E2M3, 6, 2, 3, 1, 0x1F)
-FP6_E3M2 = BinaryFormat("fp6_e3m2", hv.ScalarType.Float6E3M2, 6, 3, 2, 3, 0x1F)
-FP8_E4M3 = BinaryFormat(
-    "fp8_e4m3", hv.ScalarType.Float8E4M3, 8, 4, 3, 7, 0x7E, nan_raw=0x7F
-)
-FP8_E5M2 = BinaryFormat(
-    "fp8_e5m2", hv.ScalarType.Float8E5M2, 8, 5, 2, 15, 0x7B, 0x7C, 0x7F
-)
-E4M3_SCALE = BinaryFormat(
-    "e4m3_scale",
-    hv.ScalarType.E4M3,
-    8,
-    4,
-    3,
-    7,
-    0x7E,
-    nan_raw=0x7F,
-    signed=False,
-    signed_zero=False,
-)
-E5M3_SCALE = BinaryFormat(
-    "e5m3_scale",
-    hv.ScalarType.E5M3,
-    8,
-    5,
-    3,
-    15,
-    0xFE,
-    nan_raw=0xFF,
-    signed=False,
-    signed_zero=False,
-)
-FP8_E4M3_FNUZ = BinaryFormat(
-    "fnuz_fp8_e4m3",
-    hv.ScalarType.Float8E4M3Fnuz,
-    8,
-    4,
-    3,
-    8,
-    0x7F,
-    nan_raw=0x80,
-    signed_zero=False,
-)
-FP8_E5M2_FNUZ = BinaryFormat(
-    "fnuz_fp8_e5m2",
-    hv.ScalarType.Float8E5M2Fnuz,
-    8,
-    5,
-    2,
-    16,
-    0x7F,
-    nan_raw=0x80,
-    signed_zero=False,
-)
-
+# Keep the reference independent of HostNumerics' scalar_type_info.
 BINARY_FORMATS = (
-    FP16,
-    BF16,
-    FP4_E2M1,
-    FP6_E2M3,
-    FP6_E3M2,
-    FP8_E4M3,
-    FP8_E5M2,
-    E4M3_SCALE,
-    E5M3_SCALE,
-    FP8_E4M3_FNUZ,
-    FP8_E5M2_FNUZ,
+    BinaryFormat(hv.ScalarType.Float16, 16, 5, 10, 15, 0x7BFF, 0x7C00, 0x7E00),
+    BinaryFormat(hv.ScalarType.BFloat16, 16, 8, 7, 127, 0x7F7F, 0x7F80, 0x7FC0),
+    BinaryFormat(hv.ScalarType.Float4E2M1, 4, 2, 1, 1, 0x07),
+    BinaryFormat(hv.ScalarType.Float6E2M3, 6, 2, 3, 1, 0x1F),
+    BinaryFormat(hv.ScalarType.Float6E3M2, 6, 3, 2, 3, 0x1F),
+    BinaryFormat(hv.ScalarType.Float8E4M3, 8, 4, 3, 7, 0x7E, nan_raw=0x7F),
+    BinaryFormat(hv.ScalarType.Float8E5M2, 8, 5, 2, 15, 0x7B, 0x7C, 0x7F),
+    BinaryFormat(hv.ScalarType.E4M3, 8, 4, 3, 7, 0x7E, nan_raw=0x7F, signed=False),
+    BinaryFormat(hv.ScalarType.E5M3, 8, 5, 3, 15, 0xFE, nan_raw=0xFF, signed=False),
+    BinaryFormat(hv.ScalarType.Float8E4M3Fnuz, 8, 4, 3, 8, 0x7F, nan_raw=0x80),
+    BinaryFormat(hv.ScalarType.Float8E5M2Fnuz, 8, 5, 2, 16, 0x7F, nan_raw=0x80),
 )
 
 
@@ -132,6 +74,15 @@ def decode_binary(fmt, raw):
     return finite_binary_value(fmt, raw)
 
 
+def assert_float_values_equal(observed, expected):
+    # NumPy treats NaNs at matching positions as equal, but also equates +0 and -0.
+    np.testing.assert_array_equal(observed, expected)
+    zeros = expected == 0
+    np.testing.assert_array_equal(
+        np.signbit(observed[zeros]), np.signbit(expected[zeros])
+    )
+
+
 def pack_little_endian(codes, bits):
     """Place the first code in the low bits and zero any unused final bits."""
     if bits in (8, 16):
@@ -143,9 +94,8 @@ def pack_little_endian(codes, bits):
 
 def unpack_little_endian(storage, count, bits):
     if bits in (8, 16):
-        return np.frombuffer(
-            storage, dtype="<u2" if bits == 16 else "u1", count=count
-        ).tolist()
+        return np.frombuffer(storage, dtype="<u2" if bits == 16 else "u1")
+    np.testing.assert_equal(len(storage), (count * bits + 7) // 8)
     stream = np.unpackbits(np.frombuffer(storage, dtype=np.uint8), bitorder="little")
     fields = stream[: count * bits].reshape(count, bits)
-    return (fields @ (1 << np.arange(bits))).tolist()
+    return fields @ (1 << np.arange(bits))

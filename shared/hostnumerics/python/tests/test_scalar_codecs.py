@@ -7,7 +7,13 @@ import unittest
 import numpy as np
 
 import hostnumerics as hv
-from _scalar_oracle import BINARY_FORMATS, decode_binary, pack_little_endian
+from _scalar_oracle import (
+    BINARY_FORMATS,
+    assert_float_values_equal,
+    decode_binary,
+    pack_little_endian,
+    unpack_little_endian,
+)
 
 
 CAST = hv.ScalarConversionOptions(
@@ -16,22 +22,9 @@ CAST = hv.ScalarConversionOptions(
 
 
 class CodecTests(unittest.TestCase):
-    def assert_values_equal(self, observed, expected):
-        observed = np.asarray(observed)
-        expected = np.asarray(expected)
-        np.testing.assert_array_equal(np.isnan(observed), np.isnan(expected))
-        np.testing.assert_array_equal(np.isposinf(observed), np.isposinf(expected))
-        np.testing.assert_array_equal(np.isneginf(observed), np.isneginf(expected))
-        finite = np.isfinite(expected)
-        np.testing.assert_array_equal(observed[finite], expected[finite])
-        zeros = finite & (expected == 0)
-        np.testing.assert_array_equal(
-            np.signbit(observed[zeros]), np.signbit(expected[zeros])
-        )
-
-    def test_exhaustive_decode_and_non_nan_round_trip(self):
+    def test_exhaustive_decode_and_non_nan_encode(self):
         for fmt in BINARY_FORMATS:
-            with self.subTest(format=fmt.name):
+            with self.subTest(format=fmt.scalar_type):
                 raw = np.arange(1 << fmt.storage_bits, dtype=np.uint16)
                 tensor = hv.Tensor.from_storage(
                     fmt.scalar_type,
@@ -46,7 +39,7 @@ class CodecTests(unittest.TestCase):
                     expected = np.array(
                         [decode_binary(fmt, int(code)) for code in raw], np.float32
                     )
-                self.assert_values_equal(
+                assert_float_values_equal(
                     hv.decode_to_numpy(tensor, np.float32), expected
                 )
 
@@ -57,8 +50,10 @@ class CodecTests(unittest.TestCase):
                 )
                 if fmt.scalar_type == hv.ScalarType.E4M3:
                     raw &= 0x7F
-                self.assertEqual(
-                    encoded.storage, pack_little_endian(raw[keep], fmt.storage_bits)
+                codes = raw[keep]
+                np.testing.assert_array_equal(
+                    unpack_little_endian(encoded.storage, len(codes), fmt.storage_bits),
+                    codes,
                 )
 
     def test_e8m0_has_no_zero_encoding(self):
@@ -80,7 +75,7 @@ class CodecTests(unittest.TestCase):
             ],
             dtype=np.float32,
         )
-        self.assert_values_equal(observed, expected)
+        assert_float_values_equal(observed, expected)
 
     def test_e8m0_zero_uses_exponent_field_with_zero_sentinel(self):
         raw = bytes([0, 1, 127, 128, 254, 255])
@@ -101,7 +96,7 @@ class CodecTests(unittest.TestCase):
             ],
             dtype=np.float32,
         )
-        self.assert_values_equal(observed, expected)
+        assert_float_values_equal(observed, expected)
 
         encoded = hv.copy_from_numpy_converted(
             np.asarray([0.0, 1.75, -2.0, np.inf], dtype=np.float32),
