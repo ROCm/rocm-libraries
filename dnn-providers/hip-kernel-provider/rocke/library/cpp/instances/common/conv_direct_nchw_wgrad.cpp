@@ -37,7 +37,6 @@ using rocke_dnchw::kOobBase;
 using rocke_dwg::cdiv;
 using rocke_dwg::Em;
 using rocke_dwg::fail_invalid;
-using rocke_dwg::problem_dtype_ok;
 using rocke_dwg::problem_is_bf16;
 using rocke_dwg::V;
 
@@ -125,25 +124,8 @@ bool validate_host(const rocke_direct_nchw_wgrad_spec_t* s,
                    size_t reason_cap)
 {
     const rocke_direct_conv_problem_t* p = &s->problem;
-    if(!problem_dtype_ok(p))
+    if(!rocke_dnchw::check_nchw_problem(p, reason, reason_cap))
     {
-        rocke_spec_set_reasonf(
-            reason, reason_cap, "unsupported dtype %s; expected one of fp16, bf16", p->dtype);
-        return false;
-    }
-    if(p->groups != 1)
-    {
-        rocke_spec_set_reasonf(reason, reason_cap, "groups must be 1 (got %d)", p->groups);
-        return false;
-    }
-    if(p->stride != 1 && p->stride != 2)
-    {
-        rocke_spec_set_reasonf(reason, reason_cap, "stride must be 1 or 2 (got %d)", p->stride);
-        return false;
-    }
-    if(p->dil_h != 1 || p->dil_w != 1)
-    {
-        rocke_spec_set_reason(reason, reason_cap, "dilation is not supported");
         return false;
     }
     int pad_w = rocke_direct_conv_problem_pad_w(p);
@@ -309,20 +291,11 @@ bool validate_host(const rocke_direct_nchw_wgrad_spec_t* s,
         return false;
     }
     const long long eb = 2;
-    long long big = eb * p->N * total_c * p->H * p->W;
-    long long b2 = eb * p->N * total_k * rocke_direct_conv_problem_Ho(p) * Wo;
-    long long b3 = eb * total_k * total_c * p->KH * p->KW;
-    if(b2 > big)
+    /* Masked loads add a per-channel soffset to the OOB base. */
+    if(rocke_dnchw::max_operand_bytes(p, eb) + eb * s->stage_group * p->H * p->W + 64 > kOobBase)
     {
-        big = b2;
-    }
-    if(b3 > big)
-    {
-        big = b3;
-    }
-    if(big + eb * s->stage_group * p->H * p->W + 64 > kOobBase)
-    {
-        rocke_spec_set_reason(reason, reason_cap, "tensors must fit below the masked-load offset");
+        rocke_spec_set_reason(
+            reason, reason_cap, "tensors must fit below the masked-access offset");
         return false;
     }
     return true;
