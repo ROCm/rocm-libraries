@@ -2,6 +2,7 @@
 // SPDX-License-Identifier:  MIT
 
 #include <algorithm>
+#include <bitset>
 #include <cassert>
 #include <chrono>
 #include <cmath>
@@ -2235,21 +2236,26 @@ static double memory_latency_impl(const problem_t&        problem,
       const size_t stride    = ld * bits / 8;
       const size_t row_bytes = std::max<size_t>(row_elems * bits / 8, 1);
       if (ld_to_dram <= 0 || stride == 0 || row_bytes >= window) return 0.0;
-      const size_t offsets = window / std::gcd(row_bytes, window);
+      // Tiles start at the multiples of gcd(row_bytes, window).  Moving a start by one interleave
+      // moves every row to the next channel, so the channel count depends only on the start
+      // modulo the interleave: average over the multiples of `step` below it, each of which stands
+      // for the same number of starts.
+      const size_t step    = std::gcd(std::gcd(row_bytes, window), interleave);
+      const size_t offsets = interleave / step;
       const size_t n_rows  = std::min<size_t>(std::max<size_t>(rows, 1), 64);
       // A run shorter than the window cannot use every channel; packed densely it uses this many.
       const size_t best =
           std::min(dram_channels, (n_rows * row_bytes + interleave - 1) / interleave);
       double cost = 0.0;
       for (size_t j = 0; j < offsets; ++j) {
-        const size_t start = j * row_bytes % window;
+        const size_t start = j * step;
         size_t touched     = 0;  // bit mask of channels
         for (size_t r = 0; r < n_rows; ++r) {
           const size_t first = (start + r * stride) % window;
           for (size_t b = first / interleave; b <= (first + row_bytes - 1) / interleave; ++b)
             touched |= size_t{1} << (b % dram_channels);
         }
-        const size_t channels = static_cast<size_t>(__builtin_popcountll(touched));
+        const size_t channels = std::bitset<64>(touched).count();
         if (channels < best)
           cost += tile_bytes / (dram_bw * static_cast<double>(channels) / dram_channels);
       }
