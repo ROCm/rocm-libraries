@@ -8051,6 +8051,18 @@ class Solution(collections.abc.Mapping):
     else:
       ldsNumBytesAB = state["LdsOffsetB"] + ldsNumBytesB
     state["NumLdsBlk"] = numLdsBlk
+    # The subtile mainloop keeps pgr slices in flight and rotates them through
+    # NumLdsBlk stages, so fewer stages than slices would have a global read
+    # land on a stage still being read. PGR>=3 sets numLdsBlk from PGR above and
+    # DtlPlusLdsBuf only ever raises it, so this holds by construction; it is
+    # cheap to state because every deeper ring depends on it.
+    if state["UseSubtileImpl"] and state["PrefetchGlobalRead"] >= 3 \
+        and numLdsBlk < state["PrefetchGlobalRead"]:
+      reject(state, printRejectionReason,
+             "UseSubtileImpl needs at least PrefetchGlobalRead=%d LDS stages to "
+             "hold that many slices in flight, got NumLdsBlk=%d"
+             % (state["PrefetchGlobalRead"], numLdsBlk))
+      return
     # 3+ LDS buffers rebuild LocalReadAddr from one LocalReadAddrOrig, which the
     # per-vector 2D MXS phase addresses do not have.
     if numLdsBlk >= 3:
