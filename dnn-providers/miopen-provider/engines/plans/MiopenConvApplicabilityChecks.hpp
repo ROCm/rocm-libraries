@@ -21,6 +21,14 @@ using TensorMap
 // look up, so any such tensor makes the graph unservable.
 bool hasPassByValueTensor(const TensorMap& tensorMap);
 
+// Checks that `bias` is a per-channel tensor for `convOutput`: of rank at most the convolution
+// output's (a lower-rank bias is right-aligned against the output, its missing leading dimensions
+// being units), dims [1, C, 1, ...] once so aligned, with C equal to the convolution output
+// channels and, when C > 1, a unit channel stride. Throws BAD_PARAM otherwise.
+void checkBiasIsPerChannel(
+    const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& bias,
+    const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& convOutput);
+
 // Layout checks for conv -> [bias add] -> activation graphs. Throws BAD_PARAM when:
 //  - the bias is not a per-channel tensor: of rank at most the convolution output's (a lower-rank
 //    bias is right-aligned against the output, its missing leading dimensions being units), dims

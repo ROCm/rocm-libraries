@@ -75,6 +75,10 @@ This table lists all operations supported in hipDNN:
      - ``FP16``, ``BFP16``, ``FP32``
      - NCL, NLC, NCHW, NHWC, NCDHW, NDHWC
      - Fused graph²³, applicability limits⁹
+   * - Convolution Forward + Residual Add + Bias + ReLU⁵
+     - ``FP16``, ``BFP16``, ``FP32``
+     - NDHWC
+     - Fused graph²³, non-deterministic only, ``FP32`` on CDNA only
    * - Convolution Wgrad
      - ``FP16``, ``BFP16``, ``FP32``
      - NCL, NLC, NCHW, NHWC, NCDHW, NDHWC
@@ -148,6 +152,18 @@ Activation node
     - CLAMP: ``relu_lower_clip`` set, with or without ``relu_upper_clip``
 - ``relu_lower_clip_slope`` must be unset or 0 (leaky ReLU is not supported when fused)
 
+Convolution Forward + Residual Add + Bias + ReLU
+------------------------------------------------
+
+- 4-node graph: ``ConvolutionFwd -> ADD(z) -> ADD(bias) -> RELU_FWD`` or ``ConvolutionFwd -> ADD(bias) -> ADD(z) -> RELU_FWD`` (both ADD orders, implicit unit scales ``alpha1 = alpha2 = 1.0``).
+- Default (non-deterministic) engine only (``MIOPEN_ENGINE``); declined by ``MIOPEN_ENGINE_DETERMINISTIC``.
+- Layout: 3D canonical packed ``NDHWC`` only (``x``, ``w``, ``z``, ``y``); 2D ``NHWC`` is declined due to a known MIOpen limitation.
+- Data types: ``FP16``, ``BFP16``, ``FP32`` on supported CDNA architectures (``gfx908``, ``gfx942``, ``gfx950``); ``FP16`` and ``BFP16`` on supported RDNA architectures (``FP32`` requires CDNA). All external tensors share one data type; virtual intermediates use ``FP32`` or the IO data type.
+- Compute types: ``FP32`` on Convolution Forward and ReLU; ``FP32`` or IO data type on both ADD nodes.
+- Activation: plain ``RELU_FWD`` only (no upper clip, non-zero lower clip, or leaky slope).
+- Bias operand: per-channel ``[1, K, 1, 1, 1]`` (or right-aligned lower-rank ``[K, 1, 1, 1]``) with unit channel stride when ``K > 1``.
+- Size limits: positive ``int32_t``-bounded dims/strides, fewer than ``2^31`` elements per tensor, and at most 2 GiB per external tensor. Pass-by-value, ragged, and override-shape graphs are declined.
+
 .. _operations:
 
 Operation notes
@@ -160,6 +176,7 @@ Operation notes
   - **Batchnorm Inference + DReLU + Backward**: Combines batchnorm inference, activation backward (DReLU), and batchnorm backward.
   - **Batchnorm Training + Activation**: Combines batchnorm training with forward activation.
   - **Convolution Forward + (Bias) + Activation**: Combines convolution forward, optional bias addition, and forward activation.
+  - **Convolution Forward + Residual Add + Bias + ReLU**: Combines 3D NDHWC convolution forward, residual tensor addition, per-channel bias addition (either ADD order), and plain ReLU activation.
 
 - ⁴ **Batchnorm Training Running Statistics**: Batchnorm training can update running statistics. Supply the previous running mean and variance (read-only inputs), the momentum and the next running mean and variance (write-only outputs). All five must be present together; hipDNN rejects a partial set of running statistics, or running statistics without the momentum, when the graph is built. A momentum given without the running statistics is ignored, as in cuDNN. Training that updates running statistics also requires the saved mean and inverse variance as non-virtual outputs, and so does Batchnorm Training + Activation. Training without running statistics or a fused activation can leave both saved statistics virtual, and then they are not computed, or make both non-virtual outputs; the plugin declines a graph that outputs only one of them.
 - ⁶ **Convolution Backward Output Dimensions**: Convolution Dgrad requires explicit ``dx`` dimensions matching the original forward input tensor. Convolution Wgrad requires explicit ``dw`` dimensions matching the original forward weights tensor. These dimensions aren't inferred from ``dy`` and the other convolution tensors because floor division in the forward spatial formula can make multiple input or kernel shapes map to the same output-gradient shape. Output strides may still be inferred once explicit dimensions are present.
