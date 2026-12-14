@@ -20,6 +20,7 @@ from __future__ import annotations
 import numpy as np
 import numpy.typing as npt
 from rocke.numeric import conv, storage
+from rocke.numeric.compare import peak_relative_error
 
 from ._direct_conv_numeric import poisoned, stored_uniform
 
@@ -78,4 +79,4 @@ def peak_error(out: np.ndarray, ref: np.ndarray, dtype: str) -> float:
     values = storage.decode(out, dtype).astype(np.float64)
     if not np.isfinite(values).all():
         return float("inf")
-    return float(np.abs(values - ref).max() / max(float(np.abs(ref).max()), 1.0))
+    return peak_relative_error(values, ref, floor=1.0)

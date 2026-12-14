@@ -64,6 +64,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 from benchmarks.common.batched_timing import add_timing_arg
 from benchmarks.common.nchw_transpose_common import (
     decoded,
+    rel_err,
     nchw_dgrad_reference,
     stored_nan,
     stored_uniform,
@@ -565,7 +566,6 @@ def _run_case(
         decoded(dY), decoded(Wk), (H, W), shape.stride, shape.PAD
     )
     ref_nhwc = np.ascontiguousarray(ref.transpose(0, 2, 3, 1))
-    floor = max(float(np.abs(ref).max()), 1.0)
     print(f"  reference in {time.time() - t0:.1f}s", flush=True)
     W_cyxk = np.ascontiguousarray(Wk.transpose(1, 2, 3, 0))  # native, plan time
     W_kyxc = np.ascontiguousarray(Wk.transpose(0, 2, 3, 1))  # NHWC, plan time
@@ -584,10 +584,7 @@ def _run_case(
 
     def check(dev, host, want):
         rt.memcpy_d2h(_u8(host), dev, host.nbytes)
-        values = host.astype(np.float64)
-        if not np.isfinite(values).all():
-            return False, float("inf")
-        rel = float(np.abs(values - want).max() / floor)
+        rel = rel_err(host, want)
         return rel < _TOL, rel
 
     def poison(dev):

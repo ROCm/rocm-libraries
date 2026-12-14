@@ -19,11 +19,11 @@ from dataclasses import dataclass
 from statistics import median
 from typing import Callable, List, Optional, Tuple
 
-_TRANSPOSE_TILE = 64
-
-
-_TRANSPOSE_VEC = 8
-
+from benchmarks.common.nchw_transpose_common import (
+    _bind_transpose,
+    _build_transpose,
+    rel_err,
+)
 
 _TOL = 5e-2  # fp16; test_conv_wgrad_correctness.py
 
@@ -205,36 +205,11 @@ def _fenced(cfg):
 
 
 def _transpose(rt, arch, h, w, batch, src, dst):
-    """Compile + bind a batched 2D transpose ``[batch, h, w] -> [batch, w, h]``."""
-    from rocke import compile_kernel
-    from rocke.instances.common.batched_transpose import (
-        BatchedTranspose2DSpec,
-        batched_transpose2d_grid,
-        batched_transpose2d_signature,
-        build_batched_transpose2d,
-        is_valid_spec,
-    )
-    from rocke.runtime.launcher import LaunchConfig
-
-    spec = BatchedTranspose2DSpec(
-        tile_m=_TRANSPOSE_TILE, tile_n=_TRANSPOSE_TILE, vec=_TRANSPOSE_VEC, dtype="f16"
-    )
-    ok, why = is_valid_spec(spec, arch=arch)
-    if not ok or h % _TRANSPOSE_TILE or w % _TRANSPOSE_TILE:
-        raise ValueError(f"transpose [{h},{w}] not supported: {why}")
-    art = compile_kernel(build_batched_transpose2d(spec, arch=arch), arch=arch)
-    la = _launcher(art, batched_transpose2d_signature(spec))
-    vals = {
-        "X": int(src),
-        "Y": int(dst),
-        "H": h,
-        "W": w,
-        "batch_stride_x": h * w,
-        "batch_stride_y": h * w,
-    }
-    cfg = LaunchConfig(
-        grid=batched_transpose2d_grid(h, w, batch, spec), block=(spec.block_size, 1, 1)
-    )
+    """Compile + bind a batched 2D transpose ``[batch, h, w] -> [batch, w, h]``
+    (the native-NCHW benchmarks' shared transpose); ``(launcher, values,
+    config)``."""
+    art, _spec, grid, block, sig = _build_transpose(h, w, batch, arch)
+    _run, la, vals, cfg = _bind_transpose(art, sig, grid, block, src, dst, h, w, batch)
     return la, vals, cfg
 
 
@@ -255,16 +230,6 @@ def _repack(arch, K, taps, C, src, dst):
     vals = {"X": int(src), "Y": int(dst)}
     cfg = LaunchConfig(grid=permute_grid(spec), block=(spec.block_size, 1, 1))
     return la, vals, cfg
-
-
-def _rel_err(out, ref) -> float:
-    """``max|out - ref| / max(max|ref|, 1)``; ``inf`` on a non-finite output."""
-    import numpy as np
-
-    out = np.asarray(out, dtype=np.float64)
-    if not np.isfinite(out).all():
-        return float("inf")
-    return float(np.abs(out - ref).max() / max(float(np.abs(ref).max()), 1.0))
 
 
 @dataclass
@@ -312,7 +277,7 @@ def _tune(cands: List[Cand], rt, shape, ref_kcyx, args, label: str) -> Optional[
             dtype=np.float16,
         )
         rt.memcpy_d2h(_u8(out), c.out_dev, nbytes)
-        c.rel = _rel_err(out, ref_kcyx if c.layout == "kcyx" else ref_kyxc)
+        c.rel = rel_err(out, ref_kcyx if c.layout == "kcyx" else ref_kyxc)
         if c.rel >= _TOL:
             n_fail += 1
             print(f"  [{label}] FAIL verify {c.desc}: rel_err={c.rel:.3e}", flush=True)
