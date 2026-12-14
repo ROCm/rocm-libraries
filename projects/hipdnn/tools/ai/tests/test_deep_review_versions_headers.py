@@ -8,8 +8,8 @@ is that header's. The parser and `Check.compare` (the comparison the checker run
 declarations of a changed header) read each excerpt, alone or edited into a before/after pair.
 The wrappers around an excerpt (an enclosing namespace or class) and the derived edits are
 written in the tests. Inputs built inline in a test, such as the `Box` and `Id` structs, the
-`HIPDNN_NODISCARD` and `HIPDNN_DEPRECATED` prefix macros and the `n` namespace, are
-synthetic: they name no real declaration.
+`HIPDNN_NODISCARD`, `HIPDNN_DEPRECATED` and `HIPDNN_FORWARD` macros, the `AB` call, the
+`hipdnnMake` function and the `n` namespace, are synthetic: they name no real declaration.
 """
 
 import importlib.util
@@ -756,6 +756,33 @@ def test_macro_call_inside_a_class_body_is_not_a_declaration(versions):
     assert [(d.kind, d.qname) for d in decls] == [("type", "n::S"), ("func", "n::S::f")]
 
 
+def test_macro_call_before_a_nested_scope_is_a_declaration(versions):
+    # catches: a prefix-macro rule that treats a `namespace` or `extern` line after a macro
+    # call as the declaration the macro prefixes, which loses the call and the members of
+    # the scope that follows it
+    path = f"{SDK}/Scopes.hpp"
+    nested = (
+        "namespace n\n{\nHIPDNN_FORWARD(Foo)\nnamespace inner\n{\nvoid f();\n}\n}\n"
+    )
+    linkage = 'namespace n\n{\nHIPDNN_FORWARD(Foo)\nextern "C"\n{\nvoid f();\n}\n}\n'
+    assert [(d.kind, d.qname) for d in parse(versions, path, nested)] == [
+        ("macro-call", "n::HIPDNN_FORWARD"),
+        ("func", "n::inner::f"),
+    ]
+    assert [(d.kind, d.qname) for d in parse(versions, path, linkage)] == [
+        ("macro-call", "n::HIPDNN_FORWARD"),
+        ("func", "n::f"),
+    ]
+
+
+def test_short_uppercase_call_is_not_a_macro_declaration(versions):
+    # catches: a macro-name rule that accepts one- and two-character names, which records
+    # the call `AB(Foo)` at the end of a namespace as a declaration macro
+    text = "namespace n\n{\nvoid f();\nAB(Foo)\n}\n"
+    decls = parse(versions, f"{SDK}/Short.hpp", text)
+    assert [(d.kind, d.qname) for d in decls] == [("func", "n::f")]
+
+
 # ---------------------------------------------------------------------------------------------
 # (6) an out-of-class member of a class template keeps its class; template parameter lists
 # are compared by kind
@@ -928,4 +955,32 @@ def test_out_of_class_definition_with_two_declared_shapes_is_not_adopted(version
         "template<std::size_t>",
         "template<typename>",
         "template<size_t>",
+    ]
+
+
+# ---------------------------------------------------------------------------------------------
+# (7) class heads
+# ---------------------------------------------------------------------------------------------
+
+
+def test_function_returning_a_struct_is_not_a_class(versions):
+    # catches: a class-head rule without its parentheses test, which reads the definition of
+    # `struct hipdnnFoo hipdnnMake(void)` as a struct and its body as members of that struct
+    text = "struct hipdnnFoo hipdnnMake(void)\n{\n    struct hipdnnFoo r = {0};\n    return r;\n}\n"
+    decls = parse(versions, f"{SDK}/Make.h", text)
+    assert [(d.kind, d.qname) for d in decls] == [("func", "hipdnnMake")]
+
+
+def test_inherited_constructor_of_a_specialization_is_a_member_named_for_the_template(
+    versions,
+):
+    # catches: a class scope that keeps the template arguments in its constructor name,
+    # which records `using Base<int>::Base;` as `Box<int>::Box<int>`
+    text = (
+        "template <>\nstruct Box<int> : Base<int>\n{\n    using Base<int>::Base;\n};\n"
+    )
+    decls = parse(versions, BOX_PATH, text)
+    assert [(d.kind, d.qname) for d in decls] == [
+        ("type", "Box<int>"),
+        ("using", "Box<int>::Box"),
     ]
