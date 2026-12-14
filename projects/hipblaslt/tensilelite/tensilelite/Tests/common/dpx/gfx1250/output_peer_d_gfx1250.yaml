@@ -86,3 +86,50 @@ BenchmarkProblems:
           - Exact: [256, 256, 1, 128]
           - Exact: [128, 128, 3, 512]
           - Exact: [1000, 512, 3, 256]
+  # Fused CompactLoopStore kernel (runtime activation) with the pure pass: the pure pass stores the peer D too, and a set
+  # host pure-gemm bit loads only the peer D distance. Called as Epilogue / Pure / PureBetaOne (PureGemmCall).
+  -
+    - # BF16 TN, batched
+      OperationType: GEMM
+      DataType: b
+      DestDataType: b
+      ComputeDataType: s
+      HighPrecisionAccumulate: True
+      TransposeA: True
+      TransposeB: False
+      UseBeta: True
+      Batched: True
+      StridedBatched: True
+      Activation: True
+      ActivationType: hipblaslt_all
+      SupportUserArgs: True
+      UseBias: 0
+      OutputPeerD: True
+
+    - InitialSolutionParameters:
+      BenchmarkCommonParameters:
+        - KernelLanguage: ["Assembly"]
+      ForkParameters:
+        - MatrixInstruction:
+          - [16, 16, 32, 1, 1, 2, 2, 2, 2]     # MT64x64
+        - PrefetchGlobalRead: [2]
+        - PrefetchLocalRead: [1]
+        - DepthU: [64]
+        - TDMInst: [3]
+        - ClusterDim: [[1,1]]
+        - TileProcessingStrategy: ["None"]
+        - GlobalSplitU: [1]
+        - GlobalSplitUAlgorithm: [MultipleBuffer]
+        - StoreRemapVectorWidth: [0]
+        - CompactLoopStore: [true]
+        - ActivationFuncCall: [true]
+        - WavefrontSize: [32]
+      BenchmarkJoinParameters:
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          - Exact: [256, 256, 1, 128]
+          - Exact: [1000, 512, 3, 256]
+          - Exact: [127, 129, 2, 520]
+        - ActivationArgs:
+          - [Enum: relu]
+        - PureGemmCall: [Epilogue, Pure, PureBetaOne]
