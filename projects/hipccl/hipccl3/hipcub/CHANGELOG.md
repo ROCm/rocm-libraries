@@ -28,6 +28,7 @@ Full documentation for hipCUB is available at [https://rocm.docs.amd.com/project
 ### Removed
 
 * Removed deprecated `hipcub::DivideAndRoundUp` in favor of `hip::ceil_div`.
+* Removed the deprecated thread operator `Inequality`.
 * Removed the `HIPCUB_TRAIT` macro in favor of the equivalent `_CCCL_TRAIT` from libhipcxx.
 * Deprecated `hipcub::PowerOfTwo`, use `hip::is_power_of_two(N)` instead.
 * Removed `WARP_SORT` template argument from `hipcub::BlockMergeSortStrategy`.
