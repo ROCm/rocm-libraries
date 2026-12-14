@@ -28,7 +28,7 @@ SOFTWARE.
 #include <cfloat>
 #include <cmath>
 
-#include "rppdefs.h"  // RPP_HOST_DEVICE
+#include "rpp_kernel_math.hpp"
 
 // Window ops shared by the HOST and HIP stencil drivers. An op maps a KxK window w, where w(i, j)
 // for i, j in [0, k) is a neighbour in the working range, to one working-range value. The window
@@ -37,19 +37,6 @@ SOFTWARE.
 namespace rpp {
 
 constexpr int kMaxStencilSize = 9;
-
-RPP_HOST_DEVICE inline float wmin(float a, float b) {
-    return a < b ? a : b;
-}
-RPP_HOST_DEVICE inline float wmax(float a, float b) {
-    return a > b ? a : b;
-}
-RPP_HOST_DEVICE inline float wsqrt(float x) {
-    return sqrtf(x);
-}
-RPP_HOST_DEVICE inline float wexp(float x) {
-    return expf(x);
-}
 
 // The mean of the window; any k.
 struct BoxOp {

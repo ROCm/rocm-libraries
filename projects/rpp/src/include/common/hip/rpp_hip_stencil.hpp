@@ -35,31 +35,6 @@ SOFTWARE.
 
 namespace rpp {
 
-template <typename T>
-__device__ __forceinline__ float to_working1(T v) {
-    return static_cast<float>(v) + PixelTraits<T>::kOffset;
-}
-
-// Clamps to T's working range, rounds integer types to nearest and shifts back to storage.
-template <typename T>
-__device__ __forceinline__ T from_working1(float x) {
-    x = fminf(fmaxf(x, 0.0f), PixelTraits<T>::kMax);
-    if constexpr (std::is_integral_v<T>)
-        return static_cast<T>(rintf(x) - PixelTraits<T>::kOffset);
-    else
-        return static_cast<T>(x);
-}
-
-// Element offsets of a step along n, y, x and channel for a descriptor's layout.
-struct HipPlaneSteps {
-    uint n, h, w, c;
-};
-
-inline HipPlaneSteps hip_plane_steps(RpptDescPtr d) {
-    const bool pkd = d->layout == RpptLayout::NHWC;
-    return {d->strides.nStride, d->strides.hStride, pkd ? d->c : 1, pkd ? 1 : d->strides.cStride};
-}
-
 // The window of one output pixel; neighbours are clamped to the ROI.
 template <typename T>
 struct HipWindow {

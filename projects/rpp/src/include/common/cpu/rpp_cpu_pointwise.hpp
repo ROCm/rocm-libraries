@@ -30,6 +30,7 @@ SOFTWARE.
 #include <type_traits>
 
 #include "rpp_cpu_common.hpp"
+#include "rpp_kernel_math.hpp"
 #include "rpp_pixel_traits.hpp"
 
 #if !__AVX2__
@@ -62,6 +63,44 @@ inline vfloat8 operator*(vfloat8 a, float b) {
 }
 inline vfloat8 operator-(float a, vfloat8 b) {
     return vfloat8{_mm256_set1_ps(a)} - b;
+}
+
+// Vector overloads of rpp_kernel_math.hpp.
+inline vfloat8 operator+(float a, vfloat8 b) {
+    return vfloat8{_mm256_set1_ps(a)} + b;
+}
+inline vfloat8 operator*(float a, vfloat8 b) {
+    return vfloat8{_mm256_set1_ps(a)} * b;
+}
+inline vfloat8 operator/(vfloat8 a, vfloat8 b) {
+    return {_mm256_div_ps(a.v, b.v)};
+}
+inline vfloat8 wmin(vfloat8 a, vfloat8 b) {
+    return {_mm256_min_ps(a.v, b.v)};
+}
+inline vfloat8 wmax(vfloat8 a, vfloat8 b) {
+    return {_mm256_max_ps(a.v, b.v)};
+}
+inline vfloat8 wmin(vfloat8 a, float b) {
+    return {_mm256_min_ps(a.v, _mm256_set1_ps(b))};
+}
+inline vfloat8 wmax(vfloat8 a, float b) {
+    return {_mm256_max_ps(a.v, _mm256_set1_ps(b))};
+}
+inline vfloat8 wfloor(vfloat8 x) {
+    return {_mm256_floor_ps(x.v)};
+}
+inline vfloat8 wabs(vfloat8 x) {
+    return {_mm256_andnot_ps(_mm256_set1_ps(-0.0f), x.v)};
+}
+inline vfloat8 wsqrt(vfloat8 x) {
+    return {_mm256_sqrt_ps(x.v)};
+}
+inline vfloat8 wexp(vfloat8 x) {
+    alignas(32) float lanes[8];
+    _mm256_store_ps(lanes, x.v);
+    for (float& l : lanes) l = std::exp(l);
+    return {_mm256_load_ps(lanes)};
 }
 
 // Math beyond + - * for op functors, overloaded for float (scalar tails) and vfloat8.
@@ -457,6 +496,16 @@ struct HostRow {
         for (; j < length; j++) d[j] = scalar(op, s, j);
     }
 };
+
+// Element offsets of a step along y, x and channel for a descriptor's layout.
+struct PlaneSteps {
+    std::ptrdiff_t h, w, c;
+};
+
+inline PlaneSteps plane_steps(RpptDescPtr d) {
+    const bool pkd = d->layout == RpptLayout::NHWC;
+    return {d->strides.hStride, pkd ? d->c : 1, pkd ? 1 : d->strides.cStride};
+}
 
 // Calls fn(y) for every row y of an image, across intraThreads threads when that is above 1.
 // Rows must be independent: per-row state comes from y, never from the previous row.

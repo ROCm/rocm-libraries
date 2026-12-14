@@ -82,6 +82,32 @@ __device__ __forceinline__ float4 from_working(float4 x) {
     return x - kOffset;
 }
 
+// One element in T's working range.
+template <typename T>
+__device__ __forceinline__ float to_working1(T v) {
+    return static_cast<float>(v) + PixelTraits<T>::kOffset;
+}
+
+// Clamps to T's working range, rounds integer types to nearest and shifts back to storage.
+template <typename T>
+__device__ __forceinline__ T from_working1(float x) {
+    x = fminf(fmaxf(x, 0.0f), PixelTraits<T>::kMax);
+    if constexpr (std::is_integral_v<T>)
+        return static_cast<T>(rintf(x) - PixelTraits<T>::kOffset);
+    else
+        return static_cast<T>(x);
+}
+
+// Element offsets of a step along n, y, x and channel for a descriptor's layout.
+struct HipPlaneSteps {
+    uint n, h, w, c;
+};
+
+inline HipPlaneSteps hip_plane_steps(RpptDescPtr d) {
+    const bool pkd = d->layout == RpptLayout::NHWC;
+    return {d->strides.nStride, d->strides.hStride, pkd ? d->c : 1, pkd ? 1 : d->strides.cStride};
+}
+
 // Applies op to 8 elements: shift into S's working range, apply, clamp to D's, shift out. a holds
 // the first source and receives the result; b is the second source when N is 2.
 template <typename S, typename D, int N, typename Op>

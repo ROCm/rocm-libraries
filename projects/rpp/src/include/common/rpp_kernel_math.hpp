@@ -1,0 +1,72 @@
+/*
+MIT License
+
+Copyright (c) 2026 Advanced Micro Devices, Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+*/
+
+#ifndef RPP_KERNEL_MATH_HPP
+#define RPP_KERNEL_MATH_HPP
+
+#include <cmath>
+
+#include "rppdefs.h"  // RPP_HOST_DEVICE
+
+// Scalar math shared by HOST and HIP kernel code. Vector types overload these names in their own
+// namespace-rpp headers (vfloat8 in rpp_cpu_pointwise.hpp), so generic code finds them by ADL.
+
+namespace rpp {
+
+RPP_HOST_DEVICE inline float wmin(float a, float b) {
+    return a < b ? a : b;
+}
+RPP_HOST_DEVICE inline float wmax(float a, float b) {
+    return a > b ? a : b;
+}
+RPP_HOST_DEVICE inline float wfloor(float x) {
+    return floorf(x);
+}
+RPP_HOST_DEVICE inline float wabs(float x) {
+    return fabsf(x);
+}
+RPP_HOST_DEVICE inline float wsqrt(float x) {
+    return sqrtf(x);
+}
+RPP_HOST_DEVICE inline float wexp(float x) {
+    return expf(x);
+}
+
+// Lane helpers for code generic over V; vector types specialize this.
+template <typename V>
+struct Lanes;
+
+template <>
+struct Lanes<float> {
+    RPP_HOST_DEVICE static float x(int x) {
+        return static_cast<float>(x);
+    }
+    RPP_HOST_DEVICE static float load(const float* p) {
+        return *p;
+    }
+};
+
+}  // namespace rpp
+
+#endif  // RPP_KERNEL_MATH_HPP
