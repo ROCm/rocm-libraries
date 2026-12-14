@@ -53,7 +53,6 @@ static bool supportsMatrixReuse(const StinkyInstruction& inst) {
     const std::string_view m(inst.getHwInstDesc()->mnemonic);
     if (isWMMA(inst) && !isMXWMMA(inst) && m.find("_f8f6f4") != std::string_view::npos)
         return false;
-    if (isWMMA(inst) && !isMXWMMA(inst) && m.find("_f64") != std::string_view::npos) return false;
     return true;
 }
 

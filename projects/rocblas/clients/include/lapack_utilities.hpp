@@ -352,8 +352,6 @@ void ref_lapack_xrot(
 template <typename T, typename U>
 void ref_lapack_xrotg(T& ca, T& cb, U& c, T& s)
 {
-    // divide by a real component by component
-    auto div = [](const T& t, U x) { return T(std::real(t) / x, std::imag(t) / x); };
     if(cb == T(0))
     {
         c = 1;
@@ -363,16 +361,16 @@ void ref_lapack_xrotg(T& ca, T& cb, U& c, T& s)
     {
         const U norm = std::hypot(std::real(cb), std::imag(cb));
         c            = 0;
-        s            = div(conjugate(cb), norm);
+        s            = conjugate(cb) / norm;
         ca           = norm;
     }
     else
     {
         // hypot avoids the overflow of scaling by |ca| + |cb|
         const U norm  = std::hypot(rocblas_abs(ca), rocblas_abs(cb));
-        T       alpha = div(ca, rocblas_abs(ca));
+        T       alpha = ca / rocblas_abs(ca);
         c             = rocblas_abs(ca) / norm;
-        s             = div(alpha * conjugate(cb), norm);
+        s             = alpha * conjugate(cb) / norm;
         ca            = alpha * norm;
     }
 }

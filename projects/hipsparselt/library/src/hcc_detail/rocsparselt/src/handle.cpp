@@ -120,7 +120,7 @@ void _rocsparselt_handle::init()
 
 #if HIP_FP8_TYPE_OCP
     has_fp8_ocp = gpu_arch_match(rocsparselt_internal_get_arch_name(properties), "950")
-                  || gpu_arch_match(rocsparselt_internal_get_arch_name(properties), "125[01]");
+                  || gpu_arch_match(rocsparselt_internal_get_arch_name(properties), "1250");
 #endif
 #if HIP_FP8_TYPE_FNUZ
     has_fp8_fnuz = gpu_arch_match(rocsparselt_internal_get_arch_name(properties), "942");

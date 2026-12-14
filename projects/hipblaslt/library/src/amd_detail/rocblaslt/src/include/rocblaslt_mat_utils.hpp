@@ -1069,8 +1069,6 @@ inline hipblaslt_complex_double get_alpha_beta_scalar(hipDataType type, const vo
                     0.0};
 
         case HIP_C_32F:
-        case HIP_C_16F: // complex fp16/bf16 use complex-f32 alpha/beta
-        case HIP_C_16BF:
         {
             auto val = *(reinterpret_cast<const hipblaslt_complex_float*>(ptr));
             return {static_cast<double>(val.real()), static_cast<double>(val.imag())};

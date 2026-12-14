@@ -95,20 +95,6 @@ namespace TensileLite
     using TypedGemm_D_D_D = TypedGemm<double>;
     using TypedGemm_C_C_C = TypedGemm<std::complex<float>>;
     using TypedGemm_Z_Z_Z = TypedGemm<std::complex<double>>;
-    using TypedGemm_CH_CH_C = TypedGemm<ComplexHalf, ComplexHalf, ComplexHalf,
-                                               ComplexHalf, std::complex<float>,
-                                               std::complex<float>, ComplexHalf, ComplexHalf>;
-    using TypedGemm_CH_C_C = TypedGemm<ComplexHalf, ComplexHalf, std::complex<float>,
-                                          std::complex<float>, std::complex<float>,
-                                          std::complex<float>, ComplexHalf, ComplexHalf>;
-    using TypedGemm_CBF_CBF_C = TypedGemm<ComplexBFloat16, ComplexBFloat16,
-                                               ComplexBFloat16, ComplexBFloat16,
-                                               std::complex<float>, std::complex<float>,
-                                               ComplexBFloat16, ComplexBFloat16>;
-    using TypedGemm_CBF_C_C = TypedGemm<ComplexBFloat16, ComplexBFloat16,
-                                          std::complex<float>, std::complex<float>,
-                                          std::complex<float>, std::complex<float>,
-                                          ComplexBFloat16, ComplexBFloat16>;
     using TypedGemm_H_H_H = TypedGemm<Half>;
     using TypedGemm_H_H_S = TypedGemm<Half, Half, Half, Half, float, float>;
     using TypedGemm_H_S_S = TypedGemm<Half, Half, float, float>;

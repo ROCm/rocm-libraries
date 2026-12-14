@@ -38,11 +38,6 @@
 #include "Gfx1250v0RocisaArchInfo.hpp"
 #endif
 
-// GFX1251
-#ifdef STINKYTOFU_ARCH_GFX1251
-#include "Gfx1251RocisaArchInfo.hpp"
-#endif
-
 /* End of architecture-specific ArchInfo headers */
 
 namespace {

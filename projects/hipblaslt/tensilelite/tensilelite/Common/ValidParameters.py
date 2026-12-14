@@ -1411,7 +1411,10 @@ validParameters = { # we need to make sure this matches develop
     "ClusterDim": validClusterDimensions,
     # Remap clusters onto the two AIDs (4 XCCs and one GL2 each) so that each GL2 reads
     # one operand once and only the other operand is duplicated across GL2s.
-    # -2: Read each cluster's XCC from MSG_RTN_GET_SE_AID_ID (requires strict round-robin dispatch)
+    # -2: Read each cluster's XCC from MSG_RTN_GET_SE_AID_ID (requires strict round-robin dispatch).
+    #     Persistent DataParallel spatial clusters remap every tile, reading the XCC once
+    #     per kernel; StreamK, ReuseAcrossPersistent and SpaceFillingAlgo kernels are not
+    #     remapped.
     # -1: Disabled
     "ClusterAIDMapping": list(range(-2, 0)),
     # Enable PLR 0.5 to save vgprs
@@ -1433,16 +1436,15 @@ validParameters = { # we need to make sure this matches develop
 def validParametersForArch(gfxName: str) -> dict:
     """validParameters, widened where an architecture needs it.
 
-    Only the WMMA_V3 targets (gfx1250, gfx1251) resolve LdsPad and
-    LdsBlockSizePerPad through a solver, and only a config targeting them may
-    name what that solver reports. Every other
+    Only gfx1250 resolves LdsPad and LdsBlockSizePerPad through a solver, and
+    only a config targeting it may name what that solver reports. Every other
     architecture reads the table above, so a yaml for one can still name only
     what it could before.
 
     Returns a new dict rather than editing the table, which is a module-level
     object every other reader shares.
     """
-    if not gfxName.startswith(("gfx1250", "gfx1251")):
+    if not gfxName.startswith("gfx1250"):
         return validParameters
     wider = dict(validParameters)
     pads = sorted(set(validLdsPad) | ldsPadValues())

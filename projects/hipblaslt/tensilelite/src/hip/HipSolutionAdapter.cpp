@@ -1406,19 +1406,6 @@ namespace TensileLite
                                        &argsSize,
                                        HIP_LAUNCH_PARAM_END};
 
-#ifndef HIP_HAS_CLUSTER_LAUNCH
-            // A non-cluster launch would break cluster barriers and multicast loads.
-            if(kernel.clusterDim.x > 1 || kernel.clusterDim.y > 1)
-            {
-                std::cerr << "Kernel " << kernel.kernelName << " requires workgroup cluster "
-                          << kernel.clusterDim.x << "x" << kernel.clusterDim.y
-                          << ", but this build has no HIP cluster launch support "
-                             "(HIP_HAS_CLUSTER_LAUNCH is not defined)"
-                          << std::endl;
-                return hipErrorNotSupported;
-            }
-#endif
-
             HIP_CHECK_RETURN(recordLaunchEvent(startEvent, stream, recording, startSwallowed));
 
 #ifdef HIP_HAS_CLUSTER_LAUNCH
