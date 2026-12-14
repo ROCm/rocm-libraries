@@ -266,6 +266,8 @@ namespace
     {
         rocblas_local_handle handle;
         rotg_result<T, U>    r{a, b, U(0), T(0)};
+        // The inputs are infinite or subnormal on purpose, which ROCBLAS_CHECK_NUMERICS would reject
+        static_cast<rocblas_handle>(handle)->check_numerics = rocblas_check_numerics_mode_no_check;
         EXPECT_EQ(rocblas_status_success, rocblas_set_pointer_mode(handle, mode));
         if(mode == rocblas_pointer_mode_host)
         {
