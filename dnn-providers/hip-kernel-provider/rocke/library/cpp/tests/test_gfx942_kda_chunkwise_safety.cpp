@@ -9,6 +9,9 @@
 #include <cstring>
 #include <string>
 #include <string_view>
+#include <vector>
+
+#include "../instances/common/rocke_py_adapters.hpp"
 
 namespace
 {
@@ -356,6 +359,48 @@ bool test_valid_smoke_and_host_helpers()
     return ok;
 }
 
+// own_out must publish *out only after every element exists: a getter that throws
+// part-way leaves *out untouched (the caller has not set n_out either), and the
+// elements already built are freed by the guard (checked under ASan/LSan).
+bool test_own_out_failure_leaves_out_untouched()
+{
+    bool ok = true;
+    const std::vector<std::string> names = {"a", "bb", "ccc", "dddd"};
+
+    const char** out = nullptr;
+    int calls = 0;
+    bool threw = false;
+    try
+    {
+        py_adapt::own_out(names, &out, [&](const std::string& s) -> const char* {
+            if(++calls == 3)
+                throw std::bad_alloc();
+            return py_adapt::own_str(s);
+        });
+    }
+    catch(const std::bad_alloc&)
+    {
+        threw = true;
+    }
+    ok &= check(threw, "own_out propagates the getter's exception");
+    ok &= check(out == nullptr, "own_out leaves *out null when a getter throws");
+    ok &= check(calls == 3, "own_out stops at the throwing element");
+
+    out = nullptr;
+    py_adapt::own_out(names, &out, [](const std::string& s) { return py_adapt::own_str(s); });
+    ok &= check(out != nullptr, "own_out publishes *out on success");
+    if(out != nullptr)
+    {
+        for(size_t i = 0; i < names.size(); ++i)
+        {
+            ok &= check(std::strcmp(out[i], names[i].c_str()) == 0, "own_out element value");
+            std::free((void*)out[i]);
+        }
+        std::free(out);
+    }
+    return ok;
+}
+
 } // namespace
 
 int main()
@@ -365,6 +410,7 @@ int main()
     ok &= test_integer_overflow_rejections();
     ok &= test_oversized_kernel_name_handling();
     ok &= test_valid_smoke_and_host_helpers();
+    ok &= test_own_out_failure_leaves_out_untouched();
     if(!ok)
         return 1;
     std::puts("test_gfx942_kda_chunkwise_safety: PASS");

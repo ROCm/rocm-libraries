@@ -50,9 +50,13 @@ inline thread_local bool g_builder_ready = false;
 
 inline void init_builder(rocke_ir_builder_t* b, const char* name)
 {
+    /* Mark the builder live BEFORE init: a failed init may already hold its arena
+     * and the sticky error, so kernel_entry's error path must reuse and report on
+     * it, not re-init it (which would clear the storage without freeing the arena;
+     * the caller frees the builder). */
+    g_builder_ready = true;
     if(rocke_ir_builder_init(b, name) != ROCKE_OK)
         throw ckc::OOMError("builder init failed");
-    g_builder_ready = true;
 }
 
 template <class Fn>
@@ -261,16 +265,35 @@ R on_builder(rocke_ir_builder_t* b, R fail, Fn&& fn) noexcept
 }
 
 /* A returned list the caller owns: *out = malloc'd copy of get(x) for each x,
- * *n_out = its length; free(*out) when done. */
+ * *n_out = its length; free(*out) when done. If get() throws part-way, everything
+ * built so far (the array and, for a pointer T, each malloc'd element) is freed
+ * and *out is left untouched; *out is published only once every element exists. */
 template <class T, class S, class Get>
 void own_out(const S& r, T** out, Get get)
 {
-    *out = (T*)malloc(sizeof(T) * (r.size() ? r.size() : 1));
-    if(*out == nullptr)
+    struct Guard
+    {
+        T* arr;
+        size_t n = 0;
+        ~Guard()
+        {
+            if(arr == nullptr)
+                return;
+            if constexpr(std::is_pointer<T>::value)
+                for(size_t k = 0; k < n; ++k)
+                    free((void*)arr[k]);
+            free(arr);
+        }
+    } g{(T*)malloc(sizeof(T) * (r.size() ? r.size() : 1))};
+    if(g.arr == nullptr)
         throw ckc::OOMError("out of memory");
-    size_t i = 0;
     for(const auto& x : r)
-        (*out)[i++] = (T)get(x);
+    {
+        g.arr[g.n] = (T)get(x);
+        ++g.n;
+    }
+    *out = g.arr;
+    g.arr = nullptr;
 }
 
 /* A C helper that reports a Python raise through an err record {code, msg}:
