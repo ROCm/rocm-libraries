@@ -62,6 +62,7 @@ from ..Components.DecouplePGR import pgrLevelsForTensors, ldsBlocksForPgrLevel, 
 from ..Components.TDMFuse import TDM_FUSE_GROUPING, TDM_SCALE_TENSORS, tdmBothTensors, \
                                        tdmFusedGroups, tdmGroupingAccepted, \
                                        tdmGroupingName, tdmKDimTrackable, tdmLiveScales, \
+                                       tdmOneSidedBlockFuse, \
                                        tdmSetGroup, tdmTailFoldKDimField, tdmTailFoldKDimInRows, \
                                        tdmABShareOneLoad, tdmPairOnEveryWave, \
                                        tdmPapRejectReason, tdmScaleSharesDataSet, tdmSeparateABDescriptors, \
@@ -4984,6 +4985,22 @@ class Solution(collections.abc.Mapping):
                "descriptor set can be shared. Use UseSubtileImpl=0, or TDMFuse=0"
                % (tdmFuse, state["NumWaves"]))
         return
+      if tdmFuse in (2, 3) and _oneSidedMX(state):
+        # A block row seats both scales on one data tensor; the dead one leaves that tensor and
+        # one scale. That set IS the paired row when the survivor is the tensor's own scale, so
+        # the solution carries the row that names what it actually runs -- the block wave layout
+        # would otherwise disagree with the parity the split region step emits. The other way
+        # round the set seats a tensor with the peer's scale, which no row names.
+        demoted = tdmOneSidedBlockFuse(state)
+        if demoted is None:
+          reject(state, printRejectionReason,
+                 "TDMFuse=%d is not implemented with %s: the dead scale leaves %s seated with "
+                 "the other tensor's scale, a set no descriptor grouping names. Use TDMFuse=0, "
+                 "or %d, whose block tensor owns the live scale"
+                 % (tdmFuse, _oneSidedMXHead(state), "A" if tdmFuse == 2 else "B",
+                    3 if tdmFuse == 2 else 2))
+          return
+        state["TDMFuse"] = tdmFuse = demoted
       if tdmFuse in (2, 3) and bothScales and state["NumWaves"] not in (2, 4):
         reject(state, printRejectionReason,
                "TDMFuse=%d with MX scales on both tensors supports 2 or 4 waves; got "
