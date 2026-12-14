@@ -934,6 +934,7 @@ class QrTdmLargeHeadDim
 // lse is a parameter rather than def_lse so that the causal rows run the simplified-
 // mask causal specialisation (_mc, see get_pipelines in fmha_fwd.py) both with and
 // without the LSE.
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(QrTdmLargeHeadDim);
 INSTANTIATE_TEST_SUITE_P(
     TestCkTileFmhaFwd,
     QrTdmLargeHeadDim,
