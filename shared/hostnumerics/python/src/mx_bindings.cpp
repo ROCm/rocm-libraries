@@ -24,7 +24,8 @@ is ceil(data_extent / block_size). Scales are floating-point values of at most
 and a shape broadcastable to scales.shape.
 
 Compute (code - zero_point) * scale in Float32 and store the result as Float16,
-BFloat16 or Float32. The default zero point is 0. Invalid metadata raises
+BFloat16 or Float32 with the first dimension fastest, so a result with r rows
+has strides [1, r]. The default zero point is 0. Invalid metadata raises
 RuntimeError.
 
 UInt4 data [[0, 7, 15]] with block_axis=1 and block_size=2 uses a scale shape
