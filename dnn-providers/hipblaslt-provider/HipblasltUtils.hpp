@@ -7,6 +7,7 @@
 #include <hipblaslt/hipblaslt.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/pointwise_attributes_generated.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/tensor_attributes_generated.h>
+#include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/TensorAttributesWrapper.hpp>
 #include <hipdnn_plugin_sdk/PluginDeviceBuffers.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
@@ -167,5 +168,16 @@ bool isTypeFp8Ocp(const hipdnn_flatbuffers_sdk::data_objects::DataType& dataType
 bool isTypeFp6Ocp(const hipdnn_flatbuffers_sdk::data_objects::DataType& dataType);
 
 bool isTypeMxOcp(const hipdnn_flatbuffers_sdk::data_objects::DataType& dataType);
+
+// Reports why a plan builder's isApplicable() is about to return false because a check
+// threw. A HipdnnPluginException with BAD_PARAM or NOT_APPLICABLE is the provider
+// declining a graph it does not serve and is logged at info. Anything else (any other
+// status, or a non-plugin std::exception such as bad_alloc) is an error that merely
+// surfaces as a decline, and is logged at error naming `planBuilder` and the graph.
+// The graph name lookup never throws; formatting and emitting the log record can still throw
+// std::bad_alloc.
+void logApplicabilityFailure(const char* planBuilder,
+                             const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& graph,
+                             const std::exception& failure);
 
 } // namespace hipblaslt_plugin::hipblaslt_utils

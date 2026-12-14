@@ -68,6 +68,9 @@ from rocke.tests.subprocess_launcher import (  # noqa: E402 - source bootstrap a
 EXPLICIT_GATES = {
     "counted-structural": TESTS / "gates" / "attention_bwd_counted_structural_gate.py",
     "counted-compiler": TESTS / "gates" / "attention_bwd_counted_compiler_gate.py",
+    "scalar-reduce-compiler": TESTS
+    / "gates"
+    / "attention_tiled_3d_scalar_reduce_compiler_gate.py",
 }
 _STAGE_OUTPUT_ARGS = (
     "--basetemp",
