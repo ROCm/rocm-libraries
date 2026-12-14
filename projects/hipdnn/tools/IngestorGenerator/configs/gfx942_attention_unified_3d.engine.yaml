@@ -66,6 +66,12 @@ engine:
       gfx942: [ced4e2d1-e66a-4ab5-bfb2-fa3626f881d8]
   trained_catalog_sha256:
     gfx942: 25a902ef1972c4d78ce9f7c19248d655d1598820693ee5b0e95a657f2e5145a0
+  trained_codegen:
+    gfx942:
+      llvm_flavor: llvm24
+      sha256: 4acc4899b34af74daef899a2adb56a7889389f5b8ca5e70ae6c5d7fa376ac9a1
+      trained_at: 886472ee28f7
+      basis: re-recorded
 kmd_fields:
 - name: dtype
   type: string
