@@ -282,7 +282,7 @@ void nearest_host_image(const SamplerSource<T>& source, T* dst, PlaneSteps d, co
     for_each_row(source.r.h, intraThreads, [&](int y) {
         // Locals no store into dst can reach, so they stay in registers.
         const SamplerSource<T> src = source;
-        const Map map = mapRef;
+        const auto map = map_row(mapRef, y);
         const T* img = src.img;
         T* row = dst + y * d.h;
         const auto copy = [=](T* o, bool ok, int off) {
@@ -366,10 +366,11 @@ void sampler_host_image(const SamplerSource<T>& src, T* dst, PlaneSteps d, const
     const int vectorEnd = src.lim < 0 ? 0 : r.w;
     for_each_row_buffered(r.h, intraThreads, static_cast<std::size_t>(rowPitch) * src.channels,
                           [&](int y, float* row) {
+                              const auto rowMap = map_row(map, y);
                               int x = 0;
                               for (; x + 8 <= vectorEnd; x += 8) {
                                   vfloat8 sx, sy;
-                                  map_lanes(map, x, y, sx, sy);
+                                  map_lanes(rowMap, x, y, sx, sy);
                                   src.template sample<Interp, B, C, Pkd3>(
                                       sx, sy, [&](int c, vfloat8 v) {
                                           _mm256_storeu_ps(row + c * rowPitch + x, v.v);
@@ -377,7 +378,7 @@ void sampler_host_image(const SamplerSource<T>& src, T* dst, PlaneSteps d, const
                               }
                               for (; x < r.w; x++) {
                                   float sx, sy;
-                                  map(x, y, sx, sy);
+                                  rowMap(x, y, sx, sy);
                                   src.template sample<Interp, B>(
                                       sx, sy, [&](int c, float v) { row[c * rowPitch + x] = v; });
                               }

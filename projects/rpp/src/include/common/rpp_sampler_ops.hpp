@@ -25,6 +25,9 @@ SOFTWARE.
 #ifndef RPP_SAMPLER_OPS_HPP
 #define RPP_SAMPLER_OPS_HPP
 
+#include <type_traits>
+#include <utility>
+
 #include "rpp_border.hpp"
 
 // Policies and inverse maps shared by the HOST and HIP sampler drivers. Interpolation and border
@@ -90,7 +93,21 @@ RppStatus with_interp(RpptInterpolationType interp, const Fn& fn) {
 
 // Inverse maps. makeMap(b, roi) gives image b's map; map(x, y, sx, sy) gives the ROI-local source
 // coordinate of the output pixels (x .. x + lanes - 1, y), counted from the dst origin. A map with
-// kVector false is evaluated one lane at a time.
+// kVector false is evaluated one lane at a time. A map with row(y) gives a map for row y alone,
+// with what depends only on y worked out once.
+
+template <typename Map, typename = void>
+struct has_row : std::false_type {};
+template <typename Map>
+struct has_row<Map, std::void_t<decltype(std::declval<const Map&>().row(0))>> : std::true_type {};
+
+template <typename Map>
+RPP_HOST_DEVICE auto map_row(const Map& map, int y) {
+    if constexpr (has_row<Map>::value)
+        return map.row(y);
+    else
+        return map;
+}
 
 // 2x3 matrix about the ROI centre (half extents truncated).
 struct AffineMap {
@@ -201,15 +218,28 @@ struct FisheyeMaps {
     }
 };
 
+// Water for one row: the x displacement is fixed.
+struct WaterRowMap {
+    static constexpr bool kVector = true;
+    float shiftX, amplitudeY, frequencyY, phaseY;
+    template <typename V>
+    RPP_HOST_DEVICE void operator()(int x, int y, V& sx, V& sy) const {
+        const V fx = Lanes<V>::x(x);
+        sx = fx + shiftX;
+        sy = wcos(fx * frequencyY + phaseY) * amplitudeY + static_cast<float>(y);
+    }
+};
+
 // Sine displacement along x driven by y, cosine along y driven by x.
 struct WaterMap {
     static constexpr bool kVector = true;
     float amplitudeX, amplitudeY, frequencyX, frequencyY, phaseX, phaseY;
+    RPP_HOST_DEVICE WaterRowMap row(int y) const {
+        return {amplitudeX * sinf(frequencyX * y + phaseX), amplitudeY, frequencyY, phaseY};
+    }
     template <typename V>
     RPP_HOST_DEVICE void operator()(int x, int y, V& sx, V& sy) const {
-        const V fx = Lanes<V>::x(x);
-        sx = fx + amplitudeX * sinf(frequencyX * y + phaseX);
-        sy = wcos(fx * frequencyY + phaseY) * amplitudeY + static_cast<float>(y);
+        row(y)(x, y, sx, sy);
     }
 };
 
