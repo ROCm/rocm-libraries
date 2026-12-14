@@ -26,7 +26,7 @@
 -- std.epilogue.store_acc_staged instead).
 
 local M = {}
-M.VERSION = 1
+M.VERSION = 2
 
 local Frag = {}
 Frag.__index = Frag
@@ -44,11 +44,12 @@ end
 function M.get(F, i, j) return F.vars[i][j]:get() end
 function M.set(F, i, j, v) F.vars[i][j]:set(v) end
 
--- C[i][j] += af[i] * bf[j]; af / bf: jkl lists (0-based) of operands in the atom's operand type.
-function M.mma(F, af, bf)
+-- C[i][j] += af[i] * bf[j]; af / bf: jkl lists (0-based) of operands in the atom's operand type. opts (optional)
+-- goes to every A:mma (std.mfma: {direct = true} for operands that are each one load's result).
+function M.mma(F, af, bf, opts)
   local A = F.atom
   for i = 0, F.tm - 1 do
-    for j = 0, F.tn - 1 do F.vars[i][j]:set(A:mma(af[i], bf[j], F.vars[i][j]:get())) end
+    for j = 0, F.tn - 1 do F.vars[i][j]:set(A:mma(af[i], bf[j], F.vars[i][j]:get(), opts)) end
   end
 end
 

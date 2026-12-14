@@ -8,6 +8,10 @@
   {"target": "gfx950", "where": "each_loop", "mnemonic": "v_mfma_f32_32x32x16_(f16|bf16)", "min": 16,
    "why": "the double-K atom: 8 per wave per K tile, two K tiles a loop"},
   {"target": "*", "where": "kernel", "count": "scratch_ops", "max": 0,
-   "why": "no scratch traffic: the tile's registers fit"}
+   "why": "no scratch traffic: the tile's registers fit"},
+  {"target": "gfx9*", "where": "kernel", "count": "hazard.valu_to_mfma", "max": 0,
+   "why": "no MFMA reads a VGPR / AGPR a VALU instruction wrote fewer than 2 wait states earlier (the AGPR accumulators' MFMAs are inline assembly: std.mfma keeps these waits, LLVM's hazard pass does not see them; isa_stats hazard.valu_to_mfma)"},
+  {"target": "gfx9*", "where": "kernel", "count": "hazard.mfma_to_valu", "max": 0,
+   "why": "no instruction reads an MFMA result before the MFMA's pipeline waits (5-20 by its cycles; std.mfma acc_out keeps 24 before the accumulators are read; isa_stats hazard.mfma_to_valu)"}
  ]
 }

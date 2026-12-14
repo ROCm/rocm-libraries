@@ -45,10 +45,14 @@
 -- (pass it as layout_a / layout_b; its :store_offset(buf, k, row) is the element offset of K row k, tile row `row`).
 -- Accumulators (acc): "vgpr" (default: LLVM's choice, which keeps them in VGPRs and copies them to and from AGPRs
 -- past 256 registers) | "agpr" (MFMA atoms: std.mfma acc_file = "agpr", one AGPR tuple per accumulator for the whole
--- loop; schedule hints off) | "auto" ("agpr" on a unified-file target, gfx90a / gfx942 / gfx950, when the block's
--- register estimate, accumulators + two K steps of fragments + two tiles of loads + 48, passes 256; else "vgpr").
+-- loop; schedule hints keep their memory groups) | "auto" ("agpr" on a unified-file target, gfx90a / gfx942 / gfx950,
+-- when the block's register estimate, accumulators + two K steps of fragments + two tiles of loads + 48, passes 256;
+-- else "vgpr").
 -- Wave tiles past 64x128 need it: 128x128 of 32x32x8 f16 on gfx942 copied 280-336 accumulators a K loop in VGPR
--- form and none in AGPRs. G:acc_ready() makes G.C readable (store, total and fold call it).
+-- form and none in AGPRs. Waits (std.mfma "Hazards"): the MFMAs are bare where both layouts read every fragment as
+-- one load's result (unswizzled or one-chunk std.lds tiles, one-read tr16 k-major tiles; a caller's layout says
+-- so with direct_frag), else each is preceded by s_nop 1; G:acc_enter() after VALU writes of the accumulators
+-- (new's zeros, fold); G:acc_ready() before they are read (store, total and fold call it).
 -- Hook contract: store passes every f32 element through jitkc.epilogue(hook, v, {m = row, n = col}).
 -- Schedule (mainloop opts.sched): "none" (default: no hints) | "auto" (the target's measured rule, std.target
 -- facts().sched_hotloop: never, or tiles with at least that many MMA issue cycles per wave and K tile) |
@@ -64,7 +68,7 @@
 -- the way to LDS (issue, transform, commit by hand).
 
 local M = {}
-M.VERSION = 7
+M.VERSION = 8
 
 local lds_mod, copy, frag, pipeline = jitkc.import("std.lds"), jitkc.import("std.copy"), jitkc.import("std.frag"),
                                       jitkc.import("std.pipeline")
@@ -241,6 +245,20 @@ function KM:load_frag(W, ptr, base, buf, drow, k)
   return jitkc.vec(table.unpack(e))
 end
 
+-- Whether layout L reads each fragment of atom A as one load's result (no VALU between the load and the MFMA:
+-- std.mfma's bare MFMA): an unswizzled std.lds layout, a swizzled one whose fragment fits one chunk, a k-major tile
+-- read with one ds_read_b64_tr_b16; a caller's layout only when it says so (L.direct_frag).
+local function direct_frag(L, A)
+  if L.direct_frag ~= nil then
+    if type(L.direct_frag) == "function" then return L:direct_frag(A) end
+    return L.direct_frag
+  end
+  if L.kmajor then return L.read == "tr16" and A.k_per_lane == 4 end
+  if L.reads_per_frag then return false end
+  if L.swizzle then return A.k_per_lane <= (L.vec or 0) end
+  return L.pad ~= nil and L.stride ~= nil
+end
+
 -- The two tile layouts: pad (default 8), or lds = "auto": std.lds derives each from the target's LDS model for the
 -- accesses this block makes (the atom's fragment reads and the copy plan's 16-byte stores).
 local function layouts(p, nt)
@@ -334,6 +352,12 @@ function M.new(p)
   g.fb = g.LB:frag_base(A, g.ln, wn * (g.tn * A.n))
   g.wrow, g.wcol = wm * (g.tm * A.m), wn * (g.tn * A.n)
   g.C = frag.zero(A, "c", {tm = g.tm, tn = g.tn, ln = g.ln})
+  if A.asm_text then
+    -- AGPR accumulators (std.mfma hazards): 2 waits after their zero writes; the MFMAs are bare where both
+    -- operands are each one load's result (direct_frag), else each is preceded by its 2 waits
+    g:acc_enter()
+    if direct_frag(g.LA, A) and direct_frag(g.LB, A) then g.mma_opts = {direct = true} end
+  end
   return g
 end
 
@@ -373,14 +397,31 @@ function G:compute(buf)
     local af, bf = {}, {}
     for i = 0, self.tm - 1 do af[i] = A:operand(self.LA:load_frag(A, self.As, self.fa, buf, i * A.m, kk)) end
     for j = 0, self.tn - 1 do bf[j] = A:operand(self.LB:load_frag(A, self.Bs, self.fb, buf, j * A.n, kk)) end
-    frag.mma(self.C, af, bf)
+    frag.mma(self.C, af, bf, self.mma_opts)
   end
 end
 
--- A fenced schedule region with `pattern`; with AGPR accumulators (inline-assembly MFMAs, which sched_group_barrier
--- does not classify) the code in its order, no region.
+-- A schedule pattern without its MFMA groups, adjacent groups of one class joined (nil when nothing is left): the
+-- pattern of a block with AGPR accumulators, whose inline-assembly MFMAs sched_group_barrier does not classify.
+local function mem_only(pattern)
+  local out = {}
+  for _, g in ipairs(pattern) do
+    if g[1] ~= "mfma" then
+      local last = out[#out]
+      if last and last[1] == g[1] and #g == 2 and #last == 2 then last[2] = last[2] + g[2]
+      else out[#out + 1] = {table.unpack(g)} end
+    end
+  end
+  if #out == 0 then return nil end
+  return out
+end
+
+-- A fenced schedule region with `pattern`; with AGPR accumulators its memory groups only (mem_only).
 local function region(self, pattern, fn)
-  if self.atom.asm_text then return fn() end
+  if self.atom.asm_text then
+    pattern = mem_only(pattern)
+    if not pattern then return fn() end
+  end
   return jitkc.schedule(pattern, fn, {fence = true})
 end
 
@@ -410,7 +451,7 @@ function G:compute_overlapped(buf)
     for s = 0, steps - 1 do
       local naf, nbf
       if s < steps - 1 then naf, nbf = self:fragments(buf, (s + 1) * A.k) end
-      frag.mma(self.C, af, bf)
+      frag.mma(self.C, af, bf, self.mma_opts)
       af, bf = naf, nbf
     end
   end)
@@ -477,7 +518,7 @@ function G:compute_fused(buf, nbuf, item)
       else
         xaf, xbf = self:fragments(nbuf, 0)
       end
-      frag.mma(self.C, af, bf)
+      frag.mma(self.C, af, bf, self.mma_opts)
       af, bf = paf, pbf
     end
     return xaf, xbf
@@ -490,6 +531,21 @@ end
 -- the last chunk and returns T as a std.frag (in place of G.C for the store). With every chunk summed from zero and
 -- the chunk sums added in chunk order, ((0 + P0) + P1) + ..., a tile computed in pieces at chunk boundaries and
 -- reduced in that order gives the same bits as the tile computed whole. Without chunked(), G.C as before.
+-- Accumulators just written by VALU (zero, fold) made safe for a bare MFMA (std.mfma acc_in).
+function G:acc_enter()
+  local A = self.atom
+  if not A.asm_text then return end
+  local vals = {}
+  for i = 0, self.tm - 1 do
+    for j = 0, self.tn - 1 do vals[#vals + 1] = self.C.vars[i][j]:get() end
+  end
+  local out = A:acc_in(vals)
+  local n = 0
+  for i = 0, self.tm - 1 do
+    for j = 0, self.tn - 1 do n = n + 1; self.C.vars[i][j]:set(out[n]) end
+  end
+end
+
 -- The accumulators made readable outside the MFMA chain (AGPR accumulators: the atom's waits, std.mfma acc_out);
 -- every read of G.C in this block goes through it, and a caller that reads G.C itself calls it first.
 function G:acc_ready()
@@ -521,6 +577,7 @@ function G:fold()
       self.C.vars[i][j]:set(A:zero_acc())
     end
   end
+  self:acc_enter()
 end
 function G:total()
   self:acc_ready()
@@ -559,11 +616,6 @@ end
 local function sched_of(self, opts)
   local mode = (opts and opts.sched) or "none"
   if mode == "none" then return nil end
-  if self.atom.asm_text then
-    -- AGPR accumulators: the MFMAs are inline assembly, which sched_group_barrier does not classify
-    jitkc.note("std.sched.hotloop", {form = "off", reason = "agpr accumulators"})
-    return nil
-  end
   if mode == "auto" then
     -- the target's measured rule: never (false), or from this many MMA issue cycles per wave and K tile
     local min = jitkc.import("std.target").facts().sched_hotloop
@@ -589,7 +641,13 @@ local function sched_of(self, opts)
     return nil
   end
   local H = self:hotloop(depth)
-  jitkc.note("std.sched.hotloop", {form = H.form, registers = need, pattern = H.pattern})
+  if A.asm_text then
+    -- AGPR accumulators: the MFMAs are inline assembly, which sched_group_barrier does not classify; the pattern
+    -- keeps its memory groups (where the reads, loads and stores go), the MFMAs stay in program order between them
+    H.pattern = mem_only(H.pattern)
+    if not H.pattern then return nil end
+  end
+  jitkc.note("std.sched.hotloop", {form = H.form, registers = need, pattern = H.pattern, agpr = A.asm_text and true or nil})
   return H
 end
 

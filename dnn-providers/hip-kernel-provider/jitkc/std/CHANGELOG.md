@@ -5,6 +5,15 @@ One line per API change: `[major|minor|patch] module: change`. The library versi
 
 ## Unreleased
 
+- [minor] mfma (6), frag (2), block.gemm (8): AGPR accumulators keep only the waits the ISA requires.
+  `A:mma(a, b, c, {direct = true})` is the bare inline-assembly MFMA for operands that are each one load's result
+  (no VALU write in between); without it the MFMA keeps its `s_nop 1`. `A:acc_in(values)` (2 waits after VALU
+  writes of the accumulators). `frag.mma(F, af, bf, opts)` passes opts on. std.block.gemm runs bare MFMAs where both
+  layouts read each fragment as one load (`direct_frag`: unswizzled or one-chunk std.lds tiles, one-read tr16
+  k-major tiles, a caller's layout that says so), calls `G:acc_enter()` after the zero accumulators and in `fold`,
+  and keeps the memory groups of its schedule patterns (main-loop hot-loop, overlap, fused) with AGPR accumulators
+  instead of dropping the hints. kb/tools/isa_stats.py counts MFMA hazards (`hazard.valu_to_mfma`,
+  `hazard.mfma_to_valu`; ISA rules on the gemm_sched_mfma descriptors). Code objects without `acc` are unchanged.
 - [minor] mfma (5), mma (5), block.gemm (7): AGPR accumulators. `mfma.atom{..., acc_file = "agpr"}` (and `mma.atom`):
   on gfx90a / gfx942 / gfx950 (one register file of 512) each MFMA is one inline-assembly instruction whose result and
   SrcC are one AGPR tuple, so the accumulators stay in AGPRs through the K loop; the atom keeps the hazard waits LLVM
