@@ -74,7 +74,12 @@ from rocke.helpers.magic_division import (
 )
 from rocke.helpers.mfma_gemm_inner import decode_mfma_lanes
 from rocke.helpers.schedule import SchedulePolicy
-from rocke.helpers.spec import bool_flag_reason, ceil_div, kernel_name_join, require_bool_fields
+from rocke.helpers.spec import (
+    bool_flag_reason,
+    ceil_div,
+    kernel_name_join,
+    require_bool_fields,
+)
 from rocke.helpers.tensor_view import make_buffer_resource
 from rocke.helpers.transforms import (
     DynamicTensorDescriptor,
