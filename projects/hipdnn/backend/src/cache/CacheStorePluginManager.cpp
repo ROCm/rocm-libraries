@@ -3,15 +3,19 @@
 
 #include "cache/CacheStorePluginManager.hpp"
 
+#include "HipdnnException.hpp"
 #include "PlatformUtils.hpp"
 #include "cache/CacheConfig.hpp"
 #include "logging/Logging.hpp"
+#include "plugin/PluginCore.hpp"
 #include "plugin/SharedLibrary.hpp"
 
+#include <hipdnn_backend/version.h>
 #include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 #include <hipdnn_data_sdk/utilities/StringUtil.hpp>
 #include <hipdnn_plugin_sdk/CachePluginApi.h>
 #include <hipdnn_plugin_sdk/PluginDataTypeHelpers.hpp>
+#include <hipdnn_plugin_sdk/version.h>
 
 #include <algorithm>
 #include <atomic>
@@ -32,12 +36,12 @@ using hipdnn_data_sdk::utilities::getSecureEnv;
 using hipdnn_data_sdk::utilities::toLower;
 using hipdnn_data_sdk::utilities::trim;
 
-std::atomic<bool> s_processExiting{false};
+std::atomic<bool> sProcessExiting{false};
 
 void registerProcessExitFlag()
 {
     static const bool s_registered = [] {
-        std::atexit([] { s_processExiting.store(true, std::memory_order_release); });
+        std::atexit([] { sProcessExiting.store(true, std::memory_order_release); });
         return true;
     }();
     (void)s_registered;
@@ -45,7 +49,7 @@ void registerProcessExitFlag()
 
 bool defaultExitCheck()
 {
-    return s_processExiting.load(std::memory_order_acquire)
+    return sProcessExiting.load(std::memory_order_acquire)
            || platform_utilities::isProcessTerminating();
 }
 
@@ -100,6 +104,7 @@ struct LoadedCachePlugin
     plugin::SharedLibrary library;
     std::string name;
     std::string version;
+    std::string apiVersion;
     std::vector<std::string> schemes;
     hipdnnPluginStatus_t (*getSchemes)(const char**) = nullptr;
     hipdnnPluginStatus_t (*openStore)(const char*, int, hipdnnCacheStoreTable_t*) = nullptr;
@@ -179,6 +184,16 @@ public:
             {
                 setLogLevel = nullptr;
             }
+            hipdnnPluginStatus_t (*getApiVersion)(const char**) = nullptr;
+            try
+            {
+                getApiVersion = lib.getSymbol<hipdnnPluginStatus_t (*)(const char**)>(
+                    "hipdnnPluginGetApiVersion");
+            }
+            catch(...)
+            {
+                getApiVersion = nullptr;
+            }
 
             hipdnnPluginType_t type = HIPDNN_PLUGIN_TYPE_UNSPECIFIED;
             if(getType(&type) != HIPDNN_PLUGIN_STATUS_SUCCESS || type != HIPDNN_PLUGIN_TYPE_CACHE)
@@ -203,6 +218,12 @@ public:
                 return nullptr;
             }
 
+            const char* rawApiVersion = nullptr;
+            if(getApiVersion != nullptr
+               && getApiVersion(&rawApiVersion) != HIPDNN_PLUGIN_STATUS_SUCCESS)
+            {
+                rawApiVersion = nullptr;
+            }
             (void)setLogging(logging::backendLoggingCallback);
             if(setLogLevel != nullptr)
             {
@@ -214,6 +235,7 @@ public:
             auto loaded = std::make_unique<LoadedCachePlugin>(std::move(lib));
             loaded->name = rawName;
             loaded->version = rawVersion;
+            loaded->apiVersion = rawApiVersion != nullptr ? rawApiVersion : "";
             loaded->schemes = splitSchemes(rawSchemes);
             loaded->getSchemes = getSchemes;
             loaded->openStore = openStore;
@@ -310,8 +332,7 @@ int mergeResolveTrampoline(void* contextPtr,
     }
 }
 
-int enumerateSinkTrampoline(void* contextPtr,
-                            const uint8_t digest[HIPDNN_CACHE_PLUGIN_DIGEST_BYTES]) noexcept
+int enumerateSinkTrampoline(void* contextPtr, const uint8_t* digest) noexcept
 {
     try
     {
@@ -401,7 +422,7 @@ public:
             {
                 return mapStatus(raw);
             }
-            struct ValueReleaser
+            const struct ValueReleaser
             {
                 const hipdnnCacheStoreTable_t& table;
                 void* context;
@@ -654,7 +675,7 @@ std::string parseStoreScheme(std::string_view url)
     {
         return {};
     }
-    auto scheme = toLower(std::string(url.substr(0, sep)));
+    const auto scheme = toLower(std::string(url.substr(0, sep)));
     return isValidScheme(scheme) ? scheme : std::string{};
 }
 
@@ -719,6 +740,67 @@ CacheStorePluginManager::CacheStorePluginManager(std::vector<std::filesystem::pa
     registerProcessExitFlag();
 }
 
+std::vector<std::filesystem::path> CacheStorePluginManager::effectiveSearchPathsLocked() const
+{
+    if(!_dynamicEnvPaths)
+    {
+        return _fixedPaths;
+    }
+    std::vector<std::filesystem::path> result;
+    if(_loadingMode == HIPDNN_PLUGIN_LOADING_ADDITIVE)
+    {
+        result = resolveCacheStorePluginPaths();
+    }
+    for(const auto& path : _customPaths)
+    {
+        if(std::find(result.begin(), result.end(), path) == result.end())
+        {
+            result.push_back(path);
+        }
+    }
+    return result;
+}
+
+void CacheStorePluginManager::setPluginPaths(const std::vector<std::filesystem::path>& pluginPaths,
+                                             hipdnnPluginLoadingMode_ext_t loadingMode,
+                                             bool hasActiveHandles)
+{
+    if(loadingMode != HIPDNN_PLUGIN_LOADING_ADDITIVE
+       && loadingMode != HIPDNN_PLUGIN_LOADING_ABSOLUTE)
+    {
+        throw HipdnnException(HIPDNN_STATUS_BAD_PARAM,
+                              "Invalid plugin loading mode for cache plugins.");
+    }
+    const std::set<std::filesystem::path> incoming(pluginPaths.begin(), pluginPaths.end());
+    const std::lock_guard<std::mutex> lock(_mutex);
+    std::set<std::filesystem::path> nextPaths = _customPaths;
+    if(loadingMode == HIPDNN_PLUGIN_LOADING_ABSOLUTE)
+    {
+        nextPaths = incoming;
+    }
+    else
+    {
+        nextPaths.insert(incoming.begin(), incoming.end());
+    }
+    if(_loadingMode == loadingMode && _customPaths == nextPaths)
+    {
+        return;
+    }
+    if(hasActiveHandles)
+    {
+        throw HipdnnException(HIPDNN_STATUS_NOT_SUPPORTED,
+                              "Cannot set cache plugin paths with an active handle.");
+    }
+    _loadingMode = loadingMode;
+    _customPaths = std::move(nextPaths);
+    _pathConfigRevision.fetch_add(1, std::memory_order_release);
+}
+
+uint64_t CacheStorePluginManager::pathConfigRevision() const noexcept
+{
+    return _pathConfigRevision.load(std::memory_order_acquire);
+}
+
 CacheStorePluginManager::PathSetRegistry&
     CacheStorePluginManager::ensureLoaded(const std::vector<std::filesystem::path>& paths)
 {
@@ -733,7 +815,13 @@ CacheStorePluginManager::PathSetRegistry&
     for(const auto& rawPath : paths)
     {
         std::error_code ec;
-        auto resolved = rawPath.is_relative() ? (moduleDir / rawPath) : rawPath;
+        const auto resolved = rawPath.is_relative() ? (moduleDir / rawPath) : rawPath;
+        const auto decorated = plugin::detail::decoratedLibraryPath(resolved);
+        if(decorated && std::filesystem::is_regular_file(*decorated, ec) && !ec)
+        {
+            candidateFiles.insert(*decorated);
+            continue;
+        }
         if(std::filesystem::is_regular_file(resolved, ec) && !ec)
         {
             candidateFiles.insert(resolved);
@@ -762,6 +850,7 @@ CacheStorePluginManager::PathSetRegistry&
         {
             continue;
         }
+        registry.loadedFiles.insert(loaded->library.libraryPath());
         for(const auto& scheme : loaded->schemes)
         {
             if(const auto existing = registry.schemes.find(scheme);
@@ -782,6 +871,116 @@ CacheStorePluginManager::PathSetRegistry&
     return _registries.emplace(paths, std::move(registry)).first->second;
 }
 
+void CacheStorePluginManager::getLoadedPluginFiles(size_t* numPlugins,
+                                                   char** pluginPaths,
+                                                   size_t* maxStringLen)
+{
+    THROW_IF_FALSE(
+        numPlugins != nullptr, HIPDNN_STATUS_BAD_PARAM_NULL_POINTER, "numPlugins is null");
+    THROW_IF_FALSE(
+        maxStringLen != nullptr, HIPDNN_STATUS_BAD_PARAM_NULL_POINTER, "maxStringLen is null");
+
+    std::vector<std::string> pathStrings;
+    size_t requiredLen = 0;
+    {
+        const std::lock_guard<std::mutex> lock(_mutex);
+        const auto paths = effectiveSearchPathsLocked();
+        const auto& registry = ensureLoaded(paths);
+        pathStrings.reserve(registry.loadedFiles.size());
+        for(const auto& file : registry.loadedFiles)
+        {
+            auto s = file.string();
+            requiredLen = std::max(requiredLen, s.size() + 1);
+            pathStrings.push_back(std::move(s));
+        }
+    }
+
+    if(pluginPaths == nullptr)
+    {
+        *numPlugins = pathStrings.size();
+        *maxStringLen = requiredLen;
+        return;
+    }
+
+    if(*numPlugins < pathStrings.size() || (!pathStrings.empty() && *maxStringLen < requiredLen))
+    {
+        throw HipdnnException(HIPDNN_STATUS_BAD_PARAM, "Insufficient buffer space provided.");
+    }
+
+    for(size_t i = 0; i < pathStrings.size(); ++i)
+    {
+        if(pluginPaths[i] == nullptr)
+        {
+            throw HipdnnException(HIPDNN_STATUS_BAD_PARAM, "A plugin path string buffer is null.");
+        }
+        hipdnn_data_sdk::utilities::copyMaxSizeWithNullTerminator(
+            pluginPaths[i], pathStrings[i].c_str(), *maxStringLen);
+    }
+    *numPlugins = pathStrings.size();
+}
+
+std::vector<CacheBackendDescriptor> CacheStorePluginManager::getBackendInfos()
+{
+    std::vector<CacheBackendDescriptor> infos;
+    CacheBackendDescriptor builtIn;
+    builtIn.schemes = "file";
+    builtIn.pluginName = "hipdnn_backend";
+    builtIn.pluginVersion = HIPDNN_BACKEND_VERSION_STRING;
+    builtIn.apiVersion = HIPDNN_PLUGIN_SDK_VERSION_STRING;
+    builtIn.isBuiltIn = true;
+    infos.push_back(std::move(builtIn));
+
+    struct PluginGroup
+    {
+        const LoadedCachePlugin* plugin = nullptr;
+        std::vector<std::string> wonSchemes;
+    };
+    std::map<std::string, PluginGroup> byPluginName;
+    {
+        const std::lock_guard<std::mutex> lock(_mutex);
+        const auto paths = effectiveSearchPathsLocked();
+        const auto& registry = ensureLoaded(paths);
+        for(const auto& [scheme, entry] : registry.schemes)
+        {
+            const auto* loaded = static_cast<const LoadedCachePlugin*>(entry.libraryToken);
+            auto& group = byPluginName[loaded->name];
+            group.plugin = loaded;
+            group.wonSchemes.push_back(scheme);
+        }
+    }
+
+    for(auto& [pluginName, group] : byPluginName)
+    {
+        (void)pluginName;
+        std::string joined;
+        for(const auto& scheme : group.plugin->schemes)
+        {
+            if(std::find(group.wonSchemes.begin(), group.wonSchemes.end(), scheme)
+               == group.wonSchemes.end())
+            {
+                continue;
+            }
+            if(!joined.empty())
+            {
+                joined.push_back(';');
+            }
+            joined.append(scheme);
+        }
+        if(joined.empty())
+        {
+            continue;
+        }
+        CacheBackendDescriptor desc;
+        desc.schemes = std::move(joined);
+        desc.pluginName = group.plugin->name;
+        desc.pluginVersion = group.plugin->version;
+        desc.apiVersion = group.plugin->apiVersion;
+        desc.isBuiltIn = false;
+        infos.push_back(std::move(desc));
+    }
+    return infos;
+}
+
 bool CacheStorePluginManager::hasSchemeForUrl(std::string_view url)
 {
     const auto scheme = parseStoreScheme(url);
@@ -789,8 +988,8 @@ bool CacheStorePluginManager::hasSchemeForUrl(std::string_view url)
     {
         return false;
     }
-    const auto paths = _dynamicEnvPaths ? resolveCacheStorePluginPaths() : _fixedPaths;
     const std::lock_guard<std::mutex> lock(_mutex);
+    const auto paths = effectiveSearchPathsLocked();
     const auto& registry = ensureLoaded(paths);
     return registry.schemes.find(scheme) != registry.schemes.end();
 }
@@ -809,8 +1008,8 @@ std::unique_ptr<ICacheStore> CacheStorePluginManager::open(const std::string& ur
 
     const LoadedCachePlugin* plugin = nullptr;
     {
-        const auto paths = _dynamicEnvPaths ? resolveCacheStorePluginPaths() : _fixedPaths;
         const std::lock_guard<std::mutex> lock(_mutex);
+        const auto paths = effectiveSearchPathsLocked();
         const auto& registry = ensureLoaded(paths);
         const auto found = registry.schemes.find(scheme);
         if(found == registry.schemes.end())

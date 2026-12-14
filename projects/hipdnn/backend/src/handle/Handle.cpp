@@ -7,10 +7,48 @@
 
 using namespace hipdnn_backend::plugin;
 
+namespace
+{
+size_t& activeHandleCount() noexcept
+{
+    static size_t s_count = 0;
+    return s_count;
+}
+} // namespace
+
 hipdnnHandle::hipdnnHandle()
     : _pluginResourceManager(EnginePluginResourceManager::create())
     , _heuristicPluginResourceManager(HeuristicPluginResourceManager::create())
 {
+}
+
+hipdnnHandle::~hipdnnHandle()
+{
+    if(_countedAsActive)
+    {
+        const std::lock_guard<std::mutex> lock(lifecycleMutex());
+        --activeHandleCount();
+    }
+}
+
+std::mutex& hipdnnHandle::lifecycleMutex()
+{
+    static auto* s_mutex = new std::mutex();
+    return *s_mutex;
+}
+
+bool hipdnnHandle::hasActiveHandles() noexcept
+{
+    return activeHandleCount() > 0;
+}
+
+void hipdnnHandle::markCountedAsActive() noexcept
+{
+    if(!_countedAsActive)
+    {
+        _countedAsActive = true;
+        ++activeHandleCount();
+    }
 }
 
 void hipdnnHandle::setStream(hipStream_t stream)

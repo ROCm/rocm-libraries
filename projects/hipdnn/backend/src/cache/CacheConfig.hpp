@@ -73,6 +73,31 @@ std::string redactStoreUrl(const std::string& url);
 /// Reads the configuration from the environment. Never throws.
 CacheConfig resolveCacheConfig();
 
+/// Process-wide programmatic cache settings applied via `hipdnnSetCacheConfig_ext()`.
+struct ProgrammaticCacheConfig
+{
+    bool persistenceDisabled = false;
+    /// Empty = shipped default; bare path or `file://<path>` = explicit file root;
+    /// `<scheme>://...` = cache-store plugin URL.
+    std::string storeUrl;
+    std::optional<uint64_t> maxBytes;
+    std::optional<uint64_t> maxEntries;
+
+    bool operator==(const ProgrammaticCacheConfig& other) const
+    {
+        return persistenceDisabled == other.persistenceDisabled && storeUrl == other.storeUrl
+               && maxBytes == other.maxBytes && maxEntries == other.maxEntries;
+    }
+};
+
+/// Updates the programmatic cache settings. Throws `HipdnnException(HIPDNN_STATUS_NOT_SUPPORTED)`
+/// when @p hasActiveHandles is true and @p next differs from the current settings.
+void setProgrammaticCacheConfig(const ProgrammaticCacheConfig& next, bool hasActiveHandles);
+
+/// True when any `HIPDNN_DISABLE_CACHE` / `HIPDNN_CACHE_*` environment variable is overriding
+/// programmatic cache settings.
+bool isCacheConfigOverriddenByEnv();
+
 /// Parses a size such as `512M`, `2G` or `1048576` (binary multiples K, M, G, T). Returns
 /// nothing for an empty, malformed or zero value.
 std::optional<uint64_t> parseCacheSize(std::string_view text);

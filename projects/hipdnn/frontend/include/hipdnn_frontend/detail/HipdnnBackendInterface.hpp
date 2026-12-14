@@ -160,6 +160,56 @@ public:
         return HIPDNN_STATUS_NOT_SUPPORTED;
     }
 
+    // Unified cache plugin paths, discovery, and configuration (non-pure for older backends).
+    virtual hipdnnStatus_t
+        setCachePluginPathsExt([[maybe_unused]] size_t numPaths,
+                               [[maybe_unused]] const char* const* pluginPaths,
+                               [[maybe_unused]] hipdnnPluginLoadingMode_ext_t mode)
+    {
+        return HIPDNN_STATUS_NOT_SUPPORTED;
+    }
+
+    virtual hipdnnStatus_t getLoadedCachePluginPathsExt([[maybe_unused]] size_t* numPluginPaths,
+                                                        [[maybe_unused]] char** pluginPaths,
+                                                        [[maybe_unused]] size_t* maxStringLen)
+    {
+        return HIPDNN_STATUS_NOT_SUPPORTED;
+    }
+
+    virtual hipdnnStatus_t getCacheBackendCountExt([[maybe_unused]] size_t* numBackends)
+    {
+        return HIPDNN_STATUS_NOT_SUPPORTED;
+    }
+
+    virtual hipdnnStatus_t getCacheBackendInfoExt([[maybe_unused]] size_t backendIndex,
+                                                  [[maybe_unused]] char* schemes,
+                                                  [[maybe_unused]] size_t* schemesLen,
+                                                  [[maybe_unused]] char* pluginName,
+                                                  [[maybe_unused]] size_t* pluginNameLen,
+                                                  [[maybe_unused]] char* pluginVersion,
+                                                  [[maybe_unused]] size_t* pluginVersionLen,
+                                                  [[maybe_unused]] char* apiVersion,
+                                                  [[maybe_unused]] size_t* apiVersionLen,
+                                                  [[maybe_unused]] int* isBuiltIn)
+    {
+        return HIPDNN_STATUS_NOT_SUPPORTED;
+    }
+
+    virtual hipdnnStatus_t setCacheConfigExt([[maybe_unused]] const hipdnnCacheConfig_ext_t* config)
+    {
+        return HIPDNN_STATUS_NOT_SUPPORTED;
+    }
+
+    virtual hipdnnStatus_t getCacheConfigExt([[maybe_unused]] hipdnnCacheConfig_ext_t* config,
+                                             [[maybe_unused]] char* activeScheme,
+                                             [[maybe_unused]] size_t* activeSchemeLen,
+                                             [[maybe_unused]] char* effectiveStoreUrl,
+                                             [[maybe_unused]] size_t* effectiveStoreUrlLen,
+                                             [[maybe_unused]] int* overriddenByEnv)
+    {
+        return HIPDNN_STATUS_NOT_SUPPORTED;
+    }
+
     // HIPDNN_HIDDEN on accessor functions ensures each shared object has its own backendInstance
     HIPDNN_HIDDEN static std::shared_ptr<IHipdnnBackend> getInstance()
     {

@@ -7,6 +7,7 @@
 #include "cache/FileCacheStore.hpp"
 #include "logging/Logging.hpp"
 
+#include <hipdnn_data_sdk/utilities/PlatformUtils.hpp>
 #include <hipdnn_data_sdk/utilities/Sha256.hpp>
 #include <hipdnn_data_sdk/utilities/cache/CacheEntryFraming.hpp>
 #include <hipdnn_data_sdk/utilities/cache/CacheKeyBuilder.hpp>
@@ -333,7 +334,9 @@ std::shared_ptr<UnifiedCache::StoreState> UnifiedCache::storeFor(const CacheConf
     std::string identity;
     if(!config.persistenceDisabled && !config.storeUrl.empty())
     {
-        identity = "url|" + config.storeUrl;
+        identity = "url|" + config.storeUrl + "|rev="
+                   + std::to_string(CacheStorePluginManager::defaultInstance().pathConfigRevision())
+                   + "|env=" + hipdnn_data_sdk::utilities::getSecureEnv("HIPDNN_CACHE_PLUGIN_DIR");
     }
     else if(!config.persistenceDisabled && !config.root.empty())
     {
@@ -1361,6 +1364,7 @@ CacheInfo UnifiedCache::info()
         info.persistenceDisabled = config.persistenceDisabled;
         info.configuredRoot = config.root;
         info.l1Root = state->placement.l1Root;
+        info.storeUrl = state->placement.storeUrl;
         info.relocated = state->placement.relocated;
         info.placementSummary = state->placement.summary;
         info.placementWarnings = state->placement.warnings;
@@ -1369,6 +1373,7 @@ CacheInfo UnifiedCache::info()
             info.maxBytes = state->maxBytes;
             info.maxEntries = state->maxEntries;
             info.codeAllowed = state->codeAllowed && !state->unusable;
+            info.storeOpened = (state->store != nullptr && !state->unusable);
         }
         if(state->store != nullptr)
         {

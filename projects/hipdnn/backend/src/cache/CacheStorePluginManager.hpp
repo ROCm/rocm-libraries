@@ -3,14 +3,17 @@
 
 #pragma once
 
+#include "HipdnnBackendPluginLoadingMode.h"
 #include "cache/BackoffCacheStore.hpp"
 #include "cache/CacheStore.hpp"
 
+#include <atomic>
 #include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -29,6 +32,16 @@ std::string parseStoreScheme(std::string_view url);
 /// `hipdnn_plugins/cache/` directory beside the backend module.
 std::vector<std::filesystem::path> resolveCacheStorePluginPaths();
 
+/// Metadata describing one available cache backend (built-in `"file"` or a loaded plugin).
+struct CacheBackendDescriptor
+{
+    std::string schemes; ///< `;`-separated lowercase schemes.
+    std::string pluginName;
+    std::string pluginVersion;
+    std::string apiVersion;
+    bool isBuiltIn = false;
+};
+
 class CacheStorePluginManager
 {
 public:
@@ -44,6 +57,23 @@ public:
     explicit CacheStorePluginManager(std::vector<std::filesystem::path> searchPaths,
                                      ExitCheck exitCheck = {},
                                      BackoffFactory backoffFactory = {});
+
+    /// Updates programmatic plugin search paths (`ADDITIVE` or `ABSOLUTE`). Throws
+    /// `HipdnnException(HIPDNN_STATUS_NOT_SUPPORTED)` when @p hasActiveHandles is true and the
+    /// resulting configuration differs from the current one.
+    void setPluginPaths(const std::vector<std::filesystem::path>& pluginPaths,
+                        hipdnnPluginLoadingMode_ext_t loadingMode,
+                        bool hasActiveHandles);
+
+    /// Monotonic counter incremented whenever programmatic plugin paths change.
+    uint64_t pathConfigRevision() const noexcept;
+
+    /// Two-call query/fill of loaded cache-store plugin file paths.
+    void getLoadedPluginFiles(size_t* numPlugins, char** pluginPaths, size_t* maxStringLen);
+
+    /// Returns the built-in `"file"` backend followed by all loaded cache-store plugins in the
+    /// active search path set.
+    std::vector<CacheBackendDescriptor> getBackendInfos();
 
     /// True if any plugin in the configured paths serves the scheme of @p url.
     bool hasSchemeForUrl(std::string_view url);
@@ -63,12 +93,17 @@ private:
     struct PathSetRegistry
     {
         std::map<std::string, SchemeEntry> schemes;
+        std::set<std::filesystem::path> loadedFiles;
     };
 
     PathSetRegistry& ensureLoaded(const std::vector<std::filesystem::path>& paths);
+    std::vector<std::filesystem::path> effectiveSearchPathsLocked() const;
 
     bool _dynamicEnvPaths = false;
     std::vector<std::filesystem::path> _fixedPaths;
+    hipdnnPluginLoadingMode_ext_t _loadingMode = HIPDNN_PLUGIN_LOADING_ADDITIVE;
+    std::set<std::filesystem::path> _customPaths;
+    std::atomic<uint64_t> _pathConfigRevision{0};
     ExitCheck _exitCheck;
     BackoffFactory _backoffFactory;
     std::mutex _mutex;

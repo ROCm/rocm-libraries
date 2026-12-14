@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <hip/hip_runtime.h>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <spdlog/fmt/fmt.h>
 #include <string>
@@ -18,7 +19,7 @@ struct hipdnnHandle // NOLINT
 {
 public:
     hipdnnHandle();
-    virtual ~hipdnnHandle() = default;
+    virtual ~hipdnnHandle();
     virtual void setStream(hipStream_t stream);
     virtual hipStream_t getStream() const;
     // Device the handle's stream runs on: a concrete stream's owning device, or the calling
@@ -33,12 +34,16 @@ public:
     virtual std::optional<int64_t> findEngineIdByName(std::string_view engineName) const;
     virtual std::optional<std::string> findEngineNameById(int64_t engineId) const;
     virtual std::string toString() const;
+    static std::mutex& lifecycleMutex();
+    static bool hasActiveHandles() noexcept;
+    void markCountedAsActive() noexcept;
 
 private:
     hipStream_t _stream = nullptr;
     std::shared_ptr<hipdnn_backend::plugin::EnginePluginResourceManager> _pluginResourceManager;
     std::shared_ptr<hipdnn_backend::plugin::HeuristicPluginResourceManager>
         _heuristicPluginResourceManager;
+    bool _countedAsActive = false;
 };
 
 template <>

@@ -55,6 +55,7 @@
 
 #pragma once
 
+#include <hipdnn_frontend/Cache.hpp>
 #include <hipdnn_frontend/Error.hpp>
 #include <hipdnn_frontend/Graph.hpp>
 #include <hipdnn_frontend/Handle.hpp>

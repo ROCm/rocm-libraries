@@ -47,6 +47,7 @@
 #include "HipdnnBackendAttributeName.h"
 #include "HipdnnBackendAttributeType.h"
 #include "HipdnnBackendBehaviorNote.h"
+#include "HipdnnBackendCacheConfig.h"
 #include "HipdnnBackendCallbackTypes.h"
 #include "HipdnnBackendDescriptorType.h"
 #include "HipdnnBackendHeuristicType.h"
@@ -702,6 +703,36 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnSetHeuristicPluginPaths_ext(
     size_t numPaths, const char* const* pluginPaths, hipdnnPluginLoadingMode_ext_t loadingMode);
 
 /**
+ * @brief Sets the search paths for hipDNN cache-store plugins.
+ *
+ * Mirrors @ref hipdnnSetEnginePluginPaths_ext for the cache-store plugin search domain
+ * (`HIPDNN_PLUGIN_TYPE_CACHE`). Cannot modify configured paths while any `hipdnnHandle_t` is
+ * active; re-applying the identical path set and loading mode succeeds as a no-op.
+ *
+ * In `HIPDNN_PLUGIN_LOADING_ADDITIVE` mode (default), user paths are searched alongside the
+ * default cache-plugin directory (`HIPDNN_CACHE_PLUGIN_DIR` if set, otherwise
+ * `hipdnn_plugins/cache/`). In `HIPDNN_PLUGIN_LOADING_ABSOLUTE` mode, only `pluginPaths` are
+ * searched (passing `numPaths == 0` and `pluginPaths == nullptr` disables external cache-store
+ * plugins, leaving only the built-in `"file"` backend).
+ *
+ * @param[in] numPaths     Number of entries in `pluginPaths`.
+ * @param[in] pluginPaths  Array of directory or library path strings, or `nullptr` when
+ *                         `numPaths == 0`.
+ * @param[in] loadingMode  `HIPDNN_PLUGIN_LOADING_ADDITIVE` or `HIPDNN_PLUGIN_LOADING_ABSOLUTE`.
+ *
+ * @retval HIPDNN_STATUS_SUCCESS                 The operation succeeded.
+ * @retval HIPDNN_STATUS_BAD_PARAM_NULL_POINTER  `pluginPaths` or an element is `nullptr` when
+ *                                               `numPaths > 0`.
+ * @retval HIPDNN_STATUS_BAD_PARAM               `loadingMode` is invalid.
+ * @retval HIPDNN_STATUS_NOT_SUPPORTED           Called with an active `hipdnnHandle_t` when the
+ *                                               requested paths or mode differ from the current
+ *                                               configuration.
+ * @retval HIPDNN_STATUS_INTERNAL_ERROR          An internal error occurred.
+ */
+HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnSetCachePluginPaths_ext(
+    size_t numPaths, const char* const* pluginPaths, hipdnnPluginLoadingMode_ext_t loadingMode);
+
+/**
  * @brief Sets the plugin unloading mode for hipDNN.
  *
  * This function controls when plugins are unloaded from memory. By default, lazy unloading (HIPDNN_PLUGIN_UNLOAD_LAZY)
@@ -747,6 +778,27 @@ HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnGetLoadedEnginePluginPaths_ext(hipdnn
                                                                           char** pluginPaths,
                                                                           size_t* maxStringLen);
 
+/**
+ * @brief Gets file paths of loaded cache-store plugins (`HIPDNN_PLUGIN_TYPE_CACHE`).
+ *
+ * Follows the same two-call query/fill pattern as @ref hipdnnGetLoadedEnginePluginPaths_ext,
+ * except cache-store plugins are process-wide and take no `hipdnnHandle_t`:
+ * 1. Pass `pluginPaths` as `nullptr` to query `*numPluginPaths` and `*maxStringLen`.
+ * 2. Pass caller-allocated `pluginPaths` buffers (`*numPluginPaths` entries of at least
+ *    `*maxStringLen` bytes each) to retrieve the loaded library paths.
+ *
+ * @param[in,out] numPluginPaths  Pointer to buffer count; updated with loaded plugin count.
+ * @param[out]    pluginPaths     Array of character buffers, or `nullptr` to query sizes.
+ * @param[in,out] maxStringLen    Pointer to max buffer length (including NUL); updated on query.
+ *
+ * @retval HIPDNN_STATUS_SUCCESS                 Success.
+ * @retval HIPDNN_STATUS_BAD_PARAM_NULL_POINTER  `numPluginPaths` or `maxStringLen` is `nullptr`.
+ * @retval HIPDNN_STATUS_BAD_PARAM               Insufficient buffer capacity or null buffer entry.
+ * @retval HIPDNN_STATUS_INTERNAL_ERROR          Internal error.
+ */
+HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnGetLoadedCachePluginPaths_ext(size_t* numPluginPaths,
+                                                                         char** pluginPaths,
+                                                                         size_t* maxStringLen);
 /**
  * @brief Callback mode (sync vs async).
  */
@@ -1073,6 +1125,117 @@ HIPDNN_BACKEND_DEPRECATED_EXPORT hipdnnStatus_t hipdnnGetVersion_ext(const char*
  * @return A string in the format "MAJOR.MINOR.PATCH.TWEAK". The returned value has a static lifetime
  */
 HIPDNN_BACKEND_EXPORT const char* hipdnnVersionString_ext();
+
+/**
+ * @brief Gets the number of available cache backends.
+ *
+ * Always reports at least `1` (index `0` is hipDNN's built-in `"file"` store), followed by any
+ * loaded `HIPDNN_PLUGIN_TYPE_CACHE` plugins discovered in the configured cache-plugin search
+ * paths.
+ *
+ * @param[out] numBackends  Receives the available cache backend count.
+ *
+ * @retval HIPDNN_STATUS_SUCCESS                 Success.
+ * @retval HIPDNN_STATUS_BAD_PARAM_NULL_POINTER  `numBackends` is `nullptr`.
+ * @retval HIPDNN_STATUS_INTERNAL_ERROR          Internal error.
+ */
+HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnGetCacheBackendCount_ext(size_t* numBackends);
+
+/**
+ * @brief Gets metadata for an available cache backend by index.
+ *
+ * Uses the two-call size-query / retrieve pattern of @ref hipdnnGetHeuristicPolicyInfo_ext:
+ * pass `nullptr` for any string buffer to query the required lengths (including NUL terminators),
+ * then pass allocated buffers of at least those lengths to retrieve the strings.
+ *
+ * @param[in]     backendIndex      Index in `[0, numBackends)`. Index `0` is the built-in `"file"`
+ *                                  backend.
+ * @param[out]    schemes           `;`-separated lowercase URL schemes (e.g. `"file"` or
+ *                                  `"postgresql;postgres"`), or `nullptr` to query size.
+ * @param[in,out] schemesLen        Buffer capacity on input; required size on query.
+ * @param[out]    pluginName        Owning component or plugin name, or `nullptr` to query size.
+ * @param[in,out] pluginNameLen     Buffer capacity on input; required size on query.
+ * @param[out]    pluginVersion     Implementation version string, or `nullptr` to query size.
+ * @param[in,out] pluginVersionLen  Buffer capacity on input; required size on query.
+ * @param[out]    apiVersion        Plugin SDK C ABI version string, or `nullptr` to query size.
+ * @param[in,out] apiVersionLen     Buffer capacity on input; required size on query.
+ * @param[out]    isBuiltIn         Optional; set to `1` for the built-in `"file"` backend and `0`
+ *                                  for external cache-store plugins.
+ *
+ * @retval HIPDNN_STATUS_SUCCESS                 Success.
+ * @retval HIPDNN_STATUS_BAD_PARAM_NULL_POINTER  A required `*Len` pointer is `nullptr`.
+ * @retval HIPDNN_STATUS_BAD_PARAM               `backendIndex` out of range or buffer too small.
+ * @retval HIPDNN_STATUS_INTERNAL_ERROR          Internal error.
+ */
+HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnGetCacheBackendInfo_ext(size_t backendIndex,
+                                                                   char* schemes,
+                                                                   size_t* schemesLen,
+                                                                   char* pluginName,
+                                                                   size_t* pluginNameLen,
+                                                                   char* pluginVersion,
+                                                                   size_t* pluginVersionLen,
+                                                                   char* apiVersion,
+                                                                   size_t* apiVersionLen,
+                                                                   int* isBuiltIn);
+
+/**
+ * @brief Sets the process-wide unified cache configuration (RFC 0026 §11.2).
+ *
+ * Configures whether persistent caching is enabled, which store backend/location to use
+ * (`NULL` or `""` for hipDNN's shipped `file://` default, a directory path or `"file://<path>"`
+ * for an explicit file-store root, or `"<scheme>://..."` for a loaded cache-store plugin), and
+ * optional byte/entry caps. Explicit `HIPDNN_CACHE_*` / `HIPDNN_DISABLE_CACHE` environment
+ * variables override programmatic settings.
+ *
+ * Cannot mutate the configuration while any `hipdnnHandle_t` is active; re-applying the identical
+ * configuration succeeds as a no-op.
+ *
+ * @param[in] config  Configuration structure with `config->structSize` set to
+ *                    `sizeof(hipdnnCacheConfig_ext_t)`.
+ *
+ * @retval HIPDNN_STATUS_SUCCESS                 Success.
+ * @retval HIPDNN_STATUS_BAD_PARAM_NULL_POINTER  `config` is `nullptr`.
+ * @retval HIPDNN_STATUS_BAD_PARAM               `config->structSize` is too small or `storeUrl`
+ *                                               is malformed.
+ * @retval HIPDNN_STATUS_NOT_SUPPORTED           Called with an active `hipdnnHandle_t` when
+ *                                               changing configuration, or `storeUrl` names a URL
+ *                                               scheme no loaded cache-store plugin serves.
+ * @retval HIPDNN_STATUS_INTERNAL_ERROR          Internal error.
+ */
+HIPDNN_BACKEND_EXPORT hipdnnStatus_t
+    hipdnnSetCacheConfig_ext(const hipdnnCacheConfig_ext_t* config);
+
+/**
+ * @brief Queries the effective process-wide unified cache configuration.
+ *
+ * Reports the resolved configuration after applying environment overrides, the active backend
+ * scheme (`"file"`, a plugin scheme, or `""` when running in process memory only), and the
+ * redacted store URL. Pass `nullptr` for `activeScheme` or `effectiveStoreUrl` (with non-null
+ * `*Len` pointers) to query required buffer lengths including NUL terminators.
+ *
+ * @param[out]    config                Optional; populated when non-null (`config->structSize`
+ *                                      must be at least `sizeof(hipdnnCacheConfig_ext_t)`).
+ * @param[out]    activeScheme          Buffer for active scheme, or `nullptr` to query size.
+ * @param[in,out] activeSchemeLen       Capacity on input; required length on query (`nullptr`
+ *                                      allowed only when `activeScheme` is `nullptr`).
+ * @param[out]    effectiveStoreUrl     Buffer for redacted effective URL, or `nullptr` to query.
+ * @param[in,out] effectiveStoreUrlLen  Capacity on input; required length on query (`nullptr`
+ *                                      allowed only when `effectiveStoreUrl` is `nullptr`).
+ * @param[out]    overriddenByEnv       Optional; set to `1` if environment variables override
+ *                                      programmatic settings, else `0`.
+ *
+ * @retval HIPDNN_STATUS_SUCCESS                 Success.
+ * @retval HIPDNN_STATUS_BAD_PARAM_NULL_POINTER  A non-null string buffer has a null `*Len`.
+ * @retval HIPDNN_STATUS_BAD_PARAM               `config->structSize` or a string buffer is too
+ *                                               small.
+ * @retval HIPDNN_STATUS_INTERNAL_ERROR          Internal error.
+ */
+HIPDNN_BACKEND_EXPORT hipdnnStatus_t hipdnnGetCacheConfig_ext(hipdnnCacheConfig_ext_t* config,
+                                                              char* activeScheme,
+                                                              size_t* activeSchemeLen,
+                                                              char* effectiveStoreUrl,
+                                                              size_t* effectiveStoreUrlLen,
+                                                              int* overriddenByEnv);
 
 #ifdef __cplusplus
 }

@@ -199,6 +199,13 @@ public:
         return hipdnnSetHeuristicPluginPaths_ext(numPaths, pluginPaths, mode);
     }
 
+    hipdnnStatus_t setCachePluginPathsExt(size_t numPaths,
+                                          const char* const* pluginPaths,
+                                          hipdnnPluginLoadingMode_ext_t mode) override
+    {
+        return hipdnnSetCachePluginPaths_ext(numPaths, pluginPaths, mode);
+    }
+
     hipdnnStatus_t getLoadedEnginePluginPathsExt(hipdnnHandle_t handle,
                                                  size_t* numPluginPaths,
                                                  char** pluginPaths,
@@ -206,6 +213,13 @@ public:
     {
         return hipdnnGetLoadedEnginePluginPaths_ext(
             handle, numPluginPaths, pluginPaths, maxStringLen);
+    }
+
+    hipdnnStatus_t getLoadedCachePluginPathsExt(size_t* numPluginPaths,
+                                                char** pluginPaths,
+                                                size_t* maxStringLen) override
+    {
+        return hipdnnGetLoadedCachePluginPaths_ext(numPluginPaths, pluginPaths, maxStringLen);
     }
 
     hipdnnStatus_t getEngineNameByIdExt(hipdnnHandle_t handle,
@@ -244,6 +258,54 @@ public:
                                                 pluginVersionLen,
                                                 apiVersion,
                                                 apiVersionLen);
+    }
+
+    hipdnnStatus_t getCacheBackendCountExt(size_t* numBackends) override
+    {
+        return hipdnnGetCacheBackendCount_ext(numBackends);
+    }
+
+    hipdnnStatus_t getCacheBackendInfoExt(size_t backendIndex,
+                                          char* schemes,
+                                          size_t* schemesLen,
+                                          char* pluginName,
+                                          size_t* pluginNameLen,
+                                          char* pluginVersion,
+                                          size_t* pluginVersionLen,
+                                          char* apiVersion,
+                                          size_t* apiVersionLen,
+                                          int* isBuiltIn) override
+    {
+        return hipdnnGetCacheBackendInfo_ext(backendIndex,
+                                             schemes,
+                                             schemesLen,
+                                             pluginName,
+                                             pluginNameLen,
+                                             pluginVersion,
+                                             pluginVersionLen,
+                                             apiVersion,
+                                             apiVersionLen,
+                                             isBuiltIn);
+    }
+
+    hipdnnStatus_t setCacheConfigExt(const hipdnnCacheConfig_ext_t* config) override
+    {
+        return hipdnnSetCacheConfig_ext(config);
+    }
+
+    hipdnnStatus_t getCacheConfigExt(hipdnnCacheConfig_ext_t* config,
+                                     char* activeScheme,
+                                     size_t* activeSchemeLen,
+                                     char* effectiveStoreUrl,
+                                     size_t* effectiveStoreUrlLen,
+                                     int* overriddenByEnv) override
+    {
+        return hipdnnGetCacheConfig_ext(config,
+                                        activeScheme,
+                                        activeSchemeLen,
+                                        effectiveStoreUrl,
+                                        effectiveStoreUrlLen,
+                                        overriddenByEnv);
     }
 
     hipdnnStatus_t setUserLogCallbackExt(hipdnnUserLogCallback_t callback,

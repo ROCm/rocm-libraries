@@ -132,11 +132,21 @@ public:
                  const char* const* plugin_paths,
                  hipdnnPluginLoadingMode_ext_t mode),
                 (override));
+    MOCK_METHOD(hipdnnStatus_t,
+                setCachePluginPathsExt,
+                (size_t num_paths,
+                 const char* const* plugin_paths,
+                 hipdnnPluginLoadingMode_ext_t mode),
+                (override));
     MOCK_METHOD(
         hipdnnStatus_t,
         getLoadedEnginePluginPathsExt,
         (hipdnnHandle_t handle, size_t* numPluginPaths, char** pluginPaths, size_t* maxStringLen),
         ());
+    MOCK_METHOD(hipdnnStatus_t,
+                getLoadedCachePluginPathsExt,
+                (size_t * numPluginPaths, char** pluginPaths, size_t* maxStringLen),
+                (override));
     MOCK_METHOD(hipdnnStatus_t,
                 getEngineNameByIdExt,
                 (hipdnnHandle_t handle, int64_t engineId, char* engineName, size_t* engineNameLen),
@@ -158,6 +168,33 @@ public:
                  size_t* pluginVersionLen,
                  char* apiVersion,
                  size_t* apiVersionLen),
+                (override));
+    MOCK_METHOD(hipdnnStatus_t, getCacheBackendCountExt, (size_t * numBackends), (override));
+    MOCK_METHOD(hipdnnStatus_t,
+                getCacheBackendInfoExt,
+                (size_t backendIndex,
+                 char* schemes,
+                 size_t* schemesLen,
+                 char* pluginName,
+                 size_t* pluginNameLen,
+                 char* pluginVersion,
+                 size_t* pluginVersionLen,
+                 char* apiVersion,
+                 size_t* apiVersionLen,
+                 int* isBuiltIn),
+                (override));
+    MOCK_METHOD(hipdnnStatus_t,
+                setCacheConfigExt,
+                (const hipdnnCacheConfig_ext_t* config),
+                (override));
+    MOCK_METHOD(hipdnnStatus_t,
+                getCacheConfigExt,
+                (hipdnnCacheConfig_ext_t * config,
+                 char* activeScheme,
+                 size_t* activeSchemeLen,
+                 char* effectiveStoreUrl,
+                 size_t* effectiveStoreUrlLen,
+                 int* overriddenByEnv),
                 (override));
     MOCK_METHOD(hipdnnStatus_t,
                 setUserLogCallbackExt,

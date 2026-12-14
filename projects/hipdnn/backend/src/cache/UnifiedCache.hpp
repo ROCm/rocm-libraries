@@ -92,6 +92,8 @@ struct CacheInfo
     bool persistenceDisabled = false;
     std::filesystem::path configuredRoot;
     std::optional<std::filesystem::path> l1Root;
+    std::string storeUrl;
+    bool storeOpened = false;
     bool relocated = false;
     bool codeAllowed = true;
     std::string placementSummary;
