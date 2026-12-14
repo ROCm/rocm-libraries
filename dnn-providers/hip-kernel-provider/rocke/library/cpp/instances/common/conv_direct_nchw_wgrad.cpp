@@ -505,7 +505,8 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
     int THREADS = d.threads;
     int MT_W = d.mt_w, CT_W = d.ct_w, TPW = d.taps_per_wave;
     /* Validated: both fit the LDS, so they fit an int. */
-    int LDS_H = d.lds_h, LDS_W = static_cast<int>(d.lds_w_stride), CS = static_cast<int>(d.c_stride);
+    int LDS_H = d.lds_h, LDS_W = static_cast<int>(d.lds_w_stride),
+        CS = static_cast<int>(d.c_stride);
     int DYS = d.dy_stride;
     int HALO_L = d.halo_l, HALO_R = d.halo_r;
     int KSTEPS = d.k_steps;

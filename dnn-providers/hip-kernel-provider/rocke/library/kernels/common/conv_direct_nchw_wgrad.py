@@ -395,7 +395,10 @@ class DirectNchwWgradSpec:
             raise ValueError(f"mfma_order {self.mfma_order!r} must be 'row' or 'ks'")
         eb = 2
         # Masked loads add a per-channel soffset to the OOB base.
-        if max_operand_bytes(p, eb) + eb * self.stage_group * p.H * p.W + 64 > _OOB_BASE:
+        if (
+            max_operand_bytes(p, eb) + eb * self.stage_group * p.H * p.W + 64
+            > _OOB_BASE
+        ):
             raise ValueError("tensors must fit below the masked-access offset")
 
 
