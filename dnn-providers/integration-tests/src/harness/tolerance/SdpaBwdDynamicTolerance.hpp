@@ -62,6 +62,48 @@ struct SdpaBwdConstants
     SdpaBwdTypeConstants floatType;
 };
 
+/// Constants that replace the library's for one output type. An empty field keeps the library
+/// number.
+struct SdpaBwdTypeOverride
+{
+    std::optional<double> lambdaDq;
+    std::optional<double> lambdaDk;
+    std::optional<double> lambdaDv;
+    std::optional<double> lambdaDbias;
+    std::optional<double> floorAtol;
+};
+
+/// `constants` with the fields of `typeOverride` set in the entry of outputType. A type without a
+/// rule keeps every constant.
+inline SdpaBwdConstants
+    applySdpaBwdOverride(SdpaBwdConstants constants,
+                         hipdnn_flatbuffers_sdk::data_objects::DataType outputType,
+                         const SdpaBwdTypeOverride& typeOverride)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::DataType;
+    SdpaBwdTypeConstants* target = nullptr;
+    switch(outputType)
+    {
+    case DataType::BFLOAT16:
+        target = &constants.bfloat16;
+        break;
+    case DataType::HALF:
+        target = &constants.half;
+        break;
+    case DataType::FLOAT:
+        target = &constants.floatType;
+        break;
+    default:
+        return constants;
+    }
+    target->lambdaDq = typeOverride.lambdaDq.value_or(target->lambdaDq);
+    target->lambdaDk = typeOverride.lambdaDk.value_or(target->lambdaDk);
+    target->lambdaDv = typeOverride.lambdaDv.value_or(target->lambdaDv);
+    target->lambdaDbias = typeOverride.lambdaDbias.value_or(target->lambdaDbias);
+    target->floorAtol = typeOverride.floorAtol.value_or(target->floorAtol);
+    return constants;
+}
+
 /// The constants every SDPA backward output is graded with. An empty result keeps the flat
 /// default tolerance for every SDPA backward output.
 inline const std::optional<SdpaBwdConstants>& librarySdpaBwdConstants()
@@ -183,13 +225,15 @@ using MaxAbsLookup = std::function<std::optional<double>(int64_t uid)>;
 
 /// The band of one graded output tensor, or empty when the flat default grades it. outputUid is
 /// empty when two outputs share a label; hasLiveRows is true when the output has live rows. The
-/// lookup is asked for the graded uid only, after every other test passed.
+/// lookup is asked for the graded uid only, after every other test passed. typeOverride holds the
+/// constants that replace the library's for the output's own type.
 inline std::optional<SdpaBwdBand>
     sdpaBwdDynamicBand(const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper& wrapper,
                        std::optional<int64_t> outputUid,
                        bool hasLiveRows,
                        const MaxAbsLookup& maxAbsOf,
-                       const std::optional<SdpaBwdConstants>& constants)
+                       const std::optional<SdpaBwdConstants>& constants,
+                       const SdpaBwdTypeOverride& typeOverride)
 {
     if(!constants.has_value() || !outputUid.has_value() || hasLiveRows)
     {
@@ -211,7 +255,9 @@ inline std::optional<SdpaBwdBand>
     {
         return std::nullopt;
     }
-    return sdpaBwdOutputBand(*gradient, tensor->second->data_type(), *maxAbs, *constants);
+    const auto outputType = tensor->second->data_type();
+    return sdpaBwdOutputBand(
+        *gradient, outputType, *maxAbs, applySdpaBwdOverride(*constants, outputType, typeOverride));
 }
 
 namespace detail

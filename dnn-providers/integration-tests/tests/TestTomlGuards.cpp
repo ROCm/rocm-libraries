@@ -382,4 +382,65 @@ TEST(TestTomlGuards, GradingForTensorFp8OutputTakesTheToleranceOverrideInOrder)
     EXPECT_FALSE(allCloseToEight(12.0f));
 }
 
+// The output's own type selects the [sdpa_bwd_tolerance] section: each of bf16, fp16 and fp32
+// holds other numbers, and each type reads its own.
+TEST(TestTomlGuards, SdpaBwdOverrideIsSelectedByTheTypeOfTheOutput)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::DataType;
+    using hipdnn_integration_tests::findTomlSdpaBwdOverride;
+
+    const auto dir = hipdnn_test_sdk::utilities::claimScratchDirectory("toml_guards");
+    const auto path = dir.path() / "settings.toml";
+    {
+        std::ofstream ofs(path);
+        ofs << R"(
+[meta]
+version = 1
+
+[sdpa_bwd_tolerance.bf16]
+lambda_dq = 1.0
+floor = 1e-3
+
+[sdpa_bwd_tolerance.fp16]
+lambda_dq = 2.0
+floor = 1e-4
+
+[sdpa_bwd_tolerance.fp32]
+lambda_dq = 3.0
+floor = 1e-5
+lambda_dk = 4.0
+
+[sdpa_bwd_tolerance.fp32.gfx942]
+lambda_dq = 5.0
+)";
+    }
+    const TestSettings settings(path);
+
+    const auto bf16 = findTomlSdpaBwdOverride(&settings, DataType::BFLOAT16, "gfx950");
+    EXPECT_EQ(bf16.lambdaDq, 1.0);
+    EXPECT_EQ(bf16.floorAtol, 1e-3);
+    EXPECT_FALSE(bf16.lambdaDk.has_value());
+
+    const auto fp16 = findTomlSdpaBwdOverride(&settings, DataType::HALF, "gfx950");
+    EXPECT_EQ(fp16.lambdaDq, 2.0);
+    EXPECT_EQ(fp16.floorAtol, 1e-4);
+
+    const auto fp32 = findTomlSdpaBwdOverride(&settings, DataType::FLOAT, "gfx950");
+    EXPECT_EQ(fp32.lambdaDq, 3.0);
+    EXPECT_EQ(fp32.floorAtol, 1e-5);
+    EXPECT_EQ(fp32.lambdaDk, 4.0);
+
+    // The device name reaches the settings lookup.
+    EXPECT_EQ(findTomlSdpaBwdOverride(&settings, DataType::FLOAT, "gfx942").lambdaDq, 5.0);
+
+    const auto other = findTomlSdpaBwdOverride(&settings, DataType::DOUBLE, "gfx950");
+    EXPECT_FALSE(other.lambdaDq.has_value());
+    EXPECT_FALSE(other.lambdaDk.has_value());
+    EXPECT_FALSE(other.lambdaDv.has_value());
+    EXPECT_FALSE(other.lambdaDbias.has_value());
+    EXPECT_FALSE(other.floorAtol.has_value());
+
+    EXPECT_FALSE(findTomlSdpaBwdOverride(nullptr, DataType::HALF, "gfx950").lambdaDq.has_value());
+}
+
 // NOLINTEND(readability-identifier-naming)

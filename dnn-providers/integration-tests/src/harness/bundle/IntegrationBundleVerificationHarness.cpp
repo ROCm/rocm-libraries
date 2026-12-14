@@ -1641,7 +1641,12 @@ VerificationOutcome
             };
             const auto& constants = tolerance::librarySdpaBwdConstants();
             const auto sdpaBand = tolerance::sdpaBwdDynamicBand(
-                wrapper, sdpaOutputUid, hasLiveRows, maxAbsOf, constants);
+                wrapper,
+                sdpaOutputUid,
+                hasLiveRows,
+                maxAbsOf,
+                constants,
+                findTomlSdpaBwdOverride(_deps.policy.testSettings, dataType, _deps.policy.arch));
             if(sdpaBand.has_value())
             {
                 return gradingForTensor(currentTestName(),

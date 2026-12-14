@@ -929,7 +929,12 @@ CaseOutcome CaseExecutor::run(const Case& c,
                     = sdpaOutputUid.has_value() && liveRows.count(*sdpaOutputUid) != 0;
                 const auto& constants = tolerance::librarySdpaBwdConstants();
                 const auto band = tolerance::sdpaBwdDynamicBand(
-                    wrapper, sdpaOutputUid, hasLiveRows, readMaxAbs, constants);
+                    wrapper,
+                    sdpaOutputUid,
+                    hasLiveRows,
+                    readMaxAbs,
+                    constants,
+                    findTomlSdpaBwdOverride(settings, dataType, s.arch));
                 if(band.has_value())
                 {
                     return gradingForTensor(name,

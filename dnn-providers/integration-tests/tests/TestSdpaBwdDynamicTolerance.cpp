@@ -164,7 +164,7 @@ TEST(TestSdpaBwdDynamicTolerance, UnusableMaximumGivesNoBand)
     const fb::GraphWrapper wrapper(builder.GetBufferPointer(), builder.GetSize());
     const tol::MaxAbsLookup noValue = [](int64_t) { return std::optional<double>(); };
     EXPECT_FALSE(tol::sdpaBwdDynamicBand(
-                     wrapper, DQ_UID, false, noValue, std::optional(syntheticConstants()))
+                     wrapper, DQ_UID, false, noValue, std::optional(syntheticConstants()), {})
                      .has_value());
 }
 
@@ -248,11 +248,11 @@ TEST(TestSdpaBwdDynamicTolerance, MaximumIsReadFromTheGradedTensor)
     RecordingLookup recorder;
     recorder.answers = {{DQ_UID, 1.0}, {DK_UID, 8.0}};
 
-    const auto dq = tol::sdpaBwdDynamicBand(wrapper, DQ_UID, false, recorder.lookup(), table);
+    const auto dq = tol::sdpaBwdDynamicBand(wrapper, DQ_UID, false, recorder.lookup(), table, {});
     ASSERT_TRUE(dq.has_value());
     EXPECT_EQ(recorder.asked, std::vector<int64_t>({DQ_UID}));
 
-    const auto dk = tol::sdpaBwdDynamicBand(wrapper, DK_UID, false, recorder.lookup(), table);
+    const auto dk = tol::sdpaBwdDynamicBand(wrapper, DK_UID, false, recorder.lookup(), table, {});
     ASSERT_TRUE(dk.has_value());
     EXPECT_EQ(recorder.asked, std::vector<int64_t>({DQ_UID, DK_UID}));
 
@@ -273,7 +273,7 @@ TEST(TestSdpaBwdDynamicTolerance, EachOutputUsesItsOwnTypeInAMixedGraph)
     const auto withMaximum = [&](int64_t uid, double maxAbs) {
         const tol::MaxAbsLookup lookup
             = [maxAbs](int64_t) { return std::optional<double>(maxAbs); };
-        return tol::sdpaBwdDynamicBand(wrapper, uid, false, lookup, table);
+        return tol::sdpaBwdDynamicBand(wrapper, uid, false, lookup, table, {});
     };
 
     const auto dq = withMaximum(DQ_UID, 1.0);
@@ -347,8 +347,9 @@ TEST(TestSdpaBwdDynamicTolerance, MissingTableGivesNoBand)
     RecordingLookup recorder;
     recorder.answers = {{DQ_UID, 1.0}};
 
-    EXPECT_FALSE(tol::sdpaBwdDynamicBand(wrapper, DQ_UID, false, recorder.lookup(), std::nullopt)
-                     .has_value());
+    EXPECT_FALSE(
+        tol::sdpaBwdDynamicBand(wrapper, DQ_UID, false, recorder.lookup(), std::nullopt, {})
+            .has_value());
     EXPECT_TRUE(recorder.asked.empty());
 }
 
@@ -379,13 +380,13 @@ TEST(TestSdpaBwdDynamicTolerance, SharedLabelOrLiveRowsGiveNoBand)
     RecordingLookup recorder;
     recorder.answers = {{DQ_UID, 1.0}};
 
-    EXPECT_FALSE(tol::sdpaBwdDynamicBand(wrapper, std::nullopt, false, recorder.lookup(), table)
+    EXPECT_FALSE(tol::sdpaBwdDynamicBand(wrapper, std::nullopt, false, recorder.lookup(), table, {})
                      .has_value());
     EXPECT_FALSE(
-        tol::sdpaBwdDynamicBand(wrapper, DQ_UID, true, recorder.lookup(), table).has_value());
+        tol::sdpaBwdDynamicBand(wrapper, DQ_UID, true, recorder.lookup(), table, {}).has_value());
     EXPECT_TRUE(recorder.asked.empty());
 
-    const auto band = tol::sdpaBwdDynamicBand(wrapper, DQ_UID, false, recorder.lookup(), table);
+    const auto band = tol::sdpaBwdDynamicBand(wrapper, DQ_UID, false, recorder.lookup(), table, {});
     ASSERT_TRUE(band.has_value());
     EXPECT_EQ(recorder.asked, std::vector<int64_t>({DQ_UID}));
 }
@@ -512,4 +513,103 @@ TEST(TestSdpaBwdDynamicToleranceHostMaxAbs, RaggedTensorGivesNoValue)
     ragged.fillTensorWithValue(1.0f);
 
     EXPECT_FALSE(tol::referenceMaxAbs(ragged, DataType::FLOAT, ValidationSite::HOST).has_value());
+}
+
+// A field the override sets replaces the number of the output's own type. A field it does not set
+// keeps that number, and the other types keep theirs.
+TEST(TestSdpaBwdDynamicTolerance, OverrideReplacesOnlyTheFieldsItSets)
+{
+    tol::SdpaBwdTypeOverride only;
+    only.lambdaDk = 0.25;
+    const auto applied = tol::applySdpaBwdOverride(syntheticConstants(), DataType::HALF, only);
+
+    EXPECT_EQ(applied.half.lambdaDq, 5.0);
+    EXPECT_EQ(applied.half.lambdaDk, 0.25);
+    EXPECT_EQ(applied.half.lambdaDv, 7.0);
+    EXPECT_EQ(applied.half.lambdaDbias, 8.0);
+    EXPECT_EQ(applied.half.floorAtol, pow2(-17));
+    EXPECT_EQ(applied.bfloat16.lambdaDk, 2.0);
+    EXPECT_EQ(applied.floatType.lambdaDk, 10.0);
+}
+
+// A lambda of 0 is a set value, not an unset one.
+TEST(TestSdpaBwdDynamicTolerance, OverrideOfZeroIsASetValue)
+{
+    tol::SdpaBwdTypeOverride zero;
+    zero.lambdaDk = 0.0;
+    const auto applied = tol::applySdpaBwdOverride(syntheticConstants(), DataType::HALF, zero);
+
+    EXPECT_EQ(applied.half.lambdaDk, 0.0);
+    EXPECT_EQ(applied.half.lambdaDq, 5.0);
+}
+
+// The output's own type picks the constants that the override replaces. A type without a rule
+// keeps every constant.
+TEST(TestSdpaBwdDynamicTolerance, OverrideReachesTheConstantsOfTheOutputType)
+{
+    tol::SdpaBwdTypeOverride only;
+    only.lambdaDk = 0.25;
+
+    const auto bf16 = tol::applySdpaBwdOverride(syntheticConstants(), DataType::BFLOAT16, only);
+    EXPECT_EQ(bf16.bfloat16.lambdaDk, 0.25);
+    EXPECT_EQ(bf16.half.lambdaDk, 6.0);
+    EXPECT_EQ(bf16.floatType.lambdaDk, 10.0);
+
+    const auto fp32 = tol::applySdpaBwdOverride(syntheticConstants(), DataType::FLOAT, only);
+    EXPECT_EQ(fp32.floatType.lambdaDk, 0.25);
+    EXPECT_EQ(fp32.bfloat16.lambdaDk, 2.0);
+    EXPECT_EQ(fp32.half.lambdaDk, 6.0);
+
+    const auto other = tol::applySdpaBwdOverride(syntheticConstants(), DataType::DOUBLE, only);
+    EXPECT_EQ(other.bfloat16.lambdaDk, 2.0);
+    EXPECT_EQ(other.half.lambdaDk, 6.0);
+    EXPECT_EQ(other.floatType.lambdaDk, 10.0);
+}
+
+// The band of an output is computed from the overridden constants: the lambda term and the floor.
+TEST(TestSdpaBwdDynamicTolerance, OverrideChangesTheBandOfThatOutput)
+{
+    RawBwdSpec spec;
+    spec.io = DataType::FLOAT;
+    auto builder = makeRawSdpaBwdGraph(spec);
+    const fb::GraphWrapper wrapper(builder.GetBufferPointer(), builder.GetSize());
+    const std::optional<tol::SdpaBwdConstants> table = syntheticConstants();
+
+    tol::SdpaBwdTypeOverride custom;
+    custom.lambdaDq = 100.0;
+    custom.floorAtol = pow2(-20);
+    const auto bandAt = [&](double maxAbs) {
+        const tol::MaxAbsLookup lookup
+            = [maxAbs](int64_t) { return std::optional<double>(maxAbs); };
+        return tol::sdpaBwdDynamicBand(wrapper, DQ_UID, false, lookup, table, custom);
+    };
+
+    const auto atOne = bandAt(1.0);
+    ASSERT_TRUE(atOne.has_value());
+    EXPECT_EQ(atOne->atol, std::ldexp(100.0, -23));
+    EXPECT_EQ(atOne->rtol, pow2(-22));
+
+    const auto atZero = bandAt(0.0);
+    ASSERT_TRUE(atZero.has_value());
+    EXPECT_EQ(atZero->atol, pow2(-20));
+}
+
+// An override changes constants only. It does not give a band when no table switches the rule on.
+TEST(TestSdpaBwdDynamicTolerance, OverrideDoesNotSwitchTheRuleOn)
+{
+    auto builder = makeRawSdpaBwdGraph(RawBwdSpec{});
+    const fb::GraphWrapper wrapper(builder.GetBufferPointer(), builder.GetSize());
+    RecordingLookup recorder;
+    recorder.answers = {{DQ_UID, 1.0}};
+
+    tol::SdpaBwdTypeOverride everything;
+    everything.lambdaDq = 1.0;
+    everything.lambdaDk = 1.0;
+    everything.lambdaDv = 1.0;
+    everything.lambdaDbias = 1.0;
+    everything.floorAtol = pow2(-20);
+    EXPECT_FALSE(
+        tol::sdpaBwdDynamicBand(wrapper, DQ_UID, false, recorder.lookup(), std::nullopt, everything)
+            .has_value());
+    EXPECT_TRUE(recorder.asked.empty());
 }

@@ -12,6 +12,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <hipdnn_test_sdk/utilities/ArchMatch.hpp>
@@ -39,6 +40,17 @@ struct ToleranceOverride
 {
     float atol;
     float rtol;
+};
+
+// The constants that [sdpa_bwd_tolerance] sets for one output type on one device. A field that
+// no table sets is empty.
+struct SdpaBwdToleranceOverride
+{
+    std::optional<double> lambdaDq;
+    std::optional<double> lambdaDk;
+    std::optional<double> lambdaDv;
+    std::optional<double> lambdaDbias;
+    std::optional<double> floorAtol;
 };
 
 // Which comparison an output tensor is graded by. Mirrors
@@ -169,11 +181,24 @@ struct ToleranceRule
 // tolerance of a float convolution-forward output (see ConvFwdDynamicTolerance.hpp); omitted,
 // the harness uses the SDK's default. It must be a finite positive number. Output types other
 // than "float" and keys other than 'summation_order' are load errors. A matching
-// [[tolerance_overrides]] entry still replaces the dynamic tolerance as a whole. Only the bundle
-// harness reads the table.
+// [[tolerance_overrides]] entry still replaces the dynamic tolerance as a whole. Both the
+// bundle harness and the model runner read the table.
+//
+// [sdpa_bwd_tolerance.<type>] replaces constants of the dynamic tolerance of an SDPA backward
+// output of that type (see SdpaBwdDynamicTolerance.hpp). <type> is bf16, fp16 or fp32. The
+// keys are lambda_dq, lambda_dk, lambda_dv, lambda_dbias and floor. Each key is optional; an
+// omitted key keeps the library number. A lambda is a finite number that is not negative, and
+// floor is a finite number above zero. [sdpa_bwd_tolerance.<type>.<arch>] sets the same keys
+// for a device whose architecture name contains <arch>. Of the sub-tables that match, the one
+// with the longest name wins for each key; of equal length, the later name in name order wins.
+// A sub-table name without ':' (for example gfx942) matches in both graders. The bundle harness
+// matches the full name of the device (gfx942:sramecc+:xnack-), and the model runner matches
+// the name up to the first ':' (gfx942). A matching [[tolerance_overrides]] entry still
+// replaces the dynamic tolerance as a whole.
 //
 // A top-level key other than meta, tolerance_overrides, validator_overrides, test_skips,
-// conv_fwd_tolerance, model_runner and defect_skips is a load error, so a misspelt section name cannot go unnoticed.
+// conv_fwd_tolerance, sdpa_bwd_tolerance, model_runner and defect_skips is a load error, so a
+// misspelt section name cannot go unnoticed.
 //
 // Filters use GTest-style globs (globMatch with * wildcards).
 // For tolerance_overrides, later entries take precedence over earlier
@@ -251,6 +276,11 @@ public:
         if(const auto convFwdTolerance = table["conv_fwd_tolerance"])
         {
             parseConvFwdTolerance(*convFwdTolerance.node());
+        }
+
+        if(const auto sdpaBwdTolerance = table["sdpa_bwd_tolerance"])
+        {
+            parseSdpaBwdTolerance(*sdpaBwdTolerance.node());
         }
 
         if(const auto modelRunner = table["model_runner"])
@@ -412,6 +442,52 @@ public:
         return outputType == "float" ? _floatSummationOrder : std::nullopt;
     }
 
+    // The constants of the SDPA backward dynamic tolerance that this engine's file sets for an
+    // output of `outputType` ("bf16", "fp16" or "fp32") on a device named `deviceArchRaw`. The
+    // keys of [sdpa_bwd_tolerance.<type>] apply first. Then the keys of each matching
+    // architecture table apply, the table with the longest name last. A key that no table sets
+    // is empty, which keeps the library number.
+    SdpaBwdToleranceOverride sdpaBwdToleranceOverride(std::string_view outputType,
+                                                      std::string_view deviceArchRaw) const
+    {
+        const auto section = _sdpaBwdTolerance.find(std::string(outputType));
+        if(section == _sdpaBwdTolerance.end())
+        {
+            return {};
+        }
+        std::vector<const std::pair<const std::string, SdpaBwdToleranceOverride>*> matching;
+        for(const auto& entry : section->second.archs)
+        {
+            if(hipdnn_test_sdk::utilities::archMatches(
+                   deviceArchRaw,
+                   entry.first,
+                   hipdnn_test_sdk::utilities::ArchMatchMode::SUBSTRING))
+            {
+                matching.push_back(&entry);
+            }
+        }
+        std::stable_sort(matching.begin(), matching.end(), [](const auto* a, const auto* b) {
+            return a->first.size() < b->first.size();
+        });
+
+        auto result = section->second.common;
+        const auto overlay = [](std::optional<double>& base, const std::optional<double>& top) {
+            if(top.has_value())
+            {
+                base = top;
+            }
+        };
+        for(const auto* entry : matching)
+        {
+            overlay(result.lambdaDq, entry->second.lambdaDq);
+            overlay(result.lambdaDk, entry->second.lambdaDk);
+            overlay(result.lambdaDv, entry->second.lambdaDv);
+            overlay(result.lambdaDbias, entry->second.lambdaDbias);
+            overlay(result.floorAtol, entry->second.floorAtol);
+        }
+        return result;
+    }
+
     size_t skipEntryCount() const
     {
         return _skips.size();
@@ -478,11 +554,12 @@ private:
     static void rejectUnknownTopLevelKeys(const toml::table& table,
                                           const std::filesystem::path& configPath)
     {
-        static constexpr std::array<std::string_view, 7> K_KNOWN = {"meta",
+        static constexpr std::array<std::string_view, 8> K_KNOWN = {"meta",
                                                                     "tolerance_overrides",
                                                                     "validator_overrides",
                                                                     "test_skips",
                                                                     "conv_fwd_tolerance",
+                                                                    "sdpa_bwd_tolerance",
                                                                     "model_runner",
                                                                     "defect_skips"};
         for(const auto& entry : table)
@@ -494,8 +571,8 @@ private:
                                          + "' in " + configPath.string()
                                          + " (expected meta, tolerance_overrides, "
                                            "validator_overrides, test_skips, "
-                                           "conv_fwd_tolerance, model_runner or "
-                                           "defect_skips)");
+                                           "conv_fwd_tolerance, sdpa_bwd_tolerance, "
+                                           "model_runner or defect_skips)");
             }
         }
     }
@@ -784,6 +861,105 @@ private:
         }
     }
 
+    // [sdpa_bwd_tolerance.<type>] sets constants of the SDPA backward dynamic tolerance for one
+    // output type, and [sdpa_bwd_tolerance.<type>.<arch>] sets them for the devices whose
+    // architecture name contains <arch>. Another type, another key and a value that is no
+    // number in range are load errors, so that a constant the harness does not read cannot sit
+    // in a file unnoticed.
+    void parseSdpaBwdTolerance(const toml::node& node)
+    {
+        static constexpr const char* K_SECTION = "TestSettings: [sdpa_bwd_tolerance]";
+
+        const auto* table = node.as_table();
+        if(table == nullptr)
+        {
+            throw std::runtime_error(std::string(K_SECTION) + " is not a table");
+        }
+        for(const auto& [typeName, typeNode] : *table)
+        {
+            const std::string type(typeName.str());
+            if(type != "bf16" && type != "fp16" && type != "fp32")
+            {
+                throw std::runtime_error(std::string(K_SECTION) + " has unknown output type '"
+                                         + type + R"~(' (expected "bf16", "fp16" or "fp32"))~");
+            }
+            const std::string where = std::string(K_SECTION) + "." + type;
+            const auto* typeTable = typeNode.as_table();
+            if(typeTable == nullptr)
+            {
+                throw std::runtime_error(where + " is not a table");
+            }
+            SdpaBwdTypeSection section;
+            section.common = parseSdpaBwdKeys(*typeTable, where, &section.archs);
+            _sdpaBwdTolerance[type] = std::move(section);
+        }
+    }
+
+    // The keys of one [sdpa_bwd_tolerance.<type>] table or of one of its architecture tables.
+    // `archs` receives the architecture tables; it is null inside an architecture table, which
+    // holds keys only.
+    static SdpaBwdToleranceOverride
+        parseSdpaBwdKeys(const toml::table& table,
+                         const std::string& where,
+                         std::map<std::string, SdpaBwdToleranceOverride>* archs)
+    {
+        SdpaBwdToleranceOverride parsed;
+        for(const auto& [key, value] : table)
+        {
+            const std::string name(key.str());
+            std::optional<double>* field = nullptr;
+            if(name == "lambda_dq")
+            {
+                field = &parsed.lambdaDq;
+            }
+            else if(name == "lambda_dk")
+            {
+                field = &parsed.lambdaDk;
+            }
+            else if(name == "lambda_dv")
+            {
+                field = &parsed.lambdaDv;
+            }
+            else if(name == "lambda_dbias")
+            {
+                field = &parsed.lambdaDbias;
+            }
+            else if(name == "floor")
+            {
+                field = &parsed.floorAtol;
+            }
+
+            if(field == nullptr)
+            {
+                if(archs != nullptr && value.is_table())
+                {
+                    (*archs)[name]
+                        = parseSdpaBwdKeys(*value.as_table(), where + "." + name, nullptr);
+                    continue;
+                }
+                throw std::runtime_error(where + " has unknown key '" + name
+                                         + "' (expected 'lambda_dq', 'lambda_dk', 'lambda_dv', "
+                                           "'lambda_dbias' or 'floor')");
+            }
+
+            const auto number = value.value<double>();
+            if(!number.has_value())
+            {
+                throw std::runtime_error(where + " '" + name + "' must be a number");
+            }
+            const bool isFloor = name == "floor";
+            const bool inRange
+                = std::isfinite(*number) && (isFloor ? *number > 0.0 : *number >= 0.0);
+            if(!inRange)
+            {
+                throw std::runtime_error(where + " '" + name + "' must be finite and "
+                                         + (isFloor ? "positive" : "not negative"));
+            }
+            *field = number;
+        }
+        return parsed;
+    }
+
     static SkipEntry parseTestSkip(const toml::node& node)
     {
         static constexpr const char* K_SECTION = "TestSettings: [[test_skips]]";
@@ -959,10 +1135,17 @@ private:
         return parsed;
     }
 
+    struct SdpaBwdTypeSection
+    {
+        SdpaBwdToleranceOverride common;
+        std::map<std::string, SdpaBwdToleranceOverride> archs;
+    };
+
     std::vector<ToleranceRule> _overrides;
     std::vector<ValidatorEntry> _validatorOverrides;
     std::vector<SkipEntry> _skips;
     std::optional<double> _floatSummationOrder;
+    std::map<std::string, SdpaBwdTypeSection> _sdpaBwdTolerance;
     std::map<std::string, std::string> _modelRunnerBases;
     std::vector<DefectSkip> _defectSkips;
 };
