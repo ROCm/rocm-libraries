@@ -26,6 +26,7 @@ import copy
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -461,6 +462,24 @@ def test_the_codegen_fingerprint_ignores_the_split_across_kdps(stub_compile):
     )
 
 
+def test_a_shared_kernel_source_is_built_once(stub_compile, monkeypatch):
+    stubbed = codegen_fingerprint.compile_inputs
+    built = []
+
+    def counting(source, arch, flavor):
+        built.append(source["spec"]["tile_size"])
+        return stubbed(source, arch, flavor)
+
+    monkeypatch.setattr(codegen_fingerprint, "compile_inputs", counting)
+    rows = codegen_fingerprint.launch_identities(
+        [_kdp(_two_launches(16, 16), _kernel("other", spec_tile=16))],
+        "gfx942",
+        "llvm24",
+    )
+    assert built == [16]
+    assert len(rows) == 3 and len({identity for *_, identity in rows}) == 1
+
+
 def test_llvm_major_reads_the_flavor():
     assert codegen_fingerprint.llvm_major("llvm24") == 24
     with pytest.raises(ValueError, match="LLVM flavor"):
@@ -494,6 +513,14 @@ def test_the_codegen_fingerprint_builds_through_the_packer(monkeypatch):
 # ---------------------------------------------------------------------------
 # the shipped rankers: trained on the shipped catalog, bound as configured
 # ---------------------------------------------------------------------------
+
+
+_CODEGEN_MOVED = (
+    "their generated code changed under unchanged specs, so the model ranks kernels it "
+    "never timed. Retrain (hipdnn-uhd skill) and record the new fingerprint "
+    "(tools/codegen_fingerprint.py), re-record it if the code objects are unchanged "
+    '(README, "Trained rankers and catalog changes"), or remove the binding.'
+)
 
 
 def _binds_a_ranker(path: Path) -> bool:
@@ -569,11 +596,9 @@ class TestShippedRankers:
                 )
                 assert shipped == trained["sha256"], (
                     f"{config.engine.name}'s {arch} ranker(s) {bound[arch]} were trained on "
-                    f"kernels whose {trained['llvm_flavor']} IR fingerprint is "
-                    f"{trained['sha256']}, but {kdp.name}'s kernels now lower to {shipped}: "
-                    f"their generated code changed under unchanged specs, so the model ranks "
-                    f"kernels it never timed. Retrain (hipdnn-uhd skill) and record the new "
-                    f"fingerprint (tools/codegen_fingerprint.py), or remove the binding."
+                    f"kernels whose {trained['llvm_flavor']} codegen fingerprint is "
+                    f"{trained['sha256']}, but {kdp.name}'s kernels now give {shipped}: "
+                    f"{_CODEGEN_MOVED}"
                 )
 
     def test_the_shipped_ued_binds_the_configured_ids(self, config, bundle):
@@ -622,6 +647,34 @@ def _bound_slots(config):
     return [s for s in config.slots if s.heuristics.get("sort_kernel_catalog")]
 
 
+def _slot_kdps(config, bundle: Path, slot, arch: str) -> list:
+    """The shipped KDPs of ``slot`` on ``arch``: its packs built for every arch or for
+    ``arch``."""
+    return [
+        bundle / "artifacts" / f"{config.kdp_stem(p)}.kdp.json"
+        for p in config.packs
+        if p.slot == slot.name and (not p.arch or arch in p.arch)
+    ]
+
+
+def test_a_slots_kdps_are_its_packs_for_the_arch():
+    def pack(name, slot, arch):
+        return SimpleNamespace(name=name, slot=slot, arch=arch)
+
+    config = SimpleNamespace(
+        packs=[
+            pack("main_gfx942", "main", ["gfx942"]),
+            pack("main_gfx950", "main", ["gfx950"]),
+            pack("main_any", "main", []),
+            pack("prep_gfx942", "prep", ["gfx942"]),
+        ],
+        kdp_stem=lambda p: p.name,
+    )
+    slot = SimpleNamespace(name="main")
+    kdps = _slot_kdps(config, Path("b"), slot, "gfx942")
+    assert [k.name for k in kdps] == ["main_gfx942.kdp.json", "main_any.kdp.json"]
+
+
 @pytest.mark.parametrize("selection_path", _SLOT_SELECTIONS, ids=lambda p: p.name)
 class TestShippedSlotRankers:
     @pytest.fixture
@@ -646,15 +699,7 @@ class TestShippedSlotRankers:
     def test_trained_on_the_shipped_slot_catalog(self, config, bundle):
         for slot in _bound_slots(config):
             for arch, trained in slot.trained_catalog_sha256.items():
-                packs = [
-                    p
-                    for p in config.packs
-                    if p.slot == slot.name and (not p.arch or arch in p.arch)
-                ]
-                kdps = [
-                    bundle / "artifacts" / f"{config.kdp_stem(p)}.kdp.json"
-                    for p in packs
-                ]
+                kdps = _slot_kdps(config, bundle, slot, arch)
                 absent = [k for k in kdps if not k.is_file()]
                 if absent:
                     pytest.skip(
@@ -667,6 +712,36 @@ class TestShippedSlotRankers:
                     f"catalog {trained}, but its KDPs {[k.name for k in kdps]} are now "
                     f"{shipped}: retrain on the new catalog (hipdnn-uhd skill) and record "
                     f"the new fingerprint, or remove the binding."
+                )
+
+    @pytest.mark.allow_skip(
+        reason="lowering the shipped kernels needs rocKE importable (numpy) and the "
+        "slot's KDPs pulled (dvc pull)"
+    )
+    def test_trained_on_the_shipped_slot_codegen(self, config, bundle):
+        recorded = [s for s in _bound_slots(config) if s.trained_codegen]
+        if not recorded:
+            pytest.skip(f"{config.engine.name} records no slot trained_codegen")
+        pytest.importorskip("numpy", reason="rocKE lowering needs numpy")
+        for slot in recorded:
+            for arch, trained in slot.trained_codegen.items():
+                kdps = _slot_kdps(config, bundle, slot, arch)
+                absent = [k for k in kdps if not k.is_file()]
+                if absent:
+                    pytest.skip(
+                        f"shipped KDP not in this checkout (dvc pull): {absent}"
+                    )
+                shipped = codegen_fingerprint.codegen_fingerprints(
+                    [json.loads(k.read_text()) for k in kdps],
+                    arch,
+                    trained["llvm_flavor"],
+                )
+                assert shipped == trained["sha256"], (
+                    f"{config.engine.name} slot {slot.name!r} {arch} ranker(s) "
+                    f"{slot.heuristics['sort_kernel_catalog'][arch]} were trained on "
+                    f"kernels whose {trained['llvm_flavor']} codegen fingerprint is "
+                    f"{trained['sha256']}, but its KDPs {[k.name for k in kdps]} now give "
+                    f"{shipped}: {_CODEGEN_MOVED}"
                 )
 
     def test_the_shipped_ued_binds_the_configured_slot_ids(self, config, bundle):

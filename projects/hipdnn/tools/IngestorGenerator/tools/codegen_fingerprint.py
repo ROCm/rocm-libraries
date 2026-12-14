@@ -127,17 +127,16 @@ def launch_identities(
     _import_paths()
     from hkp_pack.sources import kernel_sources
 
+    # The launches of one module share its kernel_source, so each is built once.
+    identities: dict[str, str] = {}
     rows = []
     for kdp in kdps:
         for descriptor in kdp["kernelDescriptors"]:
             for launch, source in kernel_sources(descriptor).items():
-                rows.append(
-                    (
-                        descriptor["name"],
-                        launch or "",
-                        launch_identity(source, arch, llvm_flavor),
-                    )
-                )
+                key = json.dumps(source, sort_keys=True)
+                if key not in identities:
+                    identities[key] = launch_identity(source, arch, llvm_flavor)
+                rows.append((descriptor["name"], launch or "", identities[key]))
     return sorted(rows)
 
 
