@@ -94,7 +94,7 @@ from .Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
 from .Common.GlobalParameters import globalParameters
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar, scaleAlphaVectorMode
 from .Common.Capabilities import archCapOverrides
-from .Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxsbRotateMidGroup, mxsbRotateSplit, splatFirst
+from .Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxsaRotateMidGroup, mxsaRotateSplit, mxsbRotateMidGroup, mxsbRotateSplit, splatFirst
 from .Common.ValidParameters import resolveSwInstructionPrefetch, \
   parseStinkyTofuRegisterAllocation, SW_INSTRUCTION_PREFETCH_AUTO, \
   SW_INSTRUCTION_PREFETCH_ENTRY_WINDOW_BYTES
@@ -10642,6 +10642,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         assert self.states.mxsb.numVgprLocalReadAddr == 1, \
           "LDSSegmentBRotate: split MXSB needs local-read offsets below 64K"
         self.states.mxsb.numVgprLocalReadAddr = 3 if mxsbRotateMidGroup(kernel) else 2
+      if mxsaRotateSplit(kernel):
+        assert self.states.mxsa.numVgprLocalReadAddr == 1, \
+          "LDSSegmentARotate: split MXSA needs local-read offsets below 64K"
+        self.states.mxsa.numVgprLocalReadAddr = 3
 
       # do not allocate local read address register if DirectToVgpr is enabled
       if kernel["DirectToVgprA"]:
@@ -11923,6 +11927,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         self.defineSgpr("ARotateLRDelta", 1)
         if segARotateMidGroup(kernel):
           self.defineSgpr("ARotateMidDelta", 1)
+        if mxsaRotateSplit(kernel):
+          self.defineSgpr("MXSARotateLRDelta", 1)
+          self.defineSgpr("MXSARotateMidDelta", 1)
     if (kernel.get("LDSSegInterleaveOffsets") or {}).get("pairedBuffers"):
       # One mask per name tdmPairedSwapMask gives: a mask per live descriptor SET.
       _owners = list(tdmPairedSwapOwners(kernel) or ["A"])

@@ -108,7 +108,7 @@ def mxsRotated(kernel: Mapping, tc: str) -> bool:
 def mxsbRotateMidGroup(kernel: Mapping) -> int:
     if not (kernel.get("LDSSegmentBRotate") and kernel["ProblemType"].get("MXBlockB")):
         return 0
-    if list(kernel["MIWaveGroup"]) != [2, 2]:
+    if list(kernel["MIWaveGroup"]) not in ([2, 2], [1, 4]):
         return 0
     vw, wt = kernel["VectorWidthB"], kernel["MIWaveTile"][1]
     if vw <= 0 or wt % vw != 0:
@@ -117,12 +117,38 @@ def mxsbRotateMidGroup(kernel: Mapping) -> int:
     return nV // 2 if nV % 2 == 1 and nV >= 3 else 0
 
 
+def mxsaRotateMidGroup(kernel: Mapping) -> int:
+    if not (kernel.get("LDSSegmentARotate") and kernel["ProblemType"].get("MXBlockA")):
+        return 0
+    if list(kernel["MIWaveGroup"]) != [1, 4]:
+        return 0
+    vw, wt = kernel["VectorWidthA"], kernel["MIWaveTile"][0]
+    if vw <= 0 or wt % vw != 0:
+        return 0
+    nA = wt // vw
+    return nA // 2 if nA % 2 == 1 and nA >= 3 else 0
+
+
+def mxsaRotateSplit(kernel: Mapping) -> bool:
+    """LDSSegmentARotate on an MXSA tile with an odd vIdx count: one ds_load per vIdx and three
+    MXSA read addresses, mirroring mxsbRotateSplit."""
+    return mxsaRotateMidGroup(kernel) > 0
+
+
 def mxsbRotateSplit(kernel: Mapping) -> bool:
     """LDSSegmentBRotate on a non-TileSpan MXSB tile (full-wave tile, or an odd vIdx count):
     one ds_load per vIdx, and two MXSB read addresses that each SIMD pair orders by its
     rotation (three with an odd vIdx count, see mxsbRotateMidGroup)."""
     return (bool(kernel.get("LDSSegmentBRotate")) and bool(kernel["ProblemType"].get("MXBlockB"))
             and (kernel["MatrixInstN"] == kernel["WavefrontSize"] or mxsbRotateMidGroup(kernel) > 0))
+
+
+def mxsRotateSplit(kernel: Mapping, tc: str) -> bool:
+    return mxsaRotateSplit(kernel) if tc == "MXSA" else mxsbRotateSplit(kernel) if tc == "MXSB" else False
+
+
+def mxsRotateMidGroup(kernel: Mapping, tc: str) -> int:
+    return mxsaRotateMidGroup(kernel) if tc == "MXSA" else mxsbRotateMidGroup(kernel) if tc == "MXSB" else 0
 
 
 def mxTdmMSplitStride(mt: int, mxTile: int, numComp: int) -> int:

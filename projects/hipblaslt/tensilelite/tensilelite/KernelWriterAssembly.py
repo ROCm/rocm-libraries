@@ -75,7 +75,7 @@ from .ir import BranchInstruction, BufferLoadB128, BufferLoadB32, \
 from .Component import Component
 from .Components.TensorDataMover import TensorDataMoverLoad
 from .Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxIssueTpList, mxLdsKStride, mxTdmTile0, mxTdmTileM, \
-  mxLraFreeShift, mxSegmentSplit, mxsRotateGroups, mxsbRotateMidGroup, mxsbRotateSplit
+  mxLraFreeShift, mxSegmentSplit, mxsRotateGroups, mxsaRotateMidGroup, mxsaRotateSplit, mxsbRotateMidGroup, mxsbRotateSplit
 from .Components.LraTileAssignment import LraTilePropertiesMFMA, mx2dFreeOffset, waveIdDivisor
 from .Components.LocalRead import note_local_read
 from .Components.GL2Prefetch import GL2PrefetchLoad
@@ -8646,14 +8646,14 @@ class KernelWriterAssembly(KernelWriter):
         module.add(VAddU32(dst=vgpr("LocalReadAddrB+2"), src0=sgpr("BRotateMidDelta"), src1=vgpr("LocalReadAddrB+0"), \
                            comment="B-rotate: middle vIdx group"))
       return module
-    if tc == "MXSB" and mxsbRotateSplit(kernel):
-      midGroup = mxsbRotateMidGroup(kernel)
-      assert numLra == (3 if midGroup else 2), "LDSSegmentBRotate: split MXSB needs 2 local-read addresses, 3 with an odd vIdx count"
-      module.add(VAddU32(dst=vgpr("LocalReadAddrMXSB+1"), src0=sgpr("MXSBRotateLRDelta"), \
-                         src1=vgpr("LocalReadAddrMXSB+0"), comment="MXSB-rotate: other vIdx half"))
+    if (tc == "MXSB" and mxsbRotateSplit(kernel)) or (tc == "MXSA" and mxsaRotateSplit(kernel)):
+      midGroup = mxsbRotateMidGroup(kernel) if tc == "MXSB" else mxsaRotateMidGroup(kernel)
+      assert numLra == (3 if midGroup else 2), "LDSSegmentRotate: split %s needs 2 local-read addresses, 3 with an odd vIdx count" % tc
+      module.add(VAddU32(dst=vgpr("LocalReadAddr%s+1" % tc), src0=sgpr("%sRotateLRDelta" % tc), \
+                         src1=vgpr("LocalReadAddr%s+0" % tc), comment="%s-rotate: other vIdx half" % tc))
       if midGroup:
-        module.add(VAddU32(dst=vgpr("LocalReadAddrMXSB+2"), src0=sgpr("MXSBRotateMidDelta"), \
-                           src1=vgpr("LocalReadAddrMXSB+0"), comment="MXSB-rotate: middle vIdx group"))
+        module.add(VAddU32(dst=vgpr("LocalReadAddr%s+2" % tc), src0=sgpr("%sRotateMidDelta" % tc), \
+                           src1=vgpr("LocalReadAddr%s+0" % tc), comment="%s-rotate: middle vIdx group" % tc))
       return module
     windows = (kernel.get("LDSSegInterleaveOffsets") or {}).get("readAddressWindows" + tc)
     if windows is not None:
@@ -8825,26 +8825,27 @@ class KernelWriterAssembly(KernelWriter):
           module.add(SMulI32(dst=pairSgpr, src0=pairSgpr, src1=compStride, comment="A-rotate: pair * S"))
           module.add(VAddU32(dst=vgpr("LocalReadAddrA+0"), src0=pairSgpr, src1=vgpr("LocalReadAddrA+0"), \
                              comment="A-rotate: pair 1 reads the other component first"))
-      if tc == "MXSB" and mxsbRotateSplit(kernel):
-        # Split MXSB: vIdx half h reads +h at the in-half immediate (localReadMX). The scales
-        # follow the rotated B halves: pair p needs +0 = root + p*H and +1 = +0 + H - p*2H.
-        halfStride = Component.LocalRead.find(self).getMxsbRotateHalfStride(kernel)
-        with self.allocTmpSgpr(1, tag="mxsbRotatePair") as tmpSgprInfo:
+      if (tc == "MXSB" and mxsbRotateSplit(kernel)) or (tc == "MXSA" and mxsaRotateSplit(kernel)):
+        # Split MXS: vIdx half h reads +h at the in-half immediate (localReadMX). The scales
+        # follow the rotated halves: pair p needs +0 = root + p*H and +1 = +0 + H - p*2H.
+        midGroupMXS = mxsbRotateMidGroup(kernel) if tc == "MXSB" else mxsaRotateMidGroup(kernel)
+        halfStride = Component.LocalRead.find(self).getMxsbRotateHalfStride(kernel, tc)
+        with self.allocTmpSgpr(1, tag="mxsRotatePair") as tmpSgprInfo:
           pairSgpr = sgpr(tmpSgprInfo.idx)
-          module.add(VReadfirstlaneB32(dst=pairSgpr, src=vgpr("Serial"), comment="MXSB-rotate: tId"))
+          module.add(VReadfirstlaneB32(dst=pairSgpr, src=vgpr("Serial"), comment="%s-rotate: tId" % tc))
           module.add(SLShiftRightB32(dst=pairSgpr, shiftHex=log2(kernel["WavefrontSize"]), src=pairSgpr, \
-                                     comment="MXSB-rotate: wave id"))
-          module.add(SAndB32(dst=pairSgpr, src0=pairSgpr, src1=1, comment="MXSB-rotate: pair = wave id & 1"))
-          module.add(SMulI32(dst=sgpr("MXSBRotateLRDelta"), src0=pairSgpr, src1=2 * halfStride, \
-                             comment="MXSB-rotate: pair * 2H"))
-          module.add(SSubU32(dst=sgpr("MXSBRotateLRDelta"), src0=halfStride, \
-                             src1=sgpr("MXSBRotateLRDelta"), comment="MXSB-rotate: H - pair*2H"))
-          module.add(SMulI32(dst=pairSgpr, src0=pairSgpr, src1=halfStride, comment="MXSB-rotate: pair * H"))
-          if mxsbRotateMidGroup(kernel):
-            module.add(SSubU32(dst=sgpr("MXSBRotateMidDelta"), src0=0, src1=pairSgpr, \
-                               comment="MXSB-rotate: middle group delta = -pair * H"))
-          module.add(VAddU32(dst=vgpr("LocalReadAddrMXSB+0"), src0=pairSgpr, src1=vgpr("LocalReadAddrMXSB+0"), \
-                             comment="MXSB-rotate: pair 1 reads the other vIdx half first"))
+                                     comment="%s-rotate: wave id" % tc))
+          module.add(SAndB32(dst=pairSgpr, src0=pairSgpr, src1=1, comment="%s-rotate: pair = wave id & 1" % tc))
+          module.add(SMulI32(dst=sgpr("%sRotateLRDelta" % tc), src0=pairSgpr, src1=2 * halfStride, \
+                             comment="%s-rotate: pair * 2H" % tc))
+          module.add(SSubU32(dst=sgpr("%sRotateLRDelta" % tc), src0=halfStride, \
+                             src1=sgpr("%sRotateLRDelta" % tc), comment="%s-rotate: H - pair*2H" % tc))
+          module.add(SMulI32(dst=pairSgpr, src0=pairSgpr, src1=halfStride, comment="%s-rotate: pair * H" % tc))
+          if midGroupMXS:
+            module.add(SSubU32(dst=sgpr("%sRotateMidDelta" % tc), src0=0, src1=pairSgpr, \
+                               comment="%s-rotate: middle group delta = -pair * H" % tc))
+          module.add(VAddU32(dst=vgpr("LocalReadAddr%s+0" % tc), src0=pairSgpr, src1=vgpr("LocalReadAddr%s+0" % tc), \
+                             comment="%s-rotate: pair 1 reads the other vIdx half first" % tc))
 
     if tP["isA"]:
       numVgpr = self.states.a.numVgprLocalReadAddr
@@ -19317,6 +19318,8 @@ class KernelWriterAssembly(KernelWriter):
       numLra = self.states.m.numVgprLocalReadAddr
     elif tP["isMXSB"] and mxsbRotateSplit(kernel):
       numLra = self.states.mxsb.numVgprLocalReadAddr
+    elif tP["isMXSA"] and mxsaRotateSplit(kernel):
+      numLra = self.states.mxsa.numVgprLocalReadAddr
 
     module.add(self._lraFanOut(kernel, tc, numLra))
 
