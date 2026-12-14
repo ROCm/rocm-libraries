@@ -510,15 +510,11 @@ TEST_P(BatchXCDRemap, DataTypeConfig)
     CHECK_RESULT(result);
 }
 
-// d128 fp16/bf16 runs qr_tdm_pingpong below 128 rows, and from 128 rows on where it is not
-// qr_tdm_sched's (gfx125_qr_tdm_pingpong_prefill_range in fmha_fwd.py): in batch mode below 640
-// rows with at least 2 (batch, head) pairs a CU, under a window of 256 keys or fewer, and whatever
-// qr_tdm_sched does not take (a bias, a sink). Each case sizes its grid to those 2 pairs on this
-// device: the batch in batch mode; in group mode the head count for a given number of sequences (2
-// by default). The unpadded instance serves any seqlen_k except with an elementwise bias; causal
-// masks take its causal kernel ("_mc_", without bias or sink; with or without LSE). ALiBi without a
-// mask makes every K tile raise the row maxima of the steep heads past the rebase threshold, so
-// those cases take the finite-to-finite rescale of o_acc and l on every trip, with and without LSE.
+// The grid on which d128 fp16/bf16 prefill runs qr_tdm_pingpong on this device
+// (gfx125_qr_tdm_pingpong_prefill_range in fmha_fwd.py): two (batch, head) pairs a CU, by the batch
+// in batch mode and by the head count for group_batch sequences in group mode. (The ALiBi cases
+// without a mask rescale o_acc and l on every trip: every K tile raises the steep heads' row maxima
+// past the rebase threshold.)
 std::pair<int, int> PingPongGrid(mode_enum mode, int nhead, int group_batch = 2)
 {
     int device = 0;

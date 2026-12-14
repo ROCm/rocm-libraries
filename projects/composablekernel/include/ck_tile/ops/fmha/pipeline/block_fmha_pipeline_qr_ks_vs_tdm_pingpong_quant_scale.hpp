@@ -378,7 +378,6 @@ struct QrTdmPingPongQuantScales
         }
     }
 
-    // gemm_0 on QK slice i_k0 of trip `trip`.
     template <typename Gemm, typename SAcc, typename QSlice, typename KSlice, typename IK0>
     CK_TILE_DEVICE void RunQkGemm(const Gemm& gemm,
                                   SAcc& s_acc,
@@ -511,7 +510,6 @@ struct QrTdmPingPongQuantScales
 
     // ---- end ------------------------------------------------------------------------------
 
-    // O's factor
     CK_TILE_DEVICE float GetOScale() const { return kBlock ? args_.o * v_block_ : args_.o; }
     // o_acc's unit (the v block descale it is held in), taken out of GetOScale()'s factor: the key
     // split merges the warps' o_acc, each in its own unit, in plain units.
@@ -584,7 +582,6 @@ struct QrTdmPingPongQuantScales
     {
         return __builtin_bit_cast(gchar_t*, const_cast<T*>(p));
     }
-    // an async dword copy
     template <typename T>
     CK_TILE_DEVICE static void CopyDword(const T* src, int32_t* dst)
     {

@@ -1974,12 +1974,8 @@ struct FmhaFwdKernel
     }
 
     // Uniform sequence lengths allow locality-oriented XCD partitioning. Causal tiles within one
-    // sequence still have different amounts of work. Group mode has per-batch lengths, so
-    // whole-batch XCD segments could leave the XCDs unbalanced; a kTakesGroupBatchKargs pipeline
-    // takes the partitioning when the caller vouches for about equal lengths (uniform_seqlens).
-    // There the round-robin would spread the m-tiles of a (batch, head) over the XCDs, and each
-    // XCD's L2 would fetch their K/V again. The caller decides, not the kernel, which does not
-    // read the lengths ahead of its tile index.
+    // sequence still have different amounts of work. Group mode takes the partitioning on a
+    // kTakesGroupBatchKargs pipeline when the caller sets uniform_seqlens (see fmha_fwd_args).
     CK_TILE_DEVICE static bool HasUniformSequenceLengths([[maybe_unused]] const Kargs& kargs)
     {
         if constexpr(kIsGroupMode && kTakesGroupBatchKargs)

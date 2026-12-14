@@ -200,8 +200,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPongBasePolicy : BlockFmhaPipelineQRKSVSTdm
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr auto MakeQRegTileDistribution()
     {
-        // gemm_0's A operand over the whole Q row (the gemm's slices of it), read M first,
-        // then K: the same data consume order as the gemm
+        // gemm_0's A operand over the whole Q row, in the gemm's consume order
         using BlockGemm = remove_cvref_t<
             decltype(GetQKBlockGemm<Problem, Problem::BlockFmhaShape::kSubQKHeaddim>())>;
         return make_static_tile_distribution(
@@ -297,7 +296,6 @@ struct BlockFmhaPipelineQRKSVSTdmPingPongBasePolicy : BlockFmhaPipelineQRKSVSTdm
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr auto MakeKRegTileDistribution()
     {
-        // gemm_0's B operand, read N first, then K: the same data consume order as the gemm
         using BlockGemm = remove_cvref_t<decltype(GetQKBlockGemm<Problem>())>;
         return make_static_tile_distribution(
             remove_cvref_t<decltype(BlockGemm::MakeBBlockDistributionEncode())>{});
@@ -306,8 +304,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPongBasePolicy : BlockFmhaPipelineQRKSVSTdm
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr auto MakePRegTileDistribution()
     {
-        // gemm_1's A operand over the whole trip (its kN0 keys, the gemm's slices of them),
-        // read M first, then K: the same data consume order as the gemm
+        // gemm_1's A operand over the whole trip (its kN0 keys)
         using BlockGemm =
             remove_cvref_t<decltype(GetPVBlockGemm<Problem, Problem::BlockFmhaShape::kN0>())>;
         return make_static_tile_distribution(
@@ -317,7 +314,6 @@ struct BlockFmhaPipelineQRKSVSTdmPingPongBasePolicy : BlockFmhaPipelineQRKSVSTdm
     template <typename Problem>
     CK_TILE_HOST_DEVICE static constexpr auto MakeVRegTileDistribution()
     {
-        // gemm_1's B operand, read N first, then K: the same data consume order as the gemm
         using BlockGemm = remove_cvref_t<decltype(GetPVBlockGemm<Problem>())>;
         constexpr auto v_block_dstr_encode =
             remove_cvref_t<decltype(BlockGemm::MakeBBlockDistributionEncode())>{};
@@ -465,26 +461,15 @@ struct QrTdmPingPongPadding<Problem, true>
         LdsPaddingConfig<true, kInterval<kVRow>, 16 * sizeof(typename Problem::VDataType)>>;
 };
 
-// [K buffer 0][K buffer 1][S][V, aliased by Q]. Q is read once before the main loop and
-// V's first write follows the loop-head barrier, so Q sits on V and K's first transfer can
-// be issued right behind Q's. With a second V buffer the layout is
-// [K0][K1][S][V0][V1, aliased by Q]: V0 is issued right behind K's first transfer, and V1's
-// first write follows the first loop-head barrier. S only takes space with the gemm_0
-// warps on N. d128 fp16/bf16, padded, warps on M: M=64 (one V buffer): K0=0, K1=17408,
-// Q/V=34816, end=53248; M=128 (two): V0=34816, Q/V1=53248, end=88064. The 16-row tiles hold
-// one K buffer (kSingleK): [K][S][V, aliased by Q]. Q may be larger than a V buffer (d128's
-// 128-row Q: 34816 B against 18432 B); it then runs past V1's end into the arena's tail,
-// which is sized for it.
-// Only where that tail would push the arena over budget (d512's 64-row Q, 64 KB) does Q
-// start on V0 instead and span [V0][V1] (kQOnBothV).
-//
-// QApart (the persistent option, BlockFmhaPipelineQRKSVSTdmPingPongPersistentPolicy):
-// [K0][K1][S][V0][V1][Q][O], Q in a region of its own and one for O behind it: the next
-// item's Q is issued as soon as every wave holds the current one, and a finished item's O is
-// copied out of its region under the next item.
-//
-// The arena ends with dropout's randval shuffle (BlockDropout::Run) and the staged
-// quantization scales (QrTdmPingPongQuantScaleStaging), where the problem has them.
+// [K0][K1][S][V0][V1, aliased by Q]: Q is read once before the main loop and the last V
+// buffer's first write follows a loop-head barrier, so Q sits on that buffer (past its end
+// into the arena's tail when Q is the larger; kQOnBothV: on [V0][V1], where the tail would
+// not fit). One V buffer without kDoubleV, one K buffer on the 16-row tiles (kSingleK), S
+// only with the gemm_0 warps on N.
+// QApart (the persistent option): [K0][K1][S][V0][V1][Q][O], so the next item's Q is issued
+// under the current item and a finished item's O is copied out under the next.
+// The arena ends with dropout's randval shuffle and the staged quantization scales of a
+// problem with dropout or scales.
 template <typename Problem,
           typename QPadding,
           typename KPadding,

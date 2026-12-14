@@ -1842,11 +1842,8 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
             {"qr_tdm_pingpong", "qr_tdm_sched"},
         )
         for mode, group in _MODES:
-            # qr_tdm_pingpong below 128 rows (up to 16 rows its 16-row tile, else its 64-row
-            # one); from 128 rows qr_tdm_sched on this grid of 2 x 8 heads (its tiles by
-            # rows: test_d128_filtered_priority_and_fallback), at any key length, until
-            # the grid reaches four blocks a CU with 2048 rows or more (32768 rows: 4096
-            # blocks), which qr_tdm_pingpong's 128-row 128-key-trip tile takes.
+            # (rows, keys, the expected tile) on the grid of 2 x 8 heads:
+            # gfx125_qr_tdm_pingpong_prefill_range decides between the pipelines
             for length, seqlen_k, bm0, bn0 in (
                 (1, 128, 16, 128),
                 (16, 128, 16, 128),
@@ -2081,10 +2078,8 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
                     )
 
     def test_d192_idle_grid_in_either_mode(self):
-        # d192 on a grid of fewer 128-row blocks than CUs (the default 2 x 8 heads x 128
-        # rows: 16), below qr_tdm_sched's band (GFX125_QR_TDM_SCHED_GRID), is
-        # qr_tdm_pingpong's 64-row 128-key-trip tile in batch and group mode
-        # (GFX125_QR_TDM_PINGPONG_IDLE_GRID_M64); with as many blocks as CUs, qr_tdm_sched's.
+        # GFX125_QR_TDM_PINGPONG_IDLE_GRID_M64 below GFX125_QR_TDM_SCHED_GRID's band (16
+        # blocks on 17 CUs), in batch and group mode
         dispatch, _ = self.compile(kernel_filter=(_ANY_MASK_LSE_FILTER))
         for mode, group in _MODES:
             self.assertEqual(
@@ -2114,11 +2109,9 @@ class TestCompiledGfx125D192Dispatch(unittest.TestCase):
                 )
 
     def test_window_rules_read_masked_calls_only(self):
-        # d192's grids split by the block count alone: no window is read, with a mask or
-        # without (as many blocks as CUs: qr_tdm_sched). d128's rule for windows of
-        # window_size_left + window_size_right <= 256 (GFX125_QR_TDM_PINGPONG_LOCAL_WINDOW)
-        # reads those of masked calls only (a zeroed fmha_fwd_args has 0, 0), and a window
-        # past INT_MAX - right is not a narrow one: both stay qr_tdm_sched's on its grids.
+        # d192 reads no window; d128's GFX125_QR_TDM_PINGPONG_LOCAL_WINDOW reads the windows
+        # of masked calls only (a zeroed fmha_fwd_args has 0, 0), and a window past
+        # INT_MAX - right is not a narrow one.
         dispatch, _ = self.compile(kernel_filter=(_ANY_MASK_LSE_FILTER))
         by_id = dispatch.by_id
         for mode, group in _MODES:
@@ -4467,13 +4460,10 @@ int main() {
                 )
 
     def test_fp8_feature_routing(self):
-        # FP8 at a bucket's own head dims. qr_tdm_pingpong takes decode (block scales with
-        # k/v blocks of whole 32-key chunks) and, at any query length, an elementwise bias
-        # without block scales and a runtime sink logit without sink tokens. The rest of
-        # prefill is qr_tdm_fp8_sched's, or qr_tdm's where that rejects the call: Q scale
-        # blocks that split its 128-row tile. On a grid of
-        # GFX125_QR_TDM_PINGPONG_FP8_PREFILL_GRID, qr_tdm_pingpong takes the unmasked prefill
-        # with per-tensor or per-head scales too (the last loop).
+        # FP8 at a bucket's own head dims: decode, an elementwise bias without block scales
+        # and a runtime sink logit run qr_tdm_pingpong, and so does the prefill of
+        # GFX125_QR_TDM_PINGPONG_FP8_PREFILL_GRID (the last loop); the rest of prefill runs
+        # qr_tdm_fp8_sched, or qr_tdm where Q scale blocks split the 128-row tile.
         pool, kernels = get_fwd_blobs(
             ["gfx1250"],
             "fmha_fwd_d*_fp8_batch_*_nlogits_*_nmask_nlse_ndropout_nskip_*",
@@ -4689,10 +4679,8 @@ int main() {
                             dispatch.run(num_cus=cus, **args, has_sink_ptr=1),
                             [with_sink],
                         )
-                        # 256 x 8 (batch, head) pairs: d128 batch mode below 640 rows is
-                        # pingpong's (GFX125_QR_TDM_PINGPONG_RANGE), and so is d192 at 8
-                        # blocks a CU (GFX125_QR_TDM_SCHED_GRID); d128 group mode runs
-                        # qr_tdm_sched's M128 tile, as d192 does with a block a CU
+                        # 256 x 8 (batch, head) pairs: GFX125_QR_TDM_PINGPONG_RANGE (d128
+                        # batch mode) and GFX125_QR_TDM_SCHED_GRID (d192)
                         m128 = dispatch.expected_id(bm0=128, **sched)
                         self.assertEqual(
                             dispatch.run(**args, batch=256),
@@ -4750,11 +4738,8 @@ int main() {
                         sink="f",
                     )
                     # (rows, the CUs in batch mode, the instance in batch and in group
-                    # mode). qr_tdm_pingpong below 128 rows and on a grid of four blocks
-                    # a CU with 2048 rows or more (32768 rows: 4096 blocks on 256 CUs);
-                    # else qr_tdm_sched, group mode on its 64-row tile when the 128-row
-                    # grid (2 x 8 heads x Q tiles) is below the 256 CUs or equals them
-                    # with 2048 rows or more (no window here).
+                    # mode), by gfx125_qr_tdm_pingpong_prefill_range and qr_tdm_sched's
+                    # tile constraints
                     sched_m128 = ("qr_tdm_sched", 128, 128, 128)
                     sched_m64 = ("qr_tdm_sched", 128, 64, 128)
                     for size, batch_cus, batch_tile, group_tile in (
@@ -4840,12 +4825,9 @@ int main() {
                         lse="t" if lse else "f",
                         sink="f",
                     )
-                    # qr_tdm_pingpong's (bm0, bn0) by query rows, in batch and in group mode:
-                    # up to 16 rows its 16-row tile, below 128 its 64-row one, else its
-                    # 128-row 128-key-trip one (masked too: no left window) from more than
-                    # two tiles of rows on with, below 640 rows, a last tile more than half
-                    # full. In batch mode, on a grid of fewer 128-row blocks than CUs (2 x 8
-                    # heads, up to 15 query tiles on 256 CUs), its 64-row 128-key-trip one.
+                    # qr_tdm_pingpong's (bm0, bn0) by query rows, in batch and in group mode
+                    # (GFX125_QR_TDM_PINGPONG_M128_ROWS; batch mode on 256 CUs: the idle-grid
+                    # tile up to 15 query tiles)
                     for size, batch_tile, group_tile in (
                         (1, (16, 128), (16, 128)),
                         (16, (16, 128), (16, 128)),
@@ -5123,11 +5105,9 @@ int main() {
         self.assertEqual(
             full_tile(**gqa, **causal, seqlen_q=100), ("qr_tdm_pingpong", 128, 64, 64)
         )
-        # The cluster tile takes the rows of the 128-row tiles (more than 256 and, below
-        # 640, a last block more than half full), on a device that launches a cluster
-        # (qr_tdm_sched elsewhere); on the other rows the 64-row tile is ahead of it and
-        # keeps these head ratios on any device. 2 x 32 heads on 64 CUs: a block a CU or
-        # more, under two (batch, head) pairs a CU.
+        # The cluster tile takes GFX125_QR_TDM_PINGPONG_M128_ROWS on a device that launches a
+        # cluster (qr_tdm_sched elsewhere); on the other rows the 64-row tile is ahead of it.
+        # 2 x 32 heads on 64 CUs: a block a CU or more, under two (batch, head) pairs a CU.
         for rows, clustered in (
             (128, False),
             (256, False),
@@ -5314,12 +5294,9 @@ int main() {
                     self.assertEqual((tile[0], tile[2]), expected)
 
     def check_d128_grid_dispatch(self, small):
-        # d128 at 1024 query rows: MX runs qr_tdm_fp8_sched on any grid; fp8 on the small
-        # one, and on the big one qr_tdm_pingpong's 128-row tile at 1024 keys
-        # (GFX125_QR_TDM_PINGPONG_FP8_PREFILL_GRID: 64 x 8 heads x 8 blocks are 16 a CU on
-        # 256 CUs); fp16/bf16 qr_tdm_sched on the big grid (unmasked, below 2048 rows) and
-        # qr_tdm_pingpong's 64-row 128-key-trip tile on the small one (fewer 128-row blocks
-        # than CUs).
+        # d128 at 1024 query rows on a grid of 16 blocks a CU or of fewer blocks than CUs:
+        # GFX125_QR_TDM_PINGPONG_FP8_PREFILL_GRID for fp8 (MX: qr_tdm_fp8_sched on both),
+        # gfx125_qr_tdm_pingpong_prefill_range for fp16/bf16.
         grid = dict(batch=1, nhead_q=8, nhead_k=8) if small else dict(batch=64)
         for dtype, qscale, qscale_name, sched_tag, sched_here in (
             ("bf16", 0, "no", "qr_tdm_sched", not small),
@@ -5469,10 +5446,8 @@ int main() {
         self.assertEqual({str(k.F_tile.F_constraint) for k in skip}, {"true"})
         dispatch = _CompiledDispatcher(self, pool, kernels)
         by_id = dispatch.by_id
-        # (2 x 8 heads x 4 blocks at 512 rows: d192 and batch-mode d128 a block a CU on 64
-        # CUs). The group-mode instances without skip: the 16-row tile's keys a trip (256
-        # keys a batch take d128's longer trips), and at 512 rows qr_tdm_sched's tile (d64
-        # and d128 on a grid of fewer blocks than CUs).
+        # (head dims, the CUs in batch and in group mode, the 16-row tile's keys a trip, the
+        # group-mode prefill instance without skip at 512 rows)
         for hdim, hdim_v, batch_cus, group_cus, decode_trip, prefill in (
             (64, 64, 256, 256, 128, ("qr_tdm_sched", 64, 128, 64)),
             (128, 128, 64, 256, 256, ("qr_tdm_sched", 128, 64, 128)),

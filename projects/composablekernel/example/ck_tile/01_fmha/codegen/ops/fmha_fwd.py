@@ -2636,17 +2636,9 @@ GFX125_D192_N128_CONSTRAINT = CppConstraint(
     " && a.seqlen_q == a.seqlen_k))"
 )
 
-# d128 fp16/bf16 batch-mode queries of 128 rows or more that qr_tdm_pingpong keeps from
-# qr_tdm_sched (one of gfx125_qr_tdm_pingpong_prefill_range's). qr_tdm_pingpong relies on
-# several resident blocks to overlap softmax with the gemms, while qr_tdm_sched prefetches
-# a tile ahead: pingpong takes the queries below GFX125_QR_TDM_PINGPONG_D128_SHORT_ROWS once
-# there are at least 2 (batch, head) pairs a CU (num_cus is HIP's multiProcessorCount). The
-# bound is on the pairs, not on the block count. Batch mode only: in group mode qr_tdm_sched
-# takes such grids.
-# GFX125_QR_TDM_PINGPONG_D128_SHORT_ROWS, five 128-row tiles, bounds d128's short prefill:
-# below it a query is a few tiles of rows, so the tile's fill decides between the 64- and
-# 128-row tiles (GFX125_QR_TDM_PINGPONG_M128_ROWS) and the resident blocks of the grid
-# between the pipelines. A tuning bound.
+# d128 fp16/bf16 batch-mode prefill below this many rows (five 128-row tiles) with at least
+# 2 (batch, head) pairs a CU stays on qr_tdm_pingpong, which overlaps the softmax and gemms
+# of several resident blocks. A tuning bound.
 GFX125_QR_TDM_PINGPONG_D128_SHORT_ROWS = 640
 GFX125_QR_TDM_PINGPONG_RANGE = (
     f"a.max_seqlen_q < {GFX125_QR_TDM_PINGPONG_D128_SHORT_ROWS}"
@@ -2952,31 +2944,11 @@ def _gfx125_qr_tdm_pingpong_long_trips() -> str:
     )
 
 
-# gfx1250 fp16/bf16 dispatch at d64, d128 and d192/128: qr_tdm_pingpong, but qr_tdm_sched
-# (KernelComponentFactoryGfx125._QR_TDM_SCHED_TILES) on the grids below, for prefill (128
-# query rows or more, no bias / dropout / soft cap / sink). d64 and d192 split by the grid
-# alone, in 128-row query blocks a CU (get_num_blocks(128) / num_cus), the same in batch
-# and group mode and under any mask (GFX125_QR_TDM_SCHED_GRID):
-#
-#   blocks a CU        d64            d192
-#   under 1            sched          pingpong
-#   1 to under 1.25    sched          sched
-#   1.25 to under 2    sched          pingpong
-#   2 and more         pingpong       pingpong
-#
-# d128 does not split by the grid alone: qr_tdm_sched keeps its mid-size grids, less these
-# of qr_tdm_pingpong's (gfx125_qr_tdm_pingpong_prefill_range):
-#
-#   four blocks a CU and more, 2048 rows and more
-#   windows of window_size_left + window_size_right <= 256
-#     (GFX125_QR_TDM_PINGPONG_LOCAL_WINDOW)
-#   batch mode:
-#     fewer blocks than CUs (the idle-grid tile)
-#     below GFX125_QR_TDM_PINGPONG_D128_SHORT_ROWS with two (batch, head) pairs a CU
-#     masked GQA of whole head clusters (GFX125_QR_TDM_PINGPONG_HEAD_CLUSTER): on the rows
-#       of the 128-row tiles (GFX125_QR_TDM_PINGPONG_M128_ROWS) where the device launches a
-#       cluster, on the 64-row tile's rows on any device up to the keys of
-#       GFX125_QR_TDM_PINGPONG_HEAD_RATIO_M64_KEYS
+# gfx1250 fp16/bf16 prefill (128 query rows or more, no bias / dropout / soft cap / sink) at
+# d64, d128 and d192/128: qr_tdm_sched (KernelComponentFactoryGfx125._QR_TDM_SCHED_TILES) on
+# the grids of GFX125_QR_TDM_SCHED_GRID at d64 and d192, in 128-row query blocks a CU in
+# either mode and under any mask, and at d128 on what
+# gfx125_qr_tdm_pingpong_prefill_range leaves; qr_tdm_pingpong on the rest.
 GFX125_QR_TDM_SCHED_GRID = {
     # (hdim, hdim_v): qr_tdm_sched's grids, [lo, hi) in quarters of a block a CU (tuning
     # bounds)
@@ -3003,7 +2975,7 @@ GFX125_QR_TDM_PINGPONG_IDLE_GRID = "get_num_blocks(128) < num_cus"
 
 def gfx125_qr_tdm_pingpong_prefill_range(hdim_pair) -> str:
     """The fp16/bf16 prefill qr_tdm_pingpong keeps from qr_tdm_sched: the grids outside
-    GFX125_QR_TDM_SCHED_GRID, and at d128 the ranges listed at that table."""
+    GFX125_QR_TDM_SCHED_GRID, and at d128 the ranges of the constants above."""
     if hdim_pair in GFX125_QR_TDM_SCHED_GRID:
         lo, hi = GFX125_QR_TDM_SCHED_GRID[hdim_pair]
         blocks = f"{_LL}(4) * get_num_blocks(128)"
@@ -3231,19 +3203,12 @@ def _gfx125_qr_tdm_pingpong_tiles(hdim_pair, fp8, mx):
     return short_tiles + tiles
 
 
-# qr_tdm_pingpong's persistent option (BlockFmhaPipelineQRKSVSTdmPingPongPersistentPolicy):
-# a workgroup runs a few (batch, head) query tiles one after another, each through the main
-# loop, the next one's Q, K and V issued under the current one and its O stored without
-# waiting. For group mode's one-tile batches (max_seqlen_q <= 128), unmasked softmax at
-# d64. Up to GFX125_QR_TDM_PINGPONG_PERSISTENT_MAX_KEYS keys a batch on average: its K / V
-# transfers skip the near cache, which long key ranges read ahead in, so the plain tile takes
-# those.
-# From GFX125_QR_TDM_PINGPONG_PERSISTENT_MIN_QUERIES_A_CU (batch, head) queries a CU on: with
-# fewer, a workgroup has no run of queries to chain and the plain tile's workgroup a query
-# spreads them over the CUs. GFX125_QR_TDM_PINGPONG_PERSISTENT_OCCUPANCY is the blocks a CU
-# its kernel launches with (the pipeline asserts it against the tile's own count); as the
-# trait's occupancy it also keeps the instance apart from the plain 128-row tile's. The keys
-# and the queries a CU are tuning bounds.
+# qr_tdm_pingpong's persistent option (BlockFmhaPipelineQRKSVSTdmPingPongPersistentPolicy),
+# for group mode's one-tile batches (max_seqlen_q <= 128), unmasked softmax at d64: up to
+# _MAX_KEYS keys a batch on average (its K / V transfers skip the near cache) and from
+# _MIN_QUERIES_A_CU (batch, head) queries a CU on (a workgroup chains a run of queries);
+# _OCCUPANCY is the blocks a CU its kernel launches with, which the pipeline asserts. The
+# keys and the queries a CU are tuning bounds.
 GFX125_QR_TDM_PINGPONG_PERSISTENT_HDIMS = ((64, 64),)
 GFX125_QR_TDM_PINGPONG_PERSISTENT_OCCUPANCY = 4
 GFX125_QR_TDM_PINGPONG_PERSISTENT_MAX_KEYS = 960

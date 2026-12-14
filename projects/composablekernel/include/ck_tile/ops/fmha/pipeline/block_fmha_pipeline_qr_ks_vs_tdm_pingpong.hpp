@@ -55,24 +55,12 @@ struct qr_tdm_band_mask<SimplifiedGenericAttentionMask<true>> : std::true_type
 };
 } // namespace detail
 
-/**
- * @brief How qr_tdm_pingpong schedules the LDS reads of the main-loop gemm operands
- *        (K for the QK gemm, V for the PV gemm). The code generator picks one per head
- *        dimension; both default to off, the read-ahead of
- *        QrTdmPingPongTileSchedule::kReadAheadWmma.
- *
- * @tparam PrefetchNextSliceMinRows_ Tiles of at least this many query rows (64 or 128;
- *                            0: none) prefetch the next slice: while the WMMAs of one kK0
- *                            (QK) or kK1 (PV) slice run, the reads of the next slice are
- *                            already in flight; each slice is its own scheduling region,
- *                            so the compiler cannot pull a WMMA ahead onto a read issued
- *                            just before it. Holds a second slice of B fragments in VGPRs.
- * @tparam ReadVBeforeSoftmaxMinRows_ Tiles of at least this many query rows (0: none) with
- *                            two V buffers, where V_i is in LDS from the loop head on, read
- *                            its first kK1 slice right after the QK gemm, so the softmax
- *                            covers the read instead of the PV gemm waiting on it. Holds
- *                            that slice's B fragments in VGPRs across the softmax.
- */
+// How the main-loop gemms read K and V from LDS, by the tile's query rows (0: never; the
+// default is the read-ahead of QrTdmPingPongTileSchedule::kReadAheadWmma).
+// PrefetchNextSliceMinRows_: the reads of the next kK0 / kK1 slice are in flight under the
+// WMMAs of the current one, each slice a scheduling region.
+// ReadVBeforeSoftmaxMinRows_: with two V buffers, V's first kK1 slice is read right after the
+// QK gemm, under the softmax.
 template <index_t PrefetchNextSliceMinRows_ = 0, index_t ReadVBeforeSoftmaxMinRows_ = 0>
 struct QrTdmPingPongLdsReadSchedule
 {
@@ -92,12 +80,10 @@ template <typename Problem_,
           typename LdsReadSchedule_ = QrTdmPingPongLdsReadSchedule<>>
 struct BlockFmhaPipelineQRKSVSTdmPingPong
 {
-    // A query tile's transfers carried over from the tile before it, in a loop over tiles
-    // (the persistent option, RunItems). The default runs the tile on its own.
-    // With kEnabled the tile's Q (in an LDS region of its own, Layout::kQOffset), first K tile
-    // (K buffer parity()) and first V tile (V buffer parity()) are in flight when it starts; it
-    // issues the next tile's Q once every wave read its own (issue_next_q), and in its last trip
-    // the next tile's first K and V into the buffers it frees (issue_next_k / issue_next_v).
+    // A query tile's transfers carried over from the tile before it (the persistent option,
+    // RunItems; the default runs the tile on its own). With kEnabled the tile's Q, first K
+    // tile and first V tile (buffers parity()) are in flight when it starts, and it issues
+    // the next tile's (issue_next_q / _k / _v).
     struct NoCarry
     {
         static constexpr bool kEnabled = false;
@@ -326,16 +312,11 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                                              BlockFmhaShape::Gemm1WarpTile::at(I1)) ==
                           0,
                   "qr_tdm_pingpong: the warps on N need whole warp tiles of K rows and V columns");
-    // The 16-row tile spends its four warps on the trip's keys and V's columns, kKeyWarps x
-    // (4 / kKeyWarps) (flash decoding inside the block): gemm_0's warps on N take whole key
-    // ranges (warp w the w-th of kKeyWarps, repeated for each column range), gemm_1's warps on
-    // K the same ones and on N V's columns, and each warp runs its own softmax and holds its
+    // The 16-row tile splits a trip's keys over kKeyWarps warps and V's columns over the
+    // others (flash decoding inside the block): each warp runs its own softmax and holds its
     // own row maxima, row sums and O over its keys, merged once after the main loop
-    // (MergeKeySplit). A trip exchanges nothing between the warps.
-    // Where not even two warps' keys fit (d512: kKeyWarps 1), gemm_0's warps on N take the
-    // trip's keys and exchange S through LDS, each warp then softmaxing whole rows for its V
-    // columns (kExchangeS): on a 512-byte Q/K row, in place of each warp's own QK gemm over
-    // all the keys.
+    // (MergeKeySplit). With kKeyWarps 1 (d512) gemm_0's warps on N exchange S through LDS
+    // instead (kExchangeS).
     static constexpr index_t kKeyWarps = BlockFmhaShape::Gemm1BlockWarps::at(number<2>{});
     static constexpr bool kKeySplit    = kKeyWarps > 1;
     static constexpr bool kExchangeS   = kNWarp > 1 && !kKeySplit;
@@ -346,11 +327,10 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                       BlockFmhaShape::Gemm0BlockWarps::at(I0) ==
                           BlockFmhaShape::Gemm1BlockWarps::at(I0),
                   "qr_tdm_pingpong: gemm_0's warps on N are gemm_1's on K (the key split)");
-    // The scores carry scale_s, applied with a bias or a soft cap (ApplyScaleAndBias), and
-    // the row maxima with them; otherwise the exponent takes it. A dynamic Q's rows have each
-    // their own scale, 0 on a zero row, which in the exponent would meet a masked score's
-    // -inf: its scores take it. So do the fp8 scores of every problem with that option, so
-    // that a Q quantized ahead gives the dynamic Q's results bit for bit.
+    // The scores carry scale_s with a bias or a soft cap (ApplyScaleAndBias); otherwise the
+    // exponent takes it. A dynamic Q's row scale (0 on a zero row) goes on the scores too,
+    // and so do the fp8 scores of every problem with that option, so that a Q quantized ahead
+    // gives the dynamic Q's results bit for bit.
     static constexpr bool kScaledScores =
         BiasEnum == BlockAttentionBiasEnum::ELEMENTWISE_BIAS ||
         BiasEnum == BlockAttentionBiasEnum::ALIBI || kHasLogitsSoftCap ||
@@ -438,12 +418,9 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     static_assert(kBlockPerCu * Layout::kArenaBytes <= detail::kQrTdmCuLdsBytes,
                   "qr_tdm_pingpong: the resident blocks' arenas fit a CU's LDS");
     // The persistent option's grid, in workgroups, on a device of num_cus CUs: a workgroup a
-    // slot (kBlockPerCu a CU), the batches split evenly between them (see
-    // FmhaFwdKernel::run_persistent_), in one round of workgroups. Jagged batches past
-    // Policy::kRoundsMinKeys keys a batch (keys_per_batch, the average) even out over
-    // Policy::kRounds of them, which the dispatcher hands out as slots free up; uniform_lengths
-    // (the caller's hint) keeps one. A multiple of the heads: workgroups w and w + 1 take the same
-    // batches' heads.
+    // slot (kBlockPerCu a CU) in one round, the batches split evenly between the slots
+    // (FmhaFwdKernel::run_persistent_). Jagged batches past Policy::kRoundsMinKeys keys a
+    // batch take Policy::kRounds rounds unless uniform_lengths. A multiple of the heads.
     CK_TILE_HOST static constexpr index_t PersistentGridSize(index_t num_cus,
                                                              index_t num_batch,
                                                              index_t num_head,
@@ -643,12 +620,10 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
             __builtin_amdgcn_s_setprio(static_cast<int16_t>(kPhase));
     }
 
-    // Each SIMD runs a wave of every resident block, with the blocks out of phase: one in
-    // its gemms while another runs its softmax. The waves in their gemms take priority, so
-    // their WMMAs issue back to back and the softmax's VALU work fills the gaps between them.
-    // A priority switch bounds the compiler's scheduling regions, which takes registers: it
-    // rides on V-before-softmax, already on only where the tile's registers have room (the
-    // other tiles would spill). Long dense trips (128 keys, no mask) run without it.
+    // A wave in a gemm takes priority over the resident blocks' waves in softmax, so
+    // the WMMAs issue back to back and the softmax's VALU work fills the gaps. A priority
+    // switch bounds the compiler's scheduling regions, which takes registers: it rides on
+    // V-before-softmax. Long dense trips (128 keys, no mask) run without it.
     template <bool kEdgeTrip>
     static constexpr bool kGemmPriority =
         kReadVBeforeSoftmaxOn<kEdgeTrip> && !(BlockFmhaShape::kN0 >= 128 && !FmhaMask::IsMasking);
@@ -894,11 +869,9 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         }
     }
 
-    // STAGE 2 of the QK result: scale_s and the bias (elementwise or ALiBi), or the tanh
-    // logits soft cap, for the K tile starting at k_start. Without either, scale_s is
-    // applied in the exponent (see kScaledScores). position_encoding is taken by value;
-    // Alibi::update does not change it. A dynamic Q scales each row by row_scale, scale_s
-    // times the row's Q dequant scale.
+    // scale_s and the bias (elementwise or ALiBi), or the tanh logits soft cap, on the scores
+    // of the K tile starting at k_start (see kScaledScores). A dynamic Q scales each row by
+    // row_scale, scale_s times the row's Q dequant scale.
     template <typename SaccTile,
               typename BiasDramWindow,
               typename QOrigin,
@@ -1070,14 +1043,10 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     }
 
     // -inf on the scores (row r, column c of the tile) out of the band: c - r >= diag_end
-    // (right edge; columns past seqlen_k: see MaskScores) or, with a left window,
-    // c - r < diag_start. Rows past seqlen_q are not stored and are left as they are. A
-    // score's diagonal c - r is linear in the lane and the register (tile distributions
-    // unmerge the lane and register indices into rows and columns): a lane part, the same for
-    // all of a thread's scores, plus a constant per register. The lane part less the bound
-    // is taken once a trip, opaque, so a score takes a compare against its constant and a
-    // select; left visible, the compiler hoists every score's lane part plus constant out of
-    // the loop, a VGPR each.
+    // or, with a left window, c - r < diag_start (columns past seqlen_k: see MaskScores). A
+    // score's diagonal is a lane part plus a constant per register; the lane part less the
+    // bound is taken once a trip, opaque, so that a score takes one compare and a select and
+    // the compiler does not hoist a VGPR per score out of the loop.
     template <typename SaccTile>
     CK_TILE_DEVICE static void MaskBand(SaccTile& s_acc, index_t diag_end, index_t diag_start)
     {
@@ -1362,12 +1331,10 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         }
     }
 
-    // The kK0 slices of a QK gemm and the kK1 slices of a PV gemm in a trip
     static constexpr index_t kQkSlices = kQKHeaddim / kK0;
     static constexpr index_t kPvSlices = kN0 / kK1;
     static_assert(1 <= kQkSlices && 1 <= kPvSlices);
 
-    // row += part, row by row (part: a row tile with l's rows)
     template <typename RowTile, typename Part>
     CK_TILE_DEVICE static void AddToRows(RowTile& rows, const Part& part)
     {
@@ -1442,12 +1409,9 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     }
 
     // o_acc and l stay normalised to m_base, the row max as of the last rebase, and are rescaled
-    // when a tile raises a row max by more than a factor of 2^0.75 (kRebaseThreshold, log2): p
-    // stays below 2^0.75 (an fp8 P's range, see kPExp2Offset), and a row's largest p is 1 (exact in
-    // the 16-bit P) unless its max rose less than that, when the old largest still weighs over half
-    // of it. A base that trails the row max further would leave the largest p well above 1, rounded
-    // in the 16-bit P; a raise below the threshold keeps the base. The gap uses the raw maxima: a
-    // row whose m_base is -inf always rebases, a fully masked row (NaN gap) never does.
+    // when a tile raises a row max by more than a factor of 2^0.75 (kRebaseThreshold, log2), so p
+    // stays below 2^0.75 (an fp8 P's range, see kPExp2Offset). The gap uses the raw maxima: a row
+    // whose m_base is -inf always rebases, a fully masked row (NaN gap) never does.
     template <typename RowTile, typename OAcc>
     CK_TILE_DEVICE static void RebaseRows(const RowTile& m,
                                           RowTile& m_base,
@@ -1509,12 +1473,9 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         });
     }
 
-    // A trip's softmax over its scores s (each warp's rows over its keys, or all of the
-    // trip's): the row maxima m, o_acc and the row sums rebased to them, P and its row sums
-    // (l; l_lse, an fp8 LSE's unrounded one), dropout on P (its randval shuffle in
-    // randval_lds, the trip's first key kv_tile_start). Returns P as gemm_1's A operand,
-    // rounded to PDataType (an fp8 P already carries its scale, kPExp2Offset) and repacked
-    // (RepackPForGemm1).
+    // A trip's softmax over its scores s: the row maxima m, o_acc and the row sums rebased to
+    // m, P and its row sums (l; l_lse, an fp8 LSE's unrounded one), dropout on P. Returns P
+    // as gemm_1's A operand, rounded to PDataType and repacked (RepackPForGemm1).
     template <typename STile,
               typename RowTile,
               typename OAcc,
@@ -1594,8 +1555,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                                           index_t trip,
                                           [[maybe_unused]] index_t keys_left)
     {
-        constexpr auto gemm_1 = Policy::template GetPVBlockGemm<Problem>();
-        // One kK1 slice of the PV gemm.
+        constexpr auto gemm_1   = Policy::template GetPVBlockGemm<Problem>();
         const auto gemm_1_slice = [&](auto i_k1, const auto& v_slice) {
             quant_scales.RunPvGemm(gemm_1,
                                    o_acc,
@@ -1629,7 +1589,6 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                 {
                     gemm_1_slice(i_k1, v_tile);
 
-                    // the next kK1 slice of V
                     move_tile_window(v_lds_read_window, multi_index<2>{kK1, 0});
                     v_tile = load_tile_transpose(v_lds_read_window);
                 }
@@ -1787,11 +1746,10 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         using MLBlockTileType = decltype(block_tile_reduce<SMPLComputeDataType>(
             SBlockTileType{}, sequence<1>{}, f_max, SMPLComputeDataType{0}));
 
-        // init M, L. m starts at -inf (a sink joins after the loop). l normalises O: the row sum of
-        // P (of the rounded P for an fp8 one); l_lse, kept for an fp8 LSE, the unrounded one. Both
-        // start at 0, are rescaled with o_acc, and take the sink's seed after the main loop
-        // (the row sums' finish); with kRowMaxBySum l holds each lane's part until then, l_lse
-        // always does.
+        // m starts at -inf (a sink joins after the loop). l, the row sum of P (of the rounded P
+        // for an fp8 one), and l_lse, the unrounded one kept for an fp8 LSE, start at 0 and take
+        // the sink's seed after the main loop; with kRowMaxBySum l holds each lane's part until
+        // then, l_lse always does.
         auto m = MLBlockTileType{};
         auto l = MLBlockTileType{};
         // row max o_acc and l are normalised to (m as of the last rebase, see the main loop)
@@ -2055,7 +2013,6 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                 if constexpr(1 < kQkSlices)
                 {
                     static_for<0, kQkSlices - 1, 1>{}([&](auto i_k0) {
-                        // the next kK0 slice of K
                         move_tile_window(k_lds_read_window, {0, kK0});
                         auto k_tile_switch = load_tile(k_lds_read_window);
 
@@ -2186,7 +2143,6 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
                     quant_scales.IssueTrip(trip_start(i_total_loops + 2), i_total_loops + 2);
             }
 
-            // STAGE 1, QK gemm
             SetGemmPriority<true, kEdgeTrip, TripPhase::QkGemm>();
             run_qk_stage(k_tile);
             SetGemmPriority<false, kEdgeTrip, TripPhase::QkGemm>();
@@ -2370,7 +2326,7 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
         return o_acc;
     }
 
-    // An item without keys: O is 0, stored from registers (nothing to wait for)
+    // (an item without keys)
     template <typename OAccTile, typename ODramWindow>
     CK_TILE_DEVICE static void StoreZeroOTile(ODramWindow& o_dram_window)
     {
@@ -2416,10 +2372,8 @@ struct BlockFmhaPipelineQRKSVSTdmPingPong
     };
 
     // The workgroup's items are 0 .. num_items - 1 (FmhaFwdKernel maps them to its (batch,
-    // head) pairs; their lengths and offsets are in registers). item_views(item) gives an item's
-    // (seqlen_q, seqlen_k, Q, K, V, O, LSE) windows: Q (kM0, kSubQKHeaddim), K (kN0, kK0), V
-    // (kN1, kK1), O (kM0, kN1) and LSE (kM0), at the item's first row and key, over its
-    // seqlen_q rows and seqlen_k keys.
+    // head) pairs). item_views(item) gives an item's (seqlen_q, seqlen_k, Q, K, V, O, LSE)
+    // windows at the item's first row and key.
     template <typename ItemViews>
     CK_TILE_DEVICE void
     RunItems(index_t num_items, const ItemViews& item_views, float scale_s, void* smem_arena) const
