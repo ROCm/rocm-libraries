@@ -4525,3 +4525,89 @@ TEST_P(FlatInitTest, SeededPackedRandomReplaysAcrossThreadCounts)
 #endif
 
 INSTANTIATE_TEST_SUITE_P(ThreadCounts, FlatInitTest, ::testing::Values(1, 4));
+
+namespace
+{
+    template <typename T>
+    T parseModeName(std::string const& text)
+    {
+        std::istringstream in(text);
+        T                  value{};
+        in >> value;
+        return value;
+    }
+
+    template <typename T>
+    std::string printModeName(T const& value)
+    {
+        std::ostringstream out;
+        out << value;
+        return out.str();
+    }
+}
+
+TEST(DataInitModeNames, InitModeNamesAndNumbersRoundTrip)
+{
+    using TensileLite::Client::InitMode;
+    for(int i = 0; i < static_cast<int>(InitMode::Count); i++)
+    {
+        auto        mode = static_cast<InitMode>(i);
+        std::string name = TensileLite::Client::ToString(mode);
+        SCOPED_TRACE(name);
+        EXPECT_EQ(printModeName(mode), name);
+        // Free has a name but is only reachable by number.
+        if(mode != InitMode::Free)
+            EXPECT_EQ(parseModeName<InitMode>(name), mode);
+        EXPECT_EQ(parseModeName<InitMode>(std::to_string(i)), mode);
+    }
+    EXPECT_EQ(TensileLite::Client::ToString(InitMode::TrigIndAbsCos), "TrigIndAbsCos");
+    EXPECT_EQ(TensileLite::Client::ToString(InitMode::UniformLowPrecision), "UniformLowPrecision");
+    EXPECT_THROW(TensileLite::Client::ToString(InitMode::Count), std::runtime_error);
+    EXPECT_THROW(parseModeName<InitMode>(std::to_string(static_cast<int>(InitMode::Count))),
+                 std::runtime_error);
+    EXPECT_THROW(parseModeName<InitMode>("Sometimes"), std::runtime_error);
+}
+
+TEST(DataInitModeNames, BoundsCheckModeRoundTrip)
+{
+    using TensileLite::Client::BoundsCheckMode;
+    const std::vector<std::pair<BoundsCheckMode, std::string>> table
+        = {{BoundsCheckMode::Disable, "Disable"},
+           {BoundsCheckMode::NaN, "NaN"},
+           {BoundsCheckMode::GuardPageFront, "GuardPageFront"},
+           {BoundsCheckMode::GuardPageBack, "GuardPageBack"},
+           {BoundsCheckMode::GuardPageAll, "GuardPageAll"}};
+    for(auto const& [mode, name] : table)
+    {
+        SCOPED_TRACE(name);
+        EXPECT_EQ(printModeName(mode), name);
+        EXPECT_EQ(parseModeName<BoundsCheckMode>(name), mode);
+        EXPECT_EQ(parseModeName<BoundsCheckMode>(std::to_string(static_cast<int>(mode))), mode);
+    }
+    EXPECT_THROW(printModeName(BoundsCheckMode::MaxMode), std::runtime_error);
+    EXPECT_THROW(parseModeName<BoundsCheckMode>("5"), std::runtime_error);
+    EXPECT_THROW(parseModeName<BoundsCheckMode>("Front"), std::runtime_error);
+}
+
+TEST(DataInitModeNames, PruneSparseModeRoundTrip)
+{
+    using TensileLite::Client::PruneSparseMode;
+    const std::vector<std::pair<PruneSparseMode, std::string>> table
+        = {{PruneSparseMode::PruneRandom, "PruneRandom"},
+           {PruneSparseMode::PruneXX00, "PruneXX00"},
+           {PruneSparseMode::PruneX0X0, "PruneX0X0"},
+           {PruneSparseMode::Prune0XX0, "Prune0XX0"},
+           {PruneSparseMode::PruneX00X, "PruneX00X"},
+           {PruneSparseMode::Prune0X0X, "Prune0X0X"},
+           {PruneSparseMode::Prune00XX, "Prune00XX"}};
+    for(auto const& [mode, name] : table)
+    {
+        SCOPED_TRACE(name);
+        EXPECT_EQ(printModeName(mode), name);
+        EXPECT_EQ(parseModeName<PruneSparseMode>(name), mode);
+        EXPECT_EQ(parseModeName<PruneSparseMode>(std::to_string(static_cast<int>(mode))), mode);
+    }
+    EXPECT_THROW(printModeName(PruneSparseMode::MaxPruneMode), std::runtime_error);
+    EXPECT_THROW(parseModeName<PruneSparseMode>("7"), std::runtime_error);
+    EXPECT_THROW(parseModeName<PruneSparseMode>("Prune"), std::runtime_error);
+}
