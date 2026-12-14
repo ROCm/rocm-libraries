@@ -64,9 +64,12 @@ per ``ck``-deep chunk of the reduction channels ``k``:
   along ``w`` (NCHW's vector axis) never reaches memory. Masked per-element
   stores only on tiles that cross the image edge.
 
-Runtime precondition (checked by :func:`is_valid_direct_nchw_dgrad_spec` on the
-spec's problem, *not* by the binary): ``Wo % 8 == 0`` so every 8-wide ``dY``
-run is entirely inside or outside a row.
+Runtime preconditions (checked on the host, *not* by the binary:
+:func:`is_valid_direct_nchw_dgrad_spec` on the spec's problem, and
+:func:`~kernels.common.conv_direct_nchw_common.check_nchw_launch` on the problem
+a binary is launched with): ``Wo % 8 == 0`` so every 8-wide ``dY`` run is
+entirely inside or outside a row, and every operand ends below the
+masked-access offset.
 """
 
 from __future__ import annotations

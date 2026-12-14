@@ -119,6 +119,7 @@ def run_direct_nchw_wgrad(
     )
     launcher(
         direct_nchw_wgrad_launch_values(
+            spec,
             dY_dev.data_ptr(),
             X_dev.data_ptr(),
             dW_dev.data_ptr(),

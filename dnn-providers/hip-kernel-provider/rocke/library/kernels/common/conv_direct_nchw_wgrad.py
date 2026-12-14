@@ -88,6 +88,7 @@ from rocke.helpers.spec import SignatureBuilder, ceil_div, kernel_name_join
 from kernels.common.conv_direct_grouped import DirectConvProblem
 
 # Masked loads are redirected past every operand's num_records (reads zero).
+from kernels.common.conv_direct_nchw_common import I32_MAX as _I32_MAX
 from kernels.common.conv_direct_nchw_common import OOB_BASE as _OOB_BASE
 from kernels.common.conv_direct_nchw_common import check_nchw_problem, check_positive
 from kernels.common.conv_direct_nchw_common import halo_vec as _halo_vec
@@ -510,9 +511,101 @@ def direct_nchw_wgrad_signature(spec: DirectNchwWgradSpec) -> list:
     )
 
 
+class _IntOps:
+    """Python-int twin of the IRBuilder ops :func:`xcd_remap` emits (every
+    operand is non-negative, so ``//`` matches the kernel's signed division)."""
+
+    @staticmethod
+    def const_i32(v: int) -> int:
+        return v
+
+    @staticmethod
+    def add(a: int, b: int) -> int:
+        return a + b
+
+    @staticmethod
+    def mul(a: int, b: int) -> int:
+        return a * b
+
+    @staticmethod
+    def div(a: int, b: int) -> int:
+        return a // b
+
+    @staticmethod
+    def mod(a: int, b: int) -> int:
+        return a % b
+
+    @staticmethod
+    def smin(a: int, b: int) -> int:
+        return min(a, b)
+
+
+def xcd_remap(ops, lin, n_blocks):
+    """The logical block id of dispatch id ``lin`` in an ``n_blocks`` grid.
+
+    Dispatch deals block ids round-robin over the :data:`_XCDS` XCDs; XCD
+    ``x`` gets ``n_blocks // XCDS`` ids plus one of the ``n_blocks % XCDS``
+    tail ids when ``x`` is below the tail, and the remap hands it the
+    contiguous logical run that starts after the runs of XCDs ``0..x-1``.
+    Those runs tile ``[0, n_blocks)`` exactly for any ``n_blocks``, tail
+    included: a bijection, so no tile is skipped or accumulated twice.
+
+    ``ops`` is the kernel's ``IRBuilder`` (the emitted IR) or :class:`_IntOps`
+    (the same arithmetic on host ints, which the tests enumerate)."""
+    xcd = ops.mod(lin, ops.const_i32(_XCDS))
+    pos = ops.div(lin, ops.const_i32(_XCDS))
+    per_x = ops.div(n_blocks, ops.const_i32(_XCDS))
+    rem = ops.mod(n_blocks, ops.const_i32(_XCDS))
+    return ops.add(ops.add(ops.mul(xcd, per_x), ops.smin(xcd, rem)), pos)
+
+
+def xcd_remap_host(lin: int, n_blocks: int) -> int:
+    """:func:`xcd_remap` on host ints."""
+    return xcd_remap(_IntOps, lin, n_blocks)
+
+
+def check_direct_nchw_wgrad_launch(
+    spec: DirectNchwWgradSpec, dY_bytes: int, X_bytes: int, split: int
+) -> None:
+    """Host-side launch guard of a binary built from ``spec``; ``ValueError``
+    with the reason when the launch is unsafe.
+
+    The binary bakes N, H, W, C, K and the tile ranges, so its runtime
+    kernargs must agree with them: ``dY_bytes`` and ``X_bytes`` (each
+    operand's buffer bound) are exactly the bytes ``spec.problem`` implies --
+    larger defeats the hardware bounds check, smaller silently reads zeros --
+    and ``split`` (the spatial-tile partition) is at least 1, exactly 1
+    without atomics (plain stores have one writer per dW element), and keeps
+    the launched grid within i32 block ids. dW has no size kernarg: its
+    bound is baked."""
+    p = spec.problem
+    eb = 2
+    for name, have, want in (
+        ("dY_bytes", dY_bytes, eb * p.N * p.total_k * p.Ho * p.Wo),
+        ("X_bytes", X_bytes, eb * p.N * p.total_c * p.H * p.W),
+    ):
+        if isinstance(have, bool) or not isinstance(have, int) or have != want:
+            raise ValueError(f"{name} {have!r} != {want} implied by the spec")
+    check_positive(split=split)
+    if not spec.atomic and split != 1:
+        raise ValueError(f"split {split} needs atomic=True (plain stores race)")
+    gx, gy, gz = spec.grid(split)
+    if gx * gy * gz > _I32_MAX:
+        raise ValueError(f"split {split} makes a grid past the i32 block ids")
+
+
 def direct_nchw_wgrad_launch_values(
-    dY_ptr: int, X_ptr: int, dW_ptr: int, dY_bytes: int, X_bytes: int, split: int
+    spec: DirectNchwWgradSpec,
+    dY_ptr: int,
+    X_ptr: int,
+    dW_ptr: int,
+    dY_bytes: int,
+    X_bytes: int,
+    split: int,
 ) -> dict:
+    """The launch values of a binary built from ``spec``, after
+    :func:`check_direct_nchw_wgrad_launch`."""
+    check_direct_nchw_wgrad_launch(spec, dY_bytes, X_bytes, split)
     return {
         "dY": int(dY_ptr),
         "X": int(X_ptr),
@@ -596,11 +689,7 @@ def build_direct_conv_nchw_wgrad(
         n_xy = spec.grid(1)[0] * spec.grid(1)[1]
         lin = b.block_id_x()
         n_blocks = b.mul(split, ci(n_xy))
-        xcd = b.mod(lin, ci(_XCDS))
-        pos = b.div(lin, ci(_XCDS))
-        per_x = b.div(n_blocks, ci(_XCDS))
-        rem = b.mod(n_blocks, ci(_XCDS))
-        lin = b.add(b.add(b.mul(xcd, per_x), b.smin(xcd, rem)), pos)
+        lin = xcd_remap(b, lin, n_blocks)
         bx = b.mod(lin, ci(spec.grid(1)[0]))
         rest = b.div(lin, ci(spec.grid(1)[0]))
         by = b.mod(rest, ci(spec.grid(1)[1]))
@@ -1091,8 +1180,11 @@ __all__ = [
     "kstep_group_pos",
     "kstep_origin",
     "x_read_conflict_ways",
+    "xcd_remap",
+    "xcd_remap_host",
     "build_direct_conv_nchw_wgrad",
     "is_valid_direct_nchw_wgrad_spec",
+    "check_direct_nchw_wgrad_launch",
     "direct_nchw_wgrad_launch_values",
     "direct_nchw_wgrad_signature",
 ]

@@ -29,6 +29,7 @@ from rocke.numeric import storage
 from rocke.runtime.hip_module import get_device_arch
 
 from kernels.common.conv_direct_grouped import DirectConvProblem
+from kernels.common.conv_direct_nchw_common import check_nchw_launch
 from kernels.common.conv_direct_nchw_dgrad import (
     DirectNchwDgradSpec,
     build_direct_conv_nchw_dgrad,
@@ -84,6 +85,7 @@ def run_dgrad_nchw_spec(arch: str, spec: DirectNchwDgradSpec, artifact=None):
         p, storage.decode(dY, p.dtype), storage.decode(W, p.dtype)
     )
     # dX starts NaN-poisoned: an unwritten element cannot pass as 0.
+    check_nchw_launch(spec, p)
     out = launch_direct_conv(
         artifact,
         p,
