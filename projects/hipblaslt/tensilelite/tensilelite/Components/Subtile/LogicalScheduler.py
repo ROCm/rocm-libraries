@@ -455,7 +455,7 @@ class SchedulerConfig:
         return prefix
 
     def __post_init__(self):
-        assert self.pgr in (0, 1, 2), f"pgr must be 0, 1, or 2, got {self.pgr}"
+        assert self.pgr >= 0, f"pgr must be non-negative, got {self.pgr}"
         if self.uniformPgrEpoch:
             assert self.pgr == 2, \
                 "uniformPgrEpoch currently requires PrefetchGlobalRead=2"

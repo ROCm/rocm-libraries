@@ -16,6 +16,7 @@ from functools import singledispatch
 from math import prod
 
 from rocisa.code import Module
+from .SubtileLdsRing import emitLrRingSwap, initLrRingSgpr, ldsRingDepth
 from rocisa.container import DSModifiers, EXEC, vgpr, sgpr
 from rocisa.enum import RegisterType
 from rocisa.instruction import (
@@ -186,16 +187,11 @@ def _emitLRDTLInit_1x2(tag, tile, ti, writer, kernel):
 @_emitLRLDSBufferSwap.register(LRTag_1x2)
 @_emitLRLDSBufferSwap.register(LRTag_TLU1)
 def _emitLRLDSSwap_1x2(tag, tile, ti, writer, kernel):
-  """Toggle LR read offsets between double-buffer halves.
-
-  XOR each sharedVgprLROffset with its swap mask to flip to the other buffer.
-  """
+  """Advance LR read offsets to the next LDS ring stage."""
   module = Module()
   module.addComment0("Emit code to swap %s LR vgpr offsets"%ti.tc)
-  for i in range(len(tile.sharedVgprLROffset)):
-    vOff  = tile.sharedVgprLROffset[i]
-    vSwap = tile.sharedVgprLROffsetSwap[i]
-    module.add(VXorB32(dst=vgpr(vOff), src0=vgpr(vOff), src1=vgpr(vSwap), comment=""))
+  module.add(emitLrRingSwap(writer, kernel, ti.tc,
+                            tile.sharedVgprLROffset, tile.sharedVgprLROffsetSwap))
   return module
 
 
@@ -982,17 +978,18 @@ def localReadDTLInitCommonSwapVgpr(writer, kernel):
   stmp = writer.sgprPool.checkOut(1, tag="_localReadDTLInitCommonSwapVgpr_stmp",
                                   preventOverflow=False)
   module.add(SMovB32(dst=sgpr(stmp), src=writer.ldsTotalSize, comment="Store Total Lds Size for one buffer"))
-  for i in range(len(atile.sharedVgprLROffset)):
-    vgprId = atile.sharedVgprLROffset[i]
-    vgprSwapId = atile.sharedVgprLROffsetSwap[i]
-    module.add(VAddU32(dst=vgpr(vgprSwapId), src0=vgpr(vgprId), src1=sgpr(stmp), comment=""))
-    module.add(VXorB32(dst=vgpr(vgprSwapId), src0=vgpr(vgprId), src1=vgpr(vgprSwapId), comment=""))
-
-  for i in range(len(btile.sharedVgprLROffset)):
-    vgprId = btile.sharedVgprLROffset[i]
-    vgprSwapId = btile.sharedVgprLROffsetSwap[i]
-    module.add(VAddU32(dst=vgpr(vgprSwapId), src0=vgpr(vgprId), src1=sgpr(stmp), comment=""))
-    module.add(VXorB32(dst=vgpr(vgprSwapId), src0=vgpr(vgprId), src1=vgpr(vgprSwapId), comment=""))
+  # Deeper rings step a shared scalar delta instead of XOR-ing a per-offset
+  # mask, so the mask only has to be built at depth 2.
+  if ldsRingDepth(kernel) <= 2:
+    for tile in (atile, btile):
+      for i in range(len(tile.sharedVgprLROffset)):
+        vgprId = tile.sharedVgprLROffset[i]
+        vgprSwapId = tile.sharedVgprLROffsetSwap[i]
+        module.add(VAddU32(dst=vgpr(vgprSwapId), src0=vgpr(vgprId), src1=sgpr(stmp), comment=""))
+        module.add(VXorB32(dst=vgpr(vgprSwapId), src0=vgpr(vgprId), src1=vgpr(vgprSwapId), comment=""))
+  else:
+    for tc in ("A", "B"):
+      initLrRingSgpr(writer, module, kernel, tc)
 
   writer.sgprPool.checkIn(stmp)
   return module

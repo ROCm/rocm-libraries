@@ -29,7 +29,7 @@ from rocisa.instruction import (
     BufferLoadB128,
     SAddCU32, SAddU32, SAddU64, SAndB32, SMaxI32, SMinU32, SMovB32, SMovB64, SMulI32,
     SNop, SOrB32, SSubI32, SSubU32, SXorB32,
-    SCBranchSCC1, SCmpEQU32, SCmpLeU32, SCSelectB32, SEndpgm,
+    SCBranchSCC1, SCmpEQU32, SCmpGeU32, SCmpLeU32, SCSelectB32, SEndpgm,
     SLShiftLeftB64, SLShiftRightB32,
     VAddU32, VAndB32, VCmpLtI32, VCmpXEqU32, VCndMaskB32,
     VLShiftLeftB32, VLShiftRightB32, VMovB32, VOrB32,
@@ -42,6 +42,7 @@ from .SubtileGeometry import (
     GRTag_1x1, GRTag_1x2, GRTag_2x2, GRTag_TLU1,
     sharedSwizzleBpe,
 )
+from .SubtileLdsRing import advanceLdsRingSgpr, initLdsRingSgpr, ldsRingDepth
 from .SubtileLsu import (emitAddLsuSgprOffset, emitLsuGlobalKOffset, ldsGroupStride,
                          lsuEnabled, waveIdInLsuGroup)
 from .SubtileScaleEmit import emitScaleGRLDSSwap
@@ -385,16 +386,11 @@ def _emitDTLInit_TLU0(tag, tile, ti, writer, kernel):
 @_emitGRLDSBufferSwap.register(GRTag_2x2)
 @_emitGRLDSBufferSwap.register(GRTag_TLU1)
 def _emitGRLDSSwap_TLU0(tag, tile, ti, writer, kernel):
-  """Toggle GR DTL write target between double-buffer halves.
-
-  XOR LocalWriteBaseAddr with Swap to flip to the other LDS buffer.
-  """
+  """Advance the GR DTL write target to the next LDS ring stage."""
   module = Module()
   tc = ti.tc
   module.addComment0("Emit code to swap %s GR m0 offsets"%tc)
-  module.add(SXorB32(dst=sgpr(f"LocalWriteBaseAddr{tc}"),
-             src0=sgpr(f"LocalWriteBaseAddr{tc}"), src1=sgpr(f"Swap{tc}"),
-             comment=""))
+  module.add(advanceLdsRingSgpr(writer, kernel, f"LocalWriteBaseAddr{tc}", tc))
   return module
 
 
@@ -1816,10 +1812,8 @@ def _globalReadDTLInitCommonSgpr_legacy(writer, kernel):
     emitAddLsuSgprOffset(writer, kernel, module, "LocalWriteBaseAddr%s" % tc,
                          ldsGroupStride(writer, tc), "%s LDS write base" % tc)
   module.add(SAddU32(dst=sgpr("LocalWriteBaseAddrB"), src0=sgpr("LocalWriteBaseAddrB"), src1=hex(writer.ldsStartOffsetB), comment=""))
-  module.add(SAddU32(dst=sgpr("SwapA"), src0=sgpr("LocalWriteBaseAddrA"), src1=writer.ldsTotalSize, comment=""))
-  module.add(SXorB32(dst=sgpr("SwapA"), src0=sgpr("LocalWriteBaseAddrA"), src1=sgpr("SwapA"), comment=""))
-  module.add(SAddU32(dst=sgpr("SwapB"), src0=sgpr("LocalWriteBaseAddrB"), src1=writer.ldsTotalSize, comment=""))
-  module.add(SXorB32(dst=sgpr("SwapB"), src0=sgpr("LocalWriteBaseAddrB"), src1=sgpr("SwapB"), comment=""))
+  for tc in ("A", "B"):
+    initLdsRingSgpr(writer, module, "LocalWriteBaseAddr%s" % tc, tc, ldsRingDepth(kernel))
   writer.vgprPool.checkIn(vgprWaveId)
   writer.vgprPool.checkIn(tmpVgpr)
   return module
@@ -1913,21 +1907,18 @@ def _grDTLInitBase_rowMajor(writer, kernel, module, tc, ti):
   writer.vgprPool.checkIn(rowOffset)
 
 
-def _grDTLInitSwap(writer, module, tc, kernel=None):
-  """Fold in the tensor's LDS start offset and build its double-buffer Swap mask."""
+def _grDTLInitSwap(writer, module, tc, kernel):
+  """Fold in the tensor's LDS start offset and build its ring-advance state."""
   base = "LocalWriteBaseAddr%s" % tc
-  # Must precede Swap, which is derived from whatever the base holds; the XOR
-  # delta is ldsTotalSize regardless, so every group still toggles between the
-  # same pair of buffers, just at its own offset within them.
-  if kernel is not None:
-    emitAddLsuSgprOffset(writer, kernel, module, base,
-                         ldsGroupStride(writer, tc), "%s LDS write base" % tc)
+  # Must precede the ring state, which is derived from whatever the base holds;
+  # the stage stride is ldsTotalSize regardless, so every group walks the same
+  # stages, just at its own offset within them.
+  emitAddLsuSgprOffset(writer, kernel, module, base,
+                       ldsGroupStride(writer, tc), "%s LDS write base" % tc)
   if tc == 'B' and writer.ldsStartOffsetB:
     module.add(SAddU32(dst=sgpr(base), src0=sgpr(base), src1=hex(writer.ldsStartOffsetB),
                comment="B: + ldsStartOffset"))
-  swap = "Swap%s" % tc
-  module.add(SAddU32(dst=sgpr(swap), src0=sgpr(base), src1=writer.ldsTotalSize, comment=""))
-  module.add(SXorB32(dst=sgpr(swap), src0=sgpr(base), src1=sgpr(swap), comment=""))
+  initLdsRingSgpr(writer, module, base, tc, ldsRingDepth(kernel))
 
 ##################################################
 # Subroutine to generate DTL M0 LDS buffer swap

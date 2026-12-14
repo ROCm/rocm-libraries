@@ -1606,6 +1606,9 @@ class KernelWriterAssembly(KernelWriter):
       "LocalWriteBaseAddrA", "LocalWriteBaseAddrB",
       "LocalWriteBaseAddrMXSA", "LocalWriteBaseAddrMXSB",
       "SwapA", "SwapB", "SwapMXSA", "SwapMXSB",
+      "RingWrapA", "RingWrapB", "RingWrapMXSA", "RingWrapMXSB",
+      "LrStageA", "LrStageB", "LrStageMXSA", "LrStageMXSB",
+      "LrDeltaA", "LrDeltaB", "LrDeltaMXSA", "LrDeltaMXSB",
     ]
     for name in sgprsToUndefine:
       if name in self.sgprs:
@@ -19019,6 +19022,9 @@ class KernelWriterAssembly(KernelWriter):
     _lendNames = ["LocalWriteBaseAddrA", "LocalWriteBaseAddrB",
                   "LocalWriteBaseAddrMXSA", "LocalWriteBaseAddrMXSB",
                   "SwapA", "SwapB", "SwapMXSA", "SwapMXSB",
+                  "RingWrapA", "RingWrapB", "RingWrapMXSA", "RingWrapMXSB",
+                  "LrStageA", "LrStageB", "LrStageMXSA", "LrStageMXSB",
+                  "LrDeltaA", "LrDeltaB", "LrDeltaMXSA", "LrDeltaMXSB",
                   "SrdA", "SrdB", "SrdMXSA", "SrdMXSB",
                   "SrdC"]
     assert not (set(_lendNames) & set(_neverLend)), \

@@ -11317,6 +11317,20 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           requiredUnalignedSgprVar.append("SwapMXSA")
         if kernel["ProblemType"]["MXBlockB"]:
           requiredUnalignedSgprVar.append("SwapMXSB")
+        # Rings deeper than two halves cannot be addressed by XOR, so each
+        # tensor also carries the address one past its last stage.
+        if kernel["NumLdsBlk"] > 2:
+          tcs = ["A", "B"]
+          if kernel["ProblemType"]["MXBlockA"]:
+            tcs.append("MXSA")
+          if kernel["ProblemType"]["MXBlockB"]:
+            tcs.append("MXSB")
+          for _tc in tcs:
+            # Write side: one past the last stage, for the wrap test.
+            requiredUnalignedSgprVar.append("RingWrap%s" % _tc)
+            # Read side: the stage counter and the delta it selects.
+            requiredUnalignedSgprVar.append("LrStage%s" % _tc)
+            requiredUnalignedSgprVar.append("LrDelta%s" % _tc)
       if kernel["ProblemType"]["Sparse"] and kernel["LocalWriteUseSgprMetadata"]:
         requiredUnalignedSgprVar.append("SwapMetadata")
 

@@ -18,6 +18,8 @@
 import math
 
 from rocisa.code import Module
+from .SubtileLdsRing import (advanceLdsRingSgpr, emitLrRingSwap, initLdsRingSgpr,
+                             initLrRingSgpr, ldsRingDepth)
 from rocisa.container import DSModifiers, MUBUFModifiers, vgpr, sgpr, mgpr
 from rocisa.instruction import (
     BufferLoadB128,
@@ -121,24 +123,20 @@ def emitScaleGRPtrUpdate(ti, writer, kernel, holdOnLastIter=False):
 # ---------------------------------------------------------------------------
 
 def emitScaleGRLDSSwap(ti, writer, kernel):
-  """Toggle scale GR DTL write target between double-buffer halves."""
+  """Advance the scale GR DTL write target to the next LDS ring stage."""
   module = Module()
   tc = ti.tc
   module.addComment0("Emit code to swap %s GR m0 offsets"%tc)
-  module.add(SXorB32(dst=sgpr(f"LocalWriteBaseAddr{tc}"),
-             src0=sgpr(f"LocalWriteBaseAddr{tc}"), src1=sgpr(f"Swap{tc}"),
-             comment=""))
+  module.add(advanceLdsRingSgpr(writer, kernel, f"LocalWriteBaseAddr{tc}", tc))
   return module
 
 
 def emitScaleLRLDSSwap(ti, writer, kernel):
-  """Toggle scale LR read offsets between double-buffer halves."""
+  """Advance scale LR read offsets to the next LDS ring stage."""
   module = Module()
   module.addComment0("Emit code to swap %s LR vgpr offsets"%ti.tc)
-  for i in range(len(ti.sharedVgprLROffset)):
-    vOff  = ti.sharedVgprLROffset[i]
-    vSwap = ti.sharedVgprLROffsetSwap[i]
-    module.add(VXorB32(dst=vgpr(vOff), src0=vgpr(vOff), src1=vgpr(vSwap), comment=""))
+  module.add(emitLrRingSwap(writer, kernel, ti.tc,
+                            ti.sharedVgprLROffset, ti.sharedVgprLROffsetSwap))
   return module
 
 
@@ -354,12 +352,17 @@ def _lraTileAssignmentScaleSwizzled_legacy(writer, kernel):
                          ldsGroupStride(writer, ti_.tc),
                          "%s LDS read base" % ti_.tc)
   module.add(SMovB32(dst=sgpr(tmpSgpr), src=writer.ldsTotalSize, comment="scale: total LDS size for swap"))
-  for ti_ in [tiA_, tiB_]:
-    for i in range(len(ti_.sharedVgprLROffset)):
-      vgprId     = ti_.sharedVgprLROffset[i]
-      vgprSwapId = ti_.sharedVgprLROffsetSwap[i]
-      module.add(VAddU32(dst=vgpr(vgprSwapId), src0=vgpr(vgprId), src1=sgpr(tmpSgpr), comment="scale%s: LR swap"%ti_.tc))
-      module.add(VXorB32(dst=vgpr(vgprSwapId), src0=vgpr(vgprId), src1=vgpr(vgprSwapId), comment="scale%s: LR swap"%ti_.tc))
+  # See localReadDTLInitCommonSwapVgpr: only depth 2 needs a per-offset mask.
+  if ldsRingDepth(kernel) <= 2:
+    for ti_ in [tiA_, tiB_]:
+      for i in range(len(ti_.sharedVgprLROffset)):
+        vgprId     = ti_.sharedVgprLROffset[i]
+        vgprSwapId = ti_.sharedVgprLROffsetSwap[i]
+        module.add(VAddU32(dst=vgpr(vgprSwapId), src0=vgpr(vgprId), src1=sgpr(tmpSgpr), comment="scale%s: LR swap"%ti_.tc))
+        module.add(VXorB32(dst=vgpr(vgprSwapId), src0=vgpr(vgprId), src1=vgpr(vgprSwapId), comment="scale%s: LR swap"%ti_.tc))
+  else:
+    for ti_ in [tiA_, tiB_]:
+      initLrRingSgpr(writer, module, kernel, ti_.tc)
   writer.sgprPool.checkIn(tmpSgpr)
   return module
 
@@ -486,10 +489,9 @@ def globalReadScaleSwizzledDTLInitCommonSgpr(writer, kernel):
   module.add(SAddU32(dst=sgpr("LocalWriteBaseAddrMXSA"), src0=sgpr("LocalWriteBaseAddrMXSA"), src1=hex(writer.ldsStartOffsetMXSA), comment=""))
   module.add(SAddU32(dst=sgpr("LocalWriteBaseAddrMXSB"), src0=sgpr("LocalWriteBaseAddrMXSB"), src1=hex(writer.ldsStartOffsetMXSB), comment=""))
 
-  module.add(SAddU32(dst=sgpr("SwapMXSA"), src0=sgpr("LocalWriteBaseAddrMXSA"), src1=writer.ldsTotalSize, comment=""))
-  module.add(SXorB32(dst=sgpr("SwapMXSA"), src0=sgpr("LocalWriteBaseAddrMXSA"), src1=sgpr("SwapMXSA"), comment=""))
-  module.add(SAddU32(dst=sgpr("SwapMXSB"), src0=sgpr("LocalWriteBaseAddrMXSB"), src1=writer.ldsTotalSize, comment=""))
-  module.add(SXorB32(dst=sgpr("SwapMXSB"), src0=sgpr("LocalWriteBaseAddrMXSB"), src1=sgpr("SwapMXSB"), comment=""))
+  depth = ldsRingDepth(kernel)
+  for tc in ("MXSA", "MXSB"):
+    initLdsRingSgpr(writer, module, "LocalWriteBaseAddr%s" % tc, tc, depth)
 
   writer.vgprPool.checkIn(vgprWaveId)
   return module

@@ -107,6 +107,12 @@ from .Validators.Subtile import (subtileStackForTLU1, subtileTLU1StackReason,
 from ..Common.Utilities import isMxf4SubtilePath, isSubtileSwizzledTensor, plsinFp8Operand, plsinStoreDataTypes, swizzleTensorMaxDepthU, SWIZZLE_BLOCK_ROWS
 
 
+# Deepest LDS ring the subtile scheduler can drive. The ring is indexed with a
+# running slot counter, so the depth itself is not the limit; LDS capacity is,
+# and that is enforced separately against DeviceLDS. This caps the search space.
+SUBTILE_MAX_PGR = 8
+
+
 def _oneSidedMX(state):
   """True when exactly one of A and B carries MX scales."""
   problemType = state["ProblemType"]
@@ -1838,9 +1844,10 @@ class Solution(collections.abc.Mapping):
           for field in ("LSC", "LSP", "NumLoadsCoalesced", "NumLoadsPerpendicular", "NumTotalPackedLoads"):
             state["%s%s" % (field, tc)] = 0
 
-      if state["PrefetchGlobalRead"] not in [0, 1, 2]:
+      if state["PrefetchGlobalRead"] not in range(SUBTILE_MAX_PGR + 1):
         reject(state, printRejectionReason,
-               "UseSubtileImpl=1 requires PrefetchGlobalRead 0, 1 or 2, got %d" % state["PrefetchGlobalRead"])
+               "UseSubtileImpl=1 requires PrefetchGlobalRead in [0, %d], got %d"
+               % (SUBTILE_MAX_PGR, state["PrefetchGlobalRead"]))
       if not (state["MatrixInstM"] == 16 and state["MatrixInstN"] == 16):
         reject(state, printRejectionReason, "UseSubtileImpl=1 requires MatrixInst 16x16")
       if state["_ScheduleIterAlg"] == 1 or state["_ScheduleIterAlg"] == 2:
