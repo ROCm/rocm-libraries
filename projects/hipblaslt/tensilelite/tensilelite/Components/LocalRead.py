@@ -33,7 +33,7 @@ from rocisa.instruction import SMovB32, SWaitCnt, VOrB32, VPermB32, VLShiftLeftO
 
 from ..Component import LocalRead
 from ..Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxsRotateGroups, mxsbRotateMidGroup, mxsbRotateSplit
-from ..SolutionStructs.segment_interleave import num_components as segNumComponents, b_rotate_mid_group as segBRotateMidGroup
+from ..SolutionStructs.segment_interleave import num_components as segNumComponents, b_rotate_mid_group as segBRotateMidGroup, a_rotate_mid_group as segARotateMidGroup
 from ..Common.LdsReadPlan import (
     gfx1250_lds_offset_bytes,
     make_local_read_loop_plan,
@@ -2116,9 +2116,15 @@ class LocalReadMFMA(LocalRead):
                                 assert registerIndex < numLra, \
                                     "LDSSegmentInterleave: %s read at LDS offset %d needs LocalReadAddr%s+%u, but only %u exist" \
                                     % (tc, paramList[0], tc, registerIndex, numLra)
+                            midGroupA = segARotateMidGroup(kernel) if tc == "A" else 0
+                            if midGroupA:
+                                assert addrIdx == 0 and numOffsets == 1
+                                registerIndex = 0 if vIdx < midGroupA else 2 if vIdx == midGroupA else 1
                             srcAddr=vgpr("LocalReadAddr%s+%u"%(tc, registerIndex))
                             tdmFullLdsOffset = paramList[0]
                             paramList[0] -= addrIdx * 65536
+                            if midGroupA and vIdx > midGroupA:
+                                paramList[0] -= (midGroupA + 1) * _segOff["aGroupBytes"]
 
                             if numOffsets == 1:
                                 ds = DSModifiers(na=1, offset=paramList[0])

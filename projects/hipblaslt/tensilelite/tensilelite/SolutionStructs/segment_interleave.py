@@ -531,13 +531,60 @@ def _vidx_even(state, tc):
     return vw > 0 and wt % vw == 0 and (wt // vw) % 2 == 0
 
 
+def a_rotate_mid_group(state):
+    if not state.get("LDSSegmentARotate") or list(state["MIWaveGroup"]) != [1, 4]:
+        return 0
+    vw, wt = state["VectorWidthA"], state["MIWaveTile"][0]
+    if vw <= 0 or wt % vw != 0:
+        return 0
+    nA = wt // vw
+    return nA // 2 if nA % 2 == 1 and nA >= 3 else 0
+
+
+def _evaluate_rotate_ab_1x4_odd(state):
+    h = a_rotate_mid_group(state)
+    pt = state["ProblemType"]
+    if pt.get("MXBlockA") or pt.get("MXBlockB"):
+        return _no("[1,4] A+B rotate: odd MIWaveTile[0]/VectorWidthA does not support MX scales")
+    if state["LdsOffsetA"] != 0:
+        return _no("[1,4] A+B rotate: odd MIWaveTile[0]/VectorWidthA needs LdsOffsetA == 0")
+    if not _b_readable(state):
+        return _no("[1,4] A+B rotate: B cannot be split across segments")
+    nA = state["MIWaveTile"][0] // state["VectorWidthA"]
+    fB = _footprint(state, "B")
+    aSpan = _tensor_footprint(state, "A")
+    if aSpan % nA != 0:
+        return _no("[1,4] A+B rotate: A groups do not divide the padded A span")
+    G = aSpan // nA
+    rows = state["MatrixInstM"] * state.get("MatrixInstBM", 1) * state["VectorWidthA"]
+    groupData = int(rows * state["DepthU"] * _bpe(state, "A"))
+    blk, padElems = state["LdsBlockSizePerPadA"], state["LdsPadA"]
+    if blk != 0 and padElems != 0 and groupData % blk != 0:
+        return _no("[1,4] A+B rotate: A group is not a whole number of padding blocks")
+    if G != groupData + _pad(groupData, blk, padElems, _bpe(state, "A")):
+        return _no("[1,4] A+B rotate: A group bytes do not match the padded span")
+    baseA = SEG - (h + 1) * G
+    if baseA < fB:
+        return _no("[1,4] A+B rotate: odd nA: B component + A groups up to the middle one >= 64K")
+    if h * G + fB > SEG:
+        return _no("[1,4] A+B rotate: odd nA: A groups after the middle one + B component > 64K")
+    o = {"ldsBaseB": 0, "ldsBaseA": baseA, "writeStrideBytes": SEG + h * G, "readStrideBytesB": SEG,
+         "footprintPacked": True, "aBaseline": True, "activeTC": "B", "rotateAB": True,
+         "aMidGroup": h, "aGroupBytes": G}
+    return {"applicable": True, "aligned": True, "offsets": o, "blockSpan": SEG + h * G + fB,
+            "reason": "rotate-ab-1x4-odd-aligned",
+            "segmentMap": "AROTATE-1x4-ODD seg0={B0,A0..A%d} seg1={A%d..,B1}" % (h, h + 1)}
+
+
 def _evaluate_rotate_ab_1x4(state):
     if state.get("PrefetchGlobalRead") != 2:
         return _no("[1,4] A+B rotate: needs PGR=2 (aligned layout grows LDS)")
-    if not _vidx_even(state, "A"):
-        return _no("[1,4] A+B rotate: MIWaveTile[0]/VectorWidthA must be even")
     if not _vidx_even(state, "B"):
         return _no("[1,4] A+B rotate: MIWaveTile[1]/VectorWidthB must be even")
+    if a_rotate_mid_group(state):
+        return _evaluate_rotate_ab_1x4_odd(state)
+    if not _vidx_even(state, "A"):
+        return _no("[1,4] A+B rotate: MIWaveTile[0]/VectorWidthA must be even or an odd count >= 3")
     s2 = dict(state)
     s2["_abSplit"] = True
     r = evaluate(s2)
@@ -709,8 +756,15 @@ def a_rotate_reason(state):
             return "MX: padded MXSA needs MIWaveTile[0]/VectorWidthA == 2"
     if pt.get("SwizzleTensorA"):                              return "SwizzleTensorA not supported"
     o = state.get("LDSSegInterleaveOffsets") or {}
+    h = a_rotate_mid_group(state)
+    if h:
+        if pt.get("MXBlockA") or pt.get("MXBlockB"):          return "odd MIWaveTile[0]/VectorWidthA: MX scales not supported"
+        if not o.get("rotateAB") or o.get("aMidGroup") != h:  return "needs the [1,4] odd A+B layout"
+        G = o.get("aGroupBytes", 0)
+        if G <= 0 or o.get("ldsBaseA") != SEG - (h + 1) * G:  return "odd A layout: A must end h groups past the 64K boundary"
+        return None
     if not o.get("rotateAB"):                                 return "needs the [1,4] A+B layout [A0][B0][A1][B1]"
-    if not _vidx_even(state, "A"):                            return "MIWaveTile[0]/VectorWidthA must be even"
+    if not _vidx_even(state, "A"):                            return "MIWaveTile[0]/VectorWidthA must be even or an odd count >= 3"
     S = o.get("readStrideBytesA", o.get("writeStrideBytes", 0))
     if not (SEG <= S < 2 * SEG):                              return "component stride must be in [64K, 128K)"
     fA = _footprint(state, "A")

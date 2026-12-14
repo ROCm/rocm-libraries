@@ -1675,3 +1675,51 @@ def test_abrotate_mx_scales_gate():
     s = _with_mx(_abrot14_state(), MXBlockA=32)
     s["MXScaleFormat"] = "Auto"
     _arot_rejects(s, "InMemorySwizzle")
+
+
+def _abrot14_odd_state(wt0=6, vwa=2, wt1=2, vwb=1, **ovr):
+    return _abrot14_state(MIWaveTile=[wt0, wt1], VectorWidthA=vwa, VectorWidthB=vwb, **ovr)
+
+
+def test_abrotate_odd_na_layout_and_gate():
+    for wt0, vwa, h in ((6, 2, 1), (10, 2, 2), (12, 4, 1)):
+        s = _abrot14_odd_state(wt0, vwa, DepthU=128)
+        r = evaluate(s)
+        assert r["applicable"] and r["aligned"] and r["reason"] == "rotate-ab-1x4-odd-aligned", (wt0, vwa, r["reason"])
+        o = r["offsets"]
+        G = o["aGroupBytes"]
+        assert o["aMidGroup"] == h and o["rotateAB"] is True and o["aBaseline"] is True
+        assert o["ldsBaseA"] == SEG - (h + 1) * G and o["ldsBaseB"] == 0
+        assert o["writeStrideBytes"] == SEG + h * G and o["readStrideBytesB"] == SEG
+        assert o["ldsBaseA"] >= _footprint(s, "B")
+        assert r["blockSpan"] == SEG + h * G + _footprint(s, "B")
+        assert a_rotate_reason(s) is None, (wt0, vwa, a_rotate_reason(s))
+        assert b_rotate_reason(s) is None, (wt0, vwa, b_rotate_reason(s))
+
+
+def test_abrotate_odd_na_rejects():
+    r = evaluate(_abrot14_odd_state(12, 4, 4, 2, DepthU=256))
+    assert not r["applicable"] and "B component + A groups" in r["reason"], r["reason"]
+    r = evaluate(_abrot14_odd_state(2, 2))
+    assert not r["applicable"] and "even or an odd count >= 3" in r["reason"], r["reason"]
+    r = evaluate(_abrot14_odd_state(6, 2, 2, 2))
+    assert not r["applicable"] and "VectorWidthB must be even" in r["reason"], r["reason"]
+    r = evaluate(_abrot14_odd_state(6, 2, PrefetchGlobalRead=1))
+    assert not r["applicable"] and "PGR=2" in r["reason"], r["reason"]
+    r = evaluate(_with_mx(_abrot14_odd_state(6, 2), MXBlockA=32))
+    assert not r["applicable"] and "MX" in r["reason"], r["reason"]
+    r = evaluate(_with_mx(_abrot14_odd_state(6, 2), MXBlockB=32))
+    assert not r["applicable"] and "MX" in r["reason"], r["reason"]
+    r = evaluate(_abrot14_odd_state(6, 2, LdsOffsetA=4096))
+    assert not r["applicable"] and "LdsOffsetA" in r["reason"], r["reason"]
+
+
+def test_abrotate_odd_na_gate_checks_layout():
+    s = _abrot14_odd_state(6, 2)
+    o = s["LDSSegInterleaveOffsets"]
+    s["LDSSegInterleaveOffsets"] = {**o, "ldsBaseA": o["ldsBaseA"] - 256}
+    _arot_rejects(s, "h groups past the 64K boundary")
+    s["LDSSegInterleaveOffsets"] = {k: v for k, v in o.items() if k != "aMidGroup"}
+    _arot_rejects(s, "odd A+B layout")
+    s = _with_mx(_abrot14_odd_state(6, 2), MXBlockA=32)
+    _arot_rejects(s, "MX scales not supported")

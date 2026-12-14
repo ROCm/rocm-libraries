@@ -83,7 +83,8 @@ from .SolutionStructs import Solution, isPackedIndex
 from .SolutionStructs.Problem import isFusedA2A
 from .SolutionStructs.Utilities import getMiInputType, isSubtileIterateMode
 from .SolutionStructs.segment_interleave import num_components as segNumComponents, \
-  read_immediate_component_reach as segReadImmediateReach, b_rotate_mid_group as segBRotateMidGroup
+  read_immediate_component_reach as segReadImmediateReach, b_rotate_mid_group as segBRotateMidGroup, \
+  a_rotate_mid_group as segARotateMidGroup
 from .SolutionStructs.mxs_interleave_extra import LOCAL_READ_SELECTION_TABLE
 from .AsmMemoryInstruction import MemoryInstruction
 from .Activation import ActivationModule
@@ -10581,6 +10582,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
         if kernel.get("LDSSegmentARotate"):
           numVgprMultiplierA = (maxOffsetA + maxLDSConstOffset - 1) // maxLDSConstOffset
+          if segARotateMidGroup(kernel):
+            numVgprMultiplierA = 3
         else:
           numVgprMultiplierA = maxOffsetA // maxLDSConstOffset + 1
         # maxOffsetB is an extent (last byte is maxOffsetB-1), so an exact multiple of the reach needs no extra register.
@@ -11918,6 +11921,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         self.defineSgpr("MXSBRotateMidDelta", 1)
       if kernel.get("LDSSegmentARotate"):
         self.defineSgpr("ARotateLRDelta", 1)
+        if segARotateMidGroup(kernel):
+          self.defineSgpr("ARotateMidDelta", 1)
     if (kernel.get("LDSSegInterleaveOffsets") or {}).get("pairedBuffers"):
       # One mask per name tdmPairedSwapMask gives: a mask per live descriptor SET.
       _owners = list(tdmPairedSwapOwners(kernel) or ["A"])
