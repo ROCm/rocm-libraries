@@ -353,7 +353,7 @@ namespace hipblaslt_jit
             for(const auto& solution : solutions)
             {
                 uint64_t hash = 0;
-                if(!solution || !semanticNameHash(solution->customKernel, hash))
+                if(!solution || !semanticNameHash(solution->getCustomKernel(), hash))
                     return {};
                 text += std::to_string(solution->index);
                 text += ' ';
@@ -439,7 +439,7 @@ namespace hipblaslt_jit
                                std::map<std::string, CodeObjectFit>&   codeObjects)
         {
             uint64_t hash = 0;
-            if(solution.kernelName.empty() || !semanticNameHash(solution.customKernel, hash))
+            if(solution.kernelName.empty() || !semanticNameHash(solution.getCustomKernel(), hash))
                 return CodeObjectFit::Rejects;
             if(!storedHashAgrees(slice / (prefix + ".hash"), solution.index, hash))
                 return CodeObjectFit::Rejects;
@@ -484,13 +484,13 @@ namespace hipblaslt_jit
                     return {};
                 const auto fromConfig = TensileLite::solutionFromState(*state);
                 uint64_t   configHash = 0;
-                if(!fromConfig || !semanticNameHash(fromConfig->customKernel, configHash))
+                if(!fromConfig || !semanticNameHash(fromConfig->getCustomKernel(), configHash))
                     return failed(Stage::Publish,
                                   "custom.config does not name KernelsFromAnywhere arguments");
                 for(const auto& solution : solutions)
                 {
                     uint64_t hash = 0;
-                    if(!solution || !semanticNameHash(solution->customKernel, hash)
+                    if(!solution || !semanticNameHash(solution->getCustomKernel(), hash)
                        || hash != configHash)
                         return failed(Stage::Publish,
                                       "The solution's KernelsFromAnywhere semantic names do not "

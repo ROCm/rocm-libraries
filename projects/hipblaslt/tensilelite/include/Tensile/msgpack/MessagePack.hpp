@@ -419,7 +419,8 @@ namespace TensileLite
 
                         MessagePackInput            sub(handle.get(), nullptr);
                         std::shared_ptr<MySolution> solution;
-                        PointerMappingTraits<MySolution, MessagePackInput>::mapping(sub, solution);
+                        MappingTraits<std::shared_ptr<MySolution>, MessagePackInput>::mapping(
+                            sub, solution);
 
                         if(!sub.error.empty())
                             return nullptr;

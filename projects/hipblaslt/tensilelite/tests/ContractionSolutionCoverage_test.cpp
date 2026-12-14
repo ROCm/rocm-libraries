@@ -707,14 +707,22 @@ namespace
         return problem;
     }
 
-    void configureCustom(ContractionSolution& s, ContractionProblemGemm const& problem)
+    CustomKernel customDescriptor()
     {
-        configure(s, problem, 1, 0);
-        s.customKernel.name      = "covcs_custom";
-        s.customKernel.macrotile = TensileLite::dim3(64, 64, 32);
-        s.customKernel.threads   = TensileLite::dim3(256, 1, 1);
-        s.customKernel.grid
-            = {CustomGridSize::TilesX, CustomGridSize::TilesY, CustomGridSize::Batch};
+        CustomKernel kernel;
+        kernel.name      = "covcs_custom";
+        kernel.macrotile = TensileLite::dim3(64, 64, 32);
+        kernel.threads   = TensileLite::dim3(256, 1, 1);
+        kernel.grid = {CustomGridSize::TilesX, CustomGridSize::TilesY, CustomGridSize::Batch};
+        return kernel;
+    }
+
+    std::shared_ptr<ContractionSolution> makeCustomSolution(ContractionProblemGemm const& problem,
+                                                            CustomKernel                  kernel)
+    {
+        auto solution = ContractionSolution::Create(std::move(kernel));
+        configure(*solution, problem, 1, 0);
+        return solution;
     }
 
     bool needsSpecialTensor(CustomArgSemantic sem)
@@ -756,6 +764,11 @@ namespace
         case CustomArgSemantic::HybridSKGridOrSKItersPerWI:
         case CustomArgSemantic::HybridSKTilesAndSplitOrSKGrid:
             return true;
+        // Create() rejects PersistentGrid unless the kernel uses persistent loop argument
+        // layout 1, which forbids the other arguments packed here.
+        // PersistentArgumentLayout_test.cpp covers it.
+        case CustomArgSemantic::PersistentGrid:
+            return true;
         default:
             // rocRoller Stream-K kernargs (RR_SK*) need a single-batch problem; they are
             // covered by RocRollerStreamKKernargs_test.cpp.
@@ -773,8 +786,7 @@ TEST(CustomKernelCall, EverySemanticPacksItsValue)
     inputs.scaleZeroA     = buf.scaleA.data() + 1;
     auto hw               = gpu();
 
-    ContractionSolution s;
-    configureCustom(s, problem);
+    auto kernel = customDescriptor();
     for(int i = 0; i < static_cast<int>(CustomArgSemantic::COUNT); ++i)
     {
         auto sem = static_cast<CustomArgSemantic>(i);
@@ -785,10 +797,13 @@ TEST(CustomKernelCall, EverySemanticPacksItsValue)
                                 || sem == CustomArgSemantic::RR_NumTilesN)
                                  ? CustomArgType::int64 // tile counts are 64-bit
                                  : CustomArgType::uint32;
-        s.customKernel.args.push_back({type, sem, 0, 0});
+        kernel.args.push_back({type, sem, 0, 0});
     }
     // A second debug pattern increments; a padded argument adds bytes.
-    s.customKernel.args.push_back({CustomArgType::uint32, CustomArgSemantic::DebugPattern, 8, 0});
+    kernel.args.push_back({CustomArgType::uint32, CustomArgSemantic::DebugPattern, 8, 0});
+
+    auto  solution = makeCustomSolution(problem, std::move(kernel));
+    auto& s        = *solution;
 
     KernelInvocation call;
     auto             out = capturedStdout([&] {
@@ -896,12 +911,13 @@ TEST(CustomKernelCall, EverySemanticPacksItsValue)
 TEST(CustomKernelCall, UninitializedMetadataIsRejected)
 {
     auto                problem = makeProblem();
-    ContractionSolution s;
-    configure(s, problem);
-    s.customKernel.name = "covcs_custom";
+    CustomKernel kernel;
+    kernel.name = "covcs_custom";
+    auto s      = ContractionSolution::Create(std::move(kernel));
+    configure(*s, problem);
     Buffers buf;
     auto    inputs = buf.inputs();
-    EXPECT_THROW(s.generateCustomCall<false>(
+    EXPECT_THROW(s->generateCustomCall<false>(
                      problem, inputs, gpu(), PersistentLaunchSettings{}, GSUSettings{}),
                  std::runtime_error);
 }
@@ -937,21 +953,21 @@ TEST(CustomKernelCall, GridSizesFollowTheirDefinitions)
                    Case{CustomGridSize::ComputeUnits, 304}})
     {
         SCOPED_TRACE(toString(tc.size));
-        ContractionSolution s;
-        configureCustom(s, problem);
-        s.customKernel.grid = {tc.size, CustomGridSize::One, CustomGridSize::One};
-        s.customKernel.args = {{CustomArgType::uint32, CustomArgSemantic::ItersPerTile}};
-        auto call = s.generateCustomCall<false>(problem, inputs, hw, launch, GSUSettings{});
+        auto kernel = customDescriptor();
+        kernel.grid = {tc.size, CustomGridSize::One, CustomGridSize::One};
+        kernel.args = {{CustomArgType::uint32, CustomArgSemantic::ItersPerTile}};
+        auto s      = makeCustomSolution(problem, std::move(kernel));
+        auto call   = s->generateCustomCall<false>(problem, inputs, hw, launch, GSUSettings{});
         EXPECT_EQ(call.numWorkGroups.x, tc.expected);
         EXPECT_EQ(call.numWorkItems.x, tc.expected * 256);
     }
 
-    ContractionSolution s;
-    configureCustom(s, problem);
-    s.customKernel.grid
+    auto kernel = customDescriptor();
+    kernel.grid
         = {static_cast<CustomGridSize>(CustomGridSize::CustomGridSize_Count), CustomGridSize::One,
            CustomGridSize::One};
-    EXPECT_THROW(s.generateCustomCall<false>(problem, inputs, hw, launch, GSUSettings{}),
+    auto s = makeCustomSolution(problem, std::move(kernel));
+    EXPECT_THROW(s->generateCustomCall<false>(problem, inputs, hw, launch, GSUSettings{}),
                  std::runtime_error);
 }
 
@@ -962,11 +978,9 @@ TEST(CustomKernelCall, LegacyStreamKSchedulingArguments)
     auto    inputs = buf.inputs();
     auto    hw     = gpu();
 
-    ContractionSolution s;
-    configureCustom(s, problem);
-    s.customKernel.workspaceType = CustomWorkspaceType::StreamK;
-    s.customKernel.grid
-        = {CustomGridSize::StreamKNoBatch, CustomGridSize::One, CustomGridSize::One};
+    auto kernel          = customDescriptor();
+    kernel.workspaceType = CustomWorkspaceType::StreamK;
+    kernel.grid = {CustomGridSize::StreamKNoBatch, CustomGridSize::One, CustomGridSize::One};
     for(auto sem : {CustomArgSemantic::ItersPerTile,
                     CustomArgSemantic::MagicNumberItersPerTile,
                     CustomArgSemantic::MagicShiftItersPerTile,
@@ -975,7 +989,9 @@ TEST(CustomKernelCall, LegacyStreamKSchedulingArguments)
                     CustomArgSemantic::SKGrid,
                     CustomArgSemantic::SKTilesAndSplit,
                     CustomArgSemantic::AddressFlags})
-        s.customKernel.args.push_back({CustomArgType::uint32, sem});
+        kernel.args.push_back({CustomArgType::uint32, sem});
+    auto  solution = makeCustomSolution(problem, std::move(kernel));
+    auto& s        = *solution;
 
     // 4 tiles of 256 / 32 = 8 iterations each.
     const uint32_t itersPerTile = 8, numTiles = 4;
@@ -1024,11 +1040,9 @@ TEST(CustomKernelCall, WorkspaceRedirectsForSplitKAndGradientBias)
     auto    inputs = buf.inputs();
     auto    hw     = gpu();
 
-    ContractionSolution s;
-    configureCustom(s, problem);
-    s.customKernel.grid
-        = {CustomGridSize::TilesX, CustomGridSize::TilesYGSU, CustomGridSize::Batch};
-    s.customKernel.args = {{CustomArgType::uint64, CustomArgSemantic::AddressC},
+    auto kernel = customDescriptor();
+    kernel.grid = {CustomGridSize::TilesX, CustomGridSize::TilesYGSU, CustomGridSize::Batch};
+    kernel.args = {{CustomArgType::uint64, CustomArgSemantic::AddressC},
                            {CustomArgType::uint64, CustomArgSemantic::AddressD},
                            {CustomArgType::uint32, CustomArgSemantic::StrideCK},
                            {CustomArgType::uint32, CustomArgSemantic::StrideC0},
@@ -1037,6 +1051,8 @@ TEST(CustomKernelCall, WorkspaceRedirectsForSplitKAndGradientBias)
                            {CustomArgType::uint64, CustomArgSemantic::Synchronizer},
                            {CustomArgType::uint64, CustomArgSemantic::AddressBias},
                            {CustomArgType::uint64, CustomArgSemantic::AddressGateResidual}};
+    auto  solution = makeCustomSolution(problem, std::move(kernel));
+    auto& s        = *solution;
 
     // MultipleBuffer split-K: C and D are both the workspace, with packed strides.
     s.sizeMapping.globalSplitU       = 4;
@@ -1080,14 +1096,14 @@ TEST(CustomKernelCall, SparseMetadataStrides)
     Buffers buf;
     auto    inputs = buf.inputs();
 
-    ContractionSolution s;
-    configureCustom(s, problem);
-    s.problemType.sparse = 1;
-    s.customKernel.args  = {{CustomArgType::uint32, CustomArgSemantic::StrideMetadata0},
-                           {CustomArgType::uint32, CustomArgSemantic::StrideMetadata1},
-                           {CustomArgType::uint64, CustomArgSemantic::AddressA},
-                           {CustomArgType::uint32, CustomArgSemantic::StrideA0}};
-    auto call            = s.generateCustomCall<true>(problem, inputs, gpu(), {}, GSUSettings{});
+    auto kernel = customDescriptor();
+    kernel.args = {{CustomArgType::uint32, CustomArgSemantic::StrideMetadata0},
+                   {CustomArgType::uint32, CustomArgSemantic::StrideMetadata1},
+                   {CustomArgType::uint64, CustomArgSemantic::AddressA},
+                   {CustomArgType::uint32, CustomArgSemantic::StrideA0}};
+    auto s               = makeCustomSolution(problem, std::move(kernel));
+    s->problemType.sparse = 1;
+    auto call            = s->generateCustomCall<true>(problem, inputs, gpu(), {}, GSUSettings{});
     EXPECT_EQ(argValue<uint32_t>(call.args, "StrideMetadata0"), problem.metadata().strides()[1]);
     EXPECT_EQ(argValue<uint32_t>(call.args, "StrideMetadata1"), problem.metadata().strides()[2]);
     // Sparse A reads the compressed tensor.
@@ -1734,11 +1750,17 @@ TEST(SolutionQueries, UniformSummationOrderSelectionTally)
     auto hw      = gpu();
     auto problem = makeProblem();
     problem.setParams().setUniformSummationOrder(1);
-    ContractionSolution s;
+    CustomKernel kernel;
+    kernel.name      = "covcs_handwritten";
+    kernel.macrotile = TensileLite::dim3(64, 64, 32);
+    kernel.threads   = TensileLite::dim3(256, 1, 1);
+    auto uniformKernel                  = kernel;
+    uniformKernel.uniformSummationOrder = true;
+    auto sp                             = ContractionSolution::Create(std::move(kernel));
+    auto& s                             = *sp;
     configure(s, problem);
-    s.customKernel.name      = "covcs_handwritten";
-    s.customKernel.macrotile = TensileLite::dim3(64, 64, 32);
-    s.customKernel.threads   = TensileLite::dim3(256, 1, 1);
+    auto uniform = ContractionSolution::Create(std::move(uniformKernel));
+    configure(*uniform, problem);
 
     uniformSummationOrderSelectionTallyReset();
     size_t examined = 99, refused = 99;
@@ -1750,9 +1772,8 @@ TEST(SolutionQueries, UniformSummationOrderSelectionTally)
         ScopedTensileDb db("0x400000");
         EXPECT_FALSE(s.uniformSummationOrderSupported(problem, hw));
         EXPECT_FALSE(s.uniformSummationOrderSupported(problem, hw));
-        s.customKernel.uniformSummationOrder = true;
-        s.sizeMapping.staggerU               = 4;
-        EXPECT_FALSE(s.uniformSummationOrderSupported(problem, hw));
+        uniform->sizeMapping.staggerU = 4;
+        EXPECT_FALSE(uniform->uniformSummationOrderSupported(problem, hw));
     }
     auto report = uniformSummationOrderSelectionTallyReport(examined, refused);
     EXPECT_EQ(examined, 3u);

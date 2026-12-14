@@ -123,7 +123,7 @@ namespace TensileLite
             }
 
             auto const& sm               = solution->sizeMapping;
-            auto const& ck               = solution->customKernel;
+            auto const& ck               = solution->getCustomKernel();
             bool const  partialReduction = sm.requiresPartialReduction();
             bool const  customStreamK    = ck.workspaceType == CustomWorkspaceType::StreamK
                                         || ck.workspaceType == CustomWorkspaceType::StreamKWithReduction

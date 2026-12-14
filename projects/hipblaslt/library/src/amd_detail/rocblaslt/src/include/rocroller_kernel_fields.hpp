@@ -15,7 +15,7 @@
 
 inline RocRollerKernelFields rocRollerKernelFields(const TensileLite::ContractionSolution& solution)
 {
-    const auto&           kernel = solution.customKernel;
+    const auto&           kernel = solution.getCustomKernel();
     RocRollerKernelFields fields;
     fields.tileM   = static_cast<int>(kernel.macrotile.x);
     fields.tileN   = static_cast<int>(kernel.macrotile.y);

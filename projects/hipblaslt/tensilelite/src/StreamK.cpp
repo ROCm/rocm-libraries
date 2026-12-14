@@ -491,9 +491,9 @@ namespace TensileLite
             static_cast<int64_t>(problem.problemSizes()[0]),
             static_cast<int64_t>(problem.problemSizes()[1]),
             static_cast<int64_t>(problem.problemSizes()[problem.problemSizes().size() - 1]),
-            customKernel.macrotile.x,
-            customKernel.macrotile.y,
-            customKernel.macrotile.z,
+            m_customKernel.macrotile.x,
+            m_customKernel.macrotile.y,
+            m_customKernel.macrotile.z,
             rocRollerStreamKGrid(problem, hardware));
     }
 
@@ -524,10 +524,10 @@ namespace TensileLite
         req.smCountTarget          = problem.getParams().smCountTarget();
         req.computeUnitCount       = pAMDGPU->computeUnitCount;
         req.persistentMaxCUs       = pAMDGPU->persistentMaxCUs;
-        req.tileM                  = static_cast<size_t>(customKernel.macrotile.x);
-        req.tileN                  = static_cast<size_t>(customKernel.macrotile.y);
-        req.tileK                  = static_cast<size_t>(customKernel.macrotile.z);
-        req.occupancy              = static_cast<int>(customKernel.occupancy);
+        req.tileM                  = static_cast<size_t>(m_customKernel.macrotile.x);
+        req.tileN                  = static_cast<size_t>(m_customKernel.macrotile.y);
+        req.tileK                  = static_cast<size_t>(m_customKernel.macrotile.z);
+        req.occupancy              = static_cast<int>(m_customKernel.occupancy);
         req.workspaceSize          = problem.workspaceSize();
         req.workspaceSizePerElemC  = sizeMapping.workspaceSizePerElemC;
 
@@ -597,13 +597,13 @@ namespace TensileLite
                static_cast<int64_t>(problem.problemSizes()[0]),
                static_cast<int64_t>(problem.problemSizes()[1]),
                static_cast<int64_t>(problem.problemSizes()[problem.problemSizes().size() - 1]),
-               customKernel.macrotile.x,
-               customKernel.macrotile.y,
-               customKernel.macrotile.z,
+               m_customKernel.macrotile.x,
+               m_customKernel.macrotile.y,
+               m_customKernel.macrotile.z,
                grid))
             throw RocRollerStreamKDataParallelError(concatenate(
                 "rocRoller Stream-K kernel ",
-                customKernel.name,
+                m_customKernel.name,
                 " cannot run data-parallel tiles: grid ",
                 grid,
                 " is too small for problem ",
@@ -611,9 +611,9 @@ namespace TensileLite
                 "x",
                 problem.problemSizes()[1],
                 " with macrotile ",
-                customKernel.macrotile.x,
+                m_customKernel.macrotile.x,
                 "x",
-                customKernel.macrotile.y));
+                m_customKernel.macrotile.y));
         return grid;
     }
 
