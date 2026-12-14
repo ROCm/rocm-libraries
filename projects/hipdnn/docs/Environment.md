@@ -385,6 +385,8 @@ The root directory hipDNN writes its on-disk caches to. Two features share it to
 A leading `~` alone or followed by a path separator (and, on Windows, a leading `%USERPROFILE%`) is expanded to the home directory (`HOME`, or `USERPROFILE` on Windows);
 every other character is left alone, so an embedded `~` is never substituted and a `~user` form is not expanded. If the value still starts with `~` or `%USERPROFILE%` after expansion, because the home variable is unset or empty or because the value uses a `~user` form, hipDNN logs a warning once and disables on-disk caching instead of creating a directory with that literal name. Relative paths resolve against the current working directory. The directory is created if it does not exist.
 
+In a setuid or otherwise secure-execution process (Linux `AT_SECURE`), `HIPDNN_CACHE_DIR` is ignored and the default is used: a cache can hold code that runs on the GPU, so the invoking user's environment does not choose where it comes from.
+
 Each feature owns a child directory beneath the root, so caches never collide: the ingestor's winner cache lives under `ingestor-winners/`, further split per hipDNN version, per engine, and per GPU architecture; the autotune exact-match ranking cache lives under `autotune-rankings/`, further split per `data_sdk` library version (see below).
 
 **Example:**
