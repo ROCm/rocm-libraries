@@ -325,32 +325,44 @@ class TestStoreScope:
 
 
 class TestStoreCachelineAlignOnFp8:
-    """The store cacheline align reaches fp8 only on gfx950 with both operands MX fp8.
+    """The store cacheline align reaches fp8 only on gfx950 with both operands MX fp8,
+    and there it follows the D store's nt bit.
 
-    That is where it was built and verified (mxfp8Gfx950SubtileStore). A kernel with
-    one fp8 operand, an unscaled fp8 kernel and every other target are held off as
-    they were, so their code does not move.
+    mxfp8Gfx950SubtileStore is where it was built and verified. A kernel with one fp8
+    operand, an unscaled fp8 kernel and every other target are held off as they were.
+    Inside it, a non-temporal paired store sends each half line to memory on its own
+    and the align removes that write amplification, as on fp4; a cached store is merged
+    by the L2, so there the align has nothing to remove and is held off.
     """
 
     GFX950 = (9, 5, 0)
 
     @classmethod
-    def _k(cls, isa=GFX950, **kw):
+    def _k(cls, ntd=4, isa=GFX950, **kw):
         kernel = kern(**kw)
         kernel["StoreCachelineAlign"] = True
         kernel["MIWaveTile"] = [8, 8]
+        if ntd is not None:
+            kernel["NonTemporalD"] = ntd
         if isa is not None:
             kernel["ISA"] = isa
         return kernel
 
-    def test_mxfp8_on_gfx950_takes_it(self):
-        assert mxfp8Gfx950SubtileStore(self._k()) is True
-        assert storeCachelineAlignEnabled(self._k()) is True
+    @pytest.mark.parametrize("ntd", [4, 5, 6, 7])
+    def test_mxfp8_on_gfx950_takes_it_with_a_non_temporal_store(self, ntd):
+        assert mxfp8Gfx950SubtileStore(self._k(ntd=ntd)) is True
+        assert storeCachelineAlignEnabled(self._k(ntd=ntd)) is True
+
+    @pytest.mark.parametrize("ntd", [0, 1, 2, 3, None])
+    def test_mxfp8_on_gfx950_is_held_off_with_a_cached_store(self, ntd):
+        """glc and slc alone (bits 0 and 1) are cached stores; an absent key is 0."""
+        assert storeCachelineAlignEnabled(self._k(ntd=ntd)) is False
 
     @pytest.mark.parametrize("dtA,dtB", [(FP4, FP8), (FP8, FP4)])
-    def test_one_fp8_operand_is_held_off(self, dtA, dtB):
+    @pytest.mark.parametrize("ntd", [0, 4])
+    def test_one_fp8_operand_is_held_off(self, dtA, dtB, ntd):
         """fp4 x fp8 kernels ship; nothing here was verified on them."""
-        k = self._k(dtA=dtA, dtB=dtB)
+        k = self._k(ntd=ntd, dtA=dtA, dtB=dtB)
         assert mxfp8Gfx950SubtileStore(k) is False
         assert storeCachelineAlignEnabled(k) is False
 
@@ -383,24 +395,26 @@ class TestStoreCachelineAlignOnFp8:
         assert mxfp8Gfx950SubtileStore(k) is False
 
     @pytest.mark.parametrize("isa", [GFX950, (12, 5, 0), None])
-    def test_fp4_keeps_it_on_every_target_it_had_it(self, isa):
-        """The predicate does not read the target for fp4; the emitters do."""
-        assert storeCachelineAlignEnabled(self._k(isa=isa, dtA=FP4, dtB=FP4)) is True
+    @pytest.mark.parametrize("ntd", [0, 4, None])
+    def test_fp4_takes_it_whatever_its_store_or_target(self, isa, ntd):
+        """No fp4 kernel moves: the shipped temporal fp4 kernels keep the align."""
+        assert storeCachelineAlignEnabled(self._k(ntd=ntd, isa=isa, dtA=FP4, dtB=FP4)) is True
 
-    def test_types_outside_the_store_scope_keep_it(self):
+    @pytest.mark.parametrize("ntd", [0, 4])
+    def test_types_outside_the_store_scope_keep_it(self, ntd):
         """A bf16 subtile kernel never reaches the align -- it is behind
         ``plsinStorePermlane16Active``, which ``plsinStoreScope`` closes for it --
         but the predicate is shared, and answering False here would be a claim
         about kernels this change does not move.
         """
-        assert storeCachelineAlignEnabled(self._k(dtA=BF16, dtB=BF16)) is True
+        assert storeCachelineAlignEnabled(self._k(ntd=ntd, dtA=BF16, dtB=BF16)) is True
         assert mxfp8Gfx950SubtileStore(self._k(dtA=BF16, dtB=BF16)) is False
 
     def test_it_does_not_read_plsin_or_the_macrotile(self):
         for plsin in (True, False):
             for mt0, mt1 in ((256, 256), (128, 64), (64, 64)):
-                assert storeCachelineAlignEnabled(
-                    self._k(plsin=plsin, mt0=mt0, mt1=mt1)) is True
+                assert storeCachelineAlignEnabled(self._k(plsin=plsin, mt0=mt0, mt1=mt1)) is True
+                assert storeCachelineAlignEnabled(self._k(ntd=0, plsin=plsin, mt0=mt0, mt1=mt1)) is False
 
     @pytest.mark.parametrize("tiles, fused", [(4, True), (8, True), (12, True), (5, True), (9, True),
                                               (6, False), (10, False), (14, False)])

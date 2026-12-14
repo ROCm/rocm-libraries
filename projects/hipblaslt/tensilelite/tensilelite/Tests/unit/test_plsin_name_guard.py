@@ -123,16 +123,29 @@ def test_fp4_naming_is_untouched():
 
 # ---------------------------------------------------------------- StoreCachelineAlign
 
+def _ntKernel(**kw):
+    kernel = _kernel(**kw)
+    kernel["NonTemporalD"] = 4
+    return kernel
+
+
 @pytest.mark.parametrize("raw", [False, True], ids=["DataType objects", "raw values"])
 def test_mxfp8_kernel_the_align_acts_on_is_named_for_it(raw):
-    """The align changes the code of a gfx950 mxfp8 kernel, so it is in the name there,
-    in either representation of the ProblemType."""
-    assert "_SCA1" in getKernelNameMin(_kernel(raw=raw), False)
+    """The align changes the code of a non-temporal gfx950 mxfp8 kernel, so it is in the
+    name there, in either representation of the ProblemType."""
+    assert "_SCA1" in getKernelNameMin(_ntKernel(raw=raw), False)
+
+
+@pytest.mark.parametrize("raw", [False, True], ids=["DataType objects", "raw values"])
+def test_cached_mxfp8_kernel_keeps_its_name(raw):
+    """With a cached D store the align is off on mxfp8, so every kernel that ships cached
+    is named as it was."""
+    assert "_SCA" not in getKernelNameMin(_kernel(raw=raw), False)
 
 
 @pytest.mark.parametrize("raw", [False, True], ids=["DataType objects", "raw values"])
 def test_mxfp8_solutions_that_differ_only_in_the_align_get_two_names(raw):
-    on, off = _kernel(raw=raw), _kernel(raw=raw)
+    on, off = _ntKernel(raw=raw), _ntKernel(raw=raw)
     off["StoreCachelineAlign"] = False
     assert "_SCA" not in getKernelNameMin(off, False)
     assert getKernelNameMin(on, False) != getKernelNameMin(off, False)
@@ -144,19 +157,19 @@ def test_mxfp8_solutions_that_differ_only_in_the_align_get_two_names(raw):
     dict(UseSubtileImpl=False),
 ], ids=["two tiles in M", "gfx1250", "not subtile"])
 def test_mxfp8_kernel_the_align_cannot_act_on_keeps_its_name(change):
-    kernel = _kernel()
+    kernel = _ntKernel()
     kernel.update(change)
     assert "_SCA" not in getKernelNameMin(kernel, False)
 
 
 @pytest.mark.parametrize("dtA,dtB", [(FP4, FP8), (FP8, FP4)])
 def test_mixed_fp4_fp8_kernel_keeps_its_name(dtA, dtB):
-    assert "_SCA" not in getKernelNameMin(_kernel(dtA=dtA, dtB=dtB), False)
+    assert "_SCA" not in getKernelNameMin(_ntKernel(dtA=dtA, dtB=dtB), False)
 
 
 def test_grouped_gemm_mxfp8_kernel_keeps_its_name():
     """Grouped GEMM with SupportUserArgs is a kernel of its own, outside the mxfp8 store work."""
-    kernel = _kernel()
+    kernel = _ntKernel()
     kernel["ProblemType"].update(GroupedGemm=True, SupportUserArgs=True)
     assert "_SCA" not in getKernelNameMin(kernel, False)
 
@@ -164,6 +177,7 @@ def test_grouped_gemm_mxfp8_kernel_keeps_its_name():
 def test_grouped_gemm_without_user_args_is_named_as_its_regular_twin():
     """There the name masks GroupedGemm and the two solutions share one kernel, so the
     grouped one must not decide differently on anything that changes the code."""
-    grouped = _kernel()
+    grouped = _ntKernel()
     grouped["ProblemType"]["GroupedGemm"] = True
-    assert getKernelNameMin(grouped, False) == getKernelNameMin(_kernel(), False)
+    assert "_SCA1" in getKernelNameMin(grouped, False)
+    assert getKernelNameMin(grouped, False) == getKernelNameMin(_ntKernel(), False)

@@ -266,7 +266,7 @@ def _serialWriter(elements=((3, 0), (3, 1), (3, 2), (3, 3), (3, 4)), problemType
     """The fused full-tile store that is neither woven nor staged: one column of five tiles in a batch.
     An mxfp8 kernel on gfx950, the only kind that takes the serial align."""
     w = _writer(stages=0, **kw)
-    w.kernel.update(ISA=isa, UseSubtileImpl=True, ProblemType=problemType or _problemType())
+    w.kernel.update(ISA=isa, UseSubtileImpl=True, ProblemType=problemType or _problemType(), NonTemporalD=4)
     w._weaveMode = True
     w.parentWriter.states.subtileWeaveMfmaGroups = None
     w.kernel["MIWaveTile"] = [5, 4]
@@ -327,6 +327,12 @@ def test_serial_second_half_of_a_line_does_not_start_a_hold():
 ])
 def test_serial_cacheline_align_gate(change, active):
     assert _serialWriter(**change)._serialCachelineAlignActive() is active
+
+
+def test_serial_cacheline_align_follows_the_non_temporal_store():
+    cached = _serialWriter()
+    cached.kernel["NonTemporalD"] = 0
+    assert cached._serialCachelineAlignActive() is False
 
 
 @pytest.mark.parametrize("problemType, isa", [
