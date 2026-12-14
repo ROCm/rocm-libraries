@@ -47,8 +47,9 @@ from the standard library plus the packages above.
 │   ├── repo_config_model.py            ← Pydantic model for repos-config.json entries
 │   │
 │   ├── # Mirror sync (monorepo → sub-repos)
-│   ├── pr_detect_changed_subtrees.py   ← which subtrees did a merged PR touch?
-│   ├── pr_merge_sync_patches.py        ← generate patch + push to sub-repo
+│   ├── pr_detect_changed_subtrees.py   ← changed subtrees + destination matrix
+│   ├── pr_merge_sync_patches.py        ← generate patch + push one destination
+│   ├── pr_merge_sync_push_range.py     ← plan and run ordered destination queues
 │   │
 │   ├── # TheRock / multi-arch CI
 │   ├── component_ci.py                 ← per-component CI trigger flags
@@ -65,12 +66,12 @@ from the standard library plus the packages above.
 │   ├── get_changed_projects.py         ← git-diff → validated changed project list
 │   │
 │   └── tests/
-│       ├── fixtures/                   ← .patch files for commit-message tests
 │       ├── test_pr_detect_changed_subtrees.py
-│       └── test_pr_merge_sync_patches.py
+│       ├── test_pr_merge_sync_patches.py
+│       └── test_pr_merge_sync_push_range.py
 │
 ├── repos-config.json                   ← subtree → sub-repo mapping (read by config_loader)
-└── requirements.txt                    ← pydantic, requests
+└── requirements.txt                    ← pydantic, pytest, requests
 ```
 
 ---
@@ -110,9 +111,10 @@ pytest tests/test_pr_merge_sync_patches.py -v
 Each test file puts `.github/scripts/` on `sys.path` itself, so `pytest .`
 works locally without any extra setup.
 
-> **Note:** there is currently no CI job that runs these tests automatically.
-> Until one is added, run the suite locally before merging any change to a
-> script that has coverage.
+The `pre-commit` workflow runs the three mirror test modules whenever a pull
+request changes the mirror scripts, their tests and fixtures, repository
+configuration, dependencies, or either mirror workflow. Run the same scoped
+suite locally before pushing so failures do not wait for CI.
 
 ### Test conventions
 
@@ -188,8 +190,46 @@ Matrix jobs use short display names, run under destination-specific concurrency,
 and synchronize commits oldest-first. A failed destination retries its own range
 without delaying or moving another destination's checkpoint. The first matrix
 run bootstraps from the nearest successful legacy workflow job.
-`pr_detect_changed_subtrees.py` and `pr_merge_sync_patches.py` remain the
-single-PR detection and application entry points used by the manual workflow.
+`pr_detect_changed_subtrees.py` emits the same one-worker-per-destination
+matrix for manual reruns. The manual workflow uses the automatic workflow's
+per-destination concurrency group, so automatic and manual publication cannot
+race and one failed manual target cannot cancel another.
+
+The planner supports one-commit squash merges into `develop`. It requires each
+first-parent source commit to map exactly to one merged pull request and rejects
+multi-commit rebase merges rather than skipping or guessing their identity. If
+repository settings permit rebase merges, affected destinations fail closed;
+AICK-3692 tracks disabling that merge strategy or implementing explicit support.
+
+Automatic and manual workers intentionally share a destination concurrency
+group to prevent simultaneous publication. GitHub may replace a pending worker
+in that group even with `cancel-in-progress: false`. The automatic planner
+recovers a replaced automatic worker from its persisted plan. A replaced manual
+run remains visibly cancelled and can be rerun; a running worker is not cancelled.
+
+### Blast radius
+
+The mirror tooling is shared infrastructure, not CK-specific code.
+`repos-config.json` currently enables automatic subtree pushes for 22
+destinations. Source-message, validation, patch, and publication changes apply
+to every enabled destination touched by a source pull request; this tooling does
+not implicitly enable or disable any target.
+
+Manual reruns also discover every affected auto-push destination. Their matrix
+workers are independent and capped at 20 concurrent jobs, so destinations that
+were previously hidden behind an earlier serial failure may now publish or fail
+visibly. The aggregate workflow may remain red after another destination fails
+even when CK succeeds.
+
+`pr_detect_changed_subtrees.py` retains its newline-delimited `subtrees` output
+for documentation preview and other existing consumers. Its `matrix` output is
+additive. Invalid or stale destination names passed directly to
+`pr_merge_sync_patches.py` fail before any target is published instead of being
+silently ignored.
+
+The nested hipCCL scaffold and `ROCm/rocm-systems` contain separate copies of
+some scripts. They do not import or execute this repository's copies and must be
+updated independently if they adopt these behaviors.
 
 **Never test changes to these scripts by merging to `develop`** — use the
 approaches below.
@@ -210,11 +250,11 @@ python .github/scripts/pr_detect_changed_subtrees.py \
   --require-auto-push \
   --dry-run --debug
 
-# Simulate the full patch-and-push cycle without pushing
+# Simulate one destination's patch-and-push cycle without pushing
 python .github/scripts/pr_merge_sync_patches.py \
   --repo ROCm/rocm-libraries \
   --pr <pr-number> \
-  --subtrees "projects/rocBLAS" \
+  --subtrees "projects/rocblas" \
   --dry-run --debug
 
 # Simulate an automatic push containing one or more merged PRs
