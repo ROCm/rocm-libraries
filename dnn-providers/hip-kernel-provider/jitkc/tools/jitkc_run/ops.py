@@ -23,6 +23,20 @@ params the problem leaves open. "io": in | out | inout; outputs carry their tole
 "init" is the input range: uniform lo hi | normal sd | int lo hi | const v (default uniform -1 1, int 0 2).
 Expressions in an operation are Python arithmetic over role names (jitkc_run.expr).
 
+Layouts and strides as roles (the conv_* operations):
+
+  "scalars": {"x_layout": ["NCHW", "NHWC"], ...}                     a list of strings: an enum role
+  "x": {"dims": [...], "layout": "x_layout",                          layout names an enum role ...
+        "layouts": {"NCHW": [0, 1, 2, 3],                             ... whose value picks a memory order
+                    "NHWC": {"order": [0, 2, 3, 1], "when": "rank == 2"}},  (optionally only when an expression holds)
+        "strides": ["x_sn", "x_sc", "x_sh", "x_sw"],                  int roles: the element strides per logical axis
+        "acc": "'f16' if compute_type == 'HALF' else 'f32'"}           an output's accumulation (tolerance row key)
+  "require": ["C % G == 0"]                                           conditions every problem must meet
+
+A problem gives all of a tensor's stride roles (any strides: views, padded or permuted) or none; none means packed
+in the tensor's layout. Kernels bind the stride roles (or read them by name) and `jitkc-tools run` declines a kernel
+whose own tensor strides differ from the problem's. Output strides must give distinct addresses.
+
 An operation not in the library is defined by a run file: <kernel>.run.py beside the descriptor (or
 <op>.py / <kernel>.run.py in a directory on $JITKC_RUN_SPECS) with OPERATION = {the same fields} and its reference
 functions, named by "reference" / "torch_reference" (bare names are the run file's own functions).
@@ -57,12 +71,49 @@ TOP_KEYS = {
     "smoke",
     "reference",
     "torch_reference",
+    "require",
 }
-TENSOR_KEYS = {"dims", "layout", "io", "class", "reduction", "when", "init", "doc"}
+TENSOR_KEYS = {
+    "dims",
+    "layout",
+    "layouts",
+    "strides",
+    "io",
+    "class",
+    "reduction",
+    "when",
+    "acc",
+    "init",
+    "doc",
+}
 
 
 class OpError(ValueError):
     pass
+
+
+def packed_strides(dims, layout=None):
+    """Element strides of a packed tensor whose axes lie in memory in `layout` order (outermost first)."""
+    order = list(layout) if layout else list(range(len(dims)))
+    strides, run = [0] * len(dims), 1
+    for i in reversed(order):
+        strides[i] = run
+        run *= dims[i]
+    return strides
+
+
+def distinct_addresses(dims, strides):
+    """True when no two elements share an address: axes of extent > 1, innermost (smallest stride) first, each
+    step past everything the inner axes span. Sufficient, not necessary (an interleaved layout fails it).
+    """
+    span = 0
+    for d, s in sorted(
+        ((d, s) for d, s in zip(dims, strides) if d > 1), key=lambda a: a[1]
+    ):
+        if s <= span:
+            return False
+        span += (d - 1) * s
+    return True
 
 
 class Operation:
@@ -82,6 +133,7 @@ class Operation:
         self.legacy = False
         self.hooks = {}
         self.module = None
+        self.require = []
 
     @property
     def has_cpu(self):
@@ -90,6 +142,85 @@ class Operation:
     @property
     def has_torch(self):
         return callable(self.torch_reference)
+
+    def layout_order(self, role, roles):
+        """The memory order (outermost first) of a tensor role for a problem: its fixed layout, or the entry of its
+        layouts its layout role names; None: logical order."""
+        t = self.tensors.get(role) or {}
+        lay = t.get("layout")
+        if not isinstance(lay, str):
+            return lay
+        name = roles.get(lay)
+        entry = (t.get("layouts") or {}).get(name)
+        if entry is None:
+            raise OpError(
+                "%s: %s = %r names no layout of tensor %s (%s)"
+                % (self.name, lay, name, role, ", ".join(t.get("layouts") or {}))
+            )
+        if isinstance(entry, dict):
+            when = entry.get("when")
+            if when is not None and not expr.evaluate(when, roles):
+                raise OpError(
+                    "%s: layout %s of tensor %s needs %s"
+                    % (self.name, name, role, when)
+                )
+            return entry["order"]
+        return entry
+
+    def strides(self, role, roles):
+        """A tensor role's element strides for a completed problem (its stride roles), or None."""
+        names = (self.tensors.get(role) or {}).get("strides")
+        if not names or any(roles.get(n) is None for n in names):
+            return None
+        return [int(roles[n]) for n in names]
+
+    def complete(self, roles):
+        """The problem's roles with the omitted ones derived: `derive` in order, then each tensor's stride roles
+        (packed in its layout) when the problem gives none of them. Checks enum values, `require`, that a problem
+        gives every stride of a tensor or none, and that outputs have distinct addresses. Raises OpError.
+        """
+        roles = dict(roles)
+        for n, e in self.derive.items():
+            if roles.get(n) is None:
+                roles[n] = expr.evaluate(e, roles)
+        for n, ty in self.scalars.items():
+            if isinstance(ty, list) and roles.get(n) is not None and roles[n] not in ty:
+                raise OpError(
+                    "%s: %s = %r is not one of %s"
+                    % (self.name, n, roles[n], ", ".join(ty))
+                )
+        for r in self.require:
+            if not expr.evaluate(r, roles):
+                raise OpError("%s: the problem must satisfy %s" % (self.name, r))
+        for role, t in self.tensors.items():
+            names = t.get("strides")
+            if not names:
+                continue
+            given = [n for n in names if roles.get(n) is not None]
+            dims = [int(expr.evaluate(e, roles)) for e in t["dims"]]
+            if not given:
+                roles.update(
+                    zip(names, packed_strides(dims, self.layout_order(role, roles)))
+                )
+            elif len(given) != len(names):
+                raise OpError(
+                    "%s: the problem gives %s but not %s: give every stride of %s or none"
+                    % (
+                        self.name,
+                        ", ".join(given),
+                        ", ".join(n for n in names if n not in given),
+                        role,
+                    )
+                )
+            strides = [int(roles[n]) for n in names]
+            if any(s < 0 for s in strides):
+                raise OpError("%s: %s has a negative stride" % (self.name, role))
+            if t.get("io") != "in" and not distinct_addresses(dims, strides):
+                raise OpError(
+                    "%s: output %s strides %s give some elements one address"
+                    % (self.name, role, strides)
+                )
+        return roles
 
     def outputs(self, env):
         """{role: tolerance class} of the outputs compared for this problem."""
@@ -135,8 +266,17 @@ def from_dict(d, path, module=None):
     op.doc = d.get("doc", "")
     op.scalars = dict(d.get("scalars", {}))
     for n, ty in op.scalars.items():
-        if ty not in ("int", "float", "bool"):
-            raise OpError("%s: scalar %r type must be int, float or bool" % (where, n))
+        enum = (
+            isinstance(ty, list)
+            and ty
+            and all(isinstance(v, str) for v in ty)
+            and len(set(ty)) == len(ty)
+        )
+        if ty not in ("int", "float", "bool") and not enum:
+            raise OpError(
+                "%s: scalar %r type must be int, float, bool or a list of distinct strings (an enum)"
+                % (where, n)
+            )
     for r, t in d.get("tensors", {}).items():
         unknown = sorted(set(t) - TENSOR_KEYS)
         if unknown:
@@ -148,10 +288,50 @@ def from_dict(d, path, module=None):
         dims = t.get("dims")
         if not isinstance(dims, list) or not dims:
             raise OpError("%s: tensor %r needs dims" % (where, r))
+        perm = lambda p: isinstance(p, list) and sorted(p) == list(  # noqa: E731
+            range(len(dims))
+        )
         lay = t.get("layout")
-        if lay is not None and sorted(lay) != list(range(len(dims))):
+        layouts = t.get("layouts")
+        if layouts is not None:
+            if not isinstance(layouts, dict) or not layouts:
+                raise OpError("%s: tensor %r layouts must be an object" % (where, r))
+            for name, entry in layouts.items():
+                order = entry.get("order") if isinstance(entry, dict) else entry
+                if not perm(order) or (
+                    isinstance(entry, dict) and set(entry) - {"order", "when"}
+                ):
+                    raise OpError(
+                        "%s: tensor %r layout %s must be a permutation of its %d axes "
+                        '(or {"order": [...], "when": "..."})'
+                        % (where, r, name, len(dims))
+                    )
+        if isinstance(lay, str):
+            choices = op.scalars.get(lay)
+            if not isinstance(choices, list) or layouts is None:
+                raise OpError(
+                    "%s: tensor %r layout %r must name an enum role, with the tensor's layouts"
+                    % (where, r, lay)
+                )
+            missing = sorted(set(choices) - set(layouts))
+            if missing:
+                raise OpError(
+                    "%s: tensor %r has no layouts entry for %s = %s"
+                    % (where, r, lay, ", ".join(missing))
+                )
+        elif lay is not None and not perm(lay):
             raise OpError(
                 "%s: tensor %r layout must be a permutation of its %d axes"
+                % (where, r, len(dims))
+            )
+        strides = t.get("strides")
+        if strides is not None and (
+            not isinstance(strides, list)
+            or len(strides) != len(dims)
+            or any(op.scalars.get(s) != "int" for s in strides)
+        ):
+            raise OpError(
+                "%s: tensor %r strides must name one int role per axis (%d)"
                 % (where, r, len(dims))
             )
         if t.get("io", "in") not in ("in", "out", "inout"):
@@ -159,6 +339,9 @@ def from_dict(d, path, module=None):
         op.tensors[r] = dict(t, io=t.get("io", "in"))
     op.derive = dict(d.get("derive", {}))
     op.flops = d.get("flops")
+    op.require = list(d.get("require", []))
+    if not all(isinstance(r, str) for r in op.require):
+        raise OpError("%s: require must be a list of expressions" % where)
     smoke = d.get("smoke", {})
     op.smokes = [dict(x) for x in (smoke if isinstance(smoke, list) else [smoke])]
     op.smoke = op.smokes[0] if op.smokes else {}
@@ -169,9 +352,16 @@ def from_dict(d, path, module=None):
         + [
             t[k]
             for t in op.tensors.values()
-            for k in ("reduction", "when")
+            for k in ("reduction", "when", "acc")
             if isinstance(t.get(k), str)
         ]
+        + [
+            e["when"]
+            for t in op.tensors.values()
+            for e in (t.get("layouts") or {}).values()
+            if isinstance(e, dict) and "when" in e
+        ]
+        + op.require
         + ([op.flops] if isinstance(op.flops, str) else [])
     ):
         try:

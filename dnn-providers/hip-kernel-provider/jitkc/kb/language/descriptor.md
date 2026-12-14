@@ -138,7 +138,9 @@ is marked, so the kernel sees the exact value the launch was sized with. An unma
 - `bind`: a param, struct field or knob, given as an expression over the operation's roles, knobs and target facts.
   A param or struct field absent from `bind` takes the role of its own name. A knob in `bind` is set by the problem
   (softmax `causal`). A pointer param binds to a tensor role by name, or to an expression giving the name
-  (`write_lse != 0 ? "lse" : "o"`). Bind the fields of a struct param, not the struct.
+  (`write_lse != 0 ? "lse" : "o"`). Bind the fields of a struct param, not the struct. An enum role is a
+  string (`flip`: `conv_mode == "CONVOLUTION" ? 1 : 0`). A stride role a kernel does not address the same way
+  (another layout, a view) makes `jitkc-tools run` decline the problem.
 - `require`: conditions over roles that the kernel needs and no bound name expresses (`G == 1`, square-only
   `stride_w == stride_h`).
 

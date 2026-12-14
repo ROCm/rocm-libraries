@@ -34,7 +34,10 @@ Key: (class, output dtype, accumulation).
   - `lse`;
   - `attention_bwd`.
 - `dtype` is the **storage type of the output being checked**. For example, an f16 attention kernel's LSE is f32 and uses `lse/f32`.
-- `acc` is the accumulation type. Every row today is `f32`, except `elementwise`, which is `none`.
+- `acc` is the accumulation type: `f32`, `none` for `elementwise`, and `f16` / `bf16` for `dot` under HALF /
+  BFLOAT16 compute.
+  - An operation's output gives it with `"acc"` (the conv operations: from `compute_type`); a
+    lookup without one takes the first row of the class and dtype (the `f32` row).
   - The kernel's own row, when it has one, wins over the default.
   - A lookup with no matching row is an error. Add the row, with its derivation in `why`; never pick the nearest row.
 
@@ -71,6 +74,8 @@ multiplied by `sqrt(n / n_ref)`: the random-walk growth of f32 accumulation erro
 | dot | f32 | f32 | 0.0001 | 4608 | GEMM / conv with f32 accumulation over n = K (conv: C/G * T * R * S) products of O(1) inputs |
 | dot | f16 | f32 | 0.004 | 4608 | f16 output rounding (2^-11) plus f32 accumulation; inputs are exact in the reference |
 | dot | bf16 | f32 | 0.02 | 4608 | bf16 output rounding (2^-8) plus f32 accumulation |
+| dot | f16 | f16 | 0.1 | – | HALF compute (cuDNN's half compute type, the conv_* operations' compute_type HALF), which permits f16 accumulation: the hipDNN test SDK grades it with its fp16 convolution tolerance (absolute 1e-1 with relative 1e-2 forward), i.e. |got - ref| <= 1e-1 max(1, |ref|). Not an error model: f16 accumulation error grows ~n 2^-11 |partial sums|, so only short reductions hold it; a kernel accumulating in f32 meets the f16/f32 row |
+| dot | bf16 | bf16 | 0.1 | – | BFLOAT16 compute (compute_type BFLOAT16, which permits bf16 accumulation; hipDNN's references serve it for conv backward weights): the hipDNN test SDK's bf16 convolution tolerance (absolute 1e-1 forward, 2e-1 backward weights), the forward's taken. Not an error model, as f16/f16; a kernel accumulating in f32 meets the bf16/f32 row |
 | attention | f32 | f32 | 2e-05 | – | f32 softmax state; O is a convex combination of V rows (|O| <= max |V|) |
 | attention | f16 | f32 | 0.004 | – | P rounded to f16 before the PV product, plus f16 output rounding |
 | attention | bf16 | f32 | 0.025 | – | P rounded to bf16 before the PV product, plus bf16 output rounding |

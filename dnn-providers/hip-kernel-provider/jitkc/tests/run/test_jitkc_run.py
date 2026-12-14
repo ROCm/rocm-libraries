@@ -303,6 +303,9 @@ def unit():
             "gemm",
             "conv2d_fwd",
             "conv3d_fwd",
+            "conv_fprop",
+            "conv_dgrad",
+            "conv_wgrad",
             "sdpa_fwd",
         }
         <= set(lib),
@@ -311,19 +314,17 @@ def unit():
     for name in sorted(lib):
         try:
             op = ops.load_library_op(name)
-            roles = dict(op.smoke)
-            for n, e in op.derive.items():
-                roles.setdefault(n, expr.evaluate(e, roles))
+            complete = [set(op.complete(sm)) >= set(op.scalars) for sm in op.smokes]
             ok = (
                 op.has_cpu
                 and op.has_torch
-                and set(roles) >= set(op.scalars)
+                and all(complete)
                 and all(t.get("class") for t in op.tensors.values() if t["io"] != "in")
             )
             check(
                 ok,
-                "operation %s: references, complete smoke problem, output classes"
-                % name,
+                "operation %s: references, complete smoke problems (%d), output classes"
+                % (name, len(complete)),
             )
         except (ops.OpError, expr.ExprError) as e:
             check(False, "operation %s loads: %s" % (name, e))
@@ -410,6 +411,22 @@ def unit():
     y2 = refs.conv2d_fwd({"x": x, "w": w}, p2)["y"]
     y3 = refs.conv3d_fwd({"x": x[:, :, None], "w": w[:, :, None]}, p3)["y"][:, :, 0]
     check(np.allclose(y2, y3), "conv2d_fwd and conv3d_fwd references agree")
+    # The backward references are the forward's adjoints (the dot-product test):
+    # <dy, fwd(x, w)> = <bwd_data(dy, w), x> = <bwd_weights(x, dy), w>.
+    x3, w3 = x[:, :, None], w[:, :, None]
+    dy3 = rng.normal(size=y3[:, :, None].shape)
+    lhs = np.sum(dy3 * refs.conv3d_fwd({"x": x3, "w": w3}, p3)["y"])
+    dx3 = refs.conv3d_bwd_data({"dy": dy3, "w": w3}, p3)["dx"]
+    dw3 = refs.conv3d_bwd_weights({"x": x3, "dy": dy3}, p3)["dw"]
+    check(
+        dx3.shape == x3.shape and np.isclose(lhs, np.sum(dx3 * x3)),
+        "conv3d_bwd_data is the forward's adjoint in x",
+    )
+    check(
+        dw3.shape == w3.shape and np.isclose(lhs, np.sum(dw3 * w3)),
+        "conv3d_bwd_weights is the forward's adjoint in w",
+    )
+    conv_ops(rng)
     # transpose, copy_nd, split_reduce and bf16x3_split references
     xt = rng.normal(size=(2, 3, 5))
     yt = refs.transpose({"x": xt}, {})["y"]
@@ -535,6 +552,156 @@ def unit():
             [sys.executable, "-c", probe, lk], capture_output=True, text=True
         )
         check(r.stdout.strip() == "False", "lock: free lock is not 'held'")
+
+
+def conv_direct(x, w, p):
+    """conv_fprop by its definition, one output element at a time with Python int indices: the oracle the
+    vectorized references are checked against (every option: groups, pre/post padding, stride, dilation, mode).
+    """
+    N, C, D, H, W = x.shape
+    K, Cg, T, R, S = w.shape
+    Kg = K // p["G"]
+    y = np.zeros((N, K, p["Z"], p["P"], p["Q"]))
+    flip = p["conv_mode"] == "CONVOLUTION"
+    for n, k, z, pp, q in np.ndindex(*y.shape):
+        acc = 0.0
+        for c, t, r, s in np.ndindex(Cg, T, R, S):
+            tt, rr, ss = (T - 1 - t, R - 1 - r, S - 1 - s) if flip else (t, r, s)
+            i = (
+                z * p["stride_d"] + t * p["dil_d"] - p["pre_pad_d"],
+                pp * p["stride_h"] + r * p["dil_h"] - p["pre_pad_h"],
+                q * p["stride_w"] + s * p["dil_w"] - p["pre_pad_w"],
+            )
+            if all(0 <= v < e for v, e in zip(i, (D, H, W))):
+                acc += x[(n, (k // Kg) * Cg + c) + i] * w[k, c, tt, rr, ss]
+        y[n, k, z, pp, q] = acc
+    return y
+
+
+def conv_ops(rng):
+    """The conv_fprop / conv_dgrad / conv_wgrad operations: references against the definition, the adjoint
+    identities over every smoke problem (every option), torch where importable, and problem completion.
+    """
+    f, dg, wg = (
+        ops.load_library_op(n) for n in ("conv_fprop", "conv_dgrad", "conv_wgrad")
+    )
+    shape = lambda op, role, p: tuple(  # noqa: E731
+        int(expr.evaluate(e, p)) for e in op.tensors[role]["dims"]
+    )
+    try:
+        import torch
+    except ImportError:
+        torch = None
+        print("SKIP conv torch references against f64 (torch is not importable)")
+    modes, ranks = set(), set()
+    for i, sm in enumerate(f.smokes):
+        p = f.complete(sm)
+        modes.add(p["conv_mode"])
+        ranks.add(p["spatial_dims"])
+        x, w = rng.normal(size=shape(f, "x", p)), rng.normal(size=shape(f, "w", p))
+        dy = rng.normal(size=shape(f, "y", p))
+        y = refs.conv_fprop({"x": x, "w": w}, p)["y"]
+        dx = refs.conv_dgrad({"dy": dy, "w": w}, dg.complete(sm))["dx"]
+        dw = refs.conv_wgrad({"x": x, "dy": dy}, wg.complete(sm))["dw"]
+        lhs = np.sum(dy * y)
+        what = "conv smoke %d (%d-D, %s, G %d)" % (
+            i,
+            p["spatial_dims"],
+            p["conv_mode"],
+            p["G"],
+        )
+        if (
+            i < 3 or p["spatial_dims"] != 3
+        ):  # the definition is slow; the 3-D ones go through the adjoints
+            check(np.allclose(y, conv_direct(x, w, p)), what + ": fprop = definition")
+        check(
+            dx.shape == x.shape and np.isclose(lhs, np.sum(dx * x)),
+            what + ": dgrad is fprop's adjoint in x",
+        )
+        check(
+            dw.shape == w.shape and np.isclose(lhs, np.sum(dw * w)),
+            what + ": wgrad is fprop's adjoint in w",
+        )
+        if torch is not None:
+            tt = lambda a: torch.from_numpy(np.ascontiguousarray(a))  # noqa: E731
+            yt = refs.conv_fprop_torch({"x": tt(x), "w": tt(w)}, p, torch)["y"]
+            dxt = refs.conv_dgrad_torch({"dy": tt(dy), "w": tt(w)}, p, torch)["dx"]
+            dwt = refs.conv_wgrad_torch({"x": tt(x), "dy": tt(dy)}, p, torch)["dw"]
+            check(
+                np.allclose(y, yt.numpy())
+                and np.allclose(dx, dxt.numpy())
+                and np.allclose(dw, dwt.numpy()),
+                what + ": torch references agree",
+            )
+    check(
+        modes == {"CROSS_CORRELATION", "CONVOLUTION"} and ranks == {1, 2, 3},
+        "conv smoke problems cover both modes and ranks 1-3",
+    )
+    # the symmetric operations are the generic references with their roles mapped
+    p = f.complete(f.smokes[1])
+    p3 = dict(p, conv_mode="CROSS_CORRELATION")
+    for a in "dhw":
+        p3["post_pad_" + a] = p3["pre_pad_" + a]
+    p3 = f.complete({k: v for k, v in p3.items() if k not in ("Z", "P", "Q")})
+    x, w = rng.normal(size=shape(f, "x", p3)), rng.normal(size=shape(f, "w", p3))
+    old = dict(p3, **{"pad_" + a: p3["pre_pad_" + a] for a in "dhw"})
+    check(
+        np.allclose(
+            refs.conv3d_fwd({"x": x, "w": w}, old)["y"],
+            refs.conv_fprop({"x": x, "w": w}, p3)["y"],
+        ),
+        "conv3d_fwd is conv_fprop with symmetric padding",
+    )
+    # completion: named layouts, explicit strides, defaults and rejections
+    p = f.complete(dict(f.smokes[0], x_layout="NCHW", w_layout="KCRS"))
+    check(
+        [p["x_s" + a] for a in "ncdhw"] == [32 * 28 * 28, 28 * 28, 28 * 28, 28, 1]
+        and [p["w_s" + a] for a in "kcdhw"] == [32 * 9, 9, 9, 3, 1]
+        and [p["y_s" + a] for a in "nkzpq"]
+        == [28 * 28 * 64, 1, 28 * 28 * 64, 28 * 64, 64]
+        and p["post_pad_h"] == 1
+        and p["conv_mode"] == "CROSS_CORRELATION"
+        and p["compute_type"] == "FLOAT",
+        "conv_fprop completes NCHW/KCRS strides, default NHWC output, symmetric post padding",
+    )
+    for what, change, needle in (
+        ("a layout of another rank", {"x_layout": "NCDHW"}, "needs spatial_dims == 3"),
+        ("an unknown conv mode", {"conv_mode": "FLIP"}, "is not one of"),
+        ("groups not dividing C", {"G": 3}, "C % G == 0"),
+        ("a 2-D problem with depth padding", {"pre_pad_d": 1}, "spatial_dims == 3 or"),
+        ("part of a tensor's strides", {"x_sn": 7}, "give every stride of x or none"),
+        (
+            "overlapping output strides",
+            dict(("y_s" + a, 1) for a in "nkzpq"),
+            "give some elements one address",
+        ),
+        ("a negative stride", dict(("x_s" + a, -1) for a in "ncdhw"), "negative"),
+    ):
+        try:
+            f.complete(dict(f.smokes[0], **change))
+            check(False, "conv_fprop rejects " + what)
+        except (ops.OpError, expr.ExprError) as e:
+            check(needle in str(e), "conv_fprop rejects %s (%s)" % (what, e))
+    # an input view may broadcast (stride 0 on an axis of extent > 1); an output may not
+    p = f.complete(
+        dict(f.smokes[0], **{"x_s" + a: s for a, s in zip("ncdhw", (0, 1, 0, 0, 0))})
+    )
+    check(p["x_sn"] == 0, "conv_fprop takes a broadcasting input view")
+    # past 2^31 elements: completion and references index with Python ints / int64
+    big = f.complete(dict(f.smokes[0], N=4096, C=64, H=128, W=128, K=8))
+    check(
+        big["x_sn"] * big["N"] > 2**31 and isinstance(big["x_sn"], int),
+        "conv_fprop strides past 2^31 elements stay exact",
+    )
+    # the HALF compute type selects the f16-accumulation tolerance row
+    t16, _ = oracle.tolerance("dot", "f16", acc="f16")
+    t32, _ = oracle.tolerance("dot", "f16", acc="f32")
+    check(
+        expr.evaluate(f.tensors["y"]["acc"], dict(compute_type="HALF")) == "f16"
+        and t16 > t32
+        and oracle.tolerance("dot", "f16")[1]["acc"] == "f32",
+        "conv_fprop HALF compute: acc f16 row; no acc still the f32 row",
+    )
 
 
 def golden_failures(build):
@@ -739,6 +906,40 @@ def cli(build):
     open(os.path.join(specdir, "nosuch.jitkc"), "w", newline="\n").write(src)
     d["kernel"] = "nosuch.jitkc"
     json.dump(d, open(os.path.join(specdir, "nosuch.jitkcd.json"), "w", newline="\n"))
+    # stencil2d (channels-last 2-D only) bound to conv_fprop: its 4-D tensors as the operation's 5-D ones
+    d = json.load(open(kdesc("stencil2d")))
+    shutil.copy(os.path.join(KERNELS, "stencil2d", d["kernel"]), specdir)
+    five = {
+        "x": (["N", "C", "1", "H", "W"], ["H * W * C", "1", "0", "W * C", "C"]),
+        "w": (["K", "C", "1", "R", "S"], ["R * S * C", "1", "0", "S * C", "C"]),
+        "y": (["N", "K", "1", "P", "Q"], ["P * Q * K", "1", "0", "Q * K", "K"]),
+    }
+    for prm in d["params"]:
+        if prm["name"] in five:
+            prm["tensor"] = dict(zip(("dims", "strides"), five[prm["name"]]))
+    d["op"] = {
+        "name": "conv_fprop",
+        "bind": {
+            "R": "R",
+            "S": "S",
+            "stride": "stride_h",
+            "pad": "pre_pad_h",
+            "dil": "dil_h",
+        },
+        "require": [
+            "spatial_dims == 2",
+            "G == 1",
+            'conv_mode == "CROSS_CORRELATION"',
+            'compute_type == "FLOAT"',
+            "stride_w == stride_h",
+            "dil_w == dil_h",
+            "pre_pad_w == pre_pad_h",
+            "post_pad_h == pre_pad_h",
+            "post_pad_w == pre_pad_h",
+        ],
+    }
+    conv_desc = os.path.join(specdir, "stencil2d.jitkcd.json")
+    json.dump(d, open(conv_desc, "w", newline="\n"))
     try:
         cases = [
             (
@@ -815,6 +1016,52 @@ def cli(build):
                 "validate",
                 "operation",
                 "only when: G == 1",
+            ),
+            (
+                "conv_fprop: a layout the kernel does not address",
+                ["--problem", '{"x_layout": "NCHW"}', conv_desc],
+                "validate",
+                "tensors",
+                "addresses x with strides",
+            ),
+            (
+                "conv_fprop: padded strides the kernel does not address",
+                [
+                    "--problem",
+                    json.dumps(
+                        dict(
+                            zip(
+                                ("y_sn", "y_sk", "y_sz", "y_sp", "y_sq"),
+                                (2**20, 1, 0, 2**12, 64),
+                            )
+                        )
+                    ),
+                    conv_desc,
+                ],
+                "validate",
+                "tensors",
+                "addresses y with strides",
+            ),
+            (
+                "conv_fprop: a conv mode the kernel declines",
+                ["--problem", '{"conv_mode": "CONVOLUTION"}', conv_desc],
+                "validate",
+                "operation",
+                'only when: conv_mode == "CROSS_CORRELATION"',
+            ),
+            (
+                "conv_fprop: asymmetric padding the kernel declines",
+                ["--problem", '{"pre_pad_w": 1, "post_pad_w": 2}', conv_desc],
+                "validate",
+                "operation",
+                "only when: post_pad_w == pre_pad_h",
+            ),
+            (
+                "conv_fprop: an enum value outside the operation",
+                ["--problem", '{"compute_type": "DOUBLE"}', conv_desc],
+                "validate",
+                "problem",
+                "is not one of",
             ),
             (
                 "operation: not in the library and no run file",
@@ -914,6 +1161,33 @@ def cli(build):
                 code == 0 and rec.get("phase") == "compiled",
                 "dry run %s on %s (%.1f s) %s"
                 % (name, tgt, dt, "" if code == 0 else json.dumps(rec.get("error"))),
+            )
+        # a kernel bound to conv_fprop: the default (channels-last) problem, and the same strides given explicitly
+        for what, prob in (
+            ("default layouts", {}),
+            (
+                "explicit channels-last strides",
+                dict(
+                    zip(
+                        ("x_sn", "x_sc", "x_sd", "x_sh", "x_sw"), (25088, 1, 7, 896, 32)
+                    )
+                ),
+            ),
+        ):
+            code, rec, dt = jitkc_tools_run(
+                build,
+                "--target",
+                "gfx1151",
+                conv_desc,
+                "--problem",
+                json.dumps(prob),
+                "--dry-run",
+                lock_path=lk,
+            )
+            check(
+                code == 0 and rec.get("phase") == "compiled",
+                "dry run stencil2d as conv_fprop, %s (%.1f s) %s"
+                % (what, dt, "" if code == 0 else json.dumps(rec.get("error"))),
             )
         code, rec, _ = jitkc_tools_run(
             build, kdesc("vadd"), "--validate-only", lock_path=lk
