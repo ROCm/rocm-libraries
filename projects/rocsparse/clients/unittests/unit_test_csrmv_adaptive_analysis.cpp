@@ -90,13 +90,15 @@ TEST(csrmv_adaptive_analysis, numThreadsForReduction_boundaries)
 }
 
 // A row block can span more than 2^32 rows (64-bit indices, long runs of empty
-// rows). The row count must not be truncated to 32 bits: the result stays zero.
-// With a 32-bit count-leading-zeros, 2^32 + 3 gave 64 and 2^32 + 1 gave an
+// rows). The row count must not be truncated to 32 bits: for every row count above
+// the workgroup size, including those above 2^32, the result stays zero. With a
+// 32-bit count-leading-zeros and wg_size 256, 2^32 + 3 gave 64 and 2^32 + 1 gave an
 // undefined result.
-TEST(csrmv_adaptive_analysis, numThreadsForReduction_num_rows_above_32_bits)
+TEST(csrmv_adaptive_analysis, numThreadsForReduction_num_rows_above_wg_size)
 {
     const uint64_t two32 = uint64_t(1) << 32;
-    for(const uint64_t wg_size : {uint64_t(64), uint64_t(256), uint64_t(512), uint64_t(1024)})
+    for(const uint64_t wg_size :
+        {uint64_t(64), uint64_t(128), uint64_t(256), uint64_t(512), uint64_t(1024)})
     {
         for(const uint64_t num_rows : {wg_size + 1,
                                        two32 - 1,

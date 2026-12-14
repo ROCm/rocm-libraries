@@ -45,11 +45,12 @@ uint64_t rocsparse::numThreadsForReduction(uint64_t num_rows, uint64_t wg_size)
 {
     // For num_rows >= 2 the result is wg_size >> bit_width(num_rows - 1). When
     // num_rows - 1 >= wg_size, bit_width(num_rows - 1) >= bit_width(wg_size), so the
-    // result is zero for every wg_size: return early. This keeps the 32-bit bit-scan
-    // intrinsics below from truncating a 64-bit row count; after the guard,
-    // num_rows <= wg_size, and wg_size is a workgroup size.
-    // num_rows <= 1 is outside the contract (num_rows - 1 is zero, where
-    // count-leading-zeros is undefined, or wraps); it returns zero as well.
+    // result is zero for every wg_size: return early. After this guard,
+    // num_rows <= wg_size, so the 32-bit bit-scan intrinsics of the Intel and MSVC
+    // branches below cannot truncate the row count, as long as wg_size (a workgroup
+    // size) is below 2^32.
+    // num_rows <= 1 is not a valid input (num_rows - 1 is zero, where
+    // count-leading-zeros is undefined, or wraps); return zero for it too.
     if(num_rows <= 1 || num_rows > wg_size)
     {
         return 0;

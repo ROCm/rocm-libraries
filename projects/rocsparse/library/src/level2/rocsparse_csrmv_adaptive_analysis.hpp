@@ -52,9 +52,10 @@ namespace rocsparse
     // working on each row. If you have 5 rows, only 32 threads could
     // reliably work on each row because our reduction assumes power-of-2.
     //
-    // num_rows should be >= 2, and may be any 64-bit value above that: the result
-    // is wg_size >> bit_width(num_rows - 1), which is zero for num_rows > wg_size.
-    // For num_rows <= 1 the result is zero. wg_size is a workgroup size.
+    // Contract: num_rows must be >= 2, and may be any 64-bit value above that. The
+    // result is wg_size >> bit_width(num_rows - 1), which is zero for num_rows >
+    // wg_size. For num_rows <= 1, which is not a valid input, the result is zero.
+    // wg_size is a workgroup size, below 2^32.
     uint64_t numThreadsForReduction(uint64_t num_rows, uint64_t wg_size = 256);
 
     // block_nnz closes one adaptive row block. This is BLOCK_SIZE in
