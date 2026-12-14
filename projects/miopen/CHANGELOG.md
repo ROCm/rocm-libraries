@@ -153,6 +153,11 @@ Full documentation for MIOpen is available [here](https://rocm.docs.amd.com/proj
   `miopenConvolutionBackwardData`, `miopenConvolutionBackwardWeights` and
   `miopenConvolutionBiasActivationForward`. It is off by default and not intended for production
   use; enable it with `MIOPEN_HIPDNN_FORWARDING=1`. See `docs/how-to/use-hipdnn-forwarding.rst`.
+* [hipDNN] Added experimental hipDNN forwarding of `miopenPoolingForward` and
+  `miopenPoolingBackward`, under the same switch. The pooling descriptor and workspace-size calls
+  stay in MIOpen. Max pooling with an index is forwarded only in image index mode on NCHW and
+  NCDHW tensors with a `miopenIndexUint32` index; see `docs/how-to/use-hipdnn-forwarding.rst` for
+  what is declined.
 * [hipDNN] Added the experimental `miopenGetLastForwardedError` API, which reports whether the last
   call failed in hipDNN.
 * [hipDNN] Added `stderr` logging for hipDNN forwarding. See `docs/how-to/debug-log.rst`.

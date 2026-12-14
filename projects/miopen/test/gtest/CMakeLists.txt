@@ -87,6 +87,7 @@ if(NOT MIOPEN_ENABLE_HIPDNN_WRAPPER)
         hipdnn_shim_conv.cpp
         hipdnn_shim_conv_gaps.cpp
         hipdnn_shim_conv_translation.cpp
+        hipdnn_shim_pooling.cpp
         version_api.cpp
     )
 endif()

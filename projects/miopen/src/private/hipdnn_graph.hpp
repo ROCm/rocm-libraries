@@ -168,6 +168,8 @@ enum class GraphKind : int64_t
     BnFwdInferenceInvVar,
     BnBackward,
     BnBackwardActivation,
+    PoolFwd,
+    PoolBwd,
 };
 
 // Identifies one cached graph. `problem` is everything that tells two problems
