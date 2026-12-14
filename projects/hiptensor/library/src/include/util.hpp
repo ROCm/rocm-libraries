@@ -111,6 +111,41 @@ namespace hiptensor
         return space;
     }
 
+    // Whether the elements of a tensor fill one contiguous range of memory from its base: ordered
+    // by stride, each mode of extent greater than one starts where the previous ones end. Packed
+    // strides in any mode order are contiguous; padded strides, or strides that make elements
+    // overlap (e.g. a zero stride), are not. Returns false when lengths and strides disagree in
+    // size.
+    template <typename T>
+    static inline bool elementsAreContiguous(std::vector<T> const& lengths,
+                                             std::vector<T> const& strides)
+    {
+        if(strides.size() != lengths.size())
+        {
+            return false;
+        }
+
+        std::vector<std::size_t> order(lengths.size());
+        std::iota(order.begin(), order.end(), std::size_t{0});
+        std::stable_sort(
+            order.begin(), order.end(), [&](auto a, auto b) { return strides[a] < strides[b]; });
+
+        T expected = 1;
+        for(auto d : order)
+        {
+            if(lengths[d] == 1)
+            {
+                continue;
+            }
+            if(strides[d] != expected)
+            {
+                return false;
+            }
+            expected *= lengths[d];
+        }
+        return true;
+    }
+
     // A mode as the log messages show it: a mode that is a printable character with the character
     // and its value ('m' (109)), any other mode with its value alone (4). Modes are often small
     // numbers, which print as control characters, or end the message for 0.
