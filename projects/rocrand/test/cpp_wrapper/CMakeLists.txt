@@ -38,12 +38,15 @@ endif()
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-
 if(NOT CMAKE_CXX_STANDARD EQUAL 17)
   message(FATAL_ERROR "Only C++17 is supported")
 endif()
 
-include(cmake/Dependencies.cmake)
+# Standalone package smoke test: shared/cmake is not on the module path
+# here, so include the shared googletest module by path (like
+# hipccl2/rocthrust does for sqlite3). It honors both force-download
+# knobs and provides the GTest targets this project links against.
+include(${CMAKE_CURRENT_SOURCE_DIR}/../../../../shared/cmake/primlibs/dependencies/googletest.cmake)
 
 # Find rocRAND
 find_package(rocrand REQUIRED CONFIG HINTS ${rocrand_DIR} PATHS "$ENV{ROCM_PATH}/rocrand")
@@ -56,6 +59,7 @@ list(FILTER rocrand_pkg_TEST_SRCS EXCLUDE REGEX ".*test_rocrand_kernel.*\\.cpp$"
 # Enable testing (ctest)
 enable_testing()
 
+# Register <test_name> as a ctest entry that runs the built target.
 function(add_relative_test test_name test_target)
     get_target_property(EXE_PATH ${test_target} RUNTIME_OUTPUT_DIRECTORY)
     if(EXE_PATH STREQUAL "EXE_PATH-NOTFOUND")
