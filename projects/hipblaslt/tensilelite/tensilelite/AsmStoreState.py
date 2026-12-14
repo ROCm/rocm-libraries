@@ -72,6 +72,32 @@ class VectorDataTypes:
     return self.scaleA.dataType != None or self.scaleB.dataType != None or self.biasM.dataType != None \
     or self.scaleAlphaM.dataType != None or self.biasN.dataType != None or self.scaleAlphaN.dataType != None
 
+@dataclass
+class EpilogueHoist:
+  """Epilogue loads issued before the main loop and the VGPRs that carry them to the epilogue.
+
+  One VGPR block holds the bias and ScaleAlphaVec values (in that order, as the epilogue lays
+  its own temporaries out) followed by the scaled alpha when ScaleA/B are scalar.
+  """
+  vgprBase: int
+  hasBias: bool
+  hasScaleAlphaVec: bool
+  hasScaleAB: bool
+  kernargOffset: int
+  released: bool = False
+
+  @property
+  def numVectors(self):
+    return int(self.hasBias) + int(self.hasScaleAlphaVec)
+
+  @property
+  def numVgprs(self):
+    return self.numVectors + int(self.hasScaleAB)
+
+  @property
+  def alphaVgpr(self):
+    return self.vgprBase + self.numVectors
+
 ##############################################################################
 # StoreState
 # tracks state that is preserved across globalWriteBatch calls:

@@ -8547,13 +8547,21 @@ class LogicalScheduler:
                 # Original layout: tail jump straight after initC, skip-GR label
                 # immediately before it. No slow-path copy and no PreloopEnd join,
                 # since nothing is deferred into the global-read shadow here.
+                tailTest = [
+                    SCmpEQU32(src0=sgpr("LoopCounterL"), src1=0,
+                              comment="K < DepthU? initC done, run tail only"),
+                    tailJump,
+                ]
+                # The epilogue loads issue behind the prefetch GRs, on both the
+                # fast and the skip-GR path, since both reach initC. The tail
+                # jump follows, so the tail-only route has them too.
+                epilogueHoist = (writer.emitEpilogueVectorHoist(kernel)
+                                 if hasattr(writer, "emitEpilogueVectorHoist") else None)
+                if epilogueHoist is not None:
+                    tailTest.insert(0, epilogueHoist)
                 em_list.insert(init_idx + 1, EmittedModule(
                     moduleId=next_id,
-                    instructions=[
-                        SCmpEQU32(src0=sgpr("LoopCounterL"), src1=0,
-                                  comment="K < DepthU? initC done, run tail only"),
-                        tailJump,
-                    ]))
+                    instructions=tailTest))
                 next_id += 1
                 if skipGRForTail:
                     em_list.insert(init_idx, EmittedModule(

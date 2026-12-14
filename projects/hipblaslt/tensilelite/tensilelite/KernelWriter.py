@@ -5799,6 +5799,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     self._subtileDtileBaseVgpr = None
     #expand = kernel["ExpandPointerSwap"]
     self.dontAppendCode = False
+    self._epilogueHoist = None
     self._mx2dSplatGen = {}
     self._mx2dSplatEmitted = {}
     self._mx2dSplatGenSeen = {}
