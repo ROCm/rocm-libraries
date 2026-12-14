@@ -194,23 +194,27 @@ pad. `gemm_sched_mfma_kn` (128x128x32 f16, B stored K x N) on gfx950: per K loop
 VERIFIED(compiler). On gfx942, which has no transposing read, a k-major operand is gathered (`ds_read_u16`); the
 register-transpose / direct-to-VGPR form that hipBLASLt uses there is open.
 
-**AGPR accumulators (`acc = "agpr"`).** On gfx90a / gfx942 / gfx950 LLVM selects the MFMAs' VGPR form, so a block
-whose accumulators and operands pass the 256 arch VGPRs has its accumulators copied between VGPRs and AGPRs inside
-the K loop. `gemm.new{acc = "agpr"}` (or `"auto"`, which asks for it when the block's register estimate passes 256)
-runs each MFMA as one inline-assembly instruction on an AGPR tuple (`"=a"` tied to SrcC), so the accumulators stay
-put. A 128x128 wave tile (256x256, 2x2 waves, 32x32x8 f16, one LDS stage, register prefetch 1) on gfx942: per K tile
-in VGPR form 548 instructions, 426 VALU and hundreds of `v_accvgpr` moves for 64 MFMAs; with AGPR accumulators 225
-instructions, 30 VALU, none (256 AGPRs). VERIFIED(compiler). LLVM does not see hazards inside inline assembly, so the
-atom keeps them: `s_nop 1` before each MFMA (a VALU write before an MFMA reads it needs 2 waits) and 24 waits before
-the accumulators are read (`G:acc_ready()`; store, total and fold call it). Schedule hints are off with AGPR
-accumulators (`sched_group_barrier` does not classify inline assembly). With all 256 AGPRs taken and register
-prefetch 2, LLVM spilled two lane values (8 bytes) around the loop; prefetch 1 did not. gfx908 has a separate AGPR
-file and runs its MFMAs in AGPR form anyway.
+**AGPR accumulators (`acc = "agpr"`).** On gfx90a / gfx942 LLVM selects the MFMAs' VGPR form, so a block whose
+accumulators and operands pass the 256 arch VGPRs has its accumulators copied between VGPRs and AGPRs inside the K
+loop (a 128x128 wave tile, 256x256 on 2x2 waves, 32x32x8 on gfx942: 548 instructions, 426 VALU and 336 `v_accvgpr`
+moves a K tile of 64 MFMAs; bf16 also spilled and ran 2x the f16 time). No LLVM attribute or option tried changes
+that (`gpu/gfx942.md`). `gemm.new{acc = "agpr"}` runs each MFMA as one inline-assembly instruction on an AGPR tuple:
+the same tile is 148 instructions and 24 VALU with no moves. With a wait before every MFMA it ran 1.01-2.03x of the
+VGPR form on MI325X; on gfx950, where LLVM keeps that tile clean (108 instructions), 0.90-1.15x, so `acc = "auto"` asks for AGPRs on gfx90a /
+gfx942 only (register estimate past 256). VERIFIED(compiler; timing MI325X, MI355X). Waits: LLVM does not see into
+inline assembly, so the block keeps the ISA's (`gpu/cdna-common.md`): bare MFMAs where both operands are one load's
+result each, `s_nop 1` before each MFMA otherwise (gathered or packed operands), 2 waits after accumulators are
+zeroed, 24 before they are read; `isa_stats` `hazard.*` counters and the ISA rules of `gemm_sched_mfma*` check them.
+Schedule hints keep their memory groups (the MFMA groups cannot match inline assembly). A larger wave tile pays only
+where it changes what a CU holds: a 256x256 tile on 4 waves with AGPRs ran 1.06-1.09x slower than the same tile on 8
+waves in VGPRs (2 waves a SIMD hide LDS latency that 1 does not).
 
 **Macro tiles that fill the GPU (`tools/gemm_tile_plan.py`).** hipBLASLt's kernels on the f32 and xf32 layers above
 use tiles such as 288x128, 144x256 and 160x256: a grid of 288 workgroups on 304 CUs runs in one round. The planner
 lists, per GEMM shape, the tiles (any multiple of the atom times the waves) that fill the CUs in the fewest rounds
-within the LDS and register budgets of `std.block.gemm` (accumulators past the arch VGPRs in AGPRs), ranked by fill,
-then operand reuse. For the f32 backward-data class it proposes 144x256 (1x4 waves, AGPR accumulators, 288
-workgroups, one round on 304 CUs, fill 0.91), the macro tile of hipBLASLt's TF32-class kernel on that shape. A
-proposed tile is a candidate to time.
+within the LDS and register budgets of `std.block.gemm`, ranked by fill, then operand reuse. Give it the GEMM the
+kernel runs, in its orientation: an NCHW pointwise convolution in the explicit-GEMM engine is one GEMM of output
+channels x (positions x images), not the batched GEMM a BLAS call sees. On an f32 pointwise layer, tiles planned on
+the batched shape spilled just past 304 workgroups into a second round and ran 1.6-2.0x slower than the engine's pick;
+on the layer's own GEMM the planner proposes 256x144 on 4x1 waves (one round). Prefer tiles
+that keep 2 waves a SIMD unless the loop hides LDS latency itself. A proposed tile is a candidate to time.

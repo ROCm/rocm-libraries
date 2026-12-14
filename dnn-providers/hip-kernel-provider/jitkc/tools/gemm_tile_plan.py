@@ -14,13 +14,23 @@ and 1 or 2 LDS stages is checked against
   - registers, std.block.gemm's estimate (block/gemm.lua reg_need): accumulators tm x tn x acc_slots, plus two K steps
     of fragments, two tiles of copy-plan loads and 48. Accumulators past what the arch VGPRs leave go to AGPRs
     (std.block.gemm acc = "agpr" or "auto": up to 256 AGPRs on gfx90a / gfx942 / gfx950, a unified file of 512 per
-    lane, 256 of them arch VGPRs); every other register stays in the 256 arch VGPRs;
+    lane, 256 of them arch VGPRs); every other register stays in the 256 arch VGPRs; a workgroup of more than 4 waves
+    puts ceil(waves / 4) waves on a SIMD, which share the 512 (8 waves: 256 a wave in all; LLVM then spilled a
+    256x384 tile's 192 AGPR accumulators plus operands);
 and scored by
-  fill   = useful outputs / (rounds x CUs x bm x bn), rounds = ceil(tiles / CUs) (one workgroup a CU: the tiles this
-           planner proposes take most of a CU's registers or LDS)
+  fill   = useful outputs / (rounds x slots x bm x bn): slots = CUs x workgroups a CU holds at once (by registers,
+           512 a lane a SIMD over the waves', and by LDS), rounds = ceil(tiles / slots)
+  waves  = waves a SIMD (at most 2 counted): with one wave a SIMD the loop waits out its own LDS latency (a 256x256
+           tile on 4 waves with AGPR accumulators ran 1.06-1.09x slower than the same tile on 8 waves in VGPRs)
   reuse  = bm x bn / (bm + bn): output elements per operand element read into LDS a K step (larger: fewer LDS and
            global bytes per MFMA).
-Rank: fill (to 0.01), then reuse, then fewer accumulators. The output names the knobs (bm, bn, wm, wn, stages, acc)
+Rank: fill (to 0.01), then waves, then reuse, then fewer accumulators.
+Orientation: give the GEMM the kernel runs. The explicit-GEMM conv engine's NCHW (cf) GEMM is M = output channels,
+N = positions x images, K = reduction channels, one launch; a BLAS call on the same layer sees a batched GEMM per
+image. Planned on the batched shape, 144x256 tiles made 314 workgroups on 304 CUs (two rounds) and ran 1.6-2.0x
+slower than the engine's pick; the real GEMM gives 256x144 on 4x1 waves, one round.
+acc: "vgpr" (fits the arch VGPRs), "agpr" (needs std.block.gemm acc = "agpr" / "auto": gfx90a, gfx942) or, on
+gfx950, "auto" (LLVM keeps such tiles in VGPR form without accumulator copies there; std.block.gemm "auto" = VGPRs). The output names the knobs (bm, bn, wm, wn, stages, acc)
 and the reason; the planner never runs a kernel, so a proposed tile is a candidate to time, not a result.
 CU counts (--cus overrides): MI355X (gfx950) 256, MI325X / MI300X (gfx942) 304, MI210 (gfx90a) 104, MI100 (gfx908)
 120 (product specifications, SOURCED).
@@ -68,15 +78,28 @@ def candidates(arch, dtype, bk=32, sizes=None):
                     chunks = -(-(bm * bk // vec) // nt) + -(-(bn * bk // vec) // nt)
                     acc = tm * tn * slots
                     other = 2 * (tm + tn) * (fbytes // 4) + 2 * chunks * 4 + 48
-                    if acc + other <= a["vgpr"]:
+                    # a workgroup of w waves puts ceil(w / 4) waves on each SIMD, which share its 512 registers
+                    # a lane (gfx90a+: arch VGPRs and AGPRs one file; gfx908: 256 + 256 apart)
+                    wps = -(-(wm * wn) // 4)
+                    total = (a["vgpr"] + a["agpr"]) // wps
+                    if acc + other <= min(a["vgpr"], total):
                         accf = "vgpr"
-                    elif acc <= a["agpr"] and other <= a["vgpr"]:
-                        accf = "agpr"
+                    elif (
+                        acc <= a["agpr"] and other <= a["vgpr"] and acc + other <= total
+                    ):
+                        accf = "auto" if arch == "gfx950" else "agpr"
                     else:
                         continue
+                    # waves a SIMD by registers: 512 a lane over the wave's registers (granule 8)
+                    by_regs = min(
+                        8, (a["vgpr"] + a["agpr"]) // (-(-(acc + other) // 8) * 8)
+                    )
                     for stages in (2, 1):
                         lds = (bm + bn) * (bk + 8) * es * stages
                         if lds <= a["lds"]:
+                            # workgroups a CU holds at once (4 SIMDs), and the waves a SIMD that gives
+                            wgs = max(1, min(a["lds"] // lds, by_regs * 4 // (wm * wn)))
+                            waves = wgs * wm * wn // 4
                             out.append(
                                 {
                                     "atom": name,
@@ -90,6 +113,8 @@ def candidates(arch, dtype, bk=32, sizes=None):
                                     "acc_regs": acc,
                                     "other_regs": other,
                                     "lds": lds,
+                                    "wgs": wgs,
+                                    "waves": max(1, waves),
                                 }
                             )
                             break
@@ -101,8 +126,9 @@ def plan(arch, dtype, shape, cus, top):
     rows = []
     for c in candidates(arch, dtype):
         tiles = math.ceil(M / c["bm"]) * math.ceil(N / c["bn"]) * batch
-        rounds = math.ceil(tiles / cus)
-        fill = (M * N * batch) / (rounds * cus * c["bm"] * c["bn"])
+        slots = cus * c["wgs"]
+        rounds = math.ceil(tiles / slots)
+        fill = (M * N * batch) / (rounds * slots * c["bm"] * c["bn"])
         reuse = c["bm"] * c["bn"] / (c["bm"] + c["bn"])
         rows.append(
             dict(
@@ -113,7 +139,14 @@ def plan(arch, dtype, shape, cus, top):
                 reuse=round(reuse, 1),
             )
         )
-    rows.sort(key=lambda r: (-round(r["fill"], 2), -r["reuse"], r["acc_regs"]))
+    rows.sort(
+        key=lambda r: (
+            -round(r["fill"], 2),
+            -min(r["waves"], 2),
+            -r["reuse"],
+            r["acc_regs"],
+        )
+    )
     return rows[:top]
 
 
@@ -156,7 +189,7 @@ def main():
         for p in r["plan"]:
             print(
                 "  %3dx%-3d bk%d %s waves %dx%d stages %d acc %-4s | tiles %6d rounds %3d fill %.3f reuse %5.1f "
-                "regs %d+%d lds %d"
+                "regs %d+%d lds %d waves/SIMD %d"
                 % (
                     p["bm"],
                     p["bn"],
@@ -173,6 +206,7 @@ def main():
                     p["acc_regs"],
                     p["other_regs"],
                     p["lds"],
+                    p["waves"],
                 )
             )
 

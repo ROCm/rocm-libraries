@@ -45,9 +45,9 @@
 -- (pass it as layout_a / layout_b; its :store_offset(buf, k, row) is the element offset of K row k, tile row `row`).
 -- Accumulators (acc): "vgpr" (default: LLVM's choice, which keeps them in VGPRs and copies them to and from AGPRs
 -- past 256 registers) | "agpr" (MFMA atoms: std.mfma acc_file = "agpr", one AGPR tuple per accumulator for the whole
--- loop; schedule hints keep their memory groups) | "auto" ("agpr" on a unified-file target, gfx90a / gfx942 / gfx950,
--- when the block's register estimate, accumulators + two K steps of fragments + two tiles of loads + 48, passes 256;
--- else "vgpr").
+-- loop; schedule hints keep their memory groups) | "auto" ("agpr" on gfx90a / gfx942 when the block's register
+-- estimate, accumulators + two K steps of fragments + two tiles of loads + 48, passes 256; else, and on gfx950,
+-- "vgpr").
 -- Wave tiles past 64x128 need it: 128x128 of 32x32x8 f16 on gfx942 copied 280-336 accumulators a K loop in VGPR
 -- form and none in AGPRs. Waits (std.mfma "Hazards"): the MFMAs are bare where both layouts read every fragment as
 -- one load's result (unswizzled or one-chunk std.lds tiles, one-read tr16 k-major tiles; a caller's layout says
@@ -68,7 +68,7 @@
 -- the way to LDS (issue, transform, commit by hand).
 
 local M = {}
-M.VERSION = 8
+M.VERSION = 9
 
 local lds_mod, copy, frag, pipeline = jitkc.import("std.lds"), jitkc.import("std.copy"), jitkc.import("std.frag"),
                                       jitkc.import("std.pipeline")
@@ -120,9 +120,13 @@ function M.atom(p)
     return A
   end
   if acc == "auto" then
-    -- AGPR accumulators where the arch VGPRs cannot hold the block (a unified file: gfx90a, gfx942, gfx950)
+    -- AGPR accumulators where the arch VGPRs cannot hold the block, on the targets where LLVM's VGPR form then
+    -- copies or spills (gfx90a, gfx942: a 256x256 tile on 2x2 waves copied 336 accumulators a K tile, bf16 also
+    -- spilled; AGPRs ran 1.01-2.03x, MI325X). gfx950: LLVM keeps that tile clean in VGPR form (no copies,
+    -- VERIFIED(compiler)) and AGPRs ran 0.90-1.15x (MI355X): "auto" stays VGPR there.
     local need = reg_need(p, A)
-    if target.agpr ~= "unified" or need <= 256 then return A end
+    local name = jitkc.import("std.target").facts().name
+    if target.agpr ~= "unified" or name == "gfx950" or need <= 256 then return A end
   end
   local W = jitkc.import("std.mfma").atom{ab = A.math, acc = A.acc, shape = A.shape, acc_file = "agpr"}
   W.auto_shape = A.auto_shape

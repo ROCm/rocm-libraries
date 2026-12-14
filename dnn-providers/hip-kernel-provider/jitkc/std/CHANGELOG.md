@@ -5,6 +5,10 @@ One line per API change: `[major|minor|patch] module: change`. The library versi
 
 ## Unreleased
 
+- [minor] block.gemm (9): `acc = "auto"` is target-aware: AGPR accumulators on gfx90a / gfx942 when the register
+  estimate passes 256 (LLVM's VGPR form there copies the accumulators through AGPRs, bf16 also spilled), VGPRs on
+  gfx950 (LLVM keeps those tiles clean there; AGPRs measured 0.90-1.15x). tools/gemm_tile_plan.py counts the waves
+  a SIMD a tile allows and ranks two-wave tiles first after fill, and documents the GEMM orientation to plan on.
 - [minor] mfma (6), frag (2), block.gemm (8): AGPR accumulators keep only the waits the ISA requires.
   `A:mma(a, b, c, {direct = true})` is the bare inline-assembly MFMA for operands that are each one load's result
   (no VALU write in between); without it the MFMA keeps its `s_nop 1`. `A:acc_in(values)` (2 waits after VALU
