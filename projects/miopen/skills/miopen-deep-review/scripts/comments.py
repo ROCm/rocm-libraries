@@ -210,14 +210,15 @@ def cmd_draft(a):
         fix = strip_fences(block.get("Fix", ""))
         fix_text = f" Fix: {fix}" if fix else ""
         path, line = (m.group(1), int(m.group(2))) if m else (None, None)
-        inside = False
-        if m:
-            if path not in ranges:
-                ranges[path] = new_side_ranges(
-                    pins["CLONE"], pins["BASE"], pins["HEAD"], path
+        inside, link = False, ""
+        if m and (tier in rl.TIERS[:2] or pr_url):
+            norm = re.sub(r"^(?:\./)+", "", path)
+            if norm not in ranges:
+                ranges[norm] = new_side_ranges(
+                    pins["CLONE"], pins["BASE"], pins["HEAD"], norm
                 )
-            inside = any(lo <= line <= hi for lo, hi in ranges[path])
-        link = pr_anchor_link(pr_url, pins["HEAD"], path, line, inside) if m else ""
+            inside = any(lo <= line <= hi for lo, hi in ranges[norm])
+            link = pr_anchor_link(pr_url, pins["HEAD"], norm, line, inside)
         if tier in rl.TIERS[:2]:
             if inside:
                 narrowed = row["Verdict"] == "PARTIAL" or "Actual" not in block
