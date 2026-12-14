@@ -149,7 +149,7 @@ std::string tuple_repr(const char* const (&set)[N])
 
 std::string grid_repr(const int g[2])
 {
-    return py_tuple_of_reprs({std::to_string(g[0]), std::to_string(g[1])});
+    return py_tuple(std::vector<int>{g[0], g[1]});
 }
 
 std::string hex_repr(long long m)
