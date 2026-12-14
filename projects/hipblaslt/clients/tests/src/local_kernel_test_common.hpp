@@ -17,13 +17,23 @@
 #include <hipblaslt/hipblaslt-local-kernel.h>
 #include <hipblaslt/hipblaslt.h>
 
+#ifdef TENSILE_MSGPACK
+#include <Tensile/ContractionProblem.hpp>
+#include <Tensile/ContractionSolution.hpp>
+#include <Tensile/MasterSolutionLibrary.hpp>
+#include <Tensile/Tensile.hpp>
+#include <Tensile/msgpack/Writing.hpp>
+#endif
+
 #include <fcntl.h>
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -536,6 +546,53 @@ namespace local_kernel_test
             source += "extern \"C\" __global__ void " + name + "(StandInArgs) {}\n";
         return source;
     }
+
+#ifdef TENSILE_MSGPACK
+    // A SolutionUID drawn as SolutionIdGen draws one: milliseconds since
+    // 2026-01-01 UTC above 24 low bits. One drawn now is above every UID this
+    // build's library holds, since those were drawn when it was built or
+    // before, so it names no shipped solution.
+    inline uint64_t freshUid()
+    {
+        using namespace std::chrono;
+        constexpr int64_t            epochMs = 1767225600000; // 2026-01-01T00:00:00Z
+        static std::atomic<uint32_t> drawn{0};
+        const int64_t                ms
+            = duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count() - epochMs;
+        return (static_cast<uint64_t>(ms) << 24) | ((static_cast<uint64_t>(getpid()) & 0xfff) << 12)
+               | (drawn++ & 0xfff);
+    }
+
+    // Writes the payload shard `source` to `output`, an uncompressed .dat, with
+    // a fresh SolutionUID for each solution. Returns the UIDs in the order
+    // registration assigns the solutions' indices, or nothing on failure.
+    inline std::vector<uint64_t> writePayloadWithFreshUids(std::string const& source,
+                                                           std::string const& output)
+    {
+        using Problem  = TensileLite::ContractionProblemGemm;
+        using Solution = TensileLite::ContractionSolution;
+        auto shard     = std::dynamic_pointer_cast<TensileLite::MasterSolutionLibrary<Problem>>(
+            TensileLite::LoadLibraryFile<Problem, Solution>(source));
+        if(!shard)
+            return {};
+        shard->materializeAllSolutions();
+
+        std::vector<uint64_t> uids;
+        for(auto const& entry : shard->solutions)
+        {
+            if(!entry.second)
+                continue;
+            entry.second->solutionUid = freshUid();
+            uids.push_back(entry.second->solutionUid);
+        }
+
+        auto const    bytes = TensileLite::MessagePackWriteLibraryData(*shard);
+        std::ofstream file(output, std::ios::binary);
+        file.write(reinterpret_cast<char const*>(bytes.data()),
+                   static_cast<std::streamsize>(bytes.size()));
+        return file ? uids : std::vector<uint64_t>{};
+    }
+#endif
 
     // Copies the first half of `from` to `to`.
     inline bool writeTruncatedCopy(std::string const& from, std::string const& to)

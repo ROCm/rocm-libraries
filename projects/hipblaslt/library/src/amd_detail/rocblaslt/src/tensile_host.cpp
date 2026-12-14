@@ -10576,10 +10576,17 @@ uint64_t getSolutionUidFromAlgoIndex(rocblaslt_handle handle, const rocblaslt_ma
 {
     const int32_t solutionIndex = rocblaslt::algo::buildIndex(algo);
 
-    // A negative index is not a TensileLite solution. An index at or above
-    // JitKernelIndexBase is a JIT or a registered local kernel, and neither is in
-    // the shipped UID map, so a UID reported for it could not be looked up again.
-    if(solutionIndex < 0 || solutionIndex >= TensileLite::JitKernelIndexBase)
+    // A negative index is not a TensileLite solution. A JIT kernel stores no
+    // UID (see storableUid), and without local kernels compiled in nothing
+    // resolves the local range: resolveSolutionByIndex would load an unrelated
+    // shard for it. A registered local kernel reports the UID it kept at
+    // registration, or 0.
+#ifdef HIPBLASLT_ENABLE_LOCAL_KERNELS
+    const bool unresolvable = solutionIndex < 0 || TensileLite::isJitKernelIndex(solutionIndex);
+#else
+    const bool unresolvable = solutionIndex < 0 || solutionIndex >= TensileLite::JitKernelIndexBase;
+#endif
+    if(unresolvable)
         return 0;
 
     std::shared_ptr<TensileLite::MasterSolutionLibrary<TensileLite::ContractionProblemGemm>>
@@ -10964,13 +10971,45 @@ namespace
         LocalKernelSolutions solutions;
     };
 
+    using UidTaken = std::function<bool(uint64_t)>;
+
+    bool carriesUid(LocalKernelSolutions const& solutions)
+    {
+        return std::any_of(solutions.begin(), solutions.end(), [](auto const& entry) {
+            return entry.second->solutionUid != 0;
+        });
+    }
+
+    // Whether a payload solution's UID is a shipped solution's, so that it
+    // keeps none (LocalKernelLibrary::addSolutions): getAlgosFromUid must find
+    // one solution by a UID, in this process and in one that has not
+    // registered the payload. Without this architecture's UID map no shipped
+    // UID can be ruled out, so every UID counts as taken.
+    //
+    // Loads the map when `needed`, which is when a payload solution carries a
+    // UID, so callers make this before taking registry.mutex.
+    UidTaken shippedUidTaken(GemmMasterLibraryPtr const& library,
+                             TensileLite::AMDGPU const&  gpu,
+                             bool                        needed)
+    {
+        using Status = TensileLite::MasterSolutionLibrary<
+            TensileLite::ContractionProblemGemm>::UidMappingStatus;
+        if(!needed || !library || library->uidMappingStatus() != Status::Loaded
+           || !rocblaslt::uidMappingServesArch(library->uidMappingPath,
+                                               TensileLite::LocalDeviceClass::of(gpu).target))
+            return [](uint64_t) { return true; };
+        return [library](uint64_t uid) { return library->uidMapping().count(uid) != 0; };
+    }
+
     // Registers the payloads' solutions in one call, so loading many copies
-    // the library's snapshot once. Registers all of them or none. Requires
-    // registry.mutex.
+    // the library's snapshot once. Registers all of them or none. A solution
+    // keeps its UID unless `uidTaken` or an earlier registered kernel has it.
+    // Requires registry.mutex.
     bool publishLocalKernelPayloads(LocalKernelRegistry&              registry,
                                     LocalKernelLibrary&               localLibrary,
                                     std::string const&                scope,
-                                    std::vector<LoadedPayload> const& payloads)
+                                    std::vector<LoadedPayload> const& payloads,
+                                    UidTaken const&                   uidTaken)
     {
         std::vector<std::shared_ptr<TensileLite::ContractionSolution>> list;
         for(auto const& payload : payloads)
@@ -10979,7 +11018,7 @@ namespace
         if(list.empty())
             return true;
 
-        const auto assigned = localLibrary.addSolutions(list);
+        const auto assigned = localLibrary.addSolutions(list, uidTaken);
         if(assigned.size() != list.size())
         {
             log_error(__func__, "local kernel index range exhausted");
@@ -11040,16 +11079,21 @@ namespace
     // was, if the journal cannot be read: a scope with no cursor yet is then
     // read again when the next device of it is initialized. Otherwise `read`,
     // if not null, receives the V line of the journal that was read.
-    bool replayLocalKernelJournal(LocalKernelRegistry&       registry,
-                                  uks::Store const&          store,
-                                  std::string const&         scope,
-                                  TensileLite::AMDGPU const& gpu,
-                                  LocalKernelLibrary&        localLibrary,
-                                  size_t*                    added,
-                                  std::string*               error,
-                                  bool                       onlyIfUnread = false,
-                                  uks::JournalCursor const*  start        = nullptr,
-                                  std::string*               read         = nullptr)
+    //
+    // Payloads keep their UIDs as on registration, against `shipped`'s.
+    // Replay registers them in journal order, so every process that reads a
+    // journal keeps the same UIDs for its kernels.
+    bool replayLocalKernelJournal(LocalKernelRegistry&        registry,
+                                  uks::Store const&           store,
+                                  std::string const&          scope,
+                                  TensileLite::AMDGPU const&  gpu,
+                                  LocalKernelLibrary&         localLibrary,
+                                  GemmMasterLibraryPtr const& shipped,
+                                  size_t*                     added,
+                                  std::string*                error,
+                                  bool                        onlyIfUnread = false,
+                                  uks::JournalCursor const*   start        = nullptr,
+                                  std::string*                read         = nullptr)
     {
         using Key = LocalKernelRegistry::Key;
         *added    = 0;
@@ -11158,6 +11202,11 @@ namespace
                 std::cerr << "\nrocblaslt warning: skipping saved local kernel payload "
                           << id.datHash << " " << id.coHash << std::endl;
         }
+        const bool needUidMap
+            = std::any_of(candidates.begin(), candidates.end(), [](auto const& c) {
+                  return carriesUid(c.loaded.solutions);
+              });
+        const UidTaken uidTaken = shippedUidTaken(shipped, gpu, needUidMap);
 
         lock.lock();
         std::vector<LoadedPayload> loaded;
@@ -11184,7 +11233,7 @@ namespace
             else
                 registry.rejected[key] = c.state;
         }
-        if(publishLocalKernelPayloads(registry, localLibrary, scope, loaded))
+        if(publishLocalKernelPayloads(registry, localLibrary, scope, loaded, uidTaken))
         {
             for(auto const& payload : loaded)
                 *added += payload.solutions.size();
@@ -11263,13 +11312,14 @@ namespace
         bool m_changed  = false;
     };
 
-    // Initializes the library for the handle's device if needed.
+    // Initializes the library for the handle's device if needed. `shipped`, if
+    // not null, receives the shipped library.
     rocblaslt_status getLocalKernelLibrary(rocblaslt_handle                     handle,
                                            std::shared_ptr<LocalKernelLibrary>* localLibrary,
-                                           TensileLite::hip::SolutionAdapter**  adapter)
+                                           TensileLite::hip::SolutionAdapter**  adapter,
+                                           GemmMasterLibraryPtr*                shipped = nullptr)
     {
-        std::shared_ptr<TensileLite::MasterSolutionLibrary<TensileLite::ContractionProblemGemm>>
-                                               library;
+        GemmMasterLibraryPtr                   library;
         std::shared_ptr<hipDeviceProp_t>       deviceProp;
         std::shared_ptr<TensileLite::Hardware> hardware;
 
@@ -11279,6 +11329,8 @@ namespace
         *localLibrary = library->localLibrary;
         if(adapter)
             *adapter = a;
+        if(shipped)
+            *shipped = library;
         return rocblaslt_status_success;
     }
 
@@ -11306,6 +11358,7 @@ namespace
                                      scope,
                                      *gpu,
                                      *library->localLibrary,
+                                     library,
                                      &added,
                                      &error,
                                      true))
@@ -11343,7 +11396,8 @@ rocblaslt_status rocblaslt_local_kernel_register(rocblaslt_handle  handle,
     // kernels, which takes the lock too.
     std::shared_ptr<LocalKernelLibrary> localLibrary;
     TensileLite::hip::SolutionAdapter*  adapter = nullptr;
-    if(auto st = getLocalKernelLibrary(handle, &localLibrary, &adapter);
+    GemmMasterLibraryPtr                shipped;
+    if(auto st = getLocalKernelLibrary(handle, &localLibrary, &adapter, &shipped);
        st != rocblaslt_status_success)
         return st;
     auto const gpu = localKernelDevice(handle->device);
@@ -11453,6 +11507,8 @@ rocblaslt_status rocblaslt_local_kernel_register(rocblaslt_handle  handle,
         return rocblaslt_status_internal_error;
     }
 
+    const UidTaken uidTaken = shippedUidTaken(shipped, *gpu, carriesUid(payload.solutions));
+
     // Another thread may have registered it since the lookup, for this scope
     // or another, whose solutions are shared if they suit.
     std::lock_guard<std::mutex> lock(registry.mutex);
@@ -11464,7 +11520,7 @@ rocblaslt_status rocblaslt_local_kernel_register(rocblaslt_handle  handle,
             LocalKernelPayload const copy = *shared;
             registry.add(key, copy);
         }
-        else if(!publishLocalKernelPayloads(registry, *localLibrary, scope, loaded))
+        else if(!publishLocalKernelPayloads(registry, *localLibrary, scope, loaded, uidTaken))
             return rocblaslt_status_internal_error;
     }
     kernelIndices = registry.payloads.at(key).indices;
@@ -11484,7 +11540,8 @@ rocblaslt_status rocblaslt_local_kernel_set_exact_match(
         return rocblaslt_status_internal_error;
 
     std::shared_ptr<LocalKernelLibrary> localLibrary;
-    if(auto st = getLocalKernelLibrary(handle, &localLibrary, nullptr);
+    GemmMasterLibraryPtr                shipped;
+    if(auto st = getLocalKernelLibrary(handle, &localLibrary, nullptr, &shipped);
        st != rocblaslt_status_success)
         return st;
 
@@ -11604,8 +11661,17 @@ rocblaslt_status rocblaslt_local_kernel_set_exact_match(
     std::string read;
     try
     {
-        if(replayLocalKernelJournal(
-               registry, *store, scope, *gpu, *localLibrary, &added, &error, false, &saved, &read)
+        if(replayLocalKernelJournal(registry,
+                                    *store,
+                                    scope,
+                                    *gpu,
+                                    *localLibrary,
+                                    shipped,
+                                    &added,
+                                    &error,
+                                    false,
+                                    &saved,
+                                    &read)
            && read == saved.journal)
             return rocblaslt_status_success;
         if(!error.empty())
@@ -11632,7 +11698,8 @@ rocblaslt_status rocblaslt_local_kernel_refresh(rocblaslt_handle handle, size_t*
         return rocblaslt_status_internal_error;
 
     std::shared_ptr<LocalKernelLibrary> localLibrary;
-    if(auto st = getLocalKernelLibrary(handle, &localLibrary, nullptr);
+    GemmMasterLibraryPtr                shipped;
+    if(auto st = getLocalKernelLibrary(handle, &localLibrary, nullptr, &shipped);
        st != rocblaslt_status_success)
         return st;
 
@@ -11653,7 +11720,7 @@ rocblaslt_status rocblaslt_local_kernel_refresh(rocblaslt_handle handle, size_t*
     size_t      added = 0;
     std::string error;
     if(!replayLocalKernelJournal(
-           localKernelRegistry(), *store, scope, *gpu, *localLibrary, &added, &error))
+           localKernelRegistry(), *store, scope, *gpu, *localLibrary, shipped, &added, &error))
     {
         log_error(__func__, "cannot read the local kernel library", error);
         return rocblaslt_status_internal_error;

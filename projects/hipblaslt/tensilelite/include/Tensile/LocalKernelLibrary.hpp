@@ -262,6 +262,9 @@ namespace TensileLite
      * Kernels that differ only in fields outside the key share it. Each key
      * keeps a list, newest mapping first, and selection takes the first kernel
      * that can serve the problem.
+     *
+     * `indexByUid` holds the SolutionUID of each kernel that kept one at
+     * registration (see addSolutions), so a UID names at most one kernel.
      */
     template <typename MySolution>
     struct LocalKernelSnapshot
@@ -270,6 +273,7 @@ namespace TensileLite
 
         std::map<int, std::shared_ptr<MySolution>>                       solutions;
         std::unordered_map<LocalExactKey, Candidates, LocalExactKeyHash> exactTable;
+        std::unordered_map<uint64_t, int>                                indexByUid;
     };
 
     /**
@@ -385,10 +389,31 @@ namespace TensileLite
             return it == snap->solutions.end() ? std::shared_ptr<MySolution>() : it->second;
         }
 
+        /// The index of the registered kernel that kept this SolutionUID, or
+        /// -1. Zero is never kept.
+        int indexOfUid(uint64_t uid) const
+        {
+            if(uid == 0 || !m_hasAny.load(std::memory_order_acquire))
+                return -1;
+
+            auto snap = current();
+            auto it   = snap->indexByUid.find(uid);
+            return it == snap->indexByUid.end() ? -1 : it->second;
+        }
+
         /**
          * Registers solutions and returns their indices in order. Each solution
          * gets a new index in the local range, written back to
          * `solution->index`. Indices are valid only in this process.
+         *
+         * A solution keeps the SolutionUID its library file gave it only if no
+         * other solution can be found by it: `uidTaken` says whether a UID is
+         * already in use elsewhere, such as in the shipped library, and a UID
+         * an earlier registered kernel kept, or an earlier solution in this
+         * call, is in use too. Otherwise its `solutionUid` is set to 0, and it
+         * can be found by index only. A payload copied from a shipped library
+         * file therefore keeps no UID, since its UIDs are the shipped
+         * solutions'. `uidTaken` is called before the library is locked.
          *
          * The library keeps and modifies the objects passed in, so it takes
          * only solutions with no index yet (a negative one). A solution the
@@ -410,10 +435,18 @@ namespace TensileLite
          *
          * Registers all of them, or none and returns an empty vector if any is
          * null, repeated, or already has an index, or if the local range cannot
-         * hold them all.
+         * hold them all. A call that registers none changes no solution.
          */
-        std::vector<int> addSolutions(std::vector<std::shared_ptr<MySolution>> const& incoming)
+        std::vector<int> addSolutions(std::vector<std::shared_ptr<MySolution>> const& incoming,
+                                      std::function<bool(uint64_t)> const&            uidTaken = {})
         {
+            std::vector<bool> takenElsewhere(incoming.size(), false);
+            for(size_t i = 0; i < incoming.size(); ++i)
+            {
+                if(incoming[i] && incoming[i]->solutionUid != 0 && uidTaken)
+                    takenElsewhere[i] = uidTaken(incoming[i]->solutionUid);
+            }
+
             std::unique_lock<std::shared_mutex> lock(m_snapshotMutex);
 
             constexpr int64_t indexEnd = int64_t(std::numeric_limits<int>::max()) + 1;
@@ -427,14 +460,19 @@ namespace TensileLite
                     return {};
             }
 
-            auto             next = std::make_shared<Snapshot>(*m_snapshot);
-            std::vector<int> assigned;
+            auto              next = std::make_shared<Snapshot>(*m_snapshot);
+            std::vector<int>  assigned;
+            std::vector<bool> keepsUid(incoming.size(), false);
             assigned.reserve(incoming.size());
-            for(auto const& solution : incoming)
+            for(size_t i = 0; i < incoming.size(); ++i)
             {
                 const int index        = static_cast<int>(m_nextIndex + int64_t(assigned.size()));
-                next->solutions[index] = solution;
+                next->solutions[index] = incoming[i];
                 assigned.push_back(index);
+
+                const uint64_t uid = incoming[i]->solutionUid;
+                if(uid != 0 && !takenElsewhere[i])
+                    keepsUid[i] = next->indexByUid.emplace(uid, index).second;
             }
 
             // Map insertion can throw. Finish allocating before modifying the
@@ -443,6 +481,8 @@ namespace TensileLite
             {
                 incoming[i]->index = assigned[i];
                 incoming[i]->tag   = MySolution::MatchingTag::Equal;
+                if(!keepsUid[i])
+                    incoming[i]->solutionUid = 0;
             }
             m_nextIndex += int64_t(assigned.size());
 

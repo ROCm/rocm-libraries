@@ -85,6 +85,16 @@ extern "C" {
  *  (see above), if every kernel can also run on the handle's device;
  *  otherwise the call fails as for any payload not built for the device.
  *
+ *  Each solution also keeps the SolutionUID its library file gives it, so its
+ *  algos store that UID and hipblaslt_ext::getAlgosFromUid finds it by the UID,
+ *  unless the UID already names a solution: one of the shipped library for the
+ *  architecture of the handle's device, or a kernel registered earlier. The
+ *  first solution registered with a UID keeps it; a later one keeps none and is
+ *  found by index only, so a payload copied from the shipped library keeps no
+ *  UIDs. Without the shipped library's UID map, no registered kernel keeps a
+ *  UID. With a local kernel library, a later process registers the saved
+ *  payloads in the order they were saved, so it keeps the same UIDs for them.
+ *
  *  With a local kernel library, both files are copied into it and the copies
  *  are what is loaded, so the originals may be removed afterwards. Files
  *  already saved there with the same contents are not copied again.

@@ -2051,3 +2051,143 @@ TEST(LocalKernelPersist, FailedStartupReadIsRetried)
     std::ofstream((tmp.path / "released").string());
     EXPECT_EQ(waitWorker(worker), 0);
 }
+
+#ifdef TENSILE_MSGPACK
+namespace
+{
+    constexpr char UID_FILE_ENV[] = "HIPBLASLT_LOCAL_KERNEL_TEST_UID_FILE";
+
+    uint64_t savedUid()
+    {
+        char const*   file = std::getenv(UID_FILE_ENV);
+        uint64_t      uid  = 0;
+        std::ifstream in(file ? file : "");
+        in >> uid;
+        return uid;
+    }
+}
+
+// Registers a usable kernel from a copy of a payload whose solutions have
+// fresh UIDs, deletes the copy, and writes the kernel's UID to the file
+// UID_FILE_ENV names. Writes nothing in a build without a SolutionUID map,
+// where local kernels keep no UID.
+TEST(LocalKernelPersist, DISABLED_SaveUidWorker)
+{
+    char const* library = std::getenv(LIBRARY_ENV);
+    char const* uidFile = std::getenv(UID_FILE_ENV);
+    ASSERT_NE(library, nullptr);
+    ASSERT_NE(uidFile, nullptr);
+    const std::vector<std::string> candidates = candidatePayloads();
+    ASSERT_FALSE(candidates.empty()) << "no payload shard in this build's library";
+
+    hipblasLtHandle_t handle;
+    ASSERT_EQ(hipblasLtCreate(&handle), HIPBLAS_STATUS_SUCCESS);
+    std::vector<hipblasLtMatmulHeuristicResult_t> found;
+    if(hipblaslt_ext::getAlgosFromUid(handle, {}, found) == HIPBLAS_STATUS_NOT_SUPPORTED)
+    {
+        EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
+        GTEST_SKIP() << "no SolutionUID map in this build";
+    }
+
+    Problem p;
+    ASSERT_EQ(buildProblem(p), HIPBLAS_STATUS_SUCCESS);
+    const fs::path scratch
+        = fs::path(library).parent_path() / ("scratch-" + std::to_string(::getpid()));
+    std::error_code ec;
+    fs::create_directories(scratch, ec);
+    for(auto const& stem : candidates)
+    {
+        const fs::path dat  = scratch / "payload.dat";
+        const fs::path co   = scratch / "payload.co";
+        auto const     uids = writePayloadWithFreshUids(stem + ".dat", dat.string());
+        ASSERT_FALSE(uids.empty()) << "cannot rewrite " << stem;
+        fs::copy_file(stem + ".co", co, fs::copy_options::overwrite_existing);
+
+        std::vector<int> indices(uids.size());
+        int              numIndices = 0;
+        ASSERT_EQ(hipblasLtLocalKernelRegister(handle,
+                                               dat.c_str(),
+                                               co.c_str(),
+                                               indices.data(),
+                                               static_cast<int>(indices.size()),
+                                               &numIndices),
+                  HIPBLAS_STATUS_SUCCESS);
+        fs::remove(dat, ec);
+        fs::remove(co, ec);
+        ASSERT_EQ(static_cast<size_t>(numIndices), uids.size());
+
+        hipblasLtMatmulHeuristicResult_t result{};
+        size_t                           workspace = 0;
+        const int index = findUsableKernel(handle, p, indices, result, workspace);
+        if(index < 0)
+            continue;
+        const size_t   at  = std::find(indices.begin(), indices.end(), index) - indices.begin();
+        const uint64_t uid = uids[at];
+        EXPECT_EQ(hipblaslt_ext::getUidFromAlgo(handle, result.algo), uid);
+        std::ofstream(uidFile) << uid;
+        EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
+        return;
+    }
+    FAIL() << "no payload holds a kernel that serves the problem";
+}
+
+// Finds the kernel by the saved UID without registering anything, and runs it.
+TEST(LocalKernelPersist, DISABLED_LoadUidWorker)
+{
+    const uint64_t uid = savedUid();
+    ASSERT_NE(uid, 0u);
+
+    hipblasLtHandle_t handle;
+    ASSERT_EQ(hipblasLtCreate(&handle), HIPBLAS_STATUS_SUCCESS);
+    Problem p;
+    ASSERT_EQ(buildProblem(p), HIPBLAS_STATUS_SUCCESS);
+
+    std::vector<hipblasLtMatmulHeuristicResult_t> found;
+    ASSERT_EQ(hipblaslt_ext::getAlgosFromUid(handle, {uid}, found), HIPBLAS_STATUS_SUCCESS);
+    ASSERT_EQ(found.size(), 1u);
+    EXPECT_GE(algoIndex(found[0].algo), LOCAL_INDEX_BASE) << "the UID names the saved kernel";
+    EXPECT_EQ(found[0].algo.data[4] & 0x2, 0x2) << "its algo stores the UID";
+    EXPECT_EQ(hipblaslt_ext::getUidFromAlgo(handle, found[0].algo), uid);
+
+    float  alpha = 1.0f, beta = 0.0f;
+    size_t needed = 0;
+    ASSERT_EQ(hipblaslt_ext::matmulIsAlgoSupported(
+                  handle, p.desc, &alpha, p.la, p.lb, &beta, p.lc, p.ld, found[0].algo, needed),
+              HIPBLAS_STATUS_SUCCESS);
+    runAndCheck(handle, p, found[0].algo, needed);
+    EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
+}
+
+TEST(LocalKernelPersist, DISABLED_UnknownUidWorker)
+{
+    const uint64_t uid = savedUid();
+    ASSERT_NE(uid, 0u);
+
+    hipblasLtHandle_t handle;
+    ASSERT_EQ(hipblasLtCreate(&handle), HIPBLAS_STATUS_SUCCESS);
+    std::vector<hipblasLtMatmulHeuristicResult_t> found;
+    EXPECT_EQ(hipblaslt_ext::getAlgosFromUid(handle, {uid}, found), HIPBLAS_STATUS_INVALID_VALUE);
+    EXPECT_TRUE(found.empty());
+    EXPECT_EQ(hipblasLtDestroy(handle), HIPBLAS_STATUS_SUCCESS);
+}
+
+// A saved kernel keeps its payload's UID, so a later process finds it by that
+// UID with getAlgosFromUid, as it would a shipped solution.
+TEST(LocalKernelPersist, SavedKernelKeepsItsUid)
+{
+    TempDir tmp;
+    ASSERT_FALSE(tmp.path.empty());
+    const fs::path    library = tmp.path / "lib";
+    const std::string uidFile = env(UID_FILE_ENV, (tmp.path / "uid").string());
+
+    const std::vector<std::string> withLibrary{libraryEnv(library), uidFile};
+
+    ASSERT_EQ(runWorker("LocalKernelPersist.DISABLED_SaveUidWorker", withLibrary), 0);
+    if(!fs::exists(tmp.path / "uid"))
+        GTEST_SKIP() << "no SolutionUID map in this build";
+    EXPECT_EQ(runWorker("LocalKernelPersist.DISABLED_LoadUidWorker", withLibrary), 0)
+        << "a new process finds the saved kernel by its UID";
+    EXPECT_EQ(runWorker("LocalKernelPersist.DISABLED_UnknownUidWorker", {uidFile}), 0)
+        << "without the variable, the UID names nothing";
+}
+#endif

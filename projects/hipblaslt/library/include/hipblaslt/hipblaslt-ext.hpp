@@ -1251,9 +1251,10 @@ namespace hipblaslt_ext
      * index, the UID is looked up from the index, which can load a library
      * file the first time. 0 is returned for a non-TensileLite algorithm,
      * for prebuilt metadata with no UID, for an index this library does not have,
-     * for a JIT kernel or a kernel registered with hipblasLtLocalKernelRegister
-     * (neither is in the library's UID map), and when the Tensile host failed to
-     * initialise; a caller cannot tell these apart.
+     * for a JIT kernel, for a kernel registered with hipblasLtLocalKernelRegister
+     * that kept no UID (see there), and when the Tensile host failed to
+     * initialise; a caller cannot tell these apart. A registered kernel that kept
+     * its payload's UID returns it.
      * Logic YAML without a persisted UID receives a build-specific UID during
      * generation. Only UIDs persisted in logic YAML stay stable across rebuilds.
      * A UID is "0u" followed by base62 digits, for example "0uR2wCMAxx2r".
@@ -1324,10 +1325,10 @@ namespace hipblaslt_ext
      * found, in the order of ``algoUid``; a UID the library does not know has no
      * result, so the results do not line up with ``algoUid`` position by position.
      * A UID listed more than once gets one result each time.
-     * Zero is never a stored UID. JIT kernels and kernels registered with
-     * hipblasLtLocalKernelRegister are not in the UID map, so they are never
-     * returned; a registered payload's UID resolves only to a shipped solution
-     * with that UID, if any.
+     * Zero is never a stored UID. JIT kernels are never returned. A kernel
+     * registered with hipblasLtLocalKernelRegister is returned for the UID it
+     * kept, if any (see there), on devices it can run on; a payload UID it did
+     * not keep resolves only to the shipped solution with that UID, if any.
      *
      *  No problem is given, so each result has a ``workspaceSize`` and a
      * ``wavesCount`` of 0, and its algo sets no workspace limit. Use the workspace
