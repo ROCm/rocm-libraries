@@ -21,6 +21,11 @@
 - `rank_configs(problem, hardware, configs, rank_options_t)` selects the inference mode
   (`inference_mode_t`: `analytical`, `nn`, `nn_fallback`, `from_env`) and the ML backend
   (`nn_backend_t`). The `model_t` overloads are unchanged and remain analytical.
+- Re-rank mode for Origami Learned Correction (OLC): `inference_mode_t::analytical_rerank` ranks
+  analytically, then the `nn_backend_t::olc` backend re-orders the top candidates the caller
+  accepts. Candidates the model declines keep Origami's order. OLC is built by default
+  (`ORIGAMI_ENABLE_OLC=ON`, no yaml-cpp) and is independent of `ORIGAMI_ENABLE_NN`. Its models
+  are ORIOLC `.orr` files, and a model loads only if its stamps match the build.
 - NN API in `origami/nn/nn.hpp` and `origami/nn/types.hpp`: `load_models_for_logic`,
   `load_model`, `unload_model`, `model_info`, `nn_inference_requested`.
 - Environment variables, read only when the caller does not choose a mode or backend:
@@ -28,6 +33,8 @@
   - `ORIGAMI_NN_BACKEND`: `tilewright`;
   - `ORIGAMI_NN_WEIGHTS_DIR`: directory searched for `origami_nn_index`;
   - `ORIGAMI_NN_DIAG`: diagnostic output on stderr.
+  - `ORIGAMI_OLC_DUMP_FEATURES`: file that receives one feature row per re-ranked candidate, for
+    capturing training data.
 
 ### Upgrading
 
