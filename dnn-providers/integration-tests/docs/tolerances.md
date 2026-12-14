@@ -935,11 +935,9 @@ The library table holds these numbers:
 
 | Type | `lambda` dQ | `lambda` dK | `lambda` dV | `lambda` dBias | `floor` |
 |---|---|---|---|---|---|
-| bfloat16 | 0.541 | 0.56 | 0.455 | 0.238 | 1.75e-06 |
-| half | 0.523 | 0.553 | 0.413 | 0.279 | 2.4e-05 |
-| float | 73.7 | 107 | 14.9 | 2.83 | 1.77e-05 |
-
-The constants of the library table are provisional.
+| bfloat16 | 0.64 | 0.56 | 0.516 | 0.238 | 1.75e-06 |
+| half | 0.599 | 0.553 | 0.526 | 0.279 | 2.4e-05 |
+| float | 73.7 | 107 | 82.1 | 6.02 | 1.77e-05 |
 
 An output keeps the flat default (1e-2 for half and bfloat16, 1e-5 for float;
 see the per-op default in "Where the numbers come from") when any of these

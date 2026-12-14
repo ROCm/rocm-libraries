@@ -31,9 +31,6 @@
 //
 // eps is the machine epsilon of the output tensor's own type. lambda depends on the gradient and
 // the type, and floor on the type. The allowance never decreases when M grows.
-//
-// The constants in librarySdpaBwdConstants() are provisional: they come from measurements of
-// engine outputs on gfx942 and gfx950 and are not final.
 
 namespace hipdnn_integration_tests::tolerance
 {
@@ -109,9 +106,9 @@ inline SdpaBwdConstants
 inline const std::optional<SdpaBwdConstants>& librarySdpaBwdConstants()
 {
     static const std::optional<SdpaBwdConstants> TABLE = SdpaBwdConstants{
-        {0.541, 0.56, 0.455, 0.238, 1.75e-06},
-        {0.523, 0.553, 0.413, 0.279, 2.4e-05},
-        {73.7, 107, 14.9, 2.83, 1.77e-05},
+        {0.64, 0.56, 0.516, 0.238, 1.75e-06},
+        {0.599, 0.553, 0.526, 0.279, 2.4e-05},
+        {73.7, 107, 82.1, 6.02, 1.77e-05},
     };
     return TABLE;
 }

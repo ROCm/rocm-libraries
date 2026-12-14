@@ -148,6 +148,36 @@ when = { dtype_io = "bf16", scale_source = "unset" }
 atol = 2.5e-2
 rtol = 1.6e-2
 
+[[tolerance_overrides]]
+ticket = "ALMIOPEN-3046"
+op = "sdpa_bwd"
+reason = "on gfx942 the fp16 backward of this engine has a median error above twice the reference's error, so no dynamic constant is fitted to it; fixed tolerance with rtol 1.95e-3 (2 * 2^-10 rounded) and, per gradient, the smallest two-digit atol above the largest need measured at rtol 2 * 2^-10 (dQ 6.58e-3, dK 3.38e-3, dV 7.31e-3)"
+archs = ["gfx942"]
+when = { dtype_io = "fp16" }
+tensors = ["sdpa_bwd::dQ"]
+atol = 6.6e-3
+rtol = 1.95e-3
+
+[[tolerance_overrides]]
+ticket = "ALMIOPEN-3046"
+op = "sdpa_bwd"
+reason = "on gfx942 the fp16 backward of this engine has a median error above twice the reference's error, so no dynamic constant is fitted to it; fixed tolerance with rtol 1.95e-3 (2 * 2^-10 rounded) and, per gradient, the smallest two-digit atol above the largest need measured at rtol 2 * 2^-10 (dQ 6.58e-3, dK 3.38e-3, dV 7.31e-3)"
+archs = ["gfx942"]
+when = { dtype_io = "fp16" }
+tensors = ["sdpa_bwd::dK"]
+atol = 3.4e-3
+rtol = 1.95e-3
+
+[[tolerance_overrides]]
+ticket = "ALMIOPEN-3046"
+op = "sdpa_bwd"
+reason = "on gfx942 the fp16 backward of this engine has a median error above twice the reference's error, so no dynamic constant is fitted to it; fixed tolerance with rtol 1.95e-3 (2 * 2^-10 rounded) and, per gradient, the smallest two-digit atol above the largest need measured at rtol 2 * 2^-10 (dQ 6.58e-3, dK 3.38e-3, dV 7.31e-3)"
+archs = ["gfx942"]
+when = { dtype_io = "fp16" }
+tensors = ["sdpa_bwd::dV"]
+atol = 7.4e-3
+rtol = 1.95e-3
+
 [[defect_skips]]
 ticket = "greenfield-spike-findings.md#F11"
 op = "sdpa_bwd"
