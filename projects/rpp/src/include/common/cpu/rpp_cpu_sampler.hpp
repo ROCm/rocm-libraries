@@ -25,6 +25,8 @@ SOFTWARE.
 #ifndef RPP_CPU_SAMPLER_HPP
 #define RPP_CPU_SAMPLER_HPP
 
+#include <cstdint>
+#include <cstring>
 #include <type_traits>
 
 #include "rpp_cpu_float_rows.hpp"
@@ -174,6 +176,30 @@ struct SamplerSource {
         }
     }
 
+    // Element offset of the nearest texel to (sx, sy), and whether the border lets it be read.
+    template <BorderMode B>
+    bool nearest(float sx, float sy, int& off) const {
+        const AxisTaps<NearestInterp, B, float> ax(sx, r.w), ay(sy, r.h);
+        const int ix = resolve_index<B>(static_cast<int>(ax.first), r.w);
+        const int iy = resolve_index<B>(static_cast<int>(ay.first), r.h);
+        off = (r.y0 + iy) * s.h + (r.x0 + ix) * s.w;
+        return ix >= 0 && iy >= 0;
+    }
+
+    // The same for eight lanes; ok is all-ones where the texel is read.
+    template <BorderMode B>
+    __m256i nearest(vfloat8 sx, vfloat8 sy, __m256i& ok) const {
+        const AxisTaps<NearestInterp, B, vfloat8> ax(sx, r.w), ay(sy, r.h);
+        __m256i vx, vy;
+        const __m256i ix = resolve_lanes<B>(_mm256_cvttps_epi32(ax.first.v), r.w, vx);
+        const __m256i iy = resolve_lanes<B>(_mm256_cvttps_epi32(ay.first.v), r.h, vy);
+        ok = _mm256_and_si256(vx, vy);
+        return _mm256_add_epi32(_mm256_mullo_epi32(_mm256_add_epi32(iy, _mm256_set1_epi32(r.y0)),
+                                                   _mm256_set1_epi32(static_cast<int>(s.h))),
+                                _mm256_mullo_epi32(_mm256_add_epi32(ix, _mm256_set1_epi32(r.x0)),
+                                                   _mm256_set1_epi32(static_cast<int>(s.w))));
+    }
+
     // The same for eight lanes of a C-channel image, gathered.
     template <typename Interp, BorderMode B, int C, bool Pkd3, typename Out>
     void sample(vfloat8 sx, vfloat8 sy, const Out& out) const {
@@ -211,6 +237,125 @@ struct SamplerSource {
         for (int c = 0; c < C; c++) out(c, acc[c]);
     }
 };
+
+// Stores 8 pixels of C bytes, channel c in byte c of each lane of w, at out: packed when Pkd, else
+// one 8-byte run per channel, planeStep apart.
+template <int C, bool Pkd>
+inline void store_byte_pixels(std::uint8_t* out, std::ptrdiff_t planeStep, __m256i w) {
+    if constexpr (Pkd) {
+        const __m256i p = _mm256_permutevar8x32_epi32(
+            _mm256_shuffle_epi8(
+                w, _mm256_setr_epi8(0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, -1, -1, -1, -1, 0, 1, 2,
+                                    4, 5, 6, 8, 9, 10, 12, 13, 14, -1, -1, -1, -1)),
+            _mm256_setr_epi32(0, 1, 2, 4, 5, 6, 3, 7));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(out), _mm256_castsi256_si128(p));
+        _mm_storel_epi64(reinterpret_cast<__m128i*>(out + 16), _mm256_extracti128_si256(p, 1));
+    } else {
+        const __m256i p = _mm256_permutevar8x32_epi32(
+            _mm256_shuffle_epi8(
+                w, _mm256_setr_epi8(0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15, 0, 4, 8,
+                                    12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15)),
+            _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7));
+        const __m128i lo = _mm256_castsi256_si128(p);
+        _mm_storel_epi64(reinterpret_cast<__m128i*>(out), lo);
+        if constexpr (C == 3) {
+            _mm_storel_epi64(reinterpret_cast<__m128i*>(out + planeStep),
+                             _mm_unpackhi_epi64(lo, lo));
+            _mm_storel_epi64(reinterpret_cast<__m128i*>(out + 2 * planeStep),
+                             _mm256_extracti128_si256(p, 1));
+        }
+    }
+}
+
+// Nearest neighbour copies the source elements unchanged, since every type round-trips exactly
+// through the working range. DstPkd: dst is packed 3-channel. Bytes are read one pixel per lane and
+// stored 8 pixels at a time.
+template <BorderMode B, int C, bool Pkd3, bool DstPkd, typename T, typename Map>
+void nearest_host_image(const SamplerSource<T>& source, T* dst, PlaneSteps d, const Map& mapRef,
+                        Rpp32u intraThreads) {
+    const T fill = HostPixelIO<T>::from_float(0.0f);
+    const std::ptrdiff_t sc = Pkd3 ? 1 : source.s.c, dc = DstPkd ? 1 : d.c, dw = DstPkd ? C : 1;
+    // A packed byte pixel is read as one word from no later than lim and shifted down, so the
+    // vector path needs the image to hold a word.
+    constexpr bool kBytes = sizeof(T) == 1;
+    const int vectorEnd = (kBytes && Pkd3 && source.lim < 0) ? 0 : source.r.w;
+    for_each_row(source.r.h, intraThreads, [&](int y) {
+        // Locals no store into dst can reach, so they stay in registers.
+        const SamplerSource<T> src = source;
+        const Map map = mapRef;
+        const T* img = src.img;
+        T* row = dst + y * d.h;
+        const auto copy = [=](T* o, bool ok, int off) {
+            for (int c = 0; c < C; c++) o[c * dc] = ok ? img[off + c * sc] : fill;
+        };
+        const int end = vectorEnd;
+        int x = 0;
+        for (; x + 8 <= end; x += 8) {
+            vfloat8 sx, sy;
+            map_lanes(map, x, y, sx, sy);
+            __m256i ok;
+            __m256i off = src.template nearest<B>(sx, sy, ok);
+            alignas(32) int o8[8];
+            if constexpr (kBytes) {
+                const auto* bytes = reinterpret_cast<const std::uint8_t*>(img);
+                __m256i shift = _mm256_setzero_si256();
+                if constexpr (Pkd3) {
+                    const __m256i start = _mm256_min_epi32(off, _mm256_set1_epi32(src.lim));
+                    shift = _mm256_slli_epi32(_mm256_sub_epi32(off, start), 3);
+                    off = start;
+                }
+                _mm256_store_si256(reinterpret_cast<__m256i*>(o8), _mm256_and_si256(off, ok));
+                // Read back with plain loads; extracting lanes costs two uops each on Zen1.
+                asm volatile("" : : "r"(o8) : "memory");
+                if constexpr (!Pkd3 && !DstPkd) {
+                    // Planar to planar: one 8-byte run per channel.
+                    const __m128i okb =
+                        _mm_packs_epi16(_mm_packs_epi32(_mm256_castsi256_si128(ok),
+                                                        _mm256_extracti128_si256(ok, 1)),
+                                        _mm_setzero_si128());
+                    const __m128i fillb = _mm_set1_epi8(static_cast<char>(fill));
+                    for (int c = 0; c < C; c++) {
+                        const std::uint8_t* p = bytes + c * sc;
+                        std::uint64_t v = 0;
+                        for (int l = 0; l < 8; l++) v |= std::uint64_t{p[o8[l]]} << (8 * l);
+                        const __m128i b = _mm_blendv_epi8(fillb, _mm_cvtsi64_si128(v), okb);
+                        _mm_storel_epi64(reinterpret_cast<__m128i*>(row + x + c * dc), b);
+                    }
+                    continue;
+                }
+                const auto pixel = [&](int l) {
+                    if constexpr (Pkd3) {
+                        int w;
+                        std::memcpy(&w, bytes + o8[l], 4);
+                        return w;
+                    } else {
+                        int w = bytes[o8[l]];
+                        for (int c = 1; c < C; c++) w |= bytes[o8[l] + c * sc] << (8 * c);
+                        return w;
+                    }
+                };
+                // Inserted rather than stored and reloaded, which would stall store forwarding.
+                __m256i w = _mm256_setr_epi32(pixel(0), pixel(1), pixel(2), pixel(3), pixel(4),
+                                              pixel(5), pixel(6), pixel(7));
+                if constexpr (Pkd3) w = _mm256_srlv_epi32(w, shift);
+                w = _mm256_blendv_epi8(_mm256_set1_epi8(static_cast<char>(fill)), w, ok);
+                store_byte_pixels<C, DstPkd>(reinterpret_cast<std::uint8_t*>(row + x * dw), dc, w);
+            } else {
+                alignas(32) int ok8[8];
+                _mm256_store_si256(reinterpret_cast<__m256i*>(o8), off);
+                _mm256_store_si256(reinterpret_cast<__m256i*>(ok8), ok);
+                for (int l = 0; l < 8; l++) copy(row + (x + l) * dw, ok8[l] != 0, o8[l]);
+            }
+        }
+        for (; x < src.r.w; x++) {
+            float sx, sy;
+            map(x, y, sx, sy);
+            int off;
+            const bool ok = src.template nearest<B>(sx, sy, off);
+            copy(row + x * dw, ok, off);
+        }
+    });
+}
 
 // Samples one image at map(x, y) for every pixel of its ROI-sized output at the dst origin.
 template <typename Interp, BorderMode B, int C, bool Pkd3, typename T, typename Map>
@@ -254,17 +399,28 @@ RppStatus sampler_host(T* src, RpptDescPtr srcDesc, T* dst, RpptDescPtr dstDesc,
     const int lim = static_cast<int>(last - TexelGather<T>::kWordSlack);
     const auto run = [&](auto policy, auto c, auto pkd3) {
         using Interp = decltype(policy);
-        return for_each_image(
-            handle, srcDesc, dstDesc, roiTensor, roiType,
-            [&](int b, const RpptROI& roi, Rpp32u intraThreads) {
-                const RoiXywh r{roi.xywhROI.xy.x, roi.xywhROI.xy.y, roi.xywhROI.roiWidth,
-                                roi.xywhROI.roiHeight};
-                if (r.w <= 0 || r.h <= 0) return;
-                const SamplerSource<T> source{src + b * srcDesc->strides.nStride, s, channels, r,
-                                              lim};
-                sampler_host_image<Interp, B, decltype(c)::value, decltype(pkd3)::value>(
-                    source, dst + b * dstDesc->strides.nStride, d, makeMap(b, r), intraThreads);
-            });
+        return for_each_image(handle, srcDesc, dstDesc, roiTensor, roiType,
+                              [&](int b, const RpptROI& roi, Rpp32u intraThreads) {
+                                  const RoiXywh r{roi.xywhROI.xy.x, roi.xywhROI.xy.y,
+                                                  roi.xywhROI.roiWidth, roi.xywhROI.roiHeight};
+                                  if (r.w <= 0 || r.h <= 0) return;
+                                  const SamplerSource<T> source{src + b * srcDesc->strides.nStride,
+                                                                s, channels, r, lim};
+                                  T* out = dst + b * dstDesc->strides.nStride;
+                                  constexpr int C = decltype(c)::value;
+                                  constexpr bool P = decltype(pkd3)::value;
+                                  if constexpr (Interp::kTaps == 1) {
+                                      if (C == 3 && is_pkd3(d, C))
+                                          nearest_host_image<B, C, P, C == 3>(
+                                              source, out, d, makeMap(b, r), intraThreads);
+                                      else
+                                          nearest_host_image<B, C, P, false>(
+                                              source, out, d, makeMap(b, r), intraThreads);
+                                  } else {
+                                      sampler_host_image<Interp, B, C, P>(
+                                          source, out, d, makeMap(b, r), intraThreads);
+                                  }
+                              });
     };
     if (channels != 1 && channels != 3) return RPP_ERROR_NOT_IMPLEMENTED;
     return with_interp(interp, [&](auto policy) {
