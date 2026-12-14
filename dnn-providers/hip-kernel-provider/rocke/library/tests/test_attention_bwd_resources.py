@@ -245,6 +245,17 @@ def test_find_objdump_accepts_relocated_rocm_lib_layout(tmp_path, monkeypatch):
     assert os.environ["LLVM_OBJDUMP"] == str(executable)
 
 
+def test_find_objdump_locates_sibling_llvm_tool(tmp_path, monkeypatch):
+    executable = tmp_path / "lib" / "llvm" / "bin" / "llvm-readelf"
+    executable.parent.mkdir(parents=True)
+    executable.touch()
+    monkeypatch.setenv("LLVM_READELF", "")
+    monkeypatch.delenv("ROCM_HOME", raising=False)
+    monkeypatch.setenv("ROCM_PATH", str(tmp_path))
+    monkeypatch.setattr(res.shutil, "which", lambda _name: None)
+    assert res.find_objdump("llvm-readelf", env_var="LLVM_READELF") == str(executable)
+
+
 # --------------------------------------------------------------------------- gate
 def test_validate_objdump_reports_execution_failure_once(monkeypatch):
     def denied(*_args, **_kwargs):
