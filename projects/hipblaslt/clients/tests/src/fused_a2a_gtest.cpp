@@ -11,6 +11,7 @@
 
 #define ROCM_ENABLE_EXPERIMENTAL_APIS 1
 #include "experimental/contract_gemm_a2a_helpers.hpp"
+#include "rocblaslt_fused_a2a_peers.hpp"
 
 using namespace gemm_a2a_test;
 
@@ -463,7 +464,7 @@ namespace
                   HIPBLAS_STATUS_SUCCESS);
         std::swap(prologue, noQueues);
         ASSERT_EQ(setPeerBPtrs({reinterpret_cast<void*>(0x100000)}), HIPBLAS_STATUS_SUCCESS);
-        ASSERT_EQ(setGatherBuffer(reinterpret_cast<void*>(0x200000)), HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(setStagingBuffer(reinterpret_cast<void*>(0x200000)), HIPBLAS_STATUS_SUCCESS);
         ASSERT_EQ(attach(HIPBLASLT_EXPERIMENTAL_MATMUL_DESC_FUSED_PROLOGUE, prologue),
                   HIPBLAS_STATUS_SUCCESS);
         EXPECT_EQ(hipblasLtExperimentalFusionDestroy(noQueues), HIPBLAS_STATUS_SUCCESS);
@@ -574,7 +575,7 @@ namespace
         DeviceBuffer a(kK * kM * 2), b(kK * kN * 2), d(kM * kN * 2), gather(kK * kN * 2);
         ASSERT_TRUE(a.ptr && b.ptr && d.ptr && gather.ptr);
         ASSERT_EQ(setPeerBPtrs({b.ptr}), HIPBLAS_STATUS_SUCCESS);
-        ASSERT_EQ(setGatherBuffer(gather.ptr), HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(setStagingBuffer(gather.ptr), HIPBLAS_STATUS_SUCCESS);
         ASSERT_EQ(attach(HIPBLASLT_EXPERIMENTAL_MATMUL_DESC_FUSED_PROLOGUE, prologue),
                   HIPBLAS_STATUS_SUCCESS);
         EXPECT_EQ(matmul(a.ptr, b.ptr, d.ptr), HIPBLAS_STATUS_INVALID_VALUE);
@@ -623,5 +624,56 @@ namespace
             gemm.setProblem(
                 matmulDesc, &alpha, a.ptr, Adesc, b.ptr, Bdesc, &beta, d.ptr, Ddesc, d.ptr, Ddesc),
             HIPBLAS_STATUS_INVALID_VALUE);
+    }
+
+    /************************************************************************
+     * Empty queue entries: the ranks a gfx1250 epilogue writes directly.
+     ***********************************************************************/
+
+    TEST(FusedA2AEmptyQueues_pre_checkin, OnlyAnAllNullEntryOutsideTheDirectRanksCounts)
+    {
+        hipblasLtExperimentalSdmaQueue_t partial = fakeQueue(0x30000);
+        partial.queueBuf                         = nullptr;
+        const hipblasLtExperimentalSdmaQueue_t queues[3]
+            = {fakeQueue(0x10000), partial, hipblasLtExperimentalSdmaQueue_t{}};
+        const bool directLast[3]   = {false, false, true};
+        const bool directMiddle[3] = {false, true, false};
+        EXPECT_FALSE(rocblaslt::emptySdmaQueueOutside(queues, 2, nullptr));
+        EXPECT_TRUE(rocblaslt::emptySdmaQueueOutside(queues, 3, nullptr));
+        EXPECT_FALSE(rocblaslt::emptySdmaQueueOutside(queues, 3, directLast));
+        EXPECT_TRUE(rocblaslt::emptySdmaQueueOutside(queues, 3, directMiddle));
+        EXPECT_FALSE(rocblaslt::emptySdmaQueueOutside(nullptr, 3, nullptr));
+    }
+
+    TEST(FusedA2AEmptyQueues_pre_checkin, DirectRanksAreSelfAndSameCard)
+    {
+        const hipblasLtExperimentalPeerRelation_t relation[4]
+            = {HIPBLASLT_EXPERIMENTAL_PEER_SAME_CARD,
+               HIPBLASLT_EXPERIMENTAL_PEER_SELF,
+               HIPBLASLT_EXPERIMENTAL_PEER_SAME_NODE,
+               HIPBLASLT_EXPERIMENTAL_PEER_SAME_CARD};
+        bool direct[4] = {};
+        rocblaslt::fusedA2ADirectRanks(relation, 4, 1, true, direct);
+        EXPECT_TRUE(direct[0] && direct[1] && !direct[2] && direct[3]);
+        rocblaslt::fusedA2ADirectRanks(relation, 4, 1, false, direct);
+        EXPECT_TRUE(!direct[0] && !direct[1] && !direct[2] && !direct[3]);
+        rocblaslt::fusedA2ADirectRanks(nullptr, 4, 2, true, direct);
+        EXPECT_TRUE(!direct[0] && !direct[1] && direct[2] && !direct[3]);
+        EXPECT_TRUE(rocblaslt::peerRelationsValid(relation, 4, 1));
+        EXPECT_FALSE(rocblaslt::peerRelationsValid(relation, 4, 0));
+        EXPECT_FALSE(rocblaslt::peerRelationsValid(relation + 2, 2, 0));
+    }
+
+    TEST(FusedA2AEmptyQueues_pre_checkin, DirectRanksGetNoQueueKernargs)
+    {
+        void* const flags[2] = {reinterpret_cast<void*>(0x1000), reinterpret_cast<void*>(0x2000)};
+        void* const recv[2]  = {reinterpret_cast<void*>(0x3000), reinterpret_cast<void*>(0x4000)};
+        const hipblasLtExperimentalSdmaQueue_t queues[2] = {fakeQueue(0x10000), fakeQueue(0x20000)};
+        const bool                             direct[2] = {false, true};
+        const auto peers = rocblaslt::buildFusedA2APeerFields(flags, recv, 2, 0, queues, direct);
+        EXPECT_EQ(peers[0][TensileLite::FUSED_A2A_SLOT_QUEUE_BUF], queues[0].queueBuf);
+        EXPECT_EQ(peers[1][TensileLite::FUSED_A2A_SLOT_QUEUE_BUF], nullptr);
+        EXPECT_EQ(peers[1][TensileLite::FUSED_A2A_SLOT_DOORBELL], nullptr);
+        EXPECT_EQ(peers[1][TensileLite::FUSED_A2A_SLOT_BUF_PTR], recv[1]);
     }
 }

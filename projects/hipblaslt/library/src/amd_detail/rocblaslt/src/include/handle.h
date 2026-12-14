@@ -212,6 +212,11 @@ struct _rocblaslt_handle
     // Problem slots inside one stream's block: grouped GEMM does select Stream-K
     // solutions, so each problem in a group needs its own region.
     static constexpr size_t c_syncSkSlotsPerStream = 16;
+    // A single-problem launch has its stream's whole block from slot 0: only
+    // grouped launches use the other slots, and a stream runs its launches in
+    // turn. The TilesKPartials custom kernels keep their counters there.
+    static constexpr size_t c_syncSkStreamBlockElements
+        = c_syncSkSlotsPerStream * c_syncSkSlotElements;
     // Distinct streams one handle can serve. A block is claimed on a stream's
     // first Stream-K matmul and held until the handle is destroyed, so this
     // bounds distinct streams per handle rather than concurrent ones. PyTorch
@@ -302,7 +307,7 @@ struct _rocblaslt_handle
     // off or its setup failed.
     std::unique_ptr<rocblaslt::adaptive_sm::Controller> adaptive_sm;
 
-    // Device communicator, registered once by hipblasLtExperimentalSetDeviceComm. Every rank
+    // Device communicator, registered once by hipblasLtExperimentalSetDeviceComm_v2. Every rank
     // registers on its own handle; the W handles form one communicator, of which
     // this is the local view. A world of zero is the absent one: registration
     // rejects a world below one and publishes it only once it has succeeded, so
@@ -316,6 +321,9 @@ struct _rocblaslt_handle
     // process. The caller allocated and mapped every entry and keeps them alive;
     // the handle only borrows them.
     void* device_comm_peer_flags[HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD] = {};
+
+    // A GemmA2A epilogue writes rank j with kernel stores, not an SDMA queue.
+    bool device_comm_direct[HIPBLASLT_EXPERIMENTAL_DEVICE_COMM_MAX_WORLD] = {};
 };
 
 /********************************************************************************
@@ -463,6 +471,9 @@ struct _rocblaslt_matmul_desc
     const struct hipblasLtEmulationDescriptor* emulation_desc = nullptr;
 
     std::shared_ptr<void> m_data; // Tensile data
+    // Only the original problem data is eligible for recycling.
+    const void* m_data_acquired = nullptr;
+    int         m_data_pool_key = -1;
 
     void copy(const _rocblaslt_matmul_desc& src)
     {

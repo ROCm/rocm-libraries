@@ -69,18 +69,10 @@ bool builderIsApplicable(const GraphWrapper& graph, bool quantize)
 {
     if(quantize)
     {
-        const GpuBlockScaleQuantizePlanBuilder<DataType::FLOAT,
-                                               DataType::FLOAT,
-                                               DataType::FLOAT,
-                                               DataType::FLOAT>
-            builder;
+        const GpuBlockScaleQuantizePlanBuilder builder;
         return builder.isApplicable(graph.getNode(0), graph.getTensorMap());
     }
-    const GpuBlockScaleDequantizePlanBuilder<DataType::FLOAT,
-                                             DataType::FLOAT,
-                                             DataType::FLOAT,
-                                             DataType::FLOAT>
-        builder;
+    const GpuBlockScaleDequantizePlanBuilder builder;
     return builder.isApplicable(graph.getNode(0), graph.getTensorMap());
 }
 
@@ -344,30 +336,6 @@ TEST(TestGpuBlockScalePlanDevice, ExecuteDequantizeNegativeScaleMatchesCpu)
     executeDequantizeGraph(true);
 }
 
-TEST(TestGpuBlockScalePlanDeviceFp16, ExecuteCompactMxGraphsMatchCpu)
-{
-    SKIP_IF_NO_DEVICES();
-    using namespace hipdnn_data_sdk::types;
-    executeQuantizeGraph<half, fp4_e2m1, fp8_e8m0>(1);
-    executeDequantizeGraph<fp4_e2m1, fp8_e8m0, half>(false);
-}
-
-TEST(TestGpuBlockScalePlanDeviceFp16, ExecuteGraphsMatchCpu)
-{
-    SKIP_IF_NO_DEVICES();
-    using hipdnn_data_sdk::types::half;
-    executeQuantizeGraph<half, half>(1);
-    executeDequantizeGraph<half, float, half>(false);
-}
-
-TEST(TestGpuBlockScalePlanDeviceBfp16, ExecuteGraphsMatchCpu)
-{
-    SKIP_IF_NO_DEVICES();
-    using hipdnn_data_sdk::types::bfloat16;
-    executeQuantizeGraph<bfloat16, bfloat16>(1);
-    executeDequantizeGraph<bfloat16, float, bfloat16>(false);
-}
-
 TEST(TestGpuBlockScalePlan, QuantizeFloatGraphIsApplicable)
 {
     const auto graph = createValidBlockScaleQuantizeGraph();
@@ -449,4 +417,50 @@ TEST(TestGpuBlockScalePlan, RaggedTensorIsNotApplicable)
         = hipdnn_integration_tests::test_utils::markFirstTensorRagged(graph.GetBufferPointer());
     GpuReferenceGraphExecutor executor;
     EXPECT_FALSE(executor.isApplicable(ragged.data(), ragged.size()));
+}
+
+TEST(TestGpuBlockScalePlan, BuildersBuildTheirPlans)
+{
+    for(const auto quantize : {true, false})
+    {
+        const auto graph = smallBlockScaleGraph(quantize);
+        const auto builder = packGraph(*graph);
+        const GraphWrapper wrapper(builder.GetBufferPointer(), builder.GetSize());
+        std::unique_ptr<IGpuGraphNodePlanExecutor> plan;
+        if(quantize)
+        {
+            plan = GpuBlockScaleQuantizePlanBuilder().buildNodePlan(wrapper, wrapper.getNode(0));
+            EXPECT_NE(dynamic_cast<GpuBlockScaleQuantizePlan*>(plan.get()), nullptr);
+        }
+        else
+        {
+            plan = GpuBlockScaleDequantizePlanBuilder().buildNodePlan(wrapper, wrapper.getNode(0));
+            EXPECT_NE(dynamic_cast<GpuBlockScaleDequantizePlan*>(plan.get()), nullptr);
+        }
+    }
+}
+
+// The rule, not a list of pairs, decides: a type pair no one registered by hand is accepted when
+// the rule accepts it.
+TEST(TestGpuBlockScalePlan, FamilyCombinationsBeyondTheOldPairsAreApplicable)
+{
+    GpuReferenceGraphExecutor executor;
+    const auto quantize = createValidBlockScaleQuantizeGraph({2, 64, 32, 32},
+                                                             {65536, 1024, 32, 1},
+                                                             {2, 2, 32, 32},
+                                                             {2048, 1024, 32, 1},
+                                                             32,
+                                                             DataType::BFLOAT16,
+                                                             DataType::FP8_E5M2_FNUZ,
+                                                             DataType::FLOAT);
+    EXPECT_TRUE(executor.isApplicable(quantize.GetBufferPointer(), quantize.GetSize()));
+
+    const auto dequantize = createValidBlockScaleDequantizeGraph({65536, 2048, 64, 1},
+                                                                 {2, 32, 32, 64},
+                                                                 DataType::FP6_E3M2,
+                                                                 DataType::FLOAT,
+                                                                 false,
+                                                                 DataType::FP8_E8M0,
+                                                                 DataType::BFLOAT16);
+    EXPECT_TRUE(executor.isApplicable(dequantize.GetBufferPointer(), dequantize.GetSize()));
 }

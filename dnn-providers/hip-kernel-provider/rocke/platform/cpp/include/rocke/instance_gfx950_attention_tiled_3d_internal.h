@@ -381,6 +381,8 @@ typedef struct rocke_gfx950_attention_tiled_3d_build_ctx
     /* ---------- reduce state (lines 1061-1132) ---------- */
     rocke_value_t* base_ml; /* ml_desc_red.offset(q_token,q_head,0)      */
     rocke_value_t* factor_lds; /* smem_alloc_f32([NUM_SEG])                 */
+    bool use_readlane_factor; /* use_scalar_reduce && SEG_PER_LANE == 1     */
+    rocke_value_t* factor_reg; /* per-lane factor VGPR when readlane-factored*/
     rocke_value_t* overall_max; /* wave64_reduce_max(local_max)              */
     rocke_value_t* overall_expsum; /* wave64_reduce_sum(local_den)              */
     rocke_value_t* inv_l; /* safe reciprocal of overall_expsum         */
