@@ -238,6 +238,29 @@ struct SamplerSource {
         }
         const __m256i lim8 = _mm256_set1_epi32(lim);
         vfloat8 acc[C], row[C], v[C];
+        if constexpr (K == 2 && !Pkd3 && sizeof(T) < 4) {
+            // Both x taps in one word when every lane's pair is adjacent and inside the image.
+            const __m256i pair = _mm256_and_si256(
+                _mm256_cmpeq_epi32(_mm256_sub_epi32(ox[1], ox[0]), _mm256_set1_epi32(1)),
+                _mm256_and_si256(vx[0], vx[1]));
+            if (_mm256_movemask_epi8(pair) == -1) {
+                using G = TexelGather<T>;
+                for (int j = 0; j < K; j++)
+                    for (int c = 0; c < C; c++) {
+                        const __m256i w =
+                            G::words(img,
+                                     _mm256_add_epi32(_mm256_add_epi32(oy[j], ox[0]),
+                                                      _mm256_set1_epi32(static_cast<int>(c * s.c))),
+                                     vy[j], lim8);
+                        row[c] = G::lanes(w, vy[j]) * ax.w[0];
+                        row[c] =
+                            row[c] + G::lanes(_mm256_srli_epi32(w, 8 * sizeof(T)), vy[j]) * ax.w[1];
+                        acc[c] = j == 0 ? row[c] * ay.w[0] : acc[c] + row[c] * ay.w[j];
+                    }
+                for (int c = 0; c < C; c++) out(c, acc[c]);
+                return;
+            }
+        }
         for (int j = 0; j < K; j++)
             for (int i = 0; i < K; i++) {
                 TexelGather<T>::template read_pixels<C, Pkd3>(
