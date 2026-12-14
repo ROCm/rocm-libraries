@@ -14,8 +14,9 @@ matches it: retrain (or remove the binding) before shipping the edit.
 
 That fingerprint hashes descriptor fields only: a change to the code a kernel's builder emits
 under an unchanged spec does not move it. ``engine.trained_codegen.<arch>`` records the
-fingerprint of the LLVM IR the catalog's kernels lowered to (`tools/codegen_fingerprint.py`,
-at one LLVM flavor), and `TestShippedRankers` fails when the shipped kernels lower to other IR.
+fingerprint of the code the catalog's kernels compiled from (`tools/codegen_fingerprint.py`:
+the packer's code-object identity of each launch's IR, ISA name and options, at one LLVM
+flavor), and `TestShippedRankers` fails when the shipped kernels compile from other code.
 A compiler update that only rebuilds the code objects moves neither fingerprint.
 """
 
@@ -314,44 +315,131 @@ def test_a_slot_fingerprint_spans_its_packs_and_ignores_the_split():
 
 
 @pytest.fixture
-def stub_lowering(monkeypatch):
-    """Lower a kernel_source to text naming its spec's tile and the flavor, so the
-    fingerprint's own rules are checked without importing rocKE."""
+def stub_compile(monkeypatch):
+    """Stand in for building and lowering a kernel_source: its IR names the spec and the
+    flavor, its ISA the arch, and its options come from the spec's ``opts`` (``-O3`` by
+    default), so the fingerprint's own rules are checked without importing rocKE.
+    ``ir[tile]`` overrides one spec's IR text."""
     ir = {}
 
-    def lower(source, arch, flavor):
-        return (
-            ir.get(source["spec"]["tile_size"], f"{arch}/{flavor}/{source['spec']}"),
+    def compile_inputs(source, arch, flavor):
+        spec = source["spec"]
+        text = ir.get(
+            spec.get("tile_size"), f"{flavor}/{json.dumps(spec, sort_keys=True)}"
         )
+        isa = f"amdgcn-amd-amdhsa--{source.get('isa_arch', arch)}"
+        return (text,), isa, tuple(spec.get("opts", ["-O3"]))
 
-    monkeypatch.setattr(codegen_fingerprint, "kernel_irs", lower)
+    monkeypatch.setattr(codegen_fingerprint, "compile_inputs", compile_inputs)
     return ir
 
 
-def test_the_codegen_fingerprint_ignores_kernel_order(stub_lowering):
+def _fingerprint(*kernels, flavor="llvm24"):
+    return codegen_fingerprint.codegen_fingerprint(_kdp(*kernels), "gfx942", flavor)
+
+
+def test_the_codegen_fingerprint_ignores_kernel_order(stub_compile):
     a, b = _kernel("a", spec_tile=32), _kernel("b", spec_tile=64)
-    assert codegen_fingerprint.codegen_fingerprint(
-        _kdp(a, b), "gfx942", "llvm24"
-    ) == codegen_fingerprint.codegen_fingerprint(_kdp(b, a), "gfx942", "llvm24")
+    assert _fingerprint(a, b) == _fingerprint(b, a)
 
 
-def test_the_codegen_fingerprint_moves_with_the_ir_and_the_flavor(stub_lowering):
-    kdp = _kdp(_kernel("a", spec_tile=32), _kernel("b", spec_tile=64))
-    base = codegen_fingerprint.codegen_fingerprint(kdp, "gfx942", "llvm24")
-    assert codegen_fingerprint.codegen_fingerprint(kdp, "gfx942", "llvm23") != base
+def test_the_codegen_fingerprint_moves_with_the_ir_and_the_flavor(stub_compile):
+    kernels = (_kernel("a", spec_tile=32), _kernel("b", spec_tile=64))
+    base = _fingerprint(*kernels)
+    assert _fingerprint(*kernels, flavor="llvm23") != base
     # The same specs, one kernel emitting other code: the catalog fingerprint stays.
-    stub_lowering[64] = "changed IR"
-    assert codegen_fingerprint.codegen_fingerprint(kdp, "gfx942", "llvm24") != base
-    assert catalog_fingerprint(kdp) == catalog_fingerprint(
+    stub_compile[64] = "changed IR"
+    assert _fingerprint(*kernels) != base
+    assert catalog_fingerprint(_kdp(*kernels)) == catalog_fingerprint(
         _kdp(_kernel("a", spec_tile=32), _kernel("b", spec_tile=64))
     )
 
 
-def test_a_modules_digest_moves_with_any_kernel_and_the_link_order():
-    digest = codegen_fingerprint._kernel_digest
-    assert digest(("p", "m")) != digest(("p", "m2"))
-    assert digest(("p", "m")) != digest(("m", "p"))
-    assert digest(("p",)) == codegen_fingerprint._sha256("p")
+def test_the_codegen_fingerprint_moves_with_the_options_and_the_isa(stub_compile):
+    """The IR alone misses a change to the options a kernel implies or to the processor it
+    compiles for; the packer's identity, and so the fingerprint, sees both."""
+    kernel = _kernel("a", spec_tile=32)
+    base = _fingerprint(kernel)
+    vgpr_form = copy.deepcopy(kernel)
+    vgpr_form["kernel_source"]["spec"]["opts"] = [
+        "-O3",
+        "-mllvm",
+        "-amdgpu-mfma-vgpr-form",
+    ]
+    stub_compile[32] = "the same IR"
+    assert _fingerprint(kernel) != _fingerprint(vgpr_form)
+    generic = copy.deepcopy(kernel)
+    generic["kernel_source"]["isa_arch"] = "gfx9-4-generic"
+    assert _fingerprint(kernel) != _fingerprint(generic)
+    del stub_compile[32]
+    assert _fingerprint(kernel) == base
+
+
+@pytest.mark.parametrize("module", [False, True], ids=["kernel", "module"])
+def test_a_launch_identity_is_the_packers_code_object_identity(monkeypatch, module):
+    """The tool's value for a launch is what the packer stamps as its ``identity``: the
+    packer's ``artifact_identity`` of a compile handed the same IR, ISA and options."""
+    from types import SimpleNamespace
+
+    codegen_fingerprint._import_paths()
+    rocke_compile = pytest.importorskip("hkp_pack.rocke_compile")
+    irs = ("; primary", "; companion") if module else ("; primary",)
+    isa, options = "amdgcn-amd-amdhsa--gfx942", (
+        "-O3",
+        "-mllvm",
+        "-amdgpu-mfma-vgpr-form",
+    )
+    monkeypatch.setattr(
+        codegen_fingerprint, "compile_inputs", lambda *_: (irs, isa, options)
+    )
+    artifact = SimpleNamespace(
+        llvm_text=irs[0], llvm_texts=irs, isa=isa, options=options
+    )
+    assert codegen_fingerprint.launch_identity(
+        {"kind": "rocke"}, "gfx942", "llvm24"
+    ) == rocke_compile.artifact_identity(artifact, module=module)
+
+
+def _two_launches(segment_tile=32, reduce_tile=64) -> dict:
+    return {
+        "id": "k-id",
+        "name": "split",
+        "metadata": {},
+        "sources": {
+            "segment": {"kind": "rocke", "spec": {"tile_size": segment_tile}},
+            "reduce": {"kind": "rocke", "spec": {"tile_size": reduce_tile}},
+        },
+    }
+
+
+def test_the_codegen_fingerprint_covers_every_launch(stub_compile):
+    base = _fingerprint(_two_launches())
+    assert _fingerprint(_two_launches(segment_tile=16)) != base
+    assert _fingerprint(_two_launches(reduce_tile=16)) != base
+    rows = codegen_fingerprint.launch_identities(
+        [_kdp(_two_launches())], "gfx942", "llvm24"
+    )
+    assert [(name, launch) for name, launch, _ in rows] == [
+        ("split", "reduce"),
+        ("split", "segment"),
+    ]
+
+
+def test_the_codegen_fingerprint_ignores_the_split_across_kdps(stub_compile):
+    a, b, c = (_kernel(n, spec_tile=t) for n, t in (("a", 1), ("b", 2), ("c", 3)))
+    one = _kdp(a, b, c)
+    split = [_kdp(a), _kdp(c, b)]
+    whole = codegen_fingerprint.codegen_fingerprint(one, "gfx942", "llvm24")
+    assert codegen_fingerprint.codegen_fingerprints(split, "gfx942", "llvm24") == whole
+    assert (
+        codegen_fingerprint.codegen_fingerprints(split[:1], "gfx942", "llvm24") != whole
+    )
+
+
+def test_llvm_major_reads_the_flavor():
+    assert codegen_fingerprint.llvm_major("llvm24") == 24
+    with pytest.raises(ValueError, match="LLVM flavor"):
+        codegen_fingerprint.llvm_major("default")
 
 
 def test_the_codegen_fingerprint_builds_through_the_packer(monkeypatch):

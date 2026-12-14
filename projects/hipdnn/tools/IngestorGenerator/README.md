@@ -1020,8 +1020,8 @@ engine:
   trained_catalog_sha256:         # optional; per arch bound under sort_kernel_catalog (all
     gfx942: <64 hex>              # of them), the catalog its models were trained on. See
                                   # "Trained rankers and catalog changes".
-  trained_codegen:                # optional; per arch bound (all of them), the IR the
-    gfx942:                       # catalog's kernels lowered to when its models were
+  trained_codegen:                # optional; per arch bound (all of them), the code the
+    gfx942:                       # catalog's kernels compiled from when its models were
       llvm_flavor: llvm24         # trained, at that flavor (tools/codegen_fingerprint.py).
       sha256: <64 hex>            # See "Trained rankers and catalog changes".
 
@@ -1095,16 +1095,20 @@ python3 tools/catalog_fingerprint.py <bundle>/artifacts/<pack>.kdp.json
 The catalog fingerprint hashes descriptor fields only, so an edit to a builder, a helper it
 calls or rocKE's lowering that changes the code a kernel emits under an unchanged spec does
 not move it. For a rocke catalog, `engine.trained_codegen` records, per bound arch, the
-fingerprint of the LLVM IR the catalog's kernels lower to (`tools/codegen_fingerprint.py`:
-each kernel built from its `kernel_source` as the packer builds it, lowered at one LLVM flavor,
-no COMGR or device needed), and the same test fails when the shipped kernels lower to other IR.
-A compiler update within the flavor only rebuilds the code objects and moves neither
-fingerprint. It is optional; when set its keys must equal the bound arch keys, and it goes in
+fingerprint of the code the catalog's kernels compile from (`tools/codegen_fingerprint.py`:
+each launch built from its `kernel_source` as the packer builds it, lowered at one LLVM flavor,
+and hashed as the packer's `code_object_identity` of its IR, COMGR ISA name and COMGR options;
+no COMGR or device needed). Each launch's value is the `identity` a pack at that flavor stamps
+on it, and the same test fails when the shipped kernels compile from other code. A compiler
+update within the flavor only rebuilds the code objects and moves neither fingerprint. It is optional; when set its keys must equal the bound arch keys, and it goes in
 both the manifest and the selection. Record it with the flavor the timings were taken at:
 
 ```bash
 python3 tools/codegen_fingerprint.py <bundle>/artifacts/<pack>.kdp.json --arch gfx942 --llvm-flavor llvm24
 ```
+
+Several KDPs (the packs of one catalog) give one fingerprint; `--per-kernel` prints each
+launch's identity, to find which kernels moved.
 
 The same test checks that the shipped UED binds exactly the configured ids and, with the
 heuristics pulled from DVC, that each is installed.

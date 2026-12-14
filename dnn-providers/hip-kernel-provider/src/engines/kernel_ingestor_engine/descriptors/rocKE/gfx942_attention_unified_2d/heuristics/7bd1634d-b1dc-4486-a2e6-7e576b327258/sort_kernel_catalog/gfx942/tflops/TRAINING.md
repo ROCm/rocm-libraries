@@ -11,9 +11,14 @@ and `<root>` the build's gfx942 descriptor root.
 
 - **Catalog:** the 95 kernels of `artifacts/gfx942_attention_unified_2d.kdp.json`, catalog
   fingerprint `9885ca1a…` (`engine.trained_catalog_sha256`).
-- **Kernel code:** codegen fingerprint `59755a76…` at `llvm24` (`engine.trained_codegen`,
-  `tools/codegen_fingerprint.py`): the LLVM IR the 95 kernels lower to. A change to either
-  fingerprint needs a retrain; `tests/test_trained_rankers.py` fails until it is done.
+- **Kernel code:** the codegen fingerprint in `engine.trained_codegen` at `llvm24`
+  (`tools/codegen_fingerprint.py`): the code the 95 kernels compile from. Trained at
+  `59755a76…`; re-recorded twice without a retrain, the kernels unchanged each time: at
+  `9eda1554…` when the merged tree renamed LLVM IR local values (the IR is the same once
+  value and label names are normalized), and at `c579776d…` when the fingerprint moved from
+  the IR alone to the packer's code-object identity (IR, COMGR ISA name and options). A
+  change to either fingerprint needs a retrain; `tests/test_trained_rankers.py` fails until
+  it is done.
 - **Device:** one gfx942 device with 304 CUs and 64 KiB of LDS, the only device in the data, so
   the model reads no `$device.*` feature and its calibrated estimates belong to that device.
 - **Toolchain:** ROCm 10.3 nightly wheels, build `10.3.0a20261121` (`rocm[devel]` in the build's
