@@ -936,6 +936,10 @@ class LraTileAssignmentMFMA(LraTileAssignment):
         permBlock  = abmatrixinfo.gNLCPermBlock
         perpBlockSize  = abmatrixinfo.gRDtlSwizzlePerpBlockSize
 
+        # ds_read_b64_tr_b8 reads an 8-by-8 byte tile. Each pair of lanes supplies
+        # the two aligned 8-byte halves of one 16-element row.
+        lanesPerRow = 2 if tP["bpeDS"] == 1 else 4
+
         # strider for each type of index
         umlds            = kernel["UnrollMajorLDS%s" % tc]
         mt               = kernel["MacroTile%u" % tile01]
@@ -953,7 +957,7 @@ class LraTileAssignmentMFMA(LraTileAssignment):
            else:
               strideTile = kernel["_DepthU%s"%tc] + LdsPad if umlds else 1
         elif enableLDSTr:
-           strideTile = 4
+           strideTile = 8 if tP["bpeDS"] == 1 else 4
         else:
            strideTile = rowElems if umlds else 1
         if isDTVAB:
@@ -961,7 +965,12 @@ class LraTileAssignmentMFMA(LraTileAssignment):
 
         strideK = inputPerThread if umlds else rowElems * inputPerThread
         if enableLDSTr:
-           if kernel["UseGeneralizedNLCOne%s"%tc] and perpStride > 1:
+           if tP["bpeDS"] == 1:
+              # Each 16-lane group owns 16 data bytes or one metadata dword.
+              kGroup = 4 if tP["isM"] else 16
+              # perpPerm takes a K index; its caller applies the LDS row stride afterwards.
+              strideK = kGroup if perpStride > 1 else (mt + LdsPad) * kGroup
+           elif kernel["UseGeneralizedNLCOne%s"%tc] and perpStride > 1:
               strideK  = 8
            strideK1 = rowElems
         elif kernel["ProblemType"]["Sparse"]:
@@ -1068,8 +1077,8 @@ class LraTileAssignmentMFMA(LraTileAssignment):
             module.add(vectorStaticRemainder(dummy, kReg, dividendReg, waveWidth, tmpVgprRes, tmpSgprInfo, \
                 "0. thread id in wave: wtid = tid %% wavelength(%u)" % waveWidth))
             if enableLDSTr:
-               module.add(vectorStaticRemainder(dummy, tReg, kReg, 4, tmpVgprRes, tmpSgprInfo, \
-                                                "1. N offset: nIdx = wtid %% 4"))
+               module.add(vectorStaticRemainder(dummy, tReg, kReg, lanesPerRow, tmpVgprRes, tmpSgprInfo, \
+                                                "1. N offset: nIdx = wtid %% %u" % lanesPerRow))
                module.add(vectorStaticRemainder(dummy, sReg, kReg, dividendForKId, tmpVgprRes, tmpSgprInfo, \
                                                 "1. N offset: nIdx = wtid %% MI_M(%d)"%dividendForKId))
                module.add(vectorStaticDivide(sReg, sReg, 16, tmpVgprRes, \
@@ -1137,10 +1146,13 @@ class LraTileAssignmentMFMA(LraTileAssignment):
             if not noUnrollOffset:
                 if (dividendForKId != waveWidth) and (not isDTVAB):
                     if enableLDSTr:
-                        module.add(vectorStaticRemainder(dummy, mReg, kReg, 16, tmpVgprRes, tmpSgprInfo, \
-                                                        "5.1 thread id in wave: mtid = wtid %% 16"))
-                        module.add(vectorStaticDivide(mReg, mReg, 4, tmpVgprRes, \
-                                                     "5.2 thread id in wave: k1Idx = mtid // 4"))
+                        # SMFMAC consumes four metadata bytes. Reuse those rows
+                        # in the unused high dword to stay within the metadata tile.
+                        rowLanes = 8 if tP["isM"] else 16
+                        module.add(vectorStaticRemainder(dummy, mReg, kReg, rowLanes, tmpVgprRes, tmpSgprInfo, \
+                                                        "5.1 thread id in wave: mtid = wtid %% %u" % rowLanes))
+                        module.add(vectorStaticDivide(mReg, mReg, lanesPerRow, tmpVgprRes, \
+                                                     "5.2 thread id in wave: k1Idx = mtid // %u" % lanesPerRow))
                 if (dividendForKId != waveWidth) or isDTVAB:
                   # DTVAB case, add this regardless of dividendForKId != waveWidth
                     module.add(vectorStaticDivide(kReg, kReg, dividendForKId, tmpVgprRes, \
