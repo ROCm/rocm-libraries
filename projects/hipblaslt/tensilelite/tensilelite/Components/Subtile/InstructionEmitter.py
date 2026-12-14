@@ -10,6 +10,7 @@ instructions by dispatching each opType to its emit method.
 from __future__ import annotations
 
 from .Kernel import emitMfmaInstruction
+from ...KernelWriterModules import subtileNeedsBarrier
 from .SubtileGREmit import (
     emitSingleBufferLoad, globalReadPtrUpdates, globalReadLDSBufferSwap,
 )
@@ -608,6 +609,9 @@ class InstructionEmitter:
                          comment="Wait for LR to complete")]
 
     def emit_sync(self):
+        # A single wave needs no barrier; its wait_gr / wait_lr counts are emitted separately.
+        if not subtileNeedsBarrier(self.kernel):
+            return []
         return [SBarrier(comment="Barrier")]
 
     def emit_inline(self, source):

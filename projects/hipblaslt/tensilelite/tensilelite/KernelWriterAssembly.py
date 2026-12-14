@@ -16638,8 +16638,7 @@ class KernelWriterAssembly(KernelWriter):
         # do not generate local read wait for PGR=2
         DtldsModule.addComment0("before DirectToLds load, ensure prior ds_reads have finished")
         DtldsModule.add(SWaitCnt(dscnt=0, comment=""))
-        _barrier = SBarrier()
-        DtldsModule.add(_barrier)
+        DtldsModule.add(subtileBarrier(kernel))
 
     return imod
 
@@ -25785,14 +25784,12 @@ class KernelWriterAssembly(KernelWriter):
       # Only the scratch is being reused here. Drain LDS reads immediately
       # before overwriting it; do not wait for tensor loads issued by PAP.
       module.add(SWaitCnt(dscnt=0, comment="finish previous vector epilogue LDS reads"))
-      barrier = SBarrier(comment="reuse vector epilogue LDS scratch")
-      barrier.setMemToken(MemTokenData([self.states.memTokenEpilogue]))
-      module.add(barrier)
+      module.add(subtileBarrier(kernel, "reuse vector epilogue LDS scratch", [self.states.memTokenEpilogue]))
     elif kernel["LdsOffsetBias"] == 0 or (kernel["ProblemType"]["Gradient"] and kernel["ProblemType"]["UseBias"] \
          and kernel["ProblemType"]["BiasSrc"] in ("A", "B")):
       # A bias gradient from A or B was just read from the same LDS by
       # writeBiasToGlobal, possibly still by other waves.
-      module.add(SBarrier(comment="wait for all global loads."))
+      module.add(subtileBarrier(kernel, "wait for all global loads."))
 
     # rearrange them and add waitcnt
     for storeModule in storeModules.items():
@@ -25822,7 +25819,7 @@ class KernelWriterAssembly(KernelWriter):
     # kernels do not need it.
     if kernel.get("UseSubtileImpl") and isSubtileMultiDU(kernel):
       module.add(SWaitCnt(dscnt=0, comment="drain epilogue vector LDS writes"))
-      module.add(SBarrier(comment="sync waves after epilogue vector LDS writes"))
+      module.add(subtileBarrier(kernel, "sync waves after epilogue vector LDS writes"))
 
     return module
 
@@ -25891,7 +25888,7 @@ class KernelWriterAssembly(KernelWriter):
     module = Module("WriteBiasToGlobal")
     module.addComment2("Write Bias to Global")
     module.add(SWaitCnt(dscnt=0, comment="finish storing bias sums to LDS"))
-    module.add(SBarrier(comment="wait for bias lds store."))
+    module.add(subtileBarrier(kernel, "wait for bias lds store."))
 
     # Recalculate bias length
     gsuComponent = Component.GSU.find(self)
@@ -26222,10 +26219,10 @@ class KernelWriterAssembly(KernelWriter):
     ds = DSModifiers(offset=amax_lds_start)
     mod.add(DSStoreB32(vgpr("Tmp"), vgpr("AmaxOut"), ds))
     mod.add(SWaitCnt(dscnt=0))
-    mod.add(SBarrier())
+    mod.add(subtileBarrier(kernel))
     mod.add(SBranch(label_wave_inter.getLabelName()))
     mod.add(label_wave_lower)
-    mod.add(SBarrier())
+    mod.add(subtileBarrier(kernel))
     mod.add(VAddU32(vgpr("Tmp"), sgpr("Offset"), vgpr("Widx")))
     mod.add(VLShiftLeftB32(vgpr("Tmp"), int(log2(amaxOutType.numBytes())), vgpr("Tmp")))
 
@@ -26236,7 +26233,7 @@ class KernelWriterAssembly(KernelWriter):
     mod.add(VMaxF32(vgpr("AmaxOut"), vgpr("AmaxOut"), vgpr("AmaxOutB")))
     mod.add(SBranch(label_wave_inter.getLabelName()))
     mod.add(label_wave_empty)
-    mod.add(SBarrier())
+    mod.add(subtileBarrier(kernel))
     mod.add(SBranch(label_wave_inter.getLabelName()))
     mod.add(label_wave_end)
     mod.addSpaceLine()
@@ -26257,10 +26254,10 @@ class KernelWriterAssembly(KernelWriter):
     ds = DSModifiers(offset=amax_lds_start)
     mod.add(DSStoreB32(vgpr("Widx"), vgpr("AmaxOut"), ds))
     mod.add(SWaitCnt(dscnt=0))
-    mod.add(SBarrier())
+    mod.add(subtileBarrier(kernel))
     mod.add(SBranch(label_end.getLabelName()))
     mod.add(label_lower)
-    mod.add(SBarrier())
+    mod.add(subtileBarrier(kernel))
     mod.add(VMovB32(vgpr("Tmp"), 0))
 
     # TODO- select inst
@@ -26389,7 +26386,7 @@ class KernelWriterAssembly(KernelWriter):
     self.amaxSgprArgSizes = [2, 2, 2]
 
     module.addSpaceLine()
-    module.add(SBarrier())
+    module.add(subtileBarrier(kernel))
     module.add(self.amax_define_load_res())
     module.add(self.amax_intra_wave_reduction(kernel, "middle"))
     module.add(self.amax_inter_wave_reduction(kernel))

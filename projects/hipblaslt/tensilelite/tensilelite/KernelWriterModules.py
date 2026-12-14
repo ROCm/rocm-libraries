@@ -135,11 +135,32 @@ def wait(states, kernel, tPA, tPB, skipGlobalRead, skipLocalWrite, \
 ##############################################################################
 # SyncThreads
 ##############################################################################
-def syncThreads(kernel, archCaps, asmCaps, comment="", skipForceWaitcnt0=False, memoryToken=None):
-    imod = Module("syncThreads")
+def workgroupNeedsBarrier(kernel):
     # The cluster handshake is anchored on workgroup barriers, so a one-wave
     # cluster kernel still needs them.
-    if kernel["NumThreads"] > kernel["WavefrontSize"] or kernel.get("ClusterBarrier"):
+    return kernel["NumThreads"] > kernel["WavefrontSize"] or bool(kernel.get("ClusterBarrier"))
+
+def subtileNeedsBarrier(kernel):
+    # The TDM tensorcnt ordering of a single wave is not audited, so those kernels keep every barrier.
+    return workgroupNeedsBarrier(kernel) or bool(kernel.get("enableTDMA") or kernel.get("enableTDMB"))
+
+def subtileBarrier(kernel, comment="", memoryToken=None):
+    """Workgroup barrier of the subtile path, dropped for a single-wave workgroup.
+
+    A wave executes in program order, so the barrier only orders it against other waves. The
+    waits it is paired with (vmcnt before a local read of direct-to-LDS data, lgkmcnt before an
+    LDS overwrite) are separate s_waitcnt instructions and stay. Other kernels keep every barrier.
+    """
+    if not kernel.get("UseSubtileImpl") or subtileNeedsBarrier(kernel):
+        barrier = SBarrier(comment=comment)
+        if memoryToken is not None:
+            barrier.setMemToken(MemTokenData(memoryToken))
+        return barrier
+    return Module("subtileBarrier")
+
+def syncThreads(kernel, archCaps, asmCaps, comment="", skipForceWaitcnt0=False, memoryToken=None):
+    imod = Module("syncThreads")
+    if workgroupNeedsBarrier(kernel):
         if asmCaps["SeparateVscnt"]:
             imod.add(SWaitCnt(dscnt=0, comment="extra navi wait"))
         elif kernel["_ScheduleIterAlg"] == 2 \

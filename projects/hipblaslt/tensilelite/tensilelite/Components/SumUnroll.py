@@ -32,6 +32,7 @@ from rocisa.instruction import SBarrier, \
 from rocisa.functions import vectorStaticDivide, vectorStaticRemainder, vectorStaticMultiply
 from ..Component import SumUnroll
 from ..AsmMemoryHelpers import dsStore
+from ..KernelWriterModules import subtileBarrier
 from ..Common import printExit, log2
 
 class SumUnrollMfma(SumUnroll):
@@ -319,7 +320,7 @@ class SumUnrollMfma(SumUnroll):
         # The new writes can reuse LDS that another wave is still reading.
         if kernel["LdsOffsetBias"] == 0 or lsu > 1:
             imod.add(SWaitCnt(dscnt=0, comment="finish LDS reads before storing bias sums"))
-            imod.add(SBarrier(comment="wait for all waves before storing bias sums"))
+            imod.add(subtileBarrier(kernel, "wait for all waves before storing bias sums"))
 
         MIWaveGroupShape = [ kernel["MatrixInstM"] * kernel["MatrixInstBM"] * kernel["MIWaveGroup"][0] * kernel["VectorWidthA"], \
                             kernel["MatrixInstN"] * kernel["MatrixInstBN"] * kernel["MIWaveGroup"][1] * kernel["VectorWidthB"]]
