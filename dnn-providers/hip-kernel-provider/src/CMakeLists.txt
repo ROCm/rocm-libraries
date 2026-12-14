@@ -303,6 +303,7 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
         "quick_RMSNorm_Variant2.*"
         "quick_RMSNorm_Variant3.*"
         "quick_RMSNormBackward_Variant2.*"
+        "quick_PRelu_ForwardBackward.*"
         "quick_SdpaFwd_*.*"
         "quick_SdpaBackward_*.*"
         "-*DISABLED*"
@@ -446,6 +447,7 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
     # _hkp_mlops_graph_capture_engines serves, so each gets a graph-capture lane. An engine
     # added there needs a suite it serves in that filter, or its lane would select nothing.
     set(HKP_MLOPS_INGESTOR_ENGINES
+        prelu               PRelu              PRelu
         resample_fwd        ResampleFwd        ResampleFwd
         resample_bwd        ResampleBwd        ResampleBwd
         layernorm_fwd       LayernormFwd       Layernorm
@@ -458,7 +460,7 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
     )
     set(_hkp_mlops_graph_capture_engines
         ResampleFwd ResampleBwd LayernormFwd LayernormBwd RmsNormFwd RmsNormBwd
-        BatchnormInference BatchnormTraining BatchnormBackward)
+        BatchnormInference BatchnormTraining BatchnormBackward PRelu)
     if(HIPDNN_ENABLE_KERNEL_INGESTOR AND TARGET hipdnn_integration_tests)
         set(_engines ${HKP_MLOPS_INGESTOR_ENGINES})
         while(_engines)

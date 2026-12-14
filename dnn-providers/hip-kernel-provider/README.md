@@ -148,6 +148,14 @@ Run the graph-contract and GPU correctness tests with:
 build/bin/hip_kernel_provider_tests --gtest_filter='TestHipMlopsPrelu*'
 ```
 
+The shared and per-channel FP32 forward/backward bundles also run through the
+engine-pinned integration lane, including graph-capture replay and first execute:
+
+```sh
+ctest --test-dir build/dnn-providers/hip-kernel-provider \
+  -R '^hip-kernel-provider-mlops-prelu-.*standard_suite$' -V
+```
+
 ## Building
 
 This plugin is built as a standalone project outside of the main hipDNN build. It depends on the hipDNN SDK packages (`hipdnn_data_sdk` and `hipdnn_plugin_sdk`), which must be available on the system before building.

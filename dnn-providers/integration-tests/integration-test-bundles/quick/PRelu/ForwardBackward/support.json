@@ -1,0 +1,18 @@
+{
+  "claims": {
+    "hipkernel:PRelu": [
+      {
+        "cases": [
+          "channel_alpha_fp32",
+          "shared_alpha_fp32"
+        ],
+        "support": {
+          "gfx90a": [
+            "linux"
+          ]
+        }
+      }
+    ]
+  },
+  "version": 1
+}

@@ -1,0 +1,69 @@
+# Copyright © Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+#
+# Keep the bundle folders in step with HKP_MLOPS_INGESTOR_ENGINES in src/CMakeLists.txt.
+
+_common_excludes: &common_excludes
+  - "*DISABLED*"
+
+test_categories:
+  quick:
+    description: "Quick-tier composed PReLU bundles"
+    test_patterns:
+      - "quick_PRelu_*.*"
+    exclude: *common_excludes
+    labels:
+      - "quick"
+      - "pre-commit"
+      - "smoke"
+
+  standard:
+    description: "Quick and standard-tier composed PReLU bundles"
+    test_patterns:
+      - "quick_PRelu_*.*"
+      - "standard_PRelu_*.*"
+    exclude: *common_excludes
+    labels:
+      - "standard"
+      - "pr"
+      - "precheckin"
+
+  comprehensive:
+    description: "Quick, standard and comprehensive-tier composed PReLU bundles"
+    test_patterns:
+      - "quick_PRelu_*.*"
+      - "standard_PRelu_*.*"
+      - "comprehensive_PRelu_*.*"
+    exclude: *common_excludes
+    labels:
+      - "comprehensive"
+      - "nightly"
+      - "extended"
+
+  full:
+    description: "All composed PReLU bundles"
+    test_patterns:
+      - "*_PRelu_*.*"
+    exclude: *common_excludes
+    labels:
+      - "full"
+      - "all"
+
+  ffm-quick:
+    description: "Fast-feedback quick-tier composed PReLU bundles"
+    test_patterns:
+      - "quick_PRelu_*.*"
+    exclude: *common_excludes
+    labels:
+      - "ffm-quick"
+      - "ffm-full"
+
+execution_settings:
+  default_timeout: 300
+  timeout_multiplier: 1
+  category_timeouts:
+    quick: 1200
+    standard: 3600
+    comprehensive: 7200
+    full: 28800
+    ffm-quick: 7200
