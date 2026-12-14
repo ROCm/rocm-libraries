@@ -84,24 +84,26 @@ bool fmha_fwd_cr_has_static_tuning(const Args& a)
 // Shared by generated dispatch and direct launches. The compact device ABI
 // intentionally represents contiguous BSHD only; validate all layout metadata
 // before discarding it. Unsupported layouts/features retain the CK fallback.
-template <typename Args>
+template <bool AllowGqa = false, typename Args>
 bool fmha_fwd_cr_compact_args(const Args& a)
 {
     constexpr auto limit = std::numeric_limits<int32_t>::max();
     if(!a.q_ptr || !a.k_ptr || !a.v_ptr || !a.o_ptr || a.batch <= 0 || a.nhead_q <= 0 ||
-       a.nhead_q != a.nhead_k || a.hdim_q != 128 || a.hdim_v != 128 || a.seqlen_q < 128 ||
-       a.seqlen_k <= 0 || !std::isfinite(a.scale_s) || a.scale_s <= 0 || a.sink_ptr ||
-       a.seqstart_q_ptr || a.seqstart_k_ptr || a.seqlen_q_ptr || a.seqlen_k_ptr ||
-       a.cu_seqlen_q_ptr || a.cu_seqlen_k_ptr)
+       a.nhead_k <= 0 || a.nhead_q % a.nhead_k != 0 || (!AllowGqa && a.nhead_q != a.nhead_k) ||
+       (AllowGqa && a.nhead_q != a.nhead_k && a.mask_type != 0) || a.hdim_q != 128 ||
+       a.hdim_v != 128 || a.seqlen_q < 128 || a.seqlen_k <= 0 || !std::isfinite(a.scale_s) ||
+       a.scale_s <= 0 || a.sink_ptr || a.seqstart_q_ptr || a.seqstart_k_ptr || a.seqlen_q_ptr ||
+       a.seqlen_k_ptr || a.cu_seqlen_q_ptr || a.cu_seqlen_k_ptr)
         return false;
-    const int64_t stride = int64_t{a.nhead_q} * 128;
+    const int64_t stride    = int64_t{a.nhead_q} * 128;
+    const int64_t kv_stride = int64_t{a.nhead_k} * 128;
     if(stride > limit)
         return false;
     const int64_t qbatch = stride * a.seqlen_q;
-    const int64_t kbatch = stride * a.seqlen_k;
+    const int64_t kbatch = kv_stride * a.seqlen_k;
     const int64_t heads  = int64_t{a.batch} * a.nhead_q;
     if(qbatch > limit || kbatch > limit || heads > limit / ((int64_t{a.seqlen_q} + 127) / 128) ||
-       a.stride_q != stride || a.stride_k != stride || a.stride_v != stride ||
+       a.stride_q != stride || a.stride_k != kv_stride || a.stride_v != kv_stride ||
        a.stride_o != stride || a.nhead_stride_q != 128 || a.nhead_stride_k != 128 ||
        a.nhead_stride_v != 128 || a.nhead_stride_o != 128 || a.batch_stride_q != qbatch ||
        a.batch_stride_o != qbatch || a.batch_stride_k != kbatch || a.batch_stride_v != kbatch)

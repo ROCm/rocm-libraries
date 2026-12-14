@@ -429,6 +429,15 @@ void CheckForward(
         const bool vector_path = a.scale_s > 0 && ck_tile::detail::fmha_fwd_cr_vector_output(a);
         EXPECT_EQ(Selected::IsSupportedArgument(native),
                   HeadPad || Selected::kGeneral || vector_path);
+        if constexpr(Selected::FmhaPipeline::kCompactGqa)
+        {
+            auto invalid = native;
+            for(int heads : {0, -1, 3, native.heads + 1})
+            {
+                invalid.kv_heads = heads;
+                EXPECT_FALSE(Selected::IsSupportedArgument(invalid));
+            }
+        }
         if constexpr(!HeadPad && !Selected::kGeneral &&
                      !Selected::LaunchPolicy::kUsesCompactArguments)
         {
@@ -438,7 +447,16 @@ void CheckForward(
     };
     using Strided = typename Kernel::StridedKernel;
     if constexpr(M == 256)
-        validate_native(typename Test::CompactKernel{});
+    {
+        if(H != kv_heads)
+            EXPECT_FALSE(Test::CompactKernel::IsSupportedInput(a));
+        EXPECT_GE(Kernel::VisitKernels(a,
+                                       [&](auto selected) {
+                                           validate_native(selected);
+                                           return 0.f;
+                                       }),
+                  0);
+    }
     else
     {
         if(options.virtual_sink.empty())
@@ -2161,6 +2179,22 @@ TEST_F(CrForward, WideDenseStages)
                          false,
                          false,
                          128>(512, tiles * 128, 1, 0, -1, options);
+        options.num_heads = 8;
+        CheckForward<ck_tile::bf16_t,
+                     128,
+                     false,
+                     false,
+                     256,
+                     false,
+                     2,
+                     false,
+                     false,
+                     ck_tile::BlockAttentionBiasEnum::NO_BIAS,
+                     false,
+                     false,
+                     false,
+                     128>(512, 640, 2, 0, -1, options);
+        options.num_heads = 1;
     }
 }
 

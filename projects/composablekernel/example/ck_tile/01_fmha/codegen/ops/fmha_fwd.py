@@ -2799,7 +2799,7 @@ class KernelComponentFactoryGfx125(CompatibilityRuleFactory):
                                 "a.seqlen_q == a.seqlen_k && a.seqlen_q >= 8192 && "
                                 "a.seqlen_q % 256 == 0 && "
                                 "int64_t{a.batch} * a.nhead_q * (a.seqlen_q / 256) >= num_cus && "
-                                "ck_tile::detail::fmha_fwd_cr_compact_args(a) && "
+                                "ck_tile::detail::fmha_fwd_cr_compact_args<true>(a) && "
                                 "!ck_tile::detail::fmha_fwd_cr_has_static_tuning(a)"
                             ),
                         )

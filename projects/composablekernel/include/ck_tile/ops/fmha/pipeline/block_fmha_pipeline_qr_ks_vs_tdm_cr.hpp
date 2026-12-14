@@ -98,6 +98,7 @@ struct BlockFmhaPipelineQRKSVSTdmCr
     using VLayout                               = typename BlockFmhaShape::VLayout;
     using CrBasePipeline                        = BlockFmhaPipelineQRKSVSTdmCr;
     static constexpr bool kUsesCompactArguments = false;
+    static constexpr bool kCompactGqa           = false;
     using Tuning                                = FmhaTdmCrTuning<>;
     struct Policy
     {
@@ -338,9 +339,10 @@ struct BlockFmhaPipelineQRKSVSTdmCr
     template <typename Tuning, typename Args>
     CK_TILE_DEVICE static void Run(Args a)
     {
-        static_assert(kM0 != 256 || (std::is_same_v<Args, Arguments> &&
-                                     std::is_same_v<Tuning, FmhaTdmCrTuning<>>));
-        if constexpr(!std::is_same_v<Args, Arguments>)
+        constexpr bool compact = std::is_same_v<Args, Arguments> ||
+                                 std::is_same_v<Args, detail::fmha_cr::DenseGqaArguments>;
+        static_assert(kM0 != 256 || (compact && std::is_same_v<Tuning, FmhaTdmCrTuning<>>));
+        if constexpr(!compact)
         {
             using Native = std::conditional_t<std::is_same_v<QDataType, bf16_t>, __bf16, _Float16>;
             constexpr bool rectangular = kM0 > kN0;
@@ -485,18 +487,19 @@ struct FmhaTdmCrPipelineVariant : Pipeline
 };
 
 // Compact BSHD variants retain their small device ABI through the shared kernel.
-template <typename Pipeline, typename Tuning_>
+template <typename Pipeline, typename Tuning_, bool Gqa = false>
 struct FmhaTdmCrCompactPipelineVariant : Pipeline
 {
+    using Arguments =
+        std::conditional_t<Gqa, detail::fmha_cr::DenseGqaArguments, typename Pipeline::Arguments>;
     using Tuning                                = Tuning_;
     static constexpr bool kUsesCompactArguments = true;
+    static constexpr bool kCompactGqa           = Gqa;
     static_assert(Pipeline::kCompact);
+    static_assert(!Gqa || Pipeline::kM0 == 256);
     static_assert(Pipeline::kM0 != 256 || std::is_same_v<Tuning, FmhaTdmCrTuning<>>);
     static_assert(!std::is_base_of_v<FmhaTdmCrGeneralTuning, Tuning>);
-    CK_TILE_DEVICE static void RunCompact(typename Pipeline::Arguments a)
-    {
-        Pipeline::template Run<Tuning>(a);
-    }
+    CK_TILE_DEVICE static void RunCompact(Arguments a) { Pipeline::template Run<Tuning>(a); }
 };
 
 } // namespace ck_tile

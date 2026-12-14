@@ -39,6 +39,13 @@ struct FmhaFwdTdmCrSelector
             static_assert(std::is_same_v<Tuning, FmhaTdmCrTuning<>>);
             if(ck_tile::get_device_name().compare(0, 7, "gfx1250") != 0 || !IsSupportedInput(a))
                 return -1;
+            if(a.nhead_q != a.nhead_k)
+            {
+                using GqaKernel = FmhaFwdKernel<
+                    FmhaTdmCrCompactPipelineVariant<Pipeline_, FmhaTdmCrTuning<>, true>,
+                    Epilogue_>;
+                return visitor(GqaKernel{});
+            }
             using WideKernel =
                 FmhaFwdKernel<FmhaTdmCrCompactPipelineVariant<Pipeline_, FmhaTdmCrTuning<>>,
                               Epilogue_>;
@@ -242,7 +249,7 @@ struct FmhaFwdTdmCrSelector
     CK_TILE_HOST static bool IsSupportedInput(const Input& a)
     {
         using Problem = typename FmhaPipeline::Problem;
-        return (FmhaPipeline::kM0 != 256 || detail::fmha_fwd_cr_compact_args(a)) &&
+        return (FmhaPipeline::kM0 != 256 || detail::fmha_fwd_cr_compact_args<true>(a)) &&
                detail::fmha_fwd_cr_supported_args(a) &&
                (Tuning::kVirtualSink == (a.sink_ptr != nullptr)) &&
                (!Problem::kHasSink || detail::fmha_fwd_cr_sink_args(a)) &&
@@ -280,7 +287,8 @@ struct FmhaFwdKernelLaunchPolicy<Pipeline, Epilogue, std::void_t<typename Pipeli
     template <typename OtherTuning>
     using WithTuning = std::conditional_t<
         kUsesCompactArguments,
-        FmhaFwdKernel<FmhaTdmCrCompactPipelineVariant<Base, OtherTuning>, Epilogue>,
+        FmhaFwdKernel<FmhaTdmCrCompactPipelineVariant<Base, OtherTuning, Pipeline::kCompactGqa>,
+                      Epilogue>,
         std::conditional_t<std::is_same_v<OtherTuning, FmhaTdmCrTuning<>>,
                            FmhaFwdKernel<Base, Epilogue>,
                            FmhaFwdKernel<FmhaTdmCrPipelineVariant<Base, OtherTuning>, Epilogue>>>;
@@ -308,6 +316,9 @@ struct FmhaFwdKernelLaunchPolicy<Pipeline, Epilogue, std::void_t<typename Pipeli
     template <typename Input>
     CK_TILE_HOST static bool IsSupportedInput(const Input& a)
     {
+        if constexpr(kUsesCompactArguments)
+            if(!detail::fmha_fwd_cr_compact_args<Pipeline::kCompactGqa>(a))
+                return false;
         return Selector::IsSupportedInput(a);
     }
 
@@ -324,16 +335,20 @@ struct FmhaFwdKernelLaunchPolicy<Pipeline, Epilogue, std::void_t<typename Pipeli
     {
         if constexpr(kUsesCompactArguments)
         {
-            return typename Pipeline::Arguments{a.q_ptr,
-                                                a.k_ptr,
-                                                a.v_ptr,
-                                                a.o_ptr,
-                                                static_cast<float*>(a.lse_ptr),
-                                                a.batch,
-                                                a.nhead_q,
-                                                a.seqlen_q,
-                                                a.seqlen_k,
-                                                a.scale_s};
+            typename Pipeline::Arguments result{};
+            static_cast<detail::fmha_cr::Arguments&>(result) = {a.q_ptr,
+                                                                a.k_ptr,
+                                                                a.v_ptr,
+                                                                a.o_ptr,
+                                                                static_cast<float*>(a.lse_ptr),
+                                                                a.batch,
+                                                                a.nhead_q,
+                                                                a.seqlen_q,
+                                                                a.seqlen_k,
+                                                                a.scale_s};
+            if constexpr(Pipeline::kCompactGqa)
+                result.kv_heads = a.nhead_k;
+            return result;
         }
         else
         {
@@ -426,6 +441,9 @@ struct FmhaFwdKernelLaunchPolicy<Pipeline, Epilogue, std::void_t<typename Pipeli
             // Bound products before reconstructing the implicit compact strides.
             if(a.heads <= 0 || a.heads > std::numeric_limits<int32_t>::max() / 128)
                 return false;
+            if constexpr(Pipeline::kCompactGqa)
+                if(a.kv_heads <= 0 || a.kv_heads > a.heads || a.heads % a.kv_heads != 0)
+                    return false;
             view.q_ptr   = a.q;
             view.k_ptr   = a.k;
             view.v_ptr   = a.v;
@@ -433,9 +451,13 @@ struct FmhaFwdKernelLaunchPolicy<Pipeline, Epilogue, std::void_t<typename Pipeli
             view.lse_ptr = a.lse;
             view.batch   = a.batch;
             view.nhead_q = view.nhead_k = a.heads;
-            view.seqlen_k               = a.sk;
-            view.scale_s                = a.scale;
+            if constexpr(Pipeline::kCompactGqa)
+                view.nhead_k = a.kv_heads;
+            view.seqlen_k = a.sk;
+            view.scale_s  = a.scale;
             view.stride_q = view.stride_k = view.stride_v = view.stride_o = int64_t{a.heads} * 128;
+            if constexpr(Pipeline::kCompactGqa)
+                view.stride_k = view.stride_v = int64_t{a.kv_heads} * 128;
             view.nhead_stride_q = view.nhead_stride_k = view.nhead_stride_v = view.nhead_stride_o =
                 128;
             view.batch_stride_q = view.batch_stride_o = view.stride_q * a.sq;
@@ -445,7 +467,7 @@ struct FmhaFwdKernelLaunchPolicy<Pipeline, Epilogue, std::void_t<typename Pipeli
             view.mask_type                            = Base::kCausal ? 1 : 0;
             view.window_size_left                     = -1;
             view.window_size_right                    = Base::kCausal ? 0 : -1;
-            if(!Base::kCompact || !detail::fmha_fwd_cr_compact_args(view))
+            if(!Base::kCompact || !detail::fmha_fwd_cr_compact_args<Pipeline::kCompactGqa>(view))
                 return false;
             if constexpr(Tuning::kSequence != 0)
                 if(a.batch != 32 || a.heads != 8 || a.sq != Tuning::kSequence ||

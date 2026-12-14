@@ -27,6 +27,11 @@ struct Arguments
     float scale;
 };
 
+struct DenseGqaArguments : Arguments
+{
+    int kv_heads;
+};
+
 // Head-local tensor views and logical lengths prepared by FmhaFwdKernel.
 // Compact Arguments retain their launch ABI for the BSHD specializations.
 struct StridedArguments : Arguments
@@ -180,7 +185,8 @@ template <bool Causal,
 CK_TILE_DEVICE void run(Args a)
 {
 #if defined(__gfx1250__) || defined(__gfx1250_strict__)
-    constexpr bool Generic    = !std::is_same_v<Args, Arguments>;
+    constexpr bool DenseGqa   = std::is_same_v<Args, DenseGqaArguments>;
+    constexpr bool Generic    = !std::is_same_v<Args, Arguments> && !DenseGqa;
     constexpr bool General    = std::is_base_of_v<GeneralArguments, Args>;
     constexpr bool HeadPadded = std::is_base_of_v<HeadPaddedArguments, Args>;
     constexpr bool CooperativePrefetch =
@@ -345,6 +351,12 @@ CK_TILE_DEVICE void run(Args a)
     int64_t qbase      = int64_t(batch) * a.sq * qstride + head * D;
     int64_t kbase      = int64_t(batch) * a.sk * kstride + head * D;
     int64_t vbase = kbase, obase = qbase, lbase = int64_t(bh) * a.sq;
+    if constexpr(DenseGqa)
+    {
+        static_assert(!Causal && !StoreLSE && !Pad && FullQ && BM == 256 && BN == 128);
+        kstride = vstride = a.kv_heads * D;
+        kbase = vbase = int64_t(batch) * a.sk * kstride + head / (heads / a.kv_heads) * D;
+    }
     if constexpr(Args::kPrepared)
     {
         qstride    = a.stride_q;

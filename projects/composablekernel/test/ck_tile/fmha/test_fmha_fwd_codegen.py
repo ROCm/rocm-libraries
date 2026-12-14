@@ -1044,6 +1044,19 @@ ck_tile_fmha_fwd_apply_source_compile_options("gfx1250" ${{sources}})
                 self.assertEqual(
                     dispatch.run(**(base | dict(seqlen_q=seq, seqlen_k=seq))), [wide]
                 )
+        for heads, kv_heads in ((16, 8), (32, 8), (64, 8), (128, 8)):
+            gqa = base | dict(nhead_q=heads, nhead_k=kv_heads)
+            with self.subTest(heads=heads, kv_heads=kv_heads):
+                self.assertEqual(dispatch.run(**gqa), [wide])
+                self.assertNotEqual(
+                    dispatch.run(**(gqa | dict(bshd=2, layout=1))), [wide]
+                )
+                self.assertNotEqual(
+                    dispatch.run(**(gqa | dict(seqlen_q=4096, seqlen_k=4096))), [wide]
+                )
+                selected = dispatch.run(**(gqa | dict(input_padding=8, input_parts=6)))
+                self.assertNotEqual(selected, [-1])
+                self.assertNotEqual(selected, [wide])
         for changes in (
             dict(batch=1, nhead_q=1, nhead_k=1),
             dict(batch=32),
