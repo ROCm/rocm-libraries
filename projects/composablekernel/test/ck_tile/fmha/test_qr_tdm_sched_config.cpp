@@ -48,12 +48,6 @@ struct MaskProblem : Problem
     using FmhaMask = Mask;
 };
 
-template <typename Problem, bool StoreLse>
-struct StoreLseProblem : Problem
-{
-    static constexpr bool kStoreLSE = StoreLse;
-};
-
 template <typename Policy, bool Early>
 struct OutputRescalePolicy : Policy
 {
@@ -364,44 +358,49 @@ TYPED_TEST(QrTdmSplitKVConfig, SplitTailIsAlwaysPredicated)
 template <typename T>
 struct M256Config
 {
-    using Shape    = TileFmhaShape<sequence<256, 128, 32, 128, 32, 128>,
-                                   sequence<8, 1, 1>,
-                                   sequence<16, 16, 32>,
-                                   sequence<8, 1, 1>,
-                                   sequence<16, 16, 32>,
-                                   true>;
-    using Traits   = TileFmhaTraits<true,
+    using Shape = TileFmhaShape<sequence<256, 128, 32, 128, 32, 128>,
+                                sequence<8, 1, 1>,
+                                sequence<16, 16, 32>,
+                                sequence<8, 1, 1>,
+                                sequence<16, 16, 32>,
+                                true>;
+    template <bool StoreLse>
+    using TraitsOf = TileFmhaTraits<true,
                                     true,
                                     true,
                                     true,
                                     false,
                                     BlockAttentionBiasEnum::NO_BIAS,
                                     false,
-                                    true,
+                                    StoreLse,
                                     false,
                                     BlockAttentionQuantScaleEnum::NO_SCALE,
                                     1,
                                     false,
                                     false>;
-    using Problem  = BlockFmhaPipelineProblem<T,
-                                              T,
-                                              T,
-                                              float,
-                                              float,
-                                              T,
-                                              std::uint8_t,
-                                              float,
-                                              T,
-                                              float,
-                                              T,
-                                              Shape,
-                                              false,
-                                              ComposedAttention<0, CK_TILE_FMHA_FWD_FAST_EXP2>,
-                                              SimplifiedGenericAttentionMask<false>,
-                                              false,
-                                              Traits>;
-    using Geometry = FmhaTdmSchedGeometryFor<Problem>;
-    using Policy   = FmhaTdmSchedPolicyFor<Problem>;
+    template <bool StoreLse>
+    using ProblemOf = BlockFmhaPipelineProblem<T,
+                                               T,
+                                               T,
+                                               float,
+                                               float,
+                                               T,
+                                               std::uint8_t,
+                                               float,
+                                               T,
+                                               float,
+                                               T,
+                                               Shape,
+                                               false,
+                                               ComposedAttention<0, CK_TILE_FMHA_FWD_FAST_EXP2>,
+                                               SimplifiedGenericAttentionMask<false>,
+                                               false,
+                                               TraitsOf<StoreLse>>;
+    using Traits       = TraitsOf<true>;
+    using Problem      = ProblemOf<true>;
+    using NoLseProblem = ProblemOf<false>;
+    using Geometry     = FmhaTdmSchedGeometryFor<Problem>;
+    using Policy       = FmhaTdmSchedPolicyFor<Problem>;
 };
 
 using M256Configs = ::testing::Types<M256Config<bf16_t>, M256Config<half_t>>;
@@ -476,8 +475,9 @@ TYPED_TEST(QrTdmSchedM256Config, EightWaveThreeSlotLdsAndPolicyContract)
     EXPECT_LE(P::template GetSmemSizeQ<Problem>(), P::kLdsArenaSize - P::kLdsOffsetV1);
     EXPECT_EQ((P::template GetWmmaSourceKeepDepth<Problem>()), 3);
     constexpr bool kExpectUnifiedWithLse = !std::is_same_v<typename Problem::QDataType, fp16_t>;
-    using NoLseProblem                   = StoreLseProblem<Problem, false>;
-    static_assert(Problem::kStoreLSE && !NoLseProblem::kStoreLSE);
+    using NoLseProblem                   = typename TypeParam::NoLseProblem;
+    static_assert(Problem::kStoreLSE && Problem::Traits::kStoreLSE);
+    static_assert(!NoLseProblem::kStoreLSE && !NoLseProblem::Traits::kStoreLSE);
     static_assert(P::template UseM256UnifiedUnroll3<Problem>() == kExpectUnifiedWithLse);
     static_assert(P::template UseCombinedPvQkKBase<Problem>() == kExpectUnifiedWithLse);
     static_assert(P::template UseM256UnifiedUnroll3<NoLseProblem>());
@@ -551,6 +551,10 @@ TYPED_TEST(QrTdmSchedM256Config, EightWaveThreeSlotLdsAndPolicyContract)
         Model<128, false, true, true, typename Problem::QDataType, 128, 128, 128>::Problem;
     using BatchD128MaskKernel =
         FmhaFwdKernel<BlockFmhaPipelineQRKSVSTdmSched<BatchD128MaskProb>, Epilogue>;
+    using BatchD128UnmaskedProb = typename test::
+        Model<128, false, true, false, typename Problem::QDataType, 128, 128, 128>::Problem;
+    using BatchD128UnmaskedKernel =
+        FmhaFwdKernel<BlockFmhaPipelineQRKSVSTdmSched<BatchD128UnmaskedProb>, Epilogue>;
     using BatchD192N128MaskProb = typename test::
         Model<192, false, true, true, typename Problem::QDataType, 128, 128, 128>::Problem;
     using BatchD192N128MaskKernel =
@@ -567,8 +571,16 @@ TYPED_TEST(QrTdmSchedM256Config, EightWaveThreeSlotLdsAndPolicyContract)
     static_assert(!BatchM256UnmaskedKernel::FmhaPipeline::kEnableVirtualSink);
     static_assert(!BatchM256MaskKernel::FmhaPipeline::kEnableVirtualSink);
     static_assert(BatchD128MaskKernel::FmhaPipeline::kEnableVirtualSink);
+    static_assert(BatchM256UnmaskedKernel::kUseAsyncLdsOStore);
+    static_assert(BatchM256MaskKernel::kUseAsyncLdsOStore);
     static_assert(sizeof(typename BatchM256MaskKernel::Kargs) ==
                   sizeof(typename BatchD128MaskKernel::Kargs));
+    static_assert(sizeof(typename BatchM256UnmaskedKernel::Kargs) ==
+                  sizeof(typename BatchD128UnmaskedKernel::Kargs) +
+                      alignof(typename BatchD128UnmaskedKernel::Kargs));
+    static_assert(sizeof(typename BatchM256MaskKernel::Kargs) ==
+                  sizeof(typename BatchD192N128MaskKernel::Kargs) +
+                      alignof(typename BatchD192N128MaskKernel::Kargs));
 
     // Default-argument M256 pipelines disable kEnableVirtualSink, so IsSupportedArgument visibly
     // rejects non-null sink_ptr rather than ignoring finite virtual sinks at runtime.

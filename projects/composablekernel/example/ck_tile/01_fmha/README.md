@@ -293,8 +293,8 @@ sink-token and bias problems are excluded, and other geometries retain the
 score-phase wait. Source-kept geometries (all scheduled tiles except D64
 `128x64` and streaming BF16 D192 `128x128`) materialize converted `P` fragments
 before PV and rescale output before Part2 (including FP16 D192 `128x128`, with
-D128 `128x128` skipping finite unchanged-max row-group rescales via
-`v_ballot_b32`); BF16 D192 `128x128` keeps per-stage `P` slicing and streams
+D128 `128x128` and `256x128` skipping finite unchanged-max wave rescales via
+32-lane `v_ballot_b32`); BF16 D192 `128x128` keeps per-stage `P` slicing and streams
 rescale through the first PV stage, while D64 `128x64` rescales after Part2. Two-WG-per-CU M128 tiles (D128 `128x128` and D192 `128x64` / `128x96`)
 assign wave priorities `2 / 0 / 1` across QK (including iteration setup),
 score/softmax (through `P` materialization), and PV, while 8-wave D128 `256x128`
