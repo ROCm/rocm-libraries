@@ -2226,7 +2226,21 @@ static double memory_latency_impl(const problem_t&        problem,
                                  !is_w4a16(problem, hardware))
                                     ? heuristic_defaults_t::GFX1151_LOAD_LATENCY_CYCLES
                                     : 0.0;
-  double L_mem = std::max({L_mem_l2 + L_load_latency, L_mem_mall, L_mem_dram});
+  // W4A16 on gfx1151 instead takes at least one round trip of its loads per K-iteration, shared by
+  // the workgroups on a CU (w4a16_params_t::GFX1151_ROUND_TRIP_*): a few workgroups with small tiles
+  // are latency-bound, not bandwidth-bound.
+  double L_round_trip = 0.0;
+  if (hardware.arch == hardware_t::architecture_t::gfx1151 && is_w4a16(problem, hardware)) {
+    using w            = w4a16_params_t;
+    const double a_ld  = traffic.a_iter_bytes, b_ld = traffic.b_iter_bytes;
+    const double miss  = (a_ld + b_ld > 0.0)
+                             ? (a_ld * (1.0 - H_mem_l2_A) + b_ld * (1.0 - H_mem_l2_B)) / (a_ld + b_ld)
+                             : 0.0;
+    const double trip  = w::GFX1151_ROUND_TRIP_HIT_CYCLES +
+                        miss * (w::GFX1151_ROUND_TRIP_MISS_CYCLES - w::GFX1151_ROUND_TRIP_HIT_CYCLES);
+    L_round_trip = trip / std::max(1.0, compute_resident_wgs(problem, hardware, config, context));
+  }
+  double L_mem = std::max({L_mem_l2 + L_load_latency, L_mem_mall, L_mem_dram, L_round_trip});
 
   // 10) DRAM channel camping.  When an operand's row stride is a multiple of the channel
   // interleave times the channel count, every row of a tile maps to the same channel (half
@@ -2318,6 +2332,7 @@ static double memory_latency_impl(const problem_t&        problem,
     terms->L_mem_dram   = L_mem_dram;
     terms->L_load_latency = L_load_latency;
     terms->L_camp       = L_camp_exposed;
+    terms->L_round_trip = L_round_trip;
     terms->L_mem        = L_mem;
   }
   return L_mem;

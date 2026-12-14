@@ -329,6 +329,17 @@ struct w4a16_params_t {
   static constexpr double GFX1150_SHARE_DRIFT_ONSET_ITERS_MULTI = 96.0;    // [MEASURED]
   static constexpr double GFX1150_SHARE_DRIFT_SPAN_ITERS_MULTI  = 768.0;   // [MEASURED]
 
+  // gfx1151 memory round trip of a K-iteration.  A workgroup issues one iteration's loads and
+  // waits for them, so its memory-only iteration takes at least their round trip, whatever the
+  // bytes: ROUND_TRIP_HIT when they hit L2, ROUND_TRIP_MISS when they miss, interpolated by the
+  // iteration's L2 miss share.  Workgroups that share a CU overlap their round trips.  Fit of the
+  // memory-only time (DebugDisableInstrMask 57: MI, LDS and dequantize removed, 2100 MHz) of 159
+  // kernels on 10 shapes: model / measured from 1.43x to 1.05x geomean (rms log 0.62 to 0.44).
+  // On 64x1024x2048 the loops run about 4800 cycles per iteration whatever the tile (MT32x64x64:
+  // 4.3 MB read in 68-75 us, 63 GB/s).
+  static constexpr double GFX1151_ROUND_TRIP_HIT_CYCLES  = 1500.0;  // [MEASURED]
+  static constexpr double GFX1151_ROUND_TRIP_MISS_CYCLES = 5000.0;  // [MEASURED]
+
   // --- Stream-K grid (grid_k_split_aware_w4a16) ---
   // Waves of a workgroup when the config does not carry its wave layout.
   static constexpr int DEFAULT_WAVES_PER_WORKGROUP = 4;  // [DEFAULT]

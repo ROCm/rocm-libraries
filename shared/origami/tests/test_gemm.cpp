@@ -220,7 +220,7 @@ static origami::hardware_t with_fast_mall_and_dram(origami::hardware_t hardware)
 TEST_CASE("GEMM: gfx1151 W4A16 tiles overlap PGR 1 and hide the load latency", "[gemm][w4a16][gfx1151]") {
   // W4A16 uses the measured memory rates and, as other gfx1151 problems, overlaps the loads and
   // compute of a PGR 1 kernel; unlike them it does not pay the load latency on top of its L2
-  // transfer.
+  // transfer, but takes at least the round trip of its loads per K-iteration.
   const auto gfx1151 = with_fast_mall_and_dram(make_w4a16_gfx1151_hardware());
   auto latencies     = [&](origami::data_type_t a_dtype, int pgr) {
     auto problem    = make_problem(4096, 16, 4096);
@@ -229,14 +229,19 @@ TEST_CASE("GEMM: gfx1151 W4A16 tiles overlap PGR 1 and hide the load latency", "
     auto config     = make_config(64, 96, 128, 16, 16, 16, false, 1, 2, 0, 0, 0);
     config.tensile().prefetch_global_read = pgr;
     origami::gemm::context_t ctx(problem, gfx1151, config);
-    return std::make_pair(origami::gemm::compute_memory_latency(problem, gfx1151, config, ctx),
+    return std::make_pair(origami::gemm::compute_memory_latency_terms(problem, gfx1151, config, ctx),
                           origami::gemm::compute_tile_latency(problem, gfx1151, config, ctx));
   };
-  // A small tile: its L2 transfer alone is well below the load latency, which bf16 pays.
+  // A small tile: its L2 transfer alone is well below the load latency, which bf16 adds to it;
+  // W4A16 takes the round trip instead.
   const auto w4 = latencies(origami::data_type_t::Int4, 2);
-  CAPTURE(w4.first, w4.second, latencies(origami::data_type_t::Int4, 1).second);
-  REQUIRE(w4.first < origami::heuristic_defaults_t::GFX1151_LOAD_LATENCY_CYCLES);
-  REQUIRE(latencies(origami::data_type_t::BFloat16, 2).first > origami::heuristic_defaults_t::GFX1151_LOAD_LATENCY_CYCLES);
+  CAPTURE(w4.first.L_mem, w4.first.L_mem_l2, w4.second, latencies(origami::data_type_t::Int4, 1).second);
+  REQUIRE(w4.first.L_mem_l2 < origami::heuristic_defaults_t::GFX1151_LOAD_LATENCY_CYCLES);
+  REQUIRE(w4.first.L_load_latency == 0.0);
+  REQUIRE(w4.first.L_mem == Approx(w4.first.L_round_trip));
+  const auto bf = latencies(origami::data_type_t::BFloat16, 2).first;
+  REQUIRE(bf.L_round_trip == 0.0);
+  REQUIRE(bf.L_mem == Approx(bf.L_mem_l2 + origami::heuristic_defaults_t::GFX1151_LOAD_LATENCY_CYCLES));
   // PGR 1 and PGR 2 differ only by the one drain iteration PGR 2 charges compute alone.
   for (auto a_dtype : {origami::data_type_t::Int4, origami::data_type_t::BFloat16})
     REQUIRE(latencies(a_dtype, 1).second == Approx(latencies(a_dtype, 2).second).epsilon(0.05));
@@ -245,23 +250,25 @@ TEST_CASE("GEMM: gfx1151 W4A16 tiles overlap PGR 1 and hide the load latency", "
 TEST_CASE("GEMM: W4A16 compute does not grow with fewer resident waves", "[gemm][w4a16][gfx1151]") {
   // A W4A16 tile's MI and dequantize work takes the same time per K-iteration whether one
   // 4-wave workgroup or several share the CU, and the resident workgroups share the loop
-  // bookkeeping.  Data parallel, 103 tiles per CU: occupancy 1 holds half a workgroup per CU
-  // (counted on 4 SIMDs, a CU has 2), occupancy 4 two.
+  // bookkeeping.  Data parallel, 26 tiles per CU: occupancy 1 holds half a workgroup per CU
+  // (counted on 4 SIMDs, a CU has 2), occupancy 4 two.  The tile's compute outlasts the load
+  // round trip, which the resident workgroups also share.
   const auto gfx1151 = with_fast_mall_and_dram(make_w4a16_gfx1151_hardware());
   auto tile          = [&](origami::data_type_t a_dtype, int occupancy) {
     auto problem    = make_problem(4096, 4096, 4096);
     problem.a_dtype = a_dtype;
     problem.b_dtype = problem.c_dtype = problem.d_dtype = problem.mi_dtype = origami::data_type_t::BFloat16;
     problem.num_cus = 40;
-    auto config     = make_config(64, 64, 64, 16, 16, 16, false, 1, occupancy, 0, 0, 0);
+    auto config     = make_config(128, 128, 64, 16, 16, 16, false, 1, occupancy, 0, 0, 0);
     origami::gemm::context_t ctx(problem, gfx1151, config);
-    return origami::gemm::compute_tile_latency(problem, gfx1151, config, ctx);
+    return origami::gemm::compute_tile_latency_terms(problem, gfx1151, config, ctx);
   };
-  const double lone = tile(origami::data_type_t::Int4, 1), shared = tile(origami::data_type_t::Int4, 4);
-  CAPTURE(lone, shared);
-  // Only the bookkeeping of the 64 K-iterations, shared by the resident workgroups, separates the
-  // two (the per-wave score charged the lone workgroup 1.5x the compute).
-  CHECK(lone - shared ==
+  const auto lone = tile(origami::data_type_t::Int4, 1), shared = tile(origami::data_type_t::Int4, 4);
+  CAPTURE(lone.L_main, shared.L_main, lone.L_loop_overhead, shared.L_loop_overhead);
+  // The main loop is the same (the per-wave score charged the lone workgroup 1.5x the compute);
+  // the bookkeeping of the 64 K-iterations is shared by the resident workgroups.
+  CHECK(lone.L_main == Approx(shared.L_main));
+  CHECK(lone.L_loop_overhead - shared.L_loop_overhead ==
         Approx(origami::w4a16_params_t::GFX1151_K_ITER_CYCLES * 64.0 * (1.0 / 0.5 - 1.0 / 2.0)).epsilon(0.01));
 }
 
@@ -3720,7 +3727,7 @@ TEST_CASE("GEMM: latency terms are the stock latencies' own", "[gemm][intermedia
               // The recorded terms describe the CDNA3/CDNA4 model; gfx1250 has only the totals.
               if (hw.is_cdna5()) continue;
               REQUIRE(mem.L_mem == std::max({mem.L_mem_l2 + mem.L_load_latency, mem.L_mem_mall,
-                                             mem.L_mem_dram}) +
+                                             mem.L_mem_dram, mem.L_round_trip}) +
                                        mem.L_camp);
               REQUIRE(terms.L_mt_compute ==
                       static_cast<double>(origami::gemm::compute_mt_compute_latency(p, hw, c)));
@@ -4241,11 +4248,44 @@ TEST_CASE("GEMM: gfx115x memory terms explain L_mem", "[gemm][intermediates][gfx
     const auto t = origami::gemm::compute_memory_latency_terms(p, hw, c, ctx);
     REQUIRE(t.L_mem == origami::gemm::compute_memory_latency(p, hw, c, ctx));
     REQUIRE(t.L_mem ==
-            std::max({t.L_mem_l2 + t.L_load_latency, t.L_mem_mall, t.L_mem_dram}) + t.L_camp);
+            std::max({t.L_mem_l2 + t.L_load_latency, t.L_mem_mall, t.L_mem_dram, t.L_round_trip}) +
+                t.L_camp);
     return t;
   };
   REQUIRE(terms(gfx1151, 4096 + 64).L_load_latency > 0.0);
   REQUIRE(terms(gfx1150, 4096 + 64).L_load_latency == 0.0);
   // An 8 KiB row stride puts every row of the A tile on one DRAM channel.
   REQUIRE(terms(gfx1150, 4096).L_camp > terms(gfx1150, 4096 + 64).L_camp);
+}
+
+TEST_CASE("GEMM: gfx1151 W4A16 K-iterations take a load round trip", "[gemm][w4a16][gfx1151]") {
+  // Measured: MT32x64x64 on 64x1024x2048 reads the 4.3 MB the model counts, but in 68-75 us of
+  // memory-only time (about 4800 cycles per K-iteration at 2100 MHz), not the 20 us of its bytes.
+  const auto gfx1151 = origami::hardware_t::get_hardware_for_arch(
+      origami::hardware_t::architecture_t::gfx1151, 40, 65536, 786432, 2 << 20, 2'100'000);
+  const auto gfx1150 = origami::hardware_t::get_hardware_for_arch(
+      origami::hardware_t::architecture_t::gfx1150, 16, 65536, 512 * 1024, 2 << 20, 2'100'000);
+  auto terms = [](const origami::hardware_t& hw, origami::data_type_t a, int occupancy, size_t n = 1024) {
+    auto p    = make_problem(64, n, 2048);
+    p.a_dtype = a;
+    p.b_dtype = p.c_dtype = p.d_dtype = p.mi_dtype = origami::data_type_t::Half;
+    const auto c = make_config(32, 64, 64, 16, 16, 16, false, 1, occupancy, 0, 0, 0);
+    const origami::gemm::context_t ctx(p, hw, c);
+    return origami::gemm::compute_memory_latency_terms(p, hw, c, ctx);
+  };
+  using w        = origami::w4a16_params_t;
+  const auto one = terms(gfx1151, origami::data_type_t::Int4, 2);
+  // B misses L2 (each workgroup reads its own columns): well above the hit round trip, and it binds
+  // over the bandwidth terms.
+  CHECK(one.L_round_trip > w::GFX1151_ROUND_TRIP_HIT_CYCLES +
+                               0.3 * (w::GFX1151_ROUND_TRIP_MISS_CYCLES - w::GFX1151_ROUND_TRIP_HIT_CYCLES));
+  REQUIRE(one.L_mem == Approx(one.L_round_trip));
+  REQUIRE(one.L_round_trip > std::max({one.L_mem_l2, one.L_mem_mall, one.L_mem_dram}));
+  // Two workgroups on a CU overlap their round trips (N = 4096: 128 tiles, enough for two per CU).
+  const auto lone = terms(gfx1151, origami::data_type_t::Int4, 2, 4096);
+  const auto two  = terms(gfx1151, origami::data_type_t::Int4, 4, 4096);
+  CHECK(two.L_round_trip == Approx(lone.L_round_trip / 2).epsilon(0.15));
+  // Not for gfx1150, nor for an fp16 A.
+  REQUIRE(terms(gfx1150, origami::data_type_t::Int4, 2).L_round_trip == 0.0);
+  REQUIRE(terms(gfx1151, origami::data_type_t::Half, 2).L_round_trip == 0.0);
 }
