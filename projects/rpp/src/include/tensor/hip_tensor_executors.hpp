@@ -667,7 +667,7 @@ RppStatus hip_exec_flip_voxel_tensor(T* srcPtr, RpptGenericDescPtr srcGenericDes
 template <typename T>
 RppStatus hip_exec_remap_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
                                 RpptDescPtr dstDescPtr, Rpp32f* rowRemapTable,
-                                Rpp32f* colRemapTable, RpptDescPtr remapTableDescPtr,
+                                Rpp32f* colRemapTable, RpptDescPtr tableDescPtr,
                                 RpptInterpolationType interpolationType, RpptROIPtr roiTensorPtrSrc,
                                 RpptRoiType roiType, rpp::Handle& handle);
 

@@ -156,14 +156,8 @@ RppStatus rppt_warp_affine(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dst
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                RppLayoutParams layoutParams = get_layout_params(srcDescPtr->layout, srcDescPtr->c);
-                if (interpolationType == RpptInterpolationType::NEAREST_NEIGHBOR)
-                    return warp_affine_nn_host_tensor(src, srcDescPtr, dst, dstDescPtr,
-                                                      affineTensor, roiTensorPtrSrc, roiType,
-                                                      layoutParams, handle);
-                return warp_affine_bilinear_host_tensor(src, srcDescPtr, dst, dstDescPtr,
-                                                        affineTensor, roiTensorPtrSrc, roiType,
-                                                        layoutParams, handle);
+                return warp_affine_host_tensor(src, srcDescPtr, dst, dstDescPtr, affineTensor,
+                                               interpolationType, roiTensorPtrSrc, roiType, handle);
             },
             [&] {
                 return RPP_HIP_CALL(hip_exec_warp_affine_tensor(
@@ -333,16 +327,10 @@ RppStatus rppt_rotate(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                RppLayoutParams layoutParams = get_layout_params(srcDescPtr->layout, srcDescPtr->c);
                 Rpp32f* affineTensor = rotate_affine_tensor(
                     handle.GetInitHandle()->mem.mcpu.scratchBufferHost, angle, srcDescPtr->n);
-                if (interpolationType == RpptInterpolationType::NEAREST_NEIGHBOR)
-                    return warp_affine_nn_host_tensor(src, srcDescPtr, dst, dstDescPtr,
-                                                      affineTensor, roiTensorPtrSrc, roiType,
-                                                      layoutParams, handle);
-                return warp_affine_bilinear_host_tensor(src, srcDescPtr, dst, dstDescPtr,
-                                                        affineTensor, roiTensorPtrSrc, roiType,
-                                                        layoutParams, handle);
+                return warp_affine_host_tensor(src, srcDescPtr, dst, dstDescPtr, affineTensor,
+                                               interpolationType, roiTensorPtrSrc, roiType, handle);
             },
             [&] {
                 return RPP_HIP_CALL(hip_exec_warp_affine_tensor(
@@ -474,14 +462,9 @@ RppStatus rppt_remap(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                RppLayoutParams layoutParams = get_layout_params(srcDescPtr->layout, srcDescPtr->c);
-                if (interpolationType == RpptInterpolationType::NEAREST_NEIGHBOR)
-                    return remap_nn_host_tensor(src, srcDescPtr, dst, dstDescPtr, rowRemapTable,
-                                                colRemapTable, tableDescPtr, roiTensorPtrSrc,
-                                                roiType, layoutParams, handle);
-                return remap_bilinear_host_tensor(src, srcDescPtr, dst, dstDescPtr, rowRemapTable,
-                                                  colRemapTable, tableDescPtr, roiTensorPtrSrc,
-                                                  roiType, layoutParams, handle);
+                return remap_host_tensor(src, srcDescPtr, dst, dstDescPtr, rowRemapTable,
+                                         colRemapTable, tableDescPtr, interpolationType,
+                                         roiTensorPtrSrc, roiType, handle);
             },
             [&] {
                 return RPP_HIP_CALL(
@@ -512,10 +495,9 @@ RppStatus rppt_lens_correction(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t
                 compute_lens_correction_remap_tables_host_tensor(
                     srcDescPtr, rowRemapTable, colRemapTable, tableDescPtr, cameraMatrixTensor,
                     distortionCoeffsTensor, roiTensorPtrSrc, handle);
-                return remap_bilinear_host_tensor(
+                return remap_host_tensor(
                     src, srcDescPtr, dst, dstDescPtr, rowRemapTable, colRemapTable, tableDescPtr,
-                    roiTensorPtrSrc, roiType, get_layout_params(srcDescPtr->layout, srcDescPtr->c),
-                    handle);
+                    RpptInterpolationType::BILINEAR, roiTensorPtrSrc, roiType, handle);
             },
             [&] {
                 RppStatus status = RPP_HIP_CALL(hip_exec_lens_correction_tensor(
@@ -578,14 +560,9 @@ RppStatus rppt_warp_perspective(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                RppLayoutParams layoutParams = get_layout_params(srcDescPtr->layout, srcDescPtr->c);
-                if (interpolationType == RpptInterpolationType::NEAREST_NEIGHBOR)
-                    return warp_perspective_nn_host_tensor(src, srcDescPtr, dst, dstDescPtr,
-                                                           perspectiveTensor, roiTensorPtrSrc,
-                                                           roiType, layoutParams, handle);
-                return warp_perspective_bilinear_host_tensor(src, srcDescPtr, dst, dstDescPtr,
-                                                             perspectiveTensor, roiTensorPtrSrc,
-                                                             roiType, layoutParams, handle);
+                return warp_perspective_host_tensor(src, srcDescPtr, dst, dstDescPtr,
+                                                    perspectiveTensor, interpolationType,
+                                                    roiTensorPtrSrc, roiType, handle);
             },
             [&] {
                 return RPP_HIP_CALL(hip_exec_warp_perspective_tensor(
@@ -690,9 +667,8 @@ RppStatus rppt_fisheye(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                return fisheye_host_tensor(
-                    src, srcDescPtr, dst, dstDescPtr, roiTensorPtrSrc, roiType,
-                    get_layout_params(srcDescPtr->layout, srcDescPtr->c), handle);
+                return fisheye_host_tensor(src, srcDescPtr, dst, dstDescPtr, roiTensorPtrSrc,
+                                           roiType, handle);
             },
             [&] {
                 return RPP_HIP_CALL(hip_exec_fisheye_tensor(rpp::hip_ptr(src), srcDescPtr,

@@ -605,33 +605,12 @@ RppStatus glitch_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPt
 
 // -------------------- water --------------------
 
-RppStatus water_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                            RpptDescPtr dstDescPtr, Rpp32f* amplitudeXTensor,
-                            Rpp32f* amplitudeYTensor, Rpp32f* frequencyXTensor,
-                            Rpp32f* frequencyYTensor, Rpp32f* phaseXTensor, Rpp32f* phaseYTensor,
-                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                            RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus water_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                            RpptDescPtr dstDescPtr, Rpp32f* amplitudeXTensor,
-                            Rpp32f* amplitudeYTensor, Rpp32f* frequencyXTensor,
-                            Rpp32f* frequencyYTensor, Rpp32f* phaseXTensor, Rpp32f* phaseYTensor,
-                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                            RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus water_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                            RpptDescPtr dstDescPtr, Rpp32f* amplitudeXTensor,
-                            Rpp32f* amplitudeYTensor, Rpp32f* frequencyXTensor,
-                            Rpp32f* frequencyYTensor, Rpp32f* phaseXTensor, Rpp32f* phaseYTensor,
-                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                            RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus water_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                            RpptDescPtr dstDescPtr, Rpp32f* amplitudeXTensor,
-                            Rpp32f* amplitudeYTensor, Rpp32f* frequencyXTensor,
-                            Rpp32f* frequencyYTensor, Rpp32f* phaseXTensor, Rpp32f* phaseYTensor,
-                            RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                            RppLayoutParams layoutParams, rpp::Handle& handle);
+template <typename T>
+RppStatus water_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, RpptDescPtr dstDescPtr,
+                            Rpp32f* amplitudeXTensor, Rpp32f* amplitudeYTensor,
+                            Rpp32f* frequencyXTensor, Rpp32f* frequencyYTensor,
+                            Rpp32f* phaseXTensor, Rpp32f* phaseYTensor, RpptROIPtr roiTensorPtrSrc,
+                            RpptRoiType roiType, rpp::Handle& handle);
 
 // -------------------- ricap --------------------
 
@@ -998,55 +977,13 @@ RppStatus flip_voxel_host_tensor(Rpp8u* srcPtr, RpptGenericDescPtr srcGenericDes
 
 /************* NEAREST NEIGHBOR INTERPOLATION *************/
 
-RppStatus remap_nn_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                               RpptDescPtr dstDescPtr, Rpp32f* rowRemapTable, Rpp32f* colRemapTable,
-                               RpptDescPtr remapTableDescPtr, RpptROIPtr roiTensorPtrSrc,
-                               RpptRoiType roiType, RppLayoutParams layoutParams,
-                               rpp::Handle& handle);
-
-RppStatus remap_nn_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                               RpptDescPtr dstDescPtr, Rpp32f* rowRemapTable, Rpp32f* colRemapTable,
-                               RpptDescPtr remapTableDescPtr, RpptROIPtr roiTensorPtrSrc,
-                               RpptRoiType roiType, RppLayoutParams layoutParams,
-                               rpp::Handle& handle);
-
-RppStatus remap_nn_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                               RpptDescPtr dstDescPtr, Rpp32f* rowRemapTable, Rpp32f* colRemapTable,
-                               RpptDescPtr remapTableDescPtr, RpptROIPtr roiTensorPtrSrc,
-                               RpptRoiType roiType, RppLayoutParams layoutParams,
-                               rpp::Handle& handle);
-
-RppStatus remap_nn_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                               RpptDescPtr dstDescPtr, Rpp32f* rowRemapTable, Rpp32f* colRemapTable,
-                               RpptDescPtr remapTableDescPtr, RpptROIPtr roiTensorPtrSrc,
-                               RpptRoiType roiType, RppLayoutParams layoutParams,
-                               rpp::Handle& handle);
+template <typename T>
+RppStatus remap_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, RpptDescPtr dstDescPtr,
+                            Rpp32f* rowRemapTable, Rpp32f* colRemapTable, RpptDescPtr tableDescPtr,
+                            RpptInterpolationType interpolationType, RpptROIPtr roiTensorPtrSrc,
+                            RpptRoiType roiType, rpp::Handle& handle);
 
 /************* BILINEAR INTERPOLATION *************/
-
-RppStatus remap_bilinear_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                                     RpptDescPtr dstDescPtr, Rpp32f* rowRemapTable,
-                                     Rpp32f* colRemapTable, RpptDescPtr remapTableDescPtr,
-                                     RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                     RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus remap_bilinear_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                                     RpptDescPtr dstDescPtr, Rpp32f* rowRemapTable,
-                                     Rpp32f* colRemapTable, RpptDescPtr remapTableDescPtr,
-                                     RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                     RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus remap_bilinear_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                     RpptDescPtr dstDescPtr, Rpp32f* rowRemapTable,
-                                     Rpp32f* colRemapTable, RpptDescPtr remapTableDescPtr,
-                                     RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                     RppLayoutParams, rpp::Handle& handle);
-
-RppStatus remap_bilinear_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                                     RpptDescPtr dstDescPtr, Rpp32f* rowRemapTable,
-                                     Rpp32f* colRemapTable, RpptDescPtr remapTableDescPtr,
-                                     RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                     RppLayoutParams layoutParams, rpp::Handle& handle);
 
 // -------------------- resize --------------------
 
@@ -1211,123 +1148,33 @@ RppStatus transpose_generic_host_tensor(T* srcPtr, RpptGenericDescPtr srcGeneric
 
 /************* NEAREST NEIGHBOUR INTERPOLATION *************/
 
-RppStatus warp_affine_nn_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                                     RpptDescPtr dstDescPtr, Rpp32f* affineTensor,
-                                     RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                     RppLayoutParams srcLayoutParams, rpp::Handle& handle);
-
-RppStatus warp_affine_nn_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                                     RpptDescPtr dstDescPtr, Rpp32f* affineTensor,
-                                     RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                     RppLayoutParams srcLayoutParams, rpp::Handle& handle);
-
-RppStatus warp_affine_nn_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                     RpptDescPtr dstDescPtr, Rpp32f* affineTensor,
-                                     RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                     RppLayoutParams srcLayoutParams, rpp::Handle& handle);
-
-RppStatus warp_affine_nn_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                                     RpptDescPtr dstDescPtr, Rpp32f* affineTensor,
-                                     RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                     RppLayoutParams srcLayoutParams, rpp::Handle& handle);
+template <typename T>
+RppStatus warp_affine_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
+                                  RpptDescPtr dstDescPtr, Rpp32f* affineTensor,
+                                  RpptInterpolationType interpolationType,
+                                  RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                  rpp::Handle& handle);
 
 /************* BILINEAR INTERPOLATION *************/
-
-RppStatus warp_affine_bilinear_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                                           RpptDescPtr dstDescPtr, Rpp32f* affineTensor,
-                                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                           RppLayoutParams srcLayoutParams, rpp::Handle& handle);
-
-RppStatus warp_affine_bilinear_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                                           RpptDescPtr dstDescPtr, Rpp32f* affineTensor,
-                                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                           RppLayoutParams srcLayoutParams, rpp::Handle& handle);
-
-RppStatus warp_affine_bilinear_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                           RpptDescPtr dstDescPtr, Rpp32f* affineTensor,
-                                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                           RppLayoutParams srcLayoutParams, rpp::Handle& handle);
-
-RppStatus warp_affine_bilinear_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                                           RpptDescPtr dstDescPtr, Rpp32f* affineTensor,
-                                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                           RppLayoutParams srcLayoutParams, rpp::Handle& handle);
 
 // -------------------- warp_perspective --------------------
 
 /************* NEAREST NEIGHBOR INTERPOLATION *************/
 
-RppStatus warp_perspective_nn_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                                          RpptDescPtr dstDescPtr, Rpp32f* perspectiveTensor,
-                                          RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                          RppLayoutParams srcLayoutParams, rpp::Handle& handle);
-
-RppStatus warp_perspective_nn_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                                          RpptDescPtr dstDescPtr, Rpp32f* perspectiveTensor,
-                                          RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                          RppLayoutParams srcLayoutParams, rpp::Handle& handle);
-
-RppStatus warp_perspective_nn_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                                          RpptDescPtr dstDescPtr, Rpp32f* perspectiveTensor,
-                                          RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                          RppLayoutParams srcLayoutParams, rpp::Handle& handle);
-
-RppStatus warp_perspective_nn_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                                          RpptDescPtr dstDescPtr, Rpp32f* perspectiveTensor,
-                                          RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                          RppLayoutParams srcLayoutParams, rpp::Handle& handle);
+template <typename T>
+RppStatus warp_perspective_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
+                                       RpptDescPtr dstDescPtr, Rpp32f* perspectiveTensor,
+                                       RpptInterpolationType interpolationType,
+                                       RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
+                                       rpp::Handle& handle);
 
 /************* BILINEAR INTERPOLATION *************/
 
-RppStatus warp_perspective_bilinear_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr,
-                                                Rpp8u* dstPtr, RpptDescPtr dstDescPtr,
-                                                Rpp32f* perspectiveTensor,
-                                                RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                                RppLayoutParams srcLayoutParams,
-                                                rpp::Handle& handle);
-
-RppStatus warp_perspective_bilinear_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr,
-                                                Rpp32f* dstPtr, RpptDescPtr dstDescPtr,
-                                                Rpp32f* perspectiveTensor,
-                                                RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                                RppLayoutParams srcLayoutParams,
-                                                rpp::Handle& handle);
-
-RppStatus warp_perspective_bilinear_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr,
-                                                Rpp8s* dstPtr, RpptDescPtr dstDescPtr,
-                                                Rpp32f* perspectiveTensor,
-                                                RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                                RppLayoutParams srcLayoutParams,
-                                                rpp::Handle& handle);
-
-RppStatus warp_perspective_bilinear_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr,
-                                                Rpp16f* dstPtr, RpptDescPtr dstDescPtr,
-                                                Rpp32f* perspectiveTensor,
-                                                RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                                                RppLayoutParams srcLayoutParams,
-                                                rpp::Handle& handle);
-
 // -------------------- fisheye --------------------
 
-RppStatus fisheye_host_tensor(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* dstPtr,
-                              RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrSrc,
-                              RpptRoiType roiType, RppLayoutParams layoutParams,
-                              rpp::Handle& handle);
-
-RppStatus fisheye_host_tensor(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* dstPtr,
-                              RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrSrc,
-                              RpptRoiType roiType, RppLayoutParams layoutParams,
-                              rpp::Handle& handle);
-
-RppStatus fisheye_host_tensor(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* dstPtr,
-                              RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrSrc,
-                              RpptRoiType roiType, RppLayoutParams layoutParams,
-                              rpp::Handle& handle);
-
-RppStatus fisheye_host_tensor(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* dstPtr,
-                              RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrSrc,
-                              RpptRoiType roiType, RppLayoutParams layoutParams,
-                              rpp::Handle& handle);
+template <typename T>
+RppStatus fisheye_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr, RpptDescPtr dstDescPtr,
+                              RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType, rpp::Handle& handle);
 
 /**************************************** STATISTICAL OPERATIONS
  * ****************************************/

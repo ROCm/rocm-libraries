@@ -388,10 +388,10 @@ RppStatus rppt_water(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t dstPtr,
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                return water_host_tensor(
-                    src, srcDescPtr, dst, dstDescPtr, amplitudeXTensor, amplitudeYTensor,
-                    frequencyXTensor, frequencyYTensor, phaseXTensor, phaseYTensor, roiTensorPtrSrc,
-                    roiType, get_layout_params(srcDescPtr->layout, srcDescPtr->c), handle);
+                return water_host_tensor(src, srcDescPtr, dst, dstDescPtr, amplitudeXTensor,
+                                         amplitudeYTensor, frequencyXTensor, frequencyYTensor,
+                                         phaseXTensor, phaseYTensor, roiTensorPtrSrc, roiType,
+                                         handle);
             },
             [&] {
                 return RPP_HIP_CALL(hip_exec_water_tensor(
