@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -33,6 +34,8 @@
 #include <set>
 #include <thread>
 
+#include <hipdnn_plugin_sdk/ingestor/MakeEngine.hpp>
+
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/KernelIngestorEngine.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/PointwiseTestGraphs.hpp"
@@ -51,6 +54,12 @@ using namespace hip_kernel_provider::core;
 /// its engines, so the compiler is the only place to enforce the distinction.
 static_assert(hipdnn_plugin_sdk::HasGetEngineName<Container>::value,
               "Container::getEngineName must match the signature the plugin SDK calls");
+
+/// The same holds for getEngineRevisions: a signature the SDK cannot call reads as absent and
+/// every engine silently takes the plugin's build ID as its revision.
+static_assert(std::is_same_v<decltype(&Container::getEngineRevisions),
+                             hipdnnPluginStatus_t (*)(int64_t, const char**, const char**)>,
+              "Container::getEngineRevisions must match the signature the plugin SDK calls");
 
 #ifdef HKP_HIP_MLOPS_SHIPPED
 /// The HIP MLOps operations on the ingestor: one engine per primary operation, each under its
@@ -489,6 +498,198 @@ TEST(TestContainer, GetEngineNameRejectsANullNameArgument)
     EXPECT_EQ(Container::getEngineName(hipdnn_data_sdk::utilities::HIP_MLOPS_ENGINE_ID, nullptr),
               HIPDNN_PLUGIN_STATUS_BAD_PARAM);
 }
+
+TEST(TestContainer, GetEngineRevisionsReportsBothOrNeitherForEveryAdvertisedEngine)
+{
+    // Read from the same table copyEngineIds reports from, so no build configuration
+    // leaves an advertised engine unasserted.
+    std::array<int64_t, MAX_EXPECTED_ENGINES> engineIds = {};
+    uint32_t numEngines = 0;
+    Container::copyEngineIds(engineIds.data(), MAX_EXPECTED_ENGINES, numEngines);
+    ASSERT_GT(numEngines, 0U);
+
+    for(uint32_t i = 0; i < numEngines; ++i)
+    {
+        const char* name = nullptr;
+        ASSERT_EQ(Container::getEngineName(engineIds[i], &name), HIPDNN_PLUGIN_STATUS_SUCCESS);
+        SCOPED_TRACE(name);
+
+        const char* selector = nullptr;
+        const char* codegen = nullptr;
+        const auto status = Container::getEngineRevisions(engineIds[i], &selector, &codegen);
+        std::cout << "[ revision ] " << name << " "
+                  << (status == HIPDNN_PLUGIN_STATUS_SUCCESS ? selector : "(build ID)") << "\n";
+        if(status == HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE)
+        {
+            continue;
+        }
+        ASSERT_EQ(status, HIPDNN_PLUGIN_STATUS_SUCCESS);
+        ASSERT_NE(selector, nullptr);
+        ASSERT_NE(codegen, nullptr);
+        EXPECT_FALSE(std::string_view(selector).empty());
+        EXPECT_FALSE(std::string_view(codegen).empty());
+
+        // Valid for the library's lifetime: a second call hands back the same storage.
+        const char* selectorAgain = nullptr;
+        const char* codegenAgain = nullptr;
+        ASSERT_EQ(Container::getEngineRevisions(engineIds[i], &selectorAgain, &codegenAgain),
+                  HIPDNN_PLUGIN_STATUS_SUCCESS);
+        EXPECT_EQ(selectorAgain, selector);
+        EXPECT_EQ(codegenAgain, codegen);
+    }
+}
+
+TEST(TestContainer, GetEngineRevisionsDeclinesAnUnknownEngineId)
+{
+    const auto unknownEngineId
+        = hipdnn_data_sdk::utilities::engineNameToId("hipkernel:NoSuchEngine");
+
+    const char* selector = nullptr;
+    const char* codegen = nullptr;
+    EXPECT_EQ(Container::getEngineRevisions(unknownEngineId, &selector, &codegen),
+              HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE);
+}
+
+TEST(TestContainer, GetEngineRevisionsRejectsANullOutputArgument)
+{
+    // An advertised engine, so the null check is what answers rather than the lookup.
+    std::array<int64_t, MAX_EXPECTED_ENGINES> engineIds = {};
+    uint32_t numEngines = 0;
+    Container::copyEngineIds(engineIds.data(), MAX_EXPECTED_ENGINES, numEngines);
+    ASSERT_GT(numEngines, 0U);
+
+    const char* revision = nullptr;
+    EXPECT_EQ(Container::getEngineRevisions(engineIds[0], nullptr, &revision),
+              HIPDNN_PLUGIN_STATUS_BAD_PARAM);
+    EXPECT_EQ(Container::getEngineRevisions(engineIds[0], &revision, nullptr),
+              HIPDNN_PLUGIN_STATUS_BAD_PARAM);
+    EXPECT_EQ(Container::getEngineRevisions(engineIds[0], nullptr, nullptr),
+              HIPDNN_PLUGIN_STATUS_BAD_PARAM);
+}
+
+#ifdef HIPDNN_ENGINE_ASM_SDPA
+TEST(TestContainer, GetEngineRevisionsReportsTheAsmEnginesBuildTimeDigests)
+{
+    const char* selector = nullptr;
+    const char* codegen = nullptr;
+    ASSERT_EQ(Container::getEngineRevisions(
+                  hipdnn_data_sdk::utilities::ASM_SDPA_ENGINE_ID, &selector, &codegen),
+              HIPDNN_PLUGIN_STATUS_SUCCESS);
+    EXPECT_STREQ(selector, asm_sdpa_engine::AsmSdpaEngine::selectorRevision());
+    EXPECT_STREQ(codegen, asm_sdpa_engine::AsmSdpaEngine::codegenRevision());
+}
+#endif
+
+#ifdef HIPDNN_ENGINE_HIP_FLASH2
+TEST(TestContainer, GetEngineRevisionsLeavesTheHipFlash2EngineToThePluginBuildId)
+{
+    // Its kernels are compiled into the plugin, so only the plugin's build ID covers them.
+    const char* selector = nullptr;
+    const char* codegen = nullptr;
+    EXPECT_EQ(Container::getEngineRevisions(
+                  hipdnn_data_sdk::utilities::HIP_FLASH2_ENGINE_ID, &selector, &codegen),
+              HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE);
+}
+#endif
+
+#ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
+/// True when some launch of @p set, in a pack or a slot's pack, is compiled when its plan is
+/// built rather than shipped as a code object.
+static bool compilesAtPlanBuild(const hipdnn_plugin_sdk::ingestor::DescriptorSet& set)
+{
+    namespace ingestor = hipdnn_plugin_sdk::ingestor;
+    const auto isShipped = [](const ingestor::KernelSource& source) {
+        return source.kind != ingestor::KernelSourceKind::EMBEDDED_SOURCE;
+    };
+    std::vector<const std::vector<ingestor::KernelDescriptorPack>*> groups{&set.packs};
+    for(const auto& slot : set.slots)
+    {
+        groups.push_back(&slot.packs);
+    }
+    for(const auto* packs : groups)
+    {
+        for(const auto& pack : *packs)
+        {
+            for(const auto& kernel : pack.kernels)
+            {
+                if(!ingestor::allLaunchSources(kernel, isShipped))
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+TEST(TestContainer, GetEngineRevisionsReportsEachIngestorEnginesDescriptorRevisions)
+{
+    using namespace hip_kernel_provider::kernel_ingestor_engine;
+
+    const auto& sets = discoverDescriptorSets();
+    ASSERT_FALSE(sets.empty());
+
+    for(const auto& set : sets)
+    {
+        SCOPED_TRACE(set.engine.name);
+        const auto engineId = hipdnn_data_sdk::utilities::engineNameToId(set.engine.name);
+
+        const char* selector = nullptr;
+        const char* codegen = nullptr;
+        const auto status = Container::getEngineRevisions(engineId, &selector, &codegen);
+        if(compilesAtPlanBuild(set))
+        {
+            // Neither descriptor revision sees the source or the runtime compiler.
+            EXPECT_EQ(status, HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE);
+            continue;
+        }
+        if(status != HIPDNN_PLUGIN_STATUS_SUCCESS)
+        {
+            EXPECT_EQ(status, HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE);
+            EXPECT_FALSE(engineRevisions(set).has_value());
+            continue;
+        }
+        EXPECT_EQ(std::string(selector), hipdnn_plugin_sdk::ingestor::engineSelectorRevision(set));
+        EXPECT_EQ(std::string(codegen), hipdnn_plugin_sdk::ingestor::engineCodegenRevision(set));
+    }
+}
+
+TEST(TestContainer, GetEngineRevisionsReportsThePackedConvFwdSetsDescriptorRevisions)
+{
+    // The shared ConvFwd set ships its kernels packed, every one recorded by its digest, so
+    // its engine must report its own revisions rather than fall back to the build ID.
+    const auto& sets = kernel_ingestor_engine::discoverDescriptorSets();
+    const auto set = std::find_if(sets.begin(), sets.end(), [](const auto& candidate) {
+        return candidate.engine.name == "hipkernel:ConvFwd";
+    });
+    ASSERT_NE(set, sets.end());
+
+    const char* selector = nullptr;
+    const char* codegen = nullptr;
+    ASSERT_EQ(
+        Container::getEngineRevisions(
+            hipdnn_data_sdk::utilities::engineNameToId("hipkernel:ConvFwd"), &selector, &codegen),
+        HIPDNN_PLUGIN_STATUS_SUCCESS);
+    EXPECT_EQ(std::string(selector), hipdnn_plugin_sdk::ingestor::engineSelectorRevision(*set));
+    EXPECT_EQ(std::string(codegen), hipdnn_plugin_sdk::ingestor::engineCodegenRevision(*set));
+}
+#endif
+
+#ifdef HKP_HIP_MLOPS_SHIPPED
+TEST(TestContainer, GetEngineRevisionsLeavesEachJitCompiledHipMlopsEngineToThePluginBuildId)
+{
+    // Their kernels are embedded_source, compiled at plan-build time by the runtime compiler.
+    for(const char* engineName : HIP_MLOPS_INGESTOR_ENGINE_NAMES)
+    {
+        const char* selector = nullptr;
+        const char* codegen = nullptr;
+        EXPECT_EQ(Container::getEngineRevisions(
+                      hipdnn_data_sdk::utilities::engineNameToId(engineName), &selector, &codegen),
+                  HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE)
+            << engineName;
+    }
+}
+#endif
 
 // The provider's schema guard's opt-in list (GraphSchema.hpp): the HIP Flash2 engine claims
 // graph schema 1.4.0 (it gates ragged tensors, declared alignments and offset multipliers), and

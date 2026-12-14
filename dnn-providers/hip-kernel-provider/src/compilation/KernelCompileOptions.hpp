@@ -3,9 +3,9 @@
 
 #pragma once
 
+#include <map>
 #include <string>
 #include <type_traits>
-#include <unordered_map>
 #include <vector>
 
 #include <hip/hip_runtime_api.h>
@@ -37,11 +37,7 @@ public:
         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* inputTensorAttrs,
         const std::string& archName)
     {
-        // Kernels use C++17 features (if constexpr, scoped-enum brace-init).
-        _baseCompileOptions.emplace_back("-std=c++17");
-
-        // Add device arch to compile options
-        _baseCompileOptions.emplace_back("--offload-arch=" + archName);
+        addBaseOptions(archName);
 
         // Add data type and layout options
         addDataTypeAndLayoutOptions(inputTensorAttrs);
@@ -63,8 +59,7 @@ public:
     /// @param archName Raw gcnArchName, suffix intact, as `--offload-arch` wants.
     explicit KernelCompileOptions(const std::string& archName)
     {
-        _baseCompileOptions.emplace_back("-std=c++17");
-        _baseCompileOptions.emplace_back("--offload-arch=" + archName);
+        addBaseOptions(archName);
         addArchName(archName);
     }
 
@@ -75,9 +70,15 @@ public:
     KernelCompileOptions(KernelCompileOptions&&) = default;
     KernelCompileOptions& operator=(KernelCompileOptions&&) = default;
 
+    /// The base options in their fixed order, then one `-DNAME=VALUE` per define, sorted
+    /// by name. The same set of defines therefore yields the same option list whatever order
+    /// they were added in, which keeps a compiled kernel's cache key stable.
     operator std::vector<std::string>() const
     {
-        std::vector<std::string> compileOptions = _baseCompileOptions;
+        std::vector<std::string> compileOptions;
+        compileOptions.reserve(_baseCompileOptions.size() + _mutableCompileOptionsMap.size());
+        compileOptions.insert(
+            compileOptions.end(), _baseCompileOptions.begin(), _baseCompileOptions.end());
 
         for(const auto& [name, value] : _mutableCompileOptionsMap)
         {
@@ -170,6 +171,23 @@ private:
         add("HIP_PLUGIN_GFX115X", isGfx115X);
     }
 
+    /// Only hipRTC consumes these options (via IKernelCompiler), so they need not suit a host
+    /// compiler.
+    ///
+    /// -nostdinc and -nostdinc++ keep the C and C++ library headers installed on the machine
+    /// running the plugin out of every kernel compile: the hipRTC builtin header, the embedded
+    /// kernel headers and these options are then all a kernel can see. Kernels take their types
+    /// and traits from embedded headers (FixedWidthTypes.hpp, TypeTraits.hpp); the
+    /// `__has_include(<cstdint>)` branch in FixedWidthTypes.hpp is never taken here.
+    void addBaseOptions(const std::string& archName)
+    {
+        // Kernels use C++17 features (if constexpr, scoped-enum brace-init).
+        _baseCompileOptions.emplace_back("-std=c++17");
+        _baseCompileOptions.emplace_back("-nostdinc");
+        _baseCompileOptions.emplace_back("-nostdinc++");
+        _baseCompileOptions.emplace_back("--offload-arch=" + archName);
+    }
+
     void updateIfExists(const std::string& name, std::string value)
     {
         const auto it = _mutableCompileOptionsMap.find(name);
@@ -181,7 +199,8 @@ private:
 
 protected:
     std::vector<std::string> _baseCompileOptions;
-    std::unordered_map<std::string, std::string> _mutableCompileOptionsMap;
+    // Ordered, so operator std::vector<std::string> emits the defines sorted by name.
+    std::map<std::string, std::string> _mutableCompileOptionsMap;
 };
 
 } // namespace hip_kernel_provider::compilation
