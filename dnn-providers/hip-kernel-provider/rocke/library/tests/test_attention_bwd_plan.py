@@ -229,6 +229,19 @@ def test_scale_inside_the_validated_range_plans(scale):
     assert attn_bwd_support(_req(scale=scale), "gfx942", policy=FULL).ok
 
 
+@pytest.mark.parametrize(
+    "scale,expected",
+    [
+        (True, "None or a real"),
+        ("2", "None or a real"),
+        (10**400, "out of float range"),
+    ],
+)
+def test_scale_must_be_a_real_that_fits_a_float(scale, expected):
+    with pytest.raises(ValueError, match=f"AttnBwdRequest failed - scale=.*{expected}"):
+        _req(scale=scale)
+
+
 def _accept_rows():
     thd = dict(
         layout="thd",

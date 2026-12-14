@@ -484,6 +484,44 @@ def test_decline_kinds(kw, code, prefixed):
 
 
 @pytest.mark.parametrize(
+    "scale,match",
+    [
+        (float("nan"), r"SCALE_RANGE: scale nan is not finite"),
+        (float("inf"), r"SCALE_RANGE: scale inf is not finite"),
+        (float("-inf"), r"SCALE_RANGE: scale -inf is not finite"),
+        (16.5, r"SCALE_RANGE: \|scale\| 16\.5 exceeds 16\.0"),
+        (-1024.0, r"SCALE_RANGE: \|scale\| 1024\.0 exceeds 16\.0"),
+    ],
+)
+def test_scale_outside_the_validated_range_is_refused(scale, match):
+    v = attn_bwd_unified_support(_req(scale=scale), "gfx942", policy=_ALL)
+    assert (v.ok, v.code) == (False, "SCALE_RANGE")
+    assert re.search(match, f"{v.code}: {v.detail}"), v
+    with pytest.raises(ValueError, match=match):
+        attn_bwd_unified_plan(_req(scale=scale), "gfx942", policy=_ALL)
+
+
+@pytest.mark.parametrize("scale", [0.0, -0.0, -1.2, 1e-40, 16.0, -16.0])
+def test_scale_inside_the_validated_range_plans(scale):
+    assert attn_bwd_unified_support(_req(scale=scale), "gfx942", policy=_ALL).ok
+
+
+@pytest.mark.parametrize(
+    "scale,expected",
+    [
+        (True, "None or a real"),
+        ("2", "None or a real"),
+        (10**400, "out of float range"),
+    ],
+)
+def test_scale_must_be_a_real_that_fits_a_float(scale, expected):
+    with pytest.raises(
+        ValueError, match=f"AttnBwdUnifiedRequest failed - scale=.*{expected}"
+    ):
+        _req(scale=scale)
+
+
+@pytest.mark.parametrize(
     "name,bad",
     [("block_table_injective", 1), ("bottom_right", 0), ("sinks", "no")],
 )
