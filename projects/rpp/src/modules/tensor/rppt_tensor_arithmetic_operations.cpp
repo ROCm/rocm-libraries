@@ -244,13 +244,12 @@ RppStatus rppt_magnitude(RppPtr_t srcPtr1, RppPtr_t srcPtr2, RpptDescPtr srcDesc
                          RppPtr_t dstPtr, RpptDescPtr dstDescPtr, RpptROIPtr roiTensorPtrSrc,
                          RpptRoiType roiType, rppHandle_t rppHandle, RppBackend executionBackend) {
     rpp::Handle& handle = rpp::deref(rppHandle);
-    RPP_RETURN_IF_ERROR(rpp::validate<rpp::MagnitudeSpec>(
-        {rpp::view(srcDescPtr), rpp::view(dstDescPtr)}, handle.GetBatchSize()));
-    return rpp::dispatch_dtype(srcDescPtr->dataType, [&](auto tag) {
-        using T = typename decltype(tag)::type;
-        T* src1 = rpp::tensor_ptr<T>(srcPtr1, srcDescPtr);
-        T* src2 = rpp::tensor_ptr<T>(srcPtr2, srcDescPtr);
-        T* dst = rpp::tensor_ptr<T>(dstPtr, dstDescPtr);
+    const rpp::DescView views[] = {rpp::view(srcDescPtr), rpp::view(dstDescPtr)};
+    RPP_RETURN_IF_ERROR(rpp::validate<rpp::MagnitudeSpec>(views, handle.GetBatchSize()));
+    return rpp::dispatch_dtypes<rpp::MagnitudeSpec>(views, [&](auto s, auto d) {
+        auto* src1 = rpp::tensor_ptr(srcPtr1, srcDescPtr, s);
+        auto* src2 = rpp::tensor_ptr(srcPtr2, srcDescPtr, s);
+        auto* dst = rpp::tensor_ptr(dstPtr, dstDescPtr, d);
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
