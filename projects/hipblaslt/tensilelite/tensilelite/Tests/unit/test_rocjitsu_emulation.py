@@ -441,7 +441,7 @@ def test_durations_cover_rocjitsu_full_configs():
     durations = json.loads(plugin.DEFAULT_DURATIONS.read_text())
     common = EMULATION.parent / "common"
     slow = [p for p in common.rglob("*.yaml") if "rocjitsu_full" in p.read_text()]
-    assert len(slow) == 7
+    assert slow  # the assertions below tie the marked set to the recorded durations
     for path in slow:
         key = f"test_config[tensilelite/Tests/common/{path.relative_to(common).as_posix()}]"
         assert durations[key] > launcher.SLOW_CONFIG_THRESHOLD, key
@@ -459,3 +459,26 @@ def test_rocjitsu_full_differs_from_rocjitsu_standard_only_by_the_slow_marker():
     for name in ("description", "labels"):
         standard.pop(name), full.pop(name)
     assert standard == full
+
+
+def test_durations_name_existing_configs():
+    """A renamed or deleted config would otherwise turn silently into "unrecorded"."""
+    durations = json.loads(plugin.DEFAULT_DURATIONS.read_text())
+    root = EMULATION.parents[2]  # keys are relative to projects/hipblaslt/tensilelite
+    missing = [key for key in durations if not (root / key.removeprefix("test_config[").rstrip("]")).exists()]
+    assert not missing
+
+
+@linux_only
+def test_emulation_setup_caps_requested_workers_by_memory(tmp_path, rocm, capsys):
+    env = {"ROCM_PATH": str(rocm), "AMDGPU_TARGETS": "gfx1250", "PYTEST_NUM_WORKERS": "16"}
+    _, run_env = launcher.emulation_setup(env, 128, tmp_path, 64 * 2**30)
+    # 64 GiB holds 6 workers of 10 GiB; the 128 cores are shared among them.
+    assert (run_env["PYTEST_NUM_WORKERS"], run_env["OMP_NUM_THREADS"]) == ("6", "21")
+    assert "memory holds 6 of the 16 requested workers" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("value", ["0", "many", "-2"])
+def test_requested_workers_rejects_non_positive_integers(value):
+    with pytest.raises(SystemExit, match="PYTEST_NUM_WORKERS must be a positive integer"):
+        launcher.requested_workers({"PYTEST_NUM_WORKERS": value})
