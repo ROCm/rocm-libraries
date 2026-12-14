@@ -39,6 +39,7 @@ from .features import (
 )
 from .optional import require_safe_signature
 from .provenance import (
+    FEATURE_SEMANTICS_REVISION,
     ROLES,
     UHD_FILE_VERSIONS,
     ProvenanceError,
@@ -59,6 +60,16 @@ from .ranking_metrics import RANKING_METRICS
 from .score_transform import SUPPORTED_TRANSFORMS
 
 logger = logging.getLogger(__name__)
+
+#: Bake-off branch only (users/jascampb/conv-miopen-bakeoff), never for develop: feature
+#: semantics revision steps promote moves an incoming model across, as `uhd_gen restamp
+#: --force` would, so the conv L1s trained at revision 1 can face MIOPEN_ENGINE's revision-2
+#: L1s on conv corpora. Revision 2 changed SDPA-backward and max-pool-backward FLOPs and
+#: paged-KV logical bytes, none of which a conv graph holds.
+BRIDGED_SEMANTICS = {
+    2: "bake-off branch: revision 2 changes only SDPA-backward and max-pool-backward FLOPs "
+    "and paged-KV logical bytes, which conv graphs do not hold",
+}
 UHD_SUFFIX = ".uhd.json"
 _ARCH = re.compile(r"^gfx[a-z0-9_-]+$")
 _ADAPTERS = (
@@ -708,6 +719,46 @@ def _promotion_arch(manifest: dict, arch: str | None) -> str:
     return arch
 
 
+def _bridge_semantics(descriptor: dict, manifest: dict, feature_evaluator) -> None:
+    """Re-stamp an incoming model's feature semantics revision to the build's when every
+    step between them is in BRIDGED_SEMANTICS, in memory: the installed copy carries the new
+    revision and an `x-restamps` record (the restamp tool's format, proof "forced" unless
+    the model reads none of what changed); the incoming artifact is never written."""
+    from .restamp import RECORD_MEMBER
+    from .restamp_semantics import judge, recorded_revision
+
+    trained = descriptor.get("trained_against")
+    if not descriptor.get("features_signature") or not isinstance(trained, dict):
+        return
+    current = evaluator_feature_semantics_revision(feature_evaluator)
+    recorded = recorded_revision(trained)
+    steps = range(recorded + 1, current + 1)
+    if recorded >= current or any(step not in BRIDGED_SEMANTICS for step in steps):
+        return
+    sub = judge(descriptor, target=current)
+    entry = {
+        "member": FEATURE_SEMANTICS_REVISION,
+        "from": recorded,
+        "to": current,
+        "proof": sub["proof"] or "forced",
+        "reads": sub["reads"],
+    }
+    if sub["problems"]:
+        entry["reason"] = "; ".join(BRIDGED_SEMANTICS[step] for step in steps)
+        entry["unproven"] = list(sub["problems"])
+    for holder in (trained, manifest.get("trained_against")):
+        if isinstance(holder, dict):
+            holder.setdefault(RECORD_MEMBER, []).append(copy.deepcopy(entry))
+            holder[FEATURE_SEMANTICS_REVISION] = current
+    logger.warning(
+        "re-stamped feature semantics revision %d -> %d (%s): %s",
+        recorded,
+        current,
+        entry["proof"],
+        entry.get("reason", "the model reads none of what changed"),
+    )
+
+
 def _check_model(
     descriptor: dict, descriptor_path, manifest: dict, role: str, feature_evaluator
 ) -> None:
@@ -822,6 +873,7 @@ def _build_plan(
     )
     arch = _promotion_arch(manifest, arch)
     provenance = descriptor.get("trained_against", {})
+    _bridge_semantics(descriptor, manifest, feature_evaluator)
     _check_model(descriptor, descriptor_path, manifest, role, feature_evaluator)
     artifact_path, artifact_key = _artifact_path(descriptor, descriptor_path, model_dir)
     digest = _verify_artifact(descriptor, artifact_path, role)
