@@ -10,7 +10,7 @@ Steps:
     1. Fetch the changed files in the PR using the GitHub API.
     2. Load the subtree mapping from repos-config.json.
     3. Match changed paths against known category/name prefixes.
-    4. Emit a new-line separated list of changed subtrees to GITHUB_OUTPUT as 'subtrees'.
+    4. Emit both a newline-separated subtree list and a one-worker-per-subtree matrix.
 
 Arguments:
     --repo              : Full repository name (e.g., org/repo)
@@ -23,9 +23,9 @@ Arguments:
     --debug             : If set, enables detailed debug logging.
 
 Outputs:
-    Writes 'subtrees' key to the GitHub Actions $GITHUB_OUTPUT file, which
-    the workflow reads to pass paths to the checkout stages.
-    The output is a new-line separated list of subtrees in `category/name` format.
+    Writes two keys to the GitHub Actions $GITHUB_OUTPUT file:
+    - `subtrees`: newline-separated paths in `category/name` format.
+    - `matrix`: compact JSON with one `subtree` entry per destination worker.
 
 Example Usage:
     To run in auto-push situations in debug mode and perform a dry-run (no changes made):
@@ -145,16 +145,24 @@ def find_matched_subtrees(
 
 
 def output_subtrees(matched_subtrees: List[str], dry_run: bool) -> None:
-    """Output the matched subtrees to GITHUB_OUTPUT or log them in dry-run mode."""
+    """Output subtree paths and their destination-worker matrix."""
     newline_separated = "\n".join(matched_subtrees)
+    matrix = json.dumps(
+        {"include": [{"subtree": subtree} for subtree in matched_subtrees]},
+        separators=(",", ":"),
+    )
     if dry_run:
-        logger.info(f"[Dry-run] Would output:\n{newline_separated}")
+        logger.info(
+            f"[Dry-run] Would output subtrees:\n{newline_separated}\n"
+            f"[Dry-run] Would output matrix={matrix}"
+        )
     else:
         output_file = os.environ.get("GITHUB_OUTPUT")
         if output_file:
-            with open(output_file, "a") as f:
+            with open(output_file, "a", encoding="utf-8") as f:
                 print(f"subtrees<<EOF\n{newline_separated}\nEOF", file=f)
-            logger.info("Wrote matched subtrees to GITHUB_OUTPUT.")
+                print(f"matrix={matrix}", file=f)
+            logger.info("Wrote matched subtrees and worker matrix to GITHUB_OUTPUT.")
         else:
             logger.error(
                 "GITHUB_OUTPUT environment variable not set. Outputs cannot be written."

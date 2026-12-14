@@ -9,6 +9,7 @@ with a BUG comment. When a bug is fixed:
   2. Fix the production code until the test passes.
 """
 
+import json
 import os
 import sys
 import tempfile
@@ -259,6 +260,20 @@ class OutputSubtreesTest(unittest.TestCase):
             self.assertIn("projects/rocblas", content)
             self.assertIn("projects/hipcub", content)
             self.assertIn("EOF", content)
+            matrix_line = next(
+                line.removeprefix("matrix=")
+                for line in content.splitlines()
+                if line.startswith("matrix=")
+            )
+            self.assertEqual(
+                json.loads(matrix_line),
+                {
+                    "include": [
+                        {"subtree": "projects/rocblas"},
+                        {"subtree": "projects/hipcub"},
+                    ]
+                },
+            )
         finally:
             os.unlink(tmp_path)
 
@@ -290,6 +305,7 @@ class OutputSubtreesTest(unittest.TestCase):
                 sut.output_subtrees([], dry_run=False)
             content = Path(tmp_path).read_text()
             self.assertIn("subtrees<<EOF", content)
+            self.assertIn('matrix={"include":[]}', content)
         finally:
             os.unlink(tmp_path)
 
