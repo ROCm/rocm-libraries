@@ -99,6 +99,9 @@ struct Engine
     /// The packs of native-NCHW pw: kernels (make_conv_nchw_native_kdp.RECIPE_LAUNCHES):
     /// launches "subsample" and "conv". Empty: the engine ships no native kernel.
     std::string_view nativePwDispatchSymbol;
+    /// The packs of two-launch label kernels (make_conv_direct_label_kdp.py, rr): launches
+    /// "wfmt" and "conv". Empty: the engine ships none.
+    std::string_view labelRrDispatchSymbol = {};
 };
 
 /// The size of problemToken's value (problemTokenValues()).
@@ -118,7 +121,8 @@ constexpr Engine GFX950_ENGINE{"gfx950",
                                "_gfx950_conv_fwd.problem",
                                &gfx950ConvFwdAotKpackModuleCache,
                                true,
-                               "hipkernel.gfx950_conv_fwd_aot.nchw_pw_dispatch"};
+                               "hipkernel.gfx950_conv_fwd_aot.nchw_pw_dispatch",
+                               "hipkernel.gfx950_conv_fwd_aot.label_rr_dispatch"};
 /// gfx1250 ships no split-C kernel, so it registers no split-C dispatch, and no NCHW
 /// transpose.
 constexpr Engine GFX1250_ENGINE{"gfx1250",
@@ -204,6 +208,12 @@ struct ConvLaunch
     native::WeightStaging nativeStaging = {};
     /// A native pw: kernel's first launch (direct_nchw_subsample2).
     std::optional<conv::LaunchGeometry> subsample = std::nullopt;
+    /// An rr label kernel's first launch (direct_fwd_rr_wfmt: W into the formatted weights
+    /// at workspace offset 0), its i32 arguments (C and K per group) and the formatted
+    /// weights' bytes, which the conv then reads as its filter.
+    std::optional<conv::LaunchGeometry> wfmt = std::nullopt;
+    std::array<int32_t, 2> wfmtArgs{};
+    int32_t wfmtBytes = 0;
 };
 
 const data_objects::TensorAttributes* findTensor(const MatchContext& context, int64_t uid)
@@ -477,6 +487,9 @@ constexpr const char* SPLIT_C_REDUCE_LAUNCH = "reduce";
 /// The launches of a native pw: kernel's `sources`
 /// (make_conv_nchw_native_kdp.RECIPE_LAUNCHES).
 constexpr const char* NATIVE_PW_SUBSAMPLE_LAUNCH = "subsample";
+/// The launches of an rr label kernel's `sources` (convolution_direct_label.RR_LAUNCHES).
+constexpr const char* LABEL_RR_WFMT_LAUNCH = "wfmt";
+constexpr const char* LABEL_RR_CONV_LAUNCH = "conv";
 constexpr const char* NATIVE_PW_CONV_LAUNCH = "conv";
 
 /// Integer instance fields; supports_gfx950_conv_fwd_aot validated every one at build.
@@ -1241,11 +1254,23 @@ std::optional<ConvLaunch> directLabelLaunch(const MatchedProblem& matched,
     }
     conv::DirectKernargs kernargs{};
     std::copy(plan->kernargs.begin(), plan->kernargs.end(), kernargs.begin());
-    return ConvLaunch{conv::LaunchGeometry{static_cast<unsigned int>(plan->grid[0]),
+    ConvLaunch launch{conv::LaunchGeometry{static_cast<unsigned int>(plan->grid[0]),
                                            static_cast<unsigned int>(plan->grid[1]),
                                            static_cast<unsigned int>(plan->grid[2]),
                                            static_cast<unsigned int>(plan->block)},
                       kernargs};
+    if(plan->wfmtGrid)
+    {
+        launch.wfmt = conv::LaunchGeometry{static_cast<unsigned int>((*plan->wfmtGrid)[0]),
+                                           static_cast<unsigned int>((*plan->wfmtGrid)[1]),
+                                           static_cast<unsigned int>((*plan->wfmtGrid)[2]),
+                                           static_cast<unsigned int>(plan->wfmtBlock)};
+        launch.wfmtArgs = plan->wfmtArgs;
+        launch.wfmtBytes = static_cast<int32_t>(plan->workspaceBytes);
+        // The formatted weights take the workspace's first bytes; the NCHW copies follow.
+        launch.workspaceBytes = (plan->workspaceBytes + 255) / 256 * 256;
+    }
+    return launch;
 }
 
 /// The launch of @p instance on @p matched, through the family's own capability check
@@ -1577,6 +1602,10 @@ std::set<std::string> launchNamesOf(const ConvLaunch& launch)
     {
         return {NATIVE_PW_SUBSAMPLE_LAUNCH, NATIVE_PW_CONV_LAUNCH};
     }
+    if(launch.wfmt)
+    {
+        return {LABEL_RR_WFMT_LAUNCH, LABEL_RR_CONV_LAUNCH};
+    }
     if(launch.reduce)
     {
         return {SPLIT_C_CONV_LAUNCH, SPLIT_C_REDUCE_LAUNCH};
@@ -1601,6 +1630,30 @@ const std::vector<KernelArgument>& subsampleSignature()
         for(const auto name : native::SUBSAMPLE_KERNARG_NAMES)
         {
             signature.push_back({"by_value", I32_BYTES, offset, std::string(name)});
+            offset += I32_BYTES;
+        }
+        return signature;
+    }();
+    return s_signature;
+}
+
+/// The ABI of direct_fwd_rr_wfmt (conv_direct_transform_signature with runtime channels):
+/// A (W), D (the formatted weights), their byte sizes, then p_cpg and p_kpg as i32s.
+const std::vector<KernelArgument>& rrWfmtSignature()
+{
+    static const auto s_signature = [] {
+        constexpr auto POINTER_BYTES = static_cast<uint32_t>(sizeof(void*));
+        constexpr auto I32_BYTES = static_cast<uint32_t>(sizeof(int32_t));
+        std::vector<KernelArgument> signature;
+        uint32_t offset = 0;
+        for(const auto* name : {"A", "D"})
+        {
+            signature.push_back({"global_buffer", POINTER_BYTES, offset, name});
+            offset += POINTER_BYTES;
+        }
+        for(const auto* name : {"A_bytes", "D_bytes", "p_cpg", "p_kpg"})
+        {
+            signature.push_back({"by_value", I32_BYTES, offset, name});
             offset += I32_BYTES;
         }
         return signature;
@@ -1744,6 +1797,25 @@ public:
     {
         _subsampleCode = std::move(code);
     }
+    /// An rr label kernel's weight-format launch, run before the conv; null otherwise.
+    compilation::IRunnableKernel* wfmtKernelForStream(hipStream_t stream) const
+    {
+        return _wfmtCode ? &_wfmtCode->kernelForStream(stream) : nullptr;
+    }
+    const std::array<int32_t, 2>& wfmtArgs() const
+    {
+        return _wfmtArgs;
+    }
+    int32_t wfmtBytes() const
+    {
+        return _wfmtBytes;
+    }
+    void setWfmt(IngestorKernelCode code, std::array<int32_t, 2> args, int32_t bytes)
+    {
+        _wfmtCode = std::move(code);
+        _wfmtArgs = args;
+        _wfmtBytes = bytes;
+    }
     /// A native-NCHW instance's plan and filter staging; null for every other kernel.
     const native::FwdPlan* nativePlan() const
     {
@@ -1774,6 +1846,9 @@ private:
     std::optional<native::FwdPlan> _nativePlan;
     native::WeightStaging _nativeStaging;
     std::optional<IngestorKernelCode> _subsampleCode;
+    std::optional<IngestorKernelCode> _wfmtCode;
+    std::array<int32_t, 2> _wfmtArgs{};
+    int32_t _wfmtBytes = 0;
 };
 
 /// One launch of @p kernel: A*, B*, D*, A_bytes:i32, B_bytes:i32, D_bytes:i32, then the
@@ -1897,6 +1972,26 @@ public:
             subsample.setSharedMemBytes(0);
             prepared->setSubsample(std::move(subsample));
         }
+        else if(launch->wfmt)
+        {
+            // rr: the weight format (its own ABI) and the conv launch of `sources`.
+            auto conv
+                = load(launchKernelDefinition(kernel, LABEL_RR_CONV_LAUNCH), launch->geometry);
+            prepared = std::make_unique<PreparedConvFwd>(std::move(conv),
+                                                         std::nullopt,
+                                                         matched->binding,
+                                                         matched->geometry.tensorBytes,
+                                                         launch->kernargs,
+                                                         launch->workspaceBytes);
+            auto wfmt = buildIngestorKernelCode(_loader,
+                                                context,
+                                                launchKernelDefinition(kernel, LABEL_RR_WFMT_LAUNCH),
+                                                rrWfmtSignature());
+            wfmt.setBlockSize(launch->wfmt->blockX, 1, 1);
+            wfmt.setGridSize(launch->wfmt->gridX, launch->wfmt->gridY, launch->wfmt->gridZ);
+            wfmt.setSharedMemBytes(0);
+            prepared->setWfmt(std::move(wfmt), launch->wfmtArgs, launch->wfmtBytes);
+        }
         else
         {
             prepared = prepareConv(*matched, *launch, load, kernel);
@@ -1970,7 +2065,30 @@ public:
         // into them first and the output out of its copy last, all on the launch stream.
         const auto operands = conv_nchw::kernelOperands(staging, tensors, workspace);
         conv_nchw::launchInputTransposes(convPrepared.transposes(), stream, tensors, workspace);
-        launchConv(convPrepared, stream, operands, workspace);
+        if(auto* wfmt = convPrepared.wfmtKernelForStream(stream))
+        {
+            // rr: W (or its NHWC copy) formatted into the workspace's first bytes, then the
+            // conv reading the formatted weights as its filter.
+            if(workspace == nullptr || reinterpret_cast<uintptr_t>(workspace) % 16 != 0)
+            {
+                throw hipdnn_plugin_sdk::HipdnnPluginException(
+                    HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                    errorPrefix<E>() + " rr requires a workspace aligned to 16 bytes");
+            }
+            const auto& bytes = convPrepared.bytes();
+            const auto& args = convPrepared.wfmtArgs();
+            wfmt->launch(
+                stream, operands[1], workspace, bytes[1], convPrepared.wfmtBytes(), args[0], args[1]);
+            launchConvKernel(convPrepared.kernelForStream(stream),
+                             stream,
+                             {operands[0], workspace, operands[2]},
+                             {bytes[0], convPrepared.wfmtBytes(), bytes[2]},
+                             convPrepared.kernargs());
+        }
+        else
+        {
+            launchConv(convPrepared, stream, operands, workspace);
+        }
         conv_nchw::launchOutputTransposes(convPrepared.transposes(), stream, tensors, workspace);
     }
 
@@ -2262,6 +2380,17 @@ const ConvFwdDispatchHandler<E>& aotSplitCDispatchHandler()
     return s_handler;
 }
 
+/// The handler of the rr label packs: the weight format, then the conv.
+template <const Engine& E>
+const ConvFwdDispatchHandler<E>& aotLabelRrDispatchHandler()
+{
+    static const ConvFwdDispatchHandler<E> s_handler(
+        aotKpackLoader<E>(),
+        &aotKernelFits<E>,
+        std::set<std::string>{LABEL_RR_WFMT_LAUNCH, LABEL_RR_CONV_LAUNCH});
+    return s_handler;
+}
+
 /// The handler of the native pw: packs: subsample, then the conv.
 template <const Engine& E>
 const ConvFwdDispatchHandler<E>& aotNativePwDispatchHandler()
@@ -2285,6 +2414,10 @@ void registerSymbols(SymbolScope<Handle>& scope)
     if(!E.splitCDispatchSymbol.empty())
     {
         scope.add(std::string(E.splitCDispatchSymbol), &aotSplitCDispatchHandler<E>());
+    }
+    if(!E.labelRrDispatchSymbol.empty())
+    {
+        scope.add(std::string(E.labelRrDispatchSymbol), &aotLabelRrDispatchHandler<E>());
     }
     if(!E.nativePwDispatchSymbol.empty())
     {

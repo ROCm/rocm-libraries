@@ -104,12 +104,18 @@ def label_record(identity, problem, rocke) -> str:
         return f"D(exc {type(exc).__name__})"
     if plan is None:
         return "D"
-    if len(plan.steps) != 1 or plan.workspaces:
+    wfmt = ""
+    steps = list(plan.steps)
+    if len(steps) == 2 and steps[0].conv_args is None and set(plan.workspaces) == {"ws_wf"}:
+        f = steps.pop(0)
+        wfmt = ("|W:" + ",".join(str(int(v)) for v in f.grid) + f":{f.block[0]}:"
+                + ",".join(str(int(v)) for _, v in f.scalars) + f"|{plan.workspaces['ws_wf']}")
+    elif len(steps) != 1 or plan.workspaces:
         return "X(multi-step plan)"
-    st = plan.steps[0]
+    st = steps[0]
     vals = list(st.conv_args.to_launch_values(1, 2, 3, 4, 5, 6).values())[6:20]
     big = max(2 * n * h * w * c, 2 * n * p.Ho * p.Wo * k, 2 * k * kh * kw * (c // g)) > MAX_TENSOR_BYTES
-    rec = "A|" + ",".join(str(int(v)) for v in st.grid) + f"|{st.block[0]}|" + ",".join(str(int(v)) for v in vals)
+    rec = "A|" + ",".join(str(int(v)) for v in st.grid) + f"|{st.block[0]}|" + ",".join(str(int(v)) for v in vals) + wfmt
     return ("B" + rec[1:]) if big else rec
 
 

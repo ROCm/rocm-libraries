@@ -55,6 +55,11 @@ std::string record(const std::string& direction, const std::string& problemText,
     }
     std::ostringstream out;
     out << "A|" << join(plan->grid) << "|" << plan->block << "|" << join(plan->kernargs);
+    if(plan->wfmtGrid)
+    {
+        out << "|W:" << join(*plan->wfmtGrid) << ":" << plan->wfmtBlock << ":" << join(plan->wfmtArgs) << "|"
+            << plan->workspaceBytes;
+    }
     return out.str();
 }
 

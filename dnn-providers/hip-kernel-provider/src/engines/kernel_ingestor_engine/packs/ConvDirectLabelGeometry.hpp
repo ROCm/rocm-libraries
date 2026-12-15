@@ -55,6 +55,9 @@ enum class Family
     WIN_FWD,
     /// direct_depthwise_dgrad_win: the windowed depthwise / grouped dgrad (dgrad ABI).
     WIN_DGRAD,
+    /// direct_fwd_rr_mfma: two launches, the weight format (direct_fwd_rr_wfmt) into the
+    /// workspace, then the persistent conv reading it.
+    RR,
 };
 
 /// Which kernarg block a plan's launch takes (conv_direct_arg_names(direction=...)).
@@ -101,6 +104,13 @@ struct Instance
     int64_t wFold = 1;
     bool mfma = false;
     bool dense = false;
+    // rr (FwdRrMfmaSpec)
+    int64_t kw16 = 4;
+    bool oddC = false;
+    bool k4w = false;
+    bool cTail = false;
+    bool oneC = false;
+    bool grp = false;
 };
 
 namespace detail
@@ -245,6 +255,21 @@ inline std::optional<Instance> parseInstance(std::string_view text)
             return std::nullopt;
         }
     }
+    else if(s.label.direction == "fwd" && a == "direct_fwd_rr_mfma")
+    {
+        s.family = Family::RR;
+        bool unfold = false;
+        ok = r.integer("kw16", s.kw16) && r.flag("odd_c", s.oddC) && r.flag("k4w", s.k4w)
+             && r.flag("c_tail", s.cTail) && r.flag("one_c", s.oneC) && r.flag("grp", s.grp)
+             && r.flag("unfold", unfold);
+        r.compileOnly("c64");
+        r.compileOnly("xcd");
+        // unfold runs a 1xS layer as Sx1 over a reshaped problem the engine does not stage.
+        if(unfold || (s.kw16 != 4 && s.kw16 != 3 && s.kw16 != 2))
+        {
+            return std::nullopt;
+        }
+    }
     else
     {
         return std::nullopt;
@@ -312,6 +337,13 @@ struct Plan
     std::array<int64_t, 3> grid{1, 1, 1};
     int64_t block = 0;
     std::array<int32_t, 14> kernargs{};
+    /// rr: the weight-format launch run first (direct_fwd_rr_wfmt: W in, the formatted
+    /// weights at workspace offset 0 out; its i32 arguments are C and K per group), and the
+    /// bytes of the formatted weights the conv then reads as its filter.
+    std::optional<std::array<int64_t, 3>> wfmtGrid = std::nullopt;
+    int64_t wfmtBlock = 256;
+    std::array<int32_t, 2> wfmtArgs{};
+    int64_t workspaceBytes = 0;
 };
 
 namespace detail
@@ -460,6 +492,74 @@ inline std::optional<Plan> forwardOn(const Instance& s, const DirectProblem& p)
     }
     switch(s.family)
     {
+    case Family::RR: {
+        // fwd_rr_mfma_reason on the problem (3x3 / 3x1, stride 1, padding: baked).
+        constexpr int64_t CK = 64;
+        constexpr int64_t TQ = 32;
+        constexpr int64_t PERSIST = 256;
+        constexpr int64_t I32_MAX = 0x7FFFFFFF;
+        const auto nwk = s.k4w ? 4 : 2;
+        const auto tk = 16 * nwk * s.kw16;
+        const auto tp = s.k4w ? 8 : 16;
+        if(s.grp ? (p.groups < 2 || p.kpg % tk != 0) : p.groups != 1)
+        {
+            return std::nullopt;
+        }
+        if(p.kw == 1 && p.wo() <= 8)
+        {
+            return std::nullopt;
+        }
+        int64_t chunks = 0;
+        if(s.oneC)
+        {
+            if(p.cpg > CK || p.cpg % 8 != 0 || (p.cpg < CK) != s.cTail || s.oddC)
+            {
+                return std::nullopt;
+            }
+            chunks = 1;
+        }
+        else if(s.cTail)
+        {
+            if(p.cpg % 8 != 0 || p.cpg % CK == 0)
+            {
+                return std::nullopt;
+            }
+            chunks = ceilDiv(p.cpg, CK);
+        }
+        else if(p.cpg % CK != 0)
+        {
+            return std::nullopt;
+        }
+        else
+        {
+            chunks = p.cpg / CK;
+        }
+        if(!s.oneC && (s.oddC ? (chunks % 2 == 0 || chunks < 3) : chunks % 2 != 0))
+        {
+            return std::nullopt;
+        }
+        if(p.totalK() % tk != 0)
+        {
+            return std::nullopt;
+        }
+        const auto weightBytes = 2 * p.totalK() * 3 * p.kw * ceilDiv(p.cpg, CK) * CK;
+        if(2 * p.h * p.w * p.totalC() > I32_MAX || 2 * p.ho() * p.wo() * p.totalK() > I32_MAX
+           || weightBytes > I32_MAX)
+        {
+            return std::nullopt;
+        }
+        const auto tiles = p.n * ceilDiv(p.wo(), TQ) * ceilDiv(p.ho(), tp) * (p.totalK() / tk);
+        if(tiles > I32_MAX)
+        {
+            return std::nullopt;
+        }
+        auto plan = fwdPlanOf(p, {std::min(tiles, PERSIST), 1, 1}, 8 * WAVE_SIZE);
+        // FwdRrWfmtSpec.launch_geometry: one thread per 16-byte granule.
+        plan.wfmtGrid = std::array<int64_t, 3>{ceilDiv(weightBytes / 2 / 8, 256), 1, 1};
+        plan.wfmtArgs = {static_cast<int32_t>(p.cpg), static_cast<int32_t>(p.kpg)};
+        plan.workspaceBytes = weightBytes;
+        return plan;
+    }
     case Family::WIN_FWD: {
         // dw_win_fwd_problem: square filter, stride 1 or 2 (baked); the stride-1 grid of
         // stride x the output extents, padding KH - 1 - PAD.

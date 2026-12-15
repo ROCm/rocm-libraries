@@ -53,6 +53,12 @@ def main(argv=None) -> int:
     parser.add_argument("--ordinal-field", default="block_q")
     parser.add_argument("--out-dir", type=Path, default=None)
     parser.add_argument("--report", type=Path, default=None)
+    parser.add_argument(
+        "--rr-udd",
+        type=Path,
+        default=None,
+        help="the UDD of the two-launch rr pack (wfmt, conv); rr labels need it",
+    )
     args = parser.parse_args(argv)
 
     _common.bind_rocke(args.rocke_root)
@@ -91,7 +97,9 @@ def main(argv=None) -> int:
             value = metadata.get(name)
             if isinstance(value, str) and any(value not in codes for codes in allowed):
                 raise SystemExit(f"{label}: {name}={value!r} is unknown to the engine's ranker")
-        entries.append({"label": label, "metadata": metadata})
+        entries.append(
+            {"label": label, "metadata": metadata, "rr": identity.algorithm == lab.RR_ALGORITHM}
+        )
     tuples = collections.defaultdict(list)
     for e in entries:
         tuples[tuple(e["metadata"][k] for k in ued["knobs"])].append(e)
@@ -105,36 +113,46 @@ def main(argv=None) -> int:
 
     out_dir = args.out_dir or args.bundle
     written = {}
-    for dtype in ("fp16", "bf16"):
-        mine = [e for e in entries if e["metadata"]["dtype"] == dtype]
-        path = out_dir / f"{bundle['name']}_label_{dtype}.kdp.json"
+    if any(e["rr"] for e in entries) and args.rr_udd is None:
+        parser.error("rr labels need --rr-udd")
+    rr_udd = json.loads(args.rr_udd.read_text()) if args.rr_udd else None
+    builders = {"wfmt": BUILDER + "_rr_wfmt", "conv": BUILDER}
+    for dtype, rr in (("fp16", False), ("bf16", False), ("fp16", True), ("bf16", True)):
+        mine = [e for e in entries if e["metadata"]["dtype"] == dtype and e["rr"] == rr]
+        suffix = f"_label{'_rr' if rr else ''}_{dtype}"
+        path = out_dir / f"{bundle['name']}{suffix}.kdp.json"
         if not mine:
             if path.exists():
                 path.unlink()
             continue
-        name = f"hipkernel:{bundle['name']}_label_{dtype}"
+        name = f"hipkernel:{bundle['name']}{suffix}"
         kernels = []
         for e in mine:
             md = e["metadata"]
             spec_dict = {k: md[k] for k in _native.SPEC_FIELDS}
             digest = hashlib.sha1(e["label"].encode()).hexdigest()[:20]
-            kernels.append(
-                {
-                    "version": "1.0",
-                    "id": str(uuid.uuid5(_common.INSTANCE_UUID_NAMESPACE, "label:" + e["label"])),
-                    "name": f"{bundle['name']}_label_{dtype}_{digest}",
-                    "kernel_source": {"kind": "rocke", "source": SOURCE, "builder": BUILDER, "spec": spec_dict},
-                    "metadata": md,
-                    "priority": 0,
+            body = {
+                "version": "1.1" if rr else "1.0",
+                "id": str(uuid.uuid5(_common.INSTANCE_UUID_NAMESPACE, "label:" + e["label"])),
+                "name": f"{bundle['name']}{suffix}_{digest}",
+            }
+            if rr:
+                body["sources"] = {
+                    launch: {"kind": "rocke", "source": SOURCE, "builder": builders[launch], "spec": spec_dict}
+                    for launch in lab.RR_LAUNCHES
                 }
-            )
+            else:
+                body["kernel_source"] = {"kind": "rocke", "source": SOURCE, "builder": BUILDER, "spec": spec_dict}
+            body["metadata"] = md
+            body["priority"] = 0
+            kernels.append(body)
         kdp = {
             "version": "1.0",
             "id": str(uuid.uuid5(_common.INSTANCE_UUID_NAMESPACE, name)),
             "name": name,
             "matchers": [umd[0]["id"]],
             "engine": ued["id"],
-            "dispatch": bundle["udd"]["id"],
+            "dispatch": rr_udd["id"] if rr else bundle["udd"]["id"],
             "provenance": _native.contract(ued["id"], kmd),
             "kernelDescriptors": kernels,
             "arch": ["gfx950"],

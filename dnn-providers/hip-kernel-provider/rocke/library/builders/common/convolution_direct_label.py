@@ -32,6 +32,7 @@ from kernels.conv.direct_aot_jobs import (
     direct_job_for_identity,
     direct_kernel_for_job,
     probe_problem,
+    rr_wfmt_identity,
 )
 from kernels.conv.direct_variants import make_direct_spec, validate_direct_spec
 from kernels.conv.kernel_identity import KernelIdentity
@@ -61,6 +62,8 @@ LABEL_ALGORITHMS = {
         "direct_fwd_pp_mfma",
         # the windowed forms whose knobs or grouped channels the engines' specs do not carry
         "direct_depthwise_win",
+        # two launches: the weight format (into the workspace), then the conv
+        "direct_fwd_rr_mfma",
     ),
     "dgrad": ("direct_dgrad_pp_mfma", "direct_depthwise_dgrad_win"),
 }
@@ -232,6 +235,52 @@ def build_gfx950_conv_direct_label_aot(
         raise ValueError(f"invalid label instance: {why}")
     identity = spec.identity()
     kernel, _meta = direct_kernel_for_job(direct_job_for_identity(identity), arch, identity.dtype_a)
+    return kernel
+
+
+#: The algorithm whose instances launch twice ({"wfmt", "conv"}): the per-call weight
+#: format (``direct_fwd_rr_wfmt``) into the workspace, then the conv reading it.
+RR_ALGORITHM = "direct_fwd_rr_mfma"
+RR_LAUNCHES = ("wfmt", "conv")
+
+
+def rr_wfmt_label_identity(label: str) -> KernelIdentity:
+    """The weight-format helper an rr instance launches first (plan_for's rr branch)."""
+    identity = KernelIdentity.from_label(label)
+    knobs = json.loads(identity.knobs) if identity.knobs else {}
+    nwk = 4 if knobs.get("k4w") else 2
+    return replace(
+        rr_wfmt_identity(
+            identity.arch,
+            identity.wave_size,
+            identity.dtype_a,
+            int(knobs.get("kw16", 4)),
+            identity.filter_w,
+            nwk,
+        ),
+        llvm_flavor=identity.llvm_flavor,
+    )
+
+
+def supports_gfx950_conv_direct_label_aot_rr_wfmt(
+    spec: Gfx950ConvDirectLabelAotSpec, *, arch: str = _ARCH
+) -> tuple[bool, str]:
+    """hkp_pack's predicate for :func:`build_gfx950_conv_direct_label_aot_rr_wfmt`."""
+    why = _label_spec_reason(spec, arch)
+    if why is None and spec.identity().algorithm != RR_ALGORITHM:
+        why = "only an rr instance has a weight-format launch"
+    return (False, why) if why else (True, "ok")
+
+
+def build_gfx950_conv_direct_label_aot_rr_wfmt(
+    spec: Gfx950ConvDirectLabelAotSpec, *, arch: str = _ARCH
+) -> KernelDef:
+    """The first launch of an rr instance: its weight format (same spec as the conv)."""
+    ok, why = supports_gfx950_conv_direct_label_aot_rr_wfmt(spec, arch=arch)
+    if not ok:
+        raise ValueError(f"invalid rr instance: {why}")
+    helper = rr_wfmt_label_identity(spec.instance_id)
+    kernel, _meta = direct_kernel_for_job(direct_job_for_identity(helper), arch, helper.dtype_a)
     return kernel
 
 
