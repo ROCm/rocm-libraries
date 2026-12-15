@@ -358,7 +358,9 @@ enumerate:
   # are reduction.fields.performance, every other varying field is held at default.
   space: full
   # Fields of the registry spec every generated kernel carries: the whole
-  # Gfx942AttentionDenseSpec, so hkp_pack hydrates nothing from a changed default.
+  # Gfx942AttentionDenseSpec but the rocKE-only qk_lookahead, which no generated
+  # kernel sets (it stays False, so the symbol is unchanged); hkp_pack hydrates
+  # nothing else from a changed default.
   # use_bias_x4 is carried as null like the other policy fields (the kernel's policy
   # resolves it); an explicit value would rename the symbol (`_bx41`), and the
   # enumerated registry never sets one.
