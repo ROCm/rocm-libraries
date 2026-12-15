@@ -1420,7 +1420,7 @@ bool useHipBLASLt(const RocblasContractionProblem<Ti, To, Tc>& prob)
 
         // gfx942: the set of types defaulting to hipBLASLt depends on the device.
         //   MI300X (304 CUs) and MI300A (228 CUs):  fp16/bf16/fp64/fp32/int8
-        //   228-CU MI300A only:                     complex-fp64, complex-fp32
+        //                                           complex-fp64, complex-fp32
         //   every other gfx942 configuration:       nothing, Tensile remains the default
         // The CU count is the one reported for the visible device, so a partitioned
         // MI300A or MI300X does not match 228 or 304 and keeps the Tensile default.
@@ -1428,17 +1428,11 @@ bool useHipBLASLt(const RocblasContractionProblem<Ti, To, Tc>& prob)
         {
             constexpr bool MI300A_or_MI300X = sizeof(Ti) == 2 || std::is_same<Ti, double>::value
                                               || std::is_same<Ti, float>::value
-                                              || std::is_same<Ti, int8_t>::value;
+                                              || std::is_same<Ti, int8_t>::value
+                                              || std::is_same<Ti, rocblas_double_complex>::value
+                                              || std::is_same<Ti, rocblas_float_complex>::value;
 
-            constexpr bool only_MI300A = std::is_same<Ti, rocblas_double_complex>::value
-                                         || std::is_same<Ti, rocblas_float_complex>::value;
-
-            if constexpr(only_MI300A)
-            {
-                if(prob.handle->device_properties.multiProcessorCount != 228)
-                    return false;
-            }
-            else if constexpr(MI300A_or_MI300X)
+            if constexpr(MI300A_or_MI300X)
             {
                 const int cu_count = prob.handle->device_properties.multiProcessorCount;
                 if(cu_count != 228 && cu_count != 304)
