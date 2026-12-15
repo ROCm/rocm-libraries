@@ -90,8 +90,9 @@ either way.
 
 from __future__ import annotations
 
+import math
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Optional, Tuple
 
 from kernels.common._family_lowering import lower_spec_family
@@ -3101,65 +3102,23 @@ def kda_chunk_prep_signature(spec: KdaChunkPrepSpec):
     return sb.build()
 
 
-def _kda_tile_spec_to_dict(tile: KdaTileSpec) -> dict:
-    return {
-        "chunk": tile.chunk,
-        "block_size": tile.block_size,
-        "pad_dk": tile.pad_dk,
-        "pad_c": tile.pad_c,
-        "pad_cb": tile.pad_cb,
-        "tile_atom_m": tile.tile_atom_m,
-        "solve_block": tile.solve_block,
-        "scan_atom_m": tile.scan_atom_m,
-        "waves_per_eu": tile.waves_per_eu,
-    }
-
-
 def kda_chunk_prep_spec_to_dict(spec: KdaChunkPrepSpec) -> dict:
-    return {
-        "head_k": spec.head_k,
-        "head_v": spec.head_v,
-        "dtype": spec.dtype,
-        "tile": _kda_tile_spec_to_dict(spec.tile),
-        "name": spec.name,
-        "raw_inputs": spec.raw_inputs,
-        "fuse_qk_l2norm": spec.fuse_qk_l2norm,
-        "fuse_gate": spec.fuse_gate,
-        "fuse_beta_sigmoid": spec.fuse_beta_sigmoid,
-        "has_dt_bias": spec.has_dt_bias,
-        "lower_bound": spec.lower_bound,
-        "gate_kind": spec.gate_kind,
-        "kv_group": spec.kv_group,
-    }
+    """Marshal a spec to the dict shape ``rocke_library_engine`` expects.
+
+    One key per dataclass field (the tile nested the same way), so a field
+    added to a spec reaches the engine, which refuses one it does not know.
+    """
+    return asdict(spec)
 
 
 def kda_chunk_fused_spec_to_dict(spec: KdaChunkFusedSpec) -> dict:
-    return {
-        "head_k": spec.head_k,
-        "head_v": spec.head_v,
-        "dtype": spec.dtype,
-        "tile": _kda_tile_spec_to_dict(spec.tile),
-        "has_initial_state": spec.has_initial_state,
-        "store_final_state": spec.store_final_state,
-        "prefetch_inputs": spec.prefetch_inputs,
-        "overlay_lds": spec.overlay_lds,
-        "name": spec.name,
-    }
+    """See :func:`kda_chunk_prep_spec_to_dict`."""
+    return asdict(spec)
 
 
 def kda_chunk_scan_spec_to_dict(spec: KdaChunkScanSpec) -> dict:
-    return {
-        "head_k": spec.head_k,
-        "head_v": spec.head_v,
-        "dtype": spec.dtype,
-        "tile": _kda_tile_spec_to_dict(spec.tile),
-        "has_initial_state": spec.has_initial_state,
-        "store_final_state": spec.store_final_state,
-        "min_occupancy": spec.min_occupancy,
-        "value_splits": spec.value_splits,
-        "token_major_io": spec.token_major_io,
-        "name": spec.name,
-    }
+    """See :func:`kda_chunk_prep_spec_to_dict`."""
+    return asdict(spec)
 
 
 def lower_kda_chunk_prep(
