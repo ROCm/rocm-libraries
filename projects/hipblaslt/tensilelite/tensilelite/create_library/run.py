@@ -1303,10 +1303,8 @@ def writeSolutionsAndKernelsTCL(
     objectTmpPath = ensurePath(
         buildTmpPath / "code_object_tmp"
     )  # Temp path for HSA code object files (.hsaco)
-    # The source kernels compile against these, so they belong beside the
-    # Kernels.cpp written below rather than in the output root a concurrent run
-    # also writes. HelperKernelCache keys on their contents read from this same
-    # directory, so the three have to travel together.
+    # Keep these headers beside Kernels.cpp in this group's scratch directory.
+    # The source compiler and HelperKernelCache read them from the same directory.
     copyStaticFiles(buildTmpPath)
     # OutputLoopIR: ir/ dir ADJACENT to the assembly/ dir (both under build_tmp).
     # Named here, created by the first writer, so no LoopModel kernel leaves no dir.
@@ -2169,10 +2167,9 @@ def main(argv: Optional[List[str]] = None) -> Optional[int]:
     print(f"Time to write master solution libraries (s): {(stop_msl-start_msl):3.2f}")
 
     if not arguments["KeepBuildTmp"]:
-        # Left over from an older layout. With an OutputPath ending in "library"
-        # it resolves onto the shared parent of this run's scratch, where a
-        # concurrent group build may still be assembling into its own
-        # subdirectory, so it is skipped rather than emptied.
+        # With an OutputPath ending in "library", the legacy path is the shared
+        # scratch parent. Let removeScratch handle it so other groups' files
+        # are preserved.
         legacyBuildTmp = Path(arguments["OutputPath"]).parent / "library" / "build_tmp"
         if (
             legacyBuildTmp.is_dir()
