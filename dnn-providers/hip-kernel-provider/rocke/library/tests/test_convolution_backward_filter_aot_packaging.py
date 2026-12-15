@@ -664,3 +664,39 @@ def test_the_dispatcher_refuses_what_the_wgrad_abi_cannot_address(problem):
     req = _request_for(problem, True)
     assert gc._request_errors(req), req
     assert not gc.dispatch_conv_grouped_all(req)
+
+
+@pytest.mark.parametrize(
+    ("problem", "merged"),
+    ((_PROBLEMS[3], False), (_PROBLEMS[2], True)),
+    ids=("grouped", "group_merged"),
+)
+def test_the_probe_builds_the_ir_a_served_problem_builds(problem, merged):
+    """build_gfx950_conv_wgrad_aot packages an implicit instance on
+    _implicit_gemm_probe's stand-in problem (rocKE's _probe_problem), on the
+    claim that the binary is shape-generic: a grouped and a group-merged
+    instance lower to the same LLVM IR on the probe as on a real problem they
+    serve, so a change to the probe that alters the packaged code fails here."""
+    from rocke.core.lower_llvm import lower_kernel_to_llvm
+
+    from builders.common.convolution_backward_filter import _implicit_gemm_probe
+    from kernels.common.conv_implicit_gemm_wgrad import build_implicit_gemm_conv_wgrad
+
+    spec = next(
+        s
+        for s in gfx950_conv_wgrad_aot_runtime_candidates(problem, _catalog())
+        if not s.is_direct
+        and (s.group_merge > 1 if merged else s.grouped == 1 and s.group_merge == 1)
+    )
+
+    def ir(conv_problem):
+        import dataclasses
+
+        kernel = build_implicit_gemm_conv_wgrad(
+            spec.to_instance_spec(conv_problem), arch="gfx950"
+        )
+        # The name spells the problem; the code under it must not.
+        kernel = dataclasses.replace(kernel, name=spec.kernel_symbol_prefix())
+        return lower_kernel_to_llvm(kernel, arch="gfx950")
+
+    assert ir(_implicit_gemm_probe(spec)) == ir(problem.to_problem())
