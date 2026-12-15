@@ -41,8 +41,12 @@ GlobalParameters:
 BenchmarkProblems:
   ########################################
   # Skinny M: MT16xN (MIWaveTile[0]=1), dual-period DU128 PGR2.  Tile M across
-  # workgroups and sweep K to deep values (the last N/M-tile + deep K is the
-  # illegal-access regression).
+  # workgroups and sweep K to deep values.  The largest sizes (the 16-wide
+  # dimension at 8192 with K = 8192) guard the bound of the scale buffer: the
+  # second workgroup of a shared swizzle group starts its scale reads one tile
+  # into the group, and a bound that does not account for that start lets the
+  # prefetch of the last tile read past the end of the scale buffer at deep K
+  # (an illegal memory access, not a wrong result).  The same holds for N below.
   ########################################
   -
     - # ProblemType
