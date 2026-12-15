@@ -112,7 +112,7 @@ from .Validators.MXScaleFormat import validateHostPreSwizzle128x4, validateMXSca
 from .Validators.Subtile import (subtileStackForTLU1, subtileTLU1StackReason,
                                  validateDualPeriodPartitionPrefetch,
                                  validateSubtileGRKPartition)
-from ..Common.Utilities import isMxf4SubtilePath, plsinFp8Operand, plsinStoreDataTypes, SWIZZLE_BLOCK_ROWS
+from ..Common.Utilities import isMxf4SubtilePath, isSubtileSwizzledTensor, plsinFp8Operand, plsinStoreDataTypes, SWIZZLE_BLOCK_ROWS
 
 
 def _oneSidedMX(state):
@@ -2294,6 +2294,11 @@ class Solution(collections.abc.Mapping):
     if isgfx1250 and state["UseSubtileImpl"] \
         and (state["ProblemType"]["SwizzleTensorA"] or state["ProblemType"]["SwizzleTensorB"]):
         reject(state, printRejectionReason, "SwizzleTensor with UseSubtileImpl is validated on gfx950 only")
+
+    if state["UseSubtileImpl"] \
+        and (state["ProblemType"]["SwizzleTensorA"] or state["ProblemType"]["SwizzleTensorB"]) \
+        and not isSubtileSwizzledTensor(state):
+        reject(state, printRejectionReason, "SwizzleTensor with UseSubtileImpl requires TN, MX fp8 on both operands or fp4 on both operands (the pre-shuffled layout)")
 
     if state["UseSubtileImpl"]:
       state["VectorWidthA"] = 1

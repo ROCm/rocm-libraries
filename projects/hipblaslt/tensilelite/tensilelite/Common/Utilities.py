@@ -314,34 +314,30 @@ def isSubtileSwizzledTensor(kernel) -> bool:
     blocks have their own swizzle (HasMXScaleSwizzle, graTileAssignmentScaleSwizzled)
     on a separate layout and a separate read, and nothing here applies to it.
 
-    Distinct from isMxf4SubtilePath because the pre-shuffled operand layout and
-    the K step are functions of the element size and the matrix instruction, not
-    of the data type, so MXF4 and MX fp8 share the read. The store and schedule
-    work is genuinely MXF4-and-bf16 specific and stays on isMxf4SubtilePath.
+    Independent of the output type: the pre-shuffled operand layout and the K
+    step are functions of the element size and the matrix instruction, so MXF4
+    and MX fp8 share the read for any D type. The store and schedule work is
+    genuinely MXF4-and-bf16 specific and stays on isMxf4SubtilePath.
 
-    Two arms, both TN subtile with a bf16 output. fp4 on both operands answers
-    exactly as isMxf4SubtilePath. fp8 (OCP E4M3 or E5M2, in any pairing) needs
-    block scales on both operands, because MX fp8 is the only fp8 subtile
-    configuration that ships. Mixed fp4 and fp8 is out of scope. fnuz fp8 is
-    gfx942-only and never reaches the subtile path.
+    TN subtile only, with one of two arms. fp4 on both operands. fp8 (OCP E4M3
+    or E5M2, in any pairing) with block scales on both operands, because MX fp8
+    is the only fp8 subtile configuration that ships. Mixed fp4 and fp8, plain
+    fp8, fnuz fp8 (gfx942-only) and non-TN layouts are out of scope.
 
     Tolerant of partially-built state like its neighbours, and "not in scope" is
     the answer for anything it cannot classify.
     """
-    if isMxf4SubtilePath(kernel):
-        return True
-
-    def _ocpFp8(dt):
-        return dt.isFloat8() or dt.isBFloat8()
-
     try:
         pt = kernel["ProblemType"]
         tn = bool(pt["TransposeA"]) and not bool(pt["TransposeB"])
-        if not (bool(kernel.get("UseSubtileImpl")) and tn
-                and pt["DestDataType"].isBFloat16()):
+        if not (bool(kernel.get("UseSubtileImpl")) and tn):
             return False
-        return _ocpFp8(pt["DataTypeA"]) and _ocpFp8(pt["DataTypeB"]) \
-            and bool(pt.get("MXBlockA")) and bool(pt.get("MXBlockB"))
+        dtA = pt["DataTypeA"]
+        dtB = pt["DataTypeB"]
+        if dtA.isFloat4() and dtB.isFloat4():
+            return True
+        ocpFp8 = (dtA.isFloat8() or dtA.isBFloat8()) and (dtB.isFloat8() or dtB.isBFloat8())
+        return ocpFp8 and bool(pt.get("MXBlockA")) and bool(pt.get("MXBlockB"))
     except (KeyError, TypeError, AttributeError):
         return False
 

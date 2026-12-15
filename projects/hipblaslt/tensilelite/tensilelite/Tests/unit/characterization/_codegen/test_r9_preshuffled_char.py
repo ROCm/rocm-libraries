@@ -593,8 +593,11 @@ def _gateNoProblemType():
         (_gateKernel("B8", "F8", mx=False), False),
         (_gateOneScale(), False),
         (_gateMissing("MXBlockA", True), False),
-        (_gateKernel("F8", dest="S"), False),
-        (_gateKernel("F8", dest="H"), False),
+        (_gateKernel("F8", dest="S"), True),
+        (_gateKernel("F8", dest="H"), True),
+        (_gateKernel("F4", dest="S"), True),
+        (_gateKernel("F4", dest="H"), True),
+        (_gateKernel("F8", mx=False, dest="S"), False),
         (_gateKernel("F4", "F8"), False),
         (_gateKernel("F8", "F4"), False),
         (_gateKernel("F8N"), False),
@@ -604,36 +607,37 @@ def _gateNoProblemType():
         (_gateKernel("F8", subtile=False), False),
         (_gateMissing("UseSubtileImpl", False), False),
         (_gateMissing("DataTypeB", True), False),
-        (_gateMissing("DestDataType", True), False),
+        (_gateMissing("DestDataType", True), True),
         (_gateMissing("TransposeA", True), False),
         (_gateNoProblemType(), False),
     ],
     ids=[
         "fp4", "fp4-no-scales", "e4m3", "e5m2", "e4m3-x-e5m2", "e5m2-x-e4m3",
         "fp8-no-scales", "mixed-fp8-no-scales", "fp8-one-scale", "fp8-scale-key-absent",
-        "fp8-f32-out", "fp8-f16-out", "fp4-x-fp8", "fp8-x-fp4", "fnuz-e4m3", "fnuz-e5m2",
-        "NN", "TT", "no-subtile", "no-subtile-key", "no-dtB", "no-dest", "no-transA",
+        "fp8-f32-out", "fp8-f16-out", "fp4-f32-out", "fp4-f16-out",
+        "fp8-no-scales-f32-out", "fp4-x-fp8", "fp8-x-fp4", "fnuz-e4m3", "fnuz-e5m2",
+        "NN", "TT", "no-subtile", "no-subtile-key", "no-dtB", "no-dest-still-in-scope", "no-transA",
         "no-problem-type",
     ],
 )
 def test_r9_swizzled_tensor_gate_truth_table(kernel, expected):
-    """The gate answers "subtile pre-swizzled A or B": fp4, or MX fp8, TN, bf16 out.
+    """The gate answers "subtile pre-swizzled A or B": fp4, or MX fp8, TN, any output.
 
     The read is a function of element size and instruction, so MX fp8 shares it
-    with fp4. Plain fp8, fnuz fp8, mixed fp4 and fp8, other outputs and other
-    layouts stay on the classic path.
+    with fp4 and the output type does not matter. Plain fp8, fnuz fp8, mixed fp4
+    and fp8 and other layouts stay on the classic path.
     """
     from tensilelite.Common.Utilities import isSubtileSwizzledTensor
 
     assert isSubtileSwizzledTensor(kernel) is expected
 
 
-def test_r9_swizzled_tensor_gate_matches_mxf4_path_on_fp4():
-    """No fp4 kernel's answer may move off ``isMxf4SubtilePath``, whatever is missing."""
+def test_r9_swizzled_tensor_gate_matches_mxf4_path_on_bf16_fp4():
+    """For bf16-out fp4 the gate answers as ``isMxf4SubtilePath``, whatever is missing."""
     from tensilelite.Common.Utilities import isMxf4SubtilePath, isSubtileSwizzledTensor
 
     kernels = [_streamk_kernel(swizzleA=True), _streamk_kernel(swizzleB=True), _kernel()]
-    for off in ("UseSubtileImpl", "TransposeA", "DataTypeA", "DestDataType"):
+    for off in ("UseSubtileImpl", "TransposeA", "DataTypeA"):
         kernel = _streamk_kernel(swizzleA=True)
         kernel["ProblemType"].pop(off, None)
         kernel.pop(off, None)
@@ -641,6 +645,16 @@ def test_r9_swizzled_tensor_gate_matches_mxf4_path_on_fp4():
 
     for kernel in kernels:
         assert isSubtileSwizzledTensor(kernel) == isMxf4SubtilePath(kernel)
+
+
+@pytest.mark.parametrize("dest", ["S", "H"])
+def test_r9_swizzled_tensor_gate_is_wider_than_mxf4_path_off_bf16(dest):
+    """A non-bf16 fp4 output keeps the swizzled read but leaves the MXF4 store scope."""
+    from tensilelite.Common.Utilities import isMxf4SubtilePath, isSubtileSwizzledTensor
+
+    kernel = _gateKernel("F4", dest=dest)
+    assert isSubtileSwizzledTensor(kernel)
+    assert not isMxf4SubtilePath(kernel)
 
 
 def test_r9_stream_k_start_offset_scales_for_mx_fp8():
