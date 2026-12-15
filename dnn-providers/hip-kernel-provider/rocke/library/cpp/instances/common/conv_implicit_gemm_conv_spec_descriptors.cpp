@@ -323,6 +323,7 @@ rocke_implicit_gemm_conv_spec_t rocke_implicit_gemm_conv_spec_default(void)
     s.cshuffle_no_alias = false; /* default: alias cshuffle C onto A/B */
 
     s.num_load_waves = 2; /* wavelet pipeline: default 2 load waves */
+    s.tdm_gather = false; /* wavelet pipeline: A loaded by TDM gather */
     return s;
 }
 
@@ -390,7 +391,8 @@ rocke_status_t rocke_implicit_gemm_conv_spec_kernel_name(const rocke_implicit_ge
      *            f"gm{group_merge}": group_merge > 1,
      *            "splitk": split_k > 1,
      *            f"skc{split_k_cluster}": split_k_cluster > 0,
-     *            "tf32": self.data.is_tf32}) */
+     *            "tf32": self.data.is_tf32,
+     *            "tdm": self.tdm_gather}) */
     char short_buf[128];
     char t_buf[48];
     char w_buf[32];
@@ -400,8 +402,8 @@ rocke_status_t rocke_implicit_gemm_conv_spec_kernel_name(const rocke_implicit_ge
     char gm_buf[24];
     char skc_buf[24];
     const char* parts[6];
-    const char* flag_names[7];
-    int flag_on[7];
+    const char* flag_names[8];
+    int flag_on[8];
     rocke_status_t st;
 
     if(s == NULL || out == NULL)
@@ -461,8 +463,12 @@ rocke_status_t rocke_implicit_gemm_conv_spec_kernel_name(const rocke_implicit_ge
      * so every existing name is unchanged. */
     flag_names[6] = "tf32";
     flag_on[6] = rocke_conv_data_is_tf32(s->mma_dtype) ? 1 : 0;
+    /* A loaded by TDM gather is a different load branch. Last, and only when
+     * set, so every existing name is unchanged. */
+    flag_names[7] = "tdm";
+    flag_on[7] = s->tdm_gather ? 1 : 0;
 
-    return rocke_kernel_name_join(s->name, parts, 6, flag_names, flag_on, 7, out, out_cap, NULL);
+    return rocke_kernel_name_join(s->name, parts, 6, flag_names, flag_on, 8, out, out_cap, NULL);
 }
 
 /* ---- group merging (Gm) -------------------------------------------------- *
@@ -1335,6 +1341,80 @@ bool rocke_implicit_gemm_conv_is_valid_spec(const rocke_implicit_gemm_conv_spec_
                             c_lds,
                             target->lds_capacity_bytes,
                             arch);
+        }
+    }
+
+    /* TDM gather of the A tile (Python _tdm_gather_reason). */
+    if(s->tdm_gather)
+    {
+        rocke_conv_lds_layout_t gather_layout;
+        rocke_conv_tdm_gather_t gather;
+        char gather_why[256];
+        int pad_interval, pad_amount;
+
+        if(strcmp(s->pipeline, "wavelet") != 0)
+        {
+            ROCKE_SPEC_FAIL(reason,
+                            reason_cap,
+                            "tdm_gather requires pipeline='wavelet' (the load waves issue the "
+                            "gathers)");
+        }
+        if(!target->memory.has_tdm)
+        {
+            ROCKE_SPEC_FAIL(
+                reason, reason_cap, "tdm_gather needs the tensor data mover; %s has none", arch);
+        }
+        if(!s->dtype_a || (strcmp(s->dtype_a, "fp16") != 0 && strcmp(s->dtype_a, "bf16") != 0))
+        {
+            ROCKE_SPEC_FAIL(reason,
+                            reason_cap,
+                            "tdm_gather supports 16-bit A elements (got dtype_a=%s)",
+                            s->dtype_a ? s->dtype_a : "");
+        }
+        if(s->group_merge > 1)
+        {
+            ROCKE_SPEC_FAIL(reason, reason_cap, "tdm_gather is not supported with group_merge > 1");
+        }
+        if(rocke_conv_problem_cpg(&s->problem) % s->tile_k != 0)
+        {
+            ROCKE_SPEC_FAIL(reason,
+                            reason_cap,
+                            "tdm_gather needs channels per group %d divisible by tile_k %d",
+                            rocke_conv_problem_cpg(&s->problem),
+                            s->tile_k);
+        }
+        if(s->tile_m % (ROCKE_TDM_GATHER_ROWS * s->num_load_waves) != 0)
+        {
+            ROCKE_SPEC_FAIL(reason,
+                            reason_cap,
+                            "tdm_gather needs tile_m %d divisible by %d rows * num_load_waves %d",
+                            s->tile_m,
+                            ROCKE_TDM_GATHER_ROWS,
+                            s->num_load_waves);
+        }
+        if(!rocke_implicit_gemm_conv_spec_effective_lds_layout(
+               s, &gather_layout, gather_why, sizeof(gather_why)))
+        {
+            ROCKE_SPEC_FAIL(reason, reason_cap, "%s", gather_why);
+        }
+        if(gather_layout.swizzle != NULL || gather_layout.requires_packed_async)
+        {
+            ROCKE_SPEC_FAIL(
+                reason, reason_cap, "tdm_gather needs the padded (unswizzled) LDS layout");
+        }
+        gather.tile_rows = s->tile_m;
+        gather.tile_cols = s->tile_k;
+        gather.num_waves = s->num_load_waves;
+        gather.wave_size = s->wave_size;
+        gather.elem_bytes = 2;
+        gather.row_pitch_elems = gather_layout.row_stride;
+        if(!rocke_conv_tdm_gather_pad_fields(
+               &gather, &pad_interval, &pad_amount, gather_why, sizeof(gather_why)))
+        {
+            ROCKE_SPEC_FAIL(reason,
+                            reason_cap,
+                            "tdm_gather cannot encode the A tile's LDS row pad: %s",
+                            gather_why);
         }
     }
 

@@ -17,8 +17,11 @@
  * Phase functions (emit_load_phase / emit_mfma_phase) are peers reached through
  * the internal header; this TU touches only ctx + the builder it carries.
  */
+#include <string.h> /* memset */
+
 #include "rocke/helper_rocke.helpers.pipeline.h"
 #include "rocke/instance_conv_implicit_gemm_internal.h"
+#include "rocke/instance_conv_tdm_gather_internal.h"
 #include "rocke/ir_internal.h" /* rocke_i_set_err */
 
 /* ----- shared small helper: copy a working acc array into ctx->final_accs ----
@@ -417,18 +420,34 @@ void rocke_conv_emit_kloop_async(rocke_conv_build_ctx_t* ctx)
 static void wavelet_fetch(rocke_conv_build_ctx_t* ctx,
                           rocke_value_t* k_off,
                           rocke_ctl_staged_t* a_staged,
+                          rocke_conv_tdm_gather_staged_t* a_gather_staged,
                           rocke_ctl_staged_t* b_staged)
 {
     rocke_ir_builder_t* b = ctx->b;
     ctx->k_off_capture = k_off;
-    rocke_coalesced_tile_loader_load_global(b,
-                                            &ctx->a_wavelet_loader,
-                                            ctx->wavelet_load_tid,
-                                            rocke_conv_a_descriptor,
-                                            ctx,
-                                            ctx->a_rsrc,
-                                            NULL,
-                                            a_staged);
+    if(ctx->tdm_gather)
+    {
+        /* TDM gather of A: only the row indices are computed here (Python
+         * a_gather.prepare); the loads are issued by wavelet_issue_a. */
+        rocke_conv_tdm_gather_prepare(b,
+                                      &ctx->a_tdm_gather,
+                                      ctx->wavelet_load_tid,
+                                      rocke_conv_a_descriptor,
+                                      ctx,
+                                      ctx->A_bytes,
+                                      a_gather_staged);
+    }
+    else
+    {
+        rocke_coalesced_tile_loader_load_global(b,
+                                                &ctx->a_wavelet_loader,
+                                                ctx->wavelet_load_tid,
+                                                rocke_conv_a_descriptor,
+                                                ctx,
+                                                ctx->a_rsrc,
+                                                NULL,
+                                                a_staged);
+    }
     /* The merged B descriptor under group_merge, as the sync path: Python
      * swaps the closure once, so every consumer, the wavelet fetch included,
      * loads through it. */
@@ -443,6 +462,24 @@ static void wavelet_fetch(rocke_conv_build_ctx_t* ctx,
         b_staged);
 }
 
+/* wavelet_issue_a: with the TDM gather, issue the A tile's gather loads
+ * (Python _issue_a); a no-op otherwise. */
+static void wavelet_issue_a(rocke_conv_build_ctx_t* ctx,
+                            const rocke_conv_tdm_gather_staged_t* a_gather_staged,
+                            rocke_value_t* A_smem)
+{
+    if(ctx->tdm_gather)
+        rocke_conv_tdm_gather_issue(ctx->b, &ctx->a_tdm_gather, a_gather_staged, ctx->A, A_smem);
+}
+
+/* wavelet_wait_a: wait for the gather loads (Python _wait_a); a no-op without
+ * the TDM gather. */
+static void wavelet_wait_a(rocke_conv_build_ctx_t* ctx)
+{
+    if(ctx->tdm_gather)
+        rocke_b_s_wait_tensorcnt(ctx->b, 0);
+}
+
 /* wavelet_store: write staged VGPRs to LDS.
  * Mirrors Python wavelet_store = a_wavelet_loader.store_fetched(b, a_regs, A_smem). */
 static void wavelet_store(rocke_conv_build_ctx_t* ctx,
@@ -452,7 +489,9 @@ static void wavelet_store(rocke_conv_build_ctx_t* ctx,
                           rocke_value_t* B_smem)
 {
     rocke_ir_builder_t* b = ctx->b;
-    rocke_coalesced_tile_loader_store_lds(b, &ctx->a_wavelet_loader, A_smem, a_staged);
+    /* With the TDM gather the A tile never passes through registers. */
+    if(!ctx->tdm_gather)
+        rocke_coalesced_tile_loader_store_lds(b, &ctx->a_wavelet_loader, A_smem, a_staged);
     rocke_coalesced_tile_loader_store_lds(b, &ctx->b_wavelet_loader, B_smem, b_staged);
 }
 
@@ -477,6 +516,9 @@ void rocke_conv_emit_kloop_wavelet(rocke_conv_build_ctx_t* ctx)
 
     rocke_ctl_staged_t a_staged;
     rocke_ctl_staged_t b_staged;
+    rocke_conv_tdm_gather_staged_t a_gather_staged;
+
+    memset(&a_gather_staged, 0, sizeof(a_gather_staged));
 
     /* Python emits this prologue at the top of emit_wavelet_kloop_dynamic, so
      * it lands after the D descriptor. c_block_k is a fresh constant there,
@@ -560,10 +602,12 @@ void rocke_conv_emit_kloop_wavelet(rocke_conv_build_ctx_t* ctx)
             /* fetch tile k_lo -> regs, store -> LDS, barrier_0 */
             rocke_for_t for_l;
 
-            wavelet_fetch(ctx, k_lo, &a_staged, &b_staged);
+            wavelet_fetch(ctx, k_lo, &a_staged, &a_gather_staged, &b_staged);
+            wavelet_issue_a(ctx, &a_gather_staged, A_smem);
             rocke_b_s_waitcnt(b, 0, -1, -1); /* vmcnt=0 */
             wavelet_store(ctx, &a_staged, &b_staged, A_smem, B_smem);
             rocke_b_s_waitcnt(b, -1, 0, -1); /* lgkmcnt=0 */
+            wavelet_wait_a(ctx);
             rocke_b_sync(b); /* barrier_0 */
 
             /* Same trip count as the math branch -- that is what keeps the two
@@ -573,11 +617,17 @@ void rocke_conv_emit_kloop_wavelet(rocke_conv_build_ctx_t* ctx)
             for_l = rocke_b_scf_for(b, k_lo, k_hi, c_block_k, "k_load");
             rocke_b_region_enter(b, for_l.body);
             {
-                wavelet_fetch(ctx, rocke_b_add(b, for_l.iv, c_block_k), &a_staged, &b_staged);
+                wavelet_fetch(ctx,
+                              rocke_b_add(b, for_l.iv, c_block_k),
+                              &a_staged,
+                              &a_gather_staged,
+                              &b_staged);
                 rocke_b_sync(b); /* barrier_A */
+                wavelet_issue_a(ctx, &a_gather_staged, A_smem);
                 rocke_b_s_waitcnt(b, 0, -1, -1); /* vmcnt=0 */
                 wavelet_store(ctx, &a_staged, &b_staged, A_smem, B_smem);
                 rocke_b_s_waitcnt(b, -1, 0, -1); /* lgkmcnt=0 */
+                wavelet_wait_a(ctx);
                 rocke_b_sync(b); /* barrier_B */
             }
             rocke_b_region_leave(b);

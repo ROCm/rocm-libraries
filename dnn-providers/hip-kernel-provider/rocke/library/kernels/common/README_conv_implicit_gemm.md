@@ -206,6 +206,42 @@ LOAD branch:   fetch[0] → store[0] → barrier_0
 
 This uses LLVM `br i1` branching rather than `s_and_saveexec_b64` exec-mask manipulation, so both branches are lowered to ordinary conditional jumps and the separate issue queues remain active for both roles.
 
+#### TDM gather of the A tile (`tdm_gather=True`)
+
+The register-staged fetch / store split above is the default. With
+`tdm_gather` the load waves fill the im2col A tile with `tensor_load_to_lds` in
+**gather mode** instead (`TdmGatherLoader` in `_conv_implicit_gemm_common.py`; the
+descriptor is `IRBuilder.tdm_descriptor_gather`):
+
+- Each load wave owns `tile_m / num_load_waves` rows and issues one gather per 8
+  of them. A row is `tile_k` contiguous elements that start at the element offset
+  the A descriptor gives for `(row, k)`; a row that is not valid (convolution
+  padding, M padding, past the K extent) gets the out-of-bounds index
+  `0xFFFFFFFF` and is zero-filled by the hardware, so the buffer resource's
+  clamping is no longer relied on for A.
+- `prepare` computes the row indices (VALU, alongside the B fetch, before
+  `barrier_A`); `issue` moves them into the descriptors with `readlane` and issues
+  the loads right after `barrier_A`; `s_wait_tensorcnt(0)` replaces the LDS-store
+  wait before `barrier_B`. B stays register-staged. The barrier count of both
+  branches is unchanged.
+- The rows land in LDS as `[tile_m][tile_k + pad]`, the layout of the
+  register-staged store: the 16-byte row pad is the TDM LDS padding.
+- The instruction reads all `tile_k` elements of a row without clipping, so a K
+  tile must stay inside one filter tap: **channels per group % `tile_k` == 0**
+  (checked by `is_valid_spec` against `spec.problem` and by
+  `is_valid_spec_for_problem` against the launched problem; a kernel cache that
+  reuses a binary across problems must re-check it).
+- Also required: gfx1250 (`has_tdm`, llvm23 or newer), `pipeline="wavelet"`, 16-bit
+  A elements, `tile_m % (8 * num_load_waves) == 0`, the padded unswizzled LDS
+  layout, a pad the TDM can encode (`tile_k * 2` bytes a power-of-two number of
+  dwords), and `group_merge == 1`. A tensor must have fewer than `2^30` elements
+  (the row index and `A_bytes` are 32-bit).
+- Default off; off, the kernel is byte-identical to the register-staged one. The
+  name gains a `_tdm` suffix when on.
+- Numerics have not been run: the Python and C++ engines are byte-identical and
+  the IR lowers to ISA with `tensor_load_to_lds`, but no gfx1250 device has run it.
+  The dispatcher and the AOT grid do not select it yet.
+
 #### LDS allocation
 
 The wavelet pipeline uses a **single-buffer** LDS tile (no ping-pong):

@@ -170,6 +170,9 @@ rocke_implicit_gemm_conv_spec_t conv_igemm_build_spec(const py::dict& d,
     /* The wavelet load-wave count sizes the launch block and the load-wave
      * loaders; dropped, a non-default count builds a different kernel. */
     s.num_load_waves = dict_int(d, "num_load_waves", s.num_load_waves);
+    /* TDM gather of the wavelet A tile: a different load branch; dropped, the
+     * engine would build the register-staged kernel. */
+    s.tdm_gather = dict_bool(d, "tdm_gather", s.tdm_gather);
     /* The fused accumulator epilogue: dropped, the engine would build the
      * identity epilogue (and admit split-K specs Python rejects). */
     if(d.contains("acc_epilogue") && py::isinstance<py::dict>(d["acc_epilogue"]))

@@ -37,11 +37,14 @@ from rocke.core.ir import (
     F16,
     F32,
     I32,
+    I64,
     TF32,
+    TDM_GATHER_ROWS,
     IRBuilder,
     Type,
     Value,
     VectorType,
+    encode_tdm_padding,
 )
 from rocke.helpers.io import smem_load_fragment
 from rocke.helpers.magic_division import do_magic_division_dynamic
@@ -1100,6 +1103,120 @@ def _build_wavelet_loaders(
     return a_wavelet_loader, b_wavelet_loader
 
 
+@dataclass(frozen=True)
+class TdmGatherLoader:
+    """Load the im2col A tile of the wavelet pipeline with gfx1250 TDM gather.
+
+    The register-staged loaders read every lane's chunk of A through a buffer
+    resource. Here each load wave owns ``tile_rows / num_waves`` rows of the
+    tile and fills them with ``tensor_load_to_lds`` in gather mode, 8 rows per
+    instruction: a row is ``tile_cols`` contiguous elements that start at the
+    element offset the A descriptor gives for ``(row, k0)``, and a row whose
+    descriptor is invalid (convolution padding, M padding, past the K extent)
+    gets the out-of-bounds index, which the hardware zero-fills. The K tile
+    must stay inside one filter tap (``channels % tile_cols == 0``): the
+    instruction reads all ``tile_cols`` elements of a row without clipping.
+
+    :meth:`prepare` computes the row indices (VALU, off the critical path),
+    :meth:`issue` moves them into the descriptors and issues the loads. The
+    rows land in LDS as ``[tile_rows][row_pitch_elems]``, the padded layout of
+    the register-staged store.
+    """
+
+    tile_rows: int
+    tile_cols: int
+    num_waves: int
+    wave_size: int
+    elem_bytes: int
+    row_pitch_elems: int
+
+    @property
+    def rows_per_wave(self) -> int:
+        return self.tile_rows // self.num_waves
+
+    @property
+    def num_insts(self) -> int:
+        return self.rows_per_wave // TDM_GATHER_ROWS
+
+    @property
+    def num_slots(self) -> int:
+        return -(-self.rows_per_wave // self.wave_size)
+
+    def pad_fields(self) -> Tuple[Optional[int], int]:
+        """The TDM ``(pad_interval, pad_amount)`` of the LDS row pad."""
+        pad_elems = self.row_pitch_elems - self.tile_cols
+        if pad_elems == 0:
+            return None, 0
+        return encode_tdm_padding(
+            self.tile_cols * self.elem_bytes, pad_elems * self.elem_bytes
+        )
+
+    def prepare(
+        self,
+        b: IRBuilder,
+        *,
+        tid: Value,
+        descriptor: Callable,
+        num_bytes: Value,
+    ) -> Tuple[Value, List[Value]]:
+        """Row indices of the tile at the descriptor's current K offset.
+
+        ``tid`` is the thread index within the load waves. Returns
+        ``(wave, indices)``: the scalar load-wave index and, per slot of
+        ``wave_size`` rows, each lane's element offset of its row (or the
+        out-of-bounds index ``0xFFFFFFFF``).
+        """
+        c_elem_bytes = b.const_i32(self.elem_bytes)
+        c_oob = b.const_i32(-1)
+        wave_shift = self.wave_size.bit_length() - 1
+        wave = b.readfirstlane(b.lshr(tid, b.const_i32(wave_shift)))
+        lane = b.land(tid, b.const_i32(self.wave_size - 1))
+        row0 = b.add(b.mul(wave, b.const_i32(self.rows_per_wave)), lane)
+        c0 = b.const_i32(0)
+        indices = []
+        for slot in range(self.num_slots):
+            row = row0 if slot == 0 else b.add(row0, b.const_i32(slot * self.wave_size))
+            off_elems, valid = descriptor(b, row, c0)
+            in_bounds = b.cmp_ult(b.mul(off_elems, c_elem_bytes), num_bytes)
+            ok = in_bounds if valid is None else b.land(valid, in_bounds)
+            indices.append(b.select(ok, off_elems, c_oob))
+        return wave, indices
+
+    def issue(
+        self,
+        b: IRBuilder,
+        *,
+        staged: Tuple[Value, List[Value]],
+        ptr: Value,
+        smem_dst: Value,
+    ) -> None:
+        """Issue this wave's gather loads of the rows :meth:`prepare` indexed."""
+        wave, indices = staged
+        pad_interval, pad_amount = self.pad_fields()
+        pitch_bytes = self.row_pitch_elems * self.elem_bytes
+        gaddr = b.global_addr_of(ptr, b.const_i32(0))
+        lds_base = b.smem_addr_of(smem_dst)
+        wave_off = b.mul(wave, b.const_i32(self.rows_per_wave * pitch_bytes))
+        for q in range(self.num_insts):
+            slot, lane0 = divmod(q * TDM_GATHER_ROWS, self.wave_size)
+            rows = []
+            for t in range(TDM_GATHER_ROWS):
+                c_lane = b.const_i32(lane0 + t)
+                rows.append(b.readlane(indices[slot], c_lane))
+            byte_off = b.add(wave_off, b.const_i32(q * TDM_GATHER_ROWS * pitch_bytes))
+            lds = b.smem_ptr_add(lds_base, b.zext(byte_off, I64))
+            groups = b.tdm_descriptor_gather(
+                gaddr,
+                lds,
+                elem_bytes=self.elem_bytes,
+                row_indices=rows,
+                tile_dim0=self.tile_cols,
+                pad_interval=pad_interval,
+                pad_amount=pad_amount,
+            )
+            b.tensor_load_to_lds(*groups, cachepolicy=0)
+
+
 def emit_wavelet_kloop(
     b: IRBuilder,
     *,
@@ -1259,6 +1376,9 @@ def emit_wavelet_kloop_dynamic(
     emit_mfma_phase: Callable,
     emit_epilogue_fn: Callable,
     epi_barriers: int,
+    a_gather: Optional[TdmGatherLoader] = None,
+    a_ptr: Optional[Value] = None,
+    a_num_bytes: Optional[Value] = None,
 ) -> None:
     """Runtime-extent variant of :func:`emit_wavelet_kloop`.
 
@@ -1296,6 +1416,12 @@ def emit_wavelet_kloop_dynamic(
     loop; it must emit exactly ``epi_barriers`` barriers internally.
     ``k_lo`` / ``k_hi`` are i32 SSA values bounding this CTA's K slice
     (``k_lo`` is nonzero only on the split-K paths).
+
+    With ``a_gather`` the A tile is not staged through registers: the load
+    waves compute its row indices alongside the B fetch, issue the gather
+    loads right after ``barrier_A`` (LDS free), and wait for them with
+    ``s_wait_tensorcnt`` before ``barrier_B``. ``a_ptr`` / ``a_num_bytes`` are
+    A's global pointer and its size in bytes. The barrier count is unchanged.
     """
     c_block_k = b.const_i32(block_k)
     c_nmath = b.const_i32(n_math_warps)
@@ -1306,17 +1432,31 @@ def emit_wavelet_kloop_dynamic(
 
     def _fetch(k_off: Value):
         k_off_capture[0] = k_off
-        af = a_wavelet_loader.fetch(
-            b, tid=load_tid, descriptor=a_descriptor, rsrc=a_rsrc
-        )
+        if a_gather is not None:
+            af = a_gather.prepare(
+                b, tid=load_tid, descriptor=a_descriptor, num_bytes=a_num_bytes
+            )
+        else:
+            af = a_wavelet_loader.fetch(
+                b, tid=load_tid, descriptor=a_descriptor, rsrc=a_rsrc
+            )
         bf = b_wavelet_loader.fetch(
             b, tid=load_tid, descriptor=b_descriptor, rsrc=b_rsrc
         )
         return af, bf
 
+    def _issue_a(af) -> None:
+        if a_gather is not None:
+            a_gather.issue(b, staged=af, ptr=a_ptr, smem_dst=A_smem)
+
     def _store(af, bf):
-        a_wavelet_loader.store_fetched(b, smem_dst=A_smem, fetched=af)
+        if a_gather is None:
+            a_wavelet_loader.store_fetched(b, smem_dst=A_smem, fetched=af)
         b_wavelet_loader.store_fetched(b, smem_dst=B_smem, fetched=bf)
+
+    def _wait_a() -> None:
+        if a_gather is not None:
+            b.s_wait_tensorcnt(0)
 
     with b.scf_if_else(is_math) as (math_ctx, load_ctx):
         with math_ctx:
@@ -1334,18 +1474,22 @@ def emit_wavelet_kloop_dynamic(
 
         with load_ctx:
             af0, bf0 = _fetch(k_lo)
+            _issue_a(af0)
             b.s_waitcnt(vmcnt=0)
             _store(af0, bf0)
             b.s_waitcnt(lgkmcnt=0)
+            _wait_a()
             b.sync()  # barrier_0
 
             # No carried state on this side, so a plain scf.for suffices.
             with b.scf_for(k_lo, k_hi, c_block_k, iv_name="k_load") as k_load:
                 af_next, bf_next = _fetch(b.add(k_load, c_block_k))
                 b.sync()  # barrier_A
+                _issue_a(af_next)
                 b.s_waitcnt(vmcnt=0)
                 _store(af_next, bf_next)
                 b.s_waitcnt(lgkmcnt=0)
+                _wait_a()
                 b.sync()  # barrier_B
 
             for _ in range(epi_barriers):

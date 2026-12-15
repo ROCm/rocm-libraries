@@ -126,6 +126,8 @@ def conv_implicit_gemm_spec_to_dict(spec: Any) -> Dict[str, Any]:
         split_k_cluster=spec.split_k_cluster,
         # The wavelet load-wave count changes the launch block and the loaders.
         num_load_waves=spec.num_load_waves,
+        # The A tile loaded by TDM gather is a different load branch.
+        tdm_gather=spec.tdm_gather,
         # The fused accumulator epilogue changes the emitted epilogue (and
         # split-K admission); dropped, the engine would build the identity.
         acc_epilogue=_conv_acc_epilogue_to_dict(spec.acc_epilogue),

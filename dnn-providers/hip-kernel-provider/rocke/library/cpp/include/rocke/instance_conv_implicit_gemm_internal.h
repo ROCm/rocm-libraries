@@ -59,6 +59,7 @@
 #include "rocke/helper_rocke.helpers.schedule.h" /* rocke_schedule_policy_t */
 #include "rocke/helper_rocke.helpers.transforms.h" /* rocke_tensor_descriptor_t */
 #include "rocke/instance_conv_implicit_gemm.h"
+#include "rocke/instance_conv_tdm_gather_internal.h" /* TdmGatherLoader */
 #include "rocke/ir.h"
 
 #ifdef __cplusplus
@@ -538,6 +539,10 @@ typedef struct rocke_conv_build_ctx
     rocke_coalesced_tile_loader_t a_wavelet_loader; /* wavelet load-wave A loader     */
     rocke_coalesced_tile_loader_t b_wavelet_loader; /* wavelet load-wave B loader     */
     bool have_wavelet_loaders; /* true => *_wavelet_loader valid */
+    /* wavelet + spec.tdm_gather: the A tile is loaded by TDM gather, not staged
+     * through the a_wavelet_loader's registers. Zeroed by the ctx memset. */
+    bool tdm_gather;
+    rocke_conv_tdm_gather_t a_tdm_gather;
 
     /* ---- wavelet pipeline local state (populated when pipeline=="wavelet") ---- *
      * These mirror the variables the Python wavelet closure captures from the

@@ -143,6 +143,12 @@ typedef struct rocke_implicit_gemm_conv_spec
      * Only used (and required > 0) when pipeline == "wavelet". Default 2. */
     int num_load_waves; /* default 2 */
 
+    /* wavelet pipeline on gfx1250: load the im2col A tile with TDM gather
+     * (tensor_load_to_lds in gather mode) instead of staging it through
+     * registers. Needs channels per group % tile_k == 0 (checked per problem by
+     * the dispatcher), 16-bit A elements and a padded LDS layout. Default false. */
+    bool tdm_gather; /* default false */
+
     bool has_lds_k_pad; /* false => Python None */
     int lds_k_pad;
     /* Optional LdsLayout override (LdsLayout C port is a peer). NULL => Python

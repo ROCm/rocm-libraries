@@ -846,6 +846,18 @@ bool rocke_conv_build_ctx_init(rocke_conv_build_ctx_t* ctx,
         ctx->a_wavelet_loader.elem_dtype = ctx->ir_dtype_a;
         ctx->b_wavelet_loader.elem_dtype = ctx->ir_dtype_b;
         ctx->have_wavelet_loaders = true;
+        if(spec->tdm_gather)
+        {
+            /* A tile by TDM gather (Python a_tdm_gather); the LDS pitch is the
+             * padded row of the register-staged store. */
+            ctx->tdm_gather = true;
+            ctx->a_tdm_gather.tile_rows = ctx->block_m;
+            ctx->a_tdm_gather.tile_cols = ctx->block_k;
+            ctx->a_tdm_gather.num_waves = spec->num_load_waves;
+            ctx->a_tdm_gather.wave_size = spec->wave_size;
+            ctx->a_tdm_gather.elem_bytes = 2;
+            ctx->a_tdm_gather.row_pitch_elems = ctx->lds_layout.row_stride;
+        }
 
         /* Wavelet local state: load_tid, is_math, K_iters, epi_barriers. */
         ctx->wavelet_n_math_warps = spec->warp_m * spec->warp_n;

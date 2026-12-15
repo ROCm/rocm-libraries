@@ -610,6 +610,8 @@ def _spec_raw(idx: int):
         return _mfma_gate_spec(idx)
     if 82 <= idx <= 85:
         return _tf32_split_k_spec(idx)
+    if 86 <= idx <= 89:
+        return _tdm_gather_spec(idx)
     raise SystemExit(f"unknown config index {idx}")
 
 
@@ -927,6 +929,23 @@ def _tf32_split_k_spec(idx: int):
         )
     spec, arch = _tf32_spec({82: 54, 83: 56}[idx])
     return replace(spec, split_k=2), arch
+
+
+# TDM gather of the wavelet A tile (gfx1250). Keep in lockstep with
+# make_cfg_tdm_gather() in conv_implicit_gemm_emit.c.
+#   86: config 14 (wavelet/cshuffle, 2 load waves) with tdm_gather
+#   87: config 14 with tdm_gather on a 64-row tile and 4 load waves
+#   88: config 13 (wavelet/default epilogue) with tdm_gather
+#   89: config 14 with tdm_gather on the mem pipeline: rejected by both
+def _tdm_gather_spec(idx: int):
+    spec, arch = _spec({86: 14, 87: 14, 88: 13, 89: 14}[idx])
+    kw = {
+        86: dict(tdm_gather=True),
+        87: dict(tdm_gather=True, tile_m=64, num_load_waves=4),
+        88: dict(tdm_gather=True),
+        89: dict(tdm_gather=True, pipeline="mem"),
+    }[idx]
+    return replace(spec, **kw), arch
 
 
 def main() -> int:

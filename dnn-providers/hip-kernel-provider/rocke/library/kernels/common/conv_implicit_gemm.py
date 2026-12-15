@@ -61,6 +61,7 @@ from typing import Callable, List, Optional, Sequence, Tuple
 from rocke.core.ir import (
     F32,
     I32,
+    TDM_GATHER_ROWS,
     IRBuilder,
     KernelDef,
     PtrType,
@@ -103,6 +104,7 @@ from kernels.common._conv_implicit_gemm_common import (  # noqa: F401 — re-exp
     _mfma_issues_per_mma,
     _tf32_mfma_reason,
     _build_wavelet_loaders,
+    TdmGatherLoader,
     compute_wavelet_epi_barriers,
     emit_param_block,
     emit_direct_epilogue_wmma,
@@ -300,6 +302,13 @@ class ImplicitGemmConvSpec:
     # block_size + num_load_waves * wave_size. Ignored for all other pipelines.
     num_load_waves: int = 4
 
+    # pipeline="wavelet" on gfx1250: load the im2col A tile with TDM gather
+    # (tensor_load_to_lds in gather mode, 8 rows per instruction, an invalid row
+    # zero-filled by an out-of-bounds index) instead of staging it through
+    # registers. Needs channels-per-group % tile_k == 0 (checked per problem),
+    # 16-bit elements and a padded LDS layout. Off by default.
+    tdm_gather: bool = False
+
     # Number of conv groups a single workgroup computes ("Gm"; CK calls it
     # NumGroupsToMerge). 1 is grid-per-group, the historical behaviour.
     #
@@ -462,6 +471,9 @@ class ImplicitGemmConvSpec:
                 # tells it from an fp32 kernel with the same atom shape. Last,
                 # and only when set, so every existing name is unchanged.
                 "tf32": self.data.is_tf32,
+                # A loaded by TDM gather is a different load branch. Last, and
+                # only when set, so every existing name is unchanged.
+                "tdm": self.tdm_gather,
             },
         )
 
@@ -802,6 +814,49 @@ def resolve_fwd_split_k_spec(
     return dc_replace(spec, split_k=degree)
 
 
+def _tdm_gather_reason(spec: ImplicitGemmConvSpec, target, arch: str) -> Optional[str]:
+    """Why ``spec.tdm_gather`` cannot build on ``arch``, or ``None``."""
+    if spec.pipeline != "wavelet":
+        return (
+            "tdm_gather requires pipeline='wavelet' (the load waves issue the gathers)"
+        )
+    if not target.memory.has_tdm:
+        return f"tdm_gather needs the tensor data mover; {arch} has none"
+    if spec.data.dtype_a not in ("fp16", "bf16"):
+        return (
+            f"tdm_gather supports 16-bit A elements (got dtype_a={spec.data.dtype_a})"
+        )
+    if spec.group_merge > 1:
+        return "tdm_gather is not supported with group_merge > 1"
+    if spec.problem.cpg % spec.tile_k != 0:
+        # A gathered row is tile_k contiguous channels of one filter tap, read
+        # without clipping: a K tile may not straddle two taps.
+        return (
+            f"tdm_gather needs channels per group {spec.problem.cpg} divisible by "
+            f"tile_k {spec.tile_k}"
+        )
+    if spec.tile_m % (TDM_GATHER_ROWS * spec.num_load_waves) != 0:
+        return (
+            f"tdm_gather needs tile_m {spec.tile_m} divisible by "
+            f"{TDM_GATHER_ROWS} rows * num_load_waves {spec.num_load_waves}"
+        )
+    layout = spec.effective_lds_layout()
+    if layout.swizzle is not None or layout.requires_packed_async:
+        return "tdm_gather needs the padded (unswizzled) LDS layout"
+    try:
+        TdmGatherLoader(
+            tile_rows=spec.tile_m,
+            tile_cols=spec.tile_k,
+            num_waves=spec.num_load_waves,
+            wave_size=spec.wave_size,
+            elem_bytes=2,
+            row_pitch_elems=layout.row_stride,
+        ).pad_fields()
+    except ValueError as exc:
+        return f"tdm_gather cannot encode the A tile's LDS row pad: {exc}"
+    return None
+
+
 def is_valid_spec_for_problem(
     spec: ImplicitGemmConvSpec, problem: ConvProblem, arch: str = "gfx950"
 ) -> Tuple[bool, str]:
@@ -820,6 +875,14 @@ def is_valid_spec_for_problem(
         _why = fwd_split_k_cluster_problem_reason(problem)
         if _why is not None:
             return False, _why
+
+    if spec.tdm_gather and problem.cpg % spec.tile_k != 0:
+        # A gathered row is tile_k contiguous channels of one filter tap, read
+        # without clipping: a K tile may not straddle two taps.
+        return False, (
+            f"tdm_gather needs channels per group {problem.cpg} divisible by "
+            f"tile_k {spec.tile_k}"
+        )
 
     # caps gridDim.y (and .x/.z) at 65535. The M-tile axis maps
     # to gridDim.y so reject specs whose grid would silently truncate and
@@ -1032,6 +1095,10 @@ def is_valid_spec(spec: ImplicitGemmConvSpec, arch: str = "gfx950") -> Tuple[boo
                 f"exceeds compile-time limit {_WMMA_COST_LIMIT}; "
                 f"reduce tile_k, tile_m, or tile_n"
             )
+    if spec.tdm_gather:
+        _why = _tdm_gather_reason(spec, target, arch)
+        if _why is not None:
+            return False, _why
     # basic pipeline uses the split emit_global_read/emit_lds_write path which
     # is only available on the sync (non-async-DMA) CoalescedTileLoader path.
     # async_dma uses raw_ptr_buffer_load_lds which atomically loads directly
@@ -1877,6 +1944,18 @@ def _build_implicit_gemm_conv_impl(
         else:
             a_wavelet_loader = None
             b_wavelet_loader = None
+        a_tdm_gather = (
+            TdmGatherLoader(
+                tile_rows=block_m,
+                tile_cols=block_k,
+                num_waves=spec.num_load_waves,
+                wave_size=spec.wave_size,
+                elem_bytes=2,
+                row_pitch_elems=lds_layout.row_stride,
+            )
+            if spec.tdm_gather
+            else None
+        )
 
     # ---- A/B addressing, split into a K-invariant and a K-varying part ----
     # The descriptor DAG forms A's offset as n*s_n + hi*s_hi + wi*s_wi + c with
@@ -2487,6 +2566,9 @@ def _build_implicit_gemm_conv_impl(
             emit_mfma_phase=emit_mfma_phase,
             emit_epilogue_fn=_fwd_epilogue_with_acc_transform,
             epi_barriers=_epi_barriers,
+            a_gather=a_tdm_gather,
+            a_ptr=A,
+            a_num_bytes=A_bytes,
         )
         return b.kernel
 

@@ -801,6 +801,29 @@ static int make_cfg_tf32_split_k(int idx, rocke_implicit_gemm_conv_spec_t* spec,
     return 0;
 }
 
+/* TDM gather of the wavelet A tile (gfx1250). Keep in lockstep with
+ * _tdm_gather_spec() in conv_implicit_gemm_emit.py.
+ *   86: config 14 (wavelet/cshuffle, 2 load waves) with tdm_gather
+ *   87: config 14 with tdm_gather on a 64-row tile and 4 load waves
+ *   88: config 13 (wavelet/default epilogue) with tdm_gather
+ *   89: config 14 with tdm_gather on the mem pipeline: rejected by both */
+static int make_cfg_tdm_gather(int idx, rocke_implicit_gemm_conv_spec_t* spec, const char** arch)
+{
+    if(idx < 86 || idx > 89)
+        return -1;
+    if(make_cfg_raw((idx == 88) ? 13 : 14, spec, arch) != 0)
+        return -1;
+    spec->tdm_gather = true;
+    if(idx == 87)
+    {
+        spec->tile_m = 64;
+        spec->num_load_waves = 4;
+    }
+    if(idx == 89)
+        spec->pipeline = "mem";
+    return 0;
+}
+
 /* The default epilogue stores one element per lane, so the validator rejects
  * it with the vec_c the spec would auto-derive from kpg (8 here). Configs that
  * leave vector_size_c unset get vector_size_c=1 -- otherwise they do not build
@@ -831,6 +854,11 @@ static int make_cfg(int idx, rocke_implicit_gemm_conv_spec_t* spec, const char**
     else if(idx >= 82 && idx <= 85)
     {
         if(make_cfg_tf32_split_k(idx, spec, arch) != 0)
+            return -1;
+    }
+    else if(idx >= 86 && idx <= 89)
+    {
+        if(make_cfg_tdm_gather(idx, spec, arch) != 0)
             return -1;
     }
     else if(make_cfg_raw(idx, spec, arch) != 0)
