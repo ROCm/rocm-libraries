@@ -44,6 +44,7 @@ _PROVIDER = (
 )
 _FWD_DIRS = (
     _PROVIDER / "descriptors/rocKE/gfx950_conv_fwd_aot",
+    _PROVIDER / "descriptors/rocKE/gfx942_conv_fwd_aot",
     _PROVIDER / "test_descriptors/integration/rocKE/gfx950_conv_fwd_aot_seed",
 )
 _WGRAD_DIR = _PROVIDER / "descriptors/rocKE/gfx950_conv_wgrad_aot"

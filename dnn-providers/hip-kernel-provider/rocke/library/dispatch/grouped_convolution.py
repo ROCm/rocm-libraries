@@ -7,13 +7,12 @@ WHAT IS REGISTERED
 ------------------
 Exactly the instances in the per-arch, per-direction lists under
 ``grouped_convolution_instances/`` (``<arch>_<direction>.json``) -- currently
-forward, backward-data (dgrad) and backward-weight (wgrad) convolutions on
-gfx950, forward and backward-data convolutions on gfx1250, and backward-data
-convolutions on gfx942. gfx942 forward and wgrad off gfx950 have no list
-registered at all: this rewrite moved fwd/dgrad/wgrad onto the
-instance-list machinery but has not yet ported those onto it, so those
-arches are an explicit, declared gap rather than a silent regression -- a
-request for either is rejected with a reason, not routed to a default.
+forward and backward-data (dgrad) convolutions on gfx950, gfx942 and gfx1250,
+and backward-weight (wgrad) convolutions on gfx950. wgrad off gfx950 has no
+list registered at all: this rewrite moved fwd/dgrad/wgrad onto the
+instance-list machinery but has not yet ported it there, so those arches
+are an explicit, declared gap rather than a silent regression -- a request
+for it is rejected with a reason, not routed to a default.
 
 wgrad binds dY to A and X to B (the opposite of fwd's X/W), and D is dW -- see
 :mod:`kernels.common.conv_abi`. Its implicit-GEMM instances resolve their
@@ -234,6 +233,7 @@ _INSTANCE_LISTS: dict[tuple[str, str], str] = {
     ("gfx1250", "dgrad"): "gfx1250_dgrad.json",
     ("gfx1250", "fwd"): "gfx1250_fwd.json",
     ("gfx942", "dgrad"): "gfx942_dgrad.json",
+    ("gfx942", "fwd"): "gfx942_fwd.json",
 }
 
 # The LLVM flavor a request is admitted against unless it names its own: per
