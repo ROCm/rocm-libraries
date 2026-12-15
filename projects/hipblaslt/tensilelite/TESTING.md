@@ -77,8 +77,9 @@ too and checks the unit tree statically. No test may decide from which GPU or HI
 whether it runs: a `skipif`, an `xfail(run=False)`, an `if` that skips or returns early, or a `try`
 that imports `hip` and skips in its `except` is an error when it reads `hip`, `gpu_is`,
 `detect_gpu_target`, `GFX_TARGET`, `/dev/kfd` or a similar value, and so is `importorskip("hip")`.
-Names are followed through every assignment and function in the file. Each test has at most one
-well-formed `gpu` mark. A module that fails to import, or skips itself while importing (a
+Names are followed through the file's functions and the assignments a test can see: module and
+class level, inside `try`, and the test's own locals, which its parameters shadow. Each test has at
+most one well-formed `gpu` mark. A module that fails to import, or skips itself while importing (a
 module-level `importorskip`), fails the guard because its marks would go unchecked; skip inside a
 test instead. A test without a `gpu` mark may not call `run_on_gpu` or the HIP runtime, or branch
 on those values: on a pull request the CPU lanes run it without a GPU and TheRock's `standard` tier

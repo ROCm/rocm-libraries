@@ -16,9 +16,10 @@ the rules below fails there instead of quietly not running:
   ``xfail(..., run=False)``, an ``if`` either of whose branches skips or, in a test,
   returns, continues or breaks, or a ``try`` that imports ``hip`` and skips in its
   ``except``. Nor may a test call ``importorskip("hip")``. Names are followed through
-  every assignment in the file (module level, inside ``try``, local to a test) and
-  through the file's own functions, so ``on950 = gpu_is("gfx950")`` or
-  ``def _on_950(): return gpu_is("gfx950")`` followed by a skip is caught.
+  the assignments a test can see (module and class level, inside ``try``, and the
+  test's own locals, which its parameters shadow) and through the file's own functions,
+  so ``on950 = gpu_is("gfx950")`` or ``def _on_950(): return gpu_is("gfx950")``
+  followed by a skip is caught. Another function's locals do not count.
 - At most one ``gpu`` mark per test across module, class, function and param, with arch
   strings only, spelled like ``gfx950`` or ``gfx1250-strict``. ``-m "not gpu"`` deselects
   before ``conftest.py`` checks the marks at setup, so without this a bad mark only shows
