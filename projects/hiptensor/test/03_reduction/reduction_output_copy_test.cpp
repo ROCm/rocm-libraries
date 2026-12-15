@@ -251,7 +251,18 @@ namespace
     class ReductionOutputCopyTest : public ::testing::Test
     {
     };
+    // The _Float16 ABI for ppc64le is not yet finalized: amd-clang has added
+    // support for the type, but GCC has not, so the GCC-built libstdc++ runtime
+    // provides no RTTI (typeinfo) for _Float16. gtest names typed suites via
+    // typeid(T).name(), so including it here fails to link. Drop FP16 on ppc64le.
+    // Tracked by ROCm/TheRock#11015: re-enable once the ABI is finalized
+    // and libstdc++ ships the typeinfo. amd-clang has provisional support
+    // (ROCm/llvm-project#3810).
+#if defined(__powerpc64__) || defined(__PPC64__)
+    using ReductionDataTypes = ::testing::Types<hip_bfloat16, float, double>;
+#else
     using ReductionDataTypes = ::testing::Types<_Float16, hip_bfloat16, float, double>;
+#endif
 } // namespace
 
 TYPED_TEST_SUITE(ReductionOutputCopyTest, ReductionDataTypes);
