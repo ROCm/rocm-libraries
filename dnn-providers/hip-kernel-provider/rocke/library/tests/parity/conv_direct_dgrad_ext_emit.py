@@ -41,8 +41,8 @@
 # stride 1 (the gfx1250 depthwise forward's kernel) and 72 (fwd at stride 2,
 # a wave64 mode) rejects.
 # Indices 73..88: the fp32-storage configs (see _F32_CFG_BASE).
-# Indices 89..112: the later windowed knobs (see _WIN_EXT_CFG_BASE); 105..112
-# both reject.
+# Indices 89..120: the later windowed knobs (see _WIN_EXT_CFG_BASE); 105..112
+# and 119..120 both reject; 113..118 the LDS-DMA copies (dma, wdma).
 from _emit_common import run_emit
 from kernels.common.conv_direct_grouped import (
     DirectConv4cSpec,
@@ -688,7 +688,9 @@ def _f32_spec(idx: int):
 # dgrad over the zero-upsampled dY (depthwise, grouped, dense); then the specs
 # both engines reject: an odd block_h at stride 2, stride 2 with fwd, a cpg 2
 # dgrad, dense with cpg 16, xcd_tiles on gfx942, lds_swz without mfma,
-# lds_swz at wave32 and dense without mfma.
+# lds_swz at wave32 and dense without mfma. Then the dense lds_swz form with
+# the LDS-DMA copies (dma, wdma): the forward and the dgrad at cpg 32 / 64 and
+# dma alone; and two more rejects: dma without dense, wdma without dma.
 _WIN_EXT_CFG_BASE = _F32_CFG_BASE + len(_F32_GENERIC_CFGS) + len(_F32_FOURC_CFGS)
 _MF = dict(mfma=True)
 # (N, H, W, groups, cpg, stride, KH, KW, PAD, dtype, arch, knobs)
@@ -717,6 +719,14 @@ _WIN_EXT_CFGS = (
     (2, 9, 9, 64, 1, 1, 5, 5, 2, "fp16", "gfx950", dict(block_w=8, block_waves=4, block_h=7, lds_swz=True)),
     (2, 14, 14, 64, 1, 1, 7, 7, 3, "bf16", "gfx1250", dict(block_waves=8, w_fold=2, prefetch_rows=2, block_h=14, lds_swz=True, wave_size=32, **_MF)),
     (2, 9, 9, 64, 1, 1, 5, 5, 2, "fp16", "gfx950", dict(block_w=8, block_waves=4, block_h=7, dense=True)),
+    (2, 14, 14, 4, 32, 1, 3, 3, 1, "fp16", "gfx950", dict(fwd=True, dense=True, lds_swz=True, dma=True, wdma=True, block_waves=4, w_fold=1, prefetch_rows=2, block_h=14, **_MF)),
+    (2, 16, 16, 4, 32, 1, 3, 3, 1, "bf16", "gfx950", dict(fwd=True, dense=True, lds_swz=True, dma=True, wdma=True, block_waves=4, w_fold=1, prefetch_rows=2, block_h=16, **_MF)),
+    (2, 12, 12, 2, 64, 1, 3, 3, 1, "fp16", "gfx950", dict(fwd=True, dense=True, lds_swz=True, dma=True, wdma=True, block_waves=4, w_fold=1, prefetch_rows=2, block_h=8, **_MF)),
+    (2, 14, 14, 4, 32, 1, 3, 3, 1, "fp16", "gfx950", dict(dense=True, lds_swz=True, dma=True, wdma=True, block_waves=4, w_fold=1, prefetch_rows=2, block_h=14, **_MF)),
+    (2, 16, 16, 2, 64, 1, 3, 3, 1, "bf16", "gfx950", dict(dense=True, lds_swz=True, dma=True, wdma=True, block_waves=4, w_fold=1, prefetch_rows=2, block_h=16, **_MF)),
+    (2, 14, 14, 4, 32, 1, 3, 3, 1, "bf16", "gfx950", dict(dense=True, lds_swz=True, dma=True, block_waves=4, w_fold=1, prefetch_rows=2, block_h=14, **_MF)),
+    (2, 14, 14, 64, 1, 1, 3, 3, 1, "fp16", "gfx950", dict(fwd=True, lds_swz=True, dma=True, block_waves=4, w_fold=1, prefetch_rows=2, block_h=14, **_MF)),
+    (2, 14, 14, 4, 32, 1, 3, 3, 1, "fp16", "gfx950", dict(fwd=True, dense=True, lds_swz=True, wdma=True, block_waves=4, w_fold=1, prefetch_rows=2, block_h=14, **_MF)),
 )  # fmt: skip
 
 

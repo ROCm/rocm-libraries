@@ -56,6 +56,7 @@ from kernels.common.conv_abi import conv_direct_args_signature
 from kernels.common.conv_args import ConvArgs
 from kernels.common.conv_direct_grouped import DirectConvProblem
 from kernels.common.conv_direct_nongrouped import _OOB_BASE
+from kernels.common.conv_implicit_gemm_dgrad import fold_width
 from rocke.core.arch import ArchTarget
 from rocke.core.ir_serialize import serialize
 from rocke.core.lower_llvm import LLVM_FLAVORS
@@ -91,11 +92,11 @@ _SAMPLE_PER_K_LOOP = 3
 
 
 #: Knobs of the gfx950 WIP direct cells the packaged launch does not carry yet
-#: (spatial row tiles, the windowed kernel's dense / LDS-swizzle / XCD orders);
-#: the adapter refuses an identity that sets one.
+#: (spatial row tiles, the windowed kernel's dense / LDS-swizzle / XCD orders /
+#: LDS-DMA copies); the adapter refuses an identity that sets one.
 _UNPACKAGED_DIRECT_KNOBS = {
     "direct_depthwise_spatial": frozenset({"block_h"}),
-    "direct_depthwise_win": frozenset({"dense", "lds_swz", "xcd_tiles"}),
+    "direct_depthwise_win": frozenset({"dense", "lds_swz", "xcd_tiles", "dma", "wdma"}),
 }
 #: Implicit-GEMM fields of the gfx950 WIP forward K-loop and patch variants the
 #: packaged contract does not carry; the adapter refuses them off their default.
@@ -637,6 +638,10 @@ def test_profile_dispatch_resolves_the_problem_including_grouped_pointwise():
 #: past 65535 small M tiles, the second past every tile but the largest, so the grid
 #: bound decides which width combinations remain.
 _SELECTION_GRID = (
+    # Patch embeddings: the width folds into the channels, so the widest load width
+    # is the folded channel run's (16 x 3 = 48: 8, 4 x 3 = 12: 4), not 3's.
+    (2, 3, 128, 64, 64, 16, 16, 16, 16, 0, 0, 1, 1, 1),
+    (2, 3, 96, 32, 32, 4, 4, 4, 4, 0, 0, 1, 1, 1),
     (2, 64, 64, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 1),
     (2, 3, 32, 32, 32, 7, 7, 2, 2, 3, 3, 1, 1, 1),
     (2, 32, 5, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 1),
@@ -689,12 +694,13 @@ def _rockes_selection(
     """What rocKE's --run-from-cache benchmark does with ``problem`` by default from
     ``cache``: the compatible entries of the problem's dtype
     (KernelCache.compatible), and the identities of those it runs
-    (_widest_vector_sizes)."""
+    (_widest_vector_sizes). The implicit-GEMM instances run the width-folded
+    problem, so the policy reads the folded channel run."""
     from benchmarks.common.benchmark_implicit_gemm_conv import _widest_vector_sizes
 
     compatible = [
         entry
-        for entry in cache.compatible(problem.to_problem(), direction="fwd")
+        for entry in cache.compatible(fold_width(problem.to_problem()), direction="fwd")
         if entry[0].dtype_a == problem.dtype
     ]
     return compatible, [ident for ident, *_ in _widest_vector_sizes(compatible)]
@@ -941,7 +947,7 @@ _DIRECT_COUNTS = {
     # 3058 unsplit and 1816 split-C kernels.
     "direct_nongrouped": 4874,
     "direct_grouped_halo": 2850,
-    "direct_depthwise_win": 1720,
+    "direct_depthwise_win": 818,
 }
 #: Forward direct identities per algorithm the packaged launch refuses as an
 #: instance, fp16: the split-C fold (the second launch of each split-C
@@ -957,14 +963,14 @@ _REFUSED_DIRECT_COUNTS = {
     "direct_fwd_smallk_mfma": 44,
     "direct_fwd_pp_mfma": 4,
     "direct_fwd_flex_mfma": 12053,
-    "direct_depthwise_spatial": 72,
-    "direct_depthwise_win": 155,
+    "direct_depthwise_spatial": 12,
+    "direct_depthwise_win": 42,
 }
 #: Where bf16's grid differs from fp16's (None: no such identity).
-_BF16_DIRECT_COUNTS = {"direct_depthwise_win": 1719}
+_BF16_DIRECT_COUNTS: dict = {}
 _BF16_REFUSED_DIRECT_COUNTS = {
     "direct_fwd_flex_mfma": 12017,
-    "direct_depthwise_win": 142,
+    "direct_depthwise_win": 29,
 }
 
 
