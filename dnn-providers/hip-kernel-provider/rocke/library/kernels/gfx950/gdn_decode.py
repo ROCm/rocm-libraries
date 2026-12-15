@@ -175,6 +175,10 @@ GDN_DTYPES = get_args(DType)
 # stores.
 StateDType = Literal["f16", "bf16", "f32"]
 STATE_DTYPES = get_args(StateDType)
+# The C++ twin's spec holds C ints, so its bridge refuses an integer field
+# outside this range; the Python validator refuses it with the same text.
+_INT32_MIN = -(2**31)
+_INT32_MAX = 2**31 - 1
 
 
 def fuse_conv_heads_error(num_k_heads: int, num_v_heads: int) -> str | None:
@@ -971,7 +975,8 @@ class GdnDecodeSpec:
 
 
 def _field_type_error(spec: GdnDecodeSpec) -> Optional[str]:
-    """The first flag, integer or real field of the wrong type, or None.
+    """The first flag, integer or real field of the wrong type, or an integer
+    outside the C spec's 32-bit int range, or None.
 
     Every other rule branches on these fields' truth or arithmetic, so a
     wrong type would be coerced into a DIFFERENT valid spec
@@ -1009,6 +1014,10 @@ def _field_type_error(spec: GdnDecodeSpec) -> Optional[str]:
         _value = getattr(spec, _field)
         if isinstance(_value, bool) or not isinstance(_value, numbers.Integral):
             return f"{_field} must be an integer, got {_value!r}"
+        # The C++ engine's spec holds C ints; its bridge refuses anything wider
+        # with this text, so the Python engine must too (not a later range rule).
+        if not _INT32_MIN <= _value <= _INT32_MAX:
+            return f"{_field} out of 32-bit int range, got {_value!r}"
     if isinstance(spec.lower_bound, bool) or not isinstance(
         spec.lower_bound, numbers.Real
     ):

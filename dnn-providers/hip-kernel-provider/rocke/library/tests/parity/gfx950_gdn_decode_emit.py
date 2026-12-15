@@ -12,6 +12,7 @@
 #   358..397  invalid specs exercising every reachable refusal path in is_valid_spec
 #   398..400  valid KDA lower_bound spellings (-1.0 and two bounds that differ beyond
 #             six digits, whose names must stay distinct)
+#   401..402  ints beyond int32 (the C spec cannot carry them; see the .c twin)
 #
 # Keep indices stable: the native emitter (gfx950_gdn_decode_emit.c) mirrors
 # every index. Append only; a case is invalid iff its id starts with "invalid_".
@@ -3998,6 +3999,18 @@ _CASES = (
     (
         "extra_kda_lower_bound_exp_7th_digit",
         GdnDecodeSpec(gate_kind="kda", lower_bound=-1.0000001e-05),
+        _ARCH,
+    ),
+    # 401: invalid_waves_per_eu_int32_max_plus_1
+    (
+        "invalid_waves_per_eu_int32_max_plus_1",
+        GdnDecodeSpec(waves_per_eu=2**31),
+        _ARCH,
+    ),
+    # 402: invalid_waves_per_eu_int32_min_minus_1
+    (
+        "invalid_waves_per_eu_int32_min_minus_1",
+        GdnDecodeSpec(waves_per_eu=-(2**31) - 1),
         _ARCH,
     ),
 )

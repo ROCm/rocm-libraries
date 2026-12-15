@@ -10,6 +10,8 @@
  *   351..357  additional valid modes
  *   358..397  invalid specs exercising every reachable refusal path
  *   398..400  valid KDA lower_bound spellings (-1.0 and bounds differing beyond six digits)
+ *   401..402  ints beyond int32; the C int cannot carry them, so the emitter refuses them
+ *             with the bridge's text, as read_strict_int does
  */
 #include <math.h>
 #include <stdio.h>
@@ -26,12 +28,17 @@ typedef struct
 {
     const char* arch;
     rocke_gfx950_gdn_decode_spec_t spec;
+    /* A waves_per_eu the C spec's int cannot hold (see the 401/402 cases). */
+    bool has_wide_waves_per_eu;
+    long long wide_waves_per_eu;
 } gdn_case_t;
 
 static int make_case(long idx, gdn_case_t* c)
 {
     c->arch = "gfx950";
     c->spec = rocke_gfx950_gdn_decode_spec_default();
+    c->has_wide_waves_per_eu = false;
+    c->wide_waves_per_eu = 0;
     rocke_gfx950_gdn_decode_spec_t* s = &c->spec;
 
 #define CASE(i, ...) \
@@ -1825,6 +1832,12 @@ static int make_case(long idx, gdn_case_t* c)
         CASE(399, s->gate_kind = "kda"; s->lower_bound = -1.0000001;);
         /* 400: extra_kda_lower_bound_exp_7th_digit */
         CASE(400, s->gate_kind = "kda"; s->lower_bound = -1.0000001e-05;);
+        /* 401: invalid_waves_per_eu_int32_max_plus_1. The C spec's int cannot hold
+         * 2**31, so the case carries the wide value beside the spec and main()
+         * refuses it with the pybind bridge's text (the C ABI never sees it). */
+        CASE(401, c->has_wide_waves_per_eu = true; c->wide_waves_per_eu = 2147483648LL;);
+        /* 402: invalid_waves_per_eu_int32_min_minus_1 (wide, as 401) */
+        CASE(402, c->has_wide_waves_per_eu = true; c->wide_waves_per_eu = -2147483649LL;);
     default:
         return -1;
     }
@@ -1838,7 +1851,7 @@ int main(int argc, char** argv)
     rocke_parity_stdio_binary();
     if(argc < 2 || argc > 3)
     {
-        fprintf(stderr, "usage: %s <config_index 0..400> [ll|ir|verify]\n", argv[0]);
+        fprintf(stderr, "usage: %s <config_index 0..402> [ll|ir|verify]\n", argv[0]);
         return 2;
     }
     const char* mode = argc == 3 ? argv[2] : "ll";
@@ -1853,6 +1866,15 @@ int main(int argc, char** argv)
     if(end == argv[1] || *end || make_case(idx, &c) != 0)
     {
         fprintf(stderr, "unknown config index %s\n", argv[1]);
+        return 1;
+    }
+    if(c.has_wide_waves_per_eu)
+    {
+        fprintf(stderr,
+                "builder error: invalid gdn_decode spec for %s: waves_per_eu out of 32-bit int "
+                "range, got %lld\n",
+                c.arch,
+                c.wide_waves_per_eu);
         return 1;
     }
 

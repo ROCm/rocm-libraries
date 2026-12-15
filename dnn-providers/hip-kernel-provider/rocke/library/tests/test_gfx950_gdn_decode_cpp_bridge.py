@@ -196,6 +196,30 @@ def test_strict_int_rejection_parity(field_name, bad_int):
     assert str(cpp_exc.value) == str(py_exc.value)
 
 
+@pytest.mark.parametrize("backend", ["python", "cpp", "both"])
+@pytest.mark.parametrize("value", [2**31, -(2**31) - 1, 1 << 40])
+@pytest.mark.parametrize("field_name", _INT_FIELDS)
+def test_int_beyond_int32_refused_alike(field_name, value, backend):
+    """An int the C spec cannot hold gets the bridge's text from every engine."""
+    spec = dc.replace(GdnDecodeSpec(), **{field_name: value})
+    want = f"{field_name} out of 32-bit int range, got {value!r}"
+    assert is_valid_spec(spec) == (False, want)
+    with pytest.raises(ValueError) as exc:
+        lower_gdn_decode(spec, arch="gfx950", backend=backend)
+    assert str(exc.value) == f"invalid gdn_decode spec for gfx950: {want}"
+
+
+@pytest.mark.parametrize("value", [2**31 - 1, -(2**31)])
+@pytest.mark.parametrize("field_name", _INT_FIELDS)
+def test_int32_edges_are_not_range_refused(field_name, value):
+    """The int32 edges pass the range rule (a later rule may still refuse them)."""
+    spec = dc.replace(GdnDecodeSpec(), **{field_name: value})
+    assert "32-bit int range" not in is_valid_spec(spec)[1]
+    with pytest.raises(ValueError) as cpp_exc:
+        native.gfx950_gdn_decode_verify(gdn_decode_spec_to_dict(spec), "gfx950")
+    assert "32-bit int range" not in str(cpp_exc.value)
+
+
 class _HeadCount(enum.IntEnum):
     FOUR = 4
     EIGHT = 8
