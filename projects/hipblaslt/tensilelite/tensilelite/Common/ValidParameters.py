@@ -346,7 +346,7 @@ validParameters = { # we need to make sure this matches develop
     # 32-bit vgpr offset per load. Halves the address vgprs and advances the
     # address with scalar instead of vector adds, but each lane's byte offset
     # from the base (within one prefetch tile) must fit in 32 bits.
-    # Forced off when PrefetchGL2 == 0.
+    # Forced off when PrefetchGL2 == 0, and on for FusedA2A=A2AGemm with PrefetchGL2.
     "PrefetchGL2SAddr": [False, True],
     # MatrixInstruction Only
     # If set ClusterLocalRead, each iteration dedicated vgprBuffer for localRead
@@ -593,6 +593,7 @@ validParameters = { # we need to make sure this matches develop
     # FusedA2A=A2AGemm: K sub-rounds per peer shard, each with its own flag.
     "A2ASubRounds": [1, 2, 4],
     # FusedA2A=A2AGemm: cap on the peer groups of a batch; 0 = ceil(count / ceil(count / (W-1))).
+    # With ClusterDim[1] > 1, count is the batch's cluster rows.
     "A2APeerGroups": list(range(8)),
     # Load options:
     # (GRO = Global Read Offset)
@@ -1411,7 +1412,10 @@ validParameters = { # we need to make sure this matches develop
     "ClusterDim": validClusterDimensions,
     # Remap clusters onto the two AIDs (4 XCCs and one GL2 each) so that each GL2 reads
     # one operand once and only the other operand is duplicated across GL2s.
-    # -2: Read each cluster's XCC from MSG_RTN_GET_SE_AID_ID (requires strict round-robin dispatch)
+    # -2: Read each cluster's XCC from MSG_RTN_GET_SE_AID_ID (requires strict round-robin dispatch).
+    #     Persistent DataParallel spatial clusters remap every tile, reading the XCC once
+    #     per kernel; StreamK, ReuseAcrossPersistent and SpaceFillingAlgo kernels are not
+    #     remapped.
     # -1: Disabled
     "ClusterAIDMapping": list(range(-2, 0)),
     # Enable PLR 0.5 to save vgprs

@@ -102,6 +102,18 @@ namespace TensileLite
             return CeilDivide(problem.freeSizeB(0), rows);
         }
 
+        // A2AGemm staging-keep: the tail work-groups as whole rows of grid.x, a multiple of
+        // clusterDim.y of them, after the tile rows.
+        void addA2AGemmTailRows(dim3& grid, ContractionSolution::Problem const& problem, dim3 clusterDim)
+        {
+            if(problem.fusedA2A() != FusedA2A::A2AGemm || !problem.a2aStagingKeep() || grid.x == 0)
+                return;
+            const size_t rows = RoundUpToMultiple(
+                CeilDivide(a2aGemmTailWorkGroups(problem), static_cast<size_t>(grid.x)),
+                static_cast<size_t>(clusterDim.y));
+            grid.y = checkedAdd(grid.y, rows);
+        }
+
         size_t checkedMultiply(size_t a, size_t b)
         {
             if(b != 0 && a > std::numeric_limits<size_t>::max() / b)
@@ -2246,6 +2258,7 @@ namespace TensileLite
 
         grid.x = RoundUpToMultiple(grid.x, sizeMapping.clusterDim.x);
         grid.y = RoundUpToMultiple(grid.y, sizeMapping.clusterDim.y);
+        addA2AGemmTailRows(grid, problem, sizeMapping.clusterDim);
         return grid;
     }
 
@@ -2355,23 +2368,20 @@ namespace TensileLite
         }
 
         bool enableCluster = (sizeMapping.clusterDim.x > 1 || sizeMapping.clusterDim.y > 1);
+        if(problemType.fusedA2A == FusedA2A::A2AGemm && problem.a2aStagingKeep()
+           && (sizeMapping.isPersistent() || rv.numWorkGroups.z != 1
+               || (enableCluster ? gsu > 1 || problem.transposeC01()
+                                 : internalArgsSupport.version < 1)))
+            throw std::runtime_error("[fused-a2a] A2AGemm staging-keep requires a linear tile grid");
         if(!enableCluster)
         {
+            addA2AGemmTailRows(rv.numWorkGroups, problem, sizeMapping.clusterDim);
             if(internalArgsSupport.version >= 1)
             {
                 rv.numWorkGroups.x *= (rv.numWorkGroups.y * rv.numWorkGroups.z);
                 rv.numWorkGroups.y = 1;
                 rv.numWorkGroups.z = 1;
             }
-        }
-
-        if(problemType.fusedA2A == FusedA2A::A2AGemm && problem.a2aStagingKeep())
-        {
-            if(enableCluster || sizeMapping.isPersistent() || rv.numWorkGroups.y != 1
-               || rv.numWorkGroups.z != 1)
-                throw std::runtime_error(
-                    "[fused-a2a] A2AGemm staging-keep requires a linear tile grid");
-            rv.numWorkGroups.x = checkedAdd(rv.numWorkGroups.x, a2aGemmTailWorkGroups(problem));
         }
 
         rv.clusterDim = sizeMapping.clusterDim;
@@ -2387,6 +2397,7 @@ namespace TensileLite
         {
             rv.numWorkGroups.x = RoundUpToMultiple(rv.numWorkGroups.x, rv.clusterDim.x);
             rv.numWorkGroups.y = RoundUpToMultiple(rv.numWorkGroups.y, rv.clusterDim.y);
+            addA2AGemmTailRows(rv.numWorkGroups, problem, rv.clusterDim);
         }
 
         rv.numWorkItems.x = rv.workGroupSize.x * rv.numWorkGroups.x;
@@ -6313,7 +6324,8 @@ namespace TensileLite
                     .size  = {x, y, z},
                     .batch = batchSz,
                     // CU budget hint; 0 = use all CUs.
-                    .num_cus = static_cast<size_t>(problem.getParams().smCountTarget()),
+                    .num_cus            = static_cast<size_t>(problem.getParams().smCountTarget()),
+                    .contention_unknown = problem.getParams().cuContentionUnknown(),
                 };
                 origami::config_t origami_config = {
                     .mt = {static_cast<size_t>(sizeMapping.macroTile.x),
@@ -7580,12 +7592,19 @@ namespace TensileLite
             size_t cuCount = pAMDGPU->computeUnitCount;
 
             size_t grid = 0;
+            // A dynamic launch that keeps every tile whole: it uses no per-part
+            // flags or arrival counters, so the flag-region clamp below skips it.
+            // Only the dynamic grid policy sets it: fixed and CU-count grids keep
+            // the clamp.
+            bool dynamicWholeTiles = false;
             if(pAMDGPU->persistentFixedGrid == 0 && pAMDGPU->persistentDynamicGrid > 0
                && (self.sizeMapping.hasDynamicAssignment() || sk5DynamicSubMode()))
             {
-                // Use all CUs (up to StreamK::Dynamic::MaxOccupancy workgroups
-                // each), capped by the work items.
-                grid = dynamicDecomposition().grid;
+                // Fill every CU to the kernel's occupancy, capped by the work
+                // items and, when tiles are split, the flag region
+                // (StreamK::Dynamic::computeSplit).
+                grid              = dynamicDecomposition().grid;
+                dynamicWholeTiles = dynamicDecomposition().tiles == 0;
             }
             else
             {
@@ -7620,11 +7639,8 @@ namespace TensileLite
                     // hipExtModuleLaunchKernel takes uint32 work-item counts.
                     // Whole-tile scheduling still needs this launch bound even
                     // though it does not use StreamK's tree-fixup arithmetic.
-                    const size_t threadsPerWorkGroup = self.sizeMapping.workGroupSize.x
-                                                      * self.sizeMapping.workGroupSize.y
-                                                      * self.sizeMapping.workGroupSize.z;
                     const size_t maxGrid = std::numeric_limits<uint32_t>::max()
-                                           / std::max(threadsPerWorkGroup, size_t{1});
+                                           / std::max(self.threadsPerWorkGroup(), size_t{1});
                     if(grid > maxGrid)
                     {
                         const size_t occupancy = std::max(self.sizeMapping.CUOccupancy, 1);
@@ -7804,9 +7820,7 @@ namespace TensileLite
             {
                 const size_t itersPerTile = problem.getItersPerTile(self.sizeMapping);
                 // numWorkItems = grid * threadsPerWorkGroup
-                const size_t threadsPerWorkGroup = self.sizeMapping.workGroupSize.x
-                                                    * self.sizeMapping.workGroupSize.y
-                                                    * self.sizeMapping.workGroupSize.z;
+                const size_t threadsPerWorkGroup = self.threadsPerWorkGroup();
                 const size_t maxTiles = StreamK::treeFixupMaxTiles(threadsPerWorkGroup);
 
                 if(StreamK::exceedsTreeFixupBounds(tiles, itersPerTile, grid, threadsPerWorkGroup))
@@ -7835,6 +7849,8 @@ namespace TensileLite
             //     (see the Flags kernarg in singleCallArgs)
             //   - parallel reduction is passed Flags == nullptr, and the kernel
             //     branches on that to skip the flag protocol
+            //   - a dynamic launch that keeps every tile whole (SKTiles == 0)
+            //     publishes no partials, so it reads only the queue counters
             //   - tiles % grid == 0 spreads the tiles evenly over the
             //     workgroups, so no partial tiles exist to fix up. It is what
             //     excludes every data-parallel path: they all arrive at grid ==
@@ -7870,15 +7886,16 @@ namespace TensileLite
             const bool usesFlagRegion = self.sizeMapping.streamKAtomic == 0
                                         && !self.sizeMapping.isPersistentDataParallel()
                                         && reductionStrat != origami::reduction_t::parallel
-                                        && grid > 0 && (tiles % grid) != 0
+                                        && !dynamicWholeTiles && grid > 0 && (tiles % grid) != 0
                                         && !uniformOrderDataParallel();
 
             // SK4 and the SK4 sub-path of SK5 start their flags after the
             // per-XCD work-queue counters, so they index fewer entries than the
             // region holds. The rest index from 0 and keep all of them;
             // tightening every path would cost them grid they are entitled to.
-            // On these paths StreamK::Dynamic::computeSplit() keeps skTiles * skSplit
-            // within it; the grid bound is a backstop.
+            // On these paths StreamK::Dynamic::computeSplit() keeps skTiles * skSplit,
+            // and the grid of a launch that splits tiles, within it; the clamp is
+            // a backstop.
             size_t flagEntries = StreamKFlagElements;
             // The && short-circuits, so a launch that never reaches the flags
             // does not pay for resolving the SK5 sub-mode.
@@ -7925,6 +7942,12 @@ namespace TensileLite
         return getPersistentGridImpl(*this, problem, hardware, tiles, reductionStrat, nullptr);
     }
 
+    size_t ContractionSolution::threadsPerWorkGroup() const
+    {
+        return sizeMapping.workGroupSize.x * sizeMapping.workGroupSize.y
+               * sizeMapping.workGroupSize.z;
+    }
+
     size_t ContractionSolution::partialTileSize(size_t skGrid) const
     {
         // Partials tile per WG.
@@ -7949,7 +7972,7 @@ namespace TensileLite
         AMDGPU const* pAMDGPU     = dynamic_cast<AMDGPU const*>(&hardware);
         if(pAMDGPU != nullptr)
         {
-            in.maxGrid = StreamK::Dynamic::maxGrid(*pAMDGPU, sizeMapping.CUOccupancy);
+            in.residentGrid = StreamK::Dynamic::residentGrid(*pAMDGPU, sizeMapping.CUOccupancy);
             if(!handwritten)
             {
                 in.overrideTiles = pAMDGPU->skTiles;
@@ -8008,11 +8031,8 @@ namespace TensileLite
                 // of the split it keeps against the workspace.
                 const size_t grid = selectStaticGrid(
                     *this, problem, hardware, origami::reduction_t::tree, nullptr);
-                const size_t threadsPerWorkGroup = sizeMapping.workGroupSize.x
-                                                   * sizeMapping.workGroupSize.y
-                                                   * sizeMapping.workGroupSize.z;
                 in.staticGrid = StreamK::exceedsTreeFixupBounds(
-                                    tiles, in.itersPerTile, grid, threadsPerWorkGroup)
+                                    tiles, in.itersPerTile, grid, threadsPerWorkGroup())
                                     ? tiles
                                     : grid;
             }
