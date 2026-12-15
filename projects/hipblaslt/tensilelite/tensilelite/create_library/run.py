@@ -56,7 +56,6 @@ from ..Common import (
     HR,
     IsaVersion,
     ParallelMap2,
-    poolSizeBudget,
     releaseFreedMemory,
     shutdownWorkerPool,
     print1,
@@ -237,10 +236,8 @@ def _removeStaleMatchTables() -> None:
 def removeScratch(outputPath: Union[str, Path], buildTmpPath: Path) -> bool:
     """Remove this run's scratch, taking no more than this run owns.
 
-    A fan-out child shares the scratch parent with a sibling still writing into
-    it and may only take its own subdirectory; the parent is left for whichever
-    of the two finishes last. Every other run owns the tree and clears it whole,
-    which also reclaims scratch an earlier build left under a different name.
+    A group child may only remove its own subdirectory. Every other run owns
+    the tree and clears it whole, including scratch left by earlier builds.
 
     The parent is named from outputPath rather than from buildTmpPath, so the
     architecture list cannot move what gets removed.
@@ -1763,35 +1760,6 @@ def generateLogicDataAndSolutions(logicFiles, args, assembler: Assembler, isaInf
 ################################################################################
 # Tensile Create Library
 ################################################################################
-def _cpuCount() -> int:
-    """The pool budget CPUThreadCount gives one process: the groups build in place of it."""
-    return poolSizeBudget()
-
-
-def _jobsPerGroup(requested: int, groups: List[List[str]]) -> List[int]:
-    """This run's requested parallelism, shared out among the groups.
-
-    The groups build concurrently, so passing the count through unchanged would
-    spend it per group rather than across them.
-
-    Shared in proportion to each group's architecture count, not evenly: a second
-    group exists because one stepping collided, leaving it holding one
-    architecture and the other holding the rest. An even split would run the
-    large group at half speed and idle half the machine once the small one ends.
-
-    ``requested`` is the parsed ``CpuThreads``, not a re-scan of argv, which
-    would have to enumerate the spellings argparse accepts (``-j=8``, any
-    unambiguous abbreviation of ``--jobs``) to avoid silently dropping them.
-    """
-    # 0 disables threading and has to survive the split intact; -1 is the
-    # documented "use the whole budget" default.
-    if requested == 0:
-        return [0] * len(groups)
-    total = _cpuCount() if requested < 0 else min(_cpuCount(), requested)
-    archCount = sum(len(g) for g in groups) or 1
-    return [max(1, total * len(g) // archCount) for g in groups]
-
-
 def _argvForArchitectures(argv: List[str], specs: List[str], jobs: int) -> List[str]:
     """This invocation's arguments, retargeted at specs.
 
@@ -1840,16 +1808,15 @@ def _childEnvironment() -> Dict[str, str]:
 
 
 def _buildGroupsSeparately(groups: List[List[str]], requestedJobs: int, argv=None) -> None:
-    """Builds each group in its own process, concurrently.
+    """Builds one architecture group at a time in a separate process.
 
     A run names its target by the ISA it parses out of the gfx name, so a
-    stepping and the architecture it steps from cannot share one; see
-    archNamesByIsa. Separate processes rather than a loop here because a run
-    settles arch-dependent state process-wide -- the capability map is keyed by
-    ISA and patched in place, and StinkyTofu's cost table is named by a global.
+    stepping and the architecture it steps from cannot share one. A separate
+    process isolates the ISA-keyed capability map and the StinkyTofu cost table.
 
-    The output directory is shared: each run keeps its scratch to itself
-    (buildTmpDir) and their per-architecture outputs are named apart.
+    Each child can use the full job budget for as long as it needs it.
+    The output directory is shared. Each run keeps its own scratch directory
+    and names its outputs by architecture.
 
     ``argv`` is this run's own arguments, the ones main parsed. Not sys.argv:
     behind the ``tensilelite`` dispatcher that still starts with the command
@@ -1860,38 +1827,24 @@ def _buildGroupsSeparately(groups: List[List[str]], requestedJobs: int, argv=Non
         + ", ".join("[" + ";".join(g) + "]" for g in groups)
     )
     argv = sys.argv[1:] if argv is None else list(argv)
-    jobs = _jobsPerGroup(requestedJobs, groups)
+    # Preserve the previous interpretation of negative requests as automatic.
+    jobs = max(-1, requestedJobs)
     env = _childEnvironment()
-    # Spawned inside the try so that a failure to start the second one still
-    # reaches the cleanup below: the first is already running, and a spawn can
-    # fail for reasons that have nothing to do with the build (fork under
-    # memory pressure).
-    procs = []
-    try:
-        for group, groupJobs in zip(groups, jobs):
-            procs.append((
-                group,
-                subprocess.Popen(
-                    [sys.executable, "-m", "tensilelite.create_library"]
-                    + _argvForArchitectures(argv, group, groupJobs),
-                    env=env,
-                ),
-            ))
-        failed = [group for group, proc in procs if proc.wait() != 0]
-    finally:
-        # An interrupted parent would otherwise leave these writing into the
-        # output directory after whatever killed it has given up on the build.
-        for _, proc in procs:
+    for group in groups:
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "tensilelite.create_library"]
+            + _argvForArchitectures(argv, group, jobs),
+            env=env,
+        )
+        try:
+            returnCode = proc.wait()
+        finally:
+            # Stop the active child if waiting was interrupted.
             if proc.poll() is None:
                 proc.terminate()
-            # Reaped rather than just signalled, or the parent exits with the
-            # children still occupying process table entries.
-            proc.wait()
-    if failed:
-        printExit(
-            "Failed to build architectures: "
-            + ", ".join(";".join(g) for g in failed)
-        )
+                proc.wait()
+        if returnCode != 0:
+            printExit("Failed to build architectures: " + ";".join(group))
 
 
 @profile
