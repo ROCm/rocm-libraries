@@ -267,8 +267,10 @@ __host__ __device__ constexpr complex_t<T> operator-(const complex_t<T>& a)
 
 // Each component is a difference of two products. Computed with Kahan's algorithm so that
 // cancellation does not lose the result and every target rounds the same way. A result that is
-// not finite is computed again as C11 Annex G requires: finite factors give an infinity only when
-// the result is too large for T, and infinite factors give an infinity, not NaN + iNaN.
+// not finite is computed again. With finite factors, a part is infinite only when its own value is
+// too large for T; the example code of C11 Annex G can return an infinity there when only a
+// product inside overflows. With an infinite factor the result follows Annex G: an infinity times
+// a nonzero value is an infinity, not NaN + iNaN.
 // C11, final public draft N1570: https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf
 template <typename T>
 __host__ __device__ inline complex_t<T> operator*(const complex_t<T>& a, const complex_t<T>& b)
