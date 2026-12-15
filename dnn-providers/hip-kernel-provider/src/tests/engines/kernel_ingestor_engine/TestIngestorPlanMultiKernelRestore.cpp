@@ -65,7 +65,7 @@ constexpr const char* DEVICE_TARGET = "gfx90a";
 constexpr const char* FOREIGN_TARGET = "gfx942";
 constexpr int DEVICE_ORDINAL = 3;
 
-// Reports one device with a chosen arch.
+// Reports one device with a chosen arch and otherwise valid facts.
 class FakeDeviceResolver : public IDeviceResolver<Handle>
 {
 public:
@@ -73,6 +73,8 @@ public:
     {
         _properties.gcnArchName = DEVICE_ARCH;
         _properties.warpSize = 64;
+        _properties.multiProcessorCount = 104;
+        _properties.sharedMemPerBlock = 65536;
     }
 
     DeviceId deviceId(const Handle& /*handle*/) const override
@@ -80,8 +82,13 @@ public:
         return DEVICE_ORDINAL;
     }
 
-    const DeviceProperties& deviceProperties(DeviceId /*deviceId*/) const override
+    const DeviceProperties& deviceProperties(DeviceId deviceId) const override
     {
+        if(deviceId == hipdnn_plugin_sdk::ingestor::NO_DEVICE)
+        {
+            static const DeviceProperties s_noDevice{};
+            return s_noDevice;
+        }
         return _properties;
     }
 
