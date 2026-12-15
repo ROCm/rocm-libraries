@@ -1494,8 +1494,13 @@ std::vector<bool> aotCandidateFilter(const MatchContext& context,
         // keyed twice.
         // A merged instance records derived widths (0), so no width comparison applies
         // to it: like a direct one, it stays.
+        // A label-carried instance (instance_id = its rocKE label) stays a candidate and
+        // takes no part in the width selection, so the engine's own candidate set is
+        // exactly what it is without the label-carried catalog.
+        const auto* id = stringMetadata(*candidates[i], "instance_id");
+        const bool labelCarried = id != nullptr && id->rfind("fwd-implicit_gemm-", 0) == 0;
         if(const auto* gemm = std::get_if<conv::AotInstance>(&*prepared.instance);
-           gemm != nullptr && gemm->groupMerge == 1)
+           gemm != nullptr && gemm->groupMerge == 1 && !labelCarried)
         {
             implicitGemm.push_back(i);
             keys.push_back({*prepared.epilogue, gemm->vectorA, gemm->vectorB, gemm->vectorC});
