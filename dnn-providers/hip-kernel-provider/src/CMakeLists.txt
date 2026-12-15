@@ -948,6 +948,31 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
         endforeach()
     endforeach()
 
+    foreach(_hkp_bwd_engine IN ITEMS split merged)
+        set(_hkp_bwd_mr_ships FALSE)
+        if(HIPDNN_ENABLE_KERNEL_INGESTOR)
+            foreach(_hkp_bwd_mr_arch IN ITEMS gfx942 gfx950)
+                hkp_product_ships_engine_for_arch(_hkp_bwd_mr_arch_ships
+                    "hipkernel:flydsl_sdpa_bwd_${_hkp_bwd_engine}" ${_hkp_bwd_mr_arch})
+                if(_hkp_bwd_mr_arch_ships)
+                    set(_hkp_bwd_mr_ships TRUE)
+                endif()
+            endforeach()
+        endif()
+        if(HIPKERNELPROVIDER_FLYDSL_ACTIVE AND HIPDNN_ENABLE_KERNEL_INGESTOR AND HIPDNN_ENABLE_SDPA
+           AND _hkp_bwd_mr_ships AND TARGET hipdnn_integration_tests
+           AND COMMAND hipdnn_add_model_runner_test AND TARGET hipdnn_model_runner_tests)
+            foreach(_mr_tier quick standard comprehensive full)
+                hipdnn_add_model_runner_test(OP sdpa_bwd TIER ${_mr_tier}
+                    ENGINE         "hipkernel:flydsl_sdpa_bwd_${_hkp_bwd_engine}"
+                    PLUGIN_TARGET  hip_kernel_provider
+                    TEST_CONFIG    ${CMAKE_CURRENT_SOURCE_DIR}/../config/hipkernel_flydsl_sdpa_bwd.toml
+                    INSTALL_SUBDIR hip_kernel_provider
+                )
+            endforeach()
+        endif()
+    endforeach()
+
     # Second drain of the common external staging, after every registration above.
     #
     # The first drain sits beside the cross-provider target, far higher up, so it can

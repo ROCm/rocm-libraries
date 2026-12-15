@@ -797,8 +797,16 @@ CTests:
 |---|---|---|
 | `hipdnn_model_runner_sdpa_bwd_GPU_REF_<tier>` | the GPU reference, against the CPU reference | quick, standard |
 | `hipdnn_model_runner_sdpa_bwd_ASM_SDPA_ENGINE_<tier>` | `ASM_SDPA_ENGINE` | all four |
-| `hipdnn_model_runner_sdpa_bwd_GPU_REF_pins_<tier>` and `hipdnn_model_runner_sdpa_bwd_ASM_SDPA_ENGINE_pins_<tier>` | the pins of each engine above | as above |
+| `hipdnn_model_runner_sdpa_bwd_hipkernel_flydsl_sdpa_bwd_split_<tier>` | `hipkernel:flydsl_sdpa_bwd_split` | all four |
+| `hipdnn_model_runner_sdpa_bwd_hipkernel_flydsl_sdpa_bwd_merged_<tier>` | `hipkernel:flydsl_sdpa_bwd_merged` | all four |
+| `hipdnn_model_runner_sdpa_bwd_GPU_REF_pins_<tier>`, `hipdnn_model_runner_sdpa_bwd_ASM_SDPA_ENGINE_pins_<tier>` and `hipdnn_model_runner_sdpa_bwd_hipkernel_flydsl_sdpa_bwd_<split or merged>_pins_<tier>` | the pins of each engine above | as above |
 | `hipdnn_model_runner_sdpa_bwd_<engine>_gaps_standard` | the gaps against each engine above | standard |
 | `hipdnn_model_runner_sdpa_bwd_schema_check` | none | standard and above |
 
-The engine tests need `HIPDNN_ENABLE_SDPA=ON` and the target `asm_kernel_kpack`.
+The engine tests need `HIPDNN_ENABLE_SDPA=ON`. `ASM_SDPA_ENGINE` also needs the target
+`asm_kernel_kpack`. The FlyDSL engines need `HIPDNN_ENABLE_KERNEL_INGESTOR=ON` and FlyDSL content
+for gfx942 or gfx950; each is registered once per tier, not once per GPU.
+
+The FlyDSL engines have envelopes: `hipkernel_flydsl_sdpa_bwd_split.yaml` claims gfx942 and gfx950,
+`hipkernel_flydsl_sdpa_bwd_merged.yaml` claims gfx950. A FlyDSL decline of a case inside the claim is
+`FAIL`; a decline outside it is `PASS`. There is no claim for the other GPUs.
