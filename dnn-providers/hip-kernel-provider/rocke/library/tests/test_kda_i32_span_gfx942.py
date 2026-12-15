@@ -23,6 +23,7 @@ from builders.gfx942.kda import (
     kda_chunk_fused,
     kda_chunk_prep,
     kda_chunk_split,
+    manifest,
 )  # noqa: E402
 from dispatch.kda import KdaRequest
 from dispatch.kda import gfx942 as kda_gfx942
@@ -208,6 +209,29 @@ def test_fused_launch_refuses_a_device_array_smaller_than_the_spec():
         kda_chunk_fused.run_fused(
             spec, short, None, None, None, None, None, None, 1.0, bh=1, nc=1
         )
+
+
+def _manifest(spec, logical_head_v=128):
+    return {
+        "chunk": spec.tile.chunk,
+        "head_k": spec.head_k,
+        "head_v": spec.head_v,
+        "logical_head_v": logical_head_v,
+        "args_signature": [],
+        "threads_per_block": spec.tile.block_size,
+    }
+
+
+def test_manifest_runner_refuses_i32_overflow_before_generating_inputs(monkeypatch):
+    """The run_manifest path builds the same V-partitioned launch: 256 * 32
+    heads, two partitions, T=1024, DK=128 is exactly 2**31; 255 fits."""
+    spec = KdaChunkFusedSpec()
+    # Patched first, so a missing guard fails fast instead of generating ~GBs.
+    monkeypatch.setattr(manifest, "dense_inputs", _reach)
+    with pytest.raises(ValueError, match="i32"):
+        manifest.run_kda_fused_manifest_problem(_manifest(spec), (256, 32, 1024), False)
+    with pytest.raises(_Reached):
+        manifest.run_kda_fused_manifest_problem(_manifest(spec), (255, 32, 1024), False)
 
 
 @pytest.mark.parametrize(
