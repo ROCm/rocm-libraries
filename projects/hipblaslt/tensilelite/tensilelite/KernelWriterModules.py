@@ -284,23 +284,25 @@ def mapAcctoArchRegs(kernel, maxAgpr=256, write=False, spilledVgprBase=None):
                                                       src=accStr,
                                                       comment="copy acc to vreg[%u]" % destIdx)
         else:
+          # D keeps its pool lease while ValuC is rebound to the store window.
+          archAcc = vgpr(spilledVgprBase + srcIdx) if spilledVgprBase is not None else vgpr("ValuC+%u"%srcIdx)
           if kernel.get("CompactLoopStore", False):
             # CLS: v_movrelsd_2_b32. read varies src (M0[9:0]); write varies dst (M0[25:16]).
             if write:
-              itemList[destIdx] = VMovRelsD2B32(dst=vgpr("ValuC+%u"%srcIdx),
+              itemList[destIdx] = VMovRelsD2B32(dst=archAcc,
                                                src=vgpr(Holder(name="ValuC")),
                                                comment="copy vreg[%u] to MI out reg" % destIdx)
             else:
               itemList[destIdx] = VMovRelsD2B32(dst=vgpr(Holder(name="ValuC")),
-                                               src=vgpr("ValuC+%u"%srcIdx),
+                                               src=archAcc,
                                                comment="copy MI out reg to vreg[%u]" % destIdx)
           elif write:
-            itemList[destIdx] = VMovB32(dst=vgpr("ValuC+%u"%srcIdx),
+            itemList[destIdx] = VMovB32(dst=archAcc,
                                              src=vgpr(Holder(name="ValuC")),
                                              comment="copy vreg[%u] to MI out reg" % destIdx)
           else:
             itemList[destIdx] = VMovB32(dst=vgpr(Holder(name="ValuC")),
-                                             src=vgpr("ValuC+%u"%srcIdx),
+                                             src=archAcc,
                                              comment="copy MI out reg to vreg[%u]" % destIdx)
   imod = Module("AccVgpr{}".format("Write" if write else "Read"))
   imod.setItems(itemList)
