@@ -768,6 +768,28 @@ end
 -- Element-wise epilogue: rows m0 + wave row + tile row, columns likewise; f32 through the hook, then dtype.
 function G:store(p)
   self:acc_ready()
+  if self.LB.regs and not self.LA.regs and not p.hook and not p.valid and not p.coords then
+    -- B in registers: a lane holds the tn consecutive columns tn x idx .. + tn - 1 of each accumulator row (one per
+    -- atom j): one tn-element store a row, not tn element stores tn columns apart (the element stores of a wave hit
+    -- tn times the cache lines; a conv tile with them ran 2.7x its pick, not measured apart). The output's base and row
+    -- pitch are multiples of tn elements (the store claims tn x element bytes of alignment, at most 16).
+    local A, ln, tn = self.atom, self.ln, self.tn
+    local col = self.n0 + self.wcol + ln.idx * tn
+    local vt = tn == 1 and p.dtype or ("vec<" .. p.dtype .. "," .. tn .. ">")
+    local align = math.min(16, tn * types.bytes(p.dtype))
+    for i = 0, self.tm - 1 do
+      for sl = 0, A.acc_slots - 1 do
+        local row = self.m0 + self.wrow + A:c_row(ln, sl) + i * A.m
+        local e = {}
+        for j = 0, tn - 1 do
+          local v = self.C.vars[i][j]:get()
+          e[j + 1] = (A.acc_slots == 1 and v or v:extract(sl)):cast(p.dtype)
+        end
+        p.ptr:store(row * p.ld + col, tn == 1 and e[1] or jitkc.vec(table.unpack(e)), align)
+      end
+    end
+    return
+  end
   local map
   if self.LA.regs or self.LB.regs then map = function(i, j, r, c) return self:out_coord(i, j, r, c) end end
   frag.store(self.C, {ptr = p.ptr, ld = p.ld, row0 = self.m0 + self.wrow, col0 = self.n0 + self.wcol, dtype = p.dtype,

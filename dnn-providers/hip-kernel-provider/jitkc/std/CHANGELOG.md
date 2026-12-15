@@ -5,6 +5,12 @@ One line per API change: `[major|minor|patch] module: change`. The library versi
 
 ## Unreleased
 
+- [patch] block.gemm: `G:store` with B in registers (`kmajor = "regs"`, no hook) stores each accumulator row's tn
+  consecutive columns as one vector (one 16-byte store at tn = 8 f16) instead of tn element stores tn columns
+  apart (a wave's element stores touched tn times the cache lines; the explicit-GEMM conv engine's register-operand
+  tile, with stores spread the same way, ran 2.7x its pick on a 16-bit pointwise layer: the leading suspect, not
+  measured apart)
+  Only code objects of blocks with a register B operand change.
 - [minor] block.gemm (10), frag (3): `kmajor = "regs"`: a K-major operand loaded from memory straight into the
   registers of the waves that use it (no LDS tile), its rows permuted so that each K element of a lane's run is one
   load of tm (tn) consecutive rows, the MFMA operands packed with v_perm, the outputs mapped back (`G:out_coord`;

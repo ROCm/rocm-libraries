@@ -40,15 +40,15 @@
     "barrier": 2,
     "branch": 2,
     "global.load.b128": 40,
-    "global.store.b16": 256,
-    "instructions": 1796,
+    "global.store.b128": 32,
+    "instructions": 1702,
     "lds.load.b64": 8,
     "lds.store.b128": 8,
     "matrix": 128,
     "s_waitcnt": 30,
-    "salu": 232,
+    "salu": 234,
     "scalar_load": 3,
-    "valu": 1087
+    "valu": 1215
    }
   },
   "gfx950": {
@@ -82,15 +82,15 @@
     "barrier": 2,
     "branch": 2,
     "global.load.b128": 40,
-    "global.store.b16": 256,
-    "instructions": 1668,
+    "global.store.b128": 32,
+    "instructions": 1317,
     "lds.load.b128": 8,
     "lds.store.b128": 8,
     "matrix": 64,
     "s_waitcnt": 26,
-    "salu": 173,
+    "salu": 174,
     "scalar_load": 3,
-    "valu": 1086
+    "valu": 958
    }
   }
  },
