@@ -1290,6 +1290,7 @@ PENDING: tuple[PendingTest, ...] = (
         _LIBRARY,
         "library/tests/test_gfx942_kda_chunkwise_cpp_bridge.py",
         "library/tests/test_gfx950_kda_chunkwise_cpp_bridge.py",
+        "library/tests/test_gfx950_gdn_decode_cpp_bridge.py",
         whole_file=True,
     ),
     *_waiting(
