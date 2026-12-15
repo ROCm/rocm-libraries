@@ -53,6 +53,7 @@
 #include "stinkytofu/transforms/asm/InsertCoexecHazardPass.hpp"
 #include "stinkytofu/transforms/asm/InsertDelayAluPass.hpp"
 #include "stinkytofu/transforms/asm/InsertInitialUnclausedVmemPass.hpp"
+#include "stinkytofu/transforms/asm/InsertTensorOpVNopPass.hpp"
 #include "stinkytofu/transforms/asm/InsertVgprMsbPass.hpp"
 #include "stinkytofu/transforms/asm/InsertWaitAluPass.hpp"
 #include "stinkytofu/transforms/asm/LoopRegionRemarkPass.hpp"
@@ -74,6 +75,7 @@
 #include "stinkytofu/transforms/asm/SwInstructionPrefetchRelDynamicPass.hpp"
 #include "stinkytofu/transforms/asm/SwInstructionPrefetchRelStaticPass.hpp"
 #include "stinkytofu/transforms/asm/TDMLoadWaveSyncPass.hpp"
+#include "stinkytofu/transforms/asm/WmmaInPlaceAccumulationCheckPass.hpp"
 #include "stinkytofu/transforms/asm/dag/SchedulingKnobHeuristics.hpp"
 
 namespace stinkytofu {
@@ -220,6 +222,8 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
                 passFeatureConfig.dagFeatures.lockDsReadOrder = moduleOptions.LockDsReadOrder;
                 passFeatureConfig.dagFeatures.evenSpreadFillers = moduleOptions.EvenSpreadFillers;
                 passFeatureConfig.dagFeatures.dsSpread = moduleOptions.DsSpread;
+                passFeatureConfig.dagFeatures.dsCatchUpMode =
+                    static_cast<PassFeatureConfig::DsCatchUpMode>(moduleOptions.DsCatchUpMode);
                 passFeatureConfig.dagFeatures.dsCatchUpPace = moduleOptions.DsCatchUpPace;
                 passFeatureConfig.dagFeatures.dsBatchWmmas = moduleOptions.DsBatchWmmas;
                 passFeatureConfig.dagFeatures.dsReadCyclesPerLoad =
@@ -351,6 +355,11 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
     if (runScheduler) {
         mpm.addPass(createFunctionToModuleAdaptor(createInsertDelayAluPass(/*minWavesPerSimd=*/2)));
     }
+    // Diagnostic only: reports WMMA in-place accumulation violations on the final WMMA order.
+    constexpr bool kCheckInPlaceAccumulation = false;
+    if constexpr (kCheckInPlaceAccumulation) {
+        mpm.addPass(createFunctionToModuleAdaptor(createWmmaInPlaceAccumulationCheckPass()));
+    }
 
     {
         PassManager pm = makeEntryPM(module, debugStreams);
@@ -401,6 +410,10 @@ bool buildGfx1250Pipeline(ModulePassManager& mpm, StinkyAsmModule& module, const
         // kernel's, and before SW prefetch, so that pass lays out its bytes over the
         // final entry and its CP-boundary coverage stays gap-free.
         pm.addPass(createInsertInitialUnclausedVmemPass(moduleOptions.sgprsCompacted()));
+
+        // A v_nop after every tensor op, on the final stream: after every pass that inserts
+        // instructions, before SW prefetch (which keeps each pair together) and size accounting.
+        pm.addPass(createInsertTensorOpVNopPass());
 
         // SW instruction prefetch — abs and PC-rel are mutually exclusive.
         // Priority: abs (EnableSwInstructionPrefetchAbs) > PC-rel

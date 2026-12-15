@@ -431,7 +431,7 @@ def build_flash_attn_func_module_primary(
         # each), the offset's by-value part as two words, the keep threshold and the
         # kept probabilities' scale (modification 33).
         RowOffQ: fx.Tensor,
-        RowOffKv: fx.Tensor,
+        RowOffK: fx.Tensor,
         DropoutSeed: fx.Tensor,
         DropoutOffset: fx.Tensor,
         dropout_offset2_lo: fx.Int32,
@@ -441,6 +441,14 @@ def build_flash_attn_func_module_primary(
         # V's own group size, Hq / Hv, appended once (modification 42): read where V's base
         # takes its own head stride.
         v_group: fx.Int32,
+        RowOffV: fx.Tensor,
+        RowOffO: fx.Tensor,
+        RowOffLse: fx.Tensor,
+        mul_q: fx.Int32,
+        mul_k: fx.Int32,
+        mul_v: fx.Int32,
+        mul_o: fx.Int32,
+        mul_lse: fx.Int32,
     ):
         # Make shape/mode traits visible to the JIT cache key.
         _ = _flash_attn_generic_cache_tag
@@ -507,7 +515,12 @@ def build_flash_attn_func_module_primary(
             row_offs=(
                 None
                 if const_expr(traits.SPLIT_KV or traits.PACK_GQA)
-                else (RowOffQ, RowOffKv)
+                else (RowOffQ, RowOffK, RowOffV, RowOffO, RowOffLse)
+            ),
+            muls=(
+                None
+                if const_expr(traits.SPLIT_KV or traits.PACK_GQA)
+                else (mul_q, mul_k, mul_v, mul_o, mul_lse)
             ),
         )
         ctx.init_load_mapping()
@@ -1106,7 +1119,7 @@ def build_flash_attn_func_module_primary(
         stride_bias_k: fx.Int32,
         bias_f32: fx.Int32,
         RowOffQ: fx.Tensor,
-        RowOffKv: fx.Tensor,
+        RowOffK: fx.Tensor,
         DropoutSeed: fx.Tensor,
         DropoutOffset: fx.Tensor,
         dropout_offset2_lo: fx.Int32,
@@ -1114,6 +1127,14 @@ def build_flash_attn_func_module_primary(
         idropout_p: fx.Int32,
         dropout_scale: fx.Float32,
         v_group: fx.Int32,
+        RowOffV: fx.Tensor,
+        RowOffO: fx.Tensor,
+        RowOffLse: fx.Tensor,
+        mul_q: fx.Int32,
+        mul_k: fx.Int32,
+        mul_v: fx.Int32,
+        mul_o: fx.Int32,
+        mul_lse: fx.Int32,
         stream: fx.Stream = fx.Stream(None),
     ):
         bs_idx = fx.Index(batch_size)
@@ -1182,7 +1203,7 @@ def build_flash_attn_func_module_primary(
             stride_bias_k,
             bias_f32,
             RowOffQ,
-            RowOffKv,
+            RowOffK,
             DropoutSeed,
             DropoutOffset,
             dropout_offset2_lo,
@@ -1190,6 +1211,14 @@ def build_flash_attn_func_module_primary(
             idropout_p,
             dropout_scale,
             v_group,
+            RowOffV,
+            RowOffO,
+            RowOffLse,
+            mul_q,
+            mul_k,
+            mul_v,
+            mul_o,
+            mul_lse,
             value_attrs={
                 "rocdl.waves_per_eu": waves_per_eu,
                 "rocdl.flat_work_group_size": (
@@ -1370,6 +1399,14 @@ def build_flash_attn_func_module_primary(
                 1.0,
                 # V's group (modification 42): V's head is K's.
                 traits.NUM_HEADS_Q // traits.NUM_HEADS_KV,
+                Out,
+                Out,
+                Out,
+                1,
+                1,
+                1,
+                1,
+                1,
                 fx.Stream(stream),
             )
 
@@ -1478,6 +1515,14 @@ def build_flash_attn_func_module_primary(
                 1.0,
                 # V's group (modification 42): V's head is K's.
                 traits.NUM_HEADS_Q // traits.NUM_HEADS_KV,
+                Out,
+                Out,
+                Out,
+                1,
+                1,
+                1,
+                1,
+                1,
                 fx.Stream(stream),
                 compile_only=True,
             )

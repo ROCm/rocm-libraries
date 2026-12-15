@@ -5,16 +5,19 @@
 # dynamic sub-mode of Hybrid: the contiguous per-queue item order (formula and
 # gate: StreamK._contiguousQueueItem).
 # WorkGroupMapping 1 skips origami, so the runtime WGMXCC is the XCD count and
-# chunk is 0. The dynamic grid is at most 3 workgroups per CU: 768 on gfx950.
+# chunk is 0; WorkGroupMapping 0 lets origami pick WGMXCC and chunk. The dynamic
+# grid of whole tiles is min(tiles, CUs x occupancy): 2048 for the MT64x64
+# kernel on gfx950, 768 for the MT128x128 PAP kernel.
 # Every kernel below is built for both work assignments.
 #
-# - 768 whole tiles on the 768 grid, batch 1 and 2: renumbered;
-# - 1024 whole tiles on 768 workgroups: interleaved;
+# - 768 and 1024 whole tiles, one round, batch 1 and 2: renumbered;
+# - WorkGroupMapping 0, 2688 and 6144 whole tiles (several rounds): renumbered
+#   with origami's chunk;
 # - fixed WorkGroupMappingXCC 8 with PersistentXCCMapping 8: interleaved;
 # - WorkQueueStealing: the renumbering follows the item's queue, not the
 #   popping workgroup's;
 # - PAP (whole tiles only), the next-tile call site: one round (64 and 120
-#   tiles) renumbered, several rounds (1024 tiles) interleaved.
+#   tiles) and several rounds (1024 tiles) renumbered.
 #
 # Validation after repeated launches: see sk_hybrid.yaml; the Synchronizer
 # check catches queue counters left nonzero (an item popped twice or never).
@@ -91,13 +94,25 @@ BenchmarkProblems:
             - WorkGroupMappingXCC: -1
               PersistentXCCMapping: 0
               WorkQueueStealing: 1
+            # Origami picks WGMXCC and chunk.
+            - WorkGroupMapping: 0
+              WorkGroupMappingXCC: -1
+              PersistentXCCMapping: 0
+              WorkQueueStealing: 0
       BenchmarkFinalParameters:
         - ProblemSizes:
-          # 768 whole tiles on the 768 grid: renumbered.
+          # 768 whole tiles, one round: renumbered.
           - Exact: [2048, 1536, 1, 256]
           - Exact: [1024, 1536, 2, 256]
-          # 1024 whole tiles on 768 workgroups: interleaved.
+          # 1024 whole tiles, one round: renumbered.
           - Exact: [2048, 2048, 1, 256]
+          # 2688 whole tiles on the 2048 grid: several rounds, batched. Not a
+          # multiple of the grid, so origami picks chunk 0.
+          - Exact: [512, 512, 42, 1024]
+          # 6144 = 3 x 2048 whole tiles on the 2048 grid (3 rounds): origami is
+          # expected to pick chunk 32, covering the renumbering with chunk > 1 on
+          # the WorkGroupMapping 0 kernel.
+          - Exact: [256, 512, 192, 512]
 
   - - OperationType: GEMM
       DataType: s
@@ -147,5 +162,5 @@ BenchmarkProblems:
           # Whole tiles (PAP never splits), one round: 64 and 3 x 40 (edge) tiles.
           - Exact: [1024, 1024, 1, 512]
           - Exact: [1000, 520, 3, 512]
-          # 1024 whole tiles on at most 768 workgroups: interleaved.
+          # 1024 whole tiles on 768 workgroups (several rounds): renumbered.
           - Exact: [4096, 4096, 1, 256]

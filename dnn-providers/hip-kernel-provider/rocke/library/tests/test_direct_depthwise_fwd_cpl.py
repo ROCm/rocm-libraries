@@ -328,6 +328,51 @@ _CASES = (
 )
 
 
+class TestParityEmitterReservedIndices(unittest.TestCase):
+    """The parity emitter's reserved indices are a refusal, not a failure.
+
+    The HIP source identity gate treats a config that raises a refusal type
+    (ValueError) as the builder refusing it, and any other exit as a failure;
+    the indices reserved for a sibling change must therefore raise ValueError,
+    and the configs past them must still resolve.
+    """
+
+    @staticmethod
+    def _emitter():
+        import importlib.util
+        import sys
+        from pathlib import Path
+
+        parity = Path(__file__).parent / "parity"
+        if str(parity) not in sys.path:
+            sys.path.insert(0, str(parity))
+        path = parity / "conv_direct_grouped_emit.py"
+        spec = importlib.util.spec_from_file_location("_cdg_parity_emit", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_reserved_indices_raise_value_error(self):
+        emit = self._emitter()
+        first = emit._RESERVED_CFG_BASE
+        for idx in range(first, emit._SPATIAL_DGRAD_CFG_BASE):
+            with self.subTest(idx=idx):
+                with self.assertRaisesRegex(ValueError, "reserved"):
+                    emit._spec(idx)
+
+    def test_configs_past_the_reserved_range_resolve(self):
+        emit = self._emitter()
+        for idx in (
+            emit._REG_KNOB_CFG_BASE,
+            emit._RESERVED_CFG_BASE - 1,
+            emit._SPATIAL_DGRAD_CFG_BASE,
+            emit._ROWBLOCK_CFG_BASE,
+        ):
+            with self.subTest(idx=idx):
+                kind, _spec, _arch = emit._spec(idx)
+                self.assertTrue(kind)
+
+
 @pytest.mark.gpu
 @unittest.skipUnless(not _gpu_skip(), _gpu_skip() or "no GPU")
 class TestDepthwiseFwdCplGpu(unittest.TestCase):

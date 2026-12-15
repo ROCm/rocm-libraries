@@ -555,6 +555,9 @@ typedef struct rocke_direct_depthwise_spatial_spec
     int block_waves; /* default 1  */
     int wave_size; /* default 64 */
     int block_h; /* output rows per block; default 0 = the whole image */
+    /* dot2: pack 16-bit weight & input tap pairs onto arith.fdot2 (gfx950).
+     * Appended last so existing aggregate initialisers keep their layout. */
+    bool dot2; /* default false */
     /* Stride-1 depthwise dgrad as a forward pass over the 180-degree rotated
      * filter, reading dY and writing dX through the dgrad kernarg block
      * (Python: DirectDepthwiseSpatialSpec.dgrad). Default 0. */
