@@ -686,6 +686,9 @@ DGRAD_WMMA_DILATED_KNOBS = (
 # 7x7 fits LDS only below the 128-channel block its transposing weight reads
 # need.
 DGRAD_PP_MFMA_FILTERS = (3, 5)
+# Grouped cells (one group per block, per-group channels baked): the
+# reference workloads' 56-channel 3x3 groups.
+DGRAD_PP_MFMA_GROUPED_CHANNELS = (56,)
 WGRAD_MFMA_K = (32,)
 # Wave32 WMMA direct forward (direct_fwd_wmma): (waves_k, waves_p, tiles_k,
 # tiles_p, tile_w, tile_n, ck, stages, prefetch, split_barrier,
@@ -2332,12 +2335,17 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
         ),
     ),
     # LDS-DMA ping-pong dgrad on wave64 MFMA (gfx950): dense, stride 1, odd
-    # square filters with "same" padding; C and K runtime.
+    # square filters with "same" padding; C and K runtime. Grouped 3x3 cells
+    # bake the per-group channel counts (one group per block).
     _DGRAD_PP_MFMA: (
         "dgrad",
         tuple(
             DirectCaps(KH=k, PAD=_same_pad(k), stride=1, cpg=0, kpg=0)
             for k in DGRAD_PP_MFMA_FILTERS
+        )
+        + tuple(
+            DirectCaps(KH=3, PAD=1, stride=1, cpg=c, kpg=c)
+            for c in DGRAD_PP_MFMA_GROUPED_CHANNELS
         ),
     ),
     # Stem dgrad on wave32 WMMA: patch embeddings (stride == filter, no
@@ -4542,9 +4550,505 @@ GFX950_EXTRA_CELLS = (
 )
 
 
+# The gfx950 grid of the windowed depthwise (dgrad, forward), the depthwise
+# wgrad (LDS and MFMA) and the spatial depthwise forward: the knob sets measured
+# to win a layer cell, not the whole knob product of _knob_grid_base. A cell
+# keeps the base rows _dw_trim_base lists (the cache-scope subset the wider
+# search started from) plus the per-cell winners below; cells the measured grid
+# does not cover (other arches, grouped dgrad cells of other group sizes) keep
+# _knob_grid_base. The winners are label knob strings (name=value-...), and
+# per layer cell "<dtype>-f<KH>x<KW>-p<PAD>x<PAD_W>-s<stride>-c<cpg>" the
+# indices of the ones it is offered: the Toeplitz MFMA forms (row tiles, wave
+# counts, folded images, dense weights by LDS-DMA, XCD tile order, swizzled
+# staging) and the wgrad lane / row-chunk tilings. Cells a family gained
+# (grouped and stride-2 dgrad, 4-channel groups, stride-2 and 5x5 / 7x7
+# depthwise wgrad) carry their winners only.
+_DW_TRIM_ARCH = "gfx950"
+# Base-row knobs of the trimmed cells where they differ from the full grid's.
+_DW_TRIM_SPATIAL_BLOCK_H = (64,)
+_DW_TRIM_WGRAD_DW_RPS = (16, 32, 64)
+_DW_TRIM_WGRAD_DW_BLOCKS = (1024, 2048)
+_DW_TRIM_WGRAD_DW_MFMA_RPC = (7, 14, 28)
+_DW_TRIM_WGRAD_DW_MFMA_BLOCKS = (1024, 2048)
+# The grouped windowed dgrad cells the measured grid covers.
+_DW_TRIM_DGRAD_GROUP_CH = (8, 16, 32, 64)
+DW_DGRAD_WIN_KEPT = (
+    "block_h=10-block_waves=16-mfma=true-prefetch_rows=2-w_fold=1",
+    "block_h=12-block_waves=4-mfma=true-prefetch_rows=2-w_fold=2",
+    "block_h=12-block_waves=4-mfma=true-prefetch_rows=2-w_fold=4",
+    "block_h=12-block_waves=8-mfma=true-prefetch_rows=2-w_fold=1",
+    "block_h=12-block_waves=8-mfma=true-prefetch_rows=2-w_fold=2",
+    "block_h=14-block_waves=4-dense=true-dma=true-lds_swz=true-mfma=true-prefetch_rows=2-w_fold=1-wdma=true",
+    "block_h=14-block_waves=4-mfma=true-prefetch_rows=2-w_fold=1",
+    "block_h=14-block_waves=4-mfma=true-prefetch_rows=2-w_fold=2",
+    "block_h=14-block_waves=8-mfma=true-prefetch_rows=2-w_fold=1",
+    "block_h=14-block_waves=8-mfma=true-prefetch_rows=2-w_fold=2",
+    "block_h=14-block_waves=8-mfma=true-prefetch_rows=2-w_fold=4",
+    "block_h=16-block_waves=12-mfma=true-prefetch_rows=2-w_fold=2",
+    "block_h=16-block_waves=16-mfma=true-prefetch_rows=2-w_fold=1",
+    "block_h=16-block_waves=2-mfma=true-prefetch_rows=2-w_fold=1",
+    "block_h=16-block_waves=4-dense=true-dma=true-lds_swz=true-mfma=true-prefetch_rows=2-w_fold=1-wdma=true",
+    "block_h=16-block_waves=4-dense=true-mfma=true-prefetch_rows=2-w_fold=1",
+    "block_h=16-block_waves=4-mfma=true-prefetch_rows=2-w_fold=1",
+    "block_h=16-block_waves=4-mfma=true-prefetch_rows=2-w_fold=4",
+    "block_h=16-block_waves=8-mfma=true-prefetch_rows=2-w_fold=1",
+    "block_h=16-block_waves=8-mfma=true-prefetch_rows=2-w_fold=2",
+    "block_h=16-block_waves=8-mfma=true-prefetch_rows=2-w_fold=4",
+    "block_h=25-block_waves=4-dense=true-dma=true-lds_swz=true-mfma=true-prefetch_rows=2-w_fold=1-wdma=true",
+    "block_h=25-block_waves=8-mfma=true-prefetch_rows=2-w_fold=1",
+    "block_h=32-block_waves=4-dense=true-mfma=true-prefetch_rows=2-w_fold=4",
+    "block_h=32-block_waves=8-dense=true-mfma=true-prefetch_rows=2-w_fold=1",
+    "block_h=32-block_waves=8-mfma=true-prefetch_rows=2-w_fold=1",
+    "block_h=32-block_waves=8-mfma=true-prefetch_rows=2-w_fold=2",
+    "block_h=32-block_waves=8-mfma=true-prefetch_rows=2-w_fold=4",
+    "block_h=4-block_waves=4-mfma=true-prefetch_rows=2-w_fold=1",
+    "block_h=4-block_waves=4-mfma=true-prefetch_rows=2-w_fold=2",
+    "block_h=4-block_waves=4-mfma=true-prefetch_rows=2-w_fold=4",
+    "block_h=4-block_waves=8-mfma=true-prefetch_rows=2-w_fold=4",
+    "block_h=7-block_waves=2-dense=true-mfma=true-prefetch_rows=2-w_fold=4",
+    "block_h=7-block_waves=2-mfma=true-prefetch_rows=2-w_fold=1",
+    "block_h=7-block_waves=4-dense=true-mfma=true-prefetch_rows=2-w_fold=2",
+    "block_h=7-block_waves=4-mfma=true-prefetch_rows=2-w_fold=2",
+    "block_h=7-block_waves=4-mfma=true-prefetch_rows=2-w_fold=4",
+    "block_h=7-block_waves=8-mfma=true-prefetch_rows=2-w_fold=1",
+    "block_h=7-block_waves=8-mfma=true-prefetch_rows=2-w_fold=4",
+    "block_h=8-block_waves=2-dense=true-mfma=true-prefetch_rows=2-w_fold=1",
+    "block_h=8-block_waves=2-dense=true-mfma=true-prefetch_rows=2-w_fold=4",
+    "block_h=8-block_waves=4-dense=true-mfma=true-prefetch_rows=2-w_fold=2",
+    "block_h=8-block_waves=4-mfma=true-prefetch_rows=2-w_fold=1",
+    "block_h=8-block_waves=4-mfma=true-prefetch_rows=2-w_fold=2",
+    "block_h=8-block_waves=4-mfma=true-prefetch_rows=2-w_fold=4",
+    "block_h=8-block_waves=8-mfma=true-prefetch_rows=2-w_fold=2",
+    "block_h=8-block_waves=8-mfma=true-prefetch_rows=2-w_fold=4",
+    "block_h=9-block_waves=8-mfma=true-prefetch_rows=2-w_fold=1",
+)
+DW_DGRAD_WIN_CELL_KEPT = {
+    "bf16-f3x3-p1x1-s1x1-c1": (
+        "1 2 3 4 6 7 8 9 10 11 12 13 16 17 18 19 20 25 26 27 28 "
+        "29 30 31 33 35 36 37 38 42 43 44 45 46"
+    ),
+    "bf16-f3x3-p1x1-s1x1-c8": (
+        "1 2 3 4 6 7 8 9 10 13 16 17 18 19 20 22 28 29 30 31 33 "
+        "35 36 37 38 42 43 44 45 46 47"
+    ),
+    "bf16-f3x3-p1x1-s1x1-c16": (
+        "1 2 3 4 6 7 8 9 10 13 16 17 18 19 20 22 28 29 30 31 33 "
+        "35 36 37 38 42 43 44 45 46 47"
+    ),
+    "bf16-f3x3-p1x1-s1x1-c32": (
+        "1 2 3 4 6 7 8 9 10 15 16 17 18 19 20 21 22 28 29 30 31 "
+        "32 34 35 36 37 38 39 40 41 42 43 44 45 46 47"
+    ),
+    "bf16-f3x3-p1x1-s1x1-c64": "3 4 8 9 10 18 19 20 31 37 38 45 46 47",
+    "bf16-f3x3-p1x1-s2x2-c1": (
+        "1 2 3 4 6 7 8 9 10 16 17 18 19 20 28 29 30 31 42 43 44 " "45 46"
+    ),
+    "bf16-f3x3-p1x1-s2x2-c8": (
+        "1 2 3 4 6 7 8 9 10 13 16 17 18 19 20 25 26 27 28 29 30 " "31 42 43 44 45 46"
+    ),
+    "bf16-f3x3-p1x1-s2x2-c16": (
+        "1 2 3 4 6 7 8 9 10 13 16 17 18 19 20 25 26 27 28 29 30 " "31 42 43 44 45 46"
+    ),
+    "bf16-f3x3-p1x1-s2x2-c32": (
+        "1 2 3 4 6 7 8 9 10 15 16 17 18 19 20 23 24 25 26 27 28 "
+        "29 30 31 39 40 41 42 43 44 45 46"
+    ),
+    "bf16-f3x3-p1x1-s2x2-c64": "3 4 8 9 10 18 19 20 31 45 46",
+    "bf16-f5x5-p2x2-s1x1-c1": "11 12 13 25 26 27 33",
+    "bf16-f5x5-p2x2-s2x2-c1": (
+        "1 2 3 4 6 7 8 9 10 16 17 18 19 20 28 29 30 31 42 43 44 " "45 46"
+    ),
+    "bf16-f7x7-p0x0-s1x1-c1": (
+        "1 2 3 4 6 7 8 9 10 16 17 18 19 20 28 29 30 31 35 36 37 " "38 42 43 44 45 46"
+    ),
+    "bf16-f7x7-p3x3-s2x2-c1": (
+        "1 2 3 4 6 7 8 9 10 16 17 18 19 20 28 29 30 31 42 43 44 " "45 46"
+    ),
+    "fp16-f3x3-p1x1-s1x1-c1": (
+        "1 2 3 4 6 7 8 9 10 11 12 13 16 17 18 19 20 25 26 27 28 "
+        "29 30 31 33 35 36 37 38 42 43 44 45 46"
+    ),
+    "fp16-f3x3-p1x1-s1x1-c8": (
+        "0 1 2 3 4 6 7 8 9 10 13 16 17 18 19 20 22 28 29 30 31 33 "
+        "35 36 37 38 42 43 44 45 46 47"
+    ),
+    "fp16-f3x3-p1x1-s1x1-c16": (
+        "1 2 3 4 6 7 8 9 10 13 16 17 18 19 20 22 28 29 30 31 33 "
+        "35 36 37 38 42 43 44 45 46 47"
+    ),
+    "fp16-f3x3-p1x1-s1x1-c32": (
+        "1 2 3 4 5 6 7 8 9 10 14 15 16 17 18 19 20 21 22 28 29 30 "
+        "31 32 34 35 36 37 38 39 40 41 42 43 44 45 46 47"
+    ),
+    "fp16-f3x3-p1x1-s1x1-c64": "3 4 8 9 10 18 19 20 31 37 38 45 46 47",
+    "fp16-f3x3-p1x1-s2x2-c1": (
+        "1 2 3 4 6 7 8 9 10 16 17 18 19 20 28 29 30 31 42 43 44 " "45 46"
+    ),
+    "fp16-f3x3-p1x1-s2x2-c8": (
+        "1 2 3 4 6 7 8 9 10 13 16 17 18 19 20 25 26 27 28 29 30 " "31 42 43 44 45 46"
+    ),
+    "fp16-f3x3-p1x1-s2x2-c16": (
+        "1 2 3 4 6 7 8 9 10 13 16 17 18 19 20 25 26 27 28 29 30 " "31 42 43 44 45 46"
+    ),
+    "fp16-f3x3-p1x1-s2x2-c32": (
+        "1 2 3 4 6 7 8 9 10 15 16 17 18 19 20 23 24 25 26 27 28 "
+        "29 30 31 39 40 41 42 43 44 45 46"
+    ),
+    "fp16-f3x3-p1x1-s2x2-c64": "3 4 8 9 10 18 19 20 31 45 46",
+    "fp16-f5x5-p2x2-s1x1-c1": "11 12 13 25 26 27 33",
+    "fp16-f5x5-p2x2-s2x2-c1": (
+        "1 2 3 4 6 7 8 9 10 16 17 18 19 20 28 29 30 31 42 43 44 " "45 46"
+    ),
+    "fp16-f7x7-p0x0-s1x1-c1": (
+        "1 2 3 4 6 7 8 9 10 16 17 18 19 20 28 29 30 31 35 36 37 " "38 42 43 44 45 46"
+    ),
+    "fp16-f7x7-p3x3-s2x2-c1": (
+        "1 2 3 4 6 7 8 9 10 16 17 18 19 20 28 29 30 31 42 43 44 " "45 46"
+    ),
+}
+DW_WIN_FWD_KEPT = (
+    "block_h=12-block_waves=8-lds_swz=true-prefetch_rows=2-w_fold=1-xcd_tiles=true",
+    "block_h=12-block_waves=8-prefetch_rows=2-w_fold=2",
+    "block_h=13-block_waves=3-prefetch_rows=2-w_fold=2",
+    "block_h=13-block_waves=8-prefetch_rows=2-w_fold=1",
+    "block_h=14-block_waves=12-prefetch_rows=2-w_fold=4",
+    "block_h=14-block_waves=16-lds_swz=true-prefetch_rows=2-w_fold=1-xcd_tiles=true",
+    "block_h=14-block_waves=4-dense=true-dma=true-lds_swz=true-prefetch_rows=2-w_fold=1-wdma=true",
+    "block_h=14-block_waves=4-dense=true-prefetch_rows=2-w_fold=1",
+    "block_h=14-block_waves=8-dense=true-prefetch_rows=2-w_fold=2",
+    "block_h=14-block_waves=8-lds_swz=true-prefetch_rows=2-w_fold=1-xcd_tiles=true",
+    "block_h=14-block_waves=8-lds_swz=true-prefetch_rows=2-w_fold=2-xcd_tiles=true",
+    "block_h=14-block_waves=8-lds_swz=true-prefetch_rows=3-w_fold=1-xcd_tiles=true",
+    "block_h=14-block_waves=8-prefetch_rows=2-w_fold=1",
+    "block_h=16-block_waves=12-prefetch_rows=2-w_fold=2",
+    "block_h=16-block_waves=16-prefetch_rows=2-w_fold=1",
+    "block_h=16-block_waves=4-dense=true-dma=true-lds_swz=true-prefetch_rows=2-w_fold=1-wdma=true",
+    "block_h=16-block_waves=4-dense=true-prefetch_rows=2-w_fold=1",
+    "block_h=16-block_waves=4-lds_swz=true-prefetch_rows=2-w_fold=2-xcd_tiles=true",
+    "block_h=16-block_waves=4-prefetch_rows=2-w_fold=4",
+    "block_h=16-block_waves=8-dense=true-prefetch_rows=2-w_fold=1",
+    "block_h=16-block_waves=8-lds_swz=true-prefetch_rows=2-w_fold=1-xcd_tiles=true",
+    "block_h=16-block_waves=8-lds_swz=true-prefetch_rows=2-w_fold=2-xcd_tiles=true",
+    "block_h=16-block_waves=8-prefetch_rows=2-w_fold=1-xcd_tiles=true",
+    "block_h=24-block_waves=16-lds_swz=true-prefetch_rows=2-w_fold=1-xcd_tiles=true",
+    "block_h=24-block_waves=16-prefetch_rows=2-w_fold=1",
+    "block_h=25-block_waves=4-dense=true-dma=true-lds_swz=true-prefetch_rows=2-w_fold=1-wdma=true",
+    "block_h=25-block_waves=8-prefetch_rows=2-w_fold=1",
+    "block_h=28-block_waves=12-prefetch_rows=2-w_fold=1",
+    "block_h=28-block_waves=16-lds_swz=true-prefetch_rows=2-w_fold=1-xcd_tiles=true",
+    "block_h=28-block_waves=4-lds_swz=true-prefetch_rows=2-w_fold=2-xcd_tiles=true",
+    "block_h=28-block_waves=8-lds_swz=true-prefetch_rows=2-w_fold=1-xcd_tiles=true",
+    "block_h=28-block_waves=8-prefetch_rows=2-w_fold=1",
+    "block_h=30-block_waves=16-prefetch_rows=2-w_fold=1",
+    "block_h=30-block_waves=8-prefetch_rows=2-w_fold=1",
+    "block_h=32-block_waves=16-prefetch_rows=2-w_fold=1",
+    "block_h=4-block_waves=2-dense=true-prefetch_rows=2-w_fold=1",
+    "block_h=4-block_waves=2-dense=true-prefetch_rows=2-w_fold=2",
+    "block_h=4-block_waves=2-dense=true-prefetch_rows=2-w_fold=4",
+    "block_h=4-block_waves=2-prefetch_rows=2-w_fold=1",
+    "block_h=56-block_waves=4-lds_swz=true-prefetch_rows=2-w_fold=2-xcd_tiles=true",
+    "block_h=7-block_waves=2-dense=true-prefetch_rows=2-w_fold=2",
+    "block_h=8-block_waves=2-dense=true-prefetch_rows=2-w_fold=1",
+    "block_h=8-block_waves=2-dense=true-prefetch_rows=2-w_fold=2",
+    "block_h=8-block_waves=8-dense=true-prefetch_rows=2-w_fold=2",
+    "block_h=8-block_waves=8-lds_swz=true-prefetch_rows=2-w_fold=1-xcd_tiles=true",
+    "block_h=8-block_waves=8-lds_swz=true-prefetch_rows=3-w_fold=1-xcd_tiles=true",
+    "block_h=8-block_waves=8-prefetch_rows=2-w_fold=1-xcd_tiles=true",
+    "block_h=8-block_waves=8-prefetch_rows=3-w_fold=1",
+    "block_h=9-block_waves=3-prefetch_rows=2-w_fold=4",
+)
+DW_WIN_FWD_CELL_KEPT = {
+    "bf16-f3x3-p1x1-s1x1-c1": "4 13 14 20 24 27 29 31 32 33 34 38 47",
+    "bf16-f3x3-p1x1-s1x1-c4": "1 3 12 18 26 38",
+    "bf16-f3x3-p1x1-s1x1-c8": "3 26",
+    "bf16-f3x3-p1x1-s1x1-c16": "3 26",
+    "bf16-f3x3-p1x1-s1x1-c24": "2 48",
+    "bf16-f3x3-p1x1-s1x1-c32": "3 7 8 16 19 25 26 35 36 37 40 41 42 43",
+    "bf16-f3x3-p1x1-s1x1-c64": "3",
+    "bf16-f3x3-p1x1-s2x2-c1": "4 5 13 14 24 27 28 31 32 33 34 38 47",
+    "bf16-f3x3-p1x1-s2x2-c32": "7 8 16 19 35 36 37 41 42 43",
+    "bf16-f5x5-p2x2-s1x1-c1": "4 13 14 24 27 28 30 31 32 33 34 38 47",
+    "bf16-f5x5-p2x2-s2x2-c1": "4 11 13 14 24 27 31 32 33 34 38 47",
+    "fp16-f3x3-p1x1-s1x1-c1": ("0 4 9 10 13 14 17 20 21 23 24 27 31 32 33 34 38 39 47"),
+    "fp16-f3x3-p1x1-s1x1-c4": "1 3 12 18 26 38",
+    "fp16-f3x3-p1x1-s1x1-c8": "3 26 46",
+    "fp16-f3x3-p1x1-s1x1-c16": "3 26",
+    "fp16-f3x3-p1x1-s1x1-c24": "2 48",
+    "fp16-f3x3-p1x1-s1x1-c32": "3 6 7 8 15 16 19 25 26 35 36 37 40 41 42 43",
+    "fp16-f3x3-p1x1-s1x1-c64": "3",
+    "fp16-f3x3-p1x1-s2x2-c1": "4 5 13 14 20 24 27 28 31 32 33 34 38 45 47",
+    "fp16-f3x3-p1x1-s2x2-c8": "44",
+    "fp16-f3x3-p1x1-s2x2-c16": "22",
+    "fp16-f3x3-p1x1-s2x2-c32": "7 8 16 19 35 36 37 41 42 43",
+    "fp16-f5x5-p2x2-s1x1-c1": "4 10 13 14 24 27 28 30 31 32 33 34 38 47",
+    "fp16-f5x5-p2x2-s2x2-c1": "4 13 14 24 27 31 32 33 34 38 47",
+}
+WGRAD_DW_MFMA_KEPT = (
+    "adir=true-prefetch=2-q_tiles=8-rows_per_chunk=32-swz=true-target_blocks=4096-unfold_n=1-xcd_pair=true",
+    "prefetch=1-q_tiles=4-rows_per_chunk=8-swz=true-target_blocks=1024-unfold_n=1",
+    "prefetch=1-q_tiles=8-rows_per_chunk=32-swz=true-target_blocks=2048-unfold_n=1-xcd_pair=true",
+    "prefetch=1-q_tiles=8-rows_per_chunk=32-target_blocks=2048-unfold_n=1",
+    "prefetch=2-q_tiles=4-rows_per_chunk=16-target_blocks=4096-unfold_n=1",
+    "prefetch=2-q_tiles=4-rows_per_chunk=28-swz=true-target_blocks=1024-unfold_n=1-xcd_pair=true",
+    "prefetch=2-q_tiles=4-rows_per_chunk=28-swz=true-target_blocks=2048-unfold_n=1-xcd_pair=true",
+    "prefetch=2-q_tiles=4-rows_per_chunk=32-target_blocks=256-unfold_n=1",
+    "prefetch=2-q_tiles=4-rows_per_chunk=4-target_blocks=2048-unfold_n=1",
+    "prefetch=2-q_tiles=4-rows_per_chunk=4-target_blocks=4096-unfold_n=1",
+    "prefetch=2-q_tiles=4-rows_per_chunk=56-target_blocks=4096-unfold_n=1-xcd_pair=true",
+    "prefetch=2-q_tiles=4-rows_per_chunk=6-target_blocks=1024-unfold_n=1",
+    "prefetch=2-q_tiles=4-rows_per_chunk=6-target_blocks=2048-unfold_n=1",
+    "prefetch=2-q_tiles=4-rows_per_chunk=8-target_blocks=1024-unfold_n=1",
+    "prefetch=2-q_tiles=4-rows_per_chunk=8-target_blocks=256-unfold_n=1",
+    "prefetch=2-q_tiles=4-rows_per_chunk=8-target_blocks=4096-unfold_n=1",
+    "prefetch=2-q_tiles=4-rows_per_chunk=8-target_blocks=512-unfold_n=1",
+    "prefetch=2-q_tiles=8-rows_per_chunk=16-target_blocks=2048-unfold_n=1",
+    "prefetch=2-q_tiles=8-rows_per_chunk=16-target_blocks=4096-unfold_n=1",
+    "prefetch=2-q_tiles=8-rows_per_chunk=64-target_blocks=2048-unfold_n=1",
+    "prefetch=2-q_tiles=8-rows_per_chunk=8-target_blocks=2048-unfold_n=1",
+    "prefetch=2-q_tiles=8-rows_per_chunk=8-target_blocks=256-unfold_n=1",
+    "prefetch=2-q_tiles=8-rows_per_chunk=8-target_blocks=512-unfold_n=1",
+)
+WGRAD_DW_MFMA_CELL_KEPT = {
+    "bf16-f11x11-p0x0-s1x1-c1": "3 4 13 15 16 17 18 20 22",
+    "bf16-f11x11-p5x5-s1x1-c1": "3 4 13 15 16 17 18 20 22",
+    "bf16-f3x3-p0x0-s1x1-c1": "3 4 13 15 16 17 18 20 22",
+    "bf16-f3x3-p1x1-s1x1-c1": "3 4 13 15 16 17 18 20 22",
+    "bf16-f3x3-p1x1-s2x2-c1": "7 13 14 16 21 22",
+    "bf16-f5x5-p0x0-s1x1-c1": "3 4 13 15 16 17 18 20 22",
+    "bf16-f5x5-p2x2-s1x1-c1": "3 4 13 15 16 17 18 20 22",
+    "bf16-f5x5-p2x2-s2x2-c1": "7 13 14 16 21 22",
+    "bf16-f7x7-p0x0-s1x1-c1": "3 4 13 15 16 17 18 20 22",
+    "bf16-f7x7-p3x3-s1x1-c1": "3 4 13 15 16 17 18 20 22",
+    "bf16-f9x9-p0x0-s1x1-c1": "3 4 13 15 16 17 18 20 22",
+    "bf16-f9x9-p4x4-s1x1-c1": "3 4 13 15 16 17 18 20 22",
+    "fp16-f11x11-p0x0-s1x1-c1": "3 4 13 15 16 17 18 20 22",
+    "fp16-f11x11-p5x5-s1x1-c1": "3 4 13 15 16 17 18 20 22",
+    "fp16-f3x3-p0x0-s1x1-c1": "3 4 13 15 16 17 18 20 22",
+    "fp16-f3x3-p1x1-s1x1-c1": "0 2 3 4 5 6 8 9 11 12 13 15 16 17 18 19 20 22",
+    "fp16-f3x3-p1x1-s2x2-c1": "7 13 14 16 21 22",
+    "fp16-f5x5-p0x0-s1x1-c1": "3 4 13 15 16 17 18 20 22",
+    "fp16-f5x5-p2x2-s1x1-c1": "3 4 10 13 15 16 17 18 20 22",
+    "fp16-f5x5-p2x2-s2x2-c1": "1 7 13 14 16 21 22",
+    "fp16-f7x7-p0x0-s1x1-c1": "3 4 13 15 16 17 18 20 22",
+    "fp16-f7x7-p3x3-s1x1-c1": "3 4 13 15 16 17 18 20 22",
+    "fp16-f9x9-p0x0-s1x1-c1": "3 4 13 15 16 17 18 20 22",
+    "fp16-f9x9-p4x4-s1x1-c1": "3 4 13 15 16 17 18 20 22",
+}
+WGRAD_DW_KEPT = (
+    "lane_ch=2-lanes_c=16-lanes_w=8-prefetch=2-rows_per_seg=16-target_blocks=1024",
+    "lane_ch=2-lanes_c=16-lanes_w=8-prefetch=2-rows_per_seg=32-target_blocks=1024",
+    "lane_ch=2-lanes_c=8-lanes_w=32-prefetch=2-rows_per_seg=16-target_blocks=1024",
+    "lane_ch=2-lanes_c=8-lanes_w=32-prefetch=2-rows_per_seg=16-target_blocks=2048",
+    "lane_ch=2-lanes_c=8-lanes_w=32-prefetch=2-rows_per_seg=64-target_blocks=1024",
+    "lane_ch=4-lanes_c=16-lanes_w=16-prefetch=1-rows_per_seg=64-target_blocks=512-xcd_pair=true",
+    "lane_ch=4-lanes_c=16-lanes_w=16-prefetch=2-rows_per_seg=16-target_blocks=2048",
+    "lane_ch=4-lanes_c=16-lanes_w=16-prefetch=2-rows_per_seg=8-target_blocks=2048",
+    "lane_ch=4-lanes_c=16-lanes_w=8-prefetch=2-rows_per_seg=32-target_blocks=512-xcd_pair=true",
+    "lane_ch=4-lanes_c=16-lanes_w=8-prefetch=2-rows_per_seg=64-target_blocks=1024",
+)
+WGRAD_DW_CELL_KEPT = {
+    "bf16-f3x3-p0x0-s1x1-c1": "0 1 2 3 4 6 7 9",
+    "bf16-f3x3-p0x0-s2x2-c1": "0 1 2 3 4 6 7 9",
+    "bf16-f3x3-p1x1-s1x1-c1": "0 1 2 3 4 6 7 9",
+    "bf16-f3x3-p1x1-s2x2-c1": "0 1 2 3 4 6 7 9",
+    "bf16-f5x5-p0x0-s1x1-c1": "0 1 2 3 4 6 7 9",
+    "bf16-f5x5-p0x0-s2x2-c1": "0 1 2 3 4 6 7 9",
+    "bf16-f5x5-p2x2-s1x1-c1": "0 1 2 3 4 6 7 9",
+    "bf16-f5x5-p2x2-s2x2-c1": "0 1 2 3 4 6 7 9",
+    "bf16-f7x7-p0x0-s1x1-c1": "0 1 2 3 4",
+    "bf16-f7x7-p0x0-s2x2-c1": "0 1 2 3 4",
+    "bf16-f7x7-p3x3-s1x1-c1": "0 1 2 3 4",
+    "bf16-f7x7-p3x3-s2x2-c1": "0 1 2 3 4",
+    "fp16-f3x3-p0x0-s1x1-c1": "0 1 2 3 4 6 7 9",
+    "fp16-f3x3-p0x0-s2x2-c1": "0 1 2 3 4 6 7 9",
+    "fp16-f3x3-p1x1-s1x1-c1": "0 1 2 3 4 6 7 9",
+    "fp16-f3x3-p1x1-s2x2-c1": "0 1 2 3 4 5 6 7 8 9",
+    "fp16-f5x5-p0x0-s1x1-c1": "0 1 2 3 4 6 7 9",
+    "fp16-f5x5-p0x0-s2x2-c1": "0 1 2 3 4 6 7 9",
+    "fp16-f5x5-p2x2-s1x1-c1": "0 1 2 3 4 6 7 9",
+    "fp16-f5x5-p2x2-s2x2-c1": "0 1 2 3 4 6 7 9",
+    "fp16-f7x7-p0x0-s1x1-c1": "0 1 2 3 4",
+    "fp16-f7x7-p0x0-s2x2-c1": "0 1 2 3 4",
+    "fp16-f7x7-p3x3-s1x1-c1": "0 1 2 3 4",
+    "fp16-f7x7-p3x3-s2x2-c1": "0 1 2 3 4",
+}
+_DW_KEPT = {
+    "direct_depthwise_dgrad_win": (DW_DGRAD_WIN_KEPT, DW_DGRAD_WIN_CELL_KEPT),
+    _DW_WIN_FWD: (DW_WIN_FWD_KEPT, DW_WIN_FWD_CELL_KEPT),
+    "direct_wgrad_dw_mfma": (WGRAD_DW_MFMA_KEPT, WGRAD_DW_MFMA_CELL_KEPT),
+    "direct_wgrad_dw": (WGRAD_DW_KEPT, WGRAD_DW_CELL_KEPT),
+}
+
+
+_DW_TRIMMED = (*_DW_KEPT, "direct_depthwise_spatial")
+
+
+def _dw_trimmed(variant: str, arch: str, caps: Optional[DirectCaps]) -> bool:
+    """Whether the (variant, capability) cell takes the measured gfx950 grid."""
+    if arch != _DW_TRIM_ARCH or variant not in _DW_TRIMMED or caps is None:
+        return False
+    if variant == "direct_depthwise_dgrad_win" and caps.cpg > 1:
+        return caps.cpg in _DW_TRIM_DGRAD_GROUP_CH
+    return True
+
+
+def _dw_cell_added(variant: str, caps: DirectCaps) -> bool:
+    """Whether ``caps`` is a cell the measured grid holds winners only for."""
+    if variant == "direct_depthwise_dgrad_win":
+        return caps.cpg > 1 or caps.stride == 2
+    if variant == _DW_WIN_FWD:
+        return caps.cpg == DW_WIN_FWD_SUB_GROUP_CH[0]
+    if variant == "direct_wgrad_dw_mfma":
+        return caps.stride == 2
+    return variant == "direct_wgrad_dw" and caps.KH != 3
+
+
+def _dw_kept_knobs(
+    variant: str, dtype: str, caps: Optional[DirectCaps]
+) -> Iterator[dict]:
+    """The winners ``_DW_KEPT`` offers this layer cell (every cell: ``None``)."""
+    knob_strs, cells = _DW_KEPT[variant]
+    if caps is None:
+        ids = " ".join(v for k, v in cells.items() if k.startswith(dtype))
+        ids = sorted(set(ids.split()), key=int)
+    else:
+        key = f"{dtype}-f{caps.KH}x{caps.KW}-p{caps.PAD}x{caps.PAD_W}"
+        ids = cells.get(f"{key}-s{caps.stride}x{caps.stride}-c{caps.cpg}", "").split()
+    for i in ids:
+        yield {
+            k: {"true": True, "false": False}.get(v, v) if not v.isdigit() else int(v)
+            for k, v in (part.split("=") for part in knob_strs[int(i)].split("-"))
+        }
+
+
+def _dw_trim_policy_reason(caps: DirectCaps, knobs: dict, arch: str) -> Optional[str]:
+    """_dw_win_policy_reason of a trimmed windowed dgrad cell's base rows: the
+    MFMA base rows stay on the 'same'-padded 5x5..9x9 cells (the 3x3 ones
+    are winners)."""
+    if knobs.get("mfma"):
+        if caps.KH not in DW_WIN_MFMA_FILTERS or caps.PAD != _same_pad(caps.KH):
+            return "the MFMA form is cached for 'same'-padded 5x5..9x9 only"
+        return None
+    return _dw_win_policy_reason(caps, knobs, arch)
+
+
+def _dw_trim_base(variant: str, arch: str, caps: DirectCaps) -> Iterator[dict]:
+    """The base rows of a trimmed cell (see :data:`_DW_TRIM_ARCH`)."""
+    if variant == "direct_depthwise_spatial":
+        for waves in DW_BLOCK_WAVES:
+            yield dict(block_waves=waves)
+        for bh in _DW_TRIM_SPATIAL_BLOCK_H:
+            yield dict(block_waves=1, block_h=bh)
+    elif variant == "direct_depthwise_dgrad_win":
+        rows = itertools.chain(
+            (
+                dict(block_w=bw, block_h=bh, block_waves=w, ch_per_lane=1, dot2=d2)
+                for (bw, bh), d2, w in itertools.product(
+                    DW_WIN_TILES, (False, True), DW_WIN_WAVES
+                )
+            ),
+            (
+                dict(block_w=bw, block_h=bh, block_waves=w, ch_per_lane=2, dot2=False)
+                for (bw, bh), w in itertools.product(DW_WIN_TILES, DW_WIN_PAIR_WAVES)
+            ),
+            (
+                dict(
+                    mfma=True,
+                    w_fold=fold,
+                    block_waves=w,
+                    block_h=bh,
+                    prefetch_rows=DW_WIN_MFMA_PREFETCH,
+                )
+                for fold, w, bh in itertools.product(
+                    DW_WIN_MFMA_FOLDS, DW_WIN_MFMA_WAVES, DW_WIN_MFMA_BLOCK_H
+                )
+            ),
+        )
+        for knobs in rows:
+            if _dw_trim_policy_reason(caps, knobs, arch) is None:
+                yield knobs
+    elif variant == _DW_WIN_FWD:
+        waves_grid = DW_WIN_MFMA_WAVES
+        if caps.cpg > 1:
+            per_group = max(1, caps.cpg // 8)
+            waves_grid = tuple(
+                w
+                for w in sorted({per_group, 2 * per_group, *DW_WIN_MFMA_WAVES})
+                if w <= 8 and w % per_group == 0
+            )
+        for fold, waves, bh in itertools.product(
+            DW_WIN_MFMA_FOLDS, waves_grid, DW_WIN_MFMA_BLOCK_H
+        ):
+            yield dict(
+                w_fold=fold,
+                block_waves=waves,
+                block_h=bh,
+                prefetch_rows=DW_WIN_MFMA_PREFETCH,
+            )
+    elif variant == "direct_wgrad_dw":
+        for lw, pf, rps, tb in itertools.product(
+            WGRAD_DW_LANES_W,
+            WGRAD_DW_PREFETCH,
+            _DW_TRIM_WGRAD_DW_RPS,
+            _DW_TRIM_WGRAD_DW_BLOCKS,
+        ):
+            yield dict(
+                lanes_c=8, lanes_w=lw, prefetch=pf, rows_per_seg=rps, target_blocks=tb
+            )
+    elif variant == "direct_wgrad_dw_mfma":
+        for (qt, un), rpc, pf, tb in itertools.product(
+            WGRAD_DW_MFMA_TILES,
+            _DW_TRIM_WGRAD_DW_MFMA_RPC,
+            WGRAD_DW_MFMA_PREFETCH,
+            _DW_TRIM_WGRAD_DW_MFMA_BLOCKS,
+        ):
+            yield dict(
+                q_tiles=qt,
+                rows_per_chunk=rpc,
+                prefetch=pf,
+                target_blocks=tb,
+                unfold_n=un,
+            )
+
+
+def _dw_trim_grid(
+    variant: str, arch: str, dtype: str, caps: DirectCaps
+) -> Iterator[dict]:
+    """The measured grid of a trimmed cell: its base rows (none on a cell the
+    family gained) and its winners, each once."""
+    seen = set()
+    base = (
+        ()
+        if variant in _DW_KEPT and _dw_cell_added(variant, caps)
+        else _dw_trim_base(variant, arch, caps)
+    )
+    kept = _dw_kept_knobs(variant, dtype, caps) if variant in _DW_KEPT else ()
+    for knobs in itertools.chain(base, kept):
+        key = frozenset(knobs.items())
+        if key not in seen:
+            seen.add(key)
+            yield knobs
+
+
 def _knob_grid(
     variant: str, arch: str, dtype: str, caps: Optional[DirectCaps] = None
 ) -> Iterator[dict]:
+    if _dw_trimmed(variant, arch, caps):
+        yield from _dw_trim_grid(variant, arch, dtype, caps)
+        return
+    if caps is None and arch == _DW_TRIM_ARCH and variant in _DW_TRIMMED:
+        # Every cell: the full grid, then the winners it lacks.
+        seen = set()
+        for knobs in _knob_grid_base(variant, arch, dtype, caps):
+            seen.add(frozenset(knobs.items()))
+            yield knobs
+        for knobs in (
+            _dw_kept_knobs(variant, dtype, None) if variant in _DW_KEPT else ()
+        ):
+            if frozenset(knobs.items()) not in seen:
+                seen.add(frozenset(knobs.items()))
+                yield knobs
+        return
     for knobs in _knob_grid_base(variant, arch, dtype, caps):
         yield knobs
         if (
@@ -4919,9 +5423,12 @@ def _knob_grid_base(
     elif variant == _DGRAD_PP_MFMA:
         if arch != "gfx950":
             return  # 16-byte LDS DMA and transposing LDS reads: gfx950 only
-        from kernels.common.conv_direct_dgrad_pp_mfma import BLOCK_K
+        from kernels.common.conv_direct_dgrad_pp_mfma import (
+            BLOCK_K,
+            GROUPED_BLOCK_K,
+        )
 
-        for bk in BLOCK_K:
+        for bk in GROUPED_BLOCK_K if caps is not None and caps.cpg > 0 else BLOCK_K:
             yield dict(block_k=bk)
     elif variant == _DGRAD_WMMA:
         from rocke.core.arch import ArchTarget
@@ -6617,9 +7124,12 @@ def _caps_jobs(
             continue
         if variant in _MFMA_DGRAD and _mfma_knobs_reason(probe, knobs, arch):
             continue
-        if variant == "direct_depthwise_dgrad_win" and _dw_win_policy_reason(
-            caps, knobs, arch, wave_size
+        if (
+            variant == "direct_depthwise_dgrad_win"
+            and not _dw_trimmed(variant, arch, caps)
+            and _dw_win_policy_reason(caps, knobs, arch, wave_size)
         ):
+            # (a trimmed cell's rows passed _dw_trim_policy_reason already)
             continue
         if variant == "direct_grouped_dgrad_fused" and _dgrad_fused_policy_reason(
             caps, knobs, arch, dtype

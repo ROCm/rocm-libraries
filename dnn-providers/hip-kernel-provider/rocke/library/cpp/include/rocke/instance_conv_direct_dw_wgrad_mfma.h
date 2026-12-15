@@ -52,6 +52,7 @@ extern "C" {
  *      unfold_n: int = 1
  *      xcd_pair: bool = False
  *      swz: bool = False
+ *      adir: bool = False       # direct A window reads, per-unit DMA bases
  *
  *  Stride 2 runs four stride-1 sub-problems (one per input row/column
  *  parity) side by side on the grid's z axis.
@@ -71,6 +72,10 @@ typedef struct rocke_dw_wgrad_mfma_spec
     /* Swizzled staging: flip the 64 B half of a staged 128 B pixel row on
      * columns with bit 1 set. */
     bool swz; /* default false */
+    /* Every lane reads its channel's whole A window (LDS broadcast) instead
+     * of quad broadcasts, and the DMA lane offsets are built once per unit.
+     * Name flag adir. */
+    bool adir; /* default false */
 } rocke_dw_wgrad_mfma_spec_t;
 
 rocke_dw_wgrad_mfma_spec_t rocke_dw_wgrad_mfma_spec_default(void);
@@ -83,7 +88,7 @@ void rocke_dw_wgrad_mfma_launch_geometry(const rocke_dw_wgrad_mfma_spec_t* spec,
                                          int grid[3],
                                          int block[3]);
 /* kernel_name_join(name, f{KH}x{KW}p{PAD}s{stride}, qt{n}, rpc{n}, pf{n},
- * un{n}, tb{n}, flags [bf16, xcdp, swz]). */
+ * un{n}, tb{n}, flags [bf16, xcdp, swz, adir]). */
 rocke_status_t rocke_dw_wgrad_mfma_kernel_name(const rocke_dw_wgrad_mfma_spec_t* spec,
                                                char* out,
                                                size_t out_cap);
