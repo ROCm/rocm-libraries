@@ -104,6 +104,7 @@ from ..Toolchain.Component import Assembler
 from ..Components.CustomSchedule import hasCustomSchedule
 
 from ..Component import TensorDataMover
+from ..Components.Subtile.SubtileLdsLayout import subtileLdsNumBytes
 from ..Components.TDMStoreInst import tdmStoreLdsBytes, tdmStoreLdsPads, tdmStoreRejectReason, tdmStoreVectorRejectReason
 from ..Components.TensorDataMover import TensorDataMoverLoad
 from .Utilities import TDM_PAD_INTERVAL_LIMIT, isSubtileIterateMode, reject, roundupRatio, pvar
@@ -9557,6 +9558,9 @@ class Solution(collections.abc.Mapping):
         break
       state["_TDMStoreLdsPad"] = pad
       tdmStoreBytes = tdmStoreLdsBytes(state)
+    if state["UseSubtileImpl"]:
+      # The subtile layout, not the legacy per-operand arithmetic, decides what is allocated.
+      ldsNumBytes = max(ldsNumBytes, subtileLdsNumBytes(state, isaInfoMap[isa].archCaps))
     ldsNumBytes = max(ldsNumBytes, state["LdsOffsetBias"] + epilogueSize, state["_TDMStoreLdsOffset"] + tdmStoreBytes)
 
     state["LdsBytesNoAmax"] = ldsNumBytes
