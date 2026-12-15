@@ -1552,8 +1552,9 @@ TEST(DataInitializationMXFastPath, Gfx1250MXFastPathResetsAcrossProblems)
         << "expected scales for different geometries must differ in content";
 }
 
-// When a solution changes mxScaleFormat (e.g. 1→0), the fast path must be
-// skipped so copySwizzledToGPUBuffer can upload the correct layout.
+// When a solution changes mxScaleFormat (e.g. 2→0→2), the fast path must be
+// skipped so copySwizzledToGPUBuffer can upload the correct layout. Verifies
+// the actual scale bytes after each format transition and cache hit.
 TEST(DataInitializationMXFastPath, Gfx1250MXFormatChangeForcesSlowPath)
 {
     int deviceCount = 0;
@@ -1565,7 +1566,8 @@ TEST(DataInitializationMXFastPath, Gfx1250MXFormatChangeForcesSlowPath)
     useGfx1250ScaleDescriptors(factory);
     MXReuseProbe                              dataInit(args, factory);
     dataInit.useGfx1250ScaleLayout();
-    auto* problem = factory.problems()[0].get();
+    auto*       problem = factory.problems()[0].get();
+    auto const& gemm    = dynamic_cast<ContractionProblemGemm const&>(*problem);
 
     TimingCapture capture(true);
 
@@ -1576,48 +1578,97 @@ TEST(DataInitializationMXFastPath, Gfx1250MXFormatChangeForcesSlowPath)
         return false;
     };
 
-    // First eval with format=2 (InMemorySwizzle): slow path.
+    // Helper: read back MXSA and MXSB scale bytes.
+    auto readScales = [&](std::shared_ptr<TensileLite::ProblemInputs> const& inputs) {
+        auto const* gi = dynamic_cast<TensileLite::ContractionInputs const*>(inputs.get());
+        auto a = readDevice(gi->mxsa, gemm.mxsa().totalAllocatedBytes());
+        auto b = readDevice(gi->mxsb, gemm.mxsb().totalAllocatedBytes());
+        return std::make_pair(std::move(a), std::move(b));
+    };
+
+    // Compute expected swizzled scales (format 2 via HostPreSwizzle reference).
+    auto expectedSwizzled = [&]() {
+        auto refArgs = makeMXLaunchArgs({{128, 128, 1, 512}});
+        setOption(refArgs, "mx-scale-format", 1);
+        TensileLite::Client::ClientProblemFactory refFactory(refArgs);
+        useGfx1250ScaleDescriptors(refFactory);
+        MXReuseProbe refInit(refArgs, refFactory);
+        refInit.useGfx1250ScaleLayout();
+        auto* refProblem = refFactory.problems()[0].get();
+        auto const& refGemm = dynamic_cast<ContractionProblemGemm const&>(*refProblem);
+        ContractionSolution refSol;
+        setMXSolution(refSol, 1, 128);
+        refInit.preProblem(refProblem);
+        refInit.prepareCPUInputs(refProblem);
+        refInit.preSolution(&refSol);
+        auto refInputs = refInit.prepareGPUInputs(refProblem);
+        auto const* refGI = dynamic_cast<TensileLite::ContractionInputs const*>(refInputs.get());
+        auto a = readDevice(refGI->mxsa, refGemm.mxsa().totalAllocatedBytes());
+        auto b = readDevice(refGI->mxsb, refGemm.mxsb().totalAllocatedBytes());
+        refInit.postSolution();
+        refInit.postProblem();
+        return std::make_pair(std::move(a), std::move(b));
+    }();
+
     ContractionSolution swizzled;
     setMXSolution(swizzled, /*mxScaleFormat=*/2, /*miK=*/128);
-    dataInit.preProblem(problem);
-    dataInit.prepareCPUInputs(problem);
-    dataInit.preSolution(&swizzled);
-    TensileLite::Client::g_timingBuffer.clear();
-    dataInit.prepareGPUInputs(problem);
-    EXPECT_TRUE(hasSlowPath()) << "first eval should take the slow path";
-    dataInit.postSolution();
-
-    // Second eval with same format=2: fast path.
-    dataInit.preSolution(&swizzled);
-    TensileLite::Client::g_timingBuffer.clear();
-    dataInit.prepareGPUInputs(problem);
-    EXPECT_FALSE(hasSlowPath()) << "same format should take the fast path";
-    dataInit.postSolution();
-
-    // Third eval with format=0: must take slow path (format changed).
     ContractionSolution canonical;
     setMXSolution(canonical, /*mxScaleFormat=*/0, /*miK=*/128);
+
+    dataInit.preProblem(problem);
+    dataInit.prepareCPUInputs(problem);
+
+    // First eval: format=2 → slow path. Verify swizzled layout.
+    dataInit.preSolution(&swizzled);
+    TensileLite::Client::g_timingBuffer.clear();
+    auto inputs1 = dataInit.prepareGPUInputs(problem);
+    EXPECT_TRUE(hasSlowPath()) << "first eval should take the slow path";
+    auto [a1, b1] = readScales(inputs1);
+    EXPECT_EQ(a1, expectedSwizzled.first) << "format-2 A scales must match swizzled layout";
+    EXPECT_EQ(b1, expectedSwizzled.second) << "format-2 B scales must match swizzled layout";
+    dataInit.postSolution();
+
+    // Second eval: same format=2 → fast path. Scales unchanged.
+    dataInit.preSolution(&swizzled);
+    TensileLite::Client::g_timingBuffer.clear();
+    auto inputs2 = dataInit.prepareGPUInputs(problem);
+    EXPECT_FALSE(hasSlowPath()) << "same format should take the fast path";
+    auto [a2, b2] = readScales(inputs2);
+    EXPECT_EQ(a2, expectedSwizzled.first) << "cache-hit A must match swizzled layout";
+    EXPECT_EQ(b2, expectedSwizzled.second) << "cache-hit B must match swizzled layout";
+    dataInit.postSolution();
+
+    // Third eval: format=0 → slow path. Canonical layout (host scales as-is).
     dataInit.preSolution(&canonical);
     TensileLite::Client::g_timingBuffer.clear();
-    dataInit.prepareGPUInputs(problem);
-    EXPECT_TRUE(hasSlowPath())
-        << "mxScaleFormat change (1->0) should force the slow path";
+    auto inputs3 = dataInit.prepareGPUInputs(problem);
+    EXPECT_TRUE(hasSlowPath()) << "format change (2->0) should force the slow path";
+    auto [a3, b3] = readScales(inputs3);
+    // Canonical scales must differ from swizzled layout.
+    auto canonicalA = dataInit.canonicalBytes(ContractionProblemGemm::TENSOR::MXSA, gemm.mxsa());
+    auto canonicalB = dataInit.canonicalBytes(ContractionProblemGemm::TENSOR::MXSB, gemm.mxsb());
+    EXPECT_EQ(a3, canonicalA) << "format-0 A must match canonical host scales";
+    EXPECT_EQ(b3, canonicalB) << "format-0 B must match canonical host scales";
     dataInit.postSolution();
 
-    // Fourth eval with format=2 again: must take slow path (format changed back).
+    // Fourth eval: format=2 again → slow path. Swizzled layout restored.
     dataInit.preSolution(&swizzled);
     TensileLite::Client::g_timingBuffer.clear();
-    dataInit.prepareGPUInputs(problem);
-    EXPECT_TRUE(hasSlowPath())
-        << "mxScaleFormat change (0->1) should force the slow path";
+    auto inputs4 = dataInit.prepareGPUInputs(problem);
+    EXPECT_TRUE(hasSlowPath()) << "format change (0->2) should force the slow path";
+    auto [a4, b4] = readScales(inputs4);
+    EXPECT_EQ(a4, expectedSwizzled.first) << "restored format-2 A must match swizzled layout";
+    EXPECT_EQ(b4, expectedSwizzled.second) << "restored format-2 B must match swizzled layout";
     dataInit.postSolution();
 
-    // Fifth eval with same format=2: fast path again.
+    // Fifth eval: same format=2 → fast path. Cache hit preserves swizzled bytes.
     dataInit.preSolution(&swizzled);
     TensileLite::Client::g_timingBuffer.clear();
-    dataInit.prepareGPUInputs(problem);
-    EXPECT_FALSE(hasSlowPath())
-        << "stable format should take the fast path";
+    auto inputs5 = dataInit.prepareGPUInputs(problem);
+    EXPECT_FALSE(hasSlowPath()) << "stable format should take the fast path";
+    auto [a5, b5] = readScales(inputs5);
+    EXPECT_EQ(a5, expectedSwizzled.first) << "final cache-hit A must match swizzled layout";
+    EXPECT_EQ(b5, expectedSwizzled.second) << "final cache-hit B must match swizzled layout";
     dataInit.postSolution();
 
     dataInit.postProblem();
@@ -1833,6 +1884,129 @@ TEST(DataInitializationMXFastPath, ValidatedCacheHitRestoresD)
     dataInit.postProblem();
 }
 
+// Regression: a multi-problem config where problem 2 revisits problem 0's
+// tensor A geometry with regenerated source data. The GPU bytes for problem 2
+// must differ from problem 0's because the source data was regenerated.
+// This catches stale cross-problem staging cache reuse.
+TEST(DataInitializationSwizzleFastPath, GeometryRevisitWithRegeneratedData)
+{
+    int deviceCount = 0;
+    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
+        GTEST_SKIP() << "No HIP device";
+
+    // Problems 0 and 2 share tensor A geometry (K=256, M=256).
+    // Problem 1 has different geometry (K=256, M=384).
+    // init-c=SerialDim0 makes m_problemDependentData true, so
+    // initializeCPUInputs() regenerates ALL tensor data (including A)
+    // for each problem — even though init-a is RandomNarrow.
+    auto args = makeMXLaunchArgs({{256, 128, 1, 256}, {384, 128, 1, 256}, {256, 192, 1, 256}});
+    setOption(args, "mx-a-block", 0);
+    setOption(args, "mx-b-block", 0);
+    setOption(args, "mx-scale-format", 0);
+    setOption(args, "init-c", TensileLite::Client::InitMode::SerialDim0);
+    setOption(args, "problem-identifier", std::string("Contraction_l_Alik_Bljk_Cijk_Dijk"));
+    setOption(args, "swizzle-tensor-a", true);
+    setOption(args, "swizzle-tensor-b", false);
+    TensileLite::Client::ClientProblemFactory factory(args);
+    DataInitialization                        dataInit(args, factory);
+
+    ContractionSolution solution;
+
+    // Collect GPU tensor A bytes for each problem.
+    std::vector<std::vector<uint8_t>> gpuA(3);
+    for(size_t pi = 0; pi < 3; ++pi)
+    {
+        auto* problem = factory.problems()[pi].get();
+        auto const& gemm = dynamic_cast<ContractionProblemGemm const&>(*problem);
+
+        dataInit.preProblem(problem);
+        dataInit.prepareCPUInputs(problem);
+        dataInit.preSolution(&solution);
+        auto const  inputs = dataInit.prepareGPUInputs(problem);
+        auto const* gi     = dynamic_cast<TensileLite::ContractionInputs const*>(inputs.get());
+        gpuA[pi] = readDevice(gi->a, gemm.a().totalAllocatedBytes());
+        dataInit.postSolution();
+        dataInit.postProblem();
+    }
+
+    // Problems 0 and 2 share A geometry but have regenerated source data.
+    // Their GPU bytes must differ — stale reuse would make them identical.
+    ASSERT_EQ(gpuA[0].size(), gpuA[2].size());
+    EXPECT_NE(gpuA[0], gpuA[2])
+        << "problem 0 and 2 share A geometry but have different source data; "
+           "GPU bytes must differ (stale staging cache would make them identical)";
+}
+
+// Regression: two DataInitialization instances processed sequentially on the
+// same thread (simulating split-device), both with swizzled tensor B at the
+// same geometry but different source data. Each instance must upload its own
+// staged bytes, not reuse the other's.
+TEST(DataInitializationSwizzleFastPath, MultiInstanceSameGeometryDifferentData)
+{
+    using TensileLite::Client::detail::stageSwizzledTensor;
+    using TensileLite::Client::detail::swizzleStageGeometry;
+
+    int deviceCount = 0;
+    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
+        GTEST_SKIP() << "No HIP device";
+
+    const bool padTo64 = true;
+
+    // Two instances with the same problem shape but independently randomized data.
+    auto makeInstance = [&]() {
+        auto args = makeMXLaunchArgs({{128, 128, 1, 256}});
+        setOption(args, "mx-a-block", 0);
+        setOption(args, "mx-b-block", 0);
+        setOption(args, "mx-scale-format", 0);
+        setOption(args, "problem-identifier", std::string("Contraction_l_Alik_Bljk_Cijk_Dijk"));
+        setOption(args, "swizzle-tensor-a", false);
+        setOption(args, "swizzle-tensor-b", true);
+        auto factory = std::make_shared<TensileLite::Client::ClientProblemFactory>(args);
+        auto init    = std::make_shared<DataInitialization>(args, *factory);
+        return std::make_tuple(std::move(args), std::move(factory), std::move(init));
+    };
+
+    auto [args0, factory0, init0] = makeInstance();
+    auto [args1, factory1, init1] = makeInstance();
+
+    ContractionSolution solution;
+
+    // Instance 0: prepare and read GPU tensor B.
+    auto*       problem0 = factory0->problems()[0].get();
+    auto const& gemm0    = dynamic_cast<ContractionProblemGemm const&>(*problem0);
+    init0->preProblem(problem0);
+    init0->prepareCPUInputs(problem0);
+    init0->preSolution(&solution);
+    auto const  inputs0 = init0->prepareGPUInputs(problem0);
+    auto const* gi0     = dynamic_cast<TensileLite::ContractionInputs const*>(inputs0.get());
+    auto const  geom0   = swizzleStageGeometry(gemm0.b(), padTo64);
+    auto        gpu0    = readDevice(gi0->b, geom0.totalNative
+                                             * static_cast<size_t>(gemm0.b().elementBytes()));
+    init0->postSolution();
+    init0->postProblem();
+
+    // Instance 1: prepare and read GPU tensor B (same geometry, different data).
+    auto*       problem1 = factory1->problems()[0].get();
+    auto const& gemm1    = dynamic_cast<ContractionProblemGemm const&>(*problem1);
+    init1->preProblem(problem1);
+    init1->prepareCPUInputs(problem1);
+    init1->preSolution(&solution);
+    auto const  inputs1 = init1->prepareGPUInputs(problem1);
+    auto const* gi1     = dynamic_cast<TensileLite::ContractionInputs const*>(inputs1.get());
+    auto const  geom1   = swizzleStageGeometry(gemm1.b(), padTo64);
+    auto        gpu1    = readDevice(gi1->b, geom1.totalNative
+                                             * static_cast<size_t>(gemm1.b().elementBytes()));
+    init1->postSolution();
+    init1->postProblem();
+
+    // The two instances have different random source data, so their GPU
+    // buffers must differ despite identical geometry.
+    ASSERT_EQ(gpu0.size(), gpu1.size());
+    EXPECT_NE(gpu0, gpu1)
+        << "two instances with the same geometry but different source data must "
+           "produce different GPU bytes; cross-instance cache contamination detected";
+}
+
 // With output validation and --check-synchronizer both off, the Synchronizer
 // buffer must still be zeroed before a kernel that may use it.  Dirtying it
 // before a cache hit exercises the fast path's conditional memset.
@@ -1919,8 +2093,14 @@ TEST(DataInitializationMXFastPath, RotationMode1OutputResetWithValidation)
     if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
         GTEST_SKIP() << "No HIP device";
 
-    // Mode-1 rotation with validation.
-    auto args = makeFloatUploadArgs();
+    // Mode-1 rotation with validation. Use problem-independent init (Random)
+    // so !m_problemDependentData is true and only the rotation guard decides
+    // the path — matching the fixture used by the timing-only variant.
+    auto args = makeMinimalClientArgs(0);
+    for(auto const* name : {"type", "a-type", "b-type", "c-type", "d-type",
+                            "compute-input-type-A", "compute-input-type-B"})
+        setOption(args, name, rocisa::DataType::Float);
+    setOption(args, "problem-size", std::vector<std::vector<size_t>>{{16, 24, 1, 32}});
     setOption(args, "rotating-buffer-size", 2);
     setOption(args, "rotating-buffer-mode", 1);
     setOption(args, "num-elements-to-validate", -1);
@@ -3167,9 +3347,10 @@ TEST(DataInitializationSwizzle, UploadsTheStagedLayoutForAAndB)
     dataInit.postSolution();
     dataInit.postProblem();
 
-    // Pass 2: slow path again — preProblem() resets the fast-path latch, so
-    // copySwizzledToGPUBuffer runs and hits g_swizzleCache (staging cache hit).
-    // This is a real scenario: a multi-problem config with repeated shapes.
+    // Pass 2: slow path again — preProblem() resets the fast-path latch and
+    // copySwizzledToGPUBuffer clears g_swizzleCache, so staging is rebuilt
+    // from fresh CPU data. This is a real scenario: a multi-problem config
+    // with repeated shapes where source data may have been regenerated.
     dataInit.preProblem(problem);
     dataInit.preSolution(&solution);
     {
@@ -3178,7 +3359,7 @@ TEST(DataInitializationSwizzle, UploadsTheStagedLayoutForAAndB)
         EXPECT_TRUE(hasSlowPath()) << "pass 2 should take the slow path";
         auto const* gi     = dynamic_cast<TensileLite::ContractionInputs const*>(inputs.get());
         ASSERT_NE(gi, nullptr);
-        verifyTensors(gi, "pass 2 (staging cache hit)");
+        verifyTensors(gi, "pass 2 (fresh staging)");
     }
     dataInit.postSolution();
     dataInit.postProblem();

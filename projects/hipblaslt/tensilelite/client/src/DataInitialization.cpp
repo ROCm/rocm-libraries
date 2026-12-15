@@ -55,78 +55,7 @@ namespace TensileLite
 {
     namespace Client
     {
-        template <typename K, typename T, std::size_t MaxNumEntries = 128>
-        class LRUCache
-        {
-            using Entries    = std::list<K>;
-            using EntryTrack = std::pair<T, typename Entries::iterator>;
-            using EntryMap   = std::map<K, EntryTrack>;
-
-        public:
-            template <typename... Args>
-            std::pair<typename EntryMap::iterator, bool> emplace(const K& key, Args&&... args)
-            {
-                if(!entryMap.count(key))
-                {
-                    entries.push_back(key);
-                    auto&& ret = entryMap.emplace(
-                        key, std::make_pair(T(std::forward<Args>(args)...), --entries.end()));
-                    while(entries.size() > MaxNumEntries)
-                    {
-                        auto& front = entries.front();
-                        entryMap.erase(front);
-                        entries.pop_front();
-                    }
-                    return ret;
-                }
-                else
-                {
-                    auto& track = entryMap.at(key);
-                    track.first = T(std::forward<Args>(args)...);
-                    entries.splice(entries.end(), entries, track.second);
-                }
-                return {entryMap.find(key), true};
-            }
-
-            size_t count(const K& key) const
-            {
-                return entryMap.count(key);
-            }
-
-            const T& at(const K& key) const
-            {
-                auto& track = entryMap.at(key);
-                entries.splice(entries.end(), entries, track.second);
-                return track.first;
-            }
-
-            T& at(const K& key)
-            {
-                auto& track = entryMap.at(key);
-                entries.splice(entries.end(), entries, track.second);
-                return track.first;
-            }
-
-            const K& back() const
-            {
-                return entries.back();
-            }
-
-        private:
-            EntryMap entryMap;
-            Entries  entries;
-        };
-
-        using BitWidth        = uint8_t;
-        using Size            = uint64_t;
-        // Key includes the tensor index so A and B (which can share dtype+sizes on a square
-        // problem) get distinct swizzle entries instead of aliasing each other's data, plus the
-        // batch count, batch stride and leading dimension that shape the staged buffer, and the K padding
-        // unit (the selected kernel decides it: see swizzledKPadsTo64Bytes).
-        using SwizzleCacheKey = std::tuple<size_t, BitWidth, Size, Size, Size, Size, Size, Size>;
-        using SwizzleCacheVal = ::Tensor::Manipulation::Tensor;
-        using SwizzleCache    = LRUCache<SwizzleCacheKey, SwizzleCacheVal>;
-        static thread_local SwizzleCache g_swizzleCache;
+        using BitWidth = uint8_t;
 
         // Each rotating copy starts on a 256-byte boundary.
         static size_t rotatingBytes(size_t bytes)
@@ -3475,44 +3404,17 @@ namespace TensileLite
                         = detail::swizzledKPadsTo64Bytes(desc.dataType(), subtileSwizzle);
                     const auto geom = detail::swizzleStageGeometry(desc, padTo64Bytes);
 
-                    auto swizzleKey = std::make_tuple(i,
-                                                      toBitWidth(desc.dataType()),
-                                                      geom.unrolledSize,
-                                                      geom.tiledSize,
-                                                      Size(geom.numBatch),
-                                                      Size(geom.batchStride),
-                                                      Size(geom.srcLd),
-                                                      Size(geom.padUnitK));
-
-                    if(g_swizzleCache.count(swizzleKey))
-                    {
-                        if(swizzleKey != g_swizzleCache.back())
-                        {
-                            Tensor& staged = g_swizzleCache.at(swizzleKey);
-                            invalidateGPUValid(p);
-                            ptr            = copyInputBuffers(desc,
-                                                   p.gpuInput.valid.get(),
-                                                   staged.as<void>(),
-                                                   geom.totalNative,
-                                                   hipMemcpyHostToDevice);
-                        }
-                        else
-                        {
-                            ptr = p.gpuInput.valid.get();
-                        }
-                    }
-                    else
-                    {
-                        Tensor staged
-                            = detail::stageSwizzledTensor(desc, p.cpuInput.valid.get(), geom);
-                        invalidateGPUValid(p);
-                        ptr = copyInputBuffers(desc,
-                                               p.gpuInput.valid.get(),
-                                               staged.as<void>(),
-                                               geom.totalNative,
-                                               hipMemcpyHostToDevice);
-                        g_swizzleCache.emplace(swizzleKey, std::move(staged));
-                    }
+                    // Stage the swizzled layout from the current CPU source data
+                    // and upload it. Each slow-path call stages fresh — the GPU
+                    // fast path skips this function entirely on subsequent evals.
+                    Tensor staged
+                        = detail::stageSwizzledTensor(desc, p.cpuInput.valid.get(), geom);
+                    invalidateGPUValid(p);
+                    ptr = copyInputBuffers(desc,
+                                           p.gpuInput.valid.get(),
+                                           staged.as<void>(),
+                                           geom.totalNative,
+                                           hipMemcpyHostToDevice);
                 }
                 else if(needMXSwizzle)
                 {

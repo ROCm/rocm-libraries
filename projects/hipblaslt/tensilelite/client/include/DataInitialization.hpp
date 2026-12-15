@@ -238,6 +238,7 @@ namespace TensileLite
             // conditions (arch, solution format, ...), which is how the two checks used to drift.
             using InputEpoch = size_t;
 
+
             // Problem-level epoch, for use right after prepareCPUInputs().
             InputEpoch inputEpoch() const
             {
