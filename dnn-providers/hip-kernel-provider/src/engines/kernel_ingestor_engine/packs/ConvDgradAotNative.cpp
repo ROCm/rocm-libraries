@@ -43,6 +43,7 @@
 #include "engines/kernel_ingestor_engine/descriptors/rocKE/gfx950_conv_dgrad_aot/ConvDgradTableUploadContract.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvDgradAotGeometry.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvDirectLabelGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwNativeDgradGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwTranspose.hpp"
 #include "engines/kernel_ingestor_engine/packs/HelperRegistry.hpp"
@@ -78,6 +79,7 @@ using namespace hipdnn_plugin_sdk::ingestor;
 namespace data_objects = hipdnn_flatbuffers_sdk::data_objects;
 namespace dgrad = conv_dgrad_aot;
 namespace native = conv_nchw_native;
+namespace direct_label = conv_direct_label;
 
 namespace
 {
@@ -371,7 +373,28 @@ std::optional<dgrad::AotInstance> aotInstance(const KernelDefinition& kernel,
     {
         return std::nullopt;
     }
-    return dgrad::parseAotInstance(KernelMetadata{kernel}, target);
+    // An ordinal-tagged direct instance (convolution_direct_label.py): the engine's own
+    // spec of a direct identity whose enrolled knob tuple another instance takes, told
+    // apart by a catalog ordinal (>= 1) in block_q, which its variant does not read. It
+    // is that spec with block_q 0.
+    const KernelMetadata metadata{kernel};
+    if(const auto ordinal = metadata.intField("block_q");
+       ordinal && *ordinal >= 1
+       && metadata.intField("kernel_family")
+              == std::optional<int64_t>(static_cast<int64_t>(dgrad::KernelFamily::DIRECT)))
+    {
+        const auto* variantName = metadata.stringField("direct_variant");
+        const auto variant
+            = variantName == nullptr ? std::nullopt : dgrad::parseDirectVariant(*variantName);
+        if(!variant || dgrad::directVariantUses(*variant, "block_q"))
+        {
+            return std::nullopt;
+        }
+        auto base = kernel;
+        base.metadata["block_q"] = int64_t{0};
+        return dgrad::parseAotInstance(KernelMetadata{base}, target);
+    }
+    return dgrad::parseAotInstance(metadata, target);
 }
 
 /// Where a helper is looked up: the same pack, the same archive, the instance's dtype,
@@ -557,11 +580,58 @@ struct AotPrepared
     std::string dtype;
     std::optional<dgrad::AotInstance> instance;
     std::optional<native::DgradInstance> native = std::nullopt;
+    std::optional<direct_label::Instance> label = std::nullopt;
 };
+
+/// Whether @p kernel describes a generic label instance (make_conv_direct_label_kdp.py):
+/// layout NHWC and kernel_family direct_label::KERNEL_FAMILY.
+bool isDirectLabelKernel(const KernelDefinition& kernel)
+{
+    const KernelMetadata metadata{kernel};
+    const auto* layout = metadata.stringField("layout");
+    return layout != nullptr && *layout == "NHWC"
+           && metadata.intField("kernel_family")
+                  == std::optional<int64_t>(direct_label::KERNEL_FAMILY);
+}
+
+/// The generic label instance @p kernel describes on @p target: gfx950, a single prebuilt
+/// launch, wave size 64, and an instance_id that is the rocKE label of a dgrad family
+/// ConvDirectLabelGeometry.hpp launches, in the kernel's dtype.
+std::optional<direct_label::Instance> directLabelInstance(const KernelDefinition& kernel,
+                                                          const dgrad::Target& target)
+{
+    const KernelMetadata metadata{kernel};
+    const auto* label = metadata.stringField("instance_id");
+    const auto* dtype = metadata.stringField("dtype");
+    if(target.arch != "gfx950" || !kernel.sources.empty()
+       || kernel.source.kind != KernelSourceKind::KPACK
+       || metadata.intField("wave_size") != std::optional<int64_t>(direct_label::WAVE_SIZE)
+       || label == nullptr || dtype == nullptr)
+    {
+        return std::nullopt;
+    }
+    auto instance = direct_label::parseInstance(*label);
+    if(!instance
+       || (instance->family != direct_label::Family::PP_DGRAD
+           && instance->family != direct_label::Family::WIN_DGRAD)
+       || instance->label.dtype != *dtype)
+    {
+        HIPDNN_PLUGIN_LOG_WARN("ConvDgradAot: skipping label kernel " << *label);
+        return std::nullopt;
+    }
+    return instance;
+}
 
 AotPrepared decodeAot(const KernelDefinition& kernel, const dgrad::Target& target)
 {
     const auto* dtype = KernelMetadata{kernel}.stringField("dtype");
+    if(isDirectLabelKernel(kernel))
+    {
+        return AotPrepared{dtype == nullptr ? std::string() : *dtype,
+                           std::nullopt,
+                           std::nullopt,
+                           directLabelInstance(kernel, target)};
+    }
     if(isNativeNchwKernel(kernel))
     {
         return AotPrepared{
@@ -581,7 +651,7 @@ std::shared_ptr<const void> aotPrepare(const KernelDefinition& kernel)
     try
     {
         auto prepared = std::make_shared<const AotPrepared>(decodeAot(kernel, E.target));
-        if(prepared->native)
+        if(prepared->native || prepared->label || isDirectLabelKernel(kernel))
         {
             return prepared;
         }
@@ -649,24 +719,66 @@ struct StagedPlan
 /// contract that computes it: the dtype pinned, then the instance's plan, every helper
 /// the plan launches present in its pack, and a transpose in its engine for every NCHW
 /// operand.
+/// The plan of generic label @p instance on @p matched (direct_label::dgradPlan): one
+/// launch (pp: forward ABI over the transposed problem; windowed: the dgrad ABI), dY in,
+/// the dgrad's own filter, dX out, all
+/// NHWC, so the engine's NCHW transposes stage an NCHW graph's operands as for its own
+/// kernels.
+std::optional<dgrad::Plan> directLabelPlan(const MatchedProblem& matched,
+                                           const direct_label::Instance& instance)
+{
+    const auto& p = matched.problem;
+    const native::Problem problem{p.n,
+                                  p.c,
+                                  p.k,
+                                  p.hi,
+                                  p.wi,
+                                  p.y,
+                                  p.x,
+                                  p.strideH,
+                                  p.strideW,
+                                  p.padH,
+                                  p.padW,
+                                  p.dilationH,
+                                  p.dilationW,
+                                  p.groups};
+    const auto launch = direct_label::dgradPlan(instance, problem);
+    if(!launch)
+    {
+        return std::nullopt;
+    }
+    dgrad::Plan plan;
+    plan.launched = p;
+    plan.geometry = matched.geometry;
+    plan.steps.push_back(dgrad::makeStep(
+        dgrad::PlanKernel::SELF,
+        launch->abi == direct_label::Abi::DGRAD ? dgrad::Abi::DIRECT_DGRAD : dgrad::Abi::DIRECT_FWD,
+        launch->grid,
+        launch->block,
+        {dgrad::Buffer::DY, dgrad::Buffer::W, dgrad::Buffer::DX},
+        std::vector<int32_t>(launch->kernargs.begin(), launch->kernargs.end())));
+    return plan;
+}
+
 template <const Engine& E>
 std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
                                         const KernelDefinition& kernel)
 {
     AotPrepared scratch;
     const auto& prepared = preparedOf<E>(kernel, scratch);
-    if(prepared.dtype != dtypeName(matched.dtype) || !prepared.instance)
+    if(prepared.dtype != dtypeName(matched.dtype) || (!prepared.instance && !prepared.label))
     {
         return std::nullopt;
     }
-    auto plan = dgrad::instancePlan(matched.problem, *prepared.instance);
+    auto plan = prepared.label ? directLabelPlan(matched, *prepared.label)
+                               : dgrad::instancePlan(matched.problem, *prepared.instance);
     if(!plan)
     {
         return std::nullopt;
     }
     for(const auto& step : plan->steps)
     {
-        if(step.kernel != dgrad::PlanKernel::SELF
+        if(!prepared.label && step.kernel != dgrad::PlanKernel::SELF
            && !findHelper(kernel, prepared.dtype, *prepared.instance->direct, step.kernel))
         {
             return std::nullopt;
@@ -803,7 +915,13 @@ double
         return nativeKernelPlan<E>(*matched, kernel) ? -0.25 : -1.0;
     }
     AotPrepared scratch;
-    return dgrad::planScore(*preparedOf<E>(kernel, scratch).instance,
+    const auto& prepared = preparedOf<E>(kernel, scratch);
+    if(!prepared.instance)
+    {
+        // A generic label kernel: unranked here (the trained ranker orders the catalog).
+        return -0.5;
+    }
+    return dgrad::planScore(*prepared.instance,
                             plan->plan,
                             context.deviceProperties.multiProcessorCount);
 }

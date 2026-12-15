@@ -38,6 +38,7 @@
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/LaunchKernelDefinition.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvDirectLabelGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvFwdAotSelection.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwNativeGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwTranspose.hpp"
@@ -67,6 +68,7 @@ namespace conv = gfx950_conv_fwd;
 namespace sel = conv_fwd_aot;
 namespace gfx1250 = gfx1250_conv_fwd;
 namespace native = conv_nchw_native;
+namespace direct_label = conv_direct_label;
 
 namespace
 {
@@ -579,7 +581,8 @@ bool aotDirectVariantUses(conv::DirectVariant variant, std::string_view field)
 using AotKernel = std::variant<conv::AotInstance,
                                conv::DirectInstance,
                                gfx1250::CatalogKernel,
-                               native::FwdInstance>;
+                               native::FwdInstance,
+                               direct_label::Instance>;
 
 /// The implicit-GEMM instance @p kernel describes: a reviewed pipeline (unroll_k and
 /// async_dma change only the K loop), a default or cshuffle epilogue, and positive
@@ -778,6 +781,7 @@ bool isPrebuilt(const KernelDefinition& kernel)
 /// and a missing field (the loader completes them from the KMD defaults) is malformed
 /// metadata.
 std::optional<AotKernel> nativeInstance(const KernelDefinition& kernel);
+std::optional<AotKernel> directLabelInstance(const KernelDefinition& kernel);
 
 std::optional<AotKernel> gfx950Instance(const KernelDefinition& kernel)
 {
@@ -788,6 +792,33 @@ std::optional<AotKernel> gfx950Instance(const KernelDefinition& kernel)
        && metadataEquals(kernel, "direct_variant", std::string("none")))
     {
         return nativeInstance(kernel);
+    }
+    // kernel_family 3, layout NHWC: a generic label instance (ConvDirectLabelGeometry.hpp).
+    if(metadataEquals(kernel, "layout", std::string("NHWC"))
+       && metadataEquals(kernel, "kernel_family", int64_t{direct_label::KERNEL_FAMILY}))
+    {
+        return directLabelInstance(kernel);
+    }
+    // An ordinal-tagged direct instance (convolution_direct_label.py): the engine's own
+    // spec of a direct identity whose enrolled knob tuple another instance takes, told
+    // apart by a catalog ordinal (>= 1) in block_q, which its variant does not read. It
+    // is that spec with block_q 0.
+    if(const auto ordinal = intMetadata(kernel, "block_q");
+       ordinal && *ordinal >= 1
+       && metadataEquals(kernel,
+                         "kernel_family",
+                         static_cast<int64_t>(conv::KernelFamily::DIRECT_DEPTHWISE)))
+    {
+        const auto* variantName = stringMetadata(kernel, "direct_variant");
+        const auto variant
+            = variantName == nullptr ? std::nullopt : conv::parseDirectVariant(*variantName);
+        if(!variant || aotDirectVariantUses(*variant, "block_q"))
+        {
+            return std::nullopt;
+        }
+        auto base = kernel;
+        base.metadata["block_q"] = int64_t{0};
+        return gfx950Instance(base);
     }
     if(!isPrebuilt(kernel) || !metadataEquals(kernel, "layout", std::string("NHWC"))
        || !metadataEquals(kernel, "wave_size", int64_t{64}))
@@ -850,6 +881,28 @@ std::optional<AotKernel> nativeInstance(const KernelDefinition& kernel)
     if(!instance || instance->label.dtype != *dtype)
     {
         HIPDNN_PLUGIN_LOG_WARN("ConvFwdAot: skipping native NCHW kernel " << *label);
+        return std::nullopt;
+    }
+    return AotKernel(std::move(*instance));
+}
+
+/// The generic label instance @p kernel describes (make_conv_direct_label_kdp.py):
+/// prebuilt code, wave size 64, and an instance_id that is the rocKE label of a forward
+/// family ConvDirectLabelGeometry.hpp launches, in the kernel's dtype.
+std::optional<AotKernel> directLabelInstance(const KernelDefinition& kernel)
+{
+    const auto* label = stringMetadata(kernel, "instance_id");
+    const auto* dtype = stringMetadata(kernel, "dtype");
+    if(!isPrebuilt(kernel) || !metadataEquals(kernel, "wave_size", direct_label::WAVE_SIZE)
+       || label == nullptr || dtype == nullptr)
+    {
+        return std::nullopt;
+    }
+    auto instance = direct_label::parseInstance(*label);
+    if(!instance || instance->family == direct_label::Family::PP_DGRAD
+       || instance->family == direct_label::Family::WIN_DGRAD || instance->label.dtype != *dtype)
+    {
+        HIPDNN_PLUGIN_LOG_WARN("ConvFwdAot: skipping label kernel " << *label);
         return std::nullopt;
     }
     return AotKernel(std::move(*instance));
@@ -1155,6 +1208,46 @@ std::optional<ConvLaunch> nativeLaunch(const MatchedProblem& matched,
     return launch;
 }
 
+/// The launch of generic label @p instance on @p matched (direct_label::fwdPlan): an NHWC
+/// kernel of the direct-conv ABI, so the engine's NCHW transposes stage an NCHW graph's
+/// operands as for its own NHWC direct kernels (aotKernelFits); the whole problem in one
+/// launch.
+std::optional<ConvLaunch> directLabelLaunch(const MatchedProblem& matched,
+                                            const direct_label::Instance& instance)
+{
+    if(!matched.wholeGeometry || !matched.batchChunks.empty())
+    {
+        return std::nullopt;
+    }
+    const auto& p = matched.problem;
+    const native::Problem problem{p.n,
+                                  p.c,
+                                  p.k,
+                                  p.hi,
+                                  p.wi,
+                                  p.y,
+                                  p.x,
+                                  p.strideH,
+                                  p.strideW,
+                                  p.padH,
+                                  p.padW,
+                                  p.dilationH,
+                                  p.dilationW,
+                                  p.groups};
+    const auto plan = direct_label::fwdPlan(instance, problem);
+    if(!plan)
+    {
+        return std::nullopt;
+    }
+    conv::DirectKernargs kernargs{};
+    std::copy(plan->kernargs.begin(), plan->kernargs.end(), kernargs.begin());
+    return ConvLaunch{conv::LaunchGeometry{static_cast<unsigned int>(plan->grid[0]),
+                                           static_cast<unsigned int>(plan->grid[1]),
+                                           static_cast<unsigned int>(plan->grid[2]),
+                                           static_cast<unsigned int>(plan->block)},
+                      kernargs};
+}
+
 /// The launch of @p instance on @p matched, through the family's own capability check
 /// and ABI (conv::aotInstanceLaunch, conv::directInstanceLaunch or gfx1250Launch). A
 /// non-grouped or grouped-halo kernel runs a batch rocKE splits in pieces
@@ -1169,6 +1262,10 @@ std::optional<ConvLaunch> aotInstanceLaunch(const MatchedProblem& matched,
     if(const auto* nchw = std::get_if<native::FwdInstance>(&instance))
     {
         return nativeLaunch(matched, *nchw);
+    }
+    if(const auto* label = std::get_if<direct_label::Instance>(&instance))
+    {
+        return directLabelLaunch(matched, *label);
     }
     const auto* direct = std::get_if<conv::DirectInstance>(&instance);
     if(direct != nullptr && !matched.batchChunks.empty()
@@ -1331,6 +1428,11 @@ double
     if constexpr(isGfx1250(E))
     {
         return static_cast<double>(kernel.priority);
+    }
+    if(std::holds_alternative<direct_label::Instance>(*instance))
+    {
+        // A generic label kernel: unranked here, like the engine's own direct kernels.
+        return -0.5;
     }
     if(std::holds_alternative<native::FwdInstance>(*instance))
     {
