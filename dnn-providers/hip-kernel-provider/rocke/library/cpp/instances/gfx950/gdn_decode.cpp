@@ -23,7 +23,6 @@
 #include "rocke/helper_rocke.helpers.grid.h"
 #include "rocke/helper_rocke.helpers.io.h"
 #include "rocke/helper_rocke.helpers.reduction.h"
-#include "rocke/intexpr.h"
 #include "rocke/ir_internal.h"
 
 const char* const ROCKE_GFX950_GDN_DECODE_GDN_DTYPES[ROCKE_GFX950_GDN_DECODE_GDN_DTYPES_N]
@@ -149,20 +148,15 @@ static int64_t ELEM_BYTES_at(const char* key)
 namespace
 {
 
+// py::checked_add64 / _mul64 with this twin's own overflow texts.
 inline int64_t checked_add64(int64_t a, int64_t b)
 {
-    int64_t out = 0;
-    if(!rocke_intexpr_checked_add(a, b, &out))
-        throw ckc::ValueError("64-bit integer addition overflow");
-    return out;
+    return py::checked_add64(a, b, "64-bit integer addition overflow");
 }
 
 inline int64_t checked_mul64(int64_t a, int64_t b)
 {
-    int64_t out = 0;
-    if(!rocke_intexpr_checked_mul(a, b, &out))
-        throw ckc::ValueError("64-bit integer multiplication overflow");
-    return out;
+    return py::checked_mul64(a, b, "64-bit integer multiplication overflow");
 }
 
 inline int checked_int32(int64_t v)

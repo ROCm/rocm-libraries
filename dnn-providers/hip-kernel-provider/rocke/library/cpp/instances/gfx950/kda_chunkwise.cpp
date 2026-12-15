@@ -22,7 +22,6 @@
 #include "rocke/helper_rocke.helpers.activations.h"
 #include "rocke/helper_rocke.helpers.atoms.h"
 #include "rocke/helper_rocke.helpers.reduction.h"
-#include "rocke/intexpr.h"
 #include "rocke/ir_internal.h"
 
 const int ROCKE_GFX950_KDA_CHUNK_SIZES[ROCKE_GFX950_KDA_CHUNK_SIZES_N] = {16, 32};
@@ -67,21 +66,8 @@ static const rocke_type_t* DTYPE_IR_at(const char* key)
 
 namespace
 {
-inline int64_t checked_add64(int64_t a, int64_t b)
-{
-    int64_t out = 0;
-    if(!rocke_intexpr_checked_add(a, b, &out))
-        throw ckc::ValueError("integer overflow in spec size calculation");
-    return out;
-}
-
-inline int64_t checked_mul64(int64_t a, int64_t b)
-{
-    int64_t out = 0;
-    if(!rocke_intexpr_checked_mul(a, b, &out))
-        throw ckc::ValueError("integer overflow in spec size calculation");
-    return out;
-}
+using py::checked_add64;
+using py::checked_mul64;
 
 inline int checked_narrow_lds_int(int64_t v)
 {

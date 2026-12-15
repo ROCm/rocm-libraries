@@ -37,6 +37,7 @@
 
 #include "rocke/error.hpp"
 #include "rocke/helper_rocke.helpers.spec.h"
+#include "rocke/intexpr.h"
 #include "rocke/ir.h"
 
 namespace py
@@ -56,6 +57,30 @@ inline int64_t floordiv(int64_t a, int64_t b)
 inline int64_t mod(int64_t a, int64_t b)
 {
     return a - floordiv(a, b) * b;
+}
+
+/* a + b and a * b in int64_t, raising a ValueError with `what` when the exact
+ * result leaves int64 (rocke_intexpr_checked_*, the engine's one checked int64
+ * arithmetic). The default text is the twins' spec-size one; a twin that words
+ * it differently passes its own. */
+inline int64_t checked_add64(int64_t a,
+                             int64_t b,
+                             const char* what = "integer overflow in spec size calculation")
+{
+    int64_t out = 0;
+    if(!rocke_intexpr_checked_add(a, b, &out))
+        throw ckc::ValueError(what);
+    return out;
+}
+
+inline int64_t checked_mul64(int64_t a,
+                             int64_t b,
+                             const char* what = "integer overflow in spec size calculation")
+{
+    int64_t out = 0;
+    if(!rocke_intexpr_checked_mul(a, b, &out))
+        throw ckc::ValueError(what);
+    return out;
 }
 
 /* a / b of floats (an int operand converted first); b == 0 raises. */
