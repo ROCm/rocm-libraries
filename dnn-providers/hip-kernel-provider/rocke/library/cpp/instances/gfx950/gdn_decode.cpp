@@ -23,6 +23,7 @@
 #include "rocke/helper_rocke.helpers.grid.h"
 #include "rocke/helper_rocke.helpers.io.h"
 #include "rocke/helper_rocke.helpers.reduction.h"
+#include "rocke/intexpr.h"
 #include "rocke/ir_internal.h"
 
 const char* const ROCKE_GFX950_GDN_DECODE_GDN_DTYPES[ROCKE_GFX950_GDN_DECODE_GDN_DTYPES_N]
@@ -151,7 +152,7 @@ namespace
 inline int64_t checked_add64(int64_t a, int64_t b)
 {
     int64_t out = 0;
-    if(__builtin_add_overflow(a, b, &out))
+    if(!rocke_intexpr_checked_add(a, b, &out))
         throw ckc::ValueError("64-bit integer addition overflow");
     return out;
 }
@@ -159,7 +160,7 @@ inline int64_t checked_add64(int64_t a, int64_t b)
 inline int64_t checked_mul64(int64_t a, int64_t b)
 {
     int64_t out = 0;
-    if(__builtin_mul_overflow(a, b, &out))
+    if(!rocke_intexpr_checked_mul(a, b, &out))
         throw ckc::ValueError("64-bit integer multiplication overflow");
     return out;
 }
