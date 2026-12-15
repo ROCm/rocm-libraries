@@ -33,7 +33,7 @@ Values swept and the stage each knob is searched in are listed below.
 | Parameter | Value |
 |---|---|
 | GPU | (`gfx942`, 304 CUs) |
-| Repository / branch | [ROCm/rocm-libraries](https://github.com/ROCm/rocm-libraries), `develop` at `457ccc7551db4f341f16098f9a1dabcd47ed3b68` (all six hashes below match `develop` from `457ccc7551db4f341f16098f9a1dabcd47ed3b68` through `a0ba4ebe5c8cb7c505a7e5812b8acae795ac2423`, before `#14904`) |
+| Repository / branch | [ROCm/rocm-libraries](https://github.com/ROCm/rocm-libraries), `develop` at `457ccc7551db4f341f16098f9a1dabcd47ed3b68` (all six hashes below match `develop` from `457ccc7551db4f341f16098f9a1dabcd47ed3b68` through `a0ba4ebe5c8cb7c505a7e5812b8acae795ac2423`, before the `develop` commit that changed those sources) |
 | Kernel source SHA-256 (`kernels/gfx942/attention_dense.py`) | `f61d8fa69be01f9e9b07e2a5ed88c45b528d7e9bf87ae0e35ac1cdf3cfb76afb` |
 | Spec SHA-256 (`kernels/common/attention_dense_spec.py`) | `390a0ca4ff20c265c27d84b91b4a7a813bd80a7a2499d21792ddb7e9e48ddf41` |
 | Decode SHA-256 (`kernels/common/attention_dense_decode.py`) | `432c6233056d5d71f020dfd3476965973c2107ba455268d34dcf16c606b92fdb` |
@@ -357,8 +357,7 @@ tuned = tuning_spec_with_knobs(request, "gfx942_dense", QKLA_KNOBS)
 The production sweep, which moves one knob at a time, does not reach this point;
 the full sweep, which crosses every axis, does. Routing either the Step-0
 best-existing-config gap (1.135–1.276×) or this `qk_lookahead` configuration
-into a shipped default or candidate is tracked in
-[ROCm/rocm-libraries#17865](https://github.com/ROCm/rocm-libraries/issues/17865).
+into a shipped default or candidate is tracked in a separate follow-up issue.
 On this head, `xcd_local` alone on the default body averaged 1.036× over
 production (0.997×–1.101× across the 12 shapes; see
 [Ablation chain: decode, six knobs, flag](#ablation-chain-decode-six-knobs-flag)).
@@ -492,7 +491,7 @@ body is a small gain (1.036× geomean, 0.997× to 1.101× across the 12 shapes).
 | 16 | 8192 | 8 | 1.011× (1.010–1.011) | 0.577× (0.576–0.577) | 2.281× (2.281–2.285) | 0.583× (0.582–0.583) | 1.331× (1.328–1.331) |
 | **geomean** | | | **1.036×** | **0.508×** | **2.586×** | **0.526×** | **1.360×** |
 
-Provenance for this run: measured on one MI300X node (`ctr-cx66-mi300x-02`) via
+Provenance for this run: measured on gfx942 (304 CUs) via
 `rocke-gpu` with LLVM flavor `llvm23`. All three seed runs recorded commit
 `fa3a4e422801c05a68a1a46e4f597d3cdadd1c32`, and their recorded source file
 hashes were checked against that commit. All 288 correctness checks per seed
@@ -506,7 +505,7 @@ unchanged).
 The nine historical Step-0 winners from the Step-0 table above were
 reconstructed from their published kernel names (every kernel name reproduced
 exactly on this tree) and re-timed alongside the `gfx942_dense` default and
-`qk_lookahead` in the same run on `ctr-cx66-mi300x-02` at commit
+`qk_lookahead` in the same run on gfx942 (304 CUs) at commit
 `fa3a4e422801c05a68a1a46e4f597d3cdadd1c32` (3 runs each, LLVM flavor `llvm23`;
 emitted IR is unchanged by the subsequent gate/dispatch change). This is a
 re-timing of those nine reconstructed historical configurations, not a re-search
@@ -647,7 +646,7 @@ Provenance. Every run is on a clean tree (the harness refuses a dirty tree).
 Each run records the SHA-256 of the kernel, spec, decode, dispatch and harness
 sources, and all three runs record the same hashes. LLVM flavor `llvm23`. The
 current-head ablation chain and Step-0 re-timing tables above were measured on
-`ctr-cx66-mi300x-02` at commit `fa3a4e422801c05a68a1a46e4f597d3cdadd1c32` (with
+gfx942 (304 CUs) at commit `fa3a4e422801c05a68a1a46e4f597d3cdadd1c32` (with
 emitted IR unchanged by the subsequent gate/dispatch change). For the earlier
 AITER comparison table, the recorded hashes below are of an earlier pre-squash
 branch revision of the kernel and spec sources (not preserved as a standalone
@@ -673,7 +672,6 @@ inputs and had the same maximum absolute error at every shape (8.06e-3 to
 | Hardware target | gfx942, 304 CUs |
 | Kernel source SHA-256 | `6b6c91eef0dd9c84c66f8fd07973e173aaaf3ab00cb9a0b2f023ce12feaffad2` |
 | Benchmark harness SHA-256 | `0b1bdde3a98a91e8e022c2d940b2f3cf8698a22c4d5a98018ae65046d6dece05` |
-| ROCm stack | 10.0.0 |
 | HIP | `7.15.26333` |
 | Python | `3.12.3` |
 | NumPy | `2.5.5` |
