@@ -3,16 +3,16 @@
     "hipkernel:PRelu": [
       {
         "cases": [
-          "channel_alpha_fp32",
-          "shared_alpha_fp32",
-          "channel_alpha_fp16",
           "channel_alpha_bf16",
+          "channel_alpha_channels_last",
+          "channel_alpha_fp16",
+          "channel_alpha_fp32",
+          "channel_alpha_padded",
           "channel_alpha_rank1",
           "channel_alpha_rank2",
           "channel_alpha_rank3",
           "channel_alpha_rank5",
-          "channel_alpha_padded",
-          "channel_alpha_channels_last"
+          "shared_alpha_fp32"
         ],
         "support": {
           "gfx90a": [
