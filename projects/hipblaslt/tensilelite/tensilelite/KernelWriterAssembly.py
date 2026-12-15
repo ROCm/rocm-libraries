@@ -1743,7 +1743,12 @@ class KernelWriterAssembly(KernelWriter):
         self.addSgprVarToPool("GlobalReadIncsMXSB")
     if kernel["ProblemType"]["Sparse"] and not kernel["DirectToVgprSparseMetadata"]:
       module.add(self.defineSgpr("GlobalReadIncsMetadata", self.states.m.numSgprGlobalReadIncs))
-    if self.states.IncLdsBufSwitch:
+    # IncLdsBufSwitch is NumLdsBlk >= 3, which a deep subtile ring also sets.
+    # But the subtile path rotates its stages through SubtileLdsRing and never
+    # reads these, so at PGR>=3 they were allocated and left untouched -- two
+    # registers on the path where the budget is tightest. (Section 3.4's open
+    # question about inheriting classic-path behaviour through this flag.)
+    if self.states.IncLdsBufSwitch and not kernel["UseSubtileImpl"]:
       module.add(self.defineSgpr("LDSBufferReadInc", 1))
       module.add(self.defineSgpr("LDSBufferWriteInc", 1))
 
