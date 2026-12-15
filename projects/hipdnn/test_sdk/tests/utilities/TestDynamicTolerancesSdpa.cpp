@@ -1376,6 +1376,79 @@ TEST(TestDynamicTolerancesSdpa, BwdPerGradientLambdaOverridesSharedAllowance)
     baseOnly.lambda = 6.0;
     EXPECT_DOUBLE_EQ(calculateSdpaBwdOutputTolerance<bfloat16>(params, partial).atol,
                      calculateSdpaBwdOutputTolerance<bfloat16>(params, baseOnly).atol);
+
+    // Individual per-gradient O(1) overrides match single-lambda baselines without cross-talk.
+    const std::array<SdpaBwdOutputKind, 5> allKinds = {SdpaBwdOutputKind::DQ,
+                                                       SdpaBwdOutputKind::DK,
+                                                       SdpaBwdOutputKind::DV,
+                                                       SdpaBwdOutputKind::DBIAS,
+                                                       SdpaBwdOutputKind::DSINK};
+    const std::array<std::optional<double> SdpaBwdToleranceCoefficients::*, 5> o1Members
+        = {&SdpaBwdToleranceCoefficients::dqLambda,
+           &SdpaBwdToleranceCoefficients::dkLambda,
+           &SdpaBwdToleranceCoefficients::dvLambda,
+           &SdpaBwdToleranceCoefficients::dbiasLambda,
+           &SdpaBwdToleranceCoefficients::dsinkLambda};
+    const std::array<std::optional<double> SdpaBwdToleranceCoefficients::*, 5> refMembers
+        = {&SdpaBwdToleranceCoefficients::refDqLambda,
+           &SdpaBwdToleranceCoefficients::refDkLambda,
+           &SdpaBwdToleranceCoefficients::refDvLambda,
+           &SdpaBwdToleranceCoefficients::refDbiasLambda,
+           &SdpaBwdToleranceCoefficients::refDsinkLambda};
+
+    for(size_t i = 0; i < allKinds.size(); ++i)
+    {
+        const double chosenLam = 1.25 + 0.5 * static_cast<double>(i);
+        SdpaBwdToleranceCoefficients onlyOne;
+        onlyOne.lambda = 9.0;
+        onlyOne.*(o1Members[i]) = chosenLam;
+
+        SdpaBwdToleranceCoefficients singleBaseline;
+        singleBaseline.lambda = chosenLam;
+        SdpaBwdToleranceCoefficients fallbackBaseline;
+        fallbackBaseline.lambda = 9.0;
+
+        for(size_t j = 0; j < allKinds.size(); ++j)
+        {
+            params.kind = allKinds[j];
+            const auto actual = calculateSdpaBwdOutputTolerance<bfloat16>(params, onlyOne);
+            const auto expected = calculateSdpaBwdOutputTolerance<bfloat16>(
+                params, i == j ? singleBaseline : fallbackBaseline);
+            EXPECT_DOUBLE_EQ(actual.atol, expected.atol);
+        }
+
+        const double chosenRef = 0.4 + 0.1 * static_cast<double>(i);
+        SdpaBwdToleranceCoefficients onlyOneRef;
+        onlyOneRef.refLambda = 2.0;
+        onlyOneRef.*(refMembers[i]) = chosenRef;
+
+        SdpaBwdToleranceCoefficients refSingleBaseline;
+        refSingleBaseline.refLambda = chosenRef;
+        SdpaBwdToleranceCoefficients refFallbackBaseline;
+        refFallbackBaseline.refLambda = 2.0;
+
+        SdpaBwdToleranceParams refParams = params;
+        refParams.refMaxAbs = 2.0;
+        for(size_t j = 0; j < allKinds.size(); ++j)
+        {
+            refParams.kind = allKinds[j];
+            const auto actual = calculateSdpaBwdOutputTolerance<bfloat16>(refParams, onlyOneRef);
+            const auto expected = calculateSdpaBwdOutputTolerance<bfloat16>(
+                refParams, i == j ? refSingleBaseline : refFallbackBaseline);
+            EXPECT_DOUBLE_EQ(actual.atol, expected.atol);
+        }
+    }
+
+    // Per-gradient override exceeding base lambdaMax raises effective ceiling to override value.
+    SdpaBwdToleranceCoefficients clampedCoeffs;
+    clampedCoeffs.lambda = 1.0;
+    clampedCoeffs.lambdaMax = 2.0;
+    clampedCoeffs.dqLambda = 3.5;
+    SdpaBwdToleranceCoefficients exactDq;
+    exactDq.lambda = 3.5;
+    params.kind = SdpaBwdOutputKind::DQ;
+    EXPECT_DOUBLE_EQ(calculateSdpaBwdOutputTolerance<bfloat16>(params, clampedCoeffs).atol,
+                     calculateSdpaBwdOutputTolerance<bfloat16>(params, exactDq).atol);
 }
 
 TEST(TestDynamicTolerancesSdpa, BwdHybridTightensAndEnforcesFloorAndCeiling)
@@ -1434,6 +1507,14 @@ TEST(TestDynamicTolerancesSdpa, BwdHybridTightensAndEnforcesFloorAndCeiling)
     params.refMaxAbs = 0.01;
     EXPECT_DOUBLE_EQ(calculateSdpaBwdOutputTolerance<bfloat16>(params, o1Only).atol,
                      o1Ceiling.atol);
+
+    // 6. Explicit zero O(1) ceiling clamps hybrid atol to floorPhys instead of widening.
+    SdpaBwdToleranceCoefficients explicitZeroCeiling;
+    explicitZeroCeiling.dvLambda = 0.0;
+    explicitZeroCeiling.refDvLambda = 3.0;
+    params.refMaxAbs = 10.0;
+    EXPECT_DOUBLE_EQ(calculateSdpaBwdOutputTolerance<bfloat16>(params, explicitZeroCeiling).atol,
+                     floorOnly.atol);
 }
 
 TEST(TestDynamicTolerancesSdpa, FwdHybridTightensAttentionOutputAndEnforcesFloorCeiling)
@@ -1452,6 +1533,17 @@ TEST(TestDynamicTolerancesSdpa, FwdHybridTightensAttentionOutputAndEnforcesFloor
     coeffs.refLambda = 0.55;
     const auto o1Ceiling = calculateSdpaFwdOutputTolerance<bfloat16>(params, coeffs);
     ASSERT_GT(o1Ceiling.atol, floorOnly.atol);
+
+    // 0. Explicit lambda = 0.0 O(1) ceiling clamps hybrid atol to floorPhys instead of widening.
+    {
+        SdpaFwdToleranceCoefficients zeroCeiling;
+        zeroCeiling.lambda = 0.0;
+        zeroCeiling.refLambda = 3.0;
+        SdpaFwdToleranceParams zeroParams = params;
+        zeroParams.refMaxAbs = 10.0;
+        EXPECT_DOUBLE_EQ(calculateSdpaFwdOutputTolerance<bfloat16>(zeroParams, zeroCeiling).atol,
+                         floorOnly.atol);
+    }
 
     // 1. Small reference output tightens O's atol strictly inside (floorPhys, o1Ceiling).
     params.refMaxAbs = 0.15;

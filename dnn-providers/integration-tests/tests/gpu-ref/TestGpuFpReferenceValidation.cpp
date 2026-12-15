@@ -1051,6 +1051,13 @@ TYPED_TEST(TestGpuFpValidation, MaxAbsComputesPackedLargeStridedAndDetectsNonFin
     const auto dt = hipdnn_frontend::getDataTypeEnumFromType<TypeParam>();
     ASSERT_TRUE(hasGpuMaxAbs(dt));
 
+    // Empty tensor returns 0.0 without launching a reduction.
+    {
+        Tensor<TypeParam> empty(std::vector<int64_t>{}, std::vector<int64_t>{});
+        EXPECT_EQ(empty.elementCount(), 0U);
+        EXPECT_DOUBLE_EQ(computeGpuMaxAbs(dt, empty), 0.0);
+    }
+
     // Large packed tensor (> 1024 * 256 = 262,144 elements) exercises grid-stride loop.
     {
         Tensor<TypeParam> large({1, 1, 512, 1024}); // 524,288 elements
@@ -1066,6 +1073,23 @@ TYPED_TEST(TestGpuFpValidation, MaxAbsComputesPackedLargeStridedAndDetectsNonFin
         raw[123456] = std::numeric_limits<TypeParam>::quiet_NaN();
         large.markHostModified();
         EXPECT_TRUE(std::isnan(computeGpuMaxAbs(dt, large)));
+
+        raw[123456] = std::numeric_limits<TypeParam>::infinity();
+        large.markHostModified();
+        EXPECT_TRUE(std::isnan(computeGpuMaxAbs(dt, large)));
+
+        raw[123456] = -std::numeric_limits<TypeParam>::infinity();
+        large.markHostModified();
+        EXPECT_TRUE(std::isnan(computeGpuMaxAbs(dt, large)));
+    }
+
+    // Unsupported non-FP types report hasGpuMaxAbs == false and throw from computeGpuMaxAbs.
+    {
+        Tensor<int32_t> ints({2, 2});
+        EXPECT_FALSE(hasGpuMaxAbs(hipdnn_frontend::DataType::INT32));
+        EXPECT_FALSE(hasGpuMaxAbs(hipdnn_frontend::DataType::INT8));
+        EXPECT_FALSE(hasGpuMaxAbs(hipdnn_frontend::DataType::FP8_E4M3));
+        EXPECT_THROW(computeGpuMaxAbs(hipdnn_frontend::DataType::INT32, ints), std::runtime_error);
     }
 
     // Strided tensor: padding holds huge value and must not affect max|x|.

@@ -1174,7 +1174,7 @@ TEST(TestNormDynamicTolerance, LoadsRealMiopenSettingsAndQuarantinesVariantOneDe
     }
     const TestSettings settings(tomlPath);
 
-    EXPECT_EQ(settings.toleranceOverrideCount(), 3U);
+    EXPECT_EQ(settings.toleranceOverrideCount(), 4U);
     EXPECT_EQ(settings.skipEntryCount(), 2U);
 
     // Existing 3D BatchnormBackward override remains active.
@@ -1183,6 +1183,17 @@ TEST(TestNormDynamicTolerance, LoadsRealMiopenSettingsAndQuarantinesVariantOneDe
     ASSERT_TRUE(bnBwd3d.has_value());
     EXPECT_FLOAT_EQ(bnBwd3d->atol, 0.002f);
     EXPECT_FLOAT_EQ(bnBwd3d->rtol, 0.012f);
+
+    // Upstream BatchnormInference fp16 large/tinyvar override remains active.
+    for(const auto* infName :
+        {"standard_BatchnormInference_Default.s1_3d_i8x8x8_n2c16_fp16_cl_large",
+         "standard_BatchnormInference_Default.s1_3d_i8x8x8_n2c16_fp16_cl_tinyvar"})
+    {
+        const auto match = settings.findToleranceOverride(infName);
+        ASSERT_TRUE(match.has_value()) << infName;
+        EXPECT_FLOAT_EQ(match->atol, 5e-4f) << infName;
+        EXPECT_FLOAT_EQ(match->rtol, 1e-3f) << infName;
+    }
 
     // Narrow 65x65 / 66x63 channels-first fp32/fp16 training shapes match 4e-3 / 4e-3.
     for(const auto* matchingName : {"standard_Batchnorm_Default.1_32_65_65_fp32_nchw",

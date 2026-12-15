@@ -17,12 +17,13 @@ version = 1
 # so SDPA backward gradients (dQ/dK/dV) get their own entries here.
 #
 # Generated sweep cases (their ids end in a tolerance class token) take the per-class
-# rows of the block below, as in ASM_SDPA_ENGINE.toml. The two rows before the block
-# cover the single-graph bundles (SdpaBackward/bhsd/{fp16,bf16}/..., whose test name is
-# the graph's file name and carries no class token) and the Golden suites
+# rows of the block below, as in hipkernel_AttentionGeneralBwd.toml. The two rows before
+# the block cover the single-graph bundles (SdpaBackward/bhsd/{fp16,bf16}/..., whose test
+# name is the graph's file name and carries no class token) and the Golden fp16 suites
 # (quick_SdpaBackward_Golden_*, whose ids have no "." after the dtype token, so the fp16
-# row names them separately): the bf16 row equals the default (the Golden bf16 ids take
-# the default) and the fp16 row tightens it. They were calibrated against bundles that
+# row names them separately); Golden bf16 cases fall through to the dynamic
+# [sdpa_bwd_tolerance.bfloat16] table at the bottom of this file. The two hand rows were
+# calibrated against bundles that
 # derive O and the LSE from the forward, on gfx1100 (split engine only: merged has no
 # gfx11 objects; host input fill) and gfx950 (device and host input fill), with both
 # references: every case passes at fp16 2.5e-3 and bf16 5e-3 (bf16 dV differs by up to

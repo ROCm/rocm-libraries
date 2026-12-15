@@ -194,6 +194,11 @@ struct ValidatorOverride
 //     K^(1/4): the need of a split-K kernel follows its split count, which is bounded, while
 //     K^(1/4) is not. A finite number, not negative, not below 'lambda', and only together
 //     with 'lambda'.
+//   - SDPA-specific optional keys: 'sdpa_fwd_tolerance' also accepts 'ref_lambda' (hybrid
+//     max|ref| tightening multiplier for O); 'sdpa_bwd_tolerance' also accepts 'ref_lambda',
+//     per-gradient O(1) multipliers ('dq_lambda', 'dk_lambda', 'dv_lambda', 'dbias_lambda',
+//     'dsink_lambda'), and per-gradient hybrid multipliers ('ref_dq_lambda', 'ref_dk_lambda',
+//     'ref_dv_lambda', 'ref_dbias_lambda', 'ref_dsink_lambda'). All finite, non-negative.
 // A table named by an architecture, nested under an output type's table, holds the same keys
 // for the devices whose raw gcnArchName contains that name (the match of 'archs' in
 // [[test_skips]]: "gfx90a" matches "gfx90a:sramecc+:xnack-"). It replaces the coefficients of
@@ -207,8 +212,9 @@ struct ValidatorOverride
 // under an arch table. The name is matched as a case-sensitive substring and is not checked
 // against any list: a misspelt one loads without error and never matches, so the output type's
 // table applies.
-// An output type other than float, half or bfloat16, a key other than these four that is not an
-// arch table, a key of the wrong type or value, 'summation_order' outside the float sub-table,
+// An output type other than float, half or bfloat16, an unknown key that is not an allowed
+// coefficient for that operation's schema or an arch table, a key of the wrong type or value,
+// 'summation_order' outside the float sub-table,
 // 'lambda_per_quartic_root_k' or 'lambda_max' without 'lambda', and a 'lambda_max' below
 // 'lambda' are load errors. A matching [[tolerance_overrides]] entry still replaces the dynamic
 // tolerance as a whole. Only the bundle harness reads these tables.
@@ -707,13 +713,14 @@ private:
     }
 
     // The keys of one table of coefficients: [<op>_tolerance.<output type>], or a table of one
-    // architecture under it. Only the keys of OpToleranceCoefficients exist, 'summation_order' only
-    // for float tables of operations whose model includes a summation-order term (it is rejected
-    // for batchnorm_inf_tolerance and pointwise_tolerance); anything else is a load error, so that
-    // a coefficient for a term the harness does not read cannot sit in a file unnoticed. A
-    // table-valued key that is not one of those keys is an arch table: it is handed to
-    // `archTables` when the caller takes them, and an error when it does not (no table nests
-    // under an arch table).
+    // architecture under it. Base operations allow only OpToleranceCoefficients keys
+    // ('summation_order' only for float tables of accumulating operations, rejected for
+    // batchnorm_inf_tolerance and pointwise_tolerance). SDPA_FWD additionally allows 'ref_lambda';
+    // SDPA_BWD additionally allows 'ref_lambda', per-gradient '<grad>_lambda', and per-gradient
+    // 'ref_<grad>_lambda'. Anything else is a load error so a misspelled or unused coefficient
+    // cannot sit in a file unnoticed. A table-valued key that is not an allowed coefficient is an
+    // arch table: handed to `archTables` when the caller takes them, and an error when it does not
+    // (no table nests under an arch table).
     enum class OpCoefficientSchema : uint8_t
     {
         BASE,

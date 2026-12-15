@@ -8,10 +8,14 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <memory>
 #include <optional>
+#include <regex>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -22,10 +26,14 @@
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_test_sdk/utilities/DynamicTolerancesSdpa.hpp>
 #include <hipdnn_test_sdk/utilities/ScratchDirectory.hpp>
+#include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
+#include "BundleFixtureFiles.hpp"
+#include "HarnessTestSupport.hpp"
 #include "ScalarTestUtils.hpp"
 #include "harness/TestSettings.hpp"
 #include "harness/ValidationSite.hpp"
+#include "harness/bundle/IntegrationBundleVerificationHarness.hpp"
 #include "harness/bundle/OutputComparison.hpp"
 #include "harness/input-init/FillRecipe.hpp"
 #include "harness/tolerance/DynamicToleranceCommon.hpp"
@@ -1235,7 +1243,7 @@ TEST(TestSdpaDynamicTolerance, LoadsRealAsmSdpaSettingsAndAppliesCalibratedAllow
     EXPECT_DOUBLE_EQ(fwdAsmStats->atol, fwdSdkStats->atol);
     EXPECT_DOUBLE_EQ(fwdAsmStats->rtol, fwdSdkStats->rtol);
 
-    // Backward: dQ, dK, dV widen for both HALF (lambda=4.5) and BFLOAT16 (lambda=7.5).
+    // Backward: dQ, dK, dV widen for both HALF and BFLOAT16 under ASM per-gradient allowances.
     for(const auto ioType : {DataType::HALF, DataType::BFLOAT16})
     {
         const auto bwdBuf
@@ -1652,9 +1660,152 @@ TEST(TestSdpaDynamicTolerance, HostMaxAbsHandlesPackedStridedLargeAndNonFiniteTe
         EXPECT_DOUBLE_EQ(*m, 4.25);
     }
 
+    // Packed FLOAT exercises IeeeBitTraits<float> bit-mask scan and NaN/Inf detection.
+    {
+        Tensor<float> fp32({1, 2, 16, 16});
+        auto* raw = static_cast<float*>(fp32.rawHostData());
+        for(size_t i = 0; i < fp32.elementCount(); ++i)
+        {
+            raw[i] = 0.75f;
+        }
+        raw[300] = -18.25f;
+        const auto m = tol::hostMaxAbs(fp32, DataType::FLOAT);
+        ASSERT_TRUE(m.has_value());
+        EXPECT_DOUBLE_EQ(*m, 18.25);
+
+        raw[10] = -std::numeric_limits<float>::infinity();
+        EXPECT_FALSE(tol::hostMaxAbs(fp32, DataType::FLOAT).has_value());
+    }
+
+    // Packed and strided DOUBLE exercise DataType::DOUBLE dispatch.
+    {
+        Tensor<double> fp64({2, 2, 3, 2});
+        auto* raw = static_cast<double*>(fp64.rawHostData());
+        for(size_t i = 0; i < fp64.elementCount(); ++i)
+        {
+            raw[i] = 0.5;
+        }
+        raw[17] = -21.5;
+        const auto m = tol::hostMaxAbs(fp64, DataType::DOUBLE);
+        ASSERT_TRUE(m.has_value());
+        EXPECT_DOUBLE_EQ(*m, 21.5);
+
+        const std::vector<int64_t> dims = {2, 2, 2, 2};
+        const std::vector<int64_t> strides = {32, 16, 8, 2};
+        Tensor<double> strided64(dims, strides);
+        auto* sbuf = static_cast<double*>(strided64.rawHostData());
+        for(size_t i = 0; i < strided64.memory().count(); ++i)
+        {
+            sbuf[i] = 5000.0;
+        }
+        for(int64_t b = 0; b < 2; ++b)
+        {
+            for(int64_t h = 0; h < 2; ++h)
+            {
+                for(int64_t s = 0; s < 2; ++s)
+                {
+                    for(int64_t d = 0; d < 2; ++d)
+                    {
+                        strided64.setHostValue(1.0, b, h, s, d);
+                    }
+                }
+            }
+        }
+        strided64.setHostValue(-8.75, 1, 1, 0, 1);
+        const auto ms = tol::hostMaxAbs(strided64, DataType::DOUBLE);
+        ASSERT_TRUE(ms.has_value());
+        EXPECT_DOUBLE_EQ(*ms, 8.75);
+    }
+
+    // Empty dense tensor returns 0.0.
+    {
+        Tensor<bfloat16> empty(std::vector<int64_t>{}, std::vector<int64_t>{});
+        ASSERT_EQ(empty.elementCount(), 0U);
+        const auto m = tol::hostMaxAbs(empty, DataType::BFLOAT16);
+        ASSERT_TRUE(m.has_value());
+        EXPECT_DOUBLE_EQ(*m, 0.0);
+    }
+
     // Unsupported integer type returns nullopt.
     Tensor<int32_t> ints({2, 2});
     EXPECT_FALSE(tol::hostMaxAbs(ints, DataType::INT32).has_value());
+}
+
+TEST(TestSdpaDynamicTolerance, ReferenceMaxAbsDeviceDispatchHandlesFiniteAndNonFinite)
+{
+    SKIP_IF_NO_DEVICES();
+
+    Tensor<bfloat16> dense({1, 2, 16, 32});
+    auto* raw = static_cast<bfloat16*>(dense.rawHostData());
+    for(size_t i = 0; i < dense.elementCount(); ++i)
+    {
+        raw[i] = static_cast<bfloat16>(0.5f);
+    }
+    raw[500] = static_cast<bfloat16>(-6.5f);
+    dense.markHostModified();
+    const auto m = tol::referenceMaxAbs(dense, DataType::BFLOAT16, ValidationSite::DEVICE);
+    ASSERT_TRUE(m.has_value());
+    EXPECT_NEAR(*m, 6.5, 1e-2);
+
+    raw[10] = std::numeric_limits<bfloat16>::infinity();
+    dense.markHostModified();
+    EXPECT_FALSE(
+        tol::referenceMaxAbs(dense, DataType::BFLOAT16, ValidationSite::DEVICE).has_value());
+}
+
+TEST(TestSdpaDynamicTolerance, LoadsRealFlydslSdpaSettingsAndAppliesHybridAllowances)
+{
+    const auto configDir = std::filesystem::path(__FILE__).parent_path() / ".." / ".."
+                           / "hip-kernel-provider" / "config";
+    const auto fwdToml = configDir / "hipkernel_flydsl_sdpa.toml";
+    const auto bwdToml = configDir / "hipkernel_flydsl_sdpa_bwd.toml";
+    if(!std::filesystem::exists(fwdToml) || !std::filesystem::exists(bwdToml))
+    {
+        GTEST_SKIP() << "Provider TOMLs not available in relocated test tree: " << configDir;
+    }
+
+    const TestSettings fwdSettings(fwdToml);
+    const auto fwdBf16 = fwdSettings.sdpaFwdToleranceCoefficients("bfloat16", "gfx942");
+    const auto fwdHalf = fwdSettings.sdpaFwdToleranceCoefficients("half", "gfx942");
+    const auto fwdFloat = fwdSettings.sdpaFwdToleranceCoefficients("float", "gfx942");
+    ASSERT_TRUE(fwdBf16.lambda.has_value());
+    ASSERT_TRUE(fwdBf16.refLambda.has_value());
+    EXPECT_DOUBLE_EQ(*fwdBf16.lambda, 1.0);
+    EXPECT_DOUBLE_EQ(*fwdBf16.refLambda, 0.65);
+    ASSERT_TRUE(fwdHalf.lambda.has_value());
+    ASSERT_TRUE(fwdHalf.refLambda.has_value());
+    EXPECT_DOUBLE_EQ(*fwdHalf.lambda, 1.0);
+    EXPECT_DOUBLE_EQ(*fwdHalf.refLambda, 0.65);
+    EXPECT_FALSE(fwdFloat.lambda.has_value());
+    EXPECT_FALSE(fwdFloat.refLambda.has_value());
+
+    const TestSettings bwdSettings(bwdToml);
+    const auto bwdBf16 = bwdSettings.sdpaBwdToleranceCoefficients("bfloat16", "gfx942");
+    const auto bwdHalf = bwdSettings.sdpaBwdToleranceCoefficients("half", "gfx942");
+    const auto bwdFloat = bwdSettings.sdpaBwdToleranceCoefficients("float", "gfx942");
+    ASSERT_TRUE(bwdBf16.dqLambda.has_value());
+    ASSERT_TRUE(bwdBf16.dkLambda.has_value());
+    ASSERT_TRUE(bwdBf16.dvLambda.has_value());
+    ASSERT_TRUE(bwdBf16.dbiasLambda.has_value());
+    ASSERT_TRUE(bwdBf16.dsinkLambda.has_value());
+    ASSERT_TRUE(bwdBf16.refDqLambda.has_value());
+    ASSERT_TRUE(bwdBf16.refDkLambda.has_value());
+    ASSERT_TRUE(bwdBf16.refDvLambda.has_value());
+    ASSERT_TRUE(bwdBf16.refDbiasLambda.has_value());
+    ASSERT_TRUE(bwdBf16.refDsinkLambda.has_value());
+    EXPECT_DOUBLE_EQ(*bwdBf16.dqLambda, 3.5);
+    EXPECT_DOUBLE_EQ(*bwdBf16.dkLambda, 2.0);
+    EXPECT_DOUBLE_EQ(*bwdBf16.dvLambda, 1.4);
+    EXPECT_DOUBLE_EQ(*bwdBf16.refDqLambda, 0.55);
+    EXPECT_DOUBLE_EQ(*bwdBf16.refDkLambda, 0.48);
+    EXPECT_DOUBLE_EQ(*bwdBf16.refDvLambda, 0.55);
+    EXPECT_DOUBLE_EQ(*bwdBf16.refDbiasLambda, 0.30);
+    EXPECT_DOUBLE_EQ(*bwdBf16.refDsinkLambda, 0.55);
+    EXPECT_FALSE(bwdHalf.lambda.has_value());
+    EXPECT_FALSE(bwdHalf.dqLambda.has_value());
+    EXPECT_FALSE(bwdHalf.refLambda.has_value());
+    EXPECT_FALSE(bwdFloat.lambda.has_value());
+    EXPECT_FALSE(bwdFloat.refLambda.has_value());
 }
 
 TEST(TestSdpaDynamicTolerance, HostMaxAbsHandlesRaggedAndLiveRowLayoutsAndSkipsPadding)
@@ -2013,6 +2164,296 @@ TEST(TestSdpaDynamicTolerance, FwdHybridDispatcherTightensAttentionOutputOnlyAnd
         });
     EXPECT_TRUE(defaultDisp.toleranceFor(3, DataType::BFLOAT16).has_value());
     EXPECT_EQ(noSettingsCalls, 0);
+}
+
+TEST(TestSdpaDynamicTolerance, BundleHarnessGradesSdpaHybridDenseLiveRowsRaggedAndOverrides)
+{
+    using ::testing::_;
+    using namespace hipdnn_integration_tests;
+    namespace fixtures = bundle::fixtures;
+    namespace ts = bundle::testing_support;
+
+    ts::ensureTestConfigInitialized();
+    const auto scoped = claimScratchDirectory("sdpa_hybrid_harness");
+    const auto& tempDir = scoped.path();
+
+    const auto parseReportedAtol
+        = [](const std::string& messages, int64_t uid) -> std::optional<double> {
+        const std::regex pattern(
+            R"(Tensor: [^\n]*\(UID )" + std::to_string(uid)
+            + R"(, output\)\n[^\n]*\n  Tolerance: atol=([^ ]+) rtol=([^\s]+))");
+        std::smatch match;
+        if(!std::regex_search(messages, match, pattern))
+        {
+            return std::nullopt;
+        }
+        return std::stod(match[1].str());
+    };
+
+    const auto writeSdpaFwdBundle = [&](const std::string& name, bool ragged, bool withLiveRows) {
+        using nlohmann::json;
+        const auto dir = tempDir / name;
+        std::filesystem::create_directories(dir);
+        const std::vector<int64_t> dims = {2, 2, 4, 8};
+        // BSHD strides when ragged (seq outer to head); BHSD otherwise.
+        const std::vector<int64_t> strides
+            = ragged ? std::vector<int64_t>{64, 8, 16, 1} : std::vector<int64_t>{64, 32, 8, 1};
+
+        json inputs = {{"q_tensor_uid", 0}, {"k_tensor_uid", 1}, {"v_tensor_uid", 2}};
+        for(const auto* k : {"attn_mask_tensor_uid",
+                             "scale_tensor_uid",
+                             "seq_len_q_tensor_uid",
+                             "seq_len_kv_tensor_uid",
+                             "seed_tensor_uid",
+                             "offset_tensor_uid",
+                             "dropout_mask_tensor_uid",
+                             "dropout_scale_tensor_uid",
+                             "page_table_k_tensor_uid",
+                             "page_table_v_tensor_uid",
+                             "block_mask_tensor_uid",
+                             "sink_token_tensor_uid",
+                             "descale_q_tensor_uid",
+                             "descale_k_tensor_uid",
+                             "descale_v_tensor_uid",
+                             "descale_s_tensor_uid",
+                             "scale_s_tensor_uid",
+                             "scale_o_tensor_uid"})
+        {
+            inputs[k] = nullptr;
+        }
+        if(withLiveRows)
+        {
+            inputs["seq_len_q_tensor_uid"] = 5;
+        }
+        json outputs = {{"o_tensor_uid", 3},
+                        {"stats_tensor_uid", nullptr},
+                        {"max_tensor_uid", nullptr},
+                        {"sum_exp_tensor_uid", nullptr},
+                        {"rng_dump_tensor_uid", nullptr},
+                        {"amax_s_tensor_uid", nullptr},
+                        {"amax_o_tensor_uid", nullptr}};
+        const json attributes = {{"generate_stats", nullptr},
+                                 {"alibi_mask", false},
+                                 {"padding_mask", withLiveRows},
+                                 {"causal_mask", false},
+                                 {"causal_mask_bottom_right", false},
+                                 {"dropout_probability", nullptr},
+                                 {"attn_scale_value", 0.25},
+                                 {"left_bound", nullptr},
+                                 {"right_bound", nullptr},
+                                 {"max_seq_len_kv", nullptr},
+                                 {"diagonal_alignment", "TOP_LEFT"},
+                                 {"mma_core_mode", "unset"},
+                                 {"implementation", "AUTO"}};
+
+        const auto makePrimary = [&](int64_t uid, const char* tname, bool isRaggedTensor) {
+            json t = {{"uid", uid},
+                      {"name", tname},
+                      {"dims", dims},
+                      {"strides", strides},
+                      {"data_type", "bfloat16"},
+                      {"virtual", false}};
+            if(isRaggedTensor)
+            {
+                t["ragged_offset_tensor_uid"] = 4;
+                t["ragged_offset_multiplier"] = 1;
+            }
+            return t;
+        };
+        json tensors = json::array({makePrimary(0, "q", ragged),
+                                    makePrimary(1, "k", false),
+                                    makePrimary(2, "v", false),
+                                    makePrimary(3, "o", ragged)});
+        if(ragged)
+        {
+            tensors.push_back({{"uid", 4},
+                               {"name", "ragged_off"},
+                               {"dims", std::vector<int64_t>{3, 1, 1, 1}},
+                               {"strides", std::vector<int64_t>{1, 1, 1, 1}},
+                               {"data_type", "int32"},
+                               {"virtual", false}});
+        }
+        if(withLiveRows)
+        {
+            tensors.push_back({{"uid", 5},
+                               {"name", "seq_len_q"},
+                               {"dims", std::vector<int64_t>{2, 1, 1, 1}},
+                               {"strides", std::vector<int64_t>{1, 1, 1, 1}},
+                               {"data_type", "int32"},
+                               {"virtual", false}});
+        }
+        const json graph = {{"name", name},
+                            {"io_data_type", "bfloat16"},
+                            {"compute_data_type", "float"},
+                            {"intermediate_data_type", "float"},
+                            {"tensors", tensors},
+                            {"nodes",
+                             json::array({{{"name", "sdpa"},
+                                           {"type", "SdpaAttributes"},
+                                           {"compute_data_type", "float"},
+                                           {"inputs", inputs},
+                                           {"outputs", outputs},
+                                           {"attributes", attributes}}})}};
+        std::ofstream(dir / (name + ".json")) << graph.dump(2);
+
+        if(withLiveRows)
+        {
+            const json meta
+                = {{"format_version", 2},
+                   {"operation", "SdpaFwd"},
+                   {"seed", 7},
+                   {"inputs", {{"5", {{"kind", "values"}, {"values", {2, 1}}, {"repeat", false}}}}},
+                   {"live_rows", json::array({{{"uid", 3}, {"axis", 2}, {"lengths", 5}}})}};
+            std::ofstream(dir / (name + ".meta.json")) << meta.dump(2);
+        }
+        else if(ragged)
+        {
+            // Ragged offsets in elements (BSHD stride[2]=16): batch 0 has 2 rows (32), batch 1 has 1 row (16).
+            const json meta
+                = {{"format_version", 2},
+                   {"operation", "SdpaFwd"},
+                   {"seed", 7},
+                   {"inputs",
+                    {{"4", {{"kind", "values"}, {"values", {0, 32, 48}}, {"repeat", false}}}}}};
+            std::ofstream(dir / (name + ".meta.json")) << meta.dump(2);
+        }
+        else
+        {
+            fixtures::writeMetadata(dir, name);
+        }
+        return fixtures::loadWrittenBundle(dir, name);
+    };
+
+    const auto runCase = [&](const std::shared_ptr<bundle::IntegrationTestBundle>& b,
+                             const TestSettings& settings,
+                             float refLiveVal,
+                             float engineLiveVal,
+                             bool poisonLiveRowsPadding,
+                             bool isRagged = false,
+                             ValidatorDevice validatorMode = ValidatorDevice::AUTO) {
+        ts::HarnessMocks mocks;
+        const size_t elemCount = isRagged ? 48U : 128U;
+        const auto fillTensor = [](void* ptr,
+                                   size_t count,
+                                   float liveVal,
+                                   bool poisonPad,
+                                   bool raggedMode,
+                                   bool withNaN) {
+            auto* out = static_cast<bfloat16*>(ptr);
+            for(size_t i = 0; i < count; ++i)
+            {
+                out[i] = static_cast<bfloat16>(liveVal);
+            }
+            if(poisonPad)
+            {
+                // Pad rows beyond live length: batch 0 s>=2 and batch 1 s>=1 (BHSD).
+                for(size_t batch = 0; batch < 2; ++batch)
+                {
+                    const size_t liveS = (batch == 0) ? 2U : 1U;
+                    for(size_t h = 0; h < 2; ++h)
+                    {
+                        for(size_t s = liveS; s < 4; ++s)
+                        {
+                            for(size_t d = 0; d < 8; ++d)
+                            {
+                                const size_t idx = batch * 64 + h * 32 + s * 8 + d;
+                                out[idx] = withNaN ? std::numeric_limits<bfloat16>::quiet_NaN()
+                                                   : static_cast<bfloat16>(500.0f);
+                            }
+                        }
+                    }
+                }
+            }
+            if(raggedMode && withNaN)
+            {
+                // RFC 0014 undefined NaN marker inside ragged output must be skipped by referenceMaxAbs.
+                out[1] = std::numeric_limits<bfloat16>::quiet_NaN();
+            }
+        };
+        ts::engineWrites(
+            mocks.engineRunner,
+            [=](VariantPack& pack, float v) {
+                fillTensor(pack.at(3), elemCount, v, poisonLiveRowsPadding, isRagged, false);
+            },
+            engineLiveVal);
+        for(auto* ref : {&mocks.cpuReference, &mocks.gpuReference})
+        {
+            ON_CALL(*ref, execute(_, _, _))
+                .WillByDefault([=](void*, size_t, const VariantPack& pack) {
+                    fillTensor(
+                        pack.at(3), elemCount, refLiveVal, poisonLiveRowsPadding, isRagged, true);
+                });
+        }
+
+        auto policy = ts::hostPolicy(VerificationMode::CPU);
+        policy.testSettings = &settings;
+        policy.arch = "gfx942:sramecc+:xnack-";
+        policy.validator = validatorMode;
+        bundle::IntegrationBundleVerificationHarness harness(mocks.dependencies(std::move(policy)));
+        harness.setBundle(b, "sdpa-hybrid-harness");
+
+        ::testing::TestPartResultArray results;
+        ts::driveHarness(harness, &results);
+        return std::make_pair(ts::anyFailed(results), ts::allMessages(results));
+    };
+
+    const auto hybridSettings
+        = writeTempSettings("sdpa_hybrid_toml", R"([sdpa_fwd_tolerance.bfloat16]
+lambda = 2.0
+ref_lambda = 0.55
+)");
+    const auto o1OnlySettings = writeTempSettings("sdpa_o1_toml", R"([sdpa_fwd_tolerance.bfloat16]
+lambda = 2.0
+)");
+    const auto overrideSettings
+        = writeTempSettings("sdpa_override_toml", R"([sdpa_fwd_tolerance.bfloat16]
+lambda = 2.0
+ref_lambda = 0.55
+[[tolerance_overrides]]
+filters = ["TestSdpaDynamicTolerance.BundleHarnessGradesSdpaHybrid*"]
+atol = 0.5
+rtol = 0.25
+)");
+
+    // 1. Dense SDPA Fwd hybrid tightens atol strictly below O(1) ceiling.
+    const auto denseBundle = writeSdpaFwdBundle("dense_sdpa_fwd", false, false);
+    const auto [o1Failed, o1Msg] = runCase(denseBundle, o1OnlySettings, 0.25f, 16.0f, false);
+    ASSERT_TRUE(o1Failed) << o1Msg;
+    const auto o1Atol = parseReportedAtol(o1Msg, 3);
+    ASSERT_TRUE(o1Atol.has_value()) << o1Msg;
+
+    const auto [hybFailed, hybMsg] = runCase(denseBundle, hybridSettings, 0.25f, 16.0f, false);
+    ASSERT_TRUE(hybFailed) << hybMsg;
+    const auto hybAtol = parseReportedAtol(hybMsg, 3);
+    ASSERT_TRUE(hybAtol.has_value()) << hybMsg;
+    EXPECT_LT(*hybAtol, *o1Atol);
+    const double expectedHyb
+        = 0.55 * static_cast<double>(std::numeric_limits<bfloat16>::epsilon()) * 0.25;
+    EXPECT_NEAR(*hybAtol, expectedHyb, 1e-4);
+
+    // 2. [[tolerance_overrides]] takes precedence and bypasses hybrid tightening.
+    const auto [ovFailed, ovMsg] = runCase(denseBundle, overrideSettings, 0.25f, 16.0f, false);
+    ASSERT_TRUE(ovFailed) << ovMsg;
+    const auto ovAtol = parseReportedAtol(ovMsg, 3);
+    ASSERT_TRUE(ovAtol.has_value()) << ovMsg;
+    EXPECT_NEAR(*ovAtol, 0.5, 1e-4);
+
+    // 3. live_rows ignores NaN/garbage in padded rows and tightens to the live refMaxAbs.
+    const auto liveBundle = writeSdpaFwdBundle("live_sdpa_fwd", false, true);
+    const auto [liveFailed, liveMsg] = runCase(liveBundle, hybridSettings, 0.25f, 16.0f, true);
+    ASSERT_TRUE(liveFailed) << liveMsg;
+    const auto liveAtol = parseReportedAtol(liveMsg, 3);
+    ASSERT_TRUE(liveAtol.has_value()) << liveMsg;
+    EXPECT_NEAR(*liveAtol, *hybAtol, 1e-4);
+
+    // 4. Ragged bundle skips RFC 0014 NaN markers and tightens on HOST.
+    const auto raggedBundle = writeSdpaFwdBundle("ragged_sdpa_fwd", true, false);
+    const auto [ragFailed, ragMsg]
+        = runCase(raggedBundle, hybridSettings, 0.25f, 16.0f, false, true);
+    ASSERT_TRUE(ragFailed) << ragMsg;
+    const auto ragAtol = parseReportedAtol(ragMsg, 3);
+    ASSERT_TRUE(ragAtol.has_value()) << ragMsg;
+    EXPECT_NEAR(*ragAtol, *hybAtol, 1e-4);
 }
 
 // NOLINTEND(readability-identifier-naming)

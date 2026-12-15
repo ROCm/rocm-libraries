@@ -313,7 +313,7 @@ struct SdpaFwdToleranceCoefficients : OpToleranceCoefficients
     }
 };
 
-using SdpaToleranceCoefficients = SdpaFwdToleranceCoefficients;
+using SdpaToleranceCoefficients = OpToleranceCoefficients;
 
 namespace sdpa_detail
 {
@@ -322,6 +322,7 @@ inline double resolveHybridAtol(double floorPhys,
                                 double sig,
                                 double eps,
                                 double lamO1,
+                                bool hasO1Ceiling,
                                 const std::optional<double>& refLam,
                                 const std::optional<double>& refMaxAbs)
 {
@@ -330,7 +331,7 @@ inline double resolveHybridAtol(double floorPhys,
     if(refMaxAbs.has_value() && refLam.has_value())
     {
         const double atolRef = std::max(floorPhys, (*refLam) * eps * (*refMaxAbs));
-        return (lamO1 > 0.0) ? std::min(atolO1, atolRef) : atolRef;
+        return hasO1Ceiling ? std::min(atolO1, atolRef) : atolRef;
     }
     return atolO1;
 }
@@ -472,8 +473,13 @@ AbsRelTolerance calculateSdpaFwdOutputTolerance(const SdpaFwdToleranceParams& pa
         }
         const double floorPhys = alpha * deltaS * rmsV + SOFTMAX_LOG_FACTOR * logS * u32 * rmsV
                                  + c * sqrtSEffU32 * sigmaO + fp8PTerm + minNormal;
-        tol.atol = sdpa_detail::resolveHybridAtol(
-            floorPhys, rmsV, eps, lambda, coeffs.refLambda, params.refMaxAbs);
+        tol.atol = sdpa_detail::resolveHybridAtol(floorPhys,
+                                                  rmsV,
+                                                  eps,
+                                                  lambda,
+                                                  coeffs.lambda.has_value(),
+                                                  coeffs.refLambda,
+                                                  params.refMaxAbs);
         break;
     }
     case SdpaOutputKind::STATS:
@@ -601,11 +607,34 @@ AbsRelTolerance calculateSdpaBwdOutputTolerance(const SdpaBwdToleranceParams& pa
         return detail_tol::resolveOpLambda(0.0, size, coeffs);
     };
 
+    const auto hasGradCeiling = [&](SdpaBwdOutputKind kind) -> bool {
+        if(coeffs.lambda.has_value())
+        {
+            return true;
+        }
+        switch(kind)
+        {
+        case SdpaBwdOutputKind::DQ:
+            return coeffs.dqLambda.has_value();
+        case SdpaBwdOutputKind::DK:
+            return coeffs.dkLambda.has_value();
+        case SdpaBwdOutputKind::DV:
+            return coeffs.dvLambda.has_value();
+        case SdpaBwdOutputKind::DBIAS:
+            return coeffs.dbiasLambda.has_value();
+        case SdpaBwdOutputKind::DSINK:
+            return coeffs.dsinkLambda.has_value();
+        default:
+            return false;
+        }
+    };
+
     const auto applyHybridAtol = [&](double floorPhys,
                                      double sig,
                                      double lamO1,
                                      const std::optional<double>& refLam) -> double {
-        return sdpa_detail::resolveHybridAtol(floorPhys, sig, eps, lamO1, refLam, params.refMaxAbs);
+        return sdpa_detail::resolveHybridAtol(
+            floorPhys, sig, eps, lamO1, hasGradCeiling(params.kind), refLam, params.refMaxAbs);
     };
 
     const auto sq = static_cast<double>(params.seqQ);
