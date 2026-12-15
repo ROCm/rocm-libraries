@@ -395,7 +395,6 @@ HelperKey helperKey(const KernelDefinition& kernel,
 /// from exactly these same fields) rather than from the step itself, which carries no knobs.
 std::optional<KernelDefinition> findHelper(const KernelDefinition& kernel,
                                            const std::string& dtype,
-                                           const wgrad::AotInstance& instance,
                                            wgrad::PlanKernel step,
                                            int64_t taps,
                                            int64_t reduceWsReplicas)
@@ -416,7 +415,6 @@ std::optional<KernelDefinition> findHelper(const KernelDefinition& kernel,
     default:
         return std::nullopt;
     }
-    (void)instance;
     return helperRegistry().find(
         HelperKey{archiveOf(kernel), kernel.packId, dtype, variant, extra});
 }
@@ -482,12 +480,7 @@ std::optional<wgrad::Plan> aotKernelPlan(const MatchedProblem& matched,
     for(const auto& step : plan->steps)
     {
         if(step.kernel != wgrad::PlanKernel::SELF
-           && !findHelper(kernel,
-                          prepared.instance->dtype,
-                          *prepared.instance,
-                          step.kernel,
-                          taps,
-                          reduceWsReplicas))
+           && !findHelper(kernel, prepared.instance->dtype, step.kernel, taps, reduceWsReplicas))
         {
             return std::nullopt;
         }
@@ -774,12 +767,8 @@ public:
                 steps.push_back({loadKernel(_loader, context, kernel, step), std::move(step)});
                 continue;
             }
-            const auto helper = findHelper(kernel,
-                                           prepared.instance->dtype,
-                                           *prepared.instance,
-                                           step.kernel,
-                                           taps,
-                                           reduceWsReplicas);
+            const auto helper
+                = findHelper(kernel, prepared.instance->dtype, step.kernel, taps, reduceWsReplicas);
             if(!helper)
             {
                 throw hipdnn_plugin_sdk::HipdnnPluginException(
@@ -818,33 +807,17 @@ public:
             = hipdnn_plugin_sdk::findDeviceBuffer(binding.x, deviceBuffers, numDeviceBuffers).ptr;
         void* dw
             = hipdnn_plugin_sdk::findDeviceBuffer(binding.dw, deviceBuffers, numDeviceBuffers).ptr;
-        for(const auto* ptr : {dy, x, dw})
-        {
-            if(ptr == nullptr || reinterpret_cast<uintptr_t>(ptr) % 16 != 0)
-            {
-                throw hipdnn_plugin_sdk::HipdnnPluginException(
-                    HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-                    engineMessage("requires non-null device pointers aligned to 16 bytes"));
-            }
-        }
         const auto& bytes = wgradPrepared.bytes();
-        if(!wgrad::bufferRangesDoNotOverlap({reinterpret_cast<uintptr_t>(dy),
-                                             reinterpret_cast<uintptr_t>(x),
-                                             reinterpret_cast<uintptr_t>(dw)},
-                                            bytes))
-        {
-            throw hipdnn_plugin_sdk::HipdnnPluginException(
-                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-                engineMessage(
-                    "requires nonoverlapping gradient, input, and weight-gradient storage"));
-        }
         const auto& workspaces = wgradPrepared.workspaces();
-        if(!workspaces.empty()
-           && (workspace == nullptr || reinterpret_cast<uintptr_t>(workspace) % 16 != 0))
+        if(const auto error = wgrad::launchBuffersError({reinterpret_cast<uintptr_t>(dy),
+                                                         reinterpret_cast<uintptr_t>(x),
+                                                         reinterpret_cast<uintptr_t>(dw)},
+                                                        bytes,
+                                                        !workspaces.empty(),
+                                                        reinterpret_cast<uintptr_t>(workspace)))
         {
-            throw hipdnn_plugin_sdk::HipdnnPluginException(
-                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
-                engineMessage("requires a workspace aligned to 16 bytes"));
+            throw hipdnn_plugin_sdk::HipdnnPluginException(HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                                                           engineMessage(*error));
         }
         const auto region = [&](wgrad::Buffer name) -> std::pair<char*, int64_t> {
             switch(name)

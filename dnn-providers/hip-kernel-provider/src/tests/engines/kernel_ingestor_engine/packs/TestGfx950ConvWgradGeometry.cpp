@@ -1,6 +1,7 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
+#include <array>
 #include <cstdint>
 #include <limits>
 #include <map>
@@ -454,6 +455,64 @@ TEST(TestGfx950ConvWgradGeometry, TensorsPastTheI32AbiAreRefused)
     EXPECT_FALSE(wgrad::deriveGeometry(wideDy));
 }
 
+// wgradOutputExtent/deriveGeometry refuse every operand outside the i32 descriptor
+// arithmetic the kernels index with, and a nonpositive dY, before anything is planned.
+TEST(TestGfx950ConvWgradGeometry, ProblemOperandsOutsideTheirBoundsAreRefused)
+{
+    constexpr int64_t I32_MAX = std::numeric_limits<int32_t>::max();
+    // One spatial axis: input, filter, stride, pad, dilation.
+    EXPECT_EQ(wgrad::wgradOutputExtent(7, 3, 1, 1, 1), std::optional<int64_t>(7));
+    EXPECT_FALSE(wgrad::wgradOutputExtent(7, 3, 1, I32_MAX + 1, 1)); // pad past i32
+    EXPECT_FALSE(wgrad::wgradOutputExtent(7, 3, 1, -1, 1));
+    EXPECT_FALSE(wgrad::wgradOutputExtent(7, 3, 0, 1, 1));
+    EXPECT_FALSE(wgrad::wgradOutputExtent(7, 3, -1, 1, 1));
+    EXPECT_FALSE(wgrad::wgradOutputExtent(7, 3, I32_MAX + 1, 1, 1));
+    EXPECT_FALSE(wgrad::wgradOutputExtent(7, 3, 1, 1, 0));
+    EXPECT_FALSE(wgrad::wgradOutputExtent(7, 3, 1, 1, I32_MAX + 1));
+    // The padded input in i32 although pad alone is.
+    EXPECT_FALSE(wgrad::wgradOutputExtent(I32_MAX, 1, 1, 1, 1));
+    // A dilated filter wider than the padded input: 1 * (8 - 1) + 1 = 8 > 7 is refused,
+    // 7 still fits; the effective filter in i32 although filter and dilation each are.
+    EXPECT_FALSE(wgrad::wgradOutputExtent(7, 8, 1, 0, 1));
+    EXPECT_EQ(wgrad::wgradOutputExtent(7, 4, 1, 0, 2), std::optional<int64_t>(1));
+    EXPECT_FALSE(wgrad::wgradOutputExtent(7, 5, 1, 0, 2));
+    EXPECT_FALSE(wgrad::wgradOutputExtent(7, 3, 1, 0, I32_MAX));
+
+    // N, Hi, Wi, C, K, Y, X, sH, sW, pH, pW, dH, dW, groups.
+    const wgrad::Problem base{2, 14, 14, 32, 32, 3, 3, 1, 1, 1, 1, 1, 1, 1};
+    ASSERT_TRUE(wgrad::deriveGeometry(base));
+    // groups is a grid dimension: [1, 65535], and it must divide C and K.
+    const wgrad::Problem maxGroups{1, 1, 1, 65535, 65535, 1, 1, 1, 1, 0, 0, 1, 1, 65535};
+    EXPECT_TRUE(wgrad::deriveGeometry(maxGroups));
+    const wgrad::Problem pastGroups{1, 1, 1, 65536, 65536, 1, 1, 1, 1, 0, 0, 1, 1, 65536};
+    EXPECT_FALSE(wgrad::deriveGeometry(pastGroups));
+    for(const int64_t groups : {int64_t{0}, int64_t{-1}, int64_t{3}})
+    {
+        auto p = base;
+        p.groups = groups;
+        EXPECT_FALSE(wgrad::deriveGeometry(p)) << groups;
+    }
+    const auto refused = [&](auto edit, const char* what) {
+        auto p = base;
+        edit(p);
+        EXPECT_FALSE(wgrad::deriveGeometry(p)) << what;
+    };
+    refused([](wgrad::Problem& p) { p.padH = I32_MAX + 1; }, "padH past i32");
+    refused([](wgrad::Problem& p) { p.padW = -1; }, "negative padW");
+    refused([](wgrad::Problem& p) { p.strideW = 0; }, "zero strideW");
+    refused([](wgrad::Problem& p) { p.strideH = I32_MAX + 1; }, "strideH past i32");
+    refused([](wgrad::Problem& p) { p.dilationW = 0; }, "zero dilationW");
+    refused([](wgrad::Problem& p) { p.dilationH = I32_MAX + 1; }, "dilationH past i32");
+    refused([](wgrad::Problem& p) { p.y = 17; }, "filter wider than the padded input");
+    refused(
+        [](wgrad::Problem& p) {
+            p.y = 5;
+            p.dilationH = 4;
+        },
+        "dilated filter wider than the padded input");
+    refused([](wgrad::Problem& p) { p.n = 0; }, "empty batch");
+}
+
 // The two-stage workspace is groups * replicas fp32 slabs of dW's GEMM extent, addressed
 // through the i32 ws_bytes kernarg: a plan whose workspace leaves it is refused even though
 // every tensor fits.
@@ -572,6 +631,35 @@ TEST(TestGfx950ConvWgradGeometry, PlainDirectWgradIsNotYetImplemented)
         const auto problem = catalog::toProblem(row.problem);
         EXPECT_FALSE(wgrad::instancePlan(problem, instance)) << describe(problem);
     }
+}
+
+// launch()'s buffer checks, host-side: dY, X and dW non-null, 16-byte aligned and pairwise
+// disjoint, and a non-null aligned workspace whenever the plan lays one out.
+TEST(TestGfx950ConvWgradGeometry, LaunchBuffersAreCheckedBeforeAnyLaunch)
+{
+    constexpr uintptr_t BASE = 0x100000;
+    const std::array<int64_t, 3> bytes{4096, 4096, 1024};
+    const std::array<uintptr_t, 3> good{BASE, BASE + 4096, BASE + 8192};
+    EXPECT_EQ(wgrad::launchBuffersError(good, bytes, false, 0), std::nullopt);
+    EXPECT_EQ(wgrad::launchBuffersError(good, bytes, true, BASE + 16384), std::nullopt);
+    for(size_t i = 0; i < good.size(); ++i)
+    {
+        auto nullOne = good;
+        nullOne[i] = 0;
+        EXPECT_TRUE(wgrad::launchBuffersError(nullOne, bytes, false, 0)) << "null " << i;
+        auto misaligned = good;
+        misaligned[i] += 8;
+        EXPECT_TRUE(wgrad::launchBuffersError(misaligned, bytes, false, 0)) << "misaligned " << i;
+    }
+    // X starting inside dY, and dW overlapping X's last 16 bytes.
+    EXPECT_TRUE(wgrad::launchBuffersError({BASE, BASE + 2048, BASE + 8192}, bytes, false, 0));
+    EXPECT_TRUE(wgrad::launchBuffersError({BASE, BASE + 4096, BASE + 8192 - 16}, bytes, false, 0));
+    // An empty extent cannot be laid out.
+    EXPECT_TRUE(wgrad::launchBuffersError(good, {4096, 0, 1024}, false, 0));
+    // A plan with a workspace needs one, aligned; without one the pointer is not read.
+    EXPECT_TRUE(wgrad::launchBuffersError(good, bytes, true, 0));
+    EXPECT_TRUE(wgrad::launchBuffersError(good, bytes, true, BASE + 16384 + 4));
+    EXPECT_EQ(wgrad::launchBuffersError(good, bytes, false, BASE + 4), std::nullopt);
 }
 
 } // namespace

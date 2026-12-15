@@ -315,7 +315,9 @@ struct DirectInstance
     /// Whole-store native-dtype dW (DirectWgradTiledSpec.dw16), always paired with
     /// oneSplit (is_valid_wgrad_tiled_spec). A dw16=false binary writes a scalar fp32 per
     /// element (atomically unless oneSplit), 4 bytes, through FLAT global stores/atomics;
-    /// FLAT accesses carry no buffer resource and so no range clamp, and this engine
+    /// FLAT accesses carry no buffer resource and so no range clamp (CDNA4 ISA, Ch. 10: no
+    /// resource constant, so no range check -- unlike MUBUF's NumRecords range check,
+    /// §9.1.5.1, which clamps the implicit-GEMM edge tiles), and this engine
     /// allocates dW at its native 2-byte width, so such a binary is never bound to dW:
     /// directPlan points it at a zeroed fp32 workspace and casts that into dW with
     /// HELPER_REDUCE at TILED_CAST_WS_REPLICAS (castsFp32Dw; the adapter's _direct_plan).
@@ -1871,6 +1873,38 @@ inline std::optional<Plan> instancePlan(const Problem& p, const AotInstance& ins
     if(instance.direct)
     {
         return directPlan(p, *instance.direct);
+    }
+    return std::nullopt;
+}
+
+// ---- launch-time buffer checks ------------------------------------------------------
+
+/// Why launch() must refuse its bound buffers, or nullopt when they are usable: dY, X and dW
+/// (@p tensors, in that order, sized by @p bytes) non-null, 16-byte aligned and pairwise
+/// nonoverlapping, and, when the plan lays out a workspace (@p needsWorkspace), a non-null
+/// 16-byte aligned @p workspace. Host-only (addresses, no HIP call), so each refusal is
+/// testable without a device. The workspace's size is not checked here: the caller sized it
+/// from workspaceBytes, which the SDK passes in, and launch() receives no size to compare.
+inline std::optional<std::string_view> launchBuffersError(const std::array<uintptr_t, 3>& tensors,
+                                                          const std::array<int64_t, 3>& bytes,
+                                                          bool needsWorkspace,
+                                                          uintptr_t workspace)
+{
+    constexpr uintptr_t ALIGNMENT = 16;
+    for(const auto address : tensors)
+    {
+        if(address == 0 || address % ALIGNMENT != 0)
+        {
+            return "requires non-null device pointers aligned to 16 bytes";
+        }
+    }
+    if(!bufferRangesDoNotOverlap(tensors, bytes))
+    {
+        return "requires nonoverlapping gradient, input, and weight-gradient storage";
+    }
+    if(needsWorkspace && (workspace == 0 || workspace % ALIGNMENT != 0))
+    {
+        return "requires a workspace aligned to 16 bytes";
     }
     return std::nullopt;
 }
