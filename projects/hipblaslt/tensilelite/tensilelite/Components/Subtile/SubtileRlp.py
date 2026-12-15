@@ -165,13 +165,28 @@ def rlpSliceBytes(ti, tc: str) -> int:
   return int(ti.loopDepthUBytes * (ti.mmaTileShape[0] if ti.isPreShuffled else 1))
 
 
+def rlpDeltaOwner(tc: str) -> str:
+  """Tensor whose delta table ``tc`` reads.
+
+  Each entry is a step count times the tensor's slice size, so two tensors with
+  the same slice size hold bit-identical tables and one will do for both.  The
+  data operands are one such pair and the scales are another.  The grouping is
+  structural because the allocation runs before the tile info is built, so
+  ``initRlpDeltas`` asserts the slice sizes really do match rather than
+  trusting it.
+  """
+  return {"B": "A", "MXSB": "MXSA"}.get(tc, tc)
+
+
 def rlpSgprNames(kernel: dict, period: int):
-  """SGPRs to allocate: one delta per step, per tensor, plus the shared phase."""
+  """SGPRs to allocate: one delta per step, per group of tensors that share a
+  slice size, plus the shared phase."""
   if not period:
     return []
   names = ["RlpPhase"]
   for tc in rlpTensors(kernel):
-    names.extend("RlpDelta%s%d" % (tc, step) for step in range(period))
+    if rlpDeltaOwner(tc) == tc:
+      names.extend("RlpDelta%s%d" % (tc, step) for step in range(period))
   return names
 
 
@@ -213,9 +228,17 @@ def initRlpDeltas(writer, module, kernel, period, tc, incBytes):
     return
   assert period == 2, "start offset and first advance assume two phases"
   deltas = rlpDeltas(period)
+  owner = rlpDeltaOwner(tc)
+  if owner != tc:
+    # Sharing is only sound while the slice sizes agree; a tile that broke the
+    # pairing would otherwise advance one operand by the other's stride.
+    ownerBytes = rlpSliceBytes(rlpTileInfo(writer, owner), owner)
+    assert ownerBytes == incBytes, \
+        "%s shares %s's RLP delta table but their slices differ (%u vs %u)" \
+        % (tc, owner, incBytes, ownerBytes)
   module.addComment1("RLP: %s per-step SRD deltas, rotated by the phase" % tc)
   module.add(SCmpEQU32(src0=sgpr("RlpPhase"), src1=0, comment="phase 0?"))
-  for step in range(period):
+  for step in range(period) if owner == tc else ():
     rotated = deltas[(step + 1) % period]
     dst = sgpr("RlpDelta%s%d" % (tc, step))
     module.add(SMovB32(dst=dst, src=hex((rotated * incBytes) & 0xFFFFFFFF), comment=""))
@@ -264,7 +287,7 @@ def rlpTakePreloopGap(writer, tc: str) -> int:
 
 def rlpStepDelta(tc: str, step: int, period: int) -> str:
   """SGPR holding the slice advance for one unrolled body copy."""
-  return "RlpDelta%s%d" % (tc, step % period)
+  return "RlpDelta%s%d" % (rlpDeltaOwner(tc), step % period)
 
 
 # Fewest slices the permutation needs before it has a steady state.  Below
