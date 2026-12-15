@@ -33,8 +33,10 @@
 # xcd_pair / swz / stride 2, the DirectWgradTiledSpec WIP knobs, the
 # WgradSlabFoldSpec, the grouped WgradGatherSpec and the tiled
 # DirectTransposeWeightsDgradSpec; from index 410 the register-reduction
-# knobs, indices 427..460 are reserved for sibling changes, and from index 461
-# the DwWgradMfmaSpec adir form), builds the kernel via the matching
+# knobs, from index 427 the gfx1250 small-K DirectConvWgradSpec, indices
+# 433..449 are reserved for sibling changes, from index 450 the
+# DwWgradFoldSpec block shapes, and from index 461 the DwWgradMfmaSpec adir
+# form), builds the kernel via the matching
 # build_direct_conv_* function
 # (arch=<cfg arch>) and prints
 # _native_lower(arch=<cfg arch>) to stdout so it can be byte-compared with
@@ -2928,11 +2930,114 @@ def _reg_knob_spec(idx: int):
 
 
 # ---------------------------------------------------------------------------
-# Indices 427..460 belong to sibling changes to this emitter. Until they land
-# both engines refuse them (with a refusal, not the "unknown config" that ends
-# the family), so the configs past them stay reachable.
+# gfx1250 small-K wgrad (small_c on the swapped problem), indices 427..432:
+# the AOT grid's 3- and 4-channel output layers in both dtypes (gathered and
+# vector X runs, a uniform wave index), a 5x5 filter whose padding 1 turns
+# into 3 on the swapped problem, and two specs both engines must reject:
+# small_k at stride 2 and small_k without small_c.
 # ---------------------------------------------------------------------------
-_RESERVED_CFG_BASE = 427
+_WGRAD_SK_CFG_BASE = 427
+
+
+def _wgrad_sk_spec(idx: int):
+    """Return (kind, spec, arch) for config ``_WGRAD_SK_CFG_BASE + idx``, or None."""
+
+    def sprob(cpg, kpg, *, F=3, stride=1, PAD=1, dtype="fp16"):
+        return DirectConvProblem(
+            N=2,
+            H=13,
+            W=37,
+            groups=1,
+            cpg=cpg,
+            kpg=kpg,
+            KH=F,
+            KW=F,
+            PAD=PAD,
+            stride=stride,
+            dtype=dtype,
+        )
+
+    def ws(problem, waves_k, waves_c, tiles_k, tiles_c, vec_x, sub_steps, wsr, rb, uw):
+        return DirectConvWgradSpec(
+            problem=problem,
+            name="rocke_direct_conv_wgrad_sk",
+            wave_size=32,
+            small_c=True,
+            small_k=True,
+            waves_k=waves_k,
+            waves_c=waves_c,
+            wave_tiles_k=tiles_k,
+            wave_tiles_c=tiles_c,
+            vec_x=vec_x,
+            sub_steps=sub_steps,
+            ws_replicas=wsr,
+            row_blocks=rb,
+            uniform_wave=uw,
+        )
+
+    table = {
+        0: ws(sprob(64, 3), 1, 1, 2, 2, 0, 2, 8, 512, False),
+        1: ws(sprob(320, 4, dtype="bf16"), 8, 1, 1, 3, 4, 2, 32, 512, False),
+        2: ws(sprob(128, 3, dtype="bf16"), 8, 1, 1, 3, 4, 4, 32, 512, True),
+        3: ws(sprob(16, 3, F=5, PAD=1), 2, 2, 1, 2, 8, 1, 4, 3, False),
+        # Must reject: small_k swaps X and dY, which needs stride 1.
+        4: ws(sprob(64, 3, stride=2), 1, 1, 2, 2, 0, 2, 8, 512, False),
+        # Must reject: small_k needs small_c (a dense problem, so the
+        # refusal is that one).
+        5: DirectConvWgradSpec(problem=sprob(64, 64), wave_size=32, small_k=True),
+    }
+    sel = table.get(idx)
+    if sel is None:
+        return None
+    return ("wgrad", sel, "gfx1250")
+
+
+# ---------------------------------------------------------------------------
+# Indices 433..449 and 464..526 belong to sibling changes to this emitter. Until
+# they land both engines refuse them (a ValueError here, a builder refusal in the
+# C twin; not the "unknown config" that ends the family), so the configs past
+# them stay reachable.
+# ---------------------------------------------------------------------------
+_RESERVED_CFG_BASE = 433
+#: First index past the DwWgradMfmaSpec adir block (461..463).
+_RESERVED_END_CFG_BASE = 464
+
+
+# ---------------------------------------------------------------------------
+# DwWgradFoldSpec block shapes, indices 450..460: the narrow, deep fold the
+# gfx1250 grouped WMMA wgrad runs with (cols 32, slices 32, unroll 8) on
+# gfx1250 and gfx950, wide / shallow and narrow shapes, the defaults spelled
+# out (the original kernel name), a one-load unroll; then no unroll, no
+# slices, no cols, negative cols and a 2048-thread block (slices * cols past
+# 1024), which both engines must reject. Follows the indices reserved for
+# sibling changes (433..449).
+# ---------------------------------------------------------------------------
+_FOLD_KNOB_CFG_BASE = 450
+
+
+def _fold_knob_spec(idx: int):
+    """Return (kind, spec, arch) for config ``_FOLD_KNOB_CFG_BASE + idx``, or None."""
+    F = DwWgradFoldSpec
+    table = {
+        0: (
+            F(taps=36, name="rocke_direct_wgrad_fold", cols=32, slices=32, unroll=8),
+            "gfx1250",
+        ),
+        1: (F(taps=72, cols=32, slices=32, unroll=8), "gfx950"),
+        2: (F(taps=9, cols=64, slices=8, unroll=2), "gfx950"),
+        3: (F(taps=27, name="fold27", cols=16, slices=16, unroll=4), "gfx1250"),
+        4: (F(taps=9, cols=64, slices=16, unroll=4), "gfx950"),
+        5: (F(taps=9, cols=128, slices=4, unroll=1), "gfx950"),
+        6: (F(taps=9, unroll=0), "gfx950"),
+        7: (F(taps=9, slices=0), "gfx950"),
+        8: (F(taps=9, cols=0), "gfx950"),
+        9: (F(taps=9, cols=-32), "gfx950"),
+        10: (F(taps=9, cols=64, slices=32), "gfx950"),
+    }
+    sel = table.get(idx)
+    if sel is None:
+        return None
+    return ("dw_wgrad_fold", sel[0], sel[1])
 
 
 # ---------------------------------------------------------------------------
@@ -2973,15 +3078,76 @@ def _dw_adir_spec(idx: int):
     return ("dw_wgrad_mfma", sel, "gfx950")
 
 
+# ---------------------------------------------------------------------------
+# The helpers of the gfx950 flex kernels (conv_direct_fwd_flex_mfma), indices
+# 527..534: the tiled runtime-channel weight transpose of the dgrad flex tiles
+# (fp16 3x3 with partial k / c tiles, bf16 2x2 over two groups), the split-C
+# folds of the flex split degrees 3, 6, 12 and 16, and two tiled transposes
+# both engines must reject (cpg not a multiple of 8, compile-time channels).
+# ---------------------------------------------------------------------------
+_FLEX_HELPER_CFG_BASE = 527
+
+
+def _flex_helper_spec(idx: int):
+    """Return (kind, spec, arch) for config ``_FLEX_HELPER_CFG_BASE + idx``, or None."""
+    tp = DirectTransposeWeightsDgradSpec
+    table = {
+        0: (
+            "transpose",
+            tp(problem=_gp(1, 72, 136), runtime_channels=True, tiled=True),
+        ),
+        1: (
+            "transpose",
+            tp(
+                problem=_gp(2, 64, 40, KH=2, PAD=0, dtype="bf16"),
+                runtime_channels=True,
+                tiled=True,
+            ),
+        ),
+        2: ("split_reduce", DirectSplitReduceSpec(dtype="fp16", split_c=3)),
+        3: ("split_reduce", DirectSplitReduceSpec(dtype="bf16", split_c=6)),
+        4: ("split_reduce", DirectSplitReduceSpec(dtype="fp16", split_c=12)),
+        5: ("split_reduce", DirectSplitReduceSpec(dtype="bf16", split_c=16)),
+        # Must reject: cpg 12 (16-byte granules would cross a row).
+        6: (
+            "transpose",
+            tp(problem=_gp(1, 12, 64), runtime_channels=True, tiled=True),
+        ),
+        # Must reject: tiled needs runtime channels.
+        7: ("transpose", tp(problem=_gp(1, 64, 64), tiled=True)),
+    }
+    sel = table.get(idx)
+    if sel is None:
+        return None
+    return (*sel, "gfx950")
+
+
 def _spec(idx: int):
     """Return (kind, spec, arch) for config index `idx`."""
+    if idx >= _FLEX_HELPER_CFG_BASE:
+        sel = _flex_helper_spec(idx - _FLEX_HELPER_CFG_BASE)
+        if sel is not None:
+            return sel
+        raise SystemExit(f"unknown config index {idx}")
+    if idx >= _RESERVED_END_CFG_BASE:
+        raise ValueError(f"config index {idx} is reserved")
     if idx >= _DW_ADIR_CFG_BASE:
         sel = _dw_adir_spec(idx - _DW_ADIR_CFG_BASE)
         if sel is not None:
             return sel
         raise SystemExit(f"unknown config index {idx}")
+    if idx >= _FOLD_KNOB_CFG_BASE:
+        sel = _fold_knob_spec(idx - _FOLD_KNOB_CFG_BASE)
+        if sel is not None:
+            return sel
+        raise SystemExit(f"unknown config index {idx}")
     if idx >= _RESERVED_CFG_BASE:
         raise ValueError(f"config index {idx} is reserved")
+    if idx >= _WGRAD_SK_CFG_BASE:
+        sel = _wgrad_sk_spec(idx - _WGRAD_SK_CFG_BASE)
+        if sel is not None:
+            return sel
+        raise SystemExit(f"unknown config index {idx}")
     if idx >= _REG_KNOB_CFG_BASE:
         sel = _reg_knob_spec(idx - _REG_KNOB_CFG_BASE)
         if sel is not None:

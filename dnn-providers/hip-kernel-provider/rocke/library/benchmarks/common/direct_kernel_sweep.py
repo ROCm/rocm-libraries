@@ -72,6 +72,7 @@ from kernels.conv.direct_aot_jobs import (  # noqa: F401 (the grid and builder, 
     DGRAD_WAVES,
     DIRECT_CAPABILITIES,
     DIRECT_COMPILE_DTYPES,
+    direct_capabilities,
     DIRECT_DIRECTIONS,
     DIRECT_DTYPE,
     DIRECT_DTYPES,
@@ -141,6 +142,7 @@ from kernels.conv.direct_variants import (  # noqa: F401 (make_spec, validate_sp
     direct_wgrad_workspaces,
     make_direct_spec as make_spec,
     validate_direct_spec as validate_spec,
+    variant_layout,
 )
 
 # --verify bound on the peak-normalised error max|out-ref| / max(max|ref|, 1)
@@ -180,6 +182,7 @@ def enumerate_direct_jobs(
     log=None,
     log_every_s: float = 5.0,
     python_only: bool = False,
+    layout: str = "NHWC",
 ) -> List[BuildJob]:
     """Every direct kernel worth caching for ``arch``, pre-validated.
 
@@ -189,6 +192,10 @@ def enumerate_direct_jobs(
 
     ``directions`` takes the benchmark's names, ``fwd``, ``dgrad`` and
     ``wgrad``. The MFMA dgrad entries pull in their weight-transform helpers.
+    ``layout`` picks the capability table
+    (:func:`kernels.conv.direct_aot_jobs.direct_capabilities`): ``"NHWC"``, the
+    default, is :data:`DIRECT_CAPABILITIES`; ``"NCHW"`` is the separate
+    native-NCHW table, which no NHWC reader walks.
 
     The grid is walked one (variant, capability) cell at a time; with
     ``jobs > 1`` the cells run in a process pool. Cells are merged in order,
@@ -203,19 +210,20 @@ def enumerate_direct_jobs(
             )
     if dtype not in DIRECT_DTYPES:
         raise ValueError(f"direct conv builds {DIRECT_DTYPES}, not {dtype!r}")
+    table = direct_capabilities(layout)
     wave_size = target.wave_size
     jobs = max(1, int(jobs))
     payloads = [
         (arch, wave_size, variant, direction, caps, dtype)
-        for variant in direct_grid_variants(python_only)
-        for direction, caps_list in (DIRECT_CAPABILITIES[variant],)
+        for variant in direct_grid_variants(python_only, layout)
+        for direction, caps_list in (table[variant],)
         if direction in directions
         for caps in caps_list
     ]
 
     total = 0
     if log is not None:
-        total = count_direct_jobs(directions, arch, dtype, python_only)
+        total = count_direct_jobs(directions, arch, dtype, python_only, layout=layout)
         log(f"  {total} candidates to check with {jobs} process(es)")
 
     n_raw = n_valid = 0
@@ -995,8 +1003,8 @@ def _dgrad_flex_plan(cache, identity, hsaco_path, meta, spec, problem):
 def _reads_krsc_dgrad_filter(identity) -> bool:
     """WIP: a forward kernel that takes a dgrad's own filter (flex ``wt``):
     only a dgrad via forward may run it."""
-    return identity.algorithm == "direct_fwd_flex_mfma" and '"wt": true' in (
-        identity.knobs or ""
+    return identity.algorithm == "direct_fwd_flex_mfma" and bool(
+        json.loads(identity.knobs).get("wt") if identity.knobs else False
     )
 
 
@@ -1017,6 +1025,10 @@ def direct_plans(
         # A binary only serves the operand dtype it was built for.
         if identity.dtype_a != getattr(problem, "dtype", DIRECT_DTYPE):
             continue
+        # The plans below are NHWC launches; a native-NCHW binary (only cached
+        # by an explicit layout="NCHW" sweep) has no NHWC launch geometry.
+        if variant_layout(identity.algorithm) != "NHWC":
+            continue
         # The non-grouped family only exists for one group; offering it to a
         # grouped problem would bury the grouped kernels' reasons in noise.
         if identity.algorithm == "direct_nongrouped" and problem.groups != 1:
@@ -1032,7 +1044,7 @@ def direct_plans(
             rejected.append((identity, why))
         else:
             plans.append(plan)
-    if direction == "dgrad" and DGRAD_VIA_FWD:
+    if direction == "dgrad" and DGRAD_VIA_FWD and arch == "gfx950":
         via, via_rejected = dgrad_via_fwd_plans(cache, problem, arch)
         plans += via
         rejected += via_rejected
@@ -1138,7 +1150,8 @@ def exchanged_hw_problem(problem):
 
 
 #: WIP (python only): serve a dense stride-1 dgrad with
-#: every cached forward kernel as well (ROCKE_DGRAD_VIA_FWD=0 turns it off).
+#: every cached forward kernel as well, on gfx950 only, where it is validated
+#: (ROCKE_DGRAD_VIA_FWD=0 turns it off).
 DGRAD_VIA_FWD = os.environ.get("ROCKE_DGRAD_VIA_FWD", "1") != "0"
 
 
@@ -1172,6 +1185,20 @@ def dgrad_via_fwd_plans(
     if tp.PAD < 0 or tp.pad_w < -1:
         return [], []
     dtype = getattr(problem, "dtype", DIRECT_DTYPE)
+    fplans, rejected = direct_plans(cache, tp, "fwd", arch)
+    out = []
+    # WIP: forward kernels that read the dgrad's own filter need no transpose
+    # (served also when no filter transpose is cached)
+    wplans, _ = direct_plans(cache, tp, "fwd", arch, dgrad_filter=True)
+    for fp in wplans:
+        if "ws_t" in fp.workspaces:
+            continue
+        rw = {"x": "dy", "y": "dx"}
+        steps = tuple(
+            replace(st, buffers=tuple(rw.get(n, n) if n else n for n in st.buffers))
+            for st in fp.steps
+        )
+        out.append(DirectPlan(fp.identity, steps, dict(fp.workspaces), fp.zeroed))
     # WIP: the tiled (LDS, 16-byte) transpose where it is cached and the
     # channel counts take it, else the per-element one
     tkn = (
@@ -1192,35 +1219,22 @@ def dgrad_via_fwd_plans(
             arch, 64, _TRANSPOSE_RTC, transpose_rtc_caps(problem), tkn, dtype
         )
         entry = cache.entry_meta(hid)
-    if entry is None:
-        return [], []
-    tspec = make_spec(_TRANSPOSE_RTC, problem, tkn)
-    grid, block = dc.direct_launch_geometry(tspec)
-    tstep = DirectStep(
-        kernel_name=entry["kernel_name"],
-        hsaco_path=cache.hsaco_path(hid),
-        signature=conv_direct_transform_signature(dtype, True),
-        grid=grid,
-        block=block,
-        buffers=("w", None, "ws_t"),
-        scalars=tuple(
-            zip(dc.DIRECT_WEIGHT_TRANSFORM_RTC_ARGS, (problem.cpg, problem.kpg))
-        ),
-    )
-    fplans, rejected = direct_plans(cache, tp, "fwd", arch)
-    ren = {"x": "dy", "w": "ws_t", "y": "dx"}
-    out = []
-    # WIP: forward kernels that read the dgrad's own filter need no transpose
-    wplans, _ = direct_plans(cache, tp, "fwd", arch, dgrad_filter=True)
-    for fp in wplans:
-        if "ws_t" in fp.workspaces:
-            continue
-        rw = {"x": "dy", "y": "dx"}
-        steps = tuple(
-            replace(st, buffers=tuple(rw.get(n, n) if n else n for n in st.buffers))
-            for st in fp.steps
+    tstep = None
+    if entry is not None:
+        tspec = make_spec(_TRANSPOSE_RTC, problem, tkn)
+        grid, block = dc.direct_launch_geometry(tspec)
+        tstep = DirectStep(
+            kernel_name=entry["kernel_name"],
+            hsaco_path=cache.hsaco_path(hid),
+            signature=conv_direct_transform_signature(dtype, True),
+            grid=grid,
+            block=block,
+            buffers=("w", None, "ws_t"),
+            scalars=tuple(
+                zip(dc.DIRECT_WEIGHT_TRANSFORM_RTC_ARGS, (problem.cpg, problem.kpg))
+            ),
         )
-        out.append(DirectPlan(fp.identity, steps, dict(fp.workspaces), fp.zeroed))
+    ren = {"x": "dy", "w": "ws_t", "y": "dx"}
     for fp in fplans:
         if "ws_t" in fp.workspaces:
             continue
@@ -1228,6 +1242,8 @@ def dgrad_via_fwd_plans(
         if dgp is not None:
             out.append(dgp)
             continue
+        if tstep is None:
+            continue  # no filter transpose cached
         steps = (tstep,) + tuple(
             replace(st, buffers=tuple(ren.get(n, n) if n else n for n in st.buffers))
             for st in fp.steps

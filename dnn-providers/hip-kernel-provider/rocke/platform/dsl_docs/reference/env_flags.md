@@ -52,7 +52,7 @@ default, is a larger follow-up than this documentation pass).
 | Variable | Values (default) | Purpose |
 |---|---|---|
 | `ROCKE_WGRAD_FOLD_N` | `0` \| `1` (**1**) | Serving rule: fold an image of `N * H` rows into the wgrad kernels cached for one image, so the cache also serves multi-image problems. `=0` restricts serving to the cached image count exactly. |
-| `ROCKE_FOLD_1D` | `0` \| `1` (**1**) | Serving rule: fold a 1xN layer into the cached width-1 (unfolded) wgrad tiles. `=0` turns the fold off. |
+| `ROCKE_FOLD_1D` | `0` \| `1` (**1**) | Serving rule: fold a 1xN forward layer into the cached width-1 (unfolded) rows-in-registers forward tiles. `=0` turns the fold off. |
 | `ROCKE_WGRAD_EXCHANGE_HW` | `0` \| `1` (**1**) | Serving rule: serve an Nx1 problem with the H/W-exchanged cached 1xN wgrad kernels (see `exchanged_hw_problem`). `=0` turns it off. |
 | `ROCKE_DGRAD_VIA_FWD` | `0` \| `1` (**1**) | Serving rule: serve a dense stride-1 dgrad with every cached forward kernel as well (`dgrad_via_fwd_plans`). `=0` turns it off. |
 | `ROCKE_TILED_TRANSPOSE` | `0` \| `1` (**1**) | Serving rule: run the dgrad-via-forward filter transpose in its tiled form where one is cached. `=0` turns it off. |
