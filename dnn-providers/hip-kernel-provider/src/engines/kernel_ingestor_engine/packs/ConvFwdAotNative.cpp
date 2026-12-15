@@ -41,6 +41,7 @@
 #include "engines/kernel_ingestor_engine/packs/ConvFwdAotSelection.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwNativeGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwTranspose.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvWinogradLaunch.hpp"
 #include "engines/kernel_ingestor_engine/packs/Gfx1250ConvFwdGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/Gfx950ConvFwdGeometry.hpp"
 
@@ -67,6 +68,7 @@ namespace conv = gfx950_conv_fwd;
 namespace sel = conv_fwd_aot;
 namespace gfx1250 = gfx1250_conv_fwd;
 namespace native = conv_nchw_native;
+namespace wino = conv_wino;
 
 namespace
 {
@@ -97,6 +99,10 @@ struct Engine
     /// The packs of native-NCHW pw: kernels (make_conv_nchw_native_kdp.RECIPE_LAUNCHES):
     /// launches "subsample" and "conv". Empty: the engine ships no native kernel.
     std::string_view nativePwDispatchSymbol;
+    /// The packs of Winograd instances (make_conv_winograd_kdp.py): launches k1, k2, k3, k4,
+    /// and k1, k2a, k2, k3, k4 for a split-prescale pipeline. Empty: none shipped.
+    std::string_view winoDispatchSymbol;
+    std::string_view winoPsDispatchSymbol;
 };
 
 /// The size of problemToken's value (problemTokenValues()).
@@ -116,7 +122,9 @@ constexpr Engine GFX950_ENGINE{"gfx950",
                                "_gfx950_conv_fwd.problem",
                                &gfx950ConvFwdAotKpackModuleCache,
                                true,
-                               "hipkernel.gfx950_conv_fwd_aot.nchw_pw_dispatch"};
+                               "hipkernel.gfx950_conv_fwd_aot.nchw_pw_dispatch",
+                               "hipkernel.gfx950_conv_fwd_aot.wino_dispatch",
+                               "hipkernel.gfx950_conv_fwd_aot.wino_ps_dispatch"};
 /// gfx1250 ships no split-C kernel, so it registers no split-C dispatch, and no NCHW
 /// transpose.
 constexpr Engine GFX1250_ENGINE{"gfx1250",
@@ -133,6 +141,8 @@ constexpr Engine GFX1250_ENGINE{"gfx1250",
                                 "_gfx1250_conv_fwd_aot.problem",
                                 &gfx1250ConvFwdAotKpackModuleCache,
                                 false,
+                                "",
+                                "",
                                 ""};
 
 /// Whether @p engine is the gfx1250 one, whose instances are gfx1250_conv_fwd kernels.
@@ -202,6 +212,10 @@ struct ConvLaunch
     native::WeightStaging nativeStaging = {};
     /// A native pw: kernel's first launch (direct_nchw_subsample2).
     std::optional<conv::LaunchGeometry> subsample = std::nullopt;
+    /// A Winograd instance's plan (ConvWinogradGeometry.hpp) and the instance; its
+    /// workspace (U, V, M, e) is workspaceBytes, the NCHW staging after it.
+    std::optional<wino::Plan> winoPlan = std::nullopt;
+    std::optional<wino::Instance> winoInstance = std::nullopt;
 };
 
 const data_objects::TensorAttributes* findTensor(const MatchContext& context, int64_t uid)
@@ -579,7 +593,8 @@ bool aotDirectVariantUses(conv::DirectVariant variant, std::string_view field)
 using AotKernel = std::variant<conv::AotInstance,
                                conv::DirectInstance,
                                gfx1250::CatalogKernel,
-                               native::FwdInstance>;
+                               native::FwdInstance,
+                               wino::Instance>;
 
 /// The implicit-GEMM instance @p kernel describes: a reviewed pipeline (unroll_k and
 /// async_dma change only the K loop), a default or cshuffle epilogue, and positive
@@ -778,9 +793,16 @@ bool isPrebuilt(const KernelDefinition& kernel)
 /// and a missing field (the loader completes them from the KMD defaults) is malformed
 /// metadata.
 std::optional<AotKernel> nativeInstance(const KernelDefinition& kernel);
+std::optional<AotKernel> winoInstance(const KernelDefinition& kernel);
 
 std::optional<AotKernel> gfx950Instance(const KernelDefinition& kernel)
 {
+    // kernel_family 4: a Winograd pipeline (ConvWinogradGeometry.hpp).
+    if(metadataEquals(kernel, "layout", std::string("NCHW"))
+       && metadataEquals(kernel, "kernel_family", int64_t{wino::KERNEL_FAMILY}))
+    {
+        return winoInstance(kernel);
+    }
     // direct_variant "none" marks a native instance: the engine's NCHW transposes are also
     // layout NCHW, kernel_family 2 and name a variant of their own.
     if(metadataEquals(kernel, "layout", std::string("NCHW"))
@@ -850,6 +872,28 @@ std::optional<AotKernel> nativeInstance(const KernelDefinition& kernel)
     if(!instance || instance->label.dtype != *dtype)
     {
         HIPDNN_PLUGIN_LOG_WARN("ConvFwdAot: skipping native NCHW kernel " << *label);
+        return std::nullopt;
+    }
+    return AotKernel(std::move(*instance));
+}
+
+/// The Winograd instance @p kernel describes (make_conv_winograd_kdp.py): prebuilt
+/// launches, wave size 64, and an instance_id that is a forward pipeline label (K1 reads a
+/// forward filter) in the kernel's dtype.
+std::optional<AotKernel> winoInstance(const KernelDefinition& kernel)
+{
+    const auto* label = stringMetadata(kernel, "instance_id");
+    const auto* dtype = stringMetadata(kernel, "dtype");
+    if(!isPrebuilt(kernel) || kernel.sources.empty()
+       || !metadataEquals(kernel, "wave_size", wino::WAVE_SIZE) || label == nullptr
+       || dtype == nullptr)
+    {
+        return std::nullopt;
+    }
+    auto instance = wino::parseInstance(*label);
+    if(!instance || instance->k1.dgrad || instance->io != *dtype)
+    {
+        HIPDNN_PLUGIN_LOG_WARN("ConvFwdAot: skipping Winograd kernel " << *label);
         return std::nullopt;
     }
     return AotKernel(std::move(*instance));
@@ -1155,6 +1199,53 @@ std::optional<ConvLaunch> nativeLaunch(const MatchedProblem& matched,
     return launch;
 }
 
+/// The launch of Winograd @p instance on @p matched (wino::plan): NHWC kernels, so the
+/// engine's NCHW transposes stage the operands as for its NHWC kernels, except X for an
+/// nchw K2 (which reads the graph's NCHW X); the plan's own workspace comes first.
+std::optional<ConvLaunch> winoLaunch(const MatchedProblem& matched, const wino::Instance& instance)
+{
+    const auto& p = matched.problem;
+    if(!matched.wholeGeometry || !matched.batchChunks.empty())
+    {
+        return std::nullopt;
+    }
+    const bool xNchw = matched.layouts[0] == conv_aot::Layout::NCHW;
+    if(instance.k2.nchw && !xNchw)
+    {
+        return std::nullopt;
+    }
+    const wino::Problem problem{p.n,
+                                p.c,
+                                p.k,
+                                p.hi,
+                                p.wi,
+                                p.y,
+                                p.x,
+                                p.strideH,
+                                p.strideW,
+                                p.padH,
+                                p.padW,
+                                p.dilationH,
+                                p.dilationW,
+                                p.groups};
+    auto plan = wino::plan(instance, problem, false, instance.k2.nchw);
+    if(!plan)
+    {
+        return std::nullopt;
+    }
+    const auto& k3 = *std::find_if(
+        plan->steps.begin(), plan->steps.end(), [](const auto& s) { return s.launch == "k3"; });
+    ConvLaunch launch{conv::LaunchGeometry{static_cast<unsigned int>(k3.grid[0]),
+                                           static_cast<unsigned int>(k3.grid[1]),
+                                           static_cast<unsigned int>(k3.grid[2]),
+                                           static_cast<unsigned int>(k3.block)},
+                      conv::ImplicitGemmKernargs{}};
+    launch.workspaceBytes = plan->workspaceBytes;
+    launch.winoPlan = std::move(*plan);
+    launch.winoInstance = instance;
+    return launch;
+}
+
 /// The launch of @p instance on @p matched, through the family's own capability check
 /// and ABI (conv::aotInstanceLaunch, conv::directInstanceLaunch or gfx1250Launch). A
 /// non-grouped or grouped-halo kernel runs a batch rocKE splits in pieces
@@ -1169,6 +1260,10 @@ std::optional<ConvLaunch> aotInstanceLaunch(const MatchedProblem& matched,
     if(const auto* nchw = std::get_if<native::FwdInstance>(&instance))
     {
         return nativeLaunch(matched, *nchw);
+    }
+    if(const auto* winograd = std::get_if<wino::Instance>(&instance))
+    {
+        return winoLaunch(matched, *winograd);
     }
     const auto* direct = std::get_if<conv::DirectInstance>(&instance);
     if(direct != nullptr && !matched.batchChunks.empty()
@@ -1283,6 +1378,21 @@ std::optional<ConvLaunch> aotKernelFits(const MatchedProblem& matched,
     {
         launch->staging = stagingOf(matched, launch->workspaceBytes);
     }
+    if(launch->winoInstance && launch->winoInstance->k2.nchw)
+    {
+        // An nchw K2 reads the graph's NCHW X itself.
+        auto& operands = launch->staging.operands;
+        operands.erase(std::remove_if(operands.begin(),
+                                      operands.end(),
+                                      [](const auto& o) { return o.operand == 0; }),
+                       operands.end());
+        int64_t end = launch->workspaceBytes;
+        for(const auto& o : operands)
+        {
+            end = std::max(end, o.offset + o.bytes);
+        }
+        launch->staging.workspaceBytes = end;
+    }
     if(!conv_nchw::stagingVariants(E.name, conv_nchw::archiveOf(kernel), launch->staging))
     {
         return std::nullopt;
@@ -1331,6 +1441,11 @@ double
     if constexpr(isGfx1250(E))
     {
         return static_cast<double>(kernel.priority);
+    }
+    if(std::holds_alternative<wino::Instance>(*instance))
+    {
+        // Winograd: below the native and direct placeholders; chosen by benchmarking.
+        return -0.75;
     }
     if(std::holds_alternative<native::FwdInstance>(*instance))
     {
@@ -1471,6 +1586,11 @@ void requireOutput(const MatchContext& context, const MatchedProblem& matched)
 /// single launch, conv and reduce for split-C, subsample and conv for a native pw:.
 std::set<std::string> launchNamesOf(const ConvLaunch& launch)
 {
+    if(launch.winoInstance)
+    {
+        const auto names = wino::launchNames(*launch.winoInstance);
+        return {names.begin(), names.end()};
+    }
     if(launch.subsample)
     {
         return {NATIVE_PW_SUBSAMPLE_LAUNCH, NATIVE_PW_CONV_LAUNCH};
@@ -1656,6 +1776,15 @@ public:
         _nativePlan = std::move(plan);
         _nativeStaging = staging;
     }
+    /// A Winograd instance's loaded plan; null for every other kernel.
+    const wino::PreparedPlan* winoPlan() const
+    {
+        return _winoPlan ? &*_winoPlan : nullptr;
+    }
+    void setWino(wino::PreparedPlan plan)
+    {
+        _winoPlan = std::move(plan);
+    }
 
 private:
     // Holds both the program/module and its kernel view; owns no MatchContext data.
@@ -1672,6 +1801,7 @@ private:
     std::optional<native::FwdPlan> _nativePlan;
     native::WeightStaging _nativeStaging;
     std::optional<IngestorKernelCode> _subsampleCode;
+    std::optional<wino::PreparedPlan> _winoPlan;
 };
 
 /// One launch of @p kernel: A*, B*, D*, A_bytes:i32, B_bytes:i32, D_bytes:i32, then the
@@ -1773,7 +1903,24 @@ public:
                   return code;
               };
         std::unique_ptr<PreparedConvFwd> prepared;
-        if(launch->subsample)
+        if(launch->winoPlan)
+        {
+            // Winograd: one code object per launch of the kernel's sources.
+            auto k3 = buildIngestorKernelCode(
+                _loader,
+                context,
+                launchKernelDefinition(kernel, "k3"),
+                wino::kernelSignature(wino::k3Signature()));
+            prepared = std::make_unique<PreparedConvFwd>(std::move(k3),
+                                                         std::nullopt,
+                                                         matched->binding,
+                                                         matched->geometry.tensorBytes,
+                                                         launch->kernargs,
+                                                         launch->workspaceBytes);
+            prepared->setWino(wino::prepare(
+                _loader, context, kernel, *launch->winoInstance, *launch->winoPlan));
+        }
+        else if(launch->subsample)
         {
             // pw: the subsample launch (its own ABI) and the conv launch of `sources`.
             auto conv
@@ -1868,6 +2015,19 @@ public:
         // into them first and the output out of its copy last, all on the launch stream.
         const auto operands = conv_nchw::kernelOperands(staging, tensors, workspace);
         conv_nchw::launchInputTransposes(convPrepared.transposes(), stream, tensors, workspace);
+        if(const auto* winoPlan = convPrepared.winoPlan())
+        {
+            if(workspace == nullptr || reinterpret_cast<uintptr_t>(workspace) % 256 != 0)
+            {
+                throw hipdnn_plugin_sdk::HipdnnPluginException(
+                    HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                    errorPrefix<E>() + " Winograd requires a workspace aligned to 256 bytes");
+            }
+            wino::launch(*winoPlan, stream, operands[0], operands[1], operands[2], workspace);
+            conv_nchw::launchOutputTransposes(
+                convPrepared.transposes(), stream, tensors, workspace);
+            return;
+        }
         launchConv(convPrepared, stream, operands, workspace);
         conv_nchw::launchOutputTransposes(convPrepared.transposes(), stream, tensors, workspace);
     }
@@ -2171,6 +2331,23 @@ const ConvFwdDispatchHandler<E>& aotNativePwDispatchHandler()
     return s_handler;
 }
 
+/// The handlers of the Winograd packs: k1, (k2a,) k2, k3, k4.
+template <const Engine& E>
+const ConvFwdDispatchHandler<E>& aotWinoDispatchHandler()
+{
+    static const ConvFwdDispatchHandler<E> s_handler(
+        aotKpackLoader<E>(), &aotKernelFits<E>, {"k1", "k2", "k3", "k4"});
+    return s_handler;
+}
+
+template <const Engine& E>
+const ConvFwdDispatchHandler<E>& aotWinoPsDispatchHandler()
+{
+    static const ConvFwdDispatchHandler<E> s_handler(
+        aotKpackLoader<E>(), &aotKernelFits<E>, {"k1", "k2a", "k2", "k3", "k4"});
+    return s_handler;
+}
+
 template <const Engine& E>
 void registerSymbols(SymbolScope<Handle>& scope)
 {
@@ -2187,6 +2364,11 @@ void registerSymbols(SymbolScope<Handle>& scope)
     if(!E.nativePwDispatchSymbol.empty())
     {
         scope.add(std::string(E.nativePwDispatchSymbol), &aotNativePwDispatchHandler<E>());
+    }
+    if(!E.winoDispatchSymbol.empty())
+    {
+        scope.add(std::string(E.winoDispatchSymbol), &aotWinoDispatchHandler<E>());
+        scope.add(std::string(E.winoPsDispatchSymbol), &aotWinoPsDispatchHandler<E>());
     }
 }
 
