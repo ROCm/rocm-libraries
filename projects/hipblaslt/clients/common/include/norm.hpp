@@ -744,3 +744,22 @@ inline bool norm_check(double               norm_error,
     double tol = norm_tolerance(outputType, compute_type, inputTypeA, inputTypeB);
     return tol > 0.0 && norm_error < tol;
 }
+
+// Signed projection error: truncation shrinks XF32 inputs and gives a negative
+// value, even when the norm error mostly measures uncorrelated rounding noise.
+inline double xf32_magnitude_bias(
+    int64_t m, int64_t n, int64_t ld, const float* reference, const float* actual)
+{
+    double dot          = 0.0;
+    double reference_sq = 0.0;
+    for(int64_t j = 0; j < n; ++j)
+        for(int64_t i = 0; i < m; ++i)
+        {
+            const auto   idx = j * ld + i;
+            const double ref = reference[idx];
+            dot += double(actual[idx]) * ref;
+            reference_sq += ref * ref;
+        }
+    // A zero-energy reference cannot distinguish truncation from rounding.
+    return reference_sq > 0.0 ? dot / reference_sq - 1.0 : std::numeric_limits<double>::quiet_NaN();
+}
