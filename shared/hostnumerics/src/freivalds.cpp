@@ -167,6 +167,27 @@ class BroadcastIntegerReader {
     size_t m_rank;
     bool m_row, m_column;
 };
+// Keep singleton axes compact. Scalars and vectors align with the trailing axes of D.
+Tensor snapshotMatrix(const Tensor& input) {
+    Tensor matrix = snapshot(input);
+    while (matrix.shape().rank() < 2) matrix = matrix.expandDims(0);
+    return matrix;
+}
+
+std::vector<uint64_t> rowMaxima(const Tensor& matrix) {
+    const detail::RuntimeMatrixReader<int64_t> reader(matrix);
+    const size_t rows = matrix.shape()[0], columns = matrix.shape()[1];
+    std::vector<uint64_t> maxima(rows);
+    for (size_t i = 0; i < rows; ++i)
+        for (size_t j = 0; j < columns; ++j)
+            maxima[i] = std::max(maxima[i], absolute(reader(i, j)));
+    return maxima;
+}
+
+uint64_t broadcastAt(std::span<const uint64_t> values, size_t i) {
+    return values[values.size() == 1 ? 0 : i];
+}
+
 std::vector<uint64_t> project(const Tensor& tensor, std::span<const uint64_t> probe,
                               bool transpose) {
     const size_t rows = tensor.shape()[transpose ? 1 : 0];
@@ -182,6 +203,22 @@ std::vector<uint64_t> project(const Tensor& tensor, std::span<const uint64_t> pr
         });
     return result;
 }
+
+void addProjectedTerm(std::span<uint64_t> sums, const Tensor& matrix, int64_t coefficient,
+                      std::span<const uint64_t> probe, bool transpose) {
+    // A repeated reduction axis factors out as the sum of the probe. A repeated
+    // output axis needs only one dot product, shared by all the corresponding sums.
+    std::array<uint64_t, 1> folded{};
+    if (matrix.shape()[transpose ? 0 : 1] == 1) {
+        for (uint64_t value : probe) folded[0] = add(folded[0], value);
+        probe = folded;
+    }
+    const auto projection = project(matrix, probe, transpose);
+    const auto scale = freivaldsResidue(coefficient);
+    for (size_t i = 0; i < sums.size(); ++i)
+        sums[i] = add(sums[i], multiplyResidues(scale, broadcastAt(projection, i)));
+}
+
 FreivaldsPreparationFailure unsupported(std::string reason) {
     return {VerificationStatus::Unsupported, std::move(reason)};
 }
@@ -351,9 +388,10 @@ FreivaldsPreparation prepareFreivalds(const Tensor& a, const Tensor& b,
                                 epilogue.bias->type(),
                                 Layout::contiguousLastDimensionFastest(epilogue.bias->shape())));
     data->statistics.retainedInputBytes = bytes;
+    const size_t termElements = plus(useC ? epilogue.addend->elementCount() : 0,
+                                     epilogue.bias ? epilogue.bias->elementCount() : 0);
     data->statistics.preparationMultiplyAdds =
-        times(2, plus(plus(times(m, k), times(k, n)),
-                      times(count, size_t(useC) + size_t(bool(epilogue.bias)))));
+        times(2, plus(plus(a.elementCount(), b.elementCount()), termElements));
     data->statistics.preparationMultiplyAdds =
         plus(data->statistics.preparationMultiplyAdds,
              plus(times(a.elementCount(), operation.preQuantizationScalesA.size()),
@@ -414,16 +452,13 @@ FreivaldsPreparation prepareFreivalds(const Tensor& a, const Tensor& b,
     if (epilogue.bias && !validateIntegers(*epilogue.bias, operation.accumulatorType))
         return unsupported(
             "Freivalds requires integer bias entries represented exactly by the computation.");
-    if (useC) data->c = snapshot(*epilogue.addend);
-    if (epilogue.bias) data->bias = snapshot(*epilogue.bias);
+    if (useC) data->c = snapshotMatrix(*epilogue.addend);
+    if (epilogue.bias) data->bias = snapshotMatrix(*epilogue.bias);
 
-    const detail::RuntimeMatrixReader<int64_t> aReader(*data->a), bReader(*data->b);
-    const auto cReader = data->c ? std::optional(BroadcastIntegerReader(*data->c)) : std::nullopt;
-    const auto biasReader =
-        data->bias ? std::optional(BroadcastIntegerReader(*data->bias)) : std::nullopt;
-    std::vector<uint64_t> bMax(k, 0);
-    for (size_t z = 0; z < k; ++z)
-        for (size_t j = 0; j < n; ++j) bMax[z] = std::max(bMax[z], absolute(bReader(z, j)));
+    const detail::RuntimeMatrixReader<int64_t> aReader(*data->a);
+    const auto bMax = rowMaxima(*data->b);
+    const auto cBounds = data->c ? rowMaxima(*data->c) : std::vector<uint64_t>{0};
+    const auto biasBounds = data->bias ? rowMaxima(*data->bias) : std::vector<uint64_t>{0};
     uint64_t columnMax = 0;
     for (int64_t v : data->columnScale) columnMax = std::max(columnMax, absolute(v));
     uint64_t partialMax = 0, resultMax = 0, epilogueMax = 0;
@@ -439,11 +474,8 @@ FreivaldsPreparation prepareFreivalds(const Tensor& a, const Tensor& b,
             boundMultiply(boundMultiply(boundMultiply(raw, absolute(data->rowScale[i])), columnMax),
                           absolute(static_cast<int64_t>(alpha)));
         partialMax = std::max({partialMax, raw, inputScaled, scaled, beforeOutputScale});
-        uint64_t cMax = 0, biasMax = 0;
-        for (size_t j = 0; j < n; ++j) {
-            if (data->c) cMax = std::max(cMax, absolute((*cReader)(i, j)));
-            if (data->bias) biasMax = std::max(biasMax, absolute((*biasReader)(i, j)));
-        }
+        const auto cMax = broadcastAt(cBounds, i);
+        const auto biasMax = broadcastAt(biasBounds, i);
         resultMax = std::max(resultMax,
                              boundAdd(boundAdd(scaled, boundMultiply(absolute(data->beta), cMax)),
                                       boundMultiply(absolute(data->outputScale), biasMax)));
@@ -487,15 +519,8 @@ FreivaldsPreparation prepareFreivalds(const Tensor& a, const Tensor& b,
     for (const auto& [t, coefficient] :
          {std::pair{&data->c, data->beta}, std::pair{&data->bias, data->outputScale}}) {
         if (!*t) continue;
-        const auto broadcast = (*t)->broadcastTo(shape);
-        const auto r = project(broadcast, request.rightProbe, false);
-        const auto c = project(broadcast, request.leftProbe, true);
-        for (size_t i = 0; i < m; ++i)
-            data->rows[i] =
-                add(data->rows[i], multiplyResidues(freivaldsResidue(coefficient), r[i]));
-        for (size_t j = 0; j < n; ++j)
-            data->columns[j] =
-                add(data->columns[j], multiplyResidues(freivaldsResidue(coefficient), c[j]));
+        addProjectedTerm(data->rows, **t, coefficient, request.rightProbe, false);
+        addProjectedTerm(data->columns, **t, coefficient, request.leftProbe, true);
     }
     return FreivaldsPlan(std::move(data));
 }
