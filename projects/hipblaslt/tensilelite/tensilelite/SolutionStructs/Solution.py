@@ -2152,6 +2152,9 @@ class Solution(collections.abc.Mapping):
     if state["ProblemType"]["MXBlockB"]:
       state["NonDTLTailLoopMXSB"] = False
 
+    if not Solution.isDirectToVgprSubtileSupported(state, printRejectionReason):
+      return  # rejected
+
     # The gfx950 subtile global reads are always direct-to-LDS, so every DirectToLds request is the same kernel.
     # UseSubtileImpl is not yet ISA-restricted here, hence the explicit gfx950 check.
     if state["UseSubtileImpl"] and tuple(state["ISA"])[:2] == (9, 5):
@@ -2717,6 +2720,21 @@ class Solution(collections.abc.Mapping):
             state["ProblemType"]["DataType"].isHalf() or state["ProblemType"]["DataType"].isBFloat16() or state["ProblemType"]["DataType"].isInt8()) or \
             state["ProblemType"]["DataType"].is8bitFloat()
 
+  # TODO: narrow this reject once the subtile emitter implements direct-to-VGPR loads.
+  # The subtile emitter always stages A and B through LDS, so a DirectToVgpr request would be silently ignored
+  # and the LDS accounting (which sizes a DirectToVgpr operand at 0 bytes) would undercount.
+  @staticmethod
+  def isDirectToVgprSubtileSupported(state, printRejectionReason: bool) -> bool:
+    if not state["UseSubtileImpl"]:
+      return True
+    for tc in "AB":
+      if not state["DirectToVgpr%s" % tc]:
+        continue
+      reject(state, printRejectionReason,
+             "DirectToVgpr%s is not implemented on the subtile path (UseSubtileImpl always loads through LDS)" % tc)
+      return False
+    return True
+
   ########################################
   # determine can we use DirectToVgpr
   @staticmethod
@@ -2830,8 +2848,8 @@ class Solution(collections.abc.Mapping):
       return False
 
     # TLU=False or enableGLTr case, need GlobalReadVectorWidth == LocalReadVectorWidth.
-    # A swizzled tensor is exempt: it never goes through LDS, so LocalReadVectorWidth
-    # describes reads that do not happen. Its operand comes from LRVW/GRVW consecutive
+    # A swizzled tensor is exempt: on this classic path it never goes through LDS, so LocalReadVectorWidth
+    # describes reads that do not happen (the subtile path is rejected earlier). Its operand comes from LRVW/GRVW consecutive
     # swizzle blocks instead.
     if ((not state["ProblemType"]["TLU%c"%tc]) or state["enableGLTr%c"%tc]) and \
        state["GlobalReadVectorWidth%c"%tc] != state["LocalReadVectorWidth%s"%tc] and \
@@ -4828,6 +4846,7 @@ class Solution(collections.abc.Mapping):
       # how stagger iteration is wrapped when unroll loop exits
       state["StaggerU"] = 0
 
+    # The MX scale follows the direct-to-VGPR choice of its operand, which is never set on the subtile path.
     if state["ProblemType"]["MXBlockA"]:
       state["DirectToVgprMXSA"] = state["DirectToVgprA"]
       state["ThreadTileMXSA"] = state["ThreadTileA"]
@@ -6730,6 +6749,7 @@ class Solution(collections.abc.Mapping):
         if ("MXS" in mxTc) and (state["ProblemType"]["MXBlock%s"%tc] == 0):
           return (0, 0)
         if state["DirectToVgpr%s"%mxTc]:
+          assert not state["UseSubtileImpl"], "subtile kernels never take the direct-to-vgpr zero-LDS path"
           return (0, 0)
 
         bpe = state["ProblemType"]["DataType%s"%tc].numBytes() if state["ConvertAfterDS"] else state["ProblemType"]["MacDataType%s"%tc].numBytes()
@@ -7260,9 +7280,9 @@ class Solution(collections.abc.Mapping):
             if state.get("_TDMIterateModeA", False):
               reject(state, printRejectionReason, "SwizzleTensorA is incompatible with TDMIterateMode (A); swizzle uses its own TDM descriptor")
               return
-          # The subtile global-read emitter walks the swizzled A layout itself, so it
-          # does not need A staged through DirectToVgpr the way the classic path does.
+          # The classic (non-subtile) swizzle path reads A straight into VGPRs, so it needs DirectToVgprA.
           # gfx1250 swizzled-TDM stages A through LDS via tensor_load_to_lds instead.
+          # This block is not reached on the subtile path, which loads swizzled A through LDS and never uses DirectToVgpr.
           if not state["DirectToVgprA"] and not swizzleAIsTDM:
             reject(state, printRejectionReason, f"Tensor A swizzling requires DirectToVgprA")
         if not state["ProblemType"]["TransposeA"]:
@@ -7304,9 +7324,9 @@ class Solution(collections.abc.Mapping):
             if state.get("_TDMIterateModeB", False):
               reject(state, printRejectionReason, "SwizzleTensorB is incompatible with TDMIterateMode (B); swizzle uses its own TDM descriptor")
               return
-          # The subtile global-read emitter walks the swizzled B layout itself, so it
-          # does not need B staged through DirectToVgpr the way the classic path does.
+          # The classic (non-subtile) swizzle path reads B straight into VGPRs, so it needs DirectToVgprB.
           # gfx1250 swizzled-TDM stages B through LDS via tensor_load_to_lds instead.
+          # This block is not reached on the subtile path, which loads swizzled B through LDS and never uses DirectToVgpr.
           if not state["DirectToVgprB"] and not swizzleBIsTDM:
             reject(state, printRejectionReason, f"Tensor B swizzling requires DirectToVgprB")
         if state["ProblemType"]["TransposeB"]:
