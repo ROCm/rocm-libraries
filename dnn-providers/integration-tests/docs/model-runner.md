@@ -675,6 +675,19 @@ floating-point attributes.
 The model has one named base: `bshd` (the packed BSHD layout of every operand).
 `hipkernel_Gfx942AttentionDense.toml` names `bshd`, because that engine declines other layouts.
 
+`dropout` is `absent` (the base), `random`, `caller_mask` or `philox4x32_10`. `random` means a seed
+(`DropoutSeed`, uid 8), an offset (`DropoutOffset`, uid 9) and a dump (`RngDump`, uid 10) of the
+engine's keep mask. `philox4x32_10` names the algorithm of the seeded dropout: a seed and an offset
+and no dump. Both values use the axis `dropout_probability`: `zero` gives probability 0.0 and
+`between` gives 0.1; the seed is 1234 and the offset 0. So `philox4x32_10` gives two kinds of
+case. With `between` the references draw the keep mask from the seed and the offset, and the
+engine's output is judged against theirs; `ASM_SDPA_ENGINE` and `hipkernel:Gfx942AttentionDense`
+decline it, and their envelopes put it outside the claim. With `zero` the references apply no
+dropout, so the case is a graph that carries a seed and an offset and is judged as a plain
+attention; `ASM_SDPA_ENGINE` accepts it and `hipkernel:Gfx942AttentionDense` declines it. The
+references draw the mask only for K and V that are not paged, so the rule `MR-DROPOUT-NOT-PAGED`
+keeps `philox4x32_10` with `between` away from paged K and V; `zero` may use them. A packed (`ragged`) case may use the value.
+
 CTests:
 
 | Test | Engine | Tiers |
