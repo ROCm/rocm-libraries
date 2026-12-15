@@ -43,6 +43,7 @@
 #include "engines/kernel_ingestor_engine/descriptors/rocKE/gfx950_conv_dgrad_aot/ConvDgradTableUploadContract.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvDgradAotGeometry.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvFlexGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwNativeDgradGeometry.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvNchwTranspose.hpp"
 #include "engines/kernel_ingestor_engine/packs/HelperRegistry.hpp"
@@ -550,18 +551,62 @@ std::optional<native::DgradInstance> nativeInstance(const KernelDefinition& kern
     return instance;
 }
 
+/// Whether @p kernel describes a flex instance (make_conv_flex_kdp.py): layout NCHW and
+/// kernel_family conv_flex::KERNEL_FAMILY.
+bool isFlexKernel(const KernelDefinition& kernel)
+{
+    const KernelMetadata metadata{kernel};
+    const auto* layout = metadata.stringField("layout");
+    return layout != nullptr && *layout == "NCHW"
+           && metadata.intField("kernel_family")
+                  == std::optional<int64_t>(conv_flex::KERNEL_FAMILY);
+}
+
+/// The flex instance @p kernel describes on @p target: gfx950, a single prebuilt launch,
+/// wave size 64, and an instance_id that is a dgrad flex label (direct_dgrad_flex_mfma
+/// with wt, or a forward one with wt for the stride-1 dgrad) in the kernel's dtype.
+std::optional<conv_flex::Instance> flexInstance(const KernelDefinition& kernel,
+                                                const dgrad::Target& target)
+{
+    const KernelMetadata metadata{kernel};
+    const auto* label = metadata.stringField("instance_id");
+    const auto* dtype = metadata.stringField("dtype");
+    if(target.arch != "gfx950" || !kernel.sources.empty()
+       || kernel.source.kind != KernelSourceKind::KPACK
+       || metadata.intField("wave_size") != std::optional<int64_t>(conv_flex::WAVE_SIZE)
+       || label == nullptr || dtype == nullptr)
+    {
+        return std::nullopt;
+    }
+    auto instance = conv_flex::parseInstance(*label);
+    if(!instance || !instance->wt || instance->splitC != 1 || instance->label.dtype != *dtype)
+    {
+        HIPDNN_PLUGIN_LOG_WARN("ConvDgradAot: skipping flex kernel " << *label);
+        return std::nullopt;
+    }
+    return instance;
+}
+
 /// What an engine reads of one kernel on every graph, decoded from its metadata once: its dtype and its instance (nullopt for metadata no reviewed launch
-/// contract describes), or its native-NCHW instance.
+/// contract describes), or its native-NCHW or flex instance.
 struct AotPrepared
 {
     std::string dtype;
     std::optional<dgrad::AotInstance> instance;
     std::optional<native::DgradInstance> native = std::nullopt;
+    std::optional<conv_flex::Instance> flex = std::nullopt;
 };
 
 AotPrepared decodeAot(const KernelDefinition& kernel, const dgrad::Target& target)
 {
     const auto* dtype = KernelMetadata{kernel}.stringField("dtype");
+    if(isFlexKernel(kernel))
+    {
+        return AotPrepared{dtype == nullptr ? std::string() : *dtype,
+                           std::nullopt,
+                           std::nullopt,
+                           flexInstance(kernel, target)};
+    }
     if(isNativeNchwKernel(kernel))
     {
         return AotPrepared{
@@ -581,7 +626,7 @@ std::shared_ptr<const void> aotPrepare(const KernelDefinition& kernel)
     try
     {
         auto prepared = std::make_shared<const AotPrepared>(decodeAot(kernel, E.target));
-        if(prepared->native)
+        if(prepared->native || prepared->flex || isFlexKernel(kernel))
         {
             return prepared;
         }
@@ -645,6 +690,52 @@ struct StagedPlan
     conv_nchw::Staging staging;
 };
 
+/// The plan of flex @p instance on @p matched (conv_flex::dgradPlan): one launch of the
+/// kernel itself over dY, W (KYXC) and dX, all NHWC, so the engine's NCHW transposes
+/// stage them as for its own kernels. Offered only to graphs holding an NCHW operand.
+std::optional<dgrad::Plan> flexPlan(const MatchedProblem& matched,
+                                    const conv_flex::Instance& instance)
+{
+    const auto& p = matched.problem;
+    const bool nchw = std::any_of(matched.layouts.begin(),
+                                  matched.layouts.end(),
+                                  [](conv_aot::Layout l) { return l == conv_aot::Layout::NCHW; });
+    if(!nchw)
+    {
+        return std::nullopt;
+    }
+    const native::Problem problem{p.n,
+                                  p.c,
+                                  p.k,
+                                  p.hi,
+                                  p.wi,
+                                  p.y,
+                                  p.x,
+                                  p.strideH,
+                                  p.strideW,
+                                  p.padH,
+                                  p.padW,
+                                  p.dilationH,
+                                  p.dilationW,
+                                  p.groups};
+    const auto launch = conv_flex::dgradPlan(instance, problem);
+    if(!launch)
+    {
+        return std::nullopt;
+    }
+    dgrad::Plan plan;
+    plan.launched = p;
+    plan.geometry = matched.geometry;
+    plan.steps.push_back(dgrad::makeStep(
+        dgrad::PlanKernel::SELF,
+        launch->abi == conv_flex::Abi::DGRAD ? dgrad::Abi::DIRECT_DGRAD : dgrad::Abi::DIRECT_FWD,
+        launch->grid,
+        launch->block,
+        {dgrad::Buffer::DY, dgrad::Buffer::W, dgrad::Buffer::DX},
+        std::vector<int32_t>(launch->kernargs.begin(), launch->kernargs.end())));
+    return plan;
+}
+
 /// The plan of @p kernel on @p matched when it is packaged code of a reviewed launch
 /// contract that computes it: the dtype pinned, then the instance's plan, every helper
 /// the plan launches present in its pack, and a transpose in its engine for every NCHW
@@ -655,11 +746,12 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
 {
     AotPrepared scratch;
     const auto& prepared = preparedOf<E>(kernel, scratch);
-    if(prepared.dtype != dtypeName(matched.dtype) || !prepared.instance)
+    if(prepared.dtype != dtypeName(matched.dtype) || (!prepared.instance && !prepared.flex))
     {
         return std::nullopt;
     }
-    auto plan = dgrad::instancePlan(matched.problem, *prepared.instance);
+    auto plan = prepared.flex ? flexPlan(matched, *prepared.flex)
+                              : dgrad::instancePlan(matched.problem, *prepared.instance);
     if(!plan)
     {
         return std::nullopt;
@@ -803,7 +895,13 @@ double
         return nativeKernelPlan<E>(*matched, kernel) ? -0.25 : -1.0;
     }
     AotPrepared scratch;
-    return dgrad::planScore(*preparedOf<E>(kernel, scratch).instance,
+    const auto& prepared = preparedOf<E>(kernel, scratch);
+    if(prepared.flex)
+    {
+        // Flex: unranked here, as native NCHW.
+        return -0.25;
+    }
+    return dgrad::planScore(*prepared.instance,
                             plan->plan,
                             context.deviceProperties.multiProcessorCount);
 }
