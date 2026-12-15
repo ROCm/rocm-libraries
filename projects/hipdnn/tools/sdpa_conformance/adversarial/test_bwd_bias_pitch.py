@@ -53,6 +53,8 @@ def _child_bwd_bias_pitch(payload: dict) -> None:
     hipdnn_sdpa.sdpa_bwd(
         q, k, v, o, do, stats, dq=dq, dk=dk, dv=dv, scale=scale, dbias=dbias, bias=bias
     )
+    if device.type == "cuda":
+        torch.cuda.synchronize()
 
     _, _, ref_dq, ref_dk, ref_dv, ref_db = manual_fp32_attention_fwd_bwd(
         q, k, v, do, scale, bias=bias_in

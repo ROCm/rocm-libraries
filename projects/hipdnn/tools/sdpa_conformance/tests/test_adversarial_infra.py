@@ -417,3 +417,48 @@ def test_assert_fwd_matches_ref_detects_corrupted_output():
     corrupt_o[0, 0, 0, 0] += 1.0
     with pytest.raises(AssertionError):
         _ref.assert_fwd_matches_ref(q, k, v, o=corrupt_o, stats=stats, scale=scale)
+
+
+def test_load_hip_initializes_torch_cuda_and_uses_mapped_libamdhip64(monkeypatch):
+    import builtins
+    import io
+    from unittest.mock import MagicMock
+
+    events = []
+    mapped_path = (
+        "/opt/venv/lib/python3.11/site-packages/_rocm_sdk_core/lib/libamdhip64.so"
+    )
+    fake_maps = (
+        "7f0000000000-7f0000001000 r-xp 00000000 08:01 123 /usr/lib/libc.so.6\n"
+        f"7f0000100000-7f0000200000 r-xp 00000000 08:01 456 {mapped_path}\n"
+    )
+    real_open = builtins.open
+
+    def fake_open(path, *args, **kwargs):
+        if path == "/proc/self/maps":
+            events.append("open_maps")
+            return io.StringIO(fake_maps)
+        return real_open(path, *args, **kwargs)
+
+    def fake_cuda_init():
+        events.append("cuda_init")
+
+    cdll_calls = []
+    fake_lib = MagicMock()
+
+    def fake_cdll(name, *args, **kwargs):
+        events.append(("cdll", name))
+        cdll_calls.append(name)
+        return fake_lib
+
+    monkeypatch.setattr(builtins, "open", fake_open)
+    monkeypatch.setattr(torch.cuda, "init", fake_cuda_init)
+    monkeypatch.setattr(ctypes, "CDLL", fake_cdll)
+    monkeypatch.setattr(guard_page, "_HIP_LIB", None)
+
+    lib = guard_page._load_hip()
+
+    assert lib is fake_lib
+    assert guard_page._HIP_LIB is fake_lib
+    assert cdll_calls == [mapped_path]
+    assert events == ["cuda_init", "open_maps", ("cdll", mapped_path)]

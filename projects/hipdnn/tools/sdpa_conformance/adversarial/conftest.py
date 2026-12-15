@@ -88,12 +88,24 @@ def vmm_guard_canary(request, sdpa_device) -> None:
             env=env,
             capture_output=True,
             text=True,
-            timeout=60,
+            timeout=120,
             cwd=str(_SDPA_ROOT),
         )
     except subprocess.TimeoutExpired as exc:
+
+        def _tail(val: bytes | str | None) -> str:
+            if not val:
+                return ""
+            if isinstance(val, bytes):
+                return val.decode("utf-8", errors="replace")[-1000:]
+            return val[-1000:]
+
+        stdout_tail = _tail(exc.stdout)
+        stderr_tail = _tail(exc.stderr)
         raise RuntimeError(
-            "vmm_guard_canary timed out without faulting; HIP VMM guard pages cannot be trusted"
+            "vmm_guard_canary timed out after 120s without faulting; "
+            "HIP VMM guard pages cannot be trusted"
+            f"\nstdout tail:\n{stdout_tail}\nstderr tail:\n{stderr_tail}"
         ) from exc
 
     stderr = proc.stderr or ""

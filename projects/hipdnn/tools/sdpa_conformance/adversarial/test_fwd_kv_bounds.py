@@ -42,6 +42,8 @@ def _child_fwd_kv_bounds(payload: dict) -> None:
     stats = torch.empty((b, h, sq, 1), dtype=torch.float32, device=device)
 
     hipdnn_sdpa.sdpa_fwd(q, k, v, o=o, stats=stats, scale=scale)
+    if device.type == "cuda":
+        torch.cuda.synchronize()
 
     ref_o, ref_lse = reference_attention(q, k_host, v_host, scale)
     atol = 2e-2 if dtype == torch.bfloat16 else 5e-3

@@ -66,12 +66,33 @@ class _HipMemAllocationProp(ctypes.Structure):
     ]
 
 
+def _find_loaded_libhip() -> str:
+    """Return the path of an already-mapped ``libamdhip64.so`` from ``/proc/self/maps``."""
+    try:
+        with open("/proc/self/maps", "r", encoding="utf-8") as fh:
+            for line in fh:
+                parts = line.split(maxsplit=5)
+                if len(parts) < 6:
+                    continue
+                path = parts[5].strip()
+                if (
+                    path.startswith("/")
+                    and not path.endswith("(deleted)")
+                    and path.rsplit("/", 1)[-1].startswith("libamdhip64.so")
+                ):
+                    return path
+    except OSError:
+        pass
+    return "libamdhip64.so"
+
+
 def _load_hip():
     """Lazy-load ``libamdhip64.so`` and configure VMM ctypes prototypes."""
     global _HIP_LIB
     if _HIP_LIB is not None:
         return _HIP_LIB
-    lib = ctypes.CDLL("libamdhip64.so")
+    torch.cuda.init()
+    lib = ctypes.CDLL(_find_loaded_libhip())
 
     lib.hipGetDevice.argtypes = [ctypes.POINTER(ctypes.c_int)]
     lib.hipGetDevice.restype = ctypes.c_int
@@ -223,7 +244,7 @@ class GuardedBuffer:
             self._lib.hipMemAddressReserve(
                 ctypes.byref(self._base_ptr),
                 self._total_size,
-                gran,
+                ctypes.c_size_t(0),
                 None,
                 0,
             ),
@@ -335,20 +356,19 @@ def guarded_copy(tensor: torch.Tensor) -> torch.Tensor:
 
 
 def trigger_oob_read_canary() -> None:
-    """Allocate a ``GuardedBuffer`` and perform an intentional +512B OOB GPU read."""
-    base = torch.zeros(16, dtype=torch.float32, device="cuda")
+    """Allocate a ``GuardedBuffer`` and read 512 fp16 elements past its mapped end on GPU."""
+    base = torch.zeros(4096, dtype=torch.float16, device="cuda")
     guarded = guarded_copy(base)
     buf = guarded._guarded_buffer
-    oob_ptr = buf.mapped_end + 512
     oob_view = _tensor_view(
-        oob_ptr,
-        (1,),
-        torch.float32,
+        guarded.data_ptr(),
+        (guarded.numel() + 512,),
+        torch.float16,
         None,
         base.device,
         buf,
     )
-    _ = (oob_view + 1.0).sum().item()
+    _ = oob_view.sum().item()
     torch.cuda.synchronize()
 
 

@@ -47,6 +47,8 @@ def _child_bwd_kv_bounds(payload: dict) -> None:
     dq = torch.empty_like(q)
 
     hipdnn_sdpa.sdpa_bwd(q, k, v, o, do, stats, dq=dq, dk=dk, dv=dv, scale=scale)
+    if device.type == "cuda":
+        torch.cuda.synchronize()
 
     _, _, ref_dq, ref_dk, ref_dv, _ = manual_fp32_attention_fwd_bwd(
         q, k_in, v_in, do, scale
