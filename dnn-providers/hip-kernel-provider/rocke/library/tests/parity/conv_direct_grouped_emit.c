@@ -33,8 +33,9 @@
  * small-K wgrad spec, indices 433..449 reserved for sibling changes, from
  * index 450 the rocke_dw_wgrad_fold_spec_t block shapes, and from index 461
  * the rocke_dw_wgrad_mfma_spec_t adir form, indices 464..496 reserved for
- * sibling changes, and from index 497 the tiled wgrad pp_sched and pk16 split
- * cap configs) identically to the Python emitter
+ * sibling changes, from index 497 the tiled wgrad pp_sched and pk16 split cap
+ * configs, indices 506..526 reserved for sibling changes, and from index 527
+ * the helpers of the flex kernels) identically to the Python emitter
  * conv_direct_grouped_emit.py, builds the
  * kernel via the matching rocke_build_direct_conv_*_new function and lowers via
  * rocke_lower_kernel_to_llvm (per-config arch, flavor AUTO) and prints the .ll

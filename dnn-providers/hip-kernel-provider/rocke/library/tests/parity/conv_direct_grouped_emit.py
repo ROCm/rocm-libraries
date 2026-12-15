@@ -35,8 +35,11 @@
 # DirectTransposeWeightsDgradSpec; from index 410 the register-reduction
 # knobs, from index 427 the gfx1250 small-K DirectConvWgradSpec, indices
 # 433..449 are reserved for sibling changes, from index 450 the
-# DwWgradFoldSpec block shapes, and from index 461 the DwWgradMfmaSpec adir
-# form), builds the kernel via the matching
+# DwWgradFoldSpec block shapes, from index 461 the DwWgradMfmaSpec adir
+# form, indices 464..496 are reserved for sibling changes, from index 497 the
+# tiled wgrad pp_sched and pk16 split cap configs, indices 506..526 are
+# reserved for sibling changes, and from index 527 the helpers of the flex
+# kernels), builds the kernel via the matching
 # build_direct_conv_* function
 # (arch=<cfg arch>) and prints
 # _native_lower(arch=<cfg arch>) to stdout so it can be byte-compared with
@@ -3046,7 +3049,6 @@ def _fold_knob_spec(idx: int):
 # phases), and with two packed images (a 5x5 valid filter on a narrow image).
 # ---------------------------------------------------------------------------
 _DW_ADIR_CFG_BASE = 461
-_DW_ADIR_END = 464
 
 
 def _dw_adir_spec(idx: int):
