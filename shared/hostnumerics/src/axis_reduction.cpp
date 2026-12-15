@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -64,14 +65,16 @@ Tensor reduce(const Tensor& input, size_t axis, bool keepDims, Operation op) {
             });
         } else {
             value = compensatedSum<T>(values);
-            if (op == Operation::Mean) {
-                const T n = static_cast<T>(count);
-                if (std::isinf(value)) {
-                    // A finite mean may have an unrepresentable intermediate sum.
-                    value = compensatedSum<T>([&](auto add) { values([&](T x) { add(x / n); }); });
-                } else {
-                    value /= n;
-                }
+            if (!std::isfinite(value)) {
+                // An intermediate sum can overflow even when the result is finite.
+                // Divide by a power of two so rounding x / count cannot itself
+                // cause overflow (e.g. the mean of three copies of DBL_MAX).
+                const T scale = std::ldexp(T{1}, std::bit_width(count));
+                value = compensatedSum<T>([&](auto add) { values([&](T x) { add(x / scale); }); });
+                value =
+                    op == Operation::Mean ? value / (static_cast<T>(count) / scale) : value * scale;
+            } else if (op == Operation::Mean) {
+                value /= static_cast<T>(count);
             }
         }
         result.storeFrom(destination, value, conversion);
