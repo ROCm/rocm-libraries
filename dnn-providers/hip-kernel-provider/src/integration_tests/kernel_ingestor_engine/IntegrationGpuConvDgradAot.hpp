@@ -1230,7 +1230,8 @@ protected:
     /// and transposes an NCHW dX out. The problems make the run-time choice of vector
     /// width land on each shipped width (rows and cols of 64 x 196, 64 x 256, 64 x 210 and
     /// 64 x 225 choose 4, 8, 2 and 1; a 3x3 filter's [C, 9] always 1), each operand NCHW
-    /// alone and all together, dense, grouped and depthwise, in both dtypes.
+    /// alone and all together, dense, grouped and depthwise, and an NCHW dX the plan
+    /// zero-fills (a stride larger than the filter), in both dtypes.
     void servesNchwOperandsThroughTransposes()
     {
         struct NchwCase
@@ -1249,6 +1250,11 @@ protected:
             {"WOnly", {2, 64, 64, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 1}, {false, true, false}},
             {"DxOnly", {2, 64, 64, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 1}, {false, false, true}},
             {"Pointwise", {2, 64, 128, 14, 14, 1, 1, 1, 1, 0, 0, 1, 1, 1}, all},
+            // Stride 2 over a 1x1 filter leaves dX rows and columns no record writes: the
+            // plan zero-fills dX's NHWC copy before the kernels and transposes it out.
+            {"PointwiseStride2DxOnly",
+             {2, 32, 64, 14, 13, 1, 1, 2, 2, 0, 0, 1, 1, 1},
+             {false, false, true}},
             {"Grouped", {2, 64, 64, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 4}, all},
             {"Depthwise", {2, 64, 64, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 64}, all}};
         unsigned int seed = 211;
