@@ -1227,10 +1227,11 @@ namespace
     constexpr int kMXScaleFormatHostPreSwizzle128x4
         = static_cast<int>(TensileLite::MXScaleFormat::HostPreSwizzle128x4);
 
-    // Only the 32x32 A scale sets a free-dimension block above 1.
+    // True for the 32x32 A scale tile (free and K block both 32).
     inline bool isBlock32x32Tile(const TensileLite::ContractionProblemGemm& problem)
     {
-        return problem.mxBlockFreeA() == 32;
+        return TensileLite::isMX32x32AScale(static_cast<int64_t>(problem.mxBlockFreeA()),
+                                            static_cast<int64_t>(problem.mxBlockA()));
     }
 
     inline int benchScaleAFormat(const TensileLite::ContractionProblemGemm& problem)
