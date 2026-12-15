@@ -9,6 +9,7 @@
 
 #include <roc/hostnumerics/layer_norm.hpp>
 
+#include "detail/axis_operations.hpp"
 #include "detail/index_iteration.hpp"
 #include "detail/reference_validation.hpp"
 #include "detail/tensor_access.hpp"
@@ -73,8 +74,6 @@ void validateOutputs(const Tensor& input, const LayerNormOutputs& outputs,
 template <typename Accumulator>
 void layerNorm(const Tensor& source, const LayerNormOutputs& outputs,
                const LayerNormOptions& options, const Shape& statisticsShape) {
-    const detail::RuntimeTensorReader<Accumulator> input(source);
-    const detail::RuntimeTensorWriter<Accumulator> output(outputs.output);
     std::optional<detail::RuntimeTensorWriter<Accumulator>> mean;
     std::optional<detail::RuntimeTensorWriter<Accumulator>> inverseVariance;
     std::optional<detail::RuntimeVectorReader<Accumulator>> gamma;
@@ -85,33 +84,18 @@ void layerNorm(const Tensor& source, const LayerNormOutputs& outputs,
     if (options.beta) beta.emplace(*options.beta);
 
     const Accumulator epsilon = static_cast<Accumulator>(options.epsilon);
-    const size_t axisElements = source.shape()[options.axis];
-    detail::forEachAxisSlice(
-        statisticsShape, options.axis,
-        [&](std::span<const size_t> origin, std::span<const size_t> statisticsCoordinates) {
-            const auto load = input.alongAxis(origin, options.axis);
-            const auto store = output.alongAxis(origin, options.axis);
-            Accumulator average = Accumulator(0);
-            Accumulator secondMoment = Accumulator(0);
-            for (size_t index = 0; index < axisElements; ++index) {
-                const Accumulator value = load(index);
-                const Accumulator delta = value - average;
-                average += delta / static_cast<Accumulator>(index + 1);
-                const Accumulator deltaAfterUpdate = value - average;
-                secondMoment += delta * deltaAfterUpdate;
-            }
-            const Accumulator inverse =
-                Accumulator(1) /
-                std::sqrt(secondMoment / static_cast<Accumulator>(axisElements) + epsilon);
+    detail::transformAxisSlices<Accumulator>(
+        source, outputs.output, options.axis, statisticsShape,
+        [&](std::span<Accumulator> values, auto coordinates) {
+            const auto stats = detail::standardize(values, epsilon);
+            if (mean) mean->store(coordinates, stats.mean);
+            if (inverseVariance) inverseVariance->store(coordinates, stats.inverseStdDev);
 
-            if (mean) mean->store(statisticsCoordinates, average);
-            if (inverseVariance) inverseVariance->store(statisticsCoordinates, inverse);
-
-            for (size_t index = 0; index < axisElements; ++index) {
-                Accumulator value = (load(index) - average) * inverse;
+            if (!gamma && !beta) return;
+            for (size_t index = 0; index < values.size(); ++index) {
+                auto& value = values[index];
                 if (gamma) value *= (*gamma)[index];
                 if (beta) value += (*beta)[index];
-                store(index, value);
             }
         });
 }

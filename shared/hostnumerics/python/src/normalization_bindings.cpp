@@ -48,7 +48,8 @@ void registerNormalizationBindings(nb::module_& module) {
     module.def("reference_softmax", &referenceSoftmaxOwned, "input"_a, "output_type"_a,
                "accumulator_type"_a, "axis"_a,
                "Normalize each real-valued slice along a nonempty axis by softmax. "
-               "Subtract the maximum before exponentiation in Float32 or Float64.");
+               "Subtract the maximum before exponentiation and use compensated summation "
+               "in Float32 or Float64.");
     module.def("reference_softmax_into", &referenceSoftmaxInto, "input"_a, "output"_a, "axis"_a,
                "accumulator_type"_a,
                "Write softmax to an output of the same shape. Exact in-place use is allowed.");
@@ -60,6 +61,7 @@ void registerNormalizationBindings(nb::module_& module) {
 
 Use population variance and a finite, nonnegative epsilon. Optional gamma and
 beta are real vectors along axis. The mean and reciprocal standard deviation
-omit that axis, so shape [2, 3, 4] with axis 1 gives statistics of shape [2, 4].)doc");
+omit that axis, so shape [2, 3, 4] with axis 1 gives statistics of shape [2, 4].
+Normalization does not use the rounded mean returned in the statistics.)doc");
 }
 }  // namespace roc::hostnumerics::python_bindings
