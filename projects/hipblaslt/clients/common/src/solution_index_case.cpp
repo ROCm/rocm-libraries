@@ -515,7 +515,7 @@ std::variant<Arguments, hipblaslt_client::UnsupportedSolution>
     if(options.tiles == TileCoverage::PartialTiles)
     {
         preferredM += preferredM / 2;
-        preferredN = std::max<int64_t>(1, preferredN - preferredN / 4);
+        preferredN += preferredN / 2;
     }
     auto sizes = chooseSizes(solution, checks, {preferredM, preferredN, preferredK}, kMultiple);
     if(!sizes)

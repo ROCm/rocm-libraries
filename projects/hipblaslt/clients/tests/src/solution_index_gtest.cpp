@@ -23,14 +23,15 @@
 // Each case runs the solution twice, and each run is checked separately:
 //   aligned  One macro tile of output, whole DepthU blocks of K, beta 0 and, for
 //            grouped GEMM, hipBLASLt's internal argument layout.
-//   general  Partial tiles, a K tail, beta 2 when the solution has beta and, for
-//            grouped GEMM that hipblaslt_ext::GroupedGemm can run that way,
-//            device UserArguments through GroupedGemm::run with a device
-//            pointer. These take the edge-store, K-tail, C-read and external
-//            argument-loading paths the aligned run skips. Solutions whose
-//            kernel expects a wider record (such as MX grouped kernels) keep
-//            the internal layout, because hipblaslt_ext::UserArguments has only
-//            the non-MX layout.
+//   general  One whole and three partial tiles of output, a K tail, beta 2 when
+//            the solution has beta and, for grouped GEMM that
+//            hipblaslt_ext::GroupedGemm can run that way, device UserArguments
+//            through GroupedGemm::run with a device pointer. These take the
+//            edge-store, K-tail, C-read and external argument-loading paths the
+//            aligned run skips, and store both whole and partial tiles with
+//            beta. Solutions whose kernel expects a wider record (such as MX
+//            grouped kernels) keep the internal layout, because
+//            hipblaslt_ext::UserArguments has only the non-MX layout.
 // The general run is skipped, with its reason in the log, when the client
 // cannot express it or it exceeds the multiply-add limit.
 

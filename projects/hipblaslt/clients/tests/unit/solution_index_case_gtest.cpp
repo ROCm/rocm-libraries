@@ -430,8 +430,8 @@ TEST(HostUnitSolutionIndexCase, smoke_GroupedDeviceUserArgs)
     }));
 }
 
-// Partial tiles: M is one and a half macro tiles and N three quarters of one,
-// so two workgroups run and both store edges are partial.
+// Partial tiles: M and N are one and a half macro tiles each, so one workgroup
+// stores a whole tile and three store partial tiles.
 TEST(HostUnitSolutionIndexCase, smoke_PartialTiles)
 {
     namespace C = Predicates::Contraction;
@@ -441,7 +441,7 @@ TEST(HostUnitSolutionIndexCase, smoke_PartialTiles)
     options.tiles = hipblaslt_client::TileCoverage::PartialTiles;
     auto arg      = made(solution, options);
     EXPECT_EQ(arg.M[0], 96);
-    EXPECT_EQ(arg.N[0], 96);
+    EXPECT_EQ(arg.N[0], 192);
     EXPECT_EQ(arg.K[0], 256);
 
     // Size predicates keep precedence: a fixed N stays fixed.

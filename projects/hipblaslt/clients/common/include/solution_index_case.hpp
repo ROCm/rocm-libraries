@@ -14,8 +14,10 @@
 namespace hipblaslt_client
 {
     // How the output covers macro tiles. SingleTile fills exactly one tile.
-    // PartialTiles makes M one and a half tiles and N three quarters of one, so
-    // two workgroups run and both store edges are partial.
+    // PartialTiles makes M and N one and a half tiles each, so four workgroups
+    // run: one stores a whole tile and three store partial tiles at the M edge,
+    // the N edge or both. Kernels store whole and partial tiles through
+    // separate code.
     enum class TileCoverage
     {
         SingleTile,
