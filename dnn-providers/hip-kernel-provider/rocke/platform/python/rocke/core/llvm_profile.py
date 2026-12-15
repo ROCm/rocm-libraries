@@ -105,15 +105,16 @@ _DATALAYOUT_LLVM23 = (
 # Layout emitted for rocKE's ``llvm24`` flavor: the ``llvm23`` layout without
 # ``p12:32:32``. Upstream ``b1d84248e1d8`` ("[AMDGPU] Reserve address space
 # 12") reserves address space 12 for downstream use at the default (64-bit)
-# pointer size, so clang no longer sizes it. Copied from the clang of CI's
-# LLVM 24 build (llvm-project ``0b12d57f0b92``), the same for every wired arch.
+# pointer size, so clang no longer sizes it. Copied from the clang of the
+# build of the TheRock commit CI pins (llvm-project ``0b12d57f0b92``, LLVM 24),
+# the same for every wired arch.
 #
 # LLVM 24 builds older than that commit emit an older form: the LLVM 24 build of
 # the ROCm 10.2 release still sizes ``p12``, and that of the ROCm 10.1 release
 # predates ``p10``-``p15`` altogether. rocKE's kernels compiled with this layout
 # on every LLVM 24 build we exercised (llvm-project ``d6f6cb691863`` and
-# ``bdc35841c97f`` of those releases, and CI's ``d196b6e0be62`` and
-# ``0b12d57f0b92``), so rocKE carries the current form, and the drift guard
+# ``bdc35841c97f`` of those releases, and the builds of the TheRock commits CI
+# pinned, ``d196b6e0be62`` and ``0b12d57f0b92``), so rocKE carries the current form, and the drift guard
 # ``test_datalayout_matches_hip_compiler_emitted_ir`` treats the older forms as
 # build variation.
 _DATALAYOUT_LLVM24 = (

@@ -1700,22 +1700,42 @@ _GDN_DECODE_FUSED = "library/tests/test_gdn_decode_fused.py"
 _GDN_DECODE_SPEC = "library/tests/test_gdn_decode_spec.py"
 _MLA_PREFILL = "library/tests/test_mla_prefill_gfx942.py"
 _COMPILER_20 = "ROCm 7.1 (AMD clang 20.0.0git, roc-7.1.0 25425)"
-# The llvm-project commits of four LLVM 24 compiler builds: the one CI pinned
-# when most records here were measured, the one CI used after its TheRock
-# update to 38faae63e02b, the one CI uses since its TheRock update to
-# ed701ce717a4, and one a ROCm install ships.
+# The llvm-project commits of LLVM 24 compiler builds: the one CI pinned when
+# most records here were measured, the one CI used after its TheRock update to
+# 38faae63e02b, those it uses since its update to ed701ce717a4 (below), and one
+# a ROCm install ships.
 _LLVM_24_CI_COMMIT = "1c9b04d70bd8"
 _LLVM_24_THEROCK_38FAAE6_COMMIT = "d196b6e0be62"
-_LLVM_24_THEROCK_ED701CE_COMMIT = "0b12d57f0b92"
 _LLVM_24_ROCM_INSTALL_COMMIT = "d6f6cb691863"
+# A pull request's CI run copies its compiler from the prebuilt stages of a
+# TheRock run (the ci-env action's baseline-run-id), not from the TheRock commit
+# it pins. Since the update to ed701ce717a4, CI has used three LLVM 24 builds
+# (ROCm 10.4 development builds): that commit's own build, the prebuilt one pull
+# requests ran while it was pinned, and the prebuilt one since the update to
+# e382f077ad3a. The four llvm-project commits between them change a gfx1250
+# hazard, the HIP driver's include and output paths and a CMake cache setting
+# only, and the three builds spill the same in every kernel the records below
+# measure on them.
+_LLVM_24_THEROCK_ED701CE_COMMIT = "0b12d57f0b92"
+_LLVM_24_PREBUILT_FOR_ED701CE_COMMIT = "79da138facb8"
+_LLVM_24_PREBUILT_FOR_E382F07_COMMIT = "5f9fa83246b2"
 # The LLVM 24 build of the ROCm 10.2 release (the 10.1 release ships the one above).
 _LLVM_24_ROCM_10_2_COMMIT = "bdc35841c97f"
 _COMPILER_24 = f"AMD clang 24.0.0git (llvm-project {_LLVM_24_CI_COMMIT})"
 _LLVM_20 = Compilers(llvm_major=20)
 _LLVM_24 = Compilers(llvm_major=24)
-# CI's current LLVM 24 build (TheRock ed701ce717a4, a ROCm 10.4 development build).
-_LLVM_24_THEROCK_ED701CE = Compilers(
-    llvm_major=24, llvm_commits=(_LLVM_24_THEROCK_ED701CE_COMMIT,)
+# CI's LLVM 24 builds since its TheRock update to ed701ce717a4 (above).
+_LLVM_24_CI_SINCE_ED701CE = Compilers(
+    llvm_major=24,
+    llvm_commits=(
+        _LLVM_24_THEROCK_ED701CE_COMMIT,
+        _LLVM_24_PREBUILT_FOR_ED701CE_COMMIT,
+        _LLVM_24_PREBUILT_FOR_E382F07_COMMIT,
+    ),
+)
+_COMPILER_24_CI_SINCE_ED701CE = (
+    "CI's LLVM 24 builds (llvm-project "
+    f"{', '.join(_LLVM_24_CI_SINCE_ED701CE.llvm_commits)})"
 )
 # CI's LLVM 24 builds before its TheRock update to ed701ce717a4.
 _LLVM_24_CI_BEFORE_ED701CE = Compilers(
@@ -1739,8 +1759,8 @@ _BWD_RING_SCHED = "library/tests/test_attention_bwd_ring_sched.py"
 # full exhaustive tests find more on this build; they run in no CI entry.
 _BWD_SAMPLED_GATE = (
     "the non-default dQ and schedule values of the exhaustive backward resource "
-    "gate, in the cases its covering sample runs: CI's LLVM 24 build "
-    f"(llvm-project {_LLVM_24_THEROCK_ED701CE_COMMIT}) spills this many bytes"
+    f"gate, in the cases its covering sample runs: {_COMPILER_24_CI_SINCE_ED701CE} "
+    "spill this many bytes"
 )
 # The issue that tracks the spill retunes, and the one date by which every
 # measured budget is re-decided.
@@ -1844,7 +1864,7 @@ MEASURED_BUDGETS: tuple[MeasuredBudget, ...] = (
     *_measured(
         _GDN_DECODE_FUSED,
         _LLVM_24,
-        "gfx950 single-wave conv_once decode, f32 state, WTK 4, conv only: "
+        "gfx950 single-wave conv_once decode, f32 state, WTK 4, conv and per-lane norm: "
         f"{_COMPILER_24} spills this many bytes more loading the rows first than "
         "late (0 B late); ROCm 7.1 (LLVM 20) spills neither",
         (
@@ -1852,13 +1872,13 @@ MEASURED_BUDGETS: tuple[MeasuredBudget, ...] = (
             36,
         ),
     ),
-    # Its interleaved-columns twin spills a different amount on the LLVM 24
-    # build of llvm-project 0b12d57f0b92, so it holds one record per measured
-    # count. The ROCm 10.1 and 10.2 releases' builds spill neither.
+    # Its interleaved-columns twin spills a different amount on CI's LLVM 24
+    # builds since ed701ce717a4, so it holds one record per measured count. The
+    # ROCm 10.1 and 10.2 releases' builds spill neither.
     *_measured(
         _GDN_DECODE_FUSED,
         _LLVM_24_CI_BEFORE_ED701CE,
-        "gfx950 single-wave conv_once decode, f32 state, WTK 4, conv only, "
+        "gfx950 single-wave conv_once decode, f32 state, WTK 4, conv and per-lane norm, "
         "interleaved columns: the LLVM 24 builds of llvm-project "
         f"{_LLVM_24_CI_COMMIT} and {_LLVM_24_THEROCK_38FAAE6_COMMIT} spill this "
         "many bytes more loading the rows first than late (0 B late); ROCm 7.1 "
@@ -1870,11 +1890,10 @@ MEASURED_BUDGETS: tuple[MeasuredBudget, ...] = (
     ),
     *_measured(
         _GDN_DECODE_FUSED,
-        _LLVM_24_THEROCK_ED701CE,
-        "gfx950 single-wave conv_once decode, f32 state, WTK 4, conv only, "
-        "interleaved columns: CI's LLVM 24 build (llvm-project "
-        f"{_LLVM_24_THEROCK_ED701CE_COMMIT}) spills this many bytes more loading "
-        "the rows first than late (0 B late)",
+        _LLVM_24_CI_SINCE_ED701CE,
+        "gfx950 single-wave conv_once decode, f32 state, WTK 4, conv and per-lane norm, "
+        f"interleaved columns: {_COMPILER_24_CI_SINCE_ED701CE} spill this many "
+        "bytes more loading the rows first than late (0 B late)",
         (
             "rocke_gdn_decode_bf16_kh16_vh16_dk128_dv128_w1k4b1_stf32_lhnt_shnt_l2_cv_rn_xcd_sr_ic_co",
             84,
@@ -1898,11 +1917,11 @@ MEASURED_BUDGETS: tuple[MeasuredBudget, ...] = (
     ),
     *_measured(
         _GDN_DECODE_SPEC,
-        _LLVM_24_THEROCK_ED701CE,
+        _LLVM_24_CI_SINCE_ED701CE,
         "gfx950 unfused decode, f32 state, head_k_dim 192: the tile (1, 2, 2) "
-        "that auto dispatch picks there, the first its register rule admits. CI's "
-        f"LLVM 24 build (llvm-project {_LLVM_24_THEROCK_ED701CE_COMMIT}) fills the "
-        "wave's 512 registers and spills this many bytes; the build of "
+        "that auto dispatch picks there, the first its register rule admits. "
+        f"{_COMPILER_24_CI_SINCE_ED701CE} fill the wave's 512 registers and spill "
+        "this many bytes; the build of "
         f"{_LLVM_24_THEROCK_38FAAE6_COMMIT} holds it at 484 with no scratch",
         ("rocke_gdn_decode_bf16_kh16_vh32_dk192_dv128_w1k2b2_stf32_l2", 60),
     ),
@@ -1926,11 +1945,10 @@ MEASURED_BUDGETS: tuple[MeasuredBudget, ...] = (
     ),
     *_measured(
         _DENSE_BWD_IR,
-        _LLVM_24_THEROCK_ED701CE,
+        _LLVM_24_CI_SINCE_ED701CE,
         "gfx942 bf16 d128 dense backward split dQ kernels of the golden dense "
-        "instances: CI's LLVM 24 build (llvm-project "
-        f"{_LLVM_24_THEROCK_ED701CE_COMMIT}) holds them at 256 arch VGPRs and "
-        "spills this many bytes",
+        f"instances: {_COMPILER_24_CI_SINCE_ED701CE} hold them at 256 arch VGPRs "
+        "and spill this many bytes",
         ("rocke_attn_dense_bwd_dq_bf16_d128_bshd_sq256_sk256_hq8_hk2_causaltl", 84),
         (
             "rocke_attn_dense_bwd_dq_bf16_d128_bshd_sq256_sk256_hq8_hk2_causaltl_30433b78db",
@@ -1955,7 +1973,7 @@ MEASURED_BUDGETS: tuple[MeasuredBudget, ...] = (
     ),
     *_measured(
         _BWD_DQ,
-        _LLVM_24_THEROCK_ED701CE,
+        _LLVM_24_CI_SINCE_ED701CE,
         f"gfx942 d128 split dQ kernels: {_BWD_SAMPLED_GATE}",
         ("rocke_attn_bwd_dq_bf16_d128_thd_none_sv1_0406d70c22", 64),
         ("rocke_attn_bwd_dq_bf16_d128_thd_none_sv1_7957efd87e", 64),
@@ -1966,23 +1984,23 @@ MEASURED_BUDGETS: tuple[MeasuredBudget, ...] = (
     ),
     *_measured(
         _BWD_DQ_SCHED,
-        _LLVM_24_THEROCK_ED701CE,
+        _LLVM_24_CI_SINCE_ED701CE,
         f"gfx942 d128 split dQ kernels: {_BWD_SAMPLED_GATE}",
         ("rocke_attn_bwd_dq_bf16_d128_thd_none_sv1_ace0e44d0b", 64),
         ("rocke_attn_bwd_dq_fp16_d128_batched_band_sv8_ace0e44d0b", 64),
     ),
     *_measured(
         _BWD_RING_SCHED,
-        _LLVM_24_THEROCK_ED701CE,
+        _LLVM_24_CI_SINCE_ED701CE,
         f"gfx950 fp16 d64 band main kernel on a ring schedule: {_BWD_SAMPLED_GATE}",
         ("rocke_attn_bwd_main_fp16_d64_batched_direct_band_sv8_e090c50c61", 16),
     ),
     *_measured_sgpr_spills(
         _BWD_MIRROR,
-        _LLVM_24_THEROCK_ED701CE,
+        _LLVM_24_CI_SINCE_ED701CE,
         "gfx942 fp16 band mirror-pairing main kernels of the default configuration (d32, d64, "
         "and the d64 one-tile twin at edge tiles): "
-        "CI's LLVM 24 build spills this many SGPRs, with no scratch",
+        f"{_COMPILER_24_CI_SINCE_ED701CE} spill this many SGPRs, with no scratch",
         ("rocke_attn_bwd_main_fp16_d32_batched_direct_band_sv8_104442001d", 1),
         ("rocke_attn_bwd_main_fp16_d32_batched_direct_band_sv8_c261cca1bd", 1),
         ("rocke_attn_bwd_main_fp16_d64_batched_direct_band_sv8_d8d6de58be", 1),
