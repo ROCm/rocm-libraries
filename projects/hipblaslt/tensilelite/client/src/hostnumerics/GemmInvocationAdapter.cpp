@@ -426,15 +426,6 @@ namespace TensileLite::Client::hostnumerics
         using Shape      = roc::hostnumerics::Shape;
         using Tensor     = roc::hostnumerics::Tensor;
 
-        Tensor makeAddendTensor(const Layout& layout, std::span<const std::byte> source) const
-        {
-            return readC ? Tensor::copyEncodedBackingStorage(typeC, layout, source)
-                         : Tensor(typeC,
-                                  Layout(layout.shape(),
-                                         std::vector<ptrdiff_t>(layout.shape().rank(), 0),
-                                         0));
-        }
-
         static Tensor makeOutputTensorForType(ScalarType type, const Layout& layout)
         {
             return scalarTypeInfo(type).isPacked() ? Tensor(type, layout)
@@ -743,6 +734,8 @@ namespace TensileLite::Client::hostnumerics
                     cpu->storageA, problem.a().dataType(), inputs.a, inputs.batchA);
                 storageB = detail::OperandStorage::match(
                     cpu->storageB, problem.b().dataType(), inputs.b, inputs.batchB);
+                storageC = detail::OperandStorage::match(
+                    cpu->storageC, problem.c().dataType(), inputs.c, inputs.batchC);
             }
 
             if(batches == 0 || m == 0 || n == 0)
@@ -1209,7 +1202,9 @@ namespace TensileLite::Client::hostnumerics
                                     : Tensor(typeA, Layout(Shape{m, k}, {0, 0}, 0));
             Tensor currentB = readB ? storageB.materialize(typeB, plan.b, share)
                                     : Tensor(typeB, Layout(Shape{k, n}, {0, 0}, 0));
-            Tensor currentC = makeAddendTensor(plan.c.layout, plan.c.storage);
+            // D is staged until all input reads for this batch finish, even when C aliases D.
+            Tensor currentC = readC ? storageC.materialize(typeC, plan.c, share)
+                                    : Tensor(typeC, Layout(Shape{m, n}, {0, 0}, 0));
             Tensor currentD
                 = referenceOutputs ? makeOutputTensor(plan.d.layout) : Tensor(typeD, Shape{0});
 
@@ -1327,6 +1322,7 @@ namespace TensileLite::Client::hostnumerics
         std::optional<std::span<std::byte>> amaxDestination;
         detail::OperandStorage              storageA;
         detail::OperandStorage              storageB;
+        detail::OperandStorage              storageC;
         bool                                readA = true;
         bool                                readB = true;
         bool                                readC = true;

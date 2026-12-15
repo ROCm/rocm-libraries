@@ -2897,6 +2897,7 @@ namespace TensileLite
                         };
                         cpu->storageA = allocation(ContractionProblemGemm::TENSOR::A);
                         cpu->storageB = allocation(ContractionProblemGemm::TENSOR::B);
+                        cpu->storageC = allocation(ContractionProblemGemm::TENSOR::C);
                     }
                     auto dummyBatchPtrs = std::vector<void**>(
                         ContractionProblemGemm::TENSOR::TENSOR_COUNT, nullptr);

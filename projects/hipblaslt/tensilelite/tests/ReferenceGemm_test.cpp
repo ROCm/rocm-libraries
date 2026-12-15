@@ -1776,6 +1776,82 @@ TEST(ReferenceInvocationAdapter, SynchronousCopybackCanFeedTheNextBatch)
     EXPECT_EQ(a[2], 12);
 }
 
+TEST(ReferenceInvocationAdapter, SharesInPlaceAddendAcrossPaddedSampledBatches)
+{
+    constexpr auto type    = rocisa::DataType::Float;
+    auto           problem = makePackedProblem(type, type, type, 1, 3, 1, 2);
+    for(auto tensor : {ContractionProblemGemm::C, ContractionProblemGemm::D})
+        problem.resetTensor(tensor, type, {1, 3, 2}, {1, 2, 6});
+    std::array<float, 2> a{2, 3};
+    std::array<float, 6> b{4, 5, 6, 7, 8, 9};
+    auto                 cd = std::make_shared<std::array<float, 13>>(
+        std::array<float, 13>{-99, 1, -99, 2, -99, 3, -99, 4, -99, 5, -99, 6, -99});
+    hostnumerics::CpuGemmInputs inputs(a.data(), b.data(), cd->data(), cd->data(), 1.f, 2.f);
+    inputs.storageC     = {std::shared_ptr<void>(cd, cd->data()), cd->size() * sizeof(float), type};
+    inputs.batchOffsetC = sizeof(float);
+    inputs.batchOffsetD = sizeof(float);
+
+    // Select the middle column in both batches, leaving padding and other columns intact.
+    executeReferenceGemm(problem,
+                         inputs,
+                         roc::hostnumerics::IndexRange(2, 4, 1),
+                         roc::hostnumerics::LastDimensionFastest{},
+                         automaticExecution);
+    EXPECT_EQ(*cd, (std::array<float, 13>{-99, 1, -99, 14, -99, 3, -99, 4, -99, 34, -99, 6, -99}));
+}
+
+TEST(ReferenceInvocationAdapter, ReadsEntireAddendBeforeOverlappingCopyback)
+{
+    constexpr auto              type    = rocisa::DataType::Float;
+    auto                        problem = makePackedProblem(type, type, type, 1, 3, 1);
+    auto                        c       = std::shared_ptr<float[]>(new float[]{7, 3, 4, -99});
+    hostnumerics::CpuGemmInputs inputs(nullptr, nullptr, c.get(), c.get() + 1, 0.f, 2.f);
+    inputs.storageC = {c, 4 * sizeof(float), type};
+    executeReferenceGemm(problem, inputs, ReferenceElements::all(), automaticExecution);
+    EXPECT_EQ(c[1], 14);
+    EXPECT_EQ(c[2], 6);
+    EXPECT_EQ(c[3], 8);
+
+    std::array<float, 3> redirected{3, 1, 5};
+    inputs.c = redirected.data();
+    executeReferenceGemm(problem, inputs, ReferenceElements::all(), automaticExecution);
+    EXPECT_EQ(c[1], 6);
+    EXPECT_EQ(c[2], 2);
+    EXPECT_EQ(c[3], 10);
+}
+
+TEST(ReferenceInvocationAdapter, DetachedBatchAndFreivaldsSnapshotTheAddend)
+{
+    namespace hn                 = roc::hostnumerics;
+    constexpr auto      type     = rocisa::DataType::Float;
+    auto                problem  = makePackedProblem(type, type, type, 1, 1, 1);
+    auto                c        = std::make_shared<float>(5.f);
+    std::weak_ptr<void> lifetime = c;
+    float               a = 2, b = 3, d = -99;
+    auto                invocation = [&] {
+        hostnumerics::CpuGemmInputs inputs(&a, &b, c.get(), &d, 1.f, 2.f);
+        inputs.storageC = {c, sizeof(float), type};
+        return hostnumerics::translateGemmInvocation(problem, inputs, ReferenceElements::all());
+    }();
+    ASSERT_TRUE(std::holds_alternative<hostnumerics::GemmInvocationAdapter>(invocation));
+    auto& adapter = std::get<hostnumerics::GemmInvocationAdapter>(invocation);
+    auto  batch   = adapter.translateBatch(0);
+    ASSERT_TRUE(std::holds_alternative<hostnumerics::TranslatedGemmBatch>(batch));
+    auto certificate = adapter.prepareFreivalds(0, 0, {});
+    ASSERT_TRUE(std::holds_alternative<hn::FreivaldsPlan>(certificate));
+
+    *c = 7;
+    adapter.execute(automaticExecution);
+    EXPECT_EQ(d, 20);
+    c.reset();
+    EXPECT_TRUE(lifetime.expired());
+    auto& detached = std::get<hostnumerics::TranslatedGemmBatch>(batch);
+    detached.runGemm(automaticExecution);
+    detached.runPostGemmOperationsAndCopyOutputs();
+    EXPECT_EQ(d, 16);
+    EXPECT_EQ(std::get<hn::FreivaldsPlan>(certificate).exactValue(0, 0), 16);
+}
+
 TEST(ReferenceInvocationAdapter, DeferredPlanOutlivesCpuOperandOwner)
 {
     namespace hn                 = roc::hostnumerics;

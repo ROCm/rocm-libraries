@@ -40,7 +40,7 @@
 
 namespace TensileLite::Client::hostnumerics
 {
-    // Ordinary CPU references can share the DataInitialization buffers behind A and B.
+    // Synchronous CPU references can share the DataInitialization buffers for A, B and C.
     struct CpuGemmInputs : ContractionInputs
     {
         using ContractionInputs::ContractionInputs;
@@ -54,6 +54,7 @@ namespace TensileLite::Client::hostnumerics
 
         Allocation storageA;
         Allocation storageB;
+        Allocation storageC;
     };
 }
 
