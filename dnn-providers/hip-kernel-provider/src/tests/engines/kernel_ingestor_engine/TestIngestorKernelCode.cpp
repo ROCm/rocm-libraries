@@ -33,6 +33,7 @@
 #include "compilation/KernelCompileOptions.hpp"
 #include "compilation/KpackKernelLoader.hpp"
 #include "compilation/KpackModuleCache.hpp"
+#include "device/ScopedDevice.hpp"
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/packs/PointwiseTestGraphs.hpp"
 #include "engines/kernel_ingestor_engine/serialization/IngestorPlanRefusal.hpp"
@@ -1159,9 +1160,9 @@ TEST_P(TestGpuIngestorKernelCodeCompileDevice, CompilesOnTheContextDeviceOrFalls
         GTEST_SKIP() << "needs a second device";
     }
 
-    int callerDevice = -1;
-    ASSERT_EQ(hipSuccess, hipGetDevice(&callerDevice));
-    ASSERT_EQ(hipSuccess, hipSetDevice(0));
+    // Restores the caller's device on every exit, a failed assertion included.
+    const device::ScopedDevice onDeviceZero(0);
+    ASSERT_TRUE(onDeviceZero.bound());
 
     const GraphFixture fixture{buildPointwiseGraph()};
     const auto& tensors = fixture.context().graph.getTensorMap();
@@ -1194,8 +1195,6 @@ TEST_P(TestGpuIngestorKernelCodeCompileDevice, CompilesOnTheContextDeviceOrFalls
     int after = -1;
     ASSERT_EQ(hipSuccess, hipGetDevice(&after));
     EXPECT_EQ(after, 0) << "the compile's device switch leaked into the caller";
-
-    ASSERT_EQ(hipSuccess, hipSetDevice(callerDevice));
 }
 
 INSTANTIATE_TEST_SUITE_P(Standard,

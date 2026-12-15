@@ -153,9 +153,10 @@ Program::~Program()
 {
     if(_module != nullptr)
     {
-        // HIP binds the unload to the device current at the call, as it does the load. A
-        // refused bind is logged by ScopedDevice; the unload is still attempted, as a
-        // destructor has nowhere to report a refusal.
+        // HIP binds the unload to the device current at the call, as it does the load.
+        // ScopedDevice reports nothing when the bind is refused (it logs only a failed
+        // restore). The unload is still attempted, on the current device, and a failed
+        // unload is logged below: a destructor has nowhere to report a refusal.
         const device::ScopedDevice binding(_deviceOrdinal);
         const auto result = hipModuleUnload(_module);
         if(result != hipSuccess)

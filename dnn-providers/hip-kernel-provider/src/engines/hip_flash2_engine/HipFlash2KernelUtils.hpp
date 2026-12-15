@@ -94,8 +94,9 @@ private:
         {
             return;
         }
-        // A refused bind is logged by ScopedDevice; the unload is still attempted, as a
-        // destructor has nowhere to report a refusal.
+        // ScopedDevice reports nothing when the bind is refused (it logs only a failed
+        // restore). The unload is still attempted, on the current device, and a failed
+        // unload is logged below: a destructor has nowhere to report a refusal.
         std::optional<hip_kernel_provider::device::ScopedDevice> binding;
         if(_deviceOrdinal != NO_DEVICE)
         {

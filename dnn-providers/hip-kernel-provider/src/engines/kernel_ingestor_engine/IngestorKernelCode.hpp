@@ -142,15 +142,17 @@ namespace detail
 ///
 /// KPACK kernels therefore retain what a second resolution needs and memoise per
 /// ordinal. Code restored from a saved plan does the same with its stored bytes. Every
-/// other source kind compiles against an architecture rather than a device and answers
-/// with the one kernel it was built with.
+/// other source kind answers with the one kernel it was built with, without a lookup: that
+/// kernel is bound to the device it was compiled on, launches there and refuses a stream
+/// from another device.
 ///
 /// Movable rather than copyable: built by value and stored in a PreparedDispatch. The
 /// memo lives behind a pointer so moving one does not move a locked mutex.
 class IngestorKernelCode
 {
 public:
-    /// Source kinds whose program is not tied to one device.
+    /// Source kinds that are not resolved per device: @p kernel is bound to the device
+    /// @p program was loaded on, and answers for every stream.
     IngestorKernelCode(std::unique_ptr<compilation::ICompiledProgram> program,
                        std::unique_ptr<compilation::IRunnableKernel> kernel)
         : _memo(std::make_unique<Memo>())
@@ -226,9 +228,10 @@ public:
 
     /// The kernel a dispatch on @p stream must launch. The entry point a pack calls.
     ///
-    /// The device is resolved only when this code is bound to one. A program that runs
-    /// anywhere -- anything but KPACK -- is answered without a HIP query, so that path
-    /// keeps costing what it did and keeps being unable to fail here.
+    /// The device is resolved only for code that is resolved per device. Anything else --
+    /// anything but KPACK and saved code -- is answered without a HIP query, so that path
+    /// keeps costing what it did and keeps being unable to fail here; its kernel checks
+    /// the stream's device when it launches.
     compilation::IRunnableKernel& kernelForStream(hipStream_t stream) const
     {
         {
@@ -331,7 +334,7 @@ protected:
     // loadStoredOnDevice replaces only the load step.
 
     /// Which ordinal @p stream launches on. Overridable alongside the steps below so a
-    /// test can prove this is not consulted for a program that runs anywhere.
+    /// test can prove this is not consulted for code that is not resolved per device.
     virtual int resolveLaunchOrdinal(hipStream_t stream) const
     {
         return device::launchDeviceOrdinal(stream);
@@ -400,9 +403,9 @@ protected:
         return loadSavedKernelCode(code, label, deviceOrdinal);
     }
 
-    /// A device-bound program must name a real device. ANY_DEVICE is what says "runs
-    /// anywhere", so filing one under it would answer every later ordinal without ever
-    /// reaching the architecture gate.
+    /// A program resolved per device must name a real device. ANY_DEVICE is the key for
+    /// code that is not, so filing one under it would answer every later ordinal without
+    /// ever reaching the architecture gate.
     static void requireRealOrdinal(int deviceOrdinal)
     {
         if(deviceOrdinal < 0)
@@ -423,9 +426,9 @@ protected:
     }
 
 private:
-    /// Key for a program every device can run. Deliberately not -1: that is both
+    /// Key for code that is not resolved per device. Deliberately not -1: that is both
     /// ingestor::NO_DEVICE and Kernel::NO_DEVICE, and a -1 reaching the device-bound
-    /// constructor would file a device-specific program under the runs-anywhere key and
+    /// constructor would file a device-specific program under the not-per-device key and
     /// silently bypass the architecture gate for every later ordinal.
     static constexpr int ANY_DEVICE = std::numeric_limits<int>::min();
 
@@ -519,8 +522,8 @@ inline compilation::IRunnableKernel& IngestorKernelCode::kernelFor(int deviceOrd
 {
     const std::lock_guard<std::mutex> lock(_memo->mutex);
 
-    // A program that is not tied to a device answers for every ordinal, including one
-    // that could not be resolved at all.
+    // Code that is not resolved per device answers for every ordinal, including one that
+    // could not be resolved at all; its kernel refuses a stream from another device.
     const auto any = _memo->byOrdinal.find(ANY_DEVICE);
     if(any != _memo->byOrdinal.end())
     {

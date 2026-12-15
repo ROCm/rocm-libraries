@@ -135,14 +135,33 @@ TEST_P(TestGpuHiprtcModuleCacheDevice, LoadsOnTheRequestedDevice)
 
     int deviceCount = 0;
     ASSERT_EQ(hipSuccess, hipGetDeviceCount(&deviceCount));
+    if(GetParam().lastDevice && deviceCount < 2)
+    {
+        GTEST_SKIP() << "the last device is the first one; needs a second device";
+    }
     const int ordinal = GetParam().lastDevice ? deviceCount - 1 : 0;
 
+    // The binary cache is keyed on the options, so they name the target's architecture,
+    // as KernelCompileOptions does in production: without it HIPRTC would compile for the
+    // current device, which a host with mixed architectures cannot load on the target.
+    hipDeviceProp_t properties{};
+    ASSERT_EQ(hipSuccess, hipGetDeviceProperties(&properties, ordinal));
+    const std::vector<std::string> options{
+        "-O3", "-DFLOAT=float", "--offload-arch=" + std::string(properties.gcnArchName)};
+
+    int callerDevice = -1;
+    ASSERT_EQ(hipSuccess, hipGetDevice(&callerDevice));
+
     HiprtcModuleCache cache;
-    const auto program = cache.getOrLoad("vector_add.cpp", {"-O3", "-DFLOAT=float"}, ordinal);
+    const auto program = cache.getOrLoad("vector_add.cpp", options, ordinal);
     ASSERT_NE(program, nullptr);
     EXPECT_EQ(program->deviceOrdinal(), ordinal);
     EXPECT_EQ(cache.size(), 1u);
-    EXPECT_TRUE(cache.contains("vector_add.cpp", {"-O3", "-DFLOAT=float"}, ordinal));
+    EXPECT_TRUE(cache.contains("vector_add.cpp", options, ordinal));
+
+    int afterLoad = -1;
+    ASSERT_EQ(hipSuccess, hipGetDevice(&afterLoad));
+    EXPECT_EQ(afterLoad, callerDevice) << "the load's device switch leaked into the caller";
 }
 
 INSTANTIATE_TEST_SUITE_P(Standard,

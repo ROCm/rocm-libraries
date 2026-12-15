@@ -2,6 +2,7 @@
 // SPDX-License-Identifier:  MIT
 
 #include "compilation/HiprtcKernelCompiler.hpp"
+#include "device/ScopedDevice.hpp"
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
 #include <gtest/gtest.h>
@@ -67,9 +68,9 @@ TEST_P(TestGpuHiprtcKernelCompilerDevice, LoadsOnTheCurrentDeviceAndCachesItsOrd
         GTEST_SKIP() << "needs device " << ordinal;
     }
 
-    int callerDevice = -1;
-    ASSERT_EQ(hipSuccess, hipGetDevice(&callerDevice));
-    ASSERT_EQ(hipSuccess, hipSetDevice(ordinal));
+    // Restores the caller's device on every exit, a failed assertion included.
+    const device::ScopedDevice onOrdinal(ordinal);
+    ASSERT_TRUE(onOrdinal.bound());
 
     // A define no other test or case uses, so the cache entries checked below are this
     // case's own: the module cache is process-wide.
@@ -90,8 +91,6 @@ TEST_P(TestGpuHiprtcKernelCompilerDevice, LoadsOnTheCurrentDeviceAndCachesItsOrd
                 << "device " << other << " was given a module it never loaded";
         }
     }
-
-    ASSERT_EQ(hipSuccess, hipSetDevice(callerDevice));
 }
 
 INSTANTIATE_TEST_SUITE_P(Standard,

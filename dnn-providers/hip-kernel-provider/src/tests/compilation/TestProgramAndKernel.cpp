@@ -288,6 +288,162 @@ TEST_F(TestKernelDeviceBinding, RefusesALaunchItCannotBindTheDeviceFor)
     expectOutput(0.0f);
 }
 
+// Which stream a kernel built from a peer device's Program is launched on while device 0
+// is current: the null stream, which the kernel's bind makes the peer's, or a concrete
+// stream of device 0, which it must refuse.
+struct ProgramKernelCase
+{
+    const char* name;
+    bool callerDeviceStream;
+};
+
+/// A Program loaded on device 1 while device 0 is current, and the buffers its kernel
+/// writes, on device 1. Only Program's own bind puts the module on device 1, and only
+/// Kernel(const Program&, ...) carrying the Program's ordinal launches it there.
+class TestGpuKernelProgramDevice : public ::testing::TestWithParam<ProgramKernelCase>
+{
+protected:
+    static constexpr int N = 256;
+    static constexpr int PEER = 1;
+
+    void SetUp() override
+    {
+        SKIP_IF_NO_DEVICES();
+        ASSERT_EQ(hipSuccess, hipGetDevice(&_callerDevice));
+        int devices = 0;
+        ASSERT_EQ(hipSuccess, hipGetDeviceCount(&devices));
+        if(devices < 2)
+        {
+            GTEST_SKIP() << "needs a second device";
+        }
+
+        ASSERT_EQ(hipSuccess, hipSetDevice(PEER));
+        for(auto* buffer : {&_a, &_b, &_c})
+        {
+            float* allocation = nullptr;
+            const hipError_t status = hipMalloc(&allocation, N * sizeof(float));
+            buffer->reset(allocation);
+            ASSERT_EQ(hipSuccess, status);
+        }
+        const std::vector<float> hostA(N, 1.0f);
+        const std::vector<float> hostB(N, 2.0f);
+        ASSERT_EQ(hipSuccess,
+                  hipMemcpy(_a.get(), hostA.data(), N * sizeof(float), hipMemcpyHostToDevice));
+        ASSERT_EQ(hipSuccess,
+                  hipMemcpy(_b.get(), hostB.data(), N * sizeof(float), hipMemcpyHostToDevice));
+        ASSERT_EQ(hipSuccess, hipMemset(_c.get(), 0, N * sizeof(float)));
+        ASSERT_EQ(hipSuccess, hipDeviceSynchronize());
+
+        // Compiled for the peer's architecture, then loaded with device 0 current.
+        hipDeviceProp_t properties{};
+        ASSERT_EQ(hipSuccess, hipGetDeviceProperties(&properties, PEER));
+        const auto binary = Program::compileBinary(
+            "vector_add.cpp",
+            {"-O3", "-DFLOAT=float", "--offload-arch=" + std::string(properties.gcnArchName)});
+        ASSERT_EQ(hipSuccess, hipSetDevice(0));
+        _program = std::make_unique<Program>("vector_add.cpp", binary, PEER);
+    }
+
+    void TearDown() override
+    {
+        if(_callerDevice < 0)
+        {
+            return;
+        }
+        if(_stream)
+        {
+            EXPECT_EQ(hipSuccess, hipSetDevice(0));
+            EXPECT_EQ(hipSuccess, hipStreamSynchronize(_stream.get()));
+            _stream.reset();
+        }
+        if(_a)
+        {
+            EXPECT_EQ(hipSuccess, hipSetDevice(PEER));
+            EXPECT_EQ(hipSuccess, hipDeviceSynchronize());
+        }
+        _program.reset();
+        _a.reset();
+        _b.reset();
+        _c.reset();
+        EXPECT_EQ(hipSuccess, hipSetDevice(_callerDevice));
+    }
+
+    void expectOutput(float expected)
+    {
+        ASSERT_EQ(hipSuccess, hipSetDevice(PEER));
+        ASSERT_EQ(hipSuccess, hipDeviceSynchronize());
+        std::vector<float> output(N);
+        ASSERT_EQ(hipSuccess,
+                  hipMemcpy(output.data(), _c.get(), N * sizeof(float), hipMemcpyDeviceToHost));
+        for(std::size_t i = 0; i < output.size(); ++i)
+        {
+            EXPECT_FLOAT_EQ(expected, output[i]) << "element " << i;
+        }
+    }
+
+    int _callerDevice = -1;
+    std::unique_ptr<Program> _program;
+    std::unique_ptr<float, decltype(&freeDeviceBuffer)> _a{nullptr, freeDeviceBuffer};
+    std::unique_ptr<float, decltype(&freeDeviceBuffer)> _b{nullptr, freeDeviceBuffer};
+    std::unique_ptr<float, decltype(&freeDeviceBuffer)> _c{nullptr, freeDeviceBuffer};
+    std::unique_ptr<std::remove_pointer_t<hipStream_t>, decltype(&destroyStream)> _stream{
+        nullptr, destroyStream};
+};
+
+TEST_P(TestGpuKernelProgramDevice, LaunchesOnTheProgramDevice)
+{
+    Kernel kernel(*_program, "vector_add");
+    kernel.setBlockSize(N);
+    kernel.setGridSize(1);
+
+    hipStream_t stream = nullptr;
+    if(GetParam().callerDeviceStream)
+    {
+        hipStream_t created = nullptr;
+        const hipError_t status = hipStreamCreate(&created);
+        _stream.reset(created);
+        ASSERT_EQ(hipSuccess, status);
+        stream = created;
+    }
+
+    int beforeLaunch = -1;
+    ASSERT_EQ(hipSuccess, hipGetDevice(&beforeLaunch));
+    ASSERT_EQ(0, beforeLaunch);
+
+    if(GetParam().callerDeviceStream)
+    {
+        try
+        {
+            kernel.launch(stream, _a.get(), _b.get(), _c.get(), N);
+            ADD_FAILURE() << "a stream of device 0 was accepted for a kernel on device " << PEER;
+        }
+        catch(const hipdnn_plugin_sdk::HipdnnPluginException& error)
+        {
+            // The refusal names the Program's device, so the kernel took its ordinal from it.
+            const std::string what = error.what();
+            EXPECT_NE(what.find("was loaded on device " + std::to_string(PEER)), std::string::npos)
+                << what;
+        }
+    }
+    else
+    {
+        kernel.launch(stream, _a.get(), _b.get(), _c.get(), N);
+    }
+
+    int afterLaunch = -1;
+    ASSERT_EQ(hipSuccess, hipGetDevice(&afterLaunch));
+    EXPECT_EQ(0, afterLaunch) << "the launch's device switch leaked into the caller";
+    expectOutput(GetParam().callerDeviceStream ? 0.0f : 3.0f);
+}
+
+INSTANTIATE_TEST_SUITE_P(Standard,
+                         TestGpuKernelProgramDevice,
+                         ::testing::Values(ProgramKernelCase{"NullStream", false},
+                                           ProgramKernelCase{"CallerDeviceStream", true}),
+                         [](const ::testing::TestParamInfo<ProgramKernelCase>& info) {
+                             return std::string(info.param.name);
+                         });
+
 TEST(TestKernelLaunchLimit, RefusesAGridPastOneAxisBeforeAnyHipCall)
 {
     // 2^22 workgroups x 1024 threads = 2^32 work-items on one axis; the other two stay at 1 x 1.
