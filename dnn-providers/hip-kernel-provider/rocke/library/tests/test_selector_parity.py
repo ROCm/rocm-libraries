@@ -854,6 +854,8 @@ class TestKvAddrLimit(unittest.TestCase):
             "use_staggered_iter_wait",
             "use_sched_barrier",
             "use_softmax_mfma_interleave",
+            # Exponential lowering of P and alpha; touches no loads.
+            "use_exp2_fast",
             # Q loads and grid order.
             "use_q_direct_global",
             "use_q_direct_reg",

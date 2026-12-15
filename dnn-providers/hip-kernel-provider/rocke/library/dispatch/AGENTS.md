@@ -258,6 +258,11 @@ stored in this tree. A downstream tuning store must drop its old
 defaults fingerprint already separates the old and new ids, and
 `lds_num_buffers` was untunable on gfx942 before, so no stored id names it.
 
+**gfx950 2D `use_exp2_fast`.** The default-off flag is left out of the defaults
+fingerprint and the explicit cache key while False (`DEFAULT_OFF_KERNEL_OPTIONS`
+in `common.py`), so no stored gfx950 2D `tuning_id` or `spec_hash` changes. Do not
+add another defaulted kernel field to that tuple without the same reason.
+
 **Tuning-id migration for gfx950 2D fp8 K and the zero-width KQ pad.** Two
 gfx950 2D changes touch stored ids; no such id is stored in this tree.
 
