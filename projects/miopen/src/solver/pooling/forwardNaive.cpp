@@ -75,6 +75,11 @@ std::optional<NaiveLaunch> GetNaiveLaunch(const ExecutionContext& context,
     if(pooling.GetLengths().size() != spatial_dim || pooling.GetStrides().size() != spatial_dim ||
        pooling.GetPads().size() != spatial_dim)
         return std::nullopt;
+    for(std::size_t i = 0; i < spatial_dim; ++i)
+    {
+        if(pooling.GetStrides()[i] <= 0)
+            return std::nullopt;
+    }
 
     const auto& bot_lens = bot.GetLengths();
     const auto& top_lens = top.GetLengths();
@@ -124,11 +129,13 @@ std::optional<NaiveLaunch> GetNaiveLaunch(const ExecutionContext& context,
     if(all_n > max_pow2 || all_c > max_pow2 || dim2 > max_pow2)
         return std::nullopt;
     const auto wavesize = static_cast<std::size_t>(context.GetStream().GetWavefrontWidth());
-    g0                  = RoundUpNearestPower2Positive(static_cast<uint32_t>(all_n));
-    g1                  = RoundUpNearestPower2Positive(static_cast<uint32_t>(all_c));
-    g2                  = RoundUpNearestPower2Positive(static_cast<uint32_t>(dim2));
-    auto work_left      = wavesize;
-    w0                  = (g0 < work_left) ? g0 : work_left;
+    if(wavesize == 0)
+        return std::nullopt;
+    g0             = RoundUpNearestPower2Positive(static_cast<uint32_t>(all_n));
+    g1             = RoundUpNearestPower2Positive(static_cast<uint32_t>(all_c));
+    g2             = RoundUpNearestPower2Positive(static_cast<uint32_t>(dim2));
+    auto work_left = wavesize;
+    w0             = (g0 < work_left) ? g0 : work_left;
     work_left /= w0;
     w1 = (g1 < work_left) ? g1 : work_left;
     work_left /= w1;
@@ -141,8 +148,12 @@ std::optional<NaiveLaunch> GetNaiveLaunch(const ExecutionContext& context,
 }
 
 std::optional<PerformanceConfigPoolingForwardNaive>
-FindNaiveConfig(const ExecutionContext& context, const miopen::pooling::ProblemDescription& problem)
+FindNaiveConfig([[maybe_unused]] const ExecutionContext& context,
+                [[maybe_unused]] const miopen::pooling::ProblemDescription& problem)
 {
+#if !MIOPEN_BACKEND_HIP
+    return std::nullopt;
+#else
     PerformanceConfigPoolingForwardNaive seed;
     seed.HeuristicInit(problem);
     if(GetNaiveLaunch(context, problem, seed, true).has_value())
@@ -155,6 +166,7 @@ FindNaiveConfig(const ExecutionContext& context, const miopen::pooling::ProblemD
             return config;
     } while(config.SetNextValue(problem));
     return std::nullopt;
+#endif
 }
 
 } // namespace

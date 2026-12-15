@@ -645,7 +645,24 @@ TEST_P(GPU_Pooling2dGeometry_FP16, MockArchGfx125xAndFallbackSolvers)
 
         const auto c_overflow = Identity<PoolingForward2d>(Shape(1, 64 * 65536 + 1));
         EXPECT_FALSE(naive.IsApplicable(ctx1201, c_overflow));
+        EXPECT_FALSE(naive.IsValidPerformanceConfig(ctx1201, c_overflow, {1, 64, 1}));
         EXPECT_FALSE(naive.GetSolution(ctx1201, c_overflow, {1, 64, 1}).Succeeded());
+
+        // Z-axis workgroup limit (H > 65536 on 2D) and 5D NCDHW bounds + IsValidPerformanceConfig.
+        const auto h_65537 = Identity<PoolingForward2d>(Shape(1, 1, 65537, 1));
+        EXPECT_FALSE(naive.GetSolution(ctx1201, h_65537, {1, 1, 1}).Succeeded());
+        EXPECT_FALSE(naive.IsValidPerformanceConfig(ctx1201, h_65537, {64, 1, 1}));
+        EXPECT_TRUE(naive.IsValidPerformanceConfig(ctx1201, h_65537, {1, 1, 64}));
+        EXPECT_TRUE(naive.IsApplicable(ctx1201, h_65537));
+        EXPECT_GT(naive.GetDefaultPerformanceConfig(ctx1201, h_65537).local_size2, 1);
+
+        const PoolingDescriptor pool3d{
+            miopenPoolingAverage, miopenPaddingDefault, {1, 1, 1}, {1, 1, 1}, {0, 0, 0}};
+        const TensorDescriptor t5d{miopenHalf, std::vector<size_t>{1, 1, 65537, 1, 1}};
+        const ProblemDescription p5d_fwd{pool3d, t5d, t5d, false};
+        EXPECT_FALSE(naive.IsValidPerformanceConfig(ctx1201, p5d_fwd, {64, 1, 1}));
+        EXPECT_TRUE(naive.IsValidPerformanceConfig(ctx1201, p5d_fwd, {1, 1, 64}));
+        EXPECT_TRUE(naive.IsApplicable(ctx1201, p5d_fwd));
     }
     {
         MockHandle mock1250(DevDescription{"gfx1250", 32, 32}, false);
@@ -657,8 +674,10 @@ TEST_P(GPU_Pooling2dGeometry_FP16, MockArchGfx125xAndFallbackSolvers)
         EXPECT_GT(naive.GetDefaultPerformanceConfig(ctx1250, c_65536).local_size1, 1);
     }
 
-    // Verify PoolingBackwardNd rejects total_work > UINT32_MAX - 65536 without signed int UB.
+    // Verify PoolingBackwardNd and PoolingForwardNd launch bounds, config IsValid, fallback,
+    // stride/dx-dy checks, and 5D NCDHW coverage.
     const PoolingBackwardNd bwd_nd;
+    const PoolingForwardNd fwd_nd;
     const auto& handle = get_handle();
     const ExecutionContext ctx{&handle};
     const auto ok_2p31 = Identity<PoolingBackward2d>(Shape(65536, 32768));
@@ -668,13 +687,50 @@ TEST_P(GPU_Pooling2dGeometry_FP16, MockArchGfx125xAndFallbackSolvers)
     ASSERT_TRUE(ok_sol.Succeeded());
     EXPECT_EQ(ok_sol.construction_params.front().g_wk, (std::vector<size_t>{65536, 1, 1}));
 
+    // Fallback when pix_w_per_work = 1 gives total_work = 2^32 > UINT32_MAX - 65536, while
+    // pix_w_per_work = 2 halves total_work to 2^31 (fits). Also proves config.IsValid rejects
+    // {1,1,1,1}.
+    const auto bwd_fb = Identity<PoolingBackward2d>(Shape(65536, 32768, 1, 2));
+    const PerformanceConfigPoolingNdBackward unit_bwd{1, 1, 1, 1};
+    EXPECT_FALSE(unit_bwd.IsValid(ctx, bwd_fb));
+    EXPECT_FALSE(bwd_nd.IsValidPerformanceConfig(ctx, bwd_fb, unit_bwd));
+    EXPECT_TRUE(bwd_nd.IsApplicable(ctx, bwd_fb));
+    const auto bwd_fb_cfg = bwd_nd.GetDefaultPerformanceConfig(ctx, bwd_fb);
+    EXPECT_GT(bwd_fb_cfg.pix_w_per_work, 1);
+    EXPECT_TRUE(bwd_nd.IsValidPerformanceConfig(ctx, bwd_fb, bwd_fb_cfg));
+
     const auto bad_near_u32 = Identity<PoolingBackward2d>(Shape(65536, 65535));
     EXPECT_FALSE(bwd_nd.IsApplicable(ctx, bad_near_u32));
-    EXPECT_FALSE(bwd_nd.GetSolution(ctx, bad_near_u32, {1, 1, 1, 1}).Succeeded());
+    EXPECT_FALSE(unit_bwd.IsValid(ctx, bad_near_u32));
+    EXPECT_FALSE(bwd_nd.GetSolution(ctx, bad_near_u32, unit_bwd).Succeeded());
 
     const auto bad_2p32 = Identity<PoolingBackward2d>(Shape(65536, 65536));
     EXPECT_FALSE(bwd_nd.IsApplicable(ctx, bad_2p32));
-    EXPECT_FALSE(bwd_nd.GetSolution(ctx, bad_2p32, {1, 1, 1, 1}).Succeeded());
+    EXPECT_FALSE(bwd_nd.GetSolution(ctx, bad_2p32, unit_bwd).Succeeded());
+
+    // Zero stride and dx/dy length mismatch rejected by PoolingBackwardNd.
+    const auto good  = Shape(2);
+    const auto other = Shape(4);
+    const PoolingDescriptor bad_stride{
+        miopenPoolingAverage, miopenPaddingDefault, {1, 1}, {0, 1}, {0, 0}};
+    EXPECT_FALSE(bwd_nd.IsApplicable(ctx, {bad_stride, good, good, good, good}));
+    EXPECT_FALSE(bwd_nd.IsApplicable(ctx, {average, good, good, other, good}));
+    EXPECT_FALSE(bwd_nd.IsApplicable(ctx, {average, good, good, good, other}));
+
+    // Symmetric 5D NCDHW bounds and fallback for PoolingForwardNd and PoolingBackwardNd.
+    const PoolingDescriptor pool3d{
+        miopenPoolingAverage, miopenPaddingDefault, {1, 1, 1}, {1, 1, 1}, {0, 0, 0}};
+    const TensorDescriptor t5d_fb{miopenHalf, std::vector<size_t>{65536, 32768, 1, 1, 2}};
+    const ProblemDescription p5d_fwd_fb{pool3d, t5d_fb, t5d_fb, false};
+    const PerformanceConfigPoolingNdForward unit_fwd{1, 1, 1, 1};
+    EXPECT_FALSE(unit_fwd.IsValid(ctx, p5d_fwd_fb));
+    EXPECT_FALSE(fwd_nd.IsValidPerformanceConfig(ctx, p5d_fwd_fb, unit_fwd));
+    EXPECT_TRUE(fwd_nd.IsApplicable(ctx, p5d_fwd_fb));
+    EXPECT_GT(fwd_nd.GetDefaultPerformanceConfig(ctx, p5d_fwd_fb).pix_w_per_work, 1);
+
+    const TensorDescriptor t5d_bad{miopenHalf, std::vector<size_t>{65536, 65536, 1, 1, 1}};
+    EXPECT_FALSE(fwd_nd.IsApplicable(ctx, {pool3d, t5d_bad, t5d_bad, false}));
+    EXPECT_FALSE(bwd_nd.IsApplicable(ctx, {pool3d, t5d_bad, t5d_bad, t5d_bad, t5d_bad}));
 }
 
 TEST_P(GPU_Pooling2dGeometry_FP16, NoLegalConfig)

@@ -188,7 +188,7 @@ private:
     void Init(const miopen::pooling::ProblemDescription&);
 };
 
-extern template struct PerformanceConfigPoolingNd<OperationType::Forward>;
+extern template struct MIOPEN_INTERNALS_EXPORT PerformanceConfigPoolingNd<OperationType::Forward>;
 extern template struct MIOPEN_INTERNALS_EXPORT PerformanceConfigPoolingNd<OperationType::Backward>;
 
 struct MIOPEN_INTERNALS_EXPORT PoolingForward2d final
@@ -216,7 +216,8 @@ struct MIOPEN_INTERNALS_EXPORT PoolingForward2d final
                                              const AnyInvokeParams& invoke_context) const override;
 };
 
-struct PerformanceConfigPoolingNdForward final : PerformanceConfigPoolingNd<OperationType::Forward>
+struct MIOPEN_INTERNALS_EXPORT PerformanceConfigPoolingNdForward final
+    : PerformanceConfigPoolingNd<OperationType::Forward>
 {
     using PerformanceConfigPoolingNd::PerformanceConfigPoolingNd;
 
@@ -224,7 +225,8 @@ struct PerformanceConfigPoolingNdForward final : PerformanceConfigPoolingNd<Oper
     bool IsValidValue() const override;
 };
 
-struct PoolingForwardNd final : PoolingTunableSolver<PerformanceConfigPoolingNdForward>
+struct MIOPEN_INTERNALS_EXPORT PoolingForwardNd final
+    : PoolingTunableSolver<PerformanceConfigPoolingNdForward>
 {
     using PerformanceConfigType = PerformanceConfigPoolingNdForward;
 
@@ -244,10 +246,7 @@ struct PoolingForwardNd final : PoolingTunableSolver<PerformanceConfigPoolingNdF
                                   const PerformanceConfigPoolingNdForward&) const override;
     PerformanceConfigPoolingNdForward Search(const ExecutionContext& context,
                                              const miopen::pooling::ProblemDescription& problem,
-                                             const AnyInvokeParams& invoke_context) const override
-    {
-        return GenericSearch(*this, context, problem, invoke_context);
-    }
+                                             const AnyInvokeParams& invoke_context) const override;
 };
 
 struct MIOPEN_INTERNALS_EXPORT PerformanceConfigPoolingForwardNaive
