@@ -38,14 +38,6 @@ struct FmhaTdmPreparedLdsReadContext<true>
     FmhaTdmPreparedKRead::Address v_hi{};
     FmhaTdmPreparedKRead::Address pv_k0{};
 };
-
-struct FmhaTdmDwords48
-{
-    ext_vector_t<float, 16> c0;
-    ext_vector_t<float, 16> c1;
-    ext_vector_t<float, 16> c2;
-};
-static_assert(sizeof(FmhaTdmDwords48) == 192);
 } // namespace detail
 
 template <typename Geometry_,
@@ -629,29 +621,15 @@ struct BlockFmhaPipelineQRKSVSTdmSchedPolicy : BlockFmhaPipelineQRKSVSTdmDefault
 #if defined(__HIP_DEVICE_COMPILE__)
         static_assert(sizeof(Buffer) % 4 == 0);
         constexpr index_t kDwords = sizeof(Buffer) / 4;
-        if constexpr((kDwords & (kDwords - 1)) == 0)
-        {
-            using Dwords        = ext_vector_t<float, kDwords>;
-            const Dwords dwords = bit_cast<Dwords>(buffer);
+        static_assert((kDwords & (kDwords - 1)) == 0,
+                      "KeepFragmentAlive expects a power-of-two dword count");
+        using Dwords        = ext_vector_t<float, kDwords>;
+        const Dwords dwords = bit_cast<Dwords>(buffer);
 #pragma unroll
-            for(index_t i = 0; i < kDwords; ++i)
-            {
-                const float dword = dwords[i];
-                asm volatile("" : : "v"(dword));
-            }
-        }
-        else
+        for(index_t i = 0; i < kDwords; ++i)
         {
-            static_assert(kDwords == 48);
-            const detail::FmhaTdmDwords48 dwords = bit_cast<detail::FmhaTdmDwords48>(buffer);
-#pragma unroll
-            for(index_t i = 0; i < 16; ++i)
-            {
-                const float d0 = dwords.c0[i];
-                const float d1 = dwords.c1[i];
-                const float d2 = dwords.c2[i];
-                asm volatile("" : : "v"(d0), "v"(d1), "v"(d2));
-            }
+            const float dword = dwords[i];
+            asm volatile("" : : "v"(dword));
         }
 #else
         (void)buffer;

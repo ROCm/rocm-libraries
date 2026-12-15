@@ -152,6 +152,7 @@ CK_TILE_DEVICE void fmha_tdm_sched_store_o_tile_async_from_lds(void* o_lds,
                                          o_acc_tile.get_tile_distribution());
     store_tile(o_lds_window, cast_tile<ODataType>(o_acc_tile));
     s_wait_dscnt<0>();
+    lds_flush(o_lds);
 
     const index_t i_wave = get_warp_id();
     const index_t i_lane = get_lane_id();

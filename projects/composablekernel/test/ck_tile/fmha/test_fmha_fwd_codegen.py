@@ -113,7 +113,9 @@ _HOST_HIP_STUB = """#pragma once
 constexpr int hipSuccess = 0;
 using hipStream_t = void*;
 struct hipDeviceProp_t { unsigned multiProcessorCount = 256; };
-inline int hipGetDevice(int* device) { *device = 0; return hipSuccess; }
+inline int& stub_current_device() { static int dev = 0; return dev; }
+inline int hipGetDevice(int* device) { *device = stub_current_device(); return hipSuccess; }
+inline int hipSetDevice(int device) { stub_current_device() = device; return hipSuccess; }
 inline int hipGetDeviceProperties(hipDeviceProp_t* props, int) {
     const char* value = std::getenv("FMHA_TEST_NUM_CUS");
     if(value != nullptr) props->multiProcessorCount = std::atoi(value);
@@ -131,6 +133,11 @@ namespace ck_tile {
 using index_t = int;
 struct stream_config { hipStream_t stream_id_ = nullptr; };
 struct gfx125_t {};
+namespace detail {
+inline int resolve_device_id(hipStream_t stream = nullptr) {
+    return stream != nullptr ? 1 : stub_current_device();
+}
+}
 inline std::string get_device_name(hipStream_t stream = nullptr) {
     if(stream != nullptr) {
         if(const char* sdev = std::getenv("FMHA_TEST_STREAM_DEVICE"); sdev != nullptr)
@@ -203,7 +210,9 @@ inline bool fmha_fwd_can_merge_head_groups(const fmha_fwd_args&, int, bool, bool
 }
 template <typename Trait, typename Arch> struct dispatch_id;
 template <typename Trait, typename Arch>
-float fmha_fwd_(const ck_tile::stream_config&, const fmha_fwd_args&) {
+float fmha_fwd_(const ck_tile::stream_config& s, const fmha_fwd_args&) {
+    if(stub_current_device() != ck_tile::detail::resolve_device_id(s.stream_id_))
+        return -999;
     return dispatch_id<Trait, Arch>::value;
 }
 """
@@ -265,7 +274,10 @@ int main() {
     ck_tile::stream_config sc{};
     if(std::getenv("FMHA_TEST_USE_PEER_STREAM") != nullptr)
         sc.stream_id_ = reinterpret_cast<hipStream_t>(std::uintptr_t{0x100});
-    std::cout << fmha_fwd(t, a, sc) << '\\n';
+    const float out = fmha_fwd(t, a, sc);
+    if(stub_current_device() != 0)
+        return 3;
+    std::cout << out << '\\n';
 }
 """
 

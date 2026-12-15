@@ -1671,16 +1671,27 @@ std::string ExpectedKernel(const ForwardCase& c,
     const bool has_cu_k_ptr = c.pointers == SequencePointers::Cumulative ||
                               c.pointers == SequencePointers::BatchCumulative ||
                               c.pointers == SequencePointers::BatchCumulativeK;
+    const long long group_scale = group ? batch : 1LL;
     const bool sched_m256 =
         use_scheduled && !sched_m64 && c.dimension == 128 && !has_k_ptrs && !has_cu_k_ptr &&
         max_seqlen_q >= 256 && m256_blocks >= cus &&
         ((c.mask == mask_enum::no_mask &&
-          static_cast<long long>(seqlen_k) >= 16384LL * (group ? batch : 1)) ||
+          (static_cast<long long>(seqlen_k) >= 16384LL * group_scale ||
+           (static_cast<long long>(seqlen_k) >= 8192LL * group_scale &&
+            m256_blocks >= 2LL * cus))) ||
          ((c.mask == mask_enum::mask_top_left || c.mask == mask_enum::mask_bottom_right) &&
-          c.window_size_right == 0 && (c.window_size_left < 0 || c.window_size_left >= 16384) &&
-          max_seqlen_q >= 32768 &&
-          static_cast<long long>(seqlen_q) >= 32768LL * (group ? batch : 1) &&
-          static_cast<long long>(seqlen_k) >= 32768LL * (group ? batch : 1)));
+          c.window_size_right == 0 &&
+          (((c.window_size_left < 0 || c.window_size_left >= 16384) &&
+            ((max_seqlen_q >= 32768 && static_cast<long long>(seqlen_q) >= 32768LL * group_scale &&
+              static_cast<long long>(seqlen_k) >= 32768LL * group_scale) ||
+             (max_seqlen_q >= 16384 && static_cast<long long>(seqlen_q) >= 16384LL * group_scale &&
+              static_cast<long long>(seqlen_k) >= 16384LL * group_scale &&
+              m256_blocks >= 20LL * cus))) ||
+           (c.window_size_left < 0 && max_seqlen_q >= 2048 &&
+            static_cast<long long>(seqlen_q) >= 2048LL * group_scale &&
+            static_cast<long long>(seqlen_k) - static_cast<long long>(seqlen_q) >=
+                24576LL * group_scale &&
+            (cus != 256 || m256_blocks > 512)))));
     const int m      = !c.scheduled ? 64 : sched_m64 ? 64 : sched_m256 ? 256 : 128;
     const int warps  = m == 256 ? 8 : 4;
     std::string name = "fmha_fwd_d" + std::to_string(c.dimension) + "_" + kDataType +
@@ -2696,9 +2707,9 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, DeviceGroupWgpL2KernelGetTileIndexAndTopologyCac
     EXPECT_TRUE(ck_tile::is_gfx125_supported());
     EXPECT_TRUE(ck_tile::IsFmhaFwdGfx125Supported());
 
-    // Verify stream-aware topology/device-name resolution across default stream tokens, concrete
-    // HIP streams, and multi-GPU peer streams (when >= 2 HIP devices are visible) without leaving
-    // sticky HIP errors.
+    // Verify stream-aware topology/device-name resolution across default stream tokens and a
+    // concrete HIP stream on the current device without leaving sticky HIP errors (multi-GPU peer
+    // streams are covered in PeerDeviceStreamTopologyResolution).
     for(hipStream_t default_tok :
         {static_cast<hipStream_t>(nullptr), hipStreamLegacy, hipStreamPerThread})
     {
@@ -3879,26 +3890,13 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, D128M256ThreeSlotDenseDispatchAndRingLoops)
         input.value_dimension = kDim;
         input.score_scale     = args.scale_s;
         input.is_masked       = [](std::size_t, std::size_t) { return false; };
-        // Sample across both the 4 full 256-WG packed waves (tiles 0..63) and the 16-WG partial
-        // tail wave (tile 64, rows 16384..16499), including PhaseBarrier LO/HI split boundaries
-        // (63/64 and 191/192 -> warps 3 and 4).
-        input.sampled_query_rows = {0,
-                                    48,
-                                    63,
-                                    64,
-                                    80,
-                                    127,
-                                    128,
-                                    191,
-                                    192,
-                                    255,
-                                    256,
-                                    8192,
-                                    16128,
-                                    16383,
-                                    16384,
-                                    16450,
-                                    16499};
+        // Sample across both the 4 full 256-WG packed waves and the 16-WG partial tail wave
+        // (workgroups 1024..1039 -> KV stream 3 local indices 244..259, i.e. Q tiles 61..64 of
+        // heads 12..15, rows 15616..16499), including PhaseBarrier LO/HI split boundaries (63/64
+        // and 191/192 -> warps 3 and 4).
+        input.sampled_query_rows = {0,     48,    63,    64,    80,    127,   128,
+                                    191,   192,   255,   256,   8192,  15616, 15871,
+                                    15872, 16127, 16128, 16383, 16384, 16450, 16499};
         const std::vector<reference::Sequence> ref_seqs{std::move(input)};
         reference::Output out{o_layout.View(o_float, 0), std::nullopt};
         if(lse)
@@ -4301,14 +4299,30 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, PeerDeviceStreamTopologyResolution)
     struct ScopedDeviceAndStream
     {
         int restore_dev        = 0;
+        int stream_dev         = 0;
         hipStream_t stream_ptr = nullptr;
+        void* q_buf            = nullptr;
+        void* k_buf            = nullptr;
+        void* v_buf            = nullptr;
+        void* o_buf            = nullptr;
         ~ScopedDeviceAndStream()
         {
+            if(stream_ptr != nullptr || q_buf != nullptr || k_buf != nullptr || v_buf != nullptr ||
+               o_buf != nullptr)
+                (void)hipSetDevice(stream_dev);
             if(stream_ptr != nullptr)
                 (void)hipStreamDestroy(stream_ptr);
+            if(q_buf != nullptr)
+                (void)hipFree(q_buf);
+            if(k_buf != nullptr)
+                (void)hipFree(k_buf);
+            if(v_buf != nullptr)
+                (void)hipFree(v_buf);
+            if(o_buf != nullptr)
+                (void)hipFree(o_buf);
             (void)hipSetDevice(restore_dev);
         }
-    } guard{orig_dev, nullptr};
+    } guard{orig_dev, peer_dev};
 
     ASSERT_EQ(hipSetDevice(peer_dev), hipSuccess);
     const auto [peer_cus, peer_xccs] = ck_tile::get_num_cus_and_xccs();
@@ -4322,6 +4336,121 @@ TEST_F(QrTdmSchedWgpL2AndDualQ, PeerDeviceStreamTopologyResolution)
               std::make_pair(peer_cus, peer_xccs));
     EXPECT_EQ(ck_tile::get_device_name(guard.stream_ptr), peer_arch);
     EXPECT_EQ(hipGetLastError(), hipSuccess);
+
+    if(peer_arch.find("gfx125") != std::string::npos)
+    {
+        constexpr int kDim = 128, kHeads = 2, kSeq = 256;
+        const std::vector<int32_t> lens{kSeq}, starts{0, kSeq};
+        const Layout layout(1, kHeads, kSeq, kDim, false, false);
+        const auto q       = MakeInput(layout, lens, starts, kHeads, kDim, false, 11);
+        const auto k       = MakeInput(layout, lens, starts, kHeads, kDim, false, 12);
+        const auto v       = MakeInput(layout, lens, starts, kHeads, kDim, false, 13);
+        const auto q_float = Decode(q), k_float = Decode(k), v_float = Decode(v);
+        const float nan         = std::numeric_limits<float>::quiet_NaN();
+        const std::size_t bytes = layout.elements * sizeof(Data);
+
+        ASSERT_EQ(hipSetDevice(peer_dev), hipSuccess);
+        ASSERT_EQ(hipMalloc(&guard.q_buf, bytes), hipSuccess);
+        ASSERT_EQ(hipMalloc(&guard.k_buf, bytes), hipSuccess);
+        ASSERT_EQ(hipMalloc(&guard.v_buf, bytes), hipSuccess);
+        ASSERT_EQ(hipMalloc(&guard.o_buf, bytes), hipSuccess);
+        ASSERT_EQ(hipMemcpy(guard.q_buf, q.data(), bytes, hipMemcpyHostToDevice), hipSuccess);
+        ASSERT_EQ(hipMemcpy(guard.k_buf, k.data(), bytes, hipMemcpyHostToDevice), hipSuccess);
+        ASSERT_EQ(hipMemcpy(guard.v_buf, v.data(), bytes, hipMemcpyHostToDevice), hipSuccess);
+        ASSERT_EQ(hipSetDevice(orig_dev), hipSuccess);
+
+        reference::Sequence ref_seq;
+        ref_seq.q               = layout.View(q_float, 0);
+        ref_seq.k               = layout.View(k_float, 0);
+        ref_seq.v               = layout.View(v_float, 0);
+        ref_seq.query_length    = kSeq;
+        ref_seq.key_length      = kSeq;
+        ref_seq.query_heads     = kHeads;
+        ref_seq.kv_heads        = kHeads;
+        ref_seq.query_dimension = kDim;
+        ref_seq.value_dimension = kDim;
+        ref_seq.score_scale     = 0.0883883476f;
+        ref_seq.is_masked       = [](std::size_t, std::size_t) { return false; };
+        const std::vector<reference::Sequence> ref_seqs{std::move(ref_seq)};
+        const auto expected = reference::Compute(ref_seqs);
+        const reference::AccuracyContract contract{
+            std::is_same_v<DataTypeConfig, FmhaFwdFp16> ? 10 : 7, 128u};
+
+        fmha_fwd_traits traits{};
+        traits.hdim_q        = kDim;
+        traits.hdim_v        = kDim;
+        traits.data_type     = kDataType;
+        traits.is_group_mode = false;
+        traits.is_v_rowmajor = true;
+        traits.mask_type     = mask_enum::no_mask;
+        traits.bias_type     = bias_enum::no_bias;
+        traits.has_lse       = false;
+        traits.qscale_type   = quant_scale_enum::no_scale;
+
+        std::string selected_kernel;
+        fmha_fwd_args args{};
+        args.selected_kernel_name = &selected_kernel;
+        args.q_ptr                = guard.q_buf;
+        args.k_ptr                = guard.k_buf;
+        args.v_ptr                = guard.v_buf;
+        args.o_ptr                = guard.o_buf;
+        args.batch                = 1;
+        args.nhead_q              = kHeads;
+        args.nhead_k              = kHeads;
+        args.hdim_q               = kDim;
+        args.hdim_v               = kDim;
+        args.seqlen_q             = kSeq;
+        args.seqlen_k             = kSeq;
+        args.max_seqlen_q         = kSeq;
+        args.scale_s              = 0.0883883476f;
+        args.stride_q             = layout.row_stride;
+        args.stride_k             = layout.row_stride;
+        args.stride_v             = layout.row_stride;
+        args.stride_o             = layout.row_stride;
+        args.nhead_stride_q       = layout.head_stride;
+        args.nhead_stride_k       = layout.head_stride;
+        args.nhead_stride_v       = layout.head_stride;
+        args.nhead_stride_o       = layout.head_stride;
+        args.batch_stride_q       = layout.batch_stride;
+        args.batch_stride_k       = layout.batch_stride;
+        args.batch_stride_v       = layout.batch_stride;
+        args.batch_stride_o       = layout.batch_stride;
+        args.mask_type            = 0;
+        args.window_size_left     = -1;
+        args.window_size_right    = -1;
+
+        for(bool timed : {false, true})
+        {
+            const std::vector<Data> nan_fill(layout.elements, ck_tile::type_convert<Data>(nan));
+            ASSERT_EQ(hipSetDevice(peer_dev), hipSuccess);
+            ASSERT_EQ(hipMemcpy(guard.o_buf, nan_fill.data(), bytes, hipMemcpyHostToDevice),
+                      hipSuccess);
+            ASSERT_EQ(hipSetDevice(orig_dev), hipSuccess);
+
+            selected_kernel.clear();
+            const ck_tile::stream_config sc =
+                timed ? ck_tile::stream_config{guard.stream_ptr, true, 0, 1, 2, true}
+                      : ck_tile::stream_config{guard.stream_ptr, false, 0, 0, 1};
+            const float elapsed = fmha_fwd(traits, args, sc);
+            EXPECT_GE(elapsed, 0.0f) << "timed=" << timed;
+            int current_dev = -1;
+            ASSERT_EQ(hipGetDevice(&current_dev), hipSuccess);
+            EXPECT_EQ(current_dev, orig_dev) << "timed=" << timed;
+            EXPECT_EQ(hipGetLastError(), hipSuccess) << "timed=" << timed;
+            ASSERT_EQ(hipStreamSynchronize(guard.stream_ptr), hipSuccess);
+            EXPECT_NE(selected_kernel.find("_qr_tdm_sched_"), std::string::npos) << selected_kernel;
+
+            std::vector<Data> o_host(layout.elements, ck_tile::type_convert<Data>(nan));
+            ASSERT_EQ(hipSetDevice(peer_dev), hipSuccess);
+            ASSERT_EQ(hipMemcpy(o_host.data(), guard.o_buf, bytes, hipMemcpyDeviceToHost),
+                      hipSuccess);
+            ASSERT_EQ(hipSetDevice(orig_dev), hipSuccess);
+            const auto o_float = Decode(o_host);
+            const std::vector<reference::Output> outs{{layout.View(o_float, 0), std::nullopt}};
+            const auto metrics = reference::Compare(ref_seqs, expected, outs, {}, contract);
+            EXPECT_TRUE(metrics.passed) << "timed=" << timed << " maxabs=" << metrics.max_abs_error;
+        }
+    }
 }
 
 } // namespace

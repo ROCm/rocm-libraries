@@ -158,7 +158,7 @@ TEST_P(QrTdmSchedGenericForward, GeneratedCausalD64N128FullReference)
               << '\n';
 }
 
-TEST_P(QrTdmSchedGenericForward, GeneratedGroupCausalD128N128AndD192N96FullReference)
+TEST_P(QrTdmSchedGenericForward, GeneratedGroupCausalD128N128AndD192N96SampledReference)
 {
     const bool lse = GetParam();
     struct GroupM128Case
@@ -411,7 +411,7 @@ TEST_P(QrTdmSchedGenericForward, GeneratedGroupCausalD128N128AndD192N96FullRefer
     }
 }
 
-TEST_P(QrTdmSchedGenericForward, GeneratedCausalD128M256FullReference)
+TEST_P(QrTdmSchedGenericForward, GeneratedCausalD128M256SampledReference)
 {
     const bool lse    = GetParam();
     constexpr int kD  = 128;

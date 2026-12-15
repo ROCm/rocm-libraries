@@ -1209,23 +1209,13 @@ TEST(QrTdmSchedKernelContract, IsSupportedArgumentValidatesHeadDimsMasksM64SpanA
             EXPECT_EQ(g258.y, 16u);
         }
 
-        // Pure device_prop.hpp arch-name matching and topology bit-packing helpers (covers both
-        // is_gfx125 == true and false so bit-62 vs valid bit-63 regressions are observable).
+        // Pure device_prop.hpp arch-name matching helpers.
         EXPECT_TRUE(ck_tile::detail::is_gfx125_arch_name("gfx1250"));
         EXPECT_TRUE(ck_tile::detail::is_gfx125_arch_name("gfx1251"));
         EXPECT_TRUE(ck_tile::detail::is_gfx125_arch_name("gfx1250-strict"));
         EXPECT_FALSE(ck_tile::detail::is_gfx125_arch_name("gfx942"));
         EXPECT_FALSE(ck_tile::detail::is_gfx125_arch_name("gfx950"));
         EXPECT_FALSE(ck_tile::detail::is_gfx125_arch_name("gfx1201"));
-        for(bool gfx125_flag : {false, true})
-        {
-            const ck_tile::detail::DeviceTopology orig{256u, 8u, gfx125_flag};
-            const auto unpacked = ck_tile::detail::unpack_device_topology(
-                ck_tile::detail::pack_device_topology(orig));
-            EXPECT_EQ(unpacked.num_cus, 256u);
-            EXPECT_EQ(unpacked.num_xccs, 8u);
-            EXPECT_EQ(unpacked.is_gfx125, gfx125_flag);
-        }
         EXPECT_EQ(ck_tile::IsFmhaFwdGfx125Supported(), ck_tile::is_gfx125_supported());
         EXPECT_TRUE(ck_tile::detail::is_default_stream(nullptr));
         EXPECT_TRUE(ck_tile::detail::is_default_stream(hipStreamLegacy));

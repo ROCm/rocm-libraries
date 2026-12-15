@@ -137,7 +137,7 @@ class QrTdmSchedGenericM64Forward
 {
 };
 
-TEST_P(QrTdmSchedGenericM64Forward, GeneratedM64FullReference)
+TEST_P(QrTdmSchedGenericM64Forward, GeneratedM64SampledReference)
 {
     const auto& c  = kCases[std::get<0>(GetParam())];
     const bool lse = std::get<1>(GetParam());

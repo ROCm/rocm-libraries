@@ -114,9 +114,9 @@ when the 128-row grid leaves CUs idle or fills each CU once with at least 2048
 query rows on `no_mask` (including zero-initialized `window_size_left >= 0`) or
 unrestricted causal launches (`GFX125_D128_SCHED_M64_CONSTRAINT`), tries an
 8-wave 256-by-128 tile (`GFX125_D128_SCHED_M256_N128_CONSTRAINT`, 3-slot
-210 KiB LDS ring with 1-barrier `PV(u-1)+QK(u)` execution — unified one-sided
+210 KiB LDS ring with 1-barrier `PV(u-1)+QK(u)` execution -- unified one-sided
 `PhaseBarrier` + 3-step constant-slot unrolling on unmasked BF16 / no-LSE FP16
-and split anti-phase `LO/HI` loops on masked / LSE-storing FP16 — split `LO->K`
+and split anti-phase `LO/HI` loops on masked / LSE-storing FP16 -- split `LO->K`
 / `HI->V` 4-wave TDM prefetches, depth-3 WMMA source keep-alive,
 immediate-offset `pv_k0` reuse across masked and unified unmasked `PV->QK`
 stages, and KV-stream-major workgroup mapping) on
@@ -199,8 +199,8 @@ take `MapFmhaFwdGroupWgpL2Workgroup()` inside `MapFmhaFwdWorkgroup()` for
 unrestricted causal power-of-two GQA/MHA grids without K-padding or multi-V
 splits (512-WG
 single-wave complementary `(T - 1 - p, p)` WGP pairing plus 4-XCC L2/MALL GQA
-domain pinning — requiring uniform square multi-Q-tile lengths and `>= 256 B` or
-head-major non-interleaved `O` in batch mode — and group-mode `B >= 2` multi-wave pinning on D128 `128x128` `T == 1` and
+domain pinning -- requiring uniform square multi-Q-tile lengths and `>= 256 B` or
+head-major non-interleaved `O` in batch mode -- and group-mode `B >= 2` multi-wave pinning on D128 `128x128` `T == 1` and
 D192 `128x64` / `128x96`), while `CanUseFmhaFwdPersistentDoubleQ()`
 compresses eligible 1024-WG high-skew causal launches on D128 `128x128` and D192
 `128x64` / `128x96` into 512 persistent two-Q-tile workgroups (`double_q_tiles`).
@@ -218,9 +218,11 @@ swizzling so distinct KV heads map to distinct XCDs while remaining jagged-safe;
 when the per-head output width is narrower than one 256 B `GL2C` cache line
 (such as 16-bit D64 at 128 B/head) and `O` is not head-major non-interleaved
 (`stride_o == hdim_v` with `nhead_stride_o * sizeof(ODataType) >= 256 B`),
-the swizzle requires `nhead_k >= group_num_xcds` so adjacent output heads
-sharing each row's 256 B line stay on the same XCD and avoid per-row cross-XCD
-false sharing.
+the swizzle requires `nhead_k >= group_num_xcds`: for packed interleaved output
+(`nhead_stride_o == hdim_v` and `stride_o == num_heads * hdim_v`) with a 256 B-aligned
+output base, adjacent output heads sharing each row's 256 B line stay on the same XCD
+and avoid per-row cross-XCD false sharing, while other non-head-major layouts or
+alignments are accepted (preserving a bijective mapping) without the same-XCD guarantee.
 Non-power-of-two multi-XCC topologies (such as 96-CU / 3-XCC and 192-CU / 6-XCC)
 retain plain `Path::Grid`, while single-XCD topologies (`group_num_xcds == 1`)
 disable both the multi-XCD HTD bypass and `kv_head` swizzling. Batch-mode non-causal

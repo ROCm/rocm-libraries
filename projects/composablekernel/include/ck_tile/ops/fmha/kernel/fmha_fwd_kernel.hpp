@@ -16,6 +16,7 @@
 #include "ck_tile/ops/fmha/kernel/fmha_fwd_workgroup_mapping.hpp"
 #if !defined(__HIPCC_RTC__)
 #include "ck_tile/host/device_prop.hpp"
+#include "ck_tile/ops/fmha/detail/fmha_fwd_topology_override.hpp"
 #endif
 
 #include <optional>
@@ -1947,15 +1948,12 @@ struct FmhaFwdKernel
                                                 ck_tile::index_t nhead_,
                                                 ck_tile::index_t seqlen_q_,
                                                 ck_tile::index_t hdim_v_,
-                                                bool has_padded_seqlen_k = false,
-                                                bool double_q_tiles      = false)
+                                                bool has_padded_seqlen_k = false)
     {
         const ck_tile::index_t full_q_tiles =
             ck_tile::integer_divide_ceil(seqlen_q_, FmhaPipeline::kM0);
-        const ck_tile::index_t launch_q_tiles =
-            (kAllowPersistentDoubleQ && double_q_tiles) ? (full_q_tiles / 2) : full_q_tiles;
         const ck_tile::index_t qv_tiles =
-            launch_q_tiles * ck_tile::integer_divide_ceil(hdim_v_, FmhaPipeline::kN1);
+            full_q_tiles * ck_tile::integer_divide_ceil(hdim_v_, FmhaPipeline::kN1);
         // has_padded_seqlen_k is determined by checking (seqlen_k_ptr != nullptr)
         if(has_padded_seqlen_k)
         {
@@ -1973,12 +1971,16 @@ struct FmhaFwdKernel
     CK_TILE_HOST static constexpr std::enable_if_t<Cond, dim3>
     GridSize(ck_tile::index_t batch_size_, ck_tile::index_t max_seqlen_q_, const Kargs& kargs)
     {
+        const ck_tile::index_t full_q_tiles =
+            ck_tile::integer_divide_ceil(max_seqlen_q_, FmhaPipeline::kM0);
+        const ck_tile::index_t grid_seqlen_q = (kAllowPersistentDoubleQ && kargs.double_q_tiles)
+                                                   ? (full_q_tiles / 2) * FmhaPipeline::kM0
+                                                   : max_seqlen_q_;
         return GridSize(batch_size_,
                         kargs.num_head_q,
-                        max_seqlen_q_,
+                        grid_seqlen_q,
                         kargs.hdim_v,
-                        kargs.seqlen_k_ptr != nullptr,
-                        kargs.double_q_tiles);
+                        kargs.seqlen_k_ptr != nullptr);
     }
 
     // Uniform sequence lengths allow locality-oriented XCD partitioning. Causal

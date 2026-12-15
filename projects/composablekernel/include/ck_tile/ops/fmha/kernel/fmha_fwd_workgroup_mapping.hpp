@@ -902,12 +902,16 @@ MapFmhaFwdWorkgroup(const FmhaFwdWorkgroupFeatures& features,
         // Coherence gate for narrow output heads (OHeadBytes < 256 B, e.g. 16-bit D64 = 128 B):
         // gfx1250 GL2C operates on 256 B cache lines. In interleaved THD output layouts
         // (!features.o_heads_line_isolated), adjacent output heads (kv, 2k) and (kv, 2k + 1) share
-        // a single 256 B GL2C line. Under head = (kv << r_sh) | gqa, their pre-swizzle head indices
+        // a single 256 B GL2C line when the output is packed interleaved (nhead_stride_o == hdim_v
+        // and stride_o == num_heads * hdim_v) with a 256 B-aligned output base. Under
+        // head = (kv << r_sh) | gqa, their pre-swizzle head indices
         // satisfy h_raw(kv, 2k + 1) - h_raw(kv, 2k) = hkv; with round-robin XCD = L % num_xcds
         // (where num_xcds is the runtime XCC count passed via Kargs) and both hkv and num_xcds
         // powers of two, all heads sharing a 256 B output line stay on the same XCD when
         // (256 % OHeadBytes == 0), (r * OHeadBytes >= 256), and (hkv >= num_xcds) (e.g. hkv >= 8
-        // on 8-XCC, hkv >= 4 on 4-XCC for 128 B heads).
+        // on 8-XCC, hkv >= 4 on 4-XCC for 128 B heads) under that packed interleaved 256 B-aligned
+        // output layout. Other non-head-major output layouts or unaligned output bases are accepted
+        // (the mapping remains a bijection) without the same-XCD cache-line guarantee.
         //
         // Measured on gfx1250 (ROCm 10.1 / clang 24, BF16, 2026-12-08..09):
         //   - 256-CU / 8-XCC D64 THD (128 B/head): HKV=4 (H=16/32, cross-die XCD k vs k+4) raised

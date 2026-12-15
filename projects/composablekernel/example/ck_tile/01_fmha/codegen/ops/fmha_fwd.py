@@ -223,6 +223,20 @@ FMHA_FWD_API_HEADER = """
 #include "fmha_fwd.hpp"
 
 namespace {
+struct ScopedStreamDevice {
+    int previous = -1;
+    bool changed = false;
+    explicit ScopedStreamDevice(hipStream_t stream) {
+        const int target = ck_tile::detail::resolve_device_id(stream);
+        if(target >= 0 && hipGetDevice(&previous) == hipSuccess && previous != target)
+            changed = (hipSetDevice(target) == hipSuccess);
+    }
+    ~ScopedStreamDevice() {
+        if(changed)
+            (void)hipSetDevice(previous);
+    }
+};
+
 bool get_num_cus(const ck_tile::stream_config& s, unsigned& num_cus) {
     const auto [cus, xccs] = ck_tile::GetFmhaFwdCuXccTopology(s.stream_id_);
     (void)xccs;
@@ -246,6 +260,7 @@ unsigned get_num_thread_blocks(unsigned batch, unsigned nheads, unsigned max_seq
 FMHA_FWD_API_FUNC_TEMPLATE = """
 namespace {{
 float {F_func_name}([[maybe_unused]] fmha_fwd_traits t, [[maybe_unused]] fmha_fwd_args a, [[maybe_unused]] const ck_tile::stream_config& s) {{
+    ScopedStreamDevice stream_device_guard(s.stream_id_);
     float r = -1;
 
     [[maybe_unused]] const float min_cu_util_rate = 0.8; // minimum CU utilization rate

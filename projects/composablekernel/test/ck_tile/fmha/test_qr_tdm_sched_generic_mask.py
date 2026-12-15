@@ -5,13 +5,13 @@
 
 The default codegen emits SimplifiedGenericAttentionMask kernels; generate.py -m generic
 emits the same pipelines with GenericAttentionMask. The dedicated generic-forward suites
-numerically check the D64 M128xN128, D128/D192 M128, and D128 M256xN128 generic masked and
-unmasked instances (test_qr_tdm_sched_generic_fwd) and the group-mode M64 instances;
-this test also checks template compatibility
-across the remaining generic pipeline paths. It generates the -m generic
-qr_tdm_sched blobs and runs device-side semantic analysis (-fsyntax-only, so every template
-is instantiated but no code is generated) on one blob per pipeline path. No GPU work is
-launched.
+numerically check the masked (mc/mg) D64/D128/D192 M128 instances and the masked (mc) plus
+unmasked (nmask) D128 M256xN128 instances (test_qr_tdm_sched_generic_fwd), as well as the
+masked group-mode M64 instances (test_qr_tdm_sched_generic_m64_fwd). This module generates
+the -m generic qr_tdm_sched blobs, runs device-side semantic analysis (-fsyntax-only) on
+one blob per pipeline path across the remaining generic specializations, and runs a full
+device codegen compile (-O3 -UNDEBUG -c) on unmasked M256 blobs to guard debug assertions
+through register allocation. No GPU work is launched.
 """
 
 import argparse
