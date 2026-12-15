@@ -544,6 +544,103 @@ def test_the_run_alone_process_runs_only_its_ci_shards_tests(tmp_path):
 
 
 @starts_two_workers
+def test_the_run_alone_process_imports_only_the_run_alone_tests_modules(tmp_path):
+    """Given the node ids worker 0 reported, the run-alone process collects
+    only the test files that hold them, and runs the same tests the CI shard
+    keeps for it."""
+    imports_log = """
+        from pathlib import Path
+        from rocke.tests.ci_shard import current_worker
+
+        with (Path(__file__).parent / "imports.txt").open("a") as log:
+            log.write(f"{Path(__file__).name} {current_worker()}\\n")
+    """
+    tree = _write_tree(
+        tmp_path,
+        imports_log
+        + """
+        import pytest
+
+        @pytest.mark.parametrize("index", range(8))
+        def test_shares(index):
+            pass
+        """,
+    )
+    (tree / "test_needs_the_device.py").write_text(
+        textwrap.dedent(
+            imports_log
+            + """
+            import pytest
+
+            @pytest.mark.parametrize("index", range(12))
+            def test_shares_too(index):
+                pass
+
+            @pytest.mark.rocke_run_alone
+            @pytest.mark.parametrize("size", ["2gib", "4gib", "8gib", "16gib"])
+            def test_alone(size):
+                pass
+            """
+        ),
+        encoding="utf-8",
+    )
+    one = _run(tree, tmp_path / "one", shard="1/2")
+    tree_imports = tree / "imports.txt"
+    tree_imports.unlink()
+    split = _run(tree, tmp_path / "split", WORKERS_OPTION, str(_WORKERS), shard="1/2")
+    assert one.returncode == split.returncode == 0, split.stdout[-3000:]
+    assert _ran(tmp_path / "split") == _ran(tmp_path / "one")
+    alone_process = str((_WORKERS, _WORKERS))
+    imports = tree_imports.read_text().splitlines()
+    assert f"test_needs_the_device.py {alone_process}" in imports
+    assert f"test_cases.py {alone_process}" not in imports
+
+
+@starts_two_workers
+def test_a_reported_run_alone_test_the_process_does_not_keep_fails_the_run(
+    tmp_path,
+):
+    """A run-alone test worker 0 reported that the run-alone process does not
+    keep (here a hook of its own deselects it) fails the run instead of going
+    unrun."""
+    tree = _write_tree(
+        tmp_path,
+        """
+        import pytest
+
+        @pytest.mark.parametrize("index", range(4))
+        def test_shares(index):
+            pass
+
+        @pytest.mark.rocke_run_alone
+        @pytest.mark.parametrize("size", ["2gib", "4gib"])
+        def test_alone(size):
+            pass
+        """,
+    )
+    (tree / "conftest.py").write_text(
+        textwrap.dedent(
+            """
+            import pytest
+            from rocke.tests.ci_shard import current_worker
+
+            @pytest.hookimpl(tryfirst=True)
+            def pytest_collection_modifyitems(config, items):
+                if current_worker() == (2, 2):
+                    items[:] = [i for i in items if not i.name.endswith("[4gib]")]
+            """
+        ),
+        encoding="utf-8",
+    )
+    result = _run(tree, None, WORKERS_OPTION, str(_WORKERS))
+    assert result.returncode == pytest.ExitCode.USAGE_ERROR, result.stdout[-3000:]
+    assert (
+        "rocke-ctest-workers failed - run-alone tests not kept="
+        "['test_cases.py::test_alone[4gib]']"
+    ) in result.stdout
+
+
+@starts_two_workers
 def test_run_alone_tests_run_when_worker_0_reports_nothing(tmp_path):
     """A worker 0 that ends before it reports its selection does not lose the
     run-alone tests: the run-alone process runs them all the same."""
@@ -560,7 +657,7 @@ def test_run_alone_tests_run_when_worker_0_reports_nothing(tmp_path):
     )
     result = _run(tree, tmp_path / "records", WORKERS_OPTION, str(_WORKERS))
     assert result.returncode == pytest.ExitCode.INTERNAL_ERROR, result.stdout[-3000:]
-    assert "worker 0 reported no count of run-alone tests" in result.stdout
+    assert "worker 0 reported no list of run-alone tests" in result.stdout
     ran = _ran(tmp_path / "records")
     assert {"test_alone[2gib]", "test_alone[4gib]", "test_alone_too"} <= ran.keys()
 

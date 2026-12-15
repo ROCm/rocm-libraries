@@ -1010,7 +1010,10 @@ another process using the device at the same time can change its result, as when
 it needs most of the device's memory or reads the free memory. No worker runs
 it: when the CI shard selects such tests, the entry runs them one after another
 in one more pytest process, started once every worker has exited, so no other
-process of this entry exists meanwhile; its lines are prefixed with `[alone]`. A
+process of this entry exists meanwhile; its lines are prefixed with `[alone]`.
+That process collects only the test files that hold the run-alone tests worker
+0 selected, not the whole entry again, and a reported test it does not keep
+fails the run. A
 run with `--collect-only`, `-x`, `--maxfail`, `--junitxml` or another option
 that needs one process runs in one process. The workers of entries that a
 parallel `ctest -j` runs at once take their CPU blocks from a rotation the entry

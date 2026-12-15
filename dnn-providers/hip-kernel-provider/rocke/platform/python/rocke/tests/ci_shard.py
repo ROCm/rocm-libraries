@@ -54,6 +54,7 @@ __all__ = [
     "GTEST_TOTAL_ENV",
     "LIST_KEYS_FLAG",
     "SHARD_ENV",
+    "SHARD_SELECTION_ENV",
     "WORKER_ENV",
     "Shard",
     "ShardKeyListing",
@@ -86,14 +87,15 @@ ACTIVATION_FLAG = "--rocke-shard-from-gtest-env"
 # The option, followed by a path, that makes a run write its ShardKeyListing
 # there instead of running.
 LIST_KEYS_FLAG = "--rocke-list-shard-keys"
+# The variables a CI shard is taken from (resolve_shard): a pytest process
+# without them, or with them blank, keeps every test it collects.
+SHARD_SELECTION_ENV = (SHARD_ENV, GTEST_INDEX_ENV, GTEST_TOTAL_ENV)
 # A child pytest that must run unsharded, with only the plugins that it names,
 # must not inherit these variables. SHARD_INDEX and TOTAL_SHARDS are
 # TheRock's 1-based pair.
 CHILD_ENV_EXCLUDED = (
-    SHARD_ENV,
+    *SHARD_SELECTION_ENV,
     WORKER_ENV,
-    GTEST_INDEX_ENV,
-    GTEST_TOTAL_ENV,
     "SHARD_INDEX",
     "TOTAL_SHARDS",
     "PYTEST_ADDOPTS",

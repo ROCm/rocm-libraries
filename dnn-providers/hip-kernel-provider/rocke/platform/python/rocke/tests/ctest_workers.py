@@ -26,12 +26,20 @@ without workers. A worker whose share is empty passes when the selection is not.
 A test marked ``rocke_run_alone`` (:data:`RUN_ALONE_MARKER`) needs the device
 to itself: it allocates most of the GPU's memory, so a test of another worker
 holding device memory at the same time could make it fail. No worker runs it.
-Worker 0 reports how many such tests the selection holds; when it holds any,
-the run starts one more pytest process once every worker has exited (unless
-one was interrupted), which runs them, one after another, on all the CPUs the
-run may use. While it runs, no other process of this entry exists, so none
-holds device memory. Its output lines are prefixed with ``[alone]``; the run
-exits with the combined status of the workers and that process.
+Worker 0 reports the node ids of such tests the selection holds; when it holds
+any, the run starts one more pytest process once every worker has exited
+(unless one was interrupted), which runs them, one after another, on all the
+CPUs the run may use. While it runs, no other process of this entry exists, so
+none holds device memory. Its output lines are prefixed with ``[alone]``; the
+run exits with the combined status of the workers and that process.
+
+The run-alone process runs the run's own command line, without the variables a
+CI shard is taken from (:data:`~rocke.tests.ci_shard.SHARD_SELECTION_ENV`): the
+selection is already made. It collects only the test files that hold the
+reported tests (:mod:`rocke.tests.collection_scope`), keeps exactly those tests,
+and fails when one of them is not kept. When worker 0 reported none (it ended
+before its selection was made), the run-alone process collects the run's whole
+selection and keeps its run-alone tests.
 
 Each of these processes marks the end of its session. One that ends without
 it (a per-test time limit that ends the process, a crash) is named in the
@@ -69,6 +77,7 @@ import pytest
 
 from .ci_shard import (
     ACTIVATION_FLAG,
+    SHARD_SELECTION_ENV,
     WORKER_ENV,
     adopt_worker,
     current_shard,
@@ -76,6 +85,7 @@ from .ci_shard import (
     header_line,
     place_keys,
 )
+from .collection_scope import ignore_unkept_test_file
 from .ctest_shard import shard_costs, shard_key
 from .host_cpus import available_cpus
 
@@ -96,10 +106,10 @@ WORKERS_OPTION = "--rocke-workers"
 RUN_ALONE_MARKER = "rocke_run_alone"
 #: The pid of the process that started a worker.
 _PARENT_ENV = "ROCKE_TEST_WORKER_PARENT"
-#: The directory of one run's bookkeeping: worker 0 writes the number of
-#: run-alone tests of the selection to :data:`_RUN_ALONE_REPORT` there, and
-#: each process a ``<_FINISHED_PREFIX><index>`` marker when its session
-#: finishes, so the run names a process that ended first.
+#: The directory of one run's bookkeeping: worker 0 writes the node ids of the
+#: run-alone tests of the selection to :data:`_RUN_ALONE_REPORT` there, one per
+#: line, and each process a ``<_FINISHED_PREFIX><index>`` marker when its
+#: session finishes, so the run names a process that ended first.
 _RUN_DIR_ENV = "ROCKE_TEST_WORKER_RUN_DIR"
 _RUN_ALONE_REPORT = "run_alone_tests"
 _FINISHED_PREFIX = "finished-"
@@ -388,29 +398,26 @@ def _run_alone_after_workers(
     holds device memory while it runs."""
     if pytest.ExitCode.INTERRUPTED in statuses:
         return None
-    reported = _run_alone_count(run_dir)
-    if reported == 0:
+    reported = _run_alone_node_ids(run_dir)
+    if reported == []:
         return None
     out = sys.stdout
+    environment = {**_worker_environment(usable), _RUN_DIR_ENV: str(run_dir)}
     if reported is None:
         out.write(
-            "rocke-ctest-workers: worker 0 reported no count of run-alone "
-            "tests; they run after the workers, in one process\n"
+            "rocke-ctest-workers: worker 0 reported no list of run-alone tests; "
+            "they run after the workers, in one process\n"
         )
     else:
         out.write(
-            f"rocke-ctest-workers: run-alone tests: {reported}; they run after "
-            "the workers, in one process\n"
+            f"rocke-ctest-workers: run-alone tests: {len(reported)}; they run "
+            "after the workers, in one process\n"
         )
+        for name in SHARD_SELECTION_ENV:
+            environment.pop(name, None)
     out.flush()
     alone = _start_worker(
-        config,
-        count,
-        count,
-        {**_worker_environment(usable), _RUN_DIR_ENV: str(run_dir)},
-        _RUN_ALONE_PREFIX,
-        out.buffer,
-        lock,
+        config, count, count, environment, _RUN_ALONE_PREFIX, out.buffer, lock
     )
     workers.append(alone)
     [status] = _wait_for([alone])
@@ -455,13 +462,15 @@ def _wait_for(workers: Sequence[_Worker]) -> list[int]:
     return statuses
 
 
-def _run_alone_count(run_dir: Path) -> int | None:
-    """The number of run-alone tests worker 0 reported in ``run_dir``, or None
-    when it reported none (it ended before its selection was made)."""
+def _run_alone_node_ids(run_dir: Path) -> list[str] | None:
+    """The node ids of the run-alone tests worker 0 reported in ``run_dir``,
+    in run order, or None when it reported none (it ended before its selection
+    was made)."""
     try:
-        return int((run_dir / _RUN_ALONE_REPORT).read_text(encoding="ascii"))
-    except (OSError, ValueError):
+        text = (run_dir / _RUN_ALONE_REPORT).read_text(encoding="utf-8")
+    except OSError:
         return None
+    return text.splitlines()
 
 
 def _session_finished(run_dir: Path, index: int) -> bool:
@@ -615,16 +624,63 @@ def pytest_collection_modifyitems(config, items):
     state = config.stash[_STATE] = _WorkerState(before=len(items))
     alone = [item for item in items if _runs_alone(item)]
     if _is_run_alone_process(worker):
-        items[:] = alone
+        reported = _reported_run_alone_tests()
+        if reported is None:
+            items[:] = alone
+        else:
+            items[:] = [item for item in alone if item.nodeid in reported]
+            _require_every_reported_test(reported, items)
     else:
         items[:] = [item for item in items if not _runs_alone(item)]
         if index == 0 and _run_dir is not None:
-            (_run_dir / _RUN_ALONE_REPORT).write_text(str(len(alone)), encoding="ascii")
+            (_run_dir / _RUN_ALONE_REPORT).write_text(
+                "".join(f"{item.nodeid}\n" for item in alone), encoding="utf-8"
+            )
         placement = worker_keys(
             [shard_key(item) for item in items], shard_costs(items), count
         )
         items[:] = [item for item in items if placement[shard_key(item)] == index]
     state.kept = len(items)
+
+
+def _reported_run_alone_tests() -> frozenset[str] | None:
+    """In the run-alone process, the node ids of the run-alone tests worker 0
+    reported; None in any other process, or when worker 0 reported none."""
+    worker = _worker_of_run()
+    if worker is None or not _is_run_alone_process(worker) or _run_dir is None:
+        return None
+    reported = _run_alone_node_ids(_run_dir)
+    return None if reported is None else frozenset(reported)
+
+
+_REPORTED_FILES = pytest.StashKey[frozenset[Path]]()
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_ignore_collect(collection_path: Path, config) -> bool | None:
+    """In the run-alone process given worker 0's node ids: ignore every test
+    file that holds none of them (:mod:`rocke.tests.collection_scope`)."""
+    reported = _reported_run_alone_tests()
+    if reported is None:
+        return None
+    files = config.stash.get(_REPORTED_FILES, None)
+    if files is None:
+        files = config.stash[_REPORTED_FILES] = frozenset(
+            Path(os.path.normpath(config.rootpath / node_id.split("::", 1)[0]))
+            for node_id in reported
+        )
+    return ignore_unkept_test_file(collection_path, files)
+
+
+def _require_every_reported_test(reported: frozenset[str], kept) -> None:
+    """In the run-alone process: fail when a run-alone test worker 0 reported
+    is not kept, so none of them can be lost without a failure."""
+    missing = sorted(reported - {item.nodeid for item in kept})
+    if missing:
+        raise pytest.UsageError(
+            f"rocke-ctest-workers failed - run-alone tests not kept={missing}, "
+            "expected every run-alone test worker 0 reported"
+        )
 
 
 def pytest_report_header(config):
