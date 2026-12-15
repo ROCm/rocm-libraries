@@ -1,0 +1,82 @@
+[
+  {
+    "M": 1152,
+    "label": "cost-row-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread",
+    "path": "hand-costs/m1152-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread.s",
+    "sha256": "ca3bc4236ead120fae496c24dd5a0c7524c88f046e7a522ab96bd9019140e2b5",
+    "row": 6,
+    "description": "Redistribute the exact eighteen refill copies across four low-half MFMAs as generated 5/5/4/4, instead of hand 0/6/6/6; keep every M0 dependency slot, SRD update, LDS read and arithmetic operation. Combined probe matches entry wait, ABI, padding and native scale reads too.",
+    "scan": {
+      "file": "tmp/gap-prototype-20261201/round8/convsk32/hand-costs/m1152-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread.s",
+      "instructions": 7882,
+      "sites": 0,
+      "counts": {},
+      "pk_f32_invalid_opsel": 0,
+      "setreg": 0,
+      "warnings": [
+        "s_setpc at 0x19a8: computed target not followed",
+        "s_setpc at 0x1c50: computed target not followed",
+        "s_setpc at 0x1d84: computed target not followed",
+        "s_setpc at 0x4454: computed target not followed",
+        "s_setpc at 0x4590: computed target not followed",
+        "s_setpc at 0x4708: computed target not followed",
+        "s_setpc at 0x4a10: computed target not followed",
+        "s_setpc at 0x4d1c: computed target not followed",
+        "s_setpc at 0x50a4: computed target not followed",
+        "s_setpc at 0x569c: computed target not followed",
+        "s_setpc at 0x57a8: computed target not followed",
+        "s_setpc at 0x57c8: computed target not followed",
+        "s_setpc at 0x5b50: computed target not followed",
+        "s_setpc at 0x6148: computed target not followed",
+        "s_setpc at 0x6804: computed target not followed",
+        "s_setpc at 0x6b7c: computed target not followed",
+        "s_setpc at 0x6b94: computed target not followed",
+        "s_setpc at 0x77cc: computed target not followed",
+        "s_setpc at 0x77d8: computed target not followed",
+        "s_setpc at 0x77fc: computed target not followed"
+      ],
+      "hits": [],
+      "pk": []
+    }
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread",
+    "path": "hand-costs/m1792-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread.s",
+    "sha256": "ca3bc4236ead120fae496c24dd5a0c7524c88f046e7a522ab96bd9019140e2b5",
+    "row": 6,
+    "description": "Redistribute the exact eighteen refill copies across four low-half MFMAs as generated 5/5/4/4, instead of hand 0/6/6/6; keep every M0 dependency slot, SRD update, LDS read and arithmetic operation. Combined probe matches entry wait, ABI, padding and native scale reads too.",
+    "scan": {
+      "file": "tmp/gap-prototype-20261201/round8/convsk32/hand-costs/m1792-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread.s",
+      "instructions": 7882,
+      "sites": 0,
+      "counts": {},
+      "pk_f32_invalid_opsel": 0,
+      "setreg": 0,
+      "warnings": [
+        "s_setpc at 0x19a8: computed target not followed",
+        "s_setpc at 0x1c50: computed target not followed",
+        "s_setpc at 0x1d84: computed target not followed",
+        "s_setpc at 0x4454: computed target not followed",
+        "s_setpc at 0x4590: computed target not followed",
+        "s_setpc at 0x4708: computed target not followed",
+        "s_setpc at 0x4a10: computed target not followed",
+        "s_setpc at 0x4d1c: computed target not followed",
+        "s_setpc at 0x50a4: computed target not followed",
+        "s_setpc at 0x569c: computed target not followed",
+        "s_setpc at 0x57a8: computed target not followed",
+        "s_setpc at 0x57c8: computed target not followed",
+        "s_setpc at 0x5b50: computed target not followed",
+        "s_setpc at 0x6148: computed target not followed",
+        "s_setpc at 0x6804: computed target not followed",
+        "s_setpc at 0x6b7c: computed target not followed",
+        "s_setpc at 0x6b94: computed target not followed",
+        "s_setpc at 0x77cc: computed target not followed",
+        "s_setpc at 0x77d8: computed target not followed",
+        "s_setpc at 0x77fc: computed target not followed"
+      ],
+      "hits": [],
+      "pk": []
+    }
+  }
+]

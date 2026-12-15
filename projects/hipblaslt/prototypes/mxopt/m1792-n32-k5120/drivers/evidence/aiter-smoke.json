@@ -1,0 +1,120 @@
+{
+  "versions": {
+    "torch": "2.16.0a0+rocm10.3.0a20261127",
+    "triton": "3.9.0+gitb7ddcf86.rocm10.3.0a20261127",
+    "flydsl": "0.4.0"
+  },
+  "checks": {
+    "hipbmm": [
+      {
+        "ok": true,
+        "rel_l2": 0.0016638344386592507,
+        "bad_elems": 0,
+        "max_err_over_bound": 0.4715724587440491
+      },
+      {
+        "ok": true,
+        "rel_l2": 0.0016638344386592507,
+        "bad_elems": 0,
+        "max_err_over_bound": 0.4715724587440491
+      }
+    ],
+    "flydsl": [
+      {
+        "ok": true,
+        "rel_l2": 0.001663834904320538,
+        "bad_elems": 0,
+        "max_err_over_bound": 0.4715724587440491
+      },
+      {
+        "ok": true,
+        "rel_l2": 0.001663834904320538,
+        "bad_elems": 0,
+        "max_err_over_bound": 0.4715724587440491
+      }
+    ]
+  },
+  "hipbmm_inputs": {
+    "X": "caee3339a3e5934e6bb5111562973729096b4f1863d72b35eefa2cbaa1eb7e36",
+    "SX": "da3df733ee34aaf7165055700efc0b9c36d1af69b47d24e190b58ceffc1904bf",
+    "W": "e7e69079a9c3843f0e8c4d2851e88060eb59e34fc10200e7fe272d399fea589a",
+    "SW": "c15d1e6b6db69a16b5b4edcdae1e8a2c2a943f78ea6bada1db8d5e1ec197d576"
+  },
+  "flydsl_inputs": {
+    "X": "caee3339a3e5934e6bb5111562973729096b4f1863d72b35eefa2cbaa1eb7e36",
+    "SX": "0afcb44c9ac49c1608b204715992fdf34cd229be8275c2f6ab921800762a57cc",
+    "W": "43eafdb2a79ddc6c7c791389259b1df3756fe5d7c472b598b4682f82fa16d683",
+    "SW": "442df394f405c2d7eb22ecd7cb6602e33fc18daf1c1faf992f046f18a06dfe9e"
+  },
+  "mapped_libraries": [
+    "/opt/rocm/lib/hipblaslt/library/gfx950/Kernels.so-000-gfx950.hsaco",
+    "/opt/rocm/lib/hipblaslt/library/gfx950/TensileLibrary_F8F8_BF8_HA_MXAE8B32_MXBE8B32_Bias_SAB_SAV_UA_Type_F8B_HPA_Contraction_l_Alik_Bljk_Cijk_Dijk_ID75a0_gfx950.co",
+    "/opt/rocm/lib/hipblaslt/library/gfx950/TensileLibrary_SS_SS_HA_Bias_SAV_UA_Type_SS_Contraction_l_Alik_Bljk_Cijk_Dijk_ID75a0_gfx950.co",
+    "/opt/rocm/lib/host-math/lib/libamd.so.3.3.3",
+    "/opt/rocm/lib/host-math/lib/libcamd.so.3.3.3",
+    "/opt/rocm/lib/host-math/lib/libccolamd.so.3.3.4",
+    "/opt/rocm/lib/host-math/lib/libcholmod.so.5.3.0",
+    "/opt/rocm/lib/host-math/lib/libcolamd.so.3.3.4",
+    "/opt/rocm/lib/host-math/lib/librocm-openblas.so.0.3",
+    "/opt/rocm/lib/host-math/lib/libsuitesparseconfig.so.7.8.3",
+    "/opt/rocm/lib/libMIOpen.so.1.0",
+    "/opt/rocm/lib/libMIOpen_private.so.1.0",
+    "/opt/rocm/lib/libamd_comgr.so.3.5.0",
+    "/opt/rocm/lib/libamd_smi.so.27.3.0",
+    "/opt/rocm/lib/libamdhip64.so.7.19.26494-0000000",
+    "/opt/rocm/lib/libhipblas.so.3.10",
+    "/opt/rocm/lib/libhipblaslt.so.1.5",
+    "/opt/rocm/lib/libhipdnn_backend.so",
+    "/opt/rocm/lib/libhipfft.so.0.1",
+    "/opt/rocm/lib/libhipfile.so.0.7.0",
+    "/opt/rocm/lib/libhiprand.so.1.1",
+    "/opt/rocm/lib/libhiprtc.so.7.19.26494-0000000",
+    "/opt/rocm/lib/libhipsolver.so.1.7",
+    "/opt/rocm/lib/libhipsparse.so.4.10.0",
+    "/opt/rocm/lib/libhipsparselt.so.0.2",
+    "/opt/rocm/lib/libhsa-amd-aqlprofile64.so.1.0.0",
+    "/opt/rocm/lib/libhsa-runtime64.so.1.22.0",
+    "/opt/rocm/lib/liborigami.so.1.0",
+    "/opt/rocm/lib/librccl.so.1.0",
+    "/opt/rocm/lib/librocblas.so.5.10",
+    "/opt/rocm/lib/librocfft.so.0.1",
+    "/opt/rocm/lib/librocm-core.so.1.0.100400",
+    "/opt/rocm/lib/librocm_kpack.so.0.1.0",
+    "/opt/rocm/lib/librocprofiler-register.so.0.7.0",
+    "/opt/rocm/lib/librocprofiler-sdk-roctx.so.1.6.0",
+    "/opt/rocm/lib/librocprofiler-sdk.so.1.6.0",
+    "/opt/rocm/lib/librocrand.so.1.1",
+    "/opt/rocm/lib/librocroller.so.1.0.0",
+    "/opt/rocm/lib/librocsolver.so.0.15",
+    "/opt/rocm/lib/librocsparse.so.1.0",
+    "/opt/rocm/lib/libroctracer64.so.4.1.0",
+    "/opt/rocm/lib/libroctx64.so.4.1.0",
+    "/opt/rocm/lib/libtensilelite-host.so.1.0",
+    "/opt/rocm/lib/llvm/lib/x86_64-unknown-linux-gnu/libarcher.so",
+    "/opt/rocm/lib/llvm/lib/x86_64-unknown-linux-gnu/libomp.so",
+    "/opt/rocm/lib/rocm_sysdeps/lib/librocm_sysdeps_blkid.so.1",
+    "/opt/rocm/lib/rocm_sysdeps/lib/librocm_sysdeps_bz2.so",
+    "/opt/rocm/lib/rocm_sysdeps/lib/librocm_sysdeps_drm.so.2",
+    "/opt/rocm/lib/rocm_sysdeps/lib/librocm_sysdeps_drm_amdgpu.so.1",
+    "/opt/rocm/lib/rocm_sysdeps/lib/librocm_sysdeps_dw.so.1",
+    "/opt/rocm/lib/rocm_sysdeps/lib/librocm_sysdeps_elf.so.1",
+    "/opt/rocm/lib/rocm_sysdeps/lib/librocm_sysdeps_liblzma.so.5.8.1",
+    "/opt/rocm/lib/rocm_sysdeps/lib/librocm_sysdeps_mnl.so.0",
+    "/opt/rocm/lib/rocm_sysdeps/lib/librocm_sysdeps_mount.so.1",
+    "/opt/rocm/lib/rocm_sysdeps/lib/librocm_sysdeps_nl_3.so.200",
+    "/opt/rocm/lib/rocm_sysdeps/lib/librocm_sysdeps_nl_genl_3.so.200",
+    "/opt/rocm/lib/rocm_sysdeps/lib/librocm_sysdeps_numa.so.1",
+    "/opt/rocm/lib/rocm_sysdeps/lib/librocm_sysdeps_sqlite3.so",
+    "/opt/rocm/lib/rocm_sysdeps/lib/librocm_sysdeps_z.so.1.3.2",
+    "/opt/rocm/lib/rocm_sysdeps/lib/librocm_sysdeps_zstd.so.1.5.7"
+  ],
+  "jit_modules": [
+    "/venv/cache/aiter/module_aiter_core.so",
+    "/venv/cache/aiter/module_quant.so",
+    "/venv/cache/aiter/module_hipbsolgemm.so",
+    "/venv/cache/aiter/build/module_aiter_core/build/module_aiter_core.so",
+    "/venv/cache/aiter/build/module_quant/build/module_quant.so",
+    "/venv/cache/aiter/build/module_hipbsolgemm/build/module_hipbsolgemm.so"
+  ],
+  "pass": true
+}

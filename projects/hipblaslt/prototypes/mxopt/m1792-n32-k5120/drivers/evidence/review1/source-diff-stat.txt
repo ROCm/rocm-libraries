@@ -1,0 +1,23 @@
+ .../tensilelite/tensilelite/Components/StreamK.py  |   2 +
+ .../Components/Subtile/mxopt/__init__.py           |  32 ++---
+ .../Subtile/mxopt/aihpblas_5998_preshuffle.py      |  17 ++-
+ .../Components/Subtile/mxopt/arrival_signal.py     |   8 +-
+ .../tensilelite/Components/Subtile/mxopt/common.py |  23 ++++
+ .../Subtile/mxopt/direct_epilogue_entry.py         | 125 ++++++++++++------
+ .../Components/Subtile/mxopt/five_way_split_k.py   |  22 ++++
+ .../Components/Subtile/mxopt/k_loop_unroll.py      |  15 ++-
+ .../Subtile/mxopt/kernarg_preload_loads.py         |  84 +++++++++++-
+ .../Subtile/mxopt/last_arrival_splitk.py           | 121 +++++++++++++----
+ .../Components/Subtile/mxopt/lds_ring.py           | 146 ++++++++++++++-------
+ .../Components/Subtile/mxopt/parallel_reload.py    |  11 +-
+ .../Subtile/mxopt/partial_store_scope.py           |  22 +++-
+ .../Subtile/mxopt/preshuffle_to_registers.py       | 100 +++++++++++++-
+ .../Components/Subtile/mxopt/prologue_trim.py      | 135 +++++++++++++++++--
+ .../Components/Subtile/mxopt/scale_preload.py      |  29 +++-
+ .../Subtile/mxopt/specialized_prologue.py          | 132 ++++++++++++++-----
+ .../Subtile/mxopt/splitk_reducer_store.py          | 103 ++++++++++++---
+ .../Components/Subtile/mxopt/staged_packed_sum.py  |   8 +-
+ .../Components/Subtile/mxopt/wide_output_store.py  |   4 +
+ .../tensilelite/tensilelite/KernelWriter.py        |   2 +-
+ .../tensilelite/KernelWriterAssembly.py            |   5 +-
+ 22 files changed, 930 insertions(+), 216 deletions(-)

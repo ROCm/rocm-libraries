@@ -1,0 +1,704 @@
+[
+  {
+    "shape": "32_5120_1792",
+    "M": 1792,
+    "N": 32,
+    "K": 5120,
+    "slots": 45,
+    "physical_gpu": 7,
+    "id": "convsk32-review1-final8-m1792",
+    "orders": 3,
+    "partial": true,
+    "variants": [
+      {
+        "label": "prod",
+        "spec": "prod=plain:prod:0:0"
+      },
+      {
+        "label": "g0",
+        "spec": "g0=plain:/workspace/generated/m1792/tuned-plsin1.s:56:1073807361:sk=1792/32/5120/32/32/512/1/56,block=64,info0=0",
+        "sha256": "d49b803348a8526cbe4dc20910550fd73ac3e8ba7a3131997fa0b45628ff098c"
+      },
+      {
+        "label": "g0_off",
+        "spec": "g0_off=plain:/workspace/generated/m1792/tuned-plsin0.s:56:1073807361:sk=1792/32/5120/32/32/512/1/56,block=64,info0=0",
+        "sha256": "db32be72255b8767cc3644f14e94d2d7d61fca93e1920104eca3bc84d846e428"
+      },
+      {
+        "label": "h0",
+        "spec": "h0=plain:/workspace/reference-hand/32_5120_1792-inits1792_tuned.s:56:1073807361:sk=1792/32/5120/32/32/512/1/56,block=64,info0=0",
+        "sha256": "284f8abd25b2912d6e5db8c9e59895e2808f20e3507d764c57f0dc6af50886a6"
+      },
+      {
+        "label": "g1",
+        "spec": "g1=plain:/workspace/generated/m1792/base-plsin1.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "7fa30c05b443b1e6b7bbb0182417a61cd275df835080fa33e82e1ea9cacf83ad"
+      },
+      {
+        "label": "g1_off",
+        "spec": "g1_off=plain:/workspace/generated/m1792/base-plsin0.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "43ef00e27b0cc66cbe20eb48201be3486a794ec265b16568abee62bb71dc7951"
+      },
+      {
+        "label": "h1",
+        "spec": "h1=plain:/workspace/reference-hand/32_5120_1792-inits1792_base.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "0001f747ae1f851e8668e02402d204cb91562ae74bb7cc371172be2685895242"
+      },
+      {
+        "label": "g2",
+        "spec": "g2=plain:/workspace/generated/m1792/last-arrival-splitk-plsin1.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "a2edabde94f4f8d9a7c8efd296c43be9fb18c064f6413114b71891ca9b563f0d"
+      },
+      {
+        "label": "g2_off",
+        "spec": "g2_off=plain:/workspace/generated/m1792/last-arrival-splitk-plsin0.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "c197372b90792c4e5efbf3399c06f3b60894bdba2593c49629930aca07928af1"
+      },
+      {
+        "label": "h2",
+        "spec": "h2=plain:/workspace/reference-hand/32_5120_1792-inits1792_reduce.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "469d6868e8ffa22f86c2f01e129e042ae18bc928e22e538ebbcaada158580ab3"
+      },
+      {
+        "label": "g3",
+        "spec": "g3=plain:/workspace/generated/m1792/parallel-reload-plsin1.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "945e30752d76e017ee3f8c9e06e2d52cf9b82dd23c99c7b4485d7d94bad0ef49"
+      },
+      {
+        "label": "g3_off",
+        "spec": "g3_off=plain:/workspace/generated/m1792/parallel-reload-plsin0.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "51c29f6408bdd8d375d06f43bdbcd266ecde6ac1edc91372754fd36af8a27b32"
+      },
+      {
+        "label": "h3",
+        "spec": "h3=plain:/workspace/reference-hand/32_5120_1792-inits1792_early.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "e544151b36f9b77133c35b57cb8053cb1c567099fc985af2cabf3865fbaccdd9"
+      },
+      {
+        "label": "g4",
+        "spec": "g4=plain:/workspace/generated/m1792/splitk-xcd-colocation-plsin1.s:224:1074266113:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "945e30752d76e017ee3f8c9e06e2d52cf9b82dd23c99c7b4485d7d94bad0ef49"
+      },
+      {
+        "label": "g4_off",
+        "spec": "g4_off=plain:/workspace/generated/m1792/splitk-xcd-colocation-plsin0.s:224:1074266113:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "51c29f6408bdd8d375d06f43bdbcd266ecde6ac1edc91372754fd36af8a27b32"
+      },
+      {
+        "label": "h4",
+        "spec": "h4=plain:/workspace/reference-hand/32_5120_1792-inits1792_xcd.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "e5da593e2c6865bb78aae644f7c357803e55ec49e3f5f6a1bdd66bb9742325f9"
+      },
+      {
+        "label": "g5",
+        "spec": "g5=plain:/workspace/generated/m1792/prologue-trim-plsin1.s:224:1074266113:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "dc9abda39bbd3d486a6c5ecd82259b8e72667131e960093669ab6273bf72ac4a"
+      },
+      {
+        "label": "g5_off",
+        "spec": "g5_off=plain:/workspace/generated/m1792/prologue-trim-plsin0.s:224:1074266113:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "a2edd5c1fadd826e43c63f773d58e1e78783f78ed20af07d7320ce6609b949d2"
+      },
+      {
+        "label": "h5",
+        "spec": "h5=plain:/workspace/reference-hand/32_5120_1792-inits1792_fast.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "11a7248af29360bcfdc8c37827997b9b7c512c46a498fbdb8479d4a8c4832d7e"
+      },
+      {
+        "label": "g6",
+        "spec": "g6=plain:/workspace/generated/m1792/lds-ring-plsin1.s:224:1074266113:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "b5d26fdb4a14522551f3f266b439494426117d633802dba78f724f3189d457fd"
+      },
+      {
+        "label": "g6_off",
+        "spec": "g6_off=plain:/workspace/generated/m1792/lds-ring-plsin0.s:224:1074266113:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "f093fc3ac5e05d6f8e619b609401a8f6df8b373701731f7aad3a1255853ef4e5"
+      },
+      {
+        "label": "h6",
+        "spec": "h6=plain:/workspace/reference-hand/32_5120_1792-inits1792_ring.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "b85586f045908dc4ba63af34a3e948cc85f9a079c8a678e29c2ddb6602485bce"
+      },
+      {
+        "label": "g7",
+        "spec": "g7=plain:/workspace/generated/m1792/splitk-reducer-store-plsin1.s:224:1074266113:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "a8c14021e1639f22a56524fa470dd3fe742b9faf8aaf922a6774099ea023a733"
+      },
+      {
+        "label": "g7_off",
+        "spec": "g7_off=plain:/workspace/generated/m1792/splitk-reducer-store-plsin0.s:224:1074266113:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "0b058cfd6f4b3df31b39058d2210555e411860efa14960e833db57e44d6aea51"
+      },
+      {
+        "label": "h7",
+        "spec": "h7=plain:/workspace/reference-hand/32_5120_1792-inits1792_lean.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "2d0d28ac3388c426dd92204e9a55d3c18805084571d70a32e33edd32689862d5"
+      },
+      {
+        "label": "g8",
+        "spec": "g8=p:/workspace/generated/m1792/AIHPBLAS-5998-preshuffle-plsin1.s:224:1074266113:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "6e2aa267034d5c96e013d59be9ca1a9296a3afd58823ce3d5131f10ecd564981"
+      },
+      {
+        "label": "g8_off",
+        "spec": "g8_off=p:/workspace/generated/m1792/AIHPBLAS-5998-preshuffle-plsin0.s:224:1074266113:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "962790bcf879fc16753f081e8384c9361c08a5a94c9c50440616f0467a5e3886"
+      },
+      {
+        "label": "h8",
+        "spec": "h8=p:/workspace/reference-hand/32_5120_1792-inits1792_p.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "9efde19f2fb832dec7ef3aee5e17f3a56dfde3139b7f90c296f7ced5415b0e5a"
+      },
+      {
+        "label": "g9",
+        "spec": "g9=p:/workspace/generated/m1792/preshuffle-to-registers-plsin1.s:224:1074266113:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "ece6ba0a53de24529bea6a7882bfb7dd598374f910a6e06153420b5b073a1e10"
+      },
+      {
+        "label": "g9_off",
+        "spec": "g9_off=p:/workspace/generated/m1792/preshuffle-to-registers-plsin0.s:224:1074266113:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "4db4f6f38a20b40575c0d29f0a5f44dab1953978dec19afccbd2ee49d4b6a68d"
+      },
+      {
+        "label": "h9",
+        "spec": "h9=p:/workspace/reference-hand/32_5120_1792-m1792_dtv4.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "37402fe2c9860eff62e3211d0104794557e1582172c5aad915de6503e51a3a99"
+      },
+      {
+        "label": "g10",
+        "spec": "g10=p:/workspace/generated/m1792/k-loop-unroll-plsin1.s:224:1074266113:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "014c07940acc7716750cdacdb412cc6a9f05a152c27008146239f21ac5804936"
+      },
+      {
+        "label": "g10_off",
+        "spec": "g10_off=p:/workspace/generated/m1792/k-loop-unroll-plsin0.s:224:1074266113:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "d9625686caf699982c4b49ef04a7a7102dd8cd17db929a526e7566e363181744"
+      },
+      {
+        "label": "h10",
+        "spec": "h10=p:/workspace/reference-hand/32_5120_1792-k_loop_unroll_full.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "7ada0cf95e8fcd477e961861135d7fa37bb687611ae2a1ab975ca19bebeacb07"
+      },
+      {
+        "label": "g11",
+        "spec": "g11=p:/workspace/generated/m1792/specialized-prologue-plsin1.s:224:1074266113:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "dc71ee8085a576f1e26b209f60cda07b1780bfa7081e8577b03dbf4cfd9cf68b"
+      },
+      {
+        "label": "g11_off",
+        "spec": "g11_off=p:/workspace/generated/m1792/specialized-prologue-plsin0.s:224:1074266113:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "2c4f229eae9257248d12eabb61d362b88dc17fe85abc7b2a66c94a4e558db8b1"
+      },
+      {
+        "label": "h11",
+        "spec": "h11=p:/workspace/reference-hand/32_5120_1792-specialized_stock_reduce.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "683835287f3c473616d425ba0dafcd23365481b8cd25166748ec8b57fbaea132"
+      },
+      {
+        "label": "g12",
+        "spec": "g12=p:/workspace/generated/m1792/direct-epilogue-entry-plsin1.s:224:1074266113:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "c8a8a33f9cefcfecb141012758e92c7e97af03fb1290a21b584dda78ccbcebf8"
+      },
+      {
+        "label": "g12_off",
+        "spec": "g12_off=p:/workspace/generated/m1792/direct-epilogue-entry-plsin0.s:224:1074266113:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "0b1dc5cd36b86ab0ca196b4e08897784e3a512463ff386aefe45306052f258a9"
+      },
+      {
+        "label": "h12",
+        "spec": "h12=p:/workspace/reference-hand/32_5120_1792-m1792_sp.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "ee7d78a7339b4edf6505ee15d87b8510e8fc5f73335bf9d1392af29ab3079a35"
+      },
+      {
+        "label": "g13",
+        "spec": "g13=p:/workspace/generated/m1792/kernarg-preload-loads-plsin1.s:224:1074266113:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "0eca56ed5e9c5b68befb3b0f84d5456ac23a417d613e87cc57628f5c6353aec7"
+      },
+      {
+        "label": "g13_off",
+        "spec": "g13_off=p:/workspace/generated/m1792/kernarg-preload-loads-plsin0.s:224:1074266113:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "b101f8bca9c7c44034410a4509b64d973ba4608a6e581b3a153596ac4eba8202"
+      },
+      {
+        "label": "h13",
+        "spec": "h13=p:/workspace/reference-hand/32_5120_1792-m1792_kp.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "75abc3f2c3474e4b76b104961c294332b2b468880190b4b9322af7deaae69e12"
+      },
+      {
+        "label": "g14",
+        "spec": "g14=p:/workspace/generated/m1792/partial-store-scope-plsin1.s:224:1074266113:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "7238742f36bcf1a9eba606927caffb6dec3c0405e4afafca8657a3e34de8cdff"
+      },
+      {
+        "label": "g14_off",
+        "spec": "g14_off=p:/workspace/generated/m1792/partial-store-scope-plsin0.s:224:1074266113:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "866e32f522700932a7dcf4828e885644cc107643bf3aac67e7349b86b50dfc5c"
+      },
+      {
+        "label": "h14",
+        "spec": "h14=p:/workspace/reference-hand/32_5120_1792-partial_store_scope.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "d5111378b6c0ed48e8e5ff471a847e477ef6216896c722cc8f69d58a11a7be38"
+      },
+      {
+        "label": "g15",
+        "spec": "g15=p:/workspace/generated/m1792/staged-packed-sum-plsin1.s:224:1074266113:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "e55d407184edb46b9fc822e98c801576af7b22de7aed4f0ccd836d62715c885b"
+      },
+      {
+        "label": "g15_off",
+        "spec": "g15_off=p:/workspace/generated/m1792/staged-packed-sum-plsin0.s:224:1074266113:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "d29b2fc75022d02276ae23069c858cca7ee14924829a169eee06ba74202c71ce"
+      },
+      {
+        "label": "h15",
+        "spec": "h15=p:/workspace/reference-hand/32_5120_1792-staged_packed_sum.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "ad3243c4309e95fd4f974c983210eacf636b859d63cdc66280c85c0bbbb921e6"
+      },
+      {
+        "label": "g16",
+        "spec": "g16=p:/workspace/generated/m1792/scale-preload-plsin1.s:224:1074266113:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "f540fb36756cb08abfd8d97306eebda308b33dbe05c996280f59d5845ef0cd82"
+      },
+      {
+        "label": "g16_off",
+        "spec": "g16_off=p:/workspace/generated/m1792/scale-preload-plsin0.s:224:1074266113:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "e1b80d99dd2dfb9ea298ca6de09ea2d0e1db329320465d1534fc96e277e343ef"
+      },
+      {
+        "label": "h16",
+        "spec": "h16=p:/workspace/reference-hand/32_5120_1792-scale_panels.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "16c8c59ce4ddd19787bdccb413496b00f368eedc71b638b01b7c4aa0c9c36633"
+      },
+      {
+        "label": "g17",
+        "spec": "g17=p:/workspace/generated/m1792/final-store-hint-plsin1.s:224:1074266113:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "ff6099b48748e622a1871f1e440c11a33bcdebb4d9b058b422e6fa3232bfc53c"
+      },
+      {
+        "label": "g17_off",
+        "spec": "g17_off=p:/workspace/generated/m1792/final-store-hint-plsin0.s:224:1074266113:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "2057111c0c170da0f6014e4b1560b1a63e7679e5e8be9e5acae10cd575e1153a"
+      },
+      {
+        "label": "h17",
+        "spec": "h17=p:/workspace/reference-hand/32_5120_1792-nt1792_p-alt.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "f9019cf42b93f94f8c33621b0754bff295c5bf5b8d01adf8ddd128915fba9663"
+      },
+      {
+        "label": "g18",
+        "spec": "g18=p:/workspace/generated/m1792/wide-output-store-plsin1.s:224:1074266113:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "f596509441ab75b637d566812f4d26f4438ecd220c43538804d3c728aff341bb"
+      },
+      {
+        "label": "g18_off",
+        "spec": "g18_off=p:/workspace/generated/m1792/wide-output-store-plsin0.s:224:1074266113:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "6c4a2fb80775d028be5d2d0183a7e5d7e17d68d88c34fbcc73dda2b79f1b91a1"
+      },
+      {
+        "label": "h18",
+        "spec": "h18=p:/workspace/reference-hand/32_5120_1792-nt1792_p-alt.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "f9019cf42b93f94f8c33621b0754bff295c5bf5b8d01adf8ddd128915fba9663"
+      },
+      {
+        "label": "cost-late-resources",
+        "spec": "cost-late-resources=p:/workspace/hand-costs/m1792-late-resources.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "df8eeabd511bc4ebeea098b7dc2cfebd0a4d9d12b74f53c09d6bc05c40eeb1f8",
+        "description": "Hand-only value-preserving placement probe: move workspace/flag/output SRD and D-coordinate setup to ring exit; match the generated placements without modifying generated assembly."
+      },
+      {
+        "label": "cost-early-fold",
+        "spec": "cost-early-fold=p:/workspace/hand-costs/m1792-early-fold.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "3bef728e1aa5180e26c3178e5cba3aa09b78fddb7da40906b1b672041405bbbe",
+        "description": "Hand-only value-preserving placement probe: move scalar scale folding from after peer loads to ring exit on all workgroups; match the generated placements without modifying generated assembly."
+      },
+      {
+        "label": "cost-late-resources-early-fold",
+        "spec": "cost-late-resources-early-fold=p:/workspace/hand-costs/m1792-late-resources-early-fold.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "370029188189706e391c9f16b38101e030da3a16424c37ec2816719618e1de30",
+        "description": "Hand-only value-preserving placement probe: move workspace/flag/output SRD and D-coordinate setup to ring exit; move scalar scale folding from after peer loads to ring exit on all workgroups; match the generated placements without modifying generated assembly."
+      },
+      {
+        "label": "cost-row-fast-late-maps",
+        "spec": "cost-row-fast-late-maps=plain:/workspace/hand-costs/m1792-fast-late-maps.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "17bdff5719868c069de753a63e026c677661ffe0bdcbf4f82886693fa888d06f",
+        "description": "Move the existing FP address setup after the kernarg wait; all instructions and the closed setup remain."
+      },
+      {
+        "label": "cost-row-ring-lookahead-frontiers",
+        "spec": "cost-row-ring-lookahead-frontiers=plain:/workspace/hand-costs/m1792-ring-lookahead-frontiers.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "4a20544d86b29e6edc529e36023496ee88f9f5b8cd45afef50a6ae7c70119627",
+        "description": "Replace only full-drain first/next-half waits with exact younger-copy frontiers: steady36, drain18/0. Same rolled loop, requests, LR addresses and arithmetic."
+      },
+      {
+        "label": "cost-row-register-lookahead-frontiers",
+        "spec": "cost-row-register-lookahead-frontiers=p:/workspace/hand-costs/m1792-register-lookahead-frontiers.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "2991ca46a6a0fdbf7194b683e7bf6ae3cb5567c6c6a4504d6df4de94d8824466",
+        "description": "Replace only full-drain first/next-half waits with exact younger-copy frontiers: steady36, drain18/0. Same rolled loop, requests, LR addresses and arithmetic."
+      },
+      {
+        "label": "cost-row-unroll-full-drain-frontiers",
+        "spec": "cost-row-unroll-full-drain-frontiers=p:/workspace/hand-costs/m1792-unroll-full-drain-frontiers.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "5d38a686e7709ef5db1f23be055948ef4f67a5b995040ba25e29d18694468144",
+        "description": "Fixed loop retains the predecessor full-drain first/next-half waits; isolates changed VMEM frontier mechanism from unrolling."
+      },
+      {
+        "label": "cost-row-unroll-early-entry",
+        "spec": "cost-row-unroll-early-entry=p:/workspace/hand-costs/m1792-unroll-early-entry.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "f6bf8e8ce88c6ba74c7efddc8f1eecaae4bf58f258690faa335037f7a8e8d4f1",
+        "description": "Place the exact existing fixed closed kernel at the preload entry, bypassing duplicated FP prologue and ABI bridge; fixed compute/store body unchanged."
+      },
+      {
+        "label": "cost-row-direct-late-resources",
+        "spec": "cost-row-direct-late-resources=p:/workspace/hand-costs/m1792-direct-late-resources.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "33aaad8258b302f1b4198596a3c220887209b81ff7b772cd5aef526ac6f940d8",
+        "description": "Move the same workspace/flag/D descriptor and output-coordinate instructions from entry to reducer; domain guard removal remains."
+      },
+      {
+        "label": "cost-row-fast-native-setup",
+        "spec": "cost-row-fast-native-setup=plain:/workspace/hand-costs/m1792-fast-native-setup.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "8303cd7d278823be31aabab32c2bd685a9037eea23c026cb715ba50bfb3b4a8f"
+      },
+      {
+        "label": "cost-row-ring-no-bridge",
+        "spec": "cost-row-ring-no-bridge=plain:/workspace/hand-costs/m1792-ring-no-bridge.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "4206ada5d69c28712f6e3bd09abab679c028228f5c19af3a8e46504a4e710172"
+      },
+      {
+        "label": "cost-row-register-no-bridge",
+        "spec": "cost-row-register-no-bridge=p:/workspace/hand-costs/m1792-register-no-bridge.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "090dc2e23b21e786dee77b5f0ee3f9279c8479dd290c1530fdca1dff53ade4a7"
+      },
+      {
+        "label": "cost-row-ring-entry-frontier",
+        "spec": "cost-row-ring-entry-frontier=plain:/workspace/hand-costs/m1792-ring-entry-frontier.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "ccda18474e21d63c3e91c795824b1c60226b06781427112e0f3f56c335e7023e"
+      },
+      {
+        "label": "cost-row-register-entry-frontier",
+        "spec": "cost-row-register-entry-frontier=p:/workspace/hand-costs/m1792-register-entry-frontier.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "8b2bff4e4ea41064e1dab789768961ce0b06df488b10d5db9c5b6e98bd3c9909"
+      },
+      {
+        "label": "cost-row-specialized-postloop-copy-control",
+        "spec": "cost-row-specialized-postloop-copy-control=p:/workspace/hand-costs/m1792-specialized-postloop-copy-control.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "9613c692e882c704a925b05461f9c34228f63a4acda6b9d37edf159a49489e6d"
+      },
+      {
+        "label": "cost-row-specialized-native-postloop",
+        "spec": "cost-row-specialized-native-postloop=p:/workspace/hand-costs/m1792-specialized-native-postloop.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "bd88f983caba254fd8ec1f8e2a67fe3b755e19d7c9ab9965837ced7d1f4590dd"
+      },
+      {
+        "label": "cost-row-direct-postloop-copy-control",
+        "spec": "cost-row-direct-postloop-copy-control=p:/workspace/hand-costs/m1792-direct-postloop-copy-control.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "9747db1a213ddea3f3773bf5faff2dad4f6eb79a22ab620dc24cba778312d5f1"
+      },
+      {
+        "label": "cost-row-direct-native-postloop",
+        "spec": "cost-row-direct-native-postloop=p:/workspace/hand-costs/m1792-direct-native-postloop.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "bd5b6190c33bcf62727a8ad0266eb26a0d242efc154790f411a8bd285018f15b"
+      },
+      {
+        "label": "cost-row-predecessor-map",
+        "spec": "cost-row-predecessor-map=plain:/workspace/hand-costs/m1792-predecessor-map.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "761daa0f7101041b80323ce272036347889875375f97cbff782ca817a2dbe6b5"
+      },
+      {
+        "label": "cost-row-predecessor-map-split-index",
+        "spec": "cost-row-predecessor-map-split-index=plain:/workspace/hand-costs/m1792-predecessor-map-split-index.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "2c12bb4b75623ac3b670ae360de31c8b2aed327ccb2eed7b7484dfb079a981ec"
+      },
+      {
+        "label": "cost-row-unroll-native-setup",
+        "spec": "cost-row-unroll-native-setup=p:/workspace/hand-costs/m1792-unroll-native-setup.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "b0455f439e1e30e08c408ed8b0810487611e1710fd93d888d853b4614ebc0732"
+      },
+      {
+        "label": "cost-row-ring-no-compatibility-roundtrip",
+        "spec": "cost-row-ring-no-compatibility-roundtrip=plain:/workspace/hand-costs/m1792-ring-no-compatibility-roundtrip.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "0c09c9e7abd9a4284126188e6c3ce06f215bcadd1796046e2ae25693bd152d2b"
+      },
+      {
+        "label": "cost-row-register-no-compatibility-roundtrip",
+        "spec": "cost-row-register-no-compatibility-roundtrip=p:/workspace/hand-costs/m1792-register-no-compatibility-roundtrip.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "01f35e51845155f7c45609882f6b56412ac2c72b0f610088edd17b2cd23c4d45"
+      },
+      {
+        "label": "cost-row-unroll-native-setup-no-bridge",
+        "spec": "cost-row-unroll-native-setup-no-bridge=p:/workspace/hand-costs/m1792-unroll-native-setup-no-bridge.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "3a79e406a9eea06a1a022559cda791b3f9b6b15401802040d33b91d5bd6c403c"
+      },
+      {
+        "label": "cost-row-specialized-postloop-eligibility-copy-control",
+        "spec": "cost-row-specialized-postloop-eligibility-copy-control=p:/workspace/hand-costs/m1792-specialized-postloop-eligibility-copy-control.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "af3b6ee1355c82c1b02f6243c9cf39a764e679c1a558a7ea47e0e38a32825d22"
+      },
+      {
+        "label": "cost-row-specialized-native-postloop-eligibility",
+        "spec": "cost-row-specialized-native-postloop-eligibility=p:/workspace/hand-costs/m1792-specialized-native-postloop-eligibility.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "bf11bdaba50ca9c32868168b4d174b9f70b1748a130eeb2f565eb84386ce947b"
+      },
+      {
+        "label": "cost-row-direct-postloop-eligibility-copy-control",
+        "spec": "cost-row-direct-postloop-eligibility-copy-control=p:/workspace/hand-costs/m1792-direct-postloop-eligibility-copy-control.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "21b5cc3dd404556f52743334818862b9dac44c578f148dd3223fd33e2d0a7b56"
+      },
+      {
+        "label": "cost-row-direct-native-postloop-eligibility",
+        "spec": "cost-row-direct-native-postloop-eligibility=p:/workspace/hand-costs/m1792-direct-native-postloop-eligibility.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "93bdec2d4c4affcb07268d20575904a4012b816902398a2d91b2fc813392e57a"
+      },
+      {
+        "label": "cost-row-ring-entry-frontier-no-roundtrip",
+        "spec": "cost-row-ring-entry-frontier-no-roundtrip=plain:/workspace/hand-costs/m1792-ring-entry-frontier-no-roundtrip.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "186fd99f98c92d4d140d095723ffc7aa8284865be59fb0bd5d8014b23170ec55"
+      },
+      {
+        "label": "cost-row-register-entry-frontier-no-roundtrip",
+        "spec": "cost-row-register-entry-frontier-no-roundtrip=p:/workspace/hand-costs/m1792-register-entry-frontier-no-roundtrip.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "7599d81bfe61547175e5089c2f127ed7ebe8682cfaf38fb04316ed4d8e18ade0"
+      },
+      {
+        "label": "cost-row-unroll-native-setup-postloop-eligibility-copy-control",
+        "spec": "cost-row-unroll-native-setup-postloop-eligibility-copy-control=p:/workspace/hand-costs/m1792-unroll-native-setup-postloop-eligibility-copy-control.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "404c140d29e0afcb3250ed413609199a284abee8c2d7716229ea3dce639419b4"
+      },
+      {
+        "label": "cost-row-unroll-native-setup-native-postloop-eligibility",
+        "spec": "cost-row-unroll-native-setup-native-postloop-eligibility=p:/workspace/hand-costs/m1792-unroll-native-setup-native-postloop-eligibility.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "2f5175823e9e2e03cb448ac518c3ed58eb407706d0bf3e54a94ba3d797330137"
+      },
+      {
+        "label": "cost-row-ring-entry-no-refill-wait",
+        "spec": "cost-row-ring-entry-no-refill-wait=plain:/workspace/hand-costs/m1792-ring-entry-no-refill-wait.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "d72f4a40e1d0a9f1bed16dcb9061fba56a091abc39835ad0764deae8a4aba72a"
+      },
+      {
+        "label": "cost-row-ring-entry-no-refill-wait-no-intertile-nops",
+        "spec": "cost-row-ring-entry-no-refill-wait-no-intertile-nops=plain:/workspace/hand-costs/m1792-ring-entry-no-refill-wait-no-intertile-nops.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "d2e42f5cb7ed5d6b860ed98c89ba405f26eb64dd4eab69f71eebd3d911574786"
+      },
+      {
+        "label": "cost-row-ring-entry-no-roundtrip-no-refill-wait",
+        "spec": "cost-row-ring-entry-no-roundtrip-no-refill-wait=plain:/workspace/hand-costs/m1792-ring-entry-no-roundtrip-no-refill-wait.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "c8d11dc05311b3f1f289fa590f92c44d8748365745a5bf38ca837b57c968fb95"
+      },
+      {
+        "label": "cost-row-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops",
+        "spec": "cost-row-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops=plain:/workspace/hand-costs/m1792-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "11a942fcb8be776a027d2ca527485b1971fd5e8bf3a8a7d438a2003ba81ed59c"
+      },
+      {
+        "label": "cost-row-specialized-native-postloop-eligibility-no-duplicate-loads",
+        "spec": "cost-row-specialized-native-postloop-eligibility-no-duplicate-loads=p:/workspace/hand-costs/m1792-specialized-native-postloop-eligibility-no-duplicate-loads.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "3db02c0951810cbac7a7a47e30ca60ba6ae65754cf334ccae1769a88d8a3f661"
+      },
+      {
+        "label": "cost-row-unroll-native-setup-native-postloop-eligibility-no-duplicate-loads",
+        "spec": "cost-row-unroll-native-setup-native-postloop-eligibility-no-duplicate-loads=p:/workspace/hand-costs/m1792-unroll-native-setup-native-postloop-eligibility-no-duplicate-loads.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "0a17803505fd96e87597a4136cf371926320b43c2b295135b17b1707df8bbc84"
+      },
+      {
+        "label": "cost-row-ring-entry-frontier-no-roundtrip-native-scale-b32",
+        "spec": "cost-row-ring-entry-frontier-no-roundtrip-native-scale-b32=plain:/workspace/hand-costs/m1792-ring-entry-frontier-no-roundtrip-native-scale-b32.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "0c6c14b69bf4d217a7001fbbdd72d3986c5816a90ff8dad3000ebac755063835"
+      },
+      {
+        "label": "cost-row-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32",
+        "spec": "cost-row-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32=plain:/workspace/hand-costs/m1792-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "4d5eb3ddc48b94f38d41a5d340fa1ffa977d5cf218a14b61f14ea221d1ad0ff8"
+      },
+      {
+        "label": "cost-row-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread",
+        "spec": "cost-row-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread=plain:/workspace/hand-costs/m1792-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "ca3bc4236ead120fae496c24dd5a0c7524c88f046e7a522ab96bd9019140e2b5"
+      },
+      {
+        "label": "cost-row-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread-late-native-lr-maps",
+        "spec": "cost-row-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread-late-native-lr-maps=plain:/workspace/hand-costs/m1792-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread-late-native-lr-maps.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "d7b9e6e32d5d17a9b47feda3bf2449bd2a12c6b7d8a070925427f4f8b4caf385"
+      },
+      {
+        "label": "cost-row-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread-late-native-scale-lr-maps",
+        "spec": "cost-row-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread-late-native-scale-lr-maps=plain:/workspace/hand-costs/m1792-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread-late-native-scale-lr-maps.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "e1efa822cd1de7484ba65f560763f605827e8f52d5e175880bc9596ea6766bbc"
+      },
+      {
+        "label": "cost-row-specialized-native-postloop-captured-guards",
+        "spec": "cost-row-specialized-native-postloop-captured-guards=p:/workspace/hand-costs/m1792-specialized-native-postloop-captured-guards.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "1f45fe4b2b492f32a72db8f46abd081332c02f9310c3ab94890674392a041492"
+      },
+      {
+        "label": "cost-row-specialized-captured-guard-copy-control",
+        "spec": "cost-row-specialized-captured-guard-copy-control=p:/workspace/hand-costs/m1792-specialized-captured-guard-copy-control.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "804233b4e42039bfae13d3057ff2fa659cd624dafdb47fe228297e14f5570742"
+      },
+      {
+        "label": "cost-row-predecessor-four-peer-context",
+        "spec": "cost-row-predecessor-four-peer-context=plain:/workspace/hand-costs/m1792-predecessor-four-peer-context.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "6556d24091ba0381e3410a95874451243dba0fa36da1deacf824d4eeeeb999ba"
+      },
+      {
+        "label": "cost-row-predecessor-map-split-index-four-peer-context",
+        "spec": "cost-row-predecessor-map-split-index-four-peer-context=plain:/workspace/hand-costs/m1792-predecessor-map-split-index-four-peer-context.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "386debb10c8a42c793301ffa5300bddf893cda6a3579ef582be7f0f6696f5e3b"
+      },
+      {
+        "label": "cost-row-register-no-bridge-generated-vgpr-context",
+        "spec": "cost-row-register-no-bridge-generated-vgpr-context=p:/workspace/hand-costs/m1792-register-no-bridge-generated-vgpr-context.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "d20e414d17452f42559550f546ec867fbd61992d3a8ac4de986b58e13f068c0e"
+      },
+      {
+        "label": "cost-row-direct-generated-resource-fold-placement",
+        "spec": "cost-row-direct-generated-resource-fold-placement=p:/workspace/hand-costs/m1792-direct-generated-resource-fold-placement.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "00fa1309a17e2c04e8a2e02152e8e1a9f666fa3266e99b2e8f12e135c3180cde"
+      },
+      {
+        "label": "cost-row-direct-generated-resource-fold-output-abi",
+        "spec": "cost-row-direct-generated-resource-fold-output-abi=p:/workspace/hand-costs/m1792-direct-generated-resource-fold-output-abi.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "97fe4a38470d3fe2b38701da535bc7c32216292d5132266b68acf202f12a2a5d"
+      },
+      {
+        "label": "cost-row-predecessor-four-peer-context-late-reducer",
+        "spec": "cost-row-predecessor-four-peer-context-late-reducer=plain:/workspace/hand-costs/m1792-predecessor-four-peer-context-late-reducer.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "a051d5d37ac226eaf565b27ae679ef487a3395367ab94ccace9b7e5e653dcb83"
+      },
+      {
+        "label": "cost-row-predecessor-map-split-index-four-peer-context-late-reducer",
+        "spec": "cost-row-predecessor-map-split-index-four-peer-context-late-reducer=plain:/workspace/hand-costs/m1792-predecessor-map-split-index-four-peer-context-late-reducer.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "3c025d32ce9508c3be72ac823aa20fd2c8f353764b0f445bf3bdb1e94026dfd4"
+      },
+      {
+        "label": "noise-copy-g5",
+        "spec": "noise-copy-g5=plain:/workspace/generated/m1792/prologue-trim-plsin1.s:224:1074266113:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "dc9abda39bbd3d486a6c5ecd82259b8e72667131e960093669ab6273bf72ac4a"
+      },
+      {
+        "label": "noise-copy-g4",
+        "spec": "noise-copy-g4=plain:/workspace/generated/m1792/splitk-xcd-colocation-plsin1.s:224:1074266113:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "945e30752d76e017ee3f8c9e06e2d52cf9b82dd23c99c7b4485d7d94bad0ef49"
+      },
+      {
+        "label": "noise-copy-cost-row-predecessor-map-split-index-four-peer-context-late-reducer",
+        "spec": "noise-copy-cost-row-predecessor-map-split-index-four-peer-context-late-reducer=plain:/workspace/hand-costs/m1792-predecessor-map-split-index-four-peer-context-late-reducer.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "3c025d32ce9508c3be72ac823aa20fd2c8f353764b0f445bf3bdb1e94026dfd4"
+      },
+      {
+        "label": "noise-copy-cost-row-predecessor-four-peer-context-late-reducer",
+        "spec": "noise-copy-cost-row-predecessor-four-peer-context-late-reducer=plain:/workspace/hand-costs/m1792-predecessor-four-peer-context-late-reducer.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "a051d5d37ac226eaf565b27ae679ef487a3395367ab94ccace9b7e5e653dcb83"
+      },
+      {
+        "label": "noise-copy-g6",
+        "spec": "noise-copy-g6=plain:/workspace/generated/m1792/lds-ring-plsin1.s:224:1074266113:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "b5d26fdb4a14522551f3f266b439494426117d633802dba78f724f3189d457fd"
+      },
+      {
+        "label": "noise-copy-cost-row-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread-late-native-scale-lr-maps",
+        "spec": "noise-copy-cost-row-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread-late-native-scale-lr-maps=plain:/workspace/hand-costs/m1792-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread-late-native-scale-lr-maps.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "e1efa822cd1de7484ba65f560763f605827e8f52d5e175880bc9596ea6766bbc"
+      },
+      {
+        "label": "noise-copy-h5",
+        "spec": "noise-copy-h5=plain:/workspace/reference-hand/32_5120_1792-inits1792_fast.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "11a7248af29360bcfdc8c37827997b9b7c512c46a498fbdb8479d4a8c4832d7e"
+      },
+      {
+        "label": "noise-copy-g10",
+        "spec": "noise-copy-g10=p:/workspace/generated/m1792/k-loop-unroll-plsin1.s:224:1074266113:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "014c07940acc7716750cdacdb412cc6a9f05a152c27008146239f21ac5804936"
+      },
+      {
+        "label": "noise-copy-g9",
+        "spec": "noise-copy-g9=p:/workspace/generated/m1792/preshuffle-to-registers-plsin1.s:224:1074266113:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "ece6ba0a53de24529bea6a7882bfb7dd598374f910a6e06153420b5b073a1e10"
+      },
+      {
+        "label": "noise-copy-cost-row-unroll-native-setup-native-postloop-eligibility-no-duplicate-loads",
+        "spec": "noise-copy-cost-row-unroll-native-setup-native-postloop-eligibility-no-duplicate-loads=p:/workspace/hand-costs/m1792-unroll-native-setup-native-postloop-eligibility-no-duplicate-loads.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "0a17803505fd96e87597a4136cf371926320b43c2b295135b17b1707df8bbc84"
+      },
+      {
+        "label": "noise-copy-cost-row-unroll-native-setup-postloop-eligibility-copy-control",
+        "spec": "noise-copy-cost-row-unroll-native-setup-postloop-eligibility-copy-control=p:/workspace/hand-costs/m1792-unroll-native-setup-postloop-eligibility-copy-control.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "404c140d29e0afcb3250ed413609199a284abee8c2d7716229ea3dce639419b4"
+      },
+      {
+        "label": "noise-copy-cost-row-unroll-native-setup",
+        "spec": "noise-copy-cost-row-unroll-native-setup=p:/workspace/hand-costs/m1792-unroll-native-setup.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "b0455f439e1e30e08c408ed8b0810487611e1710fd93d888d853b4614ebc0732"
+      },
+      {
+        "label": "noise-copy-cost-row-register-no-bridge-generated-vgpr-context",
+        "spec": "noise-copy-cost-row-register-no-bridge-generated-vgpr-context=p:/workspace/hand-costs/m1792-register-no-bridge-generated-vgpr-context.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "d20e414d17452f42559550f546ec867fbd61992d3a8ac4de986b58e13f068c0e"
+      },
+      {
+        "label": "noise-copy-g11",
+        "spec": "noise-copy-g11=p:/workspace/generated/m1792/specialized-prologue-plsin1.s:224:1074266113:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "dc71ee8085a576f1e26b209f60cda07b1780bfa7081e8577b03dbf4cfd9cf68b"
+      },
+      {
+        "label": "noise-copy-h11",
+        "spec": "noise-copy-h11=p:/workspace/reference-hand/32_5120_1792-specialized_stock_reduce.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "683835287f3c473616d425ba0dafcd23365481b8cd25166748ec8b57fbaea132"
+      },
+      {
+        "label": "noise-copy-g12",
+        "spec": "noise-copy-g12=p:/workspace/generated/m1792/direct-epilogue-entry-plsin1.s:224:1074266113:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "c8a8a33f9cefcfecb141012758e92c7e97af03fb1290a21b584dda78ccbcebf8"
+      },
+      {
+        "label": "noise-copy-cost-row-direct-generated-resource-fold-output-abi",
+        "spec": "noise-copy-cost-row-direct-generated-resource-fold-output-abi=p:/workspace/hand-costs/m1792-direct-generated-resource-fold-output-abi.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "97fe4a38470d3fe2b38701da535bc7c32216292d5132266b68acf202f12a2a5d"
+      },
+      {
+        "label": "noise-copy-cost-row-specialized-native-postloop-captured-guards",
+        "spec": "noise-copy-cost-row-specialized-native-postloop-captured-guards=p:/workspace/hand-costs/m1792-specialized-native-postloop-captured-guards.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "1f45fe4b2b492f32a72db8f46abd081332c02f9310c3ab94890674392a041492"
+      },
+      {
+        "label": "noise-copy-cost-row-specialized-captured-guard-copy-control",
+        "spec": "noise-copy-cost-row-specialized-captured-guard-copy-control=p:/workspace/hand-costs/m1792-specialized-captured-guard-copy-control.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0",
+        "sha256": "804233b4e42039bfae13d3057ff2fa659cd624dafdb47fe228297e14f5570742"
+      }
+    ],
+    "normalization_noise_copies": {
+      "prologue-trim": [
+        "g5",
+        "g4",
+        "cost-row-predecessor-map-split-index-four-peer-context-late-reducer",
+        "cost-row-predecessor-four-peer-context-late-reducer"
+      ],
+      "lds-ring": [
+        "g6",
+        "g5",
+        "cost-row-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread-late-native-scale-lr-maps",
+        "h5"
+      ],
+      "k-loop-unroll": [
+        "g10",
+        "g9",
+        "cost-row-unroll-native-setup-native-postloop-eligibility-no-duplicate-loads",
+        "cost-row-unroll-native-setup-postloop-eligibility-copy-control",
+        "cost-row-unroll-native-setup",
+        "cost-row-register-no-bridge-generated-vgpr-context"
+      ],
+      "specialized-prologue": [
+        "g11",
+        "g10",
+        "h11",
+        "cost-row-unroll-native-setup"
+      ],
+      "direct-epilogue-entry": [
+        "g12",
+        "g11",
+        "cost-row-direct-generated-resource-fold-output-abi",
+        "h11",
+        "cost-row-specialized-native-postloop-captured-guards",
+        "cost-row-specialized-captured-guard-copy-control"
+      ]
+    }
+  }
+]

@@ -1,0 +1,21 @@
+{
+  "squashed_sha": "221fbc66e522ba53f4457c7ccc894191c8998d6a",
+  "source_only_cut": "221fbc66e522ba53f4457c7ccc894191c8998d6a",
+  "verified_source_candidate": "221fbc66e522ba53f4457c7ccc894191c8998d6a",
+  "source_exact": true,
+  "base_tag": "mxopt-v12",
+  "base_sha": "59a0a0bbb14f0368988700040e7c64585794028b",
+  "integration_candidate": "59a0a0bbb14f0368988700040e7c64585794028b",
+  "raw_integration": "5907776882fec026f05c1fd57ad2c8f6007e554e",
+  "artifact_only_tail": false,
+  "accepted": 338,
+  "accepted_outputs_identical": true,
+  "own_outputs_identical": 78,
+  "all_off_identical": 16,
+  "n128_develop_source_outputs_identical": 60,
+  "n128_note": "All60 accepted v12 N128 outputs match recorded plain assembly; all278 preceding accepted outputs match; all78 own outputs match pre-integration bytes.",
+  "canonical_unroll_module": true,
+  "owning_prefixes": 43,
+  "prefix_checks_pass": true,
+  "python_static_analysis": "pyflakes and duplicate definitions clean"
+}

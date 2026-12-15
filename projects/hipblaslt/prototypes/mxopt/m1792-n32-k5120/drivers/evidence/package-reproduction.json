@@ -1,0 +1,16 @@
+[
+  {
+    "M": 1152,
+    "kernels": 40,
+    "byte_identical": true,
+    "driver_sha256": "f8a05c812f0cbc162c91889841f8e665baa8e7f18e56400fe8a43c15f7758a0f",
+    "source": "221fbc66e522ba53f4457c7ccc894191c8998d6a"
+  },
+  {
+    "M": 1792,
+    "kernels": 38,
+    "byte_identical": true,
+    "driver_sha256": "43e5ee4e5c3e3de68123843f8f3d900f2281f58e22b9999ada20060da53d5ca6",
+    "source": "221fbc66e522ba53f4457c7ccc894191c8998d6a"
+  }
+]

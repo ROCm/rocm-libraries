@@ -1,0 +1,249 @@
+[
+  {
+    "label": "prod",
+    "description": "hipBLASLt default (`hipb_mm`, fresh selected-kernel replay)",
+    "kernel_path": "kernels/32_5120_1792-prod.disasm",
+    "source_sha256": "a991e9c44f8b3211d682082daf2f04e763fad850f1907b5304763571d74d2d51",
+    "median_us": 15.854595502217613,
+    "per_order_us": [
+      15.854595502217613,
+      15.80331219567193,
+      15.873606734805637
+    ],
+    "launch_spec": "prod=plain:prod:0:0"
+  },
+  {
+    "label": "inits1792_tuned",
+    "description": "`tuned-kernels`: MT32x32x512, 1 wave, PGR2, NTA4, grid 56 (no K split)",
+    "kernel_path": "kernels/32_5120_1792-inits1792_tuned.s",
+    "source_sha256": "284f8abd25b2912d6e5db8c9e59895e2808f20e3507d764c57f0dc6af50886a6",
+    "median_us": 10.57996352513631,
+    "per_order_us": [
+      10.57996352513631,
+      10.579025745391846,
+      10.581323835584852
+    ],
+    "launch_spec": "inits1792_tuned=plain:/workspace/kernels/32_5120_1792-inits1792_tuned.s:56:1073807361:sk=1792/32/5120/32/32/512/1/56,block=64,info0=0"
+  },
+  {
+    "label": "inits1792_base",
+    "description": "Chain base, replaces the tuned kernel (`streamk-grid`): MT32x32x256, 1 wave, PGR2, NTA4, grid 224 (4-way split K), uniform summation order off",
+    "kernel_path": "kernels/32_5120_1792-inits1792_base.s",
+    "source_sha256": "0001f747ae1f851e8668e02402d204cb91562ae74bb7cc371172be2685895242",
+    "median_us": 10.899209446377224,
+    "per_order_us": [
+      10.85147327846951,
+      10.899209446377224,
+      11.067663298712837
+    ],
+    "launch_spec": "inits1792_base=plain:/workspace/kernels/32_5120_1792-inits1792_base.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0"
+  },
+  {
+    "label": "inits1792_reduce",
+    "description": "+ `last-arrival-splitk`: 4-way split-K reduction",
+    "kernel_path": "kernels/32_5120_1792-inits1792_reduce.s",
+    "source_sha256": "469d6868e8ffa22f86c2f01e129e042ae18bc928e22e538ebbcaada158580ab3",
+    "median_us": 9.003325568305122,
+    "per_order_us": [
+      9.000546932220459,
+      9.003325568305122,
+      9.004615942637127
+    ],
+    "launch_spec": "inits1792_reduce=plain:/workspace/kernels/32_5120_1792-inits1792_reduce.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0"
+  },
+  {
+    "label": "inits1792_early",
+    "description": "parallel-reload: publish partials before arrival and load all four peers together",
+    "kernel_path": "kernels/32_5120_1792-inits1792_early.s",
+    "source_sha256": "e544151b36f9b77133c35b57cb8053cb1c567099fc985af2cabf3865fbaccdd9",
+    "median_us": 8.112828731536865,
+    "per_order_us": [
+      8.096781571706135,
+      8.112828731536865,
+      8.11582777235243
+    ],
+    "launch_spec": "inits1792_early=plain:/workspace/kernels/32_5120_1792-inits1792_early.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0"
+  },
+  {
+    "label": "inits1792_xcd",
+    "description": "+ `xcd-grouping`",
+    "kernel_path": "kernels/32_5120_1792-inits1792_xcd.s",
+    "source_sha256": "e5da593e2c6865bb78aae644f7c357803e55ec49e3f5f6a1bdd66bb9742325f9",
+    "median_us": 7.978582117292616,
+    "per_order_us": [
+      7.988779412375555,
+      7.970106204350789,
+      7.978582117292616
+    ],
+    "launch_spec": "inits1792_xcd=plain:/workspace/kernels/32_5120_1792-inits1792_xcd.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0"
+  },
+  {
+    "label": "inits1792_fast",
+    "description": "+ `prologue-trim`",
+    "kernel_path": "kernels/32_5120_1792-inits1792_fast.s",
+    "source_sha256": "11a7248af29360bcfdc8c37827997b9b7c512c46a498fbdb8479d4a8c4832d7e",
+    "median_us": 7.495288319057889,
+    "per_order_us": [
+      7.504590352376302,
+      7.4949582417805996,
+      7.495288319057889
+    ],
+    "launch_spec": "inits1792_fast=plain:/workspace/kernels/32_5120_1792-inits1792_fast.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0"
+  },
+  {
+    "label": "inits1792_ring",
+    "description": "+ `lds-ring`: 3-stage LDS ring",
+    "kernel_path": "kernels/32_5120_1792-inits1792_ring.s",
+    "source_sha256": "b85586f045908dc4ba63af34a3e948cc85f9a079c8a678e29c2ddb6602485bce",
+    "median_us": 8.499117824766373,
+    "per_order_us": [
+      8.489157093895805,
+      8.499117824766373,
+      8.500143422020805
+    ],
+    "launch_spec": "inits1792_ring=plain:/workspace/kernels/32_5120_1792-inits1792_ring.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0"
+  },
+  {
+    "label": "inits1792_lean",
+    "description": "splitk-reducer-store: replace generic final-D store setup with direct stores in the fixed-split reducer; generated partial publication remains separate.",
+    "kernel_path": "kernels/32_5120_1792-inits1792_lean.s",
+    "source_sha256": "2d0d28ac3388c426dd92204e9a55d3c18805084571d70a32e33edd32689862d5",
+    "median_us": 7.979133261574638,
+    "per_order_us": [
+      7.966313362121582,
+      7.98493716451857,
+      7.979133261574638
+    ],
+    "launch_spec": "inits1792_lean=plain:/workspace/kernels/32_5120_1792-inits1792_lean.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0"
+  },
+  {
+    "label": "inits1792_p",
+    "description": "+ `AIHPBLAS-5998-preshuffle`: preshuffled weights (COL16_4R16)",
+    "kernel_path": "kernels/32_5120_1792-inits1792_p.s",
+    "source_sha256": "9efde19f2fb832dec7ef3aee5e17f3a56dfde3139b7f90c296f7ced5415b0e5a",
+    "median_us": 7.8997838497161865,
+    "per_order_us": [
+      7.893084949917263,
+      7.8997838497161865,
+      7.903158797158135
+    ],
+    "launch_spec": "inits1792_p=p:/workspace/kernels/32_5120_1792-inits1792_p.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0"
+  },
+  {
+    "label": "m1792_dtv4",
+    "description": "preshuffle-to-registers: weights fetched directly into four register buffers",
+    "kernel_path": "kernels/32_5120_1792-m1792_dtv4.s",
+    "source_sha256": "37402fe2c9860eff62e3211d0104794557e1582172c5aad915de6503e51a3a99",
+    "median_us": 7.766091028849284,
+    "per_order_us": [
+      7.76457601123386,
+      7.766091028849284,
+      7.7701577875349255
+    ],
+    "launch_spec": "m1792_dtv4=p:/workspace/kernels/32_5120_1792-m1792_dtv4.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0"
+  },
+  {
+    "label": "k_loop_unroll_full",
+    "description": "k-loop-unroll4 (full form): five split K tiles in straight-line bodies with exact waits; existing generic prologue and reduction epilogue retained",
+    "kernel_path": "kernels/32_5120_1792-k_loop_unroll_full.s",
+    "source_sha256": "7ada0cf95e8fcd477e961861135d7fa37bb687611ae2a1ab975ca19bebeacb07",
+    "median_us": 6.43154435687595,
+    "per_order_us": [
+      6.430802080366346,
+      6.43154435687595,
+      6.450053453445435
+    ],
+    "launch_spec": "k_loop_unroll_full=p:/workspace/kernels/32_5120_1792-k_loop_unroll_full.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0"
+  },
+  {
+    "label": "specialized_stock_reduce",
+    "description": "specialized-prologue: closed-form tile/split setup; five-tile straight-line body already present",
+    "kernel_path": "kernels/32_5120_1792-specialized_stock_reduce.s",
+    "source_sha256": "683835287f3c473616d425ba0dafcd23365481b8cd25166748ec8b57fbaea132",
+    "median_us": 5.602291160159641,
+    "per_order_us": [
+      5.595550404654609,
+      5.602291160159641,
+      5.624843306011623
+    ],
+    "launch_spec": "specialized_stock_reduce=p:/workspace/kernels/32_5120_1792-specialized_stock_reduce.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0"
+  },
+  {
+    "label": "m1792_sp",
+    "description": "direct-epilogue-entry: precompute reduction/store addresses in the prologue and remove repeated epilogue-domain guards; exact original specialized child",
+    "kernel_path": "kernels/32_5120_1792-m1792_sp.s",
+    "source_sha256": "ee7d78a7339b4edf6505ee15d87b8510e8fc5f73335bf9d1392af29ab3079a35",
+    "median_us": 5.555117130279541,
+    "per_order_us": [
+      5.548328955968222,
+      5.555117130279541,
+      5.557087792290581
+    ],
+    "launch_spec": "m1792_sp=p:/workspace/kernels/32_5120_1792-m1792_sp.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0"
+  },
+  {
+    "label": "m1792_kp",
+    "description": "+ `kernarg-preload-loads` (beyond FlyDSL)",
+    "kernel_path": "kernels/32_5120_1792-m1792_kp.s",
+    "source_sha256": "75abc3f2c3474e4b76b104961c294332b2b468880190b4b9322af7deaae69e12",
+    "median_us": 5.277070071962145,
+    "per_order_us": [
+      5.2822816371917725,
+      5.277070071962145,
+      5.270795159869724
+    ],
+    "launch_spec": "m1792_kp=p:/workspace/kernels/32_5120_1792-m1792_kp.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0"
+  },
+  {
+    "label": "partial_store_scope",
+    "description": "partial-store-scope: plain partial stores and device-scope arrival; same XCD grouping",
+    "kernel_path": "kernels/32_5120_1792-partial_store_scope.s",
+    "source_sha256": "d5111378b6c0ed48e8e5ff471a847e477ef6216896c722cc8f69d58a11a7be38",
+    "median_us": 5.0474683443705235,
+    "per_order_us": [
+      5.03914819823371,
+      5.0474683443705235,
+      5.068703227572971
+    ],
+    "launch_spec": "partial_store_scope=p:/workspace/kernels/32_5120_1792-partial_store_scope.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0"
+  },
+  {
+    "label": "staged_packed_sum",
+    "description": "staged-packed-sum: packed adds as successive peer partials land",
+    "kernel_path": "kernels/32_5120_1792-staged_packed_sum.s",
+    "source_sha256": "ad3243c4309e95fd4f974c983210eacf636b859d63cdc66280c85c0bbbb921e6",
+    "median_us": 4.946889877319336,
+    "per_order_us": [
+      4.911499420801798,
+      4.946889877319336,
+      4.98419099383884
+    ],
+    "launch_spec": "staged_packed_sum=p:/workspace/kernels/32_5120_1792-staged_packed_sum.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0"
+  },
+  {
+    "label": "scale_panels",
+    "description": "scale-preload: whole-split scale panels in LDS; original LDS pitch retained",
+    "kernel_path": "kernels/32_5120_1792-scale_panels.s",
+    "source_sha256": "16c8c59ce4ddd19787bdccb413496b00f368eedc71b638b01b7c4aa0c9c36633",
+    "median_us": 4.921062787373861,
+    "per_order_us": [
+      4.921062787373861,
+      4.906636079152425,
+      4.984502659903631
+    ],
+    "launch_spec": "scale_panels=p:/workspace/kernels/32_5120_1792-scale_panels.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0"
+  },
+  {
+    "label": "nt1792_p-alt",
+    "description": "output-store-hint: non-temporal partial stores on the original unpadded grid and LDS pitch",
+    "kernel_path": "kernels/32_5120_1792-nt1792_p-alt.s",
+    "source_sha256": "f9019cf42b93f94f8c33621b0754bff295c5bf5b8d01adf8ddd128915fba9663",
+    "median_us": 4.9779106511010065,
+    "per_order_us": [
+      4.903430408901638,
+      4.9779106511010065,
+      4.985257784525554
+    ],
+    "launch_spec": "nt1792_p-alt=p:/workspace/kernels/32_5120_1792-nt1792_p-alt.s:224:1073807361:sk=1792/32/5120/32/32/256/0/224,block=64,info0=0"
+  }
+]

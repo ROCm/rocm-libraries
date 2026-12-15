@@ -1,0 +1,860 @@
+{
+  "prod": {
+    "full": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-prod-full.json",
+      "rc": 0
+    },
+    "tail": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-prod-tail.json",
+      "rc": 0
+    },
+    "head": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-prod-head.json",
+      "rc": 0
+    },
+    "negative": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-prod-negative.json",
+      "rc": 0
+    }
+  },
+  "base_p1": {
+    "full": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-base_p1-full.json",
+      "rc": 0
+    },
+    "tail": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-base_p1-tail.json",
+      "rc": 0
+    },
+    "head": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-base_p1-head.json",
+      "rc": 0
+    },
+    "negative": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-base_p1-negative.json",
+      "rc": 0
+    }
+  },
+  "last-arrival-splitk_p1": {
+    "full": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-last-arrival-splitk_p1-full.json",
+      "rc": 0
+    },
+    "tail": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-last-arrival-splitk_p1-tail.json",
+      "rc": 0
+    },
+    "head": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-last-arrival-splitk_p1-head.json",
+      "rc": 0
+    },
+    "negative": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-last-arrival-splitk_p1-negative.json",
+      "rc": 0
+    }
+  },
+  "parallel-reload_p1": {
+    "full": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-parallel-reload_p1-full.json",
+      "rc": 0
+    },
+    "tail": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-parallel-reload_p1-tail.json",
+      "rc": 0
+    },
+    "head": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-parallel-reload_p1-head.json",
+      "rc": 0
+    },
+    "negative": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-parallel-reload_p1-negative.json",
+      "rc": 0
+    }
+  },
+  "prologue-trim_p1": {
+    "full": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-prologue-trim_p1-full.json",
+      "rc": 0
+    },
+    "tail": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-prologue-trim_p1-tail.json",
+      "rc": 0
+    },
+    "head": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-prologue-trim_p1-head.json",
+      "rc": 0
+    },
+    "negative": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-prologue-trim_p1-negative.json",
+      "rc": 0
+    }
+  },
+  "lds-ring_p1": {
+    "full": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-lds-ring_p1-full.json",
+      "rc": 0
+    },
+    "tail": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-lds-ring_p1-tail.json",
+      "rc": 0
+    },
+    "head": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-lds-ring_p1-head.json",
+      "rc": 0
+    },
+    "negative": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-lds-ring_p1-negative.json",
+      "rc": 0
+    }
+  },
+  "splitk-reducer-store_p1": {
+    "full": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-splitk-reducer-store_p1-full.json",
+      "rc": 0
+    },
+    "tail": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-splitk-reducer-store_p1-tail.json",
+      "rc": 0
+    },
+    "head": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-splitk-reducer-store_p1-head.json",
+      "rc": 0
+    },
+    "negative": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-splitk-reducer-store_p1-negative.json",
+      "rc": 0
+    }
+  },
+  "AIHPBLAS-5998-preshuffle_p1": {
+    "full": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-AIHPBLAS-5998-preshuffle_p1-full.json",
+      "rc": 0
+    },
+    "tail": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-AIHPBLAS-5998-preshuffle_p1-tail.json",
+      "rc": 0
+    },
+    "head": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-AIHPBLAS-5998-preshuffle_p1-head.json",
+      "rc": 0
+    },
+    "negative": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-AIHPBLAS-5998-preshuffle_p1-negative.json",
+      "rc": 0
+    }
+  },
+  "preshuffle-to-registers_p1": {
+    "full": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-preshuffle-to-registers_p1-full.json",
+      "rc": 0
+    },
+    "tail": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-preshuffle-to-registers_p1-tail.json",
+      "rc": 0
+    },
+    "head": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-preshuffle-to-registers_p1-head.json",
+      "rc": 0
+    },
+    "negative": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-preshuffle-to-registers_p1-negative.json",
+      "rc": 0
+    }
+  },
+  "k-loop-unroll_p1": {
+    "full": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-k-loop-unroll_p1-full.json",
+      "rc": 0
+    },
+    "tail": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-k-loop-unroll_p1-tail.json",
+      "rc": 0
+    },
+    "head": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-k-loop-unroll_p1-head.json",
+      "rc": 0
+    },
+    "negative": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-k-loop-unroll_p1-negative.json",
+      "rc": 0
+    }
+  },
+  "specialized-prologue_p1": {
+    "full": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-specialized-prologue_p1-full.json",
+      "rc": 0
+    },
+    "tail": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-specialized-prologue_p1-tail.json",
+      "rc": 0
+    },
+    "head": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-specialized-prologue_p1-head.json",
+      "rc": 0
+    },
+    "negative": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-specialized-prologue_p1-negative.json",
+      "rc": 0
+    }
+  },
+  "direct-epilogue-entry_p1": {
+    "full": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-direct-epilogue-entry_p1-full.json",
+      "rc": 0
+    },
+    "tail": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-direct-epilogue-entry_p1-tail.json",
+      "rc": 0
+    },
+    "head": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-direct-epilogue-entry_p1-head.json",
+      "rc": 0
+    },
+    "negative": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-direct-epilogue-entry_p1-negative.json",
+      "rc": 0
+    }
+  },
+  "kernarg-preload-loads_p1": {
+    "full": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-kernarg-preload-loads_p1-full.json",
+      "rc": 0
+    },
+    "tail": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-kernarg-preload-loads_p1-tail.json",
+      "rc": 0
+    },
+    "head": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-kernarg-preload-loads_p1-head.json",
+      "rc": 0
+    },
+    "negative": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-kernarg-preload-loads_p1-negative.json",
+      "rc": 0
+    }
+  },
+  "splitk-xcd-colocation_p1": {
+    "full": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-splitk-xcd-colocation_p1-full.json",
+      "rc": 0
+    },
+    "tail": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-splitk-xcd-colocation_p1-tail.json",
+      "rc": 0
+    },
+    "head": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-splitk-xcd-colocation_p1-head.json",
+      "rc": 0
+    },
+    "negative": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-splitk-xcd-colocation_p1-negative.json",
+      "rc": 0
+    }
+  },
+  "partial-store-scope_p1": {
+    "full": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-partial-store-scope_p1-full.json",
+      "rc": 0
+    },
+    "tail": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-partial-store-scope_p1-tail.json",
+      "rc": 0
+    },
+    "head": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-partial-store-scope_p1-head.json",
+      "rc": 0
+    },
+    "negative": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-partial-store-scope_p1-negative.json",
+      "rc": 0
+    }
+  },
+  "staged-packed-sum_p1": {
+    "full": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-staged-packed-sum_p1-full.json",
+      "rc": 0
+    },
+    "tail": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-staged-packed-sum_p1-tail.json",
+      "rc": 0
+    },
+    "head": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-staged-packed-sum_p1-head.json",
+      "rc": 0
+    },
+    "negative": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-staged-packed-sum_p1-negative.json",
+      "rc": 0
+    }
+  },
+  "scale-preload_p1": {
+    "full": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-scale-preload_p1-full.json",
+      "rc": 0
+    },
+    "tail": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-scale-preload_p1-tail.json",
+      "rc": 0
+    },
+    "head": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-scale-preload_p1-head.json",
+      "rc": 0
+    },
+    "negative": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-scale-preload_p1-negative.json",
+      "rc": 0
+    }
+  },
+  "final-store-hint_p1": {
+    "full": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-final-store-hint_p1-full.json",
+      "rc": 0
+    },
+    "tail": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-final-store-hint_p1-tail.json",
+      "rc": 0
+    },
+    "head": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-final-store-hint_p1-head.json",
+      "rc": 0
+    },
+    "negative": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-final-store-hint_p1-negative.json",
+      "rc": 0
+    }
+  },
+  "wide-output-store_p1": {
+    "full": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-wide-output-store_p1-full.json",
+      "rc": 0
+    },
+    "tail": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-wide-output-store_p1-tail.json",
+      "rc": 0
+    },
+    "head": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-wide-output-store_p1-head.json",
+      "rc": 0
+    },
+    "negative": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-wide-output-store_p1-negative.json",
+      "rc": 0
+    }
+  },
+  "base_p0": {
+    "full": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-base_p0-full.json",
+      "rc": 0
+    },
+    "tail": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-base_p0-tail.json",
+      "rc": 0
+    },
+    "head": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-base_p0-head.json",
+      "rc": 0
+    },
+    "negative": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-base_p0-negative.json",
+      "rc": 0
+    }
+  },
+  "last-arrival-splitk_p0": {
+    "full": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-last-arrival-splitk_p0-full.json",
+      "rc": 0
+    },
+    "tail": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-last-arrival-splitk_p0-tail.json",
+      "rc": 0
+    },
+    "head": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-last-arrival-splitk_p0-head.json",
+      "rc": 0
+    },
+    "negative": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-last-arrival-splitk_p0-negative.json",
+      "rc": 0
+    }
+  },
+  "parallel-reload_p0": {
+    "full": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-parallel-reload_p0-full.json",
+      "rc": 0
+    },
+    "tail": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-parallel-reload_p0-tail.json",
+      "rc": 0
+    },
+    "head": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-parallel-reload_p0-head.json",
+      "rc": 0
+    },
+    "negative": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-parallel-reload_p0-negative.json",
+      "rc": 0
+    }
+  },
+  "prologue-trim_p0": {
+    "full": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-prologue-trim_p0-full.json",
+      "rc": 0
+    },
+    "tail": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-prologue-trim_p0-tail.json",
+      "rc": 0
+    },
+    "head": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-prologue-trim_p0-head.json",
+      "rc": 0
+    },
+    "negative": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-prologue-trim_p0-negative.json",
+      "rc": 0
+    }
+  },
+  "lds-ring_p0": {
+    "full": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-lds-ring_p0-full.json",
+      "rc": 0
+    },
+    "tail": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-lds-ring_p0-tail.json",
+      "rc": 0
+    },
+    "head": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-lds-ring_p0-head.json",
+      "rc": 0
+    },
+    "negative": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-lds-ring_p0-negative.json",
+      "rc": 0
+    }
+  },
+  "splitk-reducer-store_p0": {
+    "full": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-splitk-reducer-store_p0-full.json",
+      "rc": 0
+    },
+    "tail": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-splitk-reducer-store_p0-tail.json",
+      "rc": 0
+    },
+    "head": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-splitk-reducer-store_p0-head.json",
+      "rc": 0
+    },
+    "negative": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-splitk-reducer-store_p0-negative.json",
+      "rc": 0
+    }
+  },
+  "AIHPBLAS-5998-preshuffle_p0": {
+    "full": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-AIHPBLAS-5998-preshuffle_p0-full.json",
+      "rc": 0
+    },
+    "tail": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-AIHPBLAS-5998-preshuffle_p0-tail.json",
+      "rc": 0
+    },
+    "head": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-AIHPBLAS-5998-preshuffle_p0-head.json",
+      "rc": 0
+    },
+    "negative": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-AIHPBLAS-5998-preshuffle_p0-negative.json",
+      "rc": 0
+    }
+  },
+  "preshuffle-to-registers_p0": {
+    "full": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-preshuffle-to-registers_p0-full.json",
+      "rc": 0
+    },
+    "tail": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-preshuffle-to-registers_p0-tail.json",
+      "rc": 0
+    },
+    "head": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-preshuffle-to-registers_p0-head.json",
+      "rc": 0
+    },
+    "negative": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-preshuffle-to-registers_p0-negative.json",
+      "rc": 0
+    }
+  },
+  "k-loop-unroll_p0": {
+    "full": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-k-loop-unroll_p0-full.json",
+      "rc": 0
+    },
+    "tail": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-k-loop-unroll_p0-tail.json",
+      "rc": 0
+    },
+    "head": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-k-loop-unroll_p0-head.json",
+      "rc": 0
+    },
+    "negative": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-k-loop-unroll_p0-negative.json",
+      "rc": 0
+    }
+  },
+  "specialized-prologue_p0": {
+    "full": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-specialized-prologue_p0-full.json",
+      "rc": 0
+    },
+    "tail": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-specialized-prologue_p0-tail.json",
+      "rc": 0
+    },
+    "head": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-specialized-prologue_p0-head.json",
+      "rc": 0
+    },
+    "negative": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-specialized-prologue_p0-negative.json",
+      "rc": 0
+    }
+  },
+  "direct-epilogue-entry_p0": {
+    "full": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-direct-epilogue-entry_p0-full.json",
+      "rc": 0
+    },
+    "tail": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-direct-epilogue-entry_p0-tail.json",
+      "rc": 0
+    },
+    "head": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-direct-epilogue-entry_p0-head.json",
+      "rc": 0
+    },
+    "negative": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-direct-epilogue-entry_p0-negative.json",
+      "rc": 0
+    }
+  },
+  "kernarg-preload-loads_p0": {
+    "full": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-kernarg-preload-loads_p0-full.json",
+      "rc": 0
+    },
+    "tail": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-kernarg-preload-loads_p0-tail.json",
+      "rc": 0
+    },
+    "head": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-kernarg-preload-loads_p0-head.json",
+      "rc": 0
+    },
+    "negative": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-kernarg-preload-loads_p0-negative.json",
+      "rc": 0
+    }
+  },
+  "splitk-xcd-colocation_p0": {
+    "full": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-splitk-xcd-colocation_p0-full.json",
+      "rc": 0
+    },
+    "tail": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-splitk-xcd-colocation_p0-tail.json",
+      "rc": 0
+    },
+    "head": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-splitk-xcd-colocation_p0-head.json",
+      "rc": 0
+    },
+    "negative": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-splitk-xcd-colocation_p0-negative.json",
+      "rc": 0
+    }
+  },
+  "partial-store-scope_p0": {
+    "full": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-partial-store-scope_p0-full.json",
+      "rc": 0
+    },
+    "tail": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-partial-store-scope_p0-tail.json",
+      "rc": 0
+    },
+    "head": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-partial-store-scope_p0-head.json",
+      "rc": 0
+    },
+    "negative": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-partial-store-scope_p0-negative.json",
+      "rc": 0
+    }
+  },
+  "staged-packed-sum_p0": {
+    "full": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-staged-packed-sum_p0-full.json",
+      "rc": 0
+    },
+    "tail": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-staged-packed-sum_p0-tail.json",
+      "rc": 0
+    },
+    "head": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-staged-packed-sum_p0-head.json",
+      "rc": 0
+    },
+    "negative": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-staged-packed-sum_p0-negative.json",
+      "rc": 0
+    }
+  },
+  "scale-preload_p0": {
+    "full": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-scale-preload_p0-full.json",
+      "rc": 0
+    },
+    "tail": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-scale-preload_p0-tail.json",
+      "rc": 0
+    },
+    "head": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-scale-preload_p0-head.json",
+      "rc": 0
+    },
+    "negative": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-scale-preload_p0-negative.json",
+      "rc": 0
+    }
+  },
+  "final-store-hint_p0": {
+    "full": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-final-store-hint_p0-full.json",
+      "rc": 0
+    },
+    "tail": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-final-store-hint_p0-tail.json",
+      "rc": 0
+    },
+    "head": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-final-store-hint_p0-head.json",
+      "rc": 0
+    },
+    "negative": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-final-store-hint_p0-negative.json",
+      "rc": 0
+    }
+  },
+  "wide-output-store_p0": {
+    "full": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-wide-output-store_p0-full.json",
+      "rc": 0
+    },
+    "tail": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-wide-output-store_p0-tail.json",
+      "rc": 0
+    },
+    "head": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-wide-output-store_p0-head.json",
+      "rc": 0
+    },
+    "negative": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-wide-output-store_p0-negative.json",
+      "rc": 0
+    }
+  },
+  "old_tuned_v17_p1": {
+    "full": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-old_tuned_v17_p1-full.json",
+      "rc": 0
+    },
+    "tail": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-old_tuned_v17_p1-tail.json",
+      "rc": 0
+    },
+    "head": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-old_tuned_v17_p1-head.json",
+      "rc": 0
+    },
+    "negative": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-old_tuned_v17_p1-negative.json",
+      "rc": 0
+    }
+  },
+  "old_tuned_v17_p0": {
+    "full": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-old_tuned_v17_p0-full.json",
+      "rc": 0
+    },
+    "tail": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-old_tuned_v17_p0-tail.json",
+      "rc": 0
+    },
+    "head": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-old_tuned_v17_p0-head.json",
+      "rc": 0
+    },
+    "negative": {
+      "pass_": true,
+      "file": "results/validation/m1792-n32-k5120-old_tuned_v17_p0-negative.json",
+      "rc": 0
+    }
+  }
+}

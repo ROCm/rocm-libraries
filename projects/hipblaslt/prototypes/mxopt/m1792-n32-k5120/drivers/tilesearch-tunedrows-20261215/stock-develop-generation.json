@@ -1,0 +1,76 @@
+[
+  {
+    "id": "m1792-n32-k5120p0",
+    "shape": "1792_32_5120",
+    "M": 1792,
+    "N": 32,
+    "K": 5120,
+    "valid": true,
+    "reason": null,
+    "resolved": {
+      "MacroTile0": 16,
+      "MacroTile1": 16,
+      "MIWaveTile": [
+        1,
+        1
+      ],
+      "MIWaveGroup": [
+        1,
+        1
+      ],
+      "NumThreads": 64,
+      "DepthU": 1024,
+      "LocalSplitU": 1,
+      "PrefetchGlobalRead": 2,
+      "PrefetchLocalRead": 1,
+      "TileProcessingStrategy": "StreamK",
+      "GlobalSplitU": 0,
+      "UniformSummationOrder": false,
+      "WorkGroupMapping": 1,
+      "WorkGroupMappingXCC": 1,
+      "PostLoopStoreInNll": 0,
+      "ActivationFuncCall": false
+    },
+    "writer_error": 0,
+    "source": "kernels/a71935ddadebc2d22470778f03c39c936d9d143c10150e483102497a157e680e.s",
+    "source_sha256": "a71935ddadebc2d22470778f03c39c936d9d143c10150e483102497a157e680e",
+    "diagnostic": ""
+  },
+  {
+    "id": "m1792-n32-k5120p1",
+    "shape": "1792_32_5120",
+    "M": 1792,
+    "N": 32,
+    "K": 5120,
+    "valid": true,
+    "reason": null,
+    "resolved": {
+      "MacroTile0": 16,
+      "MacroTile1": 16,
+      "MIWaveTile": [
+        1,
+        1
+      ],
+      "MIWaveGroup": [
+        1,
+        1
+      ],
+      "NumThreads": 64,
+      "DepthU": 1024,
+      "LocalSplitU": 1,
+      "PrefetchGlobalRead": 2,
+      "PrefetchLocalRead": 1,
+      "TileProcessingStrategy": "StreamK",
+      "GlobalSplitU": 0,
+      "UniformSummationOrder": false,
+      "WorkGroupMapping": 1,
+      "WorkGroupMappingXCC": 1,
+      "PostLoopStoreInNll": 1,
+      "ActivationFuncCall": false
+    },
+    "writer_error": 0,
+    "source": "kernels/7f121ce8ab878410bb36234c6b00ab36ec5ef445ca3c34d3a4478ad6c70b4ece.s",
+    "source_sha256": "7f121ce8ab878410bb36234c6b00ab36ec5ef445ca3c34d3a4478ad6c70b4ece",
+    "diagnostic": ""
+  }
+]

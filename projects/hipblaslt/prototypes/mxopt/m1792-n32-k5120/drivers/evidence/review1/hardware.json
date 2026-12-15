@@ -1,0 +1,162 @@
+{
+    "gpu_data": [
+        {
+            "gpu": 6,
+            "asic": {
+                "market_name": "AMD Instinct MI355X",
+                "vendor_id": "0x1002",
+                "vendor_name": "Advanced Micro Devices Inc. [AMD/ATI]",
+                "subvendor_id": "0x1002",
+                "device_id": "0x75a3",
+                "subsystem_id": "0x75a3",
+                "rev_id": "0x00",
+                "asic_serial": "0x9A4DD8981E0E03CC",
+                "oam_id": 1,
+                "num_compute_units": 256,
+                "target_graphics_version": "gfx950"
+            },
+            "ifwi": {
+                "name": "AMD MI355X",
+                "build_date": "2026/01/22 17:08",
+                "part_number": "113-M355-01-1K1-030A",
+                "version": "00175784"
+            },
+            "limit": {
+                "ppt0": {
+                    "max_power_limit": {
+                        "value": 1400,
+                        "unit": "W"
+                    },
+                    "min_power_limit": {
+                        "value": 0,
+                        "unit": "W"
+                    },
+                    "socket_power_limit": {
+                        "value": 1400,
+                        "unit": "W"
+                    }
+                },
+                "ppt1": {
+                    "max_power_limit": "N/A",
+                    "min_power_limit": "N/A",
+                    "socket_power_limit": "N/A"
+                },
+                "slowdown_edge_temperature": "N/A",
+                "slowdown_hotspot_temperature": {
+                    "value": 100,
+                    "unit": "C"
+                },
+                "slowdown_vram_temperature": {
+                    "value": 115,
+                    "unit": "C"
+                },
+                "shutdown_edge_temperature": "N/A",
+                "shutdown_hotspot_temperature": {
+                    "value": 112,
+                    "unit": "C"
+                },
+                "shutdown_vram_temperature": {
+                    "value": 125,
+                    "unit": "C"
+                },
+                "ptl_state": "N/A",
+                "ptl_format": "N/A"
+            },
+            "driver": {
+                "name": "amdgpu",
+                "version": "6.16.13"
+            },
+            "board": {
+                "model_number": "102-G36218-0B",
+                "product_serial": "692516010676",
+                "fru_id": "113-AMDG362180B05-100-300000212",
+                "product_name": "AMD Instinct MI355 OAM",
+                "manufacturer_name": "AMD"
+            },
+            "partition": {
+                "accelerator_partition": "SPX",
+                "memory_partition": "NPS1",
+                "partition_id": 0
+            }
+        },
+        {
+            "gpu": 7,
+            "asic": {
+                "market_name": "AMD Instinct MI355X",
+                "vendor_id": "0x1002",
+                "vendor_name": "Advanced Micro Devices Inc. [AMD/ATI]",
+                "subvendor_id": "0x1002",
+                "device_id": "0x75a3",
+                "subsystem_id": "0x75a3",
+                "rev_id": "0x00",
+                "asic_serial": "0x3E9896C96BA47EF4",
+                "oam_id": 0,
+                "num_compute_units": 256,
+                "target_graphics_version": "gfx950"
+            },
+            "ifwi": {
+                "name": "AMD MI355X",
+                "build_date": "2026/01/22 17:08",
+                "part_number": "113-M355-01-1K1-030A",
+                "version": "00175784"
+            },
+            "limit": {
+                "ppt0": {
+                    "max_power_limit": {
+                        "value": 1400,
+                        "unit": "W"
+                    },
+                    "min_power_limit": {
+                        "value": 0,
+                        "unit": "W"
+                    },
+                    "socket_power_limit": {
+                        "value": 1400,
+                        "unit": "W"
+                    }
+                },
+                "ppt1": {
+                    "max_power_limit": "N/A",
+                    "min_power_limit": "N/A",
+                    "socket_power_limit": "N/A"
+                },
+                "slowdown_edge_temperature": "N/A",
+                "slowdown_hotspot_temperature": {
+                    "value": 100,
+                    "unit": "C"
+                },
+                "slowdown_vram_temperature": {
+                    "value": 115,
+                    "unit": "C"
+                },
+                "shutdown_edge_temperature": "N/A",
+                "shutdown_hotspot_temperature": {
+                    "value": 112,
+                    "unit": "C"
+                },
+                "shutdown_vram_temperature": {
+                    "value": 125,
+                    "unit": "C"
+                },
+                "ptl_state": "N/A",
+                "ptl_format": "N/A"
+            },
+            "driver": {
+                "name": "amdgpu",
+                "version": "6.16.13"
+            },
+            "board": {
+                "model_number": "102-G36218-0B",
+                "product_serial": "692516010821",
+                "fru_id": "113-AMDG362180B05-100-300000212",
+                "product_name": "AMD Instinct MI355 OAM",
+                "manufacturer_name": "AMD"
+            },
+            "partition": {
+                "accelerator_partition": "SPX",
+                "memory_partition": "NPS1",
+                "partition_id": 0
+            }
+        }
+    ]
+}

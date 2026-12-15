@@ -1,0 +1,7 @@
+hip_4.2 {
+  global:
+    hipModuleLoad; hipModuleLoadData; hipModuleLoadDataEx; hipModuleGetFunction;
+    hipModuleLaunchKernel; hipExtModuleLaunchKernel;
+    hipMemsetAsync; hipMemcpyAsync; hipMemcpyWithStream; hipLaunchKernel; asmlab_arm; hipMemsetD32Async; hipMemset;
+  local: *;
+};

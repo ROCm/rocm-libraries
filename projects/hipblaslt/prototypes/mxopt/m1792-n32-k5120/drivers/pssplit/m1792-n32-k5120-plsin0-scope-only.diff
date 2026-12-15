@@ -1,0 +1,40 @@
+--- padded-map
+
++++ partial-store-scope
+
+@@ -4028,10 +4028,10 @@
+
+ v_and_b32 v100, 63, v[vgprSerial]
+ v_lshlrev_b32 v100, 4, v100
+ s_nop 1
+-buffer_store_dwordx4 v[20:23], v100, s[76:79], 0 offen offset:0 sc0 sc1
+-buffer_store_dwordx4 v[24:27], v100, s[76:79], 0 offen offset:1024 sc0 sc1
+-buffer_store_dwordx4 v[28:31], v100, s[76:79], 0 offen offset:2048 sc0 sc1
+-buffer_store_dwordx4 v[32:35], v100, s[76:79], 0 offen offset:3072 sc0 sc1
++buffer_store_dwordx4 v[20:23], v100, s[76:79], 0 offen offset:0
++buffer_store_dwordx4 v[24:27], v100, s[76:79], 0 offen offset:1024
++buffer_store_dwordx4 v[28:31], v100, s[76:79], 0 offen offset:2048
++buffer_store_dwordx4 v[32:35], v100, s[76:79], 0 offen offset:3072
+ s_waitcnt vmcnt(0)
+ s_lshl_b32 s73, s63, 2
+ s_mov_b64 s[92:93], s[sgprAddressFlags:sgprAddressFlags+1]
+@@ -4039,7 +4039,7 @@
+
+ s_mov_b32 s95, Srd127_96
+ v_mov_b32 v102, 1
+ s_mov_b64 exec, 1
+-buffer_atomic_add v102, off, s[92:95], s73 offset:0 sc0 sc1
++buffer_atomic_add v102, off, s[92:95], s73 offset:0 sc0
+ s_waitcnt vmcnt(0)
+ s_mov_b64 exec, -1
+ v_readfirstlane_b32 s9, v102
+@@ -4125,7 +4125,7 @@
+
+ s_cselect_b32 s9, 1, 0
+ s_mov_b32 exec_hi, 0
+ s_mov_b32 exec_lo, s9
+-buffer_store_dword v102, off, s[92:95], s73 offset:0 sc0 sc1
++buffer_store_dword v102, off, s[92:95], s73 offset:0
+ s_mov_b64 exec, -1
+ v_readfirstlane_b32 s74, v225
+ s_cmp_eq_u32 s74, 1

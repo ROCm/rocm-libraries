@@ -1,0 +1,58 @@
+[
+  {
+    "case": "m1792-n32-k5120",
+    "label": "new_tuned",
+    "kind": "accepted",
+    "mode": 1,
+    "sha256": "7f121ce8ab878410bb36234c6b00ab36ec5ef445ca3c34d3a4478ad6c70b4ece",
+    "kernel": "generation/new-tuned-accepted/m1152-n32-k5120-mt16x16--new_tuned--plsin1.s",
+    "config_sha256": "b1ffad9fb06b81bda8b913f4ce0dbbcab742f3b475e0e0f36c1a53965e12eff5",
+    "generation_diagnostics": "",
+    "resolved": {
+      "PostLoopStoreInNll": 1,
+      "_PostLoopStoreInNll": null,
+      "MIArchVgpr": false,
+      "MacroTile0": 16,
+      "MacroTile1": 16,
+      "DepthU": 1024,
+      "NumThreads": 64,
+      "MXScaleVgprInterleave": null,
+      "WorkGroupMappingXCC": 1,
+      "TileProcessingStrategy": "StreamK",
+      "UniformSummationOrder": false
+    },
+    "status": "generates",
+    "symbol": null,
+    "assemble_ok": true,
+    "original_kernel": "/sweep/kernels/7f121ce8ab878410bb36234c6b00ab36ec5ef445ca3c34d3a4478ad6c70b4ece.s",
+    "original_sha256": "7f121ce8ab878410bb36234c6b00ab36ec5ef445ca3c34d3a4478ad6c70b4ece"
+  },
+  {
+    "case": "m1792-n32-k5120",
+    "label": "new_tuned",
+    "kind": "accepted",
+    "mode": 0,
+    "sha256": "a71935ddadebc2d22470778f03c39c936d9d143c10150e483102497a157e680e",
+    "kernel": "generation/new-tuned-accepted/m1152-n32-k5120-mt16x16--new_tuned--plsin0.s",
+    "config_sha256": "4498aa6960220adb9dc01e76002859e102f18168eabd371e89a12cc33ab074a0",
+    "generation_diagnostics": "",
+    "resolved": {
+      "PostLoopStoreInNll": 0,
+      "_PostLoopStoreInNll": null,
+      "MIArchVgpr": false,
+      "MacroTile0": 16,
+      "MacroTile1": 16,
+      "DepthU": 1024,
+      "NumThreads": 64,
+      "MXScaleVgprInterleave": null,
+      "WorkGroupMappingXCC": 1,
+      "TileProcessingStrategy": "StreamK",
+      "UniformSummationOrder": false
+    },
+    "status": "generates",
+    "symbol": null,
+    "assemble_ok": true,
+    "original_kernel": "/sweep/kernels/a71935ddadebc2d22470778f03c39c936d9d143c10150e483102497a157e680e.s",
+    "original_sha256": "a71935ddadebc2d22470778f03c39c936d9d143c10150e483102497a157e680e"
+  }
+]

@@ -1,0 +1,34 @@
+[
+  {
+    "M": 1152,
+    "full": true,
+    "specialized": "hand-costs/m1152-specialized-native-postloop-eligibility-no-duplicate-loads.s",
+    "unroll": "hand-costs/m1152-unroll-native-setup-native-postloop-eligibility-no-duplicate-loads.s",
+    "identical_injected_block": true,
+    "injected_block_sha256": "ce06b68514834f28fb86bb6ea9d952c9f9b293ab7a4be525c3cea2550dc930a2"
+  },
+  {
+    "M": 1152,
+    "full": false,
+    "specialized": "hand-costs/m1152-specialized-postloop-eligibility-copy-control.s",
+    "unroll": "hand-costs/m1152-unroll-native-setup-postloop-eligibility-copy-control.s",
+    "identical_injected_block": true,
+    "injected_block_sha256": "27373aaefbb8fac9b2ec6a3f20f7c873dd84009075b54d9bc3b2d8647b48ec7c"
+  },
+  {
+    "M": 1792,
+    "full": true,
+    "specialized": "hand-costs/m1792-specialized-native-postloop-eligibility-no-duplicate-loads.s",
+    "unroll": "hand-costs/m1792-unroll-native-setup-native-postloop-eligibility-no-duplicate-loads.s",
+    "identical_injected_block": true,
+    "injected_block_sha256": "d9a7ca2867a345e6572a4e9047c7c7c94fa37d92d4529c12a5df1430bec7f179"
+  },
+  {
+    "M": 1792,
+    "full": false,
+    "specialized": "hand-costs/m1792-specialized-postloop-eligibility-copy-control.s",
+    "unroll": "hand-costs/m1792-unroll-native-setup-postloop-eligibility-copy-control.s",
+    "identical_injected_block": true,
+    "injected_block_sha256": "27373aaefbb8fac9b2ec6a3f20f7c873dd84009075b54d9bc3b2d8647b48ec7c"
+  }
+]
