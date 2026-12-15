@@ -81,7 +81,7 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 from dataclasses import dataclass
-from typing import Tuple
+from typing import Optional, Tuple
 
 from rocke.core.ir import BF16, F32, I8, I32, IRBuilder, KernelDef, PtrType
 from rocke.helpers.atoms import MfmaAtom
