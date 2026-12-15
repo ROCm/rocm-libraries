@@ -75,6 +75,8 @@ def test_select_skips_enums_it_rejects_even_unreadable_ones():
             'enum __attribute__((visibility("default"))) XAttr { X_ONE, X_TWO };',
             "XAttr",
         ),
+        ("typedef enum { D_ONE, D_TWO } __attribute__((deprecated)) Dep_t;", "Dep_t"),
+        ("typedef enum { M_ONE, M_TWO } Multi_t, *MultiPtr_t;", "Multi_t"),
     ],
 )
 def test_every_enum_form_is_read(decl, name):

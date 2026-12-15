@@ -254,6 +254,14 @@ void init_enums(nb::module_& m)
         ENUM_VALUE(e, HIPBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_BIT_COUNT_POINTER);
     }
     {
+        // The values of EmulationDescAttr.STRATEGY.
+        Enum<hipblasEmulationStrategy_t> e(
+            m, "EmulationStrategy", "hipblasEmulationStrategy_t", {"HIPBLAS_EMULATION_STRATEGY_"});
+        ENUM_VALUE(e, HIPBLAS_EMULATION_STRATEGY_DEFAULT);
+        ENUM_VALUE(e, HIPBLAS_EMULATION_STRATEGY_PERFORMANT);
+        ENUM_VALUE(e, HIPBLAS_EMULATION_STRATEGY_EAGER);
+    }
+    {
         Enum<hipblasLtPointerMode_t> e(
             m, "PointerMode", "hipblasLtPointerMode_t", {"HIPBLASLT_POINTER_MODE_"});
         ENUM_VALUE(e, HIPBLASLT_POINTER_MODE_HOST);

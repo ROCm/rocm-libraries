@@ -41,15 +41,10 @@ def _preprocess() -> str:
 
 
 def _owned(name: str) -> bool:
-    """The enums the bindings own: every hipblasLt* enum (so a new one is caught), hipBLAS's
-    common enums, the extension API's GemmType, and HIP's hipDataType."""
-    return name.startswith("hipblasLt") or name in {
-        "hipblasStatus_t",
-        "hipblasOperation_t",
-        "hipblasComputeType_t",
-        "GemmType",
-        "hipDataType",
-    }
+    """The enums the bindings own: every hipblas* enum, from hipBLASLt or hipblas-common (so a
+    new one in either is caught), the extension API's GemmType, and HIP's hipDataType.
+    """
+    return name.startswith("hipblas") or name in {"GemmType", "hipDataType"}
 
 
 HEADER_ENUMS = parse_enums(_preprocess(), select=_owned)
@@ -67,7 +62,8 @@ def test_headers_were_found_and_parsed():
         "GemmType",
     ):
         assert len(HEADER_ENUMS[name]) >= 2, f"{name} in {_SOURCE}"
-    assert len(_OURS) >= 17
+    # The parser found at least every enum the bindings bind.
+    assert len(_OURS) >= len(REGISTRY)
 
 
 @pytest.mark.parametrize("c_enum", _OURS)

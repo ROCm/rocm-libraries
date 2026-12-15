@@ -98,7 +98,12 @@ _ATTRIBUTES = re.compile(
 )
 _BASE = re.compile(r"(?<!:):(?!:)")
 _IDENT = re.compile(r"[A-Za-z_]\w*")
-_TYPEDEF_NAME = re.compile(r"\s*(?P<name>[A-Za-z_]\w*)\s*;")
+# The first declarator after a typedef's closing brace, past any attributes.
+_TYPEDEF_NAME = re.compile(
+    r"\s*(?:(?:__attribute__\s*\(\(.*?\)\)|\[\[.*?\]\]|__declspec\s*\(.*?\))\s*)*"
+    r"(?P<name>[A-Za-z_]\w*)\s*[;,]",
+    re.S,
+)
 _ENTRY = re.compile(r"\s*(?P<name>[A-Za-z_]\w*)\s*(?:=.*)?", re.S)
 
 
