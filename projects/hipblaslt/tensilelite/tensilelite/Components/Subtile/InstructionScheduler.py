@@ -11,7 +11,7 @@ import math
 from typing import List, Tuple, Optional
 from rocisa.code import Module, TextBlock
 from rocisa.instruction import (
-    MFMAInstruction, MXMFMAInstruction, SMemLoadInstruction, VPermB32,
+    MFMAInstruction, MXMFMAInstruction, SMemLoadInstruction,
 )
 from .InstructionPredicates import (
     _MAX_LGKM_WAIT, _dsReadDstAddr, _incrementsLgkm, _isBarrier, _isBufferLoad, _isDsRead,
@@ -760,19 +760,35 @@ def _splitHalfDisjointCell(emittedModules, pathOrders, preMfmaOrders, mfmas):
     # of the registers it takes its bytes from ("perm" reads the next
     # register as read), whether or not an MFMA of this cell names them.
     # A fix-up is an op of its consumer MFMA (LogicalScheduler._attach_scale_fix_ops),
-    # so it is only ever part of the chain ahead of the MFMAs.  Anything else
-    # is a defect of the writer, not a kernel to drop: OddScaleSchemeError
-    # stops the build (a RuntimeError would become error code -2).
-    if any(emittedModules[mid].opType == "scale_fix" for order in pathOrders for mid in order):
-        from .SubtileScaleEmit import OddScaleSchemeError    # (imported here, as LogicalScheduler.checkScaleFixOrder does)
-        raise OddScaleSchemeError("a scale fix-up outside the pre-MFMA chain of its cell")
+    # so it is only ever part of the chain ahead of the MFMAs, and its op emits
+    # nothing but the v_perm_b32 on vgprs (InstructionEmitter.emit_scale_fix).
+    # Anything else is a defect of the writer, not a kernel to drop:
+    # OddScaleSchemeError stops the build (a RuntimeError would become error
+    # code -2).  The caller that knows them names the kernel and the region
+    # (LogicalScheduler._emitLoop).
+    from .SubtileScaleEmit import OddScaleSchemeError    # (imported here, as LogicalScheduler.checkScaleFixOrder does)
+    from .WaitAluInsertion import vgprPermRegisters
+
+    def firstMfma():
+        return str(mfmas[0]).strip() if mfmas else "none"
+
+    for order in pathOrders:
+        for mid in order:
+            if emittedModules[mid].opType == "scale_fix":
+                raise OddScaleSchemeError(
+                    "a scale fix-up outside the pre-MFMA chain of its cell (first MFMA: %s): %s"
+                    % (firstMfma(), "; ".join(str(inst).strip() for inst in emittedModules[mid].instructions)))
     for order in preMfmaOrders:
         for mid in order:
             if emittedModules[mid].opType == "scale_fix":
                 for inst in emittedModules[mid].instructions:
-                    if isinstance(inst, VPermB32):
-                        dst, src0 = inst.getParams()[:2]
-                        cellSources.update((dst.regIdx, src0.regIdx))
+                    operands = vgprPermRegisters(inst)
+                    if operands is None:
+                        raise OddScaleSchemeError(
+                            "a scale fix-up op holds something other than a v_perm_b32 on vgprs "
+                            "(first MFMA of its cell: %s): %s" % (firstMfma(), str(inst).strip()))
+                    dst, src0 = operands[:2]
+                    cellSources.update((dst, src0))
     syncItems, prefix, reads, requests, others = [], [], [], [], []
     for order, preMfma in ([(o, True) for o in preMfmaOrders]
                            + [(o, False) for o in pathOrders]):

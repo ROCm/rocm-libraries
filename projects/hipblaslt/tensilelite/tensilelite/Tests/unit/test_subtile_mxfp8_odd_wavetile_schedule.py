@@ -12,7 +12,8 @@ These tests pin:
     scheduler and are held to the half-disjoint barrier rule, the per-tile LDS
     checks and the scale order check;
   * that a half-disjoint cell keeps a scale fix-up, and the reads it depends
-    on, ahead of the cell's first MFMA;
+    on, ahead of the cell's first MFMA, and that what it refuses stops the
+    build with the kernel and the region named;
   * that the scale reads of an odd kernel are not moved across the loop's
     back edge;
   * that the fix-up wait state and the scale order check are applied to the
@@ -265,8 +266,44 @@ def test_half_disjoint_cell_refuses_a_scale_fix_outside_the_pre_mfma_chain():
     from tensilelite.Components.Subtile.SubtileScaleEmit import OddScaleSchemeError
     emitted, _insts, mfma = _cell(withFix=True)
     assert not issubclass(OddScaleSchemeError, RuntimeError)
-    with pytest.raises(OddScaleSchemeError, match="a scale fix-up outside the pre-MFMA chain"):
+    # the error names the cell by its first MFMA, and the fix-up
+    with pytest.raises(OddScaleSchemeError,
+                       match=r"^a scale fix-up outside the pre-MFMA chain of its cell "
+                             r"\(first MFMA: v_mfma_scale\S+ .*\): v_perm_b32 v3, v5, v3, v9"):
         _splitHalfDisjointCell(emitted, [list(range(len(emitted)))], [], [mfma])
+
+
+def test_half_disjoint_cell_refuses_a_scale_fix_op_that_is_not_a_permute_on_vgprs():
+    """The split reads the registers a fix-up depends on from its v_perm_b32;
+    a fix-up op that holds anything else is not skipped, it stops the build."""
+    from tensilelite.Components.Subtile.InstructionScheduler import _splitHalfDisjointCell
+    from tensilelite.Components.Subtile.SubtileScaleEmit import OddScaleSchemeError
+    emitted, _insts, mfma = _cell(withFix=True)
+    emitted[-1].instructions.append(_instructions()["wait1"]())
+    with pytest.raises(OddScaleSchemeError,
+                       match=r"^a scale fix-up op holds something other than a v_perm_b32 on vgprs "
+                             r"\(first MFMA of its cell: v_mfma_scale\S+ .*\): s_waitcnt lgkmcnt\(1\)"):
+        _splitHalfDisjointCell(emitted, [], [list(range(len(emitted)))], [mfma])
+
+
+def test_cell_split_error_names_the_kernel_and_the_region(gp_gfx950, gfx950_iim, assembler, monkeypatch):
+    """The instruction scheduler knows neither the kernel nor the region it
+    schedules; an error of its cell split reaches the build with both, like
+    the errors of the scale order check."""
+    from rocisa.instruction import SNop
+    from tensilelite.Components.Subtile import InstructionEmitter
+    from tensilelite.Components.Subtile.SubtileScaleEmit import OddScaleSchemeError
+    emitScaleFix = InstructionEmitter.InstructionEmitter.emit_scale_fix
+
+    def emitMore(self, source, unroll_iter=0):
+        fixes = emitScaleFix(self, source, unroll_iter)
+        return fixes + [SNop(waitState=0, comment="")] if fixes else fixes
+
+    monkeypatch.setattr(InstructionEmitter.InstructionEmitter, "emit_scale_fix", emitMore)
+    with pytest.raises(OddScaleSchemeError,
+                       match=r"^\S+: MAINLOOP_C0: a scale fix-up op holds something other than a v_perm_b32 on vgprs "
+                             r"\(first MFMA of its cell: v_mfma_scale\S+ .*\): s_nop 0"):
+        _emit(gfx950_iim, assembler, _ODD_M5_2W, **_DU128)
 
 
 # ---------------------------------------------------------------------------

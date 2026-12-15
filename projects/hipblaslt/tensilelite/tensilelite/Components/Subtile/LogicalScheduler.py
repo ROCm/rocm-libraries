@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import Callable, ClassVar, Dict, List, Optional, Tuple, Union
 from bisect import bisect_left
+from contextlib import contextmanager
 import copy
 import io
 import math
@@ -325,6 +326,16 @@ class MFMATileRange:
 
     def fmt_tiles(self) -> str:
         return f"[{self.tileId_start}-{self.tileId_end - 1}]"
+
+
+@contextmanager
+def _oddScaleErrorIn(writer, label):
+    """Name the kernel and the loop region in an OddScaleSchemeError of the instruction scheduler, which knows neither."""
+    from .SubtileScaleEmit import OddScaleSchemeError
+    try:
+        yield
+    except OddScaleSchemeError as ex:
+        raise OddScaleSchemeError("%s: %s: %s" % (writer.states.kernelName, label, ex)) from ex
 
 
 def _padScaleFixesInPlace(module, selectorVgprs):
@@ -6213,30 +6224,32 @@ class LogicalScheduler:
                         for gpi, gk in half_group[1:]:
                             markers.addComment0(cellMarker(gpi, gk))
                         group_lists = [emitted_3d[gpi][gk] for gpi, gk in half_group]
-                        partModule.add(instructionScheduleHalf(
-                            group_lists,
-                            minGapDsReadToWait=minGapDsReadToWait,
-                            mfmaBase=body_mfma_base,
-                            scaleShadows=(
-                                shadow_reserve if pi in shadow_tail else None),
-                            cellComments=markers.items(),
-                            followerSlots=followerSlots,
-                            relaxedFences=self._relaxedFences))
+                        with _oddScaleErrorIn(writer, label):
+                            partModule.add(instructionScheduleHalf(
+                                group_lists,
+                                minGapDsReadToWait=minGapDsReadToWait,
+                                mfmaBase=body_mfma_base,
+                                scaleShadows=(
+                                    shadow_reserve if pi in shadow_tail else None),
+                                cellComments=markers.items(),
+                                followerSlots=followerSlots,
+                                relaxedFences=self._relaxedFences))
                         body_mfma_base += sum(
                             len(em.instructions)
                             for group_list in group_lists
                             for em in group_list if em.opType == "mfma")
                         continue
-                    scheduled = instructionSchedule(
-                        em_list,
-                        multiDU=self._is_multi_du(),
-                        minGapDsReadToWait=minGapDsReadToWait,
-                        partitionPrefetch=self.config.prefetchNextPartition,
-                        mfmaBase=body_mfma_base,
-                        halfDisjoint=self.halfDisjoint,
-                        scaleShadows=(
-                            shadow_reserve if pi in shadow_tail else None),
-                        followerSlots=followerSlots)
+                    with _oddScaleErrorIn(writer, label):
+                        scheduled = instructionSchedule(
+                            em_list,
+                            multiDU=self._is_multi_du(),
+                            minGapDsReadToWait=minGapDsReadToWait,
+                            partitionPrefetch=self.config.prefetchNextPartition,
+                            mfmaBase=body_mfma_base,
+                            halfDisjoint=self.halfDisjoint,
+                            scaleShadows=(
+                                shadow_reserve if pi in shadow_tail else None),
+                            followerSlots=followerSlots)
                     body_mfma_base += current_mfmas
                     partModule.add(scheduled)
                 else:
