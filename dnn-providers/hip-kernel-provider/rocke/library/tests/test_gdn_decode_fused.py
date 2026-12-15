@@ -280,11 +280,11 @@ class TestFusedEmission(unittest.TestCase):
         """Where auto_late_row_inputs lets single-wave fuse_conv load its
         rows' state and norm inputs first (conv_once, WTK 4 / 8), the hoisted
         kernel spills no more than the late order it replaces
-        (``row_loads="late"``). Each spec turns on every other knob the tile
-        accepts (dpp_reduce, stream_rows, xcd_remap, both hints,
-        interleave_cols with an f32 state), in three modes: conv only; conv +
-        norm with the per-lane norm inputs; conv + norm with out_lds and
-        norm_gate_once. waves_per_eu stays 0: a floor keeps the late order.
+        (``row_loads="late"``). Each spec turns on the listed knobs
+        (dpp_reduce, stream_rows, xcd_remap, both hints, interleave_cols with
+        an f32 state), in three modes: conv only; conv + norm with the per-lane
+        norm inputs; conv + norm with out_lds and norm_gate_once. waves_per_eu
+        stays 0: a floor keeps the late order.
         A kernel with a measured budget for this file may spill up to that many
         bytes more on its measured compiler, and every such name must be one this
         test builds."""

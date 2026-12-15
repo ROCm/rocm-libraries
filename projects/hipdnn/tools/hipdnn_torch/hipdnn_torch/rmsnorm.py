@@ -144,6 +144,11 @@ class RmsNormOverride(OpOverride):
             self.note_native(key, reason)
             return _native()
 
+        reason = self._grad_stop(input, weight)
+        if reason:
+            self.note_native(key, reason)
+            return _native()
+
         # eps=None -> torch's own default (finfo eps), so the baked value matches.
         e = float(eps) if eps is not None else float(torch.finfo(dtype).eps)
         weightless = weight is None
@@ -180,6 +185,7 @@ class RmsNormOverride(OpOverride):
                     e,
                 ),
                 f"{list(input.shape)} ns={list(ns)} {dtype}",
+                input.device,
             )
             self._execute(
                 entry,
@@ -190,7 +196,7 @@ class RmsNormOverride(OpOverride):
                 },
                 input.device,
             )
-            self.note_aot(key, weightless=1 if weightless else 0)
+            self.note_aot(key, entry["engine"], weightless=1 if weightless else 0)
             return y
         except NotApplicable as na:  # engine can't serve this call -> native
             self.note_native(key, str(na))
