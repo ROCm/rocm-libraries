@@ -9,7 +9,8 @@
  * needs the rocke_library_engine extension, which CI does not build. So the
  * refusals of rocke_dgrad_pp_mfma_is_valid_spec are pinned here to the texts of
  * Python's dgrad_pp_mfma_reason: the wave64 gate and the ds_read_b64_tr_b16 capability gate, the dtype, the
- * extents, groups, stride, dilation on either axis, the square odd filter of
+ * extents, groups (a grouped problem takes block_k 64 only), stride,
+ * dilation on either axis, the square odd filter of
  * at least 3x3, the "same" padding on both axes, the channel granules, the
  * block_k set, the LDS budget and the i32 limits of the buffer descriptors
  * and the byte-count kernargs.
@@ -86,6 +87,12 @@ static void test_accepted(void)
     s.problem.KH = s.problem.KW = 5;
     s.problem.PAD = 2;
     expect_ok("5x5 block_k 128", &s);
+    s = base_spec();
+    s.problem.groups = 4;
+    s.problem.cpg = 56;
+    s.problem.kpg = 56;
+    s.block_k = 64;
+    expect_ok("grouped block_k 64", &s);
 }
 
 static void test_arch_and_dtype_refusals(void)
@@ -109,8 +116,9 @@ static void test_problem_reaches_the_pp_gate(void)
     /* The shared problem refusals live in conv_direct_pp_mfma_host.cpp; here
      * only that this family's validator reaches them. */
     rocke_dgrad_pp_mfma_spec_t s = base_spec();
+    /* A grouped problem takes the grouped family: block_k 64 only. */
     s.problem.groups = 2;
-    expect_refused("groups 2", &s, "gfx950", "groups must be 1");
+    expect_refused("groups 2", &s, "gfx950", "grouped: block_k must be 64 (128-byte weight rows)");
     s = base_spec();
     s.problem.cpg = 12;
     expect_refused("cpg 12", &s, "gfx950", "C 12 must be a multiple of 8 (16-byte granules)");
