@@ -12760,6 +12760,9 @@ class KernelWriterAssembly(KernelWriter):
       if skipStoreLoadLabel is not None:
         module.add(skipStoreLoadLabel)
 
+    if mxopt.enabled(kernel,"splitk-reducer-store") and mxopt.splitk_reducer_store.splitk_reducer_store_n32_gate(kernel) and mxopt.splitk_reducer_store.splitk_reducer_store_splitk128_capture_applies(kernel):
+      module.add(mxopt.splitk_reducer_store.splitk_reducer_store_splitk128_capture_eligibility(self))
+
     ########################################
     # Load kernel args needed by global write batch
 
@@ -21850,6 +21853,9 @@ class KernelWriterAssembly(KernelWriter):
     if self.states.numStoreSgprToLoad or self.states.numStoreSgprToLoad2: # Wait for kernel args
       module.add(SWaitCnt(kmcnt=0, comment="wait for %u bytes of kern args."%((self.states.numStoreSgprToLoad+self.states.numStoreSgprToLoad2) * 4)))
 
+    if mxopt.enabled(kernel,"splitk-reducer-store") and mxopt.splitk_reducer_store.splitk_reducer_store_splitk128_capture_applies(kernel):
+      module.add(mxopt.splitk_reducer_store.splitk_reducer_store_splitk128_capture_eligibility(self, ready=True))
+
     if not noGSUBranch:
       labelMB = Label(self.labels.getNameInc("GW_MB"), comment="Global Write MB")
       labelMBSK = Label(self.labels.getNameInc("GW_MBSK"), comment="Global Write MBSK")
@@ -22181,6 +22187,8 @@ class KernelWriterAssembly(KernelWriter):
             module.add(self.allocPostLoopSrdSuppress("Bias", labelStr, sgprLength=sgpr(tmpSgpr)))
 
         loadBiasEndLabel = Label(self.labels.getNameInc("Load_Bias_End"), "")
+        if mxopt.enabled(kernel,"splitk-reducer-store") and mxopt.splitk_reducer_store.splitk_reducer_store_splitk128_capture_applies(kernel):
+          module.add(mxopt.splitk_reducer_store.splitk_reducer_store_splitk128_skip_staging(self,kernel,loadBiasEndLabel.getLabelName()))
         if self.states.FactorDim == 3:
           module.add(factorDim0Label)
           module.add(self.getSCMPKInstruction("LGU32", "FactorDim", 0, comment="FactorDim != 0"))

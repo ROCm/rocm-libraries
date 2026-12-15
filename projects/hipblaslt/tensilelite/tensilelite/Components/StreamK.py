@@ -3712,6 +3712,8 @@ class StreamKTwoTileDPFirst(StreamK):
 
     def initializePartition(self, writer, kernel):
         module = Module("StreamK static partition")
+        if mxopt.enabled(kernel,"splitk-reducer-store") and mxopt.splitk_reducer_store.splitk_reducer_store_splitk128_capture_applies(kernel):
+            module.add(mxopt.splitk_reducer_store.splitk_reducer_store_splitk128_save_beta(writer))
         skConstsInVgprs = writer.isPersistentConstantsToVgprEnabled(kernel)
         # Two-tile SK (DP first)
         # Do DP tiles before SK
