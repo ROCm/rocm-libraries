@@ -2471,9 +2471,11 @@ _RG_FWD_P1 = (
     dict(atom='16x16x32', chiplet_swizzle=True, ck=64, commit_skew=5, lds_pad=16, load_spread=8, stage_group=4, tile_i=12, tile_j=16, tile_k=32, w_tail=True, waves_m=2, waves_n=2, waves_per_eu=0, whole_halo=True),
     dict(atom='32x32x8', chiplet_chunk=32, chiplet_swizzle=True, ck=8, commit_skew=7, lds_pad=8, load_spread=16, persist=1, stage_group=4, tile_i=16, tile_j=96, tile_k=32, waves_m=1, waves_n=8, waves_per_eu=3, whole_halo=True),
     dict(atom='16x16x32', chiplet_chunk=16, chiplet_swizzle=True, ck=64, commit_skew=3, lds_pad=8, load_spread=16, pin_prefetch=True, stage_group=4, swizzle_wgm=16, tile_i=6, tile_j=48, tile_k=32, waves_m=2, waves_n=2, waves_per_eu=1, whole_halo=True),
+    dict(atom='16x16x32', chiplet_chunk=32, chiplet_swizzle=True, ck=32, commit_skew=2, lds_pad=0, num_cus=128, stage_group=8, tile_i=3, tile_j=80, tile_k=64, w_tail=True, waves_m=4, waves_n=1, waves_per_eu=1, whole_halo=True),
 )
 _RG_FWD_P0 = (
     dict(atom='32x32x16', chiplet_chunk=16, chiplet_swizzle=True, ck=16, commit_skew=7, lds_pad=0, lds_wpad=1, load_spread=16, persist=4, pin_prefetch=True, stage_group=8, tile_i=4, tile_j=160, tile_k=32, w_tail=True, waves_m=1, waves_n=4, waves_per_eu=3, whole_halo=True),
+    dict(atom='32x32x16', chiplet_chunk=128, chiplet_swizzle=True, ck=16, commit_skew=5, lds_pad=0, load_spread=16, num_cus=256, persist=3, stage_group=8, swizzle_wgm=8, tile_i=4, tile_j=160, tile_k=32, w_tail=True, waves_m=1, waves_n=4, waves_per_eu=3, whole_halo=True),
 )
 _RG_DGRAD_FPROP_P1 = (
     dict(atom='32x32x8', chiplet_chunk=32, chiplet_swizzle=True, ck=8, commit_skew=7, lds_pad=0, load_spread=8, persist=2, persist_ep=1, stage_group=4, tile_i=12, tile_j=96, tile_k=32, waves_m=1, waves_n=4, waves_per_eu=1, whole_halo=True),
@@ -2482,6 +2484,9 @@ _RG_DGRAD_FPROP_P1 = (
 _RG_DGRAD_FPROP_P0 = (
     dict(atom='32x32x16', chiplet_chunk=32, chiplet_swizzle=True, ck=16, commit_skew=3, lds_pad=8, lds_wpad=1, load_spread=4, persist=4, pin_prefetch=True, stage_group=8, tile_i=4, tile_j=160, tile_k=32, w_tail=True, waves_m=1, waves_n=4, waves_per_eu=1, whole_halo=True),
 )
+_RG_DGRAD = {(3, 3, 1, 1, 1): (
+    dict(atom='32x32x8', c_mask=True, ck=8, lds_pad=0, stage_group=4, tile_c=64, tile_i=3, tile_j=64, waves_m=2, waves_n=1),
+),}
 _RG_FWD = {(3, 3, 1, 1, 1): _RG_FWD_P1, (3, 3, 0, 0, 1): _RG_FWD_P0}
 _RG_DGRAD_FPROP = {(3, 3, 1, 1): _RG_DGRAD_FPROP_P1, (3, 3, 0, 0): _RG_DGRAD_FPROP_P0}
 
@@ -2513,6 +2518,8 @@ def _nchw_tail_knobs(variant: str, caps: Optional["DirectCaps"]) -> Iterator[dic
     yield from _NCHW_GROUPED_KNOBS[variant].get(key, ())
     if variant == DIRECT_NCHW_FWD:
         yield from _RG_FWD.get(key, ())
+    if variant == DIRECT_NCHW_DGRAD:
+        yield from _RG_DGRAD.get(key, ())
 
 
 # variant -> (direction, capability list). Forward rows only list "same"
