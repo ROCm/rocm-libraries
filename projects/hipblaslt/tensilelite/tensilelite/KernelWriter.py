@@ -121,6 +121,31 @@ def _needsPreLoopLocalReadDrain(kernel, numItersPLR, preLoopLocalReadDrainEmitte
               and not preLoopLocalReadDrainEmitted)
 
 
+def _loopReadsFeedOwnTrip(kernel, numItersPLR):
+  # Without local-read prefetch (numItersPLR == 0) every ds_load of a loop trip feeds the WMMAs
+  # of that trip: there is no next trip's read to hide behind them. CMS prefetches half of the
+  # reads before the loop even then, so it is left out.
+  return not numItersPLR and not kernel["UseCustomMainLoopSchedule"]
+
+
+def noDsSpreadModule(body):
+  # StinkyTofu's DsSpread does not pace a region whose ds_loads are all inside this module
+  # (kNoDsSpreadGroupName); the credit queue alone does.
+  noDsSpread = Module("noDsSpread")
+  noDsSpread.add(body)
+  return noDsSpread
+
+
+def moveIntoNoDsSpread(module):
+  # As noDsSpreadModule, but the module keeps its name and place: the StinkyTofu conversion
+  # finds the unroll loop by its top-level Module("loopBody") (the loopWithPrefetch group).
+  noDsSpread = Module("noDsSpread")
+  for item in module.items():
+    noDsSpread.add(item)
+  module.setItems([])
+  module.add(noDsSpread)
+
+
 def clusterBarrierSplitWaveLoop(kernel):
   # InitCIterWmma clones every chain head and skips v_mov, so the wave-split
   # loop has to stay off or that clone cannot cover the accumulators.
@@ -211,6 +236,7 @@ class ABMatrixInfo(MatrixInfo):
   gRDtlSwizzlePerpBlockSize: int    = -1
   gRDtlSwizzleParaBlockSize: int    = -1
   startVgprGL2PrefetchAddr: int = -1
+  startVgprGL2PrefetchRow: int = -1
 
 # States
 @dataclass(frozen=True)
@@ -734,6 +760,12 @@ def _emitGlobalReadsSplatFirst(kernel, tP1st, tP2nd, emit1st, emitMx, emit2nd):
   slots.append((tP2nd["tensorChar"], emit2nd))
   for _tc, emit in splatFirst(kernel, slots, key=lambda slot: slot[0]):
     emit()
+
+
+# Workgroup barriers postMainLoopBarrierCheckAndReset keeps, matched on their comments.
+_PLANNER_KEPT_BARRIERS = ("PGR bypass sync", "SDMA handshake sync",
+                          "ticket published", "ticket read",
+                          "every wave passed its last flag wait")
 
 
 ################################################################################
@@ -4693,8 +4725,14 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
                                                skipBarrier=papPriorSync))
 
     # generate no Load Loop Body code
-    module.add(self.noLoadLoopBody(kernel, tensorParametersA, tensorParametersB, pack, packPre, isOptNLL, isNGLL, NLLfirst, NLLlast, NLLindex=NLLindex, \
-                                   NLLnum=NLLnum, useTailloopInNll=useTailloopInNll, remainPgr=remainPgr))
+    body = self.noLoadLoopBody(kernel, tensorParametersA, tensorParametersB, pack, packPre, isOptNLL, isNGLL, NLLfirst, NLLlast, NLLindex=NLLindex, \
+                               NLLnum=NLLnum, useTailloopInNll=useTailloopInNll, remainPgr=remainPgr)
+    if _loopReadsFeedOwnTrip(kernel, self.states.numItersPLR):
+      # Without local-read prefetch the NGLL and NLL ds_loads feed their own WMMAs, as in the
+      # unroll loop: there is no next trip to hide a held-back load, so StinkyTofu's DsSpread
+      # must not pace them. With local-read prefetch they stay spread, the NLL included.
+      body = noDsSpreadModule(body)
+    module.add(body)
 
     if self.do["executeToLoopEnd"] and isOptNLL:
       module.add(self.functionEnd(kernel, addLabel=False))
@@ -4849,8 +4887,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           self.codes.gl2PrefetchIncrement.add(SCmpLeU32(loopCounter, sgpr(tmp.idx), \
             comment="TailFolding: counterL <= PGR+GL2 (+1 if K tail)"))
       else:
-        self.codes.gl2PrefetchIncrement.add(SCmpLeU32(loopCounter, kernel["PrefetchGlobalRead"] + kernel["PrefetchGL2"], \
-          comment="counterL<=PGR+GL2"))
+        self.codes.gl2PrefetchIncrement.add(SCmpLeU32(loopCounter, kernel["PrefetchGlobalRead"] + kernel["PrefetchGL2"] \
+          + self.a2aGL2EarlyStop(kernel, tensorParametersB), comment="counterL<=PGR+GL2"))
       self.codes.gl2PrefetchIncrement.add(self.gl2PrefetchClearIncrement(kernel, tensorParametersA, tensorParametersB))
       self.codes.gl2PrefetchIncrement.add(self.gl2PrefetchIncrementAddr(kernel, tensorParametersA, tensorParametersB))
       self.codes.gl2Prefetch = Module()
@@ -6530,7 +6568,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           module.add(SAddCU32(dst=sgpr(tmp.idx), src0=pgr, src1=0, comment="TailFolding: pre-loop GL2 threshold = PGR (+1 if K tail)"))
           module.add(SCmpLeU32(src0=loopCounter, src1=sgpr(tmp.idx), comment="TailFolding: counterL <= PGR (+1 if K tail)"))
         else:
-          module.add(SCmpLeU32(src0=loopCounter, src1=hex(pgr), comment="counterL<=PGR"))
+          gl2Stop = self.a2aGL2EarlyStop(kernel, tensorParametersB)
+          module.add(SCmpLeU32(src0=loopCounter, src1=hex(pgr + gl2Stop), comment="counterL<=PGR"))
         module.add(SCBranchSCC1(labelName=skipGL2Label.getLabelName(), comment=""))
         module.add(self.gl2PrefetchSkipPGR(kernel, tensorParametersA, tensorParametersB))
         module.add(self.gl2PrefetchIssueLoad(kernel, tensorParametersA, tensorParametersB))
@@ -6539,7 +6578,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
             module.add(SAddU32(dst=sgpr(tmp.idx), src0=sgpr(tmp.idx), src1=1, comment="TailFolding: pre-loop GL2 threshold = PGR+1 (+1 if K tail)"))
             module.add(SCmpLeU32(src0=loopCounter, src1=sgpr(tmp.idx), comment="TailFolding: counterL <= PGR+1 (+1 if K tail)"))
           else:
-            module.add(SCmpLeU32(src0=loopCounter, src1=hex(pgr+1), comment="counterL<=PGR+1"))
+            module.add(SCmpLeU32(src0=loopCounter, src1=hex(pgr + 1 + gl2Stop), comment="counterL<=PGR+1"))
           module.add(SCBranchSCC1(labelName=skipGL2Label.getLabelName(), comment=""))
           module.add(self.gl2PrefetchIncrementAddr(kernel, tensorParametersA, tensorParametersB))
           module.add(self.gl2PrefetchIssueLoad(kernel, tensorParametersA, tensorParametersB))
@@ -6649,7 +6688,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           isDTVGRSecondBuf = True if isDTV and lc == 0 else False
           # loop body code generation
           finalLoop = lc == loopCopies - 1
-          if lc == 1 and kernel["ProblemType"]["FusedA2A"] == "A2AGemm":
+          if lc == 1 and kernel["ProblemType"]["FusedA2A"] == "A2AGemm" and not kernel["SuppressNoLoadLoop"]:
             loop.add(self.a2aSecondCopyLabel(kernel, nta, ntb))
           loop.add(self._loopBody( kernel, tensorParametersA, tensorParametersB, pack, packPre, lc, loopCopies, finalLoop, isDTVGRSecondBuf=isDTVGRSecondBuf, nta=nta, ntb=ntb ))
           if self.states.numItersPLR == 0 and not finalLoop:
@@ -6658,12 +6697,15 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
             if self.states.dcpTokenGate:
               self._dcpAdvanceTokens("Read")
 
+      if _loopReadsFeedOwnTrip(kernel, self.states.numItersPLR):
+        # Each trip reads its own k-tile from LDS, so a ds_load DsSpread holds back is waited
+        # on by a WMMA of the same trip (an exposed s_wait_dscnt), as in the no-load loop.
+        moveIntoNoDsSpread(loop)
       module.add(loop)
-      loopChar = self.states.indexChars[kernel["ProblemType"]["IndicesSummation"][self.states.unrollIdx]]
-      strNtab = "" if kernel["AdaptiveGemmNTAB"] == 0 else "_NTA%s_NTB%s" % (nta, ntb)
       module.add(self.a2aNextSegment(kernel, tensorParametersA, tensorParametersB,
                                      stepBack=kernel["PrefetchGlobalRead"] >= 2,
-                                     targetLabel=Label(self.rapLabel("LoopBegin%s%s" % (loopChar, strNtab)), "")))
+                                     targetLabel=self.a2aLoopLabel(kernel, "LoopBegin", nta, ntb),
+                                     skipLabel=self.a2aLoopSkipLabel(kernel, nta, ntb)))
       module.add(self.emitHalfPlrPrefetchAcrossPersistentBlock(
           kernel, tensorParametersA, tensorParametersB))
 
@@ -12355,12 +12397,24 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     return ""
 
   @abc.abstractmethod
-  def a2aNextSegment(self, kernel, tPA, tPB, stepBack, targetLabel):
+  def a2aNextSegment(self, kernel, tPA, tPB, stepBack, targetLabel, skipLabel=None):
+    return ""
+
+  @abc.abstractmethod
+  def a2aLoopLabel(self, kernel, name, nta=0, ntb=0):
+    return ""
+
+  @abc.abstractmethod
+  def a2aLoopSkipLabel(self, kernel, nta=0, ntb=0):
     return ""
 
   @abc.abstractmethod
   def a2aSecondCopyLabel(self, kernel, nta=0, ntb=0):
     return ""
+
+  @abc.abstractmethod
+  def a2aGL2EarlyStop(self, kernel, tPB):
+    return 0
 
   ##############################################################################
   # A2A-GEMM Exit Tally
@@ -12803,8 +12857,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           keptItems.append(item)
         elif isinstance(item, SBarrier) and not clusterHandoff \
              and "-3" not in str(item).split("//", 1)[0] \
-             and "PGR bypass sync" not in item.comment \
-             and "SDMA handshake sync" not in item.comment:
+             and not any(kept in item.comment for kept in _PLANNER_KEPT_BARRIERS):
           # Pass-2 rebuilds only workgroup-scope barriers from token-state
           # transitions, so only those are cleared here. Cluster-scope split
           # barriers (s_barrier_signal/wait -3), e.g. the StreamKMulticast
