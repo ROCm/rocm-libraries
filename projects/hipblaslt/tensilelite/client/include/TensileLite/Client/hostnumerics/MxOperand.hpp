@@ -18,8 +18,8 @@ namespace hipblaslt::hostnumerics
         // MX generation exposes complete padded columns in its owned backing storage.
         Tensor backing(source.data.type(),
                        Shape{transposed.shape()[1], static_cast<size_t>(leadingDimension)});
-        Tensor data = backing.shareStorageWithLayout(
-            Layout(transposed.shape(), {1, leadingDimension}, 0));
+        Tensor data
+            = backing.shareStorageWithLayout(Layout(transposed.shape(), {1, leadingDimension}, 0));
         data.copyLogicalElementsFrom(transposed);
         return {std::move(data),
                 source.scales.copyWithPermutedDimensions(Permutation{1, 0}),
