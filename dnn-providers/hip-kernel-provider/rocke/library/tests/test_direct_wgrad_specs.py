@@ -427,3 +427,35 @@ def test_slab_fold_launch_must_read_the_slabs_the_wgrad_wrote():
             check_wgrad_slab_fold_launch(parts, bad, n_el, 4 * bad * n_el)
     with pytest.raises(ValueError, match="A_bytes"):
         check_wgrad_slab_fold_launch(parts, parts, n_el, 4 * parts * n_el - 4)
+
+
+def test_reserved_parity_indices_are_refusals(monkeypatch):
+    """Parity configs 427..432 and 467..526 of conv_direct_grouped_emit.py are
+    held for sibling changes: the emitter refuses them with ValueError (a builder-style
+    refusal the gates accept), not the "unknown config" exit that ends the
+    family, so the fold block shapes from 450 stay reachable."""
+    import importlib.util
+    from pathlib import Path
+
+    parity = Path(__file__).resolve().parent / "parity"
+    monkeypatch.syspath_prepend(str(parity))
+    path = parity / "conv_direct_grouped_emit.py"
+    spec = importlib.util.spec_from_file_location("_grouped_emit_reserved", path)
+    emit = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(emit)
+
+    assert emit._RESERVED_CFG_BASE == 427
+    assert emit._FOLD_KNOB_CFG_BASE == 450
+    assert emit._spec(426)[0] == "dw_dgrad_stream"
+    for idx in (427, 432):
+        with pytest.raises(ValueError, match=f"config index {idx} is reserved"):
+            emit._spec(idx)
+    assert emit._spec(450)[0] == "dw_wgrad_fold"
+    assert emit._DW_ADIR_CFG_BASE == 461
+    assert emit._spec(461)[0] == "dw_wgrad_mfma"
+    # 467..526 belong to other open changes to the emitter: refused too, so the
+    # flex helper block from 527 stays reachable.
+    for idx in (467, 526):
+        with pytest.raises(ValueError, match=f"config index {idx} is reserved"):
+            emit._spec(idx)
+    assert emit._spec(527) is not None

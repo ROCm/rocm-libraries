@@ -46,6 +46,7 @@ from kernels.common.conv_direct_grouped import (
     _trunc_f32,
     direct_lds_dma_mfma_caps_reason,
     emit_direct_params,
+    pad_w_reason,
     problem_dims_reason,
 )
 
@@ -157,6 +158,9 @@ def fwd_tap1d_mfma_reason(spec: FwdTap1dMfmaSpec, arch: str = "gfx950") -> "str 
     if why is not None:
         return why
     why = problem_dims_reason(p)
+    if why is not None:
+        return why
+    why = pad_w_reason(p)
     if why is not None:
         return why
     if p.groups != 1:

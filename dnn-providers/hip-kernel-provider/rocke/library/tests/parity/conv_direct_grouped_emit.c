@@ -27,13 +27,14 @@
  * non-grouped spec; from index 218 the fp32-storage configs of the grouped
  * kernels, see make_f32_cfg; from index 318 the gfx1250 wave32 and
  * image-per-block wgrad spec, from index 349 the depthwise wgrad spec, from
- * index 356 the small-C wgrad stems of the AOT grid and from index 371 the
- * WIP knobs of the direct wgrad kernels with rocke_wgrad_slab_fold_spec_t;
- * from index 410 the register-reduction knobs, indices 427..460 reserved for
- * sibling changes, from index 461 the
- * rocke_dw_wgrad_mfma_spec_t adir form and from index 464 the spatial dot2
- * configs with dgrad and row_tile) identically to the
- * Python emitter
+ * index 356 the small-C wgrad stems of the AOT grid, from index 371 the
+ * WIP knobs of the direct wgrad kernels with rocke_wgrad_slab_fold_spec_t,
+ * from index 410 the register-reduction knobs, indices 427..432 reserved for
+ * sibling changes, from index 433 the depthwise dgrad, stride_skip, row_tile
+ * and row-block configs, from index 450 the rocke_dw_wgrad_fold_spec_t block
+ * shapes, from index 461 the rocke_dw_wgrad_mfma_spec_t adir form and from
+ * index 464 the spatial dot2 configs with dgrad and row_tile) identically to
+ * the Python emitter
  * conv_direct_grouped_emit.py, builds the
  * kernel via the matching rocke_build_direct_conv_*_new function and lowers via
  * rocke_lower_kernel_to_llvm (per-config arch, flavor AUTO) and prints the .ll
@@ -184,11 +185,10 @@ static int make_4c_bf16_cfg(int idx, rocke_direct_conv_4c_spec_t* s4, const char
 #define WGRAD_WIP_CFG_BASE 371
 /* Register-reduction knobs follow the 39 direct wgrad WIP ones. */
 #define REG_KNOB_CFG_BASE 410
-/* Indices 427..432, 450..460 and 467..526 belong to sibling changes to this
- * emitter (433..449 and 464..466 are this change's own); until they land both
- * engines refuse them (not "unknown config", which ends the family). */
+/* Indices 427..432 and 467..526 belong to sibling changes to this emitter
+ * (433..449 and 464..466 are this change's own); until they land both engines
+ * refuse them (a builder refusal, not "unknown config", which ends the family). */
 #define RESERVED_CFG_BASE 427
-#define RESERVED_HI_CFG_BASE 450
 /* DirectDepthwiseSpatialSpec(dgrad=True) configs follow the reserved indices. */
 #define SPATIAL_DGRAD_CFG_BASE 433
 /* DirectDepthwiseSpec stride_skip + block_h parity configs (gfx1250, cpl 2). */
@@ -198,7 +198,10 @@ static int make_4c_bf16_cfg(int idx, rocke_direct_conv_4c_spec_t* s4, const char
 /* DirectDepthwiseSpec stride_skip on a 5x5 stride-2 filter (gfx1250, cpl 2). */
 #define DW_SS5_CFG_BASE 445
 #define ROWBLOCK_CFG_BASE 446
-/* rocke_dw_wgrad_mfma_spec_t adir follows the first reserved block (461..463). */
+/* DwWgradFoldSpec block shapes (cols / slices / unroll) follow the row-block
+ * configs. */
+#define FOLD_KNOB_CFG_BASE 450
+/* rocke_dw_wgrad_mfma_spec_t adir follows the fold block shapes (461..463). */
 #define DW_ADIR_CFG_BASE 461
 /* Spatial dot2 with dgrad and/or row_tile (gfx950), past the adir block. */
 #define SPATIAL_DOT2_CFG_BASE 464
@@ -4340,6 +4343,39 @@ static int make_rowblock_cfg(int idx,
     }
 }
 
+/* DwWgradFoldSpec block shapes, emitted as FOLD_KNOB_CFG_BASE + idx (see
+ * _fold_knob_spec in the Python emitter). Returns 0 on success, -1 if unknown. */
+static int make_fold_knob_cfg(int idx, rocke_dw_wgrad_fold_spec_t* f, const char** arch)
+{
+    /* (taps, cols, slices, unroll, gfx1250) per index; name set below. */
+    static const int table[11][5] = {
+        {36, 32, 32, 8, 1},
+        {72, 32, 32, 8, 0},
+        {9, 64, 8, 2, 0},
+        {27, 16, 16, 4, 1},
+        {9, 64, 16, 4, 0},
+        {9, 128, 4, 1, 0},
+        {9, 64, 16, 0, 0},
+        {9, 64, 0, 4, 0},
+        {9, 0, 16, 4, 0},
+        {9, -32, 16, 4, 0},
+        {9, 64, 32, 4, 0},
+    };
+    if(idx < 0 || idx >= 11)
+        return -1;
+    *f = rocke_dw_wgrad_fold_spec_default();
+    f->taps = table[idx][0];
+    f->cols = table[idx][1];
+    f->slices = table[idx][2];
+    f->unroll = table[idx][3];
+    *arch = table[idx][4] ? "gfx1250" : "gfx950";
+    if(idx == 0)
+        f->name = "rocke_direct_wgrad_fold";
+    else if(idx == 3)
+        f->name = "fold27";
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
     rocke_parity_stdio_binary();
@@ -4376,8 +4412,7 @@ int main(int argc, char** argv)
     {
         if(make_flex_helper_cfg(idx - FLEX_HELPER_CFG_BASE, &kind, &stp, &sred) != 0)
         {
-            fprintf(stderr, "unknown config index %d
-", idx);
+            fprintf(stderr, "unknown config index %d\n", idx);
             return 2;
         }
     }
@@ -4404,10 +4439,14 @@ int main(int argc, char** argv)
         }
         kind = KIND_DW_WGRAD_MFMA;
     }
-    else if(idx >= RESERVED_HI_CFG_BASE)
+    else if(idx >= FOLD_KNOB_CFG_BASE)
     {
-        fprintf(stderr, "build failed: config index %d is reserved\n", idx);
-        return 1;
+        if(make_fold_knob_cfg(idx - FOLD_KNOB_CFG_BASE, &swd.fold, &arch) != 0)
+        {
+            fprintf(stderr, "unknown config index %d\n", idx);
+            return 2;
+        }
+        kind = KIND_DW_WGRAD_FOLD;
     }
     else if(idx >= ROWBLOCK_CFG_BASE)
     {

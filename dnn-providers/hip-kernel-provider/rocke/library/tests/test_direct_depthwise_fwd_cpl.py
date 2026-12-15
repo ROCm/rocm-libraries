@@ -404,7 +404,8 @@ class TestParityEmitterReservedIndices(unittest.TestCase):
         ).read_text()
         for name, value in (
             ("RESERVED_CFG_BASE", emit._RESERVED_CFG_BASE),
-            ("RESERVED_HI_CFG_BASE", emit._RESERVED_HI_CFG_BASE),
+            ("FOLD_KNOB_CFG_BASE", emit._FOLD_KNOB_CFG_BASE),
+            ("RESERVED_END_CFG_BASE", emit._RESERVED_END_CFG_BASE),
             ("SPATIAL_DOT2_CFG_BASE", emit._SPATIAL_DOT2_CFG_BASE),
             ("DW_ADIR_CFG_BASE", emit._DW_ADIR_CFG_BASE),
         ):
