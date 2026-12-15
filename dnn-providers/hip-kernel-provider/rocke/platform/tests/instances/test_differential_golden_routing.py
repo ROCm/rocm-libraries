@@ -193,10 +193,11 @@ class TestConfigChunks(unittest.TestCase):
                 )
 
 
-# An emitter of 75 configs, each printing "config <index>"; each run appends its
-# pid and the config it ran to calls.txt beside it, so a test sees which process
-# ran which config. Config 50 ends its process when the file crash.txt is beside
-# it.
+# An emitter of 75 configs, each printing "config <index>"; each run appends the
+# config it ran to calls-<pid>.txt beside it, so a test sees which process ran
+# which config (``_configs_by_process``). Each process has a file of its own:
+# appends of two processes to one file can lose lines on Windows. Config 50
+# ends its process when the file crash.txt is beside it.
 _CHUNKED_EMITTER = """
 import os
 import sys
@@ -210,13 +211,22 @@ def main():
     if index >= 75:
         sys.stderr.write(f"unknown config {index}\\n")
         return 1
-    with open(HERE / "calls.txt", "a", encoding="ascii") as calls:
-        calls.write(f"{os.getpid()} {index}\\n")
+    with open(HERE / f"calls-{os.getpid()}.txt", "a", encoding="ascii") as calls:
+        calls.write(f"{index}\\n")
     if index == 50 and (HERE / "crash.txt").exists():
         os._exit(124)
     sys.stdout.write(f"config {index}")
     return 0
 """
+
+
+def _configs_by_process(parity: Path) -> list[list[int]]:
+    """The configs each emitter process ran, in run order, one list per
+    process (``_CHUNKED_EMITTER``'s calls-<pid>.txt files), sorted."""
+    return sorted(
+        [int(line) for line in calls.read_text().splitlines()]
+        for calls in parity.glob("calls-*.txt")
+    )
 
 
 class TestChunkedGoldenRun(unittest.TestCase):
@@ -254,12 +264,8 @@ class TestChunkedGoldenRun(unittest.TestCase):
                 for index in range(75)
             },
         )
-        processes: dict[str, list[int]] = {}
-        for line in (self.parity / "calls.txt").read_text().splitlines():
-            pid, index = line.split()
-            processes.setdefault(pid, []).append(int(index))
         self.assertEqual(
-            sorted(processes.values()),
+            _configs_by_process(self.parity),
             [list(range(0, 75, 2)), list(range(1, 75, 2))],
         )
 
@@ -279,8 +285,7 @@ class TestChunkedGoldenRun(unittest.TestCase):
             self.assertEqual(errors, [])
             self.assertEqual(shas["fam"], expected)
         runs = collections.Counter(
-            int(line.split()[1])
-            for line in (self.parity / "calls.txt").read_text().splitlines()
+            index for ran in _configs_by_process(self.parity) for index in ran
         )
         # The first config of each process also ran once in the mode it ignored.
         self.assertEqual(runs, {i: 3 if i in (0, 1) else 2 for i in range(75)})
