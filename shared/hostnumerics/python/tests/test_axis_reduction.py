@@ -95,7 +95,7 @@ class AxisReductionTests(unittest.TestCase):
     def test_invalid_input(self):
         x = hn.Tensor(hn.ScalarType.Float64, hn.Shape([0, 3]))
         for fn in (hn.mean, hn.sum, hn.max):
-            with self.assertRaises(RuntimeError):
+            with self.assertRaisesRegex(RuntimeError, "exceeds input rank"):
                 fn(x, 2)
-            with self.assertRaises(RuntimeError):
+            with self.assertRaisesRegex(RuntimeError, "require Float32 or Float64"):
                 fn(hn.Tensor(hn.ScalarType.Int32, hn.Shape([2])), 0)
