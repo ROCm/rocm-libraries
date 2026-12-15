@@ -59,6 +59,15 @@ namespace rocsparse
         return BLOCKSIZE * hipGridDim_x;
     }
 
+    // Whether entry k (zero-based) is the diagonal of row: k must lie in that row, since the
+    // diagonal candidate of an empty row points into a neighbor or past the arrays.
+    template <typename I, typename J>
+    __device__ __forceinline__ bool csritsv_is_diagonal(
+        const I* __restrict__ ptr, const J* __restrict__ ind, rocsparse_index_base base, J row, I k)
+    {
+        return (k >= ptr[row] - base) && (k < ptr[row + 1] - base) && ((ind[k] - base) == row);
+    }
+
     //
     // Number of blocks to launch for a grid-stride kernel covering `m` rows,
     // clamped to the device's maximum grid size in the x dimension so the launch

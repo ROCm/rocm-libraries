@@ -44,10 +44,8 @@ namespace rocsparse
         for(J tid = rocsparse::csritsv_grid_index<BLOCKSIZE>(); tid < m;
             tid += rocsparse::csritsv_grid_stride<BLOCKSIZE>())
         {
-            // The candidate must lie in row tid: an empty row would borrow from its neighbor.
-            const I    k      = ptr_diag_[tid] - base_ + ptr_shift_;
-            const bool in_row = (k >= ptr_[tid] - base_) && (k < ptr_[tid + 1] - base_);
-            const J    c      = (in_row && ((ind_[k] - base_) == tid)) ? 0 : 1;
+            const I k = ptr_diag_[tid] - base_ + ptr_shift_;
+            const J c = rocsparse::csritsv_is_diagonal(ptr_, ind_, base_, tid, k) ? 0 : 1;
             if(c > 0)
             {
                 const J p = (tid + base_);
@@ -70,10 +68,8 @@ namespace rocsparse
             tid += rocsparse::csritsv_grid_stride<BLOCKSIZE>())
         {
             static constexpr int shift = (FILL_MODE == rocsparse_fill_mode_lower) ? 1 : 0;
-            // The candidate must lie in row tid: an empty row would borrow from its neighbor.
-            const I    k      = ptr_[tid + shift] - shift - base_;
-            const bool in_row = (k >= ptr_[tid] - base_) && (k < ptr_[tid + 1] - base_);
-            const J    c      = (in_row && ((ind_[k] - base_) == tid)) ? 0 : 1;
+            const I              k     = ptr_[tid + shift] - shift - base_;
+            const J c = rocsparse::csritsv_is_diagonal(ptr_, ind_, base_, tid, k) ? 0 : 1;
             if(c > 0)
             {
                 const J p = (tid + base_);
@@ -95,9 +91,8 @@ namespace rocsparse
             tid += rocsparse::csritsv_grid_stride<BLOCKSIZE>())
         {
             static constexpr int shift = (FILL_MODE == rocsparse_fill_mode_lower) ? 1 : 0;
-            const I              k      = ptr_[tid + shift] - shift - base_;
-            const bool           in_row = (k >= ptr_[tid] - base_) && (k < ptr_[tid + 1] - base_);
-            const J              c      = (in_row && ((ind_[k] - base_) == tid)) ? 1 : 0;
+            const I              k     = ptr_[tid + shift] - shift - base_;
+            const J c = rocsparse::csritsv_is_diagonal(ptr_, ind_, base_, tid, k) ? 1 : 0;
             if(c > 0)
             {
                 rocsparse::atomic_add(count, c);

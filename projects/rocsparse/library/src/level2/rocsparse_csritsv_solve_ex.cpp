@@ -89,10 +89,8 @@ namespace
             for(J tid = rocsparse::csritsv_grid_index<BLOCKSIZE>(); tid < m;
                 tid += rocsparse::csritsv_grid_stride<BLOCKSIZE>())
             {
-                // The candidate must lie in row tid: an empty row would borrow from its neighbor.
                 const I k = ptr_diag[tid] - ptr_diag_base + ptr_shift;
-                const bool in_row = (k >= ptr[tid] - base) && (k < ptr[tid + 1] - base);
-                if(in_row && ((ind[k] - base) == tid))
+                if(rocsparse::csritsv_is_diagonal(ptr, ind, base, tid, k))
                 {
                     const T local_val = (!CONJ) ? val[k] : rocsparse::conj(val[k]);
                     if(local_val != static_cast<T>(0))
