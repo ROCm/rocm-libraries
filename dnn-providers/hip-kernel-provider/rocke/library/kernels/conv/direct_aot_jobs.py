@@ -1963,6 +1963,7 @@ def _nchw_dgrad_fprop_knobs(caps: Optional["DirectCaps"]) -> Iterator[dict]:
         # 12-68 B at their waves_per_eu): not part of this grid.
         for knobs in itertools.chain(
             nchw_fwd_knobs(1, rows=_DGRAD_FPROP_GEOMS),
+            nchw_fwd_knobs(1, rows=_DGRAD_FPROP_TAIL_PERSIST_GEOMS),
             _NCHW_SMALL_KNOBS[DIRECT_NCHW_FWD][(3, 3, 1, 1, 1)],
             _NCHW_GROUPED_KNOBS[DIRECT_NCHW_FWD][(3, 3, 1, 1, 1)],
         ):
@@ -2239,6 +2240,28 @@ def _nchw_patch_knobs(variant: str, caps: Optional["DirectCaps"]) -> Iterator[di
         yield knobs
 
 
+# Persistent forms of the "same" 3x3 W-tail geometries (w_tail + persist):
+# the persistent workgroups walk (tile, channel chunk) with the tile's tail
+# column mask carried per tile, so a tile's prologue overlaps the previous
+# tile's last chunk. Only the forms that win the corpus' W % 8 != 0 3x3 rows
+# (35 / 65 / 130 / 147 wide, large N) over the non-persistent geometries.
+_FWD_TAIL_PERSIST_GEOMS = (
+    (1, 0, "16x16x32", 4, 80, 64, 32, 1, 4, 8, 2, 0, 1, 64, 2, 4, "wt+wh+ps2+pe"),
+    (1, 0, "16x16x32", 8, 32, 64, 32, 1, 4, 8, 0, 0, 1, 64, 2, 8, "wt+wh+ps2+pe"),
+    (1, 0, "16x16x32", 4, 48, 64, 32, 2, 2, 8, 2, 0, 1, 64, 2, 8, "wt+wh+ps2"),
+    (1, 0, "16x16x32", 8, 32, 64, 32, 2, 2, 4, 2, 0, 1, 64, 3, 4, "wt+wh+ps2"),
+    (1, 0, "16x16x32", 8, 48, 32, 32, 1, 4, 4, 2, 0, 1, 64, 7, 8, "wt+ps2+pe"),
+    (1, 0, "16x16x32", 8, 48, 32, 32, 1, 4, 4, 2, 0, 1, 64, 7, 8, "wt+ps2"),
+    (1, 0, "16x16x32", 8, 48, 32, 32, 1, 4, 4, 2, 0, 1, 64, 7, 0, "wt+ps2"),
+)
+_DGRAD_FPROP_TAIL_PERSIST_GEOMS = (
+    (1, 0, "16x16x32", 8, 160, 32, 32, 1, 8, 8, 0, 0, 1, 64, 2, 4, "wt+wh+ps2"),
+    (1, 0, "16x16x32", 4, 48, 64, 32, 2, 2, 8, 2, 0, 1, 64, 2, 8, "wt+wh+ps2"),
+    (1, 0, "16x16x32", 4, 80, 32, 32, 1, 4, 4, 2, 16, 1, 64, 5, 8, "wt+wh+ps2"),
+    (1, 0, "16x16x32", 8, 48, 32, 32, 1, 4, 4, 0, 0, 1, 64, 7, 8, "wt+ps2"),
+)
+
+
 def _nchw_tail_knobs(variant: str, caps: Optional["DirectCaps"]) -> Iterator[dict]:
     """The ``w_tail``, the ``c_tail``, the small-channel then the grouped
     knobs of a native-NCHW caps row (see _NCHW_TAIL_KNOBS, _NCHW_CTAIL_KNOBS,
@@ -2253,6 +2276,10 @@ def _nchw_tail_knobs(variant: str, caps: Optional["DirectCaps"]) -> Iterator[dic
         from kernels.common.conv_direct_nchw_fwd import nchw_fwd_knobs
 
         rows = tuple(nchw_fwd_knobs(caps.stride, rows=rows))
+    if variant == DIRECT_NCHW_FWD and key == (3, 3, 1, 1, 1):
+        from kernels.common.conv_direct_nchw_fwd import nchw_fwd_knobs
+
+        rows = tuple(rows) + tuple(nchw_fwd_knobs(1, rows=_FWD_TAIL_PERSIST_GEOMS))
     for knobs in rows:
         yield dict(knobs, w_tail=True)
     rows = _NCHW_CTAIL_KNOBS[variant].get(key, ())
