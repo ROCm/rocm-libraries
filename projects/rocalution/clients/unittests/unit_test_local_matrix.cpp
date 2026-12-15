@@ -2129,6 +2129,10 @@ TYPED_TEST(local_matrix, csr_operations_of_wide_and_tall_matrices)
         expect_vector(*r, row(ref, n - 1), b, 0);
         expect_vector(*c, column(ref, m - 1), b, 0);
 
+        auto S = empty_local_matrix<T>(b);
+        A->ExtractSubMatrix(1, 2, n - 1, m - 2, S.get());
+        expect_matrix(*S, block(ref, 1, 2, n - 1, m - 2), csr_format, b);
+
         // A full row into row 3, then the last column doubled, which keeps its pattern
         std::vector<T> D = dense(ref);
         std::vector<T> full_row(m);
@@ -4492,6 +4496,12 @@ TEST(local_matrix_preconditions, violations_end_the_program)
 
     LocalMatrix<double> S;
     EXPECT_ASSERT_DEATH(A->ExtractSubMatrix(5, 0, 1, 1, &S), "row_offset");
+    EXPECT_ASSERT_DEATH(W->ExtractSubMatrix(-1, 0, 1, 1, &S), "row_offset");
+    EXPECT_ASSERT_DEATH(W->ExtractSubMatrix(0, -1, 1, 1, &S), "col_offset");
+    EXPECT_ASSERT_DEATH(W->ExtractSubMatrix(2, 0, 2, 1, &S), "row_offset");
+    EXPECT_ASSERT_DEATH(W->ExtractSubMatrix(0, 4, 1, 2, &S), "col_offset");
+    EXPECT_ASSERT_DEATH(W->ExtractSubMatrix(1, 0, std::numeric_limits<int64_t>::max(), 1, &S),
+                        "row_offset");
     EXPECT_ASSERT_DEATH(S.MatrixMult(*A, *make_local_matrix(Backend::Host, rectangular(3, 4))),
                         "B.GetM");
 }

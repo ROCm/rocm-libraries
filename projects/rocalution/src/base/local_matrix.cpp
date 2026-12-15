@@ -2457,8 +2457,8 @@ namespace rocalution
         assert(mat != NULL);
         assert(row_size >= 0);
         assert(col_size >= 0);
-        assert(static_cast<int64_t>(row_offset) <= this->GetM());
-        assert(static_cast<int64_t>(col_offset) <= this->GetN());
+        assert(row_offset >= 0 && row_offset <= this->GetM() - row_size);
+        assert(col_offset >= 0 && col_offset <= this->GetN() - col_size);
         assert(this->is_host_() == mat->is_host_());
 
 #ifdef DEBUG_MODE

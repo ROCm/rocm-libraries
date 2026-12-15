@@ -317,7 +317,11 @@ namespace rocalution
         ROCALUTION_EXPORT
         void AddScalarOffDiagonal(ValueType alpha);
 
-        /** \brief Extract a sub-matrix with row/col_offset and row/col_size */
+        /** \brief Extract a sub-matrix with row/col_offset and row/col_size
+      * \details
+      * Offsets and sizes must be non-negative and the entire sub-matrix must lie
+      * within the matrix.
+      */
         ROCALUTION_EXPORT
         void ExtractSubMatrix(int64_t                 row_offset,
                               int64_t                 col_offset,
