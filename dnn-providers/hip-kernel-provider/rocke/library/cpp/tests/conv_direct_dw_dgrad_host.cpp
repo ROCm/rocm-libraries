@@ -98,13 +98,13 @@ static_assert(sizeof(rocke_direct_fwd_wmma_spec_t) == 152 && ROCKE_ABI_VERSION >
 
 /* Layout canary for the public native-NCHW fwd spec: a caller allocates
  * rocke_direct_nchw_fwd_spec_t from its own header, so growing it must move
- * ROCKE_ABI_VERSION too (26 added the smallk/swizzle/skew/persist knobs). Editing
+ * ROCKE_ABI_VERSION too (27 added the smallk/swizzle/skew/persist knobs). Editing
  * the struct fails the build here; the fix is to bump ROCKE_ABI_VERSION in
  * platform/cpp/include/rocke/abi.h and BINARY_ABI in
  * platform/python/rocke/core/native_engine.py, then update this pin.
  * 64-bit only. */
 #if INTPTR_MAX == INT64_MAX
-static_assert(sizeof(rocke_direct_nchw_fwd_spec_t) == 176 && ROCKE_ABI_VERSION >= 26,
+static_assert(sizeof(rocke_direct_nchw_fwd_spec_t) == 176 && ROCKE_ABI_VERSION >= 27,
               "rocke_direct_nchw_fwd_spec_t changed size: bump ROCKE_ABI_VERSION in "
               "rocke/abi.h, then update this pin");
 #endif
@@ -827,6 +827,41 @@ static void test_dw_dgrad_grid_z_caps(void)
                        at,
                        over,
                        rocke_direct_depthwise_dgrad_win_is_valid_spec);
+    }
+}
+
+/* The dense lds_swz form's LDS DMAs (dma: 16-byte buffer_load ... lds; wdma:
+ * also ds_read_b64_tr_b16) are gfx950 instructions: the wave64 MFMA arch gate
+ * refuses them on every other target. */
+static void test_toeplitz_dma_is_gfx950_only(void)
+{
+    char reason[ERR_CAP];
+    rocke_direct_depthwise_dgrad_win_spec_t s = rocke_direct_depthwise_dgrad_win_spec_default();
+    s.problem = rocke_direct_conv_problem_default();
+    s.problem.N = 2;
+    s.problem.H = 14;
+    s.problem.W = 14;
+    s.problem.groups = 4;
+    s.problem.cpg = 32;
+    s.problem.kpg = 32;
+    s.block_waves = 4;
+    s.block_h = 14;
+    s.mfma = true;
+    s.prefetch_rows = 2;
+    s.fwd = true;
+    s.dense = true;
+    s.lds_swz = true;
+    s.dma = true;
+    for(int wdma = 1; wdma >= 0; --wdma)
+    {
+        s.wdma = wdma != 0;
+        CHECK(rocke_direct_depthwise_dgrad_win_is_valid_spec(&s, "gfx950", reason, sizeof(reason)),
+              "the dma form refused on gfx950: %s",
+              reason);
+        check_win_refused(
+            "dma on gfx942", &s, "gfx942", "mfma needs one of ('gfx950',) (got gfx942)");
+        check_win_refused(
+            "dma on gfx1250", &s, "gfx1250", "mfma needs one of ('gfx950',) (got gfx1250)");
     }
 }
 
@@ -1975,6 +2010,7 @@ int main(void)
     test_wmma_kernels_refuse_per_axis_padding();
     test_stem_wmma_kernels_refuse_per_axis_padding();
     test_toeplitz_wmma_refusals();
+    test_toeplitz_dma_is_gfx950_only();
     test_dw_fwd_build_null_arch();
     test_dw_fwd_grid_z_boundary();
     test_scalar_dw_and_smallc_grid_caps();
