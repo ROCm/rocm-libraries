@@ -594,13 +594,11 @@ def _cases():
             use_attn_bias=True, head_size=64, dtype="fp16"
         ),
         # --- Opt-in QK lookahead (qk_lookahead) on the gfx942-only xcd_local decode
-        #     (NP 304, Hq 32, Hkv 8 or 16), and xcd_local on the default body. ---
-        **{
-            f"attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_hkv{hkv}": (
-                mk_gfx942(**_QKLA, num_query_heads=32, num_kv_heads=hkv)
-            )
-            for hkv in (8, 16)
-        },
+        #     (NP 304, Hq 32, Hkv 8; the head counts are runtime, so another Hkv
+        #     lowers to the same IR), and xcd_local on the default body. ---
+        "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_hkv8": mk_gfx942(
+            **_QKLA, num_query_heads=32, num_kv_heads=8
+        ),
         "attention_dense_gfx942/persist_xcdlocal_d128_bf16_causal": mk_gfx942(
             persistent=True,
             num_persistent=304,
@@ -695,7 +693,6 @@ def test_pipeline_golden_entries_cover_each_independent_mode_and_llvm_flavor():
         "attention_dense_gfx942/persist_bthkvmin_kdb_dsplit_d128_bf16",
         "attention_dense_gfx942/persist_bthkvmin_vpf_dsplit_d128_bf16",
         "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_hkv8",
-        "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_hkv16",
         "attention_dense_gfx942/persist_xcdlocal_d128_bf16_causal",
     }
     assert required <= expected, sorted(required - expected)

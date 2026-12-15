@@ -1,6 +1,6 @@
 {
   "aliases": {},
-  "fingerprint": "5570cbb6b159e65d2b4eb4571b06c9bc5b5c6d7c3272a9cd3f06b29b0899f31b",
+  "fingerprint": "22e5c5cae445d70b8dfb754bfdd91c8b467d7a5d1b4291eb4efb1948ebef8553",
   "flavors": {
     "llvm20": {
       "cases": {
@@ -299,10 +299,6 @@
         "attention_dense_gfx942/persist_xcdlocal_d128_bf16_causal": {
           "bytes": 138749,
           "sha256": "bc018d221c0d703276aa6aa55c180a5ef3e54d5e7ebdf8645ce9da83c5808df1"
-        },
-        "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_hkv16": {
-          "bytes": 515063,
-          "sha256": "eeece1f8e7da200c8b699d779481fa83d371ffd454ff2d3d95920ff7834b5c80"
         },
         "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_hkv8": {
           "bytes": 515063,
@@ -636,10 +632,6 @@
           "bytes": 138845,
           "sha256": "528b786011e2dfefae3d9c32aed0d8465204599b3ede4c688215f0818d7c180d"
         },
-        "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_hkv16": {
-          "bytes": 515163,
-          "sha256": "89e795762bc4ad3191aefb29f4cb343309872278756ce99289adc7e0b0d1b9d1"
-        },
         "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_hkv8": {
           "bytes": 515163,
           "sha256": "89e795762bc4ad3191aefb29f4cb343309872278756ce99289adc7e0b0d1b9d1"
@@ -972,10 +964,6 @@
           "bytes": 138909,
           "sha256": "1903b184d33b0ed33a56a54afafb6f228a8a1ae0675f85665895d7267a87d3d2"
         },
-        "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_hkv16": {
-          "bytes": 515227,
-          "sha256": "7a8e1fc8fcc0e6adcefcf32975ec5fd2782f95897c7fa9b694db7b5298eb7450"
-        },
         "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_hkv8": {
           "bytes": 515227,
           "sha256": "7a8e1fc8fcc0e6adcefcf32975ec5fd2782f95897c7fa9b694db7b5298eb7450"
@@ -1307,10 +1295,6 @@
         "attention_dense_gfx942/persist_xcdlocal_d128_bf16_causal": {
           "bytes": 138899,
           "sha256": "29c7b305bc0c214d5c6d0e2b88194fdbd2e3fdc1a657e81869bb255f8a35b926"
-        },
-        "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_hkv16": {
-          "bytes": 515217,
-          "sha256": "7f50b1a8c5bd995038e449e2e8ae98262a29452653dbc84a78393fc49dc43212"
         },
         "attention_dense_gfx942/persist_xcdlocal_qkla_d128_bf16_hkv8": {
           "bytes": 515217,
