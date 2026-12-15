@@ -72,7 +72,6 @@ from dataclasses import dataclass, replace
 
 from builders.common._conv_aot_common import (
     INT32_MAX as _INT32_MAX,
-    MAX_BLOCK_THREADS as _MAX_BLOCK_THREADS,
     MAX_GRID_DIM as _MAX_GRID_DIM,
     fits_i32 as _fits_i32,
     fnv1a64,
@@ -418,7 +417,7 @@ class Gfx950ConvWgradProblem:
     dtype: str = "fp16"
     layout: str = "NHWC"
     #: ``ConvGroupedRequest.allow_16bit_atomic_split_k`` (the provider's
-    #: ``ROCKE_WGRAD_NO_16BIT_ATOMIC_SPLIT_K=1`` is False): the default of
+    #: ``atomic_16bit_split_k=0`` knob pin is False): the default of
     #: ``plan``/``serves``/``runtime_candidates`` when no explicit opt-out is
     #: passed, so a problem built from a request selects what the dispatcher
     #: admits for it.
@@ -753,8 +752,10 @@ class Gfx950ConvWgradAotSpec:
     # binary writes a scalar fp32 per element (atomically unless one_split),
     # 4 bytes, while the engine allocates dW at its native 2-byte width. The
     # kernel writes through FLAT global_store / global_atomic_add, which carry
-    # no buffer resource and so no NumRecords range clamp (CDNA4 ISA, the
-    # FLAT/global chapter; the MUBUF range check does not apply), so it is
+    # no buffer resource and so no NumRecords range clamp (CDNA4 ISA, Ch. 10,
+    # Sec. 10.1: FLAT instructions take no resource constant; contrast the
+    # MUBUF NumRecords range check of Sec. 9.1.5.1, which is what clamps the
+    # implicit-GEMM edge tiles), so it is
     # never bound to dW: its plan points it at an fp32 workspace of dW's
     # element count and casts that into dW with the reduce helper
     # (:func:`_casts_fp32_dw`, :func:`_direct_plan`).
@@ -1172,6 +1173,10 @@ def _direct_error(spec: Gfx950ConvWgradAotSpec) -> str:
                 "only rocKE's PER_AXIS_PAD_VARIANTS (direct_wgrad_tiled) take a "
                 "non-square filter (direct_job_for_identity)"
             )
+        # The three refusals below are rocKE's direct wgrad kernels' own
+        # compile-time scope (DirectCaps carries one stride, one padding outside
+        # PER_AXIS_PAD_VARIANTS, and no dilation), not shortcuts of this
+        # adapter.
         if spec.dilation_h != 1 or spec.dilation_w != 1:
             return (
                 "the direct wgrad kernels have no dilation "
@@ -1755,8 +1760,13 @@ def _direct_plan(
     # allocates: direct_wgrad_tiled writes an fp32 workspace instead (cast
     # below), and direct_wgrad is refused (see Gfx950ConvWgradAotSpec.dw16).
     if not spec.is_folded and not _stores_native_dw(spec) and not _casts_fp32_dw(spec):
+        # NOT YET IMPLEMENTED for plain direct_wgrad: it would need the
+        # cast-through-workspace plan direct_wgrad_tiled has (_tiled_cast_plan).
+        # A temporary gap of this engine, not a hardware limit; the C++ pack
+        # (ConvWgradAotGeometry.hpp) leaves the same family unported.
         return None, (
-            f"{spec.direct_variant} (dw16={spec.dw16}) adds fp32 into dW; the "
+            f"NOT YET IMPLEMENTED: {spec.direct_variant} (dw16={spec.dw16}) adds "
+            "fp32 into dW and has no cast-through-workspace plan yet; the "
             "packaged dW is allocated at its native 16-bit width"
         )
     tensors = problem.tensor_bytes(dw_bytes=2)
@@ -1918,8 +1928,8 @@ def gfx950_conv_wgrad_aot_plan(
     either plans here or is refused with a reason naming rocKE's own rule.
 
     ``allow_16bit_atomic_split_k=False`` refuses the single-stage split-K
-    instances (packed 16-bit atomic into dW), as the provider does under
-    ``ROCKE_WGRAD_NO_16BIT_ATOMIC_SPLIT_K=1``; the two-stage ones still split.
+    instances (packed 16-bit atomic into dW), as the provider does under its
+    ``atomic_16bit_split_k=0`` knob pin; the two-stage ones still split.
     ``None`` (the default) takes the problem's own setting, which
     :func:`gfx950_conv_wgrad_aot_problem_for_request` copies from the request.
     """

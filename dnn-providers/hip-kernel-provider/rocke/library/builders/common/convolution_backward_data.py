@@ -55,7 +55,6 @@ from typing import ClassVar
 
 from builders.common._conv_aot_common import (
     INT32_MAX as _INT32_MAX,
-    MAX_BLOCK_THREADS as _MAX_BLOCK_THREADS,
     MAX_GRID_DIM as _MAX_GRID_DIM,
     ceil_div as _ceil_div,
     fits_i32 as _fits_i32,

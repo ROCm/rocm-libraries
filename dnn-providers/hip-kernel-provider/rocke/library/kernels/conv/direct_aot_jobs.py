@@ -2663,9 +2663,11 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
     ),
 }
 
-#: Forward and dgrad families with no C++ mirror (rows-in-registers,
-#: row-streaming, tap-reuse, and the WIP strided dgrad pass of the flex-MFMA
-#: kernel; no parity pair, golden or engine-agreement test): the benchmark
+#: Families kept out of the shipped grid: the forward ones with no C++ mirror
+#: (rows-in-registers, row-streaming, tap-reuse; no parity pair, golden or
+#: engine-agreement test), and the WIP strided dgrad pass of the flex-MFMA
+#: kernel, whose kernel does have a C++ mirror and parity configs (29-31 of
+#: conv_direct_fwd_flex_mfma) but no provider-pack mirror yet: the benchmark
 #: sweep builds them (``python_only=True``, as ``compile_all_direct`` asks),
 #: the shipped grid that :func:`count_direct_jobs` and
 #: ``direct_kernel_sweep.enumerate_direct_jobs`` walk by default does not.

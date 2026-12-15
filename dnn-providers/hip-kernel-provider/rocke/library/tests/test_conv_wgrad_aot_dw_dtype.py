@@ -5,7 +5,9 @@ writes it only in its dw16 mode, which stores dW whole at that width.
 
 Any other mode writes a scalar fp32 per element through FLAT global stores or
 atomics, 4 bytes. FLAT accesses carry no buffer resource and so no NumRecords
-range clamp, so no byte count told at launch could keep such a write inside
+range clamp (CDNA4 ISA, Ch. 10, Sec. 10.1; the MUBUF range check of
+Sec. 9.1.5.1, which clamps the implicit-GEMM edge tiles, does not apply), so no
+byte count told at launch could keep such a write inside
 the native-width allocation: the plan (``_direct_plan`` in
 :mod:`builders.common.convolution_backward_filter`) binds the kernel to a
 zeroed fp32 workspace of dW's element count instead, and casts it into dW with
