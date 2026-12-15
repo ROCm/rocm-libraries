@@ -3,7 +3,7 @@
 **Status:** Draft
 **Owner:** @doctorcolinsmith
 **Technical Lead:** @ntrost57
-**Last Updated:** 2026-11-23
+**Last Updated:** 2026-12-15
 
 This document describes how rocSPARSE is tested today, which signals actually gate a merge, and
 where the gaps are. It follows the ROCm-wide TESTING.md template and is written as a description of
@@ -236,18 +236,20 @@ directory is set with `--matrices-dir` or `ROCSPARSE_CLIENTS_MATRICES_DIR`.
 **What runs without
 a compute kernel:** `*bad_arg*` and auxiliary API cases.
 
-**Managed-memory (HMM) coverage:** on gfx90a/gfx942 the legacy Jenkins lane executes the entire
+**Managed-memory (HMM) coverage:** on gfx90a/gfx942 the Jenkins (Math CI) lane executes the entire
 pre-checkin filter twice — once with `HSA_XNACK=0` and once with `HSA_XNACK=1` — to cover managed
 memory. `rtest.xml` also defines a dedicated `hmm` set (`--gtest_filter=*csrmv_managed*`, run with
 `HSA_XNACK=1`).
 
 **What runs on PRs:** the CTest `standard` category on changed projects, via TheRock CI (default
-`test_type: standard`). For `rocsparse-test` that is `quick` + `pre_checkin`, excluding
+`standard` test level; see [Pre-submit / CI Gates](#pre-submit--ci-gates) for the labels). Which
+GPUs that runs on is in [Supported Configurations](#supported-configurations). For `rocsparse-test`
+that is `quick` + `pre_checkin`, excluding
 `*known_bug*`. `rocsparse-unit-test` and `rocsparse-unit-test-device` are included because those
 CTest tests are labeled `standard`.
 
 **What runs nightly:** the `comprehensive` category (adds the `nightly` tier) via the TheRock nightly
-workflows; the legacy Jenkins `extended.groovy` mirrors this with `*nightly*` (timeout ~600 min).
+workflows; the Jenkins `extended.groovy` mirrors this with `*nightly*` (timeout ~600 min).
 
 **What runs at release / on demand:** `full` category (adds the `stress` tier), and the emulation
 `smoke`/`regression`/`extended` YAML subsets driven through `rtest.py`.
@@ -312,26 +314,32 @@ type or index combination extends coverage without new hand-written cases.
 ## Pre-submit / CI Gates
 
 The presubmit gate is the monorepo **TheRock CI** GitHub Actions workflow
-(`.github/workflows/therock-ci*.yml`), which runs on every pull request and push to `develop`
-(`.github/scripts/therock_configure_ci.py`). It builds and tests only the projects whose files
-changed and, by default, runs the CTest **`standard`** category. For `rocsparse-test` that is
+(`.github/workflows/therock-multi-arch-ci.yml`), which runs on every pull request and push to
+`develop`. It calls TheRock's reusable multi-arch workflows, which resolve the changed projects
+against `.github/repos-config.json` (see [`docs/ci_behavior_manipulation.md`](../../../../docs/ci_behavior_manipulation.md)).
+It builds and tests the projects whose files changed, plus their direct consumers, and, by default,
+runs the CTest **`standard`** category. For `rocsparse-test` that is
 `quick` + `pre_checkin`, excluding `*known_bug*` (see `clients/tests/test_categories.yaml`). Those
 GTest patterns apply only to `rocsparse-test`. `rocsparse-unit-test` and
 `rocsparse-unit-test-device` are separate CTest tests labeled `quick`, `standard`,
 `comprehensive`, and `full` (`clients/unittests/CMakeLists.txt`), so `ctest -L standard` runs them
 with that category. TheRock selects them from the installed `bin/rocsparse/CTestTestfile.cmake`
 with `-L <tier>`; gfx1151 also selects the `*_gfx1151` entries with `-L ex_gpu_gfx1151`. The scope
-can be widened per PR with labels (`test:rocsparse`, `test_type:comprehensive` /
-`test_type:full`); doc-only changes
-(`*.md`, `docs/*`) skip CI. rocSPARSE and hipSPARSE share TheRock's `sparse` component
-(`projects_to_test: [rocsparse, hipsparse]` in `.github/scripts/therock_matrix.py`), so a PR touching
-either one builds and tests both. Broader tiers run in the TheRock nightly workflows
-(`therock-ci-nightly.yml` and `therock-multi-arch-ci-nightly.yml`) and dedicated ASAN workflows
+can be widened per PR with labels (`test:rocsparse` limits testing to this project;
+`test_filter:comprehensive` / `test_filter:full` select a broader level; `ci:gfx<family>` adds a GPU
+family; TheRock's labels page is the authority); doc-only changes (`*.md`, `docs/*`) skip CI. A
+rocSPARSE change also tests its direct consumers, for example hipSPARSE. Broader tiers run in the
+TheRock nightly workflow (`therock-multi-arch-ci-nightly.yml`) and the dedicated ASAN workflows
 (`therock-multi-arch-ci-asan*.yml`). Repo-wide quality workflows (`pre-commit`, `clang-tidy`,
 `codeql`) apply to all components.
 
-Internal AMD **Jenkins** pipelines (`.jenkins/`) also exist but are legacy: they run across a range
-of GPUs (gfx908 / gfx90a / gfx942 / gfx950 / gfx1201) on cron/nightly triggers and mirror the same GTest filters —
+Which GPU families each of these runs reaches is in
+[Supported Configurations](#supported-configurations). The default PR run reaches MI300 on Linux and
+RDNA3 on Windows only.
+
+Internal AMD **Jenkins** (Math CI) pipelines (`.jenkins/`) also exist. Math CI is being retired, and
+the GPUs it covers are set by the math-ci machine configuration, not by this repository. The
+pipelines mirror the same GTest filters —
 `precheckin.groovy` calls `runTestCommand`, which launches `rocsparse-unit-test` and
 `rocsparse-unit-test-device` directly (not via `ctest -L`) and then runs `*quick*:*pre_checkin*`
 on `rocsparse-test`. `extended.groovy` runs `*nightly*`. `asan.groovy` runs `*quick*:*pre_checkin*`
@@ -344,7 +352,7 @@ Jenkins `rocsparse-test` filters exclude `*known_bug*`. The device unit binary i
 
 | Validation Area | Required Before Merge | Owner | Notes |
 |---|---|---|---|
-| Build (Linux; changed projects) | Yes | CI / DevOps | TheRock CI; Jenkins `precheckin`/`static`/`debug` (legacy) |
+| Build (Linux; changed projects) | Yes | CI / DevOps | TheRock CI; Jenkins `precheckin`/`static`/`debug` (Math CI, being retired) |
 | Dedicated unit tests (`rocsparse-unit-test*`) | Yes | Component team | Both binaries are CTest tests labeled `quick` / `standard` / `comprehensive` / `full`, so TheRock `ctest -L standard` runs them. Jenkins `precheckin` also launches both inside `runTestCommand`. |
 | Bad-arg / auxiliary tests | Yes | Component team | Inside `rocsparse-test`, CTest `standard` (`quick`+`pre_checkin`) |
 | Integration tests | Yes | Component team | `standard` category, excluding `*known_bug*` |
@@ -470,20 +478,32 @@ are what the union keys on, and they give the upload a repo-relative path. The 8
 
 **Scope:** measured on Linux; Windows coverage is not tracked separately.
 
+**Where the number comes from:** only the Jenkins `codecov.groovy` job (Math CI) produces and uploads
+the `rocSPARSE` and `rocSPARSE-unit` reports. TheRock is building a coverage workflow, so Math CI
+retiring would stop this upload unless the coverage moves to TheRock first. Update this section when
+it does.
+
 ---
 
 ## Nightly Validation
 
-Beyond PR validation (the `standard` category), the TheRock nightly workflows run the
-`comprehensive` category and additional GPU families; the legacy Jenkins `extended.groovy` mirrors
-this. The nightly workflow adds:
+Beyond PR validation (the `standard` category), the TheRock nightly workflow
+(`therock-multi-arch-ci-nightly.yml`) runs the `comprehensive` category; the Jenkins
+`extended.groovy` mirrors this. The nightly workflow adds:
 
 * The `nightly` tier — larger shapes and broader type/format coverage (Jenkins `extended.groovy`
   timeout ~600 min).
-* Additional GPU architectures beyond the PR runners, plus a dedicated ASAN lane
-  (`therock-multi-arch-ci-asan-nightly.yml`).
+* Additional GPU architectures beyond the PR runners: Linux gfx94X and gfx950, and Windows gfx1151.
+  gfx125X (MI455) is built but not tested, because the workflow has no test hardware for it. A
+  dedicated ASAN lane runs in `therock-multi-arch-ci-asan-nightly.yml`.
 * Emulation subsets (`smoke`, `regression`, `extended`) via `rtest.py --emulation`, reading
   `rocsparse_smoke.yaml`, `rocsparse_regression.yaml`, and `rocsparse_extended.yaml`.
+
+**Jenkins `extended.groovy` is not a reliable nightly signal today.** In the CI records sampled in
+December 2026, the job ran only when it was triggered by branch. In the runs that executed, three GPU
+lanes ran the nightly integration cases and two of them timed out while compiling. Treat the TheRock
+nightly as the nightly signal, and fix or retire the Jenkins job (see
+[Known Gaps Summary](#known-gaps-summary)).
 
 ---
 
@@ -493,24 +513,51 @@ this. The nightly workflow adds:
 `rocm_check_target_ids` succeeds, it includes gfx803 through gfx1250, including the gfx1030, gfx110x, and
 gfx1200 families). The table below is about **CI validation** — it is not the compile list.
 
-| Configuration | Linux | Windows | Notes |
-|---|---|---|---|
-| gfx908 / gfx90a / gfx942 / gfx950 | Full — PR / Nightly / Release | Not tested | Core CDNA targets |
-| gfx1201 | Full — PR / Nightly / Release | Not tested | RDNA |
-| gfx1151 (Strix Halo) | Not tested | Full — PR / Nightly / Release | `f64_r` / `f64_c` cases excluded (`exclude_gpu_gfx1151`) |
-| ASAN (gfx908 / gfx90a / gfx942 `xnack+`) | Partial — Dedicated lane / Nightly | Not tested | AddressSanitizer build, xnack+ only |
-| gfx900 / gfx906 | Not tested | Not tested | Older CDNA/GCN |
-| gfx1030 / gfx110x / gfx1200 / gfx1250 | Not tested | Not tested | In `DEFAULT_GPU_TARGETS`; no dedicated validation lane |
+The first table is where the tests run, by the **earliest tier** at which a GPU family runs
+rocSPARSE tests in each CI system. It counts only jobs that reached a GPU and ran the test step, as
+seen in CI job records sampled in December 2026, not what a workflow file allows.
+
+* **Before merge:** pull-request CI runs it by default.
+* **After merge:** the push or nightly run of this repository runs it.
+* **Downstream only:** TheRock CI or the `rockrel` release nightly runs it, on a rocSPARSE build
+  that lags `develop` by about a day. It does not run on this repository's PRs or nightly.
+* **Only on some PRs:** it runs when a label or another project's path trigger selects it.
+* **Never:** no CI system runs rocSPARSE tests on it.
+
+| Lane | GPU | TheRock CI | Earlier tier from Jenkins Math CI | Notes |
+|---|---|---|---|---|
+| Linux gfx94X | MI300 | Before merge | — | The default PR lane |
+| Linux gfx950 | MI350 / MI355 | After merge (nightly); on PRs that add `ci:gfx950` | — | |
+| Linux gfx90a | MI200 | Only on some PRs | Before merge | Needs `ci:gfx90a` in TheRock CI |
+| Linux gfx908 | MI100 | Never | Before merge | No GitHub runner exists; Math CI is the only coverage |
+| Linux gfx120X (gfx1201) | RDNA4 | Downstream only | Before merge | |
+| Linux gfx110X, gfx1151 | RDNA3, Strix Halo | Downstream only | — | |
+| Linux gfx1150, gfx1152, gfx1153, gfx103X, gfx101X | Strix Point, Krackan, RDNA2, RDNA1 | Never | — | Some pools exist but are switched off for failure rates |
+| Windows gfx110X | RDNA3 | Before merge | — | The only Windows PR lane |
+| Windows gfx1151 | Strix Halo | After merge (nightly) | — | `f64_r` / `f64_c` cases excluded (`exclude_gpu_gfx1151`) |
+| Windows gfx120X | RDNA4 | Downstream only | — | |
+| Windows gfx1150, gfx1152, gfx1153, gfx103X, gfx101X | Strix Point, Krackan, RDNA2, RDNA1 | Never | — | |
+| gfx117X (Linux and Windows) | | Downstream only | — | |
+| gfx125X (gfx1250) | MI455 | Never | — | Built in the nightly, not tested: there is no test hardware in that workflow. The shipping B0 stepping has no rocSPARSE lane |
+| ASAN (Linux) | gfx942, gfx950 in the nightly | Nightly; PRs only with `ci:host-asan` and `ci:gfx90a` | Jenkins `asan.groovy` | See [ASAN / TSAN / Sanitizer Coverage](#asan--tsan--sanitizer-coverage) |
+| gfx900 / gfx906 | | Never | — | Older GCN/CDNA |
+
+The "Earlier tier from Jenkins Math CI" column depends on Math CI, which is being retired. The
+architectures it runs come from the math-ci machine configuration, so they can change without a
+change in this repository. When Math CI goes away, those cells fall back to the TheRock CI column
+(gfx908 to never, gfx90a and gfx120X to downstream only or some PRs) unless a TheRock lane
+replaces them. Update this table when that happens.
 
 **Explicitly not tested / guaranteed:**
 
 - Non-listed gfx targets
-- Any configuration marked "Not tested" above (including gfx900 / gfx906, gfx1250, and most RDNA parts).
+- Any lane marked "Never" above.
+- gfx1250: it is in `DEFAULT_GPU_TARGETS` and the nightly builds it, but no CI system runs rocSPARSE
+  tests on it.
 
-Note that
-Linux and Windows validation cover disjoint sets of targets — the CDNA parts and gfx1201 are validated
-on Linux only, while gfx1151 is validated on Windows only. Configurations are guarded at runtime by the
-"Insufficient memory" skip on small cards.
+Note that Linux and Windows cover different sets of GPUs. Windows RDNA3 (gfx110X) is the only
+pre-merge Windows lane, and Linux has no pre-merge Radeon lane. Configurations are guarded at
+runtime by the "Insufficient memory" skip on small cards.
 
 ---
 
@@ -526,6 +573,11 @@ errors: out-of-bounds and use-after-free.
 `LSAN_OPTIONS=suppressions=suppr.txt` (suppresses leaks in `libhsa-runtime64`, `libamd_comgr`,
 `libamdhip64`, and `libhsakmt`), and `ASAN_SYMBOLIZER_PATH=/opt/rocm/llvm/bin/llvm-symbolizer`. The ASAN lane
 runs `*quick*:*pre_checkin*`.
+
+**Status:** the TheRock ASAN workflows are opt-in on PRs (`ci:host-asan` with `ci:gfx90a`) and run
+nightly. Every ASAN nightly sampled in December 2026 failed in this repository, with only some
+suites running, so no sanitizer result can gate a merge yet. Making one ASAN lane run reliably is the
+precondition for blocking merges on it (see [Known Gaps Summary](#known-gaps-summary)).
 
 **What is explicitly not covered:** TSAN, UBSAN, and MSAN are not wired into rocSPARSE; non-xnack
 device configurations are not ASAN-covered.
@@ -558,6 +610,11 @@ device configurations are not ASAN-covered.
 | Coverage `coverage_analysis` ignores unit-test failures | Low | Medium | Failures do not block the Codecov upload |
 | No tracked quarantine list (owner + ticket + expiry) for `known_bug` cases | Low | Low | `*known_bug*` excluded from gating; linkage is ad-hoc |
 | No TSAN/UBSAN/MSAN | High | High | ASAN only |
+| The ASAN lane does not run reliably, so no sanitizer result gates a merge | High | High | Nightly ASAN runs are advisory; the lane has to finish reliably before merges can block on it |
+| Several GPU families that ship have no pre-merge lane: MI355 (opt-in only), MI200, MI100, Radeon on Linux | High | High | MI300 and Windows RDNA3 are the pre-merge lanes; Jenkins Math CI adds MI200, MI100 and RDNA4 before merge (see [Supported Configurations](#supported-configurations)) |
+| MI200, MI100 and Linux RDNA4 pre-merge coverage depends on Jenkins Math CI, which is being retired | High | High | None until TheRock gets lanes for those GPUs; this document needs an update when Math CI retires |
+| RDNA2, RDNA1, Strix Point and Krackan have no lane, and MI455 (gfx1250) has no test lane although the nightly builds it | Medium | High | Compile-only for gfx1250; no test plan yet for a new gfx target |
+| Jenkins `extended.groovy` (nightly tier) runs only when triggered by branch and timed out while compiling on two of three GPU lanes | Medium | Medium | The TheRock nightly runs the `comprehensive` category |
 | No independent third-party numerical reference (only in-tree host reference and unit tests) | Medium | High | Device results are compared with an in-tree host implementation; a bug shared with that host reference is not caught by any suite |
 
 ---
