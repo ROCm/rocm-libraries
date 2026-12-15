@@ -122,6 +122,7 @@ bool SampleRunner::operator()(const TensorLayout& layout)
 
     auto [oAttr, statsAttr] = graph->sdpa(qAttr, kAttr, vAttr, std::move(sdpaAttributes));
     oAttr->set_output(true);
+    oAttr->set_stride(qAttr->get_stride());
 
     HIPDNN_FE_CHECK_SKIPPABLE(graph->build(handle));
     std::cout << "Graph build successful.\n";

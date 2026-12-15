@@ -172,6 +172,7 @@ bool SampleRunner::operator()(const TensorLayout& layout)
 
     auto [oAttr, statsAttr] = graph->sdpa(qAttr, kAttr, vAttr, std::move(sdpaAttributes));
     oAttr->set_output(true);
+    oAttr->set_stride(bshdStrides);
 
     // Wire ragged offset to O (uses Q's offsets since O has Q's sequence lengths)
     oAttr->set_ragged_offset(qRaggedAttr).set_ragged_offset_multiplier(TOKEN_STRIDE);
