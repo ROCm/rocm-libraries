@@ -440,7 +440,7 @@ namespace
 
     TEST_F(L2DeviceBsrsv, large_blocks_float)
     {
-        sweep_dims<float>({33, 40}, 6);
+        sweep_dims<float>({33, 40, 65}, 6);
     }
 
     TEST_F(L2DeviceBsrsv, double_and_complex)
@@ -488,10 +488,11 @@ namespace
     // The (int64, int32) and (int64, int64) templates run only the wide kernels:
     // the general ones on wave32, and on wave64 the shared ones with BSRDIM 8, 16
     // and 32 and the general one above 32. Block dimensions above the wavefront
-    // size take more than one pass of the lane-strided loops on wave32.
+    // size take more than one pass of the lane-strided loops: 33 and 40 on
+    // wave32, and 65 on wave64 too.
     TEST_F(L2DeviceBsrsv, wide_index_types)
     {
-        const std::vector<int32_t> dims{2, 3, 8, 9, 16, 17, 32, 33, 40};
+        const std::vector<int32_t> dims{2, 3, 8, 9, 16, 17, 32, 33, 40, 65};
         sweep_dims<float, int64_t, int64_t>(dims, 8);
         sweep_dims<float, int64_t, int32_t>(dims, 8);
         sweep_dims<float, int64_t, int64_t>({2, 17, 33}, 8, 1);

@@ -27,7 +27,9 @@
 // bsric0, bsrilu0 or bsrsm analysis, a force after such a borrow, analyses
 // written into a separate bsrsv container, and analyses of different index
 // widths sharing one zero pivot. bsrsv_analysis_template and bsrsv_solve_core
-// run at (i32, i32), (i64, i32) and (i64, i64).
+// run at (i32, i32), (i64, i32) and (i64, i64). The public entry points and
+// the analyses they share run at rocsparse_int, which is int64_t with
+// rocsparse_ILP64.
 
 #include "unit_test_device_level2_common.hpp"
 #include "unit_test_internal_level2_bsrsv_test_matrix.hpp"
@@ -49,6 +51,10 @@
 namespace
 {
     using namespace bsrsv_test;
+
+    // The index width the public entry points do not take.
+    using other_int
+        = std::conditional_t<std::is_same<rocsparse_int, int32_t>::value, int64_t, int32_t>;
 
     // Drops the diagonal block of block row missing_row from a zero-based matrix.
     // The analysis sees a structural zero there, which the solve does not.
@@ -219,8 +225,8 @@ namespace
                                                     a32.nnzb(),
                                                     descr.d,
                                                     d_val->ptr,
-                                                    d_row32->ptr,
-                                                    d_col32->ptr,
+                                                    row_ptr<rocsparse_int>(),
+                                                    col_ind<rocsparse_int>(),
                                                     kBlockDim,
                                                     info.d,
                                                     &ic0_bytes),
@@ -231,8 +237,8 @@ namespace
                                                      a32.nnzb(),
                                                      descr.d,
                                                      d_val->ptr,
-                                                     d_row32->ptr,
-                                                     d_col32->ptr,
+                                                     row_ptr<rocsparse_int>(),
+                                                     col_ind<rocsparse_int>(),
                                                      kBlockDim,
                                                      info.d,
                                                      &ilu0_bytes),
@@ -246,8 +252,8 @@ namespace
                                                    a32.nnzb(),
                                                    descr.d,
                                                    d_val->ptr,
-                                                   d_row32->ptr,
-                                                   d_col32->ptr,
+                                                   row_ptr<rocsparse_int>(),
+                                                   col_ind<rocsparse_int>(),
                                                    kBlockDim,
                                                    info.d,
                                                    &sm_bytes),
@@ -351,8 +357,8 @@ namespace
                                                   a32.nnzb(),
                                                   descr.d,
                                                   d_val->ptr,
-                                                  d_row32->ptr,
-                                                  d_col32->ptr,
+                                                  row_ptr<rocsparse_int>(),
+                                                  col_ind<rocsparse_int>(),
                                                   kBlockDim,
                                                   info.d,
                                                   rocsparse_analysis_policy_force,
@@ -365,8 +371,8 @@ namespace
                                                    a32.nnzb(),
                                                    descr.d,
                                                    d_val->ptr,
-                                                   d_row32->ptr,
-                                                   d_col32->ptr,
+                                                   row_ptr<rocsparse_int>(),
+                                                   col_ind<rocsparse_int>(),
                                                    kBlockDim,
                                                    info.d,
                                                    rocsparse_analysis_policy_force,
@@ -382,8 +388,8 @@ namespace
                                                  a32.nnzb(),
                                                  descr.d,
                                                  d_val->ptr,
-                                                 d_row32->ptr,
-                                                 d_col32->ptr,
+                                                 row_ptr<rocsparse_int>(),
+                                                 col_ind<rocsparse_int>(),
                                                  kBlockDim,
                                                  info.d,
                                                  rocsparse_analysis_policy_force,
@@ -431,8 +437,8 @@ namespace
         {
             ASSERT_NO_FATAL_FAILURE(build());
             ASSERT_EQ(donor_analysis(donor), rocsparse_status_success);
-            ASSERT_EQ((analysis<int32_t, int32_t>(rocsparse_fill_mode_lower,
-                                                  rocsparse_analysis_policy_reuse)),
+            ASSERT_EQ((analysis<rocsparse_int, rocsparse_int>(rocsparse_fill_mode_lower,
+                                                              rocsparse_analysis_policy_reuse)),
                       rocsparse_status_success);
 
             rocsparse::trm_info_t* const borrowed = donor_slot(donor);
@@ -440,8 +446,8 @@ namespace
             EXPECT_EQ(info.d->get_bsrsv_info(rocsparse_operation_none, rocsparse_fill_mode_lower),
                       borrowed);
 
-            ASSERT_EQ((analysis<int32_t, int32_t>(rocsparse_fill_mode_lower,
-                                                  rocsparse_analysis_policy_force)),
+            ASSERT_EQ((analysis<rocsparse_int, rocsparse_int>(rocsparse_fill_mode_lower,
+                                                              rocsparse_analysis_policy_force)),
                       rocsparse_status_success);
             rocsparse::trm_info_t* const own
                 = info.d->get_bsrsv_info(rocsparse_operation_none, rocsparse_fill_mode_lower);
@@ -460,8 +466,8 @@ namespace
         {
             ASSERT_NO_FATAL_FAILURE(build(3));
             ASSERT_EQ(donor_analysis(donor), rocsparse_status_success);
-            ASSERT_EQ((analysis<int32_t, int32_t>(rocsparse_fill_mode_lower,
-                                                  rocsparse_analysis_policy_reuse)),
+            ASSERT_EQ((analysis<rocsparse_int, rocsparse_int>(rocsparse_fill_mode_lower,
+                                                              rocsparse_analysis_policy_reuse)),
                       rocsparse_status_success);
             ASSERT_NE(donor_slot(donor), nullptr);
             EXPECT_EQ(info.d->get_bsrsv_info(rocsparse_operation_none, rocsparse_fill_mode_lower),
@@ -507,8 +513,8 @@ namespace
         {
             ASSERT_NO_FATAL_FAILURE(build());
             ASSERT_EQ(donor_analysis(donor_t::bsric0), rocsparse_status_success);
-            ASSERT_EQ((analysis<int32_t, int32_t>(rocsparse_fill_mode_lower,
-                                                  rocsparse_analysis_policy_reuse)),
+            ASSERT_EQ((analysis<rocsparse_int, rocsparse_int>(rocsparse_fill_mode_lower,
+                                                              rocsparse_analysis_policy_reuse)),
                       rocsparse_status_success);
             rocsparse::trm_info_t* const borrowed = donor_slot(donor_t::bsric0);
             ASSERT_NE(borrowed, nullptr);
@@ -544,7 +550,7 @@ namespace
 
                 ASSERT_EQ(rocsparse_destroy_mat_info(std::exchange(dest_info.d, nullptr)),
                           rocsparse_status_success);
-                ASSERT_EQ((solve_stored<int32_t, int32_t>()), rocsparse_status_success);
+                ASSERT_EQ((solve_stored<rocsparse_int, rocsparse_int>()), rocsparse_status_success);
                 expect_lower_solution();
             }
             else
@@ -555,11 +561,11 @@ namespace
                 EXPECT_EQ(
                     info.d->get_bsrsv_info(rocsparse_operation_none, rocsparse_fill_mode_lower),
                     borrowed);
-                ASSERT_EQ((solve_stored<int32_t, int32_t>()), rocsparse_status_success);
+                ASSERT_EQ((solve_stored<rocsparse_int, rocsparse_int>()), rocsparse_status_success);
                 expect_lower_solution();
 
                 ASSERT_EQ(donor_clear(donor_t::bsric0), rocsparse_status_success);
-                ASSERT_EQ((solve_stored<int32_t, int32_t>()), rocsparse_status_success);
+                ASSERT_EQ((solve_stored<rocsparse_int, rocsparse_int>()), rocsparse_status_success);
                 expect_lower_solution();
             }
         }
@@ -636,8 +642,8 @@ namespace
                                           &alpha,
                                           descr.d,
                                           d_val->ptr,
-                                          d_row32->ptr,
-                                          d_col32->ptr,
+                                          row_ptr<rocsparse_int>(),
+                                          col_ind<rocsparse_int>(),
                                           kBlockDim,
                                           info.d,
                                           d_x->ptr,
@@ -729,9 +735,9 @@ TEST_F(internal_level2_bsrsv_analysis_reuse, reuse_borrowed_bsric0_solves)
 {
     ASSERT_NO_FATAL_FAILURE(build());
     ASSERT_EQ(donor_analysis(donor_t::bsric0), rocsparse_status_success);
-    ASSERT_EQ(
-        (analysis<int32_t, int32_t>(rocsparse_fill_mode_lower, rocsparse_analysis_policy_reuse)),
-        rocsparse_status_success);
+    ASSERT_EQ((analysis<rocsparse_int, rocsparse_int>(rocsparse_fill_mode_lower,
+                                                      rocsparse_analysis_policy_reuse)),
+              rocsparse_status_success);
     ASSERT_EQ(solve_public(), rocsparse_status_success);
     expect_lower_solution();
 
@@ -820,25 +826,26 @@ TEST_F(internal_level2_bsrsv_analysis_reuse, solve_core_transpose_all_widths)
 TEST_F(internal_level2_bsrsv_analysis_reuse, mixed_width_retypes_pivot_and_solves)
 {
     ASSERT_NO_FATAL_FAILURE(build());
-    ASSERT_EQ(
-        (analysis<int32_t, int32_t>(rocsparse_fill_mode_lower, rocsparse_analysis_policy_force)),
-        rocsparse_status_success);
-    EXPECT_EQ(pivot_type(), rocsparse_indextype_i32);
+    ASSERT_EQ((analysis<rocsparse_int, rocsparse_int>(rocsparse_fill_mode_lower,
+                                                      rocsparse_analysis_policy_force)),
+              rocsparse_status_success);
+    EXPECT_EQ(pivot_type(), rocsparse::get_indextype<rocsparse_int>());
 
-    ASSERT_EQ(
-        (analysis<int64_t, int64_t>(rocsparse_fill_mode_lower, rocsparse_analysis_policy_force)),
-        rocsparse_status_success);
-    EXPECT_EQ(pivot_type(), rocsparse_indextype_i64);
-    // The public entry reads the pivot as rocsparse_int, so an i64 pivot is rejected.
+    ASSERT_EQ((analysis<other_int, other_int>(rocsparse_fill_mode_lower,
+                                              rocsparse_analysis_policy_force)),
+              rocsparse_status_success);
+    EXPECT_EQ(pivot_type(), rocsparse::get_indextype<other_int>());
+    // The public entry reads the pivot as rocsparse_int, so a pivot of the other
+    // width is rejected.
     EXPECT_EQ(solve_public(), rocsparse_status_invalid_value);
-    ASSERT_EQ((solve_stored<int64_t, int64_t>()), rocsparse_status_success);
+    ASSERT_EQ((solve_stored<other_int, other_int>()), rocsparse_status_success);
     ASSERT_NO_FATAL_FAILURE(expect_lower_solution());
-    EXPECT_EQ(stored_pivot<int64_t>(), std::numeric_limits<int64_t>::max());
+    EXPECT_EQ(stored_pivot<other_int>(), std::numeric_limits<other_int>::max());
 
-    ASSERT_EQ(
-        (analysis<int32_t, int32_t>(rocsparse_fill_mode_lower, rocsparse_analysis_policy_force)),
-        rocsparse_status_success);
-    EXPECT_EQ(pivot_type(), rocsparse_indextype_i32);
+    ASSERT_EQ((analysis<rocsparse_int, rocsparse_int>(rocsparse_fill_mode_lower,
+                                                      rocsparse_analysis_policy_force)),
+              rocsparse_status_success);
+    EXPECT_EQ(pivot_type(), rocsparse::get_indextype<rocsparse_int>());
     ASSERT_EQ(solve_public(), rocsparse_status_success);
     ASSERT_NO_FATAL_FAILURE(expect_lower_solution());
 }
@@ -968,22 +975,22 @@ TEST_F(internal_level2_bsrsv_analysis_reuse, reuse_rebuilds_analysis_of_other_wi
     ASSERT_NO_FATAL_FAILURE(expect_lower_solution());
 }
 
-// An i64 analysis of the other fill mode leaves an i64 pivot. Reuse of the
-// lower i32 bsric0 analysis must drop it and copy the donor pivot, which holds
-// the structural zero at block row 3.
+// An analysis of the other fill mode at the other width leaves a pivot of that
+// width. Reuse of the lower rocsparse_int bsric0 analysis must drop it and copy
+// the donor pivot, which holds the structural zero at block row 3.
 TEST_F(internal_level2_bsrsv_analysis_reuse, reuse_drops_mismatched_pivot)
 {
     ASSERT_NO_FATAL_FAILURE(build(3));
-    ASSERT_EQ(
-        (analysis<int64_t, int64_t>(rocsparse_fill_mode_upper, rocsparse_analysis_policy_force)),
-        rocsparse_status_success);
-    EXPECT_EQ(pivot_type(), rocsparse_indextype_i64);
+    ASSERT_EQ((analysis<other_int, other_int>(rocsparse_fill_mode_upper,
+                                              rocsparse_analysis_policy_force)),
+              rocsparse_status_success);
+    EXPECT_EQ(pivot_type(), rocsparse::get_indextype<other_int>());
 
     ASSERT_EQ(donor_analysis(donor_t::bsric0), rocsparse_status_success);
-    ASSERT_EQ(
-        (analysis<int32_t, int32_t>(rocsparse_fill_mode_lower, rocsparse_analysis_policy_reuse)),
-        rocsparse_status_success);
-    EXPECT_EQ(pivot_type(), rocsparse_indextype_i32);
+    ASSERT_EQ((analysis<rocsparse_int, rocsparse_int>(rocsparse_fill_mode_lower,
+                                                      rocsparse_analysis_policy_reuse)),
+              rocsparse_status_success);
+    EXPECT_EQ(pivot_type(), rocsparse::get_indextype<rocsparse_int>());
 
     ASSERT_EQ(solve_public(), rocsparse_status_success);
     ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);

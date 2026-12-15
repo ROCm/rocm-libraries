@@ -36,6 +36,7 @@
 
 #include "bsrsv_device_large.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <gtest/gtest.h>
 #include <limits>
@@ -54,7 +55,8 @@ namespace
                      rocsparse_diag_type      diag,
                      bool                     shared,
                      std::vector<test_T>&     y_out,
-                     J&                       pivot)
+                     J&                       pivot,
+                     J                        pivot_seed = std::numeric_limits<J>::max())
     {
         const std::vector<test_T> x = make_x();
         const std::vector<test_T> y(static_cast<size_t>(kRows), static_cast<test_T>(-7));
@@ -66,7 +68,7 @@ namespace
         rocsparse_ut::device_vector<test_T> d_x(x);
         rocsparse_ut::device_vector<test_T> d_y(y);
         rocsparse_ut::device_vector<int>    d_done(std::vector<int>(static_cast<size_t>(kMb), 0));
-        rocsparse_ut::device_vector<J>      d_pivot(std::vector<J>{std::numeric_limits<J>::max()});
+        rocsparse_ut::device_vector<J>      d_pivot(std::vector<J>{pivot_seed});
 
         ASSERT_NE(d_row_ptr.ptr, nullptr);
         ASSERT_NE(d_col_ind.ptr, nullptr);
@@ -248,6 +250,36 @@ namespace
         EXPECT_EQ(pivot, static_cast<J>(singular_row + static_cast<int32_t>(base)));
     }
 
+    // Only the first scalar diagonal the kernel visits in the diagonal block of
+    // zero_row is zero: the first one of a lower block, the last one of an
+    // upper block. The pivot starts at 3, which the zero lowers only when
+    // zero_row is smaller.
+    template <typename I, typename J>
+    void expect_first_scalar_diagonal_pivot(bool lower, bool shared, int32_t zero_row)
+    {
+        SCOPED_TRACE(::testing::Message()
+                     << (lower ? "lower" : "upper") << (shared ? " shared" : " general")
+                     << " zero row " << zero_row);
+        constexpr size_t  blk  = static_cast<size_t>(kBlockDim) * kBlockDim;
+        constexpr J       seed = 3;
+        test_matrix<I, J> a    = build_matrix<I, J>(lower);
+        const size_t      k    = lower ? 0 : kBlockDim - 1;
+        for(I j = a.row_ptr[zero_row]; j < a.row_ptr[zero_row + 1]; ++j)
+        {
+            if(a.col_ind[j] == static_cast<J>(zero_row))
+            {
+                a.val[blk * static_cast<size_t>(j) + k * kBlockDim + k] = static_cast<test_T>(0);
+            }
+        }
+        std::vector<test_T> y;
+        J                   pivot{};
+        with_device_wavefront([&](auto wf) {
+            ASSERT_NO_FATAL_FAILURE((launch_wide<decltype(wf)::value, I, J>(
+                a, 1, rocsparse_diag_type_non_unit, shared, y, pivot, seed)));
+        });
+        EXPECT_EQ(pivot, std::min(seed, static_cast<J>(zero_row)));
+    }
+
     void expect_wide_direction(bool lower, bool shared, rocsparse_direction dir)
     {
         SCOPED_TRACE(::testing::Message()
@@ -339,6 +371,21 @@ TEST(internal_level2_bsrsv_wide, zero_pivot_shared_reports_block_row)
     expect_singular_pivot<int64_t, int64_t>(false, rocsparse_index_base_one, 2, 1, true);
 }
 
+TEST(internal_level2_bsrsv_wide, zero_pivot_first_scalar_diagonal_lowers_seeded_pivot)
+{
+    for(const bool lower : {true, false})
+    {
+        for(const bool shared : {false, true})
+        {
+            for(const int32_t zero_row : {1, 6})
+            {
+                expect_first_scalar_diagonal_pivot<int64_t, int32_t>(lower, shared, zero_row);
+                expect_first_scalar_diagonal_pivot<int64_t, int64_t>(lower, shared, zero_row);
+            }
+        }
+    }
+}
+
 TEST(internal_level2_bsrsv_wide, needs_wide_predicate_boundaries)
 {
     const int64_t i32max = std::numeric_limits<int32_t>::max();
@@ -387,7 +434,7 @@ TEST(internal_level2_bsrsv_wide, wide_ind_forms_in_block_offset_in_64_bit)
 {
     struct offset_case
     {
-        int32_t             j;
+        int64_t             j;
         int                 bi;
         int                 bj;
         rocsparse_int       block_dim;
@@ -404,6 +451,11 @@ TEST(internal_level2_bsrsv_wide, wide_ind_forms_in_block_offset_in_64_bit)
         // One strict-triangle entry in both storage directions.
         {2, 3, 46340, 46341, rocsparse_direction_row, 4295161925},
         {2, 3, 46340, 46341, rocsparse_direction_column, 6442418505},
+        // Block 2^32 + 1, past the range of a 32-bit block index.
+        {4294967297, 0, 0, 2, rocsparse_direction_row, 17179869188},
+        {4294967297, 0, 0, 2, rocsparse_direction_column, 17179869188},
+        {4294967297, 1, 0, 2, rocsparse_direction_row, 17179869190},
+        {4294967297, 1, 0, 2, rocsparse_direction_column, 17179869189},
     };
 
     for(const offset_case& c : cases)
