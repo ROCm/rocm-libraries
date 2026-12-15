@@ -41,16 +41,16 @@ std::vector<uint8_t> buildSerializedTrainGraph(bool useOptionalTensors,
                                                bool runtimeMomentum = false)
 {
     const std::vector<int64_t> dims = {2, 3, 4, 4};
-    BatchnormTrainTensorBundle<float, float, float> tensorBundle(
+    hipdnn_sdk_test_utils::BatchnormTrainTensorBundle<float, float, float> tensorBundle(
         dims, 1, TensorLayout::NCHW, useOptionalTensors);
-    auto graphTuple = buildBatchnormTrainGraph(tensorBundle,
-                                               DataType::FLOAT,
-                                               DataType::FLOAT,
-                                               DataType::FLOAT,
-                                               DataType::FLOAT,
-                                               useOptionalTensors,
-                                               runtimeEpsilon,
-                                               runtimeMomentum);
+    auto graphTuple = hipdnn_sdk_test_utils::buildBatchnormTrainGraph(tensorBundle,
+                                                                      DataType::FLOAT,
+                                                                      DataType::FLOAT,
+                                                                      DataType::FLOAT,
+                                                                      DataType::FLOAT,
+                                                                      useOptionalTensors,
+                                                                      runtimeEpsilon,
+                                                                      runtimeMomentum);
     auto [serialized, err] = std::get<0>(graphTuple)->to_binary();
     EXPECT_TRUE(err.is_good()) << err.get_message();
     return serialized;
