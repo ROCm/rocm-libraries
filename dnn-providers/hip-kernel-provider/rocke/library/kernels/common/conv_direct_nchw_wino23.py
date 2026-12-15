@@ -110,6 +110,9 @@ class NchwWino23Spec:
     rowwise: bool = False
     # pf (resident only): prefetch the next (tile block, chunk) step's inputs
     pf: bool = False
+    # blk (resident only): 1-D grid, XCD-grouped logical ids, contiguous tile
+    # ranges per workgroup
+    blk: bool = False
     num_cus: int = 256
 
     # Run-side contract (as the other native-NCHW forward specs).
@@ -136,6 +139,8 @@ class NchwWino23Spec:
         p = self.problem
         n_kt = ceil_div(p.total_k, 16 * self.nb)
         n_tb = ceil_div(self.n_tiles(), 16 * self.waves)
+        if self.resident and self.blk:
+            return (self.num_cus * self.occ, 1, 1)
         if self.resident:
             gp = max(self.num_cus * self.occ // n_kt, 1)
             return (min(gp, n_tb), n_kt, 1)
@@ -153,6 +158,8 @@ class NchwWino23Spec:
             fl += "_rw"
         if self.pf:
             fl += "_pf"
+        if self.blk:
+            fl += "_blk"
         return f"{self.name}_{p.dtype}_p{p.PAD}x{p.PAD_W}_nb{self.nb}_w{self.waves}{wpe}{fl}"
 
     def validate(self) -> None:
@@ -177,10 +184,10 @@ class NchwWino23Spec:
             raise ValueError("wino23: wave64")
         if self.ft and not (self.lds_u or self.resident):
             raise ValueError("wino23: ft stages U in LDS (lds_u or resident)")
+        if self.blk and (not self.resident or self.pf or (self.num_cus * self.occ) % 8):
+            raise ValueError("wino23: blk needs resident (no pf), workgroups % 8 == 0")
         if self.pf and not self.resident:
             raise ValueError("wino23: pf needs resident")
-        if self.flip and not self.ft:
-            raise ValueError("wino23: flip needs ft")
         if self.resident:
             if p.total_c > 32 * self.resident:
                 raise ValueError("wino23: C exceeds the resident chunks")
@@ -214,6 +221,12 @@ _AOT_CELLS = (
     (2, 12, 3, True, True, 4, 1, True, False),
     (1, 8, 0, True, True, 8, 1, False, False),
 )
+# Pre-kernel filter transform cells (big C: the per-chunk in-kernel transform
+# would be redone by every workgroup): (nb, waves, rowwise).
+_AOT_CELLS_PRE = ((2, 4, False), (3, 4, False))
+
+
+_BLK = False  # blocked-walk form of the resident cells (no gain measured; off)
 
 
 def nchw_wino23_knobs(pad: int):
@@ -228,6 +241,16 @@ def nchw_wino23_knobs(pad: int):
             k.update(rowwise=True)
         if pf:
             k.update(pf=True)
+        forms = [k, dict(k, blk=True)] if (res and _BLK) else [k]
+        for kf in forms:
+            if pad in (0, 1):
+                yield kf
+            if pad in (1, 2):
+                yield dict(kf, flip=True)
+    for nb, w, rw in _AOT_CELLS_PRE:
+        k = dict(nb=nb, waves=w, waves_per_eu=0, lds_u=True, st32=True)
+        if rw:
+            k.update(rowwise=True)
         if pad in (0, 1):
             yield k
         if pad in (1, 2):
@@ -369,7 +392,21 @@ def build_nchw_wino23(spec: NchwWino23Spec, arch: str = "gfx950") -> KernelDef:
     if RES:
         # persistent: GP workgroups per K tile, K tile = block_id_y
         GP = b.smax(b.div(b.const_i32(spec.num_cus * spec.occ), n_kt), c1)
-    kb0 = b.mul(b.block_id_y(), b.const_i32(NB))
+    if spec.blk:
+        # 1-D persistent grid; workgroups on one XCD (block id % 8) take
+        # consecutive logical ids, every K tile of a tile range on one XCD.
+        G = spec.num_cus * spec.occ
+        f = b.block_id_x()
+        lg = b.add(
+            b.mul(b.mod(f, b.const_i32(8)), b.const_i32(G // 8)),
+            b.div(f, b.const_i32(8)),
+        )
+        kt = b.mod(lg, n_kt)
+        lid = b.div(lg, n_kt)
+        n_lid = b.div(b.const_i32(G), n_kt)
+        kb0 = b.mul(kt, b.const_i32(NB))
+    else:
+        kb0 = b.mul(b.block_id_y(), b.const_i32(NB))
     u_lane = b.mul(lane, b.const_i32(16))
     frag_bytes = 64 * 16
     kb_stride = b.mul(n_cb, b.const_i32(_XI * frag_bytes))
@@ -826,6 +863,17 @@ def build_nchw_wino23(spec: NchwWino23Spec, arch: str = "gfx950") -> KernelDef:
             stage_u(ucb, sync=False)
     b.sync_lds_only()
     n_tb = b.div(b.add(n_tiles, b.const_i32(16 * WAVES - 1)), b.const_i32(16 * WAVES))
+    if spec.blk:
+        # a contiguous range of tile blocks per workgroup (vertical window
+        # overlap stays in this XCD's L2)
+        per = b.div(b.add(n_tb, b.sub(n_lid, c1)), n_lid)
+        t_lo = b.smin(b.mul(lid, per), n_tb)
+        t_hi = b.smin(b.add(t_lo, per), n_tb)
+        t_hi = b.select(b.cmp_lt(lid, n_lid), t_hi, t_lo)
+        tl = b.scf_for(t_lo, t_hi, c1, iv_name="tb")
+        with tl as tb:
+            tile_block(tb)
+        return b.kernel
     if not spec.pf:
         tl = b.scf_for(b.block_id_x(), n_tb, GP, iv_name="tb")
         with tl as tb:
