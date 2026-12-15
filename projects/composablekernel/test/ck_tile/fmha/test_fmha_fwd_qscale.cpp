@@ -1456,6 +1456,20 @@ std::pair<float, float> MaxDiff(const std::vector<float>& x, const std::vector<f
     return {abs_diff, rel_diff};
 }
 
+// Largest RMS, over rows of cols elements, of the difference of two equally sized vectors.
+float MaxRowRms(const std::vector<float>& x, const std::vector<float>& y, std::size_t cols)
+{
+    float worst = 0.f;
+    for(std::size_t r = 0; r + cols <= x.size() && r + cols <= y.size(); r += cols)
+    {
+        float sum = 0.f;
+        for(std::size_t c = 0; c < cols; ++c)
+            sum += (x[r + c] - y[r + c]) * (x[r + c] - y[r + c]);
+        worst = std::max(worst, std::sqrt(sum / static_cast<float>(cols)));
+    }
+    return worst;
+}
+
 static const auto kDirectHdims =
     kIsFp8Config ? kEarlyExitHdims : std::vector<std::tuple<int, int>>{};
 static const auto kQrTdmDirectHdims =
@@ -1566,9 +1580,13 @@ TEST_P(QuantScaleBlockScaleQ64, DataTypeConfig)
     EXPECT_TRUE(std::all_of(q64.o.begin(), q64.o.end(), [](float x) { return std::isfinite(x); }));
     EXPECT_TRUE(std::any_of(q64.o.begin(), q64.o.end(), [](float x) { return x != 0.f; }));
     const auto [max_abs, max_rel] = MaxDiff(q64.o, q128.o);
+    const float max_row_rms       = MaxRowRms(q64.o, q128.o, static_cast<std::size_t>(hdim));
     RecordProperty("max_abs_diff", std::to_string(max_abs));
     RecordProperty("max_rel_diff", std::to_string(max_rel));
-    EXPECT_TRUE(NearlyEqual(q64.o, q128.o, 5e-2f, 2e-2f))
+    RecordProperty("max_row_rms_diff", std::to_string(max_row_rms));
+    // qr_tdm_sched rounds P stochastically: bound each row's RMS difference, not every element.
+    EXPECT_LE(max_row_rms, 8e-2f) << q64.kernel << " vs " << q128.kernel;
+    EXPECT_TRUE(NearlyEqual(q64.o, q128.o, 0.f, 1.8e-1f))
         << "max_abs_diff " << max_abs << " max_rel_diff " << max_rel << ": " << q64.kernel << " vs "
         << q128.kernel;
 }
