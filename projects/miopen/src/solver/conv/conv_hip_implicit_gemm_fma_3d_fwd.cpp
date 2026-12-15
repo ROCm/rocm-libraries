@@ -51,6 +51,12 @@ constexpr std::size_t kBlockSize = 256;
 // channel tile idle; on gfx1151 a depthwise 3x3x3 case ran 30x slower than ConvDirectNaiveConvFwd.
 // Ungrouped convolutions are kept at any channel count.
 constexpr std::size_t kMinOutChannelsPerGroup = 16;
+// Input channels per group from which fp32 ranks above GemmFwdRest in the immediate-mode fallback.
+// The kernel steps through 16 input channels per loop iteration, so with very few channels most of
+// each step is idle. On gfx1151 (K 15, 3x3x3, dilation 1-16, 128^3 and 256^3), at Cin 1-2
+// GemmFwdRest is faster (1.1-2.4x); from Cin 3 this solver is faster (0.84-0.88x of GemmFwdRest's
+// time at Cin 3, 0.35x at Cin 8), and GemmFwdRest also needs a ~5 GiB Im2Col at Cin 3 and 256^3.
+constexpr std::size_t kMinFastInChannels = 3;
 // Workgroups for the weight transpose; it loops over the remaining elements.
 constexpr std::size_t kMaxTransposeGroups = 1024;
 // Per-dimension HSA grid limits, in work-items.
@@ -264,6 +270,21 @@ ConvHipImplicitGemmFma3dFwd::GetWorkspaceSize(const ExecutionContext&,
     return NeedsWeightTranspose(problem) ? problem.GetWeightsSize() : 0;
 }
 
+float ConvHipImplicitGemmFma3dFwd::GetWti(const ExecutionContext&,
+                                          const miopen::conv::ProblemDescription& problem) const
+{
+    // The immediate-mode fallback (Fast find mode with no find-db record) ranks by WTI. GemmFwdRest
+    // reports 0.36 for a batch-1 3D problem (one Im2Col, one GEMM) and less for larger batches, so
+    // at 0.02 this solver ranked below it although it needs no Im2Col workspace and runs faster in
+    // fp32: on gfx1151, the dilated 3x3x3 Cin 15 layers of the brainchop mindgrab model at 256^3
+    // take ~97 ms here and 500-650 ms on GemmFwdRest, which also needs a ~25 GiB Im2Col workspace
+    // at that size. Below kMinFastInChannels input channels per group GemmFwdRest stays ahead.
+    // fp16 and bf16 keep 0.02, so ConvHipImplicitGemm3DGroupFwdXdlops (1.0 there) ranks first.
+    const auto c_per_g =
+        problem.GetInChannels() / static_cast<std::size_t>(problem.GetGroupCount());
+    return (problem.IsFp32() && c_per_g >= kMinFastInChannels) ? 0.5f : 0.02f;
+}
+
 #else
 
 bool ConvHipImplicitGemmFma3dFwd::IsApplicable(const ExecutionContext&,
@@ -283,6 +304,12 @@ ConvHipImplicitGemmFma3dFwd::GetWorkspaceSize(const ExecutionContext&,
                                               const miopen::conv::ProblemDescription&) const
 {
     return 0;
+}
+
+float ConvHipImplicitGemmFma3dFwd::GetWti(const ExecutionContext&,
+                                          const miopen::conv::ProblemDescription&) const
+{
+    return wti_approximate_worst;
 }
 
 #endif

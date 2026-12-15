@@ -26,6 +26,17 @@
 
 #include "unit_conv_solver.hpp"
 
+#include <miopen/convolution.hpp>
+#include <miopen/miopen.h>
+#include <miopen/solver_id.hpp>
+
+#include "find_db.hpp"
+#include "get_handle.hpp"
+
+#include <algorithm>
+#include <string>
+#include <vector>
+
 namespace {
 
 auto GetConvTestCases(miopenDataType_t datatype, miopenTensorLayout_t layout)
@@ -121,3 +132,105 @@ INSTANTIATE_TEST_SUITE_P(Quick,
                          testing::Combine(testing::Values(GetTestParams()),
                                           testing::Values(GetConvTestCases(miopenFloat,
                                                                            miopenTensorNCDHW)[0])));
+
+// Fast find mode with no find-db record takes the immediate-mode WTI fallback. For a dilated fp32
+// 3D convolution this solver must rank above GemmFwdRest there, which needs a large Im2Col
+// workspace and is several times slower (rocm-libraries#15511).
+namespace {
+
+// Solver names in the order the immediate-mode API ranks them, for a dilated 3x3x3 convolution with
+// `in_channels` input channels.
+std::vector<std::string> FastModeForwardSolutions(miopenDataType_t datatype,
+                                                  std::size_t in_channels = 16)
+{
+    miopen::TensorDescriptor x{
+        datatype, miopenTensorNCDHW, std::vector<std::size_t>{1, in_channels, 32, 32, 32}};
+    miopen::TensorDescriptor w{
+        datatype, miopenTensorNCDHW, std::vector<std::size_t>{16, in_channels, 3, 3, 3}};
+    miopen::ConvolutionDescriptor conv{
+        3, miopenConvolution, miopenPaddingDefault, {4, 4, 4}, {1, 1, 1}, {4, 4, 4}, {0, 0, 0}};
+    // Set on the descriptor: MIOPEN_FIND_MODE is read once per process.
+    conv.findMode.Set(miopen::FindMode::Values::Fast);
+    auto y = conv.GetForwardOutputTensor(x, w, datatype);
+
+    auto&& handle     = get_handle();
+    std::size_t count = 0;
+    EXPECT_EQ(miopenConvolutionForwardGetSolutionCount(&handle, &w, &x, &conv, &y, &count),
+              miopenStatusSuccess);
+    std::vector<miopenConvSolution_t> solutions(count);
+    EXPECT_EQ(miopenConvolutionForwardGetSolution(
+                  &handle, &w, &x, &conv, &y, count, &count, solutions.data()),
+              miopenStatusSuccess);
+    solutions.resize(count);
+
+    std::vector<std::string> names;
+    for(const auto& solution : solutions)
+        names.push_back(miopen::solver::Id{solution.solution_id}.ToString());
+    return names;
+}
+
+bool Contains(const std::vector<std::string>& names, const std::string& name)
+{
+    return std::find(names.begin(), names.end(), name) != names.end();
+}
+
+} // namespace
+
+class GPU_UnitTestConvSolverHipImplicitGemmFma3dFwdFastMode_FP32
+    : public ::testing::TestWithParam<int>
+{
+};
+
+TEST_P(GPU_UnitTestConvSolverHipImplicitGemmFma3dFwdFastMode_FP32, RanksFirstForDilatedConv)
+{
+    miopen::ScopedFindDb no_find_db;
+    const auto names = FastModeForwardSolutions(miopenFloat);
+    if(!Contains(names, "ConvHipImplicitGemmFma3dFwd"))
+        GTEST_SKIP() << "ConvHipImplicitGemmFma3dFwd does not apply on this device";
+    ASSERT_FALSE(names.empty());
+    EXPECT_EQ(names.front(), "ConvHipImplicitGemmFma3dFwd");
+}
+
+// With 1 or 2 input channels most of each 16-channel kernel step is idle and GemmFwdRest is faster
+// (brainchop mindgrab layer 0 has 1), so this solver must not be the immediate-mode pick; from 3 on
+// it must be.
+TEST_P(GPU_UnitTestConvSolverHipImplicitGemmFma3dFwdFastMode_FP32, InputChannelThreshold)
+{
+    miopen::ScopedFindDb no_find_db;
+    for(const std::size_t in_channels : {1, 2, 3})
+    {
+        const auto names = FastModeForwardSolutions(miopenFloat, in_channels);
+        if(!Contains(names, "ConvHipImplicitGemmFma3dFwd"))
+            GTEST_SKIP() << "ConvHipImplicitGemmFma3dFwd does not apply on this device";
+        ASSERT_FALSE(names.empty());
+        if(in_channels < 3)
+            EXPECT_NE(names.front(), "ConvHipImplicitGemmFma3dFwd") << "Cin " << in_channels;
+        else
+            EXPECT_EQ(names.front(), "ConvHipImplicitGemmFma3dFwd") << "Cin " << in_channels;
+    }
+}
+
+class GPU_UnitTestConvSolverHipImplicitGemmFma3dFwdFastMode_BFP16
+    : public ::testing::TestWithParam<int>
+{
+};
+
+// bf16 keeps the low WTI, so the CK solver stays ahead wherever it applies.
+TEST_P(GPU_UnitTestConvSolverHipImplicitGemmFma3dFwdFastMode_BFP16, RanksBelowCk)
+{
+    miopen::ScopedFindDb no_find_db;
+    const auto names = FastModeForwardSolutions(miopenBFloat16);
+    const auto fma   = std::find(names.begin(), names.end(), "ConvHipImplicitGemmFma3dFwd");
+    const auto ck    = std::find(names.begin(), names.end(), "ConvHipImplicitGemm3DGroupFwdXdlops");
+    if(fma == names.end() || ck == names.end())
+        GTEST_SKIP() << "ConvHipImplicitGemmFma3dFwd and the CK solver do not both apply";
+    EXPECT_LT(ck - names.begin(), fma - names.begin());
+}
+
+INSTANTIATE_TEST_SUITE_P(Quick,
+                         GPU_UnitTestConvSolverHipImplicitGemmFma3dFwdFastMode_FP32,
+                         testing::Values(0));
+
+INSTANTIATE_TEST_SUITE_P(Quick,
+                         GPU_UnitTestConvSolverHipImplicitGemmFma3dFwdFastMode_BFP16,
+                         testing::Values(0));
