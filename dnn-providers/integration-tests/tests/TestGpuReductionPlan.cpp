@@ -338,8 +338,7 @@ TEST(TestGpuReductionPlanDeviceFp32, ExecutePlanRankSix)
     hipdnn_data_sdk::utilities::Tensor<float> yGpu(yDims);
     hipdnn_data_sdk::utilities::Tensor<float> yCpu(yDims);
 
-    hipdnn_test_sdk::utilities::fillWithRandomValues(
-        xTensor, -1.0f, 1.0f, hipdnn_test_sdk::utilities::getGlobalTestSeed());
+    xTensor.fillWithRandomValues(-1.0f, 1.0f, hipdnn_test_sdk::utilities::getGlobalTestSeed());
 
     std::unordered_map<int64_t, void*> gpuVariantPack;
     gpuVariantPack[ReductionGraphSpec::X_UID] = xTensor.rawDeviceData();

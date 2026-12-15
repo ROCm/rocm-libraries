@@ -152,8 +152,9 @@ void GpuFpReferenceReduction::launchReduction(
     if(numDims > 8)
     {
         extMetadata.markHostModified();
-        const long long* devPtr = extMetadata.deviceData();
+        const auto* devPtr = static_cast<const long long*>(extMetadata.deviceData());
         args.extInputStrides = devPtr + (0 * numDims);
+
         args.extOutputStrides = devPtr + (1 * numDims);
         args.extOutputLogicalStrides = devPtr + (2 * numDims);
         args.extReductionDomainAxes = devPtr + (3 * numDims);

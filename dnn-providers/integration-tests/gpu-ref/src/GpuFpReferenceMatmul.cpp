@@ -100,8 +100,9 @@ void GpuFpReferenceMatmul::launchMatmul(const void* aPtr,
             hostBuf[(5 * rank) + i] = static_cast<long long>(cStrides[i]);
         }
         extMetadata.markHostModified();
-        const long long* devPtr = extMetadata.deviceData();
+        const auto* devPtr = static_cast<const long long*>(extMetadata.deviceData());
         args.extADims = devPtr + (0 * rank);
+
         args.extAStrides = devPtr + (1 * rank);
         args.extBDims = devPtr + (2 * rank);
         args.extBStrides = devPtr + (3 * rank);
