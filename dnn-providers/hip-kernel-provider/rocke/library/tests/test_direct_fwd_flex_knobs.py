@@ -258,11 +258,6 @@ def _knob_specs(dtype):
 # --------------------------------------------------------------------------- CPU
 
 
-@pytest.mark.gpu
-@pytest.mark.gpu
-@pytest.mark.gpu
-@pytest.mark.gpu
-@pytest.mark.gpu
 @pytest.mark.parametrize("dtype", _DTYPES)
 @pytest.mark.parametrize("rid,build,row", _all_rows(), ids=[r[0] for r in _all_rows()])
 def test_rows_are_valid_and_build(rid, build, row, dtype):
@@ -970,6 +965,7 @@ def _check(out_dev, shape, dtype, ref):
     assert rel < _TOL[dtype], rel
 
 
+@pytest.mark.gpu
 @pytest.mark.parametrize("dtype", _DTYPES)
 @pytest.mark.parametrize("row", _FWD_ROWS, ids=lambda r: r[0])
 def test_forward_knob_class_matches_the_reference(row, dtype):
@@ -1019,18 +1015,21 @@ def _run_dgrad_through_forward(row, dtype, own_filter):
     _check(dx, (dp.N, dp.H, dp.W, dp.total_c), dtype, ref)
 
 
+@pytest.mark.gpu
 @pytest.mark.parametrize("dtype", _DTYPES)
 @pytest.mark.parametrize("row", _WT_ROWS, ids=lambda r: r[0])
 def test_dgrad_through_forward_own_filter(row, dtype):
     _run_dgrad_through_forward(row, dtype, own_filter=True)
 
 
+@pytest.mark.gpu
 @pytest.mark.parametrize("dtype", _DTYPES)
 @pytest.mark.parametrize("row", _TRANSPOSED_ROWS, ids=lambda r: r[0])
 def test_dgrad_through_forward_tiled_transpose(row, dtype):
     _run_dgrad_through_forward(row, dtype, own_filter=False)
 
 
+@pytest.mark.gpu
 @pytest.mark.parametrize("dtype", _DTYPES)
 @pytest.mark.parametrize("row", _DS_ROWS, ids=lambda r: r[0])
 def test_strided_dgrad_in_one_launch(row, dtype):
@@ -1061,6 +1060,7 @@ def test_strided_dgrad_in_one_launch(row, dtype):
     _check(dx, dx_shape, dtype, ref)
 
 
+@pytest.mark.gpu
 @pytest.mark.parametrize("dtype", _DTYPES)
 @pytest.mark.parametrize(
     "KH,KW,pad,C,K",
