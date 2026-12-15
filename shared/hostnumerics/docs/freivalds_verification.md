@@ -64,8 +64,11 @@ adapter preserves those existing operations around its linear check.
 Arithmetic uses the prime `P = 2^61 - 1`. For a nonzero right probe r and left
 probe t, preparation computes the expected `D*r` and `t^T*D` from factored
 matrix-vector products, incorporating the linear epilogue modulo P. It does not
-compute a dense M-by-N reference product. The projection work is
-`O(MK + KN + MN)` when C or bias needs full traversal.
+compute a dense M-by-N reference product. Preparation bounds and projects C and
+bias at their input shapes. For example, if each column repeats the same vector
+b, the two projections are `b * sum(r)` and `(t^T * b) * ones(1, N)`.
+The same rule applies with the axes exchanged, or on both axes for a scalar.
+Only a full M-by-N term requires M-by-N traversal during preparation.
 
 `plan.copyRequest()` provides the shape, output encoding, integer probes, request
 identity, fast-path magnitude threshold, and maximum exception count. A device
@@ -168,7 +171,10 @@ seeds are useful test coverage, rather than an adversarial-security mechanism.
 `FreivaldsLimits` bounds preparation storage, projection multiply-add work,
 observation storage, exceptional recomputation and reported coordinates.
 Preparation checks its storage estimate before shape-sized allocation, including
-operand transformation scratch. Ordered scales also count toward its work limit.
+operand transformation scratch. Each projection direction charges one multiply-add
+per logical element of A, B, active C and bias, before broadcasting. Each ordered
+operand scale adds one multiply per element of its operand. Probe additions and
+scaling the resulting vectors do not count as projection multiply-adds.
 `retainedInputBytes` counts only encoded input snapshots; factors, probes and
 other summaries are additional storage covered by the preparation budget.
 

@@ -107,6 +107,90 @@ TEST(Freivalds, DenseIntegerOracleWithScalesBiasRoundingAndSaturation) {
     }
 }
 
+TEST(Freivalds, ProjectsAddendAndBiasAtTheirUnexpandedShapes) {
+    constexpr auto type = ScalarType::Float32;
+    const auto a = Tensor::copyNativeValues<float>(Shape{2, 1}, std::array{1.f, -2.f});
+    const auto b = Tensor::copyNativeValues<float>(Shape{1, 3}, std::array{1.f, -1.f, 2.f});
+    constexpr std::array product{1, -1, 2, -2, 2, -4};
+    struct Case {
+        Tensor term;
+        std::array<int, 6> dense;
+    };
+    const std::array row{2.f, -5.f, 1.f};
+    const Case cases[] = {
+        {Tensor(-3.f), {-3, -3, -3, -3, -3, -3}},
+        {Tensor::copyNativeValues<float>(Shape{1}, std::array{4.f}), {4, 4, 4, 4, 4, 4}},
+        {Tensor::copyNativeValues<float>(Shape{3}, row), {2, -5, 1, 2, -5, 1}},
+        {Tensor::copyNativeValues<float>(Shape{1, 3}, row), {2, -5, 1, 2, -5, 1}},
+        {Tensor::copyNativeStorage<float>(Layout(Shape{2, 1}, {-2, 1}, 3),
+                                          std::array{0.5f, -1.f, 0.5f, 9.f}),
+         {9, 9, 9, -1, -1, -1}},
+        {Tensor::copyNativeValues<float>(Shape{2, 3}, std::array{1.f, -7.f, 3.f, 2.f, 4.f, -2.f}),
+         {1, -7, 3, 2, 4, -2}},
+    };
+    for (const auto& [term, dense] : cases) {
+        SCOPED_TRACE(testing::PrintToString(dense));
+        for (bool asAddend : {true, false}) {
+            SCOPED_TRACE(asAddend);
+            EpilogueOptions e(type);
+            if (asAddend) {
+                e.addend = term;
+                e.addendScale = Tensor(-2.f);
+            } else {
+                e.bias = term;
+            }
+            e.outputScale = Tensor(-3.f);
+            FreivaldsLimits limits;
+            const size_t work = 2 * (2 + 3 + term.elementCount());
+            limits.maxPreparationMultiplyAdds = work - 1;
+            const auto prepare = [&] {
+                return prepareFreivalds(a, b, MatmulOptions{type}, e, type, 10553, limits);
+            };
+            EXPECT_EQ(std::get<FreivaldsPreparationFailure>(prepare()).status,
+                      VerificationStatus::Incomplete);
+            limits.maxPreparationMultiplyAdds = work;
+            const auto plan = requirePlan(prepare());
+            EXPECT_EQ(plan.statistics().preparationMultiplyAdds, work);
+            EXPECT_EQ(plan.statistics().retainedInputBytes, (work / 2) * sizeof(float));
+            const int coefficient = asAddend ? -2 : 1;
+            Tensor d(type, Shape{2, 3});
+            int bound = 0;
+            for (size_t i = 0; i < dense.size(); ++i) {
+                const int expected = -3 * (product[i] + coefficient * dense[i]);
+                EXPECT_EQ(plan.exactValue(i / 3, i % 3), expected);
+                d.storeFrom({i / 3, i % 3}, expected, truncateAndWrap);
+                const int rowBound = i < 3 ? 2 : 4;
+                bound = std::max(bound, 3 * (rowBound + std::abs(coefficient * dense[i])));
+            }
+            EXPECT_EQ(plan.statistics().maximumResultMagnitude, bound);
+            EXPECT_EQ(plan.check(d, 0, {}).status, VerificationStatus::Passed);
+            d.storeFrom({1, 2}, 1, truncateAndWrap);
+            EXPECT_EQ(plan.check(d, 0, {}).status, VerificationStatus::Mismatch);
+        }
+    }
+}
+
+TEST(Freivalds, BroadcastBoundsApplyBeforeOutputScalingAndIgnoreInactiveAddend) {
+    constexpr auto type = ScalarType::Float32;
+    Tensor a(type, Shape{2, 0}), b(type, Shape{0, 3});
+    EpilogueOptions e(type);
+    e.outputScale = Tensor(0.f);
+    e.addend = Tensor(0.5f);
+    e.addendScale = Tensor(0.f);
+    e.bias = Tensor::copyNativeValues<float>(Shape{2, 1}, std::array{1.f, 0x1p24f});
+    FreivaldsLimits limits;
+    limits.maxPreparationMultiplyAdds = 4;
+    const auto prepare = [&] {
+        return prepareFreivalds(a, b, MatmulOptions{type}, e, type, 0, limits);
+    };
+    EXPECT_EQ(std::get<FreivaldsPreparationFailure>(prepare()).status,
+              VerificationStatus::Unsupported);
+    e.bias->storeFrom({1, 0}, 7, truncateAndWrap);
+    const auto plan = requirePlan(prepare());
+    EXPECT_EQ(plan.statistics().preparationMultiplyAdds, 4);
+    EXPECT_EQ(plan.check(Tensor(type, Shape{2, 3}), 0, {}).status, VerificationStatus::Passed);
+}
+
 TEST(Freivalds, ImmutableInputsAndSingleAndCancellingErrors) {
     Tensor a(ScalarType::Float32, Shape{2, 3}), b(ScalarType::Float32, Shape{3, 2});
     for (size_t i = 0; i < 2; ++i)
