@@ -29,7 +29,12 @@ NB_MODULE(_hostnumerics, module) {
 Each pair (i, j) contributes i + 4*j, low nibble first. The UInt8 result
 replaces the even axis extent n with ceil(n / 4). For example, the six
 positions [0, 2, 1, 3, 0, 1] produce the two bytes [0xd8, 0x04].)doc");
-    module.def("sum", &roc::hostnumerics::sum, "input"_a, "axis"_a, "keepdims"_a = false);
-    module.def("mean", &roc::hostnumerics::mean, "input"_a, "axis"_a, "keepdims"_a = false);
-    module.def("max", &roc::hostnumerics::maximum, "input"_a, "axis"_a, "keepdims"_a = false);
+    module.def("sum", &roc::hostnumerics::sum, "input"_a, "axis"_a, "keepdims"_a = false,
+               "Sum a Float32 or Float64 tensor along an axis, propagating NaNs. Empty "
+               "slices sum to zero.");
+    module.def("mean", &roc::hostnumerics::mean, "input"_a, "axis"_a, "keepdims"_a = false,
+               "Average a Float32 or Float64 tensor along a nonempty axis, propagating NaNs.");
+    module.def("max", &roc::hostnumerics::maximum, "input"_a, "axis"_a, "keepdims"_a = false,
+               "Signed maximum of a Float32 or Float64 tensor along a nonempty axis, "
+               "propagating NaNs.");
 }
