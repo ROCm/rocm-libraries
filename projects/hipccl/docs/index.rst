@@ -20,9 +20,8 @@ The hipCCL project is located in `ROCm/rocm-libraries <https://github.com/ROCm/r
     * :doc:`Install hipCCL <install/install>`
     * :doc:`Build from source <install/build>`
 
-  .. grid-item-card:: How to
-
-    * :doc:`Use hipCCL in a project <how-to/use-hipccl>`
+.. grid:: 2
+  :gutter: 3
 
   .. grid-item-card:: Concepts
 
