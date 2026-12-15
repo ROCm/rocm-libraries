@@ -887,3 +887,32 @@ def test_gfx950_wgrad_holds_a_fixed_16bit_atomic_to_its_own_limit(dtype):
     # The CK-formula fallback on gfx950 too (no cost model asked: an override).
     r = _wgrad(FALLBACK_WGRAD, "gfx950", dtype, reduction="atomic", override=512)
     assert (r.split_k, r.two_stage) == (WGRAD_ATOMIC_16BIT_MAX_SPLIT_K, False)
+
+
+@pytest.mark.parametrize(("arch", "cap"), (("gfx950", 64), ("gfx942", 128)))
+def test_cost_fit_load_caps_a_16bit_atomic_curve_at_the_arch_cap(tmp_path, arch, cap):
+    """split_k_cost_fit._load gives a 16-bit single-stage split-K curve the
+    resolver's own cap for ``arch`` (64 on gfx950 wgrad, 128 elsewhere)."""
+    from benchmarks.common.split_k_cost_fit import _load
+    from dispatch import grouped_convolution as gc
+
+    ident = next(
+        e.identity
+        for e in gc.registered_conv_grouped_instances("gfx950", direction="wgrad")
+        if not e.identity.is_direct
+        and e.identity.split_k > 1
+        and not e.identity.two_stage
+        and e.identity.dtype_d == "bf16"
+    )
+    label = ident.label()
+    assert label.startswith("wgrad-"), label
+    cmd = (
+        "convbfp16 -n 2 -c 64 -H 14 -W 14 -k 64 -y 3 -x 3 -p 1 -q 1 "
+        "-u 1 -v 1 -l 1 -j 1 -g 1 -F 4"
+    )
+    (tmp_path / "shape.log").write_text(
+        f"# CMD {cmd}\n[ok] 1.0 TFLOPS 0.5 ms {label} @split_k=8\nBest: x\n"
+    )
+    (kernel,) = _load([str(tmp_path)], arch=arch)
+    assert (kernel.reduction.name, kernel.reduction.accum_dtype) == ("atomic", "bf16")
+    assert kernel.reduction.max_split_k == cap

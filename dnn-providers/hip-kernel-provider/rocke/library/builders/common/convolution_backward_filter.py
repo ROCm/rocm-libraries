@@ -1958,6 +1958,12 @@ def gfx950_conv_wgrad_aot_plan(
         return None, error
     if problem.dtype != spec.dtype:
         return None, f"dtype {problem.dtype} != instance dtype {spec.dtype}"
+    # The instance's own contract first (field types and 0/1 flag domains
+    # included): a spec the packaging refuses, e.g. two_stage="0", which every
+    # truthiness test below would read as two-stage, gets no plan.
+    ok, why = supports_gfx950_conv_wgrad_aot(spec)
+    if not ok:
+        return None, f"unsupported instance: {why}"
     if spec.is_helper:
         return None, "a helper instance is launched only by its pipeline"
     if allow_16bit_atomic_split_k is None:

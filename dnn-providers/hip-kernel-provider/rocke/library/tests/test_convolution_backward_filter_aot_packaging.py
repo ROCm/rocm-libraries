@@ -842,3 +842,22 @@ def test_the_provider_held_families_diverge_from_the_dispatcher_by_design():
         s for s in candidates if s.direct_variant not in PROVIDER_HELD_DIRECT_VARIANTS
     ]
     assert shipped == []
+
+
+@pytest.mark.parametrize("value", ("0", 2, True))
+def test_a_spec_outside_its_contract_gets_no_plan(value):
+    """gfx950_conv_wgrad_aot_plan validates the instance before planning it:
+    a spec supports_gfx950_conv_wgrad_aot refuses (a string or out-of-domain
+    flag that a truthiness test would read as set) is refused, not planned."""
+    import dataclasses
+
+    problem = _PROBLEMS[0]
+    spec = next(
+        s
+        for s in gfx950_conv_wgrad_aot_runtime_candidates(problem, _catalog())
+        if not s.is_direct and s.dtype == problem.dtype
+    )
+    assert gfx950_conv_wgrad_aot_plan(spec, problem)[0] is not None
+    bad = dataclasses.replace(spec, two_stage=value)
+    plan, why = gfx950_conv_wgrad_aot_plan(bad, problem)
+    assert (plan, why) == (None, "unsupported instance: two_stage must be 0 or 1")

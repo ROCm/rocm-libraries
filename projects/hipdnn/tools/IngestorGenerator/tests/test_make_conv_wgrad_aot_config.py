@@ -378,3 +378,22 @@ def test_the_wgrad_enumerator_shares_the_flavor_check(capsys):
     mixed = [{"llvm_flavor": "llvm22"}, {"llvm_flavor": "llvm24"}]
     assert enumerate_tool.check_flavor(mixed) == 1
     assert "mixes LLVM flavors" in capsys.readouterr().err
+
+
+def test_a_two_stage_instance_at_the_cast_replica_count_is_refused():
+    """shard_name packs the one-replica reduce helper with the direct kernels
+    (it is the tiled cast's); a two-stage implicit instance at one replica
+    would lose its helper to the other pack, so build_config refuses it."""
+    from types import SimpleNamespace
+
+    def implicit(two_stage, ws_replicas):
+        return SimpleNamespace(
+            instance_id=f"i{two_stage}{ws_replicas}",
+            is_direct=False,
+            two_stage=two_stage,
+            ws_replicas=ws_replicas,
+        )
+
+    tool._refuse_split_helper_packs([implicit(1, 4), implicit(0, 1)])
+    with pytest.raises(ValueError, match="i11"):
+        tool._refuse_split_helper_packs([implicit(1, 4), implicit(1, 1)])

@@ -511,7 +511,8 @@ def shard_name(spec, sharding: str = "pipeline") -> str:
     # every two-stage candidate is rejected by the kernel matcher. The fold helper has no
     # such mismatch: its only callers (the folded direct families) already share "_direct".
     # The one-replica reduce is the cast of an fp32-dW direct_wgrad_tiled instance, so it
-    # lives in "_direct" with its callers; the catalog has no two-stage instance at one replica.
+    # lives in "_direct" with its callers; build_config refuses a catalog with a two-stage
+    # instance at one replica (its reduce helper would land in the other pack).
     if spec.is_direct and spec.direct_variant == "direct_wgrad_reduce":
         if spec.reduce_ws_replicas == _adapter().TILED_CAST_WS_REPLICAS:
             return f"{spec.dtype}_direct"
@@ -531,6 +532,30 @@ def _variant(name: str, order: tuple, specs: list) -> dict:
     return out
 
 
+def _refuse_split_helper_packs(specs: list) -> None:
+    """Raise ``ValueError`` when a two-stage implicit-GEMM instance runs at
+    the tiled cast's replica count: :func:`shard_name` puts that reduce
+    helper in the ``_direct`` pack, away from its implicit caller, and the
+    C++ HelperRegistry (keyed by the pack both were loaded from) would drop
+    the instance without a word."""
+    from kernels.common.conv_implicit_gemm_wgrad import _DEFAULT_WS_REPLICAS
+
+    cast = _adapter().TILED_CAST_WS_REPLICAS
+    split = sorted(
+        s.instance_id
+        for s in specs
+        if not s.is_direct
+        and s.two_stage
+        and (s.ws_replicas or _DEFAULT_WS_REPLICAS) == cast
+    )
+    if split:
+        raise ValueError(
+            f"two-stage instance(s) {split} run at {cast} workspace replica(s), "
+            "whose reduce helper the pipeline sharding packs with the direct "
+            "kernels: pick another replica count or shard by dtype"
+        )
+
+
 def build_config(
     specs: list,
     engine_name: str | None = None,
@@ -542,6 +567,8 @@ def build_config(
     engine_name = engine_name or PRODUCT_ENGINE
     metadata = list(direct_spec_order() + tuple(_knob_fields()))
     direct_variant_fields = _direct_variant_fields()
+    if sharding == "pipeline":
+        _refuse_split_helper_packs(specs)
     shards = collections.defaultdict(list)
     for spec in specs:
         shards[shard_name(spec, sharding)].append(spec)
