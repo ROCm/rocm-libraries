@@ -440,7 +440,7 @@ class DwWgradLdsSpec:
     prefetch: int = 2
     rows_per_seg: int = 32  # output rows per segment (rounded up to the unroll)
     target_blocks: int = 1024
-    # WIP: channels per lane (8, 4 or 2); fewer let a 5x5 / 7x7 filter's
+    # channels per lane (8, 4 or 2); fewer let a 5x5 / 7x7 filter's
     # KH * KW * lane_ch fp32 accumulators fit.
     lane_ch: int = 8
     # Re-key the sibling channel tiles of one partition onto one XCD when

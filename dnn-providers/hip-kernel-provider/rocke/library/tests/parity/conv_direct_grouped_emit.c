@@ -30,8 +30,9 @@
  * index 356 the small-C wgrad stems of the AOT grid, from index 371 the
  * WIP knobs of the direct wgrad kernels with rocke_wgrad_slab_fold_spec_t,
  * from index 410 the register-reduction knobs, indices 427..449 reserved for
- * sibling changes, and from index 450 the rocke_dw_wgrad_fold_spec_t block
- * shapes) identically to the Python emitter
+ * sibling changes, from index 450 the rocke_dw_wgrad_fold_spec_t block
+ * shapes, and from index 461 the rocke_dw_wgrad_mfma_spec_t adir form)
+ * identically to the Python emitter
  * conv_direct_grouped_emit.py, builds the
  * kernel via the matching rocke_build_direct_conv_*_new function and lowers via
  * rocke_lower_kernel_to_llvm (per-config arch, flavor AUTO) and prints the .ll
@@ -189,6 +190,8 @@ static int make_4c_bf16_cfg(int idx, rocke_direct_conv_4c_spec_t* s4, const char
 /* DwWgradFoldSpec block shapes (cols / slices / unroll) follow the reserved
  * indices. */
 #define FOLD_KNOB_CFG_BASE 450
+/* rocke_dw_wgrad_mfma_spec_t adir follows the fold block shapes. */
+#define DW_ADIR_CFG_BASE 461
 
 /* Problem helper mirroring prob() in the Python _dw_wgrad_spec: N=2, H=9,
  * W=13, groups = C, cpg = kpg. */
@@ -3101,6 +3104,44 @@ static int make_wgrad_pp_cfg(int idx, rocke_direct_wgrad_tiled_spec_t* ts)
     }
 }
 
+/* DwWgradMfmaSpec adir, emitted as DW_ADIR_CFG_BASE + idx (see _dw_adir_spec
+ * in the Python emitter): with swz and xcd_pair, at stride 2 (7x7) and with
+ * two packed images. Returns 0 on success, -1 if unknown. */
+static int make_dw_adir_cfg(int idx, rocke_dw_wgrad_mfma_spec_t* dm)
+{
+    *dm = rocke_dw_wgrad_mfma_spec_default();
+    switch(idx)
+    {
+    case 0: /* adir + swz + xcd_pair */
+        dm->problem = mk_dwp(96);
+        dm->rows_per_chunk = 32;
+        dm->target_blocks = 4096;
+        dm->adir = true;
+        dm->swz = true;
+        dm->xcd_pair = true;
+        return 0;
+    case 1: /* adir at stride 2, 7x7 */
+        dm->problem = mk_dwp(64);
+        mk_filter(&dm->problem, 7, 7, 3, 2);
+        dm->problem.H = 28;
+        dm->problem.W = 28;
+        dm->q_tiles = 4;
+        dm->adir = true;
+        return 0;
+    case 2: /* adir with two packed images */
+        dm->problem = mk_dwp(64);
+        mk_filter(&dm->problem, 5, 5, 0, 1);
+        dm->problem.H = 10;
+        dm->problem.W = 6;
+        dm->q_tiles = 5;
+        dm->unfold_n = 2;
+        dm->adir = true;
+        return 0;
+    default:
+        return -1;
+    }
+}
+
 /* WIP knobs of the direct wgrad kernels, emitted as WGRAD_WIP_CFG_BASE + idx
  * (see _wgrad_wip_spec in the Python emitter). Returns 0 on success, -1 if
  * unknown. */
@@ -3976,7 +4017,16 @@ int main(int argc, char** argv)
     rocke_direct_depthwise_dgrad_stream_spec_t sdgs;
     rocke_direct_depthwise_wgrad_spec_t sdww;
     const char* arch = "gfx950";
-    if(idx >= FOLD_KNOB_CFG_BASE)
+    if(idx >= DW_ADIR_CFG_BASE)
+    {
+        if(make_dw_adir_cfg(idx - DW_ADIR_CFG_BASE, &swd.dw_mfma) != 0)
+        {
+            fprintf(stderr, "unknown config index %d\n", idx);
+            return 2;
+        }
+        kind = KIND_DW_WGRAD_MFMA;
+    }
+    else if(idx >= FOLD_KNOB_CFG_BASE)
     {
         if(make_fold_knob_cfg(idx - FOLD_KNOB_CFG_BASE, &swd.fold, &arch) != 0)
         {

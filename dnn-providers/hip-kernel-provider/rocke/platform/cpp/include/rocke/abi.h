@@ -208,10 +208,14 @@ extern "C" {
  * 25: rocke_implicit_gemm_conv_spec_t and rocke_dgrad_conv_spec_t gained dtl
  *     at their end: the offsets of the earlier fields are unchanged, but an
  *     old caller leaves the new one unset.
- * 26: rocke_dw_wgrad_fold_spec_t gained cols, slices and unroll at its end
+ * 26: rocke_direct_depthwise_dgrad_win_spec_t gained dma and wdma, and
+ *     rocke_dw_wgrad_mfma_spec_t gained adir, at their ends (after xcd_tiles
+ *     and swz), which changes their size or fills their old tail padding; an
+ *     old caller leaves the new fields unset.
+ * 27: rocke_dw_wgrad_fold_spec_t gained cols, slices and unroll at its end
  *     (after out), which changes its size (24 -> 40 bytes on a 64-bit host)
  *     and the struct-return of rocke_dw_wgrad_fold_spec_default(). */
-#define ROCKE_ABI_VERSION 26
+#define ROCKE_ABI_VERSION 27
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.

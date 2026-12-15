@@ -451,5 +451,7 @@ def test_reserved_parity_indices_are_refusals(monkeypatch):
         with pytest.raises(ValueError, match=f"config index {idx} is reserved"):
             emit._spec(idx)
     assert emit._spec(450)[0] == "dw_wgrad_fold"
-    with pytest.raises(SystemExit, match="unknown config index 461"):
-        emit._spec(461)
+    assert emit._DW_ADIR_CFG_BASE == 461
+    assert emit._spec(461)[0] == "dw_wgrad_mfma"
+    with pytest.raises(SystemExit, match="unknown config index 464"):
+        emit._spec(464)

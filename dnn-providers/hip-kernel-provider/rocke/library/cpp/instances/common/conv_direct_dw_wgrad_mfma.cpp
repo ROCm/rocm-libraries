@@ -32,7 +32,7 @@ constexpr int kBC = 64; /* channels per block: 16 per wave */
 constexpr int kTaps = 4; /* M = N of the 4x4x4 atom */
 constexpr int kCH = kBC / 8; /* 16-byte chunks per staged pixel */
 
-const char* name_flags[3] = {"bf16", "xcdp", "swz"};
+const char* name_flags[4] = {"bf16", "xcdp", "swz", "adir"};
 
 int imax(int a, int b)
 {
@@ -237,8 +237,8 @@ extern "C" rocke_status_t
     snprintf(un_buf, sizeof un_buf, "un%d", s->unfold_n);
     snprintf(tb_buf, sizeof tb_buf, "tb%d", s->target_blocks);
     const char* parts[6] = {f_buf, qt_buf, rpc_buf, pf_buf, un_buf, tb_buf};
-    int on[3] = {problem_is_bf16(p) ? 1 : 0, s->xcd_pair ? 1 : 0, s->swz ? 1 : 0};
-    return rocke_kernel_name_join(s->name, parts, 6, name_flags, on, 3, out, out_cap, NULL);
+    int on[4] = {problem_is_bf16(p) ? 1 : 0, s->xcd_pair ? 1 : 0, s->swz ? 1 : 0, s->adir ? 1 : 0};
+    return rocke_kernel_name_join(s->name, parts, 6, name_flags, on, 4, out, out_cap, NULL);
 }
 
 extern "C" bool rocke_dw_wgrad_mfma_is_valid_spec(const rocke_dw_wgrad_mfma_spec_t* s,
@@ -685,6 +685,15 @@ rocke_kernel_def_t*
         c = e.muli(c, 8);
         a_reads.push_back(e.add(a, c));
     }
+    std::vector<V> a_dir;
+    if(spec->adir)
+    {
+        for(int m = 0; m < NWR; ++m)
+        {
+            V a = e.muli(ch_w, HALF);
+            a_dir.push_back(e.addi(a, 8 * m));
+        }
+    }
     /* Likewise the newest dY row: lane j of a channel reads q tiles j, j + 4. */
     for(int k = 0; k < cdiv(QT, 4); ++k)
     {
@@ -754,17 +763,30 @@ rocke_kernel_def_t*
 
     /* MFMA the X row in main_in against the dY rows in ``ring``. */
     auto compute = [&](const Ring& ring, std::vector<V>& accs) {
-        std::vector<std::vector<V>> part;
-        for(V idx : a_reads)
-        {
-            part.push_back(words(e.smem_load(main_in, c0, idx, io_type, 8), 4));
-        }
         std::vector<V> win;
-        for(int m = 0; m < NWR; ++m)
+        if(spec->adir)
         {
-            for(int el = 0; el < 4; ++el)
+            for(V idx : a_dir)
             {
-                win.push_back(bcast(part[m / 4][el], m % 4));
+                for(V w : words(e.smem_load(main_in, c0, idx, io_type, 8), 4))
+                {
+                    win.push_back(w);
+                }
+            }
+        }
+        else
+        {
+            std::vector<std::vector<V>> part;
+            for(V idx : a_reads)
+            {
+                part.push_back(words(e.smem_load(main_in, c0, idx, io_type, 8), 4));
+            }
+            for(int m = 0; m < NWR; ++m)
+            {
+                for(int el = 0; el < 4; ++el)
+                {
+                    win.push_back(bcast(part[m / 4][el], m % 4));
+                }
             }
         }
         if(preshift(spec))
@@ -860,9 +882,58 @@ rocke_kernel_def_t*
                 V x_img = e.mul(n_img, sx_n);
                 V y_img = e.mul(n_img, sdy_n);
 
+                /* adir: byte offsets of the lanes for this unit, OOB lanes at
+                 * 2^31 - 1; a step adds the row's bytes, or 2^31 for a row
+                 * outside the image (u32 sum stays >= 2^31, no wrap). */
+                std::vector<V> xb, yb;
+                V row_oob = NULL;
+                if(spec->adir)
+                {
+                    auto lane_base = [&](const std::vector<Off>& offs, V img) {
+                        std::vector<V> out;
+                        for(const Off& o : offs)
+                        {
+                            V ok = o.ok;
+                            if(UN > 1)
+                            {
+                                V a = e.add(n_img, o.j);
+                                ok = e.land(ok, e.lt(a, p_N));
+                            }
+                            V v = e.mul(e.add(o.off, img), c2);
+                            out.push_back(e.select(ok, v, oob));
+                        }
+                        return out;
+                    };
+                    xb = lane_base(x_offs, PH ? e.add(x_img, x_base) : x_img);
+                    yb = lane_base(y_offs, y_img);
+                    row_oob = e.ci(-((int64_t)1 << 31));
+                }
+
                 /* DMA step t: X row y0 - PRE + t (steps >= PRE), dY row y + PAD. */
                 auto issue = [&](int buf, V t) {
                     V y = e.add(e.subi(y0, PRE), t);
+                    if(spec->adir)
+                    {
+                        V x_ok = e.gei(t, PRE);
+                        x_ok = e.land(x_ok, e.lt(t, n_steps));
+                        V xr = e.mul(e.mul(y, sx_h), c2);
+                        xr = rocke_b_readfirstlane(b, e.select(x_ok, xr, row_oob));
+                        for(int i = 0; i < (int)xb.size(); ++i)
+                        {
+                            dma(b_rsrc, x_addr[buf], IX, i, e.add(xb[i], xr));
+                        }
+                        V pr = e.addi(y, PAD);
+                        V y_ok = e.ge(pr, c0);
+                        y_ok = e.land(y_ok, e.lt(pr, p_Ho));
+                        y_ok = e.land(y_ok, e.lt(t, n_steps));
+                        V yr = e.mul(e.mul(pr, sdy_h), c2);
+                        yr = rocke_b_readfirstlane(b, e.select(y_ok, yr, row_oob));
+                        for(int i = 0; i < (int)yb.size(); ++i)
+                        {
+                            dma(a_rsrc, y_addr[buf], IY, i, e.add(yb[i], yr));
+                        }
+                        return;
+                    }
                     V x_ok = e.gei(t, PRE);
                     x_ok = e.land(x_ok, e.lt(t, n_steps));
                     V x_row = e.add(x_img, e.mul(y, sx_h));
