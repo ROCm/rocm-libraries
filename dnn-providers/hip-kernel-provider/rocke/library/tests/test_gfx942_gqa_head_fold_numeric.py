@@ -110,13 +110,17 @@ def test_numeric_cohort_routes_to_fold(gfx942, bs):
 
 # Its K and V caches take 2 to 4 GiB of the device, so it runs with no other
 # test process on the device (rocke.tests.ctest_workers).
+@pytest.mark.gpu
 @pytest.mark.rocke_run_alone
 @pytest.mark.parametrize("bs", [16, 32])
-# The S=8192 cases run a long FP64 host reference: rough gfx942 CI seconds, so
-# the CI shards and their workers share them (rocke.tests.ctest_shard).
+# Each case runs a long FP64 host reference, longest at S=8192: rough gfx942 CI
+# seconds, so the CI shards and their workers share them (rocke.tests.ctest_shard).
 @pytest.mark.parametrize(
     "sq,window",
-    [(2048, 512), pytest.param(8192, 4096, marks=pytest.mark.rocke_shard_cost(10))],
+    [
+        pytest.param(2048, 512, marks=pytest.mark.rocke_shard_cost(4)),
+        pytest.param(8192, 4096, marks=pytest.mark.rocke_shard_cost(10)),
+    ],
 )
 @pytest.mark.parametrize("hq,hk", [(32, 8)])
 def test_fold_numeric_vs_fp32_windowed_oracle(gfx942_device, sq, hq, hk, window, bs):

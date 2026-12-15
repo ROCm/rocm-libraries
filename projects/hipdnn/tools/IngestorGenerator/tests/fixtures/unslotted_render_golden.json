@@ -1,7 +1,7 @@
 {
   "binary_ops.yaml": "dbdc4a35d54cd7558cc2a589b588ffef39f87eebba6acdcddbd0fec4da490591",
   "gfx1151_wmma_attention.yaml": "2a75f951414d1d7a79b591a9585c1cadf1398ea83c6ce1b79e7af96c2b556ccb",
-  "gfx950_attention_dense.yaml": "61fc360abece9fbc99ef110313ee0285dc873faf875ad7d1e4dff58ce94b0a7d",
+  "gfx950_attention_dense.yaml": "2b6cab73047063bbfc4596caea7c872c692501fe4859c7aab37b230b8feef1ff",
   "heuristic_free": "fb4209ac1afe34eca0b7b30795b5f0481aae7a9c7651818c4001209a29fa527b",
   "scale_add.yaml": "a8797016ace3de4ea580d4a5e7c4e5d9a61277ee1b4567cf7cb48438d02fde92",
   "verify_multi_launch": "a25f1777790c2aeb0b7cf1da401ef94151210cc3b6cba9a945496eabdd43c2df"

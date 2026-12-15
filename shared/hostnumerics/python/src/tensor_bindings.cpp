@@ -314,6 +314,8 @@ nb::class_<Tensor> registerTensorBindings(nb::module_& module) {
                 return tensor.expandDims(static_cast<size_t>(axis));
             },
             "axis"_a)
+        .def("copy_logical_elements_from", &Tensor::copyLogicalElementsFrom, "source"_a,
+             "Copy encodings from a tensor of the same shape and type, preserving padding.")
         .def("clone", [](const Tensor& tensor) { return tensor.deepCopy(); })
         .def("to",
              static_cast<Tensor (Tensor::*)(ScalarType, const ScalarConversionOptions&) const>(
