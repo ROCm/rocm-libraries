@@ -28,8 +28,11 @@
  * kernels, see make_f32_cfg; from index 318 the gfx1250 wave32 and
  * image-per-block wgrad spec, from index 349 the depthwise wgrad spec, from
  * index 356 the small-C wgrad stems of the AOT grid and from index 371 the
- * WIP knobs of the direct wgrad kernels with rocke_wgrad_slab_fold_spec_t)
- * identically to the
+ * WIP knobs of the direct wgrad kernels with rocke_wgrad_slab_fold_spec_t;
+ * from index 410 the register-reduction knobs, indices 427..460 reserved for
+ * sibling changes, from index 461 the
+ * rocke_dw_wgrad_mfma_spec_t adir form and from index 464 the spatial dot2
+ * configs with dgrad and row_tile) identically to the
  * Python emitter
  * conv_direct_grouped_emit.py, builds the
  * kernel via the matching rocke_build_direct_conv_*_new function and lowers via
@@ -181,9 +184,11 @@ static int make_4c_bf16_cfg(int idx, rocke_direct_conv_4c_spec_t* s4, const char
 #define WGRAD_WIP_CFG_BASE 371
 /* Register-reduction knobs follow the 39 direct wgrad WIP ones. */
 #define REG_KNOB_CFG_BASE 410
-/* Indices 427..432 belong to a sibling change to this emitter; until it lands
- * both engines refuse them (not "unknown config", which ends the family). */
+/* Indices 427..432 and 450..460 belong to sibling changes to this emitter
+ * (433..449 are this change's own); until they land both engines refuse them
+ * (not "unknown config", which ends the family). */
 #define RESERVED_CFG_BASE 427
+#define RESERVED_HI_CFG_BASE 450
 /* DirectDepthwiseSpatialSpec(dgrad=True) configs follow the reserved indices. */
 #define SPATIAL_DGRAD_CFG_BASE 433
 /* DirectDepthwiseSpec stride_skip + block_h parity configs (gfx1250, cpl 2). */
@@ -193,6 +198,10 @@ static int make_4c_bf16_cfg(int idx, rocke_direct_conv_4c_spec_t* s4, const char
 /* DirectDepthwiseSpec stride_skip on a 5x5 stride-2 filter (gfx1250, cpl 2). */
 #define DW_SS5_CFG_BASE 445
 #define ROWBLOCK_CFG_BASE 446
+/* rocke_dw_wgrad_mfma_spec_t adir follows the reserved indices. */
+#define DW_ADIR_CFG_BASE 461
+/* Spatial dot2 with dgrad and/or row_tile (gfx950), past the adir block. */
+#define SPATIAL_DOT2_CFG_BASE 464
 
 /* Problem helper mirroring prob() in the Python _dw_wgrad_spec: N=2, H=9,
  * W=13, groups = C, cpg = kpg. */
@@ -3105,6 +3114,44 @@ static int make_wgrad_pp_cfg(int idx, rocke_direct_wgrad_tiled_spec_t* ts)
     }
 }
 
+/* DwWgradMfmaSpec adir, emitted as DW_ADIR_CFG_BASE + idx (see _dw_adir_spec
+ * in the Python emitter): with swz and xcd_pair, at stride 2 (7x7) and with
+ * two packed images. Returns 0 on success, -1 if unknown. */
+static int make_dw_adir_cfg(int idx, rocke_dw_wgrad_mfma_spec_t* dm)
+{
+    *dm = rocke_dw_wgrad_mfma_spec_default();
+    switch(idx)
+    {
+    case 0: /* adir + swz + xcd_pair */
+        dm->problem = mk_dwp(96);
+        dm->rows_per_chunk = 32;
+        dm->target_blocks = 4096;
+        dm->adir = true;
+        dm->swz = true;
+        dm->xcd_pair = true;
+        return 0;
+    case 1: /* adir at stride 2, 7x7 */
+        dm->problem = mk_dwp(64);
+        mk_filter(&dm->problem, 7, 7, 3, 2);
+        dm->problem.H = 28;
+        dm->problem.W = 28;
+        dm->q_tiles = 4;
+        dm->adir = true;
+        return 0;
+    case 2: /* adir with two packed images */
+        dm->problem = mk_dwp(64);
+        mk_filter(&dm->problem, 5, 5, 0, 1);
+        dm->problem.H = 10;
+        dm->problem.W = 6;
+        dm->q_tiles = 5;
+        dm->unfold_n = 2;
+        dm->adir = true;
+        return 0;
+    default:
+        return -1;
+    }
+}
+
 /* WIP knobs of the direct wgrad kernels, emitted as WGRAD_WIP_CFG_BASE + idx
  * (see _wgrad_wip_spec in the Python emitter). Returns 0 on success, -1 if
  * unknown. */
@@ -4101,6 +4148,50 @@ static int
     return 0;
 }
 
+/* DirectDepthwiseSpatialSpec dot2 with dgrad and/or row_tile (gfx950), emitted as
+ * SPATIAL_DOT2_CFG_BASE + idx (mirrors _spatial_dot2_spec in the Python emitter). */
+static int make_spatial_dot2_cfg(int idx,
+                                 rocke_direct_depthwise_spatial_spec_t* ssp,
+                                 const char** arch)
+{
+    int k = 5, dgrad = 0, row_tile = 0, block_waves = 1;
+    const char* dtype = "bf16";
+    rocke_direct_conv_problem_t p = rocke_direct_conv_problem_default();
+    switch(idx)
+    {
+    case 0: /* dot2 dgrad, 5x5 bf16 */
+        dgrad = 1;
+        break;
+    case 1: /* dot2 row_tile, 3x3 fp16 */
+        k = 3, dtype = "fp16", row_tile = 4;
+        break;
+    case 2: /* dot2 dgrad + row_tile, 11x11 bf16 */
+        k = 11, dgrad = 1, row_tile = 4, block_waves = 2;
+        break;
+    default:
+        return -1;
+    }
+    *arch = "gfx950";
+    p.N = 2;
+    p.H = 14;
+    p.W = 17;
+    p.groups = 3;
+    p.cpg = 1;
+    p.kpg = 1;
+    p.KH = k;
+    p.KW = k;
+    p.PAD = (k - 1) / 2;
+    p.stride = 1;
+    p.dtype = dtype;
+    *ssp = rocke_direct_depthwise_spatial_spec_default();
+    ssp->problem = p;
+    ssp->block_waves = block_waves;
+    ssp->dgrad = dgrad;
+    ssp->row_tile = row_tile;
+    ssp->dot2 = true;
+    return 0;
+}
+
 /* stride_skip, 5x5 stride-2 (mirrors _dw_ss5_spec), emitted as DW_SS5_CFG_BASE. */
 static int make_dw_ss5_cfg(int idx, rocke_direct_depthwise_spec_t* s, const char** arch)
 {
@@ -4220,7 +4311,30 @@ int main(int argc, char** argv)
     rocke_direct_depthwise_dgrad_stream_spec_t sdgs;
     rocke_direct_depthwise_wgrad_spec_t sdww;
     const char* arch = "gfx950";
-    if(idx >= ROWBLOCK_CFG_BASE)
+    if(idx >= SPATIAL_DOT2_CFG_BASE)
+    {
+        if(make_spatial_dot2_cfg(idx - SPATIAL_DOT2_CFG_BASE, &ssp, &arch) != 0)
+        {
+            fprintf(stderr, "unknown config index %d\n", idx);
+            return 2;
+        }
+        kind = KIND_SPATIAL;
+    }
+    else if(idx >= DW_ADIR_CFG_BASE)
+    {
+        if(make_dw_adir_cfg(idx - DW_ADIR_CFG_BASE, &swd.dw_mfma) != 0)
+        {
+            fprintf(stderr, "unknown config index %d\n", idx);
+            return 2;
+        }
+        kind = KIND_DW_WGRAD_MFMA;
+    }
+    else if(idx >= RESERVED_HI_CFG_BASE)
+    {
+        fprintf(stderr, "build failed: config index %d is reserved\n", idx);
+        return 1;
+    }
+    else if(idx >= ROWBLOCK_CFG_BASE)
     {
         int is_spatial = 0;
         if(make_rowblock_cfg(idx - ROWBLOCK_CFG_BASE, &sdw, &ssp, &is_spatial, &arch) != 0)

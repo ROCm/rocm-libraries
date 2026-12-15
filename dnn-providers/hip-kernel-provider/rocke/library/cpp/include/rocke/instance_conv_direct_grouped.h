@@ -771,6 +771,8 @@ bool rocke_direct_depthwise_dgrad_is_valid_spec(const rocke_direct_depthwise_dgr
  *      dense: bool = False       # dense channel form (grouped, cpg % 32 == 0)
  *      lds_swz: bool = False     # swizzled LDS staging (wave64 MFMA)
  *      xcd_tiles: bool = False   # XCD-contiguous tile order (gfx950)
+ *      dma: bool = False         # dense lds_swz: dY rows by 16-byte LDS DMA
+ *      wdma: bool = False        # dma: the dense weights by LDS DMA too
  *
  *  The dgrad form (not fwd) is grouped too on the wave64 MFMA (cpg = kpg
  *  a multiple of 8), and runs stride 2 over the zero-upsampled dY (wave64
@@ -819,6 +821,13 @@ typedef struct rocke_direct_depthwise_dgrad_win_spec
     bool dense; /* default false; wave64 grouped form, cpg % 32 == 0 */
     bool lds_swz; /* default false; swizzled LDS staging (wave64 MFMA) */
     bool xcd_tiles; /* default false; XCD-contiguous tile order (gfx950) */
+    /* default false; dense lds_swz form (wave64, stride-1 window): the dY
+     * window rows reach LDS by 16-byte LDS-DMA copies into prefetch_rows + 1
+     * ring buffers. Name flag dma. */
+    bool dma;
+    /* default false; dma form: the dense weights reach LDS by the same
+     * copies, one filter row per window row. Name flag wd. */
+    bool wdma;
 } rocke_direct_depthwise_dgrad_win_spec_t;
 
 rocke_direct_depthwise_dgrad_win_spec_t rocke_direct_depthwise_dgrad_win_spec_default(void);

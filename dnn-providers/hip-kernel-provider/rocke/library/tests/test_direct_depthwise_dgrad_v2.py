@@ -372,6 +372,13 @@ _CASES = (
         "spatial",
         dict(block_waves=1, row_tile=16),
     ),
+    # dot2 weight preload with the dgrad rotation (gfx950 only; skipped elsewhere).
+    (dict(H=21, W=30, KH=5, PAD=2, C=3), "spatial", dict(block_waves=1, dot2=True)),
+    (
+        dict(H=21, W=30, KH=5, PAD=2, C=3, dtype="fp16"),
+        "spatial",
+        dict(block_waves=2, dot2=True, row_tile=4),
+    ),
 )
 
 

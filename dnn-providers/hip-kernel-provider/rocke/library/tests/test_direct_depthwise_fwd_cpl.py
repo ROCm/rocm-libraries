@@ -183,6 +183,27 @@ class TestDepthwiseSpatialSpecs(unittest.TestCase):
             self.assertTrue(kernel.name, kn)
             self.assertEqual("ry4" in kernel.name, bool(kn.get("row_tile")), kn)
 
+    def test_dot2_with_dgrad_and_row_tile_builds_on_gfx950(self):
+        # The dot2 weight preload carries the dgrad rotation; the pair is valid
+        # on gfx950 only, and the kernel names keep the two apart.
+        p = _problem(C=3, KH=5, PAD=2)
+        names = set()
+        for kn in (
+            dict(dot2=True),
+            dict(dot2=True, dgrad=True),
+            dict(dot2=True, row_tile=4),
+            dict(dot2=True, dgrad=True, row_tile=4),
+        ):
+            spec = dc.DirectDepthwiseSpatialSpec(problem=p, block_waves=1, **kn)
+            ok, why = dc.is_valid_depthwise_spatial_spec(spec, "gfx950")
+            self.assertTrue(ok, (kn, why))
+            names.add(dc.build_direct_depthwise_spatial(spec, arch="gfx950").name)
+            spec32 = dc.DirectDepthwiseSpatialSpec(
+                problem=p, block_waves=1, wave_size=32, **kn
+            )
+            self.assertFalse(dc.is_valid_depthwise_spatial_spec(spec32, "gfx1250")[0])
+        self.assertEqual(len(names), 4)
+
     def test_stride_skip_5x5_ir_builds(self):
         spec = _stream(
             _problem(KH=5, PAD=2, stride=2), block_w=4, cpl=2, stride_skip=True
@@ -352,13 +373,45 @@ class TestParityEmitterReservedIndices(unittest.TestCase):
         spec.loader.exec_module(mod)
         return mod
 
-    def test_reserved_indices_raise_value_error(self):
+    def test_indices_between_the_blocks_are_a_refusal_or_a_config(self):
+        """Every index below the adir block either resolves or is refused.
+
+        No sibling's block is pinned: whichever indices a sibling takes over
+        resolve, the rest stay a ValueError, and none ends the family with the
+        "unknown config" exit.
+        """
         emit = self._emitter()
-        first = emit._RESERVED_CFG_BASE
-        for idx in range(first, emit._SPATIAL_DGRAD_CFG_BASE):
+        refused = 0
+        for idx in range(emit._RESERVED_CFG_BASE, emit._DW_ADIR_CFG_BASE):
             with self.subTest(idx=idx):
-                with self.assertRaisesRegex(ValueError, "reserved"):
-                    emit._spec(idx)
+                try:
+                    kind, _spec, _arch = emit._spec(idx)
+                except ValueError as e:
+                    self.assertIn("reserved", str(e))
+                    refused += 1
+                else:
+                    self.assertTrue(kind)
+        self.assertGreater(refused, 0)
+
+    def test_c_twin_reserves_the_same_indices_with_a_refusal(self):
+        """The C twin's reserved bases and refusal text match the Python ones."""
+        import re
+        from pathlib import Path
+
+        emit = self._emitter()
+        src = (
+            Path(__file__).parent / "parity" / "conv_direct_grouped_emit.c"
+        ).read_text()
+        for name, value in (
+            ("RESERVED_CFG_BASE", emit._RESERVED_CFG_BASE),
+            ("RESERVED_HI_CFG_BASE", emit._RESERVED_HI_CFG_BASE),
+            ("SPATIAL_DOT2_CFG_BASE", emit._SPATIAL_DOT2_CFG_BASE),
+            ("DW_ADIR_CFG_BASE", emit._DW_ADIR_CFG_BASE),
+        ):
+            m = re.search(rf"#define {name} (\d+)", src)
+            self.assertIsNotNone(m, name)
+            self.assertEqual(int(m.group(1)), value, name)
+        self.assertIn("build failed: config index %d is reserved", src)
 
     def test_configs_past_the_reserved_range_resolve(self):
         emit = self._emitter()
@@ -367,6 +420,8 @@ class TestParityEmitterReservedIndices(unittest.TestCase):
             emit._RESERVED_CFG_BASE - 1,
             emit._SPATIAL_DGRAD_CFG_BASE,
             emit._ROWBLOCK_CFG_BASE,
+            emit._DW_ADIR_CFG_BASE,
+            emit._SPATIAL_DOT2_CFG_BASE,
         ):
             with self.subTest(idx=idx):
                 kind, _spec, _arch = emit._spec(idx)
