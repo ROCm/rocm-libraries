@@ -2992,11 +2992,13 @@ def _wgrad_sk_spec(idx: int):
 
 
 # ---------------------------------------------------------------------------
-# Indices 433..460 belong to sibling changes to this emitter. Until they land
-# both engines refuse them (with a refusal, not the "unknown config" that ends
-# the family), so the configs past them stay reachable.
+# Indices 433..460 and 464..526 belong to sibling changes to this emitter. Until
+# they land both engines refuse them (with a refusal, not the "unknown config"
+# that ends the family), so the configs past them stay reachable.
 # ---------------------------------------------------------------------------
 _RESERVED_CFG_BASE = 433
+#: First index past the DwWgradMfmaSpec adir block (461..463).
+_RESERVED_END_CFG_BASE = 464
 
 
 # ---------------------------------------------------------------------------
@@ -3037,8 +3039,59 @@ def _dw_adir_spec(idx: int):
     return ("dw_wgrad_mfma", sel, "gfx950")
 
 
+# ---------------------------------------------------------------------------
+# The helpers of the gfx950 flex kernels (conv_direct_fwd_flex_mfma), indices
+# 527..534: the tiled runtime-channel weight transpose of the dgrad flex tiles
+# (fp16 3x3 with partial k / c tiles, bf16 2x2 over two groups), the split-C
+# folds of the flex split degrees 3, 6, 12 and 16, and two tiled transposes
+# both engines must reject (cpg not a multiple of 8, compile-time channels).
+# ---------------------------------------------------------------------------
+_FLEX_HELPER_CFG_BASE = 527
+
+
+def _flex_helper_spec(idx: int):
+    """Return (kind, spec, arch) for config ``_FLEX_HELPER_CFG_BASE + idx``, or None."""
+    tp = DirectTransposeWeightsDgradSpec
+    table = {
+        0: (
+            "transpose",
+            tp(problem=_gp(1, 72, 136), runtime_channels=True, tiled=True),
+        ),
+        1: (
+            "transpose",
+            tp(
+                problem=_gp(2, 64, 40, KH=2, PAD=0, dtype="bf16"),
+                runtime_channels=True,
+                tiled=True,
+            ),
+        ),
+        2: ("split_reduce", DirectSplitReduceSpec(dtype="fp16", split_c=3)),
+        3: ("split_reduce", DirectSplitReduceSpec(dtype="bf16", split_c=6)),
+        4: ("split_reduce", DirectSplitReduceSpec(dtype="fp16", split_c=12)),
+        5: ("split_reduce", DirectSplitReduceSpec(dtype="bf16", split_c=16)),
+        # Must reject: cpg 12 (16-byte granules would cross a row).
+        6: (
+            "transpose",
+            tp(problem=_gp(1, 12, 64), runtime_channels=True, tiled=True),
+        ),
+        # Must reject: tiled needs runtime channels.
+        7: ("transpose", tp(problem=_gp(1, 64, 64), tiled=True)),
+    }
+    sel = table.get(idx)
+    if sel is None:
+        return None
+    return (*sel, "gfx950")
+
+
 def _spec(idx: int):
     """Return (kind, spec, arch) for config index `idx`."""
+    if idx >= _FLEX_HELPER_CFG_BASE:
+        sel = _flex_helper_spec(idx - _FLEX_HELPER_CFG_BASE)
+        if sel is not None:
+            return sel
+        raise SystemExit(f"unknown config index {idx}")
+    if idx >= _RESERVED_END_CFG_BASE:
+        raise ValueError(f"config index {idx} is reserved")
     if idx >= _DW_ADIR_CFG_BASE:
         sel = _dw_adir_spec(idx - _DW_ADIR_CFG_BASE)
         if sel is not None:
