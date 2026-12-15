@@ -9,24 +9,15 @@
 #include <hipblaslt/hostnumerics/Types.hpp>
 #include <optional>
 #include <ostream>
+#include <roc/hostnumerics/arithmetic.hpp>
 #include <roc/hostnumerics/comparison.hpp>
-#include <roc/hostnumerics/tensor_operations.hpp>
 #include <stdexcept>
-#include <utility>
 
 namespace hipblaslt::hostnumerics
 {
-    using ::roc::hostnumerics::addInto;
-    using ::roc::hostnumerics::compare;
     using ::roc::hostnumerics::ComparisonOptions;
     using ::roc::hostnumerics::ComparisonReport;
-    using ::roc::hostnumerics::Layout;
-    using ::roc::hostnumerics::multiply;
-    using ::roc::hostnumerics::multiplyInto;
-    using ::roc::hostnumerics::ScalarType;
-    using ::roc::hostnumerics::scalarTypeInfo;
     using ::roc::hostnumerics::Shape;
-    using ::roc::hostnumerics::Tensor;
 
     inline void reportMatrixTransformMismatches(std::ostream&           output,
                                                 const ComparisonReport& comparison)
@@ -62,47 +53,31 @@ namespace hipblaslt::hostnumerics
             throw std::runtime_error(
                 "MatrixTransform reference does not support packed scalar storage.");
 
-        Tensor expected(ScalarType::Float32, observed.shape());
-        if(a && b)
-        {
-            Tensor scaledA = multiply(
-                *a,
-                Tensor::scalar(ScalarType::Float32, alpha, hipblaslt::hostnumerics::castConversion),
-                ScalarType::Float32,
-                ScalarType::Float32,
-                std::nullopt);
-            Tensor scaledB = multiply(
-                *b,
-                Tensor::scalar(ScalarType::Float32, beta, hipblaslt::hostnumerics::castConversion),
-                ScalarType::Float32,
-                ScalarType::Float32,
-                std::nullopt);
-            addInto(scaledA,
-                    scaledB,
-                    expected,
-                    ScalarType::Float32,
-                    roc::hostnumerics::IndexRange::all(expected.elementCount()),
-                    roc::hostnumerics::LastDimensionFastest{});
-        }
-        else if(a)
-            multiplyInto(
-                *a,
-                Tensor::scalar(ScalarType::Float32, alpha, hipblaslt::hostnumerics::castConversion),
-                expected,
-                ScalarType::Float32,
-                roc::hostnumerics::IndexRange::all(expected.elementCount()),
-                roc::hostnumerics::LastDimensionFastest{});
-        else if(b)
-            multiplyInto(
-                *b,
-                Tensor::scalar(ScalarType::Float32, beta, hipblaslt::hostnumerics::castConversion),
-                expected,
-                ScalarType::Float32,
-                roc::hostnumerics::IndexRange::all(expected.elementCount()),
-                roc::hostnumerics::LastDimensionFastest{});
-        else
+        if(!a && !b)
             throw std::runtime_error("MatrixTransform reference requires A or B.");
 
+        const Tensor& first = a ? *a : *b;
+        const Shape   shape = a && b ? broadcastShapes(a->shape(), b->shape()) : first.shape();
+        if(shape != observed.shape())
+            throw std::runtime_error("MatrixTransform input/output shapes differ.");
+
+        const auto scaled = [](const Tensor& input, std::complex<double> coefficient) {
+            if(scalarTypeInfo(input.type()).category == roc::hostnumerics::ScalarCategory::Complex)
+                throw std::runtime_error("MatrixTransform requires real inputs.");
+
+            // Widen before scaling, without copying the gaps between rows or batches.
+            const Tensor x
+                = input.type() == ScalarType::Float32
+                      ? input
+                      : input.copyConvertedTo(ScalarType::Float32,
+                                              Layout::contiguousLastDimensionFastest(input.shape()),
+                                              castConversion);
+            return coefficient == 1.0 ? x : x * coefficient;
+        };
+
+        Tensor expected = scaled(first, a ? alpha : beta);
+        if(a && b)
+            expected = expected + scaled(*b, beta);
         return compare(observed, expected, comparisonOptions);
     }
 } // namespace hipblaslt::hostnumerics
