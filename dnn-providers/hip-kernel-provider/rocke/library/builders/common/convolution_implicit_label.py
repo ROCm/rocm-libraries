@@ -15,6 +15,12 @@ fields reset (the *base* identity), except that
   enrolled knob tuple (``block_q`` is no implicit-GEMM field; the engine reads it as 0).
 
 The engine launches it exactly as the base instance; the code is the label's.
+
+One field changes the launch only in where the output goes: ``out_nchw`` (:data:`OUTPUT_NCHW`,
+tagged ``onchw<v>``) stores Y (fwd) / dX (dgrad) NCHW with the base's kernel arguments. The
+engine reads the width from the label: it serves the instance only on an NCHW output whose
+H*W is a multiple of it (dgrad: stride 1) and binds the graph's output tensor in place of
+its NHWC copy, so the output transpose is not run.
 """
 
 from __future__ import annotations
@@ -31,6 +37,9 @@ _ARCH = "gfx950"
 
 #: Identity fields that select code but no launch value, with the value the base holds.
 LAUNCH_NEUTRAL = {"lds_k_pad": 0, "prefetch_global_regs": False}
+
+#: The output-layout field and the value the base holds (NHWC output).
+OUTPUT_NCHW = {"out_nchw": 0}
 
 #: The instance_id prefix of a label-carried instance, per direction.
 LABEL_PREFIX = {"fwd": "fwd-implicit_gemm-", "dgrad": "dgrad-implicit_gemm-"}
@@ -49,7 +58,7 @@ def label_identities(label: str, direction: str):
         raise ValueError(f"{label!r} is not a {_ARCH} {direction} implicit-GEMM identity")
     if not full.dtype_a == full.dtype_b == full.dtype_d:
         raise ValueError("mixed operand dtypes are not packaged")
-    return full, replace(full, **LAUNCH_NEUTRAL)
+    return full, replace(full, **LAUNCH_NEUTRAL, **OUTPUT_NCHW)
 
 
 def kernel_symbol(label: str, direction: str) -> str:

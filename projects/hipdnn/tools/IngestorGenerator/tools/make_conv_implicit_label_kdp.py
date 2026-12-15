@@ -45,9 +45,9 @@ def read_labels(paths):
     return out
 
 
-def bundle_kernels(bundle: Path):
+def bundle_kernels(bundle: Path, tag: str = "ig"):
     for f in sorted(bundle.rglob("*.kdp.json")):
-        if "_ig_" in f.name:
+        if f"_{tag}_" in f.name:
             continue
         for k in json.loads(f.read_text()).get("kernelDescriptors", []):
             yield k
@@ -65,6 +65,13 @@ def main():
     ap.add_argument("--rocke", required=True, help="rocke dir (library + platform/python)")
     ap.add_argument("--out", help="output KDP path (default <bundle>/<bundle>_ig_fp16.kdp.json)")
     ap.add_argument("--report", help="json report")
+    ap.add_argument("--tag", default="ig", help="catalog tag in the KDP file and kernel names")
+    ap.add_argument(
+        "--ordinal-base",
+        type=int,
+        default=0,
+        help="first block_q ordinal - 1 (keeps two label catalogs' ordinals apart)",
+    )
     a = ap.parse_args()
     sys.path[:0] = [f"{a.rocke}/library", f"{a.rocke}/platform/python"]
     from kernels.conv.kernel_identity import KernelIdentity
@@ -80,9 +87,9 @@ def main():
     bindings = head["provenance"]["specialization_contract"]["consumers"][0]["bindings"]
     if d != "wgrad" and "block_q" not in bindings:
         sys.exit(f"{d}: the KDP contract binds no block_q")
-    shipped = {k["metadata"].get("instance_id") for k in bundle_kernels(bundle)}
+    shipped = {k["metadata"].get("instance_id") for k in bundle_kernels(bundle, a.tag)}
     ued = json.loads(next(bundle.glob("*.ued.json")).read_text())["knobs"]
-    his_tuples = {tuple(k["metadata"].get(n) for n in ued) for k in bundle_kernels(bundle)}
+    his_tuples = {tuple(k["metadata"].get(n) for n in ued) for k in bundle_kernels(bundle, a.tag)}
 
     kernels, dropped, dtype = [], [], None
     for label in read_labels(a.labels):
@@ -118,7 +125,7 @@ def main():
             his_tuples.add(tup)
             spec_out = {k: sd[k] for k in keys}
         else:
-            ordinal = len(kernels) + 1
+            ordinal = a.ordinal_base + len(kernels) + 1
             if d == "fwd":
                 full, base = lab.label_identities(label, "fwd")
                 base_spec, why = cf.gfx950_conv_fwd_aot_spec_for_identity(base)
@@ -145,24 +152,24 @@ def main():
             sd = dataclasses.asdict(spec)
             spec_out = {k: sd[k] for k in keys}
             spec_out["block_q"] = ordinal
-        name = f"gfx950_conv_{d}_aot_{dtype}_ig_{uuid.uuid5(_common.INSTANCE_UUID_NAMESPACE, label).hex[:20]}"
+        name = f"gfx950_conv_{d}_aot_{dtype}_{a.tag}_{uuid.uuid5(_common.INSTANCE_UUID_NAMESPACE, label).hex[:20]}"
         src, builder = SOURCE[d]
         kernels.append(
             {
                 "version": "1.0",
-                "id": str(uuid.uuid5(_common.INSTANCE_UUID_NAMESPACE, "ig:" + label)),
+                "id": str(uuid.uuid5(_common.INSTANCE_UUID_NAMESPACE, f"{a.tag}:" + label)),
                 "name": name,
                 "kernel_source": {"kind": "rocke", "source": src, "builder": builder, "spec": spec_out},
                 "metadata": dict(spec_out),
                 "priority": 0,
             }
         )
-    kdp_name = f"hipkernel:{bundle.name}_ig_{dtype}"
+    kdp_name = f"hipkernel:{bundle.name}_{a.tag}_{dtype}"
     out = dict(head)
     out["id"] = str(uuid.uuid5(_common.INSTANCE_UUID_NAMESPACE, kdp_name))
     out["name"] = kdp_name
     out["kernelDescriptors"] = kernels
-    path = Path(a.out or bundle / f"{bundle.name}_ig_{dtype}.kdp.json")
+    path = Path(a.out or bundle / f"{bundle.name}_{a.tag}_{dtype}.kdp.json")
     path.write_text(json.dumps(out, indent=2) + "\n")
     rep = {"kdp": str(path), "kernels": len(kernels), "dropped": dropped}
     if a.report:
