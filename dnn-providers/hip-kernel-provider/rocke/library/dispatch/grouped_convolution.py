@@ -114,6 +114,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 import json
+import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
@@ -145,6 +146,7 @@ from kernels.conv.direct_variants import (
 from kernels.common.conv_implicit_gemm import ConvProblem
 from kernels.common.conv_implicit_gemm_dgrad import fold_width
 from kernels.common.conv_implicit_gemm_wgrad import wgrad_launch_grid
+from kernels.common.conv_wgrad_abi import INT32_MAX, grid_reason, wgrad_abi_errors
 from kernels.conv.kernel_identity import (
     KernelIdentity,
     dgrad_sub_gemms,
@@ -492,6 +494,14 @@ def _request_errors(req: OperatorRequest) -> tuple[str, ...]:
             f"no {req.direction!r} instances are registered "
             f"(directions: {', '.join(_FAMILIES)})"
         )
+    if req.direction.lower() == "wgrad" and req.Di is None:
+        # A 2-D wgrad is held to the packaged kernels' signed 32-bit ABI, the
+        # adapter's own rules (kernels.common.conv_wgrad_abi): every extent an
+        # int -- 2.0, "1" or True are refused here, never coerced by the
+        # int() checks below into a shape the adapter would refuse.
+        abi = _wgrad_abi_errors(req)
+        if abi:
+            return tuple(errors + abi)
     for field_name in ("N", "C", "K", "Hi", "Wi", "Y", "X", "G"):
         if int(getattr(req, field_name)) <= 0:
             errors.append(f"{field_name} must be positive")
@@ -538,55 +548,29 @@ def _request_errors(req: OperatorRequest) -> tuple[str, ...]:
         errors.append(
             f"degenerate output depth Do={p.Do} (filter larger than padded input depth)"
         )
-    if req.direction.lower() == "wgrad" and not p.is_3d and not errors:
-        errors.extend(_wgrad_abi_errors(req, p))
     return tuple(errors)
 
 
-_INT32_MAX = (1 << 31) - 1
-#: The wgrad launch's grid-z cap on groups (65535, a hardware grid dimension).
-_WGRAD_MAX_GROUPS = 65535
-
-
-def _wgrad_abi_errors(req: ConvGroupedRequest, p) -> list[str]:
-    """The signed 32-bit kernel ABI checks of a 2-D wgrad request: the
-    gfx950 wgrad adapter's ``_problem_error`` (builders/common/
-    convolution_backward_filter.py), which the provider's deriveGeometry
-    mirrors, restated here because dispatch sits below the builders. wgrad's
-    reduction spans the whole batch, so dY and X must each fit the ABI as a
-    whole; dW is checked at the widest (fp32) element width a family bakes."""
-    errors = []
-    for name in ("N", "C", "K", "Hi", "Wi", "Y", "X"):
-        if int(getattr(req, name)) > _INT32_MAX:
-            errors.append(f"{name} exceeds the signed 32-bit kernel ABI")
-    for name in ("stride_h", "stride_w", "dilation_h", "dilation_w"):
-        if not 0 < int(getattr(req, name)) <= _INT32_MAX:
-            errors.append(f"{name} must be a positive signed 32-bit integer")
-    for name in ("pad_h", "pad_w"):
-        if int(getattr(req, name)) > _INT32_MAX:
-            errors.append(f"{name} exceeds the signed 32-bit kernel ABI")
-    if int(req.G) > _WGRAD_MAX_GROUPS:
-        errors.append(f"G must be at most {_WGRAD_MAX_GROUPS} (grid z)")
-    if errors:
-        return errors
-    for label, value in (
-        ("padded height", req.Hi + 2 * req.pad_h),
-        ("padded width", req.Wi + 2 * req.pad_w),
-        ("effective filter height", req.dilation_h * (req.Y - 1) + 1),
-        ("effective filter width", req.dilation_w * (req.X - 1) + 1),
-    ):
-        if value > _INT32_MAX:
-            errors.append(f"{label} exceeds signed 32-bit descriptor arithmetic")
-    elem = 2  # every wgrad catalog dtype (fp16, bf16)
-    sizes = (
-        ("dY", req.N * p.Ho * p.Wo * req.K * elem),
-        ("X", req.N * req.Hi * req.Wi * req.C * elem),
-        ("dW", req.K * req.Y * req.X * (req.C // req.G) * 4),
+def _wgrad_abi_errors(req: ConvGroupedRequest) -> list[str]:
+    """:func:`kernels.common.conv_wgrad_abi.wgrad_abi_errors` of a 2-D wgrad
+    request: the one copy of the rules the gfx950 wgrad adapter's
+    ``_problem_error`` applies and the provider's deriveGeometry mirrors."""
+    return wgrad_abi_errors(
+        N=req.N,
+        Hi=req.Hi,
+        Wi=req.Wi,
+        C=req.C,
+        K=req.K,
+        Y=req.Y,
+        X=req.X,
+        sH=req.stride_h,
+        sW=req.stride_w,
+        pH=req.pad_h,
+        pW=req.pad_w,
+        dH=req.dilation_h,
+        dW=req.dilation_w,
+        groups=req.G,
     )
-    for label, size in sizes:
-        if size > _INT32_MAX:
-            errors.append(f"{label} byte count exceeds the signed 32-bit kernel ABI")
-    return errors
 
 
 # ---------------------------------------------------------------------------
@@ -691,6 +675,13 @@ def _admits(identity: KernelIdentity, req: ConvGroupedRequest) -> tuple[bool, st
                 _wgrad_split_k(identity, req)
             except ValueError as e:
                 return False, str(e)
+            grid_why = grid_reason(
+                _wgrad_implicit_grid(identity, req),
+                math.prod(_instance_block(identity)),
+                INT32_MAX,
+            )
+            if grid_why:
+                return False, grid_why
             return True, why
         return identity_supports_problem(
             identity, _gemm_problem(req), req.resolved_llvm_flavor()
@@ -706,7 +697,27 @@ def _admits(identity: KernelIdentity, req: ConvGroupedRequest) -> tuple[bool, st
     if not ok:
         return False, why
     spec, why = _direct_launch_spec(identity, req)
-    return spec is not None, why
+    if spec is None:
+        return False, why
+    if identity.direction.removeprefix("direct_") == "wgrad":
+        # The adapter's and the C++ directPlan's launch limits (65535 grid
+        # y/z, 1024-thread blocks, 2^32 work-items in x): a long input can
+        # push a direct wgrad's grid past them, which only fails at launch.
+        grid, block = direct_geometry(spec)
+        grid_why = grid_reason(grid, math.prod(block), INT32_MAX)
+        if grid_why:
+            return False, grid_why
+        # A folded family's partial-slot scratch is addressed through the
+        # i32 ws_bytes kernarg, as the adapter and the C++ directPlan refuse.
+        if (
+            identity.algorithm in DIRECT_WGRAD_FOLDED
+            and spec.workspace_bytes() > INT32_MAX
+        ):
+            return (
+                False,
+                "the fold workspace exceeds the signed 32-bit ws_bytes kernarg",
+            )
+    return True, why
 
 
 def direct_geometry(spec) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
@@ -924,6 +935,23 @@ def _wgrad_split_k(identity: KernelIdentity, req: ConvGroupedRequest) -> int:
     return resolve_wgrad_identity_split_k(identity, _conv_problem(req))
 
 
+def _wgrad_implicit_grid(
+    ident: KernelIdentity, req: ConvGroupedRequest
+) -> tuple[int, int, int]:
+    """The grid of an implicit-GEMM wgrad instance on ``req``."""
+    from kernels.common.conv_args import ConvArgs
+
+    gx, gy, _ = ConvArgs.from_problem(
+        _conv_problem(req),
+        direction="wgrad",
+        tile_m=ident.tile_m,
+        tile_n=ident.tile_n,
+        tile_k=ident.tile_k,
+    ).grid()
+    split_k = _wgrad_split_k(ident, req)
+    return wgrad_launch_grid(gx, gy, req.G, ident.group_merge, split_k)
+
+
 def _grid(spec: ConvInstanceSpec, req: OperatorRequest) -> tuple[int, int, int]:
     assert isinstance(req, ConvGroupedRequest)
     if spec.is_direct:
@@ -949,15 +977,7 @@ def _grid(spec: ConvInstanceSpec, req: OperatorRequest) -> tuple[int, int, int]:
         # group_merge, so the z axis is recomputed here instead (a merged
         # kernel runs one workgroup per Gm groups, sharing z with the
         # split-K slice); gx/gy are unaffected by it.
-        gx, gy, _ = ConvArgs.from_problem(
-            _conv_problem(req),
-            direction="wgrad",
-            tile_m=ident.tile_m,
-            tile_n=ident.tile_n,
-            tile_k=ident.tile_k,
-        ).grid()
-        split_k = _wgrad_split_k(ident, req)
-        return wgrad_launch_grid(gx, gy, req.G, ident.group_merge, split_k)
+        return _wgrad_implicit_grid(ident, req)
     gx, gy, gz = ConvArgs.from_problem(
         _gemm_problem(req), tile_m=ident.tile_m, tile_n=ident.tile_n
     ).grid()

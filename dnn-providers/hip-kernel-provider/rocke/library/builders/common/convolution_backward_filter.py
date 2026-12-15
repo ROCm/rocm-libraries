@@ -90,6 +90,7 @@ from kernels.common._conv_implicit_gemm_common import ConvDataSpec, ConvProblem
 from kernels.common.conv_abi import conv_args_signature, conv_direct_args_signature
 from kernels.common.conv_args import ConvArgs
 from kernels.common.conv_implicit_gemm_wgrad_two_stage import wgrad_workspace_nbytes
+from kernels.common.conv_wgrad_abi import wgrad_abi_errors
 from kernels.conv.direct_variants import (
     DIRECT_WGRAD_REDUCE,
     DIRECT_WGRAD_TILED,
@@ -499,44 +500,33 @@ def _problem_error(problem: Gfx950ConvWgradProblem) -> str:
     """The graph contract's problem checks; "" when accepted."""
     if type(problem.allow_16bit_atomic_split_k) is not bool:
         return "allow_16bit_atomic_split_k must be a bool"
-    for name in ("N", "Hi", "Wi", "C", "K", "Y", "X", "sH", "sW", "dH", "dW"):
-        value = getattr(problem, name)
-        if type(value) is not int or not 0 < value <= _INT32_MAX:
-            return f"{name} must be a positive signed 32-bit integer"
-    for name in ("pH", "pW"):
-        value = getattr(problem, name)
-        if type(value) is not int or not 0 <= value <= _INT32_MAX:
-            return f"{name} must be a nonnegative signed 32-bit integer"
-    if type(problem.groups) is not int or not 0 < problem.groups <= _MAX_GRID_DIM:
-        return f"groups must be an integer in [1, {_MAX_GRID_DIM}] (grid z)"
-    if problem.C % problem.groups:
-        return f"C={problem.C} is not divisible by groups={problem.groups}"
-    if problem.K % problem.groups:
-        return f"K={problem.K} is not divisible by groups={problem.groups}"
     if problem.layout != "NHWC":
         return "the packaged wgrad contract requires dense NHWC storage"
     if problem.dtype not in _DTYPES:
         return "the packaged wgrad contract supports fp16 or bf16 only"
-    for label, value in (
-        ("padded height", problem.Hi + 2 * problem.pH),
-        ("padded width", problem.Wi + 2 * problem.pW),
-        ("effective filter height", problem.dH * (problem.Y - 1) + 1),
-        ("effective filter width", problem.dW * (problem.X - 1) + 1),
-    ):
-        if value > _INT32_MAX:
-            return f"{label} exceeds signed 32-bit descriptor arithmetic"
-    if problem.Ho <= 0 or problem.Wo <= 0:
-        return "convolution has nonpositive output (dY) spatial dimensions"
-    # Unlike dgrad, wgrad's reduction (GEMM-K) spans the whole batch N, so
-    # there is no batch-slice escape valve: dY and X (the tensors that scale
-    # with N) must each fit the 32-bit kernel ABI as a whole, not per image.
-    # dW does not scale with N or with spatial extent at all, but is checked
-    # too (conservatively, at the widest -- fp32 -- element width a packaged
-    # family can bake), since nothing shrinks it either.
-    for label, size in zip(("dY", "X", "dW"), problem.tensor_bytes(dw_bytes=4)):
-        if size > _INT32_MAX:
-            return f"{label} byte count exceeds the signed 32-bit kernel ABI"
-    return ""
+    # The extents, the i32 descriptor arithmetic and the whole-tensor byte
+    # counts: one copy the dispatcher's wgrad gate applies too. wgrad's
+    # reduction (GEMM-K) spans the whole batch N, so unlike dgrad there is no
+    # batch-slice escape valve: dY and X must each fit the 32-bit kernel ABI
+    # as a whole. NOT YET IMPLEMENTED: a batch-split wgrad (per-slice partial
+    # dW summed by a reduce) would lift that limit; none is planned here.
+    errors = wgrad_abi_errors(
+        N=problem.N,
+        Hi=problem.Hi,
+        Wi=problem.Wi,
+        C=problem.C,
+        K=problem.K,
+        Y=problem.Y,
+        X=problem.X,
+        sH=problem.sH,
+        sW=problem.sW,
+        pH=problem.pH,
+        pW=problem.pW,
+        dH=problem.dH,
+        dW=problem.dW,
+        groups=problem.groups,
+    )
+    return errors[0] if errors else ""
 
 
 # ---------------------------------------------------------------------------
@@ -1812,6 +1802,9 @@ def _direct_plan(
     from kernels.conv.direct_variants import direct_wgrad_fold_knobs
 
     workspace_bytes = rocke_spec.workspace_bytes()
+    if workspace_bytes > _INT32_MAX:
+        # The C++ directPlan refuses it too: ws_bytes is an i32 kernarg.
+        return None, "the fold workspace exceeds the signed 32-bit ws_bytes kernarg"
     conv_step = Gfx950ConvWgradStep(
         KERNEL_SELF,
         ABI_DIRECT_WGRAD,

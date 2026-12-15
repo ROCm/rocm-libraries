@@ -448,8 +448,24 @@ def wgrad_launch_grid(
     unmerged problem), and the conv group and the K-slice share z, so
     ``z = groups / group_merge * split_k`` (:attr:`WgradConvSpec.grid_groups`
     times the degree). One place for the dispatcher, the AOT adapter and the
-    benchmark: ``ConvArgs.grid()``'s own z does not know about ``group_merge``."""
-    return (gx, gy, max(1, groups) // max(1, group_merge) * split_k)
+    benchmark: ``ConvArgs.grid()``'s own z does not know about ``group_merge``.
+
+    Raises ``ValueError`` for a ``groups``, ``group_merge`` or ``split_k``
+    below 1, or a ``group_merge`` that does not divide ``groups`` (some
+    groups would go uncomputed), instead of rewriting them."""
+    for name, value in (
+        ("groups", groups),
+        ("group_merge", group_merge),
+        ("split_k", split_k),
+    ):
+        if value < 1:
+            raise ValueError(f"wgrad launch grid: {name}={value} must be >= 1")
+    if groups % group_merge:
+        raise ValueError(
+            f"wgrad launch grid: group_merge={group_merge} does not divide "
+            f"groups={groups}"
+        )
+    return (gx, gy, groups // group_merge * split_k)
 
 
 @dataclass(frozen=True)

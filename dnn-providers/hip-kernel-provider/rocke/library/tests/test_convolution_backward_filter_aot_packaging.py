@@ -700,3 +700,118 @@ def test_the_probe_builds_the_ir_a_served_problem_builds(problem, merged):
         return lower_kernel_to_llvm(kernel, arch="gfx950")
 
     assert ir(_implicit_gemm_probe(spec)) == ir(problem.to_problem())
+
+
+_MALFORMED = (
+    ("stride_h", "sH", 2.0),
+    ("dilation_h", "dH", 1.5),
+    ("stride_w", "sW", "1"),
+    ("N", "N", 8.7),
+    ("G", "groups", True),
+    ("pad_h", "pH", 1.0),
+)
+
+
+@pytest.mark.parametrize(
+    ("req_field", "problem_field", "value"),
+    _MALFORMED,
+    ids=[f"{r}={v!r}" for r, _, v in _MALFORMED],
+)
+def test_both_wgrad_gates_refuse_a_non_int_extent(req_field, problem_field, value):
+    """The dispatcher's wgrad gate and the adapter's _problem_error are one
+    copy (kernels.common.conv_wgrad_abi): a float, string or bool extent is
+    refused by both, never coerced by int() into a shape the dispatcher then
+    admits and truncates."""
+    import dataclasses
+
+    req = dataclasses.replace(_request_for(_PROBLEMS[0], True), **{req_field: value})
+    assert gc._request_errors(req), req
+    assert not gc.dispatch_conv_grouped_all(req)
+    problem = dataclasses.replace(_PROBLEMS[0], **{problem_field: value})
+    ok, why = supports_gfx950_conv_wgrad_aot_problem(problem)
+    assert not ok and why, why
+
+
+def _admitted(problem, direct):
+    req = _request_for(problem, True)
+    for entry in gc.registered_conv_grouped_instances("gfx950", direction="wgrad"):
+        if entry.identity.is_direct is direct and gc._admits(entry.identity, req)[0]:
+            return entry.identity, req
+    raise AssertionError(f"no {'direct' if direct else 'implicit'} instance")
+
+
+def test_dispatcher_refuses_a_direct_wgrad_grid_past_the_launch_limits(monkeypatch):
+    """The dispatcher's direct-wgrad admission applies the adapter's and the
+    C++ gridFits launch limits (grid y/z 65535): a direct grid past them is
+    refused at admission, not at launch."""
+    identity, req = _admitted(_PROBLEMS[2], direct=True)
+    monkeypatch.setattr(gc, "direct_geometry", lambda spec: ((1, 65536, 1), (64, 1, 1)))
+    assert gc._admits(identity, req) == (False, "grid y = 65536 exceeds 65535")
+
+
+def test_dispatcher_refuses_an_implicit_wgrad_grid_past_the_launch_limits(
+    monkeypatch,
+):
+    identity, req = _admitted(_PROBLEMS[0], direct=False)
+    monkeypatch.setattr(gc, "_wgrad_implicit_grid", lambda ident, r: (1, 1, 65536))
+    assert gc._admits(identity, req) == (False, "grid z = 65536 exceeds 65535")
+
+
+def test_both_wgrad_gates_refuse_a_fold_workspace_past_i32(monkeypatch):
+    """A folded direct family's partial-slot scratch is addressed through
+    the i32 ws_bytes kernarg: the dispatcher's admission and the adapter's
+    plan refuse a workspace past it, as the C++ directPlan does."""
+    from kernels.conv import direct_variants as dv
+    from kernels.conv.direct_variants import DIRECT_WGRAD_FOLDED
+
+    problem = _PROBLEMS[2]
+    req = _request_for(problem, True)
+    folded = next(
+        e.identity
+        for e in gc.registered_conv_grouped_instances("gfx950", direction="wgrad")
+        if e.identity.algorithm in DIRECT_WGRAD_FOLDED
+        and gc._admits(e.identity, req)[0]
+    )
+    spec = next(
+        s
+        for s in gfx950_conv_wgrad_aot_runtime_candidates(problem, _catalog())
+        if s.is_direct and s.is_folded
+    )
+    assert gfx950_conv_wgrad_aot_plan(spec, problem)[0] is not None
+
+    class _Huge:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+        def workspace_bytes(self):
+            return 1 << 31
+
+    real_launch, real_spec = gc._direct_launch_spec, dv.direct_spec_for_problem
+    monkeypatch.setattr(
+        gc,
+        "_direct_launch_spec",
+        lambda ident, r: (_Huge(real_launch(ident, r)[0]), "ok"),
+    )
+    monkeypatch.setattr(
+        dv,
+        "direct_spec_for_problem",
+        lambda *a, **k: (_Huge(real_spec(*a, **k)[0]), "ok"),
+    )
+    why = "the fold workspace exceeds the signed 32-bit ws_bytes kernarg"
+    assert gc._admits(folded, req) == (False, why)
+    assert gfx950_conv_wgrad_aot_plan(spec, problem) == (None, why)
+
+
+@pytest.mark.parametrize(
+    "args",
+    ((4, 4, 0, 1, 1), (4, 4, 4, 0, 1), (4, 4, 4, 1, 0), (4, 4, 6, 4, 1)),
+    ids=("groups0", "merge0", "split0", "merge_not_dividing"),
+)
+def test_wgrad_launch_grid_refuses_rather_than_rewrites(args):
+    from kernels.common.conv_implicit_gemm_wgrad import wgrad_launch_grid
+
+    with pytest.raises(ValueError, match="wgrad launch grid"):
+        wgrad_launch_grid(*args)
