@@ -222,7 +222,7 @@ Checked, not exempted. A library call reached from `execute()` that can load, co
 Find, compile and the default allocator, rocBLAS handle scratch that regrows above a size. A library compile or Find reached
 from an Applicability or Options query that the docs below do not state is `query-prep`.
 
-A library behavior is documented only when `capture-hipgraph.rst` or the provider's docs state it. Today these are:
+A library behavior is documented only when `capture-hipgraph.rst` or the provider's docs state it at `$BASE`. Today these are:
 
 - MIOpen convolution plans run Find on the first `execute()`; the MIOpen engines do not report the note (`capture-hipgraph.rst`,
   *MIOpen provider*; `dnn-providers/miopen-provider/docs/Knobs.md`).
@@ -237,7 +237,8 @@ A documented behavior is neither re-filed nor a `capture-support` finding, wheth
 that extends one (another op, engine or stage) is reported (*Severity*): the documentation covers only the op, engine and stage
 it states, so an extension onto `execute()` of an engine that reports the note makes the note false. Anything else the library
 does, including MIOpen Find, compile or allocation at applicability, build or destroy outside the documented fusion case, is
-reported. Check the provider docs for accuracy against the code.
+reported. A behavior the change documents itself is not documented at `$BASE`, so it is reported the same way. Check the
+provider docs for accuracy against the code.
 
 ## Device checks
 
