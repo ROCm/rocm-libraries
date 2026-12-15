@@ -176,7 +176,7 @@ Step-0 winner, and the "vs Step-0 winner" column in Results is blank for them.
 | 1b. Software pipelining one tile deep | QK of the next tile runs under the current tile's softmax |
 | 1c. Fenced MFMA/VALU interleave | one chunk of independent VALU/LDS work after every MFMA |
 | 1d. K XOR swizzle instead of a row pad | frees LDS for the second V^T slot; 16 B K reads |
-| 1e. V^T swizzle for two slots | V(j+1) `ds_write_b32` from 4-way to 2-way bank conflicts |
+| 1e. V^T swizzle for two slots | V(j+1) `ds_write_b32` mapped from 4-way to 2-way bank conflicts by construction |
 | 1f. Split row sum | the cross-half row-sum add moves out of the loop |
 | 1g. Q staged through LDS | row-contiguous Q loads, transposed in LDS |
 | 1h. O staged through LDS | O stored as whole 128 B lines |
@@ -288,9 +288,9 @@ slots and two V^T slots fit in the 64 KiB LDS.
 ### 1e. V^T swizzle for two slots
 
 The CFVST V^T swizzle key also XORs in `(dim >> 4) & 1`. With two V^T slots at
-`block_n=64`, this takes the V(j+1) `ds_write_b32` from 4-way to 2-way bank
-conflicts. PV builds one V^T base address per tile and folds the rest into XORs
-and immediates.
+`block_n=64`, this maps the V(j+1) `ds_write_b32` from 4-way to 2-way bank
+conflicts by construction (static LDS bank mapping; no dynamic counter run). PV
+builds one V^T base address per tile and folds the rest into XORs and immediates.
 
 ### 1f. Split row sum
 
