@@ -317,6 +317,7 @@ inline int64_t ceilToVector(int64_t value, int64_t vector = VECTOR_ELEMENTS)
 /// query tiles (`block_m` 128 on gfx950, 256 on gfx11) end inside that bound.
 inline constexpr int64_t DKDV_QUERY_TILE = 64;
 inline constexpr int64_t DKDV_QUERY_PAD_TILES = 3;
+inline constexpr int64_t BIAS_QUERY_TILE_ROWS = 128;
 /// Key axis: the dQ kernel walks an even number of at least four key tiles of 64 rows
 /// (`flash_attn_utils.py`: `max_num_tiles`), and the dK/dV and merged kernels own key tiles of
 /// at most `KV_TILE` rows (`block_kv`).
@@ -1214,8 +1215,8 @@ private:
     /// alignments are served. MW-5, MW-6, MW-7, MW-8: windows are accepted in cuDNN's
     /// convention. MW-9: every left_bound of 0 declines, whatever the right bound.
     /// MW-11: dropout with a bottom-right causal mask is accepted. MW-12: ALiBi declines.
-    /// MW-13: a window with bottom-right alignment under padding_mask declines. MW-10 (a mask
-    /// with bias) is checkBias's.
+    /// MW-13: a window with bottom-right alignment under padding_mask is served via per-sequence
+    /// shift in the kernels. MW-10 (a mask with bias) is checkBias's.
     Verdict checkMask()
     {
         const auto& a = _attributes;
@@ -1258,14 +1259,6 @@ private:
         {
             return Decline{"mask",
                            "left_bound 0 is not a valid window; a left bound is at least 1"};
-        }
-        const bool windowed = bounds.left != NO_WINDOW || bounds.right > 0;
-        if(a.padding_mask() && bounds.alignBottomRight && windowed)
-        {
-            return Decline{"mask",
-                           "window (left_bound " + std::to_string(bounds.left) + ", right bound "
-                               + std::to_string(bounds.right)
-                               + ") with BOTTOM_RIGHT alignment under padding_mask"};
         }
         _problem.masked = bounds.left != NO_WINDOW || bounds.right != NO_WINDOW;
         _problem.alignBottomRight = bounds.alignBottomRight;
@@ -1507,8 +1500,7 @@ private:
         {
             return verdict;
         }
-        const auto biasSlabRows
-            = view.dims[SEQ_AXIS] > 1 ? addressedQueryRows(_problem.seqLenQ) - 1 : int64_t{0};
+        const auto biasSlabRows = view.dims[SEQ_AXIS] > 1 ? BIAS_QUERY_TILE_ROWS - 1 : int64_t{0};
         const auto biasSlabWidth = addressedKeyRows(_problem.seqLenKv);
         if(!slabFits(biasSlabRows,
                      view.strides[SEQ_AXIS],
@@ -1599,7 +1591,9 @@ private:
             dbiasView.dims[axis] = view.dims[axis];
             dbiasView.strides[axis] = axis < lead ? 0 : dbiasStrides.Get(axis - lead);
         }
-        if(!slabFits(biasSlabRows,
+        const auto dbiasSlabRows
+            = view.dims[SEQ_AXIS] > 1 ? addressedQueryRows(_problem.seqLenQ) - 1 : int64_t{0};
+        if(!slabFits(dbiasSlabRows,
                      dbiasView.strides[SEQ_AXIS],
                      biasSlabWidth,
                      _problem.biasElementBytes,
