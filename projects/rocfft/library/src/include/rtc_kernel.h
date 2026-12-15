@@ -168,14 +168,15 @@ struct RTCKernel
         kernel = nullptr;
 
 #ifndef ROCFFT_DEBUG_GENERATE_KERNEL_HARNESS
-        std::lock_guard<std::mutex> lock(active_modules_mutex);
+        std::lock_guard<std::mutex> lock(active_modules_mutex());
         // decrement refcount and remove the module from the map if it's no longer used
-        auto it = active_modules.find(rtc_module_key{kernel_name, deviceId});
-        if(it != active_modules.end())
+        auto& modules = active_modules();
+        auto  it      = modules.find(rtc_module_key{kernel_name, deviceId});
+        if(it != modules.end())
         {
             it->second.refcount--;
             if(it->second.refcount == 0)
-                active_modules.erase(it);
+                modules.erase(it);
         }
 #endif
     }
@@ -297,13 +298,17 @@ protected:
     //
     // As RTCKernel objects are destroyed, the refcounts are decreased,
     // and the modules are freed when nothing references them anymore.
+    //
+    // The cache is never destroyed, because detached compile threads
+    // can release the last reference to an RTCKernel during process
+    // exit, after static destructors have run.
     struct rtc_module_t
     {
         std::shared_future<hipModule_wrapper_t> module;
         size_t                                  refcount = 0;
     };
-    static std::map<rtc_module_key, rtc_module_t> active_modules;
-    static std::mutex                             active_modules_mutex;
+    static std::map<rtc_module_key, rtc_module_t>& active_modules();
+    static std::mutex&                             active_modules_mutex();
 #endif
 
     static int get_current_hip_device();

@@ -36,8 +36,17 @@
 #include "tree_node.h"
 
 #ifndef ROCFFT_DEBUG_GENERATE_KERNEL_HARNESS
-std::map<RTCKernel::rtc_module_key, RTCKernel::rtc_module_t> RTCKernel::active_modules;
-std::mutex                                                   RTCKernel::active_modules_mutex;
+std::map<RTCKernel::rtc_module_key, RTCKernel::rtc_module_t>& RTCKernel::active_modules()
+{
+    static auto* modules = new std::map<rtc_module_key, rtc_module_t>;
+    return *modules;
+}
+
+std::mutex& RTCKernel::active_modules_mutex()
+{
+    static auto* mutex = new std::mutex;
+    return *mutex;
+}
 #endif
 
 int RTCKernel::get_current_hip_device()
@@ -198,11 +207,12 @@ std::shared_future<std::unique_ptr<RTCKernel>>
     std::shared_future<hipModule_wrapper_t> module_future;
     bool                                    need_compile = false;
     {
-        std::lock_guard<std::mutex> lock(active_modules_mutex);
-        auto                        it = active_modules.find(module_key);
-        if(it == active_modules.end())
+        std::lock_guard<std::mutex> lock(active_modules_mutex());
+        auto&                       modules = active_modules();
+        auto                        it      = modules.find(module_key);
+        if(it == modules.end())
         {
-            it                = active_modules.emplace(module_key, rtc_module_t{}).first;
+            it                = modules.emplace(module_key, rtc_module_t{}).first;
             it->second.module = module_promise.get_future();
             need_compile      = true;
         }

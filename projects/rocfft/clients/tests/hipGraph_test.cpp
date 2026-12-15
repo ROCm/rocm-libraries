@@ -393,5 +393,10 @@ TEST(rocfft_UnitTest, hipGraph_execution)
     fill(host_mem_counter_modified.begin(), host_mem_counter_modified.end(), num_graph_launches);
     compare_data_exact_match<size_t>(other_stream, host_mem_counter_modified, device_mem_counter);
 
+    ASSERT_EQ(hipGraphExecDestroy(graph_exec), hipSuccess);
+    ASSERT_EQ(rocfft_execution_info_destroy(info), rocfft_status_success);
+    ASSERT_EQ(rocfft_plan_destroy(plan_inv), rocfft_status_success);
+    ASSERT_EQ(rocfft_plan_destroy(plan), rocfft_status_success);
+
     other_stream.free();
 }
