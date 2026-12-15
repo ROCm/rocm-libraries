@@ -27,7 +27,6 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
-from kernels.common._sdpa_seqlen import validate_lengths
 from rocke.core.arch import known_arches
 from rocke.dispatch.core import TorchBinding
 from rocke.runtime.device_array import (
@@ -38,6 +37,7 @@ from rocke.runtime.device_array import (
     device_values,
     device_workspace,
     host_values,
+    strided_view,
     zero_elements,
 )
 
@@ -49,8 +49,12 @@ from dispatch.attention import (
     attention_problem,
 )
 from dispatch.attention.common import Alignment, AttentionBand
+from kernels.common._attention_additive_bias import ADDITIVE_BIAS_INDEX_LIMIT
+from kernels.common._attention_bias_convert import convert_bias_to_f32
+from kernels.common._sdpa_seqlen import validate_lengths
 
 from .bind_shared import (
+    _KERNEL_ALIGNMENT,
     ELEMENT_TYPES,
     Operand,
     asked_band,
@@ -111,6 +115,8 @@ SDPA_UNIFIED_FEATURES = frozenset(
         "padded",
         "ragged",
         "lse",
+        "bias",
+        "bias_broadcast",
         "mma_core_mode",
         "implementation_hint",
     }
@@ -126,8 +132,6 @@ _DECLINED = declined_table(
         "dtype_mixed",
         "compute_dtype",
         "scale_tensor",
-        "bias",
-        "bias_broadcast",
         "alibi",
         "sinks",
         "dropout",
@@ -195,6 +199,40 @@ def _scale_reject(req: SdpaRequest) -> tuple[bool, str] | None:
     return None
 
 
+_BIAS_DTYPES = ("fp32", "fp16", "bf16")
+
+
+def _bias_reject(req: SdpaRequest) -> tuple[bool, str] | None:
+    """Decline a bias the launch cannot hand the kernels.
+
+    The kernels read an f32 bias at ``seq * batch_stride + head * head_stride +
+    row * sq_stride + key``, so a bias in another float dtype is converted into
+    a workspace, one whose key dim is 1 is expanded into it, and the workspace
+    must stay addressable in i32. A ragged bias has no per-sequence offsets in
+    that formula.
+    """
+    if req.bias is None:
+        return None
+    bias = req.bias.tensor
+    if bias.ragged_offset is not None:
+        return False, (
+            "bias: NOT_YET_IMPLEMENTED: a ragged bias is not carried by the unified "
+            "kernels (their bias address has no per-sequence offset)"
+        )
+    if bias.dtype not in _BIAS_DTYPES:
+        return False, (
+            f"bias: the unified kernels take an f32 bias; {bias.dtype} cannot be "
+            f"converted (supported: {', '.join(_BIAS_DTYPES)})"
+        )
+    b, h, sq, _ = bias.dims
+    if b * h * sq * req.s_kv >= ADDITIVE_BIAS_INDEX_LIMIT:
+        return False, (
+            f"bias: dims {bias.dims} expand to {b * h * sq * req.s_kv} f32 "
+            f"elements, past the kernels' i32 bias addressing (2**31)"
+        )
+    return None
+
+
 def _sdpa_unified_rejects(req: SdpaRequest) -> tuple[bool, str] | None:
     """Return ``(False, reason)`` if this request cannot be served, else ``None``.
 
@@ -216,6 +254,9 @@ def _sdpa_unified_rejects(req: SdpaRequest) -> tuple[bool, str] | None:
         if feature in features:
             return False, reason
 
+    rejected = _bias_reject(req)
+    if rejected is not None:
+        return rejected
     rejected = value_rejects(req, "unified")
     if rejected is not None:
         return rejected
@@ -254,7 +295,9 @@ def sdpa_unified_admits(req: SdpaRequest) -> tuple[bool, str]:
         return rejected
     if _unified_supported(req):
         return True, "ok"
-    path = "LSE " if req.stats is not None else ""
+    path = ("LSE " if req.stats is not None else "") + (
+        "bias " if req.bias is not None else ""
+    )
     return False, (
         f"no unified {path}candidate covers arch={req.arch!r} "
         f"dtype={req.dtype!r} d_qk={req.d_qk} d_v={req.d_v} "
@@ -302,6 +345,69 @@ def _lengths(given, key: str, operand: Operand, batch: int, extent: int):
     return values
 
 
+class _BiasPlan:
+    """The f32 additive bias the kernels read, from the request's ``bias``.
+
+    A caller's bias that is already f32 and ``s_kv`` wide is read in place when
+    the kernels accept its layout and its bytes do not meet those of ``out``, the
+    O buffer the kernel writes (the kernel writes O while other workgroups still
+    read the bias); any other is converted on the device each launch, on the
+    launch stream, into a dense f32 workspace, which also expands a key dim of 1
+    (``convert_bias_to_f32``). The kernel arguments come from the
+    tuning binding's ``_tuning_additive_bias``, which owns the stride, i32 and
+    storage rules.
+    """
+
+    def __init__(
+        self, req: SdpaRequest, array: Any, attn: Any, problem: Any, q: Any, out: Any
+    ) -> None:
+        from dispatch.attention.bindings import _tuning_additive_bias
+
+        desc = req.bias.tensor
+        check_dtype("bias", array, desc)
+        info = array_info(array)
+        if len(info.shape) < 4:
+            pad = 4 - len(info.shape)
+            array = strided_view(
+                array, (1,) * pad + info.shape, (0,) * pad + info.strides
+            )
+            info = array_info(array)
+        if info.shape != tuple(desc.dims):
+            raise ValueError(
+                f"bias: array shape {info.shape} is not the request's dims {desc.dims}"
+            )
+        self.src = array
+        self.ws = None
+        self.kwargs = None
+        if (
+            info.dtype == "fp32"
+            and desc.dims[3] == req.s_kv
+            and info.data_ptr % _KERNEL_ALIGNMENT == 0
+            and not info.overlaps(array_info(out))
+        ):
+            try:
+                self.kwargs = _tuning_additive_bias(
+                    attn, problem, {"attn_bias": array, "q": q}
+                )
+            except (ValueError, NotImplementedError):
+                pass  # a layout the kernels refuse: convert it instead
+        if self.kwargs is None:
+            self.expand = (*desc.dims[:3], req.s_kv)
+            self.ws = device_workspace(self.expand, "fp32", like=q)
+            self.kwargs = _tuning_additive_bias(
+                attn, problem, {"attn_bias": self.ws, "q": q}
+            )
+
+    def pack(self, stream: int = 0) -> None:
+        """Convert the caller's bias into the workspace, queued on ``stream``."""
+        if self.ws is None:
+            return
+        convert_bias_to_f32(self.src, self.ws, stream=stream)
+
+    def kernel_args(self) -> dict[str, Any]:
+        return self.kwargs
+
+
 class _LaunchPlan:
     """The unified paged ABI for one bound request.
 
@@ -319,6 +425,8 @@ class _LaunchPlan:
 
         dtype = ELEMENT_TYPES[req.dtype]
         like = tensors["q"]
+        if req.bias is not None and "bias" not in tensors:
+            raise ValueError("the request has a bias, but tensors has no 'bias'")
         require_one_device(tensors)
 
         def offsets(name: str, fallback: str | None = None):
@@ -407,6 +515,13 @@ class _LaunchPlan:
         )
         self.cu_seqlens_q = device_values(np.asarray(cu, np.int32), like=like)
         self.seqused_k = device_values(np.asarray(self.kv_len, np.int32), like=like)
+        self.bias = (
+            None
+            if req.bias is None
+            else _BiasPlan(
+                req, tensors["bias"], attn, self.problem, self.q_packed, self.o_packed
+            )
+        )
         self.lse = None
         self.neg_inf = None
         if self.stats is not None:
@@ -432,6 +547,8 @@ class _LaunchPlan:
         """Copy the caller's Q, K and V rows into the kernel's buffers, queued
         on ``stream``."""
         cu = self.cu
+        if self.bias is not None:
+            self.bias.pack(stream)
         if not self.q_inplace:
             packed = array_info(self.q_packed)
             for b, n in enumerate(self.q_len):
@@ -496,17 +613,18 @@ def sdpa_unified_bind(req: SdpaRequest, tensors: Mapping[str, Any]) -> TorchBind
     """Bind an admitted request and its device arrays to a unified launch.
 
     ``tensors`` holds ``q``, ``k``, ``v``, ``o`` and, when the request sets
-    them, ``stats``, ``seq_len_q`` / ``seq_len_kv`` and
+    them, ``bias``, ``stats``, ``seq_len_q`` / ``seq_len_kv`` and
     ``ragged_offset_<operand>`` (V, O and stats fall back to K's, Q's and Q's
     offsets): torch tensors or :class:`rocke.runtime.device_array.DeviceArray`
-    s. A dense operand is its logical BHSD array with the request's strides; a
-    ragged one is its contiguous packed buffer. Every array's element type
-    must be the one its request descriptor names. The launch runs on the
-    current stream (Torch's, or HIP's null stream without torch) through the
-    production route (``run_unified_attention_torch`` with no tuning spec,
-    ``backend="auto"``): tiled 2D and split-KV (3D) both write LSE on
-    gfx942/gfx950, so the launch defers to the kernel's own path selection
-    rather than re-deciding it here.
+    s. A bias is read in place when it is already f32 and key-contiguous; any
+    other is converted into an f32 workspace on each launch. A dense operand is
+    its logical BHSD array with the request's strides; a ragged one is its
+    contiguous packed buffer. Every array's element type must be the one its
+    request descriptor names. The launch runs on the current stream (Torch's,
+    or HIP's null stream without torch) through the production route
+    (``run_unified_attention_torch`` with no tuning spec, ``backend="auto"``):
+    tiled 2D and split-KV (3D) both write LSE on gfx942/gfx950, so the launch
+    defers to the kernel's own path selection rather than re-deciding it here.
 
     Lengths and offsets are read once, here; rebind after changing them.
     Raises ``ValueError`` with the admission reason for a declined request.
@@ -539,6 +657,7 @@ def sdpa_unified_bind(req: SdpaRequest, tensors: Mapping[str, Any]) -> TorchBind
                 backend="auto",
                 stream=launch_on,
                 lse=plan.lse,
+                **({} if plan.bias is None else plan.bias.kernel_args()),
             )
         plan.unpack(launch_on)
 
