@@ -94,6 +94,9 @@ struct Engine
     /// Whether the engine's bundle ships the NCHW transposes (conv_nchw), so it serves
     /// NCHW operands through NHWC copies; an engine without them serves packed NHWC only.
     bool nchwTransposes;
+    /// The packs of native-NCHW pw: kernels (make_conv_nchw_native_kdp.RECIPE_LAUNCHES):
+    /// launches "subsample" and "conv". Empty: the engine ships no native kernel.
+    std::string_view nativePwDispatchSymbol;
 };
 
 /// The size of problemToken's value (problemTokenValues()).
@@ -112,7 +115,8 @@ constexpr Engine GFX950_ENGINE{"gfx950",
                                "gfx950_conv_fwd.y.uid",
                                "_gfx950_conv_fwd.problem",
                                &gfx950ConvFwdAotKpackModuleCache,
-                               true};
+                               true,
+                               "hipkernel.gfx950_conv_fwd_aot.nchw_pw_dispatch"};
 /// gfx1250 ships no split-C kernel, so it registers no split-C dispatch, and no NCHW
 /// transpose.
 constexpr Engine GFX1250_ENGINE{"gfx1250",
@@ -128,7 +132,8 @@ constexpr Engine GFX1250_ENGINE{"gfx1250",
                                 "gfx1250_conv_fwd_aot.y.uid",
                                 "_gfx1250_conv_fwd_aot.problem",
                                 &gfx1250ConvFwdAotKpackModuleCache,
-                                false};
+                                false,
+                                ""};
 
 /// Whether @p engine is the gfx1250 one, whose instances are gfx1250_conv_fwd kernels.
 constexpr bool isGfx1250(const Engine& engine)
@@ -195,6 +200,8 @@ struct ConvLaunch
     /// staging; geometry/kernargs/reduce above restate the plan's conv and reduce launches.
     std::optional<native::FwdPlan> nativePlan = std::nullopt;
     native::WeightStaging nativeStaging = {};
+    /// A native pw: kernel's first launch (direct_nchw_subsample2).
+    std::optional<conv::LaunchGeometry> subsample = std::nullopt;
 };
 
 const data_objects::TensorAttributes* findTensor(const MatchContext& context, int64_t uid)
@@ -465,6 +472,10 @@ bool hasReviewedPipeline(const KernelDefinition& kernel)
 /// The launches of a split-C kernel's `sources` (make_conv_aot_config.SPLIT_C_LAUNCHES).
 constexpr const char* SPLIT_C_CONV_LAUNCH = "conv";
 constexpr const char* SPLIT_C_REDUCE_LAUNCH = "reduce";
+/// The launches of a native pw: kernel's `sources`
+/// (make_conv_nchw_native_kdp.RECIPE_LAUNCHES).
+constexpr const char* NATIVE_PW_SUBSAMPLE_LAUNCH = "subsample";
+constexpr const char* NATIVE_PW_CONV_LAUNCH = "conv";
 
 /// Integer instance fields; supports_gfx950_conv_fwd_aot validated every one at build.
 constexpr std::array<const char*, 13> AOT_INT_FIELDS{"tile_m",
@@ -1115,6 +1126,10 @@ std::optional<ConvLaunch> nativeLaunch(const MatchedProblem& matched,
     {
         launch.reduce = geometry(*plan->reduce);
     }
+    if(plan->subsample)
+    {
+        launch.subsample = geometry(plan->subsample->launch);
+    }
     launch.workspaceBytes = plan->splitWorkspaceBytes;
     launch.nativeStaging = native::weightStaging(*plan, problem);
     // The filter's transpose runs through the engine's staging machinery; its padded
@@ -1446,6 +1461,45 @@ void requireOutput(const MatchContext& context, const MatchedProblem& matched)
     }
 }
 
+/// The launches a kernel's dispatch handler must declare for @p launch: none for a
+/// single launch, conv and reduce for split-C, subsample and conv for a native pw:.
+std::set<std::string> launchNamesOf(const ConvLaunch& launch)
+{
+    if(launch.subsample)
+    {
+        return {NATIVE_PW_SUBSAMPLE_LAUNCH, NATIVE_PW_CONV_LAUNCH};
+    }
+    if(launch.reduce)
+    {
+        return {SPLIT_C_CONV_LAUNCH, SPLIT_C_REDUCE_LAUNCH};
+    }
+    return {};
+}
+
+/// The ABI of direct_nchw_subsample2 (subsample_signature in conv_direct_nchw_phase.py):
+/// X, Xs, Z, then native::SUBSAMPLE_KERNARG_NAMES as i32s.
+const std::vector<KernelArgument>& subsampleSignature()
+{
+    static const auto s_signature = [] {
+        constexpr auto POINTER_BYTES = static_cast<uint32_t>(sizeof(void*));
+        constexpr auto I32_BYTES = static_cast<uint32_t>(sizeof(int32_t));
+        std::vector<KernelArgument> signature;
+        uint32_t offset = 0;
+        for(const auto* name : {"X", "Xs", "Z"})
+        {
+            signature.push_back({"global_buffer", POINTER_BYTES, offset, name});
+            offset += POINTER_BYTES;
+        }
+        for(const auto name : native::SUBSAMPLE_KERNARG_NAMES)
+        {
+            signature.push_back({"by_value", I32_BYTES, offset, std::string(name)});
+            offset += I32_BYTES;
+        }
+        return signature;
+    }();
+    return s_signature;
+}
+
 /// The kernel ABI buildIngestorKernelCode verifies the loaded symbol against: rocKE's AOT
 /// conv kernels open with (A*, B*, D*, A_bytes:i32, B_bytes:i32, D_bytes:i32) and follow
 /// with @p names as i32s (rocke/library/kernels/common/conv_abi.py).
@@ -1573,6 +1627,15 @@ public:
         _staging = std::move(staging);
         _transposes = std::move(transposes);
     }
+    /// A native pw: kernel's subsample launch, run before the conv; null otherwise.
+    compilation::IRunnableKernel* subsampleKernelForStream(hipStream_t stream) const
+    {
+        return _subsampleCode ? &_subsampleCode->kernelForStream(stream) : nullptr;
+    }
+    void setSubsample(IngestorKernelCode code)
+    {
+        _subsampleCode = std::move(code);
+    }
     /// A native-NCHW instance's plan and filter staging; null for every other kernel.
     const native::FwdPlan* nativePlan() const
     {
@@ -1602,6 +1665,7 @@ private:
     std::vector<conv_nchw::PreparedTranspose> _transposes;
     std::optional<native::FwdPlan> _nativePlan;
     native::WeightStaging _nativeStaging;
+    std::optional<IngestorKernelCode> _subsampleCode;
 };
 
 /// One launch of @p kernel: A*, B*, D*, A_bytes:i32, B_bytes:i32, D_bytes:i32, then the
@@ -1679,8 +1743,8 @@ public:
         const auto matched = matchProblem<E>(context);
         const auto launch = matched ? _fits(*matched, kernel) : std::nullopt;
         // A split-C kernel launches through this pack's two-launch handler only, and
-        // every kernel of that pack is split-C.
-        if(!launch || launch->reduce.has_value() != !_launchNames.empty())
+        // every kernel of that pack is split-C; likewise a native pw: kernel.
+        if(!launch || launchNamesOf(*launch) != _launchNames)
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,
@@ -1702,7 +1766,33 @@ public:
                   code.setSharedMemBytes(0);
                   return code;
               };
-        auto prepared = prepareConv(*matched, *launch, load, kernel);
+        std::unique_ptr<PreparedConvFwd> prepared;
+        if(launch->subsample)
+        {
+            // pw: the subsample launch (its own ABI) and the conv launch of `sources`.
+            auto conv
+                = load(launchKernelDefinition(kernel, NATIVE_PW_CONV_LAUNCH), launch->geometry);
+            prepared = std::make_unique<PreparedConvFwd>(std::move(conv),
+                                                         std::nullopt,
+                                                         matched->binding,
+                                                         matched->geometry.tensorBytes,
+                                                         launch->kernargs,
+                                                         0);
+            auto subsample = buildIngestorKernelCode(
+                _loader,
+                context,
+                launchKernelDefinition(kernel, NATIVE_PW_SUBSAMPLE_LAUNCH),
+                subsampleSignature());
+            subsample.setBlockSize(launch->subsample->blockX, 1, 1);
+            subsample.setGridSize(
+                launch->subsample->gridX, launch->subsample->gridY, launch->subsample->gridZ);
+            subsample.setSharedMemBytes(0);
+            prepared->setSubsample(std::move(subsample));
+        }
+        else
+        {
+            prepared = prepareConv(*matched, *launch, load, kernel);
+        }
         if(launch->nativePlan)
         {
             prepared->setNative(*launch->nativePlan, launch->nativeStaging);
@@ -1804,14 +1894,10 @@ private:
         const auto& plan = *prepared.nativePlan();
         const auto& staging = prepared.nativeStaging();
         const auto i32 = [](int64_t value) { return static_cast<int32_t>(value); };
-        const auto graphFilterBytes = staging.staged ? staging.transposeBytes : plan.weightBytes;
-        if(!conv::bufferRangesDoNotOverlap(
-               {reinterpret_cast<uintptr_t>(tensors[0]),
-                reinterpret_cast<uintptr_t>(tensors[1]),
-                reinterpret_cast<uintptr_t>(tensors[2])},
-               std::array<int64_t, 3>{plan.convBytes[0],
-                                      graphFilterBytes,
-                                      plan.reduce ? plan.reduceBytes[2] : plan.convBytes[2]}))
+        if(!conv::bufferRangesDoNotOverlap({reinterpret_cast<uintptr_t>(tensors[0]),
+                                            reinterpret_cast<uintptr_t>(tensors[1]),
+                                            reinterpret_cast<uintptr_t>(tensors[2])},
+                                           plan.graphBytes))
         {
             throw hipdnn_plugin_sdk::HipdnnPluginException(
                 HIPDNN_PLUGIN_STATUS_BAD_PARAM,
@@ -1827,6 +1913,27 @@ private:
         auto* bytes = static_cast<char*>(workspace);
         void* filter = staging.staged ? bytes + staging.kernelOffset : tensors[1];
         conv_nchw::launchInputTransposes(prepared.transposes(), stream, tensors, workspace);
+        void* convInput = tensors[0];
+        if(auto* subsample = prepared.subsampleKernelForStream(stream))
+        {
+            // pw: Xs = X[:, :, ::2, ::2] at the start of the workspace (Z unused: z8 0).
+            convInput = workspace;
+            const auto& a = plan.subsample->args;
+            subsample->launch(stream,
+                              tensors[0],
+                              convInput,
+                              convInput,
+                              a[0],
+                              a[1],
+                              a[2],
+                              a[3],
+                              a[4],
+                              a[5],
+                              a[6],
+                              a[7],
+                              a[8],
+                              a[9]);
+        }
         if(staging.pad)
         {
             // [K * KH * KW] rows of C/G channels into rows of the padded width; the pad
@@ -1853,7 +1960,7 @@ private:
         void* convOut = plan.reduce ? static_cast<void*>(bytes) : tensors[2];
         launchConvKernel(prepared.kernelForStream(stream),
                          stream,
-                         {tensors[0], filter, convOut},
+                         {convInput, filter, convOut},
                          {i32(convBytes[0]), i32(convBytes[1]), i32(convBytes[2])},
                          plan.convArgs);
         if(auto* reduce = prepared.reduceKernelForStream(stream))
@@ -2047,6 +2154,17 @@ const ConvFwdDispatchHandler<E>& aotSplitCDispatchHandler()
     return s_handler;
 }
 
+/// The handler of the native pw: packs: subsample, then the conv.
+template <const Engine& E>
+const ConvFwdDispatchHandler<E>& aotNativePwDispatchHandler()
+{
+    static const ConvFwdDispatchHandler<E> s_handler(
+        aotKpackLoader<E>(),
+        &aotKernelFits<E>,
+        {NATIVE_PW_SUBSAMPLE_LAUNCH, NATIVE_PW_CONV_LAUNCH});
+    return s_handler;
+}
+
 template <const Engine& E>
 void registerSymbols(SymbolScope<Handle>& scope)
 {
@@ -2059,6 +2177,10 @@ void registerSymbols(SymbolScope<Handle>& scope)
     if(!E.splitCDispatchSymbol.empty())
     {
         scope.add(std::string(E.splitCDispatchSymbol), &aotSplitCDispatchHandler<E>());
+    }
+    if(!E.nativePwDispatchSymbol.empty())
+    {
+        scope.add(std::string(E.nativePwDispatchSymbol), &aotNativePwDispatchHandler<E>());
     }
 }
 

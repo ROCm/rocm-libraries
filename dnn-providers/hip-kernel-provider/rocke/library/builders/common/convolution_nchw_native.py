@@ -22,9 +22,15 @@ features.
 * :func:`build_gfx950_conv_nchw_native_aot_split_reduce` -- the second launch
   of a split-C forward instance (rocKE's ``direct_split_reduce`` for the
   instance's dtype and ``split_c``).
+* :func:`build_gfx950_conv_nchw_native_aot_subsample2` -- the first launch of
+  a ``pw:`` instance (1x1 stride-2 forward as ``Xs = X[:, :, ::2, ::2]``, then
+  the 1x1 stride-1 kernel of the label over the flat subsampled image).
 * :func:`nchw_native_label_reason` -- why a label cannot be packaged (None
   when it can); the catalog tool drops such labels (for example an invalid
   fp16/bf16 mirror).
+
+An ``instance_id`` is a label, or ``<recipe>:<label>`` for a multi-launch
+recipe whose main kernel is the label's (:data:`RECIPES`).
 """
 
 from __future__ import annotations
@@ -76,6 +82,19 @@ NATIVE_ALGORITHMS = {
 }
 
 
+#: Multi-launch recipes: the prefix of the instance_id, and the algorithm its
+#: main kernel must have.
+RECIPES = {"pw": "direct_nchw_fwd"}
+
+
+def split_recipe(instance_id: str) -> tuple[str, str]:
+    """``(recipe, label)`` of an instance_id ("" for a plain label)."""
+    head, sep, tail = instance_id.partition(":")
+    if sep and head in RECIPES:
+        return head, tail
+    return "", instance_id
+
+
 @dataclass(frozen=True)
 class Gfx950ConvNchwNativeAotSpec:
     """One native-NCHW instance of a gfx950 conv AOT engine.
@@ -91,8 +110,16 @@ class Gfx950ConvNchwNativeAotSpec:
     layout: str = NATIVE_LAYOUT
     kernel_family: int = KERNEL_FAMILY_NATIVE_NCHW
 
+    @property
+    def recipe(self) -> str:
+        return split_recipe(self.instance_id)[0]
+
+    @property
+    def label(self) -> str:
+        return split_recipe(self.instance_id)[1]
+
     def identity(self) -> KernelIdentity:
-        return KernelIdentity.from_label(self.instance_id)
+        return KernelIdentity.from_label(self.label)
 
     def knobs(self) -> dict:
         identity = self.identity()
@@ -103,7 +130,7 @@ class Gfx950ConvNchwNativeAotSpec:
         return int(self.knobs().get("split_c", 1))
 
 
-def nchw_native_label_reason(label: str, arch: str = _ARCH) -> str | None:
+def nchw_native_label_reason(instance_id: str, arch: str = _ARCH) -> str | None:
     """Why ``label`` is not a packageable native-NCHW instance, or None.
 
     Packageable: a direct identity of ``arch`` whose algorithm is one of
@@ -112,10 +139,22 @@ def nchw_native_label_reason(label: str, arch: str = _ARCH) -> str | None:
     validator on the grid's probe problem (what ``direct_kernel_for_job``
     checks before it builds).
     """
+    recipe, label = split_recipe(instance_id)
     try:
         identity = KernelIdentity.from_label(label)
     except (KeyError, ValueError, TypeError) as exc:
         return f"not a KernelIdentity label: {exc}"
+    if recipe and identity.algorithm != RECIPES[recipe]:
+        return f"recipe {recipe} runs {RECIPES[recipe]}, not {identity.algorithm}"
+    if recipe == "pw" and (
+        (identity.filter_h, identity.filter_w, identity.stride_h, identity.stride_w)
+        != (1, 1, 1, 1)
+        or identity.pad_h
+        or identity.pad_w
+        or identity.cpg
+        or identity.kpg
+    ):
+        return "recipe pw runs a 1x1 stride-1 unpadded kernel of runtime channels"
     if identity.arch != arch:
         return f"arch {identity.arch!r} is not {arch!r}"
     if identity.algorithm not in NATIVE_ALGORITHMS.get(identity.direction, ()):
@@ -213,6 +252,8 @@ def supports_gfx950_conv_nchw_native_aot_split_reduce(
     why = _spec_reason(spec, arch)
     if why:
         return False, why
+    if spec.recipe:
+        return False, f"a {spec.recipe}: instance has no split-C reduction"
     if spec.identity().algorithm not in ("direct_nchw_fwd", "direct_nchw_dgrad_fprop"):
         return False, "only a native forward kernel has a split-C reduction"
     if spec.split_c < 2:
@@ -234,14 +275,43 @@ def build_gfx950_conv_nchw_native_aot_split_reduce(
     return kernel
 
 
+def supports_gfx950_conv_nchw_native_aot_subsample2(
+    spec: Gfx950ConvNchwNativeAotSpec, *, arch: str = _ARCH
+) -> tuple[bool, str]:
+    """hkp_pack's predicate for
+    :func:`build_gfx950_conv_nchw_native_aot_subsample2`: a packageable ``pw:``
+    instance."""
+    why = _spec_reason(spec, arch)
+    if why:
+        return False, why
+    if spec.recipe != "pw":
+        return False, "only a pw: instance subsamples its input"
+    return True, "ok"
+
+
+def build_gfx950_conv_nchw_native_aot_subsample2(
+    spec: Gfx950ConvNchwNativeAotSpec, *, arch: str = _ARCH
+) -> KernelDef:
+    """The ``subsample`` launch of a ``pw:`` instance:
+    ``kernels.common.conv_direct_nchw_phase.build_subsample`` in its dtype."""
+    from kernels.common.conv_direct_nchw_phase import SubsampleSpec, build_subsample
+
+    ok, why = supports_gfx950_conv_nchw_native_aot_subsample2(spec, arch=arch)
+    if not ok:
+        raise ValueError(f"invalid native-NCHW pw instance: {why}")
+    return build_subsample(SubsampleSpec(dtype=spec.dtype), arch)
+
+
 def native_caps(label: str) -> DirectCaps:
     """The capabilities the label's binary bakes (filter, stride, padding,
     dilation, channel counts; 0 = runtime)."""
     return _caps_of(KernelIdentity.from_label(label))
 
 
-def mirror_label(label: str) -> str:
-    """``label`` with the other 16-bit dtype (fp16 <-> bf16)."""
+def mirror_label(instance_id: str) -> str:
+    """``instance_id`` with the other 16-bit dtype (fp16 <-> bf16)."""
+    recipe, label = split_recipe(instance_id)
     identity = KernelIdentity.from_label(label)
     other = {"fp16": "bf16", "bf16": "fp16"}[identity.dtype_a]
-    return replace(identity, dtype_a=other, dtype_b=other, dtype_d=other).label()
+    mirrored = replace(identity, dtype_a=other, dtype_b=other, dtype_d=other).label()
+    return f"{recipe}:{mirrored}" if recipe else mirrored

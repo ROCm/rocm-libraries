@@ -14,6 +14,8 @@
 #include <string_view>
 #include <vector>
 
+#include "engines/kernel_ingestor_engine/packs/ConvAotGeometryCommon.hpp"
+
 /// @file ConvNchwNativeGeometry.hpp
 /// Native-NCHW direct conv instances of the gfx950 conv AOT engines: rocKE's
 /// direct_nchw_* kernels (rocke/library/kernels/common/conv_direct_nchw_*.py), which read
@@ -307,11 +309,23 @@ enum class FwdFamily
     PATCH,     // direct_nchw_patch_fwd
 };
 
+/// How an instance runs: its kernel alone, or a multi-launch recipe around it
+/// (instance_id "<recipe>:<label>", RECIPES in convolution_nchw_native.py).
+enum class FwdRecipe
+{
+    DIRECT,
+    /// "pw:": a 1x1 stride-2 unpadded forward as Xs = X[:, :, ::2, ::2]
+    /// (direct_nchw_subsample2, conv_direct_nchw_phase.py) and the label's 1x1 stride-1
+    /// kernel over the flat Xs (pw_s2_problem(p, flat=True)).
+    PW,
+};
+
 /// A native forward instance: its label and the spec fields its launch reads, with the
 /// dataclass defaults of the family's spec where the label leaves a knob out.
 struct FwdInstance
 {
     FwdFamily family = FwdFamily::DENSE;
+    FwdRecipe recipe = FwdRecipe::DIRECT;
     Label label;
     bool bf16 = false;
     // DirectNchwFwdSpec
@@ -466,8 +480,15 @@ inline std::optional<std::pair<int64_t, int64_t>> atomShape(const std::string& a
 
 /// The forward instance @p labelText names, or nullopt when it is not a label of a
 /// family this header launches (or holds a knob the family's spec does not take).
-inline std::optional<FwdInstance> parseFwdInstance(std::string_view labelText)
+inline std::optional<FwdInstance> parseFwdInstance(std::string_view instanceId)
 {
+    auto recipe = FwdRecipe::DIRECT;
+    auto labelText = instanceId;
+    if(instanceId.substr(0, 3) == "pw:")
+    {
+        recipe = FwdRecipe::PW;
+        labelText.remove_prefix(3);
+    }
     auto label = parseLabel(labelText);
     if(!label || label->direction != "fwd" || label->waveSize != WAVE_SIZE
        || (label->dtype != "fp16" && label->dtype != "bf16"))
@@ -475,6 +496,7 @@ inline std::optional<FwdInstance> parseFwdInstance(std::string_view labelText)
         return std::nullopt;
     }
     FwdInstance instance;
+    instance.recipe = recipe;
     instance.bf16 = label->dtype == "bf16";
     detail::KnobReader read(*label);
     read.compileOnly("waves_per_eu");
@@ -569,9 +591,38 @@ inline std::optional<FwdInstance> parseFwdInstance(std::string_view labelText)
     {
         return std::nullopt;
     }
+    if(recipe == FwdRecipe::PW)
+    {
+        // The flat 1x1 stride-1 problem of runtime channels, one launch (no split-C).
+        const auto& c = label->caps;
+        if(instance.family != FwdFamily::DENSE || c.kh != 1 || c.kw != 1 || c.strideH != 1
+           || c.strideW != 1 || c.padH != 0 || c.padW != 0 || c.cpg != 0 || c.kpg != 0
+           || instance.splitC != 1)
+        {
+            return std::nullopt;
+        }
+    }
     instance.label = std::move(*label);
     return instance;
 }
+
+/// The subsample launch of a pw: instance (SubsampleSpec, subsample_values): X into the
+/// workspace image Xs [N][C][Ho][Wo]; its kernargs after the three pointers (X, Xs, Z).
+struct SubsamplePlan
+{
+    Launch launch;
+    /// n, H, W, Ho, Wo, z8, mWo, sWo, mHo, sHo.
+    std::array<int32_t, 10> args{};
+    int64_t xsBytes = 0;
+};
+
+/// The kernarg names of direct_nchw_subsample2 after X, Xs and Z
+/// (subsample_signature in conv_direct_nchw_phase.py).
+constexpr std::array<std::string_view, 10> SUBSAMPLE_KERNARG_NAMES{
+    "n", "H", "W", "Ho", "Wo", "z8", "mWo", "sWo", "mHo", "sHo"};
+/// SubsampleSpec: 256 threads, 8 elements each.
+constexpr int64_t SUBSAMPLE_THREADS = 256;
+constexpr int64_t SUBSAMPLE_ELEMENTS = 8;
 
 /// The launches of a native forward instance on one problem. A split-C instance runs
 /// its conv pass into an fp32 workspace of splitWorkspaceBytes, then direct_split_reduce
@@ -587,10 +638,15 @@ struct FwdPlan
     DirectKernargs reduceArgs{};
     std::array<int64_t, 3> reduceBytes{};
     int64_t splitWorkspaceBytes = 0;
+    /// A pw: instance's first launch (its conv pass reads Xs from offset 0 of the
+    /// workspace).
+    std::optional<SubsamplePlan> subsample;
     WeightLayout weightLayout = WeightLayout::KCYX;
     int64_t weightCAlign = 1;
     /// Bytes of the filter the kernel reads (KRSC with C padded to weightCAlign).
     int64_t weightBytes = 0;
+    /// Bytes of the graph's X, W and Y (what the launch must not see overlap).
+    std::array<int64_t, 3> graphBytes{};
 };
 
 namespace detail
@@ -799,9 +855,64 @@ inline bool launchFits(const Launch& launch)
 
 } // namespace detail
 
+inline std::optional<FwdPlan> directFwdPlan(const FwdInstance& instance, const Problem& p);
+
+/// The pw: plan (run_ps_fwd.py in the nm3 kit): pw_s2_reason(p) holds -- groups 1, no
+/// dilation, 1x1, no padding, stride 2 -- and the label's kernel serves the flat problem
+/// N x C x 1 x (Ho*Wo).
+inline std::optional<FwdPlan> pwFwdPlan(const FwdInstance& instance, const Problem& p)
+{
+    using namespace detail;
+    if(p.groups != 1 || p.dilH != 1 || p.dilW != 1 || p.kh != 1 || p.kw != 1 || p.padH != 0
+       || p.padW != 0 || p.strideH != 2 || p.strideW != 2 || p.n < 1 || p.c < 1 || p.h < 1
+       || p.w < 1)
+    {
+        return std::nullopt;
+    }
+    const auto ho = p.ho();
+    const auto wo = p.wo();
+    const Problem flat{p.n, p.c, p.k, 1, ho * wo, 1, 1, 1, 1, 0, 0, 1, 1, 1};
+    auto plan = directFwdPlan(instance, flat);
+    const auto mWo = conv_aot::magicDivision(wo);
+    const auto mHo = conv_aot::magicDivision(ho);
+    if(!plan || plan->reduce || !mWo || !mHo)
+    {
+        return std::nullopt;
+    }
+    SubsamplePlan subsample;
+    const auto elements = p.n * p.c * ho * wo;
+    subsample.launch.grid[0] = ceilDiv(elements, SUBSAMPLE_THREADS * SUBSAMPLE_ELEMENTS);
+    subsample.launch.block = SUBSAMPLE_THREADS;
+    subsample.xsBytes = ELEMENT_BYTES * elements;
+    const auto i32 = [](int64_t value) { return static_cast<int32_t>(value); };
+    subsample.args = {i32(elements),
+                      i32(p.h),
+                      i32(p.w),
+                      i32(ho),
+                      i32(wo),
+                      0,
+                      mWo->multiplier,
+                      mWo->shift,
+                      mHo->multiplier,
+                      mHo->shift};
+    if(!launchFits(subsample.launch) || ELEMENT_BYTES * p.n * p.c * p.h * p.w > OOB_BASE)
+    {
+        return std::nullopt;
+    }
+    plan->subsample = subsample;
+    plan->graphBytes[0] = ELEMENT_BYTES * p.n * p.c * p.h * p.w;
+    return plan;
+}
+
 /// The plan of @p instance on @p problem, or nullopt where rocKE's plan_for refuses the
 /// binary (and where its launch would leave the i32 ABI or the hardware grid).
 inline std::optional<FwdPlan> fwdPlan(const FwdInstance& instance, const Problem& p)
+{
+    return instance.recipe == FwdRecipe::PW ? pwFwdPlan(instance, p) : directFwdPlan(instance, p);
+}
+
+/// The plan of the label's own kernel on @p p (fwdPlan without a recipe).
+inline std::optional<FwdPlan> directFwdPlan(const FwdInstance& instance, const Problem& p)
 {
     using namespace detail;
     if(p.n < 1 || p.c < 1 || p.k < 1 || p.h < 1 || p.w < 1 || p.groups < 1
@@ -866,6 +977,7 @@ inline std::optional<FwdPlan> fwdPlan(const FwdInstance& instance, const Problem
     }
     plan.convArgs = directKernargs(p.n, p.h, p.w, ho, wo, p.groups, p.c, p.k);
     plan.convBytes = {xBytes, plan.weightBytes, yBytes};
+    plan.graphBytes = {xBytes, ELEMENT_BYTES * p.k * p.cpg() * p.kh * p.kw, yBytes};
     if(instance.family == FwdFamily::DENSE && instance.splitC > 1)
     {
         // plan_for: the conv pass writes [split_c, N, K, Ho, Wo] fp32 partial sums, then
@@ -922,7 +1034,9 @@ inline int64_t alignStaging(int64_t bytes)
 inline WeightStaging weightStaging(const FwdPlan& plan, const Problem& p)
 {
     WeightStaging staging;
-    staging.workspaceBytes = plan.splitWorkspaceBytes;
+    // The kernel's own region first: a pw: plan's Xs, or a split-C plan's partial sums.
+    const auto base = plan.subsample ? plan.subsample->xsBytes : plan.splitWorkspaceBytes;
+    staging.workspaceBytes = base;
     if(plan.weightLayout != WeightLayout::KRSC)
     {
         return staging;
@@ -938,7 +1052,7 @@ inline WeightStaging weightStaging(const FwdPlan& plan, const Problem& p)
     staging.batch = p.k;
     staging.rows = p.cpg();
     staging.cols = taps;
-    staging.kernelOffset = alignStaging(plan.splitWorkspaceBytes);
+    staging.kernelOffset = alignStaging(base);
     auto end = staging.kernelOffset + plan.weightBytes;
     staging.transposeBytes = ELEMENT_BYTES * p.k * p.cpg() * taps;
     if(staging.pad && staging.transpose)

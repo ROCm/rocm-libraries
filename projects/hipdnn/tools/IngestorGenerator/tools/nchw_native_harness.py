@@ -27,6 +27,7 @@ alone would not reach (widths, channel counts, batch sizes off the corpus).
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import glob
 import json
 import os
@@ -135,8 +136,43 @@ def _fmt(values) -> str:
     return ",".join(str(int(v)) for v in values)
 
 
-def python_record(identity, label, problem, rocke) -> str:
-    """rocKE's plan of ``identity`` on ``problem`` as one record ("D" for a decline)."""
+def pw_record(identity, label, problem, rocke) -> str:
+    """A ``pw:`` instance: subsample2 then the label's 1x1 stride-1 kernel over the
+    flat subsampled image (run_ps_fwd.py of the nm3 kit)."""
+    from kernels.common.conv_direct_nchw_phase import (
+        SubsampleSpec,
+        pw_s2_problem,
+        pw_s2_reason,
+        subsample_values,
+    )
+
+    DirectConvProblem = rocke[0]
+    n, c, k, h, w, kh, kw, sh, sw, ph, pw, dh, dw, g, dt = problem
+    if sh != sw or dt != identity.dtype_a or c % g or k % g:
+        return "D"
+    p = DirectConvProblem(
+        N=n, H=h, W=w, groups=g, cpg=c // g, kpg=k // g, KH=kh, KW=kw, PAD=ph,
+        stride=sh, dtype=dt, dil_h=dh, dil_w=dw, pad_w=pw if pw != ph else -1,
+    )
+    if pw_s2_reason(p) is not None or p.Ho < 1 or p.Wo < 1 or 2 * n * c * h * w > OOB_BASE:
+        return "D"
+    pp = pw_s2_problem(p, flat=True)
+    flat = (pp.N, pp.total_c, pp.total_k, pp.H, pp.W, 1, 1, 1, 1, 0, 0, 1, 1, 1, dt)
+    xs_bytes = 2 * pp.N * pp.total_c * pp.H * pp.W
+    inner = python_record(identity, label.partition("pw:")[2], flat, rocke, base=xs_bytes)
+    if not inner.startswith("A") or "|-|-|-|-|" not in inner:
+        return "D"
+    spec = SubsampleSpec(dtype=dt)
+    vals = subsample_values(1, 2, 2, p, 0)
+    names = ("n", "H", "W", "Ho", "Wo", "z8", "mWo", "sWo", "mHo", "sHo")
+    return inner + "|" + "|".join([_fmt(spec.grid(p)), str(spec.block()[0]), _fmt(vals[x] for x in names)])
+
+
+def python_record(identity, label, problem, rocke, base=None) -> str:
+    """rocKE's plan of ``identity`` on ``problem`` as one record ("D" for a decline).
+    ``base``: bytes of a recipe's own workspace region before the filter staging."""
+    if label.startswith("pw:"):
+        return pw_record(identity, label, problem, rocke)
     DirectConvProblem, identity_supports_problem, plan_for, direct_spec_for_problem = rocke
     n, c, k, h, w, kh, kw, sh, sw, ph, pw, dh, dw, g, dt = problem
     if sh != sw or dt != identity.dtype_a or c % g or k % g:
@@ -207,7 +243,7 @@ def python_record(identity, label, problem, rocke) -> str:
     staged = transpose or pad
     if staged:
         align_up = lambda v: -(-v // STAGING_ALIGNMENT) * STAGING_ALIGNMENT  # noqa: E731
-        koff = align_up(ws_bytes)
+        koff = align_up(ws_bytes if base is None else base)
         end = koff + w_bytes
         tbytes = 2 * k * p.cpg * taps
         if pad and transpose:
@@ -217,8 +253,10 @@ def python_record(identity, label, problem, rocke) -> str:
             toff = koff
         stage = [1, int(transpose), int(pad), k, p.cpg, taps, koff, toff, tbytes, end]
     else:
-        stage = [0, 0, 0, 0, 0, 0, 0, 0, 0, ws_bytes]
+        stage = [0, 0, 0, 0, 0, 0, 0, 0, 0, ws_bytes if base is None else base]
     fields.append(_fmt(stage))
+    if base is None:
+        fields.append("-")
     return "|".join(fields)
 
 
@@ -261,13 +299,16 @@ def emit(args) -> int:
             for i, q in enumerate(perturbations(prob)):
                 problems.append((f"{os.path.basename(f)}~{i}", q))
     labels = labels_of(args.kdp)
-    identities = [KernelIdentity.from_label(label) for label in labels]
+    identities = [KernelIdentity.from_label(label.partition("pw:")[2] or label) for label in labels]
     pairs = [(name, prob, label, identity) for name, prob in problems
              for label, identity in zip(labels, identities)]
     if args.synth:
         # Each label against problems of its own caps (every other label declines them).
         for label, identity in zip(labels, identities):
-            for i, prob in enumerate(synthetic_problems(identity)):
+            shape = identity
+            if label.startswith("pw:"):  # the recipe serves the stride-2 graph
+                shape = dataclasses.replace(identity, stride_h=2, stride_w=2)
+            for i, prob in enumerate(synthetic_problems(shape)):
                 pairs.append((f"synth~{i}", prob, label, identity))
     accepted = 0
     with open(args.cases, "w") as cases, open(args.records, "w") as records:

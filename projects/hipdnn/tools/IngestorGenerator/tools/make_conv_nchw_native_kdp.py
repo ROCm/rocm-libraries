@@ -56,6 +56,11 @@ DEFAULT_ROCKE_ROOT = (
 NATIVE_SOURCE = "builders/common/convolution_nchw_native.py"
 NATIVE_BUILDER = "build_gfx950_conv_nchw_native_aot"
 SPLIT_REDUCE_BUILDER = "build_gfx950_conv_nchw_native_aot_split_reduce"
+#: Multi-launch recipes (``<recipe>:<label>`` instance ids): their launches in order,
+#: each the builder of that launch ("" = the label's own kernel).
+RECIPE_LAUNCHES = {
+    "pw": (("subsample", "build_gfx950_conv_nchw_native_aot_subsample2"), ("conv", "")),
+}
 #: The spec fields the builder reads (Gfx950ConvNchwNativeAotSpec), bound to the KMD
 #: fields of the same name; every other KMD field is matcher-only.
 SPEC_FIELDS = ("instance_id", "dtype", "wave_size", "layout", "kernel_family")
@@ -179,6 +184,13 @@ def main(argv=None) -> int:
     parser.add_argument("--labels", action="append", required=True)
     parser.add_argument("--mirror", action="store_true")
     parser.add_argument("--split-c-udd", type=Path, default=None)
+    parser.add_argument(
+        "--recipe-udd",
+        action="append",
+        default=[],
+        metavar="RECIPE=UDD",
+        help="dispatch of a multi-launch recipe's pack, e.g. pw=<bundle>/<bundle>_nchw_pw.udd.json",
+    )
     parser.add_argument("--ordinal-field", default="block_q")
     parser.add_argument("--report", type=Path, default=None)
     args = parser.parse_args(argv)
@@ -205,20 +217,28 @@ def main(argv=None) -> int:
         mirrors = [native.mirror_label(label) for label in wanted]
         wanted = list(dict.fromkeys(wanted + mirrors))
     dropped, kept = {}, []
-    for label in wanted:
-        why = native.nchw_native_label_reason(label)
+    for instance_id in wanted:
+        recipe, label = native.split_recipe(instance_id)
+        why = native.nchw_native_label_reason(instance_id)
         identity = KernelIdentity.from_label(label) if why is None else None
         if why is None and identity.direction != DIRECTIONS[args.direction]:
             why = f"direction {identity.direction} is not {DIRECTIONS[args.direction]}"
+        if why is None and recipe and recipe not in RECIPE_LAUNCHES:
+            why = f"recipe {recipe} has no launch list here"
         if why is None:
-            kept.append(identity)
+            kept.append((instance_id, recipe, identity))
         else:
-            dropped[label] = why
-    kept.sort(key=lambda i: i.label())
+            dropped[instance_id] = why
+    kept.sort(key=lambda entry: entry[0])
+    recipe_udds = {}
+    for item in args.recipe_udd:
+        name, _, path = item.partition("=")
+        recipe_udds[name] = json.loads(Path(path).read_text())
 
     single, split = [], []
+    recipes = collections.defaultdict(list)
     tuples = collections.defaultdict(list)
-    for identity in kept:
+    for instance_id, recipe, identity in kept:
         label = identity.label()
         job = direct_job_for_identity(identity)
         probe = probe_problem(
@@ -226,7 +246,7 @@ def main(argv=None) -> int:
         )
         spec = make_direct_spec(identity.algorithm, probe, job.spec_kwargs, identity.wave_size)
         metadata = {**ranking_fields(identity, spec), **FIXED}
-        metadata.update(dtype=identity.dtype_a, instance_id=label)
+        metadata.update(dtype=identity.dtype_a, instance_id=instance_id)
         metadata = complete({k: v for k, v in metadata.items() if k in kmd_names}, kmd)
         for name, allowed in bundle["vocab"].items():
             value = metadata.get(name)
@@ -236,16 +256,20 @@ def main(argv=None) -> int:
             "direct_nchw_fwd",
             "direct_nchw_dgrad_fprop",
         )
-        entry = {"identity": identity, "metadata": metadata, "split": is_split}
-        (split if is_split else single).append(entry)
+        entry = {"identity": identity, "metadata": metadata, "split": is_split, "recipe": recipe}
+        if recipe:
+            if is_split:
+                raise SystemExit(f"{instance_id}: a recipe instance cannot be split-C")
+            recipes[recipe].append(entry)
+        else:
+            (split if is_split else single).append(entry)
         tuples[tuple(metadata[k] for k in ued["knobs"])].append(entry)
     for group in tuples.values():
         if len(group) > 1:
             for ordinal, entry in enumerate(group, start=1):
                 entry["metadata"][args.ordinal_field] = ordinal
-    final = collections.Counter(
-        tuple(e["metadata"][k] for k in ued["knobs"]) for e in single + split
-    )
+    every = single + split + [e for group in recipes.values() for e in group]
+    final = collections.Counter(tuple(e["metadata"][k] for k in ued["knobs"]) for e in every)
     if any(n > 1 for n in final.values()):
         raise SystemExit("knob tuples still collide after the ordinal")
 
@@ -263,13 +287,19 @@ def main(argv=None) -> int:
         md = entry["metadata"]
         label = md["instance_id"]
         spec_dict = {name: md[name] for name in SPEC_FIELDS}
-        digest = hashlib.sha1(label.encode()).hexdigest()[:20]
+        digest = hashlib.sha1(label.encode()).hexdigest()[:20]  # label = the instance_id
+        multi = entry["split"] or entry["recipe"]
         body = {
-            "version": "1.1" if entry["split"] else "1.0",
+            "version": "1.1" if multi else "1.0",
             "id": str(uuid.uuid5(_common.INSTANCE_UUID_NAMESPACE, label)),
             "name": f"{bundle['name']}_nchw_native_{md['dtype']}_{digest}",
         }
-        if entry["split"]:
+        if entry["recipe"]:
+            body["sources"] = {
+                launch: source(builder or NATIVE_BUILDER, spec_dict)
+                for launch, builder in RECIPE_LAUNCHES[entry["recipe"]]
+            }
+        elif entry["split"]:
             body["sources"] = {
                 "conv": source(NATIVE_BUILDER, spec_dict),
                 "reduce": source(SPLIT_REDUCE_BUILDER, spec_dict),
@@ -310,10 +340,18 @@ def main(argv=None) -> int:
         of = lambda entries: [e for e in entries if e["metadata"]["dtype"] == dtype]  # noqa: E731
         write(f"_nchw_native_{dtype}", of(single), bundle["udd"]["id"])
         write(f"_nchw_native_split_c_{dtype}", of(split), split_udd["id"] if split_udd else None)
+        for recipe, entries in sorted(recipes.items()):
+            if recipe not in recipe_udds:
+                parser.error(f"recipe {recipe} instances need --recipe-udd {recipe}=<udd>")
+            write(f"_nchw_native_{recipe}_{dtype}", of(entries), recipe_udds[recipe]["id"])
 
     families = collections.Counter(
-        (e["identity"].algorithm, e["identity"].dtype_a, "split_c" if e["split"] else "single")
-        for e in single + split
+        (
+            e["identity"].algorithm,
+            e["identity"].dtype_a,
+            e["recipe"] or ("split_c" if e["split"] else "single"),
+        )
+        for e in every
     )
     report = {
         "requested": len(dict.fromkeys(requested)),
@@ -321,6 +359,7 @@ def main(argv=None) -> int:
         "kept": len(kept),
         "single": len(single),
         "split_c": len(split),
+        "recipes": {name: len(entries) for name, entries in sorted(recipes.items())},
         "families": {"/".join(k): v for k, v in sorted(families.items())},
         "dropped": dropped,
         "ordinals": sum(1 for g in tuples.values() if len(g) > 1),

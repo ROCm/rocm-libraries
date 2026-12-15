@@ -69,7 +69,16 @@ std::string record(const native::FwdInstance& instance,
                                         staging.transposeOffset,
                                         staging.transposeBytes,
                                         staging.workspaceBytes};
-    out << join(stage);
+    out << join(stage) << "|";
+    if(plan->subsample)
+    {
+        out << join(plan->subsample->launch.grid) << "|" << plan->subsample->launch.block << "|"
+            << join(plan->subsample->args);
+    }
+    else
+    {
+        out << "-";
+    }
     return out.str();
 }
 
