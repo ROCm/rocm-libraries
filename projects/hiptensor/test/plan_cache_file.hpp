@@ -120,7 +120,8 @@ namespace hiptensor_test
     }
 
     // Reads the plan cache file at `path` into `file`. Returns false, leaving `file` unchanged,
-    // if the file does not start with the magic, is truncated, or has bytes after the lines.
+    // if the file cannot be read, does not start with the magic, is truncated, or has bytes
+    // after the lines.
     inline bool readPlanCacheFile(std::string const& path, PlanCacheFile& file)
     {
         using detail::getLittleEndian;
@@ -154,7 +155,8 @@ namespace hiptensor_test
                 return false;
             }
         }
-        if(in.peek() != std::ifstream::traits_type::eof())
+        // peek() also returns eof after a read error, which leaves eofbit clear and sets badbit.
+        if(in.peek() != std::ifstream::traits_type::eof() || !in.eof() || in.bad())
         {
             return false;
         }

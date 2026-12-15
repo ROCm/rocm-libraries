@@ -123,10 +123,12 @@ namespace hiptensor
                 return littleEndian(value, 8);
             }
 
-            //Whether the whole file was read
+            //Whether the whole file was read. peek() also returns eof after a read error, which
+            //leaves eofbit clear and sets badbit.
             bool atEnd()
             {
-                return mStream.peek() == std::char_traits<char>::eof();
+                return mStream.peek() == std::char_traits<char>::eof() && mStream.eof()
+                       && !mStream.bad();
             }
 
             bool str(std::string& value)
@@ -299,10 +301,14 @@ namespace hiptensor
 
         PlanCacheFileReader reader(fstream);
 
-        //Files without the header, such as those of earlier versions, are not plan cache files
+        //Files without the header, such as those of earlier versions, are not plan cache files.
+        //A read error, such as reading a directory, is not a file without the header.
         char magic[sizeof(planCacheMagic)];
-        if(!reader.bytes(magic, sizeof(magic))
-           || !std::equal(std::begin(magic), std::end(magic), std::begin(planCacheMagic)))
+        if(!reader.bytes(magic, sizeof(magic)))
+        {
+            return fstream.bad() ? HIPTENSOR_STATUS_IO_ERROR : HIPTENSOR_STATUS_INVALID_VALUE;
+        }
+        if(!std::equal(std::begin(magic), std::end(magic), std::begin(planCacheMagic)))
         {
             return HIPTENSOR_STATUS_INVALID_VALUE;
         }

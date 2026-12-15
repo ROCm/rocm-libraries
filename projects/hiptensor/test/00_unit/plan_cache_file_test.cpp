@@ -311,3 +311,22 @@ TEST_F(PlanCacheFileFormatTest, DamagedFileIsRefused)
         EXPECT_EQ(after.lines, loaded);
     }
 }
+
+// A path that opens but cannot be read, such as a directory, is a read error, not a file without
+// the header.
+TEST_F(PlanCacheFileFormatTest, UnreadableFileIsRefused)
+{
+    Lines const loaded = {{0x1111, 1}};
+    ASSERT_NO_FATAL_FAILURE(load(loaded));
+
+    uint32_t numLines = 12345u;
+    EXPECT_EQ(
+        hiptensorHandleReadPlanCacheFromFile(mHandle, ::testing::TempDir().c_str(), &numLines),
+        HIPTENSOR_STATUS_IO_ERROR);
+    EXPECT_EQ(numLines, 12345u);
+
+    hiptensor_test::PlanCacheFile after;
+    ASSERT_NO_FATAL_FAILURE(writtenFile(&after));
+    EXPECT_EQ(after.lines, loaded);
+    EXPECT_EQ(after.maxCachelines, 8u);
+}
