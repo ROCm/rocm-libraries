@@ -7,6 +7,10 @@ of them. One kernel now serves every head configuration, because the kernel read
 head counts as kernargs from the graph, so head counts are no longer a coverage axis and
 the only configuration axis left for the bundles to reach is the head size.
 
+The additive-bias kernels are a second axis: one per (dtype, head size, causal). The
+fp32 attn_mask sweep is the only bundle that binds a mask, so its claimed cases have to
+reach exactly those classes.
+
 Nothing at run time enforces either property: a head size added to the catalog simply has
 no end-to-end bundle, and the knob suite's own catalog check runs only on gfx950 hardware.
 A claimed case whose head size the catalog lacks is the opposite drift, and surfaces only
@@ -16,9 +20,12 @@ sees both. Only cases support.json claims for the engine on gfx950 count: the sw
 shared, and another engine's cases are not this catalog's to cover.
 """
 
+import json
+
 import pytest
 
 from bundle_coverage import (
+    REPO,
     SWEEPS,
     catalog_path,
     claimed_cases,
@@ -36,6 +43,14 @@ ENGINE = "hipkernel:Gfx950AttentionDense"
 # file's head-size rule is too weak to catch that on its own.
 HEAD_COUNT_FIELDS = ("num_query_heads", "num_kv_heads")
 
+# The hand-authored sweep that binds an fp32 attn_mask, and how its graphs name the
+# data types the catalog calls BF16 and FP16.
+MASK_SWEEP = (
+    REPO
+    / "dnn-providers/integration-tests/integration-test-bundles/quick/SdpaFwd/BshdAttnMask"
+)
+CATALOG_DTYPE = {"bfloat16": "BF16", "half": "FP16"}
+
 
 def catalog_head_sizes(kdp):
     """Head sizes the descriptor packs, from the metadata the matcher compares."""
@@ -45,6 +60,33 @@ def catalog_head_sizes(kdp):
 def sweep_head_sizes(sweep_dir):
     """Head size of every claimed case, from its Q dims ([B, H, S, D])."""
     return {q[3] for _, q, _ in claimed_cases(sweep_dir, ENGINE, ARCH)}
+
+
+def catalog_bias_classes(kdp):
+    """(dtype, head size, causal) of every additive-bias kernel the descriptor packs."""
+    return {
+        (
+            kernel["metadata"]["dtype"],
+            kernel["metadata"]["head_size"],
+            bool(kernel["metadata"]["causal"]),
+        )
+        for kernel in kdp["kernelDescriptors"]
+        if kernel["metadata"]["use_additive_bias"]
+    }
+
+
+def mask_sweep_classes():
+    """(dtype, head size, causal) of every mask case support.json claims for the engine."""
+    sweep = json.loads((MASK_SWEEP / "sweep.json").read_text(encoding="utf-8"))
+    io_type = {case["id"]: case["values"]["io_data_type"] for case in sweep["cases"]}
+    causal = {
+        case["id"]: case["values"]["attributes"]["attributes__right_bound"] == 0
+        for case in sweep["cases"]
+    }
+    return {
+        (CATALOG_DTYPE[io_type[case["id"]]], q[3], causal[case["id"]])
+        for case, q, _ in claimed_cases(MASK_SWEEP, ENGINE, ARCH)
+    }
 
 
 def test_the_catalog_keys_on_head_size_not_head_counts():
@@ -72,3 +114,25 @@ def test_the_sweeps_reach_exactly_the_catalogs_head_sizes():
     assert (
         not unknown
     ), f"bundle cases on head sizes the catalog lacks: {sorted(unknown)}"
+
+
+def test_the_mask_sweep_binds_an_attn_mask():
+    template = json.loads(
+        (MASK_SWEEP / "graph.template.json").read_text(encoding="utf-8")
+    )
+    assert template["nodes"][0]["inputs"]["attn_mask_tensor_uid"] is not None
+
+
+def test_the_mask_sweep_reaches_exactly_the_catalogs_bias_kernels():
+    catalog = catalog_bias_classes(load_catalog(CATALOG, ARCH))
+    # An unreadable or bias-free catalog would otherwise pass as "nothing missing".
+    assert catalog, f"no additive-bias kernels read from {CATALOG}"
+    swept = mask_sweep_classes()
+    unreached, unknown = catalog - swept, swept - catalog
+    assert not unreached, (
+        f"additive-bias kernels (dtype, head size, causal) with no claimed mask case: "
+        f"{sorted(unreached)}"
+    )
+    assert (
+        not unknown
+    ), f"claimed mask cases on classes the catalog lacks: {sorted(unknown)}"
