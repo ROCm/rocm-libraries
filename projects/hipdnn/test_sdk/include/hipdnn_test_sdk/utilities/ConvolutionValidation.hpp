@@ -24,7 +24,7 @@ constexpr bool isSupportedConvMode(hipdnn_flatbuffers_sdk::data_objects::ConvMod
     return mode == ConvMode::CROSS_CORRELATION || mode == ConvMode::CONVOLUTION;
 }
 
-namespace detail
+namespace conv_validation_detail
 {
 
 inline bool checkConvolutionParamsImpl(const std::vector<int64_t>& xDims,
@@ -193,7 +193,7 @@ inline bool checkConvolutionParamsImpl(const std::vector<int64_t>& xDims,
     return true;
 }
 
-} // namespace detail
+} // namespace conv_validation_detail
 
 /// Non-throwing convolution parameter check (dims, channel/group divisibility, strides,
 /// dilations, paddings, and output spatial formula).
@@ -205,7 +205,7 @@ inline bool checkConvolutionParams(const std::vector<int64_t>& xDims,
                                    const std::vector<int64_t>& prePadding,
                                    const std::vector<int64_t>& postPadding)
 {
-    return detail::checkConvolutionParamsImpl(
+    return conv_validation_detail::checkConvolutionParamsImpl(
         xDims, wDims, yDims, strides, dilations, prePadding, postPadding, nullptr);
 }
 
@@ -278,7 +278,7 @@ inline void validateConvolutionParams(const std::vector<int64_t>& xDims,
                                       const std::vector<int64_t>& postPadding)
 {
     std::string errorMsg;
-    if(!detail::checkConvolutionParamsImpl(
+    if(!conv_validation_detail::checkConvolutionParamsImpl(
            xDims, wDims, yDims, strides, dilations, prePadding, postPadding, &errorMsg))
     {
         throw std::invalid_argument(errorMsg);

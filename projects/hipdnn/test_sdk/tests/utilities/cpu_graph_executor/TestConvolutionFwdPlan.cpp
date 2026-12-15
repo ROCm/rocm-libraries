@@ -201,7 +201,7 @@ TEST(TestConvolutionFwdPlanBuilder, IsApplicableAcceptsAndDeclinesModesAndShapes
 
     // ConvMode::CONVOLUTION accepted
     {
-        auto convGraph = hipdnn_test_sdk::data_objects::UnPackGraph(serializedGraph.data());
+        auto convGraph = hipdnn_flatbuffers_sdk::data_objects::UnPackGraph(serializedGraph.data());
         convGraph->nodes[0]->attributes.AsConvolutionFwdAttributes()->conv_mode
             = ConvMode::CONVOLUTION;
         flatbuffers::FlatBufferBuilder fbb;

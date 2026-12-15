@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 #include <hipdnn_data_sdk/types.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
+#include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 #include <hipdnn_test_sdk/utilities/detail/CpuFpReferenceUtilities.hpp>
@@ -2639,7 +2640,7 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwd1DAsymmetricPadding)
     EXPECT_FLOAT_EQ(y.getHostValue(0, 0, 2), 20.0f);
 }
 
-TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwd2DAsymmetricPadding)
+TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwd2DAsymmetricPaddingExactValues)
 {
     Tensor<float> x({1, 1, 2, 3});
     Tensor<float> w({1, 1, 2, 2});
@@ -2666,7 +2667,7 @@ TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwd2DAsymmetricPadding)
     EXPECT_FLOAT_EQ(y.getHostValue(0, 0, 1, 1), 47.0f);
 }
 
-TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwd3DAsymmetricPadding)
+TEST(TestCpuFpReferenceConvolutionFp32, ConvolutionFwd3DAsymmetricPaddingExactValues)
 {
     Tensor<float> x({1, 1, 2, 2, 2});
     Tensor<float> w({1, 1, 2, 2, 2});
@@ -2850,51 +2851,60 @@ TEST(TestCpuFpReferenceConvolutionFp32, RejectsUnsetConvMode)
 TEST(TestCpuFpReferenceConvolution, IsApplicableCoversAllDirectionsAndModes)
 {
     const auto fwdCross = createValidConvFwdGraph();
-    const GraphWrapper fwdCrossWrap(fwdCross.GetBufferPointer(), fwdCross.GetSize());
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper fwdCrossWrap(
+        fwdCross.GetBufferPointer(), fwdCross.GetSize());
     EXPECT_TRUE(CpuFpReferenceConvolution::isApplicable(fwdCrossWrap.getNode(0)));
 
     const auto fwdConv = mutateGraph(fwdCross, [](GraphT& g) {
         g.nodes[0]->attributes.AsConvolutionFwdAttributes()->conv_mode = ConvMode::CONVOLUTION;
     });
-    const GraphWrapper fwdConvWrap(fwdConv.GetBufferPointer(), fwdConv.GetSize());
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper fwdConvWrap(
+        fwdConv.GetBufferPointer(), fwdConv.GetSize());
     EXPECT_TRUE(CpuFpReferenceConvolution::isApplicable(fwdConvWrap.getNode(0)));
 
     const auto fwdUnset = mutateGraph(fwdCross, [](GraphT& g) {
         g.nodes[0]->attributes.AsConvolutionFwdAttributes()->conv_mode = ConvMode::UNSET;
     });
-    const GraphWrapper fwdUnsetWrap(fwdUnset.GetBufferPointer(), fwdUnset.GetSize());
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper fwdUnsetWrap(
+        fwdUnset.GetBufferPointer(), fwdUnset.GetSize());
     EXPECT_FALSE(CpuFpReferenceConvolution::isApplicable(fwdUnsetWrap.getNode(0)));
 
     const auto bwdCross = createValidConvBwdGraph();
-    const GraphWrapper bwdCrossWrap(bwdCross.GetBufferPointer(), bwdCross.GetSize());
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper bwdCrossWrap(
+        bwdCross.GetBufferPointer(), bwdCross.GetSize());
     EXPECT_TRUE(CpuFpReferenceConvolution::isApplicable(bwdCrossWrap.getNode(0)));
 
     const auto bwdConv = mutateGraph(bwdCross, [](GraphT& g) {
         g.nodes[0]->attributes.AsConvolutionBwdAttributes()->conv_mode = ConvMode::CONVOLUTION;
     });
-    const GraphWrapper bwdConvWrap(bwdConv.GetBufferPointer(), bwdConv.GetSize());
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper bwdConvWrap(
+        bwdConv.GetBufferPointer(), bwdConv.GetSize());
     EXPECT_TRUE(CpuFpReferenceConvolution::isApplicable(bwdConvWrap.getNode(0)));
 
     const auto bwdUnset = mutateGraph(bwdCross, [](GraphT& g) {
         g.nodes[0]->attributes.AsConvolutionBwdAttributes()->conv_mode = ConvMode::UNSET;
     });
-    const GraphWrapper bwdUnsetWrap(bwdUnset.GetBufferPointer(), bwdUnset.GetSize());
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper bwdUnsetWrap(
+        bwdUnset.GetBufferPointer(), bwdUnset.GetSize());
     EXPECT_FALSE(CpuFpReferenceConvolution::isApplicable(bwdUnsetWrap.getNode(0)));
 
     const auto wrwCross = createValidConvWrwGraph();
-    const GraphWrapper wrwCrossWrap(wrwCross.GetBufferPointer(), wrwCross.GetSize());
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrwCrossWrap(
+        wrwCross.GetBufferPointer(), wrwCross.GetSize());
     EXPECT_TRUE(CpuFpReferenceConvolution::isApplicable(wrwCrossWrap.getNode(0)));
 
     const auto wrwConv = mutateGraph(wrwCross, [](GraphT& g) {
         g.nodes[0]->attributes.AsConvolutionWrwAttributes()->conv_mode = ConvMode::CONVOLUTION;
     });
-    const GraphWrapper wrwConvWrap(wrwConv.GetBufferPointer(), wrwConv.GetSize());
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrwConvWrap(
+        wrwConv.GetBufferPointer(), wrwConv.GetSize());
     EXPECT_TRUE(CpuFpReferenceConvolution::isApplicable(wrwConvWrap.getNode(0)));
 
     const auto wrwUnset = mutateGraph(wrwCross, [](GraphT& g) {
         g.nodes[0]->attributes.AsConvolutionWrwAttributes()->conv_mode = ConvMode::UNSET;
     });
-    const GraphWrapper wrwUnsetWrap(wrwUnset.GetBufferPointer(), wrwUnset.GetSize());
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrwUnsetWrap(
+        wrwUnset.GetBufferPointer(), wrwUnset.GetSize());
     EXPECT_FALSE(CpuFpReferenceConvolution::isApplicable(wrwUnsetWrap.getNode(0)));
 }
 
