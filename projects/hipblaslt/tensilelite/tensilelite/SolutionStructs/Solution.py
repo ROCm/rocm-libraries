@@ -2927,7 +2927,10 @@ class Solution(collections.abc.Mapping):
             and mxopt.entry_fill.entry_fill_validate_dependencies(
                 printRejectionReason, state)
     ): return
-    pass
+    if (mxopt.enabled(state, 'prefetch-lookahead')
+            and mxopt.prefetch_lookahead.prefetch_lookahead_validate_dependencies(
+                printRejectionReason, state)
+    ): return
     pass
     if (mxopt.enabled(state, 'specialized-epilogue', exclude_variants=('mt256',))
             and mxopt.specialized_epilogue.specialized_epilogue_validate_dependencies(

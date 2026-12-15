@@ -751,6 +751,10 @@ class InstructionEmitter:
     def emit_gr_inc(self, source, unroll_iter=0):
         """Emit globalReadPtrUpdates + globalReadLDSBufferSwap for a single tensor."""
         tensor = source.tensor
+        if (mxopt.enabled(self.kernel, 'prefetch-lookahead')
+                and mxopt.prefetch_lookahead.prefetch_lookahead_can_skip_weight_pointer_updates(tensor, self)
+        ):
+            return []
         tc = {'A': 'A', 'B': 'B', 'SA': 'MXSA', 'SB': 'MXSB'}.get(tensor, tensor)
         if mxopt.common.common_can_skip_scale_pointer_updates(self, tensor): return []
         hold = getattr(source, 'holdOnLastIter', False)
