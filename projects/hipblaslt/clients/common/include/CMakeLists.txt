@@ -26,6 +26,7 @@ target_sources(hipblaslt-clients-common
         "${CMAKE_CURRENT_SOURCE_DIR}/hipBuffer.hpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/hipblaslt/client/MatmulPreparation.hpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/hipblaslt/client/MatmulProblem.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/hipblaslt/hostnumerics/MatmulReference.hpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/hipblaslt/hostnumerics/MatmulValidation.hpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/hipblaslt/hostnumerics/HipblasltDataInitialization.hpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/hipblaslt/hostnumerics/near.hpp"

@@ -3,7 +3,6 @@
 
 #pragma once
 
-#include <complex>
 #include <hipblaslt/hostnumerics/Types.hpp>
 #include <optional>
 #include <roc/hostnumerics/comparison.hpp>
@@ -14,24 +13,6 @@
 
 namespace hipblaslt::hostnumerics
 {
-    enum class ReferenceProduct
-    {
-        Zero,
-        Final,
-        NeedsEpilogue
-    };
-
-    ReferenceProduct referenceProduct(size_t               k,
-                                      std::complex<double> alpha,
-                                      std::complex<double> beta,
-                                      bool                 unitOutputScale,
-                                      ScalarType           outputType);
-
-    // Peak matrix workspace for one reference batch, including any staging the BLAS
-    // backend may need for its operands and output.
-    size_t referenceWorkspaceBytes(
-        ReferenceProduct product, size_t m, size_t n, size_t k, ScalarType accumulatorType);
-
     struct MatmulValidationOptions
     {
         bool compareAllClose = false;

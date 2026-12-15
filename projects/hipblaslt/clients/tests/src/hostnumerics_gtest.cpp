@@ -5,6 +5,7 @@
 #include <hipblaslt/client/DeviceHpl.hpp>
 #include <hipblaslt/client/MatmulProblem.hpp>
 #include <hipblaslt/hostnumerics/HipblasltDataInitialization.hpp>
+#include <hipblaslt/hostnumerics/MatmulReference.hpp>
 #include <hipblaslt/hostnumerics/MatmulValidation.hpp>
 #include <hipblaslt/hostnumerics/MatrixTransformReference.hpp>
 #include <hipblaslt/hostnumerics/Types.hpp>
@@ -15,10 +16,6 @@
 
 #include <hip/hip_runtime.h>
 #include <roc/hostnumerics/amd_gpu_layout/mx.hpp>
-#include <roc/hostnumerics/backends/blas.hpp>
-#include <roc/hostnumerics/epilogue.hpp>
-#include <roc/hostnumerics/tensor_operations.hpp>
-
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -207,36 +204,13 @@ namespace
         const Tensor scaleDTensor
             = hipblaslt::hostnumerics::scalarValue(&scaleDValue, coefficientType);
 
-        std::optional<Tensor> referenceAccumulator;
-        if(alphaTensor.item<std::complex<double>>(truncateAndWrap) != std::complex<double>(0.0, 0.0)
-           && inputA.shape()[1] != 0)
-        {
-            const Tensor product
-                = matmulWithBlasBackend(inputA, inputB, accumulatorType, options, std::nullopt);
-            referenceAccumulator
-                = multiply(product, alphaTensor, accumulatorType, accumulatorType, std::nullopt);
-        }
-        if(betaTensor.item<std::complex<double>>(truncateAndWrap) != std::complex<double>(0.0, 0.0))
-        {
-            const Tensor cScale = multiply(
-                betaTensor, scaleCTensor, accumulatorType, accumulatorType, std::nullopt);
-            Tensor addend
-                = multiply(inputC, cScale, accumulatorType, accumulatorType, std::nullopt);
-            referenceAccumulator
-                = referenceAccumulator ? add(
-                      *referenceAccumulator, addend, accumulatorType, accumulatorType, std::nullopt)
-                                       : std::move(addend);
-        }
-        if(!referenceAccumulator)
-            referenceAccumulator.emplace(accumulatorType,
-                                         Shape{inputA.shape()[0], inputB.shape()[1]});
-
-        EpilogueOptions conversion(accumulatorType);
-        conversion.outputScale = scaleDTensor;
-        if(output.type() == ScalarType::Int8)
-            conversion.outputConversion = OutputConversion::SaturatingInt8;
-        referenceEpilogueInto(*referenceAccumulator, {.output = output}, conversion);
-
+        hipblaslt::hostnumerics::referenceMatmulInto(
+            inputA,
+            inputB,
+            inputC,
+            options,
+            {alphaTensor, betaTensor, scaleCTensor, scaleDTensor},
+            output);
         hipblaslt::hostnumerics::copyTensorEncodedBackingStorageToBuffer(
             d, storageBytesForLayout(output.type(), output.layout()), output);
     }
