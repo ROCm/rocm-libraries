@@ -41,6 +41,7 @@
 #include "engines/kernel_ingestor_engine/IngestorKernelCode.hpp"
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvAotNativeCommon.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvWgradAotGeometry.hpp"
 
 /// @file ConvWgradAotNative.cpp
@@ -75,6 +76,17 @@ namespace wgrad = conv_wgrad_aot;
 namespace
 {
 
+using conv_aot::archiveOf;
+using conv_aot::ArgumentSpec;
+using conv_aot::dtypeName;
+using conv_aot::findTensor;
+using conv_aot::kernelSignature;
+
+void checkHip(hipError_t status, const char* what)
+{
+    conv_aot::checkHip(status, "wgrad AOT", what);
+}
+
 constexpr std::string_view ENGINE_NAME = "hipkernel:Gfx950ConvWgradAot";
 constexpr std::string_view GRAPH_MATCHER_SYMBOL = "hipkernel.gfx950_conv_wgrad_aot.graph_match";
 constexpr std::string_view KERNEL_MATCHER_SYMBOL = "hipkernel.gfx950_conv_wgrad_aot.kernel_match";
@@ -103,21 +115,9 @@ struct MatchedProblem
     data_objects::DataType dtype;
 };
 
-const data_objects::TensorAttributes* findTensor(const MatchContext& context, int64_t uid)
-{
-    const auto& tensors = context.graph.getTensorMap();
-    const auto it = tensors.find(uid);
-    return it == tensors.end() ? nullptr : it->second;
-}
-
 using conv_aot::hasPackedNhwcStrides;
 using conv_aot::hasSpatialRankTwo;
 using conv_aot::isDeviceTensor;
-
-const char* dtypeName(data_objects::DataType dtype)
-{
-    return dtype == data_objects::DataType::HALF ? "fp16" : "bf16";
-}
 
 /// The graph contract: one ConvolutionWrwAttributes node on gfx950 (at wave64) with
 /// FLOAT accumulation, cross-correlation, 2-D padding (symmetric per axis is NOT required
@@ -314,18 +314,6 @@ struct HelperKey
                < std::tie(other.archive, other.packId, other.dtype, other.variant, other.extra);
     }
 };
-
-std::string archiveOf(const KernelDefinition& kernel)
-{
-    if(kernel.source.library.empty())
-    {
-        return {};
-    }
-    std::error_code ignored;
-    const auto origin = std::filesystem::weakly_canonical(kernel.originDirectory, ignored);
-    return std::filesystem::weakly_canonical(origin / kernel.source.library, ignored)
-        .generic_string();
-}
 
 /// Every helper kernel the engine has loaded, filed by HelperKey -- mirrors
 /// ConvDgradAotNative.cpp's HelperRegistry exactly (see its own comment: the kernel prepare
@@ -532,29 +520,6 @@ void requireBindings(const BoundTokens& bound, const Binding& binding)
     }
 }
 
-struct ArgumentSpec
-{
-    std::string_view name;
-    bool pointer;
-};
-
-std::vector<KernelArgument> kernelSignature(const std::vector<ArgumentSpec>& arguments)
-{
-    std::vector<KernelArgument> signature;
-    uint32_t offset = 0;
-    for(const auto& argument : arguments)
-    {
-        const uint32_t size = argument.pointer ? sizeof(void*) : sizeof(int32_t);
-        offset = (offset + size - 1) / size * size;
-        signature.push_back({argument.pointer ? "global_buffer" : "by_value",
-                             size,
-                             offset,
-                             std::string(argument.name)});
-        offset += size;
-    }
-    return signature;
-}
-
 /// (A*, B*, D*, A_bytes, B_bytes, D_bytes) under @p leading's names, then @p names as i32.
 template <size_t Count>
 std::vector<ArgumentSpec> directArguments(const std::array<std::string_view, 6>& leading,
@@ -647,16 +612,6 @@ IngestorKernelCode loadKernel(const compilation::KpackKernelLoader& loader,
                      static_cast<unsigned int>(step.grid[2]));
     code.setSharedMemBytes(0);
     return code;
-}
-
-void checkHip(hipError_t status, const char* what)
-{
-    if(status != hipSuccess)
-    {
-        throw hipdnn_plugin_sdk::HipdnnPluginException(
-            HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
-            std::string("wgrad AOT ") + what + " failed: " + hipGetErrorString(status));
-    }
 }
 
 struct PreparedStep

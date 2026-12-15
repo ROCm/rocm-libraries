@@ -42,6 +42,7 @@
 #include "engines/kernel_ingestor_engine/IngestorPacks.hpp"
 #include "engines/kernel_ingestor_engine/descriptors/rocKE/gfx950_conv_dgrad_aot/ConvDgradTableUploadContract.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvAotGraphPredicates.hpp"
+#include "engines/kernel_ingestor_engine/packs/ConvAotNativeCommon.hpp"
 #include "engines/kernel_ingestor_engine/packs/ConvDgradAotGeometry.hpp"
 
 /// @file ConvDgradAotNative.cpp
@@ -70,6 +71,17 @@ namespace dgrad = conv_dgrad_aot;
 
 namespace
 {
+
+using conv_aot::archiveOf;
+using conv_aot::ArgumentSpec;
+using conv_aot::dtypeName;
+using conv_aot::findTensor;
+using conv_aot::kernelSignature;
+
+void checkHip(hipError_t status, const char* what)
+{
+    conv_aot::checkHip(status, "dgrad AOT", what);
+}
 
 /// One engine this file serves: its architecture's target, its name (for messages), the
 /// native symbols its descriptors name, its binding tokens and its kpack module cache.
@@ -141,13 +153,6 @@ struct MatchedProblem
     dgrad::Geometry geometry;
     data_objects::DataType dtype;
 };
-
-const data_objects::TensorAttributes* findTensor(const MatchContext& context, int64_t uid)
-{
-    const auto& tensors = context.graph.getTensorMap();
-    const auto it = tensors.find(uid);
-    return it == tensors.end() ? nullptr : it->second;
-}
 
 using conv_aot::hasPackedNhwcStrides;
 using conv_aot::hasSpatialRankTwo;
@@ -361,20 +366,6 @@ struct HelperKey
     }
 };
 
-/// The archive @p kernel's code object is read from, as buildIngestorKernelCode resolves
-/// it; empty for a definition built outside a descriptor tree.
-std::string archiveOf(const KernelDefinition& kernel)
-{
-    if(kernel.source.library.empty())
-    {
-        return {};
-    }
-    std::error_code ignored;
-    const auto origin = std::filesystem::weakly_canonical(kernel.originDirectory, ignored);
-    return std::filesystem::weakly_canonical(origin / kernel.source.library, ignored)
-        .generic_string();
-}
-
 /// Where the table-upload kernel is looked up: the same archive and the same engine
 /// (its dispatch). It is no rocKE instance, so it has no pack, dtype or identity of its
 /// own to key on.
@@ -582,11 +573,6 @@ const AotPrepared& preparedOf(const KernelDefinition& kernel, AotPrepared& scrat
     return scratch;
 }
 
-const char* dtypeName(data_objects::DataType dtype)
-{
-    return dtype == data_objects::DataType::HALF ? "fp16" : "bf16";
-}
-
 /// The plan of @p kernel on @p matched when it is packaged code of a reviewed launch
 /// contract that computes it: the dtype pinned, then the instance's plan, and every
 /// helper the plan launches present in its pack.
@@ -665,35 +651,6 @@ void requireBindings(const Engine& engine, const BoundTokens& bound, const Bindi
     }
 }
 
-/// One argument of a kernel signature: its kind, size and recorded name.
-struct ArgumentSpec
-{
-    std::string_view name;
-    bool pointer;
-};
-
-/// The ABI buildIngestorKernelCode verifies the loaded symbol against, laid out as the
-/// kernarg segment is: each argument at the next offset aligned to its own size (so the
-/// implicit-GEMM sub_gemm_buf sits at 184 after a 4-byte pad). NAMES ARE LOAD-BEARING:
-/// every problem argument is a by_value i32, so kind and size alone cannot tell p_Hi from
-/// p_Wi, and requireSignatureMatch compares the names hkp_pack recorded.
-std::vector<KernelArgument> kernelSignature(const std::vector<ArgumentSpec>& arguments)
-{
-    std::vector<KernelArgument> signature;
-    uint32_t offset = 0;
-    for(const auto& argument : arguments)
-    {
-        const uint32_t size = argument.pointer ? sizeof(void*) : sizeof(int32_t);
-        offset = (offset + size - 1) / size * size;
-        signature.push_back({argument.pointer ? "global_buffer" : "by_value",
-                             size,
-                             offset,
-                             std::string(argument.name)});
-        offset += size;
-    }
-    return signature;
-}
-
 /// (A*, B*, D*, A_bytes, B_bytes, D_bytes) under @p leading's names, then @p names as i32.
 template <size_t Count>
 std::vector<ArgumentSpec> directArguments(const std::array<std::string_view, 6>& leading,
@@ -766,16 +723,6 @@ IngestorKernelCode loadKernel(const compilation::KpackKernelLoader& loader,
     // Every kernel of this pack uses statically allocated LDS only.
     code.setSharedMemBytes(0);
     return code;
-}
-
-void checkHip(hipError_t status, const char* what)
-{
-    if(status != hipSuccess)
-    {
-        throw hipdnn_plugin_sdk::HipdnnPluginException(
-            HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
-            std::string("dgrad AOT ") + what + " failed: " + hipGetErrorString(status));
-    }
 }
 
 /// One step of a prepared plan: its loaded kernel and the step it runs.
