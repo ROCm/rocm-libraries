@@ -67,7 +67,8 @@ def is_unified_band_below_i32_far(
 
     Either bound at or past it is past every key, and the kernels' i32 band terms
     (``d + right_bound``, ``d - sliding_window``, the window literal) would overflow.
-    The reason names the bound and how to spell "unbounded" for it.
+    The reason names the bound and how to spell "unbounded" for it. C twin:
+    ``rocke_is_unified_band_below_i32_far``.
     """
     ok, why = is_band_bound_below_i32_far(
         "right_bound", right_bound, unbounded_hint="-1 for unbounded"
