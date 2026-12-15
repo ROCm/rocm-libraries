@@ -26,9 +26,9 @@ namespace hipdnn_test_sdk::utilities
 //
 // q/k/v/o are ragged tensors (ShallowRaggedTensor / RaggedTensor) with logical dims [B, H, S, D],
 // any layout the container accepts (packed BSHD, head-major, padded, shifted or non-monotonic
-// origins) and the sequence at SDPA_SEQ_AXIS. The SDK does the addressing:
-// getHostValue({b, h, s, d}) starts at the batch's origin, and per-batch lengths come from
-// raggedIterationInfo().
+// origins) and the sequence at SDPA_SEQ_AXIS. The SDK does the addressing: each tensor's
+// detail::HostTensorAccessor bases batch b at getIndex(b), the batch's origin, and per-batch
+// lengths come from raggedIterationInfo().
 //
 // Supports GQA/MQA, causal and sliding-window masks, fp8 descales, and an optional LSE that is
 // ragged or dense [B, H, Sq_max, 1]. No bias, alibi or dropout, as on the ASM v3 path.
@@ -118,6 +118,13 @@ public:
 
         const auto negInf = -std::numeric_limits<ComputeDataType>::infinity();
 
+        // Element access is resolved once; each accessor bases batch b at that tensor's own origin.
+        const detail::HostTensorAccessor<const QDataType> qAt(q);
+        const detail::HostTensorAccessor<const KDataType> kAt(k);
+        const detail::HostTensorAccessor<const VDataType> vAt(v);
+        const detail::HostTensorAccessor<ODataType> oAt(o);
+        const auto lseAt = detail::makeOptionalWriter(lse);
+
         for(int64_t b = 0; b < batch; ++b)
         {
             const auto bIdx = static_cast<size_t>(b);
@@ -147,10 +154,9 @@ public:
                         auto dot = static_cast<ComputeDataType>(0);
                         for(int64_t d = 0; d < headDim; ++d)
                         {
-                            const auto qv = static_cast<ComputeDataType>(
-                                q.getHostValue(std::vector<int64_t>{b, h, sq, d}));
-                            const auto kv = static_cast<ComputeDataType>(
-                                k.getHostValue(std::vector<int64_t>{b, kvHeadK, skv, d}));
+                            const auto qv = static_cast<ComputeDataType>(qAt.at(b, h, sq, d));
+                            const auto kv
+                                = static_cast<ComputeDataType>(kAt.at(b, kvHeadK, skv, d));
                             dot += qv * kv;
                         }
                         scores[static_cast<size_t>(skv)] = dot * descaleQK * scale;
@@ -167,14 +173,13 @@ public:
                         // Fully-masked row: output zero, LSE = -inf.
                         for(int64_t dvIdx = 0; dvIdx < headDimV; ++dvIdx)
                         {
-                            o.setHostValue(hipdnn_test_sdk::detail::safeConvert<ODataType>(
-                                               static_cast<ComputeDataType>(0)),
-                                           std::vector<int64_t>{b, h, sq, dvIdx});
+                            oAt.at(b, h, sq, dvIdx)
+                                = hipdnn_test_sdk::detail::safeConvert<ODataType>(
+                                    static_cast<ComputeDataType>(0));
                         }
-                        if(lse != nullptr)
+                        if(lseAt.has_value())
                         {
-                            lse->setHostValue(static_cast<float>(negInf),
-                                              std::vector<int64_t>{b, h, sq, 0});
+                            lseAt->at(b, h, sq, 0) = static_cast<float>(negInf);
                         }
                         continue;
                     }
@@ -206,19 +211,18 @@ public:
                             {
                                 continue;
                             }
-                            const auto vv = static_cast<ComputeDataType>(
-                                v.getHostValue(std::vector<int64_t>{b, kvHeadV, skv, dvIdx}));
+                            const auto vv
+                                = static_cast<ComputeDataType>(vAt.at(b, kvHeadV, skv, dvIdx));
                             acc += probs[static_cast<size_t>(skv)] * vv;
                         }
                         acc *= static_cast<ComputeDataType>(descaleVVal);
-                        o.setHostValue(hipdnn_test_sdk::detail::safeConvert<ODataType>(acc),
-                                       std::vector<int64_t>{b, h, sq, dvIdx});
+                        oAt.at(b, h, sq, dvIdx)
+                            = hipdnn_test_sdk::detail::safeConvert<ODataType>(acc);
                     }
 
-                    if(lse != nullptr)
+                    if(lseAt.has_value())
                     {
-                        lse->setHostValue(static_cast<float>(maxVal + std::log(sumExp)),
-                                          std::vector<int64_t>{b, h, sq, 0});
+                        lseAt->at(b, h, sq, 0) = static_cast<float>(maxVal + std::log(sumExp));
                     }
                 }
             }

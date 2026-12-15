@@ -13,6 +13,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from operator import index
 
+from ._strided_view_overlap import sorted_strides_prove_disjoint
+
 
 @dataclass(frozen=True)
 class KvTensorLayout:
@@ -37,12 +39,9 @@ class KvTensorLayout:
             raise ValueError("strided KV outer strides must preserve 16-byte alignment")
         # Sufficient non-overlap check for dense axis permutations and padding.
         # Reject unusual interleavings instead of claiming arbitrary-view support.
-        span = 1
-        for stride, extent in sorted((s, n) for n, s in zip(shape, strides) if n > 1):
-            if stride < span:
-                raise ValueError("strided KV view may overlap")
-            span += (extent - 1) * stride
-        if span * 2 > (1 << 63) - 1:
+        if not sorted_strides_prove_disjoint(shape, strides):
+            raise ValueError("strided KV view may overlap")
+        if self.storage_span_bytes > (1 << 63) - 1:
             raise ValueError("strided KV address span exceeds signed 64-bit bytes")
         if self.head_span_bytes > 0x7FFF0000 or strides[2] * 2 > 0x7FFF0000:
             raise ValueError("strided KV per-head span exceeds the buffer-offset limit")
