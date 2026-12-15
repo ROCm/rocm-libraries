@@ -2184,17 +2184,25 @@ _NCHW_DW_DOT2: Dict[str, Dict[Tuple[int, int], Tuple[str, ...]]] = {
 }
 
 # The Toeplitz MFMA binaries (stride 1, 7 x 7 "same"): 16 x 16 sub-tiles,
-# ``rows`` waves per plane; tiles 32 / 64 rows x 64 columns for the 56-wide
-# maps.
+# ``rows`` waves per plane; tiles 32 / 64 rows x 64 columns for the 56 / 112-
+# wide maps, 32 x 32 for the 24-wide ones; on the fwd / dgrad 3x3 and 7x7 s1
+# rows they win.
 _DW_GEOMS.update(
     {
         "mf32": (32, 64, 1, 4, 4),
         "mf64r2": (64, 64, 2, 4, 2),
+        "mf32x32": (32, 32, 1, 4, 4),
     }
 )
 _NCHW_DW_MFMA: Dict[str, Dict[Tuple[int, int], Tuple[str, ...]]] = {
-    DIRECT_NCHW_DW_FWD: {(7, 1): ("mf32", "mf64r2")},
-    DIRECT_NCHW_DW_DGRAD: {(7, 1): ("mf32", "mf64r2")},
+    DIRECT_NCHW_DW_FWD: {
+        (3, 1): ("mf64r2", "mf32x32"),
+        (7, 1): ("mf32", "mf64r2"),
+    },
+    DIRECT_NCHW_DW_DGRAD: {
+        (3, 1): ("mf32", "mf64r2", "mf32x32"),
+        (7, 1): ("mf32", "mf64r2"),
+    },
 }
 
 
