@@ -6,7 +6,7 @@
 
 Drives the minimal designed BenchmarkProblems config
 (``data/_designed/gfx90a/seed.yaml``) through the config harness
-(``BenchmarkProcess -> constructForkPermutations -> _generateForkedSolutions ->
+(``BenchmarkProcess -> constructForkPermutations -> _candidateSolutionStages ->
 emit``) and asserts the emitted kernels are real AMDGCN assembly for gfx90a.
 
 The config is a single BBS (BF16/BF16 -> Single) ProblemType — the dominant

@@ -148,11 +148,31 @@ _SYNCSPERBENCHMARK_OPT_OUTS = {
         "validates output and synchronizer after back-to-back launches",
     ),
     SyncsPerBenchmarkOptOut(
+        "common/streamk/gfx950/sk_dynamic_contiguous_split.yaml",
+        "validates output and synchronizer after back-to-back launches",
+    ),
+    SyncsPerBenchmarkOptOut(
         "common/streamk/gfx950/sk_dynamic_split_overrides.yaml",
         "validates output and synchronizer after back-to-back launches",
     ),
     SyncsPerBenchmarkOptOut(
         "common/streamk/gfx950/sk_dynamic_split_overrides_flagcap.yaml",
+        "validates output and synchronizer after back-to-back launches",
+    ),
+    SyncsPerBenchmarkOptOut(
+        "common/streamk/gfx950/sk_hybrid_dynamic_parallel.yaml",
+        "validates output and synchronizer after back-to-back launches",
+    ),
+    SyncsPerBenchmarkOptOut(
+        "common/streamk/gfx950/sk_hybrid_dynamic_parallel_grid.yaml",
+        "validates output and synchronizer after back-to-back launches",
+    ),
+    SyncsPerBenchmarkOptOut(
+        "common/streamk/gfx950/sk_hybrid_dynamic_parallel_grid_subtile.yaml",
+        "validates output and synchronizer after back-to-back launches",
+    ),
+    SyncsPerBenchmarkOptOut(
+        "common/streamk/gfx950/sk_hybrid_dynamic_parallel_hpa.yaml",
         "validates output and synchronizer after back-to-back launches",
     ),
     SyncsPerBenchmarkOptOut(

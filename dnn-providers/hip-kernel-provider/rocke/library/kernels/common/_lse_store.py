@@ -60,6 +60,7 @@ from rocke.core.ir import I16, I32, I64, IRBuilder, Value, VectorType
 from rocke.helpers.attention_fwd_ext import RowEpilogue, natural_lse_from_log2_stats
 
 from ._attention_bwd_addr import as_i32
+from ._launch_aliasing import refuse_output_aliasing
 
 __all__ = [
     "LSE_ROWS_PER_LANE",
@@ -240,6 +241,9 @@ def zero_keyless_row(b, packed, row_has_key, dtype, width=4):
 def _lse_info(lse):
     """The ``ArrayInfo`` of a caller's LSE buffer: a torch tensor or a
     ``rocke.runtime.device_array.DeviceArray``, anything else is refused."""
+    # device_array imports numpy, which a kernels module may not import at module
+    # scope: the provider build imports kernels with the standard library only
+    # (tests/test_build_time_imports.py). The same holds for the import below.
     from rocke.runtime.device_array import array_info
 
     try:
@@ -252,7 +256,8 @@ def _lse_info(lse):
 
 def _check_lse_buffer(lse, q, expected, inputs):
     """Shared caller-owned LSE buffer contract: FP32, exact shape, contiguous,
-    on q's GPU, and not overlapping any input or output array.
+    on q's GPU, and not overlapping any input or output array
+    (:func:`~kernels.common._launch_aliasing.refuse_output_aliasing`).
 
     Each array is a torch tensor or a ``rocke.runtime.device_array.DeviceArray``;
     the checks read its :func:`~rocke.runtime.device_array.array_info`."""
@@ -269,20 +274,10 @@ def _check_lse_buffer(lse, q, expected, inputs):
     if q_info.device is None or lse_info.device != q_info.device:
         raise ValueError("lse and q must be GPU tensors on the same device")
 
-    lse_start, lse_end = lse_info.byte_span()
     for name, tensor in inputs.items():
-        if tensor is None:
-            continue
-        info = array_info(tensor)
-        if info.device != q_info.device:
+        if tensor is not None and array_info(tensor).device != q_info.device:
             raise ValueError(f"{name} must be on q's GPU device")
-        if not info.numel:
-            continue
-        # Include holes conservatively when checking the span of an input view
-        # against the contiguous output.
-        start, end = info.byte_span()
-        if lse_start < end and start < lse_end:
-            raise ValueError(f"lse overlaps {name}")
+    refuse_output_aliasing("lse", lse, inputs)
 
 
 def validate_dense_lse(
@@ -298,6 +293,7 @@ def validate_dense_lse(
     block_tables=None,
     kv_lens=None,
     sinks=None,
+    additive_bias=None,
 ):
     """Validate only the new output contract; disabled callers keep their path.
 
@@ -333,6 +329,7 @@ def validate_dense_lse(
             "block_tables": block_tables,
             "kv_lens": kv_lens,
             "sinks": sinks,
+            "additive_bias": additive_bias,
         },
     )
 
