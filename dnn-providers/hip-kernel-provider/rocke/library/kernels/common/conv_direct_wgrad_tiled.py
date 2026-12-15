@@ -1351,7 +1351,7 @@ def check_wgrad_slab_fold_launch(
     The fold stores dW in quads and guards a quad by its first element, so
     ``n_elems`` must be a multiple of 4 (an odd dW would write up to three
     elements past dW and read past the scratch); the scratch size is an i32
-    kernarg, so the slabs must stay under 2 GiB.
+    kernarg, so the slabs and the ``a_bytes`` passed must stay under 2 GiB.
     """
     if n_elems % 4:
         raise ValueError(
@@ -1362,6 +1362,10 @@ def check_wgrad_slab_fold_launch(
         raise ValueError(
             f"slab fold: {parts} slabs of {n_elems} elements pass the i32 "
             "A_bytes range (2 GiB)"
+        )
+    if a_bytes >= 1 << 31:
+        raise ValueError(
+            f"slab fold: A_bytes={a_bytes} passes the i32 kernarg range (2 GiB)"
         )
     if parts != n_splits:
         raise ValueError(

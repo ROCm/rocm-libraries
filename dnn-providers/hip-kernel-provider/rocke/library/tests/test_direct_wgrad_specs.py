@@ -443,3 +443,7 @@ def test_slab_fold_launch_refuses_a_partial_quad_and_a_scratch_past_2gib():
     with pytest.raises(ValueError, match="2 GiB"):
         check_wgrad_slab_fold_launch(512, 512, n_el, 4 * 512 * n_el)
     check_wgrad_slab_fold_launch(511, 511, n_el, 4 * 511 * n_el)
+    # a caller's scratch past the i32 range cannot wrap the A_bytes kernarg
+    with pytest.raises(ValueError, match="A_bytes=2147483648"):
+        check_wgrad_slab_fold_launch(2, 2, 12, 1 << 31)
+    check_wgrad_slab_fold_launch(2, 2, 12, (1 << 31) - 4)
