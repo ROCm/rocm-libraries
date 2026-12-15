@@ -1,6 +1,6 @@
 // Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
-// first draft from library/kernels/gfx950/kda_chunkwise.py:7e67356b9035 by tr/translate.py; hand-maintained from here.
+// first draft from library/kernels/gfx950/kda_chunkwise.py:7e67356b9035; hand-maintained from here.
 
 #include "rocke/instance_gfx950_kda_chunkwise.h"
 
