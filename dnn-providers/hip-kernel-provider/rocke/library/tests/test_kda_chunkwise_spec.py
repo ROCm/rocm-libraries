@@ -953,18 +953,18 @@ class TestI32IndexSpanGuard:
             assert not ok and "i32" in why, why
 
     def test_dispatcher_i32_checks_agree_with_host_guard(self):
-        """The KDA and GDN dispatcher span helpers and the host launch guard
-        (``check_i32_index_span``) give the same ok/refused answer for every
-        shape the dispatcher could admit: chunk in (16, 32) and a whole number
-        of chunks. Fixed-seed random shapes plus, for each span family, shapes
-        exactly at and one chunk past the 2**31 - 1 limit."""
+        """The dispatcher's span verdict (``i32_span_verdict``, one call of the
+        host guard) and the host launch guard (``check_i32_index_span``, which a
+        launch calls once per launch form) give the same ok/refused answer for
+        every shape the dispatcher could admit: chunk in (16, 32) and a whole
+        number of chunks. Fixed-seed random shapes plus, for each span family,
+        shapes exactly at and one chunk past the 2**31 - 1 limit."""
         import random
 
         from builders.common.kda_host import I32_MAX, check_i32_index_span
         from dispatch.gdn import GdnPrefillRequest
-        from dispatch.gdn import prefill_gfx950 as gdn_gfx950
         from dispatch.kda import KdaRequest
-        from dispatch.kda import gfx950 as kda_gfx950
+        from kernels.common.kda_i32_span import i32_span_verdict
 
         def host_ok(b, h, t, dk, dv, c, g):
             # The three launch shapes: raw token-major, raw plus packed, dense.
@@ -1034,8 +1034,12 @@ class TestI32IndexSpanGuard:
                 skipped += 1
                 continue
             expect = host_ok(b, h, t, dk, dv, c, g)
-            kok = kda_gfx950._check_i32_span(kreq)[0]
-            gok = gdn_gfx950._check_i32_span(greq)[0]
+            kok = i32_span_verdict(
+                batch=b, heads=h, tseq=t, head_k=dk, head_v=dv, chunk=c
+            )[0]
+            gok = i32_span_verdict(
+                batch=b, heads=h, tseq=t, head_k=dk, head_v=dv, chunk=c, kv_group=g
+            )[0]
             assert kok == expect, ("kda", b, h, t, dk, dv, c, g, kok, expect)
             assert gok == expect, ("gdn", b, h, t, dk, dv, c, g, gok, expect)
             compared += 1
@@ -1045,6 +1049,76 @@ class TestI32IndexSpanGuard:
         assert compared >= 3000, (compared, skipped)
         # Both verdicts must occur, or the test compares nothing of substance.
         assert 500 <= refused < compared - 500, (compared, refused)
+
+    def test_dispatchers_pass_the_launch_shape_to_the_shared_span_check(
+        self, monkeypatch
+    ):
+        """Both dispatchers call ``i32_span_verdict`` with the request's shape; the
+        GDN one with the request's kv group, as the launch does."""
+        from dispatch.gdn import GdnPrefillRequest
+        from dispatch.gdn import prefill_gfx950 as gdn_gfx950
+        from dispatch.kda import KdaRequest
+        from dispatch.kda import gfx950 as kda_gfx950
+
+        seen = {}
+
+        def spy(name):
+            def verdict(**kwargs):
+                seen[name] = kwargs
+                return True, "ok"
+
+            return verdict
+
+        monkeypatch.setattr(kda_gfx950, "i32_span_verdict", spy("kda"))
+        monkeypatch.setattr(gdn_gfx950, "i32_span_verdict", spy("gdn"))
+        kreq = KdaRequest(
+            batch=3,
+            num_heads=32,
+            seqlen=1024,
+            arch="gfx950",
+            head_k=128,
+            head_v=128,
+            chunk_size=32,
+        )
+        greq = GdnPrefillRequest(
+            batch=3,
+            seqlen=1024,
+            arch="gfx950",
+            num_k_heads=8,
+            num_v_heads=32,
+            head_k_dim=128,
+            head_v_dim=128,
+            algorithm="chunk_prep",
+        )
+        assert kda_gfx950._fused_candidate().admits(kreq)[0]
+        (cand,) = [
+            c
+            for c in gdn_gfx950.candidates()
+            if c.name == "gdn_prefill_gfx950_chunk_prep"
+        ]
+        assert cand.admits(greq)[0]
+        assert seen["kda"] == dict(
+            batch=3, heads=32, tseq=1024, head_k=128, head_v=128, chunk=32
+        )
+        assert seen["gdn"] == dict(
+            batch=3,
+            heads=32,
+            tseq=1024,
+            head_k=128,
+            head_v=128,
+            chunk=32,
+            kv_group=4,
+        )
+
+    def test_dispatchers_define_no_i32_constant_of_their_own(self):
+        """The span limit and formula live in ``kernels.common.kda_i32_span``; a
+        dispatcher copy of either is how they drifted before."""
+        from dispatch.gdn import prefill_gfx950 as gdn_gfx950
+        from dispatch.kda import gfx950 as kda_gfx950
+
+        for module in (kda_gfx950, gdn_gfx950):
+            assert not hasattr(module, "_I32_MAX"), module.__name__
+            assert not hasattr(module, "_check_i32_span"), module.__name__
 
 
 @pytest.mark.parametrize("kv_group", [0, -1])

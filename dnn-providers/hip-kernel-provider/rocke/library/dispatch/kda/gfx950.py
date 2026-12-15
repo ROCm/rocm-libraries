@@ -31,6 +31,7 @@ from __future__ import annotations
 import dataclasses
 from typing import Tuple
 
+from kernels.common.kda_i32_span import i32_span_verdict
 from kernels.gfx950.kda_chunkwise import (
     KDA_CHUNK_SIZES,
     KDA_DTYPES,
@@ -99,22 +100,6 @@ _STATE_FEATURES = frozenset({"initial_state", "final_state"})
 # path moves the dispatcher with it.
 _FUSED_TILE = KdaChunkFusedSpec().tile
 _SPLIT_TILE = KdaTileSpec()
-_I32_MAX = (1 << 31) - 1
-
-
-def _check_i32_span(req: KdaRequest) -> Tuple[bool, str]:
-    bh = int(req.batch) * int(req.num_heads)
-    tseq = int(req.seqlen)
-    chunk = int(req.effective_chunk_size)
-    dk, dv = int(req.head_k), int(req.head_v)
-    max_elems = max(bh * tseq * max(dk, dv, chunk), bh * dv * dk)
-    if max_elems > _I32_MAX:
-        return (
-            False,
-            f"tensor element span {max_elems} exceeds signed i32 index limit "
-            f"{_I32_MAX} (2**31 - 1)",
-        )
-    return True, "ok"
 
 
 def _fused_tile(req: KdaRequest) -> KdaTileSpec:
@@ -206,7 +191,17 @@ def _make_candidate(
         ok, why = _selector_matches(req, candidate)
         if not ok:
             return False, why
-        ok, why = _check_i32_span(req)
+        # The launch's own i32 span check (kernels.common.kda_i32_span). It has no
+        # C++ mirror yet: the hipDNN dispatcher wiring (AICK-3697 stack, not yet
+        # opened) must carry the same gate.
+        ok, why = i32_span_verdict(
+            batch=int(req.batch),
+            heads=int(req.num_heads),
+            tseq=int(req.seqlen),
+            head_k=int(req.head_k),
+            head_v=int(req.head_v),
+            chunk=int(req.effective_chunk_size),
+        )
         if not ok:
             return False, why
         # Capability already cleared arch, dtype and chunk, so the spec
