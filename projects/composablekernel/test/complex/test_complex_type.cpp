@@ -169,6 +169,8 @@ TYPED_TEST(ComplexType, Arithmetic)
     acc *= b;
     EXPECT_TRUE((acc == C{TypeParam{-12}, TypeParam{34}}));
     EXPECT_TRUE(acc != a);
+    acc -= b;
+    EXPECT_TRUE((acc == C{TypeParam{-15}, TypeParam{30}}));
 }
 
 // Real part of (1 + e, 1) * (1 - e, 1) is (1 + e)(1 - e) - 1 * 1 = -e^2. With e small enough,

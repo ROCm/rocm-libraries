@@ -227,8 +227,8 @@ struct DynamicBuffer
             using scalar_t = typename scalar_type<remove_cvref_t<T>>::type;
             if constexpr(is_two_component_type<remove_cvref_t<T>>::value)
             {
-                // A vector of complex_t has no addition of its own (for complex_float_t it would
-                // add the bits as integers), so its elements are added one by one.
+                // + on a vector of complex_float_t does not compile, so the elements are added one
+                // by one, for complex_double_t as well.
                 using elem_t        = remove_cvref_t<T>;
                 constexpr index_t n = scalar_type<remove_cvref_t<X>>::vector_size;
                 const vector_type<elem_t, n> a{tmp};
