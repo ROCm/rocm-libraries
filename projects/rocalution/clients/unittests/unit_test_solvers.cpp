@@ -2147,8 +2147,8 @@ TYPED_TEST(solvers, residual_history_file_holds_the_residuals_of_the_last_solve)
 
 TYPED_TEST(solvers, zero_iteration_limit_preserves_the_initial_guess)
 {
-    using T     = typename TypeParam::value_type;
-    const int n = 8;
+    using T        = typename TypeParam::value_type;
+    const int    n = 8;
     const Vec<T> x0(n, 1);
 
     for(const Problem<T>& p : problems<T>(n))
@@ -2200,7 +2200,7 @@ TYPED_TEST(solvers, cr_early_exit_does_not_advance_the_variable_preconditioner)
         inner.Verbose(0);
         inner.InitMaxIter(0);
         rocalution::VariablePreconditioner<Matrix<T>, Vector<T>, T> variable;
-        Solver<T>* sequence[] = {&jacobi, &inner};
+        Solver<T>*                                                  sequence[] = {&jacobi, &inner};
         variable.SetPreconditioner(2, sequence);
 
         CR<T> solver;
@@ -3340,7 +3340,7 @@ TYPED_TEST(solvers, variable_preconditioner_forwards_zero_start_and_advances_onc
         inner.Verbose(0);
         inner.Init(0.0, 1e-6, 1e8, 0);
         rocalution::VariablePreconditioner<Matrix<T>, Vector<T>, T> variable;
-        Solver<T>* sequence[] = {&inner, &jacobi};
+        Solver<T>*                                                  sequence[] = {&inner, &jacobi};
         variable.SetPreconditioner(2, sequence);
 
         FixedPoint<T> outer;
@@ -3961,8 +3961,8 @@ TEST(solvers_mixed_precision, one_iteration_is_one_defect_correction)
     expect_near(out.x, x, 1e-5);
 
     solver.InitMaxIter(0);
-    const Vec<double> x0 = start<double>(16);
-    const auto initial   = quietly([&] { return solve(solver, *A, b, x0); });
+    const Vec<double> x0      = start<double>(16);
+    const auto        initial = quietly([&] { return solve(solver, *A, b, x0); });
     EXPECT_EQ(initial.x, x0);
     EXPECT_EQ(initial.iterations, 0);
     EXPECT_EQ(initial.status, 4);
