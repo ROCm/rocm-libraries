@@ -55,6 +55,7 @@ from .candidate import (
 from .generic import D256_DECODE_ALGORITHM, UNIFIED_2D_ALGORITHM, UNIFIED_3D_ALGORITHM
 from .gfx942_unified import GFX942_DENSE_PIPE_ALGORITHM
 from .gfx950_unified import D256_GFX950_ALGORITHM
+from .paged_dense_route import paged_dense_route_candidate
 from .common import (
     ATTENTION_ABI_VERSION,
     ATTENTION_DIM_VOCABULARY,
@@ -414,6 +415,25 @@ def _dense_auto_pin(req: AttentionRequest) -> Optional[AttentionRequest]:
     return None
 
 
+def _paged_dense_auto_pin(req: AttentionRequest) -> Optional[AttentionRequest]:
+    """Pin an unpinned paged (or unspecified layout) request in the paged dense
+    cohort (:func:`.paged_dense_route.routes_paged_dense`) to that arch's
+    paged-capable dense candidate, as a ``layout='paged'`` request.
+
+    The result still binds the unified paged operands (packed ``q``,
+    ``cu_seqlens_q``, ``seqused_k``, ``block_table``); the dense binding adapts
+    them. A request the candidate refuses keeps the unified route.
+    """
+    name = paged_dense_route_candidate(req)
+    if name is None:
+        return None
+    candidate = ATTENTION_REGISTRY.get(name)
+    pinned = replace(
+        req, layout="paged", algorithm=candidate.algorithm, spec_id=candidate.spec_id
+    )
+    return pinned if candidate.admits(pinned)[0] else None
+
+
 def dispatch_attention(
     req: AttentionRequest, *, ranker: Ranker | None = None
 ) -> DispatchResult:
@@ -422,10 +442,12 @@ def dispatch_attention(
     Unpinned (``algorithm`` / ``spec_id`` left at ``auto``) it returns the
     unified 2D-tiled or 3D split-KV path, a pure function of the problem whose
     CTA geometry the instance builder resolves (see :mod:`.common`). The one
-    exception is a request for dense tensors (``layout='dense'``): with
+    exceptions are a request for dense tensors (``layout='dense'``): with
     more than one query row on an arch with a dense kernel it gets that
     kernel's default spec (see :func:`_dense_auto_pin`), and with one query
-    row on gfx942/gfx950 the strided split-KV decode kernel. Otherwise a tuned
+    row on gfx942/gfx950 the strided split-KV decode kernel; and a paged
+    sliding-window prefill in the measured cohort, which gets the paged dense
+    grid body (see :func:`_paged_dense_auto_pin`). Otherwise a tuned
     kernel -- a dense candidate or a unified tuning geometry -- is selected only
     by pinning ``algorithm`` + ``spec_id``; ``tuning_id`` (with the knobs
     recorded next to it in ``tuning_knobs``) then names one configuration of
@@ -441,7 +463,7 @@ def dispatch_attention(
     ``ranker`` is the engine-level selection seam; it defaults to
     :func:`priority_ranker`.
     """
-    req = _dense_auto_pin(req) or req
+    req = _dense_auto_pin(req) or _paged_dense_auto_pin(req) or req
     candidate = ATTENTION_REGISTRY.select(req, ranker=ranker or priority_ranker)
     spec = candidate.select_spec(req)
     request = (
