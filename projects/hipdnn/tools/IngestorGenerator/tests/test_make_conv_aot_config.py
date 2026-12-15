@@ -230,15 +230,16 @@ def test_shipped_bundle_is_sharded_below_the_hosting_size_limit(bundle):
         if any(spec.is_split_c for spec in specs)
         else []
     )
-    # The product bundle ships its NCHW transposes beside it: their source, launch
-    # contract and pack (test_conv_nchw_transpose_copies.py); the seed ships none.
+    # The gfx950 and gfx942 bundles ship their NCHW transposes beside them: their
+    # source, launch contract and pack (test_conv_nchw_transpose_copies.py); the seed
+    # ships none.
     transposes = (
         [
             "ConvNchwTranspose.cpp",
             "ConvNchwTransposeContract.hpp",
             f"{slug}_nchw_transpose.kdp.json",
         ]
-        if folder == _SHIPPED_DIR
+        if folder in (_SHIPPED_DIR, _GFX942_DIR)
         else []
     )
     assert names == sorted(
