@@ -1532,7 +1532,7 @@ def test_xcd_local_is_bit_identical_to_bt_hkv_minor(dtype, batch, sq, hq, hkv):
         outs.append(out)
     assert np.isfinite(values(outs[1])).all(), "xcd_local left an item unwritten"
     max_abs = max_abs_error(values(outs[0]), values(outs[1]))
-    assert same_values(outs[0], outs[1]), (
+    assert same_bits(host_values(outs[0]), host_values(outs[1])), (
         f"{dtype} b{batch} S{sq} Hq{hq} Hkv{hkv}: xcd_local diverged from "
         f"bt_hkv_minor (max_abs={max_abs:.3e})"
     )
