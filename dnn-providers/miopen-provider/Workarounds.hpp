@@ -35,41 +35,27 @@
 // independently resolved.
 // `git grep WORKAROUND_ISSUE_5409` finds them all.
 // ----------------------------------------------------------------------------
-// ROCm/rocm-libraries#16024 — MIOpen's forward activation reads a pair of
-// tensors that is not both packed through its strided addressing only when the
-// N stride exceeds C*H*W. Its network config for a non-packed problem carries
-// neither the strides nor the solver id, and a cached invoker is reused for a
-// later problem without an applicability check, so one problem can run another
-// problem's kernel. The unary activation applicability check therefore
-// declines every pair that is not both packed. Applies on all arches (no
-// gating).
-//
-// REJECT_IF_WORKAROUND_ISSUE_16024(inputTensor, outputTensor) takes the two
-// flatbuffer TensorAttributes of the activation and must only be invoked from
-// a function whose return type is `bool` since it contains a `return`. It runs
-// after the generic tensor checks, which already guarantee equal dims, and
-// equal strides on non-unit axes for a packed pair; so "both packed" is
-// exactly "packed with one layout".
-//
-// To remove after the 16024 fix: delete the REJECT_IF_WORKAROUND_ISSUE_16024
-// call site and this block. The two-dimensional-shortcut and rank-1 blocks in
-// MiopenUnaryActivationChecks.cpp remain the guards for ActivFwdSolver0.
-// `git grep WORKAROUND_ISSUE_16024` finds them all.
 // ----------------------------------------------------------------------------
 // ROCm/rocm-libraries#16023 — MIOpen's packed activation network config runs
 // its shape fields together without separators, so different shapes, such as
 // {8,768} and {68,9}, share one key and a later problem runs the first
-// problem's cached invoker, writing past its output. Abs and Identity avoid it
-// by running as one {1, 1, 1, N} view, whose key is unique per element count.
-// The view is exact only after the dense-layout checks in
-// MiopenUnaryActivationChecks.cpp. Applies on all arches (no gating).
+// problem's cached invoker, writing past its output. All standalone unary
+// activations (RELU_FWD, SIGMOID_FWD, TANH_FWD, ABS, IDENTITY) avoid it by
+// running as one {1, 1, 1, N} view with strides {N, N, N, 1}, whose key is
+// unique per element count (4D avoids an OOB GetLengths()[2..3] read in
+// MIOpen's LogCmdActivation when MIOPEN_ENABLE_LOGGING_CMD=1). The view is exact
+// only after the dense-layout checks in MiopenUnaryActivationChecks.cpp, which
+// also subsume #16024 while #16023 is active. Applies on all arches (no gating).
 //
-// To remove after the 16023 fix: delete WORKAROUND_ISSUE_16023_USES_FLAT_VIEW and
-// this block; the compiler then flags both uses, which go back to the graph's own
-// descriptors and tensor checks like the other modes. Then delete the unused flat
-// tensor check and checkedFlatElementCount, update the flat-mode unit tests, and drop the
-// dense-layout and INT32_MAX wording of ABS and IDENTITY from the Unary docs notes.
-// `git grep WORKAROUND_ISSUE_16023` finds them all.
+// To remove after the 16023 fix: delete WORKAROUND_ISSUE_16023_FLAT_DIMS,
+// WORKAROUND_ISSUE_16023_FLAT_STRIDES, namespace
+// miopen_plugin::workaround_issue_16023, and this block; restore non-flat graph
+// descriptors and tensor checks (re-evaluating #16024 if MIOpen did not fix it
+// alongside #16023, while keeping checkedFlatElementCount / N <= INT32_MAX
+// (ALMIOPEN-3308) and positive/non-overlapping stride checks), and update
+// TestMiopenUnaryActivationPlan.cpp, TestMiopenUnaryActivationChecks.cpp,
+// TestMiopenUnaryActivationPlanBuilder.cpp, OperationSupport.md, and
+// miopen-plugin.rst. `git grep WORKAROUND_ISSUE_16023` finds every site.
 // ----------------------------------------------------------------------------
 // ROCm/rocm-libraries#16803 — MIOpen caches the invoker of a fused batchnorm
 // (forward training, inference and backward) under a network config that holds
@@ -97,7 +83,6 @@
 // them all.
 // ----------------------------------------------------------------------------
 
-#include <hipdnn_data_sdk/utilities/ShapeUtilities.hpp>
 #include <hipdnn_plugin_sdk/ArchMatch.hpp>
 #include <hipdnn_plugin_sdk/DeviceQuery.hpp>
 #include <hipdnn_plugin_sdk/PluginException.hpp>
@@ -130,29 +115,6 @@
         }                                                                                  \
     } while(0)
 
-#define REJECT_IF_WORKAROUND_ISSUE_16024(inputTensor, outputTensor)                          \
-    do                                                                                       \
-    {                                                                                        \
-        const std::vector<int64_t> issue_16024_inDims((inputTensor).dims()->begin(),         \
-                                                      (inputTensor).dims()->end());          \
-        const std::vector<int64_t> issue_16024_inStrides((inputTensor).strides()->begin(),   \
-                                                         (inputTensor).strides()->end());    \
-        const std::vector<int64_t> issue_16024_outDims((outputTensor).dims()->begin(),       \
-                                                       (outputTensor).dims()->end());        \
-        const std::vector<int64_t> issue_16024_outStrides((outputTensor).strides()->begin(), \
-                                                          (outputTensor).strides()->end());  \
-        if(!::hipdnn_data_sdk::utilities::isTensorPacked(issue_16024_inDims,                 \
-                                                         issue_16024_inStrides)              \
-           || !::hipdnn_data_sdk::utilities::isTensorPacked(issue_16024_outDims,             \
-                                                            issue_16024_outStrides))         \
-        {                                                                                    \
-            HIPDNN_PLUGIN_LOG_INFO(                                                          \
-                "Unary activation plan builder declines a pair that is not both packed "     \
-                "(issue 16024)");                                                            \
-            return false;                                                                    \
-        }                                                                                    \
-    } while(0)
-
 #define REJECT_IF_WORKAROUND_ISSUE_16803(activationAttributes)                              \
     do                                                                                      \
     {                                                                                       \
@@ -168,9 +130,25 @@
         }                                                                                   \
     } while(0)
 
-#define WORKAROUND_ISSUE_16023_USES_FLAT_VIEW(mode)                       \
-    ((mode) == ::hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::ABS \
-     || (mode) == ::hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::IDENTITY)
+namespace miopen_plugin::workaround_issue_16023
+{
+
+inline ::std::vector<int64_t> flatDims(int64_t count)
+{
+    return {1, 1, 1, count};
+}
+
+inline ::std::vector<int64_t> flatStrides(int64_t count)
+{
+    return {count, count, count, 1};
+}
+
+} // namespace miopen_plugin::workaround_issue_16023
+
+#define WORKAROUND_ISSUE_16023_FLAT_DIMS(count) \
+    ::miopen_plugin::workaround_issue_16023::flatDims(count)
+#define WORKAROUND_ISSUE_16023_FLAT_STRIDES(count) \
+    ::miopen_plugin::workaround_issue_16023::flatStrides(count)
 
 // ALMIOPEN-3572: MIOpen's standalone ELU forward is incorrect for negative inputs.
 #define REJECT_IF_WORKAROUND_ALMIOPEN_3572()                                                   \

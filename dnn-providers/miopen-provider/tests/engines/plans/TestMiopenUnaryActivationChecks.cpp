@@ -35,7 +35,11 @@ using Strides = std::vector<int64_t>;
 constexpr int64_t INT32_MAX_COUNT = std::numeric_limits<int32_t>::max();
 constexpr int64_t INT64_MAX_VALUE = std::numeric_limits<int64_t>::max();
 
-constexpr std::array<PointwiseMode, 2> FLAT_MODES = {PointwiseMode::ABS, PointwiseMode::IDENTITY};
+constexpr std::array<PointwiseMode, 5> FLAT_MODES = {PointwiseMode::RELU_FWD,
+                                                     PointwiseMode::SIGMOID_FWD,
+                                                     PointwiseMode::TANH_FWD,
+                                                     PointwiseMode::ABS,
+                                                     PointwiseMode::IDENTITY};
 
 bool isSupported(const flatbuffers::FlatBufferBuilder& builder)
 {
@@ -138,7 +142,7 @@ TEST(TestMiopenUnaryActivationChecks, DeclinesInputAndOutputWithDifferentLayouts
 
 TEST(TestMiopenUnaryActivationChecks, DeclinesNonPackedTensorsWithDifferentStrides)
 {
-    // Padded rows on both sides: declined by workaround 16024.
+    // Padded rows on both sides.
     EXPECT_FALSE(isSupported(reluGraph(
         {2, 3, 4, 4}, std::vector<int64_t>{240, 80, 16, 2}, std::vector<int64_t>{192, 64, 16, 2})));
     // One packed and one padded side.
@@ -282,7 +286,7 @@ TEST(TestMiopenUnaryActivationChecks, DeclinesPassByValueBufferTensors)
 }
 
 // ============================================================================
-// Flat-view modes (ABS, IDENTITY). Each declined case differs from an accepted control in the
+// Flat-view rules across all supported unary modes. Each declined case differs from an accepted
 // one property under test.
 // ============================================================================
 
@@ -310,6 +314,16 @@ TEST(TestMiopenUnaryActivationChecks, FlatModesDeclineNonPositiveSingletonStride
         expectFlatModes(false, {2, 1, 3}, Strides{1, singletonStride, 2}, Strides{1, 7, 2});
         expectFlatModes(false, {2, 1, 3}, Strides{1, 7, 2}, Strides{1, singletonStride, 2});
     }
+}
+
+TEST(TestMiopenUnaryActivationChecks, AllModesDeclineNegativeStridePackedLayout)
+{
+    // Positive control: packed row-major {3, 2} with positive strides is accepted.
+    expectFlatModes(true, {3, 2}, Strides{2, 1}, Strides{2, 1});
+    // {3, 2} with strides {3, -1} passes isTensorPacked, but a flat view is wrong.
+    expectFlatModes(false, {3, 2}, Strides{3, -1}, Strides{3, -1});
+    expectFlatModes(false, {3, 2}, Strides{3, -1}, Strides{2, 1});
+    expectFlatModes(false, {3, 2}, Strides{2, 1}, Strides{3, -1});
 }
 
 TEST(TestMiopenUnaryActivationChecks, FlatModesDeclineBroadcastStride)

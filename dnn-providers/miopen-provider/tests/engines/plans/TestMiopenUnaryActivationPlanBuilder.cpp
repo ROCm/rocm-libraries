@@ -225,7 +225,7 @@ TEST_P(TestMiopenUnaryActivationPlanBuilderModes, IsApplicableReturnsTrueForRank
     EXPECT_TRUE(_planBuilder.isApplicable(*_dummyHandle, graph));
 }
 
-TEST_P(TestMiopenUnaryActivationPlanBuilderModes, IsApplicableReturnsFalseForRank5Tensor)
+TEST_P(TestMiopenUnaryActivationPlanBuilderModes, IsApplicableReturnsTrueForRank5Tensor)
 {
     const auto builder
         = createPointwiseGraph(PointwiseGraphSpec::unary(GetParam().mode,
@@ -235,7 +235,7 @@ TEST_P(TestMiopenUnaryActivationPlanBuilderModes, IsApplicableReturnsFalseForRan
                                                          std::vector<int64_t>{120, 60, 20, 5, 1}));
     const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
 
-    EXPECT_FALSE(_planBuilder.isApplicable(*_dummyHandle, graph));
+    EXPECT_TRUE(_planBuilder.isApplicable(*_dummyHandle, graph));
 }
 
 TEST_P(TestMiopenUnaryActivationPlanBuilderModes, IsApplicableReturnsFalseForMismatchedElementCount)

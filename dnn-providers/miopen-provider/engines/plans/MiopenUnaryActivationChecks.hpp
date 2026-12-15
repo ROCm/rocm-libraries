@@ -19,7 +19,7 @@ int32_t
 
 // Applicability for every unary pointwise activation this provider supports:
 // single-node graph, only PointwiseAttributes, fp32 compute type, a supported
-// pointwise mode with valid parameters, then the IO-tensor checks of that mode.
+// pointwise mode with valid parameters, then the flat-view IO-tensor checks (WORKAROUND_ISSUE_16023).
 bool isSupported(const hipdnn_flatbuffers_sdk::flatbuffer_utilities::IGraph& opGraph);
 
 } // namespace miopen_plugin::unary_activation_applicability
