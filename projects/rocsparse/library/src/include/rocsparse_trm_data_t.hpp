@@ -121,7 +121,7 @@ namespace rocsparse
                                       int64_t                   csr_col_ind_stride,
                                       void*                     temp_buffer)
         {
-            rocsparse::trm_info_t* trm_info = new rocsparse::trm_info_t();
+            auto trm_info = std::make_unique<rocsparse::trm_info_t>();
             // Perform analysis
 
             THROW_IF_ROCSPARSE_ERROR(rocsparse::gtrm_analysis(handle,
@@ -135,10 +135,10 @@ namespace rocsparse
                                                               csr_row_ptr,
                                                               csr_col_ind_indextype,
                                                               csr_col_ind,
-                                                              trm_info,
+                                                              trm_info.get(),
                                                               this,
                                                               temp_buffer));
-            return trm_info;
+            return trm_info.release();
         }
 
         rocsparse::trm_info_t* create(rocsparse_handle          handle,
@@ -154,7 +154,7 @@ namespace rocsparse
                                       const void*               csr_col_ind,
                                       void*                     temp_buffer)
         {
-            rocsparse::trm_info_t* trm_info = new rocsparse::trm_info_t();
+            auto trm_info = std::make_unique<rocsparse::trm_info_t>();
             // Perform analysis
 
             THROW_IF_ROCSPARSE_ERROR(rocsparse::gtrm_analysis(handle,
@@ -168,10 +168,10 @@ namespace rocsparse
                                                               csr_row_ptr,
                                                               csr_col_ind_indextype,
                                                               csr_col_ind,
-                                                              trm_info,
+                                                              trm_info.get(),
                                                               this,
                                                               temp_buffer));
-            return trm_info;
+            return trm_info.release();
         }
 
         template <typename I, typename J, typename T>

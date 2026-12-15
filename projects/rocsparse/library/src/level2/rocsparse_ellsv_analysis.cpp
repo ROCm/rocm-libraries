@@ -331,7 +331,7 @@ rocsparse::trm_info_t* rocsparse::trm_data_t::create(rocsparse_handle          h
                                                      size_t               buffer_size,
                                                      void*                temp_buffer)
 {
-    rocsparse::trm_info_t* trm_info = new rocsparse::trm_info_t();
+    auto trm_info = std::make_unique<rocsparse::trm_info_t>();
 
     THROW_IF_ROCSPARSE_ERROR(rocsparse::gellsv_analysis(handle,
                                                         m,
@@ -341,11 +341,11 @@ rocsparse::trm_info_t* rocsparse::trm_data_t::create(rocsparse_handle          h
                                                         ell_col_ind,
                                                         ell_width,
                                                         idx_base,
-                                                        trm_info,
+                                                        trm_info.get(),
                                                         this,
                                                         buffer_size,
                                                         temp_buffer));
-    return trm_info;
+    return trm_info.release();
 }
 
 rocsparse_status rocsparse::trm_data_t::recreate(rocsparse_handle          handle,
