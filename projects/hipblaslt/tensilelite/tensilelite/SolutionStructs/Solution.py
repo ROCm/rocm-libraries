@@ -2152,6 +2152,11 @@ class Solution(collections.abc.Mapping):
     if state["ProblemType"]["MXBlockB"]:
       state["NonDTLTailLoopMXSB"] = False
 
+    # The gfx950 subtile global reads are always direct-to-LDS, so every DirectToLds request is the same kernel.
+    # UseSubtileImpl is not yet ISA-restricted here, hence the explicit gfx950 check.
+    if state["UseSubtileImpl"] and tuple(state["ISA"])[:2] == (9, 5):
+      state["DirectToLds"] = 1
+
     # Initialize DTLA, DTLB for tailLoopOpt/NonDTLTailLoop and initial calcLdsBlockSizePerPad() call
     state["DirectToLdsA"] = state["DirectToLds"] == 1 or state["DirectToLds"] == 2
     state["DirectToLdsB"] = state["DirectToLds"] == 1 or state["DirectToLds"] == 3
