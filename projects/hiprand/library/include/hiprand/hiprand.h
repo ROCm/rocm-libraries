@@ -1,4 +1,4 @@
-// Copyright (c) 2017-2025 Advanced Micro Devices, Inc. All rights reserved.
+// Copyright (c) 2017-2026 Advanced Micro Devices, Inc. All rights reserved.
 //
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files (the "Software"), to deal
@@ -633,14 +633,15 @@ hiprandStatus_t HIPRANDAPI hiprandGenerateSeeds(hiprandGenerator_t generator);
  * streams are undefined. This is not needed for generators created with
  * hiprandCreateGeneratorHost().
  *
+ * With the rocRAND backend, a device generator is bound to the device of its stream the
+ * first time it generates numbers or seeds. After that, generation returns
+ * HIPRAND_STATUS_OUT_OF_RANGE while the generator's stream belongs to another device.
+ *
  * \param generator Generator to modify
  * \param stream Stream to use or NULL for default stream
  *
  * \return
  * - HIPRAND_STATUS_NOT_INITIALIZED if the generator was not initialized \n
- * - HIPRAND_STATUS_OUT_OF_RANGE if \p generator is a device generator and \p stream belongs
- *   to a different device than the one that was current when \p generator was created \n
- * - HIPRAND_STATUS_INTERNAL_ERROR if the device of \p stream could not be queried \n
  * - HIPRAND_STATUS_SUCCESS if stream was set successfully \n
  */
 hiprandStatus_t HIPRANDAPI hiprandSetStream(hiprandGenerator_t generator, hipStream_t stream);

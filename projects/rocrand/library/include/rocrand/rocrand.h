@@ -590,14 +590,15 @@ rocrand_status ROCRANDAPI rocrand_initialize_generator(rocrand_generator generat
  * streams are undefined. This is not needed for generators created with
  * rocrand_create_generator_host_blocking().
  *
+ * A device generator is bound to the device of its stream the first time it is initialized
+ * or generates numbers. After that, initialization and generation return
+ * ROCRAND_STATUS_OUT_OF_RANGE while the generator's stream belongs to another device.
+ *
  * \param generator Generator to modify
  * \param stream Stream to use or NULL for default stream
  *
  * \return
  * - ROCRAND_STATUS_NOT_CREATED if the generator wasn't created \n
- * - ROCRAND_STATUS_OUT_OF_RANGE if \p generator is a device generator and \p stream belongs
- *   to a different device than the one that was current when \p generator was created \n
- * - ROCRAND_STATUS_INTERNAL_ERROR if the device of \p stream could not be queried \n
  * - ROCRAND_STATUS_SUCCESS if stream was set successfully \n
  */
 rocrand_status ROCRANDAPI rocrand_set_stream(rocrand_generator generator, hipStream_t stream);

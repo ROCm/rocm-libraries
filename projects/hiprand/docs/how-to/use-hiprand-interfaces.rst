@@ -33,9 +33,9 @@ without returning an error. This applies to both the rocRAND and the cuRAND back
 to host generators created with ``hiprandCreateGeneratorHost``, which run each call synchronously and
 don't use the stream.
 
-A device generator belongs to the device that is current when it is created. On the rocRAND backend,
-passing a stream belonging to a different device to ``hiprandSetStream`` returns
-``HIPRAND_STATUS_OUT_OF_RANGE`` and leaves the generator's current stream unchanged.
+On the rocRAND backend, a device generator belongs to the device of its stream at its first
+generation. If the generator's stream later belongs to another device, generation returns
+``HIPRAND_STATUS_OUT_OF_RANGE``. See :ref:`Use rocRAND with multiple GPUs <rocrand:use-rocrand-multiple-gpus>`.
 
 For an explanation of why this is required, how to avoid blocking the host, and how the same
 requirement applies to HIP graph launches, see

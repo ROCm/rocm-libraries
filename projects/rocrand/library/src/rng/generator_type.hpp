@@ -84,16 +84,7 @@ namespace rocrand_impl::host
 template<typename Generator>
 struct generator_type : rocrand_generator_base_type
 {
-    generator_type() : m_generator()
-    {
-        if constexpr(Generator::system_type::is_device())
-        {
-            if(hipGetDevice(&m_device_id) != hipSuccess)
-            {
-                m_device_id = -1;
-            }
-        }
-    }
+    generator_type() : m_generator() {}
 
     rocrand_rng_type type() const override final
     {
@@ -142,22 +133,6 @@ struct generator_type : rocrand_generator_base_type
 
     rocrand_status set_stream(hipStream_t stream) override final
     {
-        if constexpr(Generator::system_type::is_device())
-        {
-            if(m_device_id >= 0)
-            {
-                int              stream_device_id = -1;
-                const hipError_t error = get_device_from_stream(stream, stream_device_id);
-                if(error != hipSuccess)
-                {
-                    return ROCRAND_STATUS_INTERNAL_ERROR;
-                }
-                if(stream_device_id != m_device_id)
-                {
-                    return ROCRAND_STATUS_OUT_OF_RANGE;
-                }
-            }
-        }
         return m_generator.set_stream(stream);
     }
 
@@ -168,54 +143,56 @@ struct generator_type : rocrand_generator_base_type
 
     rocrand_status init() override final
     {
-        return m_generator.init();
+        return on_bound_device([&]() { return m_generator.init(); });
     }
 
     rocrand_status generate_char(unsigned char* output_data, size_t n) override final
     {
-        return m_generator.generate(output_data, n);
+        return on_bound_device([&]() { return m_generator.generate(output_data, n); });
     }
 
     rocrand_status generate_short(unsigned short* output_data, size_t n) override final
     {
-        return m_generator.generate(output_data, n);
+        return on_bound_device([&]() { return m_generator.generate(output_data, n); });
     }
 
     rocrand_status generate_int(unsigned int* output_data, size_t n) override final
     {
-        return m_generator.generate(output_data, n);
+        return on_bound_device([&]() { return m_generator.generate(output_data, n); });
     }
 
     rocrand_status generate_long(unsigned long long int* output_data, size_t n) override final
     {
-        return m_generator.generate(output_data, n);
+        return on_bound_device([&]() { return m_generator.generate(output_data, n); });
     }
 
     rocrand_status generate_uniform_half(half* output_data, size_t n) override final
     {
-        return m_generator.generate_uniform(output_data, n);
+        return on_bound_device([&]() { return m_generator.generate_uniform(output_data, n); });
     }
 
     rocrand_status generate_uniform_float(float* output_data, size_t n) override final
     {
-        return m_generator.generate_uniform(output_data, n);
+        return on_bound_device([&]() { return m_generator.generate_uniform(output_data, n); });
     }
 
     rocrand_status generate_uniform_double(double* output_data, size_t n) override final
     {
-        return m_generator.generate_uniform(output_data, n);
+        return on_bound_device([&]() { return m_generator.generate_uniform(output_data, n); });
     }
 
     rocrand_status
         generate_normal_half(half* output_data, size_t n, half mean, half stddev) override final
     {
-        return m_generator.generate_normal(output_data, n, mean, stddev);
+        return on_bound_device(
+            [&]() { return m_generator.generate_normal(output_data, n, mean, stddev); });
     }
 
     rocrand_status
         generate_normal_float(float* output_data, size_t n, float mean, float stddev) override final
     {
-        return m_generator.generate_normal(output_data, n, mean, stddev);
+        return on_bound_device(
+            [&]() { return m_generator.generate_normal(output_data, n, mean, stddev); });
     }
 
     rocrand_status generate_normal_double(double* output_data,
@@ -223,13 +200,15 @@ struct generator_type : rocrand_generator_base_type
                                           double  mean,
                                           double  stddev) override final
     {
-        return m_generator.generate_normal(output_data, n, mean, stddev);
+        return on_bound_device(
+            [&]() { return m_generator.generate_normal(output_data, n, mean, stddev); });
     }
 
     rocrand_status
         generate_log_normal_half(half* output_data, size_t n, half mean, half stddev) override final
     {
-        return m_generator.generate_log_normal(output_data, n, mean, stddev);
+        return on_bound_device(
+            [&]() { return m_generator.generate_log_normal(output_data, n, mean, stddev); });
     }
 
     rocrand_status generate_log_normal_float(float* output_data,
@@ -237,25 +216,61 @@ struct generator_type : rocrand_generator_base_type
                                              float  mean,
                                              float  stddev) override final
     {
-        return m_generator.generate_log_normal(output_data, n, mean, stddev);
+        return on_bound_device(
+            [&]() { return m_generator.generate_log_normal(output_data, n, mean, stddev); });
     }
     rocrand_status generate_log_normal_double(double* output_data,
                                               size_t  n,
                                               double  mean,
                                               double  stddev) override final
     {
-        return m_generator.generate_log_normal(output_data, n, mean, stddev);
+        return on_bound_device(
+            [&]() { return m_generator.generate_log_normal(output_data, n, mean, stddev); });
     }
 
     rocrand_status
         generate_poisson(unsigned int* output_data, size_t n, double lambda) override final
     {
-        return m_generator.generate_poisson(output_data, n, lambda);
+        return on_bound_device([&]()
+                               { return m_generator.generate_poisson(output_data, n, lambda); });
     }
 
 private:
+    /// A device generator allocates its state on the device of its stream the first time it is
+    /// initialized or generates, and is bound to that device from then on. Runs \p fn with that
+    /// device current, so allocations follow the stream even if another device is current, and
+    /// returns ROCRAND_STATUS_OUT_OF_RANGE instead if the stream now belongs to another device.
+    template<typename Fn>
+    rocrand_status on_bound_device(Fn&& fn)
+    {
+        if constexpr(Generator::system_type::is_device())
+        {
+            int device_id = -1;
+            if(get_device_from_stream(m_generator.get_stream(), device_id) != hipSuccess)
+            {
+                return ROCRAND_STATUS_INTERNAL_ERROR;
+            }
+            if(m_device_id < 0)
+            {
+                m_device_id = device_id;
+            }
+            else if(device_id != m_device_id)
+            {
+                return ROCRAND_STATUS_OUT_OF_RANGE;
+            }
+            const scoped_device guard(device_id);
+            if(guard.status() != hipSuccess)
+            {
+                return ROCRAND_STATUS_INTERNAL_ERROR;
+            }
+            return fn();
+        }
+        return fn();
+    }
+
     Generator m_generator;
-    int       m_device_id = -1;
+    // Device of the generator's state, or -1 before its first initialization or generation.
+    int m_device_id = -1;
 };
 
 /// \brief This type provides some default implementations for the methods
