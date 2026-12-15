@@ -19,8 +19,9 @@ Method, per shape:
    (spec_id, tuning_id, knobs, spec_hash) and replay it before timing. Compile one
    HSACO per rocKE arm and record its static resources.
 2. One shared input set: N(0, 1) rounded to bf16, scaled by ``--input-scale``
-   (default 0.2, as ``bench_rocke_7way_specs.py``) and rounded again. One chunked
-   NumPy FP32 causal GQA reference over those exact inputs.
+   (default 1.0 so softmax stays non-uniform and K/V row permutations fail the
+   gate; smaller scales such as 0.2 flatten softmax) and rounded again. One
+   chunked NumPy FP32 causal GQA reference over those exact inputs.
 3. Before timing, every arm runs once (rocKE outputs poisoned with 0xFF first) and
    every output element is checked against the reference (``--atol`` / ``--rtol``).
 4. ``--warmup`` round-robin launches per arm, then ``--rounds`` rounds with the arm
@@ -366,11 +367,36 @@ def _write_csv(path: Path, rows: list[dict]) -> None:
 def combine(dirs: list[Path]) -> int:
     """Median over independent runs of each pair's speedup, with min/max."""
     table = {}
+    ref_dir: Path | None = None
+    ref_head: str | None = None
+    ref_hashes: dict[str, str] | None = None
     for d in dirs:
         prov = json.loads((d / "provenance.json").read_text())
-        print(
-            f"{d}: HEAD {prov['git']['head_sha']} dirty={prov['git']['working_tree_dirty']}"
-        )
+        head = prov.get("git", {}).get("head_sha")
+        hashes = prov.get("source_sha256")
+        if not head or not isinstance(hashes, dict) or not hashes:
+            raise SystemExit(
+                f"refusing to combine {d}: provenance.json lacks head_sha or source_sha256"
+            )
+        if ref_dir is None:
+            ref_dir, ref_head, ref_hashes = d, head, hashes
+        else:
+            if head != ref_head:
+                raise SystemExit(
+                    f"refusing to combine runs from different HEADs: "
+                    f"{ref_dir} ({ref_head}) vs {d} ({head})"
+                )
+            if hashes != ref_hashes:
+                changed = sorted(
+                    k
+                    for k in set(ref_hashes) | set(hashes)
+                    if ref_hashes.get(k) != hashes.get(k)
+                )
+                raise SystemExit(
+                    f"refusing to combine runs with differing source_sha256 "
+                    f"({ref_dir} vs {d}): {', '.join(changed)}"
+                )
+        print(f"{d}: HEAD {head} dirty={prov['git']['working_tree_dirty']}")
         with (d / "ratios.csv").open() as f:
             for r in csv.DictReader(f):
                 key = (r["shape"], r["baseline"], r["candidate"])
@@ -400,7 +426,13 @@ def main() -> int:
     p.add_argument("--rounds", type=int, default=5)
     p.add_argument("--repeat", type=int, default=50)
     p.add_argument("--seed", type=int, default=942)
-    p.add_argument("--input-scale", type=float, default=0.2)
+    p.add_argument(
+        "--input-scale",
+        type=float,
+        default=1.0,
+        help="scale applied to N(0,1) Q/K/V inputs (default 1.0; smaller values "
+        "flatten softmax and can mask K/V row permutations)",
+    )
     p.add_argument("--reference-chunk", type=int, default=128)
     p.add_argument("--atol", type=float, default=1e-2)
     p.add_argument("--rtol", type=float, default=1e-2)

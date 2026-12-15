@@ -535,7 +535,7 @@ def cmd_staged(args: argparse.Namespace) -> int:
                     def call(b=binding):
                         b.launch(stream=stream)
 
-                    tensors["out"].zero_()
+                    tensors["out"].fill_(float("nan"))
                     call()
                     torch.cuda.synchronize()
                     max_abs = float(
@@ -841,7 +841,7 @@ def cmd_stage2(args: argparse.Namespace) -> int:
         def call(b=binding):
             b.launch(stream=stream)
 
-        tensors["out"].zero_()
+        tensors["out"].fill_(float("nan"))
         call()
         torch.cuda.synchronize()
         err = float((tensors["out"].reshape_as(ref).float() - ref).abs().max().item())
@@ -1121,7 +1121,7 @@ def cmd_compare(args: argparse.Namespace) -> int:
             def call(bb=b):
                 bb.launch(stream=stream)
 
-            tensors["out"].zero_()
+            tensors["out"].fill_(float("nan"))
             call()
             torch.cuda.synchronize()
             err = float(
