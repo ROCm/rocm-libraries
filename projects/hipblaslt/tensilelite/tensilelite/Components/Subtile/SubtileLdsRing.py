@@ -43,33 +43,32 @@ def ringSpan(writer, kernel) -> int:
 def initLdsRingSgpr(writer, module, base, tc, depth):
   """Build the per-tensor state ``advanceLdsRingSgpr`` consumes.
 
-  At depth 2 that is the XOR mask between the two halves.  Deeper rings carry
-  the wrap-back delta in the same register, plus the exclusive upper bound.
+  At depth 2 that is the XOR mask between the two halves.  Deeper rings need
+  only the exclusive upper bound: the wrap-back delta is a compile-time span,
+  so the advance carries it as a literal rather than in a register.
   """
   swap = "Swap%s" % tc
   if depth <= 2:
     module.add(SAddU32(dst=sgpr(swap), src0=sgpr(base), src1=writer.ldsTotalSize, comment=""))
     module.add(SXorB32(dst=sgpr(swap), src0=sgpr(base), src1=sgpr(swap), comment=""))
     return
-  span = writer.ldsTotalSize * depth
-  module.add(SMovB32(dst=sgpr(swap), src=span,
-             comment="ring wrap-back delta (%u stages)" % depth))
-  module.add(SAddU32(dst=sgpr("RingWrap%s" % tc), src0=sgpr(base), src1=span,
+  module.add(SAddU32(dst=sgpr("RingWrap%s" % tc), src0=sgpr(base),
+             src1=writer.ldsTotalSize * depth,
              comment="one past the last ring stage"))
 
 
 def advanceLdsRingSgpr(writer, kernel, base, tc):
   """Step an SGPR LDS base to the next stage, wrapping at the top."""
   module = Module()
-  swap = "Swap%s" % tc
   if ldsRingDepth(kernel) <= 2:
-    module.add(SXorB32(dst=sgpr(base), src0=sgpr(base), src1=sgpr(swap), comment=""))
+    module.add(SXorB32(dst=sgpr(base), src0=sgpr(base), src1=sgpr("Swap%s" % tc),
+               comment=""))
     return module
   with writer.allocTmpSgpr(1) as tmpRes:
     tmp = tmpRes.idx
     module.add(SAddU32(dst=sgpr(base), src0=sgpr(base), src1=writer.ldsTotalSize,
                comment="next ring stage"))
-    module.add(SSubU32(dst=sgpr(tmp), src0=sgpr(base), src1=sgpr(swap),
+    module.add(SSubU32(dst=sgpr(tmp), src0=sgpr(base), src1=ringSpan(writer, kernel),
                comment="candidate after wrap"))
     module.add(SCmpGeU32(src0=sgpr(base), src1=sgpr("RingWrap%s" % tc),
                comment="past the top?"))

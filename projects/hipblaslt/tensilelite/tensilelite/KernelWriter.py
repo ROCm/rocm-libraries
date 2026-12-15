@@ -11323,12 +11323,17 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           requiredUnalignedSgprVar.append("LocalWriteBaseAddrMXSA")
         if kernel["ProblemType"]["MXBlockB"]:
           requiredUnalignedSgprVar.append("LocalWriteBaseAddrMXSB")
-        requiredUnalignedSgprVar.append("SwapA")
-        requiredUnalignedSgprVar.append("SwapB")
-        if kernel["ProblemType"]["MXBlockA"]:
-          requiredUnalignedSgprVar.append("SwapMXSA")
-        if kernel["ProblemType"]["MXBlockB"]:
-          requiredUnalignedSgprVar.append("SwapMXSB")
+        # The XOR mask between the two halves depends on the write base, so it
+        # has to be computed at run time and held.  A deeper ring wraps by
+        # subtracting a span that is known when the kernel is generated, so
+        # there is nothing to hold -- it goes in the instruction instead.
+        if kernel["NumLdsBlk"] <= 2:
+          requiredUnalignedSgprVar.append("SwapA")
+          requiredUnalignedSgprVar.append("SwapB")
+          if kernel["ProblemType"]["MXBlockA"]:
+            requiredUnalignedSgprVar.append("SwapMXSA")
+          if kernel["ProblemType"]["MXBlockB"]:
+            requiredUnalignedSgprVar.append("SwapMXSB")
         # Rings deeper than two halves cannot be addressed by XOR, so each
         # tensor also carries the address one past its last stage.
         if kernel["NumLdsBlk"] > 2:

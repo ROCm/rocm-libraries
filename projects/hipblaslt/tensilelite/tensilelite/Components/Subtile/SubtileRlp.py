@@ -66,15 +66,19 @@ _FIRST = {
     2: (2, -1),
 }
 
-# The last advance of the traversal.  One phase ends on a singleton slice and
-# needs a short step where the steady delta would overshoot; which phase that
-# is depends on the parity of the slice count, but the correction does not:
-# wherever the steady delta is the long one it becomes one slice shorter, and
-# the short one is already right.  Verified against the generated order for
-# every slice count from 4 to 24 and both phases.
-_LAST = {
-    2: (-1, 2),
-}
+# The last advance of the traversal is a correction on the steady delta, not a
+# table of its own.  One phase ends on a singleton slice and needs a short step
+# where the steady delta would overshoot; which phase that is depends on the
+# parity of the slice count, but the correction does not: wherever the steady
+# delta is the long one it becomes one slice shorter, and the short one is
+# already right.  Verified against the generated order for every slice count
+# from 4 to 24 and both phases.
+#
+# That rule is uniform enough to evaluate at the advance, which is why there is
+# no _LAST table and no RlpLast registers.  Storing it cost one SGPR per step
+# per tensor -- eight of them -- to hold values derivable from the deltas in
+# three scalar instructions, and SGPRs are what stops RLP composing with a
+# ring deeper than two.
 
 
 def rlpPeriod(kernel: dict) -> int:
@@ -168,7 +172,6 @@ def rlpSgprNames(kernel: dict, period: int):
   names = ["RlpPhase"]
   for tc in rlpTensors(kernel):
     names.extend("RlpDelta%s%d" % (tc, step) for step in range(period))
-    names.extend("RlpLast%s%d" % (tc, step) for step in range(period))
   return names
 
 
@@ -217,15 +220,6 @@ def initRlpDeltas(writer, module, kernel, period, tc, incBytes):
     module.add(SCSelectB32(
         dst=dst, src0=hex((deltas[step] * incBytes) & 0xFFFFFFFF), src1=dst,
         comment="%s body copy %u: %+d or %+d slices" % (tc, step, deltas[step], rotated)))
-  last = _LAST[period]
-  for step in range(period):
-    rotated = last[(step + 1) % period]
-    dst = sgpr("RlpLast%s%d" % (tc, step))
-    module.add(SMovB32(dst=dst, src=hex((rotated * incBytes) & 0xFFFFFFFF), comment=""))
-    module.add(SCSelectB32(
-        dst=dst, src0=hex((last[step] * incBytes) & 0xFFFFFFFF), src1=dst,
-        comment="%s body copy %u, final advance: %+d or %+d slices"
-                % (tc, step, last[step], rotated)))
   # Phase p's first load is slice p, so only phase 1 shifts off the tile base.
   with writer.allocTmpSgpr(1) as tmpRes:
     tmp = tmpRes.idx
@@ -255,11 +249,6 @@ def rlpFirstBytes(period: int, incBytes: int):
   and this kernel has one to spare.
   """
   return tuple(d * incBytes for d in _FIRST[period]) + (incBytes,)
-
-
-def rlpLastDelta(tc: str, step: int, period: int) -> str:
-  """SGPR holding the corrected advance for the traversal's final step."""
-  return "RlpLast%s%d" % (tc, step % period)
 
 
 def rlpFinalCounter(kernel: dict) -> int:

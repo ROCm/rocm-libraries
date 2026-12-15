@@ -29,7 +29,7 @@ from rocisa.instruction import (
     BufferLoadB128,
     SAddCU32, SAddU32, SAddU64, SAndB32, SMaxI32, SMinU32, SMovB32, SMovB64, SMulI32,
     SNop, SOrB32, SSubI32, SSubU32, SXorB32,
-    SCBranchSCC1, SCmpLtI32, SCmpLtU32, SCmpEQU32, SCmpGeU32, SCmpLeU32, SCSelectB32, SEndpgm,
+    SCBranchSCC1, SCmpGtI32, SCmpLtI32, SCmpLtU32, SCmpEQU32, SCmpGeU32, SCmpLeU32, SCSelectB32, SEndpgm,
     SLShiftLeftB64, SLShiftRightB32,
     VAddU32, VAndB32, VCmpLtI32, VCmpXEqU32, VCndMaskB32,
     VLShiftLeftB32, VLShiftRightB32, VMovB32, VOrB32,
@@ -44,7 +44,7 @@ from .SubtileGeometry import (
 )
 from .SubtileLdsRing import advanceLdsRingSgpr, initLdsRingSgpr, ldsRingDepth
 from .SubtileRlp import (
-    rlpFinalCounter, rlpFirstBytes, rlpLastDelta, rlpPeriod,
+    rlpFinalCounter, rlpFirstBytes, rlpPeriod,
     rlpSliceBytes, rlpStepDelta)
 from .SubtileLsu import (emitAddLsuSgprOffset, emitLsuGlobalKOffset, ldsGroupStride,
                          lsuEnabled, waveIdInLsuGroup)
@@ -123,7 +123,7 @@ _stub = lambda *args, **kwargs: None
 
 def emitSrdAdvance(module, tc, inc, writer, kernel=None, holdOnLastIter=False,
                    tightenLimit=False, rlpDelta=None, rlpFirst=None,
-                   rlpLast=None, rlpFinal=None):
+                   rlpFinal=None):
   """Advance Srd{tc}'s base pointer by inc bytes.
 
   rlpDelta names an SGPR holding a per-step advance instead, for rotating-leader
@@ -171,7 +171,7 @@ def emitSrdAdvance(module, tc, inc, writer, kernel=None, holdOnLastIter=False,
     # the advance precedes its own decrement of the counter, so the last one is
     # the one that sees rlpFinal.
     src = rlpDelta
-    if rlpLast is not None:
+    if rlpFinal is not None:
       # One register per tensor, held for the whole kernel. Checking a pool temp
       # back in after each advance makes every tensor reuse the same register,
       # and the live range from the select to the add is only safe while the
@@ -181,9 +181,20 @@ def emitSrdAdvance(module, tc, inc, writer, kernel=None, holdOnLastIter=False,
       if tmpR is None:
         tmpR = writer.sgprPool.checkOut(1, tag=f"rlpSel_{tc}", preventOverflow=False)
         writer._rlpSelByTc[tc] = tmpR
+      # The short final step is the steady delta minus one slice, but only where
+      # the steady delta is the long one -- the short one already lands right.
+      # Holding that per step per tensor cost eight SGPRs; deriving it costs
+      # three scalar instructions on a path that is MFMA-bound.
+      module.add(SAddU32(dst=sgpr(tmpR), src0=sgpr(rlpDelta),
+                         src1=hex((-inc) & 0xFFFFFFFF),
+                         comment=f"{tc}: the steady delta, one slice shorter"))
+      module.add(SCmpGtI32(src0=sgpr(rlpDelta), src1=0,
+                           comment=f"{tc}: is this step's delta the long one?"))
+      module.add(SCSelectB32(dst=sgpr(tmpR), src0=sgpr(tmpR), src1=sgpr(rlpDelta),
+                             comment=f"{tc}: only the long one shortens"))
       module.add(SCmpEQU32(src0=sgpr("LoopCounterL"), src1=rlpFinal,
                            comment=f"{tc}: advance that positions the last load?"))
-      module.add(SCSelectB32(dst=sgpr(tmpR), src0=sgpr(rlpLast), src1=sgpr(rlpDelta),
+      module.add(SCSelectB32(dst=sgpr(tmpR), src0=sgpr(tmpR), src1=sgpr(rlpDelta),
                              comment=f"{tc}: short final step, or the steady one"))
       src = tmpR
     # Half the deltas move the SRD backwards. s_add_u32 of a negative value
@@ -516,7 +527,6 @@ def _emitGRPtrUpdate_TLU0(tag, tile, ti, writer, kernel, holdOnLastIter=False,
                  rlpDelta=rlpStepDelta(tc, rlpStep, period) if steady else None,
                  rlpFirst=(rlpFirstBytes(period, inc)
                            if period and rlpStep is None else None),
-                 rlpLast=rlpLastDelta(tc, rlpStep, period) if steady else None,
                  rlpFinal=rlpFinalCounter(kernel) if steady else None)
   return module
 
