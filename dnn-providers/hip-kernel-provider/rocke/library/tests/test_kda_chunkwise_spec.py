@@ -951,3 +951,38 @@ class TestI32IndexSpanGuard:
         for bad in (512, 1025):
             ok, why = cand.admits(gdn(bad))
             assert not ok and "i32" in why, why
+
+
+@pytest.mark.parametrize("kv_group", [0, -1])
+def test_check_i32_index_span_refuses_non_positive_kv_group(kv_group):
+    """``kv_group`` divides the head count; zero or negative is refused by name
+    before any span forms, on both the raw and the packed path."""
+    from builders.common.kda_host import check_i32_index_span
+
+    with pytest.raises(ValueError, match="kv_group must be positive"):
+        check_i32_index_span(
+            batch=1,
+            heads=4,
+            tseq=64,
+            head_k=128,
+            head_v=128,
+            chunk=32,
+            kv_group=kv_group,
+        )
+    with pytest.raises(ValueError, match="kv_group must be positive"):
+        check_i32_index_span(
+            num_tiles=2, head_k=128, head_v=0, chunk=32, kv_group=kv_group
+        )
+
+
+@pytest.mark.parametrize("field_name", ["head_k", "head_v"])
+@pytest.mark.parametrize("bad", [True, False, 128.0])
+@pytest.mark.parametrize("cls", [KdaChunkPrepSpec, KdaChunkFusedSpec, KdaChunkScanSpec])
+def test_spec_int_fields_refuse_bool_and_float(cls, bad, field_name):
+    """The strict-int check (``type(val) is not int``) refuses a bool or a float
+    for ``head_k``/``head_v`` with a TypeError naming the field and the type,
+    without needing the C++ engine."""
+    with pytest.raises(
+        TypeError, match=f"^{field_name} must be an int, got {type(bad).__name__}$"
+    ):
+        cls(**{field_name: bad})
