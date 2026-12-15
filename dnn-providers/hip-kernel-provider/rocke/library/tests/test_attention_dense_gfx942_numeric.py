@@ -2522,6 +2522,46 @@ def test_qk_lookahead_free_knobs_numeric_vs_fp32_sdpa(batch, sq, hkv, knobs):
     _assert_close_to_sdpa(spec, batch, sq, hkv, f"qk_lookahead {knobs}")
 
 
+# qk_lookahead on persistent decodes other than xcd_local: the kernel accepts it on
+# each (dispatch offers only xcd_local), so the body is checked on them too. Hq 32,
+# Hkv 8, NP 304; B 2 (one round) and B 16 (2048 items: several grid-stride rounds,
+# ragged last round).
+_QKLA_OTHER_DECODES = ["qb_major", "hkv_major", "bt_hkv_minor"]
+_QKLA_OTHER_DECODE_SHAPES = [
+    pytest.param(2, 1024, id="b2-s1024"),
+    pytest.param(16, 1024, id="b16-s1024"),
+]
+
+
+def _qkla_on_decode(batch, sq, decode):
+    """The dispatch QK-lookahead spec with its decode replaced by ``decode`` (a
+    kernel the gate accepts but dispatch does not offer)."""
+    return dataclasses.replace(_qkla_spec(batch, sq, 8), persist_decode=decode)
+
+
+@pytest.mark.parametrize("batch,sq", _QKLA_OTHER_DECODE_SHAPES)
+@pytest.mark.parametrize("decode", _QKLA_OTHER_DECODES)
+def test_qk_lookahead_other_decode_specs_are_legal(decode, batch, sq):
+    """Host check for the GPU test below: the spec keeps qk_lookahead on the
+    persistent grid at NP 304 on ``decode``, and the gate accepts it."""
+    spec = _qkla_on_decode(batch, sq, decode)
+    assert spec.qk_lookahead and spec.persistent and spec.num_persistent == 304
+    assert spec.resolved_persist_decode == decode
+    ok, why = supports_attention_dense(spec, arch="gfx942")
+    assert ok, why
+
+
+@requires_gfx942_gpu
+@pytest.mark.gpu
+@pytest.mark.parametrize("batch,sq", _QKLA_OTHER_DECODE_SHAPES)
+@pytest.mark.parametrize("decode", _QKLA_OTHER_DECODES)
+def test_qk_lookahead_other_decode_numeric_vs_fp32_sdpa(decode, batch, sq):
+    """qk_lookahead on ``decode`` against fp32 SDPA, at the tolerance of the
+    xcd_local rows."""
+    spec = _qkla_on_decode(batch, sq, decode)
+    _assert_close_to_sdpa(spec, batch, sq, 8, f"qk_lookahead/{decode}")
+
+
 def test_qk_lookahead_shapes_cover_multiple_grid_stride_rounds():
     """Anti-vacuity: at least one numeric shape gives each of the 304 CTAs more
     than two work items with a ragged last round, so the hand-off between items
