@@ -1543,7 +1543,7 @@ class TestAttentionHelpers(unittest.TestCase):
         for name, knobs in variants.items():
             with self.subTest(variant=name):
                 with self.assertRaisesRegex(
-                    ValueError, "use_additive_bias does not support"
+                    ValueError, "gfx950 tiled 2D additive bias failed"
                 ):
                     replace(spec, **knobs)
                 # The same variant without bias is still a valid spec.
@@ -1791,6 +1791,7 @@ class TestAttentionHelpers(unittest.TestCase):
         """
         from rocke.core.ir import PtrType
         from rocke.helpers.spec import ptr_type_str
+        from kernels.common._attention_dense_strides import DENSE_STRIDE_NAMES
         from kernels.gfx950.attention_dense import (
             AttentionDenseSpec,
             _has_shape_params,
@@ -1799,8 +1800,9 @@ class TestAttentionHelpers(unittest.TestCase):
             build_attention_dense,
         )
 
-        # The i32 shape/head scalars; every other kernarg is a pointer, scale, or
-        # the paged block-table stride, none of which the launcher reads off the spec.
+        # The i32 shape/head scalars; every other kernarg is a pointer, scale, the
+        # paged block-table stride, or one of the 12 trailing Q/K/V/O strides: the
+        # launcher reads the shape scalars and the strides off the spec, not the rest.
         shape_scalars = (
             "batch",
             "seqlen_q",
@@ -1865,9 +1867,9 @@ class TestAttentionHelpers(unittest.TestCase):
                 self.assertEqual(
                     _has_shape_params(spec), "batch" in [p.name for p in params]
                 )
-                # The launchers bind exactly the signature's shape/head scalars and
-                # (persistent) fast-division pairs, in order, from
-                # attention_dense_runtime_args.
+                # The launchers bind exactly the signature's shape/head scalars,
+                # (persistent) fast-division pairs and the 12 trailing strides, in
+                # order, from attention_dense_runtime_args.
                 self.assertEqual(
                     list(attention_dense_runtime_args(spec)),
                     [
@@ -1875,7 +1877,13 @@ class TestAttentionHelpers(unittest.TestCase):
                         for a in sig
                         if a["name"] in shape_scalars
                         or a["name"].endswith(("_magic", "_shift"))
+                        or a["name"] in DENSE_STRIDE_NAMES
                     ],
+                )
+                # Every dense body ends with the 12 strides, after every other param.
+                self.assertEqual(
+                    [a["name"] for a in sig][-len(DENSE_STRIDE_NAMES) :],
+                    list(DENSE_STRIDE_NAMES),
                 )
                 self.assertEqual(
                     bool(spec.fastdiv_divisors),
@@ -1904,6 +1912,15 @@ class TestAttentionHelpers(unittest.TestCase):
             [a["type"] for a in fp8_sig if a["name"] in ("k_scale", "v_scale")],
             ["f32", "f32"],
         )
+        # The scales sit right after ``scale`` and the 12 strides stay the tail: the
+        # fp8 K/V body takes the same ABI as every dense body and ignores the strides.
+        self.assertEqual(
+            [a["name"] for a in fp8_sig][4:7], ["scale", "k_scale", "v_scale"]
+        )
+        self.assertEqual(
+            [a["name"] for a in fp8_sig][-len(DENSE_STRIDE_NAMES) :],
+            list(DENSE_STRIDE_NAMES),
+        )
         self.assertNotIn(
             "k_scale",
             [a["name"] for a in attention_dense_signature(arms["runtime-shape"])],
@@ -1916,8 +1933,6 @@ class TestAttentionHelpers(unittest.TestCase):
         allocation, so both launchers must reject a tensor of another shape --
         before compiling (no torch, no GPU needed)."""
         from types import SimpleNamespace
-
-        from rocke.tests.host_arrays import HostArray
 
         from kernels.common.attention_dense_spec import validate_dense_tensor_shapes
         from kernels.gfx942.attention_dense import (
@@ -1966,15 +1981,6 @@ class TestAttentionHelpers(unittest.TestCase):
             validate_dense_tensor_shapes(spec, **good)
             # A raw device address carries no shape to check.
             validate_dense_tensor_shapes(spec, **{**good, "k": 0x1000})
-            # A described array of the right shape must also be contiguous.
-            strided_k = HostArray(
-                (2, 768, 8, 128), "bf16", strides=(768 * 8 * 256, 8 * 256, 256, 1)
-            )
-            with self.assertRaisesRegex(
-                ValueError,
-                r"k\.strides=\(1572864, 2048, 256, 1\), expected a contiguous",
-            ):
-                validate_dense_tensor_shapes(spec, **{**good, "k": strided_k})
             for name, bad, expected in bad_shapes:
                 with self.subTest(arch=spec_cls.__name__, tensor=name, shape=bad.shape):
                     with self.assertRaisesRegex(
@@ -1989,7 +1995,8 @@ class TestAttentionHelpers(unittest.TestCase):
     def test_packed_varlen_launch_holds_tensors_to_one_token_count(self):
         """A packed launch's tensors are [tokens, heads, head_size]: q and out
         share one token count and k and v another, which the offsets are then
-        checked against; each must be a contiguous described array."""
+        checked against; each must be a described array (its strides are the
+        runners' stride admission's)."""
         from rocke.tests.host_arrays import HostArray
 
         from kernels.common.attention_dense_spec import validate_dense_tensor_shapes
@@ -2030,11 +2037,6 @@ class TestAttentionHelpers(unittest.TestCase):
                 r"k\.shape=\(384, 2, 128\), expected \[tokens, num_kv_heads=1",
             ),
             ("k", HostArray((2, 192, 1, 128), "bf16"), r"k\.shape=\(2, 192, 1, 128\)"),
-            (
-                "k",
-                HostArray((384, 1, 128), "bf16", strides=(256, 256, 1)),
-                r"k\.strides=\(256, 256, 1\), expected a contiguous array",
-            ),
         ):
             with self.subTest(tensor=name, expected=expected):
                 with self.assertRaisesRegex(ValueError, expected):
@@ -2304,11 +2306,12 @@ class TestAttentionHelpers(unittest.TestCase):
         qshape = (spec.batch, spec.seqlen_q, spec.num_query_heads, spec.head_size)
         kvshape = (spec.batch, spec.seqlen_kv, spec.num_kv_heads, spec.head_size)
         # Host-only stand-ins: the sinks check reads q's dtype and the sinks
-        # array's description; k, v and out are read for their shape only.
+        # array's description, and out is held apart from the sinks; k and v are
+        # read for their shape only.
         q = HostArray(qshape, "bf16")
         k = SimpleNamespace(shape=kvshape)
         v = SimpleNamespace(shape=kvshape)
-        out = SimpleNamespace(shape=qshape)
+        out = HostArray(qshape, "bf16")
         sinks = HostArray((spec.num_query_heads,), "bf16")
         sentinel = RuntimeError("reached-compile")
 
@@ -2410,14 +2413,14 @@ class TestAttentionHelpers(unittest.TestCase):
             num_queries_per_kv=8,
             use_alibi=False,
             use_qq_bias=False,
-            use_additive_bias=False,
             use_fp8=False,
             q_dtype=None,
         )
         ok_fp16, _ = supports_tiled_2d(**base)
         self.assertTrue(ok_fp16)
         # head_size in {64, 128, 256}, block_size in {16, 32, 64}, dtype=bf16,
-        # alibi, qq_bias, additive_bias all supported.
+        # alibi and qq_bias all supported. The additive bias is the spec's rule
+        # (it depends on the score path), so the gate does not take it.
         for accept in [
             dict(head_size=256),
             dict(head_size=64),
@@ -2426,7 +2429,6 @@ class TestAttentionHelpers(unittest.TestCase):
             dict(dtype="bf16"),
             dict(use_alibi=True),
             dict(use_qq_bias=True),
-            dict(use_additive_bias=True),
         ]:
             kwargs = dict(base)
             kwargs.update(accept)
@@ -3559,6 +3561,12 @@ class TestAttentionDenseGfx950CodegenKnobs(unittest.TestCase):
         return Gfx950AttentionDenseSpec(**base, **over)
 
     @staticmethod
+    def _build(spec):
+        from kernels.gfx950.attention_dense import build_attention_dense
+
+        return build_attention_dense(spec, arch="gfx950")
+
+    @staticmethod
     def _lower(spec) -> str:
         from rocke.core.lower_llvm import lower_kernel_to_llvm
         from kernels.gfx950.attention_dense import build_attention_dense
@@ -3673,6 +3681,8 @@ class TestAttentionDenseGfx950CodegenKnobs(unittest.TestCase):
             ("grid", self._GRID, dict(causal_diag_split=False), None),
             ("grid", self._GRID, dict(o_store_width=2), None),
             ("grid", self._GRID, dict(o_store_width=1), None),
+            ("grid", self._GRID, dict(scalar_dma_offset=True), None),
+            ("grid", self._GRID, dict(scalar_mask_key=True), None),
             (
                 "persistent",
                 dict(self._GRID, persistent=True, num_persistent=16),
@@ -3683,6 +3693,18 @@ class TestAttentionDenseGfx950CodegenKnobs(unittest.TestCase):
                 "persistent",
                 dict(self._GRID, persistent=True, num_persistent=16),
                 dict(causal_diag_split=False),
+                None,
+            ),
+            (
+                "persistent",
+                dict(self._GRID, persistent=True, num_persistent=16),
+                dict(scalar_dma_offset=True),
+                None,
+            ),
+            (
+                "persistent",
+                dict(self._GRID, persistent=True, num_persistent=16),
+                dict(scalar_mask_key=True),
                 None,
             ),
             ("wide", self._WIDE, dict(pv_loop_order="d_major"), None),
@@ -3740,6 +3762,434 @@ class TestAttentionDenseGfx950CodegenKnobs(unittest.TestCase):
             self._spec(self._GRID, lds_k_row_pad=12)
         with self.assertRaisesRegex(ValueError, "wide_lds_dma"):
             self._spec(self._WIDE, lds_k_row_pad=16)
+
+    def test_scalar_knobs_default_off_and_reject_non_bool(self):
+        from rocke.core.ir_serialize import serialize
+
+        for base in (
+            self._GRID,
+            dict(self._GRID, persistent=True, num_persistent=16),
+            self._WIDE,
+        ):
+            default = self._spec(base)
+            self.assertFalse(default.scalar_dma_offset)
+            self.assertFalse(default.scalar_mask_key)
+            explicit_off = self._spec(
+                base, scalar_dma_offset=False, scalar_mask_key=False
+            )
+            self.assertEqual(default.kernel_name(), explicit_off.kernel_name())
+            self.assertEqual(
+                serialize(self._build(default)),
+                serialize(self._build(explicit_off)),
+            )
+            self.assertEqual(self._lower(default), self._lower(explicit_off))
+        for name in ("scalar_dma_offset", "scalar_mask_key"):
+            for bad in (1, 0, "true", "false", None):
+                with self.subTest(**{name: bad}):
+                    with self.assertRaises(ValueError):
+                        self._spec(self._GRID, **{name: bad})
+
+    def test_scalar_dma_offset_reaches_grid_and_persistent_d64_d128(self):
+        from rocke.core.verify import verify
+
+        def _walk(region):
+            for op in region.ops:
+                yield op
+                for inner in op.regions:
+                    yield from _walk(inner)
+
+        def _wave_readfirstlanes(kernel):
+            count = 0
+            for op in _walk(kernel.body):
+                if op.name != "tile.readfirstlane":
+                    continue
+                src = op.operands[0].op
+                if (
+                    src is not None
+                    and src.name == "arith.div"
+                    and src.operands[0].op is not None
+                    and src.operands[0].op.name == "gpu.thread_id"
+                    and src.operands[1].op is not None
+                    and src.operands[1].op.name == "arith.constant"
+                    and src.operands[1].op.attrs["value"] == 64
+                ):
+                    count += 1
+            return count
+
+        for persistent in (False, True):
+            for head_size in (64, 128):
+                base = dict(self._GRID, head_size=head_size)
+                if persistent:
+                    base.update(persistent=True, num_persistent=16)
+                with self.subTest(persistent=persistent, head_size=head_size):
+                    off = self._spec(base)
+                    on = self._spec(base, scalar_dma_offset=True)
+                    on_kernel = self._build(on)
+                    self.assertEqual(verify(on_kernel), [])
+                    # The default body reads its strides and takes its own scalar
+                    # wave index, so only the scalar body's count is pinned.
+                    self.assertGreater(_wave_readfirstlanes(on_kernel), 0)
+                    off_ir = self._lower(off)
+                    on_ir = self._lower(on)
+                    self.assertNotEqual(
+                        on_ir.replace(on.kernel_name(), off.kernel_name()),
+                        off_ir,
+                    )
+                    self.assertGreater(
+                        on_ir.count("call i32 @llvm.amdgcn.readfirstlane.i32"),
+                        1,
+                    )
+                    # scalar_dma_offset rebases a per-wave buffer descriptor
+                    # (base += soff, num_records clamped) and keeps soffset=0 so
+                    # gfx950 raw MUBUF bounds checking stays active.
+                    self.assertIn("raw.ptr.buffer.load.lds", on_ir)
+                    self.assertEqual(
+                        off_ir.count("i32 0, i32 0, i32 0)"),
+                        on_ir.count("i32 0, i32 0, i32 0)"),
+                    )
+                    self.assertGreater(
+                        on_ir.count("llvm.amdgcn.make.buffer.rsrc"),
+                        off_ir.count("llvm.amdgcn.make.buffer.rsrc"),
+                    )
+                    self.assertIn("getelementptr i8, ptr addrspace(1)", on_ir)
+
+        # Incompatible loaders must be rejected at spec construction rather than
+        # silently ignored.
+        incompatible = (
+            (
+                "paged",
+                dict(self._GRID, paged=True, block_size=16, num_kv_blocks=64),
+                "paged=True",
+            ),
+            ("wide_lds_dma", self._WIDE, "wide_lds_dma=True"),
+            ("fp8e4m3", dict(self._GRID, kv_storage_dtype="fp8e4m3"), "fp8e4m3"),
+        )
+        for label, base, needle in incompatible:
+            with self.subTest(incompatible=label):
+                with self.assertRaisesRegex(ValueError, needle):
+                    self._spec(base, scalar_dma_offset=True)
+
+    def test_scalar_dma_offset_prefetch_headroom_preflight(self):
+        from kernels.gfx950.attention_dense import (
+            Gfx950AttentionDenseSpec,
+            supports_attention_dense,
+        )
+
+        # Exact prefetch headroom boundary for D=64, Hkv=1, bf16 (128 B/row),
+        # block_n=64 => 2*block_n = 128 rows headroom.
+        # 16_777_088 + 128 = 16_777_216 = 2^31 / 128 -> refused;
+        # 16_777_024 + 128 = 16_777_152 < 16_777_216 -> admitted.
+        for skv, ragged, expect_on_ok in (
+            (16_777_024, False, True),
+            (16_777_088, False, False),
+            (16_777_152, False, False),
+            (16_777_215, True, False),
+        ):
+            spec_on = Gfx950AttentionDenseSpec(
+                batch=1,
+                seqlen_q=128,
+                seqlen_kv=skv,
+                num_query_heads=1,
+                num_kv_heads=1,
+                head_size=64,
+                block_m=128,
+                block_n=64,
+                dtype="bf16",
+                causal=False,
+                ragged=ragged,
+                scalar_dma_offset=True,
+            )
+            ok, reason = supports_attention_dense(spec_on)
+            if expect_on_ok:
+                self.assertTrue(ok, reason)
+            else:
+                self.assertFalse(ok)
+                self.assertIn("scalar_dma_offset", reason)
+            spec_off = Gfx950AttentionDenseSpec(
+                batch=1,
+                seqlen_q=128,
+                seqlen_kv=skv,
+                num_query_heads=1,
+                num_kv_heads=1,
+                head_size=64,
+                block_m=128,
+                block_n=64,
+                dtype="bf16",
+                causal=False,
+                ragged=ragged,
+                scalar_dma_offset=False,
+            )
+            ok_off, _ = supports_attention_dense(spec_off)
+            self.assertTrue(ok_off)
+
+    def test_scalar_mask_key_covers_causal_window_and_ragged_kbound(self):
+        from rocke.core.verify import verify
+
+        cases = (
+            ("grid_window_right", dict(self._GRID, sliding_window=128, right_bound=64)),
+            (
+                "grid_ragged_kbound",
+                dict(
+                    self._GRID,
+                    seqlen_q=500,
+                    seqlen_kv=500,
+                    ragged=True,
+                    causal=False,
+                ),
+            ),
+            (
+                "persist_window",
+                dict(
+                    self._GRID,
+                    persistent=True,
+                    num_persistent=16,
+                    sliding_window=128,
+                ),
+            ),
+            (
+                "persist_ragged_kbound",
+                dict(
+                    self._GRID,
+                    persistent=True,
+                    num_persistent=16,
+                    seqlen_q=500,
+                    seqlen_kv=500,
+                    ragged=True,
+                    causal=False,
+                ),
+            ),
+        )
+        for label, base in cases:
+            with self.subTest(case=label):
+                off = self._spec(base)
+                on = self._spec(base, scalar_mask_key=True)
+                on_kernel = self._build(on)
+                self.assertEqual(verify(on_kernel), [])
+                off_ir = self._lower(off)
+                on_ir = self._lower(on)
+                self.assertNotEqual(
+                    on_ir.replace(on.kernel_name(), off.kernel_name()),
+                    off_ir,
+                )
+
+    def test_scalar_dma_offset_ir_byte_offsets_match_default(self):
+        """Evaluate emitted IR address expressions for every K/V async DMA load
+        and prove flag-on (slab offset + base_offset + voff + soff) reads the
+        byte flag-off reads (slab offset + voff + soff; a body that reads its
+        strides moves K and V to their slab, a packed one does not) and clamps
+        the flag-off resource's extent (the slab's, or the packed K/V extent)
+        minus its base offset, across D=64/128, grid/persistent, and
+        runtime/baked-shape modes."""
+        from kernels.gfx950.attention_dense import attention_dense_runtime_args
+
+        def _walk(region):
+            for op in region.ops:
+                yield op
+                for inner in op.regions:
+                    yield from _walk(inner)
+
+        def _eval_int(val, env):
+            if id(val) in env:
+                return env[id(val)]
+            if val.name in env:
+                return env[val.name]
+            op = val.op
+            if op is None:
+                raise AssertionError(f"unbound IR parameter {val.name}")
+            name = op.name
+            if name == "arith.constant":
+                res = int(op.attrs["value"])
+            elif name == "gpu.thread_id":
+                res = env["tid"]
+            elif name == "gpu.block_id":
+                res = env[f"bid_{op.attrs['axis']}"]
+            elif name == "tile.lane_id":
+                res = env["tid"] % 64
+            elif name in ("arith.zext", "tile.readfirstlane", "tile.pin_sgpr"):
+                res = _eval_int(op.operands[0], env)
+            elif name == "arith.add":
+                res = _eval_int(op.operands[0], env) + _eval_int(op.operands[1], env)
+            elif name == "arith.sub":
+                res = _eval_int(op.operands[0], env) - _eval_int(op.operands[1], env)
+            elif name == "arith.mul":
+                res = _eval_int(op.operands[0], env) * _eval_int(op.operands[1], env)
+            elif name == "arith.div":
+                a, c = _eval_int(op.operands[0], env), _eval_int(op.operands[1], env)
+                res = int(a / c)  # C/LLVM sdiv truncates toward zero
+            elif name == "arith.mod":
+                a, c = _eval_int(op.operands[0], env), _eval_int(op.operands[1], env)
+                res = a - int(a / c) * c
+            elif name == "arith.shl":
+                res = _eval_int(op.operands[0], env) << _eval_int(op.operands[1], env)
+            elif name == "arith.lshr":
+                a = _eval_int(op.operands[0], env) & 0xFFFFFFFF
+                res = a >> _eval_int(op.operands[1], env)
+            elif name == "arith.umul_hi_i32":
+                a = _eval_int(op.operands[0], env) & 0xFFFFFFFF
+                c = _eval_int(op.operands[1], env) & 0xFFFFFFFF
+                res = (a * c) >> 32
+            elif name == "arith.smax":
+                res = max(
+                    _eval_int(op.operands[0], env), _eval_int(op.operands[1], env)
+                )
+            elif name == "arith.cmp":
+                a, c = _eval_int(op.operands[0], env), _eval_int(op.operands[1], env)
+                pred = op.attrs["pred"]
+                if pred == "lt":
+                    res = int(a < c)
+                elif pred == "le":
+                    res = int(a <= c)
+                elif pred == "gt":
+                    res = int(a > c)
+                elif pred == "ge":
+                    res = int(a >= c)
+                elif pred == "eq":
+                    res = int(a == c)
+                else:
+                    raise AssertionError(f"unexpected cmp pred {pred}")
+            elif name == "arith.select":
+                cond = _eval_int(op.operands[0], env)
+                res = (
+                    _eval_int(op.operands[1], env)
+                    if cond
+                    else _eval_int(op.operands[2], env)
+                )
+            elif name == "tile.smem_ptr_add":
+                res = _eval_int(op.operands[1], env)
+            elif name == "scf.for":
+                # Bind loop IV / iter_args directly via env[id(val)] below.
+                raise AssertionError(f"unbound scf.for value {val.name}")
+            else:
+                raise AssertionError(f"unexpected IR op in DMA address chain: {name}")
+            env[id(val)] = res
+            return res
+
+        def _bind_loop_ivs(kernel, env, iv_values):
+            idx = 0
+            for op in _walk(kernel.body):
+                if op.name == "scf.for":
+                    env[op.attrs["iv"]] = iv_values[idx % len(iv_values)]
+                    idx += 1
+                    for arg in op.attrs.get("iter_args", ()):
+                        # Buffer-index iter_args alternate 0/1; pin deterministically.
+                        env[arg["name"]] = 1
+
+        cases = (
+            ("grid_d64", dict(self._GRID, head_size=64)),
+            ("grid_d128", dict(self._GRID, head_size=128)),
+            (
+                "persist_d64",
+                dict(self._GRID, head_size=64, persistent=True, num_persistent=16),
+            ),
+            (
+                "persist_d128",
+                dict(self._GRID, head_size=128, persistent=True, num_persistent=16),
+            ),
+            (
+                "persist_ragged_d128",
+                dict(
+                    self._GRID,
+                    seqlen_q=500,
+                    seqlen_kv=500,
+                    ragged=True,
+                    causal=False,
+                    persistent=True,
+                    num_persistent=16,
+                ),
+            ),
+        )
+        for label, base in cases:
+            with self.subTest(case=label):
+                spec_base = {**base, "batch": 2}
+                off_spec = self._spec(spec_base, scalar_dma_offset=False)
+                on_spec = self._spec(spec_base, scalar_dma_offset=True)
+                off_k = self._build(off_spec)
+                on_k = self._build(on_spec)
+                off_loads = [
+                    op
+                    for op in _walk(off_k.body)
+                    if op.name == "tile.async_buffer_load_lds_addr"
+                ]
+                on_loads = [
+                    op
+                    for op in _walk(on_k.body)
+                    if op.name == "tile.async_buffer_load_lds_addr"
+                ]
+                self.assertEqual(len(on_loads), len(off_loads))
+                self.assertGreater(len(on_loads), 0)
+
+                rt_args = attention_dense_runtime_args(off_spec)
+                base_params = {f"%{k}": int(v) for k, v in rt_args.items()}
+                for wave in (0, 1, 3):
+                    for lane in (0, 1, 31, 32, 63):
+                        tid = wave * 64 + lane
+                        for bid_x, bid_y, bid_z, ivs in (
+                            (0, 0, 0, (0, 1)),
+                            (1, 3, 1, (2, 3)),
+                        ):
+                            off_env = {
+                                **base_params,
+                                "tid": tid,
+                                "bid_x": bid_x,
+                                "bid_y": bid_y,
+                                "bid_z": bid_z,
+                            }
+                            on_env = dict(off_env)
+                            _bind_loop_ivs(off_k, off_env, ivs)
+                            _bind_loop_ivs(on_k, on_env, ivs)
+
+                            for off_ld, on_ld in zip(off_loads, on_loads):
+                                off_rsrc = off_ld.operands[0].op
+                                on_rsrc = on_ld.operands[0].op
+                                self.assertEqual(off_rsrc.name, "tile.buffer_rsrc")
+                                self.assertEqual(on_rsrc.name, "tile.buffer_rsrc")
+                                on_ptr_op = on_rsrc.operands[0].op
+                                self.assertEqual(
+                                    on_ptr_op.name, "tile.global_ptr_offset"
+                                )
+
+                                # A body that reads its strides moves the K/V
+                                # pointer to its slab; a packed one addresses it
+                                # directly. Both forms move it alike.
+                                def _unslab(ptr, env):
+                                    if (
+                                        ptr.op is not None
+                                        and ptr.op.name == "tile.global_ptr_add"
+                                    ):
+                                        return ptr.op.operands[0], _eval_int(
+                                            ptr.op.operands[1], env
+                                        )
+                                    return ptr, 0
+
+                                off_ptr, off_slab = _unslab(
+                                    off_rsrc.operands[0], off_env
+                                )
+                                on_ptr, on_slab = _unslab(on_ptr_op.operands[0], on_env)
+                                self.assertEqual(on_ptr.name, off_ptr.name)
+                                self.assertEqual(on_slab, off_slab)
+
+                                off_lds = _eval_int(off_ld.operands[1], off_env)
+                                on_lds = _eval_int(on_ld.operands[1], on_env)
+                                self.assertEqual(on_lds, off_lds)
+
+                                off_byte = (
+                                    off_slab
+                                    + _eval_int(off_ld.operands[2], off_env)
+                                    + _eval_int(off_ld.operands[3], off_env)
+                                )
+                                on_base_off = _eval_int(on_ptr_op.operands[1], on_env)
+                                on_voff = _eval_int(on_ld.operands[2], on_env)
+                                on_soff = _eval_int(on_ld.operands[3], on_env)
+                                self.assertEqual(on_soff, 0)
+                                self.assertEqual(
+                                    on_slab + on_base_off + on_voff, off_byte
+                                )
+
+                                off_bound = _eval_int(off_rsrc.operands[1], off_env)
+                                on_bound = _eval_int(on_rsrc.operands[1], on_env)
+                                self.assertEqual(
+                                    on_bound, max(off_bound - on_base_off, 0)
+                                )
 
 
 # ---------------------------------------------------------------------
@@ -4283,9 +4733,14 @@ class TestAttentionDenseGfx950PersistentRuntimeShape(unittest.TestCase):
 
     def test_kernargs_append_the_decode_order_fastdiv_pairs(self):
         """ABI == ptrs + scale, the five shape i32s, then a magic/shift pair per
-        divisor of the resolved order, in the built kernel's param order; the
-        values are ``calculate_magic_numbers`` of the divisors and divide every
-        work-item index exactly."""
+        divisor of the resolved order, then the 12 stride i32s, in the built
+        kernel's param order; the values are ``calculate_magic_numbers`` of the
+        divisors (and divide every work-item index exactly) and the packed
+        ``[B, S, H, D]`` strides."""
+        from kernels.common._attention_dense_strides import (
+            DENSE_STRIDE_NAMES,
+            packed_launch_strides,
+        )
         from kernels.common.attention_dense_decode import PERSIST_DECODES
         from rocke.helpers.magic_division import calculate_magic_numbers
         from kernels.gfx950.attention_dense import (
@@ -4304,17 +4759,21 @@ class TestAttentionDenseGfx950PersistentRuntimeShape(unittest.TestCase):
                 pairs = [f"{d}_{p}" for d in divisors for p in ("magic", "shift")]
                 fields = list(self._RUNTIME_FIELDS) + pairs
                 self.assertEqual(list(spec.runtime_kernarg_fields), fields)
+                # The strides are not shape kernargs of the spec: they follow them.
+                abi = fields + list(DENSE_STRIDE_NAMES)
                 head = len(self._ABI_HEAD)
                 sig = attention_dense_signature(spec)
-                self.assertEqual(
-                    [a["name"] for a in sig], list(self._ABI_HEAD) + fields
-                )
+                self.assertEqual([a["name"] for a in sig], list(self._ABI_HEAD) + abi)
                 params = build_attention_dense(spec, arch="gfx950").params[head:]
-                self.assertEqual([p.name for p in params], fields)
-                self.assertEqual([p.type.name for p in params], ["i32"] * len(fields))
+                self.assertEqual([p.name for p in params], abi)
+                self.assertEqual([p.type.name for p in params], ["i32"] * len(abi))
 
                 args = attention_dense_runtime_args(spec)
-                self.assertEqual(list(args), fields)
+                self.assertEqual(list(args), abi)
+                self.assertEqual(
+                    {n: args[n] for n in DENSE_STRIDE_NAMES},
+                    packed_launch_strides(spec),
+                )
                 nqb = spec.seqlen_q // spec.block_m
                 value = {
                     "batch": spec.batch,
@@ -4369,6 +4828,10 @@ class TestAttentionDenseGfx950PersistentRuntimeShape(unittest.TestCase):
         import hashlib
         from dataclasses import replace
 
+        from kernels.common._attention_dense_strides import (
+            DENSE_STRIDE_NAMES,
+            packed_launch_strides,
+        )
         from kernels.common.attention_dense_spec import attention_dense_cache_key
         from kernels.gfx950.attention_dense import (
             attention_dense_runtime_args,
@@ -4394,10 +4857,13 @@ class TestAttentionDenseGfx950PersistentRuntimeShape(unittest.TestCase):
                 self.assertFalse(spec.runtime_shape)
                 self.assertEqual(spec.runtime_param_fields, ())
                 self.assertEqual(spec.fastdiv_divisors, ())
-                self.assertEqual(attention_dense_runtime_args(spec), {})
+                # No shape kernargs: the only runtime args are the 12 packed strides.
+                self.assertEqual(
+                    attention_dense_runtime_args(spec), packed_launch_strides(spec)
+                )
                 self.assertEqual(
                     [a["name"] for a in attention_dense_signature(spec)],
-                    list(self._ABI_HEAD),
+                    list(self._ABI_HEAD) + list(DENSE_STRIDE_NAMES),
                 )
                 self.assertRegex(spec.kernel_name(), r"_hq\d+_kv\d+_.*sq\d+_sk\d+")
                 if other is not None:
@@ -4748,16 +5214,33 @@ class TestAttentionDenseGfx942RuntimeShapeCollision(unittest.TestCase):
         IR that did not split per shape; with no baked gfx942 body left, the check
         is that each declared ``runtime_kernarg_fields`` param is actually used.
         The define-line match proves the probe can see the param names at all.
+
+        The exceptions are per arm, and an exempt param must stay unread, so a body
+        that starts reading one forces this map to follow. The one-item grid takes
+        its batch index from the workgroup id and reads every tensor through its own
+        (batch, head) slab (the stride parameters), so it never reads ``batch``. It
+        reads ``seqlen_q`` only where something is sized by it: the query-block
+        count of the ``bt_hkv_minor`` block order (``auto`` picks it for the causal
+        default), the bottom-right diagonal offset, the LSE row index and the
+        KV-segment store. The ``qb_minor`` arms pin the order that reads no
+        query-block count, so the feature is the only reader there. The persistent
+        grid reads both for its work count.
         """
         from rocke.core.lower_llvm import lower_kernel_to_llvm
         from kernels.gfx942.attention_dense import build_attention_dense
 
+        qb_minor = dict(nonpersist_decode="qb_minor")
+        # arm -> (spec fields, the runtime kernargs its body does not read)
         arms = {
-            "default": {},
-            "sliding_window": dict(sliding_window=128),
-            **{v: kw for v, (kw, _) in self._PERSIST_VARIANTS.items()},
+            "default": ({}, ("batch",)),
+            "qb_minor": (qb_minor, ("batch", "seqlen_q")),
+            "sliding_window": (dict(sliding_window=128), ("batch", "seqlen_q")),
+            "bottom_right": (dict(qb_minor, causal_bottom_right=True), ("batch",)),
+            "lse": (dict(qb_minor, emit_lse=True), ("batch",)),
+            "kv_segments": (dict(qb_minor, kv_segments=2), ("batch",)),
+            **{v: (kw, ()) for v, (kw, _) in self._PERSIST_VARIANTS.items()},
         }
-        for arm, kw in arms.items():
+        for arm, (kw, unread) in arms.items():
             with self.subTest(arm=arm):
                 spec = self._spec(**self._BASE_KWARGS, **kw)
                 self.assertTrue(spec.runtime_shape)
@@ -4767,6 +5250,7 @@ class TestAttentionDenseGfx942RuntimeShapeCollision(unittest.TestCase):
                 lines = ir.splitlines()
                 (define,) = [ln for ln in lines if ln.startswith("define ")]
                 body = "\n".join(ln for ln in lines if not ln.startswith("define "))
+                self.assertLessEqual(set(unread), set(spec.runtime_kernarg_fields))
                 for field in spec.runtime_kernarg_fields:
                     self.assertRegex(
                         define,
@@ -4774,6 +5258,14 @@ class TestAttentionDenseGfx942RuntimeShapeCollision(unittest.TestCase):
                         f"{arm}: kernarg {field!r} is not declared under its name; "
                         "the use probe below cannot see it",
                     )
+                    if field in unread:
+                        self.assertNotRegex(
+                            body,
+                            rf"%{field}\b",
+                            f"{arm}: kernarg {field!r} is now read; take it out of "
+                            "this arm's exemptions",
+                        )
+                        continue
                     self.assertRegex(
                         body,
                         rf"%{field}\b",
@@ -5073,10 +5565,12 @@ class TestAttentionDenseGfx942RuntimeShapeCollision(unittest.TestCase):
         decode order, which appends that order's fast-division magic/shift pairs --
         a different tail per order, so a launcher packing one order's pairs for the
         other would feed the decode the wrong divisors. Each arm is also checked
-        with ``use_sinks``, which appends ``sink_ptr`` after all of those.
+        with ``use_sinks``, which appends ``sink_ptr`` after all of those; the 12
+        stride i32s close every arm.
         """
         from rocke.core.ir import PtrType
         from rocke.helpers.spec import ptr_type_str
+        from kernels.common._attention_dense_strides import DENSE_STRIDE_NAMES
         from kernels.gfx942.attention_dense import (
             attention_dense_signature,
             build_attention_dense,
@@ -5132,12 +5626,24 @@ class TestAttentionDenseGfx942RuntimeShapeCollision(unittest.TestCase):
 
         # The runtime path's whole point: exactly five extra i32 shape kernargs,
         # after scale; the persistent grid appends its decode's magic/shift pairs.
+        # The 12 stride i32s are the constant tail of every arm, after all of those.
+        strides = list(DENSE_STRIDE_NAMES)
         rt_names = [a["name"] for a in attention_dense_signature(rt)]
         self.assertEqual(
             rt_names,
-            ["q_ptr", "k_ptr", "v_ptr", "o_ptr", "scale", *self._RUNTIME_FIELDS],
-            "runtime-shape gfx942 ABI is not q/k/v/o + scale plus the five shape args",
+            [
+                "q_ptr",
+                "k_ptr",
+                "v_ptr",
+                "o_ptr",
+                "scale",
+                *self._RUNTIME_FIELDS,
+                *strides,
+            ],
+            "runtime-shape gfx942 ABI is not q/k/v/o + scale plus the five shape "
+            "args and the 12 strides",
         )
+        rt_head = rt_names[: -len(strides)]
         for variant, spec in persist.items():
             with self.subTest(arm=variant, tail="fastdiv"):
                 pairs = [
@@ -5148,19 +5654,21 @@ class TestAttentionDenseGfx942RuntimeShapeCollision(unittest.TestCase):
                 self.assertTrue(pairs, f"{variant}: no fast-division kernargs")
                 self.assertEqual(
                     [a["name"] for a in attention_dense_signature(spec)],
-                    rt_names + pairs,
+                    rt_head + pairs + strides,
                     f"{variant}: persistent ABI is not the default ABI plus its "
-                    "decode's magic/shift pairs",
+                    "decode's magic/shift pairs before the strides",
                 )
 
-        # Sinks append exactly one kernarg, last, after any fast-division pairs.
+        # Sinks append exactly one kernarg, after any fast-division pairs and before
+        # the 12 strides, which stay last.
         for plain, with_sinks in (
             (rt, rt_sinks),
             *((persist[v], s) for v, s in persist_sinks.items()),
         ):
+            plain_names = [a["name"] for a in attention_dense_signature(plain)]
             self.assertEqual(
                 [a["name"] for a in attention_dense_signature(with_sinks)],
-                [a["name"] for a in attention_dense_signature(plain)] + ["sink_ptr"],
+                plain_names[: -len(strides)] + ["sink_ptr"] + strides,
             )
 
 
@@ -5294,8 +5802,13 @@ class TestAttentionDenseGfx942RuntimeHeads(unittest.TestCase):
     _ABI_HEAD = ("q_ptr", "k_ptr", "v_ptr", "o_ptr", "scale")
 
     def test_signature_appends_the_five_runtime_params(self):
-        """Runtime ABI == q/k/v/o + scale + five trailing i32s, matching the built
-        kernel's params and the launcher's runtime-args dict, in one order."""
+        """Runtime ABI == q/k/v/o + scale + five trailing i32s + the 12 stride i32s,
+        matching the built kernel's params and the launcher's runtime-args dict, in
+        one order; the stride values are the packed ``[B, S, H, D]`` ones."""
+        from kernels.common._attention_dense_strides import (
+            DENSE_STRIDE_NAMES,
+            packed_launch_strides,
+        )
         from kernels.gfx942.attention_dense import (
             attention_dense_runtime_args,
             attention_dense_signature,
@@ -5308,23 +5821,25 @@ class TestAttentionDenseGfx942RuntimeHeads(unittest.TestCase):
         self.assertEqual(rt.fastdiv_divisors, ())
         self.assertEqual(rt.runtime_kernarg_fields, self._RUNTIME_FIELDS)
 
+        # The strides are not shape kernargs of the spec: they follow them.
+        abi = list(self._RUNTIME_FIELDS) + list(DENSE_STRIDE_NAMES)
         rt_sig = attention_dense_signature(rt)
         head = len(self._ABI_HEAD)
-        self.assertEqual(
-            [a["name"] for a in rt_sig],
-            list(self._ABI_HEAD) + list(self._RUNTIME_FIELDS),
-        )
-        self.assertEqual(
-            [a["type"] for a in rt_sig[head:]],
-            ["i32"] * len(self._RUNTIME_FIELDS),
-        )
+        self.assertEqual([a["name"] for a in rt_sig], list(self._ABI_HEAD) + abi)
+        self.assertEqual([a["type"] for a in rt_sig[head:]], ["i32"] * len(abi))
         trailing = build_attention_dense(rt, arch="gfx942").params[head:]
-        self.assertEqual([p.name for p in trailing], list(self._RUNTIME_FIELDS))
+        self.assertEqual([p.name for p in trailing], abi)
         self.assertEqual([p.type.name for p in trailing], ["i32"] * len(trailing))
 
         args = attention_dense_runtime_args(rt)
-        self.assertEqual(list(args), list(self._RUNTIME_FIELDS))
-        self.assertEqual(args, {f: getattr(rt, f) for f in self._RUNTIME_FIELDS})
+        self.assertEqual(list(args), abi)
+        self.assertEqual(
+            {f: args[f] for f in self._RUNTIME_FIELDS},
+            {f: getattr(rt, f) for f in self._RUNTIME_FIELDS},
+        )
+        self.assertEqual(
+            {f: args[f] for f in DENSE_STRIDE_NAMES}, packed_launch_strides(rt)
+        )
 
     # Non-pow2 everywhere: B=3, gqa=40/8=5, nqb=1280/256=5 (block_m 256 at D128),
     # so every divisor needs a real magic, and 5 / 40 give a magic >= 2**31 --
@@ -5337,9 +5852,11 @@ class TestAttentionDenseGfx942RuntimeHeads(unittest.TestCase):
 
     def test_persistent_kernargs_append_fastdiv_pairs_per_decode(self):
         """Persistent ABI == the five shape i32s + a magic/shift i32 pair per
-        divisor of the resolved decode, in the built kernel's param order; the
-        launcher's values are ``calculate_magic_numbers`` of the divisors, packed
-        as two's-complement i32, and divide every work-item index exactly."""
+        divisor of the resolved decode + the 12 stride i32s, in the built kernel's
+        param order; the launcher's values are ``calculate_magic_numbers`` of the
+        divisors, packed as two's-complement i32, and divide every work-item index
+        exactly."""
+        from kernels.common._attention_dense_strides import DENSE_STRIDE_NAMES
         from rocke.helpers.magic_division import calculate_magic_numbers
         from kernels.gfx942.attention_dense import (
             attention_dense_runtime_args,
@@ -5360,19 +5877,19 @@ class TestAttentionDenseGfx942RuntimeHeads(unittest.TestCase):
                 pairs = [f"{d}_{p}" for d in divisors for p in ("magic", "shift")]
                 fields = list(self._RUNTIME_FIELDS) + pairs
                 self.assertEqual(list(spec.runtime_kernarg_fields), fields)
+                # The strides are not shape kernargs of the spec: they follow them.
+                abi = fields + list(DENSE_STRIDE_NAMES)
 
                 head = len(self._ABI_HEAD)
                 sig = attention_dense_signature(spec)
-                self.assertEqual(
-                    [a["name"] for a in sig], list(self._ABI_HEAD) + fields
-                )
-                self.assertEqual([a["type"] for a in sig[head:]], ["i32"] * len(fields))
+                self.assertEqual([a["name"] for a in sig], list(self._ABI_HEAD) + abi)
+                self.assertEqual([a["type"] for a in sig[head:]], ["i32"] * len(abi))
                 params = build_attention_dense(spec, arch="gfx942").params[head:]
-                self.assertEqual([p.name for p in params], fields)
-                self.assertEqual([p.type.name for p in params], ["i32"] * len(fields))
+                self.assertEqual([p.name for p in params], abi)
+                self.assertEqual([p.type.name for p in params], ["i32"] * len(abi))
 
                 args = attention_dense_runtime_args(spec)
-                self.assertEqual(list(args), fields)
+                self.assertEqual(list(args), abi)
                 self.assertEqual(
                     {f: args[f] for f in self._RUNTIME_FIELDS},
                     {f: getattr(spec, f) for f in self._RUNTIME_FIELDS},

@@ -9,7 +9,7 @@ the epilogue writes GEMM element [c][(r', s', k)] to dW[k][KH-1-r'][KW-1-s'][c].
 These tests pin the identity in numpy, the spec's swapped geometry, the kernel
 name, the launch grid and which operand each load reads in the built IR. The
 refusals are in ``test_direct_wgrad_refusals.py``, the C++ engine's emission in
-parity configs 410..415 of ``tests/parity/conv_direct_grouped_emit.py`` and the
+parity configs 427..432 of ``tests/parity/conv_direct_grouped_emit.py`` and the
 GPU numerics in ``test_direct_conv_correctness.py::test_wgrad_small_k``.
 """
 
@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from rocke.numeric.compare import Tolerance, assert_within_tolerance
 
 from kernels.common.conv_direct_grouped import (
     DirectConvProblem,
@@ -77,7 +78,9 @@ def test_swapped_gemm_with_flipped_taps_is_dw(KH, PAD):
     for r_ in range(KH):
         for s_ in range(KH):
             dw[:, KH - 1 - r_, KH - 1 - s_, :] = g[:, r_, s_, :].T
-    np.testing.assert_allclose(dw, _direct_dw(x, dy, KH, KH, PAD), rtol=1e-12)
+    assert_within_tolerance(
+        dw, _direct_dw(x, dy, KH, KH, PAD), Tolerance(0.0, rtol=1e-12)
+    )
 
 
 def test_small_k_spec_swaps_the_gemm_channels_and_padding():

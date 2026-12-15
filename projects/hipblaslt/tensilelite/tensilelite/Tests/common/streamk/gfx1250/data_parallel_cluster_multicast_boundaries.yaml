@@ -83,6 +83,32 @@ BenchmarkProblems:
         - PrefetchGlobalRead: [2]
         - PrefetchAcrossPersistent: [1]
       BenchmarkFinalParameters: *dp_one_wave_problems
+    # ClusterAIDMapping -2: every tile's cluster block is remapped onto the AIDs, for any
+    # cluster grid and any number of worker clusters; padded peers stay phantom tiles.
+    # Loaded by unit/test_data_parallel_cluster_aid_mapping_codegen.py.
+    - BenchmarkCommonParameters: *dp_defaults
+      ForkParameters:
+        - ClusterDim: [[4, 4], [2, 2]]
+        - ClusterAIDMapping: [-2]
+        - PrefetchGlobalRead: [2]
+        - PrefetchAcrossPersistent: [0, 1]
+        - WorkGroupMapping: [1, 4, -4]
+      BenchmarkFinalParameters:
+        - ProblemSizes:
+          # MT32x32: a [4, 4] cluster covers 128 x 128, a [2, 2] cluster 64 x 64.
+          # The default grid is 256 x CUOccupancy when that divides the tile count, so
+          # each worker cluster remaps 4 to 6 blocks in turn: 9216 tiles at occupancy 9
+          # (PAP1), 10240 tiles at occupancy 10 (PAP0). At occupancy 9 the 10240 tiles
+          # leave 142 [4, 4] / 569 [2, 2] worker clusters, not a multiple of 8.
+          - Exact: [4096, 2304, 1, 256]
+          - Exact: [2048, 2560, 2, 256]
+          # Padded cluster grids, along M (9216 tiles) and along N (10240 tiles).
+          - Exact: [280, 32768, 1, 256]
+          - Exact: [65536, 150, 1, 256]
+          # Cluster count not a multiple of 8 ([2, 2]: 9 x 7); padded [4, 4] clusters.
+          - Exact: [576, 448, 1, 256]
+          # Padded clusters for both, one tile per worker.
+          - Exact: [1000, 500, 1, 256]
   # DP remap needs the two-byte final D shift and has no GSULog2BpeD register.
   - - {<<: *dp_problem, DestDataType: b}
     - BenchmarkCommonParameters: *dp_defaults

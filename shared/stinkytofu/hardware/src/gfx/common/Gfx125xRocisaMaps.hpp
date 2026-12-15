@@ -197,6 +197,7 @@ inline void setRocisaToArchMap(GpuArch& registry) {
         {"GlobalPrefetchB8", "global_prefetch_b8"},
         {"GlobalLoadB32", "global_load_b32"},
         {"GlobalLoadB64", "global_load_b64"},
+        {"GlobalLoadB128", "global_load_b128"},
         {"GlobalStoreB32", "global_store_b32"},
         {"GlobalStoreB64", "global_store_b64"},
         {"GlobalStoreB128", "global_store_b128"},

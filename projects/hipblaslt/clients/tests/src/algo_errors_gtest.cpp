@@ -694,7 +694,7 @@ namespace
 
     // rocRoller's Stream-K kernels split K across workgroups, so an algo naming one is
     // refused once uniform summation order is on, even when it was chosen with it off.
-    TEST_F(AlgoErrors, smoke_RocRollerStreamKAlgoIsRefusedUnderUniformSummationOrder)
+    TEST_F(AlgoErrors, pre_checkin_RocRollerStreamKAlgoIsRefusedUnderUniformSummationOrder)
     {
         int             device = 0;
         hipDeviceProp_t props{};
@@ -794,7 +794,7 @@ namespace
 
     // Under uniform summation order, a tile rocRoller would run as Stream-K is kept with
     // Stream-K off, so the problem still gets kernels.
-    TEST_F(AlgoErrors, smoke_RocRollerKeepsStreamKTilesWithoutStreamKUnderUniformSummationOrder)
+    TEST_F(AlgoErrors, pre_checkin_RocRollerKeepsStreamKTilesWithoutStreamKUnderUniformSummationOrder)
     {
         int             device = 0;
         hipDeviceProp_t props{};
