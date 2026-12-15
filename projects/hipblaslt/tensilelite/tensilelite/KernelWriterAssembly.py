@@ -115,6 +115,7 @@ from .OccupancyMeasure import compute_occupancy_from_asm_source, _arch_caps_for_
 from .Common.DebugInstrMask import applyDebugDisableInstrMask
 from .ir import ECvtF16toF32, ECvtF32toF16, ECvtPkFP8toF32
 from .Common import print2, printExit, printWarning, INDEX_CHARS, DebugConfig, DataDirection, isSubtileMultiDU, plsinBlockSchedTile, isMxf4SubtilePath, isSubtileSwizzledTensor, plsinStoreScope
+from .Common.Utilities import mxfp8Gfx950SubtileStore
 from .Components.NonTemporal import decodeNonTemporal, forceCoherentNonTemporal, tdmCacheModifiers
 from .Common.DataType import DataType
 from .Common.ScaleAlphaVec import scaleAlphaSupportsDeviceScalar
@@ -22952,7 +22953,9 @@ class KernelWriterAssembly(KernelWriter):
       # what keeps every (sba=0, sba=1) pair of a column in one batch -- rounding it down to
       # even moves the batch boundary one tile per column, through a pair every other column.
       # The column's last tile has no partner in either case and takes the single-tile store.
-      _wholeColumns = (kernel.get("UseSubtileImpl") and kernel.get("EnableMatrixInstruction")
+      # mxfp8 on gfx950 only: bf16 and mixed-type subtile kernels ship with odd tile counts
+      # too, and their store was not verified with an odd batch.
+      _wholeColumns = (mxfp8Gfx950SubtileStore(kernel) and kernel.get("EnableMatrixInstruction")
                        and kernel["MIWaveTile"][0] > 1 and kernel["MIWaveTile"][0] % 2 == 1
                        and numElementsPerBatch % kernel["MIWaveTile"][0] == 0)
       if numElementsPerBatch > 1 and not _wholeColumns:

@@ -48,3 +48,24 @@ def test_one_column_batch_keeps_every_pair(gp_gfx950, gfx950_iim, assembler, mi)
     paired = len(re.findall(r"^\s*buffer_store_dwordx4 .*paired dwordx4 store", body, re.M))
     assert singles == [tiles_m - 1] * tiles_n, f"a pair was cut by a batch boundary: single-tile stores at tiles {singles}"
     assert paired == (tiles_m // 2) * tiles_n
+
+
+def test_whole_column_batches_are_limited_to_mxfp8_on_gfx950():
+    """bf16 and mixed-type subtile kernels ship with odd tile counts; their batches do not change."""
+    from types import SimpleNamespace
+    from tensilelite.Common.Utilities import mxfp8Gfx950SubtileStore
+
+    def dt(fp8):
+        return SimpleNamespace(isFloat8=lambda: fp8)
+
+    def kernel(isa=(9, 5, 0), a=True, b=True, mx=32, subtile=True):
+        return {"ISA": isa, "UseSubtileImpl": subtile,
+                "ProblemType": {"DataTypeA": dt(a), "DataTypeB": dt(b), "MXBlockA": mx, "MXBlockB": mx}}
+
+    assert mxfp8Gfx950SubtileStore(kernel()) is True
+    assert mxfp8Gfx950SubtileStore(kernel(a=False, b=False)) is False      # bf16 x bf16
+    assert mxfp8Gfx950SubtileStore(kernel(a=False)) is False               # fp4 x fp8
+    assert mxfp8Gfx950SubtileStore(kernel(mx=0)) is False                  # fp8 without MX scales
+    assert mxfp8Gfx950SubtileStore(kernel(isa=(12, 5, 0))) is False        # gfx1250
+    assert mxfp8Gfx950SubtileStore(kernel(subtile=False)) is False
+    assert mxfp8Gfx950SubtileStore({}) is False

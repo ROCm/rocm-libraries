@@ -116,6 +116,27 @@ def plsinDataTypes(kernel) -> bool:
         and pt["DestDataType"].isBFloat16()
 
 
+def mxfp8Gfx950SubtileStore(kernel) -> bool:
+    """Scope of the mxfp8 store work: gfx950, subtile path, both operands MX-scaled fp8.
+
+    The whole-column store batches, the store cacheline align on an fp8 kernel and the
+    permlane16 plain store were built and verified on exactly these kernels. A kernel
+    with one fp8 operand (fp4 x fp8), a bf16 or fp8 non-MX subtile kernel and every other
+    target keep the code they had: several of those ship, with odd tile counts as well,
+    and none of them was measured or verified with these changes.
+
+    Tolerant of partial state, like its neighbours: an unknown ISA or type is out of scope.
+    """
+    try:
+        pt = kernel["ProblemType"]
+        return (tuple(kernel.get("ISA", ())[:2]) == (9, 5)
+                and bool(kernel.get("UseSubtileImpl"))
+                and bool(pt["DataTypeA"].isFloat8() and pt["DataTypeB"].isFloat8())
+                and bool(pt.get("MXBlockA")) and bool(pt.get("MXBlockB")))
+    except (KeyError, TypeError, AttributeError):
+        return False
+
+
 def storeCachelineAlignEnabled(kernel) -> bool:
     """The StoreCachelineAlign solution parameter, on a kernel it can act on: two paired
     16-bit stores that are the two halves of the same 128B lines are blended so each
@@ -127,15 +148,18 @@ def storeCachelineAlignEnabled(kernel) -> bool:
     and same name as without the parameter, instead of carrying its bookkeeping (the
     address temp, a per-store address add) for no aligned store.
 
-    Not held by operand type: an MX-scaled fp8 kernel takes it like an fp4 one. What
-    decides whether it pays is the store, not the operand. A non-temporal paired store
-    (NonTemporalD 4) sends each half line to memory on its own, 2.5 to 3.2 write requests
-    per line where a full-line store needs 2; a cached store is merged by the L2 and has
-    nothing for the align to remove, so there it is a small cost. The parameter is part
-    of the kernel name on the MXF4 path only (Naming.py), so two fp8 solutions that
-    differ in nothing but StoreCachelineAlign would share a name.
+    An fp8 operand takes it only inside mxfp8Gfx950SubtileStore -- gfx950, both operands
+    MX-scaled fp8 -- where it was built and verified; any other kernel with an fp8 operand
+    is held off, as before. What decides whether it pays is the store, not the operand. A
+    non-temporal paired store (NonTemporalD 4) sends each half line to memory on its own,
+    2.5 to 3.2 write requests per line where a full-line store needs 2; a cached store is
+    merged by the L2 and has nothing for the align to remove, so there it is a small cost.
+    The parameter is part of the kernel name on the MXF4 path only (Naming.py), so two fp8
+    solutions that differ in nothing but StoreCachelineAlign would share a name.
     """
     if not kernel.get("StoreCachelineAlign", False):
+        return False
+    if plsinFp8Operand(kernel) and not mxfp8Gfx950SubtileStore(kernel):
         return False
     miWaveTile = kernel.get("MIWaveTile")
     return miWaveTile is None or miWaveTile[0] >= 4
@@ -314,19 +338,20 @@ def plsinStoreScope(kernel) -> bool:
     half a line to memory on its own (about 2.9 write requests per line), and the
     plain store cacheline align that removes it needs the permlane16 layout.
 
-    Only on gfx950, where the permlane16 store exists. On every other target fp8
-    joins only where PLSIN is built, as before: the scope also decides an SGPR
-    borrow and the hoisted lane math of the ds_bpermute store, and widening it
-    there would move kernels that gain nothing from it.
+    Only inside mxfp8Gfx950SubtileStore: gfx950, where the permlane16 store exists,
+    with both operands MX-scaled fp8. Every other fp8 kernel -- another target, or
+    one fp4 and one fp8 operand -- joins only where PLSIN is built, as before: the
+    scope also decides an SGPR borrow and the hoisted lane math of the ds_bpermute
+    store, and widening it there would move kernels nothing here was verified on.
 
-    Reads PostLoopStoreInNll off gfx950, so there it is only answerable after
-    assignPostLoopStoreInNll has run. Emit-time only.
+    Reads PostLoopStoreInNll outside that scope, so there it is only answerable
+    after assignPostLoopStoreInNll has run. Emit-time only.
     """
     if isMxf4SubtilePath(kernel):
         return True
     if not isPlsinSubtilePath(kernel):
         return False
-    return tuple(kernel.get("ISA", ())[:2]) == (9, 5) or bool(kernel.get("PostLoopStoreInNll"))
+    return mxfp8Gfx950SubtileStore(kernel) or bool(kernel.get("PostLoopStoreInNll"))
 
 
 def plsinBlockSchedTile(kernel) -> bool:

@@ -23,6 +23,7 @@ from tensilelite.Common.Utilities import (
     isPlsinSubtilePath,
     plsinBlockSchedTile,
     plsinDataTypes,
+    mxfp8Gfx950SubtileStore,
     plsinFp8Operand,
     plsinStoreDataTypes,
     plsinStoreScope,
@@ -282,6 +283,12 @@ class TestStoreScope:
         assert plsinStoreScope(dict(kern(plsin=True), ISA=isa)) is True
         assert plsinStoreScope(dict(kern(plsin=False), ISA=isa)) is False
 
+    @pytest.mark.parametrize("dtA,dtB", [(FP4, FP8), (FP8, FP4)])
+    def test_gfx950_with_one_fp8_operand_keeps_the_fused_store_condition(self, dtA, dtB):
+        isa = dict(ISA=(9, 5, 0))
+        assert plsinStoreScope(dict(kern(plsin=True, dtA=dtA, dtB=dtB), **isa)) is True
+        assert plsinStoreScope(dict(kern(plsin=False, dtA=dtA, dtB=dtB), **isa)) is False
+
     def test_gfx950_scope_still_needs_the_tn_subtile_path_and_the_types(self):
         isa = dict(ISA=(9, 5, 0))
         assert plsinStoreScope(dict(kern(plsin=False, subtile=False), **isa)) is False
@@ -317,24 +324,50 @@ class TestStoreScope:
 
 
 class TestStoreCachelineAlignOnFp8:
-    """The store cacheline align is not held off by operand type.
+    """The store cacheline align reaches fp8 only on gfx950 with both operands MX fp8.
 
-    It was held off fp8 while the only fp8 store it could reach was the cached
-    DepthU 128 fused store, where the L2 merges the two half-line writes and the
-    align has nothing to remove. With a non-temporal store it removes the same
-    write amplification as on fp4, so the predicate no longer reads the operand.
+    That is where it was built and verified (mxfp8Gfx950SubtileStore). A kernel with
+    one fp8 operand, an unscaled fp8 kernel and every other target are held off as
+    they were, so their code does not move.
     """
 
-    @staticmethod
-    def _k(**kw):
+    GFX950 = (9, 5, 0)
+
+    @classmethod
+    def _k(cls, isa=GFX950, **kw):
         kernel = kern(**kw)
         kernel["StoreCachelineAlign"] = True
         kernel["MIWaveTile"] = [8, 8]
+        if isa is not None:
+            kernel["ISA"] = isa
         return kernel
 
-    @pytest.mark.parametrize("dtA,dtB", [(FP8, FP8), (FP4, FP8), (FP8, FP4), (FP4, FP4)])
-    def test_every_mx_operand_type_takes_it(self, dtA, dtB):
-        assert storeCachelineAlignEnabled(self._k(dtA=dtA, dtB=dtB)) is True
+    def test_mxfp8_on_gfx950_takes_it(self):
+        assert mxfp8Gfx950SubtileStore(self._k()) is True
+        assert storeCachelineAlignEnabled(self._k()) is True
+
+    @pytest.mark.parametrize("dtA,dtB", [(FP4, FP8), (FP8, FP4)])
+    def test_one_fp8_operand_is_held_off(self, dtA, dtB):
+        """fp4 x fp8 kernels ship; nothing here was verified on them."""
+        k = self._k(dtA=dtA, dtB=dtB)
+        assert mxfp8Gfx950SubtileStore(k) is False
+        assert storeCachelineAlignEnabled(k) is False
+
+    @pytest.mark.parametrize("isa", [(12, 5, 0), (9, 4, 2), (9, 0, 10), None])
+    def test_fp8_off_gfx950_is_held_off(self, isa):
+        k = self._k(isa=isa)
+        assert mxfp8Gfx950SubtileStore(k) is False
+        assert storeCachelineAlignEnabled(k) is False
+
+    def test_fp8_without_mx_scales_or_the_subtile_path_is_held_off(self):
+        for k in (self._k(mxA=0, mxB=0), self._k(mxA=0), self._k(subtile=False)):
+            assert mxfp8Gfx950SubtileStore(k) is False
+            assert storeCachelineAlignEnabled(k) is False
+
+    @pytest.mark.parametrize("isa", [GFX950, (12, 5, 0), None])
+    def test_fp4_keeps_it_on_every_target_it_had_it(self, isa):
+        """The predicate does not read the target for fp4; the emitters do."""
+        assert storeCachelineAlignEnabled(self._k(isa=isa, dtA=FP4, dtB=FP4)) is True
 
     def test_types_outside_the_store_scope_keep_it(self):
         """A bf16 subtile kernel never reaches the align -- it is behind
@@ -343,6 +376,7 @@ class TestStoreCachelineAlignOnFp8:
         about kernels this change does not move.
         """
         assert storeCachelineAlignEnabled(self._k(dtA=BF16, dtB=BF16)) is True
+        assert mxfp8Gfx950SubtileStore(self._k(dtA=BF16, dtB=BF16)) is False
 
     def test_it_does_not_read_plsin_or_the_macrotile(self):
         for plsin in (True, False):
