@@ -1,0 +1,299 @@
+{
+  "outcome": "retain lds-ring",
+  "required_by": "splitk-reducer-store",
+  "no_ring_attempted": 38,
+  "no_ring_built": 10,
+  "no_ring_final_status": "cannot generate; no valid final timing",
+  "accepted_kernel_bytes_changed": false,
+  "generator_changes": false,
+  "modes": {
+    "1": {
+      "ring_alone": {
+        "median_us": 0.18110070909772613,
+        "spread_us": 0.02522741045270749,
+        "per_order_us": [
+          0.18117172377450252,
+          0.15594431332179504,
+          0.18110070909772613
+        ],
+        "pct": 2.327466837042502
+      },
+      "ring_vs_no_ring_parent": {
+        "median_us": 0.203328302928381,
+        "spread_us": 0.027344056538172623,
+        "per_order_us": [
+          0.203328302928381,
+          0.1799578326089044,
+          0.20730188914707703
+        ],
+        "pct": 2.6212550758524786
+      },
+      "dependent_reducer_gain": {
+        "median_us": -0.16290017536708223,
+        "spread_us": 0.030634403228760654,
+        "per_order_us": [
+          -0.17762916428702358,
+          -0.14699476105826292,
+          -0.16290017536708223
+        ],
+        "pct": -2.0459389933081065
+      },
+      "fixed_unroll_gain": {
+        "median_us": -1.012704713003977,
+        "spread_us": 0.03371238708496005,
+        "per_order_us": [
+          -1.012704713003977,
+          -1.0339026791708807,
+          -1.0001902920859207
+        ],
+        "pct": -13.28380318949615
+      },
+      "final_us": 4.441348569733757,
+      "final_minus_flydsl": {
+        "median_us": -0.9196703774588446,
+        "spread_us": 0.0296720436641138,
+        "per_order_us": [
+          -0.9434185709272107,
+          -0.9137465272630969,
+          -0.9196703774588446
+        ],
+        "pct": -17.12578748467652
+      }
+    },
+    "0": {
+      "ring_alone": {
+        "median_us": 0.20742995398385222,
+        "spread_us": 0.02345255443028016,
+        "per_order_us": [
+          0.21635310990469758,
+          0.19290055547441742,
+          0.20742995398385222
+        ],
+        "pct": 2.72414667425083
+      },
+      "ring_vs_no_ring_parent": {
+        "median_us": 0.2164435386657706,
+        "spread_us": 0.034642730440411995,
+        "per_order_us": [
+          0.2164435386657706,
+          0.22540058408464692,
+          0.19075785364423492
+        ],
+        "pct": 2.8398253734476313
+      },
+      "dependent_reducer_gain": {
+        "median_us": -0.2551616941179544,
+        "spread_us": 0.02205678394862609,
+        "per_order_us": [
+          -0.2551616941179544,
+          -0.2579150881086081,
+          -0.235858304159982
+        ],
+        "pct": -3.2553759897389893
+      },
+      "fixed_unroll_gain": {
+        "median_us": -1.0030753271920325,
+        "spread_us": 0.004892860140120803,
+        "per_order_us": [
+          -1.0030753271920325,
+          -1.0027614661625446,
+          -1.0076543263026654
+        ],
+        "pct": -13.519424606715178
+      },
+      "final_us": 4.43376362323761,
+      "final_minus_flydsl": {
+        "median_us": -0.916174990790231,
+        "spread_us": 0.04983578409467526,
+        "per_order_us": [
+          -0.9614482096263348,
+          -0.916174990790231,
+          -0.9116124255316596
+        ],
+        "pct": -17.124962675047684
+      }
+    }
+  },
+  "no_ring_controls": [
+    {
+      "label": "noring-base_p1",
+      "current_label": "base_p1",
+      "median_us": 10.650893109185354,
+      "current_us": 10.702479226248604,
+      "delta": {
+        "median_us": -0.09411471230643009,
+        "spread_us": 0.09137153625488104,
+        "per_order_us": [
+          -0.09411471230643009,
+          -0.14295765331813115,
+          -0.051586117063250114
+        ],
+        "pct": -0.8847526305486852
+      },
+      "sha256": "7fa30c05b443b1e6b7bbb0182417a61cd275df835080fa33e82e1ea9cacf83ad",
+      "current_sha256": "7fa30c05b443b1e6b7bbb0182417a61cd275df835080fa33e82e1ea9cacf83ad"
+    },
+    {
+      "label": "noring-last-arrival-splitk_p1",
+      "current_label": "last-arrival-splitk_p1",
+      "median_us": 8.642981563295638,
+      "current_us": 8.639463015965053,
+      "delta": {
+        "median_us": 0.003720521926879883,
+        "spread_us": 0.038657188415530896,
+        "per_order_us": [
+          0.019614696502687323,
+          -0.019042491912843573,
+          0.003720521926879883
+        ],
+        "pct": 0.04306427286053137
+      },
+      "sha256": "1695ad7abe284583c92ae376508f39df4a54dcb5cfb1778ed0e39ad07acf1e9e",
+      "current_sha256": "1695ad7abe284583c92ae376508f39df4a54dcb5cfb1778ed0e39ad07acf1e9e"
+    },
+    {
+      "label": "noring-parallel-reload_p1",
+      "current_label": "parallel-reload_p1",
+      "median_us": 7.879271847861153,
+      "current_us": 7.88666146142142,
+      "delta": {
+        "median_us": -0.00852090971810604,
+        "spread_us": 0.017853804997035816,
+        "per_order_us": [
+          0.009011370795113827,
+          -0.00852090971810604,
+          -0.00884243420192199
+        ],
+        "pct": -0.10802654151782105
+      },
+      "sha256": "a5ebc33ef5dd46cce6ebc50f2c696381f9da1e5b11e43541346bb5b81e4d21a1",
+      "current_sha256": "a5ebc33ef5dd46cce6ebc50f2c696381f9da1e5b11e43541346bb5b81e4d21a1"
+    },
+    {
+      "label": "noring-prologue-trim_p1",
+      "current_label": "prologue-trim_p1",
+      "median_us": 7.756906407220023,
+      "current_us": 7.781022105898176,
+      "delta": {
+        "median_us": -0.024013519287109375,
+        "spread_us": 0.004044600895472428,
+        "per_order_us": [
+          -0.022156579153878475,
+          -0.024013519287109375,
+          -0.026201180049350903
+        ],
+        "pct": -0.3081871141295513
+      },
+      "sha256": "2862c475ad77bb837d1f710d26f58f486d91d40d1aa28a72c91e0765705fda54",
+      "current_sha256": "2862c475ad77bb837d1f710d26f58f486d91d40d1aa28a72c91e0765705fda54"
+    },
+    {
+      "label": "noring-base_p0",
+      "current_label": "base_p0",
+      "median_us": 10.195178304399764,
+      "current_us": 10.319059576307025,
+      "delta": {
+        "median_us": -0.12388127190726017,
+        "spread_us": 0.006816727774484832,
+        "per_order_us": [
+          -0.12388127190726017,
+          -0.1282720906393866,
+          -0.12145536286490177
+        ],
+        "pct": -1.200509319586608
+      },
+      "sha256": "43ef00e27b0cc66cbe20eb48201be3486a794ec265b16568abee62bb71dc7951",
+      "current_sha256": "43ef00e27b0cc66cbe20eb48201be3486a794ec265b16568abee62bb71dc7951"
+    },
+    {
+      "label": "noring-last-arrival-splitk_p0",
+      "current_label": "last-arrival-splitk_p0",
+      "median_us": 8.424266406467982,
+      "current_us": 8.419951881681168,
+      "delta": {
+        "median_us": 0.004314524786813934,
+        "spread_us": 0.037043605531966506,
+        "per_order_us": [
+          0.004314524786813934,
+          -0.022428546633040725,
+          0.014615058898925781
+        ],
+        "pct": 0.05124167985093609
+      },
+      "sha256": "7833dc45704ecdbf4a315799755eca8019d90087fc8bf7e1c3d08d462f4a38b7",
+      "current_sha256": "7833dc45704ecdbf4a315799755eca8019d90087fc8bf7e1c3d08d462f4a38b7"
+    },
+    {
+      "label": "noring-parallel-reload_p0",
+      "current_label": "parallel-reload_p0",
+      "median_us": 7.699205534798758,
+      "current_us": 7.706619841711862,
+      "delta": {
+        "median_us": -0.00741430691310363,
+        "spread_us": 0.043834618159702465,
+        "per_order_us": [
+          -0.00741430691310363,
+          -0.02736193793160524,
+          0.016472680228097225
+        ],
+        "pct": -0.09620698912607449
+      },
+      "sha256": "10668d9271e63219cf4384c82852ba82bb6cb277c921c7d726501c91ec5cbce5",
+      "current_sha256": "10668d9271e63219cf4384c82852ba82bb6cb277c921c7d726501c91ec5cbce5"
+    },
+    {
+      "label": "noring-prologue-trim_p0",
+      "current_label": "prologue-trim_p0",
+      "median_us": 7.621720007487706,
+      "current_us": 7.621810436248779,
+      "delta": {
+        "median_us": -9.042876107301367e-05,
+        "spread_us": 0.049172128949846794,
+        "per_order_us": [
+          -9.042876107301367e-05,
+          -0.03250002861022949,
+          0.016672100339617302
+        ],
+        "pct": -0.0011864472598654648
+      },
+      "sha256": "248e1031c336b7a9be42c4af01f16ac4681cefa8cf740331c93d9e5c4e30bdbc",
+      "current_sha256": "248e1031c336b7a9be42c4af01f16ac4681cefa8cf740331c93d9e5c4e30bdbc"
+    },
+    {
+      "label": "noring-old_tuned_v17_p1",
+      "current_label": "old_tuned_v17_p1",
+      "median_us": 7.406376429966517,
+      "current_us": 7.408448628016881,
+      "delta": {
+        "median_us": 0.0025282587323873784,
+        "spread_us": 0.00518679618835538,
+        "per_order_us": [
+          0.003114598137991642,
+          -0.0020721980503637383,
+          0.0025282587323873784
+        ],
+        "pct": 0.03414828964935861
+      },
+      "sha256": "7f121ce8ab878410bb36234c6b00ab36ec5ef445ca3c34d3a4478ad6c70b4ece",
+      "current_sha256": "7f121ce8ab878410bb36234c6b00ab36ec5ef445ca3c34d3a4478ad6c70b4ece"
+    },
+    {
+      "label": "noring-old_tuned_v17_p0",
+      "current_label": "old_tuned_v17_p0",
+      "median_us": 7.684576170785086,
+      "current_us": 7.686149222510203,
+      "delta": {
+        "median_us": -2.861022949307568e-05,
+        "spread_us": 0.00969461032322716,
+        "per_order_us": [
+          -2.861022949307568e-05,
+          -0.0019121170043963076,
+          0.007782493318830852
+        ],
+        "pct": -0.0003721756850119787
+      },
+      "sha256": "a71935ddadebc2d22470778f03c39c936d9d143c10150e483102497a157e680e",
+      "current_sha256": "a71935ddadebc2d22470778f03c39c936d9d143c10150e483102497a157e680e"
+    }
+  ]
+}

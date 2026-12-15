@@ -1,0 +1,11 @@
+[
+  {
+    "file": "m1152-n32-k5120-std-r3-discard1.json",
+    "order": 3,
+    "attempt": 1,
+    "max_kernel_drift_pct": 3.602835240798141,
+    "foreign_vram_max": 0,
+    "foreign_gfx_growth": 0,
+    "excluded_from_all_results": true
+  }
+]
