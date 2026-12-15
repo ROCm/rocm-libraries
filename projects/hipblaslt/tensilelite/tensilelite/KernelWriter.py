@@ -211,6 +211,7 @@ class ABMatrixInfo(MatrixInfo):
   gRDtlSwizzlePerpBlockSize: int    = -1
   gRDtlSwizzleParaBlockSize: int    = -1
   startVgprGL2PrefetchAddr: int = -1
+  startVgprGL2PrefetchRow: int = -1
 
 # States
 @dataclass(frozen=True)
@@ -4855,8 +4856,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           self.codes.gl2PrefetchIncrement.add(SCmpLeU32(loopCounter, sgpr(tmp.idx), \
             comment="TailFolding: counterL <= PGR+GL2 (+1 if K tail)"))
       else:
-        self.codes.gl2PrefetchIncrement.add(SCmpLeU32(loopCounter, kernel["PrefetchGlobalRead"] + kernel["PrefetchGL2"], \
-          comment="counterL<=PGR+GL2"))
+        self.codes.gl2PrefetchIncrement.add(SCmpLeU32(loopCounter, kernel["PrefetchGlobalRead"] + kernel["PrefetchGL2"] \
+          + self.a2aGL2EarlyStop(kernel, tensorParametersB), comment="counterL<=PGR+GL2"))
       self.codes.gl2PrefetchIncrement.add(self.gl2PrefetchClearIncrement(kernel, tensorParametersA, tensorParametersB))
       self.codes.gl2PrefetchIncrement.add(self.gl2PrefetchIncrementAddr(kernel, tensorParametersA, tensorParametersB))
       self.codes.gl2Prefetch = Module()
@@ -6536,7 +6537,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           module.add(SAddCU32(dst=sgpr(tmp.idx), src0=pgr, src1=0, comment="TailFolding: pre-loop GL2 threshold = PGR (+1 if K tail)"))
           module.add(SCmpLeU32(src0=loopCounter, src1=sgpr(tmp.idx), comment="TailFolding: counterL <= PGR (+1 if K tail)"))
         else:
-          module.add(SCmpLeU32(src0=loopCounter, src1=hex(pgr), comment="counterL<=PGR"))
+          gl2Stop = self.a2aGL2EarlyStop(kernel, tensorParametersB)
+          module.add(SCmpLeU32(src0=loopCounter, src1=hex(pgr + gl2Stop), comment="counterL<=PGR"))
         module.add(SCBranchSCC1(labelName=skipGL2Label.getLabelName(), comment=""))
         module.add(self.gl2PrefetchSkipPGR(kernel, tensorParametersA, tensorParametersB))
         module.add(self.gl2PrefetchIssueLoad(kernel, tensorParametersA, tensorParametersB))
@@ -6545,7 +6547,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
             module.add(SAddU32(dst=sgpr(tmp.idx), src0=sgpr(tmp.idx), src1=1, comment="TailFolding: pre-loop GL2 threshold = PGR+1 (+1 if K tail)"))
             module.add(SCmpLeU32(src0=loopCounter, src1=sgpr(tmp.idx), comment="TailFolding: counterL <= PGR+1 (+1 if K tail)"))
           else:
-            module.add(SCmpLeU32(src0=loopCounter, src1=hex(pgr+1), comment="counterL<=PGR+1"))
+            module.add(SCmpLeU32(src0=loopCounter, src1=hex(pgr + 1 + gl2Stop), comment="counterL<=PGR+1"))
           module.add(SCBranchSCC1(labelName=skipGL2Label.getLabelName(), comment=""))
           module.add(self.gl2PrefetchIncrementAddr(kernel, tensorParametersA, tensorParametersB))
           module.add(self.gl2PrefetchIssueLoad(kernel, tensorParametersA, tensorParametersB))
@@ -6655,7 +6657,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           isDTVGRSecondBuf = True if isDTV and lc == 0 else False
           # loop body code generation
           finalLoop = lc == loopCopies - 1
-          if lc == 1 and kernel["ProblemType"]["FusedA2A"] == "A2AGemm":
+          if lc == 1 and kernel["ProblemType"]["FusedA2A"] == "A2AGemm" and not kernel["SuppressNoLoadLoop"]:
             loop.add(self.a2aSecondCopyLabel(kernel, nta, ntb))
           loop.add(self._loopBody( kernel, tensorParametersA, tensorParametersB, pack, packPre, lc, loopCopies, finalLoop, isDTVGRSecondBuf=isDTVGRSecondBuf, nta=nta, ntb=ntb ))
           if self.states.numItersPLR == 0 and not finalLoop:
@@ -12374,6 +12376,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
   @abc.abstractmethod
   def a2aSecondCopyLabel(self, kernel, nta=0, ntb=0):
     return ""
+
+  @abc.abstractmethod
+  def a2aGL2EarlyStop(self, kernel, tPB):
+    return 0
 
   ##############################################################################
   # A2A-GEMM Exit Tally

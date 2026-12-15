@@ -227,22 +227,54 @@ def test_a2a_gemm_gfx1250_accepts_pgr_with_default_eps(_gp_gfx942, gfx1250_iim, 
     assert not sol["ExpandPointerSwap"]
 
 
+@pytest.mark.parametrize("overrides", [
+    {"ClusterDim": [2, 1]},
+    {"ClusterDim": [2, 4], "PrefetchGlobalRead": 2},
+    {"ClusterAIDMapping": -2},
+])
+def test_a2a_gemm_gfx1250_accepts_cluster(_gp_gfx942, gfx1250_iim, assembler, capsys, overrides):
+    sol, out = _derive(gfx1250_iim, assembler, capsys, mode="A2AGemm",
+                       **{**_GFX1250, **overrides})
+    assert sol.get("Valid") is True, f"expected accept, rejected with: {out!r}"
+    assert sol["ClusterDim"] == overrides.get("ClusterDim", [1, 1])
+
+
+@pytest.mark.parametrize("gl2", [0, 1, 2])
+@pytest.mark.parametrize("saddr", [True, False])
+def test_a2a_gemm_gfx1250_prefetch_gl2_forces_saddr(_gp_gfx942, gfx1250_iim, assembler, capsys,
+                                                    gl2, saddr):
+    sol, out = _derive(gfx1250_iim, assembler, capsys, mode="A2AGemm", PrefetchGL2=gl2,
+                       PrefetchGL2SAddr=saddr, **_GFX1250)
+    assert sol.get("Valid") is True, f"expected accept, rejected with: {out!r}"
+    assert sol["PrefetchGL2"] == gl2
+    assert sol["PrefetchGL2SAddr"] is (gl2 != 0)
+
+
+@pytest.mark.parametrize("cluster", [None, [4, 1], [2, 2]])
+def test_a2a_gemm_gfx1250_accepts_halfplr(_gp_gfx942, gfx1250_iim, assembler, capsys, cluster):
+    overrides = {"HalfPLR": 2, "PrefetchGlobalRead": 2}
+    if cluster:
+        overrides["ClusterDim"] = cluster
+    sol, out = _derive(gfx1250_iim, assembler, capsys, mode="A2AGemm",
+                       **{**_GFX1250, **overrides})
+    assert sol.get("Valid") is True, f"expected accept, rejected with: {out!r}"
+    assert sol["HalfPLR"] == 2
+    assert sol["SuppressNoLoadLoop"] is True
+
+
 @pytest.mark.parametrize("overrides, msg", [
     ({"A2ASubRounds": 2}, "A2ASubRounds > 1 is not implemented on gfx1250"),
     ({"TDMInst": 0}, "FusedA2A=A2AGemm on gfx1250 requires TDMInst"),
     ({"UseSubtileImpl": True}, "UseSubtileImpl with FusedA2A=A2AGemm is not implemented on gfx1250"),
-    ({"HalfPLR": 1}, "HalfPLR and TDMSplit with FusedA2A=A2AGemm are not implemented on gfx1250"),
-    ({"TDMSplit": True}, "HalfPLR and TDMSplit with FusedA2A=A2AGemm are not implemented on gfx1250"),
-    ({"ClusterDim": [2, 1]},
-     "ClusterDim and PrefetchGL2 with FusedA2A=A2AGemm are not implemented on gfx1250"),
-    ({"PrefetchGL2": 2},
-     "ClusterDim and PrefetchGL2 with FusedA2A=A2AGemm are not implemented on gfx1250"),
+    ({"HalfPLR": 2, "PrefetchGlobalRead": 1},
+     "HalfPLR with FusedA2A=A2AGemm requires PrefetchGlobalRead=2 on gfx1250"),
+    ({"TDMSplit": True}, "TDMSplit with FusedA2A=A2AGemm is not implemented on gfx1250"),
+    ({"ClusterDim": [2, 2], "ClusterAIDMapping": -2},
+     "ClusterAIDMapping with ClusterDim and FusedA2A=A2AGemm is not implemented on gfx1250"),
     ({"ScheduleIterAlg": 2},
      "ScheduleIterAlg 2 and UnrollLoopSwapGlobalReadOrder with FusedA2A=A2AGemm"),
     ({"UnrollLoopSwapGlobalReadOrder": 1},
      "ScheduleIterAlg 2 and UnrollLoopSwapGlobalReadOrder with FusedA2A=A2AGemm"),
-    ({"TDMIterateMode": 1}, "requires A and B on one wave-separated descriptor set without iterate mode"),
-    ({"TDMIterateMode": 2}, "requires A and B on one wave-separated descriptor set without iterate mode"),
 ])
 def test_a2a_gemm_gfx1250_rejects(_gp_gfx942, gfx1250_iim, assembler, capsys, overrides, msg):
     sol, out = _derive(gfx1250_iim, assembler, capsys, mode="A2AGemm",

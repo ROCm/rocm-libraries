@@ -10,8 +10,10 @@ staging buffer's without waiting on the tensor loads, leaving the main loop as t
 plain GEMM's apart from the StaggerU wrap of the TDM increment.
 """
 
+import functools
 import os
 import re
+import tempfile
 from collections import Counter
 
 import pytest
@@ -72,8 +74,12 @@ def _switches(src):
     return out
 
 
+def _symbol(src):
+    return re.search(r"^\.globl (\S+)", src, re.M).group(1)
+
+
 def _pgr(src):
-    return int(re.search(r"_PGR(\d)_", re.search(r"^\.globl (\S+)", src, re.M).group(1)).group(1))
+    return int(re.search(r"_PGR(\d)_", _symbol(src)).group(1))
 
 
 def _to_loop_begin(src, label):
@@ -109,17 +115,137 @@ def _loop_syncs(src):
     return [ln.split("//")[0].strip() for ln in _loop_lines(src) if ln.startswith(_EXACT_IN_LOOP)]
 
 
-@pytest.fixture(scope="module")
-def results():
-    results = emit_kernels_from_config(_CONFIG, limit=12, arch=_ARCH)
+_PILE_UP = 4
+
+
+def _blocks(src):
+    lines = src.splitlines()
+    body = lines[next(i for i, ln in enumerate(lines) if ln.startswith("label_ASM_Start:")):]
+    blocks, at, cur = [], {}, None
+    for ln in body:
+        text = ln.split("//")[0].strip()
+        if not text or text.startswith(("/", ";", ".")):
+            continue
+        if text.endswith(":"):
+            if cur:
+                cur = None
+            if cur is None:
+                cur = []
+                blocks.append(cur)
+            at[text[:-1]] = len(blocks) - 1
+            continue
+        if cur is None:
+            cur = []
+            blocks.append(cur)
+        cur.append(ln.strip())
+        if text.startswith(("s_branch", "s_cbranch", "s_endpgm", "s_setpc")):
+            cur = None
+    return blocks, at
+
+
+def _cluster_barrier_problems(src):
+    """Walk every control-flow path as wave 0, counting signals minus waits at the cluster
+    scope. Branches are resolved only on the WaveIdx == 0 guard and on LoopCounterL == 0, and
+    taken both ways otherwise."""
+    blocks, at = _blocks(src)
+    problems, seen, work = [], set(), [(0, 0, None)]
+    while work:
+        state = work.pop()
+        if state in seen:
+            continue
+        seen.add(state)
+        b, net, zero = state
+        insts = blocks[b]
+        for ln in insts:
+            if ln.startswith("s_barrier_signal -3"):
+                net += 1
+            elif ln.startswith("s_barrier_wait -3"):
+                net -= 1
+            elif re.match(r"s_(?!b?cmp)\w+ s\[sgprLoopCounterL\]", ln):
+                zero = None
+            if not 0 <= net < _PILE_UP:
+                problems.append(f"net {net} at {ln!r} in the block of {insts[0]!r}")
+                break
+        else:
+            last = insts[-1].split("//")[0].split() if insts else []
+            op = last[0] if last else ""
+            if op == "s_endpgm":
+                if net:
+                    problems.append(f"{net} signals unconsumed at {insts[-1]!r}")
+                continue
+            if op == "s_setpc_b64":
+                edges = [(at[re.search(r"branch to (label_\w+)", insts[-1]).group(1)], zero)]
+            elif op == "s_branch":
+                edges = [(at[last[1]], zero)]
+            elif op in ("s_cbranch_scc0", "s_cbranch_scc1"):
+                prev = insts[-2] if len(insts) > 1 else ""
+                taken, fall, want = (at[last[1]], zero), (b + 1, zero), op.endswith("1")
+                if re.match(r"s_cmp_eq_u32 s\[sgprWaveIdx\], 0\b", prev):
+                    edges = [taken if want else fall]
+                elif re.match(r"s_cmp_eq_u32 s\[sgprLoopCounterL\], 0\b", prev):
+                    edges = [(taken[0], want), (fall[0], not want)]
+                    if zero is not None:
+                        edges = [edges[0] if zero == want else edges[1]]
+                else:
+                    edges = [taken, fall]
+            else:
+                edges = [(b + 1, zero)]
+            work += [(t, net, z) for t, z in edges if t < len(blocks)]
+    return problems
+
+
+def _switch_regions(src, through_next_load=False):
+    """Loop exit through the last-segment label (both switches), and each prologue switch from
+    its last-segment test through the flag-ready label, or through the tensor load after it."""
+    lines = src.splitlines()
+
+    def find(prefix, lo=0):
+        return next(i for i in range(lo, len(lines)) if lines[i].startswith(prefix))
+
+    regions = [lines[find("label_LoopEndL:"):find("label_A2ALastSegment:")]]
+    for i in range(find("label_LoopBeginL:")):
+        if _SWITCH_START in lines[i]:
+            begin = max(j for j in range(i) if "last segment?" in lines[j])
+            end = find("label_A2AFlagReady", i)
+            regions.append(lines[begin:find("tensor_load_to_lds", end) if through_next_load else end])
+    return [_instructions("\n".join(r)) for r in regions]
+
+
+_CLUSTERS = (None, (2, 1), (3, 2), (2, 4))
+_TMP = tempfile.TemporaryDirectory()
+
+
+def _pinned_config(size_group, pins):
+    """Path of a copy of a2a_gemm.yaml whose size group `size_group` takes the forks in `pins`."""
+    config = yaml.safe_load(open(_CONFIG))
+    group = config["BenchmarkProblems"][0][1 + size_group]
+    group["ForkParameters"] = (
+        [f for f in group["ForkParameters"] if not pins.keys() & f.keys()] + [{k: v} for k, v in pins.items()])
+    path = os.path.join(tempfile.mkdtemp(dir=_TMP.name), "a2a_gemm.yaml")
+    with open(path, "w") as f:
+        yaml.safe_dump(config, f)
+    return path
+
+
+def _cluster_config(cluster):
+    return _pinned_config(0, {"ClusterDim": [[1, 1] if cluster is None else list(cluster)]})
+
+
+def _emit(config, cluster):
+    return emit_kernels_from_config(config, limit=12 if cluster is None else None, arch=_ARCH)
+
+
+@functools.cache
+def _a2a_kernels(cluster):
+    results = _emit(_cluster_config(cluster), cluster)
     assert len(results) >= 1, f"Expected >=1 kernel, got {len(results)}"
     return results
 
 
-@pytest.fixture(scope="module")
-def plain_results(tmp_path_factory):
+@functools.cache
+def _plain_kernels(cluster):
     """The same forks as plain GEMMs, with the knobs A2AGemm pins set to the pinned values."""
-    config = yaml.safe_load(open(_CONFIG))
+    config = yaml.safe_load(open(_cluster_config(cluster)))
     group = config["BenchmarkProblems"][0]
     group[0]["FusedA2A"] = "Disabled"
     group[1]["ForkParameters"] += [{"OptNoLoadLoop": [0]},
@@ -127,9 +253,27 @@ def plain_results(tmp_path_factory):
                                    {"ExpandPointerSwap": [False]}]
     for size in group[1]["BenchmarkFinalParameters"][0]["ProblemSizes"]:
         size["Exact"].pop("world", None)
-    path = tmp_path_factory.mktemp("a2a_gemm_plain") / "plain.yaml"
-    path.write_text(yaml.safe_dump(config))
-    return emit_kernels_from_config(str(path), limit=12, arch=_ARCH)
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "plain.yaml")
+        with open(path, "w") as f:
+            yaml.safe_dump(config, f)
+        return _emit(path, cluster)
+
+
+@pytest.fixture(scope="module", params=_CLUSTERS,
+                ids=lambda c: "flat" if c is None else "cluster%dx%d" % c)
+def cluster(request):
+    return request.param
+
+
+@pytest.fixture(scope="module")
+def results(cluster):
+    return _a2a_kernels(cluster)
+
+
+@pytest.fixture(scope="module")
+def plain_results(cluster):
+    return _plain_kernels(cluster)
 
 
 def test_a2a_gemm_gfx1250_emits_assembly(results):
@@ -237,6 +381,13 @@ def test_a2a_gemm_gfx1250_switch_has_no_tdm_drain(results):
         for sw in switches:
             bad = [ln for ln in sw if ln.startswith(("s_wait_tensorcnt", "s_barrier"))]
             assert not bad, f"Kernel {base!r}: segment switch waits on TDM or barriers: {bad}"
+        regions = _switch_regions(src)
+        assert len(regions) == 1 + (_pgr(src) == 2), f"Kernel {base!r}: {len(regions)} regions"
+        for region in regions:
+            bad = [ln for ln in region
+                   if ln.startswith(("s_barrier", "s_wait_tensorcnt", "tensor_load"))
+                   or re.match(r"s_\w+ s\[sgprtdm\w*Group1(?:\+0)?\]", ln)]
+            assert not bad, f"Kernel {base!r}: switch region syncs, loads or rewrites the multicast mask: {bad[:3]}"
 
 
 def test_a2a_gemm_gfx1250_switch_rebuilds_the_descriptor(results):
@@ -275,8 +426,8 @@ def test_a2a_gemm_gfx1250_switch_takes_the_staging_pitch(results):
 
 
 def _name_tokens(src):
-    name = re.search(r"^\.globl (\S+)", src, re.M).group(1)
-    return set(name.split("_")) - {"A2AGemm", "AASR1"}
+    name = _symbol(src)
+    return set(name.split("_")) - {"A2AGemm", "AASR1"} | {"ClusterDim" + re.search(r"_CD(\d+_\d+)_", name).group(1)}
 
 
 def test_a2a_gemm_gfx1250_switch_selects_like_the_loop_increment(results):
@@ -331,9 +482,208 @@ def test_a2a_gemm_gfx1250_loop_body_matches_plain_gemm(results, plain_results):
             f"+{dict(fused - ref)} -{dict(ref - fused)}")
 
 
-def test_a2a_gemm_gfx1250_golden(results, snapshot):
-    digest = sorted(
+def _assert_cluster_barriers_balance(kernels, clustered):
+    for base, src, _err in kernels:
+        assert ("s_barrier_signal -3" in src) == clustered, (
+            f"Kernel {base!r}: cluster barriers do not match ClusterDim")
+        problems = _cluster_barrier_problems(src)
+        assert not problems, f"Kernel {base!r}: {problems[:3]}"
+
+
+def test_a2a_gemm_gfx1250_cluster_barriers_balance_on_every_path(results, cluster):
+    assert cluster is None or {_pgr(src) for (_b, src, _e) in results} == {1, 2}
+    _assert_cluster_barriers_balance(results, cluster is not None)
+
+
+def _tail_regions(src):
+    return re.findall(r"^s_cmp_lt_u32 s\[sgprWorkGroup[01]\].*?// a tile (?:or padded )?work-group\?.*?^label_a2a_tail_copy_skip\w*:", src, re.M | re.S)
+
+
+def test_a2a_gemm_gfx1250_tail_copy_stays_off_cluster_state(results, cluster):
+    banned = re.compile(r"s_barrier|s_wait_tensorcnt|tensor_load|global_atomic|s_sendmsg")
+    for base, src, _err in results:
+        regions = _tail_regions(src)
+        assert len(regions) == 2, f"Kernel {base!r}: {len(regions)} tail regions"
+        for region in regions:
+            assert not banned.search(region), f"Kernel {base!r}: tail copy touches shared state"
+            assert (cluster is not None) == ("s_cmp_lt_u32 s[sgprWorkGroup1]" in region), base
+        if cluster is not None:
+            order = re.findall(r"^label_(a2a_tail_copy_skip|ClusterPad_EarlyStop)\w*:", src, re.M)
+            assert order == ["a2a_tail_copy_skip", "ClusterPad_EarlyStop"] * 2, f"Kernel {base!r}: {order}"
+
+
+def _digest(results):
+    return sorted(
         ({"basename": b, "err": e} for (b, _s, e) in results),
         key=lambda d: d["basename"],
     )
-    assert digest == snapshot
+
+
+def test_a2a_gemm_gfx1250_golden(snapshot):
+    assert _digest(_a2a_kernels(None)) == snapshot
+
+
+def test_a2a_gemm_gfx1250_cluster_golden(snapshot):
+    assert [_digest(_a2a_kernels(c)) for c in _CLUSTERS[1:]] == snapshot
+
+
+_GL2 = {"PrefetchGL2": [1, 2], "ScheduleIterAlg": [4], "ExpandPointerSwap": [False]}
+_GL2_DU128 = {"MatrixInstruction": [[16, 16, 32, 1, 1, 4, 4, 2, 2]], "DepthU": [128]}
+_GL2_CLUSTER = {"PrefetchGL2": [2], "ClusterDim": [[2, 1], [2, 2], [3, 2], [2, 4]]}
+_GL2_GROUPS = {"flat": {"ClusterDim": [[1, 1]]}, "cluster": _GL2_CLUSTER,
+               "du128": {**_GL2_DU128, "ClusterDim": [[1, 1]]},
+               "du128-cluster": {**_GL2_DU128, **_GL2_CLUSTER, "ClusterDim": [[2, 2]]}}
+
+
+@functools.cache
+def _gl2_config(group):
+    return _pinned_config(0, {**_GL2, **_GL2_GROUPS[group]})
+
+
+@functools.cache
+def _gl2_kernels(group):
+    return emit_kernels_from_config(_gl2_config(group), limit=None, arch=_ARCH)
+
+
+@functools.cache
+def _gl2_plain_kernels(group):
+    config = yaml.safe_load(open(_gl2_config(group)))
+    problem = config["BenchmarkProblems"][0]
+    problem[0]["FusedA2A"] = "Disabled"
+    size_group = problem[1]
+    depth_u = next(f["DepthU"] for f in size_group["ForkParameters"] if "DepthU" in f)
+    size_group["ForkParameters"] += [{"OptNoLoadLoop": [0]}, {"AssertSummationElementMultiple": depth_u},
+                                     {"ExpandPointerSwap": [False]}, {"PrefetchGL2SAddr": [True]}]
+    for size in size_group["BenchmarkFinalParameters"][0]["ProblemSizes"]:
+        size["Exact"].pop("world", None)
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "plain.yaml")
+        with open(path, "w") as f:
+            yaml.safe_dump(config, f)
+        return emit_kernels_from_config(path, limit=None, arch=_ARCH)
+
+
+@pytest.fixture(scope="module", params=_GL2_GROUPS)
+def gl2_group(request):
+    return request.param
+
+
+def _gl2_loop(src):
+    return [("GL2CMP " + ln.split("//")[0].strip() if "counterL<=" in ln else ln.split()[0].replace("flat_prefetch", "global_prefetch"))
+            for ln in _loop_lines(src) if not ln.startswith(_SCHEDULER_FILL)]
+
+
+_GL2_COMPARE = "GL2CMP s_cmp_le_u32 s[sgprLoopCounterL], "
+
+
+def test_a2a_gemm_gfx1250_gl2_switches_hold_no_prefetch(gl2_group):
+    for base, src, _err in _gl2_kernels(gl2_group):
+        regions = _switch_regions(src, through_next_load=True)
+        assert len(regions) == 1 + (_pgr(src) == 2), f"Kernel {base!r}: {len(regions)} regions"
+        assert "global_prefetch_b8" in src, f"Kernel {base!r}: no L2 prefetch"
+        for region in regions:
+            bad = [ln for ln in region if ln.startswith("global_prefetch_b8")]
+            assert not bad, f"Kernel {base!r}: prefetch in a segment switch: {bad[:2]}"
+
+
+def test_a2a_gemm_gfx1250_gl2_loop_matches_plain_gemm_but_for_the_compare(gl2_group):
+    """Opcodes between label_LoopBeginL and label_LoopEndL, scheduler fill dropped and flat_prefetch
+    read as global_prefetch, are the plain GEMM's. The counterL compares keep their operands and
+    their immediates are the plain GEMM's plus ceil(256 / (DepthU * bytes)) - 1."""
+    plain = {frozenset(_name_tokens(psrc)): (pbase, psrc)
+             for (pbase, psrc, _e) in _gl2_plain_kernels(gl2_group)}
+    for base, src, _err in _gl2_kernels(gl2_group):
+        pbase, psrc = plain[frozenset(_name_tokens(src))]
+        fused, ref = _gl2_loop(src), _gl2_loop(psrc)
+        e = -(-256 // (int(re.search(r"_MT\d+x\d+x(\d+)_", src).group(1)) * 2)) - 1
+        cmp_f = sorted(int(ln[len(_GL2_COMPARE):], 0) for ln in fused if ln.startswith(_GL2_COMPARE))
+        cmp_r = sorted(int(ln[len(_GL2_COMPARE):], 0) for ln in ref if ln.startswith(_GL2_COMPARE))
+        assert cmp_r and cmp_f == [x + e for x in cmp_r], f"Kernel {base!r}: compares {cmp_f} vs {cmp_r}"
+        fused = Counter(ln for ln in fused if not ln.startswith(_GL2_COMPARE))
+        ref = Counter(ln for ln in ref if not ln.startswith(_GL2_COMPARE))
+        assert fused == ref, (
+            f"Kernel {base!r}: main loop differs from {pbase!r}: +{dict(fused - ref)} -{dict(ref - fused)}")
+
+
+def test_a2a_gemm_gfx1250_gl2_switches_move_the_prefetch_offsets(gl2_group):
+    for base, src, _err in _gl2_kernels(gl2_group):
+        for region in _switch_regions(src):
+            assert any(ln.startswith("v_mad_u32_u24 v[vgprGL2PrefetchAddrB_") for ln in region), f"Kernel {base!r}: no offset update"
+
+
+def test_a2a_gemm_gfx1250_gl2_golden(snapshot):
+    assert [_digest(_gl2_kernels(g)) for g in ("flat", "cluster")] == snapshot
+
+
+_HPLR_MI = [[16, 16, 32, 1, 1, 4, 4, 2, 2], [16, 16, 32, 1, 1, 8, 8, 2, 2]]
+_HPLR_COMMON = {"HalfPLR": [2], "PrefetchGlobalRead": [2], "ScheduleIterAlg": [4], "ClusterDim": [[1, 1]]}
+_HPLR_ITERATE = {"MatrixInstruction": _HPLR_MI[1:], "DepthU": [128], "VectorWidthA": [8], "TDMIterateMode": [1, 3]}
+# group -> (size group, forks pinned, kernel count)
+_HPLR_GROUPS = {
+    "flat": (0, {"MatrixInstruction": _HPLR_MI, "DepthU": [64, 128]}, 4),
+    "flat-iterate": (0, _HPLR_ITERATE, 2),
+    "cluster": (0, {"MatrixInstruction": _HPLR_MI[1:], "DepthU": [64, 128], "ClusterDim": [[2, 1], [3, 2]]}, 4),
+    "cluster-gl2-iterate": (1, {**_HPLR_ITERATE, "PrefetchGL2": [2], "ClusterDim": [[2, 2]]}, 2),
+}
+
+
+@functools.cache
+def _halfplr_kernels(group):
+    size_group, pins, _count = _HPLR_GROUPS[group]
+    return emit_kernels_from_config(_pinned_config(size_group, {**_HPLR_COMMON, **pins}), limit=None,
+                                    arch=_ARCH, size_group_index=size_group)
+
+
+@pytest.fixture(scope="module", params=_HPLR_GROUPS)
+def hplr_group(request):
+    return request.param
+
+
+def test_a2a_gemm_gfx1250_halfplr_emits_assembly(hplr_group):
+    results = _halfplr_kernels(hplr_group)
+    assert len(results) == _HPLR_GROUPS[hplr_group][2]
+    for base, src, err in results:
+        assert err == 0, base
+        assert_assembles(src, base)
+        assert "_HPLR2_" in _symbol(src), f"Kernel {base!r}: not a HalfPLR kernel"
+        missing = [m for m in _A2A_MARKERS + _GFX12_PACKET_CONSTANTS + _RING_SHARE_LABELS if m not in src]
+        assert not missing, f"Kernel {base!r}: missing {missing}"
+
+
+def test_a2a_gemm_gfx1250_halfplr_switches_in_the_loop(hplr_group):
+    for base, src, _err in _halfplr_kernels(hplr_group):
+        assert not [m for m in ("label_A2ALastSegment", "label_LoopCopy2", "label_LoopSkip") if m in src]
+        switches = _switches(src)
+        assert switches, f"Kernel {base!r}: no segment switch"
+        for sw in switches:
+            bad = [ln for ln in sw if ln.startswith(("s_wait_tensorcnt", "s_barrier", "global_prefetch_b8"))]
+            assert not bad, f"Kernel {base!r}: segment switch waits or prefetches: {bad}"
+
+
+def test_a2a_gemm_gfx1250_halfplr_leaves_out_the_stagger_code(hplr_group):
+    for base, src, _err in _halfplr_kernels(hplr_group):
+        assert not re.search(r"sgprStaggerUIter|sgprWrapU", src), f"Kernel {base!r}: StaggerU code"
+
+
+def test_a2a_gemm_gfx1250_halfplr_cluster_barriers_balance_on_every_path(hplr_group):
+    _assert_cluster_barriers_balance(_halfplr_kernels(hplr_group), hplr_group.startswith("cluster"))
+
+
+def test_a2a_gemm_gfx1250_halfplr_switch_sets_the_iterate_increment_with_the_pitch(hplr_group):
+    pitch = r"s_cselect_b32 (s\[sgprtdm\w+Group1\+5\]), (\S+), (\S+?) "
+    inc = r"s_cselect_b32 (s\[sgprtdm\w+Group2\+2\]), (\S+), (\S+?) "
+    sizeK = "s[sgprSizesSum+0]"
+    iterating = 0
+    for base, src, _err in _halfplr_kernels(hplr_group):
+        onB = "_TDMIM3_" in _symbol(src)
+        iterating += onB
+        for sw in _switches(src):
+            incs = [re.match(inc, ln).groups() for ln in sw if re.match(inc, ln)]
+            assert len(incs) == onB, f"Kernel {base!r}: {len(incs)} iterate-increment selects in a switch"
+            if onB:
+                (dst, onScc, offScc), = incs
+                (_pdst, pOn, _pOff), = [re.match(pitch, ln).groups() for ln in sw if re.match(pitch, ln)]
+                assert dst in (onScc, offScc) and (pOn == sizeK) == (offScc == dst), (
+                    f"Kernel {base!r}: iterate increment and row pitch select opposite waves")
+    assert bool(iterating) == ("iterate" in hplr_group)
+
