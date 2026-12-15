@@ -194,9 +194,10 @@ RppStatus rppt_tensor_mean(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t ten
  * if srcDescPtr->c == 1 then tensorStddevArrLength = srcDescPtr->n, and if srcDescPtr->c == 3 then
  * tensorStddevArrLength = srcDescPtr->n * 4) \param [in] meanTensor mean values for stddev
  * calculation (1D tensor in pinned / HIP memory (for HIP backend) or HOST memory (for HOST
- * backend), of size batchSize * 4 in format (MeanR, MeanG, MeanB, MeanImage) for each image in
- * batch) \param [in] roiTensorPtrSrc ROI data in HIP memory (for HIP backend) or HOST memory (for
- * HOST backend), for each image in source tensor (2D tensor of size batchSize * 4, in either format
+ * backend), in the layout tensor_mean writes: batchSize * 4 in format (MeanR, MeanG, MeanB,
+ * MeanImage) for c = 3, one mean per image for c = 1) \param [in] roiTensorPtrSrc ROI data in HIP
+ * memory (for HIP backend) or HOST memory (for HOST backend), for each image in source tensor (2D
+ * tensor of size batchSize * 4, in either format
  * - XYWH(xy.x, xy.y, roiWidth, roiHeight) or LTRB(lt.x, lt.y, rb.x, rb.y)) | (Restrictions -
  * roiTensorPtrSrc[i].xywhROI.roiWidth <= 3840 and roiTensorPtrSrc[i].xywhROI.roiHeight <= 2160)
  * \param [in] roiType ROI type used (RpptRoiType::XYWH or RpptRoiType::LTRB)

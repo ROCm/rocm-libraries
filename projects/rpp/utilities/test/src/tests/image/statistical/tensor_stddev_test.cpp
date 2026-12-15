@@ -46,13 +46,11 @@ namespace {
 // wider tolerance.
 constexpr Tolerance kTensorStddevTolerance = tolerance(1e-1, 1e-3, 1e-2);
 
-// stddev outputs Rpp32f and takes an n*4 meanTensor ordered [MeanR,MeanG,MeanB,MeanImage].
 template <typename Tin>
 void run_tensor_stddev(const TestConfig& cfg) {
     RpptDesc desc = make_src_descriptor(cfg);  // RPP takes a non-const ptr
     const std::size_t count = element_count(desc);
     const std::size_t bytes = byte_size(desc, cfg.dtype);
-    const std::size_t stride = reduction_stride(desc);
     const std::size_t outLen = reduction_length(desc);
 
     PinnedArray<RpptROI> roi(cfg.backend, cfg.size.n);
@@ -62,23 +60,15 @@ void run_tensor_stddev(const TestConfig& cfg) {
     std::vector<Tin> input(count);
     fill_input<Tin>(input.data(), count, cfg.dtype);
 
-    // Feed the same float-rounded means to the kernel and the reference. A 1-channel image puts
-    // its single mean in all four slots.
+    // Feed the same float-rounded means to the kernel and the reference, in tensor_mean's output
+    // layout: [R,G,B,overall] per 3-channel image, one mean per 1-channel image.
     const std::vector<double> meanDbl =
         tensor_mean_reference<Tin>(input.data(), desc, roi.data(), XYWH);
-    PinnedArray<Rpp32f> mean(cfg.backend, static_cast<std::size_t>(cfg.size.n) * 4);
+    PinnedArray<Rpp32f> mean(cfg.backend, outLen);
     std::vector<double> meanRef(outLen);
-    for (Rpp32u n = 0; n < cfg.size.n; ++n) {
-        if (desc.c == 3) {
-            for (int k = 0; k < 4; ++k) {
-                mean[n * 4 + k] = static_cast<Rpp32f>(meanDbl[n * stride + k]);
-                meanRef[n * stride + k] = static_cast<double>(mean[n * 4 + k]);
-            }
-        } else {
-            const Rpp32f m = static_cast<Rpp32f>(meanDbl[n]);
-            for (int k = 0; k < 4; ++k) mean[n * 4 + k] = m;
-            meanRef[n] = static_cast<double>(m);
-        }
+    for (std::size_t i = 0; i < outLen; ++i) {
+        mean[i] = static_cast<Rpp32f>(meanDbl[i]);
+        meanRef[i] = static_cast<double>(mean[i]);
     }
 
     const std::vector<double> golden =
@@ -111,10 +101,11 @@ TEST_P(TensorStddevTest, Correctness) {
         cfg.dtype, [&](auto tag) { run_tensor_stddev<Element<decltype(tag)>>(cfg); });
 }
 
-INSTANTIATE_TEST_SUITE_P(Image_Statistical, TensorStddevTest,
-                         ::testing::ValuesIn(make_configs(
-                             {DType::U8, DType::F16, DType::F32, DType::I8},
-                             {Layout::PKD3, Layout::PLN3, Layout::PLN1}, {Roi::Full, Roi::Partial},
-                             // Same shapes as tensor_min/max.
-                             {{2, 160, 160}, {2, 137, 167}})),
-                         config_param_name);
+INSTANTIATE_TEST_SUITE_P(
+    Image_Statistical, TensorStddevTest,
+    ::testing::ValuesIn(make_configs(
+        {DType::U8, DType::F16, DType::F32, DType::I8}, {Layout::PKD3, Layout::PLN3, Layout::PLN1},
+        {Roi::Full, Roi::Partial},
+        // 137x167 spans several HIP blocks in x and y.
+        {presets::kDefaultSize, presets::kTailWidthSize, presets::kSubVectorSize, {2, 137, 167}})),
+    config_param_name);

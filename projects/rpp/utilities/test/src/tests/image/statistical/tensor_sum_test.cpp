@@ -103,10 +103,11 @@ TEST_P(TensorSumTest, Correctness) {
     }
 }
 
-INSTANTIATE_TEST_SUITE_P(Image_Statistical, TensorSumTest,
-                         ::testing::ValuesIn(make_configs(
-                             {DType::U8, DType::F16, DType::F32, DType::I8},
-                             {Layout::PKD3, Layout::PLN3, Layout::PLN1}, {Roi::Full, Roi::Partial},
-                             // Same shapes as tensor_min/max.
-                             {{2, 160, 160}, {2, 137, 167}})),
-                         config_param_name);
+INSTANTIATE_TEST_SUITE_P(
+    Image_Statistical, TensorSumTest,
+    ::testing::ValuesIn(make_configs(
+        {DType::U8, DType::F16, DType::F32, DType::I8}, {Layout::PKD3, Layout::PLN3, Layout::PLN1},
+        {Roi::Full, Roi::Partial},
+        // 137x167 spans several HIP blocks in x and y.
+        {presets::kDefaultSize, presets::kTailWidthSize, presets::kSubVectorSize, {2, 137, 167}})),
+    config_param_name);
