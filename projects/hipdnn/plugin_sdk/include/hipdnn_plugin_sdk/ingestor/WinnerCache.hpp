@@ -280,8 +280,9 @@ inline std::vector<const KernelDefinition*>
 /// exactly once on its full `(kernelId, packId, dispatchId)` triple; nullopt otherwise. An
 /// accepted ordering is therefore a permutation of @p kernels in the record's ranked order,
 /// equal to `orderByRecord`'s result. Record entries no kernel carries (other kernels, or a
-/// kernelId whose pack or dispatch has moved) are skipped, so a stale entry declines the
-/// whole record rather than serving what still resolves.
+/// kernelId whose pack or dispatch has moved) are skipped. The record declines when a kernel
+/// is left unplaced, so a kernel whose only entry is stale declines the whole record rather
+/// than serving what still resolves.
 ///
 /// A repeated entry for a kernel declines, and so do kernels sharing one triple, since no
 /// record can order each of them. An empty @p kernels yields an engaged empty ordering. The
