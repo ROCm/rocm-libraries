@@ -305,10 +305,8 @@ std::map<int, std::vector<float>> TensorStddevReferenceOutputs_U8 = {
 
 // Golden outputs for Tensor stddev Kernel
 std::map<int, std::vector<Rpp32f>> TensorStddevReferenceOutputs_F32 = {
-    {1, {49.583, 54.623, 47.649}},
-    {3,
-     {57.416, 47.901, 53.235, 55.220, 68.471, 55.735, 46.668, 61.880, 47.462, 49.039, 67.269,
-      59.130}}};
+    {1, {0.194, 0.214, 0.187}},
+    {3, {0.225, 0.188, 0.209, 0.217, 0.269, 0.219, 0.183, 0.243, 0.186, 0.192, 0.264, 0.232}}};
 
 template <typename T>
 inline T validate_pixel_range(T pixel) {

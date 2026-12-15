@@ -29,10 +29,8 @@ template <typename T>
 RppStatus tensor_stddev_host(T* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* tensorStddevArr,
                              Rpp32f* meanTensor, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                              rpp::Handle& handle) {
-    // F16/F32 results are in 8-bit units.
-    const float scale = sizeof(T) == 1 ? 1.0f : 255.0f;
     return rpp::reduce_host(srcPtr, srcDescPtr, tensorStddevArr, roiTensorPtrSrc, roiType, handle,
-                            rpp::StddevParams{meanTensor, static_cast<int>(srcDescPtr->c), scale});
+                            rpp::StddevParams{meanTensor, static_cast<int>(srcDescPtr->c)});
 }
 
 template RppStatus tensor_stddev_host(Rpp8u*, RpptDescPtr, Rpp32f*, Rpp32f*, RpptROIPtr,

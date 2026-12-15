@@ -126,10 +126,9 @@ template <typename Out>
 using MaxReduce = ExtremumReduce<Out, ReduceCombine::Max>;
 
 // Population standard deviation about given means: out[c] about mean[c], out[3] of all three
-// channels about mean[3]. Results are multiplied by scale.
+// channels about mean[3].
 struct StddevReduce {
     float mean[4];
-    float scale;
     static constexpr int kTerms = 2;  // sum of (x - mean[c]), sum of (x - mean[c])^2
     static constexpr ReduceCombine kCombine = ReduceCombine::Sum;
     template <typename V>
@@ -147,11 +146,11 @@ struct StddevReduce {
         // about mean[3] follows from its two terms.
         double overall = 0.0;
         for (int c = 0; c < channels; c++) {
-            out[c] = static_cast<Rpp32f>(sqrt(acc[2 * c + 1] / count) * scale);
+            out[c] = static_cast<Rpp32f>(sqrt(acc[2 * c + 1] / count));
             const double dm = static_cast<double>(mean[c]) - mean[3];
             overall += acc[2 * c + 1] + 2.0 * dm * acc[2 * c] + count * dm * dm;
         }
-        if (channels == 3) out[3] = static_cast<Rpp32f>(sqrt(overall / (3 * count)) * scale);
+        if (channels == 3) out[3] = static_cast<Rpp32f>(sqrt(overall / (3 * count)));
     }
 };
 
@@ -160,9 +159,8 @@ struct StddevReduce {
 struct StddevParams {
     const Rpp32f* meanTensor;
     int channels;
-    float scale;
     RPP_HOST_DEVICE StddevReduce operator()(int b) const {
-        StddevReduce op{{0.0f, 0.0f, 0.0f, 0.0f}, scale};
+        StddevReduce op{{0.0f, 0.0f, 0.0f, 0.0f}};
         if (channels == 3)
             for (int k = 0; k < 4; k++) op.mean[k] = meanTensor[4 * b + k];
         else

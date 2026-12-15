@@ -185,7 +185,8 @@ RppStatus rppt_tensor_mean(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t ten
  * stddev / B stddev) and total standard deviation for each image with respect to meanTensor
  * passed.<br>
  * - srcPtr depth ranges - Rpp8u (0 to 255), Rpp16f (0 to 1), Rpp32f (0 to 1), Rpp8s (-128 to 127).
- * - dstPtr depth ranges - Will be same depth as srcPtr.
+ * - dstPtr - Rpp32f standard deviations in the units of srcPtr's range, e.g. 0 to 1 for Rpp16f
+ *   and Rpp32f.
  * \param [in] srcPtr source tensor in HIP memory (for HIP backend) or HOST memory (for HOST
  * backend) \param [in] srcDescPtr source tensor descriptor (Restrictions - numDims = 4,
  * offsetInBytes >= 0, dataType = U8/F16/F32/I8, layout = NCHW/NHWC, c = 1/3) \param [out]

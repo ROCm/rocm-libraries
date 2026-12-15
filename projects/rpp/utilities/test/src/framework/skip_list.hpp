@@ -135,8 +135,6 @@ inline constexpr const char* kSkipList[] = {
     "Image_Geometric/ResizeTest.Correctness/HIP_*_BILINEAR",
     "Image_Geometric/ResizeTest.Correctness/HOST_F32toF32_*_BILINEAR",
     "Image_Geometric/ResizeTest.Correctness/HOST_U8toU8_*_BILINEAR",
-    "Image_Statistical/TensorStddevTest.Correctness/*_F16toF16_*",
-    "Image_Statistical/TensorStddevTest.Correctness/*_F32toF32_*",
     "Misc_Arithmetic/LogTest.Correctness/*_I8toF32_*",
     "Misc_Arithmetic/TensorAddTensorTest.Correctness/*_F16toF16_*",
     "Misc_Arithmetic/TensorAddTensorTest.Correctness/*_I8toI8_*",

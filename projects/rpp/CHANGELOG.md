@@ -23,6 +23,7 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 - HIP `rppt_copy` now copies on the handle's stream with `hipMemcpyAsync`, like every other op. Previously it called the synchronous `hipMemcpy` on the default stream.
 - HOST `rppt_tensor_sum`, `rppt_tensor_min`, `rppt_tensor_max`, `rppt_tensor_mean` and `rppt_tensor_stddev` now run on the handle's threads and split a single image's rows across them. Previously they started one thread per image, whatever the handle's thread count.
 - HIP `rppt_tensor_sum`, `rppt_tensor_min` and `rppt_tensor_max` no longer block the host between their two kernels.
+- `rppt_tensor_stddev` with F16 or F32 data now returns the standard deviation in the data's own [0, 1] units, like `rppt_tensor_mean`. Previously both backends multiplied it by 255.
 - `rppt_tensor_sum`, `rppt_tensor_mean` and `rppt_tensor_stddev` with F16 or F32 data now merge partial sums in double precision on both backends, so results on large images are more accurate.
 
 ### Resolved issues
