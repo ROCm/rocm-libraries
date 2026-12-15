@@ -397,6 +397,24 @@ TEST_CASE("GEMM: check_lds_capacity", "[gemm]") {
   }
 }
 
+TEST_CASE("GEMM: check_kernel_lds_capacity of a subtile kernel", "[gemm]") {
+  // A whole 256x256x512 fp6 tile is 192 KiB, over gfx950's 160 KiB; the subtile
+  // kernel keeps a K-step ring of one operand and fits.
+  auto hardware = make_hardware(950);
+  origami::config_t config;
+  config.mt = {256, 256, 512};
+  const auto fp6 = origami::data_type_t::Float6;
+
+  REQUIRE(origami::gemm::check_lds_capacity(hardware, config.mt, fp6, fp6) == false);
+  REQUIRE(origami::gemm::check_kernel_lds_capacity(hardware, config, fp6, fp6) == false);
+  config.subtile = true;
+  REQUIRE(origami::gemm::check_kernel_lds_capacity(hardware, config, fp6, fp6) == true);
+
+  config.mt      = {128, 128, 256};
+  config.subtile = false;
+  REQUIRE(origami::gemm::check_kernel_lds_capacity(hardware, config, fp6, fp6) == true);
+}
+
 TEST_CASE("GEMM: estimate_l2_hit", "[gemm]") {
   for (int gpu_arch : test_architectures) {
     DYNAMIC_SECTION("gfx" << gpu_arch << " - L2 hit rate in valid range") {
