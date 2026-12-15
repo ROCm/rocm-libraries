@@ -373,25 +373,20 @@ class TestParityEmitterReservedIndices(unittest.TestCase):
         spec.loader.exec_module(mod)
         return mod
 
-    def test_indices_between_the_blocks_are_a_refusal_or_a_config(self):
-        """Every index below the adir block either resolves or is refused.
-
-        No sibling's block is pinned: whichever indices a sibling takes over
-        resolve, the rest stay a ValueError, and none ends the family with the
-        "unknown config" exit.
+    def test_indices_below_the_reserved_block_resolve_and_the_block_is_refused(self):
+        """Every index from the small-K wgrad block to the dot2 block resolves;
+        every index of the reserved block is a ValueError, never the "unknown
+        config" exit that ends the family.
         """
         emit = self._emitter()
-        refused = 0
-        for idx in range(emit._RESERVED_CFG_BASE, emit._DW_ADIR_CFG_BASE):
+        for idx in range(emit._WGRAD_SK_CFG_BASE, emit._RESERVED_END_CFG_BASE):
             with self.subTest(idx=idx):
-                try:
-                    kind, _spec, _arch = emit._spec(idx)
-                except ValueError as e:
-                    self.assertIn("reserved", str(e))
-                    refused += 1
-                else:
-                    self.assertTrue(kind)
-        self.assertGreater(refused, 0)
+                kind, _spec, _arch = emit._spec(idx)
+                self.assertTrue(kind)
+        for idx in range(emit._RESERVED_END_CFG_BASE, emit._FLEX_HELPER_CFG_BASE):
+            with self.subTest(idx=idx):
+                with self.assertRaisesRegex(ValueError, "reserved"):
+                    emit._spec(idx)
 
     def test_c_twin_reserves_the_same_indices_with_a_refusal(self):
         """The C twin's reserved bases and refusal text match the Python ones."""
@@ -403,7 +398,7 @@ class TestParityEmitterReservedIndices(unittest.TestCase):
             Path(__file__).parent / "parity" / "conv_direct_grouped_emit.c"
         ).read_text()
         for name, value in (
-            ("RESERVED_CFG_BASE", emit._RESERVED_CFG_BASE),
+            ("WGRAD_SK_CFG_BASE", emit._WGRAD_SK_CFG_BASE),
             ("FOLD_KNOB_CFG_BASE", emit._FOLD_KNOB_CFG_BASE),
             ("RESERVED_END_CFG_BASE", emit._RESERVED_END_CFG_BASE),
             ("SPATIAL_DOT2_CFG_BASE", emit._SPATIAL_DOT2_CFG_BASE),
@@ -418,7 +413,7 @@ class TestParityEmitterReservedIndices(unittest.TestCase):
         emit = self._emitter()
         for idx in (
             emit._REG_KNOB_CFG_BASE,
-            emit._RESERVED_CFG_BASE - 1,
+            emit._WGRAD_SK_CFG_BASE - 1,
             emit._SPATIAL_DGRAD_CFG_BASE,
             emit._ROWBLOCK_CFG_BASE,
             emit._DW_ADIR_CFG_BASE,

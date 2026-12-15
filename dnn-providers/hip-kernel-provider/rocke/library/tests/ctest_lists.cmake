@@ -157,6 +157,7 @@ set(_ROCKE_LIBRARY_CONV_TESTS
     "test_conv_implicit_gemm_vector_width.py"
     "test_conv_wgrad_group_merge_gate.py"
     "test_direct_depthwise_col_validate.py"
+    "test_direct_wgrad_small_k.py"
     "test_fwd_merge_window.py"
     "test_kernel_label.py"
     "test_gfx1250_conv_fwd_aot_packaging.py")

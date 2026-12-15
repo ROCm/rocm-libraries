@@ -33,7 +33,9 @@
 # xcd_pair / swz / stride 2, the DirectWgradTiledSpec WIP knobs, the
 # WgradSlabFoldSpec, the grouped WgradGatherSpec and the tiled
 # DirectTransposeWeightsDgradSpec; from index 410 the register-reduction
-# knobs, indices 427..449 are reserved for sibling changes, from index 450 the
+# knobs, from index 427 the gfx1250 small-K DirectConvWgradSpec, from index
+# 433 the depthwise dgrad, stride_skip, row_tile and row-block configs, from
+# index 450 the
 # DwWgradFoldSpec block shapes, and from index 461 the DwWgradMfmaSpec adir
 # form), builds the kernel via the matching
 # build_direct_conv_* function
@@ -2929,20 +2931,73 @@ def _reg_knob_spec(idx: int):
 
 
 # ---------------------------------------------------------------------------
-# Indices 427..432 and 467..526 belong to sibling changes to this emitter
-# (433..449 and 464..466 are this change's own). Until they land both engines
-# refuse them (a ValueError here, a builder refusal in the C twin; not the
-# "unknown config" that ends the family), so the configs past them stay
-# reachable.
+# gfx1250 small-K wgrad (small_c on the swapped problem), indices 427..432:
+# the AOT grid's 3- and 4-channel output layers in both dtypes (gathered and
+# vector X runs, a uniform wave index), a 5x5 filter whose padding 1 turns
+# into 3 on the swapped problem, and two specs both engines must reject:
+# small_k at stride 2 and small_k without small_c.
 # ---------------------------------------------------------------------------
-_RESERVED_CFG_BASE = 427
+_WGRAD_SK_CFG_BASE = 427
+
+
+def _wgrad_sk_spec(idx: int):
+    """Return (kind, spec, arch) for config ``_WGRAD_SK_CFG_BASE + idx``, or None."""
+
+    def sprob(cpg, kpg, *, F=3, stride=1, PAD=1, dtype="fp16"):
+        return DirectConvProblem(
+            N=2,
+            H=13,
+            W=37,
+            groups=1,
+            cpg=cpg,
+            kpg=kpg,
+            KH=F,
+            KW=F,
+            PAD=PAD,
+            stride=stride,
+            dtype=dtype,
+        )
+
+    def ws(problem, waves_k, waves_c, tiles_k, tiles_c, vec_x, sub_steps, wsr, rb, uw):
+        return DirectConvWgradSpec(
+            problem=problem,
+            name="rocke_direct_conv_wgrad_sk",
+            wave_size=32,
+            small_c=True,
+            small_k=True,
+            waves_k=waves_k,
+            waves_c=waves_c,
+            wave_tiles_k=tiles_k,
+            wave_tiles_c=tiles_c,
+            vec_x=vec_x,
+            sub_steps=sub_steps,
+            ws_replicas=wsr,
+            row_blocks=rb,
+            uniform_wave=uw,
+        )
+
+    table = {
+        0: ws(sprob(64, 3), 1, 1, 2, 2, 0, 2, 8, 512, False),
+        1: ws(sprob(320, 4, dtype="bf16"), 8, 1, 1, 3, 4, 2, 32, 512, False),
+        2: ws(sprob(128, 3, dtype="bf16"), 8, 1, 1, 3, 4, 4, 32, 512, True),
+        3: ws(sprob(16, 3, F=5, PAD=1), 2, 2, 1, 2, 8, 1, 4, 3, False),
+        # Must reject: small_k swaps X and dY, which needs stride 1.
+        4: ws(sprob(64, 3, stride=2), 1, 1, 2, 2, 0, 2, 8, 512, False),
+        # Must reject: small_k needs small_c (a dense problem, so the
+        # refusal is that one).
+        5: DirectConvWgradSpec(problem=sprob(64, 64), wave_size=32, small_k=True),
+    }
+    sel = table.get(idx)
+    if sel is None:
+        return None
+    return ("wgrad", sel, "gfx1250")
 
 
 # ---------------------------------------------------------------------------
 # DirectDepthwiseSpatialSpec(dgrad=True): stride-1 depthwise dgrad on the
 # small-group spatial kernel with the filter rotated by 180 degrees (11x11 and
 # 5x5 at C=3, 3x3 at C=16, both wave sizes); a stride-2 dgrad both engines
-# must reject. Follows the indices reserved for a sibling change (427..432).
+# must reject. Follows the small-K wgrad configs (427..432).
 # ---------------------------------------------------------------------------
 _SPATIAL_DGRAD_CFG_BASE = 433
 
@@ -3177,6 +3232,11 @@ def _rowblock_spec(idx: int):
     return None
 
 
+# Indices 467..526 belong to sibling changes to this emitter (433..449 and
+# 464..466 are this change's own). Until they land both engines refuse them (a
+# ValueError here, a builder refusal in the C twin; not the "unknown config"
+# that ends the family), so the configs past them stay reachable.
+# ---------------------------------------------------------------------------
 #: First index past this change's dot2 block (464..466).
 _RESERVED_END_CFG_BASE = 467
 
@@ -3396,8 +3456,11 @@ def _spec(idx: int):
         if sel is not None:
             return sel
         raise SystemExit(f"unknown config index {idx}")
-    if idx >= _RESERVED_CFG_BASE:
-        raise ValueError(f"config index {idx} is reserved")
+    if idx >= _WGRAD_SK_CFG_BASE:
+        sel = _wgrad_sk_spec(idx - _WGRAD_SK_CFG_BASE)
+        if sel is not None:
+            return sel
+        raise SystemExit(f"unknown config index {idx}")
     if idx >= _REG_KNOB_CFG_BASE:
         sel = _reg_knob_spec(idx - _REG_KNOB_CFG_BASE)
         if sel is not None:
