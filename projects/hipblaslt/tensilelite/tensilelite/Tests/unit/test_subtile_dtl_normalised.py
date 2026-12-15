@@ -63,9 +63,9 @@ def test_mxfp8_subtile_derives_the_direct_to_lds_kernel(gfx950_iim, assembler, d
     assert _fingerprint(sol) == _fingerprint(_mxfp8(gfx950_iim, assembler, 1))
 
 
-def test_subtile_dtl_plus_lds_buf_follows_the_normalised_request(gfx950_iim, assembler):
+def test_subtile_dtl_plus_lds_buf_is_dropped_whatever_the_direct_to_lds_request(gfx950_iim, assembler):
     sols = [_bf16(gfx950_iim, assembler, dtl, True, DtlPlusLdsBuf=1) for dtl in (0, 1)]
-    assert [sol["DtlPlusLdsBuf"] for sol in sols] == [1, 1]
+    assert [sol["DtlPlusLdsBuf"] for sol in sols] == [0, 0]
     assert _fingerprint(sols[0]) == _fingerprint(sols[1])
 
 

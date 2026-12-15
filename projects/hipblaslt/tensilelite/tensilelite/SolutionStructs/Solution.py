@@ -8841,8 +8841,9 @@ class Solution(collections.abc.Mapping):
       # SIA==3 only
       if state["_ScheduleIterAlg"] != 3:
         state["DtlPlusLdsBuf"] = 0
-      # The subtile schedule rotates through exactly PGR buffers, there is no spare one to add.
-      if state["UseSubtileImpl"] and state["PrefetchGlobalRead"] == 3:
+      # The subtile schedule rotates through exactly max(PGR, 2) LDS buffers (LogicalScheduler.ldsBuffers), so
+      # there is no spare one to add and NumLdsBlk, which SubtileLdsBuffers keys the rotation on, must match.
+      if state["UseSubtileImpl"]:
         state["DtlPlusLdsBuf"] = 0
       # restrict feature combinations
       if state["DtlPlusLdsBuf"]:
