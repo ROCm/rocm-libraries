@@ -1454,5 +1454,64 @@ TEST_P(CPU_RNNPublicErrors_NONE, RejectsUnsupportedAlgorithm)
 
 INSTANTIATE_TEST_SUITE_P(Quick, CPU_RNNPublicErrors_NONE, ::testing::Bool());
 
+using GPU_TensorOpBFloat16Guards_BFP16 = ::testing::TestWithParam<int>;
+
+TEST_P(GPU_TensorOpBFloat16Guards_BFP16, RejectsUnsupportedRanks)
+{
+    Handle handle;
+    RNN_OK(miopenCreate(&handle.value));
+
+    const auto check_rejected = [&](const std::vector<int>& alens,
+                                    const std::vector<int>& blens,
+                                    const std::vector<int>& clens) {
+        Tensor a_desc, b_desc, c_desc;
+        RNN_OK(miopenCreateTensorDescriptor(&a_desc.value));
+        RNN_OK(miopenCreateTensorDescriptor(&b_desc.value));
+        RNN_OK(miopenCreateTensorDescriptor(&c_desc.value));
+        RNN_OK(miopenSetTensorDescriptor(
+            a_desc, miopenBFloat16, static_cast<int>(alens.size()), alens.data(), nullptr));
+        RNN_OK(miopenSetTensorDescriptor(
+            b_desc, miopenBFloat16, static_cast<int>(blens.size()), blens.data(), nullptr));
+        RNN_OK(miopenSetTensorDescriptor(
+            c_desc, miopenBFloat16, static_cast<int>(clens.size()), clens.data(), nullptr));
+
+        auto bytes = [](const std::vector<int>& dims) {
+            std::size_t n = 1;
+            for(int d : dims)
+                n *= static_cast<std::size_t>(d);
+            return n * sizeof(std::uint16_t);
+        };
+        Buffer a_buf, b_buf, c_buf;
+        HIP_OK(hipMalloc(&a_buf.value, bytes(alens)));
+        HIP_OK(hipMalloc(&b_buf.value, bytes(blens)));
+        HIP_OK(hipMalloc(&c_buf.value, bytes(clens)));
+
+        const float alpha1 = 1.0f;
+        const float alpha2 = 1.0f;
+        const float beta   = 0.0f;
+        EXPECT_NE(miopenStatusSuccess,
+                  miopenOpTensor(handle,
+                                 miopenTensorOpAdd,
+                                 &alpha1,
+                                 a_desc,
+                                 a_buf,
+                                 &alpha2,
+                                 b_desc,
+                                 b_buf,
+                                 &beta,
+                                 c_desc,
+                                 c_buf));
+    };
+
+    // 4D shapes that would otherwise match OpTensorFwdBias, Op4dTensorLite,
+    // OpTensorLeadingOnes, or Op4dTensorGeneric, plus 5D (Op5dTensorGeneric).
+    check_rejected({2, 4, 3, 3}, {1, 4, 1, 1}, {2, 4, 3, 3});
+    check_rejected({2, 4, 3, 3}, {2, 4, 3, 3}, {2, 4, 3, 3});
+    check_rejected({2, 4, 3, 3}, {1, 1, 3, 3}, {2, 4, 3, 3});
+    check_rejected({2, 3, 4, 5, 6}, {2, 3, 4, 5, 6}, {2, 3, 4, 5, 6});
+}
+
+INSTANTIATE_TEST_SUITE_P(Quick, GPU_TensorOpBFloat16Guards_BFP16, ::testing::Values(0));
+
 #undef HIP_OK
 #undef RNN_OK

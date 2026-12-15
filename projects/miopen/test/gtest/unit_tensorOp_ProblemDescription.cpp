@@ -26,7 +26,6 @@
 
 #include <gtest/gtest.h>
 #include <miopen/tensorOp/problem_description.hpp>
-#include <miopen/tensorOp/solvers.hpp>
 
 #include "unit_TensorDescriptor.hpp"
 #include <miopen/float_equal.hpp>
@@ -197,63 +196,3 @@ TEST_P(CPU_TensorOpProblemDescription_NONE, TensorOpProblemDescription) { this->
 INSTANTIATE_TEST_SUITE_P(Standard,
                          CPU_TensorOpProblemDescription_NONE,
                          testing::ValuesIn(TestTensorOpPD::GetTestCases()));
-
-class CPU_TensorOpBFloat16Applicability_BFP16 : public ::testing::TestWithParam<int>
-{
-};
-
-TEST_P(CPU_TensorOpBFloat16Applicability_BFP16, UnsupportedSolversRejectBFloat16)
-{
-    const miopen::ExecutionContext ctx{};
-    const auto make_problem = [](miopenDataType_t dtype,
-                                 const std::vector<int>& alens,
-                                 const std::vector<int>& blens,
-                                 const std::vector<int>& clens,
-                                 bool non_standard_squash = false) {
-        const miopen::TensorDescriptor a_desc(dtype, alens);
-        const miopen::TensorDescriptor b_desc(dtype, blens);
-        const miopen::TensorDescriptor c_desc(dtype, clens);
-        const float beta = 0.0f;
-        return miopen::tensorOp::ProblemDescription(
-            miopenTensorOpAdd, &beta, a_desc, b_desc, c_desc, non_standard_squash);
-    };
-
-    // 3D squashed shape: Op2dTensorSquash accepts FP32 and rejects BF16 so Op3dTensorGeneric
-    // handles it.
-    const auto squash_fp32 = make_problem(miopenFloat, {1, 1, 8}, {1, 2, 8}, {1, 1, 8}, true);
-    const auto squash_bf16 = make_problem(miopenBFloat16, {1, 1, 8}, {1, 2, 8}, {1, 1, 8}, true);
-    EXPECT_TRUE(miopen::solver::tensorOp::Op2dTensorSquash{}.IsApplicable(ctx, squash_fp32));
-    EXPECT_FALSE(miopen::solver::tensorOp::Op2dTensorSquash{}.IsApplicable(ctx, squash_bf16));
-    EXPECT_TRUE(miopen::solver::tensorOp::Op3dTensorGeneric{}.IsApplicable(ctx, squash_bf16));
-
-    // 4D shapes: each unsupported 4D solver accepts FP32 and rejects BF16.
-    const auto bias_fp32 = make_problem(miopenFloat, {2, 4, 3, 3}, {1, 4, 1, 1}, {2, 4, 3, 3});
-    const auto bias_bf16 = make_problem(miopenBFloat16, {2, 4, 3, 3}, {1, 4, 1, 1}, {2, 4, 3, 3});
-    EXPECT_TRUE(miopen::solver::tensorOp::OpTensorFwdBias{}.IsApplicable(ctx, bias_fp32));
-    EXPECT_FALSE(miopen::solver::tensorOp::OpTensorFwdBias{}.IsApplicable(ctx, bias_bf16));
-
-    const auto lite4d_fp32 = make_problem(miopenFloat, {2, 4, 3, 3}, {2, 4, 3, 3}, {2, 4, 3, 3});
-    const auto lite4d_bf16 = make_problem(miopenBFloat16, {2, 4, 3, 3}, {2, 4, 3, 3}, {2, 4, 3, 3});
-    EXPECT_TRUE(miopen::solver::tensorOp::Op4dTensorLite{}.IsApplicable(ctx, lite4d_fp32));
-    EXPECT_FALSE(miopen::solver::tensorOp::Op4dTensorLite{}.IsApplicable(ctx, lite4d_bf16));
-
-    const auto ones_fp32 = make_problem(miopenFloat, {2, 4, 3, 3}, {1, 1, 3, 3}, {2, 4, 3, 3});
-    const auto ones_bf16 = make_problem(miopenBFloat16, {2, 4, 3, 3}, {1, 1, 3, 3}, {2, 4, 3, 3});
-    EXPECT_TRUE(miopen::solver::tensorOp::OpTensorLeadingOnes{}.IsApplicable(ctx, ones_fp32));
-    EXPECT_FALSE(miopen::solver::tensorOp::OpTensorLeadingOnes{}.IsApplicable(ctx, ones_bf16));
-
-    EXPECT_TRUE(miopen::solver::tensorOp::Op4dTensorGeneric{}.IsApplicable(ctx, lite4d_fp32));
-    EXPECT_FALSE(miopen::solver::tensorOp::Op4dTensorGeneric{}.IsApplicable(ctx, lite4d_bf16));
-    EXPECT_THROW(miopen::solver::tensorOp::Op4dTensorGeneric{}.GetSolution(ctx, lite4d_bf16),
-                 miopen::Exception);
-
-    // 5D shape: Op5dTensorGeneric accepts FP32 and rejects BF16.
-    const auto gen5d_fp32 =
-        make_problem(miopenFloat, {2, 3, 4, 5, 6}, {2, 3, 4, 5, 6}, {2, 3, 4, 5, 6});
-    const auto gen5d_bf16 =
-        make_problem(miopenBFloat16, {2, 3, 4, 5, 6}, {2, 3, 4, 5, 6}, {2, 3, 4, 5, 6});
-    EXPECT_TRUE(miopen::solver::tensorOp::Op5dTensorGeneric{}.IsApplicable(ctx, gen5d_fp32));
-    EXPECT_FALSE(miopen::solver::tensorOp::Op5dTensorGeneric{}.IsApplicable(ctx, gen5d_bf16));
-}
-
-INSTANTIATE_TEST_SUITE_P(Quick, CPU_TensorOpBFloat16Applicability_BFP16, testing::Values(0));
