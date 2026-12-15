@@ -595,8 +595,6 @@ class DirectNchwFwdSpec:
                 raise ValueError(
                     f"w_tail binaries serve W % {_ALIGN} != 0 only (W {p.W})"
                 )
-            if self.persist:
-                raise ValueError("w_tail: persist not supported")
         elif p.W % _ALIGN:
             raise ValueError(f"W {p.W} must be a multiple of {_ALIGN} (whole X runs)")
         if not (0 <= p.PAD_W <= _MAX_HALO) or self.halo_r > _MAX_HALO:
@@ -891,7 +889,7 @@ def build_direct_conv_nchw_fwd(
     T0 = decode(wg0)
 
     # w_tail: per x unit (in x_units order), W minus its first load column;
-    # element e is kept only when e < that (not persist, so one tile).
+    # element e is kept only when e < that (persist: carried per tile).
     x_rem: List[Value] = []
     # c_tail: channel group of each x unit (in x_units order) and first
     # chunk-relative channel of each W slot; masked against the chunk's
@@ -1152,10 +1150,12 @@ def build_direct_conv_nchw_fwd(
         xt, wt = load_thunks(cx, cw, x_offs, w_offs, ch)
         return [f() for f in xt], [f() for f in wt]
 
-    def commit(xs, ws):
+    def commit(xs, ws, xr=None):
         i = 0
         if WT:
             zero = b.vec_extract(b.zero_vec(io, 2), 0)
+            if xr is None:
+                xr = x_rem
         for ui, (_off, elems, dsts, _width) in enumerate(x_units):
             runs = xs[i : i + G]
             i += G
@@ -1163,7 +1163,7 @@ def build_direct_conv_nchw_fwd(
                 vals = [b.vec_extract(r, e) for r in runs]
                 if WT:
                     # Column (first load column + e) at or past W: zero.
-                    keep = b.cmp_lt(b.const_i32(e), x_rem[ui])
+                    keep = b.cmp_lt(b.const_i32(e), xr[ui])
                     vals = [b.select(keep, v, zero) for v in vals]
                 if G == 1:
                     b.smem_store_vN(X_smem, [c0, d], vals[0], 1)
@@ -1510,6 +1510,9 @@ def build_direct_conv_nchw_fwd(
         iter_args += [("ps_ch", c0), ("ps_t", wg0)]
         iter_args += [(f"ps_xo{i}", u[0]) for i, u in enumerate(x_units)]
         iter_args += [(f"ps_wo{i}", m[0]) for i, m in enumerate(w_meta)]
+        # w_tail: the columns-left values of the staged tile (hoisted per tile).
+        n_xr = len(x_rem) if WT else 0
+        iter_args += [(f"ps_xr{i}", v) for i, v in enumerate(x_rem[:n_xr])]
         loop = b.scf_for_iter(
             c0,
             b.mul(my_tiles, n_chunks),
@@ -1530,8 +1533,10 @@ def build_direct_conv_nchw_fwd(
             xo = list(carried[o : o + n_xo])
             o += n_xo
             wo = list(carried[o : o + n_wo])
+            o += n_wo
+            xr = list(carried[o : o + n_xr]) if WT else None
             b.sync(fence="workgroup")
-            commit(xs, ws)
+            commit(xs, ws, xr)
             b.sync(fence="workgroup")
             if spec.persist_ep:
                 # Epilogue of the previous tile, now that its staging is done.
@@ -1539,7 +1544,10 @@ def build_direct_conv_nchw_fwd(
                 ep = b.scf_if_else(prev, result_types=[zero.type] * n_acc)
                 with ep as (then_ctx, else_ctx):
                     with then_ctx:
-                        epilogue(accs, decode(b.sub(t, GP)))
+                        T_p = decode(b.sub(t, GP))
+                        epilogue(accs, T_p)
+                        if WT:
+                            tail_end_fix(T_p)
                         b.scf_yield(*[b.zero_vec_f32(ACC) for _ in range(n_acc)])
                     with else_ctx:
                         b.scf_yield(*accs)
@@ -1547,15 +1555,19 @@ def build_direct_conv_nchw_fwd(
             last = b.cmp_eq(ch, b.sub(n_chunks, c1))
             # Prefetch target: chunk 0 of the next tile after the last chunk
             # (clamped to a real tile past this workgroup's final one).
-            nb = b.scf_if_else(last, result_types=[c0.type] * (n_xo + n_wo))
+            nb = b.scf_if_else(last, result_types=[c0.type] * (n_xo + n_wo + n_xr))
             with nb as (then_ctx, else_ctx):
                 with then_ctx:
                     t_n = b.smin(b.add(t, GP), b.sub(n_tiles, c1))
+                    r0 = len(x_rem)
                     xu, wm = stage_meta(decode(t_n))
-                    b.scf_yield(*[u[0] for u in xu], *[m[0] for m in wm])
+                    xr_t = x_rem[r0:] if WT else []
+                    b.scf_yield(*[u[0] for u in xu], *[m[0] for m in wm], *xr_t)
                 with else_ctx:
-                    b.scf_yield(*xo, *wo)
-            xo_n, wo_n = list(nb.results[:n_xo]), list(nb.results[n_xo:])
+                    b.scf_yield(*xo, *wo, *(xr or []))
+            xo_n = list(nb.results[:n_xo])
+            wo_n = list(nb.results[n_xo : n_xo + n_wo])
+            xr_n = list(nb.results[n_xo + n_wo :])
             ch_n = b.select(last, c0, b.add(ch, c1))
             xs_n, ws_n = chunk_mfmas(
                 accs,
@@ -1568,16 +1580,22 @@ def build_direct_conv_nchw_fwd(
                 ep = b.scf_if_else(last, result_types=[zero.type] * n_acc)
                 with ep as (then_ctx, else_ctx):
                     with then_ctx:
-                        epilogue(accs, decode(t))
+                        T_c = decode(t)
+                        epilogue(accs, T_c)
+                        if WT:
+                            tail_end_fix(T_c)
                         b.scf_yield(*[b.zero_vec_f32(ACC) for _ in range(n_acc)])
                     with else_ctx:
                         b.scf_yield(*accs)
                 accs = list(ep.results)
             t_n2 = b.select(last, b.add(t, GP), t)
-            b.scf_yield(*accs, *xs_n, *ws_n, ch_n, t_n2, *xo_n, *wo_n)
+            b.scf_yield(*accs, *xs_n, *ws_n, ch_n, t_n2, *xo_n, *wo_n, *xr_n)
         if spec.persist_ep:
             t_end = loop.results[n_acc + n_x + len(ws0) + 1]
-            epilogue(list(loop.results[:n_acc]), decode(b.sub(t_end, GP)))
+            T_e = decode(b.sub(t_end, GP))
+            epilogue(list(loop.results[:n_acc]), T_e)
+            if WT:
+                tail_end_fix(T_e)
         return b.kernel
 
     if SC > 1:
