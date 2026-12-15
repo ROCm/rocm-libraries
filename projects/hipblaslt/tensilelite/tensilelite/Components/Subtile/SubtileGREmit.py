@@ -693,6 +693,13 @@ def _dtlKStepOperands(module, writer, tc, stepBytes, baseSoffset):
   subtile row's own soffset when it has one); the caller checks it in with
   _checkInKStepSoffset once the subtile's loads are emitted.
 
+  The soffset step still gets the zero fill of an out-of-range K window because
+  the gfx950 buffer range check counts soffset with the vgpr and instruction
+  offsets.  This is hardware behavior, not an architectural guarantee: LLVM's
+  raw buffer intrinsics document soffset as excluded from bounds checking.  It
+  was measured with a raw buffer load on gfx950 (soffset 0x1000, num_records 256
+  returns 0) and is pinned by subtile_mxfp8_swizzlea_depthu_soffset_range_bc1/bc3.yaml.
+
   Returns (offset12, soffset, tempSgpr); tempSgpr is None when unused.
   """
   if stepBytes <= SWIZZLE_DTL_OFFSET12_MAX:
