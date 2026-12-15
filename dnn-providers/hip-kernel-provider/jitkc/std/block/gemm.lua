@@ -73,7 +73,7 @@
 -- the way to LDS (issue, transform, commit by hand).
 
 local M = {}
-M.VERSION = 10
+M.VERSION = 11
 
 local lds_mod, copy, frag, pipeline = jitkc.import("std.lds"), jitkc.import("std.copy"), jitkc.import("std.frag"),
                                       jitkc.import("std.pipeline")
@@ -323,6 +323,51 @@ function RO:load_frag(W, _, _, _, drow, kk)
   return jitkc.vec(table.unpack(e))
 end
 
+-- ---- gfx11 replicated halves built in registers (replicate = "xchg") ------------------------------------------
+
+-- gfx11 WMMA takes every A / B fragment (16 K elements of one row) in both half-waves: lanes l and l + 16 hold the
+-- same data, so each lane reads the whole 32-byte run from LDS (two 16-byte reads, twice the bytes gfx12 reads for
+-- the same tile). half_xchg(L) reads half instead: half-wave h reads elements 8 h .. 8 h + 7 of its row (one 16-byte
+-- read) and takes the other half from lane l ^ 16 (v_permlanex16, one a dword), each lane then placing the two
+-- halves in K order (v_cndmask on the half): half the LDS bytes for 4 permlanex16 and 8 cndmask a fragment
+-- (replicate = "xchg"). korder false (replicate = "xchg_k"): no cndmask, each lane keeps its own half first, so the
+-- upper half-wave holds K 8..15, 0..7 for A and B alike; the products are unchanged only if the instruction pairs
+-- every A element with the B element of the same half-wave (UNVERIFIED until the GPU test, tests/test_gemm_sched.cpp,
+-- matches the reference bits). For an unswizzled std.lds tile (pad); other layouts are returned as they are.
+local function half_xchg(L, W, korder)
+  if L.swizzle or L.regs or L.kmajor or not L.stride then return L end
+  local shuffle = jitkc.import("std.shuffle")
+  local X = setmetatable({xchg = true}, {__index = L})
+  function X:frag_base(Wt, ln, row0)
+    self.ln = ln
+    return L.frag_base(self, Wt, ln, row0)
+  end
+  function X:load_frag(Wt, ptr, base, buf, drow, k)
+    local ln = self.ln
+    local at = self:frag_at(base, buf, drow, k)
+    local half = Wt.k_per_lane // 2
+    local own = ptr:load(at + ln.half * half, "vec<" .. Wt.ab .. "," .. half .. ">", math.min(16, half * types.bytes(Wt.ab)))
+    local ow = own:bitcast("vec<i32," .. (half * types.bytes(Wt.ab) // 4) .. ">")
+    local nd = half * types.bytes(Wt.ab) // 4
+    local lo, hi = {}, {}
+    for d = 0, nd - 1 do
+      local o = ow:extract(d)
+      local x = shuffle.xor16(o)
+      if korder then
+        lo[d + 1] = jitkc.select(ln.lo, o, x)
+        hi[d + 1] = jitkc.select(ln.lo, x, o)
+      else
+        lo[d + 1], hi[d + 1] = o, x
+      end
+    end
+    local all = {}
+    for d = 1, nd do all[#all + 1] = lo[d] end
+    for d = 1, nd do all[#all + 1] = hi[d] end
+    return jitkc.vec(table.unpack(all)):bitcast(Wt.frag_type)
+  end
+  return X
+end
+
 -- Whether layout L reads each fragment of atom A as one load's result (no VALU between the load and the MFMA:
 -- std.mfma's bare MFMA): an unswizzled std.lds layout, a swizzled one whose fragment fits one chunk, a k-major tile
 -- read with one ds_read_b64_tr_b16; a caller's layout only when it says so (L.direct_frag).
@@ -410,6 +455,15 @@ function M.new(p)
   g.LB = p.layout_b or LB
   if p.a_kmajor or p.b_kmajor then
     jitkc.note("std.block.gemm.kmajor", {a = p.a_kmajor and g.LA.derived or nil, b = p.b_kmajor and g.LB.derived or nil})
+  end
+  if p.replicate == "xchg" or p.replicate == "xchg_k" then
+    -- gfx11 WMMA: each half-wave reads half the fragment, the halves swapped across rows (half_xchg)
+    jitkc.require(A.ab_replicated == true, "std.block.gemm: replicate = \"" .. p.replicate
+                  .. "\" is for gfx11 WMMA atoms (replicated halves)")
+    local korder = p.replicate == "xchg"
+    g.LA, g.LB = half_xchg(g.LA, A, korder), half_xchg(g.LB, A, korder)
+  elseif p.replicate ~= nil and p.replicate ~= "lds" then
+    error("std.block.gemm: replicate must be \"lds\", \"xchg\" or \"xchg_k\", got " .. tostring(p.replicate))
   end
   if p.lds == "auto" then
     jitkc.note("std.block.gemm.lds", {a = g.LA.derived, b = g.LB.derived})

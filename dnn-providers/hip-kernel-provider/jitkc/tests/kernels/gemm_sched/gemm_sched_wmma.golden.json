@@ -90,10 +90,10 @@
    }
   },
   "gfx942": {
-   "unsupported": "compile/unsupported: constraint violated: target.wmma_layout == \"gfx11\" || target.wmma_layout == \"gfx12\" || target.wmma_layout == \"gfx1250\" (knobs: {\"bk\":32,\"bm\":128,\"bn\":64,\"dtype\":\"f16\",\"lds\":\"pad\",\"sched\":\"auto\"}, target gfx942)"
+   "unsupported": "compile/unsupported: constraint violated: target.wmma_layout == \"gfx11\" || target.wmma_layout == \"gfx12\" || target.wmma_layout == \"gfx1250\" (knobs: {\"bk\":32,\"bm\":128,\"bn\":64,\"depth\":2,\"dtype\":\"f16\",\"lds\":\"pad\",\"rep\":\"lds\",\"sched\":\"auto\"}, target gfx942)"
   },
   "gfx950": {
-   "unsupported": "compile/unsupported: constraint violated: target.wmma_layout == \"gfx11\" || target.wmma_layout == \"gfx12\" || target.wmma_layout == \"gfx1250\" (knobs: {\"bk\":32,\"bm\":128,\"bn\":64,\"dtype\":\"f16\",\"lds\":\"pad\",\"sched\":\"auto\"}, target gfx950)"
+   "unsupported": "compile/unsupported: constraint violated: target.wmma_layout == \"gfx11\" || target.wmma_layout == \"gfx12\" || target.wmma_layout == \"gfx1250\" (knobs: {\"bk\":32,\"bm\":128,\"bn\":64,\"depth\":2,\"dtype\":\"f16\",\"lds\":\"pad\",\"rep\":\"lds\",\"sched\":\"auto\"}, target gfx950)"
   }
  },
  "toolchain": {

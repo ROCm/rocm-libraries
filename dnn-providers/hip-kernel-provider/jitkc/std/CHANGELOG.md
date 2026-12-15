@@ -5,6 +5,12 @@ One line per API change: `[major|minor|patch] module: change`. The library versi
 
 ## Unreleased
 
+- [minor] block.gemm (11): `replicate = "xchg" | "xchg_k"` (gfx11 WMMA): each half-wave reads half of every replicated
+  fragment (one 16-byte LDS read a lane in place of two) and takes the other half from lane ^ 16 (v_permlanex16);
+  "xchg" places the halves in K order (v_cndmask: 12 VALU a fragment), "xchg_k" leaves the upper half-wave in its own
+  K order (4 VALU a fragment; correct only if the instruction pairs A and B within a half-wave: UNVERIFIED until
+  the GPU test). Default "lds" (as before). tests: gemm_sched_wmma knobs depth and rep, gemm_sched_wmma_xchg (ISA
+  rules), 128x128 WMMA variants (64x64 a wave, 128 accumulators a lane), compile gates on gfx1151 and gfx1201.
 - [patch] block.gemm: `G:store` with B in registers (`kmajor = "regs"`, no hook) stores each accumulator row's tn
   consecutive columns as one vector (one 16-byte store at tn = 8 f16) instead of tn element stores tn columns
   apart (a wave's element stores touched tn times the cache lines; the explicit-GEMM conv engine's register-operand

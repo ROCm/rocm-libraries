@@ -261,9 +261,9 @@ endif()
 if(JITKC_BUILD_TESTS AND JITKC_HIP_LIB)
   # Compiler and C API GPU tests: every tests/test_<name>.cpp (jitkc_add_kernel_tests), run on the test kernels.
   jitkc_add_kernel_tests(DIR ${_B}/tests ROOT ${_B} ARG_DIR ${_K})
-  # The gemm_sched variants test_gemm_sched runs, compiled for each CDNA target without a GPU: a variant that does
+  # The gemm_sched variants test_gemm_sched runs, compiled for CDNA and RDNA targets without a GPU: a variant that does
   # not compile (a schedule region over a masked edge path) fails on CPU before a GPU run
-  foreach(_t gfx90a gfx942 gfx950)
+  foreach(_t gfx90a gfx942 gfx950 gfx1151 gfx1201)
     add_test(NAME jitkc_gemm_sched_compile_${_t}
              COMMAND $<TARGET_FILE:jitkc_test_gemm_sched> ${_B}/tests/kernels/gemm_sched ${_t} --compile-only)
     set_tests_properties(jitkc_gemm_sched_compile_${_t} PROPERTIES LABELS "nogpu" TIMEOUT 900)

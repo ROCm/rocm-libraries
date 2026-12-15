@@ -12,7 +12,8 @@
 // order, so the same bits) and K-major operands loaded straight into registers (kread regs: std.block.gemm kmajor =
 // "regs", the operand's rows permuted, the outputs mapped back; the same bits) (VARIANTS), each for the atom shapes
 // in SHAPES; plus non-power-of-two AGPR tiles on their
-// own M (ODD, against the CPU only)
+// own M (ODD, against the CPU only). The last two run both kernels on 128x128 tiles (WMMA: 64x64 a wave, 128
+// accumulators a lane on wave32)
 // (gemm_sched_mfma: the default atom as std.block.gemm runs it, 32x32x16 on gfx950, and 32x32x8):
 //   - small-integer inputs: the output equals the CPU product bit for bit (gfx11: within the f32 bound, as random
 //     inputs: its WMMA is not exact on integer inputs, an exact 0 sum came out -7.9e-6 on gfx1151; the std.mma
@@ -160,7 +161,7 @@ struct Variant
 };
 // AGPR accumulators (acc agpr: the same MFMAs in the same order) and other tiles (each output element sums its K
 // products in the same order whatever the tile) give the reference's bits too.
-const std::array<Variant, 21> VARIANTS
+const std::array<Variant, 25> VARIANTS
     = {{{"pad", "none", "", "", "", ""},
         {"pad", "hotloop", "", "", "", ""},
         {"pad", "auto", "", "", "", ""},
@@ -181,17 +182,26 @@ const std::array<Variant, 21> VARIANTS
         {"pad", "none", "kloop", "b", "regs", R"(,"depth":1)"},
         {"pad", "none", "overlap", "b", "regs", ""},
         {"pad", "none", "kloop", "b", "regs", R"(,"bn":256,"wn":1,"acc":"agpr","depth":1)"},
-        {"pad", "none", "kloop", "a", "regs", R"(,"bm":256,"wm":1,"acc":"agpr","depth":1)"}}};
+        {"pad", "none", "kloop", "a", "regs", R"(,"bm":256,"wm":1,"acc":"agpr","depth":1)"},
+        {"pad", "none", "", "", "", R"(,"bm":128,"bn":128,"depth":1)"},
+        {"auto", "none", "", "", "", R"(,"bm":128,"bn":128)"},
+        {"pad", "none", "", "", "", R"(,"rep":"xchg")"},
+        {"pad", "none", "", "", "", R"(,"bm":128,"bn":128,"depth":1,"rep":"xchg")"}}};
 
 // Non-power-of-two and AGPR tiles on their own problem (M a multiple of the tile), against the CPU: {M, knobs}.
 struct Odd
 {
+    bool mfma; // the kernel it runs on: gemm_sched_mfma (true) or gemm_sched_wmma
     int m;
     const char* knobs;
 };
-const std::array<Odd, 2> ODD
-    = {{{576, R"(,"bm":288,"bn":128,"wm":1,"wn":4,"stages":1,"acc":"agpr")"},
-        {512, R"(,"bm":256,"bn":128,"wm":2,"wn":1,"stages":1,"acc":"auto")"}}};
+// gemm_sched_wmma rep xchg_k: the upper half-wave's fragments in their own K order (a different summation order, so
+// only the CPU check)
+const std::array<Odd, 4> ODD
+    = {{{true, 576, R"(,"bm":288,"bn":128,"wm":1,"wn":4,"stages":1,"acc":"agpr")"},
+        {true, 512, R"(,"bm":256,"bn":128,"wm":2,"wn":1,"stages":1,"acc":"auto")"},
+        {false, 256, R"(,"rep":"xchg_k")"},
+        {false, 256, R"(,"bm":128,"bn":128,"depth":1,"rep":"xchg_k")"}}};
 
 const std::array<const char*, 2> SHAPES = {"auto", "32x32x8"};
 
@@ -322,6 +332,10 @@ int main(int argc, char** argv)
                     {
                         continue;
                     }
+                    if(mfma && std::strstr(extra, R"("rep")") != nullptr)
+                    {
+                        continue; // gfx11 WMMA fragment option
+                    }
                     Loaded l;
                     std::string why;
                     const std::string knobs
@@ -336,7 +350,11 @@ int main(int argc, char** argv)
                     const int r = build(ctx, desc, knobs, target, l, why, !compileOnly);
                     if(r == 2)
                     {
-                        break; // this kernel is not for this target
+                        if(first)
+                        {
+                            break; // this kernel is not for this target
+                        }
+                        continue; // this variant is not (gfx11-only options on gfx12)
                     }
                     const std::string label
                         = std::string(kernel).substr(11) + (!shape.empty() ? "/" + shape : "") + "/"
@@ -375,11 +393,11 @@ int main(int argc, char** argv)
                     first = false;
                     unload(l);
                 }
-                for(const auto& [m, oknobs] : ODD)
+                for(const auto& [omfma, m, oknobs] : ODD)
                 {
-                    if(!mfma)
+                    if(omfma != mfma)
                     {
-                        break;
+                        continue;
                     }
                     Loaded l;
                     std::string why;
@@ -389,6 +407,10 @@ int main(int argc, char** argv)
                     const std::string label = std::string(kernel).substr(11) + "/" + shape + "/M"
                                               + std::to_string(m) + oknobs;
                     const int r = build(ctx, desc, knobs, target, l, why, !compileOnly);
+                    if(r == 2)
+                    {
+                        continue; // not for this target (gfx11-only options on gfx12)
+                    }
                     if(r != 0)
                     {
                         std::printf("  %s %s: FAIL (%s)\n", label.c_str(), dt, why.c_str());

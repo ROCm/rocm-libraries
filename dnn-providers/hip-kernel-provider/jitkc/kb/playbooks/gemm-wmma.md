@@ -145,6 +145,18 @@ follows `std.target` `sched_hotloop`, which is set from the measurements below o
   roughly 41%, 35%, 58%, 57%, 55%, 71% and 33%. `std.block.gemm` is the portable form, far from the ceiling on
   CDNA3/4 (no direct-to-LDS loads, 4 waves): beating `none` is a low bar. Peaks SOURCED(product specs).
 
+- **128 accumulators a lane (RDNA).** hipBLASLt's best gfx1201 16-bit kernel runs a 128x128x32 tile on 4 waves (64x64
+  a wave, 128 accumulators a lane, 256 VGPRs, two LDS buffers, register prefetch 2). `std.block.gemm` builds that
+  tile (`gemm_sched_wmma` bm = bn = 128): gfx1151 / gfx1101 251 VGPRs, no spill at prefetch 2; gfx1201 spilled 36
+  bytes at prefetch 2 with pad-8 tiles and none at prefetch 1 (248 VGPRs) or with `lds = "auto"` (239). VERIFIED(compiler);
+  timing pending.
+- **gfx11 replicated fragments (`replicate`).** gfx11 WMMA takes each A / B fragment in both half-waves, so every lane
+  reads the whole 32-byte run (twice gfx12's LDS bytes for the same tile: 32 against 16 b128 reads a K tile at
+  128x128). `replicate = "xchg"` reads half a lane and swaps halves with `v_permlanex16`, placing them in K order with
+  `v_cndmask`: LDS reads 32 -> 16 a K tile, VALU 46 -> 238 (6 more a WMMA). `"xchg_k"` skips the reorder: VALU 46 ->
+  110, if the hardware pairs A and B within a half-wave (UNVERIFIED). WMMA and VALU share the vector ALU on gfx11, so
+  either pays only where LDS bounds the loop. VERIFIED(compiler, gfx1151); timing pending.
+
 ## Quantized / dequant GEMM
 
 WMMA runs on the vector ALU, so dequantization serializes with it: measure VALU per WMMA in the inner loop
