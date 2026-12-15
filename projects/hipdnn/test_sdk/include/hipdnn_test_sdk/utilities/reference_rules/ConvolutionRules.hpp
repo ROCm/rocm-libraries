@@ -43,14 +43,40 @@ inline ConvolutionFwdDataTypes
             node.compute_data_type()};
 }
 
-/// Convolution forward: x, w and y each FLOAT, HALF, BFLOAT16 or an fp8 type, in any
-/// combination; the arithmetic runs in the node's compute type (FLOAT, DOUBLE, HALF or
-/// BFLOAT16). Scaling of fp8 data is not part of the node: a graph scales with separate
-/// pointwise nodes.
+/// Floating-point storage types supported by convolution: FLOAT, HALF, BFLOAT16, fp8, or DOUBLE.
+constexpr bool isConvFloatStorage(hipdnn_flatbuffers_sdk::data_objects::DataType type)
+{
+    return isReferenceFloatStorageType(type)
+           || type == hipdnn_flatbuffers_sdk::data_objects::DataType::DOUBLE;
+}
+
+/// Integer input storage types supported by quantized convolution: INT8 or UINT8.
+constexpr bool isConvIntInput(hipdnn_flatbuffers_sdk::data_objects::DataType type)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::DataType;
+    return type == DataType::INT8 || type == DataType::UINT8;
+}
+
+/// Output storage types supported by quantized INT32-compute convolution: INT32, INT8, or FLOAT.
+constexpr bool isConvIntOutput(hipdnn_flatbuffers_sdk::data_objects::DataType type)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::DataType;
+    return type == DataType::INT32 || type == DataType::INT8 || type == DataType::FLOAT;
+}
+
+/// Convolution forward: either (1) x, w and y each FLOAT, DOUBLE, HALF, BFLOAT16 or an fp8 type
+/// with FLOAT, DOUBLE, HALF or BFLOAT16 compute; or (2) quantized integer convolution with
+/// INT8/UINT8 x and w, INT32/INT8/FLOAT y, and INT32 compute. Scaling of fp8/int8 data is not
+/// part of the node: a graph scales with separate pointwise nodes.
 inline bool acceptsConvolutionFwd(const ConvolutionFwdDataTypes& types)
 {
-    return isReferenceFloatStorageType(types.x) && isReferenceFloatStorageType(types.w)
-           && isReferenceFloatStorageType(types.y) && isReferenceComputeType(types.compute);
+    const bool floatBranch = isConvFloatStorage(types.x) && isConvFloatStorage(types.w)
+                             && isConvFloatStorage(types.y)
+                             && isReferenceComputeType(types.compute);
+    const bool intBranch = types.compute == hipdnn_flatbuffers_sdk::data_objects::DataType::INT32
+                           && isConvIntInput(types.x) && isConvIntInput(types.w)
+                           && isConvIntOutput(types.y);
+    return floatBranch || intBranch;
 }
 
 /// The data types a convolution backward data node carries, per tensor role.
@@ -87,13 +113,18 @@ inline ConvolutionBwdDataTypes
             node.compute_data_type()};
 }
 
-/// Convolution backward data: dy, w and dx each FLOAT, HALF, BFLOAT16 or an fp8 type, in any
-/// combination; the arithmetic runs in the node's compute type (FLOAT, DOUBLE, HALF or
-/// BFLOAT16).
+/// Convolution backward data: either (1) dy, w and dx each FLOAT, DOUBLE, HALF, BFLOAT16 or an fp8
+/// type with FLOAT, DOUBLE, HALF or BFLOAT16 compute; or (2) quantized integer convolution with
+/// INT8/UINT8 dy and w, INT32/INT8/FLOAT dx, and INT32 compute.
 inline bool acceptsConvolutionBwd(const ConvolutionBwdDataTypes& types)
 {
-    return isReferenceFloatStorageType(types.dy) && isReferenceFloatStorageType(types.w)
-           && isReferenceFloatStorageType(types.dx) && isReferenceComputeType(types.compute);
+    const bool floatBranch = isConvFloatStorage(types.dy) && isConvFloatStorage(types.w)
+                             && isConvFloatStorage(types.dx)
+                             && isReferenceComputeType(types.compute);
+    const bool intBranch = types.compute == hipdnn_flatbuffers_sdk::data_objects::DataType::INT32
+                           && isConvIntInput(types.dy) && isConvIntInput(types.w)
+                           && isConvIntOutput(types.dx);
+    return floatBranch || intBranch;
 }
 
 /// The data types a convolution backward weights node carries, per tensor role.
@@ -130,13 +161,18 @@ inline ConvolutionWrwDataTypes
             node.compute_data_type()};
 }
 
-/// Convolution backward weights: x, dy and dw each FLOAT, HALF, BFLOAT16 or an fp8 type, in any
-/// combination; the arithmetic runs in the node's compute type (FLOAT, DOUBLE, HALF or
-/// BFLOAT16).
+/// Convolution backward weights: either (1) x, dy and dw each FLOAT, DOUBLE, HALF, BFLOAT16 or an
+/// fp8 type with FLOAT, DOUBLE, HALF or BFLOAT16 compute; or (2) quantized integer convolution
+/// with INT8/UINT8 x and dy, INT32/INT8/FLOAT dw, and INT32 compute.
 inline bool acceptsConvolutionWrw(const ConvolutionWrwDataTypes& types)
 {
-    return isReferenceFloatStorageType(types.x) && isReferenceFloatStorageType(types.dy)
-           && isReferenceFloatStorageType(types.dw) && isReferenceComputeType(types.compute);
+    const bool floatBranch = isConvFloatStorage(types.x) && isConvFloatStorage(types.dy)
+                             && isConvFloatStorage(types.dw)
+                             && isReferenceComputeType(types.compute);
+    const bool intBranch = types.compute == hipdnn_flatbuffers_sdk::data_objects::DataType::INT32
+                           && isConvIntInput(types.x) && isConvIntInput(types.dy)
+                           && isConvIntOutput(types.dw);
+    return floatBranch || intBranch;
 }
 
 } // namespace hipdnn_test_sdk::utilities::reference_rules

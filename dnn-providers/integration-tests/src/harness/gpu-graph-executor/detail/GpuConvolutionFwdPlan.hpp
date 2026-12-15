@@ -7,10 +7,12 @@
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/FlatbufferTypeHelpers.hpp>
 #include <hipdnn_flatbuffers_sdk/utilities/FlatbufferUtils.hpp>
+#include <hipdnn_test_sdk/utilities/ConvolutionValidation.hpp>
 #include <hipdnn_test_sdk/utilities/ReferenceDataTypeRules.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/PlanUtils.hpp>
 #include <hipdnn_test_sdk/utilities/detail/FlatbufferTensorAttributesUtils.hpp>
 
+#include "GpuScalarOperand.hpp"
 #include "IGpuGraphNodePlanBuilder.hpp"
 #include "IGpuGraphNodePlanExecutor.hpp"
 
@@ -83,7 +85,11 @@ public:
                                                          _params.stride,
                                                          _params.dilation,
                                                          _params.prePadding,
-                                                         _params.postPadding);
+                                                         _params.postPadding,
+                                                         1.0,
+                                                         0.0,
+                                                         false,
+                                                         _params.convMode);
     }
 
 private:
@@ -105,13 +111,6 @@ public:
             return false;
         }
 
-        // The kernels implement cross-correlation only; they do not flip the filter.
-        if(nodeAttributes->conv_mode()
-           != hipdnn_flatbuffers_sdk::data_objects::ConvMode::CROSS_CORRELATION)
-        {
-            return false;
-        }
-
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->x_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->w_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->y_tensor_uid());
@@ -125,14 +124,19 @@ public:
 
         CHECK_NO_RAGGED_TENSORS(tensorMap);
 
-        // Reject if any operand is runtime pass-by-value; the conv fwd plan
-        // cannot resolve a PBV host scalar. ConvolutionFwd has no scalar
-        // operand today, but scan all three tensors so the guard holds if the
-        // schema ever adds one.
-        return !anyOperandIsRuntimePassByValue(tensorMap,
-                                               {nodeAttributes->x_tensor_uid(),
-                                                nodeAttributes->w_tensor_uid(),
-                                                nodeAttributes->y_tensor_uid()});
+        if(anyNonScalarOperandIsPassByValue(tensorMap,
+                                            {nodeAttributes->x_tensor_uid(),
+                                             nodeAttributes->w_tensor_uid(),
+                                             nodeAttributes->y_tensor_uid()}))
+        {
+            return false;
+        }
+
+        return hipdnn_test_sdk::utilities::checkConvolutionNodeParams(
+            tensorMap.at(nodeAttributes->x_tensor_uid()),
+            tensorMap.at(nodeAttributes->w_tensor_uid()),
+            tensorMap.at(nodeAttributes->y_tensor_uid()),
+            *nodeAttributes);
     }
 
     std::unique_ptr<IGpuGraphNodePlanExecutor>

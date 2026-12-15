@@ -384,6 +384,36 @@ TEST(TestGpuConvFwdRefValidation, ThrowsOnOutputDimValueMismatch)
                  std::invalid_argument);
 }
 
+TEST(TestGpuConvFwdRefValidation, ThrowsOnZeroDimAndGroupDivisibility)
+{
+    SKIP_IF_NO_DEVICES();
+    Tensor<float> zeroX({1, 1, 0, 4});
+    Tensor<float> w({1, 1, 3, 3});
+    Tensor<float> zeroY({1, 1, 0, 2});
+    EXPECT_THROW(GpuFpReferenceConvolution::fprop<float>(
+                     zeroX, w, zeroY, Vec{1, 1}, Vec{1, 1}, Vec{0, 0}, Vec{0, 0}),
+                 std::invalid_argument);
+
+    Tensor<float> xBadGroup({1, 4, 4, 4});
+    Tensor<float> wBadGroup({3, 2, 3, 3});
+    Tensor<float> yBadGroup({1, 3, 2, 2});
+    EXPECT_THROW(GpuFpReferenceConvolution::fprop<float>(
+                     xBadGroup, wBadGroup, yBadGroup, Vec{1, 1}, Vec{1, 1}, Vec{0, 0}, Vec{0, 0}),
+                 std::invalid_argument);
+}
+
+TEST(TestGpuConvFwdRefValidation, ThrowsOnUnsetConvMode)
+{
+    SKIP_IF_NO_DEVICES();
+    Tensor<float> x({1, 1, 4, 4});
+    Tensor<float> w({1, 1, 3, 3});
+    Tensor<float> y({1, 1, 2, 2});
+    EXPECT_THROW(
+        GpuFpReferenceConvolution::fprop<float>(
+            x, w, y, Vec{1, 1}, Vec{1, 1}, Vec{0, 0}, Vec{0, 0}, 1.0, 0.0, false, ConvMode::UNSET),
+        std::invalid_argument);
+}
+
 // ============================================================================
 // Standalone tests (TEST, not TEST_P).
 // These cover execution features that the parameterized shape tests do not
@@ -416,6 +446,20 @@ TEST(TestGpuConvFwdRefAsymPadBfp16, MatchesCpuRef)
     SKIP_IF_NO_DEVICES();
     runGpuVsCpuConvFwd<BFloat16Type>(
         {1, 1, 3, 3}, {1, 1, 3, 3}, {1, 1, 2, 2}, {1, 1}, {1, 1}, {1, 0}, {0, 1}, 0.1f);
+}
+
+TEST(TestGpuConvFwdRefAsymPadFp32, MatchesCpuRef1dAnd3d)
+{
+    SKIP_IF_NO_DEVICES();
+    runGpuVsCpuConvFwd<float>({2, 2, 7}, {4, 2, 3}, {2, 4, 6}, {1}, {1}, {2}, {0}, 1e-5f);
+    runGpuVsCpuConvFwd<float>({1, 2, 4, 4, 4},
+                              {2, 2, 3, 2, 3},
+                              {1, 2, 3, 3, 4},
+                              {1, 1, 1},
+                              {1, 1, 1},
+                              {1, 0, 2},
+                              {0, 1, 0},
+                              1e-5f);
 }
 
 // ============================================================================
@@ -724,6 +768,122 @@ TEST(TestGpuConvFwdRefInt8, Int8ToFloat)
             ASSERT_NEAR(y[ho * 2 + wo], expected, 1e-5f)
                 << "Int8->Float mismatch at (" << ho << "," << wo << ")";
         }
+    }
+}
+
+TEST(TestGpuConvFwdRefInt8, QuantizedAlphaBetaWithNarrowComputeToSinglePrecision)
+{
+    SKIP_IF_NO_DEVICES();
+
+    // Verify INT32 compute + FLOAT output does NOT truncate alpha*acc or beta*y through int!
+    Tensor<uint8_t> x({1, 1, 2, 2});
+    Tensor<int8_t> w({1, 1, 2, 2});
+    Tensor<float> y({1, 1, 1, 1});
+    x.setHostValue(uint8_t{1}, 0, 0, 0, 0);
+    x.setHostValue(uint8_t{2}, 0, 0, 0, 1);
+    x.setHostValue(uint8_t{3}, 0, 0, 1, 0);
+    x.setHostValue(uint8_t{1}, 0, 0, 1, 1);
+    w.fillWithValue(int8_t{1});
+    // acc = 1 + 2 + 3 + 1 = 7
+    y.setHostValue(1.5f, 0, 0, 0, 0);
+
+    GpuFpReferenceConvolution::fprop<uint8_t, int8_t, float, int32_t>(
+        x, w, y, {1, 1}, {1, 1}, {0, 0}, 0.5, 0.25);
+
+    // 0.5 * 7 + 0.25 * 1.5 = 3.5 + 0.375 = 3.875
+    EXPECT_NEAR(y.memory().hostData()[0], 3.875f, 1e-5f);
+}
+
+TEST(TestGpuConvFwdRefFp64, MatchesCpuRef)
+{
+    SKIP_IF_NO_DEVICES();
+    runGpuVsCpuConvFwd<double, double>(
+        {2, 4, 4, 5}, {6, 2, 3, 2}, {2, 6, 2, 4}, {1, 1}, {1, 1}, {0, 0}, {0, 0}, 1e-12f);
+}
+
+TEST(TestGpuConvFwdRefConvMode, MatchesCpuRefAllSpatialRanks)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const auto runCase = [](const std::vector<int64_t>& xDims,
+                            const std::vector<int64_t>& wDims,
+                            const std::vector<int64_t>& yDims,
+                            const std::vector<int64_t>& strides,
+                            const std::vector<int64_t>& dilations,
+                            const std::vector<int64_t>& prePad,
+                            const std::vector<int64_t>& postPad) {
+        Tensor<float> x(xDims);
+        Tensor<float> w(wDims);
+        Tensor<float> yCpu(yDims);
+        Tensor<float> yGpu(yDims);
+        fillWithRandomValues(x, -1.0f, 1.0f, 11);
+        fillWithRandomValues(w, -1.0f, 1.0f, 22);
+        x.memory().hostData();
+        w.memory().hostData();
+
+        CpuFpReferenceConvolution::fprop<float, float, float, double>(
+            x, w, yCpu, strides, dilations, prePad, postPad, ConvMode::CONVOLUTION);
+        GpuFpReferenceConvolution::fprop<float, float, float, double>(x,
+                                                                      w,
+                                                                      yGpu,
+                                                                      strides,
+                                                                      dilations,
+                                                                      prePad,
+                                                                      postPad,
+                                                                      1.0,
+                                                                      0.0,
+                                                                      false,
+                                                                      ConvMode::CONVOLUTION);
+        assertAllClose(yCpu, yGpu, 1e-5f);
+    };
+
+    runCase({2, 4, 9}, {6, 2, 3}, {2, 6, 4}, {2}, {2}, {1}, {2});
+    runCase({2, 4, 6, 7}, {6, 2, 3, 2}, {2, 6, 3, 5}, {2, 1}, {1, 2}, {1, 0}, {0, 1});
+    runCase({1, 2, 5, 5, 6},
+            {4, 2, 2, 3, 2},
+            {1, 4, 3, 3, 4},
+            {2, 1, 2},
+            {1, 2, 1},
+            {1, 1, 0},
+            {0, 1, 2});
+}
+
+TEST(TestGpuConvFwdRefNd, MatchesCpuRefPackedAndNonPacked)
+{
+    SKIP_IF_NO_DEVICES();
+
+    for(const auto mode : {ConvMode::CROSS_CORRELATION, ConvMode::CONVOLUTION})
+    {
+        // Grouped 4D spatial (rank 6) with non-packed x and y strides
+        const std::vector<int64_t> xDims = {2, 4, 4, 3, 4, 3};
+        const std::vector<int64_t> xStrides = {600, 144, 40, 13, 3, 1};
+        const std::vector<int64_t> wDims = {6, 2, 2, 2, 3, 2};
+        const std::vector<int64_t> yDims = {2, 6, 3, 2, 3, 2};
+        const std::vector<int64_t> yStrides = {240, 38, 12, 6, 2, 1};
+
+        Tensor<float> x(xDims, xStrides);
+        Tensor<float> w(wDims);
+        Tensor<float> yCpu(yDims, yStrides);
+        Tensor<float> yGpu(yDims, yStrides);
+        fillWithRandomValues(x, -1.0f, 1.0f, 41);
+        fillWithRandomValues(w, -1.0f, 1.0f, 42);
+        x.memory().hostData();
+        w.memory().hostData();
+
+        CpuFpReferenceConvolution::fprop<float, float, float, double>(
+            x, w, yCpu, {1, 1, 1, 1}, {1, 1, 1, 1}, {0, 0, 1, 0}, {0, 0, 0, 0}, mode);
+        GpuFpReferenceConvolution::fprop<float, float, float, double>(x,
+                                                                      w,
+                                                                      yGpu,
+                                                                      {1, 1, 1, 1},
+                                                                      {1, 1, 1, 1},
+                                                                      {0, 0, 1, 0},
+                                                                      {0, 0, 0, 0},
+                                                                      1.0,
+                                                                      0.0,
+                                                                      false,
+                                                                      mode);
+        assertAllClose(yCpu, yGpu, 1e-4f);
     }
 }
 

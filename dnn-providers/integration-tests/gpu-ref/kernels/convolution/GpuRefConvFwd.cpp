@@ -42,7 +42,8 @@ extern "C" __global__ void convFwdRef1d(ConvFwdArgs1d args)
 
         for(long long kw = 0; kw < args.Kw; ++kw)
         {
-            long long wi = wo * args.strideW + kw * args.dilW - args.padW;
+            long long effKw = args.flipFilter ? (args.Kw - 1 - kw) : kw;
+            long long wi = wo * args.strideW + effKw * args.dilW - args.padW;
             if(wi < 0 || wi >= args.Wi)
             {
                 continue;
@@ -62,16 +63,7 @@ extern "C" __global__ void convFwdRef1d(ConvFwdArgs1d args)
     }
 
     long long yIdx = n * args.yStr.s[0] + k * args.yStr.s[1] + wo * args.yStr.s[2];
-    Y_TYPE* tag = nullptr;
-
-    if(args.beta == 0.0)
-    {
-        y[yIdx] = fromAccum(args.alpha * acc, tag);
-    }
-    else
-    {
-        y[yIdx] = fromAccum(args.alpha * acc + args.beta * toAccum(y[yIdx]), tag);
-    }
+    writeConvOutput(y[yIdx], acc, args.alpha, args.beta);
 }
 
 extern "C" __global__ void convFwdRef2d(ConvFwdArgs2d args)
@@ -109,7 +101,8 @@ extern "C" __global__ void convFwdRef2d(ConvFwdArgs2d args)
 
         for(long long kh = 0; kh < args.Kh; ++kh)
         {
-            long long hi = ho * args.strideH + kh * args.dilH - args.padH;
+            long long effKh = args.flipFilter ? (args.Kh - 1 - kh) : kh;
+            long long hi = ho * args.strideH + effKh * args.dilH - args.padH;
             if(hi < 0 || hi >= args.Hi)
             {
                 continue;
@@ -117,7 +110,8 @@ extern "C" __global__ void convFwdRef2d(ConvFwdArgs2d args)
 
             for(long long kw = 0; kw < args.Kw; ++kw)
             {
-                long long wi = wo * args.strideW + kw * args.dilW - args.padW;
+                long long effKw = args.flipFilter ? (args.Kw - 1 - kw) : kw;
+                long long wi = wo * args.strideW + effKw * args.dilW - args.padW;
                 if(wi < 0 || wi >= args.Wi)
                 {
                     continue;
@@ -141,16 +135,7 @@ extern "C" __global__ void convFwdRef2d(ConvFwdArgs2d args)
 
     long long yIdx
         = n * args.yStr.s[0] + k * args.yStr.s[1] + ho * args.yStr.s[2] + wo * args.yStr.s[3];
-    Y_TYPE* tag = nullptr;
-
-    if(args.beta == 0.0)
-    {
-        y[yIdx] = fromAccum(args.alpha * acc, tag);
-    }
-    else
-    {
-        y[yIdx] = fromAccum(args.alpha * acc + args.beta * toAccum(y[yIdx]), tag);
-    }
+    writeConvOutput(y[yIdx], acc, args.alpha, args.beta);
 }
 
 extern "C" __global__ void convFwdRef3d(ConvFwdArgs3d args)
@@ -190,7 +175,8 @@ extern "C" __global__ void convFwdRef3d(ConvFwdArgs3d args)
 
         for(long long kd = 0; kd < args.Kd; ++kd)
         {
-            long long di = do_ * args.strideD + kd * args.dilD - args.padD;
+            long long effKd = args.flipFilter ? (args.Kd - 1 - kd) : kd;
+            long long di = do_ * args.strideD + effKd * args.dilD - args.padD;
             if(di < 0 || di >= args.Di)
             {
                 continue;
@@ -198,7 +184,8 @@ extern "C" __global__ void convFwdRef3d(ConvFwdArgs3d args)
 
             for(long long kh = 0; kh < args.Kh; ++kh)
             {
-                long long hi = ho * args.strideH + kh * args.dilH - args.padH;
+                long long effKh = args.flipFilter ? (args.Kh - 1 - kh) : kh;
+                long long hi = ho * args.strideH + effKh * args.dilH - args.padH;
                 if(hi < 0 || hi >= args.Hi)
                 {
                     continue;
@@ -206,7 +193,8 @@ extern "C" __global__ void convFwdRef3d(ConvFwdArgs3d args)
 
                 for(long long kw = 0; kw < args.Kw; ++kw)
                 {
-                    long long wi = wo * args.strideW + kw * args.dilW - args.padW;
+                    long long effKw = args.flipFilter ? (args.Kw - 1 - kw) : kw;
+                    long long wi = wo * args.strideW + effKw * args.dilW - args.padW;
                     if(wi < 0 || wi >= args.Wi)
                     {
                         continue;
@@ -232,14 +220,105 @@ extern "C" __global__ void convFwdRef3d(ConvFwdArgs3d args)
 
     long long yIdx = n * args.yStr.s[0] + k * args.yStr.s[1] + do_ * args.yStr.s[2]
                      + ho * args.yStr.s[3] + wo * args.yStr.s[4];
-    Y_TYPE* tag = nullptr;
+    writeConvOutput(y[yIdx], acc, args.alpha, args.beta);
+}
 
-    if(args.beta == 0.0)
+extern "C" __global__ void convFwdRefNd(ConvNdArgs args)
+{
+    auto* x = static_cast<const X_TYPE*>(args.in0);
+    auto* w = static_cast<const W_TYPE*>(args.in1);
+    auto* y = static_cast<Y_TYPE*>(args.out);
+
+    long long idx = static_cast<long long>(blockIdx.x) * static_cast<long long>(blockDim.x)
+                    + static_cast<long long>(threadIdx.x);
+    if(idx >= args.totalWorkItems)
     {
-        y[yIdx] = fromAccum(args.alpha * acc, tag);
+        return;
     }
-    else
+
+    const int nSpatial = args.nSpatialDims;
+    const long long* xDims = args.meta;
+    const long long* xStrides = args.meta + nSpatial;
+    const long long* wDims = args.meta + (2 * nSpatial);
+    const long long* wStrides = args.meta + (3 * nSpatial);
+    const long long* yDims = args.meta + (4 * nSpatial);
+    const long long* yStrides = args.meta + (5 * nSpatial);
+    const long long* convStrides = args.meta + (6 * nSpatial);
+    const long long* dilations = args.meta + (7 * nSpatial);
+    const long long* prePaddings = args.meta + (8 * nSpatial);
+
+    long long ySpatialLinear = idx % args.outerSpatialCount;
+    long long tmp = idx / args.outerSpatialCount;
+    long long k = tmp % args.cOut;
+    long long n = tmp / args.cOut;
+
+    long long yIdx = n * args.yBatchStride + k * args.yChannelStride;
     {
-        y[yIdx] = fromAccum(args.alpha * acc + args.beta * toAccum(y[yIdx]), tag);
+        long long rem = ySpatialLinear;
+        for(int d = nSpatial - 1; d >= 0; --d)
+        {
+            long long coord = rem % yDims[d];
+            rem /= yDims[d];
+            yIdx += coord * yStrides[d];
+        }
     }
+
+    long long cPerGroup = args.cIn / args.nGroups;
+    long long kPerGroup = args.cOut / args.nGroups;
+    long long g = k / kPerGroup;
+    long long baseInputChannel = g * cPerGroup;
+
+    COMPUTE_TYPE acc = static_cast<COMPUTE_TYPE>(0);
+
+    for(long long c = 0; c < cPerGroup; ++c)
+    {
+        long long xChannel = baseInputChannel + c;
+        long long xChannelBase = n * args.xBatchStride + xChannel * args.xChannelStride;
+        long long wChannelBase = k * args.wOutChannelStride + c * args.wInChannelStride;
+
+        for(long long fLinear = 0; fLinear < args.innerSpatialCount; ++fLinear)
+        {
+            long long yRem = ySpatialLinear;
+            long long fRem = fLinear;
+            long long xSpatialOff = 0;
+            long long wSpatialOff = 0;
+            bool inBounds = true;
+
+            for(int d = nSpatial - 1; d >= 0; --d)
+            {
+                long long yo = yRem % yDims[d];
+                yRem /= yDims[d];
+                long long kw = fRem % wDims[d];
+                fRem /= wDims[d];
+
+                long long effKw = args.flipFilter ? (wDims[d] - 1 - kw) : kw;
+                long long xi = yo * convStrides[d] + effKw * dilations[d] - prePaddings[d];
+                if(xi < 0 || xi >= xDims[d])
+                {
+                    inBounds = false;
+                    break;
+                }
+                xSpatialOff += xi * xStrides[d];
+                wSpatialOff += kw * wStrides[d];
+            }
+
+            if(!inBounds)
+            {
+                continue;
+            }
+
+            long long xIdx = xChannelBase + xSpatialOff;
+            long long wIdx = wChannelBase + wSpatialOff;
+
+#ifdef USE_TF32
+            float xf = truncateToTf32(static_cast<float>(toAccum(x[xIdx])));
+            float wf = truncateToTf32(static_cast<float>(toAccum(w[wIdx])));
+            acc += static_cast<COMPUTE_TYPE>(xf) * static_cast<COMPUTE_TYPE>(wf);
+#else
+            acc += toAccum(x[xIdx]) * toAccum(w[wIdx]);
+#endif
+        }
+    }
+
+    writeConvOutput(y[yIdx], acc, args.alpha, args.beta);
 }

@@ -49,30 +49,45 @@ std::set<TypeTuple> acceptedConvolutionFwdTuples()
 } // namespace
 
 // The set both references accept. A change here changes what the CPU and GPU references grade,
-// so it is a contract, not a detail: every combination of FLOAT, HALF, BFLOAT16 and the four
-// fp8 storage types, with FLOAT, DOUBLE, HALF or BFLOAT16 compute.
+// so it is a contract, not a detail: (1) every combination of FLOAT, DOUBLE, HALF, BFLOAT16 and
+// the four fp8 storage types, with FLOAT, DOUBLE, HALF or BFLOAT16 compute; or (2) INT8/UINT8
+// inputs, INT32/INT8/FLOAT output, with INT32 compute.
 TEST(TestReferenceDataTypeRules, ConvolutionFwdAcceptsExactlyTheReferenceSet)
 {
-    const std::array storage = {DataType::FLOAT,
-                                DataType::HALF,
-                                DataType::BFLOAT16,
-                                DataType::FP8_E4M3,
-                                DataType::FP8_E5M2,
-                                DataType::FP8_E4M3_FNUZ,
-                                DataType::FP8_E5M2_FNUZ};
-    const std::array compute
+    const std::array floatStorage = {DataType::FLOAT,
+                                     DataType::DOUBLE,
+                                     DataType::HALF,
+                                     DataType::BFLOAT16,
+                                     DataType::FP8_E4M3,
+                                     DataType::FP8_E5M2,
+                                     DataType::FP8_E4M3_FNUZ,
+                                     DataType::FP8_E5M2_FNUZ};
+    const std::array floatCompute
         = {DataType::FLOAT, DataType::DOUBLE, DataType::HALF, DataType::BFLOAT16};
     std::set<TypeTuple> expected;
-    for(const auto x : storage)
+    for(const auto x : floatStorage)
     {
-        for(const auto w : storage)
+        for(const auto w : floatStorage)
         {
-            for(const auto y : storage)
+            for(const auto y : floatStorage)
             {
-                for(const auto c : compute)
+                for(const auto c : floatCompute)
                 {
                     expected.emplace(x, w, y, c);
                 }
+            }
+        }
+    }
+
+    const std::array intInputs = {DataType::INT8, DataType::UINT8};
+    const std::array intOutputs = {DataType::INT32, DataType::INT8, DataType::FLOAT};
+    for(const auto x : intInputs)
+    {
+        for(const auto w : intInputs)
+        {
+            for(const auto y : intOutputs)
+            {
+                expected.emplace(x, w, y, DataType::INT32);
             }
         }
     }

@@ -25,22 +25,25 @@ public:
     {
         using namespace hipdnn_flatbuffers_sdk::data_objects;
 
-        bool validNode = (node.attributes_type() == NodeAttributes::ConvolutionFwdAttributes
-                          || node.attributes_type() == NodeAttributes::ConvolutionBwdAttributes);
+        if(node.attributes_type() == NodeAttributes::ConvolutionFwdAttributes)
+        {
+            const auto* convAttr = node.attributes_as_ConvolutionFwdAttributes();
+            return convAttr != nullptr && isSupportedConvMode(convAttr->conv_mode());
+        }
 
         if(node.attributes_type() == NodeAttributes::ConvolutionBwdAttributes)
         {
-            auto convAttr = node.attributes_as_ConvolutionBwdAttributes();
-            validNode &= convAttr->conv_mode() == ConvMode::CROSS_CORRELATION;
+            const auto* convAttr = node.attributes_as_ConvolutionBwdAttributes();
+            return convAttr != nullptr && isSupportedConvMode(convAttr->conv_mode());
         }
 
-        if(node.attributes_type() == NodeAttributes::ConvolutionFwdAttributes)
+        if(node.attributes_type() == NodeAttributes::ConvolutionWrwAttributes)
         {
-            auto convAttr = node.attributes_as_ConvolutionFwdAttributes();
-            validNode &= convAttr->conv_mode() == ConvMode::CROSS_CORRELATION;
+            const auto* convAttr = node.attributes_as_ConvolutionWrwAttributes();
+            return convAttr != nullptr && isSupportedConvMode(convAttr->conv_mode());
         }
 
-        return validNode;
+        return false;
     }
 
     // Overload for uniform padding
@@ -50,10 +53,12 @@ public:
                       hipdnn_data_sdk::utilities::TensorBase<YDataType>& y,
                       const std::vector<int64_t>& strides,
                       const std::vector<int64_t>& dilations,
-                      const std::vector<int64_t>& padding)
+                      const std::vector<int64_t>& padding,
+                      hipdnn_flatbuffers_sdk::data_objects::ConvMode convMode
+                      = hipdnn_flatbuffers_sdk::data_objects::ConvMode::CROSS_CORRELATION)
     {
         fprop<XDataType, WDataType, YDataType, ComputeDataType>(
-            x, w, y, strides, dilations, padding, padding);
+            x, w, y, strides, dilations, padding, padding, convMode);
     }
 
     template <class XDataType, class WDataType, class YDataType, class ComputeDataType = float>
@@ -63,9 +68,14 @@ public:
                       const std::vector<int64_t>& strides,
                       const std::vector<int64_t>& dilations,
                       const std::vector<int64_t>& prePadding,
-                      const std::vector<int64_t>& postPadding)
+                      const std::vector<int64_t>& postPadding,
+                      hipdnn_flatbuffers_sdk::data_objects::ConvMode convMode
+                      = hipdnn_flatbuffers_sdk::data_objects::ConvMode::CROSS_CORRELATION)
     {
-        validateInput(x, w, y, {"x", "w", "y"}, strides, dilations, prePadding, postPadding);
+        validateInput(
+            x, w, y, {"x", "w", "y"}, strides, dilations, prePadding, postPadding, convMode);
+        const bool flipFilter
+            = (convMode == hipdnn_flatbuffers_sdk::data_objects::ConvMode::CONVOLUTION);
 
         // Extract dimensions - NC[spatial...] format for x/y, [G*K][C][spatial...] for w
         const auto& xDims = x.dims();
@@ -115,14 +125,16 @@ public:
                 wStrides.data() + 2,
                 xStrides.data() + 2,
                 [&](size_t dim, int64_t kernelIndex) {
+                    const int64_t effKernelIndex
+                        = flipFilter ? (kernelSpatialDims[dim] - 1 - kernelIndex) : kernelIndex;
                     const int64_t xIndex = (ySpatialIndices[dim] * strides[dim])
-                                           + (kernelIndex * dilations[dim]) - prePadding[dim];
+                                           + (effKernelIndex * dilations[dim]) - prePadding[dim];
 
                     // In either case, this position does not exist in the logical x tensor.
-                    // 1.  (y_idx * stride) + (kernel_idx * dilation) - prePadding < 0
-                    //  => (y_idx * stride) + (kernel_idx * dilation) < prePadding
-                    // 2.  (y_idx * stride) + (kernel_idx * dilation) - prePadding >= x_dim
-                    //  => (y_idx * stride) + (kernel_idx * dilation) >= x_dim + prePadding
+                    // 1.  (y_idx * stride) + (eff_kernel_idx * dilation) - prePadding < 0
+                    //  => (y_idx * stride) + (eff_kernel_idx * dilation) < prePadding
+                    // 2.  (y_idx * stride) + (eff_kernel_idx * dilation) - prePadding >= x_dim
+                    //  => (y_idx * stride) + (eff_kernel_idx * dilation) >= x_dim + prePadding
                     // It is implicit in Case 2 that the position could be in the postPadding region.
                     return (xIndex < 0 || xIndex >= xSpatialDims[dim]) ? -1 : xIndex;
                 });
@@ -136,7 +148,7 @@ public:
             const XDataType* xBatch
                 = xBase + (nIdx * xStrides[0]) + (gIdx * channelsPerGroup * xStrides[1]);
 
-            auto accumulator = static_cast<ComputeDataType>(0.0f);
+            ComputeDataType accumulator{0};
 
             const auto& taps = window.expand();
             for(int64_t c = 0; c < channelsPerGroup; ++c)
@@ -156,7 +168,7 @@ public:
                                     + hipdnn_test_sdk::detail::flatOffset(
                                         ySpatialIndices, yStrides.data() + 2, nSpatialDims);
 
-            yBase[yOffset] = static_cast<YDataType>(accumulator);
+            yBase[yOffset] = hipdnn_test_sdk::detail::safeConvert<YDataType>(accumulator);
         };
 
         // Build dimensions for parallel iteration
@@ -177,10 +189,12 @@ public:
                       const hipdnn_data_sdk::utilities::TensorBase<DyDataType>& gradY,
                       const std::vector<int64_t>& strides,
                       const std::vector<int64_t>& dilations,
-                      const std::vector<int64_t>& padding)
+                      const std::vector<int64_t>& padding,
+                      hipdnn_flatbuffers_sdk::data_objects::ConvMode convMode
+                      = hipdnn_flatbuffers_sdk::data_objects::ConvMode::CROSS_CORRELATION)
     {
         dgrad<DxDataType, WDataType, DyDataType, ComputeDataType>(
-            gradX, w, gradY, strides, dilations, padding, padding);
+            gradX, w, gradY, strides, dilations, padding, padding, convMode);
     }
 
     template <class DxDataType, class WDataType, class DyDataType, class ComputeDataType = float>
@@ -190,10 +204,21 @@ public:
                       const std::vector<int64_t>& strides,
                       const std::vector<int64_t>& dilations,
                       const std::vector<int64_t>& prePadding,
-                      const std::vector<int64_t>& postPadding)
+                      const std::vector<int64_t>& postPadding,
+                      hipdnn_flatbuffers_sdk::data_objects::ConvMode convMode
+                      = hipdnn_flatbuffers_sdk::data_objects::ConvMode::CROSS_CORRELATION)
     {
-        validateInput(
-            gradX, w, gradY, {"dx", "w", "dy"}, strides, dilations, prePadding, postPadding);
+        validateInput(gradX,
+                      w,
+                      gradY,
+                      {"dx", "w", "dy"},
+                      strides,
+                      dilations,
+                      prePadding,
+                      postPadding,
+                      convMode);
+        const bool flipFilter
+            = (convMode == hipdnn_flatbuffers_sdk::data_objects::ConvMode::CONVOLUTION);
 
         // Extract dimensions - NC[spatial...] format for x/y, [G*K][C][spatial...] for w
         const auto& xDims = gradX.dims();
@@ -242,22 +267,24 @@ public:
                 wStrides.data() + 2,
                 yStrides.data() + 2,
                 [&](size_t dim, int64_t kernelIndex) -> int64_t {
-                    const int64_t tmp
-                        = xSpatialIndices[dim] + prePadding[dim] - (kernelIndex * dilations[dim]);
+                    const int64_t effKernelIndex
+                        = flipFilter ? (kernelSpatialDims[dim] - 1 - kernelIndex) : kernelIndex;
+                    const int64_t tmp = xSpatialIndices[dim] + prePadding[dim]
+                                        - (effKernelIndex * dilations[dim]);
 
                     // Check if the current x position could have contributed to an y element. If the
                     // remainder is non-zero, this combination is not aligned with the stride, so it's not a valid
                     // mapping from the forward pass.
-                    if(tmp % strides[dim] != 0)
+                    if(tmp < 0 || tmp % strides[dim] != 0)
                     {
                         return -1;
                     }
 
                     // Check if position does not exist in the logical y tensor.
-                    // 1.  (x_idx + prePadding - (kernel_idx * dilation)) / stride < 0
+                    // 1.  (x_idx + prePadding - (eff_kernel_idx * dilation)) / stride < 0
                     //  => numerator < 0 => sampling from a location before the y tensor
-                    // 2.  (x_idx + prePadding - (kernel_idx * dilation)) / stride >= y_dim
-                    //  => x_idx + prePadding >= (y_dim * stride) + (kernel_idx * dilation) => beyond the y tensor
+                    // 2.  (x_idx + prePadding - (eff_kernel_idx * dilation)) / stride >= y_dim
+                    //  => x_idx + prePadding >= (y_dim * stride) + (eff_kernel_idx * dilation) => beyond the y tensor
                     const int64_t yIndex = tmp / strides[dim];
                     return (yIndex < 0 || yIndex >= ySpatialDims[dim]) ? -1 : yIndex;
                 });
@@ -266,7 +293,7 @@ public:
                 = (nIdx * yStrides[0]) + (gIdx * yChannelsPerGroup * yStrides[1]);
             const int64_t wFilter = (gIdx * yChannelsPerGroup * wStrides[0]) + (cIdx * wStrides[1]);
 
-            auto vAcc = static_cast<ComputeDataType>(0.0f);
+            ComputeDataType vAcc{0};
 
             for(const auto& tap : window.expand())
             {
@@ -288,7 +315,7 @@ public:
                                         + hipdnn_test_sdk::detail::flatOffset(
                                             xSpatialIndices, xStrides.data() + 2, nSpatialDims);
 
-            gradXBase[gradXOffset] = static_cast<DxDataType>(vAcc);
+            gradXBase[gradXOffset] = hipdnn_test_sdk::detail::safeConvert<DxDataType>(vAcc);
         };
 
         // Build dimensions for parallel iteration
@@ -308,10 +335,12 @@ public:
                       const hipdnn_data_sdk::utilities::TensorBase<DyDataType>& gradY,
                       const std::vector<int64_t>& strides,
                       const std::vector<int64_t>& dilations,
-                      const std::vector<int64_t>& padding)
+                      const std::vector<int64_t>& padding,
+                      hipdnn_flatbuffers_sdk::data_objects::ConvMode convMode
+                      = hipdnn_flatbuffers_sdk::data_objects::ConvMode::CROSS_CORRELATION)
     {
         wgrad<XDataType, DwDataType, DyDataType, ComputeDataType>(
-            x, gradW, gradY, strides, dilations, padding, padding);
+            x, gradW, gradY, strides, dilations, padding, padding, convMode);
     }
 
     template <class XDataType, class DwDataType, class DyDataType, class ComputeDataType = float>
@@ -321,10 +350,21 @@ public:
                       const std::vector<int64_t>& strides,
                       const std::vector<int64_t>& dilations,
                       const std::vector<int64_t>& prePadding,
-                      const std::vector<int64_t>& postPadding)
+                      const std::vector<int64_t>& postPadding,
+                      hipdnn_flatbuffers_sdk::data_objects::ConvMode convMode
+                      = hipdnn_flatbuffers_sdk::data_objects::ConvMode::CROSS_CORRELATION)
     {
-        validateInput(
-            x, gradW, gradY, {"x", "dw", "dy"}, strides, dilations, prePadding, postPadding);
+        validateInput(x,
+                      gradW,
+                      gradY,
+                      {"x", "dw", "dy"},
+                      strides,
+                      dilations,
+                      prePadding,
+                      postPadding,
+                      convMode);
+        const bool flipFilter
+            = (convMode == hipdnn_flatbuffers_sdk::data_objects::ConvMode::CONVOLUTION);
 
         // Extract dimensions - NCHW format for x/y, [G*K][C][Y][X] for w (4D flattened)
         const auto& xDims = x.dims();
@@ -373,8 +413,12 @@ public:
                          yStrides.data() + 2,
                          xStrides.data() + 2,
                          [&](size_t dim, int64_t yIndex) {
+                             const int64_t effKernelIndex
+                                 = flipFilter
+                                       ? (kernelSpatialDims[dim] - 1 - kernelSpatialIndices[dim])
+                                       : kernelSpatialIndices[dim];
                              const int64_t xIndex = (yIndex * strides[dim])
-                                                    + (kernelSpatialIndices[dim] * dilations[dim])
+                                                    + (effKernelIndex * dilations[dim])
                                                     - prePadding[dim];
 
                              return (xIndex < 0 || xIndex >= xSpatialDims[dim]) ? -1 : xIndex;
@@ -385,7 +429,7 @@ public:
             const DyDataType* gradYChannel = gradYBase + (yChannelIdx * yStrides[1]);
             const XDataType* xChannel = xBase + (xChannelIdx * xStrides[1]);
 
-            auto vAcc = static_cast<ComputeDataType>(0.0f);
+            ComputeDataType vAcc{0};
 
             window.forEachTap([&](const hipdnn_test_sdk::detail::ConvolutionWindow::Tap& tap) {
                 for(int64_t n = 0; n < nBatch; ++n)
@@ -404,7 +448,7 @@ public:
                                                                               wStrides.data() + 2,
                                                                               nSpatialDims);
 
-            gradWBase[gradWOffset] = static_cast<DwDataType>(vAcc);
+            gradWBase[gradWOffset] = hipdnn_test_sdk::detail::safeConvert<DwDataType>(vAcc);
         };
 
         // Build dimensions for parallel iteration
@@ -435,8 +479,16 @@ private:
                               const std::vector<int64_t>& strides,
                               const std::vector<int64_t>& dilations,
                               const std::vector<int64_t>& prePadding,
-                              const std::vector<int64_t>& postPadding)
+                              const std::vector<int64_t>& postPadding,
+                              hipdnn_flatbuffers_sdk::data_objects::ConvMode convMode)
     {
+        if(!isSupportedConvMode(convMode))
+        {
+            throw std::invalid_argument(
+                std::string(PREFIX)
+                + "unsupported convolution mode (expected CROSS_CORRELATION or CONVOLUTION)");
+        }
+
         if(x.dims().size() < 3)
         {
             throw std::invalid_argument(

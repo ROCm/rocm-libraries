@@ -5,6 +5,7 @@
 
 #include <hipdnn-gpu-ref/detail/GpuRefKernelCompiler.hpp>
 #include <hipdnn-gpu-ref/detail/GpuRefLaunch.hpp>
+#include <hipdnn_data_sdk/utilities/MigratableMemory.hpp>
 
 #include <cstdint>
 #include <hip/hip_runtime.h>
@@ -50,6 +51,87 @@ Strides5 toStrides5(const std::vector<int64_t>& strides)
     return result;
 }
 
+int64_t spatialProduct(const std::vector<int64_t>& dims)
+{
+    int64_t prod = 1;
+    for(size_t i = 2; i < dims.size(); ++i)
+    {
+        prod *= dims[i];
+    }
+    return prod;
+}
+
+hipdnn_data_sdk::utilities::MigratableMemory<long long>
+    packNdMeta(const std::vector<int64_t>& xDims,
+               const std::vector<int64_t>& xStrides,
+               const std::vector<int64_t>& wDims,
+               const std::vector<int64_t>& wStrides,
+               const std::vector<int64_t>& yDims,
+               const std::vector<int64_t>& yStrides,
+               const std::vector<int64_t>& convStrides,
+               const std::vector<int64_t>& dilations,
+               const std::vector<int64_t>& prePaddings)
+{
+    const size_t nSpatial = xDims.size() - 2;
+    hipdnn_data_sdk::utilities::MigratableMemory<long long> meta(9 * nSpatial);
+    long long* buf = meta.hostData();
+    for(size_t d = 0; d < nSpatial; ++d)
+    {
+        buf[(0 * nSpatial) + d] = static_cast<long long>(xDims[d + 2]);
+        buf[(1 * nSpatial) + d] = static_cast<long long>(xStrides[d + 2]);
+        buf[(2 * nSpatial) + d] = static_cast<long long>(wDims[d + 2]);
+        buf[(3 * nSpatial) + d] = static_cast<long long>(wStrides[d + 2]);
+        buf[(4 * nSpatial) + d] = static_cast<long long>(yDims[d + 2]);
+        buf[(5 * nSpatial) + d] = static_cast<long long>(yStrides[d + 2]);
+        buf[(6 * nSpatial) + d] = static_cast<long long>(convStrides[d]);
+        buf[(7 * nSpatial) + d] = static_cast<long long>(dilations[d]);
+        buf[(8 * nSpatial) + d] = static_cast<long long>(prePaddings[d]);
+    }
+    meta.markHostModified();
+    return meta;
+}
+
+ConvNdArgs initNdArgsBase(const void* in0,
+                          const void* in1,
+                          void* out,
+                          const long long* metaDev,
+                          const std::vector<int64_t>& xDims,
+                          const std::vector<int64_t>& wDims,
+                          const std::vector<int64_t>& xTensorStrides,
+                          const std::vector<int64_t>& wTensorStrides,
+                          const std::vector<int64_t>& yTensorStrides,
+                          int64_t totalWorkItems,
+                          int64_t outerSpatialCount,
+                          int64_t innerSpatialCount,
+                          double alpha,
+                          double beta,
+                          bool flipFilter)
+{
+    ConvNdArgs args{};
+    args.in0 = in0;
+    args.in1 = in1;
+    args.out = out;
+    args.meta = metaDev;
+    args.n = static_cast<long long>(xDims[0]);
+    args.cIn = static_cast<long long>(xDims[1]);
+    args.cOut = static_cast<long long>(wDims[0]);
+    args.nGroups = static_cast<long long>(xDims[1] / wDims[1]);
+    args.xBatchStride = static_cast<long long>(xTensorStrides[0]);
+    args.xChannelStride = static_cast<long long>(xTensorStrides[1]);
+    args.wOutChannelStride = static_cast<long long>(wTensorStrides[0]);
+    args.wInChannelStride = static_cast<long long>(wTensorStrides[1]);
+    args.yBatchStride = static_cast<long long>(yTensorStrides[0]);
+    args.yChannelStride = static_cast<long long>(yTensorStrides[1]);
+    args.totalWorkItems = static_cast<long long>(totalWorkItems);
+    args.outerSpatialCount = static_cast<long long>(outerSpatialCount);
+    args.innerSpatialCount = static_cast<long long>(innerSpatialCount);
+    args.alpha = alpha;
+    args.beta = beta;
+    args.nSpatialDims = static_cast<int>(xDims.size() - 2);
+    args.flipFilter = flipFilter ? 1 : 0;
+    return args;
+}
+
 } // namespace
 
 // --- 1D kernel launcher ---
@@ -68,7 +150,8 @@ void GpuFpReferenceConvolution::launchFprop1d(const void* xPtr,
                                               const std::vector<int64_t>& padding,
                                               const std::vector<std::string>& defines,
                                               double alpha,
-                                              double beta)
+                                              double beta,
+                                              bool flipFilter)
 {
     auto& compiler = detail::GpuRefKernelCompiler::instance();
     auto& kernel = compiler.getOrCompile("GpuRefConvFwd.cpp", defines, "convFwdRef1d");
@@ -94,6 +177,7 @@ void GpuFpReferenceConvolution::launchFprop1d(const void* xPtr,
     args.groups = static_cast<long long>(nGroups);
     args.alpha = alpha;
     args.beta = beta;
+    args.flipFilter = flipFilter ? 1 : 0;
 
     const auto totalElements = xDims[0] * wDims[0] * yDims[2];
     detail::launchKernelForElements(kernel.function(), totalElements, &args, sizeof(args));
@@ -115,7 +199,8 @@ void GpuFpReferenceConvolution::launchFprop2d(const void* xPtr,
                                               const std::vector<int64_t>& padding,
                                               const std::vector<std::string>& defines,
                                               double alpha,
-                                              double beta)
+                                              double beta,
+                                              bool flipFilter)
 {
     auto& compiler = detail::GpuRefKernelCompiler::instance();
     auto& kernel = compiler.getOrCompile("GpuRefConvFwd.cpp", defines, "convFwdRef2d");
@@ -147,6 +232,7 @@ void GpuFpReferenceConvolution::launchFprop2d(const void* xPtr,
     args.groups = static_cast<long long>(nGroups);
     args.alpha = alpha;
     args.beta = beta;
+    args.flipFilter = flipFilter ? 1 : 0;
 
     const auto totalElements = xDims[0] * wDims[0] * yDims[2] * yDims[3];
     detail::launchKernelForElements(kernel.function(), totalElements, &args, sizeof(args));
@@ -168,7 +254,8 @@ void GpuFpReferenceConvolution::launchFprop3d(const void* xPtr,
                                               const std::vector<int64_t>& padding,
                                               const std::vector<std::string>& defines,
                                               double alpha,
-                                              double beta)
+                                              double beta,
+                                              bool flipFilter)
 {
     auto& compiler = detail::GpuRefKernelCompiler::instance();
     auto& kernel = compiler.getOrCompile("GpuRefConvFwd.cpp", defines, "convFwdRef3d");
@@ -206,8 +293,63 @@ void GpuFpReferenceConvolution::launchFprop3d(const void* xPtr,
     args.groups = static_cast<long long>(nGroups);
     args.alpha = alpha;
     args.beta = beta;
+    args.flipFilter = flipFilter ? 1 : 0;
 
     const auto totalElements = xDims[0] * wDims[0] * yDims[2] * yDims[3] * yDims[4];
+    detail::launchKernelForElements(kernel.function(), totalElements, &args, sizeof(args));
+}
+
+// --- Nd fprop kernel launcher ---
+
+void GpuFpReferenceConvolution::launchFpropNd(const void* xPtr,
+                                              const void* wPtr,
+                                              void* yPtr,
+                                              const std::vector<int64_t>& xDims,
+                                              const std::vector<int64_t>& wDims,
+                                              const std::vector<int64_t>& yDims,
+                                              const std::vector<int64_t>& xTensorStrides,
+                                              const std::vector<int64_t>& wTensorStrides,
+                                              const std::vector<int64_t>& yTensorStrides,
+                                              const std::vector<int64_t>& convStrides,
+                                              const std::vector<int64_t>& dilations,
+                                              const std::vector<int64_t>& padding,
+                                              const std::vector<std::string>& defines,
+                                              double alpha,
+                                              double beta,
+                                              bool flipFilter)
+{
+    auto& compiler = detail::GpuRefKernelCompiler::instance();
+    auto& kernel = compiler.getOrCompile("GpuRefConvFwd.cpp", defines, "convFwdRefNd");
+
+    auto meta = packNdMeta(xDims,
+                           xTensorStrides,
+                           wDims,
+                           wTensorStrides,
+                           yDims,
+                           yTensorStrides,
+                           convStrides,
+                           dilations,
+                           padding);
+    const int64_t outerSpatial = spatialProduct(yDims);
+    const int64_t innerSpatial = spatialProduct(wDims);
+    const int64_t totalElements = xDims[0] * wDims[0] * outerSpatial;
+
+    auto args = initNdArgsBase(xPtr,
+                               wPtr,
+                               yPtr,
+                               meta.deviceData(),
+                               xDims,
+                               wDims,
+                               xTensorStrides,
+                               wTensorStrides,
+                               yTensorStrides,
+                               totalElements,
+                               outerSpatial,
+                               innerSpatial,
+                               alpha,
+                               beta,
+                               flipFilter);
+
     detail::launchKernelForElements(kernel.function(), totalElements, &args, sizeof(args));
 }
 
@@ -227,7 +369,8 @@ void GpuFpReferenceConvolution::launchDgrad1d(void* dxPtr,
                                               const std::vector<int64_t>& padding,
                                               const std::vector<std::string>& defines,
                                               double alpha,
-                                              double beta)
+                                              double beta,
+                                              bool flipFilter)
 {
     auto& compiler = detail::GpuRefKernelCompiler::instance();
     auto& kernel = compiler.getOrCompile("GpuRefConvBwd.cpp", defines, "convBwdRef1d");
@@ -253,6 +396,7 @@ void GpuFpReferenceConvolution::launchDgrad1d(void* dxPtr,
     args.groups = static_cast<long long>(nGroups);
     args.alpha = alpha;
     args.beta = beta;
+    args.flipFilter = flipFilter ? 1 : 0;
 
     const auto totalElements = dxDims[0] * dxDims[1] * dxDims[2];
     detail::launchKernelForElements(kernel.function(), totalElements, &args, sizeof(args));
@@ -274,7 +418,8 @@ void GpuFpReferenceConvolution::launchDgrad2d(void* dxPtr,
                                               const std::vector<int64_t>& padding,
                                               const std::vector<std::string>& defines,
                                               double alpha,
-                                              double beta)
+                                              double beta,
+                                              bool flipFilter)
 {
     auto& compiler = detail::GpuRefKernelCompiler::instance();
     auto& kernel = compiler.getOrCompile("GpuRefConvBwd.cpp", defines, "convBwdRef2d");
@@ -306,6 +451,7 @@ void GpuFpReferenceConvolution::launchDgrad2d(void* dxPtr,
     args.groups = static_cast<long long>(nGroups);
     args.alpha = alpha;
     args.beta = beta;
+    args.flipFilter = flipFilter ? 1 : 0;
 
     const auto totalElements = dxDims[0] * dxDims[1] * dxDims[2] * dxDims[3];
     detail::launchKernelForElements(kernel.function(), totalElements, &args, sizeof(args));
@@ -327,7 +473,8 @@ void GpuFpReferenceConvolution::launchDgrad3d(void* dxPtr,
                                               const std::vector<int64_t>& padding,
                                               const std::vector<std::string>& defines,
                                               double alpha,
-                                              double beta)
+                                              double beta,
+                                              bool flipFilter)
 {
     auto& compiler = detail::GpuRefKernelCompiler::instance();
     auto& kernel = compiler.getOrCompile("GpuRefConvBwd.cpp", defines, "convBwdRef3d");
@@ -365,8 +512,63 @@ void GpuFpReferenceConvolution::launchDgrad3d(void* dxPtr,
     args.groups = static_cast<long long>(nGroups);
     args.alpha = alpha;
     args.beta = beta;
+    args.flipFilter = flipFilter ? 1 : 0;
 
     const auto totalElements = dxDims[0] * dxDims[1] * dxDims[2] * dxDims[3] * dxDims[4];
+    detail::launchKernelForElements(kernel.function(), totalElements, &args, sizeof(args));
+}
+
+// --- Nd dgrad kernel launcher ---
+
+void GpuFpReferenceConvolution::launchDgradNd(void* dxPtr,
+                                              const void* wPtr,
+                                              const void* dyPtr,
+                                              const std::vector<int64_t>& dxDims,
+                                              const std::vector<int64_t>& wDims,
+                                              const std::vector<int64_t>& dyDims,
+                                              const std::vector<int64_t>& dxTensorStrides,
+                                              const std::vector<int64_t>& wTensorStrides,
+                                              const std::vector<int64_t>& dyTensorStrides,
+                                              const std::vector<int64_t>& convStrides,
+                                              const std::vector<int64_t>& dilations,
+                                              const std::vector<int64_t>& padding,
+                                              const std::vector<std::string>& defines,
+                                              double alpha,
+                                              double beta,
+                                              bool flipFilter)
+{
+    auto& compiler = detail::GpuRefKernelCompiler::instance();
+    auto& kernel = compiler.getOrCompile("GpuRefConvBwd.cpp", defines, "convBwdRefNd");
+
+    auto meta = packNdMeta(dxDims,
+                           dxTensorStrides,
+                           wDims,
+                           wTensorStrides,
+                           dyDims,
+                           dyTensorStrides,
+                           convStrides,
+                           dilations,
+                           padding);
+    const int64_t outerSpatial = spatialProduct(dxDims);
+    const int64_t innerSpatial = spatialProduct(wDims);
+    const int64_t totalElements = dxDims[0] * dxDims[1] * outerSpatial;
+
+    auto args = initNdArgsBase(dyPtr,
+                               wPtr,
+                               dxPtr,
+                               meta.deviceData(),
+                               dxDims,
+                               wDims,
+                               dxTensorStrides,
+                               wTensorStrides,
+                               dyTensorStrides,
+                               totalElements,
+                               outerSpatial,
+                               innerSpatial,
+                               alpha,
+                               beta,
+                               flipFilter);
+
     detail::launchKernelForElements(kernel.function(), totalElements, &args, sizeof(args));
 }
 
@@ -386,7 +588,8 @@ void GpuFpReferenceConvolution::launchWgrad1d(const void* xPtr,
                                               const std::vector<int64_t>& padding,
                                               const std::vector<std::string>& defines,
                                               double alpha,
-                                              double beta)
+                                              double beta,
+                                              bool flipFilter)
 {
     auto& compiler = detail::GpuRefKernelCompiler::instance();
     auto& kernel = compiler.getOrCompile("GpuRefConvWrw.cpp", defines, "convWrwRef1d");
@@ -412,6 +615,7 @@ void GpuFpReferenceConvolution::launchWgrad1d(const void* xPtr,
     args.groups = static_cast<long long>(nGroups);
     args.alpha = alpha;
     args.beta = beta;
+    args.flipFilter = flipFilter ? 1 : 0;
 
     const auto totalElements = dwDims[0] * dwDims[1] * dwDims[2];
     detail::launchKernelForElements(kernel.function(), totalElements, &args, sizeof(args));
@@ -433,7 +637,8 @@ void GpuFpReferenceConvolution::launchWgrad2d(const void* xPtr,
                                               const std::vector<int64_t>& padding,
                                               const std::vector<std::string>& defines,
                                               double alpha,
-                                              double beta)
+                                              double beta,
+                                              bool flipFilter)
 {
     auto& compiler = detail::GpuRefKernelCompiler::instance();
     auto& kernel = compiler.getOrCompile("GpuRefConvWrw.cpp", defines, "convWrwRef2d");
@@ -465,6 +670,7 @@ void GpuFpReferenceConvolution::launchWgrad2d(const void* xPtr,
     args.groups = static_cast<long long>(nGroups);
     args.alpha = alpha;
     args.beta = beta;
+    args.flipFilter = flipFilter ? 1 : 0;
 
     const auto totalElements = dwDims[0] * dwDims[1] * dwDims[2] * dwDims[3];
     detail::launchKernelForElements(kernel.function(), totalElements, &args, sizeof(args));
@@ -486,7 +692,8 @@ void GpuFpReferenceConvolution::launchWgrad3d(const void* xPtr,
                                               const std::vector<int64_t>& padding,
                                               const std::vector<std::string>& defines,
                                               double alpha,
-                                              double beta)
+                                              double beta,
+                                              bool flipFilter)
 {
     auto& compiler = detail::GpuRefKernelCompiler::instance();
     auto& kernel = compiler.getOrCompile("GpuRefConvWrw.cpp", defines, "convWrwRef3d");
@@ -524,8 +731,63 @@ void GpuFpReferenceConvolution::launchWgrad3d(const void* xPtr,
     args.groups = static_cast<long long>(nGroups);
     args.alpha = alpha;
     args.beta = beta;
+    args.flipFilter = flipFilter ? 1 : 0;
 
     const auto totalElements = dwDims[0] * dwDims[1] * dwDims[2] * dwDims[3] * dwDims[4];
+    detail::launchKernelForElements(kernel.function(), totalElements, &args, sizeof(args));
+}
+
+// --- Nd wgrad kernel launcher ---
+
+void GpuFpReferenceConvolution::launchWgradNd(const void* xPtr,
+                                              void* dwPtr,
+                                              const void* dyPtr,
+                                              const std::vector<int64_t>& xDims,
+                                              const std::vector<int64_t>& dwDims,
+                                              const std::vector<int64_t>& dyDims,
+                                              const std::vector<int64_t>& xTensorStrides,
+                                              const std::vector<int64_t>& dwTensorStrides,
+                                              const std::vector<int64_t>& dyTensorStrides,
+                                              const std::vector<int64_t>& convStrides,
+                                              const std::vector<int64_t>& dilations,
+                                              const std::vector<int64_t>& padding,
+                                              const std::vector<std::string>& defines,
+                                              double alpha,
+                                              double beta,
+                                              bool flipFilter)
+{
+    auto& compiler = detail::GpuRefKernelCompiler::instance();
+    auto& kernel = compiler.getOrCompile("GpuRefConvWrw.cpp", defines, "convWrwRefNd");
+
+    auto meta = packNdMeta(xDims,
+                           xTensorStrides,
+                           dwDims,
+                           dwTensorStrides,
+                           dyDims,
+                           dyTensorStrides,
+                           convStrides,
+                           dilations,
+                           padding);
+    const int64_t outerSpatial = spatialProduct(dwDims);
+    const int64_t innerSpatial = spatialProduct(dyDims);
+    const int64_t totalElements = dwDims[0] * dwDims[1] * outerSpatial;
+
+    auto args = initNdArgsBase(xPtr,
+                               dyPtr,
+                               dwPtr,
+                               meta.deviceData(),
+                               xDims,
+                               dwDims,
+                               xTensorStrides,
+                               dwTensorStrides,
+                               dyTensorStrides,
+                               totalElements,
+                               outerSpatial,
+                               innerSpatial,
+                               alpha,
+                               beta,
+                               flipFilter);
+
     detail::launchKernelForElements(kernel.function(), totalElements, &args, sizeof(args));
 }
 

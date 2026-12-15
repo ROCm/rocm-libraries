@@ -258,16 +258,55 @@ __device__ inline __hip_fp8_e8m0 roundScaleUp<__hip_fp8_e8m0>(double value)
 
 // --- safeConvert ---
 
+template <typename T>
+struct IsGpuRefFp8
+{
+    static constexpr bool VALUE = false;
+};
+
+template <int FORMAT>
+struct IsGpuRefFp8<GpuRefFp8<FORMAT>>
+{
+    static constexpr bool VALUE = true;
+};
+
 template <typename TargetType, typename SourceType>
 __device__ inline TargetType safeConvert(SourceType value)
 {
-    if constexpr(__is_same(TargetType, __bf16) || __is_same(TargetType, _Float16))
+    if constexpr(__is_same(TargetType, __bf16) || __is_same(TargetType, _Float16)
+                 || IsGpuRefFp8<TargetType>::VALUE)
     {
         return static_cast<TargetType>(static_cast<float>(value));
+    }
+    else if constexpr(__is_same(TargetType, double)
+                      && (__is_same(SourceType, __bf16) || __is_same(SourceType, _Float16)
+                          || IsGpuRefFp8<SourceType>::VALUE))
+    {
+        return static_cast<double>(static_cast<float>(value));
     }
     else
     {
         return static_cast<TargetType>(value);
+    }
+}
+
+// Writes convolution accumulator with optional alpha/beta scaling. When alpha == 1 && beta == 0,
+// converts directly from COMPUTE_TYPE so integer arithmetic does not round-trip through double.
+// When alpha != 1 || beta != 0, reads dst as double directly (without truncating through
+// COMPUTE_TYPE) and converts directly to OutType.
+template <typename OutType, typename AccType>
+__device__ inline void writeConvOutput(OutType& dst, AccType acc, double alpha, double beta)
+{
+    if(alpha == 1.0 && beta == 0.0)
+    {
+        dst = safeConvert<OutType>(acc);
+    }
+    else
+    {
+        const double scaledAcc = alpha * safeConvert<double>(acc);
+        const double result
+            = (beta == 0.0) ? scaledAcc : (scaledAcc + beta * safeConvert<double>(dst));
+        dst = safeConvert<OutType>(result);
     }
 }
 
