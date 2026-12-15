@@ -7,6 +7,7 @@ Full documentation for rocALUTION is available at [https://rocm.docs.amd.com/pro
 ### Changed
 * `LocalMatrix::Apply()` and `LocalMatrix::ApplyAdd()` now require distinct input and output vectors. Using the same vector could produce incorrect results.
 * `LocalMatrix::ExtractSubMatrix()` now requires non-negative offsets and sizes that keep the entire sub-matrix within the matrix. Previously, an invalid range could read past the end of the matrix.
+* `LocalMatrix::CMK()` and `LocalMatrix::RCMK()` now reject both tall and wide matrices. The same check applies when pairwise aggregation uses these orderings. A matrix with more columns than rows could corrupt memory.
 
 ### Resolved issues
 * Fixed `LocalVector` and `LocalMatrix` leaking a copy of their data when destroyed after `MoveToAcceleratorAsync()` or `MoveToHostAsync()` without a call to `Sync()`. Fixed `Clear()`, `LocalVector::Allocate()` and the functions that clear the object first, such as `SetDataPtr()` and the `LocalMatrix::Allocate*()` functions, after such a move without `Sync()`: the old entries came back once `Sync()` was called, and the data passed to `SetDataPtr()` went to the other backend. These functions and the destructors now wait for the transfer and cancel the move, so the object stays on its backend.

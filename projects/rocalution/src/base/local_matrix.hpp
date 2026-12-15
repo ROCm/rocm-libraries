@@ -367,7 +367,8 @@ namespace rocalution
 
         /** \brief Create permutation vector for CMK reordering of the matrix
       * \details
-      * The Cuthill-McKee ordering minimize the bandwidth of a given sparse matrix.
+      * The Cuthill-McKee ordering aims to reduce the bandwidth of a sparse matrix.
+      * The matrix must be square.
       *
       * @param[out]
       * permutation permutation vector for CMK reordering
@@ -385,8 +386,8 @@ namespace rocalution
 
         /** \brief Create permutation vector for reverse CMK reordering of the matrix
       * \details
-      * The Reverse Cuthill-McKee ordering minimize the bandwidth of a given sparse
-      * matrix.
+      * The reverse Cuthill-McKee ordering aims to reduce the bandwidth of a sparse
+      * matrix. The matrix must be square.
       *
       * @param[out]
       * permutation permutation vector for reverse CMK reordering

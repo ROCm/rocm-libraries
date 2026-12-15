@@ -4867,6 +4867,7 @@ namespace rocalution
         log_debug(this, "LocalMatrix::CMK()", permutation);
 
         assert(permutation != NULL);
+        assert(this->GetM() == this->GetN());
 
         assert(((this->matrix_ == this->matrix_host_)
                 && (permutation->vector_ == permutation->vector_host_))
@@ -4940,6 +4941,7 @@ namespace rocalution
         log_debug(this, "LocalMatrix::RCMK()", permutation);
 
         assert(permutation != NULL);
+        assert(this->GetM() == this->GetN());
 
         assert(((this->matrix_ == this->matrix_host_)
                 && (permutation->vector_ == permutation->vector_host_))

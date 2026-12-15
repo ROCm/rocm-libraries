@@ -2789,9 +2789,9 @@ TEST_P(local_matrix_formats, connectivity_order_sorts_the_rows_by_their_non_zero
     });
 }
 
-// Also for a tall matrix and for a matrix without diagonal entries, the orderings are
-// permutations of the rows, RCMK reverses CMK, and ConnectivityOrder sorts the rows
-TEST_P(local_matrix_formats, orderings_of_a_tall_matrix_and_of_a_cyclic_shift_permute_the_rows)
+// RCMK reverses CMK and ConnectivityOrder sorts the rows, also with empty rows
+// or without diagonal entries.
+TEST_P(local_matrix_formats, orderings_with_empty_rows_or_missing_diagonals_permute_the_rows)
 {
     if(is(MCSR))
     {
@@ -2817,10 +2817,17 @@ TEST_P(local_matrix_formats, orderings_of_a_tall_matrix_and_of_a_cyclic_shift_pe
                 connectivity.MoveToAccelerator();
             }
 
-            std::string log = logged([&] { A->CMK(&cmk); });
-            expect_fallback_warning(log, "CMK", native(*A, "CMK"));
-            log = logged([&] { A->RCMK(&rcmk); });
-            expect_fallback_warning(log, "RCMK", native(*A, "RCMK"));
+            // CMK and RCMK require a square matrix. Pad tall matrices with empty columns.
+            Csr<T> square = ref;
+            square.m      = square.n;
+
+            auto        S   = make(square);
+            std::string log = logged([&] { S->CMK(&cmk); });
+            expect_fallback_warning(log, "CMK", native(*S, "CMK"));
+            log = logged([&] { S->RCMK(&rcmk); });
+            expect_fallback_warning(log, "RCMK", native(*S, "RCMK"));
+            expect_kept(*S, square);
+
             log = logged([&] { A->ConnectivityOrder(&connectivity); });
             expect_fallback_warning(log, "ConnectivityOrder", native(*A, "ConnectivityOrder"));
             expect_kept(*A, ref);
@@ -4493,6 +4500,25 @@ TEST(local_matrix_preconditions, violations_end_the_program)
     auto w = make_local_vector(Backend::Host, std::vector<double>(5, 1.0));
     EXPECT_ASSERT_DEATH(W->ExtractRowVector(3, w.get()), "idx < this->GetM");
     EXPECT_ASSERT_DEATH(W->ReplaceRowVector(3, *w), "idx < this->GetM");
+
+    LocalVector<int> perm;
+    EXPECT_ASSERT_DEATH(W->CMK(&perm), "GetM.*GetN");
+    EXPECT_ASSERT_DEATH(W->RCMK(&perm), "GetM.*GetN");
+    auto tall = make_local_matrix(Backend::Host, rectangular(5, 3));
+    EXPECT_ASSERT_DEATH(tall->CMK(&perm), "GetM.*GetN");
+    EXPECT_ASSERT_DEATH(tall->RCMK(&perm), "GetM.*GetN");
+
+    // Pairwise aggregation calls CMK and RCMK directly on the CSR backend.
+    auto G = make_local_vector(Backend::Host, std::vector<int>(3, 0));
+    for(int ordering : {2, 3})
+    {
+        SCOPED_TRACE(ordering);
+        int  nc = 0, Gsize = 0, rGsize = 0;
+        int* rG = nullptr;
+        EXPECT_ASSERT_DEATH(
+            W->InitialPairwiseAggregation(0.25, nc, G.get(), Gsize, &rG, rGsize, ordering),
+            "nrow_ == this->ncol_");
+    }
 
     LocalMatrix<double> S;
     EXPECT_ASSERT_DEATH(A->ExtractSubMatrix(5, 0, 1, 1, &S), "row_offset");
