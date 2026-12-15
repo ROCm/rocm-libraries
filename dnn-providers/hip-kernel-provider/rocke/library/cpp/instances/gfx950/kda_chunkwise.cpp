@@ -4086,7 +4086,7 @@ std::vector<rocke_value_t*> py__emit_scan_body(const py_ScanCtx_t* sc,
     rocke_b_sync_lds_only_fence(b, fence);
     if(prefetch != nullptr)
     {
-        py__InputPrefetch_commit(prefetch, (*issued));
+        py__InputPrefetch_commit(prefetch, issued.value());
     }
     for(int64_t jt_60 : py::range(NC_T))
     {
