@@ -404,52 +404,14 @@ inline bool eq_int_f64(int64_t i, double d)
     return static_cast<int64_t>(d) == i;
 }
 
+/* Python repr() of an Optional[str]: "None", or rocke_py_str_repr (ir.h), the
+ * engine's one port of str.__repr__. */
 inline std::string repr(const char* s)
 {
     if(s == NULL)
         return "None";
-    /* CPython quotes with ' unless the text holds a ' and no " */
-    const bool dq = strchr(s, '\'') != NULL && strchr(s, '"') == NULL;
-    const char q = dq ? '"' : '\'';
-    std::string out(1, q);
-    /* Python str.__repr__: backslash and the quote char get a backslash; \t \n \r
-     * are spelled; the other ASCII controls and DEL are \xNN (lowercase hex); the
-     * C1 controls U+0080..U+009F (UTF-8 C2 80..C2 9F) are \x80..\x9f. Other
-     * non-ASCII text is kept verbatim. NOT reproduced: Python also escapes the
-     * remaining non-printable unicode (e.g. U+00A0, U+00AD, U+2028, format and
-     * private-use categories, unassigned code points) via its unicode tables. */
-    static const char hex[] = "0123456789abcdef";
-    auto put_x = [&](unsigned c) {
-        out += "\\x";
-        out += hex[(c >> 4) & 0xF];
-        out += hex[c & 0xF];
-    };
-    for(const char* p = s; *p; ++p)
-    {
-        const unsigned char c = static_cast<unsigned char>(*p);
-        if(c == '\\' || c == static_cast<unsigned char>(q))
-        {
-            out += '\\';
-            out += *p;
-        }
-        else if(c == '\n')
-            out += "\\n";
-        else if(c == '\r')
-            out += "\\r";
-        else if(c == '\t')
-            out += "\\t";
-        else if(c < 0x20 || c == 0x7f)
-            put_x(c);
-        else if(c == 0xC2 && static_cast<unsigned char>(p[1]) >= 0x80
-                && static_cast<unsigned char>(p[1]) <= 0x9F)
-        {
-            put_x(static_cast<unsigned char>(p[1]));
-            ++p;
-        }
-        else
-            out += *p;
-    }
-    out += q;
+    std::string out(rocke_py_str_repr(s, NULL, 0), '\0');
+    rocke_py_str_repr(s, &out[0], out.size() + 1);
     return out;
 }
 inline std::string repr(const std::string& s)
