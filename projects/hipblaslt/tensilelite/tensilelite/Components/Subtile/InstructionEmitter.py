@@ -633,6 +633,9 @@ class InstructionEmitter:
         if tensor in ('SA', 'SB') and getattr(self.config, 'dualPeriodScale', False) \
                 and unroll_iter > 0:
             return []
+        if mxopt.common.common_has_fixed_stage(self):
+            mxopt.common.common_advance_local_read_stage(self, tensor, tc, module)
+            return list(module.flatitems())
         module.add(localReadLDSBufferSwap(tc, self.writer, self.kernel))
         return list(module.flatitems())
 
@@ -640,6 +643,7 @@ class InstructionEmitter:
         """Emit globalReadPtrUpdates + globalReadLDSBufferSwap for a single tensor."""
         tensor = source.tensor
         tc = {'A': 'A', 'B': 'B', 'SA': 'MXSA', 'SB': 'MXSB'}.get(tensor, tensor)
+        if (tensor == 'SA' and common_has_a_panel(self.kernel)) and (getattr(self, '_mxfp8WholeK', False)): return []
         hold = getattr(source, 'holdOnLastIter', False)
         module = Module()
         if tensor in ('SA', 'SB'):
@@ -653,6 +657,9 @@ class InstructionEmitter:
         else:
             module.add(globalReadPtrUpdates(tc, self.writer, self.kernel, hold,
                                             getattr(source, 'tightenLimit', False)))
+        if mxopt.common.common_has_fixed_stage(self):
+            mxopt.common.common_advance_global_read_stage(self, tensor, tc, module)
+            return list(module.flatitems())
         module.add(globalReadLDSBufferSwap(tc, self.writer, self.kernel))
         return list(module.flatitems())
 
@@ -1064,8 +1071,13 @@ class InstructionEmitter:
     def populate(self, emitted, unroll_iter=0):
         """Walk emitted partitions and fill em.instructions."""
         for partition_emitted in emitted:
-            for emitted_group in partition_emitted:
+            for ki, emitted_group in enumerate(partition_emitted):
+                byId = {em.moduleId: em for em in emitted_group}
                 for em in emitted_group:
                     handler = self._dispatch.get(em.opType)
                     if handler:
                         em.instructions = handler(em, unroll_iter)
+
+from tensilelite.Components.Subtile.mxopt.common import common_has_a_panel
+
+from tensilelite.Components.Subtile import mxopt

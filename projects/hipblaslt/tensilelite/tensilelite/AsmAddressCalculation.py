@@ -1109,3 +1109,4 @@ class AddrCalculation:
                     module.add(_buildStrideCompute(primerRows))
 
         return module
+

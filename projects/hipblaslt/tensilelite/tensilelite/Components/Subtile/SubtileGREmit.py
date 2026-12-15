@@ -2296,3 +2296,5 @@ def _grDTLAddKSlice(writer, kernel, module, tc, ti, dstVgpr):
   module.add(VAddU32(dst=vgpr(dstVgpr), src0=vgpr(dstVgpr), src1=vgpr(o),
              comment="%s: + K slice within the strip column" % tc))
   writer.vgprPool.checkIn(o)
+
+from ...Components.Subtile import mxopt

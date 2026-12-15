@@ -9345,7 +9345,11 @@ class LogicalScheduler:
         self.build_nll()
         self.build_tailloop_pgr0()
 
+        writer._mxfp8NativeEntryB={}
+        emitter._mxfp8Preloop = True
+        writer._mxfp8NativeEntryB={}
         emitter.populate(self._preloop_emitted, unroll_iter=0)
+        emitter._mxfp8Preloop = False
 
         self._emitted_per_unroll = []
         self._ngll_per_unroll = []
@@ -9626,3 +9630,5 @@ class LogicalScheduler:
                         src = emitted[idx].source
                         buf.write(f"        [{emitted[idx].moduleId:2d}] {emitted[idx].opType:10s} {src}{self._dep_uid_suffix(src)}\n")
         return buf.getvalue()
+
+from ...Components.Subtile import mxopt

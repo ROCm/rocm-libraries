@@ -2,18 +2,12 @@
 # SPDX-License-Identifier: MIT
 """Shared native hook plumbing and stable emitted-symbol compatibility."""
 
-from rocisa.instruction import SAndB32, SAddU32, SLShiftLeftB32, SLShiftRightB32, SSubU32, VReadfirstlaneB32
+from rocisa.instruction import SAndB32, SAddU32, SLShiftLeftB32, SLShiftRightB32, SSubU32, VReadfirstlaneB32, Instruction, SNop, SCmpEQU32, SCBranchSCC0, SBranch, SMovB32, VAndB32, VLShiftRightB32, VLShiftLeftB32, BufferLoadB32, BufferLoadB128, DSLoadB128, DSLoadB32, VAccvgprWriteB32, VPermB32, MXMFMAInstruction, SEndpgm, SAddCU32, SWaitCnt, SBarrier, VMovB32
 from . import enabled, variant
 import re
-from rocisa.code import Label, RegSet
-from rocisa.container import RegisterContainer
-from rocisa.instruction import Instruction, SNop
+from rocisa.code import Label, RegSet, Module
+from rocisa.container import RegisterContainer, sgpr, vgpr, mgpr, MUBUFModifiers, accvgpr, DSModifiers, VOP3PModifiers
 from tensilelite.Components.Subtile import mxopt
-from rocisa.code import Module
-from rocisa.container import sgpr
-from rocisa.instruction import SCmpEQU32, SCBranchSCC0, SBranch
-from rocisa.container import vgpr, mgpr, MUBUFModifiers
-from rocisa.instruction import SMovB32, VAndB32, VLShiftRightB32, VLShiftLeftB32, BufferLoadB32, BufferLoadB128
 from tensilelite.Components.Subtile.SubtileScaleEmit import VAddU32, VXorB32, _applyScaleWavePartitionLROffset, _scaleGroupReadSetup, emitAddLsuVgprOffset, ldsGroupStride
 from tensilelite.Components.Subtile.SubtileGREmit import VMulLOU32
 from tensilelite.Common.MxScaleLayout import mxFreeTile
@@ -24,10 +18,7 @@ from tensilelite.Common.MxScaleLayout import mxFreeTile
 from tensilelite.Components.Subtile.SubtileLREmit import localReadLDSBufferSwap
 from tensilelite.Components.Subtile.SubtileGREmit import globalReadLDSBufferSwap
 
-from rocisa.container import accvgpr, DSModifiers
-from rocisa.instruction import DSLoadB128, DSLoadB32, VAccvgprWriteB32, VPermB32, MXMFMAInstruction, SEndpgm, SAddCU32, SWaitCnt, SBarrier, VMovB32
 from rocisa.enum import InstType
-from rocisa.container import VOP3PModifiers
 
 def common_has_m25600_n32_output(kernel):
     """Descriptor shape shared by the MT128 ring and early-weight owners."""
@@ -368,7 +359,9 @@ def common_advance_global_read_stage(self, tensor, tc, module):
 
 def common_can_apply_issue_spacing(kernel):
     """Select the apply issue spacing path."""
-    return mxopt.enabled(kernel, 'k-loop-unroll') or mxopt.enabled(kernel, 'specialized-prologue', exclude_variants=('mt16',))
+    return (mxopt.enabled(kernel, 'k-loop-unroll')
+            or mxopt.enabled(kernel, 'specialized-prologue', exclude_variants=('mt16',))
+            or common_has_n2048_tile(kernel) and bool(kernel.get('MxOpts')))
 
 
 def common_uses_preshuffled_row_stride(ti, tc, kernel):
@@ -537,7 +530,7 @@ def common_exact_shape_k(kernel):
     DepthU/LoopIters describe one native tile, not the whole GEMM. The entry
     guards check this table's K before selecting the specialized schedule.
     """
-    return {5120: 2048}.get(kernel.get("MxDescriptorM", 4096), 1280)
+    return {(1152, 2048): 5120}.get((kernel.get("MxDescriptorM"), kernel.get("MxDescriptorN")), {5120: 2048}.get(kernel.get("MxDescriptorM", 4096), 1280))
 
 
 def common_k_stages(kernel):
@@ -737,6 +730,22 @@ def common_mt16_loop(writer, kernel, weight_requests, register_weights):
     writer.vgprPool.checkIn(lease)
     return module
 
+def common_has_n2048_tile(kernel):
+    """Exact four-wave 128-by-96 MXFP8 TN configuration, including its supported native features."""
+    pt = kernel['ProblemType']
+    return (kernel.get("MxDescriptorM") == 1152 and kernel.get("MxDescriptorN") == 2048
+            and kernel.get('MIWaveTile') == [2,6] and kernel.get('MIWaveGroup') == [4,1]
+            and kernel['DepthU'] == 256 and tuple(kernel['ISA']) == (9,5,0)
+            and kernel['UseSubtileImpl'] and kernel['MatrixInstruction'] == [16,16,128,1]
+            and kernel['PrefetchGlobalRead'] == 2 and kernel['PrefetchLocalRead'] == 0
+            and kernel['LocalSplitU'] == 1 and kernel['GlobalSplitU'] == 0
+            and kernel['TileProcessingStrategy'] == 'StreamK' and kernel['WorkAssignment'] == 'StaticGrid'
+            and kernel['DirectToLdsA'] and kernel['DirectToLdsB']
+            and not kernel['SourceSwap'] and not kernel['MIArchVgpr'] and not kernel['ActivationFuncCall']
+            and pt['TransposeA'] and not pt['TransposeB']
+            and pt['DataType'].isFloat8() and pt['DestDataType'].isBFloat16()
+            and pt['ComputeDataType'].isSingle() and pt['MXBlockA'] == pt['MXBlockB'] == 32
+            and pt['MXBlockFreeA'] in (1,32) and pt['MXBlockFreeB'] == 1)
 
 
 def common_splitk128_fresh_store_guards(writer, emit, fallback):

@@ -1023,3 +1023,4 @@ def localReadLDSBufferSwap(tc, writer, kernel):
   else:
     ti_ = writer.states.mxsa.tileInfo if tc == 'MXSA' else writer.states.mxsb.tileInfo
     return emitScaleLRLDSSwap(ti_, writer, kernel)
+

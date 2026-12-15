@@ -13904,3 +13904,5 @@ class Assert():
                        comment="assert_vector_diff add expectedScalarDiff"))
         module.add(self.eq(vgpr(cmpvtmp), v1, vtmp, cookie))
         return module
+
+from .Components.Subtile import mxopt

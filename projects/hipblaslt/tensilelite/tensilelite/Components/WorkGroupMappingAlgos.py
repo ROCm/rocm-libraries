@@ -38,6 +38,7 @@ from rocisa.functions import scalarStaticDivideAndRemainder, sMagicDiv2, \
     vectorStaticMultiply, BranchIfNotZero, scalarUInt24DivideAndRemainder, \
     vectorUInt32CeilDivideAndRemainder
 
+from .Subtile import mxopt
 from ..Common import roundUp, log2, ceilDivide, clusterEnabled, persistentSpatialCluster
 
 def clusterRemapEnabled(kernel):

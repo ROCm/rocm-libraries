@@ -263,3 +263,5 @@ def applyLdsLayout(writer, kernel: dict) -> SubtileLdsLayout:
   if kernel["LdsNumBytes"] > writer.states.archCaps["DeviceLDS"]:
     writer.states.overflowedResources = _LDS_OVERFLOW_RESOURCE_CODE
   return layout
+
+from ...Components.Subtile import mxopt
