@@ -337,6 +337,63 @@ def test_str_subclass_unsupported_dtype_rejected_identically(kind):
     assert str(routed_exc.value) == str(py_exc.value)
 
 
+_INT_MAX = 2**31 - 1
+_BEYOND_INT = [2**31, -(2**31) - 1, 2**64, -(2**70)]
+_ENTRIES = ("serialize_ir", "lower_llvm", "verify")
+
+
+@pytest.mark.parametrize("entry", _ENTRIES)
+@pytest.mark.parametrize("value", _BEYOND_INT)
+@pytest.mark.parametrize("kind", ["prep", "fused", "scan"])
+@pytest.mark.parametrize("field_name", ["head_k", "head_v", "tile.chunk"])
+def test_native_refuses_ints_beyond_c_int_range(kind, field_name, value, entry):
+    """Called directly (no Python-first routing), the bridge refuses an exact int
+    its C ``int`` cannot hold with NotImplementedError naming the field, not
+    pybind's opaque cast RuntimeError. Python is not made to reject these."""
+    fields = asdict(_SPEC_CLASSES[kind]())
+    owner, _, leaf = field_name.rpartition(".")
+    (fields[owner] if owner else fields)[leaf] = value
+    with pytest.raises(NotImplementedError) as exc:
+        getattr(native, f"gfx942_kda_chunk_{kind}_{entry}")(fields, "gfx942")
+    assert leaf in str(exc.value)
+    assert "C int range" in str(exc.value)
+    assert str(exc.value).endswith("use the python backend")
+
+
+@pytest.mark.parametrize("kind", ["prep", "fused", "scan"])
+def test_native_int_max_is_not_a_range_error(kind):
+    """INT_MAX still reaches the spec validator (refused there, as a ValueError)
+    while INT_MAX + 1 is the bridge's range refusal."""
+    fields = asdict(_SPEC_CLASSES[kind]())
+    fields["head_k"] = _INT_MAX
+    with pytest.raises(ValueError):
+        getattr(native, f"gfx942_kda_chunk_{kind}_serialize_ir")(fields, "gfx942")
+    fields["head_k"] = _INT_MAX + 1
+    with pytest.raises(NotImplementedError):
+        getattr(native, f"gfx942_kda_chunk_{kind}_serialize_ir")(fields, "gfx942")
+
+
+@pytest.mark.parametrize("value", [2**31, -(2**31) - 1])
+@pytest.mark.parametrize("kind", ["prep", "fused", "scan"])
+def test_routed_outcome_for_ints_beyond_c_int_range(kind, value):
+    """What the public lowerer raises for head_k beyond the C int range.
+
+    ``python`` and ``both`` build with Python first, and the Python validator
+    refuses the value with its ordinary ValueError before any bridge call, so
+    ``both`` never reaches the bridge's NotImplementedError (and the two messages
+    are the same). Only an explicit ``cpp`` route reaches the bridge."""
+    spec = _SPEC_CLASSES[kind](head_k=value)
+    prefix = f"invalid kda_chunk_{kind} spec for gfx942"
+    messages = {}
+    for mode in ("python", "both"):
+        with pytest.raises(ValueError, match=prefix) as exc:
+            _LOWERERS[kind](spec, arch="gfx942", backend=mode, want_ir=True)
+        messages[mode] = str(exc.value)
+    assert messages["python"] == messages["both"]
+    with pytest.raises(NotImplementedError, match="head_k is outside the C int range"):
+        _LOWERERS[kind](spec, arch="gfx942", backend="cpp", want_ir=True)
+
+
 def test_binding_rejects_unexpected_fields():
     prep_fields = asdict(KdaChunkPrepSpec())
     prep_fields["unknown_knob"] = 1

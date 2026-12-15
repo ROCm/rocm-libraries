@@ -13,6 +13,7 @@
 #include <pybind11/stl.h>
 
 #include <array>
+#include <climits>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -48,7 +49,22 @@ int read_int(const char* key, py::handle v)
 {
     if(!PyLong_CheckExact(v.ptr()))
         throw py::type_error(std::string(key) + " must be an int");
-    return v.cast<int>();
+    int overflow = 0;
+    const long long value = PyLong_AsLongLongAndOverflow(v.ptr(), &overflow);
+    if(value == -1 && PyErr_Occurred())
+        throw py::error_already_set();
+    if(overflow != 0 || value < INT_MIN || value > INT_MAX)
+    {
+        // Python's spec refuses these cleanly; the C struct holds an int, so the
+        // engine says so rather than leaking pybind's opaque cast failure.
+        PyErr_SetString(PyExc_NotImplementedError,
+                        (std::string(key)
+                         + " is outside the C int range [-2147483648, 2147483647], which the "
+                           "C++ engine's C struct cannot carry; use the python backend")
+                            .c_str());
+        throw py::error_already_set();
+    }
+    return static_cast<int>(value);
 }
 
 bool read_bool(const char* owner, const char* key, py::handle v)
