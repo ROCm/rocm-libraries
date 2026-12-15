@@ -925,7 +925,7 @@ def emitSingleDsRead(tileInfo, sId0, sId1, subIterK, dstTile, swizzled=True, mt=
     offset = sId0 * offsetStride + sId1 * subtileShapeK * instK * int(tileInfo.bpe)
 
   if kernel is not None and mxopt.enabled(kernel, 'k-loop-unroll', exclude_variants=('mt256',)):
-    offset = mxopt.k_loop_unroll.k_loop_unroll_mt128_lr_offset(tileInfo, offset)
+    offset = mxopt.k_loop_unroll.k_loop_unroll_fixed_lr_offset(tileInfo, offset)
   dstVgpr = dstTile.regList.indices[0]
   numRegs = len(dstTile.regList.indices)
   numReadsForTile = numRegs // REGS_PER_DS_READ

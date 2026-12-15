@@ -1,7 +1,8 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 """Native k-loop-unroll emission hooks."""
-from rocisa.instruction import SMovB32
+from rocisa.instruction import SMovB32, VAddU32, DSLoadB32, SNop, SAddU32, SAddCU32
+from rocisa.container import DSModifiers
 
 from rocisa.code import Label, Module
 from rocisa.container import sgpr
@@ -36,7 +37,7 @@ def k_loop_unroll_clear_one_wave_scale_partition(module, tiA_, tiB_):
 
 
 def k_loop_unroll_append_fixed_k_tiles(endLabel, kernel, module, plsin, plsinFusedExitLabel, self, writer):
-    if mxopt.variant(kernel, "k-loop-unroll") == "mt128":
+    if mxopt.variant(kernel, "k-loop-unroll") in ("mt128", "splitk128", "n32"):
         return
     module.add(mxopt.k_loop_unroll.k_loop_unroll_build_fixed_k_tiles(self, writer, kernel, endLabel,
                                            plsinFusedExitLabel if plsin else None))
@@ -99,7 +100,7 @@ def k_loop_unroll_build_fixed_k_tiles(self, writer, kernel, endLabel, fusedExitL
 
 
 def k_loop_unroll_validate_exact_geometry(printRejectionReason, state):
-    if mxopt.variant(state, "k-loop-unroll") == "mt128":
+    if mxopt.variant(state, "k-loop-unroll") in ("mt128", "splitk128", "n32"):
         return False
     """Select the assign derived parameters path."""
     return (mxopt.enabled(
@@ -146,14 +147,84 @@ def k_loop_unroll_mt128_main(module, scheduler, writer, kernel, state):
         module.add(SMovB32(dst=sgpr(state[name]), src=value))
 
 
-def k_loop_unroll_mt128_lr_offset(tile_info, offset):
+def k_loop_unroll_fixed_lr_offset(tile_info, offset):
     """Fold the active fixed activation stage into native DS offset immediates."""
-    return offset + getattr(tile_info, "_mxoptMt128LdsReadOffset", 0)
+    return offset + getattr(tile_info, "_mxoptFixedLdsReadOffset", getattr(tile_info,"_mxoptMt128LdsReadOffset",0))
 
 
 def k_loop_unroll_mt128_seed_config(kernel, state):
     if mxopt.enabled(kernel, 'activation-lookahead') and mxopt.enabled(kernel, 'preshuffle-to-registers'):
         state.update(unrolled=True, fold_activation_lr=True)
+
+
+def k_loop_unroll_splitk128_main(scheduler, writer, kernel, state, distance):
+    module = Module("k-loop-unroll five fixed split-K tiles")
+    iterations = 20//(5 if mxopt.enabled(kernel, "five-way-split-k") else 4)
+    for tile in range(iterations):
+        state.update(read_bank=tile%4,issue_bank=(tile+distance)%4)
+        state["scale_tile"] = tile
+        refill = tile+distance<iterations and not (tile == 0 and mxopt.enabled(kernel, "entry-fill"))
+        state["read_tile"] = tile
+        if "fixed_lr" not in state:
+            module.add(SMovB32(dst=sgpr(state["read"]),src=tile%3*state.get("stage_bytes",33792)))
+        if refill:
+            module.add(SMovB32(dst=sgpr(state["write"]),src=(tile+distance)%3*state.get("stage_bytes",33792)))
+        module.add(mxopt.lds_ring.lds_ring_splitk128_body(scheduler,writer,kernel,state,
+            refill,tile<iterations-1,distance if refill else (3 if tile == 0 and mxopt.enabled(kernel, "entry-fill") else iterations-tile)))
+    return module
+
+
+def k_loop_unroll_splitk128_prepare(scheduler, writer, state):
+    """Precompute the three fixed-stage operand addresses once."""
+    module = Module("k-loop-unroll split-K fixed LR addresses")
+    v = writer.vgprPool.checkOut(16, tag="mxopt fixed split-K local reads", preventOverflow=False)
+    state["fixed_lr"] = v
+    state["read_tile"] = 0
+    for stage in range(3):
+        for tensor, index in (("A", 0), ("B", 2)):
+            for i, source in enumerate(scheduler._emitter.tileInfoMap[tensor].sharedVgprLROffset):
+                module.add(VAddU32(dst=vgpr(v+stage*4+index+i),src0=stage*state.get("stage_bytes",33792),src1=vgpr(source)))
+    if state.get("scale_preload"):
+        for tensor, target in (("SA",v+12),("SB",v+13)):
+            mxopt.scale_preload.scale_preload_splitk128_read(module,state,tensor,target)
+    return module
+
+
+def k_loop_unroll_splitk128_addresses(state, tensor):
+    base = state["fixed_lr"]
+    if tensor in ("SA", "SB"):
+        return [base+12+(tensor == "SB")]
+    base += state["read_tile"]%3*4+(2 if tensor == "B" else 0)
+    return [base,base+1]
+
+
+def k_loop_unroll_splitk128_scale_read(module, state, tensor, address):
+    offset = state["read_tile"]*256 if state.get("scale_preload") else 0
+    module.add(DSLoadB32(dst=vgpr(state["fixed_lr"]+14+(tensor == "SB")),
+        src=vgpr(address),ds=DSModifiers(offset=offset)))
+
+
+def k_loop_unroll_splitk128_scale_use(module, scheduler, state):
+    for tensor, index in (("SA",0),("SB",1)):
+        tiles = scheduler._emitter.vgprTilesSA if tensor == "SA" else scheduler._emitter.vgprTilesSB
+        destination = list(tiles[0])[0]
+        module.add(VMovB32(dst=vgpr(destination),src=vgpr(state["fixed_lr"]+14+index)))
+    module.add(SNop(1))
+
+
+def k_loop_unroll_splitk128_write_origin(module, state, tile):
+    """The fixed schedule supplies each write stage without a runtime wrap."""
+    module.add(SMovB32(dst=sgpr(state["write"]),src=tile%3*state.get("stage_bytes",33792)))
+
+
+def k_loop_unroll_splitk128_spread(state, groups):
+    return "fixed_lr" in state and state.get("scale_preload") and len(groups) == 8
+
+
+def k_loop_unroll_splitk128_advance_spread(module, tensor):
+    step = 4096 if tensor == "A" else 256
+    module.add(SAddU32(dst=sgpr("Srd"+tensor),src0=sgpr("Srd"+tensor),src1=step))
+    module.add(SAddCU32(dst=sgpr("Srd"+tensor+"+1"),src0=sgpr("Srd"+tensor+"+1"),src1=0))
 
 
 def k_loop_unroll_mt256_main(kernel, normal, scheduler, writer, bodies):
