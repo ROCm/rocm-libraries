@@ -237,7 +237,7 @@ std::string prep_lower_llvm(const py::dict& d, const std::string& arch)
     return lower_llvm_impl<PrepSpec>(d,
                                      arch,
                                      "rocke_library_engine.gfx942_kda_chunk_prep_lower_llvm",
-                                     rocke_build_kda_chunk_prep_new);
+                                     rocke_build_gfx942_kda_chunk_prep_new);
 }
 
 std::string prep_serialize_ir(const py::dict& d, const std::string& arch)
@@ -245,7 +245,7 @@ std::string prep_serialize_ir(const py::dict& d, const std::string& arch)
     return serialize_ir_impl<PrepSpec>(d,
                                        arch,
                                        "rocke_library_engine.gfx942_kda_chunk_prep_serialize_ir",
-                                       rocke_build_kda_chunk_prep_new);
+                                       rocke_build_gfx942_kda_chunk_prep_new);
 }
 
 std::vector<std::string> prep_verify(const py::dict& d, const std::string& arch)
@@ -253,7 +253,7 @@ std::vector<std::string> prep_verify(const py::dict& d, const std::string& arch)
     return verify_impl<PrepSpec>(d,
                                  arch,
                                  "rocke_library_engine.gfx942_kda_chunk_prep_verify",
-                                 rocke_build_kda_chunk_prep_new);
+                                 rocke_build_gfx942_kda_chunk_prep_new);
 }
 
 std::string fused_lower_llvm(const py::dict& d, const std::string& arch)
@@ -261,7 +261,7 @@ std::string fused_lower_llvm(const py::dict& d, const std::string& arch)
     return lower_llvm_impl<FusedSpec>(d,
                                       arch,
                                       "rocke_library_engine.gfx942_kda_chunk_fused_lower_llvm",
-                                      rocke_build_kda_chunk_fused_new);
+                                      rocke_build_gfx942_kda_chunk_fused_new);
 }
 
 std::string fused_serialize_ir(const py::dict& d, const std::string& arch)
@@ -269,7 +269,7 @@ std::string fused_serialize_ir(const py::dict& d, const std::string& arch)
     return serialize_ir_impl<FusedSpec>(d,
                                         arch,
                                         "rocke_library_engine.gfx942_kda_chunk_fused_serialize_ir",
-                                        rocke_build_kda_chunk_fused_new);
+                                        rocke_build_gfx942_kda_chunk_fused_new);
 }
 
 std::vector<std::string> fused_verify(const py::dict& d, const std::string& arch)
@@ -277,7 +277,7 @@ std::vector<std::string> fused_verify(const py::dict& d, const std::string& arch
     return verify_impl<FusedSpec>(d,
                                   arch,
                                   "rocke_library_engine.gfx942_kda_chunk_fused_verify",
-                                  rocke_build_kda_chunk_fused_new);
+                                  rocke_build_gfx942_kda_chunk_fused_new);
 }
 
 std::string scan_lower_llvm(const py::dict& d, const std::string& arch)
@@ -285,7 +285,7 @@ std::string scan_lower_llvm(const py::dict& d, const std::string& arch)
     return lower_llvm_impl<ScanSpec>(d,
                                      arch,
                                      "rocke_library_engine.gfx942_kda_chunk_scan_lower_llvm",
-                                     rocke_build_kda_chunk_scan_new);
+                                     rocke_build_gfx942_kda_chunk_scan_new);
 }
 
 std::string scan_serialize_ir(const py::dict& d, const std::string& arch)
@@ -293,7 +293,7 @@ std::string scan_serialize_ir(const py::dict& d, const std::string& arch)
     return serialize_ir_impl<ScanSpec>(d,
                                        arch,
                                        "rocke_library_engine.gfx942_kda_chunk_scan_serialize_ir",
-                                       rocke_build_kda_chunk_scan_new);
+                                       rocke_build_gfx942_kda_chunk_scan_new);
 }
 
 std::vector<std::string> scan_verify(const py::dict& d, const std::string& arch)
@@ -301,7 +301,7 @@ std::vector<std::string> scan_verify(const py::dict& d, const std::string& arch)
     return verify_impl<ScanSpec>(d,
                                  arch,
                                  "rocke_library_engine.gfx942_kda_chunk_scan_verify",
-                                 rocke_build_kda_chunk_scan_new);
+                                 rocke_build_gfx942_kda_chunk_scan_new);
 }
 
 } // namespace

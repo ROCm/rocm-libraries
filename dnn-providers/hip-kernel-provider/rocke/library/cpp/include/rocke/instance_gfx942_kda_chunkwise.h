@@ -26,13 +26,13 @@ extern "C" {
 #endif
 #define ROCKE_GFX942_KDA_EXP2_CLAMP 126.0
 
-#define ROCKE_GFX942_KDA_KDA_CHUNK_SIZES_N 2
-extern const int ROCKE_GFX942_KDA_KDA_CHUNK_SIZES[ROCKE_GFX942_KDA_KDA_CHUNK_SIZES_N];
+#define ROCKE_GFX942_KDA_CHUNK_SIZES_N 2
+extern const int ROCKE_GFX942_KDA_CHUNK_SIZES[ROCKE_GFX942_KDA_CHUNK_SIZES_N];
 
-#define ROCKE_GFX942_KDA_KDA_DTYPES_N 1
-extern const char* const ROCKE_GFX942_KDA_KDA_DTYPES[ROCKE_GFX942_KDA_KDA_DTYPES_N];
+#define ROCKE_GFX942_KDA_DTYPES_N 1
+extern const char* const ROCKE_GFX942_KDA_DTYPES[ROCKE_GFX942_KDA_DTYPES_N];
 
-#define ROCKE_GFX942_KDA_KDA_PARTITION_HEAD_V 64
+#define ROCKE_GFX942_KDA_PARTITION_HEAD_V 64
 
 #define ROCKE_GFX942_KDA_LDS_LIMIT 65536
 
@@ -174,19 +174,16 @@ bool rocke_gfx942_kda_tile_spec_name_parts(const rocke_gfx942_kda_tile_spec_t* s
 rocke_gfx942_kda_tile_spec_t rocke_gfx942_kda_tile_spec_default(void);
 
 /* py: build_kda_chunk_fused. Build the IR for the fused chunkwise KDA forward. */
-rocke_kernel_def_t* rocke_build_kda_chunk_fused_new(rocke_ir_builder_t* b,
-                                                    const rocke_gfx942_kda_chunk_fused_spec_t* spec,
-                                                    const char* arch);
+rocke_kernel_def_t* rocke_build_gfx942_kda_chunk_fused_new(
+    rocke_ir_builder_t* b, const rocke_gfx942_kda_chunk_fused_spec_t* spec, const char* arch);
 
 /* py: build_kda_chunk_prep. Build the IR for the per-chunk tile builder. */
-rocke_kernel_def_t* rocke_build_kda_chunk_prep_new(rocke_ir_builder_t* b,
-                                                   const rocke_gfx942_kda_chunk_prep_spec_t* spec,
-                                                   const char* arch);
+rocke_kernel_def_t* rocke_build_gfx942_kda_chunk_prep_new(
+    rocke_ir_builder_t* b, const rocke_gfx942_kda_chunk_prep_spec_t* spec, const char* arch);
 
 /* py: build_kda_chunk_scan. Serial state scan over per-chunk tiles already materialized in HBM. */
-rocke_kernel_def_t* rocke_build_kda_chunk_scan_new(rocke_ir_builder_t* b,
-                                                   const rocke_gfx942_kda_chunk_scan_spec_t* spec,
-                                                   const char* arch);
+rocke_kernel_def_t* rocke_build_gfx942_kda_chunk_scan_new(
+    rocke_ir_builder_t* b, const rocke_gfx942_kda_chunk_scan_spec_t* spec, const char* arch);
 
 /* py: is_valid_fused_spec. Return ``(ok, reason)`` for a fused spec on ``arch``. */
 bool rocke_gfx942_kda_is_valid_fused_spec(const rocke_gfx942_kda_chunk_fused_spec_t* spec,
@@ -207,19 +204,19 @@ bool rocke_gfx942_kda_is_valid_spec(const rocke_gfx942_kda_chunk_prep_spec_t* sp
                                     size_t reason_cap);
 
 /* py: kda_chunk_fused_grid. One workgroup per (batch, head). */
-bool rocke_gfx942_kda_kda_chunk_fused_grid(const rocke_gfx942_kda_chunk_fused_spec_t* spec,
-                                           int bh,
-                                           int* out);
+bool rocke_gfx942_kda_chunk_fused_grid(const rocke_gfx942_kda_chunk_fused_spec_t* spec,
+                                       int bh,
+                                       int* out);
 
 /* py: kda_chunk_prep_grid. One workgroup per chunk. ``num_tiles = BH * NC``. */
-bool rocke_gfx942_kda_kda_chunk_prep_grid(const rocke_gfx942_kda_chunk_prep_spec_t* spec,
-                                          int num_tiles,
-                                          int* out);
+bool rocke_gfx942_kda_chunk_prep_grid(const rocke_gfx942_kda_chunk_prep_spec_t* spec,
+                                      int num_tiles,
+                                      int* out);
 
 /* py: kda_chunk_scan_grid. One workgroup per (batch, head). */
-bool rocke_gfx942_kda_kda_chunk_scan_grid(const rocke_gfx942_kda_chunk_scan_spec_t* spec,
-                                          int bh,
-                                          int* out);
+bool rocke_gfx942_kda_chunk_scan_grid(const rocke_gfx942_kda_chunk_scan_spec_t* spec,
+                                      int bh,
+                                      int* out);
 #ifdef __cplusplus
 }
 #endif

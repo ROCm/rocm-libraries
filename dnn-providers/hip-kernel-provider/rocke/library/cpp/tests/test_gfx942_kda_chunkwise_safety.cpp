@@ -49,21 +49,21 @@ bool test_null_and_nothrow_boundaries()
     auto prep = rocke_gfx942_kda_chunk_prep_spec_default();
     auto fused = rocke_gfx942_kda_chunk_fused_spec_default();
     auto scan = rocke_gfx942_kda_chunk_scan_spec_default();
-    ok &= check(rocke_build_kda_chunk_prep_new(nullptr, &prep, "gfx942") == nullptr,
+    ok &= check(rocke_build_gfx942_kda_chunk_prep_new(nullptr, &prep, "gfx942") == nullptr,
                 "prep build null builder");
-    ok &= check(rocke_build_kda_chunk_fused_new(nullptr, &fused, "gfx942") == nullptr,
+    ok &= check(rocke_build_gfx942_kda_chunk_fused_new(nullptr, &fused, "gfx942") == nullptr,
                 "fused build null builder");
-    ok &= check(rocke_build_kda_chunk_scan_new(nullptr, &scan, "gfx942") == nullptr,
+    ok &= check(rocke_build_gfx942_kda_chunk_scan_new(nullptr, &scan, "gfx942") == nullptr,
                 "scan build null builder");
 
     // Null specs to builders must return nullptr and set sticky error.
     rocke_ir_builder_t b;
     ok &= check_builder_refusal(
-        b, rocke_build_kda_chunk_prep_new(&b, nullptr, "gfx942"), "prep build null spec");
+        b, rocke_build_gfx942_kda_chunk_prep_new(&b, nullptr, "gfx942"), "prep build null spec");
     ok &= check_builder_refusal(
-        b, rocke_build_kda_chunk_fused_new(&b, nullptr, "gfx942"), "fused build null spec");
+        b, rocke_build_gfx942_kda_chunk_fused_new(&b, nullptr, "gfx942"), "fused build null spec");
     ok &= check_builder_refusal(
-        b, rocke_build_kda_chunk_scan_new(&b, nullptr, "gfx942"), "scan build null spec");
+        b, rocke_build_gfx942_kda_chunk_scan_new(&b, nullptr, "gfx942"), "scan build null spec");
 
     // Null specs to validators must return false and populate reason.
     char reason[256] = {};
@@ -116,9 +116,9 @@ bool test_null_and_nothrow_boundaries()
     ok &= check(rocke_gfx942_kda_chunk_fused_spec_lds_bytes(nullptr, reason, sizeof(reason)) == -1,
                 "fused lds_bytes null");
     ok &= check(rocke_gfx942_kda_chunk_scan_spec_lds_bytes(nullptr) == -1, "scan lds_bytes null");
-    ok &= check(!rocke_gfx942_kda_kda_chunk_prep_grid(&prep, 4, nullptr), "prep grid null out");
-    ok &= check(!rocke_gfx942_kda_kda_chunk_fused_grid(&fused, 4, nullptr), "fused grid null out");
-    ok &= check(!rocke_gfx942_kda_kda_chunk_scan_grid(&scan, 4, nullptr), "scan grid null out");
+    ok &= check(!rocke_gfx942_kda_chunk_prep_grid(&prep, 4, nullptr), "prep grid null out");
+    ok &= check(!rocke_gfx942_kda_chunk_fused_grid(&fused, 4, nullptr), "fused grid null out");
+    ok &= check(!rocke_gfx942_kda_chunk_scan_grid(&scan, 4, nullptr), "scan grid null out");
 
     // Null dtype/name fields must not crash std::string(nullptr).
     char name_buf[64] = {};
@@ -153,8 +153,9 @@ bool test_integer_overflow_rejections()
                 "prep huge head_k rejected");
     ok &= check(std::string_view(reason).find("block_size") != std::string_view::npos,
                 "prep huge head_k reports block_size reason");
-    ok &= check_builder_refusal(
-        b, rocke_build_kda_chunk_prep_new(&b, &prep_big_dk, "gfx942"), "prep huge head_k build");
+    ok &= check_builder_refusal(b,
+                                rocke_build_gfx942_kda_chunk_prep_new(&b, &prep_big_dk, "gfx942"),
+                                "prep huge head_k build");
 
     // 2. Huge pad_dk (aligned to 8) would overflow 32-bit LDS calculation.
     auto prep_big_pad = rocke_gfx942_kda_chunk_prep_spec_default();
@@ -167,8 +168,9 @@ bool test_integer_overflow_rejections()
     ok &= check(std::string_view(reason).find("LDS") != std::string_view::npos
                     || std::string_view(reason).find("overflow") != std::string_view::npos,
                 "prep huge pad_dk reason mentions LDS or overflow");
-    ok &= check_builder_refusal(
-        b, rocke_build_kda_chunk_prep_new(&b, &prep_big_pad, "gfx942"), "prep huge pad_dk build");
+    ok &= check_builder_refusal(b,
+                                rocke_build_gfx942_kda_chunk_prep_new(&b, &prep_big_pad, "gfx942"),
+                                "prep huge pad_dk build");
 
     // 3. Fused non-overlay and overlay LDS overflow checks.
     auto fused_big_pad = rocke_gfx942_kda_chunk_fused_spec_default();
@@ -181,9 +183,10 @@ bool test_integer_overflow_rejections()
     ok &= check(
         !rocke_gfx942_kda_is_valid_fused_spec(&fused_big_pad, "gfx942", reason, sizeof(reason)),
         "fused huge pad_dk rejected");
-    ok &= check_builder_refusal(b,
-                                rocke_build_kda_chunk_fused_new(&b, &fused_big_pad, "gfx942"),
-                                "fused huge pad_dk build");
+    ok &= check_builder_refusal(
+        b,
+        rocke_build_gfx942_kda_chunk_fused_new(&b, &fused_big_pad, "gfx942"),
+        "fused huge pad_dk build");
 
     auto fused_ovl_big = rocke_gfx942_kda_chunk_fused_spec_default();
     fused_ovl_big.head_k = 64;
@@ -209,8 +212,9 @@ bool test_integer_overflow_rejections()
     ok &= check(
         !rocke_gfx942_kda_is_valid_scan_spec(&scan_big_pad, "gfx942", reason, sizeof(reason)),
         "scan huge pad_dk rejected");
-    ok &= check_builder_refusal(
-        b, rocke_build_kda_chunk_scan_new(&b, &scan_big_pad, "gfx942"), "scan huge pad_dk build");
+    ok &= check_builder_refusal(b,
+                                rocke_build_gfx942_kda_chunk_scan_new(&b, &scan_big_pad, "gfx942"),
+                                "scan huge pad_dk build");
 
     auto scan_bad_occ = rocke_gfx942_kda_chunk_scan_spec_default();
     scan_bad_occ.min_occupancy = 0;
@@ -283,11 +287,12 @@ bool test_oversized_kernel_name_handling()
                 "scan oversized name rejected");
 
     ok &= check_builder_refusal(
-        b, rocke_build_kda_chunk_prep_new(&b, &prep, "gfx942"), "prep oversized name build");
+        b, rocke_build_gfx942_kda_chunk_prep_new(&b, &prep, "gfx942"), "prep oversized name build");
+    ok &= check_builder_refusal(b,
+                                rocke_build_gfx942_kda_chunk_fused_new(&b, &fused, "gfx942"),
+                                "fused oversized name build");
     ok &= check_builder_refusal(
-        b, rocke_build_kda_chunk_fused_new(&b, &fused, "gfx942"), "fused oversized name build");
-    ok &= check_builder_refusal(
-        b, rocke_build_kda_chunk_scan_new(&b, &scan, "gfx942"), "scan oversized name build");
+        b, rocke_build_gfx942_kda_chunk_scan_new(&b, &scan, "gfx942"), "scan oversized name build");
 
     return ok;
 }
@@ -314,13 +319,13 @@ bool test_valid_smoke_and_host_helpers()
                 "scan valid kernel_name");
 
     int grid[3] = {};
-    ok &= check(rocke_gfx942_kda_kda_chunk_prep_grid(&prep, 7, grid) && grid[0] == 7 && grid[1] == 1
+    ok &= check(rocke_gfx942_kda_chunk_prep_grid(&prep, 7, grid) && grid[0] == 7 && grid[1] == 1
                     && grid[2] == 1,
                 "prep valid grid");
-    ok &= check(rocke_gfx942_kda_kda_chunk_fused_grid(&fused, 5, grid) && grid[0] == 5
-                    && grid[1] == 1 && grid[2] == 1,
+    ok &= check(rocke_gfx942_kda_chunk_fused_grid(&fused, 5, grid) && grid[0] == 5 && grid[1] == 1
+                    && grid[2] == 1,
                 "fused valid grid");
-    ok &= check(rocke_gfx942_kda_kda_chunk_scan_grid(&scan, 3, grid) && grid[0] == 3 && grid[1] == 1
+    ok &= check(rocke_gfx942_kda_chunk_scan_grid(&scan, 3, grid) && grid[0] == 3 && grid[1] == 1
                     && grid[2] == 1,
                 "scan valid grid");
 
@@ -350,11 +355,11 @@ bool test_valid_smoke_and_host_helpers()
 
     rocke_ir_builder_t b;
     ok &= build_and_serialize(
-        rocke_build_kda_chunk_prep_new(&b, &prep, "gfx942"), b, "prep valid build");
+        rocke_build_gfx942_kda_chunk_prep_new(&b, &prep, "gfx942"), b, "prep valid build");
     ok &= build_and_serialize(
-        rocke_build_kda_chunk_fused_new(&b, &fused, "gfx942"), b, "fused valid build");
+        rocke_build_gfx942_kda_chunk_fused_new(&b, &fused, "gfx942"), b, "fused valid build");
     ok &= build_and_serialize(
-        rocke_build_kda_chunk_scan_new(&b, &scan, "gfx942"), b, "scan valid build");
+        rocke_build_gfx942_kda_chunk_scan_new(&b, &scan, "gfx942"), b, "scan valid build");
 
     return ok;
 }

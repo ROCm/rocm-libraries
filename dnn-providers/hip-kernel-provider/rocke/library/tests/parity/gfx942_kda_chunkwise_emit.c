@@ -210,11 +210,11 @@ int main(int argc, char** argv)
     rocke_ir_builder_t b;
     rocke_kernel_def_t* kernel = NULL;
     if(c.kind == KDA_KIND_PREP)
-        kernel = rocke_build_kda_chunk_prep_new(&b, &c.prep, c.arch);
+        kernel = rocke_build_gfx942_kda_chunk_prep_new(&b, &c.prep, c.arch);
     else if(c.kind == KDA_KIND_FUSED)
-        kernel = rocke_build_kda_chunk_fused_new(&b, &c.fused, c.arch);
+        kernel = rocke_build_gfx942_kda_chunk_fused_new(&b, &c.fused, c.arch);
     else
-        kernel = rocke_build_kda_chunk_scan_new(&b, &c.scan, c.arch);
+        kernel = rocke_build_gfx942_kda_chunk_scan_new(&b, &c.scan, c.arch);
 
     int rc = 0;
     if(!kernel)

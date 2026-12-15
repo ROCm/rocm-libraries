@@ -22,8 +22,8 @@
 #include "rocke/helper_rocke.helpers.atoms.h"
 #include "rocke/ir_internal.h"
 
-const int ROCKE_GFX942_KDA_KDA_CHUNK_SIZES[ROCKE_GFX942_KDA_KDA_CHUNK_SIZES_N] = {16, 32};
-const char* const ROCKE_GFX942_KDA_KDA_DTYPES[ROCKE_GFX942_KDA_KDA_DTYPES_N] = {"bf16"};
+const int ROCKE_GFX942_KDA_CHUNK_SIZES[ROCKE_GFX942_KDA_CHUNK_SIZES_N] = {16, 32};
+const char* const ROCKE_GFX942_KDA_DTYPES[ROCKE_GFX942_KDA_DTYPES_N] = {"bf16"};
 
 static py_adapt::mfma_atom_fn_t SCAN_ATOMS_get(int64_t key, py_adapt::mfma_atom_fn_t dflt)
 {
@@ -4320,9 +4320,8 @@ bool rocke_gfx942_kda_is_valid_spec(const rocke_gfx942_kda_chunk_prep_spec_t* sp
  */
 /* Unreachable on gfx942 (no 512-thread fused schedule parks V in Y). */
 
-rocke_kernel_def_t* rocke_build_kda_chunk_prep_new(rocke_ir_builder_t* b,
-                                                   const rocke_gfx942_kda_chunk_prep_spec_t* spec,
-                                                   const char* arch)
+rocke_kernel_def_t* rocke_build_gfx942_kda_chunk_prep_new(
+    rocke_ir_builder_t* b, const rocke_gfx942_kda_chunk_prep_spec_t* spec, const char* arch)
 {
     return py_adapt::kernel_entry(b, [&]() -> rocke_kernel_def_t* {
         return py_build_kda_chunk_prep(b, spec, arch != nullptr ? arch : "gfx942");
@@ -4346,18 +4345,17 @@ bool rocke_gfx942_kda_is_valid_fused_spec(const rocke_gfx942_kda_chunk_fused_spe
     });
 }
 
-rocke_kernel_def_t* rocke_build_kda_chunk_fused_new(rocke_ir_builder_t* b,
-                                                    const rocke_gfx942_kda_chunk_fused_spec_t* spec,
-                                                    const char* arch)
+rocke_kernel_def_t* rocke_build_gfx942_kda_chunk_fused_new(
+    rocke_ir_builder_t* b, const rocke_gfx942_kda_chunk_fused_spec_t* spec, const char* arch)
 {
     return py_adapt::kernel_entry(b, [&]() -> rocke_kernel_def_t* {
         return py_build_kda_chunk_fused(b, spec, arch != nullptr ? arch : "gfx942");
     });
 }
 
-bool rocke_gfx942_kda_kda_chunk_fused_grid(const rocke_gfx942_kda_chunk_fused_spec_t* spec,
-                                           int bh,
-                                           int* out)
+bool rocke_gfx942_kda_chunk_fused_grid(const rocke_gfx942_kda_chunk_fused_spec_t* spec,
+                                       int bh,
+                                       int* out)
 {
     return py_adapt::no_throw<bool>(false, [&]() -> bool {
         if(spec == nullptr || out == nullptr)
@@ -4386,18 +4384,17 @@ bool rocke_gfx942_kda_is_valid_scan_spec(const rocke_gfx942_kda_chunk_scan_spec_
     });
 }
 
-rocke_kernel_def_t* rocke_build_kda_chunk_scan_new(rocke_ir_builder_t* b,
-                                                   const rocke_gfx942_kda_chunk_scan_spec_t* spec,
-                                                   const char* arch)
+rocke_kernel_def_t* rocke_build_gfx942_kda_chunk_scan_new(
+    rocke_ir_builder_t* b, const rocke_gfx942_kda_chunk_scan_spec_t* spec, const char* arch)
 {
     return py_adapt::kernel_entry(b, [&]() -> rocke_kernel_def_t* {
         return py_build_kda_chunk_scan(b, spec, arch != nullptr ? arch : "gfx942");
     });
 }
 
-bool rocke_gfx942_kda_kda_chunk_scan_grid(const rocke_gfx942_kda_chunk_scan_spec_t* spec,
-                                          int bh,
-                                          int* out)
+bool rocke_gfx942_kda_chunk_scan_grid(const rocke_gfx942_kda_chunk_scan_spec_t* spec,
+                                      int bh,
+                                      int* out)
 {
     return py_adapt::no_throw<bool>(false, [&]() -> bool {
         if(spec == nullptr || out == nullptr)
@@ -4409,9 +4406,9 @@ bool rocke_gfx942_kda_kda_chunk_scan_grid(const rocke_gfx942_kda_chunk_scan_spec
     });
 }
 
-bool rocke_gfx942_kda_kda_chunk_prep_grid(const rocke_gfx942_kda_chunk_prep_spec_t* spec,
-                                          int num_tiles,
-                                          int* out)
+bool rocke_gfx942_kda_chunk_prep_grid(const rocke_gfx942_kda_chunk_prep_spec_t* spec,
+                                      int num_tiles,
+                                      int* out)
 {
     return py_adapt::no_throw<bool>(false, [&]() -> bool {
         if(spec == nullptr || out == nullptr)
