@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "parity_stdio.h"
 #include "rocke/instance_gfx942_attention_tiled_2d.h"
 #include "rocke/ir.h"
 #include "rocke/ir_serialize.h"
@@ -1056,6 +1057,87 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         make_spec(11, s);
         s->use_i64_kv_addr = true;
         break;
+    case 56: /* cfg5 with Q read from global memory (K stays in K_lds). */
+        s->head_size = 128;
+        s->block_size = 32;
+        s->num_query_heads = 8;
+        s->num_kv_heads = 1;
+        s->dtype = "bf16";
+        s->use_sinks = false;
+        s->sliding_window = 0;
+        s->has_softcap = false;
+        s->num_warps = 2;
+        s->block_m_per_warp = 32;
+        s->has_tile_size = true;
+        s->tile_size = 32;
+        s->use_mfma_32x32x8 = true;
+        s->use_transposed_qk_32x32 = true;
+        s->use_k_single_buffer = false;
+        s->use_q_direct_global = true;
+        break;
+    case 57: /* cfg5 with K read from global memory (K_lds stub, direct Q). */
+        s->head_size = 128;
+        s->block_size = 32;
+        s->num_query_heads = 8;
+        s->num_kv_heads = 1;
+        s->dtype = "bf16";
+        s->use_sinks = false;
+        s->sliding_window = 0;
+        s->has_softcap = false;
+        s->num_warps = 2;
+        s->block_m_per_warp = 32;
+        s->has_tile_size = true;
+        s->tile_size = 32;
+        s->use_mfma_32x32x8 = true;
+        s->use_transposed_qk_32x32 = true;
+        s->use_k_single_buffer = false;
+        s->use_k_hbm_direct = true;
+        break;
+    case 58: /* fp16 D64, four warps, sinks, K read from global memory. */
+        s->head_size = 64;
+        s->block_size = 32;
+        s->num_query_heads = 32;
+        s->num_kv_heads = 8;
+        s->dtype = "fp16";
+        s->use_sinks = true;
+        s->sliding_window = 0;
+        s->has_softcap = false;
+        s->num_warps = 4;
+        s->block_m_per_warp = 32;
+        s->has_tile_size = true;
+        s->tile_size = 64;
+        s->use_mfma_32x32x8 = true;
+        s->use_transposed_qk_32x32 = true;
+        s->use_k_hbm_direct = true;
+        break;
+    case 59: /* bf16 D128 one-slot K stub, one-slot softmax state, K from global memory. */
+        s->head_size = 128;
+        s->block_size = 64;
+        s->num_query_heads = 32;
+        s->num_kv_heads = 8;
+        s->dtype = "bf16";
+        s->use_sinks = false;
+        s->sliding_window = 0;
+        s->has_softcap = false;
+        s->num_seqs = 1;
+        s->num_warps = 2;
+        s->has_waves_per_eu = true;
+        s->waves_per_eu = 2;
+        s->has_tile_size = true;
+        s->tile_size = 64;
+        s->block_m_per_warp = 32;
+        s->use_mfma_32x32x8 = true;
+        s->use_transposed_qk_32x32 = true;
+        s->use_transposed_scalar_state = true;
+        s->use_transposed_mask_once = true;
+        s->use_k_single_buffer = true;
+        s->kv_cache_policy = "all";
+        s->use_k_hbm_direct = true;
+        break;
+    case 60: /* cfg57 with V from global memory too: neither K nor V takes page copies. */
+        make_spec(57, s);
+        s->use_v_hbm_direct = true;
+        break;
     default:
         return -1;
     }
@@ -1064,6 +1146,7 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: %s <config_index>\n", argv[0]);

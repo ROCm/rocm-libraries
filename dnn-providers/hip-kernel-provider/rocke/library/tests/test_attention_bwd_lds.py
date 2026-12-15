@@ -419,6 +419,31 @@ def test_xt_writer_validation():
         XtWriter(seq=15, depth=128, threads=256, k_per_thread=2)
 
 
+@pytest.mark.parametrize(
+    "threads, elem_bytes, message",
+    [
+        (0, 2, r"^default_xt_writer failed - threads=0, expected a positive count$"),
+        (
+            -64,
+            2,
+            r"^default_xt_writer failed - threads=-64, expected a positive count$",
+        ),
+        (
+            256,
+            0,
+            r"^default_xt_writer failed - elem_bytes=0, expected a positive size$",
+        ),
+    ],
+)
+def test_default_xt_writer_refuses_a_divisor_that_is_not_positive(
+    threads, elem_bytes, message
+):
+    """The thread count and the element size divide the tile: zero raised
+    ZeroDivisionError (and killed the C entries) before the check."""
+    with pytest.raises(ValueError, match=message):
+        default_xt_writer(64, 64, threads, elem_bytes=elem_bytes)
+
+
 # Shapes of the gfx942 start points: Q^T / dO^T (D x kM0) and K^T (D x kN0).
 GFX942_XT = [
     ("qt", 128, 16),
@@ -499,11 +524,12 @@ def test_dma_slab_source_permutation_inverts_the_read_map(rows, cols):
         ]
 
 
-@pytest.mark.parametrize("rows,cols", SLAB_SHAPES)
+# Folded rows (shorter than a line) key the XOR on the line index: checked below.
+@pytest.mark.parametrize(
+    "rows,cols", [s for s in SLAB_SHAPES if DmaSlabLayout(*s, 2).row_bytes >= 128]
+)
 def test_dma_slab_chunk_xor_is_row_mod_8(rows, cols):
     lay = DmaSlabLayout(rows, cols, 2)
-    if lay.row_bytes < 128:
-        pytest.skip("folded rows: the XOR key is the line index (checked below)")
     for r in range(rows):
         for c in range(0, cols, 8):
             chunk16 = (c * 2 % 128) // 16

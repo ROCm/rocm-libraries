@@ -177,15 +177,28 @@ def test_a_bias_that_cannot_become_f32_is_declined(dtype):
     assert _declined(req).startswith("bias: ")
 
 
-def test_a_ragged_bias_is_declined():
+def test_a_ragged_bias_is_declined_as_not_yet_implemented():
+    # Nothing in the hardware or the ABI rules a ragged bias out: the kernels' bias
+    # address just has no per-sequence offset yet.
     t = packed((2, 4, 8, 8), "fp32")
     reason = _declined(_unified_request(bias=SdpaBias(_ragged(t))))
-    assert reason.startswith("bias: ")
+    assert reason.startswith("bias: NOT_YET_IMPLEMENTED: a ragged bias is not carried")
 
 
 def test_a_bias_past_the_i32_addressing_is_declined():
     req = _biased((2, 4, 8, 2**28), s_kv=2**28)
     assert "bias" in _declined(req)
+
+
+def test_the_i32_bias_bound_is_the_largest_index_not_the_element_count():
+    """A workspace of 2**31 elements ends at index 2**31 - 1, which i32 holds."""
+    from dispatch.sdpa.bind_unified import _bias_reject
+
+    def reject(n):
+        return _bias_reject(_biased((1, 1, 1, n), s_kv=n))
+
+    assert reject(2**31) is None
+    assert reject(2**31 + 1) is not None
 
 
 def test_the_translated_request_carries_the_bias():

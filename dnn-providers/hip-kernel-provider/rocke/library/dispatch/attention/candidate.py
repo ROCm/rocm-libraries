@@ -80,21 +80,21 @@ def make_tuning_candidate(
 
     def signature(spec):
         from kernels.common.attention_unified import (
-            _tiled_2d_signature,
-            _tiled_3d_signatures,
+            tiled_2d_signature,
+            tiled_3d_signatures,
         )
 
         # Only the gfx950 specs declare the field.
         bias = bool(getattr(spec.kernel_spec, "use_additive_bias", False))
         if spec.path == "3d":
-            segment, _ = _tiled_3d_signatures(
+            segment, _ = tiled_3d_signatures(
                 spec.arch,
                 spec.kernel_spec.dtype,
                 kv_dtype=spec.kernel_spec.kv_storage_dtype,
                 include_additive_bias=bias,
             )
             return segment
-        return _tiled_2d_signature(
+        return tiled_2d_signature(
             spec.arch,
             spec.kernel_spec.dtype,
             include_additive_bias=bias,

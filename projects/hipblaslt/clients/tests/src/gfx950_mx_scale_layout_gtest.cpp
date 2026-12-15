@@ -259,16 +259,6 @@ namespace
         return results;
     }
 
-    // isSolutionSupported skips an algo whose first data byte is 0.
-    const hipblasLtMatmulHeuristicResult_t*
-        checkableAlgo(const std::vector<hipblasLtMatmulHeuristicResult_t>& results)
-    {
-        for(const auto& result : results)
-            if(result.algo.data[0] != 0)
-                return &result;
-        return nullptr;
-    }
-
     // The indexes tune mode would measure for this problem. Tune mode runs
     // inside a matmul, after its heuristic query has set up the descriptor.
     std::vector<int> tuningCandidates(Problem& q)
@@ -328,8 +318,8 @@ namespace
             }
 
             auto preResults = heuristic(preswizzled, kAlgoCount);
-            const auto* algo       = checkableAlgo(preResults);
-            ASSERT_NE(algo, nullptr);
+            ASSERT_FALSE(preResults.empty());
+            const auto* algo = &preResults.front();
 
             EXPECT_EQ(supported(preswizzled, *algo), HIPBLAS_STATUS_SUCCESS);
             // hipblaslt_ext::isSolutionSupported casts the rocblaslt status
@@ -378,9 +368,9 @@ namespace
                 return;
 
             // FP8 E4M3 with scale 1001 on both sides stays on Tensile.
-            auto        preResults = heuristic(preswizzled, kAlgoCount);
-            const auto* algo       = checkableAlgo(preResults);
-            ASSERT_NE(algo, nullptr);
+            auto preResults = heuristic(preswizzled, kAlgoCount);
+            ASSERT_FALSE(preResults.empty());
+            const auto*           algo    = &preResults.front();
             hipblasLtMatmulAlgo_t preAlgo = algo->algo;
             ASSERT_TRUE(isPreswizzled(hipblaslt_ext::getKernelNameFromAlgo(handle, preAlgo)));
 

@@ -4,8 +4,10 @@ Each table mirrors ``library/tests/parity/<family>_emit.{py,c}`` index for
 index (the C emitter is what the binding compares against). In the 3D tables
 ``emit_lse`` turns LSE on for the segment and, by default, the reduce;
 ``reduce_emit_lse`` sets the reduce alone (the emitter's reduce-only
-``_REDUCE_LSE`` configs). The platform layer keeps its own copy: it must not import
-``library`` (one-way dependency, library -> platform). prove_parity_binding
+``_REDUCE_LSE`` configs), and ``reduce_use_scalar_reduce`` sets the reduce's
+``use_scalar_reduce`` (the emitter's ``_REDUCE_SCALAR`` configs). The platform
+layer keeps its own copy: it must not import ``library`` (one-way dependency,
+library -> platform). prove_parity_binding
 fails a family unless its C emitter reports "unknown config index N" for the
 first index N past the table, and a row that drifts from the emitter shows up
 as a DIFF.
@@ -297,6 +299,78 @@ GFX942_ATTENTION_TILED_2D = [
         "use_transposed_qk_32x32": True,
         "use_conflict_free_v_store": True,
         "use_i64_kv_addr": True,
+    },
+    {
+        "head_size": 128,
+        "block_size": 32,
+        "num_query_heads": 8,
+        "num_kv_heads": 1,
+        "dtype": "bf16",
+        "use_sinks": False,
+        "sliding_window": 0,
+        "has_softcap": False,
+        "num_warps": 2,
+        "block_m_per_warp": 32,
+        "tile_size": 32,
+        "use_mfma_32x32x8": True,
+        "use_transposed_qk_32x32": True,
+        "use_k_single_buffer": False,
+        "use_q_direct_global": True,
+    },
+    {
+        "head_size": 128,
+        "block_size": 32,
+        "num_query_heads": 8,
+        "num_kv_heads": 1,
+        "dtype": "bf16",
+        "use_sinks": False,
+        "sliding_window": 0,
+        "has_softcap": False,
+        "num_warps": 2,
+        "block_m_per_warp": 32,
+        "tile_size": 32,
+        "use_mfma_32x32x8": True,
+        "use_transposed_qk_32x32": True,
+        "use_k_single_buffer": False,
+        "use_k_hbm_direct": True,
+    },
+    {
+        "head_size": 64,
+        "block_size": 32,
+        "num_query_heads": 32,
+        "num_kv_heads": 8,
+        "dtype": "fp16",
+        "use_sinks": True,
+        "sliding_window": 0,
+        "has_softcap": False,
+        "num_warps": 4,
+        "block_m_per_warp": 32,
+        "tile_size": 64,
+        "use_mfma_32x32x8": True,
+        "use_transposed_qk_32x32": True,
+        "use_k_hbm_direct": True,
+    },
+    {
+        "head_size": 128,
+        "block_size": 64,
+        "num_query_heads": 32,
+        "num_kv_heads": 8,
+        "dtype": "bf16",
+        "use_sinks": False,
+        "sliding_window": 0,
+        "has_softcap": False,
+        "num_seqs": 1,
+        "num_warps": 2,
+        "waves_per_eu": 2,
+        "tile_size": 64,
+        "block_m_per_warp": 32,
+        "use_mfma_32x32x8": True,
+        "use_transposed_qk_32x32": True,
+        "use_transposed_scalar_state": True,
+        "use_transposed_mask_once": True,
+        "use_k_single_buffer": True,
+        "kv_cache_policy": "all",
+        "use_k_hbm_direct": True,
     },
     {
         "head_size": 64,
@@ -3220,6 +3294,28 @@ GFX942_ATTENTION_TILED_2D += [
     },
 ]
 
+# idx60: K and V both read from global memory, so neither takes page copies.
+GFX942_ATTENTION_TILED_2D += [
+    {
+        "head_size": 128,
+        "block_size": 32,
+        "num_query_heads": 8,
+        "num_kv_heads": 1,
+        "dtype": "bf16",
+        "use_sinks": False,
+        "sliding_window": 0,
+        "has_softcap": False,
+        "num_warps": 2,
+        "block_m_per_warp": 32,
+        "tile_size": 32,
+        "use_mfma_32x32x8": True,
+        "use_transposed_qk_32x32": True,
+        "use_k_single_buffer": False,
+        "use_k_hbm_direct": True,
+        "use_v_hbm_direct": True,
+    },
+]
+
 
 GFX950_ATTENTION_TILED_2D += [
     {
@@ -4106,5 +4202,65 @@ GFX950_ATTENTION_TILED_3D += [
         "has_softcap": False,
         "use_qq_bias": True,
         "kv_storage_dtype": None,
+    },
+]
+
+
+# The reduce's use_scalar_reduce on gfx950: D128 with 16 segments and the reduce's
+# LSE, D256 and D192 with 64 segments (pair-chunked accumulators), and D128 with 128
+# segments (past one segment per lane, so the factors stay in LDS).
+GFX950_ATTENTION_TILED_3D += [
+    {
+        "head_size": 128,
+        "block_size": 16,
+        "num_query_heads": 32,
+        "num_kv_heads": 8,
+        "dtype": "bf16",
+        "num_segments": 16,
+        "use_sinks": False,
+        "sliding_window": 0,
+        "has_softcap": False,
+        "kv_storage_dtype": None,
+        "reduce_emit_lse": True,
+        "reduce_use_scalar_reduce": True,
+    },
+    {
+        "head_size": 256,
+        "block_size": 16,
+        "num_query_heads": 16,
+        "num_kv_heads": 2,
+        "dtype": "bf16",
+        "num_segments": 64,
+        "use_sinks": False,
+        "sliding_window": 0,
+        "has_softcap": False,
+        "kv_storage_dtype": None,
+        "reduce_use_scalar_reduce": True,
+    },
+    {
+        "head_size": 128,
+        "block_size": 16,
+        "num_query_heads": 16,
+        "num_kv_heads": 4,
+        "dtype": "fp16",
+        "num_segments": 128,
+        "use_sinks": False,
+        "sliding_window": 0,
+        "has_softcap": False,
+        "kv_storage_dtype": None,
+        "reduce_use_scalar_reduce": True,
+    },
+    {
+        "head_size": 192,
+        "block_size": 16,
+        "num_query_heads": 32,
+        "num_kv_heads": 8,
+        "dtype": "bf16",
+        "num_segments": 64,
+        "use_sinks": False,
+        "sliding_window": 0,
+        "has_softcap": False,
+        "kv_storage_dtype": None,
+        "reduce_use_scalar_reduce": True,
     },
 ]

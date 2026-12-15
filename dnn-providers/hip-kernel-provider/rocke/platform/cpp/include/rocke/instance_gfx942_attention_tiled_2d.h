@@ -17,10 +17,9 @@
  *
  * SCOPE NOTE / NAMING.
  *   The spec struct, the spec @property accessors, the spec validator
- *   (__post_init__) and the config-from-spec derivation were already ported as
- *   VALUE-TYPE / pure helpers in
- *   rocke/helper_helper_rocke.instances.gfx942.attention_tiled_2d.h (the 32x32 C
- *   helpers live in rocke/instance_attention_tiled_common_internal.h).
+ *   (__post_init__), the config-from-spec derivation, and the two 32x32 C
+ *   helpers (_mfma_32x32_c_row/_col) were already ported as VALUE-TYPE / pure
+ *   helpers in rocke/helper_helper_rocke.instances.gfx942.attention_tiled_2d.h.
  *   This header REUSES those by include and does NOT redeclare them. The entry
  *   point rocke_build_unified_attention_2d_tiled_scalar keeps the exact name the
  *   porting task fixed (it is the kernel emitter, declared here as the real
@@ -141,7 +140,9 @@ bool rocke_gfx942_attention_tiled_2d_supports(
  * Emit the gfx942 narrow-atom tiled MFMA 2D unified-attention kernel into the
  * supplied (already rocke_ir_builder_init'd, named spec.kernel_name()) builder
  * ``b`` and return the kernel (b->kernel) on success, or NULL with b's sticky
- * error set. ``arch`` NULL == the Python default "gfx942".
+ * error set. ``arch`` NULL == the Python default "gfx942". It first checks the
+ * spec with rocke_attention_tiled_2d_spec_validate for every target, as the
+ * Python spec checks itself at construction.
  *
  * This is the REAL emitter (the porting task pins this name): the body is
  * split across the instances/gfx942/attention_tiled_2d_*.cpp translation

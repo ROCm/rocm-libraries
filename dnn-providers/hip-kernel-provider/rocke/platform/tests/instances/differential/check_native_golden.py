@@ -37,13 +37,16 @@ entry for a refused config, so it cannot show a C++ table that drops trailing
 refusals, or adds some: where C++ ends, the Python emitter is asked about that
 index and the one before it, through run_diff.py's own Python runner.
 
-CI shards: each (family, flavor) check is a unit of work. In a sharded CI run
-(ROCKE_TEST_SHARD, else the gtest pair GTEST_SHARD_INDEX / GTEST_TOTAL_SHARDS,
-read by rocke.tests.ctest_shard like the installed pytest entries), a shard
-runs only its share of them, so every check still runs once per CI run. The
-order is family-major, flavor-minor, so with four flavors and four shards
-each shard checks one flavor of every family. With no shard, every check
-runs.
+A family that builds no kernel (run_diff.NO_KERNEL_FAMILIES) prints the same
+text at every flavor, and its golden is the same at every flavor, so it is
+checked at the first flavor only (run_diff.emission_flavors).
+
+CI shards: each (family, flavor) check is a unit of work, keyed
+``<family>/<flavor>``. With the rocke.tests.ci_shard activation flag, a sharded
+CI run (ROCKE_TEST_SHARD, else the gtest pair) runs only the keys its shard owns
+by that module's placement rule, so every check still runs once per CI run;
+given its key-listing flag, the run lists the keys instead of checking
+(tools/check_entry_times.py). With no shard, every check runs.
 
 What it cannot see: a refusal's message (the golden holds no messages;
 check_byte_identity.py compares them where the engine builds).
@@ -59,6 +62,7 @@ import functools
 import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -71,31 +75,39 @@ from run_diff import (  # noqa: E402
     TIMEOUT,
     _run_python_batch,
     config_limit,
+    emission_flavors,
     find_families,
     golden_file_for,
+    is_end_emission,
     sh,
 )
 
-# run_diff names this predicate is_end_emission or, in older trees,
-# _is_end_emission (the same function); accept either.
-try:
-    from run_diff import is_end_emission  # noqa: E402
-except ImportError:
-    from run_diff import _is_end_emission as is_end_emission  # noqa: E402
-
 if str(PYROOT) not in sys.path:
     sys.path.insert(0, str(PYROOT))
-from rocke.tests.ctest_shard import parse_shard, resolve_shard  # noqa: E402
+from rocke.tests.ci_shard import (  # noqa: E402
+    ShardKeyListing,
+    add_shard_argument,
+    header_line,
+    list_keys_path,
+    shard_from_arguments,
+)
+from rocke.tests.host_cpus import available_cpus  # noqa: E402
 
 
-def run_config(exe: Path, idx: int) -> tuple[int, bytes, str, bool]:
-    """(returncode, stdout, stderr, stdout had CR) of one emitter config.
+def run_config(exe: Path, idx: int, flavor: str) -> tuple[int, bytes, str, bool]:
+    """(returncode, stdout, stderr, stdout had CR) of one emitter config, emitted
+    for LLVM flavor ``flavor``.
 
     A C++ emitter's stdout is in text mode on Windows, which writes every "\n"
     as "\r\n"; the golden hashes the Python reference's "\n" text, so CRLF is
     folded back before hashing there.
     """
-    p = subprocess.run([str(exe), str(idx)], capture_output=True, timeout=TIMEOUT)
+    p = subprocess.run(
+        [str(exe), str(idx)],
+        capture_output=True,
+        timeout=TIMEOUT,
+        env={**os.environ, "ROCKE_LLVM_FLAVOR": flavor},
+    )
     out = p.stdout
     had_cr = b"\r" in out
     if os.name == "nt":
@@ -142,15 +154,17 @@ def same_end_as_python(family: str, end: int) -> list[str]:
     return problems
 
 
-def check_family(family: str, exe: Path, blessed: dict[str, str]) -> list[str]:
-    """Problems for one family at the flavor already exported to the emitter."""
+def check_family(
+    family: str, exe: Path, blessed: dict[str, str], flavor: str
+) -> list[str]:
+    """Problems for one family's emitter at LLVM flavor ``flavor``."""
     problems = []
     seen = set()
     end = None
     limit = config_limit(family)
     for idx in range(limit):
         try:
-            rc, out, err, had_cr = run_config(exe, idx)
+            rc, out, err, had_cr = run_config(exe, idx, flavor)
         except subprocess.TimeoutExpired:
             problems.append(f"config {idx}: emitter timed out after {TIMEOUT} s")
             break
@@ -188,7 +202,7 @@ def check_family(family: str, exe: Path, blessed: dict[str, str]) -> list[str]:
     else:
         # every index up to the cap answered: the family must end here
         try:
-            rc, out, err, _cr = run_config(exe, limit)
+            rc, out, err, _cr = run_config(exe, limit, flavor)
         except subprocess.TimeoutExpired:
             rc, out, err = None, b"", "timed out"
         if rc == UNKNOWN and not out and "unknown config" in err.lower():
@@ -206,21 +220,9 @@ def check_family(family: str, exe: Path, blessed: dict[str, str]) -> list[str]:
     return problems
 
 
-def shard_checks(checks: list, env=None) -> tuple[list, str]:
-    """(this CI shard's share of `checks`, a line naming the shard).
-
-    The k-th check belongs to shard k % n, so the shares of all shards
-    partition `checks`. Raises ValueError for a malformed shard variable."""
-    shard = resolve_shard(env, from_gtest=True)
-    if shard is None:
-        return list(checks), "native-golden shard: off"
-    spec, source = shard
-    owned, n = parse_shard(spec)
-    mine = [c for k, c in enumerate(checks) if k % n in owned]
-    return (
-        mine,
-        f"native-golden shard: {spec} ({source}): {len(mine)} of {len(checks)} checks",
-    )
+def check_key(family: str, flavor: str) -> str:
+    """The CI shard key of one (family, flavor) check."""
+    return f"{family}/{flavor}"
 
 
 def main() -> int:
@@ -230,8 +232,14 @@ def main() -> int:
         "--golden-file",
         help="check every family against this file (default: each family's home)",
     )
+    add_shard_argument(
+        ap,
+        help="check only this CI shard's share of the (family, flavor) checks",
+        list_help="list each (family, flavor) check with its shard key",
+    )
     ap.add_argument("emitters", nargs="+", metavar="FAMILY=PATH")
     args = ap.parse_args()
+    shard = shard_from_arguments(ap, args)
 
     emitters = []
     for spec in args.emitters:
@@ -256,38 +264,54 @@ def main() -> int:
         return stores[path]
 
     flavors = [f.strip() for f in args.flavor.split(",") if f.strip()]
-    checks = [(family, exe, flavor) for family, exe in emitters for flavor in flavors]
-    try:
-        checks, header = shard_checks(checks)
-    except ValueError as e:
-        print(f"bad CI shard: {e}")
-        return 2
-    print(header)
+    checks = [
+        (family, exe, flavor)
+        for family, exe in emitters
+        for flavor in emission_flavors(family, flavors)
+    ]
+    listing = list_keys_path(args)
+    if listing is not None:
+        keys = [check_key(family, flavor) for family, _, flavor in checks]
+        ShardKeyListing({key: key for key in keys}).write(listing)
+        return 0
+    if args.shard_from_gtest_env:
+        print(header_line(shard))
+    if shard is not None:
+        keys = [check_key(family, flavor) for family, _, flavor in checks]
+        print(shard.split_line(keys))
+        checks = [c for c in checks if shard.owns(check_key(c[0], c[2]))]
 
-    failed = 0
-    for family, exe, flavor in checks:
-        os.environ["ROCKE_LLVM_FLAVOR"] = flavor
+    def problems_of(family: str, exe: Path, flavor: str) -> tuple[list[str], int]:
+        """The check's problems and the number of configs the golden blesses."""
         try:
             section = store_for(family).section(LL, flavor) or {}
         except KeyError:
-            section = None
+            return [f"no Python reference {family}_emit.py, so no home golden"], 0
         if not exe.is_file():
-            problems = [f"emitter not found: {exe}"]
-        elif section is None:
-            section = {}
-            problems = [f"no Python reference {family}_emit.py, so no home golden"]
-        elif family not in section:
-            problems = [f"no golden for {LL}[{flavor}]; bless it with run_diff.py"]
-        else:
-            problems = check_family(family, exe, section[family])
-        n = len(section.get(family, {}))
+            return [f"emitter not found: {exe}"], len(section.get(family, {}))
+        if family not in section:
+            return [f"no golden for {LL}[{flavor}]; bless it with run_diff.py"], 0
+        return check_family(family, exe, section[family], flavor), len(section[family])
+
+    # Each check runs its configs one emitter process at a time; the checks run
+    # side by side and report in their order. Every golden file is loaded first,
+    # so the checks only read the store cache.
+    for family, _, _ in checks:
+        try:
+            store_for(family)
+        except KeyError:
+            pass  # no home golden: its check reports that
+    with ThreadPoolExecutor(max_workers=max(1, available_cpus())) as pool:
+        outcomes = list(pool.map(lambda check: problems_of(*check), checks))
+    failed = 0
+    for (family, _, flavor), (problems, blessed) in zip(checks, outcomes):
         if problems:
             failed += 1
-            print(f"FAIL  {flavor}  {family}  ({n} blessed configs)")
+            print(f"FAIL  {flavor}  {family}  ({blessed} blessed configs)")
             for problem in problems[:20]:
                 print(f"        {problem}")
         else:
-            print(f"OK    {flavor}  {family}  ({n} blessed configs)")
+            print(f"OK    {flavor}  {family}  ({blessed} blessed configs)")
     if failed:
         print(f"\nRESULT: FAIL - {failed} family/flavor checks differ from the golden")
         return 1

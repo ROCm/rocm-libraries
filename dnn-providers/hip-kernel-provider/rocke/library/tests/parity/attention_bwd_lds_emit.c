@@ -26,6 +26,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "parity_stdio.h"
 #include "rocke/helper_rocke.instances.common._attention_bwd_caps.h"
 #include "rocke/ir.h"
 #include "rocke/ir_serialize.h"
@@ -91,6 +92,7 @@ static rocke_kernel_def_t* build(rocke_ir_builder_t* b, const config_t* c)
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: %s <config_index> [ll|ir|verify]\n", argv[0]);

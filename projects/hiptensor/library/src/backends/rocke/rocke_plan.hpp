@@ -223,8 +223,9 @@ namespace hiptensor
         char const* routeName(Route route);
 
         // Loads the code objects of the program's kernels on the current device (the pack's
-        // kernels; a JIT launch has its function already).
-        hiptensorStatus_t loadFunctions(Program& program);
+        // kernels; a JIT launch has its function already). On failure, `reason` describes the
+        // cause (left untouched for a HIP runtime error, which carries no further explanation).
+        hiptensorStatus_t loadFunctions(Program& program, std::string& reason);
 
         // Builds the launches of a pending candidate (a JitGett candidate: its kernels from the
         // JIT's kernel cache, else compiled now while `budgetMs` (0: none) minus `spentMs` is not

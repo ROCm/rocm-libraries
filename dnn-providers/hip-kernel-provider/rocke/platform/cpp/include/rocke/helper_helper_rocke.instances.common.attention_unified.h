@@ -104,6 +104,16 @@ typedef struct rocke_unified_attention_problem
  * fields are zeroed; the caller fills them before use. */
 rocke_unified_attention_problem_t rocke_unified_attention_problem_default(void);
 
+/* __post_init__'s band rules, in Python's order: right_bound >= -1, then both
+ * band bounds below I32_FAR (rocke_is_unified_band_below_i32_far). Returns true
+ * when the problem passes; otherwise false with the Python ValueError text in
+ * the caller-owned `reason` (NULL or 0 writes nothing). The scalar entries run
+ * it before they build or admit a problem; the tiled specs the selectors make
+ * check the same bounds with the same text. */
+bool rocke_unified_attention_problem_validate(const rocke_unified_attention_problem_t* p,
+                                              char* reason,
+                                              size_t reason_cap);
+
 /* @property num_queries_per_kv = num_query_heads // num_kv_heads. On a
  * non-divisible ratio (the Python ValueError) returns -1. */
 int rocke_unified_attention_problem_num_queries_per_kv(const rocke_unified_attention_problem_t* p);

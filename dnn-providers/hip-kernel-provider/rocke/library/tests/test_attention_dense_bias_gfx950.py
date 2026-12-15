@@ -5,15 +5,13 @@
 its refusals, the kernel name and cache identity, the kernel-param / launcher ABI, the
 runner's bias validation, the dispatcher wiring and the bias load shape (vector on
 the aligned body, scalar on the ragged one). No GPU; the numerics are
-``test_attention_dense_bias_gfx950_numeric.py``.
+``test_attention_dense_bias_gfx950_gpu.py``.
 """
 
 from __future__ import annotations
 
 import re
 from dataclasses import replace
-from types import SimpleNamespace
-
 import pytest
 
 from _dense_bias_common import assert_kernel_bias_constants
@@ -32,6 +30,9 @@ from kernels.gfx950.attention_dense import (
     build_attention_dense,
     run_attention_dense_torch,
 )
+from rocke.tests.bool_flags import bool_flag_refusal
+from rocke.runtime.device_array import array_info
+from rocke.tests.host_arrays import HostArray
 
 _BIAS_PARAMS = [
     "additive_bias_ptr",
@@ -134,10 +135,10 @@ def test_the_aligned_body_reads_the_bias_four_keys_per_element_aligned_load(mode
     backend folds them into load immediates); the ragged body keeps masked scalar
     loads, the D128 LSE body plain scalar ones (the vector form would spill it),
     and bias off emits no such load."""
-    from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
+    from rocke.core.lower_llvm import lower_kernel_to_llvm
 
     def llvm(spec):
-        return _lower_kernel_to_llvm_python(
+        return lower_kernel_to_llvm(
             build_attention_dense(spec, arch="gfx950"),
             arch="gfx950",
             llvm_flavor="llvm22",
@@ -199,10 +200,10 @@ def _assert_every_bias_load_is_masked(spec):
     per load, and ``c`` is ``row < seqlen_q and key < seqlen_kv``: a lane past the last
     query row or key of a partial tile reads element 0 (always in range) and adds
     nothing. The body has no vector bias load."""
-    from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
+    from rocke.core.lower_llvm import lower_kernel_to_llvm
 
     assert spec.ragged
-    ll = _lower_kernel_to_llvm_python(
+    ll = lower_kernel_to_llvm(
         build_attention_dense(spec, arch="gfx950"), arch="gfx950", llvm_flavor="llvm22"
     )
     loads = _BIAS_SCALAR_GEP.findall(ll)
@@ -243,11 +244,11 @@ def test_the_bias_floor_lets_minus_inf_and_nan_through(mode):
     constant, the earlier form, turned -inf and NaN into the floor). Every biased
     element has one guard, in the vector-load and the scalar-load bodies alike, and
     no max has the floor, or its quarter-scaled twin, as an operand."""
-    from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
+    from rocke.core.lower_llvm import lower_kernel_to_llvm
     from kernels.gfx950.attention_dense import _BIAS_FLOOR, LOG2E
 
     spec = _bias(_MODES[mode])
-    ll = _lower_kernel_to_llvm_python(
+    ll = lower_kernel_to_llvm(
         build_attention_dense(spec, arch="gfx950"), arch="gfx950", llvm_flavor="llvm22"
     )
     zero = _ll_float(0.0)
@@ -282,7 +283,7 @@ def test_bias_head_counts_share_one_kernel(block_m, sliding_window):
     IR under one cache key, and the cache would serve one head configuration's
     kernel to all of them. The block order is pinned (the catalog's qb_minor)
     because auto picks it partly from the head counts."""
-    from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
+    from rocke.core.lower_llvm import lower_kernel_to_llvm
 
     specs = [
         replace(
@@ -298,7 +299,7 @@ def test_bias_head_counts_share_one_kernel(block_m, sliding_window):
     keys = {attention_dense_cache_key(s, arch="gfx950") for s in specs}
     names = {s.kernel_name() for s in specs}
     irs = {
-        _lower_kernel_to_llvm_python(
+        lower_kernel_to_llvm(
             build_attention_dense(s, arch="gfx950"), arch="gfx950", llvm_flavor="llvm22"
         )
         for s in specs
@@ -310,7 +311,8 @@ def test_bias_head_counts_share_one_kernel(block_m, sliding_window):
 
 @pytest.mark.parametrize("value", [1, 0, "true", None])
 def test_use_additive_bias_must_be_a_bool(value):
-    with pytest.raises(ValueError, match="must be a bool"):
+    message = bool_flag_refusal("use_additive_bias", value, what=type(_BASE).__name__)
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
         replace(_BASE, use_additive_bias=value)
 
 
@@ -349,13 +351,14 @@ def test_bias_is_refused_with_a_kv_segment_split():
         replace(_BASE, kv_segments=2, use_additive_bias=True)
 
 
-def test_bias_is_refused_with_fp8_kv():
+def test_bias_is_refused_with_fp8_kv_as_not_yet_implemented():
     # The fp8 loader dequantizes K/V and the epilogue adds the bias. Each path is
     # computed against a reference alone; no test computes the pair, so the spec
-    # refuses it until one does.
+    # refuses it until one does: a shortcut, not a kernel limit.
     replace(_BASE, kv_storage_dtype="fp8e4m3")  # the fp8 spec itself is valid
     with pytest.raises(
-        ValueError, match=r"use_additive_bias is not supported with fp8 KV"
+        ValueError,
+        match=r"^NOT_YET_IMPLEMENTED: use_additive_bias is not supported with fp8 KV",
     ):
         replace(_BASE, kv_storage_dtype="fp8e4m3", use_additive_bias=True)
 
@@ -367,10 +370,10 @@ def test_the_bias_constants_keep_their_order():
     kernel without those two constants in its IR fails here (see
     ``assert_kernel_bias_constants``)."""
     import kernels.gfx950.attention_dense as dense
-    from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
+    from rocke.core.lower_llvm import lower_kernel_to_llvm
 
     assert_kernel_bias_constants(dense, "Gfx950")
-    ll = _lower_kernel_to_llvm_python(
+    ll = lower_kernel_to_llvm(
         build_attention_dense(_bias({}), arch="gfx950"),
         arch="gfx950",
         llvm_flavor="llvm22",
@@ -492,27 +495,29 @@ def test_the_kv_segment_knob_is_out_of_scope_with_a_bias():
 
 
 # --------------------------------------------------------------------------- #
-# Runner validation (raised before any compile or launch). The bias checks run on
-# duck-typed tensors, so they need no torch; the varlen offset checks read int32
-# torch tensors and import torch per test.
+# Runner validation (raised before any compile or launch). Every check runs on
+# host-only array stand-ins (HostArray), so none needs torch or a GPU.
 # --------------------------------------------------------------------------- #
 
 _B, _H, _SQ, _SKV = 2, 8, 512, 512
 
 
+# The HIP device the stand-ins claim to live on, and another one.
+_DEVICE, _OTHER_DEVICE = 0, 1
+
+
 def _fake_bias(
-    shape, strides, *, storage_elems, offset=0, device="cpu", dtype="torch.float32"
+    shape, strides, *, storage_elems, offset=0, device=_DEVICE, dtype="fp32"
 ):
-    """A duck-typed tensor: lets a case state strides no real allocation could back
-    (past the i32 limit) without allocating, and runs without torch."""
-    return SimpleNamespace(
-        dtype=dtype,
+    """A host-only stand-in: lets a case state strides no real allocation could back
+    (past the i32 limit) without allocating. ``storage_elems`` is the allocation and
+    ``offset`` how far into it the array starts."""
+    return HostArray(
+        shape,
+        dtype,
+        strides=strides,
         device=device,
-        shape=shape,
-        stride=lambda axis=None: strides if axis is None else strides[axis],
-        untyped_storage=lambda: SimpleNamespace(nbytes=lambda: 4 * storage_elems),
-        element_size=lambda: 4,
-        storage_offset=lambda: offset,
+        backed_elements=storage_elems - offset,
     )
 
 
@@ -533,7 +538,7 @@ def _fake_packed(shape, **kw):
 def _fake_operands():
     """Stand-ins for q/k/v/out: the runner reads only ``q.device`` (and the packed
     extents under varlen) before the bias checks raise."""
-    q = SimpleNamespace(device="cpu")
+    q = HostArray((1,), "bf16", device=_DEVICE)
     return dict(q=q, k=q, v=q, out=q, scale=0.125)
 
 
@@ -545,9 +550,9 @@ _MALFORMED = {
         r"spec\.use_additive_bias=True requires additive_bias",
     ),
     "fp16": (
-        _fake_packed((_B, _H, _SQ, _SKV), dtype="torch.float16"),
+        _fake_packed((_B, _H, _SQ, _SKV), dtype="fp16"),
         ValueError,
-        r"additive_bias must be float32, got torch\.float16",
+        r"additive_bias must be float32, got fp16",
     ),
     "rank3": (_fake_packed((_H, _SQ, _SKV)), ValueError, r"must be rank-4"),
     "key-extent": (
@@ -604,32 +609,34 @@ def test_runner_refuses_a_bias_for_a_plain_spec():
 
 
 # id -> (cu_seqlens_q, cu_seqlens_kv, message regex). Spec maxima Sq = Skv = 512,
-# block_m 256, block_n 64; 1024 packed query and 1280 packed key tokens.
+# block_m 256, block_n 64; 1024 packed query and 1280 packed key tokens. The
+# refusals are the shared offsets check's
+# (``kernels.common._attention_dense_varlen.validate_varlen_offsets``).
 _BAD_OFFSETS = {
     "kv-past-the-maximum": (
         [0, 512, 1024],
         [0, 256, 1280],
-        r"cu_seqlens_kv lengths must be monotone, tile-aligned, and within spec",
+        r"cu_seqlens_kv lengths\[1\]=1024, expected at most seqlen_kv=512",
     ),
     "q-past-the-maximum": (
         [0, 256, 1024],
         [0, 640, 1280],
-        r"cu_seqlens_q lengths must be monotone, tile-aligned, and within spec",
+        r"cu_seqlens_q lengths\[1\]=768, expected at most seqlen_q=512",
     ),
     "q-not-tile-aligned": (
         [0, 500, 1024],
         [0, 640, 1280],
-        r"cu_seqlens_q lengths must be monotone, tile-aligned, and within spec",
+        r"cu_seqlens_q lengths\[0\]=500, expected a multiple of block_m=256",
     ),
     "q-wrong-entry-count": (
         [0, 512, 768, 1024],
         [0, 640, 1280],
-        r"cu_seqlens_q must be int32 \[batch\+1\]",
+        r"cu_seqlens_q\.shape=\(4,\), expected \(batch\+1,\)=\(3,\)",
     ),
     "kv-short-of-the-packed-tensor": (
         [0, 512, 1024],
         [0, 256, 512],
-        r"cu_seqlens_kv endpoints must span its packed tensor",
+        r"cu_seqlens_kv\[2\]=512, expected the packed tensor's token count 1280",
     ),
 }
 
@@ -638,36 +645,28 @@ _BAD_OFFSETS = {
 def test_runner_refuses_varlen_offsets_the_bias_cannot_serve(case):
     """The varlen body loads the bias unmasked by in-sequence position, so the
     offsets are checked as for LSE (here with LSE off) before any compile."""
-    torch = pytest.importorskip("torch", reason="the offsets are torch tensors")
     cu_q, cu_kv, match = _BAD_OFFSETS[case]
     with pytest.raises(ValueError, match=match):
-        _run_varlen_bias(
-            torch.tensor(cu_q, dtype=torch.int32),
-            torch.tensor(cu_kv, dtype=torch.int32),
-        )
+        _run_varlen_bias(_offsets(cu_q), _offsets(cu_kv))
 
 
 def test_runner_refuses_an_empty_kv_sequence_that_has_queries():
     """The prologue always scores KV tile 0: for an empty sequence that is the next
     sequence's keys, or K/V past the packed tensor for the last one. The check is the
     shared one, so it is a NotImplementedError, not malformed input."""
-    torch = pytest.importorskip("torch", reason="the offsets are torch tensors")
     with pytest.raises(NotImplementedError, match=r"packed KV sequence 0 must be"):
-        _run_varlen_bias(
-            torch.tensor([0, 512, 1024], dtype=torch.int32),
-            torch.tensor([0, 0, 512], dtype=torch.int32),
-            kv_tokens=512,
-        )
+        _run_varlen_bias(_offsets([0, 512, 1024]), _offsets([0, 0, 512]), kv_tokens=512)
+
+
+def _offsets(values, device=_DEVICE):
+    """A host-only int32 ``cu_seqlens`` array."""
+    return HostArray((len(values),), "i32", values=values, device=device)
 
 
 def _run_varlen_bias(cu_seqlens_q, cu_seqlens_kv, q_tokens=1024, kv_tokens=1280):
-    """A varlen bias launch with LSE off; q, k, v, out and the bias are on the CPU
-    (torch devices compare unequal to the string "cpu")."""
-    import torch
-
-    cpu = torch.device("cpu")
-    q = SimpleNamespace(device=cpu, shape=(q_tokens, _H, 128))
-    kv = SimpleNamespace(device=cpu, shape=(kv_tokens, 2, 128))
+    """A varlen bias launch with LSE off, on host-only stand-ins."""
+    q = HostArray((q_tokens, _H, 128), "bf16", device=_DEVICE)
+    kv = HostArray((kv_tokens, 2, 128), "bf16", device=_DEVICE)
     run_attention_dense_torch(
         spec=_bias({"varlen": True}),
         q=q,
@@ -675,7 +674,7 @@ def _run_varlen_bias(cu_seqlens_q, cu_seqlens_kv, q_tokens=1024, kv_tokens=1280)
         v=kv,
         out=q,
         scale=0.125,
-        additive_bias=_fake_packed((_B, _H, _SQ, _SKV), device=cpu),
+        additive_bias=_fake_packed((_B, _H, _SQ, _SKV)),
         cu_seqlens_q=cu_seqlens_q,
         cu_seqlens_kv=cu_seqlens_kv,
     )
@@ -685,14 +684,14 @@ def _run_varlen_bias(cu_seqlens_q, cu_seqlens_kv, q_tokens=1024, kv_tokens=1280)
 def test_runner_refuses_varlen_offsets_off_q_device(name):
     """The kernel dereferences the offsets, so they must be on q's device. With LSE
     on, the LSE buffer check already requires it; this is the LSE-off path. A
-    meta tensor stands in for any other device (no GPU needed)."""
-    torch = pytest.importorskip("torch", reason="the offsets are torch tensors")
-    offsets = {
-        "cu_seqlens_q": torch.tensor([0, 512, 1024], dtype=torch.int32),
-        "cu_seqlens_kv": torch.tensor([0, 640, 1280], dtype=torch.int32),
-    }
-    offsets[name] = offsets[name].to("meta")
-    with pytest.raises(ValueError, match=rf"{name} must be on the same device as q"):
+    stand-in on another device ordinal is enough (no GPU needed)."""
+    host_offsets = {"cu_seqlens_q": [0, 512, 1024], "cu_seqlens_kv": [0, 640, 1280]}
+    offsets = {key: _offsets(values) for key, values in host_offsets.items()}
+    offsets[name] = _offsets(host_offsets[name], device=_OTHER_DEVICE)
+    with pytest.raises(
+        ValueError,
+        match=rf"{name}\.device={_OTHER_DEVICE}, expected q's device {_DEVICE}$",
+    ):
         _run_varlen_bias(offsets["cu_seqlens_q"], offsets["cu_seqlens_kv"])
 
 
@@ -711,7 +710,7 @@ def test_the_lse_overlap_check_sees_the_bias(monkeypatch):
     monkeypatch.setattr(lse_store, "_check_lse_buffer", capture)
     bias = _fake_packed((_B, _H, _SQ, _SKV))
     operands = _fake_operands()
-    operands["q"] = SimpleNamespace(device="cpu", shape=(_B, _SQ, _H, 128))
+    operands["q"] = HostArray((_B, _SQ, _H, 128), "bf16", device=_DEVICE)
     with pytest.raises(RuntimeError, match="captured"):
         run_attention_dense_torch(
             spec=_bias({"emit_lse": True}),
@@ -744,9 +743,9 @@ def test_a_single_key_bias_needs_no_unit_key_stride():
 
 
 def test_strides_refuse_a_bias_on_another_device():
-    fake = _fake_bias((1, 1, 1, _SKV), (0, 0, 0, 1), storage_elems=_SKV, device="cpu")
+    fake = _fake_bias((1, 1, 1, _SKV), (0, 0, 0, 1), storage_elems=_SKV)
     with pytest.raises(ValueError, match="same device as q"):
-        additive_bias_strides(fake, **{**_DIMS, "device": "cuda:0"})
+        additive_bias_strides(fake, **{**_DIMS, "device": _OTHER_DEVICE})
 
 
 def test_strides_past_the_i32_limit_are_not_implemented():
@@ -817,8 +816,9 @@ def test_layout_is_the_strides_and_the_largest_index_from_shape_alone(
 )
 def test_layout_refuses_what_the_runner_refuses(case):
     bias, error, match = _MALFORMED[case]
+    info = array_info(bias)
     with pytest.raises(error, match=match):
-        additive_bias_layout(bias.shape, bias.stride(), **_LAYOUT_DIMS)
+        additive_bias_layout(info.shape, info.strides, **_LAYOUT_DIMS)
 
 
 def test_layout_leaves_the_index_bound_to_its_caller():
@@ -925,7 +925,7 @@ def test_a_q_dtype_bias_is_refused():
     from rocke.dispatch.core import PinRefused
 
     with pytest.raises(
-        PinRefused, match=r"additive bias must be fp32, got attn_bias_dtype='q'"
+        PinRefused, match=r"failed - attn_bias_dtype='q', expected 'f32'"
     ):
         attention_tuning_spec(_request(attn_bias_dtype="q"), "gfx950_dense_grid")
 
@@ -939,7 +939,8 @@ def test_a_non_bool_use_attn_bias_is_refused(value):
     from dispatch.attention import attention_tuning_spec
 
     attention_tuning_spec(_request(use_attn_bias=bool(value)), "gfx950_dense_grid")
-    with pytest.raises(ValueError, match=r"use_attn_bias must be a bool"):
+    message = bool_flag_refusal("use_attn_bias", value, what="AttentionRequest")
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
         _request(use_attn_bias=value)
 
 

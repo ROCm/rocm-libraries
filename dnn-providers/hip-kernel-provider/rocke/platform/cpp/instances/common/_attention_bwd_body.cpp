@@ -29,6 +29,7 @@
 #include "rocke/ir_internal.h"
 
 using rocke_attn_bwd::py_repr; /* Python repr() of a str or None */
+using rocke_attn_bwd::py_tuple; /* Python repr() of a tuple */
 
 /* ====================================================================== *
  * constants
@@ -124,18 +125,6 @@ bool eq(const char* a, const char* b)
 std::string s_(const char* s)
 {
     return s ? std::string(s) : std::string("None");
-}
-
-std::string tuple_repr(const char* const* xs, int n)
-{
-    std::string out = "(";
-    for(int i = 0; i < n; ++i)
-    {
-        if(i)
-            out += ", ";
-        out += py_repr(xs[i]);
-    }
-    return out + (n == 1 ? ",)" : ")");
 }
 
 bool in(const char* x, const char* const* xs, int n)
@@ -374,8 +363,7 @@ void geometry_check(B* b, rocke_attn_bwd_tile_geometry_t* g)
     static const char* const readers[] = {"lds_plain", "wmma_lds", "tr_read", "xt_lds"};
     if(reader_of(g->transpose_source) == NULL)
         value_error("transpose_source=" + py_repr(g->transpose_source)
-                    + " has no operand reader in this body (built: " + tuple_repr(readers, 4)
-                    + ")");
+                    + " has no operand reader in this body (built: " + py_tuple(readers, 4) + ")");
     int w = g->waves;
     if(!(g->grid_g0[0] == 1 && g->grid_g0[1] == w) || !(g->grid_g1[0] == w && g->grid_g1[1] == 1))
         if(eq(g->pt_route, "relabel"))
@@ -459,7 +447,7 @@ void geometry_check(B* b, rocke_attn_bwd_tile_geometry_t* g)
         value_error("stage_order=" + py_repr(g->stage_order) + " with sched=" + py_repr(g->sched)
                     + ": the stage-table count model assumes the default G1, G3, G4 order");
     if(!in(g->dkv_epilogue, DKV_EPILOGUES, 3))
-        value_error("dkv_epilogue must be one of " + tuple_repr(DKV_EPILOGUES, 3));
+        value_error("dkv_epilogue must be one of " + py_tuple(DKV_EPILOGUES, 3));
     if(g->dkv_store_vec != 8 && g->dkv_store_vec != 4 && g->dkv_store_vec != 2
        && g->dkv_store_vec != 1)
         value_error("dkv_store_vec must be 8, 4, 2 or 1");
@@ -495,7 +483,7 @@ void check_counted(B* b, const rocke_attn_bwd_tile_geometry_t* g)
 {
     if(!in(g->counted_issue, ROCKE_ATTN_BWD_COUNTED_ISSUES, ROCKE_ATTN_BWD_COUNTED_N_ISSUES))
         value_error("counted_issue must be one of "
-                    + tuple_repr(ROCKE_ATTN_BWD_COUNTED_ISSUES, ROCKE_ATTN_BWD_COUNTED_N_ISSUES));
+                    + py_tuple(ROCKE_ATTN_BWD_COUNTED_ISSUES, ROCKE_ATTN_BWD_COUNTED_N_ISSUES));
     if(!eq(g->loop_sync, "counted"))
     {
         if(!eq(g->counted_issue, ROCKE_ATTN_BWD_COUNTED_ISSUES[0]))
@@ -524,7 +512,7 @@ void check_g4_slicing(const rocke_attn_bwd_tile_geometry_t* g)
 {
     if(!in(g->g4_slicing, ROCKE_ATTN_BWD_G4_SLICINGS, ROCKE_ATTN_BWD_N_G4_SLICINGS))
         value_error("g4_slicing=" + py_repr(g->g4_slicing) + " not in "
-                    + tuple_repr(ROCKE_ATTN_BWD_G4_SLICINGS, ROCKE_ATTN_BWD_N_G4_SLICINGS));
+                    + py_tuple(ROCKE_ATTN_BWD_G4_SLICINGS, ROCKE_ATTN_BWD_N_G4_SLICINGS));
     if(eq(g->g4_slicing, ROCKE_ATTN_BWD_DEFAULT_G4_SLICING))
         return;
     std::string why;
@@ -541,7 +529,7 @@ void check_g4_slicing(const rocke_attn_bwd_tile_geometry_t* g)
                    ROCKE_ATTN_BWD_G4_AFTER_G3_ORDERS,
                    ROCKE_ATTN_BWD_N_G4_AFTER_G3_ORDERS))
         why = "a stage_order with G3 right before G4 "
-              + tuple_repr(ROCKE_ATTN_BWD_G4_AFTER_G3_ORDERS, ROCKE_ATTN_BWD_N_G4_AFTER_G3_ORDERS);
+              + py_tuple(ROCKE_ATTN_BWD_G4_AFTER_G3_ORDERS, ROCKE_ATTN_BWD_N_G4_AFTER_G3_ORDERS);
     else if(!eq(g->dq_mode, "atomic"))
         why = "dq_mode='atomic' (the split-dQ main kernel has no G4)";
     else if(!eq(g->barrier_merge, "off") || g->ring_depth != 1 || !eq(g->global_path, "vgpr")
@@ -894,7 +882,7 @@ void copy_row_sets(B* b,
     }
     if(!eq(order, "joint"))
         value_error("copy order " + py_repr(order) + " not in "
-                    + tuple_repr(ROCKE_ATTN_BWD_COPY_ORDERS, ROCKE_ATTN_BWD_N_COPY_ORDERS));
+                    + py_tuple(ROCKE_ATTN_BWD_COPY_ORDERS, ROCKE_ATTN_BWD_N_COPY_ORDERS));
     if(wave == NULL || !wave_size || total % wave_size || n_sets * total > threads)
         value_error("joint copy needs whole waves per tile: " + std::to_string(n_sets) + " x "
                     + std::to_string(total) + " chunks, " + std::to_string(threads)
@@ -3114,7 +3102,7 @@ rocke_status_t
     {
         err->code = ROCKE_ERR_VALUE;
         std::string m = "stage_order=" + py_repr(order) + " not in "
-                        + tuple_repr(ROCKE_ATTN_BWD_STAGE_ORDERS, ROCKE_ATTN_BWD_N_STAGE_ORDERS);
+                        + py_tuple(ROCKE_ATTN_BWD_STAGE_ORDERS, ROCKE_ATTN_BWD_N_STAGE_ORDERS);
         snprintf(err->msg, sizeof(err->msg), "%s", m.c_str());
     }
     return ROCKE_ERR_VALUE;

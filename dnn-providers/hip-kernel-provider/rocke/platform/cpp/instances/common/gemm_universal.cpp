@@ -327,10 +327,9 @@ static void rocke_wsp3_producer_load_async(rocke_wsp3_ctx_t* w,
         rocke_value_t* row = rocke_b_div(b, cidx, w->c_chunks_per_row);
         rocke_value_t* col
             = rocke_b_mul(b, rocke_b_mod(b, cidx, w->c_chunks_per_row), w->c_halves_per_chunk);
-        /* Bound in Python's left-to-right order. */
-        rocke_value_t* row_off = rocke_b_mul(b, rocke_b_add(b, w->block_m_off, row), w->K);
-        rocke_value_t* col_off = rocke_b_add(b, k_off, col);
-        rocke_value_t* off = rocke_b_add(b, row_off, col_off);
+        rocke_value_t* off = rocke_b_add(b,
+                                         rocke_b_mul(b, rocke_b_add(b, w->block_m_off, row), w->K),
+                                         rocke_b_add(b, k_off, col));
         rocke_b_async_buffer_load_lds_addr(
             b, w->a_rsrc, lds, rocke_b_mul(b, off, w->c2), w->zsoff, w->dtl_dwords, 2);
     }
@@ -348,10 +347,9 @@ static void rocke_wsp3_producer_load_async(rocke_wsp3_ctx_t* w,
         rocke_value_t* row = rocke_b_div(b, cidx, w->c_chunks_per_row);
         rocke_value_t* col
             = rocke_b_mul(b, rocke_b_mod(b, cidx, w->c_chunks_per_row), w->c_halves_per_chunk);
-        /* Bound in Python's left-to-right order. */
-        rocke_value_t* row_off = rocke_b_mul(b, rocke_b_add(b, w->block_n_off, row), w->K);
-        rocke_value_t* col_off = rocke_b_add(b, k_off, col);
-        rocke_value_t* off = rocke_b_add(b, row_off, col_off);
+        rocke_value_t* off = rocke_b_add(b,
+                                         rocke_b_mul(b, rocke_b_add(b, w->block_n_off, row), w->K),
+                                         rocke_b_add(b, k_off, col));
         rocke_b_async_buffer_load_lds_addr(
             b, w->b_rsrc, lds, rocke_b_mul(b, off, w->c2), w->zsoff, w->dtl_dwords, 2);
     }
@@ -1422,13 +1420,13 @@ rocke_kernel_def_t* rocke_build_universal_gemm(rocke_ir_builder_t* b,
             as[1] = rocke_stride_imm(1);
             bs[0] = rocke_stride_imm(ctx.lds_k);
             bs[1] = rocke_stride_imm(1);
-            rocke_tensor_descriptor_with_strides(&ctx.a_lds_desc, a2, as, 2, ctx.storage_dtype);
-            rocke_tensor_descriptor_with_strides(&ctx.b_lds_desc, b2, bs, 2, ctx.storage_dtype);
+            rocke_tv_tensor_descriptor_with_strides(&ctx.a_lds_desc, a2, as, 2, ctx.storage_dtype);
+            rocke_tv_tensor_descriptor_with_strides(&ctx.b_lds_desc, b2, bs, 2, ctx.storage_dtype);
         }
         else
         {
-            rocke_tensor_descriptor_packed(&ctx.a_lds_desc, a2, 2, ctx.storage_dtype);
-            rocke_tensor_descriptor_packed(&ctx.b_lds_desc, b2, 2, ctx.storage_dtype);
+            rocke_tv_tensor_descriptor_packed(&ctx.a_lds_desc, a2, 2, ctx.storage_dtype);
+            rocke_tv_tensor_descriptor_packed(&ctx.b_lds_desc, b2, 2, ctx.storage_dtype);
         }
         ctx.a_lds_view.base = ctx.A_smem;
         ctx.a_lds_view.desc = ctx.a_lds_desc;

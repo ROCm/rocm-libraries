@@ -1,6 +1,0 @@
-outs:
-- md5: 7ab3ca0a3c3a28c6f0480811fd5b6279
-  size: 13399253
-  hash: md5
-  path: merged_v3_gfx950.csv
-  remote: ingestor

@@ -37,7 +37,6 @@ BUNDLES = HKP.parent / "integration-tests" / "integration-test-bundles"
 ENGINE = "hipkernel:AttentionGeneralBwd"
 ASM_ENGINE = "ASM_SDPA_ENGINE"
 ARCHES = ("gfx942", "gfx950")
-FULL_CUS = {"gfx942": 304, "gfx950": 256}
 
 # Lowering details a bundle graph may legitimately draw: graphs that are malformed as
 # hipDNN graphs, which the shared bundles carry to exercise other engines' refusals, and
@@ -49,15 +48,25 @@ MALFORMED = (
 )
 
 
-@pytest.fixture(scope="module")
-def corpus_tool():
+def _import_tool(module):
     sys.path.insert(0, str(TOOLS))
     try:
-        return importlib.import_module("general_bwd_corpus")
+        return importlib.import_module(module)
     except ImportError as exc:
         pytest.fail(f"rocKE sources not importable: {exc}")
     finally:
         sys.path.remove(str(TOOLS))
+
+
+@pytest.fixture(scope="module")
+def corpus_tool():
+    return _import_tool("general_bwd_corpus")
+
+
+@pytest.fixture(scope="module")
+def full_cus():
+    """Each engine arch's full CU count, from the tools' one table."""
+    return _import_tool("general_bwd_constants").FULL_CUS
 
 
 @pytest.fixture(scope="module")
@@ -72,18 +81,19 @@ def bundle_cases(corpus_tool):
     return cases
 
 
-def _verdict(tool, graph, arch):
-    expect, _request = tool.outcome(graph, arch, FULL_CUS[arch])
+def _verdict(tool, graph, arch, num_cus):
+    expect, _request = tool.outcome(graph, arch, num_cus)
     return expect
 
 
 @pytest.fixture(scope="module")
-def verdicts(corpus_tool, bundle_cases):
+def verdicts(corpus_tool, bundle_cases, full_cus):
     """{arch: {case id: expect}} for every bundle case."""
     out = {}
     for arch in ARCHES:
         out[arch] = {
-            cid: _verdict(corpus_tool, graph, arch) for cid, graph in bundle_cases
+            cid: _verdict(corpus_tool, graph, arch, full_cus[arch])
+            for cid, graph in bundle_cases
         }
     return out
 
@@ -126,7 +136,7 @@ def test_every_bundle_case_lowers_or_is_malformed(corpus_tool, verdicts, arch):
 
 @pytest.mark.parametrize("arch", ARCHES)
 def test_accepted_cases_are_a_function_of_the_lowered_request(
-    corpus_tool, bundle_cases, verdicts, arch
+    corpus_tool, bundle_cases, verdicts, full_cus, arch
 ):
     H = corpus_tool.H
     accepted = 0
@@ -134,11 +144,13 @@ def test_accepted_cases_are_a_function_of_the_lowered_request(
         expect = verdicts[arch][cid]
         if expect["code"] != "OK":
             continue
-        request = H.from_hipdnn_graph(graph, num_cus=FULL_CUS[arch])
+        request = H.from_hipdnn_graph(graph, num_cus=full_cus[arch])
         rewritten = corpus_tool.normalize(H.to_hipdnn_graph(request))
-        again = _verdict(corpus_tool, rewritten, arch)
+        again = _verdict(corpus_tool, rewritten, arch, full_cus[arch])
         assert again == expect, f"{cid}: the rewritten graph plans differently"
-        assert _verdict(corpus_tool, graph, arch) == expect, f"{cid}: not deterministic"
+        assert (
+            _verdict(corpus_tool, graph, arch, full_cus[arch]) == expect
+        ), f"{cid}: not deterministic"
         accepted += 1
     assert accepted > 0
 
@@ -148,9 +160,9 @@ def test_claims_for_the_engine_name_cases_it_accepts(verdicts):
         arch: {_case_key(cid): expect for cid, expect in cases.items()}
         for arch, cases in verdicts.items()
     }
-    for directory, engine, arch, case in _claims():
-        if engine != ENGINE:
-            continue
+    claims = [claim for claim in _claims() if claim[1] == ENGINE]
+    assert claims, f"no {ENGINE} claims found; the bundle layout moved"
+    for directory, _, arch, case in claims:
         assert arch in ARCHES, f"{directory}: {ENGINE} claimed on {arch}"
         expect = by_key[arch].get((directory, case))
         assert expect is not None, f"{directory}/{case}: claimed, but no such case"

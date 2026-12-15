@@ -8,10 +8,14 @@ runner). The numeric check is ``test_attention_additive_bias_gfx950_numeric.py``
 
 from __future__ import annotations
 
+import re
 import unittest
 from collections import Counter
 from dataclasses import replace
+from itertools import product
 from unittest import mock
+
+from rocke.tests.bool_flags import bool_flag_refusal
 
 from dispatch.attention import (
     AttentionRequest,
@@ -31,8 +35,8 @@ from dispatch.attention.tuning_specs import (
     make_explicit_attention_3d_specs,
 )
 
-from ._fake_paged_tensors import FakeTensor as _Tensor
-from ._fake_paged_tensors import paged_tensors as _paged_tensors
+from ._fake_paged_tensors import paged_arrays as _paged_tensors
+from ._fake_paged_tensors import stand_in as _Tensor
 
 _BIAS_PARAMS = [
     "additive_bias_ptr",
@@ -91,6 +95,61 @@ class TestRouting(unittest.TestCase):
                 plain = dispatch_attention(_req(use_attn_bias=False, **kw)).spec
                 self.assertNotEqual(plain.kernel_name(), result.spec.kernel_name())
 
+    def test_every_unpinned_bias_route_builds_a_spec_that_adds_the_bias(self):
+        # The generic unified candidates admit a bias by problem alone; the
+        # kernel behind the path they name is the one the runner builds from
+        # the same problem. Over a sweep of gfx950 shapes, that spec must carry
+        # the bias on a score path that adds it (the spec refuses any other),
+        # so no admitted request reaches a build that refuses or drops it.
+        from kernels.common.attention_unified import (
+            _tiled_3d_spec_from_problem,
+            _tiled_spec_from_problem,
+        )
+        from kernels.gfx950.attention_tiled_2d import score_path_adds_bias
+
+        routes = Counter()
+        for batch, seqlen_q, seqlen_k, hdim, block, dtype, heads, window in product(
+            (1, 2),
+            (1, 96, 320),
+            (200, 2048),
+            (64, 128, 256),
+            (16, 32, 64),
+            ("fp16", "bf16"),
+            ((8, 8), (8, 2), (64, 8)),
+            (0, 64),
+        ):
+            req = _req(
+                batch=batch,
+                seqlen_q=seqlen_q,
+                seqlen_k=seqlen_k,
+                hdim_q=hdim,
+                hdim_v=hdim,
+                kv_block_size=block,
+                dtype=dtype,
+                nhead_q=heads[0],
+                nhead_k=heads[1],
+                sliding_window=window,
+            )
+            with self.subTest(request=req):
+                path = dispatch_attention(req).spec.path
+                problem = attention_problem(req)
+                if path == "3d":
+                    spec = _tiled_3d_spec_from_problem(problem, "gfx950")
+                    route = "3d"
+                else:
+                    spec = _tiled_spec_from_problem(problem, "gfx950")
+                    self.assertTrue(
+                        score_path_adds_bias(
+                            use_mfma_32x32=spec.use_mfma_32x32,
+                            use_transposed_qk_32x32=spec.use_transposed_qk_32x32,
+                        )
+                    )
+                    route = "2d_32x32" if spec.use_mfma_32x32 else "2d_16x16"
+                self.assertTrue(spec.use_additive_bias)
+                routes[route] += 1
+        # The sweep must reach both paths and both 2D score paths with a bias.
+        self.assertEqual(set(routes), {"2d_16x16", "2d_32x32", "3d"}, routes)
+
     def test_bias_off_identity_is_unchanged(self):
         spec = dispatch_attention(_req(use_attn_bias=False)).spec
         self.assertNotIn("use_additive_bias", spec.identity())
@@ -102,13 +161,15 @@ class TestRouting(unittest.TestCase):
         # A truthy non-bool must not select a bias kernel, and a falsy one must
         # not silently select a bias-free kernel.
         for bad in ("False", "false", 0, 1, None):
+            message = bool_flag_refusal("use_attn_bias", bad, what="AttentionRequest")
             with self.subTest(value=bad), self.assertRaisesRegex(
-                ValueError, "use_attn_bias must be a bool"
+                ValueError, f"^{re.escape(message)}$"
             ):
                 dispatch_attention(_req(use_attn_bias=bad))
 
     def test_spec_flag_must_be_a_bool(self):
-        with self.assertRaisesRegex(ValueError, "use_additive_bias must be a bool"):
+        message = bool_flag_refusal("use_additive_bias", 1, what="AttentionSpec")
+        with self.assertRaisesRegex(ValueError, f"^{re.escape(message)}$"):
             AttentionSpec(
                 path="2d",
                 head_size=128,
@@ -125,7 +186,7 @@ class TestRouting(unittest.TestCase):
         cases = {
             "q_dtype_bias": (
                 _req(attn_bias_dtype="q"),
-                r"attention_unified_2d: [^;]*f32 additive bias only",
+                r"attention_unified_2d: [^;]*attn_bias_dtype='q', expected 'f32'",
             ),
             "gfx942": (
                 _req(arch="gfx942"),
@@ -229,7 +290,7 @@ class TestTuningCandidates(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "gfx950-only"):
             make_explicit_attention_2d_spec(problem, config, arch="gfx942")
 
-    def test_spec_build_applies_the_shared_bias_geometry_rule(self):
+    def test_spec_build_refuses_bias_on_the_non_transposed_32x32_path(self):
         from dispatch.attention.axes import _CODEPATH_KNOBS
 
         problem = replace(attention_problem(_req()), use_additive_bias=True)
@@ -237,11 +298,14 @@ class TestTuningCandidates(unittest.TestCase):
         config = ExplicitAttention2DConfig(
             num_warps=2, block_m_per_warp=32, tile_policy="2x", knobs=wide32
         )
-        # Dispatch's own refusal text, not the kernel validator's, so the
-        # shared rule must be what raises.
+        # The kernel spec's own refusal: dispatch keeps no copy of the rule.
         with self.assertRaisesRegex(
             ValueError,
-            "additive bias is not emitted on the non-transposed 32x32 path",
+            re.escape(
+                "gfx950 tiled 2D additive bias failed - use_transposed_qk_32x32="
+                "False with use_mfma_32x32=True, expected True (the bias is added "
+                "on the 16x16 and plain transposed 32x32 score paths only)"
+            ),
         ):
             make_explicit_attention_2d_spec(problem, config, arch="gfx950")
 
@@ -346,7 +410,7 @@ class TestBinding(unittest.TestCase):
         }
         for label, (shape, strides) in cases.items():
             with self.subTest(case=label):
-                bias = _Tensor(shape, "torch.float32")
+                bias = _Tensor(shape, "fp32")
                 kw = self._launch(bias)
                 self.assertIs(kw["additive_bias"], bias)
                 self.assertEqual(
@@ -363,9 +427,7 @@ class TestBinding(unittest.TestCase):
         # The unified kernels index the bias in i32 *elements*; the runner
         # bounds that index, so the binding must not apply the RDNA byte cap.
         head_stride = 20_000_000  # 31 * 20M * 4 bytes > 2 GiB; index < 2**31
-        bias = _Tensor(
-            (1, 32, 1, 1024), "torch.float32", strides=(0, head_stride, 0, 1)
-        )
+        bias = _Tensor((1, 32, 1, 1024), "fp32", strides=(0, head_stride, 0, 1))
         kw = self._launch(bias)
         self.assertEqual(kw["additive_bias_head_stride"], head_stride)
 
@@ -373,12 +435,12 @@ class TestBinding(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"requires tensors\['attn_bias'\]"):
             self.candidate.bound_torch(self.req, self.spec, _paged_tensors())
         cases = {
-            "dtype": (_Tensor((1, 1, 1, 1024), "torch.bfloat16"), "float32"),
-            "rank": (_Tensor((1, 1024), "torch.float32"), "rank-4"),
-            "heads": (_Tensor((1, 4, 1, 1024), "torch.float32"), "head"),
-            "keys": (_Tensor((1, 1, 1, 512), "torch.float32"), "seqlen_k"),
+            "dtype": (_Tensor((1, 1, 1, 1024), "bf16"), "float32"),
+            "rank": (_Tensor((1, 1024), "fp32"), "rank-4"),
+            "heads": (_Tensor((1, 4, 1, 1024), "fp32"), "head"),
+            "keys": (_Tensor((1, 1, 1, 512), "fp32"), "seqlen_k"),
             "key_stride": (
-                _Tensor((1, 1, 1, 1024), "torch.float32", strides=(0, 0, 0, 2)),
+                _Tensor((1, 1, 1, 1024), "fp32", strides=(0, 0, 0, 2)),
                 "contiguous",
             ),
         }
@@ -393,10 +455,10 @@ class TestBinding(unittest.TestCase):
 
         req = _req(seqlen_q=1, seqlen_k=1, batch=2)
         problem = replace(attention_problem(req), use_additive_bias=True)
-        broadcast = _Tensor((2, 32, 1, 1), "torch.float32", strides=(0, 0, 0, 0))
+        broadcast = _Tensor((2, 32, 1, 1), "fp32", strides=(0, 0, 0, 0))
         with self.assertRaisesRegex(ValueError, r"contiguous along Sk"):
             _tuning_additive_bias(req, problem, {"attn_bias": broadcast})
-        unit = _Tensor((2, 32, 1, 1), "torch.float32", strides=(32, 1, 1, 1))
+        unit = _Tensor((2, 32, 1, 1), "fp32", strides=(32, 1, 1, 1))
         kwargs = _tuning_additive_bias(req, problem, {"attn_bias": unit})
         self.assertEqual(kwargs["additive_bias_head_stride"], 1)
 
@@ -406,17 +468,17 @@ class TestBinding(unittest.TestCase):
         too_far = 70_000_000  # 31 heads * 70M elements is past the i32 index
         cases = {
             "i32_index": (
-                _Tensor((1, 32, 1, 1024), "torch.float32", strides=(0, too_far, 0, 1)),
+                _Tensor((1, 32, 1, 1024), "fp32", strides=(0, too_far, 0, 1)),
                 NotImplementedError,
                 "i32 bias addressing",
             ),
             "storage": (
-                _Tensor((1, 32, 1, 1024), "torch.float32", storage_elems=1024),
+                _Tensor((1, 32, 1, 1024), "fp32", backed_elements=1024),
                 ValueError,
                 "only backs 1024 elements",
             ),
             "device": (
-                _Tensor((1, 1, 1, 1024), "torch.float32", device="cuda:1"),
+                _Tensor((1, 1, 1, 1024), "fp32", device=1),
                 ValueError,
                 "same device as q",
             ),
@@ -435,7 +497,7 @@ class TestBinding(unittest.TestCase):
         req = _pinned(candidate, use_attn_bias=False)
         spec = candidate.select_spec(req)
         tensors = _paged_tensors()
-        tensors["attn_bias"] = _Tensor((1, 1, 1, 1024), "torch.float32")
+        tensors["attn_bias"] = _Tensor((1, 1, 1, 1024), "fp32")
         with self.assertRaisesRegex(ValueError, "no additive bias"):
             candidate.bound_torch(req, spec, tensors)
 
@@ -444,7 +506,7 @@ class TestBinding(unittest.TestCase):
             _pinned(self.candidate, use_attn_bias=False)
         )
         tensors = _paged_tensors()
-        tensors["attn_bias"] = _Tensor((1, 1, 1, 1024), "torch.float32")
+        tensors["attn_bias"] = _Tensor((1, 1, 1, 1024), "fp32")
         with self.assertRaisesRegex(
             ValueError,
             r"kernel_spec\.use_additive_bias=False disagrees with "

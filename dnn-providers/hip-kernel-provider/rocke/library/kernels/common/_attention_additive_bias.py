@@ -8,9 +8,9 @@ The fp32 bias is read at element
 a stride of 0 broadcasts that dimension), where ``q_head`` is the query head.
 It is added to the log2-domain score: after any softcap in the tiled kernels
 (``softcap(QK * scale) + bias``), before the mask in the dense kernel. The
-tiled 2D and 3D builders are mirrored by
-instance_attention_additive_bias_internal.h in the C++ engine; the dense
-builders are Python only, and the C++ lowerer lowers the IR they emit.
+device side used by the tiled 2D and 3D builders and the gfx950 dense builder is
+mirrored by instance_attention_additive_bias_internal.h in the C++ engine; the
+gfx942 dense builder is Python only, and the C++ lowerer lowers the IR it emits.
 
 Device side: :func:`declare_additive_bias_params` adds the four kernel params,
 :func:`additive_bias_row` computes a query row's base index once, and
@@ -18,9 +18,7 @@ Device side: :func:`declare_additive_bias_params` adds the four kernel params,
 both); :func:`additive_bias_elem_ptr` builds one 64-bit pointer per KV tile and
 :func:`add_additive_bias_x4_at` adds four consecutive in-range keys with one
 16-byte load at a constant element offset from it (the dense kernel's non-ragged
-body); :func:`load_additive_bias_x4_at` and :func:`apply_additive_bias_x4` are its
-two halves, for a caller that issues the loads apart from the arithmetic.
-Host side: :func:`append_additive_bias_signature` adds the launcher
+body). Host side: :func:`append_additive_bias_signature` adds the launcher
 entries; :func:`additive_bias_strides` (strides derived from a tensor, its layout
 rules those of :func:`additive_bias_layout`, which a gate can ask with no tensor)
 or the unified kernels' ``_validate_additive_bias`` (strides passed by the
@@ -255,43 +253,13 @@ def add_additive_bias_x4_at(
 
     The load is plain and unchecked, like ``mask=None`` in the scalar form: all
     four keys must be in range. It is only element-aligned (``align=4``): the
-    host contract does not guarantee 16-byte alignment of the address.
-
-    Raises ``ValueError`` unless ``scores`` has four entries (checked by
-    :func:`apply_additive_bias_x4`, which this calls after the load)."""
-    vec = load_additive_bias_x4_at(b, ptr, offset=offset)
-    return apply_additive_bias_x4(b, scores, vec, rcp_ln2=rcp_ln2, floor=floor)
-
-
-def load_additive_bias_x4_at(b: IRBuilder, ptr: Value, *, offset: int) -> Value:
-    """The load step of :func:`add_additive_bias_x4_at`: one 16-byte load of
-    ``ptr[offset .. offset + 3]`` (``ptr`` from :func:`additive_bias_elem_ptr`),
-    returned as a 4-vector. A caller can issue several of these back to back and
-    apply them later with :func:`apply_additive_bias_x4`.
-
-    The load is plain and unchecked: all four keys must be in range, whatever
-    mask the caller applies later. It is only element-aligned (``align=4``): the
     host contract does not guarantee 16-byte alignment of the address."""
-    elem_off = b.const_i32(offset)
-    return b.global_load_vN(ptr, elem_off, F32, 4, align=4)
-
-
-def apply_additive_bias_x4(
-    b: IRBuilder,
-    scores: Sequence[Value],
-    vec: Value,
-    *,
-    rcp_ln2: Value,
-    floor: BiasFloor | None = None,
-) -> list[Value]:
-    """The apply step of :func:`add_additive_bias_x4_at`: ``scores[j] + vec[j] *
-    rcp_ln2`` (floored when ``floor`` is given) for ``vec`` from
-    :func:`load_additive_bias_x4_at`. Same arithmetic, in the same order, as the
-    fused form."""
     if len(scores) != 4:
         raise ValueError(
-            f"apply_additive_bias_x4 takes exactly 4 scores, got {len(scores)}"
+            f"add_additive_bias_x4_at takes exactly 4 scores, got {len(scores)}"
         )
+    elem_off = b.const_i32(offset)
+    vec = b.global_load_vN(ptr, elem_off, F32, 4, align=4)
     if floor is None:
         return [
             b.fadd(score, b.fmul(b.vec_extract(vec, j), rcp_ln2))
@@ -324,15 +292,20 @@ def add_additive_bias(
     )
 
 
-def check_additive_bias_tensor(bias: Any, device: Any | None) -> None:
+def check_additive_bias_tensor(bias: Any, device: int | None) -> None:
     """Raise ``ValueError`` unless ``bias`` is fp32 and on ``device``, the launch's
-    Q device (``None`` skips the device check: host-only tests have no Q)."""
-    if str(bias.dtype) != "torch.float32":
-        raise ValueError(f"additive_bias must be float32, got {bias.dtype}")
-    if device is not None and bias.device != device:
+    Q device as :func:`rocke.runtime.device_array.array_info` reports it (``None``
+    skips the device check: host-only tests have no Q). ``bias`` is anything
+    ``array_info`` describes."""
+    from rocke.runtime.device_array import array_info
+
+    info = array_info(bias)
+    if info.dtype != "fp32":
+        raise ValueError(f"additive_bias must be float32, got {info.dtype}")
+    if device is not None and info.device != device:
         raise ValueError(
             f"additive_bias must be on the same device as q, got "
-            f"{bias.device} vs {device}"
+            f"{info.device} vs {device}"
         )
 
 
@@ -354,13 +327,13 @@ def check_additive_bias_reach(bias: Any, max_idx: int) -> None:
     elements ``bias``'s storage backs from its offset (``ValueError``: strides
     that do not fit the tensor)."""
     check_additive_bias_index(max_idx)
-    avail = bias.untyped_storage().nbytes() // bias.element_size() - int(
-        bias.storage_offset()
-    )
+    from rocke.runtime.device_array import array_info
+
+    avail = array_info(bias).backed_elements
     if max_idx >= avail:
         raise ValueError(
-            f"additive_bias strides reach element {max_idx} but the tensor only "
-            f"backs {avail} elements from its storage offset"
+            f"additive_bias strides reach element {max_idx} but the array only "
+            f"backs {avail} elements from its start"
         )
 
 
@@ -440,10 +413,13 @@ def additive_bias_strides(
     ``attention_unified._validate_additive_bias`` instead, through the same two
     checks.
     """
+    from rocke.runtime.device_array import array_info
+
     check_additive_bias_tensor(bias, device)
+    info = array_info(bias)
     strides, max_idx = additive_bias_layout(
-        bias.shape,
-        bias.stride(),
+        info.shape,
+        info.strides,
         batch=batch,
         num_query_heads=num_query_heads,
         seqlen_q=seqlen_q,

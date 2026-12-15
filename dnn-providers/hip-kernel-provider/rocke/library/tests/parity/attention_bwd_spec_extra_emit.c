@@ -150,3 +150,4 @@ static const char* const CONFIGS[] = {
 
 #define ROCKE_ATTN_BWD_SPEC_EMIT_CONFIGS 1
 #include "attention_bwd_spec_emit.c"
+#include "parity_stdio.h"

@@ -417,15 +417,16 @@ void rocke_gfx942_attn2d_emit_q_gather(rocke_gfx942_attn2d_build_ctx_t* ctx)
                     = rocke_b_add(b,
                                   ctx->qb_start_pos,
                                   rocke_b_div(b, q32_row, rocke_b_const_i32(b, (int64_t)ctx->NQK)));
-                /* q32_h = kv_head_idx*NQK + q32_row % NQK. Sub-expressions are
-                 * bound to temps in Python's left-to-right order (C leaves
-                 * argument evaluation order unspecified). */
+                /* q32_h = kv_head_idx*NQK + q32_row % NQK. The operands are bound
+                 * to temps in the Python builder's left-to-right order: C leaves
+                 * argument evaluation order unspecified, and the emitted value
+                 * numbering follows the order the ops are built in. */
                 {
-                    rocke_value_t* q32_h_mul
+                    rocke_value_t* q32_h_base
                         = rocke_b_mul(b, ctx->kv_head_idx, rocke_b_const_i32(b, (int64_t)ctx->NQK));
-                    rocke_value_t* q32_h_mod
+                    rocke_value_t* q32_h_in_group
                         = rocke_b_mod(b, q32_row, rocke_b_const_i32(b, (int64_t)ctx->NQK));
-                    q32_h = rocke_b_add(b, q32_h_mul, q32_h_mod);
+                    q32_h = rocke_b_add(b, q32_h_base, q32_h_in_group);
                 }
                 /* q32_mask = (q32_pos<cur_batch_q_len) && (q32_h<NUM_QH) */
                 {
@@ -454,9 +455,9 @@ void rocke_gfx942_attn2d_emit_q_gather(rocke_gfx942_attn2d_build_ctx_t* ctx)
                 /* q32 = vector_select(splat(q32_mask, Q32_FRAG), q32_raw,
                  *                     zero_vec(dtype, Q32_FRAG)) */
                 {
-                    rocke_value_t* q32_mask_v = rocke_b_vector_splat(b, q32_mask, Q32_FRAG);
+                    rocke_value_t* q32_mask_vec = rocke_b_vector_splat(b, q32_mask, Q32_FRAG);
                     rocke_value_t* q32_zero = rocke_b_zero_vec(b, dtype, Q32_FRAG);
-                    q32 = rocke_b_vector_select(b, q32_mask_v, q32_raw, q32_zero);
+                    q32 = rocke_b_vector_select(b, q32_mask_vec, q32_raw, q32_zero);
                 }
             }
             else

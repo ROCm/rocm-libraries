@@ -32,7 +32,7 @@ them and their kernels take more arguments than the 22 the engine launches, so t
 (EveryShippedKernelTakesTheArgumentsTheEngineLaunches) fails first.
 
 With no KDP the table is empty and the census reports that instead of passing vacuously.
-The build writes the table into the build tree through gen_gfx942_attention_unified_3d_table.py
+The build writes the table into the build tree through gen_rocke_table.py
 (kernel_ingestor_engine/CMakeLists.txt); it is never committed. To print it by hand, from the
 provider root:
 

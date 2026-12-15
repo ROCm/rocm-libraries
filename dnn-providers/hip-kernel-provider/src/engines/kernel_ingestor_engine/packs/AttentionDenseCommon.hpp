@@ -639,19 +639,24 @@ void requireBiasBindingMatchesContract(const AttentionDenseBinding& binding,
                                        std::string_view kernelName);
 
 /**
- * @brief Refuses a launch whose output shares bytes with its Q, K or V view.
+ * @brief Refuses a launch whose output shares bytes with its Q, K or V view, or with the
+ *        additive bias its kernel reads.
  *
  * Asked by AttentionDenseKernelArguments' constructor, which every launch builds its kernel
- * arguments with: the one point where the four device pointers and the strides the kernel is
- * launched with are both known (attention_dense::denseOutputOverlapsInput says why the kernels
+ * arguments with: the one point where the device pointers and the strides the kernel is
+ * launched with are all known (attention_dense::denseOutputOverlapsInput says why the kernels
  * cannot serve such an output). A null pointer is skipped: it names no buffer to share.
  *
  * @param operands   The device pointers of Q, K, V and O, in that order.
+ * @param bias       The device pointer of the additive bias, or null for a launch whose contract
+ *                   adds no bias (its kernel reads none). Its span comes from the binding's bias
+ *                   strides; a binding without a bias compares none.
  * @param archLabel  The arch's label, for the message.
- * @throws HipdnnPluginException with BAD_PARAM naming the input the output overlaps.
+ * @throws HipdnnPluginException with BAD_PARAM naming the buffer the output overlaps.
  */
 void requireOutputDisjointFromInputs(const AttentionDenseLaunchInputs& launch,
                                      const std::array<const void*, 4>& operands,
+                                     const void* bias,
                                      std::string_view archLabel);
 
 /**

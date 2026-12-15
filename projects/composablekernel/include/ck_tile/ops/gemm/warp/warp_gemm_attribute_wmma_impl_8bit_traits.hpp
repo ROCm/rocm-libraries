@@ -568,7 +568,7 @@ struct WmmaTraits<gfx125_t, bf8_t, bf8_t, float, 16, 16, 128>
 #ifdef __gfx125__
         using P = WarpGemmParamsParser<Params...>;
         return core::arch::mma::wmma_f32_16x16x128_f8<bf8_t, bf8_t, P::reuse_a, P::reuse_b>(
-            bit_cast<int32x16_t>(a_vec), bit_cast<int32x16_t>(b_vec), bit_cast<fp32x8_t>(c_vec));
+            a_vec, b_vec, c_vec);
 #else
         ck_tile::ignore = a_vec;
         ck_tile::ignore = b_vec;
@@ -602,7 +602,7 @@ struct WmmaTraits<gfx125_t, fp8_t, bf8_t, float, 16, 16, 128>
 #ifdef __gfx125__
         using P = WarpGemmParamsParser<Params...>;
         return core::arch::mma::wmma_f32_16x16x128_f8<fp8_t, bf8_t, P::reuse_a, P::reuse_b>(
-            bit_cast<int32x16_t>(a_vec), bit_cast<int32x16_t>(b_vec), bit_cast<fp32x8_t>(c_vec));
+            a_vec, b_vec, c_vec);
 #else
         ck_tile::ignore = a_vec;
         ck_tile::ignore = b_vec;
@@ -636,7 +636,7 @@ struct WmmaTraits<gfx125_t, bf8_t, fp8_t, float, 16, 16, 128>
 #ifdef __gfx125__
         using P = WarpGemmParamsParser<Params...>;
         return core::arch::mma::wmma_f32_16x16x128_f8<bf8_t, fp8_t, P::reuse_a, P::reuse_b>(
-            bit_cast<int32x16_t>(a_vec), bit_cast<int32x16_t>(b_vec), bit_cast<fp32x8_t>(c_vec));
+            a_vec, b_vec, c_vec);
 #else
         ck_tile::ignore = a_vec;
         ck_tile::ignore = b_vec;
@@ -1140,7 +1140,7 @@ struct WmmaTraits<gfx125_t, fp8_t, fp8_t, float, 16, 16, 128>
 #ifdef __gfx125__
         using P = WarpGemmParamsParser<Params...>;
         return core::arch::mma::wmma_f32_16x16x128_f8<fp8_t, fp8_t, P::reuse_a, P::reuse_b>(
-            bit_cast<int32x16_t>(a_vec), bit_cast<int32x16_t>(b_vec), bit_cast<fp32x8_t>(c_vec));
+            a_vec, b_vec, c_vec);
 #else
         ck_tile::ignore = a_vec;
         ck_tile::ignore = b_vec;
@@ -1185,6 +1185,22 @@ struct WmmaTraits<gfx125_t, fp8_t, fp8_t, float, 16, 16, 128>
         return CVecType{0};
 #endif
     }
+};
+
+// The same WMMA with 16-byte per-lane K chunks: each lane holds its 64 K bytes as four contiguous
+// 16-byte pieces instead of eight 8-byte ones, so a fragment loads from LDS with 128-bit reads.
+// Any per-lane K order is correct for the instruction as long as A and B use the same one (the K
+// order inside one WMMA is free), and the scale words of the scaled WMMA are per 32-element K
+// block, which a 16-byte chunk never crosses. Selected with WmmaK16PerLaneTag
+// (comp_tdm_v3: Policy::kWmmaK1PerLane16, implied by Policy::kReadAhead).
+template <>
+struct WmmaTraits<gfx125_t, fp8_t, fp8_t, float, 16, 16, 128, WmmaK16PerLaneTag>
+    : WmmaTraits<gfx125_t, fp8_t, fp8_t, float, 16, 16, 128>
+{
+    static constexpr index_t kAK1PerLane = 16;
+    static constexpr index_t kAK0PerLane = kK / (kAK1PerLane * kABKLane);
+    static constexpr index_t kBK1PerLane = 16;
+    static constexpr index_t kBK0PerLane = kK / (kBK1PerLane * kABKLane);
 };
 
 // Strict uses the supported 16x16 f8f6f4 instructions for FP4 as well.

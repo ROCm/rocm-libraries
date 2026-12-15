@@ -21,8 +21,8 @@ odd ones, and agpr_acc for batches averaging >= 320 query rows per sequence
 shapes: agpr_acc forced on for short / ragged batches, and the unfused
 ``absorbed_query`` composition.
 
-The numeric tests are marked ``gpu`` and skip without a gfx942 device and ROCm
-torch (torch also runs the ``absorbed_query`` lane's head projections); the
+The numeric tests are marked ``gpu`` and skip without a gfx942 device (the
+``absorbed_query`` lane models its two head projections on the host); the
 scenario-table and dispatch checks run on CPU. Run:
 
     HIP_VISIBLE_DEVICES=0 python -m pytest tests/test_mla_prefill_gfx942_numeric.py
@@ -31,13 +31,11 @@ scenario-table and dispatch checks run on CPU. Run:
 from __future__ import annotations
 
 import pytest
+from rocke.tests.gpu import probe_device_arch
 
-from _gpu_gate import requires_gpu
-
-torch = pytest.importorskip("torch", reason="ROCm torch required")
-
-
-requires_gfx942_gpu = requires_gpu("gfx942")
+requires_gfx942_gpu = pytest.mark.skipif(
+    probe_device_arch()[0] != "gfx942", reason="needs a gfx942 GPU"
+)
 
 # Scenario names come from the probe's table; spelled out here so the test ids
 # are collectable without importing kernel code on a CPU box.
@@ -74,6 +72,28 @@ _ABSORBED = [
     "six_heads_h6",
     "many_seqs_h64",
 ]
+
+
+# Rough gfx942 seconds of the two long scenarios in each lane that runs them;
+# a scenario's lanes share one shard key, so the CI shards and their workers
+# share these heavy keys (rocke.tests.ctest_shard). The other scenarios take
+# about a second.
+_SCENARIO_SHARD_COSTS = {"sk4096_h128": 7, "many_seqs_h64": 8}
+
+
+def _scenario_params(names: list[str]) -> list:
+    """``names`` as parameters, each heavy one with its shard cost."""
+    return [
+        pytest.param(
+            name,
+            marks=(
+                [pytest.mark.rocke_shard_cost(_SCENARIO_SHARD_COSTS[name])]
+                if name in _SCENARIO_SHARD_COSTS
+                else []
+            ),
+        )
+        for name in names
+    ]
 
 
 def _probe():
@@ -118,11 +138,12 @@ def test_scenario_lists_match_probe_table():
     assert sorted(_ALL_SCENARIOS) == sorted(probe.SCENARIOS)
     assert set(_AGPR_FORCED) <= set(probe.SCENARIOS)
     assert set(_ABSORBED) <= set(probe.SCENARIOS)
+    assert set(_SCENARIO_SHARD_COSTS) <= set(probe.SCENARIOS)
 
 
 @requires_gfx942_gpu
 @pytest.mark.gpu
-@pytest.mark.parametrize("name", _ALL_SCENARIOS)
+@pytest.mark.parametrize("name", _scenario_params(_ALL_SCENARIOS))
 def test_mla_prefill_numeric_dispatched(name):
     assert _run(name) is True, f"{name}: see captured stdout for per-seq residuals"
 
@@ -138,7 +159,7 @@ def test_mla_prefill_numeric_agpr_forced(name):
 
 @requires_gfx942_gpu
 @pytest.mark.gpu
-@pytest.mark.parametrize("name", _ABSORBED)
+@pytest.mark.parametrize("name", _scenario_params(_ABSORBED))
 def test_mla_prefill_numeric_absorbed_query(name):
     assert (
         _run(name, absorbed_query=True) is True
@@ -186,8 +207,11 @@ def test_packed_absorbed_refusal_is_a_failure_not_a_skip():
     assert result is False
 
 
+# Three verifier runs of a long scenario: rough gfx942 CI seconds, so the CI
+# shards and their workers place it by cost (rocke.tests.ctest_shard).
 @requires_gfx942_gpu
 @pytest.mark.gpu
+@pytest.mark.rocke_shard_cost(4)
 def test_negative_control_one_zeroed_page_fails_the_bars():
     """A kernel that loses one 16-key tile must fail the verifier.
 

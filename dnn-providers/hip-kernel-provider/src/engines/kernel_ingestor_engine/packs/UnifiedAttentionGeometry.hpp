@@ -422,6 +422,25 @@ inline bool unifiedAttentionSegmentScratchFitsI32(int64_t totalQ,
         .has_value();
 }
 
+/// The most segments, a power of two no greater than @p maxSegments, whose segment scratch
+/// fits (unifiedAttentionSegmentScratchFitsI32), and at least 1: rocKE's
+/// `kernels/common/attention_dense_kv_split.py::max_segments_for_extent(total_q,
+/// num_query_heads, head_size, max_segments, 2**31)`, the cap `_num_segments` applies. One
+/// segment that does not fit is the caller's to refuse; there is no smaller split.
+inline int64_t unifiedAttentionMaxSegmentsFittingI32(int64_t totalQ,
+                                                     int64_t numQueryHeads,
+                                                     int64_t headSize,
+                                                     int64_t maxSegments)
+{
+    int64_t segments = 1;
+    while(segments * 2 <= maxSegments
+          && unifiedAttentionSegmentScratchFitsI32(totalQ, numQueryHeads, segments * 2, headSize))
+    {
+        segments *= 2;
+    }
+    return segments;
+}
+
 /// Where each workspace section sits, in bytes: the identity paged-KV metadata (exactly
 /// the 2D layout), then the three split-KV segment scratch arrays.
 struct UnifiedAttention3DWorkspaceLayout

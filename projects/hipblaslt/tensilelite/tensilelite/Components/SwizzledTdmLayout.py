@@ -44,9 +44,11 @@ class SwizzledTdmGeometry:
     macroTile: int      # MacroTile along the free dim
     waveTile: int       # MIWaveTile along the free dim
     numWaves: int       # MIWaveGroup along the free dim
-    vw: int             # VectorWidth{A,B}
+    vw: int             # adjacent rows per lane
     padElems: int = 0   # LdsPad{A,B} (VW>1 per-nO-tile pad), elements
     stack: int = 1      # nO tiles one WMMA operand tile spans (MatrixInst{M,N} // mi; 2 for 32x16x128)
+
+    contiguous: bool = False  # A waves own consecutive rows, independent of VectorWidthA
 
     # ---- construction -------------------------------------------------------------------
     @classmethod
@@ -55,6 +57,7 @@ class SwizzledTdmGeometry:
         padElems = kernel["LdsPad%s" % tc] if kernel["LdsBlockSizePerPad%s" % tc] else 0
         miRows = kernel["MatrixInstM"] if tile01 == 0 else kernel["MatrixInstN"]
         assert miRows % SWIZZLE_BLOCK_ROWS == 0, "the WMMA must span whole %d-row swizzle blocks" % SWIZZLE_BLOCK_ROWS
+        contiguous = tc == "A" and bool(kernel.get("_WaveTileContiguousA"))
         return cls(bpe=kernel["ProblemType"]["DataType%s" % tc].numBytes(),
                    mi=SWIZZLE_BLOCK_ROWS, stack=miRows // SWIZZLE_BLOCK_ROWS,
                    wave=kernel["WavefrontSize"],
@@ -64,7 +67,8 @@ class SwizzledTdmGeometry:
                    waveTile=kernel["MIWaveTile"][tile01],
                    numWaves=kernel["MIWaveGroup"][tile01],
                    vw=kernel["VectorWidth%s" % tc],
-                   padElems=int(padElems))
+                   padElems=int(padElems),
+                   contiguous=contiguous)
 
     # ---- swizzle block ------------------------------------------------------------------
     @property
@@ -220,7 +224,8 @@ class SwizzledTdmGeometry:
 
     def waveBase(self, wtid0: int) -> int:
         """Per-wave LDS element offset of its nO band (when it does not REPLACE by an LSI jump)."""
-        return wtid0 * self.vw * self.stack * self.nOTile
+        waveTiles = self.waveTile if self.contiguous else self.vw
+        return wtid0 * waveTiles * self.stack * self.nOTile
 
     def padBaseBytes(self, baseBytes: int) -> int:
         """Lane/wave base with the per-nO-tile pad applied (lraFinalOffset)."""
@@ -237,7 +242,8 @@ class SwizzledTdmGeometry:
         vIdx, eIdx = divmod(nt, self.vw)
         # A tile covers vw*stack nO rows; its row r (= 16*s + lane column) sits at vw*r + eIdx, so the sub-tile
         # s starts vw nO tiles in (the lane/eIdx parts are in laneBase and the immediate).
-        vNO = vIdx * self.vw * self.numWaves * self.stack + s * self.vw
+        waveStride = 1 if self.contiguous else self.numWaves
+        vNO = vIdx * self.vw * waveStride * self.stack + s * self.vw
         comp = 0
         if compNO is not None:
             assert compNO % (self.vw * self.numWaves * self.stack) == 0, "a vIdx group must not straddle a component"

@@ -5,8 +5,7 @@
 their refusals, the kernel name and cache identity, the kernel-param / launcher ABI, the
 bias load shape in the lowered IR, the runner's bias validation, the dispatcher wiring
 and the numeric oracle the GPU lanes compare against. No GPU and no torch; the
-numerics are ``test_attention_dense_bias_gfx942_numeric.py`` (torch) and
-``test_attention_dense_bias_gfx942_gpu.py`` (torch-free).
+numerics are ``test_attention_dense_bias_gfx942_gpu.py``.
 
 The gfx950 twin is ``test_attention_dense_bias_gfx950.py``. What differs here: one
 candidate serves both grids (so the persistent grid takes the bias), there is no ragged
@@ -23,7 +22,6 @@ import itertools
 import re
 import struct
 from dataclasses import replace
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -51,6 +49,8 @@ from kernels.gfx942.attention_dense import (
     supports_attention_dense,
 )
 from rocke.numeric.sdpa_reference import sdpa_reference
+from rocke.tests.bool_flags import bool_flag_refusal
+from rocke.tests.host_arrays import HostArray
 
 _BIAS_PARAMS = [
     "additive_bias_ptr",
@@ -136,10 +136,10 @@ def _without_bias(spec):
 
 
 def _lower(spec):
-    """The LLVM IR text of ``spec``'s kernel (the Python lowerer: no comgr, no GPU)."""
-    from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
+    """The LLVM IR text of ``spec``'s kernel (no comgr, no GPU)."""
+    from rocke.core.lower_llvm import lower_kernel_to_llvm
 
-    return _lower_kernel_to_llvm_python(
+    return lower_kernel_to_llvm(
         build_attention_dense(spec, arch="gfx942"),
         arch="gfx942",
         llvm_flavor="llvm22",
@@ -308,13 +308,17 @@ def test_bias_head_counts_share_one_kernel(persistent, x4):
 
 @pytest.mark.parametrize("value", [1, 0, "true", None])
 def test_use_additive_bias_must_be_a_bool(value):
-    with pytest.raises(ValueError, match="use_additive_bias must be a bool"):
+    message = bool_flag_refusal("use_additive_bias", value, what=type(_BASE).__name__)
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
         replace(_BASE, use_additive_bias=value)
 
 
 @pytest.mark.parametrize("value", [1, 0, "true"])
 def test_use_bias_x4_must_be_none_or_a_bool(value):
-    with pytest.raises(ValueError, match="use_bias_x4 must be None or a bool"):
+    message = bool_flag_refusal(
+        "use_bias_x4", value, what=type(_BASE).__name__, allow_none=True
+    )
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
         replace(_bias(), use_bias_x4=value)
 
 
@@ -793,25 +797,28 @@ def test_a_bias_off_kernel_reads_no_bias(mode):
 
 # --------------------------------------------------------------------------- #
 # Runner validation (raised before any compile or launch). The bias checks run on
-# duck-typed tensors, so they need no torch.
+# host-only array stand-ins (HostArray), so they need no torch.
 # --------------------------------------------------------------------------- #
 
 _B, _H, _SQ, _SKV = 2, 8, 512, 512
 
 
+# The HIP device the stand-ins claim to live on, and another one.
+_DEVICE, _OTHER_DEVICE = 0, 1
+
+
 def _fake_bias(
-    shape, strides, *, storage_elems, offset=0, device="cpu", dtype="torch.float32"
+    shape, strides, *, storage_elems, offset=0, device=_DEVICE, dtype="fp32"
 ):
-    """A duck-typed tensor: lets a case state strides no real allocation could back
-    (past the i32 limit) without allocating, and runs without torch."""
-    return SimpleNamespace(
-        dtype=dtype,
+    """A host-only stand-in: lets a case state strides no real allocation could back
+    (past the i32 limit) without allocating. ``storage_elems`` is the allocation and
+    ``offset`` how far into it the array starts."""
+    return HostArray(
+        shape,
+        dtype,
+        strides=strides,
         device=device,
-        shape=shape,
-        stride=lambda axis=None: strides if axis is None else strides[axis],
-        untyped_storage=lambda: SimpleNamespace(nbytes=lambda: 4 * storage_elems),
-        element_size=lambda: 4,
-        storage_offset=lambda: offset,
+        backed_elements=storage_elems - offset,
     )
 
 
@@ -832,8 +839,20 @@ def _fake_packed(shape, **kw):
 def _fake_operands():
     """Stand-ins for q/k/v/out: the runner reads only ``q.device`` before the bias
     checks raise."""
-    q = SimpleNamespace(device="cpu")
+    q = HostArray((1,), "bf16", device=_DEVICE)
     return dict(q=q, k=q, v=q, out=q, scale=0.125)
+
+
+def _spec_operands(spec):
+    """Host-only q/k/v/out of the shapes ``spec`` sizes the kernel for, so a launch
+    passes every host check and reaches the launcher."""
+    q_shape = (spec.batch, spec.seqlen_q, spec.num_query_heads, spec.head_size)
+    kv_shape = (spec.batch, spec.seqlen_kv, spec.num_kv_heads, spec.head_size)
+    q = HostArray(q_shape, spec.dtype, device=_DEVICE)
+    k = HostArray(kv_shape, spec.dtype, device=_DEVICE)
+    v = HostArray(kv_shape, spec.dtype, device=_DEVICE)
+    out = HostArray(q_shape, spec.dtype, device=_DEVICE)
+    return dict(q=q, k=k, v=v, out=out, scale=0.125)
 
 
 # id -> (bias or None, error, message regex)
@@ -844,9 +863,9 @@ _MALFORMED = {
         r"spec\.use_additive_bias=True requires additive_bias",
     ),
     "fp16": (
-        _fake_packed((_B, _H, _SQ, _SKV), dtype="torch.float16"),
+        _fake_packed((_B, _H, _SQ, _SKV), dtype="fp16"),
         ValueError,
-        r"additive_bias must be float32, got torch\.float16",
+        r"additive_bias must be float32, got fp16",
     ),
     "rank3": (_fake_packed((_H, _SQ, _SKV)), ValueError, r"must be rank-4"),
     "key-extent": (
@@ -906,7 +925,7 @@ def test_runner_refuses_a_malformed_bias(case, persistent):
 
 
 def test_runner_refuses_a_bias_on_another_device():
-    bias = _fake_packed((1, 1, 1, _SKV), device="cuda:7")
+    bias = _fake_packed((1, 1, 1, _SKV), device=_OTHER_DEVICE)
     with pytest.raises(ValueError, match="same device as q"):
         run_attention_dense_torch(spec=_bias(), additive_bias=bias, **_fake_operands())
 
@@ -968,7 +987,7 @@ def test_the_runner_launches_the_bias_pointer_and_strides_in_abi_order(
     key = attention_dense_cache_key(spec, arch="gfx942")
     monkeypatch.setitem(dense._DENSE_LAUNCHER_CACHE, key, launcher)
     bias = _fake_bias(shape, strides, storage_elems=2**31 - 1)
-    operands = _fake_operands()
+    operands = _spec_operands(spec)
     returned = run_attention_dense_torch(spec=spec, additive_bias=bias, **operands)
     assert returned is operands["out"]
     ((vals, config),) = launches
@@ -994,7 +1013,7 @@ def test_the_lse_overlap_check_sees_the_bias(monkeypatch):
     monkeypatch.setattr(lse_store, "_check_lse_buffer", capture)
     bias = _fake_packed((_B, _H, _SQ, _SKV))
     operands = _fake_operands()
-    operands["q"] = SimpleNamespace(device="cpu", shape=(_B, _SQ, _H, 128))
+    operands["q"] = HostArray((_B, _SQ, _H, 128), "bf16", device=_DEVICE)
     with pytest.raises(RuntimeError, match="captured"):
         run_attention_dense_torch(
             spec=_bias({"emit_lse": True}),
@@ -1311,7 +1330,7 @@ def test_a_q_dtype_bias_is_refused():
 
     req = _request(attn_bias_dtype="q")
     with pytest.raises(
-        PinRefused, match=r"additive bias must be fp32, got attn_bias_dtype='q'"
+        PinRefused, match=r"failed - attn_bias_dtype='q', expected 'f32'"
     ):
         attention_tuning_spec(req, "gfx942_dense")
     (dense,) = [c for c in attention_candidates() if c.spec_id == "gfx942_dense"]
@@ -1320,10 +1339,12 @@ def test_a_q_dtype_bias_is_refused():
         return _request(algorithm=dense.algorithm, spec_id=dense.spec_id, **kw)
 
     ok, why = dense.admits(pinned(attn_bias_dtype="q"))
-    assert not ok and "must be fp32" in why
-    # The fp32 spellings are all the one request.
-    for spelling in ("f32", "F32", " f32 "):
-        assert dense.admits(pinned(attn_bias_dtype=spelling))[0], spelling
+    assert not ok and "attn_bias_dtype='q', expected 'f32'" in why
+    assert dense.admits(pinned(attn_bias_dtype="f32"))[0]
+    # The request takes the exact spelling only, so no other one reaches admits.
+    for spelling in ("F32", " f32 "):
+        with pytest.raises(ValueError, match=r"attn_bias_dtype="):
+            pinned(attn_bias_dtype=spelling)
 
 
 def test_the_bias_fields_are_not_tuning_knobs():
