@@ -27296,9 +27296,14 @@ class KernelWriterAssembly(KernelWriter):
     ti: int = tP["idx"]
     factor, axis = _tdm_split.split_of(kernel, tc)
     bpe: float = tP["bpeGR"] if not tP["isM"] else 1
+    du: int = kernel["DepthU"]
+    # The sparse-tracked operand's LDS image holds the compressed (K/2) data.
+    _sparse = kernel["ProblemType"].get("Sparse", 0)
+    if (_sparse == 1 and tP["isA"]) or (_sparse == 2 and tP["isB"]):
+      du //= 2
     return _tdm_split.derive(
         factor, axis,
-        tlu=bool(tP["tlu"]), mt=kernel[f"MacroTile{ti}"], du=kernel["DepthU"], bpe=bpe,
+        tlu=bool(tP["tlu"]), mt=kernel[f"MacroTile{ti}"], du=du, bpe=bpe,
         ldsBlockSizePerPad=kernel[f"LdsBlockSizePerPad{tc}"],
         ldsPadBytes=int(kernel[f"LdsPad{tc}"] * bpe))
 
@@ -29423,8 +29428,7 @@ class KernelWriterAssembly(KernelWriter):
     tc = tP["tensorChar"]
     # Release the 2 step SGPRs before the fold allocates its 3. Wrapping the
     # whole primitive would hold both and raise the SGPR high-water.
-    if (kernel["NumWaves"] > 1 and "MXS" not in tc
-            and not kernel["ProblemType"]["Sparse"]):
+    if kernel["NumWaves"] > 1 and "MXS" not in tc:
       mod = Module(f"GIR region {'back' if back else 'fwd'} {tc}")
       with self.allocTmpSgpr(2, tag="tdmSplitIncGir") as incTmp:
         tdm_region_address_step(self, mod, kernel, tP, back, incTmp.idx)
@@ -29433,9 +29437,8 @@ class KernelWriterAssembly(KernelWriter):
           _tailFoldRegionKDim(self, kernel, tP, mod, back, foldTmp.idx)
       return mod
     # Single-wave walks the base too, so it owes the extent the same move and needs the same 3
-    # temps. MX-scale and sparse raise inside, before any allocation would be read.
-    if ("MXS" not in tc and not kernel["ProblemType"]["Sparse"]
-            and kernel.get("_TailFolding", False)):
+    # temps. MX-scale raises inside, before any allocation would be read.
+    if "MXS" not in tc and kernel.get("_TailFolding", False):
       with self.allocTmpSgpr(3, tag="tdmRegionIncrementGir_tailFoldK") as foldTmp:
         return tdmRegionIncrementGir(self, kernel, tP, back, fold_tmp=foldTmp.idx)
     return tdmRegionIncrementGir(self, kernel, tP, back)

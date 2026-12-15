@@ -163,11 +163,16 @@ def test_is_iter_ignores_a_peer_outside_the_group():
 # --- tdmRegionIncrementGir ------------------------------------------------
 
 
-@pytest.mark.parametrize("tc, sparse", [("MXSA", 0), ("A", 1)])
-def test_region_increment_refuses_mx_scale_and_sparse(tc, sparse):
-    kernel = _kernel(ProblemType={"Sparse": sparse})
+def test_region_increment_refuses_mx_scale():
     with pytest.raises(NotImplementedError, match="out of scope"):
-        T.tdmRegionIncrementGir(_Writer(), kernel, _tp(tc))
+        T.tdmRegionIncrementGir(_Writer(), _kernel(), _tp("MXSA"))
+
+
+@pytest.mark.parametrize("tc, sparse", [("A", 1), ("B", 1), ("A", 2), ("B", 2)])
+def test_region_increment_walks_a_sparse_kernels_data_operands(tc, sparse):
+    """A sparse kernel's A and B split like a dense kernel's; only the metadata is whole."""
+    text = str(T.tdmRegionIncrementGir(_Writer(), _kernel(ProblemType={"Sparse": sparse}), _tp(tc)))
+    assert f"tdm{tc}LdsSplitIncs" in text and f"tdm{tc}GlobalSplitIncs" in text
 
 
 def test_region_increment_single_wave_adds_the_persistent_split_sgprs():
