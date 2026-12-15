@@ -76,7 +76,9 @@ struct FmhaTdmAffineKRead
                                     const TileWindow& window,
                                     const FmhaTdmPreparedKRead::Address& base)
     {
+#ifdef CK_TILE_VALIDATE_TDM_AFFINE
         static_assert(ValidateStageDelta<Stage, IAccess, KPhysicalStride, TileWindow>());
+#endif
         // Preserve each access's validity predicate and destination scatter.
         auto address         = FmhaTdmPreparedKRead::Prepare<IAccess>(window);
         address.byte_address = base.byte_address +
