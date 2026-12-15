@@ -29,8 +29,8 @@
  * image-per-block wgrad spec, from index 349 the depthwise wgrad spec, from
  * index 356 the small-C wgrad stems of the AOT grid and from index 371 the
  * WIP knobs of the direct wgrad kernels with rocke_wgrad_slab_fold_spec_t;
- * from index 410 the register-reduction knobs, indices 427..439 reserved for
- * sibling changes, and from index 440 the
+ * from index 410 the register-reduction knobs, indices 427..460 reserved for
+ * sibling changes, and from index 461 the
  * rocke_dw_wgrad_mfma_spec_t adir form) identically to the
  * Python emitter
  * conv_direct_grouped_emit.py, builds the
@@ -183,11 +183,11 @@ static int make_4c_bf16_cfg(int idx, rocke_direct_conv_4c_spec_t* s4, const char
 #define WGRAD_WIP_CFG_BASE 371
 /* Register-reduction knobs follow the 39 direct wgrad WIP ones. */
 #define REG_KNOB_CFG_BASE 410
-/* Indices 427..439 belong to sibling changes to this emitter; until they land
+/* Indices 427..460 belong to sibling changes to this emitter; until they land
  * both engines refuse them (not "unknown config", which ends the family). */
 #define RESERVED_CFG_BASE 427
 /* rocke_dw_wgrad_mfma_spec_t adir follows the reserved indices. */
-#define DW_ADIR_CFG_BASE 440
+#define DW_ADIR_CFG_BASE 461
 
 /* Problem helper mirroring prob() in the Python _dw_wgrad_spec: N=2, H=9,
  * W=13, groups = C, cpg = kpg. */

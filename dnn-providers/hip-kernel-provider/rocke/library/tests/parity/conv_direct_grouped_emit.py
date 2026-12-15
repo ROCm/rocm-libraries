@@ -33,7 +33,7 @@
 # xcd_pair / swz / stride 2, the DirectWgradTiledSpec WIP knobs, the
 # WgradSlabFoldSpec, the grouped WgradGatherSpec and the tiled
 # DirectTransposeWeightsDgradSpec; from index 410 the register-reduction
-# knobs, indices 427..439 are reserved for sibling changes, and from index 440
+# knobs, indices 427..460 are reserved for sibling changes, and from index 461
 # the DwWgradMfmaSpec adir form), builds the kernel via the matching
 # build_direct_conv_* function
 # (arch=<cfg arch>) and prints
@@ -2928,7 +2928,7 @@ def _reg_knob_spec(idx: int):
 
 
 # ---------------------------------------------------------------------------
-# Indices 427..439 belong to sibling changes to this emitter. Until they land
+# Indices 427..460 belong to sibling changes to this emitter. Until they land
 # both engines refuse them (with a refusal, not the "unknown config" that ends
 # the family), so the configs past them stay reachable.
 # ---------------------------------------------------------------------------
@@ -2937,10 +2937,10 @@ _RESERVED_CFG_BASE = 427
 
 # ---------------------------------------------------------------------------
 # DwWgradMfmaSpec adir (direct A-window reads, per-unit DMA lane bases),
-# indices 440..442: with swz and xcd_pair, at stride 2 (7x7, the four
+# indices 461..463: with swz and xcd_pair, at stride 2 (7x7, the four
 # phases), and with two packed images (a 5x5 valid filter on a narrow image).
 # ---------------------------------------------------------------------------
-_DW_ADIR_CFG_BASE = 440
+_DW_ADIR_CFG_BASE = 461
 
 
 def _dw_adir_spec(idx: int):
@@ -2981,7 +2981,7 @@ def _spec(idx: int):
             return sel
         raise SystemExit(f"unknown config index {idx}")
     if idx >= _RESERVED_CFG_BASE:
-        raise SystemExit(f"config index {idx} is reserved")
+        raise ValueError(f"config index {idx} is reserved")
     if idx >= _REG_KNOB_CFG_BASE:
         sel = _reg_knob_spec(idx - _REG_KNOB_CFG_BASE)
         if sel is not None:
