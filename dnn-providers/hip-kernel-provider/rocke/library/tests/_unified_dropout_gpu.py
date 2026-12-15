@@ -118,10 +118,9 @@ def _inputs(case, *, identity: bool, seed: int = 0, **flags) -> _Inputs:
         v[..., :cap, :] = np.eye(cap, d)[None, None]
     else:
         v = random_half(rng, k.shape, case.dtype)
-    # No NaN pages past a sequence's end: the last 32-key tile still reads the
-    # block-table entry past the last 16-key page (unbounded page id).
-    k_pages, table = paged_cache(k, BLOCK, case.dtype)
-    v_pages, _ = paged_cache(v, BLOCK, case.dtype)
+    # NaN pages past each sequence's end: a kernel that reads them leaks NaN.
+    k_pages, table = paged_cache(k, BLOCK, case.dtype, poison_after=case.kv_lens)
+    v_pages, _ = paged_cache(v, BLOCK, case.dtype, poison_after=case.kv_lens)
     problem = au.UnifiedAttentionProblem(
         total_q=q.shape[0],
         num_seqs=len(case.q_lens),
