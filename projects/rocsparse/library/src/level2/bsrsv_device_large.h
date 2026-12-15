@@ -109,7 +109,7 @@ namespace rocsparse
 
         int64_t local_col = static_cast<int64_t>(mb);
 
-        for(int bi = lid; bi < block_dim; bi += WFSIZE)
+        for(int64_t bi = lid; bi < block_dim; bi += WFSIZE)
         {
             y[y_row + bi] = alpha * x[y_row + bi];
         }
@@ -128,10 +128,10 @@ namespace rocsparse
             __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "agent");
 
             const int64_t y_col = local_col * static_cast<int64_t>(block_dim);
-            for(int bi = lid; bi < block_dim; bi += WFSIZE)
+            for(int64_t bi = lid; bi < block_dim; bi += WFSIZE)
             {
                 T local_sum = static_cast<T>(0);
-                for(int bj = 0; bj < block_dim; ++bj)
+                for(int64_t bj = 0; bj < block_dim; ++bj)
                 {
                     local_sum = rocsparse::fma(
                         bsr_val[rocsparse::bsrsv_wide_ind(j, bi, bj, block_dim, dir)],
@@ -146,7 +146,7 @@ namespace rocsparse
 
         if(local_col == row)
         {
-            for(int bi = 0; bi < block_dim; ++bi)
+            for(int64_t bi = 0; bi < block_dim; ++bi)
             {
                 const int64_t diag_off = rocsparse::bsrsv_wide_ind(j, bi, bi, block_dim, dir);
                 const T       diag = (diag_type == rocsparse_diag_type_non_unit) ? bsr_val[diag_off]
@@ -162,7 +162,7 @@ namespace rocsparse
                     y[y_row + bi] = val /= diag;
                 }
 
-                for(int bj = bi + lid + 1; bj < block_dim; bj += WFSIZE)
+                for(int64_t bj = bi + lid + 1; bj < block_dim; bj += WFSIZE)
                 {
                     y[y_row + bj]
                         -= val * bsr_val[rocsparse::bsrsv_wide_ind(j, bj, bi, block_dim, dir)];
@@ -213,7 +213,7 @@ namespace rocsparse
 
         int64_t local_col = static_cast<int64_t>(mb);
 
-        for(int bi = lid; bi < block_dim; bi += WFSIZE)
+        for(int64_t bi = lid; bi < block_dim; bi += WFSIZE)
         {
             y[y_row + bi] = alpha * x[y_row + bi];
         }
@@ -232,10 +232,10 @@ namespace rocsparse
             __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "agent");
 
             const int64_t y_col = local_col * static_cast<int64_t>(block_dim);
-            for(int bi = lid; bi < block_dim; bi += WFSIZE)
+            for(int64_t bi = lid; bi < block_dim; bi += WFSIZE)
             {
                 T local_sum = static_cast<T>(0);
-                for(int bj = 0; bj < block_dim; ++bj)
+                for(int64_t bj = 0; bj < block_dim; ++bj)
                 {
                     local_sum = rocsparse::fma(
                         bsr_val[rocsparse::bsrsv_wide_ind(j, bi, bj, block_dim, dir)],
@@ -250,7 +250,7 @@ namespace rocsparse
 
         if(local_col == row)
         {
-            for(int bi = block_dim - 1; bi >= 0; --bi)
+            for(int64_t bi = block_dim - 1; bi >= 0; --bi)
             {
                 const int64_t diag_off = rocsparse::bsrsv_wide_ind(j, bi, bi, block_dim, dir);
                 const T       diag = (diag_type == rocsparse_diag_type_non_unit) ? bsr_val[diag_off]
@@ -266,7 +266,7 @@ namespace rocsparse
                     y[y_row + bi] = val /= diag;
                 }
 
-                for(int bj = lid; bj < bi; bj += WFSIZE)
+                for(int64_t bj = lid; bj < bi; bj += WFSIZE)
                 {
                     y[y_row + bj]
                         -= val * bsr_val[rocsparse::bsrsv_wide_ind(j, bj, bi, block_dim, dir)];

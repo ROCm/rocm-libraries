@@ -366,10 +366,15 @@ TEST(internal_level2_bsrsv_wide, needs_wide_predicate_boundaries)
 namespace
 {
     // The argument types are the ones the general wide kernels pass: the
-    // block index has type I, the in-block indices are int and block_dim is
-    // rocsparse_int, so the test does not widen anything itself.
-    __global__ void bsrsv_wide_ind_kernel(
-        int32_t j, int bi, int bj, rocsparse_int block_dim, rocsparse_direction dir, int64_t* out)
+    // block index has type I, here the wider int64_t, the in-block indices
+    // are int64_t and block_dim is rocsparse_int, so the test does not widen
+    // anything itself.
+    __global__ void bsrsv_wide_ind_kernel(int64_t             j,
+                                          int64_t             bi,
+                                          int64_t             bj,
+                                          rocsparse_int       block_dim,
+                                          rocsparse_direction dir,
+                                          int64_t*            out)
     {
         out[0] = rocsparse::bsrsv_wide_ind(j, bi, bj, block_dim, dir);
     }
