@@ -5,6 +5,7 @@
 
 #include <nanobind/nanobind.h>
 
+#include <roc/hostnumerics/axis_reduction.hpp>
 #include <roc/hostnumerics/two_of_four_metadata.hpp>
 #include <roc/hostnumerics/version.hpp>
 
@@ -28,5 +29,7 @@ NB_MODULE(_hostnumerics, module) {
 Each pair (i, j) contributes i + 4*j, low nibble first. The UInt8 result
 replaces the even axis extent n with ceil(n / 4). For example, the six
 positions [0, 2, 1, 3, 0, 1] produce the two bytes [0xd8, 0x04].)doc");
-    roc::hostnumerics::python_bindings::registerNormalizationBindings(module);
+    module.def("sum", &roc::hostnumerics::sum, "input"_a, "axis"_a, "keepdims"_a = false);
+    module.def("mean", &roc::hostnumerics::mean, "input"_a, "axis"_a, "keepdims"_a = false);
+    module.def("max", &roc::hostnumerics::maximum, "input"_a, "axis"_a, "keepdims"_a = false);
 }

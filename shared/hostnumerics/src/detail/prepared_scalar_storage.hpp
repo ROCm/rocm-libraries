@@ -52,14 +52,6 @@ inline constexpr ScalarConversionOptions operationLoadOptions() {
             FloatingOverflow::FormatDefault, E8M0Underflow::Nearest};
 }
 
-inline constexpr ScalarConversionOptions operationStoreOptions(ScalarType destination) {
-    const IntegerOverflow overflow =
-        destination == ScalarType::Int4 ? IntegerOverflow::Saturate : IntegerOverflow::ModuloWrap;
-    return {IntegerRounding::TowardZero,     overflow,
-            FloatingRounding::NearestEven,   FloatingSourcePrecision::Float32,
-            FloatingOverflow::FormatDefault, E8M0Underflow::Nearest};
-}
-
 template <typename Tag, typename Target>
 Target preparedDecodeScalarKnown(std::span<const std::byte> storage, ptrdiff_t offset) {
     return preparedDecodeScalarKnown<Tag, Target>(storage, offset, operationLoadOptions());

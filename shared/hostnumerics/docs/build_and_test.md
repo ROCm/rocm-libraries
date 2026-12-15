@@ -84,8 +84,8 @@ and `roc::hostnumerics-amd-gpu-layout`. Core is a static library containing the
 generic reshape/permutation API. It also exposes the scalar and logical layout
 headers. The operations target is a static library that provides scalar ULP
 comparison, MX operand allocation, block dequantization, storage guard checks,
-two-of-four metadata encoding, softmax and LayerNorm. It links Core
-transitively. The targets have these responsibilities:
+and two-of-four metadata encoding. It links Core transitively. The targets have
+these responsibilities:
 
 | Target | Responsibility |
 | --- | --- |
