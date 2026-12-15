@@ -133,7 +133,9 @@ def test_instance_ids_are_unique_and_every_spec_is_packageable():
         assert seen.setdefault(spec.instance_id, path) == path, spec.instance_id
         ok, why = supports_gfx950_conv_wgrad_aot(spec)
         assert ok, (spec.direct_variant, spec.instance_id, why)
-    assert len(seen) == 2 * 245
+    # 245 per dtype, less the held-back dw_cols pair and the fold helper only it
+    # launches (UNRANKED_DIRECT_VARIANTS).
+    assert len(seen) == 2 * 242
 
 
 def test_knob_tuples_are_unique_within_every_dtype_family_and_capability():
@@ -247,3 +249,52 @@ def test_the_16bit_atomic_knob_marks_exactly_the_packed_atomic_instances():
         assert metadata[field] == expected, (path.name, kernel["name"])
         marked[(metadata[field], metadata["two_stage"])] += 1
     assert marked[(1, 0)] > 0 and marked[(0, 1)] > 0, marked
+
+
+def _rankers() -> list:
+    paths = sorted(_BUNDLE.glob("heuristics/**/heuristic.uhd.json"))
+    assert paths, _BUNDLE
+    return [(p, json.loads(p.read_text())) for p in paths]
+
+
+def test_every_admitted_kernel_has_a_code_in_every_shipped_ranker():
+    """The pack-time check behind UNRANKED_DIRECT_VARIANTS: a kernel the matcher
+    can admit whose categorical ``$kernel.*`` value the installed ranker has no
+    code for makes the heuristic's feature extraction fail, and the ranking of
+    every problem it serves falls back to the native order."""
+    defaults = _kmd_defaults()
+    kernels = [kernel for _, kernel in _kernels()]
+    for path, uhd in _rankers():
+        assert uhd.get("categorical_encoding"), path
+        assert tool.uncoded_categoricals(kernels, uhd, defaults) == [], path
+
+
+def test_the_uncoded_categorical_check_names_a_kernel_the_ranker_cannot_code():
+    """Negative control for the check above: a held-back family's kernel (and
+    any unknown categorical value) is reported; a helper never is."""
+    defaults = _kmd_defaults()
+    (_, kernel), *_ = (
+        (p, k) for p, k in _kernels() if k["metadata"].get("kernel_family") == 1
+    )
+    _, uhd = _rankers()[0]
+    for variant in sorted(tool.UNRANKED_DIRECT_VARIANTS) + ["not_a_variant"]:
+        bad = dict(kernel, name="probe", metadata=dict(kernel["metadata"]))
+        bad["metadata"]["direct_variant"] = variant
+        assert tool.uncoded_categoricals([bad], uhd, defaults) == [
+            ("probe", "$kernel.direct_variant", variant)
+        ]
+        helper = dict(bad, metadata=dict(bad["metadata"], kernel_family=2))
+        assert tool.uncoded_categoricals([helper], uhd, defaults) == []
+
+
+def test_held_back_families_are_not_shipped_but_stay_in_the_instance_lists(tmp_path):
+    """UNRANKED_DIRECT_VARIANTS leave the KDPs (with the helpers only they
+    launch) while rocKE's catalog, and so the instance lists, keep them."""
+    shipped = {k["metadata"].get("direct_variant") for _, k in _kernels()}
+    assert not shipped & tool.UNRANKED_DIRECT_VARIANTS
+    listed = {
+        entry.get("identity", entry)["algorithm"]
+        for path in _instance_lists(tmp_path)
+        for entry in json.loads(path.read_text())
+    }
+    assert tool.UNRANKED_DIRECT_VARIANTS <= listed

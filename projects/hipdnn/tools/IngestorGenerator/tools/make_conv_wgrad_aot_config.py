@@ -426,6 +426,74 @@ def _direct_instance_spec(identity):
 
 
 # ---------------------------------------------------------------------------
+# Held-back families
+# ---------------------------------------------------------------------------
+
+#: Direct families rocKE's catalog enumerates (the DVC instance lists keep them)
+#: that the engine does not ship yet: the installed ``sort_kernel_catalog``
+#: ranker was trained without them, so its categorical vocabulary has no code
+#: for their ``direct_variant``. One admitted kernel without a code makes the
+#: heuristic's feature extraction fail, and the whole ranking of every problem
+#: it serves falls back to the native order. Ship them again with a ranker
+#: trained on them; :func:`uncoded_categoricals` is the check that fails first.
+UNRANKED_DIRECT_VARIANTS = frozenset({"direct_wgrad_dw_cols"})
+
+
+def _is_helper(spec) -> bool:
+    return spec.kernel_family == _adapter().KERNEL_FAMILY_WGRAD_HELPER
+
+
+def shipped_specs(specs: list, identity_of: dict) -> tuple:
+    """``(shipped, held)``: ``specs`` without the instances of the
+    :data:`UNRANKED_DIRECT_VARIANTS` and the helpers only those launch.
+    ``identity_of`` maps each spec's ``instance_id`` to its KernelIdentity
+    dict."""
+    import enumerate_conv_wgrad_aot_instances as enumerate_tool
+    from benchmarks.common.kernel_cache import KernelIdentity
+
+    def helpers_of(launchers):
+        return {
+            KernelIdentity.from_dict(helper).stable_hash()
+            for s in launchers
+            for helper in enumerate_tool.helper_identities(identity_of[s.instance_id])
+        }
+
+    launchers = [s for s in specs if not _is_helper(s)]
+    held = {
+        s.instance_id
+        for s in launchers
+        if s.is_direct and s.direct_variant in UNRANKED_DIRECT_VARIANTS
+    }
+    orphaned = helpers_of(s for s in launchers if s.instance_id in held) - helpers_of(
+        s for s in launchers if s.instance_id not in held
+    )
+    shipped, dropped = [], []
+    for s in specs:
+        keep = s.instance_id not in held and s.instance_id not in orphaned
+        (shipped if keep else dropped).append(s)
+    return shipped, dropped
+
+
+def uncoded_categoricals(kernels, uhd: dict, kmd_defaults: dict) -> list:
+    """``(kernel name, feature, value)`` for every categorical ``$kernel.*``
+    feature value of a kernel the matcher can admit (helpers never are) that
+    ``uhd``'s ``categorical_encoding`` has no code for. ``kernels`` are KDP
+    kernel descriptors; an absent field reads as its KMD default."""
+    missing = []
+    for kernel in kernels:
+        metadata = dict(kmd_defaults, **kernel["metadata"])
+        if metadata.get("kernel_family") == _adapter().KERNEL_FAMILY_WGRAD_HELPER:
+            continue
+        for reference, codes in uhd.get("categorical_encoding", {}).items():
+            if not reference.startswith("$kernel."):
+                continue
+            value = metadata.get(reference[len("$kernel.") :])
+            if value not in codes:
+                missing.append((kernel["name"], reference, value))
+    return missing
+
+
+# ---------------------------------------------------------------------------
 # Config
 # ---------------------------------------------------------------------------
 
@@ -618,12 +686,25 @@ def main(argv=None) -> int:
         else:
             rejected.append((index, "entry is not an identity dict"))
     converted = instance_specs(list(identities.values()), args.jobs)
+    identity_of = {}
     for index, (spec, reason) in zip(identities, converted):
         if spec is None:
             rejected.append((index, reason))
         elif spec.instance_id not in seen:
             seen.add(spec.instance_id)
             specs.append(spec)
+            identity_of[spec.instance_id] = identities[index]
+    specs, held = shipped_specs(specs, identity_of)
+    for spec in sorted(held, key=lambda s: (s.dtype, s.instance_id)):
+        print(
+            f"held back [{spec.direct_variant} {spec.dtype} {spec.instance_id}]: "
+            + (
+                "only a held-back family launches it"
+                if _is_helper(spec)
+                else "the installed ranker has no code for its family"
+            ),
+            file=sys.stderr,
+        )
     specs.sort(key=lambda s: (s.dtype, s.instance_id))
     rejected.sort()
     for index, reason in rejected:
@@ -645,7 +726,8 @@ def main(argv=None) -> int:
     args.output.write_text(header + dump_config(config), newline="")
     print(
         f"{len(specs)} instance(s) written to {args.output} "
-        f"({len(entries) - len(rejected) - len(specs)} duplicate(s), {len(rejected)} unsupported)"
+        f"({len(entries) - len(rejected) - len(specs) - len(held)} duplicate(s), "
+        f"{len(rejected)} unsupported, {len(held)} held back)"
     )
     return 0
 

@@ -390,14 +390,18 @@ def main(argv=None) -> int:
         for entry in json.loads(path.read_text()):
             identities.append(entry.get("identity", entry))
     specs = []
-    seen = set()
-    for spec, reason in _cfg.instance_specs(identities, args.jobs):
+    identity_of = {}
+    for identity, (spec, reason) in zip(
+        identities, _cfg.instance_specs(identities, args.jobs)
+    ):
         if spec is None:
             print(f"unsupported instance: {reason}", file=sys.stderr)
             return 1
-        if spec.instance_id not in seen:
-            seen.add(spec.instance_id)
+        if spec.instance_id not in identity_of:
+            identity_of[spec.instance_id] = identity
             specs.append(spec)
+    # The catalog the engine ships, as make_conv_wgrad_aot_config writes it.
+    specs, _ = _cfg.shipped_specs(specs, identity_of)
     specs.sort(key=lambda s: (s.dtype, s.instance_id))
     problems = synthetic_problems(specs)
     args.output.write_text(render(specs, problems), encoding="utf-8")
