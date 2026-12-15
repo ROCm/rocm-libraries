@@ -55,9 +55,9 @@ class MxScaleStoragePlan {
     static MxScaleStoragePlan fastDimensionTiles(std::array<size_t, 2> naturalShape,
                                                  size_t scalesPerTile);
 
-    // Read [fast, slow] instead of [slow, fast] and produce the same device
-    // bytes, including padding. This changes only the plan, so copying scales
-    // stored as [K blocks, rows] needs no intermediate transposed buffer.
+    // Swap the two input axes without changing the physical layout or padding.
+    // For example, a plan for [256 rows, 8 K blocks] now reads [8, 256]
+    // directly, without a transposed buffer. Applying this twice restores the plan.
     MxScaleStoragePlan withTransposedInput() const;
 
     std::array<size_t, 2> naturalShape() const {
@@ -84,8 +84,8 @@ class MxScaleStoragePlan {
     size_t m_firstAxisFactors;
 };
 
-// Copies natural [slow, fast] scale bytes into a plan's physical layout and
-// returns physicalByteCount() bytes, with zero bytes in any padding. Throws
+// Copies contiguous scales of shape plan.naturalShape() (last axis fastest) into
+// the physical layout. Returns physicalByteCount() bytes with zero padding. Throws
 // std::runtime_error if the source byte count differs from the plan's
 // naturalByteCount() or if the source is null with a nonzero byte count.
 // Containers of one-byte integers can supply a byte view without copying:
