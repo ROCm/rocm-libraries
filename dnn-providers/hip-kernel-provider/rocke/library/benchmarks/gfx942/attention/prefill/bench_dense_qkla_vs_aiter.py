@@ -36,8 +36,11 @@ Method, per shape:
 Run it at least three times (independent processes) and combine the runs with
 ``--combine``: the reported ratio is the median of the runs' ratios with their
 min/max. Absolute times stay in the local ``--out-dir`` CSVs; publish ratios only.
-A dirty checkout is refused unless ``--allow-dirty``. By default this script runs
-the rocKE arms torch-free; pass ``--extra-arms-script`` (e.g.
+A dirty checkout is refused unless ``--allow-dirty``; ``--combine`` refuses
+``dirty_checkout_allowed`` runs unless ``--accept-frozen-provenance`` is passed
+(and can verify every recorded ``source_sha256`` against a Git checkout via
+``--verify-against-git``). By default this script runs the rocKE arms torch-free;
+pass ``--extra-arms-script`` (e.g.
 ``dnn-providers/hip-kernel-provider/scripts/bench_dense_qkla_aiter_arms.py``) to
 include external PyTorch/AITER arms in the same process on the same HIP stream.
 """
@@ -52,6 +55,7 @@ import json
 import math
 import random
 import statistics
+import subprocess
 import sys
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
@@ -100,6 +104,7 @@ HASHED_SOURCES = (
     "library/kernels/common/attention_dense_decode.py",
     "library/benchmarks/gfx942/attention/prefill/bench_dense_qkla_vs_aiter.py",
 )
+DEFAULT_GIT_ROCKE_PREFIX = "dnn-providers/hip-kernel-provider/rocke"
 
 
 def _load_extra_arms(path: Path):
@@ -341,27 +346,120 @@ def _write_csv(path: Path, rows: list[dict]) -> None:
         b7.write_csv(path, tuple(rows[0]), rows)
 
 
-def combine(dirs: list[Path]) -> int:
+def _verify_hashes_against_git(
+    repo_root: Path, head_sha: str, hashes: dict[str, str], rocke_prefix: str
+) -> None:
+    """Verify every recorded source_sha256 entry against ``git show <head>:<path>``."""
+    if not repo_root.is_dir():
+        raise SystemExit(
+            f"refusing to combine: --verify-against-git repo does not exist: {repo_root}"
+        )
+    check_commit = subprocess.run(
+        ["git", "-C", str(repo_root), "cat-file", "-e", f"{head_sha}^{{commit}}"],
+        capture_output=True,
+        check=False,
+    )
+    if check_commit.returncode != 0:
+        raise SystemExit(
+            f"refusing to combine: commit {head_sha} not found in git repo {repo_root}"
+        )
+    prefix = rocke_prefix.strip("/")
+    for rel, recorded in sorted(hashes.items()):
+        blob_path = f"{prefix}/{rel}" if prefix else rel
+        proc = subprocess.run(
+            ["git", "-C", str(repo_root), "show", f"{head_sha}:{blob_path}"],
+            capture_output=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            detail = proc.stderr.decode(errors="replace").strip()
+            raise SystemExit(
+                f"refusing to combine: git show {head_sha}:{blob_path} failed "
+                f"in {repo_root}: {detail}"
+            )
+        actual = hashlib.sha256(proc.stdout).hexdigest()
+        if actual != recorded:
+            raise SystemExit(
+                f"refusing to combine: source_sha256 mismatch against git "
+                f"{head_sha} for {rel}: provenance={recorded} vs git={actual}"
+            )
+    print(
+        f"Verified {len(hashes)} source_sha256 entries against git {head_sha} "
+        f"in {repo_root}"
+    )
+
+
+def combine(
+    dirs: list[Path],
+    *,
+    accept_frozen_provenance: bool = False,
+    verify_against_git: Path | None = None,
+    git_rocke_prefix: str = DEFAULT_GIT_ROCKE_PREFIX,
+) -> int:
     """Median over independent runs of each pair's speedup, with min/max."""
     table = {}
     ref_dir: Path | None = None
     ref_head: str | None = None
     ref_hashes: dict[str, str] | None = None
+    ref_dirty_allowed: bool | None = None
+    ref_frozen_meta: tuple[str | None, str | None] | None = None
     for d in dirs:
         prov = json.loads((d / "provenance.json").read_text())
-        head = prov.get("git", {}).get("head_sha")
+        git_info = prov.get("git") or {}
+        head = git_info.get("head_sha")
         hashes = prov.get("source_sha256")
         if not head or not isinstance(hashes, dict) or not hashes:
             raise SystemExit(
                 f"refusing to combine {d}: provenance.json lacks head_sha or source_sha256"
             )
+        dirty_allowed = bool(prov.get("dirty_checkout_allowed"))
+        working_tree_dirty = git_info.get("working_tree_dirty")
+        head_sha_source = git_info.get("head_sha_source")
+        snapshot_digest = git_info.get("snapshot_digest")
+        if dirty_allowed:
+            is_frozen = (
+                isinstance(head_sha_source, str)
+                and bool(head_sha_source.strip())
+                and working_tree_dirty is None
+            )
+            if not is_frozen:
+                raise SystemExit(
+                    f"refusing to combine {d}: dirty_checkout_allowed is true "
+                    f"for a non-frozen run (working_tree_dirty={working_tree_dirty!r}, "
+                    f"head_sha_source={head_sha_source!r})"
+                )
+            if not accept_frozen_provenance:
+                raise SystemExit(
+                    f"refusing to combine {d}: provenance has "
+                    "dirty_checkout_allowed=true (frozen workspace with "
+                    "launcher-asserted HEAD); pass --accept-frozen-provenance "
+                    "(and --verify-against-git REPO_ROOT to verify source_sha256)"
+                )
+        elif working_tree_dirty is not False:
+            raise SystemExit(
+                f"refusing to combine {d}: working_tree_dirty={working_tree_dirty!r} "
+                "is not a clean Git checkout"
+            )
+        frozen_meta = (head_sha_source, snapshot_digest)
         if ref_dir is None:
             ref_dir, ref_head, ref_hashes = d, head, hashes
+            ref_dirty_allowed, ref_frozen_meta = dirty_allowed, frozen_meta
         else:
             if head != ref_head:
                 raise SystemExit(
                     f"refusing to combine runs from different HEADs: "
                     f"{ref_dir} ({ref_head}) vs {d} ({head})"
+                )
+            if dirty_allowed != ref_dirty_allowed:
+                raise SystemExit(
+                    f"refusing to combine runs with differing dirty_checkout_allowed: "
+                    f"{ref_dir} ({ref_dirty_allowed}) vs {d} ({dirty_allowed})"
+                )
+            if frozen_meta != ref_frozen_meta:
+                raise SystemExit(
+                    f"refusing to combine runs with differing head_sha_source or "
+                    f"snapshot_digest: {ref_dir} ({ref_frozen_meta!r}) vs "
+                    f"{d} ({frozen_meta!r})"
                 )
             if hashes != ref_hashes:
                 changed = sorted(
@@ -373,11 +471,33 @@ def combine(dirs: list[Path]) -> int:
                     f"refusing to combine runs with differing source_sha256 "
                     f"({ref_dir} vs {d}): {', '.join(changed)}"
                 )
-        print(f"{d}: HEAD {head} dirty={prov['git']['working_tree_dirty']}")
+        if dirty_allowed:
+            print(
+                f"{d}: HEAD {head} (launcher-asserted; frozen workspace, "
+                f"snapshot_digest={snapshot_digest})"
+            )
+        else:
+            print(f"{d}: HEAD {head} dirty={working_tree_dirty}")
         with (d / "ratios.csv").open() as f:
             for r in csv.DictReader(f):
                 key = (r["shape"], r["baseline"], r["candidate"])
                 table.setdefault(key, []).append(float(r["speedup"]))
+    if verify_against_git is not None:
+        assert ref_head is not None and ref_hashes is not None
+        _verify_hashes_against_git(
+            verify_against_git, ref_head, ref_hashes, git_rocke_prefix
+        )
+    if ref_dirty_allowed:
+        if verify_against_git is None:
+            print(
+                "NOTE: HEAD is launcher-asserted (frozen provenance accepted "
+                "without --verify-against-git)."
+            )
+        else:
+            print(
+                "NOTE: HEAD was launcher-asserted (frozen provenance); "
+                "all source_sha256 entries matched git."
+            )
     pairs = sorted({(b, c) for _, b, c in table})
     shapes = sorted({s for s, _, _ in table})
     print("\n| shape | " + " | ".join(f"{c} vs {b}" for b, c in pairs) + " |")
@@ -437,9 +557,38 @@ def main(argv: list[str] | None = None) -> int:
         help="the rocke-gpu snapshot digest of the frozen workspace, recorded as-is",
     )
     p.add_argument("--combine", nargs="+", metavar="RUN_DIR")
+    p.add_argument(
+        "--accept-frozen-provenance",
+        action="store_true",
+        help="with --combine: allow combining frozen-workspace runs whose "
+        "provenance has dirty_checkout_allowed=true (HEAD is launcher-asserted)",
+    )
+    p.add_argument(
+        "--verify-against-git",
+        metavar="REPO_ROOT",
+        help="with --combine: verify every recorded source_sha256 entry against "
+        "git show <head_sha>:<git-rocke-prefix>/<path> in REPO_ROOT",
+    )
+    p.add_argument(
+        "--git-rocke-prefix",
+        default=DEFAULT_GIT_ROCKE_PREFIX,
+        help="path prefix of the rocke root inside --verify-against-git "
+        f"(default: {DEFAULT_GIT_ROCKE_PREFIX})",
+    )
     args = p.parse_args(argv)
     if args.combine:
-        return combine([Path(d).expanduser() for d in args.combine])
+        return combine(
+            [Path(d).expanduser() for d in args.combine],
+            accept_frozen_provenance=args.accept_frozen_provenance,
+            verify_against_git=(
+                Path(args.verify_against_git).expanduser()
+                if args.verify_against_git
+                else None
+            ),
+            git_rocke_prefix=args.git_rocke_prefix,
+        )
+    if args.accept_frozen_provenance or args.verify_against_git:
+        p.error("--accept-frozen-provenance and --verify-against-git require --combine")
     if args.rounds < 3 or args.repeat <= 0 or args.warmup < 0:
         p.error("require rounds >= 3, repeat > 0 and warmup >= 0")
 
