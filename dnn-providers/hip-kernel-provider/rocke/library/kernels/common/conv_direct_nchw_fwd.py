@@ -259,7 +259,13 @@ class DirectNchwFwdSpec:
     # staging unit = the FRAG channels of one W fragment over every tap, a
     # contiguous [c][tap] run of FRAG * KH * KW elements (FRAG-wide loads),
     # transposed in registers to one fragment per tap at commit time; the
-    # chunk step is ck * KH * KW elements. Not with w_flip / c_mask / smallk.
+    # chunk step is ck * KH * KW elements. Not with c_mask / smallk. With
+    # w_flip (the dgrad through this kernel) W is the dgrad's graph filter,
+    # KCYX of the forward problem = [C'][K'][KH][KW] of this pass: one chunk is
+    # ck rows of tile_k * KH * KW contiguous elements. A staging unit is FRAG
+    # rows x one 8-element run (FRAG 16-byte loads), transposed in registers
+    # into the 8 fragments of its 8 (k', tap) positions. Not with persist;
+    # K' * KH * KW % 8 == 0 (16-byte aligned rows).
     w_kcyx: bool = False
 
     # ---- derived ----------------------------------------------------------
@@ -505,8 +511,13 @@ class DirectNchwFwdSpec:
                 "w_flip (dgrad via the forward): stride 1, no dilation, no small-K, "
                 "padding within the filter (KH-1-PAD, KW-1-PAD_W >= 0)"
             )
-        if self.w_kcyx and (self.w_flip or self.c_mask or self.smallk):
-            raise ValueError("w_kcyx: no w_flip / c_mask / smallk")
+        if self.w_kcyx and (self.c_mask or self.smallk):
+            raise ValueError("w_kcyx: no c_mask / smallk")
+        if self.w_kcyx and self.w_flip:
+            if self.persist:
+                raise ValueError("w_kcyx with w_flip: no persist")
+            if (self.problem.kpg * self.problem.KH * self.problem.KW) % _ALIGN:
+                raise ValueError("w_kcyx with w_flip: K * KH * KW % 8 (aligned W rows)")
         if self.row_bands and (self.smallk or self.S != 1 or p.KH < 2 or p.dil_h < 2):
             raise ValueError(
                 "row_bands: a dilated filter (dil_h > 1, KH > 1), stride 1"
@@ -806,6 +817,8 @@ def build_direct_conv_nchw_fwd(
     w_stage = spec.lds_w_elems + FRAG
     X_smem = b.smem_alloc(io, [1, x_stage], name_hint="lds_x")
     W_smem = b.smem_alloc(io, [1, w_stage], name_hint="lds_w")
+    # w_kcyx + w_flip: W rows of this pass's C' channels ([C'][K'][taps]).
+    WT_RAW = WK and WF
     x_dump = b.const_i32(spec.lds_x_elems)
     w_dump = spec.lds_w_elems
 
@@ -893,6 +906,7 @@ def build_direct_conv_nchw_fwd(
             row0=row0,
             xcol0=xcol0,
             g_k0=g_k0,
+            grp=grp if GR else None,
         )
 
     wg0 = b.block_id_x()
@@ -1057,6 +1071,8 @@ def build_direct_conv_nchw_fwd(
         x_units = body + halos
 
         # ---- W staging metadata: fragment-slot layout, [K][KH][KW][C] source --
+        if WT_RAW:
+            return body + halos, _w_meta_raw(k_base, T.get("grp"))
         if WK:
             return body + halos, _w_meta_kcyx(k_base, g_k0)
         W_SLOTS = N_TAPS * M_TILES * KATOMS * WAVE
@@ -1129,13 +1145,82 @@ def build_direct_conv_nchw_fwd(
             meta.append((b.select(valid, b.mul(elems, c_eb), oob), idxs))
         return meta
 
+    # w_kcyx + w_flip: per unit (FRAG rows of the chunk x one 8-element run of
+    # the tile's [k' * taps] span) the LDS slot of each of its 8 positions
+    # (tile-independent, filled by _w_meta_raw).
+    raw_dsts: List[List[Value]] = []
+
+    def _w_meta_raw(k_base, grp):
+        """w_kcyx + w_flip: unit = (row group rg, run v): rows rg*FRAG .. +FRAG-1
+        of the chunk, elements v*8 .. v*8+7 of their tile span, which starts at
+        ((grp*C + row) * K + k_base) * taps."""
+        VR = TK * N_TAPS // _ALIGN
+        RG = CK // FRAG
+        UNITS = RG * VR
+        meta = []
+        fill = not raw_dsts
+        for j in range(ceil_div(UNITS, THREADS)):
+            u = b.add(tid, b.const_i32(j * THREADS))
+            v = b.mod(u, b.const_i32(VR))
+            rg = b.div(u, b.const_i32(VR))
+            r0 = b.mul(rg, b.const_i32(FRAG))
+            if CT:
+                w_cin.append(r0)
+            pos = b.add(b.mul(k_base, b.const_i32(N_TAPS)), b.mul(v, b.const_i32(_ALIGN)))
+            valid = b.cmp_lt(pos, b.mul(K, b.const_i32(N_TAPS)))
+            in_tile = b.cmp_lt(u, b.const_i32(UNITS)) if UNITS % THREADS else None
+            if in_tile is not None:
+                valid = b.land(valid, in_tile)
+            row = b.add(b.mul(grp, C), r0) if grp is not None else r0
+            elems = b.add(b.mul(b.mul(row, K), b.const_i32(N_TAPS)), pos)
+            meta.append((b.select(valid, b.mul(elems, c_eb), oob), None))
+            if fill:
+                # Slot of position e: k' = (v*8 + e) // taps, tap (v*8 + e) % taps
+                # (flipped), channels r0 .. r0+FRAG-1 = one fragment.
+                katom = b.div(r0, b.const_i32(AK))
+                lane_hi = b.div(b.mod(r0, b.const_i32(AK)), b.const_i32(FRAG))
+                dsts = []
+                for e in range(_ALIGN):
+                    q = b.add(b.mul(v, b.const_i32(_ALIGN)), b.const_i32(e))
+                    k_l = b.div(q, b.const_i32(N_TAPS))
+                    tap = w_tap(b.mod(q, b.const_i32(N_TAPS)))
+                    m_tile = b.div(k_l, b.const_i32(AT))
+                    g_lane = b.add(
+                        b.mod(k_l, b.const_i32(AT)), b.mul(lane_hi, b.const_i32(AT))
+                    )
+                    g = b.add(
+                        b.mul(
+                            b.add(
+                                b.mul(
+                                    b.add(b.mul(tap, b.const_i32(M_TILES)), m_tile),
+                                    b.const_i32(KATOMS),
+                                ),
+                                katom,
+                            ),
+                            b.const_i32(WAVE),
+                        ),
+                        g_lane,
+                    )
+                    d = b.mul(g, b.const_i32(FRAG))
+                    if in_tile is not None:
+                        d = b.select(in_tile, d, b.const_i32(w_dump))
+                    dsts.append(d)
+                raw_dsts.append(dsts)
+        return meta
+
     x_units, w_meta = stage_meta(T0)
 
     assert not WT or len(x_rem) == len(x_units)
     assert not CT or (len(x_cg) == len(x_units) and len(w_cin) == len(w_meta))
 
     x_chunk_bytes = b.mul(b.mul(b.const_i32(CK), x_c_stride), c_eb)
-    w_chunk_bytes = b.const_i32(CK * N_TAPS * EB if WK else CK * EB)
+    if WT_RAW:
+        w_chunk_bytes = b.mul(b.const_i32(CK * N_TAPS * EB), K)
+        row_step = [None] + [
+            b.mul(K, b.const_i32(i * N_TAPS * EB)) for i in range(1, FRAG)
+        ]
+    else:
+        w_chunk_bytes = b.const_i32(CK * N_TAPS * EB if WK else CK * EB)
 
     def load_thunks(cx: Value, cw: Value, x_offs=None, w_offs=None, ch=None):
         """(x loads, w loads) as deferred emitters, in issue order. ``ch``:
@@ -1184,6 +1269,23 @@ def build_direct_conv_nchw_fwd(
                     return _buf_load_vN(b, dtype, x_rsrc, a, c0, width // 2)
 
                 xs.append(ld)
+        if WT_RAW:
+            # FRAG row loads per unit (row i at + i * K * taps elements).
+            ws = [
+                (
+                    lambda off=off, i=i: _buf_load_vN(
+                        b,
+                        dtype,
+                        w_rsrc,
+                        b.add(b.add(off, cw), row_step[i]) if i else b.add(off, cw),
+                        c0,
+                        _ALIGN // 2,
+                    )
+                )
+                for off in w_offs
+                for i in range(FRAG)
+            ]
+            return xs, ws
         if WK:
             # N_TAPS FRAG-wide loads per unit (its contiguous [c][tap] run).
             ws = [
@@ -1234,6 +1336,14 @@ def build_direct_conv_nchw_fwd(
                     b.smem_store_vN(X_smem, [c0, d], vals[0], 1)
                 else:
                     b.smem_store_vN(X_smem, [c0, d], b.vec_pack(vals, io), G)
+        if WT_RAW:
+            # Position e of the FRAG rows -> one fragment (channels = rows).
+            for ui, dsts in enumerate(raw_dsts):
+                rows_v = ws[ui * FRAG : (ui + 1) * FRAG]
+                for e, d in enumerate(dsts):
+                    vals = [b.vec_extract(rv, e) for rv in rows_v]
+                    b.smem_store_vN(W_smem, [c0, d], b.vec_pack(vals, io), FRAG)
+            return
         if WK:
             # Run element c * N_TAPS + t -> fragment of tap t, channel c.
             for ui, (_, idxs) in enumerate(w_meta):
