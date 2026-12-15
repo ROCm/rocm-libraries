@@ -188,7 +188,8 @@ def validateSubtileGRKPartition(state, printRejectionReason):
       return False
     loadRatioGR = tileInfo.loadRatioGR
     localSubtileGrid = tileInfo.localSubtileGrid
-    if _subtileGRKPartitionIsBuggy(loadRatioGR, localSubtileGrid):
+    if (_subtileGRKPartitionIsBuggy(loadRatioGR, localSubtileGrid)
+        and not tileInfo.grPartialRowGroup):
       reject(state, printRejectionReason,
              "UseSubtileImpl=1 hits the subtile GR K-partition bug on tensor %s: "
              "loadRatioGR=%s with localSubtileGrid=%s (M-subtile count %d is not a "

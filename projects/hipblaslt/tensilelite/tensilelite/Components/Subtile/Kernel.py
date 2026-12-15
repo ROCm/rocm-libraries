@@ -589,6 +589,15 @@ class TileInfo:
       self.numGRPerSubtile = int(math.ceil(1.0 / self.loadRatioGR)) if self.loadRatioGR else 0
       self.numGRTotal      = int(self.localSubtileGrid[0] * self.grWindowsPerWave / self.loadRatioGR) if self.loadRatioGR else 0
 
+      # A partial cooperative row group is reissued from the last full group
+      # inside this wave's tile. This avoids writing into the next K window.
+      self.grPartialRowGroup = (not isTLU1 and self.waveGroupSize == 1
+          and self.loadRatioGR > 1
+          and self.localSubtileGrid[0] >= int(self.loadRatioGR)
+          and self.localSubtileGrid[0] % int(self.loadRatioGR) != 0)
+      if self.grPartialRowGroup:
+        self.numGRTotal = math.ceil(self.localSubtileGrid[0] / self.loadRatioGR) * self.grWindowsPerWave
+
       # LR subtile grid — used by LR emit dispatch (may differ from GR)
       self.lrGlobalSubtileGrid = list(lr_cfg.globalSubtileGrid(self.macroTile, self.depthU))
       self.lrGlobalSubtileGrid[0] = math.ceil(self.lrGlobalSubtileGrid[0])
@@ -753,6 +762,12 @@ class TileInfo:
 
   # --- Grid utility methods ---
 
+  def grRowGroupStart(self, sId0):
+    """Clamp the last cooperative group to the tile's last full row group."""
+    if getattr(self, "grPartialRowGroup", False):
+      return min(sId0, self.localSubtileGrid[0] - int(self.loadRatioGR))
+    return sId0
+
   def getLocalSubtileLinearId(self, sId0, sId1):
     return sId1 * self.localSubtileGrid[0] + sId0
 
@@ -783,6 +798,8 @@ class TileInfo:
     loadIdx selects among the numGRPerSubtile loads within that subtile.
     """
     linearId = self.getLocalSubtileLinearId(sId0, sId1)
+    if getattr(self, "grPartialRowGroup", False):
+      return sId1 * math.ceil(self.localSubtileGrid[0] / self.loadRatioGR) + int(sId0 // self.loadRatioGR) + loadIdx
     baseGR = int(linearId // self.loadRatioGR) if self.loadRatioGR else 0
     return baseGR + loadIdx
 
@@ -1251,7 +1268,22 @@ def _selectF8F6F4InstType(kernel):
 # Given RegisterTileInfo inputs for A,B,C,D operands
 # emit corresponding mfma instruction
 #
-def emitMfmaInstruction(writer, kernel, vgprTileA, vgprTileB, vgprTileC, vgprTileD, scaleAVgpr=-1, scaleBVgpr=-1, scaleAsel=-1, scaleBsel=-1, comment = ""):
+def emitMfmaInstruction(writer, kernel, vgprTileA, vgprTileB, vgprTileC, vgprTileD, scaleAVgpr=-1, scaleBVgpr=-1, scaleAsel=-1, scaleBsel=-1, comment = "", accZero=False):
+  if mxopt.enabled(kernel, "epilogue-trim") and accZero:
+    return mxopt.epilogue_trim.epilogue_trim_build_zero_accumulator_mfma(
+      writer,
+      kernel,
+      vgprTileA,
+      vgprTileB,
+      vgprTileC,
+      vgprTileD,
+      scaleAVgpr,
+      scaleBVgpr,
+      scaleAsel,
+      scaleBsel,
+      comment,
+      accZero,
+    )
   module = Module()
 
   vgprAStart = vgprTileA.regList.indices[0]
@@ -1798,6 +1830,15 @@ def mainLoop(writer, kernel):
     module.add(SNop(waitState=0, comment="nop after SSetReg"))
 
   module.add(scheduler.emitMainAndExitLoops(writer, kernel, tensorParametersA, tensorParametersB))
+  if (mxopt.enabled(kernel, 'aligned-scale-reads')
+  ):
+      mxopt.aligned_scale_reads.aligned_scale_reads_release_scale_address(writer)
+  if (mxopt.enabled(kernel, 'cross-tile-lds-prefetch')
+  ):
+      mxopt.cross_tile_lds_prefetch.cross_tile_lds_prefetch_release_weight_half_buffers(writer)
+  if (mxopt.enabled(kernel, 'preshuffle-to-registers', exclude_variants=('mt16',))
+  ):
+      mxopt.preshuffle_to_registers.preshuffle_to_registers_release_weight_resources(writer)
 
   # gfx1250: disable expert scheduling mode after NLL.
   if writer.states.archCaps.get("HasWmmaArbStallBit", False):
