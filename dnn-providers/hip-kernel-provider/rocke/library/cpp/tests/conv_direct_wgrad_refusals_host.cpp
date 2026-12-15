@@ -25,6 +25,7 @@
 
 #include "rocke/abi.h"
 #include "rocke/instance_conv_direct_grouped.h"
+#include "rocke/instance_conv_direct_wgrad_internal.hpp" /* the WMMA wgrad arch gates */
 #include "rocke/ir.h"
 #include "rocke/lower_llvm.h"
 
@@ -38,7 +39,7 @@
  * in platform/python/rocke/core/native_engine.py, then update this pin.
  * 64-bit only. */
 #if INTPTR_MAX == INT64_MAX
-static_assert(sizeof(rocke_direct_conv_wgrad_spec_t) == 160 && ROCKE_ABI_VERSION >= 28,
+static_assert(sizeof(rocke_direct_conv_wgrad_spec_t) == 160 && ROCKE_ABI_VERSION >= 30,
               "rocke_direct_conv_wgrad_spec_t changed size: bump ROCKE_ABI_VERSION in "
               "rocke/abi.h, then update this pin");
 #endif
@@ -441,6 +442,48 @@ static void check_dw_cachepolicy(const char* arch, int64_t want)
     rocke_ir_builder_free(&b);
 }
 
+/* The dense and grouped WMMA wgrad arch gates on a gfx1250 copy without TDM
+ * and with a 1 KiB LDS: no shipped arch reaches either refusal. */
+static void check_wmma_arch_gates(void)
+{
+    char why[256];
+    rocke_archtarget_t t = *rocke_archtarget_from_gfx("gfx1250");
+    why[0] = '\0';
+    if(!rocke_dwg::wgrad_wmma_target_ok(&t, "gfx1250", true, why, sizeof why))
+    {
+        fprintf(stderr, "FAIL wmma_gate_gfx1250: refused (%s)\n", why);
+        ++g_failures;
+    }
+    t.memory.has_tdm = false;
+    expect_refused("wmma_gate_no_tdm",
+                   rocke_dwg::wgrad_wmma_target_ok(&t, "gfx1250", true, why, sizeof why),
+                   why,
+                   "no TDM (nor ds_load_tr16_b128) on gfx1250");
+    t = *rocke_archtarget_from_gfx("gfx1250");
+    t.lds_capacity_bytes = 1024;
+    why[0] = '\0';
+    expect_refused("wmma_gate_lds_capacity",
+                   !rocke_dwg::wgrad_wmma_lds_over(2048, &t, "gfxX", why, sizeof why),
+                   why,
+                   "LDS 2048 B > 1024 on gfxX");
+    if(rocke_dwg::wgrad_wmma_lds_over(1024, &t, "gfxX", why, sizeof why))
+    {
+        fprintf(stderr, "FAIL wmma_gate_lds_fits: refused (%s)\n", why);
+        ++g_failures;
+    }
+    why[0] = '\0';
+    expect_refused("wmma_gate_dest_bytes",
+                   !rocke_dwg::wgrad_wmma_dest_bytes_over(
+                       4295065600LL, "fp32 replicated scratch", why, sizeof why),
+                   why,
+                   "fp32 replicated scratch of 4295065600 B exceeds the 32-bit buffer size");
+    if(rocke_dwg::wgrad_wmma_dest_bytes_over(2147483647LL, "fp32 dW", why, sizeof why))
+    {
+        fprintf(stderr, "FAIL wmma_gate_dest_bytes_fits: refused (%s)\n", why);
+        ++g_failures;
+    }
+}
+
 int main(void)
 {
     char why[REASON_CAP];
@@ -526,6 +569,7 @@ int main(void)
     check_dw_cachepolicy("gfx1201", ROCKE_CPOL_ATOMIC_CASCADE_DEV);
     check_dw_cachepolicy("gfx1151", 0);
     check_dw_cachepolicy("gfx1100", 0);
+    check_wmma_arch_gates();
 
     if(g_failures != 0)
     {
