@@ -126,7 +126,7 @@ from .SubtileLREmit import (
 )
 from .SubtileScaleEmit import (
     emitScaleGRLoad, emitScaleLRLoad, OddScaleResourceError, OddScaleSchemeError,
-    emitScaleGRPtrUpdate, emitScaleGRLDSSwap, emitScaleLRLDSSwap,
+    emitScaleGRPtrUpdate, scaleEpochInc, emitScaleGRLDSSwap, emitScaleLRLDSSwap,
     graTileAssignmentScaleSwizzled, lraTileAssignmentScaleSwizzled,
     globalReadDoScaleSubtile, localReadDoScaleSubtile,
     globalReadScalePtrUpdates, globalReadScaleSwizzledDTLInitCommonSgpr,
@@ -1414,7 +1414,7 @@ def _emitMultiDUTailSrdRewind(writer, kernel, numUnroll, tiA, tiB, scaleTiA, sca
   per-macro-iteration advance is what the multi-DU GR_INC pass emits as one
   GRIncOp per (tensor, uid): `numUnroll[tensor]` increments per tensor, each of
   `loopDepthUBytes` for data (SubtileGREmit._emitGRPtrUpdate_TLU0) and of
-  `lrSubtileSize*lrGlobalSubtileGrid[1]` for scale (SubtileScaleEmit.emitScaleGRPtrUpdate).
+  `scaleEpochInc` for scale (SubtileScaleEmit.emitScaleGRPtrUpdate).
   So the rewind is numUnroll[tensor] * (per-inc bytes). Verified by codegen + a
   runtime SrdX-AddressX probe: each of the four SRDs is over-advanced by exactly
   one macro-DU (256B for the MT256x256 MXFP8 repro).
@@ -1433,15 +1433,14 @@ def _emitMultiDUTailSrdRewind(writer, kernel, numUnroll, tiA, tiB, scaleTiA, sca
   skipped). Single-DU never reaches here (not _is_multi_du()).
   """
   module = Module("MultiDU tail SRD rewind (partial macro tile)")
-  scaleInc = lambda ti: int(ti.lrSubtileSize * ti.lrGlobalSubtileGrid[1])
   dataInc = lambda ti: int(ti.loopDepthUBytes) * (
       int(ti.mmaTileShape[0]) if ti.isPreShuffled else 1)
   incs = [("A", int(numUnroll.get('A', 1)) * dataInc(tiA)),
           ("B", int(numUnroll.get('B', 1)) * dataInc(tiB))]
   if scaleTiA is not None:
-    incs.append(("MXSA", int(numUnroll.get('SA', 1)) * scaleInc(scaleTiA)))
+    incs.append(("MXSA", int(numUnroll.get('SA', 1)) * scaleEpochInc(scaleTiA)))
   if scaleTiB is not None:
-    incs.append(("MXSB", int(numUnroll.get('SB', 1)) * scaleInc(scaleTiB)))
+    incs.append(("MXSB", int(numUnroll.get('SB', 1)) * scaleEpochInc(scaleTiB)))
   module.addComment0(
       "Undo the PGR=1 prefetch over-advance of one macro-DU on the data/scale "
       "GR SRDs for the partial last macro tile (only for WGs that ran a main "

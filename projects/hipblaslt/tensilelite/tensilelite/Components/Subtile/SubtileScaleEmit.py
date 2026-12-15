@@ -436,6 +436,15 @@ def emitScaleLRLoad(ti, writer, kernel):
 # Scale GR ptr update
 # ---------------------------------------------------------------------------
 
+
+def scaleEpochInc(ti):
+  """Bytes the scale SRD advances per epoch, shared by the loop and the tail rewind."""
+  # The grid is one LocalSplitU group's view, but all the groups step to the
+  # next epoch together, so the advance spans the whole tile's K -- the same
+  # reason the data operands advance by loopDepthU rather than by depthU.
+  return int(ti.lrSubtileSize * ti.lrGlobalSubtileGrid[1] * getattr(ti, "lsu", 1))
+
+
 def emitScaleGRPtrUpdate(ti, writer, kernel, holdOnLastIter=False):
   """Advance scale SRD base pointer by one depthU iteration."""
   # Deferred: SubtileGREmit imports this module, so it cannot be imported here
@@ -445,10 +454,7 @@ def emitScaleGRPtrUpdate(ti, writer, kernel, holdOnLastIter=False):
   module = Module()
   tc = ti.tc
 
-  # The grid is one LocalSplitU group's view, but all the groups step to the
-  # next epoch together, so the advance spans the whole tile's K -- the same
-  # reason the data operands advance by loopDepthU rather than by depthU.
-  inc = int(ti.lrSubtileSize * ti.lrGlobalSubtileGrid[1] * getattr(ti, "lsu", 1))
+  inc = scaleEpochInc(ti)
   module.addComment0("Scale SRD update: %s += %u" % (tc, inc))
   emitSrdAdvance(module, tc, inc, writer, kernel, holdOnLastIter)
   # Tracked-limit scales (dual-period MXFP8, 2D A) shrink Srd+2 in lock-step so base+num_records stays
