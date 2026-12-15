@@ -66,9 +66,12 @@ endif()
 
 # Build one nested producer or consumer with the package-test CPU budget.
 function(_build_project build_dir label)
-    # These nested consumer builds run inside the standalone CTest job. Match
-    # that job's deliberately small CPU budget instead of multiplying it.
-    set(_build_command "${CMAKE_COMMAND}" --build "${build_dir}" --parallel 2)
+    # This test runs serially, so nested builds use the job's CMAKE_BUILD_PARALLEL_LEVEL when it
+    # sets one. Otherwise they keep a small budget.
+    set(_build_command "${CMAKE_COMMAND}" --build "${build_dir}")
+    if(NOT DEFINED ENV{CMAKE_BUILD_PARALLEL_LEVEL})
+        list(APPEND _build_command --parallel 2)
+    endif()
     if(TEST_CONFIG)
         list(APPEND _build_command --config "${TEST_CONFIG}")
     endif()
