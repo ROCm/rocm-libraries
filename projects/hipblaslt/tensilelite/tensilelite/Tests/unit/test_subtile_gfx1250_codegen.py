@@ -99,6 +99,7 @@ def _create_gfx1250_kernel(mt_a, mt_b, mi_wave_group=None, depth_u=64):
         "MatrixInstK": 32,
         "MIWaveGroup": mi_wave_group,
         "WavefrontSize": WAVESIZE_32,
+        "NumLdsBlk": 2,
         "UseSubtileImpl": True,
         "ISA": GFX1250_ISA,
         "MIArchVgpr": True,

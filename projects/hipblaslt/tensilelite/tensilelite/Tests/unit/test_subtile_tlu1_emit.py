@@ -119,7 +119,7 @@ def _kernel(miWaveGroup=(1, 1)):
         "MacroTileA": 256, "MacroTileB": 256,
         "MacroTile0": 256, "MacroTile1": 256,
         "_DepthUA": 256, "_DepthUB": 256,
-        "MIWaveGroup": list(miWaveGroup), "WavefrontSize": 64,
+        "MIWaveGroup": list(miWaveGroup), "WavefrontSize": 64, "NumLdsBlk": 2,
         "ProblemType": {"IndexUnroll": 2},
         "NonTemporalA": 0, "NonTemporalB": 0,
         "BufferLoad": True, "DirectToLds": False,

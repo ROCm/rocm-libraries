@@ -480,7 +480,7 @@ def emitScaleGRLDSSwap(ti, writer, kernel):
   module = Module()
   tc = ti.tc
   module.addComment0("Emit code to swap %s GR m0 offsets"%tc)
-  module.add(advanceWriteBuffer(kernel, tc, f"Swap{tc}", writer.ldsTotalSize))
+  module.add(advanceWriteBuffer(kernel, tc, writer.ldsTotalSize))
   return module
 
 
@@ -944,7 +944,7 @@ def globalReadScaleSwizzledDTLInitCommonSgpr(writer, kernel):
   module.add(SAddU32(dst=sgpr("LocalWriteBaseAddrMXSB"), src0=sgpr("LocalWriteBaseAddrMXSB"), src1=hex(writer.ldsStartOffsetMXSB), comment=""))
 
   for tc in ("MXSA", "MXSB"):
-    initWriteBuffer(kernel, module, tc, "Swap%s" % tc, "LocalWriteBaseAddr%s" % tc, writer.ldsTotalSize)
+    initWriteBuffer(kernel, module, tc, "LocalWriteBaseAddr%s" % tc, writer.ldsTotalSize)
 
   writer.vgprPool.checkIn(vgprWaveId)
   if vgprWaveBaseB != vgprWaveId:

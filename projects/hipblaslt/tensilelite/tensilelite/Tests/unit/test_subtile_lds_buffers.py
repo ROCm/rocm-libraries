@@ -12,7 +12,7 @@ from rocisa.code import Module
 from tensilelite.Components.Subtile.SubtileLdsBuffers import (
     advanceReadBuffer, advanceReadOffset, lrSwapCount, advanceWriteBase, advanceWriteBuffer, initReadBuffer,
     initReadSwapMask, initWriteBuffer, initWriteSwapMask, rotatesLdsBuffers, rotationSgprNames,
-    writePhaseName,
+    swapMaskName, writePhaseName,
 )
 from rocisa.container import sgpr
 
@@ -22,6 +22,15 @@ _STRIDE = 4096
 def asm(item):
     """The instruction lines, with the spacing and the carry-out operand of an architecture-less rocisa dropped."""
     return [re.sub(" +", " ", line).replace("vcc_lo, ", "") for line in str(item).splitlines() if line]
+
+
+def test_the_swap_mask_is_named_after_the_operand():
+    assert [swapMaskName(tc) for tc in ("A", "MXSB")] == ["SwapA", "SwapMXSB"]
+
+
+def test_a_kernel_without_a_buffer_count_is_refused():
+    with pytest.raises(KeyError, match="NumLdsBlk"):
+        rotatesLdsBuffers({})
 
 
 def test_advancing_the_write_base_xors_it_with_the_swap_mask():
@@ -70,9 +79,9 @@ def test_three_buffers_cannot_be_toggled(emit):
 
 
 @pytest.mark.parametrize("emit", [
-    lambda kernel: advanceWriteBuffer(kernel, "A", "SwapA", _STRIDE),
+    lambda kernel: advanceWriteBuffer(kernel, "A", _STRIDE),
     lambda kernel: advanceReadBuffer(kernel, "A", [5], [6], _STRIDE),
-    lambda kernel: initWriteBuffer(kernel, Module(), "A", "SwapA", "LocalWriteBaseAddrA", _STRIDE),
+    lambda kernel: initWriteBuffer(kernel, Module(), "A", "LocalWriteBaseAddrA", _STRIDE),
     lambda kernel: initReadBuffer(kernel, Module(), "A", [5], [6], _STRIDE),
 ], ids=["advance-write", "advance-read", "init-write", "init-read"])
 def test_more_than_three_buffers_is_refused(emit):
@@ -81,7 +90,7 @@ def test_more_than_three_buffers_is_refused(emit):
 
 
 @pytest.mark.parametrize("emit,expected", [
-    (lambda kernel: advanceWriteBuffer(kernel, "A", "SwapA", _STRIDE),
+    (lambda kernel: advanceWriteBuffer(kernel, "A", _STRIDE),
      "s_xor_b32 s[sgprLocalWriteBaseAddrA], s[sgprLocalWriteBaseAddrA], s[sgprSwapA]"),
     (lambda kernel: advanceReadBuffer(kernel, "A", [5], [6], _STRIDE), "v_xor_b32 v5, v5, v6"),
 ], ids=["write", "read"])
@@ -91,9 +100,9 @@ def test_two_buffers_advance_by_the_toggle(emit, expected):
 
 def test_the_two_buffer_init_builds_the_swap_masks_and_the_three_buffer_init_clears_the_phases():
     toggled, rotated = Module(), Module()
-    initWriteBuffer({"NumLdsBlk": 2}, toggled, "A", "SwapA", "LocalWriteBaseAddrA", _STRIDE)
+    initWriteBuffer({"NumLdsBlk": 2}, toggled, "A", "LocalWriteBaseAddrA", _STRIDE)
     initReadBuffer({"NumLdsBlk": 2}, toggled, "A", [5], [6], sgpr(3))
-    initWriteBuffer({"NumLdsBlk": 3}, rotated, "A", "SwapA", "LocalWriteBaseAddrA", _STRIDE)
+    initWriteBuffer({"NumLdsBlk": 3}, rotated, "A", "LocalWriteBaseAddrA", _STRIDE)
     initReadBuffer({"NumLdsBlk": 3}, rotated, "A", [5], [6], sgpr(3))
     assert len(asm(toggled)) == 4 and "xor" in asm(toggled)[1]
     assert asm(rotated) == ["s_mov_b32 s[sgprLdsWritePhaseA], 0 // A: write buffer 0",
@@ -108,7 +117,7 @@ def test_a_read_init_can_seed_each_swap_register_with_the_buffer_stride():
 
 
 def test_the_write_base_rotates_by_leaving_its_buffer_and_entering_the_next():
-    assert asm(advanceWriteBuffer({"NumLdsBlk": 3}, "MXSA", "SwapMXSA", _STRIDE)) == [
+    assert asm(advanceWriteBuffer({"NumLdsBlk": 3}, "MXSA", _STRIDE)) == [
         "s_sub_u32 s[sgprLocalWriteBaseAddrMXSA], s[sgprLocalWriteBaseAddrMXSA], s[sgprLdsWritePhaseMXSA] // leave the current buffer",
         "s_add_u32 s[sgprLdsWritePhaseMXSA], s[sgprLdsWritePhaseMXSA], 4096 // next buffer offset",
         "s_cmp_eq_u32 s[sgprLdsWritePhaseMXSA], 12288 // past the last buffer?",
@@ -164,7 +173,7 @@ def test_the_write_base_visits_the_three_buffers_in_turn_and_comes_back():
     state = {"LocalWriteBaseAddrA": 640, "LdsWritePhaseA": 0}
     bases = []
     for _ in range(6):
-        _simulate(advanceWriteBuffer(kernel, "A", "SwapA", _STRIDE), state)
+        _simulate(advanceWriteBuffer(kernel, "A", _STRIDE), state)
         bases.append(state["LocalWriteBaseAddrA"])
     assert bases == [640 + _STRIDE, 640 + 2 * _STRIDE, 640, 640 + _STRIDE, 640 + 2 * _STRIDE, 640]
 

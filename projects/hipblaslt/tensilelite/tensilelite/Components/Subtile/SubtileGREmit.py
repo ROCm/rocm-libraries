@@ -393,7 +393,7 @@ def _emitGRLDSSwap_TLU0(tag, tile, ti, writer, kernel):
   module = Module()
   tc = ti.tc
   module.addComment0("Emit code to swap %s GR m0 offsets"%tc)
-  module.add(advanceWriteBuffer(kernel, tc, f"Swap{tc}", writer.ldsTotalSize))
+  module.add(advanceWriteBuffer(kernel, tc, writer.ldsTotalSize))
   return module
 
 
@@ -1908,7 +1908,7 @@ def _globalReadDTLInitCommonSgpr_legacy(writer, kernel):
                          ldsGroupStride(writer, tc), "%s LDS write base" % tc)
   module.add(SAddU32(dst=sgpr("LocalWriteBaseAddrB"), src0=sgpr("LocalWriteBaseAddrB"), src1=hex(writer.ldsStartOffsetB), comment=""))
   for tc in ("A", "B"):
-    initWriteBuffer(kernel, module, tc, "Swap%s" % tc, "LocalWriteBaseAddr%s" % tc, writer.ldsTotalSize)
+    initWriteBuffer(kernel, module, tc, "LocalWriteBaseAddr%s" % tc, writer.ldsTotalSize)
   writer.vgprPool.checkIn(vgprWaveId)
   writer.vgprPool.checkIn(tmpVgpr)
   return module
@@ -2013,7 +2013,7 @@ def _grDTLInitSwap(writer, module, tc, kernel):
   if tc == 'B' and writer.ldsStartOffsetB:
     module.add(SAddU32(dst=sgpr(base), src0=sgpr(base), src1=hex(writer.ldsStartOffsetB),
                comment="B: + ldsStartOffset"))
-  initWriteBuffer(kernel, module, tc, "Swap%s" % tc, base, writer.ldsTotalSize)
+  initWriteBuffer(kernel, module, tc, base, writer.ldsTotalSize)
 
 ##################################################
 # Subroutine to generate DTL M0 LDS buffer swap
