@@ -29,10 +29,14 @@ its offsets by the spec maxima); :func:`additive_bias_launch_values` packs it.
 One layout rule serves every caller: :func:`additive_bias_layout_strides` takes a
 bias's shape and strides and returns the strides to launch with. The dense
 runners reach it through :func:`additive_bias_strides`, the gfx1151 dispatch
-binding calls it directly, and the hipDNN packs state the same rule in C++
+binding and the unified tuning binding's ``_tuning_additive_bias`` call it
+directly, and the hipDNN packs state the same rule in C++
 (``SdpaAdditiveBias.hpp``). The tensor's element type is the caller's.
 ``src/tests/fixtures/additive_bias_layout_cases.json`` runs one case list
-against every copy.
+against every copy. The unified runner then applies its own, stricter checks
+(``_validate_additive_bias``: a query-row stride inside ``(0, max_seqlen_k)`` and
+a non-unit key stride are refused even for a single key), which the rule and
+the other callers do not make.
 """
 
 from __future__ import annotations
@@ -50,9 +54,11 @@ _STRIDES = ("batch", "head", "sq")
 # additive_bias_row / add_additive_bias_at / additive_bias_elem_ptr index the bias
 # in i32 (additive_bias_elem_ptr also zero-extends the index, so it relies on it
 # being non-negative too; the x4 loads then add only a host-constant offset); every
-# host validator of a bias launch bounds the largest element index by this
-# (through check_additive_bias_reach). The hipDNN packs state it once
-# (SdpaAdditiveBias.hpp), as the inclusive MAX_BIAS_INDEX = 2**31 - 1.
+# host validator of a bias launch bounds the largest element index by this (the
+# dense and unified paths through check_additive_bias_reach, the gfx1151 binding
+# through additive_bias_layout_strides with a smaller, byte-offset limit). The
+# hipDNN packs state it once (SdpaAdditiveBias.hpp), as the inclusive
+# MAX_BIAS_INDEX = 2**31 - 1.
 ADDITIVE_BIAS_INDEX_LIMIT = 2**31
 
 
@@ -235,7 +241,7 @@ def additive_bias_elem_ptr(
 
     ``row`` and ``col`` must address an element the launch reads (an in-range
     query row and key): only then does the host reach check
-    (:func:`check_additive_bias_reach`; the hipDNN packs state the same bound) bound
+    (:func:`check_additive_bias_reach`; the hipDNN packs state the same limit) keep
     ``row + col`` below 2**31. With every stride >= 0 (all hosts refuse a
     negative one), the i32 index is then never negative and its zero-extension
     is exact. A padded row or tail key, like the ragged body's masked ones,

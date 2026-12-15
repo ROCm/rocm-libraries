@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -132,6 +133,7 @@ inline AdditiveBiasLayout readAdditiveBiasLayout(const data_objects::TensorAttri
                                                  const AdditiveBiasExtents& extents,
                                                  int64_t maxIndex)
 {
+    maxIndex = std::min(maxIndex, MAX_BIAS_INDEX); // keeps the int32 narrowing below safe
     AdditiveBiasLayout layout;
     const auto refuse = [&layout](AdditiveBiasRefusal refusal, uint32_t axis = 0) {
         layout.refusal = refusal;

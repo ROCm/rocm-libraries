@@ -405,8 +405,8 @@ sdpa_graph::AdditiveBiasExtents biasExtents(const AttentionDenseProblem& problem
 /// problem (sdpa_graph::largestAdditiveBiasIndex), for a binding that did not come from the
 /// graph match. The kernel addresses the bias with 32-bit element offsets, so a launch needs
 /// this at most MAX_BIAS_INDEX.
-std::optional<int64_t> largestAdditiveBiasIndex(const AttentionDenseProblem& problem,
-                                                const std::array<int32_t, 3>& strides)
+std::optional<int64_t> boundBiasReach(const AttentionDenseProblem& problem,
+                                      const std::array<int32_t, 3>& strides)
 {
     return sdpa_graph::largestAdditiveBiasIndex(biasExtents(problem),
                                                 {strides[0], strides[1], strides[2]});
@@ -2024,8 +2024,7 @@ public:
                 // attentionDenseBinding() bounded each stride; the reach over this problem's
                 // extents is bounded here, since a binding that did not come from the graph
                 // match may pair any strides with any shape, and the kernel wraps its i32 index.
-                const auto largest
-                    = largestAdditiveBiasIndex(launch.problem, launch.binding.bias->strides);
+                const auto largest = boundBiasReach(launch.problem, launch.binding.bias->strides);
                 if(!largest.has_value() || *largest > MAX_BIAS_INDEX)
                 {
                     throw hipdnn_plugin_sdk::HipdnnPluginException(
@@ -2755,7 +2754,7 @@ AttentionDenseLaunchInputs readLaunchInputs(const SavedLaunchInputs& inputs,
         bias.strides = {readStride(BIAS_STRIDE_BATCH_VALUE),
                         readStride(BIAS_STRIDE_HEAD_VALUE),
                         readStride(BIAS_STRIDE_QUERY_VALUE)};
-        const auto largest = largestAdditiveBiasIndex(problem, bias.strides);
+        const auto largest = boundBiasReach(problem, bias.strides);
         if(!largest.has_value() || *largest > MAX_BIAS_INDEX)
         {
             serialization::refuseIngestorPlan(

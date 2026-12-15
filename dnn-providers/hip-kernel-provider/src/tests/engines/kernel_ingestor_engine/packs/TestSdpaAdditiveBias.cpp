@@ -3,10 +3,8 @@
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
-#include <algorithm>
 #include <array>
 #include <cstdint>
-#include <optional>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -14,8 +12,8 @@
 #include <flatbuffers/flatbuffers.h>
 #include <hipdnn_flatbuffers_sdk/data_objects/tensor_attributes_generated.h>
 
-#include "AdditiveBiasCases.hpp"
 #include "engines/kernel_ingestor_engine/packs/SdpaAdditiveBias.hpp"
+#include "tests/engines/kernel_ingestor_engine/packs/AdditiveBiasCases.hpp"
 
 namespace hip_kernel_provider::kernel_ingestor_engine::testing
 {
