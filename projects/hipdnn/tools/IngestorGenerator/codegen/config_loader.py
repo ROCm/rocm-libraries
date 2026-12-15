@@ -1545,10 +1545,12 @@ _COMMIT = re.compile(r"[0-9a-f]{12,40}")
 #: How a ``trained_codegen`` entry's ``sha256`` relates to its ``trained_at`` commit:
 #: the models were trained there and the value computed there (``retrained``); the
 #: kernels' code is unchanged since, so the value is the one computed there
-#: (``unchanged``); or the value moved since with the code objects unchanged, such as
+#: (``unchanged``); the value moved since with the code objects unchanged, such as
 #: an IR value rename or a new fingerprint formula, and was re-recorded without a
-#: retrain (``re-recorded``).
-TRAINED_CODEGEN_BASES = ("retrained", "unchanged", "re-recorded")
+#: retrain (``re-recorded``); or the code changed since and the models, not retrained,
+#: passed Stage V against the native scorer on the code ``sha256`` names
+#: (``revalidated``).
+TRAINED_CODEGEN_BASES = ("retrained", "unchanged", "re-recorded", "revalidated")
 _TRAINED_CODEGEN_KEYS = frozenset({"llvm_flavor", "sha256", "trained_at", "basis"})
 
 
@@ -1560,8 +1562,8 @@ def _load_trained_codegen(
     ``llvm_flavor``, of the code the catalog's kernels compile from (the packer's
     code-object identity of each launch); ``trained_at`` is a commit whose kernels compile
     from the code the ``<owner>.heuristics.sort_kernel_catalog`` models bound under that
-    arch were timed on; ``basis`` (one of `TRAINED_CODEGEN_BASES`) says why ``sha256``
-    describes that code. When set, its keys must be exactly the bound arch keys. Absent is
+    arch were timed on; ``basis`` (one of `TRAINED_CODEGEN_BASES`) says how ``sha256``
+    relates to that commit. When set, its keys must be exactly the bound arch keys. Absent is
     ``{}``, which gates nothing: the catalog fingerprint does not see a codegen change.
     @p owner names the owner in messages: ``engine`` or ``slots[<name>]``."""
     raw = _trained_mapping(raw_owner, "trained_codegen", heuristics, owner)

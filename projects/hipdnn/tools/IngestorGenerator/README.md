@@ -1023,9 +1023,9 @@ engine:
   trained_codegen:                # optional; per arch bound (all of them), the code the
     gfx942:                       # catalog's kernels compiled from when its models were
       llvm_flavor: llvm24         # trained, at that flavor (tools/codegen_fingerprint.py),
-      sha256: <64 hex>            # the commit that code is at and why the value describes
-      trained_at: <commit>        # it: retrained | unchanged | re-recorded. See "Trained
-      basis: retrained            # rankers and catalog changes".
+      sha256: <64 hex>            # the commit the models were trained at and how the value
+      trained_at: <commit>        # relates to it: retrained | unchanged | re-recorded |
+      basis: retrained            # revalidated. See "Trained rankers and catalog changes".
 
 kmd_fields:                       # the KMD's fields[] -- one per axis this engine's
   - name: block_size              # kernels vary along
@@ -1114,14 +1114,17 @@ Several KDPs (the packs of one catalog) give one fingerprint; `--per-kernel` pri
 launch's identity, to find which kernels moved.
 
 Each entry also states where the value comes from. `trained_at` is a commit (12 to 40 hex
-digits) whose kernels compile from the code the models were timed on, and `basis` is one of:
+digits) whose kernels compile from the code the models were timed on: the commit they were
+trained at, or one whose code objects are the same. `basis` is one of:
 
 - `retrained`: the models were trained at `trained_at`, and `sha256` was computed there;
 - `unchanged`: the kernels' code has not changed since `trained_at`, so `sha256` is the
   value computed there;
 - `re-recorded`: `sha256` moved since `trained_at` while the code objects did not, for example
   when the IR's local values were renamed or the fingerprint's formula changed, and was
-  re-recorded without a retrain.
+  re-recorded without a retrain;
+- `revalidated`: the kernels' code changed since `trained_at`, and the models, not retrained,
+  passed Stage V on the code `sha256` names.
 
 Re-record only when the code objects are unchanged, shown in the pull request one of two ways:
 
@@ -1130,8 +1133,16 @@ Re-record only when the code objects are unchanged, shown in the pull request on
 - show the kernels' LLVM IR at the two commits is equal once local value and label names are
   renumbered, with the same ISA and compile options (enough for a change that only renames).
 
-Name the method in the model's `TRAINING.md`. Any other move needs a retrain or the binding
-removed.
+Name the method in the model's `TRAINING.md`. A step that neither method covers may be split
+at an intermediate commit, each step shown by one of them.
+
+When the code changed, revalidate instead: run the `hipdnn-uhd` skill's Stage V for the role
+(`sort_kernel_catalog`: the shipped root against a copy whose UED drops that arch's binding,
+paired interleaved rounds) on a build whose code objects are those of the new commit, on graphs
+where the catalog offers the model more than one kernel (held out from its training data when
+that is kept), and record `sha256` at that commit only if the model passes. The model's `TRAINING.md` names what changed in the code, the commit and toolchain
+Stage V ran on, the sample and how it was drawn, and the per-metric results. A model that
+fails needs a retrain or the binding removed; so does any other move.
 
 The same test checks that the shipped UED binds exactly the configured ids and, with the
 heuristics pulled from DVC, that each is installed.

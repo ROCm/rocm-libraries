@@ -159,7 +159,9 @@ def test_trained_codegen_is_read_per_bound_arch(scale_add_raw, tmp_path):
     assert config.engine.trained_codegen == {"gfx950": _CODEGEN}
 
 
-@pytest.mark.parametrize("basis", ["retrained", "unchanged", "re-recorded"])
+@pytest.mark.parametrize(
+    "basis", ["retrained", "unchanged", "re-recorded", "revalidated"]
+)
 def test_every_basis_is_read(scale_add_raw, tmp_path, basis):
     raw = _with_rankers(scale_add_raw, {"gfx950": [_TFLOPS_ID]}, {"gfx950": _SHA})
     entry = {**_CODEGEN, "basis": basis, "trained_at": "ab" * 20}
