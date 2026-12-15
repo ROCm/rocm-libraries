@@ -364,6 +364,16 @@ class TestStoreCachelineAlignOnFp8:
             assert mxfp8Gfx950SubtileStore(k) is False
             assert storeCachelineAlignEnabled(k) is False
 
+    def test_grouped_gemm_is_held_off(self):
+        """The grouped-GEMM mxfp8 kernel ships (GridBased); no run here executed it."""
+        k = self._k()
+        k["ProblemType"]["GroupedGemm"] = True
+        assert mxfp8Gfx950SubtileStore(k) is False
+        assert storeCachelineAlignEnabled(k) is False
+        k["ISA"] = self.GFX950
+        k["PostLoopStoreInNll"] = False
+        assert plsinStoreScope(k) is False
+
     @pytest.mark.parametrize("isa", [GFX950, (12, 5, 0), None])
     def test_fp4_keeps_it_on_every_target_it_had_it(self, isa):
         """The predicate does not read the target for fp4; the emitters do."""

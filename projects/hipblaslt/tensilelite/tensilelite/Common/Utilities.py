@@ -123,7 +123,8 @@ def mxfp8Gfx950SubtileStore(kernel) -> bool:
     permlane16 plain store were built and verified on exactly these kernels. A kernel
     with one fp8 operand (fp4 x fp8), a bf16 or fp8 non-MX subtile kernel and every other
     target keep the code they had: several of those ship, with odd tile counts as well,
-    and none of them was measured or verified with these changes.
+    and none of them was measured or verified with these changes. The grouped-GEMM kernel
+    (GroupedGemm) is out for the same reason: no run here ever executed it.
 
     Tolerant of partial state, like its neighbours: an unknown ISA or type is out of scope.
     """
@@ -131,6 +132,7 @@ def mxfp8Gfx950SubtileStore(kernel) -> bool:
         pt = kernel["ProblemType"]
         return (tuple(kernel.get("ISA", ())[:2]) == (9, 5)
                 and bool(kernel.get("UseSubtileImpl"))
+                and not pt.get("GroupedGemm")
                 and bool(pt["DataTypeA"].isFloat8() and pt["DataTypeB"].isFloat8())
                 and bool(pt.get("MXBlockA")) and bool(pt.get("MXBlockB")))
     except (KeyError, TypeError, AttributeError):
