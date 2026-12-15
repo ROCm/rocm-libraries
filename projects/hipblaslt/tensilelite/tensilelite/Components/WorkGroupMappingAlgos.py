@@ -663,13 +663,13 @@ def ClusterAIDRemap(writer, kernel, sgprWGM, sgprInternalArgs1):
 
         def skipToBandIfWGM(label):
             # Branch to the band path only if H = |WGM| > 1; otherwise fall through to row-major.
-            # sQ carries H into wgmBandedOrder.
             module.add(SAbsI32(dst=sgpr(sQ), src=sgpr(sgprWGM), comment="H = |WGM|"))
             module.add(SCmpGtU32(src0=sgpr(sQ), src1=1, comment="WGM bands inside the half?"))
             module.add(SCBranchSCC1(labelName=label.getLabelName()))
 
         def wgmBandedOrder():
-            # in: sCx = F, sCy = S, sS = 0 (split N) / 1 (split M), sQ = H; out: sP = cx, sT = cy
+            # in: sCx = F, sCy = S, sS = 0 (split N) / 1 (split M); out: sP = cx, sT = cy
+            # H = |WGM| is recomputed at step 3 rather than held through steps 1 and 2.
             # Shared by split N and split M:
             #   1. find the rectangle of l: width W along the split dim, start line, and index j inside it
             #   2. pick the banded dim: sT = (WGM < 0) xor (split M)
@@ -715,6 +715,7 @@ def ClusterAIDRemap(writer, kernel, sgprWGM, sgprInternalArgs1):
             module.add(SCSelectB32(dst=sgpr(sL), src0=sgpr(sCx), src1=sgpr(sCy), comment="Lq"))
 
             # ---- step 3: band b of j and index r inside the band ----
+            module.add(SAbsI32(dst=sgpr(sQ), src=sgpr(sgprWGM), comment="H = |WGM|"))
             module.add(SMulI32(dst=sgpr(sR), src0=sgpr(sQ), src1=sgpr(sL), comment="H * Lq"))
             module.add(divide(sCx, sJ, sR, sCy))
             module.add(SMulI32(dst=sgpr(sCx), src0=sgpr(sCx), src1=sgpr(sQ), comment="b * H"))
