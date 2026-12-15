@@ -18,7 +18,11 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 // THE SOFTWARE.
 
-#include "../../../shared/hip_object_wrapper.h"
+#ifndef ROCFFT_OBJECT_WRAPPER_H
+#define ROCFFT_OBJECT_WRAPPER_H
+
+#include "hip_object_wrapper.h"
+#include "rocfft/rocfft.h"
 
 // RAII for rocFFT types
 
@@ -51,3 +55,5 @@ typedef hip_object_wrapper_t<rocfft_brick,
                              rocfft_brick_destroy,
                              rocfft_status_success>
     rocfft_brick_wrapper_t;
+
+#endif // ROCFFT_OBJECT_WRAPPER_H
