@@ -658,9 +658,7 @@ class TestI32IndexSpanGuard:
             )
             == 2 * 64 * 4 * 128
         )
-        assert (
-            check_i32_index_span(bh=8, tseq=64, head_k=128, head_v=128, chunk=32) > 0
-        )
+        assert check_i32_index_span(bh=8, tseq=64, head_k=128, head_v=128, chunk=32) > 0
         with pytest.raises(ValueError, match="no span"):
             check_i32_index_span(head_k=128, head_v=0, chunk=0)
         with pytest.raises(ValueError, match="no span"):
@@ -944,10 +942,12 @@ class TestI32IndexSpanGuard:
             ok, why = kda_cand.admits(kda(bad))
             assert not ok and "i32" in why, why
 
-        for cand in gdn_gfx950.candidates():
-            if cand.name != "gdn_prefill_gfx950_chunk_prep":
-                continue
-            assert cand.admits(gdn(511))[0]
-            for bad in (512, 1025):
-                ok, why = cand.admits(gdn(bad))
-                assert not ok and "i32" in why, why
+        (cand,) = [
+            c
+            for c in gdn_gfx950.candidates()
+            if c.name == "gdn_prefill_gfx950_chunk_prep"
+        ]
+        assert cand.admits(gdn(511))[0]
+        for bad in (512, 1025):
+            ok, why = cand.admits(gdn(bad))
+            assert not ok and "i32" in why, why
