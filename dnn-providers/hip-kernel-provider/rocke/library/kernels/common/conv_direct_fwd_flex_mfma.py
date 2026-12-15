@@ -276,11 +276,13 @@ def _dma_lds(b: IRBuilder, rsrc: Value, dst: Value, voff: Value, soff: Value) ->
     """16-byte ``buffer_load ... lds`` of every lane into LDS at ``dst``. As
     inline asm the waitcnt pass does not track it: the kernels' explicit
     waits are the only ones (the pass's own waits before fragment reads of
-    the other stage cost a DMA round trip per step)."""
+    the other stage cost a DMA round trip per step). Nor does the hazard
+    recognizer: on GFX9 an LDS DMA that reads M0 right after an SALU write of
+    M0 needs one wait state, so the ``s_nop 0`` is explicit."""
     b.inline_asm(
-        "s_mov_b32 m0, $3\n\tbuffer_load_dwordx4 $0, $1, $2 offen lds",
+        "s_mov_b32 m0, $3\n\ts_nop 0\n\tbuffer_load_dwordx4 $0, $1, $2 offen lds",
         "v,s,s,s,~{m0},~{memory}",
-        [voff, rsrc, soff, b.readfirstlane(b.trunc(dst, I32))],
+        [voff, rsrc, b.readfirstlane(soff), b.readfirstlane(b.trunc(dst, I32))],
     )
 
 
@@ -288,11 +290,13 @@ def _dma_lds_at(
     b: IRBuilder, rsrc: Value, base: Value, imm: int, voff: Value, soff: Value
 ) -> None:
     """:func:`_dma_lds` into LDS at the wave-uniform ``base`` (an SGPR) plus
-    the constant ``imm``: one SGPR per stage instead of one per instruction."""
+    the constant ``imm``: one SGPR per stage instead of one per instruction
+    (with the same explicit ``s_nop 0`` after the M0 write)."""
     b.inline_asm(
-        f"s_add_u32 m0, $3, {imm}\n\tbuffer_load_dwordx4 $0, $1, $2 offen lds",
+        f"s_add_u32 m0, $3, {imm}\n\ts_nop 0\n\t"
+        "buffer_load_dwordx4 $0, $1, $2 offen lds",
         "v,s,s,s,~{m0},~{scc},~{memory}",
-        [voff, rsrc, soff, base],
+        [voff, rsrc, b.readfirstlane(soff), base],
     )
 
 
@@ -307,6 +311,8 @@ class FwdFlexMfmaSpec:
     # walks a contiguous run of the tile order:
     # neighbouring X tiles (shared input rows) and the K tiles of one X tile
     # then share an L2.
+    # WIP: xcd 2 (sw): each XCD walks one contiguous run of the tiles (an even
+    # share of the last round); xcd 3 (sw, probe): xcd without the rotation
     xcd: bool = False
     # WIP: with xcd, the tile list is K-major (tile = tk * nxt + tx), so the
     # contiguous run one XCD walks covers a K-tile share and all X tiles:
@@ -350,6 +356,12 @@ class FwdFlexMfmaSpec:
     # epilogue also stores the zeros of the tapless phases' pixels next to
     # each stored one (one launch, no memset of dX)
     zf: bool = False
+    # WIP: zf with light zero items (0: off): the compute items store no
+    # zeros; the tapless phases' pixels are stored by a store-only loop after
+    # a block's items, ZL_PX phase pixels per unit, dealt by cost to the
+    # blocks with one item fewer (a compute item ~ zl units; the grid fills
+    # every CU when the items alone do not)
+    zl: int = 0
     # WIP: an output channel count that is not a multiple of 8 (e.g. 27, 36):
     # the epilogue stores 16-bit elements, each masked by K (the 16-byte
     # stores would be misaligned and cross into the next pixel); weight rows
@@ -405,9 +417,12 @@ class FwdFlexMfmaSpec:
             f"k{self.bk}",
             f"sc{self.split_c}",
             f"x{self.bx}" if self.bx != 256 else "",
+            f"zl{self.zl}" if self.zl else "",
             flags={
                 "bf16": p.dtype == "bf16",
                 "xcd": self.xcd,
+                "xc2": self.xcd == 2,
+                "xr0": self.xcd == 3,
                 "km": self.kmaj,
                 "ct": self.c_tail,
                 "cs4": self.cs == 4,
@@ -441,6 +456,11 @@ class FwdFlexMfmaSpec:
         return tiles * self.split_c
 
     def grid(self) -> Tuple[int, int, int]:
+        if self.zl:
+            p = self.problem
+            sh, sw = ds_strides(self)
+            nxp = p.N * ceil_div(p.H, sh) * ceil_div(p.W, sw)
+            return (min(self.items() + ceil_div(nxp, ZL_PX), PERSIST), 1, 1)
         return (min(self.items(), PERSIST), 1, 1)
 
     def launch_geometry(self):
@@ -501,6 +521,9 @@ def ds_zero_deltas(spec: FwdFlexMfmaSpec):
 # bits; bit ZF_BITS + d flags that tapless neighbour d lies inside dX
 ZF_BITS = 26
 
+# zl: phase pixels of a light zero unit (8 per wave)
+ZL_PX = 64
+
 
 def ds_strides(spec: FwdFlexMfmaSpec) -> Tuple[int, int]:
     """Row and column phases of a ``ds`` dgrad (h1: one row phase)."""
@@ -560,7 +583,12 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
     if spec.zf and not spec.ds:
         # (checked here: the ds branch below goes on with ds off and zf kept)
         return "zf: needs ds"
+    if spec.zl and not spec.zf:
+        # (zl, negative or not, adds light zero units only for a zf spec)
+        return "zl: needs zf"
     if spec.ds:
+        if spec.cs == 4:
+            return "ds: no cs 4 (its kernel has no dgrad phases)"
         if p.stride < 2 or p.is_dilated or p.groups != 1 or p.pad_w < -1:
             return "ds: a dense strided dgrad without dilation"
         if spec.h1 and (p.H != 1 or p.KH != 1 or p.PAD != 0):
@@ -570,6 +598,8 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
                 return "zf: split_c 1 and wt only, no h1"
             if len(ds_order(spec)) != 1 or len(ds_zero_deltas(spec)) + ZF_BITS > 31:
                 return "zf: one output phase with taps, the others none"
+            if spec.zl and (spec.zl < 0 or spec.cs != 1 or spec.xcd or spec.k_tail):
+                return "zl: zf with cs 1, no xcd / k_tail"
             if p.N * p.H * p.W >= 1 << ZF_BITS:
                 return f"zf: dX pixels exceed 2^{ZF_BITS}"
             if any(pa < -64 for ax in ds_phases(spec) for t, pa, _ in ax if t > 0):
@@ -652,6 +682,10 @@ def fwd_flex_mfma_reason(spec: FwdFlexMfmaSpec, arch: str = "gfx950") -> "str | 
     why = problem_dims_reason(p)
     if why is not None:
         return why
+    if spec.xcd not in (False, True, 2, 3):
+        return "xcd: off, on, 2 (contiguous XCD runs) or 3 (no rotation)"
+    if spec.xcd in (2, 3) and (not spec.sw or spec.ds or spec.zl or spec.cs != 1):
+        return "xcd 2 / 3: sw, cs 1, no ds / zl"
     if spec.kmaj and (not spec.xcd or spec.ds or spec.grp):
         return "kmaj: needs xcd, no ds, no grp"
     if spec.sw and (spec.cs != 1 or spec.ds or spec.flat or p.KH * p.KW < 3):
@@ -899,7 +933,25 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
     RSC = b.mul(ci(R * S), C)
     RSK = b.mul(ci(R * S), K)  # wt: a reduction row of the KRSC filter
     blk = b.block_id_x()
-    if spec.xcd:
+    XR = spec.xcd == 2
+    # xcd 3: the xcd walk without the per-round rotation
+    rot = 0 if spec.xcd == 3 else ROT
+    if XR:
+        # xcd 2: XCD x (block % 8) owns the contiguous run of tiles
+        # [x q + min(x, r), + q + (x < r)) of TI = 8 q + r and its block w
+        # (block / 8) takes run[w + i G / 8] in round i, so a round's tiles
+        # of one XCD neighbour its previous round's and every XCD gets the
+        # same share of the last round (G % 8 != 0: one round, dealt order)
+        is8 = b.cmp_eq(b.mod(G, ci(8)), c0)
+        x8 = b.select(is8, b.mod(blk, ci(8)), c0)
+        w8 = b.select(is8, b.div(blk, ci(8)), blk)
+        wpx = b.select(is8, b.div(G, ci(8)), G)
+        q8 = b.select(is8, b.div(TI, ci(8)), TI)
+        r8 = b.sub(TI, b.mul(q8, b.select(is8, ci(8), c1)))
+        run0 = b.add(b.add(b.mul(x8, q8), b.smin(x8, r8)), w8)
+        rlen = b.add(q8, b.select(b.cmp_lt(x8, r8), c1, c0))
+        rounds = b.div(b.add(b.sub(rlen, w8), b.sub(wpx, c1)), wpx)
+    elif spec.xcd:
         # 8 XCDs; only when G is a multiple of 8 (else keep the dealt order)
         g8 = b.div(G, ci(8))
         xr = b.add(b.mul(b.mod(blk, ci(8)), g8), b.div(blk, ci(8)))
@@ -924,27 +976,32 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
             return b.select(b.cmp_eq(b.mod(i, c2), c1), b.sub(b.sub(G, c1), blk), blk)
 
         last_ok = b.cmp_lt(slot(full), part)
+    elif XR:
+        pass
     elif P1_WALK & 1:
         # part = 0 when G < PERSIST: the mask is then moot
         last_ok = b.cmp_lt(
-            b.land(b.add(blk, b.mul(full, ci(ROT))), ci(PERSIST - 1)), part
+            b.land(b.add(blk, b.mul(full, ci(rot))), ci(PERSIST - 1)), part
         )
     elif P1_WALK & 4:
-        last_ok = b.cmp_lt(f_g.mod(b.add(blk, b.mul(full, ci(ROT)))), part)
+        last_ok = b.cmp_lt(f_g.mod(b.add(blk, b.mul(full, ci(rot)))), part)
     else:
-        last_ok = b.cmp_lt(b.mod(b.add(blk, b.mul(full, ci(ROT))), G), part)
-    rounds = b.add(full, b.select(last_ok, c1, c0))
+        last_ok = b.cmp_lt(b.mod(b.add(blk, b.mul(full, ci(rot))), G), part)
+    if not XR:
+        rounds = b.add(full, b.select(last_ok, c1, c0))
 
     def tile_of(i: Value) -> Value:
         if DS:
             return b.add(b.mul(i, G), slot(i))
+        if XR:
+            return b.add(run0, b.mul(i, wpx))
         if P1_WALK & 2:
             # G = PERSIST: (b + i ROT) % G; G < PERSIST: one round, so i = 0
             # gives b and i >= 1 an item past the last (any slot)
             return b.add(
-                b.mul(i, G), b.land(b.add(blk, b.mul(i, ci(ROT))), ci(PERSIST - 1))
+                b.mul(i, G), b.land(b.add(blk, b.mul(i, ci(rot))), ci(PERSIST - 1))
             )
-        return b.add(b.mul(i, G), f_g.mod(b.add(blk, b.mul(i, ci(ROT)))))
+        return b.add(b.mul(i, G), f_g.mod(b.add(blk, b.mul(i, ci(rot)))))
 
     # ---- item -> (tile, piece, valid tap ranges) -----------------------------
     def item_info(t: Value) -> Dict[str, Value]:
@@ -1676,7 +1733,7 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
                         po = b.add(po, gk)
                     b0 = b.select(xok, b.mul(b.add(po, b.add(kbase, kq)), c2), oob)
                 zb = []
-                if spec.zf:
+                if spec.zf and not spec.zl:
                     # the tapless neighbours' pixels: zeros
                     for d, (da, db) in enumerate(ds_zero_deltas(spec)):
                         zok = b.land(
@@ -2157,11 +2214,77 @@ def build_fwd_flex_mfma(spec: FwdFlexMfmaSpec, *, arch: str = "gfx950") -> Kerne
         if not g1 or EPI_CONC:
             b.s_barrier_bare()  # balance the barrier count
 
-    with b.scf_if_else(b.cmp_eq(g, c0)) as (then_ctx, else_ctx):
-        with then_ctx:
-            run(False)
-        with else_ctx:
-            run(True)
+    def groups():
+        with b.scf_if_else(b.cmp_eq(g, c0)) as (then_ctx, else_ctx):
+            with then_ctx:
+                run(False)
+            with else_ctx:
+                run(True)
+
+    if not spec.zl:
+        groups()
+        return b.kernel
+
+    # ---- zl: light zero units after the items ---------------------------------
+    # blocks past G (the items alone fill fewer CUs) run no item
+    with b.scf_if(b.cmp_lt(blk, G)):
+        groups()
+    ZU = b.div(b.add(NXP, ci(ZL_PX - 1)), ci(ZL_PX))
+    big = b.cmp_ge(TI, ci(PERSIST))
+    GL = b.smin(b.add(TI, ZU), ci(PERSIST))
+    xtra = b.sub(GL, G)  # 0 when big
+    # light blocks (one item fewer): ds deals slot G - 1 - b in odd rounds,
+    # so the heavy ones are b >= G - part (full odd) or b < part (even)
+    uneven = b.select(big, b.cmp_gt(part, c0), b.cmp_gt(xtra, c0))
+    L = b.select(big, b.select(uneven, b.sub(G, part), G), b.select(uneven, xtra, G))
+    odd = b.cmp_eq(b.mod(full, c2), c1)
+    o_big = b.select(odd, blk, b.mod(b.add(blk, L), G))
+    o_sm = b.select(b.cmp_ge(blk, G), b.sub(blk, G), b.add(blk, xtra))
+    o = b.select(big, o_big, o_sm)
+    NB = b.select(big, G, GL)
+    E = b.select(uneven, ci(spec.zl), c0)
+    few = b.cmp_le(ZU, b.mul(L, E))  # the light blocks' slack takes them all
+    RZ = b.sub(ZU, b.mul(L, E))
+
+    def first_unit(o_: Value) -> Value:
+        ol = b.smin(o_, L)
+        a = b.div(b.mul(ol, ZU), L)
+        bb = b.add(b.mul(ol, E), b.div(b.mul(o_, RZ), NB))
+        return b.select(few, a, bb)
+
+    u0, u1 = first_unit(o), first_unit(b.add(o, c1))
+    ((a0, b0),) = PORD
+    ZD = ds_zero_deltas(spec)
+    ln = opaque_lane()
+    pp, jg = dv(ln, 8), md(ln, 8)
+    nkc = b.div(b.add(K, ci(63)), ci(64))
+    zv = b.vec_bitcast(b.vec_pack([c0] * 4, I32), half8)
+    with b.scf_for(u0, u1, c1, iv_name="zu") as u:
+        xl = b.add(b.mul(u, ci(ZL_PX)), b.add(b.mul(wave, ci(8)), pp))
+        ok = b.cmp_lt(xl, NXP)
+        n = b.div(xl, hwq)
+        rem = b.sub(xl, b.mul(n, hwq))
+        qi = b.div(rem, Wq)
+        qj = b.sub(rem, b.mul(qi, Wq))
+        oh = b.add(b.mul(qi, ci(SDH)), ci(a0))
+        ow = b.add(b.mul(qj, ci(SDW)), ci(b0))
+        op = b.add(b.mul(b.add(b.mul(n, p_Ho), oh), p_Wo), ow)
+        zb = []
+        for da, db in ZD:
+            zok = b.land(
+                ok,
+                b.land(
+                    b.cmp_lt(b.add(oh, ci(da)), p_Ho), b.cmp_lt(b.add(ow, ci(db)), p_Wo)
+                ),
+            )
+            zp = b.add(op, b.add(b.mul(ci(da), p_Wo), ci(db)))
+            zb.append((zok, b.add(b.mul(b.mul(zp, K), c2), b.mul(jg, ci(16)))))
+        with b.scf_for(c0, nkc, c1, iv_name="zk") as kc:
+            kok = b.cmp_lt(b.add(b.mul(kc, ci(64)), b.mul(jg, ci(8))), K)
+            ko = b.mul(kc, ci(128))
+            for zok, zo in zb:
+                off = b.select(b.land(zok, kok), b.add(zo, ko), oob)
+                _buf_store_vN(b, dtype, d_rsrc, off, c0, zv, 4)
     return b.kernel
 
 

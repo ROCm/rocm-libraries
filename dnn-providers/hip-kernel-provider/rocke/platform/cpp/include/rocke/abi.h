@@ -212,9 +212,12 @@ extern "C" {
  *     rocke_dw_wgrad_mfma_spec_t gained adir, at their ends (after xcd_tiles
  *     and swz), which changes their size or fills their old tail padding; an
  *     old caller leaves the new fields unset.
- * 27: rocke_direct_wgrad_tiled_spec_t gained pp_sched at its end (after l64),
+ * 27: rocke_fwd_flex_mfma_spec_t holds xcd as an int (0 off, 1 on, 2 or 3; it
+ *     was a bool) and gained zl (int) after zf, which changes its size and the
+ *     offsets of every later field.
+ * 28: rocke_direct_wgrad_tiled_spec_t gained pp_sched at its end (after l64),
  *     which fills its old tail padding; an old caller leaves it unset. */
-#define ROCKE_ABI_VERSION 27
+#define ROCKE_ABI_VERSION 28
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.
