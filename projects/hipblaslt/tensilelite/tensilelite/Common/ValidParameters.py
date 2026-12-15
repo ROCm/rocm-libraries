@@ -264,8 +264,9 @@ def makeValidMatrixInstructions():
 
 validParameters = { # we need to make sure this matches develop
     "MxOpts": -1,
-    "MxDescriptorM": [4096, 8192, 5120],
-    "MxDescriptorN": [32, 128],
+    "MxDescriptorM": [4096, 8192, 5120, 25600],
+    "MxDescriptorN": [32, 128, 8192],
+    "MxDescriptorK": [0, 6144],
     # 0: Global read is along parallel direction in thread level,
     #     each load instruction stride whole threads.
     #                         ----> perp

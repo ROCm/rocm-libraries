@@ -801,3 +801,26 @@ def common_mt256_config(kernel):
             and kernel.get('PrefetchGlobalRead') == 2
             and kernel.get('PrefetchLocalRead') == 0
             and kernel.get('DirectToLdsA') and kernel.get('DirectToLdsB'))
+
+
+def common_n32_splitk_parts(kernel):
+    """Split count shared by N32 mapping, ring entry and peer reduction."""
+    return 5 if mxopt.variant(kernel,"five-way-split-k") == "n32" else 4
+
+
+def common_n32_splitk_grid(kernel):
+    """Pad the eight-XCD owner grid only when scoped partial stores request it."""
+    tiles = kernel["MxDescriptorM"]//32
+    if mxopt.variant(kernel,"partial-store-scope") == "n32":
+        tiles = (tiles+7)//8*8
+    return tiles*common_n32_splitk_parts(kernel)
+
+
+def common_splitk128_loaded_store_guards(writer, emit, fallback):
+    for name in ("AddressBias", "AddressScaleAlphaVec"):
+        emit(f"s_cmp_eq_u64 {sgpr(writer.sgprs[name],2)}, 0")
+        emit(f"s_cbranch_scc0 {fallback}")
+    for name in ("Beta", "ActivationType"):
+        emit(f"s_cmp_eq_u32 {sgpr(writer.sgprs[name])}, 0")
+        emit(f"s_cbranch_scc0 {fallback}")
+

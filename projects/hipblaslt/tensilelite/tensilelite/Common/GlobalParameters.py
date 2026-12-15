@@ -782,6 +782,7 @@ defaultBenchmarkCommonParameters = [
 defaultBenchmarkCommonParameters.append({"MxOpts": [[]]})
 defaultBenchmarkCommonParameters.append({"MxDescriptorM": [4096]})
 defaultBenchmarkCommonParameters.append({"MxDescriptorN": [32]})
+defaultBenchmarkCommonParameters.append({"MxDescriptorK": [0]})
 
 
 
