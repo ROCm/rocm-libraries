@@ -90,6 +90,7 @@
     X(SubGroup1, int)                             \
     X(WaveGroup0, int)                            \
     X(WaveGroup1, int)                            \
+    X(LocalSplitU, int)                           \
     X(VectorWidthA, int)                          \
     X(VectorWidthB, int)                          \
     X(GlobalReadVectorWidthA, int)                \
@@ -162,6 +163,7 @@
     X(PrefetchLeadMinStageWmmas, int, 64) /* shorter stages run with no lead */                    \
     X(DsSpread, bool, true)               /* even ds_load spread over the WMMAs */                 \
     X(DsBatchWmmas, int, 4)               /* WMMAs per ds_load pacing batch */                     \
+    X(DsCatchUpMode, int, 0)              /* 0 Manual, 1 Auto */                                   \
     X(DsCatchUpPace, int, 2)              /* extra ds_loads per batch when behind the even line */ \
     X(WmmaQueueCoverCycles, int, -1)      /* queued WMMA cover kept; < 0 = automatic, 0 = off */   \
     X(DsReadCyclesPerLoad, int, 6)        /* LDS return rate (cycles per ds_load); 0 = off */      \
@@ -169,9 +171,18 @@
     X(ReduceClusterBarrierPerLoop, int, -1)                                                        \
     X(TensorLoadWmmaSpace, int, -1) /* <0 unset; 0 = off; >0 = WMMA windows of exclusive space */  \
     X(TensorLoadDsLoadGapCycles, int, -1) /* <0 unset; 0 = off; >0 = extra gap cycles */           \
+    X(SwInstructionPrefetchEntryWindowBytes, int, 0)                                               \
     X(VgprMsbUnusedSlotsDontCare, bool, true)
 
 namespace stinkytofu {
+/// Module option `DsCatchUpMode`: 0 / Manual, 1 / Auto. A yaml string and `--ds-catch-up-mode`
+/// share this parser.
+inline std::optional<int> parseDsCatchUpModeToken(std::string_view token) {
+    if (token == "Manual" || token == "manual" || token == "0") return 0;
+    if (token == "Auto" || token == "auto" || token == "1") return 1;
+    return std::nullopt;
+}
+
 /**
  * @brief Assembly IR Module container
  *
@@ -219,6 +230,13 @@ class STINKYTOFU_EXPORT StinkyAsmModule {
         /// mode applies and the configuration allocates scalars. A pass after
         /// allocation that found SGPRs by the producer's numbering asks this.
         bool sgprsCompacted() const;
+
+        /// Waves in the workgroup, the value GemmTileConfig::NumWaves takes:
+        /// WaveGroup0 * WaveGroup1 * LocalSplitU. Each LocalSplitU slice is its
+        /// own set of MIWaveGroup waves, and they all share the LDS. A LocalSplitU
+        /// that is unset (0) counts as 1. The result is 0 when the wave group is
+        /// unset; it is passed through as 0, not defaulted to 1 (see Backend.cpp).
+        uint32_t numWaves() const;
     };
 
     /**

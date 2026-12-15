@@ -6,7 +6,9 @@
 #include <algorithm>
 #include <cmath>
 #include <optional>
+#include <set>
 #include <stdexcept>
+#include <tuple>
 #include <unordered_map>
 #include <vector>
 
@@ -59,9 +61,10 @@ flatbuffers::FlatBufferBuilder createTernaryGraph(DataType maskDataType = DataTy
     return createPointwiseGraph(spec);
 }
 
-// The graph spec uses one data type for the input and output, so CMP_GT with its boolean output
-// is built here.
-flatbuffers::FlatBufferBuilder createCmpGtGraph(DataType outputDataType = DataType::BOOLEAN)
+// The graph spec uses one data type for the input and output, so a comparison with its boolean
+// output is built here.
+flatbuffers::FlatBufferBuilder createCompareGraph(PointwiseMode mode = PointwiseMode::CMP_GT,
+                                                  DataType outputDataType = DataType::BOOLEAN)
 {
     const auto strides = generateStrides(DIMS);
 
@@ -84,7 +87,7 @@ flatbuffers::FlatBufferBuilder createCmpGtGraph(DataType outputDataType = DataTy
     }
 
     const auto pointwiseAttrs = CreatePointwiseAttributes(builder,
-                                                          PointwiseMode::CMP_GT,
+                                                          mode,
                                                           flatbuffers::nullopt,
                                                           flatbuffers::nullopt,
                                                           flatbuffers::nullopt,
@@ -104,91 +107,110 @@ flatbuffers::FlatBufferBuilder createCmpGtGraph(DataType outputDataType = DataTy
     return builder;
 }
 
+bool isApplicable(const GpuPointwisePlanBuilder& builder,
+                  const flatbuffers::FlatBufferBuilder& graphBuilder)
+{
+    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+        graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
+    return builder.isApplicable(graph.getNode(0), graph.getTensorMap());
+}
+
 } // namespace
 
 // =============================================================
-// Test GpuPointwiseUnaryPlan
+// Test GpuPointwisePlanBuilder
 // =============================================================
 
-TEST(TestGpuPointwiseUnaryPlanBuilder, PlanConstruction)
+TEST(TestGpuPointwisePlanBuilder, PlanConstruction)
 {
-    const auto builder = createUnaryGraph();
-    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
-        builder.GetBufferPointer(), builder.GetSize());
+    const GpuPointwisePlanBuilder patient;
 
-    const GpuPointwiseUnaryPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT> patient;
+    for(const auto& builder :
+        {createUnaryGraph(), createBinaryGraph(), createTernaryGraph(), createCompareGraph()})
+    {
+        const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            builder.GetBufferPointer(), builder.GetSize());
 
-    const auto builtPlan = patient.buildNodePlan(graph, graph.getNode(0));
+        const auto builtPlan = patient.buildNodePlan(graph, graph.getNode(0));
 
-    const bool result
-        = dynamic_cast<GpuPointwiseUnaryPlan<float, float, float>*>(builtPlan.get()) != nullptr;
-    EXPECT_TRUE(result);
+        EXPECT_NE(dynamic_cast<GpuPointwisePlan*>(builtPlan.get()), nullptr);
+    }
 }
 
-TEST(TestGpuPointwiseUnaryPlanBuilder, IsApplicable)
+TEST(TestGpuPointwisePlanBuilder, IsApplicable)
 {
-    const auto builder = createUnaryGraph();
-    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
-        builder.GetBufferPointer(), builder.GetSize());
+    const GpuPointwisePlanBuilder patient;
 
-    const GpuPointwiseUnaryPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT>
-        floatPlanBuilder;
-    EXPECT_TRUE(floatPlanBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
-
-    // Half builder must not be applicable to a float graph
-    const GpuPointwiseUnaryPlanBuilder<DataType::HALF, DataType::HALF, DataType::FLOAT>
-        halfPlanBuilder;
-    EXPECT_FALSE(halfPlanBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
-
-    // Missing input tensor must make the plan inapplicable
-    auto tensorMapCopy = graph.getTensorMap();
-    const auto* nodeAttributes = graph.getNode(0).attributes_as_PointwiseAttributes();
-    ASSERT_NE(nodeAttributes, nullptr);
-    tensorMapCopy.erase(nodeAttributes->in_0_tensor_uid());
-    EXPECT_FALSE(floatPlanBuilder.isApplicable(graph.getNode(0), tensorMapCopy));
+    EXPECT_TRUE(isApplicable(patient, createUnaryGraph()));
+    EXPECT_TRUE(isApplicable(patient, createBinaryGraph()));
+    EXPECT_TRUE(isApplicable(patient, createTernaryGraph()));
+    EXPECT_TRUE(isApplicable(patient, createCompareGraph()));
 }
 
-TEST(TestGpuPointwiseUnaryPlanBuilder, IsNotApplicableForBinaryMode)
+TEST(TestGpuPointwisePlanBuilder, IsNotApplicableWithAMissingTensor)
 {
-    const auto builder = createBinaryGraph(PointwiseMode::ADD);
-    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
-        builder.GetBufferPointer(), builder.GetSize());
+    const GpuPointwisePlanBuilder patient;
+    const auto unary = createUnaryGraph();
+    const auto binary = createBinaryGraph();
+    const auto ternary = createTernaryGraph();
 
-    const GpuPointwiseUnaryPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT> patient;
+    for(const auto* builder : {&unary, &binary, &ternary})
+    {
+        const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            builder->GetBufferPointer(), builder->GetSize());
+        const auto* nodeAttributes = graph.getNode(0).attributes_as_PointwiseAttributes();
+        ASSERT_NE(nodeAttributes, nullptr);
 
-    EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
+        std::vector<int64_t> uids
+            = {nodeAttributes->in_0_tensor_uid(), nodeAttributes->out_0_tensor_uid()};
+        if(nodeAttributes->in_1_tensor_uid().has_value())
+        {
+            uids.push_back(nodeAttributes->in_1_tensor_uid().value());
+        }
+        if(nodeAttributes->in_2_tensor_uid().has_value())
+        {
+            uids.push_back(nodeAttributes->in_2_tensor_uid().value());
+        }
+        for(const auto uid : uids)
+        {
+            auto tensorMapCopy = graph.getTensorMap();
+            tensorMapCopy.erase(uid);
+            EXPECT_FALSE(patient.isApplicable(graph.getNode(0), tensorMapCopy)) << "tensor " << uid;
+        }
+    }
 }
 
-TEST(TestGpuPointwiseUnaryPlanBuilder, IsNotApplicableForRaggedTensors)
+TEST(TestGpuPointwisePlanBuilder, IsNotApplicableForRaggedTensors)
 {
-    const auto builder = createUnaryGraph();
+    const GpuPointwisePlanBuilder patient;
 
-    const GpuPointwiseUnaryPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT> patient;
+    for(const auto& builder : {createUnaryGraph(), createBinaryGraph(), createTernaryGraph()})
+    {
+        const auto denseWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            builder.GetBufferPointer(), builder.GetSize());
+        ASSERT_TRUE(patient.isApplicable(denseWrap.getNode(0), denseWrap.getTensorMap()));
 
-    const auto denseWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
-        builder.GetBufferPointer(), builder.GetSize());
-    ASSERT_TRUE(patient.isApplicable(denseWrap.getNode(0), denseWrap.getTensorMap()));
-
-    auto ragged = markFirstTensorRagged(builder.GetBufferPointer());
-    const auto raggedWrap
-        = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(ragged.data(), ragged.size());
-    EXPECT_FALSE(patient.isApplicable(raggedWrap.getNode(0), raggedWrap.getTensorMap()));
+        auto ragged = markFirstTensorRagged(builder.GetBufferPointer());
+        const auto raggedWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            ragged.data(), ragged.size());
+        EXPECT_FALSE(patient.isApplicable(raggedWrap.getNode(0), raggedWrap.getTensorMap()));
+    }
 }
 
-TEST(TestGpuPointwiseUnaryPlanBuilder, BuildNodePlanThrowsForWrongAttributesType)
+TEST(TestGpuPointwisePlanBuilder, BuildNodePlanThrowsForWrongAttributesType)
 {
     const auto builder = createValidBatchnormInferenceGraph();
     const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuPointwiseUnaryPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT> patient;
+    const GpuPointwisePlanBuilder patient;
 
     EXPECT_THROW(patient.buildNodePlan(graph, graph.getNode(0)), std::runtime_error);
 }
 
-TEST(TestGpuPointwiseUnaryPlanBuilder, IsApplicableForSupportedModes)
+TEST(TestGpuPointwisePlanBuilder, IsApplicableForSupportedModes)
 {
-    const GpuPointwiseUnaryPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT> patient;
+    const GpuPointwisePlanBuilder patient;
 
     for(const auto mode : {PointwiseMode::IDENTITY,    PointwiseMode::ABS,
                            PointwiseMode::NEG,         PointwiseMode::RELU_FWD,
@@ -202,89 +224,8 @@ TEST(TestGpuPointwiseUnaryPlanBuilder, IsApplicableForSupportedModes)
                            PointwiseMode::FLOOR,       PointwiseMode::ELU_FWD,
                            PointwiseMode::SOFTPLUS_FWD})
     {
-        const auto builder = createUnaryGraph(mode);
-        const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
-            builder.GetBufferPointer(), builder.GetSize());
-        EXPECT_TRUE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()))
-            << EnumNamePointwiseMode(mode);
+        EXPECT_TRUE(isApplicable(patient, createUnaryGraph(mode))) << EnumNamePointwiseMode(mode);
     }
-}
-
-TEST(TestGpuPointwiseUnaryPlanBuilder, IsNotApplicableForUnsupportedMode)
-{
-    const GpuPointwiseUnaryPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT> patient;
-
-    // Registered on the CPU reference but not on the GPU one
-    for(const auto mode : {PointwiseMode::LOGICAL_NOT, PointwiseMode::GEN_INDEX})
-    {
-        const auto builder = createUnaryGraph(mode);
-        const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
-            builder.GetBufferPointer(), builder.GetSize());
-        EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()))
-            << EnumNamePointwiseMode(mode);
-    }
-}
-
-// =============================================================
-// Test GpuPointwiseBinaryPlan
-// =============================================================
-
-TEST(TestGpuPointwiseBinaryPlanBuilder, PlanConstruction)
-{
-    const auto builder = createBinaryGraph();
-    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
-        builder.GetBufferPointer(), builder.GetSize());
-
-    const GpuPointwiseBinaryPlanBuilder<DataType::FLOAT,
-                                        DataType::FLOAT,
-                                        DataType::FLOAT,
-                                        DataType::FLOAT>
-        patient;
-
-    const auto builtPlan = patient.buildNodePlan(graph, graph.getNode(0));
-
-    const bool result
-        = dynamic_cast<GpuPointwiseBinaryPlan<float, float, float, float>*>(builtPlan.get())
-          != nullptr;
-    EXPECT_TRUE(result);
-}
-
-TEST(TestGpuPointwiseBinaryPlanBuilder, IsApplicable)
-{
-    const auto builder = createBinaryGraph();
-    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
-        builder.GetBufferPointer(), builder.GetSize());
-
-    const GpuPointwiseBinaryPlanBuilder<DataType::FLOAT,
-                                        DataType::FLOAT,
-                                        DataType::FLOAT,
-                                        DataType::FLOAT>
-        floatPlanBuilder;
-    EXPECT_TRUE(floatPlanBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
-
-    // Half builder must not be applicable to a float graph
-    const GpuPointwiseBinaryPlanBuilder<DataType::HALF,
-                                        DataType::HALF,
-                                        DataType::HALF,
-                                        DataType::FLOAT>
-        halfPlanBuilder;
-    EXPECT_FALSE(halfPlanBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
-
-    // Missing second input tensor must make the plan inapplicable
-    auto tensorMapCopy = graph.getTensorMap();
-    const auto* nodeAttributes = graph.getNode(0).attributes_as_PointwiseAttributes();
-    ASSERT_NE(nodeAttributes, nullptr);
-    tensorMapCopy.erase(nodeAttributes->in_1_tensor_uid().value());
-    EXPECT_FALSE(floatPlanBuilder.isApplicable(graph.getNode(0), tensorMapCopy));
-}
-
-TEST(TestGpuPointwiseBinaryPlanBuilder, IsApplicableForSupportedModes)
-{
-    const GpuPointwiseBinaryPlanBuilder<DataType::FLOAT,
-                                        DataType::FLOAT,
-                                        DataType::FLOAT,
-                                        DataType::FLOAT>
-        patient;
 
     for(const auto mode : {PointwiseMode::ADD,
                            PointwiseMode::SUB,
@@ -295,266 +236,88 @@ TEST(TestGpuPointwiseBinaryPlanBuilder, IsApplicableForSupportedModes)
                            PointwiseMode::TANH_BWD,
                            PointwiseMode::RELU_BWD})
     {
-        const auto builder = createBinaryGraph(mode);
-        const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
-            builder.GetBufferPointer(), builder.GetSize());
-        EXPECT_TRUE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()))
+        EXPECT_TRUE(isApplicable(patient, createBinaryGraph(mode))) << EnumNamePointwiseMode(mode);
+    }
+}
+
+// The modes the GPU lacks are a capability limit of the executor (ALMIOPEN-3085): the shared rule
+// accepts every one of these graphs for the CPU reference, so only the builder declines them.
+TEST(TestGpuPointwisePlanBuilder, ModesWithoutAKernelAreDeclinedWhateverTheDataTypes)
+{
+    const GpuPointwisePlanBuilder patient;
+    const std::set<PointwiseMode> withoutKernel = {PointwiseMode::LOGICAL_NOT,
+                                                   PointwiseMode::LOGICAL_AND,
+                                                   PointwiseMode::LOGICAL_OR,
+                                                   PointwiseMode::GEN_INDEX,
+                                                   PointwiseMode::DIV,
+                                                   PointwiseMode::ADD_SQUARE,
+                                                   PointwiseMode::CMP_EQ,
+                                                   PointwiseMode::CMP_NEQ,
+                                                   PointwiseMode::CMP_GE,
+                                                   PointwiseMode::CMP_LT,
+                                                   PointwiseMode::CMP_LE,
+                                                   PointwiseMode::GELU_BWD,
+                                                   PointwiseMode::GELU_APPROX_TANH_BWD,
+                                                   PointwiseMode::SWISH_BWD,
+                                                   PointwiseMode::ELU_BWD,
+                                                   PointwiseMode::SOFTPLUS_BWD};
+    EXPECT_EQ(withoutKernel.size(), 16U);
+
+    for(const auto mode : EnumValuesPointwiseMode())
+    {
+        if(mode == PointwiseMode::UNSET)
+        {
+            continue;
+        }
+        EXPECT_EQ(isGpuPointwiseMode(mode), withoutKernel.count(mode) == 0)
+            << EnumNamePointwiseMode(mode);
+    }
+
+    // The same graphs a CPU-accepted tuple would give: only the mode decides.
+    EXPECT_FALSE(isApplicable(patient, createBinaryGraph(PointwiseMode::DIV)));
+    EXPECT_FALSE(isApplicable(patient, createBinaryGraph(PointwiseMode::ADD_SQUARE)));
+    EXPECT_FALSE(isApplicable(patient, createBinaryGraph(PointwiseMode::ELU_BWD)));
+    for(const auto mode : {PointwiseMode::CMP_EQ,
+                           PointwiseMode::CMP_NEQ,
+                           PointwiseMode::CMP_GE,
+                           PointwiseMode::CMP_LT,
+                           PointwiseMode::CMP_LE})
+    {
+        EXPECT_FALSE(isApplicable(patient, createCompareGraph(mode)))
             << EnumNamePointwiseMode(mode);
     }
 }
 
-TEST(TestGpuPointwiseBinaryPlanBuilder, IsNotApplicableForUnsupportedMode)
+TEST(TestGpuPointwisePlanBuilder, ComparisonRequiresBooleanOutput)
 {
-    // DIV is registered on the CPU reference but not on the GPU one
-    const auto builder = createBinaryGraph(PointwiseMode::DIV);
-    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
-        builder.GetBufferPointer(), builder.GetSize());
+    const GpuPointwisePlanBuilder patient;
 
-    const GpuPointwiseBinaryPlanBuilder<DataType::FLOAT,
-                                        DataType::FLOAT,
-                                        DataType::FLOAT,
-                                        DataType::FLOAT>
-        patient;
-
-    EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
-}
-
-TEST(TestGpuPointwiseBinaryPlanBuilder, IsNotApplicableForUnaryMode)
-{
-    const auto builder = createUnaryGraph();
-    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
-        builder.GetBufferPointer(), builder.GetSize());
-
-    const GpuPointwiseBinaryPlanBuilder<DataType::FLOAT,
-                                        DataType::FLOAT,
-                                        DataType::FLOAT,
-                                        DataType::FLOAT>
-        patient;
-
-    EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
-}
-
-TEST(TestGpuPointwiseBinaryPlanBuilder, CmpGtRequiresBooleanOutput)
-{
-    const auto booleanBuilder = createCmpGtGraph(DataType::BOOLEAN);
-    const auto booleanGraph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
-        booleanBuilder.GetBufferPointer(), booleanBuilder.GetSize());
-    const auto floatBuilder = createCmpGtGraph(DataType::FLOAT);
-    const auto floatGraph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
-        floatBuilder.GetBufferPointer(), floatBuilder.GetSize());
-
-    const GpuPointwiseBinaryPlanBuilder<DataType::FLOAT,
-                                        DataType::FLOAT,
-                                        DataType::BOOLEAN,
-                                        DataType::FLOAT>
-        booleanPlanBuilder;
     EXPECT_TRUE(
-        booleanPlanBuilder.isApplicable(booleanGraph.getNode(0), booleanGraph.getTensorMap()));
-
-    // A float output is not valid for CMP_GT, even with a float builder
-    const GpuPointwiseBinaryPlanBuilder<DataType::FLOAT,
-                                        DataType::FLOAT,
-                                        DataType::FLOAT,
-                                        DataType::FLOAT>
-        floatPlanBuilder;
-    EXPECT_FALSE(floatPlanBuilder.isApplicable(floatGraph.getNode(0), floatGraph.getTensorMap()));
+        isApplicable(patient, createCompareGraph(PointwiseMode::CMP_GT, DataType::BOOLEAN)));
+    // A float output is not valid for a comparison
+    EXPECT_FALSE(isApplicable(patient, createCompareGraph(PointwiseMode::CMP_GT, DataType::FLOAT)));
 }
 
-TEST(TestGpuPointwiseBinaryPlanBuilder, BooleanOutputIsOnlyApplicableToCmpGt)
+TEST(TestGpuPointwisePlanBuilder, BooleanOutputIsOnlyApplicableToComparisons)
 {
+    const GpuPointwisePlanBuilder patient;
+
     // MAX_OP graph with a boolean output tensor
     const auto strides = generateStrides(DIMS);
     auto spec = PointwiseGraphSpec::binary(
         PointwiseMode::MAX_OP, DIMS, strides, DIMS, strides, DIMS, strides);
     spec.ioDataType = DataType::BOOLEAN;
     spec.secondInputDataType = DataType::FLOAT;
-    const auto builder = createPointwiseGraph(spec);
-    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
-        builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuPointwiseBinaryPlanBuilder<DataType::BOOLEAN,
-                                        DataType::FLOAT,
-                                        DataType::BOOLEAN,
-                                        DataType::FLOAT>
-        patient;
-
-    EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    EXPECT_FALSE(isApplicable(patient, createPointwiseGraph(spec)));
 }
 
-TEST(TestGpuPointwiseBinaryPlanBuilder, IsNotApplicableForRaggedTensors)
+TEST(TestGpuPointwisePlanBuilder, BinarySelectRequiresABooleanMask)
 {
-    const auto builder = createBinaryGraph();
+    const GpuPointwisePlanBuilder patient;
 
-    const GpuPointwiseBinaryPlanBuilder<DataType::FLOAT,
-                                        DataType::FLOAT,
-                                        DataType::FLOAT,
-                                        DataType::FLOAT>
-        patient;
-
-    const auto denseWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
-        builder.GetBufferPointer(), builder.GetSize());
-    ASSERT_TRUE(patient.isApplicable(denseWrap.getNode(0), denseWrap.getTensorMap()));
-
-    auto ragged = markFirstTensorRagged(builder.GetBufferPointer());
-    const auto raggedWrap
-        = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(ragged.data(), ragged.size());
-    EXPECT_FALSE(patient.isApplicable(raggedWrap.getNode(0), raggedWrap.getTensorMap()));
-}
-
-TEST(TestGpuPointwiseBinaryPlanBuilder, BuildNodePlanThrowsForWrongAttributesType)
-{
-    const auto builder = createValidBatchnormInferenceGraph();
-    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
-        builder.GetBufferPointer(), builder.GetSize());
-
-    const GpuPointwiseBinaryPlanBuilder<DataType::FLOAT,
-                                        DataType::FLOAT,
-                                        DataType::FLOAT,
-                                        DataType::FLOAT>
-        patient;
-
-    EXPECT_THROW(patient.buildNodePlan(graph, graph.getNode(0)), std::runtime_error);
-}
-
-// =============================================================
-// Test GpuPointwiseTernaryPlan
-// =============================================================
-
-TEST(TestGpuPointwiseTernaryPlanBuilder, PlanConstruction)
-{
-    const auto builder = createTernaryGraph();
-    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
-        builder.GetBufferPointer(), builder.GetSize());
-
-    const GpuPointwiseTernaryPlanBuilder<DataType::FLOAT,
-                                         DataType::FLOAT,
-                                         DataType::BOOLEAN,
-                                         DataType::FLOAT,
-                                         DataType::FLOAT>
-        patient;
-
-    const auto builtPlan = patient.buildNodePlan(graph, graph.getNode(0));
-
-    const bool result
-        = dynamic_cast<GpuPointwiseTernaryPlan<float, float, bool, float>*>(builtPlan.get())
-          != nullptr;
-    EXPECT_TRUE(result);
-}
-
-TEST(TestGpuPointwiseTernaryPlanBuilder, IsApplicable)
-{
-    const auto builder = createTernaryGraph();
-    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
-        builder.GetBufferPointer(), builder.GetSize());
-
-    const GpuPointwiseTernaryPlanBuilder<DataType::FLOAT,
-                                         DataType::FLOAT,
-                                         DataType::BOOLEAN,
-                                         DataType::FLOAT,
-                                         DataType::FLOAT>
-        floatPlanBuilder;
-    EXPECT_TRUE(floatPlanBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
-
-    // Half builder must not be applicable to a float graph
-    const GpuPointwiseTernaryPlanBuilder<DataType::HALF,
-                                         DataType::HALF,
-                                         DataType::BOOLEAN,
-                                         DataType::HALF,
-                                         DataType::FLOAT>
-        halfPlanBuilder;
-    EXPECT_FALSE(halfPlanBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
-
-    // Missing mask tensor must make the plan inapplicable
-    auto tensorMapCopy = graph.getTensorMap();
-    const auto* nodeAttributes = graph.getNode(0).attributes_as_PointwiseAttributes();
-    ASSERT_NE(nodeAttributes, nullptr);
-    tensorMapCopy.erase(nodeAttributes->in_2_tensor_uid().value());
-    EXPECT_FALSE(floatPlanBuilder.isApplicable(graph.getNode(0), tensorMapCopy));
-}
-
-TEST(TestGpuPointwiseTernaryPlanBuilder, IsNotApplicableWhenMaskIsNotBoolean)
-{
-    const auto builder = createTernaryGraph(DataType::FLOAT);
-    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
-        builder.GetBufferPointer(), builder.GetSize());
-
-    const GpuPointwiseTernaryPlanBuilder<DataType::FLOAT,
-                                         DataType::FLOAT,
-                                         DataType::BOOLEAN,
-                                         DataType::FLOAT,
-                                         DataType::FLOAT>
-        patient;
-
-    EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
-}
-
-TEST(TestGpuPointwiseTernaryPlanBuilder, IsNotApplicableWhenModeIsNotBinarySelect)
-{
-    const auto builder = createTernaryGraph(DataType::BOOLEAN, PointwiseMode::ADD);
-    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
-        builder.GetBufferPointer(), builder.GetSize());
-
-    const GpuPointwiseTernaryPlanBuilder<DataType::FLOAT,
-                                         DataType::FLOAT,
-                                         DataType::BOOLEAN,
-                                         DataType::FLOAT,
-                                         DataType::FLOAT>
-        patient;
-
-    EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
-}
-
-TEST(TestGpuPointwiseTernaryPlanBuilder, IsNotApplicableForBinaryGraph)
-{
-    const auto builder = createBinaryGraph();
-    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
-        builder.GetBufferPointer(), builder.GetSize());
-
-    const GpuPointwiseTernaryPlanBuilder<DataType::FLOAT,
-                                         DataType::FLOAT,
-                                         DataType::BOOLEAN,
-                                         DataType::FLOAT,
-                                         DataType::FLOAT>
-        patient;
-
-    EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
-}
-
-TEST(TestGpuPointwiseTernaryPlanBuilder, IsNotApplicableForRaggedTensors)
-{
-    const auto builder = createTernaryGraph();
-
-    const GpuPointwiseTernaryPlanBuilder<DataType::FLOAT,
-                                         DataType::FLOAT,
-                                         DataType::BOOLEAN,
-                                         DataType::FLOAT,
-                                         DataType::FLOAT>
-        patient;
-
-    const auto denseWrap = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
-        builder.GetBufferPointer(), builder.GetSize());
-    ASSERT_TRUE(patient.isApplicable(denseWrap.getNode(0), denseWrap.getTensorMap()));
-
-    auto ragged = markFirstTensorRagged(builder.GetBufferPointer());
-    const auto raggedWrap
-        = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(ragged.data(), ragged.size());
-    EXPECT_FALSE(patient.isApplicable(raggedWrap.getNode(0), raggedWrap.getTensorMap()));
-}
-
-TEST(TestGpuPointwiseTernaryPlanBuilder, BuildNodePlanThrowsForWrongAttributesType)
-{
-    const auto builder = createValidBatchnormInferenceGraph();
-    const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
-        builder.GetBufferPointer(), builder.GetSize());
-
-    const GpuPointwiseTernaryPlanBuilder<DataType::FLOAT,
-                                         DataType::FLOAT,
-                                         DataType::BOOLEAN,
-                                         DataType::FLOAT,
-                                         DataType::FLOAT>
-        patient;
-
-    EXPECT_THROW(patient.buildNodePlan(graph, graph.getNode(0)), std::runtime_error);
+    EXPECT_TRUE(isApplicable(patient, createTernaryGraph(DataType::BOOLEAN)));
+    EXPECT_FALSE(isApplicable(patient, createTernaryGraph(DataType::FLOAT)));
 }
 
 // =============================================================
@@ -582,7 +345,7 @@ TEST(TestGpuPointwiseUnaryPlanDeviceFp32, ExecutePlanEluWithAlpha)
     const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuPointwiseUnaryPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT> patient;
+    const GpuPointwisePlanBuilder patient;
     const auto plan = patient.buildNodePlan(graph, graph.getNode(0));
 
     Tensor<float> inputTensor(DIMS);
@@ -631,7 +394,7 @@ TEST(TestGpuPointwiseUnaryPlanDeviceFp32, ExecutePlanSoftplusWithBeta)
     const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuPointwiseUnaryPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT> patient;
+    const GpuPointwisePlanBuilder patient;
     const auto plan = patient.buildNodePlan(graph, graph.getNode(0));
 
     Tensor<float> inputTensor(DIMS);
@@ -669,7 +432,7 @@ TEST(TestGpuPointwiseUnaryPlanDeviceFp32, ExecutePlanEluWithDefaultAlpha)
     const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuPointwiseUnaryPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT> patient;
+    const GpuPointwisePlanBuilder patient;
     const auto plan = patient.buildNodePlan(graph, graph.getNode(0));
 
     Tensor<float> inputTensor(DIMS);
@@ -706,7 +469,7 @@ TEST(TestGpuPointwiseUnaryPlanDeviceFp32, ExecutePlanSoftplusWithDefaultBeta)
     const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuPointwiseUnaryPlanBuilder<DataType::FLOAT, DataType::FLOAT, DataType::FLOAT> patient;
+    const GpuPointwisePlanBuilder patient;
     const auto plan = patient.buildNodePlan(graph, graph.getNode(0));
 
     Tensor<float> inputTensor(DIMS);
@@ -738,11 +501,7 @@ TEST(TestGpuPointwiseBinaryPlanDeviceFp32, ExecutePlanMaxMin)
 {
     SKIP_IF_NO_DEVICES();
 
-    const GpuPointwiseBinaryPlanBuilder<DataType::FLOAT,
-                                        DataType::FLOAT,
-                                        DataType::FLOAT,
-                                        DataType::FLOAT>
-        patient;
+    const GpuPointwisePlanBuilder patient;
 
     for(const auto mode : {PointwiseMode::MAX_OP, PointwiseMode::MIN_OP})
     {
@@ -786,15 +545,11 @@ TEST(TestGpuPointwiseBinaryPlanDeviceFp32, ExecutePlanCmpGt)
 {
     SKIP_IF_NO_DEVICES();
 
-    const auto builder = createCmpGtGraph();
+    const auto builder = createCompareGraph();
     const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuPointwiseBinaryPlanBuilder<DataType::FLOAT,
-                                        DataType::FLOAT,
-                                        DataType::BOOLEAN,
-                                        DataType::FLOAT>
-        patient;
+    const GpuPointwisePlanBuilder patient;
     const auto plan = patient.buildNodePlan(graph, graph.getNode(0));
 
     Tensor<float> input0Tensor(DIMS);
@@ -833,12 +588,7 @@ TEST(TestGpuPointwiseTernaryPlanDeviceFp32, ExecutePlanBinarySelect)
     const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
         builder.GetBufferPointer(), builder.GetSize());
 
-    const GpuPointwiseTernaryPlanBuilder<DataType::FLOAT,
-                                         DataType::FLOAT,
-                                         DataType::BOOLEAN,
-                                         DataType::FLOAT,
-                                         DataType::FLOAT>
-        patient;
+    const GpuPointwisePlanBuilder patient;
     const auto plan = patient.buildNodePlan(graph, graph.getNode(0));
 
     Tensor<float> input0Tensor(DIMS);

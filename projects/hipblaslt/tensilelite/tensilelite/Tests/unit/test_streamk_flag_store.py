@@ -173,10 +173,7 @@ def test_generated_flag_stores_select_one_wave_and_lane(
     path = tmp_path / "flags.yaml"
     path.write_text(yaml.safe_dump(config))
 
-    def serial_map(function, objects, *_args, **_kwargs):
-        return [function(*args) for args in objects]
-
-    monkeypatch.setattr(benchmark_problems, "ParallelMap2", serial_map)
+    monkeypatch.setattr(benchmark_problems, "_poolSize", lambda: 1)
     results = emit_kernels_from_config(
         path, limit=1, arch=arch, canonical=False, expected_fork_count=1
     )

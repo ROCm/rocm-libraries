@@ -1164,7 +1164,7 @@ def test_contiguous_a_scale_read_metadata_preserves_vgpr_interleave(derive, asse
     instruction = writer.tPA["MX"]["localReadInstruction"]
     assert instruction.getInst() is (DSLoadB32 if width == 1 else DSLoadB128)
     assert instruction.blockWidth == width
-    assert (writer.states.mxsInterleave is not None) == (width == 1)
+    assert writer.states.mxsInterleave is not None
     scale_loads = [line for line in source.splitlines()
                    if line.strip().startswith("ds_load_") and "v[vgprValuMXSA" in line]
     assert scale_loads

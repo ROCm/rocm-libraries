@@ -5,9 +5,12 @@
 
 from __future__ import annotations
 
+import typing
+
 import pytest
 from rocke.tests.comgr import compile_kernel_or_skip
 
+from kernels.gfx942 import kda_chunkwise
 from kernels.gfx942.kda_chunkwise import (
     LDS_LIMIT,
     KdaChunkFusedSpec,
@@ -127,6 +130,14 @@ class TestScanSpec:
         ok, why = is_valid_scan_spec(KdaChunkScanSpec(tile=_tile(**kwargs)), arch=ARCH)
         assert not ok
         assert "8" in why
+
+    @pytest.mark.parametrize("min_occupancy", [0, -1])
+    def test_non_positive_min_occupancy_rejected(self, min_occupancy):
+        ok, why = is_valid_scan_spec(
+            KdaChunkScanSpec(min_occupancy=min_occupancy), arch=ARCH
+        )
+        assert not ok
+        assert "must be positive" in why
 
 
 @pytest.mark.parametrize(
@@ -253,3 +264,19 @@ def test_grids_scale_with_batch_heads_and_chunks():
     assert kda_chunk_prep_grid(KdaChunkPrepSpec(), num_tiles) == (num_tiles, 1, 1)
     assert kda_chunk_scan_grid(KdaChunkScanSpec(), bh) == (bh, 1, 1)
     assert kda_chunk_fused_grid(KdaChunkFusedSpec(), bh) == (bh, 1, 1)
+
+
+@pytest.mark.parametrize(
+    "fn",
+    [
+        kda_chunkwise._lower_kda_chunk_variant,
+        kda_chunkwise.lower_kda_chunk_prep,
+        kda_chunkwise.lower_kda_chunk_fused,
+        kda_chunkwise.lower_kda_chunk_scan,
+    ],
+)
+def test_lowering_annotations_resolve(fn):
+    """``from __future__ import annotations`` defers names, so a missing import
+    (``Optional``) only shows when something resolves the hints."""
+    hints = typing.get_type_hints(fn)
+    assert hints["backend"] == typing.Optional[str]

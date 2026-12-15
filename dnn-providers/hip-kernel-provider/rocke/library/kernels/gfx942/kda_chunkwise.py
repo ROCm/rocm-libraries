@@ -81,11 +81,22 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 from dataclasses import dataclass
-from typing import Tuple
+from typing import Optional, Tuple
 
 from rocke.core.ir import BF16, F32, I8, I32, IRBuilder, KernelDef, PtrType
 from rocke.helpers.atoms import MfmaAtom
-from rocke.helpers.spec import SignatureBuilder, kernel_name_join
+from rocke.helpers.spec import (
+    SignatureBuilder,
+    kernel_name_join,
+    require_annotated_bool_fields,
+)
+
+
+def _require_int_fields(owner: object, *names: str) -> None:
+    for name in names:
+        if type(getattr(owner, name)) is not int:
+            raise TypeError(f"{name} must be an int")
+
 
 # Cumulative log decay is kept in the log2 domain so exp2 is a bare v_exp_f32.
 LOG2E = 1.4426950408889634
@@ -287,6 +298,20 @@ class KdaTileSpec:
     scan_atom_m: int = 16
     waves_per_eu: int = 0  # 0 = leave the occupancy hint off
 
+    def __post_init__(self) -> None:
+        _require_int_fields(
+            self,
+            "chunk",
+            "block_size",
+            "pad_dk",
+            "pad_c",
+            "pad_cb",
+            "tile_atom_m",
+            "solve_block",
+            "scan_atom_m",
+            "waves_per_eu",
+        )
+
     @property
     def wave_size(self) -> int:
         return 64
@@ -326,6 +351,9 @@ class KdaChunkPrepSpec:
     dtype: str = "bf16"
     tile: KdaTileSpec = KdaTileSpec()
     name: str = "rocke_kda_chunk_prep"
+
+    def __post_init__(self) -> None:
+        _require_int_fields(self, "head_k", "head_v")
 
     @property
     def atom(self) -> MfmaAtom:
@@ -386,6 +414,23 @@ def _scan_atom(tile: KdaTileSpec, default: MfmaAtom) -> MfmaAtom:
 
 def is_valid_spec(spec: KdaChunkPrepSpec, arch: str = "gfx942") -> Tuple[bool, str]:
     """Return ``(ok, reason)`` for a prep spec on ``arch``."""
+    ok, why = _check_prep_geometry(spec, arch)
+    if not ok:
+        return False, why
+    # The prep kernel always overlaps Kt with the wave-0 solve on the threads
+    # outside wave 0 (``BLOCK - 64`` workers); a single-wave block has none.
+    # The fused kernel only overlaps at block_size >= 512, so it validates the
+    # geometry alone (``_check_prep_geometry``).
+    if spec.tile.block_size <= 64:
+        return False, (
+            f"block_size ({spec.tile.block_size}) must exceed 64 so the prep "
+            "kernel has threads outside wave 0 to overlap Kt with the solve"
+        )
+    return True, "ok"
+
+
+def _check_prep_geometry(spec: KdaChunkPrepSpec, arch: str) -> Tuple[bool, str]:
+    """Tile/LDS geometry rules shared by the prep and fused validators."""
     if arch != "gfx942":
         return False, f"kda_chunk_prep is gfx942-only (got {arch})"
     if spec.dtype not in _DTYPE_IR:
@@ -424,7 +469,7 @@ def is_valid_spec(spec: KdaChunkPrepSpec, arch: str = "gfx942") -> Tuple[bool, s
     # The cumulative sum gives one thread a whole (row-group, channel) column,
     # so the block has to be a whole number of copies of the channel extent, and
     # the chunk has to split evenly into that many groups.
-    if t.block_size % spec.head_k or t.block_size < 2 * spec.head_k:
+    if spec.head_k <= 0 or t.block_size % spec.head_k or t.block_size < 2 * spec.head_k:
         return False, (
             f"block_size ({t.block_size}) must be a multiple of head_k "
             f"({spec.head_k}), at least 2x, for the grouped cumulative sum"
@@ -1522,6 +1567,10 @@ class KdaChunkFusedSpec:
     overlay_lds: bool = False
     name: str = "rocke_kda_chunk_fused"
 
+    def __post_init__(self) -> None:
+        _require_int_fields(self, "head_k", "head_v")
+        require_annotated_bool_fields(self)
+
     @property
     def prep(self) -> KdaChunkPrepSpec:
         """The per-chunk tile builder whose emission this kernel reuses."""
@@ -1587,7 +1636,7 @@ def is_valid_fused_spec(
     spec: KdaChunkFusedSpec, arch: str = "gfx942"
 ) -> Tuple[bool, str]:
     """Return ``(ok, reason)`` for a fused spec on ``arch``."""
-    ok, why = is_valid_spec(spec.prep, arch=arch)
+    ok, why = _check_prep_geometry(spec.prep, arch)
     if not ok:
         return False, why
 
@@ -2282,6 +2331,10 @@ class KdaChunkScanSpec:
     min_occupancy: int = 1
     name: str = "rocke_kda_chunk_scan"
 
+    def __post_init__(self) -> None:
+        _require_int_fields(self, "head_k", "head_v", "min_occupancy")
+        require_annotated_bool_fields(self)
+
     @property
     def atom(self) -> MfmaAtom:
         return KdaChunkPrepSpec(
@@ -2349,6 +2402,8 @@ def is_valid_scan_spec(
         return False, f"unsupported arch {arch}"
     if spec.dtype not in _DTYPE_IR:
         return False, f"unsupported dtype {spec.dtype}"
+    if spec.head_k <= 0:
+        return False, f"head_k ({spec.head_k}) must be positive"
 
     t = spec.tile
     ok, why = _check_scan_partition(spec.scan_atom, t, spec.head_k, spec.head_v)
@@ -2382,6 +2437,8 @@ def is_valid_scan_spec(
             f"dec tile ({spec.head_k}) must be a multiple of 4; it is staged as "
             "one fp32 4-vector per thread"
         )
+    if spec.min_occupancy <= 0:
+        return False, f"min_occupancy ({spec.min_occupancy}) must be positive"
 
     lds = spec.lds_bytes()
     budget = LDS_LIMIT // spec.min_occupancy
@@ -2581,6 +2638,161 @@ def kda_chunk_prep_signature(spec: KdaChunkPrepSpec):
     )
 
 
+def _kda_tile_spec_to_dict(tile: KdaTileSpec) -> dict:
+    return {
+        "chunk": tile.chunk,
+        "block_size": tile.block_size,
+        "pad_dk": tile.pad_dk,
+        "pad_c": tile.pad_c,
+        "pad_cb": tile.pad_cb,
+        "tile_atom_m": tile.tile_atom_m,
+        "solve_block": tile.solve_block,
+        "scan_atom_m": tile.scan_atom_m,
+        "waves_per_eu": tile.waves_per_eu,
+    }
+
+
+def kda_chunk_prep_spec_to_dict(spec: KdaChunkPrepSpec) -> dict:
+    return {
+        "head_k": spec.head_k,
+        "head_v": spec.head_v,
+        "dtype": spec.dtype,
+        "tile": _kda_tile_spec_to_dict(spec.tile),
+        "name": spec.name,
+    }
+
+
+def kda_chunk_fused_spec_to_dict(spec: KdaChunkFusedSpec) -> dict:
+    return {
+        "head_k": spec.head_k,
+        "head_v": spec.head_v,
+        "dtype": spec.dtype,
+        "tile": _kda_tile_spec_to_dict(spec.tile),
+        "has_initial_state": spec.has_initial_state,
+        "store_final_state": spec.store_final_state,
+        "prefetch_inputs": spec.prefetch_inputs,
+        "overlay_lds": spec.overlay_lds,
+        "name": spec.name,
+    }
+
+
+def kda_chunk_scan_spec_to_dict(spec: KdaChunkScanSpec) -> dict:
+    return {
+        "head_k": spec.head_k,
+        "head_v": spec.head_v,
+        "dtype": spec.dtype,
+        "tile": _kda_tile_spec_to_dict(spec.tile),
+        "has_initial_state": spec.has_initial_state,
+        "store_final_state": spec.store_final_state,
+        "min_occupancy": spec.min_occupancy,
+        "name": spec.name,
+    }
+
+
+def _lower_kernel_python(kernel: KernelDef, *, arch: str) -> str:
+    """Lower ``kernel`` via the native Python lowerer regardless of ``ROCKE_BACKEND``."""
+    from rocke.core.backend import BACKEND_PYTHON
+    from rocke.core.lower_llvm import lower_kernel_to_llvm
+
+    return lower_kernel_to_llvm(kernel, arch=arch, backend=BACKEND_PYTHON)
+
+
+def _lower_kda_chunk_variant(
+    spec,
+    *,
+    family: str,
+    builder,
+    spec_to_dict,
+    arch: str = "gfx942",
+    backend: Optional[str] = None,
+    want_ir: bool = False,
+):
+    """Lower a KDA chunkwise spec through ``ROCKE_BACKEND`` (python|cpp|both)."""
+    from rocke.core.backend import import_engine, lower_family, name_of
+
+    def py_fn(wi: bool) -> Tuple[str, str]:
+        k = builder(spec, arch=arch)
+        ll = _lower_kernel_python(k, arch=arch)
+        ir = ""
+        if wi:
+            from rocke.core.ir_serialize import serialize
+
+            ir = serialize(k)
+        return ll, ir
+
+    def eng():
+        return import_engine("rocke_library_engine")
+
+    sd = spec_to_dict(spec)
+    return lower_family(
+        family=family,
+        arch=arch,
+        backend=backend,
+        want_ir=want_ir,
+        py_fn=py_fn,
+        cpp_ll_fn=lambda: getattr(eng(), f"{family}_lower_llvm")(sd, arch=arch),
+        cpp_ir_fn=lambda: getattr(eng(), f"{family}_serialize_ir")(sd, arch=arch),
+        spec_name=name_of(spec),
+    )
+
+
+def lower_kda_chunk_prep(
+    spec: KdaChunkPrepSpec,
+    *,
+    arch: str = "gfx942",
+    backend: Optional[str] = None,
+    want_ir: bool = False,
+):
+    """Lower a :class:`KdaChunkPrepSpec` through ``ROCKE_BACKEND`` (python|cpp|both)."""
+    return _lower_kda_chunk_variant(
+        spec,
+        family="gfx942_kda_chunk_prep",
+        builder=build_kda_chunk_prep,
+        spec_to_dict=kda_chunk_prep_spec_to_dict,
+        arch=arch,
+        backend=backend,
+        want_ir=want_ir,
+    )
+
+
+def lower_kda_chunk_fused(
+    spec: KdaChunkFusedSpec,
+    *,
+    arch: str = "gfx942",
+    backend: Optional[str] = None,
+    want_ir: bool = False,
+):
+    """Lower a :class:`KdaChunkFusedSpec` through ``ROCKE_BACKEND`` (python|cpp|both)."""
+    return _lower_kda_chunk_variant(
+        spec,
+        family="gfx942_kda_chunk_fused",
+        builder=build_kda_chunk_fused,
+        spec_to_dict=kda_chunk_fused_spec_to_dict,
+        arch=arch,
+        backend=backend,
+        want_ir=want_ir,
+    )
+
+
+def lower_kda_chunk_scan(
+    spec: KdaChunkScanSpec,
+    *,
+    arch: str = "gfx942",
+    backend: Optional[str] = None,
+    want_ir: bool = False,
+):
+    """Lower a :class:`KdaChunkScanSpec` through ``ROCKE_BACKEND`` (python|cpp|both)."""
+    return _lower_kda_chunk_variant(
+        spec,
+        family="gfx942_kda_chunk_scan",
+        builder=build_kda_chunk_scan,
+        spec_to_dict=kda_chunk_scan_spec_to_dict,
+        arch=arch,
+        backend=backend,
+        want_ir=want_ir,
+    )
+
+
 __all__ = [
     "EXP2_CLAMP",
     "KDA_CHUNK_SIZES",
@@ -2604,4 +2816,10 @@ __all__ = [
     "kda_chunk_prep_signature",
     "kda_chunk_scan_grid",
     "kda_chunk_scan_signature",
+    "kda_chunk_fused_spec_to_dict",
+    "kda_chunk_prep_spec_to_dict",
+    "kda_chunk_scan_spec_to_dict",
+    "lower_kda_chunk_fused",
+    "lower_kda_chunk_prep",
+    "lower_kda_chunk_scan",
 ]

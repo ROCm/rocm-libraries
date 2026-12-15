@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <type_traits>
 #include <vector>
@@ -110,6 +111,8 @@ namespace
     static_assert(sizeof(GroupedRecordMX) == 228, "grouped MX record layout changed");
 
     constexpr size_t kRecordAlignment = 256;
+    // The records hold each group's sizes and leading dimensions as 32-bit unsigned values.
+    constexpr int64_t kMaxRecordDim = std::numeric_limits<uint32_t>::max();
     // Used for the reduction dimension when neither a scalar K nor an average hint is set.
     // It only steers selection and split-K; any value gives correct results.
     constexpr int64_t kDefaultK = 512;
@@ -224,11 +227,21 @@ namespace
                 log_error(__func__, "grouped layouts must be column major");
                 return rocblaslt_status_invalid_value;
             }
-            // A per-group ld array is in device memory, so only the uniform ld is checked.
-            if(!l->ld_array && l->ld < 0)
+            // Per-group arrays are in device memory, so only the uniform values are checked
+            // here; packGroupedRecords skips a group whose per-group values do not fit.
+            constexpr uint64_t maxDim = kMaxRecordDim;
+            if((!l->rows_array && l->m > maxDim) || (!l->cols_array && l->n > maxDim)
+               || (!l->ld_array && (l->ld < 0 || l->ld > kMaxRecordDim)))
             {
-                log_error(
-                    __func__, "a grouped leading dimension must be zero or positive", "ld", l->ld);
+                log_error(__func__,
+                          "grouped rows, cols and leading dimensions must be at least 0 and less "
+                          "than 2^32",
+                          "rows",
+                          l->m,
+                          "cols",
+                          l->n,
+                          "ld",
+                          l->ld);
                 return rocblaslt_status_invalid_size;
             }
         }
@@ -605,6 +618,18 @@ namespace
         return (v + multiple - 1) / multiple * multiple;
     }
 
+    __device__ bool fitsRecord(int64_t v)
+    {
+        return v >= 0 && v <= kMaxRecordDim;
+    }
+
+    // Unsigned, because two values below 2^32 can multiply past INT64_MAX and the columns of
+    // A, B and C are not checked. The record keeps the low 32 bits.
+    __device__ uint32_t batchStride(int64_t ld, int64_t cols)
+    {
+        return static_cast<uint32_t>(static_cast<uint64_t>(ld) * static_cast<uint64_t>(cols));
+    }
+
     // Packed strides of an MX scale tensor, which has the sizes of its data tensor with K
     // replaced by padded K blocks and the free dimension padded.
     __device__ void mxScaleStrides(
@@ -629,6 +654,15 @@ namespace
         groupShape(args.c, g, cRows, cCols, ldC);
         groupShape(args.d, g, m, n, ldD);
         int64_t k = args.transA ? aRows : aCols;
+        // The host cannot check per-group values. A group with a size or leading dimension
+        // that the record cannot hold gets the record of a 0 x 0 group with K = 0, so it has
+        // no tiles and its D is not written. None of its values reach the strides below.
+        if(!fitsRecord(m) || !fitsRecord(n) || !fitsRecord(k) || !fitsRecord(ldA)
+           || !fitsRecord(ldB) || !fitsRecord(ldC) || !fitsRecord(ldD))
+        {
+            m = n = k = aCols = bCols = cCols = 0;
+            ldA = ldB = ldC = ldD = 1;
+        }
 
         float alpha = loadScalar(args.alphaMode, args.alphaValue, args.alphaPtr, g);
         float beta  = loadScalar(args.betaMode, args.betaValue, args.betaPtr, g);
@@ -646,13 +680,13 @@ namespace
         r.c             = const_cast<void*>(args.cPtrs[g]);
         r.d             = args.dPtrs[g];
         r.strideD1      = static_cast<uint32_t>(ldD);
-        r.strideD2      = static_cast<uint32_t>(ldD * n);
+        r.strideD2      = batchStride(ldD, n);
         r.strideC1      = static_cast<uint32_t>(ldC);
-        r.strideC2      = static_cast<uint32_t>(ldC * cCols);
+        r.strideC2      = batchStride(ldC, cCols);
         r.strideA1      = static_cast<uint32_t>(ldA);
-        r.strideA2      = static_cast<uint32_t>(ldA * aCols);
+        r.strideA2      = batchStride(ldA, aCols);
         r.strideB1      = static_cast<uint32_t>(ldB);
-        r.strideB2      = static_cast<uint32_t>(ldB * bCols);
+        r.strideB2      = batchStride(ldB, bCols);
         memset(r.alpha, 0, sizeof(r.alpha));
         memset(r.beta, 0, sizeof(r.beta));
         memcpy(r.alpha, &alpha, sizeof(alpha));

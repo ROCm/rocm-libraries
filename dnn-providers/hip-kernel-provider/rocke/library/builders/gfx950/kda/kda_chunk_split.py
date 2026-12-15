@@ -48,7 +48,12 @@ from rocke.numeric.gated_delta import (  # noqa: E402
 from rocke.runtime import KernelLauncher, LaunchConfig, time_launches  # noqa: E402
 from rocke.runtime.device_array import DeviceArray  # noqa: E402
 
-from builders.common.kda_host import dense_inputs, initial_state, score  # noqa: E402
+from builders.common.kda_host import (  # noqa: E402
+    check_i32_index_span,
+    dense_inputs,
+    initial_state,
+    score,
+)
 from kernels.gfx950.kda_chunkwise import (  # noqa: E402
     KdaChunkPrepSpec,
     KdaChunkScanSpec,
@@ -170,6 +175,16 @@ def run_scan(
     ``stream`` (0: the default stream)."""
     if h0 is None:
         assert not spec.has_initial_state, "h0=None but the kernel reads h0_ptr"
+    check_i32_index_span(
+        batch=batch if spec.token_major_io else None,
+        heads=heads if spec.token_major_io else None,
+        tseq=tseq if spec.token_major_io else None,
+        bh=bh,
+        nc=nc,
+        chunk=spec.tile.chunk,
+        head_k=spec.head_k,
+        head_v=spec.head_v,
+    )
     launcher = make_launcher(spec)
     cfg = LaunchConfig(
         grid=kda_chunk_scan_grid(spec, bh),
@@ -222,6 +237,16 @@ def run_split(
     No fence between them: they run in FIFO order on the same stream, so the
     scan already sees the tiles the prep kernel wrote.
     """
+    check_i32_index_span(
+        batch=batch if raw or spec.token_major_io else None,
+        heads=heads if raw or spec.token_major_io else None,
+        tseq=tseq if raw or spec.token_major_io else None,
+        bh=bh,
+        nc=nc,
+        chunk=spec.tile.chunk,
+        head_k=spec.head_k,
+        head_v=spec.head_v,
+    )
     pspec = prep_spec_of(spec, raw=raw)
     prep_mod.run_prep(
         pspec,
@@ -274,6 +299,16 @@ def run_raw_split(
     C = spec.tile.chunk
     BH, NC = batch * heads, tseq // C
     nt = BH * NC
+    check_i32_index_span(
+        batch=batch,
+        heads=heads,
+        tseq=tseq,
+        bh=BH,
+        nc=NC,
+        chunk=C,
+        head_k=spec.head_k,
+        head_v=spec.head_v,
+    )
     ws = prep_mod.alloc_tiles(nt, prep_spec_of(spec, raw=True))
     run_split(
         spec,
@@ -329,6 +364,14 @@ def launch_raw(
     """Host token-major ``[B,T,H,D]`` raw inputs in, host ``(o [B,T,H,DV]``
     bf16 bits, V-first final state ``[B,H,DK,DV]`` fp32) out."""
     B, T, H, DK = q.shape
+    check_i32_index_span(
+        batch=B,
+        heads=H,
+        tseq=T,
+        chunk=spec.tile.chunk,
+        head_k=DK,
+        head_v=spec.head_v,
+    )
     q_d, k_d, v_d, g_d, beta_d, a_log_d, dt_bias_d = upload_raw(
         spec, q, k, v, g, beta, a_log, dt_bias
     )
@@ -416,6 +459,13 @@ def launch_packed(spec, q, k, v, g, beta, h0=None):
     C = spec.tile.chunk
     BH, NC = B * H, T // C
     nt = BH * NC
+    check_i32_index_span(
+        bh=BH,
+        nc=NC,
+        chunk=C,
+        head_k=DK,
+        head_v=DV,
+    )
     ws = prep_mod.alloc_tiles(nt, prep_spec_of(spec))
     q_d, k_d, g_d, beta_d, v_d = upload_chunked(spec, q, k, v, g, beta)
     o = DeviceArray.zeros((nt, C * DV), "bf16")
