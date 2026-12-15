@@ -478,6 +478,7 @@ class ShaderModel : public UnifiedDescriptionConv2d
     bool single_mode;
 
     bool is_fp16;
+    bool has_dot2;
     bool is_2x3;
 
     bool out_of_model_scope; // Shader model produces unreliable results.
@@ -494,6 +495,9 @@ public:
                                   static_cast<double>(Ceil(S * out_w, input_stride_w) *
                                                       Ceil(R * out_h, input_stride_h))},
           is_fp16{problem.IsFp16()},
+          // gfx1010 and gfx1013 run each dot2 of the fp16 kernels as two v_fma_mix_f32
+          has_dot2{ctx.GetStream().GetDeviceName() != "gfx1010" &&
+                   ctx.GetStream().GetDeviceName() != "gfx1013"},
           is_2x3{IS2X3},
           out_of_model_scope{!(problem.GetGroupCount() == 1) //
                              || !(U == 1)                    //
@@ -632,8 +636,9 @@ public:
 
         const auto const_cost = (is_2x3 ? const_2_3 : const_3_2)[fp_idx][stride_idx];
         const auto fe_cost    = (is_2x3 ? fe_2_3 : fe_3_2)[fp_idx][stride_idx];
-        const auto ph_cost    = (is_2x3 ? ph_2_3 : ph_3_2)[fp_idx][stride_idx];
-        const auto be_cost    = (is_2x3 ? be_2_3 : be_3_2)[fp_idx][stride_idx];
+        const auto ph_cost =
+            (is_2x3 ? ph_2_3 : ph_3_2)[fp_idx][stride_idx] * (is_fp16 && !has_dot2 ? 2 : 1);
+        const auto be_cost = (is_2x3 ? be_2_3 : be_3_2)[fp_idx][stride_idx];
 
         const auto fe_calls = n_works_per_CU * S_loops * R_loops;
         const auto be_calls = n_works_per_CU * (dstride2 ? 2 : 1);
@@ -648,7 +653,8 @@ public:
 
         /// \todo Adjust for different architectures, probably it should be an external source for
         /// this metric
-        const size_t macs_per_cu_per_clock = static_cast<size_t>(64) * (is_fp16 ? 2 : 1);
+        const size_t macs_per_cu_per_clock =
+            static_cast<size_t>(64) * (is_fp16 && has_dot2 ? 2 : 1);
 
         const auto ideal_direct_cycles =
             direct_convolution_macs / static_cast<double>(n_CU * macs_per_cu_per_clock);
@@ -700,8 +706,8 @@ static bool IsApplicableBase(const ExecutionContext& ctx, const ProblemDescripti
         return false;
     if(problem.IsFp16() &&
        !(name == "gfx906" || name == "gfx908" || name == "gfx90a" || name == "gfx942" ||
-         StartsWith(name, "gfx95") || name == "gfx1011" || name == "gfx1012" ||
-         StartsWith(name, "gfx103") || StartsWith(name, "gfx11") || StartsWith(name, "gfx120")))
+         StartsWith(name, "gfx95") || StartsWith(name, "gfx10") || StartsWith(name, "gfx11") ||
+         StartsWith(name, "gfx120")))
         return false;
 
     if(name == "gfx90a" && problem.IsGfx90aFp16altRequired())
