@@ -64,6 +64,10 @@ def test_bwd_grid_limits(sdpa_device, batch, heads):
         record_fwd_ref(exc.reason)
     if fwd_ran:
         try:
+            assert torch.isfinite(o).all(), "grid-limit forward output contains NaN/inf"
+            assert torch.isfinite(
+                stats
+            ).all(), "grid-limit forward stats contains NaN/inf"
             for sl in ((slice(0, 1), slice(0, 1)), (slice(-1, None), slice(-1, None))):
                 assert_fwd_matches_ref(
                     q[sl], k[sl], v[sl], o=o[sl], stats=stats[sl], scale=scale

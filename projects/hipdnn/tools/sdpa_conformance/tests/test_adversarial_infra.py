@@ -698,3 +698,9 @@ def test_assert_fwd_matches_ref_dead_rows_validation():
             mask=mask,
             allow_dead_rows=True,
         )
+
+
+def test_check_hip_oom_matches_subprocess_marker():
+    with pytest.raises(RuntimeError, match="hipErrorOutOfMemory") as exc_info:
+        guard_page._check_hip(2, "hipMemCreate")
+    assert _subprocess._is_oom_stderr(str(exc_info.value))

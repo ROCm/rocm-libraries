@@ -154,6 +154,8 @@ def test_bwd_varlen_bitwise_vs_dense_oracle(sdpa_device, head_mode, layout, dtyp
         )
     except hipdnn_sdpa.EngineDeclined as exc:
         pytest.skip(f"declined: {exc.direction} {exc.reason}")
+    varlen_call = hipdnn_sdpa.last_call("bwd")
+    varlen_kernel = getattr(varlen_call, "kernel", "") if varlen_call else ""
 
     if layout == "strided":
         for z in range(z_count):
@@ -173,6 +175,7 @@ def test_bwd_varlen_bitwise_vs_dense_oracle(sdpa_device, head_mode, layout, dtyp
         hipdnn_sdpa.sdpa_bwd, "_sdpa_conformance_inner", hipdnn_sdpa.sdpa_bwd
     )
     dense_outs = []
+    dense_kernels = []
     try:
         for z in range(z_count):
             if layout == "padded":
@@ -201,17 +204,21 @@ def test_bwd_varlen_bitwise_vs_dense_oracle(sdpa_device, head_mode, layout, dtyp
                 )
             except hipdnn_sdpa.EngineDeclined as exc:
                 pytest.skip(f"declined: {exc.direction} {exc.reason}")
+            d_call = hipdnn_sdpa.last_call("bwd")
+            dense_kernels.append(getattr(d_call, "kernel", "") if d_call else "")
             dense_outs.append((dq_z, dk_z, dv_z))
     finally:
         if prev_candidate is not None:
             os.environ[cand_env] = prev_candidate
 
     varlen_dqs = []
+    same_kernel = bool(varlen_kernel) and all(k == varlen_kernel for k in dense_kernels)
     strict_bitwise = (
         head_mode == "mha"
         and not prev_candidate
         and "AttentionGeneralBwd" not in bwd_eng
         and "ASM_SDPA" not in bwd_eng
+        and (same_kernel or "flydsl_sdpa_bwd_merged" not in bwd_eng)
     )
     for z in range(z_count):
         if layout == "padded":

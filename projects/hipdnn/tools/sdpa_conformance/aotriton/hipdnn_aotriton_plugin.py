@@ -386,7 +386,14 @@ def _make_row(item, call, report):
                 else _one_line(report.longrepr)
             )
             oom = _out_of_memory(call.excinfo)
-            if oom is not None and not any(_ran_on_hipdnn(s) for s in (fwd, bwd)):
+            pre_call_subproc_oom = bool(
+                call.excinfo
+                and getattr(call.excinfo.value, "_sdpa_pre_call_oom", False)
+                and not _ran_on_hipdnn(bwd)
+            )
+            if oom is not None and (
+                not any(_ran_on_hipdnn(s) for s in (fwd, bwd)) or pre_call_subproc_oom
+            ):
                 # the pytest report stays a failure; the row says the case never ran
                 row.update(
                     outcome="not-run",

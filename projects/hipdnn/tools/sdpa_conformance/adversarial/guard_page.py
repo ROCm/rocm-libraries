@@ -168,6 +168,10 @@ def _load_hip():
 
 
 def _check_hip(rc: int, op: str) -> None:
+    if rc == 2:
+        raise RuntimeError(
+            f"HIP VMM call {op} failed with hipErrorOutOfMemory (hipError_t=2)"
+        )
     if rc != 0:
         raise RuntimeError(f"HIP VMM call {op} failed with hipError_t={rc}")
 

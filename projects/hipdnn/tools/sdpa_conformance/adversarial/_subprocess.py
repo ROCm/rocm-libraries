@@ -246,9 +246,11 @@ def run_in_subprocess(
     stderr = proc.stderr or ""
     stdout = proc.stdout or ""
     if is_pre_call_oom:
-        raise RuntimeError(
+        exc = RuntimeError(
             f"hipErrorOutOfMemory in adversarial subprocess {entry_point}: {stderr[-1000:]}"
         )
+        exc._sdpa_pre_call_oom = True
+        raise exc
     if is_fault(rc, stderr):
         raise AssertionError(
             f"GPU memory access fault in {entry_point} (rc={rc}):\n{stderr[-2000:]}"

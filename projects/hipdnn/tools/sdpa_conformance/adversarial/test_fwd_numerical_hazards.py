@@ -25,7 +25,7 @@ def test_fwd_lazy_rescale_unit_scale(sdpa_device, s, d, dtype, with_stats):
     scale = 1.0
     q = torch.randn((b, h, s, d), dtype=dtype, device=sdpa_device)
     k = torch.randn((b, h, s, d), dtype=dtype, device=sdpa_device)
-    v = torch.randn((b, h, s, d), dtype=dtype, device=sdpa_device)
+    v = torch.empty((b, h, s, d), dtype=dtype, device=sdpa_device).uniform_(-1.0, 1.0)
     o = torch.empty((b, h, s, d), dtype=dtype, device=sdpa_device)
     stats = (
         torch.empty((b, h, s, 1), dtype=torch.float32, device=sdpa_device)
@@ -43,9 +43,16 @@ def test_fwd_lazy_rescale_unit_scale(sdpa_device, s, d, dtype, with_stats):
         q, k, v, scale, work_dtype=torch.float64, out_dtype=torch.float64
     )
     max_err = (o.to(torch.float64) - ref_o).abs().max().item()
-    fp16_bounds = {64: 1.5e-3, 128: 2.2e-3, 256: 2.2e-3}
-    bf16_bound = 1.4e-2 if s == 289 else 1.6e-2
-    bound = bf16_bound if dtype is torch.bfloat16 else fp16_bounds[d]
+    q_f64 = q.to(torch.float64)
+    k_f64 = k.to(torch.float64)
+    v_f64 = v.to(torch.float64)
+    scores_f64 = (q_f64 @ k_f64.transpose(-1, -2)) * scale
+    scores_f64 = scores_f64 - scores_f64.max(dim=-1, keepdim=True).values
+    p_f64 = torch.exp(scores_f64)
+    p_f64 = p_f64 / p_f64.sum(dim=-1, keepdim=True)
+    clean_o = (p_f64.to(dtype).to(torch.float64) @ v_f64).to(dtype).to(torch.float64)
+    floor = (clean_o - ref_o).abs().max().item()
+    bound = max(1.8 * floor, 1.5 * torch.finfo(dtype).eps)
     assert (
         max_err <= bound
     ), f"Mistake 17 max |err|={max_err:.6g} exceeds bound {bound:.6g}"
@@ -55,7 +62,7 @@ def test_fwd_lazy_rescale_unit_scale(sdpa_device, s, d, dtype, with_stats):
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 @pytest.mark.parametrize("with_stats", [True, False])
 def test_fwd_lazy_rescale_skip_branch_drift(sdpa_device, d, dtype, with_stats):
-    """Mistake 17 skip branch: monotonic +4.5/tile score shifts keep (m_tile - m_row)*log2(e) <= 8.0."""
+    """Mistake 17 skip branch: monotonic +2.25/64-key-chunk (+4.5/128-key-tile) score shifts keep (m_tile - m_row)*log2(e) <= 8.0."""
     torch.manual_seed(454 + d)
     b, h, s = 1, 4, 512
     scale = 1.0 / math.sqrt(d)
@@ -64,8 +71,8 @@ def test_fwd_lazy_rescale_skip_branch_drift(sdpa_device, d, dtype, with_stats):
     k = 0.25 * torch.randn((b, h, s, d), dtype=dtype, device=sdpa_device)
     q[:, :, :, 0] = math.sqrt(d)
     for tile_idx in range(s // 64):
-        k[:, :, tile_idx * 64 : (tile_idx + 1) * 64, 0] = 4.5 * tile_idx
-    v = torch.randn((b, h, s, d), dtype=dtype, device=sdpa_device)
+        k[:, :, tile_idx * 64 : (tile_idx + 1) * 64, 0] = 2.25 * tile_idx
+    v = torch.empty((b, h, s, d), dtype=dtype, device=sdpa_device).uniform_(-1.0, 1.0)
     o = torch.empty((b, h, s, d), dtype=dtype, device=sdpa_device)
     stats = (
         torch.empty((b, h, s, 1), dtype=torch.float32, device=sdpa_device)

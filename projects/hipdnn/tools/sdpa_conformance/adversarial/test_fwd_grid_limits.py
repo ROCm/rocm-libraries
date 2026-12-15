@@ -49,6 +49,7 @@ def test_fwd_grid_limits(sdpa_device, batch, heads):
 
     try:
         assert torch.isfinite(o).all(), "grid-limit forward output contains NaN/inf"
+        assert torch.isfinite(stats).all(), "grid-limit forward stats contains NaN/inf"
         for sl in ((slice(0, 1), slice(0, 1)), (slice(-1, None), slice(-1, None))):
             ref_o, ref_lse = reference_attention(q[sl], k[sl], v[sl], scale)
             torch.testing.assert_close(o[sl], ref_o, atol=5e-3, rtol=5e-3)
