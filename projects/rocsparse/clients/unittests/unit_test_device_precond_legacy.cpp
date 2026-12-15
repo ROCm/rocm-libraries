@@ -32,6 +32,7 @@
 #include "unit_test_device_precond_common.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <string>
 
@@ -772,6 +773,58 @@ TEST_F(PrecondLegacy, csrilu0_numeric_boost_to_zero_keeps_zero_pivot)
                 }
             });
         }
+    }
+}
+
+// For [[a,b],[c,d]], the second pivot before boosting is d - (c / u00) * b,
+// where u00 already includes the first boost. All factors are exactly representable.
+TEST_F(PrecondLegacy, csrilu0_numeric_boost_second_pivot)
+{
+    struct boost_case
+    {
+        const char*           name;
+        std::array<double, 4> input;
+        boost_request         req;
+        std::array<double, 4> factor; // u00, u01, l10, u11
+        int                   pivot;
+    };
+    const boost_case cases[] = {
+        // Elimination cancels the second pivot exactly.
+        {"cancellation", {2, 1, 2, 1}, {true, 0.0, 0.0}, {2, 1, 1, 0}, 1},
+        // The computed pivot is at the inclusive threshold, but the input diagonal is above it.
+        {"at tolerance", {2, 1, 1, 1}, {true, 0.5, 0.0}, {2, 1, 0.5, 0}, 1},
+        // Boosting 1 to 0.5 makes the second pivot -1, boosted to -0.5 with its sign intact.
+        {"boosted first pivot", {1, 1, 1, 1}, {true, 1.0, -0.5}, {0.5, 1, 2, -0.5}, -1},
+    };
+    for(const auto base : {rocsparse_index_base_zero, rocsparse_index_base_one})
+    {
+        for_all_types([&](auto tag) {
+            using T = decltype(tag);
+            for(const auto& c : cases)
+            {
+                SCOPED_TRACE(::testing::Message() << c.name << " base " << static_cast<int>(base));
+                csr_matrix<T> a;
+                a.n   = 2;
+                a.ptr = {0, 2, 4};
+                a.ind = {0, 1, 0, 1};
+                for(const double x : c.input)
+                    a.val.push_back(make_value<T>(x));
+
+                csr_out<T> out;
+                run_csr<Kind::ilu, T>(handle, a, base, -1.0, c.req, false, out);
+                ASSERT_EQ(out.compute_status, rocsparse_status_success);
+                EXPECT_EQ(out.zero_pivot_status,
+                          c.pivot < 0 ? rocsparse_status_success : rocsparse_status_zero_pivot);
+                EXPECT_EQ(out.zero_pivot, position_in_base(c.pivot, base));
+                EXPECT_EQ(out.singular_pivot, position_in_base(c.pivot, base));
+                ASSERT_EQ(out.values.size(), c.factor.size());
+                for(size_t i = 0; i < c.factor.size(); ++i)
+                {
+                    EXPECT_EQ(to_cd(out.values[i]), std::complex<double>(c.factor[i], 0.0))
+                        << "entry " << i;
+                }
+            }
+        });
     }
 }
 
