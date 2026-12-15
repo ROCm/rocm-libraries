@@ -36,8 +36,10 @@ Method, per shape:
 Run it at least three times (independent processes) and combine the runs with
 ``--combine``: the reported ratio is the median of the runs' ratios with their
 min/max. Absolute times stay in the local ``--out-dir`` CSVs; publish ratios only.
-A dirty checkout is refused unless ``--allow-dirty``. torch and AITER are needed
-only for the two AITER arms (``--no-aiter`` runs the rocKE arms torch-free).
+A dirty checkout is refused unless ``--allow-dirty``. By default this script runs
+the rocKE arms torch-free; pass ``--extra-arms-script`` (e.g.
+``dnn-providers/hip-kernel-provider/scripts/bench_dense_qkla_aiter_arms.py``) to
+include external PyTorch/AITER arms in the same process on the same HIP stream.
 """
 
 from __future__ import annotations
@@ -45,6 +47,7 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
+import importlib.util
 import json
 import math
 import random
@@ -77,7 +80,6 @@ ROCKE_ARMS = {
     "qkla_off": {**QKLA_KNOBS, "qk_lookahead": False},
     "qk_lookahead": QKLA_KNOBS,
 }
-AITER_ARMS = {"aiter_shipped": {}, "aiter_rtne": {"how_v3_bf16_cvt": 0}}
 # (baseline, candidate): speedup = median(baseline) / median(candidate).
 # Ablation chain: production -> xcd_local (decode alone) -> qkla_off (remaining
 # knobs on top of xcd_local) -> qk_lookahead (flag on top).
@@ -100,20 +102,16 @@ HASHED_SOURCES = (
 )
 
 
-def _aiter_provenance() -> dict:
-    import aiter
-    import torch
-
-    root = Path(aiter.__file__).resolve().parent.parent
-    return {
-        "aiter_version": b7._package_version("amd-aiter"),
-        "aiter_commit": b7._command_output(["git", "rev-parse", "HEAD"], cwd=root),
-        "aiter_dirty": bool(
-            b7._command_output(["git", "status", "--porcelain"], cwd=root)
-        ),
-        "torch_version": torch.__version__,
-        "torch_hip": getattr(torch.version, "hip", None),
-    }
+def _load_extra_arms(path: Path):
+    spec = importlib.util.spec_from_file_location("_bench_extra_arms", path)
+    if spec is None or spec.loader is None:
+        raise SystemExit(f"cannot load --extra-arms-script: {path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    for attr in ("ARM_NAMES", "provenance", "prepare"):
+        if not hasattr(mod, attr):
+            raise SystemExit(f"--extra-arms-script {path} missing required {attr}")
+    return mod
 
 
 def _source_hashes(rocke: Path) -> dict[str, str]:
@@ -135,7 +133,7 @@ def _bf16_inputs(shape, scale: float, seed: int):
     return q, k, v
 
 
-def _run_shape(args, shape, stream, out_dir, rng, aiter_on, rows):
+def _run_shape(args, shape, stream, out_dir, rng, extra_arms, rows):
     import kernels.gfx942.attention_dense as dense
     from dispatch.attention import attention_tuning_spec
     from rocke.helpers.compile import compile_kernel
@@ -144,7 +142,8 @@ def _run_shape(args, shape, stream, out_dir, rng, aiter_on, rows):
     from rocke.runtime.hip_module import Runtime
 
     rt = Runtime()
-    arms = (*ROCKE_ARMS, *(AITER_ARMS if aiter_on else ()))
+    extra_names = tuple(extra_arms.ARM_NAMES) if extra_arms is not None else ()
+    arms = (*ROCKE_ARMS, *extra_names)
     print(f"\n=== {shape.label}: arms {list(arms)} ===", flush=True)
 
     # --- rocKE arms through dispatch, replayed before anything is timed.
@@ -219,28 +218,13 @@ def _run_shape(args, shape, stream, out_dir, rng, aiter_on, rows):
             values, config=config
         )
 
-    last = {}  # aiter arm -> its last output tensor
-    if aiter_on:
-        import torch
-        from aiter.ops.mha import flash_attn_func
-
-        torch_stream = torch.cuda.ExternalStream(stream)
-
-        def as_torch(bits):
-            return torch.from_numpy(bits.view(np.int16)).view(torch.bfloat16).cuda()
-
-        tq, tk, tv = (as_torch(x) for x in (q_bits, k_bits, v_bits))
-        torch.cuda.synchronize()
-        for name, extra in AITER_ARMS.items():
-
-            def call(name=name, extra=extra):
-                with torch.cuda.stream(torch_stream):
-                    last[name] = flash_attn_func(
-                        tq, tk, tv, softmax_scale=scale, causal=True, **extra
-                    )
-
-            launch[name] = call
-
+    extra_download = None
+    extra_calls = {}
+    if extra_arms is not None:
+        extra_launch, extra_download, extra_calls = extra_arms.prepare(
+            q_bits, k_bits, v_bits, scale=scale, stream=stream
+        )
+        launch.update(extra_launch)
     print("  FP32 reference...", flush=True)
     reference = b7.fp32_reference(
         bf16_to_f32(q_bits),
@@ -255,7 +239,7 @@ def _run_shape(args, shape, stream, out_dir, rng, aiter_on, rows):
         if name in ROCKE_ARMS:
             bits = b7._download_bf16(outputs[name], reference.shape)
         else:
-            bits = last[name].view(torch.int16).cpu().numpy().view(np.uint16)
+            bits = extra_download(name)
         max_abs, max_rel = b7.validate(bits, reference, atol=args.atol, rtol=args.rtol)
         rows["validation"].append(
             dict(
@@ -320,14 +304,7 @@ def _run_shape(args, shape, stream, out_dir, rng, aiter_on, rows):
             "kernel_names": {n: s.kernel_name() for n, s in specs.items()},
             "replay": replay,
             "compiled": compiled,
-            "aiter_calls": (
-                {
-                    n: {"causal": True, "softmax_scale": scale, **extra}
-                    for n, extra in AITER_ARMS.items()
-                }
-                if aiter_on
-                else {}
-            ),
+            "aiter_calls": extra_calls,
         }
     )
 
@@ -418,7 +395,7 @@ def combine(dirs: list[Path]) -> int:
     return 0
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--rocke-root")
     p.add_argument("--shape", type=b7.parse_shape, action="append")
@@ -438,11 +415,17 @@ def main() -> int:
     p.add_argument("--rtol", type=float, default=1e-2)
     p.add_argument("--out-dir", default="~/rocke_qkla_vs_aiter_results")
     p.add_argument(
-        "--no-aiter", action="store_true", help="rocKE arms only, torch-free"
+        "--extra-arms-script",
+        help="optional external Python plugin adding extra arms (e.g. AITER/torch)",
+    )
+    p.add_argument(
+        "--no-aiter",
+        action="store_true",
+        help="ignore --extra-arms-script (default already runs rocKE arms torch-free)",
     )
     p.add_argument("--allow-dirty", action="store_true")
     p.add_argument("--combine", nargs="+", metavar="RUN_DIR")
-    args = p.parse_args()
+    args = p.parse_args(argv)
     if args.combine:
         return combine([Path(d).expanduser() for d in args.combine])
     if args.rounds < 3 or args.repeat <= 0 or args.warmup < 0:
@@ -456,8 +439,13 @@ def main() -> int:
     device = current_device()
     if get_device_arch(device) != "gfx942":
         raise SystemExit("This benchmark requires a gfx942 GPU")
-    aiter_on = not args.no_aiter
-    aiter_info = _aiter_provenance() if aiter_on else {}
+    extra_path = (
+        Path(args.extra_arms_script).expanduser().resolve()
+        if args.extra_arms_script and not args.no_aiter
+        else None
+    )
+    extra_arms = _load_extra_arms(extra_path) if extra_path is not None else None
+    aiter_info = extra_arms.provenance() if extra_arms is not None else {}
     out_dir = Path(args.out_dir).expanduser().resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     shapes = args.shape or list(b7.DEFAULT_SHAPES)
@@ -466,7 +454,7 @@ def main() -> int:
     started = datetime.now(timezone.utc).isoformat()
     with b7._hip_stream() as stream:
         for shape in shapes:
-            _run_shape(args, shape, stream, out_dir, rng, aiter_on, rows)
+            _run_shape(args, shape, stream, out_dir, rng, extra_arms, rows)
 
     ratios = _summarize(rows["runs"])
     _write_csv(out_dir / "runs.csv", rows["runs"])
@@ -485,13 +473,23 @@ def main() -> int:
         "finished_utc": datetime.now(timezone.utc).isoformat(),
         "git": git_state,
         "dirty_checkout_allowed": bool(args.allow_dirty),
-        "source_sha256": _source_hashes(rocke),
+        "source_sha256": {
+            **_source_hashes(rocke),
+            **(
+                {"extra_arms_script": b7._file_sha256(extra_path)}
+                if extra_path is not None
+                else {}
+            ),
+        },
         "environment": b7._environment(
             device, rocke, Path(__file__).resolve(), git_state
         ),
         "aiter": aiter_info,
         "method": {
-            "arms": [*ROCKE_ARMS, *(AITER_ARMS if aiter_on else ())],
+            "arms": [
+                *ROCKE_ARMS,
+                *(extra_arms.ARM_NAMES if extra_arms is not None else ()),
+            ],
             "warmup": args.warmup,
             "rounds": args.rounds,
             "repeat": args.repeat,
