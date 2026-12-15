@@ -87,6 +87,11 @@ void validateConvFwdIoTensors(const hipdnn_flatbuffers_sdk::data_objects::Tensor
                               const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& w,
                               const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& y);
 
+// Forward convolution size limit: x and y must each have at most 2^31 - 1 elements (ALMIOPEN-3242).
+// Reads only dims(), with an overflow-safe product, so it is safe on any dims.
+void validateConvFwdSize(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& x,
+                         const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& y);
+
 // Backward data: data type, layout and packing rules above for dy, w and dx.
 void validateConvBwdDataIoTensors(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& dy,
                                   const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes& w,

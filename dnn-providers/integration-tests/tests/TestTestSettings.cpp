@@ -1916,4 +1916,27 @@ TEST(TestSettingsParser, RejectsAnArchTableWithAnEmptyName)
     EXPECT_NE(message.find("conv_wrw_tolerance.half"), std::string::npos) << message;
 }
 
+TEST(TestSettingsParser, FindsUnconditionalWildcardSkipForMatchingArch)
+{
+    const TempTomlFile file(R"(
+[meta]
+version = 1
+
+[[test_skips]]
+archs = ["gfx1100", "gfx1102"]
+filters = ["*"]
+reason = "runs on gfx1101 only"
+
+[[test_skips]]
+archs = ["gfx1101"]
+filters = ["*SomeSpecificCase*"]
+reason = "narrow skip only"
+)");
+    const TestSettings settings(file.path());
+    EXPECT_EQ(settings.findUnconditionalSkip("gfx1100", "windows"), "runs on gfx1101 only");
+    EXPECT_EQ(settings.findUnconditionalSkip("gfx1102:xnack-", "linux"), "runs on gfx1101 only");
+    EXPECT_EQ(settings.findUnconditionalSkip("gfx1101", "windows"), std::nullopt);
+    EXPECT_EQ(settings.findUnconditionalSkip("gfx1151", "linux"), std::nullopt);
+}
+
 // NOLINTEND(readability-identifier-naming)

@@ -181,8 +181,13 @@ void GpuFpReferenceSdpa::launchSdpaFwd(const void* qPtr,
         detail::throwOnHipError(hipMemset(fp8.amaxS, 0, sizeof(float)), "hipMemset");
     }
 
-    const auto totalElements = batch * numHeads * seqQ * headDimV;
-    detail::launchKernelForElements(kernel.function(), totalElements, &args, sizeof(args));
+    const auto totalRows = batch * numHeads * seqQ;
+    if(totalRows > 0 && headDimV > 0)
+    {
+        constexpr int64_t SDPA_FWD_BLOCK_SIZE = 128;
+        detail::launchKernel1d(
+            kernel.function(), totalRows, SDPA_FWD_BLOCK_SIZE, &args, sizeof(args));
+    }
 }
 
 // --- SDPA backward kernel launcher ---
@@ -264,10 +269,20 @@ void GpuFpReferenceSdpa::launchSdpaBwd(const SdpaBwdLaunch& launch,
         auto& kernel = compiler.getOrCompile("GpuRefSdpaBwd.cpp", defines, name);
         detail::launchKernelForElements(kernel.function(), elements, &args, sizeof(args));
     };
+    const auto runRowBlocks = [&](const char* name, int64_t rowCount, int64_t dim) {
+        if(rowCount <= 0 || dim <= 0)
+        {
+            return;
+        }
+        constexpr int64_t SDPA_BWD_BLOCK_SIZE = 128;
+        auto& kernel = compiler.getOrCompile("GpuRefSdpaBwd.cpp", defines, name);
+        detail::launchKernel1d(
+            kernel.function(), rowCount, SDPA_BWD_BLOCK_SIZE, &args, sizeof(args));
+    };
     run("sdpaBwdRowStatsRef", rows);
-    run("sdpaBwdDqRef", rows * launch.headDim);
-    run("sdpaBwdDkRef", launch.batch * launch.numHeadsK * launch.seqKv * launch.headDim);
-    run("sdpaBwdDvRef", launch.batch * launch.numHeadsV * launch.seqKv * launch.headDimV);
+    runRowBlocks("sdpaBwdDqRef", rows, launch.headDim);
+    runRowBlocks("sdpaBwdDkRef", launch.batch * launch.numHeadsK * launch.seqKv, launch.headDim);
+    runRowBlocks("sdpaBwdDvRef", launch.batch * launch.numHeadsV * launch.seqKv, launch.headDimV);
     if(launch.dSink != nullptr)
     {
         // One thread per query head; reads the row stats, so it runs after them.

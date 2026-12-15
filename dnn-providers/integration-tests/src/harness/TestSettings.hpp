@@ -370,6 +370,53 @@ public:
         return std::nullopt;
     }
 
+    // Find a skip rule that unconditionally skips EVERY test (filter == "*") on the given
+    // device arch and platform. Lets main() exit early before plugin loading and bundle
+    // discovery on wrong-arch CTest shards.
+    std::optional<std::string> findUnconditionalSkip(std::string_view deviceArchRaw,
+                                                     std::string_view platform) const
+    {
+        const std::string deviceArchStr(deviceArchRaw);
+        const std::string platformStr(platform);
+
+        for(const auto& entry : _skips)
+        {
+            const bool archMatched
+                = entry.archs.empty()
+                  || std::any_of(
+                      entry.archs.begin(), entry.archs.end(), [&](const std::string& candidate) {
+                          return hipdnn_test_sdk::utilities::archMatches(
+                              deviceArchStr,
+                              candidate,
+                              hipdnn_test_sdk::utilities::ArchMatchMode::SUBSTRING);
+                      });
+            if(!archMatched)
+            {
+                continue;
+            }
+
+            const bool platformMatches
+                = entry.platforms.empty()
+                  || std::any_of(entry.platforms.begin(),
+                                 entry.platforms.end(),
+                                 [&](const std::string& p) { return p == platformStr; });
+            if(!platformMatches)
+            {
+                continue;
+            }
+
+            const bool matchesAll = std::any_of(entry.filters.begin(),
+                                                entry.filters.end(),
+                                                [](const std::string& f) { return f == "*"; });
+            if(matchesAll)
+            {
+                return entry.reason;
+            }
+        }
+
+        return std::nullopt;
+    }
+
     // The coefficients of the dynamic tolerance of a convolution of `direction` whose output is
     // of `outputType` ("float", "half" or "bfloat16") on a device whose raw gcnArchName is `arch`
     // (e.g. "gfx942:sramecc+:xnack-") that this engine's file sets; every one unset, which keeps

@@ -554,6 +554,27 @@ int main(int argc, char** argv) noexcept
         auto gtestArgc = static_cast<int>(remainingArgs.size()) + 1;
         ::testing::InitGoogleTest(&gtestArgc, gtestArgv.data());
 
+        // Fast path: when --test-config unconditionally skips every test ("*") on the
+        // current arch/platform (e.g. per-arch FlyDSL CTest shards running on another SKU),
+        // exit before loading plugins, initializing rocRAND, or parsing bundle JSON files.
+        if(!initializedConfig.writeSupportClaims()
+           && !hipdnn_integration_tests::SupportMatrixCollector::get().isEnabled()
+           && !GTEST_FLAG_GET(list_tests))
+        {
+            if(const auto skipReason = initializedConfig.findUnconditionalSkip();
+               skipReason.has_value())
+            {
+                std::cout << "Skipping entire run on " << initializedConfig.getCurrentArch() << " ("
+                          << hipdnn_integration_tests::currentPlatform() << "): " << *skipReason
+                          << "\n";
+                std::cerr << "\n==== TEST COVERAGE SUMMARY ====\n"
+                          << "Passed:  0 / 0 (0.0%)\n"
+                          << "Skipped: all (unconditional config skip)\n"
+                          << "Failed:  0\n";
+                return 0;
+            }
+        }
+
         // Initialize test logging infrastructure to forward logs to std::cerr based
         // on the current environment HIPDNN_LOG_LEVEL value when this function is called.
         auto recordingCallback = hipdnn_test_sdk::utilities::initializeTestLogRecordingShared();
