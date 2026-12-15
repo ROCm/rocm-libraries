@@ -25,7 +25,7 @@ from rocke.assets import platform_instances_dir
 from rocke.core.golden_file import rerecord_hint
 from rocke.core.ir_serialize import canonicalize, serialize
 from rocke.core.lower_llvm import LLVM_FLAVORS, lower_kernel_to_llvm
-from rocke.tests.lanes import REQUIRE_CPP_ENGINE_ENV
+from rocke.tests.lanes import cpp_engine_required
 
 _FAMILY = "attention_dense_gfx942"
 
@@ -53,7 +53,7 @@ def expected():
 def native_emitter():
     path = os.environ.get("ROCKE_GFX942_DENSE_EMITTER")
     if path is None:
-        if os.environ.get(REQUIRE_CPP_ENGINE_ENV) == "1":
+        if cpp_engine_required():
             pytest.fail(
                 "native parity required but ROCKE_GFX942_DENSE_EMITTER is missing"
             )
@@ -117,3 +117,33 @@ def test_gfx942_dense_builder_output(index, expected, native_emitter, monkeypatc
         assert hashlib.sha256(ll).hexdigest() == expected[flavor][key], hint
         if native_emitter is not None:
             _native_matches(native_emitter, index, "ll", ll, flavor)
+
+
+@pytest.mark.parametrize(
+    "index,batch,head,dtype",
+    [
+        (start + i, batch, head, dtype)
+        for start, batch in ((114, 1), (118, 4), (135, 8))
+        for i, (head, dtype) in enumerate(
+            ((128, "bf16"), (128, "fp16"), (64, "bf16"), (64, "fp16"))
+        )
+    ],
+)
+def test_sampled_split_rows_track_live_dispatch(index, batch, head, dtype):
+    from dataclasses import asdict
+    from dispatch.attention import AttentionRequest, attention_tuning_spec
+
+    request = AttentionRequest(
+        arch="gfx942",
+        batch=batch,
+        nhead_q=16,
+        nhead_k=4,
+        seqlen_q=256,
+        seqlen_k=1024,
+        hdim_q=head,
+        hdim_v=head,
+        mask_type=2,
+        dtype=dtype,
+    )
+    selected = attention_tuning_spec(request, "gfx942_dense").kernel_spec
+    assert asdict(spec_for_index(index)) == asdict(selected)

@@ -1274,6 +1274,7 @@ PENDING: tuple[PendingTest, ...] = (
         _LIBRARY,
         "library/tests/test_attention_dense_gfx950_binding.py",
         "library/tests/test_attention_dense_gfx942_binding.py",
+        "library/tests/test_attention_dense_paged_launch.py",
         "library/tests/test_dgrad_stem_wmma.py",
         "library/tests/test_direct_dgrad_wmma.py",
         "library/tests/test_direct_dw_fwd_wmma.py",

@@ -172,3 +172,58 @@ def test_paged_launch_native_matches_python(arch):
     # Contents validation ignores unused page ids, and is opt-out for trusted lengths.
     check(fields, arch, k, v, table, lengths, True)
     check(fields, arch, k, v, table, int32_table([255]), False)
+
+
+def _refusal_bytes(call):
+    """The exact ValueError a native entry raises, and its message as raw bytes."""
+    with pytest.raises(ValueError) as refusal:
+        call()
+    assert type(refusal.value) is ValueError  # not a UnicodeDecodeError subclass
+    return refusal.value.args[0].encode("utf-8", "surrogateescape")
+
+
+@pytest.mark.parametrize("arch", ["gfx942", "gfx950"])
+@pytest.mark.parametrize("start", [505, 506, 507])
+@pytest.mark.parametrize(
+    "entry", ["serialize_ir", "lower_llvm", "verify", "validate_paged_launch"]
+)
+def test_binding_refusal_cut_mid_codepoint_keeps_the_bytes(arch, start, entry):
+    """The native buffer ends with '...' after 508 message bytes. Cutting a
+    four-byte character starting at 505, 506 or 507 must still raise ValueError
+    and preserve the undecodable bytes with surrogateescape."""
+    from ._dense_paged_stand_ins import dense_arch_spec_class
+
+    module = importlib.import_module(f"kernels.{arch}.attention_dense")
+    fields = asdict(
+        dense_arch_spec_class(module)(
+            batch=1,
+            seqlen_q=256,
+            seqlen_kv=256,
+            num_query_heads=4,
+            num_kv_heads=2,
+            head_size=128,
+            causal=True,
+            dtype="fp16",
+            block_n=64,
+        )
+    )
+    native_entry = getattr(native, f"{arch}_attention_dense_{entry}")
+
+    def call(value):
+        spec = {**fields, "pv_loop_order": value}
+        if entry == "validate_paged_launch":
+            return lambda: native_entry(spec, arch, None, None, None, None, True)
+        return lambda: native_entry(spec, arch)
+
+    # Both families quote the bad value with its repr after a fixed prefix.
+    short = _refusal_bytes(call(""))
+    assert short.endswith(b"got ''")
+    prefix = short[: -len(b"''")]
+    value = "a" * (start - len(prefix) - 1) + "\U00010348" + "tail" * 40
+    full = prefix + repr(value).encode()
+    assert full[start : start + 4] == "\U00010348".encode()
+
+    raw = _refusal_bytes(call(value))
+    assert raw == full[:508] + b"..."
+    with pytest.raises(UnicodeDecodeError):
+        raw.decode()

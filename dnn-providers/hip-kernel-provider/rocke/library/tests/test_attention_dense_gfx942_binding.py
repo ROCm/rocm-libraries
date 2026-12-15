@@ -224,9 +224,39 @@ def test_binding_refusal_matches_python(spec, arch, why):
     ) == _native_reason_bytes(why)
 
 
-def test_refusals_exercise_the_reason_truncation():
-    """The allow-list is live: some refusal is longer than the native buffer, so
-    the truncation rule is exercised rather than stale, and the refusals are many."""
-    reasons = [p.values[2] for p in _UNSUPPORTED]
-    assert any(len(why.encode("utf-8")) > _NATIVE_REASON_BYTES for why in reasons)
-    assert len(_UNSUPPORTED) > len(_gfx942_manual_cases()) // 10
+@pytest.mark.parametrize(
+    "strides,available",
+    [
+        ((0, 0, 0), 64),
+        ((0, 0, 0), 63),
+        ((1 << 30, (1 << 30) - 128, 64), 1 << 31),
+        ((1 << 30, (1 << 30) - 128, 65), (1 << 31) + 1),
+        ((17, 9, 3), 93),
+        ((17, 9, 3), 92),
+    ],
+)
+def test_native_bias_reach_matches_python(strides, available):
+    from kernels.common._attention_additive_bias import check_additive_bias_reach
+    from rocke.tests.host_arrays import HostArray
+
+    fields = {
+        **asdict(spec_for_index(0)),
+        "batch": 2,
+        "num_query_heads": 2,
+        "num_kv_heads": 1,
+        "seqlen_q": 2,
+        "seqlen_kv": 64,
+    }
+    last = sum(strides) + 63  # two elements in each of the three strided axes
+    bias = HostArray((1,), "fp32", backed_elements=available)
+    try:
+        check_additive_bias_reach(bias, last)
+        expected = True
+    except (ValueError, NotImplementedError):
+        expected = False
+    ok, reason = native.gfx942_attention_dense_check_additive_bias_reach(
+        fields, strides, available
+    )
+    assert ok == expected
+    if not ok:
+        assert ("i32" if last >= (1 << 31) else "backing storage") in reason

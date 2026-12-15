@@ -40,17 +40,6 @@ struct DenseSpec
     }
 };
 
-// A reason as native bytes: the native reason buffer can cut a long reason
-// mid-codepoint, so undecodable bytes survive as surrogate escapes.
-py::str reason_text(const char* reason)
-{
-    PyObject* text = PyUnicode_DecodeUTF8(
-        reason, static_cast<Py_ssize_t>(std::strlen(reason)), "surrogateescape");
-    if(!text)
-        throw py::error_already_set();
-    return py::reinterpret_steal<py::str>(text);
-}
-
 py::list field_names(const rocke_attention_dense_fields_t& fields)
 {
     py::list out;
@@ -84,11 +73,11 @@ py::dict describe(const py::dict& d, const std::string& arch)
     char reason[ROCKE_ATTENTION_DENSE_REASON_CAP] = {};
     py::dict out;
     out["valid"] = rocke_gfx942_attention_dense_spec_validate(s, reason, sizeof(reason));
-    out["reason"] = reason_text(reason);
+    out["reason"] = rocke_dense_bind::reason_text(reason);
     reason[0] = '\0';
     const bool supported = rocke_gfx942_supports_attention_dense(s, target, reason, sizeof(reason));
     out["supports"] = supported;
-    out["supports_reason"] = reason_text(reason);
+    out["supports_reason"] = rocke_dense_bind::reason_text(reason);
     if(!supported)
         return out;
     out["resolved_use_cfvst"] = rocke_gfx942_attention_dense_resolved_use_cfvst(s);
@@ -127,7 +116,7 @@ py::dict describe(const py::dict& d, const std::string& arch)
     const bool args_ok
         = rocke_gfx942_attention_dense_runtime_args(s, &args, reason, sizeof(reason));
     out["runtime_args_ok"] = args_ok;
-    out["runtime_args_reason"] = reason_text(reason);
+    out["runtime_args_reason"] = rocke_dense_bind::reason_text(reason);
     py::list values;
     for(size_t i = 0; args_ok && i < args.count; ++i)
         values.append(py::make_tuple(args.items[i].name, args.items[i].value));

@@ -1130,12 +1130,13 @@ def _g942_bias_strides(spec):
     }
 
 
-def _g942_accesses(ad, spec, kernel, bias_strides=None):
+def _g942_accesses(ad, spec, kernel, bias_strides=None, audit=None):
     """``{thread id: Counter of (tensor, byte offset)}`` over every element the Q
     loads, O stores and additive-bias loads of ``kernel`` reach, for every thread of
     every workgroup of ``spec``'s launch. The offset is the bytes the pointer is
     moved by, plus the element index scaled by the element size, plus the element's
-    place in a vector access."""
+    place in a vector access. ``audit`` (a :class:`_BiasIndexAudit`) also checks the
+    integers under every bias load."""
     params = {f"%{k}": v for k, v in ad.attention_dense_runtime_args(spec).items()}
     if spec.use_additive_bias:
         for axis, stride in (bias_strides or _g942_bias_strides(spec)).items():
@@ -1158,13 +1159,16 @@ def _g942_accesses(ad, spec, kernel, bias_strides=None):
         for y in range(grid[1]):
             for z in range(grid[2]):
                 for tid in range(threads):
+                    check = audit.thread_check() if audit else None
 
-                    def visit(op, thread, _loops, tally=seen[tid]):
+                    def visit(op, thread, loops, tally=seen[tid], check=check, tid=tid):
                         pointer, offset = op.operands[0], 0
                         while pointer.op is not None:
                             pointer, moved_by = pointer.op.operands[:2]
                             offset += thread.value(moved_by)
                         size = _ELEM_BYTES[op.attrs["elem_type"]]
+                        if check and _G942_TENSORS[pointer.name] == "bias":
+                            check(op, thread, tid, loops)
                         offset += size * thread.value(op.operands[1])
                         for lane in range(op.attrs.get("vec", 1)):
                             tally[
@@ -1173,6 +1177,78 @@ def _g942_accesses(ad, spec, kernel, bias_strides=None):
 
                     walk(kernel.body, IntegerThread(params, (x, y, z), tid), visit)
     return seen
+
+
+_I32_MAX = 2**31 - 1
+
+
+def _g942_bias_strides_at_limit(spec):
+    """``(batch, head, sq)`` bias strides, nonaliasing as :func:`_g942_bias_strides`
+    but for the batch stride, which is the largest that puts the last element of the
+    bias at index ``2**31 - 1``. The head stride is nudged by at most ``batch - 2``
+    elements so the batch stride is an integer."""
+    strides = _g942_bias_strides(spec)
+    sq_stride = strides["sq"]
+    tail = spec.seqlen_kv - 1 + (spec.seqlen_q - 1) * sq_stride
+    for nudge in range(spec.batch - 1):
+        head_stride = strides["head"] + nudge
+        room = _I32_MAX - tail - (spec.num_query_heads - 1) * head_stride
+        if room % (spec.batch - 1) == 0:
+            return {
+                "batch": room // (spec.batch - 1),
+                "head": head_stride,
+                "sq": sq_stride,
+            }
+    raise AssertionError("no head stride makes the last bias element INT32_MAX")
+
+
+class _BiasIndexAudit:
+    """Checks, per bias load of a walked thread, the integers under its address:
+    every i32 ``add``/``mul`` has operands and a result inside the i32 range (the
+    walk computes in unbounded integers, so a wrap shows as a value outside it), and
+    every ``zext`` takes a non-negative i32 and returns it unchanged. ``stats``
+    keeps what was checked, so a test can tell the check was not vacuous."""
+
+    def __init__(self):
+        self.stats = {"i32_ops": 0, "zext": 0, "max_i32": 0, "max_zext": 0}
+
+    def thread_check(self):
+        """A ``check(op, thread, tid, loops)`` for one thread's run; it keeps what it
+        has checked, per loop iteration, so shared row and tile math runs once."""
+        done = set()
+        stats = self.stats
+
+        def under(value, thread, tid, loops):
+            key = (id(value), tid, loops)
+            if value.op is None or key in done:
+                return
+            done.add(key)
+            op = value.op
+            if op.name in ("arith.add", "arith.mul") and value.type.name == "i32":
+                a, b = (thread.value(o, tid) for o in op.operands)
+                result = thread.value(value, tid)
+                for n in (a, b, result):
+                    assert (
+                        -(2**31) <= n <= _I32_MAX
+                    ), f"{op.name} wraps in i32: {a}, {b} -> {result}"
+                stats["i32_ops"] += 1
+                stats["max_i32"] = max(stats["max_i32"], result)
+            elif op.name == "arith.zext":
+                source = thread.value(op.operands[0], tid)
+                assert 0 <= source <= _I32_MAX, f"zext of {source}"
+                assert thread.value(value, tid) == source, "zext moved the index"
+                stats["zext"] += 1
+                stats["max_zext"] = max(stats["max_zext"], source)
+            if op.name == "tile.readfirstlane":
+                tid = tid - tid % WAVE_LANES
+            for operand in op.operands:
+                under(operand, thread, tid, loops)
+
+        def check(op, thread, tid, loops):
+            for operand in op.operands:
+                under(operand, thread, tid, tuple(loops))
+
+        return check
 
 
 def _g942_tensor_bytes(per_thread, tensor):
@@ -1238,51 +1314,111 @@ class TestGfx942PackedBodyAddressing(unittest.TestCase):
                         "reach different Q/O bytes",
                     )
 
+    def _bias_reach(self, ad, spec, engine, strides, audit=None):
+        """The bias elements the loads of ``spec``'s kernel reach are exactly
+        ``batch * batch_stride + head * head_stride + row * sq_stride + key`` over
+        every element of the ``[B, Hq, Sq, Skv]`` bias. ``audit`` is passed on to
+        :func:`_g942_accesses`."""
+        got = _g942_accesses(
+            ad,
+            spec,
+            _paged_kv_kernel(ad, "gfx942", spec, engine),
+            strides,
+            audit,
+        )
+        skv, sq, hq = spec.seqlen_kv, spec.seqlen_q, spec.num_query_heads
+        want = {
+            4 * (b * strides["batch"] + h * strides["head"] + q * strides["sq"] + k)
+            for b in range(spec.batch)
+            for h in range(hq)
+            for q in range(sq)
+            for k in range(skv)
+        }
+        reached = _g942_tensor_bytes(got, "bias")
+        self.assertTrue(reached, "no bias load was visited")
+        self.assertEqual(max(reached), max(want), "last bias element")
+        self.assertEqual(reached, want)
+
+    def _bias_spec(self, ad, tile, fields):
+        # Three sequences against two query heads: with two of each, a bias
+        # addressed with its batch and head strides swapped would read the
+        # same set of elements as a correct one.
+        head_size, block_m, block_n = tile
+        return _g942_spec(
+            ad,
+            head_size,
+            block_m,
+            block_n,
+            use_additive_bias=True,
+            causal=False,
+            **{"batch": 3, **fields},
+        )
+
+    def _assert_strides_do_not_alias(self, spec, strides):
+        """No two elements of the bias share an index, for the strides of ``spec``'s
+        geometry: each axis steps past everything the axes inside it span."""
+        self.assertGreaterEqual(strides["sq"], spec.seqlen_kv, "sq stride aliases keys")
+        self.assertGreaterEqual(
+            strides["head"], spec.seqlen_q * strides["sq"], "head stride aliases rows"
+        )
+        self.assertGreaterEqual(
+            strides["batch"],
+            spec.num_query_heads * strides["head"],
+            "batch stride aliases heads",
+        )
+
     def _bias(self, engine, tiles, fields, strides=None):
         if engine == "cpp":
             import_or_skip_until("rocke_library_engine", BUILD_VARIANT)
         ad = importlib.import_module("kernels.gfx942.attention_dense")
-        for head_size, block_m, block_n in tiles:
-            with self.subTest(
-                engine=engine, tile=(head_size, block_m, block_n), **fields
-            ):
-                # Three sequences against two query heads: with two of each, a bias
-                # addressed with its batch and head strides swapped would read the
-                # same set of elements as a correct one.
-                spec = _g942_spec(
-                    ad,
-                    head_size,
-                    block_m,
-                    block_n,
-                    use_additive_bias=True,
-                    causal=False,
-                    **{"batch": 3, **fields},
-                )
-                strides = strides or _g942_bias_strides(spec)
-                got = _g942_accesses(
-                    ad,
-                    spec,
-                    _paged_kv_kernel(ad, "gfx942", spec, engine),
-                    strides,
-                )
-                skv, sq, hq = spec.seqlen_kv, spec.seqlen_q, spec.num_query_heads
-                want = {
-                    4
-                    * (
-                        b * strides["batch"]
-                        + h * strides["head"]
-                        + q * strides["sq"]
-                        + k
-                    )
-                    for b in range(spec.batch)
-                    for h in range(hq)
-                    for q in range(sq)
-                    for k in range(skv)
-                }
-                reached = _g942_tensor_bytes(got, "bias")
-                self.assertTrue(reached, "no bias load was visited")
-                self.assertEqual(max(reached), max(want), "last bias element")
-                self.assertEqual(reached, want)
+        for tile in tiles:
+            with self.subTest(engine=engine, tile=tile, **fields):
+                spec = self._bias_spec(ad, tile, fields)
+                # A fresh local per tile: the strides follow each geometry, and
+                # one tile's never carry over to the next.
+                tile_strides = strides
+                if tile_strides is None:
+                    tile_strides = _g942_bias_strides(spec)
+                    self._assert_strides_do_not_alias(spec, tile_strides)
+                self._bias_reach(ad, spec, engine, tile_strides)
+
+    def _bias_index_limit(self, engine, tile, fields):
+        """The bias index math of the real kernel at the i32 boundary: the strides
+        put the last element of the bias at index INT32_MAX (the largest a launch
+        may read, ``check_additive_bias_reach``), no tensor is allocated, and for
+        every thread the walk evaluates, in unbounded integers, each i32 add and
+        mul under a bias load's address (operands and results) and each
+        zero-extension of it, so a wrapped i32 or a negative index the zext would
+        send 4 GiB away fails here. The elements reached are those of the stride
+        formula, constant-offset (x4) loads and their lanes included."""
+        if engine == "cpp":
+            import_or_skip_until("rocke_library_engine", BUILD_VARIANT)
+        ad = importlib.import_module("kernels.gfx942.attention_dense")
+        spec = self._bias_spec(ad, tile, fields)
+        strides = _g942_bias_strides_at_limit(spec)
+        self._assert_strides_do_not_alias(spec, strides)
+        last = (
+            (spec.batch - 1) * strides["batch"]
+            + (spec.num_query_heads - 1) * strides["head"]
+            + (spec.seqlen_q - 1) * strides["sq"]
+            + spec.seqlen_kv
+            - 1
+        )
+        self.assertEqual(last, _I32_MAX, "the geometry's last bias element")
+        audit = _BiasIndexAudit()
+        with self.subTest(engine=engine, tile=tile, **fields):
+            self._bias_reach(ad, spec, engine, strides, audit)
+            stats = audit.stats
+            self.assertGreater(stats["i32_ops"], 0, "no i32 add/mul was checked")
+            if spec.resolved_use_bias_x4():
+                # The pointer sits below the last element by less than a tile: the
+                # x4 loads' constant offsets are what reach it.
+                self.assertGreater(stats["zext"], 0, "no index was zero-extended")
+                self.assertLess(stats["max_zext"], _I32_MAX)
+                self.assertGreater(stats["max_zext"], _I32_MAX - tile[2])
+            else:
+                self.assertEqual(stats["zext"], 0)
+                self.assertEqual(stats["max_i32"], _I32_MAX, "last index computed")
 
 
 def _add_engine_tests(cls):
@@ -1333,6 +1469,10 @@ def _check_bias(tiles, fields, **kwargs):
     return lambda self, engine: self._bias(engine, tiles, fields, **kwargs)
 
 
+def _check_bias_limit(tile, fields):
+    return lambda self, engine: self._bias_index_limit(engine, tile, fields)
+
+
 # The tile (64, 128, 64) has two KV tiles of 64 keys, Skv = 128. A broadcast bias,
 # [1, 1, Sq, Skv] and [1, 1, 1, Skv], has zero strides on its size-1 axes: the
 # elements read are those of the formula with the stride 0.
@@ -1357,6 +1497,16 @@ TestGfx942PackedBodyAddressing.CHECKS = {
     ),
     "bias_broadcast_all_addresses": _check_bias(
         _G942_TILES[1:2], {"use_bias_x4": True}, strides=_BROADCAST_ALL
+    ),
+    # The smallest tile (two KV tiles of 32 keys, Skv = 64) with the last element of
+    # the bias at exactly INT32_MAX: the scalar loads, the x4 pointer and the
+    # persistent loop each index it in i32.
+    "bias_index_limit_x4": _check_bias_limit(_G942_TILES[0], {"use_bias_x4": True}),
+    "bias_index_limit_scalar": _check_bias_limit(
+        _G942_TILES[0], {"use_bias_x4": False}
+    ),
+    "bias_index_limit_persistent": _check_bias_limit(
+        _G942_TILES[0], {"use_bias_x4": True, **_PERSIST}
     ),
 }
 _add_engine_tests(TestGfx942PackedBodyAddressing)

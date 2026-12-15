@@ -68,6 +68,16 @@ def _spec(**kw) -> Gfx942AttentionDenseSpec:
     return Gfx942AttentionDenseSpec(**base)
 
 
+@pytest.mark.parametrize("head", [0, 129, 256])
+def test_lds_probe_rejects_undefined_head_size(head):
+    spec = _spec()
+    object.__setattr__(
+        spec, "head_size", head
+    )  # direct budget probe, not __post_init__
+    with pytest.raises(ValueError, match=f"head_size={head} is outside"):
+        _lds_bytes(spec)
+
+
 def _lower(spec) -> str:
     from rocke.core.lower_llvm import (
         _lower_kernel_to_llvm_python,

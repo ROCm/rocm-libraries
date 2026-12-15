@@ -509,7 +509,8 @@ bool rocke_gfx942_supports_attention_dense(const rocke_gfx942_attention_dense_sp
     if(b.causal_bottom_right && b.sliding_window)
         ROCKE_SPEC_FAIL(reason,
                         cap,
-                        "gfx942 attention_dense: causal_bottom_right is not supported with "
+                        "NOT_YET_IMPLEMENTED: gfx942 attention_dense: causal_bottom_right is not "
+                        "supported with "
                         "sliding_window>0");
     if(!streq(b.dtype, "bf16") && !streq(b.dtype, "fp16"))
         ROCKE_SPEC_FAIL(reason,
@@ -532,13 +533,14 @@ bool rocke_gfx942_supports_attention_dense(const rocke_gfx942_attention_dense_sp
         return false;
 
     if(b.varlen)
-        ROCKE_SPEC_FAIL(reason, cap, "gfx942 attention_dense: varlen not yet supported");
+        ROCKE_SPEC_FAIL(
+            reason, cap, "NOT_YET_IMPLEMENTED: gfx942 attention_dense: varlen not yet supported");
     if(b.ragged)
     {
         const std::string detail = rocke_dense_detail::partial_tile_reason(&b);
         ROCKE_SPEC_FAIL(reason,
                         cap,
-                        "gfx942 attention_dense needs whole tiles: %s "
+                        "NOT_YET_IMPLEMENTED: gfx942 attention_dense needs whole tiles: %s "
                         "(the partial-tile path is not yet supported)",
                         detail.c_str());
     }

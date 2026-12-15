@@ -185,9 +185,15 @@ bool validate_arch(const void* ctx, char* reason, size_t cap)
                             "use_additive_bias is implemented on the grid body only "
                             "(persistent=False)");
         if(b.paged)
-            ROCKE_SPEC_FAIL(reason, cap, "use_additive_bias is not supported with paged K/V");
+            ROCKE_SPEC_FAIL(
+                reason,
+                cap,
+                "NOT_YET_IMPLEMENTED: use_additive_bias is not supported with paged K/V");
         if(s->kv_segments != 1)
-            ROCKE_SPEC_FAIL(reason, cap, "use_additive_bias is not supported with kv_segments > 1");
+            ROCKE_SPEC_FAIL(
+                reason,
+                cap,
+                "NOT_YET_IMPLEMENTED: use_additive_bias is not supported with kv_segments > 1");
         if(s->kv_storage_dtype != NULL)
             ROCKE_SPEC_FAIL(reason,
                             cap,

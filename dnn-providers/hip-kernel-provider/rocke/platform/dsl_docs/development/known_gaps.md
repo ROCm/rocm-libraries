@@ -302,11 +302,13 @@ native builders, with Python/C++ decision parity and an enrolled selector check.
 **Scope recorded:** 2026-12-15. Selector sign-off requires the decision parity
 check above; builder parity alone does not close this gap.
 
-**Matched support-extension backlog:** bias with paging, KV splitting or the
-KDB/VPF pipeline, and forced CFVST on D64 or paged KV are not implemented in
-either engine. Their `NOT_YET_IMPLEMENTED` refusals are matched support limits,
-not missing C++ parity. Extending them requires both builders and refusal/emitter
-coverage together; this mirror does not relax their admission.
+**Matched support-extension backlog:** gfx942 varlen and ragged partial tiles,
+gfx942 bottom-right causal with a sliding window, bias with paging or KV splitting
+on either architecture, gfx942 bias with the KDB/VPF pipeline, and forced CFVST on
+D64 or paged KV are not implemented in either engine. Their `NOT_YET_IMPLEMENTED`
+refusals are matched support limits, not missing C++ parity. Extending them requires
+both builders and refusal/emitter coverage together; this mirror does not relax
+their admission.
 
 ## 8. Tiling primitives — Python-only authoring layer
 

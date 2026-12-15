@@ -345,9 +345,9 @@ emitted IR.
 - `rocke_attention_dense_gfx950_spec` calculates the concrete gfx950 answers from
   raw spec fields: validation/support reasons, resolved knobs, runtime fields,
   names, LDS, grids, thread blocks, signatures and runtime scalar values.
-- `rocke_attention_dense_gfx942_spec` checks concrete gfx942 verdicts, resolved
-  knobs and geometry from raw fields. Live Python/native comparisons cover
-  refusal text rather than freezing incidental wording in its vectors.
+- `rocke_attention_dense_gfx942_spec` checks concrete gfx942 verdicts and boundary
+  geometry from raw fields. Resolved knobs, LDS policy, field lists, kernargs and
+  refusal text are compared live in the optional gfx942 binding lane.
 - `rocke_gfx942_attention_dense_builder_host` checks refusals, bounded native
   storage, arena lifetime and concurrent builds.
 - `rocke_sha256` checks the digest used in tuned kernel names. For float values
@@ -471,6 +471,11 @@ and its Python counterpart
 The native `rocke_attention_dense_check_additive_bias_reach` uses normalized
 element strides and the actual launch extents, not a cached tuning shape. It
 rejects live indices at or above 2^31 and indices beyond the backing allocation.
+The optional bindings expose
+`<arch>_attention_dense_check_additive_bias_reach(spec, strides, backed_elements)`
+for both architectures, returning `(ok, reason)` without compiling or launching a
+kernel. `strides` is the normalized `(batch, head, row)` tuple; the key stride is
+one, and `backed_elements` counts f32 elements from the tensor's starting offset.
 Native callers remain responsible for Q/output shapes, strides and alignment,
 and optional LSE layout. The C paged contract checks dtype, cache metadata,
 device ordinals and optional host-visible page/length contents in Python order.

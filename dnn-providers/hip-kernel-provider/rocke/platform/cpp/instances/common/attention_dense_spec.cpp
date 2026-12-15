@@ -573,7 +573,8 @@ bool rocke_dense_detail::validate(const rocke_attention_dense_spec_t* s,
         if(s->sliding_window > 0)
             ROCKE_SPEC_FAIL(reason,
                             cap,
-                            "sliding_window needs whole tiles: %s (the partial-tile path has no "
+                            "NOT_YET_IMPLEMENTED: sliding_window needs whole tiles: %s (the "
+                            "partial-tile path has no "
                             "window mask)",
                             partial_tile_reason(s).c_str());
     }
@@ -1348,8 +1349,8 @@ bool rocke_attention_dense_validate_paged_launch(const rocke_attention_dense_spe
                         "paged kv_lens shape (%d,) must be [batch=%d]",
                         launch->kv_lens_len,
                         s->batch);
-    // Python checks each array in turn: dtype, then (device, not representable here), then
-    // innermost stride. Dtypes compare by canonical name, so every alias spelling passes.
+    // Per array: canonical dtype, then device (-1 denotes host; otherwise the K
+    // device), then innermost stride. Alias spellings share one dtype rule.
     const struct
     {
         const char* name;

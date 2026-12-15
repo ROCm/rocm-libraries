@@ -27,6 +27,26 @@ namespace rocke_dense_bind
 {
 namespace py = pybind11;
 
+// A native reason as text: the native reason buffer can cut a long reason
+// mid-codepoint, so undecodable bytes survive as surrogate escapes.
+inline py::str reason_text(const char* reason)
+{
+    PyObject* text = PyUnicode_DecodeUTF8(
+        reason, static_cast<Py_ssize_t>(std::strlen(reason)), "surrogateescape");
+    if(!text)
+        throw py::error_already_set();
+    return py::reinterpret_steal<py::str>(text);
+}
+
+// Raise ValueError carrying the native reason. py::value_error would re-decode
+// the std::string strictly and fail on a cut codepoint; the str object keeps
+// the surrogate-escaped bytes.
+[[noreturn]] inline void raise_reason(const char* reason)
+{
+    PyErr_SetObject(PyExc_ValueError, reason_text(reason).ptr());
+    throw py::error_already_set();
+}
+
 // Strict scalar conversion: 1, True and 1.0 must not be coerced to one another.
 // A bool flag (`nullable`: a `bool | None` field whose None was handled by the
 // caller) is refused with the Python spec's ValueError and text. Every int field
@@ -172,7 +192,7 @@ auto with_kernel(const py::dict& d, const std::string& arch, const char* fn, Con
     // not, so refuse here to hand the caller the complete text.
     char reason[ROCKE_ATTENTION_DENSE_REASON_CAP];
     if(!SupportsFn(&s.spec, target, reason, sizeof(reason)))
-        throw py::value_error(reason);
+        raise_reason(reason);
     rocke_ir_builder_t b;
     auto* k = BuildFn(&b, &s.spec, target);
     auto guard = rocke_bindings::own_builder(&b, rocke_ir_builder_free);
@@ -196,13 +216,13 @@ void validate_paged_launch(const py::dict& fields,
     char reason[ROCKE_ATTENTION_DENSE_REASON_CAP] = {};
     if(arch.find('\0') != std::string::npos
        || !SupportsFn(&s.spec, require_arch(arch), reason, sizeof(reason)))
-        throw py::value_error(reason[0] ? reason : "invalid arch");
+        raise_reason(reason[0] ? reason : "invalid arch");
     const auto& base = s.spec.base;
     rocke_attention_dense_paged_launch_t launch{};
     auto validate = [&](bool read_contents) {
         if(!rocke_attention_dense_validate_paged_launch(
                &base, &launch, read_contents, reason, sizeof(reason)))
-            throw py::value_error(reason);
+            raise_reason(reason);
     };
     if(!base.paged || tables.is_none() || lengths.is_none())
     {
@@ -272,6 +292,22 @@ void register_family(py::module_& m, const char* prefix)
     const std::string ir_fn = "rocke_library_engine." + ir_name;
     const std::string verify_fn = "rocke_library_engine." + verify_name;
 
+    m.def((p + "_check_additive_bias_reach").c_str(),
+          [](const py::dict& fields, const std::array<int32_t, 3>& strides, uint64_t available) {
+              DenseSpec s(fields);
+              char reason[ROCKE_ATTENTION_DENSE_REASON_CAP] = {};
+              bool ok = rocke_attention_dense_check_additive_bias_reach(&s.spec.base,
+                                                                        strides[0],
+                                                                        strides[1],
+                                                                        strides[2],
+                                                                        available,
+                                                                        reason,
+                                                                        sizeof(reason));
+              return py::make_tuple(ok, reason_text(reason));
+          },
+          py::arg("spec"),
+          py::arg("strides"),
+          py::arg("backed_elements"));
     m.def((p + "_validate_paged_launch").c_str(),
           &validate_paged_launch<DenseSpec, SupportsFn>,
           py::arg("spec"),

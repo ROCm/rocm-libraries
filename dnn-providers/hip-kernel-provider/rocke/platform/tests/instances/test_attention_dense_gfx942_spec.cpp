@@ -490,12 +490,14 @@ void check_overflow_and_paged_launch()
         l.block_table_stride = static_cast<int64_t>(std::numeric_limits<int32_t>::max()) + 1;
         CHECK(!rocke_attention_dense_validate_paged_launch(
             &pg.base, &l, true, reason, sizeof(reason)));
+        CHECK(std::strstr(reason, "row stride") != nullptr);
     }
     {
         auto l = metadata;
         l.block_tables_inner_stride = 2;
         CHECK(!rocke_attention_dense_validate_paged_launch(
             &pg.base, &l, true, reason, sizeof(reason)));
+        CHECK(std::strstr(reason, "innermost stride must be 1") != nullptr);
     }
     // Negative: K/V cache shape, contiguity, and dtype mismatches.
     {
@@ -555,6 +557,20 @@ void check_overflow_and_paged_launch()
             spec, &launch, contents, reason, sizeof(reason)));
         CHECK(std::strstr(reason, diagnostic) != nullptr);
     };
+    {
+        auto l = metadata;
+        l.block_tables_device = 1;
+        refused(&pg.base, l, "block_tables must be on the K/V device 0, got 1");
+        l = metadata;
+        l.kv_lens_device = -1;
+        refused(&pg.base, l, "kv_lens must be a GPU array");
+        l = metadata;
+        l.k_device = -1;
+        refused(&pg.base, l, "must be on the K/V device None");
+        l = metadata;
+        l.v_device = 1;
+        refused(&pg.base, l, "v cache must be a GPU array on the K device 0, got 1");
+    }
     // No host copy may be read before the metadata checks, even when contents
     // validation is requested. A missing copy must not hide a bad shape or type.
     for(int dim = 0; dim < 4; ++dim)

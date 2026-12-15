@@ -1314,7 +1314,7 @@ def supports_attention_dense(
     # the window prune is anchored on the top-left diagonal.
     if spec.causal_bottom_right and spec.sliding_window:
         return False, (
-            "gfx942 attention_dense: causal_bottom_right is not supported with "
+            "NOT_YET_IMPLEMENTED: gfx942 attention_dense: causal_bottom_right is not supported with "
             "sliding_window>0"
         )
     # fp8 KV dequant is a gfx950-only loader, so the field lives on the gfx950
@@ -1359,12 +1359,15 @@ def supports_attention_dense(
     # just below, and the seqlen_q check under "Tuning struct" then makes the floor
     # exact for every spec that reaches the persistent builder.
     if spec.varlen:
-        return False, "gfx942 attention_dense: varlen not yet supported"
+        return (
+            False,
+            "NOT_YET_IMPLEMENTED: gfx942 attention_dense: varlen not yet supported",
+        )
     if spec.ragged:
         # The factory sets ragged for any graph whose lengths leave a partial tile;
         # name the length and the tile rather than calling an ordinary graph ragged.
         return False, (
-            f"gfx942 attention_dense needs whole tiles: {partial_tile_reason(spec)} "
+            f"NOT_YET_IMPLEMENTED: gfx942 attention_dense needs whole tiles: {partial_tile_reason(spec)} "
             f"(the partial-tile path is not yet supported)"
         )
     # sliding_window is supported (KV-loop prune + window mask); the shared spec
