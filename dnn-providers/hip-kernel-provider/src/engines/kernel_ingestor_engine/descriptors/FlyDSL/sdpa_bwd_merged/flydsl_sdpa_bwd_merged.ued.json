@@ -10,6 +10,9 @@
     "default": "fb66d0b3-de14-5e9d-ad55-d5b427fbecd3",
     "gfx950": [
       "ea650bca-4201-447a-8a33-41f8cc5ec007"
+    ],
+    "gfx942": [
+      "1891fa17-d8ba-4e4f-807d-9fd30f213657"
     ]
   },
   "predict_engine": {
