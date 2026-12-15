@@ -815,6 +815,41 @@ static void test_dw_dgrad_grid_z_caps(void)
     }
 }
 
+/* The dense lds_swz form's LDS DMAs (dma: 16-byte buffer_load ... lds; wdma:
+ * also ds_read_b64_tr_b16) are gfx950 instructions: the wave64 MFMA arch gate
+ * refuses them on every other target. */
+static void test_toeplitz_dma_is_gfx950_only(void)
+{
+    char reason[ERR_CAP];
+    rocke_direct_depthwise_dgrad_win_spec_t s = rocke_direct_depthwise_dgrad_win_spec_default();
+    s.problem = rocke_direct_conv_problem_default();
+    s.problem.N = 2;
+    s.problem.H = 14;
+    s.problem.W = 14;
+    s.problem.groups = 4;
+    s.problem.cpg = 32;
+    s.problem.kpg = 32;
+    s.block_waves = 4;
+    s.block_h = 14;
+    s.mfma = true;
+    s.prefetch_rows = 2;
+    s.fwd = true;
+    s.dense = true;
+    s.lds_swz = true;
+    s.dma = true;
+    for(int wdma = 1; wdma >= 0; --wdma)
+    {
+        s.wdma = wdma != 0;
+        CHECK(rocke_direct_depthwise_dgrad_win_is_valid_spec(&s, "gfx950", reason, sizeof(reason)),
+              "the dma form refused on gfx950: %s",
+              reason);
+        check_win_refused(
+            "dma on gfx942", &s, "gfx942", "mfma needs one of ('gfx950',) (got gfx942)");
+        check_win_refused(
+            "dma on gfx1250", &s, "gfx1250", "mfma needs one of ('gfx950',) (got gfx1250)");
+    }
+}
+
 static void test_toeplitz_wmma_refusals(void)
 {
     char reason[ERR_CAP];
@@ -1647,6 +1682,7 @@ int main(void)
     test_wmma_kernels_refuse_per_axis_padding();
     test_stem_wmma_kernels_refuse_per_axis_padding();
     test_toeplitz_wmma_refusals();
+    test_toeplitz_dma_is_gfx950_only();
     test_dw_fwd_build_null_arch();
     test_dw_fwd_grid_z_boundary();
     test_scalar_dw_and_smallc_grid_caps();

@@ -29,7 +29,9 @@
  * image-per-block wgrad spec, from index 349 the depthwise wgrad spec, from
  * index 356 the small-C wgrad stems of the AOT grid, from index 371 the
  * WIP knobs of the direct wgrad kernels with rocke_wgrad_slab_fold_spec_t,
- * indices 427..496 reserved for sibling changes, and from index 497 the
+ * from index 410 the register-reduction knobs, indices 427..460 reserved for
+ * sibling changes, from index 461 the rocke_dw_wgrad_mfma_spec_t adir form,
+ * indices 464..496 reserved for sibling changes, and from index 497 the
  * tiled wgrad pp_sched and pk16 split cap configs) identically to the
  * Python emitter
  * conv_direct_grouped_emit.py, builds the
@@ -182,9 +184,13 @@ static int make_4c_bf16_cfg(int idx, rocke_direct_conv_4c_spec_t* s4, const char
 #define WGRAD_WIP_CFG_BASE 371
 /* Register-reduction knobs follow the 39 direct wgrad WIP ones. */
 #define REG_KNOB_CFG_BASE 410
-/* Indices 427..496 belong to sibling changes to this emitter; until they land
- * both engines refuse them (not "unknown config", which ends the family). */
+/* Indices 427..460 and 464..496 belong to sibling changes to this emitter;
+ * until they land both engines refuse them (not "unknown config", which ends
+ * the family). */
 #define RESERVED_CFG_BASE 427
+/* rocke_dw_wgrad_mfma_spec_t adir takes 461..463. */
+#define DW_ADIR_CFG_BASE 461
+#define DW_ADIR_END 464
 /* Tiled wgrad pp_sched and the pk16 split cap follow the reserved indices. */
 #define WGRAD_PPS_CFG_BASE 497
 
@@ -3099,6 +3105,44 @@ static int make_wgrad_pp_cfg(int idx, rocke_direct_wgrad_tiled_spec_t* ts)
     }
 }
 
+/* DwWgradMfmaSpec adir, emitted as DW_ADIR_CFG_BASE + idx (see _dw_adir_spec
+ * in the Python emitter): with swz and xcd_pair, at stride 2 (7x7) and with
+ * two packed images. Returns 0 on success, -1 if unknown. */
+static int make_dw_adir_cfg(int idx, rocke_dw_wgrad_mfma_spec_t* dm)
+{
+    *dm = rocke_dw_wgrad_mfma_spec_default();
+    switch(idx)
+    {
+    case 0: /* adir + swz + xcd_pair */
+        dm->problem = mk_dwp(96);
+        dm->rows_per_chunk = 32;
+        dm->target_blocks = 4096;
+        dm->adir = true;
+        dm->swz = true;
+        dm->xcd_pair = true;
+        return 0;
+    case 1: /* adir at stride 2, 7x7 */
+        dm->problem = mk_dwp(64);
+        mk_filter(&dm->problem, 7, 7, 3, 2);
+        dm->problem.H = 28;
+        dm->problem.W = 28;
+        dm->q_tiles = 4;
+        dm->adir = true;
+        return 0;
+    case 2: /* adir with two packed images */
+        dm->problem = mk_dwp(64);
+        mk_filter(&dm->problem, 5, 5, 0, 1);
+        dm->problem.H = 10;
+        dm->problem.W = 6;
+        dm->q_tiles = 5;
+        dm->unfold_n = 2;
+        dm->adir = true;
+        return 0;
+    default:
+        return -1;
+    }
+}
+
 /* Tiled wgrad pp_sched and the pk16 split cap, emitted as WGRAD_PPS_CFG_BASE
  * + idx (see _wgrad_pps_spec in the Python emitter). Returns 0 on success, -1
  * if unknown. */
@@ -4023,6 +4067,20 @@ int main(int argc, char** argv)
             return 2;
         }
         kind = KIND_WGRAD_TILED;
+    }
+    else if(idx >= DW_ADIR_END)
+    {
+        fprintf(stderr, "config index %d is reserved\n", idx);
+        return 1;
+    }
+    else if(idx >= DW_ADIR_CFG_BASE)
+    {
+        if(make_dw_adir_cfg(idx - DW_ADIR_CFG_BASE, &swd.dw_mfma) != 0)
+        {
+            fprintf(stderr, "unknown config index %d\n", idx);
+            return 2;
+        }
+        kind = KIND_DW_WGRAD_MFMA;
     }
     else if(idx >= RESERVED_CFG_BASE)
     {
