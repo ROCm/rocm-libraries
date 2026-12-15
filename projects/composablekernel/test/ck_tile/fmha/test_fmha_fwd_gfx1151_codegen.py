@@ -72,13 +72,11 @@ class TestGfx1151Codegen(unittest.TestCase):
         self.assertTrue(whole)
         self.assertTrue(all(_biased(k) for k in whole))
 
-    def test_d128_biased_has_both_whole_k_tiles_and_the_family_fallback(self):
+    def test_d128_biased_has_one_whole_k_tile_and_the_family_fallback(self):
         d128 = [k for k in _kernels(["gfx1151"]) if k.F_hdim == 128 and _biased(k)]
         tiles = {(k.F_tile.F_bm0, k.F_tile.F_bn0, k.F_tile.F_bk0) for k in d128}
-        self.assertEqual(
-            {t for t in tiles if t[2] == 128}, {(64, 32, 128), (128, 64, 128)}
-        )
-        # Inputs outside the whole-K ranges fall back to the gfx115 tile: every biased
+        self.assertEqual({t for t in tiles if t[2] == 128}, {(64, 32, 128)})
+        # Inputs outside the whole-K range fall back to the gfx115 tile: every biased
         # pipeline keeps one.
         fallback = {k.F_pipeline.name for k in d128 if k.F_tile.F_bk0 != 128}
         self.assertEqual(fallback, {k.F_pipeline.name for k in d128})
@@ -95,7 +93,6 @@ class TestGfx1151Codegen(unittest.TestCase):
         self.assertIn("a.max_seqlen_q >= 64", constraints[64])
         self.assertIn("a.max_seqlen_q <= 384", constraints[64])
         self.assertIn("a.seqlen_k <= 4096", constraints[64])
-        self.assertIn("a.max_seqlen_q > 384", constraints[128])
 
     def test_d128_tiles_are_ordered_by_rows(self):
         # The generator asserts this ordering; keep the invariant visible here.

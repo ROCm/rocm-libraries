@@ -1773,23 +1773,20 @@ class KernelComponentFactoryGfx1151(KernelComponentFactoryGfx115):
     def get_hdim_tile_size_dict(cls, dtype: str) -> Optional[dict]:
         result = super().get_hdim_tile_size_dict(dtype)
         if dtype in cls._DT_FP16_BF16:
-            # With elementwise bias: 64 rows and 32-key steps for short queries (not a single
-            # row), 128 rows and 64-key steps for longer ones; both stage K once per step.
-            # Short queries over long keys keep the gfx115 tiles.
-            biased = "t.bias_type == bias_enum::elementwise_bias"
+            # With elementwise bias and 64 <= Q <= 384 (not a single row): 64 rows and 32-key
+            # steps, staging K once per step. Longer queries and long keys keep the gfx115
+            # tiles: a 128-row whole-K tile is slower for fp16 and with a causal mask.
             m64_d128_constraint = (
-                f"{biased} && a.max_seqlen_q >= 64 && a.max_seqlen_q <= 384 && "
-                "a.seqlen_k <= 4096"
+                "t.bias_type == bias_enum::elementwise_bias && "
+                "a.max_seqlen_q >= 64 && a.max_seqlen_q <= 384 && a.seqlen_k <= 4096"
             )
-            m128_d128_constraint = f"{biased} && a.max_seqlen_q > 384"
             m64 = FmhaFwdTileSize( 64,  32, 128, 128,  32,  128,  4, 1, 1,  4, 1, 1,  16, 16, 16,  16, 16, 16,  -1, CppConstraint(m64_d128_constraint))  # fmt: skip
-            m128 = FmhaFwdTileSize(128,  64, 128, 128,  64,  128,  8, 1, 1,  8, 1, 1,  16, 16, 16,  16, 16, 16,   6, CppConstraint(m128_d128_constraint))  # fmt: skip
             # Tiles stay ordered by bm0; any family M64 tile keeps priority.
             tiles = result[(128, 128)]
             first_m128 = next(
                 (i for i, t in enumerate(tiles) if t.F_bm0 >= 128), len(tiles)
             )
-            result[(128, 128)] = tiles[:first_m128] + [m64, m128] + tiles[first_m128:]
+            result[(128, 128)] = tiles[:first_m128] + [m64] + tiles[first_m128:]
         return result
 
 
