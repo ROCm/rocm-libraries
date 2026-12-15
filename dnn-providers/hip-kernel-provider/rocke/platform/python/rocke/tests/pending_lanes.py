@@ -418,8 +418,8 @@ class Compilers:
     of LLVM major ``llvm_major``, those built from one of the llvm-project
     commits ``llvm_commits`` (each at least 12 hex digits), or, when both are
     given, those that are both. Two builds of one LLVM major can differ (one
-    spills where the other does not), so a record measured on one build names
-    its commit."""
+    spills where the other does not), so a record measured on a build whose
+    count differs from its major's names that build's commit."""
 
     llvm_major: int | None = None
     llvm_commits: tuple[str, ...] = ()
@@ -448,6 +448,12 @@ class Compilers:
                 "tuple of llvm-project commits, each 12 to 40 lowercase hex digits"
             )
 
+    @property
+    def names_builds(self) -> bool:
+        """Whether these are named builds (llvm-project commits), not every
+        build of an LLVM major."""
+        return bool(self.llvm_commits)
+
     def include(self, build: CompilerBuild) -> bool:
         """Whether ``build`` (``rocke.tests.comgr.loaded_compiler_build()``) is
         one of these compilers; a build whose major or commit is unknown is
@@ -465,7 +471,13 @@ class MeasuredBudget:
     """The scratch bytes, or the spilled SGPRs, one test allows one kernel on
     some compilers, pending a retune. What the bytes bound is the test's own
     check: total spill, or spill above a reference build of the same kernel.
-    ``sgpr_spills`` counts SGPRs spilled to VGPR lanes without scratch."""
+    ``sgpr_spills`` counts SGPRs spilled to VGPR lanes without scratch.
+
+    A budget keyed by an LLVM major covers every build of that major, so a
+    compiler update within the major that spills no more passes; one keyed by
+    named builds (llvm-project commits) holds those builds to their own
+    counts and wins over a major budget of the same kernel
+    (:func:`measured_budget`)."""
 
     path: str
     kernel_name: str
@@ -1724,7 +1736,11 @@ _LLVM_24_ROCM_10_2_COMMIT = "bdc35841c97f"
 _COMPILER_24 = f"AMD clang 24.0.0git (llvm-project {_LLVM_24_CI_COMMIT})"
 _LLVM_20 = Compilers(llvm_major=20)
 _LLVM_24 = Compilers(llvm_major=24)
-# CI's LLVM 24 builds since its TheRock update to ed701ce717a4 (above).
+# CI's LLVM 24 builds since its TheRock update to ed701ce717a4 (above). The
+# budgets measured on them are keyed by LLVM 24 (_LLVM_24), so a later CI build
+# of LLVM 24 that spills no more passes, and one that spills more fails. A
+# kernel whose counts differ between LLVM 24 builds keeps one record per build,
+# these three builds' record named by this set.
 _LLVM_24_CI_SINCE_ED701CE = Compilers(
     llvm_major=24,
     llvm_commits=(
@@ -1872,9 +1888,10 @@ MEASURED_BUDGETS: tuple[MeasuredBudget, ...] = (
             36,
         ),
     ),
-    # Its interleaved-columns twin spills a different amount on CI's LLVM 24
-    # builds since ed701ce717a4, so it holds one record per measured count. The
-    # ROCm 10.1 and 10.2 releases' builds spill neither.
+    # Its interleaved-columns twin spills less on CI's LLVM 24 builds before
+    # ed701ce717a4 than on those since, so those builds keep their own, stricter
+    # record beside the LLVM 24 one. The ROCm 10.1 and 10.2 releases' builds
+    # spill neither.
     *_measured(
         _GDN_DECODE_FUSED,
         _LLVM_24_CI_BEFORE_ED701CE,
@@ -1890,7 +1907,7 @@ MEASURED_BUDGETS: tuple[MeasuredBudget, ...] = (
     ),
     *_measured(
         _GDN_DECODE_FUSED,
-        _LLVM_24_CI_SINCE_ED701CE,
+        _LLVM_24,
         "gfx950 single-wave conv_once decode, f32 state, WTK 4, conv and per-lane norm, "
         f"interleaved columns: {_COMPILER_24_CI_SINCE_ED701CE} spill this many "
         "bytes more loading the rows first than late (0 B late)",
@@ -1917,7 +1934,7 @@ MEASURED_BUDGETS: tuple[MeasuredBudget, ...] = (
     ),
     *_measured(
         _GDN_DECODE_SPEC,
-        _LLVM_24_CI_SINCE_ED701CE,
+        _LLVM_24,
         "gfx950 unfused decode, f32 state, head_k_dim 192: the tile (1, 2, 2) "
         "that auto dispatch picks there, the first its register rule admits. "
         f"{_COMPILER_24_CI_SINCE_ED701CE} fill the wave's 512 registers and spill "
@@ -1945,7 +1962,7 @@ MEASURED_BUDGETS: tuple[MeasuredBudget, ...] = (
     ),
     *_measured(
         _DENSE_BWD_IR,
-        _LLVM_24_CI_SINCE_ED701CE,
+        _LLVM_24,
         "gfx942 bf16 d128 dense backward split dQ kernels of the golden dense "
         f"instances: {_COMPILER_24_CI_SINCE_ED701CE} hold them at 256 arch VGPRs "
         "and spill this many bytes",
@@ -1973,7 +1990,7 @@ MEASURED_BUDGETS: tuple[MeasuredBudget, ...] = (
     ),
     *_measured(
         _BWD_DQ,
-        _LLVM_24_CI_SINCE_ED701CE,
+        _LLVM_24,
         f"gfx942 d128 split dQ kernels: {_BWD_SAMPLED_GATE}",
         ("rocke_attn_bwd_dq_bf16_d128_thd_none_sv1_0406d70c22", 64),
         ("rocke_attn_bwd_dq_bf16_d128_thd_none_sv1_7957efd87e", 64),
@@ -1984,25 +2001,34 @@ MEASURED_BUDGETS: tuple[MeasuredBudget, ...] = (
     ),
     *_measured(
         _BWD_DQ_SCHED,
-        _LLVM_24_CI_SINCE_ED701CE,
+        _LLVM_24,
         f"gfx942 d128 split dQ kernels: {_BWD_SAMPLED_GATE}",
         ("rocke_attn_bwd_dq_bf16_d128_thd_none_sv1_ace0e44d0b", 64),
         ("rocke_attn_bwd_dq_fp16_d128_batched_band_sv8_ace0e44d0b", 64),
     ),
     *_measured(
         _BWD_RING_SCHED,
-        _LLVM_24_CI_SINCE_ED701CE,
+        _LLVM_24,
         f"gfx950 fp16 d64 band main kernel on a ring schedule: {_BWD_SAMPLED_GATE}",
         ("rocke_attn_bwd_main_fp16_d64_batched_direct_band_sv8_e090c50c61", 16),
     ),
     *_measured_sgpr_spills(
         _BWD_MIRROR,
-        _LLVM_24_CI_SINCE_ED701CE,
-        "gfx942 fp16 band mirror-pairing main kernels of the default configuration (d32, d64, "
-        "and the d64 one-tile twin at edge tiles): "
-        f"{_COMPILER_24_CI_SINCE_ED701CE} spill this many SGPRs, with no scratch",
+        _LLVM_24,
+        "gfx942 fp16 band mirror-pairing main kernels of the default configuration (d32): "
+        f"{_COMPILER_24_CI_SINCE_ED701CE} and the ROCm 10.1 and 10.2 releases' "
+        "LLVM 24 builds spill this many SGPRs, with no scratch",
         ("rocke_attn_bwd_main_fp16_d32_batched_direct_band_sv8_104442001d", 1),
         ("rocke_attn_bwd_main_fp16_d32_batched_direct_band_sv8_c261cca1bd", 1),
+    ),
+    # Its d64 one-tile twin at edge tiles spills a different count on each
+    # LLVM 24 build measured, so it holds one record per build.
+    *_measured_sgpr_spills(
+        _BWD_MIRROR,
+        _LLVM_24_CI_SINCE_ED701CE,
+        "gfx942 fp16 band mirror-pairing main kernel of the default configuration, "
+        f"the d64 one-tile twin at edge tiles: {_COMPILER_24_CI_SINCE_ED701CE} spill "
+        "this many SGPRs, with no scratch",
         ("rocke_attn_bwd_main_fp16_d64_batched_direct_band_sv8_d8d6de58be", 1),
     ),
     *_measured_sgpr_spills(
@@ -2081,17 +2107,18 @@ def measured_budget(
 ) -> MeasuredBudget | None:
     """The measured budget the test file ``path`` holds for ``kernel_name`` on
     the compiler ``build`` (``rocke.tests.comgr.loaded_compiler_build()``), or
-    None when it holds none for that compiler."""
-    return next(
-        (
-            budget
-            for budget in MEASURED_BUDGETS
-            if budget.path == path
-            and budget.kernel_name == kernel_name
-            and budget.compilers.include(build)
-        ),
-        None,
-    )
+    None when it holds none for that compiler: the budget that names the
+    build's llvm-project commit when there is one, else the one keyed by its
+    LLVM major. A build of a major no budget names gets None."""
+    covering = [
+        budget
+        for budget in MEASURED_BUDGETS
+        if budget.path == path
+        and budget.kernel_name == kernel_name
+        and budget.compilers.include(build)
+    ]
+    named = [budget for budget in covering if budget.compilers.names_builds]
+    return next(iter(named or covering), None)
 
 
 def measured_scratch_allowance(
