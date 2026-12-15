@@ -1,0 +1,68 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+import unittest
+
+import numpy as np
+
+import hostnumerics as hn
+
+CONVERSION = hn.ScalarConversionOptions(
+    hn.IntegerRounding.TowardZero, hn.IntegerOverflow.Identity
+)
+
+
+class AxisReductionTests(unittest.TestCase):
+    def test_signed_maximum(self):
+        # Tutorial: keep the reduced axis so the maximum broadcasts back over each row.
+        x = hn.Tensor.from_values(
+            hn.ScalarType.Float64, [2, 2], [-4, -1, -2, -3], CONVERSION
+        )
+        peaks = hn.max(x, axis=1, keepdims=True)
+        np.testing.assert_array_equal(hn.decode_to_numpy(peaks), [[-1], [-2]])
+        np.testing.assert_array_equal(hn.decode_to_numpy(hn.mean(x, 0)), [-3, -2])
+
+    def test_reversed_axes_and_broadcast(self):
+        a = np.arange(24, dtype=np.float32).reshape(2, 3, 4)[:, ::-1, ::-1]
+        x = hn.copy_from_numpy(a, layout="preserve")
+        for fn, oracle in ((hn.mean, np.mean), (hn.sum, np.sum), (hn.max, np.max)):
+            for axis in range(3):
+                for keep in (True, False):
+                    y = fn(x, axis, keepdims=keep)
+                    np.testing.assert_array_equal(
+                        hn.decode_to_numpy(y), oracle(a, axis, keepdims=keep)
+                    )
+        repeated = x[:, :1, :].broadcast_to([2, 3, 4])
+        np.testing.assert_array_equal(
+            hn.decode_to_numpy(hn.sum(repeated, 1)), 3 * a[:, 0, :]
+        )
+
+    def test_compensation_and_finite_means(self):
+        for dtype in (np.float32, np.float64):
+            high = np.finfo(dtype).max
+            x = hn.copy_from_numpy(np.array([1e20, 1, -1e20], dtype), layout="compact")
+            self.assertEqual(hn.sum(x, 0).item(), 1)
+            self.assertEqual(hn.mean(x, 0).item(), dtype(1 / 3))
+            y = hn.copy_from_numpy(np.array([high, high], dtype), layout="compact")
+            self.assertEqual(hn.mean(y, 0).item(), high)
+
+    def test_nonfinite_slices(self):
+        x = hn.copy_from_numpy(
+            np.array([[np.inf, 2], [np.inf, -np.inf], [np.nan, 2], [-np.inf, -np.inf]]),
+            layout="compact",
+        )
+        for fn in (hn.mean, hn.sum):
+            np.testing.assert_array_equal(
+                hn.decode_to_numpy(fn(x, 1)), [np.inf, np.nan, np.nan, -np.inf]
+            )
+        np.testing.assert_array_equal(
+            hn.decode_to_numpy(hn.max(x, 1)), [np.inf, np.inf, np.nan, -np.inf]
+        )
+
+    def test_invalid_input(self):
+        x = hn.Tensor(hn.ScalarType.Float64, hn.Shape([0, 3]))
+        for fn in (hn.mean, hn.sum, hn.max):
+            with self.assertRaises(RuntimeError):
+                fn(x, 2)
+            with self.assertRaises(RuntimeError):
+                fn(hn.Tensor(hn.ScalarType.Int32, hn.Shape([2])), 0)

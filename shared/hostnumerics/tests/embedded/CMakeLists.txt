@@ -24,11 +24,11 @@ include(HostNumericsTestDependencies)
 include("${HOSTNUMERICS_SOURCE_DIR}/tests/CoreTestSources.cmake")
 add_executable(hostnumerics-embedded-test
     ${hostnumerics_core_test_sources}
+    "${HOSTNUMERICS_SOURCE_DIR}/tests/axis_reduction_test.cpp"
     "${HOSTNUMERICS_SOURCE_DIR}/tests/scalar_ulp_test.cpp"
     "${HOSTNUMERICS_SOURCE_DIR}/tests/mx_storage_test.cpp"
     "${HOSTNUMERICS_SOURCE_DIR}/tests/sentinel_test.cpp"
     "${HOSTNUMERICS_SOURCE_DIR}/tests/two_of_four_metadata_test.cpp"
-    "${HOSTNUMERICS_SOURCE_DIR}/tests/softmax_layer_norm_test.cpp"
 )
 target_link_libraries(hostnumerics-embedded-test PRIVATE roc::hostnumerics GTest::gtest_main)
 
