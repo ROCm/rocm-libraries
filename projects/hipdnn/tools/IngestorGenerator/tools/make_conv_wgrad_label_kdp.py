@@ -132,6 +132,9 @@ def main():
                 )
                 helpers.append(h)
         kernels = []
+        for h in range(len(helpers)):
+            ordinal += 1
+            helpers[h] = dataclasses.replace(helpers[h], threads=ordinal)
         for s in specs + helpers:
             ok, why = lab.supports_gfx950_conv_wgrad_aot_c2b(s)
             if not ok:
