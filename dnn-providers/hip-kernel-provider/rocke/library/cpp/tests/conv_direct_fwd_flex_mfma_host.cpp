@@ -12,13 +12,18 @@
  * capability gate, the dtype, the extents, groups, stride-and-dilation, the
  * channel granules, the bk and split_c knobs, the tap-count limit, the i32
  * limits of the buffer descriptors, the workspace slab and the workspace size,
- * and the rules of the WIP knobs (bx, cs, wt, ds / h1 / zf, kmaj, sw, grp,
- * xt8, flat, c_tail, k_tail).
+ * and the rules of the WIP knobs (bx, cs, wt, ds / h1 / zf / zl, xcd, kmaj,
+ * sw, grp, xt8, flat, c_tail, k_tail).
+ *
+ * It also pins the refusals of the tiled dgrad filter transpose builder (cpg
+ * off a multiple of 8, static channels, fp32) to Python's texts: the builder
+ * is what keeps the race-free tile contract.
  */
 #include <stdio.h>
 #include <string.h>
 
 #include "rocke/instance_conv_direct_fwd_flex_mfma.h"
+#include "rocke/instance_conv_direct_grouped.h"
 
 #define ERR_CAP 1024
 
@@ -138,6 +143,12 @@ static void test_knobs_accepted(void)
     s.kmaj = true;
     expect_ok("xcd kmaj", &s);
     s = base_spec();
+    s.xcd = 2;
+    s.sw = true;
+    expect_ok("xcd 2 sw", &s);
+    s.xcd = 3;
+    expect_ok("xcd 3 sw", &s);
+    s = base_spec();
     s.sw = true;
     expect_ok("sw", &s);
     s = base_spec();
@@ -174,6 +185,18 @@ static void test_knobs_accepted(void)
     s.problem.KW = 1;
     s.problem.PAD = 0;
     expect_ok("ds zf (1x1 s2)", &s);
+    s.zl = 8;
+    s.bx = 128;
+    expect_ok("ds zf zl", &s);
+    s.xcd = 1;
+    expect_refused("zl with xcd", &s, "gfx950", "zl: zf with cs 1, no xcd / k_tail");
+    s.xcd = 0;
+    s.zl = -1;
+    expect_refused("zl -1", &s, "gfx950", "zl: zf with cs 1, no xcd / k_tail");
+    s.zf = false;
+    expect_refused("zl without zf", &s, "gfx950", "zl: needs zf");
+    s.zl = 8;
+    expect_refused("zl 8 without zf", &s, "gfx950", "zl: needs zf");
 }
 
 static void test_arch_and_dtype_refusals(void)
@@ -513,6 +536,89 @@ static void test_wip_knob_refusals(void)
     }
 }
 
+/* The xcd values and the dgrad phases of the cs 4 kernel. */
+static void test_xcd_and_cs4_ds_refusals(void)
+{
+    rocke_fwd_flex_mfma_spec_t s = base_spec();
+    s.xcd = 4;
+    expect_refused(
+        "xcd 4", &s, "gfx950", "xcd: off, on, 2 (contiguous XCD runs) or 3 (no rotation)");
+    s.xcd = 2;
+    expect_refused("xcd 2 without sw", &s, "gfx950", "xcd 2 / 3: sw, cs 1, no ds / zl");
+    s.xcd = 3;
+    expect_refused("xcd 3 without sw", &s, "gfx950", "xcd 2 / 3: sw, cs 1, no ds / zl");
+    s = base_spec();
+    s.problem.cpg = 128;
+    s.problem.kpg = 128;
+    s.bx = 128;
+    s.bk = 128;
+    s.cs = 4;
+    s.ds = true;
+    s.wt = true;
+    expect_refused("cs 4 ds", &s, "gfx950", "ds: no cs 4 (its kernel has no dgrad phases)");
+}
+
+/* A tiled dgrad filter transpose spec over a 3x3 problem with the given
+ * channels and dtype. */
+static rocke_direct_transpose_weights_dgrad_spec_t
+    tiled_transpose_spec(int cpg, int kpg, const char* dtype, bool runtime_channels)
+{
+    rocke_direct_transpose_weights_dgrad_spec_t s;
+    memset(&s, 0, sizeof s);
+    s.problem = rocke_direct_conv_problem_default();
+    s.problem.N = 2;
+    s.problem.H = 19;
+    s.problem.W = 21;
+    s.problem.groups = 1;
+    s.problem.cpg = cpg;
+    s.problem.kpg = kpg;
+    s.problem.KH = 3;
+    s.problem.KW = 3;
+    s.problem.PAD = 1;
+    s.problem.stride = 1;
+    s.problem.dil_h = 1;
+    s.problem.dil_w = 1;
+    s.problem.dtype = dtype;
+    s.runtime_channels = runtime_channels;
+    s.tiled = true;
+    return s;
+}
+
+static void expect_transpose_refused(const char* what,
+                                     const rocke_direct_transpose_weights_dgrad_spec_t* s,
+                                     const char* expected)
+{
+    rocke_ir_builder_t b = {};
+    rocke_kernel_def_t* k;
+    if(rocke_ir_builder_init(&b, "tiled_transpose_refusal") != ROCKE_OK)
+    {
+        CHECK(false, "%s: builder init failed", what);
+        return;
+    }
+    k = rocke_build_direct_transpose_weights_dgrad_new(&b, s, "gfx950");
+    CHECK(k == NULL, "%s: the build was not refused", what);
+    const char* err = rocke_ir_builder_error(&b);
+    CHECK(err != NULL && strstr(err, expected) != NULL,
+          "%s: reason \"%s\" lacks \"%s\"",
+          what,
+          err ? err : "(none)",
+          expected);
+    rocke_ir_builder_free(&b);
+}
+
+static void test_tiled_transpose_refusals(void)
+{
+    rocke_direct_transpose_weights_dgrad_spec_t s = tiled_transpose_spec(204, 72, "fp16", true);
+    expect_transpose_refused(
+        "cpg 204", &s, "tiled dgrad filter transpose needs cpg and kpg to be multiples of 8");
+    s = tiled_transpose_spec(64, 72, "fp16", false);
+    expect_transpose_refused(
+        "static channels", &s, "tiled dgrad filter transpose needs runtime channels and fp16/bf16");
+    s = tiled_transpose_spec(64, 72, "fp32", true);
+    expect_transpose_refused(
+        "fp32", &s, "tiled dgrad filter transpose needs runtime channels and fp16/bf16");
+}
+
 int main(void)
 {
     test_accepted();
@@ -521,6 +627,8 @@ int main(void)
     test_arch_and_dtype_refusals();
     test_problem_refusals();
     test_knob_refusals();
+    test_xcd_and_cs4_ds_refusals();
+    test_tiled_transpose_refusals();
     if(g_failures != 0)
     {
         fprintf(stderr, "%d check(s) failed\n", g_failures);

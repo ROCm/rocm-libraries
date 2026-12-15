@@ -38,8 +38,23 @@ namespace
 
 constexpr int64_t kI32Max = kOob;
 
-const char* const kFlagNames[15] = {
-    "bf16", "xcd", "km", "ct", "cs4", "cs2", "wt", "ds", "h1", "zf", "kx", "fr", "x8", "gr", "sw"};
+const char* const kFlagNames[17] = {"bf16",
+                                    "xcd",
+                                    "xc2",
+                                    "xr0",
+                                    "km",
+                                    "ct",
+                                    "cs4",
+                                    "cs2",
+                                    "wt",
+                                    "ds",
+                                    "h1",
+                                    "zf",
+                                    "kx",
+                                    "fr",
+                                    "x8",
+                                    "gr",
+                                    "sw"};
 
 /* a * b, saturated at INT64_MAX (Python's ints do not wrap). */
 long long mul_sat(long long a, long long b)
@@ -299,13 +314,18 @@ V opaque(rocke_ir_builder_t* b, V v, bool sgpr)
 
 void dma_lds(rocke_ir_builder_t* b, V rsrc, V dst, V voff, V soff)
 {
+    /* soff is an "s" operand: readfirstlane it (it is wave-uniform). The
+     * hazard recognizer cannot see inside the asm: on GFX9 an LDS DMA reading
+     * M0 right after an SALU write of M0 needs one wait state, so the s_nop 0
+     * is explicit (here and in dma_lds_at). */
+    V so = rocke_b_readfirstlane(b, soff);
     V m0 = rocke_b_readfirstlane(b, rocke_b_trunc(b, dst, rocke_i32()));
-    V ops[4] = {voff, rsrc, soff, m0};
+    V ops[4] = {voff, rsrc, so, m0};
     rocke_inline_asm_opts_t opts = {};
     opts.sideeffect = true;
     opts.sideeffect_set = true;
     rocke_b_inline_asm(b,
-                       "s_mov_b32 m0, $3\n\tbuffer_load_dwordx4 $0, $1, $2 offen lds",
+                       "s_mov_b32 m0, $3\n\ts_nop 0\n\tbuffer_load_dwordx4 $0, $1, $2 offen lds",
                        "v,s,s,s,~{m0},~{memory}",
                        ops,
                        4,
@@ -316,9 +336,9 @@ void dma_lds(rocke_ir_builder_t* b, V rsrc, V dst, V voff, V soff)
 
 void dma_lds_at(rocke_ir_builder_t* b, V rsrc, V base, int imm, V voff, V soff)
 {
-    V ops[4] = {voff, rsrc, soff, base};
+    V ops[4] = {voff, rsrc, rocke_b_readfirstlane(b, soff), base};
     std::string tmpl = "s_add_u32 m0, $3, " + std::to_string(imm)
-                       + "\n\tbuffer_load_dwordx4 $0, $1, $2 offen lds";
+                       + "\n\ts_nop 0\n\tbuffer_load_dwordx4 $0, $1, $2 offen lds";
     rocke_inline_asm_opts_t opts = {};
     opts.sideeffect = true;
     opts.sideeffect_set = true;
@@ -388,7 +408,15 @@ extern "C" long long rocke_fwd_flex_mfma_items(const rocke_fwd_flex_mfma_spec_t*
 
 extern "C" void rocke_fwd_flex_mfma_grid(const rocke_fwd_flex_mfma_spec_t* s, int grid[3])
 {
-    const long long items = rocke_fwd_flex_mfma_items(s);
+    long long items = rocke_fwd_flex_mfma_items(s);
+    if(s->zl)
+    {
+        /* zl: the light zero units after the items */
+        const rocke_direct_conv_problem_t* p = &s->problem;
+        const std::pair<int, int> st = ds_strides(s);
+        const long long nxp = (long long)p->N * cdiv_ll(p->H, st.first) * cdiv_ll(p->W, st.second);
+        items += cdiv_ll(nxp, kZlPx);
+    }
     grid[0] = (int)(items < kPersist ? items : kPersist);
     grid[1] = 1;
     grid[2] = 1;
@@ -420,7 +448,7 @@ extern "C" rocke_status_t
         return ROCKE_ERR_VALUE;
     }
     const rocke_direct_conv_problem_t* p = &s->problem;
-    char f_buf[48], p_buf[48], s_buf[24], d_buf[48], k_buf[24], sc_buf[24], x_buf[24];
+    char f_buf[48], p_buf[48], s_buf[24], d_buf[48], k_buf[24], sc_buf[24], x_buf[24], zl_buf[24];
     snprintf(f_buf, sizeof f_buf, "f%dx%d", p->KH, p->KW);
     snprintf(p_buf, sizeof p_buf, "p%dx%d", p->PAD, rocke_direct_conv_problem_pad_w(p));
     snprintf(s_buf, sizeof s_buf, "s%d", p->stride);
@@ -435,9 +463,16 @@ extern "C" rocke_status_t
     {
         x_buf[0] = '\0';
     }
-    const char* parts[7] = {f_buf, p_buf, s_buf, d_buf, k_buf, sc_buf, x_buf};
-    int on[15] = {problem_is_bf16(p) ? 1 : 0,
-                  s->xcd,
+    zl_buf[0] = '\0';
+    if(s->zl)
+    {
+        snprintf(zl_buf, sizeof zl_buf, "zl%d", s->zl);
+    }
+    const char* parts[8] = {f_buf, p_buf, s_buf, d_buf, k_buf, sc_buf, x_buf, zl_buf};
+    int on[17] = {problem_is_bf16(p) ? 1 : 0,
+                  s->xcd ? 1 : 0,
+                  s->xcd == 2,
+                  s->xcd == 3,
                   s->kmaj,
                   s->c_tail,
                   s->cs == 4,
@@ -451,7 +486,7 @@ extern "C" rocke_status_t
                   s->xt8,
                   s->grp,
                   s->sw};
-    return rocke_kernel_name_join(s->name, parts, 7, kFlagNames, on, 15, out, out_cap, NULL);
+    return rocke_kernel_name_join(s->name, parts, 8, kFlagNames, on, 17, out, out_cap, NULL);
 }
 
 namespace
@@ -507,8 +542,17 @@ const char*
         /* (checked here: the ds branch below goes on with ds off and zf kept) */
         return "zf: needs ds";
     }
+    if(spec0->zl && !spec0->zf)
+    {
+        /* (zl, negative or not, adds light zero units only for a zf spec) */
+        return "zl: needs zf";
+    }
     if(spec0->ds)
     {
+        if(spec0->cs == 4)
+        {
+            return "ds: no cs 4 (its kernel has no dgrad phases)";
+        }
         const rocke_direct_conv_problem_t* p = &spec0->problem;
         const bool dilated = p->dil_h != 1 || p->dil_w != 1;
         if(p->stride < 2 || dilated || p->groups != 1 || p->pad_w < -1)
@@ -529,6 +573,10 @@ const char*
             if(ds_order(spec0).size() != 1 || (int)ds_zero_deltas(spec0).size() + kZfBits > 31)
             {
                 return "zf: one output phase with taps, the others none";
+            }
+            if(spec0->zl && (spec0->zl < 0 || spec0->cs != 1 || spec0->xcd != 0 || spec0->k_tail))
+            {
+                return "zl: zf with cs 1, no xcd / k_tail";
             }
             if(mul_sat(mul_sat(p->N, p->H), p->W) >= (1LL << kZfBits))
             {
@@ -697,6 +745,14 @@ const char*
     if(rocke_direct_problem_dims_reason(p, msg, cap))
     {
         return msg;
+    }
+    if(spec->xcd < 0 || spec->xcd > 3)
+    {
+        return "xcd: off, on, 2 (contiguous XCD runs) or 3 (no rotation)";
+    }
+    if((spec->xcd == 2 || spec->xcd == 3) && (!spec->sw || spec->ds || spec->zl || spec->cs != 1))
+    {
+        return "xcd 2 / 3: sw, cs 1, no ds / zl";
     }
     if(spec->kmaj && (!spec->xcd || spec->ds || spec->grp))
     {
@@ -1075,7 +1131,31 @@ rocke_kernel_def_t*
     V RSC = e.mul(e.ci((int64_t)R * S), C);
     V RSK = e.mul(e.ci((int64_t)R * S), K); /* wt: a reduction row of the KRSC filter */
     V blk = rocke_b_block_id_x(b);
-    if(spec->xcd)
+    const bool XR = spec->xcd == 2;
+    /* xcd 3: the xcd walk without the per-round rotation */
+    const int rot = spec->xcd == 3 ? 0 : kRot;
+    V run0 = NULL, wpx = NULL, rounds = NULL;
+    if(XR)
+    {
+        /* xcd 2: XCD x (block % 8) owns the contiguous run of tiles
+         * [x q + min(x, r), + q + (x < r)) of TI = 8 q + r and its block w
+         * (block / 8) takes run[w + i G / 8] in round i, so a round's tiles of
+         * one XCD neighbour its previous round's and every XCD gets the same
+         * share of the last round (G % 8 != 0: one round, dealt order) */
+        V is8 = e.eq(e.modi(G, 8), c0);
+        V x8 = e.select(is8, e.modi(blk, 8), c0);
+        V w8 = e.select(is8, e.divi(blk, 8), blk);
+        wpx = e.select(is8, e.divi(G, 8), G);
+        V q8 = e.select(is8, e.divi(TI, 8), TI);
+        V k8 = e.ci(8);
+        V r8 = e.sub(TI, e.mul(q8, e.select(is8, k8, c1)));
+        V xq = e.mul(x8, q8);
+        run0 = e.add(e.add(xq, e.smin(x8, r8)), w8);
+        V rlen = e.add(q8, e.select(e.lt(x8, r8), c1, c0));
+        V rw = e.sub(rlen, w8);
+        rounds = e.div(e.add(rw, e.sub(wpx, c1)), wpx);
+    }
+    else if(spec->xcd)
     {
         /* 8 XCDs; only when G is a multiple of 8 (else keep the dealt order) */
         V g8 = e.divi(G, 8);
@@ -1093,17 +1173,20 @@ rocke_kernel_def_t*
         V mir = e.sub(e.sub(G, c1), blk);
         return e.select(odd, mir, blk);
     };
-    V last_ok;
-    if(DS)
+    if(!XR)
     {
-        last_ok = e.lt(slot(full), part);
+        V last_ok;
+        if(DS)
+        {
+            last_ok = e.lt(slot(full), part);
+        }
+        else
+        {
+            V r = e.add(blk, e.muli(full, rot));
+            last_ok = e.lt(f_g.mod(b, r), part);
+        }
+        rounds = e.add(full, e.select(last_ok, c1, c0));
     }
-    else
-    {
-        V r = e.add(blk, e.muli(full, kRot));
-        last_ok = e.lt(f_g.mod(b, r), part);
-    }
-    V rounds = e.add(full, e.select(last_ok, c1, c0));
 
     auto tile_of = [&](V i) {
         if(DS)
@@ -1111,8 +1194,12 @@ rocke_kernel_def_t*
             V m = e.mul(i, G);
             return e.add(m, slot(i));
         }
+        if(XR)
+        {
+            return e.add(run0, e.mul(i, wpx));
+        }
         V m = e.mul(i, G);
-        V r = e.add(blk, e.muli(i, kRot));
+        V r = e.add(blk, e.muli(i, rot));
         return e.add(m, f_g.mod(b, r));
     };
 
@@ -2096,7 +2183,9 @@ rocke_kernel_def_t*
              * registers from the freed half */
             rocke_b_sched_barrier(b, 0);
             V klim = e.sub(K, kbase); /* channels left from the wave's first */
-            const auto zd = spec->zf ? ds_zero_deltas(spec) : std::vector<std::pair<int, int>>();
+            /* (zl: the light zero units store the zeros) */
+            const auto zd
+                = spec->zf && !spec->zl ? ds_zero_deltas(spec) : std::vector<std::pair<int, int>>();
             for(int xt = 0; xt < XT; ++xt)
             {
                 V xok, xp;
@@ -2699,16 +2788,120 @@ rocke_kernel_def_t*
         rocke_b_s_barrier_bare(b); /* balance the barrier count */
     };
 
-    rocke_if_else_t top = rocke_b_scf_if_else(b, e.eq(g, c0));
-    if(top.then_region == NULL || top.else_region == NULL)
+    auto groups = [&]() {
+        rocke_if_else_t top = rocke_b_scf_if_else(b, e.eq(g, c0));
+        if(top.then_region == NULL || top.else_region == NULL)
+        {
+            return false;
+        }
+        rocke_b_region_enter(b, top.then_region);
+        run(false);
+        rocke_b_region_leave(b);
+        rocke_b_region_enter(b, top.else_region);
+        run(true);
+        rocke_b_region_leave(b);
+        return true;
+    };
+
+    if(!spec->zl)
+    {
+        if(!groups())
+        {
+            return NULL;
+        }
+        return rocke_ir_builder_ok(b) ? b->kernel : NULL;
+    }
+
+    /* ---- zl: light zero units after the items ---- */
+    /* blocks past G (the items alone fill fewer CUs) run no item */
+    e.if_(e.lt(blk, G), [&]() { groups(); });
+    V ZU = e.cdivi(NXP, kZlPx);
+    V big = e.gei(TI, kPersist);
+    V GL = e.smini(e.add(TI, ZU), kPersist);
+    V xtra = e.sub(GL, G); /* 0 when big */
+    /* light blocks (one item fewer): ds deals slot G - 1 - b in odd rounds,
+     * so the heavy ones are b >= G - part (full odd) or b < part (even) */
+    V pg = rocke_b_cmp_gt(b, part, c0);
+    V uneven = e.select(big, pg, rocke_b_cmp_gt(b, xtra, c0));
+    V lb = e.select(uneven, e.sub(G, part), G);
+    V L = e.select(big, lb, e.select(uneven, xtra, G));
+    V odd = e.eq(e.mod(full, c2), c1);
+    V o_big = e.select(odd, blk, e.mod(e.add(blk, L), G));
+    V bg = e.ge(blk, G);
+    V bs = e.sub(blk, G);
+    V o_sm = e.select(bg, bs, e.add(blk, xtra));
+    V o = e.select(big, o_big, o_sm);
+    V NB = e.select(big, G, GL);
+    V E = e.select(uneven, e.ci(spec->zl), c0);
+    V few = rocke_b_cmp_le(b, ZU, e.mul(L, E)); /* the light blocks' slack takes them all */
+    V RZ = e.sub(ZU, e.mul(L, E));
+
+    auto first_unit = [&](V o_) {
+        V ol = e.smin(o_, L);
+        V a = e.div(e.mul(ol, ZU), L);
+        V oe = e.mul(ol, E);
+        V bb = e.add(oe, e.div(e.mul(o_, RZ), NB));
+        return e.select(few, a, bb);
+    };
+    V u0 = first_unit(o);
+    V u1 = first_unit(e.add(o, c1));
+    const int za0 = PORD[0].first, zb0 = PORD[0].second;
+    const auto ZD = ds_zero_deltas(spec);
+    V ln = opaque_lane();
+    V pp = e.divi(ln, 8);
+    V jg = e.modi(ln, 8);
+    V nkc = e.cdivi(K, 64);
+    V zs[4] = {c0, c0, c0, c0};
+    V zv = rocke_b_vec_bitcast(b, rocke_b_vec_pack(b, zs, 4, i32_t), half8);
+    rocke_for_t fu = rocke_b_scf_for(b, u0, u1, c1, "zu");
+    if(fu.body == NULL)
     {
         return NULL;
     }
-    rocke_b_region_enter(b, top.then_region);
-    run(false);
-    rocke_b_region_leave(b);
-    rocke_b_region_enter(b, top.else_region);
-    run(true);
+    rocke_b_region_enter(b, fu.body);
+    {
+        V u = fu.iv;
+        V uz = e.muli(u, kZlPx);
+        V xl = e.add(uz, e.add(e.muli(wave, 8), pp));
+        V ok = e.lt(xl, NXP);
+        V n = e.div(xl, hwq);
+        V rem = e.sub(xl, e.mul(n, hwq));
+        V qi = e.div(rem, Wq);
+        V qj = e.sub(rem, e.mul(qi, Wq));
+        V oh = e.addi(e.muli(qi, SDH), za0);
+        V ow = e.addi(e.muli(qj, SDW), zb0);
+        V no = e.mul(n, p_Ho);
+        V op = e.add(e.mul(e.add(no, oh), p_Wo), ow);
+        std::vector<std::pair<V, V>> zb;
+        for(const auto& d : ZD)
+        {
+            V zh = e.lt(e.addi(oh, d.first), p_Ho);
+            V zw = e.lt(e.addi(ow, d.second), p_Wo);
+            V zok = e.land(ok, e.land(zh, zw));
+            V da = e.ci(d.first);
+            V dm = e.mul(da, p_Wo);
+            V zp = e.add(op, e.addi(dm, d.second));
+            V zk = e.mul(e.mul(zp, K), c2);
+            V zo = e.add(zk, e.muli(jg, 16));
+            zb.push_back(std::make_pair(zok, zo));
+        }
+        rocke_for_t fk = rocke_b_scf_for(b, c0, nkc, c1, "zk");
+        if(fk.body != NULL)
+        {
+            rocke_b_region_enter(b, fk.body);
+            V kc = fk.iv;
+            V k64 = e.muli(kc, 64);
+            V kok = e.lt(e.add(k64, e.muli(jg, 8)), K);
+            V ko = e.muli(kc, 128);
+            for(const auto& z : zb)
+            {
+                V zk = e.land(z.first, kok);
+                V off = e.select(zk, e.add(z.second, ko), oob);
+                rocke_dconv_buf_store_vN(b, bf16, d_rsrc, off, c0, zv, 4);
+            }
+            rocke_b_region_leave(b);
+        }
+    }
     rocke_b_region_leave(b);
     return rocke_ir_builder_ok(b) ? b->kernel : NULL;
 }
