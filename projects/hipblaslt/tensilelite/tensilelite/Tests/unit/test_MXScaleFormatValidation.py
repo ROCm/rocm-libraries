@@ -119,7 +119,7 @@ class TestMXBlock128Arch:
 
         assert _validateMXBlock128Arch(state, _NON_GFX1250_CAPS, True) is False
         assert state["Valid"] is False
-        assert capsys.readouterr().out.strip() == (
+        assert _reasonOnly(capsys.readouterr().out) == (
             _REJECT_REQUIRES_WMMA_V3
         )
 
@@ -135,13 +135,18 @@ class TestMXBlock128Arch:
         assert "Valid" not in state
 
 
+def _reasonOnly(out):
+    """Drop the trailing solution-identifier line that reject() prints after the reason."""
+    return "\n".join(l for l in out.splitlines() if not l.startswith("  rejected solution:")).strip()
+
+
 class TestMXLocalReadWidth:
     def test_rejects_zero_width_a_read(self, capsys):
         state = _local_read_state()
 
         assert _validateMXLocalReadWidth(state, _GFX1250_CAPS, True) is False
         assert state["Valid"] is False
-        assert capsys.readouterr().out.strip() == (
+        assert _reasonOnly(capsys.readouterr().out) == (
             "reject: M-major MX-scale local read for A requires "
             "VectorWidthA >= MatrixInstK // MXBlockA (4), got 1"
         )
@@ -152,7 +157,7 @@ class TestMXLocalReadWidth:
 
         assert _validateMXLocalReadWidth(state, _GFX1250_CAPS, True) is False
         assert state["Valid"] is False
-        assert capsys.readouterr().out.strip() == (
+        assert _reasonOnly(capsys.readouterr().out) == (
             "reject: MX-scale local read for A requires "
             "MatrixInstK >= MXBlockA (128 < 256)"
         )
@@ -162,7 +167,7 @@ class TestMXLocalReadWidth:
 
         assert _validateMXLocalReadWidth(state, _GFX1250_CAPS, True) is False
         assert state["Valid"] is False
-        assert capsys.readouterr().out.strip() == (
+        assert _reasonOnly(capsys.readouterr().out) == (
             "reject: M-major MX-scale local read for B requires "
             "VectorWidthB >= MatrixInstK // MXBlockB (4), got 1"
         )
@@ -574,7 +579,7 @@ class TestMX2DFreeTile:
 
         assert _validateMX2DFreeTile(state, True) is False
         assert state["Valid"] is False
-        assert capsys.readouterr().out.strip() == (
+        assert _reasonOnly(capsys.readouterr().out) == (
             "reject: 2D MX scale for A requires MXBlockA == MatrixInstK (128), got mxUnit 4"
         )
 
@@ -588,7 +593,7 @@ class TestMX2DFreeTile:
 
         assert _validateMX2DFreeTile(state, True) is False
         assert state["Valid"] is False
-        assert capsys.readouterr().out.strip() == (
+        assert _reasonOnly(capsys.readouterr().out) == (
             f"reject: 2D MX scale for A supports MXBlockFreeA {_FREE_A_SUPPORTED}, got {free}"
         )
 
@@ -607,7 +612,7 @@ class TestMX2DFreeTile:
 
         assert _validateMX2DTdmMSplit(state, True) is False
         assert state["Valid"] is False
-        assert capsys.readouterr().out.strip() == (
+        assert _reasonOnly(capsys.readouterr().out) == (
             "reject: 2D MX TDM M-split for A requires MacroTile0 (384) aligned to "
             "MXBlockFreeA (128) and scale rows (3) a multiple of TDM components (2); "
             "otherwise rows are dropped"
@@ -620,7 +625,7 @@ class TestMX2DFreeTile:
 
         assert _validateMX2DTdmMSplit(state, True) is False
         assert state["Valid"] is False
-        assert capsys.readouterr().out.strip() == (
+        assert _reasonOnly(capsys.readouterr().out) == (
             "reject: 2D MX TDM M-split for A requires MacroTile0 (192) aligned to "
             "MXBlockFreeA (128) and scale rows (2) a multiple of TDM components (2); "
             "otherwise rows are dropped"
@@ -695,14 +700,14 @@ class TestSubtile2DAScale:
     def test_every_other_2d_case_is_still_rejected(self, override, capsys):
         state = _subtile_2d_state(**override)
         assert _validateMXBlock128Arch(state, _NON_GFX1250_CAPS, True) is False
-        assert capsys.readouterr().out.strip() == (
+        assert _reasonOnly(capsys.readouterr().out) == (
             _REJECT_REQUIRES_WMMA_V3)
 
     @pytest.mark.parametrize("dataTypeB", [FP4, FP6], ids=["fp4", "fp6"])
     def test_2d_a_scale_with_a_sub_8bit_b_is_rejected_with_the_supported_pairing(self, dataTypeB, capsys):
         state = _subtile_2d_state(DataTypeB=DataType(dataTypeB))
         assert _validateMX2DFreeTile(state, True) is False
-        assert capsys.readouterr().out.strip() == (
+        assert _reasonOnly(capsys.readouterr().out) == (
             f"reject: 2D MX scale for A supports MXBlockFreeA {_FREE_A_SUPPORTED}, got 32")
 
     def test_free_tile_still_rejects_2d_b_and_other_a_extents(self, capsys):

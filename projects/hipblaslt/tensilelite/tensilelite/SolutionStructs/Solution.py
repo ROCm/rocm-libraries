@@ -2122,7 +2122,7 @@ class Solution(collections.abc.Mapping):
       # need modification for dot4 or dot8
       state["NumDotElements"] = 2
     if not state["UseDotInstruction"] and state["WaveSplitK"]:
-      reject(state, "WaveSplitK currently only support dot2 kernel.")
+      reject(state, printRejectionReason, "WaveSplitK currently only support dot2 kernel.")
       return
 
     # workaround for MX
@@ -2726,7 +2726,7 @@ class Solution(collections.abc.Mapping):
       return False
 
     if state["LocalReadVectorWidth%s" % tc] < state["MIInputPerThread"]:
-      reject(state, "LocalReadVectorWidth < MIInputPerThread %d" % state["MIInputPerThread"])
+      reject(state, printRejectionReason, "LocalReadVectorWidth < MIInputPerThread %d" % state["MIInputPerThread"])
       return False
 
     # disable the following combinations for initial implementation
@@ -4445,7 +4445,7 @@ class Solution(collections.abc.Mapping):
       if state["UseDotInstruction"]:
         # dot2: force TLDS = 2
         if state["TransposeLDS"] not in [-1,2]:
-          reject(state, "dot2 kernel does not support TransposeLDS != 2")
+          reject(state, printRejectionReason, "dot2 kernel does not support TransposeLDS != 2")
         state["TransposeLDS"] =  2
         state["UnrollMajorLDSA"] = True
         state["UnrollMajorLDSB"] = True
@@ -6324,7 +6324,7 @@ class Solution(collections.abc.Mapping):
             optPadA //= 2
             readRegsA //= 2
         if (not isaInfoMap[isa].asmCaps['HasWMMA']) and (readRegsA > 6 or readRegsB > 6):
-          reject(state, "LocalReadVectorWidth results in attempting to read LDS larger than b192, reject")
+          reject(state, printRejectionReason, "LocalReadVectorWidth results in attempting to read LDS larger than b192, reject")
           return ldsPadA, ldsPadB, ldsPadM, 0, 0
         if state["EnableMatrixInstruction"]:
           # MI16x16xNx1 needs double padding to avoid bank conflict:
@@ -6956,9 +6956,9 @@ class Solution(collections.abc.Mapping):
           if state[f"LocalReadVectorWidth{tc}"] != -1:
             tmplrvw = (state[f"LocalReadVectorWidth{tc}"] // 2) if state["ProblemType"]["Sparse"] else state[f"LocalReadVectorWidth{tc}"]
             if tmplrvw * state["ProblemType"][f"MacDataType{tc}"].numRegisters() < 1:
-              reject(state, "LocalReadVectorWidth * dataRegister < 1")
+              reject(state, printRejectionReason, "LocalReadVectorWidth * dataRegister < 1")
             if state[f"LocalReadVectorWidth{tc}"] > state["MIInputPerThread"] and not state["TransposeLDS"]:
-              reject(state, "LocalReadVectorWidth require Transpose LDS")
+              reject(state, printRejectionReason, "LocalReadVectorWidth require Transpose LDS")
           else:
             if state["ProblemType"][f"MacDataType{tc}"].is6bitFloat():
               state[f"LocalReadVectorWidth{tc}"] = 32 if state[f"UnrollMajorLDS{tc}"] else 16
@@ -7141,7 +7141,7 @@ class Solution(collections.abc.Mapping):
                 state["GlobalReadVectorWidthA"] = tmpGRVW
                 break
           if coalescedA % state["GlobalReadVectorWidthA"] != 0 or elementPerThread % state["GlobalReadVectorWidthA"] != 0:
-            reject(state, "dot2: non-valid GRVWA")
+            reject(state, printRejectionReason, "dot2: non-valid GRVWA")
             return
           # TODO: support edge shiftptr to release this constraint.
           if state["ProblemType"]["TLUA"]:
@@ -7188,7 +7188,7 @@ class Solution(collections.abc.Mapping):
                 state["GlobalReadVectorWidthB"] = tmpGRVW
                 break
           if coalescedB % state["GlobalReadVectorWidthB"] != 0 or elementPerThread % state["GlobalReadVectorWidthB"] != 0:
-            reject(state, "dot2: non-valid GRVWB")
+            reject(state, printRejectionReason, "dot2: non-valid GRVWB")
             return
           # TODO: support edge shiftptr to release this constraint.
           if state["ProblemType"]["TLUB"]:
@@ -7781,36 +7781,36 @@ class Solution(collections.abc.Mapping):
     # dot2 limitation
     if state["UseDotInstruction"]:
       if state["EnableMatrixInstruction"]:
-        reject(state, "dot inst is for mac kernel!")
+        reject(state, printRejectionReason, "dot inst is for mac kernel!")
       if not bufferLoad:
-        reject(state, "dot2 kernel only support bufferLoad!")
+        reject(state, printRejectionReason, "dot2 kernel only support bufferLoad!")
       if not ((isaInfoMap[isa].asmCaps['v_dot2_f32_f16'] and state["ProblemType"]["DataType"].isHalf()) \
       or (isaInfoMap[isa].asmCaps['v_dot2_f32_bf16'] and state["ProblemType"]["DataType"].isBFloat16())) \
       and state["ProblemType"]["HighPrecisionAccumulate"]:
-        reject(state, "dot2 kernel only support DataType fp16 or bf16 with HPA")
+        reject(state, printRejectionReason, "dot2 kernel only support DataType fp16 or bf16 with HPA")
       if state["InnerUnroll"] not in [1,2,4]:
-        reject(state, "dot2 kernel requires InnerUnroll = 1,2 or 4")
+        reject(state, printRejectionReason, "dot2 kernel requires InnerUnroll = 1,2 or 4")
       if state["NumWaveSplitK"] not in [1,2,4,8,16,32,64]:
-        reject(state, "Unsupported NumWaveSplitK value. Need to be power of 2 and does not exceed 64.")
+        reject(state, printRejectionReason, "Unsupported NumWaveSplitK value. Need to be power of 2 and does not exceed 64.")
       if state["_DepthUA"] % (state["LocalReadVectorWidthA"] * state["NumWaveSplitK"]) != 0:
-        reject(state, "Non-valid DepthU for dot2 kernel, need to be multiple of (LocalReadVectorWidth * InnerUnroll * NumWaveSplitK) for atomics")
+        reject(state, printRejectionReason, "Non-valid DepthU for dot2 kernel, need to be multiple of (LocalReadVectorWidth * InnerUnroll * NumWaveSplitK) for atomics")
       if state["_DepthUB"] % (state["LocalReadVectorWidthB"] * state["NumWaveSplitK"]) != 0:
-        reject(state, "Non-valid DepthU for dot2 kernel, need to be multiple of (LocalReadVectorWidth * InnerUnroll * NumWaveSplitK) for atomics")
+        reject(state, printRejectionReason, "Non-valid DepthU for dot2 kernel, need to be multiple of (LocalReadVectorWidth * InnerUnroll * NumWaveSplitK) for atomics")
       # TODO: Need to consider VectorWidth in LraTileAssignmentVALU
       if state["VectorWidthA"] != 1 or state["VectorWidthB"] != 1:
-        reject(state, "dot2 kernel requires VectorWidth = 1")
+        reject(state, printRejectionReason, "dot2 kernel requires VectorWidth = 1")
       # TODO: Need to remap VGPR index
       if (state["ThreadTile0"] != 1 or state["ThreadTile1"] != 1) and state["InnerUnroll"] > 1:
-        reject(state, "dot2 kernel does not support wider local read with ThreadTile > 1")
+        reject(state, printRejectionReason, "dot2 kernel does not support wider local read with ThreadTile > 1")
       if state["ScheduleLocalWrite"] != 1:
-        reject(state, "dot2 kernel requires ScheduleLocalWrite = 1")
+        reject(state, printRejectionReason, "dot2 kernel requires ScheduleLocalWrite = 1")
       if state["LocalSplitU"] != 1:
-        reject(state, "dot2 kernel requires LocalSplitU = 1")
+        reject(state, printRejectionReason, "dot2 kernel requires LocalSplitU = 1")
       if state["ProblemType"]["Sparse"]:
-        reject(state, "dot2 kernel does not support sparse gemm")
+        reject(state, printRejectionReason, "dot2 kernel does not support sparse gemm")
       # TODO: Need to fix WS address calculation of MT<16x16 cases
       if state["GlobalSplitUAlgorithm"] == "MultipleBufferSingleKernel":
-        reject(state, "dot2 kernel does not support MBSK")
+        reject(state, printRejectionReason, "dot2 kernel does not support MBSK")
 
     if state["ProblemType"]["Sparse"] and not state["DirectToVgprSparseMetadata"]:
       state["NumLoadsCoalescedMetadata"] = 1
@@ -9656,7 +9656,7 @@ class Solution(collections.abc.Mapping):
       if state["UseDotInstruction"]:
         state["PrefetchLocalRead"] = min(state["PrefetchLocalRead"], state["LoopIters"]-1)
         if state["LoopIters"] % (state["PrefetchLocalRead"]+1) != 0:
-          reject(state, "dot2 kernel does not support LoopIters(%u) %% (PLR+1)(%u) != 0" % (state["LoopIters"], state["PrefetchLocalRead"]+1))
+          reject(state, printRejectionReason, "dot2 kernel does not support LoopIters(%u) %% (PLR+1)(%u) != 0" % (state["LoopIters"], state["PrefetchLocalRead"]+1))
 
     if (not state.get("UseLoopModel", False)
         and state["EnableMatrixInstruction"] and not state["ClusterLocalRead"] and state["PrefetchLocalRead"] == 2
@@ -10095,7 +10095,7 @@ class Solution(collections.abc.Mapping):
     if state["ProblemType"]["DataTypeA"] != state["ProblemType"]["MacDataTypeA"] and \
       state["ProblemType"]["DataTypeB"] != state["ProblemType"]["MacDataTypeB"] and \
       state["ProblemType"]["UseScaleAB"] == "Vector":
-      reject(state, "Currently does not support using scaleABVec if DataTypeA != MacDataTypeA and DataTypeB != MacDataTypeB.")
+      reject(state, printRejectionReason, "Currently does not support using scaleABVec if DataTypeA != MacDataTypeA and DataTypeB != MacDataTypeB.")
 
     if state["ProblemType"]["UseScaleAB"] and state["OptNoLoadLoop"]:
       # Hard to check alpha == 1.0 directly
