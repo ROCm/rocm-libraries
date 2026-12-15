@@ -33,6 +33,7 @@
 #include <string>
 #include <thread>
 #include <type_traits>
+#include <vector>
 
 // ROCM-34980: rocblas_set_workspace(handle, NULL, 0) and rocblas_set_device_memory_size(handle, 0)
 // used to leave the handle with a 0 byte pool for the rest of its life. GEMM takes its workspace
@@ -49,7 +50,7 @@ namespace
     // rocblas_set_device_memory_size rounds nothing. They are also far from any default pool
     // size, so a reset that kept one of them would not match the initial size.
     constexpr size_t c_small_size = 1 * c_mib; // perturbs a handle before a reset
-    constexpr size_t c_env_size   = 2 * c_mib; // ROCBLAS_DEVICE_MEMORY_SIZE
+    constexpr size_t c_env_size   = 16 * c_mib; // ROCBLAS_DEVICE_MEMORY_SIZE
     constexpr size_t c_thread_local_size
         = 3 * c_mib; // rocblas_device_malloc_set_default_memory_size
 
@@ -385,9 +386,113 @@ namespace
         thread_local_size.clear();
     }
 
+    // Solve L * X = I with L = I through rocblas_strsm on the handle's stream. TRSM takes its
+    // scratch space from the handle's device memory, so this fails or reads a bad pointer if
+    // the pool the handle reports cannot be used.
+    void expect_identity_trsm_succeeds(rocblas_handle handle, hipStream_t stream)
+    {
+        // Large enough that TRSM asks the handle for scratch memory
+        constexpr rocblas_int n = 1024;
+
+        const size_t       bytes = n * n * sizeof(float);
+        std::vector<float> host_a(n * n, 0.0f);
+        for(int i = 0; i < n; ++i)
+            host_a[i + i * n] = 1.0f;
+
+        void* a = nullptr;
+        void* b = nullptr;
+        CHECK_HIP_ERROR((hipMalloc)(&a, bytes));
+        CHECK_HIP_ERROR((hipMalloc)(&b, bytes));
+        CHECK_HIP_ERROR(hipMemcpy(a, host_a.data(), bytes, hipMemcpyHostToDevice));
+        CHECK_HIP_ERROR(hipMemcpy(b, host_a.data(), bytes, hipMemcpyHostToDevice));
+
+        const float          alpha  = 1.0f;
+        const rocblas_status status = rocblas_strsm(handle,
+                                                    rocblas_side_left,
+                                                    rocblas_fill_lower,
+                                                    rocblas_operation_none,
+                                                    rocblas_diagonal_non_unit,
+                                                    n,
+                                                    n,
+                                                    &alpha,
+                                                    static_cast<const float*>(a),
+                                                    n,
+                                                    static_cast<float*>(b),
+                                                    n);
+        EXPECT_EQ(status, rocblas_status_success);
+        EXPECT_EQ(hipStreamSynchronize(stream), hipSuccess);
+
+        std::vector<float> host_b(n * n);
+        EXPECT_EQ(hipMemcpy(host_b.data(), b, bytes, hipMemcpyDeviceToHost), hipSuccess);
+        EXPECT_EQ(host_b, host_a);
+
+        EXPECT_EQ((hipFree)(a), hipSuccess);
+        EXPECT_EQ((hipFree)(b), hipSuccess);
+    }
+
+    // A framework binds a workspace before each call and restores the default after it with
+    // rocblas_set_workspace(handle, NULL, 0). The restore must only record the default size
+    // without calling hipMalloc or hipFree, so it succeeds while the stream is capturing and
+    // does not allocate and free the default pool around every call. The pool is allocated by
+    // the first call that needs device memory, and that call must work.
+    void expect_default_pool_restored_lazily(const std::string& mode,
+                                             rocblas_handle     handle,
+                                             size_t             initial_size)
+    {
+        SCOPED_TRACE(mode + ": default pool restored without allocating");
+
+        hipStream_t stream = nullptr;
+        CHECK_HIP_ERROR(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking));
+        CHECK_ROCBLAS_ERROR(rocblas_set_stream(handle, stream));
+
+        // Replace the pool with a small one, then restore the default while capturing.
+        CHECK_ROCBLAS_ERROR(rocblas_set_device_memory_size(handle, c_small_size));
+
+        hipGraph_t graph = nullptr;
+        CHECK_HIP_ERROR(hipStreamBeginCapture(stream, hipStreamCaptureModeGlobal));
+        const rocblas_status reset_status = rocblas_set_workspace(handle, nullptr, 0);
+        EXPECT_EQ(hipStreamEndCapture(stream, &graph), hipSuccess);
+        if(graph)
+            EXPECT_EQ(hipGraphDestroy(graph), hipSuccess);
+        CHECK_ROCBLAS_ERROR(reset_status);
+        expect_pool("restored during capture", handle, initial_size, pool_owner::rocblas_managed);
+
+        // First use outside capture allocates the pool on demand
+        expect_identity_trsm_succeeds(handle, stream);
+        expect_pool("after first use", handle, initial_size, pool_owner::rocblas_managed);
+
+        CHECK_ROCBLAS_ERROR(rocblas_set_stream(handle, nullptr));
+        EXPECT_EQ(hipStreamDestroy(stream), hipSuccess);
+    }
+
+    // ROCBLAS_DEVICE_MEMORY_SIZE > 0 gives the handle a fixed user-managed pool. With
+    // stream-ordered allocation the pool must be a real allocation, since device_malloc carves
+    // it up instead of allocating each request separately.
+    void expect_env_sized_pool_usable(const std::string& mode, const scoped_env& env_size)
+    {
+        SCOPED_TRACE(mode + ": ROCBLAS_DEVICE_MEMORY_SIZE pool is usable");
+
+        env_size.set(c_env_size);
+        {
+            auto handle = make_handle();
+            expect_pool(
+                "environment sized handle", handle.get(), c_env_size, pool_owner::user_managed);
+
+            hipStream_t stream = nullptr;
+            CHECK_HIP_ERROR(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking));
+            CHECK_ROCBLAS_ERROR(rocblas_set_stream(handle.get(), stream));
+
+            expect_identity_trsm_succeeds(handle.get(), stream);
+
+            CHECK_ROCBLAS_ERROR(rocblas_set_stream(handle.get(), nullptr));
+            EXPECT_EQ(hipStreamDestroy(stream), hipSuccess);
+        }
+        env_size.unset();
+    }
+
     // PyTorch resets a handle with rocblas_set_workspace(handle, NULL, 0) at creation, which
-    // restores the default pool, and then binds its own workspace while the stream is
-    // capturing. Releasing the default pool is not permitted during capture (hipFree fails),
+    // restores the default size, and then binds its own workspace while the stream is
+    // capturing. Releasing an allocated pool is not permitted during capture (hipFree fails),
     // so the bind must succeed anyway and the pool must be released after capture ends.
     //
     // on_worker_thread: PyTorch also hands the spare handle, created outside capture on another
@@ -499,6 +604,9 @@ namespace
         expect_resets_restore_default(mode, handle.get(), workspace, initial_size);
         expect_resets_ignore_overrides(
             mode, handle.get(), workspace, env_size, thread_local_size, initial_size);
+
+        expect_default_pool_restored_lazily(mode, handle.get(), initial_size);
+        expect_env_sized_pool_usable(mode, env_size);
 
         // Every reset above ended in the rocBLAS-managed pool, so the handle no longer
         // references the workspace.

@@ -25628,7 +25628,7 @@ ROCBLAS_EXPORT rocblas_status rocblas_get_device_memory_size(rocblas_handle hand
     Any previously allocated device memory managed by the handle is freed.
 
     If size > 0 sets the device memory size to the specified size (in bytes).
-    If size == 0, frees the memory allocated so far, lets rocBLAS manage device memory in the future, expanding it when necessary, and allocates the architecture default size.
+    If size == 0, frees the memory allocated so far, lets rocBLAS manage device memory in the future, expanding it when necessary, and sets the size to the architecture default. The default pool is allocated when rocBLAS first needs it, not by this call.
     ``ROCBLAS_DEVICE_MEMORY_SIZE`` only sets the size of a newly created handle and is not applied here.
     Returns rocblas_status_invalid_handle if handle is nullptr; rocblas_status_invalid_pointer if size is nullptr; rocblas_status_success otherwise
     @param[in]
@@ -25646,7 +25646,7 @@ ROCBLAS_EXPORT rocblas_status rocblas_set_device_memory_size(rocblas_handle hand
 
     Any previously allocated device memory managed by the handle is freed.
 
-    If ``addr`` is a nullptr or ``size`` is 0, rocBLAS manages device memory in the future, expanding it when necessary, and allocates the architecture default size.
+    If ``addr`` is a nullptr or ``size`` is 0, rocBLAS manages device memory in the future, expanding it when necessary, and sets the size to the architecture default. The default pool is allocated when rocBLAS first needs it, not by this call.
     ``ROCBLAS_DEVICE_MEMORY_SIZE`` only sets the size of a newly created handle and is not applied here.
 
     Returns ``rocblas_status_invalid_handle`` if ``handle`` is nullptr and ``rocblas_status_success`` otherwise.

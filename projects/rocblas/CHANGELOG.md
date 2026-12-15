@@ -30,7 +30,9 @@ rocBLAS documentation is available at
 * Fix incorrect results from complex Level 3 `trsm` (`ctrsm`, `ztrsm`), including batched and strided-batched forms, when `transA` is conjugate transpose. The block forward and backward substitution kernels conjugated the off-diagonal of `A` but inverted the diagonal without conjugating it.
 ### Resolved issues
 
-* Fix `rocblas_set_workspace` failing with `rocblas_status_internal_error` when a rocBLAS-managed device memory pool is replaced while the handle's stream is capturing a graph, as when PyTorch binds its own workspace inside a capture. HIP does not allow freeing memory during capture. The pool is now detached and released at the next device memory change outside capture or when the handle is destroyed. A reset to the default size (`rocblas_set_workspace(handle, NULL, 0)` or `rocblas_set_device_memory_size(handle, 0)`) during capture leaves the handle without a pool until it is reset again outside capture.
+* Fix `rocblas_set_workspace` failing with `rocblas_status_internal_error` when a rocBLAS-managed device memory pool is replaced while the handle's stream is capturing a graph, as when PyTorch binds its own workspace inside a capture. HIP does not allow freeing memory during capture. The pool is now detached and released at the next device memory change outside capture or when the handle is destroyed.
+* `rocblas_set_workspace(handle, NULL, 0)` and `rocblas_set_device_memory_size(handle, 0)` now set the architecture default size without allocating it. The default pool is allocated when rocBLAS first needs it, so a framework that binds a workspace before each call and restores the default afterwards no longer pays a `hipMalloc` and `hipFree` of the default pool around every call, or an allocation during stream capture.
+* Fix a GPU memory fault when `ROCBLAS_DEVICE_MEMORY_SIZE` is set to a positive value together with `ROCBLAS_STREAM_ORDER_ALLOC=1`. The handle freed its fixed pool during creation but kept the size, so routines that need device memory, such as `rocblas_trsm`, used a null base address. The pool now stays allocated.
 
 ## (Unreleased) rocBLAS 5.9.0
 

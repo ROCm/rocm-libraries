@@ -246,6 +246,24 @@ _rocblas_handle::~_rocblas_handle()
 bool _rocblas_handle::device_allocator(size_t size)
 {
     bool success = size <= device_memory_size - device_memory_in_use;
+
+    // A restored default pool is a size budget without an allocation. Allocate it on first use.
+    if(success && size && !device_memory
+       && device_memory_owner == rocblas_device_memory_ownership::rocblas_managed)
+    {
+        // cppcheck-suppress unreadVariable
+        auto saved_device_id = push_device_id();
+
+        if((hipMalloc)(&device_memory, device_memory_size) != hipSuccess)
+        {
+            // Leave the handle with no pool so the next request takes the growth path below
+            device_memory      = nullptr;
+            device_memory_size = 0;
+            success            = false;
+        }
+        return success;
+    }
+
     if(!success && device_memory_owner == rocblas_device_memory_ownership::rocblas_managed)
     {
         if(device_memory_in_use)
@@ -686,11 +704,18 @@ static rocblas_status allocate_default_managed_device_memory(rocblas_handle hand
     else
         handle->device_memory_owner = rocblas_device_memory_ownership::rocblas_managed;
 
-    // Allocation is not permitted while the stream is capturing. A restore then leaves the
-    // handle rocBLAS-managed with no pool, as before the restore was introduced. Callers that
-    // need the default pool back reset the size outside capture.
-    if(!for_new_handle && handle->is_stream_in_capture_mode())
+    // A restore only records the default size as the handle's budget. The allocation is made
+    // by the first device_malloc that needs it (see _rocblas_handle::device_allocator), or
+    // is not needed at all in stream-ordered mode, where each request allocates separately.
+    // Frameworks such as PyTorch bind a workspace before each call and restore the default
+    // afterwards with rocblas_set_workspace(handle, nullptr, 0). Allocating here would then
+    // hipMalloc and hipFree the default pool around every call, and is not permitted while
+    // the stream is capturing.
+    if(!for_new_handle)
+    {
+        handle->device_memory_size = size;
         return rocblas_status_success;
+    }
 
     if(!handle->stream_order_alloc)
     {
@@ -714,6 +739,15 @@ static rocblas_status allocate_default_managed_device_memory(rocblas_handle hand
     {
         handle->device_memory = nullptr;
         return rocblas_internal_convert_hip_to_rocblas_status(hipStatus);
+    }
+
+    // A fixed user-managed pool (ROCBLAS_DEVICE_MEMORY_SIZE > 0) is carved up by
+    // device_allocator instead of allocating each request separately, so it must stay
+    // allocated. Freeing it would leave a size with a null base address.
+    if(handle->device_memory_owner == rocblas_device_memory_ownership::user_managed)
+    {
+        handle->device_memory_size = size;
+        return rocblas_status_success;
     }
 
     // Keep the pointer until the free succeeds. If it fails, the allocation is still live and
