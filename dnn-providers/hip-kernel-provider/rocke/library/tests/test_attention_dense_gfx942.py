@@ -1751,9 +1751,16 @@ def test_xcd_local_accepts_other_layouts(overrides):
     build_attention_dense(spec, arch="gfx942")
 
 
+# Every builder op that lowers to an s_barrier.
+_BARRIER_OPS = frozenset(
+    ("tile.sync", "tile.sync_lds_only", "tile.sync_half_block", "tile.s_barrier_bare")
+)
+
+
 def test_qk_lookahead_tile_loops_keep_one_lds_handoff_barrier():
     """Both diagonal-split tile loops (masked and unmasked) end each tile with a
-    VMEM drain and one LDS barrier before the next tile reuses the slots.
+    VMEM drain and one LDS barrier before the next tile reuses the slots, and hold
+    no other barrier of any kind, in the loop body or a region nested in it.
 
     This examines emitted builder operations; the numeric tests cover the races a
     correct-looking barrier sequence cannot rule out.
@@ -1776,7 +1783,13 @@ def test_qk_lookahead_tile_loops_keep_one_lds_handoff_barrier():
     for loop in loops:
         names = [op.name for op in loop.regions[0].ops]
         assert names[-3:] == ["tile.s_waitcnt", "tile.sync_lds_only", "scf.yield"]
-        assert names.count("tile.sync_lds_only") == 1, names
+        barriers = [
+            op.name
+            for child in loop.regions[0].ops
+            for op in walk(child)
+            if op.name in _BARRIER_OPS
+        ]
+        assert barriers == ["tile.sync_lds_only"], barriers
 
 
 def _starved_pacer(starve: int):
