@@ -38,24 +38,11 @@ template <typename Indices>
 static EpilogueOutputs epilogueOwned(const Tensor& input, const EpilogueOutputTypes& outputTypes,
                                      const EpilogueOptions& options, const Indices& indices,
                                      const Permutation& order) {
-    Tensor output(outputTypes.output, input.shape());
-    std::optional<Tensor> rawOutput;
-    std::optional<Tensor> auxiliaryOutput;
-    std::optional<Tensor> amax;
-    if (outputTypes.rawOutput) rawOutput.emplace(*outputTypes.rawOutput, input.shape());
+    EpilogueOutputs outputs{.output = Tensor(outputTypes.output, input.shape())};
+    if (outputTypes.rawOutput) outputs.rawOutput.emplace(*outputTypes.rawOutput, input.shape());
     if (outputTypes.auxiliaryOutput)
-        auxiliaryOutput.emplace(*outputTypes.auxiliaryOutput, input.shape());
-    if (outputTypes.amax) amax.emplace(*outputTypes.amax, Shape{1});
-    detail::initializeOwnedEpilogueTensor(output);
-    if (rawOutput) detail::initializeOwnedEpilogueTensor(*rawOutput);
-    if (auxiliaryOutput) detail::initializeOwnedEpilogueTensor(*auxiliaryOutput);
-    if (amax) detail::initializeOwnedEpilogueTensor(*amax);
-    EpilogueOutputs outputs{
-        .output = std::move(output),
-        .rawOutput = std::move(rawOutput),
-        .auxiliaryOutput = std::move(auxiliaryOutput),
-        .amax = std::move(amax),
-    };
+        outputs.auxiliaryOutput.emplace(*outputTypes.auxiliaryOutput, input.shape());
+    if (outputTypes.amax) outputs.amax.emplace(*outputTypes.amax, Shape{1});
     epilogueInto(input, outputs, options, indices, order);
     return outputs;
 }
