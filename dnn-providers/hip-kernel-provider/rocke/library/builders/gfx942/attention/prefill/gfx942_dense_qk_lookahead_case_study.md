@@ -355,10 +355,12 @@ tuned = tuning_spec_with_knobs(request, "gfx942_dense", QKLA_KNOBS)
 The production sweep, which moves one knob at a time, does not reach this point;
 the full sweep, which crosses every axis, does. Routing either the Step-0
 best-existing-config gap (1.135–1.276×) or this `qk_lookahead` configuration
-into a shipped default or candidate is not yet tracked by an issue. `xcd_local`
-was timed only inside the seven-knob bundle above and has not yet been timed
-alone on the default body. Adding the defaulted `qk_lookahead` field rekeys
-every `gfx942_dense` `tuning_id`; see `library/dispatch/AGENTS.md`.
+into a shipped default or candidate is tracked in
+[ROCm/rocm-libraries#17865](https://github.com/ROCm/rocm-libraries/issues/17865).
+`xcd_local` was timed only inside the seven-knob bundle above and has not yet
+been timed alone on the default body. The defaulted `qk_lookahead` field does
+not rekey existing `gfx942_dense` `tuning_id`s while it is off; see
+`library/dispatch/AGENTS.md`.
 
 ## Static resources
 
