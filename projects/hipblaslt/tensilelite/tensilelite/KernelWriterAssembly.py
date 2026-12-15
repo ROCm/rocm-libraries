@@ -4065,7 +4065,9 @@ class KernelWriterAssembly(KernelWriter):
     module.addComment2("Allocate Resources")
     moduleArgs = Module("load arguments")
     moduleRegInit = Module("Init regs")
-    pass
+    if (mxopt.enabled(kernel, 'aligned-scale-reads')
+    ):
+        mxopt.aligned_scale_reads.aligned_scale_reads_allocate_scale_address(self)
     if (mxopt.enabled(kernel, 'cross-tile-lds-prefetch', exclude_variants=('n2048', 'mt256'))
     ):
         mxopt.cross_tile_lds_prefetch.cross_tile_lds_prefetch_allocate_weight_half_buffers(self)
