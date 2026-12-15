@@ -180,11 +180,11 @@ def test_binding_strict_type_boundaries_and_unexpected_fields():
         native.gfx950_kda_chunk_prep_serialize_ir(bad_float_bool, "gfx950")
 
 
-def test_active_env_backend_not_python_when_requested():
-    env_backend = os.environ.get("ROCKE_BACKEND")
-    if env_backend in ("cpp", "both"):
-        res = lower_kda_chunk_prep(KdaChunkPrepSpec(), arch="gfx950", want_ir=True)
-        assert res.backend == env_backend
+@pytest.mark.parametrize("mode", ["cpp", "both"])
+def test_active_env_backend_not_python_when_requested(monkeypatch, mode):
+    monkeypatch.setenv("ROCKE_BACKEND", mode)
+    res = lower_kda_chunk_prep(KdaChunkPrepSpec(), arch="gfx950", want_ir=True)
+    assert res.backend == mode
 
 
 @pytest.mark.parametrize(
