@@ -69,6 +69,11 @@ def test_subprocess_json_relay_forwards_records(monkeypatch):
         (134, ""),
         (139, ""),
         (1, "Memory access fault by GPU node-0 at 0xdeadbeef"),
+        (
+            1,
+            "torch.AcceleratorError: CUDA error: an illegal memory access was encountered",
+        ),
+        (1, "Search for `hipErrorIllegalAddress' in docs"),
     ],
 )
 def test_subprocess_fault_classification(monkeypatch, rc, stderr):

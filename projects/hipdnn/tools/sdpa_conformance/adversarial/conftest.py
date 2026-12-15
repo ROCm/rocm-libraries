@@ -25,7 +25,11 @@ if importlib.util.find_spec("conformance_contract") is None:
     if str(_AOTRITON_DIR) not in sys.path:
         sys.path.append(str(_AOTRITON_DIR))
 
-from adversarial._subprocess import GPU_FAULT_MARKER, _child_env, is_fault  # noqa: E402
+from adversarial._subprocess import (
+    GPU_FAULT_MARKERS,
+    _child_env,
+    is_fault,
+)  # noqa: E402
 
 
 def is_fake_mode(config) -> bool:
@@ -111,7 +115,7 @@ def vmm_guard_canary(request, sdpa_device) -> None:
     stderr = proc.stderr or ""
     if not is_fault(proc.returncode, stderr):
         raise RuntimeError(
-            f"vmm_guard_canary failed to fault on +512B OOB GPU read "
-            f"(rc={proc.returncode}, expected fault rc or {GPU_FAULT_MARKER!r}):\n"
+            f"vmm_guard_canary failed to fault on OOB GPU read "
+            f"(rc={proc.returncode}, expected fault rc or any of {GPU_FAULT_MARKERS!r}):\n"
             f"{stderr[-1000:]}"
         )

@@ -20,7 +20,12 @@ from typing import Any
 import pytest
 
 FAULT_RETURN_CODES = (-6, -11, 134, 139)
-GPU_FAULT_MARKER = "Memory access fault by GPU"
+GPU_FAULT_MARKERS = (
+    "Memory access fault by GPU",
+    "hipErrorIllegalAddress",
+    "illegal memory access was encountered",
+)
+GPU_FAULT_MARKER = GPU_FAULT_MARKERS[0]
 DECLINE_EXIT_CODE = 86
 
 _SDPA_ROOT = Path(__file__).resolve().parent.parent
@@ -42,7 +47,10 @@ _STRIP_ENV_VARS = (
 
 def is_fault(returncode: int, stderr: str = "") -> bool:
     """Return True if a child exit code or stderr indicates a GPU/signal fault."""
-    return returncode in FAULT_RETURN_CODES or GPU_FAULT_MARKER in (stderr or "")
+    text = stderr or ""
+    return returncode in FAULT_RETURN_CODES or (
+        returncode != 0 and any(m in text for m in GPU_FAULT_MARKERS)
+    )
 
 
 def _resolve_entry(entry_point: str):
