@@ -83,7 +83,8 @@
  *
  * Paged graphs (cuDNN semantics, SdpaSemanticsRegister SEM-009: page_table_k/v [B,1,M,1]
  * INT32 over K/V containers [num_blocks, H, block_size, D] of any strides, seq_len_q and
- * seq_len_kv [B,1,1,1] INT32, max_seq_len_kv set or inferred as M * block_size) are the
+ * seq_len_kv [B,1,1,1] INT32, max_seq_len_kv set or inferred from the attn_mask's key
+ * extent, else as M * block_size) are the
  * prefill engine's alone, whatever their query length: they run one launch of a paged
  * prefill object whose page size is the containers' block_size. The decode engine's
  * objects are dense, so it declines every paged graph (cause page_table), and the dense
@@ -95,7 +96,9 @@
  * the rows of an offset block past seq_len_q are neither read nor written.
  * Batch size, lengths and block ids are read on the device, so one plan serves every
  * step; rows with no visible key write zeros. K and V may bind one page table or two
- * (page_table_k, page_table_v) of one width and row stride.
+ * (page_table_k, page_table_v) of one width and row stride. An additive bias (attn_mask,
+ * [B|1, Hq|1, Sq|1, max_seq_len_kv], FLOAT or in the Q data type) selects a paged object
+ * of that bias kind, as on dense graphs; each sequence reads its own live rows and keys.
  *
  * Paged graphs the kernels cannot read are declined, with the cause logged at INFO under
  * the declining engine's name: only K or only V paged (one_sided_paging); a packed
@@ -106,9 +109,11 @@
  * seq_len_q or seq_len_kv (seq_len_q, seq_len_kv) or ragged offset tensor (ragged);
  * operands declaring less alignment than the kernels access: 16 bytes for Q, K, V and O, 4
  * for the INT32 operands, the stats (LSE) and a FLOAT sink, 2 for a Q-dtype sink
- * (alignment); additive bias (attn_mask); and stats with a ragged Q (stats). Dense graphs
- * decline stats declaring under 4 bytes and an additive bias declaring under its element
- * size (4 for FLOAT, 2 otherwise) the same way (alignment).
+ * (alignment); an additive bias together with attention sinks, which no paged object
+ * takes (attn_mask); and stats with a ragged Q (stats). Both layouts decline an additive
+ * bias declaring under its element size (4 for FLOAT, 2 otherwise; alignment), and one
+ * whose layout or data type the kernels cannot read (attn_mask) or that spans 2^31 bytes
+ * (size_limit); dense graphs decline stats declaring under 4 bytes (alignment).
  *
  * Attention sinks (sink_token, cuDNN semantics: one logit per query head, not scaled by
  * attn_scale, joining the softmax max and denominator but no value row; LSE includes it,
@@ -673,11 +678,16 @@ struct BiasParameters
 // hipDNN's attn_mask is an additive bias on the scaled scores. The kernels read
 // it as [B|1, Hq|1, Sq|1, Sk] with a unit-stride key axis, indexed by the query
 // head, and take one runtime stride per leading axis, where an extent-1 axis
-// broadcasts through stride 0. Masks of rank below 4, a broadcast key axis and
-// element types other than FP32 or the Q dtype are declined.
-std::optional<BiasParameters> biasFor(const MatchContext& context,
+// broadcasts through stride 0. @p keys is Sk: the key length of a dense graph, a
+// paged graph's max_seq_len_kv. Masks of rank below 4, a broadcast key axis and
+// element types other than FP32 or the Q dtype are declined, each with its cause
+// logged under @p engine (attn_mask; size_limit for an I32 byte address) as
+// AttentionDenseNative.cpp's additiveBiasFor logs the gfx942 / gfx950 ones.
+std::optional<BiasParameters> biasFor(std::string_view engine,
+                                      const MatchContext& context,
                                       const data_objects::SdpaAttributes& attributes,
-                                      const Problem& problem)
+                                      const Problem& problem,
+                                      int64_t keys)
 {
     BiasParameters result;
     const auto uid = attributes.attn_mask_tensor_uid();
@@ -689,14 +699,21 @@ std::optional<BiasParameters> biasFor(const MatchContext& context,
     if(tensor == nullptr || tensor->virtual_() || tensor->ragged_offset_tensor_uid().has_value()
        || hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(tensor))
     {
+        HIPDNN_PLUGIN_LOG_INFO(
+            (sdpa_graph::DeclinedBy{engine, "attn_mask"})
+            << "the attn_mask tensor must be in the graph, not virtual, not ragged and not "
+               "pass-by-value");
         return std::nullopt;
     }
     const auto* dims = tensor->dims();
     const auto* strides = tensor->strides();
     if(dims == nullptr || strides == nullptr || dims->size() != SDPA_RANK
-       || strides->size() != SDPA_RANK || dims->Get(HEAD_SIZE_AXIS) != problem.seqLenK
-       || (problem.seqLenK > 1 && strides->Get(HEAD_SIZE_AXIS) != 1))
+       || strides->size() != SDPA_RANK || dims->Get(HEAD_SIZE_AXIS) != keys
+       || (keys > 1 && strides->Get(HEAD_SIZE_AXIS) != 1))
     {
+        HIPDNN_PLUGIN_LOG_INFO((sdpa_graph::DeclinedBy{engine, "attn_mask"})
+                               << "attn_mask must be rank-4 [B|1, Hq|1, Sq|1, Sk] with Sk = "
+                               << keys << " at unit stride");
         return std::nullopt;
     }
     const std::array<int64_t, 3> extents{problem.batch, problem.queryHeads, problem.seqLenQ};
@@ -706,6 +723,9 @@ std::optional<BiasParameters> biasFor(const MatchContext& context,
         const int64_t stride = strides->Get(axis);
         if((extent != 1 && extent != extents[axis]) || stride < 0 || !fitsI32(stride))
         {
+            HIPDNN_PLUGIN_LOG_INFO((sdpa_graph::DeclinedBy{engine, "attn_mask"})
+                                   << "attn_mask axis " << axis << " must have extent 1 or "
+                                   << extents[axis] << " and a stride in [0, 2^31)");
             return std::nullopt;
         }
         result.strides[axis] = extent == 1 ? 0 : static_cast<int32_t>(stride);
@@ -724,14 +744,35 @@ std::optional<BiasParameters> biasFor(const MatchContext& context,
     }
     else
     {
+        HIPDNN_PLUGIN_LOG_INFO(
+            (sdpa_graph::DeclinedBy{engine, "attn_mask"})
+            << "the attn_mask data type must be FLOAT or the Q data type; the kernels "
+               "read an FP32 or a Q-dtype bias");
         return std::nullopt;
     }
     if(!addressFitsI32(*tensor, elementBytes))
     {
+        HIPDNN_PLUGIN_LOG_INFO(
+            (sdpa_graph::DeclinedBy{engine, "size_limit"})
+            << "attn_mask spans 2^31 bytes or more; the kernels address the bias with "
+               "32-bit byte offsets");
         return std::nullopt;
     }
     result.uid = *uid;
     return result;
+}
+
+/// Binds a bias biasFor accepted: its kind, and for a present bias its uid and strides.
+void bindBias(const BiasParameters& bias, BoundTokens& bound)
+{
+    bound[std::string(BIAS_TOKEN)] = static_cast<int64_t>(bias.kind);
+    if(bias.kind != BiasKind::NONE)
+    {
+        bound[std::string(BIAS_UID_TOKEN)] = bias.uid;
+        bound[std::string(BIAS_STRIDE_BATCH_TOKEN)] = bias.strides[0];
+        bound[std::string(BIAS_STRIDE_HEAD_TOKEN)] = bias.strides[1];
+        bound[std::string(BIAS_STRIDE_QUERY_TOKEN)] = bias.strides[2];
+    }
 }
 
 /// The graph's Q / K / V layout, matched against an object's (layout, dense_q, seqused_q).
@@ -1127,9 +1168,9 @@ std::optional<SinkOperand> sinkFor(std::string_view engine,
 /// page tables [B,1,M,1] (unit entry stride), one for K and one for V (they may be one
 /// tensor) of one width M and one row stride; seq_len_q and seq_len_kv [B,1,1,1] bound
 /// the rows and keys, max_seq_len_kv (M * page when unset) bounds the keys at build
-/// time. Q is dense [B, Hq, Sq, D] or ragged through offsets O shares. Additive bias
-/// and stats with a ragged Q are declined; attention sinks select the sinks objects
-/// (sinkFor). Declines log under @p engine's name.
+/// time. Q is dense [B, Hq, Sq, D] or ragged through offsets O shares. An additive bias
+/// selects the bias objects (biasFor), attention sinks the sinks objects (sinkFor); the two
+/// together and stats with a ragged Q are declined. Declines log under @p engine's name.
 std::optional<BoundTokens>
     gfx1151WmmaAttentionPagedGraphMatches(std::string_view engine,
                                           const MatchContext& context,
@@ -1302,12 +1343,23 @@ std::optional<BoundTokens>
                                << "); the kernels read both at one row offset");
         return std::nullopt;
     }
-    // The keys one table row maps. An unset max_seq_len_kv is inferred from it as cuDNN does
-    // (SEM-009); the kernels use it only as the bound on seq_len_kv.
+    // The keys one table row maps. An unset max_seq_len_kv is inferred as cuDNN does
+    // (SEM-009): from the attn_mask's key extent when the graph has one, else from the table
+    // width. The kernels use it only as the bound on seq_len_kv; it is also the bias's Sk.
     const int64_t tableKeys = table->dims()->Get(2) * page;
-    const int64_t maxSeqLenKv = attributes.max_seq_len_kv().has_value()
-                                    ? int64_t{attributes.max_seq_len_kv().value()}
-                                    : tableKeys;
+    int64_t maxSeqLenKv = tableKeys;
+    if(attributes.max_seq_len_kv().has_value())
+    {
+        maxSeqLenKv = int64_t{attributes.max_seq_len_kv().value()};
+    }
+    else if(const auto maskUid = attributes.attn_mask_tensor_uid(); maskUid.has_value())
+    {
+        const auto* mask = findTensor(context, *maskUid);
+        if(mask != nullptr && mask->dims() != nullptr && mask->dims()->size() == SDPA_RANK)
+        {
+            maxSeqLenKv = mask->dims()->Get(HEAD_SIZE_AXIS);
+        }
+    }
     if(maxSeqLenKv <= 0 || maxSeqLenKv > tableKeys || !fitsI32(maxSeqLenKv))
     {
         return std::nullopt;
@@ -1376,9 +1428,28 @@ std::optional<BoundTokens>
     {
         return std::nullopt;
     }
-    if(attributes.attn_mask_tensor_uid().has_value())
+    if(sink->present && attributes.attn_mask_tensor_uid().has_value())
     {
-        logDecline(engine, "attn_mask", "the paged kernels take no additive attention mask");
+        logDecline(engine,
+                   "attn_mask",
+                   "no paged object takes both attention sinks and an additive attention mask");
+        return std::nullopt;
+    }
+    // The bias is [B|1, Hq|1, Sq|1, max_seq_len_kv], each sequence reading its own live rows
+    // and keys (a ragged Q's rows are sequence-local).
+    const auto bias = biasFor(engine, context, attributes, p, maxSeqLenKv);
+    if(!bias.has_value())
+    {
+        return std::nullopt;
+    }
+    const auto* biasTensor
+        = bias->kind == BiasKind::NONE ? nullptr : findTensor(context, bias->uid);
+    if(!hasElementAlignment(engine,
+                            "attn_mask",
+                            biasTensor,
+                            bias->kind == BiasKind::F32 ? int64_t{sizeof(float)}
+                                                        : int64_t{sizeof(uint16_t)}))
+    {
         return std::nullopt;
     }
     if(!bindCommon(engine, context, attributes, *lse, bound))
@@ -1386,7 +1457,7 @@ std::optional<BoundTokens>
         return std::nullopt;
     }
     const GraphLayout layout = raggedQ ? GraphLayout::PAGED_RAGGED_Q : GraphLayout::PAGED_DENSE_Q;
-    bound[std::string(BIAS_TOKEN)] = static_cast<int64_t>(BiasKind::NONE);
+    bindBias(*bias, bound);
     bound[std::string(LAYOUT_TOKEN)] = static_cast<int64_t>(layout);
     bound[std::string(PAGE_SIZE_TOKEN)] = page;
     bound[std::string(PAGE_TABLE_UID_TOKEN)] = *tableUid;
@@ -1495,7 +1566,7 @@ std::optional<BoundTokens> graphMatchesFor(std::string_view engine, const MatchC
         return std::nullopt;
     }
     const auto lse = lseFor(engine, context, attributes, p);
-    const auto bias = biasFor(context, attributes, p);
+    const auto bias = biasFor(engine, context, attributes, p, p.seqLenK);
     BoundTokens bound;
     if(!lse.has_value() || !bias.has_value()
        || !bindCommon(engine, context, attributes, *lse, bound))
@@ -1514,14 +1585,7 @@ std::optional<BoundTokens> graphMatchesFor(std::string_view engine, const MatchC
         return std::nullopt;
     }
     bound[std::string(LAYOUT_TOKEN)] = static_cast<int64_t>(GraphLayout::DENSE);
-    bound[std::string(BIAS_TOKEN)] = static_cast<int64_t>(bias->kind);
-    if(bias->kind != BiasKind::NONE)
-    {
-        bound[std::string(BIAS_UID_TOKEN)] = bias->uid;
-        bound[std::string(BIAS_STRIDE_BATCH_TOKEN)] = bias->strides[0];
-        bound[std::string(BIAS_STRIDE_HEAD_TOKEN)] = bias->strides[1];
-        bound[std::string(BIAS_STRIDE_QUERY_TOKEN)] = bias->strides[2];
-    }
+    bindBias(*bias, bound);
     return bound;
 }
 
@@ -2528,6 +2592,18 @@ public:
                               p.lseStrides[2],
                               tail...);
             };
+            // A bias object's arguments come last (wmma_fmha_fwd_v2._declare_params).
+            const auto launchWithBias = [&](const auto&... head) {
+                if(p.attnBias)
+                {
+                    launchPrefill(
+                        head..., bias, p.biasStrides[0], p.biasStrides[1], p.biasStrides[2]);
+                }
+                else
+                {
+                    launchPrefill(head...);
+                }
+            };
             const auto& paged = binding.paged;
             // sink_ptr [Hq], FLOAT or in the Q dtype (sink_is_f32), read with 16-bit loads.
             void* sink = nullptr;
@@ -2544,7 +2620,8 @@ public:
                             : "gfx1151 WMMA attention sink_token must be 2-byte aligned");
                 }
             }
-            // A paged launch: the sink, the query form's operands, then the page lookup.
+            // A paged launch: the sink, the query form's operands, the page lookup, then a
+            // bias object's bias.
             const auto launchPaged = [&](const auto&... query) {
                 void* seqLenKv = findI32(paged.seqLenKv, "seq_len_kv");
                 void* pageTable = findI32(paged.pageTable, "page table K");
@@ -2564,27 +2641,20 @@ public:
                 }
                 else
                 {
-                    launchPrefill(query...,
-                                  seqLenKv,
-                                  pageTable,
-                                  pageTableV,
-                                  p.pageTableStride,
-                                  p.kPageStride,
-                                  p.vPageStride,
-                                  p.numPages);
+                    launchWithBias(query...,
+                                   seqLenKv,
+                                   pageTable,
+                                   pageTableV,
+                                   p.pageTableStride,
+                                   p.kPageStride,
+                                   p.vPageStride,
+                                   p.numPages);
                 }
             };
             switch(binding.layout)
             {
             case GraphLayout::DENSE:
-                if(p.attnBias)
-                {
-                    launchPrefill(bias, p.biasStrides[0], p.biasStrides[1], p.biasStrides[2]);
-                }
-                else
-                {
-                    launchPrefill();
-                }
+                launchWithBias();
                 return;
             case GraphLayout::PAGED_DENSE_Q:
                 launchPaged(findI32(paged.seqLenQ, "seq_len_q"));

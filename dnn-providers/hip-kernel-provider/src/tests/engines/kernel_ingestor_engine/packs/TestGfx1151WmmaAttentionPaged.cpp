@@ -3,6 +3,7 @@
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
 
+#include <array>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -58,6 +59,16 @@ constexpr std::string_view Q_OFFSET_UID_TOKEN = "gfx1151_wmma_attention.q_offset
 constexpr std::string_view MAX_SEQ_LEN_KV_TOKEN = "gfx1151_wmma_attention.max_seq_len_kv";
 constexpr std::string_view SINK_UID_TOKEN = "gfx1151_wmma_attention.sink.uid";
 constexpr std::string_view SINK_F32_TOKEN = "gfx1151_wmma_attention.sink.f32";
+constexpr std::string_view BIAS_TOKEN = "gfx1151_wmma_attention.bias";
+constexpr std::string_view BIAS_UID_TOKEN = "gfx1151_wmma_attention.bias.uid";
+constexpr std::string_view BIAS_STRIDE_BATCH_TOKEN = "gfx1151_wmma_attention.bias.stride_batch";
+constexpr std::string_view BIAS_STRIDE_HEAD_TOKEN = "gfx1151_wmma_attention.bias.stride_head";
+constexpr std::string_view BIAS_STRIDE_QUERY_TOKEN = "gfx1151_wmma_attention.bias.stride_query";
+
+// BiasKind in the pack.
+constexpr int64_t BIAS_NONE = 0;
+constexpr int64_t BIAS_F32 = 1;
+constexpr int64_t BIAS_Q = 2;
 
 // GraphLayout in the pack.
 constexpr int64_t LAYOUT_PAGED_DENSE_Q = 1;
@@ -126,7 +137,12 @@ struct PagedSpec
     std::optional<int64_t> qMultiplier; // the token stride when absent
     bool oOwnOffsets = false;
     bool alibi = false;
+    // An additive bias (attn_mask): [B, Hq, Sq, 128] FLOAT, packed, unless biasDims /
+    // biasDtype / biasStrides say otherwise (128 is the default max_seq_len_kv).
     bool bias = false;
+    std::optional<std::vector<int64_t>> biasDims;
+    std::optional<data_objects::DataType> biasDtype;
+    std::optional<std::vector<int64_t>> biasStrides;
     int64_t leftBound = -1;
     std::optional<int64_t> vNumBlocks; // numBlocks when absent
     // V's container strides (K's layout at V's page size when absent).
@@ -177,8 +193,9 @@ flatbuffers::FlatBufferBuilder buildPagedGraph(const PagedSpec& spec)
     const std::vector<int64_t> sinkDims{1, spec.sinkHeads.value_or(spec.queryHeads), 1, 1};
     const std::vector<int64_t> sinkStrides{
         sinkDims[1] * spec.sinkHeadStride, spec.sinkHeadStride, 1, 1};
-    const std::vector<int64_t> biasDims{b, spec.queryHeads, spec.queryLength, 128};
-    const auto biasStrides = packedStrides(biasDims);
+    const auto biasDims
+        = spec.biasDims.value_or(std::vector<int64_t>{b, spec.queryHeads, spec.queryLength, 128});
+    const auto biasStrides = spec.biasStrides.value_or(packedStrides(biasDims));
 
     const auto tensor = [&](int64_t uid,
                             data_objects::DataType dtype,
@@ -238,7 +255,10 @@ flatbuffers::FlatBufferBuilder buildPagedGraph(const PagedSpec& spec)
                                  : ::flatbuffers::nullopt,
                spec.packedVTable ? vTableWidth : 1),
         tensor(SINK_UID, spec.sinkDtype.value_or(spec.dtype), sinkStrides, sinkDims),
-        tensor(BIAS_UID, data_objects::DataType::FLOAT, biasStrides, biasDims),
+        tensor(BIAS_UID,
+               spec.biasDtype.value_or(data_objects::DataType::FLOAT),
+               biasStrides,
+               biasDims),
     };
     if(spec.returnLse)
     {
@@ -417,6 +437,21 @@ PagedSpec withSinks(PagedSpec spec)
 KernelSpec sinksObject(KernelSpec spec)
 {
     spec.sinks = 1;
+    return spec;
+}
+
+/// @p spec with an additive bias [B, Hq, Sq, 128] FLOAT (@p dtype when given), packed.
+PagedSpec withBias(PagedSpec spec, std::optional<data_objects::DataType> dtype = std::nullopt)
+{
+    spec.bias = true;
+    spec.biasDtype = dtype;
+    return spec;
+}
+
+/// @p spec's variant of bias kind @p bias ("f32" or "q"), which takes attn_bias_ptr.
+KernelSpec biasObject(KernelSpec spec, std::string bias)
+{
+    spec.bias = std::move(bias);
     return spec;
 }
 
@@ -628,7 +663,18 @@ TEST(TestGfx1151WmmaAttentionPaged, DeclinesMalformedPagedGraphs)
     add("V pages of another block size", [](PagedSpec& s) { s.vPageSize = 32; });
     add("a strided page-table row", [](PagedSpec& s) { s.tableEntryStride = 2; });
     add("an INT64 page table", [](PagedSpec& s) { s.tableDtype = data_objects::DataType::INT64; });
-    add("an additive bias", [](PagedSpec& s) { s.bias = true; });
+    add("an additive bias with attention sinks", [](PagedSpec& s) {
+        s.bias = true;
+        s.sinks = true;
+    });
+    add("an INT32 additive bias", [](PagedSpec& s) {
+        s.bias = true;
+        s.biasDtype = data_objects::DataType::INT32;
+    });
+    add("an additive bias narrower than max_seq_len_kv", [](PagedSpec& s) {
+        s.bias = true;
+        s.biasDims = std::vector<int64_t>{4, 8, 1, 64};
+    });
     add("ALiBi", [](PagedSpec& s) { s.alibi = true; });
     add("a head dim off the 8-element grid", [](PagedSpec& s) { s.headSize = 76; });
     // isWellFormedOperand declines a dense O whose batch stride (128) undercuts the
@@ -740,15 +786,54 @@ TEST(TestGfx1151WmmaAttentionPaged, LogsTheCauseOfEachDecline)
             s.separateVTable = true;
             s.vTableRowStride = 16;
         });
-    add("an additive bias", "attn_mask", "no additive attention mask", [](PagedSpec& s) {
-        s.bias = true;
-    });
-    add(
-        "an additive bias with a ragged Q",
+    // No paged object takes both sinks and a bias.
+    add("an additive bias with attention sinks",
         "attn_mask",
-        "no additive attention mask",
-        [](PagedSpec& s) { s.bias = true; },
+        "both attention sinks and an additive attention mask",
+        [](PagedSpec& s) {
+            s.bias = true;
+            s.sinks = true;
+        });
+    add(
+        "an additive bias with attention sinks and a ragged Q",
+        "attn_mask",
+        "both attention sinks and an additive attention mask",
+        [](PagedSpec& s) {
+            s.bias = true;
+            s.sinks = true;
+        },
         raggedGraph());
+    // The bias layouts and types the kernels cannot read; its key extent is max_seq_len_kv.
+    add("an additive bias narrower than max_seq_len_kv",
+        "attn_mask",
+        "with Sk = 128 at unit stride",
+        [](PagedSpec& s) {
+            s.bias = true;
+            s.biasDims = std::vector<int64_t>{4, 8, 1, 64};
+        });
+    add("an additive bias with one row per K/V head",
+        "attn_mask",
+        "axis 1 must have extent 1 or 8",
+        [](PagedSpec& s) {
+            s.bias = true;
+            s.biasDims = std::vector<int64_t>{4, 2, 1, 128};
+        });
+    add("an INT32 additive bias", "attn_mask", "FLOAT or the Q data type", [](PagedSpec& s) {
+        s.bias = true;
+        s.biasDtype = data_objects::DataType::INT32;
+    });
+    add("a HALF additive bias under a BFLOAT16 query",
+        "attn_mask",
+        "FLOAT or the Q data type",
+        [](PagedSpec& s) {
+            s.bias = true;
+            s.biasDtype = data_objects::DataType::HALF;
+        });
+    // A batch stride of 2^29 FP32 elements: the second sequence starts at 2^31 bytes.
+    add("an additive bias past I32 bytes", "size_limit", "32-bit byte offsets", [](PagedSpec& s) {
+        s.bias = true;
+        s.biasStrides = std::vector<int64_t>{int64_t{1} << 29, 128, 128, 1};
+    });
     add(
         "stats of a ragged Q",
         "stats",
@@ -1055,6 +1140,114 @@ TEST(TestGfx1151WmmaAttentionPaged, OnlyTheSinksObjectServesASinksGraph)
     EXPECT_FALSE(serves(PagedSpec{}, malformed));
 }
 
+// -----------------------------------------------------------------------------
+// Additive bias: attn_mask [B|1, Hq|1, Sq|1, max_seq_len_kv], FLOAT or in the Q data
+// type, selects the paged objects of that bias kind, which take attn_bias_ptr and its
+// three strides after the page lookup.
+// -----------------------------------------------------------------------------
+
+TEST(TestGfx1151WmmaAttentionPaged, BindsAnAdditiveBiasInEveryQueryForm)
+{
+    PagedSpec half;
+    half.dtype = data_objects::DataType::HALF;
+    half.interleavedCache = false;
+    struct Form
+    {
+        const char* what;
+        // The bias dims of a graph of batch b, Sq rows (its Hq is 8), and the strides the
+        // engine binds: an extent-1 axis (a one-row graph's Sq too) broadcasts at stride 0.
+        std::vector<int64_t> (*dims)(int64_t b, int64_t sq);
+        std::array<int64_t, 3> (*strides)(int64_t b, int64_t sq);
+    };
+    const std::vector<Form> forms{
+        {"full",
+         [](int64_t b, int64_t sq) { return std::vector<int64_t>{b, 8, sq, 128}; },
+         [](int64_t, int64_t sq) {
+             return std::array<int64_t, 3>{8 * sq * 128, sq * 128, sq > 1 ? 128 : 0};
+         }},
+        {"per batch",
+         [](int64_t b, int64_t) { return std::vector<int64_t>{b, 1, 1, 128}; },
+         [](int64_t, int64_t) { return std::array<int64_t, 3>{128, 0, 0}; }},
+        {"per head and row",
+         [](int64_t, int64_t sq) { return std::vector<int64_t>{1, 8, sq, 128}; },
+         [](int64_t, int64_t sq) { return std::array<int64_t, 3>{0, sq * 128, sq > 1 ? 128 : 0}; }},
+        {"one row for all",
+         [](int64_t, int64_t) { return std::vector<int64_t>{1, 1, 1, 128}; },
+         [](int64_t, int64_t) { return std::array<int64_t, 3>{0, 0, 0}; }},
+    };
+    for(const auto& graph : {PagedSpec{}, raggedGraph(), half})
+    {
+        const auto plain = fixtureFor(graph).bound();
+        ASSERT_TRUE(plain.has_value());
+        EXPECT_EQ(boundInt(*plain, BIAS_TOKEN), BIAS_NONE);
+        EXPECT_FALSE(tryGetBoundInt(*plain, BIAS_UID_TOKEN).has_value());
+        for(const auto& form : forms)
+        {
+            for(const auto& [dtype, kind] : {std::pair{data_objects::DataType::FLOAT, BIAS_F32},
+                                             std::pair{graph.dtype, BIAS_Q}})
+            {
+                SCOPED_TRACE(std::string(form.what) + (kind == BIAS_F32 ? ", FLOAT" : ", Q dtype")
+                             + (graph.raggedQ ? ", ragged Q" : ", dense Q"));
+                auto spec = withBias(graph, dtype);
+                spec.biasDims = form.dims(graph.batch, graph.queryLength);
+                const auto bound = fixtureFor(spec).bound();
+                ASSERT_TRUE(bound.has_value());
+                EXPECT_EQ(boundInt(*bound, LAYOUT_TOKEN), boundInt(*plain, LAYOUT_TOKEN));
+                EXPECT_EQ(boundInt(*bound, BIAS_TOKEN), kind);
+                EXPECT_EQ(boundInt(*bound, BIAS_UID_TOKEN), BIAS_UID);
+                const auto want = form.strides(graph.batch, graph.queryLength);
+                EXPECT_EQ(boundInt(*bound, BIAS_STRIDE_BATCH_TOKEN), want[0]);
+                EXPECT_EQ(boundInt(*bound, BIAS_STRIDE_HEAD_TOKEN), want[1]);
+                EXPECT_EQ(boundInt(*bound, BIAS_STRIDE_QUERY_TOKEN), want[2]);
+            }
+        }
+    }
+}
+
+// cuDNN infers an unset max_seq_len_kv from the attn_mask's key extent before the table
+// width (SEM-009); the bias then fixes the bound on seq_len_kv, which must fit the table.
+TEST(TestGfx1151WmmaAttentionPaged, InfersAnUnsetMaxSeqLenKvFromTheBias)
+{
+    PagedSpec spec = withBias(PagedSpec{});
+    spec.maxSeqLenKv.reset();
+    spec.biasDims = std::vector<int64_t>{4, 8, 1, 100};
+    const auto bound = fixtureFor(spec).bound();
+    ASSERT_TRUE(bound.has_value());
+    EXPECT_EQ(boundInt(*bound, MAX_SEQ_LEN_KV_TOKEN), 100);
+    EXPECT_EQ(boundInt(*bound, BIAS_TOKEN), BIAS_F32);
+
+    // Wider than the keys one table row maps (8 pages of 16).
+    spec.biasDims = std::vector<int64_t>{4, 8, 1, 129};
+    EXPECT_FALSE(matches(spec));
+}
+
+TEST(TestGfx1151WmmaAttentionPaged, OnlyTheObjectOfTheBiasKindServesABiasGraph)
+{
+    struct Case
+    {
+        PagedSpec graph;
+        int64_t denseQ;
+    };
+    for(const auto& c : {Case{PagedSpec{}, 1}, Case{raggedGraph(), 0}})
+    {
+        const auto plain = pagedObject(128, 16, c.denseQ, 1);
+        const auto f32Graph = withBias(c.graph);
+        const auto qGraph = withBias(c.graph, c.graph.dtype);
+        EXPECT_TRUE(serves(f32Graph, biasObject(plain, "f32")));
+        EXPECT_FALSE(serves(f32Graph, biasObject(plain, "q")));
+        EXPECT_FALSE(serves(f32Graph, plain));
+        EXPECT_TRUE(serves(qGraph, biasObject(plain, "q")));
+        EXPECT_FALSE(serves(qGraph, biasObject(plain, "f32")));
+        EXPECT_FALSE(serves(c.graph, biasObject(plain, "f32")));
+        EXPECT_FALSE(serves(c.graph, biasObject(plain, "q")));
+        // The page size and query form still decide among the bias objects, and the
+        // dense bias objects serve no paged graph.
+        EXPECT_FALSE(serves(f32Graph, biasObject(pagedObject(128, 32, c.denseQ, 1), "f32")));
+        EXPECT_FALSE(serves(f32Graph, biasObject(pagedObject(128, 16, 1 - c.denseQ, 1), "f32")));
+        EXPECT_FALSE(serves(f32Graph, biasObject(denseObject(128), "f32")));
+    }
+}
+
 // A paged graph is the prefill engine's whatever its query length, even a decode-shaped
 // one (one query row, a small batch, long sequences): the dense decode rule, which reads
 // a dense key length, never declines it, and the decode objects are dense.
@@ -1129,8 +1322,9 @@ TEST(TestGfx1151WmmaAttentionPaged, NeedsNoWorkspace)
     }
 }
 
-/// wmma_fmha_fwd_v2._declare_params of a shipped paged object (all take seqused_q).
-std::vector<KernelArgument> rockePagedAbi(int64_t denseQ, bool sinks = false)
+/// wmma_fmha_fwd_v2._declare_params of a shipped paged object (all take seqused_q); a
+/// bias object's attn_bias_ptr and strides come last.
+std::vector<KernelArgument> rockePagedAbi(int64_t denseQ, bool sinks = false, bool bias = false)
 {
     auto abi = rockePrefillAbiHead();
     if(sinks)
@@ -1147,6 +1341,11 @@ std::vector<KernelArgument> rockePagedAbi(int64_t denseQ, bool sinks = false)
         abi.push_back(pointerArgument(name));
     }
     appendScalars(abi, {"block_table_stride", "stride_k_block", "stride_v_block", "num_blocks"});
+    if(bias)
+    {
+        abi.push_back(pointerArgument("attn_bias_ptr"));
+        appendScalars(abi, {"bias_stride_b", "bias_stride_h", "bias_stride_q"});
+    }
     return abi;
 }
 
@@ -1227,6 +1426,42 @@ TEST(TestGfx1151WmmaAttentionPaged, PrepareMarshalsTheSinkBeforeTheQueryForm)
 
         // A sinks object prepared for a graph without sinks is refused before any load.
         EXPECT_NE(prepareFailure(c.graph, object, rockePagedAbi(c.denseQ, true)).find("sink use"),
+                  std::string::npos)
+            << c.what;
+    }
+}
+
+TEST(TestGfx1151WmmaAttentionPaged, PrepareMarshalsTheBiasAfterThePageLookup)
+{
+    struct Case
+    {
+        const char* what;
+        PagedSpec graph;
+        int64_t denseQ;
+    };
+    for(const auto& c : {Case{"dense Q", PagedSpec{}, 1}, Case{"ragged Q", raggedGraph(), 0}})
+    {
+        const auto object = biasObject(pagedObject(128, 16, c.denseQ, 1), "f32");
+        const auto graph = withBias(c.graph);
+        const auto failure = prepareFailure(graph, object, rockePagedAbi(c.denseQ, false, true));
+        ASSERT_FALSE(failure.empty()) << c.what;
+        EXPECT_EQ(failure.find("is packaged with arguments"), std::string::npos)
+            << c.what << ": " << failure;
+        EXPECT_NE(failure.find(", symbol 'wmma_fmha_fwd_v2':"), std::string::npos)
+            << c.what << ": " << failure;
+
+        // A descriptor without the bias, or with it before the page lookup, is refused.
+        EXPECT_NE(prepareFailure(graph, object, rockePagedAbi(c.denseQ))
+                      .find("is packaged with arguments"),
+                  std::string::npos)
+            << c.what;
+        auto early = rockePagedAbi(c.denseQ);
+        early.insert(early.begin() + static_cast<std::ptrdiff_t>(rockePrefillAbiHead().size()),
+                     {pointerArgument("attn_bias_ptr"),
+                      scalarArgument("bias_stride_b"),
+                      scalarArgument("bias_stride_h"),
+                      scalarArgument("bias_stride_q")});
+        EXPECT_NE(prepareFailure(graph, object, early).find("is packaged with arguments"),
                   std::string::npos)
             << c.what;
     }

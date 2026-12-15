@@ -1176,6 +1176,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                     EXPECTED_CASES
                         ShipsPagedObjectsForExactlyTheMatchersPageSizes
                         ShipsForNoArchitectureOutsideTheStatedList
+                        EveryObjectWithoutSinksShipsEachBiasKind
                 )
             endif()
         else()

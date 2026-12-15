@@ -6,8 +6,10 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <set>
 #include <string>
+#include <string_view>
 #include <variant>
 
 #include <gtest/gtest.h>
@@ -22,7 +24,8 @@
  * @file TestGfx1151WmmaAttentionCatalog.cpp
  * @brief Census of the hipkernel:Gfx1151WmmaAttention catalog against the lists the
  *        engine and its GPU suites state in Gfx1151WmmaAttentionCatalog.hpp: the page
- *        sizes the graph matcher admits and the architectures the GPU suites run on.
+ *        sizes the graph matcher admits and the architectures the GPU suites run on, and
+ *        the bias kinds each object family ships.
  *
  * A page size added to the catalog alone would ship objects the matcher declines, and one
  * dropped from it would leave the matcher admitting graphs no object serves; an
@@ -100,6 +103,91 @@ TEST(TestGfx1151WmmaAttentionCatalog, ShipsForNoArchitectureOutsideTheStatedList
         }
     }
     EXPECT_GT(kernels, 0U) << "the loaded set holds no kernels to check";
+}
+
+/// A string metadata field of @p kernel, or @p fallback when it is absent (the KMD
+/// defaults the dense objects leave implicit).
+std::string stringField(const hipdnn_plugin_sdk::ingestor::KernelDescriptor& kernel,
+                        const std::string& field,
+                        const std::string& fallback)
+{
+    const auto it = kernel.metadata.find(field);
+    if(it == kernel.metadata.end())
+    {
+        return fallback;
+    }
+    const auto* value = std::get_if<std::string>(&it->second);
+    return value == nullptr ? std::string("<not a string>") : *value;
+}
+
+/// An integer metadata field of @p kernel, or @p fallback when it is absent.
+int64_t intField(const hipdnn_plugin_sdk::ingestor::KernelDescriptor& kernel,
+                 const std::string& field,
+                 int64_t fallback)
+{
+    const auto it = kernel.metadata.find(field);
+    if(it == kernel.metadata.end())
+    {
+        return fallback;
+    }
+    const auto* value = std::get_if<int64_t>(&it->second);
+    return value == nullptr ? -1 : *value;
+}
+
+/// The bias kinds each object geometry ships, keyed by everything but the bias.
+std::map<std::string, std::set<std::string>> biasKindsByGeometry(std::string_view engine)
+{
+    std::map<std::string, std::set<std::string>> kinds;
+    for(const auto& pack : loadedSet(engine).packs)
+    {
+        for(const auto& kernel : pack.kernels)
+        {
+            std::string key = stringField(kernel, "dtype", "?") + " "
+                              + stringField(kernel, "kind", "?") + " "
+                              + stringField(kernel, "layout", "dense");
+            for(const char* field : {"head_size",
+                                     "head_size_v",
+                                     "block_m",
+                                     "dv_split",
+                                     "page_block_size",
+                                     "dense_q",
+                                     "seqused_q",
+                                     "sinks"})
+            {
+                key += std::string(" ") + field + "=" + std::to_string(intField(kernel, field, 0));
+            }
+            kinds[key].insert(stringField(kernel, "bias", "?"));
+        }
+    }
+    return kinds;
+}
+
+// The additive bias reaches every object family hipDNN can serve with one: each dense
+// prefill and decode object and each paged object without sinks ships beside FP32 and
+// Q-dtype bias siblings of the same geometry (so a bias graph is served wherever the
+// unbiased one is), and no sinks object takes a bias (the matcher declines that graph).
+TEST(TestGfx1151WmmaAttentionCatalog, EveryObjectWithoutSinksShipsEachBiasKind)
+{
+    const std::set<std::string> everyKind{"none", "f32", "q"};
+    for(const auto engine : {GFX1151_WMMA_ATTENTION_ENGINE_NAME,
+                             std::string_view("hipkernel:Gfx1151WmmaAttentionDecode")})
+    {
+        const auto kinds = biasKindsByGeometry(engine);
+        ASSERT_FALSE(kinds.empty()) << engine << ": the loaded set holds no kernels to check";
+        for(const auto& [geometry, shipped] : kinds)
+        {
+            if(geometry.find("sinks=1") != std::string::npos)
+            {
+                EXPECT_EQ(shipped, std::set<std::string>{"none"})
+                    << engine << " " << geometry << ": a sinks object takes no bias";
+            }
+            else
+            {
+                EXPECT_EQ(shipped, everyKind)
+                    << engine << " " << geometry << ": not every bias kind ships";
+            }
+        }
+    }
 }
 
 } // namespace
