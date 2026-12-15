@@ -188,15 +188,20 @@ inline std::optional<AttentionDenseGridOrder> parseNonpersistDecode(std::string_
     return order;
 }
 
+/// Every persist_decode parsePersistDecode() accepts (the runtime-shape ones of
+/// `PERSIST_DECODES`), in AttentionDensePersistDecode order.
+inline constexpr std::array<AttentionDensePersistDecode, 5> RUNTIME_PERSIST_DECODES{
+    AttentionDensePersistDecode::QB_MAJOR,
+    AttentionDensePersistDecode::HKV_MAJOR,
+    AttentionDensePersistDecode::BT_HKV_MINOR,
+    AttentionDensePersistDecode::HQ_MINOR_SWZ,
+    AttentionDensePersistDecode::XCD_LOCAL};
+
 /// A `persist_decode` with fast-division divisors; `auto`, gqa_pair and gqa_pair_2phase
 /// are refused.
 inline std::optional<AttentionDensePersistDecode> parsePersistDecode(std::string_view name)
 {
-    for(const auto decode : {AttentionDensePersistDecode::QB_MAJOR,
-                             AttentionDensePersistDecode::HKV_MAJOR,
-                             AttentionDensePersistDecode::BT_HKV_MINOR,
-                             AttentionDensePersistDecode::HQ_MINOR_SWZ,
-                             AttentionDensePersistDecode::XCD_LOCAL})
+    for(const auto decode : RUNTIME_PERSIST_DECODES)
     {
         if(name == persistDecodeName(decode))
         {
