@@ -3,9 +3,11 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <map>
+#include <numeric>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -120,9 +122,10 @@ struct SdpaFwdGraph
     mr::CaseExtras extras;
 };
 
-SdpaFwdGraph sdpaFwdGraph(const std::map<std::string, std::string>& values)
+SdpaFwdGraph sdpaFwdGraph(const std::map<std::string, std::string>& values,
+                          const char* op = "sdpa_fwd")
 {
-    const std::filesystem::path dir = mr::modelDirectory("sdpa_fwd");
+    const std::filesystem::path dir = mr::modelDirectory(op);
     const mr::Model model = mr::loadModel(dir);
     mr::Case partial(model.axes.size(), mr::INACTIVE);
     for(const auto& [axisId, valueId] : values)
@@ -255,4 +258,98 @@ TEST(TestModelRunnerGraph, PerTensorRaggedOffsetsKeepFourTables)
         }
     }
     EXPECT_EQ(tables.size(), 4u);
+}
+
+TEST(TestModelRunnerGraph, SdpaBwdRaggedGraphHasNineOffsetTablesAndTheTotals)
+{
+    const auto raggedBwdGraph = [](const char* total) {
+        return sdpaFwdGraph({{"batch_packing", "ragged"},
+                             {"max_total_seq_len", total},
+                             {"sequence_lengths", "variable"},
+                             {"per_seq_len_q", "mixed"},
+                             {"per_seq_len_kv", "mixed"},
+                             {"seq_q_vs_seq_kv", "shorter"},
+                             {"dim_order_q", "bshd"},
+                             {"dim_order_k", "bshd"},
+                             {"dim_order_v", "bshd"},
+                             {"dim_order_o", "bshd"},
+                             {"dim_order_do", "bshd"}},
+                            "sdpa_bwd");
+    };
+    const SdpaFwdGraph g = raggedBwdGraph("exact");
+    const nlohmann::json& node = g.graph["nodes"][0];
+    const auto tensorOf = [&](const char* section, const char* field) -> const nlohmann::json& {
+        return tensorWithUid(g.graph, node[section][field]);
+    };
+    const nlohmann::json& q = tensorOf("inputs", "q_tensor_uid");
+    const nlohmann::json& k = tensorOf("inputs", "k_tensor_uid");
+
+    std::set<std::int64_t> tables;
+    std::size_t packed = 0;
+    for(const nlohmann::json& t : g.graph["tensors"])
+    {
+        if(t.contains("ragged_offset_tensor_uid") && !t["ragged_offset_tensor_uid"].is_null())
+        {
+            ++packed;
+            EXPECT_EQ(t["ragged_offset_multiplier"], 1) << t["name"];
+            tables.insert(t["ragged_offset_tensor_uid"].get<std::int64_t>());
+        }
+    }
+    EXPECT_EQ(packed, 9u);
+    EXPECT_EQ(tables.size(), 9u);
+
+    // The mixed lengths of batch i are max(1, S - i * S / B); query and key lengths differ.
+    const auto batch = q["dims"][0].get<std::int64_t>();
+    const auto sq = q["dims"][2].get<std::int64_t>();
+    const auto skv = k["dims"][2].get<std::int64_t>();
+    ASSERT_GE(batch, 2);
+    ASSERT_NE(sq, skv);
+    const auto lengthsOf = [&](std::int64_t s) {
+        std::vector<std::int64_t> out;
+        for(std::int64_t i = 0; i < batch; ++i)
+        {
+            out.push_back(std::max<std::int64_t>(1, s - (i * s) / batch));
+        }
+        return out;
+    };
+    const std::vector<std::int64_t> lenQ = lengthsOf(sq);
+    const std::vector<std::int64_t> lenKv = lengthsOf(skv);
+    const std::int64_t sumQ = std::accumulate(lenQ.begin(), lenQ.end(), std::int64_t{0});
+    const std::int64_t sumKv = std::accumulate(lenKv.begin(), lenKv.end(), std::int64_t{0});
+    ASSERT_NE(sumQ, sumKv);
+    EXPECT_EQ(node["parameters"]["max_total_seq_len_q"], sumQ);
+    EXPECT_EQ(node["parameters"]["max_total_seq_len_kv"], sumKv);
+
+    // Each table holds the start of every batch in elements: the lengths of its side times the
+    // sequence stride of the tensor itself.
+    const auto expectTable = [&](const nlohmann::json& tensor,
+                                 const std::vector<std::int64_t>& lengths) {
+        std::vector<std::int64_t> expected = {0};
+        for(const std::int64_t len : lengths)
+        {
+            expected.push_back(expected.back() + len * tensor["strides"][2].get<std::int64_t>());
+        }
+        EXPECT_EQ(
+            g.extras.inputs.at(tensor["ragged_offset_tensor_uid"].get<std::int64_t>())["values"],
+            nlohmann::json(expected))
+            << tensor["name"];
+    };
+    expectTable(q, lenQ);
+    expectTable(tensorOf("inputs", "do_tensor_uid"), lenQ);
+    expectTable(tensorOf("outputs", "dq_tensor_uid"), lenQ);
+    expectTable(tensorOf("inputs", "stats_tensor_uid"), lenQ);
+    expectTable(k, lenKv);
+    expectTable(tensorOf("inputs", "v_tensor_uid"), lenKv);
+    expectTable(tensorOf("outputs", "dk_tensor_uid"), lenKv);
+    expectTable(tensorOf("outputs", "dv_tensor_uid"), lenKv);
+
+    const SdpaFwdGraph larger = raggedBwdGraph("larger");
+    EXPECT_EQ(larger.graph["nodes"][0]["parameters"]["max_total_seq_len_q"], sumQ + 3);
+    EXPECT_EQ(larger.graph["nodes"][0]["parameters"]["max_total_seq_len_kv"], sumKv + 3);
+    const SdpaFwdGraph unset = raggedBwdGraph("unset");
+    EXPECT_TRUE(unset.graph["nodes"][0]["parameters"]["max_total_seq_len_q"].is_null());
+    EXPECT_TRUE(unset.graph["nodes"][0]["parameters"]["max_total_seq_len_kv"].is_null());
+
+    flatbuffers::DetachedBuffer buffer;
+    EXPECT_TRUE(hipdnn_integration_tests::bundle::detail::buildGraphBuffer(g.graph, buffer));
 }

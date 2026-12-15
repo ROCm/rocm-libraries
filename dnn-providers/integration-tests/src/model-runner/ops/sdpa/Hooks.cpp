@@ -203,6 +203,21 @@ public:
             out.inputs[uid("SeqLenKv")] = valuesRecipe(lenKv, false);
         }
 
+        const std::string totalKind
+            = model.operation == "SdpaBwd" ? valueOf(model, c, "max_total_seq_len") : std::string();
+        std::string totalQ = "null";
+        std::string totalKv = "null";
+        if(totalKind == "exact" || totalKind == "larger")
+        {
+            const std::int64_t extra = totalKind == "larger" ? 3 : 0;
+            totalQ = std::to_string(std::accumulate(lenQ.begin(), lenQ.end(), std::int64_t{0})
+                                    + extra);
+            totalKv = std::to_string(std::accumulate(lenKv.begin(), lenKv.end(), std::int64_t{0})
+                                     + extra);
+        }
+        out.bindings["max_total_seq_len_q"] = totalQ;
+        out.bindings["max_total_seq_len_kv"] = totalKv;
+
         if(paged)
         {
             const std::int64_t pages = var("pages_per_sequence");
@@ -242,6 +257,10 @@ public:
                                                                   {"OffsetK", "K"},
                                                                   {"OffsetV", "V"},
                                                                   {"OffsetO", "O"},
+                                                                  {"OffsetdO", "dO"},
+                                                                  {"OffsetdQ", "dQ"},
+                                                                  {"OffsetdK", "dK"},
+                                                                  {"OffsetdV", "dV"},
                                                                   {"OffsetStats", "Stats"}};
             for(const auto& [offsetId, tensorId] : packed)
             {
@@ -250,7 +269,9 @@ public:
                 {
                     continue;
                 }
-                const bool kv = std::string(tensorId) == "K" || std::string(tensorId) == "V";
+                const std::string tensorName = tensorId;
+                const bool kv = tensorName == "K" || tensorName == "V" || tensorName == "dK"
+                                || tensorName == "dV";
                 const bool tokens = sharedTables && std::string(tensorId) != "Stats";
                 out.inputs[uid(offsetId)] = valuesRecipe(
                     offsets(kv ? lenKv : lenQ, tokens ? 1 : tensor->strides[2]), false);

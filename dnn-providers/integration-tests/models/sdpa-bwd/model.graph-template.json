@@ -22,6 +22,8 @@
         "diagonal_alignment": "${case.diagonal_alignment}",
         "dropout_probability": "${case.dropout_probability}",
         "left_bound": "${case.left_bound}",
+        "max_total_seq_len_kv": "${case.max_total_seq_len_kv}",
+        "max_total_seq_len_q": "${case.max_total_seq_len_q}",
         "padding_mask": "${case.padding_mask}",
         "right_bound": "${case.right_bound}"
       },
@@ -62,7 +64,8 @@
       "ragged_offset_multiplier": 1,
       "strides": "${case.Q.strides}",
       "uid": "${case.Q.uid}",
-      "virtual": false
+      "virtual": false,
+      "ragged_offset_tensor_uid": "${case.OffsetQ.ref}"
     },
     {
       "alignment": 16,
@@ -73,7 +76,8 @@
       "ragged_offset_multiplier": 1,
       "strides": "${case.K.strides}",
       "uid": "${case.K.uid}",
-      "virtual": false
+      "virtual": false,
+      "ragged_offset_tensor_uid": "${case.OffsetK.ref}"
     },
     {
       "alignment": 16,
@@ -84,7 +88,8 @@
       "ragged_offset_multiplier": 1,
       "strides": "${case.V.strides}",
       "uid": "${case.V.uid}",
-      "virtual": false
+      "virtual": false,
+      "ragged_offset_tensor_uid": "${case.OffsetV.ref}"
     },
     {
       "alignment": 16,
@@ -95,7 +100,8 @@
       "ragged_offset_multiplier": 1,
       "strides": "${case.O.strides}",
       "uid": "${case.O.uid}",
-      "virtual": false
+      "virtual": false,
+      "ragged_offset_tensor_uid": "${case.OffsetO.ref}"
     },
     {
       "alignment": 16,
@@ -106,7 +112,8 @@
       "ragged_offset_multiplier": 1,
       "strides": "${case.dO.strides}",
       "uid": "${case.dO.uid}",
-      "virtual": false
+      "virtual": false,
+      "ragged_offset_tensor_uid": "${case.OffsetdO.ref}"
     },
     {
       "alignment": 16,
@@ -117,7 +124,8 @@
       "ragged_offset_multiplier": 1,
       "strides": "${case.Stats.strides}",
       "uid": "${case.Stats.uid}",
-      "virtual": false
+      "virtual": false,
+      "ragged_offset_tensor_uid": "${case.OffsetStats.ref}"
     },
     {
       "alignment": 16,
@@ -128,7 +136,8 @@
       "ragged_offset_multiplier": 1,
       "strides": "${case.dQ.strides}",
       "uid": "${case.dQ.uid}",
-      "virtual": false
+      "virtual": false,
+      "ragged_offset_tensor_uid": "${case.OffsetdQ.ref}"
     },
     {
       "alignment": 16,
@@ -139,7 +148,8 @@
       "ragged_offset_multiplier": 1,
       "strides": "${case.dK.strides}",
       "uid": "${case.dK.uid}",
-      "virtual": false
+      "virtual": false,
+      "ragged_offset_tensor_uid": "${case.OffsetdK.ref}"
     },
     {
       "alignment": 16,
@@ -150,7 +160,8 @@
       "ragged_offset_multiplier": 1,
       "strides": "${case.dV.strides}",
       "uid": "${case.dV.uid}",
-      "virtual": false
+      "virtual": false,
+      "ragged_offset_tensor_uid": "${case.OffsetdV.ref}"
     },
     {
       "alignment": 16,
@@ -266,6 +277,105 @@
       "ragged_offset_multiplier": 1,
       "strides": "${case.dSink.strides}",
       "uid": "${case.dSink.uid}",
+      "virtual": false
+    },
+    {
+      "alignment": 16,
+      "data_type": "${case.OffsetQ.data_type}",
+      "dims": "${case.OffsetQ.dims}",
+      "is_runtime_pass_by_value": false,
+      "name": "ragged_offset_q",
+      "ragged_offset_multiplier": 1,
+      "strides": "${case.OffsetQ.strides}",
+      "uid": "${case.OffsetQ.uid}",
+      "virtual": false
+    },
+    {
+      "alignment": 16,
+      "data_type": "${case.OffsetK.data_type}",
+      "dims": "${case.OffsetK.dims}",
+      "is_runtime_pass_by_value": false,
+      "name": "ragged_offset_k",
+      "ragged_offset_multiplier": 1,
+      "strides": "${case.OffsetK.strides}",
+      "uid": "${case.OffsetK.uid}",
+      "virtual": false
+    },
+    {
+      "alignment": 16,
+      "data_type": "${case.OffsetV.data_type}",
+      "dims": "${case.OffsetV.dims}",
+      "is_runtime_pass_by_value": false,
+      "name": "ragged_offset_v",
+      "ragged_offset_multiplier": 1,
+      "strides": "${case.OffsetV.strides}",
+      "uid": "${case.OffsetV.uid}",
+      "virtual": false
+    },
+    {
+      "alignment": 16,
+      "data_type": "${case.OffsetO.data_type}",
+      "dims": "${case.OffsetO.dims}",
+      "is_runtime_pass_by_value": false,
+      "name": "ragged_offset_o",
+      "ragged_offset_multiplier": 1,
+      "strides": "${case.OffsetO.strides}",
+      "uid": "${case.OffsetO.uid}",
+      "virtual": false
+    },
+    {
+      "alignment": 16,
+      "data_type": "${case.OffsetdO.data_type}",
+      "dims": "${case.OffsetdO.dims}",
+      "is_runtime_pass_by_value": false,
+      "name": "ragged_offset_do",
+      "ragged_offset_multiplier": 1,
+      "strides": "${case.OffsetdO.strides}",
+      "uid": "${case.OffsetdO.uid}",
+      "virtual": false
+    },
+    {
+      "alignment": 16,
+      "data_type": "${case.OffsetdQ.data_type}",
+      "dims": "${case.OffsetdQ.dims}",
+      "is_runtime_pass_by_value": false,
+      "name": "ragged_offset_dq",
+      "ragged_offset_multiplier": 1,
+      "strides": "${case.OffsetdQ.strides}",
+      "uid": "${case.OffsetdQ.uid}",
+      "virtual": false
+    },
+    {
+      "alignment": 16,
+      "data_type": "${case.OffsetdK.data_type}",
+      "dims": "${case.OffsetdK.dims}",
+      "is_runtime_pass_by_value": false,
+      "name": "ragged_offset_dk",
+      "ragged_offset_multiplier": 1,
+      "strides": "${case.OffsetdK.strides}",
+      "uid": "${case.OffsetdK.uid}",
+      "virtual": false
+    },
+    {
+      "alignment": 16,
+      "data_type": "${case.OffsetdV.data_type}",
+      "dims": "${case.OffsetdV.dims}",
+      "is_runtime_pass_by_value": false,
+      "name": "ragged_offset_dv",
+      "ragged_offset_multiplier": 1,
+      "strides": "${case.OffsetdV.strides}",
+      "uid": "${case.OffsetdV.uid}",
+      "virtual": false
+    },
+    {
+      "alignment": 16,
+      "data_type": "${case.OffsetStats.data_type}",
+      "dims": "${case.OffsetStats.dims}",
+      "is_runtime_pass_by_value": false,
+      "name": "ragged_offset_stats",
+      "ragged_offset_multiplier": 1,
+      "strides": "${case.OffsetStats.strides}",
+      "uid": "${case.OffsetStats.uid}",
       "virtual": false
     }
   ]

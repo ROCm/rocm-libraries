@@ -159,3 +159,8 @@ rules:
       checkBwdUnsupportedFeatures (SdpaBwdPlanBuilder.cpp): a dsink_token tensor is rejected, as the
       kernels have no dSink output; a sink without dSink is served
     forbid: {attention_sinks: present_with_gradient}
+  - id: ENV-ASMB-RAGGED
+    reason: >-
+      checkBatchModeGraph (SdpaBwdPlanBuilder.cpp): the engine serves batch mode only and declines a
+      graph with a ragged tensor
+    forbid: {batch_packing: ragged}

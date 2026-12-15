@@ -765,9 +765,9 @@ channels-last fp16 and bf16 graphs.
 The model is `models/sdpa-bwd/`. It has one `SdpaBackwardAttributes` node. Its settings are
 the data type, the sizes, the head sharing, the head sizes, the dimension orders and strides of
 the inputs and the gradients, the diagonal band, the bias and its gradient, ALiBi, the scale,
-padding with per-batch sequence lengths, dropout with a caller mask, the attention sink with its
-data type and optional gradient, the value range of V, and the value range of the filled inputs
-(`fill_range`).
+padding with per-batch sequence lengths, packed batches, dropout with a caller mask, the
+attention sink with its data type and optional gradient, the value range of V, and the value
+range of the filled inputs (`fill_range`).
 The model holds only graphs that both references support.
 
 `fill_range` is a setting for the value range of the filled inputs. `unit` is the base value and
@@ -783,6 +783,15 @@ O and Stats are not filled. The input fill runs the SDPA forward of the filled Q
 through a reference executor and writes its O and Stats. The pack uses the hooks of the SDPA
 forward model (`ops/sdpa/Hooks.cpp`). A setting that the backward model does not have takes its
 default in the hooks.
+
+`batch_packing` is `padded` (the base) or `ragged`. A ragged case stores the sequences of Q, K, V,
+O, dO, dQ, dK, dV and Stats back to back, and each of those nine tensors has its own INT32 table
+of start offsets in elements (`OffsetQ` to `OffsetStats`). The `MR-RAGGED-*` rules give a ragged
+case `sequence_lengths: variable`, the BSHD order of Q, K, V, O and dO, no strided view, gradients
+that follow their inputs and no dropout mask. `max_total_seq_len` applies to ragged cases:
+`unset` leaves `max_total_seq_len_q` and `max_total_seq_len_kv` out, `exact` sets each to the sum of
+its sequence lengths and `larger` to that sum plus 3. The hooks write the offset tables and the two
+totals.
 
 A `[[tolerance_overrides]]` entry that matches an SDPA backward output sets its tolerance. Every
 other half, bfloat16 or float SDPA backward output (dQ, dK, dV and dBias) gets the dynamic

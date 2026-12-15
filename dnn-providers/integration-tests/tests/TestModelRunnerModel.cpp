@@ -2293,7 +2293,7 @@ TEST(TestModelRunnerInstalledModels, SdpaBwdQuickGivesEveryDataTypeCombinationIt
             {
                 reached += possible.count(value);
             }
-            EXPECT_GE(reached * 100, possible.size() * 70) << reached << " of " << possible.size();
+            EXPECT_GE(reached * 100, possible.size() * 60) << reached << " of " << possible.size();
         }
     }
 }

@@ -124,3 +124,8 @@ rules:
       SK-0 (COVERAGE.md 9.1 Sink rows; FlydslSdpaBwdCommon.hpp checkSinkAndExtras, acceptDsink off for
       the merged engine): a dSink declines [sink]; a sink without dSink is accepted
     forbid: {attention_sinks: present_with_gradient}
+  - id: ENV-FLYM-RAGGED-BIAS
+    reason: >-
+      PV-10 (COVERAGE.md 9.1 Bias; FlydslSdpaBwdCommon.hpp checkBias): a bias beside padding_mask
+      declines [varlen], and a ragged graph carries padding_mask (PV-3, checkVarlen)
+    forbid: {batch_packing: ragged, bias: present}
