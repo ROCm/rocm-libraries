@@ -8,6 +8,9 @@ NCHW: every ``(n, c)`` plane of ``X`` and ``Y`` is contiguous, so the
 convolution is a 2-D stencil per plane with that channel's ``KH x KW`` taps.
 There is no channel reduction for an MFMA to do; the kernel is scalar FMA
 (fp32 accumulate) and, at the corpus shapes, memory bound.
+The opt-in ``mfma`` path (stride 1) instead runs the stencil as dense MFMAs
+against a banded (Toeplitz) filter matrix, one per filter row and 16 x 16
+output sub-tile (:func:`_build_mfma_body`).
 
 AOT-buildable like the other native-NCHW families (variant
 ``"direct_nchw_dw_fwd"`` in ``kernels/conv/direct_variants.py`` /
@@ -64,6 +67,7 @@ from rocke.helpers.spec import ceil_div
 from kernels.common.conv_direct_grouped import (
     DirectConvProblem,
     _io_type,
+    _mfma,
     _scalar_load,
     _scalar_store,
     emit_direct_params,
@@ -126,6 +130,10 @@ class DirectNchwDwFwdSpec:
     # 16-bit pairs with whole-vector loads and the taps are accumulated two
     # at a time with v_dot2c_f32_{f16,bf16}.
     dot2: bool = False
+    # Opt-in Toeplitz MFMA path (stride 1, see _build_mfma_body): one wave
+    # per plane and ``rows`` waves per plane, 16 x 16 output sub-tiles, each
+    # filter row one v_mfma_f32_16x16x32 against a banded filter matrix.
+    mfma: bool = False
 
     # The depthwise dgrad subclass flips this (gather index math, dY window).
     dgrad: ClassVar[bool] = False
@@ -142,6 +150,8 @@ class DirectNchwDwFwdSpec:
 
     @property
     def threads_per_plane(self) -> int:
+        if self.mfma:
+            return self.rows * self.wave_size
         return (self.tile_h // self.rows) * self.threads_per_row
 
     @property
@@ -218,6 +228,8 @@ class DirectNchwDwFwdSpec:
 
     @property
     def lds_bytes(self) -> int:
+        if self.mfma:
+            return 2 * (self.mf_lds_x_halves + self.mf_lds_w_halves)
         if self.dot2:
             return 2 * self.d2_lds_x_halves + 4 * self.lds_w_elems
         return 4 * (self.lds_x_elems + self.lds_w_elems)
@@ -261,6 +273,29 @@ class DirectNchwDwFwdSpec:
     def d2_lds_x_halves(self) -> int:
         # + slack for the last row's over-read and one 16-byte dump slot.
         return self.row_tasks * self.d2_row_stride + 2 * _D2_VW + 8
+
+    # ---- Toeplitz MFMA path (see _build_mfma_body) ----------------------------
+
+    @property
+    def mf_stage_w(self) -> int:
+        """Staged halves per window row: the last sub-tile's 32-column
+        chunks end at column tile_w + 15 (from the 8-aligned start)."""
+        return ceil_div(max(self.tile_w + 16, self.d2_sh + self.win_w), _D2_VW) * _D2_VW
+
+    @property
+    def mf_row_stride(self) -> int:
+        """Row stride in halves, an odd multiple of 8: the 16 rows one
+        16-byte read phase touches land on distinct bank groups."""
+        w = self.mf_stage_w
+        return w if w % 16 == 8 else w + 8
+
+    @property
+    def mf_lds_x_halves(self) -> int:
+        return self.row_tasks * self.mf_row_stride + 2 * _D2_VW
+
+    @property
+    def mf_lds_w_halves(self) -> int:
+        return self.planes * self.problem.KH * 64
 
     @property
     def acc_vgprs(self) -> int:
@@ -306,7 +341,25 @@ class DirectNchwDwFwdSpec:
             f"wpe{self.waves_per_eu}" if self.waves_per_eu else "",
             "bf16" if p.dtype == "bf16" else "",
             "d2" if self.dot2 else "",
+            "mf" if self.mfma else "",
         )
+
+    def _validate_mfma(self) -> None:
+        p = self.problem
+        if self.S != 1:
+            raise ValueError("mfma: stride 1 only")
+        if self.vec != 4:
+            raise ValueError("mfma: vec must be 4 (the 4 output columns of a lane)")
+        if self.tile_w % 16 or self.tile_h % (16 * self.rows):
+            raise ValueError("mfma: tile_w a multiple of 16, tile_h of 16 * rows")
+        if self.d2_sh + 15 + p.KW - 1 >= 32:
+            raise ValueError("mfma: a filter row must fit one 32-column chunk run")
+        if p.KH > 16 or p.KW > 16:
+            raise ValueError("mfma: filter too large")
+        if self.dgrad and (
+            p.PAD - self.win_y0 != p.KH - 1 or p.PAD_W - self.win_x0 != p.KW - 1
+        ):
+            raise ValueError("mfma: dgrad window must start at the flipped filter")
 
     def validate(self) -> None:
         p = self.problem
@@ -325,10 +378,14 @@ class DirectNchwDwFwdSpec:
             raise ValueError("negative padding")
         if p.Ho < 1 or p.Wo < 1:
             raise ValueError("empty output")
-        if self.vec not in (4, 8):
+        if self.mfma:
+            self._validate_mfma()
+        elif self.vec not in (4, 8):
             raise ValueError("vec must be 4 or 8 (whole 16-byte LDS reads)")
         if self.rows not in (1, 2, 4):
             raise ValueError("rows must be 1, 2 or 4")
+        if self.mfma and self.dot2:
+            raise ValueError("mfma and dot2 are exclusive")
         if self.tile_h < 1 or self.tile_h % self.rows:
             raise ValueError("tile_h must be a positive multiple of rows")
         if self.tile_w < 1 or self.tile_w % self.vec:
@@ -343,7 +400,7 @@ class DirectNchwDwFwdSpec:
             raise ValueError("waves_per_eu must be >= 0")
         if self.taps > _MAX_TAPS:
             raise ValueError(f"{self.taps} taps exceed {_MAX_TAPS} registers")
-        if self.acc_vgprs > _MAX_ACC:
+        if self.acc_vgprs > _MAX_ACC and not self.mfma:
             raise ValueError(f"{self.acc_vgprs} accumulators exceed {_MAX_ACC}")
         if self.dot2:
             step = self.tile_w // self.S if self.dgrad else self.tile_w * self.S
@@ -587,6 +644,10 @@ def build_direct_conv_nchw_dw_fwd(
     w_rsrc = b.buffer_rsrc(params["B"], params["B_bytes"])
     y_rsrc = b.buffer_rsrc(params["D"], params["D_bytes"])
     NC = b.mul(params["p_N"], C)
+
+    if spec.mfma:
+        _build_mfma_body(b, spec, params, w_rsrc, x_rsrc, y_rsrc, C, NC, (c0, eb, oob))
+        return b.kernel
 
     if spec.dot2:
         X_lds = b.smem_alloc(
@@ -1044,3 +1105,210 @@ def _build_dot2_body(
                     )
 
     chain(tuple(sorted({RX, 2, 1}, reverse=True)), store, out_W)
+
+
+# ---------------------------------------------------------------------------
+# Toeplitz MFMA path (opt-in ``mfma=True``, stride 1)
+# ---------------------------------------------------------------------------
+
+
+def _build_mfma_body(
+    b: IRBuilder,
+    spec: DirectNchwDwFwdSpec,
+    params,
+    w_rsrc: Value,
+    x_rsrc: Value,
+    y_rsrc: Value,
+    C: Value,
+    NC: Value,
+    consts: Tuple[Value, Value, Value],
+) -> None:
+    """The depthwise stencil of a plane as dense ``16x16x32`` MFMAs.
+
+    Per 16 x 16 output sub-tile (M = 16 output columns, N = 16 output rows)
+    and filter row ``r``: ``D[w, h] += sum_k A[w, k] B[k, h]`` with ``k`` the
+    32 staged columns ``w0 .. w0 + 31`` of window row ``h0 + h + r``, ``B`` a
+    16-byte LDS read per lane and ``A[w, k] = f[r, k - SH - w]`` (zero off the
+    band) -- the banded (Toeplitz) filter row, the same for every sub-tile,
+    built once per wave from a zero-padded copy of the plane's taps in LDS.
+    The window is staged as 16-bit values from the 8-aligned image column in
+    whole vectors (as the dot2 path). A lane's 4 accumulators are 4
+    consecutive output columns of one row: one 8-byte store.
+
+    Non-finite semantics: an Inf / NaN in X reaches the outputs of its
+    16-column sub-tile run through the zero band entries (``0 * Inf``).
+    """
+    p = spec.problem
+    dtype = p.dtype
+    DT = _io_type(dtype)
+    KH, KW = p.KH, p.KW
+    TH, TW, P, WPP = spec.tile_h, spec.tile_w, spec.planes, spec.rows
+    T = spec.threads_per_block
+    WAVE = spec.wave_size
+    WH, RSH, SW, RT = spec.win_h, spec.mf_row_stride, spec.mf_stage_w, spec.row_tasks
+    SH = spec.d2_sh
+    DG = spec.dgrad
+    KK = KH * KW
+    c0, eb, oob = consts
+    in_H, in_W, out_H, out_W = (
+        (params["p_Ho"], params["p_Wo"], params["p_Hi"], params["p_Wi"])
+        if DG
+        else (params["p_Hi"], params["p_Wi"], params["p_Ho"], params["p_Wo"])
+    )
+
+    def k(v: int) -> Value:
+        return b.const_i32(v)
+
+    X16 = b.smem_alloc(DT, [1, spec.mf_lds_x_halves], name_hint="lds_x")
+    F16 = b.smem_alloc(DT, [1, spec.mf_lds_w_halves], name_hint="lds_w")
+    dump = k(spec.mf_lds_x_halves - 2 * _D2_VW)
+
+    tid = b.thread_id_x()
+    bid = b.block_id_x()
+    n_tw = b.div(b.add(out_W, k(TW - 1)), k(TW))
+    n_th = b.div(b.add(out_H, k(TH - 1)), k(TH))
+    tw_i = b.mod(bid, n_tw)
+    rest = b.div(bid, n_tw)
+    th_i = b.mod(rest, n_th)
+    pg = b.div(rest, n_th)
+    oy0 = b.mul(th_i, k(TH))
+    ox0 = b.mul(tw_i, k(TW))
+    if DG:
+        iy0 = b.add(oy0, k(spec.win_y0))
+        ix0 = b.add(ox0, k(spec.win_x0))
+    else:
+        iy0 = b.sub(oy0, k(p.PAD))
+        ix0 = b.sub(ox0, k(p.PAD_W))
+    g0 = b.mul(pg, k(P))
+    ix0a = b.sub(ix0, k(SH))
+
+    # ---- zero-padded filter rows -> LDS: [plane][r][64], taps at 24 .. ----
+    FW = P * KH * 64
+    for i in range(ceil_div(FW, T)):
+        e = b.add(tid, k(i * T)) if i else tid
+        pl = b.div(e, k(KH * 64))
+        rem = b.mod(e, k(KH * 64))
+        ri = b.div(rem, k(64))
+        dc = b.sub(b.mod(rem, k(64)), k(24))
+        g = b.add(g0, pl)
+        ok = b.land(b.cmp_lt(g, NC), b.land(b.cmp_ge(dc, c0), b.cmp_lt(dc, k(KW))))
+        partial = (i + 1) * T > FW
+        if partial:
+            ok = b.land(ok, b.cmp_lt(e, k(FW)))
+        if DG:
+            tap = b.sub(k(KK - 1), b.add(b.mul(ri, k(KW)), dc))
+        else:
+            tap = b.add(b.mul(ri, k(KW)), dc)
+        off = b.select(ok, b.mul(b.add(b.mul(b.mod(g, C), k(KK)), tap), eb), oob)
+        v = _scalar_load(b, dtype, w_rsrc, off, c0)
+        idx = e
+        if partial:
+            idx = b.select(b.cmp_lt(e, k(FW)), e, k(FW - 1))
+        b.smem_store_vN(F16, [c0, idx], v, 1)
+
+    # ---- window -> LDS (16-bit), whole vectors from the 8-aligned column -----
+    def stage(vw: int) -> None:
+        nv = SW // vw
+        tasks = RT * nv
+        for i in range(ceil_div(tasks, T)):
+            e = b.add(tid, k(i * T)) if i else tid
+            j = b.div(e, k(nv))
+            v = b.mod(e, k(nv))
+            pj = b.div(j, k(WH))
+            r = b.mod(j, k(WH))
+            g = b.add(g0, pj)
+            iy = b.add(iy0, r)
+            ix = b.add(ix0a, b.mul(v, k(vw)))
+            ok = b.land(b.cmp_lt(g, NC), b.land(b.cmp_ge(iy, c0), b.cmp_lt(iy, in_H)))
+            ok = b.land(ok, b.land(b.cmp_ge(ix, c0), b.cmp_lt(ix, in_W)))
+            partial = (i + 1) * T > tasks
+            if partial:
+                ok = b.land(ok, b.cmp_lt(e, k(tasks)))
+            off = b.select(
+                ok, b.mul(b.add(b.mul(b.add(b.mul(g, in_H), iy), in_W), ix), eb), oob
+            )
+            if vw == 1:
+                val = _scalar_load(b, dtype, x_rsrc, off, c0)
+            else:
+                val = b.buffer_load_vN(x_rsrc, off, c0, DT, vw)
+            idx = b.add(b.mul(j, k(RSH)), b.mul(v, k(vw)))
+            if partial:
+                idx = b.select(b.cmp_lt(e, k(tasks)), idx, dump)
+            b.smem_store_vN(X16, [c0, idx], val, vw)
+
+    def chain(widths, body, extent: Value) -> None:
+        vw = widths[0]
+        if len(widths) == 1:
+            body(vw)
+            return
+        cond = b.cmp_eq(b.mod(extent, k(vw)), c0)
+        with b.scf_if_else(cond) as (then_ctx, else_ctx):
+            with then_ctx:
+                body(vw)
+            with else_ctx:
+                chain(widths[1:], body, extent)
+
+    chain((8, 4, 2, 1), stage, in_W)
+    b.sync()
+
+    # ---- per wave: plane, sub-tile rows; per lane: column / row, chunk ------
+    wave = b.div(tid, k(WAVE))
+    lane = b.mod(tid, k(WAVE))
+    pl = b.div(wave, k(WPP))
+    wr = b.mod(wave, k(WPP))
+    l16 = b.mod(lane, k(16))
+    q = b.div(lane, k(16))
+
+    # Banded filter rows (A): lane (w = l16, chunk q) holds f[r, 8q + e - SH - w].
+    a_base = b.add(b.sub(b.add(b.mul(pl, k(KH * 64)), b.mul(q, k(8))), l16), k(24 - SH))
+    A = []
+    for r in range(KH):
+        vals = [
+            b.smem_load_vN(F16, c0, b.add(a_base, k(r * 64 + e)), dtype=DT, n=1)
+            for e in range(8)
+        ]
+        A.append(b.vec_pack([b.vec_extract(x, 0) for x in vals], DT))
+
+    NSH = TH // 16 // WPP
+    x_base = b.add(
+        b.mul(b.add(b.add(b.mul(pl, k(WH)), b.mul(wr, k(NSH * 16))), l16), k(RSH)),
+        b.mul(q, k(8)),
+    )
+    g = b.add(g0, pl)
+    gok = b.cmp_lt(g, NC)
+    y_plane = b.mul(g, b.mul(out_H, out_W))
+    oy_w = b.add(b.add(oy0, b.mul(wr, k(NSH * 16))), l16)
+    ox_l = b.add(ox0, b.mul(q, k(4)))
+
+    def store(sh: int, sw: int, acc: Value, vw: int) -> None:
+        oy = b.add(oy_w, k(16 * sh)) if sh else oy_w
+        rok = b.land(gok, b.cmp_lt(oy, out_H))
+        y_row = b.add(y_plane, b.mul(oy, out_W))
+        outs = [b.cast_f32_to(b.vec_extract(acc, t), DT) for t in range(4)]
+        for j0 in range(0, 4, vw):
+            ox = b.add(ox_l, k(16 * sw + j0)) if (sw or j0) else ox_l
+            ok = b.land(rok, b.cmp_lt(ox, out_W))
+            off = b.select(ok, b.mul(b.add(y_row, ox), eb), oob)
+            if vw == 1:
+                _scalar_store(b, dtype, y_rsrc, off, c0, b.vec_extract(acc, j0))
+            else:
+                b.buffer_store_vN(y_rsrc, off, c0, b.vec_pack(outs[j0 : j0 + vw], DT))
+
+    # Each sub-tile is stored as soon as it is done (4 live accumulators).
+    for sh in range(NSH):
+        for sw in range(TW // 16):
+            acc = b.zero_vec_f32(4)
+            for r in range(KH):
+                bv = b.smem_load_vN(
+                    X16,
+                    c0,
+                    b.add(x_base, k((16 * sh + r) * RSH + 16 * sw)),
+                    dtype=DT,
+                    n=8,
+                )
+                acc = _mfma(b, dtype, "16x16x32", A[r], bv, acc)
+            chain(
+                (4, 2, 1),
+                lambda vw, sh=sh, sw=sw, acc=acc: store(sh, sw, acc, vw),
+                out_W,
+            )

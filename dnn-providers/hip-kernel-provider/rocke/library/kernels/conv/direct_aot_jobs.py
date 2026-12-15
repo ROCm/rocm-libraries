@@ -2183,6 +2183,20 @@ _NCHW_DW_DOT2: Dict[str, Dict[Tuple[int, int], Tuple[str, ...]]] = {
     },
 }
 
+# The Toeplitz MFMA binaries (stride 1, 7 x 7 "same"): 16 x 16 sub-tiles,
+# ``rows`` waves per plane; tiles 32 / 64 rows x 64 columns for the 56-wide
+# maps.
+_DW_GEOMS.update(
+    {
+        "mf32": (32, 64, 1, 4, 4),
+        "mf64r2": (64, 64, 2, 4, 2),
+    }
+)
+_NCHW_DW_MFMA: Dict[str, Dict[Tuple[int, int], Tuple[str, ...]]] = {
+    DIRECT_NCHW_DW_FWD: {(7, 1): ("mf32", "mf64r2")},
+    DIRECT_NCHW_DW_DGRAD: {(7, 1): ("mf32", "mf64r2")},
+}
+
 
 def _nchw_dw_knobs(
     caps: Optional["DirectCaps"], variant: str = DIRECT_NCHW_DW_FWD
@@ -2207,6 +2221,17 @@ def _nchw_dw_knobs(
                 th, tw, rows, vec, planes = _DW_GEOMS[name]
                 yield dict(
                     tile_h=th, tile_w=tw, rows=rows, vec=vec, planes=planes, dot2=True
+                )
+    # The Toeplitz MFMA binaries of the row (_NCHW_DW_MFMA).
+    mf = _NCHW_DW_MFMA.get(variant, {})
+    if caps is not None and (caps.KH, caps.stride) in mf:
+        if caps == DirectCaps(
+            KH=caps.KH, PAD=_same_pad(caps.KH), stride=caps.stride, cpg=1, kpg=1
+        ):
+            for name in mf[(caps.KH, caps.stride)]:
+                th, tw, rows, vec, planes = _DW_GEOMS[name]
+                yield dict(
+                    tile_h=th, tile_w=tw, rows=rows, vec=vec, planes=planes, mfma=True
                 )
 
 
