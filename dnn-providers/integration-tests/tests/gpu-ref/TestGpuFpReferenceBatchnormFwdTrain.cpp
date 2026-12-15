@@ -649,6 +649,7 @@ TEST(TestGpuBatchnormFwdTrainRefRunningStats, PreservesInfRunningMean)
     assertAllClose(invVarCpu, invVarGpu, getToleranceTraining<float>());
     assertAllClose(nextRunVarCpu, nextRunVarGpu, getToleranceTraining<float>());
 
+    nextRunMeanGpu.memory().hostData();
     const float cpuPosInf = nextRunMeanCpu.getHostValue(0, 0, 0, 0);
     const float gpuPosInf = nextRunMeanGpu.getHostValue(0, 0, 0, 0);
     EXPECT_FALSE(std::isnan(cpuPosInf));
