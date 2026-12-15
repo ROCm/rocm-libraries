@@ -15,8 +15,8 @@ use them, no existing label changes):
 * :func:`build_route_tr8x2` -- the wgrad route's two input transposes
   (``[B][C][S] -> [B][S][C]``, ``S = H * W``) and the zeroing of the split-K
   ``dW`` in ONE launch (no memset launch);
-* :func:`build_route_tr8wt` -- the dgrad route's ``dY`` transpose and ``W``
-  repack KCYX -> KYXC in ONE launch;
+* :func:`build_route_tr8wt` -- the fwd / dgrad routes' activation (``X`` /
+  ``dY``) transpose and ``W`` repack KCYX -> KYXC in ONE launch;
 * :func:`build_route_redt` -- the split-C fold of the direct dgrad's fp32
   workspace and the NCHW ``dX`` write in ONE launch (replaces the plan's own
   fold and the output transpose);
@@ -25,6 +25,8 @@ use them, no existing label changes):
 
 Transposes move 8 x 8 element blocks in registers (16-byte loads and stores,
 one wave per 64 x 64 tile, 8 lanes per 128-byte run on both sides; no LDS).
+The ``edge`` binaries also take tensors whose channel count / map size is a
+multiple of 8 but not of 64 (partial last tiles).
 """
 
 from __future__ import annotations
@@ -57,14 +59,15 @@ def _dt(dtype: str) -> str:
 @dataclass(frozen=True)
 class RouteTr8Spec:
     dtype: str = "fp16"
+    edge: bool = False
     name: str = "conv_nchw_route_tr8"
 
     def kernel_name(self) -> str:
-        return kernel_name_join(self.name, "bf16" if self.dtype == "bf16" else "")
+        return kernel_name_join(self.name, "e" if self.edge else "", "bf16" if self.dtype == "bf16" else "")
 
     @staticmethod
     def tiles(B: int, C: int, S: int) -> int:
-        return B * (C // 64) * (S // 64)
+        return B * ceil_div(C, 64) * ceil_div(S, 64)
 
     @classmethod
     def grid(cls, B: int, C: int, S: int, z_elems: int = 0) -> Tuple[int, int, int]:
@@ -76,9 +79,12 @@ class RouteTr8Spec:
         return (_BLOCK, 1, 1)
 
 
-def route_tr8_reason(C: int, S: int) -> Optional[str]:
-    if C % 64 or S % 64:
-        return "C % 64 and H * W % 64"
+def route_tr8_reason(C: int, S: int, edge: bool = False) -> Optional[str]:
+    """Shapes the transposes serve: ``C % 64 == S % 64 == 0``, or with the
+    ``edge`` binaries ``C % 8 == S % 8 == 0``."""
+    m = 8 if edge else 64
+    if C % m or S % m:
+        return f"C % {m} and H * W % {m}"
     return None
 
 
@@ -133,35 +139,45 @@ def build_route_tr8(spec: RouteTr8Spec, arch: str = "gfx950") -> KernelDef:
         b.global_store_vN(z, b.mul(g, ci(8)), b.zero_vec(et, 8), 8, align=16)
     tile = b.add(b.mul(b.block_id_x(), ci(_BLOCK // 64)), b.div(tid, ci(64)))
     with b.scf_if(b.cmp_lt(tile, tiles)):
-        _emit_tr8_tile(b, et, x, y, tile, C, S, b.mod(tid, ci(64)))
+        _emit_tr8_tile(b, et, x, y, tile, C, S, b.mod(tid, ci(64)), spec.edge)
     return b.kernel
 
 
-def _emit_tr8_tile(b, et, x, y, tile, C, S, lane) -> None:
+def _emit_tr8_tile(b, et, x, y, tile, C, S, lane, edge: bool = False) -> None:
     """One wave: the 64 x 64 (c, s) tile ``tile`` of ``x [B][C][S]`` into
-    ``y [B][S][C]``; lane ``(lc, ls)`` = 8 rows x 8 columns."""
+    ``y [B][S][C]``; lane ``(lc, ls)`` = 8 rows x 8 columns. ``edge``: the
+    last tile along ``c`` / ``s`` may be partial (``C % 8 == S % 8 == 0``;
+    a lane's 8 x 8 block is either whole or skipped)."""
 
     def ci(v):
         return b.const_i32(v)
 
     lc = b.mod(lane, ci(8))
     ls = b.div(lane, ci(8))
-    st = b.div(S, ci(64))
-    ct = b.div(C, ci(64))
+    st = b.div(b.add(S, ci(63)), ci(64)) if edge else b.div(S, ci(64))
+    ct = b.div(b.add(C, ci(63)), ci(64)) if edge else b.div(C, ci(64))
     s_t = b.mod(tile, st)
     r = b.div(tile, st)
     c_t = b.mod(r, ct)
     bb = b.div(r, ct)
     c0 = b.add(b.mul(c_t, ci(64)), b.mul(lc, ci(8)))
     s0 = b.add(b.mul(s_t, ci(64)), b.mul(ls, ci(8)))
-    base = b.mul(bb, b.mul(C, S))
-    src = b.add(b.add(base, b.mul(c0, S)), s0)
-    rows = [b.global_load_vN(x, b.add(src, b.mul(ci(i), S)) if i else src, et, 8, align=16)
-            for i in range(8)]
-    dst = b.add(b.add(base, b.mul(s0, C)), c0)
-    for j in range(8):
-        col = b.vec_pack([b.vec_extract(rows[i], j) for i in range(8)], et)
-        b.global_store_vN(y, b.add(dst, b.mul(ci(j), C)) if j else dst, col, 8, align=16)
+
+    def body():
+        base = b.mul(bb, b.mul(C, S))
+        src = b.add(b.add(base, b.mul(c0, S)), s0)
+        rows = [b.global_load_vN(x, b.add(src, b.mul(ci(i), S)) if i else src, et, 8, align=16)
+                for i in range(8)]
+        dst = b.add(b.add(base, b.mul(s0, C)), c0)
+        for j in range(8):
+            col = b.vec_pack([b.vec_extract(rows[i], j) for i in range(8)], et)
+            b.global_store_vN(y, b.add(dst, b.mul(ci(j), C)) if j else dst, col, 8, align=16)
+
+    if edge:
+        with b.scf_if(b.land(b.cmp_lt(c0, C), b.cmp_lt(s0, S))):
+            body()
+    else:
+        body()
 
 
 @dataclass(frozen=True)
@@ -171,10 +187,11 @@ class RouteTr8x2Spec:
     the next ``tiles2`` tensor 2 (wave-uniform branches)."""
 
     dtype: str = "fp16"
+    edge: bool = False
     name: str = "conv_nchw_route_tr8x2"
 
     def kernel_name(self) -> str:
-        return kernel_name_join(self.name, "bf16" if self.dtype == "bf16" else "")
+        return kernel_name_join(self.name, "e" if self.edge else "", "bf16" if self.dtype == "bf16" else "")
 
     @staticmethod
     def grid(tiles1: int, tiles2: int, z_elems: int = 0) -> Tuple[int, int, int]:
@@ -232,10 +249,10 @@ def build_route_tr8x2(spec: RouteTr8x2Spec, arch: str = "gfx950") -> KernelDef:
     tile = b.add(b.mul(b.block_id_x(), ci(_BLOCK // 64)), b.div(tid, ci(64)))
     lane = b.mod(tid, ci(64))
     with b.scf_if(b.cmp_lt(tile, t1)):
-        _emit_tr8_tile(b, et, x1, y1, tile, C1, S1, lane)
+        _emit_tr8_tile(b, et, x1, y1, tile, C1, S1, lane, spec.edge)
     tile2 = b.sub(tile, t1)
     with b.scf_if(b.land(b.cmp_ge(tile2, ci(0)), b.cmp_lt(tile2, t2))):
-        _emit_tr8_tile(b, et, x2, y2, tile2, C2, S2, lane)
+        _emit_tr8_tile(b, et, x2, y2, tile2, C2, S2, lane, spec.edge)
     return b.kernel
 
 
@@ -339,10 +356,11 @@ class RouteTr8WtSpec:
 
     dtype: str = "bf16"
     YX: int = 9
+    edge: bool = False
     name: str = "conv_nchw_route_tr8wt"
 
     def kernel_name(self) -> str:
-        return kernel_name_join(self.name, f"yx{self.YX}", "bf16" if self.dtype == "bf16" else "")
+        return kernel_name_join(self.name, f"yx{self.YX}", "e" if self.edge else "", "bf16" if self.dtype == "bf16" else "")
 
     @staticmethod
     def grid(tiles: int, K: int, C: int) -> Tuple[int, int, int]:
@@ -391,7 +409,7 @@ def build_route_tr8wt(spec: RouteTr8WtSpec, arch: str = "gfx950") -> KernelDef:
     wave = b.add(b.mul(b.block_id_x(), ci(_BLOCK // 64)), b.div(tid, ci(64)))
     lane = b.mod(tid, ci(64))
     with b.scf_if(b.cmp_lt(wave, tiles)):
-        _emit_tr8_tile(b, et, x, y, wave, C, S, lane)
+        _emit_tr8_tile(b, et, x, y, wave, C, S, lane, spec.edge)
     g2 = b.add(b.mul(b.sub(wave, tiles), ci(64)), lane)
     with b.scf_if(b.land(b.cmp_ge(g2, ci(0)), b.cmp_lt(g2, nw))):
         _emit_wt_block(b, et, A, B, g2, Cw, spec.YX, False)
@@ -415,14 +433,15 @@ class RouteRedTSpec:
     dtype: str = "bf16"
     split: int = 4
     px: int = 2
+    edge: bool = False  # partial last tiles (C % 8 == S % px == 0)
     name: str = "conv_nchw_route_redt"
 
     def kernel_name(self) -> str:
         return kernel_name_join(self.name, f"sc{self.split}", f"px{self.px}" if self.px != 2 else "",
-                                "bf16" if self.dtype == "bf16" else "")
+                                "e" if self.edge else "", "bf16" if self.dtype == "bf16" else "")
 
     def tiles(self, B: int, C: int, S: int) -> int:
-        return B * (C // 64) * (S // (8 * self.px))
+        return B * ceil_div(C, 64) * ceil_div(S, 8 * self.px)
 
     def grid(self, B: int, C: int, S: int) -> Tuple[int, int, int]:
         return (ceil_div(self.tiles(B, C, S), _BLOCK // 64), 1, 1)
@@ -465,14 +484,25 @@ def build_route_redt(spec: RouteRedTSpec, arch: str = "gfx950") -> KernelDef:
         lane = b.mod(tid, ci(64))
         lc = b.mod(lane, ci(8))
         ls = b.div(lane, ci(8))
-        st = b.div(S, ci(8 * PX))
-        ct = b.div(C, ci(64))
+        st = b.div(b.add(S, ci(8 * PX - 1)), ci(8 * PX)) if spec.edge else b.div(S, ci(8 * PX))
+        ct = b.div(b.add(C, ci(63)), ci(64)) if spec.edge else b.div(C, ci(64))
         s_t = b.mod(tile, st)
         r = b.div(tile, st)
         c_t = b.mod(r, ct)
         bb = b.div(r, ct)
         c0 = b.add(b.mul(c_t, ci(64)), b.mul(lc, ci(8)))
         s0 = b.add(b.mul(s_t, ci(8 * PX)), b.mul(ls, ci(PX)))
+        _redt_body(b, et, spec, ws, y, C, S, slab, bb, c0, s0)
+    return b.kernel
+
+
+def _redt_body(b, et, spec, ws, y, C, S, slab, bb, c0, s0) -> None:
+    PX = spec.px
+
+    def ci(v):
+        return b.const_i32(v)
+
+    def body():
         base = b.mul(bb, b.mul(C, S))
         src = b.add(b.add(base, b.mul(s0, C)), c0)  # NHWC element (b, s0, c0)
         sums = []
@@ -491,4 +521,9 @@ def build_route_redt(spec: RouteRedTSpec, arch: str = "gfx950") -> KernelDef:
             col = b.vec_pack([b.vec_extract(sums[i], j) for i in range(PX)], F32)
             out = b.vec_trunc_f32_to_bf16(col) if spec.dtype == "bf16" else b.vec_trunc_f32_to_f16(col)
             b.global_store_vN(y, b.add(dst, b.mul(ci(j), S)) if j else dst, out, PX, align=2 * PX)
-    return b.kernel
+
+    if spec.edge:
+        with b.scf_if(b.land(b.cmp_lt(c0, C), b.cmp_lt(s0, S))):
+            body()
+    else:
+        body()
