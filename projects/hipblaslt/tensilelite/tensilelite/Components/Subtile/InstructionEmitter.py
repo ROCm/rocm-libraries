@@ -262,6 +262,15 @@ class InstructionEmitter:
             groupA = (a // self.config.lrA.mn) * self.config.lrA.mn
             groupB = (b // self.config.lrB.mn) * self.config.lrB.mn
             aTile = self.vgprTilesA[tile_maps['A'][groupA]]
+            if mxopt.enabled(self.kernel, 'preshuffle-to-registers') and mxopt.preshuffle_to_registers.preshuffle_to_registers_n512_gate(self.kernel, 'A'):
+                aTile = mxopt.preshuffle_to_registers.preshuffle_to_registers_n512_mfma_bank(self, subIterK, unroll_iter)
+            if (mxopt.enabled(self.kernel,'preshuffle-to-registers')
+                    and mxopt.preshuffle_to_registers.preshuffle_to_registers_n2048_gate(self.kernel)):
+                aTile = mxopt.preshuffle_to_registers.preshuffle_to_registers_n2048_mfma_bank(self,groupA,subIterK,unroll_iter) or aTile
+            if (mxopt.enabled(self.kernel, 'preshuffle-to-registers', exclude_variants=('mt16',))
+                    and mxopt.preshuffle_to_registers.preshuffle_to_registers_can_weight_mfma_registers(self)
+            ):
+                aTile = mxopt.preshuffle_to_registers.preshuffle_to_registers_weight_mfma_registers(self, subIterK)
             bTile = self.vgprTilesB[tile_maps['B'][groupB]]
             dTile = self.dtileInfo.vgprTiles[a + b * self.dtileInfo.localMMATileGrid[0]]
 
@@ -326,6 +335,15 @@ class InstructionEmitter:
         if emitted_module is not None:
             emitted_module.instructionMetadata = instruction_metadata
         tensor = placement.tensor
+        if mxopt.enabled(self.kernel, 'preshuffle-to-registers') and mxopt.preshuffle_to_registers.preshuffle_to_registers_n512_gate(self.kernel, tensor):
+            return []
+        if (mxopt.enabled(self.kernel, 'preshuffle-to-registers', exclude_variants=('mt16',))
+                and mxopt.preshuffle_to_registers.preshuffle_to_registers_can_skip_weight_lds_reads(tensor, self)
+        ):
+            return []
+        if (tensor == 'A' and mxopt.enabled(self.kernel, 'preshuffle-to-registers')
+                and mxopt.preshuffle_to_registers.preshuffle_to_registers_n2048_gate(self.kernel)):
+            return mxopt.preshuffle_to_registers.preshuffle_to_registers_n2048_local_read(self, placement, unroll_iter)
         tile_map = placement.vgpr_tile_map[unroll_iter] if placement.vgpr_tile_map else {}
 
         if tensor in ('A', 'B'):
@@ -533,6 +551,15 @@ class InstructionEmitter:
         if emitted_module is not None:
             emitted_module.instructionMetadata = instruction_metadata
         tensor = placement.tensor
+        if mxopt.enabled(self.kernel, 'preshuffle-to-registers') and mxopt.preshuffle_to_registers.preshuffle_to_registers_n512_gate(self.kernel, tensor):
+            return mxopt.preshuffle_to_registers.preshuffle_to_registers_n512_gr(self, placement)
+        if (mxopt.enabled(self.kernel, 'preshuffle-to-registers', exclude_variants=('mt16',))
+                and mxopt.preshuffle_to_registers.preshuffle_to_registers_can_skip_weight_lds_reads(tensor, self)
+        ):
+            return mxopt.preshuffle_to_registers.preshuffle_to_registers_read_remaining_weight_tile(placement, self)
+        if (tensor == 'A' and mxopt.enabled(self.kernel, 'preshuffle-to-registers')
+                and mxopt.preshuffle_to_registers.preshuffle_to_registers_n2048_gate(self.kernel)):
+            return mxopt.preshuffle_to_registers.preshuffle_to_registers_n2048_global_read(self, placement)
         if tensor in ('A', 'B'):
             ti = self.tileInfoMap[tensor]
             grGran = self.config.grA if tensor == 'A' else self.config.grB
@@ -541,9 +568,17 @@ class InstructionEmitter:
             for tileId in range(placement.tiles.tileId_start, placement.tiles.tileId_end, grGran.mn):
                 for k in range(placement.tiles.subIterK_start, placement.tiles.subIterK_end, grGran.k):
                     subtileK = (k - uid_k_base) // subtileShapeK
+                    stage=None
+                    if (mxopt.enabled(self.kernel, 'preshuffle-to-registers', exclude_variants=('mt16',))
+                            and mxopt.preshuffle_to_registers.preshuffle_to_registers_can_activation_read_stage(tensor)
+                    ):
+                        stage = mxopt.preshuffle_to_registers.preshuffle_to_registers_activation_read_stage(
+                                    placement,
+                                    self,
+                                )
                     request = emitSingleBufferLoad(
                         ti, self.kernel, tileId, subtileK,
-                        writer=self.writer, mt=self._commentMt(placement))
+                        writer=self.writer, mt=self._commentMt(placement), ldsStage=stage)
                     request_instructions = list(request.flatitems())
                     first_consumer = self._first_consumer_rank(
                         placement, tileId)
@@ -572,6 +607,11 @@ class InstructionEmitter:
 
     def emit_wait_gr(self, source, unroll_iter=0):
         """Emit SWaitCnt for wait_gr from BaseOp with wait_gr_counts."""
+        if mxopt.enabled(self.kernel, 'preshuffle-to-registers') and mxopt.preshuffle_to_registers.preshuffle_to_registers_n512_gate(self.kernel, 'A'):
+            return mxopt.preshuffle_to_registers.preshuffle_to_registers_n512_wait(self, source)
+        if (mxopt.enabled(self.kernel, 'preshuffle-to-registers')
+                and mxopt.preshuffle_to_registers.preshuffle_to_registers_n2048_gate(self.kernel)):
+            return mxopt.preshuffle_to_registers.preshuffle_to_registers_n2048_wait(self,source)
         counts_by_unroll = getattr(source, 'wait_gr_counts_by_unroll', None)
         if counts_by_unroll:
             counts = counts_by_unroll[unroll_iter % len(counts_by_unroll)]
@@ -667,6 +707,10 @@ class InstructionEmitter:
     def emit_lr_inc(self, source, unroll_iter=0):
         """Emit localReadLDSBufferSwap for a single tensor."""
         tensor = source.tensor
+        if (mxopt.enabled(self.kernel, 'preshuffle-to-registers', exclude_variants=('mt16',))
+                and mxopt.preshuffle_to_registers.preshuffle_to_registers_can_skip_weight_lds_reads(tensor, self)
+        ):
+            return []
         tc = {'A': 'A', 'B': 'B', 'SA': 'MXSA', 'SB': 'MXSB'}.get(tensor, tensor)
         module = Module()
         # Dual-period MXFP8: the scale LDS double-buffer is driven on the 256-K
@@ -1142,6 +1186,14 @@ class InstructionEmitter:
                     acceptedPreloop=getattr(self,'_mxfp8AcceptedPreloop',False)
                     if acceptedPreloop and em.opType=='skip':
                         em.instructions=[]
+                    if (mxopt.enabled(self.kernel, 'preshuffle-to-registers')
+                            and mxopt.preshuffle_to_registers.preshuffle_to_registers_can_skip_preloop_lr(
+                            self,
+                            em,
+                            acceptedPreloop,
+                        )
+                    ):
+                        continue
                     if (mxopt.enabled(self.kernel, 'kernarg-preload-loads', exclude_variants=('mt16',))
                     ):
                         mxopt.kernarg_preload_loads.kernarg_preload_loads_track_preloaded_requests(
@@ -1150,6 +1202,12 @@ class InstructionEmitter:
                             ki,
                             self,
                         )
+                if (mxopt.enabled(self.kernel,'preshuffle-to-registers')
+                        and mxopt.preshuffle_to_registers.preshuffle_to_registers_n2048_pipeline_gate(self.kernel)):
+                    mxopt.preshuffle_to_registers.preshuffle_to_registers_n2048_prepare_group(self,emitted_group,unroll_iter)
+
+                if mxopt.enabled(self.kernel, 'preshuffle-to-registers') and mxopt.preshuffle_to_registers.preshuffle_to_registers_n512_gate(self.kernel, 'A'):
+                    mxopt.preshuffle_to_registers.preshuffle_to_registers_n512_prepare_group(self, emitted_group, unroll_iter)
 
 from ...Components.Subtile import mxopt
 

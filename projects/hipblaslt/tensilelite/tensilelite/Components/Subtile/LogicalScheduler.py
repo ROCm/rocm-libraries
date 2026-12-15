@@ -6671,6 +6671,8 @@ class LogicalScheduler:
         # so the owner's arm takes its copy before the plain arm is scheduled.
         initEmitted = copy.deepcopy(emitted_3d) if fused else None
         plain = self._emitLoop(writer, kernel, label, emitted_3d)
+        if mxopt.enabled(kernel,'preshuffle-to-registers') and mxopt.preshuffle_to_registers.preshuffle_to_registers_n2048_pipeline_gate(kernel):
+            return plain
         if not fused:
             return plain
 
@@ -6938,6 +6940,11 @@ class LogicalScheduler:
         from rocisa.code import Module, Label
         from rocisa.instruction import SBranch
 
+        if (mxopt.enabled(kernel,'preshuffle-to-registers')
+                and mxopt.preshuffle_to_registers.preshuffle_to_registers_n2048_can_finish_register_bank(writer,kernel)):
+            return mxopt.preshuffle_to_registers.preshuffle_to_registers_n2048_emit_final_bank(
+                self,writer,kernel,label,emitted_3d,
+                fusedExitLabel,unroll_iter,storeCfg,fusedPrelude,plainOverride)
         fused = getattr(writer.states, "postLoopStoreInNll", False)
         # Scheduling writes on the instructions it is given (a wait's count),
         # so the FUSED arm takes its copy before the plain arm is scheduled.
@@ -8247,6 +8254,10 @@ class LogicalScheduler:
             module.add(mxopt.lds_ring.lds_ring_n512_emit(self, writer, kernel))
 
 
+        if (mxopt.enabled(kernel, 'preshuffle-to-registers')
+                and mxopt.preshuffle_to_registers.preshuffle_to_registers_n2048_gate(kernel)):
+            if not (mxopt.enabled(kernel,'early-weight-loads') and mxopt.early_weight_loads.early_weight_loads_n2048_gate(kernel)):
+                module.add(mxopt.preshuffle_to_registers.preshuffle_to_registers_n2048_entry(writer))
         if mxopt.enabled(kernel, "lds-ring") and mxopt.lds_ring.lds_ring_mt128_gate(kernel):
             module.add(mxopt.lds_ring.lds_ring_mt128_emit(self, writer, kernel))
         if mxopt.enabled(kernel, "lds-ring") and mxopt.lds_ring.lds_ring_splitk128_gate(kernel):
@@ -9440,13 +9451,29 @@ class LogicalScheduler:
             self._emitted_per_unroll.append(em_copy)
 
             ngll_copy = copy.deepcopy(self._ngll_emitted)
-            emitter.populate(ngll_copy, unroll_iter=ui)
+            if mxopt.enabled(kernel, 'preshuffle-to-registers') and mxopt.preshuffle_to_registers.preshuffle_to_registers_n512_gate(kernel, 'A'):
+                mxopt.preshuffle_to_registers.preshuffle_to_registers_n512_populate_ngll(emitter, ngll_copy, ui)
+            elif (mxopt.enabled(kernel,'preshuffle-to-registers')
+                    and mxopt.preshuffle_to_registers.preshuffle_to_registers_n2048_pipeline_gate(kernel)):
+                mxopt.preshuffle_to_registers.preshuffle_to_registers_n2048_populate_terminal(emitter,ngll_copy,ui,False)
+            else:
+                emitter.populate(ngll_copy, unroll_iter=ui)
             self._ngll_per_unroll.append(ngll_copy)
 
             nll_copy = copy.deepcopy(self._nll_emitted)
-            emitter.populate(nll_copy, unroll_iter=ui)
+            if mxopt.enabled(kernel, 'preshuffle-to-registers') and mxopt.preshuffle_to_registers.preshuffle_to_registers_n512_gate(kernel, 'A'):
+                mxopt.preshuffle_to_registers.preshuffle_to_registers_n512_populate_final(emitter, nll_copy, ui)
+            elif (mxopt.enabled(kernel,'preshuffle-to-registers')
+                    and mxopt.preshuffle_to_registers.preshuffle_to_registers_n2048_pipeline_gate(kernel)):
+                mxopt.preshuffle_to_registers.preshuffle_to_registers_n2048_populate_terminal(emitter,nll_copy,ui,True)
+            else:
+                emitter.populate(nll_copy, unroll_iter=ui)
             self._nll_per_unroll.append(nll_copy)
 
+        if mxopt.enabled(kernel, 'preshuffle-to-registers') and mxopt.preshuffle_to_registers.preshuffle_to_registers_n512_gate(kernel, 'A'):
+            mxopt.preshuffle_to_registers.preshuffle_to_registers_n512_release(emitter)
+        if mxopt.enabled(kernel,'preshuffle-to-registers') and mxopt.preshuffle_to_registers.preshuffle_to_registers_n2048_pipeline_gate(kernel):
+            mxopt.preshuffle_to_registers.preshuffle_to_registers_n2048_release(emitter)
         if mxopt.enabled(kernel, 'lds-ring'): mxopt.lds_ring.lds_ring_populate_ring_schedules(emitter, kernel, self)
 
         # The four-deep tail is built here rather than in build() so it sees the
