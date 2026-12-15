@@ -135,6 +135,11 @@ class ORIGAMI_EXPORT hardware_t {
     double mem_clock_ratio;          ///< Memory clock ratio relative to compute clock
     size_t simds_per_cu;   ///< SIMD units per Compute Unit (CDNA: 4 SIMD16, RDNA3/4: 2 SIMD32)
     size_t l1_capacity;    ///< L1 data cache capacity per CU in bytes (shared across all SIMDs)
+    /// Fraction of the DRAM peak (mem3_perf_ratio) at which a kernel can stream operand bytes
+    /// it has not read before, measured as the largest such rate seen over whole kernels.
+    /// Sets the operand stream floor of gemm::compute_total_latency (see
+    /// hardware_t::operand_stream_bw).  0 (the default) leaves the architecture without a floor.
+    double operand_stream_bw_fraction = 0.0;
     constexpr architecture_constants(double mem1_perf_ratio,
                                      double mem2_perf_ratio,
                                      double mem3_perf_ratio,
@@ -273,14 +278,20 @@ class ORIGAMI_EXPORT hardware_t {
               4,
               32 * 1024};
     }
-    return {17,
-            1.21875121875121875122 * 7,
-            6,
-            4,
-            std::make_tuple(-0.0000194, 0.008772, 0.007898),
-            1.5,
-            4,
-            32 * 1024};
+    architecture_constants c{17,
+                             1.21875121875121875122 * 7,
+                             6,
+                             4,
+                             std::make_tuple(-0.0000194, 0.008772, 0.007898),
+                             1.5,
+                             4,
+                             32 * 1024};
+    // id75a0 (MI355X), MXFP8 GEMM, 8,763 timings of pinned kernels over 421 problem sizes: in
+    // the model's cycles (2,294 per microsecond over those timings) no kernel moved the A and
+    // B bytes of its problem faster than 0.856 of the DRAM peak.  The id75a8 row is not
+    // measured and keeps no floor.
+    c.operand_stream_bw_fraction = 0.86;
+    return c;
   }
 
   /**
@@ -308,6 +319,7 @@ class ORIGAMI_EXPORT hardware_t {
     c.mem2_perf_ratio = NO_MALL_AVAILABLE;
     c.simds_per_cu    = 4;
     c.l1_capacity     = 0;  // tensor-DMA loads bypass L1
+    c.operand_stream_bw_fraction = 0.0;  // measured on gfx950 only
     if (gfx1250_wgps_select_6xcd(n_cu)) {
       const double partition       = static_cast<double>(n_cu) / 96.0;
       // Refit on the 145-size N-sweep of this part: the fit moved the base model's peaks (L2 41.93,
@@ -867,6 +879,11 @@ class ORIGAMI_EXPORT hardware_t {
       mem_bw_per_wg_coefficients;  ///< Memory bandwidth coefficients per workgroup (microbenchmarked)
   size_t NUM_XCD;                  ///< Number of XCDs (XGMI Complex Die)
   std::optional<int> pci_chip_id{};  ///< PCI chip ID for gfx950 memory model row (if set)
+  /// Most operand bytes per cycle that a kernel can read for the first time with every CU
+  /// active (architecture_constants::operand_stream_bw_fraction of mem3_perf_ratio).  0 = the
+  /// architecture has no measured value and gemm::compute_total_latency applies no floor; a
+  /// hardware_t built from explicit parameters has none either.
+  double operand_stream_bw = 0.0;
 
   // ---------------------------------------------------------------------------
   // Constructors
