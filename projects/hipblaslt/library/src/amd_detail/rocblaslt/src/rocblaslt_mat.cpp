@@ -30,6 +30,7 @@
 #include "definitions.h"
 #include "emulation.hpp"
 #include "handle.h"
+#include "rocblaslt_algo_fields.hpp"
 #include "rocblaslt_fused_a2a_validate.hpp"
 #include "rocblaslt_mat_utils.hpp"
 #include "tensile_host.hpp"
@@ -272,7 +273,7 @@ rocblaslt_status rocblaslt_matmul_impl(const rocblaslt_handle       handle,
     size_t clamped_ws = native_workspace_bytes;
     if(algo)
     {
-        clamped_ws = std::min<size_t>(native_workspace_bytes, algo->max_workspace_bytes);
+        clamped_ws = std::min<size_t>(native_workspace_bytes, rocblaslt::algo::maxWorkspaceBytes(*algo));
     }
 
     void*                  streamKFlags = nullptr;
