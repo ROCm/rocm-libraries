@@ -1183,15 +1183,19 @@ TEST(DataInitializationReferenceInputs, SharesOnlyUnguardedStridedHostOperands)
             {
                 EXPECT_EQ(cpu->a, cpu->storageA.data.get());
                 EXPECT_EQ(cpu->b, cpu->storageB.data.get());
+                EXPECT_EQ(cpu->c, cpu->storageC.data.get());
                 EXPECT_GE(cpu->storageA.bytes, problem.a().totalAllocatedBytes());
                 EXPECT_GE(cpu->storageB.bytes, problem.b().totalAllocatedBytes());
+                EXPECT_GE(cpu->storageC.bytes, problem.c().totalAllocatedBytes());
                 EXPECT_EQ(cpu->storageA.type, problem.a().dataType());
                 EXPECT_EQ(cpu->storageB.type, problem.b().dataType());
+                EXPECT_EQ(cpu->storageC.type, problem.c().dataType());
             }
             else
             {
                 EXPECT_FALSE(cpu->storageA.data);
                 EXPECT_FALSE(cpu->storageB.data);
+                EXPECT_FALSE(cpu->storageC.data);
             }
         }
     }
