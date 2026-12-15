@@ -96,7 +96,6 @@
         "rocke_library_gdn_pytest",
         "rocke_library_gfx950_dense_builder_pytest",
         "rocke_library_host_pytest",
-        "rocke_library_mla_pytest",
         "rocke_library_sdpa_pytest",
         "rocke_loop_carried_descriptor",
         "rocke_lower_serialized_ir_hip",
@@ -157,6 +156,9 @@
       ],
       "Linux gfx942 CI test job run in emulation of 7525018db93, 2026-12-15: two runs of the four standard shards": [
         "rocke_library_gpu_pytest"
+      ],
+      "Linux gfx942 CI test job run in emulation of 4c456bb8b93, 2026-12-15: two runs of the four standard shards": [
+        "rocke_library_mla_pytest"
       ]
     },
     "seconds": {
@@ -244,7 +246,7 @@
       "rocke_library_gfx950_dense_builder_pytest": 10.09,
       "rocke_library_gpu_pytest": 449.54,
       "rocke_library_host_pytest": 4.65,
-      "rocke_library_mla_pytest": 14.48,
+      "rocke_library_mla_pytest": 14.01,
       "rocke_library_sdpa_pytest": 40.19,
       "rocke_loop_carried_descriptor": 0.0,
       "rocke_lower_serialized_ir_hip": 0.0,
@@ -1259,7 +1261,7 @@
       "rocke_library_gfx950_dense_builder_pytest": 112,
       "rocke_library_gpu_pytest": 3902,
       "rocke_library_host_pytest": 62,
-      "rocke_library_mla_pytest": 280,
+      "rocke_library_mla_pytest": 281,
       "rocke_library_sdpa_pytest": 5620,
       "rocke_native_golden_ll": 65,
       "rocke_optimization_barrier_hip_pair": 18,
