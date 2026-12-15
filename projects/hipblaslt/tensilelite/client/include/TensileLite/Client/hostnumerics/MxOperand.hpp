@@ -14,12 +14,12 @@ namespace hipblaslt::hostnumerics
                                  ptrdiff_t                          leadingDimension)
     {
         using namespace roc::hostnumerics;
-        const Shape shape{source.data.shape()[1], source.data.shape()[0]};
+        const auto transposed = source.data.permute(Permutation{1, 0});
         // MX generation exposes complete padded columns in its owned backing storage.
-        Tensor backing(source.data.type(), Shape{shape[1], static_cast<size_t>(leadingDimension)});
-        Tensor data = backing.shareStorageWithLayout(Layout(shape, {1, leadingDimension}, 0));
-        const auto transposed = source.data.shareStorageWithLayout(
-            Layout(shape, {source.data.layout().stride(1), source.data.layout().stride(0)}, 0));
+        Tensor backing(source.data.type(),
+                       Shape{transposed.shape()[1], static_cast<size_t>(leadingDimension)});
+        Tensor data = backing.shareStorageWithLayout(
+            Layout(transposed.shape(), {1, leadingDimension}, 0));
         data.copyLogicalElementsFrom(transposed);
         return {std::move(data),
                 source.scales.copyWithPermutedDimensions(Permutation{1, 0}),
