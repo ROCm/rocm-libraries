@@ -76,7 +76,7 @@ float rocrand_log_normal(rocrand_state_philox4x32_10* state, float mean, float s
     auto state1 = rocrand(state);
     auto state2 = rocrand(state);
 
-    float2 r = rocrand_device::detail::normal_distribution2(state1, state2);
+    float2 r = rocrand_device::detail::normal_distribution2<true>(state1, state2);
     bm_helper::save_float(state, r.y);
     return expf(mean + (stddev * r.x));
 }
@@ -102,7 +102,7 @@ float2 rocrand_log_normal2(rocrand_state_philox4x32_10* state, float mean, float
     auto state1 = rocrand(state);
     auto state2 = rocrand(state);
 
-    float2 r = rocrand_device::detail::normal_distribution2(state1, state2);
+    float2 r = rocrand_device::detail::normal_distribution2<true>(state1, state2);
     return float2{expf(mean + (stddev * r.x)), expf(mean + (stddev * r.y))};
 }
 
@@ -123,7 +123,7 @@ float2 rocrand_log_normal2(rocrand_state_philox4x32_10* state, float mean, float
 __forceinline__ __device__ __host__
 float4 rocrand_log_normal4(rocrand_state_philox4x32_10* state, float mean, float stddev)
 {
-    float4 r = rocrand_device::detail::normal_distribution4(rocrand4(state));
+    float4 r = rocrand_device::detail::normal_distribution4<true>(rocrand4(state));
     return float4{expf(mean + (stddev * r.x)),
                   expf(mean + (stddev * r.y)),
                   expf(mean + (stddev * r.z)),
@@ -235,7 +235,8 @@ float rocrand_log_normal(rocrand_state_mrg31k3p* state, float mean, float stddev
     auto state2 = state->next();
 
     float2 r
-        = rocrand_device::detail::mrg_normal_distribution2<rocrand_state_mrg31k3p>(state1, state2);
+        = rocrand_device::detail::mrg_normal_distribution2<rocrand_state_mrg31k3p, true>(state1,
+                                                                                         state2);
     bm_helper::save_float(state, r.y);
     return expf(mean + (stddev * r.x));
 }
@@ -262,7 +263,8 @@ float2 rocrand_log_normal2(rocrand_state_mrg31k3p* state, float mean, float stdd
     auto state2 = state->next();
 
     float2 r
-        = rocrand_device::detail::mrg_normal_distribution2<rocrand_state_mrg31k3p>(state1, state2);
+        = rocrand_device::detail::mrg_normal_distribution2<rocrand_state_mrg31k3p, true>(state1,
+                                                                                         state2);
     return float2{expf(mean + (stddev * r.x)), expf(mean + (stddev * r.y))};
 }
 
@@ -359,7 +361,8 @@ float rocrand_log_normal(rocrand_state_mrg32k3a* state, float mean, float stddev
     auto state2 = state->next();
 
     float2 r
-        = rocrand_device::detail::mrg_normal_distribution2<rocrand_state_mrg32k3a>(state1, state2);
+        = rocrand_device::detail::mrg_normal_distribution2<rocrand_state_mrg32k3a, true>(state1,
+                                                                                         state2);
     bm_helper::save_float(state, r.y);
     return expf(mean + (stddev * r.x));
 }
@@ -386,7 +389,8 @@ float2 rocrand_log_normal2(rocrand_state_mrg32k3a* state, float mean, float stdd
     auto state2 = state->next();
 
     float2 r
-        = rocrand_device::detail::mrg_normal_distribution2<rocrand_state_mrg32k3a>(state1, state2);
+        = rocrand_device::detail::mrg_normal_distribution2<rocrand_state_mrg32k3a, true>(state1,
+                                                                                         state2);
     return float2{expf(mean + (stddev * r.x)), expf(mean + (stddev * r.y))};
 }
 
@@ -482,7 +486,7 @@ float rocrand_log_normal(rocrand_state_xorwow* state, float mean, float stddev)
     auto state1 = rocrand(state);
     auto state2 = rocrand(state);
 
-    float2 r = rocrand_device::detail::normal_distribution2(state1, state2);
+    float2 r = rocrand_device::detail::normal_distribution2<true>(state1, state2);
     bm_helper::save_float(state, r.y);
     return expf(mean + (stddev * r.x));
 }
@@ -508,7 +512,7 @@ float2 rocrand_log_normal2(rocrand_state_xorwow* state, float mean, float stddev
     auto state1 = rocrand(state);
     auto state2 = rocrand(state);
 
-    float2 r = rocrand_device::detail::normal_distribution2(state1, state2);
+    float2 r = rocrand_device::detail::normal_distribution2<true>(state1, state2);
     return float2{expf(mean + (stddev * r.x)), expf(mean + (stddev * r.y))};
 }
 
@@ -626,7 +630,7 @@ float2 rocrand_log_normal2(rocrand_state_mtgp32* state, float mean, float stddev
     auto state1 = rocrand(state);
     auto state2 = rocrand(state);
 
-    float2 r = rocrand_device::detail::normal_distribution2(state1, state2);
+    float2 r = rocrand_device::detail::normal_distribution2<true>(state1, state2);
     return float2{expf(mean + (stddev * r.x)), expf(mean + (stddev * r.y))};
 }
 
@@ -867,7 +871,7 @@ float2 rocrand_log_normal2(rocrand_state_lfsr113* state, float mean, float stdde
     auto state1 = rocrand(state);
     auto state2 = rocrand(state);
 
-    float2 r = rocrand_device::detail::normal_distribution2(state1, state2);
+    float2 r = rocrand_device::detail::normal_distribution2<true>(state1, state2);
     return float2{expf(mean + (stddev * r.x)), expf(mean + (stddev * r.y))};
 }
 
@@ -953,7 +957,7 @@ float rocrand_log_normal(rocrand_state_threefry2x32_20* state, double mean, doub
 __forceinline__ __device__ __host__
 float2 rocrand_log_normal2(rocrand_state_threefry2x32_20* state, float mean, float stddev)
 {
-    float2 r = rocrand_device::detail::normal_distribution2(rocrand2(state));
+    float2 r = rocrand_device::detail::normal_distribution2<true>(rocrand2(state));
     return float2{expf(mean + (stddev * r.x)), expf(mean + (stddev * r.y))};
 }
 
@@ -1042,7 +1046,7 @@ float2 rocrand_log_normal2(rocrand_state_threefry2x64_20* state, float mean, flo
     auto state1 = rocrand(state);
     auto state2 = rocrand(state);
 
-    float2 r = rocrand_device::detail::normal_distribution2(state1, state2);
+    float2 r = rocrand_device::detail::normal_distribution2<true>(state1, state2);
     return float2{expf(mean + (stddev * r.x)), expf(mean + (stddev * r.y))};
 }
 
@@ -1125,7 +1129,7 @@ float2 rocrand_log_normal2(rocrand_state_threefry4x32_20* state, float mean, flo
     auto state1 = rocrand(state);
     auto state2 = rocrand(state);
 
-    float2 r = rocrand_device::detail::normal_distribution2(state1, state2);
+    float2 r = rocrand_device::detail::normal_distribution2<true>(state1, state2);
     return float2{expf(mean + (stddev * r.x)), expf(mean + (stddev * r.y))};
 }
 
@@ -1208,7 +1212,7 @@ float2 rocrand_log_normal2(rocrand_state_threefry4x64_20* state, float mean, flo
     auto state1 = rocrand(state);
     auto state2 = rocrand(state);
 
-    float2 r = rocrand_device::detail::normal_distribution2(state1, state2);
+    float2 r = rocrand_device::detail::normal_distribution2<true>(state1, state2);
     return float2{expf(mean + (stddev * r.x)), expf(mean + (stddev * r.y))};
 }
 
