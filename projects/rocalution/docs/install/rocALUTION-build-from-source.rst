@@ -249,8 +249,10 @@ You can also configure the following optional CMake directives:
      - Build rocALUTION as a shared library. This is recommended.
    * - ``ROCALUTION_STRIP_SYMBOLS``
      - ``ON``
-     - Strip the host symbol table from Linux ``Release`` shared libraries.
-       Set to ``OFF`` to keep it.
+     - Strip the host symbol table from Linux ``Release`` shared libraries at link time.
+       This step is skipped when ``BUILD_ADDRESS_SANITIZER``, ``THEROCK_SANITIZER``, or
+       ``THEROCK_SPLIT_DEBUG_INFO`` is enabled. Set ``ROCALUTION_STRIP_SYMBOLS=OFF``
+       to disable stripping explicitly.
    * - ``BUILD_CLIENTS_SAMPLES``
      - ``ON``
      - Build the example programs.

@@ -164,8 +164,10 @@ Building rocSPARSE using individual make commands
 The rocSPARSE library contains both host and device code, therefore, the HIP compiler
 must be specified during the CMake configuration process.
 
-Linux ``Release`` builds strip the host symbol table from the shared library.
-To keep it, pass ``-DROCSPARSE_STRIP_SYMBOLS=OFF`` to CMake.
+By default, Linux ``Release`` builds strip the host symbol table from the shared library at link time.
+This step is skipped when ``BUILD_ADDRESS_SANITIZER``, ``THEROCK_SANITIZER``, or
+``THEROCK_SPLIT_DEBUG_INFO`` is enabled. To disable stripping explicitly, pass
+``-DROCSPARSE_STRIP_SYMBOLS=OFF`` to CMake.
 
 You can build rocSPARSE using the following commands:
 

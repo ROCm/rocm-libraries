@@ -169,8 +169,10 @@ You can build hipSPARSE using the following commands:
    # Install hipSPARSE to /opt/rocm
    make install
 
-Linux ``Release`` builds strip the host symbol table from the shared library.
-To keep it, pass ``-DHIPSPARSE_STRIP_SYMBOLS=OFF`` to CMake.
+By default, Linux ``Release`` builds strip the host symbol table from the shared library at link time.
+This step is skipped when ``HIPSPARSE_ENABLE_ASAN``, ``THEROCK_SANITIZER``, or
+``THEROCK_SPLIT_DEBUG_INFO`` is enabled. To disable stripping explicitly, pass
+``-DHIPSPARSE_STRIP_SYMBOLS=OFF`` to CMake.
 
 You can build hipSPARSE with the dependencies and clients using the following commands:
 
