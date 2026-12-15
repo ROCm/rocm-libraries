@@ -19,6 +19,9 @@ rules:
       - {alibi: present}
       - {dropout: caller_mask}
       - {sequence_lengths: variable}
+  - id: ENV-ASMB-DETERMINISTIC
+    reason: "checkBwdUnsupportedFeatures declines is_deterministic_algorithm: the default a32 kernels accumulate dQ with atomic adds"
+    forbid: {deterministic_algorithm: requested}
   - id: ENV-ASMB-HEADS
     reason: "checkBwdApplicability declines GQA and MQA: the dqdkdv kernel writes dK and dV per query head"
     forbid:

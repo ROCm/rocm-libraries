@@ -297,6 +297,11 @@ axes:
     values:
       - {id: absent, usage: common}
       - {id: present, usage: rare}
+  - id: deterministic_algorithm
+    base: not_requested
+    values:
+      - {id: not_requested, usage: common}
+      - {id: requested, usage: rare}
   - id: attention_sinks
     base: absent
     values:
@@ -705,6 +710,7 @@ bindings:
   io_data_type: {by: dtype_io, values: {fp32: float, fp16: half, bf16: bfloat16}}
   padding_mask: {by: sequence_lengths, values: {uniform: "false", variable: "true"}}
   alibi_mask: {by: alibi, values: {present: "true"}, default: "false"}
+  is_deterministic_algorithm: {by: deterministic_algorithm, values: {requested: "true"}, default: "false"}
 
 fill_profiles:
   v_values:
@@ -735,7 +741,6 @@ exclusions:
   - {field: SdpaBackwardAttributes.seed_tensor_uid, category: reference_unsupported, reason: "no reference reproduces the random stream of Philox dropout"}
   - {field: SdpaBackwardAttributes.offset_tensor_uid, category: reference_unsupported, reason: "no reference reproduces the random stream of Philox dropout"}
   - {field: SdpaBackwardAttributes.rng_dump_tensor_uid, category: blocked_by_framework, needs: "a dropout axis that dumps and reuses the mask", reason: "dropout with a dumped mask is not in the model yet"}
-  - {field: SdpaBackwardAttributes.is_deterministic_algorithm, category: blocked_by_framework, needs: "a decision whether the model supports a deterministic-algorithm axis", reason: "the deterministic-algorithm flag is not in the model yet"}
   - {field: SdpaBackwardAttributes.causal_mask, category: not_applicable, reason: "deprecated; the frontend maps it to the diagonal band, which the model sets"}
   - {field: SdpaBackwardAttributes.causal_mask_bottom_right, category: not_applicable, reason: "deprecated; the frontend maps it to the diagonal band, which the model sets"}
   - {field: TensorAttributes.alignment, category: blocked_by_framework, needs: "a per-tensor alignment and a matching buffer start offset", reason: "every tensor has the default alignment of 16 bytes"}

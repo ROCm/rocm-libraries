@@ -765,10 +765,15 @@ channels-last fp16 and bf16 graphs.
 The model is `models/sdpa-bwd/`. It has one `SdpaBackwardAttributes` node. Its settings are
 the data type, the sizes, the head sharing, the head sizes, the dimension orders and strides of
 the inputs and the gradients, the diagonal band, the bias and its gradient, ALiBi, the scale,
-padding with per-batch sequence lengths, packed batches, dropout with a caller mask, the
+the deterministic-algorithm flag, padding with per-batch sequence lengths, packed batches, dropout with a caller mask, the
 attention sink with its data type and optional gradient, the value range of V, and the value
 range of the filled inputs (`fill_range`).
 The model holds only graphs that both references support.
+
+`deterministic_algorithm` sets `is_deterministic_algorithm` (`requested`). The runner
+judges the flag as accepted or declined by each engine, with the output values matching the
+answer key; it does not check that two runs give the same bytes. `ASM_SDPA_ENGINE` declines
+`requested`; the FlyDSL engines accept it.
 
 `fill_range` is a setting for the value range of the filled inputs. `unit` is the base value and
 supplies no recipe, so the default fill applies. The other six values are named fill profiles

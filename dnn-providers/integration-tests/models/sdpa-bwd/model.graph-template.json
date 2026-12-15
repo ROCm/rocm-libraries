@@ -21,6 +21,7 @@
         "causal_mask_bottom_right": false,
         "diagonal_alignment": "${case.diagonal_alignment}",
         "dropout_probability": "${case.dropout_probability}",
+        "is_deterministic_algorithm": "${case.is_deterministic_algorithm}",
         "left_bound": "${case.left_bound}",
         "max_total_seq_len_kv": "${case.max_total_seq_len_kv}",
         "max_total_seq_len_q": "${case.max_total_seq_len_q}",
