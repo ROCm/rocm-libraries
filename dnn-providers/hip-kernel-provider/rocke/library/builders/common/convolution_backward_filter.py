@@ -154,6 +154,21 @@ HELPER_VARIANT_WGRAD_REDUCE = DIRECT_WGRAD_REDUCE
 #: instance casts its workspace with: the kernel accumulates into one slab, so
 #: the helper is a pure fp32 -> native cast.
 TILED_CAST_WS_REPLICAS = 1
+
+#: Direct families rocKE's gfx950 wgrad list registers (its dispatcher serves
+#: them: ``dispatch.grouped_convolution``'s ``gfx950_wgrad.json``) that the
+#: provider's KDPs hold back: the installed ``sort_kernel_catalog`` ranker has
+#: no categorical code for their ``direct_variant``, because its training
+#: catalog listed them but no training shape admitted them. One admitted kernel
+#: without a code makes the heuristic's feature extraction fail, and the whole
+#: ranking of every problem it serves falls back to the native order. The
+#: Python and C++ selections therefore differ on purpose for a shape only these
+#: serve (pinned by
+#: ``test_the_provider_held_families_diverge_from_the_dispatcher_by_design``).
+#: Ship one again with a ranker trained on a corpus holding a shape it serves
+#: (``make_conv_wgrad_aot_config.uncoded_categoricals`` is the check that
+#: fails first) and drop it from here.
+PROVIDER_HELD_DIRECT_VARIANTS = frozenset({DIRECT_VARIANT_WGRAD_DW_COLS})
 _DIRECT_VARIANTS = (
     DIRECT_VARIANT_WGRAD,
     DIRECT_VARIANT_WGRAD_TILED,

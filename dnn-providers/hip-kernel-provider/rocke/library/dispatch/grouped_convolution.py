@@ -232,6 +232,11 @@ _INSTANCE_DIR = Path(__file__).resolve().with_name("grouped_convolution_instance
 _INSTANCE_LISTS: dict[tuple[str, str], str] = {
     ("gfx950", "fwd"): "gfx950_fwd.json",
     ("gfx950", "dgrad"): "gfx950_dgrad.json",
+    # Every wgrad family, direct_wgrad_dw_cols included: the provider's KDPs
+    # hold that one back until a ranker trained on a shape it serves codes it
+    # (builders.common.convolution_backward_filter.PROVIDER_HELD_DIRECT_VARIANTS),
+    # so on a shape only it serves this dispatcher answers and the provider
+    # does not, by design (pinned in test_convolution_backward_filter_aot_packaging).
     ("gfx950", "wgrad"): "gfx950_wgrad.json",
     ("gfx1250", "dgrad"): "gfx1250_dgrad.json",
     ("gfx1250", "fwd"): "gfx1250_fwd.json",

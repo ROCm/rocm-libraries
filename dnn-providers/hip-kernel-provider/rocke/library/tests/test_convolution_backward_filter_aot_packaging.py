@@ -815,3 +815,30 @@ def test_wgrad_launch_grid_refuses_rather_than_rewrites(args):
 
     with pytest.raises(ValueError, match="wgrad launch grid"):
         wgrad_launch_grid(*args)
+
+
+def test_the_provider_held_families_diverge_from_the_dispatcher_by_design():
+    """The documented divergence the hold-back makes, pinned: rocKE's
+    dispatcher registers and serves direct_wgrad_dw_cols (its gfx950 list
+    keeps it), while the provider's KDPs drop PROVIDER_HELD_DIRECT_VARIANTS
+    until a ranker codes them. On the 11x11 "same" depthwise shape only
+    dw_cols serves, so the dispatcher picks it and the provider has no
+    candidate. Re-shipping the family (dropping it from the set) or a new
+    family that serves this shape changes this test on purpose."""
+    from builders.common.convolution_backward_filter import (
+        DIRECT_VARIANT_WGRAD_DW_COLS,
+        PROVIDER_HELD_DIRECT_VARIANTS,
+    )
+
+    assert PROVIDER_HELD_DIRECT_VARIANTS == {DIRECT_VARIANT_WGRAD_DW_COLS}
+    problem = Gfx950ConvWgradProblem(
+        N=8, Hi=224, Wi=224, C=3, K=3, Y=11, X=11, sH=1, sW=1, pH=5, pW=5, groups=3
+    )
+    req = _request_for(problem, True)
+    assert gc.dispatch_conv_grouped(req).spec.algorithm == DIRECT_VARIANT_WGRAD_DW_COLS
+    candidates = gfx950_conv_wgrad_aot_runtime_candidates(problem, _catalog())
+    assert candidates
+    shipped = [
+        s for s in candidates if s.direct_variant not in PROVIDER_HELD_DIRECT_VARIANTS
+    ]
+    assert shipped == []

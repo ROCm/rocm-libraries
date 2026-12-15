@@ -59,7 +59,7 @@ TEST(TestGfx950ConvWgradGeometry, EveryCatalogInstanceParses)
         // The catalog's identity (exactly which instances it holds) is
         // test_the_vectors_hold_exactly_the_shipped_instances' to own; here every family the
         // engine serves, and both helpers, are present. direct_wgrad_dw_cols is held back
-        // (make_conv_wgrad_aot_config's UNRANKED_DIRECT_VARIANTS) until a ranker codes it.
+        // (rocKE's PROVIDER_HELD_DIRECT_VARIANTS) until a ranker codes it.
         EXPECT_EQ(perFamily["direct_wgrad_dw_cols"], 0U) << dtype;
         for(const auto* family : {"none",
                                   "direct_wgrad_tiled",

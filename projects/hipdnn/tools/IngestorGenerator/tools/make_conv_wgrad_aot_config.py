@@ -429,14 +429,20 @@ def _direct_instance_spec(identity):
 # Held-back families
 # ---------------------------------------------------------------------------
 
-#: Direct families rocKE's catalog enumerates (the DVC instance lists keep them)
-#: that the engine does not ship yet: the installed ``sort_kernel_catalog``
-#: ranker was trained without them, so its categorical vocabulary has no code
-#: for their ``direct_variant``. One admitted kernel without a code makes the
-#: heuristic's feature extraction fail, and the whole ranking of every problem
-#: it serves falls back to the native order. Ship them again with a ranker
-#: trained on them; :func:`uncoded_categoricals` is the check that fails first.
-UNRANKED_DIRECT_VARIANTS = frozenset({"direct_wgrad_dw_cols"})
+
+def unranked_direct_variants() -> frozenset:
+    """Direct families rocKE's catalog enumerates (the instance lists keep
+    them) that the engine does not ship yet: the adapter's
+    ``PROVIDER_HELD_DIRECT_VARIANTS``, one set the rocKE dispatcher's
+    divergence test reads too. The installed ``sort_kernel_catalog`` ranker's
+    training catalog listed them, but no training shape admitted them, so its
+    categorical vocabulary has no code for their ``direct_variant``: one
+    admitted kernel without a code makes the heuristic's feature extraction
+    fail, and the whole ranking of every problem it serves falls back to the
+    native order. Shipping one again takes a ranker trained on a corpus with
+    a shape it serves, not just a retrain; :func:`uncoded_categoricals` is the
+    (test-time) check that fails first."""
+    return _adapter().PROVIDER_HELD_DIRECT_VARIANTS
 
 
 def _is_helper(spec) -> bool:
@@ -445,7 +451,7 @@ def _is_helper(spec) -> bool:
 
 def shipped_specs(specs: list, identity_of: dict) -> tuple:
     """``(shipped, held)``: ``specs`` without the instances of the
-    :data:`UNRANKED_DIRECT_VARIANTS` and the helpers only those launch.
+    :func:`unranked_direct_variants` and the helpers only those launch.
     ``identity_of`` maps each spec's ``instance_id`` to its KernelIdentity
     dict."""
     import enumerate_conv_wgrad_aot_instances as enumerate_tool
@@ -459,10 +465,9 @@ def shipped_specs(specs: list, identity_of: dict) -> tuple:
         }
 
     launchers = [s for s in specs if not _is_helper(s)]
+    unranked = unranked_direct_variants()
     held = {
-        s.instance_id
-        for s in launchers
-        if s.is_direct and s.direct_variant in UNRANKED_DIRECT_VARIANTS
+        s.instance_id for s in launchers if s.is_direct and s.direct_variant in unranked
     }
     orphaned = helpers_of(s for s in launchers if s.instance_id in held) - helpers_of(
         s for s in launchers if s.instance_id not in held

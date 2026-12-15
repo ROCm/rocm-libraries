@@ -134,7 +134,7 @@ def test_instance_ids_are_unique_and_every_spec_is_packageable():
         ok, why = supports_gfx950_conv_wgrad_aot(spec)
         assert ok, (spec.direct_variant, spec.instance_id, why)
     # 245 per dtype, less the held-back dw_cols pair and the fold helper only it
-    # launches (UNRANKED_DIRECT_VARIANTS).
+    # launches (unranked_direct_variants()).
     assert len(seen) == 2 * 242
 
 
@@ -258,7 +258,7 @@ def _rankers() -> list:
 
 
 def test_every_admitted_kernel_has_a_code_in_every_shipped_ranker():
-    """The pack-time check behind UNRANKED_DIRECT_VARIANTS: a kernel the matcher
+    """The test-time check behind unranked_direct_variants(): a kernel the matcher
     can admit whose categorical ``$kernel.*`` value the installed ranker has no
     code for makes the heuristic's feature extraction fail, and the ranking of
     every problem it serves falls back to the native order."""
@@ -277,7 +277,7 @@ def test_the_uncoded_categorical_check_names_a_kernel_the_ranker_cannot_code():
         (p, k) for p, k in _kernels() if k["metadata"].get("kernel_family") == 1
     )
     _, uhd = _rankers()[0]
-    for variant in sorted(tool.UNRANKED_DIRECT_VARIANTS) + ["not_a_variant"]:
+    for variant in sorted(tool.unranked_direct_variants()) + ["not_a_variant"]:
         bad = dict(kernel, name="probe", metadata=dict(kernel["metadata"]))
         bad["metadata"]["direct_variant"] = variant
         assert tool.uncoded_categoricals([bad], uhd, defaults) == [
@@ -288,16 +288,16 @@ def test_the_uncoded_categorical_check_names_a_kernel_the_ranker_cannot_code():
 
 
 def test_held_back_families_are_not_shipped_but_stay_in_the_instance_lists(tmp_path):
-    """UNRANKED_DIRECT_VARIANTS leave the KDPs (with the helpers only they
+    """unranked_direct_variants() leave the KDPs (with the helpers only they
     launch) while rocKE's catalog, and so the instance lists, keep them."""
     shipped = {k["metadata"].get("direct_variant") for _, k in _kernels()}
-    assert not shipped & tool.UNRANKED_DIRECT_VARIANTS
+    assert not shipped & tool.unranked_direct_variants()
     listed = {
         entry.get("identity", entry)["algorithm"]
         for path in _instance_lists(tmp_path)
         for entry in json.loads(path.read_text())
     }
-    assert tool.UNRANKED_DIRECT_VARIANTS <= listed
+    assert tool.unranked_direct_variants() <= listed
 
 
 #: The shipped gfx950 sort_kernel_catalog ranker, keyed by its UHD id: the sha256
@@ -327,7 +327,7 @@ def _bound_ranker():
 def test_the_shipped_ranker_has_seen_every_shipped_kernel(tmp_path):
     """The loader ties a ranker to the UED/KMD/UMD ids only. The bound ranker's
     training catalog is recorded (by instance id): the shipped kernels plus the
-    held-back UNRANKED_DIRECT_VARIANTS ones (and the helpers only they launch)
+    held-back unranked_direct_variants() ones (and the helpers only they launch)
     must be exactly it, so a catalog edit without a retrain fails here."""
     import hashlib
 

@@ -50,8 +50,9 @@ gfx1250 the DVC KDPs must also have been pulled. `gfx950_conv_fwd_aot`'s and
 `projects/hipdnn/tools/IngestorGenerator/configs/`; its trained ranker's `model.bin` is in
 DVC). Its UED declares the `atomic_16bit_split_k` knob: an engine config pinning it to 0
 drops the single-stage split-K instances (the packed 16-bit atomic into dW) and keeps the
-two-stage ones. `direct_wgrad_dw_cols` is held back from the KDPs until the ranker codes it
-(`UNRANKED_DIRECT_VARIANTS`).
+two-stage ones. `direct_wgrad_dw_cols` is held back from the KDPs until a ranker trained on a shape it
+serves codes it (rocKE's `PROVIDER_HELD_DIRECT_VARIANTS`; rocKE's own dispatcher still
+serves it).
 
 The two gfx1151 engines declare engine knobs in their UEDs (set in the IngestorGenerator
 configs, not by hand): the prefill bundle `rocKE/gfx1151_wmma_attention/` declares
