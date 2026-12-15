@@ -41,6 +41,7 @@ from dataclasses import dataclass, field
 from typing import Tuple
 
 import numpy as np
+import pytest
 from rocke.numeric import storage
 from rocke.numeric.compare import peak_relative_error
 from rocke.runtime.hip_module import get_device_arch
@@ -558,6 +559,9 @@ class TestDirectConvExecDtype(unittest.TestCase):
         self._fwd(8, "bf16")
 
     # -- dgrad fp16
+    # Builds and launches the 16-channel dgrad kernel: rough gfx942 CI seconds, so
+    # the CI shards and their workers place it by cost (rocke.tests.ctest_shard).
+    @pytest.mark.rocke_shard_cost(4)
     def test_exec_dgrad_16c_fp16(self):
         self._dgrad(16, "fp16")
 
