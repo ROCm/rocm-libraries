@@ -2496,6 +2496,9 @@ class Solution(collections.abc.Mapping):
           reject(state, printRejectionReason, "UseSubtileImpl=1 PrefetchAcrossPersistent requires PrefetchGlobalRead=2")
         if state["DirectToVgprMXSA"] or state["DirectToVgprMXSB"]:
           reject(state, printRejectionReason, "UseSubtileImpl=1 PrefetchAcrossPersistent not supported with DirectToVgpr MX scale tensors")
+        # The next-tile scale SRD rebuild and its tracked Srd+2 limit are not validated for the 2D layout, and GPU runs miscompare.
+        if isMx2DSubtileScale(state, "MXSA"):
+          reject(state, printRejectionReason, "UseSubtileImpl=1 PrefetchAcrossPersistent not supported with the 2D A scale")
 
     if state["ClusterDim"] in ([16, 1], [1, 16]):
       reject(state, printRejectionReason,

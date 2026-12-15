@@ -388,8 +388,11 @@ def test_2d_yaml_generates_the_tile_that_needed_a_register_pair_per_scale_tile(y
 _GFX1250_TESTS = _GFX950_TESTS.parent / "gfx12"
 
 
-def _subtileStates(tmp_path, mxBlockA, matrixInstruction, assertFree0=None):
-    """Derived states of the 2D tail-loop config with the given A scale block and tile."""
+def _subtileStates(tmp_path, mxBlockA, matrixInstruction, assertFree0=None, extraForks=None, allowEmpty=False):
+    """Derived states of the 2D tail-loop config with the given A scale block and tile.
+
+    extraForks replaces the forks of the same parameter names; allowEmpty accepts a config with no valid solution.
+    """
     config = yaml.safe_load((_GFX950_TESTS / "subtile_mxfp8_tail_loop_smoke_a32x32.yaml").read_text())
     problem = config["BenchmarkProblems"][0]
     problem[0]["MXBlockA"] = mxBlockA
@@ -399,10 +402,13 @@ def _subtileStates(tmp_path, mxBlockA, matrixInstruction, assertFree0=None):
             fork["MatrixInstruction"] = [matrixInstruction]
     if assertFree0 is not None:
         forks.append({"AssertFree0ElementMultiple": [assertFree0]})
+    for name, values in (extraForks or {}).items():
+        forks[:] = [fork for fork in forks if name not in fork]
+        forks.append({name: values})
     path = tmp_path / "subtile.yaml"
     path.write_text(yaml.safe_dump(config))
     states = [sol._state for sol in solutions_from_config(str(path), arch="gfx950")]
-    assert states, "the config must produce a valid solution"
+    assert allowEmpty or states, "the config must produce a valid solution"
     return states
 
 
@@ -840,3 +846,11 @@ def test_streamk_start_shrink_never_exceeds_the_limit_of_a_one_group_tile():
         assert span == epochs * inc
         for start in range(epochs):
             assert span - start * inc == (epochs - start) * inc >= inc, (k, start)
+
+
+def test_prefetch_across_persistent_is_rejected_only_with_the_2d_a_scale(tmp_path):
+    forks = {"PrefetchAcrossPersistent": [1], "PrefetchGlobalRead": [2],
+             "TileProcessingStrategy": ["StreamK"], "GlobalSplitU": [0]}
+    tile = [16, 16, 128, 1, 1, 2, 2, 1, 1]
+    assert _subtileStates(tmp_path, 32, tile, extraForks=forks), "the 1D twin must be valid"
+    assert not _subtileStates(tmp_path, [32, 32], tile, extraForks=forks, allowEmpty=True)
