@@ -42,8 +42,11 @@ a halo row (the per-lane part is one VGPR per tile, the row goes in
 outside the image use a zero-size buffer descriptor (zero fill).
 
 AOT: batch, extents, C and K are kernargs; the filter, padding and dtype are
-baked. Limits: C % 128 == 0, K % 128 == 0. Partial row / pixel tiles at the
-bottom and right edges read zeros past the image and mask their stores.
+baked. Limits (:func:`fwd_rr_mfma_reason`): C a multiple of 64 (of 8 with
+``c_tail`` / ``one_c``); K a whole number of K blocks (block K 64 / 96 / 128 /
+256 from ``kw16`` and ``k4w``; with ``grp``, of each group's K), since output
+channels have no tail mask; a non-empty output. Partial row / pixel tiles at
+the bottom and right edges read zeros past the image and mask their stores.
 """
 
 from __future__ import annotations
@@ -74,8 +77,10 @@ __all__ = [
     "FwdRrWfmtSpec",
     "build_fwd_rr_mfma",
     "build_fwd_rr_wfmt",
+    "fwd_rr_format_weights_reference",
     "fwd_rr_mfma_reason",
     "fwd_rr_weight_bytes",
+    "fwd_rr_wfmt_reason",
 ]
 
 _WAVE = 64
@@ -92,7 +97,7 @@ _DMA_N = _DMA_MAIN + _DMA_SIDE
 _DMA_PER_STEP = 3  # steps 0..3 carry the DMA; 4..5 let it land
 _STEPS = 6  # 3 filter columns x 2 channel halves
 _TILE_B = 1024  # one 16 x 32 A-operand tile
-_ST_NT = 2  # store aux: nt (K128 / K64 epilogue; slower for the K96 half-line stores)
+_ST_NT = 2  # store aux: nt (K128 / K64 epilogue; not used for the K96 half-line stores)
 KW16S = (4, 3, 2)  # 16-channel MFMA tiles per wave: block K 128 / 96 / 64
 
 
@@ -108,13 +113,13 @@ def _stores(kw16: int) -> int:
 
 PERSIST = 256  # blocks of the persistent grid (one per gfx950 CU)
 _XCD_ARCHES = {"gfx950": 8}  # XCDs (blocks dealt round-robin over them)
-# WIP: each step forms its DMAs' row offsets, row checks and LDS addresses
+# each step forms its DMAs' row offsets, row checks and LDS addresses
 # from a few per-tile scalars (opaque copies) instead of holding one of each
 # per DMA across the chunk loop (those spilled to VGPR lanes: v_readlane /
-# v_writelane in the memory phase). Not for unfold (few spills) nor
-# odd_c (its two-tile body then spills VGPRs to scratch).
+# v_writelane in the memory phase). Not for unfold (few spills) nor odd_c (its
+# two-tile body then spills VGPRs to scratch).
 RR_SLIM = 1
-# WIP: a step's 12 weight tiles from 3 scalar offsets, the rest in the
+# a step's 12 weight tiles from 3 scalar offsets, the rest in the
 # instruction's immediate offset (12 s_add per step -> 3)
 RR_WIMM = 1
 
@@ -146,34 +151,39 @@ class FwdRrMfmaSpec:
     wave_size: int = 64
     kw16: int = 4  # 16-channel MFMA tiles per wave (block K = 32 * kw16)
     odd_c: bool = False  # C / 64 odd (>= 3): tiles alternate the LDS buffer parity
-    # WIP: one step per filter column covering both 32-channel halves (3 steps
+    # one step per filter column covering both 32-channel halves (3 steps
     # per chunk instead of 6): twice the MFMAs per ping-pong phase, for the
     # narrow K64 / K96 blocks whose 6-step phases are shorter than the other
     # group's memory phase.
     c64: bool = False
-    # WIP: the tile's 32 columns are 32 images of a width-1 layer (a 1xS
+    # the tile's 32 columns are 32 images of a width-1 layer (a 1xS
     # layer folded to Sx1 over [N*H, W, 1, C]: rows run along the original W)
     unfold: bool = False
-    # WIP: 4 waves along K (2 x 4 wave grid, 8-row tile, block K = 64 * kw16):
+    # 4 waves along K (2 x 4 wave grid, 8-row tile, block K = 64 * kw16):
     # half the input re-reads of the K128 block per output channel
     k4w: bool = False
-    # WIP: C not a multiple of 64 (a multiple of 8): the last chunk's DMA lanes
+    # C not a multiple of 64 (a multiple of 8): the last chunk's DMA lanes
     # past C read zeros (the weight format zero-pads C to 64)
     c_tail: bool = False
-    # WIP: C <= 64 (one 64-channel chunk per tile): each tile is a single
+    # C <= 64 (one 64-channel chunk per tile): each tile is a single
     # chunk that DMAs the next tile's chunk, so tiles alternate the LDS buffer
     # (the odd_c two-tile loop)
     one_c: bool = False
-    # WIP: grouped (runtime group count): a K block lies in one group; its
+    # grouped (runtime group count): a K block lies in one group; its
     # chunks read that group's cpg input channels
     grp: bool = False
-    # WIP: XCD-local tile walk (gfx950: blocks are dealt round-robin over 8
+    # XCD-local tile walk (gfx950: blocks are dealt round-robin over 8
     # XCDs, each with its own L2). Slot ``blk + round * PERSIST`` of XCD
     # ``blk % 8`` maps to that XCD's contiguous run of the tile order, so the
     # K blocks of one pixel tile and the neighbouring pixel tiles (shared
     # halo rows / columns) are read through one L2, and an XCD's next round
     # continues right after its current one.
     xcd: bool = False
+    # chunked columns (k4w): the tile's 32 columns are 4 slots of 8
+    # columns, each slot the next 8-column chunk of the [N, ceil(Wo / 8)]
+    # chunk sequence (any image); a slot stages its 8 + 2 halo columns, so a
+    # width that is no multiple of 32 wastes < 8 columns per image row.
+    chunk: bool = False
 
     @property
     def nwk(self) -> int:  # waves along K
@@ -209,6 +219,7 @@ class FwdRrMfmaSpec:
                 "onec": self.one_c,
                 "grp": self.grp,
                 "xcd": self.xcd,
+                "chk": self.chunk,
                 "bf16": p.dtype == "bf16",
             },
         )
@@ -216,6 +227,8 @@ class FwdRrMfmaSpec:
     def tiles(self) -> int:
         p = self.problem
         cols = ceil_div(p.N, _TQ) if self.unfold else p.N * ceil_div(p.Wo, _TQ)
+        if self.chunk:
+            cols = ceil_div(p.N * ceil_div(p.Wo, 8), 4)
         return cols * ceil_div(p.Ho, self.tp) * (p.total_k // self.tk)
 
     def grid(self) -> Tuple[int, int, int]:
@@ -247,6 +260,8 @@ def fwd_rr_mfma_reason(spec: FwdRrMfmaSpec, arch: str = "gfx950") -> "str | None
     why = problem_dims_reason(p)
     if why is not None:
         return why
+    if p.Ho < 1 or p.Wo < 1:  # no tile to walk (a zero-block persistent grid)
+        return "empty output"
     if p.groups != 1 and not spec.grp:
         return "groups must be 1 (grp takes grouped rows)"
     if spec.grp and (p.groups < 2 or p.kpg % spec.tk or spec.unfold):
@@ -301,6 +316,14 @@ def fwd_rr_mfma_reason(spec: FwdRrMfmaSpec, arch: str = "gfx950") -> "str | None
             return f"{what} exceeds {I32_MAX} B, the i32 buffer range"
     if spec.tiles() > I32_MAX:
         return "tile count exceeds i32"
+    if spec.chunk:
+        if not spec.k4w or p.KW != 3 or spec.unfold or spec.grp:
+            return "chunk: k4w 3x3 tiles only (no unfold / grp)"
+        if (
+            2 * p.N * p.H * p.W * p.total_c > I32_MAX
+            or 2 * p.N * p.Ho * p.Wo * p.total_k > I32_MAX
+        ):
+            return "chunk: the whole input / output must fit the i32 buffer range"
     if spec.xcd and arch not in _XCD_ARCHES:
         return f"xcd: the XCD-local walk is built for {sorted(_XCD_ARCHES)} only"
     return None
@@ -309,6 +332,51 @@ def fwd_rr_mfma_reason(spec: FwdRrMfmaSpec, arch: str = "gfx950") -> "str | None
 # ---------------------------------------------------------------------------
 # Weight format
 # ---------------------------------------------------------------------------
+
+
+def _wfmt_source(
+    o: int, C: int, kw16: int = 4, fw: int = 3, nwk: int = 2
+) -> Tuple[int, int, int, int]:
+    """KRSC source ``(k, r, s, c)`` of formatted 8-element granule ``o``.
+
+    Layout: ``[K/tk][C/64][step 6][wave_k 2][r 3][k16 kw16][lane 64]`` granules
+    (``tk = 32 * kw16``)
+    of 8 elements, step = s * 2 + half; lane ``l`` holds channels
+    ``half * 32 + (l / 16) * 8 ..`` of output channel ``_chan(l % 16)``.
+    """
+    lane = o % 64
+    o //= 64
+    k4 = o % kw16
+    o //= kw16
+    r = o % 3
+    o //= 3
+    wk = o % nwk
+    o //= nwk
+    st = o % (2 * fw)
+    o //= 2 * fw
+    nch = C // _CK
+    ch = o % nch
+    kb = o // nch
+    s, half = divmod(st, 2)
+    k = kb * 16 * nwk * kw16 + wk * 16 * kw16 + k4 * 16 + _chan(lane % 16)
+    c = ch * _CK + half * 32 + (lane // 16) * 8
+    return k, r, s, c
+
+
+def fwd_rr_format_weights_reference(
+    w, C: int, kw16: int = 4, fw: int = 3, nwk: int = 2
+):
+    """Host reference of the weight format: ``w`` is a KRSC numpy array;
+    returns the formatted flat array."""
+    import numpy as np
+
+    K = w.shape[0]
+    flat = np.asarray(w).reshape(K, 3, fw, C)
+    out = []
+    for o in range(K * 3 * fw * C // 8):
+        k, r, s, c = _wfmt_source(o, C, kw16, fw, nwk)
+        out.append(flat[k, r, s, c : c + 8])
+    return np.concatenate(out)
 
 
 @dataclass(frozen=True)
@@ -321,7 +389,7 @@ class FwdRrWfmtSpec:
     kw16: int = 4  # the conv's FwdRrMfmaSpec.kw16
     fw: int = 3  # filter width (3x3 or 3x1)
     nwk: int = 2  # the conv's waves along K
-    # WIP: read a dgrad's own KRSC filter (dgrad via forward): flip r, s and
+    # read a dgrad's own KRSC filter (dgrad via forward): flip r, s and
     # swap C/K while formatting, so no separate filter transpose runs
     dg: bool = False
 
@@ -349,6 +417,36 @@ class FwdRrWfmtSpec:
         return (ceil_div(granules, self.threads), 1, 1), (self.threads, 1, 1)
 
 
+def fwd_rr_wfmt_reason(spec: FwdRrWfmtSpec, arch: str = "gfx950") -> "str | None":
+    """Why the weight-format helper cannot be built for ``arch``, or ``None``.
+
+    The helper writes the wave64 MFMA A-operand tiles of
+    :func:`build_fwd_rr_mfma`, so it takes that kernel's dtype and arch gate
+    (fp16/bf16, then :func:`direct_lds_dma_mfma_caps_reason`) and the layout
+    knobs the conv can consume. C and K are kernargs: the extents are checked
+    by the conv's validator (its ``weights`` bound covers the formatted size).
+    """
+    if spec.problem.dtype not in ("fp16", "bf16"):
+        return "fp16/bf16 only"
+    why = direct_lds_dma_mfma_caps_reason(
+        ArchTarget.from_gfx(arch),
+        arch,
+        family="fwd_rr_wfmt",
+        bf16=spec.problem.dtype == "bf16",
+    )
+    if why is not None:
+        return why
+    if spec.kw16 not in KW16S:
+        return f"kw16 must be one of {KW16S}"
+    if spec.fw not in (3, 1):
+        return "fw must be 3 (3x3) or 1 (3x1)"
+    if spec.nwk not in (2, 4):
+        return "nwk must be 2 or 4 (k4w)"
+    if spec.threads < 64 or spec.threads > 1024 or spec.threads % 64:
+        return "threads must be a multiple of 64 in [64, 1024]"
+    return None
+
+
 def build_fwd_rr_wfmt(spec: FwdRrWfmtSpec, *, arch: str = "gfx950") -> KernelDef:
     """One thread per 16-byte granule of the formatted weights.
 
@@ -360,6 +458,9 @@ def build_fwd_rr_wfmt(spec: FwdRrWfmtSpec, *, arch: str = "gfx950") -> KernelDef
     ``[C][3][fw][K]`` (its own K, C are this conv's C, K), read flipped, and
     each granule gathers its 8 channels one element at a time.
     """
+    why = fwd_rr_wfmt_reason(spec, arch)
+    if why is not None:
+        raise ValueError(f"invalid FwdRrWfmtSpec for {arch}: {why}")
     io_type = _io_type(spec.problem.dtype)
     dtype = spec.problem.dtype
     b = IRBuilder(spec.kernel_name())
@@ -468,7 +569,10 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
     C64 = spec.c64
     FW = p.KW  # filter width: 3, or 1 (3x1)
     UNF = spec.unfold
-    TC = _TQ + FW - 1  # staged columns
+    CHK = spec.chunk
+    # staged columns (chunk: 4 slots x 8 columns, then their 4 x 2 halo columns)
+    TC = 4 * 10 if CHK else _TQ + FW - 1
+    SIDE_B = 1024 if CHK else 256  # bytes per side DMA (chunk: 16-byte lanes)
     NWK, TPV = spec.nwk, spec.tp
     TR = TPV + 2  # staged rows
     DMA_MAIN = ceil_div(TR, 2)  # row pairs (one per ping-pong group)
@@ -530,6 +634,11 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
     if UNF:  # column tiles of 32 images
         n_wt = b.div(b.add(p_N, ci(_TQ - 1)), ci(_TQ))
         T = b.mul(b.mul(n_ht, n_wt), nkb)
+    elif CHK:  # column tiles of 4 8-column chunks
+        nqc = b.div(b.add(p_Wo, ci(7)), ci(8))
+        nsl = b.mul(p_N, nqc)
+        n_wt = b.div(b.add(nsl, ci(3)), ci(4))
+        T = b.mul(b.mul(n_ht, n_wt), nkb)
     else:
         n_wt = b.div(b.add(p_Wo, ci(_TQ - 1)), ci(_TQ))
         T = b.mul(b.mul(b.mul(p_N, n_ht), n_wt), nkb)
@@ -541,6 +650,7 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
     rounds = b.div(b.add(b.sub(T, blk), ci(PERSIST - 1)), ci(PERSIST))
     img_a = b.mul(sa_n, c2)  # bytes per input / output image
     img_d = b.mul(sd_n, c2)
+    a_all = b.mul(p_N, img_a) if CHK else None
 
     if spec.xcd:
         # slot v = blk + round * PERSIST of XCD x = v % NX, j = (v % PERSIST)
@@ -572,6 +682,19 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
         if GRP:  # the K block's group: its input channels start at g * cpg
             gc = b.mul(b.mul(b.div(b.mul(kb, ci(TK)), KPG), CPG), c2)
             return {"kb": kb, "w0": w0, "h0": h0, "n": n, "valid": valid, "gc": gc}
+        if CHK:  # slot s: chunk 4 * column tile + s -> (image, first column)
+            g0 = b.mul(b.div(w0, ci(_TQ)), ci(4))
+            sl = [b.add(g0, ci(i)) for i in range(4)]
+            return {
+                "kb": kb,
+                "w0": c0,
+                "h0": h0,
+                "n": c0,
+                "valid": valid,
+                "sn": [b.div(g, nqc) for g in sl],
+                "sq": [b.mul(b.mod(g, nqc), ci(8)) for g in sl],
+                "sv": [b.cmp_lt(g, nsl) for g in sl],
+            }
         if UNF:  # w0 is the first image; columns are images
             ncol = b.select(valid, b.smin(b.sub(p_N, w0), ci(_TQ)), c0)
             return {"kb": kb, "w0": c0, "h0": h0, "n": w0, "valid": valid, "ncol": ncol}
@@ -602,7 +725,38 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
     # main: lane l -> pixel column 8 * (wave % 4) + l / 8, slot l % 8, logical
     # granule (l % 8) ^ (l / 8); side: lane l -> column 32 + l / 32, dword
     # l % 32 of the pixel, slot (l % 32) / 4, granule slot ^ (l / 32).
+    def sel4(vals, i: Value) -> Value:
+        r = vals[0]
+        for k in (1, 2, 3):
+            r = b.select(b.cmp_eq(i, ci(k)), vals[k], r)
+        return r
+
+    def dma_lanes_chunk(ctx) -> Tuple[Value, Value]:
+        # main: the wave's slot wave % 4, lane l -> its column l / 8; side:
+        # lane l -> halo pixel l / 8 = slot (l / 16) column 8 + (l / 8) % 2;
+        # both: logical granule (l % 8) ^ (l / 8); image in the lane offset
+        ln = opaque_lane()
+        l8 = b.div(ln, ci(8))
+        gran = b.xor(b.mod(ln, ci(8)), l8)
+        sm = b.mod(wave, ci(4))
+        col = b.add(b.sub(sel4(ctx["sq"], sm), ci(PW)), l8)
+        ok = b.land(sel4(ctx["sv"], sm), b.land(b.cmp_ge(col, c0), b.cmp_lt(col, p_Wi)))
+        lt = b.add(
+            b.mul(sel4(ctx["sn"], sm), img_a),
+            b.mul(b.add(b.mul(col, C), b.mul(gran, ci(8))), c2),
+        )
+        hs = b.div(l8, c2)
+        hcol = b.add(b.sub(sel4(ctx["sq"], hs), ci(PW - 8)), b.mod(l8, c2))
+        sok = b.land(sel4(ctx["sv"], hs), b.cmp_lt(hcol, p_Wi))
+        ls = b.add(
+            b.mul(sel4(ctx["sn"], hs), img_a),
+            b.mul(b.add(b.mul(hcol, C), b.mul(gran, ci(8))), c2),
+        )
+        return b.select(ok, lt, oob), b.select(sok, ls, oob)
+
     def dma_lanes(ctx) -> Tuple[Value, Value]:
+        if CHK:
+            return dma_lanes_chunk(ctx)
         ln = opaque_lane()
         l8 = b.div(ln, ci(8))
         l32 = b.div(ln, ci(32))
@@ -669,16 +823,16 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
                 dst = b.select(
                     real,
                     b.add(b.mul(r, ci(TC * _PX_B)), ci(32 * _PX_B)),
-                    b.add(ci(TR * TC * _PX_B), b.mul(b.sub(r, ci(TR)), ci(256))),
+                    b.add(ci(TR * TC * _PX_B), b.mul(b.sub(r, ci(TR)), ci(SIDE_B))),
                 )
                 h = b.add(sq["h0"], r)
-                voff, dw, rok = ls, 1, b.land(real, b.cmp_ult(h, p_Hi))
+                voff, dw, rok = ls, 4 if CHK else 1, b.land(real, b.cmp_ult(h, p_Hi))
             # a row outside the image reads through a zero-size descriptor,
             # whatever its offset
             so = b.add(b.mul(h, sq["row"]), sq["col"])
             if spec.c_tail:
                 voff = c_tail_voff(u, ch, voff)
-            rng = b.mul(ctx["ncol"], img_a) if UNF else img_a
+            rng = b.mul(ctx["ncol"], img_a) if UNF else (a_all if CHK else img_a)
             rsrc = b.buffer_rsrc(a_base(ctx), b.select(rok, rng, c0))
             b.async_buffer_load_lds(rsrc, lds_at(buf, dst), voff, so, dw)
             return
@@ -693,9 +847,9 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
             dst = b.select(
                 real,
                 b.add(b.mul(r, ci(TC * _PX_B)), ci(32 * _PX_B)),
-                b.add(ci(TR * TC * _PX_B), b.mul(b.sub(r, ci(TR)), ci(256))),
+                b.add(ci(TR * TC * _PX_B), b.mul(b.sub(r, ci(TR)), ci(SIDE_B))),
             )
-            voff, dw = ls, 1
+            voff, dw = ls, 4 if CHK else 1
         h = b.add(b.sub(ctx["h0"], ci(PH)), r)
         rok = b.land(ctx["valid"], b.land(b.cmp_ge(h, c0), b.cmp_lt(h, p_Hi)))
         if u >= DMA_MAIN:
@@ -706,14 +860,14 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
             so = b.add(so, ctx["gc"])
         if spec.c_tail:
             voff = c_tail_voff(u, ch, voff)
-        rng = b.mul(ctx["ncol"], img_a) if UNF else img_a
+        rng = b.mul(ctx["ncol"], img_a) if UNF else (a_all if CHK else img_a)
         rsrc = b.buffer_rsrc(a_base(ctx), b.select(rok, rng, c0))
         b.async_buffer_load_lds(rsrc, lds_at(buf, dst), voff, so, dw)
 
     def c_tail_voff(u: int, ch: Value, voff: Value) -> Value:
         # lanes past C (the last chunk) read zeros
         ln = opaque_lane()
-        if u < DMA_MAIN:
+        if u < DMA_MAIN or CHK:
             lch = b.mul(b.xor(b.mod(ln, ci(8)), b.div(ln, ci(8))), ci(8))
         else:
             sg = b.xor(b.div(b.mod(ln, ci(32)), ci(4)), b.div(ln, ci(32)))
@@ -760,6 +914,13 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
         ln = opaque_lane()
         l16, lhi = b.mod(ln, ci(16)), b.div(ln, ci(16))
         col = b.add(b.add(b.mul(wq, ci(16)), ci(s)), l16)
+        if CHK and s > 0:  # past the slot's 8 columns: its halo columns
+            j8 = b.mod(l16, ci(8))
+            halo = b.add(
+                b.add(b.mul(wq, ci(4)), b.mul(b.div(l16, ci(8)), c2)),
+                b.add(j8, ci(32 + s - 8)),
+            )
+            col = b.select(b.cmp_lt(j8, ci(8 - s)), col, halo)
         gran = b.xor(b.add(ci(half * 4), lhi), b.mod(col, ci(8)))
         base = b.add(
             b.mul(b.add(b.mul(wp, ci(_WP * TC)), col), ci(_CK)), b.mul(gran, ci(8))
@@ -868,6 +1029,8 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
 
     def epilogue(ctx):
         """Epilogue setup for tile ``ctx``; returns ``store_row(accs, pr)``."""
+        if CHK:
+            return epilogue_chunk(ctx)
         ln = opaque_lane()
         l16, lhi = b.mod(ln, ci(16)), b.div(ln, ci(16))
         # lane (px, g) stores granule 2 * (g >> 1) + (g & 1) (+ 4 for px >= 8)
@@ -965,6 +1128,117 @@ def build_fwd_rr_mfma(spec: FwdRrMfmaSpec, *, arch: str = "gfx950") -> KernelDef
                     c0,
                     _trunc(accs[pr * KW + 2]),
                     2,
+                    cachepolicy=ST_AUX,
+                )
+
+        return store_row
+
+    def epilogue_chunk(ctx):
+        """chunk: the wave's pixels 0-7 / 8-15 are slots 2 wq / 2 wq + 1 (any
+        image; the whole output in one buffer range, rows past Ho masked)."""
+        ln = opaque_lane()
+        l16, lhi = b.mod(ln, ci(16)), b.div(ln, ci(16))
+        j8 = b.mod(l16, ci(8))
+        d_rsrc = b.buffer_rsrc(params["D"], b.mul(p_N, img_d))
+        sa, sb = b.mul(wq, c2), b.add(b.mul(wq, c2), c1)
+
+        def pix(si, sel=None):
+            n_, q_, v_ = (sel4(ctx[k], si) for k in ("sn", "sq", "sv"))
+            if sel is not None:
+                n2, q2_, v2 = (sel4(ctx[k], sel[0]) for k in ("sn", "sq", "sv"))
+                n_, q_, v_ = (
+                    b.select(sel[1], x2, x1)
+                    for x1, x2 in ((n_, n2), (q_, q2_), (v_, v2))
+                )
+            col = b.add(q_, j8)
+            ok = b.land(v_, b.cmp_lt(col, p_Wo))
+            off = b.add(
+                b.add(b.mul(n_, sd_n), b.mul(ctx["h0"], sd_h)), b.mul(col, sd_w)
+            )
+            return off, ok
+
+        def rowok(pr: int):
+            return b.cmp_lt(b.add(ctx["h0"], ci(pr)), p_Ho)
+
+        if KW < 4:
+            pix0, ok_c = pix(sa, (sb, b.cmp_ge(l16, ci(8))))
+            kbase = b.add(b.mul(ctx["kb"], ci(TK)), b.mul(wk, ci(16 * KW)))
+            q1, q2 = b.mod(lhi, c2), b.div(lhi, c2)
+            k_pair = b.add(kbase, b.add(b.mul(q2, ci(16)), b.mul(q1, ci(8))))
+            k_one = b.add(
+                kbase, b.add(ci(32), b.add(b.mul(q1, ci(8)), b.mul(q2, ci(4))))
+            )
+
+            def store_row_n(accs, pr: int):
+                row = b.add(pix0, b.mul(sd_h, ci(pr)))
+                ok = b.land(ok_c, rowok(pr))
+                da = b.vec_bitcast(_trunc(accs[pr * KW]), i32x2)
+                db = b.vec_bitcast(_trunc(accs[pr * KW + 1]), i32x2)
+                lo0, hi0 = b.permlane32_swap(b.vec_extract(da, 0), b.vec_extract(db, 0))
+                lo1, hi1 = b.permlane32_swap(b.vec_extract(da, 1), b.vec_extract(db, 1))
+                val = b.vec_bitcast(b.vec_pack([lo0, lo1, hi0, hi1], I32), half8)
+                off = b.mul(b.add(row, k_pair), c2)
+                _buf_store_vN(
+                    b,
+                    dtype,
+                    d_rsrc,
+                    b.select(ok, off, oob),
+                    c0,
+                    val,
+                    4,
+                    cachepolicy=ST_AUX,
+                )
+                if KW == 3:
+                    off = b.mul(b.add(row, k_one), c2)
+                    _buf_store_vN(
+                        b,
+                        dtype,
+                        d_rsrc,
+                        b.select(ok, off, oob),
+                        c0,
+                        _trunc(accs[pr * KW + 2]),
+                        2,
+                        cachepolicy=ST_AUX,
+                    )
+
+            return store_row_n
+        hi = b.cmp_ge(l16, ci(8))
+        gran0 = b.add(b.mul(b.div(lhi, c2), c2), b.mod(lhi, c2))
+        gran = b.add(gran0, b.select(hi, ci(4), c0))
+        kch = b.add(
+            b.add(b.mul(ctx["kb"], ci(TK)), b.mul(wk, ci(64))), b.mul(gran, ci(8))
+        )
+        pa, oka = pix(sa)
+        pb, okb = pix(sb)
+        va0 = b.mul(b.add(pa, kch), c2)
+        vb0 = b.mul(b.add(pb, kch), c2)
+
+        def store_row(accs, pr: int):
+            v = []
+            for cc in range(2):
+                da = b.vec_bitcast(_trunc(accs[pr * KW + 2 * cc]), i32x2)
+                db = b.vec_bitcast(_trunc(accs[pr * KW + 2 * cc + 1]), i32x2)
+                lo0, hi0 = b.permlane32_swap(b.vec_extract(da, 0), b.vec_extract(db, 0))
+                lo1, hi1 = b.permlane32_swap(b.vec_extract(da, 1), b.vec_extract(db, 1))
+                v.append([lo0, lo1, hi0, hi1])
+            n0, n1 = [], []
+            for d in range(4):
+                r0 = b.mov_dpp(v[1][d], row_shr=8)
+                r1 = b.mov_dpp(v[0][d], row_shl=8)
+                n0.append(b.select(hi, r0, v[0][d]))
+                n1.append(b.select(hi, v[1][d], r1))
+            dr = b.mul(b.mul(sd_h, c2), ci(pr))
+            rok = rowok(pr)
+            for vals, off, ok in ((n0, b.add(va0, dr), oka), (n1, b.add(vb0, dr), okb)):
+                val = b.vec_bitcast(b.vec_pack(vals, I32), half8)
+                _buf_store_vN(
+                    b,
+                    dtype,
+                    d_rsrc,
+                    b.select(b.land(ok, rok), off, oob),
+                    c0,
+                    val,
+                    4,
                     cachepolicy=ST_AUX,
                 )
 

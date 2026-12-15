@@ -370,6 +370,52 @@ def conv_direct_fwd_flex_mfma_spec_to_dict(spec: Any) -> Dict[str, Any]:
     )
 
 
+def conv_direct_fwd_rr_mfma_spec_to_dict(spec: Any) -> Dict[str, Any]:
+    """:class:`FwdRrMfmaSpec` -> flat dict (problem nested, dtype included)."""
+    return dict(
+        problem=_fwd_small_problem_dict(spec.problem),
+        name=spec.name,
+        wave_size=spec.wave_size,
+        kw16=spec.kw16,
+        odd_c=spec.odd_c,
+        c64=spec.c64,
+        unfold=spec.unfold,
+        k4w=spec.k4w,
+        c_tail=spec.c_tail,
+        one_c=spec.one_c,
+        grp=spec.grp,
+        xcd=spec.xcd,
+        chunk=spec.chunk,
+    )
+
+
+def conv_direct_fwd_rr_wfmt_spec_to_dict(spec: Any) -> Dict[str, Any]:
+    """:class:`FwdRrWfmtSpec` -> flat dict (problem nested, dtype included)."""
+    return dict(
+        problem=_fwd_small_problem_dict(spec.problem),
+        name=spec.name,
+        threads=spec.threads,
+        kw16=spec.kw16,
+        fw=spec.fw,
+        nwk=spec.nwk,
+        dg=spec.dg,
+    )
+
+
+def conv_direct_fwd_tap1d_mfma_spec_to_dict(spec: Any) -> Dict[str, Any]:
+    """:class:`FwdTap1dMfmaSpec` -> flat dict (problem nested, dtype included)."""
+    return dict(
+        problem=_fwd_small_problem_dict(spec.problem),
+        bk=spec.bk,
+        nwv=spec.nwv,
+        seg=spec.seg,
+        ck=spec.ck,
+        one=spec.one,
+        name=spec.name,
+        wave_size=spec.wave_size,
+    )
+
+
 def conv_direct_dw_fwd_wmma_spec_to_dict(spec: Any) -> Dict[str, Any]:
     """:class:`DwFwdWmmaSpec` -> flat dict (problem nested, dtype included)."""
     return dict(
@@ -524,6 +570,7 @@ def conv_direct_dgrad_wmma_spec_to_dict(spec: Any) -> Dict[str, Any]:
             KH=p.KH,
             KW=p.KW,
             PAD=p.PAD,
+            pad_w=p.pad_w,
             stride=p.stride,
             dil_h=p.dil_h,
             dil_w=p.dil_w,
@@ -544,6 +591,10 @@ def conv_direct_dgrad_wmma_spec_to_dict(spec: Any) -> Dict[str, Any]:
         pack_groups=spec.pack_groups,
         split_barrier=spec.split_barrier,
         wave_epilogue=spec.wave_epilogue,
+        pingpong=spec.pingpong,
+        pp_group=spec.pp_group,
+        row_ring=spec.row_ring,
+        tap_ring=spec.tap_ring,
     )
 
 
@@ -1022,6 +1073,108 @@ def lower_conv_direct_fwd_flex_mfma(
         py_fn=py_fn,
         cpp_ll_fn=lambda: eng().conv_direct_fwd_flex_mfma_lower_llvm(sd, arch=arch),
         cpp_ir_fn=lambda: eng().conv_direct_fwd_flex_mfma_serialize_ir(sd, arch=arch),
+        spec_name=name_of(spec),
+    )
+
+
+def lower_conv_direct_fwd_rr_mfma(
+    spec: Any,
+    *,
+    arch: str,
+    backend: Optional[str] = None,
+    want_ir: bool = False,
+) -> GemmLowerResult:
+    """Lower a :class:`FwdRrMfmaSpec` (the gfx950 rows-in-registers MFMA direct
+    forward)."""
+
+    def py_fn(wi: bool) -> Tuple[str, str]:
+        from kernels.common.conv_direct_fwd_rr_mfma import build_fwd_rr_mfma
+
+        k = build_fwd_rr_mfma(spec, arch=arch)
+        return lower_kernel_python_ll_ir(k, arch, wi)
+
+    # The engine is imported on the C++ path only: backend="python" needs no
+    # rocke_library_engine.
+    def eng():
+        return import_engine(ENGINE_MODULE)
+
+    sd = conv_direct_fwd_rr_mfma_spec_to_dict(spec)
+    return lower_family(
+        family="conv_direct_fwd_rr_mfma",
+        arch=arch,
+        backend=backend,
+        want_ir=want_ir,
+        py_fn=py_fn,
+        cpp_ll_fn=lambda: eng().conv_direct_fwd_rr_mfma_lower_llvm(sd, arch=arch),
+        cpp_ir_fn=lambda: eng().conv_direct_fwd_rr_mfma_serialize_ir(sd, arch=arch),
+        spec_name=name_of(spec),
+    )
+
+
+def lower_conv_direct_fwd_rr_wfmt(
+    spec: Any,
+    *,
+    arch: str,
+    backend: Optional[str] = None,
+    want_ir: bool = False,
+) -> GemmLowerResult:
+    """Lower a :class:`FwdRrWfmtSpec` (the weight-format helper of the gfx950
+    rows-in-registers direct forward)."""
+
+    def py_fn(wi: bool) -> Tuple[str, str]:
+        from kernels.common.conv_direct_fwd_rr_mfma import build_fwd_rr_wfmt
+
+        k = build_fwd_rr_wfmt(spec, arch=arch)
+        return lower_kernel_python_ll_ir(k, arch, wi)
+
+    # The engine is imported on the C++ path only: backend="python" needs no
+    # rocke_library_engine.
+    def eng():
+        return import_engine(ENGINE_MODULE)
+
+    sd = conv_direct_fwd_rr_wfmt_spec_to_dict(spec)
+    return lower_family(
+        family="conv_direct_fwd_rr_wfmt",
+        arch=arch,
+        backend=backend,
+        want_ir=want_ir,
+        py_fn=py_fn,
+        cpp_ll_fn=lambda: eng().conv_direct_fwd_rr_wfmt_lower_llvm(sd, arch=arch),
+        cpp_ir_fn=lambda: eng().conv_direct_fwd_rr_wfmt_serialize_ir(sd, arch=arch),
+        spec_name=name_of(spec),
+    )
+
+
+def lower_conv_direct_fwd_tap1d_mfma(
+    spec: Any,
+    *,
+    arch: str,
+    backend: Optional[str] = None,
+    want_ir: bool = False,
+) -> GemmLowerResult:
+    """Lower a :class:`FwdTap1dMfmaSpec` (the gfx950 1-D tap-reuse MFMA
+    direct forward)."""
+
+    def py_fn(wi: bool) -> Tuple[str, str]:
+        from kernels.common.conv_direct_fwd_tap1d_mfma import build_fwd_tap1d_mfma
+
+        k = build_fwd_tap1d_mfma(spec, arch=arch)
+        return lower_kernel_python_ll_ir(k, arch, wi)
+
+    # The engine is imported on the C++ path only: backend="python" needs no
+    # rocke_library_engine.
+    def eng():
+        return import_engine(ENGINE_MODULE)
+
+    sd = conv_direct_fwd_tap1d_mfma_spec_to_dict(spec)
+    return lower_family(
+        family="conv_direct_fwd_tap1d_mfma",
+        arch=arch,
+        backend=backend,
+        want_ir=want_ir,
+        py_fn=py_fn,
+        cpp_ll_fn=lambda: eng().conv_direct_fwd_tap1d_mfma_lower_llvm(sd, arch=arch),
+        cpp_ir_fn=lambda: eng().conv_direct_fwd_tap1d_mfma_serialize_ir(sd, arch=arch),
         spec_name=name_of(spec),
     )
 
