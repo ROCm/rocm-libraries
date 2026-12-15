@@ -1602,7 +1602,11 @@ void testing_matmul_with_bias(const Arguments&                                  
 
     hipDeviceProp_t mxProperties{};
     if(isBlockScaling(arg.scaleA) || isBlockScaling(arg.scaleB))
-        CHECK_HIP_ERROR(hipGetDeviceProperties(&mxProperties, 0));
+    {
+        int activeDevice;
+        CHECK_HIP_ERROR(hipGetDevice(&activeDevice));
+        CHECK_HIP_ERROR(hipGetDeviceProperties(&mxProperties, activeDevice));
+    }
     const auto mxScaleLayout = [&](hipblaslt_scaling_format format) {
         return isBlockScaling(format) ? hipblaslt::hostnumerics::mxScaleStorageLayoutForFormat(
                    format, mxProperties.gcnArchName)
@@ -1928,7 +1932,7 @@ void testing_matmul_with_bias(const Arguments&                                  
         {
             if(transA != HIPBLAS_OP_T)
                 skipUniformCheck(ucRows, "row", "MX A requires transA=T");
-            else if(mxScaleLayoutA != hipblaslt::hostnumerics::MxScaleStorageLayout::Natural)
+            else if(firstPreparedProblem.a.mxKMajorScalePlan)
                 skipUniformCheck(ucRows, "row", "MX A with padded or preswizzled scales");
             for(const auto& problem : matmulProblems)
                 if(ucRows && (problem.a.leadingDimension() != problem.k || problem.k % 128 != 0))
@@ -2858,50 +2862,42 @@ void testing_matmul_with_bias(const Arguments&                                  
             }
         };
 
-        auto mxScaleBatchOutput = [](HipHostBuffer& buffer, size_t offset, size_t batchBytes) {
-            if(offset > buffer.getNumBytes())
-                throw std::invalid_argument("MX output offset exceeds host buffer capacity.");
-            size_t capacity = buffer.getNumBytes() - offset;
-            if(batchBytes != 0)
-                capacity = std::min(capacity, batchBytes);
-            return std::span<uint8_t>(buffer.as<uint8_t>() + offset, capacity);
+        auto mxScaleBatchOutput = [](HipHostBuffer& buffer, size_t batch, size_t batchBytes) {
+            if(batchBytes != 0 && batch >= buffer.getNumBytes() / batchBytes)
+                throw std::invalid_argument("MX scale batch exceeds host buffer capacity.");
+            return std::span(buffer.as<std::byte>(), buffer.getNumBytes())
+                .subspan(batch * batchBytes, batchBytes);
         };
+        using MxScalePlan = roc::hostnumerics::amd_gpu_layout::MxScaleStoragePlan;
         auto generateMxBatch =
-            [&](hipDataType                                                  dataType,
-                hipDataType                                                  scaleType,
-                const roc::hostnumerics::Tensor&                             dataOutput,
-                std::span<uint8_t>                                           scaleOutput,
-                uint64_t                                                     rows,
-                uint64_t                                                     columns,
-                uint64_t                                                     leadingDimension,
-                size_t                                                       blockRows,
-                size_t                                                       blockColumns,
-                const roc::hostnumerics::amd_gpu_layout::MxScaleStoragePlan& scalePlan,
-                hipblaslt::hostnumerics::MxScaleStorageLayout                scaleLayout,
-                uint64_t                                                     seed,
-                hipblaslt::hostnumerics::MatrixRole                          role,
-                size_t                                                       batch) {
-                if(blockRows == 0 || blockColumns == 0
-                   || blockColumns > std::numeric_limits<size_t>::max() / blockRows)
-                    throw std::invalid_argument("Invalid hipBLASLt MX scale block dimensions.");
-                auto generated = hipblaslt::hostnumerics::generateMxData(
-                    dataType,
-                    scaleType,
-                    roc::hostnumerics::Shape{static_cast<size_t>(rows),
-                                             static_cast<size_t>(columns)},
-                    leadingDimension,
-                    blockColumns > 1 ? 1 : 0,
-                    blockRows * blockColumns,
-                    arg.initialization,
-                    seed,
-                    role,
-                    batch);
+            [&](hipDataType                         dataType,
+                hipblaslt_scaling_format            format,
+                const roc::hostnumerics::Tensor&    dataOutput,
+                std::span<std::byte>                scaleOutput,
+                size_t                              blockAxis,
+                const std::optional<MxScalePlan>&   kMajorScalePlan,
+                hipblaslt::hostnumerics::MatrixRole role,
+                size_t                              batch) {
+                const auto leadingDimension = dataOutput.layout().stride(1);
+                auto       generated        = hipblaslt::hostnumerics::generateMxData(dataType,
+                                                                         scaleDataType(format),
+                                                                         dataOutput.shape(),
+                                                                         leadingDimension,
+                                                                         blockAxis,
+                                                                         blockSize(format),
+                                                                         arg.initialization,
+                                                                         matrixSeed(role, batch),
+                                                                         role,
+                                                                         batch);
                 if(ucRows && role == hipblaslt::hostnumerics::MatrixRole::A)
                 {
                     // Each stored column is one logical row of op(A). Both its
                     // packed data and its natural-order scales must match column zero.
                     const auto bits
                         = roc::hostnumerics::scalarTypeInfo(generated.data.type()).storageBits;
+                    const auto rows    = generated.data.shape()[0];
+                    const auto columns = generated.data.shape()[1];
+                    const auto blocks  = generated.scales.shape()[1];
                     uniform_check_fill_cols_host(generated.data.rawEncodedBackingStorage().data(),
                                                  1,
                                                  rows * bits / 8,
@@ -2911,26 +2907,19 @@ void testing_matmul_with_bias(const Arguments&                                  
                                                  1);
                     uniform_check_fill_cols_host(generated.scales.rawEncodedBackingStorage().data(),
                                                  1,
-                                                 rows / blockRows,
+                                                 blocks,
                                                  columns,
-                                                 rows / blockRows,
+                                                 blocks,
                                                  0,
                                                  1);
                 }
                 dataOutput.copyLogicalElementsFrom(generated.data);
 
-                const std::vector<std::byte> scaleStorage
-                    = hipblaslt::hostnumerics::mxScaleBytesForDevice(
-                        generated, blockColumns > 1 ? 1 : 0, scalePlan, scaleLayout);
-                if(scaleOutput.size() < scaleStorage.size())
-                    throw std::invalid_argument("hipBLASLt MX scale output is too small.");
-                if(!scaleStorage.empty())
-                    std::memcpy(scaleOutput.data(), scaleStorage.data(), scaleStorage.size());
+                hipblaslt::hostnumerics::copyMxScalesForDevice(
+                    generated, kMajorScalePlan, scaleOutput);
 
                 return generated;
             };
-        size_t scaleA_row = ((transA == HIPBLAS_OP_T) ? blockSize(arg.scaleA) : 1);
-        size_t scaleA_col = ((transA == HIPBLAS_OP_T) ? 1 : blockSize(arg.scaleA));
         if(isW4A16Scaling(arg.scaleA))
         {
             const int  groupSize = w4a16GroupSize(arg.scaleA);
@@ -2967,9 +2956,6 @@ void testing_matmul_with_bias(const Arguments&                                  
             {
                 HIPBLASLT_SKIP("MX data types do not support algorithm \"all\"");
             }
-            const auto& scalePlanA = *preparedProblem.a.mxScaleStorage;
-            size_t      scaleBatchBytesA
-                = (problem.batchCount > 1) ? preparedProblem.a.scaleElements : 0;
             std::vector<roc::hostnumerics::Tensor> refAAll;
             refAAll.reserve(static_cast<size_t>(problem.batchCount));
             for(int64_t b = 0; b < problem.batchCount; b++)
@@ -2978,23 +2964,16 @@ void testing_matmul_with_bias(const Arguments&                                  
                     hipblaslt::hostnumerics::scalarType(TiA),
                     problem.a.logicalBatchLayout(HIPBLAS_OP_N, static_cast<size_t>(b), false));
                 auto scaleOutputA
-                    = mxScaleBatchOutput(hScaleA[i], b * scaleBatchBytesA, scaleBatchBytesA);
-                auto generated = generateMxBatch(
-                    TiA,
-                    scaleDataType(arg.scaleA),
-                    dataOutputA,
-                    scaleOutputA,
-                    problem.a.rows(),
-                    problem.a.columns(),
-                    problem.a.leadingDimension(),
-                    scaleA_row,
-                    scaleA_col,
-                    scalePlanA,
-                    mxScaleLayoutA,
-                    matrixSeed(hipblaslt::hostnumerics::MatrixRole::A,
-                               problem.a.batchStride() == 0 ? 0 : static_cast<size_t>(b)),
-                    hipblaslt::hostnumerics::MatrixRole::A,
-                    problem.a.batchStride() == 0 ? 0 : static_cast<size_t>(b));
+                    = mxScaleBatchOutput(hScaleA[i], b, preparedProblem.a.scaleElements);
+                auto generated
+                    = generateMxBatch(TiA,
+                                      arg.scaleA,
+                                      dataOutputA,
+                                      scaleOutputA,
+                                      transA == HIPBLAS_OP_T ? 0 : 1,
+                                      preparedProblem.a.mxKMajorScalePlan,
+                                      hipblaslt::hostnumerics::MatrixRole::A,
+                                      problem.a.batchStride() == 0 ? 0 : static_cast<size_t>(b));
                 if(numericalValidation)
                     refAAll.emplace_back(generated.dequantize());
             }
@@ -3029,8 +3008,6 @@ void testing_matmul_with_bias(const Arguments&                                  
             }
         }
 
-        size_t scaleB_row = ((transB == HIPBLAS_OP_T) ? 1 : blockSize(arg.scaleB));
-        size_t scaleB_col = ((transB == HIPBLAS_OP_T) ? blockSize(arg.scaleB) : 1);
         if(isBlockScaling(arg.scaleB))
         {
             // MX B always goes through HostNumerics (mirrors the A side above).
@@ -3041,9 +3018,6 @@ void testing_matmul_with_bias(const Arguments&                                  
             {
                 HIPBLASLT_SKIP("MX data types do not support algorithm \"all\"");
             }
-            const auto& scalePlanB = *preparedProblem.b.mxScaleStorage;
-            size_t      scaleBatchBytesB
-                = (problem.batchCount > 1) ? preparedProblem.b.scaleElements : 0;
             std::vector<roc::hostnumerics::Tensor> refBAll;
             refBAll.reserve(static_cast<size_t>(problem.batchCount));
             for(int64_t b = 0; b < problem.batchCount; b++)
@@ -3052,23 +3026,16 @@ void testing_matmul_with_bias(const Arguments&                                  
                     hipblaslt::hostnumerics::scalarType(TiB),
                     problem.b.logicalBatchLayout(HIPBLAS_OP_N, static_cast<size_t>(b), false));
                 auto scaleOutputB
-                    = mxScaleBatchOutput(hScaleB[i], b * scaleBatchBytesB, scaleBatchBytesB);
-                auto generated = generateMxBatch(
-                    TiB,
-                    scaleDataType(arg.scaleB),
-                    dataOutputB,
-                    scaleOutputB,
-                    problem.b.rows(),
-                    problem.b.columns(),
-                    problem.b.leadingDimension(),
-                    scaleB_row,
-                    scaleB_col,
-                    scalePlanB,
-                    mxScaleLayoutB,
-                    matrixSeed(hipblaslt::hostnumerics::MatrixRole::B,
-                               problem.b.batchStride() == 0 ? 0 : static_cast<size_t>(b)),
-                    hipblaslt::hostnumerics::MatrixRole::B,
-                    problem.b.batchStride() == 0 ? 0 : static_cast<size_t>(b));
+                    = mxScaleBatchOutput(hScaleB[i], b, preparedProblem.b.scaleElements);
+                auto generated
+                    = generateMxBatch(TiB,
+                                      arg.scaleB,
+                                      dataOutputB,
+                                      scaleOutputB,
+                                      transB == HIPBLAS_OP_T ? 1 : 0,
+                                      preparedProblem.b.mxKMajorScalePlan,
+                                      hipblaslt::hostnumerics::MatrixRole::B,
+                                      problem.b.batchStride() == 0 ? 0 : static_cast<size_t>(b));
                 if(numericalValidation)
                     refBAll.emplace_back(generated.dequantize());
             }

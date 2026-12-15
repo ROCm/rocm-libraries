@@ -13,7 +13,7 @@ namespace hipblaslt::hostnumerics
         Tile32x8,
         FastDimensionTiles,
         // Block_32_UE8M0_128_4_EXT: 128-row by 4-K-block tiles of the natural
-        // [MN, K blocks] scales (hipBLASLt mx_tile128x4.hpp). K-contiguous operands only.
+        // [MN, K blocks] scales. K-contiguous operands only.
         Tile128x4,
     };
 } // namespace hipblaslt::hostnumerics

@@ -2061,8 +2061,8 @@ TEST(HostNumericsInitialization_pre_checkin, integer_exact_mx_swizzled_reference
                                   ? amd_gpu_layout::MxScaleStoragePlan::tile32x8(scaleShape)
                                   : amd_gpu_layout::MxScaleStoragePlan::fastDimensionTiles(
                                       scaleShape, 4);
-                        const auto scale
-                            = mxScaleBytesForDevice(generated, kMajor ? 0 : 1, plan, layout);
+                        std::vector<std::byte> scale(plan.physicalByteCount());
+                        copyMxScalesForDevice(generated, plan, scale);
                         const auto data = generated.data.rawEncodedBackingStorage();
                         const auto ref  = generated.dequantize();
                         ASSERT_EQ(ref.shape().elementCount(), rows * cols);

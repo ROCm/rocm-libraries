@@ -9,18 +9,18 @@
 #include <hipblaslt/hostnumerics/HipblasltDataInitialization.hpp>
 #include <hipblaslt_datatype2string.hpp>
 
-#include "mx_tile128x4.hpp"
+#include <roc/hostnumerics/reshape_permutation.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <limits>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <utility>
-#include <vector>
 
 namespace hipblaslt::hostnumerics
 {
@@ -717,37 +717,30 @@ namespace hipblaslt::hostnumerics
         return MxScaleStorageLayout::Natural;
     }
 
-    std::vector<std::byte>
-        mxScaleBytesForDevice(const MxTensor& generated,
-                              size_t          blockAxis,
-                              const ::roc::hostnumerics::amd_gpu_layout::MxScaleStoragePlan& plan,
-                              MxScaleStorageLayout                                           layout)
+    void copyMxScalesForDevice(
+        const MxTensor&                                                               generated,
+        const std::optional<::roc::hostnumerics::amd_gpu_layout::MxScaleStoragePlan>& kMajorPlan,
+        std::span<std::byte>                                                          output)
     {
-        const bool kBlocksFast = layout != MxScaleStorageLayout::Natural;
-        Tensor     scales      = generated.scales;
-        if(kBlocksFast && blockAxis == 1)
-            scales
-                = generated.scales.copyWithPermutedDimensions(roc::hostnumerics::Permutation{1, 0});
-        const auto             natural = scales.rawEncodedBackingStorage();
-        std::vector<std::byte> physical
-            = roc::hostnumerics::amd_gpu_layout::copyMxScaleStorageToPhysicalLayout(
-                natural.data(), natural.size(), plan);
-        if(layout != MxScaleStorageLayout::Tile128x4)
-            return physical;
+        const auto source = generated.scales.rawEncodedBackingStorage();
+        if(output.size() != (kMajorPlan ? kMajorPlan->physicalByteCount() : source.size()))
+            throw std::invalid_argument("hipBLASLt MX scale output has the wrong size.");
+        if(!kMajorPlan)
+        {
+            std::ranges::copy(source, output.begin());
+            return;
+        }
 
-        const auto [rows, kBlocks] = plan.naturalShape();
-        const auto& transform      = plan.transform();
-        bool        naturalPlan    = physical.size() == rows * kBlocks;
-        for(size_t index = 0; naturalPlan && index < transform.naturalElementCount(); ++index)
-            naturalPlan = transform.physicalIndex(index) == index;
-        if(!naturalPlan)
-            throw std::runtime_error("The 128x4 MX scale layout requires a natural storage plan.");
-        std::vector<uint8_t> naturalBytes(physical.size());
-        std::memcpy(naturalBytes.data(), physical.data(), physical.size());
-        const std::vector<uint8_t> shuffled
-            = mx_tile128x4::shuffleScales(naturalBytes, rows, kBlocks);
-        std::memcpy(physical.data(), shuffled.data(), shuffled.size());
-        return physical;
+        auto scales = generated.scales;
+        if(generated.blockAxis == 1)
+            scales = scales.copyWithPermutedDimensions(roc::hostnumerics::Permutation{1, 0});
+        const auto& transform = kMajorPlan->transform();
+        if(scales.shape() != transform.naturalShape())
+            throw std::invalid_argument("hipBLASLt MX scale shape does not match its plan.");
+        if(kMajorPlan->naturalByteCount() != output.size())
+            std::ranges::fill(output, std::byte{0});
+        roc::hostnumerics::copyWithReshapePermutation<std::byte>(
+            scales.rawEncodedBackingStorage(), output, transform);
     }
 
     GenerationRecipe initializationRecipe(ScalarType               type,
