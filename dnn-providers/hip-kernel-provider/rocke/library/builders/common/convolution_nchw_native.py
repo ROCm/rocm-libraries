@@ -325,6 +325,7 @@ def supports_gfx950_conv_nchw_native_aot_split_reduce(
         "direct_nchw_fwd",
         "direct_nchw_dgrad_fprop",
         "direct_fwd_flex_mfma",
+        "direct_dgrad_flex_mfma",
     ):
         return False, "only a native or flex forward kernel has a split-C reduction"
     if spec.split_c < 2:
@@ -582,3 +583,61 @@ def build_gfx950_conv_nchw_native_aot_stem_gather(
         raise ValueError(f"invalid native-NCHW stem instance: {why}")
     r, pad = stem_geometry(spec.identity())
     return build_stem_gather(StemGatherSpec(R=r, P=pad, dtype=spec.dtype), arch)
+
+
+# ---------------------------------------------------------------------------
+# Flex dgrad helpers
+# ---------------------------------------------------------------------------
+
+
+def flex_transpose_identity(spec: Gfx950ConvNchwNativeAotSpec) -> KernelIdentity:
+    """The runtime-channel filter transpose a flex dgrad instance without ``wt``
+    launches first (``_dgrad_flex_plan`` / ``dgrad_via_fwd_plans`` in
+    ``benchmarks/common/direct_kernel_sweep.py``, the tiled form): the flipped,
+    C/K-swapped filter its kernel reads. It bakes the filter alone."""
+    from types import SimpleNamespace
+
+    from kernels.conv.direct_aot_jobs import _helper_identity, dgrad_transpose_rtc_caps
+    from kernels.conv.direct_variants import DIRECT_DGRAD_TRANSPOSE_RTC
+
+    identity = spec.identity()
+    caps = dgrad_transpose_rtc_caps(
+        SimpleNamespace(KH=identity.filter_h, KW=identity.filter_w)
+    )
+    return _helper_identity(
+        identity.arch,
+        64,
+        DIRECT_DGRAD_TRANSPOSE_RTC,
+        caps,
+        {"tiled": True},
+        identity.dtype_a,
+        llvm_flavor=identity.llvm_flavor,
+    )
+
+
+def supports_gfx950_conv_nchw_native_aot_flex_transpose(
+    spec: Gfx950ConvNchwNativeAotSpec, *, arch: str = _ARCH
+) -> tuple[bool, str]:
+    """hkp_pack's predicate for
+    :func:`build_gfx950_conv_nchw_native_aot_flex_transpose`: a flex instance
+    that reads the transposed filter (no ``wt``)."""
+    why = _spec_reason(spec, arch)
+    if why:
+        return False, why
+    if not is_flex_algorithm(spec.identity().algorithm) or spec.knobs().get("wt"):
+        return False, "only a flex instance without wt reads the transposed filter"
+    return True, "ok"
+
+
+def build_gfx950_conv_nchw_native_aot_flex_transpose(
+    spec: Gfx950ConvNchwNativeAotSpec, *, arch: str = _ARCH
+) -> KernelDef:
+    """The ``transpose`` launch of a flex dgrad instance without ``wt``."""
+    ok, why = supports_gfx950_conv_nchw_native_aot_flex_transpose(spec, arch=arch)
+    if not ok:
+        raise ValueError(f"invalid flex transpose instance: {why}")
+    identity = flex_transpose_identity(spec)
+    kernel, _meta = direct_kernel_for_job(
+        direct_job_for_identity(identity), arch, identity.dtype_a
+    )
+    return kernel
