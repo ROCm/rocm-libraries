@@ -1443,3 +1443,27 @@ def test_subproc_bwd_fault(request):
     assert row["repro"] == ""
     assert fake_sdpa.repros == []
     assert not repro.exists()
+
+
+def test_subprocess_pre_call_bwd_error_and_pre_call_oom(run, fake_sdpa):
+    result, rows = run(
+        PRELUDE
+        + """
+import torch
+
+def test_pre_bwd_error():
+    t = torch.zeros(1, 1, 4, 8)
+    s = torch.zeros(1, 1, 4, 1)
+    hipdnn_sdpa.sdpa_fwd(t, t, t, o=t, stats=s, scale=1.0)
+    plug.record_subprocess_call({'direction': 'bwd', 'kind': 'error', 'detail': ''})
+    raise AssertionError('adversarial subprocess failed')
+
+def test_pre_call_oom():
+    raise RuntimeError('hipErrorOutOfMemory in adversarial subprocess mod:fn: OOM')
+"""
+    )
+    result.assert_outcomes(failed=2)
+    assert rows["test_pre_bwd_error"]["fail_side"] == "bwd"
+    assert rows["test_pre_bwd_error"]["bwd"] == "error:"
+    assert rows["test_pre_call_oom"]["outcome"] == "not-run"
+    assert rows["test_pre_call_oom"]["mode"] == ""

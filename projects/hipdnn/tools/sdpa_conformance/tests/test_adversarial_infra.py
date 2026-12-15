@@ -467,3 +467,234 @@ def test_load_hip_initializes_torch_cuda_and_uses_mapped_libamdhip64(monkeypatch
     assert guard_page._HIP_LIB is fake_lib
     assert cdll_calls == [mapped_path]
     assert events == ["cuda_init", "open_maps", ("cdll", mapped_path)]
+
+
+def test_subprocess_direction_synthesizes_error_on_pre_call_failure_and_timeout(
+    monkeypatch,
+):
+    with pytest.raises(ValueError, match="direction"):
+        _subprocess.run_in_subprocess("mod:fn", direction="invalid")
+
+    relayed = []
+    monkeypatch.setattr(_subprocess, "relay_records", relayed.extend)
+    monkeypatch.setattr(
+        _subprocess.subprocess,
+        "run",
+        lambda *a, **kw: subprocess.CompletedProcess(a[0], 1, "", "boom"),
+    )
+    with pytest.raises(AssertionError, match="failed"):
+        _subprocess.run_in_subprocess("mod:fn", fake_mode=False, direction="bwd")
+    assert relayed == [{"direction": "bwd", "kind": "error", "detail": ""}]
+
+    relayed.clear()
+
+    def raise_timeout(*a, **kw):
+        raise subprocess.TimeoutExpired(a[0], 5)
+
+    monkeypatch.setattr(_subprocess.subprocess, "run", raise_timeout)
+    with pytest.raises(AssertionError, match="timed out"):
+        _subprocess.run_in_subprocess(
+            "mod:fn", fake_mode=False, timeout=5, direction="bwd"
+        )
+    assert relayed == [{"direction": "bwd", "kind": "error", "detail": ""}]
+
+
+def test_subprocess_inflight_marker_pin_direction_fallback(monkeypatch):
+    relayed = []
+    monkeypatch.setattr(_subprocess, "relay_records", relayed.extend)
+
+    def fake_run(cmd, env, **kwargs):
+        inflight = Path(env[contract.INFLIGHT_DIR_ENV]) / "main"
+        inflight.mkdir(parents=True, exist_ok=True)
+        (inflight / "main.json").write_text(
+            json.dumps({"direction": "bwd", "pin_bwd": "PINNED_ENG", "stage": "plan"})
+        )
+        return subprocess.CompletedProcess(cmd, -11, "", "")
+
+    monkeypatch.setattr(_subprocess.subprocess, "run", fake_run)
+    with pytest.raises(AssertionError, match="GPU memory access fault"):
+        _subprocess.run_in_subprocess("mod:fn", fake_mode=False, direction="bwd")
+    assert relayed == [{"direction": "bwd", "kind": "hipdnn", "detail": "PINNED_ENG"}]
+
+
+@pytest.mark.parametrize(
+    ("rc", "stderr"),
+    [
+        (-7, ""),
+        (135, ""),
+        (1, "hsa_status_error_memory_fault: bad addr"),
+        (1, "HSA_STATUS_ERROR_MEMORY_APERTURE_VIOLATION"),
+        (1, "page not present or supervisor privilege on GPU"),
+    ],
+)
+def test_is_fault_sigbus_and_case_insensitive_rocr_markers(rc, stderr):
+    assert _subprocess.is_fault(rc, stderr) is True
+
+
+def test_subprocess_pre_call_oom_raises_runtime_error_without_error_record(monkeypatch):
+    relayed = []
+    monkeypatch.setattr(_subprocess, "relay_records", relayed.extend)
+    monkeypatch.setattr(
+        _subprocess.subprocess,
+        "run",
+        lambda *a, **kw: subprocess.CompletedProcess(
+            a[0], 1, "", "torch.OutOfMemoryError: HIP out of memory"
+        ),
+    )
+    with pytest.raises(RuntimeError, match="hipErrorOutOfMemory"):
+        _subprocess.run_in_subprocess("mod:fn", fake_mode=False, direction="bwd")
+    assert relayed == []
+
+
+def test_find_loaded_libhip_deduplicates_and_prefers_torch(monkeypatch):
+    import builtins
+    import io
+
+    torch_root = str(Path(torch.__file__).resolve().parent.parent)
+    torch_hip = f"{torch_root}/_rocm_sdk_core/lib/libamdhip64.so.6"
+    sys_hip = "/opt/rocm/lib/libamdhip64.so.6"
+    other_hip = "/usr/local/lib/libamdhip64.so"
+
+    def with_maps(lines):
+        real_open = builtins.open
+        monkeypatch.setattr(
+            builtins,
+            "open",
+            lambda p, *a, **kw: (
+                io.StringIO("\n".join(lines) + "\n")
+                if p == "/proc/self/maps"
+                else real_open(p, *a, **kw)
+            ),
+        )
+
+    with_maps(
+        [
+            f"7f00-7f01 r-xp 0 0 0 {sys_hip}",
+            f"7f01-7f02 r-xp 0 0 0 {torch_hip}",
+            f"7f02-7f03 r-xp 0 0 0 {torch_hip} (deleted)",
+        ]
+    )
+    assert guard_page._find_loaded_libhip() == os.path.realpath(torch_hip)
+
+    with_maps(
+        [
+            f"7f00-7f01 r-xp 0 0 0 {sys_hip}",
+            f"7f01-7f02 r-xp 0 0 0 {other_hip}",
+        ]
+    )
+    with pytest.raises(RuntimeError, match="multiple libamdhip64.so"):
+        guard_page._find_loaded_libhip()
+
+
+def test_guarded_copy_16b_alignment_math(monkeypatch):
+    allocs = []
+    views = []
+
+    class FakeBuf:
+        def __init__(self, nbytes, *, device=None):
+            allocs.append(nbytes)
+            self.base_ptr = 0x10000
+            self.mapped_size = max(nbytes, 4096)
+            self.mapped_end = self.base_ptr + self.mapped_size
+
+    class FakeView:
+        def copy_(self, src):
+            pass
+
+    def fake_tensor_view(ptr, shape, dtype, strides_bytes, device, owner):
+        views.append((ptr, shape, owner))
+        return FakeView()
+
+    monkeypatch.setattr(guard_page, "GuardedBuffer", FakeBuf)
+    monkeypatch.setattr(guard_page, "_tensor_view", fake_tensor_view)
+
+    class FakeTensor:
+        is_cuda = True
+        dtype = torch.float16
+        device = torch.device("cpu")
+        shape = (17,)
+
+        def numel(self):
+            return 17
+
+        def element_size(self):
+            return 2
+
+        def is_contiguous(self):
+            return True
+
+    guard_page.guarded_copy(FakeTensor())
+    # span_bytes = 34 -> alloc_bytes = 34 + 15 = 49, ptr aligned to 16 bytes
+    assert allocs == [49]
+    ptr, shape, buf = views[0]
+    assert shape == (17,)
+    assert ptr % 16 == 0
+    assert ptr >= buf.base_ptr
+    assert ptr + 34 <= buf.mapped_end
+
+    with pytest.raises(ValueError, match="power of two"):
+        guard_page.guarded_copy(FakeTensor(), align=3)
+
+
+def test_assert_fwd_matches_ref_dead_rows_validation():
+    # Bottom-right causal with sq=3, sk=2 -> row 0 is dead (0 visible keys).
+    q = torch.randn(1, 1, 3, 4, dtype=torch.float32)
+    k = torch.randn(1, 1, 2, 4, dtype=torch.float32)
+    v = torch.randn(1, 1, 2, 4, dtype=torch.float32)
+    mask = _ref.Mask("br", None, 0)
+    ref_o, ref_lse = _ref.reference_attention(q, k, v, 0.5, mask=mask)
+    ref_stats = ref_lse[..., None]
+
+    # Valid: dead row O == 0 and stats == +inf or -inf.
+    _ref.assert_fwd_matches_ref(
+        q,
+        k,
+        v,
+        o=ref_o.clone(),
+        stats=ref_stats.clone(),
+        scale=0.5,
+        mask=mask,
+        allow_dead_rows=True,
+    )
+    neg_inf_stats = ref_stats.clone()
+    neg_inf_stats[0, 0, 0, 0] = float("-inf")
+    _ref.assert_fwd_matches_ref(
+        q,
+        k,
+        v,
+        o=ref_o.clone(),
+        stats=neg_inf_stats,
+        scale=0.5,
+        mask=mask,
+        allow_dead_rows=True,
+    )
+
+    # Invalid: finite garbage in dead-row stats.
+    bad_stats = ref_stats.clone()
+    bad_stats[0, 0, 0, 0] = 0.0
+    with pytest.raises(AssertionError, match="stats must be \\+/-inf"):
+        _ref.assert_fwd_matches_ref(
+            q,
+            k,
+            v,
+            o=ref_o.clone(),
+            stats=bad_stats,
+            scale=0.5,
+            mask=mask,
+            allow_dead_rows=True,
+        )
+
+    # Invalid: non-zero dead-row O.
+    bad_o = ref_o.clone()
+    bad_o[0, 0, 0, 0] = 1e-3
+    with pytest.raises(AssertionError, match="O non-zero on dead rows"):
+        _ref.assert_fwd_matches_ref(
+            q,
+            k,
+            v,
+            o=bad_o,
+            stats=ref_stats.clone(),
+            scale=0.5,
+            mask=mask,
+            allow_dead_rows=True,
+        )

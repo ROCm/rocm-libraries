@@ -221,6 +221,9 @@ def reference_forward_into(
         o.copy_(out)
         stats.copy_(lse[..., None])
         return
+    if bias is not None:
+        while bias.ndim < 4:
+            bias = bias.unsqueeze(0)
     seq_q = varlen.seq_len_q.tolist()
     seq_k = varlen.seq_len_kv.tolist()
     pos_q = None if varlen.pos_q is None else varlen.pos_q.tolist()
@@ -315,5 +318,13 @@ def assert_fwd_matches_ref(
         live = torch.isfinite(ref_stats)
         if live.any():
             torch.testing.assert_close(stats[live], ref_stats[live], atol=tol, rtol=tol)
+        dead = ~live
+        if dead.any():
+            assert torch.all(
+                o[dead.expand_as(o)] == 0
+            ), "hipDNN forward O non-zero on dead rows"
+            assert torch.isinf(
+                stats[dead]
+            ).all(), "hipDNN forward stats must be +/-inf on dead rows (not finite garbage or NaN)"
     else:
         torch.testing.assert_close(stats, ref_stats, atol=tol, rtol=tol)

@@ -167,6 +167,8 @@ def test_low_precision_inputs_accumulate_in_fp32_and_cast_back():
         "expand_q",
         "expand_k",
         "expand_bhqk",
+        "2d_qk",
+        "3d_hqk",
     ],
 )
 def test_varlen_reference_forward_preserves_bias_broadcast_forms(bias_kind):
@@ -218,6 +220,10 @@ def test_varlen_reference_forward_preserves_bias_broadcast_forms(bias_kind):
         bias = torch.randn(Z, Hq, max_sq, 1, dtype=torch.float32).expand(
             Z, Hq, max_sq, max_sk
         )
+    elif bias_kind == "2d_qk":
+        bias = torch.randn(max_sq, max_sk, dtype=torch.float32)
+    elif bias_kind == "3d_hqk":
+        bias = torch.randn(Hq, max_sq, max_sk, dtype=torch.float32)
     else:
         bias = torch.randn(1, 1, 1, 1, dtype=torch.float32).expand(
             Z, Hq, max_sq, max_sk
@@ -231,10 +237,13 @@ def test_varlen_reference_forward_preserves_bias_broadcast_forms(bias_kind):
             add = 0.0
             bz_double = None
         else:
-            b0 = slice(None) if bias.shape[0] == 1 else slice(z, z + 1)
-            b2 = slice(None) if bias.shape[2] == 1 else slice(0, sq)
-            b3 = slice(None) if bias.shape[3] == 1 else slice(0, sk)
-            bz_double = bias[b0, :, b2, b3].double()
+            b4 = bias
+            while b4.ndim < 4:
+                b4 = b4.unsqueeze(0)
+            b0 = slice(None) if b4.shape[0] == 1 else slice(z, z + 1)
+            b2 = slice(None) if b4.shape[2] == 1 else slice(0, sq)
+            b3 = slice(None) if b4.shape[3] == 1 else slice(0, sk)
+            bz_double = b4[b0, :, b2, b3].double()
             add = bz_double
         want = aten(
             q[z : z + 1, :, :sq].double(),

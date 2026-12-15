@@ -10,7 +10,11 @@ under ``--fake always-decline`` never touches HIP shared libraries.
 from __future__ import annotations
 
 import ctypes
+import os
+from pathlib import Path
+import re
 from typing import Any
+import weakref
 
 import torch
 
@@ -68,6 +72,8 @@ class _HipMemAllocationProp(ctypes.Structure):
 
 def _find_loaded_libhip() -> str:
     """Return the path of an already-mapped ``libamdhip64.so`` from ``/proc/self/maps``."""
+    found: list[str] = []
+    seen: set[str] = set()
     try:
         with open("/proc/self/maps", "r", encoding="utf-8") as fh:
             for line in fh:
@@ -75,15 +81,25 @@ def _find_loaded_libhip() -> str:
                 if len(parts) < 6:
                     continue
                 path = parts[5].strip()
-                if (
-                    path.startswith("/")
-                    and not path.endswith("(deleted)")
-                    and path.rsplit("/", 1)[-1].startswith("libamdhip64.so")
-                ):
-                    return path
+                if not path.startswith("/") or path.endswith("(deleted)"):
+                    continue
+                basename = path.rsplit("/", 1)[-1]
+                if re.fullmatch(r"libamdhip64\.so(?:\.\d+)*", basename):
+                    resolved = os.path.realpath(path)
+                    if resolved not in seen:
+                        seen.add(resolved)
+                        found.append(resolved)
     except OSError:
         pass
-    return "libamdhip64.so"
+    if not found:
+        return "libamdhip64.so"
+    if len(found) == 1:
+        return found[0]
+    torch_root = str(Path(torch.__file__).resolve().parent.parent) + os.sep
+    under_torch = [p for p in found if p.startswith(torch_root)]
+    if len(under_torch) == 1:
+        return under_torch[0]
+    raise RuntimeError(f"multiple libamdhip64.so libraries mapped: {found}")
 
 
 def _load_hip():
@@ -177,6 +193,11 @@ class _CudaArrayView:
         }
 
 
+def _keep_owner_alive(_owner: Any) -> None:
+    """Finalizer no-op retaining a strong reference to ``owner`` until storage GC."""
+    return None
+
+
 def _tensor_view(
     ptr: int,
     shape: tuple[int, ...],
@@ -191,6 +212,7 @@ def _tensor_view(
     if dtype == torch.bfloat16:
         view = view.view(torch.bfloat16)
     view._guarded_buffer = owner  # keep RAII owner alive with tensor
+    weakref.finalize(view.untyped_storage(), _keep_owner_alive, owner)
     return view
 
 
@@ -211,6 +233,7 @@ class GuardedBuffer:
         self._total_size = 0
         self._mapped = False
         self._released = False
+        self._device: int | None = None
 
         if device is not None and device.index is not None:
             dev_id = int(device.index)
@@ -218,6 +241,7 @@ class GuardedBuffer:
             dev = ctypes.c_int()
             _check_hip(self._lib.hipGetDevice(ctypes.byref(dev)), "hipGetDevice")
             dev_id = dev.value
+        self._device = dev_id
 
         prop = _HipMemAllocationProp()
         prop.type = _HIP_MEM_ALLOCATION_TYPE_PINNED
@@ -305,6 +329,11 @@ class GuardedBuffer:
             return
         self._released = True
         if self._mapped and self._base_ptr.value:
+            try:
+                if torch.cuda.is_initialized():
+                    torch.cuda.synchronize(self._device)
+            except Exception:
+                pass
             self._lib.hipMemUnmap(self._base_ptr, self._mapped_size)
             self._mapped = False
         if self._handle.value:
@@ -327,8 +356,10 @@ class GuardedBuffer:
             pass
 
 
-def guarded_copy(tensor: torch.Tensor) -> torch.Tensor:
+def guarded_copy(tensor: torch.Tensor, *, align: int = 16) -> torch.Tensor:
     """Copy ``tensor`` into a ``GuardedBuffer`` with its last byte flush against the unmapped guard."""
+    if align < 1 or (align & (align - 1)) != 0:
+        raise ValueError(f"align must be a positive power of two, got {align}")
     if not tensor.is_cuda:
         raise ValueError("guarded_copy requires a CUDA/HIP tensor")
     if tensor.numel() == 0:
@@ -341,8 +372,10 @@ def guarded_copy(tensor: torch.Tensor) -> torch.Tensor:
         max_offset = sum((s - 1) * st for s, st in zip(tensor.shape, tensor.stride()))
         span_bytes = (max_offset + 1) * elem
         strides_bytes = tuple(st * elem for st in tensor.stride())
-    buf = GuardedBuffer(span_bytes, device=tensor.device)
-    data_ptr = buf.mapped_end - span_bytes
+    alloc_bytes = span_bytes if span_bytes % align == 0 else span_bytes + (align - 1)
+    buf = GuardedBuffer(alloc_bytes, device=tensor.device)
+    raw_ptr = buf.mapped_end - span_bytes
+    data_ptr = raw_ptr & ~(align - 1) if align > 1 else raw_ptr
     view = _tensor_view(
         data_ptr,
         tuple(tensor.shape),

@@ -525,3 +525,9 @@ def test_broadcast_bias_passes_assert_layout_and_dense_mismatch_fails(vendored, 
     )
     with pytest.raises(AssertionError):
         core.assert_layout(dense_b, expected_b, 23, "b")
+
+    bad_broadcast_b = torch.empty(1, 4, 11, 23, dtype=torch.float32).expand(
+        2, 4, 11, 23
+    )
+    with pytest.raises(AssertionError, match="min_pitch"):
+        core.assert_layout(bad_broadcast_b, expected_b, 24, "b")

@@ -859,6 +859,11 @@ def make_assert_layout(inner):
             and t.ndim >= 4
             and any(t.stride(a) == 0 for a in range(3))
         ):
+            non_zero = [t.stride(a) for a in range(3) if t.stride(a) != 0]
+            assert all(s >= min_pitch for s in non_zero), (
+                f"broadcast bias {tname} non-zero outer strides {non_zero} "
+                f"must all be >= min_pitch ({min_pitch})"
+            )
             return
         return inner(t, perm, min_pitch, tname)
 

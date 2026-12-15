@@ -19,11 +19,14 @@ from typing import Any
 
 import pytest
 
-FAULT_RETURN_CODES = (-6, -11, 134, 139)
+FAULT_RETURN_CODES = (-6, -7, -11, 134, 135, 139)
 GPU_FAULT_MARKERS = (
     "Memory access fault by GPU",
     "hipErrorIllegalAddress",
     "illegal memory access was encountered",
+    "HSA_STATUS_ERROR_MEMORY_FAULT",
+    "HSA_STATUS_ERROR_MEMORY_APERTURE_VIOLATION",
+    "Page not present or supervisor privilege",
 )
 GPU_FAULT_MARKER = GPU_FAULT_MARKERS[0]
 DECLINE_EXIT_CODE = 86
@@ -47,10 +50,18 @@ _STRIP_ENV_VARS = (
 
 def is_fault(returncode: int, stderr: str = "") -> bool:
     """Return True if a child exit code or stderr indicates a GPU/signal fault."""
-    text = stderr or ""
+    text = (stderr or "").lower()
     return returncode in FAULT_RETURN_CODES or (
-        returncode != 0 and any(m in text for m in GPU_FAULT_MARKERS)
+        returncode != 0 and any(m.lower() in text for m in GPU_FAULT_MARKERS)
     )
+
+
+_OOM_MARKERS = ("out of memory", "hipErrorOutOfMemory", "OutOfMemoryError")
+
+
+def _is_oom_stderr(stderr: str) -> bool:
+    text = (stderr or "").lower()
+    return any(m.lower() in text for m in _OOM_MARKERS)
 
 
 def _resolve_entry(entry_point: str):
@@ -97,8 +108,11 @@ def run_in_subprocess(
     fake_mode: bool = False,
     payload: dict[str, Any] | None = None,
     timeout: int = 120,
+    direction: str | None = None,
 ) -> None:
     """Execute ``entry_point`` (``'module:func'``) in an isolated GPU child, or in-process under fake mode."""
+    if direction is not None and direction not in ("fwd", "bwd"):
+        raise ValueError(f"direction must be 'fwd' or 'bwd', got {direction!r}")
     if fake_mode:
         import hipdnn_sdpa
 
@@ -140,6 +154,7 @@ def run_in_subprocess(
 
     records: list[dict[str, Any]] = []
     proc: subprocess.CompletedProcess[str] | None = None
+    is_pre_call_oom = False
     try:
         proc = subprocess.run(
             cmd,
@@ -173,7 +188,9 @@ def run_in_subprocess(
                 if not isinstance(marker, dict):
                     continue
                 m_dir = marker.get("direction")
-                eng = marker.get("engine") or ""
+                eng = marker.get("engine") or (
+                    marker.get(f"pin_{m_dir}", "") if m_dir else ""
+                )
                 if not records:
                     if m_dir in ("fwd", "bwd"):
                         m_ranked = marker.get(f"{m_dir}_engines")
@@ -206,6 +223,19 @@ def run_in_subprocess(
                     if not target.get("kernel") and m_kernel:
                         target["kernel"] = m_kernel
                 break
+            is_pre_call_oom = (
+                (not records)
+                and proc is not None
+                and proc.returncode not in (0, DECLINE_EXIT_CODE)
+                and not is_fault(proc.returncode, proc.stderr or "")
+                and _is_oom_stderr(proc.stderr or "")
+            )
+            if (
+                not is_pre_call_oom
+                and direction in ("fwd", "bwd")
+                and not any(r.get("direction") == direction for r in records)
+            ):
+                records.append({"direction": direction, "kind": "error", "detail": ""})
         if records:
             relay_records(records)
         shutil.rmtree(inflight_dir, ignore_errors=True)
@@ -215,6 +245,10 @@ def run_in_subprocess(
     rc = proc.returncode
     stderr = proc.stderr or ""
     stdout = proc.stdout or ""
+    if is_pre_call_oom:
+        raise RuntimeError(
+            f"hipErrorOutOfMemory in adversarial subprocess {entry_point}: {stderr[-1000:]}"
+        )
     if is_fault(rc, stderr):
         raise AssertionError(
             f"GPU memory access fault in {entry_point} (rc={rc}):\n{stderr[-2000:]}"

@@ -289,6 +289,9 @@ def _reference_forward(q, k, v, bias, scale, mask, keep, p, o, stats, varlen):
         o.copy_(out)
         stats.copy_(lse[..., None])
         return
+    if bias is not None:
+        while bias.ndim < 4:
+            bias = bias.unsqueeze(0)
     seq_q = varlen.seq_len_q.tolist()
     seq_k = varlen.seq_len_kv.tolist()
     pos_q = None if varlen.pos_q is None else varlen.pos_q.tolist()

@@ -214,6 +214,19 @@ def test_bias_with_packed_varlen_declines_with_adapter_reason(build, direction):
     assert exc.value.reason == "adapter: bias is not expressible with packed varlen"
 
 
+@pytest.mark.parametrize("build,direction", [(fwd, "fwd"), (bwd, "bwd")])
+def test_bias_with_packed_varlen_declines_before_o_layout_check(build, direction):
+    case = make_packed("compact")
+    head_major_o = torch.zeros(
+        1, case.hq, case.tok.q.shape[0], case.d, dtype=torch.float16
+    )
+    views = type(case.views)(**{**vars(case.views), "o": head_major_o})
+    with pytest.raises(EngineDeclined) as exc:
+        build(case, views, bias=torch.zeros(1, 1, 1, 1))
+    assert exc.value.direction == direction
+    assert exc.value.reason == "adapter: bias is not expressible with packed varlen"
+
+
 def _dense(k=None, scale=0.25, bias=None, mask=None, dropout=None):
     q = torch.zeros(2, 4, 16, 32, dtype=torch.float16)
     if k is None:
