@@ -4069,7 +4069,9 @@ class KernelWriterAssembly(KernelWriter):
     pass
     pass
     pass
-    pass
+    if (mxopt.enabled(kernel, 'kernarg-preload-loads', exclude_variants=('mt16',))
+    ):
+        mxopt.kernarg_preload_loads.kernarg_preload_loads_allocate_early_load_flag(module, self)
     if mxopt.enabled(kernel, 'lds-ring'): mxopt.lds_ring.lds_ring_initialize_request_tracking(self)
 
     tPM = tPA["tpsMetadata"] if tPA["is_sparse"] else tPB["tpsMetadata"]
@@ -4108,6 +4110,9 @@ class KernelWriterAssembly(KernelWriter):
 
       if self.states.numSgprPreload == 0 or self.states.archCaps["SgprPreloadPad"]:
         commonArgs = Module("load arguments")
+        if (mxopt.enabled(kernel, "kernarg-preload-loads")
+                and mxopt.kernarg_preload_loads.kernarg_preload_loads_mt16_gate(kernel)):
+            commonArgs.add(mxopt.kernarg_preload_loads.kernarg_preload_loads_mt16_reset_loaded())
         commonArgs.addComment1("Load num of Gemms")
         commonArgs.add(self.argLoader.loadKernArg(sgprNumsOfGemm, "KernArgAddress", 0, dword=1))
         # Load combined internal arguments
@@ -4185,7 +4190,12 @@ class KernelWriterAssembly(KernelWriter):
           for i in range(64 - total_inst_dwords):
             moduleArgs.add(SNop(waitState=0, comment=""))
         moduleArgs.add(Label("Preload_Offset_Start", ""))
-        pass
+        if (mxopt.enabled(kernel, "kernarg-preload-loads")
+                and mxopt.kernarg_preload_loads.kernarg_preload_loads_mt16_gate(kernel)):
+            moduleArgs.add(mxopt.kernarg_preload_loads.kernarg_preload_loads_mt16_entry(self, kernel))
+        if (mxopt.enabled(kernel, 'kernarg-preload-loads', exclude_variants=('mt16',))
+        ):
+            mxopt.kernarg_preload_loads.kernarg_preload_loads_clear_early_load_flag(moduleArgs)
         if (mxopt.enabled(kernel, 'specialized-prologue', exclude_variants=('mt16','n2048'))
                 and mxopt.specialized_prologue.specialized_prologue_can_create_direct_entry(kernel)
         ):
@@ -21102,6 +21112,10 @@ class KernelWriterAssembly(KernelWriter):
                                                       ContinuousRegister(divTmp.idx, 4), 0))
         module.add(SCmpLtU32(src0=sgpr(wgSgpr), src1=sgpr(off), comment="full-tile in %s ?" % dimName))
         module.add(SCSelectB32(dst=sgpr(flag), src0=sgpr(flag), src1=0, comment="partial %s tile -> not fused" % dimName))
+    if (mxopt.enabled(kernel, 'kernarg-preload-loads', exclude_variants=('mt16',))
+            and mxopt.kernarg_preload_loads.kernarg_preload_loads_can_reuse_entry_eligibility(kernel)
+    ):
+        return mxopt.kernarg_preload_loads.kernarg_preload_loads_reuse_entry_eligibility(module, self)
     return module
 
   ##############################################################################

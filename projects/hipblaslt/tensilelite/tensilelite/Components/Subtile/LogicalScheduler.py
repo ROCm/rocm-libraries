@@ -6407,9 +6407,12 @@ class LogicalScheduler:
                 module = insertScaleFixMfmaWait(module, selectors)
             checkScaleFixOrder(module, selectors, "%s: %s" % (writer.states.kernelName, label))
         if (mxopt.enabled(kernel, 'lds-ring')
-                and mxopt.lds_ring.lds_ring_can_recount_loop_waits(label)
+                and mxopt.lds_ring.lds_ring_can_recount_fixed_loop_waits(kernel, label)
         ):
             module = mxopt.lds_ring.lds_ring_recount_loop_waits(label, module, writer)
+        if (mxopt.enabled(kernel, 'kernarg-preload-loads', exclude_variants=('mt16',))
+        ):
+            module = mxopt.kernarg_preload_loads.kernarg_preload_loads_recount_loop_frontier(label, module, writer)
         return module
 
     def _followsLoopTail(self, label) -> bool:
@@ -8357,6 +8360,9 @@ class LogicalScheduler:
         # Operate on a copy so self._preloop_emitted (read by PAP and per-unroll copies)
         # stays untouched.
         preloop_emitted = copy.deepcopy(self._preloop_emitted)
+        if (mxopt.enabled(kernel, 'kernarg-preload-loads', exclude_variants=('mt16',))
+        ):
+            mxopt.kernarg_preload_loads.kernarg_preload_loads_copy_preloop_request_ids(preloop_emitted, self, writer)
 
         # ── Instruction-level filler interleave (clustered preloop) ────────────
         # Single-DU only: rewrite the fast-path preloop into clusters with
@@ -8543,13 +8549,28 @@ class LogicalScheduler:
         if (mxopt.enabled(kernel, 'lds-ring')
         ):
             done, module = mxopt.lds_ring.lds_ring_dispatch_ring_preloop(kernel, module, self, writer)
+        elif (mxopt.enabled(kernel, 'kernarg-preload-loads', exclude_variants=('mt16',))
+        ):
+            done, module = mxopt.kernarg_preload_loads.kernarg_preload_loads_dispatch_accepted_preloop(
+                               kernel,
+                               module,
+                               self,
+                               writer,
+                           )
         preloop = self._emitLoop(writer, kernel, "PRELOOP",
                                  preloop_emitted, schedule=False)
         self._preloopSchedule = preloop
         module.add(preloop)
         if (mxopt.enabled(kernel, 'lds-ring')
+                and mxopt.lds_ring.lds_ring_can_restore_accepted_frontier(kernel)
+        ):
+            mxopt.lds_ring.lds_ring_restore_accepted_frontier(writer)
+        if (mxopt.enabled(kernel, 'lds-ring')
         ):
             mxopt.lds_ring.lds_ring_branch_to_generic_loop(done, module, writer)
+        elif (mxopt.enabled(kernel, 'kernarg-preload-loads', exclude_variants=('mt16',))
+        ):
+            mxopt.kernarg_preload_loads.kernarg_preload_loads_append_preloop_done_label(done, module)
         return module
 
     def _emitMainloopPhase(self, writer, kernel, plsin, isGfx1250, exitLabels):
@@ -9394,6 +9415,9 @@ class LogicalScheduler:
 
         writer._mxfp8NativeEntryB={}
         emitter._mxfp8Preloop = True
+        if (mxopt.enabled(kernel, 'kernarg-preload-loads', exclude_variants=('mt16',))
+        ):
+            mxopt.kernarg_preload_loads.kernarg_preload_loads_capture_accepted_preloop(emitter, self, writer)
         writer._mxfp8NativeEntryB={}
         emitter.populate(self._preloop_emitted, unroll_iter=0)
         emitter._mxfp8Preloop = False

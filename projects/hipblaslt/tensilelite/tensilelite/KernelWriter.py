@@ -5843,6 +5843,10 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     if mxopt.enabled(kernel, "specialized-prologue") and mxopt.variant(kernel, "specialized-prologue") == "n512":
         module.add(ready)
     module.add(self.calculateLoopNumIter(kernel, tensorParametersA, tensorParametersB, self.states.unrollIdx))
+    if (mxopt.enabled(kernel, 'kernarg-preload-loads', exclude_variants=('mt16',))
+            and mxopt.kernarg_preload_loads.kernarg_preload_loads_can_append_preloop_entry_label(kernel)
+    ):
+        mxopt.kernarg_preload_loads.kernarg_preload_loads_append_preloop_entry_label(module, ready)
 
     # Apply StreamK K-offset to TDM global addresses.
     # calculateLoopNumIter sets StreamKLocalStart; offset Address{A,B} so

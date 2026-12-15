@@ -2924,7 +2924,11 @@ class Solution(collections.abc.Mapping):
     pass
     pass
     pass
-    pass
+    if (mxopt.enabled(state, 'kernarg-preload-loads')
+            and mxopt.kernarg_preload_loads.kernarg_preload_loads_validate_dependencies(
+                printRejectionReason, state)
+    ):
+        return
     if (mxopt.enabled(state, 'lds-ring')
             and mxopt.lds_ring.lds_ring_validate_dependencies(
                 printRejectionReason, state)

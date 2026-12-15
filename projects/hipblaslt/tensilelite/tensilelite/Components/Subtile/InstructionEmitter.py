@@ -1076,7 +1076,7 @@ class InstructionEmitter:
         """Walk emitted partitions and fill em.instructions."""
         for partition_emitted in emitted:
             for ki, emitted_group in enumerate(partition_emitted):
-                byId = {em.moduleId: em for em in emitted_group}
+                byId={em.moduleId:em for em in emitted_group}
                 for em in emitted_group:
                     handler = self._dispatch.get(em.opType)
                     if handler:
@@ -1086,11 +1086,27 @@ class InstructionEmitter:
                     ):
                         mxopt.lds_ring.lds_ring_discard_overwrite_barriers(byId, em)
                     if (mxopt.enabled(self.kernel, 'lds-ring')
+                            and mxopt.lds_ring.lds_ring_can_track_stage_requests(self)
                     ):
                         mxopt.lds_ring.lds_ring_track_stage_requests(byId, em, ki, self)
+                    if (mxopt.enabled(self.kernel, 'kernarg-preload-loads', exclude_variants=('mt16',))
+                            and mxopt.kernarg_preload_loads.kernarg_preload_loads_can_discard_first_stage_waits(
+                                    ki,
+                                    self,
+                                )
+                    ):
+                        mxopt.kernarg_preload_loads.kernarg_preload_loads_discard_first_stage_waits(byId, em)
                     acceptedPreloop=getattr(self,'_mxfp8AcceptedPreloop',False)
                     if acceptedPreloop and em.opType=='skip':
                         em.instructions=[]
+                    if (mxopt.enabled(self.kernel, 'kernarg-preload-loads', exclude_variants=('mt16',))
+                    ):
+                        mxopt.kernarg_preload_loads.kernarg_preload_loads_track_preloaded_requests(
+                            acceptedPreloop,
+                            em,
+                            ki,
+                            self,
+                        )
 
 from ...Components.Subtile import mxopt
 
