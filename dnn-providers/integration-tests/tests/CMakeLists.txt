@@ -16,7 +16,7 @@ add_executable(hipdnn_integration_tests_unit_tests
     main.cpp
     ../src/harness/CpuReferenceGraphExecutorAdapter.cpp
     ../src/harness/ReferenceGraphExecutorFactory.cpp
-    ../src/harness/TestReport.cpp
+    ../src/harness/FunctionalCoverageReport.cpp
     ../src/harness/bundle/GraphSession.cpp
     ../src/harness/bundle/IntegrationBundleVerificationHarness.cpp
     ../src/harness/bundle/OutputComparison.cpp
@@ -107,7 +107,7 @@ add_executable(hipdnn_integration_tests_unit_tests
     TestLoadedEngineTable.cpp
     TestReferenceOpCoverage.cpp
     TestSupportClaimReport.cpp
-    TestTestReport.cpp
+    TestFunctionalCoverageReport.cpp
     TestSupportClaimEnforcement.cpp
     TestEnforcementRungs.cpp
     TestSupportClaimRoundTrip.cpp

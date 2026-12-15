@@ -26,10 +26,10 @@
 #include "harness/Benchmark.hpp"
 #include "harness/Capture.hpp"
 #include "harness/CaptureReport.hpp"
+#include "harness/FunctionalCoverageReport.hpp"
 #include "harness/SharedHandle.hpp"
 #include "harness/SupportMatrixCollector.hpp"
 #include "harness/TestConfig.hpp"
-#include "harness/TestReport.hpp"
 #include "harness/bundle/BundleRegistration.hpp"
 #include "harness/bundle/HarnessPolicy.hpp"
 #include "harness/bundle/LoadedEngineTable.hpp"
@@ -169,10 +169,12 @@ int main(int argc, char** argv) noexcept
         parser.add_argument("--capture-bundles")
             .help("Capture C++ graph tests as JSON bundles into the given directory. "
                   "Each test writes a {suite}/{case}/{case}.json + .meta.json pair.");
-        parser.add_argument("--report-dir")
-            .help("Also write the end-of-run summaries as JSON, to "
-                  "<dir>/hipdnn-<epoch ms>-<n>/report.json. Can also be set via "
-                  "HIPDNN_TEST_REPORT_DIR env var.");
+        parser.add_argument("--functional-coverage-out")
+            .help("Also write the end-of-run coverage and support-claim summaries as JSON. "
+                  "A directory (existing or trailing separator) receives "
+                  "functional_coverage[-<engine>]-<epoch-ms>-<n>.json; otherwise the given "
+                  "file path is written directly. When omitted, HIPDNN_TEST_OUTPUT_DIR "
+                  "selects an output directory.");
         // On by default so that a lane which forgets to ask for it still gets it: the
         // failure this guards against is a sidecar quietly going stale, and a default
         // of off means every new engine has to remember to opt in before it is
@@ -392,11 +394,13 @@ int main(int argc, char** argv) noexcept
             captureDir = parser.get<std::string>("--capture-bundles");
         }
 
-        // Empty unless --report-dir or HIPDNN_TEST_REPORT_DIR asks for a report.
-        const std::filesystem::path reportDir = hipdnn_integration_tests::resolveReportDir(
-            parser.is_used("--report-dir")
-                ? std::optional<std::filesystem::path>(parser.get<std::string>("--report-dir"))
-                : std::nullopt);
+        // Unset unless --functional-coverage-out or HIPDNN_TEST_OUTPUT_DIR requests output.
+        const auto functionalCoverageDest
+            = hipdnn_integration_tests::resolveFunctionalCoverageDestination(
+                parser.is_used("--functional-coverage-out")
+                    ? std::optional<std::string>(
+                          parser.get<std::string>("--functional-coverage-out"))
+                    : std::nullopt);
 
         // Parse --test-article argument and load explicit plugin if provided
         std::optional<std::filesystem::path> articlePath;
@@ -695,14 +699,15 @@ int main(int argc, char** argv) noexcept
                 std::cerr);
         }
 
-        // The summaries printed here and below, as report.json for CI to upload.
+        // The functional coverage and support-claim summaries printed here and below,
+        // exported as JSON when requested via --functional-coverage-out or HIPDNN_TEST_OUTPUT_DIR.
         const auto exportReport = [&](int code) {
-            if(reportDir.empty())
+            if(!functionalCoverageDest.has_value())
             {
                 return;
             }
             const auto* tests = ::testing::UnitTest::GetInstance();
-            hipdnn_integration_tests::TestReport report;
+            hipdnn_integration_tests::FunctionalCoverageReport report;
             report.run = run;
             report.gtestFilter = GTEST_FLAG_GET(filter);
             report.exitCode = code;
@@ -724,7 +729,8 @@ int main(int argc, char** argv) noexcept
                         hipdnn_integration_tests::bundle::claimMode(),
                         run);
             }
-            hipdnn_integration_tests::exportTestReport(reportDir, report, std::cerr);
+            hipdnn_integration_tests::exportFunctionalCoverageReport(
+                *functionalCoverageDest, report, std::cerr);
         };
 
         int exitCode = result;
