@@ -175,12 +175,81 @@ def synthetic_problems(specs) -> list:
                 dtype=rng.choice(("fp16", "bf16")),
             )
         )
+    # An implicit-GEMM GEMM-N past the grid's 65535 x tiles (wg_N = Y*X*C): both
+    # engines must refuse it (the launch grid's x cap), not plan it.
+    rows.append(_shape(1, 8388608, 4, 1, 1, 3, 3, 1, 1))
     seen, out = set(), []
     for row in rows:
         if row not in seen:
             seen.add(row)
             out.append(row)
+    for row in _unserved_direct_problems(directs, out):
+        if row not in seen:
+            seen.add(row)
+            out.append(row)
     return out
+
+
+def _candidate_problems(spec):
+    """Shapes on ``spec``'s own filter/stride/padding, small to large: its baked
+    channel counts (else a few), then group counts, batch and spatial sizes."""
+    cpgs = (spec.cpg,) if spec.cpg else (8, 16, 32)
+    kpgs = (spec.kpg,) if spec.kpg else (8, 16, 32, 64)
+    for groups in (1, 2, 4, 8, 16, 32, 64, 128, 256):
+        for n, hw in ((4, 4), (2, 8), (2, 14), (4, 16), (8, 28), (8, 56), (32, 56)):
+            for cpg in cpgs:
+                for kpg in kpgs:
+                    yield _shape(
+                        n,
+                        cpg * groups,
+                        kpg * groups,
+                        hw,
+                        hw,
+                        spec.filter_h,
+                        spec.filter_w,
+                        spec.stride_h,
+                        spec.pad_h,
+                        g=groups,
+                        pw=spec.pad_w,
+                        dtype=spec.dtype,
+                    )
+
+
+def _unserved_direct_problems(directs, rows) -> list:
+    """For each direct instance no problem of ``rows`` serves, the first of a
+    fixed list of shapes on its own filter/stride/padding that it does serve,
+    so every shipped direct instance has a golden plan."""
+    from builders.common.convolution_backward_filter import gfx950_conv_wgrad_aot_plan
+
+    def caps(spec):
+        return (spec.filter_h, spec.filter_w, spec.stride_h, spec.pad_h, spec.pad_w)
+
+    def row_caps(row):
+        return (row.Y, row.X, row.sH, row.pH, row.pW)
+
+    by_caps = {}
+    for row in rows:
+        by_caps.setdefault(row_caps(row), []).append(row)
+    added = []
+    for spec in directs:
+        candidates = by_caps.get(caps(spec), []) + added
+        if any(
+            row.dtype == spec.dtype and gfx950_conv_wgrad_aot_plan(spec, row)[0]
+            for row in candidates
+            if row_caps(row) == caps(spec)
+        ):
+            continue
+        row = next(
+            (
+                row
+                for row in _candidate_problems(spec)
+                if gfx950_conv_wgrad_aot_plan(spec, row)[0]
+            ),
+            None,
+        )
+        if row is not None:
+            added.append(row)
+    return added
 
 
 def _cpp_int(value: int) -> str:

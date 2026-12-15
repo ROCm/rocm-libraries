@@ -80,3 +80,24 @@ def test_the_committed_vectors_are_what_the_tool_writes(tmp_path, monkeypatch):
         f"{_HEADER.name} is stale: regenerate it with "
         "tools/make_conv_wgrad_aot_test_vectors.py"
     )
+
+
+def test_every_shipped_kernel_has_a_golden_plan():
+    """Each non-helper instance of the vectors serves at least one golden
+    problem of its dtype, so the C++ plan of every shipped kernel is compared
+    with the adapter's (the generator adds a targeted problem where the seeded
+    set misses one)."""
+    header = _HEADER.read_text(encoding="utf-8")
+    served = re.findall(r'\}, "(fp16|bf16)", "([01]+)"', header)
+    catalog = re.findall(r'\{"(fp16|bf16)", "([^"]*)"\}', header)
+    for dtype in ("fp16", "bf16"):
+        rows = [r for d, r in served if d == dtype]
+        entries = [f for d, f in catalog if d == dtype]
+        assert rows and all(len(r) == len(entries) for r in rows)
+        unserved = [
+            entries[i]
+            for i in range(len(entries))
+            if "kernel_family=2" not in entries[i]
+            and not any(r[i] == "1" for r in rows)
+        ]
+        assert not unserved, unserved

@@ -680,8 +680,10 @@ inline std::optional<std::vector<int32_t>>
 //   (instance, problem) pair the packed atomic cannot serve (the vector-parity check above),
 //   and no catalog instance combines a merged tile with the packed atomic (group_merge > 1
 //   wgrad instances are all two_stage), so the atomic reduction is always offered once
-//   admission has passed; the workspace reduction's size cap is already enforced by
-//   implicitTwoStagePlan's own i32 ws_bytes check before this is reached;
+//   admission has passed; the workspace reduction's size cap is not gated here: implicitPlan
+//   resolves the degree first, then checks the grid, and implicitTwoStagePlan's own i32
+//   ws_bytes check refuses an oversized workspace last (Python's resolver raises earlier, so
+//   the final refusal is the same);
 // * no "auto" choice between the packed atomic and the workspace -- a single-stage instance
 //   only ever offers the atomic reduction, a two-stage one only ever the workspace, exactly
 //   as resolve_wgrad_identity_split_k calls resolve_conv_split_k with reduction fixed, never
@@ -964,15 +966,22 @@ inline std::optional<int64_t> selectSplitKDegree(int64_t m,
 /// gfx950_conv_wgrad_aot_split_k / kernels.common.conv_split_k.resolve_wgrad_identity_split_k:
 /// the launch degree an implicit-GEMM wgrad instance runs @p p at. split_k == 1 (no split-
 /// capable epilogue compiled in at all) is held to 1 with no cost-model call, matching the
-/// Python resolver exactly. Returns std::nullopt only for a two_stage instance the cost model
-/// cannot split at all (see selectSplitKDegree) -- a real "this instance cannot run this
-/// problem" refusal, not a degree.
+/// Python resolver exactly. Returns std::nullopt for a single-stage instance with split_k < 1
+/// (the Python resolver raises) and for a two_stage instance the cost model cannot split at
+/// all (see selectSplitKDegree) -- a real "this instance cannot run this problem" refusal,
+/// not a degree.
 inline std::optional<int64_t>
     resolveWgradSplitK(const Problem& p, const Geometry& g, const ImplicitInstance& instance)
 {
-    if(!instance.twoStage && instance.splitK <= 1)
+    if(!instance.twoStage && instance.splitK == 1)
     {
         return 1;
+    }
+    if(!instance.twoStage && instance.splitK < 1)
+    {
+        // resolve_wgrad_identity_split_k raises: a single-stage binary bakes either a plain
+        // store (1) or the packed-atomic epilogue (> 1); the auto sentinel names neither.
+        return std::nullopt;
     }
     const auto gemm = wgradGemm(p, g);
     if(!gemm)
@@ -1091,6 +1100,14 @@ inline bool implicitAdmits(const Problem& p, const Geometry& g, const ImplicitIn
     if(!instance.grouped && p.groups > 1)
     {
         return false; // "kernel is ungrouped, problem is grouped"
+    }
+    // kernel_identity._grid_fits (wgrad): gy = ceil(kpg*Gm / tile_m), gx = ceil(Y*X*cpg*Gm /
+    // tile_n), gz = groups/Gm (before the split-K degree), each within the 65535 hardware cap.
+    if(ceilDiv(g.kpg * gm, instance.tileM) > MAX_GRID_DIM
+       || ceilDiv(p.y * p.x * g.cpg * gm, instance.tileN) > MAX_GRID_DIM
+       || p.groups / gm > MAX_GRID_DIM)
+    {
+        return false; // "grid <axis> <extent> > 65535 (hardware cap)"
     }
     if(instance.splitK > 1 && !instance.twoStage)
     {
@@ -2166,6 +2183,12 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
         {
             return std::nullopt; // "two_stage=1 requires split_k != 1"
         }
+        if(!instance.twoStage && instance.splitK == -1)
+        {
+            // supports_gfx950_conv_wgrad_aot: a single-stage binary bakes a plain store or the
+            // packed-atomic epilogue; auto would launch the atomic at degree 1 unzeroed.
+            return std::nullopt;
+        }
         // atomic_16bit_split_k is matcher-only (the opt-out's knob): a KDP that misstates it
         // would let a packed-atomic instance past a pin of 0, so it must agree with the
         // fields that decide it.
@@ -2252,6 +2275,24 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
     {
         return std::nullopt;
     }
+    // _direct_error's capability rules. Plain direct_wgrad is NOT YET IMPLEMENTED (no
+    // cast-through-workspace plan; see directGeometry) and is refused here as in Python.
+    // Only direct_wgrad_tiled (rocKE's PER_AXIS_PAD_VARIANTS member) takes a non-square
+    // filter or per-axis padding; every family compiles one stride.
+    const bool perAxis = *variant == DirectVariant::DIRECT_WGRAD_TILED;
+    if(*variant == DirectVariant::DIRECT_WGRAD || (instance.filterH != instance.filterW && !perAxis)
+       || instance.strideH != instance.strideW || (instance.padH != instance.padW && !perAxis))
+    {
+        return std::nullopt;
+    }
+    // cpg/kpg 0 is rocKE's "runtime channel count": tiled takes both as kernargs, gather bakes
+    // cpg and takes kpg at runtime, every other family bakes both.
+    if(perAxis                                          ? (instance.cpg != 0 || instance.kpg != 0)
+       : *variant == DirectVariant::DIRECT_WGRAD_GATHER ? (instance.cpg == 0 || instance.kpg != 0)
+                                                        : (instance.cpg == 0 || instance.kpg == 0))
+    {
+        return std::nullopt;
+    }
     bool ok = true;
     switch(*variant)
     {
@@ -2275,7 +2316,9 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
              && readIntOrDefault("lane_ch", instance.laneCh, 8)
              && readBool("xcd_pair", instance.xcdPair) && readInt("prefetch", instance.prefetch)
              && readInt("rows_per_seg", instance.rowsPerSeg)
-             && readInt("target_blocks", instance.targetBlocks);
+             && readInt("target_blocks", instance.targetBlocks)
+             // dwGeometry divides by rows_per_seg (rocKE requires >= 1; 0 is tiled-only).
+             && instance.rowsPerSeg >= 1;
         break;
     case DirectVariant::DIRECT_WGRAD_DW_COLS:
         ok = readInt("channels", instance.colsChannels) && readInt("strip", instance.strip)
@@ -2293,7 +2336,9 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
         ok = readInt("prefetch", instance.prefetch) && readInt("rows_per_seg", instance.rowsPerSeg)
              && readInt("target_blocks", instance.targetBlocks)
              && readInt("wave_k16", instance.waveK16) && readInt("waves_k", instance.wavesK)
-             && readBool("gather_grouped", instance.gatherGrouped);
+             && readBool("gather_grouped", instance.gatherGrouped)
+             // gatherGeometry divides by rows_per_seg (rocKE requires >= 1).
+             && instance.rowsPerSeg >= 1;
         break;
     case DirectVariant::DIRECT_WGRAD_GROUPED_MFMA:
         ok = readInt("prefetch", instance.prefetch)

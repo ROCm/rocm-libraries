@@ -1,6 +1,7 @@
 // Copyright © Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier:  MIT
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <limits>
@@ -410,14 +411,16 @@ TEST(TestGfx950ConvWgradGeometry, WideDwTiledInstancesCastAWorkspaceIntoDw)
     }
 }
 
-// supports_gfx950_conv_wgrad_aot accepts split_k -1 (auto), 1 or > 1 only; the parser
-// refuses the rest, so the two engines' gates agree on a malformed KDP.
-TEST(TestGfx950ConvWgradGeometry, ImplicitSplitKOutsideAutoOneOrMoreIsRefused)
+// supports_gfx950_conv_wgrad_aot accepts split_k 1 or > 1 for a single-stage instance (its
+// binary bakes a plain store or the packed-atomic epilogue, so auto, -1, would run the atomic at
+// degree 1 into an unzeroed dW) and -1 (auto) or > 1 for a two-stage one; the parser refuses
+// the rest, so the two engines' gates agree on a malformed KDP.
+TEST(TestGfx950ConvWgradGeometry, ImplicitSplitKOutsideItsStageRangeIsRefused)
 {
     const auto& implicit = catalog::firstEntry("fp16", [](const catalog::Entry& e) {
         return e.integer("kernel_family") == 0 && e.integer("two_stage") == 0;
     });
-    for(const int64_t splitK : {int64_t{-1}, int64_t{1}, int64_t{2}})
+    for(const int64_t splitK : {int64_t{1}, int64_t{2}})
     {
         auto fields = implicit.fields;
         fields["split_k"] = splitK;
@@ -425,12 +428,134 @@ TEST(TestGfx950ConvWgradGeometry, ImplicitSplitKOutsideAutoOneOrMoreIsRefused)
         fields["atomic_16bit_split_k"] = int64_t{splitK > 1 ? 1 : 0};
         EXPECT_TRUE(wgrad::parseAotInstance(catalog::FieldsMetadata{fields})) << splitK;
     }
-    for(const int64_t splitK : {int64_t{0}, int64_t{-2}, int64_t{-64}})
+    for(const int64_t splitK : {int64_t{-1}, int64_t{0}, int64_t{-2}, int64_t{-64}})
     {
         auto fields = implicit.fields;
         fields["split_k"] = splitK;
+        fields["atomic_16bit_split_k"] = int64_t{0};
         EXPECT_FALSE(wgrad::parseAotInstance(catalog::FieldsMetadata{fields})) << splitK;
     }
+    const auto& twoStage = catalog::firstEntry("fp16", [](const catalog::Entry& e) {
+        return e.integer("kernel_family") == 0 && e.integer("two_stage") == 1;
+    });
+    for(const int64_t splitK : {int64_t{-1}, int64_t{2}})
+    {
+        auto fields = twoStage.fields;
+        fields["split_k"] = splitK;
+        EXPECT_TRUE(wgrad::parseAotInstance(catalog::FieldsMetadata{fields})) << splitK;
+    }
+    for(const int64_t splitK : {int64_t{1}, int64_t{0}, int64_t{-2}})
+    {
+        auto fields = twoStage.fields;
+        fields["split_k"] = splitK;
+        EXPECT_FALSE(wgrad::parseAotInstance(catalog::FieldsMetadata{fields})) << splitK;
+    }
+    // The resolver mirrors resolve_wgrad_identity_split_k: a single-stage auto instance has no
+    // degree (Python raises), one with split_k 1 runs at 1.
+    const wgrad::Problem problem{2, 14, 14, 64, 64, 3, 3, 1, 1, 1, 1, 1, 1, 1};
+    const auto geometry = wgrad::deriveGeometry(problem);
+    ASSERT_TRUE(geometry);
+    auto single = *implicit.instance->implicit;
+    single.splitK = -1;
+    EXPECT_EQ(wgrad::resolveWgradSplitK(problem, *geometry, single), std::nullopt);
+    single.splitK = 1;
+    EXPECT_EQ(wgrad::resolveWgradSplitK(problem, *geometry, single), std::optional<int64_t>(1));
+}
+
+// _direct_error's capability rules, which parseAotInstance mirrors: a corrupted direct KDP is
+// refused, not served under a contract its binary does not have.
+TEST(TestGfx950ConvWgradGeometry, DirectCapabilityOutsideItsFamilyIsRefused)
+{
+    const auto entryOf = [](const std::string& variant) -> const catalog::Entry& {
+        return catalog::firstEntry(
+            "fp16", [&](const catalog::Entry& e) { return e.text("direct_variant") == variant; });
+    };
+    const auto refused = [](catalog::Fields fields, const std::string& what) {
+        EXPECT_FALSE(wgrad::parseAotInstance(catalog::FieldsMetadata{fields})) << what;
+    };
+    const auto& tiled = entryOf("direct_wgrad_tiled");
+    const auto& dw = entryOf("direct_wgrad_dw");
+    const auto& gather = entryOf("direct_wgrad_gather");
+    const auto& dwMfma = entryOf("direct_wgrad_dw_mfma");
+    for(const auto* entry : {&tiled, &dw, &gather, &dwMfma})
+    {
+        ASSERT_TRUE(wgrad::parseAotInstance(catalog::FieldsMetadata{entry->fields}))
+            << entry->text("direct_variant");
+        auto fields = entry->fields;
+        fields["stride_w"] = entry->integer("stride_h") + 1;
+        refused(fields, entry->text("direct_variant") + " with stride_w != stride_h");
+    }
+    // Non-square filter and per-axis padding: only direct_wgrad_tiled takes them.
+    for(const auto* entry : {&dw, &gather, &dwMfma})
+    {
+        auto fields = entry->fields;
+        fields["filter_w"] = entry->integer("filter_h") + 2;
+        fields["pad_w"] = entry->integer("pad_h") + 1;
+        refused(fields, entry->text("direct_variant") + " non-square");
+        fields = entry->fields;
+        fields["pad_w"] = entry->integer("pad_h") + 1;
+        refused(fields, entry->text("direct_variant") + " per-axis padding");
+    }
+    {
+        auto fields = tiled.fields;
+        fields["filter_w"] = tiled.integer("filter_h") + 2;
+        fields["pad_w"] = tiled.integer("pad_h") + 1;
+        EXPECT_TRUE(wgrad::parseAotInstance(catalog::FieldsMetadata{fields}))
+            << "direct_wgrad_tiled takes a non-square filter with its own padding";
+    }
+    // cpg/kpg: tiled takes both at runtime (0), gather bakes cpg only, the rest bake both.
+    for(const auto* field : {"cpg", "kpg"})
+    {
+        auto fields = tiled.fields;
+        fields[field] = int64_t{8};
+        refused(fields, std::string("tiled with ") + field);
+        fields = dw.fields;
+        fields[field] = int64_t{0};
+        refused(fields, std::string("dw without ") + field);
+    }
+    {
+        auto fields = gather.fields;
+        fields["cpg"] = int64_t{0};
+        refused(fields, "gather without cpg");
+        fields = gather.fields;
+        fields["kpg"] = int64_t{8};
+        refused(fields, "gather with kpg");
+    }
+    // rows_per_seg 0 would divide by zero in dwGeometry/gatherGeometry; tiled keeps 0 legal.
+    for(const auto* entry : {&dw, &gather})
+    {
+        auto fields = entry->fields;
+        fields["rows_per_seg"] = int64_t{0};
+        refused(fields, entry->text("direct_variant") + " rows_per_seg 0");
+    }
+    {
+        auto fields = tiled.fields;
+        fields["rows_per_seg"] = int64_t{0};
+        EXPECT_TRUE(wgrad::parseAotInstance(catalog::FieldsMetadata{fields}))
+            << "tiled rows_per_seg 0 is the whole strip";
+    }
+}
+
+// kernel_identity._grid_fits caps each implicit-GEMM grid axis at 65535 before any split:
+// gx = ceil(Y*X*cpg / tile_n). A wg_N past 65535 * tile_n is refused, one tile short of it is
+// not.
+TEST(TestGfx950ConvWgradGeometry, ImplicitGridPastTheHardwareCapIsRefused)
+{
+    const auto& entry = catalog::firstEntry("fp16", [](const catalog::Entry& e) {
+        return e.integer("kernel_family") == 0 && e.integer("two_stage") == 0
+               && e.integer("group_merge") == 1;
+    });
+    const auto& instance = *entry.instance->implicit;
+    const auto vec = std::max<int64_t>(
+        {int64_t{1}, instance.vectorSizeA, instance.vectorSizeB, instance.vectorSizeC, int64_t{2}});
+    const auto admits = [&](int64_t c) {
+        const wgrad::Problem problem{1, 1, 1, c, vec, 1, 1, 1, 1, 0, 0, 1, 1, 1};
+        const auto geometry = wgrad::deriveGeometry(problem);
+        return geometry && wgrad::implicitAdmits(problem, *geometry, instance);
+    };
+    const auto fits = wgrad::MAX_GRID_DIM * instance.tileN;
+    EXPECT_TRUE(admits(fits - fits % vec)) << describe({1, 1, 1, fits, vec, 1, 1});
+    EXPECT_FALSE(admits(fits + vec)) << "wg_N one vector past " << fits;
 }
 
 // deriveGeometry holds dY, X and dW (at fp32, the widest a family bakes) each to the i32
@@ -631,6 +756,16 @@ TEST(TestGfx950ConvWgradGeometry, PlainDirectWgradIsNotYetImplemented)
         const auto problem = catalog::toProblem(row.problem);
         EXPECT_FALSE(wgrad::instancePlan(problem, instance)) << describe(problem);
     }
+    // ... and a KDP naming it is refused at parse, as _direct_error refuses it.
+    auto fields = catalog::firstEntry("fp16", [](const catalog::Entry& e) {
+                      return e.text("direct_variant") == "direct_wgrad_tiled";
+                  }).fields;
+    fields["direct_variant"] = std::string("direct_wgrad");
+    for(const auto* knob : {"ho_per_block", "mfma_k", "waves_c", "waves_k", "waves_q"})
+    {
+        fields[knob] = int64_t{1};
+    }
+    EXPECT_FALSE(wgrad::parseAotInstance(catalog::FieldsMetadata{fields}));
 }
 
 // launch()'s buffer checks, host-side: dY, X and dW non-null, 16-byte aligned and pairwise
