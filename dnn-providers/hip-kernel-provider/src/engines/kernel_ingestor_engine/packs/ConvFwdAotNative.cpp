@@ -1091,14 +1091,17 @@ std::optional<ConvLaunch> gfx1250Launch(const MatchedProblem& matched,
 std::optional<ConvLaunch> nativeLaunch(const MatchedProblem& matched,
                                        const native::FwdInstance& instance)
 {
-    if(!matched.wholeGeometry || !matched.batchChunks.empty()
-       || matched.layouts[0] != conv_aot::Layout::NCHW
-       || matched.layouts[1] != conv_aot::Layout::NCHW
-       || matched.layouts[2] != conv_aot::Layout::NCHW)
+    const auto& p = matched.problem;
+    const auto readsNchw = [&](size_t operand, int64_t channels, int64_t pixels) {
+        return matched.layouts[operand] == conv_aot::Layout::NCHW
+               || native::nhwcIsAlsoNchw(channels, pixels);
+    };
+    if(!matched.wholeGeometry || !matched.batchChunks.empty() || !readsNchw(0, p.c, p.hi * p.wi)
+       || !readsNchw(1, p.c / p.groups, p.y * p.x)
+       || !readsNchw(2, p.k, matched.geometry.ho * matched.geometry.wo))
     {
         return std::nullopt;
     }
-    const auto& p = matched.problem;
     const native::Problem problem{p.n,
                                   p.c,
                                   p.k,

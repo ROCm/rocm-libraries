@@ -649,6 +649,15 @@ struct FwdPlan
     std::array<int64_t, 3> graphBytes{};
 };
 
+/// Whether an operand the matcher read as packed NHWC is also packed NCHW: with one
+/// channel or one pixel, every element has the same offset in both layouts
+/// (conv_aot::packedLayout reports such a tensor as NHWC). A depthwise filter
+/// [K, 1, Y, X], a 1x1 filter and a 1x1 image are such operands.
+inline bool nhwcIsAlsoNchw(int64_t channels, int64_t pixels)
+{
+    return channels == 1 || pixels == 1;
+}
+
 namespace detail
 {
 
