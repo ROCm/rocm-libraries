@@ -25,10 +25,66 @@
 #include "internal/level2/rocsparse_bsrsv.h"
 #include "rocsparse_bsrsv.hpp"
 
+#include "rocsparse_common.hpp"
 #include "rocsparse_control.hpp"
+#include "rocsparse_grid.hpp"
 #include "rocsparse_utility.hpp"
 
 #include "../level2/rocsparse_csrsv.hpp"
+
+namespace rocsparse
+{
+    // atomic_min of row + idx_base over the block rows whose diagonal block the
+    // analysis did not find, which it marks with -1 in diag_ind.
+    template <uint32_t BLOCKSIZE, typename I, typename J>
+    ROCSPARSE_KERNEL(BLOCKSIZE)
+    void bsrsv_structural_zero_pivot_kernel(int64_t m,
+                                            const I* __restrict__ diag_ind,
+                                            J*                   zero_pivot,
+                                            rocsparse_index_base idx_base)
+    {
+        const int64_t step = static_cast<int64_t>(hipGridDim_x) * BLOCKSIZE;
+        for(int64_t row = static_cast<int64_t>(hipBlockIdx_x) * BLOCKSIZE + hipThreadIdx_x; row < m;
+            row += step)
+        {
+            if(diag_ind[row] == -1)
+            {
+                rocsparse::atomic_min(zero_pivot, static_cast<J>(row + idx_base));
+            }
+        }
+    }
+
+    // Sets the zero pivot of bsrsv_info, as type J, to the structural zeros of
+    // trm under the diag type of descr. A unit diagonal has none.
+    template <typename I, typename J>
+    static rocsparse_status bsrsv_rebuild_zero_pivot_async(rocsparse_handle             handle,
+                                                           const rocsparse_mat_descr    descr,
+                                                           const rocsparse::trm_info_t* trm,
+                                                           rocsparse_bsrsv_info         bsrsv_info)
+    {
+        RETURN_IF_ROCSPARSE_ERROR(bsrsv_info->drop_zero_pivot_unless_indextype_async(
+            rocsparse::get_indextype<J>(), handle->stream));
+        RETURN_IF_ROCSPARSE_ERROR(
+            bsrsv_info->create_zero_pivot_async(rocsparse::get_indextype<J>(), handle->stream));
+
+        const int64_t m = trm->get_m();
+        if(descr->diag_type == rocsparse_diag_type_non_unit && m > 0)
+        {
+            static constexpr uint32_t block_size = 256;
+            RETURN_IF_HIPLAUNCHKERNELGGL_ERROR(
+                (rocsparse::bsrsv_structural_zero_pivot_kernel<block_size, I, J>),
+                dim3(rocsparse::get_grid_size_x(handle, (m - 1) / block_size + 1, block_size)),
+                dim3(block_size),
+                0,
+                handle->stream,
+                m,
+                static_cast<const I*>(trm->get_diag_ind()),
+                static_cast<J*>(bsrsv_info->get_position()),
+                descr->base);
+        }
+        return rocsparse_status_success;
+    }
+}
 
 template <typename T, typename I, typename J>
 rocsparse_status rocsparse::bsrsv_analysis_template(rocsparse_handle          handle,
@@ -132,29 +188,14 @@ rocsparse_status rocsparse::bsrsv_analysis_template(rocsparse_handle          ha
 
     if(analysis == rocsparse_analysis_policy_reuse)
     {
-        auto                     trm   = bsrsv_info->get(trans, descr->fill_mode);
-        rocsparse::pivot_info_t* donor = nullptr;
+        auto trm = bsrsv_info->get(trans, descr->fill_mode);
 
-        // donor is the container that owns a borrowed analysis. Its zero pivot holds
-        // the structural zeros that analysis found, so the solve must report them.
         if(own_container && (descr->fill_mode == rocsparse_fill_mode_lower)
            && (trans == rocsparse_operation_none))
         {
-            if(trm == nullptr)
-            {
-                trm   = info->get_bsric0_info(trans, descr->fill_mode);
-                donor = (trm != nullptr) ? info->get_bsric0_info() : nullptr;
-            }
-            if(trm == nullptr)
-            {
-                trm   = info->get_bsrilu0_info(trans, descr->fill_mode);
-                donor = (trm != nullptr) ? info->get_bsrilu0_info() : nullptr;
-            }
-            if(trm == nullptr)
-            {
-                trm   = info->get_bsrsm_info(trans, descr->fill_mode);
-                donor = (trm != nullptr) ? info->get_bsrsm_info() : nullptr;
-            }
+            trm = (trm != nullptr) ? trm : info->get_bsric0_info(trans, descr->fill_mode);
+            trm = (trm != nullptr) ? trm : info->get_bsrilu0_info(trans, descr->fill_mode);
+            trm = (trm != nullptr) ? trm : info->get_bsrsm_info(trans, descr->fill_mode);
         }
 
         // Reuse only an analysis built with the same index types. A mismatched one is
@@ -162,30 +203,19 @@ rocsparse_status rocsparse::bsrsv_analysis_template(rocsparse_handle          ha
         if(trm != nullptr
            && trm->has_indextypes(rocsparse::get_indextype<I>(), rocsparse::get_indextype<J>()))
         {
-            // Copy the donor's pivot before storing the alias. copy_pivot_info_async
-            // can fail after it has already reset the destination to "no pivot". If the
-            // alias were stored first, a retry would find this slot, leave donor null,
-            // and keep that reset pivot, so a structural zero from the donor would be lost.
-            if(donor != nullptr && donor->get_position() != nullptr)
-            {
-                RETURN_IF_ROCSPARSE_ERROR(bsrsv_info->drop_zero_pivot_unless_indextype_async(
-                    donor->get_indextype(), handle->stream));
-                RETURN_IF_ROCSPARSE_ERROR(bsrsv_info->copy_pivot_info_async(donor, handle->stream));
-                bsrsv_info->set(trans, descr->fill_mode, trm);
-                return rocsparse_status_success;
-            }
+            // Neither the stored pivot nor a donor's can be kept: a unit-diagonal
+            // solve resets the pivot to "no pivot", a solve adds the numerical
+            // zeros it met, and an analysis of another width or fill mode
+            // replaces the shared pivot. The structural zeros depend only on the
+            // analysis and the current diag type, so they are rebuilt from those.
+            RETURN_IF_ROCSPARSE_ERROR(
+                (rocsparse::bsrsv_rebuild_zero_pivot_async<I, J>(handle, descr, trm, bsrsv_info)));
 
-            // Otherwise the stored pivot holds the structural zeros, and only the
-            // analysis writes them. The pivot is shared by every fill mode, so an
-            // analysis of another width may have replaced it with one of another
-            // index type. Keep it only when it has type J, and rebuild below
-            // otherwise.
-            if(bsrsv_info->get_position() != nullptr
-               && bsrsv_info->get_indextype() == rocsparse::get_indextype<J>())
-            {
-                bsrsv_info->set(trans, descr->fill_mode, trm);
-                return rocsparse_status_success;
-            }
+            // The analysis is blocking with respect to the host.
+            RETURN_IF_HIP_ERROR(rocsparse_hipStreamSynchronize(handle->stream));
+
+            bsrsv_info->set(trans, descr->fill_mode, trm);
+            return rocsparse_status_success;
         }
     }
 

@@ -161,8 +161,11 @@ namespace
 
         // With missing_row >= 0 that block row has no diagonal block, which the
         // analyses report as a structural zero. far_block adds the blocks of
-        // add_far_lower_block.
-        void build(int32_t missing_row = -1, bool far_block = false)
+        // add_far_lower_block. The arrays are moved to base afterwards, since
+        // those edits assume base zero.
+        void build(int32_t              missing_row = -1,
+                   bool                 far_block   = false,
+                   rocsparse_index_base base        = rocsparse_index_base_zero)
         {
             a32 = build_matrix<int32_t, int32_t>(true);
             if(missing_row >= 0)
@@ -172,6 +175,15 @@ namespace
             if(far_block)
             {
                 add_far_lower_block(a32);
+            }
+            a32.base = base;
+            for(auto& r : a32.row_ptr)
+            {
+                r = static_cast<int32_t>(r + base);
+            }
+            for(auto& c : a32.col_ind)
+            {
+                c = static_cast<int32_t>(c + base);
             }
             a64 = widen(a32);
 
@@ -195,6 +207,7 @@ namespace
             ASSERT_NE(info.d, nullptr);
             ASSERT_EQ(rocsparse_set_mat_diag_type(descr.d, rocsparse_diag_type_non_unit),
                       rocsparse_status_success);
+            ASSERT_EQ(rocsparse_set_mat_index_base(descr.d, base), rocsparse_status_success);
 
             size_t bytes = 0;
             for(const auto fill : {rocsparse_fill_mode_lower, rocsparse_fill_mode_upper})
@@ -876,8 +889,8 @@ TEST_F(internal_level2_bsrsv_analysis_reuse, mixed_width_own_reuse_retypes_pivot
 
 // Block row 3 has no diagonal block, a structural zero that only the analysis
 // records, in the shared pivot. The upper i32 analysis replaces that pivot with
-// an i32 one, so the reuse of the lower i64 analysis has to run the analysis
-// again to record the zero in an i64 pivot.
+// an i32 one, so the reuse of the lower i64 analysis has to record the zero
+// again in an i64 pivot.
 TEST_F(internal_level2_bsrsv_analysis_reuse, mixed_width_own_reuse_keeps_structural_zero)
 {
     ASSERT_NO_FATAL_FAILURE(build(3));
@@ -976,8 +989,8 @@ TEST_F(internal_level2_bsrsv_analysis_reuse, reuse_rebuilds_analysis_of_other_wi
 }
 
 // An analysis of the other fill mode at the other width leaves a pivot of that
-// width. Reuse of the lower rocsparse_int bsric0 analysis must drop it and copy
-// the donor pivot, which holds the structural zero at block row 3.
+// width. Reuse of the lower rocsparse_int bsric0 analysis must drop it and build
+// a rocsparse_int pivot that holds the structural zero at block row 3.
 TEST_F(internal_level2_bsrsv_analysis_reuse, reuse_drops_mismatched_pivot)
 {
     ASSERT_NO_FATAL_FAILURE(build(3));
@@ -996,4 +1009,202 @@ TEST_F(internal_level2_bsrsv_analysis_reuse, reuse_drops_mismatched_pivot)
     ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
     expect_public_zero_pivot(3);
     ASSERT_EQ(rocsparse_bsric0_clear(handle, info.d), rocsparse_status_success);
+}
+
+// Block row 3 has no diagonal block. A unit-diagonal solve resets the pivot to
+// "no pivot", so the next non-unit reuse of the same analysis must record the
+// structural zero again.
+TEST_F(internal_level2_bsrsv_analysis_reuse, reuse_after_unit_solve_reports_structural_zero)
+{
+    ASSERT_NO_FATAL_FAILURE(build(3));
+    ASSERT_EQ((analysis<rocsparse_int, rocsparse_int>(rocsparse_fill_mode_lower,
+                                                      rocsparse_analysis_policy_force)),
+              rocsparse_status_success);
+    expect_public_zero_pivot(3);
+
+    ASSERT_EQ(rocsparse_set_mat_diag_type(descr.d, rocsparse_diag_type_unit),
+              rocsparse_status_success);
+    ASSERT_EQ(solve_public(), rocsparse_status_success);
+    ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+    rocsparse_int position = -2;
+    EXPECT_EQ(rocsparse_bsrsv_zero_pivot(handle, info.d, &position), rocsparse_status_success);
+    EXPECT_EQ(position, -1);
+
+    ASSERT_EQ(rocsparse_set_mat_diag_type(descr.d, rocsparse_diag_type_non_unit),
+              rocsparse_status_success);
+    ASSERT_EQ((analysis<rocsparse_int, rocsparse_int>(rocsparse_fill_mode_lower,
+                                                      rocsparse_analysis_policy_reuse)),
+              rocsparse_status_success);
+    expect_public_zero_pivot(3);
+    ASSERT_EQ(solve_public(), rocsparse_status_success);
+    ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+    expect_public_zero_pivot(3);
+}
+
+// The same at the 64-bit index types, through the core entries.
+TEST_F(internal_level2_bsrsv_analysis_reuse, reuse_after_unit_solve_reports_structural_zero_i64)
+{
+    ASSERT_NO_FATAL_FAILURE(build(3));
+    ASSERT_EQ(
+        (analysis<int64_t, int64_t>(rocsparse_fill_mode_lower, rocsparse_analysis_policy_force)),
+        rocsparse_status_success);
+    EXPECT_EQ(stored_pivot<int64_t>(), 3);
+
+    ASSERT_EQ(rocsparse_set_mat_diag_type(descr.d, rocsparse_diag_type_unit),
+              rocsparse_status_success);
+    ASSERT_EQ((solve_stored<int64_t, int64_t>()), rocsparse_status_success);
+    ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+    EXPECT_EQ(stored_pivot<int64_t>(), std::numeric_limits<int64_t>::max());
+
+    ASSERT_EQ(rocsparse_set_mat_diag_type(descr.d, rocsparse_diag_type_non_unit),
+              rocsparse_status_success);
+    ASSERT_EQ(
+        (analysis<int64_t, int64_t>(rocsparse_fill_mode_lower, rocsparse_analysis_policy_reuse)),
+        rocsparse_status_success);
+    EXPECT_EQ(stored_pivot<int64_t>(), 3);
+}
+
+// Block row 3 has no diagonal block. A unit-diagonal bsrsm analysis records no
+// structural zero in the bsrsm pivot, so a non-unit bsrsv reuse that borrows
+// its analysis must find the zero itself.
+TEST_F(internal_level2_bsrsv_analysis_reuse, reuse_of_unit_bsrsm_analysis_reports_structural_zero)
+{
+    ASSERT_NO_FATAL_FAILURE(build(3));
+    ASSERT_EQ(rocsparse_set_mat_diag_type(descr.d, rocsparse_diag_type_unit),
+              rocsparse_status_success);
+    ASSERT_EQ(donor_analysis(donor_t::bsrsm), rocsparse_status_success);
+    ASSERT_EQ(rocsparse_set_mat_diag_type(descr.d, rocsparse_diag_type_non_unit),
+              rocsparse_status_success);
+
+    ASSERT_EQ((analysis<rocsparse_int, rocsparse_int>(rocsparse_fill_mode_lower,
+                                                      rocsparse_analysis_policy_reuse)),
+              rocsparse_status_success);
+    ASSERT_NE(donor_slot(donor_t::bsrsm), nullptr);
+    EXPECT_EQ(info.d->get_bsrsv_info(rocsparse_operation_none, rocsparse_fill_mode_lower),
+              donor_slot(donor_t::bsrsm));
+    expect_public_zero_pivot(3);
+    ASSERT_EQ(donor_clear(donor_t::bsrsm), rocsparse_status_success);
+}
+
+// Block row 6 has no diagonal block, and a bsrsm solve on values with a zero
+// on the diagonal of block row 2 adds that numerical zero to the bsrsm pivot.
+// After the values are fixed, a bsrsv reuse that borrows the bsrsm analysis
+// must report only the structural zero.
+TEST_F(internal_level2_bsrsv_analysis_reuse, reuse_of_bsrsm_analysis_drops_numerical_zero)
+{
+    constexpr int32_t structural_row = 6;
+    constexpr int32_t numerical_row  = 2;
+    constexpr size_t  blk            = static_cast<size_t>(kBlockDim) * kBlockDim;
+    ASSERT_NO_FATAL_FAILURE(build(structural_row));
+    ASSERT_EQ(donor_analysis(donor_t::bsrsm), rocsparse_status_success);
+
+    std::vector<test_T> singular = a32.val;
+    for(int32_t j = a32.row_ptr[numerical_row]; j < a32.row_ptr[numerical_row + 1]; ++j)
+    {
+        if(a32.col_ind[j] == numerical_row)
+        {
+            singular[blk * static_cast<size_t>(j)] = static_cast<test_T>(0);
+        }
+    }
+    rocsparse_ut::device_vector<test_T> d_singular(singular);
+    ASSERT_NE(d_singular.ptr, nullptr);
+
+    const test_T alpha = kAlpha;
+    ASSERT_EQ(rocsparse_sbsrsm_solve(handle,
+                                     rocsparse_direction_row,
+                                     rocsparse_operation_none,
+                                     rocsparse_operation_none,
+                                     kMb,
+                                     1,
+                                     a32.nnzb(),
+                                     &alpha,
+                                     descr.d,
+                                     d_singular.ptr,
+                                     row_ptr<rocsparse_int>(),
+                                     col_ind<rocsparse_int>(),
+                                     kBlockDim,
+                                     info.d,
+                                     d_x->ptr,
+                                     kRows,
+                                     d_y->ptr,
+                                     kRows,
+                                     rocsparse_solve_policy_auto,
+                                     d_buffer->ptr),
+              rocsparse_status_success);
+    ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+    rocsparse_int position = -2;
+    EXPECT_EQ(rocsparse_bsrsm_zero_pivot(handle, info.d, &position), rocsparse_status_zero_pivot);
+    EXPECT_EQ(position, numerical_row);
+
+    ASSERT_EQ((analysis<rocsparse_int, rocsparse_int>(rocsparse_fill_mode_lower,
+                                                      rocsparse_analysis_policy_reuse)),
+              rocsparse_status_success);
+    ASSERT_NE(donor_slot(donor_t::bsrsm), nullptr);
+    EXPECT_EQ(info.d->get_bsrsv_info(rocsparse_operation_none, rocsparse_fill_mode_lower),
+              donor_slot(donor_t::bsrsm));
+    expect_public_zero_pivot(structural_row);
+    ASSERT_EQ(solve_public(), rocsparse_status_success);
+    ASSERT_EQ(hipDeviceSynchronize(), hipSuccess);
+    expect_public_zero_pivot(structural_row);
+    ASSERT_EQ(donor_clear(donor_t::bsrsm), rocsparse_status_success);
+}
+
+// The rebuilt pivot is in the index base of the matrix: with base one, the
+// missing diagonal block of block row 3 is reported as 4, on a reuse of the
+// stored analysis and on a reuse that borrows the bsric0 analysis.
+TEST_F(internal_level2_bsrsv_analysis_reuse, reuse_reports_structural_zero_in_base_one)
+{
+    ASSERT_NO_FATAL_FAILURE(build(3, false, rocsparse_index_base_one));
+    ASSERT_EQ((analysis<rocsparse_int, rocsparse_int>(rocsparse_fill_mode_lower,
+                                                      rocsparse_analysis_policy_force)),
+              rocsparse_status_success);
+    ASSERT_EQ((analysis<rocsparse_int, rocsparse_int>(rocsparse_fill_mode_lower,
+                                                      rocsparse_analysis_policy_reuse)),
+              rocsparse_status_success);
+    expect_public_zero_pivot(4);
+
+    ASSERT_EQ(rocsparse_bsrsv_clear(handle, info.d), rocsparse_status_success);
+    ASSERT_EQ(donor_analysis(donor_t::bsric0), rocsparse_status_success);
+    ASSERT_EQ((analysis<rocsparse_int, rocsparse_int>(rocsparse_fill_mode_lower,
+                                                      rocsparse_analysis_policy_reuse)),
+              rocsparse_status_success);
+    EXPECT_EQ(info.d->get_bsrsv_info(rocsparse_operation_none, rocsparse_fill_mode_lower),
+              donor_slot(donor_t::bsric0));
+    expect_public_zero_pivot(4);
+    ASSERT_EQ(donor_clear(donor_t::bsric0), rocsparse_status_success);
+}
+
+// The analysis is blocking with respect to the host, on a non-blocking stream
+// as well, so the pivot is read right after the reuse without a synchronize.
+TEST_F(internal_level2_bsrsv_analysis_reuse, reuse_on_non_blocking_stream_is_blocking)
+{
+    struct stream_guard
+    {
+        rocsparse_handle handle;
+        hipStream_t      stream{};
+        ~stream_guard()
+        {
+            if(stream != nullptr)
+            {
+                (void)rocsparse_set_stream(handle, nullptr);
+                (void)hipStreamDestroy(stream);
+            }
+        }
+    } guard{handle};
+
+    ASSERT_NO_FATAL_FAILURE(build(3));
+    ASSERT_EQ(hipStreamCreateWithFlags(&guard.stream, hipStreamNonBlocking), hipSuccess);
+    ASSERT_EQ(rocsparse_set_stream(handle, guard.stream), rocsparse_status_success);
+
+    ASSERT_EQ(donor_analysis(donor_t::bsric0), rocsparse_status_success);
+    ASSERT_EQ((analysis<rocsparse_int, rocsparse_int>(rocsparse_fill_mode_lower,
+                                                      rocsparse_analysis_policy_reuse)),
+              rocsparse_status_success);
+    EXPECT_EQ(hipStreamQuery(guard.stream), hipSuccess);
+    EXPECT_EQ(stored_pivot<rocsparse_int>(), 3);
+
+    ASSERT_EQ(solve_public(), rocsparse_status_success);
+    ASSERT_EQ(hipStreamSynchronize(guard.stream), hipSuccess);
+    expect_public_zero_pivot(3);
+    ASSERT_EQ(donor_clear(donor_t::bsric0), rocsparse_status_success);
 }
