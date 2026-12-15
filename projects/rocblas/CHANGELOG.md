@@ -14,6 +14,7 @@ rocBLAS documentation is available at
 * Fix the clocks that `rocblas-bench` reports with `ROCBLAS_BENCH_FREQ` and `ROCBLAS_BENCH_FREQ_ALL` for functions other than GEMM. Only the GEMM benchmarks sampled the clocks, so every other function reported the clocks of the previous GEMM run, or zero. The clocks are now sampled during the timed calls of every function.
 * Fix the time `rocblas-bench` reports for `scal` and `copy`, including batched and strided-batched forms, and for `hpmv_batched` and `spmv_batched`. With the default event-based timing, their timer start and stop calls were not paired, so `scal` and `copy` reported a negative time.
 * Fix `rocblas-bench` with `ROCBLAS_BENCH_FREQ` failing with `--parallel_devices`, and failing on platforms where AMD SMI cannot report PCI IDs, such as WSL. Each benchmark thread now samples its own device, and a device that cannot be matched by PCI ID falls back to the AMD SMI processor with the same index, with a warning.
+* Fix `std::abs` of `rocblas_float_complex` and `rocblas_double_complex` values with a NaN or infinite part. It returned 0 for NaN + 0i, and NaN for an infinite part when the other part was infinite or NaN, such as Inf + Inf i. As in C99 `hypot`, it now returns infinity if either part is infinite, and otherwise NaN if either part is NaN.
 
 ## (Unreleased) rocBLAS 5.9.0
 
