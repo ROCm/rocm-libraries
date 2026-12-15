@@ -452,10 +452,10 @@ TEST(TestGpuConvFwdRefAsymPadBfp16, MatchesCpuRef)
 TEST(TestGpuConvFwdRefAsymPadFp32, MatchesCpuRef1dAnd3d)
 {
     SKIP_IF_NO_DEVICES();
-    runGpuVsCpuConvFwd<float>({2, 2, 7}, {4, 2, 3}, {2, 4, 6}, {1}, {1}, {2}, {0}, 1e-5f);
+    runGpuVsCpuConvFwd<float>({2, 2, 7}, {4, 2, 3}, {2, 4, 7}, {1}, {1}, {2}, {0}, 1e-5f);
     runGpuVsCpuConvFwd<float>({1, 2, 4, 4, 4},
                               {2, 2, 3, 2, 3},
-                              {1, 2, 3, 3, 4},
+                              {1, 2, 3, 4, 4},
                               {1, 1, 1},
                               {1, 1, 1},
                               {1, 0, 2},
@@ -839,7 +839,8 @@ TEST(TestGpuConvFwdRefConvMode, MatchesCpuRefAllSpatialRanks)
     };
 
     runCase({2, 4, 9}, {6, 2, 3}, {2, 6, 4}, {2}, {2}, {1}, {2});
-    runCase({2, 4, 6, 7}, {6, 2, 3, 2}, {2, 6, 3, 5}, {2, 1}, {1, 2}, {1, 0}, {0, 1});
+    runCase({2, 4, 6, 7}, {6, 2, 3, 2}, {2, 6, 3, 6}, {2, 1}, {1, 2}, {1, 0}, {0, 1});
+
     runCase({1, 2, 5, 5, 6},
             {4, 2, 2, 3, 2},
             {1, 4, 3, 3, 4},

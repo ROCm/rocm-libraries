@@ -53,7 +53,8 @@ struct ConvolutionBwdParams
     std::vector<int64_t> postPadding;
     std::vector<int64_t> stride;
     std::vector<int64_t> dilation;
-    hipdnn_flatbuffers_sdk::data_objects::ConvMode convMode;
+    hipdnn_flatbuffers_sdk::data_objects::ConvMode convMode
+        = hipdnn_flatbuffers_sdk::data_objects::ConvMode::CROSS_CORRELATION;
     hipdnn_flatbuffers_sdk::data_objects::DataType computeType
         = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
 };
