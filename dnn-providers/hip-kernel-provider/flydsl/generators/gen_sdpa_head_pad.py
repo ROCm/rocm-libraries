@@ -63,8 +63,9 @@ _SEMANTIC_ARG_NAMES = (
     "dst_stride_b",
     "dst_stride_h",
     "dst_stride_s",
+    "offset_mul",
 )
-_KERNARG_SEGMENT_SIZE = 112
+_KERNARG_SEGMENT_SIZE = 120
 _EXPECTED_SIGNATURE = (
     ("global_buffer", 8, 0),
     ("global_buffer", 8, 8),
@@ -83,6 +84,7 @@ _EXPECTED_SIGNATURE = (
     ("by_value", 8, 88),
     ("by_value", 8, 96),
     ("by_value", 8, 104),
+    ("by_value", 8, 112),
 )
 
 # One thread per chunk of 8 destination 16-bit units, `block_threads` to a workgroup: a grid
@@ -124,6 +126,7 @@ def _build_one(kernel_module, instance: Instance) -> bytes:
         0,
         0,
         0,
+        1,
         fx.Stream(None),
         compile_only=True,
     )
