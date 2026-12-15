@@ -12440,6 +12440,9 @@ class KernelWriterAssembly(KernelWriter):
 
     module.add(Label((self.labels.getUniqueNamePrefix("Summation_End") if label is None else label), ""))
 
+    if mxopt.enabled(kernel, 'custom-store-epilogue') and mxopt.custom_store_epilogue.custom_store_epilogue_mt16_gate(kernel):
+        module.add(mxopt.custom_store_epilogue.custom_store_epilogue_mt16_store(self, kernel))
+
     if kernel["StorePriorityOpt"]:
       module.add(SSetPrior(prior=0, comment="optimization store"))
 
@@ -12824,6 +12827,8 @@ class KernelWriterAssembly(KernelWriter):
         self.codes.mulAlphaMultipleBuffer = moveMIoutToArch(kernel, self.states.startVgprAlphaTmp)
         self.codes.mulAlphaOther = mulMIoutAlphaToArch(kernel, self.states.startVgprAlphaTmp)
 
+    if mxopt.enabled(kernel, 'custom-store-epilogue') and mxopt.custom_store_epilogue.custom_store_epilogue_n512_gate(kernel):
+      module = mxopt.custom_store_epilogue.custom_store_epilogue_n512_place_store(self, kernel, module)
     return module
 
   def mfmaIter_waitCount(self, kernel):
