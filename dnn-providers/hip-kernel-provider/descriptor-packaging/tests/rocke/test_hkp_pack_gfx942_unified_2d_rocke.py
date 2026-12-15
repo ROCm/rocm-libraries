@@ -62,6 +62,7 @@ def native_2d_arguments(emit_lse):
     assert arguments, f"{NATIVE_2D_PACK}: {NATIVE_2D_SIGNATURE} lists no arguments"
     return arguments
 
+
 # A bias kernel's: the attn_mask and its batch, head and query-row strides follow.
 PACK_BIAS_ABI = PACK_ABI + [
     ("additive_bias_ptr", "global_buffer"),

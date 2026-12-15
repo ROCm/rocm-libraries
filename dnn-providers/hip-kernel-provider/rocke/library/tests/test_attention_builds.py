@@ -1581,9 +1581,7 @@ class TestAttentionHelpers(unittest.TestCase):
                     UnifiedAttention2DTiledSpec(**common, use_additive_bias=use_ab),
                     arch="gfx942",
                 )
-                sig = tiled_2d_signature(
-                    "gfx942", "bf16", include_additive_bias=use_ab
-                )
+                sig = tiled_2d_signature("gfx942", "bf16", include_additive_bias=use_ab)
                 self.assertEqual([p.name for p in k.params], [a["name"] for a in sig])
             for wide in (False, True):
                 with self.subTest(kind="3d", use_additive_bias=use_ab, wide=wide):
@@ -1626,9 +1624,13 @@ class TestAttentionHelpers(unittest.TestCase):
         )
         for bad in ("false", 1, None):
             with self.subTest(value=bad):
-                with self.assertRaisesRegex(ValueError, "use_additive_bias=.*expected a bool"):
+                with self.assertRaisesRegex(
+                    ValueError, "use_additive_bias=.*expected a bool"
+                ):
                     UnifiedAttention2DTiledSpec(**common, use_additive_bias=bad)
-                with self.assertRaisesRegex(ValueError, "use_additive_bias=.*expected a bool"):
+                with self.assertRaisesRegex(
+                    ValueError, "use_additive_bias=.*expected a bool"
+                ):
                     UnifiedAttention3DTiledSpec(
                         **common, num_segments=4, use_additive_bias=bad
                     )
