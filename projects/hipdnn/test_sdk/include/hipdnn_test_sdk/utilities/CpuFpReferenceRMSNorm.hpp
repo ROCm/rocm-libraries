@@ -15,6 +15,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 namespace hipdnn_test_sdk::utilities
@@ -23,6 +24,35 @@ namespace hipdnn_test_sdk::utilities
 class CpuFpReferenceRMSNorm
 {
     static constexpr auto PREFIX = "CpuFpReferenceRMSNorm: ";
+
+    template <typename ComputeDataType>
+    struct AccumTypeSelector
+    {
+        using Type = std::conditional_t<std::is_same_v<ComputeDataType, float>
+                                            || std::is_same_v<ComputeDataType, double>,
+                                        double,
+                                        ComputeDataType>;
+    };
+
+    template <typename T>
+    static void neumaierAdd(T& sum, T& comp, T val)
+    {
+        const auto t = sum + val;
+        if(hipdnn_data_sdk::types::isfinite(t))
+        {
+            comp = comp
+                   + ((hipdnn_data_sdk::types::fabs(sum) >= hipdnn_data_sdk::types::fabs(val))
+                          ? ((sum - t) + val)
+                          : ((val - t) + sum));
+        }
+        sum = t;
+    }
+
+    template <typename T>
+    static T neumaierFinalize(T sum, T comp)
+    {
+        return hipdnn_data_sdk::types::isfinite(sum) ? (sum + comp) : sum;
+    }
 
     static void computeLeadingAndReductionDims(const std::vector<int64_t>& xDims,
                                                const std::vector<int64_t>& scaleDims,
@@ -139,10 +169,12 @@ public:
                                        "the normalized dims set to 1.");
         }
 
+        using AccumType = typename AccumTypeSelector<ComputeDataType>::Type;
+
         const auto reductionCount = std::accumulate(
             reductionDims.begin(), reductionDims.end(), int64_t{1}, std::multiplies<>{});
-        const auto reductionCountCompute = static_cast<ComputeDataType>(reductionCount);
-        const auto epsilonCompute = static_cast<ComputeDataType>(epsilon);
+        const auto reductionCountAccum = static_cast<AccumType>(reductionCount);
+        const auto epsilonAccum = static_cast<AccumType>(epsilon);
 
         // Tensors are addressed through hoisted base pointers and strides, which the checks
         // above have restricted to the dense layout.
@@ -190,19 +222,20 @@ public:
             const int64_t xLeadOffset = hipdnn_test_sdk::detail::flatOffset(
                 leadingIdx.data(), xStrides.data(), reductionStart);
 
-            // Pass 1: accumulate sum(x^2) over the reduction dims at this leading position.
+            // Pass 1: accumulate sum(x^2) over the reduction dims at this leading position
+            // using Neumaier compensated summation in AccumType.
             //   invRms[n, c, 0, 0] = 1 / sqrt(mean(x^2 over [h, w]) + epsilon)
-            auto sumSquares = static_cast<ComputeDataType>(0.0);
+            auto sumSquares = static_cast<AccumType>(0.0);
+            auto comp = static_cast<AccumType>(0.0);
             for(size_t i = 0; i < redCount; ++i)
             {
-                const auto inVal
-                    = static_cast<ComputeDataType>(xBase[xLeadOffset + xRedOffsets[i]]);
-                sumSquares += inVal * inVal;
+                const auto inVal = static_cast<AccumType>(xBase[xLeadOffset + xRedOffsets[i]]);
+                neumaierAdd(sumSquares, comp, inVal * inVal);
             }
 
-            const auto meanSquares = sumSquares / reductionCountCompute;
-            const auto invRmsValue = static_cast<ComputeDataType>(1.0)
-                                     / hipdnn_data_sdk::types::sqrt(meanSquares + epsilonCompute);
+            const auto meanSquares = neumaierFinalize(sumSquares, comp) / reductionCountAccum;
+            const auto invRmsValue = static_cast<AccumType>(1.0)
+                                     / hipdnn_data_sdk::types::sqrt(meanSquares + epsilonAccum);
 
             // Pass 2: write y = scale * x * invRms (+ bias), walking the same reduction
             // offsets but now also reading scale/bias at their leading-zeroed positions.
@@ -212,13 +245,12 @@ public:
                 leadingIdx.data(), yStrides.data(), reductionStart);
             for(size_t i = 0; i < redCount; ++i)
             {
-                const auto xVal = static_cast<ComputeDataType>(xBase[xLeadOffset + xRedOffsets[i]]);
+                const auto xVal = static_cast<AccumType>(xBase[xLeadOffset + xRedOffsets[i]]);
                 const auto xNorm = xVal * invRmsValue;
-                ComputeDataType yVal
-                    = static_cast<ComputeDataType>(scaleBase[scaleRedOffsets[i]]) * xNorm;
+                AccumType yVal = static_cast<AccumType>(scaleBase[scaleRedOffsets[i]]) * xNorm;
                 if(biasBase != nullptr)
                 {
-                    yVal += static_cast<ComputeDataType>(biasBase[biasRedOffsets[i]]);
+                    yVal += static_cast<AccumType>(biasBase[biasRedOffsets[i]]);
                 }
                 yBase[yLeadOffset + yRedOffsets[i]] = static_cast<YDataType>(yVal);
             }
@@ -305,9 +337,11 @@ public:
                                        "the normalized dims set to 1.");
         }
 
+        using AccumType = typename AccumTypeSelector<ComputeDataType>::Type;
+
         const auto reductionCount = std::accumulate(
             reductionDims.begin(), reductionDims.end(), int64_t{1}, std::multiplies<>{});
-        const auto reductionCountCompute = static_cast<ComputeDataType>(reductionCount);
+        const auto reductionCountAccum = static_cast<AccumType>(reductionCount);
 
         // Tensors are addressed through hoisted base pointers and strides; see forward().
         const DyDataType* dyBase = dy.memory().hostData();
@@ -347,8 +381,10 @@ public:
         // dy/x/dscale/dbias offsets (dyRedOffset, xRedOffset, dscaleOffset, dbiasOffset
         // below) is a scalar computed once, not a table.
         const auto rmsnormBwdWeightBiasFunc = [&](const std::vector<int64_t>& redIdx) {
-            auto sumDScale = static_cast<ComputeDataType>(0.0);
-            auto sumDBias = static_cast<ComputeDataType>(0.0);
+            auto sumDScale = static_cast<AccumType>(0.0);
+            auto compDScale = static_cast<AccumType>(0.0);
+            auto sumDBias = static_cast<AccumType>(0.0);
+            auto compDBias = static_cast<AccumType>(0.0);
 
             const int64_t dyRedOffset = hipdnn_test_sdk::detail::flatOffset(
                 redIdx.data(), dyStrides.data() + reductionStart, reductionDims.size());
@@ -358,24 +394,25 @@ public:
             // Compute the reduction-sum components of dscale and dbias for this reduction position.
             for(size_t i = 0; i < leadCount; ++i)
             {
-                const auto pdy
-                    = static_cast<ComputeDataType>(dyBase[dyLeadOffsets[i] + dyRedOffset]);
-                const auto px = static_cast<ComputeDataType>(xBase[xLeadOffsets[i] + xRedOffset]);
-                const auto prstd = static_cast<ComputeDataType>(invRmsBase[invRmsLeadOffsets[i]]);
+                const auto pdy = static_cast<AccumType>(dyBase[dyLeadOffsets[i] + dyRedOffset]);
+                const auto px = static_cast<AccumType>(xBase[xLeadOffsets[i] + xRedOffset]);
+                const auto prstd = static_cast<AccumType>(invRmsBase[invRmsLeadOffsets[i]]);
 
-                sumDScale += pdy * (px * prstd);
-                sumDBias += pdy;
+                neumaierAdd(sumDScale, compDScale, pdy * (px * prstd));
+                neumaierAdd(sumDBias, compDBias, pdy);
             }
 
             // Write dscale and dbias for this reduction position.
             const int64_t dscaleOffset = hipdnn_test_sdk::detail::flatOffset(
                 redIdx.data(), dscaleStrides.data() + reductionStart, reductionDims.size());
-            dscaleBase[dscaleOffset] = static_cast<ScaleDataType>(sumDScale);
+            dscaleBase[dscaleOffset]
+                = static_cast<ScaleDataType>(neumaierFinalize(sumDScale, compDScale));
             if(dbiasBase != nullptr)
             {
                 const int64_t dbiasOffset = hipdnn_test_sdk::detail::flatOffset(
                     redIdx.data(), dbiasStrides + reductionStart, reductionDims.size());
-                dbiasBase[dbiasOffset] = static_cast<ScaleDataType>(sumDBias);
+                dbiasBase[dbiasOffset]
+                    = static_cast<ScaleDataType>(neumaierFinalize(sumDBias, compDBias));
             }
         };
 
@@ -401,7 +438,8 @@ public:
         const size_t redCount = dyRedOffsets.size();
 
         const auto rmsnormBwdDataFunc = [&](const std::vector<int64_t>& leadingIdx) {
-            auto meanDyXW = static_cast<ComputeDataType>(0.0);
+            auto sumDyXW = static_cast<AccumType>(0.0);
+            auto compDyXW = static_cast<AccumType>(0.0);
 
             const int64_t dyLeadOffset = hipdnn_test_sdk::detail::flatOffset(
                 leadingIdx.data(), dyStrides.data(), reductionStart);
@@ -412,20 +450,19 @@ public:
             // where meanDyXW = mean(dy * scale * x) over the reduction dims at this leading position.
             for(size_t i = 0; i < redCount; ++i)
             {
-                const auto pdy
-                    = static_cast<ComputeDataType>(dyBase[dyLeadOffset + dyRedOffsets[i]]);
-                const auto px = static_cast<ComputeDataType>(xBase[xLeadOffset + xRedOffsets[i]]);
-                const auto pw = static_cast<ComputeDataType>(scaleBase[scaleRedOffsets[i]]);
+                const auto pdy = static_cast<AccumType>(dyBase[dyLeadOffset + dyRedOffsets[i]]);
+                const auto px = static_cast<AccumType>(xBase[xLeadOffset + xRedOffsets[i]]);
+                const auto pw = static_cast<AccumType>(scaleBase[scaleRedOffsets[i]]);
 
-                meanDyXW += pdy * pw * px;
+                neumaierAdd(sumDyXW, compDyXW, pdy * pw * px);
             }
 
-            meanDyXW /= reductionCountCompute;
+            const auto meanDyXW = neumaierFinalize(sumDyXW, compDyXW) / reductionCountAccum;
 
             // Get invRms for this leading position
             const int64_t invRmsOffset = hipdnn_test_sdk::detail::flatOffset(
                 leadingIdx.data(), invRmsStrides.data(), reductionStart);
-            const auto prstd = static_cast<ComputeDataType>(invRmsBase[invRmsOffset]);
+            const auto prstd = static_cast<AccumType>(invRmsBase[invRmsOffset]);
             const auto invRmsCube = prstd * prstd * prstd;
 
             // Compute dx = (dy * scale - meanDyXW * x) * invRms
@@ -433,10 +470,9 @@ public:
                 leadingIdx.data(), dxStrides.data(), reductionStart);
             for(size_t i = 0; i < redCount; ++i)
             {
-                const auto pdy
-                    = static_cast<ComputeDataType>(dyBase[dyLeadOffset + dyRedOffsets[i]]);
-                const auto px = static_cast<ComputeDataType>(xBase[xLeadOffset + xRedOffsets[i]]);
-                const auto pw = static_cast<ComputeDataType>(scaleBase[scaleRedOffsets[i]]);
+                const auto pdy = static_cast<AccumType>(dyBase[dyLeadOffset + dyRedOffsets[i]]);
+                const auto px = static_cast<AccumType>(xBase[xLeadOffset + xRedOffsets[i]]);
+                const auto pw = static_cast<AccumType>(scaleBase[scaleRedOffsets[i]]);
 
                 const auto dxVal = (pdy * pw * prstd) - (meanDyXW * px * invRmsCube);
 

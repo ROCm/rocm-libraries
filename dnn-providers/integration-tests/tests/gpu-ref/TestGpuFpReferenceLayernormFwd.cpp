@@ -126,30 +126,174 @@ TEST(TestGpuLayernormFwdRefValidation, AcceptsValidParamsNormalizeDimFour5D)
 
 // --- validateConsistentDimensions() throw paths ---
 
-TEST(TestGpuLayernormFwdRefValidation, ThrowsOnInputRankTooSmall)
+TEST(TestGpuLayernormFwdRefValidation, ThrowsOnEmptyRank)
 {
     SKIP_IF_NO_DEVICES();
-    Tensor<float> x({2, 4, 8});
-    Tensor<float> scale({1, 4, 8});
-    Tensor<float> bias({1, 4, 8});
-    Tensor<float> y({2, 4, 8});
+    Tensor<float> x(std::vector<int64_t>{});
+    Tensor<float> scale(std::vector<int64_t>{});
+    Tensor<float> bias(std::vector<int64_t>{});
+    Tensor<float> y(std::vector<int64_t>{});
 
     EXPECT_THROW(
-        GpuFpReferenceLayernorm::fprop<float>(x, &scale, &bias, y, LAYERNORM_DEFAULT_EPSILON, 2),
+        GpuFpReferenceLayernorm::fprop<float>(x, &scale, &bias, y, LAYERNORM_DEFAULT_EPSILON, 1),
         std::invalid_argument);
 }
 
-TEST(TestGpuLayernormFwdRefValidation, ThrowsOnInputRankTooLarge)
+TEST(TestGpuLayernormFwdRefValidation, ThrowsOnNormalizedDimCountOutOfRange)
 {
     SKIP_IF_NO_DEVICES();
-    Tensor<float> x({2, 4, 8, 8, 8, 8});
-    Tensor<float> scale({1, 4, 8, 8, 8, 8});
-    Tensor<float> bias({1, 4, 8, 8, 8, 8});
-    Tensor<float> y({2, 4, 8, 8, 8, 8});
+    Tensor<float> x({2, 4, 8, 8});
+    Tensor<float> scale({1, 4, 8, 8});
+    Tensor<float> bias({1, 4, 8, 8});
+    Tensor<float> y({2, 4, 8, 8});
 
+    EXPECT_THROW(
+        GpuFpReferenceLayernorm::fprop<float>(x, &scale, &bias, y, LAYERNORM_DEFAULT_EPSILON, 0),
+        std::invalid_argument);
     EXPECT_THROW(
         GpuFpReferenceLayernorm::fprop<float>(x, &scale, &bias, y, LAYERNORM_DEFAULT_EPSILON, 5),
         std::invalid_argument);
+}
+
+TEST(TestGpuLayernormFwdRefParity, MatchesCpuRef1D)
+{
+    SKIP_IF_NO_DEVICES();
+    Tensor<float> x({16});
+    Tensor<float> scale({16});
+    Tensor<float> bias({16});
+    Tensor<float> yCpu({16});
+    Tensor<float> yGpu({16});
+    Tensor<float> meanCpu({1});
+    Tensor<float> meanGpu({1});
+    Tensor<float> rstdCpu({1});
+    Tensor<float> rstdGpu({1});
+
+    const unsigned int seed = getGlobalTestSeed();
+    fillWithRandomValues(x, -1.0f, 1.0f, seed);
+    fillWithRandomValues(scale, -1.0f, 1.0f, seed + 1);
+    fillWithRandomValues(bias, -1.0f, 1.0f, seed + 2);
+    x.memory().hostData();
+    scale.memory().hostData();
+    bias.memory().hostData();
+
+    CpuFpReferenceLayernorm::fprop<float, float, float, float, float>(
+        x, &scale, &bias, yCpu, LAYERNORM_DEFAULT_EPSILON, 1, &meanCpu, &rstdCpu);
+    GpuFpReferenceLayernorm::fprop<float, float, float, float, float>(
+        x, &scale, &bias, yGpu, LAYERNORM_DEFAULT_EPSILON, 1, &meanGpu, &rstdGpu);
+
+    assertAllClose(yCpu, yGpu, getTolerance<float>());
+    assertAllClose(meanCpu, meanGpu, getTolerance<float>());
+    assertAllClose(rstdCpu, rstdGpu, getTolerance<float>());
+}
+
+TEST(TestGpuLayernormFwdRefParity, MatchesCpuRef2DWithRankShorterAffineAndStat)
+{
+    SKIP_IF_NO_DEVICES();
+    Tensor<float> x({4, 12});
+    Tensor<float> scale({12});
+    Tensor<float> bias({12});
+    Tensor<float> yCpu({4, 12});
+    Tensor<float> yGpu({4, 12});
+    Tensor<float> meanCpu({4});
+    Tensor<float> meanGpu({4});
+    Tensor<float> rstdCpu({4});
+    Tensor<float> rstdGpu({4});
+
+    const unsigned int seed = getGlobalTestSeed();
+    fillWithRandomValues(x, -1.0f, 1.0f, seed);
+    fillWithRandomValues(scale, -1.0f, 1.0f, seed + 1);
+    fillWithRandomValues(bias, -1.0f, 1.0f, seed + 2);
+    x.memory().hostData();
+    scale.memory().hostData();
+    bias.memory().hostData();
+
+    CpuFpReferenceLayernorm::fprop<float, float, float, float, float>(
+        x, &scale, &bias, yCpu, LAYERNORM_DEFAULT_EPSILON, 1, &meanCpu, &rstdCpu);
+    GpuFpReferenceLayernorm::fprop<float, float, float, float, float>(
+        x, &scale, &bias, yGpu, LAYERNORM_DEFAULT_EPSILON, 1, &meanGpu, &rstdGpu);
+
+    assertAllClose(yCpu, yGpu, getTolerance<float>());
+    assertAllClose(meanCpu, meanGpu, getTolerance<float>());
+    assertAllClose(rstdCpu, rstdGpu, getTolerance<float>());
+}
+
+TEST(TestGpuLayernormFwdRefParity, MatchesCpuRef3DAnd6DAnd9D)
+{
+    SKIP_IF_NO_DEVICES();
+    const unsigned int seed = getGlobalTestSeed();
+
+    {
+        Tensor<float> x({2, 4, 8});
+        Tensor<float> scale({1, 4, 8});
+        Tensor<float> bias({1, 4, 8});
+        Tensor<float> yCpu({2, 4, 8});
+        Tensor<float> yGpu({2, 4, 8});
+        fillWithRandomValues(x, -1.0f, 1.0f, seed);
+        fillWithRandomValues(scale, -1.0f, 1.0f, seed + 1);
+        fillWithRandomValues(bias, -1.0f, 1.0f, seed + 2);
+        x.memory().hostData();
+        scale.memory().hostData();
+        bias.memory().hostData();
+
+        CpuFpReferenceLayernorm::fprop<float>(x, &scale, &bias, yCpu, LAYERNORM_DEFAULT_EPSILON, 2);
+        GpuFpReferenceLayernorm::fprop<float>(x, &scale, &bias, yGpu, LAYERNORM_DEFAULT_EPSILON, 2);
+        assertAllClose(yCpu, yGpu, getTolerance<float>());
+    }
+
+    {
+        Tensor<float> x({2, 3, 2, 2, 3, 4});
+        Tensor<float> scale({1, 1, 2, 2, 3, 4});
+        Tensor<float> bias({1, 1, 2, 2, 3, 4});
+        Tensor<float> yCpu({2, 3, 2, 2, 3, 4});
+        Tensor<float> yGpu({2, 3, 2, 2, 3, 4});
+        Tensor<double> meanCpu({2, 3, 1, 1, 1, 1});
+        Tensor<double> meanGpu({2, 3, 1, 1, 1, 1});
+        Tensor<double> rstdCpu({2, 3, 1, 1, 1, 1});
+        Tensor<double> rstdGpu({2, 3, 1, 1, 1, 1});
+        fillWithRandomValues(x, -1.0f, 1.0f, seed + 3);
+        fillWithRandomValues(scale, -1.0f, 1.0f, seed + 4);
+        fillWithRandomValues(bias, -1.0f, 1.0f, seed + 5);
+        x.memory().hostData();
+        scale.memory().hostData();
+        bias.memory().hostData();
+
+        CpuFpReferenceLayernorm::fprop<float, float, float, double>(
+            x, &scale, &bias, yCpu, LAYERNORM_DEFAULT_EPSILON, 4, &meanCpu, &rstdCpu);
+        GpuFpReferenceLayernorm::fprop<float, float, float, double>(
+            x, &scale, &bias, yGpu, LAYERNORM_DEFAULT_EPSILON, 4, &meanGpu, &rstdGpu);
+        assertAllClose(yCpu, yGpu, getTolerance<float>());
+        assertAllClose(meanCpu, meanGpu, getTolerance<double>());
+        assertAllClose(rstdCpu, rstdGpu, getTolerance<double>());
+    }
+
+    {
+        const std::vector<int64_t> dims = {2, 1, 2, 1, 2, 1, 2, 1, 3};
+        const std::vector<int64_t> scaleDims = {1, 1, 1, 1, 1, 1, 1, 1, 3};
+        const std::vector<int64_t> statDims = {2, 1, 2, 1, 2, 1, 2, 1, 1};
+        Tensor<float> x(dims);
+        Tensor<float> scale(scaleDims);
+        Tensor<float> bias(scaleDims);
+        Tensor<float> yCpu(dims);
+        Tensor<float> yGpu(dims);
+        Tensor<float> meanCpu(statDims);
+        Tensor<float> meanGpu(statDims);
+        Tensor<float> rstdCpu(statDims);
+        Tensor<float> rstdGpu(statDims);
+        fillWithRandomValues(x, -1.0f, 1.0f, seed + 6);
+        fillWithRandomValues(scale, -1.0f, 1.0f, seed + 7);
+        fillWithRandomValues(bias, -1.0f, 1.0f, seed + 8);
+        x.memory().hostData();
+        scale.memory().hostData();
+        bias.memory().hostData();
+
+        CpuFpReferenceLayernorm::fprop<float, float, float, float, float>(
+            x, &scale, &bias, yCpu, LAYERNORM_DEFAULT_EPSILON, 1, &meanCpu, &rstdCpu);
+        GpuFpReferenceLayernorm::fprop<float, float, float, float, float>(
+            x, &scale, &bias, yGpu, LAYERNORM_DEFAULT_EPSILON, 1, &meanGpu, &rstdGpu);
+        assertAllClose(yCpu, yGpu, getTolerance<float>());
+        assertAllClose(meanCpu, meanGpu, getTolerance<float>());
+        assertAllClose(rstdCpu, rstdGpu, getTolerance<float>());
+    }
 }
 
 TEST(TestGpuLayernormFwdRefValidation, ThrowsOnScaleMismatch)
@@ -234,89 +378,50 @@ TEST(TestGpuLayernormFwdRefValidation, ThrowsOnNormalizedDimCountMismatch)
         std::invalid_argument);
 }
 
-// --- validateConsistentLayouts() throw paths ---
+// --- Non-packed, permuted, and independent-stride parity tests ---
 
-TEST(TestGpuLayernormFwdRefValidation, ThrowsOnInputLayoutNeitherChannelFirstNorLast)
+TEST(TestGpuLayernormFwdRefParity, MatchesCpuRefNonPackedAndPermutedStrides)
 {
     SKIP_IF_NO_DEVICES();
-    // Random strides that don't correspond to either channel-first or channel-last layout
-    Tensor<float> x({2, 4, 8, 8}, std::vector<int64_t>{1, 2, 3, 4});
-    Tensor<float> scale({1, 4, 8, 8});
-    Tensor<float> bias({1, 4, 8, 8});
-    Tensor<float> y({2, 4, 8, 8});
+    const std::vector<int64_t> dims = {2, 3, 4, 5};
+    const std::vector<int64_t> affineDims = {1, 1, 4, 5};
+    const std::vector<int64_t> statDims = {2, 3, 1, 1};
 
-    EXPECT_THROW(
-        GpuFpReferenceLayernorm::fprop<float>(x, &scale, &bias, y, LAYERNORM_DEFAULT_EPSILON, 3),
-        std::invalid_argument);
-}
+    // Permuted + padded strides across all operands independently
+    const std::vector<int64_t> xStrides = generateStrides(dims, {2, 0, 3, 1});
+    const std::vector<int64_t> yStrides = {200, 50, 12, 2};
+    const std::vector<int64_t> scaleStrides = {40, 40, 10, 2};
+    const std::vector<int64_t> biasStrides
+        = generateStrides(affineDims, TensorLayout::NHWC.strideOrder);
+    const std::vector<int64_t> meanStrides = {9, 2, 1, 1};
+    const std::vector<int64_t> rstdStrides = {1, 4, 1, 1};
 
-TEST(TestGpuLayernormFwdRefValidation, ThrowsOnOutputLayoutInconsistentWithInput)
-{
-    SKIP_IF_NO_DEVICES();
-    Tensor<float> x({2, 4, 8, 8});
-    Tensor<float> scale({1, 4, 8, 8});
-    Tensor<float> bias({1, 4, 8, 8});
-    Tensor<float> y({2, 4, 8, 8}, TensorLayout::NHWC);
+    Tensor<float> x(dims, xStrides);
+    Tensor<float> scale(affineDims, scaleStrides);
+    Tensor<float> bias(affineDims, biasStrides);
+    Tensor<float> yCpu(dims, yStrides);
+    Tensor<float> yGpu(dims, yStrides);
+    Tensor<double> meanCpu(statDims, meanStrides);
+    Tensor<double> meanGpu(statDims, meanStrides);
+    Tensor<double> rstdCpu(statDims, rstdStrides);
+    Tensor<double> rstdGpu(statDims, rstdStrides);
 
-    EXPECT_THROW(
-        GpuFpReferenceLayernorm::fprop<float>(x, &scale, &bias, y, LAYERNORM_DEFAULT_EPSILON, 3),
-        std::invalid_argument);
-}
+    const unsigned int seed = getGlobalTestSeed();
+    fillWithRandomValues(x, -1.0f, 1.0f, seed);
+    fillWithRandomValues(scale, -1.0f, 1.0f, seed + 1);
+    fillWithRandomValues(bias, -1.0f, 1.0f, seed + 2);
+    x.memory().hostData();
+    scale.memory().hostData();
+    bias.memory().hostData();
 
-TEST(TestGpuLayernormFwdRefValidation, ThrowsOnScaleLayoutInconsistentWithInput)
-{
-    SKIP_IF_NO_DEVICES();
-    Tensor<float> x({2, 4, 8, 8});
-    Tensor<float> scale({1, 4, 8, 8}, TensorLayout::NHWC);
-    Tensor<float> bias({1, 4, 8, 8});
-    Tensor<float> y({2, 4, 8, 8});
+    CpuFpReferenceLayernorm::fprop<float, float, float, double>(
+        x, &scale, &bias, yCpu, LAYERNORM_DEFAULT_EPSILON, 2, &meanCpu, &rstdCpu);
+    GpuFpReferenceLayernorm::fprop<float, float, float, double>(
+        x, &scale, &bias, yGpu, LAYERNORM_DEFAULT_EPSILON, 2, &meanGpu, &rstdGpu);
 
-    EXPECT_THROW(
-        GpuFpReferenceLayernorm::fprop<float>(x, &scale, &bias, y, LAYERNORM_DEFAULT_EPSILON, 3),
-        std::invalid_argument);
-}
-
-TEST(TestGpuLayernormFwdRefValidation, ThrowsOnBiasLayoutInconsistentWithInput)
-{
-    SKIP_IF_NO_DEVICES();
-    Tensor<float> x({2, 4, 8, 8});
-    Tensor<float> scale({1, 4, 8, 8});
-    Tensor<float> bias({1, 4, 8, 8}, TensorLayout::NHWC);
-    Tensor<float> y({2, 4, 8, 8}, TensorLayout::NHWC);
-
-    EXPECT_THROW(
-        GpuFpReferenceLayernorm::fprop<float>(x, &scale, &bias, y, LAYERNORM_DEFAULT_EPSILON, 3),
-        std::invalid_argument);
-}
-
-TEST(TestGpuLayernormFwdRefValidation, ThrowsOnMeanLayoutInconsistentWithInput)
-{
-    SKIP_IF_NO_DEVICES();
-    Tensor<float> x({2, 4, 8, 8});
-    Tensor<float> scale({1, 1, 8, 8});
-    Tensor<float> bias({1, 1, 8, 8});
-    Tensor<float> y({2, 4, 8, 8});
-    Tensor<double> mean({2, 4, 1, 1}, TensorLayout::NHWC);
-    Tensor<double> rstd({2, 4, 1, 1});
-
-    EXPECT_THROW(GpuFpReferenceLayernorm::fprop<float>(
-                     x, &scale, &bias, y, LAYERNORM_DEFAULT_EPSILON, 2, &mean, &rstd),
-                 std::invalid_argument);
-}
-
-TEST(TestGpuLayernormFwdRefValidation, ThrowsOnRstdLayoutInconsistentWithInput)
-{
-    SKIP_IF_NO_DEVICES();
-    Tensor<float> x({2, 4, 8, 8});
-    Tensor<float> scale({1, 1, 8, 8});
-    Tensor<float> bias({1, 1, 8, 8});
-    Tensor<float> y({2, 4, 8, 8});
-    Tensor<double> mean({2, 4, 1, 1});
-    Tensor<double> rstd({2, 4, 1, 1}, TensorLayout::NHWC);
-
-    EXPECT_THROW(GpuFpReferenceLayernorm::fprop<float>(
-                     x, &scale, &bias, y, LAYERNORM_DEFAULT_EPSILON, 2, &mean, &rstd),
-                 std::invalid_argument);
+    assertAllClose(yCpu, yGpu, getTolerance<float>());
+    assertAllClose(meanCpu, meanGpu, getTolerance<double>());
+    assertAllClose(rstdCpu, rstdGpu, getTolerance<double>());
 }
 
 // --- Mixed type tests ---

@@ -710,3 +710,88 @@ TEST(TestGpuRMSNormDataTypeAgreementDevice, BwdQuantizedOperands)
                             DataType::FP8_E4M3,
                             DataType::FLOAT);
 }
+
+TEST(TestGpuRMSNormDataTypeAgreementDevice, FwdAndBwd2DAnd6DNonPacked)
+{
+    const std::vector<int64_t> dims = {2, 2, 2, 2, 3, 4};
+    const std::vector<int64_t> scaleDims = {1, 1, 2, 2, 3, 4};
+    const std::vector<int64_t> invRmsDims = {2, 2, 1, 1, 1, 1};
+    const auto ioStrides = generateStrides(dims, {2, 0, 4, 1, 5, 3});
+    const auto scaleStrides = generateStrides(scaleDims);
+    const auto invRmsStrides = generateStrides(invRmsDims);
+
+    flatbuffers::FlatBufferBuilder fwdBuilder;
+    std::vector<flatbuffers::Offset<TensorAttributes>> fwdTensors;
+    fwdTensors.push_back(
+        CreateTensorAttributesDirect(fwdBuilder, X_UID, "x", DataType::FLOAT, &ioStrides, &dims));
+    fwdTensors.push_back(
+        CreateTensorAttributesDirect(fwdBuilder, Y_UID, "y", DataType::FLOAT, &ioStrides, &dims));
+    fwdTensors.push_back(CreateTensorAttributesDirect(
+        fwdBuilder, SCALE_UID, "scale", DataType::FLOAT, &scaleStrides, &scaleDims));
+    fwdTensors.push_back(CreateTensorAttributesDirect(
+        fwdBuilder, BIAS_UID, "bias", DataType::FLOAT, &scaleStrides, &scaleDims));
+    fwdTensors.push_back(CreateTensorAttributesDirect(
+        fwdBuilder, INV_RMS_UID, "inv_rms", DataType::FLOAT, &invRmsStrides, &invRmsDims));
+    fwdTensors.push_back(createScalarTensorAttributes(
+        fwdBuilder, EPSILON_UID, EPSILON, DataType::DOUBLE, "epsilon"));
+
+    const auto fwdAttrs = CreateRMSNormAttributes(
+        fwdBuilder, X_UID, SCALE_UID, EPSILON_UID, Y_UID, BIAS_UID, INV_RMS_UID);
+    std::vector<flatbuffers::Offset<Node>> fwdNodes;
+    fwdNodes.push_back(CreateNodeDirect(fwdBuilder,
+                                        "rmsnorm_fwd_6d",
+                                        DataType::FLOAT,
+                                        NodeAttributes::RMSNormAttributes,
+                                        fwdAttrs.Union()));
+    fwdBuilder.Finish(CreateGraphDirect(fwdBuilder,
+                                        "rmsnorm_fwd_6d",
+                                        DataType::FLOAT,
+                                        DataType::FLOAT,
+                                        DataType::FLOAT,
+                                        &fwdTensors,
+                                        &fwdNodes));
+    expectExecutorsAgree(fwdBuilder, {Y_UID, INV_RMS_UID});
+
+    const std::vector<int64_t> dims2d = {4, 12};
+    const std::vector<int64_t> scale2d = {1, 12};
+    const std::vector<int64_t> invRms2d = {4, 1};
+    const std::vector<int64_t> strides2d = {16, 1};
+    const std::vector<int64_t> scaleStrides2d = {16, 1};
+    const std::vector<int64_t> invRmsStrides2d = {2, 1};
+
+    flatbuffers::FlatBufferBuilder bwdBuilder;
+    std::vector<flatbuffers::Offset<TensorAttributes>> bwdTensors;
+    bwdTensors.push_back(CreateTensorAttributesDirect(
+        bwdBuilder, DY_UID, "dy", DataType::HALF, &strides2d, &dims2d));
+    bwdTensors.push_back(
+        CreateTensorAttributesDirect(bwdBuilder, X_UID, "x", DataType::HALF, &strides2d, &dims2d));
+    bwdTensors.push_back(CreateTensorAttributesDirect(
+        bwdBuilder, SCALE_UID, "scale", DataType::FLOAT, &scaleStrides2d, &scale2d));
+    bwdTensors.push_back(CreateTensorAttributesDirect(
+        bwdBuilder, INV_RMS_UID, "inv_rms", DataType::FLOAT, &invRmsStrides2d, &invRms2d));
+    bwdTensors.push_back(CreateTensorAttributesDirect(
+        bwdBuilder, DX_UID, "dx", DataType::HALF, &strides2d, &dims2d));
+    bwdTensors.push_back(CreateTensorAttributesDirect(
+        bwdBuilder, DSCALE_UID, "dscale", DataType::FLOAT, &scaleStrides2d, &scale2d));
+    bwdTensors.push_back(CreateTensorAttributesDirect(
+        bwdBuilder, DBIAS_UID, "dbias", DataType::FLOAT, &scaleStrides2d, &scale2d));
+
+    const auto bwdAttrs = CreateRMSNormBackwardAttributes(
+        bwdBuilder, DY_UID, X_UID, SCALE_UID, INV_RMS_UID, DX_UID, DSCALE_UID, DBIAS_UID);
+    std::vector<flatbuffers::Offset<Node>> bwdNodes;
+    bwdNodes.push_back(CreateNodeDirect(bwdBuilder,
+                                        "rmsnorm_bwd_2d",
+                                        DataType::FLOAT,
+                                        NodeAttributes::RMSNormBackwardAttributes,
+                                        bwdAttrs.Union()));
+    bwdBuilder.Finish(CreateGraphDirect(bwdBuilder,
+                                        "rmsnorm_bwd_2d",
+                                        DataType::FLOAT,
+                                        DataType::FLOAT,
+                                        DataType::HALF,
+                                        &bwdTensors,
+                                        &bwdNodes));
+    expectExecutorsAgree(bwdBuilder,
+                         {DX_UID, DSCALE_UID, DBIAS_UID},
+                         agreementOptions({DataType::HALF, DataType::FLOAT}, DataType::FLOAT));
+}

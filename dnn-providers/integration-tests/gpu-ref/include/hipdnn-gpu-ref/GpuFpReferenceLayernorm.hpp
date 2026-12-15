@@ -5,6 +5,7 @@
 
 #include "hipdnn-gpu-ref/detail/HipRtcTypeName.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <hipdnn_data_sdk/utilities/ShapeUtilities.hpp>
@@ -12,9 +13,10 @@
 #include <hipdnn_data_sdk/utilities/Workspace.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/data_types_generated.h>
 
+#include <memory>
 #include <stdexcept>
 #include <string>
-#include <unordered_map>
+#include <type_traits>
 #include <vector>
 
 namespace hipdnn_gpu_ref
@@ -25,54 +27,60 @@ using namespace hipdnn_data_sdk::utilities;
 namespace detail
 {
 
-inline void getLayernormDimensions(int64_t& outerSize,
-                                   int64_t& innerSize,
-                                   int64_t& stride,
-                                   const std::vector<int64_t>& dims,
-                                   const std::vector<int64_t>& strides,
-                                   const int64_t normalizedDimCount)
+inline bool hasValidLayernormDimsAndStrides(const std::vector<int64_t>* dims,
+                                            const std::vector<int64_t>* strides)
 {
-    outerSize = 1;
-    innerSize = 1;
-    stride = 1;
-    const auto strideOrder = extractStrideOrder(strides);
-    const int64_t normalizedDim = static_cast<int64_t>(dims.size()) - normalizedDimCount;
-
-    // Set stride to C if there is a stride between blocks of inner size (i.e. C not part of normalized dimensions and channel-last layout)
-    if(normalizedDim > 1
-       && (strideOrder == TensorLayout::NHWC.strideOrder
-           || strideOrder == TensorLayout::NDHWC.strideOrder))
+    if(dims == nullptr || strides == nullptr || dims->empty() || dims->size() != strides->size())
     {
-        stride = dims[1];
+        return false;
     }
-
-    for(size_t i = 0; i < dims.size(); ++i)
-    {
-        if(i < static_cast<size_t>(normalizedDim))
-        {
-            // Don't add C to outerSize if there is a stride
-            if(stride == 1 || i != 1)
-            {
-                outerSize *= dims[i];
-            }
-        }
-        else
-        {
-            innerSize *= dims[i];
-        }
-    }
+    return std::all_of(dims->begin(), dims->end(), [](int64_t d) { return d > 0; });
 }
 
-/// The bytes of one compute-type element, for the backward workspace.
+inline bool isValidLayernormAffineDims(const std::vector<int64_t>& xDims,
+                                       const std::vector<int64_t>& affineDims,
+                                       int64_t normalizedDimCount)
+{
+    const auto normCount = static_cast<std::ptrdiff_t>(normalizedDimCount);
+    if(static_cast<std::ptrdiff_t>(affineDims.size()) < normCount)
+    {
+        return false;
+    }
+    if(!std::equal(affineDims.end() - normCount, affineDims.end(), xDims.end() - normCount))
+    {
+        return false;
+    }
+    return std::all_of(
+        affineDims.begin(), affineDims.end() - normCount, [](int64_t d) { return d == 1; });
+}
+
+inline bool isValidLayernormStatDims(const std::vector<int64_t>& xDims,
+                                     const std::vector<int64_t>& statDims,
+                                     int64_t normalizedDimCount)
+{
+    const auto batchCount = static_cast<std::ptrdiff_t>(xDims.size())
+                            - static_cast<std::ptrdiff_t>(normalizedDimCount);
+    if(statDims.empty() || static_cast<std::ptrdiff_t>(statDims.size()) < batchCount)
+    {
+        return false;
+    }
+    if(!std::equal(xDims.begin(), xDims.begin() + batchCount, statDims.begin()))
+    {
+        return false;
+    }
+    return std::all_of(
+        statDims.begin() + batchCount, statDims.end(), [](int64_t d) { return d == 1; });
+}
+
+/// The bytes of one accumulation-type element, for the backward workspace.
 inline size_t layernormComputeTypeBytes(hipdnn_flatbuffers_sdk::data_objects::DataType type)
 {
     using hipdnn_flatbuffers_sdk::data_objects::DataType;
     switch(type)
     {
     case DataType::DOUBLE:
-        return sizeof(double);
     case DataType::FLOAT:
-        return sizeof(float);
+        return sizeof(double);
     case DataType::HALF:
     case DataType::BFLOAT16:
         return sizeof(uint16_t);
@@ -90,16 +98,8 @@ inline std::vector<std::string> layernormDefines(const char* xType,
                                                  const char* meanRstdType,
                                                  const char* computeType,
                                                  const char* dxType,
-                                                 unsigned int localSize,
-                                                 const std::vector<int64_t>& dims,
-                                                 const std::vector<int64_t>& strides,
-                                                 const int64_t normalizedDimCount)
+                                                 unsigned int localSize)
 {
-    int64_t outerSize;
-    int64_t innerSize;
-    int64_t stride;
-    getLayernormDimensions(outerSize, innerSize, stride, dims, strides, normalizedDimCount);
-
     std::vector<std::string> defines;
     defines.emplace_back(std::string("-DX_TYPE=") + xType);
     defines.emplace_back(std::string("-DY_TYPE=") + yType);
@@ -111,9 +111,6 @@ inline std::vector<std::string> layernormDefines(const char* xType,
     defines.emplace_back(std::string("-DMEAN_RSTD_TYPE=") + meanRstdType);
     defines.emplace_back(std::string("-DCOMPUTE_TYPE=") + computeType);
     defines.emplace_back(std::string("-DLOCAL_SIZE=") + std::to_string(localSize));
-    defines.emplace_back(std::string("-DOUTER_SIZE=") + std::to_string(outerSize));
-    defines.emplace_back(std::string("-DINNER_SIZE=") + std::to_string(innerSize));
-    defines.emplace_back(std::string("-DSTRIDE=") + std::to_string(stride));
     return defines;
 }
 
@@ -123,9 +120,7 @@ template <typename XDataType,
           typename MeanRstdDataType,
           typename ComputeDataType,
           unsigned int LocalSize>
-inline std::vector<std::string> buildLayernormDefines(const std::vector<int64_t>& dims,
-                                                      const std::vector<int64_t>& strides,
-                                                      const int64_t normalizedDimCount)
+inline std::vector<std::string> buildLayernormDefines()
 {
     return layernormDefines(HipRtcTypeName<XDataType>::VALUE,
                             HipRtcTypeName<YDataType>::VALUE,
@@ -133,10 +128,7 @@ inline std::vector<std::string> buildLayernormDefines(const std::vector<int64_t>
                             HipRtcTypeName<MeanRstdDataType>::VALUE,
                             HipRtcTypeName<ComputeDataType>::VALUE,
                             nullptr,
-                            LocalSize,
-                            dims,
-                            strides,
-                            normalizedDimCount);
+                            LocalSize);
 }
 
 // The backward kernel's defines; dx has the type of x.
@@ -146,9 +138,7 @@ template <typename XDataType,
           typename MeanRstdDataType,
           typename ComputeDataType,
           unsigned int LocalSize>
-inline std::vector<std::string> buildLayernormBwdDefines(const std::vector<int64_t>& dims,
-                                                         const std::vector<int64_t>& strides,
-                                                         const int64_t normalizedDimCount)
+inline std::vector<std::string> buildLayernormBwdDefines()
 {
     return layernormDefines(HipRtcTypeName<XDataType>::VALUE,
                             HipRtcTypeName<YDataType>::VALUE,
@@ -156,10 +146,7 @@ inline std::vector<std::string> buildLayernormBwdDefines(const std::vector<int64
                             HipRtcTypeName<MeanRstdDataType>::VALUE,
                             HipRtcTypeName<ComputeDataType>::VALUE,
                             HipRtcTypeName<XDataType>::VALUE,
-                            LocalSize,
-                            dims,
-                            strides,
-                            normalizedDimCount);
+                            LocalSize);
 }
 
 } // namespace detail
@@ -186,22 +173,27 @@ public:
     {
         validateFwd(x, scale, bias, y, normalizedDimCount, mean, rstd);
 
-        const auto defines
-            = detail::buildLayernormDefines<XDataType,
-                                            YDataType,
-                                            ScaleBiasDataType,
-                                            MeanRstdDataType,
-                                            ComputeDataType,
-                                            LOCAL_SIZE>(x.dims(), x.strides(), normalizedDimCount);
+        const auto defines = detail::buildLayernormDefines<XDataType,
+                                                           YDataType,
+                                                           ScaleBiasDataType,
+                                                           MeanRstdDataType,
+                                                           ComputeDataType,
+                                                           LOCAL_SIZE>();
 
+        static const std::vector<int64_t> s_emptyStrides;
         launchFprop(x.rawDeviceData(),
                     x.dims(),
                     x.strides(),
                     scale == nullptr ? nullptr : scale->rawDeviceData(),
+                    scale == nullptr ? s_emptyStrides : scale->strides(),
                     bias == nullptr ? nullptr : bias->rawDeviceData(),
+                    bias == nullptr ? s_emptyStrides : bias->strides(),
                     y.rawDeviceData(),
+                    y.strides(),
                     mean == nullptr ? nullptr : mean->rawDeviceData(),
+                    mean == nullptr ? s_emptyStrides : mean->strides(),
                     rstd == nullptr ? nullptr : rstd->rawDeviceData(),
+                    rstd == nullptr ? s_emptyStrides : rstd->strides(),
                     normalizedDimCount,
                     defines,
                     LOCAL_SIZE,
@@ -242,32 +234,40 @@ public:
                                                               ScaleBiasDataType,
                                                               MeanRstdDataType,
                                                               ComputeDataType,
-                                                              LOCAL_SIZE>(
-            dy.dims(), dy.strides(), normalizedDimCount);
+                                                              LOCAL_SIZE>();
+
+        using WorkspaceElemType = std::conditional_t<std::is_same_v<ComputeDataType, float>
+                                                         || std::is_same_v<ComputeDataType, double>,
+                                                     double,
+                                                     ComputeDataType>;
 
         std::shared_ptr<Workspace<>> workspace;
         if(mean == nullptr || rstd == nullptr)
         {
-            int64_t outerSize;
-            int64_t innerSize;
-            int64_t stride;
-            detail::getLayernormDimensions(
-                outerSize, innerSize, stride, dy.dims(), dy.strides(), normalizedDimCount);
-            const int64_t workspaceSize = 2 * outerSize * stride;
-            workspace = std::make_shared<Workspace<>>(sizeof(ComputeDataType)
+            const int64_t batchCount = computeBatchCount(dy.dims(), normalizedDimCount);
+            const int64_t workspaceSize = 2 * batchCount;
+            workspace = std::make_shared<Workspace<>>(sizeof(WorkspaceElemType)
                                                       * static_cast<size_t>(workspaceSize));
         }
 
+        static const std::vector<int64_t> s_emptyStrides;
         launchBprop(dy.rawDeviceData(),
                     dy.dims(),
                     dy.strides(),
                     x.rawDeviceData(),
+                    x.strides(),
                     scale.rawDeviceData(),
+                    scale.strides(),
                     dx.rawDeviceData(),
+                    dx.strides(),
                     dscale.rawDeviceData(),
+                    dscale.strides(),
                     dbias.rawDeviceData(),
+                    dbias.strides(),
                     mean == nullptr ? nullptr : mean->rawDeviceData(),
+                    mean == nullptr ? s_emptyStrides : mean->strides(),
                     rstd == nullptr ? nullptr : rstd->rawDeviceData(),
+                    rstd == nullptr ? s_emptyStrides : rstd->strides(),
                     mean == nullptr || rstd == nullptr ? workspace->get() : nullptr,
                     normalizedDimCount,
                     defines,
@@ -324,7 +324,6 @@ public:
         }
         validateConsistentDimensions(
             ioTensorProps, affineTensorProps, statTensorProps, normalizedDimCount);
-        validateConsistentLayouts(ioTensorProps, affineTensorProps, statTensorProps);
 
         const auto defines = detail::layernormDefines(detail::hipRtcTypeName(x.type),
                                                       detail::hipRtcTypeName(y.type),
@@ -332,19 +331,22 @@ public:
                                                       detail::hipRtcTypeName(meanRstdType),
                                                       detail::hipRtcTypeName(computeType),
                                                       nullptr,
-                                                      LOCAL_SIZE,
-                                                      *x.dims,
-                                                      *x.strides,
-                                                      normalizedDimCount);
+                                                      LOCAL_SIZE);
 
+        static const std::vector<int64_t> s_emptyStrides;
         launchFprop(x.data,
                     *x.dims,
                     *x.strides,
                     scale.data,
+                    *scale.strides,
                     bias.data,
+                    *bias.strides,
                     y.data,
+                    *y.strides,
                     mean == nullptr ? nullptr : mean->data,
+                    mean == nullptr ? s_emptyStrides : *mean->strides,
                     rstd == nullptr ? nullptr : rstd->data,
+                    rstd == nullptr ? s_emptyStrides : *rstd->strides,
                     normalizedDimCount,
                     defines,
                     LOCAL_SIZE,
@@ -390,7 +392,6 @@ public:
         }
         validateConsistentDimensions(
             ioTensorProps, affineTensorProps, statTensorProps, normalizedDimCount);
-        validateConsistentLayouts(ioTensorProps, affineTensorProps, statTensorProps);
 
         const auto defines = detail::layernormDefines(detail::hipRtcTypeName(x.type),
                                                       detail::hipRtcTypeName(dy.type),
@@ -398,34 +399,35 @@ public:
                                                       detail::hipRtcTypeName(meanRstdType),
                                                       detail::hipRtcTypeName(computeType),
                                                       detail::hipRtcTypeName(dx.type),
-                                                      LOCAL_SIZE,
-                                                      *dy.dims,
-                                                      *dy.strides,
-                                                      normalizedDimCount);
+                                                      LOCAL_SIZE);
 
         std::shared_ptr<Workspace<>> workspace;
         if(mean == nullptr || rstd == nullptr)
         {
-            int64_t outerSize;
-            int64_t innerSize;
-            int64_t stride;
-            detail::getLayernormDimensions(
-                outerSize, innerSize, stride, *dy.dims, *dy.strides, normalizedDimCount);
-            const int64_t workspaceSize = 2 * outerSize * stride;
+            const int64_t batchCount = computeBatchCount(*dy.dims, normalizedDimCount);
+            const int64_t workspaceSize = 2 * batchCount;
             workspace = std::make_shared<Workspace<>>(detail::layernormComputeTypeBytes(computeType)
                                                       * static_cast<size_t>(workspaceSize));
         }
 
+        static const std::vector<int64_t> s_emptyStrides;
         launchBprop(dy.data,
                     *dy.dims,
                     *dy.strides,
                     x.data,
+                    *x.strides,
                     scale.data,
+                    *scale.strides,
                     dx.data,
+                    *dx.strides,
                     dscale.data,
+                    *dscale.strides,
                     dbias.data,
+                    *dbias.strides,
                     mean == nullptr ? nullptr : mean->data,
+                    mean == nullptr ? s_emptyStrides : *mean->strides,
                     rstd == nullptr ? nullptr : rstd->data,
+                    rstd == nullptr ? s_emptyStrides : *rstd->strides,
                     mean == nullptr || rstd == nullptr ? workspace->get() : nullptr,
                     normalizedDimCount,
                     defines,
@@ -449,6 +451,17 @@ private:
         {
         }
     };
+
+    static int64_t computeBatchCount(const std::vector<int64_t>& dims, int64_t normalizedDimCount)
+    {
+        const size_t batchDimCount = dims.size() - static_cast<size_t>(normalizedDimCount);
+        int64_t batchCount = 1;
+        for(size_t i = 0; i < batchDimCount; ++i)
+        {
+            batchCount *= dims[i];
+        }
+        return batchCount;
+    }
 
     // The kernels take one type for a group of tensors (scale/bias, mean/rstd), so a launch whose
     // operands disagree would read them wrongly.
@@ -504,21 +517,32 @@ private:
             throw std::runtime_error("At least one input tensor is needed for validation.");
         }
 
-        const auto nDims = refTensorProps->dims->size();
-        const auto normalizedDim = static_cast<int64_t>(nDims) - normalizedDimCount;
-
-        // Validate input tensor rank
-        if(nDims < 4 || nDims > 5)
+        if(!detail::hasValidLayernormDimsAndStrides(refTensorProps->dims, refTensorProps->strides))
         {
-            throw std::invalid_argument("Layernorm requires input tensor rank to be 4 or 5.");
+            throw std::invalid_argument(
+                "Layernorm requires " + refTensorProps->name
+                + " tensor to have rank >= 1, positive dimensions, and matching strides.");
         }
 
-        // Validate all I/O tensors have the same rank and shape as the input tensor
+        const auto nDims = refTensorProps->dims->size();
+        if(normalizedDimCount < 1 || normalizedDimCount > static_cast<int64_t>(nDims))
+        {
+            throw std::invalid_argument(
+                "Layernorm requires normalizedDimCount to be between 1 and tensor rank.");
+        }
+
+        // Validate all I/O tensors have matching dims and valid strides
         for(const auto& [name, dims, strides] : ioTensorProps)
         {
             if(dims == nullptr)
             {
                 continue;
+            }
+            if(!detail::hasValidLayernormDimsAndStrides(dims, strides))
+            {
+                throw std::invalid_argument("Layernorm requires " + name
+                                            + " tensor to have positive dimensions and valid "
+                                              "strides.");
             }
             if(dims->size() != nDims)
             {
@@ -534,48 +558,25 @@ private:
             }
         }
 
-        // Validate all affine tensors have the same rank as the input tensor
-        for(const auto& [name, dims, strides] : affineTensorProps)
-        {
-            if(dims == nullptr)
-            {
-                continue;
-            }
-            if(dims->size() != nDims)
-            {
-                throw std::invalid_argument("Layernorm requires " + name
-                                            + " tensor rank to be equal to " + refTensorProps->name
-                                            + " tensor rank.");
-            }
-        }
-
-        // Validate all stat tensors have the same rank as the input tensor
-        for(const auto& [name, dims, strides] : statTensorProps)
-        {
-            if(dims == nullptr)
-            {
-                continue;
-            }
-            if(dims->size() != nDims)
-            {
-                throw std::invalid_argument("Layernorm requires " + name
-                                            + " tensor rank to be equal to " + refTensorProps->name
-                                            + " tensor rank.");
-            }
-        }
-
         // Find the first available affine tensor to use as the shape reference for the rest
         const TensorProps* refAffineTensorProps = nullptr;
         for(const auto& props : affineTensorProps)
         {
             if(props.dims != nullptr)
             {
-                refAffineTensorProps = &props;
-                break;
+                if(!detail::hasValidLayernormDimsAndStrides(props.dims, props.strides))
+                {
+                    throw std::invalid_argument("Layernorm requires " + props.name
+                                                + " tensor to have positive dimensions and valid "
+                                                  "strides.");
+                }
+                if(refAffineTensorProps == nullptr)
+                {
+                    refAffineTensorProps = &props;
+                }
             }
         }
 
-        // Validate all affine tensors have the same shape as the first affine tensor
         if(refAffineTensorProps != nullptr)
         {
             for(const auto& [name, dims, strides] : affineTensorProps)
@@ -592,24 +593,13 @@ private:
                 }
             }
 
-            // Validate affine tensor dimensions have 1s in the leading dimensions
-            const auto& affineDims = *refAffineTensorProps->dims;
-            if(!std::all_of(affineDims.begin(), affineDims.begin() + normalizedDim, [](int64_t d) {
-                   return d == 1;
-               }))
-            {
-                throw std::invalid_argument("Layernorm requires affine tensor dimensions to have "
-                                            "1s in the leading dimensions.");
-            }
-
-            // Validate affine tensor dimensions are equal to the input tensor in the trailing dimensions
-            if(std::vector<int64_t>(affineDims.begin() + normalizedDim, affineDims.end())
-               != std::vector<int64_t>(refTensorProps->dims->begin() + normalizedDim,
-                                       refTensorProps->dims->end()))
+            if(!detail::isValidLayernormAffineDims(
+                   *refTensorProps->dims, *refAffineTensorProps->dims, normalizedDimCount))
             {
                 throw std::invalid_argument(
-                    "Layernorm requires affine tensor dimensions to be equal to the "
-                    + refTensorProps->name + " tensor in the trailing dimensions.");
+                    "Layernorm requires affine tensors to have the trailing normalizedDimCount "
+                    "dims of "
+                    + refTensorProps->name + ", optionally preceded by 1s.");
             }
         }
 
@@ -619,12 +609,19 @@ private:
         {
             if(props.dims != nullptr)
             {
-                refStatTensorProps = &props;
-                break;
+                if(!detail::hasValidLayernormDimsAndStrides(props.dims, props.strides))
+                {
+                    throw std::invalid_argument("Layernorm requires " + props.name
+                                                + " tensor to have positive dimensions and valid "
+                                                  "strides.");
+                }
+                if(refStatTensorProps == nullptr)
+                {
+                    refStatTensorProps = &props;
+                }
             }
         }
 
-        // Validate all stat tensors have the same shape as the first stat tensor
         if(refStatTensorProps != nullptr)
         {
             for(const auto& [name, dims, strides] : statTensorProps)
@@ -641,132 +638,12 @@ private:
                 }
             }
 
-            // Validate stat tensors have 1s in the trailing dimensions
-            const auto& statDims = *refStatTensorProps->dims;
-            if(!std::all_of(statDims.begin() + normalizedDim, statDims.end(), [](int64_t d) {
-                   return d == 1;
-               }))
-            {
-                throw std::invalid_argument("Layernorm requires stat tensor dimensions to have 1s "
-                                            "in the trailing dimensions.");
-            }
-
-            // Validate affine tensor dimensions are equal to the input tensor in the leading dimensions
-            if(std::vector<int64_t>(statDims.begin(), statDims.begin() + normalizedDim)
-               != std::vector<int64_t>(refTensorProps->dims->begin(),
-                                       refTensorProps->dims->begin() + normalizedDim))
+            if(!detail::isValidLayernormStatDims(
+                   *refTensorProps->dims, *refStatTensorProps->dims, normalizedDimCount))
             {
                 throw std::invalid_argument(
-                    "Layernorm requires stat tensor dimensions to be equal to the "
-                    + refTensorProps->name + " tensor in the leading dimensions.");
-            }
-        }
-    }
-
-    static void validateConsistentLayouts(const std::vector<TensorProps>& ioTensorProps,
-                                          const std::vector<TensorProps>& affineTensorProps,
-                                          const std::vector<TensorProps>& statTensorProps)
-    {
-        std::vector<TensorProps> tensorProps(ioTensorProps.begin(), ioTensorProps.end());
-        tensorProps.insert(tensorProps.end(), affineTensorProps.begin(), affineTensorProps.end());
-        tensorProps.insert(tensorProps.end(), statTensorProps.begin(), statTensorProps.end());
-
-        const TensorProps* refTensorProps = nullptr;
-        for(const auto& props : ioTensorProps)
-        {
-            if(props.dims != nullptr)
-            {
-                refTensorProps = &props;
-                break;
-            }
-        }
-        if(refTensorProps == nullptr)
-        {
-            throw std::runtime_error("At least one input tensor is needed for validation.");
-        }
-
-        const auto nDims = refTensorProps->dims->size();
-        const auto inputStrideOrder = extractStrideOrder(*refTensorProps->strides);
-
-        // Validate reference tensor layout
-        static const std::unordered_map<size_t, std::pair<TensorLayout, TensorLayout>>
-            s_validLayouts = {{4, {TensorLayout::NCHW, TensorLayout::NHWC}},
-                              {5, {TensorLayout::NCDHW, TensorLayout::NDHWC}}};
-
-        const auto it = s_validLayouts.find(nDims);
-        if(it == s_validLayouts.end())
-        {
-            throw std::invalid_argument("Layernorm requires input tensor rank to be 4 or 5.");
-        }
-
-        const auto& [channelFirst, channelLast] = it->second;
-        if(inputStrideOrder != channelFirst.strideOrder
-           && inputStrideOrder != channelLast.strideOrder)
-        {
-            throw std::invalid_argument("Layernorm requires " + std::to_string(nDims)
-                                        + "D IO tensor to be in " + channelFirst.name + " or "
-                                        + channelLast.name + " layout.");
-        }
-
-        // Validate all I/O tensor layouts are consistent with the reference tensor layout
-        for(const auto& [name, dims, strides] : ioTensorProps)
-        {
-            if(dims == nullptr || strides == nullptr)
-            {
-                continue;
-            }
-
-            if(!isLayoutAgnostic(*dims) && extractStrideOrder(*strides) != inputStrideOrder)
-            {
-                throw std::invalid_argument("Layernorm requires " + name
-                                            + " tensor layout to be consistent with "
-                                            + refTensorProps->name + " tensor layout.");
-            }
-        }
-
-        const TensorProps* refAffineTensorProps = nullptr;
-        for(const auto& props : affineTensorProps)
-        {
-            if(props.dims != nullptr)
-            {
-                refAffineTensorProps = &props;
-                break;
-            }
-        }
-
-        if(refAffineTensorProps != nullptr)
-        {
-            for(const auto& [name, dims, strides] : affineTensorProps)
-            {
-                if(*refAffineTensorProps->strides != *strides)
-                {
-                    throw std::invalid_argument("Layernorm requires " + name
-                                                + " tensor strides to be consistent with "
-                                                + refAffineTensorProps->name + " tensor strides.");
-                }
-            }
-        }
-
-        const TensorProps* refStatTensorProps = nullptr;
-        for(const auto& props : statTensorProps)
-        {
-            if(props.dims != nullptr)
-            {
-                refStatTensorProps = &props;
-                break;
-            }
-        }
-
-        if(refStatTensorProps != nullptr)
-        {
-            for(const auto& [name, dims, strides] : statTensorProps)
-            {
-                if(*refStatTensorProps->strides != *strides)
-                {
-                    throw std::invalid_argument("Layernorm requires " + name
-                                                + " tensor strides to be consistent with "
-                                                + refStatTensorProps->name + " tensor strides.");
-                }
+                    "Layernorm requires stat tensors to have the leading batch dims of "
+                    + refTensorProps->name + ", optionally followed by 1s.");
             }
         }
     }
@@ -784,11 +661,11 @@ private:
                             TensorBase<MeanRstdDataType>* rstd)
     {
         const auto& xDims = x.dims();
-        const auto* scaleDims = scale ? &scale->dims() : nullptr;
-        const auto* biasDims = bias ? &bias->dims() : nullptr;
+        const auto* scaleDims = scale != nullptr ? &scale->dims() : nullptr;
+        const auto* biasDims = bias != nullptr ? &bias->dims() : nullptr;
         const auto& yDims = y.dims();
-        const auto* meanDims = mean ? &mean->dims() : nullptr;
-        const auto* rstdDims = rstd ? &rstd->dims() : nullptr;
+        const auto* meanDims = mean != nullptr ? &mean->dims() : nullptr;
+        const auto* rstdDims = rstd != nullptr ? &rstd->dims() : nullptr;
 
         // Validate tensor dimensions
         std::vector<TensorProps> ioTensorProps;
@@ -817,7 +694,6 @@ private:
 
         validateConsistentDimensions(
             ioTensorProps, affineTensorProps, statTensorProps, normalizedDimCount);
-        validateConsistentLayouts(ioTensorProps, affineTensorProps, statTensorProps);
 
         // Validate data types
         static_assert(IS_SUPPORTED_DATA_TYPE<XDataType>,
@@ -852,8 +728,8 @@ private:
         const auto& dxDims = dx.dims();
         const auto& dscaleDims = dscale.dims();
         const auto& dbiasDims = dbias.dims();
-        const auto* meanDims = mean ? &mean->dims() : nullptr;
-        const auto* rstdDims = rstd ? &rstd->dims() : nullptr;
+        const auto* meanDims = mean != nullptr ? &mean->dims() : nullptr;
+        const auto* rstdDims = rstd != nullptr ? &rstd->dims() : nullptr;
 
         // Validate tensor dimensions
         std::vector<TensorProps> ioTensorProps;
@@ -878,7 +754,6 @@ private:
 
         validateConsistentDimensions(
             ioTensorProps, affineTensorProps, statTensorProps, normalizedDimCount);
-        validateConsistentLayouts(ioTensorProps, affineTensorProps, statTensorProps);
 
         // Validate data types
         static_assert(IS_SUPPORTED_DATA_TYPE<XDataType>,
@@ -900,10 +775,15 @@ private:
                             const std::vector<int64_t>& xDims,
                             const std::vector<int64_t>& xStrides,
                             const void* scalePtr,
+                            const std::vector<int64_t>& scaleStrides,
                             const void* biasPtr,
+                            const std::vector<int64_t>& biasStrides,
                             void* yPtr,
+                            const std::vector<int64_t>& yStrides,
                             void* meanPtr,
+                            const std::vector<int64_t>& meanStrides,
                             void* rstdPtr,
+                            const std::vector<int64_t>& rstdStrides,
                             int64_t normalizedDimCount,
                             const std::vector<std::string>& defines,
                             int64_t localSize,
@@ -913,12 +793,19 @@ private:
                             const std::vector<int64_t>& dyDims,
                             const std::vector<int64_t>& dyStrides,
                             const void* xPtr,
+                            const std::vector<int64_t>& xStrides,
                             const void* scalePtr,
+                            const std::vector<int64_t>& scaleStrides,
                             void* dxPtr,
+                            const std::vector<int64_t>& dxStrides,
                             void* dscalePtr,
+                            const std::vector<int64_t>& dscaleStrides,
                             void* dbiasPtr,
+                            const std::vector<int64_t>& dbiasStrides,
                             const void* meanPtr,
+                            const std::vector<int64_t>& meanStrides,
                             const void* rstdPtr,
+                            const std::vector<int64_t>& rstdStrides,
                             void* workspace,
                             int64_t normalizedDimCount,
                             const std::vector<std::string>& defines,

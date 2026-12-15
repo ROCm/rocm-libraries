@@ -310,6 +310,169 @@ TEST(TestGpuLayernormBwdPlanBuilder, IsApplicableAcceptsEpsilonTypeDifferentFrom
     EXPECT_TRUE(planBuilder.isApplicable(graphWrapper.getNode(0), graphWrapper.getTensorMap()));
 }
 
+TEST(TestGpuLayernormBwdPlanBuilder, IsApplicableTrueWhenEpsilonIsRuntimePassByValue)
+{
+    const auto graphBuilder = createLayernormBwdGraph(10,
+                                                      11,
+                                                      12,
+                                                      13,
+                                                      14,
+                                                      15,
+                                                      16,
+                                                      17,
+                                                      18,
+                                                      {2, 3, 4, 5},
+                                                      TensorLayout::NCHW,
+                                                      LAYERNORM_DEFAULT_EPSILON,
+                                                      2,
+                                                      DataType::FLOAT,
+                                                      DataType::FLOAT,
+                                                      DataType::FLOAT,
+                                                      DataType::FLOAT,
+                                                      DataType::FLOAT,
+                                                      DataType::FLOAT);
+
+    const auto graphT = UnPackGraph(graphBuilder.GetBufferPointer());
+    for(const auto& tensor : graphT->tensors)
+    {
+        if(tensor->uid == 16)
+        {
+            tensor->value = {};
+            tensor->is_runtime_pass_by_value = true;
+        }
+    }
+    flatbuffers::FlatBufferBuilder pbvBuilder;
+    pbvBuilder.Finish(Graph::Pack(pbvBuilder, graphT.get()));
+    const GraphWrapper pbvWrap(pbvBuilder.GetBufferPointer(), pbvBuilder.GetSize());
+
+    const GpuLayernormBwdPlanBuilder planBuilder;
+    EXPECT_TRUE(planBuilder.isApplicable(pbvWrap.getNode(0), pbvWrap.getTensorMap()));
+}
+
+TEST(TestGpuLayernormBwdPlanBuilder, IsApplicableFalseWhenEpsilonIsUnsupportedPassByValueType)
+{
+    const auto graphBuilder = createLayernormBwdGraph(10,
+                                                      11,
+                                                      12,
+                                                      13,
+                                                      14,
+                                                      15,
+                                                      16,
+                                                      17,
+                                                      18,
+                                                      {2, 3, 4, 5},
+                                                      TensorLayout::NCHW,
+                                                      LAYERNORM_DEFAULT_EPSILON,
+                                                      2,
+                                                      DataType::FLOAT,
+                                                      DataType::FLOAT,
+                                                      DataType::FLOAT,
+                                                      DataType::FLOAT,
+                                                      DataType::FLOAT,
+                                                      DataType::FLOAT);
+
+    const auto graphT = UnPackGraph(graphBuilder.GetBufferPointer());
+    for(const auto& tensor : graphT->tensors)
+    {
+        if(tensor->uid == 16)
+        {
+            tensor->data_type = DataType::INT8;
+            tensor->value = {};
+            tensor->is_runtime_pass_by_value = true;
+        }
+    }
+    flatbuffers::FlatBufferBuilder badBuilder;
+    badBuilder.Finish(Graph::Pack(badBuilder, graphT.get()));
+    const GraphWrapper badWrap(badBuilder.GetBufferPointer(), badBuilder.GetSize());
+
+    const GpuLayernormBwdPlanBuilder planBuilder;
+    EXPECT_FALSE(planBuilder.isApplicable(badWrap.getNode(0), badWrap.getTensorMap()));
+}
+
+TEST(TestGpuLayernormBwdPlanBuilder, IsApplicableFalseWhenNonScalarOperandIsPassByValue)
+{
+    const auto graphBuilder = createLayernormBwdGraph(10,
+                                                      11,
+                                                      12,
+                                                      13,
+                                                      14,
+                                                      15,
+                                                      16,
+                                                      17,
+                                                      18,
+                                                      {2, 3, 4, 5},
+                                                      TensorLayout::NCHW,
+                                                      LAYERNORM_DEFAULT_EPSILON,
+                                                      2,
+                                                      DataType::FLOAT,
+                                                      DataType::FLOAT,
+                                                      DataType::FLOAT,
+                                                      DataType::FLOAT,
+                                                      DataType::FLOAT,
+                                                      DataType::FLOAT);
+
+    const GpuLayernormBwdPlanBuilder planBuilder;
+    for(const int64_t uid : {10, 11, 12, 13, 14, 15, 17, 18})
+    {
+        SCOPED_TRACE(testing::Message() << "uid=" << uid);
+        const auto runtimeGraphT = UnPackGraph(graphBuilder.GetBufferPointer());
+        for(const auto& tensor : runtimeGraphT->tensors)
+        {
+            if(tensor->uid == uid)
+            {
+                tensor->is_runtime_pass_by_value = true;
+            }
+        }
+        flatbuffers::FlatBufferBuilder runtimeBuilder;
+        runtimeBuilder.Finish(Graph::Pack(runtimeBuilder, runtimeGraphT.get()));
+        const GraphWrapper runtimeWrap(runtimeBuilder.GetBufferPointer(), runtimeBuilder.GetSize());
+        EXPECT_FALSE(planBuilder.isApplicable(runtimeWrap.getNode(0), runtimeWrap.getTensorMap()));
+
+        const auto bakedGraphT = UnPackGraph(graphBuilder.GetBufferPointer());
+        for(const auto& tensor : bakedGraphT->tensors)
+        {
+            if(tensor->uid == uid)
+            {
+                tensor->value.Set(Float32Value(1.0f));
+            }
+        }
+        flatbuffers::FlatBufferBuilder bakedBuilder;
+        bakedBuilder.Finish(Graph::Pack(bakedBuilder, bakedGraphT.get()));
+        const GraphWrapper bakedWrap(bakedBuilder.GetBufferPointer(), bakedBuilder.GetSize());
+        EXPECT_FALSE(planBuilder.isApplicable(bakedWrap.getNode(0), bakedWrap.getTensorMap()));
+    }
+}
+
+TEST(TestGpuLayernormBwdPlanBuilder, IsNotApplicableForNormalizedDimCountOutOfRange)
+{
+    const GpuLayernormBwdPlanBuilder planBuilder;
+    for(const int64_t badNormDimCount : {int64_t{0}, int64_t{5}})
+    {
+        const auto graphBuilder = createLayernormBwdGraph(10,
+                                                          11,
+                                                          12,
+                                                          13,
+                                                          14,
+                                                          15,
+                                                          16,
+                                                          std::nullopt,
+                                                          std::nullopt,
+                                                          {2, 3, 4, 5},
+                                                          TensorLayout::NCHW,
+                                                          LAYERNORM_DEFAULT_EPSILON,
+                                                          badNormDimCount,
+                                                          DataType::FLOAT,
+                                                          DataType::FLOAT,
+                                                          DataType::FLOAT,
+                                                          std::nullopt,
+                                                          DataType::FLOAT,
+                                                          DataType::FLOAT);
+        const GraphWrapper wrap(graphBuilder.GetBufferPointer(), graphBuilder.GetSize());
+        EXPECT_FALSE(planBuilder.isApplicable(wrap.getNode(0), wrap.getTensorMap()))
+            << "normDimCount=" << badNormDimCount;
+    }
+}
+
 // ====================================================
 // Templated helper for plan execution vs CPU reference
 // ====================================================
@@ -543,4 +706,136 @@ TEST(TestGpuLayernormBwdPlanDeviceFp32, ExecutePlanNchwWithDoubleEpsilon)
 
     runPlanExecuteVsCpuRef<float, float, float, float, float>(
         {5, 4, 3, 2}, TensorLayout::NCHW, 3, layernorm::getTolerance<float>(), DataType::DOUBLE);
+}
+
+TEST(TestGpuLayernormBwdPlanDeviceFp32, ExecutePlanWithRuntimePassByValueEpsilon)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const std::vector<int64_t> ioDims = {2, 3, 4, 5};
+    const std::vector<int64_t> normDims = {1, 3, 4, 5};
+    const auto ioStrides = generateStrides(ioDims, TensorLayout::NCHW.strideOrder);
+    const auto normStrides = generateStrides(normDims, TensorLayout::NCHW.strideOrder);
+    const std::vector<int64_t> scalarDims = {1};
+
+    flatbuffers::FlatBufferBuilder builder;
+    std::vector<flatbuffers::Offset<TensorAttributes>> tensors;
+    tensors.push_back(
+        CreateTensorAttributesDirect(builder, 1, "dy", DataType::FLOAT, &ioStrides, &ioDims));
+    tensors.push_back(
+        CreateTensorAttributesDirect(builder, 2, "x", DataType::FLOAT, &ioStrides, &ioDims));
+    tensors.push_back(CreateTensorAttributesDirect(
+        builder, 3, "scale", DataType::FLOAT, &normStrides, &normDims));
+    tensors.push_back(
+        CreateTensorAttributesDirect(builder, 4, "dx", DataType::FLOAT, &ioStrides, &ioDims));
+    tensors.push_back(CreateTensorAttributesDirect(
+        builder, 5, "dscale", DataType::FLOAT, &normStrides, &normDims));
+    tensors.push_back(CreateTensorAttributesDirect(
+        builder, 6, "dbias", DataType::FLOAT, &normStrides, &normDims));
+    tensors.push_back(CreateTensorAttributesDirect(builder,
+                                                   7,
+                                                   "epsilon",
+                                                   DataType::FLOAT,
+                                                   &scalarDims,
+                                                   &scalarDims,
+                                                   false,
+                                                   TensorValue::NONE,
+                                                   0,
+                                                   true));
+
+    const auto attrs = CreateLayernormBackwardAttributes(
+        builder, 1, 2, 3, flatbuffers::nullopt, flatbuffers::nullopt, 7, 4, 5, 6, 3);
+    std::vector<flatbuffers::Offset<Node>> nodes;
+    nodes.push_back(CreateNodeDirect(builder,
+                                     "layernorm_bwd",
+                                     DataType::FLOAT,
+                                     NodeAttributes::LayernormBackwardAttributes,
+                                     attrs.Union()));
+    builder.Finish(CreateGraphDirect(builder,
+                                     "layernorm_bwd_pbv",
+                                     DataType::FLOAT,
+                                     DataType::FLOAT,
+                                     DataType::FLOAT,
+                                     &tensors,
+                                     &nodes));
+
+    const GraphWrapper graph(builder.GetBufferPointer(), builder.GetSize());
+    const GpuLayernormBwdPlanBuilder planBuilder;
+    ASSERT_TRUE(planBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    const auto gpuPlan = planBuilder.buildNodePlan(graph, graph.getNode(0));
+
+    Tensor<float> dyTensor(ioDims, ioStrides);
+    Tensor<float> xTensor(ioDims, ioStrides);
+    Tensor<float> scaleTensor(normDims, normStrides);
+    Tensor<float> cpuDx(ioDims, ioStrides);
+    Tensor<float> gpuDx(ioDims, ioStrides);
+    Tensor<float> cpuDscale(normDims, normStrides);
+    Tensor<float> gpuDscale(normDims, normStrides);
+    Tensor<float> cpuDbias(normDims, normStrides);
+    Tensor<float> gpuDbias(normDims, normStrides);
+    float epsilonHost = 0.05f;
+
+    fillWithRandomValues(dyTensor, -1.0f, 1.0f, 201);
+    fillWithRandomValues(xTensor, -1.0f, 1.0f, 202);
+    fillWithRandomValues(scaleTensor, -1.0f, 1.0f, 203);
+
+    std::unordered_map<int64_t, void*> gpuVariantPack;
+    gpuVariantPack[1] = dyTensor.rawDeviceData();
+    gpuVariantPack[2] = xTensor.rawDeviceData();
+    gpuVariantPack[3] = scaleTensor.rawDeviceData();
+    gpuVariantPack[4] = gpuDx.rawDeviceData();
+    gpuVariantPack[5] = gpuDscale.rawDeviceData();
+    gpuVariantPack[6] = gpuDbias.rawDeviceData();
+    gpuVariantPack[7] = &epsilonHost;
+    gpuPlan->execute(gpuVariantPack);
+    gpuDx.markDeviceModified();
+    gpuDscale.markDeviceModified();
+    gpuDbias.markDeviceModified();
+
+    std::unordered_map<int64_t, void*> cpuVariantPack;
+    cpuVariantPack[1] = dyTensor.rawHostData();
+    cpuVariantPack[2] = xTensor.rawHostData();
+    cpuVariantPack[3] = scaleTensor.rawHostData();
+    cpuVariantPack[4] = cpuDx.rawHostData();
+    cpuVariantPack[5] = cpuDscale.rawHostData();
+    cpuVariantPack[6] = cpuDbias.rawHostData();
+    cpuVariantPack[7] = &epsilonHost;
+    hipdnn_integration_tests::CpuReferenceGraphExecutorAdapter cpuExecutor;
+    cpuExecutor.execute(builder.GetBufferPointer(), builder.GetSize(), cpuVariantPack);
+    cpuDx.markHostModified();
+    cpuDscale.markHostModified();
+    cpuDbias.markHostModified();
+
+    const float tol = layernorm::getTolerance<float>();
+    const auto* cpuDxData = static_cast<const float*>(cpuDx.rawHostData());
+    const auto* gpuDxData = static_cast<const float*>(gpuDx.rawHostData());
+    for(size_t i = 0; i < cpuDx.elementCount(); ++i)
+    {
+        EXPECT_NEAR(gpuDxData[i], cpuDxData[i], tol) << "dx index=" << i;
+    }
+    const auto* cpuDsData = static_cast<const float*>(cpuDscale.rawHostData());
+    const auto* gpuDsData = static_cast<const float*>(gpuDscale.rawHostData());
+    for(size_t i = 0; i < cpuDscale.elementCount(); ++i)
+    {
+        EXPECT_NEAR(gpuDsData[i], cpuDsData[i], tol) << "dscale index=" << i;
+    }
+    const auto* cpuDbData = static_cast<const float*>(cpuDbias.rawHostData());
+    const auto* gpuDbData = static_cast<const float*>(gpuDbias.rawHostData());
+    for(size_t i = 0; i < cpuDbias.elementCount(); ++i)
+    {
+        EXPECT_NEAR(gpuDbData[i], cpuDbData[i], tol) << "dbias index=" << i;
+    }
+}
+
+TEST(TestGpuLayernormBwdPlanDeviceFp32, ExecutePlan2DAnd6D)
+{
+    SKIP_IF_NO_DEVICES();
+
+    runPlanExecuteVsCpuRef<float, float, float, float, float>(
+        {4, 16}, TensorLayout{"NC", {1, 0}}, 1, layernorm::getTolerance<float>());
+    runPlanExecuteVsCpuRef<float, float, float, float, float>(
+        {2, 2, 2, 2, 3, 4},
+        TensorLayout{"6D", {5, 4, 3, 2, 1, 0}},
+        4,
+        layernorm::getTolerance<float>());
 }

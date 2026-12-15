@@ -18,6 +18,7 @@
 #include <stdexcept>
 #include <unordered_map>
 
+#include "GpuScalarOperand.hpp"
 #include "IGpuGraphNodePlanBuilder.hpp"
 #include "IGpuGraphNodePlanExecutor.hpp"
 
@@ -94,8 +95,8 @@ public:
         const auto y = operandOf(_params.yTensor);
         const auto scale = operandOf(_params.scaleTensor);
         const auto bias = operandOf(_params.biasTensor);
-        const auto epsilon = hipdnn_flatbuffers_sdk::utilities::resolveDoubleScalarFromVariantPack(
-            _params.epsilonTensor, variantPack, "Epsilon");
+        const auto epsilon
+            = resolveDoubleScalarOperand(_params.epsilonTensor, variantPack, "Epsilon");
 
         std::optional<Operand> mean;
         if(_params.meanTensor.has_value())
@@ -155,11 +156,10 @@ public:
             return false;
         }
 
-        std::vector<int64_t> operandUids = {nodeAttributes->x_tensor_uid(),
-                                            nodeAttributes->scale_tensor_uid(),
-                                            nodeAttributes->bias_tensor_uid(),
-                                            nodeAttributes->y_tensor_uid(),
-                                            nodeAttributes->epsilon_tensor_uid()};
+        std::vector<int64_t> nonScalarOperandUids = {nodeAttributes->x_tensor_uid(),
+                                                     nodeAttributes->scale_tensor_uid(),
+                                                     nodeAttributes->bias_tensor_uid(),
+                                                     nodeAttributes->y_tensor_uid()};
 
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->x_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->scale_tensor_uid());
@@ -169,12 +169,12 @@ public:
         if(nodeAttributes->mean_tensor_uid().has_value())
         {
             CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->mean_tensor_uid().value());
-            operandUids.push_back(nodeAttributes->mean_tensor_uid().value());
+            nonScalarOperandUids.push_back(nodeAttributes->mean_tensor_uid().value());
         }
         if(nodeAttributes->inv_variance_tensor_uid().has_value())
         {
             CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->inv_variance_tensor_uid().value());
-            operandUids.push_back(nodeAttributes->inv_variance_tensor_uid().value());
+            nonScalarOperandUids.push_back(nodeAttributes->inv_variance_tensor_uid().value());
         }
 
         if(!hipdnn_test_sdk::utilities::reference_rules::acceptsLayernormFwd(
@@ -187,7 +187,86 @@ public:
 
         CHECK_NO_RAGGED_TENSORS(tensorMap);
 
-        return !anyOperandIsRuntimePassByValue(tensorMap, operandUids);
+        if(!isApplicableScalarOperand(tensorMap.at(nodeAttributes->epsilon_tensor_uid())))
+        {
+            return false;
+        }
+
+        if(anyNonScalarOperandIsPassByValue(tensorMap, nonScalarOperandUids))
+        {
+            return false;
+        }
+
+        const auto* xAttr = tensorMap.at(nodeAttributes->x_tensor_uid());
+        const auto* yAttr = tensorMap.at(nodeAttributes->y_tensor_uid());
+        const auto* scaleAttr = tensorMap.at(nodeAttributes->scale_tensor_uid());
+        const auto* biasAttr = tensorMap.at(nodeAttributes->bias_tensor_uid());
+
+        const auto toVec = [](const flatbuffers::Vector<int64_t>* vec) {
+            return std::vector<int64_t>(vec->begin(), vec->end());
+        };
+        const auto validTensor
+            = [&](const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* t) {
+                  if(t == nullptr || t->dims() == nullptr || t->strides() == nullptr)
+                  {
+                      return false;
+                  }
+                  const auto dims = toVec(t->dims());
+                  const auto strides = toVec(t->strides());
+                  return hipdnn_gpu_ref::detail::hasValidLayernormDimsAndStrides(&dims, &strides);
+              };
+
+        if(!validTensor(xAttr) || !validTensor(yAttr) || !validTensor(scaleAttr)
+           || !validTensor(biasAttr))
+        {
+            return false;
+        }
+
+        const auto xDims = toVec(xAttr->dims());
+        const auto yDims = toVec(yAttr->dims());
+        const auto scaleDims = toVec(scaleAttr->dims());
+        const auto biasDims = toVec(biasAttr->dims());
+
+        const int64_t normDimCount = nodeAttributes->normalized_dim_count();
+        if(normDimCount < 1 || normDimCount > static_cast<int64_t>(xDims.size()))
+        {
+            return false;
+        }
+        if(yDims != xDims || scaleDims != biasDims
+           || !hipdnn_gpu_ref::detail::isValidLayernormAffineDims(xDims, scaleDims, normDimCount))
+        {
+            return false;
+        }
+
+        const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* meanAttr = nullptr;
+        const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* invVarAttr = nullptr;
+        if(nodeAttributes->mean_tensor_uid().has_value())
+        {
+            meanAttr = tensorMap.at(nodeAttributes->mean_tensor_uid().value());
+            if(!validTensor(meanAttr)
+               || !hipdnn_gpu_ref::detail::isValidLayernormStatDims(
+                   xDims, toVec(meanAttr->dims()), normDimCount))
+            {
+                return false;
+            }
+        }
+        if(nodeAttributes->inv_variance_tensor_uid().has_value())
+        {
+            invVarAttr = tensorMap.at(nodeAttributes->inv_variance_tensor_uid().value());
+            if(!validTensor(invVarAttr)
+               || !hipdnn_gpu_ref::detail::isValidLayernormStatDims(
+                   xDims, toVec(invVarAttr->dims()), normDimCount))
+            {
+                return false;
+            }
+        }
+        if(meanAttr != nullptr && invVarAttr != nullptr
+           && toVec(meanAttr->dims()) != toVec(invVarAttr->dims()))
+        {
+            return false;
+        }
+
+        return true;
     }
 
     std::unique_ptr<IGpuGraphNodePlanExecutor>

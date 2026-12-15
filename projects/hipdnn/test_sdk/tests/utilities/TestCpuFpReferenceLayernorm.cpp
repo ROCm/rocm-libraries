@@ -1456,3 +1456,81 @@ TEST(TestCpuFpReferenceLayernormFp64, Fprop5DNormalizeLast2OnePaddedNormalizedDi
         }
     }
 }
+
+namespace
+{
+
+template <typename XType>
+void runLargeExtentLayernormFwdTest(int64_t innerSize, double tolStat, double tolOutput)
+{
+    Tensor<XType> x({1, innerSize});
+    Tensor<XType> y({1, innerSize});
+    Tensor<float> scale({innerSize});
+    Tensor<float> bias({innerSize});
+    Tensor<float> mean({1});
+    Tensor<float> rstd({1});
+
+    XType* xPtr = x.memory().hostData();
+    float* scalePtr = scale.memory().hostData();
+    float* biasPtr = bias.memory().hostData();
+
+    int64_t count = 0;
+    double truthMean = 0.0;
+    double truthM2 = 0.0;
+    for(int64_t i = 0; i < innerSize; ++i)
+    {
+        const auto xVal = static_cast<XType>(100.0f + static_cast<float>((i % 13) - 6) * 0.25f);
+        xPtr[i] = xVal;
+        scalePtr[i] = 1.0f + static_cast<float>(i % 7) * 0.1f;
+        biasPtr[i] = -0.5f + static_cast<float>(i % 5) * 0.2f;
+
+        const double xd = static_cast<double>(xVal);
+        ++count;
+        const double delta = xd - truthMean;
+        truthMean += delta / static_cast<double>(count);
+        const double delta2 = xd - truthMean;
+        truthM2 += delta * delta2;
+    }
+
+    const double epsilon = LAYERNORM_DEFAULT_EPSILON;
+    const double truthVar = truthM2 / static_cast<double>(innerSize);
+    const double truthRstd = 1.0 / std::sqrt(truthVar + epsilon);
+
+    CpuFpReferenceLayernorm::fprop<XType, float, XType, float, float>(
+        x, &scale, &bias, y, epsilon, 1, &mean, &rstd);
+
+    EXPECT_NEAR(static_cast<double>(mean.getHostValue(0)), truthMean, tolStat);
+    EXPECT_NEAR(static_cast<double>(rstd.getHostValue(0)), truthRstd, tolStat);
+
+    const XType* yPtr = y.memory().hostData();
+    const int64_t step = std::max<int64_t>(1, innerSize / 64);
+    for(int64_t i = 0; i < innerSize; i += step)
+    {
+        const double expectedY = (static_cast<double>(xPtr[i]) - truthMean) * truthRstd
+                                     * static_cast<double>(scalePtr[i])
+                                 + static_cast<double>(biasPtr[i]);
+        EXPECT_NEAR(static_cast<double>(yPtr[i]), expectedY, tolOutput) << "index=" << i;
+    }
+}
+
+} // namespace
+
+TEST(TestCpuFpReferenceLayernormFp32, FpropLargeExtent2Pow20MatchesDoubleTruth)
+{
+    runLargeExtentLayernormFwdTest<float>(int64_t{1} << 20, 1e-4, 1e-4);
+}
+
+TEST(TestCpuFpReferenceLayernormFp32, FpropLargeExtent2Pow24MatchesDoubleTruth)
+{
+    runLargeExtentLayernormFwdTest<float>(int64_t{1} << 24, 1e-4, 1e-4);
+}
+
+TEST(TestCpuFpReferenceLayernormBfp16, FpropLargeExtent2Pow20MixedStatsMatchesDoubleTruth)
+{
+    runLargeExtentLayernormFwdTest<bfloat16>(int64_t{1} << 20, 1e-4, 5e-2);
+}
+
+TEST(TestCpuFpReferenceLayernormFp16, FpropLargeExtent2Pow24MixedStatsMatchesDoubleTruth)
+{
+    runLargeExtentLayernormFwdTest<half>(int64_t{1} << 24, 1e-4, 1e-2);
+}
