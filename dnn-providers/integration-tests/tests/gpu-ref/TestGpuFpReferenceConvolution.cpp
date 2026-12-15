@@ -17,6 +17,7 @@
 using namespace gpu_conv_fwd_ref_test;
 using namespace gpu_conv_ref_test;
 
+using hipdnn_flatbuffers_sdk::data_objects::ConvMode;
 using HalfType = hipdnn_data_sdk::types::half;
 using BFloat16Type = hipdnn_data_sdk::types::bfloat16;
 

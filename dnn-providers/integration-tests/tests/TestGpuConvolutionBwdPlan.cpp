@@ -7,6 +7,7 @@
 #include <functional>
 #include <numeric>
 #include <stdexcept>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -197,10 +198,17 @@ void runBwdPlanExecuteVsCpuRef(const std::vector<int64_t>& dyDims,
     const auto* cpuResult = static_cast<const DxType*>(cpuDx.rawHostData());
     for(size_t i = 0; i < dxCount; ++i)
     {
-        EXPECT_NEAR(static_cast<float>(gpuDxData[i]),
-                    static_cast<float>(cpuResult[i]),
-                    hipdnn_test_sdk::utilities::conv::getToleranceBwd<DxType>())
-            << "Mismatch at index " << i;
+        if constexpr(std::is_integral_v<DxType>)
+        {
+            EXPECT_EQ(gpuDxData[i], cpuResult[i]) << "Mismatch at index " << i;
+        }
+        else
+        {
+            EXPECT_NEAR(static_cast<float>(gpuDxData[i]),
+                        static_cast<float>(cpuResult[i]),
+                        hipdnn_test_sdk::utilities::conv::getToleranceBwd<DxType>())
+                << "Mismatch at index " << i;
+        }
     }
 }
 

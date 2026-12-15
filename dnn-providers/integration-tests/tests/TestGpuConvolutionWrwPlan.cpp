@@ -7,6 +7,7 @@
 #include <functional>
 #include <numeric>
 #include <stdexcept>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -197,10 +198,17 @@ void runWrwPlanExecuteVsCpuRef(const std::vector<int64_t>& xDims,
     const auto* cpuResult = static_cast<const DwType*>(cpuDw.rawHostData());
     for(size_t i = 0; i < dwCount; ++i)
     {
-        EXPECT_NEAR(static_cast<float>(gpuDwData[i]),
-                    static_cast<float>(cpuResult[i]),
-                    hipdnn_test_sdk::utilities::conv::getToleranceWrw<DwType>())
-            << "Mismatch at index " << i;
+        if constexpr(std::is_integral_v<DwType>)
+        {
+            EXPECT_EQ(gpuDwData[i], cpuResult[i]) << "Mismatch at index " << i;
+        }
+        else
+        {
+            EXPECT_NEAR(static_cast<float>(gpuDwData[i]),
+                        static_cast<float>(cpuResult[i]),
+                        hipdnn_test_sdk::utilities::conv::getToleranceWrw<DwType>())
+                << "Mismatch at index " << i;
+        }
     }
 }
 
