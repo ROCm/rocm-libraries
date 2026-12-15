@@ -441,7 +441,6 @@ namespace
         CATCH_SIGNALS_AND_EXCEPTIONS_AS_FAILURES(testing_tensile_library_filename<>{}(GetParam()));
     }
     INSTANTIATE_TEST_CATEGORIES(tensile_library_filename);
-
 #endif // BUILD_WITH_TENSILE
 
     //
