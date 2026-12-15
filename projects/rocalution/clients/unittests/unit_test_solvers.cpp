@@ -3809,6 +3809,21 @@ TEST(solver_descriptor, copies_and_assignments_take_every_setting)
     }
 }
 
+TEST(iteration_control, init_replaces_both_iteration_limits_together)
+{
+    rocalution::IterationControl control;
+    control.Init(0, 1e-6, 1e8, 2, 5);
+    control.Init(0, 1e-6, 1e8, 10, 100);
+    EXPECT_EQ(control.GetMinimumIterations(), 10);
+    EXPECT_EQ(control.GetMaximumIterations(), 100);
+
+    control.Init(0, 1e-6, 1e8, 0, 5);
+    EXPECT_EQ(control.GetMinimumIterations(), 0);
+    EXPECT_EQ(control.GetMaximumIterations(), 5);
+    EXPECT_ASSERT_DEATH(control.Init(0, 1e-6, 1e8, -1, 5), "min >= 0");
+    EXPECT_ASSERT_DEATH(control.Init(0, 1e-6, 1e8, 3, 2), "min <= max");
+}
+
 TEST(iteration_control, non_finite_values_are_reported_and_stop_the_iteration)
 {
     const double inf = std::numeric_limits<double>::infinity();

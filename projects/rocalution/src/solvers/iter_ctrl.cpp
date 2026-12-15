@@ -81,9 +81,12 @@ namespace rocalution
 
     void IterationControl::Init(double abs, double rel, double div, int min, int max)
     {
+        assert(min >= 0);
+        assert(min <= max);
+
         this->InitTolerance(abs, rel, div);
-        this->InitMinimumIterations(min);
-        this->InitMaximumIterations(max);
+        this->minimum_iter_ = min;
+        this->maximum_iter_ = max;
     }
 
     bool IterationControl::InitResidual(double res)
