@@ -1,0 +1,121 @@
+{
+  "name": "PReluForward",
+  "compute_data_type": "${case.compute_data_type}",
+  "intermediate_data_type": "${case.intermediate_data_type}",
+  "io_data_type": "${case.io_data_type}",
+  "nodes": [
+    {
+      "name": "Positive",
+      "type": "PointwiseAttributes",
+      "compute_data_type": "float",
+      "inputs": {
+        "operation": "cmp_gt",
+        "relu_lower_clip": null,
+        "relu_upper_clip": null,
+        "relu_lower_clip_slope": null,
+        "axis_tensor_uid": null,
+        "swish_beta": null,
+        "elu_alpha": null,
+        "softplus_beta": null,
+        "in_2_tensor_uid": null,
+        "in_0_tensor_uid": 9,
+        "in_1_tensor_uid": 11
+      },
+      "outputs": {
+        "out_0_tensor_uid": 6
+      }
+    },
+    {
+      "name": "ScaledX",
+      "type": "PointwiseAttributes",
+      "compute_data_type": "float",
+      "inputs": {
+        "operation": "mul",
+        "relu_lower_clip": null,
+        "relu_upper_clip": null,
+        "relu_lower_clip_slope": null,
+        "axis_tensor_uid": null,
+        "swish_beta": null,
+        "elu_alpha": null,
+        "softplus_beta": null,
+        "in_2_tensor_uid": null,
+        "in_0_tensor_uid": 9,
+        "in_1_tensor_uid": 0
+      },
+      "outputs": {
+        "out_0_tensor_uid": 8
+      }
+    },
+    {
+      "name": "Forward",
+      "type": "PointwiseAttributes",
+      "compute_data_type": "float",
+      "inputs": {
+        "operation": "binary_select",
+        "relu_lower_clip": null,
+        "relu_upper_clip": null,
+        "relu_lower_clip_slope": null,
+        "axis_tensor_uid": null,
+        "swish_beta": null,
+        "elu_alpha": null,
+        "softplus_beta": null,
+        "in_0_tensor_uid": 9,
+        "in_1_tensor_uid": 8,
+        "in_2_tensor_uid": 6
+      },
+      "outputs": {
+        "out_0_tensor_uid": 10
+      }
+    }
+  ],
+  "tensors": [
+    {
+      "uid": 0,
+      "name": "Alpha",
+      "data_type": "${case.data_type}",
+      "dims": "${case.dims}",
+      "strides": "${case.strides}",
+      "virtual": false
+    },
+    {
+      "uid": 6,
+      "name": "Positive",
+      "data_type": "${case.data_type}",
+      "dims": "${case.dims}",
+      "strides": "${case.strides}",
+      "virtual": true
+    },
+    {
+      "uid": 8,
+      "name": "ScaledX",
+      "data_type": "${case.data_type}",
+      "dims": "${case.dims}",
+      "strides": "${case.strides}",
+      "virtual": true
+    },
+    {
+      "uid": 9,
+      "name": "X",
+      "data_type": "${case.data_type}",
+      "dims": "${case.dims}",
+      "strides": "${case.strides}",
+      "virtual": false
+    },
+    {
+      "uid": 10,
+      "name": "Y",
+      "data_type": "${case.data_type}",
+      "dims": "${case.dims}",
+      "strides": "${case.strides}",
+      "virtual": false
+    },
+    {
+      "uid": 11,
+      "name": "Zero",
+      "data_type": "${case.data_type}",
+      "dims": "${case.dims}",
+      "strides": "${case.strides}",
+      "virtual": false
+    }
+  ]
+}

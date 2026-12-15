@@ -77,7 +77,7 @@ extern "C" __global__ void PreluAlphaGradient(const T* x, const T* zero, const T
                                      + term % PRELU_SPATIAL;
             const float value = static_cast<float>(x[offset(i, 0)]);
             const float grad = static_cast<float>(dy[offset(i, 3)]);
-            sum += value > z ? z : product(grad, value);
+            sum += value > z ? 0.0f : product(grad, value);
         }
         sums[threadIdx.x] = sum;
         __syncthreads();

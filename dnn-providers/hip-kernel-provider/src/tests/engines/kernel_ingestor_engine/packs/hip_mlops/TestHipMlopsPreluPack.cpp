@@ -39,6 +39,10 @@ struct Spec
     bool shared = false;
     bool channelLast = false;
     bool bakedZero = false;
+    // The comparator ("zero") operand's runtime value. Every existing case leaves this at the
+    // default, so the comparator and the literal 0 happen to coincide; a nonzero value exercises
+    // the ordinary non-baked device-buffer path with a comparator that is not exactly 0.
+    float zero = 0.0f;
     data::DataType type = data::DataType::FLOAT;
     std::vector<int64_t> dims{2, 3, 5, 7};
 };
@@ -211,6 +215,16 @@ TEST(TestHipMlopsPreluPack, DeclinesMiswiredGraphsAndObservableIntermediates)
         [](data::GraphT& g) { tensor(g, 2).value.Set(data::Float32Value(0.25f)); },
         [](data::GraphT& g) { g.is_override_shape_enabled = true; },
         [](data::GraphT& g) { g.tensors.erase(g.tensors.begin()); },
+        [](data::GraphT& g) {
+            // Rank 6 exceeds the documented rank 1-5 contract; keep dims and strides the same
+            // length so this exercises the rank bound, not the separate length-mismatch check.
+            tensor(g, 1).dims = {2, 3, 5, 7, 1, 1};
+            tensor(g, 1).strides = {210, 70, 14, 2, 1, 1};
+        },
+        [](data::GraphT& g) {
+            tensor(g, 1).dims.clear();
+            tensor(g, 1).strides.clear();
+        },
     };
     for(size_t i = 0; i < mutations.size(); ++i)
     {
@@ -286,7 +300,8 @@ void checkDevice(Spec spec)
     }
     const DeviceBuffer<T> xBuffer(x.size(), x);
     const DeviceBuffer<T> alphaBuffer(alpha.size(), alpha);
-    const DeviceBuffer<T> zeroBuffer(span(zeroTensor), std::vector<T>(span(zeroTensor), T(0.0f)));
+    const DeviceBuffer<T> zeroBuffer(span(zeroTensor),
+                                     std::vector<T>(span(zeroTensor), T(spec.zero)));
     const DeviceBuffer<T> dyBuffer(dy.size(), dy);
     const DeviceBuffer<T> yBuffer(x.size());
     const DeviceBuffer<T> dxBuffer(x.size());
@@ -324,18 +339,21 @@ void checkDevice(Spec spec)
         if(spec.direction != Direction::BACKWARD)
         {
             EXPECT_EQ(static_cast<float>(y[index]),
-                      value > 0 ? value : static_cast<float>(T(value * slope)))
+                      value > spec.zero ? value : static_cast<float>(T(value * slope)))
                 << i;
         }
         if(spec.direction != Direction::FORWARD)
         {
             EXPECT_EQ(static_cast<float>(dx[index]),
-                      value > 0 ? grad : static_cast<float>(T(grad * slope)))
+                      value > spec.zero ? grad : static_cast<float>(T(grad * slope)))
                 << i;
-            if(!(value > 0))
+            if(!(value > spec.zero))
             {
                 expectedDalpha[channel] += static_cast<float>(T(grad * value));
             }
+            // The unmasked branch (value > spec.zero) contributes exactly 0 to the alpha
+            // gradient, independent of the comparator's own runtime value; expectedDalpha is
+            // left unchanged there (it already starts at 0).
         }
     }
     if(spec.direction != Direction::FORWARD)
@@ -389,6 +407,20 @@ TYPED_TEST(TestHipMlopsPreluDevice, RanksTwoThreeAndFive)
     vector.shared = true;
     vector.dims = {513};
     checkDevice<TypeParam>(vector);
+}
+
+TYPED_TEST(TestHipMlopsPreluDevice, NonBakedNonzeroComparatorAppliesToEveryOutput)
+{
+    // README.md documents the comparator ("zero") operand as "a scalar device tensor ... or a
+    // baked FLOAT zero": a non-baked device tensor may legitimately hold a nonzero runtime
+    // value. Every other case in this file leaves it at 0, so this is the only case that
+    // distinguishes the comparator's own runtime value from the literal 0 the alpha-gradient
+    // reduction must use for its unmasked-branch contribution.
+    SKIP_IF_NO_DEVICES();
+    Spec spec;
+    spec.direction = Direction::BOTH;
+    spec.zero = 0.5f;
+    checkDevice<TypeParam>(spec);
 }
 
 TEST(TestHipMlopsPreluDevice, BakedZeroNeedsNoDeviceBinding)
