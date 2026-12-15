@@ -308,32 +308,11 @@ class TestForwardBuffers:
         with pytest.raises(ValueError, match=r"tensors\['q'\]"):
             R._inputs(spec, s, {"q": np.zeros((1, 2))}, {"q": "bf16"}, seed=0)
 
-    @pytest.mark.parametrize(
-        "over, layout, keys",
-        [
-            ({}, "dense", {"q", "k", "v", "out"}),
-            ({"varlen": {"seq_lens_q": [3, 5]}}, "ragged",
-             {"q", "k", "v", "out", "cu_seqlens_q", "cu_seqlens_k"}),
-            ({"kv_cache": {"paged": True}, "seq_len": {"q": 1, "kv": 40}}, "paged",
-             {"q", "k", "v", "out", "cu_seqlens_q", "seqused_k", "block_table"}),
-        ],
-    )  # fmt: skip
-    def test_rdna_buffers_follow_the_request_layout(self, over, layout, keys):
-        spec = _spec(**over)
-        req, s, logical = self._bufs(spec, "gfx1151")
-        assert req.layout == layout
-        assert set(R.fwd_buffers("rdna", spec, s, req, logical)) == keys
-
-    def test_rdna_dense_keeps_the_logical_layout(self):
-        spec = _spec()
-        req, s, logical = self._bufs(spec, "gfx1151")
-        bufs = R.fwd_buffers("rdna", spec, s, req, logical)
-        assert np.array_equal(bufs["q"].host, logical["q"])
-
     def test_sinks_are_in_the_query_dtype(self):
         spec = _spec(sinks=True)
-        req, s, logical = self._bufs(spec, "gfx1151")
-        assert R.fwd_buffers("rdna", spec, s, req, logical)["sinks"].dtype == "bf16"
+        req, s, logical = self._bufs(spec, "gfx950")
+        bufs = R.fwd_buffers("unified_route", spec, s, req, logical)
+        assert bufs["sinks"].dtype == "bf16"
 
     def test_unified_outputs_unpack_to_logical(self):
         spec = _spec(fwd={"lse": True})
@@ -374,13 +353,6 @@ class TestForwardBuffers:
             req, s, logical = self._bufs(spec, "gfx950")
             with pytest.raises(R.NotRunnable, match="dense kernels"):
                 R.fwd_buffers("dense", spec, s, req, logical)
-
-    def test_rdna_token_lse_unpacks_from_head_major(self):
-        spec = _spec(varlen={"seq_lens_q": [3, 5]}, fwd={"lse": True})
-        req, s, _logical = self._bufs(spec, "gfx1151")
-        host = {"out": _filled((8, 4, 64)), "lse": _filled((4, 8))}
-        _out, lse = R._fwd_outputs("rdna", s, req, host)
-        assert np.array_equal(lse, host["lse"].T)
 
 
 class TestFwdAbiChoice:
@@ -571,11 +543,9 @@ class TestNotRunnable:
 
 
 class TestTolerance:
-    def test_fp8_kv_is_looser(self):
+    def test_fp8_kv_takes_its_dtype_values(self):
         fp8 = _spec(fp8={"kv": True}, kv_cache={"paged": True})
-        assert (
-            R.default_tolerance(fp8, "fwd")[1] > R.default_tolerance(_spec(), "fwd")[1]
-        )
+        assert R.default_tolerance(fp8, "fwd") == R.default_tolerance(_spec(), "fwd")
 
     def test_the_bound_scales_with_the_reference(self):
         tol = (1e-3, 2.5e-2)
@@ -586,9 +556,20 @@ class TestTolerance:
             pytest.approx(1e-3 + 0.25)
         )
 
-    def test_the_bound_grows_with_the_kv_length(self):
+    def test_only_the_backward_bound_grows_with_the_kv_length(self):
         tol = (0.0, 1e-2)
-        assert R.tolerance_bound(np.array([1.0]), tol, 4096) == pytest.approx(2e-2)
+        want = np.array([1.0])
+        assert R.tolerance_bound(want, tol, 4096, "fwd") == pytest.approx(1e-2)
+        assert R.tolerance_bound(want, tol, 4096, "bwd") == pytest.approx(2e-2)
+
+    def test_the_backward_growth_is_capped_at_one_half(self):
+        want = np.array([1.0])
+        assert R.tolerance_bound(want, (0.0, 2.5e-2), 1 << 30, "bwd") == 0.5
+
+    def test_lse_bounds_are_per_element(self):
+        bounds = R.lse_bounds(np.array([0.0, 10.0, -np.inf]))
+        assert bounds[:2] == pytest.approx([1e-2, 1e-2 + 0.1])
+        assert bounds[2] == np.inf
 
 
 def test_dense_varlen_needs_a_varlen_kernel_spec():

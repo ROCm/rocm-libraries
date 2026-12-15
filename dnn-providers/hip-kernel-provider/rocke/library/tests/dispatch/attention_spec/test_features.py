@@ -1,11 +1,10 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""``FEATURES.md`` has the generator's rows and columns, and every row is a valid spec.
+"""``FEATURES.md`` is the generator's current output, and every row is a valid spec.
 
-The cell values are not compared: they follow what dispatch serves, which an
-unrelated kernel change may move. Regenerate the file with
-``python -m dispatch.attention_spec.features --write``.
+A kernel or dispatch change that moves a cell must regenerate the table in the
+same change: ``python -m dispatch.attention_spec.features --write``.
 """
 
 from __future__ import annotations
@@ -27,6 +26,13 @@ def _tables(text: str) -> dict[str, list[list[str]]]:
         elif section and line.startswith("|") and not line.startswith("|---"):
             out[section].append([c.strip() for c in line.strip("|").split("|")])
     return out
+
+
+def test_the_committed_table_is_current():
+    committed = features.FEATURES_MD.read_text(encoding="utf-8")
+    assert (
+        committed == features.feature_table()
+    ), "FEATURES.md is stale: run `python -m dispatch.attention_spec.features --write`"
 
 
 @pytest.fixture(scope="module")

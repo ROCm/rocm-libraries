@@ -256,14 +256,36 @@ class TestCheckCatchesWrongOutputs:
         assert checked.max_abs["out"] <= checked.tolerance["out"]
         assert checked.max_abs["lse"] > checked.tolerance["lse"]
 
-    @pytest.mark.parametrize(
-        "tol, max_kv",
-        [((1e-3, 1e-1), 1 << 17), ((1e-3, 1e-1), 1 << 20), ((1e-3, 2.5e-2), 1 << 22)],
-        ids=["fp8_128k", "fp8_1m", "bf16_4m"],
-    )
-    def test_an_all_zero_output_fails_at_any_kv_length(self, tol, max_kv):
+    @pytest.mark.parametrize("kv", [131072, 1 << 20])
+    def test_an_all_zero_fp8_decode_output_fails_at_long_kv(self, kv):
+        # Long-context decode is the main FP8 K / V workload; the forward bound
+        # has no KV growth, so a zero output cannot pass however long the KV.
+        spec = _spec(seq_len={"q": 1, "kv": kv}, kv_cache={"paged": True},
+                     fp8={"kv": True})  # fmt: skip
         want = np.array([0.03, -0.02])
-        assert R.max_abs_error(np.zeros(2), want) > R.tolerance_bound(want, tol, max_kv)
+        tol = R.default_tolerance(spec, "fwd")
+        assert R.max_abs_error(np.zeros(2), want) > R.tolerance_bound(want, tol, kv)
+
+    def test_an_all_zero_fp8_decode_output_fails_the_check(self):
+        spec = _spec(batch=1, heads={"q": 2, "kv": 1}, seq_len={"q": 1, "kv": 131072},
+                     kv_cache={"paged": True}, fp8={"kv": True})  # fmt: skip
+        _shapes, logical = _inputs(spec)
+        _s, scale, run = _reference_run(spec, logical)
+        zero = np.zeros_like(run.outputs["out"])
+        run = dataclasses.replace(run, outputs=dict(run.outputs, out=zero))
+        assert not self._check(spec, run, scale).passed
+
+    @pytest.mark.parametrize("kv", [512, 32768])
+    def test_half_a_nat_on_the_lse_fails(self, kv):
+        spec = _spec(batch=1, heads={"q": 2}, seq_len={"q": 4, "kv": kv},
+                     mask="none", fwd={"lse": True})  # fmt: skip
+        _shapes, logical = _inputs(spec)
+        _s, scale, run = _reference_run(spec, logical)
+        lse = run.outputs["lse"] + 0.5
+        run = dataclasses.replace(run, outputs=dict(run.outputs, lse=lse))
+        checked = self._check(spec, run, scale)
+        assert not checked.passed
+        assert checked.max_abs["lse"] > checked.tolerance["lse"]
 
 
 class TestTime:

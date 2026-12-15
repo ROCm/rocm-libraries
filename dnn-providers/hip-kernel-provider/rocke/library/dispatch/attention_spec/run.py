@@ -88,24 +88,27 @@ class NotRunnable(NotImplementedError):
     caller can tell them from a ``NotImplementedError`` out of a launcher."""
 
 
-# ``check`` passes an output when, over the reference's finite cells,
-# ``max|got - want| <= atol + rtol * g * max|want|``, ``g = max(1, sqrt(max_kv
-# / 1024))``: the norm-relative bound and KV growth of the hipDNN backward
-# tests (``tests/sdpa/bwd_cases.py``, ``compare_bwd`` / ``TOLERANCE_BWD``),
-# whose values both directions take. Scaling by the output's own size keeps a
-# small output (long-KV decode averages many values) from passing whatever the
-# kernel wrote. ``g`` is capped so ``rtol * g <= 1/2``: an all-zero output then
-# fails whenever ``max|want| > 2 * atol`` (the residual blind spot is an output
-# that small). FP8 K / V adds the e4m3 rounding of P and the dequant (the
-# reference reads the same rounded K / V).
+# ``check`` passes O and the gradients when, over the reference's finite
+# cells, ``max|got - want| <= atol + rtol * g * max|want|``: the norm-relative
+# bound of the hipDNN backward tests (``tests/sdpa/bwd_cases.py``,
+# ``compare_bwd`` / ``TOLERANCE_BWD``), whose values both directions take.
+# ``g`` is that test's KV growth, ``max(1, sqrt(max_kv / 1024))``, for the
+# backward only: a gradient sums over the keys, while the forward O is a
+# softmax-weighted average whose error does not grow with them (``g = 1``).
+# Scaling by the output's own size keeps a small output (long-KV decode
+# averages many values) from passing whatever the kernel wrote; the backward
+# ``rtol * g`` is capped at 1/2, so an all-zero output fails in either direction
+# whenever ``max|want| > 2 * atol`` (the residual blind spot is an output that
+# small). FP8 K / V takes the bf16 values: the reference reads the same
+# e4m3-rounded K / V, so the kernel's own error is what is measured, and there
+# is no FP8 entry in the hipDNN tables to take instead.
 _TOLERANCE = {"fp16": (1e-4, 4e-3), "bf16": (1e-3, 2.5e-2)}
-_FP8_TOLERANCE = (1e-3, 1e-1)
 _MAX_RELATIVE = 0.5
 
-# LSE is log-domain and is accumulated in fp32 whatever the input type, so it
-# takes its own bound, with no KV growth: the hipDNN forward tests'
-# ``TOLERANCE_LSE`` (``tests/sdpa/helpers.py``), applied as
-# ``atol + rtol * max|want|``.
+# LSE is log-domain and accumulated in fp32 whatever the input type, so it is
+# graded per element, as the hipDNN forward tests grade it (``compare`` in
+# ``tests/sdpa/helpers.py``, ``TOLERANCE_LSE``): ``|got - want| <= atol + rtol
+# * |want|`` in every finite cell, with no KV growth.
 _LSE_TOLERANCE = (1e-2, 1e-2)
 
 # Input scales: K and V at 0.5 keep FP8 KV inside e4m3's range at a unit
@@ -114,28 +117,37 @@ _INPUT_STD = {"q": 1.0, "k": 0.5, "v": 0.5, "do": 1.0, "sinks": 1.0}
 
 
 def default_tolerance(spec: AttentionSpec, direction: str) -> tuple[float, float]:
-    """``(atol, rtol)`` of the bound ``check`` applies to ``direction`` of ``spec``
-    (see :func:`tolerance_bound`)."""
-    if direction == "fwd" and spec.fp8 is not None:
-        return _FP8_TOLERANCE
+    """``(atol, rtol)`` of the bound ``check`` applies to O and the gradients of
+    ``direction`` of ``spec`` (see :func:`tolerance_bound`); FP8 K / V takes its
+    ``dtype``'s values."""
+    del direction  # both directions take the same values
     return _TOLERANCE[spec.dtype]
 
 
 def tolerance_bound(
-    want: np.ndarray, tol: tuple[float, float], max_kv: int, *, lse: bool = False
+    want: np.ndarray, tol: tuple[float, float], max_kv: int, direction: str = "fwd"
 ) -> float:
-    """The largest ``|got - want|`` ``check`` accepts for reference ``want``:
-    ``atol + min(rtol * g, 1/2) * max|want|`` over its finite cells, or, for an
-    LSE (``lse=True``, ``tol`` ignored), ``1e-2 + 1e-2 * max|want|``."""
+    """The largest ``|got - want|`` ``check`` accepts for O or a gradient with
+    reference ``want``: ``atol + r * max|want|`` over its finite cells, ``r =
+    rtol`` forward and ``min(rtol * g, 1/2)`` backward (``g`` the KV growth)."""
     want = np.asarray(want, np.float64)
     finite = want[np.isfinite(want)]
     scale = float(np.abs(finite).max()) if finite.size else 0.0
-    if lse:
-        atol, rtol = _LSE_TOLERANCE
-        return atol + rtol * scale
     atol, rtol = tol
-    growth = max(1.0, math.sqrt(max_kv / 1024.0))
-    return atol + min(rtol * growth, _MAX_RELATIVE) * scale
+    if direction == "bwd":
+        growth = max(1.0, math.sqrt(max_kv / 1024.0))
+        rtol = min(rtol * growth, _MAX_RELATIVE)
+    return atol + rtol * scale
+
+
+def lse_bounds(want: np.ndarray) -> np.ndarray:
+    """Each LSE cell's bound, ``atol + rtol * |want|`` (``TOLERANCE_LSE``);
+    ``inf`` where ``want`` is not finite (that cell must match exactly, see
+    :func:`max_abs_error`)."""
+    atol, rtol = _LSE_TOLERANCE
+    want = np.asarray(want, np.float64)
+    with np.errstate(invalid="ignore"):
+        return np.where(np.isfinite(want), atol + rtol * np.abs(want), np.inf)
 
 
 # --------------------------------------------------------------------------
@@ -522,8 +534,8 @@ def _ints(values, dtype: str = "i32", name: str = "index buffer") -> Buffer:
 def _fwd_abi(result) -> str:
     """Which buffer builder the dispatched forward candidate takes.
 
-    The RDNA WMMA kernels have a builder (``"rdna"``, host-tested) but raise
-    :class:`NotRunnable` until it has run on RDNA hardware."""
+    The RDNA WMMA kernels raise :class:`NotRunnable`: their packing and launch
+    come back together once they have run on RDNA hardware."""
     from dispatch.attention import UNIFIED_ALGORITHMS
 
     candidate = result.candidate
@@ -574,24 +586,20 @@ def fwd_buffers(
     else:
         bufs["q"] = _float_buffer(logical["q"], q_type)
         bufs["out"] = _zeros(shapes.shape("out"), q_type)
-    paged = abi.startswith("unified") or layout == "paged"
-    if paged:
-        page = int(request.kv_block_size)
-        if abi.startswith("unified"):
-            from dispatch.attention.common import attention_problem
+    if abi.startswith("unified"):
+        from dispatch.attention.common import attention_problem
 
-            page = int(attention_problem(request).block_size)
+        page = int(attention_problem(request).block_size)
         k_cache, table = paged_cache(shapes, logical["k"], "k", page)
         v_cache, _ = paged_cache(shapes, logical["v"], "v", page)
         bufs["k"] = _float_buffer(k_cache, kv_type)
         bufs["v"] = _float_buffer(v_cache, kv_type)
         bufs["block_table"] = _ints(table, name="block_table")
         bufs["seqused_k"] = _ints(shapes.lens_kv, name="seqused_k")
-    elif token_major:  # RDNA ragged, dense varlen
+    elif token_major:  # dense varlen
         bufs["k"] = _float_buffer(shapes.tokens(logical["k"], "k"), kv_type)
         bufs["v"] = _float_buffer(shapes.tokens(logical["v"], "v"), kv_type)
-        name = "cu_seqlens_kv" if abi == "dense" else "cu_seqlens_k"
-        bufs[name] = _ints(shapes.cu_kv, name=name)
+        bufs["cu_seqlens_kv"] = _ints(shapes.cu_kv, name="cu_seqlens_kv")
     else:
         bufs["k"] = _float_buffer(logical["k"], kv_type)
         bufs["v"] = _float_buffer(logical["v"], kv_type)
@@ -599,8 +607,6 @@ def fwd_buffers(
         total_q = sum(shapes.lens_q)
         if _lse_token_rows(abi, shapes):
             bufs["lse"] = _zeros((total_q, shapes.heads_q, 1), "fp32")
-        elif token_major:
-            bufs["lse"] = _zeros((shapes.heads_q, total_q), "fp32")
         else:
             bufs["lse"] = _zeros((shapes.batch, shapes.heads_q, shapes.max_q), "fp32")
     if "sinks" in logical:
@@ -616,11 +622,9 @@ def _dense_varlen(selected) -> bool:
 
 def _token_major(abi: str, request, shapes: LogicalShapes) -> bool:
     """Whether the kernel reads Q / O as packed ``[total, H, D]`` tokens: the
-    unified kernels always, RDNA off its dense layout, dense kernels on varlen."""
+    unified kernels always, dense kernels on varlen."""
     if abi.startswith("unified"):
         return True
-    if abi == "rdna":
-        return str(request.layout) != "dense"
     return abi == "dense" and bool(shapes.varlen)
 
 
@@ -637,8 +641,6 @@ def _fwd_outputs(abi, shapes, request, host: Mapping[str, np.ndarray]):
     if lse is not None:
         if _lse_token_rows(abi, shapes):
             lse = shapes.lse_from_tokens(lse[..., 0])
-        elif token_major:
-            lse = shapes.lse_from_tokens(lse.T)
     return out, lse
 
 
@@ -746,8 +748,8 @@ class DirectionRun:
     split-KV path the execution, workspace included, is prepared once before
     timing (see :func:`_unified_route_launch`). ``max_abs`` is the largest
     error against the float64 reference per output and ``tolerance`` the bound
-    each must stay within (:func:`tolerance_bound`; both empty when not
-    checked); ``passed`` is ``None`` when not checked. ``outputs`` holds the
+    each must stay within (:func:`tolerance_bound`; for ``lse``, graded cell by
+    cell, the bound of its worst cell; both empty when not checked); ``passed`` is ``None`` when not checked. ``outputs`` holds the
     logical inputs as the kernel read them and the outputs, as float32 host
     arrays.
     """
@@ -1122,25 +1124,47 @@ def error_stats(got: np.ndarray, want: np.ndarray) -> tuple[float, float, float]
     return largest, float(diff.mean()), float(np.sqrt((diff * diff).mean()))
 
 
+def _lse_check(got: np.ndarray, want: np.ndarray) -> tuple[bool, float]:
+    """``(passed, bound)`` of the per-element LSE check (:func:`lse_bounds`);
+    ``bound`` is the one of the cell nearest to (or furthest past) its bound."""
+    got = np.asarray(got, np.float64)
+    want = np.asarray(want, np.float64)
+    if not math.isfinite(max_abs_error(got, want)):
+        return False, float(_LSE_TOLERANCE[0])
+    finite = np.isfinite(want)
+    if not finite.any():
+        return True, float(_LSE_TOLERANCE[0])
+    err = np.abs(got[finite] - want[finite])
+    bounds = lse_bounds(want[finite])
+    worst = int(np.argmax(err / bounds))
+    return bool((err <= bounds).all()), float(bounds[worst])
+
+
 def _checked(
     run: DirectionRun,
     pairs: Mapping[str, tuple[np.ndarray, np.ndarray]],
     tol: tuple[float, float],
     max_kv: int,
+    direction: str,
 ) -> DirectionRun:
-    """``run`` with each output's error and bound (:func:`tolerance_bound`)."""
+    """``run`` with each output's error, bound and verdict: O and the gradients
+    against :func:`tolerance_bound`, the LSE cell by cell (:func:`lse_bounds`;
+    its reported bound is the worst cell's)."""
     stats = {name: error_stats(got, want) for name, (got, want) in pairs.items()}
-    bounds = {
-        name: tolerance_bound(want, tol, max_kv, lse=name == "lse")
-        for name, (_got, want) in pairs.items()
-    }
+    bounds, ok = {}, {}
+    for name, (got, want) in pairs.items():
+        if name == "lse":
+            ok[name], bounds[name] = _lse_check(got, want)
+        else:
+            bounds[name] = tolerance_bound(want, tol, max_kv, direction)
+            ok[name] = stats[name][0] <= bounds[name]
     return dataclasses.replace(
         run,
         max_abs={n: s[0] for n, s in stats.items()},
         mean_err={n: s[1] for n, s in stats.items()},
         rms_err={n: s[2] for n, s in stats.items()},
         tolerance=bounds,
-        passed=all(stats[n][0] <= bounds[n] for n in stats),
+        passed=all(ok.values()),
     )
 
 
@@ -1150,7 +1174,7 @@ def _check_fwd(spec, shapes, run: DirectionRun, scale) -> DirectionRun:
     pairs = {"out": (shapes.tokens(out["out"], "out"), o_ref)}
     if "lse" in out:
         pairs["lse"] = (shapes.lse_tokens(out["lse"]), lse_ref)
-    return _checked(run, pairs, default_tolerance(spec, "fwd"), shapes.max_kv)
+    return _checked(run, pairs, default_tolerance(spec, "fwd"), shapes.max_kv, "fwd")
 
 
 def _check_bwd(spec, shapes, run: DirectionRun, scale) -> DirectionRun:
@@ -1173,7 +1197,7 @@ def _check_bwd(spec, shapes, run: DirectionRun, scale) -> DirectionRun:
         name: (shapes.tokens(out[name], name), want)
         for name, want in (("dq", ref.dq), ("dk", ref.dk), ("dv", ref.dv))
     }
-    return _checked(run, pairs, default_tolerance(spec, "bwd"), shapes.max_kv)
+    return _checked(run, pairs, default_tolerance(spec, "bwd"), shapes.max_kv, "bwd")
 
 
 # --------------------------------------------------------------------------

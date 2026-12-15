@@ -341,17 +341,19 @@ table), so `--check` also covers the kernel's table indirection.
 
 Inputs are rounded to the storage type first, so the reference sees the values
 the kernel reads. A spec with both blocks runs forward, then backward on the
-forward's own O and LSE. `--check` passes an output when, over the reference's
-finite cells, `max|got - ref| <= atol + min(rtol * g, 1/2) * max|ref|` with
-`g = max(1, sqrt(max_kv / 1024))`: the norm-relative bound and values of the
-hipDNN backward tests (`tests/sdpa/bwd_cases.py`, `TOLERANCE_BWD`), for both
-directions: bf16 atol 1e-3, rtol 2.5e-2; fp16 atol 1e-4, rtol 4e-3; FP8 K/V
-forward atol 1e-3, rtol 1e-1. The 1/2 cap makes an all-zero output fail at any
-KV length unless `max|ref| <= 2 * atol`. The LSE, log-domain and fp32 for
-every input type, has its own bound with no KV growth: `1e-2 + 1e-2 *
-max|ref|`, the values of the hipDNN forward tests' `TOLERANCE_LSE`
-(`tests/sdpa/helpers.py`). An empty row's `-inf` LSE must come back as
-`-inf`. `DirectionRun.tolerance` holds each output's bound.
+forward's own O and LSE. `--check` passes O and the gradients when, over the
+reference's finite cells, `max|got - ref| <= atol + r * max|ref|`: the
+norm-relative bound and values of the hipDNN backward tests
+(`tests/sdpa/bwd_cases.py`, `TOLERANCE_BWD`): bf16 atol 1e-3, rtol 2.5e-2;
+fp16 atol 1e-4, rtol 4e-3. Forward, `r = rtol` (O is a softmax-weighted
+average, its error does not grow with the KV length); backward,
+`r = min(rtol * g, 1/2)` with that test's KV growth `g = max(1, sqrt(max_kv /
+1024))`. FP8 K/V takes the bf16 values: the reference reads the same rounded
+K/V. An all-zero output therefore fails at any KV length unless
+`max|ref| <= 2 * atol`. The LSE is graded per element, as the hipDNN forward
+tests grade it (`TOLERANCE_LSE` in `tests/sdpa/helpers.py`):
+`|got - ref| <= 1e-2 + 1e-2 * |ref|` in every cell, with no KV growth. An empty
+row's `-inf` LSE must come back as `-inf`. `DirectionRun.tolerance` holds each output's bound (the LSE's worst cell's).
 
 `run` launches the forward through the same route production uses (unified
 2D / 3D with `backend="auto"`, as hipDNN's SDPA binding; dense and tuned
@@ -394,6 +396,6 @@ A new field needs: the dataclass field and its validation in `spec.py`, the
 property in `schema_v1.json`, a row in the tables above, its tailoring, a row in
 `features.py` (then regenerate `FEATURES.md`), and a test.
 `tests/dispatch/attention_spec/test_spec.py` fails if `spec.py` and the schema
-disagree on the field names; `test_features.py` fails if `FEATURES.md` lacks a
-row or column of `features.py`; `test_readme.py` fails if a "Reason contains"
+disagree on the field names; `test_features.py` fails if `FEATURES.md` is
+stale; `test_readme.py` fails if a "Reason contains"
 cell above stops matching what `explain` says.
