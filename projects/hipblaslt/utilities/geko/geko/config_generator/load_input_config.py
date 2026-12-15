@@ -500,13 +500,14 @@ _DATA_INIT_KEY = re.compile(r"DataInitType\w+|DataInitSeed")
 
 
 def _validate_gsu_and_data_init(config: Dict[str, Any]) -> None:
-    """Reject a non-boolean GSU_PER_MI and DATA_INIT entries that are not data-init settings.
+    """Reject a non-boolean GSU_PER_MI or FINAL_RETIME and DATA_INIT entries that are not data-init settings.
 
     Raises:
         ValueError: If either key holds a value the generator cannot emit.
     """
-    if not isinstance(config["GSU_PER_MI"], bool):
-        raise ValueError(f"GSU_PER_MI must be true or false, got {config['GSU_PER_MI']!r}")
+    for key in ("GSU_PER_MI", "FINAL_RETIME"):
+        if not isinstance(config[key], bool):
+            raise ValueError(f"{key} must be true or false, got {config[key]!r}")
     data_init = config["DATA_INIT"]
     if data_init is None:
         return

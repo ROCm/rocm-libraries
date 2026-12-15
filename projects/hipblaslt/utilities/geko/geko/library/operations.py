@@ -82,6 +82,7 @@ __all__ = [
     "extract_solutions",
     "merge",
     "create",
+    "create_command",
     "normalize",
     "from_dataframe",
     "from_full_dataframe",
@@ -443,6 +444,44 @@ def merge(
     run_silent_command(cmd)
 
 
+def create_command(
+    hipblaslt_path: str | Path, library_dir: str | Path, output_dir: str | Path, version: str = "5"
+) -> list:
+    """Build the TensileCreateLibrary command line that ``create`` runs.
+
+    Args:
+        hipblaslt_path (str | Path): Path to hipBLASLt installation.
+        library_dir (str | Path): Directory containing YAML library logic files.
+        output_dir (str | Path): Output directory for created library.
+        version (str, optional): Code object version to use. Defaults to "5".
+
+    Returns:
+        list: The command and its arguments.
+
+    Raises:
+        ValueError: If no valid YAML library logic files found.
+    """
+    hipblaslt_path = Path(hipblaslt_path)
+    library_dir = Path(library_dir)
+    lib_paths = list(library_dir.glob("**/*.yaml"))
+    if len(lib_paths) == 0:
+        raise ValueError(f"No valid libraries found in '{library_dir}'")
+
+    arch = load_library(lib_paths[0]).schedule
+    return [
+        str(hipblaslt_path / "tensilelite/tensilelite/bin/TensileCreateLibrary"),
+        "--code-object-version",
+        version,
+        "--library-format",
+        "msgpack",
+        "--architecture",
+        arch,
+        library_dir.resolve(),
+        output_dir,
+        "HIP",
+    ]
+
+
 def create(hipblaslt_path: str | Path, library_dir: str | Path, output_dir: str | Path, version: str = "5") -> None:
     """Create a TensileLite library from YAML library logic files using TensileCreateLibrary.
 
@@ -460,28 +499,9 @@ def create(hipblaslt_path: str | Path, library_dir: str | Path, output_dir: str 
     if not hipblaslt_path.is_dir():
         raise FileNotFoundError(f"hipBLASLt path not found: '{hipblaslt_path}'")
 
-    library_dir = Path(library_dir)
-    lib_paths = list(library_dir.glob("**/*.yaml"))
-    if len(lib_paths) == 0:
-        raise ValueError(f"No valid libraries found in '{library_dir}'")
-
-    arch = load_library(lib_paths[0]).schedule
-
-    logger.info(f"Calling TensileCreateLibrary on '{library_dir}'")
-    run_silent_command(
-        [
-            str(hipblaslt_path / "tensilelite/tensilelite/bin/TensileCreateLibrary"),
-            "--code-object-version",
-            version,
-            "--library-format",
-            "msgpack",
-            "--architecture",
-            arch,
-            library_dir.resolve(),
-            output_dir,
-            "HIP",
-        ]
-    )
+    cmd = create_command(hipblaslt_path, library_dir, output_dir, version)
+    logger.info(f"Calling TensileCreateLibrary on '{Path(library_dir)}'")
+    run_silent_command(cmd)
 
 def normalize(library_path: str | Path, output_path: str | Path, hipblaslt_path: ( str | Path) | None = None) -> None:
     """Normalize a TensileLite library using TensileNormalizeLibrary.

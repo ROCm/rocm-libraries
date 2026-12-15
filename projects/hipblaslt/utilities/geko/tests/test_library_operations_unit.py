@@ -273,6 +273,22 @@ def test_create_invokes_tensile_create_library(monkeypatch: pytest.MonkeyPatch, 
     assert "TensileCreateLibrary" in called["cmd"][0]
 
 
+def test_create_runs_the_command_that_create_command_builds(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    hip = tmp_path / "hip"
+    (hip / "tensilelite/tensilelite/bin").mkdir(parents=True)
+    libs = tmp_path / "libs"
+    libs.mkdir()
+    _write_library_yaml(libs, "x.yaml")
+
+    called = {}
+    monkeypatch.setattr(operations, "run_silent_command", lambda cmd: called.update(cmd=cmd))
+    operations.create(hip, libs, tmp_path / "out", version="4")
+
+    assert called["cmd"] == operations.create_command(hip, libs, tmp_path / "out", version="4")
+    assert called["cmd"][1:5] == ["--code-object-version", "4", "--library-format", "msgpack"]
+    assert called["cmd"][-3:] == [libs.resolve(), tmp_path / "out", "HIP"]
+
+
 def test_from_dataframe_requires_lib_column(tmp_path: Path) -> None:
     df = pd.DataFrame(
         [

@@ -42,6 +42,38 @@ hipBLASLt Logs → Configure → Optimize   →    Benchmark → Filter → Merg
                  Configs  (Ductile or full)   Analysis   Library Integration
 ```
 
+### Final strategy / XCD re-timing (gfx950 subtile)
+
+For the gfx950 subtile search space, `geko --tune` re-times every tuned winner once more before the libraries are merged. After the Ductile GA picks one winner per problem (`build_*/3_LibraryLogic/*.yaml`), and before `process_duplicates`, merging and analysis, the winner is timed at all ten `(TileProcessingStrategy, WorkGroupMappingXCC)` pairs, `{StreamK, DataParallel} x {-1, 1, 2, 4, 8}`, with every other parameter unchanged. The fastest one is written back into the logic. The result is geko's own output; nothing is picked by hand.
+
+How it works:
+
+- Each variant is the winner's solution with the selector pair changed through TensileLite's `normalize_execution_policy`, the way TensileLite's own experimental-library patching does it. Variants TensileLite rejects (for example `DataParallel` with a non-`StaticGrid` work assignment, or an auto XCC with an XCC mapping) are dropped and recorded with the reason.
+- All variants of all winners of a library file are built into one library with TensileCreateLibrary. The ten pairs compile to only four distinct kernels (TensileCreateLibrary deduplicates the rest), so the build is short.
+- The variants are timed with `hipblaslt-bench` (geko's ranking metric, the one behind `analyze`), by solution index, with the usual adaptive timing, rotating buffer 512 and cache flush. `RETIME_ROUNDS` (3) interleaved rounds are run, so slow drift of the device hits every variant alike, and the median of the `us` column is kept. Every variant is also validated with the same norm check `analyze` uses and must be below `--err-thr`.
+- This uses `hipblaslt-bench` on a TensileCreateLibrary-built library rather than a TensileLite client job, because a winner only exists as a library-logic solution that a TensileLite benchmark job cannot ingest.
+
+Selection rule, per (library file, size): the GA winner is the baseline. A variant replaces it only if `baseline_us / variant_us >= RETIME_MIN_GAIN` (1.02), where each `us` is the median over the interleaved rounds. Among the qualifying variants the fastest wins; exact ties go to the baseline, then to the earlier entry of `RETIME_VARIANTS`. Only variants that timed and validated are candidates. If the baseline itself is unusable (no timing, crashed, or failed validation) the fastest valid variant wins without the gain test; if nothing is usable the GA winner is kept.
+
+The margin is 2% because adaptive timing already targets a 0.5% relative standard error, the three interleaved medians reduce run-to-run drift, and picking the maximum of up to nine competitors inflates the apparent gain by roughly one noise sigma. It sits below the 3% `up_thr` that `analyze` applies later against the shipped library. Geko had no earlier candidate-versus-candidate tie rule (only `up_thr` for tuned versus reference, and "keep the highest GFLOPS" for duplicate sizes), so this rule is new.
+
+Switch and outputs:
+
+- `FINAL_RETIME` (a `--list` YAML key, default `True`) turns the pass on or off. It is only effective in the subtile search space; other search spaces never run it.
+- `workdir/retime.csv` has one row per (library file, size, variant) with the columns `build, lib, m, n, batch_count, k, strategy, xcc, solution_index, ga_winner, status, reason, us, rounds_us, gflops, error, ratio_vs_ga, chosen, decision`. `status` is `timed`, `dropped`, `failed_validation`, `no_solution` or `crashed`; `decision` is `kept`, `switched`, `switched_baseline_unusable` or `kept_nothing_usable` on the chosen row. A library file or size that is not re-timed gets one `skipped` row (hand-written kernel, no subtile solution) or `error` row.
+- `build_*/retime/<library>/` holds the per-file `retime.csv`, the TensileCreateLibrary log `tcl.log`, the variant `logic/` and `lib/`, and the benchmark files.
+- A re-run of `--tune` does not re-time a library file whose `retime/<library>/retime.csv` exists, so a winner is never re-timed from an already changed baseline. Delete that file to force it.
+- The pass is best effort: a library file that cannot be re-timed keeps its GA winners, logs a warning and gets an `error` row; the tune continues. A switched size gets a new solution without `CustomKernel` and `SolutionUID` (merging assigns a fresh one) and the measured `hipblaslt-Gflops`.
+- `--search` (dense search over shipped solutions) is not affected.
+
+#### Interaction with the shipped-kernel comparison
+
+The pass runs on the GA winner in `3_LibraryLogic`, which never contains the shipped kernel: the comparison with the shipped kernel happens later in `optim.analyze`, where `winner == "reference"` is decided. So the pass does not re-time the shipped kernel's strategy and XCC. It is a compiled shipped solution with no logic to edit, and changing the reference would defeat the comparison. The pass runs before `analyze`, so the `analyze` mask `_solution_changed(df) * (ratio >= up_thr) * valid` sees the best-of-ten tuned side. The pass can only raise the tuned side relative to the GA winner (it never knowingly lowers it), and so it can only increase the number of sizes where the tuned kernel clears `up_thr`. The `_solution_changed` guard still drops a re-timed winner whose solution name equals the shipped one.
+
+#### Interaction with the 3% keep rule
+
+The benchmark-time rule is: the tuned kernel is kept only if it takes at most 0.97 times the shipped kernel's median time in `hipblaslt-bench -j 100 -i 1000 --rotating 512 --flush`; otherwise the shipped kernel is kept. The analysis tooling applies it to the final benchmark, independently of this pass. The pass only maximizes the tuned side of that comparison. Its 2% margin is a within-tuned noise margin and is deliberately smaller than the 3% (geko's own `analyze` uses `up_thr` 1.03, that is tuned <= 0.971 x shipped). It uses the same tool (`hipblaslt-bench`, adaptive timing, rotating 512, flush), but a different run length and device, so a variant that wins the pass is not guaranteed to survive the 3% rule. No re-timing decision depends on the shipped time.
+
 ### Search Workflow (Dense Benchmarking - Offline Tuning)
 Performs exhaustive search across existing solutions:
 
@@ -144,6 +176,7 @@ workdir/
 ├── hipblaslt-log-mask64.out       # hipblaslt-bench output 
 ├── summary.csv                    # GEMM contribution analysis
 ├── gemms.csv                      # Extracted unique GEMMs
+├── retime.csv                     # Final strategy / XCC re-timing report (gfx950 subtile only)
 ├── optimizations/                 # Phase 1: Configuration output
 │   ├── BBS_TN_0.yaml              # TensileLite config for GEMM type
 │   ├── BBS_TN_0.sh                # Execution script
@@ -153,6 +186,8 @@ workdir/
 │       ├── ...
 │       ├── 3_LibraryLogic/        # Optimized kernel libraries
 │       │   └── *.yaml             # Individual library files
+│       ├── retime/                # Re-timing work files per library file (gfx950 subtile only)
+│       │   └── <library>/         # retime.csv, tcl.log, logic/, lib/, bench/
 │       ├── *-tensilelite.log      # Detailed tuning logs
 │       └── *-optimization.log     # Optimization logs
 ├── libs/                          # Merged optimized libraries

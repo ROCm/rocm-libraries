@@ -546,6 +546,8 @@ class RunState:
     - whether configuration and optimization steps are complete.
     - whether the tuning configs include epilogues (EPILOGUES key); older state
       files without it load as True.
+    - whether the gfx950 subtile final re-timing pass runs (retime); states written
+      before it load as False.
     """
 
     input_sha256: str
@@ -555,6 +557,7 @@ class RunState:
     configured: bool = False
     optimized: bool = False
     epilogues: bool = True
+    retime: bool = False
 
     @classmethod
     def create(cls, input_path: str | Path) -> "RunState":

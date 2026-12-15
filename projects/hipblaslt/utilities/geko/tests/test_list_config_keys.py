@@ -133,6 +133,7 @@ def test_configure_applies_overrides_below_explicit_args(tmp_path: Path, monkeyp
         ("MX_SCALE_TYPE", "F8", None),
         ("MX_A_2D", "1", False),
         ("EPILOGUES", "0", True),
+        ("FINAL_RETIME", "0", True),
         ("LIBRARY_TYPE", "Equality", "OOB"),
     ],
 )

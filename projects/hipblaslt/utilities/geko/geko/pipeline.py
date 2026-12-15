@@ -485,7 +485,9 @@ def run_configure(
     logger.info("Configuration phase completed successfully!")
 
     state.configured = True
-    state.epilogues = bool((config or {}).get("EPILOGUES", True))
+    cfg = config or {}
+    state.epilogues = bool(cfg.get("EPILOGUES", True))
+    state.retime = bool(cfg.get("FINAL_RETIME", True)) and cfg.get("search_space") == "subtile"
     state.dump(state_path)
 
 
@@ -575,6 +577,7 @@ def run_optimize(
     logger.info(f"Jobs per device: {n_slots}")
     logger.info(f"Performance threshold: {up_thr}")
     logger.info(f"Error threshold: {err_thr}")
+    logger.info(f"Final re-timing: {'on' if state.retime else 'off'}")
 
     n_gemms, n_completed, n_failed = optim.utils.check_progress(input_dir)
     logger.debug(
@@ -625,6 +628,12 @@ def run_optimize(
 
     if n_completed == 0:
         raise ValueError(f"No GEMMs completed out of {n_gemms} in {input_dir}")
+
+    # Before process_duplicates so it measures the re-timed winners and its build_*/lib cache is current.
+    if state.retime:
+        optim.retime_winners(
+            hipblaslt_path, input_dir, devices=devices, err_thr=err_thr, report_path=workdir / "retime.csv"
+        )
 
     optim.process_duplicates(hipblaslt_path, input_dir, devices)
 

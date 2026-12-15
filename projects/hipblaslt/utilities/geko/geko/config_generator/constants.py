@@ -570,6 +570,9 @@ _CONFIG_OPTIONAL_COMMON = {
     "ONE_SIZE_PER_CONFIG": True,
     "MI_FILTER": 2,
     "EPILOGUES": True,
+    # Re-time each tuned subtile winner at every TileProcessingStrategy / WorkGroupMappingXCC
+    # pair and keep the fastest. Only effective in the subtile search space.
+    "FINAL_RETIME": True,
     # Give each MI group the GlobalSplitU that MIDesign picks for it (the smallest GSU that
     # fills the CUs at this size), with or without StreamK. False leaves the gfx1250 generic
     # profile on its single GlobalSplitU -1, which Tensile resolves at run time.
@@ -607,6 +610,7 @@ LIST_FORWARDED_KEYS = (
     "ONE_SIZE_PER_CONFIG",
     "MI_FILTER",
     "EPILOGUES",
+    "FINAL_RETIME",
     "GSU_PER_MI",
     "DATA_INIT",
     "ROTATING_BUFFER",
