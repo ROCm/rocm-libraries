@@ -2764,6 +2764,13 @@ inline flatbuffers::FlatBufferBuilder
 {
     flatbuffers::FlatBufferBuilder builder;
 
+    // A fused intermediate is virtual: the matmul output when a bias or activation follows,
+    // the bias output when an activation follows.
+    const bool hasActivation
+        = activMode != hipdnn_flatbuffers_sdk::data_objects::PointwiseMode::UNSET;
+    const bool matmulOutputVirtual = doBias || hasActivation;
+    const bool biasOutputVirtual = doBias && hasActivation;
+
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::TensorAttributes>>
         tensorAttributes;
     int64_t tensorUid = 1;
@@ -2778,7 +2785,7 @@ inline flatbuffers::FlatBufferBuilder
 
     const auto cMatmulTensorUid = tensorUid++;
     tensorAttributes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
-        builder, cMatmulTensorUid, "C_matmul", dataType, &cStrides, &cDims));
+        builder, cMatmulTensorUid, "C_matmul", dataType, &cStrides, &cDims, matmulOutputVirtual));
 
     int64_t biasTensorUid;
     int64_t cBiasTensorUid;
@@ -2795,7 +2802,7 @@ inline flatbuffers::FlatBufferBuilder
         cBiasTensorUid = tensorUid++;
         tensorAttributes.push_back(
             hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
-                builder, cBiasTensorUid, "C_bias", dataType, &cStrides, &cDims));
+                builder, cBiasTensorUid, "C_bias", dataType, &cStrides, &cDims, biasOutputVirtual));
     }
 
     const auto cTensorUid = tensorUid;
@@ -3316,7 +3323,13 @@ inline flatbuffers::FlatBufferBuilder
                             bool alibiMask = false,
                             bool paddingMask = false,
                             bool causalMask = false,
-                            bool overrideShapeEnabled = false)
+                            bool overrideShapeEnabled = false,
+                            bool withSinkToken = false,
+                            bool withDsinkToken = false,
+                            bool withRngDump = false,
+                            bool isDeterministicAlgorithm = false,
+                            flatbuffers::Optional<int64_t> maxTotalSeqLenQ = flatbuffers::nullopt,
+                            flatbuffers::Optional<int64_t> maxTotalSeqLenKv = flatbuffers::nullopt)
 {
     flatbuffers::FlatBufferBuilder builder;
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::TensorAttributes>>
@@ -3390,6 +3403,55 @@ inline flatbuffers::FlatBufferBuilder
         scaleUid = flatbuffers::Optional<int64_t>(sUid);
     }
 
+    // Sink and its gradient: [1, H_q, 1, 1] FLOAT; rng_dump: [B, H_q, S_q, S_kv] FLOAT.
+    flatbuffers::Optional<int64_t> sinkTokenUid = flatbuffers::nullopt;
+    flatbuffers::Optional<int64_t> dsinkTokenUid = flatbuffers::nullopt;
+    flatbuffers::Optional<int64_t> rngDumpUid = flatbuffers::nullopt;
+    const std::vector<int64_t> sinkDims = {1, qDims[1], 1, 1};
+    const std::vector<int64_t> sinkStrides = {qDims[1], 1, 1, 1};
+    if(withSinkToken)
+    {
+        const auto sUid = uid++;
+        tensorAttributes.push_back(
+            hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
+                builder,
+                sUid,
+                "sink_token",
+                hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
+                &sinkStrides,
+                &sinkDims));
+        sinkTokenUid = flatbuffers::Optional<int64_t>(sUid);
+    }
+    if(withDsinkToken)
+    {
+        const auto dsUid = uid++;
+        tensorAttributes.push_back(
+            hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
+                builder,
+                dsUid,
+                "dsink_token",
+                hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
+                &sinkStrides,
+                &sinkDims));
+        dsinkTokenUid = flatbuffers::Optional<int64_t>(dsUid);
+    }
+    if(withRngDump)
+    {
+        const std::vector<int64_t> rngDumpDims = {qDims[0], qDims[1], qDims[2], kDims[2]};
+        const std::vector<int64_t> rngDumpStrides
+            = {qDims[1] * qDims[2] * kDims[2], qDims[2] * kDims[2], kDims[2], 1};
+        const auto rUid = uid++;
+        tensorAttributes.push_back(
+            hipdnn_flatbuffers_sdk::data_objects::CreateTensorAttributesDirect(
+                builder,
+                rUid,
+                "rng_dump",
+                hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT,
+                &rngDumpStrides,
+                &rngDumpDims));
+        rngDumpUid = flatbuffers::Optional<int64_t>(rUid);
+    }
+
     const auto sdpaBwdAttributes
         = hipdnn_flatbuffers_sdk::data_objects::CreateSdpaBackwardAttributes(
             builder,
@@ -3414,7 +3476,19 @@ inline flatbuffers::FlatBufferBuilder
             flatbuffers::nullopt, // dbias_tensor_uid
             alibiMask,
             paddingMask,
-            causalMask);
+            causalMask,
+            false, // causal_mask_bottom_right
+            flatbuffers::nullopt, // dropout_probability
+            flatbuffers::nullopt, // attn_scale_value
+            flatbuffers::nullopt, // left_bound
+            flatbuffers::nullopt, // right_bound
+            hipdnn_flatbuffers_sdk::data_objects::DiagonalAlignment::TOP_LEFT,
+            sinkTokenUid,
+            dsinkTokenUid,
+            rngDumpUid,
+            isDeterministicAlgorithm,
+            maxTotalSeqLenQ,
+            maxTotalSeqLenKv);
 
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
     nodes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(
@@ -3438,7 +3512,10 @@ inline flatbuffers::FlatBufferBuilder
     return builder;
 }
 
-inline flatbuffers::FlatBufferBuilder createValidCustomOpGraph()
+/// A one-node custom op graph, input uid 1 to output uid 2; @p declaredFlops sets the node's
+/// declared work when given.
+inline flatbuffers::FlatBufferBuilder
+    createValidCustomOpGraph(flatbuffers::Optional<int64_t> declaredFlops = flatbuffers::nullopt)
 {
     flatbuffers::FlatBufferBuilder builder;
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::TensorAttributes>>
@@ -3467,7 +3544,7 @@ inline flatbuffers::FlatBufferBuilder createValidCustomOpGraph()
     const std::vector<uint8_t> data = {0x01, 0x02};
 
     const auto customOpAttr = hipdnn_flatbuffers_sdk::data_objects::CreateCustomOpAttributesDirect(
-        builder, "my_plugin_op", &inputUids, &outputUids, &data);
+        builder, "my_plugin_op", &inputUids, &outputUids, &data, declaredFlops);
 
     std::vector<::flatbuffers::Offset<hipdnn_flatbuffers_sdk::data_objects::Node>> nodes;
     nodes.push_back(hipdnn_flatbuffers_sdk::data_objects::CreateNodeDirect(

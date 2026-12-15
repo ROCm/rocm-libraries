@@ -65,13 +65,6 @@ struct matched_int
                                    std::conditional_t<sizeof(T) == 16, rocprim::int128_t, void>>>>>;
 };
 
-template<class T, class = void>
-constexpr bool has_operator_left_shift_v = false;
-
-template<class T>
-constexpr bool has_operator_left_shift_v<T, std::void_t<decltype(std::declval<T&>() << sizeof(T))>>
-    = true;
-
 template<class SizeType, class SizeIn>
 static inline constexpr auto in_range(const SizeIn& size)
 {
@@ -326,16 +319,6 @@ struct device_topk_air_impl
         discard
     };
 
-    enum class flip_strategy
-    {
-        // Does nothing, will call extract_digit directly
-        no_flip,
-        // Make input type unsigned, and move all values to fit unsigned type
-        input_flip,
-        // Flip only two’s complement or extracted digit
-        output_flip
-    };
-
     // In the implementaion of function `extract_digit`, we are confident that unrelated bits are zeros
     // So we can directly use the native operator
     ROCPRIM_DEVICE ROCPRIM_FORCE_INLINE
@@ -572,41 +555,15 @@ struct device_topk_air_impl
         constexpr auto histogram_size
             = Iteration == (num_iterations - 1) ? num_buckets_last_iteration : num_buckets;
 
-        digit_t digit;
-        if constexpr(rocprim::is_integral<key_in_t>::value && rocprim::is_signed<key_in_t>::value)
-        {
-            // TODO: Can also use output_flip or input_flip, need to see which is generally faster
-            // need to run some benchmarks to see which is faster
-            digit = extract_digit_flip_xaxis<flip_strategy::output_flip, key_codec>(
-                key,
-                start_bits, // Start bit of the sequence of bits to extract
-                cur_bits, // How many bits to extract
-                decomposer);
-        }
-        else if constexpr(rocprim::is_integral<key_in_t>::value
-                          && rocprim::is_unsigned<key_in_t>::value)
-        {
-            digit = extract_digit_flip_xaxis<flip_strategy::no_flip, key_codec>(
-                key,
-                start_bits, // Start bit of the sequence of bits to extract
-                cur_bits, // How many bits to extract
-                decomposer);
-        }
-        else if constexpr(rocprim::is_floating_point<key_in_t>::value)
-        {
-            digit = extract_digit_flip_xaxis<flip_strategy::output_flip, key_codec>(
-                key,
-                start_bits, // Start bit of the sequence of bits to extract
-                cur_bits, // How many bits to extract
-                decomposer);
-        }
-        else
-        {
-            // In this else branch, key_in_t must be custom types
-            static_assert(
-                false,
-                "please use ::rocprim::traits::define to specify what data format is key_in_t.");
-        }
+        digit_t digit = key_codec::template extract_digit<Decomposer>(
+            // Extracts digit values. Digits are extracted from the most
+            // significant bit to the least significant bit. For signed or floating-point
+            // types, the position must be adjusted for negative values.
+            traits::radix_key_codec::codec_base<key_in_t>::template twiddle_in<KillNegativeZeros>(
+                key),
+            start_bits, // Start bit of the sequence of bits to extract
+            cur_bits, // How many bits to extract
+            decomposer);
 
         if constexpr(SelectMin)
         {

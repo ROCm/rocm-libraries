@@ -7,8 +7,7 @@ strategy** for scaling to more toolchains and more targets.
 
 > **Lifecycle.** This is a design/working note, not reference documentation.
 > Fold §1–§2 into `dsl_docs/architecture/` once they stop changing, and delete
-> the rest as §4's items land. Related: the decl-table half of this problem is
-> tracked in [`f8f6f4_and_decl_validation_plan.md`](f8f6f4_and_decl_validation_plan.md).
+> the rest as §4's items land.
 
 > **Historical survey environment.** The original probes used AMD clang
 > 23.0.0git and COMGR package metadata reporting ROCm 7.13. That recorded
@@ -156,7 +155,7 @@ Twelve tests. They fall into three groups, and the sizes are the interesting par
 |---|---|---|
 | internal consistency | 9 | the partition is exhaustive, markers match constants, no hand-rolled lists, unknown flavors raise, compiler majors map to baseline flavors |
 | cross-engine agreement | 2 | `test_cpp_engine_accepts_exactly_the_python_flavor_set`, `test_cpp_backend_path_accepts_every_known_flavor` |
-| **toolchain conformance** | **1** | `test_datalayout_matches_hipcc_emitted_ir` — the only one that compares against a real toolchain, and only for the flavor of the `hipcc` on PATH |
+| **toolchain conformance** | **1** | `test_datalayout_matches_hip_compiler_emitted_ir` — the only one that compares against a real toolchain, and only for the flavor of the `amdclang++` on PATH |
 
 ### 1.7 How the three gates treat the flavor axis
 
@@ -164,7 +163,7 @@ Twelve tests. They fall into three groups, and the sizes are the interesting par
 |---|---|---|
 | golden (`rocke_representative_ir_sha256/`) | **all three, from any host** | flavor is an explicit *input* to `lower_case(case, flavor)`; pure Python emission, no toolchain needed. Each per-family JSON shard stores one sub-document per flavor under `flavors:`. |
 | emitted-IR validity (`tools/check_ir_validity.py`) | **host flavor only** | it compiles and links; only the installed toolchain can judge |
-| byte-identity (`tools/check_byte_identity.py`) | one flavor per run, selected **ambiently** | no `--flavor` argument; both engines read `ROCKE_LLVM_FLAVOR`, so CLAUDE.md's recipe is three separate invocations with the env var set |
+| byte-identity (`tools/check_byte_identity.py`) | `.ll` lanes: one flavor per run, selected **ambiently**; serialized-IR lane: host flavor | no `--flavor` argument; both engines read `ROCKE_LLVM_FLAVOR`, so CLAUDE.md's recipe is three separate invocations with the env var set. The serialized IR comes before lowering, so its lane ignores the selected flavor |
 
 ---
 
@@ -197,7 +196,7 @@ flavor axis alone. `_need()` (`:1536`) sets a flag and validates nothing.
 
 This is the structural cause of two already-diagnosed bugs: B9 (`ds.read.tr16.b128`,
 fictional on the gfx950 path, real-but-different on the gfx1250 path, one table
-row for both) and the tiled-3D arch-routing bug (`f8f6f4_..._plan.md` §4.10).
+row for both) and the tiled-3D arch-routing bug (§4.10 of the out-of-tree f8f6f4 and declaration-validation plan).
 
 The `arch or "gfx950"` default makes it worse: a caller that forgets `arch=`
 silently gets gfx950 rather than an error. Several such call sites were found and
@@ -396,7 +395,7 @@ state entirely: a flavor with no column is absent, and absence skips rather than
 reds.
 
 Catches B3, B4 and B9 immediately, and unlike the module gate does **not** depend
-on a corpus case happening to emit them (`f8f6f4_..._plan.md` §4.8 admits that
+on a corpus case happening to emit them (§4.8 of the out-of-tree f8f6f4 plan admits that
 limitation explicitly).
 
 **R2 — make `_need()` arch-aware; land it warn-only.**

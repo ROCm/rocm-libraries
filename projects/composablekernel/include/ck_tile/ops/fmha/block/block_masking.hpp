@@ -7,6 +7,29 @@
 
 namespace ck_tile {
 
+// A split count with the magic numbers of the division by it, for kernels whose host has
+// them: on the device a division by the plain count is a run-time one.
+struct SplitCountMdiv
+{
+    index_t value;
+    mdiv2 mdiv;
+
+    CK_TILE_HOST_DEVICE constexpr operator index_t() const { return value; }
+};
+
+namespace detail {
+// ceil(n / num_splits) of a non-negative n
+CK_TILE_HOST_DEVICE constexpr index_t split_divide_ceil(index_t n, index_t num_splits)
+{
+    return integer_divide_ceil(n, num_splits);
+}
+CK_TILE_HOST_DEVICE index_t split_divide_ceil(index_t n, const SplitCountMdiv& num_splits)
+{
+    return static_cast<index_t>(
+        num_splits.mdiv.div(static_cast<uint32_t>(n + num_splits.value - 1)));
+}
+} // namespace detail
+
 enum struct GenericAttentionMaskEnum
 {
     NO_MASK = 0,
@@ -320,6 +343,18 @@ struct GenericAttentionMask
         }
     }
 
+    // Same contract as SimplifiedGenericAttentionMask::IsEdgeTileForValidRows. This mask keeps the
+    // conservative IsEdgeTile answer: without a local window it never tests the bottom edge, and
+    // the local-window form is not narrowed to the valid rows.
+    template <index_t TileHeight, index_t TileWidth>
+    CK_TILE_HOST_DEVICE constexpr auto IsEdgeTileForValidRows(index_t i_tile_top,
+                                                              index_t i_tile_left,
+                                                              number<TileHeight> h,
+                                                              number<TileWidth> w) const
+    {
+        return IsEdgeTile(i_tile_top, i_tile_left, h, w);
+    }
+
     // the key sequence length, i.e. one past the last valid X index
     CK_TILE_HOST_DEVICE constexpr index_t GetXTotal() const { return x_total; }
 
@@ -447,11 +482,12 @@ struct SimplifiedGenericAttentionMask
     }
 
     // Like the overload above, but divides only the tiles inside the mask range among the splits.
-    template <index_t TileHeight, index_t TileWidth>
+    // NumSplits: index_t or SplitCountMdiv.
+    template <index_t TileHeight, index_t TileWidth, typename NumSplits>
     CK_TILE_HOST_DEVICE constexpr auto GetSplitTileRangeAlongX(index_t i_y,
                                                                number<TileHeight> height,
                                                                number<TileWidth> width,
-                                                               index_t num_splits,
+                                                               const NumSplits& num_splits,
                                                                index_t i_split) const
     {
         auto [origin_start, origin_end] = GetTileRangeAlongX(i_y, height, width);
@@ -561,6 +597,19 @@ struct SimplifiedGenericAttentionMask
         }
     }
 
+    // The valid key columns of row i_y as (x_start, width): IsOutOfBoundUnsigned(i_y, i_x) is
+    // uint32_t(i_x - x_start) >= width. Lets a caller form the row's bounds once for all its
+    // columns.
+    CK_TILE_HOST_DEVICE constexpr auto GetRowRangeUnsigned(index_t i_y) const
+    {
+        static_assert(IsMasking);
+        const index_t x_start = -y + i_y + 1;
+        const index_t x_end   = min(i_y + x, x_total);
+        const uint32_t width =
+            i_y < y_total && x_start < x_end ? uint32_t(x_end) - uint32_t(x_start) : 0u;
+        return ck_tile::make_tuple(x_start, width);
+    }
+
     CK_TILE_HOST_DEVICE constexpr auto IsOutOfSinkBound(index_t i_y, index_t i_x) const
     {
         if constexpr(!IsMasking)
@@ -613,20 +662,28 @@ struct SimplifiedGenericAttentionMask
     }
 
     // IsEdgeTile, but rows at or past y_total are ignored when deciding whether the tile needs
-    // the per-pixel mask. The caller must never store those rows.
+    // the per-pixel mask. The caller must never store those rows. Without masking this is
+    // IsEdgeTile: the scheduled TDM pipelines also call it for padded key lengths.
     template <index_t TileHeight, index_t TileWidth>
-    CK_TILE_HOST_DEVICE constexpr auto
-    IsEdgeTileForValidRows(index_t i_y, index_t i_x, number<TileHeight>, number<TileWidth>) const
+    CK_TILE_HOST_DEVICE constexpr auto IsEdgeTileForValidRows(index_t i_y,
+                                                              index_t i_x,
+                                                              number<TileHeight> h,
+                                                              number<TileWidth> w) const
     {
-        static_assert(IsMasking, "use IsEdgeTile without masking");
+        if constexpr(!IsMasking)
+        {
+            return IsEdgeTile(i_y, i_x, h, w);
+        }
+        else
+        {
+            index_t i_x_end = i_x + TileWidth;
+            index_t i_y_end = min(i_y + TileHeight, y_total);
 
-        index_t i_x_end = i_x + TileWidth;
-        index_t i_y_end = min(i_y + TileHeight, y_total);
+            bool top_right_edge   = i_x_end > min(i_y + x, x_total);
+            bool bottom_left_edge = i_y_end > i_x + y;
 
-        bool top_right_edge   = i_x_end > min(i_y + x, x_total);
-        bool bottom_left_edge = i_y_end > i_x + y;
-
-        return top_right_edge || bottom_left_edge;
+            return top_right_edge || bottom_left_edge;
+        }
     }
 
     // the key sequence length, i.e. one past the last valid X index
@@ -639,13 +696,16 @@ struct SimplifiedGenericAttentionMask
 
     private:
     // Split i_split of [start, end) when the splits take equal runs of whole tiles from start.
-    template <index_t TileWidth>
-    CK_TILE_HOST_DEVICE constexpr auto SplitTileRange(
-        index_t start, index_t end, number<TileWidth>, index_t num_splits, index_t i_split) const
+    template <index_t TileWidth, typename NumSplits>
+    CK_TILE_HOST_DEVICE constexpr auto SplitTileRange(index_t start,
+                                                      index_t end,
+                                                      number<TileWidth>,
+                                                      const NumSplits& num_splits,
+                                                      index_t i_split) const
     {
         const index_t num_tiles = integer_divide_ceil(ck_tile::max(end - start, 0), TileWidth);
         const index_t split_size =
-            ck_tile::max(1, integer_divide_ceil(num_tiles, num_splits)) * TileWidth;
+            ck_tile::max(1, detail::split_divide_ceil(num_tiles, num_splits)) * TileWidth;
         const index_t split_start = start + split_size * i_split;
         const index_t split_end   = ck_tile::min(end, split_start + split_size);
 
@@ -659,7 +719,8 @@ struct SimplifiedGenericAttentionMask
 // A SimplifiedGenericAttentionMask seen by one split of the split-KV kernel: the tile range
 // along X is the split's share of the mask range. With kMergedRows, the rows are the q heads of
 // one kv head at query position 0 (seqlen_q == 1), so every row takes the mask of row 0.
-template <typename Mask_, bool kMergedRows_>
+// NumSplits_: index_t, or SplitCountMdiv to divide by the host's magic numbers.
+template <typename Mask_, bool kMergedRows_, typename NumSplits_ = index_t>
 struct SplitKVAttentionMask
 {
     using Mask = remove_cvref_t<Mask_>;
@@ -670,11 +731,13 @@ struct SplitKVAttentionMask
     static constexpr const char* name = Mask::name;
 
     CK_TILE_HOST_DEVICE
-    SplitKVAttentionMask(const Mask& mask_, index_t num_splits_, index_t i_split_)
+    SplitKVAttentionMask(const Mask& mask_, const NumSplits_& num_splits_, index_t i_split_)
         : mask(mask_), num_splits(num_splits_), i_split(i_split_)
     {
     }
 
+    // A non-empty split starts on a multiple of XTile (SplitTileRange), which the vectorized paged
+    // KV pipeline takes for the page of its first tile.
     template <index_t YTile, index_t XTile>
     CK_TILE_HOST_DEVICE constexpr auto
     GetTileRangeAlongX(index_t i_y, number<YTile>, number<XTile>) const
@@ -708,7 +771,7 @@ struct SplitKVAttentionMask
 
     private:
     Mask mask;
-    index_t num_splits;
+    NumSplits_ num_splits;
     index_t i_split;
 };
 
@@ -796,9 +859,10 @@ struct SimplifiedRatioAttentionMask
         {
             // get the tile start/end range assum we loop over along X tile by tile
             index_t x_start = [&]() {
-                index_t tmp = -y_real +
-                              static_cast<index_t>(y_ratio_mdiv.div(static_cast<uint32_t>(i_y))) +
-                              1;
+                index_t tmp =
+                    max(-y_real +
+                            static_cast<index_t>(y_ratio_mdiv.div(static_cast<uint32_t>(i_y))) + 1,
+                        0);
 
                 return (tmp / XTile) * XTile; // round to tile aligned
             }();

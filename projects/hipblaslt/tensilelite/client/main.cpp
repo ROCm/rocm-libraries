@@ -250,7 +250,7 @@ namespace TensileLite
                 ("split-dim",              po::value<std::string>()->default_value("M"), "Dimension --split-devices splits: M or N.")
                 ("split-align",            po::value<std::string>()->default_value("auto"), "With --split-devices, how the share of the split dimension is rounded so each device's slice of the split operand, C and D starts on a multiple of 256 bytes, the same rule as hipBLASLt PartitionedGemm: auto = round up when the balance changes by at most 1%; off = always size/N (to measure the misaligned case); force = always round up, as long as the last device keeps work.")
                 ("split-placement",        po::value<std::string>()->default_value("RRRR"), "With --split-devices, one letter each for A, B, C, D: R = a copy on every device, S = one copy that the other devices access over peer access. Only the operand the split does not cut (B for --split-dim M, A for --split-dim N) and D can be shared; a shared operand is the copy of the last device, and the other devices validate against its data. A shared D is the one of device-idx, and every device writes its slice into it.")
-                ("split-free-run",         po::value<bool>()->default_value(false), "With --split-devices, do not join the devices after every launch. By default each launch ends with a join (every device's stream writes a counter after its slice and waits for the other devices' counters), so a launch starts only when the one before it has finished on every device, as successive launches of one kernel on one stream do; that is the time to compare with an unsplit run. With this option the devices run their launches back to back, each at its own pace, and are only waited for at the end of a group of enqueues.")
+                ("split-free-run",         po::value<bool>()->default_value(false), "With --split-devices, do not join the devices after every launch. By default each launch ends with a join (every device's stream writes a counter after its slice and waits for the other devices' counters), so a launch starts only when the one before it has finished on every device, as successive launches of one kernel on one stream do; that is the time to compare with an unsplit run. With this option the devices run their launches back to back, each at its own pace, and are only waited for at the end of a group of enqueues. Nothing is written after a launch that stores into another device's memory (a shared D, or the peer D of an OutputPeerD kernel), whereas hipBLASLt's PartitionedGemm::run() writes a word after such a launch, so free-run times with a shared D come out slightly lower than PartitionedGemm's and are not directly comparable with them.")
                 ("mx-scale-format",          po::value<int>()->default_value(0), "MX scale data format (0=none, 1=pre-swizzle for GPU kernel layout)")
                 ("activation-compute-type",  po::value<rocisa::DataType>()->default_value(rocisa::DataType::None), "Activation compute type.")
                 ("high-precision-accumulate", po::value<bool>()->default_value(false), "Use high-precision accumulate.")
@@ -272,14 +272,14 @@ namespace TensileLite
                 ("init-alpha",               po::value<InitMode>()->default_value(InitMode::Two), "Initialization for alpha")
                 ("init-beta",                po::value<InitMode>()->default_value(InitMode::Two), "Initialization for beta")
                 ("init-bias",                po::value<InitMode>()->default_value(InitMode::One), "Initialization for bias")
-                ("init-scaleA",              po::value<InitMode>()->default_value(InitMode::Two), "Initialization for scaleA")
-                ("init-scaleB",              po::value<InitMode>()->default_value(InitMode::Two), "Initialization for scaleB")
+                ("init-scaleA",              po::value<InitMode>(), "Initialization for scaleA (default Two, or Maf1_0 when init-a is Maf1_0)")
+                ("init-scaleB",              po::value<InitMode>(), "Initialization for scaleB (default Two, or Maf1_0 when init-b is Maf1_0)")
                 ("init-scaleC",              po::value<InitMode>()->default_value(InitMode::Two), "Initialization for scaleC")
                 ("init-scaleD",              po::value<InitMode>()->default_value(InitMode::Two), "Initialization for scaleD")
                 ("init-scaleAlphaVec",       po::value<InitMode>()->default_value(InitMode::One), "Initialization for scaleAlphaVec")
-                ("init-mx-a",                po::value<InitMode>()->default_value(InitMode::One), "Initialization for MX Scale for A")
-                ("init-mx-b",                po::value<InitMode>()->default_value(InitMode::One), "Initialization for MX Scale for B")
-                ("mx-data-generator",        po::value<int>()->default_value(-1), "A/B data source. -1: mxDataGenerator for MX inputs only. 1: mxDataGenerator for A/B, MX or not (non-MX A/B must be FP8/BF8). 0: init-a/init-b like non-MX inputs, MX or not, with MX scales from init-mx-a/init-mx-b (MX FP8/BF8/FP4 data).")
+                ("init-mx-a",                po::value<InitMode>(), "Initialization for MX Scale for A (default One, or the init-a mode when init-a is Maf1_0, Maf2_0 or Maf2_0UnitScale)")
+                ("init-mx-b",                po::value<InitMode>(), "Initialization for MX Scale for B (default One, or the init-b mode when init-b is Maf1_0, Maf2_0 or Maf2_0UnitScale)")
+                ("mx-data-generator",        po::value<int>()->default_value(-1), "A/B data source. -1: mxDataGenerator for MX inputs only. 1: mxDataGenerator for A/B, MX or not (non-MX A/B must be FP8/BF8; a non-MX side with a Maf* init keeps that init). 0: init-a/init-b like non-MX inputs, MX or not, with MX scales from init-mx-a/init-mx-b (MX FP8/BF8/FP4 data).")
                 ("pristine-on-gpu",          po::value<bool>()->default_value(true), "Keep a pristine copy of inputs on GPU for performance")
                 ("c-equal-d",                po::value<bool>()->default_value(false), "C equals D")
                 ("print-valids",             po::value<bool>()->default_value(false), "Print values that pass validation")
@@ -315,14 +315,15 @@ namespace TensileLite
                 ("world",                    po::value<std::vector<int>>()->default_value(std::vector<int>()), "Fused GEMM+A2A: device count of each problem, one value per problem-size.")
                 ("fused-a2a-extent",         po::value<std::vector<int>>()->default_value(std::vector<int>()), "Fused GEMM+A2A: extent that goes all-to-all, one value per problem-size: leading feature (M) count for GemmA2A, reduction (K) count for A2AGemm (defaults to K).")
                 ("world-filter",             po::value<std::vector<int>>()->default_value(std::vector<int>()), "Fused GEMM+A2A: run only the problems whose world is listed; empty runs all.")
+                ("a2a-staging-keep",         po::value<bool>()->default_value(false), "A2AGemm: a2aBuf also receives this rank's own block and ends up holding the whole gathered B, which is validated.")
                 ("fused-a2a-drain-recv",     po::value<int>()->default_value(1), "Runtime drainRecv flag passed to the fused kernel (1=on): the kernel exits only once this card's recv buffer is complete.")
                 ("fused-a2a-drain-send",     po::value<int>()->default_value(1), "Runtime drainSend flag passed to the fused kernel (1=on): the kernel exits only once this card's engines have finished reading D[0:AM), so D can be reused on stream order alone. Independent of --fused-a2a-drain-recv.")
-                ("fused-a2a-sdma-rotate",    po::value<int>(), "Fused A2A, gfx942 and gfx950: move each remote peer SDMA queue this many steps along the even xGMI engines 2,4,...,14 from its KFD recommendation; nonzero requires 14 xGMI SDMA engines. Ignored on other architectures, which spread the remote peer queues over the recommended engines. The loopback queue uses engine 0. Defaults to -1.")
+                ("fused-a2a-sdma-rotate",    po::value<int>(), "Fused A2A, gfx942 and gfx950: move each remote peer SDMA queue this many steps along the even xGMI engines 2,4,...,14 from its KFD recommendation; nonzero requires 14 xGMI SDMA engines; the loopback queue uses engine 0. Ignored on other architectures, which spread the remote peer queues over the engines of the recommended mask, engine 0 included; a gfx1250 GemmA2A rank opens no queue to the ranks on its own card. Defaults to -1.")
                 ("numa-bind",                po::value<int>(), "nonzero: the process allocates with MPOL_LOCAL (memory stays on the node it is first touched from, out of automatic NUMA balancing); 0: system default policy. Defaults to 1 with --fused-a2a, else 0.")
                 ("use-default-stream",       po::value<bool>()->default_value(false), "Use default Hip stream to run kernels.")
 
                 ("num-warmups",              po::value<int>()->default_value(0), "Number of warmups to run")
-                ("sync-after-warmups",       po::value<bool>()->default_value(true), "Synchronize GPU after warmup kernel runs")
+                ("sync-after-warmups",       po::value<bool>()->default_value(true), "Synchronize GPU after warmup kernel runs (ignored when nothing is timed)")
                 ("num-benchmarks",           po::value<int>()->default_value(1), "Number of benchmarks to run")
                 ("num-enqueues-per-sync",    po::value<int>()->default_value(1), "Enqueues per sync, will affect by min-flops-per-sync")
                 ("max-enqueues-per-sync",    po::value<int>()->default_value(-1), "Max Enqueues per sync, will affect by min-flops-per-sync")
@@ -1034,6 +1035,8 @@ int main(int argc, const char* argv[])
     auto const& worldFilter = args["world-filter"].as<std::vector<int>>();
     if(!fusedA2A && !worldFilter.empty())
         throw std::runtime_error("--world-filter applies only with --fused-a2a");
+    if(fusedMode != FusedA2A::A2AGemm && args["a2a-staging-keep"].as<bool>())
+        throw std::runtime_error("--a2a-staging-keep applies only with --fused-a2a A2AGemm");
     if(!fusedA2A && args.count("fused-a2a-sdma-rotate"))
         throw std::runtime_error("--fused-a2a-sdma-rotate applies only with --fused-a2a");
 
@@ -1055,6 +1058,7 @@ int main(int argc, const char* argv[])
     {
         ScopedTimer timer("hip_initialization");
         hardware     = GetHardware(args);
+        const bool fusedA2ADirect = hardware->archName().find("gfx1250") != std::string::npos;
         size_t world = 1;
         for(int i : problemIdxs)
             world = std::max<size_t>(world, problems[i]->world());
@@ -1120,7 +1124,8 @@ int main(int argc, const char* argv[])
                                                 args["use-default-stream"].as<bool>(),
                                                 fusedA2A ? kCommFlagsBytes : 0,
                                                 fusedA2A ? deviceIds : std::vector<int>{},
-                                                sdmaRotate));
+                                                sdmaRotate,
+                                                fusedA2ADirect));
     }
     std::shared_ptr<DeviceContext>              device0 = devices[0];
     std::vector<std::shared_ptr<DeviceContext>> active;
@@ -1219,6 +1224,10 @@ int main(int argc, const char* argv[])
         exit(1);
     }
 
+    // Only BenchmarkTimer reads the warmup timing events; without a reader the warmups are
+    // launched without events and the listeners get empty event sets.
+    bool const warmupEvents = BenchmarkTimer::readsWarmupEvents(args);
+
     {
         // Re-seed before data init: HIP runtime init above may consume rand() non-deterministically
         srand(seed);
@@ -1316,21 +1325,20 @@ int main(int argc, const char* argv[])
     std::vector<std::vector<std::shared_ptr<void>>> fullBatchD; // [device][rotating slot]
     // One counter per device, in host memory every device can reach. Joined run (the default):
     // after its slice of a launch a device's stream writes the launch number into its counter,
-    // then waits until the other devices' counters have reached it (see launchAll). That write
-    // also publishes the device's stores into another device's D. With --split-free-run there is
-    // no join and the write is only the publish. Created here and not at the first launch, so that
-    // a launch only enqueues.
+    // then waits until the other devices' counters have reached it (see launchAll).
+    // --split-free-run has no join and no counters. Created here and not at the first launch, so
+    // that a launch only enqueues.
     std::vector<std::shared_ptr<void>> joinCounters; // [device]
     uint64_t                           joinLaunch = 0;
     const bool joinSplit = problemFactory.numSlices() > 1 && !args["split-free-run"].as<bool>();
-    if(problemFactory.numSlices() > 1)
+    if(joinSplit)
         for(auto const& ctx : devices)
         {
             ScopedDevice device(ctx->deviceId);
             int          canWait = 0;
             HIP_CHECK_EXC(hipDeviceGetAttribute(
                 &canWait, hipDeviceAttributeCanUseStreamWaitValue, ctx->deviceId));
-            if(joinSplit && !canWait)
+            if(!canWait)
                 throw std::runtime_error(
                     "--split-devices joins the devices with hipStreamWaitValue64, which device "
                     + std::to_string(ctx->deviceId) + " does not support; use --split-free-run");
@@ -1340,26 +1348,6 @@ int main(int argc, const char* argv[])
             *static_cast<uint64_t*>(word) = 0;
             joinCounters.emplace_back(word, [](void* q) { static_cast<void>(hipHostFree(q)); });
         }
-    // The batch of each device: write its own counter, then wait for every other device's. Built
-    // once; a launch only fills in the launch number. A split run uses all the devices.
-    std::vector<std::vector<hipStreamBatchMemOpParams>> joinOps(joinCounters.size());
-    for(size_t d = 0; d < joinCounters.size(); d++)
-    {
-        auto& ops = joinOps[d];
-        ops.resize(joinCounters.size());
-        ops[0].writeValue.operation = hipStreamMemOpWriteValue64;
-        ops[0].writeValue.address   = joinCounters[d].get();
-        size_t k                    = 1;
-        for(size_t other = 0; other < joinCounters.size(); other++)
-        {
-            if(other == d)
-                continue;
-            ops[k].waitValue.operation = hipStreamMemOpWaitValue64;
-            ops[k].waitValue.address   = joinCounters[other].get();
-            ops[k].waitValue.flags     = hipStreamWaitValueGte;
-            k++;
-        }
-    }
     auto attachFullOutput = [&](ContractionProblem* problem, size_t firstSlot, size_t endSlot) {
         if(problemFactory.numSlices() < 2)
             return;
@@ -1410,6 +1398,7 @@ int main(int argc, const char* argv[])
                 static_cast<void>(hipSetDevice(previous));
             };
             auto&        slots = fullOutputs[d];
+            const bool   clears = slots.size() < endSlot && !(d > 0 && shared(3));
             while(slots.size() < endSlot && !(d > 0 && shared(3)))
             {
                 void* p = nullptr;
@@ -1417,6 +1406,11 @@ int main(int argc, const char* argv[])
                 HIP_CHECK_EXC(hipMemset(p, 0, bytes));
                 slots.emplace_back(p, freeOnDevice);
             }
+            // Only this device's streams are ordered after the clear, and another device writes
+            // into this D (a shared D, or the peer D of OutputPeerD): the clear must be done before
+            // any launch, or it can land on top of that device's results.
+            if(clears)
+                HIP_CHECK_EXC(hipDeviceSynchronize());
             // D keeps the full strides in every slice, so its batches sit at the same distance
             // from the slice's start on every device.
             std::vector<size_t> batchOffsets;
@@ -1782,10 +1776,11 @@ int main(int argc, const char* argv[])
                                 auto const   warmupSetupStart  = TimingClock::now();
                                 size_t       warmupInvocations = listeners.numWarmupRuns();
                                 size_t       warmupEventCount  = kernels[0][0].size();
+                                size_t       warmupEventSets = warmupEvents ? warmupInvocations : 0;
                                 TimingEvents warmupStartEvents(
-                                    active, warmupInvocations, warmupEventCount);
+                                    active, warmupEventSets, warmupEventCount);
                                 TimingEvents warmupStopEvents(
-                                    active, warmupInvocations, warmupEventCount);
+                                    active, warmupEventSets, warmupEventCount);
                                 recordTimingSince("warmup_events_setup", warmupSetupStart);
 
                                 // I-cache rotation counter: increments per launchKernels call
@@ -1797,24 +1792,6 @@ int main(int argc, const char* argv[])
                                             (int)(rotationLaunchIdx
                                                   % (size_t)ctx->adapter->numRotationModules()));
                                     rotationLaunchIdx++;
-                                };
-
-                                // Whoever writes memory of another device publishes it, as
-                                // hipBLASLt's PartitionedGemm::run() does: every device but the
-                                // owner of a shared D, and every device of an OutputPeerD kernel.
-                                // A stream write after the kernels makes those writes visible to
-                                // the other devices.
-                                auto const* splitGemm
-                                    = dynamic_cast<ContractionProblemGemm const*>(problem);
-                                const bool split = problemFactory.numSlices() > 1;
-                                const bool sharedD
-                                    = split && args["split-placement"].as<std::string>()[3] == 'S';
-                                const bool peerD   = split && splitGemm && splitGemm->outputPeerD();
-                                auto       publish = [&](size_t d) {
-                                    if(!peerD && !(sharedD && d > 0))
-                                        return;
-                                    HIP_CHECK_EXC(hipStreamWriteValue64(
-                                        active[d]->stream, joinCounters[d].get(), 1, 0));
                                 };
 
                                 // One counter across warmups, the profiler run and every sync.
@@ -1836,27 +1813,30 @@ int main(int argc, const char* argv[])
                                         else
                                             HIP_CHECK_EXC(ctx.adapter->launchKernels(
                                                 launch[d], ctx.stream, nullptr, nullptr));
-                                        if(!joinSplit)
-                                            publish(d);
                                     }
                                     // Join the devices: the next launch starts on every device
                                     // only when this one has finished on all of them, as
                                     // successive launches of an unsplit problem do on one stream.
-                                    // One batch per stream; its write comes first, so no stream
-                                    // can block another.
+                                    // Each stream writes its own counter before it waits for the
+                                    // others, so no stream can block another. Not one
+                                    // hipStreamBatchMemOp: that API is beta, and ROCm 7.2 refuses
+                                    // every batch with hipErrorInvalidValue.
                                     if(!joinSplit || active.size() < 2)
                                         return;
                                     ++joinLaunch;
                                     for(size_t d = 0; d < active.size(); d++)
                                     {
-                                        auto& ops                 = joinOps[d];
-                                        ops[0].writeValue.value64 = joinLaunch;
-                                        for(size_t k = 1; k < active.size(); k++)
-                                            ops[k].waitValue.value64 = joinLaunch;
-                                        HIP_CHECK_EXC(hipStreamBatchMemOp(active[d]->stream,
-                                                                          unsigned(active.size()),
-                                                                          ops.data(),
-                                                                          0));
+                                        auto& stream = active[d]->stream;
+                                        HIP_CHECK_EXC(hipStreamWriteValue64(
+                                            stream, joinCounters[d].get(), joinLaunch, 0));
+                                        for(size_t other = 0; other < active.size(); other++)
+                                            if(other != d)
+                                                HIP_CHECK_EXC(
+                                                    hipStreamWaitValue64(stream,
+                                                                         joinCounters[other].get(),
+                                                                         joinLaunch,
+                                                                         hipStreamWaitValueGte,
+                                                                         ~uint64_t(0)));
                                     }
                                 };
 
@@ -1864,12 +1844,19 @@ int main(int argc, const char* argv[])
                                 // end-of-iteration attribution sync below).
                                 bool iterationLaunched = false;
 
+                                auto launchWarmup = [&](size_t i) {
+                                    if(warmupEvents)
+                                        launchAll(&warmupStartEvents, &warmupStopEvents, i);
+                                    else
+                                        launchAll(nullptr, nullptr, 0);
+                                };
+
                                 if(warmupInvocations > 0)
                                 {
                                     {
                                         ScopedTimer timer("warmup_runs");
                                         listeners.preWarmup();
-                                        launchAll(&warmupStartEvents, &warmupStopEvents, 0);
+                                        launchWarmup(0);
                                         iterationLaunched = true;
                                     }
 
@@ -1894,7 +1881,7 @@ int main(int argc, const char* argv[])
                                     {
                                         ScopedTimer timer("warmup_runs");
                                         for(int i = 1; i < warmupInvocations; i++)
-                                            launchAll(&warmupStartEvents, &warmupStopEvents, i);
+                                            launchWarmup(i);
                                         listeners.postWarmup(warmupStartEvents, warmupStopEvents);
                                     }
                                 }

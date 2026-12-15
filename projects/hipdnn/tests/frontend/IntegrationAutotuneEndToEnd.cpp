@@ -210,7 +210,7 @@ protected:
                    + ", iters=" + std::to_string(r.iterationsRun)
                    + ", avgMs=" + std::to_string(r.avgTimeMs) + "}";
         }
-        out += "]";
+        out += ']';
         return out;
     }
 

@@ -1,9 +1,17 @@
 # Solution UID foundation
 
-`SolutionUID` is a stable 64-bit identifier for a hipBLASLt/TensileLite
-solution. This first migration step provides the identifier format and
-maintenance tooling, but does not assign or consume UIDs in library generation
-or at runtime.
+`SolutionUID` is a 64-bit identifier for a hipBLASLt/TensileLite solution. A
+UID is stable once it is stored in logic YAML. Tensile and
+`TensileMergeLibrary` claim UIDs in the files they write. Geko draws new UIDs on
+every export, including for solutions copied from Origami, so the UIDs in
+`final_libs` and `full_libs` change from run to run. A Geko UID becomes stable
+only after `TensileMergeLibrary` merges it into the library.
+
+Library generation decodes a stored UID and stores it in runtime metadata. When
+the YAML has no UID, generation assigns one for that build without updating the
+YAML, so rebuilding can produce a different UID. Loading older prebuilt metadata
+with no UID leaves the runtime value at zero. Runtime selection by UID is a
+later migration step.
 
 ## Solution indices and the UID
 
@@ -74,19 +82,76 @@ python3 -m tensilelite.TensileGenerateUID path/to/logic.yaml --index 5 --inplace
 `--inplace`, the command prints the new canonical `0u` UID without modifying
 the file.
 
+`--index --inplace` rewrites the whole file in the LibraryLogic layout, so it
+can reorder keys in other solutions too, and it rejects list-format files. Use
+it to replace one duplicate UID in a file already in that layout, and check the
+diff. To add UIDs without touching any other line, use `--fill-missing` below.
+
+## Fill in missing UIDs
+
+The logic-corpus lane requires a UID on every solution. To add the missing
+ones:
+
+```bash
+cd projects/hipblaslt/tensilelite
+python3 -m tensilelite.TensileGenerateUID --fill-missing \
+  --corpus ../library/src/amd_detail/rocblaslt/src/Tensile/Logic \
+  path/to/logic.yaml [more.yaml ...]
+```
+
+The command only inserts `SolutionUID` lines and changes no other line. Each
+new UID goes where the rules above put it: right after `SolutionIndex` in a
+dict-format file, and right after `SolutionNameMin` in a list-format file.
+It is unique against the
+UIDs already in the given files and, with `--corpus`, every `*.yaml` under that
+directory. Solutions that already have a `SolutionUID` keep it, even a zero or
+malformed one; use `--index` to replace those.
+
 One Tensile process gives every solution it writes a UID that is unique in that
 run. A solution keeps its UID when the UID is non-zero, well-formed, and not
 used yet in the run. A missing, zero, malformed, or colliding UID is replaced
 with a new one. A normal tuning config builds its solutions from parameters, so
 they carry no UID, and every winner in `3_LibraryLogic` gets a new one. Only
 `TensileRetuneLibrary`, which benchmarks the solutions of an existing logic file
-again, keeps their stored UIDs. So a UID copied out of `3_LibraryLogic` after a
-normal tuning run is not the UID the library ships for that kernel. When the
-tuned file is merged, `TensileMergeLibrary` matches solutions by
-`SolutionNameMin`, and a matching name keeps the solution, and its UID, that the
-library already has. Uniqueness across the shipped logic tree is checked by
-`test_solution_uid_uniqueness.py` in the logic-corpus lane
-(`tox -e logic-corpus`).
+again, keeps their stored UIDs. When the tuned file is merged,
+`TensileMergeLibrary` matches solutions by `SolutionNameMin`. A kernel the
+library already has keeps the library's solution and its UID, so a UID copied
+out of `3_LibraryLogic` after a normal tuning run ships only for a kernel the
+merge adds as new. In each output file, a UID that is non-zero, well-formed,
+and not used yet in that file is kept, and a missing, zero, malformed, or
+colliding UID is replaced, including on solutions that came from the base file.
+An incremental file with no base file of the same name is written the same
+way, in the LibraryLogic layout, so a file not already in that layout is
+reordered; it is copied byte for byte when none of its UIDs needs replacing. A
+MeshBased file with a `.csv.xz` companion is copied unchanged. Input files are
+left unchanged unless the output path is one of them. The merge does not
+compare UIDs across output files. When library generation reads a logic file
+whose solution has no `SolutionUID`, it assigns a UID for that build only and
+does not write it back to the file. Uniqueness across the shipped logic tree
+is checked by `test_solution_uid_uniqueness.py` in the logic-corpus lane
+(`tox -e logic-corpus`), and `TensileCreateLibrary` fails when one
+architecture's assembled library holds a stored UID that is zero or maps to
+two solution indices. The error names the logic file of each solution. A UID
+assigned for the build that matches a UID already in that architecture's
+library is drawn again, so logic files without stored UIDs, such as
+hipSPARSELt's, build as before.
 
-Runtime metadata, runtime selection, and mandatory uniqueness are introduced
-by later migration steps.
+## Runtime lookup
+
+For each architecture, `TensileCreateLibrary` writes the map from UID to
+solution index of the assembled library, lazy libraries included, to
+`TensileLiteLibrary_lazy_<arch>_UidMapping` next to the other library files.
+`MasterSolutionLibrary::getSolutionByUid` loads that file the first time it is
+called, then resolves the index like `getSolutionByIndex`. It returns null when
+the UID is not in the map, and when the file is absent or fails to load;
+`uidMappingStatus()` tells those cases apart, and a failed load is not retried
+for the life of the process. Registered local kernels and JIT kernels are not
+in the map, so a lookup never returns them; a local kernel that reuses a
+shipped UID resolves to the shipped solution.
+
+A Geko export replaces every UID: each solution written to `final_libs` or
+`full_libs` gets a new UID, drawn against one set for the output directory,
+whatever UID the source solution had. Geko's `merge_solutions`, which a tune
+runs and which can also run on its own, replaces only missing, zero,
+malformed, or colliding UIDs in the libraries it returns, after merging
+solutions with the same `SolutionNameMin`. It does not edit its input files.

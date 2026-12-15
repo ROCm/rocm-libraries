@@ -10,9 +10,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <roc/hostnumerics/integer_conversion.hpp>
 #include <type_traits>
 #include <utility>
+
+#include <roc/hostnumerics/integer_conversion.hpp>
 
 namespace {
 using namespace roc::hostnumerics;

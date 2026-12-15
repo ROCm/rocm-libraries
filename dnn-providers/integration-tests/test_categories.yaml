@@ -21,9 +21,11 @@
 # provider's test_categories_integration.yaml, not this file.
 #
 # The "comprehensive" and "full" tiers here select the lowercase bundle-named
-# golden-data tests ("comprehensive_*", "full_*"). The PascalCase
-# Comprehensive*/Full* GPU reference cases are selected by
-# test_categories_gpu_ref.yaml.
+# golden-data tests ("comprehensive_*", "full_*"). The comprehensive tier also selects the
+# unit tests instantiated with a "Comprehensive" prefix: the device data-type agreement
+# suites keep one case per data type in their "Standard" instantiation and run the rest
+# there. The PascalCase Comprehensive*/Full* GPU reference cases of hipdnn_gpu_ref_tests are
+# selected by test_categories_gpu_ref.yaml.
 # Tiers cascade through labels: quick carries quick+standard+comprehensive+full,
 # standard carries standard+comprehensive+full, comprehensive carries
 # comprehensive+full, so `ctest -L standard` selects quick + standard,
@@ -76,6 +78,8 @@ test_categories:
       - "*DeviceFp64.*"
     exclude:
       - "*DISABLED*"
+      # Device tests instantiated for the comprehensive tier also match "*Device.*" above
+      - "Comprehensive*"
     labels:
       - "standard"
       - "comprehensive"
@@ -83,9 +87,10 @@ test_categories:
       - "slow"
 
   comprehensive:
-    description: "Comprehensive-tier golden-data bundle cases"
+    description: "Comprehensive-tier golden-data bundle cases and the Comprehensive* device unit tests"
     test_patterns:
       - "comprehensive_*"
+      - "Comprehensive*"
     exclude:
       - "*DISABLED*"
     labels:
