@@ -1313,7 +1313,7 @@ Work that a hang left unfinished is recorded so it can be retried:
 
 | Step | What happens to the unfinished work |
 |------|-------------------------------------|
-| `--bench` on several devices | The results that were produced are saved, the GEMMs without a result are written to `<workload>_incomplete.yaml` in the working directory, and `geko` exits with a non-zero code. Pass that file to `--bench` to retry them. |
+| `--bench` on several devices | The GEMMs from failed chunks are automatically retried as single-GEMM items on the remaining healthy devices. Only GEMMs that still fail are written to `<workload>_incomplete.yaml` and `geko` exits with a non-zero code. Pass that file to `--bench` to retry them. |
 | `--search` | The GEMMs of the failed chunk are retried one at a time on the healthy GPUs. Those that fail again, or that no healthy GPU is left to run, are saved in `search/failed_gemms.yaml`. |
 | `--tune` optimization | The shape is reported in `failed_jobs.log` and is tuned again when the command is repeated with the same `--workdir`. |
 | Workload summary, library comparison, `prune_library` | These need a result for every GEMM, so they stop with an error that names the `*_incomplete.yaml` file. Repeating the command reruns only the incomplete benchmarks. |

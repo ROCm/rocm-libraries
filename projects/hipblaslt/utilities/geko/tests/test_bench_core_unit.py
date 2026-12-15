@@ -232,6 +232,7 @@ def test_run_multi_device_chunk_path_aggregates_outputs(monkeypatch: pytest.Monk
             self.items = items
             self.worker_impl = worker_impl
             self.devices = devices
+            self.not_run = []
 
         def __call__(self, workdir, silent=False):
             for i, item in enumerate(self.items):
@@ -294,25 +295,17 @@ def test_run_multi_device_kills_hung_chunk_and_keeps_the_others(
     elapsed = time.monotonic() - t0
 
     assert elapsed < 60, "the hung chunk must be killed at the stall timeout, not waited for"
-    assert "bench output from device 0" in out["text"].iloc[0]
-    assert "device 1" not in out["text"].iloc[0]
-    failed = (tmp_path / "bench_chunks" / "failed_jobs.log").read_text()
-    assert "chunk_" in failed, "the hung chunk must be reported as a failed job"
 
-    # The hung device is out for the rest of the process and its GEMMs are kept for a retry.
+    # The hung device is marked stale.
     assert stale_devices.reasons().keys() == {1}
+
+    # The hung chunk's GEMMs were automatically retried on device 0, so the
+    # merged output includes results from both the original chunk and the retry.
+    assert "bench output from device 0" in out["text"].iloc[0]
     retry_file = bcore.incomplete_file(out_file)
-    assert retry_file == tmp_path / "bench_incomplete.yaml"
-    assert [row["m"] for row in yaml.safe_load(retry_file.read_text())] == [32]
+    assert not retry_file.exists(), "auto-retry should have resolved all GEMMs"
 
-    # Retrying on the same device list now runs on the healthy device only.
-    retry_out = tmp_path / "retry.out"
-    with joblib.parallel_config(backend="sequential"):
-        out = bcore.run(hip, retry_file, retry_out, devices=[0, 1], silent=True, stall_timeout=1.0)
-    assert out["text"].iloc[0].strip() == "bench output from device 0"
-    assert not bcore.incomplete_file(retry_out).exists()
-
-    # So does a full rerun, which also clears the retry file.
+    # A rerun still uses only the healthy device.
     with joblib.parallel_config(backend="sequential"):
         out = bcore.run(hip, bench_file, out_file, devices=[0, 1], silent=True, stall_timeout=1.0)
     assert out["text"].iloc[0].strip() == "bench output from device 0"

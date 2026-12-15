@@ -103,8 +103,10 @@ def run(
     A device on which hipblaslt-bench hung is marked stale and is not used
     again in this process, by this or any later call. With several devices the
     other chunks carry on, and the GEMMs of every chunk that did not finish are
-    written to incomplete_file(output_file) so they can be retried later. That
-    file is removed once output_file is complete.
+    automatically retried as single-GEMM items on the remaining healthy
+    devices. Only GEMMs that still fail after the retry are written to
+    incomplete_file(output_file); that file is removed once output_file is
+    complete.
 
     Args:
         hipblaslt_path (str | Path): Path to hipBLASLt installation.
@@ -298,18 +300,72 @@ def run(
         if mute_for_progress:
             logger.setLevel(prev_level)
 
+    # Collect the GEMMs from chunks that failed or were never started, and
+    # retry them as single-GEMM items on the healthy devices — same pattern
+    # as search.run(). This avoids leaving partial results when only one
+    # device in a multi-device run is bad.
+    unfinished = [item for item in items if item not in completed]
+    for item in runner.not_run:
+        if item not in unfinished:
+            unfinished.append(item)
+
+    healthy = stale_devices.healthy(devices)
+    if len(unfinished) > 0 and len(healthy) > 0:
+        retry_rows = [row for item in unfinished for row in read_bench_yaml(item)]
+        retry_total = len(retry_rows)
+        retry_items = []
+        for j, row in enumerate(retry_rows):
+            retry_file_j = workdir / f"retry_{j}.yaml"
+            dump_bench_yaml([row], retry_file_j)
+            retry_items.append(retry_file_j)
+
+        logger.info(
+            f"Retrying {retry_total} GEMMs from {len(unfinished)} failed chunks "
+            f"as single-GEMM items on healthy devices {healthy}"
+        )
+
+        retry_runner = Runner(
+            items=retry_items,
+            worker_impl=BenchWorker,
+            devices=healthy,
+            n_slots=1,
+            estimate_workload_fn=None,
+            job_logger_fn=None,
+        )
+
+        prev_level = logger.level
+        mute_for_progress = (logger.getEffectiveLevel() > logging.DEBUG) and silent
+        if mute_for_progress:
+            logger.setLevel(logging.WARNING)
+        try:
+            retry_completed = retry_runner(workdir, silent=silent)
+        finally:
+            if mute_for_progress:
+                logger.setLevel(prev_level)
+
+        retry_failed = len(retry_items) - len(retry_completed)
+        logger.info(
+            f"Retry summary: passed {len(retry_completed)} out of {retry_total} GEMMs"
+            + (f", {retry_failed} still failed" if retry_failed else "")
+        )
+
+        # Recompute unfinished from the retry: only GEMMs that still failed.
+        unfinished_retry = [item for item in retry_items if item not in retry_completed]
+        for item in retry_runner.not_run:
+            if item not in unfinished_retry:
+                unfinished_retry.append(item)
+        unfinished = unfinished_retry
+
     output_file.parent.mkdir(parents=True, exist_ok=True)
     with open(output_file, "w") as f:
         f.write("\n".join(output_file_data))
 
-    # A chunk that hung, failed, or was never started is kept as a whole for a
-    # later retry, including any GEMMs it finished before it stopped.
-    unfinished = [item for item in items if item not in completed]
+    # GEMMs that still failed after the retry pass are kept for a manual retry.
     if len(unfinished) > 0:
         rows = [row for item in unfinished for row in read_bench_yaml(item)]
         dump_bench_yaml(rows, retry_file)
         logger.warning(
-            f"Benchmark of '{bench_file}' is incomplete: {len(unfinished)} of {len(items)} chunks "
+            f"Benchmark of '{bench_file}' is incomplete: {len(unfinished)} item(s) "
             f"({len(rows)} of {len(data)} GEMMs) did not finish. "
             f"They are saved in '{retry_file}' to be retried later"
         )
