@@ -37,16 +37,33 @@ class AxisReductionTests(unittest.TestCase):
             hn.decode_to_numpy(hn.sum(repeated, 1)), 3 * a[:, 0, :]
         )
 
-    def test_compensation_and_finite_means(self):
+    def test_cancellation_and_finite_means(self):
         for dtype in (np.float32, np.float64):
             high = np.finfo(dtype).max
-            x = hn.copy_from_numpy(np.array([1e20, 1, -1e20], dtype), layout="compact")
-            self.assertEqual(hn.sum(x, 0).item(), 1)
-            self.assertEqual(hn.mean(x, 0).item(), dtype(1 / 3))
+            tiny = np.finfo(dtype).smallest_subnormal
+            # The last case overflows before it cancels. Its mean, 0.6 * tiny,
+            # rounds to tiny.
+            for values, total, mean in (
+                ([1e20, 1, -1e20], 1, dtype(1 / 3)),
+                ([2.0**120, 2.0**60, 1, -(2.0**60), -(2.0**120)], 1, dtype(0.2)),
+                ([high, high, -high, -high, 3 * tiny], 3 * tiny, tiny),
+            ):
+                with self.subTest(dtype=dtype, values=values):
+                    x = hn.copy_from_numpy(np.array(values, dtype), layout="compact")
+                    self.assertEqual(hn.sum(x, 0).item(), total)
+                    self.assertEqual(hn.mean(x, 0).item(), mean)
             for n in (2, 3):
                 y = hn.copy_from_numpy(np.full(n, high, dtype), layout="compact")
                 self.assertEqual(hn.sum(y, 0).item(), np.inf)
-                self.assertEqual(hn.mean(y, 0).item(), high)
+            # Dividing the rounded Float64 sum of five copies would lose one unit in
+            # the last place, for the largest value and for the largest below 2.
+            for value in (high, np.nextafter(dtype(2), dtype(0))):
+                for n in (2, 3, 5):
+                    with self.subTest(dtype=dtype, value=value, n=n):
+                        y = hn.copy_from_numpy(
+                            np.full(n, value, dtype), layout="compact"
+                        )
+                        self.assertEqual(hn.mean(y, 0).item(), value)
             z = hn.copy_from_numpy(
                 np.array([[high, high, -high], [high, high, -np.inf]], dtype),
                 layout="compact",
