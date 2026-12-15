@@ -91,7 +91,9 @@ def test_stage2_reduce_identity_is_keyed_by_replicas_and_dtype():
     assert r8 != wgrad_reduce_identity("gfx950", 64, 8, "fp16", dtype_d="fp16")
 
 
-# The gfx950 verify sweep's degree-128 failure (n128c24H192W192_k24R3S3_p1q1).
+# The shape the cap's evidence was gathered on (n128c24H192W192_k24R3S3_p1q1).
+# The sweep passes it at degree 128; an earlier report of a failure at 128 was
+# not reproduced, so the cap of 64 is a precautionary margin, not a boundary.
 _CITED = ConvProblem(N=128, Hi=192, Wi=192, C=24, K=24, Y=3, X=3, pH=1, pW=1)
 
 
