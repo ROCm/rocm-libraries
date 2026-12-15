@@ -151,6 +151,12 @@ def check_i32_index_span(
             "complete (need num_tiles, or bh/batch+heads with nc or tseq); "
             "pass chunk=0 for a launch with no packed tiles"
         )
+    if tseq is not None and not raw_complete and nt_eff is None:
+        raise ValueError(
+            f"check_i32_index_span: tseq={tseq} given but it feeds no span; the raw "
+            "token-major family needs batch and heads as well, and the packed form "
+            f"needs chunk > 0 (got chunk={chunk}) with bh or batch+heads"
+        )
 
     if nt_eff is not None:
         spans["packed tiles (C*DK)"] = nt_eff * c * dk

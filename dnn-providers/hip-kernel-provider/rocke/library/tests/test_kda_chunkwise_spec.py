@@ -648,6 +648,19 @@ class TestI32IndexSpanGuard:
             )
             > 0
         )
+        # tseq with a state-only call (chunk=0, no batch+heads) feeds no span.
+        with pytest.raises(ValueError, match="tseq.*feeds no span"):
+            check_i32_index_span(bh=2, tseq=10**9, head_k=128, head_v=128, chunk=0)
+        # Valid raw and packed (bh + tseq, chunk > 0) tseq calls still pass.
+        assert (
+            check_i32_index_span(
+                batch=2, heads=4, tseq=64, head_k=128, head_v=0, chunk=0
+            )
+            == 2 * 64 * 4 * 128
+        )
+        assert (
+            check_i32_index_span(bh=8, tseq=64, head_k=128, head_v=128, chunk=32) > 0
+        )
         with pytest.raises(ValueError, match="no span"):
             check_i32_index_span(head_k=128, head_v=0, chunk=0)
         with pytest.raises(ValueError, match="no span"):
