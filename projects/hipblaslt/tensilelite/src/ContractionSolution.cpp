@@ -102,6 +102,18 @@ namespace TensileLite
             return CeilDivide(problem.freeSizeB(0), rows);
         }
 
+        // A2AGemm staging-keep: the tail work-groups as whole rows of grid.x, a multiple of
+        // clusterDim.y of them, after the tile rows.
+        void addA2AGemmTailRows(dim3& grid, ContractionSolution::Problem const& problem, dim3 clusterDim)
+        {
+            if(problem.fusedA2A() != FusedA2A::A2AGemm || !problem.a2aStagingKeep() || grid.x == 0)
+                return;
+            const size_t rows = RoundUpToMultiple(
+                CeilDivide(a2aGemmTailWorkGroups(problem), static_cast<size_t>(grid.x)),
+                static_cast<size_t>(clusterDim.y));
+            grid.y = checkedAdd(grid.y, rows);
+        }
+
         size_t checkedMultiply(size_t a, size_t b)
         {
             if(b != 0 && a > std::numeric_limits<size_t>::max() / b)
@@ -2246,6 +2258,7 @@ namespace TensileLite
 
         grid.x = RoundUpToMultiple(grid.x, sizeMapping.clusterDim.x);
         grid.y = RoundUpToMultiple(grid.y, sizeMapping.clusterDim.y);
+        addA2AGemmTailRows(grid, problem, sizeMapping.clusterDim);
         return grid;
     }
 
@@ -2355,23 +2368,20 @@ namespace TensileLite
         }
 
         bool enableCluster = (sizeMapping.clusterDim.x > 1 || sizeMapping.clusterDim.y > 1);
+        if(problemType.fusedA2A == FusedA2A::A2AGemm && problem.a2aStagingKeep()
+           && (sizeMapping.isPersistent() || rv.numWorkGroups.z != 1
+               || (enableCluster ? gsu > 1 || problem.transposeC01()
+                                 : internalArgsSupport.version < 1)))
+            throw std::runtime_error("[fused-a2a] A2AGemm staging-keep requires a linear tile grid");
         if(!enableCluster)
         {
+            addA2AGemmTailRows(rv.numWorkGroups, problem, sizeMapping.clusterDim);
             if(internalArgsSupport.version >= 1)
             {
                 rv.numWorkGroups.x *= (rv.numWorkGroups.y * rv.numWorkGroups.z);
                 rv.numWorkGroups.y = 1;
                 rv.numWorkGroups.z = 1;
             }
-        }
-
-        if(problemType.fusedA2A == FusedA2A::A2AGemm && problem.a2aStagingKeep())
-        {
-            if(enableCluster || sizeMapping.isPersistent() || rv.numWorkGroups.y != 1
-               || rv.numWorkGroups.z != 1)
-                throw std::runtime_error(
-                    "[fused-a2a] A2AGemm staging-keep requires a linear tile grid");
-            rv.numWorkGroups.x = checkedAdd(rv.numWorkGroups.x, a2aGemmTailWorkGroups(problem));
         }
 
         rv.clusterDim = sizeMapping.clusterDim;
@@ -2387,6 +2397,7 @@ namespace TensileLite
         {
             rv.numWorkGroups.x = RoundUpToMultiple(rv.numWorkGroups.x, rv.clusterDim.x);
             rv.numWorkGroups.y = RoundUpToMultiple(rv.numWorkGroups.y, rv.clusterDim.y);
+            addA2AGemmTailRows(rv.numWorkGroups, problem, rv.clusterDim);
         }
 
         rv.numWorkItems.x = rv.workGroupSize.x * rv.numWorkGroups.x;
