@@ -297,9 +297,12 @@ void registerGfx942AttentionUnified2DSymbols(
     hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetGfx942AttentionUnified2DModuleCache();
 
-/// @see packs/ConvFwdAotNative.cpp (hipkernel:Gfx950ConvFwdAot)
+/// @see packs/ConvFwdAotNative.cpp, which serves all three forward AOT engines (gfx950,
+/// gfx942 and gfx1250)
 void registerGfx950ConvFwdAotSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
 void resetGfx950ConvFwdAotModuleCache();
+void registerGfx942ConvFwdAotSymbols(hipdnn_plugin_sdk::ingestor::SymbolScope<Handle>& scope);
+void resetGfx942ConvFwdAotModuleCache();
 
 /// A preference between two engines that accept the same graph: when both are in a call's
 /// applicable list, @p preferred is listed ahead of @p other.

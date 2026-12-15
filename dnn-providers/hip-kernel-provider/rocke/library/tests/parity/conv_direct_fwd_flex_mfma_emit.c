@@ -276,6 +276,56 @@ static int make_cfg(int idx, rocke_fwd_flex_mfma_spec_t* s, const char** arch)
         s->problem = make_problem("bf16");
         s->zf = true;
         return 0;
+    case 37: /* bf16, 3x3 pad 1, xcd 2, sw, kmaj, bk 128 */
+        s->problem = make_problem("bf16");
+        s->bk = 128;
+        s->xcd = 2;
+        s->sw = true;
+        s->kmaj = true;
+        return 0;
+    case 38: /* fp16, 3x3 pad 1, xcd 3, sw */
+        s->problem = make_problem("fp16");
+        s->xcd = 3;
+        s->sw = true;
+        return 0;
+    case 39: /* fp16, 1x1 s2 dgrad, C = 256, K = 128, ds, wt, zf, zl 8, bx 128 */
+        s->problem = make_problem("fp16");
+        set_geom(&s->problem, 1, 1, 0, -1, 2, 1, 1);
+        s->problem.cpg = 256;
+        s->problem.kpg = 128;
+        s->bx = 128;
+        s->wt = true;
+        s->ds = true;
+        s->zf = true;
+        s->zl = 8;
+        return 0;
+    case 40: /* bf16, 1x1 s2 dgrad, C = 256, K = 264, ds, wt, zf, zl 8, c_tail, bx 128 */
+        s->problem = make_problem("bf16");
+        set_geom(&s->problem, 1, 1, 0, -1, 2, 1, 1);
+        s->problem.cpg = 256;
+        s->problem.kpg = 264;
+        s->bx = 128;
+        s->wt = true;
+        s->ds = true;
+        s->zf = true;
+        s->zl = 8;
+        s->c_tail = true;
+        return 0;
+    case 41: /* rejected by both engines: ds with cs 4 */
+        s->problem = make_problem("bf16");
+        set_geom(&s->problem, 3, 3, 1, -1, 2, 1, 1);
+        s->problem.cpg = 128;
+        s->problem.kpg = 128;
+        s->ds = true;
+        s->wt = true;
+        s->cs = 4;
+        s->bx = 128;
+        s->bk = 128;
+        return 0;
+    case 42: /* rejected by both engines: xcd 2 without sw */
+        s->problem = make_problem("bf16");
+        s->xcd = 2;
+        return 0;
     default:
         return -1;
     }
