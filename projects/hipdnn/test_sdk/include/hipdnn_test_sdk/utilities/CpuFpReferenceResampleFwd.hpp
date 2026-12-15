@@ -6,6 +6,7 @@
 #include <hipdnn_data_sdk/types.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/resample_common_generated.h>
+#include <hipdnn_test_sdk/utilities/ResampleValidation.hpp>
 #include <hipdnn_test_sdk/utilities/detail/CpuFpReferenceUtilities.hpp>
 
 #include <limits>
@@ -26,6 +27,37 @@ public:
     static void forward(const hipdnn_data_sdk::utilities::TensorBase<XDataType>& x,
                         hipdnn_data_sdk::utilities::TensorBase<YDataType>& y,
                         const std::vector<int64_t>& prePadding,
+                        const std::vector<int64_t>& postPadding,
+                        const std::vector<int64_t>& stride,
+                        const std::vector<int64_t>& window,
+                        hipdnn_flatbuffers_sdk::data_objects::ResampleMode mode,
+                        hipdnn_flatbuffers_sdk::data_objects::PaddingMode paddingMode,
+                        hipdnn_data_sdk::utilities::TensorBase<IndexDataType>* index = nullptr)
+    {
+        validateResampleFwdParams(x.dims(),
+                                  x.strides(),
+                                  y.dims(),
+                                  y.strides(),
+                                  prePadding,
+                                  postPadding,
+                                  stride,
+                                  window,
+                                  mode,
+                                  paddingMode,
+                                  index != nullptr ? &index->dims() : nullptr,
+                                  index != nullptr ? &index->strides() : nullptr);
+
+        forwardImpl<XDataType, YDataType, ComputeDataType, IndexDataType>(
+            x, y, prePadding, stride, window, mode, paddingMode, index);
+    }
+
+    template <class XDataType,
+              class YDataType = XDataType,
+              class ComputeDataType = float,
+              class IndexDataType = int32_t>
+    static void forward(const hipdnn_data_sdk::utilities::TensorBase<XDataType>& x,
+                        hipdnn_data_sdk::utilities::TensorBase<YDataType>& y,
+                        const std::vector<int64_t>& prePadding,
                         const std::vector<int64_t>& stride,
                         const std::vector<int64_t>& window,
                         hipdnn_flatbuffers_sdk::data_objects::ResampleMode mode,
@@ -34,9 +66,10 @@ public:
     {
         const auto& xDims = x.dims();
         const auto& yDims = y.dims();
-        if(xDims.size() < 4 || xDims.size() > 5 || xDims.size() != yDims.size())
+        if(xDims.size() < 3 || xDims.size() > 5 || xDims.size() != yDims.size())
         {
-            throw std::runtime_error("ResampleFwd reference supports matching 4D or 5D tensors.");
+            throw std::runtime_error(
+                "ResampleFwd reference supports matching 3D, 4D, or 5D tensors.");
         }
 
         const auto spatialDims = xDims.size() - 2;
@@ -46,6 +79,25 @@ public:
             throw std::runtime_error(
                 "ResampleFwd reference spatial parameter ranks must match tensor rank.");
         }
+
+        forwardImpl<XDataType, YDataType, ComputeDataType, IndexDataType>(
+            x, y, prePadding, stride, window, mode, paddingMode, index);
+    }
+
+private:
+    template <class XDataType, class YDataType, class ComputeDataType, class IndexDataType>
+    static void forwardImpl(const hipdnn_data_sdk::utilities::TensorBase<XDataType>& x,
+                            hipdnn_data_sdk::utilities::TensorBase<YDataType>& y,
+                            const std::vector<int64_t>& prePadding,
+                            const std::vector<int64_t>& stride,
+                            const std::vector<int64_t>& window,
+                            hipdnn_flatbuffers_sdk::data_objects::ResampleMode mode,
+                            hipdnn_flatbuffers_sdk::data_objects::PaddingMode paddingMode,
+                            hipdnn_data_sdk::utilities::TensorBase<IndexDataType>* index)
+    {
+        const auto& xDims = x.dims();
+        const auto& yDims = y.dims();
+        const auto spatialDims = xDims.size() - 2;
 
         const auto resampleFwdFunc = [&](const std::vector<int64_t>& yIndices) {
             auto result = mode == hipdnn_flatbuffers_sdk::data_objects::ResampleMode::MAXPOOL
@@ -135,7 +187,6 @@ public:
         }
     }
 
-private:
     template <class IndexDataType>
     static IndexDataType flattenSpatialIndex(const std::vector<int64_t>& dims,
                                              const std::vector<int64_t>& indices)

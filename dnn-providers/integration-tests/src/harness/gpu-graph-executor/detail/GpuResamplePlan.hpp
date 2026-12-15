@@ -10,6 +10,7 @@
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/FlatbufferTypeHelpers.hpp>
 #include <hipdnn_flatbuffers_sdk/utilities/FlatbufferUtils.hpp>
 #include <hipdnn_plugin_sdk/RuntimePassByValue.hpp>
+#include <hipdnn_test_sdk/utilities/ResampleValidation.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/PlanUtils.hpp>
 #include <hipdnn_test_sdk/utilities/detail/FlatbufferTensorAttributesUtils.hpp>
 #include <hipdnn_test_sdk/utilities/reference_rules/ResampleRules.hpp>
@@ -192,23 +193,6 @@ public:
             return false;
         }
 
-        const auto resampleMode = nodeAttributes->resample_mode();
-        if(resampleMode != hipdnn_flatbuffers_sdk::data_objects::ResampleMode::MAXPOOL
-           && resampleMode
-                  != hipdnn_flatbuffers_sdk::data_objects::ResampleMode::AVGPOOL_EXCLUDE_PADDING
-           && resampleMode
-                  != hipdnn_flatbuffers_sdk::data_objects::ResampleMode::AVGPOOL_INCLUDE_PADDING)
-        {
-            return false;
-        }
-
-        const auto paddingMode = nodeAttributes->padding_mode();
-        if(paddingMode != hipdnn_flatbuffers_sdk::data_objects::PaddingMode::NEG_INF_PAD
-           && paddingMode != hipdnn_flatbuffers_sdk::data_objects::PaddingMode::ZERO_PAD)
-        {
-            return false;
-        }
-
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->x_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->y_tensor_uid());
         if(nodeAttributes->index_tensor_uid().has_value())
@@ -218,13 +202,6 @@ public:
 
         if(!hipdnn_test_sdk::utilities::reference_rules::acceptsResampleFwd(
                hipdnn_test_sdk::utilities::reference_rules::resampleFwdDataTypes(node, tensorMap)))
-        {
-            return false;
-        }
-
-        // Only max pooling produces an index.
-        if(nodeAttributes->index_tensor_uid().has_value()
-           && resampleMode != hipdnn_flatbuffers_sdk::data_objects::ResampleMode::MAXPOOL)
         {
             return false;
         }
@@ -240,7 +217,19 @@ public:
 
         // Reject if any operand is runtime pass-by-value. This plan has no scalar
         // operands, but check anyway so the guard holds if the schema ever adds one.
-        return !anyOperandIsRuntimePassByValue(tensorMap, operandUids);
+        if(anyOperandIsRuntimePassByValue(tensorMap, operandUids))
+        {
+            return false;
+        }
+
+        const auto* xTensor = tensorMap.at(nodeAttributes->x_tensor_uid());
+        const auto* yTensor = tensorMap.at(nodeAttributes->y_tensor_uid());
+        const auto* indexTensor = nodeAttributes->index_tensor_uid().has_value()
+                                      ? tensorMap.at(nodeAttributes->index_tensor_uid().value())
+                                      : nullptr;
+
+        return hipdnn_test_sdk::utilities::checkResampleFwdNodeParams(
+            xTensor, yTensor, indexTensor, *nodeAttributes);
     }
 
     std::unique_ptr<IGpuGraphNodePlanExecutor>
@@ -291,23 +280,6 @@ public:
             return false;
         }
 
-        const auto resampleMode = nodeAttributes->resample_mode();
-        if(resampleMode != hipdnn_flatbuffers_sdk::data_objects::ResampleMode::MAXPOOL
-           && resampleMode
-                  != hipdnn_flatbuffers_sdk::data_objects::ResampleMode::AVGPOOL_EXCLUDE_PADDING
-           && resampleMode
-                  != hipdnn_flatbuffers_sdk::data_objects::ResampleMode::AVGPOOL_INCLUDE_PADDING)
-        {
-            return false;
-        }
-
-        const auto paddingMode = nodeAttributes->padding_mode();
-        if(paddingMode != hipdnn_flatbuffers_sdk::data_objects::PaddingMode::NEG_INF_PAD
-           && paddingMode != hipdnn_flatbuffers_sdk::data_objects::PaddingMode::ZERO_PAD)
-        {
-            return false;
-        }
-
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->dy_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->dx_tensor_uid());
         if(nodeAttributes->index_tensor_uid().has_value())
@@ -317,14 +289,6 @@ public:
 
         if(!hipdnn_test_sdk::utilities::reference_rules::acceptsResampleBwd(
                hipdnn_test_sdk::utilities::reference_rules::resampleBwdDataTypes(node, tensorMap)))
-        {
-            return false;
-        }
-
-        // Max pooling needs the index the forward pass wrote; average pooling takes none.
-        const bool isMaxPool
-            = resampleMode == hipdnn_flatbuffers_sdk::data_objects::ResampleMode::MAXPOOL;
-        if(isMaxPool != nodeAttributes->index_tensor_uid().has_value())
         {
             return false;
         }
@@ -340,7 +304,19 @@ public:
 
         // Reject if any operand is runtime pass-by-value. This plan has no scalar
         // operands, but check anyway so the guard holds if the schema ever adds one.
-        return !anyOperandIsRuntimePassByValue(tensorMap, operandUids);
+        if(anyOperandIsRuntimePassByValue(tensorMap, operandUids))
+        {
+            return false;
+        }
+
+        const auto* dyTensor = tensorMap.at(nodeAttributes->dy_tensor_uid());
+        const auto* dxTensor = tensorMap.at(nodeAttributes->dx_tensor_uid());
+        const auto* indexTensor = nodeAttributes->index_tensor_uid().has_value()
+                                      ? tensorMap.at(nodeAttributes->index_tensor_uid().value())
+                                      : nullptr;
+
+        return hipdnn_test_sdk::utilities::checkResampleBwdNodeParams(
+            dyTensor, dxTensor, indexTensor, *nodeAttributes);
     }
 
     std::unique_ptr<IGpuGraphNodePlanExecutor>

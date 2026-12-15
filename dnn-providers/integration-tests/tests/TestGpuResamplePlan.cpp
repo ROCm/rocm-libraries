@@ -14,6 +14,8 @@
 #include "harness/CpuReferenceGraphExecutorAdapter.hpp"
 #include "harness/gpu-graph-executor/detail/GpuResamplePlan.hpp"
 #include <hipdnn-gpu-ref/GpuFpReferenceCommon.hpp>
+#include <hipdnn-gpu-ref/GpuFpReferenceValidation.hpp>
+#include <hipdnn-gpu-ref/GpuIntReferenceValidation.hpp>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceResampleFwd.hpp>
 #include <hipdnn_test_sdk/utilities/FlatbufferDatatypeMapping.hpp>
@@ -282,6 +284,90 @@ TEST(TestGpuResampleFwdPlanBuilder, IsApplicableAcrossModesPaddingAndIndexPresen
     tensorMap[nodeAttributes->index_tensor_uid().value()]
         = tensorMap.at(nodeAttributes->x_tensor_uid());
     EXPECT_FALSE(patient.isApplicable(graph.getNode(0), tensorMap));
+}
+
+TEST(TestGpuResampleFwdPlanBuilder, IsApplicableValidatesGenerateIndexAndGeometry)
+{
+    const GpuResampleFwdPlanBuilder patient;
+
+    // generate_index = false with index present -> declined
+    {
+        auto spec = ResampleFwdGraphSpec::packed(ResampleMode::MAXPOOL,
+                                                 {1, 2, 4, 4},
+                                                 {2, 2},
+                                                 {2, 2},
+                                                 {0, 0},
+                                                 DataType::FLOAT,
+                                                 DataType::INT32);
+        spec.generateIndex = false;
+        const auto builder = createResampleFwdGraph(spec);
+        const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    }
+
+    // generate_index = true without index -> declined
+    {
+        auto spec = ResampleFwdGraphSpec::packed(
+            ResampleMode::MAXPOOL, {1, 2, 4, 4}, {2, 2}, {2, 2}, {0, 0}, DataType::FLOAT);
+        spec.generateIndex = true;
+        const auto builder = createResampleFwdGraph(spec);
+        const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    }
+
+    // generate_index = nullopt with index present -> accepted for MAXPOOL
+    {
+        auto spec = ResampleFwdGraphSpec::packed(ResampleMode::MAXPOOL,
+                                                 {1, 2, 4, 4},
+                                                 {2, 2},
+                                                 {2, 2},
+                                                 {0, 0},
+                                                 DataType::FLOAT,
+                                                 DataType::INT32);
+        spec.generateIndex = std::nullopt;
+        const auto builder = createResampleFwdGraph(spec);
+        const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_TRUE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    }
+
+    // 1D spatial (rank 3) -> accepted
+    {
+        auto spec = ResampleFwdGraphSpec::packed(
+            ResampleMode::MAXPOOL, {1, 2, 5}, {3}, {2}, {0}, DataType::FLOAT, DataType::INT32);
+        spec.postPadding = {1};
+        spec.y.dims = {1, 2, 2};
+        spec.y.strides = {4, 2, 1};
+        spec.index->dims = {1, 2, 2};
+        spec.index->strides = {4, 2, 1};
+        const auto builder = createResampleFwdGraph(spec);
+        const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_TRUE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    }
+
+    // Invalid post_padding (>= window) and yDims mismatch -> declined
+    {
+        auto spec = ResampleFwdGraphSpec::packed(
+            ResampleMode::MAXPOOL, {1, 2, 4, 4}, {2, 2}, {2, 2}, {0, 0}, DataType::FLOAT);
+        spec.postPadding = {2, 0};
+        const auto builder = createResampleFwdGraph(spec);
+        const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    }
+
+    {
+        auto spec = ResampleFwdGraphSpec::packed(
+            ResampleMode::MAXPOOL, {1, 2, 4, 4}, {2, 2}, {2, 2}, {0, 0}, DataType::FLOAT);
+        spec.y.dims = {1, 2, 3, 2};
+        const auto builder = createResampleFwdGraph(spec);
+        const auto graph = hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper(
+            builder.GetBufferPointer(), builder.GetSize());
+        EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    }
 
     // NOLINTBEGIN(misc-const-correctness) written through const_cast below
     auto computeTypeBuilder = hipdnn_test_sdk::utilities::createValidResampleFwdGraph();
@@ -1057,6 +1143,8 @@ struct ResampleGeometryCase
 const std::vector<ResampleGeometryCase>& resampleGeometryCases()
 {
     static const std::vector<ResampleGeometryCase> s_cases{
+        {"Ncl1d", {1, 2, 9}, TensorLayout::NCL, {1}, {2}, {2}, {4}},
+        {"Nlc1d", {1, 2, 9}, TensorLayout::NLC, {1}, {2}, {2}, {4}},
         {"Ncdhw3d",
          {1, 2, 6, 7, 8},
          TensorLayout::NCDHW,
@@ -1260,4 +1348,193 @@ TEST(TestGpuResampleBwdPlanBuilder, BuildNodePlanForwardsAttributesWithoutIndex)
     const auto* typedPlan = dynamic_cast<const GpuResampleBwdPlan*>(plan.get());
     ASSERT_NE(typedPlan, nullptr);
     expectParamsMatchProblem(typedPlan->params(), problem, /*isForward=*/false);
+}
+
+TEST(TestGpuResampleBwdPlanBuilder, IsApplicableValidatesShapeAndRank)
+{
+    const GpuResampleBwdPlanBuilder patient;
+
+    // 1D spatial (rank 3) accepted
+    {
+        const auto source = createValidResampleBwdGraph(true, ResampleMode::MAXPOOL);
+        const std::unique_ptr<GraphT> graphT(GetGraph(source.GetBufferPointer())->UnPack());
+        graphT->tensors[0]->dims = {1, 2, 2};
+        graphT->tensors[0]->strides = {4, 2, 1};
+        graphT->tensors[1]->dims = {1, 2, 5};
+        graphT->tensors[1]->strides = {10, 5, 1};
+        graphT->tensors[2]->dims = {1, 2, 2};
+        graphT->tensors[2]->strides = {4, 2, 1};
+        auto* attrs = graphT->nodes[0]->attributes.AsResampleBwdAttributes();
+        attrs->pre_padding = {0};
+        attrs->post_padding = {1};
+        attrs->stride = {2};
+        attrs->window = {3};
+
+        flatbuffers::FlatBufferBuilder fbb;
+        fbb.Finish(CreateGraph(fbb, graphT.get()));
+        const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
+            fbb.GetBufferPointer(), fbb.GetSize());
+        EXPECT_TRUE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    }
+
+    // Invalid post_padding (>= window) and dxDims mismatch declined
+    {
+        const auto source = createValidResampleBwdGraph(true, ResampleMode::MAXPOOL);
+        const std::unique_ptr<GraphT> graphT(GetGraph(source.GetBufferPointer())->UnPack());
+        graphT->nodes[0]->attributes.AsResampleBwdAttributes()->post_padding = {2, 0};
+        flatbuffers::FlatBufferBuilder fbb;
+        fbb.Finish(CreateGraph(fbb, graphT.get()));
+        const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
+            fbb.GetBufferPointer(), fbb.GetSize());
+        EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    }
+
+    {
+        const auto source = createValidResampleBwdGraph(true, ResampleMode::MAXPOOL);
+        const std::unique_ptr<GraphT> graphT(GetGraph(source.GetBufferPointer())->UnPack());
+        graphT->tensors[1]->dims = {1, 1, 5, 4};
+        flatbuffers::FlatBufferBuilder fbb;
+        fbb.Finish(CreateGraph(fbb, graphT.get()));
+        const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
+            fbb.GetBufferPointer(), fbb.GetSize());
+        EXPECT_FALSE(patient.isApplicable(graph.getNode(0), graph.getTensorMap()));
+    }
+}
+
+TEST(TestGpuResamplePlanArbitraryStrideDevice, MixedLayoutsAndIndependentIndexStridesMatchCpuRef)
+{
+    SKIP_IF_NO_DEVICES();
+
+    const std::vector<int64_t> bigDims{2, 3, 6, 7};
+    const std::vector<int64_t> smallDims{2, 3, 4, 4};
+    const std::vector<int64_t> prePadding{1, 0};
+    const std::vector<int64_t> postPadding{2, 2};
+    const std::vector<int64_t> stride{2, 2};
+    const std::vector<int64_t> window{3, 3};
+
+    // Deliberately distinct stride orders for x/dx (Nchw), y/dy (Nhwc), and index (non-packed)
+    const auto bigStrides = generateStrides(bigDims, TensorLayout::NCHW.strideOrder);
+    const auto smallStrides = generateStrides(smallDims, TensorLayout::NHWC.strideOrder);
+    const std::vector<int64_t> indexStrides{192, 64, 16, 2};
+
+    // Forward MAXPOOL with independent index strides and asymmetric padding
+    {
+        flatbuffers::FlatBufferBuilder builder;
+        std::vector<flatbuffers::Offset<TensorAttributes>> tensors;
+        tensors.push_back(CreateTensorAttributesDirect(
+            builder, RESAMPLE_FIRST_UID, "x", DataType::FLOAT, &bigStrides, &bigDims));
+        tensors.push_back(CreateTensorAttributesDirect(
+            builder, RESAMPLE_SECOND_UID, "y", DataType::FLOAT, &smallStrides, &smallDims));
+        tensors.push_back(CreateTensorAttributesDirect(
+            builder, RESAMPLE_INDEX_UID, "index", DataType::INT32, &indexStrides, &smallDims));
+        const auto attrs = CreateResampleFwdAttributesDirect(builder,
+                                                             RESAMPLE_FIRST_UID,
+                                                             RESAMPLE_SECOND_UID,
+                                                             RESAMPLE_INDEX_UID,
+                                                             &prePadding,
+                                                             &postPadding,
+                                                             &stride,
+                                                             &window,
+                                                             ResampleMode::MAXPOOL,
+                                                             PaddingMode::NEG_INF_PAD,
+                                                             true);
+        std::vector<flatbuffers::Offset<Node>> nodes;
+        nodes.push_back(CreateNodeDirect(builder,
+                                         "resample_fwd",
+                                         DataType::FLOAT,
+                                         NodeAttributes::ResampleFwdAttributes,
+                                         attrs.Union()));
+        builder.Finish(CreateGraphDirect(
+            builder, "test", DataType::FLOAT, DataType::FLOAT, DataType::FLOAT, &tensors, &nodes));
+
+        const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
+            builder.GetBufferPointer(), builder.GetSize());
+        const GpuResampleFwdPlanBuilder planBuilder;
+        ASSERT_TRUE(planBuilder.isApplicable(graph.getNode(0), graph.getTensorMap()));
+        const auto gpuPlan = planBuilder.buildNodePlan(graph, graph.getNode(0));
+
+        Tensor<float> xTensor(bigDims, bigStrides);
+        Tensor<float> cpuY(smallDims, smallStrides);
+        Tensor<float> gpuY(smallDims, smallStrides);
+        Tensor<int32_t> cpuIndex(smallDims, indexStrides);
+        Tensor<int32_t> gpuIndex(smallDims, indexStrides);
+        fillWithRandomValues(xTensor, -1.0f, 1.0f, RESAMPLE_TEST_SEED);
+
+        gpuPlan->execute({{RESAMPLE_FIRST_UID, xTensor.rawDeviceData()},
+                          {RESAMPLE_SECOND_UID, gpuY.rawDeviceData()},
+                          {RESAMPLE_INDEX_UID, gpuIndex.rawDeviceData()}});
+        gpuY.markDeviceModified();
+        gpuIndex.markDeviceModified();
+
+        std::unordered_map<int64_t, void*> cpuPack{{RESAMPLE_FIRST_UID, xTensor.rawHostData()},
+                                                   {RESAMPLE_SECOND_UID, cpuY.rawHostData()},
+                                                   {RESAMPLE_INDEX_UID, cpuIndex.rawHostData()}};
+        hipdnn_integration_tests::CpuReferenceGraphExecutorAdapter cpuExecutor;
+        cpuExecutor.execute(builder.GetBufferPointer(), builder.GetSize(), cpuPack);
+        cpuY.markHostModified();
+        cpuIndex.markHostModified();
+
+        const hipdnn_gpu_ref::GpuFpReferenceValidation<float> fpValidator(
+            resample::getTolerance<float>(), 0.0f);
+        EXPECT_TRUE(fpValidator.allClose(cpuY, gpuY));
+        const hipdnn_gpu_ref::GpuIntReferenceValidation<int32_t> intValidator;
+        EXPECT_TRUE(intValidator.allClose(cpuIndex, gpuIndex));
+
+        // Backward MAXPOOL consuming the independent-stride index tensor
+        flatbuffers::FlatBufferBuilder bwdBuilder;
+        std::vector<flatbuffers::Offset<TensorAttributes>> bwdTensors;
+        bwdTensors.push_back(CreateTensorAttributesDirect(
+            bwdBuilder, RESAMPLE_FIRST_UID, "dy", DataType::FLOAT, &smallStrides, &smallDims));
+        bwdTensors.push_back(CreateTensorAttributesDirect(
+            bwdBuilder, RESAMPLE_SECOND_UID, "dx", DataType::FLOAT, &bigStrides, &bigDims));
+        bwdTensors.push_back(CreateTensorAttributesDirect(
+            bwdBuilder, RESAMPLE_INDEX_UID, "index", DataType::INT32, &indexStrides, &smallDims));
+        const auto bwdAttrs = CreateResampleBwdAttributesDirect(bwdBuilder,
+                                                                RESAMPLE_FIRST_UID,
+                                                                RESAMPLE_SECOND_UID,
+                                                                RESAMPLE_INDEX_UID,
+                                                                &prePadding,
+                                                                &postPadding,
+                                                                &stride,
+                                                                &window,
+                                                                ResampleMode::MAXPOOL,
+                                                                PaddingMode::NEG_INF_PAD);
+        std::vector<flatbuffers::Offset<Node>> bwdNodes;
+        bwdNodes.push_back(CreateNodeDirect(bwdBuilder,
+                                            "resample_bwd",
+                                            DataType::FLOAT,
+                                            NodeAttributes::ResampleBwdAttributes,
+                                            bwdAttrs.Union()));
+        bwdBuilder.Finish(CreateGraphDirect(bwdBuilder,
+                                            "test_bwd",
+                                            DataType::FLOAT,
+                                            DataType::FLOAT,
+                                            DataType::FLOAT,
+                                            &bwdTensors,
+                                            &bwdNodes));
+
+        const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper bwdGraph(
+            bwdBuilder.GetBufferPointer(), bwdBuilder.GetSize());
+        const GpuResampleBwdPlanBuilder bwdPlanBuilder;
+        ASSERT_TRUE(bwdPlanBuilder.isApplicable(bwdGraph.getNode(0), bwdGraph.getTensorMap()));
+        const auto gpuBwdPlan = bwdPlanBuilder.buildNodePlan(bwdGraph, bwdGraph.getNode(0));
+
+        Tensor<float> dyTensor(smallDims, smallStrides);
+        Tensor<float> cpuDx(bigDims, bigStrides);
+        Tensor<float> gpuDx(bigDims, bigStrides);
+        fillWithRandomValues(dyTensor, -1.0f, 1.0f, RESAMPLE_TEST_SEED + 1);
+
+        gpuBwdPlan->execute({{RESAMPLE_FIRST_UID, dyTensor.rawDeviceData()},
+                             {RESAMPLE_SECOND_UID, gpuDx.rawDeviceData()},
+                             {RESAMPLE_INDEX_UID, cpuIndex.rawDeviceData()}});
+        gpuDx.markDeviceModified();
+
+        std::unordered_map<int64_t, void*> cpuBwdPack{{RESAMPLE_FIRST_UID, dyTensor.rawHostData()},
+                                                      {RESAMPLE_SECOND_UID, cpuDx.rawHostData()},
+                                                      {RESAMPLE_INDEX_UID, cpuIndex.rawHostData()}};
+        cpuExecutor.execute(bwdBuilder.GetBufferPointer(), bwdBuilder.GetSize(), cpuBwdPack);
+        cpuDx.markHostModified();
+
+        EXPECT_TRUE(fpValidator.allClose(cpuDx, gpuDx));
+    }
 }

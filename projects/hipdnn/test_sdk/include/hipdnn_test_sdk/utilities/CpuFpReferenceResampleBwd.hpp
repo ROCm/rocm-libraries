@@ -6,6 +6,7 @@
 #include <hipdnn_data_sdk/types.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/resample_common_generated.h>
+#include <hipdnn_test_sdk/utilities/ResampleValidation.hpp>
 #include <hipdnn_test_sdk/utilities/detail/CpuFpReferenceUtilities.hpp>
 
 #include <limits>
@@ -19,6 +20,38 @@ namespace hipdnn_test_sdk::utilities
 class CpuFpReferenceResampleBwd
 {
 public:
+    template <class DyDataType,
+              class DxDataType = DyDataType,
+              class ComputeDataType = float,
+              class IndexDataType = int32_t>
+    static void backward(const hipdnn_data_sdk::utilities::TensorBase<DyDataType>& dy,
+                         hipdnn_data_sdk::utilities::TensorBase<DxDataType>& dx,
+                         const std::vector<int64_t>& prePadding,
+                         const std::vector<int64_t>& postPadding,
+                         const std::vector<int64_t>& stride,
+                         const std::vector<int64_t>& window,
+                         hipdnn_flatbuffers_sdk::data_objects::ResampleMode resampleMode,
+                         hipdnn_flatbuffers_sdk::data_objects::PaddingMode paddingMode,
+                         const hipdnn_data_sdk::utilities::TensorBase<IndexDataType>* index
+                         = nullptr)
+    {
+        validateResampleBwdParams(dy.dims(),
+                                  dy.strides(),
+                                  dx.dims(),
+                                  dx.strides(),
+                                  prePadding,
+                                  postPadding,
+                                  stride,
+                                  window,
+                                  resampleMode,
+                                  paddingMode,
+                                  index != nullptr ? &index->dims() : nullptr,
+                                  index != nullptr ? &index->strides() : nullptr);
+
+        backwardImpl<DyDataType, DxDataType, ComputeDataType, IndexDataType>(
+            dy, dx, prePadding, stride, window, resampleMode, paddingMode, index);
+    }
+
     template <class DyDataType,
               class DxDataType = DyDataType,
               class ComputeDataType = float,
@@ -37,9 +70,10 @@ public:
         const auto& dxDims = dx.dims();
 
         // Validate IO tensor dimensions
-        if(dxDims.size() < 4 || dxDims.size() > 5 || dxDims.size() != dyDims.size())
+        if(dxDims.size() < 3 || dxDims.size() > 5 || dxDims.size() != dyDims.size())
         {
-            throw std::runtime_error("ResampleBwd reference supports matching 4D or 5D tensors.");
+            throw std::runtime_error(
+                "ResampleBwd reference supports matching 3D, 4D, or 5D tensors.");
         }
 
         if(dxDims[0] != dyDims[0] || dxDims[1] != dyDims[1])
@@ -73,6 +107,25 @@ public:
         {
             throw std::runtime_error("ResampleBwd reference received an unsupported resampleMode.");
         }
+
+        backwardImpl<DyDataType, DxDataType, ComputeDataType, IndexDataType>(
+            dy, dx, prePadding, stride, window, resampleMode, paddingMode, index);
+    }
+
+private:
+    template <class DyDataType, class DxDataType, class ComputeDataType, class IndexDataType>
+    static void
+        backwardImpl(const hipdnn_data_sdk::utilities::TensorBase<DyDataType>& dy,
+                     hipdnn_data_sdk::utilities::TensorBase<DxDataType>& dx,
+                     const std::vector<int64_t>& prePadding,
+                     const std::vector<int64_t>& stride,
+                     const std::vector<int64_t>& window,
+                     hipdnn_flatbuffers_sdk::data_objects::ResampleMode resampleMode,
+                     [[maybe_unused]] hipdnn_flatbuffers_sdk::data_objects::PaddingMode paddingMode,
+                     const hipdnn_data_sdk::utilities::TensorBase<IndexDataType>* index)
+    {
+        const auto& dyDims = dy.dims();
+        const auto& dxDims = dx.dims();
 
         // Initialize dx to zero
         hipdnn_data_sdk::utilities::iterateAlongDimensions(
@@ -156,7 +209,6 @@ public:
         dx.memory().markHostModified();
     }
 
-private:
     static std::optional<std::vector<int64_t>>
         makeDxIndices(const std::vector<int64_t>& dxDims,
                       const std::vector<int64_t>& dyIndices,

@@ -3,7 +3,7 @@
 
 // GPU reference resample backward kernel.
 // Compiled via HipRTC with -DDY_TYPE=<type> -DDX_TYPE=<type> -DCOMPUTE_TYPE=<type>
-// -DINDEX_TYPE=<type> -DSPATIAL_DIMS=<2|3> -DRESAMPLE_MODE=<mode> -DPADDING_MODE=<mode>.
+// -DINDEX_TYPE=<type> -DSPATIAL_DIMS=<1|2|3> -DRESAMPLE_MODE=<mode> -DPADDING_MODE=<mode>.
 // Each thread computes one dx element by iterating over the resample window in the dy tensor
 // and applying the backward resample operation to produce the dx element.
 
@@ -57,7 +57,7 @@ extern "C" __global__ void ResampleBwdRef(ResampleBwdArgs args)
     long long stride[3] = {1, 1, 1};
     long long prePad[3] = {0, 0, 0};
 
-    const long long offset = (spatialDims == 2) ? 1 : 0;
+    const long long offset = 3 - spatialDims;
     for(long long i = 0; i < spatialDims; ++i)
     {
         dySpatial[offset + i] = args.dySpatialDims[i];
@@ -96,12 +96,13 @@ extern "C" __global__ void ResampleBwdRef(ResampleBwdArgs args)
         const long long numD = dxD + prePad[0] - kd;
         const long long outD = numD / stride[0];
         const bool validD
-            = (spatialDims == 2) || (numD >= 0 && outD < dySpatial[0] && (numD % stride[0]) == 0);
+            = (spatialDims < 3) || (numD >= 0 && outD < dySpatial[0] && (numD % stride[0]) == 0);
         for(long long kh = 0; kh < window[1]; ++kh)
         {
             const long long numH = dxH + prePad[1] - kh;
             const long long outH = numH / stride[1];
-            const bool validH = (numH >= 0 && outH < dySpatial[1] && (numH % stride[1]) == 0);
+            const bool validH = (spatialDims == 1)
+                                || (numH >= 0 && outH < dySpatial[1] && (numH % stride[1]) == 0);
             for(long long kw = 0; kw < window[2]; ++kw)
             {
                 const long long numW = dxW + prePad[2] - kw;
@@ -119,8 +120,10 @@ extern "C" __global__ void ResampleBwdRef(ResampleBwdArgs args)
 
                 if constexpr(resampleMode == ResampleMode::MAXPOOL)
                 {
+                    const long long indexOffset
+                        = getOffset<spatialDims>(n, c, outD, outH, outW, args.indexStrides);
                     // Only the element selected as max in the forward pass receives gradient
-                    if(index[dyOffset] != currentFlattenedIndex)
+                    if(index[indexOffset] != currentFlattenedIndex)
                     {
                         continue;
                     }
@@ -138,12 +141,15 @@ extern "C" __global__ void ResampleBwdRef(ResampleBwdArgs args)
                         // of the other dimensions. But the same does not hold for non-rectangular
                         // windows, so a different approach should be used in that case.
                         const long long cD
-                            = (spatialDims == 2)
+                            = (spatialDims < 3)
                                   ? 1
                                   : validCount1D(
                                         outD, stride[0], prePad[0], window[0], dxSpatial[0]);
                         const long long cH
-                            = validCount1D(outH, stride[1], prePad[1], window[1], dxSpatial[1]);
+                            = (spatialDims == 1)
+                                  ? 1
+                                  : validCount1D(
+                                        outH, stride[1], prePad[1], window[1], dxSpatial[1]);
                         const long long cW
                             = validCount1D(outW, stride[2], prePad[2], window[2], dxSpatial[2]);
                         const long long validCount = cD * cH * cW;

@@ -12,7 +12,9 @@
 
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
+#include <hipdnn_flatbuffers_sdk/utilities/FlatbufferUtils.hpp>
 #include <hipdnn_test_sdk/utilities/CpuFpReferenceResampleFwd.hpp>
+#include <hipdnn_test_sdk/utilities/ResampleValidation.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/ComputeTypeTensor.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/IGraphNodePlanBuilder.hpp>
 #include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/IGraphNodePlanExecutor.hpp>
@@ -37,10 +39,14 @@ struct ResampleFwdParams
         , indexTensor(indexAttributes != nullptr
                           ? std::make_optional(unpackTensorAttributes(*indexAttributes))
                           : std::nullopt)
-        , prePadding(resampleAttributes.pre_padding()->begin(),
-                     resampleAttributes.pre_padding()->end())
-        , stride(resampleAttributes.stride()->begin(), resampleAttributes.stride()->end())
-        , window(resampleAttributes.window()->begin(), resampleAttributes.window()->end())
+        , prePadding(hipdnn_flatbuffers_sdk::utilities::convertFlatBufferVectorToStdVector(
+              resampleAttributes.pre_padding()))
+        , postPadding(hipdnn_flatbuffers_sdk::utilities::convertFlatBufferVectorToStdVector(
+              resampleAttributes.post_padding()))
+        , stride(hipdnn_flatbuffers_sdk::utilities::convertFlatBufferVectorToStdVector(
+              resampleAttributes.stride()))
+        , window(hipdnn_flatbuffers_sdk::utilities::convertFlatBufferVectorToStdVector(
+              resampleAttributes.window()))
         , mode(resampleAttributes.resample_mode())
         , paddingMode(resampleAttributes.padding_mode())
         , generateIndex(indexAttributes != nullptr)
@@ -52,11 +58,14 @@ struct ResampleFwdParams
     hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT yTensor;
     std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> indexTensor;
     std::vector<int64_t> prePadding;
+    std::vector<int64_t> postPadding;
     std::vector<int64_t> stride;
     std::vector<int64_t> window;
-    hipdnn_flatbuffers_sdk::data_objects::ResampleMode mode;
-    hipdnn_flatbuffers_sdk::data_objects::PaddingMode paddingMode;
-    bool generateIndex;
+    hipdnn_flatbuffers_sdk::data_objects::ResampleMode mode
+        = hipdnn_flatbuffers_sdk::data_objects::ResampleMode::NOT_SET;
+    hipdnn_flatbuffers_sdk::data_objects::PaddingMode paddingMode
+        = hipdnn_flatbuffers_sdk::data_objects::PaddingMode::PADDING_NOT_SET;
+    bool generateIndex = false;
     hipdnn_flatbuffers_sdk::data_objects::DataType computeType
         = hipdnn_flatbuffers_sdk::data_objects::DataType::FLOAT;
 };
@@ -103,6 +112,7 @@ public:
                 forward<ComputeType, ComputeType, ComputeType, int32_t>(x.tensor(),
                                                                         y.tensor(),
                                                                         _params.prePadding,
+                                                                        _params.postPadding,
                                                                         _params.stride,
                                                                         _params.window,
                                                                         _params.mode,
@@ -132,21 +142,6 @@ public:
             return false;
         }
 
-        const auto mode = nodeAttributes->resample_mode();
-        if(mode != hipdnn_flatbuffers_sdk::data_objects::ResampleMode::MAXPOOL
-           && mode != hipdnn_flatbuffers_sdk::data_objects::ResampleMode::AVGPOOL_EXCLUDE_PADDING
-           && mode != hipdnn_flatbuffers_sdk::data_objects::ResampleMode::AVGPOOL_INCLUDE_PADDING)
-        {
-            return false;
-        }
-
-        const auto paddingMode = nodeAttributes->padding_mode();
-        if(paddingMode != hipdnn_flatbuffers_sdk::data_objects::PaddingMode::NEG_INF_PAD
-           && paddingMode != hipdnn_flatbuffers_sdk::data_objects::PaddingMode::ZERO_PAD)
-        {
-            return false;
-        }
-
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->x_tensor_uid());
         CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->y_tensor_uid());
         if(nodeAttributes->index_tensor_uid().has_value())
@@ -154,8 +149,30 @@ public:
             CHECK_TENSOR_EXISTS(tensorMap, nodeAttributes->index_tensor_uid().value());
         }
 
-        return utilities::reference_rules::acceptsResampleFwd(
-            utilities::reference_rules::resampleFwdDataTypes(node, tensorMap));
+        if(!utilities::reference_rules::acceptsResampleFwd(
+               utilities::reference_rules::resampleFwdDataTypes(node, tensorMap)))
+        {
+            return false;
+        }
+
+        CHECK_NO_RAGGED_TENSORS(tensorMap);
+
+        const auto* xTensor = tensorMap.at(nodeAttributes->x_tensor_uid());
+        const auto* yTensor = tensorMap.at(nodeAttributes->y_tensor_uid());
+        const auto* indexTensor = nodeAttributes->index_tensor_uid().has_value()
+                                      ? tensorMap.at(nodeAttributes->index_tensor_uid().value())
+                                      : nullptr;
+
+        for(const auto* tensor : {xTensor, yTensor, indexTensor})
+        {
+            if(tensor != nullptr && hipdnn_flatbuffers_sdk::utilities::isPassByValueTensor(tensor))
+            {
+                return false;
+            }
+        }
+
+        return utilities::checkResampleFwdNodeParams(
+            xTensor, yTensor, indexTensor, *nodeAttributes);
     }
 
     std::unique_ptr<IGraphNodePlanExecutor>

@@ -3,7 +3,7 @@
 
 // GPU reference resample forward kernel.
 // Compiled via HipRTC with -DX_TYPE=<type> -DY_TYPE=<type> -DCOMPUTE_TYPE=<type>
-// -DINDEX_TYPE=<type> -DHAS_INDEX=<0|1> -DSPATIAL_DIMS=<2|3> -DRESAMPLE_MODE=<mode>
+// -DINDEX_TYPE=<type> -DHAS_INDEX=<0|1> -DSPATIAL_DIMS=<1|2|3> -DRESAMPLE_MODE=<mode>
 // -DPADDING_MODE=<mode>.
 // Each thread computes one output element by iterating over the resample window in the input tensor
 // and applying the resample operation to produce the output element.
@@ -46,7 +46,7 @@ extern "C" __global__ void ResampleFwdRef(ResampleFwdArgs args)
     long long stride[3] = {1, 1, 1};
     long long prePad[3] = {0, 0, 0};
 
-    const long long offset = (spatialDims == 2) ? 1 : 0;
+    const long long offset = 3 - spatialDims;
     for(long long i = 0; i < spatialDims; ++i)
     {
         xSpatial[offset + i] = args.xSpatialDims[i];
@@ -85,12 +85,12 @@ extern "C" __global__ void ResampleFwdRef(ResampleFwdArgs args)
     for(long long kd = 0; kd < window[0]; ++kd)
     {
         const long long inD = outD * stride[0] + kd - prePad[0];
-        const bool validD = (spatialDims == 2) || (inD >= 0 && inD < xSpatial[0]);
+        const bool validD = (spatialDims < 3) || (inD >= 0 && inD < xSpatial[0]);
 
         for(long long kh = 0; kh < window[1]; ++kh)
         {
             const long long inH = outH * stride[1] + kh - prePad[1];
-            const bool validH = (inH >= 0 && inH < xSpatial[1]);
+            const bool validH = (spatialDims == 1) || (inH >= 0 && inH < xSpatial[1]);
 
             for(long long kw = 0; kw < window[2]; ++kw)
             {
@@ -154,6 +154,8 @@ extern "C" __global__ void ResampleFwdRef(ResampleFwdArgs args)
 
     if constexpr(hasIndex && resampleMode == ResampleMode::MAXPOOL)
     {
-        index[yOffset] = selectedIndex;
+        const long long indexOffset
+            = getOffset<spatialDims>(n, c, outD, outH, outW, args.indexStrides);
+        index[indexOffset] = selectedIndex;
     }
 }

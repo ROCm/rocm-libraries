@@ -8,6 +8,7 @@
 #include <hipdnn-gpu-ref/detail/HipRtcTypeName.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/resample_fwd_attributes_generated.h>
+#include <hipdnn_test_sdk/utilities/ResampleValidation.hpp>
 
 #include <stdexcept>
 #include <string>
@@ -150,7 +151,8 @@ public:
                       {prePadding, postPadding, stride, window},
                       {resampleMode, paddingMode},
                       defines,
-                      index ? index->memory().deviceData() : nullptr);
+                      index != nullptr ? index->memory().deviceData() : nullptr,
+                      index != nullptr ? &index->strides() : nullptr);
 
         y.memory().markDeviceModified();
         if(index != nullptr)
@@ -204,7 +206,8 @@ public:
                        {prePadding, postPadding, stride, window},
                        {resampleMode, paddingMode},
                        defines,
-                       index ? index->memory().deviceData() : nullptr);
+                       index != nullptr ? index->memory().deviceData() : nullptr,
+                       index != nullptr ? &index->strides() : nullptr);
 
         dx.memory().markDeviceModified();
     }
@@ -257,7 +260,8 @@ public:
                       {prePadding, postPadding, stride, window},
                       {resampleMode, paddingMode},
                       defines,
-                      index != nullptr ? index->data : nullptr);
+                      index != nullptr ? index->data : nullptr,
+                      index != nullptr ? &index->strides : nullptr);
     }
 
     static void backward(hipdnn_flatbuffers_sdk::data_objects::DataType dyType,
@@ -300,7 +304,8 @@ public:
                        {prePadding, postPadding, stride, window},
                        {resampleMode, paddingMode},
                        defines,
-                       index != nullptr ? index->data : nullptr);
+                       index != nullptr ? index->data : nullptr,
+                       index != nullptr ? &index->strides : nullptr);
     }
 
 private:
@@ -321,114 +326,6 @@ private:
         = IS_SUPPORTED_FP_TYPE_V<InputDataType> && IS_SUPPORTED_FP_TYPE_V<OutputDataType>
           && IS_SUPPORTED_FP_TYPE_V<ComputeDataType> && std::is_same_v<IndexDataType, int32_t>;
 
-    // Forward: x -> y; backward: dy -> dx. The IO checks are the same for both.
-    static void validateInput(const std::vector<int64_t>& inputDims,
-                              const std::vector<int64_t>& inputStrides,
-                              const std::vector<int64_t>& outputDims,
-                              const std::vector<int64_t>& outputStrides,
-                              const ResampleSpatialParams& spatialParams,
-                              hipdnn_flatbuffers_sdk::data_objects::ResampleMode resampleMode,
-                              hipdnn_flatbuffers_sdk::data_objects::PaddingMode paddingMode)
-    {
-        // Validate IO tensor dimensions
-        if(inputDims.size() < 4 || inputDims.size() > 5 || inputDims.size() != outputDims.size())
-        {
-            throw std::runtime_error("Resample supports matching 4D or 5D IO tensors.");
-        }
-
-        if(inputDims[0] != outputDims[0] || inputDims[1] != outputDims[1])
-        {
-            throw std::runtime_error(
-                "Resample requires matching N and C dimensions for IO tensors.");
-        }
-
-        // Validate IO tensor layouts
-        using hipdnn_data_sdk::utilities::TensorLayout;
-        const std::array ioTensors{
-            std::pair<const std::vector<int64_t>&, const std::vector<int64_t>&>{inputDims,
-                                                                                inputStrides},
-            std::pair<const std::vector<int64_t>&, const std::vector<int64_t>&>{outputDims,
-                                                                                outputStrides}};
-        for(const auto& [dims, strides] : ioTensors)
-        {
-            const auto nDims = dims.size();
-            if(!hipdnn_data_sdk::utilities::isLayoutAgnostic(dims))
-            {
-                const auto [channelFirst, channelLast]
-                    = (nDims == 4) ? std::make_pair(TensorLayout::NCHW, TensorLayout::NHWC)
-                                   : std::make_pair(TensorLayout::NCDHW, TensorLayout::NDHWC);
-
-                const auto strideOrder = hipdnn_data_sdk::utilities::extractStrideOrder(strides);
-                if(strideOrder != channelFirst.strideOrder
-                   && strideOrder != channelLast.strideOrder)
-                {
-                    throw std::invalid_argument("Resample requires IO tensors to be in "
-                                                + channelFirst.name + " or " + channelLast.name
-                                                + " layout.");
-                }
-            }
-        }
-
-        if(!hipdnn_data_sdk::utilities::isLayoutAgnostic(inputDims)
-           && !hipdnn_data_sdk::utilities::isLayoutAgnostic(outputDims))
-        {
-            const auto inputStrideOrder
-                = hipdnn_data_sdk::utilities::extractStrideOrder(inputStrides);
-            const auto outputStrideOrder
-                = hipdnn_data_sdk::utilities::extractStrideOrder(outputStrides);
-            if(inputStrideOrder != outputStrideOrder)
-            {
-                throw std::invalid_argument(
-                    "Resample requires IO tensors to have consistent layouts.");
-            }
-        }
-
-        // Validate spatial dimensions
-        const auto spatialDims = inputDims.size() - 2;
-        const auto validateSpatialParameter = [&spatialDims](const std::vector<int64_t>& param,
-                                                             bool allowZero,
-                                                             std::string_view name) {
-            if(param.size() != spatialDims)
-            {
-                throw std::runtime_error("Resample spatial parameter " + std::string(name)
-                                         + " must have rank equal to the tensor spatial rank.");
-            }
-
-            const bool invalid
-                = allowZero
-                      ? std::any_of(param.begin(), param.end(), [](int64_t v) { return v < 0; })
-                      : std::any_of(param.begin(), param.end(), [](int64_t v) { return v <= 0; });
-
-            if(invalid)
-            {
-                throw std::runtime_error("Resample spatial parameter " + std::string(name)
-                                         + " must have " + (allowZero ? "non-negative" : "positive")
-                                         + " values.");
-            }
-        };
-
-        validateSpatialParameter(spatialParams.prePadding, true, "prePadding");
-        validateSpatialParameter(spatialParams.postPadding, true, "postPadding");
-        validateSpatialParameter(spatialParams.stride, false, "stride");
-        validateSpatialParameter(spatialParams.window, false, "window");
-
-        // Validate resample and padding modes
-        if(resampleMode != hipdnn_flatbuffers_sdk::data_objects::ResampleMode::MAXPOOL
-           && resampleMode
-                  != hipdnn_flatbuffers_sdk::data_objects::ResampleMode::AVGPOOL_EXCLUDE_PADDING
-           && resampleMode
-                  != hipdnn_flatbuffers_sdk::data_objects::ResampleMode::AVGPOOL_INCLUDE_PADDING)
-        {
-            throw std::invalid_argument("Resample received an unsupported resample mode.");
-        }
-
-        if(paddingMode != hipdnn_flatbuffers_sdk::data_objects::PaddingMode::ZERO_PAD
-           && paddingMode != hipdnn_flatbuffers_sdk::data_objects::PaddingMode::NEG_INF_PAD)
-        {
-            throw std::invalid_argument("Resample received an unsupported padding mode.");
-        }
-    }
-
     static void validateForward(const std::vector<int64_t>& xDims,
                                 const std::vector<int64_t>& xStrides,
                                 const std::vector<int64_t>& yDims,
@@ -439,59 +336,18 @@ private:
                                 const std::vector<int64_t>* indexDims,
                                 const std::vector<int64_t>* indexStrides)
     {
-        // Validate IO tensors, spatial parameters, and modes
-        validateInput(xDims, xStrides, yDims, yStrides, spatialParams, resampleMode, paddingMode);
-
-        // Validate consistency of spatial parameters with IO tensor dimensions
-        const auto& prePadding = spatialParams.prePadding;
-        const auto& postPadding = spatialParams.postPadding;
-        const auto& stride = spatialParams.stride;
-        const auto& window = spatialParams.window;
-        const auto spatialDims = xDims.size() - 2;
-        for(size_t i = 0; i < spatialDims; ++i)
-        {
-            if((prePadding[i] >= window[i]) || (postPadding[i] >= window[i]))
-            {
-                throw std::runtime_error("Resample forward requires padding size to be less than "
-                                         "the window size for each spatial dimension.");
-            }
-
-            const auto paddedXSize = xDims[i + 2] + prePadding[i] + postPadding[i];
-            if(window[i] > paddedXSize)
-            {
-                throw std::runtime_error(
-                    "Resample forward window size: " + std::to_string(window[i])
-                    + " exceeds padded input size: "
-                    + std::to_string(xDims[i + 2] + prePadding[i] + postPadding[i])
-                    + " at spatial dim: " + std::to_string(i));
-            }
-
-            const auto expectedYDim = (paddedXSize - window[i]) / stride[i] + 1;
-            if(expectedYDim <= 0 || yDims[i + 2] != expectedYDim)
-            {
-                throw std::runtime_error(
-                    "Resample forward output shape mismatch for spatial dimension "
-                    + std::to_string(i) + ". Expected: " + std::to_string(expectedYDim)
-                    + ", Actual: " + std::to_string(yDims[i + 2]));
-            }
-        }
-
-        // Validate index tensor
-        if(indexDims != nullptr)
-        {
-            if(resampleMode != hipdnn_flatbuffers_sdk::data_objects::ResampleMode::MAXPOOL)
-            {
-                throw std::invalid_argument("Resample forward supports index tensor output only "
-                                            "for MAXPOOL resample mode.");
-            }
-
-            if(*indexDims != yDims || *indexStrides != yStrides)
-            {
-                throw std::invalid_argument(
-                    "Resample forward requires the index tensor dims and strides to match the "
-                    "output tensor.");
-            }
-        }
+        hipdnn_test_sdk::utilities::validateResampleFwdParams(xDims,
+                                                              xStrides,
+                                                              yDims,
+                                                              yStrides,
+                                                              spatialParams.prePadding,
+                                                              spatialParams.postPadding,
+                                                              spatialParams.stride,
+                                                              spatialParams.window,
+                                                              resampleMode,
+                                                              paddingMode,
+                                                              indexDims,
+                                                              indexStrides);
     }
 
     static void validateBackward(const std::vector<int64_t>& dyDims,
@@ -504,62 +360,18 @@ private:
                                  const std::vector<int64_t>* indexDims,
                                  const std::vector<int64_t>* indexStrides)
     {
-        // Validate IO tensors, spatial parameters, and modes
-        validateInput(
-            dyDims, dyStrides, dxDims, dxStrides, spatialParams, resampleMode, paddingMode);
-
-        // Validate consistency of spatial parameters with IO tensor dimensions
-        const auto& prePadding = spatialParams.prePadding;
-        const auto& postPadding = spatialParams.postPadding;
-        const auto& stride = spatialParams.stride;
-        const auto& window = spatialParams.window;
-        const auto spatialDims = dyDims.size() - 2;
-        for(size_t i = 0; i < spatialDims; ++i)
-        {
-            const auto paddedDxSize = dxDims[i + 2] + prePadding[i] + postPadding[i];
-            if(window[i] > paddedDxSize)
-            {
-                throw std::runtime_error(
-                    "Resample backward window size: " + std::to_string(window[i])
-                    + " exceeds padded dx size: "
-                    + std::to_string(dxDims[i + 2] + prePadding[i] + postPadding[i])
-                    + " at spatial dim: " + std::to_string(i));
-            }
-
-            const auto expectedDyDim = (paddedDxSize - window[i]) / stride[i] + 1;
-            if(expectedDyDim <= 0 || dyDims[i + 2] != expectedDyDim)
-            {
-                throw std::runtime_error("Resample backward shape mismatch for spatial dimension "
-                                         + std::to_string(i)
-                                         + ". Expected Dy dim: " + std::to_string(expectedDyDim)
-                                         + ", Actual Dy dim: " + std::to_string(dyDims[i + 2]));
-            }
-        }
-
-        // Validate index tensor
-        if(resampleMode == hipdnn_flatbuffers_sdk::data_objects::ResampleMode::MAXPOOL)
-        {
-            if(indexDims == nullptr)
-            {
-                throw std::invalid_argument(
-                    "Resample backward max pooling requires an index tensor input.");
-            }
-
-            if(*indexDims != dyDims || *indexStrides != dyStrides)
-            {
-                throw std::invalid_argument(
-                    "Resample backward requires the index tensor dims and strides to match the "
-                    "dy tensor.");
-            }
-        }
-        else
-        {
-            if(indexDims != nullptr)
-            {
-                throw std::invalid_argument("Resample backward supports index tensor input only "
-                                            "for MAXPOOL resample mode.");
-            }
-        }
+        hipdnn_test_sdk::utilities::validateResampleBwdParams(dyDims,
+                                                              dyStrides,
+                                                              dxDims,
+                                                              dxStrides,
+                                                              spatialParams.prePadding,
+                                                              spatialParams.postPadding,
+                                                              spatialParams.stride,
+                                                              spatialParams.window,
+                                                              resampleMode,
+                                                              paddingMode,
+                                                              indexDims,
+                                                              indexStrides);
     }
 
     // --- Kernel launchers (defined in GpuFpReferenceResample.cpp) ---
@@ -574,7 +386,8 @@ private:
                               const ResampleSpatialParams& spatialParams,
                               const ResampleModeParams& modeParams,
                               std::vector<std::string>& defines,
-                              void* indexPtr = nullptr);
+                              void* indexPtr = nullptr,
+                              const std::vector<int64_t>* indexStrides = nullptr);
 
     static void launchBackward(const void* dyPtr,
                                const std::vector<int64_t>& dySpatialDims,
@@ -586,7 +399,8 @@ private:
                                const ResampleSpatialParams& spatialParams,
                                const ResampleModeParams& modeParams,
                                std::vector<std::string>& defines,
-                               const void* indexPtr = nullptr);
+                               const void* indexPtr = nullptr,
+                               const std::vector<int64_t>* indexStrides = nullptr);
 };
 
 } // namespace hipdnn_gpu_ref
