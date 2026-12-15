@@ -290,6 +290,8 @@ hiprandStatus_t HIPRANDAPI hiprandDestroyGenerator(hiprandGenerator_t generator)
  * \return
  * - HIPRAND_STATUS_NOT_INITIALIZED if the generator was not initialized \n
  * - HIPRAND_STATUS_LAUNCH_FAILURE if generator failed to launch kernel \n
+ * - HIPRAND_STATUS_OUT_OF_RANGE on the rocRAND backend, if \p generator is a device generator and its stream belongs to a different device than the one it is bound to \n
+ * - HIPRAND_STATUS_INTERNAL_ERROR on the rocRAND backend, if the stream's device could not be queried or made current \n
  * - HIPRAND_STATUS_SUCCESS if random numbers were successfully generated \n
  */
 hiprandStatus_t HIPRANDAPI
@@ -311,6 +313,8 @@ hiprandGenerate(hiprandGenerator_t generator, unsigned int* output_data, size_t 
  * \return
  * - HIPRAND_STATUS_NOT_INITIALIZED if the generator was not initialized \n
  * - HIPRAND_STATUS_LAUNCH_FAILURE if generator failed to launch kernel \n
+ * - HIPRAND_STATUS_OUT_OF_RANGE on the rocRAND backend, if \p generator is a device generator and its stream belongs to a different device than the one it is bound to \n
+ * - HIPRAND_STATUS_INTERNAL_ERROR on the rocRAND backend, if the stream's device could not be queried or made current \n
  * - HIPRAND_STATUS_SUCCESS if random numbers were successfully generated \n
  */
 hiprandStatus_t HIPRANDAPI
@@ -332,6 +336,8 @@ hiprandGenerateChar(hiprandGenerator_t generator, unsigned char* output_data, si
  * \return
  * - HIPRAND_STATUS_NOT_INITIALIZED if the generator was not initialized \n
  * - HIPRAND_STATUS_LAUNCH_FAILURE if generator failed to launch kernel \n
+ * - HIPRAND_STATUS_OUT_OF_RANGE on the rocRAND backend, if \p generator is a device generator and its stream belongs to a different device than the one it is bound to \n
+ * - HIPRAND_STATUS_INTERNAL_ERROR on the rocRAND backend, if the stream's device could not be queried or made current \n
  * - HIPRAND_STATUS_SUCCESS if random numbers were successfully generated \n
  */
 hiprandStatus_t HIPRANDAPI
@@ -356,6 +362,8 @@ hiprandGenerateShort(hiprandGenerator_t generator, unsigned short* output_data, 
  * \return
  * - HIPRAND_STATUS_NOT_INITIALIZED if the generator was not initialized \n
  * - HIPRAND_STATUS_LAUNCH_FAILURE if generator failed to launch kernel \n
+ * - HIPRAND_STATUS_OUT_OF_RANGE on the rocRAND backend, if \p generator is a device generator and its stream belongs to a different device than the one it is bound to \n
+ * - HIPRAND_STATUS_INTERNAL_ERROR on the rocRAND backend, if the stream's device could not be queried or made current \n
  * - HIPRAND_STATUS_SUCCESS if random numbers were successfully generated \n
  */
 hiprandStatus_t HIPRANDAPI
@@ -379,6 +387,8 @@ hiprandGenerateLongLong(hiprandGenerator_t generator, unsigned long long* output
  * - HIPRAND_STATUS_LAUNCH_FAILURE if generator failed to launch kernel \n
  * - HIPRAND_STATUS_LENGTH_NOT_MULTIPLE if \p n is not a multiple of the dimension
  * of used quasi-random generator \n
+ * - HIPRAND_STATUS_OUT_OF_RANGE on the rocRAND backend, if \p generator is a device generator and its stream belongs to a different device than the one it is bound to \n
+ * - HIPRAND_STATUS_INTERNAL_ERROR on the rocRAND backend, if the stream's device could not be queried or made current \n
  * - HIPRAND_STATUS_SUCCESS if random numbers were successfully generated \n
  */
 hiprandStatus_t HIPRANDAPI
@@ -408,6 +418,8 @@ hiprandGenerateUniform(hiprandGenerator_t generator, float* output_data, size_t 
  * - HIPRAND_STATUS_LAUNCH_FAILURE if generator failed to launch kernel \n
  * - HIPRAND_STATUS_LENGTH_NOT_MULTIPLE if \p n is not a multiple of the dimension
  * of used quasi-random generator \n
+ * - HIPRAND_STATUS_OUT_OF_RANGE on the rocRAND backend, if \p generator is a device generator and its stream belongs to a different device than the one it is bound to \n
+ * - HIPRAND_STATUS_INTERNAL_ERROR on the rocRAND backend, if the stream's device could not be queried or made current \n
  * - HIPRAND_STATUS_SUCCESS if random numbers were successfully generated \n
  */
 hiprandStatus_t HIPRANDAPI
@@ -431,6 +443,8 @@ hiprandGenerateUniformDouble(hiprandGenerator_t generator, double* output_data, 
 * - HIPRAND_STATUS_LAUNCH_FAILURE if generator failed to launch kernel \n
 * - HIPRAND_STATUS_LENGTH_NOT_MULTIPLE if \p n is not a multiple of the dimension
 * of used quasi-random generator \n
+* - HIPRAND_STATUS_OUT_OF_RANGE on the rocRAND backend, if \p generator is a device generator and its stream belongs to a different device than the one it is bound to \n
+* - HIPRAND_STATUS_INTERNAL_ERROR on the rocRAND backend, if the stream's device could not be queried or made current \n
 * - HIPRAND_STATUS_SUCCESS if random numbers were successfully generated \n
 */
 hiprandStatus_t HIPRANDAPI
@@ -454,6 +468,8 @@ hiprandGenerateUniformHalf(hiprandGenerator_t generator, half* output_data, size
  * - HIPRAND_STATUS_LENGTH_NOT_MULTIPLE if \p n is not even, \p output_data is not
  * aligned to \p sizeof(float2) bytes, or \p n is not a multiple of the dimension
  * of used quasi-random generator \n
+ * - HIPRAND_STATUS_OUT_OF_RANGE on the rocRAND backend, if \p generator is a device generator and its stream belongs to a different device than the one it is bound to \n
+ * - HIPRAND_STATUS_INTERNAL_ERROR on the rocRAND backend, if the stream's device could not be queried or made current \n
  * - HIPRAND_STATUS_SUCCESS if random numbers were successfully generated \n
  */
 hiprandStatus_t HIPRANDAPI hiprandGenerateNormal(
@@ -477,6 +493,8 @@ hiprandStatus_t HIPRANDAPI hiprandGenerateNormal(
  * - HIPRAND_STATUS_LENGTH_NOT_MULTIPLE if \p n is not even, \p output_data is not
  * aligned to \p sizeof(double2) bytes, or \p n is not a multiple of the dimension
  * of used quasi-random generator \n
+ * - HIPRAND_STATUS_OUT_OF_RANGE on the rocRAND backend, if \p generator is a device generator and its stream belongs to a different device than the one it is bound to \n
+ * - HIPRAND_STATUS_INTERNAL_ERROR on the rocRAND backend, if the stream's device could not be queried or made current \n
  * - HIPRAND_STATUS_SUCCESS if random numbers were successfully generated \n
  */
 hiprandStatus_t HIPRANDAPI hiprandGenerateNormalDouble(
@@ -500,6 +518,8 @@ hiprandStatus_t HIPRANDAPI hiprandGenerateNormalDouble(
  * - HIPRAND_STATUS_LENGTH_NOT_MULTIPLE if \p n is not even, \p output_data is not
  * aligned to \p sizeof(half2) bytes, or \p n is not a multiple of the dimension
  * of used quasi-random generator \n
+ * - HIPRAND_STATUS_OUT_OF_RANGE on the rocRAND backend, if \p generator is a device generator and its stream belongs to a different device than the one it is bound to \n
+ * - HIPRAND_STATUS_INTERNAL_ERROR on the rocRAND backend, if the stream's device could not be queried or made current \n
  * - HIPRAND_STATUS_SUCCESS if random numbers were successfully generated \n
  */
 hiprandStatus_t HIPRANDAPI hiprandGenerateNormalHalf(
@@ -523,6 +543,8 @@ hiprandStatus_t HIPRANDAPI hiprandGenerateNormalHalf(
  * - HIPRAND_STATUS_LENGTH_NOT_MULTIPLE if \p n is not even, \p output_data is not
  * aligned to \p sizeof(float2) bytes, or \p n is not a multiple of the dimension
  * of used quasi-random generator \n
+ * - HIPRAND_STATUS_OUT_OF_RANGE on the rocRAND backend, if \p generator is a device generator and its stream belongs to a different device than the one it is bound to \n
+ * - HIPRAND_STATUS_INTERNAL_ERROR on the rocRAND backend, if the stream's device could not be queried or made current \n
  * - HIPRAND_STATUS_SUCCESS if random numbers were successfully generated \n
  */
 hiprandStatus_t HIPRANDAPI hiprandGenerateLogNormal(
@@ -546,6 +568,8 @@ hiprandStatus_t HIPRANDAPI hiprandGenerateLogNormal(
  * - HIPRAND_STATUS_LENGTH_NOT_MULTIPLE if \p n is not even, \p output_data is not
  * aligned to \p sizeof(double2) bytes, or \p n is not a multiple of the dimension
  * of used quasi-random generator \n
+ * - HIPRAND_STATUS_OUT_OF_RANGE on the rocRAND backend, if \p generator is a device generator and its stream belongs to a different device than the one it is bound to \n
+ * - HIPRAND_STATUS_INTERNAL_ERROR on the rocRAND backend, if the stream's device could not be queried or made current \n
  * - HIPRAND_STATUS_SUCCESS if random numbers were successfully generated \n
  */
 hiprandStatus_t HIPRANDAPI hiprandGenerateLogNormalDouble(
@@ -569,6 +593,8 @@ hiprandStatus_t HIPRANDAPI hiprandGenerateLogNormalDouble(
 * - HIPRAND_STATUS_LENGTH_NOT_MULTIPLE if \p n is not even, \p output_data is not
 * aligned to \p sizeof(half2) bytes, or \p n is not a multiple of the dimension
 * of used quasi-random generator \n
+* - HIPRAND_STATUS_OUT_OF_RANGE on the rocRAND backend, if \p generator is a device generator and its stream belongs to a different device than the one it is bound to \n
+* - HIPRAND_STATUS_INTERNAL_ERROR on the rocRAND backend, if the stream's device could not be queried or made current \n
 * - HIPRAND_STATUS_SUCCESS if random numbers were successfully generated \n
 */
 hiprandStatus_t HIPRANDAPI hiprandGenerateLogNormalHalf(
@@ -588,9 +614,10 @@ hiprandStatus_t HIPRANDAPI hiprandGenerateLogNormalHalf(
  * \return
  * - HIPRAND_STATUS_NOT_INITIALIZED if the generator was not initialized \n
  * - HIPRAND_STATUS_LAUNCH_FAILURE if generator failed to launch kernel \n
- * - HIPRAND_STATUS_OUT_OF_RANGE if lambda is non-positive \n
+ * - HIPRAND_STATUS_OUT_OF_RANGE if lambda is non-positive, or, on the rocRAND backend, if \p generator is a device generator and its stream belongs to a different device than the one it is bound to \n
  * - HIPRAND_STATUS_LENGTH_NOT_MULTIPLE if \p n is not a multiple of the dimension
  * of used quasi-random generator \n
+ * - HIPRAND_STATUS_INTERNAL_ERROR on the rocRAND backend, if the stream's device could not be queried or made current \n
  * - HIPRAND_STATUS_SUCCESS if random numbers were successfully generated \n
  */
 hiprandStatus_t HIPRANDAPI hiprandGeneratePoisson(hiprandGenerator_t generator,
@@ -614,6 +641,8 @@ hiprandStatus_t HIPRANDAPI hiprandGeneratePoisson(hiprandGenerator_t generator,
  * - HIPRAND_STATUS_PREEXISTING_FAILURE if there was an existing error from
  *   a previous kernel launch \n
  * - HIPRAND_STATUS_LAUNCH_FAILURE if the kernel launch failed for any reason \n
+ * - HIPRAND_STATUS_OUT_OF_RANGE on the rocRAND backend, if \p generator is a device generator and its stream belongs to a different device than the one it is bound to \n
+ * - HIPRAND_STATUS_INTERNAL_ERROR on the rocRAND backend, if the stream's device could not be queried or made current \n
  * - HIPRAND_STATUS_SUCCESS if the seeds were generated successfully \n
  */
 hiprandStatus_t HIPRANDAPI hiprandGenerateSeeds(hiprandGenerator_t generator);
