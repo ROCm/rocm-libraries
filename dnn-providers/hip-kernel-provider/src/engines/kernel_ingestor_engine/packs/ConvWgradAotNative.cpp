@@ -630,14 +630,18 @@ std::optional<native::WgradPlan> nativeKernelPlan(const MatchedProblem& matched,
 {
     AotPrepared scratch;
     const auto& prepared = preparedOf(kernel, scratch);
+    const auto& p = matched.problem;
+    const auto& g = matched.geometry;
+    const auto readsNchw = [&](size_t operand, int64_t channels, int64_t pixels) {
+        return matched.layouts[operand] == conv_aot::Layout::NCHW
+               || native::nhwcIsAlsoNchw(channels, pixels);
+    };
     if(!prepared.native || prepared.native->label.dtype != dtypeName(matched.dtype)
-       || matched.layouts[0] != conv_aot::Layout::NCHW
-       || matched.layouts[1] != conv_aot::Layout::NCHW
-       || matched.layouts[2] != conv_aot::Layout::NCHW)
+       || !readsNchw(0, p.k, g.ho * g.wo) || !readsNchw(1, p.c, p.hi * p.wi)
+       || !readsNchw(2, g.cpg, p.y * p.x))
     {
         return std::nullopt;
     }
-    const auto& p = matched.problem;
     return native::wgradPlan(*prepared.native,
                              native::Problem{p.n,
                                              p.c,
