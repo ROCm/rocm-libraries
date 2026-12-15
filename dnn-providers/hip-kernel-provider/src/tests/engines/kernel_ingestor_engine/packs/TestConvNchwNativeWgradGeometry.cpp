@@ -1,0 +1,138 @@
+// Copyright © Advanced Micro Devices, Inc., or its affiliates.
+// SPDX-License-Identifier:  MIT
+
+#ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
+
+#include <array>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include "engines/kernel_ingestor_engine/packs/ConvNchwNativeWgradGeometry.hpp"
+
+/**
+ * @file TestConvNchwNativeWgradGeometry.cpp
+ * @brief The native-NCHW wgrad plans of hipkernel:Gfx950ConvWgradAot
+ *        (ConvNchwNativeWgradGeometry.hpp): one plan per recipe pinned to records of
+ *        rocKE's plans (tools/nchw_native_harness.py proves the header over the whole
+ *        corpus). Host-only.
+ */
+namespace
+{
+
+namespace native = hip_kernel_provider::kernel_ingestor_engine::conv_nchw_native;
+
+const std::string TAIL = "-wave64-gfx950-llvm24";
+const std::string GROUPED = "wgrad-direct_nchw_wgrad-fp16-2d-f3x3-p1x1-s1x1-d1x1-c0k0-grouped=true-"
+                            "tile_c=16-tile_h=8-tile_m=16-tile_w=16-waves_c=1-waves_m=1-waves_t=3"
+                            + TAIL;
+const std::string DEPTHWISE
+    = "wgrad-direct_nchw_dw_wgrad-fp16-2d-f3x3-p1x1-s2x2-d1x1-c1k1-planes=1-rows=2-"
+      "target_blocks=2048-tile_h=32-tile_w=64-vec=4"
+      + TAIL;
+const std::string PW = "pw:wgrad-direct_nchw_wgrad-fp16-2d-f1x1-p0x0-s1x1-d1x1-c0k0-tile_c=32-"
+                       "tile_h=8-tile_m=64-tile_w=16-waves_c=1"
+                       + TAIL;
+const std::string STEM = "stem:wgrad-direct_nchw_wgrad-fp16-2d-f4x4-p2x2-s1x1-d1x1-c0k0-c_mask=true-"
+                         "epilogue=lds-tile_c=16-tile_h=4-tile_m=32-waves_c=1-waves_m=1-waves_t=4"
+                         + TAIL;
+
+native::WgradInstance parsed(const std::string& label, int64_t split)
+{
+    const auto instance = native::parseWgradInstance(label, split);
+    EXPECT_TRUE(instance.has_value()) << label;
+    return instance.value_or(native::WgradInstance{});
+}
+
+native::Problem problem(int64_t n,
+                        int64_t c,
+                        int64_t k,
+                        int64_t hw,
+                        int64_t r,
+                        int64_t stride,
+                        int64_t pad,
+                        int64_t g)
+{
+    return native::Problem{n, c, k, hw, hw, r, r, stride, stride, pad, pad, 1, 1, g};
+}
+
+TEST(TestConvNchwNativeWgradGeometry, RefusesLabelsItDoesNotLaunch)
+{
+    EXPECT_FALSE(native::parseWgradInstance(GROUPED, 0)); // a dense entry needs a split
+    EXPECT_FALSE(native::parseWgradInstance(
+        GROUPED.substr(0, GROUPED.find(TAIL)) + "-bogus=1" + TAIL, 8));
+    // A stem phase kernel padded other than T / 2.
+    auto padded = STEM;
+    padded.replace(padded.find("p2x2"), 4, "p1x1");
+    EXPECT_FALSE(native::parseWgradInstance(padded, 8));
+}
+
+TEST(TestConvNchwNativeWgradGeometry, GroupedDenseZeroesDwAndAddsGroups)
+{
+    const auto plan = native::wgradPlan(parsed(GROUPED, 1), problem(16, 512, 512, 16, 3, 1, 1, 32));
+    ASSERT_TRUE(plan.has_value());
+    EXPECT_TRUE(plan->zeroDw);
+    EXPECT_EQ(plan->workspaceBytes, 0);
+    ASSERT_EQ(plan->steps.size(), 1U);
+    EXPECT_EQ(plan->steps[0].launch.grid, (std::array<int64_t, 3>{32, 1, 1}));
+    EXPECT_EQ(plan->steps[0].launch.block, 192);
+    EXPECT_EQ(plan->steps[0].args,
+              (std::vector<int32_t>{
+                  4194304, 4194304, 1, 16, 512, 512, 16, 16, 16, 16, 1, 0, 1, 1, 32}));
+}
+
+TEST(TestConvNchwNativeWgradGeometry, DepthwiseFoldsSlotsIntoDw)
+{
+    const auto plan
+        = native::wgradPlan(parsed(DEPTHWISE, 0), problem(128, 240, 240, 32, 3, 2, 1, 240));
+    ASSERT_TRUE(plan.has_value());
+    EXPECT_FALSE(plan->zeroDw);
+    EXPECT_EQ(plan->workspaceBytes, 77760);
+    ASSERT_EQ(plan->steps.size(), 2U);
+    EXPECT_EQ(plan->steps[0].launch.grid, (std::array<int64_t, 3>{240, 9, 1}));
+    EXPECT_EQ(plan->steps[0].args,
+              (std::vector<int32_t>{15728640, 62914560, 77760, 128,    32,   32,  16,  16, 240,
+                                    240,      240,      61440, 3840,   240,  245760, 7680, 240}));
+    EXPECT_EQ(plan->steps[1].launch.grid, (std::array<int64_t, 3>{34, 1, 1}));
+    EXPECT_EQ(plan->steps[1].launch.block, 1024);
+    EXPECT_EQ(plan->steps[1].args, (std::vector<int32_t>{77760, 4320, 9, 240}));
+}
+
+TEST(TestConvNchwNativeWgradGeometry, PwSubsamplesAndZeroesDw)
+{
+    const auto plan = native::wgradPlan(parsed(PW, 16), problem(128, 224, 448, 64, 1, 2, 0, 1));
+    ASSERT_TRUE(plan.has_value());
+    EXPECT_FALSE(plan->zeroDw);
+    EXPECT_EQ(plan->workspaceBytes, 58720256);
+    ASSERT_EQ(plan->steps.size(), 2U);
+    EXPECT_EQ(plan->steps[0].launch.grid, (std::array<int64_t, 3>{14336, 1, 1}));
+    EXPECT_EQ(plan->steps[0].args,
+              (std::vector<int32_t>{29360128, 64, 64, 32, 32, 12544, 1, 5, 1, 5}));
+    EXPECT_EQ(plan->steps[1].launch.grid, (std::array<int64_t, 3>{784, 1, 1}));
+    EXPECT_EQ(plan->steps[1].launch.block, 128);
+}
+
+TEST(TestConvNchwNativeWgradGeometry, StemSplitsPhasesAndGathers)
+{
+    const auto plan = native::wgradPlan(parsed(STEM, 256), problem(128, 3, 64, 224, 7, 2, 3, 1));
+    ASSERT_TRUE(plan.has_value());
+    EXPECT_EQ(plan->workspaceBytes, 38559744);
+    ASSERT_EQ(plan->steps.size(), 3U);
+    EXPECT_EQ(plan->steps[0].args, (std::vector<int32_t>{1204224, 224, 224, 1536}));
+    EXPECT_EQ(plan->steps[1].pointers[2].offset, 38535168);
+    EXPECT_EQ(plan->steps[1].args,
+              (std::vector<int32_t>{205520896, 38535168, 256, 128, 12, 64, 112, 112, 112, 112, 1,
+                                    2, 613566757, 5}));
+    EXPECT_EQ(plan->steps[2].launch.grid, (std::array<int64_t, 3>{37, 1, 1}));
+    EXPECT_EQ(plan->steps[2].args, (std::vector<int32_t>{9408, 3}));
+    // bf16 phase binaries stop at 128 partials (_STEM_MAX_SPLIT).
+    auto bf16 = STEM;
+    bf16.replace(bf16.find("fp16"), 4, "bf16");
+    EXPECT_FALSE(native::wgradPlan(parsed(bf16, 256), problem(128, 3, 64, 224, 7, 2, 3, 1)));
+}
+
+} // namespace
+
+#endif // HIPDNN_ENABLE_KERNEL_INGESTOR
