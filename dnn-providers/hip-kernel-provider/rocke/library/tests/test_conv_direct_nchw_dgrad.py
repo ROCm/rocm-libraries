@@ -179,11 +179,15 @@ class TestDgradNchwGpu(unittest.TestCase):
                     self._check(_problem(N, H, W, C, K, stride=1, dtype=dtype))
 
     def test_3x3_stride2(self):
-        # Even and odd H; W gives Wo % 8 == 0.
+        # Even and odd H; W gives Wo % 8 == 0. W 47 (C != K): dX rows are
+        # not whole 8-element runs, so the last stride-2 run of each row
+        # takes the per-element masked stores instead of the dwordx4 (a
+        # store past the row would land in the next one, unflagged).
         for dtype in ("fp16", "bf16"):
             for N, H, W, C, K in [
                 (1, 16, 16, 64, 64),
                 (2, 23, 48, 64, 96),
+                (2, 23, 47, 64, 96),
                 (1, 32, 80, 128, 32),
             ]:
                 with self.subTest(dtype=dtype, shape=(N, H, W, C, K)):
