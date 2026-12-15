@@ -19373,8 +19373,10 @@ class KernelWriterAssembly(KernelWriter):
     # placed HERE (not at the top of the fused store) so the data-independent epilogue
     # prep above (kernarg loads + SrdD/epilogue-SRD address math) overlaps the
     # in-flight NLL traffic -- see the reorder note at the top of this function. ---
-    module.add(SWaitCnt(dscnt=0, vlcnt=0, vscnt=0,
-                        comment="PostLoopStoreInNll: drain NLL DS/global traffic before fused store"))
+    if not (mxopt.enabled(kernel, 'epilogue-trim', exclude_variants=('mt256',))
+            and mxopt.epilogue_trim.epilogue_trim_mt128_skip_input_drain(self, kernel)):
+      module.add(SWaitCnt(dscnt=0, vlcnt=0, vscnt=0,
+                          comment="PostLoopStoreInNll: drain NLL DS/global traffic before fused store"))
 
     # --- write indices (coord0/1, coutRowPtrD) + restricted beta0/NonEdge store ---
     # Stage 2 init-hoist: if the owner's PostLoopInitInNGLL arm already computed the
@@ -20861,7 +20863,12 @@ class KernelWriterAssembly(KernelWriter):
     # groups; the fused arm is the weaving one, so key off that.
     weaveHint = True if self.states.subtileFusedFullTileStore else None
     vPermAddr = getattr(cvtVgprStruct, "vgprPermAddr", -1)
-    if vPermAddr >= 0 and plsinStorePermlane16Active(kernel, weaveHint):
+    orphanOnly = (mxopt.enabled(kernel, 'epilogue-trim', exclude_variants=('mt256',))
+            and mxopt.epilogue_trim.epilogue_trim_can_skip_store_lane_math(
+            self,
+            kernel,
+        ))
+    if vPermAddr >= 0 and plsinStorePermlane16Active(kernel, weaveHint) and not orphanOnly:
       bpeDest = self.states.bpeCexternalGSU1
       module.add(VLShiftRightB32(dst=vgpr(vPermAddr), shiftHex=3, src=vgpr(vLGDelta),
                                  comment="lane_group = vgprLaneGroupDelta >> 3"))

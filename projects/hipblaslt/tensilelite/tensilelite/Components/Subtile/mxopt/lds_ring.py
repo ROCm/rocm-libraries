@@ -736,8 +736,6 @@ def lds_ring_mt128_emit(scheduler,writer,kernel):
     # Kernel imports the scheduler, which imports mxopt: retain this cycle boundary.
     from tensilelite.Components.Subtile.Kernel import initVgprTilesToZero
     lds_ring_clear = initVgprTilesToZero(writer, kernel, scheduler._emitter.dtileInfo)
-    if mxopt.enabled(kernel, 'epilogue-trim'):
-        lds_ring_clear = mxopt.epilogue_trim.epilogue_trim_mt128_accumulator_clear(writer, kernel, lds_ring_clear)
     lds_ring_module.add(lds_ring_clear)
     for lds_ring_name,lds_ring_value in [('writeA',0),('writeB',lds_ring_state.get('activation_origin',98304)),('readA',0),('readB',lds_ring_state.get('activation_origin',98304))]:lds_ring_module.add(SMovB32(dst=sgpr(lds_ring_state[lds_ring_name]),src=lds_ring_value))
     if mxopt.enabled(kernel, 'scale-preload'):

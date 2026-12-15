@@ -321,10 +321,14 @@ class InstructionEmitter:
                 scaleAVgpr = scaleBVgpr = -1
                 sAsel = sBsel = 0
 
+            epilogue_trim_acc_zero = False
+            if mxopt.enabled(self.kernel, 'accumulator-zero-init'):
+                epilogue_trim_acc_zero = mxopt.accumulator_zero_init.accumulator_zero_init_n2048_initializes_c(self, subIterK)
             module.add(emitMfmaInstruction(
                 self.writer, self.kernel, aTile, bTile, dTile, dTile,
                 scaleAVgpr=scaleAVgpr, scaleBVgpr=scaleBVgpr,
                 scaleAsel=sAsel, scaleBsel=sBsel,
+                accZero=epilogue_trim_acc_zero,
                 comment=f"MFMA C[{a},{b}] += A[{a},K={scalePhase}] * B[{b},K={scalePhase}]"))
         return list(module.flatitems())
 
@@ -1190,6 +1194,10 @@ class InstructionEmitter:
                     handler = self._dispatch.get(em.opType)
                     if handler:
                         em.instructions = handler(em, unroll_iter)
+                    if (mxopt.enabled(self.kernel, 'epilogue-trim', exclude_variants=('mt256',))
+                            and mxopt.epilogue_trim.epilogue_trim_can_discard_final_stage_updates(self, em)
+                    ):
+                        mxopt.epilogue_trim.epilogue_trim_discard_final_stage_updates(em)
                     if (mxopt.enabled(self.kernel, 'cross-tile-lds-prefetch', exclude_variants=('n2048', 'mt256'))
                             and mxopt.cross_tile_lds_prefetch.cross_tile_lds_prefetch_can_retain_weight_half_reads(
                                     self,

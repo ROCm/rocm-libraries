@@ -751,6 +751,10 @@ class GlobalWriteBatchWriter:
     if direct is not None:
       assert not isMultiDU and not needsCrossWaveBarrier
       self._emitFusedA2ADirectBlock(module, direct, self.storesIssued - storesBefore)
+    if (mxopt.enabled(self.kernel, 'epilogue-trim', exclude_variants=('mt256',))
+            and mxopt.epilogue_trim.epilogue_trim_can_skip_cross_wave_barrier(self)
+    ):
+        needsCrossWaveBarrier = False
     if needsCrossWaveBarrier:
       module.add(SWaitCnt(dscnt=0, comment="drain bias/SAV LDS reads"))
       module.add(SBarrier(comment="sync waves before subtile paired stores"))
@@ -820,6 +824,9 @@ class GlobalWriteBatchWriter:
         # if not hasStaticAssignment(self.kernel):
         #   module.add(SEndpgm(comment="stop here after CLS loop"))
         self.ss._clsLoopLabel = None
+    if (mxopt.enabled(self.kernel, "epilogue-trim")
+            and mxopt.epilogue_trim.epilogue_trim_is_mt256(self.kernel)):
+        module = mxopt.epilogue_trim.epilogue_trim_mt256_alpha(self.kernel, module, self.parentWriter)
     return module
 
   def globalStoreWait(self, elementIdx, waitCnter, vlcntTotalIssued, dscntTotalIssued, interleaveStoreVmcnt: bool):
@@ -1739,7 +1746,14 @@ class GlobalWriteBatchWriter:
         for vi in range(self.gwvw):
           # loop over registers within one scalar
           for rIdx in range(0, regsPerScalar):
-            module.add(replaceHolder(self.codeAccVgprRead.popFirstItem(), self._epilogueStagingReg(elementIdx, vi, rIdx)))
+            dstIdx=self._epilogueStagingReg(elementIdx,vi,rIdx)
+            readInst=replaceHolder(self.codeAccVgprRead.popFirstItem(),dstIdx)
+            if (mxopt.enabled(self.kernel, 'epilogue-trim', exclude_variants=('mt256',))
+                    and mxopt.epilogue_trim.epilogue_trim_can_capture_accumulator_source(self)
+            ):
+                mxopt.epilogue_trim.epilogue_trim_capture_accumulator_source(dstIdx, readInst, self)
+            else:
+              module.add(readInst)
 
       if self.kernel["MIArchVgpr"] and self.kernel["LocalSplitU"] > 1:
         self.parentWriter.states.c.startVgprValu = tmpStartVgprValuC
@@ -4522,7 +4536,12 @@ class GlobalWriteBatchWriter:
         if pairCapture is not None:
           srcs = getattr(readInst, "srcs", None)
           pairCapture["reads"].append((readInst, srcs[0] if srcs else None))
-        module.add(readInst)
+        if (mxopt.enabled(self.kernel, 'epilogue-trim', exclude_variants=('mt256',))
+                and mxopt.epilogue_trim.epilogue_trim_can_capture_orphan_accumulator_source(self)
+        ):
+            mxopt.epilogue_trim.epilogue_trim_capture_orphan_accumulator_source(dstIdx, readInst, self)
+        else:
+          module.add(readInst)
     return module
 
   def _weaveReadForEpilogue(self, module, elementIdx: int):
@@ -5807,6 +5826,9 @@ class GlobalWriteBatchWriter:
       prefixOffset: parentWriter.states.c.startVgprValu (offset into ValuC).
       forceSlc:     force the slc bit regardless of NonTemporalD.
     """
+    if mxopt.enabled(self.kernel, 'epilogue-trim', exclude_variants=('mt256',)):
+      return mxopt.epilogue_trim.epilogue_trim_store_orphan_rows(
+        self, addrCalc, sumIdx0, prefixOffset, tt0, blockIdxM, blockIdxN, interior, forceSlc)
     module = Module("16bitSubtileScalarStore")
     self.parentWriter.states.subtileCachelineAlignVoffHoisted = None   # reuses the address scratch
     isFp16 = self.kernel["ProblemType"]["DestDataType"].isHalf()
@@ -6013,6 +6035,7 @@ class GlobalWriteBatchWriter:
 
     self._epilogScratchFree(tmpInrSgpr)
     return module
+
 
   def _emitAtomicAdd(self, module: Module):
     # The GSU slices accumulating into one D element run on different CUs, so on
@@ -6702,3 +6725,5 @@ def convertData(gwvw, elementSumIdx, cvtType: CvtType, roundType: RoundType = Ro
       #TODO add other convert types here.
       assert 0
   return module
+
+from ..Components.Subtile import mxopt

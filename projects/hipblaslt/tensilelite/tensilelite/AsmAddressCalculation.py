@@ -376,6 +376,10 @@ class AddrCalculation:
 
         module = Module("emitScaleToBpe")
         kw = self.kernelWriter
+        if (mxopt.enabled(kernel, 'epilogue-trim', exclude_variants=('mt256',))
+                and mxopt.epilogue_trim.epilogue_trim_can_skip_output_scale(tc, kw)
+        ):
+            return module
         (d1,d0,vc1,vc0) = self.element
         rowPtr = self.getRowPtr(kw, tc)
         addrVgpr = self.getAddrVgpr(kw, tc)
@@ -1110,3 +1114,4 @@ class AddrCalculation:
 
         return module
 
+from .Components.Subtile import mxopt
