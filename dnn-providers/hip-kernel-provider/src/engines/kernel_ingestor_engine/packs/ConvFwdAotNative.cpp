@@ -939,6 +939,9 @@ struct AotPrepared
     std::string dtype;
     std::optional<std::string> epilogue;
     std::optional<AotKernel> instance;
+    /// A label-carried implicit-GEMM instance's NCHW store width (conv_nchw::labelOutNchw):
+    /// its kernel writes Y NCHW, so it runs on the graph's Y in place of an NHWC copy.
+    int64_t outNchw = 0;
 };
 
 template <const Engine& E>
@@ -946,9 +949,13 @@ AotPrepared decodeAot(const KernelDefinition& kernel)
 {
     const auto* dtype = stringMetadata(kernel, "dtype");
     const auto* epilogue = stringMetadata(kernel, "epilogue");
+    const auto* id = stringMetadata(kernel, "instance_id");
     return AotPrepared{dtype == nullptr ? std::string() : *dtype,
                        epilogue == nullptr ? std::nullopt : std::optional<std::string>(*epilogue),
-                       aotInstance<E>(kernel)};
+                       aotInstance<E>(kernel),
+                       id != nullptr && id->rfind("fwd-implicit_gemm-", 0) == 0
+                           ? conv_nchw::labelOutNchw(*id)
+                           : 0};
 }
 
 /// The KernelPrepareFn registered under the AOT kernel matcher's symbol: the SDK runs it
@@ -1259,8 +1266,9 @@ std::optional<ConvLaunch> batchSplitLaunch(const MatchedProblem& matched,
 
 /// The NHWC copies of @p matched's NCHW operands (X, W, Y), after @p base bytes of the
 /// kernel's own workspace. Byte counts are the whole tensors', also for a batch-split
-/// kernel, whose chunks walk the copies.
-conv_nchw::Staging stagingOf(const MatchedProblem& matched, int64_t base)
+/// kernel, whose chunks walk the copies. A kernel that stores Y NCHW (@p yInPlace) writes
+/// the graph's Y, so Y gets no copy.
+conv_nchw::Staging stagingOf(const MatchedProblem& matched, int64_t base, bool yInPlace)
 {
     const auto& p = matched.problem;
     const auto& g = matched.geometry;
@@ -1274,8 +1282,12 @@ conv_nchw::Staging stagingOf(const MatchedProblem& matched, int64_t base)
                             p.c / p.groups,
                             p.y * p.x,
                             2 * p.k * (p.c / p.groups) * p.y * p.x},
-         conv_nchw::Operand{
-             matched.layouts[2], false, p.n, p.k, g.ho * g.wo, 2 * p.n * p.k * g.ho * g.wo}});
+         conv_nchw::Operand{yInPlace ? conv_aot::Layout::NHWC : matched.layouts[2],
+                            false,
+                            p.n,
+                            p.k,
+                            g.ho * g.wo,
+                            2 * p.n * p.k * g.ho * g.wo}});
 }
 
 /// The launch of @p kernel on @p matched: its instance's (aotInstanceLaunch), with a
@@ -1296,9 +1308,19 @@ std::optional<ConvLaunch> aotKernelFits(const MatchedProblem& matched,
     {
         return std::nullopt;
     }
+    // An NCHW-output instance serves an NCHW Y whose H*W its store width divides (a store
+    // never crosses an image), as an implicit-GEMM launch only.
+    const auto outNchw = prepared.outNchw;
+    if(outNchw > 0
+       && (launch->nativePlan || !std::holds_alternative<conv::AotInstance>(*prepared.instance)
+           || matched.layouts[2] != conv_aot::Layout::NCHW
+           || (matched.geometry.ho * matched.geometry.wo) % outNchw != 0))
+    {
+        return std::nullopt;
+    }
     if(!launch->nativePlan)
     {
-        launch->staging = stagingOf(matched, launch->workspaceBytes);
+        launch->staging = stagingOf(matched, launch->workspaceBytes, outNchw > 0);
     }
     if(!conv_nchw::stagingVariants(E.name, conv_nchw::archiveOf(kernel), launch->staging))
     {

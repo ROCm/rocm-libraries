@@ -579,6 +579,9 @@ struct AotPrepared
     std::string dtype;
     std::optional<dgrad::AotInstance> instance;
     std::optional<native::DgradInstance> native = std::nullopt;
+    /// A label-carried implicit-GEMM instance's NCHW store width (conv_nchw::labelOutNchw):
+    /// its kernel writes dX NCHW, so it runs on the graph's dX in place of an NHWC copy.
+    int64_t outNchw = 0;
 };
 
 AotPrepared decodeAot(const KernelDefinition& kernel, const dgrad::Target& target)
@@ -589,7 +592,13 @@ AotPrepared decodeAot(const KernelDefinition& kernel, const dgrad::Target& targe
         return AotPrepared{
             dtype == nullptr ? std::string() : *dtype, std::nullopt, nativeInstance(kernel, target)};
     }
-    return AotPrepared{dtype == nullptr ? std::string() : *dtype, aotInstance(kernel, target)};
+    const auto* id = KernelMetadata{kernel}.stringField("instance_id");
+    return AotPrepared{dtype == nullptr ? std::string() : *dtype,
+                       aotInstance(kernel, target),
+                       std::nullopt,
+                       id != nullptr && id->rfind("dgrad-implicit_gemm-", 0) == 0
+                           ? conv_nchw::labelOutNchw(*id)
+                           : 0};
 }
 
 /// The KernelPrepareFn registered under the kernel matcher's symbol: the SDK runs it once
@@ -648,7 +657,9 @@ const char* dtypeName(data_objects::DataType dtype)
 }
 
 /// The NHWC copies of @p matched's NCHW operands (dY, W, dX), after @p plan's workspace.
-conv_nchw::Staging stagingOf(const MatchedProblem& matched, const dgrad::Plan& plan)
+/// A kernel that stores dX NCHW (@p dxInPlace) writes the graph's dX, so dX gets no copy.
+conv_nchw::Staging
+    stagingOf(const MatchedProblem& matched, const dgrad::Plan& plan, bool dxInPlace)
 {
     const auto& p = matched.problem;
     const auto& g = matched.geometry;
@@ -657,7 +668,12 @@ conv_nchw::Staging stagingOf(const MatchedProblem& matched, const dgrad::Plan& p
         {conv_nchw::Operand{matched.layouts[0], true, p.n, p.k, g.ho * g.wo, g.tensorBytes[0]},
          conv_nchw::Operand{
              matched.layouts[1], true, p.k, p.c / p.groups, p.y * p.x, g.tensorBytes[1]},
-         conv_nchw::Operand{matched.layouts[2], false, p.n, p.c, p.hi * p.wi, g.tensorBytes[2]}});
+         conv_nchw::Operand{dxInPlace ? conv_aot::Layout::NHWC : matched.layouts[2],
+                            false,
+                            p.n,
+                            p.c,
+                            p.hi * p.wi,
+                            g.tensorBytes[2]}});
 }
 
 /// An instance's plan on NHWC operands and the NHWC copies it runs on.
@@ -694,7 +710,18 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
             return std::nullopt;
         }
     }
-    auto staging = stagingOf(matched, *plan);
+    // An NCHW-output instance serves an NCHW dX at stride 1 (GEMM-M is then (n, hi, wi)
+    // itself) whose H*W its store width divides, as an implicit-GEMM launch only.
+    const auto outNchw = prepared.outNchw;
+    if(outNchw > 0
+       && (prepared.instance->family != dgrad::KernelFamily::IMPLICIT_GEMM
+           || matched.layouts[2] != conv_aot::Layout::NCHW || matched.problem.strideH != 1
+           || matched.problem.strideW != 1
+           || (matched.problem.hi * matched.problem.wi) % outNchw != 0))
+    {
+        return std::nullopt;
+    }
+    auto staging = stagingOf(matched, *plan, outNchw > 0);
     if(!conv_nchw::stagingVariants(E.name, archiveOf(kernel), staging))
     {
         return std::nullopt;
