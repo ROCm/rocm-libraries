@@ -825,17 +825,16 @@ def wmmaV3InputVgprLayout(wmma: Sequence[int], dtypeBitWidth: Optional[int] = No
     else:
         assert False, f"Unhandled WMMA: {wmma}"
 
+# MUBUF offset12 is a 12-bit unsigned field.  rocisa does not range-check it, so an
+# oversized offset would be emitted verbatim rather than rejected.
+MUBUF_OFFSET12_MAX = 4095
+
 # The host swizzles 16 free-dim rows per nO tile (the rows of a 16x16 WMMA) on every architecture. A taller
 # WMMA (32x16x128 = two stacked 16x16x128) reads several consecutive nO tiles per operand tile.
 SWIZZLE_BLOCK_ROWS = 16
 
 # Bytes moved by one buffer_load_dwordx4, the widest global load we issue.
 SWIZZLE_LOAD_BYTES = 16
-
-# MUBUF offset12 is a 12-bit unsigned field.  rocisa does not range-check it, so
-# an oversized step would be emitted verbatim rather than rejected; the subtile
-# pre-shuffled read moves steps past this into soffset.
-SWIZZLE_DTL_OFFSET12_MAX = 4095
 
 def swizzleGeometry(solution, tc: str) -> dict:
     """Layout of the pre-swizzled (pre-tiled) tensor `tc` ("A" or "B").

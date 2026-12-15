@@ -18,7 +18,7 @@
 
 import contextlib
 from ...ExecutionPolicy import isPersistentDataParallel
-from ...Common.Utilities import SWIZZLE_DTL_OFFSET12_MAX
+from ...Common.Utilities import MUBUF_OFFSET12_MAX
 import math
 from functools import singledispatch
 
@@ -702,7 +702,7 @@ def _dtlKStepOperands(module, writer, tc, stepBytes, baseSoffset):
 
   Returns (offset12, soffset, tempSgpr); tempSgpr is None when unused.
   """
-  if stepBytes <= SWIZZLE_DTL_OFFSET12_MAX:
+  if stepBytes <= MUBUF_OFFSET12_MAX:
     return stepBytes, baseSoffset, None
   tempSgpr = writer.sgprPool.checkOut(1, tag="grKStepSoffset%s" % tc, preventOverflow=False)
   module.add(SMovB32(dst=sgpr(tempSgpr), src=hex(stepBytes),

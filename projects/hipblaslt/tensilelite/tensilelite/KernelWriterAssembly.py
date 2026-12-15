@@ -6505,8 +6505,10 @@ class KernelWriterAssembly(KernelWriter):
       swizzleBlockSize = mxHostScaleRowsPerGroup(kernel, tc) * swizzleSize1 // mxBlock
     else:
       if isSwizzledSubtile:
+        # Only the 16-row block (SWIZZLE_BLOCK_ROWS, every dtype) matters: the K size cancels in
+        # swizzleBlockSize * (DepthU / swizzleSize1) below, so the SRD limit is 16 * DepthU elements.
         swizzleSize0 = 16 # M,N direction
-        swizzleSize1 = 32 # K direction for MXFP4 (TODO: use bpe to support different dataTypes)
+        swizzleSize1 = 32 # K direction
       else:
         swizzleSize0 = 1 # M,N direction
         swizzleSize1 = 1 # K direction
