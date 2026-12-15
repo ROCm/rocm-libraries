@@ -235,7 +235,7 @@ def additive_bias_elem_ptr(
 
     ``row`` and ``col`` must address an element the launch reads (an in-range
     query row and key): only then does the host reach check
-    (:func:`check_additive_bias_reach`; the hipDNN pack's copy) bound
+    (:func:`check_additive_bias_reach`; the hipDNN packs state the same bound) bound
     ``row + col`` below 2**31. With every stride >= 0 (all hosts refuse a
     negative one), the i32 index is then never negative and its zero-extension
     is exact. A padded row or tail key, like the ragged body's masked ones,

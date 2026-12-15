@@ -511,7 +511,10 @@ bound. `use_attn_bias=True` adds the `attn_bias` feature and requires an
 spelling, or a flag that is not a real bool, raises `ValueError` when the
 request is built. Broadcast, expanded, permuted, and row-padded views are
 accepted without copies; invalid dtype, rank, extent, or key stride raises
-`ValueError`. (This contract is the RDNA WMMA candidates'; the gfx950 unified
+`ValueError`, and a bias reaching past the kernels' 32-bit addressing raises
+`NotImplementedError`. The layout rule is the shared
+`additive_bias_layout_strides` (`kernels/common/_attention_additive_bias.py`), the
+one the dense runners and the hipDNN packs apply. (This contract is the RDNA WMMA candidates'; the gfx950 unified
 2D/3D path also takes a bias, f32 only: unpinned, the generic unified 2D/3D
 candidates serve it and the runner (`run_unified_attention_torch`) takes it as
 `additive_bias`; a pinned tuning spec that declares `attn_bias` binds it from
