@@ -86,6 +86,13 @@ inline bool hasPackedStrides(const hipdnn_flatbuffers_sdk::data_objects::TensorA
     return true;
 }
 
+/// hasPackedStrides(tensor, Layout::NHWC); kept for callers on sibling branches.
+inline bool
+    hasPackedNhwcStrides(const hipdnn_flatbuffers_sdk::data_objects::TensorAttributes* tensor)
+{
+    return hasPackedStrides(tensor, Layout::NHWC);
+}
+
 /// The packed layout @p tensor is stored in, if any. A tensor both layouts describe (one
 /// channel, or a 1x1 image) is the same bytes either way and reads as NHWC, which needs no
 /// copy.
