@@ -120,7 +120,10 @@ def main(argv=None) -> int:
         if rtc or is_split:
             launches = ("transpose",) * rtc + ("conv",) + ("reduce",) * is_split
         kind = "_".join(x for x in (("rtc" if rtc else ""), ("split_c" if is_split else "")) if x)
-        entry = {"identity": identity, "metadata": metadata, "split": is_split, "key": label,
+        # a forward label in the dgrad bundle (via forward) is also a kernel of the forward
+        # bundle: its id must differ there
+        key = label if identity.direction == f"direct_{args.direction}" else f"{label}@dgrad"
+        entry = {"identity": identity, "metadata": metadata, "split": is_split, "key": key,
                  "launches": launches, "kind": kind}
         (split if kind else single).append(entry)
         tuples[tuple(metadata[k] for k in ued["knobs"])].append(entry)
