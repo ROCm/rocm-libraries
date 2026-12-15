@@ -320,7 +320,8 @@ _CONFIGS = [
         dtype="fp16",
         K=4,
         **_aot(1, 4, "16x16x32", 4, 64, 16, 64, 1, 8, 4, 0, 0, 1, 16, 0, 0, "sk"),
-    ),  # 46: fp16 3x3 s1, t8x64x128 16x16x32, whole_halo + persist 2 + persist_ep (K 128).
+    ),
+    # 48: fp16 3x3 s1, t8x64x128 16x16x32, whole_halo + persist 2 + persist_ep (K 128).
     dict(
         KH=3,
         KW=3,
