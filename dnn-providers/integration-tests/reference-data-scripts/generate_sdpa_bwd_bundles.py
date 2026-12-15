@@ -353,9 +353,8 @@ def notes(c):
         parts.append("regression of " + c["regression_of"])
     if c.get("hf"):
         h = c["hf"]
-        parts.append(
-            f"HF census {h['census_id']}: {h['n_models']} models, e.g. {', '.join(h['models'])}"
-        )
+        examples = f", e.g. {', '.join(h['models'])}" if h["models"] else ""
+        parts.append(f"HF census {h['census_id']}: {h['n_models']} models{examples}")
     if c.get("expected"):
         parts.append("expected: " + c["expected"])
     if c.get("repeat"):
