@@ -142,7 +142,7 @@ struct GpuReferenceGraphExecutor::Impl
             const auto& builder = planRegistry.getPlanBuilder(key);
             return builder.isApplicable(node, tensorMap);
         }
-        catch(...)
+        catch(const ReferenceCapabilityError&)
         {
             return false;
         }

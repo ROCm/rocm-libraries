@@ -33,9 +33,12 @@
 #include "LayernormFwdGraphTestUtils.hpp"
 #include "MatmulGraphTestUtils.hpp"
 #include "RaggedGraphTestUtils.hpp"
+#include <hipdnn_flatbuffers_sdk/flatbuffer_utilities/GraphWrapper.hpp>
+
 #include "harness/CpuReferenceGraphExecutorAdapter.hpp"
 #include "harness/ReferenceCapabilityError.hpp"
 #include "harness/gpu-graph-executor/GpuReferenceGraphExecutor.hpp"
+#include "harness/gpu-graph-executor/detail/GpuScalarOperand.hpp"
 
 namespace
 {
@@ -884,6 +887,429 @@ TEST(TestGpuReferenceGraphExecutor, IsNotApplicableWhenOptionalPointwiseOperandI
     const auto builder = createPointwiseGraphWithPbvOptionalInput();
     GpuReferenceGraphExecutor executor;
     EXPECT_FALSE(executor.isApplicable(builder.GetBufferPointer(), builder.GetSize()));
+}
+
+TEST(TestGpuReferenceGraphExecutor, MissingRequiredUidReturnsFalse)
+{
+    const std::vector<int64_t> xDims{1, 1, 3, 3};
+    const std::vector<int64_t> wDims{1, 1, 1, 1};
+    const std::vector<int64_t> yDims{1, 1, 3, 3};
+    const auto wStrides = generateStrides(wDims);
+    const auto yStrides = generateStrides(yDims);
+    const std::vector<int64_t> padding{0, 0};
+    const std::vector<int64_t> convStride{1, 1};
+    const std::vector<int64_t> dilation{1, 1};
+
+    flatbuffers::FlatBufferBuilder builder;
+    // Omit required tensor UID 1 (x) from tensors.
+    std::vector<flatbuffers::Offset<TensorAttributes>> tensors;
+    tensors.push_back(
+        CreateTensorAttributesDirect(builder, 2, "w", DataType::FLOAT, &wStrides, &wDims));
+    tensors.push_back(
+        CreateTensorAttributesDirect(builder, 3, "y", DataType::FLOAT, &yStrides, &yDims));
+
+    const auto convAttrs = CreateConvolutionFwdAttributesDirect(
+        builder, 1, 2, 3, &padding, &padding, &convStride, &dilation, ConvMode::CROSS_CORRELATION);
+
+    std::vector<flatbuffers::Offset<Node>> nodes;
+    nodes.push_back(CreateNodeDirect(builder,
+                                     "conv_missing_x",
+                                     DataType::FLOAT,
+                                     NodeAttributes::ConvolutionFwdAttributes,
+                                     convAttrs.Union()));
+
+    const auto graph = CreateGraphDirect(builder,
+                                         "ConvMissingRequiredUid",
+                                         DataType::FLOAT,
+                                         DataType::FLOAT,
+                                         DataType::FLOAT,
+                                         &tensors,
+                                         &nodes);
+    builder.Finish(graph);
+
+    GpuReferenceGraphExecutor executor;
+    EXPECT_FALSE(executor.isApplicable(builder.GetBufferPointer(), builder.GetSize()));
+}
+
+TEST(TestGpuReferenceGraphExecutor, MissingPresentOptionalUidReturnsFalse)
+{
+    const std::vector<int64_t> dims{2, 4};
+    const std::vector<int64_t> strides = generateStrides(dims);
+    const std::vector<int64_t> normDims{1, 4};
+    const std::vector<int64_t> normStrides = generateStrides(normDims);
+    const std::vector<int64_t> scalarDims{1};
+    const std::vector<int64_t> scalarStrides{1};
+
+    flatbuffers::FlatBufferBuilder builder;
+    std::vector<flatbuffers::Offset<TensorAttributes>> tensors;
+    tensors.push_back(
+        CreateTensorAttributesDirect(builder, 1, "x", DataType::FLOAT, &strides, &dims));
+    tensors.push_back(CreateTensorAttributesDirect(
+        builder, 2, "scale", DataType::FLOAT, &normStrides, &normDims));
+    tensors.push_back(
+        CreateTensorAttributesDirect(builder, 3, "bias", DataType::FLOAT, &normStrides, &normDims));
+    tensors.push_back(
+        CreateTensorAttributesDirect(builder, 4, "y", DataType::FLOAT, &strides, &dims));
+    tensors.push_back(
+        CreateTensorAttributesDirect(builder,
+                                     5,
+                                     "epsilon",
+                                     DataType::FLOAT,
+                                     &scalarStrides,
+                                     &scalarDims,
+                                     false,
+                                     TensorValue::Float32Value,
+                                     builder.CreateStruct(Float32Value(1e-5f)).Union()));
+    // Node names optional mean_tensor_uid=99, omitted from tensors.
+
+    const auto lnAttrs = CreateLayernormAttributes(
+        builder, 1, 2, 3, 5, 4, 1, 99, flatbuffers::nullopt, NormFwdPhase::TRAINING);
+
+    std::vector<flatbuffers::Offset<Node>> nodes;
+    nodes.push_back(CreateNodeDirect(builder,
+                                     "ln_missing_opt_mean",
+                                     DataType::FLOAT,
+                                     NodeAttributes::LayernormAttributes,
+                                     lnAttrs.Union()));
+
+    const auto graph = CreateGraphDirect(builder,
+                                         "LayernormMissingOptionalUid",
+                                         DataType::FLOAT,
+                                         DataType::FLOAT,
+                                         DataType::FLOAT,
+                                         &tensors,
+                                         &nodes);
+    builder.Finish(graph);
+
+    GpuReferenceGraphExecutor executor;
+    EXPECT_FALSE(executor.isApplicable(builder.GetBufferPointer(), builder.GetSize()));
+}
+
+TEST(TestGpuReferenceGraphExecutor, UnsupportedOperationsReturnFalse)
+{
+    GpuReferenceGraphExecutor executor;
+
+    const auto customBuilder = createCustomOpGraph();
+    EXPECT_FALSE(executor.isApplicable(customBuilder.GetBufferPointer(), customBuilder.GetSize()));
+
+    flatbuffers::FlatBufferBuilder gdnBuilder;
+    std::vector<flatbuffers::Offset<TensorAttributes>> tensors;
+    const auto gdnAttrs = CreateGdnAttributes(gdnBuilder);
+    std::vector<flatbuffers::Offset<Node>> nodes;
+    nodes.push_back(CreateNodeDirect(
+        gdnBuilder, "gdn_node", DataType::FLOAT, NodeAttributes::GdnAttributes, gdnAttrs.Union()));
+    const auto gdnGraph = CreateGraphDirect(gdnBuilder,
+                                            "GdnGraph",
+                                            DataType::FLOAT,
+                                            DataType::FLOAT,
+                                            DataType::FLOAT,
+                                            &tensors,
+                                            &nodes);
+    gdnBuilder.Finish(gdnGraph);
+    EXPECT_FALSE(executor.isApplicable(gdnBuilder.GetBufferPointer(), gdnBuilder.GetSize()));
+}
+
+TEST(TestGpuReferenceGraphExecutor, CorruptGraphBufferPropagatesInvalidArgument)
+{
+    std::vector<uint8_t> garbage(64, 0xFF);
+    GpuReferenceGraphExecutor executor;
+    EXPECT_THROW(executor.isApplicable(garbage.data(), garbage.size()), std::invalid_argument);
+}
+
+TEST(TestGpuReferenceGraphExecutor, SupportedHostScalarDataTypesMatchHostReader)
+{
+    using hipdnn_integration_tests::gpu_graph_executor::detail::isSupportedHostScalarDataType;
+
+    for(const auto dt : {DataType::DOUBLE,
+                         DataType::FLOAT,
+                         DataType::HALF,
+                         DataType::BFLOAT16,
+                         DataType::INT32,
+                         DataType::INT64,
+                         DataType::BOOLEAN})
+    {
+        EXPECT_TRUE(isSupportedHostScalarDataType(dt));
+    }
+
+    for(const auto dt : {DataType::UNSET,
+                         DataType::UINT8,
+                         DataType::INT8,
+                         DataType::FP8_E4M3,
+                         DataType::FP8_E5M2,
+                         DataType::FP8_E4M3_FNUZ,
+                         DataType::FP8_E5M2_FNUZ,
+                         DataType::FP8_E8M0,
+                         DataType::FP4_E2M1,
+                         DataType::FP6_E2M3,
+                         DataType::FP6_E3M2,
+                         DataType::INT4})
+    {
+        EXPECT_FALSE(isSupportedHostScalarDataType(dt));
+    }
+}
+
+TEST(TestGpuReferenceGraphExecutor, ApplicableScalarOperandAcceptsValidAndRejectsInvalid)
+{
+    using hipdnn_integration_tests::gpu_graph_executor::detail::isApplicableScalarOperand;
+
+    EXPECT_FALSE(isApplicableScalarOperand(nullptr));
+
+    const auto buildTensor = [](const TensorAttributesT& attrs) {
+        flatbuffers::FlatBufferBuilder fbb;
+        fbb.Finish(CreateTensorAttributes(fbb, &attrs));
+        return fbb.Release();
+    };
+    const auto rootOf = [](const flatbuffers::DetachedBuffer& buf) {
+        return flatbuffers::GetRoot<TensorAttributes>(buf.data());
+    };
+
+    // Baked pass-by-value scalars matching FlatbufferUtils::convertTensorValue.
+    {
+        TensorAttributesT t;
+        t.uid = 1;
+        t.data_type = DataType::FLOAT;
+        t.value.Set(Float32Value(1.5f));
+        const auto buf = buildTensor(t);
+        EXPECT_TRUE(isApplicableScalarOperand(rootOf(buf)));
+    }
+    {
+        TensorAttributesT t;
+        t.uid = 2;
+        t.data_type = DataType::DOUBLE;
+        t.value.Set(Float64Value(2.5));
+        const auto buf = buildTensor(t);
+        EXPECT_TRUE(isApplicableScalarOperand(rootOf(buf)));
+    }
+    {
+        TensorAttributesT t;
+        t.uid = 3;
+        t.data_type = DataType::INT32;
+        t.value.Set(Int32Value(7));
+        const auto buf = buildTensor(t);
+        EXPECT_TRUE(isApplicableScalarOperand(rootOf(buf)));
+    }
+    {
+        TensorAttributesT t;
+        t.uid = 4;
+        t.data_type = DataType::BOOLEAN;
+        t.value.Set(BoolValue(true));
+        const auto buf = buildTensor(t);
+        EXPECT_TRUE(isApplicableScalarOperand(rootOf(buf)));
+    }
+    {
+        TensorAttributesT t;
+        t.uid = 5;
+        t.data_type = DataType::FP8_E4M3;
+        t.value.Set(Float8Value(0x38));
+        const auto buf = buildTensor(t);
+        EXPECT_TRUE(isApplicableScalarOperand(rootOf(buf)));
+    }
+    {
+        // Mismatched value_type vs data_type must be rejected.
+        TensorAttributesT t;
+        t.uid = 6;
+        t.data_type = DataType::FLOAT;
+        t.value.Set(Float64Value(1.0));
+        const auto buf = buildTensor(t);
+        EXPECT_FALSE(isApplicableScalarOperand(rootOf(buf)));
+    }
+
+    // Pure runtime pass-by-value scalars.
+    {
+        TensorAttributesT t;
+        t.uid = 7;
+        t.data_type = DataType::DOUBLE;
+        t.is_runtime_pass_by_value = true;
+        const auto buf = buildTensor(t);
+        EXPECT_TRUE(isApplicableScalarOperand(rootOf(buf)));
+    }
+    {
+        TensorAttributesT t;
+        t.uid = 8;
+        t.data_type = DataType::FP8_E4M3;
+        t.is_runtime_pass_by_value = true;
+        const auto buf = buildTensor(t);
+        EXPECT_FALSE(isApplicableScalarOperand(rootOf(buf)));
+    }
+
+    // Device-resident scalars.
+    {
+        TensorAttributesT t;
+        t.uid = 9;
+        t.data_type = DataType::HALF;
+        t.dims = {1, 1};
+        t.strides = {1, 1};
+        const auto buf = buildTensor(t);
+        EXPECT_TRUE(isApplicableScalarOperand(rootOf(buf)));
+    }
+    {
+        TensorAttributesT t;
+        t.uid = 10;
+        t.data_type = DataType::FLOAT;
+        t.dims = {2};
+        t.strides = {1};
+        const auto buf = buildTensor(t);
+        EXPECT_FALSE(isApplicableScalarOperand(rootOf(buf)));
+    }
+    {
+        TensorAttributesT t;
+        t.uid = 11;
+        t.data_type = DataType::INT32;
+        t.dims = {1};
+        t.strides = {1};
+        const auto buf = buildTensor(t);
+        EXPECT_FALSE(isApplicableScalarOperand(rootOf(buf)));
+    }
+    {
+        TensorAttributesT t;
+        t.uid = 12;
+        t.data_type = DataType::FLOAT;
+        t.dims = {1};
+        t.strides = {1};
+        t.ragged_offset_tensor_uid = 99;
+        const auto buf = buildTensor(t);
+        EXPECT_FALSE(isApplicableScalarOperand(rootOf(buf)));
+    }
+}
+
+TEST(TestGpuReferenceGraphExecutor, AnyNonScalarOperandIsPassByValueCatchesRuntimeAndBaked)
+{
+    using hipdnn_integration_tests::gpu_graph_executor::detail::anyNonScalarOperandIsPassByValue;
+
+    const std::vector<int64_t> dims{2};
+    const std::vector<int64_t> strides{1};
+    flatbuffers::FlatBufferBuilder builder;
+    std::vector<flatbuffers::Offset<TensorAttributes>> tensors;
+    tensors.push_back(
+        CreateTensorAttributesDirect(builder, 1, "normal", DataType::FLOAT, &strides, &dims));
+    tensors.push_back(CreateTensorAttributesDirect(builder,
+                                                   2,
+                                                   "runtime_pbv",
+                                                   DataType::FLOAT,
+                                                   &strides,
+                                                   &dims,
+                                                   false,
+                                                   TensorValue::NONE,
+                                                   0,
+                                                   true));
+    tensors.push_back(
+        CreateTensorAttributesDirect(builder,
+                                     3,
+                                     "baked_pbv",
+                                     DataType::FLOAT,
+                                     &strides,
+                                     &dims,
+                                     false,
+                                     TensorValue::Float32Value,
+                                     builder.CreateStruct(Float32Value(1.0f)).Union()));
+    std::vector<flatbuffers::Offset<Node>> nodes;
+    const auto graph = CreateGraphDirect(builder,
+                                         "PbvScanGraph",
+                                         DataType::FLOAT,
+                                         DataType::FLOAT,
+                                         DataType::FLOAT,
+                                         &tensors,
+                                         &nodes);
+    builder.Finish(graph);
+
+    const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper wrapper(
+        builder.GetBufferPointer(), builder.GetSize());
+    const auto& tensorMap = wrapper.getTensorMap();
+
+    EXPECT_FALSE(anyNonScalarOperandIsPassByValue(tensorMap, {1, 999}));
+    EXPECT_TRUE(anyNonScalarOperandIsPassByValue(tensorMap, {1, 2}));
+    EXPECT_TRUE(anyNonScalarOperandIsPassByValue(tensorMap, {1, 3}));
+    const std::vector<int64_t> uidVec{3};
+    EXPECT_TRUE(anyNonScalarOperandIsPassByValue(tensorMap, uidVec));
+}
+
+TEST(TestGpuReferenceGraphExecutor, ResolveDoubleScalarOperandHandlesPbvAndRejectsInvalidDevice)
+{
+    using hipdnn_integration_tests::gpu_graph_executor::detail::resolveDoubleScalarOperand;
+
+    const std::unordered_map<int64_t, void*> emptyPack;
+
+    // Baked scalar.
+    {
+        TensorAttributesT baked;
+        baked.uid = 1;
+        baked.data_type = DataType::FLOAT;
+        baked.value.Set(Float32Value(0.25f));
+        EXPECT_DOUBLE_EQ(resolveDoubleScalarOperand(baked, emptyPack, "epsilon"), 0.25);
+    }
+
+    // Pure runtime PBV scalars across host scalar types.
+    {
+        double hostDouble = 1.5;
+        float hostFloat = 2.5f;
+        hipdnn_data_sdk::types::half hostHalf(3.5f);
+        hipdnn_data_sdk::types::bfloat16 hostBf16(4.0f);
+        int32_t hostInt32 = -7;
+        int64_t hostInt64 = 42;
+        bool hostBool = true;
+
+        const std::unordered_map<int64_t, void*> pack = {
+            {10, &hostDouble},
+            {11, &hostFloat},
+            {12, &hostHalf},
+            {13, &hostBf16},
+            {14, &hostInt32},
+            {15, &hostInt64},
+            {16, &hostBool},
+        };
+
+        auto makeRuntimePbv = [](int64_t uid, DataType dt) {
+            TensorAttributesT t;
+            t.uid = uid;
+            t.data_type = dt;
+            t.is_runtime_pass_by_value = true;
+            return t;
+        };
+
+        EXPECT_DOUBLE_EQ(
+            resolveDoubleScalarOperand(makeRuntimePbv(10, DataType::DOUBLE), pack, "s"), 1.5);
+        EXPECT_DOUBLE_EQ(resolveDoubleScalarOperand(makeRuntimePbv(11, DataType::FLOAT), pack, "s"),
+                         2.5);
+        EXPECT_DOUBLE_EQ(resolveDoubleScalarOperand(makeRuntimePbv(12, DataType::HALF), pack, "s"),
+                         3.5);
+        EXPECT_DOUBLE_EQ(
+            resolveDoubleScalarOperand(makeRuntimePbv(13, DataType::BFLOAT16), pack, "s"), 4.0);
+        EXPECT_DOUBLE_EQ(resolveDoubleScalarOperand(makeRuntimePbv(14, DataType::INT32), pack, "s"),
+                         -7.0);
+        EXPECT_DOUBLE_EQ(resolveDoubleScalarOperand(makeRuntimePbv(15, DataType::INT64), pack, "s"),
+                         42.0);
+        EXPECT_DOUBLE_EQ(
+            resolveDoubleScalarOperand(makeRuntimePbv(16, DataType::BOOLEAN), pack, "s"), 1.0);
+        EXPECT_THROW(resolveDoubleScalarOperand(makeRuntimePbv(99, DataType::FLOAT), pack, "s"),
+                     std::runtime_error);
+    }
+
+    // Invalid device scalar paths (host-only checks before hipMemcpy).
+    {
+        TensorAttributesT nonScalar;
+        nonScalar.uid = 20;
+        nonScalar.data_type = DataType::FLOAT;
+        nonScalar.dims = {2};
+        nonScalar.strides = {1};
+        EXPECT_THROW(resolveDoubleScalarOperand(nonScalar, emptyPack, "s"), std::invalid_argument);
+
+        TensorAttributesT nullDevPtr;
+        nullDevPtr.uid = 21;
+        nullDevPtr.data_type = DataType::FLOAT;
+        nullDevPtr.dims = {1};
+        nullDevPtr.strides = {1};
+        const std::unordered_map<int64_t, void*> nullPack = {{21, nullptr}};
+        EXPECT_THROW(resolveDoubleScalarOperand(nullDevPtr, nullPack, "s"), std::invalid_argument);
+
+        TensorAttributesT badDevType;
+        badDevType.uid = 22;
+        badDevType.data_type = DataType::INT32;
+        badDevType.dims = {1};
+        badDevType.strides = {1};
+        int32_t dummy = 1;
+        const std::unordered_map<int64_t, void*> devPack = {{22, &dummy}};
+        EXPECT_THROW(resolveDoubleScalarOperand(badDevType, devPack, "s"), std::invalid_argument);
+    }
 }
 
 TEST(TestGpuReferenceGraphExecutorDevice, CustomOpThrows)

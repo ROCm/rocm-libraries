@@ -527,6 +527,14 @@ int main(int argc, char** argv) noexcept
         // Checked against the initialized config: HIPDNN_TEST_ALLOW_BUNDLES can override
         // --no-bundles either way, and only initialize() settles which one wins.
         const auto& initializedConfig = hipdnn_integration_tests::TestConfig::get();
+        if(initializedConfig.allowBundles()
+           && !hipdnn_data_sdk::utilities::getEnv("HIPDNN_TEST_REFERENCE_EXECUTOR").empty()
+           && !verificationMode.has_value()
+           && hipdnn_data_sdk::utilities::getEnv("HIPDNN_TEST_VERIFICATION_MODE").empty())
+        {
+            std::cerr << "Warning: HIPDNN_TEST_REFERENCE_EXECUTOR is set, but bundle tests "
+                         "ignore it and use HIPDNN_TEST_VERIFICATION_MODE (--vm).\n";
+        }
         hipdnn_integration_tests::ReferenceBenchmarkRequest referenceRequest;
         referenceRequest.enabled = initializedConfig.benchmarkReference();
         referenceRequest.skipGraphValidation = initializedConfig.skipGraphValidation();
