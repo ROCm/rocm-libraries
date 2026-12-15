@@ -615,7 +615,9 @@ class StreamK(TileProcessingStrategy):
             key = "_DepthU%s" % tc
             if key in kernel:
                 _DepthU = kernel[key]
-                if kernel.get("UseSubtileImpl"):
+                # PROTOTYPE (compress): compact 32x32 scales advance one byte
+                # per K block, not one 32-row swizzle column.
+                if kernel.get("UseSubtileImpl") and not aihpblas_5999_compact_scales_is_compact_subtile(kernel, tc):
                     _DepthU = (_DepthU * 32)
                 # Dual-period MXFP8: _DepthUMXS* counts the full 256-K scale
                 # epoch, but a StreamK iteration is one data-DU (DepthU), and
@@ -5221,3 +5223,6 @@ class StreamKKernelState:
     self.states.persistentConstVgprs["PersistentWorkGroupIndex"] = v
 
     return module
+
+
+from tensilelite.Components.Subtile.mxopt.aihpblas_5999_compact_scales import aihpblas_5999_compact_scales_is_compact_subtile

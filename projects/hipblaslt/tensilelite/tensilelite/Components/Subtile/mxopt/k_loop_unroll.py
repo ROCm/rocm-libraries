@@ -199,12 +199,17 @@ def k_loop_unroll_splitk128_addresses(state, tensor):
 
 
 def k_loop_unroll_splitk128_scale_read(module, state, tensor, address):
+    if tensor == 'SA' and 'compact_weight_scales' in state:
+        mxopt.aihpblas_5999_compact_scales.aihpblas_5999_compact_scales_split_read(module, state)
+        return
     offset = state["read_tile"]*256 if state.get("scale_preload") else 0
     module.add(DSLoadB32(dst=vgpr(state["fixed_lr"]+14+(tensor == "SB")),
         src=vgpr(address),ds=DSModifiers(offset=offset)))
 
 
 def k_loop_unroll_splitk128_scale_use(module, scheduler, state):
+    if 'compact_weight_scales' in state:
+        mxopt.aihpblas_5999_compact_scales.aihpblas_5999_compact_scales_split_extract(module, state)
     for tensor, index in (("SA",0),("SB",1)):
         tiles = scheduler._emitter.vgprTilesSA if tensor == "SA" else scheduler._emitter.vgprTilesSB
         destination = list(tiles[0])[0]

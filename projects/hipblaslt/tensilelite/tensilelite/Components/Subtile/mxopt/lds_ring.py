@@ -1533,6 +1533,8 @@ def lds_ring_splitk128_emit(scheduler, writer, kernel):
         writer.vgprPool.checkIn(state["fixed_lr"])
     if state.get("weight_banks"):
         writer.vgprPool.checkIn(state["weight_lease"])
+    if 'compact_weight_scales' in state:
+        writer.vgprPool.checkIn(state['compact_weight_scales'])
     writer.sgprPool.checkIn(s); writer.vgprPool.checkIn(v)
     if mxopt.enabled(kernel, "early-partial-store") and not mxopt.enabled(kernel, "data-flag-split-exchange"):
         module.add(mxopt.early_partial_store.early_partial_store_emit(writer, kernel))

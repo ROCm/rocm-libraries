@@ -86,6 +86,8 @@ def initSubtileInfo(writer, kernel: dict, tc: str):
   else:
     geometry = selectMXScaleGeometry(kernel, tc)
   matrixInfo.tileInfo = TileInfo(geometry, tc, writer, kernel)
+  # PROTOTYPE (compress): compact 32x32 A scales use one VGPR per MFMA K step.
+  matrixInfo.tileInfo.compactScale = aihpblas_5999_compact_scales_is_compact_subtile(kernel, tc)
 
 
 def initSubtileInfos(writer, kernel: dict):
@@ -267,3 +269,5 @@ def applyLdsLayout(writer, kernel: dict) -> SubtileLdsLayout:
   return layout
 
 from ...Components.Subtile import mxopt
+
+from tensilelite.Components.Subtile.mxopt.aihpblas_5999_compact_scales import aihpblas_5999_compact_scales_is_compact_subtile

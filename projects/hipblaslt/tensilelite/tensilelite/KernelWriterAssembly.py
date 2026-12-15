@@ -6426,6 +6426,10 @@ class KernelWriterAssembly(KernelWriter):
             # MX-swizzled scale path.  The dual-period MXFP8 scale path overrides
             # this below with full-tile (numLine+1)*span coverage (see comment there).
             extra_bytes = swizzleBlockSize * (kernel["DepthU"] // swizzleSize1)
+            # PROTOTYPE (compress): a compact 32x32 scale group row holds one
+            # byte per K block; the GR reads 16 bytes per group.
+            if aihpblas_5999_compact_scales_is_compact_subtile(kernel, tc):
+              extra_bytes = 16
 
             for i in range(0, numDim):
               idx = indices[i]
@@ -6443,7 +6447,19 @@ class KernelWriterAssembly(KernelWriter):
                 module.add(SSubU32(dst=sgpr(stmp+0), src0=sgpr(stmp+0), src1=1, comment="numLine = min - 1 (0-based index)"))
                 module.addModuleAsFlatItems(self.s_mul_u64_u32(sgpr(stmp+0), sgpr(stmp+1), sgpr(stmp+0), \
                           strideF, comment="numLine * stride"))
-                if isMxSwizzledScaleLayout and kernel.get("_DualPeriodMXFP8"):
+                if (mxopt.enabled(kernel, 'AIHPBLAS-5999-compact-scales')
+                        and mxopt.aihpblas_5999_compact_scales.aihpblas_5999_compact_scales_can_set_panel_buffer_limit(
+                                isMxSwizzledScaleLayout,
+                                tc,
+                            )
+                ):
+                    mxopt.aihpblas_5999_compact_scales.aihpblas_5999_compact_scales_set_panel_buffer_limit(
+                        module,
+                        stmp,
+                        strideF,
+                        tc,
+                    )
+                elif isMxSwizzledScaleLayout and kernel.get("_DualPeriodMXFP8"):
                   # Dual-period MXFP8 only.  Full-tile coverage (numLine+1)*span
                   # rather than numLine*span + extra_bytes.  The scale GR base
                   # advances one full ScaleGroupSpan over the K-loop (sum of
@@ -29101,3 +29117,5 @@ def _shiftLrElements(dstVgprStr: str, numVgprPerInput: int, tIdx: int) -> Module
   return mod
 
 from .Components.Subtile import mxopt
+
+from tensilelite.Components.Subtile.mxopt.aihpblas_5999_compact_scales import aihpblas_5999_compact_scales_is_compact_subtile

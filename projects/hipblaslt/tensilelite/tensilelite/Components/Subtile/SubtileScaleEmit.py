@@ -302,6 +302,14 @@ from .SubtileLsu import (
 )
 
 
+
+# PROTOTYPE (compress): compact 32x32 scale layout constants. Each 32-row
+# group's K-step chunk is staged at LDS (group * COMPACT_LDS_GROUP_STRIDE); a
+# lane with k_lo = lane / 16 reads bytes k_lo and k_lo + 4 (the two MFMA K steps).
+COMPACT_LDS_GROUP_STRIDE = 16
+COMPACT_KSTEP_BYTES = 8
+
+
 # ---------------------------------------------------------------------------
 # Scale GR load (DTL)
 # ---------------------------------------------------------------------------
@@ -370,6 +378,8 @@ def emitScaleGRPtrUpdate(ti, writer, kernel, holdOnLastIter=False):
   # next epoch together, so the advance spans the whole tile's K -- the same
   # reason the data operands advance by loopDepthU rather than by depthU.
   inc = int(ti.lrSubtileSize * ti.lrGlobalSubtileGrid[1] * getattr(ti, "lsu", 1))
+  if mxopt.enabled(kernel, "AIHPBLAS-5999-compact-scales") and mxopt.enabled(kernel, "AIHPBLAS-5999-compact-scales") and mxopt.enabled(kernel, "AIHPBLAS-5999-compact-scales") and aihpblas_5999_compact_scales_is_compact_subtile(kernel, tc):
+    inc = COMPACT_KSTEP_BYTES
   module.addComment0("Scale SRD update: %s += %u" % (tc, inc))
   emitSrdAdvance(module, tc, inc, writer, kernel, holdOnLastIter)
   # Dual-period MXFP8 only: shrink num_records in lock-step with the base advance
@@ -380,7 +390,7 @@ def emitScaleGRPtrUpdate(ti, writer, kernel, holdOnLastIter=False):
   # end at the last real epoch -- clamping the trailing phantom prefetch (which would
   # otherwise read one group past the scale allocation and fault at deep K).  Other
   # swizzled-scale kernels (e.g. MXFP4) keep the legacy fixed num_records.
-  if kernel.get("_DualPeriodMXFP8"):
+  if mxopt.common.common_shrinks_scale_buffer_limit(kernel, tc):
     module.add(SSubU32(dst=sgpr(f"Srd{tc}+2"), src0=sgpr(f"Srd{tc}+2"), src1=inc,
                        comment="shrink num_records in lock-step with base advance"))
   return module
@@ -444,6 +454,15 @@ def _graTileAssignmentScaleSwizzledCommon(tc, writer, kernel):
   ti_ = writer.states.mxsa.tileInfo if tc == 'MXSA' else writer.states.mxsb.tileInfo
   loadWidth = ti_.loadWidthGR
   loadWidthShift = loadWidth.bit_length() - 1
+
+  if mxopt.enabled(kernel, "AIHPBLAS-5999-compact-scales") and mxopt.enabled(kernel, "AIHPBLAS-5999-compact-scales") and mxopt.enabled(kernel, "AIHPBLAS-5999-compact-scales") and aihpblas_5999_compact_scales_is_compact_subtile(kernel, tc):
+      return mxopt.aihpblas_5999_compact_scales.aihpblas_5999_compact_scales_build_group_offsets(
+                 module,
+                 kernel,
+                 writer,
+                 ti_,
+                 tc,
+             )
 
   # lrSubtileSize = LR subtile bytes (2x2 MMA tiles = 256B for FP4 scale).
   # This equals the old "2 * subtileSize" (2 M-adjacent [1,2] subtiles).
@@ -539,6 +558,9 @@ def _applyScaleWavePartitionLROffset(module, writer, kernel, ti_, waveId):
   # lrSubtileSize = bytes per LR subtile (2x2 MMA tiles for FP4 scale)
   index = 0 if tc == 'MXSA' else 1
   totalScaleBytes = (int(ti_.lrGlobalSubtileGrid[0]) // kernel["MIWaveGroup"][index]) * int(ti_.lrGlobalSubtileGrid[1]) * int(ti_.lrSubtileSize)
+  if mxopt.enabled(kernel, "AIHPBLAS-5999-compact-scales") and mxopt.enabled(kernel, "AIHPBLAS-5999-compact-scales") and mxopt.enabled(kernel, "AIHPBLAS-5999-compact-scales") and aihpblas_5999_compact_scales_is_compact_subtile(kernel, tc):
+    assert tc == 'MXSA'
+    totalScaleBytes = COMPACT_LDS_GROUP_STRIDE
 
   tmpSgpr = writer.sgprPool.checkOut(1, tag="_applyScaleWavePartitionLROffset_tmpSgpr")
   tmp = writer.vgprPool.checkOut(2, tag="_applyScaleWavePartitionLROffset_tmp")
@@ -858,3 +880,5 @@ def globalReadScaleSwizzledDTLInitCommonSgpr(writer, kernel):
   return module
 
 from ...Components.Subtile import mxopt
+
+from tensilelite.Components.Subtile.mxopt.aihpblas_5999_compact_scales import aihpblas_5999_compact_scales_is_compact_subtile

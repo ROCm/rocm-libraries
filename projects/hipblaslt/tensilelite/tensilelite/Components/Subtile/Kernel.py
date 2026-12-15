@@ -872,6 +872,8 @@ class TileInfo:
         # persistent byte selector for the v_perm fix-up.
         numLR = 2 if self.scaleMode == "modtile" else 1   # modtile: pair part, mod tile
         self._scalePermSelVgpr = writer.vgprPool.checkOut(1, tag="allocOffsetRegisters_scalePermSel")
+      if mxopt.aihpblas_5999_compact_scales.aihpblas_5999_compact_scales_n2048_selector(self,kernel):
+        self._scalePermSelVgpr = writer.vgprPool.checkOut(1,tag='N2048 compact scale selector')
       self._sharedVgprLROffset = [writer.vgprPool.checkOut(1, tag="allocOffsetRegisters_sharedVgprLROffset") for _ in range(numLR)]
       self._sharedVgprLROffsetSwap = [writer.vgprPool.checkOut(1, tag="allocOffsetRegisters_sharedVgprLROffsetSwap") for _ in range(numLR)]
 

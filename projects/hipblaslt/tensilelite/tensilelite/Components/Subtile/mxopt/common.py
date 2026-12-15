@@ -618,7 +618,7 @@ def common_mt16_config(kernel):
 
 
 
-def common_mt16_load_activation(tile):
+def common_mt16_load_activation(tile, kernel=None):
     groups = []
     stage = (tile % 2) * 34816
     for index in range(16):
@@ -632,6 +632,8 @@ def common_mt16_load_activation(tile):
             group.add(SAddCU32(dst=sgpr(65),src0=sgpr(65),src1=0))
         groups.append(group)
     for srd,address,origin in [(68,13,32768),(72,17,33792)]:
+        if srd == 68 and kernel and mxopt.aihpblas_5999_compact_scales.aihpblas_5999_compact_scales_fixed_variant(kernel):
+            continue
         group = Module('MT16 aligned scale request')
         group.add(SMovB32(dst=mgpr(0),src=stage+origin))
         group.add(SNop(0))
@@ -643,14 +645,21 @@ def common_mt16_load_activation(tile):
     return groups
 
 
-def common_mt16_scales(module, tile):
+def common_mt16_scales(module, tile, kernel=None):
     stage = (tile % 2) * 34816
+    compact = kernel and mxopt.aihpblas_5999_compact_scales.aihpblas_5999_compact_scales_fixed_variant(kernel)
+    if compact:
+        mxopt.aihpblas_5999_compact_scales.aihpblas_5999_compact_scales_mt16_read(module, tile)
     for index in range(4):
-        module.add(DSLoadB32(dst=vgpr(24+index),src=vgpr(15),ds=DSModifiers(offset=stage+index*256)))
+        if not compact:
+            module.add(DSLoadB32(dst=vgpr(24+index),src=vgpr(15),ds=DSModifiers(offset=stage+index*256)))
         module.add(DSLoadB32(dst=vgpr(28+index),src=vgpr(19),ds=DSModifiers(offset=stage+index*256)))
     module.add(SWaitCnt(dscnt=0))
     for index in range(4):
-        module.add(VPermB32(dst=vgpr(24+index),src0=vgpr(24+index),src1=vgpr(24+index),src2=vgpr(14)))
+        if compact:
+            mxopt.aihpblas_5999_compact_scales.aihpblas_5999_compact_scales_mt16_extract(module, index)
+        else:
+            module.add(VPermB32(dst=vgpr(24+index),src0=vgpr(24+index),src1=vgpr(24+index),src2=vgpr(14)))
         module.add(VPermB32(dst=vgpr(28+index),src0=vgpr(28+index),src1=vgpr(28+index),src2=vgpr(18)))
 
 
@@ -692,6 +701,9 @@ def common_mt16_loop(writer, kernel, weight_requests, register_weights):
     for index in range(4):
         module.add(VAccvgprWriteB32(dst=accvgpr(index),src=0))
     requests=[]
+    if mxopt.aihpblas_5999_compact_scales.aihpblas_5999_compact_scales_fixed_variant(kernel):
+        mxopt.aihpblas_5999_compact_scales.aihpblas_5999_compact_scales_mt16_panel(writer, module, kernel)
+        requests.append(('SA',0))
     def issue(groups, kind, tile, destination=module):
         for group in groups:
             destination.add(group)
@@ -699,18 +711,18 @@ def common_mt16_loop(writer, kernel, weight_requests, register_weights):
     for tile in range(2):
         groups=weight_requests(writer,kernel,tile)
         issue(groups,'W',tile)
-        issue(common_mt16_load_activation(tile),'B',tile)
+        issue(common_mt16_load_activation(tile,kernel),'B',tile)
     for tile in range(5):
         module.addComment0('consume K tile '+str(tile))
         last=max(index for index,request in enumerate(requests) if request[1]==tile)
         module.add(SWaitCnt(vlcnt=min(62,len(requests)-1-last)))
         module.add(SBarrier())
         weights=weight_requests(writer,kernel,tile+2) if tile+2<5 else []
-        activation=common_mt16_load_activation(tile+2) if tile+2<5 else []
+        activation=common_mt16_load_activation(tile+2,kernel) if tile+2<5 else []
         if mxopt.variant(kernel,'copy-issue-order') == 'mt16':
             mxopt.copy_issue_order.copy_issue_order_mt16_body(module,kernel,tile,weights,activation,requests)
             continue
-        common_mt16_scales(module,tile)
+        common_mt16_scales(module,tile,kernel)
         common_mt16_local_read(module,tile,0,register_weights)
         common_mt16_local_read(module,tile,1,register_weights)
         for group in range(8):

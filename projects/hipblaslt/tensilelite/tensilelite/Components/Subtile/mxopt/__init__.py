@@ -23,7 +23,7 @@ _VARIANTS = {
     'AIHPBLAS-5998-preshuffle': {'', 'n32', 'n2048', 'splitk128', 'mt16', 'n512', 'mt128'},
     'preshuffle-to-registers': {'', 'n32', 'n2048', 'mt16', 'n512', 'mt128'},
     'prefetch-lookahead': {'', 'n2048', 'splitk128', 'n512', 'mt128'},
-    'AIHPBLAS-5999-compact-scales': {'', 'n512', 'mt128', 'n2048'},
+    'AIHPBLAS-5999-compact-scales': {'', 'n512', 'mt128', 'n2048', 'mt16', 'n32splitk', 'n128'},
     'decoupled-weight-waits': {'n2048', 'mt128'},
     'ring-barrier-removal': {'n512', 'n2048'},
     'prologue-trim': {'n32', 'n2048', 'splitk128', 'mt16', 'n512', 'mt128'},
