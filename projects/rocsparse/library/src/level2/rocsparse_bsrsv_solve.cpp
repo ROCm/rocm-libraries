@@ -142,7 +142,7 @@ namespace rocsparse
                     x,                                                            \
                     y,                                                            \
                     done_array,                                                   \
-                    (rocsparse_int*)trm_info->get_row_map(),                      \
+                    (const rocsparse_int*)trm_info->get_row_map(),                \
                     zero_pivot,                                                   \
                     descr->base,                                                  \
                     descr->diag_type,                                             \
@@ -196,7 +196,7 @@ namespace rocsparse
                     x,                                                            \
                     y,                                                            \
                     done_array,                                                   \
-                    (rocsparse_int*)trm_info->get_row_map(),                      \
+                    (const rocsparse_int*)trm_info->get_row_map(),                \
                     zero_pivot,                                                   \
                     descr->base,                                                  \
                     descr->diag_type,                                             \
@@ -280,7 +280,7 @@ namespace rocsparse
                     x,                                                            \
                     y,                                                            \
                     done_array,                                                   \
-                    (rocsparse_int*)trm_info->get_row_map(),                      \
+                    (const rocsparse_int*)trm_info->get_row_map(),                \
                     zero_pivot,                                                   \
                     descr->base,                                                  \
                     descr->diag_type,                                             \
@@ -334,7 +334,7 @@ namespace rocsparse
                     x,                                                            \
                     y,                                                            \
                     done_array,                                                   \
-                    (rocsparse_int*)trm_info->get_row_map(),                      \
+                    (const rocsparse_int*)trm_info->get_row_map(),                \
                     zero_pivot,                                                   \
                     descr->base,                                                  \
                     descr->diag_type,                                             \
@@ -377,7 +377,7 @@ namespace rocsparse
                             const T* __restrict__ x,
                             T* y,
                             int* __restrict__ done_array,
-                            rocsparse_int* __restrict__ map,
+                            const rocsparse_int* __restrict__ map,
                             rocsparse_int*       zero_pivot,
                             rocsparse_index_base idx_base,
                             rocsparse_diag_type  diag_type,
@@ -427,7 +427,7 @@ namespace rocsparse
                             const T* __restrict__ x,
                             T* y,
                             int* __restrict__ done_array,
-                            rocsparse_int* __restrict__ map,
+                            const rocsparse_int* __restrict__ map,
                             rocsparse_int*       zero_pivot,
                             rocsparse_index_base idx_base,
                             rocsparse_diag_type  diag_type,
@@ -477,7 +477,7 @@ namespace rocsparse
                              const T* __restrict__ x,
                              T* y,
                              int* __restrict__ done_array,
-                             rocsparse_int* __restrict__ map,
+                             const rocsparse_int* __restrict__ map,
                              rocsparse_int*       zero_pivot,
                              rocsparse_index_base idx_base,
                              rocsparse_diag_type  diag_type,
@@ -526,7 +526,7 @@ namespace rocsparse
                              const T* __restrict__ x,
                              T* y,
                              int* __restrict__ done_array,
-                             rocsparse_int* __restrict__ map,
+                             const rocsparse_int* __restrict__ map,
                              rocsparse_int*       zero_pivot,
                              rocsparse_index_base idx_base,
                              rocsparse_diag_type  diag_type,
@@ -567,24 +567,24 @@ namespace rocsparse
     // Solve core. The caller supplies the analysis and its zero pivot; both must
     // have been built for I and J.
     template <typename T, typename I, typename J>
-    rocsparse_status bsrsv_solve_core(rocsparse_handle          handle,
-                                      rocsparse_direction       dir,
-                                      rocsparse_operation       trans,
-                                      J                         mb,
-                                      I                         nnzb,
-                                      const T*                  alpha_device_host,
-                                      const rocsparse_mat_descr descr,
-                                      const T*                  bsr_val,
-                                      const I*                  bsr_row_ptr,
-                                      const J*                  bsr_col_ind,
-                                      rocsparse_int             block_dim,
-                                      rocsparse::trm_info_t*    trm_info,
-                                      rocsparse_indextype       zero_pivot_indextype,
-                                      J*                        zero_pivot,
-                                      const T*                  x,
-                                      T*                        y,
-                                      rocsparse_solve_policy    policy,
-                                      void*                     temp_buffer)
+    rocsparse_status bsrsv_solve_core(rocsparse_handle             handle,
+                                      rocsparse_direction          dir,
+                                      rocsparse_operation          trans,
+                                      J                            mb,
+                                      I                            nnzb,
+                                      const T*                     alpha_device_host,
+                                      const rocsparse_mat_descr    descr,
+                                      const T*                     bsr_val,
+                                      const I*                     bsr_row_ptr,
+                                      const J*                     bsr_col_ind,
+                                      rocsparse_int                block_dim,
+                                      const rocsparse::trm_info_t* trm_info,
+                                      rocsparse_indextype          zero_pivot_indextype,
+                                      J*                           zero_pivot,
+                                      const T*                     x,
+                                      T*                           y,
+                                      rocsparse_solve_policy       policy,
+                                      void*                        temp_buffer)
     {
         ROCSPARSE_ROUTINE_TRACE;
 
@@ -737,24 +737,24 @@ namespace rocsparse
     }
 }
 
-#define ROCSPARSE_BSRSV_CORE_INST(T, I, J)                                                    \
-    template rocsparse_status rocsparse::bsrsv_solve_core<T, I, J>(rocsparse_handle,          \
-                                                                   rocsparse_direction,       \
-                                                                   rocsparse_operation,       \
-                                                                   J,                         \
-                                                                   I,                         \
-                                                                   const T*,                  \
-                                                                   const rocsparse_mat_descr, \
-                                                                   const T*,                  \
-                                                                   const I*,                  \
-                                                                   const J*,                  \
-                                                                   rocsparse_int,             \
-                                                                   rocsparse::trm_info_t*,    \
-                                                                   rocsparse_indextype,       \
-                                                                   J*,                        \
-                                                                   const T*,                  \
-                                                                   T*,                        \
-                                                                   rocsparse_solve_policy,    \
+#define ROCSPARSE_BSRSV_CORE_INST(T, I, J)                                                       \
+    template rocsparse_status rocsparse::bsrsv_solve_core<T, I, J>(rocsparse_handle,             \
+                                                                   rocsparse_direction,          \
+                                                                   rocsparse_operation,          \
+                                                                   J,                            \
+                                                                   I,                            \
+                                                                   const T*,                     \
+                                                                   const rocsparse_mat_descr,    \
+                                                                   const T*,                     \
+                                                                   const I*,                     \
+                                                                   const J*,                     \
+                                                                   rocsparse_int,                \
+                                                                   const rocsparse::trm_info_t*, \
+                                                                   rocsparse_indextype,          \
+                                                                   J*,                           \
+                                                                   const T*,                     \
+                                                                   T*,                           \
+                                                                   rocsparse_solve_policy,       \
                                                                    void*)
 
 #define ROCSPARSE_BSRSV_CORE_INST_T(I, J)                     \
@@ -860,8 +860,8 @@ rocsparse_status rocsparse::bsrsv_solve_template(rocsparse_handle          handl
     ROCSPARSE_CHECKARG_ARRAY(7, nnzb, bsr_val);
     ROCSPARSE_CHECKARG_ARRAY(9, nnzb, bsr_col_ind);
 
-    auto                   bsrsv_info = info->get_bsrsv_info();
-    rocsparse::trm_info_t* trm_info   = info->get_bsrsv_info(trans, descr->fill_mode);
+    auto                         bsrsv_info = info->get_bsrsv_info();
+    const rocsparse::trm_info_t* trm_info   = info->get_bsrsv_info(trans, descr->fill_mode);
     if(trm_info == nullptr)
     {
         RETURN_IF_ROCSPARSE_ERROR(rocsparse_status_invalid_pointer);
