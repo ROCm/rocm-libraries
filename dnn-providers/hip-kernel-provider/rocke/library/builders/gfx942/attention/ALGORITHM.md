@@ -164,7 +164,9 @@ heads shares one KV head (the reference `repeat_interleave`s K/V to match).
 The launch grid is recomputed exactly as the production dispatcher does —
 `grid = (kv_heads, total_num_q_blocks, 1)` (or transposed under the
 `use_q_major_grid` flag), `block = (64 * num_warps, 1, 1)` — so the example
-exercises the same build + launch plumbing as the provider.
+exercises the same build + launch plumbing as the provider. The opt-in
+`use_qblock_reverse` flag keeps that grid and only changes which q-block a
+workgroup takes: the last one first, so the heaviest causal tiles start first.
 
 ---
 

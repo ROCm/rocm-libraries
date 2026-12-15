@@ -178,8 +178,8 @@ Unified variant names are `attention_{arch}_u{path}_{variant_id}`, for example
 `attention_gfx950_u2d_narrow_nw1_mw16_t1xb_llvm` (the `spec_id` drops the
 `attention_` prefix). A codepath also fixes base knobs through
 `_CODEPATH_KNOBS`; `transposed32`, for instance, always sets `use_mfma_32x32`
-and `use_transposed_qk_32x32`. The gfx942 `gfx942_4warp_gqa` builder reads no
-tuning knobs, so its variant has no axes.
+and `use_transposed_qk_32x32`. The gfx942 `gfx942_4warp_gqa` builder reads only
+`use_qblock_reverse`, so its variant has that one axis.
 
 The base spec is what the candidate would launch unswept, and what
 `tuning_id="auto"` selects. Unified tuning candidates build it with

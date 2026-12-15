@@ -718,6 +718,32 @@ def binary_search_seq_idx_trip_count(b: IRBuilder, num_seqs: Value) -> Value:
     return b.smax(b.sub(exponent, b.const_i32(126)), b.const_i32(1))
 
 
+def qblock_longest_first(
+    b: IRBuilder,
+    row: Value,
+    cu_q: Value,
+    num_seqs: Value,
+    *,
+    block_q: int,
+) -> Value:
+    """Grid row -> flattened q-block index, visiting the last q-block first.
+
+    The tiled-2D launchers size the q-block axis of the grid as
+    ``cu_q[num_seqs] // block_q + num_seqs`` (the per-sequence padding block
+    included), the encoding :func:`binary_search_seq_idx` decodes. Returns
+    ``extent - 1 - row``, so workgroups launch from the tail of the batch
+    backwards: the last (heaviest, under a causal mask) q-blocks of each
+    sequence start first. Reordering independent workgroups does not change
+    per-workgroup arithmetic.
+
+    Requires the grid's q-block extent to be exactly that value: a launcher
+    that over-launches would map the extra rows to negative q-blocks.
+    """
+    total_q = b.global_load_i32(cu_q, num_seqs)
+    num_q_blocks = b.add(b.div(total_q, b.const_i32(block_q)), num_seqs)
+    return b.sub(b.sub(num_q_blocks, b.const_i32(1)), row)
+
+
 def binary_search_seq_idx(
     b: IRBuilder,
     cu_q: Value,

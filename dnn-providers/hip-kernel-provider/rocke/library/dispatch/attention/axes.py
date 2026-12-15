@@ -122,8 +122,12 @@ _GFX942_2D_AXES: Tuple[KnobAxis, ...] = (
     _flag("use_global_load_lds_k"),
     _values("kv_cache_policy", "stream", ("stream", "all", "global", "nt")),
     _flag("use_q_major_grid"),
+    _flag("use_qblock_reverse"),
     _flag("use_causal_mask_phase_split"),
 )
+
+# The gfx942 4-warp GQA builders read one tuning knob, the q-block order.
+_GFX942_4WARP_AXES: Tuple[KnobAxis, ...] = (_flag("use_qblock_reverse"),)
 
 # The K/V cache policy's base value follows the problem (``_kv_cache_policy_3d``).
 # Combinations the spec rejects (e.g. a K/V layout knob without paged fp16/bf16
