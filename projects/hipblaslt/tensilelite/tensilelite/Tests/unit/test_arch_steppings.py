@@ -706,14 +706,6 @@ def test_kernel_names_identical_across_steppings(
 MULTICAST_MARKERS = ("MulticastMask", "multicast mask")
 
 
-def _stableLabels(src):
-    # StinkyTofu suffixes labels with a random 16-char [0-9a-zA-Z] hash, which
-    # canonicalize_asm only renames when it happens to be all [A-Z0-9]. Run this
-    # first, on the raw source, so every hash takes the same path in both emits.
-    ids = {}
-    return re.sub(r"_[A-Za-z0-9]{16}(?![A-Za-z0-9])", lambda m: ids.setdefault(m.group(0), f"_L{len(ids)}"), src)
-
-
 def _emit(archName):
     from tensilelite.Common.Types import DebugConfig
     from tensilelite.KernelWriterAssembly import KernelWriterAssembly
@@ -731,6 +723,7 @@ def _emit(archName):
         canonicalize_asm,
         get_assembler,
         get_isa_info_map,
+        normalize_cluster_barrier_labels,
     )
 
     asm = get_assembler()
@@ -761,7 +754,7 @@ def _emit(archName):
         ri = _init_rocisa_for(kernel)
         _prepare_kernel(kernel, False)
         res = processKernelSource(kwa, ri.getData(), ri.getOutputOptions(), False, kernel)
-        return canonicalize_asm(_stableLabels(res.src)), res.err
+        return canonicalize_asm(normalize_cluster_barrier_labels(res.src)), res.err
 
 
 def test_gfx1250_emits_multicast_gfx1250_strict_does_not(gfx1250_cxx):
@@ -3416,6 +3409,7 @@ def _run_build_source(tmp_path, monkeypatch, bundlerTarget, cmdlineArchs):
     from tensilelite.Toolchain import Source as SourceMod
 
     monkeypatch.setenv("TENSILE_DISABLE_HELPER_CACHE", "1")
+    monkeypatch.setenv("TENSILE_DISABLE_HELPER_PCH", "1")
     monkeypatch.setattr(SourceMod.shutil, "move", lambda s, d: None)
 
     bundler = MagicMock()

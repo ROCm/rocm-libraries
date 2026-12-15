@@ -54,6 +54,12 @@ constexpr const char* WINNER_LINE_TOTAL_GLOBAL_MEM_FIELD = "total_global_mem";
 constexpr const char* WINNER_LINE_MEMORY_BUS_WIDTH_FIELD = "memory_bus_width";
 constexpr const char* WINNER_LINE_MEMORY_CLOCK_RATE_FIELD = "memory_clock_rate";
 constexpr const char* WINNER_LINE_SHARED_MEM_PER_BLOCK_FIELD = "shared_mem_per_block";
+constexpr const char* WINNER_LINE_CLOCK_RATE_FIELD = "clock_rate";
+constexpr const char* WINNER_LINE_L2_CACHE_SIZE_FIELD = "l2_cache_size";
+constexpr const char* WINNER_LINE_REGS_PER_BLOCK_FIELD = "regs_per_block";
+constexpr const char* WINNER_LINE_XCD_COUNT_FIELD = "xcd_count";
+constexpr const char* WINNER_LINE_PHYSICAL_MULTI_PROCESSOR_COUNT_FIELD
+    = "physical_multi_processor_count";
 constexpr const char* WINNER_LINE_ENTRIES_FIELD = "entries";
 constexpr const char* WINNER_LINE_KERNEL_ID_FIELD = "kernel_id";
 constexpr const char* WINNER_LINE_PACK_ID_FIELD = "pack_id";
@@ -69,13 +75,15 @@ constexpr const char* WINNER_LINE_PROGRAM_FIELD = "program";
 /// self-correcting. This field is the independent per-line stamp: a foreign line (wrong
 /// version) appended to an otherwise valid shard is skipped instead of parsed.
 ///
-/// Version 2 added the memory fields DeviceKey compares; version-1 lines are skipped
-/// rather than decoded with those fields zeroed.
-constexpr int WINNER_LINE_FORMAT_VERSION = 2;
-/// Format of the lines only a slotted engine writes: slot records (the v2 line plus a `slot`
-/// field) and `program` lines. Decode accepts v2 and v3; the encoder picks by key, so an
-/// unslotted engine's bytes stay v2.
-constexpr int WINNER_LINE_SLOTTED_FORMAT_VERSION = 3;
+/// Version 2 added the memory fields DeviceKey compares; version 4 added the compute/cache/
+/// partition runtime fields (`clock_rate`, `l2_cache_size`, `regs_per_block`, `xcd_count`,
+/// `physical_multi_processor_count`). Earlier-version lines are skipped rather than decoded
+/// with those fields zeroed.
+constexpr int WINNER_LINE_FORMAT_VERSION = 4;
+/// Format of the lines only a slotted engine writes: slot records (the whole-graph line plus
+/// a `slot` field) and `program` lines. Decode accepts v4 and v5; the encoder picks by key,
+/// so an unslotted engine's bytes stay v4.
+constexpr int WINNER_LINE_SLOTTED_FORMAT_VERSION = 5;
 
 /// True if @p component is usable verbatim as a path component: a non-empty run of ASCII
 /// letters, digits, '_' and '-'.
@@ -256,7 +264,12 @@ inline nlohmann::json winnerLineEnvelope(const WinnerKey& key, int version)
                  totalGlobalMem,
                  memoryBusWidth,
                  memoryClockRate,
-                 sharedMemPerBlock]
+                 sharedMemPerBlock,
+                 clockRate,
+                 l2CacheSize,
+                 regsPerBlock,
+                 xcdCount,
+                 physicalMultiProcessorCount]
         = key.device.properties();
     nlohmann::json device;
     device[WINNER_LINE_GCN_ARCH_NAME_FIELD] = gcnArchName;
@@ -266,6 +279,11 @@ inline nlohmann::json winnerLineEnvelope(const WinnerKey& key, int version)
     device[WINNER_LINE_MEMORY_BUS_WIDTH_FIELD] = memoryBusWidth;
     device[WINNER_LINE_MEMORY_CLOCK_RATE_FIELD] = memoryClockRate;
     device[WINNER_LINE_SHARED_MEM_PER_BLOCK_FIELD] = sharedMemPerBlock;
+    device[WINNER_LINE_CLOCK_RATE_FIELD] = clockRate;
+    device[WINNER_LINE_L2_CACHE_SIZE_FIELD] = l2CacheSize;
+    device[WINNER_LINE_REGS_PER_BLOCK_FIELD] = regsPerBlock;
+    device[WINNER_LINE_XCD_COUNT_FIELD] = xcdCount;
+    device[WINNER_LINE_PHYSICAL_MULTI_PROCESSOR_COUNT_FIELD] = physicalMultiProcessorCount;
 
     nlohmann::json line;
     line[WINNER_LINE_FORMAT_FIELD] = version;
@@ -274,7 +292,7 @@ inline nlohmann::json winnerLineEnvelope(const WinnerKey& key, int version)
     return line;
 }
 
-/// Every DeviceKey field is required: a line missing one (a version-1 line, or a truncated
+/// Every DeviceKey field is required: a line missing one (an older-version line, or a truncated
 /// one) must miss, never decode with a zero the writer did not measure. Throws on a
 /// mistyped field; the caller's catch turns that into a skipped line.
 inline std::optional<DeviceProperties> readDeviceProperties(const nlohmann::json& deviceField)
@@ -292,9 +310,17 @@ inline std::optional<DeviceProperties> readDeviceProperties(const nlohmann::json
         = readNonNegative<int>(deviceField, WINNER_LINE_MEMORY_CLOCK_RATE_FIELD);
     const auto sharedMemPerBlock
         = readNonNegative<std::size_t>(deviceField, WINNER_LINE_SHARED_MEM_PER_BLOCK_FIELD);
+    const auto clockRate = readNonNegative<int>(deviceField, WINNER_LINE_CLOCK_RATE_FIELD);
+    const auto l2CacheSize = readNonNegative<int>(deviceField, WINNER_LINE_L2_CACHE_SIZE_FIELD);
+    const auto regsPerBlock = readNonNegative<int>(deviceField, WINNER_LINE_REGS_PER_BLOCK_FIELD);
+    const auto xcdCount = readNonNegative<int>(deviceField, WINNER_LINE_XCD_COUNT_FIELD);
+    const auto physicalMultiProcessorCount
+        = readNonNegative<int>(deviceField, WINNER_LINE_PHYSICAL_MULTI_PROCESSOR_COUNT_FIELD);
     if(!warpSize.has_value() || !multiProcessorCount.has_value() || !totalGlobalMem.has_value()
        || !memoryBusWidth.has_value() || !memoryClockRate.has_value()
-       || !sharedMemPerBlock.has_value())
+       || !sharedMemPerBlock.has_value() || !clockRate.has_value() || !l2CacheSize.has_value()
+       || !regsPerBlock.has_value() || !xcdCount.has_value()
+       || !physicalMultiProcessorCount.has_value())
     {
         return std::nullopt;
     }
@@ -304,6 +330,11 @@ inline std::optional<DeviceProperties> readDeviceProperties(const nlohmann::json
     properties.memoryBusWidth = *memoryBusWidth;
     properties.memoryClockRate = *memoryClockRate;
     properties.sharedMemPerBlock = *sharedMemPerBlock;
+    properties.clockRate = *clockRate;
+    properties.l2CacheSize = *l2CacheSize;
+    properties.regsPerBlock = *regsPerBlock;
+    properties.xcdCount = *xcdCount;
+    properties.physicalMultiProcessorCount = *physicalMultiProcessorCount;
     return properties;
 }
 
@@ -314,7 +345,7 @@ inline std::optional<DeviceProperties> readDeviceProperties(const nlohmann::json
 /// array of ranked entries. `DescriptorId`s use the same UUID text format as
 /// `DescriptorLoader.hpp` (`formatUuid`/`parseUuid`).
 ///
-/// The format follows the key: v2 without a slot, v3 (with a `slot` field) with one.
+/// The format follows the key: v4 without a slot, v5 (with a `slot` field) with one.
 inline std::string encodeWinnerRecordLine(const WinnerKey& key, const WinnerRecord& record)
 {
     nlohmann::json entries = nlohmann::json::array();
@@ -340,7 +371,7 @@ inline std::string encodeWinnerRecordLine(const WinnerKey& key, const WinnerReco
     return line.dump();
 }
 
-/// Encodes @p program as one format-v3 `program` line for @p baseKey (whose `slot` is
+/// Encodes @p program as one format-v5 `program` line for @p baseKey (whose `slot` is
 /// ignored: a program line belongs to the whole graph): the slot-to-kernel map in slot order and
 /// the total time.
 inline std::string encodeProgramLine(const WinnerKey& baseKey, const ProgramRecord& program)
@@ -372,9 +403,9 @@ struct DecodedWinnerLine
     std::optional<ProgramRecord> program{};
 };
 
-/// Decodes one line written by `encodeWinnerRecordLine()` or `encodeProgramLine()`. Format v2
-/// is a whole-graph record; v3 is a slot record (`slot` and `entries`) or a program line
-/// (`program`). A v3 line with neither is skipped, so v3 never reads back as an unslotted
+/// Decodes one line written by `encodeWinnerRecordLine()` or `encodeProgramLine()`. Format v4
+/// is a whole-graph record; v5 is a slot record (`slot` and `entries`) or a program line
+/// (`program`). A v5 line with neither is skipped, so v5 never reads back as an unslotted
 /// record. A missing/mistyped field, a graph payload `GraphContentKey::fromJson()` declines, or
 /// an unparsable `DescriptorId` all return std::nullopt (never throw), matching LineStore's
 /// skip-malformed-line contract.
@@ -495,7 +526,7 @@ inline std::optional<DecodedWinnerLine> decodeWinnerLine(std::string_view line) 
     }
 }
 
-/// Decodes a ranking line (format v2, or a v3 slot record); a program line yields nullopt.
+/// Decodes a ranking line (format v4, or a v5 slot record); a program line yields nullopt.
 /// See `decodeWinnerLine()` for the full set of lines and the fail-soft contract.
 inline std::optional<std::pair<WinnerKey, WinnerRecord>>
     decodeWinnerRecordLine(std::string_view line) noexcept

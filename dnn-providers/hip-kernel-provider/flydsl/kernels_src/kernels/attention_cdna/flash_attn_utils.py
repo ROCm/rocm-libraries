@@ -122,6 +122,10 @@ VARLEN_PACKED = 4
 # Bit 3, with bits 0 and 2: the query side's lengths are its table's differences, not the
 # per-batch query array (PyTorch's seqused_k: per-batch key lengths alone, modification 47).
 VARLEN_QUERY_FROM_TABLE = 8
+# Bit 4: SeqLenQ is cumulative [B+1].
+VARLEN_CU_SEQ_Q = 16
+# Bit 5: SeqLenKv is cumulative [B+1].
+VARLEN_CU_SEQ_KV = 32
 
 
 def _load_i32(tensor, index):
@@ -147,25 +151,33 @@ class _Varlen:
     view_q: object
     view_kv: object
     tok_q: object
-    tok_kv: object
+    tok_k: object
+    tok_v: object
+    tok_o: object
+    tok_lse: object
     shift: object
     packed: object
 
 
-def _load_varlen(varlen_flags, seq_lens, row_offs, batch_idx, seq_len, seq_len_kv):
-    """Batch @p batch_idx's `_Varlen` (modifications 32, 34, 47).
+def _load_varlen(
+    varlen_flags,
+    seq_lens,
+    row_offs,
+    muls,
+    strides_n,
+    lse_on,
+    batch_idx,
+    seq_len,
+    seq_len_kv,
+):
+    """Batch @p batch_idx's `_Varlen` (modifications 32, 34, 47, unified fwd varlen ABI).
 
-    Under `VARLEN_PACKED` the row-offset tables @p row_offs give each sequence's first
-    token and its token count; under `VARLEN_PADDED` the INT32 per-batch arrays
-    @p seq_lens give the real rows (within the launch's rows, unpacked), and a packed
-    sequence is then its length's tokens from its first (modification 47).
-    Every count is clamped to [0, the launch's length], as hipDNN's GPU reference clamps
-    lengths. The shift is (Skv_b - Skv) - (Sq_b - Sq) under `VARLEN_BOTTOM_RIGHT`. Each
-    read sits under a real branch on its flag, which arrives with the kernel's arguments,
-    so a dense launch loads nothing and waits on nothing (a branch on the pointers, or a
-    branchless read of a fallback pointer, cost the RDNA kernels' short launches several
-    percent). Built as explicit ``scf.if``s: the ``if`` rewrite is lexical to a kernel's
-    body."""
+    Under `VARLEN_PACKED` the 5 row-offset tables @p row_offs give each operand's first
+    unit offset (scaled by @p muls); under `VARLEN_PADDED` the INT32 per-batch arrays
+    @p seq_lens give the real rows (or cumulative `[B+1]` when `VARLEN_CU_SEQ_Q/KV` is
+    set). When lengths are derived from `RowOffQ/K`, an explicit `mul == stride_n` fast
+    path avoids 64-bit `sdiv`. `RowOffLse[b]` is loaded only when `lse_on != 0`.
+    Every count is clamped to [0, the launch's length]."""
     from flydsl._mlir.dialects import scf as _scf  # noqa: PLC0415
 
     flags = fx.Int32(varlen_flags)
@@ -177,47 +189,114 @@ def _load_varlen(varlen_flags, seq_lens, row_offs, batch_idx, seq_len, seq_len_k
         low = fx.Int32((value > zero).select(value, zero))
         return fx.Int32((low < full).select(low, full))
 
-    packed = (flags & fx.Int32(VARLEN_PACKED)) != zero
-    pack_if = _scf.IfOp(as_mlir_value(packed), results_=[T.i32] * 4, has_else=True)
-    with ir.InsertionPoint(pack_if.then_block):
-        values = []
-        for table, full in zip(row_offs, (full_q, full_kv)):
-            first = _load_i32(table, batch_idx)
-            end = _load_i32(table, fx.Index(batch_idx) + fx.Index(1))
-            values += [first, clamp(end - first, full)]
-        tok_q, view_q, tok_kv, view_kv = values
-        _scf.YieldOp([as_mlir_value(v) for v in (tok_q, tok_kv, view_q, view_kv)])
-    with ir.InsertionPoint(pack_if.else_block):
-        _scf.YieldOp([as_mlir_value(v) for v in (zero, zero, full_q, full_kv)])
-    tok_q, tok_kv, view_q, view_kv = [fx.Int32(r) for r in pack_if.results]
-
     padded = (flags & fx.Int32(VARLEN_PADDED)) != zero
+    packed = (flags & fx.Int32(VARLEN_PACKED)) != zero
+    from_table_flag = (flags & fx.Int32(VARLEN_QUERY_FROM_TABLE)) != zero
+    need_q_len = (~padded) | from_table_flag
+    need_kv_len = ~padded
+
+    def _derive_len(table, first, mul, stride_n, full, need_len):
+        len_if = _scf.IfOp(as_mlir_value(need_len), results_=[T.i32], has_else=True)
+        with ir.InsertionPoint(len_if.then_block):
+            end = _load_i32(table, fx.Index(batch_idx) + fx.Index(1))
+            diff = end - first
+            mul_i32 = fx.Int32(mul)
+            stride_i32 = fx.Int32(stride_n)
+            fast_if = _scf.IfOp(
+                as_mlir_value(mul_i32 == stride_i32),
+                results_=[T.i32],
+                has_else=True,
+            )
+            with ir.InsertionPoint(fast_if.then_block):
+                _scf.YieldOp([as_mlir_value(clamp(diff, full))])
+            with ir.InsertionPoint(fast_if.else_block):
+                scaled = (fx.Int64(diff) * fx.Int64(mul_i32)) // fx.Int64(stride_i32)
+                zero64 = fx.Int64(0)
+                full64 = fx.Int64(full)
+                low64 = fx.Int64((scaled > zero64).select(scaled, zero64))
+                clamped64 = fx.Int64((low64 < full64).select(low64, full64))
+                _scf.YieldOp([as_mlir_value(fx.Int32(clamped64))])
+            _scf.YieldOp([fast_if.results[0]])
+        with ir.InsertionPoint(len_if.else_block):
+            _scf.YieldOp([as_mlir_value(full)])
+        return fx.Int32(len_if.results[0])
+
+    row_q, row_k, row_v, row_o, row_lse = row_offs
+    mul_q, mul_k, _, _, _ = muls
+    stride_q_n, stride_kv_n = strides_n
+
+    pack_if = _scf.IfOp(as_mlir_value(packed), results_=[T.i32] * 7, has_else=True)
+    with ir.InsertionPoint(pack_if.then_block):
+        tok_q = _load_i32(row_q, batch_idx)
+        tok_k = _load_i32(row_k, batch_idx)
+        tok_v = _load_i32(row_v, batch_idx)
+        tok_o = _load_i32(row_o, batch_idx)
+        lse_if = _scf.IfOp(
+            as_mlir_value(fx.Int32(lse_on) != zero), results_=[T.i32], has_else=True
+        )
+        with ir.InsertionPoint(lse_if.then_block):
+            _scf.YieldOp([as_mlir_value(_load_i32(row_lse, batch_idx))])
+        with ir.InsertionPoint(lse_if.else_block):
+            _scf.YieldOp([as_mlir_value(zero)])
+        tok_lse = fx.Int32(lse_if.results[0])
+        view_q = _derive_len(row_q, tok_q, mul_q, stride_q_n, full_q, need_q_len)
+        view_kv = _derive_len(row_k, tok_k, mul_k, stride_kv_n, full_kv, need_kv_len)
+        _scf.YieldOp(
+            [
+                as_mlir_value(v)
+                for v in (tok_q, tok_k, tok_v, tok_o, tok_lse, view_q, view_kv)
+            ]
+        )
+    with ir.InsertionPoint(pack_if.else_block):
+        _scf.YieldOp(
+            [as_mlir_value(v) for v in (zero, zero, zero, zero, zero, full_q, full_kv)]
+        )
+    tok_q, tok_k, tok_v, tok_o, tok_lse, view_q, view_kv = [
+        fx.Int32(r) for r in pack_if.results
+    ]
+
     pad_if = _scf.IfOp(as_mlir_value(padded), results_=[T.i32] * 2, has_else=True)
     with ir.InsertionPoint(pad_if.then_block):
-        # Clamped to the launch's lengths, not to a packed slot: a packed sequence with a
-        # per-batch length holds that many tokens from its first (modification 47).
-        lengths = [
-            clamp(_load_i32(tensor, batch_idx), full)
-            for tensor, full in zip(seq_lens, (full_q, full_kv))
-        ]
+        lengths = []
+        for tensor, full, cu_bit in (
+            (seq_lens[0], full_q, VARLEN_CU_SEQ_Q),
+            (seq_lens[1], full_kv, VARLEN_CU_SEQ_KV),
+        ):
+            is_cu = (flags & fx.Int32(cu_bit)) != zero
+            cu_if = _scf.IfOp(as_mlir_value(is_cu), results_=[T.i32], has_else=True)
+            with ir.InsertionPoint(cu_if.then_block):
+                cur = _load_i32(tensor, batch_idx)
+                nxt = _load_i32(tensor, fx.Index(batch_idx) + fx.Index(1))
+                _scf.YieldOp([as_mlir_value(clamp(nxt - cur, full))])
+            with ir.InsertionPoint(cu_if.else_block):
+                _scf.YieldOp([as_mlir_value(clamp(_load_i32(tensor, batch_idx), full))])
+            lengths.append(fx.Int32(cu_if.results[0]))
         _scf.YieldOp([as_mlir_value(v) for v in lengths])
     with ir.InsertionPoint(pad_if.else_block):
         _scf.YieldOp([as_mlir_value(v) for v in (view_q, view_kv)])
     len_q, len_kv = [fx.Int32(r) for r in pad_if.results]
 
-    # Packed with per-batch lengths (modification 47): each sequence is its length's tokens
-    # from its table entry, wherever the next entry lies (cuDNN's per-batch origins), so the
-    # rows a store may write are its length's. Under VARLEN_QUERY_FROM_TABLE the query side
-    # keeps its table's count (seqused_k: no query lengths are given).
     lengths_given = packed & padded
-    from_table = lengths_given & ((flags & fx.Int32(VARLEN_QUERY_FROM_TABLE)) != zero)
+    from_table = lengths_given & from_table_flag
     len_q = fx.Int32(from_table.select(view_q, len_q))
     view_q = fx.Int32(lengths_given.select(len_q, view_q))
     view_kv = fx.Int32(lengths_given.select(len_kv, view_kv))
 
     bottom_right = (flags & fx.Int32(VARLEN_BOTTOM_RIGHT)) != zero
     shift = fx.Int32(bottom_right.select((len_kv - full_kv) - (len_q - full_q), zero))
-    return _Varlen(len_q, len_kv, view_q, view_kv, tok_q, tok_kv, shift, packed)
+    return _Varlen(
+        len_q,
+        len_kv,
+        view_q,
+        view_kv,
+        tok_q,
+        tok_k,
+        tok_v,
+        tok_o,
+        tok_lse,
+        shift,
+        packed,
+    )
 
 
 def _load_seq_lens(varlen_flags, seq_lens, batch_idx, seq_len, seq_len_kv):
@@ -3320,11 +3399,12 @@ class GenericFlashAttnContext:
         self.shuf_32_i32 = fx.Int32(32)
         self.lane_xor_32_byte = (fx.Int32(self.lane) ^ self.shuf_32_i32) * fx.Int32(4)
 
-    def init_sequence_lengths(self, CuSeqQ, CuSeqKv, row_offs=None):
+    def init_sequence_lengths(self, CuSeqQ, CuSeqKv, row_offs=None, muls=None):
         traits = self.traits
         # Packed sequences' first tokens and the rows a store may write (modification
         # 34): None for a build that reads no row offsets.
         self.packed_tok = None
+        self.packed_mul = None
         self.view_q_b = self.seq_len_v
         if const_expr(traits.VARLEN):
             cuq_div = fx.logical_divide(
@@ -3372,6 +3452,9 @@ class GenericFlashAttnContext:
                     self.varlen_flags,
                     (CuSeqQ, CuSeqKv),
                     row_offs,
+                    muls,
+                    (self.stride_token_q_v, self.stride_token_kv_v),
+                    self.lse_on,
                     self.batch_idx,
                     self.seq_len,
                     self.seq_len_kv,
@@ -3380,7 +3463,14 @@ class GenericFlashAttnContext:
                 self.seqlen_q_b = fx.Index(varlen.len_q)
                 self.seqlen_kv_b = fx.Index(varlen.len_kv)
                 self.view_q_b = fx.Index(varlen.view_q)
-                self.packed_tok = (fx.Index(varlen.tok_q), fx.Index(varlen.tok_kv))
+                self.packed_tok = (
+                    fx.Index(varlen.tok_q),
+                    fx.Index(varlen.tok_k),
+                    fx.Index(varlen.tok_v),
+                    fx.Index(varlen.tok_o),
+                    fx.Index(varlen.tok_lse),
+                )
+                self.packed_mul = tuple(fx.Index(m) for m in muls)
             elif self.varlen_flags is not None:
                 # Padding (modification 32): this batch's own lengths, read when the
                 # launch says so, replace the launch's for everything past the grid --
@@ -3424,29 +3514,25 @@ class GenericFlashAttnContext:
                         strides["v_b"]
                     ) + self.v_head_idx * fx.Index(strides["v_h"])
                 if self.packed_tok is not None:
-                    # A packed sequence starts at its first token (modification 34); 0
-                    # unpacked, where the batch stride places it.
-                    tok_kv = self.packed_tok[1]
-                    off = off + tok_kv * self.stride_token_kv_v
-                    v_off = v_off + tok_kv * self.stride_token_v_v
+                    _, tok_k, tok_v, _, _ = self.packed_tok
+                    _, mul_k, mul_v, _, _ = self.packed_mul
+                    off = off + tok_k * mul_k
+                    v_off = v_off + tok_v * mul_v
                 if self.varlen_flags is not None:
-                    # A batch or sequence with no keys runs no KV iteration, but a build
-                    # that loads the first K tile before its loop still reads its clamped
-                    # row, -1: before K's base for a view at the tensor's start. So a
-                    # keyless view at token 0 (every unpacked one) moves one token on,
-                    # making that row its own first (modifications 32, 34). A packed one
-                    # further on reads the previous sequence's last token, in the tensor.
-                    first_tok = (
+                    first_tok_k = (
                         fx.Index(0) if self.packed_tok is None else self.packed_tok[1]
                     )
-                    at_start = (self.seqlen_kv_b == fx.Index(0)) & (
-                        first_tok == fx.Index(0)
+                    first_tok_v = (
+                        fx.Index(0) if self.packed_tok is None else self.packed_tok[2]
                     )
+                    empty_kv = self.seqlen_kv_b == fx.Index(0)
+                    at_start_k = empty_kv & (first_tok_k == fx.Index(0))
+                    at_start_v = empty_kv & (first_tok_v == fx.Index(0))
                     off = off + fx.Index(
-                        at_start.select(self.stride_token_kv_v, fx.Index(0))
+                        at_start_k.select(self.stride_token_kv_v, fx.Index(0))
                     )
                     v_off = v_off + fx.Index(
-                        at_start.select(self.stride_token_v_v, fx.Index(0))
+                        at_start_v.select(self.stride_token_v_v, fx.Index(0))
                     )
             self.k_ptr = buffer_ops.get_element_ptr(
                 self.k_ptr, off, elem_type=self.elem_type
@@ -3487,12 +3573,9 @@ class GenericFlashAttnContext:
             )
             _lse_batch_elem_off = self.batch_idx * _lse_batch_elems
             if self.packed_tok is not None:
-                # A packed LSE's sequence starts at its first query token, its batch
-                # stride passed as 0 (modification 34); stores past the sequence's rows
-                # are dropped (rows_b).
-                _lse_batch_elem_off = (
-                    _lse_batch_elem_off + self.packed_tok[0] * self.lse_stride_n_v
-                )
+                _, _, _, _, tok_lse = self.packed_tok
+                _, _, _, _, mul_lse = self.packed_mul
+                _lse_batch_elem_off = _lse_batch_elem_off + tok_lse * mul_lse
             _lse_batch_byte_off = as_mlir_value(_lse_batch_elem_off * fx.Index(4))
             self.lse_rsrc = buffer_ops.create_buffer_resource(
                 LSE,
@@ -3504,13 +3587,14 @@ class GenericFlashAttnContext:
     def init_bias(
         self, Bias, bias_stride0, stride_bias_b, stride_bias_h, kstrided=None
     ):
-        """The additive bias's descriptor (modification 12): one (batch, query head) slice,
-        rebased at batch * stride_bias_b + head * stride_bias_h and ending at its last
-        element, (seq_len - 1) * bias_stride0 + seq_len_kv, so rows and columns past the
-        scores read as zero; a stride of 0 broadcasts that axis.
+        """The additive bias's descriptor (modification 12): one query-tile slice,
+        rebased at batch * stride_bias_b + head * stride_bias_h + q_start * bias_stride0
+        and ending at its last element, (tile_q_rows - 1) * bias_stride0 + seq_len_kv,
+        so rows and columns past the scores read as zero; a stride of 0 broadcasts that
+        axis.
 
         A strided bias build (@p kstrided, its key stride and f32 switch; modification
-        31) reads one key at a time: its slice ends at (seq_len - 1) * bias_stride0 +
+        31) reads one key at a time: its slice ends at (tile_q_rows - 1) * bias_stride0 +
         (seq_len_kv - 1) * stride_k + 1 elements of 2 bytes, or 4 for an f32 bias.
 
         Under padding the vectorized slice's last row spans the launch's keys, not the
@@ -3521,36 +3605,45 @@ class GenericFlashAttnContext:
         on every other row."""
         self.bias_stride0_v = fx.Index(bias_stride0)
         self.bias_kstrided = kstrided is not None
+        rem_q = fx.Index(
+            (self.seqlen_q_b > self.q_start).select(
+                self.seqlen_q_b - self.q_start, fx.Index(0)
+            )
+        )
+        block_m = fx.Index(self.traits.BLOCK_M)
+        tile_q_rows = fx.Index((rem_q < block_m).select(rem_q, block_m))
         if kstrided is None:
             row_keys = (
                 self.seqlen_kv_b if self.varlen_flags is None else self.seq_len_kv_v
             )
-            span = (self.seqlen_q_b - fx.Index(1)) * self.bias_stride0_v + row_keys
+            span = (tile_q_rows - fx.Index(1)) * self.bias_stride0_v + row_keys
             elem_bytes = fx.Index(2)
         else:
             stride_k, f32_on = kstrided
             self.bias_stride_k_i32 = fx.Int32(stride_k)
             self.bias_f32_i32 = fx.Int32(f32_on)
             span = (
-                (self.seqlen_q_b - fx.Index(1)) * self.bias_stride0_v
+                (tile_q_rows - fx.Index(1)) * self.bias_stride0_v
                 + (self.seqlen_kv_b - fx.Index(1)) * fx.Index(stride_k)
                 + fx.Index(1)
             )
             elem_bytes = fx.Index(2) + fx.Index(2) * fx.Index(f32_on)
         if self.varlen_flags is not None:
-            # A padded batch with no query rows or no keys reads no bias (modification
-            # 32); the span above would go negative.
             span = _rows_bytes(
                 fx.Index(
-                    (self.seqlen_q_b < self.seqlen_kv_b).select(
-                        self.seqlen_q_b, self.seqlen_kv_b
+                    (tile_q_rows < self.seqlen_kv_b).select(
+                        tile_q_rows, self.seqlen_kv_b
                     )
                 ),
                 span,
             )
-        base = fx.Index(self.batch_idx) * fx.Index(
-            stride_bias_b
-        ) + self.q_head_idx * fx.Index(stride_bias_h)
+        else:
+            span = _rows_bytes(tile_q_rows, span)
+        base = (
+            fx.Index(self.batch_idx) * fx.Index(stride_bias_b)
+            + self.q_head_idx * fx.Index(stride_bias_h)
+            + self.q_start * self.bias_stride0_v
+        )
         self.bias_rsrc = buffer_ops.create_buffer_resource(
             Bias,
             max_size=False,
@@ -3586,15 +3679,18 @@ class GenericFlashAttnContext:
             # A padded batch's length may be 0 (modification 32).
             return as_mlir_value(_rows_bytes(rows, span) if may_be_empty else span)
 
-        def base_bytes(stride_b, head, stride_h, tok=None, stride_n=None):
+        def base_bytes(stride_b, head, stride_h, tok=None, mul=None):
             base = batch * fx.Index(stride_b) + head * fx.Index(stride_h)
             if tok is not None:
-                # A packed sequence's first token (modification 34); the host passes a
-                # packed operand's batch stride as 0.
-                base = base + tok * stride_n
+                base = base + tok * mul
             return as_mlir_value(base * fx.Index(eb))
 
-        tok_q, tok_kv = (None, None) if self.packed_tok is None else self.packed_tok
+        tok_q, tok_k, tok_v, tok_o = (
+            (None, None, None, None) if self.packed_tok is None else self.packed_tok[:4]
+        )
+        mul_q, mul_k, mul_v, mul_o = (
+            (None, None, None, None) if self.packed_mul is None else self.packed_mul[:4]
+        )
         self.kv_nrec_bytes = span_bytes(
             self.seqlen_kv_b, self.stride_token_kv_v, may_be_empty=per_batch
         )
@@ -3602,8 +3698,18 @@ class GenericFlashAttnContext:
             strides["kv_b"],
             self.kv_head_idx,
             strides["kv_h"],
-            tok_kv,
-            self.stride_token_kv_v,
+            tok_k,
+            mul_k,
+        )
+        self.v_nrec_bytes = span_bytes(
+            self.seqlen_kv_b, self.stride_token_v_v, o_width, may_be_empty=per_batch
+        )
+        self.v_batch_byte_off = base_bytes(
+            strides["v_b"],
+            self.v_head_idx,
+            strides["v_h"],
+            tok_v,
+            mul_v,
         )
         self.stride_token_o_v = fx.Index(strides["o_n"])
         q_records = span_bytes(
@@ -3646,7 +3752,7 @@ class GenericFlashAttnContext:
                 self.q_head_idx,
                 strides["q_h"],
                 tok_q,
-                self.stride_token_q_v,
+                mul_q,
             ),
         )
         self.o_rsrc = buffer_ops.create_buffer_resource(
@@ -3657,8 +3763,8 @@ class GenericFlashAttnContext:
                 strides["o_b"],
                 self.q_head_idx,
                 strides["o_h"],
-                tok_q,
-                self.stride_token_o_v,
+                tok_o,
+                mul_o,
             ),
         )
 
@@ -3672,6 +3778,8 @@ class GenericFlashAttnContext:
             self.kv_tok_base
             * (self.stride_token_kv_v * fx.Index(self.traits.ELEM_BYTES))
         )
+        self.v_nrec_bytes = self.kv_nrec_bytes
+        self.v_batch_byte_off = self.kv_batch_byte_off
         q_nrec_bytes = as_mlir_value(
             self.seqlen_q_b * (self.stride_token_q_v * fx.Index(self.traits.ELEM_BYTES))
         )
@@ -4546,8 +4654,8 @@ class GenericKvGmemToLdsLoader:
             buffer_ops.create_buffer_resource(
                 ctx.V,
                 max_size=False,
-                num_records_bytes=ctx.kv_nrec_bytes,
-                base_byte_offset=ctx.kv_batch_byte_off,
+                num_records_bytes=ctx.v_nrec_bytes,
+                base_byte_offset=ctx.v_batch_byte_off,
             )
         )
         self.NUM_DMA_V = (traits.BLOCK_N * traits.V_STRIDE * 2) // self.DMA_BATCH_BYTES
@@ -4560,13 +4668,11 @@ class GenericKvGmemToLdsLoader:
         check, with no load: the per-row clamp it replaces cost the decode loop a min
         and a max per row. Called once the block's bounds are known."""
         ctx = self.ctx
-        row_bytes = ctx.stride_token_kv_v * fx.Index(ctx.traits.ELEM_BYTES)
+        row_bytes = ctx.stride_token_v_v * fx.Index(ctx.traits.ELEM_BYTES)
         lo = fx.Index(ctx.v_lo_i32)
         skip = lo * row_bytes
-        # v_last is v_end - 1, or v_lo for an empty union (which runs no iteration).
         span = (fx.Index(ctx.v_last_i32) + fx.Index(1) - lo) * row_bytes
-        # Never past the keys' own view (a strided view ends at the last row's width).
-        tail = fx.Index(ctx.kv_nrec_bytes) - skip
+        tail = fx.Index(ctx.v_nrec_bytes) - skip
         nrec = fx.Index((tail < span).select(tail, span))
         nrec = fx.Index((nrec > fx.Index(0)).select(nrec, fx.Index(0)))
         self.v_rsrc = fx.rocdl.get_buffer_rsrc(
@@ -4574,7 +4680,7 @@ class GenericKvGmemToLdsLoader:
                 ctx.V,
                 max_size=False,
                 num_records_bytes=as_mlir_value(nrec),
-                base_byte_offset=as_mlir_value(fx.Index(ctx.kv_batch_byte_off) + skip),
+                base_byte_offset=as_mlir_value(fx.Index(ctx.v_batch_byte_off) + skip),
             )
         )
 
@@ -4587,6 +4693,7 @@ class GenericKvGmemToLdsLoader:
         rows_per_batch,
         tile_start,
         xor_and,
+        stride_token,
     ):
         ctx = self.ctx
         traits = ctx.traits
@@ -4606,7 +4713,7 @@ class GenericKvGmemToLdsLoader:
                 tile_start + row_in_tile
             )  # 0-based: batch base folded into k/v_rsrc
             global_byte = (
-                global_row * (ctx.stride_token_kv_v * fx.Index(2))
+                global_row * (stride_token * fx.Index(2))
                 + ctx.kv_head_byte_offset
                 + col_byte
             )
@@ -4668,6 +4775,7 @@ class GenericKvGmemToLdsLoader:
                 self.ROWS_PER_DMA_BATCH,
                 tile_start,
                 0x7,
+                ctx.stride_token_kv_v,
             )
 
     def coop_dma_v(self, tile_start, buf_id=0):
@@ -4686,6 +4794,7 @@ class GenericKvGmemToLdsLoader:
             # it is a negative offset, out of range as one past v_end is.
             tile_start - fx.Index(self.ctx.v_lo_i32) if traits.CAUSAL else tile_start,
             0x3,
+            self.ctx.stride_token_v_v,
         )
 
 
@@ -4995,7 +5104,7 @@ class GenericSoftmaxHelper:
         ctx = self.ctx
         traits = ctx.traits
         col_base_i32, moff = self._kv_mask_lane_off(fx.Int32(kv_start))
-        row_off = ctx.q_row * ctx.bias_stride0_v
+        row_off = (ctx.q_row - ctx.q_start) * ctx.bias_stride0_v
         out_lo = list(s_raw_lo)
         out_hi = list(s_raw_hi)
         if const_expr(ctx.bias_kstrided):

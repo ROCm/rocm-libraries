@@ -327,6 +327,34 @@ if(NOT TARGET hipdnn_plugin_sdk)
                 "HIPDNN_ENABLE_KERNEL_INGESTOR=ON (its default), or configure with "
                 "-DHIPDNN_ENABLE_KERNEL_INGESTOR=OFF.")
     endif()
+    if(HIPDNN_ENABLE_KERNEL_INGESTOR)
+        get_target_property(_hkp_plugin_sdk_includes hipdnn_plugin_sdk INTERFACE_INCLUDE_DIRECTORIES)
+        set(_hkp_checked_plugin_sdk_include FALSE)
+        set(_hkp_found_binding_publication FALSE)
+        if(_hkp_plugin_sdk_includes)
+            foreach(_dir IN LISTS _hkp_plugin_sdk_includes)
+                if(NOT _dir MATCHES "\\$<")
+                    set(_hkp_checked_plugin_sdk_include TRUE)
+                    if(EXISTS "${_dir}/hipdnn_plugin_sdk/ingestor/BindingPublication.hpp")
+                        set(_hkp_found_binding_publication TRUE)
+                        break()
+                    endif()
+                endif()
+            endforeach()
+        endif()
+        if(_hkp_checked_plugin_sdk_include AND NOT _hkp_found_binding_publication)
+            message(FATAL_ERROR
+                    "HIPDNN_ENABLE_KERNEL_INGESTOR is ON, but the hipdnn_plugin_sdk in "
+                    "${hipdnn_plugin_sdk_DIR} does not provide "
+                    "hipdnn_plugin_sdk/ingestor/BindingPublication.hpp. Rebuild or upgrade "
+                    "hipDNN with HIPDNN_ENABLE_KERNEL_INGESTOR=ON, or configure with "
+                    "-DHIPDNN_ENABLE_KERNEL_INGESTOR=OFF.")
+        endif()
+        unset(_hkp_plugin_sdk_includes)
+        unset(_hkp_checked_plugin_sdk_include)
+        unset(_hkp_found_binding_publication)
+        unset(_dir)
+    endif()
 endif()
 
 # Explicit paths: in a superbuild the root puts cmake/modules first on CMAKE_MODULE_PATH, so a
@@ -581,6 +609,7 @@ if(HIPKERNELPROVIDER_ENABLE_TESTS)
     set(HIPKERNELPROVIDER_GFX942_ATTENTION_UNIFIED_3D_INTEGRATION_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/hipkernel_Gfx942AttentionUnified3d_test_categories_integration.yaml")
     set(HIPKERNELPROVIDER_GFX942_ATTENTION_UNIFIED_2D_INTEGRATION_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/hipkernel_Gfx942AttentionUnified2D_test_categories_integration.yaml")
     set(HIPKERNELPROVIDER_GFX942_ATTENTION_DENSE_INTEGRATION_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/hipkernel_Gfx942AttentionDense_test_categories_integration.yaml")
+    set(HIPKERNELPROVIDER_ATTENTION_GENERAL_BWD_INTEGRATION_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/hipkernel_AttentionGeneralBwd_test_categories_integration.yaml")
     set(HIPKERNELPROVIDER_GFX950_CONV_FWD_AOT_INTEGRATION_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/hipkernel_Gfx950ConvFwdAot_test_categories_integration.yaml")
     set(HIPKERNELPROVIDER_GRAPH_CAPTURE_INTEGRATION_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/GRAPH_CAPTURE_test_categories_integration.yaml")
     set(HIPKERNELPROVIDER_GRAPH_CAPTURE_FIRST_EXECUTE_INTEGRATION_CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/GRAPH_CAPTURE_FIRST_EXECUTE_test_categories_integration.yaml")
