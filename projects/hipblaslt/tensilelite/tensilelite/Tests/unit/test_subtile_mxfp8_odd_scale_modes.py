@@ -2074,9 +2074,10 @@ def test_scale_fix_order_check_refuses_a_broken_order(order, message):
         _order_check(order)
 
 
-# A wait for N covers a read once more than N lgkm ops followed it: LDS ops
-# return in order (the half-disjoint schedule relaxes a cell's leading drain
-# to such a count, InstructionScheduler._relaxCrossedFences).
+# A wait for N covers a read once at least N lgkm ops followed it: LDS ops
+# return in order, so the N that can still be in flight are the N issued last
+# (the half-disjoint schedule relaxes a cell's leading drain to such a count,
+# InstructionScheduler._relaxCrossedFences).
 @pytest.mark.parametrize("order", [
     "read3 read5 data wait1 fix3 fix5 mfma3 mfma5",        # only the data read can still be in flight
     "read3 read5 data data wait2 fix3 fix5 mfma3 mfma5",

@@ -284,11 +284,13 @@ def _region(order):
 
 
 def _final_order(container, isGfx1250=False):
+    """LogicalScheduler._holdScaleFixesInFinalOrder on a scheduler that has only what the pass reads."""
     from tensilelite.Components.Subtile.LogicalScheduler import LogicalScheduler
     scheduler = types.SimpleNamespace(
         config=types.SimpleNamespace(scaleGroupReadTensors=("SA",)),
         _emitter=types.SimpleNamespace(tileInfoMap={"SA": types.SimpleNamespace(scalePermSelVgpr=9)}),
         _regionLabels={"MAINLOOP_C0"})
+    scheduler._padAndCheckScaleFixes = types.MethodType(LogicalScheduler._padAndCheckScaleFixes, scheduler)
     writer = types.SimpleNamespace(states=types.SimpleNamespace(
         kernelName="some_kernel", archCaps={"HasWmmaArbStallBit": isGfx1250}))
     LogicalScheduler._holdScaleFixesInFinalOrder(scheduler, writer, (container,))
@@ -365,3 +367,37 @@ def test_odd_tile_meets_the_half_disjoint_partition_requirement(
     sol = _solve(gfx950_iim, assembler, mi, **_DU128)
     assert sol.get("Valid")
     assert sol.get("_DualPeriodMXFP8")
+
+
+@pytest.mark.parametrize("mi", [
+    _BOTH_ODD, _ODD_M5_2W, _ODD_N5_2W, _ODD_M13, _ODD_3X5_2W,
+    [16, 16, 128, 1, 1, 9, 8, 2, 2],     # odd, 9 -> 5 + 4
+    [16, 16, 128, 1, 1, 3, 2, 2, 2],     # odd next to a dimension that cannot be split
+    _EVEN, [16, 16, 128, 1, 1, 4, 4, 2, 2],
+    [16, 16, 128, 1, 1, 6, 4, 2, 2],     # even, 6 -> 4 + 2
+])
+def test_solution_counts_the_partitions_the_scheduler_makes(gp_gfx950, gfx950_iim, assembler, monkeypatch, mi):
+    """Solution validation counts the partitions of each dimension before a
+    scheduler exists; the count is the one the main loop is then scheduled
+    with, for odd and for even dimensions."""
+    from tensilelite.Components.Subtile import LogicalScheduler as ls
+    counted, scheduled = [], []
+    sizes = ls.dualPeriodPartitionSizes
+    emitLoop = ls.LogicalScheduler._emitLoop
+
+    def recordSizes(*args):
+        counted.append(sizes(*args))
+        return counted[-1]
+
+    def recordEmitLoop(self, writer, kernel, label, *args, **kwargs):
+        if label == "MAINLOOP_C0":
+            scheduled.append((self.config.numPartitionsM, self.config.numPartitionsN, self.config.numPartitions))
+        return emitLoop(self, writer, kernel, label, *args, **kwargs)
+
+    monkeypatch.setattr(ls, "dualPeriodPartitionSizes", recordSizes)
+    monkeypatch.setattr(ls.LogicalScheduler, "_emitLoop", recordEmitLoop)
+    _emit(gfx950_iim, assembler, mi, **_DU128)
+    assert len(counted) >= 2 and scheduled
+    perDim = [len(part) for part in counted[:2]]
+    assert scheduled[-1] == (perDim[0], perDim[1], perDim[0] * perDim[1])
+    assert scheduled[-1][2] >= 2

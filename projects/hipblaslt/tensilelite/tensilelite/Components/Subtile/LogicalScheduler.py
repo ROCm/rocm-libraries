@@ -164,7 +164,7 @@ def checkScaleFixOrder(module, selectorVgprs, where):
     not seen, so a schedule that carries group-read scale reads across the
     back edge must not be built; see _entry_scales_qualify):
       - a fix-up or an MFMA must not read a scale register whose read is not
-        yet covered by a wait: a full drain, or a wait for N when more than N
+        yet covered by a wait: a full drain, or a wait for N when at least N
         lgkm ops followed the read and no scalar load can be in flight;
       - an MFMA must not use a register whose fix-up follows it without a
         read of the register in between;
@@ -812,6 +812,17 @@ class SchedulerConfig:
 
         return candidates
 
+
+def dualPeriodPartitionSizes(waveTiles: int, scaleReadTiles: int, dim: str) -> List[int]:
+    """Partition sizes of one MIWaveTile dimension of a dual-period MXFP8 main loop.
+
+    Kernel.mainLoop forces SchedulerConfig._even_split_size(waveTiles,
+    scaleReadTiles) and SchedulerConfig normalizes it at that granularity
+    (9 tiles read per tile -> [5, 4]; per pair -> [9]).  Solution validation
+    counts the partitions with this, before a scheduler exists.
+    """
+    return SchedulerConfig._normalize_partition_sizes(
+        SchedulerConfig._even_split_size(waveTiles, scaleReadTiles), waveTiles, dim, scaleReadTiles)
 
 
 # ── Schedule operation types ────────────────────────────────
@@ -6426,19 +6437,33 @@ class LogicalScheduler:
             self._placeEntryScaleSpill(module, self._entryScaleSpill)
             if self.halfDisjoint:
                 keepValuBehindLeader(module, followerSlots)
-        if self.config.scaleGroupReadTensors:
-            # the final order of this section: every scale register is read,
-            # waited for and fixed before it is used
-            scaleInfo = self._emitter.tileInfoMap
-            selectors = {scaleInfo[t].scalePermSelVgpr for t in self.config.scaleGroupReadTensors}
-            # gfx950: a fix-up is a VALU write and needs two instructions
-            # before the MFMA that reads the register (gfx1250 waits otherwise)
-            # In place: MAINLOOP_C0 is kept (_mainloopC0Schedule) and edited again
-            # while C1 is emitted, so the body must stay the same object.
-            if not isGfx1250:
-                _padScaleFixesInPlace(module, selectors)
-            checkScaleFixOrder(module, selectors, "%s: %s" % (writer.states.kernelName, label))
+        # The order as scheduled.  _holdScaleFixesInFinalOrder repeats this once the
+        # loop is complete; it is done here as well because the passes that run in
+        # between (the C0 edits made while C1 is emitted, the wait and barrier
+        # drops) place against the padded order, and a region that fails names
+        # itself before the regions behind it are built.
+        self._padAndCheckScaleFixes(writer, module, label)
         return module
+
+    def _padAndCheckScaleFixes(self, writer, module, where):
+        """Hold the scale fix-ups of one loop region to the order module has now.
+
+        Every scale register of a group-read tensor (odd MIWaveTile) has to be
+        read, waited for and fixed before it is used (checkScaleFixOrder).
+        gfx950: a fix-up is a VALU write and needs two instructions before the
+        MFMA that reads the register (gfx1250 waits otherwise), so it is
+        padded first.  The pad is made in place: MAINLOOP_C0 is kept
+        (_mainloopC0Schedule) and edited again while C1 is emitted, so a region
+        must stay the same object.  Kernels without group-read scales are not
+        touched.
+        """
+        if not self.config.scaleGroupReadTensors:
+            return
+        scaleInfo = self._emitter.tileInfoMap
+        selectors = {scaleInfo[t].scalePermSelVgpr for t in self.config.scaleGroupReadTensors}
+        if not writer.states.archCaps.get("HasWmmaArbStallBit", False):
+            _padScaleFixesInPlace(module, selectors)
+        checkScaleFixOrder(module, selectors, "%s: %s" % (writer.states.kernelName, where))
 
     def _holdScaleFixesInFinalOrder(self, writer, containers):
         """Pad and check the scale fix-ups of every loop region once more, in its final order.
@@ -6455,18 +6480,13 @@ class LogicalScheduler:
         from .InstructionPredicates import _isCodeModule
         if not self.config.scaleGroupReadTensors:
             return
-        scaleInfo = self._emitter.tileInfoMap
-        selectors = {scaleInfo[t].scalePermSelVgpr for t in self.config.scaleGroupReadTensors}
-        isGfx1250 = writer.states.archCaps.get("HasWmmaArbStallBit", False)
 
         def walk(container):
             for item in container.items():
                 if not _isCodeModule(item):
                     continue
                 if getattr(item, "name", None) in self._regionLabels:
-                    if not isGfx1250:
-                        _padScaleFixesInPlace(item, selectors)
-                    checkScaleFixOrder(item, selectors, "%s: %s (final order)" % (writer.states.kernelName, item.name))
+                    self._padAndCheckScaleFixes(writer, item, "%s (final order)" % item.name)
                 else:
                     walk(item)
 

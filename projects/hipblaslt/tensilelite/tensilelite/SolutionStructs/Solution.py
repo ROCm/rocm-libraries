@@ -40,7 +40,7 @@ from ..AsmStoreState import VectorDataTypes
 from ..Common import assignParameterWithDefault, IsaInfo, \
                     print1, print2, printExit, printWarning, \
                     roundUp, INDEX_CHARS, IsaVersion, SemanticVersion, \
-                    roundUpToNearestMultiple, ceilDivide, effectiveMatrixInstMN, isPow2, \
+                    roundUpToNearestMultiple, effectiveMatrixInstMN, isPow2, \
                     clusterEnabled, streamKCluster, streamKMulticast, \
                     deriveWaveParams, \
                     swizzleGeometry
@@ -5228,20 +5228,24 @@ class Solution(collections.abc.Mapping):
       # DU256 while selecting geometry, but DU256 has ScaleReuse=1 and must
       # retain its existing partition eligibility.
       if dualPeriodMXFP8:
-        # Kernel.mainLoop splits each MIWaveTile axis at the scale-LR
-        # granularity (2 MFMA tiles) with the scheduler's own rule, so count
-        # the partitions with that rule.  Partition-directed prefetch needs
-        # at least two partitions to have a distinct next partition.
-        from ..Components.Subtile.LogicalScheduler import SchedulerConfig
-        SCALE_LR_TILES = 2
+        # Kernel.mainLoop splits each MIWaveTile axis in half at the scale
+        # local-read granularity (SubtileScaleEmit.scaleLocalReadTiles; a
+        # dimension without MX scales has no scale read to align to) and the
+        # scheduler normalizes the split, so count the partitions with the same
+        # two rules.  Partition-directed prefetch needs at least two partitions
+        # to have a distinct next partition
+        # (Subtile/LogicalScheduler.MFMASchedulerConfig.__post_init__): without
+        # the check the solution validates and then asserts out of code-gen.
+        # Lazy import: Components/Subtile at module scope deadlocks the package load.
+        from ..Components.Subtile.LogicalScheduler import dualPeriodPartitionSizes
+        from ..Components.Subtile.SubtileGeometry import MXScaleLRGeometry
+        from ..Components.Subtile.SubtileScaleEmit import isOddScaleDim, scaleLocalReadTiles
         numPartitions = 1
-        for axis, tiles in zip("MN", state["MIWaveTile"]):
-          # An odd dimension reads its scales by group dwords ("perm" / "modtile"), one tile per
-          # local read, and Kernel.mainLoop splits it at that granularity (9 -> [5, 4]).
-          gran = 1 if tiles % 2 else SCALE_LR_TILES
-          numPartitions *= len(SchedulerConfig._normalize_partition_sizes(
-              SchedulerConfig._even_split_size(tiles, gran),
-              tiles, axis, gran))
+        for dim, tiles in enumerate(state["MIWaveTile"]):
+          scaleReadTiles = 1
+          if state["ProblemType"]["MXBlock%s" % "AB"[dim]]:
+            scaleReadTiles = scaleLocalReadTiles(isOddScaleDim(state, dim), MXScaleLRGeometry.subtileShape[0])
+          numPartitions *= len(dualPeriodPartitionSizes(tiles, scaleReadTiles, "MN"[dim]))
         if numPartitions < 2:
           reject(state, printRejectionReason,
                  "dual-period MXFP8 requires at least two normalized partitions")
@@ -5249,32 +5253,6 @@ class Solution(collections.abc.Mapping):
           return
 
       state["_DualPeriodMXFP8"] = dualPeriodMXFP8
-
-      # Dual-period turns on the scheduler's partition-directed prefetch, which
-      # halves the wave's MFMA-tile grid along each dimension and then requires
-      # the split to yield more than one partition
-      # (Subtile/LogicalScheduler.MFMASchedulerConfig.__post_init__). A boundary
-      # has to land on a scale local-read boundary, so the half is rounded up to
-      # the read's span -- Subtile/Kernel.py takes that from lrSubtileShape, the
-      # same MXScaleLRGeometry.subtileShape that fixes subtileNumSubIterK above.
-      # A dimension holding exactly one whole read therefore rounds back to its
-      # own size and cannot be cut. Mirror the scheduler's arithmetic rather
-      # than a derived tile size, so this relaxes on its own if that shape ever
-      # stops being a hardcoded 2. Without the check the solution validates and
-      # then asserts out of code-gen.
-      if dualPeriodMXFP8:
-        scaleLRTiles = 2  # MXScaleLRGeometry.subtileShape[0]
-        def _partitionSize(tiles):
-          return max(1, min(tiles, roundUpToNearestMultiple(
-              ceilDivide(tiles, 2), scaleLRTiles)))
-        if all(_partitionSize(t) >= t for t in state["MIWaveTile"]):
-          reject(state, printRejectionReason,
-                 "dual-period MXFP8 needs a MIWaveTile dimension spanning at "
-                 "least two scale local reads (%d scale MMA tiles each) so the "
-                 "partition-directed prefetch has a second partition to cycle "
-                 "through; got [%d, %d]"
-                 % (scaleLRTiles, state["MIWaveTile"][0], state["MIWaveTile"][1]))
-          return
 
       # Scale epoch period, in K.  The dual-period path decouples the scale
       # cadence from the data unroll: it loads the fixed 256-K swizzle tile,
