@@ -43,6 +43,10 @@ from kernels.conv.direct_variants import (
     DIRECT_GROUPED_HALO as _GROUPED_HALO,
     DIRECT_HALO_VARIANTS as _HALO_VARIANTS,
     DIRECT_MFMA_DGRAD as _MFMA_DGRAD,
+    DIRECT_NCHW_FWD,
+    DIRECT_NCHW_DGRAD,
+    check_direct_layout,
+    variant_layout,
     DIRECT_SPLIT_REDUCE as _SPLIT_REDUCE,
     DIRECT_FWD_RR_MFMA as _FWD_RR_MFMA,
     DIRECT_FWD_RR_WFMT as _RR_WFMT,
@@ -605,6 +609,34 @@ DGRAD_WMMA_SB_KNOBS = (
     (2, 4, 6, 4, 16, 1, 32, 2, True, False),
     (2, 4, 6, 4, 16, 1, 32, 2, True, True),
 )
+# Ping-pong configurations of direct_dgrad_wmma (two wave ranks a barrier
+# apart, as FWD_WMMA_PP_KNOBS): (waves_c, waves_p, tiles_c, tiles_p, tile_w,
+# tile_n, ck, stages, pp_group, sched), all with pingpong=True, for the dense
+# stride-1 3x3 grid: the 128 x 128 block of 16- and 32-wide tiles (two images
+# on the latter) and tile_w 28 / 48 tiles for maps that are not a multiple of
+# 16 columns wide. Rows trimmed to measured winners.
+DGRAD_WMMA_PP_KNOBS = (
+    (2, 4, 4, 8, 16, 1, 32, 2, 1, "iterative-ilp"),
+    (2, 4, 4, 8, 16, 1, 32, 2, 1, None),
+    (2, 4, 4, 8, 32, 2, 32, 2, 1, "iterative-ilp"),
+    (2, 4, 4, 7, 28, 1, 32, 2, 2, "iterative-ilp"),
+    (2, 4, 4, 6, 48, 1, 32, 2, 1, "iterative-ilp"),
+)
+# Ping-pong with a weight ring (direct_dgrad_wmma row_ring / tap_ring) on the
+# dense stride-1 3x3 grid: (waves_c, waves_p, tiles_c, tiles_p, tile_w, ck,
+# stages, ring, pp_group), ring 1 = row_ring, 2 = tap_ring, all with the
+# iterative-ilp scheduler: 128 x 128 blocks with 64-channel chunks in a
+# 3-deep one-tap ring. Rows trimmed to measured winners.
+DGRAD_WMMA_PP_RING_KNOBS = (
+    (2, 4, 4, 8, 16, 64, 3, 2, 2),
+    (2, 4, 4, 8, 32, 64, 3, 2, 2),
+)
+# 3x1 / 1x3 "same" dgrad of direct_dgrad_wmma (8x8 maps, 384 channels):
+# whole 8x8 images per block, the DGRAD_WMMA_KNOBS layout. Rows trimmed to
+# measured winners.
+DGRAD_WMMA_RECT_LAYERS = ((3, 1, 1, 0), (1, 3, 0, 1))
+DGRAD_WMMA_RECT_KNOBS = ((2, 1, 4, 4, 8, 1, 32, 3, True),)
+
 # Grouped layers with fewer than 8 channels per group (or 16): direct_dgrad_wmma
 # packs 32 // cpg groups into one block-diagonal super-group, one dY chunk.
 DGRAD_WMMA_PACKED_CHANNELS = (4, 8, 16)
@@ -1082,6 +1114,22 @@ DW_WGRAD_CONFIGS = (
     (2, 8, 8, 16, 4, 16, False, True),
     (2, 8, 4, 8, 2, 16, False, True),
 )
+# Depthwise wgrad on WMMA through one-hot Toeplitz operands (wave32, stride
+# 1): many channels over large images (ConvNeXt 7x7). Waves (channel groups
+# of 8), dY columns and rows per work item, workgroups, register prefetch.
+DW_WGRAD_WMMA_WAVES = (4, 8)
+DW_WGRAD_WMMA_TILE_Q = (8, 16, 32)
+DW_WGRAD_WMMA_ROWS = (4, 8)
+# Single-row filters (1xK) take one output row per item, two per staged pair.
+DW_WGRAD_WMMA_ROWS_1XK = (2,)
+DW_WGRAD_WMMA_WAVES_1XK = (2, 4)
+DW_WGRAD_WMMA_TARGET_BLOCKS = (512, 1024)
+DW_WGRAD_WMMA_PREFETCH = (True, False)
+# Scratch replicas its atomics spread over (folded by the wgrad reduce).
+DW_WGRAD_WMMA_WS_REPLICAS = 64
+# The 1xK filters also cache a single-replica form that adds straight into
+# dW: a batch run as several chunks needs a kernel whose launches sum (the
+# two-stage form's reduce overwrites dW). Prefetching variants only.
 
 # Tiled direct wgrad (DirectWgradTiledSpec): (wave_k16, wave_c16, waves_k,
 # waves_c) arrangements, (prefetch, row_unroll) pipelines, rows per segment,
@@ -1538,6 +1586,21 @@ WGRAD_GROUPED_MFMA_WAVES = ((4, 2), (4, 1), (2, 1), (2, 2))
 WGRAD_GROUPED_MFMA_RPC = (28, 56)
 WGRAD_GROUPED_MFMA_PREFETCH = (2, 3)
 WGRAD_GROUPED_MFMA_BLOCKS = (1024, 2048)
+# The same layers on wave32 WMMA, groups packed block-diagonally
+# (GroupedWgradWmmaSpec, gfx1250): waves along the channels (16 each),
+# 32-column WMMA steps per block, input rows per unit, workgroups, LDS row
+# buffers. Measured on the ResNeXt g32 layers: 8 waves and short units lead.
+WGRAD_GROUPED_WMMA_WAVES_C = (4, 8)
+WGRAD_GROUPED_WMMA_Q_STEPS = (1, 2)
+WGRAD_GROUPED_WMMA_RPC = (8, 16, 32)
+WGRAD_GROUPED_WMMA_BLOCKS = (1024, 2048)
+WGRAD_GROUPED_WMMA_STAGES = (2, 3, 4)
+# Dense direct wgrad on wave32 WMMA (DirectWgradWmmaSpec, gfx1250), streamed
+# row by row: 8 waves of 2x2 tiles per tap, 4 row buffers of 2 rows, TDM
+# copies spread over the waves, next-row fragment prefetch, runs grouped per
+# XCD. (waves_k, waves_c), target blocks.
+WGRAD_WMMA_WAVES = ((4, 2), (2, 4))
+WGRAD_WMMA_BLOCKS = (256, 512)
 
 # Runtime-channel MFMA dgrad (direct_dgrad_mfma_rtc). Its compute pass is the
 # forward kernel on the transposed problem, whose K reduction runs over the
@@ -2192,15 +2255,90 @@ FWD_TAP1D_LAYERS = (
     (11, 15, 3),
     (11, 25, 5),
 )
-# (bk, nwv, ck, one) knobs; seg is fixed at 9 (the spec default). ck and one
-# depend on C (ck 32 for C % 64 != 0; one when C == ck), so they are knobs.
-FWD_TAP1D_KNOBS = tuple(
-    (bk, nwv, ck, one)
-    for bk in (128, 64, 32)
-    for nwv in (8, 4)
-    for ck in (64, 32)
-    for one in (False, True)
+# (bk, nwv, ck, one) knobs of every tap1d row; seg is fixed at 9 (the spec
+# default). ck and one depend on C (ck 32 for C % 64 != 0; one when C == ck),
+# so they are knobs.
+FWD_TAP1D_KNOBS = (
+    (128, 8, 64, False),
+    (128, 4, 64, False),
+    (128, 4, 32, False),
+    (64, 4, 64, False),
+    (64, 4, 32, False),
+    (64, 4, 64, True),
+    (32, 4, 64, True),
+    (32, 4, 32, True),
 )
+# Rows-in-registers forward (direct_fwd_rr_mfma, gfx950): knobs offered per
+# (filter width, padding) cell of its capabilities, plain walk; both dtypes.
+# kw16: K block (4 -> 128, 3 -> 96, 2 -> 64 output channels), k4w: 4 waves
+# along K (K256), odd_c: odd number of 64-channel chunks, c_tail: C not a
+# multiple of 64, c64 / one_c: one step per filter column / one 64-channel
+# chunk per tile, grp: grouped rows, unfold: 32 images per tile (width 1).
+FWD_RR_KNOBS = {
+    (3, 1): (
+        {},
+        dict(grp=True),
+        dict(k4w=True),
+        dict(kw16=3),
+        dict(one_c=True),
+        dict(c64=True, kw16=2),
+        dict(c_tail=True, k4w=True),
+        dict(grp=True, kw16=2),
+        dict(k4w=True, one_c=True),
+        dict(kw16=2, odd_c=True),
+        dict(kw16=2, one_c=True),
+        dict(c64=True, kw16=2, odd_c=True),
+        dict(c64=True, kw16=2, one_c=True),
+        dict(grp=True, kw16=2, one_c=True),
+    ),
+    (3, 0): (
+        {},
+        dict(k4w=True),
+        dict(kw16=3),
+        dict(one_c=True),
+        dict(c64=True, kw16=2),
+        dict(c_tail=True, k4w=True),
+        dict(k4w=True, one_c=True),
+        dict(kw16=2, odd_c=True),
+        dict(kw16=2, one_c=True),
+        dict(c64=True, kw16=2, odd_c=True),
+        dict(c64=True, kw16=2, one_c=True),
+    ),
+    (3, 2): (
+        {},
+        dict(k4w=True),
+        dict(kw16=3),
+        dict(c64=True, kw16=2),
+        dict(c_tail=True, k4w=True),
+        dict(kw16=2, odd_c=True),
+        dict(c64=True, kw16=2, odd_c=True),
+    ),
+    (1, 0): (
+        {},
+        dict(k4w=True),
+        dict(kw16=3),
+        dict(unfold=True),
+        dict(k4w=True, unfold=True),
+        dict(kw16=2, odd_c=True),
+    ),
+    (1, 1): (
+        {},
+        dict(k4w=True),
+        dict(kw16=3),
+        dict(unfold=True),
+        dict(k4w=True, unfold=True),
+        dict(kw16=2, odd_c=True),
+        dict(kw16=2, one_c=True, unfold=True),
+    ),
+    (1, 2): (
+        {},
+        dict(k4w=True),
+        dict(kw16=3),
+        dict(unfold=True),
+        dict(k4w=True, unfold=True),
+        dict(kw16=2, odd_c=True),
+    ),
+}
 # Row-streaming forward (direct_fwd_rowstream_mfma, gfx950): dense 3x3, pad 1,
 # stride 1. The weights live in VGPRs, so C and K are baked and travel as
 # knobs (c, k) next to the strip width pw and the strip height hs.
@@ -2472,8 +2610,55 @@ _SMALL_C_STEMS = (
 # latent-space input convolution of the latent diffusion UNets (4 latent
 # channels -> 320, and the 512-wide variant).
 _SMALL_C4_STEMS = ((3, 1, 1, (320, 512)),)
+# Narrow stride-2 3x3 layers of the small classifiers and detectors
+# ((filter, stride, padding, ((cpg, kpg), ...))): too few pixels and
+# channels to fill an implicit-GEMM grid, so the small_c GEMM (any channel
+# count a multiple of 8, the (s, c) runs loaded as 16 B vectors) serves them.
+_SMALL_C_NARROW = ((3, 2, 1, ((64, 128),)),)
+_SMALL_C_NARROW_CAPS = tuple(
+    DirectCaps(KH=k, PAD=pad, stride=s, cpg=cpg, kpg=kpg)
+    for k, s, pad, chans in _SMALL_C_NARROW
+    for cpg, kpg in chans
+)
+# Their configs, per (dtype, cpg, kpg): (small_c tile, row_blocks) as in
+# WGRAD_SMALL_C_CONFIGS, only the measured winners (few pixels, a short
+# pixel split).
+WGRAD_SMALL_C_NARROW_CONFIGS = {
+    ("fp16", 64, 128): (((8, 1, 1, 3, 4, 2, 32, False), (32,)),),
+}
+# Small-K output convolutions (filter, padding, ((cpg, kpg), ...)), stride 1:
+# the 3-channel image outputs of the VAE decoders and super-resolution nets
+# and the 4-channel latent output of the diffusion UNets. They run the
+# small_c kernel on the swapped problem (direct_wgrad_small_k).
+_SMALL_K_OUTS = ((3, 1, ((64, 3), (128, 3), (320, 4))),)
+# Their configs, per (dtype, cpg, kpg): the small_c tiles (the GEMM is the
+# same shape, with C = kpg), split deeper over the pixels -- an output layer
+# runs at full resolution. Only the measured winners.
+_SMALL_K_WIDE = (
+    ((8, 1, 1, 3, 4, 2, 32, False), (512,)),
+    ((8, 1, 1, 3, 4, 4, 32, True), (512,)),
+)
+WGRAD_SMALL_K_CONFIGS = {
+    ("fp16", 64, 3): (((1, 1, 2, 2, 0, 2, 8, False), (512, 2048)),),
+    ("bf16", 128, 3): _SMALL_K_WIDE,
+    ("bf16", 320, 4): _SMALL_K_WIDE,
+}
+
+
+def _small_c_tiles(table, dtype: str, caps):
+    """The (tile, row_blocks) configs of a per-(dtype, cpg, kpg) table for
+    ``caps``; every one of ``dtype``'s when ``caps`` is None."""
+    if caps is not None:
+        return table.get((dtype, caps.cpg, caps.kpg), ())
+    return tuple(c for key, cfgs in table.items() if key[0] == dtype for c in cfgs)
+
+
 # Depthwise wgrad filters (VALU kernel), stride 1 and 2.
 _DW_WGRAD_FILTERS = (3, 5, 7)
+# Depthwise filters of the Toeplitz WMMA wgrad kernel, stride 1.
+_DW_WGRAD_WMMA_FILTERS = (7,)
+# Its 1xK filters with "same" column padding (Conformer convolution module).
+_DW_WGRAD_WMMA_1XK = (31,)
 # Dilated 3x3 rows of the non-grouped kernel: (PAD, stride, dil_h, dil_w). The
 # kernel bounds its rows and columns by the runtime output extents, so any
 # padding works; the rows bake the "same" padding of the symmetric dilations
@@ -2771,6 +2956,11 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
         + tuple(
             DirectCaps(KH=3, PAD=pad, stride=1, cpg=0, kpg=0, dil_h=dh, dil_w=dw)
             for pad, dh, dw in DGRAD_WMMA_DILATIONS
+        )
+        # 3x1 / 1x3 "same": per-axis padding.
+        + tuple(
+            DirectCaps(KH=kh, kw=kw, PAD=ph, pad_w=pw, stride=1, cpg=0, kpg=0)
+            for kh, kw, ph, pw in DGRAD_WMMA_RECT_LAYERS
         ),
     ),
     # LDS-DMA ping-pong dgrad on wave64 MFMA (gfx950): dense, stride 1, odd
@@ -2876,6 +3066,22 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
             for pad in _col_pads(3)
         ),
     ),
+    # Dense direct wgrad on wave32 WMMA (gfx1250): channel counts runtime.
+    "direct_wgrad_wmma": (
+        "wgrad",
+        tuple(
+            DirectCaps(KH=3, PAD=pad, stride=1, cpg=0, kpg=0) for pad in _col_pads(3)
+        ),
+    ),
+    # The same grouped wgrad on wave32 WMMA (gfx1250).
+    "direct_wgrad_grouped_wmma": (
+        "wgrad",
+        tuple(
+            DirectCaps(KH=3, PAD=pad, stride=1, cpg=c, kpg=c)
+            for c in _GROUPED_MFMA_CHANNELS
+            for pad in _col_pads(3)
+        ),
+    ),
     # Dense small-C wgrad, any stride: C is baked, K runtime.
     "direct_wgrad_gather": (
         "wgrad",
@@ -2968,6 +3174,17 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
             DirectCaps(KH=k, PAD=pad, stride=s, cpg=4, kpg=kpg)
             for k, s, pad, kpgs in _SMALL_C4_STEMS
             for kpg in kpgs
+        )
+        + _SMALL_C_NARROW_CAPS,
+    ),
+    # Small-K output layers (groups == 1, kpg == 3 or 4), wave32 only:
+    # channel counts baked.
+    "direct_wgrad_small_k": (
+        "wgrad",
+        tuple(
+            DirectCaps(KH=k, PAD=pad, stride=1, cpg=cpg, kpg=kpg)
+            for k, pad, chans in _SMALL_K_OUTS
+            for cpg, kpg in chans
         ),
     ),
     # Depthwise wgrad, VALU kernel (wave32): the channel count is runtime;
@@ -2978,6 +3195,20 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
             DirectCaps(KH=k, PAD=pad, stride=s, cpg=1, kpg=1)
             for k, s in itertools.product(_DW_WGRAD_FILTERS, _STRIDES)
             for pad in _col_pads(k)
+        ),
+    ),
+    # Depthwise wgrad, Toeplitz WMMA kernel (wave32): stride 1, the channel
+    # count runtime; 7x7 "valid" and "same", 1xK with per-axis padding.
+    "direct_depthwise_wgrad_wmma": (
+        "wgrad",
+        tuple(
+            DirectCaps(KH=k, PAD=pad, stride=1, cpg=1, kpg=1)
+            for k in _DW_WGRAD_WMMA_FILTERS
+            for pad in _col_pads(k)
+        )
+        + tuple(
+            DirectCaps(KH=1, kw=k, PAD=0, pad_w=_same_pad(k), stride=1, cpg=1, kpg=1)
+            for k in _DW_WGRAD_WMMA_1XK
         ),
     ),
     # Forward of tiny channel counts on wave32 WMMA, ungrouped: the small
@@ -3067,16 +3298,14 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
             for kh, kw, pad, pw, st in DGRAD_FLEX_LAYERS
         ),
     ),
-    # Rows-in-registers forward on wave64 MFMA (gfx950): dense 3x3, pad 1,
-    # stride 1; C and K runtime (multiples of 128). Pulls in its weight-format
-    # helper (_rr_wfmt_job).
+    # Rows-in-registers forward on wave64 MFMA (gfx950): dense 3x3 (pad 1, 0
+    # and 2; pad 2 is the forward over dY of a pad-0 3x3 dgrad) and 3x1
+    # (column padding 0, incl. the unfolded width-1 tiles that run folded 1x3
+    # layers), stride 1; C and K runtime. Pulls in its weight-format helper
+    # (_rr_wfmt_job).
     _FWD_RR_MFMA: (
         "fwd",
-        # WIP: pad 0 and 2 as well (pad 2 = the forward over dY of a pad-0
-        # 3x3 dgrad)
         tuple(DirectCaps(KH=3, PAD=pd, stride=1, cpg=0, kpg=0) for pd in (1, 0, 2))
-        # WIP: 3x1 (column padding 0), incl. the unfolded width-1 tiles that
-        # run folded 1x3 layers
         + tuple(
             DirectCaps(
                 KH=3, kw=1, PAD=pd, pad_w=-1 if pd == 0 else 0, stride=1, cpg=0, kpg=0
@@ -3145,23 +3374,69 @@ DIRECT_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
     ),
 }
 
-#: Forward families with no C++ mirror (rows-in-registers, row-streaming,
-#: tap-reuse; no parity pair, golden or engine-agreement test): the benchmark
-#: sweep builds them (``python_only=True``, as ``compile_all_direct`` asks),
-#: the shipped grid that :func:`count_direct_jobs` and
+# The native-NCHW families' capability table, kept apart from
+# :data:`DIRECT_CAPABILITIES`: every reader of that table (the NHWC launch
+# planner, the packaged-identity checks, the hipDNN AOT config) assumes NHWC
+# operands, so these rows are walked only when a caller asks for
+# ``layout="NCHW"`` (:func:`direct_capabilities`). Both families take N/H/W/C/K
+# from ``ConvArgs`` kernargs (cpg == kpg == 0); the restriction is the one
+# every row-streaming forward kernel has: "same" padding only, dilation 1,
+# stride 1 or 2 (``DirectNchwFwdSpec.validate`` / ``DirectNchwDgradSpec.validate``).
+# The native-NCHW wgrad (``DIRECT_NCHW_WGRAD``) has no row: its binary bakes
+# N, H, W, C and K, which a ``DirectCaps`` key cannot carry, so one cache key
+# would stand for binaries of different shapes. It stays JIT-only until those
+# extents are kernargs.
+DIRECT_NCHW_CAPABILITIES: Dict[str, Tuple[str, Tuple[DirectCaps, ...]]] = {
+    DIRECT_NCHW_FWD: (
+        "fwd",
+        tuple(
+            DirectCaps(KH=k, PAD=_same_pad(k), stride=s, cpg=0, kpg=0)
+            for k, s in itertools.product((3, 5), _STRIDES)
+        ),
+    ),
+    DIRECT_NCHW_DGRAD: (
+        "dgrad",
+        tuple(
+            DirectCaps(KH=k, PAD=_same_pad(k), stride=s, cpg=0, kpg=0)
+            for k, s in itertools.product((3, 5), _STRIDES)
+        ),
+    ),
+}
+
+
+def direct_capabilities(
+    layout: str = "NHWC",
+) -> Dict[str, Tuple[str, Tuple[DirectCaps, ...]]]:
+    """The capability table of activation layout ``layout``:
+    :data:`DIRECT_CAPABILITIES` for ``"NHWC"`` (the default -- every existing
+    caller's table), :data:`DIRECT_NCHW_CAPABILITIES` for ``"NCHW"``. Any other
+    value raises ``ValueError`` (:func:`check_direct_layout`)."""
+    check_direct_layout(layout)
+    return DIRECT_NCHW_CAPABILITIES if layout == "NCHW" else DIRECT_CAPABILITIES
+
+
+def _capability_row(variant: str) -> Tuple[str, Tuple[DirectCaps, ...]]:
+    """``variant``'s ``(direction, caps)`` row, from the table of its layout."""
+    return direct_capabilities(variant_layout(variant))[variant]
+
+
+#: Forward families with no C++ mirror (row-streaming; no parity pair, golden
+#: or engine-agreement test): the benchmark sweep builds them
+#: (``python_only=True``, as ``compile_all_direct`` asks), the shipped grid
+#: that :func:`count_direct_jobs` and
 #: ``direct_kernel_sweep.enumerate_direct_jobs`` walk by default does not.
-PYTHON_ONLY_DIRECT_VARIANTS: frozenset = frozenset(
-    {_FWD_RR_MFMA, _FWD_ROWSTREAM_MFMA, _FWD_TAP1D_MFMA}
-)
+PYTHON_ONLY_DIRECT_VARIANTS: frozenset = frozenset({_FWD_ROWSTREAM_MFMA})
 
 
-def direct_grid_variants(python_only: bool = False) -> Tuple[str, ...]:
-    """The variants of :data:`DIRECT_CAPABILITIES` a grid walk builds:
-    every one with ``python_only``, else all but
-    :data:`PYTHON_ONLY_DIRECT_VARIANTS`."""
+def direct_grid_variants(
+    python_only: bool = False, layout: str = "NHWC"
+) -> Tuple[str, ...]:
+    """The variants of ``layout``'s capability table
+    (:func:`direct_capabilities`) a grid walk builds: every one with
+    ``python_only``, else all but :data:`PYTHON_ONLY_DIRECT_VARIANTS`."""
     return tuple(
         v
-        for v in DIRECT_CAPABILITIES
+        for v in direct_capabilities(layout)
         if python_only or v not in PYTHON_ONLY_DIRECT_VARIANTS
     )
 
@@ -5880,6 +6155,8 @@ def _knob_grid_base(
             yield from _dgrad_wmma_knobs(DGRAD_WMMA_STRIDED_KNOBS)
         elif caps is not None and (caps.dil_h, caps.dil_w) != (1, 1):
             yield from _dgrad_wmma_knobs(DGRAD_WMMA_DILATED_KNOBS)
+        elif caps is not None and caps.KW != caps.KH:
+            yield from _dgrad_wmma_knobs(DGRAD_WMMA_RECT_KNOBS)
         else:
             yield from _dgrad_wmma_knobs(DGRAD_WMMA_KNOBS)
             for wc, wp, tc, tp, tw, tn, ck, st, pf, we in DGRAD_WMMA_SB_KNOBS:
@@ -5898,6 +6175,39 @@ def _knob_grid_base(
                 knobs.update(split_barrier=True)
                 if we:
                     knobs.update(wave_epilogue=True)
+                yield knobs
+            for wc, wp, tc, tp, tw, tn, ck, st, pg, sched in DGRAD_WMMA_PP_KNOBS:
+                knobs = dict(
+                    waves_c=wc,
+                    waves_p=wp,
+                    tiles_c=tc,
+                    tiles_p=tp,
+                    tile_w=tw,
+                    tile_n=tn,
+                    ck=ck,
+                    stages=st,
+                    pingpong=True,
+                )
+                if pg > 1:
+                    knobs.update(pp_group=pg)
+                if sched:
+                    knobs.update(sched=sched)
+                yield knobs
+            for wc, wp, tc, tp, tw, ck, st, ring, pg in DGRAD_WMMA_PP_RING_KNOBS:
+                knobs = dict(
+                    waves_c=wc,
+                    waves_p=wp,
+                    tiles_c=tc,
+                    tiles_p=tp,
+                    tile_w=tw,
+                    ck=ck,
+                    stages=st,
+                    pingpong=True,
+                    sched="iterative-ilp",
+                )
+                knobs.update({"row_ring" if ring == 1 else "tap_ring": True})
+                if pg > 1:
+                    knobs.update(pp_group=pg)
                 yield knobs
     elif variant == "direct_wgrad_tiled":
         for (wk16, wc16, wk, wc), (pf, ru), rps, tb, un in itertools.product(
@@ -6159,6 +6469,45 @@ def _knob_grid_base(
                 rows_per_chunk=rpc,
                 prefetch=pf,
                 target_blocks=tb,
+            )
+    elif variant == "direct_wgrad_wmma":
+        from rocke.core.arch import ArchTarget
+
+        if ArchTarget.from_gfx(arch).wave_size != 32:
+            return  # a wave32 kernel: no tuning for this arch at all
+        for (wk, wc), tb in itertools.product(WGRAD_WMMA_WAVES, WGRAD_WMMA_BLOCKS):
+            yield dict(
+                waves_k=wk,
+                waves_c=wc,
+                tiles_k=2,
+                tiles_c=2,
+                stages=4,
+                rows=2,
+                target_blocks=tb,
+                prefetch=True,
+                sched=True,
+                pad=16,
+                xcd=8,
+                tdm=True,
+            )
+    elif variant == "direct_wgrad_grouped_wmma":
+        from rocke.core.arch import ArchTarget
+
+        if ArchTarget.from_gfx(arch).wave_size != 32:
+            return  # a wave32 kernel: no tuning for this arch at all
+        for wc, qs, rpc, tb, st in itertools.product(
+            WGRAD_GROUPED_WMMA_WAVES_C,
+            WGRAD_GROUPED_WMMA_Q_STEPS,
+            WGRAD_GROUPED_WMMA_RPC,
+            WGRAD_GROUPED_WMMA_BLOCKS,
+            WGRAD_GROUPED_WMMA_STAGES,
+        ):
+            yield dict(
+                waves_c=wc,
+                q_steps=qs,
+                rows_per_chunk=rpc,
+                target_blocks=tb,
+                stages=st,
             )
     elif variant == "direct_wgrad_gather":
         for (wk16, wk), pf, rps, tb in itertools.product(
@@ -6460,57 +6809,18 @@ def _knob_grid_base(
     elif variant == _FWD_RR_MFMA:
         if arch != "gfx950":
             return  # 16-byte LDS DMA and the 160 KiB LDS: gfx950 only
-        if caps is not None:
-            # XCD-local tile walk (rr.xcd): only the rows where it beat the
-            # plain walk
-            for xdt, kw, pad, xkn in _RR_XCD_CELLS:
-                if dtype == xdt and caps.KW == kw and caps.PAD == pad:
-                    yield dict(xkn, xcd=True)
-        if caps is not None and caps.KW == 1:
-            # WIP: 3x1 tiles, plain and unfolded (32 images per tile)
-            for unf in (False, True):
-                for kw16 in (4, 3, 2):
-                    for odd in (False, True):
-                        kn = {} if kw16 == 4 else {"kw16": kw16}
-                        if odd:
-                            kn["odd_c"] = True
-                        if unf:
-                            kn["unfold"] = True
-                        yield kn
-                        if kw16 == 4:
-                            yield dict(kn, k4w=True)  # K256
-            if caps.PAD == 1:
-                # WIP: C64 K64 (one chunk per tile): the folded 1x3 rows
-                yield dict(kw16=2, unfold=True, one_c=True)
+        if caps is None:
+            for knobs in FWD_RR_KNOBS.values():
+                yield from knobs
             return
-        # WIP: the K256 block (4 waves along K, 8-row tile)
-        yield dict(k4w=True)
-        yield dict(k4w=True, odd_c=True)
-        # WIP: C not a multiple of 64 (K128 / K256 blocks)
-        # (K128 + odd_c + c_tail spills: not offered)
-        yield dict(c_tail=True)
-        yield dict(k4w=True, c_tail=True)
-        yield dict(k4w=True, c_tail=True, odd_c=True)
-        yield {}
-        yield dict(kw16=3)  # K96 blocks (K % 128 != 0, e.g. 192)
-        yield dict(kw16=2)  # K64 blocks
-        for kw16 in (4, 3, 2):  # an odd number of 64-channel chunks
-            yield dict(kw16=kw16, odd_c=True) if kw16 != 4 else dict(odd_c=True)
-        # WIP: one step per filter column (both channel halves) for the K64
-        # block (K96 / K128 would not fit the register file)
-        yield dict(kw16=2, c64=True)
-        yield dict(kw16=2, c64=True, odd_c=True)
-        if caps is None or caps.PAD in (0, 1):
-            # WIP: C64 (one chunk per tile), K64 / K128 / K256 blocks
-            yield dict(kw16=2, one_c=True)
-            yield dict(kw16=2, c64=True, one_c=True)
-            yield dict(one_c=True)
-            yield dict(k4w=True, one_c=True)
-        if caps is None or caps.PAD == 1:
-            # WIP: grouped rows (cpg 64 / 128 / 256), one group per K block
-            yield dict(grp=True)
-            yield dict(kw16=2, grp=True)
-            yield dict(kw16=2, one_c=True, grp=True)
+        yield from FWD_RR_KNOBS.get((caps.KW, caps.PAD), ())
+        # XCD-local tile walk (xcd=True): only the cells offered with it
+        # (_RR_XCD_CELLS)
+        for xdt, kw, pad, xkn in _RR_XCD_CELLS:
+            if dtype == xdt and caps.KW == kw and caps.PAD == pad:
+                yield dict(xkn, xcd=True)
+        if dtype == "fp16" and (caps.KW, caps.PAD) == (3, 1):
+            yield dict(chunk=True, k4w=True)  # chunked columns, K256
     elif variant == _FWD_SMALLC_MFMA:
         from rocke.core.arch import ArchTarget
 
@@ -6591,12 +6901,18 @@ def _knob_grid_base(
             wgrad_waves(), WGRAD_HPB, WGRAD_MFMA_K
         ):
             yield dict(waves_k=wk, waves_c=wc, waves_q=wq, ho_per_block=hpb, mfma_k=mk)
-    elif variant == "direct_wgrad_small_c":
+    elif variant in ("direct_wgrad_small_c", "direct_wgrad_small_k"):
         from rocke.core.arch import ArchTarget
 
         if ArchTarget.from_gfx(arch).wave_size != 32:
             return
-        for (wk, wc, tk, tc, vx, ss, wsr, uw), row_blocks in WGRAD_SMALL_C_CONFIGS:
+        configs = WGRAD_SMALL_C_CONFIGS
+        if variant == "direct_wgrad_small_k":
+            configs = _small_c_tiles(WGRAD_SMALL_K_CONFIGS, dtype, caps)
+        elif caps in _SMALL_C_NARROW_CAPS:
+            # The narrow layers: few pixels, short pixel splits.
+            configs = _small_c_tiles(WGRAD_SMALL_C_NARROW_CONFIGS, dtype, caps)
+        for (wk, wc, tk, tc, vx, ss, wsr, uw), row_blocks in configs:
             for rb in row_blocks:
                 yield dict(
                     waves_k=wk,
@@ -6628,6 +6944,80 @@ def _knob_grid_base(
                 prefetch=pf,
                 carry=cy,
             )
+    elif variant == "direct_depthwise_wgrad_wmma":
+        from rocke.core.arch import ArchTarget
+
+        if ArchTarget.from_gfx(arch).wave_size != 32:
+            return  # a wave32 kernel: no tuning for this arch at all
+        one_row = caps is not None and caps.KH == 1
+        for waves, tq, rows, tb, pf in itertools.product(
+            DW_WGRAD_WMMA_WAVES_1XK if one_row else DW_WGRAD_WMMA_WAVES,
+            DW_WGRAD_WMMA_TILE_Q,
+            DW_WGRAD_WMMA_ROWS_1XK if one_row else DW_WGRAD_WMMA_ROWS,
+            DW_WGRAD_WMMA_TARGET_BLOCKS,
+            DW_WGRAD_WMMA_PREFETCH,
+        ):
+            yield dict(
+                wave_size=32,
+                waves=waves,
+                tile_q=tq,
+                rows=rows,
+                target_blocks=tb,
+                ws_replicas=DW_WGRAD_WMMA_WS_REPLICAS,
+                prefetch=pf,
+            )
+            if one_row and pf:
+                yield dict(
+                    wave_size=32,
+                    waves=waves,
+                    tile_q=tq,
+                    rows=rows,
+                    target_blocks=tb,
+                    ws_replicas=1,
+                    prefetch=pf,
+                )
+    elif variant == DIRECT_NCHW_FWD:
+        # A small lever grid (as direct_wgrad's wave64 row): the LDS pads and
+        # the two scheduling knobs, crossed; col_split only applies at stride
+        # 2 (DirectNchwFwdSpec.validate rejects it otherwise). lds_wpad gets
+        # one extra row at the default of every other knob so it is touched
+        # without doubling the whole grid. A 5x5 stride-2 tile's input window
+        # outgrows the LDS at the default ck=32, so that row stages 16
+        # channels per step instead.
+        small_ck = (
+            dict(ck=16)
+            if caps is not None and caps.KH >= 5 and caps.stride == 2
+            else {}
+        )
+        for lds_pad, waves_per_eu, pin_prefetch in itertools.product(
+            (0, 8), (0, 2), (False, True)
+        ):
+            knobs = dict(
+                small_ck,
+                lds_pad=lds_pad,
+                waves_per_eu=waves_per_eu,
+                pin_prefetch=pin_prefetch,
+            )
+            if caps is not None and caps.stride == 2:
+                for col_split in (False, True):
+                    yield dict(knobs, col_split=col_split)
+            else:
+                yield knobs
+        yield dict(small_ck, lds_pad=0, lds_wpad=8, waves_per_eu=0, pin_prefetch=False)
+    elif variant == DIRECT_NCHW_DGRAD:
+        # A small lever grid (as the native-NCHW forward's row, minus the
+        # knobs this spec does not expose -- no waves_per_eu, pin_prefetch,
+        # col_split or lds_wpad): the LDS pad crossed with every stage_group
+        # value (DirectNchwDgradSpec.validate: 1/2/4/8, must divide ck). At
+        # the default tile_i=8 a 5x5 stride-2 tile's accumulators fill the
+        # register file and the kernel spills, so that row halves the tile.
+        small_tile = (
+            dict(tile_i=4)
+            if caps is not None and caps.KH >= 5 and caps.stride == 2
+            else {}
+        )
+        for lds_pad, stage_group in itertools.product((0, 8), (1, 2, 4, 8)):
+            yield dict(small_tile, lds_pad=lds_pad, stage_group=stage_group)
     else:
         raise ValueError(f"unknown direct conv variant {variant!r}")
 
@@ -7000,7 +7390,7 @@ def _split_reduce_job(
 
 
 # (dtype, filter width, pad, knobs) of the rows-in-registers forward cells that
-# also get the XCD-local tile walk (xcd=True), per dtype where it won
+# also get the XCD-local tile walk (xcd=True), per dtype
 _RR_XCD_CELLS = (
     ("bf16", 3, 1, {"kw16": 3}),
     ("bf16", 3, 1, {}),
@@ -7012,7 +7402,6 @@ _RR_XCD_CELLS = (
     ("fp16", 3, 1, {"grp": True, "kw16": 2}),
     ("fp16", 3, 1, {"k4w": True, "one_c": True}),
     ("fp16", 3, 2, {"c64": True, "kw16": 2}),
-    ("fp16", 3, 0, {"one_c": True}),
     ("fp16", 1, 1, {"unfold": True}),
     ("fp16", 1, 1, {"k4w": True, "unfold": True}),
     ("fp16", 1, 1, {"kw16": 2, "one_c": True, "unfold": True}),
@@ -7041,8 +7430,8 @@ def rr_wfmt_identity(
     dg: bool = False,
 ) -> KernelIdentity:
     """The cached weight-format pass of ``direct_fwd_rr_mfma`` (one per dtype,
-    K block, filter width and K wave count; WIP ``dg``: the dgrad-via-forward
-    form that reads the dgrad's own filter)."""
+    K block, filter width and K wave count; ``dg``: the form that reads a
+    dgrad's own filter)."""
     return _identity(
         arch,
         wave_size,
@@ -7404,7 +7793,7 @@ def probe_problem(
         # needs.
         groups = 64
         n_images = 8
-    elif variant == "direct_wgrad_small_c":
+    elif variant in ("direct_wgrad_small_c", "direct_wgrad_small_k"):
         groups = 1
     elif (caps.cpg, caps.kpg) in _DENSE_MFMA_DGRAD_CHANNELS:
         # Dense channel counts serve groups == 1: one group per block. Wider
@@ -7627,19 +8016,16 @@ def _caps_jobs(
                     )
                 )
         if variant == _FWD_RR_MFMA:
-            # WIP: the dg form serves the same conv as a dgrad via forward
-            for dg in (False, True):
-                cell.append(
-                    _rr_wfmt_job(
-                        arch,
-                        wave_size,
-                        dtype,
-                        knobs.get("kw16", 4),
-                        caps.KW,
-                        4 if knobs.get("k4w") else 2,
-                        dg,
-                    )
+            cell.append(
+                _rr_wfmt_job(
+                    arch,
+                    wave_size,
+                    dtype,
+                    knobs.get("kw16", 4),
+                    caps.KW,
+                    4 if knobs.get("k4w") else 2,
                 )
+            )
         if (
             variant in ("direct_nongrouped", _FWD_FLEX_MFMA, _DGRAD_FLEX_MFMA)
             and knobs.get("split_c", 1) > 1
@@ -7722,14 +8108,19 @@ def count_direct_jobs(
     arch: str,
     dtype: str = DIRECT_DTYPE,
     python_only: bool = False,
+    layout: str = "NHWC",
 ) -> int:
     """Raw candidate count ``direct_kernel_sweep.enumerate_direct_jobs`` walks
     (the progress denominator): capabilities times tuning knobs, before
-    validation. ``python_only`` as for :func:`direct_grid_variants`."""
+    validation. ``python_only`` as for :func:`direct_grid_variants`.
+
+    ``layout`` picks the table (:func:`direct_capabilities`): ``"NHWC"``, the
+    default, is :data:`DIRECT_CAPABILITIES`; ``"NCHW"`` the native-NCHW rows.
+    """
     return sum(
         sum(1 for _ in _knob_grid(variant, arch, dtype, caps))
-        for variant in direct_grid_variants(python_only)
-        for direction, caps_list in (DIRECT_CAPABILITIES[variant],)
+        for variant in direct_grid_variants(python_only, layout)
+        for direction, caps_list in (direct_capabilities(layout)[variant],)
         if direction in directions
         for caps in caps_list
     )
@@ -7737,8 +8128,8 @@ def count_direct_jobs(
 
 def grid_caches_variant(variant: str, arch: str, dtype: str = DIRECT_DTYPE) -> bool:
     """Whether the direct-conv AOT grid has a valid job of ``variant`` for
-    ``arch``: some capability of :data:`DIRECT_CAPABILITIES` with a tuning
-    knob there that the variant's validator accepts.
+    ``arch``: some capability of its layout's table (:func:`direct_capabilities`)
+    with a tuning knob there that the variant's validator accepts.
 
     The grid and the validators are where each variant's arch scope lives
     (the depthwise wgrad one, for example, is the wave32 targets), so a test
@@ -7751,7 +8142,7 @@ def grid_caches_variant(variant: str, arch: str, dtype: str = DIRECT_DTYPE) -> b
         wave_size = ArchTarget.from_gfx(arch).wave_size
     except KeyError:
         return False
-    direction, caps_list = DIRECT_CAPABILITIES[variant]
+    direction, caps_list = _capability_row(variant)
     return any(
         _caps_jobs(arch, wave_size, variant, direction, caps, dtype)[1]
         for caps in caps_list

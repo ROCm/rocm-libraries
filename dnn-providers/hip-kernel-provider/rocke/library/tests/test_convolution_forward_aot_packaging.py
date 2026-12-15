@@ -952,10 +952,10 @@ _DIRECT_COUNTS = {
 #: Forward direct identities per algorithm the packaged launch refuses as an
 #: instance, fp16: the split-C fold (the second launch of each split-C
 #: instance), the dgrad-via-forward filter transpose, the gfx950 MFMA direct
-#: families not yet in AOT_DIRECT_ALGORITHMS, and the spatial and windowed cells
-#: that set a knob of _UNPACKAGED_DIRECT_KNOBS. The families with no C++ mirror
-#: (PYTHON_ONLY_DIRECT_VARIANTS, and with them the rr filter format) are not in
-#: the grid.
+#: families not yet in AOT_DIRECT_ALGORITHMS (rows-in-registers with its
+#: weight-format helper and 1-D tap-reuse among them), and the spatial and
+#: windowed cells that set a knob of _UNPACKAGED_DIRECT_KNOBS. The families with
+#: no C++ mirror (PYTHON_ONLY_DIRECT_VARIANTS) are not in the grid.
 _REFUSED_DIRECT_COUNTS = {
     "direct_split_reduce": 7,
     "direct_dgrad_transpose_rtc": 14,
@@ -965,12 +965,18 @@ _REFUSED_DIRECT_COUNTS = {
     "direct_fwd_flex_mfma": 1699,
     "direct_depthwise_spatial": 12,
     "direct_depthwise_win": 42,
+    "direct_fwd_rr_mfma": 63,
+    "direct_fwd_rr_wfmt": 8,
+    "direct_fwd_tap1d_mfma": 88,
 }
-#: Where bf16's grid differs from fp16's (None: no such identity).
+#: Where bf16's grid differs from fp16's (None: no such identity). The
+#: rows-in-registers forward's XCD-walk and chunked-column cells are offered
+#: for some dtypes only.
 _BF16_DIRECT_COUNTS: dict = {}
 _BF16_REFUSED_DIRECT_COUNTS = {
     "direct_fwd_flex_mfma": 1673,
     "direct_depthwise_win": 29,
+    "direct_fwd_rr_mfma": 54,
 }
 
 
@@ -1011,6 +1017,8 @@ def test_unmodeled_direct_identities_are_refused(all_direct_jobs):
         assert spec is None, job.identity.label()
         if key == "direct_split_reduce":
             assert reason == AOT_REFUSED_SPLIT_REDUCE
+        elif key == "direct_fwd_rr_wfmt":
+            assert reason == f"forward helper {key!r} is not packaged"
         elif job.identity.direction != "direct_fwd":
             assert reason.startswith("not a gfx950 forward implicit-GEMM or direct")
         elif key in AOT_DIRECT_ALGORITHMS:
