@@ -2310,7 +2310,7 @@ TYPED_TEST(solvers, solvers_return_at_once_when_the_initial_residual_is_nan_or_w
     }
 }
 
-TYPED_TEST(solvers, cg_stops_with_status_zero_when_the_residual_is_not_finite)
+TYPED_TEST(solvers, cg_stops_before_updating_the_solution_with_a_zero_denominator)
 {
     using T = typename TypeParam::value_type;
     // Indefinite: (p, A p) = 0 in the first iteration
@@ -2324,11 +2324,12 @@ TYPED_TEST(solvers, cg_stops_with_status_zero_when_the_residual_is_not_finite)
     testing::internal::CaptureStdout();
     const Outcome<T>  out    = solve(solver, *A, {1.0, 1.0}, {0.0, 0.0});
     const std::string output = testing::internal::GetCapturedStdout();
-    EXPECT_NE(output.find("Residual = "), std::string::npos);
+    EXPECT_NE(output.find("CG breakdown"), std::string::npos);
     EXPECT_NE(output.find("NO criteria"), std::string::npos);
-    EXPECT_EQ(out.iterations, 1);
+    EXPECT_EQ(out.x, Vec<T>(2, 0));
+    EXPECT_EQ(out.iterations, 0);
     EXPECT_EQ(out.status, 0);
-    EXPECT_FALSE(std::isfinite(out.residual));
+    EXPECT_NEAR(out.residual, std::sqrt(2.0), tol<T>());
 }
 
 // (A r, r) = 0 for a skew-symmetric A, exactly for integer vectors
@@ -2392,6 +2393,119 @@ namespace
         EXPECT_NE(testing::internal::GetCapturedStdout().find(message), std::string::npos)
             << "no \"" << message << "\"";
         return out;
+    }
+}
+
+TYPED_TEST(solvers, a_search_direction_in_the_null_space_does_not_update_the_solution)
+{
+    using T = typename TypeParam::value_type;
+    auto A  = this->make(from_dense(2, 2, Vec<T>{0, 1, 0, 1}));
+    for(const Method<T>& m : {method<CR<T>>("CR"),
+                              method<FCG<T>>("FCG"),
+                              with_basis<GMRES<T>>("GMRES", 2),
+                              with_basis<FGMRES<T>>("FGMRES", 2)})
+    {
+        SCOPED_TRACE(m.name);
+        auto solver = m.make();
+        solver->Init(0, 1e-6, 1e8, 5);
+        set_up(*solver, m, *A, nullptr);
+
+        const Outcome<T> out = solve_reporting(*solver, *A, {1, 0}, "breakdown");
+        EXPECT_EQ(out.x, Vec<T>(2, 0));
+        EXPECT_EQ(out.iterations, 0);
+        EXPECT_EQ(out.status, 0);
+        EXPECT_EQ(out.residual, 1);
+    }
+}
+
+TYPED_TEST(solvers, a_zero_step_inner_cg_is_not_a_solution_or_a_search_direction)
+{
+    using T        = typename TypeParam::value_type;
+    auto         A = this->make(diagonal(Vec<T>(2, 1)));
+    const Vec<T> b = {1, 0};
+
+    for(const Method<T>& m : {method<CG<T>>("CG"),
+                              method<CR<T>>("CR"),
+                              method<FCG<T>>("FCG"),
+                              with_basis<GMRES<T>>("GMRES", 2),
+                              with_basis<FGMRES<T>>("FGMRES", 2),
+                              bicgstabl<T>(2)})
+    {
+        SCOPED_TRACE(m.name);
+        CG<T> inner;
+        inner.Verbose(0);
+        inner.InitMaxIter(0);
+        auto solver = m.make();
+        solver->Init(0, 1e-6, 1e8, 5);
+        set_up(*solver, m, *A, &inner);
+
+        const Outcome<T> out = solve_reporting(*solver, *A, b, "breakdown");
+        EXPECT_EQ(out.x, Vec<T>(2, 0));
+        EXPECT_EQ(out.iterations, 0);
+        EXPECT_EQ(out.status, 0);
+        EXPECT_EQ(out.residual, 1);
+
+        const Outcome<T> exact = solve(*solver, *A, b, b);
+        EXPECT_EQ(exact.x, b);
+        EXPECT_EQ(exact.status, 1);
+        EXPECT_EQ(exact.residual, 0);
+    }
+}
+
+TYPED_TEST(solvers, a_variable_preconditioner_can_vanish_after_the_initial_residual)
+{
+    using T = typename TypeParam::value_type;
+    auto A  = this->make(diagonal(Vec<T>(2, 1)));
+    for(const Method<T>& m : {method<CR<T>>("CR"), with_basis<GMRES<T>>("GMRES", 2)})
+    {
+        SCOPED_TRACE(m.name);
+        Jacobi<T> jacobi;
+        CG<T>     inner;
+        inner.Verbose(0);
+        inner.InitMaxIter(0);
+        rocalution::VariablePreconditioner<Matrix<T>, Vector<T>, T> variable;
+        Solver<T>*                                                  sequence[] = {&jacobi, &inner};
+        variable.SetPreconditioner(2, sequence);
+        auto solver = m.make();
+        solver->Init(0, 1e-6, 1e8, 5);
+        set_up(*solver, m, *A, &variable);
+
+        const Outcome<T> out = solve_reporting(*solver, *A, {1, 0}, "breakdown");
+        EXPECT_EQ(out.x, Vec<T>(2, 0));
+        EXPECT_EQ(out.iterations, 0);
+        EXPECT_EQ(out.status, 0);
+        EXPECT_EQ(out.residual, 1);
+    }
+}
+
+TYPED_TEST(solvers, gmres_keeps_the_last_valid_step_when_a_later_correction_vanishes)
+{
+    using T = typename TypeParam::value_type;
+    auto A  = this->make(from_dense(2, 2, Vec<T>{1, 0, 1, 1}));
+    for(bool flexible : {false, true})
+    {
+        // GMRES(1) applies M^-1 to b, A v_0 and then the restart residual.
+        // FGMRES(2) applies it to v_0 and v_1. Only the last application vanishes.
+        const Method<T> m = flexible ? with_basis<FGMRES<T>>("FGMRES", 2)
+                                     : with_basis<GMRES<T>>("GMRES", 1);
+        SCOPED_TRACE(m.name);
+        Jacobi<T> first, second;
+        CG<T>     inner;
+        inner.Verbose(0);
+        inner.InitMaxIter(0);
+        rocalution::VariablePreconditioner<Matrix<T>, Vector<T>, T> variable;
+
+        Solver<T>* sequence[] = {&first, &second, &inner};
+        variable.SetPreconditioner(flexible ? 2 : 3, flexible ? sequence + 1 : sequence);
+        auto solver = m.make();
+        solver->Init(0, 1e-6, 1e8, 5);
+        set_up(*solver, m, *A, &variable);
+
+        const Outcome<T> out = solve_reporting(*solver, *A, {1, 0}, "breakdown");
+        expect_near(out.x, Vec<T>{T(0.5), 0}, tol<T>());
+        EXPECT_EQ(out.iterations, 1);
+        EXPECT_EQ(out.status, 0);
+        EXPECT_NEAR(out.residual, std::sqrt(0.5), tol<T>());
     }
 }
 
@@ -4118,6 +4232,19 @@ TEST(iteration_control, status_omits_the_relative_value_for_an_exact_initial_gue
     EXPECT_NE(limited.find("rel val=1"), std::string::npos);
 }
 
+TEST(iteration_control, a_recomputed_residual_supersedes_estimated_convergence)
+{
+    rocalution::IterationControl control;
+    control.Verbose(0);
+    ASSERT_TRUE(control.InitResidual(1));
+    EXPECT_TRUE(control.CheckResidual(0));
+    EXPECT_EQ(control.GetSolverStatus(), 1);
+    EXPECT_FALSE(control.CheckResidualNoCount(0.125));
+    EXPECT_EQ(control.GetSolverStatus(), 0);
+    EXPECT_EQ(control.GetIterationCount(), 1);
+    EXPECT_EQ(control.GetCurrentResidual(), 0.125);
+}
+
 TEST(iteration_control, non_finite_values_are_reported_and_stop_the_iteration)
 {
     const double inf = std::numeric_limits<double>::infinity();
@@ -4140,9 +4267,12 @@ TEST(iteration_control, non_finite_values_are_reported_and_stop_the_iteration)
         testing::internal::CaptureStdout();
         EXPECT_FALSE(control.InitResidual(res));
         EXPECT_TRUE(control.CheckResidualNoCount(res));
+        EXPECT_EQ(control.GetIterationCount(), 0);
+        EXPECT_TRUE(control.CheckResidual(res));
         out = testing::internal::GetCapturedStdout();
         EXPECT_NE(out.find("Residual = "), std::string::npos);
-        EXPECT_EQ(control.GetIterationCount(), 0);
+        EXPECT_EQ(control.GetIterationCount(), 1);
+        EXPECT_EQ(control.GetSolverStatus(), 0);
     }
 }
 

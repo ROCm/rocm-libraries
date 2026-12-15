@@ -787,27 +787,12 @@ inline void testing_global_matrix_amax_empty_partitions(bool use_acc)
     stop_rocalution();
 }
 
-// Identity with unequal partitions. The maximum of |b - x| is on rank 1, while
-// |b| has a tie across the two ranks. Both solves must report a global index.
 template <typename T>
-void testing_global_matrix_fixed_point_zero_steps(bool use_acc, T last)
+void testing_global_matrix_identity(ParallelManager& pm, GlobalMatrix<T>& mat, int size, int n)
 {
-    const MPI_Comm* comm = testing_mpi_two_rank_comm();
-    if(comm == nullptr)
-    {
-        GTEST_SKIP() << "needs exactly 2 MPI ranks (mpirun -np 2)";
-    }
-
-    disable_accelerator_rocalution(false);
-    set_device_rocalution(device);
-    init_rocalution();
-
-    ParallelManager pm;
-    pm.SetMPICommunicator(comm);
-    const int n              = pm.GetRank() == 0 ? 2 : 3;
-    int       zero_offset[1] = {0};
-    pm.SetGlobalNrow(5);
-    pm.SetGlobalNcol(5);
+    int zero_offset[1] = {0};
+    pm.SetGlobalNrow(size);
+    pm.SetGlobalNcol(size);
     pm.SetLocalNrow(n);
     pm.SetLocalNcol(n);
     pm.SetBoundaryIndex(0, nullptr);
@@ -828,11 +813,85 @@ void testing_global_matrix_fixed_point_zero_steps(bool use_acc, T last)
     }
     row[n] = n;
 
-    GlobalMatrix<T> mat;
-    GlobalVector<T> b(pm);
-    GlobalVector<T> x(pm);
     mat.SetParallelManager(pm);
     mat.SetLocalDataPtrCSR(&row, &col, &val, "identity", n);
+}
+
+inline void testing_global_matrix_cg_underflow(bool use_acc)
+{
+    const MPI_Comm* comm = testing_mpi_two_rank_comm();
+    if(comm == nullptr)
+    {
+        GTEST_SKIP() << "needs exactly 2 MPI ranks (mpirun -np 2)";
+    }
+
+    disable_accelerator_rocalution(false);
+    set_device_rocalution(device);
+    init_rocalution();
+
+    ParallelManager pm;
+    pm.SetMPICommunicator(comm);
+    GlobalMatrix<float> mat;
+    testing_global_matrix_identity(pm, mat, 2, 1);
+    GlobalVector<float> b(pm);
+    GlobalVector<float> x(pm);
+    b.Allocate("b", 2);
+    x.Allocate("x", 2);
+    // ||b||_inf is nonzero, but both (r,r) and (p,Ap) underflow in float.
+    b.GetInterior()[0] = 1e-30f;
+    x.Zeros();
+    if(use_acc)
+    {
+        mat.MoveToAccelerator();
+        b.MoveToAccelerator();
+        x.MoveToAccelerator();
+    }
+
+    CG<GlobalMatrix<float>, GlobalVector<float>, float> solver;
+    solver.SetOperator(mat);
+    solver.SetResidualNorm(3);
+    solver.Init(0.0, 1e-6, 1e8, 5);
+    solver.Verbose(0);
+    solver.Build();
+    solver.Solve(b, &x);
+
+    EXPECT_EQ(solver.GetSolverStatus(), 0);
+    EXPECT_EQ(solver.GetIterationCount(), 0);
+    EXPECT_EQ(solver.GetCurrentResidual(), 1e-30f);
+    EXPECT_EQ(solver.GetAmaxResidualIndex(), 0);
+    float result;
+    x.GetInterior().CopyToHostData(&result);
+    EXPECT_EQ(result, 0);
+
+    solver.Clear();
+    mat.Clear();
+    b.Clear();
+    x.Clear();
+    stop_rocalution();
+}
+
+// Identity with unequal partitions. The maximum of |b - x| is on rank 1, while
+// |b| has a tie across the two ranks. Both solves must report a global index.
+template <typename T>
+void testing_global_matrix_fixed_point_zero_steps(bool use_acc, T last)
+{
+    const MPI_Comm* comm = testing_mpi_two_rank_comm();
+    if(comm == nullptr)
+    {
+        GTEST_SKIP() << "needs exactly 2 MPI ranks (mpirun -np 2)";
+    }
+
+    disable_accelerator_rocalution(false);
+    set_device_rocalution(device);
+    init_rocalution();
+
+    ParallelManager pm;
+    pm.SetMPICommunicator(comm);
+    const int       n = pm.GetRank() == 0 ? 2 : 3;
+    GlobalMatrix<T> mat;
+    testing_global_matrix_identity(pm, mat, 5, n);
+    GlobalVector<T> b(pm);
+    GlobalVector<T> x(pm);
     b.Allocate("b", 5);
     x.Allocate("x", 5);
     b.Zeros();

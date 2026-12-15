@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2018-2025 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -289,19 +289,25 @@ namespace rocalution
         // q=Ap
         op->Apply(*p, q);
 
-        // alpha = rho / (q,q)
-        alpha = rho / q->DotNonConj(*q);
-
-        // x = x + alpha * p
-        x->AddScale(*p, alpha);
-
-        // r = r - alpha * q
-        r->AddScale(*q, -alpha);
-
-        res_norm = this->Norm_(*r);
-
-        while(!this->iter_ctrl_.CheckResidual(std::abs(res_norm), this->index_))
+        while(true)
         {
+            const ValueType qq = q->DotNonConj(*q);
+            if(qq == static_cast<ValueType>(0) || rho == static_cast<ValueType>(0))
+            {
+                LOG_INFO("CR breakdown: (q,q) or rho is zero");
+                break;
+            }
+
+            alpha = rho / qq;
+            x->AddScale(*p, alpha);
+            r->AddScale(*q, -alpha);
+
+            res_norm = this->Norm_(*r);
+            if(this->iter_ctrl_.CheckResidual(std::abs(res_norm), this->index_))
+            {
+                break;
+            }
+
             rho_old = rho;
 
             // v=Ar
@@ -317,17 +323,6 @@ namespace rocalution
 
             // q = beta*q + v
             q->ScaleAdd(beta, *v);
-
-            // alpha = rho / (q,q)
-            alpha = rho / q->DotNonConj(*q);
-
-            // x = x + alpha * p
-            x->AddScale(*p, alpha);
-
-            // r = r - alpha * q
-            r->AddScale(*q, -alpha);
-
-            res_norm = this->Norm_(*r);
         }
 
         log_debug(this, "CR::SolveNonPrecond_()", " #*# end");
@@ -389,25 +384,34 @@ namespace rocalution
         // q=Ap
         op->Apply(*p, q);
 
-        // Mz=q
-        this->precond_->SolveZeroSol(*q, z);
-
-        // alpha = rho / (q,z)
-        alpha = rho / q->DotNonConj(*z);
-
-        // x = x + alpha * p
-        x->AddScale(*p, alpha);
-
-        // r = r - alpha * z
-        r->AddScale(*z, -alpha);
-
-        // t = t - alpha * q
-        t->AddScale(*q, -alpha);
-
-        res_norm = this->Norm_(*t);
-
-        while(!this->iter_ctrl_.CheckResidual(std::abs(res_norm), this->index_))
+        while(true)
         {
+            if(rho == static_cast<ValueType>(0))
+            {
+                LOG_INFO("CR breakdown: rho is zero");
+                break;
+            }
+
+            // A variable preconditioner can return zero here even if M^-1 r was nonzero.
+            this->precond_->SolveZeroSol(*q, z);
+            const ValueType qz = q->DotNonConj(*z);
+            if(qz == static_cast<ValueType>(0))
+            {
+                LOG_INFO("CR breakdown: (q,z) is zero");
+                break;
+            }
+
+            alpha = rho / qz;
+            x->AddScale(*p, alpha);
+            r->AddScale(*z, -alpha);
+            t->AddScale(*q, -alpha);
+
+            res_norm = this->Norm_(*t);
+            if(this->iter_ctrl_.CheckResidual(std::abs(res_norm), this->index_))
+            {
+                break;
+            }
+
             rho_old = rho;
 
             // v=Ar
@@ -423,23 +427,6 @@ namespace rocalution
 
             // q = beta*q + v
             q->ScaleAdd(beta, *v);
-
-            // Mz=q
-            this->precond_->SolveZeroSol(*q, z);
-
-            // alpha = rho / (q,z)
-            alpha = rho / q->DotNonConj(*z);
-
-            // x = x + alpha * p
-            x->AddScale(*p, alpha);
-
-            // r = r - alpha * z
-            r->AddScale(*z, -alpha);
-
-            // t = t - alpha * q
-            t->AddScale(*q, -alpha);
-
-            res_norm = this->Norm_(*t);
         }
 
         log_debug(this, "CR::SolvePrecond_()", " #*# end");

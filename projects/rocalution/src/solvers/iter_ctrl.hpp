@@ -82,6 +82,10 @@ namespace rocalution
         ROCALUTION_EXPORT
         bool InitResidual(double res, int64_t index);
 
+        // Replace a provisional residual and its stopping status without testing tolerances.
+        ROCALUTION_EXPORT
+        void UpdateResidual(double res, int64_t index);
+
         // Clear (reset)
         ROCALUTION_EXPORT
         void Clear(void);

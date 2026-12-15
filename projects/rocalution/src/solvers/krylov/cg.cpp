@@ -1,5 +1,5 @@
 /* ************************************************************************
- * Copyright (C) 2018-2025 Advanced Micro Devices, Inc. All rights Reserved.
+ * Copyright (C) 2018-2026 Advanced Micro Devices, Inc. All rights Reserved.
  *
  * Permission is hereby granted, free of charge, to any person obtaining a copy
  * of this software and associated documentation files (the "Software"), to deal
@@ -336,8 +336,14 @@ namespace rocalution
             // q=Ap
             op->Apply(*p, q);
 
-            // alpha = rho / (p,q)
-            alpha = rho / p->DotNonConj(*q);
+            // The dot products can underflow even when the infinity norm is nonzero.
+            const ValueType pq = p->DotNonConj(*q);
+            if(pq == static_cast<ValueType>(0) || rho == static_cast<ValueType>(0))
+            {
+                LOG_INFO("CG breakdown: (p,q) or rho is zero");
+                break;
+            }
+            alpha = rho / pq;
 
             // x = x + alpha*p
             x->AddScale(*p, alpha);
@@ -416,8 +422,13 @@ namespace rocalution
             // q=Ap
             op->Apply(*p, q);
 
-            // alpha = rho / (p,q)
-            alpha = rho / p->DotNonConj(*q);
+            const ValueType pq = p->DotNonConj(*q);
+            if(pq == static_cast<ValueType>(0) || rho == static_cast<ValueType>(0))
+            {
+                LOG_INFO("CG breakdown: (p,q) or rho is zero");
+                break;
+            }
+            alpha = rho / pq;
 
             // x = x + alpha*p
             x->AddScale(*p, alpha);

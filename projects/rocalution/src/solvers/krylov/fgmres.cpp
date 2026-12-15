@@ -338,7 +338,8 @@ namespace rocalution
             v[0]->Scale(one / r[0]);
 
             // Arnoldi iteration
-            int i = 0;
+            bool breakdown = false;
+            int  i         = 0;
             while(i < size)
             {
                 // v_i+1 = Az_i
@@ -384,6 +385,19 @@ namespace rocalution
                 // Apply J(i) to H(i,i) and H(i,i+1) such that H(i,i+1) = 0
                 this->ApplyGivensRotation_(c[i], s[i], H[ii], H[ip1i]);
 
+                // A zero pivot invalidates the residual estimate and the backsolve.
+                // Keep only the preceding nonsingular columns.
+                if(H[ii] == static_cast<ValueType>(0))
+                {
+                    LOG_INFO("FGMRES breakdown: zero Hessenberg pivot");
+                    if(i == 0)
+                    {
+                        return;
+                    }
+                    breakdown = true;
+                    break;
+                }
+
                 // Apply J(i) to the norm of the residual sg[i]
                 this->ApplyGivensRotation_(c[i], s[i], r[i], r[i + 1]);
 
@@ -406,9 +420,7 @@ namespace rocalution
             }
 
             // Update solution
-            x->AddScale(*v[0], r[0]);
-
-            for(int j = 1; j < i; ++j)
+            for(int j = 0; j < i; ++j)
             {
                 x->AddScale(*v[j], r[j]);
             }
@@ -424,7 +436,7 @@ namespace rocalution
             r[0] = this->Norm_(*v[0]);
 
             // Check convergence
-            if(this->iter_ctrl_.CheckResidualNoCount(std::abs(r[0])))
+            if(this->iter_ctrl_.CheckResidualNoCount(std::abs(r[0])) || breakdown)
             {
                 break;
             }
@@ -490,7 +502,8 @@ namespace rocalution
             v[0]->Scale(one / r[0]);
 
             // Arnoldi iteration
-            int i = 0;
+            bool breakdown = false;
+            int  i         = 0;
             while(i < size)
             {
                 // Solve Mz_i = v_i
@@ -539,6 +552,18 @@ namespace rocalution
                 // Apply J(i) to H(i,i) and H(i,i+1) such that H(i,i+1) = 0
                 this->ApplyGivensRotation_(c[i], s[i], H[ii], H[ip1i]);
 
+                // A zero correction gives a singular column, not convergence.
+                if(H[ii] == static_cast<ValueType>(0))
+                {
+                    LOG_INFO("FGMRES breakdown: zero Hessenberg pivot");
+                    if(i == 0)
+                    {
+                        return;
+                    }
+                    breakdown = true;
+                    break;
+                }
+
                 // Apply J(i) to the norm of the residual sg[i]
                 this->ApplyGivensRotation_(c[i], s[i], r[i], r[i + 1]);
 
@@ -561,9 +586,7 @@ namespace rocalution
             }
 
             // Update solution
-            x->AddScale(*z[0], r[0]);
-
-            for(int j = 1; j < i; ++j)
+            for(int j = 0; j < i; ++j)
             {
                 x->AddScale(*z[j], r[j]);
             }
@@ -579,7 +602,7 @@ namespace rocalution
             r[0] = this->Norm_(*v[0]);
 
             // Check convergence
-            if(this->iter_ctrl_.CheckResidualNoCount(std::abs(r[0])))
+            if(this->iter_ctrl_.CheckResidualNoCount(std::abs(r[0])) || breakdown)
             {
                 break;
             }

@@ -98,11 +98,8 @@ namespace rocalution
     {
         this->init_res_         = true;
         this->initial_residual_ = res;
-        this->current_res_      = res;
-        this->current_index_    = index;
-
-        this->reached_   = 0;
-        this->iteration_ = 0;
+        this->iteration_        = 0;
+        this->UpdateResidual(res, index);
 
         if(this->verb_ > 0)
         {
@@ -239,12 +236,18 @@ namespace rocalution
         return this->CheckResidualNoCount(res, -1);
     }
 
-    bool IterationControl::CheckResidualNoCount(double res, int64_t index)
+    void IterationControl::UpdateResidual(double res, int64_t index)
     {
         assert(this->init_res_ == true);
 
         this->current_res_   = res;
         this->current_index_ = index;
+        this->reached_       = 0;
+    }
+
+    bool IterationControl::CheckResidualNoCount(double res, int64_t index)
+    {
+        this->UpdateResidual(res, index);
 
         if((std::abs(res) == std::numeric_limits<double>::infinity()) || // infinity
            (res != res))

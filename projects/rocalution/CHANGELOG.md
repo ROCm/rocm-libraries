@@ -19,9 +19,10 @@ Full documentation for rocALUTION is available at [https://rocm.docs.amd.com/pro
 * Fixed `FixedPoint::SolveZeroSol()` and `VariablePreconditioner::SolveZeroSol()` passing the previous contents of the output vector to an iterative preconditioner as its initial guess.
 * Fixed `FixedPoint` smoothers and multigrid preconditioners reporting a residual of `1.0` without measuring one. Their residual history is now empty.
 * Fixed Krylov solvers, Chebyshev, `MixedPrecisionDC` and multigrid solvers performing an iteration and changing the initial guess when the maximum number of iterations was zero. Krylov and Chebyshev smoothers now also skip smoothing when configured for zero steps.
+* Fixed `CG`, `CR`, `FCG`, `GMRES`, `FGMRES` and `BiCGStab(l)` reporting false convergence or producing nonfinite solutions when a preconditioner returns a zero correction. `CG` also stops before dividing by a dot product that underflows to zero.
 * Fixed `CR` advancing a `VariablePreconditioner` when stopping at the initial residual.
 * Fixed `RecordHistory()` aborting when a solve recorded only the initial residual and took no iterations.
-* Fixed `IterativeLinearSolver::Init()` rejecting a valid pair of iteration limits when the new minimum exceeded the previous maximum.
+* Fixed `IterativeLinearSolver::Init()` rejecting a valid pair of iteration limits when the new minimum exceeded the previous maximum. A nonzero initial residual within absolute tolerance no longer bypasses a positive minimum.
 * Fixed `LocalVector` and `LocalMatrix` leaking a copy of their data when destroyed after `MoveToAcceleratorAsync()` or `MoveToHostAsync()` without a call to `Sync()`. Fixed `Clear()`, `LocalVector::Allocate()` and the functions that clear the object first, such as `SetDataPtr()` and the `LocalMatrix::Allocate*()` functions, after such a move without `Sync()`: the old entries came back once `Sync()` was called, and the data passed to `SetDataPtr()` went to the other backend. These functions and the destructors now wait for the transfer and cancel the move, so the object stays on its backend.
 
 ## (Unreleased) rocALUTION 4.1.2
