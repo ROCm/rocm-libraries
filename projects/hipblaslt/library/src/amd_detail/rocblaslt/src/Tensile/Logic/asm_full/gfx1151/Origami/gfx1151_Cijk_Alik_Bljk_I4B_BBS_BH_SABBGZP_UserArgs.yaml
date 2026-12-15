@@ -273,6 +273,7 @@ DefaultSolution:
   WorkQueueStealing: 0
 Solutions:
 - SolutionIndex: 0
+  SolutionUID: 0uZr0uEIgE7F
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZP_UserArgs_MT128x96x128_MI16x16x1_SK_gfx1151
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZP_UserArgs_MT128x96x128_MI16x16x1_SK_gfx1151
@@ -502,6 +503,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 1
+  SolutionUID: 0uZr0uEJ6fCB
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZP_UserArgs_MT32x48x128_MI16x16x1_SK_gfx1151
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZP_UserArgs_MT32x48x128_MI16x16x1_SK_gfx1151
@@ -733,6 +735,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 2
+  SolutionUID: 0uZr0uEKJJTr
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZP_UserArgs_MT32x32x128_MI16x16x1_SK_gfx1151
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZP_UserArgs_MT32x32x128_MI16x16x1_SK_gfx1151
@@ -964,6 +967,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 3
+  SolutionUID: 0uZr0uEKfbQl
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZP_UserArgs_MT96x256x64_MI16x16x1_SK_gfx1151
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZP_UserArgs_MT96x256x64_MI16x16x1_SK_gfx1151
@@ -1198,6 +1202,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 4
+  SolutionUID: 0uZr0uEKjJ7I
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZP_UserArgs_MT64x64x64_MI16x16x1_SK_gfx1151
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZP_UserArgs_MT64x64x64_MI16x16x1_SK_gfx1151
@@ -1430,6 +1435,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 5
+  SolutionUID: 0uZr0uEKgLOS
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZP_UserArgs_MT32x16x256_MI16x16x1_SK_gfx1151
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZP_UserArgs_MT32x16x256_MI16x16x1_SK_gfx1151
@@ -1661,6 +1667,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 6
+  SolutionUID: 0uZr0uEKMKYd
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZP_UserArgs_MT64x96x128_MI16x16x1_SK_gfx1151
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZP_UserArgs_MT64x96x128_MI16x16x1_SK_gfx1151
@@ -1892,6 +1899,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 7
+  SolutionUID: 0uZr0uEKxzo1
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZP_UserArgs_MT64x160x64_MI16x16x1_SK_gfx1151
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZP_UserArgs_MT64x160x64_MI16x16x1_SK_gfx1151
@@ -2124,6 +2132,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 8
+  SolutionUID: 0uZr0uELdotI
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZP_UserArgs_MT128x128x64_MI16x16x1_SK_gfx1151
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZP_UserArgs_MT128x128x64_MI16x16x1_SK_gfx1151
@@ -2355,6 +2364,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 9
+  SolutionUID: 0uZr0uEKuwik
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZP_UserArgs_MT48x192x64_MI16x16x1_SK_gfx1151
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZP_UserArgs_MT48x192x64_MI16x16x1_SK_gfx1151
@@ -2589,6 +2599,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 10
+  SolutionUID: 0uZr0uELRQWv
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZP_UserArgs_MT32x64x64_MI16x16x1_SK_gfx1151
   ForceDisableShadowInit: true
   KernelNameMin: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZP_UserArgs_MT32x64x64_MI16x16x1_SK_gfx1151
@@ -2821,6 +2832,7 @@ Solutions:
   tailLoopOptA: false
   tailLoopOptB: false
 - SolutionIndex: 11
+  SolutionUID: 0uZr0uELyzTo
   1LDSBuffer: 1
   ActivationFuncCall: false
   AssertSummationElementMultiple: 64
@@ -3049,6 +3061,7 @@ Solutions:
   GlobalSplitU: 0
   TileProcessingStrategy: StreamK
 - SolutionIndex: 12
+  SolutionUID: 0uZr0uEN5ihM
   1LDSBuffer: 1
   ActivationFuncCall: false
   AssertSummationElementMultiple: 64
@@ -3277,6 +3290,7 @@ Solutions:
   GlobalSplitU: 0
   TileProcessingStrategy: StreamK
 - SolutionIndex: 13
+  SolutionUID: 0uZr0uEM816K
   1LDSBuffer: 1
   ActivationFuncCall: false
   AssertSummationElementMultiple: 64
@@ -3506,6 +3520,7 @@ Solutions:
   GlobalSplitU: 0
   TileProcessingStrategy: StreamK
 - SolutionIndex: 14
+  SolutionUID: 0uZr0uEMlpBQ
   1LDSBuffer: 1
   ActivationFuncCall: false
   AssertSummationElementMultiple: 64
@@ -3890,6 +3905,7 @@ Solutions:
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZP_UserArgs_MT1x1x1024_Dot2_gfx1151
   StaggerUMapping: 0
   SolutionIndex: 15
+  SolutionUID: 0uZr0uEMOY0F
   GlobalWriteVectorWidth: 1
   UseGeneralizedNLCOneMetadata: false
   _WorkspaceSizePerElemC: 4
@@ -4110,6 +4126,7 @@ Solutions:
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZP_UserArgs_MT2x1x512_Dot2_gfx1151
   StaggerUMapping: 0
   SolutionIndex: 16
+  SolutionUID: 0uZr0uEMt4xF
   GlobalWriteVectorWidth: 1
   UseGeneralizedNLCOneMetadata: false
   _WorkspaceSizePerElemC: 4
@@ -4330,6 +4347,7 @@ Solutions:
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZP_UserArgs_MT2x2x512_Dot2_gfx1151
   StaggerUMapping: 0
   SolutionIndex: 17
+  SolutionUID: 0uZr0uEMw1sW
   GlobalWriteVectorWidth: 1
   UseGeneralizedNLCOneMetadata: false
   _WorkspaceSizePerElemC: 4
@@ -4550,6 +4568,7 @@ Solutions:
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZP_UserArgs_MT2x2x1024_Dot2_gfx1151
   StaggerUMapping: 0
   SolutionIndex: 18
+  SolutionUID: 0uZr0uEO0aaH
   GlobalWriteVectorWidth: 1
   UseGeneralizedNLCOneMetadata: false
   _WorkspaceSizePerElemC: 4
@@ -4770,6 +4789,7 @@ Solutions:
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZP_UserArgs_MT2x3x512_Dot2_gfx1151
   StaggerUMapping: 0
   SolutionIndex: 19
+  SolutionUID: 0uZr0uENzhYw
   GlobalWriteVectorWidth: 1
   UseGeneralizedNLCOneMetadata: false
   _WorkspaceSizePerElemC: 4
@@ -4990,6 +5010,7 @@ Solutions:
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZP_UserArgs_MT2x3x1024_Dot2_gfx1151
   StaggerUMapping: 0
   SolutionIndex: 20
+  SolutionUID: 0uZr0uENiqN8
   GlobalWriteVectorWidth: 1
   UseGeneralizedNLCOneMetadata: false
   _WorkspaceSizePerElemC: 4
@@ -5210,6 +5231,7 @@ Solutions:
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZP_UserArgs_MT2x4x512_Dot2_gfx1151
   StaggerUMapping: 0
   SolutionIndex: 21
+  SolutionUID: 0uZr0uEOAHIc
   GlobalWriteVectorWidth: 1
   UseGeneralizedNLCOneMetadata: false
   _WorkspaceSizePerElemC: 4
@@ -5430,6 +5452,7 @@ Solutions:
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZP_UserArgs_MT2x4x1024_Dot2_gfx1151
   StaggerUMapping: 0
   SolutionIndex: 22
+  SolutionUID: 0uZr0uENGI2G
   GlobalWriteVectorWidth: 1
   UseGeneralizedNLCOneMetadata: false
   _WorkspaceSizePerElemC: 4
@@ -5650,6 +5673,7 @@ Solutions:
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZP_UserArgs_MT2x5x512_Dot2_gfx1151
   StaggerUMapping: 0
   SolutionIndex: 23
+  SolutionUID: 0uZr0uENYfdw
   GlobalWriteVectorWidth: 1
   UseGeneralizedNLCOneMetadata: false
   _WorkspaceSizePerElemC: 4
@@ -5870,6 +5894,7 @@ Solutions:
   CustomKernelName: RuntimeGroup_Cijk_Alik_Bljk_I4B_BBS_BH_SABBGZP_UserArgs_MT2x5x1024_Dot2_gfx1151
   StaggerUMapping: 0
   SolutionIndex: 24
+  SolutionUID: 0uZr0uENcGnO
   GlobalWriteVectorWidth: 1
   UseGeneralizedNLCOneMetadata: false
   _WorkspaceSizePerElemC: 4

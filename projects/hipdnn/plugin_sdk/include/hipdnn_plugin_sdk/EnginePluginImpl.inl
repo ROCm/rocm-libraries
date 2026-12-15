@@ -280,7 +280,7 @@ hipdnnPluginStatus_t
         }
         hipdnn_plugin_sdk::throwIfNull(numEngines);
 
-        auto totalEngines
+        const auto totalEngines
             = HIPDNN_PLUGIN_CONTAINER_TYPE::copyEngineIds(engineIds, maxEngines, *numEngines);
 
         LOG_API_SUCCESS(apiName, "numEngines=" << *numEngines << " totalEngines=" << totalEngines);
@@ -333,12 +333,14 @@ hipdnnPluginStatus_t hipdnnEnginePluginCreate(hipdnnEnginePluginHandle_t* handle
 
     return hipdnn_plugin_sdk::tryCatch([&, apiName = __func__]() {
         hipdnn_plugin_sdk::throwIfNull(handle);
+        *handle = nullptr;
 
-        auto* newHandle = new HIPDNN_PLUGIN_HANDLE_TYPE();
-        newHandle->container = containerManager.getOrCreate();
-        *handle = static_cast<hipdnnEnginePluginHandle_t>(newHandle);
+        auto container = containerManager.getOrCreate();
+        auto newHandle = std::make_unique<HIPDNN_PLUGIN_HANDLE_TYPE>();
+        newHandle->container = std::move(container);
 
-        LOG_API_SUCCESS(apiName, "createdHandle=" << static_cast<void*>(*handle));
+        LOG_API_SUCCESS(apiName, "createdHandle=" << static_cast<void*>(newHandle.get()));
+        *handle = static_cast<hipdnnEnginePluginHandle_t>(newHandle.release());
     });
 }
 
@@ -399,10 +401,11 @@ hipdnnPluginStatus_t
             opGraph->ptr, opGraph->size);
         throwIfInvalid(opGraphWrapper);
 
-        auto applicableEngines = engineManager.getApplicableEngineIds(*typedHandle, opGraphWrapper);
+        const auto applicableEngines
+            = engineManager.getApplicableEngineIds(*typedHandle, opGraphWrapper);
 
         *numEngines = 0;
-        for(auto& engineId : applicableEngines)
+        for(const auto& engineId : applicableEngines)
         {
             if(*numEngines == maxEngines)
             {
@@ -549,7 +552,7 @@ hipdnnPluginStatus_t hipdnnEnginePluginGetWorkspaceSize(hipdnnEnginePluginHandle
         hipdnn_plugin_sdk::throwIfNull(workspaceSize);
 
         auto* typedHandle = static_cast<HIPDNN_PLUGIN_HANDLE_TYPE*>(handle);
-        auto& engineManager = typedHandle->getEngineManager();
+        const auto& engineManager = typedHandle->getEngineManager();
 
         const hipdnn_flatbuffers_sdk::flatbuffer_utilities::EngineConfigWrapper engineConfigWrapper(
             engineConfig->ptr, engineConfig->size);
@@ -590,7 +593,7 @@ hipdnnPluginStatus_t
         throwIfInvalid(opGraphWrapper);
         throwIfInvalid(engineConfigWrapper);
 
-        auto& engineManager = typedHandle->getEngineManager();
+        const auto& engineManager = typedHandle->getEngineManager();
 
         auto* context = new HIPDNN_PLUGIN_CONTEXT_TYPE;
 

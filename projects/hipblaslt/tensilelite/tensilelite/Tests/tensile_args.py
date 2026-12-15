@@ -23,12 +23,17 @@ def tensileArgs(getOption, workerLockPath, world=None):
     ``CheckASMCodeSize=True``. If ``--tensile-options`` is already present,
     append the comma-separated pair to that value. YAML ``PrintTensor*``
     settings require a command-line ``ClientLogLevel`` of at least 2 (Verbose).
+
+    A nonzero ``--client-timeout`` becomes ``ClientTimeout`` in the same
+    position, so a user-supplied ``ClientTimeout`` also wins.
     """
     rv = []
     if workerLockPath:
         rv += ["--client-lock", str(workerLockPath)]
 
     rv += ["--global-parameters", "ClientLogLevel=0"]
+    if getOption("--client-timeout"):
+        rv += ["--global-parameters", f"ClientTimeout={getOption('--client-timeout')}"]
 
     extraOptions = getOption("--tensile-options")
     if extraOptions is not None:

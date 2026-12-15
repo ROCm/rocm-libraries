@@ -34,10 +34,18 @@
     },
     "R": {
       "type": "int64",
+      "range": [
+        1,
+        11
+      ],
       "description": "Filter height"
     },
     "S": {
       "type": "int64",
+      "range": [
+        1,
+        11
+      ],
       "description": "Filter width"
     },
     "pad_h": {
@@ -57,38 +65,50 @@
       "description": "Padding; 0 is unpadded"
     },
     "stride_h": {
-      "type": "int64"
+      "type": "int64",
+      "range": [
+        1,
+        4
+      ]
     },
     "stride_w": {
-      "type": "int64"
+      "type": "int64",
+      "range": [
+        1,
+        4
+      ]
     },
     "dilation_h": {
-      "type": "int64"
+      "type": "int64",
+      "range": [
+        1,
+        8
+      ]
     },
     "dilation_w": {
-      "type": "int64"
+      "type": "int64",
+      "range": [
+        1,
+        8
+      ]
     },
     "dtype": {
       "type": "enum",
       "values": [
         "fp32",
         "fp16",
-        "bf16",
-        "fp8_e4m3",
-        "fp8_e5m2",
-        "fp8_e4m3_fnuz",
-        "fp8_e5m2_fnuz",
-        "int8"
+        "bf16"
       ],
-      "description": "Element type of x, w and y. The list is the subset of the backend's eighteen convertible types that a convolution is actually run in: the float types, the fp8 pairs including the FNUZ spellings AMD hardware uses, and int8 for quantized inference. Types reached only through block scaling (fp4, fp6, int4) are declared on the quantize operations that produce them, not here."
+      "description": "Element type of x, w and y: the float types the convolution engines serve. MIOpen's convolutions take fp32, fp16 and bf16 only, and the hip-kernel-provider's fp16 and bf16. fp8 and int8 are left out until an engine serves them: declared, every corpus spent probes and archetype draws on combinations no engine accepted. Types reached only through block scaling (fp4, fp6, int4) are declared on the quantize operations that produce them, not here."
     },
     "spatial": {
       "type": "enum",
       "values": [
         "3d",
-        "2d"
+        "2d",
+        "1d"
       ],
-      "description": "2-D ([N, C, H, W]) or 3-D ([N, C, D, H, W]) convolution."
+      "description": "1-D ([N, C, W]), 2-D ([N, C, H, W]) or 3-D ([N, C, D, H, W]) convolution. A 1-D problem is rank-3 tensors, the form a 1-D graph takes in hipDNN; the same layer written one row high stays a 2-D problem, the form cuDNN and MIOpen take it in."
     },
     "D": {
       "type": "int64",
@@ -96,6 +116,10 @@
     },
     "T": {
       "type": "int64",
+      "range": [
+        1,
+        11
+      ],
       "description": "Filter depth; 1 and absent for 2-D."
     },
     "pad_d": {
@@ -106,10 +130,18 @@
       ]
     },
     "stride_d": {
-      "type": "int64"
+      "type": "int64",
+      "range": [
+        1,
+        4
+      ]
     },
     "dilation_d": {
-      "type": "int64"
+      "type": "int64",
+      "range": [
+        1,
+        8
+      ]
     },
     "layout": {
       "type": "enum",
@@ -117,8 +149,59 @@
         "channels_first",
         "channels_last"
       ],
-      "description": "NCHW/NCDHW (filter KCRS) or NHWC/NDHWC (filter KRSC) memory order."
+      "description": "NCHW/NCDHW/NCW or NHWC/NDHWC/NWC memory order of the activations; the filter is KCRS or KRSC in the same order unless storage is filter_other_layout."
+    },
+    "padding": {
+      "type": "enum",
+      "values": [
+        "symmetric",
+        "asymmetric"
+      ],
+      "weights": {
+        "symmetric": 4
+      },
+      "description": "symmetric pads every axis by pad_* on both sides. asymmetric pads one more after, on each axis whose 2*pad_* + 1 still fits the dilated filter's reach (so the total stays at most 'same'): TensorFlow's SAME at stride 2 or with an even filter, (0, 1) for a 3x3 or 2x2, (1, 2) for a 5x5. A constraint makes at least one axis asymmetric. The hip-kernel provider and hipBLASLt take it; MIOpen and the AOT engines decline it."
+    },
+    "conv_mode": {
+      "type": "enum",
+      "values": [
+        "CROSS_CORRELATION",
+        "CONVOLUTION"
+      ],
+      "weights": {
+        "CROSS_CORRELATION": 9
+      },
+      "description": "The node's FlatBuffers ConvMode. CROSS_CORRELATION is what every framework means by a convolution; CONVOLUTION flips the filter, which the hip-kernel provider and hipBLASLt run and MIOpen and the AOT engines decline."
+    },
+    "compute": {
+      "type": "enum",
+      "values": [
+        "float",
+        "half"
+      ],
+      "weights": {
+        "float": 11
+      },
+      "description": "The convolution node's and the graph's compute type (see '// types'). half only with fp16 operands. Weights are raked as shares of the whole operation and only fp16 can hold half, so 1 in 12 overall is about a quarter of the fp16 problems."
+    },
+    "storage": {
+      "type": "enum",
+      "values": [
+        "packed",
+        "channel_slice",
+        "filter_other_layout"
+      ],
+      "weights": {
+        "packed": 4
+      },
+      "description": "How the tensors sit in memory beyond their layout. packed: every tensor dense. channel_slice: x and dy are channel slices of buffers twice as wide, so their batch (and, channels-last, every spatial) stride spans twice the channels. filter_other_layout: dw is stored in the other layout from x and dy (KRSC beside NCHW, KCRS beside NHWC)."
     }
+  },
+  "model_shape_defaults": {
+    "padding": "symmetric",
+    "conv_mode": "CROSS_CORRELATION",
+    "compute": "float",
+    "storage": "packed"
   },
   "stratification_axis": "arithmetic_intensity",
   "regimes": {
@@ -207,1017 +290,176 @@
       ]
     }
   },
+  "// regime_label": "The population a problem is reported, held out and grown under: the filter's shape, the grouping and the rank. kernel: pointwise (1x1, and 1 deep in 3-D: a GEMM over channels), patch (stride equal to the filter and dilation 1 on every axis: a non-overlapping patchify such as a ViT or ConvNeXt stem or a 2x2 downsample; a dilated filter at that stride reaches past its stride and is not one), small (3 or less on each side, 3x3 and its separable halves), large (5x5 and wider, the stems and large-kernel depthwise). grouping: depthwise (one channel per group, MobileNet, ConvNeXt, X3D), grouped (ResNeXt), dense. rank: the spatial facet. Every engine family splits along these lines -- implicit GEMM against direct and Winograd kernels, depthwise and grouped kernels of their own, 3-D kernels -- so a model's accuracy is read, and its corpus grown, per label rather than over one unlabelled population.",
+  "regime_label": [
+    {
+      "name": "kernel",
+      "labels": [
+        {
+          "label": "pointwise",
+          "when": {
+            "and": [
+              {
+                "==": [
+                  "$q.R",
+                  1
+                ]
+              },
+              {
+                "==": [
+                  "$q.S",
+                  1
+                ]
+              },
+              {
+                "==": [
+                  "$q.T",
+                  1
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "label": "patch",
+          "when": {
+            "and": [
+              {"or": [{">": ["$q.R", 1]}, {">": ["$q.S", 1]}, {">": ["$q.T", 1]}]},
+              {"==": ["$q.stride_d", "$q.T"]},
+              {"==": ["$q.stride_h", "$q.R"]},
+              {"==": ["$q.stride_w", "$q.S"]},
+              {"==": ["$q.dilation_d", 1]},
+              {"==": ["$q.dilation_h", 1]},
+              {"==": ["$q.dilation_w", 1]}
+            ]
+          }
+        },
+        {
+          "label": "small",
+          "when": {
+            "and": [
+              {
+                "<=": [
+                  "$q.R",
+                  3
+                ]
+              },
+              {
+                "<=": [
+                  "$q.S",
+                  3
+                ]
+              },
+              {
+                "<=": [
+                  "$q.T",
+                  3
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "otherwise": "large"
+    },
+    {
+      "name": "grouping",
+      "labels": [
+        {
+          "label": "depthwise",
+          "when": {
+            "and": [
+              {
+                ">": [
+                  "$q.groups",
+                  1
+                ]
+              },
+              {
+                "==": [
+                  "$q.groups",
+                  "$q.C"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "label": "grouped",
+          "when": {
+            ">": [
+              "$q.groups",
+              1
+            ]
+          }
+        }
+      ],
+      "otherwise": "dense"
+    },
+    {
+      "name": "rank",
+      "labels": [
+        {
+          "label": "3d",
+          "when": {
+            "==": [
+              "$q.spatial",
+              "3d"
+            ]
+          }
+        },
+        {
+          "label": "1d",
+          "when": {
+            "==": [
+              "$q.spatial",
+              "1d"
+            ]
+          }
+        }
+      ],
+      "otherwise": "2d"
+    }
+  ],
   "graph_builder": {
     "function": "convolutionBackwardWeights",
     "source": "hipdnn_corpus_gen/GraphBuilders.hpp",
-    "arguments": [
-      {
-        "name": "xDims",
-        "kind": "expr",
-        "value": [
-          "$q.N",
-          "$q.C",
-          {
-            "when": {
-              "==": [
-                "$q.spatial",
-                "3d"
-              ]
-            },
-            "value": "$q.D"
-          },
-          "$q.H",
-          "$q.W"
-        ]
-      },
-      {
-        "name": "xStrides",
-        "kind": "expr",
-        "value": [
-          {
-            "*": [
-              {
-                "*": [
-                  "$q.C",
-                  {
-                    "if": [
-                      {
-                        "==": [
-                          "$q.spatial",
-                          "3d"
-                        ]
-                      },
-                      "$q.D",
-                      1
-                    ]
-                  }
-                ]
-              },
-              {
-                "*": [
-                  "$q.H",
-                  "$q.W"
-                ]
-              }
-            ]
-          },
-          {
-            "if": [
-              {
-                "==": [
-                  "$q.layout",
-                  "channels_last"
-                ]
-              },
-              1,
-              {
-                "*": [
-                  {
-                    "if": [
-                      {
-                        "==": [
-                          "$q.spatial",
-                          "3d"
-                        ]
-                      },
-                      "$q.D",
-                      1
-                    ]
-                  },
-                  {
-                    "*": [
-                      "$q.H",
-                      "$q.W"
-                    ]
-                  }
-                ]
-              }
-            ]
-          },
-          {
-            "when": {
-              "==": [
-                "$q.spatial",
-                "3d"
-              ]
-            },
-            "value": {
-              "if": [
-                {
-                  "==": [
-                    "$q.layout",
-                    "channels_last"
-                  ]
-                },
-                {
-                  "*": [
-                    {
-                      "*": [
-                        "$q.H",
-                        "$q.W"
-                      ]
-                    },
-                    "$q.C"
-                  ]
-                },
-                {
-                  "*": [
-                    "$q.H",
-                    "$q.W"
-                  ]
-                }
-              ]
-            }
-          },
-          {
-            "if": [
-              {
-                "==": [
-                  "$q.layout",
-                  "channels_last"
-                ]
-              },
-              {
-                "*": [
-                  "$q.W",
-                  "$q.C"
-                ]
-              },
-              "$q.W"
-            ]
-          },
-          {
-            "if": [
-              {
-                "==": [
-                  "$q.layout",
-                  "channels_last"
-                ]
-              },
-              "$q.C",
-              1
-            ]
-          }
-        ]
-      },
-      {
-        "name": "dwDims",
-        "kind": "expr",
-        "value": [
-          "$q.K",
-          {
-            "/": [
-              "$q.C",
-              "$q.groups"
-            ]
-          },
-          {
-            "when": {
-              "==": [
-                "$q.spatial",
-                "3d"
-              ]
-            },
-            "value": "$q.T"
-          },
-          "$q.R",
-          "$q.S"
-        ]
-      },
-      {
-        "name": "dwStrides",
-        "kind": "expr",
-        "value": [
-          {
-            "*": [
-              {
-                "*": [
-                  {
-                    "/": [
-                      "$q.C",
-                      "$q.groups"
-                    ]
-                  },
-                  {
-                    "if": [
-                      {
-                        "==": [
-                          "$q.spatial",
-                          "3d"
-                        ]
-                      },
-                      "$q.T",
-                      1
-                    ]
-                  }
-                ]
-              },
-              {
-                "*": [
-                  "$q.R",
-                  "$q.S"
-                ]
-              }
-            ]
-          },
-          {
-            "if": [
-              {
-                "==": [
-                  "$q.layout",
-                  "channels_last"
-                ]
-              },
-              1,
-              {
-                "*": [
-                  {
-                    "if": [
-                      {
-                        "==": [
-                          "$q.spatial",
-                          "3d"
-                        ]
-                      },
-                      "$q.T",
-                      1
-                    ]
-                  },
-                  {
-                    "*": [
-                      "$q.R",
-                      "$q.S"
-                    ]
-                  }
-                ]
-              }
-            ]
-          },
-          {
-            "when": {
-              "==": [
-                "$q.spatial",
-                "3d"
-              ]
-            },
-            "value": {
-              "if": [
-                {
-                  "==": [
-                    "$q.layout",
-                    "channels_last"
-                  ]
-                },
-                {
-                  "*": [
-                    {
-                      "*": [
-                        "$q.R",
-                        "$q.S"
-                      ]
-                    },
-                    {
-                      "/": [
-                        "$q.C",
-                        "$q.groups"
-                      ]
-                    }
-                  ]
-                },
-                {
-                  "*": [
-                    "$q.R",
-                    "$q.S"
-                  ]
-                }
-              ]
-            }
-          },
-          {
-            "if": [
-              {
-                "==": [
-                  "$q.layout",
-                  "channels_last"
-                ]
-              },
-              {
-                "*": [
-                  "$q.S",
-                  {
-                    "/": [
-                      "$q.C",
-                      "$q.groups"
-                    ]
-                  }
-                ]
-              },
-              "$q.S"
-            ]
-          },
-          {
-            "if": [
-              {
-                "==": [
-                  "$q.layout",
-                  "channels_last"
-                ]
-              },
-              {
-                "/": [
-                  "$q.C",
-                  "$q.groups"
-                ]
-              },
-              1
-            ]
-          }
-        ]
-      },
-      {
-        "name": "dyDims",
-        "kind": "expr",
-        "value": [
-          "$q.N",
-          "$q.K",
-          {
-            "when": {
-              "==": [
-                "$q.spatial",
-                "3d"
-              ]
-            },
-            "value": {
-              "ceil_div": [
-                {
-                  "-": [
-                    {
-                      "+": [
-                        "$q.D",
-                        {
-                          "*": [
-                            2,
-                            "$q.pad_d"
-                          ]
-                        }
-                      ]
-                    },
-                    {
-                      "*": [
-                        "$q.dilation_d",
-                        {
-                          "-": [
-                            "$q.T",
-                            1
-                          ]
-                        }
-                      ]
-                    }
-                  ]
-                },
-                "$q.stride_d"
-              ]
-            }
-          },
-          {
-            "ceil_div": [
-              {
-                "-": [
-                  {
-                    "+": [
-                      "$q.H",
-                      {
-                        "*": [
-                          2,
-                          "$q.pad_h"
-                        ]
-                      }
-                    ]
-                  },
-                  {
-                    "*": [
-                      "$q.dilation_h",
-                      {
-                        "-": [
-                          "$q.R",
-                          1
-                        ]
-                      }
-                    ]
-                  }
-                ]
-              },
-              "$q.stride_h"
-            ]
-          },
-          {
-            "ceil_div": [
-              {
-                "-": [
-                  {
-                    "+": [
-                      "$q.W",
-                      {
-                        "*": [
-                          2,
-                          "$q.pad_w"
-                        ]
-                      }
-                    ]
-                  },
-                  {
-                    "*": [
-                      "$q.dilation_w",
-                      {
-                        "-": [
-                          "$q.S",
-                          1
-                        ]
-                      }
-                    ]
-                  }
-                ]
-              },
-              "$q.stride_w"
-            ]
-          }
-        ]
-      },
-      {
-        "name": "dyStrides",
-        "kind": "expr",
-        "value": [
-          {
-            "*": [
-              {
-                "*": [
-                  "$q.K",
-                  {
-                    "if": [
-                      {
-                        "==": [
-                          "$q.spatial",
-                          "3d"
-                        ]
-                      },
-                      {
-                        "ceil_div": [
-                          {
-                            "-": [
-                              {
-                                "+": [
-                                  "$q.D",
-                                  {
-                                    "*": [
-                                      2,
-                                      "$q.pad_d"
-                                    ]
-                                  }
-                                ]
-                              },
-                              {
-                                "*": [
-                                  "$q.dilation_d",
-                                  {
-                                    "-": [
-                                      "$q.T",
-                                      1
-                                    ]
-                                  }
-                                ]
-                              }
-                            ]
-                          },
-                          "$q.stride_d"
-                        ]
-                      },
-                      1
-                    ]
-                  }
-                ]
-              },
-              {
-                "*": [
-                  {
-                    "ceil_div": [
-                      {
-                        "-": [
-                          {
-                            "+": [
-                              "$q.H",
-                              {
-                                "*": [
-                                  2,
-                                  "$q.pad_h"
-                                ]
-                              }
-                            ]
-                          },
-                          {
-                            "*": [
-                              "$q.dilation_h",
-                              {
-                                "-": [
-                                  "$q.R",
-                                  1
-                                ]
-                              }
-                            ]
-                          }
-                        ]
-                      },
-                      "$q.stride_h"
-                    ]
-                  },
-                  {
-                    "ceil_div": [
-                      {
-                        "-": [
-                          {
-                            "+": [
-                              "$q.W",
-                              {
-                                "*": [
-                                  2,
-                                  "$q.pad_w"
-                                ]
-                              }
-                            ]
-                          },
-                          {
-                            "*": [
-                              "$q.dilation_w",
-                              {
-                                "-": [
-                                  "$q.S",
-                                  1
-                                ]
-                              }
-                            ]
-                          }
-                        ]
-                      },
-                      "$q.stride_w"
-                    ]
-                  }
-                ]
-              }
-            ]
-          },
-          {
-            "if": [
-              {
-                "==": [
-                  "$q.layout",
-                  "channels_last"
-                ]
-              },
-              1,
-              {
-                "*": [
-                  {
-                    "if": [
-                      {
-                        "==": [
-                          "$q.spatial",
-                          "3d"
-                        ]
-                      },
-                      {
-                        "ceil_div": [
-                          {
-                            "-": [
-                              {
-                                "+": [
-                                  "$q.D",
-                                  {
-                                    "*": [
-                                      2,
-                                      "$q.pad_d"
-                                    ]
-                                  }
-                                ]
-                              },
-                              {
-                                "*": [
-                                  "$q.dilation_d",
-                                  {
-                                    "-": [
-                                      "$q.T",
-                                      1
-                                    ]
-                                  }
-                                ]
-                              }
-                            ]
-                          },
-                          "$q.stride_d"
-                        ]
-                      },
-                      1
-                    ]
-                  },
-                  {
-                    "*": [
-                      {
-                        "ceil_div": [
-                          {
-                            "-": [
-                              {
-                                "+": [
-                                  "$q.H",
-                                  {
-                                    "*": [
-                                      2,
-                                      "$q.pad_h"
-                                    ]
-                                  }
-                                ]
-                              },
-                              {
-                                "*": [
-                                  "$q.dilation_h",
-                                  {
-                                    "-": [
-                                      "$q.R",
-                                      1
-                                    ]
-                                  }
-                                ]
-                              }
-                            ]
-                          },
-                          "$q.stride_h"
-                        ]
-                      },
-                      {
-                        "ceil_div": [
-                          {
-                            "-": [
-                              {
-                                "+": [
-                                  "$q.W",
-                                  {
-                                    "*": [
-                                      2,
-                                      "$q.pad_w"
-                                    ]
-                                  }
-                                ]
-                              },
-                              {
-                                "*": [
-                                  "$q.dilation_w",
-                                  {
-                                    "-": [
-                                      "$q.S",
-                                      1
-                                    ]
-                                  }
-                                ]
-                              }
-                            ]
-                          },
-                          "$q.stride_w"
-                        ]
-                      }
-                    ]
-                  }
-                ]
-              }
-            ]
-          },
-          {
-            "when": {
-              "==": [
-                "$q.spatial",
-                "3d"
-              ]
-            },
-            "value": {
-              "if": [
-                {
-                  "==": [
-                    "$q.layout",
-                    "channels_last"
-                  ]
-                },
-                {
-                  "*": [
-                    {
-                      "*": [
-                        {
-                          "ceil_div": [
-                            {
-                              "-": [
-                                {
-                                  "+": [
-                                    "$q.H",
-                                    {
-                                      "*": [
-                                        2,
-                                        "$q.pad_h"
-                                      ]
-                                    }
-                                  ]
-                                },
-                                {
-                                  "*": [
-                                    "$q.dilation_h",
-                                    {
-                                      "-": [
-                                        "$q.R",
-                                        1
-                                      ]
-                                    }
-                                  ]
-                                }
-                              ]
-                            },
-                            "$q.stride_h"
-                          ]
-                        },
-                        {
-                          "ceil_div": [
-                            {
-                              "-": [
-                                {
-                                  "+": [
-                                    "$q.W",
-                                    {
-                                      "*": [
-                                        2,
-                                        "$q.pad_w"
-                                      ]
-                                    }
-                                  ]
-                                },
-                                {
-                                  "*": [
-                                    "$q.dilation_w",
-                                    {
-                                      "-": [
-                                        "$q.S",
-                                        1
-                                      ]
-                                    }
-                                  ]
-                                }
-                              ]
-                            },
-                            "$q.stride_w"
-                          ]
-                        }
-                      ]
-                    },
-                    "$q.K"
-                  ]
-                },
-                {
-                  "*": [
-                    {
-                      "ceil_div": [
-                        {
-                          "-": [
-                            {
-                              "+": [
-                                "$q.H",
-                                {
-                                  "*": [
-                                    2,
-                                    "$q.pad_h"
-                                  ]
-                                }
-                              ]
-                            },
-                            {
-                              "*": [
-                                "$q.dilation_h",
-                                {
-                                  "-": [
-                                    "$q.R",
-                                    1
-                                  ]
-                                }
-                              ]
-                            }
-                          ]
-                        },
-                        "$q.stride_h"
-                      ]
-                    },
-                    {
-                      "ceil_div": [
-                        {
-                          "-": [
-                            {
-                              "+": [
-                                "$q.W",
-                                {
-                                  "*": [
-                                    2,
-                                    "$q.pad_w"
-                                  ]
-                                }
-                              ]
-                            },
-                            {
-                              "*": [
-                                "$q.dilation_w",
-                                {
-                                  "-": [
-                                    "$q.S",
-                                    1
-                                  ]
-                                }
-                              ]
-                            }
-                          ]
-                        },
-                        "$q.stride_w"
-                      ]
-                    }
-                  ]
-                }
-              ]
-            }
-          },
-          {
-            "if": [
-              {
-                "==": [
-                  "$q.layout",
-                  "channels_last"
-                ]
-              },
-              {
-                "*": [
-                  {
-                    "ceil_div": [
-                      {
-                        "-": [
-                          {
-                            "+": [
-                              "$q.W",
-                              {
-                                "*": [
-                                  2,
-                                  "$q.pad_w"
-                                ]
-                              }
-                            ]
-                          },
-                          {
-                            "*": [
-                              "$q.dilation_w",
-                              {
-                                "-": [
-                                  "$q.S",
-                                  1
-                                ]
-                              }
-                            ]
-                          }
-                        ]
-                      },
-                      "$q.stride_w"
-                    ]
-                  },
-                  "$q.K"
-                ]
-              },
-              {
-                "ceil_div": [
-                  {
-                    "-": [
-                      {
-                        "+": [
-                          "$q.W",
-                          {
-                            "*": [
-                              2,
-                              "$q.pad_w"
-                            ]
-                          }
-                        ]
-                      },
-                      {
-                        "*": [
-                          "$q.dilation_w",
-                          {
-                            "-": [
-                              "$q.S",
-                              1
-                            ]
-                          }
-                        ]
-                      }
-                    ]
-                  },
-                  "$q.stride_w"
-                ]
-              }
-            ]
-          },
-          {
-            "if": [
-              {
-                "==": [
-                  "$q.layout",
-                  "channels_last"
-                ]
-              },
-              "$q.K",
-              1
-            ]
-          }
-        ]
-      },
-      {
-        "name": "prePadding",
-        "kind": "expr",
-        "value": [
-          {
-            "when": {
-              "==": [
-                "$q.spatial",
-                "3d"
-              ]
-            },
-            "value": "$q.pad_d"
-          },
-          "$q.pad_h",
-          "$q.pad_w"
-        ]
-      },
-      {
-        "name": "postPadding",
-        "kind": "expr",
-        "value": [
-          {
-            "when": {
-              "==": [
-                "$q.spatial",
-                "3d"
-              ]
-            },
-            "value": "$q.pad_d"
-          },
-          "$q.pad_h",
-          "$q.pad_w"
-        ]
-      },
-      {
-        "name": "convStrides",
-        "kind": "expr",
-        "value": [
-          {
-            "when": {
-              "==": [
-                "$q.spatial",
-                "3d"
-              ]
-            },
-            "value": "$q.stride_d"
-          },
-          "$q.stride_h",
-          "$q.stride_w"
-        ]
-      },
-      {
-        "name": "convDilation",
-        "kind": "expr",
-        "value": [
-          {
-            "when": {
-              "==": [
-                "$q.spatial",
-                "3d"
-              ]
-            },
-            "value": "$q.dilation_d"
-          },
-          "$q.dilation_h",
-          "$q.dilation_w"
-        ]
-      },
-      {
-        "name": "dataType",
-        "kind": "dtype_of",
-        "source": "$q.dtype"
-      },
-      {
-        "name": "computeDataType",
-        "kind": "constant",
-        "constant": "float"
-      },
-      {
-        "name": "intermediateDataType",
-        "kind": "constant",
-        "constant": "float"
-      }
+    "let": [
+      {"name": "deep", "value": {"if": [{"==": ["$q.spatial", "3d"]}, 1, 0]}},
+      {"name": "flat", "value": {"if": [{"==": ["$q.spatial", "1d"]}, 1, 0]}},
+      {"name": "last", "value": {"if": [{"==": ["$q.layout", "channels_last"]}, 1, 0]}},
+      {"name": "filter_last", "value": {"if": [{"==": ["$q.storage", "filter_other_layout"]}, {"-": [1, "$let.last"]}, "$let.last"]}},
+      {"name": "in_c", "value": {"if": [{"==": ["$q.storage", "channel_slice"]}, {"*": [2, "$q.C"]}, "$q.C"]}},
+      {"name": "out_c", "value": {"if": [{"==": ["$q.storage", "channel_slice"]}, {"*": [2, "$q.K"]}, "$q.K"]}},
+      {"name": "cg", "value": {"/": ["$q.C", "$q.groups"]}},
+      {"name": "d", "value": {"if": [{"==": ["$let.deep", 1]}, "$q.D", 1]}},
+      {"name": "h", "value": {"if": [{"==": ["$let.flat", 0]}, "$q.H", 1]}},
+      {"name": "t", "value": {"if": [{"==": ["$let.deep", 1]}, "$q.T", 1]}},
+      {"name": "r", "value": {"if": [{"==": ["$let.flat", 0]}, "$q.R", 1]}},
+      {"name": "post_d", "value": {"+": ["$q.pad_d", {"if": [{"and": [{"==": ["$q.padding", "asymmetric"]}, {"<=": [{"+": [{"*": [2, "$q.pad_d"]}, 1]}, {"*": ["$q.dilation_d", {"-": ["$q.T", 1]}]}]}]}, 1, 0]}]}},
+      {"name": "post_h", "value": {"+": ["$q.pad_h", {"if": [{"and": [{"==": ["$q.padding", "asymmetric"]}, {"<=": [{"+": [{"*": [2, "$q.pad_h"]}, 1]}, {"*": ["$q.dilation_h", {"-": ["$q.R", 1]}]}]}]}, 1, 0]}]}},
+      {"name": "post_w", "value": {"+": ["$q.pad_w", {"if": [{"and": [{"==": ["$q.padding", "asymmetric"]}, {"<=": [{"+": [{"*": [2, "$q.pad_w"]}, 1]}, {"*": ["$q.dilation_w", {"-": ["$q.S", 1]}]}]}]}, 1, 0]}]}},
+      {"name": "out_d", "value": {"if": [{"==": ["$let.deep", 1]}, {"ceil_div": [{"-": [{"+": [{"+": ["$q.D", "$q.pad_d"]}, "$let.post_d"]}, {"*": ["$q.dilation_d", {"-": ["$q.T", 1]}]}]}, "$q.stride_d"]}, 1]}},
+      {"name": "out_h", "value": {"if": [{"==": ["$let.flat", 0]}, {"ceil_div": [{"-": [{"+": [{"+": ["$q.H", "$q.pad_h"]}, "$let.post_h"]}, {"*": ["$q.dilation_h", {"-": ["$q.R", 1]}]}]}, "$q.stride_h"]}, 1]}},
+      {"name": "out_w", "value": {"ceil_div": [{"-": [{"+": [{"+": ["$q.W", "$q.pad_w"]}, "$let.post_w"]}, {"*": ["$q.dilation_w", {"-": ["$q.S", 1]}]}]}, "$q.stride_w"]}}
     ],
-    "// types": "Operands carry the declared dtype; accumulation is fp32 regardless. That is what mixed precision means -- fp16 or bf16 storage with fp32 accumulate -- and it is also a hard gate: MIOpen's convolution builder declines any node whose compute_data_type is not FLOAT, so a uniform-fp16 graph is refused before applicability is even considered."
+    "arguments": [
+      {"name": "xDims", "kind": "expr", "value": ["$q.N", "$q.C", {"when": {"==": ["$let.deep", 1]}, "value": "$q.D"}, {"when": {"==": ["$let.flat", 0]}, "value": "$q.H"}, "$q.W"]},
+      {"name": "xStrides", "kind": "expr", "value": [{"*": [{"*": [{"*": ["$let.in_c", "$let.d"]}, "$let.h"]}, "$q.W"]}, {"if": [{"==": ["$let.last", 1]}, 1, {"*": [{"*": ["$let.d", "$let.h"]}, "$q.W"]}]}, {"when": {"==": ["$let.deep", 1]}, "value": {"if": [{"==": ["$let.last", 1]}, {"*": [{"*": ["$let.h", "$q.W"]}, "$let.in_c"]}, {"*": ["$let.h", "$q.W"]}]}}, {"when": {"==": ["$let.flat", 0]}, "value": {"if": [{"==": ["$let.last", 1]}, {"*": ["$q.W", "$let.in_c"]}, "$q.W"]}}, {"if": [{"==": ["$let.last", 1]}, "$let.in_c", 1]}]},
+      {"name": "dwDims", "kind": "expr", "value": ["$q.K", "$let.cg", {"when": {"==": ["$let.deep", 1]}, "value": "$q.T"}, {"when": {"==": ["$let.flat", 0]}, "value": "$q.R"}, "$q.S"]},
+      {"name": "dwStrides", "kind": "expr", "value": [{"*": [{"*": [{"*": ["$let.cg", "$let.t"]}, "$let.r"]}, "$q.S"]}, {"if": [{"==": ["$let.filter_last", 1]}, 1, {"*": [{"*": ["$let.t", "$let.r"]}, "$q.S"]}]}, {"when": {"==": ["$let.deep", 1]}, "value": {"if": [{"==": ["$let.filter_last", 1]}, {"*": [{"*": ["$let.r", "$q.S"]}, "$let.cg"]}, {"*": ["$let.r", "$q.S"]}]}}, {"when": {"==": ["$let.flat", 0]}, "value": {"if": [{"==": ["$let.filter_last", 1]}, {"*": ["$q.S", "$let.cg"]}, "$q.S"]}}, {"if": [{"==": ["$let.filter_last", 1]}, "$let.cg", 1]}]},
+      {"name": "dyDims", "kind": "expr", "value": ["$q.N", "$q.K", {"when": {"==": ["$let.deep", 1]}, "value": "$let.out_d"}, {"when": {"==": ["$let.flat", 0]}, "value": "$let.out_h"}, "$let.out_w"]},
+      {"name": "dyStrides", "kind": "expr", "value": [{"*": [{"*": [{"*": ["$let.out_c", "$let.out_d"]}, "$let.out_h"]}, "$let.out_w"]}, {"if": [{"==": ["$let.last", 1]}, 1, {"*": [{"*": ["$let.out_d", "$let.out_h"]}, "$let.out_w"]}]}, {"when": {"==": ["$let.deep", 1]}, "value": {"if": [{"==": ["$let.last", 1]}, {"*": [{"*": ["$let.out_h", "$let.out_w"]}, "$let.out_c"]}, {"*": ["$let.out_h", "$let.out_w"]}]}}, {"when": {"==": ["$let.flat", 0]}, "value": {"if": [{"==": ["$let.last", 1]}, {"*": ["$let.out_w", "$let.out_c"]}, "$let.out_w"]}}, {"if": [{"==": ["$let.last", 1]}, "$let.out_c", 1]}]},
+      {"name": "prePadding", "kind": "expr", "value": [{"when": {"==": ["$let.deep", 1]}, "value": "$q.pad_d"}, {"when": {"==": ["$let.flat", 0]}, "value": "$q.pad_h"}, "$q.pad_w"]},
+      {"name": "postPadding", "kind": "expr", "value": [{"when": {"==": ["$let.deep", 1]}, "value": "$let.post_d"}, {"when": {"==": ["$let.flat", 0]}, "value": "$let.post_h"}, "$let.post_w"]},
+      {"name": "convStrides", "kind": "expr", "value": [{"when": {"==": ["$let.deep", 1]}, "value": "$q.stride_d"}, {"when": {"==": ["$let.flat", 0]}, "value": "$q.stride_h"}, "$q.stride_w"]},
+      {"name": "convDilation", "kind": "expr", "value": [{"when": {"==": ["$let.deep", 1]}, "value": "$q.dilation_d"}, {"when": {"==": ["$let.flat", 0]}, "value": "$q.dilation_h"}, "$q.dilation_w"]},
+      {"name": "convMode", "kind": "direct", "source": "$q.conv_mode"},
+      {"name": "dataType", "kind": "dtype_of", "source": "$q.dtype"},
+      {"name": "computeDataType", "kind": "dtype_of", "source": "$q.compute"},
+      {"name": "intermediateDataType", "kind": "constant", "constant": "float"}
+    ],
+    "// types": "Operands carry the declared dtype; the convolution accumulates in `compute`. float is the mixed precision every engine serves -- fp16 or bf16 storage with fp32 accumulate -- and the only compute MIOpen's convolution builder accepts. half (fp16 operands only) is the fp16-accumulate regime the hip-kernel provider's shared parser and hipBLASLt take and FFT, GROUP_VALU, NARROW, the AOT engines and MIOpen decline."
   },
   "constraints": [
     {
@@ -1384,7 +626,203 @@
           ]
         }
       ]
-    }
+    },
+    {
+      "<=": [
+        {
+          "*": [
+            2,
+            "$q.pad_h"
+          ]
+        },
+        {
+          "+": [
+            {
+              "*": [
+                "$q.dilation_h",
+                {
+                  "-": [
+                    "$q.R",
+                    1
+                  ]
+                }
+              ]
+            },
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "<=": [
+        {
+          "*": [
+            2,
+            "$q.pad_w"
+          ]
+        },
+        {
+          "+": [
+            {
+              "*": [
+                "$q.dilation_w",
+                {
+                  "-": [
+                    "$q.S",
+                    1
+                  ]
+                }
+              ]
+            },
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "<=": [
+        {
+          "*": [
+            2,
+            "$q.pad_d"
+          ]
+        },
+        {
+          "+": [
+            {
+              "*": [
+                "$q.dilation_d",
+                {
+                  "-": [
+                    "$q.T",
+                    1
+                  ]
+                }
+              ]
+            },
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "or": [
+        {
+          "==": [
+            "$q.R",
+            1
+          ]
+        },
+        {
+          "<=": [
+            "$q.stride_h",
+            {
+              "+": [
+                {
+                  "*": [
+                    "$q.dilation_h",
+                    {
+                      "-": [
+                        "$q.R",
+                        1
+                      ]
+                    }
+                  ]
+                },
+                1
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "or": [
+        {
+          "==": [
+            "$q.S",
+            1
+          ]
+        },
+        {
+          "<=": [
+            "$q.stride_w",
+            {
+              "+": [
+                {
+                  "*": [
+                    "$q.dilation_w",
+                    {
+                      "-": [
+                        "$q.S",
+                        1
+                      ]
+                    }
+                  ]
+                },
+                1
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "or": [
+        {
+          "==": [
+            "$q.T",
+            1
+          ]
+        },
+        {
+          "<=": [
+            "$q.stride_d",
+            {
+              "+": [
+                {
+                  "*": [
+                    "$q.dilation_d",
+                    {
+                      "-": [
+                        "$q.T",
+                        1
+                      ]
+                    }
+                  ]
+                },
+                1
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "or": [
+        {
+          "!=": [
+            "$q.spatial",
+            "3d"
+          ]
+        },
+        {
+          ">": [
+            "$q.D",
+            1
+          ]
+        },
+        {
+          ">": [
+            "$q.T",
+            1
+          ]
+        }
+      ]
+    },
+    {"or": [{"!=": ["$q.spatial", "1d"]}, {"and": [{"==": ["$q.H", 1]}, {"==": ["$q.R", 1]}, {"==": ["$q.pad_h", 0]}, {"==": ["$q.stride_h", 1]}, {"==": ["$q.dilation_h", 1]}]}]},
+    {"or": [{"==": ["$q.padding", "symmetric"]}, {"<=": [{"+": [{"*": [2, "$q.pad_h"]}, 1]}, {"*": ["$q.dilation_h", {"-": ["$q.R", 1]}]}]}, {"<=": [{"+": [{"*": [2, "$q.pad_w"]}, 1]}, {"*": ["$q.dilation_w", {"-": ["$q.S", 1]}]}]}, {"and": [{"==": ["$q.spatial", "3d"]}, {"<=": [{"+": [{"*": [2, "$q.pad_d"]}, 1]}, {"*": ["$q.dilation_d", {"-": ["$q.T", 1]}]}]}]}]},
+    {"or": [{"==": ["$q.compute", "float"]}, {"==": ["$q.dtype", "fp16"]}]}
   ],
   "archetypes": [
     {
@@ -3275,6 +2713,852 @@
       }
     },
     {
+      "name": "conformer_depthwise_1d_k31",
+      "source": "Conformer (Gulati et al., 2020); kernel 31 as in the ESPnet and NeMo Conformer recipes",
+      "note": "the convolution module's depthwise convolution over time, one row high: width 31 with same padding at the S/M/L encoder widths, over 10 to 60 s of 40 ms frames",
+      "values": {
+        "N": [
+          1,
+          8,
+          16,
+          32
+        ],
+        "C": [
+          144,
+          256,
+          512
+        ],
+        "K": [
+          "$q.C"
+        ],
+        "groups": [
+          "$q.C"
+        ],
+        "H": [
+          1
+        ],
+        "R": [
+          1
+        ],
+        "pad_h": [
+          0
+        ],
+        "stride_h": [
+          1
+        ],
+        "dilation_h": [
+          1
+        ],
+        "W": [
+          250,
+          500,
+          1000,
+          1500
+        ],
+        "S": [
+          31
+        ],
+        "pad_w": [
+          15
+        ],
+        "stride_w": [
+          1
+        ],
+        "dilation_w": [
+          1
+        ],
+        "D": [
+          1
+        ],
+        "T": [
+          1
+        ],
+        "pad_d": [
+          0
+        ],
+        "stride_d": [
+          1
+        ],
+        "dilation_d": [
+          1
+        ]
+      }
+    },
+    {
+      "name": "wav2vec2_feature_encoder_k10s5",
+      "source": "wav2vec 2.0 (Baevski et al., 2020) feature encoder, first layer; also HuBERT and WavLM",
+      "note": "the raw-waveform stem, one row high: one input channel, 512 filters of width 10 at stride 5 over 1, 5 and 10 s of 16 kHz audio",
+      "values": {
+        "N": [
+          1,
+          4,
+          8
+        ],
+        "C": [
+          1
+        ],
+        "K": [
+          512
+        ],
+        "groups": [
+          1
+        ],
+        "H": [
+          1
+        ],
+        "R": [
+          1
+        ],
+        "pad_h": [
+          0
+        ],
+        "stride_h": [
+          1
+        ],
+        "dilation_h": [
+          1
+        ],
+        "W": [
+          16000,
+          80000,
+          160000
+        ],
+        "S": [
+          10
+        ],
+        "pad_w": [
+          0
+        ],
+        "stride_w": [
+          5
+        ],
+        "dilation_w": [
+          1
+        ],
+        "D": [
+          1
+        ],
+        "T": [
+          1
+        ],
+        "pad_d": [
+          0
+        ],
+        "stride_d": [
+          1
+        ],
+        "dilation_d": [
+          1
+        ]
+      }
+    },
+    {
+      "name": "wav2vec2_feature_encoder_k3s2",
+      "source": "wav2vec 2.0 (Baevski et al., 2020) feature encoder, layers 2 to 5; also HuBERT and WavLM",
+      "note": "512 to 512 channels, width 3 at stride 2, one row high, over the lengths the stem leaves for 1, 5 and 10 s of audio",
+      "values": {
+        "N": [
+          1,
+          4,
+          8
+        ],
+        "C": [
+          512
+        ],
+        "K": [
+          "$q.C"
+        ],
+        "groups": [
+          1
+        ],
+        "H": [
+          1
+        ],
+        "R": [
+          1
+        ],
+        "pad_h": [
+          0
+        ],
+        "stride_h": [
+          1
+        ],
+        "dilation_h": [
+          1
+        ],
+        "W": [
+          399,
+          799,
+          1599,
+          3199,
+          15999,
+          31999
+        ],
+        "S": [
+          3
+        ],
+        "pad_w": [
+          0
+        ],
+        "stride_w": [
+          2
+        ],
+        "dilation_w": [
+          1
+        ],
+        "D": [
+          1
+        ],
+        "T": [
+          1
+        ],
+        "pad_d": [
+          0
+        ],
+        "stride_d": [
+          1
+        ],
+        "dilation_d": [
+          1
+        ]
+      }
+    },
+    {
+      "name": "whisper_encoder_conv1",
+      "source": "Whisper (Radford et al., 2022) audio encoder, first convolution",
+      "note": "log-mel bins (80; 128 for large-v3) to the model width (tiny through large), width 3 with same padding, one row high over 3000 frames (30 s)",
+      "values": {
+        "N": [
+          1,
+          4,
+          8,
+          16
+        ],
+        "C": [
+          80,
+          128
+        ],
+        "K": [
+          384,
+          512,
+          768,
+          1024,
+          1280
+        ],
+        "groups": [
+          1
+        ],
+        "H": [
+          1
+        ],
+        "R": [
+          1
+        ],
+        "pad_h": [
+          0
+        ],
+        "stride_h": [
+          1
+        ],
+        "dilation_h": [
+          1
+        ],
+        "W": [
+          3000
+        ],
+        "S": [
+          3
+        ],
+        "pad_w": [
+          1
+        ],
+        "stride_w": [
+          1
+        ],
+        "dilation_w": [
+          1
+        ],
+        "D": [
+          1
+        ],
+        "T": [
+          1
+        ],
+        "pad_d": [
+          0
+        ],
+        "stride_d": [
+          1
+        ],
+        "dilation_d": [
+          1
+        ]
+      }
+    },
+    {
+      "name": "whisper_encoder_conv2",
+      "source": "Whisper (Radford et al., 2022) audio encoder, second convolution",
+      "note": "the model width to itself, width 3 at stride 2, one row high, halving 3000 frames to the encoder's 1500 positions",
+      "values": {
+        "N": [
+          1,
+          4,
+          8,
+          16
+        ],
+        "C": [
+          384,
+          512,
+          768,
+          1024,
+          1280
+        ],
+        "K": [
+          "$q.C"
+        ],
+        "groups": [
+          1
+        ],
+        "H": [
+          1
+        ],
+        "R": [
+          1
+        ],
+        "pad_h": [
+          0
+        ],
+        "stride_h": [
+          1
+        ],
+        "dilation_h": [
+          1
+        ],
+        "W": [
+          3000
+        ],
+        "S": [
+          3
+        ],
+        "pad_w": [
+          1
+        ],
+        "stride_w": [
+          2
+        ],
+        "dilation_w": [
+          1
+        ],
+        "D": [
+          1
+        ],
+        "T": [
+          1
+        ],
+        "pad_d": [
+          0
+        ],
+        "stride_d": [
+          1
+        ],
+        "dilation_d": [
+          1
+        ]
+      }
+    },
+    {
+      "name": "inception_v3_1x7",
+      "source": "Inception-v3 (Szegedy et al., 2016), the factorised 7x7 of the 17x17 modules",
+      "note": "the 1x7 half of a 7x7 split into 1x7 and 7x1, same padding, at the 17x17 grid's widths",
+      "values": {
+        "N": [
+          1,
+          8,
+          32,
+          64,
+          128
+        ],
+        "C": [
+          128,
+          160,
+          192
+        ],
+        "K": [
+          128,
+          160,
+          192
+        ],
+        "groups": [
+          1
+        ],
+        "H": [
+          17
+        ],
+        "W": [
+          "$q.H"
+        ],
+        "R": [
+          1
+        ],
+        "S": [
+          7
+        ],
+        "pad_h": [
+          0
+        ],
+        "pad_w": [
+          3
+        ],
+        "stride_h": [
+          1
+        ],
+        "stride_w": [
+          "$q.stride_h"
+        ],
+        "dilation_h": [
+          1
+        ],
+        "dilation_w": [
+          "$q.dilation_h"
+        ],
+        "D": [
+          1
+        ],
+        "T": [
+          1
+        ],
+        "pad_d": [
+          0
+        ],
+        "stride_d": [
+          1
+        ],
+        "dilation_d": [
+          1
+        ]
+      }
+    },
+    {
+      "name": "inception_v3_7x1",
+      "source": "Inception-v3 (Szegedy et al., 2016), the factorised 7x7 of the 17x17 modules",
+      "note": "the 7x1 half of a 7x7 split into 1x7 and 7x1, same padding, at the 17x17 grid's widths",
+      "values": {
+        "N": [
+          1,
+          8,
+          32,
+          64,
+          128
+        ],
+        "C": [
+          128,
+          160,
+          192
+        ],
+        "K": [
+          128,
+          160,
+          192
+        ],
+        "groups": [
+          1
+        ],
+        "H": [
+          17
+        ],
+        "W": [
+          "$q.H"
+        ],
+        "R": [
+          7
+        ],
+        "S": [
+          1
+        ],
+        "pad_h": [
+          3
+        ],
+        "pad_w": [
+          0
+        ],
+        "stride_h": [
+          1
+        ],
+        "stride_w": [
+          "$q.stride_h"
+        ],
+        "dilation_h": [
+          1
+        ],
+        "dilation_w": [
+          "$q.dilation_h"
+        ],
+        "D": [
+          1
+        ],
+        "T": [
+          1
+        ],
+        "pad_d": [
+          0
+        ],
+        "stride_d": [
+          1
+        ],
+        "dilation_d": [
+          1
+        ]
+      }
+    },
+    {
+      "name": "inception_v3_1x3",
+      "source": "Inception-v3 (Szegedy et al., 2016), the expanded 8x8 modules",
+      "note": "the 1x3 branch beside the 3x1, same padding, at the 8x8 grid",
+      "values": {
+        "N": [
+          1,
+          8,
+          32,
+          64,
+          128
+        ],
+        "C": [
+          384
+        ],
+        "K": [
+          384
+        ],
+        "groups": [
+          1
+        ],
+        "H": [
+          8
+        ],
+        "W": [
+          "$q.H"
+        ],
+        "R": [
+          1
+        ],
+        "S": [
+          3
+        ],
+        "pad_h": [
+          0
+        ],
+        "pad_w": [
+          1
+        ],
+        "stride_h": [
+          1
+        ],
+        "stride_w": [
+          "$q.stride_h"
+        ],
+        "dilation_h": [
+          1
+        ],
+        "dilation_w": [
+          "$q.dilation_h"
+        ],
+        "D": [
+          1
+        ],
+        "T": [
+          1
+        ],
+        "pad_d": [
+          0
+        ],
+        "stride_d": [
+          1
+        ],
+        "dilation_d": [
+          1
+        ]
+      }
+    },
+    {
+      "name": "inception_v3_3x1",
+      "source": "Inception-v3 (Szegedy et al., 2016), the expanded 8x8 modules",
+      "note": "the 3x1 branch beside the 1x3, same padding, at the 8x8 grid",
+      "values": {
+        "N": [
+          1,
+          8,
+          32,
+          64,
+          128
+        ],
+        "C": [
+          384
+        ],
+        "K": [
+          384
+        ],
+        "groups": [
+          1
+        ],
+        "H": [
+          8
+        ],
+        "W": [
+          "$q.H"
+        ],
+        "R": [
+          3
+        ],
+        "S": [
+          1
+        ],
+        "pad_h": [
+          1
+        ],
+        "pad_w": [
+          0
+        ],
+        "stride_h": [
+          1
+        ],
+        "stride_w": [
+          "$q.stride_h"
+        ],
+        "dilation_h": [
+          1
+        ],
+        "dilation_w": [
+          "$q.dilation_h"
+        ],
+        "D": [
+          1
+        ],
+        "T": [
+          1
+        ],
+        "pad_d": [
+          0
+        ],
+        "stride_d": [
+          1
+        ],
+        "dilation_d": [
+          1
+        ]
+      }
+    },
+    {
+      "name": "replknet_depthwise_31x31",
+      "source": "RepLKNet-31B and 31L (Ding et al., 2022), first stage",
+      "note": "a 31x31 depthwise convolution with same padding at the first stage's 56x56 grid",
+      "values": {
+        "N": [
+          1,
+          8,
+          32,
+          64
+        ],
+        "C": [
+          128,
+          192
+        ],
+        "K": [
+          "$q.C"
+        ],
+        "groups": [
+          "$q.C"
+        ],
+        "H": [
+          56
+        ],
+        "W": [
+          "$q.H"
+        ],
+        "R": [
+          31
+        ],
+        "S": [
+          "$q.R"
+        ],
+        "pad_h": [
+          15
+        ],
+        "pad_w": [
+          "$q.pad_h"
+        ],
+        "stride_h": [
+          1
+        ],
+        "stride_w": [
+          "$q.stride_h"
+        ],
+        "dilation_h": [
+          1
+        ],
+        "dilation_w": [
+          "$q.dilation_h"
+        ],
+        "D": [
+          1
+        ],
+        "T": [
+          1
+        ],
+        "pad_d": [
+          0
+        ],
+        "stride_d": [
+          1
+        ],
+        "dilation_d": [
+          1
+        ]
+      }
+    },
+    {
+      "name": "deeplab_aspp_3x3",
+      "source": "DeepLabv3 (Chen et al., 2017), atrous spatial pyramid pooling",
+      "note": "the three atrous 3x3 branches, rates 6, 12 and 18 with padding equal to the rate, from the backbone's 2048 channels to 256 at output stride 16: 33x33 for a 513 crop, 49x49 for 769",
+      "values": {
+        "N": [
+          1,
+          4,
+          8,
+          16
+        ],
+        "C": [
+          2048
+        ],
+        "K": [
+          256
+        ],
+        "groups": [
+          1
+        ],
+        "H": [
+          33,
+          49
+        ],
+        "W": [
+          "$q.H"
+        ],
+        "R": [
+          3
+        ],
+        "S": [
+          "$q.R"
+        ],
+        "pad_h": [
+          "$q.dilation_h"
+        ],
+        "pad_w": [
+          "$q.pad_h"
+        ],
+        "stride_h": [
+          1
+        ],
+        "stride_w": [
+          "$q.stride_h"
+        ],
+        "dilation_h": [
+          6,
+          12,
+          18
+        ],
+        "dilation_w": [
+          "$q.dilation_h"
+        ],
+        "D": [
+          1
+        ],
+        "T": [
+          1
+        ],
+        "pad_d": [
+          0
+        ],
+        "stride_d": [
+          1
+        ],
+        "dilation_d": [
+          1
+        ]
+      }
+    },
+    {
+      "name": "vit_patch_embed_14",
+      "source": "CLIP ViT-L/14 (Radford et al., 2021) and DINOv2 (Oquab et al., 2023)",
+      "note": "non-overlapping 14x14 patch projection",
+      "values": {
+        "N": [
+          1,
+          4,
+          8,
+          16,
+          32,
+          64
+        ],
+        "C": [
+          3
+        ],
+        "K": [
+          768,
+          1024,
+          1280,
+          1536
+        ],
+        "groups": [
+          1
+        ],
+        "H": [
+          224,
+          336,
+          518
+        ],
+        "W": [
+          "$q.H"
+        ],
+        "R": [
+          14
+        ],
+        "S": [
+          "$q.R"
+        ],
+        "pad_h": [
+          0
+        ],
+        "pad_w": [
+          "$q.pad_h"
+        ],
+        "stride_h": [
+          14
+        ],
+        "stride_w": [
+          "$q.stride_h"
+        ],
+        "dilation_h": [
+          1
+        ],
+        "dilation_w": [
+          "$q.dilation_h"
+        ],
+        "D": [
+          1
+        ],
+        "T": [
+          1
+        ],
+        "pad_d": [
+          0
+        ],
+        "stride_d": [
+          1
+        ],
+        "dilation_d": [
+          1
+        ]
+      }
+    },
+    {
       "name": "video_3x3x3",
       "note": "a 3-D (video) convolution stage: 3x3x3 filter, same padding, short clip depth",
       "values": {
@@ -3411,6 +3695,368 @@
           1
         ]
       }
+    },
+    {
+      "name": "video_unet_temporal_3x1x1",
+      "note": "the temporal convolution of a video diffusion UNet (Stable Video Diffusion, AnimateDiff): a 3-frame kernel over the latent's frames, pointwise in space, at the UNet's widths",
+      "values": {
+        "N": [
+          1,
+          2
+        ],
+        "C": [
+          320,
+          640,
+          1280
+        ],
+        "K": [
+          "$q.C"
+        ],
+        "groups": [
+          1
+        ],
+        "D": [
+          14,
+          16,
+          25
+        ],
+        "H": [
+          16,
+          32,
+          64
+        ],
+        "W": [
+          "$q.H"
+        ],
+        "T": [
+          3
+        ],
+        "R": [
+          1
+        ],
+        "S": [
+          1
+        ],
+        "pad_d": [
+          1
+        ],
+        "pad_h": [
+          0
+        ],
+        "pad_w": [
+          0
+        ],
+        "stride_d": [
+          1
+        ],
+        "stride_h": [
+          1
+        ],
+        "stride_w": [
+          1
+        ],
+        "dilation_d": [
+          1
+        ],
+        "dilation_h": [
+          1
+        ],
+        "dilation_w": [
+          1
+        ]
+      }
+    },
+    {
+      "name": "video_vae_3x3x3",
+      "note": "a 3-D VAE's convolution over pixel-space frames (CogVideoX, HunyuanVideo, Wan): few frames, wide images, a few hundred channels",
+      "values": {
+        "N": [
+          1
+        ],
+        "C": [
+          128,
+          256,
+          512
+        ],
+        "K": [
+          "$q.C"
+        ],
+        "groups": [
+          1
+        ],
+        "D": [
+          5,
+          9,
+          17
+        ],
+        "H": [
+          64,
+          128,
+          256
+        ],
+        "W": [
+          "$q.H"
+        ],
+        "T": [
+          3
+        ],
+        "R": [
+          3
+        ],
+        "S": [
+          3
+        ],
+        "pad_d": [
+          1
+        ],
+        "pad_h": [
+          1
+        ],
+        "pad_w": [
+          1
+        ],
+        "stride_d": [
+          1
+        ],
+        "stride_h": [
+          1
+        ],
+        "stride_w": [
+          1
+        ],
+        "dilation_d": [
+          1
+        ],
+        "dilation_h": [
+          1
+        ],
+        "dilation_w": [
+          1
+        ]
+      }
+    },
+    {
+      "name": "resnet3d_pointwise_1x1x1",
+      "note": "the 1x1x1 projections of a 3-D ResNet bottleneck (I3D, SlowFast, X3D): channel mixing over a clip's frames",
+      "values": {
+        "N": [
+          1,
+          4,
+          8,
+          16
+        ],
+        "C": [
+          64,
+          256,
+          512,
+          1024,
+          2048
+        ],
+        "K": [
+          64,
+          256,
+          512,
+          1024,
+          2048
+        ],
+        "groups": [
+          1
+        ],
+        "D": [
+          4,
+          8,
+          16,
+          32
+        ],
+        "H": [
+          56,
+          28,
+          14,
+          7
+        ],
+        "W": [
+          "$q.H"
+        ],
+        "T": [
+          1
+        ],
+        "R": [
+          1
+        ],
+        "S": [
+          1
+        ],
+        "pad_d": [
+          0
+        ],
+        "pad_h": [
+          0
+        ],
+        "pad_w": [
+          0
+        ],
+        "stride_d": [
+          1
+        ],
+        "stride_h": [
+          1
+        ],
+        "stride_w": [
+          1
+        ],
+        "dilation_d": [
+          1
+        ],
+        "dilation_h": [
+          1
+        ],
+        "dilation_w": [
+          1
+        ]
+      }
+    },
+    {
+      "name": "medical_unet3d_3x3x3",
+      "note": "a volumetric segmentation UNet's 3x3x3 convolution (nnU-Net, 3-D UNet) over a 3-D patch at its encoder widths",
+      "values": {
+        "N": [
+          1,
+          2
+        ],
+        "C": [
+          32,
+          64,
+          128,
+          256,
+          320
+        ],
+        "K": [
+          "$q.C"
+        ],
+        "groups": [
+          1
+        ],
+        "D": [
+          32,
+          64,
+          128
+        ],
+        "H": [
+          "$q.D"
+        ],
+        "W": [
+          "$q.D"
+        ],
+        "T": [
+          3
+        ],
+        "R": [
+          3
+        ],
+        "S": [
+          3
+        ],
+        "pad_d": [
+          1
+        ],
+        "pad_h": [
+          1
+        ],
+        "pad_w": [
+          1
+        ],
+        "stride_d": [
+          1
+        ],
+        "stride_h": [
+          1
+        ],
+        "stride_w": [
+          1
+        ],
+        "dilation_d": [
+          1
+        ],
+        "dilation_h": [
+          1
+        ],
+        "dilation_w": [
+          1
+        ]
+      }
+    },
+    {
+      "name": "x3d_depthwise_3x3x3",
+      "note": "X3D's channelwise 3x3x3 convolution: depthwise over a clip, with a spatial stride at a stage's first block",
+      "values": {
+        "N": [
+          1,
+          4,
+          8
+        ],
+        "C": [
+          48,
+          96,
+          192,
+          432
+        ],
+        "K": [
+          "$q.C"
+        ],
+        "groups": [
+          "$q.C"
+        ],
+        "D": [
+          13,
+          16
+        ],
+        "H": [
+          56,
+          28,
+          14,
+          7
+        ],
+        "W": [
+          "$q.H"
+        ],
+        "T": [
+          3
+        ],
+        "R": [
+          3
+        ],
+        "S": [
+          3
+        ],
+        "pad_d": [
+          1
+        ],
+        "pad_h": [
+          1
+        ],
+        "pad_w": [
+          1
+        ],
+        "stride_d": [
+          1
+        ],
+        "stride_h": [
+          1,
+          2
+        ],
+        "stride_w": [
+          "$q.stride_h"
+        ],
+        "dilation_d": [
+          1
+        ],
+        "dilation_h": [
+          1
+        ],
+        "dilation_w": [
+          1
+        ]
+      }
     }
   ],
   "neighbourhood": {
@@ -3456,6 +4102,9 @@
         1,
         1.5,
         2
+      ],
+      "hold": [
+        1
       ]
     },
     "W": {
@@ -3475,8 +4124,9 @@
     "neighbourhood": 0.6,
     "exploration": 0.2
   },
-  "// archetypes": "Correlated tuples from real networks (RFC 0019.13 \u00a712.2). Realism is a joint fact: C=3 is a real convolution beside K=64, a 7x7 filter and a 224x224 image, and meaningless beside K=905. Each archetype fixes one coherent geometry -- filter size, dilation and padding together -- and varies stride inside it, because padding is chosen to suit the filter and dilation while stride is chosen independently of both. Between them these cover stride 1/2/4/16, padding 0 through 5, dilation 1 through 4, and group counts from 1 through depthwise.",
-  "// neighbourhood": "How a draw may drift and stay a layer. R, S, stride, padding and dilation are all deliberately absent: they form one coupled geometry, and moving any of them alone breaks the pairing the archetypes exist to record -- a 7x7 that drifts to 3x3 while pad stays 3, or a 16x16 patch projection whose stride falls to 1, is valid and is in no network. Coverage of those axes comes from declaring more geometries, not from perturbing one. W repeats the 1 ratio because most images are square and a uniform draw over {1, 1.33, 2} would say otherwise.",
-  "// mixture": "Anchors alone memorise a handful of shapes; the wide net alone put 0.04% of ten thousand draws anywhere near a real layer. The exploration share is \u00a75.4's floor -- an engine still has to answer for problems nobody wrote down.",
-  "// spatial": "spatial and layout are axes of the problem: 3-D problems add a depth to every tensor and to the geometry, and channels_last stores activations NHWC/NDHWC and the filter KRSC. 2-D problems pin every depth parameter to its identity."
+  "// archetypes": "Correlated tuples from real networks (RFC 0019.13 \u00a712.2). Realism is a joint fact: C=3 is a real convolution beside K=64, a 7x7 filter and a 224x224 image, and meaningless beside K=905. Each archetype fixes one coherent geometry -- filter size, dilation and padding together -- and varies stride inside it, because padding is chosen to suit the filter and dilation while stride is chosen independently of both. Between them these cover stride 1/2/4/5/14/16, padding 0 through 18, dilation 1 through 4 and DeepLab's atrous 6/12/18, filters from 1x1 through 31x31 including the factorised 1xn and nx1, and group counts from 1 through depthwise. A 1-D layer (Conformer, wav2vec 2.0, Whisper) is declared one row high: it anchors both the 2-D problem one row high, the form cuDNN and MIOpen take a 1-D convolution in, and the rank-3 1-D problem.",
+  "// neighbourhood": "How a draw may drift and stay a layer. R, S, stride, padding and dilation are all deliberately absent: they form one coupled geometry, and moving any of them alone breaks the pairing the archetypes exist to record -- a 7x7 that drifts to 3x3 while pad stays 3, or a 16x16 patch projection whose stride falls to 1, is valid and is in no network. Coverage of those axes comes from declaring more geometries, not from perturbing one. W repeats the 1 ratio because most images are square and a uniform draw over {1, 1.33, 2} would say otherwise. H holds 1: a sequence is one row high at any length, so its neighbours move W, its length, and never grow a second row. W still mirrors a held H by the image aspect ratios, so a one-row anchor's length moves only up: it stays three times in five and otherwise grows 1.33x or 2x.",
+  "// mixture": "Anchors alone memorise a handful of shapes; the wide net alone put 0.04% of ten thousand draws anywhere near a real layer. The exploration share is \u00a75.1's 20% floor -- an engine still has to answer for problems nobody wrote down. It stays at the floor rather than below it: the bounds, not a smaller share, keep exploration among geometry a network could run.",
+  "// spatial": "spatial and layout are axes of the problem: 3-D problems add a depth to every tensor and to the geometry, 1-D problems drop the height, and channels_last stores activations NHWC/NDHWC/NWC and, unless storage is filter_other_layout, the filter KRSC. 2-D and 1-D problems pin every depth parameter to its identity, and 1-D problems every height parameter (H, R, pad_h, stride_h, dilation_h) too. padding, conv_mode, compute and storage are weighted toward the form every engine serves, so they split a combination's budget rather than multiply it, and each has a model_shape_defaults entry so a shape file without the column still loads.",
+  "// bounds": "Bounds on the geometry the search proposes. They take in the UHD pipeline's conv-geometry limits (v1 and v2), so this declaration is their one definition: filters up to 11 on each side and 11 deep (AlexNet's stem; the pipeline's v2 allows 32, and 99.9% of 78k real convolutions keep every filter dimension at 16 or under), strides up to 4, dilations up to 8. Larger real geometry -- RepLKNet's 31x31 depthwise, the 14x14 and 16x16 patch projections, wav2vec 2.0's stride-5 stem, DeepLab's atrous rates 12 and 18, the Conformer's 31-wide convolution -- comes from the archetypes alone: a range bounds the search's window, not a declared layer. Unbounded, exploration drew filters hundreds or thousands wide with padding to match (a 4x21x1403 filter padded 650), which implicit GEMM accepts as the catch-all engine and then runs for minutes, read by the pipeline as hung kernels, and 82% of a swept MIOpen gfx950 corpus were convolutions whose outputs read only padding. Padding is held to \"same\", half the dilated filter's reach rounded up: no real layer pads more. The dilated filter fits the padded input, not the bare one, which would refuse DeepLab's rate-18 branch on its 33x33 map. A stride is held to the dilated filter's extent, except on an axis the filter is one tap wide (a 1x1 downsample): a longer stride skips input no tap reads. A 3-D problem has a depth or a depth filter above 1; with both 1 it is the 2-D problem written in five-dimensional tensors, which the 2-D archetypes, whose depth is 1, otherwise filled 3-D's half of the corpus with."
 }

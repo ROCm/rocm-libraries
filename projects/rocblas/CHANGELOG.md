@@ -3,6 +3,18 @@
 rocBLAS documentation is available at
 [https://rocm.docs.amd.com/projects/rocBLAS/en/latest/index.html](https://rocm.docs.amd.com/projects/rocBLAS/en/latest/index.html).
 
+## (Unreleased) rocBLAS 5.10.0
+
+### Added
+
+* `ROCBLAS_BENCH_PERF` makes `rocblas-bench` report the clocks and, for GEMM functions on gfx942 and gfx950, the efficiency against the matrix-core peak at the measured engine clock.
+
+### Resolved issues
+
+* Fix the clocks that `rocblas-bench` reports with `ROCBLAS_BENCH_FREQ` and `ROCBLAS_BENCH_FREQ_ALL` for functions other than GEMM. Only the GEMM benchmarks sampled the clocks, so every other function reported the clocks of the previous GEMM run, or zero. The clocks are now sampled during the timed calls of every function.
+* Fix the time `rocblas-bench` reports for `scal` and `copy`, including batched and strided-batched forms, and for `hpmv_batched` and `spmv_batched`. With the default event-based timing, their timer start and stop calls were not paired, so `scal` and `copy` reported a negative time.
+* Fix `rocblas-bench` with `ROCBLAS_BENCH_FREQ` failing with `--parallel_devices`, and failing on platforms where AMD SMI cannot report PCI IDs, such as WSL. Each benchmark thread now samples its own device, and a device that cannot be matched by PCI ID falls back to the AMD SMI processor with the same index, with a warning.
+
 ## (Unreleased) rocBLAS 5.9.0
 
 ### Added

@@ -353,6 +353,26 @@ st.func @packed_delay_alu() {
   v7 = "st.v_sub_f32"(v3, v8) { issueCycles = 1, latencyCycles = 5 }
 }
 
+#--- No packing across a tensor op: a v_nop is placed after it later, which would shift
+#    the skip count. The second dep gets its own s_delay_alu.
+# CHECK-LABEL: @no_pack_across_tensor_op
+# CHECK: s_delay_alu
+# CHECK-SAME: instid0Distance = 1 }
+# CHECK: tensor_load_to_lds
+# CHECK: v_sub_f32
+# CHECK-NEXT: s_delay_alu
+# CHECK-SAME: instid0Distance = 1 }
+# CHECK-NEXT: v_fma_f32
+
+st.func @no_pack_across_tensor_op() {
+^entry:
+  v0 = "st.v_add_f32"(v1, v2) { issueCycles = 1, latencyCycles = 5 }
+  v3 = "st.v_mul_f32"(v0, v4) { issueCycles = 1, latencyCycles = 5 }
+  "st.tensor_load_to_lds"(s[0:3], s[4:11])
+  v7 = "st.v_sub_f32"(v8, v9) { issueCycles = 1, latencyCycles = 5 }
+  v12 = "st.v_fma_f32"(v7, v13, v14) { issueCycles = 1, latencyCycles = 5 }
+}
+
 #--- Packed with skip=NEXT: two VALU deps packed into one s_delay_alu
 #    v0 is 2 VALU back at v_mul, v7 is 2 VALU back at v_fma.
 #    Skip between consumer1 (v_mul) and consumer2 (v_fma) = 1 -> NEXT.

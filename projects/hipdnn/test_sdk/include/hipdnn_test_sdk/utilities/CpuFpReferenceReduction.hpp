@@ -96,13 +96,13 @@ public:
             reductionDomainStride.back() = 1;
             for(size_t i = 1; i < reductionDomainStride.size(); ++i)
             {
-                auto j = reductionDomainStride.size() - 1 - i;
+                const auto j = reductionDomainStride.size() - 1 - i;
                 reductionDomainStride[j]
                     = reductionDomainStride[j + 1] * reductionDomainShape[j + 1];
             }
         }
 
-        auto reduceFunc = [&](const std::vector<int64_t>& yIndices) {
+        const auto reduceFunc = [&](const std::vector<int64_t>& yIndices) {
             auto acc = initAccumulator<ComputeDataType>(mode);
             std::vector<int64_t> xIndices = yIndices;
 
@@ -128,11 +128,11 @@ public:
                 accumulate(acc, static_cast<ComputeDataType>(val), mode);
             }
 
-            auto result = finalize(acc, reductionDomainSize, mode);
+            const auto result = finalize(acc, reductionDomainSize, mode);
             y.setHostValue(hipdnn_test_sdk::detail::safeConvert<YDataType>(result), yIndices);
         };
 
-        auto parallelFunc
+        const auto parallelFunc
             = hipdnn_test_sdk::detail::makeParallelTensorFunctor(reduceFunc, y.dims());
         // Run on all available CPU threads
         parallelFunc(std::thread::hardware_concurrency());
@@ -207,6 +207,8 @@ private:
                            hipdnn_flatbuffers_sdk::data_objects::ReductionMode mode)
     {
         using hipdnn_flatbuffers_sdk::data_objects::ReductionMode;
+        // Unqualified abs: half and bfloat16 have no std::abs, their abs is found through ADL.
+        using std::abs;
         switch(mode)
         {
         case ReductionMode::ADD:
@@ -223,10 +225,10 @@ private:
             acc = std::max(acc, val);
             break;
         case ReductionMode::AMAX:
-            acc = std::max(acc, std::abs(val));
+            acc = std::max(acc, abs(val));
             break;
         case ReductionMode::NORM1:
-            acc += std::abs(val);
+            acc += abs(val);
             break;
         case ReductionMode::NORM2:
             acc += val * val;
@@ -248,12 +250,14 @@ private:
                                     hipdnn_flatbuffers_sdk::data_objects::ReductionMode mode)
     {
         using hipdnn_flatbuffers_sdk::data_objects::ReductionMode;
+        // Unqualified sqrt for half and bfloat16, as abs above.
+        using std::sqrt;
         switch(mode)
         {
         case ReductionMode::AVG:
             return acc / static_cast<ComputeDataType>(count);
         case ReductionMode::NORM2:
-            return std::sqrt(acc);
+            return sqrt(acc);
         default:
             return acc;
         }

@@ -149,9 +149,10 @@ static int run_one(int idx)
         return 1;
     }
 
+    /* An explicit flavor: a host test must not need an installed COMGR to choose one. */
     /* lower(k0) */
     char* ll0 = NULL;
-    if(rocke_lower_kernel_to_llvm(k0, ROCKE_LLVM_FLAVOR_AUTO, "gfx950", &ll0) != ROCKE_OK || !ll0)
+    if(rocke_lower_kernel_to_llvm(k0, ROCKE_LLVM_FLAVOR_LLVM20, "gfx950", &ll0) != ROCKE_OK || !ll0)
     {
         fprintf(stderr, "[%d] lower(original) failed\n", idx);
         free(s0);
@@ -205,7 +206,7 @@ static int run_one(int idx)
 
     /* (1) round-trip lowering: lower(parse(serialize(k0))) == lower(k0) */
     char* ll1 = NULL;
-    if(rocke_lower_kernel_to_llvm(k1, ROCKE_LLVM_FLAVOR_AUTO, "gfx950", &ll1) != ROCKE_OK || !ll1)
+    if(rocke_lower_kernel_to_llvm(k1, ROCKE_LLVM_FLAVOR_LLVM20, "gfx950", &ll1) != ROCKE_OK || !ll1)
     {
         fprintf(stderr, "[%d] lower(parsed) failed\n", idx);
         rc = 1;
