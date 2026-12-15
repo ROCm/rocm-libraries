@@ -91,11 +91,11 @@ _SAMPLE_PER_K_LOOP = 3
 
 
 #: Knobs of the gfx950 WIP direct cells the packaged launch does not carry yet
-#: (spatial row tiles, the windowed kernel's dense / LDS-swizzle / XCD orders);
-#: the adapter refuses an identity that sets one.
+#: (spatial row tiles, the windowed kernel's dense / LDS-swizzle / XCD orders /
+#: LDS-DMA copies); the adapter refuses an identity that sets one.
 _UNPACKAGED_DIRECT_KNOBS = {
     "direct_depthwise_spatial": frozenset({"block_h"}),
-    "direct_depthwise_win": frozenset({"dense", "lds_swz", "xcd_tiles"}),
+    "direct_depthwise_win": frozenset({"dense", "lds_swz", "xcd_tiles", "dma", "wdma"}),
 }
 #: Implicit-GEMM fields of the gfx950 WIP forward K-loop and patch variants the
 #: packaged contract does not carry; the adapter refuses them off their default.
@@ -941,7 +941,7 @@ _DIRECT_COUNTS = {
     # 3058 unsplit and 1816 split-C kernels.
     "direct_nongrouped": 4874,
     "direct_grouped_halo": 2850,
-    "direct_depthwise_win": 1720,
+    "direct_depthwise_win": 818,
 }
 #: Forward direct identities per algorithm the packaged launch refuses as an
 #: instance, fp16: the split-C fold (the second launch of each split-C
@@ -957,14 +957,14 @@ _REFUSED_DIRECT_COUNTS = {
     "direct_fwd_smallk_mfma": 44,
     "direct_fwd_pp_mfma": 4,
     "direct_fwd_flex_mfma": 1699,
-    "direct_depthwise_spatial": 72,
-    "direct_depthwise_win": 155,
+    "direct_depthwise_spatial": 12,
+    "direct_depthwise_win": 42,
 }
 #: Where bf16's grid differs from fp16's (None: no such identity).
-_BF16_DIRECT_COUNTS = {"direct_depthwise_win": 1719}
+_BF16_DIRECT_COUNTS: dict = {}
 _BF16_REFUSED_DIRECT_COUNTS = {
     "direct_fwd_flex_mfma": 1673,
-    "direct_depthwise_win": 142,
+    "direct_depthwise_win": 29,
 }
 
 
