@@ -110,7 +110,6 @@ rocsparse_status rocsparse::bsrsv_analysis_template(rocsparse_handle          ha
 
     ROCSPARSE_CHECKARG_POINTER(5, descr);
     ROCSPARSE_CHECKARG_POINTER(10, info);
-    ROCSPARSE_CHECKARG_POINTER(10, bsrsv_info);
 
     // Logging
     rocsparse::log_trace(handle,
@@ -178,13 +177,20 @@ rocsparse_status rocsparse::bsrsv_analysis_template(rocsparse_handle          ha
     ROCSPARSE_CHECKARG_ARRAY(6, nnzb, bsr_val);
     ROCSPARSE_CHECKARG_ARRAY(8, nnzb, bsr_col_ind);
 
+    // Resolved only after the checks and the quick return, so that a call that
+    // does no analysis does not create the bsrsv container of info.
+    if(bsrsv_info == nullptr)
+    {
+        bsrsv_info = info->get_bsrsv_info();
+    }
+
     // Reuse borrows the bsric0, bsrilu0 or bsrsm analysis of info only into the
     // bsrsv container of info. When the donor is cleared or info is destroyed,
     // trm_t::uncouple hands a borrowed analysis over to the containers of info
     // that alias it, but it does not know any other container, which would be
     // left with a dangling pointer. Any other bsrsv_info builds and owns its
     // analysis.
-    const bool own_container = (bsrsv_info == info->get_shared_bsrsv_info().get());
+    const bool own_container = (bsrsv_info == info->find_bsrsv_info());
 
     if(analysis == rocsparse_analysis_policy_reuse)
     {
@@ -239,45 +245,44 @@ rocsparse_status rocsparse::bsrsv_analysis_template(rocsparse_handle          ha
 }
 
 // bsrsv_analysis
-#define C_IMPL(NAME, TYPE)                                                  \
-    extern "C" rocsparse_status NAME(rocsparse_handle          handle,      \
-                                     rocsparse_direction       dir,         \
-                                     rocsparse_operation       trans,       \
-                                     rocsparse_int             mb,          \
-                                     rocsparse_int             nnzb,        \
-                                     const rocsparse_mat_descr descr,       \
-                                     const TYPE*               bsr_val,     \
-                                     const rocsparse_int*      bsr_row_ptr, \
-                                     const rocsparse_int*      bsr_col_ind, \
-                                     rocsparse_int             block_dim,   \
-                                     rocsparse_mat_info        info,        \
-                                     rocsparse_analysis_policy analysis,    \
-                                     rocsparse_solve_policy    solve,       \
-                                     void*                     temp_buffer) \
-    try                                                                     \
-    {                                                                       \
-        ROCSPARSE_ROUTINE_TRACE;                                            \
-        RETURN_IF_ROCSPARSE_ERROR(rocsparse::bsrsv_analysis_template(       \
-            handle,                                                         \
-            dir,                                                            \
-            trans,                                                          \
-            mb,                                                             \
-            nnzb,                                                           \
-            descr,                                                          \
-            bsr_val,                                                        \
-            bsr_row_ptr,                                                    \
-            bsr_col_ind,                                                    \
-            block_dim,                                                      \
-            info,                                                           \
-            (info != nullptr) ? info->get_bsrsv_info() : nullptr,           \
-            analysis,                                                       \
-            solve,                                                          \
-            temp_buffer));                                                  \
-        return rocsparse_status_success;                                    \
-    }                                                                       \
-    catch(...)                                                              \
-    {                                                                       \
-        RETURN_ROCSPARSE_EXCEPTION();                                       \
+#define C_IMPL(NAME, TYPE)                                                          \
+    extern "C" rocsparse_status NAME(rocsparse_handle          handle,              \
+                                     rocsparse_direction       dir,                 \
+                                     rocsparse_operation       trans,               \
+                                     rocsparse_int             mb,                  \
+                                     rocsparse_int             nnzb,                \
+                                     const rocsparse_mat_descr descr,               \
+                                     const TYPE*               bsr_val,             \
+                                     const rocsparse_int*      bsr_row_ptr,         \
+                                     const rocsparse_int*      bsr_col_ind,         \
+                                     rocsparse_int             block_dim,           \
+                                     rocsparse_mat_info        info,                \
+                                     rocsparse_analysis_policy analysis,            \
+                                     rocsparse_solve_policy    solve,               \
+                                     void*                     temp_buffer)         \
+    try                                                                             \
+    {                                                                               \
+        ROCSPARSE_ROUTINE_TRACE;                                                    \
+        RETURN_IF_ROCSPARSE_ERROR(rocsparse::bsrsv_analysis_template(handle,        \
+                                                                     dir,           \
+                                                                     trans,         \
+                                                                     mb,            \
+                                                                     nnzb,          \
+                                                                     descr,         \
+                                                                     bsr_val,       \
+                                                                     bsr_row_ptr,   \
+                                                                     bsr_col_ind,   \
+                                                                     block_dim,     \
+                                                                     info,          \
+                                                                     nullptr,       \
+                                                                     analysis,      \
+                                                                     solve,         \
+                                                                     temp_buffer)); \
+        return rocsparse_status_success;                                            \
+    }                                                                               \
+    catch(...)                                                                      \
+    {                                                                               \
+        RETURN_ROCSPARSE_EXCEPTION();                                               \
     }
 
 #define ROCSPARSE_BSRSV_ANALYSIS_INST(T, I, J)                             \

@@ -89,6 +89,10 @@ namespace rocsparse
         std::shared_ptr<_rocsparse_bsric0_info>    get_shared_bsric0_info();
         std::shared_ptr<_rocsparse_ellsv_info>     get_shared_ellsv_info();
 
+        // The bsrsv container, or null when there is none. Unlike
+        // create_bsrsv_info and get_shared_bsrsv_info, it never creates one.
+        const _rocsparse_bsrsv_info* find_bsrsv_info() const;
+
         void clear_csrsv_info();
         void clear_csrsm_info();
         void clear_csrilu0_info();

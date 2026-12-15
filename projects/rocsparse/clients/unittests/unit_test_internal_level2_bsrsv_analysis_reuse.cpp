@@ -1208,3 +1208,63 @@ TEST_F(internal_level2_bsrsv_analysis_reuse, reuse_on_non_blocking_stream_is_blo
     expect_public_zero_pivot(3);
     ASSERT_EQ(donor_clear(donor_t::bsric0), rocsparse_status_success);
 }
+
+// An analysis that returns before it analyzes anything, for mb == 0 or an
+// invalid argument, must not create the bsrsv container of info.
+TEST_F(internal_level2_bsrsv_analysis_reuse, analysis_without_work_creates_no_container)
+{
+    level2::mat_info fresh;
+    ASSERT_NE(fresh.d, nullptr);
+    for(const auto policy : {rocsparse_analysis_policy_reuse, rocsparse_analysis_policy_force})
+    {
+        EXPECT_EQ(rocsparse_sbsrsv_analysis(handle,
+                                            rocsparse_direction_row,
+                                            rocsparse_operation_none,
+                                            0,
+                                            0,
+                                            descr.d,
+                                            nullptr,
+                                            nullptr,
+                                            nullptr,
+                                            kBlockDim,
+                                            fresh.d,
+                                            policy,
+                                            rocsparse_solve_policy_auto,
+                                            nullptr),
+                  rocsparse_status_success);
+        EXPECT_EQ(rocsparse_sbsrsv_analysis(handle,
+                                            rocsparse_direction_row,
+                                            rocsparse_operation_none,
+                                            kMb,
+                                            0,
+                                            descr.d,
+                                            nullptr,
+                                            nullptr,
+                                            nullptr,
+                                            0,
+                                            fresh.d,
+                                            policy,
+                                            rocsparse_solve_policy_auto,
+                                            nullptr),
+                  rocsparse_status_invalid_size);
+    }
+    EXPECT_EQ(fresh.d->find_bsrsv_info(), nullptr);
+}
+
+// An analysis written into a standalone destination does not create the bsrsv
+// container of info either.
+TEST_F(internal_level2_bsrsv_analysis_reuse,
+       analysis_into_separate_destination_creates_no_container)
+{
+    ASSERT_NO_FATAL_FAILURE(build());
+    auto dest_owner = std::make_unique<_rocsparse_bsrsv_info>();
+    for(const auto policy : {rocsparse_analysis_policy_force, rocsparse_analysis_policy_reuse})
+    {
+        ASSERT_EQ(
+            (analysis<int32_t, int32_t>(
+                rocsparse_fill_mode_lower, policy, rocsparse_operation_none, dest_owner.get())),
+            rocsparse_status_success);
+    }
+    EXPECT_NE(dest_owner->get(rocsparse_operation_none, rocsparse_fill_mode_lower), nullptr);
+    EXPECT_EQ(info.d->find_bsrsv_info(), nullptr);
+}

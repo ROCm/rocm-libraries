@@ -213,6 +213,11 @@ void rocsparse::trm_t::clear_ellsv_info()
     this->destroy_ellsv_info();
 }
 
+const _rocsparse_bsrsv_info* rocsparse::trm_t::find_bsrsv_info() const
+{
+    return this->m_bsrsv_info.get();
+}
+
 bool rocsparse::trm_t::holds_bsrsv_donor(const rocsparse::trm_info_t* trm) const
 {
     if(trm == nullptr)

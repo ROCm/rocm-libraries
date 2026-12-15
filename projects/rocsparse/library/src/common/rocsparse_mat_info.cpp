@@ -145,6 +145,11 @@ bool _rocsparse_mat_info::holds_bsrsv_donor(const rocsparse::trm_info_t* trm) co
     return this->m_trm.holds_bsrsv_donor(trm);
 }
 
+const _rocsparse_bsrsv_info* _rocsparse_mat_info::find_bsrsv_info() const
+{
+    return this->m_trm.find_bsrsv_info();
+}
+
 void _rocsparse_mat_info::set_bsrilu0_info(rocsparse_operation    operation,
                                            rocsparse_fill_mode    fill_mode,
                                            rocsparse::trm_info_t* trm)
