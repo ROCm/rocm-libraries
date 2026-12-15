@@ -25,6 +25,9 @@ TEST(Package, CoreOnly) {
     const roc::hostnumerics::Tensor padded = tensor.copyWithZeroPadding(Shape{3, 4});
     const roc::hostnumerics::Tensor permuted =
         tensor.copyWithPermutedDimensions(roc::hostnumerics::Permutation{1, 0});
+    tensor.permute(Permutation{1, 0}).select(0, 2).storeFrom({1}, 9.0f, conversion);
+    EXPECT_EQ(tensor.loadAs<float>({1, 2}, conversion), 9.0f);
+    EXPECT_EQ(permuted.loadAs<float>({2, 1}, conversion), 0.0f);
     roc::hostnumerics::Tensor scalarTensor(roc::hostnumerics::ScalarType::Float32, Shape{});
     scalarTensor.storeFrom({}, 2.0f, conversion);
     const roc::hostnumerics::Tensor broadcast = scalarTensor.broadcastTo(Shape{2, 3});
