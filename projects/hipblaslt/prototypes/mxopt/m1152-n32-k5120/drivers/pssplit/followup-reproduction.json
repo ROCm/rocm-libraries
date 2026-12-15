@@ -1,0 +1,12 @@
+[
+  {
+    "run": "followup1-legacy",
+    "rows": 78,
+    "all_hashes_identical": true
+  },
+  {
+    "run": "followup1-controls",
+    "rows": 40,
+    "all_hashes_identical": true
+  }
+]

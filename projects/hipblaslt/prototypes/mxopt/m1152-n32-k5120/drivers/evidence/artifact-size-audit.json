@@ -1,0 +1,18 @@
+[
+  {
+    "case": "m1152-n32-k5120",
+    "bytes": 91631843,
+    "largest_file_bytes": 8118808,
+    "generated_chain_files": 40,
+    "generated_plain_s": true,
+    "driver_reproduction_sha256_exact": true
+  },
+  {
+    "case": "m1792-n32-k5120",
+    "bytes": 87907515,
+    "largest_file_bytes": 8118808,
+    "generated_chain_files": 38,
+    "generated_plain_s": true,
+    "driver_reproduction_sha256_exact": true
+  }
+]

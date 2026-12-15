@@ -1,0 +1,350 @@
+[
+  {
+    "sha": "a9d836c8cd78e3aabb80b2989af2ca8c76cc4b71",
+    "subject": "mxopt common: validate optimization selections and preserve kernel symbols",
+    "opt": "common",
+    "original": "f87676b78881eabff2db4a8f1d74f03fc526e58c"
+  },
+  {
+    "sha": "0cb03be2d0f6996eeb1aff3720480e8d831014d7",
+    "subject": "mxopt common: enforce gfx950 instruction dependency spacing",
+    "opt": "common",
+    "original": "a8f98b4b26530e580bc47b73a23f987b6c81c662"
+  },
+  {
+    "sha": "3d3fb89dd7460cd500bc740023c8ca320f791f97",
+    "subject": "mxopt common: share fixed-stage scheduling for generated K loops",
+    "opt": "common",
+    "original": "54c7250f6f2419a9f23acfa65f4a1513bb391e43"
+  },
+  {
+    "sha": "9537a51304210bbd64437ab0da78b9d019dc68d9",
+    "subject": "mxopt common: identify the four-wave MT256 direct-to-LDS owner",
+    "opt": "common",
+    "original": "78b9be912d003e7c98ae3f098479eacf587aae3c"
+  },
+  {
+    "sha": "42100a84e7fbd538b691cce8b016c73ab4da7b7e",
+    "subject": "mxopt fix: keep MIArchVgpr accumulators in their persistent VGPR lease",
+    "opt": "fix",
+    "original": "eb84e3f4584451dc695cc245afb6fac33efc4f43"
+  },
+  {
+    "sha": "402fd43dcc7de81c2725f4831701048cad00e049",
+    "subject": "mxopt fix: keep partial cooperative row groups inside each K window",
+    "opt": "fix",
+    "original": "b009399f61f23c45cafbe2ab52491064867e50fe"
+  },
+  {
+    "sha": "43aa67df2a7cefc93e8f0b4f020680f202730443",
+    "subject": "mxopt custom-store-epilogue: emit guarded MT16 BF16 accumulator lane stores",
+    "opt": "custom-store-epilogue",
+    "original": "7128a18c8f6c1a0055b806b07ba9a8243593a48b"
+  },
+  {
+    "sha": "e7f50ad9645f84c603766ed3a2377d35e3b96a62",
+    "subject": "mxopt specialized-prologue: specialize exact launch entry and optional pointer checks",
+    "opt": "specialized-prologue",
+    "original": "9682ab7350b2d3f6a7995036cf196830fdc9d7f4"
+  },
+  {
+    "sha": "a2c6be6b590edefdd703999ba8e17391dabebc3a",
+    "subject": "mxopt lds-ring: place five disjoint K stages in an LDS ring",
+    "opt": "lds-ring",
+    "original": "e0ec0c7ddfb1deb348462eb8d104f50793d395af"
+  },
+  {
+    "sha": "cf1c39c777ef6f38c3ca8bfb5567ae917c32d1a7",
+    "subject": "mxopt k-loop-unroll: unroll the fixed K loop into four native schedules",
+    "opt": "k-loop-unroll",
+    "original": "a14be959b289416487a3d9cdcd9c3ab736f9f8a0"
+  },
+  {
+    "sha": "92e39c0584091e713d709bf832a499c0e16f49cd",
+    "subject": "mxopt kernarg-preload-loads: load weight tiles during kernel argument preload",
+    "opt": "kernarg-preload-loads",
+    "original": "127f4b9d984cce7490e3c1e7e47e7535b31d7fb6"
+  },
+  {
+    "sha": "93a150b8147fe3a609c5f31a80c930caa5a28002",
+    "subject": "mxopt AIHPBLAS-5999-compact-scales: pack 32-row scale groups into compact LDS panels",
+    "opt": "AIHPBLAS-5999-compact-scales",
+    "original": "05f0a92fec2e9de25c9e5ccf1a7fe8830be8de9b"
+  },
+  {
+    "sha": "a41a5661797c41ae8cd7e6271385c9675c32029e",
+    "subject": "mxopt scale-preload: preload full scale panels before the K loop",
+    "opt": "scale-preload",
+    "original": "46ac4acc0ca311f1f5f7cddb6c26abc0743926a5"
+  },
+  {
+    "sha": "b1638922e25e9fdb229f321aec3015a7a03e6823",
+    "subject": "mxopt AIHPBLAS-5998-preshuffle: read COL16_4R16 host weight panels",
+    "opt": "AIHPBLAS-5998-preshuffle",
+    "original": "251aaab1e75279992801dbe97b833d018851d522"
+  },
+  {
+    "sha": "84291e763f0ce4ddb6ea803de1bdd0d1edbbad7d",
+    "subject": "mxopt preshuffle-to-registers: retain preshuffled weight tiles in registers",
+    "opt": "preshuffle-to-registers",
+    "original": "ea6818d9444b7f1ab7e8293e82684b1c8129493f"
+  },
+  {
+    "sha": "82fc41094be3a4310fdb28f1e6f4fbf3add4d8a9",
+    "subject": "mxopt activation-lookahead: prefetch activation tiles one stage ahead",
+    "opt": "activation-lookahead",
+    "original": "f4ba9c8c5ef240b3470dc295c5a7e14a95c4f085"
+  },
+  {
+    "sha": "d0519810562fa7b602199e5024acc3d4684e1a23",
+    "subject": "mxopt mfma-lds-interleave: interleave MFMA operands with partial LDS waits",
+    "opt": "mfma-lds-interleave",
+    "original": "618e0ec306633ebbb913b070ee66fbcaef515da8"
+  },
+  {
+    "sha": "9d4402ad0136709855ee5a7ee087800d9a2ca37d",
+    "subject": "mxopt cross-tile-lds-prefetch: prefetch the next weight half across K tiles",
+    "opt": "cross-tile-lds-prefetch",
+    "original": "5ffda4b64051d03b1033f89469cf0d19c906ca74"
+  },
+  {
+    "sha": "54292888761007049c976ef51a4b4de309add468",
+    "subject": "mxopt aligned-scale-reads: hoist aligned scale-pair addresses and byte selectors",
+    "opt": "aligned-scale-reads",
+    "original": "f91874ebfdc542b0a565198df2b910aa27c733ea"
+  },
+  {
+    "sha": "c50aac55efe6bb082d8a5b581a4a82e2f142c8f0",
+    "subject": "mxopt specialized-epilogue: specialize fixed-owner store coordinates and arguments",
+    "opt": "specialized-epilogue",
+    "original": "5287586961db0d1b3bb8ab573a3e31b697b52508"
+  },
+  {
+    "sha": "0da79df9650f916350bcec03b68c153c55dc3356",
+    "subject": "mxopt entry-fill: fill entry latency with activation and weight loads",
+    "opt": "entry-fill",
+    "original": "5ec8e258381223f8415acd595444494384d73740"
+  },
+  {
+    "sha": "0eaeccc23422a27450477722c631380068bd8694",
+    "subject": "mxopt prefetch-lookahead: load remaining weights in the activation prefetch window",
+    "opt": "prefetch-lookahead",
+    "original": "2326d374599dd6bcf97b3f5c20b7aa5dc41b9fa3"
+  },
+  {
+    "sha": "a47808e9d5188a7d2d6035c5e2e64ea1450adef7",
+    "subject": "mxopt epilogue-trim: reuse orphan addresses and remove exhausted stage work",
+    "opt": "epilogue-trim",
+    "original": "1be69f80bb2a9c84821f109722a38c5fd25ec796"
+  },
+  {
+    "sha": "90c6cfa6037ce59cf5e11480ec17cbf8cf262fb4",
+    "subject": "mxopt wide-output-store: pack adjacent token rows into wider output stores",
+    "opt": "wide-output-store",
+    "original": "021ccd56cc771fdac8aaf8b56a910eeb47825b68"
+  },
+  {
+    "sha": "c32742f3e097ebd1220d4b61af187a2a2da8b3fc",
+    "subject": "mxopt decoupled-weight-waits: separate activation rendezvous from wave-local weights",
+    "opt": "decoupled-weight-waits",
+    "original": "f168973582532050c8b973da1565e63716885d6d"
+  },
+  {
+    "sha": "8e3bc13a31fae9e92b883dff90fafa9343cdac33",
+    "subject": "mxopt prologue-trim: issue three weight tiles before generic geometry",
+    "opt": "prologue-trim",
+    "original": "634ac6363949eb432564cb4bef1689920cab7089"
+  },
+  {
+    "sha": "197a876ced7abde1e74cbf934432438427b570f0",
+    "subject": "mxopt whole-line-output-store: transpose native BF16 pair packs through LDS",
+    "opt": "whole-line-output-store",
+    "original": "232ba39a13410ab175b3d443ee2d6691e0fbea15"
+  },
+  {
+    "sha": "94c1b41e3d0b1709077b5cd991a827490d28e125",
+    "subject": "mxopt copy-issue-order: issue weight refill before local reads",
+    "opt": "copy-issue-order",
+    "original": "d9763d51652ffb54167745526b2a691a95f65216"
+  },
+  {
+    "sha": "ac1a18f99280d57cc75a1750808f55ffd51c3756",
+    "subject": "mxopt load-spread: split weight refill before local reads and K1",
+    "opt": "load-spread",
+    "original": "7603c20acdc1712c548f77dbcd27f900be38fcac"
+  },
+  {
+    "sha": "f1739b33ed522e17aa8319eddafac52658ee97d5",
+    "subject": "mxopt early-weight-loads: issue two weight tiles before generic geometry",
+    "opt": "early-weight-loads",
+    "original": "f26146670a6c413d14d5ffbd85e8f683c0531068"
+  },
+  {
+    "sha": "2e0930e495462642d162db14a63c12c708dc2ebe",
+    "subject": "mxopt ring-barrier-removal: remove ring-redundant per-half WAR barriers",
+    "opt": "ring-barrier-removal",
+    "original": "96dc589091ccc09c1de4746eb507f323fd82fc72"
+  },
+  {
+    "sha": "d67bf451e769cc4c0e88f150236c427e9be33e42",
+    "subject": "mxopt coalesced-lds-reuse: publish the whole activation tile once",
+    "opt": "coalesced-lds-reuse",
+    "original": "1977c6b723239a22f65ac6c1fc6a13fd8d1c603c"
+  },
+  {
+    "sha": "95dfc7ee3edbda84d87a8c241e328e0003007724",
+    "subject": "mxopt direct-epilogue-entry: enter the guarded direct store after the ring",
+    "opt": "direct-epilogue-entry",
+    "original": "354075fe7375d351402dc753f453745fef5c69d7"
+  },
+  {
+    "sha": "7f0eed3bdaad98db9d0ed4df4df703f471162352",
+    "subject": "mxopt grouped-activation-prefetch: refill four activation tiles in one cohort",
+    "opt": "grouped-activation-prefetch",
+    "original": "b16eef8eceb1c881ac7906badefe356920af98be"
+  },
+  {
+    "sha": "5856053be1eaf9e9852b5eff6b5f20df2ca883cc",
+    "subject": "mxopt wide-row-activation-copies: copy full K rows and reuse native operand addresses",
+    "opt": "wide-row-activation-copies",
+    "original": "3bc0f22b87f092a2edbd4b6c4e9527e76c1b7e2d"
+  },
+  {
+    "sha": "ef04e8f8f76d2b43a4e0acae3026975c3c76ef98",
+    "subject": "mxopt xcd-grouping: place exact tiles in four weight by two token XCD rectangles",
+    "opt": "xcd-grouping",
+    "original": "858cfbaefa3c478444454f4e345b1515ca51224a"
+  },
+  {
+    "sha": "1d8b4b611275d30f3078f14707d923737484f9a4",
+    "subject": "mxopt last-arrival-splitk: publish four partials and reduce on the last workgroup",
+    "opt": "last-arrival-splitk",
+    "original": "6f48ec60e7d0645e02c30642203a952faf483d75"
+  },
+  {
+    "sha": "a5bf62986400f9dbf2cc2357ce1568a6ca2b7378",
+    "subject": "mxopt parallel-reload: issue all four split partials before summation",
+    "opt": "parallel-reload",
+    "original": "a47db707904750e1292cad9dd08a25511fade232"
+  },
+  {
+    "sha": "2ad94280f2cdd3708fcf20cfd833e798dee7533a",
+    "subject": "mxopt splitk-reducer-store: write guarded packed BF16 output after split-K reduction",
+    "opt": "splitk-reducer-store",
+    "original": "d04c5d1c2051e74844b043c2514eeda5f64d165e"
+  },
+  {
+    "sha": "67cd4e4e6c30742c5eb4ef7bd80efaf45de41c55",
+    "subject": "mxopt arrival-signal: elect the last split separately for each output wave",
+    "opt": "arrival-signal",
+    "original": "0826814e1ff1c09579092c7ba8850dc3bb545ee3"
+  },
+  {
+    "sha": "01d2c4e2b273cfdf00110310b9a6b224cc9022f9",
+    "subject": "mxopt early-partial-store: publish split partials before post-loop argument work",
+    "opt": "early-partial-store",
+    "original": "93b2ee2786198c7bbd88bab159fdb41d50781fa8"
+  },
+  {
+    "sha": "68ae439cfc48062f94adfe71b578d19f5bea8245",
+    "subject": "mxopt per-tile-scale-distribution: copy one packed scale row per wave",
+    "opt": "per-tile-scale-distribution",
+    "original": "6501c66b2ddd473ad8b355ece709c7cb3c496104"
+  },
+  {
+    "sha": "09bf53a55cf076db100dcffee0a1a980814a7c43",
+    "subject": "mxopt partial-store-scope: use plain partial stores within the eight-XCD map",
+    "opt": "partial-store-scope",
+    "original": "39479c6f991234da5a42b9be6328115cf28bd30b"
+  },
+  {
+    "sha": "8de085a389af3f897f41c9db35cecc3c8cee0da7",
+    "subject": "mxopt staged-packed-sum: sum split partials at staged VMEM frontiers",
+    "opt": "staged-packed-sum",
+    "original": "e79b6af3692f57ad12042a5ddeb2e665856d271c"
+  },
+  {
+    "sha": "91dad0865f59308a60832104bfe38fadb22fc506",
+    "subject": "mxopt own-partial-in-registers: retain the elected split and reload only peers",
+    "opt": "own-partial-in-registers",
+    "original": "44aa5fbb382a5f711c43169c3f7a692626650604"
+  },
+  {
+    "sha": "96b9bd156c23d8cf387c88ecce3e294201fd261c",
+    "subject": "mxopt weight-sharing-xcd-map: pair token tiles within each weight block XCD",
+    "opt": "weight-sharing-xcd-map",
+    "original": "6b32abb9cf9a274834faa4c2c55f2716cb01d913"
+  },
+  {
+    "sha": "7a5635c768f88daa664b75e573df96eb1f5d3b00",
+    "subject": "mxopt data-flag-split-exchange: poll encoded peers and distribute reduction by group",
+    "opt": "data-flag-split-exchange",
+    "original": "0d65bb125835a1cd5a71dde80cd6f1361f0ce189"
+  },
+  {
+    "sha": "cf24c4db39714e43743b3af0a8dc3185b86fdbb7",
+    "subject": "mxopt five-way-split-k: use five four-tile splits with a publishing fifth split",
+    "opt": "five-way-split-k",
+    "original": "7ef0c2f1d3d5dfd981dfd8a9d460f8b48ff05644"
+  },
+  {
+    "sha": "d84f32aa5029f633f94f5a04039f4dadd382b3e1",
+    "subject": "mxopt pipelined-polls: keep two peer-data batches in flight",
+    "opt": "pipelined-polls",
+    "original": "adc8105a6151eee7874a8d6cbc71917871db64e7"
+  },
+  {
+    "sha": "9b5badbea91ce874df2a820fc170b24a0cf5d6ac",
+    "subject": "mxopt results m4096-n32-k1280: record develop kernels and paired measurements",
+    "opt": "results",
+    "original": "4baa53b5e3e2e4d5d9b69552396438309eb57132"
+  },
+  {
+    "sha": "fda2f1373283dc48b5ad39d7be04efe58d26dc20",
+    "subject": "mxopt results m8192-n32-k1280: record develop kernels and paired measurements",
+    "opt": "results",
+    "original": "5598a6d9180847415c52b94f7511e2d7f3985fc0"
+  },
+  {
+    "sha": "3aa297e0b4c7d12899bd1af3f296f555bef73e6d",
+    "subject": "mxopt results m4096-n128-k1280: record develop kernels and paired measurements",
+    "opt": "results",
+    "original": "169fb450367f3fe138a904bdd1f4a20d852c7820"
+  },
+  {
+    "sha": "1256477c41b01c3555f0f7db50baa9e8fb7f515b",
+    "subject": "mxopt results m5120-n32-k2048: record develop kernels and paired measurements",
+    "opt": "results",
+    "original": "17ae99fff7c42408ea450fdefbcce8e1c6c67799"
+  },
+  {
+    "sha": "9c6b119d3355b789316c5bb744f878751c7e51ca",
+    "subject": "mxopt results m25600-n32-k6144: record develop kernels and paired measurements",
+    "opt": "results",
+    "original": "e1013719a8ce7c787f821a20a89d648307db9187"
+  },
+  {
+    "sha": "023f6f4092aa5c401346257ae8418bbc4ef054ff",
+    "subject": "mxopt results m1152-n32-k5120-mt16x16: record develop kernels and paired measurements",
+    "opt": "results",
+    "original": "50dc3d49d2a628bc1e367307f521ea8023156eae"
+  },
+  {
+    "sha": "b955c9045fe582aee25a627e7442d70a3ea408cc",
+    "subject": "mxopt results m1792-n32-k5120-mt16x16: record develop kernels and paired measurements",
+    "opt": "results",
+    "original": "7bee60aff809a68abe45f69332bc0854b30dc262"
+  },
+  {
+    "sha": "4a6a2efbf1a3d2c932e4d00bfd67e3e8e6db1836",
+    "subject": "mxopt results m1152-n512-k5120: record develop kernels and paired measurements",
+    "opt": "results",
+    "original": "d04bc20f59353305c18b513303ce045c93b3eb14"
+  },
+  {
+    "sha": "221fbc66e522ba53f4457c7ccc894191c8998d6a",
+    "subject": "mxopt results m1152-n128-k5120: retain readable accepted chain assembly",
+    "opt": "results",
+    "original": "59a0a0bbb14f0368988700040e7c64585794028b"
+  }
+]

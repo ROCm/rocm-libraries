@@ -1,0 +1,82 @@
+[
+  {
+    "M": 1152,
+    "label": "cost-row-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread-late-native-lr-maps",
+    "path": "hand-costs/m1152-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread-late-native-lr-maps.s",
+    "sha256": "d7b9e6e32d5d17a9b47feda3bf2449bd2a12c6b7d8a070925427f4f8b4caf385",
+    "row": 6,
+    "description": "Move the exact existing FP native operand/scale LR-coordinate calculation after the three initial copies and before vmcnt36, matching generated ring late native map placement and memory-latency overlap. No instructions added/removed; global GR maps, scalar caches and fallback remain unchanged on the exact path.",
+    "scan": {
+      "file": "tmp/gap-prototype-20261201/round8/convsk32/hand-costs/m1152-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread-late-native-lr-maps.s",
+      "instructions": 7882,
+      "sites": 0,
+      "counts": {},
+      "pk_f32_invalid_opsel": 0,
+      "setreg": 0,
+      "warnings": [
+        "s_setpc at 0x1840: computed target not followed",
+        "s_setpc at 0x1ae8: computed target not followed",
+        "s_setpc at 0x1c1c: computed target not followed",
+        "s_setpc at 0x4454: computed target not followed",
+        "s_setpc at 0x4590: computed target not followed",
+        "s_setpc at 0x4708: computed target not followed",
+        "s_setpc at 0x4a10: computed target not followed",
+        "s_setpc at 0x4d1c: computed target not followed",
+        "s_setpc at 0x50a4: computed target not followed",
+        "s_setpc at 0x569c: computed target not followed",
+        "s_setpc at 0x57a8: computed target not followed",
+        "s_setpc at 0x57c8: computed target not followed",
+        "s_setpc at 0x5b50: computed target not followed",
+        "s_setpc at 0x6148: computed target not followed",
+        "s_setpc at 0x6804: computed target not followed",
+        "s_setpc at 0x6b7c: computed target not followed",
+        "s_setpc at 0x6b94: computed target not followed",
+        "s_setpc at 0x77cc: computed target not followed",
+        "s_setpc at 0x77d8: computed target not followed",
+        "s_setpc at 0x77fc: computed target not followed"
+      ],
+      "hits": [],
+      "pk": []
+    }
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread-late-native-lr-maps",
+    "path": "hand-costs/m1792-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread-late-native-lr-maps.s",
+    "sha256": "d7b9e6e32d5d17a9b47feda3bf2449bd2a12c6b7d8a070925427f4f8b4caf385",
+    "row": 6,
+    "description": "Move the exact existing FP native operand/scale LR-coordinate calculation after the three initial copies and before vmcnt36, matching generated ring late native map placement and memory-latency overlap. No instructions added/removed; global GR maps, scalar caches and fallback remain unchanged on the exact path.",
+    "scan": {
+      "file": "tmp/gap-prototype-20261201/round8/convsk32/hand-costs/m1792-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread-late-native-lr-maps.s",
+      "instructions": 7882,
+      "sites": 0,
+      "counts": {},
+      "pk_f32_invalid_opsel": 0,
+      "setreg": 0,
+      "warnings": [
+        "s_setpc at 0x1840: computed target not followed",
+        "s_setpc at 0x1ae8: computed target not followed",
+        "s_setpc at 0x1c1c: computed target not followed",
+        "s_setpc at 0x4454: computed target not followed",
+        "s_setpc at 0x4590: computed target not followed",
+        "s_setpc at 0x4708: computed target not followed",
+        "s_setpc at 0x4a10: computed target not followed",
+        "s_setpc at 0x4d1c: computed target not followed",
+        "s_setpc at 0x50a4: computed target not followed",
+        "s_setpc at 0x569c: computed target not followed",
+        "s_setpc at 0x57a8: computed target not followed",
+        "s_setpc at 0x57c8: computed target not followed",
+        "s_setpc at 0x5b50: computed target not followed",
+        "s_setpc at 0x6148: computed target not followed",
+        "s_setpc at 0x6804: computed target not followed",
+        "s_setpc at 0x6b7c: computed target not followed",
+        "s_setpc at 0x6b94: computed target not followed",
+        "s_setpc at 0x77cc: computed target not followed",
+        "s_setpc at 0x77d8: computed target not followed",
+        "s_setpc at 0x77fc: computed target not followed"
+      ],
+      "hits": [],
+      "pk": []
+    }
+  }
+]

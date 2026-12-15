@@ -1,0 +1,2488 @@
+[
+  {
+    "M": 1152,
+    "physical_gpu": 6,
+    "tag": "convsk32-review1-final8-m1152",
+    "rows": [
+      {
+        "row": 5,
+        "label": "prologue-trim",
+        "generated_step_per_order_us": [
+          -0.11490804808480348,
+          -0.10792851448059082,
+          -0.12048653193882597
+        ],
+        "hand_step_per_order_us": [
+          -0.5147452013833176,
+          -0.5032885074615487,
+          -0.5004109655107767
+        ],
+        "generated_paired_step_us": -0.11490804808480348,
+        "hand_paired_step_us": -0.5032885074615487,
+        "gap_us": 0.4163323129926413,
+        "previous_gap_us": 0.02097742898123567,
+        "hand_diff": "evidence/review1/m1152-prologue-trim-hand.diff",
+        "generated_diff": "evidence/review1/m1152-prologue-trim-generated.diff"
+      },
+      {
+        "row": 6,
+        "label": "lds-ring",
+        "generated_step_per_order_us": [
+          0.1974875586373459,
+          0.18824424062456302,
+          0.21140166691371398
+        ],
+        "hand_step_per_order_us": [
+          1.0052728652954093,
+          0.9930511883326938,
+          1.0046345846993576
+        ],
+        "generated_paired_step_us": 0.1974875586373459,
+        "hand_paired_step_us": 1.0046345846993576,
+        "gap_us": -0.3884746347154895,
+        "previous_gap_us": 0.4163323129926413,
+        "hand_diff": "evidence/review1/m1152-lds-ring-hand.diff",
+        "generated_diff": "evidence/review1/m1152-lds-ring-generated.diff"
+      },
+      {
+        "row": 10,
+        "label": "k-loop-unroll",
+        "generated_step_per_order_us": [
+          -0.9959936141967773,
+          -1.0177929060799729,
+          -1.0241222381591797
+        ],
+        "hand_step_per_order_us": [
+          -1.3540695394788465,
+          -1.3422390392848422,
+          -1.3489392825535367
+        ],
+        "generated_paired_step_us": -1.0177929060799729,
+        "hand_paired_step_us": -1.3489392825535367,
+        "gap_us": 0.32749022756304047,
+        "previous_gap_us": 0.00035762786865234375,
+        "hand_diff": "evidence/review1/m1152-k-loop-unroll-hand.diff",
+        "generated_diff": "evidence/review1/m1152-k-loop-unroll-generated.diff"
+      },
+      {
+        "row": 11,
+        "label": "specialized-prologue",
+        "generated_step_per_order_us": [
+          -0.720935208456857,
+          -0.7125929423740924,
+          -0.7090067863464355
+        ],
+        "hand_step_per_order_us": [
+          -0.8297225407191693,
+          -0.8262641940798074,
+          -0.8441357953207822
+        ],
+        "generated_paired_step_us": -0.7125929423740924,
+        "hand_paired_step_us": -0.8297225407191693,
+        "gap_us": 0.4544057164873401,
+        "previous_gap_us": 0.32749022756304047,
+        "hand_diff": "evidence/review1/m1152-specialized-prologue-hand.diff",
+        "generated_diff": "evidence/review1/m1152-specialized-prologue-generated.diff"
+      },
+      {
+        "row": 12,
+        "label": "direct-epilogue-entry",
+        "generated_step_per_order_us": [
+          -0.41059144905635225,
+          -0.41744215147835995,
+          -0.4187170948301038
+        ],
+        "hand_step_per_order_us": [
+          -0.06217113562992527,
+          -0.0657431568418243,
+          -0.060229216303145705
+        ],
+        "generated_paired_step_us": -0.41744215147835995,
+        "hand_paired_step_us": -0.06217113562992527,
+        "gap_us": 0.10181580271039792,
+        "previous_gap_us": 0.4544057164873401,
+        "hand_diff": "evidence/review1/m1152-direct-epilogue-entry-hand.diff",
+        "generated_diff": "evidence/review1/m1152-direct-epilogue-entry-generated.diff"
+      }
+    ],
+    "probes": [
+      {
+        "M": 1152,
+        "label": "cost-row-predecessor-map",
+        "path": "hand-costs/m1152-predecessor-map.s",
+        "sha256": "a6d52ede59e22b476cf466012ef00500de1189b6337d85573f57ea33f08c132e",
+        "row": 4,
+        "description": "Apply only the generated trim exact tile map to the untouched hand predecessor; native setup, loop and reduction remain.",
+        "median_us": 7.759522880826678,
+        "cost_per_order_us": [
+          -0.03739936011178102,
+          -0.039255789348057846,
+          -0.04202314785548644
+        ],
+        "paired_cost_us": -0.039255789348057846
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-predecessor-map-split-index",
+        "path": "hand-costs/m1152-predecessor-map-split-index.s",
+        "sha256": "40270636f0bdfb55936354d2371c4a19cf5bd4559f744912d7edfad611627cff",
+        "row": 4,
+        "description": "Apply only the generated trim exact tile map and exact division-by-five split index to the untouched hand predecessor; native setup, loop and reduction remain.",
+        "median_us": 7.711665460041591,
+        "cost_per_order_us": [
+          -0.09029439517429871,
+          -0.08448464529855038,
+          -0.08015922137669129
+        ],
+        "paired_cost_us": -0.08448464529855038
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-fast-late-maps",
+        "path": "hand-costs/m1152-fast-late-maps.s",
+        "sha256": "17bdff5719868c069de753a63e026c677661ffe0bdcbf4f82886693fa888d06f",
+        "row": 5,
+        "description": "Move the existing FP address setup after the kernarg wait; all instructions and the closed setup remain.",
+        "median_us": 7.4024750505174906,
+        "cost_per_order_us": [
+          0.12328045708792512,
+          0.10744299207414887,
+          0.09967054639543704
+        ],
+        "paired_cost_us": 0.10744299207414887
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-fast-native-setup",
+        "path": "hand-costs/m1152-fast-native-setup.s",
+        "sha256": "8303cd7d278823be31aabab32c2bd685a9037eea23c026cb715ba50bfb3b4a8f",
+        "row": 5,
+        "description": "Disable only the closed FP prologue and use its original guarded native fallback; unchanged loop and epilogue. Isolates the bundled native setup bypass in hand prologue-trim.",
+        "median_us": 7.879895653043475,
+        "cost_per_order_us": [
+          0.6023837838854105,
+          0.5870340551648825,
+          0.5408465862274179
+        ],
+        "paired_cost_us": 0.5870340551648825
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-ring-lookahead-frontiers",
+        "path": "hand-costs/m1152-ring-lookahead-frontiers.s",
+        "sha256": "4a20544d86b29e6edc529e36023496ee88f9f5b8cd45afef50a6ae7c70119627",
+        "row": 6,
+        "description": "Replace only full-drain first/next-half waits with exact younger-copy frontiers: steady36, drain18/0. Same rolled loop, requests, LR addresses and arithmetic.",
+        "median_us": 6.992730413164411,
+        "cost_per_order_us": [
+          -1.2898680141993921,
+          -1.293182373046875,
+          -1.323686497552055
+        ],
+        "paired_cost_us": -1.293182373046875
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-register-lookahead-frontiers",
+        "path": "hand-costs/m1152-register-lookahead-frontiers.s",
+        "sha256": "2991ca46a6a0fdbf7194b683e7bf6ae3cb5567c6c6a4504d6df4de94d8824466",
+        "row": 9,
+        "description": "Replace only full-drain first/next-half waits with exact younger-copy frontiers: steady36, drain18/0. Same rolled loop, requests, LR addresses and arithmetic.",
+        "median_us": 6.100961140223912,
+        "cost_per_order_us": [
+          -1.451356240681239,
+          -1.4497731413160047,
+          -1.4499257292066297
+        ],
+        "paired_cost_us": -1.4499257292066297
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-ring-entry-frontier",
+        "path": "hand-costs/m1152-ring-entry-frontier.s",
+        "sha256": "ccda18474e21d63c3e91c795824b1c60226b06781427112e0f3f56c335e7023e",
+        "row": 6,
+        "description": "Change only the initial full drain to vmcnt36; preserve every full-drain next-half wait and the complete rolled body. Matches generated entry lookahead before its conservative next-tile drains.",
+        "median_us": 7.829937253679548,
+        "cost_per_order_us": [
+          -0.4608893394470215,
+          -0.4559755325317383,
+          -0.472720180238996
+        ],
+        "paired_cost_us": -0.4608893394470215
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-register-entry-frontier",
+        "path": "hand-costs/m1152-register-entry-frontier.s",
+        "sha256": "8b2bff4e4ea41064e1dab789768961ce0b06df488b10d5db9c5b6e98bd3c9909",
+        "row": 9,
+        "description": "Change only the initial full drain to vmcnt36; preserve every full-drain next-half wait and the complete rolled body. Matches generated entry lookahead before its conservative next-tile drains.",
+        "median_us": 7.068496942520142,
+        "cost_per_order_us": [
+          -0.48590404646737184,
+          -0.4860571452549527,
+          -0.46374627522059875
+        ],
+        "paired_cost_us": -0.48590404646737184
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-ring-no-bridge",
+        "path": "hand-costs/m1152-ring-no-bridge.s",
+        "sha256": "4206ada5d69c28712f6e3bd09abab679c028228f5c19af3a8e46504a4e710172",
+        "row": 6,
+        "description": "Replace nineteen temporary saves and nineteen shifted restores with nineteen ordered v1:19=v8:26 moves; retain the ABI shift, cached scalars, rolled body, conservative waits and arithmetic.",
+        "median_us": 8.205967119761876,
+        "cost_per_order_us": [
+          -0.08731194904872375,
+          -0.07882935660225954,
+          -0.10147196905953493
+        ],
+        "paired_cost_us": -0.08731194904872375
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-register-no-bridge",
+        "path": "hand-costs/m1152-register-no-bridge.s",
+        "sha256": "090dc2e23b21e786dee77b5f0ee3f9279c8479dd290c1530fdca1dff53ade4a7",
+        "row": 9,
+        "description": "Replace nineteen temporary saves and nineteen shifted restores with nineteen ordered v1:19=v8:26 moves; retain the ABI shift, cached scalars, rolled body, conservative waits and arithmetic.",
+        "median_us": 7.512387207576206,
+        "cost_per_order_us": [
+          -0.04201378141130707,
+          -0.040500674928937386,
+          -0.03161787986755371
+        ],
+        "paired_cost_us": -0.040500674928937386
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-ring-no-compatibility-roundtrip",
+        "path": "hand-costs/m1152-ring-no-compatibility-roundtrip.s",
+        "sha256": "0c09c9e7abd9a4284126188e6c3ce06f215bcadd1796046e2ae25693bd152d2b",
+        "row": 6,
+        "description": "Retain the exact fast prologue FP address ABI and cache seven SGPR constants directly; bypass both nineteen-save/nineteen-restore conversions, preserving all native SRD remapping, conservative waits and compute. Native fallback retains its original bridge.",
+        "median_us": 8.141234942844935,
+        "cost_per_order_us": [
+          -0.14621496200561523,
+          -0.14798334666660828,
+          -0.15260066304887943
+        ],
+        "paired_cost_us": -0.14798334666660828
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-register-no-compatibility-roundtrip",
+        "path": "hand-costs/m1152-register-no-compatibility-roundtrip.s",
+        "sha256": "01f35e51845155f7c45609882f6b56412ac2c72b0f610088edd17b2cd23c4d45",
+        "row": 9,
+        "description": "Retain the exact fast prologue FP address ABI and cache seven SGPR constants directly; bypass both nineteen-save/nineteen-restore conversions, preserving all native SRD remapping, conservative waits and compute. Native fallback retains its original bridge.",
+        "median_us": 7.397567714963641,
+        "cost_per_order_us": [
+          -0.15830074037824282,
+          -0.15316656657627625,
+          -0.1463149275098523
+        ],
+        "paired_cost_us": -0.15316656657627625
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-ring-entry-frontier-no-roundtrip",
+        "path": "hand-costs/m1152-ring-entry-frontier-no-roundtrip.s",
+        "sha256": "186fd99f98c92d4d140d095723ffc7aa8284865be59fb0bd5d8014b23170ec55",
+        "row": 6,
+        "description": "Combined exact initial-lookahead and removal of both compatibility conversions, retaining steady full drains, native SRD remapping and every compute/store operation; interaction measured directly.",
+        "median_us": 7.692231110164097,
+        "cost_per_order_us": [
+          -0.5952187946864536,
+          -0.599204983030047,
+          -0.6143045425415048
+        ],
+        "paired_cost_us": -0.599204983030047
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-register-entry-frontier-no-roundtrip",
+        "path": "hand-costs/m1152-register-entry-frontier-no-roundtrip.s",
+        "sha256": "7599d81bfe61547175e5089c2f127ed7ebe8682cfaf38fb04316ed4d8e18ade0",
+        "row": 9,
+        "description": "Combined exact initial-lookahead and removal of both compatibility conversions, retaining steady full drains, native SRD remapping and every compute/store operation; interaction measured directly.",
+        "median_us": 6.91539900643485,
+        "cost_per_order_us": [
+          -0.6419345310756128,
+          -0.6353352751050672,
+          -0.6268191337585449
+        ],
+        "paired_cost_us": -0.6353352751050672
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-unroll-full-drain-frontiers",
+        "path": "hand-costs/m1152-unroll-full-drain-frontiers.s",
+        "sha256": "5d38a686e7709ef5db1f23be055948ef4f67a5b995040ba25e29d18694468144",
+        "row": 10,
+        "description": "Fixed loop retains the predecessor full-drain first/next-half waits; isolates changed VMEM frontier mechanism from unrolling.",
+        "median_us": 7.487835373197283,
+        "cost_per_order_us": [
+          1.2875039236886163,
+          1.2863109792981833,
+          1.281558445521763
+        ],
+        "paired_cost_us": 1.2863109792981833
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-unroll-native-setup",
+        "path": "hand-costs/m1152-unroll-native-setup.s",
+        "sha256": "b0455f439e1e30e08c408ed8b0810487611e1710fd93d888d853b4614ebc0732",
+        "row": 10,
+        "description": "Keep the predecessor FP/native prologue, reuse its exact four SRDs and eight operand addresses via an explicit ABI adapter, then execute the unchanged fixed five-tile compute and epilogue. Isolates unrolling/frontiers from the hand row bundled second closed setup.",
+        "median_us": 6.054897819246564,
+        "cost_per_order_us": [
+          -0.1499021053314209,
+          -0.14912928853716156,
+          -0.14453853879656098
+        ],
+        "paired_cost_us": -0.14912928853716156
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-unroll-native-setup-no-bridge",
+        "path": "hand-costs/m1152-unroll-native-setup-no-bridge.s",
+        "sha256": "3a79e406a9eea06a1a022559cda791b3f9b6b15401802040d33b91d5bd6c403c",
+        "row": 10,
+        "description": "Native-setup fixed-loop probe retains its original FP operand maps and directly caches scalar arguments, removing the prologue FP-to-native conversion and eight adapter address moves; fixed compute and reducer unchanged.",
+        "median_us": 5.990292174475535,
+        "cost_per_order_us": [
+          -0.2087739535740436,
+          -0.22578767367771757,
+          -0.20914418356759068
+        ],
+        "paired_cost_us": -0.20914418356759068
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-unroll-early-entry",
+        "path": "hand-costs/m1152-unroll-early-entry.s",
+        "sha256": "f6bf8e8ce88c6ba74c7efddc8f1eecaae4bf58f258690faa335037f7a8e8d4f1",
+        "row": 10,
+        "description": "Place the exact existing fixed closed kernel at the preload entry, bypassing duplicated FP prologue and ABI bridge; fixed compute/store body unchanged, with equivalent preload ABI loads and XCD mapping replacing cached predecessor values.",
+        "median_us": 5.369158557483129,
+        "cost_per_order_us": [
+          -0.8272325992584229,
+          -0.8428362437656949,
+          -0.8302778005599967
+        ],
+        "paired_cost_us": -0.8302778005599967
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-specialized-postloop-copy-control",
+        "path": "hand-costs/m1152-specialized-postloop-copy-control.s",
+        "sha256": "9613c692e882c704a925b05461f9c34228f63a4acda6b9d37edf159a49489e6d",
+        "row": 11,
+        "description": "Same SGPR snapshots and native ABI adaptation as native-postloop probe, without the copied setup; control measures preservation overhead.",
+        "median_us": 5.728416953768049,
+        "cost_per_order_us": [
+          0.357808044978551,
+          0.34520225865500187,
+          0.3781322070530475
+        ],
+        "paired_cost_us": 0.357808044978551
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-specialized-native-postloop",
+        "path": "hand-costs/m1152-specialized-native-postloop.s",
+        "sha256": "bd88f983caba254fd8ec1f8e2a67fe3b755e19d7c9ab9965837ced7d1f4590dd",
+        "row": 11,
+        "description": "Reintroduce the original hand native post-loop metadata/SRD/coordinate/scalar setup before its existing closed reducer, with exact SGPR snapshots and native ABI adaptation; null bias staging skipped like generated owner.",
+        "median_us": 6.056022133146014,
+        "cost_per_order_us": [
+          0.6934237480163583,
+          0.6737910849707465,
+          0.6992065906524658
+        ],
+        "paired_cost_us": 0.6934237480163583
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-direct-postloop-copy-control",
+        "path": "hand-costs/m1152-direct-postloop-copy-control.s",
+        "sha256": "9747db1a213ddea3f3773bf5faff2dad4f6eb79a22ab620dc24cba778312d5f1",
+        "row": 12,
+        "description": "Same SGPR snapshots and native ABI adaptation as native-postloop probe, without the copied setup; control measures preservation overhead.",
+        "median_us": 5.666440299579076,
+        "cost_per_order_us": [
+          0.3580025264195035,
+          0.3578028508595068,
+          0.367603302001954
+        ],
+        "paired_cost_us": 0.3580025264195035
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-direct-native-postloop",
+        "path": "hand-costs/m1152-direct-native-postloop.s",
+        "sha256": "bd5b6190c33bcf62727a8ad0266eb26a0d242efc154790f411a8bd285018f15b",
+        "row": 12,
+        "description": "Reintroduce the original hand native post-loop metadata/SRD/coordinate/scalar setup before its existing closed reducer, with exact SGPR snapshots and native ABI adaptation; null bias staging skipped like generated owner.",
+        "median_us": 5.984492131641932,
+        "cost_per_order_us": [
+          0.6748649903706143,
+          0.6797342641013007,
+          0.689420785222735
+        ],
+        "paired_cost_us": 0.6797342641013007
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-specialized-postloop-eligibility-copy-control",
+        "path": "hand-costs/m1152-specialized-postloop-eligibility-copy-control.s",
+        "sha256": "af3b6ee1355c82c1b02f6243c9cf39a764e679c1a558a7ea47e0e38a32825d22",
+        "row": 11,
+        "description": "Matched eligibility control: identical SGPR snapshots, ABI adaptation and v96 preservation, with setup and capture omitted.",
+        "median_us": 5.733540569032941,
+        "cost_per_order_us": [
+          0.3629316602434436,
+          0.3472828013556333,
+          0.38966127804347384
+        ],
+        "paired_cost_us": 0.3629316602434436
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-specialized-native-postloop-eligibility",
+        "path": "hand-costs/m1152-specialized-native-postloop-eligibility.s",
+        "sha256": "c588c9482ed7fdd513937d8afc460b972f380d32301e4b28774e4b7dacd2da9a",
+        "row": 11,
+        "description": "Native post-loop setup plus generated beta capture and shape/store eligibility guards; scratch SGPRs and v96 preserved.",
+        "median_us": 6.161993060793196,
+        "cost_per_order_us": [
+          0.7939919403621136,
+          0.7666774306978485,
+          0.806692498070853
+        ],
+        "paired_cost_us": 0.7939919403621136
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-direct-postloop-eligibility-copy-control",
+        "path": "hand-costs/m1152-direct-postloop-eligibility-copy-control.s",
+        "sha256": "21b5cc3dd404556f52743334818862b9dac44c578f148dd3223fd33e2d0a7b56",
+        "row": 12,
+        "description": "Matched eligibility control: identical SGPR snapshots, ABI adaptation and v96 preservation, with setup and capture omitted.",
+        "median_us": 5.673294918877739,
+        "cost_per_order_us": [
+          0.3729600565774094,
+          0.35291705812726715,
+          0.3782235724585412
+        ],
+        "paired_cost_us": 0.3729600565774094
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-direct-native-postloop-eligibility",
+        "path": "hand-costs/m1152-direct-native-postloop-eligibility.s",
+        "sha256": "4dfddaa7a97ec0b7f5c7dceea25e9dbc0bb7c34cc6ef771d2778841853ec0a13",
+        "row": 12,
+        "description": "Native post-loop setup plus generated beta capture and shape/store eligibility guards; scratch SGPRs and v96 preserved.",
+        "median_us": 6.092129945755006,
+        "cost_per_order_us": [
+          0.7836921725954333,
+          0.7653776236942846,
+          0.8019211462565838
+        ],
+        "paired_cost_us": 0.7836921725954333
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-unroll-native-setup-postloop-eligibility-copy-control",
+        "path": "hand-costs/m1152-unroll-native-setup-postloop-eligibility-copy-control.s",
+        "sha256": "404c140d29e0afcb3250ed413609199a284abee8c2d7716229ea3dce639419b4",
+        "row": 10,
+        "description": "Matched native fixed setup control for post-loop snapshots, native ABI adaptation and v96 preservation; setup/capture omitted.",
+        "median_us": 6.4318386146000455,
+        "cost_per_order_us": [
+          0.23924504007611969,
+          0.22306220872061555,
+          0.23240225655692015
+        ],
+        "paired_cost_us": 0.23240225655692015
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-unroll-native-setup-native-postloop-eligibility",
+        "path": "hand-costs/m1152-unroll-native-setup-native-postloop-eligibility.s",
+        "sha256": "ef5db64ea141751aa9c80b58bf72f3e9a8f9e9ce40233d66fec70d0c3ce891b4",
+        "row": 10,
+        "description": "Joint native fixed setup and native post-loop/capture work, using the same exact snapshot/control as specialized native-postloop; compute and reducer unchanged.",
+        "median_us": 6.857211249215262,
+        "cost_per_order_us": [
+          0.6516919817243298,
+          0.6527490275246759,
+          0.6577748911721368
+        ],
+        "paired_cost_us": 0.6527490275246759
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-direct-late-resources",
+        "path": "hand-costs/m1152-direct-late-resources.s",
+        "sha256": "33aaad8258b302f1b4198596a3c220887209b81ff7b772cd5aef526ac6f940d8",
+        "row": 12,
+        "description": "Move the same workspace/flag/D descriptor and output-coordinate instructions from entry to reducer; domain guard removal remains.",
+        "median_us": 5.301203983170645,
+        "cost_per_order_us": [
+          -0.0072337899889278745,
+          -0.01440576144627137,
+          0.002715076719011833
+        ],
+        "paired_cost_us": -0.0072337899889278745
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-ring-entry-no-refill-wait",
+        "path": "hand-costs/m1152-ring-entry-no-refill-wait.s",
+        "sha256": "d72f4a40e1d0a9f1bed16dcb9061fba56a091abc39835ad0764deae8a4aba72a",
+        "row": 6,
+        "description": "Remove only the additional hand LDS drain before mapped refill; generator issues those refills after the first MFMA without a separate LDS drain. Retain every operand wait and next-tile full drain.",
+        "median_us": 7.752364022391183,
+        "cost_per_order_us": [
+          -0.5267046179090222,
+          -0.5342973981584809,
+          -0.555075066430228
+        ],
+        "paired_cost_us": -0.5342973981584809
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-ring-entry-no-refill-wait-no-intertile-nops",
+        "path": "hand-costs/m1152-ring-entry-no-refill-wait-no-intertile-nops.s",
+        "sha256": "d2e42f5cb7ed5d6b860ed98c89ba405f26eb64dd4eab69f71eebd3d911574786",
+        "row": 6,
+        "description": "Also match generated omission of inter-tile two s_nop7 padding; retain final two s_nop7 and every operand wait.",
+        "median_us": 7.7855357101985385,
+        "cost_per_order_us": [
+          -0.5077467645917615,
+          -0.49494692257472384,
+          -0.5219033786228726
+        ],
+        "paired_cost_us": -0.5077467645917615
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-ring-entry-no-roundtrip-no-refill-wait",
+        "path": "hand-costs/m1152-ring-entry-no-roundtrip-no-refill-wait.s",
+        "sha256": "c8d11dc05311b3f1f289fa590f92c44d8748365745a5bf38ca837b57c968fb95",
+        "row": 6,
+        "description": "Remove only the additional hand LDS drain before mapped refill; generator issues those refills after the first MFMA without a separate LDS drain. Retain every operand wait and next-tile full drain.",
+        "median_us": 7.667759486607143,
+        "cost_per_order_us": [
+          -0.6196904182434073,
+          -0.605861970356532,
+          -0.6445406164441785
+        ],
+        "paired_cost_us": -0.6196904182434073
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops",
+        "path": "hand-costs/m1152-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops.s",
+        "sha256": "11a942fcb8be776a027d2ca527485b1971fd5e8bf3a8a7d438a2003ba81ed59c",
+        "row": 6,
+        "description": "Also match generated omission of inter-tile two s_nop7 padding; retain final two s_nop7 and every operand wait.",
+        "median_us": 7.601962600435529,
+        "cost_per_order_us": [
+          -0.6904629298618854,
+          -0.681020362036568,
+          -0.705476488385882
+        ],
+        "paired_cost_us": -0.6904629298618854
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-specialized-native-postloop-eligibility-no-duplicate-loads",
+        "path": "hand-costs/m1152-specialized-native-postloop-eligibility-no-duplicate-loads.s",
+        "sha256": "c2d2393d55a752edd0de6ff5abf9f18f103d47e62c0ccf3239a4bfce70d4e6a3",
+        "row": 11,
+        "description": "Copied generated native setup has completed store arguments; omit the hand epilogue redundant reload of already cached64:71/73. Retain all original hand domain guards and arithmetic; matched snapshot control is unchanged.",
+        "median_us": 6.138707058770316,
+        "cost_per_order_us": [
+          0.7596923623766223,
+          0.7580621753420145,
+          0.7834064960479727
+        ],
+        "paired_cost_us": 0.7596923623766223
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-unroll-native-setup-native-postloop-eligibility-no-duplicate-loads",
+        "path": "hand-costs/m1152-unroll-native-setup-native-postloop-eligibility-no-duplicate-loads.s",
+        "sha256": "35d12375a4a5015e1fb90bdc3be11878155a92a6a8f22560add7126690d2ee26",
+        "row": 10,
+        "description": "Copied generated native setup has completed store arguments; omit the hand epilogue redundant reload of already cached64:71/73. Retain all original hand domain guards and arithmetic; matched snapshot control is unchanged.",
+        "median_us": 6.839513948985508,
+        "cost_per_order_us": [
+          0.634190695626395,
+          0.6345621177128384,
+          0.6400775909423828
+        ],
+        "paired_cost_us": 0.6345621177128384
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-ring-entry-frontier-no-roundtrip-native-scale-b32",
+        "path": "hand-costs/m1152-ring-entry-frontier-no-roundtrip-native-scale-b32.s",
+        "sha256": "0c6c14b69bf4d217a7001fbbdd72d3986c5816a90ff8dad3000ebac755063835",
+        "row": 6,
+        "description": "Match generated native four-byte aligned scale LR rather than hand eight-byte LR plus alignment arithmetic; all scale offsets are lane*4 plus four-byte-aligned stage offsets. Preserve exact four-byte window and all operand waits.",
+        "median_us": 7.647853919437953,
+        "cost_per_order_us": [
+          -0.6407908030918659,
+          -0.6380588667733331,
+          -0.657133374895368
+        ],
+        "paired_cost_us": -0.6407908030918659
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32",
+        "path": "hand-costs/m1152-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32.s",
+        "sha256": "4d5eb3ddc48b94f38d41a5d340fa1ffa977d5cf218a14b61f14ea221d1ad0ff8",
+        "row": 6,
+        "description": "Match generated native four-byte aligned scale LR rather than hand eight-byte LR plus alignment arithmetic; all scale offsets are lane*4 plus four-byte-aligned stage offsets. Preserve exact four-byte window and all operand waits.",
+        "median_us": 7.524905034473964,
+        "cost_per_order_us": [
+          -0.7648006507328571,
+          -0.7547674860273093,
+          -0.7825340543474475
+        ],
+        "paired_cost_us": -0.7648006507328571
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread",
+        "path": "hand-costs/m1152-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread.s",
+        "sha256": "ca3bc4236ead120fae496c24dd5a0c7524c88f046e7a522ab96bd9019140e2b5",
+        "row": 6,
+        "description": "Redistribute the exact eighteen refill copies across four low-half MFMAs as generated 5/5/4/4, instead of hand 0/6/6/6; keep every M0 dependency slot, SRD update, LDS read and arithmetic operation. Combined probe matches entry wait, ABI, padding and native scale reads too.",
+        "median_us": 7.518918854849679,
+        "cost_per_order_us": [
+          -0.7694964749472479,
+          -0.7669920580727707,
+          -0.7885202339717319
+        ],
+        "paired_cost_us": -0.7694964749472479
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread-late-native-lr-maps",
+        "path": "hand-costs/m1152-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread-late-native-lr-maps.s",
+        "sha256": "d7b9e6e32d5d17a9b47feda3bf2449bd2a12c6b7d8a070925427f4f8b4caf385",
+        "row": 6,
+        "description": "Move the exact existing FP native operand/scale LR-coordinate calculation after the three initial copies and before vmcnt36, matching generated ring late native map placement and memory-latency overlap. No instructions added/removed; global GR maps, scalar caches and fallback remain unchanged on the exact path.",
+        "median_us": 7.4116853305271695,
+        "cost_per_order_us": [
+          -0.8757645743233811,
+          -0.8669224807194293,
+          -0.8983642714364191
+        ],
+        "paired_cost_us": -0.8757645743233811
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread-late-native-scale-lr-maps",
+        "path": "hand-costs/m1152-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread-late-native-scale-lr-maps.s",
+        "sha256": "e1efa822cd1de7484ba65f560763f605827e8f52d5e175880bc9596ea6766bbc",
+        "row": 6,
+        "description": "Move only the exact native scale LR-coordinate calculation after three initial copies and before vmcnt36, matching generated ring placement. Keep operand A/B LR coordinates early as generated does; no instructions added/removed and all global GR maps/cache/arithmetic preserved.",
+        "median_us": 7.48978853225708,
+        "cost_per_order_us": [
+          -0.7914360931941431,
+          -0.7961242539542059,
+          -0.8196662153516492
+        ],
+        "paired_cost_us": -0.7961242539542059
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-specialized-native-postloop-captured-guards",
+        "path": "hand-costs/m1152-specialized-native-postloop-captured-guards.s",
+        "sha256": "6294a08908f1d58f5017ec6ab69cc82173ef7b71e63da20be5b9ac6bb05cc544",
+        "row": 11,
+        "description": "Native post-loop/capture with exact generated captured-flag guard replacing the eleven original hand beta/activation/bias/stride guards; omit duplicate argument reload, retain all resource setup/compute, preserve the captured flag across snapshots. Removes legacy-guard double counting in direct-entry normalization.",
+        "median_us": 6.12148676599775,
+        "cost_per_order_us": [
+          0.750877857208252,
+          0.7506631953375678,
+          0.7599922588893335
+        ],
+        "paired_cost_us": 0.750877857208252
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-specialized-captured-guard-copy-control",
+        "path": "hand-costs/m1152-specialized-captured-guard-copy-control.s",
+        "sha256": "804233b4e42039bfae13d3057ff2fa659cd624dafdb47fe228297e14f5570742",
+        "row": 11,
+        "description": "Matched full SGPR/v96 snapshot, ABI adaptation and v249 flag copy for the captured-guard native post-loop probe, without copied metadata/capture; original hand guards remain as the baseline whose cost is being replaced.",
+        "median_us": 5.741841282163348,
+        "cost_per_order_us": [
+          0.37123237337385007,
+          0.36240347794123995,
+          0.3745322568075995
+        ],
+        "paired_cost_us": 0.37123237337385007
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-predecessor-four-peer-context",
+        "path": "hand-costs/m1152-predecessor-four-peer-context.s",
+        "sha256": "6556d24091ba0381e3410a95874451243dba0fa36da1deacf824d4eeeeb999ba",
+        "row": 4,
+        "description": "Match the generated predecessor fixed four-peer count, replacing the hand independent peer-count loop; retain original tile mapping and split-index loop.",
+        "median_us": 7.686619928904943,
+        "cost_per_order_us": [
+          -0.12192010879516602,
+          -0.10862810271126921,
+          -0.11659554072788758
+        ],
+        "paired_cost_us": -0.11659554072788758
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-predecessor-map-split-index-four-peer-context",
+        "path": "hand-costs/m1152-predecessor-map-split-index-four-peer-context.s",
+        "sha256": "f7fd7f58341dc19b541ccf0ae824688c00a9f2ce215abc6b56c62175cc59f133",
+        "row": 4,
+        "description": "Match the generated predecessor fixed four-peer count, replacing the hand independent peer-count loop; also apply exact generated tile mapping and split-index division.",
+        "median_us": 7.608646324702671,
+        "cost_per_order_us": [
+          -0.19169126238141665,
+          -0.18750378063746975,
+          -0.17915163721357175
+        ],
+        "paired_cost_us": -0.18750378063746975
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-register-no-bridge-generated-vgpr-context",
+        "path": "hand-costs/m1152-register-no-bridge-generated-vgpr-context.s",
+        "sha256": "d20e414d17452f42559550f546ec867fbd61992d3a8ac4de986b58e13f068c0e",
+        "row": 9,
+        "description": "Retain the nineteen ordered native-to-FP address shifts, remove redundant saves, and match generated predecessor 240 vector plus 16 accumulator register allocation. Exact ring path uses at most v239; fixed successor remains 256 plus 16.",
+        "median_us": 7.518463475363595,
+        "cost_per_order_us": [
+          -0.03598724092755923,
+          -0.03227080617632172,
+          -0.022070918764386604
+        ],
+        "paired_cost_us": -0.03227080617632172
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-direct-generated-resource-fold-placement",
+        "path": "hand-costs/m1152-direct-generated-resource-fold-placement.s",
+        "sha256": "00fa1309a17e2c04e8a2e02152e8e1a9f666fa3266e99b2e8f12e135c3180cde",
+        "row": 12,
+        "description": "Jointly match generated ring-exit resource setup and scalar folding on every workgroup, instead of hand entry resources and final-arrival-only fold; exact instructions, compute and outputs retained.",
+        "median_us": 5.310301099504743,
+        "cost_per_order_us": [
+          0.004813585962567757,
+          -0.006186791828699967,
+          0.013443657330105552
+        ],
+        "paired_cost_us": 0.004813585962567757
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-direct-generated-resource-fold-output-abi",
+        "path": "hand-costs/m1152-direct-generated-resource-fold-output-abi.s",
+        "sha256": "97fe4a38470d3fe2b38701da535bc7c32216292d5132266b68acf202f12a2a5d",
+        "row": 12,
+        "description": "Joint ring-exit resource/fold placement plus four-VGPR D-pointer/stride preservation matching generated direct entry; interaction measured on exact hand direct row, rather than borrowed from a later final row.",
+        "median_us": 5.339323537690299,
+        "cost_per_order_us": [
+          0.030885764530726334,
+          0.00518815858023558,
+          0.04541082041604305
+        ],
+        "paired_cost_us": 0.030885764530726334
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-predecessor-four-peer-context-late-reducer",
+        "path": "hand-costs/m1152-predecessor-four-peer-context-late-reducer.s",
+        "sha256": "a051d5d37ac226eaf565b27ae679ef487a3395367ab94ccace9b7e5e653dcb83",
+        "row": 4,
+        "description": "Use the existing guarded late partial/reducer path after native post-loop setup instead of early tail publication; match generated predecessor reducer position and fixed four-peer count. Keep original mapping and split-index loop.",
+        "median_us": 8.006292070661273,
+        "cost_per_order_us": [
+          0.2093698297228137,
+          0.1928312437874924,
+          0.2068642207554401
+        ],
+        "paired_cost_us": 0.2068642207554401
+      },
+      {
+        "M": 1152,
+        "label": "cost-row-predecessor-map-split-index-four-peer-context-late-reducer",
+        "path": "hand-costs/m1152-predecessor-map-split-index-four-peer-context-late-reducer.s",
+        "sha256": "aa9a952bc932ee8e7f64b49d17c62e2d6748baef8cf2caeddffa879fc4cc7f66",
+        "row": 4,
+        "description": "Use the existing guarded late partial/reducer path after native post-loop setup instead of early tail publication; match generated predecessor reducer position and fixed four-peer count. Apply exact generated map/split-index trim.",
+        "median_us": 7.90810295513698,
+        "cost_per_order_us": [
+          0.11211105755397277,
+          0.09466767311096191,
+          0.1048874855041495
+        ],
+        "paired_cost_us": 0.1048874855041495
+      }
+    ],
+    "normalized_steps": {
+      "prologue_generated_mechanism": {
+        "per_order_us": [
+          -0.02461365291050477,
+          -0.023443869182040444,
+          -0.04032731056213468
+        ],
+        "paired_median_us": -0.02461365291050477,
+        "spread_us": 0.016883441380094233,
+        "within_002": false,
+        "comparison_noise_us": 0.02,
+        "within_measured_noise": false
+      },
+      "prologue_generated_mechanism_four_peer_context": {
+        "per_order_us": [
+          -0.04513689449855285,
+          -0.029052836554390282,
+          -0.057930435453141804
+        ],
+        "paired_median_us": -0.04513689449855285,
+        "spread_us": 0.028877598898751522,
+        "within_002": false,
+        "comparison_noise_us": 0.028877598898751522,
+        "within_measured_noise": false
+      },
+      "prologue_generated_mechanism_late_reducer_context": {
+        "per_order_us": [
+          -0.017649275915962548,
+          -0.009764943804060344,
+          -0.018509796687535385
+        ],
+        "paired_median_us": -0.017649275915962548,
+        "spread_us": 0.00874485288347504,
+        "within_002": true,
+        "comparison_noise_us": 0.022658790860858424,
+        "within_measured_noise": true,
+        "identical_computation_null": {
+          "coefficients": {
+            "g5": 1,
+            "g4": -1,
+            "cost-row-predecessor-map-split-index-four-peer-context-late-reducer": -1,
+            "cost-row-predecessor-four-peer-context-late-reducer": 1
+          },
+          "copied_normalization_per_order_us": [
+            -0.020723513194493393,
+            -0.006250143051148349,
+            0.0010747568947921948
+          ],
+          "null_per_order_us": [
+            0.0030742372785308447,
+            -0.003514800752911995,
+            -0.01958455358232758
+          ],
+          "null_paired_median_us": -0.003514800752911995,
+          "null_spread_us": 0.022658790860858424,
+          "noise_us": 0.022658790860858424,
+          "source_hashes_and_launch_specs_identical": true
+        },
+        "comparison_noise_before_matched_null_us": 0.02,
+        "within_measured_noise_before_matched_null": true
+      },
+      "ring_entry_and_bridge_split_incomplete": {
+        "per_order_us": [
+          -0.2125665119716098,
+          -0.20560196467808378,
+          -0.17892837524413885
+        ],
+        "paired_median_us": -0.20560196467808378,
+        "spread_us": 0.03363813672747096,
+        "within_002": false,
+        "comparison_noise_us": 0.03363813672747096,
+        "within_measured_noise": false
+      },
+      "specialized_without_bundled_second_setup": {
+        "per_order_us": [
+          -0.0411147730691086,
+          -0.03545803683144655,
+          -0.009409529822214324
+        ],
+        "paired_median_us": -0.03545803683144655,
+        "spread_us": 0.03170524324689428,
+        "within_002": false,
+        "comparison_noise_us": 0.04213477884019934,
+        "within_measured_noise": true,
+        "identical_computation_null": {
+          "coefficients": {
+            "g11": 1,
+            "g10": -1,
+            "h11": -1,
+            "cost-row-unroll-native-setup": 1
+          },
+          "copied_normalization_per_order_us": [
+            -0.003712943622044662,
+            -0.022159729685101937,
+            -0.014142479215349724
+          ],
+          "null_per_order_us": [
+            -0.03740182944706394,
+            -0.013298307146344612,
+            0.004732949393135399
+          ],
+          "null_paired_median_us": -0.013298307146344612,
+          "null_spread_us": 0.04213477884019934,
+          "noise_us": 0.04213477884019934,
+          "source_hashes_and_launch_specs_identical": true
+        },
+        "comparison_noise_before_matched_null_us": 0.03170524324689428,
+        "within_measured_noise_before_matched_null": false
+      },
+      "specialized_with_contextual_native_postloop": {
+        "per_order_us": [
+          -0.042929819652012036,
+          -0.034737501825604866,
+          0.004520586558749429
+        ],
+        "paired_median_us": -0.034737501825604866,
+        "spread_us": 0.047450406210761464,
+        "within_002": false,
+        "comparison_noise_us": 0.047450406210761464,
+        "within_measured_noise": true,
+        "coefficients": {
+          "g11": 1,
+          "g10": -1,
+          "h11": -1,
+          "cost-row-unroll-native-setup": 1,
+          "cost-row-specialized-native-postloop-eligibility-no-duplicate-loads": -1,
+          "cost-row-specialized-postloop-eligibility-copy-control": 1,
+          "cost-row-unroll-native-setup-native-postloop-eligibility-no-duplicate-loads": 1,
+          "cost-row-unroll-native-setup-postloop-eligibility-copy-control": -1
+        },
+        "native_postloop_cost_specialized_per_order_us": [
+          0.3967607021331787,
+          0.4107793739863812,
+          0.3937452180044989
+        ],
+        "native_postloop_cost_unroll_per_order_us": [
+          0.3949456555502753,
+          0.4114999089922229,
+          0.40767533438546266
+        ],
+        "note": "The exact copied native post-loop/capture block is identical at both endpoints; its measured interaction with entry setup differs. These full/control probes are part of the complete final8 validation and same three timed processes. The earlier normalization assumes equal contextual cost and remains retained, including its M1792 failure."
+      },
+      "direct_native_postloop_and_capture_with_duplicate_hand_loads": {
+        "per_order_us": [
+          0.08263996669224305,
+          0.06769563470567963,
+          0.058543341500421064
+        ],
+        "paired_median_us": 0.06769563470567963,
+        "spread_us": 0.024096625191821985,
+        "within_002": false,
+        "comparison_noise_us": 0.024096625191821985,
+        "within_measured_noise": false
+      },
+      "direct_native_postloop_setup_only": {
+        "per_order_us": [
+          -0.012804610388619686,
+          -0.023110168320791047,
+          -0.03741349492753976
+        ],
+        "paired_median_us": -0.023110168320791047,
+        "spread_us": 0.024608884538920073,
+        "within_002": false,
+        "comparison_noise_us": 0.024608884538920073,
+        "within_measured_noise": true
+      },
+      "ring-entry-no-roundtrip-no-refill-wait": {
+        "per_order_us": [
+          -0.18809488841465605,
+          -0.19894497735159877,
+          -0.14869230134146516
+        ],
+        "paired_median_us": -0.18809488841465605,
+        "spread_us": 0.05025267601013361,
+        "within_002": false,
+        "comparison_noise_us": 0.05025267601013361,
+        "within_measured_noise": false
+      },
+      "ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops": {
+        "per_order_us": [
+          -0.11732237679617796,
+          -0.12378658567156275,
+          -0.08775642939976169
+        ],
+        "paired_median_us": -0.11732237679617796,
+        "spread_us": 0.03603015627180106,
+        "within_002": false,
+        "comparison_noise_us": 0.03603015627180106,
+        "within_measured_noise": false
+      },
+      "ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32": {
+        "per_order_us": [
+          -0.04298465592520628,
+          -0.05003946168082152,
+          -0.010698863438196149
+        ],
+        "paired_median_us": -0.04298465592520628,
+        "spread_us": 0.03934059824262537,
+        "within_002": false,
+        "comparison_noise_us": 0.03934059824262537,
+        "within_measured_noise": false
+      },
+      "ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread": {
+        "per_order_us": [
+          -0.03828883171081543,
+          -0.03781488963536006,
+          -0.004712683813911767
+        ],
+        "paired_median_us": -0.03781488963536006,
+        "spread_us": 0.03357614789690366,
+        "within_002": false,
+        "comparison_noise_us": 0.03357614789690366,
+        "within_measured_noise": false
+      },
+      "ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread-late-native-lr-maps": {
+        "per_order_us": [
+          0.0679792676653177,
+          0.062115533011298574,
+          0.10513135365077542
+        ],
+        "paired_median_us": 0.0679792676653177,
+        "spread_us": 0.04301582063947684,
+        "within_002": false,
+        "comparison_noise_us": 0.04301582063947684,
+        "within_measured_noise": false
+      },
+      "ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread-late-native-scale-lr-maps": {
+        "per_order_us": [
+          -0.016349213463920265,
+          -0.00868269375392483,
+          0.026433297566005542
+        ],
+        "paired_median_us": -0.00868269375392483,
+        "spread_us": 0.04278251102992581,
+        "within_002": true,
+        "comparison_noise_us": 0.05456004823957272,
+        "within_measured_noise": true,
+        "identical_computation_null": {
+          "coefficients": {
+            "g6": 1,
+            "g5": -1,
+            "cost-row-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread-late-native-scale-lr-maps": -1,
+            "h5": 1
+          },
+          "copied_normalization_per_order_us": [
+            -0.02048049654279538,
+            -0.005242483956473976,
+            -0.024686540876116325
+          ],
+          "null_per_order_us": [
+            0.004131283078875114,
+            -0.003440209797450855,
+            0.05111983844212187
+          ],
+          "null_paired_median_us": 0.004131283078875114,
+          "null_spread_us": 0.05456004823957272,
+          "noise_us": 0.05456004823957272,
+          "source_hashes_and_launch_specs_identical": true
+        },
+        "comparison_noise_before_matched_null_us": 0.04278251102992581,
+        "within_measured_noise_before_matched_null": true
+      },
+      "direct_native_postloop_capture_without_duplicate_hand_loads": {
+        "per_order_us": [
+          0.048340388706751725,
+          0.05908037934984556,
+          0.03525733947754084
+        ],
+        "paired_median_us": 0.048340388706751725,
+        "spread_us": 0.02382303987230472,
+        "within_002": false,
+        "comparison_noise_us": 0.02382303987230472,
+        "within_measured_noise": false
+      },
+      "direct_native_postloop_exact_captured_guards": {
+        "per_order_us": [
+          0.0312251704079749,
+          0.036560722759792164,
+          0.026972123554775962
+        ],
+        "paired_median_us": 0.0312251704079749,
+        "spread_us": 0.009588599205016202,
+        "within_002": false,
+        "comparison_noise_us": 0.02,
+        "within_measured_noise": false
+      },
+      "direct_native_postloop_captured_guards_joint_placement": {
+        "per_order_us": [
+          0.0003394058772485664,
+          0.031372564179556583,
+          -0.01843869686126709
+        ],
+        "paired_median_us": 0.0003394058772485664,
+        "spread_us": 0.04981126104082367,
+        "within_002": true,
+        "comparison_noise_us": 0.05702342305864594,
+        "within_measured_noise": true,
+        "identical_computation_null": {
+          "coefficients": {
+            "g12": 1,
+            "g11": -1,
+            "cost-row-direct-generated-resource-fold-output-abi": -1,
+            "h11": 1,
+            "cost-row-specialized-native-postloop-captured-guards": 1,
+            "cost-row-specialized-captured-guard-copy-control": -1
+          },
+          "copied_normalization_per_order_us": [
+            -0.007249968392509132,
+            -0.02298525401524021,
+            -0.015773091997417943
+          ],
+          "null_per_order_us": [
+            0.007589374269757698,
+            0.05435781819479679,
+            -0.002665604863849147
+          ],
+          "null_paired_median_us": 0.007589374269757698,
+          "null_spread_us": 0.05702342305864594,
+          "noise_us": 0.05702342305864594,
+          "source_hashes_and_launch_specs_identical": true
+        },
+        "comparison_noise_before_matched_null_us": 0.04981126104082367,
+        "within_measured_noise_before_matched_null": true
+      },
+      "unroll_native_setup_and_postloop_split": {
+        "per_order_us": [
+          0.09553108896527984,
+          0.04388860293797059,
+          0.043982948575701286
+        ],
+        "paired_median_us": 0.043982948575701286,
+        "spread_us": 0.05164248602730925,
+        "within_002": false,
+        "comparison_noise_us": 0.05164248602730925,
+        "within_measured_noise": true
+      },
+      "unroll_native_setup_postloop_without_duplicate_hand_loads": {
+        "per_order_us": [
+          0.11303237506321473,
+          0.06207551274980805,
+          0.06168024880545531
+        ],
+        "paired_median_us": 0.06207551274980805,
+        "spread_us": 0.05135212625775942,
+        "within_002": false,
+        "comparison_noise_us": 0.05135212625775942,
+        "within_measured_noise": false
+      },
+      "unroll_native_setup_postloop_matched_predecessor_bridge": {
+        "per_order_us": [
+          0.07101859365190766,
+          0.021574837820870663,
+          0.030062368937901596
+        ],
+        "paired_median_us": 0.030062368937901596,
+        "spread_us": 0.049443755831036995,
+        "within_002": false,
+        "comparison_noise_us": 0.049443755831036995,
+        "within_measured_noise": true
+      },
+      "unroll_native_setup_postloop_matched_predecessor_vgpr_context": {
+        "per_order_us": [
+          0.0770451341356555,
+          0.029804706573486328,
+          0.0396093300410687
+        ],
+        "paired_median_us": 0.0396093300410687,
+        "spread_us": 0.047240427562169174,
+        "within_002": false,
+        "comparison_noise_us": 0.061139038630892095,
+        "within_measured_noise": true,
+        "identical_computation_null": {
+          "coefficients": {
+            "g10": 1,
+            "g9": -1,
+            "cost-row-unroll-native-setup-native-postloop-eligibility-no-duplicate-loads": -1,
+            "cost-row-unroll-native-setup-postloop-eligibility-copy-control": 1,
+            "cost-row-unroll-native-setup": -1,
+            "cost-row-register-no-bridge-generated-vgpr-context": 1
+          },
+          "copied_normalization_per_order_us": [
+            0.009191887719292247,
+            0.023090498788015168,
+            0.025199822017126117
+          ],
+          "null_per_order_us": [
+            0.06785324641636326,
+            0.00671420778547116,
+            0.014409508023942585
+          ],
+          "null_paired_median_us": 0.014409508023942585,
+          "null_spread_us": 0.061139038630892095,
+          "noise_us": 0.061139038630892095,
+          "source_hashes_and_launch_specs_identical": true
+        },
+        "comparison_noise_before_matched_null_us": 0.047240427562169174,
+        "within_measured_noise_before_matched_null": true
+      }
+    }
+  },
+  {
+    "M": 1792,
+    "physical_gpu": 7,
+    "tag": "convsk32-review1-final8-m1792",
+    "rows": [
+      {
+        "row": 5,
+        "label": "prologue-trim",
+        "generated_step_per_order_us": [
+          -0.11824501885308258,
+          -0.10895609855651855,
+          -0.10193546613057336
+        ],
+        "hand_step_per_order_us": [
+          -0.494208865695529,
+          -0.48640264405144507,
+          -0.49360447459750745
+        ],
+        "generated_paired_step_us": -0.10895609855651855,
+        "hand_paired_step_us": -0.49360447459750745,
+        "gap_us": 0.4280249277750645,
+        "previous_gap_us": 0.04040069050258843,
+        "hand_diff": "evidence/review1/m1792-prologue-trim-hand.diff",
+        "generated_diff": "evidence/review1/m1792-prologue-trim-generated.diff"
+      },
+      {
+        "row": 6,
+        "label": "lds-ring",
+        "generated_step_per_order_us": [
+          0.1752687825096988,
+          0.1690234078301316,
+          0.17729096942477796
+        ],
+        "hand_step_per_order_us": [
+          0.9914082951015892,
+          0.9699638684590655,
+          0.977740817599825
+        ],
+        "generated_paired_step_us": 0.1752687825096988,
+        "hand_paired_step_us": 0.977740817599825,
+        "gap_us": -0.38800385263231085,
+        "previous_gap_us": 0.4280249277750645,
+        "hand_diff": "evidence/review1/m1792-lds-ring-hand.diff",
+        "generated_diff": "evidence/review1/m1792-lds-ring-generated.diff"
+      },
+      {
+        "row": 10,
+        "label": "k-loop-unroll",
+        "generated_step_per_order_us": [
+          -1.0264684094323062,
+          -1.079030301835802,
+          -1.0346310668521461
+        ],
+        "hand_step_per_order_us": [
+          -1.31427566210429,
+          -1.3601228925916882,
+          -1.308743953704833
+        ],
+        "generated_paired_step_us": -1.0346310668521461,
+        "hand_paired_step_us": -1.31427566210429,
+        "gap_us": 0.36695784992641833,
+        "previous_gap_us": 0.07968491978115466,
+        "hand_diff": "evidence/review1/m1792-k-loop-unroll-hand.diff",
+        "generated_diff": "evidence/review1/m1792-k-loop-unroll-generated.diff"
+      },
+      {
+        "row": 11,
+        "label": "specialized-prologue",
+        "generated_step_per_order_us": [
+          -0.7222500112321635,
+          -0.7023404704199896,
+          -0.7299155659145784
+        ],
+        "hand_step_per_order_us": [
+          -0.8330955770280619,
+          -0.8056732018788653,
+          -0.8328587479061564
+        ],
+        "generated_paired_step_us": -0.7222500112321635,
+        "hand_paired_step_us": -0.8328587479061564,
+        "gap_us": 0.46990103191799637,
+        "previous_gap_us": 0.36695784992641833,
+        "hand_diff": "evidence/review1/m1792-specialized-prologue-hand.diff",
+        "generated_diff": "evidence/review1/m1792-specialized-prologue-generated.diff"
+      },
+      {
+        "row": 12,
+        "label": "direct-epilogue-entry",
+        "generated_step_per_order_us": [
+          -0.40596604347228915,
+          -0.4162242677476673,
+          -0.4163834783766003
+        ],
+        "hand_step_per_order_us": [
+          -0.027110444174872406,
+          -0.06159954600863937,
+          -0.06125887235005578
+        ],
+        "generated_paired_step_us": -0.4162242677476673,
+        "hand_paired_step_us": -0.06125887235005578,
+        "gap_us": 0.10713458061218173,
+        "previous_gap_us": 0.46990103191799637,
+        "hand_diff": "evidence/review1/m1792-direct-epilogue-entry-hand.diff",
+        "generated_diff": "evidence/review1/m1792-direct-epilogue-entry-generated.diff"
+      }
+    ],
+    "probes": [
+      {
+        "M": 1792,
+        "label": "cost-row-predecessor-map",
+        "path": "hand-costs/m1792-predecessor-map.s",
+        "sha256": "761daa0f7101041b80323ce272036347889875375f97cbff782ca817a2dbe6b5",
+        "row": 4,
+        "description": "Apply only the generated trim exact tile map to the untouched hand predecessor; native setup, loop and reduction remain.",
+        "median_us": 7.928131686316597,
+        "cost_per_order_us": [
+          -0.03320574760436923,
+          -0.05344377623663821,
+          -0.051622655656602845
+        ],
+        "paired_cost_us": -0.051622655656602845
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-predecessor-map-split-index",
+        "path": "hand-costs/m1792-predecessor-map-split-index.s",
+        "sha256": "2c12bb4b75623ac3b670ae360de31c8b2aed327ccb2eed7b7484dfb079a981ec",
+        "row": 4,
+        "description": "Apply only the generated trim exact tile map and exact division-by-five split index to the untouched hand predecessor; native setup, loop and reduction remain.",
+        "median_us": 7.8851315710279675,
+        "cost_per_order_us": [
+          -0.07320629225836761,
+          -0.10164433055453692,
+          -0.0946227709452323
+        ],
+        "paired_cost_us": -0.0946227709452323
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-fast-late-maps",
+        "path": "hand-costs/m1792-fast-late-maps.s",
+        "sha256": "17bdff5719868c069de753a63e026c677661ffe0bdcbf4f82886693fa888d06f",
+        "row": 5,
+        "description": "Move the existing FP address setup after the kernarg wait; all instructions and the closed setup remain.",
+        "median_us": 7.587039868036906,
+        "cost_per_order_us": [
+          0.11682258711920834,
+          0.09444554646809955,
+          0.09820183118184289
+        ],
+        "paired_cost_us": 0.09820183118184289
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-fast-native-setup",
+        "path": "hand-costs/m1792-fast-native-setup.s",
+        "sha256": "8303cd7d278823be31aabab32c2bd685a9037eea23c026cb715ba50bfb3b4a8f",
+        "row": 5,
+        "description": "Disable only the closed FP prologue and use its original guarded native fallback; unchanged loop and epilogue. Isolates the bundled native setup bypass in hand prologue-trim.",
+        "median_us": 8.083422183990479,
+        "cost_per_order_us": [
+          0.6132049030727806,
+          0.593848228454589,
+          0.5869278642866345
+        ],
+        "paired_cost_us": 0.593848228454589
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-ring-lookahead-frontiers",
+        "path": "hand-costs/m1792-ring-lookahead-frontiers.s",
+        "sha256": "4a20544d86b29e6edc529e36023496ee88f9f5b8cd45afef50a6ae7c70119627",
+        "row": 6,
+        "description": "Replace only full-drain first/next-half waits with exact younger-copy frontiers: steady36, drain18/0. Same rolled loop, requests, LR addresses and arithmetic.",
+        "median_us": 7.178948322931927,
+        "cost_per_order_us": [
+          -1.2879688209957543,
+          -1.2846999698215047,
+          -1.284453471501667
+        ],
+        "paired_cost_us": -1.2846999698215047
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-register-lookahead-frontiers",
+        "path": "hand-costs/m1792-register-lookahead-frontiers.s",
+        "sha256": "2991ca46a6a0fdbf7194b683e7bf6ae3cb5567c6c6a4504d6df4de94d8824466",
+        "row": 9,
+        "description": "Replace only full-drain first/next-half waits with exact younger-copy frontiers: steady36, drain18/0. Same rolled loop, requests, LR addresses and arithmetic.",
+        "median_us": 6.328566074371338,
+        "cost_per_order_us": [
+          -1.3936744795905227,
+          -1.4451885223388672,
+          -1.3969422711266413
+        ],
+        "paired_cost_us": -1.3969422711266413
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-ring-entry-frontier",
+        "path": "hand-costs/m1792-ring-entry-frontier.s",
+        "sha256": "ccda18474e21d63c3e91c795824b1c60226b06781427112e0f3f56c335e7023e",
+        "row": 6,
+        "description": "Change only the initial full drain to vmcnt36; preserve every full-drain next-half wait and the complete rolled body. Matches generated entry lookahead before its conservative next-tile drains.",
+        "median_us": 8.02068829536438,
+        "cost_per_order_us": [
+          -0.4409372806549072,
+          -0.46042720476786236,
+          -0.4396245214674206
+        ],
+        "paired_cost_us": -0.4409372806549072
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-register-entry-frontier",
+        "path": "hand-costs/m1792-register-entry-frontier.s",
+        "sha256": "8b2bff4e4ea41064e1dab789768961ce0b06df488b10d5db9c5b6e98bd3c9909",
+        "row": 9,
+        "description": "Change only the initial full drain to vmcnt36; preserve every full-drain next-half wait and the complete rolled body. Matches generated entry lookahead before its conservative next-tile drains.",
+        "median_us": 7.278103828430175,
+        "cost_per_order_us": [
+          -0.4593511422475185,
+          -0.4842934343549947,
+          -0.4340705606672506
+        ],
+        "paired_cost_us": -0.4593511422475185
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-ring-no-bridge",
+        "path": "hand-costs/m1792-ring-no-bridge.s",
+        "sha256": "4206ada5d69c28712f6e3bd09abab679c028228f5c19af3a8e46504a4e710172",
+        "row": 6,
+        "description": "Replace nineteen temporary saves and nineteen shifted restores with nineteen ordered v1:19=v8:26 moves; retain the ABI shift, cached scalars, rolled body, conservative waits and arithmetic.",
+        "median_us": 8.376846048567032,
+        "cost_per_order_us": [
+          -0.08477952745225537,
+          -0.0895127985212536,
+          -0.07468846109178173
+        ],
+        "paired_cost_us": -0.08477952745225537
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-register-no-bridge",
+        "path": "hand-costs/m1792-register-no-bridge.s",
+        "sha256": "090dc2e23b21e786dee77b5f0ee3f9279c8479dd290c1530fdca1dff53ade4a7",
+        "row": 9,
+        "description": "Replace nineteen temporary saves and nineteen shifted restores with nineteen ordered v1:19=v8:26 moves; retain the ABI shift, cached scalars, rolled body, conservative waits and arithmetic.",
+        "median_us": 7.698169946670532,
+        "cost_per_order_us": [
+          -0.05117509100172235,
+          -0.06422731611463739,
+          -0.01909163263108926
+        ],
+        "paired_cost_us": -0.05117509100172235
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-ring-no-compatibility-roundtrip",
+        "path": "hand-costs/m1792-ring-no-compatibility-roundtrip.s",
+        "sha256": "0c09c9e7abd9a4284126188e6c3ce06f215bcadd1796046e2ae25693bd152d2b",
+        "row": 6,
+        "description": "Retain the exact fast prologue FP address ABI and cache seven SGPR constants directly; bypass both nineteen-save/nineteen-restore conversions, preserving all native SRD remapping, conservative waits and compute. Native fallback retains its original bridge.",
+        "median_us": 8.31677993138631,
+        "cost_per_order_us": [
+          -0.12816124492221448,
+          -0.14926883909437372,
+          -0.14711075358920667
+        ],
+        "paired_cost_us": -0.14711075358920667
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-register-no-compatibility-roundtrip",
+        "path": "hand-costs/m1792-register-no-compatibility-roundtrip.s",
+        "sha256": "01f35e51845155f7c45609882f6b56412ac2c72b0f610088edd17b2cd23c4d45",
+        "row": 9,
+        "description": "Retain the exact fast prologue FP address ABI and cache seven SGPR constants directly; bypass both nineteen-save/nineteen-restore conversions, preserving all native SRD remapping, conservative waits and compute. Native fallback retains its original bridge.",
+        "median_us": 7.5723245408799915,
+        "cost_per_order_us": [
+          -0.14435397254096216,
+          -0.19415683216518786,
+          -0.15318380461798764
+        ],
+        "paired_cost_us": -0.15318380461798764
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-ring-entry-frontier-no-roundtrip",
+        "path": "hand-costs/m1792-ring-entry-frontier-no-roundtrip.s",
+        "sha256": "186fd99f98c92d4d140d095723ffc7aa8284865be59fb0bd5d8014b23170ec55",
+        "row": 6,
+        "description": "Combined exact initial-lookahead and removal of both compatibility conversions, retaining steady full drains, native SRD remapping and every compute/store operation; interaction measured directly.",
+        "median_us": 7.863664494620429,
+        "cost_per_order_us": [
+          -0.5923839410146075,
+          -0.6017382939656573,
+          -0.6002261903550883
+        ],
+        "paired_cost_us": -0.6002261903550883
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-register-entry-frontier-no-roundtrip",
+        "path": "hand-costs/m1792-register-entry-frontier-no-roundtrip.s",
+        "sha256": "7599d81bfe61547175e5089c2f127ed7ebe8682cfaf38fb04316ed4d8e18ade0",
+        "row": 9,
+        "description": "Combined exact initial-lookahead and removal of both compatibility conversions, retaining steady full drains, native SRD remapping and every compute/store operation; interaction measured directly.",
+        "median_us": 7.125769058863321,
+        "cost_per_order_us": [
+          -0.586669577492609,
+          -0.6366282039218483,
+          -0.6034945117102728
+        ],
+        "paired_cost_us": -0.6034945117102728
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-unroll-full-drain-frontiers",
+        "path": "hand-costs/m1792-unroll-full-drain-frontiers.s",
+        "sha256": "5d38a686e7709ef5db1f23be055948ef4f67a5b995040ba25e29d18694468144",
+        "row": 10,
+        "description": "Fixed loop retains the predecessor full-drain first/next-half waits; isolates changed VMEM frontier mechanism from unrolling.",
+        "median_us": 7.671307855182224,
+        "cost_per_order_us": [
+          1.2421439753638381,
+          1.2690334849887428,
+          1.2565433979034415
+        ],
+        "paired_cost_us": 1.2565433979034415
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-unroll-native-setup",
+        "path": "hand-costs/m1792-unroll-native-setup.s",
+        "sha256": "b0455f439e1e30e08c408ed8b0810487611e1710fd93d888d853b4614ebc0732",
+        "row": 10,
+        "description": "Keep the predecessor FP/native prologue, reuse its exact four SRDs and eight operand addresses via an explicit ABI adapter, then execute the unchanged fixed five-tile compute and epilogue. Isolates unrolling/frontiers from the hand row bundled second closed setup.",
+        "median_us": 6.279963254928589,
+        "cost_per_order_us": [
+          -0.12830164697435098,
+          -0.14280041058858295,
+          -0.1368011368645572
+        ],
+        "paired_cost_us": -0.1368011368645572
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-unroll-native-setup-no-bridge",
+        "path": "hand-costs/m1792-unroll-native-setup-no-bridge.s",
+        "sha256": "3a79e406a9eea06a1a022559cda791b3f9b6b15401802040d33b91d5bd6c403c",
+        "row": 10,
+        "description": "Native-setup fixed-loop probe retains its original FP operand maps and directly caches scalar arguments, removing the prologue FP-to-native conversion and eight adapter address moves; fixed compute and reducer unchanged.",
+        "median_us": 6.204562054740058,
+        "cost_per_order_us": [
+          -0.21371179156833175,
+          -0.20333369572957416,
+          -0.2041576968299026
+        ],
+        "paired_cost_us": -0.2041576968299026
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-unroll-early-entry",
+        "path": "hand-costs/m1792-unroll-early-entry.s",
+        "sha256": "f6bf8e8ce88c6ba74c7efddc8f1eecaae4bf58f258690faa335037f7a8e8d4f1",
+        "row": 10,
+        "description": "Place the exact existing fixed closed kernel at the preload entry, bypassing duplicated FP prologue and ABI bridge; fixed compute/store body unchanged, with equivalent preload ABI loads and XCD mapping replacing cached predecessor values.",
+        "median_us": 5.596268177032471,
+        "cost_per_order_us": [
+          -0.822005669275919,
+          -0.8146504561106367,
+          -0.8028966850704631
+        ],
+        "paired_cost_us": -0.8146504561106367
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-specialized-postloop-copy-control",
+        "path": "hand-costs/m1792-specialized-postloop-copy-control.s",
+        "sha256": "9613c692e882c704a925b05461f9c34228f63a4acda6b9d37edf159a49489e6d",
+        "row": 11,
+        "description": "Same SGPR snapshots and native ABI adaptation as native-postloop probe, without the copied setup; control measures preservation overhead.",
+        "median_us": 5.963248676723905,
+        "cost_per_order_us": [
+          0.3780704074435768,
+          0.3552928235795756,
+          0.3954283396402989
+        ],
+        "paired_cost_us": 0.3780704074435768
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-specialized-native-postloop",
+        "path": "hand-costs/m1792-specialized-native-postloop.s",
+        "sha256": "bd88f983caba254fd8ec1f8e2a67fe3b755e19d7c9ab9965837ced7d1f4590dd",
+        "row": 11,
+        "description": "Reintroduce the original hand native post-loop metadata/SRD/coordinate/scalar setup before its existing closed reducer, with exact SGPR snapshots and native ABI adaptation; null bias staging skipped like generated owner.",
+        "median_us": 6.285473903020224,
+        "cost_per_order_us": [
+          0.7002956337398958,
+          0.6911622153388128,
+          0.6927454471588135
+        ],
+        "paired_cost_us": 0.6927454471588135
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-direct-postloop-copy-control",
+        "path": "hand-costs/m1792-direct-postloop-copy-control.s",
+        "sha256": "9747db1a213ddea3f3773bf5faff2dad4f6eb79a22ab620dc24cba778312d5f1",
+        "row": 12,
+        "description": "Same SGPR snapshots and native ABI adaptation as native-postloop probe, without the copied setup; control measures preservation overhead.",
+        "median_us": 5.890226761500041,
+        "cost_per_order_us": [
+          0.3407132625579834,
+          0.3552251391940642,
+          0.3639127148522263
+        ],
+        "paired_cost_us": 0.3552251391940642
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-direct-native-postloop",
+        "path": "hand-costs/m1792-direct-native-postloop.s",
+        "sha256": "bd5b6190c33bcf62727a8ad0266eb26a0d242efc154790f411a8bd285018f15b",
+        "row": 12,
+        "description": "Reintroduce the original hand native post-loop metadata/SRD/coordinate/scalar setup before its existing closed reducer, with exact SGPR snapshots and native ABI adaptation; null bias staging skipped like generated owner.",
+        "median_us": 6.210584243138631,
+        "cost_per_order_us": [
+          0.6565455595652256,
+          0.6755826208326541,
+          0.6826709376441098
+        ],
+        "paired_cost_us": 0.6755826208326541
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-specialized-postloop-eligibility-copy-control",
+        "path": "hand-costs/m1792-specialized-postloop-eligibility-copy-control.s",
+        "sha256": "af3b6ee1355c82c1b02f6243c9cf39a764e679c1a558a7ea47e0e38a32825d22",
+        "row": 11,
+        "description": "Matched eligibility control: identical SGPR snapshots, ABI adaptation and v96 preservation, with setup and capture omitted.",
+        "median_us": 5.9647749529944525,
+        "cost_per_order_us": [
+          0.39367119471232126,
+          0.3681737846798363,
+          0.3704759809705944
+        ],
+        "paired_cost_us": 0.3704759809705944
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-specialized-native-postloop-eligibility",
+        "path": "hand-costs/m1792-specialized-native-postloop-eligibility.s",
+        "sha256": "bf11bdaba50ca9c32868168b4d174b9f70b1748a130eeb2f565eb84386ce947b",
+        "row": 11,
+        "description": "Native post-loop setup plus generated beta capture and shape/store eligibility guards; scratch SGPRs and v96 preserved.",
+        "median_us": 6.395474010043674,
+        "cost_per_order_us": [
+          0.8200079864925813,
+          0.7816510730319548,
+          0.8115683661566848
+        ],
+        "paired_cost_us": 0.8115683661566848
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-direct-postloop-eligibility-copy-control",
+        "path": "hand-costs/m1792-direct-postloop-eligibility-copy-control.s",
+        "sha256": "21b5cc3dd404556f52743334818862b9dac44c578f148dd3223fd33e2d0a7b56",
+        "row": 12,
+        "description": "Matched eligibility control: identical SGPR snapshots, ABI adaptation and v96 preservation, with setup and capture omitted.",
+        "median_us": 5.896760092841255,
+        "cost_per_order_us": [
+          0.36835882398817255,
+          0.35795834329393017,
+          0.3741133213043213
+        ],
+        "paired_cost_us": 0.36835882398817255
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-direct-native-postloop-eligibility",
+        "path": "hand-costs/m1792-direct-native-postloop-eligibility.s",
+        "sha256": "93bdec2d4c4affcb07268d20575904a4012b816902398a2d91b2fc813392e57a",
+        "row": 12,
+        "description": "Native post-loop setup plus generated beta capture and shape/store eligibility guards; scratch SGPRs and v96 preserved.",
+        "median_us": 6.311652263005574,
+        "cost_per_order_us": [
+          0.7646950085957842,
+          0.7730066776275635,
+          0.7890054914686404
+        ],
+        "paired_cost_us": 0.7730066776275635
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-unroll-native-setup-postloop-eligibility-copy-control",
+        "path": "hand-costs/m1792-unroll-native-setup-postloop-eligibility-copy-control.s",
+        "sha256": "404c140d29e0afcb3250ed413609199a284abee8c2d7716229ea3dce639419b4",
+        "row": 10,
+        "description": "Matched native fixed setup control for post-loop snapshots, native ABI adaptation and v96 preservation; setup/capture omitted.",
+        "median_us": 6.655232244067722,
+        "cost_per_order_us": [
+          0.2342255910237636,
+          0.2634171644846601,
+          0.23846785227457623
+        ],
+        "paired_cost_us": 0.23846785227457623
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-unroll-native-setup-native-postloop-eligibility",
+        "path": "hand-costs/m1792-unroll-native-setup-native-postloop-eligibility.s",
+        "sha256": "2f5175823e9e2e03cb448ac518c3ed58eb407706d0bf3e54a94ba3d797330137",
+        "row": 10,
+        "description": "Joint native fixed setup and native post-loop/capture work, using the same exact snapshot/control as specialized native-postloop; compute and reducer unchanged.",
+        "median_us": 7.077124383714464,
+        "cost_per_order_us": [
+          0.6664061546325692,
+          0.6748500135209827,
+          0.639827118979559
+        ],
+        "paired_cost_us": 0.6664061546325692
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-direct-late-resources",
+        "path": "hand-costs/m1792-direct-late-resources.s",
+        "sha256": "33aaad8258b302f1b4198596a3c220887209b81ff7b772cd5aef526ac6f940d8",
+        "row": 12,
+        "description": "Move the same workspace/flag/D descriptor and output-coordinate instructions from entry to reducer; domain guard removal remains.",
+        "median_us": 5.532422728008694,
+        "cost_per_order_us": [
+          -0.03097163306342221,
+          -0.0025788942972830853,
+          0.029331578148735105
+        ],
+        "paired_cost_us": -0.0025788942972830853
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-ring-entry-no-refill-wait",
+        "path": "hand-costs/m1792-ring-entry-no-refill-wait.s",
+        "sha256": "d72f4a40e1d0a9f1bed16dcb9061fba56a091abc39835ad0764deae8a4aba72a",
+        "row": 6,
+        "description": "Remove only the additional hand LDS drain before mapped refill; generator issues those refills after the first MFMA without a separate LDS drain. Retain every operand wait and next-tile full drain.",
+        "median_us": 7.933410538567436,
+        "cost_per_order_us": [
+          -0.5282150374518508,
+          -0.5234127574496803,
+          -0.5463055769602452
+        ],
+        "paired_cost_us": -0.5282150374518508
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-ring-entry-no-refill-wait-no-intertile-nops",
+        "path": "hand-costs/m1792-ring-entry-no-refill-wait-no-intertile-nops.s",
+        "sha256": "d2e42f5cb7ed5d6b860ed98c89ba405f26eb64dd4eab69f71eebd3d911574786",
+        "row": 6,
+        "description": "Also match generated omission of inter-tile two s_nop7 padding; retain final two s_nop7 and every operand wait.",
+        "median_us": 7.957620488272774,
+        "cost_per_order_us": [
+          -0.4767200681898327,
+          -0.5077120992872448,
+          -0.5062701967027436
+        ],
+        "paired_cost_us": -0.5062701967027436
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-ring-entry-no-roundtrip-no-refill-wait",
+        "path": "hand-costs/m1792-ring-entry-no-roundtrip-no-refill-wait.s",
+        "sha256": "c8d11dc05311b3f1f289fa590f92c44d8748365745a5bf38ca837b57c968fb95",
+        "row": 6,
+        "description": "Remove only the additional hand LDS drain before mapped refill; generator issues those refills after the first MFMA without a separate LDS drain. Retain every operand wait and next-tile full drain.",
+        "median_us": 7.853042284647624,
+        "cost_per_order_us": [
+          -0.6040055221981468,
+          -0.6106060081058073,
+          -0.624336798985798
+        ],
+        "paired_cost_us": -0.6106060081058073
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops",
+        "path": "hand-costs/m1792-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops.s",
+        "sha256": "11a942fcb8be776a027d2ca527485b1971fd5e8bf3a8a7d438a2003ba81ed59c",
+        "row": 6,
+        "description": "Also match generated omission of inter-tile two s_nop7 padding; retain final two s_nop7 and every operand wait.",
+        "median_us": 7.789997789594862,
+        "cost_per_order_us": [
+          -0.6535621484120693,
+          -0.6776950094434948,
+          -0.6738928953806553
+        ],
+        "paired_cost_us": -0.6738928953806553
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-specialized-native-postloop-eligibility-no-duplicate-loads",
+        "path": "hand-costs/m1792-specialized-native-postloop-eligibility-no-duplicate-loads.s",
+        "sha256": "3db02c0951810cbac7a7a47e30ca60ba6ae65754cf334ccae1769a88d8a3f661",
+        "row": 11,
+        "description": "Copied generated native setup has completed store arguments; omit the hand epilogue redundant reload of already cached64:71/73. Retain all original hand domain guards and arithmetic; matched snapshot control is unchanged.",
+        "median_us": 6.370096736484103,
+        "cost_per_order_us": [
+          0.7962077193790007,
+          0.7734955681694871,
+          0.7819498909844294
+        ],
+        "paired_cost_us": 0.7819498909844294
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-unroll-native-setup-native-postloop-eligibility-no-duplicate-loads",
+        "path": "hand-costs/m1792-unroll-native-setup-native-postloop-eligibility-no-duplicate-loads.s",
+        "sha256": "0a17803505fd96e87597a4136cf371926320b43c2b295135b17b1707df8bbc84",
+        "row": 10,
+        "description": "Copied generated native setup has completed store arguments; omit the hand epilogue redundant reload of already cached64:71/73. Retain all original hand domain guards and arithmetic; matched snapshot control is unchanged.",
+        "median_us": 7.061524391174316,
+        "cost_per_order_us": [
+          0.6592728032006168,
+          0.659250020980835,
+          0.639204449123806
+        ],
+        "paired_cost_us": 0.659250020980835
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-ring-entry-frontier-no-roundtrip-native-scale-b32",
+        "path": "hand-costs/m1792-ring-entry-frontier-no-roundtrip-native-scale-b32.s",
+        "sha256": "0c6c14b69bf4d217a7001fbbdd72d3986c5816a90ff8dad3000ebac755063835",
+        "row": 6,
+        "description": "Match generated native four-byte aligned scale LR rather than hand eight-byte LR plus alignment arithmetic; all scale offsets are lane*4 plus four-byte-aligned stage offsets. Preserve exact four-byte window and all operand waits.",
+        "median_us": 7.8293534119923915,
+        "cost_per_order_us": [
+          -0.6057165728675002,
+          -0.6365172068278007,
+          -0.6345372729831258
+        ],
+        "paired_cost_us": -0.6345372729831258
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32",
+        "path": "hand-costs/m1792-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32.s",
+        "sha256": "4d5eb3ddc48b94f38d41a5d340fa1ffa977d5cf218a14b61f14ea221d1ad0ff8",
+        "row": 6,
+        "description": "Match generated native four-byte aligned scale LR rather than hand eight-byte LR plus alignment arithmetic; all scale offsets are lane*4 plus four-byte-aligned stage offsets. Preserve exact four-byte window and all operand waits.",
+        "median_us": 7.703773313098484,
+        "cost_per_order_us": [
+          -0.7578522629208031,
+          -0.7606727547115746,
+          -0.7536513275570327
+        ],
+        "paired_cost_us": -0.7578522629208031
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread",
+        "path": "hand-costs/m1792-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread.s",
+        "sha256": "ca3bc4236ead120fae496c24dd5a0c7524c88f046e7a522ab96bd9019140e2b5",
+        "row": 6,
+        "description": "Redistribute the exact eighteen refill copies across four low-half MFMAs as generated 5/5/4/4, instead of hand 0/6/6/6; keep every M0 dependency slot, SRD update, LDS read and arithmetic operation. Combined probe matches entry wait, ABI, padding and native scale reads too.",
+        "median_us": 7.70906236436632,
+        "cost_per_order_us": [
+          -0.7454284032185878,
+          -0.7620622052086725,
+          -0.7548283206091977
+        ],
+        "paired_cost_us": -0.7548283206091977
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread-late-native-lr-maps",
+        "path": "hand-costs/m1792-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread-late-native-lr-maps.s",
+        "sha256": "d7b9e6e32d5d17a9b47feda3bf2449bd2a12c6b7d8a070925427f4f8b4caf385",
+        "row": 6,
+        "description": "Move the exact existing FP native operand/scale LR-coordinate calculation after the three initial copies and before vmcnt36, matching generated ring late native map placement and memory-latency overlap. No instructions added/removed; global GR maps, scalar caches and fallback remain unchanged on the exact path.",
+        "median_us": 7.583616574605307,
+        "cost_per_order_us": [
+          -0.8817190594143334,
+          -0.8800317181481248,
+          -0.8752285109625912
+        ],
+        "paired_cost_us": -0.8800317181481248
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread-late-native-scale-lr-maps",
+        "path": "hand-costs/m1792-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread-late-native-scale-lr-maps.s",
+        "sha256": "e1efa822cd1de7484ba65f560763f605827e8f52d5e175880bc9596ea6766bbc",
+        "row": 6,
+        "description": "Move only the exact native scale LR-coordinate calculation after three initial copies and before vmcnt36, matching generated ring placement. Keep operand A/B LR coordinates early as generated does; no instructions added/removed and all global GR maps/cache/arithmetic preserved.",
+        "median_us": 7.6736405160692005,
+        "cost_per_order_us": [
+          -0.7829173405965175,
+          -0.7982510990566674,
+          -0.7902501689063168
+        ],
+        "paired_cost_us": -0.7902501689063168
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-specialized-native-postloop-captured-guards",
+        "path": "hand-costs/m1792-specialized-native-postloop-captured-guards.s",
+        "sha256": "1f45fe4b2b492f32a72db8f46abd081332c02f9310c3ab94890674392a041492",
+        "row": 11,
+        "description": "Native post-loop/capture with exact generated captured-flag guard replacing the eleven original hand beta/activation/bias/stride guards; omit duplicate argument reload, retain all resource setup/compute, preserve the captured flag across snapshots. Removes legacy-guard double counting in direct-entry normalization.",
+        "median_us": 6.353318823708428,
+        "cost_per_order_us": [
+          0.7739190260569258,
+          0.7567176553938122,
+          0.762123796674941
+        ],
+        "paired_cost_us": 0.762123796674941
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-specialized-captured-guard-copy-control",
+        "path": "hand-costs/m1792-specialized-captured-guard-copy-control.s",
+        "sha256": "804233b4e42039bfae13d3057ff2fa659cd624dafdb47fe228297e14f5570742",
+        "row": 11,
+        "description": "Matched full SGPR/v96 snapshot, ABI adaptation and v249 flag copy for the captured-guard native post-loop probe, without copied metadata/capture; original hand guards remain as the baseline whose cost is being replaced.",
+        "median_us": 5.974872244728936,
+        "cost_per_order_us": [
+          0.3933148913913298,
+          0.37827107641432,
+          0.38332051701015946
+        ],
+        "paired_cost_us": 0.38332051701015946
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-predecessor-four-peer-context",
+        "path": "hand-costs/m1792-predecessor-four-peer-context.s",
+        "sha256": "6556d24091ba0381e3410a95874451243dba0fa36da1deacf824d4eeeeb999ba",
+        "row": 4,
+        "description": "Match the generated predecessor fixed four-peer count, replacing the hand independent peer-count loop; retain original tile mapping and split-index loop.",
+        "median_us": 7.858561012479994,
+        "cost_per_order_us": [
+          -0.10586513413323306,
+          -0.12706703609890369,
+          -0.11720101038615027
+        ],
+        "paired_cost_us": -0.11720101038615027
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-predecessor-map-split-index-four-peer-context",
+        "path": "hand-costs/m1792-predecessor-map-split-index-four-peer-context.s",
+        "sha256": "386debb10c8a42c793301ffa5300bddf893cda6a3579ef582be7f0f6696f5e3b",
+        "row": 4,
+        "description": "Match the generated predecessor fixed four-peer count, replacing the hand independent peer-count loop; also apply exact generated tile mapping and split-index division.",
+        "median_us": 7.7943750222524,
+        "cost_per_order_us": [
+          -0.17005112436082648,
+          -0.1763549115922709,
+          -0.18753555085924045
+        ],
+        "paired_cost_us": -0.1763549115922709
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-register-no-bridge-generated-vgpr-context",
+        "path": "hand-costs/m1792-register-no-bridge-generated-vgpr-context.s",
+        "sha256": "d20e414d17452f42559550f546ec867fbd61992d3a8ac4de986b58e13f068c0e",
+        "row": 9,
+        "description": "Retain the nineteen ordered native-to-FP address shifts, remove redundant saves, and match generated predecessor 240 vector plus 16 accumulator register allocation. Exact ring path uses at most v239; fixed successor remains 256 plus 16.",
+        "median_us": 7.684796651204427,
+        "cost_per_order_us": [
+          -0.03572967317369269,
+          -0.08135557174682617,
+          -0.04071169429355237
+        ],
+        "paired_cost_us": -0.04071169429355237
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-direct-generated-resource-fold-placement",
+        "path": "hand-costs/m1792-direct-generated-resource-fold-placement.s",
+        "sha256": "00fa1309a17e2c04e8a2e02152e8e1a9f666fa3266e99b2e8f12e135c3180cde",
+        "row": 12,
+        "description": "Jointly match generated ring-exit resource setup and scalar folding on every workgroup, instead of hand entry resources and final-arrival-only fold; exact instructions, compute and outputs retained.",
+        "median_us": 5.537244876225789,
+        "cost_per_order_us": [
+          -0.020822948879666292,
+          0.011177725262111693,
+          0.00375443034701739
+        ],
+        "paired_cost_us": 0.00375443034701739
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-direct-generated-resource-fold-output-abi",
+        "path": "hand-costs/m1792-direct-generated-resource-fold-output-abi.s",
+        "sha256": "97fe4a38470d3fe2b38701da535bc7c32216292d5132266b68acf202f12a2a5d",
+        "row": 12,
+        "description": "Joint ring-exit resource/fold placement plus four-VGPR D-pointer/stride preservation matching generated direct entry; interaction measured on exact hand direct row, rather than borrowed from a later final row.",
+        "median_us": 5.571557813220554,
+        "cost_per_order_us": [
+          0.013489988115098939,
+          0.044909980561997465,
+          0.03473162651061923
+        ],
+        "paired_cost_us": 0.03473162651061923
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-predecessor-four-peer-context-late-reducer",
+        "path": "hand-costs/m1792-predecessor-four-peer-context-late-reducer.s",
+        "sha256": "a051d5d37ac226eaf565b27ae679ef487a3395367ab94ccace9b7e5e653dcb83",
+        "row": 4,
+        "description": "Use the existing guarded late partial/reducer path after native post-loop setup instead of early tail publication; match generated predecessor reducer position and fixed four-peer count. Keep original mapping and split-index loop.",
+        "median_us": 8.180644379721748,
+        "cost_per_order_us": [
+          0.2102182971106652,
+          0.21362516615125937,
+          0.20089003774854852
+        ],
+        "paired_cost_us": 0.2102182971106652
+      },
+      {
+        "M": 1792,
+        "label": "cost-row-predecessor-map-split-index-four-peer-context-late-reducer",
+        "path": "hand-costs/m1792-predecessor-map-split-index-four-peer-context-late-reducer.s",
+        "sha256": "3c025d32ce9508c3be72ac823aa20fd2c8f353764b0f445bf3bdb1e94026dfd4",
+        "row": 4,
+        "description": "Use the existing guarded late partial/reducer path after native post-loop setup instead of early tail publication; match generated predecessor reducer position and fixed four-peer count. Apply exact generated map/split-index trim.",
+        "median_us": 8.097777631547716,
+        "cost_per_order_us": [
+          0.14196885956658267,
+          0.11338008774651609,
+          0.11802328957451635
+        ],
+        "paired_cost_us": 0.11802328957451635
+      }
+    ],
+    "normalized_steps": {
+      "prologue_generated_mechanism": {
+        "per_order_us": [
+          -0.04503872659471497,
+          -0.007311768001981633,
+          -0.007312695185341056
+        ],
+        "paired_median_us": -0.007312695185341056,
+        "spread_us": 0.03772695859273334,
+        "within_002": true,
+        "comparison_noise_us": 0.03772695859273334,
+        "within_measured_noise": true
+      },
+      "prologue_generated_mechanism_four_peer_context": {
+        "per_order_us": [
+          -0.05405902862548917,
+          -0.05966822306315134,
+          -0.03160092565748318
+        ],
+        "paired_median_us": -0.05405902862548917,
+        "spread_us": 0.028067297405668157,
+        "within_002": false,
+        "comparison_noise_us": 0.028067297405668157,
+        "within_measured_noise": false
+      },
+      "prologue_generated_mechanism_late_reducer_context": {
+        "per_order_us": [
+          -0.04999558130900006,
+          -0.008711020151775273,
+          -0.019068717956541192
+        ],
+        "paired_median_us": -0.019068717956541192,
+        "spread_us": 0.041284561157224786,
+        "within_002": true,
+        "comparison_noise_us": 0.041284561157224786,
+        "within_measured_noise": true,
+        "identical_computation_null": {
+          "coefficients": {
+            "g5": 1,
+            "g4": -1,
+            "cost-row-predecessor-map-split-index-four-peer-context-late-reducer": -1,
+            "cost-row-predecessor-four-peer-context-late-reducer": 1
+          },
+          "copied_normalization_per_order_us": [
+            -0.036234060923260536,
+            -0.02739535437689966,
+            -0.030021667480466974
+          ],
+          "null_per_order_us": [
+            -0.013761520385739523,
+            0.018684334225124388,
+            0.010952949523925781
+          ],
+          "null_paired_median_us": 0.010952949523925781,
+          "null_spread_us": 0.03244585461086391,
+          "noise_us": 0.03244585461086391,
+          "source_hashes_and_launch_specs_identical": true
+        },
+        "comparison_noise_before_matched_null_us": 0.041284561157224786,
+        "within_measured_noise_before_matched_null": true
+      },
+      "ring_entry_and_bridge_split_incomplete": {
+        "per_order_us": [
+          -0.22375557157728299,
+          -0.19920216666327661,
+          -0.20022365781995877
+        ],
+        "paired_median_us": -0.20022365781995877,
+        "spread_us": 0.02455340491400637,
+        "within_002": false,
+        "comparison_noise_us": 0.02455340491400637,
+        "within_measured_noise": false
+      },
+      "specialized_without_bundled_second_setup": {
+        "per_order_us": [
+          -0.017456081178452543,
+          -0.03946767912970728,
+          -0.03385795487297916
+        ],
+        "paired_median_us": -0.03385795487297916,
+        "spread_us": 0.022011597951254736,
+        "within_002": false,
+        "comparison_noise_us": 0.02226909001668087,
+        "within_measured_noise": false,
+        "identical_computation_null": {
+          "coefficients": {
+            "g11": 1,
+            "g10": -1,
+            "h11": -1,
+            "cost-row-unroll-native-setup": 1
+          },
+          "copied_normalization_per_order_us": [
+            0.011696285671657591,
+            -0.030992163552178376,
+            -0.026974678039549893
+          ],
+          "null_per_order_us": [
+            -0.029152366850110134,
+            -0.008475515577528903,
+            -0.006883276833429264
+          ],
+          "null_paired_median_us": -0.008475515577528903,
+          "null_spread_us": 0.02226909001668087,
+          "noise_us": 0.02226909001668087,
+          "source_hashes_and_launch_specs_identical": true
+        },
+        "comparison_noise_before_matched_null_us": 0.022011597951254736,
+        "within_measured_noise_before_matched_null": false
+      },
+      "specialized_with_contextual_native_postloop": {
+        "per_order_us": [
+          0.005054606331721168,
+          -0.0489566061231832,
+          -0.04459526803758429
+        ],
+        "paired_median_us": -0.04459526803758429,
+        "spread_us": 0.05401121245490437,
+        "within_002": false,
+        "comparison_noise_us": 0.05401121245490437,
+        "within_measured_noise": true,
+        "coefficients": {
+          "g11": 1,
+          "g10": -1,
+          "h11": -1,
+          "cost-row-unroll-native-setup": 1,
+          "cost-row-specialized-native-postloop-eligibility-no-duplicate-loads": -1,
+          "cost-row-specialized-postloop-eligibility-copy-control": 1,
+          "cost-row-unroll-native-setup-native-postloop-eligibility-no-duplicate-loads": 1,
+          "cost-row-unroll-native-setup-postloop-eligibility-copy-control": -1
+        },
+        "native_postloop_cost_specialized_per_order_us": [
+          0.40253652466667944,
+          0.40532178348965076,
+          0.41147391001383493
+        ],
+        "native_postloop_cost_unroll_per_order_us": [
+          0.42504721217685315,
+          0.39583285649617483,
+          0.4007365968492298
+        ],
+        "note": "The exact copied native post-loop/capture block is identical at both endpoints; its measured interaction with entry setup differs. These full/control probes are part of the complete final8 validation and same three timed processes. The earlier normalization assumes equal contextual cost and remains retained, including its M1792 failure."
+      },
+      "direct_native_postloop_and_capture_with_duplicate_hand_loads": {
+        "per_order_us": [
+          0.047481192482843326,
+          0.05885256661309057,
+          0.0859677791595459
+        ],
+        "paired_median_us": 0.05885256661309057,
+        "spread_us": 0.03848658667670257,
+        "within_002": false,
+        "comparison_noise_us": 0.03848658667670257,
+        "within_measured_noise": false
+      },
+      "direct_native_postloop_setup_only": {
+        "per_order_us": [
+          -0.056630373001097745,
+          -0.01875532997979068,
+          -0.05780749850802991
+        ],
+        "paired_median_us": -0.056630373001097745,
+        "spread_us": 0.03905216852823923,
+        "within_002": false,
+        "comparison_noise_us": 0.03905216852823923,
+        "within_measured_noise": false
+      },
+      "ring-entry-no-roundtrip-no-refill-wait": {
+        "per_order_us": [
+          -0.2121339903937436,
+          -0.19033445252312653,
+          -0.17611304918924908
+        ],
+        "paired_median_us": -0.19033445252312653,
+        "spread_us": 0.036020941204494505,
+        "within_002": false,
+        "comparison_noise_us": 0.036020941204494505,
+        "within_measured_noise": false
+      },
+      "ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops": {
+        "per_order_us": [
+          -0.16257736417982116,
+          -0.12324545118543906,
+          -0.12655695279439172
+        ],
+        "paired_median_us": -0.12655695279439172,
+        "spread_us": 0.0393319129943821,
+        "within_002": false,
+        "comparison_noise_us": 0.0393319129943821,
+        "within_measured_noise": false
+      },
+      "ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32": {
+        "per_order_us": [
+          -0.05828724967108734,
+          -0.04026770591735929,
+          -0.04679852061801437
+        ],
+        "paired_median_us": -0.04679852061801437,
+        "spread_us": 0.01801954375372805,
+        "within_002": false,
+        "comparison_noise_us": 0.02,
+        "within_measured_noise": false
+      },
+      "ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread": {
+        "per_order_us": [
+          -0.0707111093733026,
+          -0.038878255420261354,
+          -0.04562152756584936
+        ],
+        "paired_median_us": -0.04562152756584936,
+        "spread_us": 0.03183285395304125,
+        "within_002": false,
+        "comparison_noise_us": 0.03183285395304125,
+        "within_measured_noise": false
+      },
+      "ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread-late-native-lr-maps": {
+        "per_order_us": [
+          0.06557954682244294,
+          0.07909125751919088,
+          0.07477866278754419
+        ],
+        "paired_median_us": 0.07477866278754419,
+        "spread_us": 0.013511710696747947,
+        "within_002": false,
+        "comparison_noise_us": 0.02,
+        "within_measured_noise": false
+      },
+      "ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread-late-native-scale-lr-maps": {
+        "per_order_us": [
+          -0.03322217199537292,
+          -0.002689361572266513,
+          -0.010199679268730222
+        ],
+        "paired_median_us": -0.010199679268730222,
+        "spread_us": 0.030532810423106405,
+        "within_002": true,
+        "comparison_noise_us": 0.030532810423106405,
+        "within_measured_noise": true,
+        "identical_computation_null": {
+          "coefficients": {
+            "g6": 1,
+            "g5": -1,
+            "cost-row-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread-late-native-scale-lr-maps": -1,
+            "h5": 1
+          },
+          "copied_normalization_per_order_us": [
+            -0.03184093369377994,
+            -0.010739432440863617,
+            -0.014985137515598268
+          ],
+          "null_per_order_us": [
+            -0.0013812383015929797,
+            0.008050070868597103,
+            0.004785458246868046
+          ],
+          "null_paired_median_us": 0.004785458246868046,
+          "null_spread_us": 0.009431309170190083,
+          "noise_us": 0.009431309170190083,
+          "source_hashes_and_launch_specs_identical": true
+        },
+        "comparison_noise_before_matched_null_us": 0.030532810423106405,
+        "within_measured_noise_before_matched_null": true
+      },
+      "direct_native_postloop_capture_without_duplicate_hand_loads": {
+        "per_order_us": [
+          0.023680925369262695,
+          0.05069706175062283,
+          0.05634930398729043
+        ],
+        "paired_median_us": 0.05069706175062283,
+        "spread_us": 0.03266837861802774,
+        "within_002": false,
+        "comparison_noise_us": 0.03266837861802774,
+        "within_measured_noise": false
+      },
+      "direct_native_postloop_exact_captured_guards": {
+        "per_order_us": [
+          0.0017485353681792049,
+          0.02382185724046426,
+          0.023678673638237058
+        ],
+        "paired_median_us": 0.023678673638237058,
+        "spread_us": 0.022073321872285057,
+        "within_002": false,
+        "comparison_noise_us": 0.022073321872285057,
+        "within_measured_noise": false
+      },
+      "direct_native_postloop_captured_guards_joint_placement": {
+        "per_order_us": [
+          -0.011741452746919734,
+          -0.021088123321533203,
+          -0.011052952872382171
+        ],
+        "paired_median_us": -0.011741452746919734,
+        "spread_us": 0.010035170449151032,
+        "within_002": true,
+        "comparison_noise_us": 0.022589895460341403,
+        "within_measured_noise": true,
+        "identical_computation_null": {
+          "coefficients": {
+            "g12": 1,
+            "g11": -1,
+            "cost-row-direct-generated-resource-fold-output-abi": -1,
+            "h11": 1,
+            "cost-row-specialized-native-postloop-captured-guards": 1,
+            "cost-row-specialized-captured-guard-copy-control": -1
+          },
+          "copied_normalization_per_order_us": [
+            -0.005207724041406792,
+            -0.03714429007636166,
+            -0.021800729963514343
+          ],
+          "null_per_order_us": [
+            -0.006533728705512942,
+            0.01605616675482846,
+            0.010747777091132171
+          ],
+          "null_paired_median_us": 0.010747777091132171,
+          "null_spread_us": 0.022589895460341403,
+          "noise_us": 0.022589895460341403,
+          "source_hashes_and_launch_specs_identical": true
+        },
+        "comparison_noise_before_matched_null_us": 0.02,
+        "within_measured_noise_before_matched_null": true
+      },
+      "unroll_native_setup_and_postloop_split": {
+        "per_order_us": [
+          -0.01607166396247095,
+          0.012460152308146455,
+          0.009554757012261383
+        ],
+        "paired_median_us": 0.009554757012261383,
+        "spread_us": 0.028531816270617405,
+        "within_002": true,
+        "comparison_noise_us": 0.028531816270617405,
+        "within_measured_noise": true
+      },
+      "unroll_native_setup_postloop_without_duplicate_hand_loads": {
+        "per_order_us": [
+          -0.008938312530518466,
+          0.02806014484829422,
+          0.010177426868014372
+        ],
+        "paired_median_us": 0.010177426868014372,
+        "spread_us": 0.03699845737881269,
+        "within_002": true,
+        "comparison_noise_us": 0.03699845737881269,
+        "within_measured_noise": true
+      },
+      "unroll_native_setup_postloop_matched_predecessor_bridge": {
+        "per_order_us": [
+          -0.06011340353224082,
+          -0.03616717126634317,
+          -0.00891420576307489
+        ],
+        "paired_median_us": -0.03616717126634317,
+        "spread_us": 0.05119919776916593,
+        "within_002": false,
+        "comparison_noise_us": 0.05119919776916593,
+        "within_measured_noise": true
+      },
+      "unroll_native_setup_postloop_matched_predecessor_vgpr_context": {
+        "per_order_us": [
+          -0.044667985704211155,
+          -0.05329542689853195,
+          -0.030534267425537998
+        ],
+        "paired_median_us": -0.044667985704211155,
+        "spread_us": 0.022761159472993953,
+        "within_002": false,
+        "comparison_noise_us": 0.0631111198001415,
+        "within_measured_noise": true,
+        "identical_computation_null": {
+          "coefficients": {
+            "g10": 1,
+            "g9": -1,
+            "cost-row-unroll-native-setup-native-postloop-eligibility-no-duplicate-loads": -1,
+            "cost-row-unroll-native-setup-postloop-eligibility-copy-control": 1,
+            "cost-row-unroll-native-setup": -1,
+            "cost-row-register-no-bridge-generated-vgpr-context": 1
+          },
+          "copied_normalization_per_order_us": [
+            -0.05128728018866546,
+            0.003196398417155244,
+            -0.008484522501628788
+          ],
+          "null_per_order_us": [
+            0.006619294484454308,
+            -0.056491825315687194,
+            -0.02204974492390921
+          ],
+          "null_paired_median_us": -0.02204974492390921,
+          "null_spread_us": 0.0631111198001415,
+          "noise_us": 0.0631111198001415,
+          "source_hashes_and_launch_specs_identical": true
+        },
+        "comparison_noise_before_matched_null_us": 0.022761159472993953,
+        "within_measured_noise_before_matched_null": false
+      }
+    }
+  }
+]

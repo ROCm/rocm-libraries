@@ -1,0 +1,284 @@
+[
+    {
+        "Id": "12c293a4f7b26e7d041e063ab09308537ee1742fc6a0072db5d53932f31017eb",
+        "Created": "2026-12-14T21:47:35.295858463Z",
+        "Path": "sleep",
+        "Args": [
+            "infinity"
+        ],
+        "State": {
+            "Status": "running",
+            "Running": true,
+            "Paused": false,
+            "Restarting": false,
+            "OOMKilled": false,
+            "Dead": false,
+            "Pid": 3488049,
+            "ExitCode": 0,
+            "Error": "",
+            "StartedAt": "2026-12-14T21:47:35.501567925Z",
+            "FinishedAt": "0001-01-01T00:00:00Z"
+        },
+        "Image": "sha256:04d8773313bfc2661b799a554a024c67d0109964c7cddc2fc3bb5fc4f7e5fcb8",
+        "ResolvConfPath": "/var/lib/docker/containers/12c293a4f7b26e7d041e063ab09308537ee1742fc6a0072db5d53932f31017eb/resolv.conf",
+        "HostnamePath": "/var/lib/docker/containers/12c293a4f7b26e7d041e063ab09308537ee1742fc6a0072db5d53932f31017eb/hostname",
+        "HostsPath": "/var/lib/docker/containers/12c293a4f7b26e7d041e063ab09308537ee1742fc6a0072db5d53932f31017eb/hosts",
+        "LogPath": "/var/lib/docker/containers/12c293a4f7b26e7d041e063ab09308537ee1742fc6a0072db5d53932f31017eb/12c293a4f7b26e7d041e063ab09308537ee1742fc6a0072db5d53932f31017eb-json.log",
+        "Name": "/rkayaith-aiter-custom-hipblaslt-image-convsk32-gpu6-develop",
+        "RestartCount": 0,
+        "Driver": "overlay2",
+        "Platform": "linux",
+        "MountLabel": "",
+        "ProcessLabel": "",
+        "AppArmorProfile": "docker-default",
+        "ExecIDs": null,
+        "HostConfig": {
+            "Binds": [
+                "/dev/shm/rkayaith-devbase-20261214/shared/env:/env:ro",
+                "/dev/shm/rkayaith-devbase-20261214/shared/venv/archives:/venv/archives:ro",
+                "/dev/shm/rkayaith-devbase-20261214/shared/develop-rocm:/opt/rocm:ro",
+                "/dev/shm/rkayaith-convsk32-develop-20261214/gpu6/workspace:/workspace:rw",
+                "/dev/shm/rkayaith-convsk32-develop-20261214/gpu6/venv:/venv:rw"
+            ],
+            "ContainerIDFile": "",
+            "LogConfig": {
+                "Type": "json-file",
+                "Config": {}
+            },
+            "NetworkMode": "default",
+            "PortBindings": {},
+            "RestartPolicy": {
+                "Name": "no",
+                "MaximumRetryCount": 0
+            },
+            "AutoRemove": false,
+            "VolumeDriver": "",
+            "VolumesFrom": null,
+            "ConsoleSize": [
+                0,
+                0
+            ],
+            "CapAdd": null,
+            "CapDrop": null,
+            "CgroupnsMode": "private",
+            "Dns": [],
+            "DnsOptions": [],
+            "DnsSearch": [],
+            "ExtraHosts": null,
+            "GroupAdd": [
+                "video",
+                "render"
+            ],
+            "IpcMode": "host",
+            "Cgroup": "",
+            "Links": null,
+            "OomScoreAdj": 0,
+            "PidMode": "",
+            "Privileged": false,
+            "PublishAllPorts": false,
+            "ReadonlyRootfs": false,
+            "SecurityOpt": [
+                "seccomp=unconfined",
+                "label=disable"
+            ],
+            "UTSMode": "",
+            "UsernsMode": "",
+            "ShmSize": 67108864,
+            "Runtime": "runc",
+            "Isolation": "",
+            "CpuShares": 0,
+            "Memory": 0,
+            "NanoCpus": 0,
+            "CgroupParent": "",
+            "BlkioWeight": 0,
+            "BlkioWeightDevice": [],
+            "BlkioDeviceReadBps": [],
+            "BlkioDeviceWriteBps": [],
+            "BlkioDeviceReadIOps": [],
+            "BlkioDeviceWriteIOps": [],
+            "CpuPeriod": 0,
+            "CpuQuota": 0,
+            "CpuRealtimePeriod": 0,
+            "CpuRealtimeRuntime": 0,
+            "CpusetCpus": "",
+            "CpusetMems": "",
+            "Devices": [
+                {
+                    "PathOnHost": "/dev/kfd",
+                    "PathInContainer": "/dev/kfd",
+                    "CgroupPermissions": "rwm"
+                },
+                {
+                    "PathOnHost": "/dev/dri/card49",
+                    "PathInContainer": "/dev/dri/card49",
+                    "CgroupPermissions": "rwm"
+                },
+                {
+                    "PathOnHost": "/dev/dri/renderD176",
+                    "PathInContainer": "/dev/dri/renderD176",
+                    "CgroupPermissions": "rwm"
+                }
+            ],
+            "DeviceCgroupRules": null,
+            "DeviceRequests": null,
+            "MemoryReservation": 0,
+            "MemorySwap": 0,
+            "MemorySwappiness": null,
+            "OomKillDisable": null,
+            "PidsLimit": null,
+            "Ulimits": null,
+            "CpuCount": 0,
+            "CpuPercent": 0,
+            "IOMaximumIOps": 0,
+            "IOMaximumBandwidth": 0,
+            "MaskedPaths": [
+                "/proc/asound",
+                "/proc/acpi",
+                "/proc/kcore",
+                "/proc/keys",
+                "/proc/latency_stats",
+                "/proc/timer_list",
+                "/proc/timer_stats",
+                "/proc/sched_debug",
+                "/proc/scsi",
+                "/sys/firmware",
+                "/sys/devices/virtual/powercap"
+            ],
+            "ReadonlyPaths": [
+                "/proc/bus",
+                "/proc/fs",
+                "/proc/irq",
+                "/proc/sys",
+                "/proc/sysrq-trigger"
+            ]
+        },
+        "GraphDriver": {
+            "Data": {
+                "LowerDir": "/var/lib/docker/overlay2/931db820b2734696939f23094c2597ae06cfd8be04851de00c0eb2b05d625b73-init/diff:/var/lib/docker/overlay2/aa3893e528cad2d94a4aae25181f0bf275671df52bb61d1e8151fd4ea8e676a6/diff:/var/lib/docker/overlay2/800d7aa49fcf270909b6f40e04f80d3d3754b0b9fa9feaf7e8bc7a4c4730a14d/diff:/var/lib/docker/overlay2/8009adff79eda292ffcb89c1c5a3808a0453734fdc3a08954132051631514efe/diff:/var/lib/docker/overlay2/fe19baeb9f631dba0731e3e9b00a68a5f895724b85a1a9b67c7b2f41a0149c6f/diff:/var/lib/docker/overlay2/a58243281f092f9dc6b4631d02592ced775ef33cbfb852b0cdb339166ad7f347/diff:/var/lib/docker/overlay2/94cd82e5d8e86565cb0400084a82b8cdae6fb84568ab6cdfc5b43be50d7a7c43/diff:/var/lib/docker/overlay2/f30cd1ea32f536d75c4bbe964717f74123d7fbf9c43c6b7b297bb8aac3cf731c/diff",
+                "MergedDir": "/var/lib/docker/overlay2/931db820b2734696939f23094c2597ae06cfd8be04851de00c0eb2b05d625b73/merged",
+                "UpperDir": "/var/lib/docker/overlay2/931db820b2734696939f23094c2597ae06cfd8be04851de00c0eb2b05d625b73/diff",
+                "WorkDir": "/var/lib/docker/overlay2/931db820b2734696939f23094c2597ae06cfd8be04851de00c0eb2b05d625b73/work"
+            },
+            "Name": "overlay2"
+        },
+        "Mounts": [
+            {
+                "Type": "bind",
+                "Source": "/dev/shm/rkayaith-convsk32-develop-20261214/gpu6/workspace",
+                "Destination": "/workspace",
+                "Mode": "rw",
+                "RW": true,
+                "Propagation": "rprivate"
+            },
+            {
+                "Type": "bind",
+                "Source": "/dev/shm/rkayaith-convsk32-develop-20261214/gpu6/venv",
+                "Destination": "/venv",
+                "Mode": "rw",
+                "RW": true,
+                "Propagation": "rprivate"
+            },
+            {
+                "Type": "bind",
+                "Source": "/dev/shm/rkayaith-devbase-20261214/shared/env",
+                "Destination": "/env",
+                "Mode": "ro",
+                "RW": false,
+                "Propagation": "rprivate"
+            },
+            {
+                "Type": "bind",
+                "Source": "/dev/shm/rkayaith-devbase-20261214/shared/venv/archives",
+                "Destination": "/venv/archives",
+                "Mode": "ro",
+                "RW": false,
+                "Propagation": "rprivate"
+            },
+            {
+                "Type": "bind",
+                "Source": "/dev/shm/rkayaith-devbase-20261214/shared/develop-rocm",
+                "Destination": "/opt/rocm",
+                "Mode": "ro",
+                "RW": false,
+                "Propagation": "rprivate"
+            }
+        ],
+        "Config": {
+            "Hostname": "12c293a4f7b2",
+            "Domainname": "",
+            "User": "root",
+            "AttachStdin": false,
+            "AttachStdout": true,
+            "AttachStderr": true,
+            "Tty": false,
+            "OpenStdin": false,
+            "StdinOnce": false,
+            "Env": [
+                "ROCR_VISIBLE_DEVICES=GPU-9a4dd8981e0e03cc",
+                "HIP_VISIBLE_DEVICES=0",
+                "DEVBASE_GPU=6",
+                "RT_BUS=e5",
+                "DEVBASE_ENV=develop",
+                "ROUND7_PRIMARY_GPU=7",
+                "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+            ],
+            "Cmd": [
+                "sleep",
+                "infinity"
+            ],
+            "Image": "sha256:04d8773313bfc2661b799a554a024c67d0109964c7cddc2fc3bb5fc4f7e5fcb8",
+            "Volumes": null,
+            "WorkingDir": "/workspace",
+            "Entrypoint": null,
+            "OnBuild": null,
+            "Labels": {
+                "org.opencontainers.image.created": "2026-10-01T09:33:13.528Z",
+                "org.opencontainers.image.description": "The HIP Environment and ROCm Kit - A lightweight open source build system for HIP and ROCm",
+                "org.opencontainers.image.licenses": "MIT",
+                "org.opencontainers.image.revision": "0798a59527d24dc68f44028bde90afa9d98530e7",
+                "org.opencontainers.image.source": "https://github.com/ROCm/TheRock",
+                "org.opencontainers.image.title": "TheRock",
+                "org.opencontainers.image.url": "https://github.com/ROCm/TheRock",
+                "org.opencontainers.image.version": "main",
+                "task": "round8/convsk32",
+                "workspace": "aiter-custom-hipblaslt-image"
+            }
+        },
+        "NetworkSettings": {
+            "Bridge": "",
+            "SandboxID": "bf3a3c13ee0ef7e602cc709b77b0eba7fbd6cf79170f797e64644306d8847b58",
+            "HairpinMode": false,
+            "LinkLocalIPv6Address": "",
+            "LinkLocalIPv6PrefixLen": 0,
+            "Ports": {},
+            "SandboxKey": "/var/run/docker/netns/bf3a3c13ee0e",
+            "SecondaryIPAddresses": null,
+            "SecondaryIPv6Addresses": null,
+            "EndpointID": "34830dc3b5c408245927a4f6a97ea9fd6c96596c15540dd2c3fbf38effa07edc",
+            "Gateway": "172.17.0.1",
+            "GlobalIPv6Address": "",
+            "GlobalIPv6PrefixLen": 0,
+            "IPAddress": "172.17.0.8",
+            "IPPrefixLen": 16,
+            "IPv6Gateway": "",
+            "MacAddress": "02:42:ac:11:00:08",
+            "Networks": {
+                "bridge": {
+                    "IPAMConfig": null,
+                    "Links": null,
+                    "Aliases": null,
+                    "NetworkID": "8c1988f6125729799b22b73b5ee162b9974faadb011267bc320904dc2cd5800c",
+                    "EndpointID": "34830dc3b5c408245927a4f6a97ea9fd6c96596c15540dd2c3fbf38effa07edc",
+                    "Gateway": "172.17.0.1",
+                    "IPAddress": "172.17.0.8",
+                    "IPPrefixLen": 16,
+                    "IPv6Gateway": "",
+                    "GlobalIPv6Address": "",
+                    "GlobalIPv6PrefixLen": 0,
+                    "MacAddress": "02:42:ac:11:00:08",
+                    "DriverOpts": null
+                }
+            }
+        }
+    }
+]

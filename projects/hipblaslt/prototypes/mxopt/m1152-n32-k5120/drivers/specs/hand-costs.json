@@ -1,0 +1,72 @@
+[
+  {
+    "M": 1152,
+    "label": "cost-late-resources",
+    "path": "hand-costs/m1152-late-resources.s",
+    "sha256": "3ca02608392bfb97f65e3effdf16dfeafbca8069768e9d96e26b78a78b9db869",
+    "description": "Hand-only value-preserving placement probe: move workspace/flag/output SRD and D-coordinate setup to ring exit; match the generated placements without modifying generated assembly."
+  },
+  {
+    "M": 1152,
+    "label": "cost-early-fold",
+    "path": "hand-costs/m1152-early-fold.s",
+    "sha256": "f5452ee207542b3afbe50d116c1118b48dd66d78d22011c335f24b8c0295ae3c",
+    "description": "Hand-only value-preserving placement probe: move scalar scale folding from after peer loads to ring exit on all workgroups; match the generated placements without modifying generated assembly."
+  },
+  {
+    "M": 1152,
+    "label": "cost-late-resources-early-fold",
+    "path": "hand-costs/m1152-late-resources-early-fold.s",
+    "sha256": "ecda66b29d9e97f59c10d6778b18b883c0c8dce2d9448e846c436f0a79383b8a",
+    "description": "Hand-only value-preserving placement probe: move workspace/flag/output SRD and D-coordinate setup to ring exit; move scalar scale folding from after peer loads to ring exit on all workgroups; match the generated placements without modifying generated assembly."
+  },
+  {
+    "M": 1792,
+    "label": "cost-late-resources",
+    "path": "hand-costs/m1792-late-resources.s",
+    "sha256": "df8eeabd511bc4ebeea098b7dc2cfebd0a4d9d12b74f53c09d6bc05c40eeb1f8",
+    "description": "Hand-only value-preserving placement probe: move workspace/flag/output SRD and D-coordinate setup to ring exit; match the generated placements without modifying generated assembly."
+  },
+  {
+    "M": 1792,
+    "label": "cost-early-fold",
+    "path": "hand-costs/m1792-early-fold.s",
+    "sha256": "3bef728e1aa5180e26c3178e5cba3aa09b78fddb7da40906b1b672041405bbbe",
+    "description": "Hand-only value-preserving placement probe: move scalar scale folding from after peer loads to ring exit on all workgroups; match the generated placements without modifying generated assembly."
+  },
+  {
+    "M": 1792,
+    "label": "cost-late-resources-early-fold",
+    "path": "hand-costs/m1792-late-resources-early-fold.s",
+    "sha256": "370029188189706e391c9f16b38101e030da3a16424c37ec2816719618e1de30",
+    "description": "Hand-only value-preserving placement probe: move workspace/flag/output SRD and D-coordinate setup to ring exit; move scalar scale folding from after peer loads to ring exit on all workgroups; match the generated placements without modifying generated assembly."
+  },
+  {
+    "M": 1152,
+    "label": "cost-output-abi",
+    "path": "hand-costs/m1152-output-abi.s",
+    "sha256": "09f0e81c2901fe519c06e391c7e8128f30355b7457e2b6fa4eea2981da69f8d0",
+    "description": "Value-preserving hand-only probe: cache D pointer and two strides in four VGPRs after kernargs and recover them before D/workspace resources, matching the generated native-ABI preservation; other hand placements unchanged."
+  },
+  {
+    "M": 1152,
+    "label": "cost-joint-placement-output-abi",
+    "path": "hand-costs/m1152-joint-placement-output-abi.s",
+    "sha256": "d5c5843695291991f3e7df7c4c6ff3a1915288f67a164420b2418658ee67b816",
+    "description": "Value-preserving hand-only probe: cache D pointer and two strides in four VGPRs after kernargs and recover them before D/workspace resources, matching the generated native-ABI preservation; includes measured late resource and early scalar fold placements."
+  },
+  {
+    "M": 1152,
+    "label": "cost-early-accumulator-zero",
+    "path": "hand-costs/m1152-early-accumulator-zero.s",
+    "sha256": "6eb239ec6f2edf4a980154152cc161ab60931322b4b066b0aae899e02cb8b702",
+    "description": "Value-preserving hand-only probe: initialize the same16accumulators before scale/activation seed issue, matching generated placement; other hand placements unchanged."
+  },
+  {
+    "M": 1152,
+    "label": "cost-all-placement-output-abi",
+    "path": "hand-costs/m1152-all-placement-output-abi.s",
+    "sha256": "c51e747433067f814134ced864cec5f2e258ca6224f3c1699a015f720f8b5f2a",
+    "description": "Value-preserving hand-only probe: initialize the same16accumulators before scale/activation seed issue, matching generated placement; includes output-ABI caching, late resources and early scalar fold."
+  }
+]

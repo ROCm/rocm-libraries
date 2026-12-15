@@ -1,0 +1,786 @@
+[
+  {
+    "M": 1152,
+    "label": "cost-row-predecessor-map",
+    "path": "hand-costs/m1152-predecessor-map.s",
+    "sha256": "a6d52ede59e22b476cf466012ef00500de1189b6337d85573f57ea33f08c132e",
+    "row": 4,
+    "description": "Apply only the generated trim exact tile map to the untouched hand predecessor; native setup, loop and reduction remain."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-predecessor-map-split-index",
+    "path": "hand-costs/m1152-predecessor-map-split-index.s",
+    "sha256": "40270636f0bdfb55936354d2371c4a19cf5bd4559f744912d7edfad611627cff",
+    "row": 4,
+    "description": "Apply only the generated trim exact tile map and exact division-by-five split index to the untouched hand predecessor; native setup, loop and reduction remain."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-fast-late-maps",
+    "path": "hand-costs/m1152-fast-late-maps.s",
+    "sha256": "17bdff5719868c069de753a63e026c677661ffe0bdcbf4f82886693fa888d06f",
+    "row": 5,
+    "description": "Move the existing FP address setup after the kernarg wait; all instructions and the closed setup remain."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-fast-native-setup",
+    "path": "hand-costs/m1152-fast-native-setup.s",
+    "sha256": "8303cd7d278823be31aabab32c2bd685a9037eea23c026cb715ba50bfb3b4a8f",
+    "row": 5,
+    "description": "Disable only the closed FP prologue and use its original guarded native fallback; unchanged loop and epilogue. Isolates the bundled native setup bypass in hand prologue-trim."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-ring-lookahead-frontiers",
+    "path": "hand-costs/m1152-ring-lookahead-frontiers.s",
+    "sha256": "4a20544d86b29e6edc529e36023496ee88f9f5b8cd45afef50a6ae7c70119627",
+    "row": 6,
+    "description": "Replace only full-drain first/next-half waits with exact younger-copy frontiers: steady36, drain18/0. Same rolled loop, requests, LR addresses and arithmetic."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-register-lookahead-frontiers",
+    "path": "hand-costs/m1152-register-lookahead-frontiers.s",
+    "sha256": "2991ca46a6a0fdbf7194b683e7bf6ae3cb5567c6c6a4504d6df4de94d8824466",
+    "row": 9,
+    "description": "Replace only full-drain first/next-half waits with exact younger-copy frontiers: steady36, drain18/0. Same rolled loop, requests, LR addresses and arithmetic."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-ring-entry-frontier",
+    "path": "hand-costs/m1152-ring-entry-frontier.s",
+    "sha256": "ccda18474e21d63c3e91c795824b1c60226b06781427112e0f3f56c335e7023e",
+    "row": 6,
+    "description": "Change only the initial full drain to vmcnt36; preserve every full-drain next-half wait and the complete rolled body. Matches generated entry lookahead before its conservative next-tile drains."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-register-entry-frontier",
+    "path": "hand-costs/m1152-register-entry-frontier.s",
+    "sha256": "8b2bff4e4ea41064e1dab789768961ce0b06df488b10d5db9c5b6e98bd3c9909",
+    "row": 9,
+    "description": "Change only the initial full drain to vmcnt36; preserve every full-drain next-half wait and the complete rolled body. Matches generated entry lookahead before its conservative next-tile drains."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-ring-no-bridge",
+    "path": "hand-costs/m1152-ring-no-bridge.s",
+    "sha256": "4206ada5d69c28712f6e3bd09abab679c028228f5c19af3a8e46504a4e710172",
+    "row": 6,
+    "description": "Replace nineteen temporary saves and nineteen shifted restores with nineteen ordered v1:19=v8:26 moves; retain the ABI shift, cached scalars, rolled body, conservative waits and arithmetic."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-register-no-bridge",
+    "path": "hand-costs/m1152-register-no-bridge.s",
+    "sha256": "090dc2e23b21e786dee77b5f0ee3f9279c8479dd290c1530fdca1dff53ade4a7",
+    "row": 9,
+    "description": "Replace nineteen temporary saves and nineteen shifted restores with nineteen ordered v1:19=v8:26 moves; retain the ABI shift, cached scalars, rolled body, conservative waits and arithmetic."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-ring-no-compatibility-roundtrip",
+    "path": "hand-costs/m1152-ring-no-compatibility-roundtrip.s",
+    "sha256": "0c09c9e7abd9a4284126188e6c3ce06f215bcadd1796046e2ae25693bd152d2b",
+    "row": 6,
+    "description": "Retain the exact fast prologue FP address ABI and cache seven SGPR constants directly; bypass both nineteen-save/nineteen-restore conversions, preserving all native SRD remapping, conservative waits and compute. Native fallback retains its original bridge."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-register-no-compatibility-roundtrip",
+    "path": "hand-costs/m1152-register-no-compatibility-roundtrip.s",
+    "sha256": "01f35e51845155f7c45609882f6b56412ac2c72b0f610088edd17b2cd23c4d45",
+    "row": 9,
+    "description": "Retain the exact fast prologue FP address ABI and cache seven SGPR constants directly; bypass both nineteen-save/nineteen-restore conversions, preserving all native SRD remapping, conservative waits and compute. Native fallback retains its original bridge."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-ring-entry-frontier-no-roundtrip",
+    "path": "hand-costs/m1152-ring-entry-frontier-no-roundtrip.s",
+    "sha256": "186fd99f98c92d4d140d095723ffc7aa8284865be59fb0bd5d8014b23170ec55",
+    "row": 6,
+    "description": "Combined exact initial-lookahead and removal of both compatibility conversions, retaining steady full drains, native SRD remapping and every compute/store operation; interaction measured directly."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-register-entry-frontier-no-roundtrip",
+    "path": "hand-costs/m1152-register-entry-frontier-no-roundtrip.s",
+    "sha256": "7599d81bfe61547175e5089c2f127ed7ebe8682cfaf38fb04316ed4d8e18ade0",
+    "row": 9,
+    "description": "Combined exact initial-lookahead and removal of both compatibility conversions, retaining steady full drains, native SRD remapping and every compute/store operation; interaction measured directly."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-unroll-full-drain-frontiers",
+    "path": "hand-costs/m1152-unroll-full-drain-frontiers.s",
+    "sha256": "5d38a686e7709ef5db1f23be055948ef4f67a5b995040ba25e29d18694468144",
+    "row": 10,
+    "description": "Fixed loop retains the predecessor full-drain first/next-half waits; isolates changed VMEM frontier mechanism from unrolling."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-unroll-native-setup",
+    "path": "hand-costs/m1152-unroll-native-setup.s",
+    "sha256": "b0455f439e1e30e08c408ed8b0810487611e1710fd93d888d853b4614ebc0732",
+    "row": 10,
+    "description": "Keep the predecessor FP/native prologue, reuse its exact four SRDs and eight operand addresses via an explicit ABI adapter, then execute the unchanged fixed five-tile compute and epilogue. Isolates unrolling/frontiers from the hand row bundled second closed setup."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-unroll-native-setup-no-bridge",
+    "path": "hand-costs/m1152-unroll-native-setup-no-bridge.s",
+    "sha256": "3a79e406a9eea06a1a022559cda791b3f9b6b15401802040d33b91d5bd6c403c",
+    "row": 10,
+    "description": "Native-setup fixed-loop probe retains its original FP operand maps and directly caches scalar arguments, removing the prologue FP-to-native conversion and eight adapter address moves; fixed compute and reducer unchanged."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-unroll-early-entry",
+    "path": "hand-costs/m1152-unroll-early-entry.s",
+    "sha256": "f6bf8e8ce88c6ba74c7efddc8f1eecaae4bf58f258690faa335037f7a8e8d4f1",
+    "row": 10,
+    "description": "Place the exact existing fixed closed kernel at the preload entry, bypassing duplicated FP prologue and ABI bridge; fixed compute/store body unchanged, with equivalent preload ABI loads and XCD mapping replacing cached predecessor values."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-specialized-postloop-copy-control",
+    "path": "hand-costs/m1152-specialized-postloop-copy-control.s",
+    "sha256": "9613c692e882c704a925b05461f9c34228f63a4acda6b9d37edf159a49489e6d",
+    "row": 11,
+    "description": "Same SGPR snapshots and native ABI adaptation as native-postloop probe, without the copied setup; control measures preservation overhead."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-specialized-native-postloop",
+    "path": "hand-costs/m1152-specialized-native-postloop.s",
+    "sha256": "bd88f983caba254fd8ec1f8e2a67fe3b755e19d7c9ab9965837ced7d1f4590dd",
+    "row": 11,
+    "description": "Reintroduce the original hand native post-loop metadata/SRD/coordinate/scalar setup before its existing closed reducer, with exact SGPR snapshots and native ABI adaptation; null bias staging skipped like generated owner."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-direct-postloop-copy-control",
+    "path": "hand-costs/m1152-direct-postloop-copy-control.s",
+    "sha256": "9747db1a213ddea3f3773bf5faff2dad4f6eb79a22ab620dc24cba778312d5f1",
+    "row": 12,
+    "description": "Same SGPR snapshots and native ABI adaptation as native-postloop probe, without the copied setup; control measures preservation overhead."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-direct-native-postloop",
+    "path": "hand-costs/m1152-direct-native-postloop.s",
+    "sha256": "bd5b6190c33bcf62727a8ad0266eb26a0d242efc154790f411a8bd285018f15b",
+    "row": 12,
+    "description": "Reintroduce the original hand native post-loop metadata/SRD/coordinate/scalar setup before its existing closed reducer, with exact SGPR snapshots and native ABI adaptation; null bias staging skipped like generated owner."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-specialized-postloop-eligibility-copy-control",
+    "path": "hand-costs/m1152-specialized-postloop-eligibility-copy-control.s",
+    "sha256": "af3b6ee1355c82c1b02f6243c9cf39a764e679c1a558a7ea47e0e38a32825d22",
+    "row": 11,
+    "description": "Matched eligibility control: identical SGPR snapshots, ABI adaptation and v96 preservation, with setup and capture omitted."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-specialized-native-postloop-eligibility",
+    "path": "hand-costs/m1152-specialized-native-postloop-eligibility.s",
+    "sha256": "c588c9482ed7fdd513937d8afc460b972f380d32301e4b28774e4b7dacd2da9a",
+    "row": 11,
+    "description": "Native post-loop setup plus generated beta capture and shape/store eligibility guards; scratch SGPRs and v96 preserved."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-direct-postloop-eligibility-copy-control",
+    "path": "hand-costs/m1152-direct-postloop-eligibility-copy-control.s",
+    "sha256": "21b5cc3dd404556f52743334818862b9dac44c578f148dd3223fd33e2d0a7b56",
+    "row": 12,
+    "description": "Matched eligibility control: identical SGPR snapshots, ABI adaptation and v96 preservation, with setup and capture omitted."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-direct-native-postloop-eligibility",
+    "path": "hand-costs/m1152-direct-native-postloop-eligibility.s",
+    "sha256": "4dfddaa7a97ec0b7f5c7dceea25e9dbc0bb7c34cc6ef771d2778841853ec0a13",
+    "row": 12,
+    "description": "Native post-loop setup plus generated beta capture and shape/store eligibility guards; scratch SGPRs and v96 preserved."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-unroll-native-setup-postloop-eligibility-copy-control",
+    "path": "hand-costs/m1152-unroll-native-setup-postloop-eligibility-copy-control.s",
+    "sha256": "404c140d29e0afcb3250ed413609199a284abee8c2d7716229ea3dce639419b4",
+    "row": 10,
+    "description": "Matched native fixed setup control for post-loop snapshots, native ABI adaptation and v96 preservation; setup/capture omitted."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-unroll-native-setup-native-postloop-eligibility",
+    "path": "hand-costs/m1152-unroll-native-setup-native-postloop-eligibility.s",
+    "sha256": "ef5db64ea141751aa9c80b58bf72f3e9a8f9e9ce40233d66fec70d0c3ce891b4",
+    "row": 10,
+    "description": "Joint native fixed setup and native post-loop/capture work, using the same exact snapshot/control as specialized native-postloop; compute and reducer unchanged."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-direct-late-resources",
+    "path": "hand-costs/m1152-direct-late-resources.s",
+    "sha256": "33aaad8258b302f1b4198596a3c220887209b81ff7b772cd5aef526ac6f940d8",
+    "row": 12,
+    "description": "Move the same workspace/flag/D descriptor and output-coordinate instructions from entry to reducer; domain guard removal remains."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-predecessor-map",
+    "path": "hand-costs/m1792-predecessor-map.s",
+    "sha256": "761daa0f7101041b80323ce272036347889875375f97cbff782ca817a2dbe6b5",
+    "row": 4,
+    "description": "Apply only the generated trim exact tile map to the untouched hand predecessor; native setup, loop and reduction remain."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-predecessor-map-split-index",
+    "path": "hand-costs/m1792-predecessor-map-split-index.s",
+    "sha256": "2c12bb4b75623ac3b670ae360de31c8b2aed327ccb2eed7b7484dfb079a981ec",
+    "row": 4,
+    "description": "Apply only the generated trim exact tile map and exact division-by-five split index to the untouched hand predecessor; native setup, loop and reduction remain."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-fast-late-maps",
+    "path": "hand-costs/m1792-fast-late-maps.s",
+    "sha256": "17bdff5719868c069de753a63e026c677661ffe0bdcbf4f82886693fa888d06f",
+    "row": 5,
+    "description": "Move the existing FP address setup after the kernarg wait; all instructions and the closed setup remain."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-fast-native-setup",
+    "path": "hand-costs/m1792-fast-native-setup.s",
+    "sha256": "8303cd7d278823be31aabab32c2bd685a9037eea23c026cb715ba50bfb3b4a8f",
+    "row": 5,
+    "description": "Disable only the closed FP prologue and use its original guarded native fallback; unchanged loop and epilogue. Isolates the bundled native setup bypass in hand prologue-trim."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-ring-lookahead-frontiers",
+    "path": "hand-costs/m1792-ring-lookahead-frontiers.s",
+    "sha256": "4a20544d86b29e6edc529e36023496ee88f9f5b8cd45afef50a6ae7c70119627",
+    "row": 6,
+    "description": "Replace only full-drain first/next-half waits with exact younger-copy frontiers: steady36, drain18/0. Same rolled loop, requests, LR addresses and arithmetic."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-register-lookahead-frontiers",
+    "path": "hand-costs/m1792-register-lookahead-frontiers.s",
+    "sha256": "2991ca46a6a0fdbf7194b683e7bf6ae3cb5567c6c6a4504d6df4de94d8824466",
+    "row": 9,
+    "description": "Replace only full-drain first/next-half waits with exact younger-copy frontiers: steady36, drain18/0. Same rolled loop, requests, LR addresses and arithmetic."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-ring-entry-frontier",
+    "path": "hand-costs/m1792-ring-entry-frontier.s",
+    "sha256": "ccda18474e21d63c3e91c795824b1c60226b06781427112e0f3f56c335e7023e",
+    "row": 6,
+    "description": "Change only the initial full drain to vmcnt36; preserve every full-drain next-half wait and the complete rolled body. Matches generated entry lookahead before its conservative next-tile drains."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-register-entry-frontier",
+    "path": "hand-costs/m1792-register-entry-frontier.s",
+    "sha256": "8b2bff4e4ea41064e1dab789768961ce0b06df488b10d5db9c5b6e98bd3c9909",
+    "row": 9,
+    "description": "Change only the initial full drain to vmcnt36; preserve every full-drain next-half wait and the complete rolled body. Matches generated entry lookahead before its conservative next-tile drains."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-ring-no-bridge",
+    "path": "hand-costs/m1792-ring-no-bridge.s",
+    "sha256": "4206ada5d69c28712f6e3bd09abab679c028228f5c19af3a8e46504a4e710172",
+    "row": 6,
+    "description": "Replace nineteen temporary saves and nineteen shifted restores with nineteen ordered v1:19=v8:26 moves; retain the ABI shift, cached scalars, rolled body, conservative waits and arithmetic."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-register-no-bridge",
+    "path": "hand-costs/m1792-register-no-bridge.s",
+    "sha256": "090dc2e23b21e786dee77b5f0ee3f9279c8479dd290c1530fdca1dff53ade4a7",
+    "row": 9,
+    "description": "Replace nineteen temporary saves and nineteen shifted restores with nineteen ordered v1:19=v8:26 moves; retain the ABI shift, cached scalars, rolled body, conservative waits and arithmetic."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-ring-no-compatibility-roundtrip",
+    "path": "hand-costs/m1792-ring-no-compatibility-roundtrip.s",
+    "sha256": "0c09c9e7abd9a4284126188e6c3ce06f215bcadd1796046e2ae25693bd152d2b",
+    "row": 6,
+    "description": "Retain the exact fast prologue FP address ABI and cache seven SGPR constants directly; bypass both nineteen-save/nineteen-restore conversions, preserving all native SRD remapping, conservative waits and compute. Native fallback retains its original bridge."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-register-no-compatibility-roundtrip",
+    "path": "hand-costs/m1792-register-no-compatibility-roundtrip.s",
+    "sha256": "01f35e51845155f7c45609882f6b56412ac2c72b0f610088edd17b2cd23c4d45",
+    "row": 9,
+    "description": "Retain the exact fast prologue FP address ABI and cache seven SGPR constants directly; bypass both nineteen-save/nineteen-restore conversions, preserving all native SRD remapping, conservative waits and compute. Native fallback retains its original bridge."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-ring-entry-frontier-no-roundtrip",
+    "path": "hand-costs/m1792-ring-entry-frontier-no-roundtrip.s",
+    "sha256": "186fd99f98c92d4d140d095723ffc7aa8284865be59fb0bd5d8014b23170ec55",
+    "row": 6,
+    "description": "Combined exact initial-lookahead and removal of both compatibility conversions, retaining steady full drains, native SRD remapping and every compute/store operation; interaction measured directly."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-register-entry-frontier-no-roundtrip",
+    "path": "hand-costs/m1792-register-entry-frontier-no-roundtrip.s",
+    "sha256": "7599d81bfe61547175e5089c2f127ed7ebe8682cfaf38fb04316ed4d8e18ade0",
+    "row": 9,
+    "description": "Combined exact initial-lookahead and removal of both compatibility conversions, retaining steady full drains, native SRD remapping and every compute/store operation; interaction measured directly."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-unroll-full-drain-frontiers",
+    "path": "hand-costs/m1792-unroll-full-drain-frontiers.s",
+    "sha256": "5d38a686e7709ef5db1f23be055948ef4f67a5b995040ba25e29d18694468144",
+    "row": 10,
+    "description": "Fixed loop retains the predecessor full-drain first/next-half waits; isolates changed VMEM frontier mechanism from unrolling."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-unroll-native-setup",
+    "path": "hand-costs/m1792-unroll-native-setup.s",
+    "sha256": "b0455f439e1e30e08c408ed8b0810487611e1710fd93d888d853b4614ebc0732",
+    "row": 10,
+    "description": "Keep the predecessor FP/native prologue, reuse its exact four SRDs and eight operand addresses via an explicit ABI adapter, then execute the unchanged fixed five-tile compute and epilogue. Isolates unrolling/frontiers from the hand row bundled second closed setup."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-unroll-native-setup-no-bridge",
+    "path": "hand-costs/m1792-unroll-native-setup-no-bridge.s",
+    "sha256": "3a79e406a9eea06a1a022559cda791b3f9b6b15401802040d33b91d5bd6c403c",
+    "row": 10,
+    "description": "Native-setup fixed-loop probe retains its original FP operand maps and directly caches scalar arguments, removing the prologue FP-to-native conversion and eight adapter address moves; fixed compute and reducer unchanged."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-unroll-early-entry",
+    "path": "hand-costs/m1792-unroll-early-entry.s",
+    "sha256": "f6bf8e8ce88c6ba74c7efddc8f1eecaae4bf58f258690faa335037f7a8e8d4f1",
+    "row": 10,
+    "description": "Place the exact existing fixed closed kernel at the preload entry, bypassing duplicated FP prologue and ABI bridge; fixed compute/store body unchanged, with equivalent preload ABI loads and XCD mapping replacing cached predecessor values."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-specialized-postloop-copy-control",
+    "path": "hand-costs/m1792-specialized-postloop-copy-control.s",
+    "sha256": "9613c692e882c704a925b05461f9c34228f63a4acda6b9d37edf159a49489e6d",
+    "row": 11,
+    "description": "Same SGPR snapshots and native ABI adaptation as native-postloop probe, without the copied setup; control measures preservation overhead."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-specialized-native-postloop",
+    "path": "hand-costs/m1792-specialized-native-postloop.s",
+    "sha256": "bd88f983caba254fd8ec1f8e2a67fe3b755e19d7c9ab9965837ced7d1f4590dd",
+    "row": 11,
+    "description": "Reintroduce the original hand native post-loop metadata/SRD/coordinate/scalar setup before its existing closed reducer, with exact SGPR snapshots and native ABI adaptation; null bias staging skipped like generated owner."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-direct-postloop-copy-control",
+    "path": "hand-costs/m1792-direct-postloop-copy-control.s",
+    "sha256": "9747db1a213ddea3f3773bf5faff2dad4f6eb79a22ab620dc24cba778312d5f1",
+    "row": 12,
+    "description": "Same SGPR snapshots and native ABI adaptation as native-postloop probe, without the copied setup; control measures preservation overhead."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-direct-native-postloop",
+    "path": "hand-costs/m1792-direct-native-postloop.s",
+    "sha256": "bd5b6190c33bcf62727a8ad0266eb26a0d242efc154790f411a8bd285018f15b",
+    "row": 12,
+    "description": "Reintroduce the original hand native post-loop metadata/SRD/coordinate/scalar setup before its existing closed reducer, with exact SGPR snapshots and native ABI adaptation; null bias staging skipped like generated owner."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-specialized-postloop-eligibility-copy-control",
+    "path": "hand-costs/m1792-specialized-postloop-eligibility-copy-control.s",
+    "sha256": "af3b6ee1355c82c1b02f6243c9cf39a764e679c1a558a7ea47e0e38a32825d22",
+    "row": 11,
+    "description": "Matched eligibility control: identical SGPR snapshots, ABI adaptation and v96 preservation, with setup and capture omitted."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-specialized-native-postloop-eligibility",
+    "path": "hand-costs/m1792-specialized-native-postloop-eligibility.s",
+    "sha256": "bf11bdaba50ca9c32868168b4d174b9f70b1748a130eeb2f565eb84386ce947b",
+    "row": 11,
+    "description": "Native post-loop setup plus generated beta capture and shape/store eligibility guards; scratch SGPRs and v96 preserved."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-direct-postloop-eligibility-copy-control",
+    "path": "hand-costs/m1792-direct-postloop-eligibility-copy-control.s",
+    "sha256": "21b5cc3dd404556f52743334818862b9dac44c578f148dd3223fd33e2d0a7b56",
+    "row": 12,
+    "description": "Matched eligibility control: identical SGPR snapshots, ABI adaptation and v96 preservation, with setup and capture omitted."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-direct-native-postloop-eligibility",
+    "path": "hand-costs/m1792-direct-native-postloop-eligibility.s",
+    "sha256": "93bdec2d4c4affcb07268d20575904a4012b816902398a2d91b2fc813392e57a",
+    "row": 12,
+    "description": "Native post-loop setup plus generated beta capture and shape/store eligibility guards; scratch SGPRs and v96 preserved."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-unroll-native-setup-postloop-eligibility-copy-control",
+    "path": "hand-costs/m1792-unroll-native-setup-postloop-eligibility-copy-control.s",
+    "sha256": "404c140d29e0afcb3250ed413609199a284abee8c2d7716229ea3dce639419b4",
+    "row": 10,
+    "description": "Matched native fixed setup control for post-loop snapshots, native ABI adaptation and v96 preservation; setup/capture omitted."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-unroll-native-setup-native-postloop-eligibility",
+    "path": "hand-costs/m1792-unroll-native-setup-native-postloop-eligibility.s",
+    "sha256": "2f5175823e9e2e03cb448ac518c3ed58eb407706d0bf3e54a94ba3d797330137",
+    "row": 10,
+    "description": "Joint native fixed setup and native post-loop/capture work, using the same exact snapshot/control as specialized native-postloop; compute and reducer unchanged."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-direct-late-resources",
+    "path": "hand-costs/m1792-direct-late-resources.s",
+    "sha256": "33aaad8258b302f1b4198596a3c220887209b81ff7b772cd5aef526ac6f940d8",
+    "row": 12,
+    "description": "Move the same workspace/flag/D descriptor and output-coordinate instructions from entry to reducer; domain guard removal remains."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-ring-entry-no-refill-wait",
+    "path": "hand-costs/m1152-ring-entry-no-refill-wait.s",
+    "sha256": "d72f4a40e1d0a9f1bed16dcb9061fba56a091abc39835ad0764deae8a4aba72a",
+    "row": 6,
+    "description": "Remove only the additional hand LDS drain before mapped refill; generator issues those refills after the first MFMA without a separate LDS drain. Retain every operand wait and next-tile full drain."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-ring-entry-no-refill-wait-no-intertile-nops",
+    "path": "hand-costs/m1152-ring-entry-no-refill-wait-no-intertile-nops.s",
+    "sha256": "d2e42f5cb7ed5d6b860ed98c89ba405f26eb64dd4eab69f71eebd3d911574786",
+    "row": 6,
+    "description": "Also match generated omission of inter-tile two s_nop7 padding; retain final two s_nop7 and every operand wait."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-ring-entry-no-roundtrip-no-refill-wait",
+    "path": "hand-costs/m1152-ring-entry-no-roundtrip-no-refill-wait.s",
+    "sha256": "c8d11dc05311b3f1f289fa590f92c44d8748365745a5bf38ca837b57c968fb95",
+    "row": 6,
+    "description": "Remove only the additional hand LDS drain before mapped refill; generator issues those refills after the first MFMA without a separate LDS drain. Retain every operand wait and next-tile full drain."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops",
+    "path": "hand-costs/m1152-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops.s",
+    "sha256": "11a942fcb8be776a027d2ca527485b1971fd5e8bf3a8a7d438a2003ba81ed59c",
+    "row": 6,
+    "description": "Also match generated omission of inter-tile two s_nop7 padding; retain final two s_nop7 and every operand wait."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-specialized-native-postloop-eligibility-no-duplicate-loads",
+    "path": "hand-costs/m1152-specialized-native-postloop-eligibility-no-duplicate-loads.s",
+    "sha256": "c2d2393d55a752edd0de6ff5abf9f18f103d47e62c0ccf3239a4bfce70d4e6a3",
+    "row": 11,
+    "description": "Copied generated native setup has completed store arguments; omit the hand epilogue redundant reload of already cached64:71/73. Retain all original hand domain guards and arithmetic; matched snapshot control is unchanged."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-unroll-native-setup-native-postloop-eligibility-no-duplicate-loads",
+    "path": "hand-costs/m1152-unroll-native-setup-native-postloop-eligibility-no-duplicate-loads.s",
+    "sha256": "35d12375a4a5015e1fb90bdc3be11878155a92a6a8f22560add7126690d2ee26",
+    "row": 10,
+    "description": "Copied generated native setup has completed store arguments; omit the hand epilogue redundant reload of already cached64:71/73. Retain all original hand domain guards and arithmetic; matched snapshot control is unchanged."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-ring-entry-no-refill-wait",
+    "path": "hand-costs/m1792-ring-entry-no-refill-wait.s",
+    "sha256": "d72f4a40e1d0a9f1bed16dcb9061fba56a091abc39835ad0764deae8a4aba72a",
+    "row": 6,
+    "description": "Remove only the additional hand LDS drain before mapped refill; generator issues those refills after the first MFMA without a separate LDS drain. Retain every operand wait and next-tile full drain."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-ring-entry-no-refill-wait-no-intertile-nops",
+    "path": "hand-costs/m1792-ring-entry-no-refill-wait-no-intertile-nops.s",
+    "sha256": "d2e42f5cb7ed5d6b860ed98c89ba405f26eb64dd4eab69f71eebd3d911574786",
+    "row": 6,
+    "description": "Also match generated omission of inter-tile two s_nop7 padding; retain final two s_nop7 and every operand wait."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-ring-entry-no-roundtrip-no-refill-wait",
+    "path": "hand-costs/m1792-ring-entry-no-roundtrip-no-refill-wait.s",
+    "sha256": "c8d11dc05311b3f1f289fa590f92c44d8748365745a5bf38ca837b57c968fb95",
+    "row": 6,
+    "description": "Remove only the additional hand LDS drain before mapped refill; generator issues those refills after the first MFMA without a separate LDS drain. Retain every operand wait and next-tile full drain."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops",
+    "path": "hand-costs/m1792-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops.s",
+    "sha256": "11a942fcb8be776a027d2ca527485b1971fd5e8bf3a8a7d438a2003ba81ed59c",
+    "row": 6,
+    "description": "Also match generated omission of inter-tile two s_nop7 padding; retain final two s_nop7 and every operand wait."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-specialized-native-postloop-eligibility-no-duplicate-loads",
+    "path": "hand-costs/m1792-specialized-native-postloop-eligibility-no-duplicate-loads.s",
+    "sha256": "3db02c0951810cbac7a7a47e30ca60ba6ae65754cf334ccae1769a88d8a3f661",
+    "row": 11,
+    "description": "Copied generated native setup has completed store arguments; omit the hand epilogue redundant reload of already cached64:71/73. Retain all original hand domain guards and arithmetic; matched snapshot control is unchanged."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-unroll-native-setup-native-postloop-eligibility-no-duplicate-loads",
+    "path": "hand-costs/m1792-unroll-native-setup-native-postloop-eligibility-no-duplicate-loads.s",
+    "sha256": "0a17803505fd96e87597a4136cf371926320b43c2b295135b17b1707df8bbc84",
+    "row": 10,
+    "description": "Copied generated native setup has completed store arguments; omit the hand epilogue redundant reload of already cached64:71/73. Retain all original hand domain guards and arithmetic; matched snapshot control is unchanged."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-ring-entry-frontier-no-roundtrip-native-scale-b32",
+    "path": "hand-costs/m1152-ring-entry-frontier-no-roundtrip-native-scale-b32.s",
+    "sha256": "0c6c14b69bf4d217a7001fbbdd72d3986c5816a90ff8dad3000ebac755063835",
+    "row": 6,
+    "description": "Match generated native four-byte aligned scale LR rather than hand eight-byte LR plus alignment arithmetic; all scale offsets are lane*4 plus four-byte-aligned stage offsets. Preserve exact four-byte window and all operand waits."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32",
+    "path": "hand-costs/m1152-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32.s",
+    "sha256": "4d5eb3ddc48b94f38d41a5d340fa1ffa977d5cf218a14b61f14ea221d1ad0ff8",
+    "row": 6,
+    "description": "Match generated native four-byte aligned scale LR rather than hand eight-byte LR plus alignment arithmetic; all scale offsets are lane*4 plus four-byte-aligned stage offsets. Preserve exact four-byte window and all operand waits."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-ring-entry-frontier-no-roundtrip-native-scale-b32",
+    "path": "hand-costs/m1792-ring-entry-frontier-no-roundtrip-native-scale-b32.s",
+    "sha256": "0c6c14b69bf4d217a7001fbbdd72d3986c5816a90ff8dad3000ebac755063835",
+    "row": 6,
+    "description": "Match generated native four-byte aligned scale LR rather than hand eight-byte LR plus alignment arithmetic; all scale offsets are lane*4 plus four-byte-aligned stage offsets. Preserve exact four-byte window and all operand waits."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32",
+    "path": "hand-costs/m1792-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32.s",
+    "sha256": "4d5eb3ddc48b94f38d41a5d340fa1ffa977d5cf218a14b61f14ea221d1ad0ff8",
+    "row": 6,
+    "description": "Match generated native four-byte aligned scale LR rather than hand eight-byte LR plus alignment arithmetic; all scale offsets are lane*4 plus four-byte-aligned stage offsets. Preserve exact four-byte window and all operand waits."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread",
+    "path": "hand-costs/m1152-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread.s",
+    "sha256": "ca3bc4236ead120fae496c24dd5a0c7524c88f046e7a522ab96bd9019140e2b5",
+    "row": 6,
+    "description": "Redistribute the exact eighteen refill copies across four low-half MFMAs as generated 5/5/4/4, instead of hand 0/6/6/6; keep every M0 dependency slot, SRD update, LDS read and arithmetic operation. Combined probe matches entry wait, ABI, padding and native scale reads too."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread",
+    "path": "hand-costs/m1792-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread.s",
+    "sha256": "ca3bc4236ead120fae496c24dd5a0c7524c88f046e7a522ab96bd9019140e2b5",
+    "row": 6,
+    "description": "Redistribute the exact eighteen refill copies across four low-half MFMAs as generated 5/5/4/4, instead of hand 0/6/6/6; keep every M0 dependency slot, SRD update, LDS read and arithmetic operation. Combined probe matches entry wait, ABI, padding and native scale reads too."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread-late-native-lr-maps",
+    "path": "hand-costs/m1152-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread-late-native-lr-maps.s",
+    "sha256": "d7b9e6e32d5d17a9b47feda3bf2449bd2a12c6b7d8a070925427f4f8b4caf385",
+    "row": 6,
+    "description": "Move the exact existing FP native operand/scale LR-coordinate calculation after the three initial copies and before vmcnt36, matching generated ring late native map placement and memory-latency overlap. No instructions added/removed; global GR maps, scalar caches and fallback remain unchanged on the exact path."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread-late-native-lr-maps",
+    "path": "hand-costs/m1792-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread-late-native-lr-maps.s",
+    "sha256": "d7b9e6e32d5d17a9b47feda3bf2449bd2a12c6b7d8a070925427f4f8b4caf385",
+    "row": 6,
+    "description": "Move the exact existing FP native operand/scale LR-coordinate calculation after the three initial copies and before vmcnt36, matching generated ring late native map placement and memory-latency overlap. No instructions added/removed; global GR maps, scalar caches and fallback remain unchanged on the exact path."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread-late-native-scale-lr-maps",
+    "path": "hand-costs/m1152-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread-late-native-scale-lr-maps.s",
+    "sha256": "e1efa822cd1de7484ba65f560763f605827e8f52d5e175880bc9596ea6766bbc",
+    "row": 6,
+    "description": "Move only the exact native scale LR-coordinate calculation after three initial copies and before vmcnt36, matching generated ring placement. Keep operand A/B LR coordinates early as generated does; no instructions added/removed and all global GR maps/cache/arithmetic preserved."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread-late-native-scale-lr-maps",
+    "path": "hand-costs/m1792-ring-entry-no-roundtrip-no-refill-wait-no-intertile-nops-native-scale-b32-generated-refill-spread-late-native-scale-lr-maps.s",
+    "sha256": "e1efa822cd1de7484ba65f560763f605827e8f52d5e175880bc9596ea6766bbc",
+    "row": 6,
+    "description": "Move only the exact native scale LR-coordinate calculation after three initial copies and before vmcnt36, matching generated ring placement. Keep operand A/B LR coordinates early as generated does; no instructions added/removed and all global GR maps/cache/arithmetic preserved."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-specialized-native-postloop-captured-guards",
+    "path": "hand-costs/m1152-specialized-native-postloop-captured-guards.s",
+    "sha256": "6294a08908f1d58f5017ec6ab69cc82173ef7b71e63da20be5b9ac6bb05cc544",
+    "row": 11,
+    "description": "Native post-loop/capture with exact generated captured-flag guard replacing the eleven original hand beta/activation/bias/stride guards; omit duplicate argument reload, retain all resource setup/compute, preserve the captured flag across snapshots. Removes legacy-guard double counting in direct-entry normalization."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-specialized-captured-guard-copy-control",
+    "path": "hand-costs/m1152-specialized-captured-guard-copy-control.s",
+    "sha256": "804233b4e42039bfae13d3057ff2fa659cd624dafdb47fe228297e14f5570742",
+    "row": 11,
+    "description": "Matched full SGPR/v96 snapshot, ABI adaptation and v249 flag copy for the captured-guard native post-loop probe, without copied metadata/capture; original hand guards remain as the baseline whose cost is being replaced."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-specialized-native-postloop-captured-guards",
+    "path": "hand-costs/m1792-specialized-native-postloop-captured-guards.s",
+    "sha256": "1f45fe4b2b492f32a72db8f46abd081332c02f9310c3ab94890674392a041492",
+    "row": 11,
+    "description": "Native post-loop/capture with exact generated captured-flag guard replacing the eleven original hand beta/activation/bias/stride guards; omit duplicate argument reload, retain all resource setup/compute, preserve the captured flag across snapshots. Removes legacy-guard double counting in direct-entry normalization."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-specialized-captured-guard-copy-control",
+    "path": "hand-costs/m1792-specialized-captured-guard-copy-control.s",
+    "sha256": "804233b4e42039bfae13d3057ff2fa659cd624dafdb47fe228297e14f5570742",
+    "row": 11,
+    "description": "Matched full SGPR/v96 snapshot, ABI adaptation and v249 flag copy for the captured-guard native post-loop probe, without copied metadata/capture; original hand guards remain as the baseline whose cost is being replaced."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-predecessor-four-peer-context",
+    "path": "hand-costs/m1152-predecessor-four-peer-context.s",
+    "sha256": "6556d24091ba0381e3410a95874451243dba0fa36da1deacf824d4eeeeb999ba",
+    "row": 4,
+    "description": "Match the generated predecessor fixed four-peer count, replacing the hand independent peer-count loop; retain original tile mapping and split-index loop."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-predecessor-map-split-index-four-peer-context",
+    "path": "hand-costs/m1152-predecessor-map-split-index-four-peer-context.s",
+    "sha256": "f7fd7f58341dc19b541ccf0ae824688c00a9f2ce215abc6b56c62175cc59f133",
+    "row": 4,
+    "description": "Match the generated predecessor fixed four-peer count, replacing the hand independent peer-count loop; also apply exact generated tile mapping and split-index division."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-register-no-bridge-generated-vgpr-context",
+    "path": "hand-costs/m1152-register-no-bridge-generated-vgpr-context.s",
+    "sha256": "d20e414d17452f42559550f546ec867fbd61992d3a8ac4de986b58e13f068c0e",
+    "row": 9,
+    "description": "Retain the nineteen ordered native-to-FP address shifts, remove redundant saves, and match generated predecessor 240 vector plus 16 accumulator register allocation. Exact ring path uses at most v239; fixed successor remains 256 plus 16."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-direct-generated-resource-fold-placement",
+    "path": "hand-costs/m1152-direct-generated-resource-fold-placement.s",
+    "sha256": "00fa1309a17e2c04e8a2e02152e8e1a9f666fa3266e99b2e8f12e135c3180cde",
+    "row": 12,
+    "description": "Jointly match generated ring-exit resource setup and scalar folding on every workgroup, instead of hand entry resources and final-arrival-only fold; exact instructions, compute and outputs retained."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-direct-generated-resource-fold-output-abi",
+    "path": "hand-costs/m1152-direct-generated-resource-fold-output-abi.s",
+    "sha256": "97fe4a38470d3fe2b38701da535bc7c32216292d5132266b68acf202f12a2a5d",
+    "row": 12,
+    "description": "Joint ring-exit resource/fold placement plus four-VGPR D-pointer/stride preservation matching generated direct entry; interaction measured on exact hand direct row, rather than borrowed from a later final row."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-predecessor-four-peer-context",
+    "path": "hand-costs/m1792-predecessor-four-peer-context.s",
+    "sha256": "6556d24091ba0381e3410a95874451243dba0fa36da1deacf824d4eeeeb999ba",
+    "row": 4,
+    "description": "Match the generated predecessor fixed four-peer count, replacing the hand independent peer-count loop; retain original tile mapping and split-index loop."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-predecessor-map-split-index-four-peer-context",
+    "path": "hand-costs/m1792-predecessor-map-split-index-four-peer-context.s",
+    "sha256": "386debb10c8a42c793301ffa5300bddf893cda6a3579ef582be7f0f6696f5e3b",
+    "row": 4,
+    "description": "Match the generated predecessor fixed four-peer count, replacing the hand independent peer-count loop; also apply exact generated tile mapping and split-index division."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-register-no-bridge-generated-vgpr-context",
+    "path": "hand-costs/m1792-register-no-bridge-generated-vgpr-context.s",
+    "sha256": "d20e414d17452f42559550f546ec867fbd61992d3a8ac4de986b58e13f068c0e",
+    "row": 9,
+    "description": "Retain the nineteen ordered native-to-FP address shifts, remove redundant saves, and match generated predecessor 240 vector plus 16 accumulator register allocation. Exact ring path uses at most v239; fixed successor remains 256 plus 16."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-direct-generated-resource-fold-placement",
+    "path": "hand-costs/m1792-direct-generated-resource-fold-placement.s",
+    "sha256": "00fa1309a17e2c04e8a2e02152e8e1a9f666fa3266e99b2e8f12e135c3180cde",
+    "row": 12,
+    "description": "Jointly match generated ring-exit resource setup and scalar folding on every workgroup, instead of hand entry resources and final-arrival-only fold; exact instructions, compute and outputs retained."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-direct-generated-resource-fold-output-abi",
+    "path": "hand-costs/m1792-direct-generated-resource-fold-output-abi.s",
+    "sha256": "97fe4a38470d3fe2b38701da535bc7c32216292d5132266b68acf202f12a2a5d",
+    "row": 12,
+    "description": "Joint ring-exit resource/fold placement plus four-VGPR D-pointer/stride preservation matching generated direct entry; interaction measured on exact hand direct row, rather than borrowed from a later final row."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-predecessor-four-peer-context-late-reducer",
+    "path": "hand-costs/m1152-predecessor-four-peer-context-late-reducer.s",
+    "sha256": "a051d5d37ac226eaf565b27ae679ef487a3395367ab94ccace9b7e5e653dcb83",
+    "row": 4,
+    "description": "Use the existing guarded late partial/reducer path after native post-loop setup instead of early tail publication; match generated predecessor reducer position and fixed four-peer count. Keep original mapping and split-index loop."
+  },
+  {
+    "M": 1152,
+    "label": "cost-row-predecessor-map-split-index-four-peer-context-late-reducer",
+    "path": "hand-costs/m1152-predecessor-map-split-index-four-peer-context-late-reducer.s",
+    "sha256": "aa9a952bc932ee8e7f64b49d17c62e2d6748baef8cf2caeddffa879fc4cc7f66",
+    "row": 4,
+    "description": "Use the existing guarded late partial/reducer path after native post-loop setup instead of early tail publication; match generated predecessor reducer position and fixed four-peer count. Apply exact generated map/split-index trim."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-predecessor-four-peer-context-late-reducer",
+    "path": "hand-costs/m1792-predecessor-four-peer-context-late-reducer.s",
+    "sha256": "a051d5d37ac226eaf565b27ae679ef487a3395367ab94ccace9b7e5e653dcb83",
+    "row": 4,
+    "description": "Use the existing guarded late partial/reducer path after native post-loop setup instead of early tail publication; match generated predecessor reducer position and fixed four-peer count. Keep original mapping and split-index loop."
+  },
+  {
+    "M": 1792,
+    "label": "cost-row-predecessor-map-split-index-four-peer-context-late-reducer",
+    "path": "hand-costs/m1792-predecessor-map-split-index-four-peer-context-late-reducer.s",
+    "sha256": "3c025d32ce9508c3be72ac823aa20fd2c8f353764b0f445bf3bdb1e94026dfd4",
+    "row": 4,
+    "description": "Use the existing guarded late partial/reducer path after native post-loop setup instead of early tail publication; match generated predecessor reducer position and fixed four-peer count. Apply exact generated map/split-index trim."
+  }
+]
