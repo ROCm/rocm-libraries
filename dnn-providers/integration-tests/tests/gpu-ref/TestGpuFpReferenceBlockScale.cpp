@@ -512,7 +512,9 @@ TEST(TestGpuFpReferenceBlockScale, ExhaustiveSubByteAndScaleCodecsMatchCpu)
         for(int64_t i = 0; i < n; ++i)
         {
             EXPECT_EQ(gpuY.getHostValue(i).data, cpuY.getHostValue(i).data)
-                << "i=" << i << " type=" << nativeTypeToDataType<SubByteT>();
+                << "i=" << i << " type="
+                << hipdnn_flatbuffers_sdk::data_objects::EnumNameDataType(
+                       nativeTypeToDataType<SubByteT>());
         }
         for(int64_t s = 0; s < n / 2; ++s)
         {
