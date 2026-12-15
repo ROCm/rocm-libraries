@@ -53,8 +53,12 @@ void run_tensor_min(const TestConfig& cfg) {
     const std::vector<RpptROI> roiVec = make_roi(desc, cfg.roi);
     for (Rpp32u i = 0; i < cfg.size.n; ++i) roi[i] = roiVec[i];
 
-    std::vector<Tin> input(count);
-    fill_input<Tin>(input.data(), count, cfg.dtype);
+    std::vector<Tin> filled(count);
+    fill_input<Tin>(filled.data(), count, cfg.dtype);
+    // Everything outside the ROI, row padding included, is more extreme than anything inside it, so
+    // a read that leaks out of the ROI changes the result.
+    const std::vector<Tin> input = poison_outside_roi(
+        filled, desc, roi.data(), XYWH, outside_low(cfg.dtype), roi_value_range(cfg.dtype));
     const std::vector<double> golden =
         tensor_min_reference<Tin>(input.data(), desc, roi.data(), XYWH);
 
@@ -91,8 +95,7 @@ INSTANTIATE_TEST_SUITE_P(Image_Statistical, TensorMinTest,
                          ::testing::ValuesIn(make_configs(
                              {DType::U8, DType::F16, DType::F32, DType::I8},
                              {Layout::PKD3, Layout::PLN3, Layout::PLN1}, {Roi::Full, Roi::Partial},
-                             // Smaller images underflow the tensor_min HIP stage-2
-                             // reduction index and fault. The odd shape hits a partial
-                             // vector at the end of a row.
-                             {{2, 160, 160}, {2, 137, 167}})),
+                             // Small shapes give fewer than 8 stage-1 blocks per image and,
+                             // at 2x2 and 5x7, an ROI narrower than one 8-pixel vector.
+                             {{2, 160, 160}, {2, 137, 167}, {2, 36, 48}, {2, 5, 7}, {2, 2, 2}})),
                          config_param_name);
