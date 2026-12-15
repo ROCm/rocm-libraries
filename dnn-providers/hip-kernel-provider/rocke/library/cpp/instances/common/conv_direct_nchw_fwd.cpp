@@ -65,10 +65,10 @@ struct Derived
     int body_w;
     int lds_h, lds_w;
     int plane_w;
-    int lds_row;
     int wh_lead, wh_slack;
-    int c_stride;
-    int row_stride;
+    long long lds_row; /* pads are unbounded until validated */
+    long long c_stride;
+    long long row_stride;
     long long lds_x_elems;
     long long lds_w_elems;
     long long lds_bytes;
@@ -109,19 +109,21 @@ Derived derive(const rocke_direct_nchw_fwd_spec_t* s, const Atom& a)
         d.wh_slack = d.wh_lead > r_slack ? d.wh_lead : r_slack;
     }
     int w = s->col_split ? 2 * d.plane_w : d.lds_w;
-    d.lds_row = w + s->lds_wpad + d.wh_slack;
-    d.c_stride = s->ck + s->lds_pad;
-    int y = d.wh_lead + d.lds_row;
-    d.row_stride = y * d.c_stride + cdiv(y, kAlign) * s->commit_skew * kAlign;
+    d.lds_row = (long long)w + s->lds_wpad + d.wh_slack;
+    d.c_stride = (long long)s->ck + s->lds_pad;
+    long long y = (long long)d.wh_lead + d.lds_row;
+    d.row_stride = rocke_dnchw::geom_mul(y, d.c_stride)
+                   + rocke_dnchw::geom_mul((y + kAlign - 1) / kAlign, s->commit_skew, kAlign);
     if(s->commit_skew)
     {
-        d.lds_x_elems = (long long)d.lds_h * d.row_stride;
+        d.lds_x_elems = rocke_dnchw::geom_mul(d.lds_h, d.row_stride);
     }
     else
     {
-        d.lds_x_elems = ((long long)d.wh_lead + (long long)d.lds_h * d.lds_row) * d.c_stride;
+        d.lds_x_elems = rocke_dnchw::geom_mul(
+            (long long)d.wh_lead + rocke_dnchw::geom_mul(d.lds_h, d.lds_row), d.c_stride);
     }
-    d.lds_w_elems = (long long)s->tile_k * p->KH * p->KW * s->ck;
+    d.lds_w_elems = rocke_dnchw::geom_mul((long long)s->tile_k * p->KH * p->KW, s->ck);
     /* + one dump slot per tile for a partial last staging pass. */
     d.lds_bytes = s->smallk ? rocke_dnf::smallk_lds_bytes(s)
                             : 2 * (d.lds_x_elems + kAlign + d.lds_w_elems + d.frag);
@@ -528,8 +530,9 @@ rocke_kernel_def_t*
     const int MT_W = d.m_tiles_per_wave;
     const int ROWS_W = d.rows_per_wave;
     const int KATOMS = d.k_atoms;
-    const int CSTRIDE = d.c_stride;
-    const int LDS_H = d.lds_h, LDS_ROW = d.lds_row;
+    /* Validated: both fit the LDS, so they fit an int. */
+    const int CSTRIDE = static_cast<int>(d.c_stride);
+    const int LDS_H = d.lds_h, LDS_ROW = static_cast<int>(d.lds_row);
     const int G = spec->stage_group;
     const int HALO_L = d.halo_l, HALO_R = d.halo_r;
     const int HV_L = HALO_L ? halo_vec(HALO_L) : 0;
@@ -541,7 +544,7 @@ rocke_kernel_def_t*
     const bool WH = spec->whole_halo;
     const int SKEW = spec->commit_skew;
     const int LEAD = SKEW ? 0 : d.wh_lead * CSTRIDE;
-    const int RSE = d.row_stride;
+    const int RSE = static_cast<int>(d.row_stride);
 
     rocke_attr_set_int(b, &b->kernel->attrs, "max_workgroup_size", THREADS);
     if(spec->waves_per_eu)

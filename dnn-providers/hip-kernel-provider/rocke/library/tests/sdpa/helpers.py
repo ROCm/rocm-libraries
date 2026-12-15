@@ -38,6 +38,8 @@ from rocke.numeric.sdpa_reference import resolve_diagonal_band, sdpa_reference
 from rocke.numeric.storage import encode
 from rocke.runtime.device_array import DeviceArray
 
+from kernels.common._strided_view_overlap import sorted_strides_prove_disjoint
+
 CDNA_ARCHS = ("gfx942", "gfx950")
 RDNA_ARCHS = ("gfx1151", "gfx1201", "gfx1250")
 ALL_ARCHS = CDNA_ARCHS + RDNA_ARCHS
@@ -235,13 +237,9 @@ def layout_tensors(case):
 
 
 def strides_overlap(dims, strides):
-    """True if two distinct index tuples could address the same element."""
-    extent = 1
-    for s, n in sorted((s, n) for n, s in zip(dims, strides) if n > 1):
-        if s < extent:
-            return True
-        extent += (n - 1) * s
-    return False
+    """True if two distinct index tuples could address the same element: the
+    kernels' sorted-strides test does not prove the view disjoint."""
+    return not sorted_strides_prove_disjoint(dims, strides)
 
 
 def _bias_desc(case):

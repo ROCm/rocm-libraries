@@ -113,7 +113,21 @@ _CONFIGS = [
     # 25: rejected by both engines: N 16384 makes X 2 GiB, past the
     # masked-access offset (the operand-size refusal).
     dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", N=16384),
-    # 26: fp16 3x3 s1, whole_halo + chiplet_swizzle + commit_skew 5 + load_spread 4.
+    # 26: rejected by both engines: lds_pad 2147483640 (ck + lds_pad
+    # overflows a C int; the LDS size is the refusal).
+    dict(KH=3, KW=3, stride=1, PAD=1, dtype="fp16", lds_pad=2147483640),
+    # 27: rejected by both engines: lds_pad 2147483640 and lds_wpad
+    # 2147483647 (the X window size outgrows a C long long).
+    dict(
+        KH=3,
+        KW=3,
+        stride=1,
+        PAD=1,
+        dtype="fp16",
+        lds_pad=2147483640,
+        lds_wpad=2147483647,
+    ),
+    # 28: fp16 3x3 s1, whole_halo + chiplet_swizzle + commit_skew 5 + load_spread 4.
     dict(
         KH=3,
         KW=3,
@@ -122,7 +136,7 @@ _CONFIGS = [
         dtype="fp16",
         **_aot(1, 0, "16x16x32", 4, 16, 32, 32, 1, 4, 4, 0, 16, 1, 64, 5, 4, "wh"),
     ),
-    # 27: config 12 in bf16.
+    # 29: config 28 in bf16.
     dict(
         KH=3,
         KW=3,
@@ -131,7 +145,7 @@ _CONFIGS = [
         dtype="bf16",
         **_aot(1, 0, "16x16x32", 4, 16, 32, 32, 1, 4, 4, 0, 16, 1, 64, 5, 4, "wh"),
     ),
-    # 28: fp16 3x3 s1, whole_halo alone (LDS lead, no skew), waves_per_eu 2.
+    # 30: fp16 3x3 s1, whole_halo alone (LDS lead, no skew), waves_per_eu 2.
     dict(
         KH=3,
         KW=3,
@@ -140,7 +154,7 @@ _CONFIGS = [
         dtype="fp16",
         **_aot(1, 0, "16x16x32", 4, 16, 32, 32, 1, 4, 4, 2, 16, 1, 0, 0, 0, "wh"),
     ),
-    # 29: fp16 3x3 s1, load_spread 8 + whole_halo, no chiplet_swizzle.
+    # 31: fp16 3x3 s1, load_spread 8 + whole_halo, no chiplet_swizzle.
     dict(
         KH=3,
         KW=3,
@@ -149,7 +163,7 @@ _CONFIGS = [
         dtype="fp16",
         **_aot(1, 0, "16x16x32", 4, 16, 32, 32, 1, 4, 4, 2, 16, 1, 0, 0, 8, "wh"),
     ),
-    # 30: fp16 3x3 s1, split_c 2 + whole_halo (split-major grid decode).
+    # 32: fp16 3x3 s1, split_c 2 + whole_halo (split-major grid decode).
     dict(
         KH=3,
         KW=3,
@@ -158,7 +172,7 @@ _CONFIGS = [
         dtype="fp16",
         **_aot(1, 0, "16x16x32", 8, 16, 32, 32, 2, 2, 8, 2, 16, 2, 0, 0, 0, "wh"),
     ),
-    # 31: fp16 3x3 s1, split_c 2 + chiplet_swizzle (split-major cell axis).
+    # 33: fp16 3x3 s1, split_c 2 + chiplet_swizzle (split-major cell axis).
     dict(
         KH=3,
         KW=3,
@@ -167,7 +181,7 @@ _CONFIGS = [
         dtype="fp16",
         **_aot(1, 0, "16x16x32", 8, 16, 32, 32, 2, 2, 8, 2, 16, 2, 64, 0, 0, "wh"),
     ),
-    # 32: fp16 3x3 s1, split_c 4, no other new knob (C 128).
+    # 34: fp16 3x3 s1, split_c 4, no other new knob (C 128).
     dict(
         KH=3,
         KW=3,
@@ -177,7 +191,7 @@ _CONFIGS = [
         C=128,
         **_aot(1, 0, "16x16x32", 8, 32, 64, 32, 2, 2, 4, 2, 16, 4, 0, 0, 0, ""),
     ),
-    # 33: bf16 3x3 s1, split_c 4 + chiplet_swizzle + commit_skew + load_spread
+    # 35: bf16 3x3 s1, split_c 4 + chiplet_swizzle + commit_skew + load_spread
     # without whole_halo (C 128).
     dict(
         KH=3,
@@ -188,7 +202,7 @@ _CONFIGS = [
         C=128,
         **_aot(1, 0, "16x16x32", 8, 16, 32, 32, 2, 2, 4, 2, 16, 4, 64, 5, 4, ""),
     ),
-    # 34: fp16 3x3 s1, split_c 8 + whole_halo + commit_skew (C 256).
+    # 36: fp16 3x3 s1, split_c 8 + whole_halo + commit_skew (C 256).
     dict(
         KH=3,
         KW=3,
@@ -198,7 +212,7 @@ _CONFIGS = [
         C=256,
         **_aot(1, 0, "16x16x32", 8, 16, 32, 32, 1, 4, 4, 2, 16, 8, 0, 5, 0, "wh"),
     ),
-    # 35: bf16 3x3 s1, split_c 8 + chiplet_swizzle + commit_skew + load_spread 8
+    # 37: bf16 3x3 s1, split_c 8 + chiplet_swizzle + commit_skew + load_spread 8
     # (C 256).
     dict(
         KH=3,
@@ -209,7 +223,7 @@ _CONFIGS = [
         C=256,
         **_aot(1, 0, "16x16x32", 16, 16, 32, 32, 2, 2, 4, 2, 16, 8, 64, 5, 8, ""),
     ),
-    # 36: fp16 3x3 s1, 32x32x16 atom, split_c 2 + whole_halo + chiplet + skew + spread.
+    # 38: fp16 3x3 s1, 32x32x16 atom, split_c 2 + whole_halo + chiplet + skew + spread.
     dict(
         KH=3,
         KW=3,
@@ -218,7 +232,7 @@ _CONFIGS = [
         dtype="fp16",
         **_aot(1, 0, "32x32x16", 8, 32, 64, 32, 2, 2, 8, 2, 0, 2, 64, 1, 8, "wh"),
     ),
-    # 37: fp16 3x3 s2, col_split + chiplet_swizzle + commit_skew.
+    # 39: fp16 3x3 s2, col_split + chiplet_swizzle + commit_skew.
     dict(
         KH=3,
         KW=3,
@@ -227,7 +241,7 @@ _CONFIGS = [
         dtype="fp16",
         **_aot(2, 0, "16x16x32", 4, 32, 32, 32, 1, 4, 4, 2, 8, 1, 64, 5, 0, "cs"),
     ),
-    # 38: fp16 3x3 s2, whole_halo (no right halo) + chiplet_swizzle + skew.
+    # 40: fp16 3x3 s2, whole_halo (no right halo) + chiplet_swizzle + skew.
     dict(
         KH=3,
         KW=3,
@@ -236,7 +250,7 @@ _CONFIGS = [
         dtype="fp16",
         **_aot(2, 0, "16x16x32", 4, 16, 32, 32, 1, 4, 4, 2, 16, 1, 64, 5, 4, "wh"),
     ),
-    # 39: bf16 3x3 s2, split_c 4 + col_split + chiplet_swizzle + skew +
+    # 41: bf16 3x3 s2, split_c 4 + col_split + chiplet_swizzle + skew +
     # load_spread (C 128).
     dict(
         KH=3,
@@ -247,7 +261,7 @@ _CONFIGS = [
         C=128,
         **_aot(2, 0, "16x16x32", 8, 16, 32, 32, 2, 2, 4, 2, 8, 4, 64, 5, 8, "cs"),
     ),
-    # 40: fp16 smallk K 3, chiplet_chunk 16.
+    # 42: fp16 smallk K 3, chiplet_chunk 16.
     dict(
         KH=3,
         KW=3,
@@ -257,7 +271,7 @@ _CONFIGS = [
         K=3,
         **_aot(1, 3, "16x16x32", 4, 64, 16, 32, 1, 4, 4, 0, 0, 1, 16, 0, 0, "sk"),
     ),
-    # 41: bf16 smallk K 3, chiplet_chunk 128.
+    # 43: bf16 smallk K 3, chiplet_chunk 128.
     dict(
         KH=3,
         KW=3,
@@ -267,7 +281,7 @@ _CONFIGS = [
         K=3,
         **_aot(1, 3, "16x16x32", 4, 64, 16, 32, 1, 4, 4, 0, 0, 1, 128, 0, 0, "sk"),
     ),
-    # 42: fp16 smallk K 3, 8 waves, tile_i 8.
+    # 44: fp16 smallk K 3, 8 waves, tile_i 8.
     dict(
         KH=3,
         KW=3,
@@ -277,7 +291,7 @@ _CONFIGS = [
         K=3,
         **_aot(1, 3, "16x16x32", 8, 64, 16, 32, 1, 8, 4, 0, 0, 1, 16, 0, 0, "sk"),
     ),
-    # 43: fp16 smallk K 4, ck 64, no chiplet_swizzle.
+    # 45: fp16 smallk K 4, ck 64, no chiplet_swizzle.
     dict(
         KH=3,
         KW=3,
@@ -287,7 +301,7 @@ _CONFIGS = [
         K=4,
         **_aot(1, 4, "16x16x32", 2, 32, 16, 64, 1, 8, 4, 0, 0, 1, 0, 0, 0, "sk"),
     ),
-    # 44: bf16 smallk K 4, chiplet_chunk 32.
+    # 46: bf16 smallk K 4, chiplet_chunk 32.
     dict(
         KH=3,
         KW=3,
@@ -297,7 +311,7 @@ _CONFIGS = [
         K=4,
         **_aot(1, 4, "16x16x32", 2, 64, 16, 32, 1, 4, 4, 0, 0, 1, 32, 0, 0, "sk"),
     ),
-    # 45: fp16 smallk K 4, ck 64, 8 waves, chiplet_chunk 16.
+    # 47: fp16 smallk K 4, ck 64, 8 waves, chiplet_chunk 16.
     dict(
         KH=3,
         KW=3,
@@ -334,7 +348,7 @@ _CONFIGS = [
             "wh+ps2+pe",
         ),
     ),
-    # 47: bf16 3x3 s1, t8x64x128 16x16x32, whole_halo + persist 1, no load_spread (K 128).
+    # 49: bf16 3x3 s1, t8x64x128 16x16x32, whole_halo + persist 1, no load_spread (K 128).
     dict(
         KH=3,
         KW=3,
@@ -344,7 +358,7 @@ _CONFIGS = [
         K=128,
         **_aot(1, 0, "16x16x32", 8, 64, 128, 32, 2, 4, 8, 0, 0, 1, 64, 2, 0, "wh+ps1"),
     ),
-    # 48: bf16 3x3 s1, t16x32x128 32x32x16, whole_halo + persist 2 + persist_ep (K 128).
+    # 50: bf16 3x3 s1, t16x32x128 32x32x16, whole_halo + persist 2 + persist_ep (K 128).
     dict(
         KH=3,
         KW=3,
@@ -372,7 +386,7 @@ _CONFIGS = [
             "wh+ps2+pe",
         ),
     ),
-    # 49: fp16 3x3 s1, t16x32x128 32x32x16, whole_halo + persist 1 (K 128).
+    # 51: fp16 3x3 s1, t16x32x128 32x32x16, whole_halo + persist 1 (K 128).
     dict(
         KH=3,
         KW=3,
@@ -382,7 +396,7 @@ _CONFIGS = [
         K=128,
         **_aot(1, 0, "32x32x16", 16, 32, 128, 32, 2, 4, 8, 0, 0, 1, 64, 1, 0, "wh+ps1"),
     ),
-    # 50: fp16 3x3 s1, persist 2 with narrow halo loads, ck 64.
+    # 52: fp16 3x3 s1, persist 2 with narrow halo loads, ck 64.
     dict(
         KH=3,
         KW=3,
@@ -391,7 +405,7 @@ _CONFIGS = [
         dtype="fp16",
         **_aot(1, 0, "16x16x32", 8, 16, 32, 64, 2, 2, 4, 2, 8, 1, 64, 1, 4, "ps2"),
     ),
-    # 51: bf16 3x3 s2, col_split + persist 2 + persist_ep (K 128).
+    # 53: bf16 3x3 s2, col_split + persist 2 + persist_ep (K 128).
     dict(
         KH=3,
         KW=3,
@@ -419,7 +433,7 @@ _CONFIGS = [
             "cs+ps2+pe",
         ),
     ),
-    # 52: fp16 3x3 s1, whole_halo + persist 2, no chiplet_swizzle (K 128).
+    # 54: fp16 3x3 s1, whole_halo + persist 2, no chiplet_swizzle (K 128).
     dict(
         KH=3,
         KW=3,
@@ -429,7 +443,7 @@ _CONFIGS = [
         K=128,
         **_aot(1, 0, "16x16x32", 8, 64, 128, 32, 2, 4, 8, 0, 0, 1, 0, 2, 0, "wh+ps2"),
     ),
-    # 53: bf16 3x3 s1, whole_halo + persist 2 + persist_ep, no commit_skew (K 128).
+    # 55: bf16 3x3 s1, whole_halo + persist 2 + persist_ep, no commit_skew (K 128).
     dict(
         KH=3,
         KW=3,

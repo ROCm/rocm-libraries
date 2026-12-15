@@ -112,7 +112,7 @@ struct Derived
     int d_w_lo, d_w_hi;
     int halo_l, halo_r;
     int lds_h, lds_w;
-    int c_stride;
+    long long c_stride; /* lds_pad is unbounded until validated */
     long long lds_x_elems;
     long long lds_w_elems;
     long long lds_bytes;
@@ -145,9 +145,9 @@ Derived derive(const rocke_direct_nchw_dgrad_spec_t* s, const Atom& a)
     d.lds_w = s->tile_j + d.d_w_hi - d.d_w_lo;
     d.halo_l = d.d_w_lo < 0 ? -d.d_w_lo : 0;
     d.halo_r = d.d_w_hi > 0 ? d.d_w_hi : 0;
-    d.c_stride = s->ck + s->lds_pad;
-    d.lds_x_elems = (long long)d.lds_h * d.lds_w * d.c_stride;
-    d.lds_w_elems = (long long)s->tile_c * p->KH * p->KW * s->ck;
+    d.c_stride = (long long)s->ck + s->lds_pad;
+    d.lds_x_elems = rocke_dnchw::geom_mul(d.lds_h, d.lds_w, d.c_stride);
+    d.lds_w_elems = rocke_dnchw::geom_mul((long long)s->tile_c * p->KH * p->KW, s->ck);
     d.lds_bytes = 2 * (d.lds_x_elems + kAlign + d.lds_w_elems + d.frag);
     d.n_phases = S * S;
     d.acc_vgprs = (long long)d.n_phases * d.rows_per_wave * d.n_col_blocks * d.m_tiles_per_wave
@@ -365,7 +365,7 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
     const int MT_W = d.m_tiles_per_wave;
     const int ROWS_W = d.rows_per_wave;
     const int KATOMS = d.k_atoms;
-    const int CSTRIDE = d.c_stride;
+    const int CSTRIDE = static_cast<int>(d.c_stride); /* validated: fits the LDS */
     const int LDS_H = d.lds_h, LDS_W = d.lds_w;
     const int DH_LO = d.d_h_lo;
     const int DW_LO = d.d_w_lo;

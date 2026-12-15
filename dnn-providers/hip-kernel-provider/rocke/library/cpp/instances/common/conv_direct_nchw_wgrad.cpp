@@ -37,7 +37,6 @@ using rocke_dnchw::kOobBase;
 using rocke_dwg::cdiv;
 using rocke_dwg::Em;
 using rocke_dwg::fail_invalid;
-using rocke_dwg::problem_dtype_ok;
 using rocke_dwg::problem_is_bf16;
 using rocke_dwg::V;
 
@@ -62,8 +61,9 @@ struct Derived
     int mt_w, ct_w;
     int threads;
     int halo_l, halo_r;
-    int lds_h, lds_w, lds_w_stride;
-    int c_stride;
+    int lds_h, lds_w;
+    long long lds_w_stride; /* pads are unbounded until validated */
+    long long c_stride;
     int dy_stride;
     long long lds_x_elems;
     long long lds_dy_elems;
@@ -93,20 +93,20 @@ Derived derive(const rocke_direct_nchw_wgrad_spec_t* s)
     d.halo_r = halo_r > 0 ? halo_r : 0;
     d.lds_h = (s->tile_h - 1) * d.S + d.rows_per_group;
     d.lds_w = d.halo_l + d.S * s->tile_w + d.halo_r;
-    d.lds_w_stride = d.lds_w + s->lds_wpad;
-    d.c_stride = s->tile_c + s->lds_pad;
+    d.lds_w_stride = (long long)d.lds_w + s->lds_wpad;
+    d.c_stride = (long long)s->tile_c + s->lds_pad;
     d.dy_stride = s->tile_h * s->tile_w + kDyPad;
-    d.lds_x_elems = (long long)d.lds_h * d.lds_w_stride * d.c_stride;
+    d.lds_x_elems = rocke_dnchw::geom_mul(d.lds_h, d.lds_w_stride, d.c_stride);
     d.lds_dy_elems = (long long)s->tile_m * d.dy_stride;
     d.epi_elems = strcmp(s->epilogue, "lds") == 0
                       ? (long long)s->waves_m * kAtom * s->waves_c * kAtom * d.wg_taps
                       : 0;
-    d.x_buf_stride = (long long)cdiv((int)(d.lds_x_elems + kRun), kRun) * kRun;
+    d.x_buf_stride = (d.lds_x_elems + kRun + kRun - 1) / kRun * kRun;
     d.dy_buf_stride = d.lds_dy_elems + kRun;
     int nb = s->lds_buffers;
-    long long buf0 = (long long)nb * d.x_buf_stride;
+    long long buf0 = rocke_dnchw::geom_mul(nb, d.x_buf_stride);
     long long x_part = buf0 > d.epi_elems ? buf0 : d.epi_elems;
-    d.lds_bytes = 2 * (x_part + (long long)nb * d.dy_buf_stride);
+    d.lds_bytes = 2 * (x_part + rocke_dnchw::geom_mul(nb, d.dy_buf_stride));
     d.k_steps = s->tile_h * s->tile_w / kAk;
     d.acc_vgprs = (long long)d.mt_w * d.ct_w * d.taps_per_wave * 4;
     d.n_tiles_h = cdiv((int)rocke_direct_conv_problem_Ho(p), s->tile_h);
@@ -124,25 +124,8 @@ bool validate_host(const rocke_direct_nchw_wgrad_spec_t* s,
                    size_t reason_cap)
 {
     const rocke_direct_conv_problem_t* p = &s->problem;
-    if(!problem_dtype_ok(p))
+    if(!rocke_dnchw::check_nchw_problem(p, reason, reason_cap))
     {
-        rocke_spec_set_reasonf(
-            reason, reason_cap, "unsupported dtype %s; expected one of fp16, bf16", p->dtype);
-        return false;
-    }
-    if(p->groups != 1)
-    {
-        rocke_spec_set_reasonf(reason, reason_cap, "groups must be 1 (got %d)", p->groups);
-        return false;
-    }
-    if(p->stride != 1 && p->stride != 2)
-    {
-        rocke_spec_set_reasonf(reason, reason_cap, "stride must be 1 or 2 (got %d)", p->stride);
-        return false;
-    }
-    if(p->dil_h != 1 || p->dil_w != 1)
-    {
-        rocke_spec_set_reason(reason, reason_cap, "dilation is not supported");
         return false;
     }
     int pad_w = rocke_direct_conv_problem_pad_w(p);
@@ -308,20 +291,11 @@ bool validate_host(const rocke_direct_nchw_wgrad_spec_t* s,
         return false;
     }
     const long long eb = 2;
-    long long big = eb * p->N * total_c * p->H * p->W;
-    long long b2 = eb * p->N * total_k * rocke_direct_conv_problem_Ho(p) * Wo;
-    long long b3 = eb * total_k * total_c * p->KH * p->KW;
-    if(b2 > big)
+    /* Masked loads add a per-channel soffset to the OOB base. */
+    if(rocke_dnchw::max_operand_bytes(p, eb) + eb * s->stage_group * p->H * p->W + 64 > kOobBase)
     {
-        big = b2;
-    }
-    if(b3 > big)
-    {
-        big = b3;
-    }
-    if(big + eb * s->stage_group * p->H * p->W + 64 > kOobBase)
-    {
-        rocke_spec_set_reason(reason, reason_cap, "tensors must fit below the masked-load offset");
+        rocke_spec_set_reason(
+            reason, reason_cap, "tensors must fit below the masked-access offset");
         return false;
     }
     return true;
@@ -530,7 +504,9 @@ rocke_kernel_def_t* build_kernel(rocke_ir_builder_t* b,
     int G = spec->stage_group;
     int THREADS = d.threads;
     int MT_W = d.mt_w, CT_W = d.ct_w, TPW = d.taps_per_wave;
-    int LDS_H = d.lds_h, LDS_W = d.lds_w_stride, CS = d.c_stride;
+    /* Validated: both fit the LDS, so they fit an int. */
+    int LDS_H = d.lds_h, LDS_W = static_cast<int>(d.lds_w_stride),
+        CS = static_cast<int>(d.c_stride);
     int DYS = d.dy_stride;
     int HALO_L = d.halo_l, HALO_R = d.halo_r;
     int KSTEPS = d.k_steps;

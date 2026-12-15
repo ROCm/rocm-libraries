@@ -313,10 +313,8 @@ inline void rpp_load48_u8pkd3_to_f32pln3(Rpp8u* srcPtr, __m128* p) {
         (__m128i*)(srcPtr +
                    24)); /* load [R09|G09|B09|R10|G10|B10|R11|G11|B11|R12|G12|B12|R13|G13|B13|R14] -
                             Need RGB 09-12 */
-    px[3] = _mm_loadu_si128(
-        (__m128i*)(srcPtr +
-                   36)); /* load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|R17|G17|B17|R18] -
-                            Need RGB 13-16 */
+    /* load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|00|00|00|00] - Need RGB 13-16 */
+    px[3] = _mm_srli_si128(_mm_loadu_si128((__m128i*)(srcPtr + 32)), 4);
     p[0] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[0], xmm_pxMaskR));  /* Contains R01-04 */
     p[1] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[1], xmm_pxMaskR));  /* Contains R05-08 */
     p[2] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[2], xmm_pxMaskR));  /* Contains R09-12 */
@@ -473,10 +471,8 @@ inline void rpp_load48_u8pkd3_to_u8pln3(Rpp8u* srcPtr, __m128i* px) {
         (__m128i*)(srcPtr +
                    24)); /* load [R09|G09|B09|R10|G10|B10|R11|G11|B11|R12|G12|B12|R13|G13|B13|R14] -
                             Need RGB 09-12 */
-    pxSrc[3] = _mm_loadu_si128(
-        (__m128i*)(srcPtr +
-                   36)); /* load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|R17|G17|B17|R18] -
-                            Need RGB 13-16 */
+    /* load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|00|00|00|00] - Need RGB 13-16 */
+    pxSrc[3] = _mm_srli_si128(_mm_loadu_si128((__m128i*)(srcPtr + 32)), 4);
     pxSrc[0] = _mm_shuffle_epi8(
         pxSrc[0], pxMask); /* shuffle to get [R01|R02|R03|R04|G01|G02|G03|G04 ||
                               B01|B02|B03|B04|R05|G05|B05|R06] - Need R01-04, G01-04, B01-04 */
@@ -536,9 +532,9 @@ inline void rpp_load96_u8pkd3_to_u8pln3(Rpp8u* srcPtr, __m256i* px) {
                - Need RGB 09-12, 25-28 */
     pxSrc[3] = _mm256_insertf128_si256(
         _mm256_castsi128_si256(_mm_loadu_si128((__m128i*)(srcPtr + 36))),
-        _mm_loadu_si128((__m128i*)(srcPtr + 84)),
+        _mm_srli_si128(_mm_loadu_si128((__m128i*)(srcPtr + 80)), 4),
         1); /* load
-               [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|R17|G17|B17|R18|R29|G29|B29|R30|G30|B30|R31|G31|B31|R32|G32|B32|R33|G33|B33|R34]
+               [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|R17|G17|B17|R18|R29|G29|B29|R30|G30|B30|R31|G31|B31|R32|G32|B32|00|00|00|00]
                - Need RGB 13-16, 29-32 */
     pxSrc[4] = _mm256_shuffle_epi8(
         pxSrc[0], pxMask); /* shuffle to get [R01|R02|R03|R04|G01|G02|G03|G04 ||
@@ -806,23 +802,20 @@ inline void rpp_load48_i8pkd3_to_f32pln3(Rpp8s* srcPtr, __m128* p) {
                        24))); /* add I8 conversion param to load
                                  [R09|G09|B09|R10|G10|B10|R11|G11|B11|R12|G12|B12|R13|G13|B13|R14]
                                  - Need RGB 09-12 */
-    px[3] = _mm_add_epi8(
-        xmm_pxConvertI8,
-        _mm_loadu_si128(
-            (__m128i*)(srcPtr +
-                       36)));                                     /* add I8 conversion param to load
-                                                                     [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|R17|G17|B17|R18]
-                                                                     - Need RGB 13-16 */
-    p[0] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[0], xmm_pxMaskR)); /* Contains R01-04 */
-    p[1] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[1], xmm_pxMaskR)); /* Contains R05-08 */
-    p[2] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[2], xmm_pxMaskR)); /* Contains R09-12 */
-    p[3] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[3], xmm_pxMaskR)); /* Contains R13-16 */
-    p[4] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[0], xmm_pxMaskG)); /* Contains G01-04 */
-    p[5] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[1], xmm_pxMaskG)); /* Contains G05-08 */
-    p[6] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[2], xmm_pxMaskG)); /* Contains G09-12 */
-    p[7] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[3], xmm_pxMaskG)); /* Contains G13-16 */
-    p[8] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[0], xmm_pxMaskB)); /* Contains B01-04 */
-    p[9] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[1], xmm_pxMaskB)); /* Contains B05-08 */
+    /* add I8 conversion param to load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|00|00|00|00]
+     * - Need RGB 13-16 */
+    px[3] =
+        _mm_add_epi8(xmm_pxConvertI8, _mm_srli_si128(_mm_loadu_si128((__m128i*)(srcPtr + 32)), 4));
+    p[0] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[0], xmm_pxMaskR));  /* Contains R01-04 */
+    p[1] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[1], xmm_pxMaskR));  /* Contains R05-08 */
+    p[2] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[2], xmm_pxMaskR));  /* Contains R09-12 */
+    p[3] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[3], xmm_pxMaskR));  /* Contains R13-16 */
+    p[4] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[0], xmm_pxMaskG));  /* Contains G01-04 */
+    p[5] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[1], xmm_pxMaskG));  /* Contains G05-08 */
+    p[6] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[2], xmm_pxMaskG));  /* Contains G09-12 */
+    p[7] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[3], xmm_pxMaskG));  /* Contains G13-16 */
+    p[8] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[0], xmm_pxMaskB));  /* Contains B01-04 */
+    p[9] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[1], xmm_pxMaskB));  /* Contains B05-08 */
     p[10] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[2], xmm_pxMaskB)); /* Contains B09-12 */
     p[11] = _mm_cvtepi32_ps(_mm_shuffle_epi8(px[3], xmm_pxMaskB)); /* Contains B13-16 */
 }
@@ -1006,10 +999,8 @@ inline void rpp_load48_i8pkd3_to_i8pln3(Rpp8s* srcPtr, __m128i* px) {
         (__m128i*)(srcPtr +
                    24)); /* load [R09|G09|B09|R10|G10|B10|R11|G11|B11|R12|G12|B12|R13|G13|B13|R14] -
                             Need RGB 09-12 */
-    pxSrc[3] = _mm_loadu_si128(
-        (__m128i*)(srcPtr +
-                   36)); /* load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|R17|G17|B17|R18] -
-                            Need RGB 13-16 */
+    /* load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|00|00|00|00] - Need RGB 13-16 */
+    pxSrc[3] = _mm_srli_si128(_mm_loadu_si128((__m128i*)(srcPtr + 32)), 4);
     pxSrc[0] = _mm_shuffle_epi8(
         pxSrc[0], pxMask); /* shuffle to get [R01|R02|R03|R04|G01|G02|G03|G04 ||
                               B01|B02|B03|B04|R05|G05|B05|R06] - Need R01-04, G01-04, B01-04 */
@@ -1057,10 +1048,8 @@ inline void rpp_load48_i8pkd3_to_u8pln3(Rpp8s* srcPtr, __m128i* px) {
         (__m128i*)(srcPtr +
                    24)); /* load [R09|G09|B09|R10|G10|B10|R11|G11|B11|R12|G12|B12|R13|G13|B13|R14] -
                             Need RGB 09-12 */
-    pxSrc[3] = _mm_loadu_si128(
-        (__m128i*)(srcPtr +
-                   36)); /* load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|R17|G17|B17|R18] -
-                            Need RGB 13-16 */
+    /* load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|00|00|00|00] - Need RGB 13-16 */
+    pxSrc[3] = _mm_srli_si128(_mm_loadu_si128((__m128i*)(srcPtr + 32)), 4);
     pxSrc[0] = _mm_shuffle_epi8(
         pxSrc[0], pxMask); /* shuffle to get [R01|R02|R03|R04|G01|G02|G03|G04 ||
                               B01|B02|B03|B04|R05|G05|B05|R06] - Need R01-04, G01-04, B01-04 */
@@ -1151,10 +1140,8 @@ inline void rpp_load48_i8pkd3_to_i32pln3_avx(Rpp8s* srcPtr, __m256i* p) {
         (__m128i*)(srcPtr +
                    24)); /* load [R09|G09|B09|R10|G10|B10|R11|G11|B11|R12|G12|B12|R13|G13|B13|R14] -
                             Need RGB 09-12 */
-    pxSrc[3] = _mm_loadu_si128(
-        (__m128i*)(srcPtr +
-                   36)); /* load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|R17|G17|B17|R18] -
-                            Need RGB 13-16 */
+    /* load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|00|00|00|00] - Need RGB 13-16 */
+    pxSrc[3] = _mm_srli_si128(_mm_loadu_si128((__m128i*)(srcPtr + 32)), 4);
     pxSrc[0] = _mm_shuffle_epi8(
         pxSrc[0], pxMask); /* shuffle to get [R01|R02|R03|R04|G01|G02|G03|G04 ||
                               B01|B02|B03|B04|R05|G05|B05|R06] - Need R01-04, G01-04, B01-04 */
@@ -1325,10 +1312,8 @@ inline void rpp_load48_u8pkd3_to_f32pkd3_avx(Rpp8u* srcPtr, __m256* p) {
         (__m128i*)(srcPtr +
                    24)); /* load [R09|G09|B09|R10|G10|B10|R11|G11|B11|R12|G12|B12|R13|G13|B13|R14] -
                             Need RGB 09-12 */
-    px[3] = _mm_loadu_si128(
-        (__m128i*)(srcPtr +
-                   36)); /* load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|R17|G17|B17|R18] -
-                            Need RGB 13-16 */
+    /* load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|00|00|00|00] - Need RGB 13-16 */
+    px[3] = _mm_srli_si128(_mm_loadu_si128((__m128i*)(srcPtr + 32)), 4);
 
     p[0] = _mm256_cvtepi32_ps(
         _mm256_setr_m128i(_mm_shuffle_epi8(px[0], xmm_pxMask00To02),
@@ -1370,10 +1355,8 @@ inline void rpp_load48_u8pkd3_to_f32pkd3_mirror_avx(Rpp8u* srcPtr, __m256* p) {
         (__m128i*)(srcPtr +
                    24)); /* load [R09|G09|B09|R10|G10|B10|R11|G11|B11|R12|G12|B12|R13|G13|B13|R14] -
                             Need RGB 09-12 */
-    px[3] = _mm_loadu_si128(
-        (__m128i*)(srcPtr +
-                   36)); /* load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|R17|G17|B17|R18] -
-                            Need RGB 13-16 */
+    /* load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|00|00|00|00] - Need RGB 13-16 */
+    px[3] = _mm_srli_si128(_mm_loadu_si128((__m128i*)(srcPtr + 32)), 4);
 
     p[0] = _mm256_cvtepi32_ps(
         _mm256_setr_m128i(_mm_shuffle_epi8(px[3], xmm_pxMask09To11),
@@ -1511,10 +1494,8 @@ inline void rpp_load48_u8pkd3_to_f32pln3_avx(Rpp8u* srcPtr, __m256* p) {
         (__m128i*)(srcPtr +
                    24)); /* load [R09|G09|B09|R10|G10|B10|R11|G11|B11|R12|G12|B12|R13|G13|B13|R14] -
                             Need RGB 09-12 */
-    px[3] = _mm_loadu_si128(
-        (__m128i*)(srcPtr +
-                   36)); /* load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|R17|G17|B17|R18] -
-                            Need RGB 13-16 */
+    /* load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|00|00|00|00] - Need RGB 13-16 */
+    px[3] = _mm_srli_si128(_mm_loadu_si128((__m128i*)(srcPtr + 32)), 4);
     p[0] = _mm256_cvtepi32_ps(
         _mm256_setr_m128i(_mm_shuffle_epi8(px[0], xmm_pxMaskR),
                           _mm_shuffle_epi8(px[1], xmm_pxMaskR))); /* Contains R01-08 */
@@ -1735,10 +1716,8 @@ inline void rpp_load48_u8pkd3_to_f32pln3_mirror_avx(Rpp8u* srcPtr, __m256* p) {
         (__m128i*)(srcPtr +
                    24)); /* load [R09|G09|B09|R10|G10|B10|R11|G11|B11|R12|G12|B12|R13|G13|B13|R14] -
                             Need RGB 09-12 */
-    px[3] = _mm_loadu_si128(
-        (__m128i*)(srcPtr +
-                   36)); /* load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|R17|G17|B17|R18] -
-                            Need RGB 13-16 */
+    /* load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|00|00|00|00] - Need RGB 13-16 */
+    px[3] = _mm_srli_si128(_mm_loadu_si128((__m128i*)(srcPtr + 32)), 4);
     p[0] = _mm256_cvtepi32_ps(
         _mm256_setr_m128i(_mm_shuffle_epi8(px[3], xmm_pxMaskRMirror),
                           _mm_shuffle_epi8(px[2], xmm_pxMaskRMirror))); /* Contains R16-09 */
@@ -1773,10 +1752,8 @@ inline void rpp_load48_u8pkd3_to_u32pln3_avx(Rpp8u* srcPtr, __m256i* p) {
         (__m128i*)(srcPtr +
                    24)); /* load [R09|G09|B09|R10|G10|B10|R11|G11|B11|R12|G12|B12|R13|G13|B13|R14] -
                             Need RGB 09-12 */
-    px[3] = _mm_loadu_si128(
-        (__m128i*)(srcPtr +
-                   36)); /* load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|R17|G17|B17|R18] -
-                            Need RGB 13-16 */
+    /* load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|00|00|00|00] - Need RGB 13-16 */
+    px[3] = _mm_srli_si128(_mm_loadu_si128((__m128i*)(srcPtr + 32)), 4);
     p[0] = _mm256_setr_m128i(_mm_shuffle_epi8(px[0], xmm_pxMaskR),
                              _mm_shuffle_epi8(px[1], xmm_pxMaskR)); /* Contains R01-08 */
     p[1] = _mm256_setr_m128i(_mm_shuffle_epi8(px[2], xmm_pxMaskR),
@@ -2837,13 +2814,10 @@ inline void rpp_load48_i8pkd3_to_f32pln3_avx(Rpp8s* srcPtr, __m256* p) {
                        24))); /* add I8 conversion param to load
                                  [R09|G09|B09|R10|G10|B10|R11|G11|B11|R12|G12|B12|R13|G13|B13|R14]
                                  - Need RGB 09-12 */
-    px[3] = _mm_add_epi8(
-        xmm_pxConvertI8,
-        _mm_loadu_si128(
-            (__m128i*)(srcPtr +
-                       36))); /* add I8 conversion param to load
-                                 [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|R17|G17|B17|R18]
-                                 - Need RGB 13-16 */
+    /* add I8 conversion param to load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|00|00|00|00]
+     * - Need RGB 13-16 */
+    px[3] =
+        _mm_add_epi8(xmm_pxConvertI8, _mm_srli_si128(_mm_loadu_si128((__m128i*)(srcPtr + 32)), 4));
     p[0] = _mm256_cvtepi32_ps(
         _mm256_setr_m128i(_mm_shuffle_epi8(px[0], xmm_pxMaskR),
                           _mm_shuffle_epi8(px[1], xmm_pxMaskR))); /* Contains R01-08 */
@@ -2887,13 +2861,10 @@ inline void rpp_load48_i8pkd3_to_f32pln3_mirror_avx(Rpp8s* srcPtr, __m256* p) {
                        24))); /* add I8 conversion param to load
                                  [R09|G09|B09|R10|G10|B10|R11|G11|B11|R12|G12|B12|R13|G13|B13|R14]
                                  - Need RGB 09-12 */
-    px[3] = _mm_add_epi8(
-        xmm_pxConvertI8,
-        _mm_loadu_si128(
-            (__m128i*)(srcPtr +
-                       36))); /* add I8 conversion param to load
-                                 [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|R17|G17|B17|R18]
-                                 - Need RGB 13-16 */
+    /* add I8 conversion param to load [R13|G13|B13|R14|G14|B14|R15|G15|B15|R16|G16|B16|00|00|00|00]
+     * - Need RGB 13-16 */
+    px[3] =
+        _mm_add_epi8(xmm_pxConvertI8, _mm_srli_si128(_mm_loadu_si128((__m128i*)(srcPtr + 32)), 4));
     p[0] = _mm256_cvtepi32_ps(
         _mm256_setr_m128i(_mm_shuffle_epi8(px[3], xmm_pxMaskRMirror),
                           _mm_shuffle_epi8(px[2], xmm_pxMaskRMirror))); /* Contains R01-08 */

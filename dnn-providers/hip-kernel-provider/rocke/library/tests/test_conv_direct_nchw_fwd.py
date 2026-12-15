@@ -32,6 +32,7 @@ from rocke.numeric import storage
 from rocke.runtime.hip_module import get_device_arch
 
 from kernels.common.conv_direct_grouped import DirectConvProblem
+from kernels.common.conv_direct_nchw_common import check_nchw_launch
 from kernels.common.conv_direct_nchw_fwd import (
     DirectNchwFwdSpec,
     build_direct_conv_nchw_fwd,
@@ -110,6 +111,7 @@ def run_fwd_nchw_spec(arch: str, spec: DirectNchwFwdSpec, artifact=None):
             build_direct_conv_nchw_fwd(spec, arch=arch), arch=arch
         )
     X, W, ref = _data(p)
+    check_nchw_launch(spec, p)
     out = _launch(
         artifact,
         p,
@@ -808,6 +810,7 @@ class TestFwdNchwGpu(unittest.TestCase):
                     build_direct_conv_nchw_dgrad(spec, GPU_ARCH), arch=GPU_ARCH
                 )
                 X, Wk, ref = _data(p)
+                check_nchw_launch(spec, dp)
                 out = _launch(
                     art,
                     dp,

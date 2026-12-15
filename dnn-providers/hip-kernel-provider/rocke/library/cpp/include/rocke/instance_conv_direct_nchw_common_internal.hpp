@@ -8,7 +8,8 @@
  * The forward (conv_direct_nchw_fwd.cpp) and dgrad (conv_direct_nchw_dgrad.cpp)
  * ports use the same MFMA atom table, problem guards, tile / wave / chunk
  * checks and arch checks; the wgrad port (conv_direct_nchw_wgrad.cpp) shares
- * the masked-access offset and the halo load width. Most of it is host-side
+ * the problem guards, the operand-size bound, the masked-access offset and
+ * the halo load width. Most of it is host-side
  * spec validation and geometry; NchwStage (the twin of Python's
  * NchwStageEmitter) emits the IR the forward and dgrad builders share, in
  * Python's op order. Internal: not part of the public C API.
@@ -35,6 +36,33 @@ constexpr int kAlign = 8;
 /* Masked accesses are redirected to this byte offset, past every operand's
  * num_records (reads zero, writes dropped): conv_direct_nongrouped's. */
 constexpr int32_t kOobBase = ROCKE_DCONV_NONGROUPED_OOB_BASE;
+
+/* Bound of the LDS geometry products: geom_mul saturates at +/- kGeomCap, so
+ * an absurd pad or tile cannot wrap the LDS size into range. Any value that
+ * large exceeds every arch's LDS, so the C++ validators refuse what Python's
+ * exact integers refuse; the cap leaves room to add and double such terms
+ * without overflowing a long long. */
+constexpr long long kGeomCap = 1LL << 60;
+
+inline long long geom_mul(long long a, long long b)
+{
+    if(a == 0 || b == 0)
+    {
+        return 0;
+    }
+    long long ua = a < 0 ? -a : a;
+    long long ub = b < 0 ? -b : b;
+    if(ua > kGeomCap / ub)
+    {
+        return (a < 0) != (b < 0) ? -kGeomCap : kGeomCap;
+    }
+    return a * b;
+}
+
+inline long long geom_mul(long long a, long long b, long long c)
+{
+    return geom_mul(geom_mul(a, b), c);
+}
 
 /* One entry of conv_direct_nongrouped's atom table: name -> (tile, K, frag)
  * and the f16 / bf16 MFMA emitters. */
@@ -282,7 +310,7 @@ inline StageGeom stage_geom(const D& d, int wave, int stage_group, int ck, int n
     g.m_tiles_total = d.m_tiles_total;
     g.m_tiles_per_wave = d.m_tiles_per_wave;
     g.k_atoms = d.k_atoms;
-    g.c_stride = d.c_stride;
+    g.c_stride = static_cast<int>(d.c_stride); /* validated: fits the LDS */
     g.lds_h = d.lds_h;
     g.stage_group = stage_group;
     g.ck = ck;

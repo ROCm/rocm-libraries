@@ -80,6 +80,8 @@ ALLOWED_PARAMS = {"spec", "arch"}
 # listed here: that snapshot already records which of their fields are required,
 # and `_snapshot_required_fields` reads the frozen set from it.
 REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
+    # The additive-bias conversion kernel: its one field defaults.
+    "kernels.common._attention_bias_convert.BiasConvertSpec": (),
     "kernels.common._fmha_common.FmhaCommonSpec": ("shape",),
     "kernels.common._fmha_common.FmhaShape": (
         "head_size",
@@ -292,6 +294,9 @@ REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
     "kernels.common.conv_direct_grouped.DirectConvWgradSpec": ("problem",),
     "kernels.common.conv_direct_grouped.DirectDepthwiseWgradSpec": ("problem",),
     "kernels.common.conv_direct_nongrouped.DirectNongroupedConvSpec": ("problem",),
+    "kernels.common.conv_direct_nchw_fwd.DirectNchwFwdSpec": ("problem",),
+    "kernels.common.conv_direct_nchw_dgrad.DirectNchwDgradSpec": ("problem",),
+    "kernels.common.conv_direct_nchw_wgrad.DirectNchwWgradSpec": ("problem",),
     "kernels.common.conv_dgrad_patch_wmma.DgradPatchWmmaSpec": ("problem",),
     "kernels.common.conv_dgrad_smallc_wmma.DgradSmallcWmmaSpec": ("problem",),
     "kernels.common.conv_direct_dgrad_wmma.DirectDgradWmmaSpec": ("problem",),

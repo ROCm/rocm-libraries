@@ -51,8 +51,11 @@ stride-phase trick of dgrad does not apply; instead the MFMA reads the
   ``pin_prefetch`` (a scheduling barrier keeps the next chunk's register
   prefetch ahead of the MFMA stream) and the LDS pads.
 
-Runtime precondition (checked by :func:`is_valid_direct_nchw_fwd_spec` on the
-spec's problem, *not* by the binary): ``W % 8 == 0``.
+Runtime preconditions (checked on the host, *not* by the binary:
+:func:`is_valid_direct_nchw_fwd_spec` on the spec's problem, and
+:func:`~kernels.common.conv_direct_nchw_common.check_nchw_launch` on the problem
+a binary is launched with): ``W % 8 == 0``, and every operand ends below the
+masked-access offset.
 """
 
 from __future__ import annotations
