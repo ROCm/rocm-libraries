@@ -26,7 +26,7 @@ from rocisa.code import Module, Label, ValueSet
 from rocisa.instruction import SSendMsgRtnB32
 from rocisa.container import vgpr, sgpr, SMEMModifiers, replaceHolder, EXEC,\
     VOP3PModifiers, ContinuousRegister
-from rocisa.instruction import SAbsI32, SAddCU32, SAddI32, SAddU32, SAndB32, SBarrier, \
+from rocisa.instruction import SAbsI32, SAddCU32, SAddI32, SAddU32, SAndB32, SBarrier, SBfeU32, \
     SBranch, SBfmB32, SCBranchSCC0, SCBranchSCC1, SCMovB32, SCSelectB32, SCSelectB64, SCmpEQU32, SCmpEQU64, SCmpLgU32, \
     SCmpGeI32, SCmpGeU32, SCmpGtI32, SCmpGtU32, SCmpLeU32, SCmpLtU32, SEndpgm, SFf1B32, SFlbitI32B32, \
     SLShiftLeftB32, SLShiftLeftB64, SLShiftRightB32, SLoadB32, \
@@ -68,14 +68,12 @@ def loadClusterXCC(module, dst):
     """dst = Virtual_XCC_ID of the XCC this wave runs on."""
     module.add(SSendMsgRtnB32(dst=sgpr(dst), src=135, comment="MSG_RTN_GET_SE_AID_ID, [19:16] = Virtual_XCC_ID"))
     module.add(SWaitCnt(kmcnt=0, comment="wait SE_AID_ID"))
-    module.add(SLShiftRightB32(dst=sgpr(dst), shiftHex=hex(16), src=sgpr(dst)))
-    module.add(SAndB32(dst=sgpr(dst), src0=sgpr(dst), src1=hex(0xF), comment="xcc from hardware"))
+    module.add(SBfeU32(dst=sgpr(dst), src0=sgpr(dst), src1=hex((4 << 16) | 16), comment="xcc from hardware"))
 
 def loadClusterNumXCC(module, dst, sgprInternalArgs1):
     """dst = X, the XCC count of the compute partition, which the host passes in
     internalArgs1[21:16] to kernels that run ClusterAIDRemap."""
-    module.add(SLShiftRightB32(dst=sgpr(dst), shiftHex=hex(16), src=sgpr(sgprInternalArgs1)))
-    module.add(SAndB32(dst=sgpr(dst), src0=sgpr(dst), src1=hex(0x3F), comment="X = XCCs in the partition [21:16]"))
+    module.add(SBfeU32(dst=sgpr(dst), src0=sgpr(sgprInternalArgs1), src1=hex((6 << 16) | 16), comment="X = XCCs in the partition [21:16]"))
 
 def loadClusterAIDStart(writer, kernel, sgprCluster, sgprInternalArgs1="WGM"):
     """Store the starting XCC s of the persistent launch in ClusterAIDStart, once per kernel.
