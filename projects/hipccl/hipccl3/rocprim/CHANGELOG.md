@@ -21,6 +21,7 @@ Full documentation for rocPRIM is available at [https://rocm.docs.amd.com/projec
 * Fixed an issue that was preventing the use of trivially copyable data types with no default constructor in device merge sort and device merge.
 * Fixed incorrect results from device algorithms when the `temporary_storage` pointer was not aligned.
 * Fixed an issue for ROCm 7.2.0 where `device_merge_inplace` could return an unsorted array due to out-of-order stream commands.
+* Fixed a race in `rocprim::topk` and `rocprim::topk_pairs` with `Stable = false` where the last block could read an incomplete global histogram, which could return a wrong result and write past the `K` output elements. The histogram is now published and read with device-scope fences.
 
 ## rocPRIM 5.1.0 for ROCm 10.3.0
 

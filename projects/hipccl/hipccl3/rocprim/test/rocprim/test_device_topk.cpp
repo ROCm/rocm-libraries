@@ -41,6 +41,7 @@
 #include <rocprim/types.hpp>
 
 // std library
+#include <algorithm>
 #include <unordered_set>
 #include <vector>
 
@@ -952,4 +953,147 @@ TEST(RocprimDeviceTopkTests, TopkLargeSizesUnstable)
                           use_indirect_iterator,
                           size_in_type,
                           size_out_type>(debug_synchronous);
+}
+
+// Last-block histogram TopK tests
+//
+// In the AIR path (Stable = false) every block adds its counts to a global histogram, and the
+// last block to finish reads it to choose the pivot bin. A short count there gives a wrong set
+// and used to write past the K-th output element. The input is chosen so that bin 0 of the
+// first pass holds exactly the k + 1 keys 0..k, spread over all blocks, so the result must be
+// exactly {0..k-1}. A guard region after the K output elements checks that nothing is written
+// past K.
+
+template<bool with_values>
+void topk_last_block_histogram_test()
+{
+    using key_type                       = unsigned int;
+    using value_type                     = unsigned int;
+    using config                         = rocprim::default_config;
+    constexpr bool         descending    = false;
+    constexpr bool         ordered       = false;
+    constexpr bool         deterministic = false;
+    constexpr bool         stable        = false;
+    constexpr size_t       guard_size    = 1024;
+    constexpr key_type     guard_value   = 0xFFFFFFFF; // Set by memset with 0xFF bytes
+    constexpr unsigned int trials        = 4;
+    const hipStream_t      stream        = 0;
+
+    int device_id = test_common_utils::obtain_device_from_ctest();
+    SCOPED_TRACE(testing::Message() << "with device_id = " << device_id);
+    HIP_CHECK(hipSetDevice(device_id));
+
+    for(const size_t size : {size_t{1} << 20, size_t{1} << 22})
+    {
+        SCOPED_TRACE(testing::Message() << "with size = " << size);
+        const size_t k = size / 2 - 1;
+        SCOPED_TRACE(testing::Message() << "with k = " << k);
+
+        // Even positions hold the keys 0..k. Odd positions have the top bit set, so they are
+        // never in bin 0 of the first pass, whatever the number of radix bits.
+        // Each value is the position of its key.
+        std::vector<key_type>   keys(size);
+        std::vector<value_type> values(size);
+        for(size_t i = 0; i < size; ++i)
+        {
+            keys[i]   = static_cast<key_type>(i % 2 == 0 ? i / 2 : (0x80000000u | (i / 2)));
+            values[i] = static_cast<value_type>(i);
+        }
+
+        common::device_ptr<key_type>   d_keys_input(keys);
+        common::device_ptr<value_type> d_values_input(values);
+        common::device_ptr<key_type>   d_keys_output(k + guard_size);
+        common::device_ptr<value_type> d_values_output(k + guard_size);
+
+        auto run_topk = [&](void* d_temp_storage, size_t& temp_storage_size_bytes)
+        {
+            if constexpr(with_values)
+            {
+                return rocprim::topk_pairs<config, descending, ordered, deterministic, stable>(
+                    d_temp_storage,
+                    temp_storage_size_bytes,
+                    d_keys_input.get(),
+                    d_keys_output.get(),
+                    d_values_input.get(),
+                    d_values_output.get(),
+                    size,
+                    k,
+                    rocprim::identity_decomposer{},
+                    stream,
+                    false);
+            }
+            else
+            {
+                return rocprim::topk<config, descending, ordered, deterministic, stable>(
+                    d_temp_storage,
+                    temp_storage_size_bytes,
+                    d_keys_input.get(),
+                    d_keys_output.get(),
+                    size,
+                    k,
+                    rocprim::identity_decomposer{},
+                    stream,
+                    false);
+            }
+        };
+
+        size_t temp_storage_size_bytes;
+        HIP_CHECK(run_topk(nullptr, temp_storage_size_bytes));
+        ASSERT_GT(temp_storage_size_bytes, 0);
+        common::device_ptr<void> d_temp_storage(temp_storage_size_bytes);
+
+        for(unsigned int trial = 0; trial < trials; ++trial)
+        {
+            SCOPED_TRACE(testing::Message() << "with trial = " << trial);
+
+            d_keys_output.memset(0, 0xFF, (k + guard_size) * sizeof(key_type));
+            d_values_output.memset(0, 0xFF, (k + guard_size) * sizeof(value_type));
+
+            HIP_CHECK(run_topk(d_temp_storage.get(), temp_storage_size_bytes));
+            HIP_CHECK(hipGetLastError());
+            HIP_CHECK(hipDeviceSynchronize());
+
+            const auto keys_output   = d_keys_output.load();
+            const auto values_output = d_values_output.load();
+
+            // Nothing may be written past the K-th element
+            const auto keys_past_k = std::count_if(keys_output.begin() + k,
+                                                   keys_output.end(),
+                                                   [&](key_type v) { return v != guard_value; });
+            ASSERT_EQ(keys_past_k, 0) << "keys written past K";
+            if constexpr(with_values)
+            {
+                const auto values_past_k
+                    = std::count_if(values_output.begin() + k,
+                                    values_output.end(),
+                                    [&](value_type v) { return v != guard_value; });
+                ASSERT_EQ(values_past_k, 0) << "values written past K";
+
+                // Key j is at position 2 * j
+                for(size_t i = 0; i < k; ++i)
+                {
+                    ASSERT_EQ(values_output[i], static_cast<value_type>(2 * keys_output[i]))
+                        << "with output index = " << i;
+                }
+            }
+
+            // The result is unordered, but must be exactly {0..k-1}
+            std::vector<key_type> result(keys_output.begin(), keys_output.begin() + k);
+            std::sort(result.begin(), result.end());
+            for(size_t i = 0; i < k; ++i)
+            {
+                ASSERT_EQ(result[i], static_cast<key_type>(i)) << "with sorted index = " << i;
+            }
+        }
+    }
+}
+
+TEST(RocprimDeviceTopkTests, TopkLastBlockHistogram)
+{
+    topk_last_block_histogram_test<false>();
+}
+
+TEST(RocprimDeviceTopkTests, TopkPairsLastBlockHistogram)
+{
+    topk_last_block_histogram_test<true>();
 }
