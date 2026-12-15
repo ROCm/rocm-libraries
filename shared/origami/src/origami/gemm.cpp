@@ -3423,6 +3423,19 @@ double compute_parallel_reduction_latency(const problem_t& problem,
   return L_total;
 }
 
+// Least time in which the kernel can read A and B once (0 without a measured bandwidth).
+double compute_operand_stream_floor(const problem_t& problem,
+                                    const hardware_t& hardware,
+                                    const context_t& context) {
+  const double bw = hardware.operand_stream_bw * context.mem_bw_limited;
+  if (!(bw > 0.0)) return 0.0;
+  const double batch = static_cast<double>(std::max<size_t>(problem.batch, 1));
+  const double bytes = static_cast<double>(problem.size.k) * batch *
+                       (static_cast<double>(problem.size.m) * context.a_bytes +
+                        static_cast<double>(problem.size.n) * context.b_bytes);
+  return bytes / bw;
+}
+
 double compute_total_latency(const problem_t& problem,
                              const hardware_t& hardware,
                              const config_t& config) {
@@ -3496,6 +3509,15 @@ double compute_total_latency(const problem_t& problem,
   }
 
 
+  // 3b) Operand stream floor.  Every byte of A and B is read from DRAM at least once, whatever
+  // the tiling and the caches, so the tile rounds cannot take less than those bytes over the
+  // bandwidth the device streams them at.  The cache model can go below that: a split-K grid
+  // of one or two output tiles is credited L2 hits (estimate_cache_hit_rates) although every
+  // workgroup reads a K range no other workgroup reads.  Only raises a prediction that is
+  // below the floor, so a compute-bound prediction is unchanged.
+  const double L_operand_stream_floor = compute_operand_stream_floor(problem, hardware, context);
+  total_latency                       = std::max(total_latency, L_operand_stream_floor);
+
   //  4) Kernel launch overhead
   total_latency += hardware.is_cdna5() ? heuristic_defaults_t::GFX1250_KERNEL_LAUNCH_CLK
                                        : heuristic_defaults_t::KERNEL_LAUNCH_OVERHEAD;
@@ -3518,6 +3540,7 @@ double compute_total_latency(const problem_t& problem,
   total_latency += L_parallel_reduce;
 
   if (context.debug) {
+    OLOG_DEBUG("L_operand_stream_floor: " << L_operand_stream_floor);
     OLOG_DEBUG("L_parallel_reduce: " << L_parallel_reduce);
     OLOG_DEBUG("total_latency: " << total_latency);
     OLOG_DEBUG("=================================");
