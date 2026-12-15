@@ -308,3 +308,21 @@ def test_scan_zero_block_size_with_a_value_extent_keeps_its_equality_text():
     )
     assert not ok
     assert why.startswith("head_v (64) must equal scan atom.m * waves (16 * 0 = 0)")
+
+
+@pytest.mark.parametrize("bad", [True, False, 1.0])
+@pytest.mark.parametrize(
+    "make, field",
+    [
+        (lambda v: KdaChunkPrepSpec(head_k=v), "head_k"),
+        (lambda v: KdaChunkFusedSpec(head_v=v), "head_v"),
+        (lambda v: KdaChunkScanSpec(min_occupancy=v), "min_occupancy"),
+        (lambda v: KdaTileSpec(chunk=v), "chunk"),
+    ],
+)
+def test_int_fields_refuse_bool_and_float(make, field, bad):
+    """The strict-int guard (``rocke.helpers.spec.require_int_fields``) is the
+    Python half of the C++ bridge's exact-int rule: a bool or a float for an int
+    field is a TypeError naming the field, without the C++ engine."""
+    with pytest.raises(TypeError, match=f"^{field} must be an int$"):
+        make(bad)
