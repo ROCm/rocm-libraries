@@ -1,5 +1,18 @@
 # gfx942 bf16 D128 causal prefill: QK lookahead and the `xcd_local` decode
 
+> **Doc map:** Entry point: [prefill README](README.md) (gfx942 dense prefill
+> status, scope, and lever index). Sibling
+> [CFVST / KDB / VPF case study](gfx942_dense_cfvst_kdb_vprefetch_case_study.md)
+> owns those opt-ins and their pre-CFVST Step-0 sweep;
+> [thread-block mapping case study](../../../../../platform/dsl_docs/architecture/attention_thread_block_mapping_case_study.md)
+> owns the XCD round-robin dispatch model and shared block orders;
+> [`library/dispatch/AGENTS.md`](../../../../dispatch/AGENTS.md) owns dispatcher
+> routing and tuning-id contracts;
+> [`known_gaps.md`](../../../../../platform/dsl_docs/development/known_gaps.md)
+> §7 owns the C++ parity gap and `NOT_YET_IMPLEMENTED` backlog. This document is
+> the single owner for `qk_lookahead` and `xcd_local` design, decode semantics,
+> authoritative eligibility/gate list, post-KDB/VPF Step-0 sweep, and benchmarks.
+
 This case study covers two opt-in levers added to the gfx942 dense prefill
 kernel for bf16 D128 causal attention on the persistent grid:
 
@@ -12,7 +25,7 @@ kernel for bf16 D128 causal attention on the persistent grid:
 Both are off by default. No shipped default or candidate changes. `qk_lookahead` builds on K LDS double buffering and V register prefetch
 from the [CFVST / KDB / VPF case study](gfx942_dense_cfvst_kdb_vprefetch_case_study.md),
 and needs both on. The kernel accepts it on every gfx942 persistent decode;
-dispatch offers it only on `xcd_local`, the pairing measured here.
+dispatch offers it only on `xcd_local`, the measured configuration.
 `xcd_local` is legal on its own.
 
 Measured scope: gfx942 (304 CUs), BF16, D128, causal prefill, Hq 32, Hkv 8 and
@@ -26,7 +39,20 @@ flag, not to any one part.
 
 ## Step-0 Lever Sweep
 
-Values swept and the stage each knob is searched in are listed below.
+Compared with the sibling
+[CFVST / KDB / VPF case study](gfx942_dense_cfvst_kdb_vprefetch_case_study.md#step-0-lever-sweep)
+Step-0 sweep — which ran on an earlier `develop` tree
+(`ceeae550e7aa95b291aff5cb75ec4d626a072bf3`) before BF16 D128 CFVST and KDB/VPF
+existed, sweeping 12 knobs with a bounded multi-stage search and non-CFVST
+winners (e.g. `1.10141×` at `B=1, S=4096, Hkv=8`) — this sweep runs on a later
+`develop` tree (`457ccc7551db4f341f16098f9a1dabcd47ed3b68`) after CFVST became
+the BF16 D128 default and KDB/VPF landed, sweeping 18 knobs (adding `use_cfvst`,
+`use_v_swizzle`, `v_row_pad`, `lds_num_buffers`, `v_reg_prefetch`, and
+`persist_decode`) via iterated block coordinate descent (giving `1.140×` at
+`B=1, S=4096, Hkv=8` with KDB + VPF + CFVST). Every "Step-0 winner" column in
+this document refers to this 18-knob sweep's winners, not the sibling
+document's earlier 12-knob non-CFVST winners. Values swept and the stage each
+knob is searched in are listed below.
 
 #### Configuration
 
@@ -321,8 +347,11 @@ equals that budget (`test_qk_lookahead_lds_budget_is_what_comgr_allocates`).
 ## Optimization 2: the `xcd_local` persistent decode
 
 A persistent decode decides which work item (one query block of one Q head in
-one batch) each persistent CTA runs in each round. `xcd_local` takes its layout
-from the spec: X = `chiplet_num_xcds` XCDs (a static spec field defaulting to 8,
+one batch) each persistent CTA runs in each round; see the
+[thread-block mapping case study](../../../../../platform/dsl_docs/architecture/attention_thread_block_mapping_case_study.md)
+for the hardware XCD round-robin CTA placement model and the shared block
+orders. `xcd_local` takes its layout from the spec: X = `chiplet_num_xcds` XCDs
+(a static spec field defaulting to 8,
 not queried from the device; a mismatch preserves correctness and weakens only
 L2 locality), NP = `num_persistent` CTAs (NP / X CTAs per XCD) and Hq / X Q
 heads per XCD, so it needs Hq and NP divisible by X. The measured layout is 8
@@ -635,15 +664,16 @@ The optimization-specific eligibility conditions:
   Requires BF16 D128 top-left causal attention on the persistent grid with
   `block_m=256`, `block_n=64`, `lds_num_buffers=2`, `v_reg_prefetch=True`,
   `causal_diag_split=True`, `lds_row_pad=0`, and the CFVST V path with
-  `v_row_pad=0` and its V swizzle. It rejects sliding window, `window_wave_skip`, attention sinks, LSE
-  output, paged KV, `kv_segments > 1`, `iglp`, `pv_priority` and
-  `pv_sched_fence_mask`.
+  `v_row_pad=0` and its V swizzle. It rejects additive bias (`use_additive_bias`,
+  refused on the KDB/VPF pipeline), sliding window, `window_wave_skip`,
+  attention sinks, LSE output, paged KV, `kv_segments > 1`, `iglp`,
+  `pv_priority` and `pv_sched_fence_mask`.
 - **QK lookahead on `xcd_local` (dispatch only):** the kernel accepts
   `qk_lookahead` on every persistent decode, since each feeds the same
   work-item body. Dispatch (`_gfx942_dense_pairing` in
   `library/dispatch/attention/dense_rules.py`) refuses a `gfx942_dense` pin or
   sweep point with `qk_lookahead` on any decode but `xcd_local`, the measured
-  pairing.
+  configuration.
 - **`o_store_width`:** any value other than the default 4 is rejected with
   `qk_lookahead`, because it stores O through LDS and does not read
   `o_store_width`.

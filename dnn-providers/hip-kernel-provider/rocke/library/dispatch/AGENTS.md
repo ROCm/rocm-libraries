@@ -250,37 +250,28 @@ default or make the opt-in dense candidate an automatic dispatch winner.
 Bare `tuning_id` replay searches production points only; replay a
 full-space-only combination with its recorded knob dictionary.
 
-`qk_lookahead=True` is the software-pipelined tile body (QK of the next tile
-under the current tile's softmax, one LDS barrier per tile). It needs BF16 D128
-top-left causal on the persistent grid with `block_m=256`, `block_n=64`,
-`lds_num_buffers=2`, `v_reg_prefetch=True`, `causal_diag_split=True`,
-`lds_row_pad=0` and the CFVST V path with its swizzle. It refuses windows, sinks,
-LSE, paging, KV segments, iglp and the PV priority/fence knobs
-(`NOT_YET_IMPLEMENTED:` in the kernel's validator), and it rejects a non-default
-`o_store_width`, because it stores O through LDS and never reads that field. The
-kernel accepts it on every persistent decode; dispatch offers it only with
-`persist_decode="xcd_local"`, the measured pairing (`_gfx942_dense_pairing` in
-`dense_rules.py`, applied in `DenseSpace.validate`, so a sweep point or pin on
-another decode is refused there). Setting it does not turn the
-prerequisites on. It has no candidate of its own and the `gfx942_dense`
-defaults are unchanged. Like the triple combination above, it is more than the
-one prerequisite a production point pairs, so it is reached through an
-explicit seven-knob pin on `gfx942_dense` (`qk_lookahead`, `block_m=256`,
-`lds_num_buffers=2`, `v_reg_prefetch`, `causal_diag_split`, `lds_row_pad=0`,
-`persist_decode="xcd_local"`). The full tuning space, which crosses every
-axis, reaches it.
-`use_exp2_fast` and `pv_loop_order` stay free under it.
+`qk_lookahead=True` and `persist_decode="xcd_local"` are opt-in gfx942 levers
+with no candidate of their own and unchanged `gfx942_dense` defaults. The kernel
+gate list and `xcd_local` decode semantics are owned by
+[`builders/gfx942/attention/prefill/gfx942_dense_qk_lookahead_case_study.md`](../builders/gfx942/attention/prefill/gfx942_dense_qk_lookahead_case_study.md#architecture-and-configuration-gating)
+(and the hardware XCD dispatch model by
+[`attention_thread_block_mapping_case_study.md`](../../platform/dsl_docs/architecture/attention_thread_block_mapping_case_study.md)).
+Dispatch-specific rules:
 
-`xcd_local` is a persistent decode that only gfx942 accepts: XCD-local load balance with
-Hq / `chiplet_num_xcds` Q heads and `num_persistent` / `chiplet_num_xcds` CTAs per
-XCD (both must divide exactly). Like the shared decodes it reads both head counts
-as kernel params, through the `nqb`, `num_query_heads` and `gqa` fast-division
-pairs. It is in the shared `PERSIST_DECODES` and the C++ spec port's decode
-table; gfx950's `supported_persist_decodes` leaves it out. Its IR (with
-and without `qk_lookahead`) is in the gfx942 golden and the C++/Python
-byte-identity check (`tests/test_attention_ir_cpp_parity.py`). The pairing is
-one-way: dispatch offers `qk_lookahead` only with `xcd_local`, and `xcd_local`
-is legal without `qk_lookahead`.
+- **One-way pairing:** the kernel accepts `qk_lookahead` on any persistent
+  decode, while dispatch (`_gfx942_dense_pairing` in `dense_rules.py`, applied
+  in `DenseSpace.validate`) offers `qk_lookahead` only with
+  `persist_decode="xcd_local"` (the measured configuration); `xcd_local` is
+  legal on its own.
+- **Reachability:** setting `qk_lookahead` does not turn its prerequisites on,
+  so the one-knob-at-a-time production sweep does not reach it; reach it via an
+  explicit seven-knob pin on `gfx942_dense` (`qk_lookahead`, `block_m=256`,
+  `lds_num_buffers=2`, `v_reg_prefetch`, `causal_diag_split`, `lds_row_pad=0`,
+  `persist_decode="xcd_local"`) or the full tuning space. `use_exp2_fast` and
+  `pv_loop_order` remain free under it.
+- **Golden / parity coverage:** `xcd_local` is in `PERSIST_DECODES` and the C++
+  spec port (excluded by gfx950); its IR (with and without `qk_lookahead`) is
+  pinned in the gfx942 dense golden and `tests/test_attention_ir_cpp_parity.py`.
 
 **Tuning-id migration for `gfx942_dense`.** Adding the defaulted field
 `v_reg_prefetch` changes the defaults fingerprint in `config_key`, so every

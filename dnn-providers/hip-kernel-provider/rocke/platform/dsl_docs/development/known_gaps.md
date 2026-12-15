@@ -325,14 +325,14 @@ cross-engine parity test and the representative golden above.
   Unblocked by enabling it on gfx950 with gfx950 numeric, C++ spec-vector, and
   benchmark verification.
 - **`qk_lookahead=True` scope clauses on `gfx942`:** `supports_attention_dense()`
-  in `library/kernels/gfx942/attention_dense.py` restricts `qk_lookahead` via
-  `NOT_YET_IMPLEMENTED` gates to BF16 D128 top-left causal attention on the
-  persistent grid (any persistent decode) with `block_m=256`, `block_n=64`,
-  `lds_num_buffers=2`, `v_reg_prefetch=True`, `causal_diag_split=True`,
-  `lds_row_pad=0`, CFVST with `v_row_pad=0` and V swizzle, and no LSE,
-  additive bias, sliding window, sinks, paged KV, `kv_segments > 1`, `iglp`,
-  `pv_priority`, or `pv_sched_fence_mask`. Dispatch offers it only with
-  `persist_decode="xcd_local"` (a measured pairing, not a kernel limit).
+  in `library/kernels/gfx942/attention_dense.py` gates `qk_lookahead` via
+  `NOT_YET_IMPLEMENTED` clauses to BF16 D128 top-left causal persistent
+  attention on the unpadded swizzled KDB/VPF/CFVST configuration (see
+  [`gfx942_dense_qk_lookahead_case_study.md#architecture-and-configuration-gating`](../../../library/builders/gfx942/attention/prefill/gfx942_dense_qk_lookahead_case_study.md#architecture-and-configuration-gating)
+  for the single authoritative gate list, including additive bias, LSE, sliding
+  window, sinks, paged KV, and KV-segment exclusions). Dispatch offers it only
+  with `persist_decode="xcd_local"` (the measured configuration, not a kernel
+  limit).
 
 ## 8. Tiling primitives — Python-only authoring layer
 
