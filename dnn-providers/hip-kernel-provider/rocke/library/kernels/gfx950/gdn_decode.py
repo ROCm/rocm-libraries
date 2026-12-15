@@ -100,7 +100,7 @@ from __future__ import annotations
 import math
 import numbers
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from functools import partial
 from typing import Dict, Iterator, Literal, Optional, Tuple, get_args
 
@@ -2536,39 +2536,12 @@ def gdn_decode_signature(spec: GdnDecodeSpec):
 
 
 def gdn_decode_spec_to_dict(spec: GdnDecodeSpec) -> dict:
-    """Marshal a :class:`GdnDecodeSpec` to the dict shape ``rocke_library_engine`` expects."""
-    return {
-        "num_k_heads": spec.num_k_heads,
-        "num_v_heads": spec.num_v_heads,
-        "head_k_dim": spec.head_k_dim,
-        "head_v_dim": spec.head_v_dim,
-        "dtype": spec.dtype,
-        "state_dtype": spec.state_dtype,
-        "use_qk_l2norm": spec.use_qk_l2norm,
-        "gate_kind": spec.gate_kind,
-        "lower_bound": spec.lower_bound,
-        "fuse_gate": spec.fuse_gate,
-        "wave_size": spec.wave_size,
-        "num_warps": spec.num_warps,
-        "warp_threads_k": spec.warp_threads_k,
-        "blocks_per_v_dim": spec.blocks_per_v_dim,
-        "simple": spec.simple,
-        "fuse_conv": spec.fuse_conv,
-        "fuse_out_norm": spec.fuse_out_norm,
-        "state_load_hint": spec.state_load_hint,
-        "state_store_hint": spec.state_store_hint,
-        "dpp_reduce": spec.dpp_reduce,
-        "xcd_remap": spec.xcd_remap,
-        "stream_rows": spec.stream_rows,
-        "interleave_cols": spec.interleave_cols,
-        "conv_once": spec.conv_once,
-        "norm_gate_once": spec.norm_gate_once,
-        "out_lds": spec.out_lds,
-        "waves_per_eu": spec.waves_per_eu,
-        "row_loads": spec.row_loads,
-        "state_saddr": spec.state_saddr,
-        "name": spec.name,
-    }
+    """Marshal a :class:`GdnDecodeSpec` to the dict shape ``rocke_library_engine`` expects.
+
+    One key per dataclass field, so a field added to the spec reaches the
+    engine, which requires every key and refuses one it does not know.
+    """
+    return {f.name: getattr(spec, f.name) for f in fields(spec)}
 
 
 def lower_gdn_decode(

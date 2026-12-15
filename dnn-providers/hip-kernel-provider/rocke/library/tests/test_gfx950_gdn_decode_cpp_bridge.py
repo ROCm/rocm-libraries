@@ -10,6 +10,7 @@ import enum
 import fractions
 import inspect
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -351,6 +352,37 @@ def test_str_or_bool_lower_bound_refused_alike(backend, bad_lb):
     with pytest.raises(ValueError) as name_exc:
         spec.kernel_name()
     assert str(name_exc.value) == want
+
+
+_SPEC_FIELDS = tuple(f.name for f in dc.fields(GdnDecodeSpec))
+
+
+def test_spec_dict_has_one_key_per_dataclass_field():
+    assert tuple(gdn_decode_spec_to_dict(GdnDecodeSpec())) == _SPEC_FIELDS
+
+
+@pytest.mark.parametrize("entry", ["lower_llvm", "serialize_ir", "verify"])
+@pytest.mark.parametrize("field_name", _SPEC_FIELDS)
+def test_binding_refuses_a_dict_missing_any_field(field_name, entry):
+    """A forgotten key must not fall back to the C default (a different kernel)."""
+    sd = gdn_decode_spec_to_dict(GdnDecodeSpec())
+    del sd[field_name]
+    with pytest.raises(TypeError, match=f"missing field '{field_name}'"):
+        getattr(native, f"gfx950_gdn_decode_{entry}")(sd, "gfx950")
+
+
+def test_binding_expected_fields_equal_the_dataclass_fields():
+    """Read the engine's required key set from its refusals; it must be the spec's."""
+    sd = {}
+    while True:
+        with pytest.raises(Exception) as exc:
+            native.gfx950_gdn_decode_verify(sd, "gfx950")
+        m = re.fullmatch(r"missing field '(\w+)' in GdnDecodeSpec", str(exc.value))
+        if m is None:
+            break
+        assert m.group(1) not in sd
+        sd[m.group(1)] = None
+    assert set(sd) == set(_SPEC_FIELDS)
 
 
 def test_concurrent_thread_safety():

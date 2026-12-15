@@ -37,13 +37,16 @@ namespace py = pybind11;
 namespace
 {
 
+// Every GdnDecodeSpec field is required: an absent key would leave the C
+// default and silently build a kernel the Python spec does not describe.
 py::object dict_get(const py::dict& d, const char* key, size_t& recognized)
 {
     auto* v = PyDict_GetItemWithError(d.ptr(), py::str(key).ptr());
     if(!v && PyErr_Occurred())
         throw py::error_already_set();
-    if(v)
-        ++recognized;
+    if(!v)
+        throw py::type_error(std::string("missing field '") + key + "' in GdnDecodeSpec");
+    ++recognized;
     return py::reinterpret_borrow<py::object>(v);
 }
 
@@ -172,7 +175,8 @@ struct GdnDecodeSpecHolder
     {
         size_t recognized = 0;
 
-        // First collect all recognized keys so unexpected fields fail cleanly.
+        // Collect every field first: a missing key is refused by dict_get, and a
+        // key the spec does not have leaves recognized != d.size().
         auto v_use_qk_l2norm = dict_get(d, "use_qk_l2norm", recognized);
         auto v_fuse_gate = dict_get(d, "fuse_gate", recognized);
         auto v_simple = dict_get(d, "simple", recognized);
@@ -219,97 +223,61 @@ struct GdnDecodeSpecHolder
         }
 
         // Mirror _field_type_error order: 13 strict bools, 9 strict ints, lower_bound.
-        if(v_use_qk_l2norm)
-            spec.use_qk_l2norm = read_strict_bool(arch, "use_qk_l2norm", v_use_qk_l2norm);
-        if(v_fuse_gate)
-            spec.fuse_gate = read_strict_bool(arch, "fuse_gate", v_fuse_gate);
-        if(v_simple)
-            spec.simple = read_strict_bool(arch, "simple", v_simple);
-        if(v_fuse_conv)
-            spec.fuse_conv = read_strict_bool(arch, "fuse_conv", v_fuse_conv);
-        if(v_fuse_out_norm)
-            spec.fuse_out_norm = read_strict_bool(arch, "fuse_out_norm", v_fuse_out_norm);
-        if(v_dpp_reduce)
-            spec.dpp_reduce = read_strict_bool(arch, "dpp_reduce", v_dpp_reduce);
-        if(v_xcd_remap)
-            spec.xcd_remap = read_strict_bool(arch, "xcd_remap", v_xcd_remap);
-        if(v_stream_rows)
-            spec.stream_rows = read_strict_bool(arch, "stream_rows", v_stream_rows);
-        if(v_interleave_cols)
-            spec.interleave_cols = read_strict_bool(arch, "interleave_cols", v_interleave_cols);
-        if(v_conv_once)
-            spec.conv_once = read_strict_bool(arch, "conv_once", v_conv_once);
-        if(v_norm_gate_once)
-            spec.norm_gate_once = read_strict_bool(arch, "norm_gate_once", v_norm_gate_once);
-        if(v_out_lds)
-            spec.out_lds = read_strict_bool(arch, "out_lds", v_out_lds);
-        if(v_state_saddr)
-            spec.state_saddr = read_strict_bool(arch, "state_saddr", v_state_saddr);
+        spec.use_qk_l2norm = read_strict_bool(arch, "use_qk_l2norm", v_use_qk_l2norm);
+        spec.fuse_gate = read_strict_bool(arch, "fuse_gate", v_fuse_gate);
+        spec.simple = read_strict_bool(arch, "simple", v_simple);
+        spec.fuse_conv = read_strict_bool(arch, "fuse_conv", v_fuse_conv);
+        spec.fuse_out_norm = read_strict_bool(arch, "fuse_out_norm", v_fuse_out_norm);
+        spec.dpp_reduce = read_strict_bool(arch, "dpp_reduce", v_dpp_reduce);
+        spec.xcd_remap = read_strict_bool(arch, "xcd_remap", v_xcd_remap);
+        spec.stream_rows = read_strict_bool(arch, "stream_rows", v_stream_rows);
+        spec.interleave_cols = read_strict_bool(arch, "interleave_cols", v_interleave_cols);
+        spec.conv_once = read_strict_bool(arch, "conv_once", v_conv_once);
+        spec.norm_gate_once = read_strict_bool(arch, "norm_gate_once", v_norm_gate_once);
+        spec.out_lds = read_strict_bool(arch, "out_lds", v_out_lds);
+        spec.state_saddr = read_strict_bool(arch, "state_saddr", v_state_saddr);
 
-        if(v_num_k_heads)
-            spec.num_k_heads = read_strict_int(arch, "num_k_heads", v_num_k_heads);
-        if(v_num_v_heads)
-            spec.num_v_heads = read_strict_int(arch, "num_v_heads", v_num_v_heads);
-        if(v_head_k_dim)
-            spec.head_k_dim = read_strict_int(arch, "head_k_dim", v_head_k_dim);
-        if(v_head_v_dim)
-            spec.head_v_dim = read_strict_int(arch, "head_v_dim", v_head_v_dim);
-        if(v_wave_size)
-            spec.wave_size = read_strict_int(arch, "wave_size", v_wave_size);
-        if(v_num_warps)
-            spec.num_warps = read_strict_int(arch, "num_warps", v_num_warps);
-        if(v_warp_threads_k)
-            spec.warp_threads_k = read_strict_int(arch, "warp_threads_k", v_warp_threads_k);
-        if(v_blocks_per_v_dim)
-            spec.blocks_per_v_dim = read_strict_int(arch, "blocks_per_v_dim", v_blocks_per_v_dim);
-        if(v_waves_per_eu)
-            spec.waves_per_eu = read_strict_int(arch, "waves_per_eu", v_waves_per_eu);
+        spec.num_k_heads = read_strict_int(arch, "num_k_heads", v_num_k_heads);
+        spec.num_v_heads = read_strict_int(arch, "num_v_heads", v_num_v_heads);
+        spec.head_k_dim = read_strict_int(arch, "head_k_dim", v_head_k_dim);
+        spec.head_v_dim = read_strict_int(arch, "head_v_dim", v_head_v_dim);
+        spec.wave_size = read_strict_int(arch, "wave_size", v_wave_size);
+        spec.num_warps = read_strict_int(arch, "num_warps", v_num_warps);
+        spec.warp_threads_k = read_strict_int(arch, "warp_threads_k", v_warp_threads_k);
+        spec.blocks_per_v_dim = read_strict_int(arch, "blocks_per_v_dim", v_blocks_per_v_dim);
+        spec.waves_per_eu = read_strict_int(arch, "waves_per_eu", v_waves_per_eu);
 
-        if(v_lower_bound)
-            check_strict_real(arch, "lower_bound", v_lower_bound);
+        check_strict_real(arch, "lower_bound", v_lower_bound);
 
-        if(v_dtype)
-            strings[0] = read_str("dtype", v_dtype, spec.dtype);
-        if(v_state_dtype)
-            strings[1] = read_str("state_dtype", v_state_dtype, spec.state_dtype);
-        if(v_gate_kind)
-            strings[2] = read_str("gate_kind", v_gate_kind, spec.gate_kind);
-        if(v_lower_bound && std::strcmp(spec.gate_kind, "kda") == 0 && spec.fuse_gate != 0)
+        strings[0] = read_str("dtype", v_dtype, spec.dtype);
+        strings[1] = read_str("state_dtype", v_state_dtype, spec.state_dtype);
+        strings[2] = read_str("gate_kind", v_gate_kind, spec.gate_kind);
+        if(std::strcmp(spec.gate_kind, "kda") == 0 && spec.fuse_gate != 0)
             spec.lower_bound = read_real_double(v_lower_bound);
-        if(v_state_load_hint)
+        if(!PyUnicode_Check(v_state_load_hint.ptr()))
         {
-            if(!PyUnicode_Check(v_state_load_hint.ptr()))
-            {
-                throw py::value_error(invalid_prefix(arch)
-                                      + "state_load_hint must be one of ('default', 'streaming'), "
-                                        "got "
-                                      + py_repr_str(v_state_load_hint));
-            }
-            strings[3] = read_str("state_load_hint", v_state_load_hint, spec.state_load_hint);
+            throw py::value_error(invalid_prefix(arch)
+                                  + "state_load_hint must be one of ('default', 'streaming'), "
+                                    "got "
+                                  + py_repr_str(v_state_load_hint));
         }
-        if(v_state_store_hint)
+        strings[3] = read_str("state_load_hint", v_state_load_hint, spec.state_load_hint);
+        if(!PyUnicode_Check(v_state_store_hint.ptr()))
         {
-            if(!PyUnicode_Check(v_state_store_hint.ptr()))
-            {
-                throw py::value_error(invalid_prefix(arch)
-                                      + "state_store_hint must be one of ('default', 'streaming'), "
-                                        "got "
-                                      + py_repr_str(v_state_store_hint));
-            }
-            strings[4] = read_str("state_store_hint", v_state_store_hint, spec.state_store_hint);
+            throw py::value_error(invalid_prefix(arch)
+                                  + "state_store_hint must be one of ('default', 'streaming'), "
+                                    "got "
+                                  + py_repr_str(v_state_store_hint));
         }
-        if(v_row_loads)
+        strings[4] = read_str("state_store_hint", v_state_store_hint, spec.state_store_hint);
+        if(!PyUnicode_CheckExact(v_row_loads.ptr()))
         {
-            if(!PyUnicode_CheckExact(v_row_loads.ptr()))
-            {
-                throw py::value_error(invalid_prefix(arch)
-                                      + "row_loads must be one of ('auto', 'first', 'late'), got "
-                                      + py_repr_str(v_row_loads));
-            }
-            strings[5] = read_str("row_loads", v_row_loads, spec.row_loads, true);
+            throw py::value_error(invalid_prefix(arch)
+                                  + "row_loads must be one of ('auto', 'first', 'late'), got "
+                                  + py_repr_str(v_row_loads));
         }
-        if(v_name)
-            strings[6] = read_str("name", v_name, spec.name);
+        strings[5] = read_str("row_loads", v_row_loads, spec.row_loads, true);
+        strings[6] = read_str("name", v_name, spec.name);
     }
 };
 
