@@ -675,6 +675,43 @@ def test_configure_stops_on_an_installed_entry_without_a_timeout(tmp_path):
     assert "rocke_library_counted_compiler_gate" in message
 
 
+# The library entries whose tests spend most of their time on the CPU, which
+# run in more workers than the default on Linux
+# (_ROCKE_LIBRARY_CPU_BOUND_WORKER_COUNT in library/tests/ctest_lists.cmake).
+CPU_BOUND_LIBRARY_ENTRIES = {
+    "rocke_library_attention_bwd_cpu_pytest",
+    "rocke_library_attention_cpu_pytest",
+    "rocke_library_conv_pytest",
+    "rocke_library_gpu_pytest",
+}
+
+
+@requires_cmake
+@requires_library_lists
+def test_each_worker_entry_runs_its_worker_count(tmp_path):
+    """Every installed entry that runs in workers names its count after the
+    worker plugin: eight for the CPU-bound library entries on Linux, the
+    default four for every other entry and on Windows. (The refusals of a
+    worker count are tested in tools/test_installed_pytest_entry.py.)"""
+    _, ctest_dir = configure_installed_ctest(
+        tmp_path, f"-DROCKE_INSTALL_PROVIDER_CTEST_SUBDIR={PROVIDER_CTEST_SUBDIR}"
+    )
+    counts = {}
+    for test in list_installed_ctest_entries(ctest_dir, tmp_path):
+        command = test.get("command", [])
+        if "rocke.tests.ctest_workers" in command:
+            option = command.index("rocke.tests.ctest_workers") + 1
+            assert command[option] == "--rocke-workers", test["name"]
+            counts[test["name"]] = command[option + 1]
+    cpu_bound = "4" if os.name == "nt" else "8"
+    expected = CPU_BOUND_LIBRARY_ENTRIES
+    if os.name == "nt":  # not registered on Windows
+        expected = expected - {"rocke_library_attention_bwd_cpu_pytest"}
+    assert expected <= counts.keys(), sorted(expected - counts.keys())
+    for name, count in counts.items():
+        assert count == (cpu_bound if name in expected else "4"), name
+
+
 @requires_cmake
 @pytest.mark.parametrize(
     "provider_subdir",

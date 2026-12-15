@@ -188,9 +188,12 @@ set(_ROCKE_INSTALLED_PYTEST
 
 # The text a pytest entry puts right after ${_ROCKE_INSTALLED_PYTEST} to run its
 # share of a CI shard in worker processes (rocke.tests.ctest_workers), each on
-# its own block of the CPUs. TESTING.md section 5.0.2 ("Worker processes within
-# a CI shard") says which entries take it.
-set(_ROCKE_INSTALLED_PYTEST_WORKERS "-p rocke.tests.ctest_workers --rocke-workers 4")
+# its own block of the CPUs, followed by the worker count:
+# rocke_installed_pytest_entry's WORKER_COUNT, or
+# _ROCKE_INSTALLED_PYTEST_DEFAULT_WORKER_COUNT. TESTING.md section 5.0.2
+# ("Worker processes within a CI shard") says which entries take it.
+set(_ROCKE_INSTALLED_PYTEST_WORKERS "-p rocke.tests.ctest_workers --rocke-workers")
+set(_ROCKE_INSTALLED_PYTEST_DEFAULT_WORKER_COUNT 4)
 
 # The marker filter and per-test limit of every rocke_pytest_<part>. The
 # filter leaves out the tests marked gpu, which launch GPU work;

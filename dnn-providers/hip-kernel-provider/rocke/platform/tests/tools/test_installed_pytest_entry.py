@@ -27,6 +27,7 @@ _PIECES = """
 cmake_minimum_required(VERSION 3.16)
 set(_ROCKE_INSTALLED_PYTEST "python -m pytest -p shard")
 set(_ROCKE_INSTALLED_PYTEST_WORKERS "-p workers")
+set(_ROCKE_INSTALLED_PYTEST_DEFAULT_WORKER_COUNT 4)
 set(_ROCKE_INSTALLED_PYTEST_GPU_TEST_POLICY "-p gpu_policy")
 set(_ROCKE_INSTALLED_PYTEST_GPU_TEST_LIMIT "--timeout=120 -p gpu_policy")
 set(_ROCKE_INSTALLED_GPU_RESOURCE_LOCK "rocke_gpu")
@@ -60,7 +61,7 @@ def test_an_entry_has_the_shared_command_its_properties_and_quoted_arguments(
     assert result.returncode == 0, result.stderr
     assert result.stderr.strip("\n").splitlines() == [
         (
-            'add_test(rocke_x_pytest python -m pytest -p shard -p workers "a.py" '
+            'add_test(rocke_x_pytest python -m pytest -p shard -p workers 4 "a.py" '
             '"dir/b.py::test_c" "-m" "not exhaustive" "-v" '
             "--timeout=120 -p gpu_policy)"
         ),
@@ -125,6 +126,66 @@ def test_a_contradictory_gpu_test_limit_stops_the_configure(tmp_path, options, r
     assert f"rocke_installed_pytest_entry(rocke_x_pytest): {refusal}" in " ".join(
         result.stderr.split()
     )
+
+
+def test_a_worker_count_follows_the_worker_plugin(tmp_path):
+    result = _run(
+        "rocke_installed_pytest_entry(entry rocke_x_pytest WORKERS WORKER_COUNT 8\n"
+        "  TESTS a.py LABELS ckc ENVIRONMENT A=1 TIMEOUT 9)",
+        tmp_path,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stderr.splitlines()[0] == (
+        'add_test(rocke_x_pytest python -m pytest -p shard -p workers 8 "a.py")'
+    )
+
+
+@pytest.mark.parametrize(
+    ("options", "refusal"),
+    [
+        ("WORKER_COUNT 8", "WORKER_COUNT 8 needs WORKERS"),
+        ("WORKERS WORKER_COUNT", "WORKER_COUNT needs a value"),
+        *(
+            (
+                f"WORKERS WORKER_COUNT {count}",
+                f"WORKER_COUNT={count}, expected a whole number of at least 2",
+            )
+            for count in ("1", "0", "08", "eight")
+        ),
+    ],
+    ids=["without-workers", "without-a-value", "one", "zero", "leading-zero", "word"],
+)
+def test_a_worker_count_it_cannot_run_stops_the_configure(tmp_path, options, refusal):
+    result = _run(
+        f"rocke_installed_pytest_entry(entry rocke_x_pytest {options}\n"
+        "  TESTS a.py LABELS ckc ENVIRONMENT A=1 TIMEOUT 9)",
+        tmp_path,
+    )
+    assert result.returncode != 0
+    assert f"rocke_installed_pytest_entry(rocke_x_pytest): {refusal}" in " ".join(
+        result.stderr.split()
+    )
+
+
+def test_an_unset_default_worker_count_stops_the_configure(tmp_path):
+    """An entry never loses its workers to a default worker count that the
+    platform project did not set."""
+    script = tmp_path / "entry.cmake"
+    pieces = _PIECES.replace("set(_ROCKE_INSTALLED_PYTEST_DEFAULT_WORKER_COUNT 4)", "")
+    script.write_text(
+        f'{pieces}include("{MODULE.as_posix()}")\n'
+        "rocke_installed_pytest_entry(entry rocke_x_pytest WORKERS\n"
+        "  TESTS a.py LABELS ckc ENVIRONMENT A=1 TIMEOUT 9)\n"
+    )
+    result = subprocess.run(
+        ["cmake", "-P", str(script)], capture_output=True, text=True, check=False
+    )
+    assert result.returncode != 0
+    assert (
+        "rocke_installed_pytest_entry(rocke_x_pytest): "
+        "_ROCKE_INSTALLED_PYTEST_DEFAULT_WORKER_COUNT=, expected a whole number of "
+        "at least 2"
+    ) in " ".join(result.stderr.split())
 
 
 def test_the_compiler_options_extend_the_entrys_environment_list(tmp_path):

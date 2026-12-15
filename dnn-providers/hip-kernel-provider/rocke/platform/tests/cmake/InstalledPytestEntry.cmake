@@ -8,6 +8,7 @@
 # without that command and keep their own registration.) Included from
 # platform/CMakeLists.txt, which defines the command pieces it reads:
 # _ROCKE_INSTALLED_PYTEST, _ROCKE_INSTALLED_PYTEST_WORKERS,
+# _ROCKE_INSTALLED_PYTEST_DEFAULT_WORKER_COUNT,
 # _ROCKE_INSTALLED_PYTEST_GPU_TEST_POLICY, _ROCKE_INSTALLED_PYTEST_GPU_TEST_LIMIT
 # and _ROCKE_INSTALLED_GPU_RESOURCE_LOCK.
 
@@ -22,7 +23,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/WindowsUntimedEntries.cmake")
 #       ENVIRONMENT <text>
 #       TIMEOUT <seconds>
 #       [SKIP_RETURN_CODE <code>]
-#       [WORKERS] [GPU | GPU_OWN_TEST_LIMIT]
+#       [WORKERS [WORKER_COUNT <count>]] [GPU | GPU_OWN_TEST_LIMIT]
 #       [COMPILER_TOOLS] [COMPILER_REQUIREMENT])
 #
 # Sets <out_var> to the installed-CTestTestfile text that registers <name>, or
@@ -33,7 +34,12 @@ include("${CMAKE_CURRENT_LIST_DIR}/WindowsUntimedEntries.cmake")
 # with none above it), the worker plugin when WORKERS is given, then each of
 # TESTS and ARGUMENTS as one quoted argument, in order, then the GPU text. TESTS
 # are the paths or node ids the entry collects, as written in the
-# CTestTestfile; a path listed twice stops the configure. ENVIRONMENT is the
+# CTestTestfile; a path listed twice stops the configure. WORKERS runs the
+# entry in WORKER_COUNT worker processes, or in
+# _ROCKE_INSTALLED_PYTEST_DEFAULT_WORKER_COUNT; a WORKER_COUNT without WORKERS
+# or without a value, or a count (given or default) that is not a whole number
+# of at least two, stops the configure.
+# ENVIRONMENT is the
 # text of the ENVIRONMENT property. With COMPILER_TOOLS the entry's environment
 # also takes the compiler tool locations (_rocke_compiler_tool_environment of
 # the installed CTestTestfile), and with COMPILER_REQUIREMENT the policy that
@@ -50,7 +56,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/WindowsUntimedEntries.cmake")
 function(rocke_installed_pytest_entry out_var name)
   cmake_parse_arguments(PARSE_ARGV 2 _entry
                         "WORKERS;GPU;GPU_OWN_TEST_LIMIT;COMPILER_TOOLS;COMPILER_REQUIREMENT"
-                        "PYTEST_CONFIG;ENVIRONMENT;TIMEOUT;SKIP_RETURN_CODE"
+                        "PYTEST_CONFIG;ENVIRONMENT;TIMEOUT;SKIP_RETURN_CODE;WORKER_COUNT"
                         "TESTS;ARGUMENTS;LABELS")
   if(_entry_UNPARSED_ARGUMENTS)
     message(FATAL_ERROR
@@ -76,8 +82,14 @@ function(rocke_installed_pytest_entry out_var name)
   if(DEFINED _entry_PYTEST_CONFIG)
     string(APPEND _command " -c \"${_entry_PYTEST_CONFIG}\"")
   endif()
-  if(_entry_WORKERS)
-    string(APPEND _command " ${_ROCKE_INSTALLED_PYTEST_WORKERS}")
+  if("WORKER_COUNT" IN_LIST _entry_KEYWORDS_MISSING_VALUES)
+    message(FATAL_ERROR
+            "rocke_installed_pytest_entry(${name}): WORKER_COUNT needs a value")
+  endif()
+  _rocke_installed_pytest_worker_count(_worker_count ${name} "${_entry_WORKERS}"
+                                       "${_entry_WORKER_COUNT}")
+  if(_worker_count)
+    string(APPEND _command " ${_ROCKE_INSTALLED_PYTEST_WORKERS} ${_worker_count}")
   endif()
   foreach(_argument IN LISTS _entry_TESTS _entry_ARGUMENTS)
     string(APPEND _command " \"${_argument}\"")
@@ -106,6 +118,34 @@ function(rocke_installed_pytest_entry out_var name)
   endif()
   string(APPEND _text "  TIMEOUT ${_entry_TIMEOUT})\n")
   set(${out_var} "${_text}" PARENT_SCOPE)
+endfunction()
+
+# Set <out_var> to the worker count of the pytest entry <name>: <count> when
+# given, _ROCKE_INSTALLED_PYTEST_DEFAULT_WORKER_COUNT when <workers> is true and
+# no <count> is, nothing without <workers>. Stop the configure on a <count>
+# without <workers>, and on a count that is not a whole number of at least two,
+# the default included: an entry never loses its workers to an unset default.
+function(_rocke_installed_pytest_worker_count out_var name workers count)
+  if(NOT "${count}" STREQUAL "")
+    if(NOT workers)
+      message(FATAL_ERROR
+              "rocke_installed_pytest_entry(${name}): WORKER_COUNT ${count} "
+              "needs WORKERS")
+    endif()
+    set(_what "WORKER_COUNT")
+  elseif(workers)
+    set(count "${_ROCKE_INSTALLED_PYTEST_DEFAULT_WORKER_COUNT}")
+    set(_what "_ROCKE_INSTALLED_PYTEST_DEFAULT_WORKER_COUNT")
+  else()
+    set(${out_var} "" PARENT_SCOPE)
+    return()
+  endif()
+  if(NOT count MATCHES "^[1-9][0-9]*$" OR count LESS 2)
+    message(FATAL_ERROR
+            "rocke_installed_pytest_entry(${name}): ${_what}=${count}, "
+            "expected a whole number of at least 2")
+  endif()
+  set(${out_var} ${count} PARENT_SCOPE)
 endfunction()
 
 # Set <out_var> to the text that ends the command of the pytest entry <name>:
