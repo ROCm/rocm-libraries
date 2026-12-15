@@ -188,7 +188,81 @@ using Median5Network =
             10, 14, 6, 18, 6, 10, 10, 12, 1, 13, 9, 21, 9, 13, 5, 17, 13, 17, 3, 15, 11, 23, 11, 15,
             7, 19, 7, 11, 11, 13, 11, 12>;
 
-// The middle value of the window: sorting networks for 3x3 and 5x5, else repeated selection.
+// Comparators (a[t], b[t]) for t in [0, count), built at compile time.
+struct ComparatorList {
+    int count;
+    int a[1024], b[1024];
+    constexpr void add(int x, int y) {
+        a[count] = x;
+        b[count] = y;
+        count++;
+    }
+    // Batcher's odd-even merge sort of the n positions idx[0], ..., idx[n - 1].
+    constexpr void sort(const int* idx, int n) {
+        for (int p = 1; p < n; p *= 2)
+            for (int k = p; k >= 1; k /= 2)
+                for (int j = k % p; j + k < n; j += 2 * k)
+                    for (int i = 0; i < k && i < n - j - k; i++)
+                        if ((i + j) / (2 * p) == (i + j + k) / (2 * p))
+                            add(idx[i + j], idx[i + j + k]);
+    }
+};
+
+struct SelectionNetwork {
+    ComparatorList cmp;
+    int result;
+};
+
+// After sorting every column and then every row of a KxK window, position (i, j) has at least
+// (i+1)(j+1)-1 values at or below it and (K-i)(K-j)-1 at or above it. Only a band of positions
+// can then hold the median, and as the band is symmetric the median is the band's middle value.
+constexpr SelectionNetwork make_median_network(int k) {
+    SelectionNetwork s{};
+    const int half = k * k / 2;
+    int idx[kMaxStencilSize * kMaxStencilSize] = {};
+    for (int j = 0; j < k; j++) {
+        for (int i = 0; i < k; i++) idx[i] = i * k + j;
+        s.cmp.sort(idx, k);
+    }
+    for (int i = 0; i < k; i++) {
+        for (int j = 0; j < k; j++) idx[j] = i * k + j;
+        s.cmp.sort(idx, k);
+    }
+    int n = 0;
+    for (int t = 0; t < k * k; t++) {
+        const int i = t / k, j = t % k;
+        if ((i + 1) * (j + 1) <= half + 1 && (k - i) * (k - j) <= half + 1) idx[n++] = t;
+    }
+    s.cmp.sort(idx, n);
+    s.result = idx[n / 2];
+
+    // Drop the comparators that do not reach the result.
+    bool live[kMaxStencilSize * kMaxStencilSize] = {};
+    bool keep[1024] = {};
+    live[s.result] = true;
+    for (int t = s.cmp.count - 1; t >= 0; t--) {
+        if (live[s.cmp.a[t]] || live[s.cmp.b[t]]) {
+            keep[t] = live[s.cmp.a[t]] = live[s.cmp.b[t]] = true;
+        }
+    }
+    int kept = 0;
+    for (int t = 0; t < s.cmp.count; t++) {
+        if (keep[t]) {
+            s.cmp.a[kept] = s.cmp.a[t];
+            s.cmp.b[kept] = s.cmp.b[t];
+            kept++;
+        }
+    }
+    s.cmp.count = kept;
+    return s;
+}
+
+template <int K>
+struct MedianNetwork {
+    static constexpr SelectionNetwork kNetwork = make_median_network(K);
+};
+
+// The middle value of the window: hand-written networks for 3x3 and 5x5, else MedianNetwork.
 struct MedianOp {
     int k;
     template <typename W>
@@ -198,13 +272,26 @@ struct MedianOp {
         static_for<N>([&](auto t) { v[t] = w(t / K, t % K); });
         if constexpr (K == 3) {
             Median3Network::run(v);
+            return v[N / 2];
         } else if constexpr (K == 5) {
             Median5Network::run(v);
+            return v[N / 2];
         } else {
-            for (int i = 0; i <= N / 2; i++)
-                for (int j = i + 1; j < N; j++) min_max(v[i], v[j]);
+            using Net = MedianNetwork<K>;
+            constexpr int r = Net::kNetwork.result;
+#if defined(__HIP_DEVICE_COMPILE__)
+            // Unrolled, so v stays in registers.
+            static_for<Net::kNetwork.cmp.count>([&](auto t) {
+                constexpr int a = Net::kNetwork.cmp.a[t], b = Net::kNetwork.cmp.b[t];
+                min_max(v[a], v[b]);
+            });
+#else
+            // v outgrows the vector registers here; a loop keeps the code small.
+            for (int t = 0; t < Net::kNetwork.cmp.count; t++)
+                min_max(v[Net::kNetwork.cmp.a[t]], v[Net::kNetwork.cmp.b[t]]);
+#endif
+            return v[r];
         }
-        return v[N / 2];
     }
 };
 

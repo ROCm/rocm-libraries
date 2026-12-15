@@ -75,6 +75,9 @@ if( "${BACKEND}" STREQUAL "HIP")
     message("-- ${Green}HIP kernels added${ColourReset}")
 
     add_fma_property()
+    # SLP vectorization takes most of this file's build time and leaves its device code unchanged.
+    set_source_files_properties(tensor/hip/kernel/median_filter.cpp
+                                PROPERTIES COMPILE_OPTIONS -fno-slp-vectorize)
 
     # Add HIP specific includes
     set(ROCM_INC ${ROCM_PATH}/include/)
