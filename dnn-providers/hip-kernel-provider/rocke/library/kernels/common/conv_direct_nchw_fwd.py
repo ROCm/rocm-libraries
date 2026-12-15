@@ -522,8 +522,8 @@ class DirectNchwFwdSpec:
                 raise ValueError("grouped binaries serve groups > 1 only")
             if p.cpg < 2 or p.kpg < 2:
                 raise ValueError("grouped: depthwise (1 channel per group) not served")
-            if self.persist or self.split_c > 1:
-                raise ValueError("grouped: persist / split_c not supported")
+            if self.persist:
+                raise ValueError("grouped: persist not supported")
         elif p.groups != 1:
             raise ValueError("groups==1 only")
         if p.stride not in (1, 2):
