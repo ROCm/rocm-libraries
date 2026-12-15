@@ -346,17 +346,12 @@ class TensorOperationsTests(unittest.TestCase):  # noqa: F405
             np.sum(values, axis=1, dtype=np.float32),
         )
 
-        layer_norm_outputs = hv.reference_layer_norm(
-            input_tensor,
-            axis=1,
-            output_type=hv.ScalarType.Float32,
-            statistics_type=hv.ScalarType.Float32,
-            accumulator_type=hv.ScalarType.Float32,
-            epsilon=1e-5,
+        mu = hv.mean(input_tensor, axis=1, keepdims=True)
+        self.assertEqual(mu.shape, [2, 1])
+        np.testing.assert_array_equal(
+            hv.decode_to_numpy(input_tensor - mu),
+            values - values.mean(axis=1, keepdims=True),
         )
-        self.assertEqual(layer_norm_outputs.output.shape, [2, 3])
-        self.assertEqual(layer_norm_outputs.mean.shape, [2])
-        self.assertEqual(layer_norm_outputs.inverse_variance.shape, [2])
 
         pattern = hv.StructuredSparsityPattern(
             axis=0,

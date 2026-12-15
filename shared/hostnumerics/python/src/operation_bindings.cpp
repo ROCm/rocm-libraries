@@ -123,27 +123,6 @@ ActivationFunction activationFunction(Activation activation, double parameter0, 
     throw std::runtime_error("Unsupported Python activation.");
 }
 
-Tensor referenceSoftmaxOwned(Tensor input, ScalarType outputType, ScalarType accumulatorType,
-                             size_t axis) {
-    return referenceSoftmax(std::move(input), axis, outputType, accumulatorType);
-}
-
-LayerNormOutputs referenceLayerNormOwned(Tensor input, ScalarType outputType,
-                                         ScalarType statisticsType, ScalarType accumulatorType,
-                                         size_t axis, double epsilon, std::optional<Tensor> gamma,
-                                         std::optional<Tensor> beta) {
-    LayerNormOptions options{
-        .axis = axis,
-        .accumulatorType = accumulatorType,
-        .gamma = std::move(gamma),
-        .beta = std::move(beta),
-        .epsilon = epsilon,
-    };
-    return referenceLayerNorm(
-        std::move(input),
-        {.output = outputType, .mean = statisticsType, .inverseVariance = statisticsType}, options);
-}
-
 template <typename Indices, typename Order>
 EpilogueOutputs referenceEpilogueOwned(
     Tensor input, ScalarType outputType, ScalarType computeType, std::optional<Tensor> bias,
@@ -222,25 +201,7 @@ StructuredSparseTensor applyStructuredSparsityOwned(Tensor input, StructuredSpar
 
 }  // namespace
 
-void registerOperationBindings(nb::module_& module, nb::class_<Tensor>& tensorClass) {
-    nb::class_<LayerNormOutputs>(module, "LayerNormOutputs")
-        .def_prop_ro(
-            "output",
-            [](const LayerNormOutputs& outputs) -> const Tensor& { return outputs.output; },
-            nb::rv_policy::reference_internal)
-        .def_prop_ro(
-            "mean",
-            [](const LayerNormOutputs& outputs) -> const std::optional<Tensor>& {
-                return outputs.mean;
-            },
-            nb::rv_policy::reference_internal)
-        .def_prop_ro(
-            "inverse_variance",
-            [](const LayerNormOutputs& outputs) -> const std::optional<Tensor>& {
-                return outputs.inverseVariance;
-            },
-            nb::rv_policy::reference_internal);
-
+void registerOperationBindings(nb::module_& module) {
     nb::class_<EpilogueOutputs>(module, "EpilogueOutputs")
         .def_prop_ro(
             "output",
@@ -307,46 +268,6 @@ void registerOperationBindings(nb::module_& module, nb::class_<Tensor>& tensorCl
             },
             nb::rv_policy::reference_internal);
 
-    tensorClass
-        .def(
-            "__add__",
-            [](const Tensor& tensor, nb::handle value) {
-                return tensor + tensorOperand(value, tensor.type());
-            },
-            nb::is_operator())
-        .def(
-            "__radd__",
-            [](const Tensor& tensor, nb::handle value) {
-                return tensorOperand(value, tensor.type()) + tensor;
-            },
-            nb::is_operator())
-        .def(
-            "__sub__",
-            [](const Tensor& tensor, nb::handle value) {
-                return tensor - tensorOperand(value, tensor.type());
-            },
-            nb::is_operator())
-        .def(
-            "__rsub__",
-            [](const Tensor& tensor, nb::handle value) {
-                return tensorOperand(value, tensor.type()) - tensor;
-            },
-            nb::is_operator())
-        .def(
-            "__neg__", [](const Tensor& tensor) { return -tensor; }, nb::is_operator())
-        .def(
-            "__mul__",
-            [](const Tensor& tensor, nb::handle value) {
-                return tensor * tensorOperand(value, tensor.type());
-            },
-            nb::is_operator())
-        .def(
-            "__rmul__",
-            [](const Tensor& tensor, nb::handle value) {
-                return tensorOperand(value, tensor.type()) * tensor;
-            },
-            nb::is_operator());
-
     module.def("add", &addOwned, "left"_a, "right"_a, "output_type"_a, "compute_type"_a);
     module.def("add_into", &addIntoBound, "left"_a, "right"_a, "output"_a, "compute_type"_a);
     module.def("subtract", &subtractOwned, "left"_a, "right"_a, "output_type"_a, "compute_type"_a);
@@ -375,15 +296,6 @@ void registerOperationBindings(nb::module_& module, nb::class_<Tensor>& tensorCl
             return clip(input, minimum, maximum);
         },
         "input"_a, "minimum"_a, "maximum"_a);
-
-    module.def("reference_softmax", &referenceSoftmaxOwned, "input"_a, "output_type"_a,
-               "accumulator_type"_a, "axis"_a);
-    module.def("reference_softmax_into", &referenceSoftmaxInto, "input"_a, "output"_a, "axis"_a,
-               "accumulator_type"_a);
-
-    module.def("reference_layer_norm", &referenceLayerNormOwned, "input"_a, "output_type"_a,
-               "statistics_type"_a, "accumulator_type"_a, "axis"_a, "epsilon"_a,
-               "gamma"_a = std::optional<Tensor>{}, "beta"_a = std::optional<Tensor>{});
 
     module.def("reference_reduce", &referenceReduce, "input"_a, "axes"_a, "operation"_a,
                "output_type"_a, "accumulator_type"_a);

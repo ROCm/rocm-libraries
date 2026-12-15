@@ -12,9 +12,7 @@
 #include <roc/hostnumerics/epilogue.hpp>
 #include <roc/hostnumerics/gemm.hpp>
 #include <roc/hostnumerics/generation.hpp>
-#include <roc/hostnumerics/layer_norm.hpp>
 #include <roc/hostnumerics/reduction.hpp>
-#include <roc/hostnumerics/softmax.hpp>
 #include <roc/hostnumerics/structured_sparsity.hpp>
 #include <roc/hostnumerics/tensor_operations.hpp>
 
@@ -113,22 +111,12 @@ TEST(Package, Operations) {
     const std::array<float, 2> softmaxValues{1.0f, 2.0f};
     const Tensor softmaxInput =
         Tensor::copyNativeValues<float>(Shape{1, 2}, std::span<const float>(softmaxValues));
-    const Tensor softmax =
-        referenceSoftmax(softmaxInput, 1, ScalarType::Float32, ScalarType::Float32);
+    const Tensor weights = exp(softmaxInput - maximum(softmaxInput, 1, true));
+    const Tensor softmax = weights / sum(weights, 1, true);
     ASSERT_FALSE((std::abs(softmax.loadAs<float>({0, 0}, conversion) +
                            softmax.loadAs<float>({0, 1}, conversion) - 1.0f) > 1e-6f));
 
-    LayerNormOptions layerNormOptions{
-        .axis = 1,
-        .accumulatorType = ScalarType::Float32,
-        .epsilon = 1e-5,
-    };
-    const LayerNormOutputs layerNorm = referenceLayerNorm(softmaxInput,
-                                                          {.output = ScalarType::Float32,
-                                                           .mean = ScalarType::Float32,
-                                                           .inverseVariance = ScalarType::Float32},
-                                                          layerNormOptions);
-    ASSERT_FALSE((!layerNorm.mean || layerNorm.mean->loadAs<float>({0}, conversion) != 1.5f));
+    EXPECT_EQ(mean(softmaxInput, 1).loadAs<float>({0}, conversion), 1.5f);
 
     StructuredSparsityPattern sparsityPattern{
         .axis = 0,

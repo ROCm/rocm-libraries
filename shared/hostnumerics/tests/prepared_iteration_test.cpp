@@ -45,8 +45,8 @@ TEST(PreparedIteration, ZeroStrideHugeCoordinatesDoNotOverflowSignedOffsets) {
     tensor.storeFrom({0}, 7.0f, truncateAndWrap);
     const detail::RuntimeTensorReader<float> reader(tensor);
     EXPECT_EQ(reader({SIZE_MAX - 1}), 7.0f);
-    const auto load = reader.alongAxis(std::array<size_t, 1>{0}, 0);
-    EXPECT_EQ(load(SIZE_MAX - 1), 7.0f);
+    const detail::RuntimeVectorReader<float> vector(tensor);
+    EXPECT_EQ(vector[SIZE_MAX - 1], 7.0f);
     EXPECT_EQ(detail::preparedElementOffset(tensor.layout(), std::array<size_t, 1>{SIZE_MAX - 1}),
               0);
 }

@@ -10,8 +10,6 @@
 
 namespace roc::hostnumerics::detail {
 void requireRank(const Shape& shape, size_t rank, std::string_view operation, const char* name);
-void validateRuntimeVector(const Tensor& view, size_t expected, std::string_view operation,
-                           const char* name);
 bool tensorStorageRangesOverlap(const Tensor& left, const Tensor& right);
 bool tensorsHaveIdenticalStorageMapping(const Tensor& left, const Tensor& right);
 void requireProvablyDistinctDestinationElementOffsets(const Tensor& destination,

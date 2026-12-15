@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 
+#include <roc/hostnumerics/axis_reduction.hpp>
 #include <roc/hostnumerics/tensor.hpp>
 
 namespace roc::hostnumerics {

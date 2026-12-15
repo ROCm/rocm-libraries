@@ -1,0 +1,65 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+
+import unittest
+
+import numpy as np
+
+import hostnumerics as hn
+
+CONVERSION = hn.ScalarConversionOptions(
+    hn.IntegerRounding.TowardZero, hn.IntegerOverflow.Identity
+)
+
+
+class ArithmeticTests(unittest.TestCase):
+    def test_broadcast_row_and_column(self):
+        # Tutorial: a [2, 1] column and a [3] row produce a [2, 3] matrix.
+        column = hn.Tensor.from_values(
+            hn.ScalarType.Float32, [2, 1], [2, 8], CONVERSION
+        )
+        row = hn.Tensor.from_values(hn.ScalarType.Float32, [3], [1, 2, 4], CONVERSION)
+        result = (column + 2 * row) / row
+        np.testing.assert_array_equal(
+            hn.decode_to_numpy(result), [[4, 3, 2.5], [10, 6, 4]]
+        )
+        np.testing.assert_array_equal(hn.decode_to_numpy(column), [[2], [8]])
+
+    def test_strided_and_scalar_operands(self):
+        for dtype in (np.float16, np.float32, np.float64):
+            a = np.array([[1, 4, 9], [16, 25, 36]], dtype)[:, ::-1]
+            x = hn.copy_from_numpy(a, layout="preserve")
+            for y, expected in (
+                (2 / hn.sqrt(x), 2 / np.sqrt(a)),
+                (hn.exp(-x / 4), np.exp(-a / 4)),
+                (hn.divide(5 - x, 2), (5 - a) / 2),
+            ):
+                with self.subTest(dtype=dtype, expected=expected):
+                    self.assertEqual(y.type, x.type)
+                    self.assertEqual(y.strides, [3, 1])
+                    np.testing.assert_allclose(
+                        hn.decode_to_numpy(y), expected, rtol=2 * np.finfo(dtype).eps
+                    )
+
+    def test_domains_and_shapes(self):
+        x = hn.copy_from_numpy(np.array([0.0, -1.0], np.float64), layout="compact")
+        np.testing.assert_array_equal(hn.decode_to_numpy(1 / x), [np.inf, -1])
+        np.testing.assert_array_equal(hn.decode_to_numpy(hn.sqrt(x)), [0, np.nan])
+        i = hn.copy_from_numpy(np.array([1, 2], np.int32), layout="compact")
+        for op in (
+            lambda: x + i,
+            lambda: i / 2,
+            lambda: hn.sqrt(i),
+            lambda: hn.exp(i),
+            lambda: x * hn.Tensor(hn.ScalarType.Float64, hn.Shape([3])),
+        ):
+            with self.assertRaises(RuntimeError):
+                op()
+
+    def test_complex_and_int32(self):
+        a = np.array([1 + 2j, -2j], np.complex64)
+        x = hn.copy_from_numpy(a, layout="compact")
+        np.testing.assert_array_equal(hn.decode_to_numpy((x + 1j) * x), (a + 1j) * a)
+        b = np.array([2**31 - 1, -(2**31)], np.int32)
+        y = hn.copy_from_numpy(b, layout="compact")
+        np.testing.assert_array_equal(hn.decode_to_numpy(2 * y - 1), 2 * b - 1)
