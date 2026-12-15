@@ -104,6 +104,7 @@ size_t elementsToBytes(size_t numElements, hipDataType dtype)
     return numElements * realDataTypeSize(dtype);
 }
 
+// OCP E5M2 is deliberately absent: see isValidOrderForDatatype in rocblaslt_mat_utils.hpp.
 bool isSwizzleSupported(hipDataType datatype)
 {
     switch(datatype)

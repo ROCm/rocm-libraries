@@ -168,6 +168,10 @@ inline bool isFp6Datatype(hipDataType datatype)
            || datatype == static_cast<hipDataType>(HIP_R_6F_E3M2);
 }
 
+// TensileLite's subtile swizzled read also accepts OCP E5M2 (isSubtileSwizzledTensor), but hipBLASLt
+// deliberately exposes pre-swizzled A/B for E4M3 only: this check enforces an order for E4M3 and none
+// for E5M2, and the test client's isSwizzleSupported / orderForDatatype list E4M3 only. Supporting E5M2
+// means extending all of them together.
 inline bool isValidOrderForDatatype(hipDataType datatype, hipblasLtOrder_t order)
 {
     if((datatype == HIP_R_16F && order != HIPBLASLT_ORDER_COL16_4R8)
