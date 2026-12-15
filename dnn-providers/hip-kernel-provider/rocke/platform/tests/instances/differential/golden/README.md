@@ -48,6 +48,16 @@ CI runs these from the installed test tree as the CTest entries
 `GTEST_TOTAL_SHARDS`, so the shards of one run check every family once. Without those
 variables (or `ROCKE_TEST_SHARD`) the flag checks every family.
 
+`rocke_differential_golden_ll` passes `--blessed-duplicates skip`: it leaves out each
+blessed config whose `ll` hash at every flavor is that of a lower config of its family, so a
+pull request checks one config per distinct IR. The comprehensive-tier entry
+`rocke_differential_golden_ll_blessed_duplicates` passes `--blessed-duplicates only` and
+checks those configs alone, so the two entries together check every blessed config. No CI
+job runs the comprehensive tier today (AICK-3471): until one does, the duplicates are
+checked only by a run of that entry or of `run_diff.py` without the policy. Of each config
+it checks, a check of every flavor builds the kernel once and lowers it at each flavor
+(`python_batch_worker.py --flavor`).
+
 `GOLDEN OK` answers *"does output match the blessed hashes"* and nothing else. On its own
 it is not the parity verdict. The byte-identity gate (`tools/check_byte_identity.py`, or
 `run_diff.py` without `--python-only`) is what compares the C++ engine with Python, and it

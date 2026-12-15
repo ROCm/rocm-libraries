@@ -341,10 +341,124 @@ class GoldenGateTree(unittest.TestCase):
             code = run_diff.main()
         return code, out.getvalue()
 
-    def reference_families(self, fams, flavors, *_):
-        """The stand-in for the Python emitters: ``self.current``'s hashes."""
+    def reference_families(self, fams, flavors, *args):
+        """The stand-in for the Python emitters: ``self.current``'s hashes. It
+        keeps the run's config selection (its last argument) in
+        ``self.selection``."""
+        self.selection = args[-1]
         shas = {name: self.current[name] for name, _ in fams}
         return {flavor: (shas, []) for flavor in flavors}
+
+
+class TestBlessedDuplicates(GoldenGateTree):
+    """--blessed-duplicates: a blessed config whose LLVM IR at every flavor is
+    that of a lower config of its family is checked (check), left out (skip),
+    or checked alone (only); skip and only together check every config."""
+
+    def setUp(self):
+        super().setUp()
+        self.bless(self.golden, {"plat": {"0": "a", "1": "a", "2": "b", "3": "b"}})
+        self.bless(self.lib_golden, {"libfam": {"0": "l0"}})
+
+    def test_skip_leaves_the_duplicates_out(self):
+        self.current = {"plat": {"0": "a", "2": "b"}, "libfam": {"0": "l0"}}
+        code, out = self.main("--check-golden", "--blessed-duplicates", "skip")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.selection.duplicates, {"plat": frozenset({"1", "3"})})
+        self.assertIn("left out        : 2 (--blessed-duplicates skip)", out)
+        # Without the policy, the configs the run left out are missing.
+        code, out = self.main("--check-golden")
+        self.assertEqual(code, 1)
+        self.assertIn("MISSING (gone)  : 2", out)
+
+    def test_only_checks_the_duplicates_of_the_families_that_have_them(self):
+        self.current = {"plat": {"1": "a", "3": "b"}}
+        code, out = self.main("--check-golden", "--blessed-duplicates", "only")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out.count("GOLDEN OK"), 1)
+        self.current = {"plat": {"1": "a", "3": "changed"}}
+        code, out = self.main("--check-golden", "--blessed-duplicates", "only")
+        self.assertEqual(code, 1)
+        self.assertIn("plat[3]", out)
+
+    def test_only_with_no_duplicate_in_scope_checks_nothing_and_passes(self):
+        code, out = self.main(
+            "--check-golden", "--blessed-duplicates", "only", "--only", "libfam"
+        )
+        self.assertEqual(code, 0, out)
+        self.assertIn("no blessed duplicates in scope; nothing to check", out)
+        # A typo in --only still fails, as it does without the policy.
+        code, out = self.main(
+            "--check-golden", "--blessed-duplicates", "only", "--only", "typo"
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("NO_FAMILIES", out)
+
+    def test_the_policy_needs_a_python_only_ll_check(self):
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors), self.assertRaises(SystemExit):
+            self.main("--record-golden", "--blessed-duplicates", "skip")
+        self.assertIn(
+            "--blessed-duplicates failed - --blessed-duplicates=skip, expected "
+            "--python-only --check-golden --mode ll",
+            errors.getvalue(),
+        )
+
+
+class TestConfigSelection(unittest.TestCase):
+    """A config is a blessed duplicate only when its hash at every flavor is a
+    lower config's; the selection splits each family's configs by policy."""
+
+    def test_a_config_equal_at_one_flavor_only_is_not_a_duplicate(self):
+        with TemporaryDirectory() as tmp:
+            golden = Path(tmp) / "llvm_gfx_all.json"
+            store = run_diff.GoldenStore()
+            store.record(run_diff.LL, "llvm20", {"fam": {"0": "x", "1": "x", "2": "x"}})
+            store.record(run_diff.LL, "llvm24", {"fam": {"0": "y", "1": "z", "2": "y"}})
+            store.save(golden)
+            duplicates = run_diff.blessed_duplicate_configs(
+                {golden: {"fam"}}, ["llvm20", "llvm24"]
+            )
+        self.assertEqual(duplicates, {"fam": frozenset({"2"})})
+
+    def test_a_config_not_blessed_at_a_flavor_is_not_a_duplicate(self):
+        with TemporaryDirectory() as tmp:
+            golden = Path(tmp) / "llvm_gfx_all.json"
+            store = run_diff.GoldenStore()
+            store.record(run_diff.LL, "llvm20", {"fam": {"0": "x"}})
+            store.record(run_diff.LL, "llvm24", {"fam": {"0": "y", "1": "z", "2": "z"}})
+            store.save(golden)
+            duplicates = run_diff.blessed_duplicate_configs(
+                {golden: {"fam"}}, ["llvm20", "llvm24"]
+            )
+        self.assertEqual(duplicates, {})
+
+    def test_each_policy_chunks_its_configs(self):
+        duplicates = {"fam": frozenset({"1", "3"})}
+        limit = run_diff.config_limit("fam")
+        skip = run_diff.ConfigSelection(run_diff.BlessedDuplicates.SKIP, duplicates)
+        self.assertEqual(
+            skip.chunks("fam", 4), [[i for i in range(limit) if i not in (1, 3)]]
+        )
+        only = run_diff.ConfigSelection(run_diff.BlessedDuplicates.ONLY, duplicates)
+        self.assertEqual(only.chunks("fam", 4), [[1, 3]])
+        self.assertEqual(only.chunks("other", 4), [])
+        self.assertEqual(run_diff.EVERY_CONFIG.chunks("fam", 4), [range(limit)])
+
+    def test_skip_drops_a_chunk_that_holds_only_duplicates(self):
+        limit = run_diff.config_limit("fam")
+        size = run_diff.CONFIGS_PER_PROCESS
+        # Two processes; every config of the second one is a duplicate.
+        odd = frozenset(str(i) for i in range(1, limit, 2))
+        skip = run_diff.ConfigSelection(run_diff.BlessedDuplicates.SKIP, {"fam": odd})
+        self.assertEqual(skip.chunks("fam", 2 * size), [list(range(0, limit, 2))])
+
+    def test_a_policy_that_is_not_a_blessed_duplicates_value_is_refused(self):
+        with self.assertRaisesRegex(
+            TypeError,
+            r"ConfigSelection failed - policy='skip', expected a BlessedDuplicates",
+        ):
+            run_diff.ConfigSelection("skip")
 
 
 class TestGoldenRoutingGates(GoldenGateTree):

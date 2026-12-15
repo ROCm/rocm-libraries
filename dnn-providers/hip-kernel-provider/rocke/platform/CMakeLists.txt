@@ -1008,10 +1008,19 @@ if(ROCKE_INSTALL_TESTS)
     if(TARGET rocke_gfx950_dense_parity_emit)
       set(_rocke_standard_goldens " --exclude attention_dense_gfx950")
     endif()
+    # A blessed config whose LLVM IR at every flavor is that of a lower config of
+    # its family (run_diff.py --blessed-duplicates) is checked by
+    # rocke_differential_golden_ll_blessed_duplicates, in the comprehensive
+    # tier, which no CI job runs today (AICK-3471); the standard entry checks
+    # every other config.
     string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
-           "add_test(rocke_differential_golden_ll python \"${_ROCKE_RUN_DIFF}\" --mode ll --python-only --check-golden --flavor all${_rocke_standard_goldens} --rocke-shard-from-gtest-env)\n")
+           "add_test(rocke_differential_golden_ll python \"${_ROCKE_RUN_DIFF}\" --mode ll --python-only --check-golden --flavor all --blessed-duplicates skip${_rocke_standard_goldens} --rocke-shard-from-gtest-env)\n")
     string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
            "set_tests_properties(rocke_differential_golden_ll PROPERTIES LABELS \"ckc;python;golden;host;standard\" ENVIRONMENT \"PYTHONPATH=${_ROCKE_INSTALLED_PYTHONPATH}\" TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})\n")
+    string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
+           "add_test(rocke_differential_golden_ll_blessed_duplicates python \"${_ROCKE_RUN_DIFF}\" --mode ll --python-only --check-golden --flavor all --blessed-duplicates only${_rocke_standard_goldens} --rocke-shard-from-gtest-env)\n")
+    string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
+           "set_tests_properties(rocke_differential_golden_ll_blessed_duplicates PROPERTIES LABELS \"ckc;python;golden;host;comprehensive;full\" ENVIRONMENT \"PYTHONPATH=${_ROCKE_INSTALLED_PYTHONPATH}\" TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})\n")
     string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES
            "add_test(rocke_differential_golden_canonical python \"${_ROCKE_RUN_DIFF}\" --mode ir --canonical --python-only --check-golden${_rocke_standard_goldens} --rocke-shard-from-gtest-env)\n")
     string(APPEND _ROCKE_INSTALLED_CTEST_ENTRIES

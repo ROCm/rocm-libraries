@@ -53,6 +53,8 @@ import argparse
 import ast
 from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, field
+from enum import Enum
 import hashlib
 import json
 import math
@@ -319,21 +321,102 @@ def config_chunks(family: str, blessed_end: int) -> list[range]:
     return [range(start, limit, processes) for start in range(processes)]
 
 
+class BlessedDuplicates(str, Enum):
+    """What a golden check does with a blessed config whose LLVM IR, at every
+    flavor the check covers, is the IR of a lower config of its family (its
+    ``--blessed-duplicates``)."""
+
+    CHECK = "check"  # check it like any other config
+    SKIP = "skip"  # leave it out: the pull-request entry
+    ONLY = "only"  # check those configs alone: the scheduled entry
+
+
+def blessed_duplicate_configs(
+    golden_files: Mapping[Path, Iterable[str]], flavors: Sequence[str]
+) -> dict[str, frozenset[str]]:
+    """Each family's blessed configs whose LLVM IR hash at every one of
+    ``flavors`` is that of a lower config of the family, from ``{golden file:
+    its families}`` (``anchored_golden_files``); a family without one is left
+    out. A config not blessed at one of ``flavors`` is no duplicate: a check
+    that left it out could not see it start to emit there."""
+    duplicates: dict[str, frozenset[str]] = {}
+    for golden_file, names in golden_files.items():
+        store = GoldenStore.load(golden_file)
+        sections = [store.section(LL, flavor) for flavor in flavors]
+        for name in names:
+            blessed = [section.get(name, {}) for section in sections]
+            configs = sorted({config for shas in blessed for config in shas}, key=int)
+            seen: set[tuple[str | None, ...]] = set()
+            repeated = set()
+            for config in configs:
+                hashes = tuple(shas.get(config) for shas in blessed)
+                if hashes in seen and None not in hashes:
+                    repeated.add(config)
+                seen.add(hashes)
+            if repeated:
+                duplicates[name] = frozenset(repeated)
+    return duplicates
+
+
+@dataclass(frozen=True)
+class ConfigSelection:
+    """Which configs of each family a golden check emits and compares, by its
+    ``policy``: every one, every one but its blessed duplicates, or its blessed
+    duplicates alone; ``duplicates`` is ``blessed_duplicate_configs``, config
+    ids as the golden spells them."""
+
+    policy: BlessedDuplicates = BlessedDuplicates.CHECK
+    duplicates: Mapping[str, frozenset[str]] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.policy, BlessedDuplicates):
+            raise TypeError(
+                f"ConfigSelection failed - policy={self.policy!r}, expected a "
+                "BlessedDuplicates"
+            )
+
+    def runs(self, family: str, config: str) -> bool:
+        """True when the check emits and compares ``config`` (a golden config
+        id) of ``family``."""
+        if self.policy is BlessedDuplicates.CHECK:
+            return True
+        duplicate = config in self.duplicates.get(family, ())
+        return duplicate if self.policy is BlessedDuplicates.ONLY else not duplicate
+
+    def chunks(self, family: str, blessed_end: int) -> list[Sequence[int]]:
+        """The config indices the check emits for ``family``, split over
+        emitter processes as ``config_chunks`` splits them, none empty; the
+        duplicates alone are one process, and a family without any is none."""
+        if self.policy is BlessedDuplicates.ONLY:
+            configs = sorted(int(c) for c in self.duplicates.get(family, ()))
+            return [configs] if configs else []
+        chunks = config_chunks(family, blessed_end)
+        if self.policy is BlessedDuplicates.CHECK:
+            return list(chunks)
+        kept = [[i for i in chunk if self.runs(family, str(i))] for chunk in chunks]
+        return [chunk for chunk in kept if chunk]
+
+
+EVERY_CONFIG = ConfigSelection()
+
+
 def golden_emitter_tasks(
     families: Iterable[tuple[str, Path]],
     flavors: Sequence[str],
     config_ends: Mapping[str, int],
-) -> list[tuple[str, Path, tuple[str, ...], range]]:
+    selection: ConfigSelection = EVERY_CONFIG,
+) -> list[tuple[str, Path, tuple[str, ...], Sequence[int]]]:
     """The emitter processes a golden run of ``families`` at ``flavors`` starts:
-    ``(family, emitter directory, flavors it emits, configs)``, one per
-    ``config_chunks`` range of each family, with each family's blessed config
-    end from ``config_ends`` (0 when absent). One process emits a config at
-    every flavor of the family's ``emission_flavors``, so it builds the
-    config's kernel once (python_batch_worker.py --flavor)."""
+    ``(family, emitter directory, flavors it emits, configs)``, one per chunk
+    of the configs ``selection`` runs (``ConfigSelection.chunks``), with each
+    family's blessed config end from ``config_ends`` (0 when absent). One
+    process emits a config at every flavor of the family's
+    ``emission_flavors``, so it builds the config's kernel once
+    (python_batch_worker.py --flavor)."""
     return [
         (name, src_dir, tuple(emission_flavors(name, flavors)), configs)
         for name, src_dir in families
-        for configs in config_chunks(name, config_ends.get(name, 0))
+        for configs in selection.chunks(name, config_ends.get(name, 0))
     ]
 
 
@@ -1426,13 +1509,15 @@ def python_reference_families(
     canonical,
     family_workers,
     config_ends: Mapping[str, int] | None = None,
+    selection: ConfigSelection = EVERY_CONFIG,
 ):
     """`python_reference_shas` for every emitter process of
-    ``golden_emitter_tasks``, in one pool of ``family_workers``: no family's
-    configs wait for one process. ``config_ends`` holds each family's blessed
-    config end (default: ``blessed_config_ends`` of the golden files that anchor
-    them). Returns {flavor: ({family: {idx: sha}}, [(family, error)])} for each
-    of ``flavors``; a family emitted at one flavor fills every one."""
+    ``golden_emitter_tasks`` (the configs ``selection`` runs), in one pool of
+    ``family_workers``: no family's configs wait for one process.
+    ``config_ends`` holds each family's blessed config end (default:
+    ``blessed_config_ends`` of the golden files that anchor them). Returns
+    {flavor: ({family: {idx: sha}}, [(family, error)])} for each of
+    ``flavors``; a family emitted at one flavor fills every one."""
     results = {flavor: ({}, []) for flavor in flavors}
     if not families:
         return results
@@ -1451,7 +1536,7 @@ def python_reference_families(
                 configs=configs,
             ): name
             for name, src_dir, emitted_flavors, configs in golden_emitter_tasks(
-                families, flavors, config_ends
+                families, flavors, config_ends, selection
             )
         }
         for future in as_completed(futures):
@@ -1606,6 +1691,16 @@ def main():
         "Python reference hashes, and the flavor is a lowering argument, so "
         "any host can record or check every flavor this way.",
     )
+    ap.add_argument(
+        "--blessed-duplicates",
+        type=BlessedDuplicates,
+        choices=list(BlessedDuplicates),
+        default=BlessedDuplicates.CHECK,
+        help="with --python-only --check-golden --mode ll: what to do with a "
+        "blessed config whose LLVM IR, at every flavor checked, is the IR of a "
+        "lower config of its family: check it like any other (check, the "
+        "default), leave it out (skip), or check those configs alone (only)",
+    )
     add_shard_argument(
         ap,
         help="with --python-only --check-golden: check only the families of this "
@@ -1639,6 +1734,14 @@ def main():
         flavors = [f for f in args.flavor.split(",") if f.strip()] or [""]
     if len(flavors) > 1 and not (args.python_only and kind == LL):
         ap.error("several --flavor values need --python-only --mode ll")
+    if args.blessed_duplicates is not BlessedDuplicates.CHECK and not (
+        args.python_only and args.check_golden and kind == LL
+    ):
+        ap.error(
+            f"--blessed-duplicates failed - --blessed-duplicates="
+            f"{args.blessed_duplicates.value}, expected --python-only "
+            "--check-golden --mode ll"
+        )
 
     fams = find_families(python_only=args.python_only)
     if args.only:
@@ -1661,31 +1764,47 @@ def main():
     scope = [name for name, _ in fams] if (args.only or args.exclude) else None
 
     if args.python_only:
+        selected = list(dict.fromkeys(selected_llvm_flavor(f) for f in flavors))
+        selection = EVERY_CONFIG
+        if args.blessed_duplicates is not BlessedDuplicates.CHECK:
+            selection = ConfigSelection(
+                args.blessed_duplicates,
+                blessed_duplicate_configs(_golden_files(args, fams), selected),
+            )
         if not fams:
             # Checking nothing would print GOLDEN OK; recording nothing would
             # empty the section. A typo in --only must not do either.
             print(f"\nNO_FAMILIES: {GATE_FAIL['NO_FAMILIES']}")
             return 1
+        if selection.policy is BlessedDuplicates.ONLY:
+            fams = [(name, d) for name, d in fams if name in selection.duplicates]
+            if not fams:
+                # Not an error: no blessed config in scope repeats a lower
+                # one, and the entry that skips duplicates checks them all.
+                if listing is not None:
+                    ShardKeyListing({}).write(listing)
+                    return 0
+                print("\nno blessed duplicates in scope; nothing to check")
+                return 0
         if listing is not None:
-            _shard_key_listing(args, kind, flavors, fams).write(listing)
+            _shard_key_listing(args, kind, flavors, fams, selection).write(listing)
             return 0
         run_fams = fams
         if args.shard_from_gtest_env:
             print(header_line(shard))
         if shard is not None:
             # Split by family, counted by case, as the key listing names them.
-            cases = _shard_key_listing(args, kind, flavors, fams).key_of_case
-            print(shard.split_line(cases.values()))
+            cases = _shard_key_listing(args, kind, flavors, fams, selection)
+            print(shard.split_line(cases.key_of_case.values()))
             run_fams = [(name, d) for name, d in fams if shard.owns(name)]
         status = 0
-        selected = list(dict.fromkeys(selected_llvm_flavor(f) for f in flavors))
         config_ends = blessed_config_ends(_golden_files(args, run_fams))
         jobs = args.jobs or _default_family_workers(
-            len(golden_emitter_tasks(run_fams, selected, config_ends)),
+            len(golden_emitter_tasks(run_fams, selected, config_ends, selection)),
             GOLDEN_CHILDREN_PER_TASK,
         )
         references = python_reference_families(
-            run_fams, selected, args.mode, args.canonical, jobs, config_ends
+            run_fams, selected, args.mode, args.canonical, jobs, config_ends, selection
         )
         for flavor in selected:
             print(
@@ -1702,7 +1821,9 @@ def main():
                 )
                 status = 1
                 continue
-            status |= _golden_step(args, kind, flavor, cur, scope, [], fams, shard)
+            status |= _golden_step(
+                args, kind, flavor, cur, scope, [], fams, shard, selection
+            )
         return status
 
     # A golden is per flavor, so its runs always pin one; a plain parity run
@@ -1837,11 +1958,21 @@ def _misrouted_families(kind, flavor, fams) -> list[str]:
     return sorted(found)
 
 
-def _golden_step(args, kind, flavor, cur, scope, failures, fams, shard=None):
+def _golden_step(
+    args,
+    kind,
+    flavor,
+    cur,
+    scope,
+    failures,
+    fams,
+    shard=None,
+    selection: ConfigSelection = EVERY_CONFIG,
+):
     """Record `cur` into the golden, or check it against the golden, one
     golden file at a time. `fams` are the families the run selected; with a
     `shard`, `cur` holds only the families that shard owns, and only those are
-    checked."""
+    checked; a check compares the blessed configs `selection` runs."""
     files = _golden_files(args, fams)
     if args.check_golden and len(files) > 1:
         sections = {
@@ -1876,16 +2007,26 @@ def _golden_step(args, kind, flavor, cur, scope, failures, fams, shard=None):
                 print(f"\nno family of {golden_file} falls in this shard")
             continue
         status |= _golden_step_file(
-            args, kind, flavor, golden_file, store, file_cur, file_scope, failures
+            args,
+            kind,
+            flavor,
+            golden_file,
+            store,
+            file_cur,
+            file_scope,
+            failures,
+            selection,
         )
     return status
 
 
-def _shard_key_listing(args, kind, flavors, fams) -> ShardKeyListing:
+def _shard_key_listing(
+    args, kind, flavors, fams, selection: ConfigSelection = EVERY_CONFIG
+) -> ShardKeyListing:
     """The cases a sharded golden check splits, keyed by family as the shards
-    split them: each blessed config of each selected family at each flavor the
-    run emits it at (``emission_flavors``). A family with no blessed config is
-    one case."""
+    split them: each blessed config ``selection`` runs of each selected family
+    at each flavor the run emits it at (``emission_flavors``). A family with no
+    blessed config is one case."""
     key_of_case = {}
     files = _golden_files(args, fams)
     selected = list(dict.fromkeys(selected_llvm_flavor(f) for f in flavors))
@@ -1893,9 +2034,10 @@ def _shard_key_listing(args, kind, flavors, fams) -> ShardKeyListing:
         store = GoldenStore.load(golden_file)
         for family in sorted(names):
             for flavor in emission_flavors(family, selected):
-                configs = store.section(kind, flavor).get(family) or {"": ""}
-                for config in configs:
-                    key_of_case[f"{family}/{flavor}/{config}"] = family
+                blessed = store.section(kind, flavor).get(family) or {"": ""}
+                for config in blessed:
+                    if config == "" or selection.runs(family, config):
+                        key_of_case[f"{family}/{flavor}/{config}"] = family
     return ShardKeyListing(key_of_case)
 
 
@@ -1911,9 +2053,19 @@ def _shard_scope(
     return sorted(family for family in scope if shard.owns(family))
 
 
-def _golden_step_file(args, kind, flavor, golden_file, store, cur, scope, failures):
+def _golden_step_file(
+    args,
+    kind,
+    flavor,
+    golden_file,
+    store,
+    cur,
+    scope,
+    failures,
+    selection: ConfigSelection = EVERY_CONFIG,
+):
     """Record `cur` into `golden_file` (loaded as `store`), or check it
-    against that file."""
+    against that file's blessed configs that `selection` runs."""
     where = f"{kind}[{flavor}]" if kind == LL else kind
     if args.record_golden:
         # The golden records the PYTHON reference sha per config, which is the
@@ -1958,9 +2110,19 @@ def _golden_step_file(args, kind, flavor, golden_file, store, cur, scope, failur
             + rerecord_hint(GOLDEN_NAME, stale)
         )
         return 1
-    result = compare(blessed, cur, families=scope)
+    checked = {
+        family: {c: sha for c, sha in configs.items() if selection.runs(family, c)}
+        for family, configs in blessed.items()
+    }
+    result = compare(checked, cur, families=scope)
     print(f"\n=== GOLDEN CHECK ({where}, {golden_file}) ===")
     print(f"  blessed configs : {result.blessed}")
+    if selection.policy is not BlessedDuplicates.CHECK:
+        left_out = compare(blessed, {}, families=scope).blessed - result.blessed
+        print(
+            f"  left out        : {left_out} "
+            f"(--blessed-duplicates {selection.policy.value})"
+        )
     print(f"  UNBLESSED CHANGE: {len(result.changed)}")
     print(f"  MISSING (gone)  : {len(result.missing)}")
     print(f"  NEW (unblessed) : {len(result.new)}")
