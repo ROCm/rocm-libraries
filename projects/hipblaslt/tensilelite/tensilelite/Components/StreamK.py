@@ -655,6 +655,8 @@ class StreamK(TileProcessingStrategy):
         either: its StreamKLocalStart * GlobalReadIncs K offset is applied to the
         TDM descriptor address, and GlobalReadIncs already carries the MI factor.
         """
+        if tc == "A" and mxopt.enabled(kernel,"AIHPBLAS-5998-preshuffle") and mxopt.aihpblas_5998_preshuffle.aihpblas_5998_preshuffle_splitk128_gate(kernel):
+            return 16
         if tc not in ("A", "B"):
             return 1
         if not kernel["ProblemType"].get("SwizzleTensor%s" % tc):
@@ -5225,4 +5227,5 @@ class StreamKKernelState:
     return module
 
 
+from tensilelite.Components.Subtile import mxopt
 from tensilelite.Components.Subtile.mxopt.aihpblas_5999_compact_scales import aihpblas_5999_compact_scales_is_compact_subtile

@@ -2931,7 +2931,11 @@ class Solution(collections.abc.Mapping):
     pass
     pass
     pass
-    pass
+    if (mxopt.enabled(state, 'AIHPBLAS-5998-preshuffle')
+            and mxopt.aihpblas_5998_preshuffle.aihpblas_5998_preshuffle_can_reject_incompatible_weight_layout(
+                printRejectionReason, state)
+    ):
+        return
     pass
     if (mxopt.enabled(state, 'scale-preload')
             and mxopt.scale_preload.scale_preload_validate_dependencies(
