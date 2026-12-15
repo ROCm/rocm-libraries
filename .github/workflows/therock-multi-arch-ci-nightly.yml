@@ -101,8 +101,8 @@ jobs:
       rocm_rpm_package_version: ${{ needs.setup.outputs.rocm_rpm_package_version }}
       test_type: ${{ needs.setup.outputs.test_type }}
       external_repo_config: ${{ needs.setup.outputs.external_repo_config }}
-      # Empty string triggers full test run in downstream workflow
-      changed_projects: ''
+      # A nightly has no diff, so setup reports the monorepo scope; empty would test everything.
+      changed_projects: ${{ needs.setup.outputs.changed_projects }}
       repository: ROCm/TheRock
       ref: ed701ce717a48a1cadf67d6af0f3df270babbd0d # 2026-12-11
     permissions:
@@ -126,8 +126,8 @@ jobs:
       rocm_msi_package_version: ${{ needs.setup.outputs.rocm_msi_package_version }}
       test_type: ${{ needs.setup.outputs.test_type }}
       external_repo_config: ${{ needs.setup.outputs.external_repo_config }}
-      # Empty string triggers full test run in downstream workflow
-      changed_projects: ''
+      # Scope to rocm-libraries components; see the Linux job.
+      changed_projects: ${{ needs.setup.outputs.changed_projects }}
       repository: ROCm/TheRock
       ref: ed701ce717a48a1cadf67d6af0f3df270babbd0d # 2026-12-11
     permissions:
