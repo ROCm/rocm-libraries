@@ -2022,6 +2022,11 @@ _CONFIGS[137] = {**_CONFIGS[5], "block_m_per_warp": 32, "dropout_mask": True}
 _CONFIGS[138] = {**_CONFIGS[62], "dropout_mask": True}
 _CONFIGS[139] = {**_CONFIGS[6], "dropout_mask": True}
 
+# --- idx140-141: dropout with the additive bias (Philox on the transposed 32x32
+# bias combo, the explicit mask on P_lds with LSE).
+_CONFIGS[140] = {**_CONFIGS[109], "dropout": True}
+_CONFIGS[141] = {**_CONFIGS[117], "dropout_mask": True}
+
 
 def _spec(idx: int) -> UnifiedAttention2DTiledSpec:
     if idx not in _CONFIGS:

@@ -15,6 +15,7 @@ from rocke.tests.gpu import current_device_arch_in
 from ._unified_dropout_gpu import (
     Case,
     MaskCase,
+    check_bias_with_dropout,
     check_explicit_mask,
     check_mask,
     check_output_and_lse,
@@ -76,3 +77,22 @@ def test_output_and_lse(gfx950, case):
 @pytest.mark.parametrize("case", _ids(_EXPLICIT_CASES))
 def test_explicit_mask(gfx950, case):
     check_explicit_mask(case, _ARCH)
+
+
+# Bias with dropout on the bodies that add a bias (the register-PV body has no bias
+# score site: a bias problem goes to the LDS body). (case, explicit mask, head
+# broadcast bias).
+_BIAS_CASES = [
+    (Case("t32_causal", (300, 77, 260), (300, 200, 303), True, "bf16", 128, "t32", 0.3, "device"), False, False),
+    (Case("t32_mask", (300, 40, 260), (128, 100, 203), False, "bf16", 128, "t32", 0.0, "value"), True, True),
+    (Case("plds_fp16_d64", (64, 5, 90), (64, 90, 201), False, "fp16", 64, "plds", 0.2, "mixed"), False, True),
+    (Case("plds_mask_causal", (200, 33, 128), (256, 301, 128), True, "bf16", 128, "plds", 0.0, "device"), True, False),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "case, explicit, bcast_head",
+    [pytest.param(*c, id=c[0].name) for c in _BIAS_CASES],
+)
+def test_bias_with_dropout(gfx950, case, explicit, bcast_head):
+    check_bias_with_dropout(case, _ARCH, explicit=explicit, bcast_head=bcast_head)

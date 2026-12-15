@@ -345,6 +345,62 @@ class DropoutSpecTest(unittest.TestCase):
         self.assertRegex(ir_on, rf"load {load}, ptr addrspace\(1\) [^\n]*, align 4\n")
 
 
+class DropoutWithBiasTest(unittest.TestCase):
+    """Dropout with an additive bias on the gfx950 bodies that add one (a bias
+    problem leaves the register-PV body for the LDS body): the bias is added to
+    the scores before the softmax and dropout drops P after it."""
+
+    _BIAS_BODIES = ("t32", "plds")
+
+    def test_signature_params_and_ir(self):
+        for flag in _FLAGS:
+            for body in self._BIAS_BODIES:
+                with self.subTest(flag=flag, body=body):
+                    self._check(body, flag)
+
+    def _check(self, body, flag):
+        _, param_names = _FLAGS[flag]
+        spec = _spec_for(
+            "gfx950", body, emit_lse=True, use_additive_bias=True, **{flag: True}
+        )
+        n = len(param_names)
+        sig = au.tiled_2d_signature(
+            "gfx950", "bf16", include_additive_bias=True, emit_lse=True, **{flag: True}
+        )
+        biased = au.tiled_2d_signature(
+            "gfx950", "bf16", include_additive_bias=True, emit_lse=True
+        )
+        self.assertEqual([a["name"] for a in sig[-n:]], param_names)
+        self.assertEqual(sig[:-n], biased)
+        kernel = _KERNELS["gfx950"].build_unified_attention_2d_tiled(spec)
+        self.assertEqual([p.name for p in kernel.params], [a["name"] for a in sig])
+        assert_dropout_ir(
+            self, kernel, lower_kernel_to_llvm(kernel, arch="gfx950"), flag
+        )
+
+    def test_cpp_engine_emits_the_same_llvm_ir(self):
+        engine = import_or_skip_until("rocke_engine", BUILD_VARIANT)
+        lower = engine.gfx950_attention_tiled_2d_lower_llvm
+        for flag in _FLAGS:
+            for body in self._BIAS_BODIES:
+                with self.subTest(flag=flag, body=body):
+                    # The C++ spec has no right_bound: causal specs only.
+                    spec = _spec_for(
+                        "gfx950",
+                        body,
+                        emit_lse=True,
+                        right_bound=0,
+                        use_additive_bias=True,
+                        **{flag: True},
+                    )
+                    expected = lower_with_engine(
+                        _KERNELS["gfx950"].build_unified_attention_2d_tiled(spec),
+                        "gfx950",
+                        engine="python",
+                    )
+                    self.assertEqual(lower(asdict(spec), "gfx950"), expected)
+
+
 class DropoutCppEngineTest(unittest.TestCase):
     """The C++ builder serves these kernels without Python and must emit the
     same mask. Developer builds only: CI does not build the rocke_engine

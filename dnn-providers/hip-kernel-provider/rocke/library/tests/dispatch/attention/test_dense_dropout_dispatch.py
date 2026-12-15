@@ -142,6 +142,18 @@ def test_dense_layout_request_is_served_by_dense_with_dropout(arch):
 
 @pytest.mark.parametrize("arch", _ARCHES)
 @pytest.mark.parametrize("form", _FORMS)
+def test_dense_serves_dropout_with_an_additive_bias(arch, form):
+    result = dispatch_attention(
+        _request(arch, layout="dense", use_attn_bias=True, **_FORMS[form])
+    )
+    assert result.spec.path == "dense"
+    spec = result.spec.kernel_spec
+    assert spec.use_additive_bias is True
+    assert getattr(spec, form) is True
+
+
+@pytest.mark.parametrize("arch", _ARCHES)
+@pytest.mark.parametrize("form", _FORMS)
 def test_dropout_keeps_one_kv_segment(arch, form):
     off = dispatch_attention(_chunk_request(arch))
     on = dispatch_attention(_chunk_request(arch, **_FORMS[form]))

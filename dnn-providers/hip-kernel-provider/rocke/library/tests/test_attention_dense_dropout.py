@@ -242,6 +242,43 @@ class DropoutSpecTest(unittest.TestCase):
         self.assertRegex(ir_on, r"load <4 x float>, ptr addrspace\(1\) [^\n]*, align 4")
 
 
+# The additive bias's pointer and its batch, head and query-row strides.
+_BIAS_PARAMS = 4
+
+
+class DropoutWithBiasTest(unittest.TestCase):
+    """Dropout with an additive bias: the bias is added to the scores before the
+    softmax and dropout drops P after it, so the kernel takes both blocks."""
+
+    def test_signature_and_params(self):
+        for flag in _FLAGS:
+            for arch, (mod, _) in _ARCHS.items():
+                with self.subTest(flag=flag, arch=arch):
+                    self._check(mod, arch, flag)
+
+    def _check(self, mod, arch, flag):
+        suffix, param_names = _FLAGS[flag]
+        biased = _spec(arch, persistent=False, use_additive_bias=True)
+        on = dataclasses.replace(biased, **{flag: True})
+        self.assertRegex(on.kernel_name(), rf"{suffix}(_|$)")
+        self.assertNotEqual(
+            mod.attention_dense_cache_key(on, arch=arch),
+            mod.attention_dense_cache_key(biased, arch=arch),
+        )
+        sig = [a["name"] for a in mod.attention_dense_signature(on)]
+        n, tail = len(param_names), _BIAS_PARAMS + _DENSE_STRIDE_PARAMS
+        # The dropout block sits before the bias block, which sits before the strides.
+        self.assertEqual(sig[-n - tail : -tail], param_names)
+        self.assertEqual(
+            sig[: -n - tail] + sig[-tail:],
+            [a["name"] for a in mod.attention_dense_signature(biased)],
+        )
+        kernel = mod.build_attention_dense(on)
+        self.assertEqual([p.name for p in kernel.params], sig)
+        ir = lower_kernel_to_llvm(kernel, arch=arch)
+        assert_dropout_ir(self, kernel, ir, flag, branch_results=32)
+
+
 class DropoutRowIndexTest(unittest.TestCase):
     def test_row_index_past_i32(self):
         # Varlen: num_seqs * Hq * max_sq passes 2**31 while the tokens fit; the
@@ -386,24 +423,34 @@ class DropoutLaunchBindingTest(unittest.TestCase):
                     with self.subTest(arch=arch, persistent=persistent, form=form):
                         self._check_binding(mod, arch, persistent, form)
 
-    def _check_binding(self, mod, arch, persistent, form):
+    def test_runner_binds_the_kernel_params_with_a_bias(self):
+        # The bias bodies are grid-only on gfx950.
+        for arch, (mod, _) in _ARCHS.items():
+            for form in ("philox", "mask"):
+                with self.subTest(arch=arch, form=form):
+                    self._check_binding(mod, arch, False, form, bias=True)
+
+    def _check_binding(self, mod, arch, persistent, form, bias=False):
         import rocke.helpers.compile as compile_mod
         import rocke.runtime as runtime_mod
 
         b, s, hq, hkv, d = 2, 512, 8, 8, 128
+        extra = {"use_additive_bias": True} if bias else {}
         if form == "philox":
-            spec = _spec(arch, persistent=persistent, dropout=True)
+            spec = _spec(arch, persistent=persistent, dropout=True, **extra)
             drop = dict(
                 dropout_seed=HostArray((1,), "i64"), dropout_offset=7, dropout_p=0.1
             )
             names_want = PARAM_NAMES
         else:
-            spec = _spec(arch, persistent=persistent, dropout_mask=True)
+            spec = _spec(arch, persistent=persistent, dropout_mask=True, **extra)
             drop = dict(
                 dropout_mask=HostArray((1, hq, s, s), DROPOUT_MASK_DTYPE),
                 dropout_scale=HostArray((1,), "fp32"),
             )
             names_want = MASK_PARAM_NAMES
+        if bias:
+            drop["additive_bias"] = HostArray((1, 1, s, s), "fp32")
         built, bound, compile_kernel, launcher = capture_launches()
         q = HostArray((b, s, hq, d), "bf16")
         kv = HostArray((b, s, hkv, d), "bf16")
@@ -429,6 +476,7 @@ class DropoutLaunchBindingTest(unittest.TestCase):
         self.assertEqual([p.name for p in kernel.params], names)
         self.assertLessEqual(set(names), set(vals))
         self.assertEqual({n for n in vals if n.startswith("dropout")}, set(names_want))
+        self.assertEqual(any("bias" in n for n in names), bias)
 
 
 class DropoutMaskTileTest(unittest.TestCase):

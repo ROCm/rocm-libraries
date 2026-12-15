@@ -55,6 +55,9 @@ from rocke.tests.host_arrays import HostArray
 
 from ._attention_tolerance import LSE_TOLERANCE, attention_tolerance
 from ._dense_bias_common import (
+    DROPOUT_FORMS,
+    check_bias_with_dropout,
+    extents,
     BIAS_SHAPES,
     MASKS,
     SHAPE_FOR_MASK,
@@ -923,3 +926,24 @@ def test_runtime_shape_bias_kernel_serves_another_shape(tile):
         out, _ = _launch(spec, q, k, v, bias, scale)
         ref, _ = reference(q, k, v, scale, bias, "top_left")
         assert_close(out, ref, attention_tolerance(dtype), f"{batch}/{seq}")
+
+
+# (mask, bias shape): each mask once, with a different bias shape each.
+_DROPOUT_CASES = [
+    ("none", "full"),
+    ("top_left", "head_bcast"),
+    ("bottom_right", "key_row"),
+    ("window", "batch_bcast"),
+]
+
+
+@pytest.mark.parametrize("form", DROPOUT_FORMS)
+@pytest.mark.parametrize(
+    "mask, bias_name", _DROPOUT_CASES, ids=[f"{m}-{n}" for m, n in _DROPOUT_CASES]
+)
+def test_bias_with_dropout(form, mask, bias_name):
+    """The bias is added before the softmax and dropout drops P after it, with LSE
+    pre-dropout."""
+    sq, skv = extents(mask)
+    spec = _spec("bf16", 64, 4, 2, batch=2, sq=sq, skv=skv, mask=mask, lse=True)
+    check_bias_with_dropout(spec, form, bias_name, mask, arch=_ARCH)

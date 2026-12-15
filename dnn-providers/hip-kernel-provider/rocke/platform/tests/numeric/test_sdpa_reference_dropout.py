@@ -42,6 +42,27 @@ def test_dense_matches_the_definition():
     assert not np.allclose(o, o_ref)
 
 
+def test_bias_is_added_before_the_softmax_and_dropout_after_it():
+    q, k, v = _dense(2)
+    p = 0.25
+    # A head-broadcast bias with a -inf entry: it masks its key before dropout.
+    bias = np.random.default_rng(3).standard_normal((B, 1, 5, 6))
+    bias[0, 0, 1, 2] = -np.inf
+    mask = philox_keep_mask(B, HQ, 5, 6, p, seed=5, offset=9)
+    o, lse = sdpa_reference(
+        q, k, v, bias=bias, dropout_mask=mask, dropout_scale=dropout_scale(p)
+    )
+    _, lse_ref = sdpa_reference(q, k, v, bias=bias)
+    np.testing.assert_array_equal(lse, lse_ref)  # LSE stays pre-dropout
+    scale = 1.0 / np.sqrt(D)
+    for b in range(B):
+        for h in range(HQ):
+            s = q[b, h] @ k[b, h // 2].T * scale + bias[b, 0]
+            prob = np.exp(s - lse_ref[b, h][:, None])
+            want = (prob * mask[b, h] / (1.0 - p)) @ v[b, h // 2]
+            np.testing.assert_allclose(o[b, h], want, rtol=1e-12, atol=1e-12)
+
+
 def test_all_kept_with_scale_one_is_no_dropout():
     q, k, v = _dense(1)
     o, lse = sdpa_reference(q, k, v, dropout_mask=np.ones(1), dropout_scale=1.0)

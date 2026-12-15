@@ -1255,6 +1255,45 @@ TEST_P(TestAttentionDenseBiasMatch, ServesNoBiasGraphWithASlidingWindowFromTheSh
     }
 }
 
+/// No dense kernel takes an additive bias together with dropout, so a graph with both must
+/// find no candidate among the shipped kernels (the bias kernels without dropout of the home
+/// catalog and the dropout kernels without a bias of its satellite) and the engine declines it.
+/// Each half is served alone (the controls that keep this from passing for an unrelated
+/// reason). A record carrying both, which no catalog ships, is declined too: the dropout
+/// contract would otherwise launch it without the bias arguments.
+TEST_P(TestAttentionDenseBiasMatch, ServesNoBiasGraphWithDropoutFromTheShippedKernels)
+{
+    const auto candidate = [&](int64_t bias, DropoutForm form) {
+        auto kernel = withDropoutForm(makeKernel(arch(), baseGraph()), form);
+        kernel.metadata[std::string("use_additive_bias")] = bias;
+        return kernel;
+    };
+    const auto servedBy = [&](const GraphSpec& spec, const KernelDefinition& kernel) {
+        return matchesKernel(arch(), spec, kernel);
+    };
+
+    for(const auto form : {DropoutForm::PHILOX, DropoutForm::MASK})
+    {
+        SCOPED_TRACE(form == DropoutForm::PHILOX ? "philox" : "explicit mask");
+        const auto biasGraph = withBias({BATCH, HEADS, SEQ, SEQ});
+        const auto dropoutGraph = withDropout(baseGraph(), form);
+        const auto both = withDropout(biasGraph, form);
+        ASSERT_TRUE(matchGraph(arch(), both).has_value());
+
+        // The shipped kernels: bias without dropout, dropout without bias, and plain.
+        for(const auto& kernel :
+            {candidate(1, DropoutForm::NONE), candidate(0, form), candidate(0, DropoutForm::NONE)})
+        {
+            EXPECT_FALSE(servedBy(both, kernel));
+        }
+        EXPECT_FALSE(servedBy(both, candidate(1, form)));
+
+        // Controls: each half is served by the candidate built for it.
+        EXPECT_TRUE(servedBy(dropoutGraph, candidate(0, form)));
+        EXPECT_TRUE(servedBy(biasGraph, candidate(1, DropoutForm::NONE)));
+    }
+}
+
 /// A bias body addresses packed Q, K, V and O, so a bias graph whose operands are not packed BSHD
 /// has no candidate. The graph match declines it by name, under the attn_mask cause, naming the
 /// first stride a bias kernel would misread. Each graph without its bias is served (the control

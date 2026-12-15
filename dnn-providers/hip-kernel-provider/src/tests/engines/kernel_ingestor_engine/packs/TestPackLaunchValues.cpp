@@ -1244,10 +1244,16 @@ MetadataValues denseValues(const attention_dense::AttentionDenseArch& arch,
 {
     using attention_dropout::DropoutForm;
     const auto form = launch.binding.dropout.form;
-    const auto& contract = form == DropoutForm::PHILOX ? arch.dropoutContract
-                           : form == DropoutForm::MASK ? arch.dropoutMaskContract
-                                                       : arch.currentContract;
-    return launchValuesUnder(contract.symbol,
+    const auto* contract = &arch.currentContract;
+    if(form == DropoutForm::PHILOX)
+    {
+        contract = &arch.dropoutContract;
+    }
+    else if(form == DropoutForm::MASK)
+    {
+        contract = &arch.dropoutMaskContract;
+    }
+    return launchValuesUnder(contract->symbol,
                              arch,
                              launch.binding,
                              launch.problem,

@@ -2120,6 +2120,17 @@ static int make_spec(int idx, rocke_attention_tiled_2d_spec_t* s)
         make_spec(6, s);
         s->dropout_mask = true;
         break;
+
+    /* --- idx140-141: dropout with the additive bias (lockstep with the Python
+     *     _CONFIGS[140..141]). */
+    case 140:
+        make_spec(109, s);
+        s->dropout = true;
+        break;
+    case 141:
+        make_spec(117, s);
+        s->dropout_mask = true;
+        break;
     default:
         return -1;
     }

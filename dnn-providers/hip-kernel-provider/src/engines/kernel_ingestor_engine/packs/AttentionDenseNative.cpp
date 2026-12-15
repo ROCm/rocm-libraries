@@ -1557,6 +1557,15 @@ bool kernelMatches(const MatchContext& context,
         {
             return false;
         }
+        // No dense contract carries both, and a dropout contract would drop the bias
+        // arguments, so a record of both forms serves nothing.
+        if(*addsBias
+           && attention_dropout::candidateDropoutForm(kernel)
+                  != std::optional<attention_dropout::DropoutForm>{
+                      attention_dropout::DropoutForm::NONE})
+        {
+            return false;
+        }
     }
 
     // No per-block check here: a block that sees no key tile runs a zero-trip key loop and the
@@ -2135,6 +2144,18 @@ public:
     {
         const auto launch = resolveLaunch(context, bound, kernel, _arch);
         const bool writesLse = launch.binding.stats != ATTENTION_DENSE_NO_STATS;
+
+        // The dropout contract below replaces the bias one, which would launch the kernel
+        // without its bias arguments, so the pair is refused before either is chosen.
+        if(launch.binding.bias.has_value()
+           && launch.binding.dropout.form != attention_dropout::DropoutForm::NONE)
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                std::string(_arch.label)
+                    + " attention_dense: no dense contract carries an additive bias together "
+                      "with dropout");
+        }
 
         // kernel_match pairs a bias graph with a bias candidate only, so the binding and the
         // kernel agree here; the same defence in depth, since a bias adds kernel arguments. A

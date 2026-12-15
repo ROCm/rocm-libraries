@@ -16,6 +16,8 @@ Each case names the body it covers and fails if dispatch moves it to another.
   the reference with the same mask and scale, LSE bit for bit against the
   mask-off launch. Cases vary the mask's values, broadcast and row stride, the
   band and the scale's form; the cases themselves live in the per-arch files.
+* An additive bias with either form (:func:`check_bias_with_dropout`): the bias
+  is added before the softmax and dropout drops P after it.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ import numpy as np
 from kernels.common import attention_unified as au
 from kernels.common._attention_dropout import DROPOUT_MASK_DTYPE
 from rocke.numeric import storage
+from rocke.numeric.compare import tolerance_excess
 from rocke.numeric.philox_dropout import dropout_scale
 from rocke.numeric.sdpa_reference import sdpa_reference
 from rocke.runtime.device_array import DeviceArray, host_values
@@ -293,3 +296,78 @@ def check_explicit_mask(case: MaskCase, arch: str) -> None:
         ),
         finite_lse=True,
     )
+
+
+def check_bias_with_dropout(case: Case, arch: str, *, explicit: bool, bcast_head: bool):
+    """O against the reference with an fp32 bias (one head row shared by every
+    head when ``bcast_head``) and dropout (the Philox mask of ``case``, or with
+    ``explicit`` a real-valued mask tensor), LSE against the reference's and equal
+    bit for bit to the bias launch without dropout. Both the bias and the dropout
+    must move O past the tolerance, so a kernel that dropped either would fail."""
+    flag = "dropout_mask" if explicit else "dropout"
+    inputs = _inputs(
+        case, identity=False, seed=4, use_additive_bias=True, **{flag: True}
+    )
+    problem = inputs.problem
+    _check_body(case, problem, arch)
+    sq, sk = problem.max_seqlen_q, problem.max_seqlen_k
+    heads = 1 if bcast_head else HQ
+    bias = (
+        2 * np.random.default_rng(5).standard_normal((problem.num_seqs, heads, sq, sk))
+    ).astype(np.float32)
+    bias_args = dict(
+        additive_bias=DeviceArray(bias),
+        additive_bias_batch_stride=heads * sq * sk,
+        additive_bias_head_stride=0 if bcast_head else sq * sk,
+        additive_bias_sq_stride=sk,
+    )
+    if explicit:
+        mask_case = MaskCase(
+            case.name,
+            case.q_lens,
+            case.kv_lens,
+            case.dtype,
+            case.head_size,
+            case.body,
+            "real",
+            case.form,
+        )
+        mask, stored = _mask_inputs(mask_case, problem)
+        dropout = dict(
+            dropout_mask=mask, dropout_scale=scale_arg(MASK_SCALE, case.form)
+        )
+        ref_drop = dict(dropout_mask=stored, dropout_scale=MASK_SCALE)
+    else:
+        dropout = dropout_args(case.form, case.p)
+        ref_drop = dict(
+            dropout_mask=_keep(case, problem), dropout_scale=dropout_scale(case.p)
+        )
+    out, lse = _run(inputs, problem, case, **bias_args, **dropout)
+    off = dataclasses.replace(problem, **{flag: False})
+    _, lse_off = _run(inputs, off, case, backend="tiled", **bias_args)
+    offsets = [list(itertools.accumulate((0, *n))) for n in (case.q_lens, case.kv_lens)]
+
+    def reference(with_bias=True, with_dropout=True):
+        return sdpa_reference(
+            inputs.q,
+            inputs.k,
+            inputs.v,
+            q_offsets=offsets[0],
+            kv_offsets=offsets[1],
+            causal_bottom_right=case.causal,
+            bias=bias.astype(np.float64) if with_bias else None,
+            **(ref_drop if with_dropout else {}),
+        )
+
+    ref, ref_lse = reference()
+    tol = attention_tolerance(case.dtype)
+    assert_close(out, ref, tol, case.name)
+    got, off_lse = (host_values(x).reshape(-1, HQ) for x in (lse, lse_off))
+    assert_close(got, ref_lse, LSE_TOLERANCE, f"{case.name}: LSE")
+    np.testing.assert_array_equal(got, off_lse)
+    for what, other in (
+        ("bias", reference(with_bias=False)[0]),
+        ("dropout", reference(with_dropout=False)[0]),
+    ):
+        moved = tolerance_excess(host_values(out), other, tol)
+        assert moved > 5, f"{case.name}: the {what} moved O only {moved:.3g} bounds"

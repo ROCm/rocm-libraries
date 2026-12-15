@@ -185,6 +185,8 @@ static int make_spec(long idx, rocke_gfx950_attention_dense_spec_t* s)
         ROW(125, s->dropout_mask = true; PAGED; b->sliding_window = 256);
         ROW(126, s->dropout_mask = true; WIDE);
         ROW(127, s->dropout_mask = true; OPT(exp_per_pv_step, 2); s->pv_loop_order = "k_major");
+        ROW(128, BIAS; s->dropout = true; s->emit_lse = true);
+        ROW(129, BIAS; s->dropout_mask = true; LENGTHS(500, 500); b->ragged = true);
     default:
         return -1;
     }

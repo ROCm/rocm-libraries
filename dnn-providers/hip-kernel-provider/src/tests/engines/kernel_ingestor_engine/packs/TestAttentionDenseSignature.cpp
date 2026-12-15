@@ -851,6 +851,26 @@ TEST_P(TestAttentionDenseBiasSignature, AcceptsTheBiasAbiThePythonDeclares)
         << "the pack refused the argument list the rocKE builder declares: " << failure;
 }
 
+/// A bias graph with dropout is refused before any contract is chosen, even for a record
+/// that carries both forms: the dropout contract would launch it without the bias arguments.
+TEST_P(TestAttentionDenseBiasSignature, RefusesABiasGraphWithDropoutForAnyCandidate)
+{
+    constexpr const char* MARKER
+        = "no dense contract carries an additive bias together with dropout";
+    for(const auto form : {DropoutForm::PHILOX, DropoutForm::MASK})
+    {
+        SCOPED_TRACE(form == DropoutForm::PHILOX ? "philox" : "explicit mask");
+        auto kernel = withDropoutForm(makeKernel(arch(), pythonBiasAbi(arch())), form);
+        kernel.metadata[std::string("use_additive_bias")] = int64_t{1};
+
+        const Graph both(arch(), withDropout(withBias({BATCH, 1, SEQ, SEQ}), form));
+        const auto bound = both.match();
+        ASSERT_TRUE(bound.has_value());
+        const std::string failure = attention_dense_graphs::prepareFailure(both, *bound, kernel);
+        EXPECT_NE(failure.find(MARKER), std::string::npos) << failure;
+    }
+}
+
 TEST_P(TestAttentionDenseBiasSignature, RefusesThePlainFormForABiasCandidate)
 {
     // A bias candidate whose object records no bias tail: the launch passes four arguments

@@ -4094,6 +4094,13 @@ GFX950_ATTENTION_TILED_2D += [
     {**GFX950_ATTENTION_TILED_2D[62], "dropout_mask": True},
     {**GFX950_ATTENTION_TILED_2D[6], "dropout_mask": True},
 ]
+# idx140-141: dropout with the additive bias: the transposed 32x32 combo the
+# selector builds for a biased problem (109) with Philox, P_lds with LSE (117)
+# with the explicit mask.
+GFX950_ATTENTION_TILED_2D += [
+    {**GFX950_ATTENTION_TILED_2D[109], "dropout": True},
+    {**GFX950_ATTENTION_TILED_2D[117], "dropout_mask": True},
+]
 
 
 GFX942_ATTENTION_TILED_3D += [

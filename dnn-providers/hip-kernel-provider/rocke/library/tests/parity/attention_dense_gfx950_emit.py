@@ -218,6 +218,9 @@ _CONFIGS = (
     dict(dropout_mask=True, **_PAGED),  # 125
     dict(dropout_mask=True, **_WIDE),  # 126
     dict(dropout_mask=True, exp_per_pv_step=2, pv_loop_order="k_major"),  # 127
+    # Dropout with the additive bias: the bias joins S before the softmax.
+    dict(dropout=True, emit_lse=True, **_BIAS),  # 128
+    dict(dropout_mask=True, seqlen_q=500, seqlen_kv=500, ragged=True, **_BIAS),  # 129
 )
 
 
