@@ -404,7 +404,11 @@ def _describe_failure(item, call, row, folded):
     path = _inflight_marker_path(os.environ.get("PYTEST_XDIST_WORKER"))
     marker = _read_marker(path, item.nodeid) if path else None
     row["fail_side"] = _fail_side(item.nodeid, call.excinfo, folded, marker)
-    row["stage"] = marker["stage"] if marker else ""
+    row["stage"] = (
+        marker["stage"]
+        if marker and marker.get("direction") in (None, "", row["fail_side"])
+        else ""
+    )
     try:
         row["repro"] = _save_repro(item, row)
     except Exception as exc:
@@ -567,7 +571,7 @@ def _save_repro(item, row):
     if (
         root is None
         or saved is None
-        or not saved["records"]
+        or row["fail_side"] not in saved["records"]
         or not hasattr(module, "save_repro")
     ):
         return ""

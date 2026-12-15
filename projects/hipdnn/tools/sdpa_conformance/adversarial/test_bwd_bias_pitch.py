@@ -13,7 +13,11 @@ import hipdnn_sdpa
 import pytest
 import torch
 
-from adversarial._ref import fwd_with_ref_fallback, manual_fp32_attention_fwd_bwd
+from adversarial._ref import (
+    assert_fwd_matches_ref,
+    fwd_with_ref_fallback,
+    manual_fp32_attention_fwd_bwd,
+)
 from adversarial._subprocess import run_in_subprocess
 
 
@@ -79,7 +83,11 @@ def test_bwd_bias_odd_pitch_guarded(
     o = torch.empty((b, h, sq, d), dtype=torch_dtype, device=sdpa_device)
     stats = torch.empty((b, h, sq, 1), dtype=torch.float32, device=sdpa_device)
 
-    fwd_with_ref_fallback(q, k, v, o=o, stats=stats, scale=scale, bias=bias)
+    if (
+        fwd_with_ref_fallback(q, k, v, o=o, stats=stats, scale=scale, bias=bias)
+        is not None
+    ):
+        assert_fwd_matches_ref(q, k, v, o=o, stats=stats, scale=scale, bias=bias)
 
     tensors = {"q": q, "k": k, "v": v, "o": o, "do": do, "stats": stats, "bias": bias}
     if fake_mode:
@@ -134,7 +142,11 @@ def test_bwd_bias_nan_slack_preserved(sdpa_device, sk, dtype):
 
     o = torch.empty((b, h, sq, d), dtype=dtype, device=sdpa_device)
     stats = torch.empty((b, h, sq, 1), dtype=torch.float32, device=sdpa_device)
-    fwd_with_ref_fallback(q, k, v, o=o, stats=stats, scale=scale, bias=bias)
+    if (
+        fwd_with_ref_fallback(q, k, v, o=o, stats=stats, scale=scale, bias=bias)
+        is not None
+    ):
+        assert_fwd_matches_ref(q, k, v, o=o, stats=stats, scale=scale, bias=bias)
 
     dq = torch.empty_like(q)
     dk = torch.empty_like(k)

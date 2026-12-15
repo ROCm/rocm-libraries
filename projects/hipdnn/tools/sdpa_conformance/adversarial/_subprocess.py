@@ -156,7 +156,7 @@ def run_in_subprocess(
                 except json.JSONDecodeError:
                     pass
             result_path.unlink(missing_ok=True)
-        if proc is None or proc.returncode != 0:
+        if proc is None or proc.returncode not in (0, DECLINE_EXIT_CODE):
             for marker_file in sorted(inflight_dir.rglob("*.json")):
                 try:
                     marker = json.loads(marker_file.read_text())
@@ -229,7 +229,6 @@ def run_in_subprocess(
 def _install_child_wrappers(records: list[dict[str, Any]], result_path: Path) -> None:
     """Wrap ``hipdnn_sdpa.sdpa_fwd`` / ``sdpa_bwd`` in the child to flush ``SubprocessCallRecord``s."""
     import hipdnn_sdpa
-    import conformance_contract as contract
 
     def _flush() -> None:
         result_path.write_text(json.dumps(records))
@@ -333,8 +332,6 @@ def _main(argv: list[str] | None = None) -> int:
         and str(_AOTRITON_DIR) not in sys.path
     ):
         sys.path.append(str(_AOTRITON_DIR))
-
-    import conformance_contract as contract
 
     if prefix := os.environ.get(contract.PREFIX_ENV):
         import hipdnn_frontend  # noqa: F401

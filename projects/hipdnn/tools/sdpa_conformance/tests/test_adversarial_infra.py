@@ -358,3 +358,62 @@ def test_subprocess_inflight_marker_backfill_on_crash(
         "ranked": ["crash_eng_bwd", "fallback_eng"],
         "kernel": "kernel_abc",
     }
+
+
+def test_subprocess_decline_does_not_backfill_from_inflight_marker(monkeypatch):
+    relayed = []
+    monkeypatch.setattr(_subprocess, "relay_records", relayed.extend)
+
+    def fake_run(cmd, env, capture_output, text, timeout, cwd):
+        res_idx = cmd.index("--result-json") + 1
+        Path(cmd[res_idx]).write_text(
+            json.dumps(
+                [
+                    {
+                        "direction": "bwd",
+                        "kind": "declined",
+                        "detail": "unsupported shape",
+                    }
+                ]
+            )
+        )
+        inflight_dir = Path(env[contract.INFLIGHT_DIR_ENV])
+        (inflight_dir / "main.json").write_text(
+            json.dumps(
+                {
+                    "direction": "bwd",
+                    "engine": "stale_eng",
+                    "bwd_engines": ["stale_eng"],
+                    "kernel": "stale_kern",
+                }
+            )
+        )
+        return _subprocess.subprocess.CompletedProcess(
+            cmd, _subprocess.DECLINE_EXIT_CODE, "", ""
+        )
+
+    monkeypatch.setattr(_subprocess.subprocess, "run", fake_run)
+    with pytest.raises(pytest.skip.Exception, match="declined: bwd unsupported shape"):
+        _subprocess.run_in_subprocess("mod:fn", fake_mode=False)
+
+    assert relayed == [
+        {"direction": "bwd", "kind": "declined", "detail": "unsupported shape"}
+    ]
+
+
+def test_assert_fwd_matches_ref_detects_corrupted_output():
+    torch.manual_seed(0)
+    q = torch.randn((1, 2, 8, 16), dtype=torch.float16)
+    k = torch.randn((1, 2, 8, 16), dtype=torch.float16)
+    v = torch.randn((1, 2, 8, 16), dtype=torch.float16)
+    scale = 1.0 / (16**0.5)
+    o, lse = _ref.reference_attention(q, k, v, scale)
+    o_fp16 = o.to(torch.float16)
+    stats = lse[..., None]
+
+    _ref.assert_fwd_matches_ref(q, k, v, o=o_fp16, stats=stats, scale=scale)
+
+    corrupt_o = o_fp16.clone()
+    corrupt_o[0, 0, 0, 0] += 1.0
+    with pytest.raises(AssertionError):
+        _ref.assert_fwd_matches_ref(q, k, v, o=corrupt_o, stats=stats, scale=scale)

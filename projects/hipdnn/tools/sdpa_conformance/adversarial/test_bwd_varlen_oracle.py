@@ -14,6 +14,7 @@ import torch
 from adversarial._ref import (
     Mask,
     Varlen,
+    assert_fwd_matches_ref,
     fwd_with_ref_fallback,
     manual_fp32_attention_fwd_bwd,
 )
@@ -102,9 +103,23 @@ def test_bwd_varlen_bitwise_vs_dense_oracle(sdpa_device, layout, dtype):
         )
         stats_v = stats_buf.transpose(1, 2)
 
-    fwd_with_ref_fallback(
-        q_v, k_v, v_v, o=o_v, stats=stats_v, scale=scale, varlen=varlen
-    )
+    if (
+        fwd_with_ref_fallback(
+            q_v, k_v, v_v, o=o_v, stats=stats_v, scale=scale, varlen=varlen
+        )
+        is not None
+    ):
+        for z in range(z_count):
+            if layout == "padded":
+                o_z = o_v[z : z + 1, :, : seq_q[z], :]
+                stats_z = stats_v[z : z + 1, :, : seq_q[z], :]
+            else:
+                pq = pos_q_list[z]
+                o_z = o_v[:, :, pq : pq + seq_q[z], :]
+                stats_z = stats_v[:, :, pq : pq + seq_q[z], :]
+            assert_fwd_matches_ref(
+                qs[z], ks[z], vs[z], o=o_z, stats=stats_z, scale=scale
+            )
 
     dq_v = torch.empty_like(q_v)
     dk_v = torch.empty_like(k_v)
@@ -214,9 +229,22 @@ def test_bwd_varlen_bhss_bias(sdpa_device, dtype):
     stats = torch.empty(
         (z_count, hq, max_sq, 1), dtype=torch.float32, device=sdpa_device
     )
-    fwd_with_ref_fallback(
-        q, k, v, o=o, stats=stats, scale=scale, bias=bias, varlen=varlen
-    )
+    if (
+        fwd_with_ref_fallback(
+            q, k, v, o=o, stats=stats, scale=scale, bias=bias, varlen=varlen
+        )
+        is not None
+    ):
+        for z, (sq, sk) in enumerate(zip(seq_q, seq_k)):
+            assert_fwd_matches_ref(
+                q[z : z + 1, :, :sq, :],
+                k[z : z + 1, :, :sk, :],
+                v[z : z + 1, :, :sk, :],
+                o=o[z : z + 1, :, :sq, :],
+                stats=stats[z : z + 1, :, :sq, :],
+                scale=scale,
+                bias=bias[z : z + 1, :, :sq, :sk],
+            )
 
     dq = torch.empty_like(q)
     dk = torch.empty_like(k)
@@ -287,7 +315,16 @@ def test_bwd_dual_lse_dead_rows(sdpa_device, dead_lse, dtype):
     dk = torch.empty_like(k)
     dv = torch.empty_like(v)
 
-    fwd_with_ref_fallback(q, k, v, o=o, stats=stats, scale=scale, mask=mask)
+    if (
+        fwd_with_ref_fallback(q, k, v, o=o, stats=stats, scale=scale, mask=mask)
+        is not None
+    ):
+        assert torch.all(
+            o[:, :, : sq - sk, :] == 0
+        ), "hipDNN forward O non-zero on dead prefix"
+        assert_fwd_matches_ref(
+            q, k, v, o=o, stats=stats, scale=scale, mask=mask, allow_dead_rows=True
+        )
     o[:, :, : sq - sk, :].fill_(0.0)
     stats[:, :, : sq - sk, :].fill_(dead_lse)
 

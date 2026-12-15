@@ -285,3 +285,35 @@ def fwd_with_ref_fallback(
         )
         record_fwd_ref(exc.reason)
         return None
+
+
+def assert_fwd_matches_ref(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    *,
+    o: torch.Tensor,
+    stats: torch.Tensor,
+    scale: float,
+    bias: torch.Tensor | None = None,
+    mask=None,
+    allow_dead_rows: bool = False,
+) -> None:
+    """Validate hipDNN forward ``o`` and ``stats`` against FP32 ``reference_attention``."""
+    if allow_dead_rows:
+        assert not torch.isnan(o).any(), "hipDNN forward O contains NaN"
+        assert not torch.isnan(stats).any(), "hipDNN forward stats contains NaN"
+    else:
+        assert torch.isfinite(o).all(), "hipDNN forward O contains NaN/inf"
+        assert torch.isfinite(stats).all(), "hipDNN forward stats contains NaN/inf"
+
+    ref_o, ref_lse = reference_attention(q, k, v, scale, bias=bias, mask=mask)
+    tol = 2e-2 if q.dtype == torch.bfloat16 else 5e-3
+    torch.testing.assert_close(o, ref_o.to(o.dtype), atol=tol, rtol=tol)
+    ref_stats = ref_lse[..., None]
+    if allow_dead_rows:
+        live = torch.isfinite(ref_stats)
+        if live.any():
+            torch.testing.assert_close(stats[live], ref_stats[live], atol=tol, rtol=tol)
+    else:
+        torch.testing.assert_close(stats, ref_stats, atol=tol, rtol=tol)

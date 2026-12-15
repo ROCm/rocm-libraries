@@ -12,6 +12,7 @@ import pytest
 import torch
 
 from adversarial._ref import (
+    assert_fwd_matches_ref,
     manual_fp32_attention_fwd_bwd,
     record_fwd_ref,
     reference_attention,
@@ -46,9 +47,11 @@ def test_bwd_grid_limits(sdpa_device, batch, heads):
     o = torch.full((batch, heads, sq, d), float("nan"), dtype=dtype, device=sdpa_device)
     stats = torch.empty((batch, heads, sq, 1), dtype=torch.float32, device=sdpa_device)
 
+    fwd_ran = True
     try:
         hipdnn_sdpa.sdpa_fwd(q, k, v, o=o, stats=stats, scale=scale)
     except hipdnn_sdpa.EngineDeclined as exc:
+        fwd_ran = False
         base_o, base_lse = reference_attention(base_q, base_k, base_v, scale)
         o.copy_(base_o.expand(batch, heads, -1, -1))
         stats.copy_(base_lse[..., None].expand(batch, heads, -1, -1))
@@ -57,7 +60,15 @@ def test_bwd_grid_limits(sdpa_device, batch, heads):
             o[sl].copy_(sl_o)
             stats[sl].copy_(sl_lse[..., None])
         record_fwd_ref(exc.reason)
-
+    if fwd_ran:
+        try:
+            for sl in ((slice(0, 1), slice(0, 1)), (slice(-1, None), slice(-1, None))):
+                assert_fwd_matches_ref(
+                    q[sl], k[sl], v[sl], o=o[sl], stats=stats[sl], scale=scale
+                )
+        except BaseException:
+            del q, k, v, o, do, stats
+            raise
     dq = torch.full_like(q, float("nan"))
     dk = torch.full_like(k, float("nan"))
     dv = torch.full_like(v, float("nan"))

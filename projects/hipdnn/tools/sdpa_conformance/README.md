@@ -93,7 +93,7 @@ backward or varlen cases, whose backward consumes the forward's Stats.
 
 | Pass directory | Pins | Cases |
 |---|---|---|
-| `fwd/<engine>/`, `bwd/<engine>/` | one engine | each applicable engine that did not serve the case (`test_forward.py` pins `HIPDNN_FWD_ENGINE`, every other case `HIPDNN_BWD_ENGINE`) |
+| `fwd/<engine>/`, `bwd/<engine>/` | one engine | each applicable engine that did not serve the case (`test_forward.py` and `test_fwd_*.py` pin `HIPDNN_FWD_ENGINE`, every other case `HIPDNN_BWD_ENGINE`) |
 | `pair/<fwd>__<bwd>/` (only with `--pairs`) | both | backward cases: every stats-capable forward that did not serve the case against every backward engine |
 | `refwd/discovery/`, `refwd/<bwd>/` | `HIPDNN_FWD_ENGINE=reference` | backward cases whose forward failed or crashed in any pass: the backward unpinned, then each backward engine; with `--pairs` the pair passes then cover them too |
 

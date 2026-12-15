@@ -11,7 +11,11 @@ import hipdnn_sdpa
 import pytest
 import torch
 
-from adversarial._ref import fwd_with_ref_fallback, manual_fp32_attention_fwd_bwd
+from adversarial._ref import (
+    assert_fwd_matches_ref,
+    fwd_with_ref_fallback,
+    manual_fp32_attention_fwd_bwd,
+)
 
 
 def _ceil8(x: int) -> int:
@@ -64,7 +68,11 @@ def test_bwd_head_and_seq_slack_nan_poisoned(sdpa_device, d, sk, dtype, with_bia
 
     o = torch.empty((b, h, sq, d), dtype=dtype, device=sdpa_device)
     stats = torch.empty((b, h, sq, 1), dtype=torch.float32, device=sdpa_device)
-    fwd_with_ref_fallback(q, k, v, o=o, stats=stats, scale=scale, bias=bias)
+    if (
+        fwd_with_ref_fallback(q, k, v, o=o, stats=stats, scale=scale, bias=bias)
+        is not None
+    ):
+        assert_fwd_matches_ref(q, k, v, o=o, stats=stats, scale=scale, bias=bias)
 
     dq_buf = torch.full(
         (b, h, sq_pad, d_pad), float("nan"), dtype=dtype, device=sdpa_device

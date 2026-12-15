@@ -11,7 +11,12 @@ import hipdnn_sdpa
 import pytest
 import torch
 
-from adversarial._ref import Mask, fwd_with_ref_fallback, manual_fp32_attention_fwd_bwd
+from adversarial._ref import (
+    Mask,
+    assert_fwd_matches_ref,
+    fwd_with_ref_fallback,
+    manual_fp32_attention_fwd_bwd,
+)
 
 
 @pytest.mark.parametrize(
@@ -44,7 +49,13 @@ def test_bwd_infinite_additive_bias(sdpa_device, pattern, dtype):
 
     o = torch.empty((b, h, sq, d), dtype=dtype, device=sdpa_device)
     stats = torch.empty((b, h, sq, 1), dtype=torch.float32, device=sdpa_device)
-    fwd_with_ref_fallback(q, k, v, o=o, stats=stats, scale=scale, bias=bias)
+    if (
+        fwd_with_ref_fallback(q, k, v, o=o, stats=stats, scale=scale, bias=bias)
+        is not None
+    ):
+        assert_fwd_matches_ref(
+            q, k, v, o=o, stats=stats, scale=scale, bias=bias, allow_dead_rows=True
+        )
 
     dq = torch.empty_like(q)
     dk = torch.empty_like(k)
@@ -91,7 +102,13 @@ def test_bwd_infinite_band_masks(sdpa_device, mask, dtype):
 
     o = torch.empty((b, h, sq, d), dtype=dtype, device=sdpa_device)
     stats = torch.empty((b, h, sq, 1), dtype=torch.float32, device=sdpa_device)
-    fwd_with_ref_fallback(q, k, v, o=o, stats=stats, scale=scale, mask=mask)
+    if (
+        fwd_with_ref_fallback(q, k, v, o=o, stats=stats, scale=scale, mask=mask)
+        is not None
+    ):
+        assert_fwd_matches_ref(
+            q, k, v, o=o, stats=stats, scale=scale, mask=mask, allow_dead_rows=True
+        )
 
     dq = torch.empty_like(q)
     dk = torch.empty_like(k)

@@ -13,7 +13,11 @@ import hipdnn_sdpa
 import pytest
 import torch
 
-from adversarial._ref import fwd_with_ref_fallback, manual_fp32_attention_fwd_bwd
+from adversarial._ref import (
+    assert_fwd_matches_ref,
+    fwd_with_ref_fallback,
+    manual_fp32_attention_fwd_bwd,
+)
 from adversarial._subprocess import run_in_subprocess
 
 
@@ -70,7 +74,8 @@ def test_bwd_kv_bounds_guarded(vmm_guard_canary, sdpa_device, fake_mode, sk, d, 
     o = torch.empty((b, h, sq, d), dtype=torch_dtype, device=sdpa_device)
     stats = torch.empty((b, h, sq, 1), dtype=torch.float32, device=sdpa_device)
 
-    fwd_with_ref_fallback(q, k, v, o=o, stats=stats, scale=scale)
+    if fwd_with_ref_fallback(q, k, v, o=o, stats=stats, scale=scale) is not None:
+        assert_fwd_matches_ref(q, k, v, o=o, stats=stats, scale=scale)
 
     tensors = {"q": q, "k": k, "v": v, "o": o, "do": do, "stats": stats}
     if fake_mode:

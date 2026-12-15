@@ -1401,3 +1401,45 @@ def test_ref_fallback():
         "ref:pinned reference",
         "hipdnn:fake_bwd",
     )
+
+
+def test_subprocess_bwd_failure_does_not_save_fwd_repro_or_leak_fwd_stage(
+    run, fake_sdpa, tmp_path, monkeypatch
+):
+    inflight = tmp_path / "inflight"
+    monkeypatch.setenv(contract.INFLIGHT_DIR_ENV, str(inflight))
+    repro = tmp_path / "out" / "repro"
+    result, rows = run(
+        PRELUDE
+        + f"""
+import json, os, pathlib, torch
+
+def test_subproc_bwd_fault(request):
+    t = torch.zeros(1, 1, 4, 8)
+    s = torch.zeros(1, 1, 4, 1)
+    hipdnn_sdpa.sdpa_fwd(t, t, t, o=t, stats=s, scale=1.0)
+    marker_dir = pathlib.Path(os.environ['{contract.INFLIGHT_DIR_ENV}']) / 'main'
+    marker_dir.mkdir(parents=True, exist_ok=True)
+    (marker_dir / 'main.json').write_text(json.dumps({{
+        'nodeid': request.node.nodeid,
+        'direction': 'fwd',
+        'stage': 'execute',
+    }}))
+    plug.record_subprocess_call({{
+        'direction': 'bwd',
+        'kind': 'hipdnn',
+        'detail': 'ENG_B',
+        'ranked': ['ENG_B'],
+    }})
+    raise AssertionError('GPU memory access fault')
+""",
+        f"--repro-dir={repro}",
+    )
+    result.assert_outcomes(failed=1)
+    row = rows["test_subproc_bwd_fault"]
+    assert row["outcome"] == "fail"
+    assert row["fail_side"] == "bwd"
+    assert row["stage"] == ""
+    assert row["repro"] == ""
+    assert fake_sdpa.repros == []
+    assert not repro.exists()
