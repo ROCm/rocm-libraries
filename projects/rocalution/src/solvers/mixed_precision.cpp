@@ -435,7 +435,7 @@ namespace rocalution
 
         ValueTypeH res = this->Norm_(this->r_h_);
 
-        if(this->iter_ctrl_.InitResidual(res) == false)
+        if(this->iter_ctrl_.InitResidual(res, this->index_) == false)
         {
             log_debug(this, "MixedPrecisionDC::SolveNonPrecond_()", " #*# end");
             return;

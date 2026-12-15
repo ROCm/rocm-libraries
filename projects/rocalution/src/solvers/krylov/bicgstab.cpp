@@ -277,7 +277,7 @@ namespace rocalution
         ValueType res_norm = this->Norm_(*r0);
         //    ValueType res_norm = this->Norm_(rhs);
 
-        if(this->iter_ctrl_.InitResidual(std::abs(res_norm)) == false)
+        if(this->iter_ctrl_.InitResidual(std::abs(res_norm), this->index_) == false)
         {
             log_debug(this, "BiCGStab::SolveNonPrecond_()", " #*# end");
             return;
@@ -399,7 +399,7 @@ namespace rocalution
         ValueType res_norm = this->Norm_(*r0);
         //    ValueType res_norm = this->Norm_(rhs);
 
-        if(this->iter_ctrl_.InitResidual(std::abs(res_norm)) == false)
+        if(this->iter_ctrl_.InitResidual(std::abs(res_norm), this->index_) == false)
         {
             log_debug(this, "BiCGStab::SolvePrecond_()", " #*# end");
             return;

@@ -374,7 +374,7 @@ namespace rocalution
         // use for |b-Ax0|
         ValueType res_norm = this->Norm_(*r);
 
-        if(this->iter_ctrl_.InitResidual(std::abs(res_norm)) == false)
+        if(this->iter_ctrl_.InitResidual(std::abs(res_norm), this->index_) == false)
         {
             log_debug(this, "::SolvePrecond_()", " #*# end");
             return;
@@ -495,7 +495,7 @@ namespace rocalution
 
                 // Check inner loop for convergence. Below the minimum iteration count an exact
                 // solution leaves the next inner step with M(k+1,k+1) == 0
-                if(this->iter_ctrl_.CheckResidualNoCount(std::abs(res_norm))
+                if(this->iter_ctrl_.CheckResidualNoCount(std::abs(res_norm), this->index_)
                    || res_norm == static_cast<ValueType>(0))
                 {
                     break;
@@ -512,7 +512,7 @@ namespace rocalution
             {
                 // Only a completed cycle counts as an iteration. A breakdown at k == 0 has
                 // not checked the residual of the last x yet
-                this->iter_ctrl_.CheckResidualNoCount(std::abs(res_norm));
+                this->iter_ctrl_.CheckResidualNoCount(std::abs(res_norm), this->index_);
                 break;
             }
 
@@ -623,7 +623,7 @@ namespace rocalution
         // use for |b-Ax0|
         ValueType res_norm = this->Norm_(*r);
 
-        if(this->iter_ctrl_.InitResidual(std::abs(res_norm)) == false)
+        if(this->iter_ctrl_.InitResidual(std::abs(res_norm), this->index_) == false)
         {
             log_debug(this, "::SolvePrecond_()", " #*# end");
             return;
@@ -747,7 +747,7 @@ namespace rocalution
 
                 // Check inner loop for convergence. Below the minimum iteration count an exact
                 // solution leaves the next inner step with M(k+1,k+1) == 0
-                if(this->iter_ctrl_.CheckResidualNoCount(std::abs(res_norm))
+                if(this->iter_ctrl_.CheckResidualNoCount(std::abs(res_norm), this->index_)
                    || res_norm == static_cast<ValueType>(0))
                 {
                     break;
@@ -764,7 +764,7 @@ namespace rocalution
             {
                 // Only a completed cycle counts as an iteration. A breakdown at k == 0 has
                 // not checked the residual of the last x yet
-                this->iter_ctrl_.CheckResidualNoCount(std::abs(res_norm));
+                this->iter_ctrl_.CheckResidualNoCount(std::abs(res_norm), this->index_);
                 break;
             }
 

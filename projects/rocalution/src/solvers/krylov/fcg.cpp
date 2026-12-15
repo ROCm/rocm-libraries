@@ -264,7 +264,7 @@ namespace rocalution
         // initial residual norm
         ValueType res = this->Norm_(*r);
 
-        if(this->iter_ctrl_.InitResidual(std::abs(res)) == false)
+        if(this->iter_ctrl_.InitResidual(std::abs(res), this->index_) == false)
         {
             log_debug(this, "FCG::SolveNonPrecond_()", " #*# end");
             return;
@@ -363,7 +363,7 @@ namespace rocalution
         // initial residual norm
         ValueType res = this->Norm_(*r);
 
-        if(this->iter_ctrl_.InitResidual(std::abs(res)) == false)
+        if(this->iter_ctrl_.InitResidual(std::abs(res), this->index_) == false)
         {
             log_debug(this, "FCG::SolvePrecond_()", " #*# end");
             return;

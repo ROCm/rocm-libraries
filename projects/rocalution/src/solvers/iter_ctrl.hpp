@@ -74,9 +74,13 @@ namespace rocalution
         ROCALUTION_EXPORT
         int GetMaximumIterations(void) const;
 
-        // Initialize the initial residual
+        // Start a solve and return whether to perform the first iteration
         ROCALUTION_EXPORT
         bool InitResidual(double res);
+
+        // Start a solve with the index of the maximum absolute residual
+        ROCALUTION_EXPORT
+        bool InitResidual(double res, int64_t index);
 
         // Clear (reset)
         ROCALUTION_EXPORT
@@ -94,6 +98,10 @@ namespace rocalution
         // Check the residual (without counting the number of iterations)
         ROCALUTION_EXPORT
         bool CheckResidualNoCount(double res);
+
+        // Check the residual and its index without counting an iteration
+        ROCALUTION_EXPORT
+        bool CheckResidualNoCount(double res, int64_t index);
 
         // Check for maximum iterations (without counting the number of iterations)
         ROCALUTION_EXPORT
@@ -173,10 +181,10 @@ namespace rocalution
         // STL vector keeping the residual history
         std::vector<double> residual_history_;
 
-        // Current residual (obtained via CheckResidual())
+        // Initial residual until the first residual check
         double current_res_;
 
-        // Current residual, index for the inf norm (obtained via CheckResidual())
+        // Index of the maximum absolute residual for the infinity norm
         int64_t current_index_;
 
         // Flag == true then the residual is recorded in the residual_history_ vector

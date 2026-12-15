@@ -339,7 +339,10 @@ namespace rocalution
         ROCALUTION_EXPORT
         void RecordResidualHistory(void);
 
-        /** \brief Write the history to file */
+        /** \brief Write the recorded residuals of the last solve to a file.
+         * \details Call RecordResidualHistory() before solving. If no residual norm was
+         * measured, e.g. during FixedPoint smoothing, the file is empty.
+         */
         ROCALUTION_EXPORT
         void RecordHistory(const std::string& filename) const;
 
@@ -359,7 +362,7 @@ namespace rocalution
         ROCALUTION_EXPORT
         virtual int GetIterationCount(void);
 
-        /** \brief Return the current residual */
+        /** \brief Return the last measured residual norm, or zero if none was measured. */
         ROCALUTION_EXPORT
         virtual double GetCurrentResidual(void);
 
@@ -367,9 +370,9 @@ namespace rocalution
         ROCALUTION_EXPORT
         virtual int GetSolverStatus(void);
 
-        /** \brief Return absolute maximum index of residual vector when using
-      * \f$L_\infty\f$ norm
-      */
+        /** \brief Return the absolute maximum index of the residual vector when using
+         * \f$L_\infty\f$ norm, or -1 if unavailable.
+         */
         ROCALUTION_EXPORT
         virtual int64_t GetAmaxResidualIndex(void);
 

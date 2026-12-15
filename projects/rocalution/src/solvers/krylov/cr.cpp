@@ -270,7 +270,7 @@ namespace rocalution
         // use for |b-Ax0|
         ValueType res_norm = this->Norm_(*r);
 
-        if(this->iter_ctrl_.InitResidual(std::abs(res_norm)) == false)
+        if(this->iter_ctrl_.InitResidual(std::abs(res_norm), this->index_) == false)
         {
             log_debug(this, "CR::SolveNonPrecond_()", " #*# end");
 
@@ -361,6 +361,16 @@ namespace rocalution
         op->Apply(*x, z);
         z->ScaleAdd(static_cast<ValueType>(-1), rhs);
 
+        // Check the unpreconditioned residual before advancing a variable preconditioner.
+        ValueType res_norm = this->Norm_(*z);
+
+        if(this->iter_ctrl_.InitResidual(std::abs(res_norm), this->index_) == false)
+        {
+            log_debug(this, "CR::SolvePrecond_()", " #*# end");
+
+            return;
+        }
+
         // Solve Mr=z
         this->precond_->SolveZeroSol(*z, r);
 
@@ -369,19 +379,6 @@ namespace rocalution
 
         // t = z
         t->CopyFrom(*z);
-
-        // use for |b-Ax0|
-        ValueType res_norm = this->Norm_(*t);
-
-        if(this->iter_ctrl_.InitResidual(std::abs(res_norm)) == false)
-        {
-            log_debug(this, "CR::SolvePrecond_()", " #*# end");
-
-            return;
-        }
-
-        // use for |b|
-        //  this->iter_ctrl_.InitResidual(rhs.Norm_());
 
         // v=Ar
         op->Apply(*r, v);

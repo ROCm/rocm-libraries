@@ -91,8 +91,15 @@ namespace rocalution
 
     bool IterationControl::InitResidual(double res)
     {
+        return this->InitResidual(res, -1);
+    }
+
+    bool IterationControl::InitResidual(double res, int64_t index)
+    {
         this->init_res_         = true;
         this->initial_residual_ = res;
+        this->current_res_      = res;
+        this->current_index_    = index;
 
         this->reached_   = 0;
         this->iteration_ = 0;
@@ -301,6 +308,12 @@ namespace rocalution
         return false;
     }
 
+    bool IterationControl::CheckResidualNoCount(double res, int64_t index)
+    {
+        this->current_index_ = index;
+        return this->CheckResidualNoCount(res);
+    }
+
     bool IterationControl::CheckMaximumIterNoCount(void)
     {
         assert(this->init_res_ == true);
@@ -328,8 +341,7 @@ namespace rocalution
     {
         std::ofstream file;
 
-        assert(this->residual_history_.size() > 0);
-        assert(this->iteration_ > 0);
+        assert(this->rec_);
 
         LOG_INFO("Writing residual history to filename = " << filename << "; writing...");
 
@@ -377,6 +389,11 @@ namespace rocalution
 
     void IterationControl::PrintStatus(void)
     {
+        if(!this->init_res_)
+        {
+            return;
+        }
+
         switch(reached_)
         {
         case 1:

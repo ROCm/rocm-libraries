@@ -984,6 +984,8 @@ TYPED_TEST(multigrid, preconditioner_applies_one_cycle_from_zero)
         const CycleOptions o = options(cycle, 1, 1, true);
         UserSetup<T>       s(TypeParam::backend, 4, o);
         s.mg.InitMaxIter(5);
+        s.mg.SetResidualNorm(3);
+        s.mg.RecordResidualHistory();
 
         FixedPoint<T> outer;
         outer.SetOperator(*s.user.A);
@@ -997,6 +999,8 @@ TYPED_TEST(multigrid, preconditioner_applies_one_cycle_from_zero)
         auto         bv = make_local_vector(*s.user.A, b);
         auto         xv = make_local_vector(*s.user.A, x0);
         outer.Solve(*bv, xv.get());
+
+        expect_no_measured_residual(s.mg);
 
         Vec<T> expected = x0;
         axpy(static_cast<T>(1), DenseCycle<T>(s.h, o).apply(residual(s.h.A[0], b, x0)), expected);

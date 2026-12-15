@@ -10,7 +10,11 @@ Full documentation for rocALUTION is available at [https://rocm.docs.amd.com/pro
 * `LocalMatrix::CMK()` and `LocalMatrix::RCMK()` now reject both tall and wide matrices. The same check applies when pairwise aggregation uses these orderings. A matrix with more columns than rows could corrupt memory.
 
 ### Resolved issues
+* Fixed `GetCurrentResidual()` and, for the infinity norm, `GetAmaxResidualIndex()` reporting stale values when a solver stops at the initial residual. This also affected `FixedPoint` with an iteration limit of zero.
 * Fixed distributed solvers aborting when evaluating the infinity norm. `GlobalVector::Amax()` now returns the first global index of the maximum modulus.
+* Fixed `FixedPoint` smoothers and multigrid preconditioners reporting a residual of `1.0` without measuring one. Their residual history is now empty.
+* Fixed `CR` advancing a `VariablePreconditioner` when stopping at the initial residual.
+* Fixed `RecordHistory()` aborting when a solve recorded only the initial residual and took no iterations.
 * Fixed `IterativeLinearSolver::Init()` rejecting a valid pair of iteration limits when the new minimum exceeded the previous maximum.
 * Fixed `LocalVector` and `LocalMatrix` leaking a copy of their data when destroyed after `MoveToAcceleratorAsync()` or `MoveToHostAsync()` without a call to `Sync()`. Fixed `Clear()`, `LocalVector::Allocate()` and the functions that clear the object first, such as `SetDataPtr()` and the `LocalMatrix::Allocate*()` functions, after such a move without `Sync()`: the old entries came back once `Sync()` was called, and the data passed to `SetDataPtr()` went to the other backend. These functions and the destructors now wait for the transfer and cancel the move, so the object stays on its backend.
 

@@ -281,7 +281,7 @@ namespace rocalution
         tau2            = this->Norm_(*r0);
         double res_norm = std::abs(tau2);
 
-        if(this->iter_ctrl_.InitResidual(res_norm) == false)
+        if(this->iter_ctrl_.InitResidual(res_norm, this->index_) == false)
         {
             log_debug(this, "QMRCGStab::SolveNonPrecond_()", " #*# end");
             return;
@@ -415,7 +415,8 @@ namespace rocalution
         r0->ScaleAdd(static_cast<ValueType>(-1), rhs);
 
         // The last iteration is already counted
-        this->iter_ctrl_.CheckResidualNoCount(std::abs(this->Norm_(*r0)));
+        res_norm = std::abs(this->Norm_(*r0));
+        this->iter_ctrl_.CheckResidualNoCount(res_norm, this->index_);
 
         log_debug(this, "QMRCGStab::SolveNonPrecond_()", " #*# end");
     }
@@ -458,7 +459,7 @@ namespace rocalution
         tau2            = this->Norm_(*r0);
         double res_norm = std::abs(tau2);
 
-        if(this->iter_ctrl_.InitResidual(res_norm) == false)
+        if(this->iter_ctrl_.InitResidual(res_norm, this->index_) == false)
         {
             log_debug(this, "QMRCGStab::SolvePrecond_()", " #*# end");
             return;
@@ -599,7 +600,8 @@ namespace rocalution
         r0->ScaleAdd(static_cast<ValueType>(-1), rhs);
 
         // The last iteration is already counted
-        this->iter_ctrl_.CheckResidualNoCount(std::abs(this->Norm_(*r0)));
+        res_norm = std::abs(this->Norm_(*r0));
+        this->iter_ctrl_.CheckResidualNoCount(res_norm, this->index_);
 
         log_debug(this, "QMRCGStab::SolvePrecond_()", " #*# end");
     }

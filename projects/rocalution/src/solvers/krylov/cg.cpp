@@ -319,7 +319,7 @@ namespace rocalution
         // Initial residual norm |b|
         //    ValueType res_norm = this->Norm_(rhs);
 
-        if(this->iter_ctrl_.InitResidual(std::abs(res_norm)) == false)
+        if(this->iter_ctrl_.InitResidual(std::abs(res_norm), this->index_) == false)
         {
             log_debug(this, "CG::SolveNonPrecond_()", " #*# end");
             return;
@@ -396,7 +396,7 @@ namespace rocalution
         //    ValueType res_norm = this->Norm_(rhs);
 
         // |b - Ax0|
-        if(this->iter_ctrl_.InitResidual(std::abs(res_norm)) == false)
+        if(this->iter_ctrl_.InitResidual(std::abs(res_norm), this->index_) == false)
         {
             log_debug(this, "CG::SolvePrecond_()", " #*# end");
             return;

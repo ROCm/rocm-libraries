@@ -400,6 +400,7 @@ namespace rocalution
         {
             LOG_INFO(
                 "Absolute maximum index of residual vector is only available when using Linf norm");
+            return -1;
         }
 
         return ind;
@@ -439,6 +440,7 @@ namespace rocalution
         assert(resnorm == 1 || resnorm == 2 || resnorm == 3);
 
         this->res_norm_type_ = resnorm;
+        this->index_         = -1;
     }
 
     template <class OperatorType, class VectorType, typename ValueType>
@@ -697,6 +699,9 @@ namespace rocalution
         // computation in smoothing case
         if(this->is_smoother_)
         {
+            // Smoothing does not measure residuals, even when history recording is enabled.
+            this->iter_ctrl_.Clear();
+
             // Number of smoothing steps to perform
             int steps = this->iter_ctrl_.GetMaximumIterations();
 
@@ -704,9 +709,6 @@ namespace rocalution
             {
                 return;
             }
-
-            // Feed some dummy residual to initialize IterationControl class
-            this->iter_ctrl_.InitResidual(1.0);
 
             // Modified Richardson Iteration
             // x^(k+1) = x^k + omega * (b - Ax^k)
@@ -750,7 +752,7 @@ namespace rocalution
 
             ValueType res = this->Norm_(this->x_res_);
 
-            if(this->iter_ctrl_.InitResidual(std::abs(res)) == false)
+            if(this->iter_ctrl_.InitResidual(std::abs(res), this->index_) == false)
             {
                 log_debug(this, "FixedPoint::SolvePrecond_()", " #*# end");
                 return;
@@ -805,6 +807,8 @@ namespace rocalution
         // computation in smoothing case
         if(this->is_smoother_)
         {
+            this->iter_ctrl_.Clear();
+
             // Number of smoothing steps to perform
             int steps = this->iter_ctrl_.GetMaximumIterations();
 
@@ -813,9 +817,6 @@ namespace rocalution
                 x->Zeros();
                 return;
             }
-
-            // Feed some dummy residual to initialize IterationControl class
-            this->iter_ctrl_.InitResidual(1.0);
 
             // Modified Richardson Iteration
             // x^(k+1) = x^k + omega * (b - Ax^k)
@@ -854,7 +855,7 @@ namespace rocalution
             // inital residual x_res = rhs
             ValueType res = this->Norm_(rhs);
 
-            if(this->iter_ctrl_.InitResidual(std::abs(res)) == false)
+            if(this->iter_ctrl_.InitResidual(std::abs(res), this->index_) == false)
             {
                 x->Zeros();
                 log_debug(this, "FixedPoint::SolveZeroSol_()", " #*# end");

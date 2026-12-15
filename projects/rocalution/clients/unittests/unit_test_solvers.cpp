@@ -1911,6 +1911,20 @@ TYPED_TEST(solvers, current_residual_is_measured_in_the_chosen_norm)
     const Outcome<T> out = solve(solver, *A, b, x0);
     EXPECT_NEAR(out.residual, norm_of_type(r, 3), loose_tol<T>(1e-10) * norm_of_type(r, 3));
     EXPECT_EQ(solver.GetAmaxResidualIndex(), index);
+
+    // Reuse the solver with a different maximum and stop before the first step.
+    const int64_t next = (index + 1) % 8;
+    Vec<T>        small(8, 0);
+    small[next] = -0.25;
+    solver.InitTol(0.5, 0.0, 1e8);
+    const Outcome<T> initial = solve(solver, *A, small, Vec<T>(8, 0));
+    EXPECT_EQ(initial.iterations, 0);
+    EXPECT_EQ(initial.status, 1);
+    EXPECT_EQ(initial.residual, 0.25);
+    EXPECT_EQ(solver.GetAmaxResidualIndex(), next);
+
+    solver.SetResidualNorm(2);
+    EXPECT_EQ(quietly([&] { return solver.GetAmaxResidualIndex(); }), -1);
 }
 
 TYPED_TEST(solvers, gmres_and_fgmres_switch_to_the_euclidean_norm)
@@ -3807,6 +3821,25 @@ TEST(solver_descriptor, copies_and_assignments_take_every_setting)
         EXPECT_EQ(d->GetIterativeSolverTolerance(), 1e-3);
         EXPECT_TRUE(d->GetIterativeSolverUseTolerance());
     }
+}
+
+TEST(iteration_control, early_exit_reports_the_new_initial_residual)
+{
+    rocalution::IterationControl control;
+    control.Verbose(0);
+    control.Init(0.5, 0, 1e8, 10);
+    ASSERT_TRUE(control.InitResidual(4, 1));
+    EXPECT_EQ(control.GetAmaxResidualIndex(), 1);
+    ASSERT_FALSE(control.CheckResidualNoCount(3, 2));
+    EXPECT_EQ(control.GetAmaxResidualIndex(), 2);
+    EXPECT_EQ(control.GetIterationCount(), 0);
+    ASSERT_FALSE(control.CheckResidual(2, 3));
+
+    EXPECT_FALSE(control.InitResidual(0.25));
+    EXPECT_EQ(control.GetCurrentResidual(), 0.25);
+    EXPECT_EQ(control.GetAmaxResidualIndex(), -1);
+    EXPECT_EQ(control.GetIterationCount(), 0);
+    EXPECT_EQ(control.GetSolverStatus(), 1);
 }
 
 TEST(iteration_control, init_replaces_both_iteration_limits_together)
