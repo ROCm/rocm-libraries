@@ -29,14 +29,15 @@ def split_of(kernel, tc) -> tuple:
     module rather than in `Solution.py` so `Components/`, `Lowering/` and `SolutionStructs/` can
     all reach it without importing each other.
 
-    MX-scale, sparse and metadata tensors are never split, and answering that here keeps the
-    `not MXS and not Sparse` guard from being re-spelled at each site — it was, at nine, and they
-    had already drifted (some also excluded metadata, some did not).  The shorthand `TDMSplit`
+    MX-scale and sparse-metadata tensors are never split, and answering that here keeps the
+    `not MXS and not metadata` guard from being re-spelled at each site — it was, at nine, and they
+    had already drifted (some also excluded metadata, some did not).  A sparse kernel's DATA
+    operands split like a dense kernel's: the compressed operand is cut along the same MT axis,
+    and its metadata rides unsplit with its own load.  The shorthand `TDMSplit`
     is read as the pair it stands for, so a kernel that has not been through
     `assignProblemIndependentDerivedParameters` — which expands it and leaves the scalar in place — answers the same
     as one that has."""
-    if "MXS" in tc or tc == "Metadata" \
-            or (kernel.get("ProblemType") or {}).get("Sparse", 0):
+    if "MXS" in tc or tc == "Metadata":
         return (1, None)
     v = int(kernel.get("TDMSplit%s" % ("A" if tc.endswith("A") else "B"), 0) or 0)
     if not v and kernel.get("TDMSplit"):
@@ -239,8 +240,7 @@ def wave_region_span(kernel, tc: str) -> int:
     split region.
     """
     # READ THE FACTOR DIRECTLY, not through `split_of`: this is only ever asked about A and B,
-    # where that guard is vacuous, and going through it would need a `ProblemType["Sparse"]` key
-    # a hand-built theta dict has no reason to carry.
+    # where that guard is vacuous.
     mt, _du = TDM_SPLIT_AXIS.get(int(kernel.get("TDMSplit%s" % tc, 0) or 0), (1, 1))
     if mt <= 1:
         return 1                                # unsplit, or a DU split (every region present)

@@ -547,7 +547,7 @@ def _tailFoldRegionKDim(writer, kernel, tP, mod, back: bool, fold_tmp=None) -> N
 def tdm_region_increment_temp_count(kernel, tP) -> int:
   """SGPRs the multi-wave address step holds. Released before the K-dim fold."""
   tc = tP["tensorChar"]
-  if "MXS" in tc or kernel["ProblemType"]["Sparse"]:
+  if "MXS" in tc:
     return 0
   return 2 if kernel["NumWaves"] > 1 else 0
 
@@ -588,13 +588,15 @@ def tdmRegionIncrementGir(writer, kernel, tP, back: bool = False, inc_tmp=None,
   place.  GIR walks the regions forward and closes the walk with `back=True`, so the descriptor
   ends each chunk where it started and `tdmIncrementGir` applies the plain stride.
 
-  Multi-wave MX-scale and sparse raise: that path recomputes the split increments transiently and
-  brackets the second load with `setTensorDim1`, so the advance is not separable from the load.
+  MX-scale raises: a scale is never split, and its multi-wave path recomputes the split increments
+  transiently and brackets the second load with `setTensorDim1`, so the advance is not separable
+  from the load.  A sparse kernel's data operands walk like a dense kernel's; the metadata is
+  never split and has no region walk.
   """
   tc = tP["tensorChar"]
-  if "MXS" in tc or kernel["ProblemType"]["Sparse"]:
+  if "MXS" in tc:
     raise NotImplementedError(
-        f"tdmRegionIncrementGir({tc}): MX-scale / sparse region splits are out of scope (#106).")
+        f"tdmRegionIncrementGir({tc}): MX-scale region splits are out of scope (#106).")
   mod = Module(f"GIR region {'back' if back else 'fwd'} {tc}")
   if kernel["NumWaves"] > 1:
     # The 2 step SGPRs must be released before the K-dim fold allocates its own 3.
