@@ -1198,93 +1198,35 @@ RppStatus normalize_generic_host_tensor(T1* srcPtr, RpptGenericDescPtr srcGeneri
 
 // -------------------- tensor_sum --------------------
 
-RppStatus tensor_sum_host(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp64u* tensorSumArr,
-                          RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                          RppLayoutParams layoutParams);
-
-RppStatus tensor_sum_host(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* tensorSumArr,
-                          RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                          RppLayoutParams layoutParams);
-
-RppStatus tensor_sum_host(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* tensorSumArr,
-                          RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                          RppLayoutParams layoutParams);
-
-RppStatus tensor_sum_host(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp64s* tensorSumArr,
-                          RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                          RppLayoutParams layoutParams);
+// Out is Rpp64u for U8, Rpp64s for I8 and Rpp32f for F16/F32.
+template <typename T, typename Out>
+RppStatus tensor_sum_host(T* srcPtr, RpptDescPtr srcDescPtr, Out* tensorSumArr,
+                          RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType, rpp::Handle& handle);
 
 // -------------------- tensor_min --------------------
 
-RppStatus tensor_min_host(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* minArr, Rpp32u minArrLength,
-                          RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                          RppLayoutParams layoutParams);
-
-RppStatus tensor_min_host(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* minArr,
-                          Rpp32u minArrLength, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                          RppLayoutParams layoutParams);
-
-RppStatus tensor_min_host(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* minArr,
-                          Rpp32u minArrLength, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                          RppLayoutParams layoutParams);
-
-RppStatus tensor_min_host(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* minArr, Rpp32u minArrLength,
-                          RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                          RppLayoutParams layoutParams);
+template <typename T>
+RppStatus tensor_min_host(T* srcPtr, RpptDescPtr srcDescPtr, T* minArr, RpptROIPtr roiTensorPtrSrc,
+                          RpptRoiType roiType, rpp::Handle& handle);
 
 // -------------------- tensor_max --------------------
 
-RppStatus tensor_max_host(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp8u* maxArr, Rpp32u maxArrLength,
-                          RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                          RppLayoutParams layoutParams);
-
-RppStatus tensor_max_host(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* maxArr,
-                          Rpp32u maxArrLength, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                          RppLayoutParams layoutParams);
-
-RppStatus tensor_max_host(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp16f* maxArr,
-                          Rpp32u maxArrLength, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                          RppLayoutParams layoutParams);
-
-RppStatus tensor_max_host(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp8s* maxArr, Rpp32u maxArrLength,
-                          RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                          RppLayoutParams layoutParams);
+template <typename T>
+RppStatus tensor_max_host(T* srcPtr, RpptDescPtr srcDescPtr, T* maxArr, RpptROIPtr roiTensorPtrSrc,
+                          RpptRoiType roiType, rpp::Handle& handle);
 
 // -------------------- tensor_mean --------------------
 
-RppStatus tensor_mean_host(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* tensorMeanArr,
-                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                           RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus tensor_mean_host(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* tensorMeanArr,
-                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                           RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus tensor_mean_host(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* tensorMeanArr,
-                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                           RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus tensor_mean_host(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* tensorMeanArr,
-                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                           RppLayoutParams layoutParams, rpp::Handle& handle);
+template <typename T>
+RppStatus tensor_mean_host(T* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* tensorMeanArr,
+                           RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType, rpp::Handle& handle);
 
 // -------------------- tensor_stddev --------------------
 
-RppStatus tensor_stddev_host(Rpp8u* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* tensorStddevArr,
+template <typename T>
+RppStatus tensor_stddev_host(T* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* tensorStddevArr,
                              Rpp32f* meanTensor, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                             RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus tensor_stddev_host(Rpp32f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* tensorStddevArr,
-                             Rpp32f* meanTensor, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                             RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus tensor_stddev_host(Rpp16f* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* tensorStddevArr,
-                             Rpp32f* meanTensor, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                             RppLayoutParams layoutParams, rpp::Handle& handle);
-
-RppStatus tensor_stddev_host(Rpp8s* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* tensorStddevArr,
-                             Rpp32f* meanTensor, RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
-                             RppLayoutParams layoutParams, rpp::Handle& handle);
+                             rpp::Handle& handle);
 
 // -------------------- threshold --------------------
 

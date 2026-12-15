@@ -21,6 +21,9 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 - HIP `rppt_bitwise_and`, `rppt_bitwise_or`, `rppt_blend`, `rppt_brightness`, `rppt_channel_permute`, `rppt_color_cast`, `rppt_copy`, `rppt_color_temperature`, `rppt_color_twist`, `rppt_contrast`, `rppt_exposure`, `rppt_gamma_correction`, `rppt_hue`, `rppt_lut`, `rppt_magnitude`, `rppt_phase` and `rppt_saturation` now process exactly `n` images. Previously, it launched work for the handle's full batch size, so a call with fewer images read parameters and ROIs past `n` and wrote images past `n`. HOST already processed exactly `n` images.
 - HOST `rppt_lut` now runs on the handle's threads. Previously it ran on a single thread.
 - HIP `rppt_copy` now copies on the handle's stream with `hipMemcpyAsync`, like every other op. Previously it called the synchronous `hipMemcpy` on the default stream.
+- HOST `rppt_tensor_sum`, `rppt_tensor_min`, `rppt_tensor_max`, `rppt_tensor_mean` and `rppt_tensor_stddev` now run on the handle's threads and split a single image's rows across them. Previously they started one thread per image, whatever the handle's thread count.
+- HIP `rppt_tensor_sum`, `rppt_tensor_min` and `rppt_tensor_max` no longer block the host between their two kernels.
+- `rppt_tensor_sum`, `rppt_tensor_mean` and `rppt_tensor_stddev` with F16 or F32 data now merge partial sums in double precision on both backends, so results on large images are more accurate.
 
 ### Resolved issues
 
@@ -38,6 +41,9 @@ Full documentation for RPP is available at [https://rocm.docs.amd.com/projects/r
 - `rppt_gamma_correction` with F16 or F32 data now applies the power curve to the exact value. Previously both backends looked it up in a 256-entry table, so every input was cut down to one of 256 levels first.
 - HOST `rppt_threshold` with 3-channel images now applies each channel's cutoffs to that channel over a partial ROI in NHWC layout, gives the right mask over ROIs narrower than a vector in NCHW layout, and no longer writes past the end of the destination when converting NHWC to NCHW.
 - HOST `rppt_posterize` with F16 data no longer returns wrong values for the pixels at the end of a row when the row length is not a multiple of the vector width.
+- HIP `rppt_tensor_min` and `rppt_tensor_max` no longer read before their scratch buffer on small images, which faulted or returned wrong values, for example on a 48x36 image.
+- HIP `rppt_tensor_sum`, `rppt_tensor_min` and `rppt_tensor_max` now process exactly `n` images. Previously they read ROIs and wrote results for the handle's full batch size.
+- HIP `rppt_tensor_sum`, `rppt_tensor_min`, `rppt_tensor_max`, `rppt_tensor_mean` and `rppt_tensor_stddev` no longer convert the caller's LTRB ROI buffer to XYWH in place, and no longer call `__syncthreads()` from threads that had already returned, which is undefined behaviour.
 
 ### Removed
 

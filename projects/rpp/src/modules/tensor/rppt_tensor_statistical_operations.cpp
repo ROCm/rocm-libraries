@@ -58,8 +58,7 @@ RppStatus rppt_tensor_sum(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t tens
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                return tensor_sum_host(src, srcDescPtr, sumArr, roiTensorPtrSrc, roiType,
-                                       get_layout_params(srcDescPtr->layout, srcDescPtr->c));
+                return tensor_sum_host(src, srcDescPtr, sumArr, roiTensorPtrSrc, roiType, handle);
             },
             [&] {
                 return RPP_HIP_CALL(hip_exec_tensor_sum(rpp::hip_ptr(src), srcDescPtr, sumArr,
@@ -83,10 +82,7 @@ RppStatus rppt_tensor_min(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t minA
         auto* dst = static_cast<T*>(minArr);
         return rpp::dispatch_backend(
             handle, executionBackend,
-            [&] {
-                return tensor_min_host(src, srcDescPtr, dst, minArrLength, roiTensorPtrSrc, roiType,
-                                       get_layout_params(srcDescPtr->layout, srcDescPtr->c));
-            },
+            [&] { return tensor_min_host(src, srcDescPtr, dst, roiTensorPtrSrc, roiType, handle); },
             [&] {
                 return RPP_HIP_CALL(hip_exec_tensor_min(rpp::hip_ptr(src), srcDescPtr,
                                                         rpp::hip_ptr(dst), roiTensorPtrSrc, roiType,
@@ -110,10 +106,7 @@ RppStatus rppt_tensor_max(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t maxA
         auto* dst = static_cast<T*>(maxArr);
         return rpp::dispatch_backend(
             handle, executionBackend,
-            [&] {
-                return tensor_max_host(src, srcDescPtr, dst, maxArrLength, roiTensorPtrSrc, roiType,
-                                       get_layout_params(srcDescPtr->layout, srcDescPtr->c));
-            },
+            [&] { return tensor_max_host(src, srcDescPtr, dst, roiTensorPtrSrc, roiType, handle); },
             [&] {
                 return RPP_HIP_CALL(hip_exec_tensor_max(rpp::hip_ptr(src), srcDescPtr,
                                                         rpp::hip_ptr(dst), roiTensorPtrSrc, roiType,
@@ -191,22 +184,16 @@ RppStatus rppt_tensor_mean(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t ten
     RPP_RETURN_IF_ERROR(rpp::validate<rpp::ReductionSpec>(
         views, handle.GetBatchSize(), tensorMeanArrLength, roiTensorPtrSrc, roiType));
     return rpp::dispatch_dtypes<rpp::ReductionSpec>(views, [&](auto s) {
-        using T = typename decltype(s)::type;
-        using Acc [[maybe_unused]] =
-            std::conditional_t<std::is_same_v<T, Rpp8u>, Rpp32u,
-                               std::conditional_t<std::is_same_v<T, Rpp8s>, Rpp32s, float>>;
         auto* src = rpp::tensor_ptr(srcPtr, srcDescPtr, s);
         auto* meanArr = static_cast<Rpp32f*>(tensorMeanArr);
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                return tensor_mean_host(src, srcDescPtr, meanArr, roiTensorPtrSrc, roiType,
-                                        get_layout_params(srcDescPtr->layout, srcDescPtr->c),
-                                        handle);
+                return tensor_mean_host(src, srcDescPtr, meanArr, roiTensorPtrSrc, roiType, handle);
             },
             [&] {
-                return RPP_HIP_CALL(hip_exec_tensor_mean<rpp::hip_type_t<T>, Acc>(
-                    rpp::hip_ptr(src), srcDescPtr, meanArr, roiTensorPtrSrc, roiType, handle));
+                return RPP_HIP_CALL(hip_exec_tensor_mean(rpp::hip_ptr(src), srcDescPtr, meanArr,
+                                                         roiTensorPtrSrc, roiType, handle));
             });
     });
 }
@@ -227,9 +214,8 @@ RppStatus rppt_tensor_stddev(RppPtr_t srcPtr, RpptDescPtr srcDescPtr, RppPtr_t t
         return rpp::dispatch_backend(
             handle, executionBackend,
             [&] {
-                return tensor_stddev_host(
-                    src, srcDescPtr, stddevArr, meanTensor, roiTensorPtrSrc, roiType,
-                    get_layout_params(srcDescPtr->layout, srcDescPtr->c), handle);
+                return tensor_stddev_host(src, srcDescPtr, stddevArr, meanTensor, roiTensorPtrSrc,
+                                          roiType, handle);
             },
             [&] {
                 return RPP_HIP_CALL(hip_exec_tensor_stddev(rpp::hip_ptr(src), srcDescPtr, stddevArr,

@@ -1,0 +1,169 @@
+/*
+MIT License
+
+Copyright (c) 2026 Advanced Micro Devices, Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+*/
+
+#ifndef RPP_HIP_REDUCE_HPP
+#define RPP_HIP_REDUCE_HPP
+
+#include <hip/hip_runtime.h>
+
+#include "rpp_hip_pointwise.hpp"
+#include "rpp_reduce_ops.hpp"
+
+namespace rpp {
+
+constexpr int kReduceBlockX = 16, kReduceBlockY = 16;
+constexpr int kReduceThreads = kReduceBlockX * kReduceBlockY;
+// Floats scratchBufferHip holds at least.
+constexpr size_t kReduceScratchFloats = 3840 * 2160;
+
+// Merges each thread's n values of v[j][threadIdx] into v[j][0]. Every thread of the block calls
+// it.
+template <ReduceCombine C, int N, typename V>
+__device__ void block_reduce(V (&v)[N][kReduceThreads], int tid) {
+    __syncthreads();
+    for (int w = kReduceThreads / 2; w > 0; w /= 2) {
+        if (tid < w)
+            for (int j = 0; j < N; j++) v[j][tid] = reduce_combine<C>(v[j][tid], v[j][tid + w]);
+        __syncthreads();
+    }
+}
+
+// Stage 1: each thread folds 8 pixels of one ROI row, and each block writes its merged terms to
+// partials[tile * C * kTerms + j], tile counting blocks within the batch.
+template <typename T, int C, bool Pkd3, typename MakeOp>
+__global__ void __launch_bounds__(kReduceThreads)
+    reduce_tiles_hip(T* src, uint3 srcNCH, const RpptROI* roi, RpptRoiType roiType, MakeOp makeOp,
+                     float* partials) {
+    using Op = decltype(makeOp(0));
+    constexpr int K = Op::kTerms, CK = C * K;
+    constexpr ReduceCombine kC = Op::kCombine;
+    const int tid = hipThreadIdx_y * kReduceBlockX + hipThreadIdx_x;
+    const int b = hipBlockIdx_z;
+    const int x = (hipBlockIdx_x * kReduceBlockX + hipThreadIdx_x) * 8;
+    const int y = hipBlockIdx_y * kReduceBlockY + hipThreadIdx_y;
+
+    float acc[CK];
+    for (float& a : acc) a = reduce_identity<kC>();
+    const int2 size = roi_size(roi, b, roiType);
+    if (x < size.x && y < size.y) {
+        const Op op = makeOp(b);
+        const int2 o = roi_origin(roi, b);
+        T* row = src + b * srcNCH.x + (y + o.y) * srcNCH.z;
+        if (x + 8 <= size.x) {
+            d_float24 v;
+            if constexpr (Pkd3)
+                rpp_hip_load24_pkd3_and_unpack_to_float24_pln3(row + (o.x + x) * 3, &v);
+            else
+                for (int c = 0; c < C; c++)
+                    rpp_hip_load8_and_unpack_to_float8(row + c * srcNCH.y + o.x + x, &v.f8[c]);
+            for (int c = 0; c < C; c++)
+                for (int i = 0; i < 8; i++) op.fold(acc + c * K, v.f8[c].f1[i], c);
+        } else {
+            // The row's last pixels: scalar loads, so nothing past the ROI is read.
+            for (int i = x; i < size.x; i++)
+                for (int c = 0; c < C; c++) {
+                    const T e = Pkd3 ? row[(o.x + i) * 3 + c] : row[c * srcNCH.y + o.x + i];
+                    op.fold(acc + c * K, static_cast<float>(e), c);
+                }
+        }
+    }
+
+    __shared__ float s[CK][kReduceThreads];
+    for (int j = 0; j < CK; j++) s[j][tid] = acc[j];
+    block_reduce<kC>(s, tid);
+    if (tid == 0) {
+        const int tile = (b * hipGridDim_y + hipBlockIdx_y) * hipGridDim_x + hipBlockIdx_x;
+        for (int j = 0; j < CK; j++) partials[tile * CK + j] = s[j][0];
+    }
+}
+
+// Stage 2: one block per image merges its tiles in double and writes the op's results.
+template <int C, typename MakeOp, typename Out>
+__global__ void __launch_bounds__(kReduceThreads)
+    reduce_finish_hip(const float* partials, int tiles, const RpptROI* roi, RpptRoiType roiType,
+                      MakeOp makeOp, Out* dst) {
+    using Op = decltype(makeOp(0));
+    constexpr int CK = C * Op::kTerms;
+    constexpr ReduceCombine kC = Op::kCombine;
+    const int tid = hipThreadIdx_x;
+    const int b = hipBlockIdx_x;
+
+    double acc[CK];
+    for (double& a : acc) a = reduce_identity<kC>();
+    for (int t = tid; t < tiles; t += kReduceThreads)
+        for (int j = 0; j < CK; j++)
+            acc[j] =
+                reduce_combine<kC>(acc[j], static_cast<double>(partials[(b * tiles + t) * CK + j]));
+
+    __shared__ double s[CK][kReduceThreads];
+    for (int j = 0; j < CK; j++) s[j][tid] = acc[j];
+    block_reduce<kC>(s, tid);
+    if (tid == 0) {
+        for (int j = 0; j < CK; j++) acc[j] = s[j][0];
+        const int2 size = roi_size(roi, b, roiType);
+        makeOp(b).finish(acc, C, static_cast<double>(size.x) * size.y, dst + b * (C == 3 ? 4 : 1));
+    }
+}
+
+template <int C, typename T, typename Out, typename MakeOp>
+RppStatus reduce_hip_channels(T* src, RpptDescPtr srcDesc, Out* dst, RpptROIPtr roi,
+                              RpptRoiType roiType, Handle& handle, MakeOp makeOp) {
+    using Op = decltype(makeOp(0));
+    const dim3 block(kReduceBlockX, kReduceBlockY);
+    const dim3 grid((srcDesc->w + 8 * kReduceBlockX - 1) / (8 * kReduceBlockX),
+                    (srcDesc->h + kReduceBlockY - 1) / kReduceBlockY, srcDesc->n);
+    const int tiles = grid.x * grid.y;
+    if (static_cast<size_t>(tiles) * srcDesc->n * C * Op::kTerms > kReduceScratchFloats)
+        return RPP_ERROR_NOT_ENOUGH_MEMORY;
+    const uint3 srcNCH =
+        make_uint3(srcDesc->strides.nStride, srcDesc->strides.cStride, srcDesc->strides.hStride);
+    float* partials = handle.GetInitHandle()->mem.mgpu.scratchBufferHip.floatmem;
+    hipStream_t stream = handle.GetStream();
+
+    if (C == 3 && srcDesc->layout == RpptLayout::NHWC)
+        reduce_tiles_hip<T, C, true>
+            <<<grid, block, 0, stream>>>(src, srcNCH, roi, roiType, makeOp, partials);
+    else
+        reduce_tiles_hip<T, C, false>
+            <<<grid, block, 0, stream>>>(src, srcNCH, roi, roiType, makeOp, partials);
+    HIP_CHECK_LAUNCH_RETURN();
+    reduce_finish_hip<C>
+        <<<srcDesc->n, kReduceThreads, 0, stream>>>(partials, tiles, roi, roiType, makeOp, dst);
+    HIP_CHECK_LAUNCH_RETURN();
+    return RPP_SUCCESS;
+}
+
+// Reduces each image b's ROI with makeOp(b) (built on the device) and writes its results to
+// dst + b * (c == 3 ? 4 : 1). roi and dst must be device-accessible.
+template <typename T, typename Out, typename MakeOp>
+RppStatus reduce_hip(T* src, RpptDescPtr srcDesc, Out* dst, RpptROIPtr roi, RpptRoiType roiType,
+                     Handle& handle, MakeOp makeOp) {
+    if (srcDesc->c == 3)
+        return reduce_hip_channels<3>(src, srcDesc, dst, roi, roiType, handle, makeOp);
+    return reduce_hip_channels<1>(src, srcDesc, dst, roi, roiType, handle, makeOp);
+}
+
+}  // namespace rpp
+
+#endif  // RPP_HIP_REDUCE_HPP

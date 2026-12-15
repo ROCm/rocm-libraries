@@ -783,88 +783,36 @@ RppStatus hip_exec_normalize_tensor(T* srcPtr, RpptGenericDescPtr srcGenericDesc
 
 // -------------------- tensor_max --------------------
 
-template <typename T, typename U>
-RppStatus hip_exec_tensor_max(T* srcPtr, RpptDescPtr srcDescPtr, U* maxArr,
+template <typename T>
+RppStatus hip_exec_tensor_max(T* srcPtr, RpptDescPtr srcDescPtr, T* maxArr,
                               RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType, rpp::Handle& handle);
 
 // -------------------- tensor_mean --------------------
 
-template <typename T, typename U>
+template <typename T>
 RppStatus hip_exec_tensor_mean(T* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* tensorMeanArr,
                                RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType,
                                rpp::Handle& handle);
 
 // -------------------- tensor_min --------------------
 
-template <typename T, typename U>
-RppStatus hip_exec_tensor_min(T* srcPtr, RpptDescPtr srcDescPtr, U* minArr,
+template <typename T>
+RppStatus hip_exec_tensor_min(T* srcPtr, RpptDescPtr srcDescPtr, T* minArr,
                               RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType, rpp::Handle& handle);
 
 // -------------------- tensor_stddev --------------------
 
 template <typename T>
-RppStatus hip_exec_tensor_stddev(T* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* imageStddevArr,
+RppStatus hip_exec_tensor_stddev(T* srcPtr, RpptDescPtr srcDescPtr, Rpp32f* tensorStddevArr,
                                  Rpp32f* meanTensor, RpptROIPtr roiTensorPtrSrc,
                                  RpptRoiType roiType, rpp::Handle& handle);
 
 // -------------------- tensor_sum --------------------
 
-template <typename T, typename U>
-__global__ void tensor_sum_pln1_hip(T* srcPtr, uint2 srcStridesNH, U* tensorSumArr,
-                                    RpptROIPtr roiTensorPtrSrc);
-
-template <>
-__global__ void tensor_sum_pln1_hip<Rpp8u, Rpp32u>(Rpp8u* srcPtr, uint2 srcStridesNH,
-                                                   Rpp32u* tensorSumArr,
-                                                   RpptROIPtr roiTensorPtrSrc);
-
-template <>
-__global__ void tensor_sum_pln1_hip<Rpp8s, Rpp32s>(Rpp8s* srcPtr, uint2 srcStridesNH,
-                                                   Rpp32s* tensorSumArr,
-                                                   RpptROIPtr roiTensorPtrSrc);
-
-// Handle f16/f32
-template <typename T, typename U>
-__global__ void tensor_sum_pln3_hip(T* srcPtr, uint3 srcStridesNCH, U* tensorSumArr,
-                                    RpptROIPtr roiTensorPtrSrc);
-
-template <>
-__global__ void tensor_sum_pln3_hip<Rpp8u, Rpp32u>(Rpp8u* srcPtr, uint3 srcStridesNH,
-                                                   Rpp32u* tensorSumArr,
-                                                   RpptROIPtr roiTensorPtrSrc);
-
-template <>
-__global__ void tensor_sum_pln3_hip<Rpp8s, Rpp32s>(Rpp8s* srcPtr, uint3 srcStridesNH,
-                                                   Rpp32s* tensorSumArr,
-                                                   RpptROIPtr roiTensorPtrSrc);
-
-template <typename T, typename U>
-__global__ void tensor_sum_pkd3_hip(T* srcPtr, uint2 srcStridesNH, U* tensorSumArr,
-                                    RpptROIPtr roiTensorPtrSrc);
-
-template <>
-__global__ void tensor_sum_pkd3_hip<Rpp8u, Rpp32u>(Rpp8u* srcPtr, uint2 srcStridesNH,
-                                                   Rpp32u* tensorSumArr,
-                                                   RpptROIPtr roiTensorPtrSrc);
-
-template <>
-__global__ void tensor_sum_pkd3_hip<Rpp8s, Rpp32s>(Rpp8s* srcPtr, uint2 srcStridesNH,
-                                                   Rpp32s* tensorSumArr,
-                                                   RpptROIPtr roiTensorPtrSrc);
-
-template <typename T, typename U>
-RppStatus hip_exec_tensor_sum(T* srcPtr, RpptDescPtr srcDescPtr, U* tensorSumArr,
+// Out is Rpp64u for U8, Rpp64s for I8 and Rpp32f for F16/F32.
+template <typename T, typename Out>
+RppStatus hip_exec_tensor_sum(T* srcPtr, RpptDescPtr srcDescPtr, Out* tensorSumArr,
                               RpptROIPtr roiTensorPtrSrc, RpptRoiType roiType, rpp::Handle& handle);
-
-template <>
-RppStatus hip_exec_tensor_sum<Rpp8u, Rpp64u>(Rpp8u* srcPtr, RpptDescPtr srcDescPtr,
-                                             Rpp64u* tensorSumArr, RpptROIPtr roiTensorPtrSrc,
-                                             RpptRoiType roiType, rpp::Handle& handle);
-
-template <>
-RppStatus hip_exec_tensor_sum<Rpp8s, Rpp64s>(Rpp8s* srcPtr, RpptDescPtr srcDescPtr,
-                                             Rpp64s* tensorSumArr, RpptROIPtr roiTensorPtrSrc,
-                                             RpptRoiType roiType, rpp::Handle& handle);
 
 // -------------------- threshold --------------------
 

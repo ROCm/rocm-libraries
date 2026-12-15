@@ -43,6 +43,12 @@ RPP_HOST_DEVICE inline float wmin(float a, float b) {
 RPP_HOST_DEVICE inline float wmax(float a, float b) {
     return a > b ? a : b;
 }
+RPP_HOST_DEVICE inline double wmin(double a, double b) {
+    return a < b ? a : b;
+}
+RPP_HOST_DEVICE inline double wmax(double a, double b) {
+    return a > b ? a : b;
+}
 RPP_HOST_DEVICE inline float wfloor(float x) {
     return floorf(x);
 }
