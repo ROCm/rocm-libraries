@@ -202,6 +202,11 @@ struct heuristic_defaults_t {
   /// KiB of the DepthU window (measured as K = n DU + 1 vs n DU and K = 1).
   static constexpr double GFX1250_ODD_K_CLK_PER_KIB      = 92.0 * 2.4;  // 220.8 clk/KiB (92.0 ns/KiB)
   static constexpr double GFX1250_ODD_K_CLK_PER_KIB_ITER = 26.9 * 2.4;  // 64.56 clk/KiB (26.9 ns/KiB)
+  /// Odd K on a BF16 multicast cluster with a K-loop: extra time on top of the odd-K slow path, a constant plus a
+  /// part per K-iteration, cycles per KiB of the DepthU window (SQTT and timing of 4x4, 2x4 and 2x2 clusters vs
+  /// their 1x1 twins: 3.8x the slow path in all; K = 2 mod 4 not measured).
+  static constexpr double GFX1250_MISALIGNED_CLUSTER_CLK_PER_KIB      = 257.6 * 2.4;  // 618.24 clk/KiB (257.6 ns/KiB)
+  static constexpr double GFX1250_MISALIGNED_CLUSTER_CLK_PER_KIB_ITER = 75.32 * 2.4;  // 180.77 clk/KiB (75.32 ns/KiB)
   /// Cost outside the K-loop that the tile model leaves out, in cycles, as a constant plus growth
   /// per KiB of the output tile and per KiB of one K-iteration of A and B.  Per tile round (slope
   /// of time vs tile rounds of real kernels; the constant fits ~0) and once per kernel (one-wave

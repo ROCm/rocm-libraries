@@ -3205,6 +3205,14 @@ static double tile_latency_impl(const problem_t&      problem,
     L_tile_total += (heuristic_defaults_t::GFX1250_ODD_K_CLK_PER_KIB +
                      heuristic_defaults_t::GFX1250_ODD_K_CLK_PER_KIB_ITER * static_cast<double>(k_iters)) *
                     win_kib;
+    // gfx1250: a BF16 multicast cluster with a K-loop pays the slow path several times over; with no K-loop it
+    // measures as fast as 1x1. Measured for BF16 TN with M, N and K all above 1 only.
+    const bool bf16_tn = problem.a_transpose == transpose_t::T && problem.b_transpose == transpose_t::N;
+    if (multicast && wmma_bf16 && bf16_tn && problem.size.m > 1 && problem.size.n > 1 && problem.size.k > 1 &&
+        k_iters > 0)
+      L_tile_total += (heuristic_defaults_t::GFX1250_MISALIGNED_CLUSTER_CLK_PER_KIB +
+                       heuristic_defaults_t::GFX1250_MISALIGNED_CLUSTER_CLK_PER_KIB_ITER * static_cast<double>(k_iters)) *
+                      win_kib;
   }
   // gfx1250: r workgroups resident on a WGP overlap everything but the WGP's shared LDS port
   // (operand reads and tensor-DMA writes at its bandwidth), matrix pipes and store path, so r of
