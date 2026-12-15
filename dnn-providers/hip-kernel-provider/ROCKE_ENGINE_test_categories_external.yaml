@@ -193,6 +193,15 @@ test_categories:
       - "toolchain"
       - "generated-artifact"
 
+  # The three *_safety entries below are plain C++ programs, built wherever the
+  # library C++ is (no Python module needed). The Python bridge tests that pair
+  # with them (rocke_library_gfx942_kda_chunkwise_bridge_pytest,
+  # rocke_library_gfx950_kda_chunkwise_bridge_pytest,
+  # rocke_library_gfx950_gdn_decode_bridge_pytest, registered in
+  # rocke/library/tests/ctest_lists.cmake) import rocke_library_engine, so they are
+  # registered only in builds configured with ROCKE_BUILD_PYBIND=ON. A provider
+  # build does not set it, so no standard CI lane runs them yet. Tracking: enable
+  # ROCKE_BUILD_PYBIND in CI.
   native-standard:
     description: "rocKE native host checks that start at the standard tier, not quick"
     test_patterns:
