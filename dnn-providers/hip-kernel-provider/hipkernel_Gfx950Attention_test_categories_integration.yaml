@@ -12,7 +12,7 @@
 # claimed case the engine declines fails its lane, an unclaimed one it declines skips,
 # and an unclaimed one it accepts runs and is reported as unclaimed support.
 # It also selects the hand-authored quick/SdpaFwd/BshdStats (LSE output) and
-# quick/SdpaFwd/BshdAttnMask (fp32 attn_mask) sweeps by name.
+# quick/SdpaFwd/BshdAttnMask (fp32 attn_mask) sweeps by suite.
 # It also selects the SdpaFwdPlan suites: the generic SDPA forward tests every SDPA
 # engine runs (integration-tests/docs/test-plans/sdpa-fwd.md).
 # Tiers cascade: standard runs quick + standard, comprehensive runs quick +

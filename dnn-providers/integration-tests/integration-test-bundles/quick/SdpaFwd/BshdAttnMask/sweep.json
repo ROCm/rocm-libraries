@@ -253,7 +253,7 @@
         "seed": 42,
         "operation": "SdpaFwd",
         "reference_source": "verified against the CPU/GPU reference executors (no golden data)",
-        "notes": "BSHD SdpaFwd with an fp32 attn_mask [2, 1, 256, 256]: GQA 4:1 with a per-batch mask (head stride 0); served by the gfx950 dense additive-bias kernels.",
+        "notes": "BSHD SdpaFwd with an fp32 attn_mask [2, 1, 256, 256]: GQA 4:1 with a per-batch mask (extent-1 head axis, broadcast); served by the gfx950 dense additive-bias kernels.",
         "inputs": {
           "4": {
             "kind": "free",
@@ -831,7 +831,7 @@
         "seed": 42,
         "operation": "SdpaFwd",
         "reference_source": "verified against the CPU/GPU reference executors (no golden data)",
-        "notes": "BSHD SdpaFwd with an fp32 attn_mask [1, 4, 384, 384]: bottom-right causal at Sq == Skv, a per-head mask (batch stride 0); served by the gfx950 dense additive-bias kernels.",
+        "notes": "BSHD SdpaFwd with an fp32 attn_mask [1, 4, 384, 384]: bottom-right causal at Sq == Skv, a per-head mask (extent-1 batch axis, broadcast); served by the gfx950 dense additive-bias kernels.",
         "inputs": {
           "4": {
             "kind": "free",
