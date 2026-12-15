@@ -240,7 +240,8 @@ TEST(TestSdpaFwdPlanZeroDropout, DeclinesEveryOtherForm)
     EXPECT_FALSE(applicable(withScale, {SEED, OFFSET, {SCALE_UID, DataType::FLOAT, {1}}}));
 }
 
-// With an rng_dump, probability 0 is the Philox-with-dump form, unchanged (the dump is the mask).
+// With an rng_dump, probability 0 is the Philox-with-dump form, unchanged (the plan writes an
+// all-ones mask into the dump).
 TEST(TestSdpaFwdPlanZeroDropout, WithAnRngDumpKeepsTheDumpForm)
 {
     auto withDump = zeroProbability();

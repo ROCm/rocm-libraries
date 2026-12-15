@@ -14,7 +14,6 @@
 #include <functional>
 #include <limits>
 #include <optional>
-#include <random>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
@@ -706,10 +705,12 @@ TEST(TestGpuSdpaBwdSinkQDtypeDevice, RoundsFloatResultOnce)
           [](float x) { return static_cast<float>(half(x)); });
 }
 
-// Philox dropout checked through the backward rng_dump: the plan uses the dumped keep mask M as
-// the explicit mask with scale 1 / (1 - p) and scale_inv (1 - p), so it equals the explicit-mask
-// graph given those operands (bit for bit: the same kernels run) and differs from no dropout.
-TEST(TestGpuSdpaBwdPlanDropoutDevice, PhiloxWithRngDumpUsesDumpedMask)
+// Philox dropout with the backward rng_dump: the plan draws the mask from the seed, offset and
+// probability, writes it into the dump whatever the dump held, and uses it as the explicit mask
+// with scale 1 / (1 - p) and scale_inv (1 - p), so it equals the explicit-mask graph given the
+// same mask (bit for bit: the same kernels run), differs from no dropout, and its dump equals the
+// CPU draw.
+TEST(TestGpuSdpaBwdPlanDropoutDevice, PhiloxWithRngDumpWritesTheDrawnMask)
 {
     SKIP_IF_NO_DEVICES();
     constexpr float P = 0.25F;
@@ -720,14 +721,14 @@ TEST(TestGpuSdpaBwdPlanDropoutDevice, PhiloxWithRngDumpUsesDumpedMask)
     const std::vector<int64_t> kvDims = {1, base.heads, base.seqKv, EXEC_HEAD_DIM};
     const std::vector<int64_t> maskDims = {1, base.heads, base.seqQ, base.seqKv};
 
-    // A host-generated keep mask, and the forward that applied it.
+    // The keep mask of the seed and offset below, and the forward that applied it.
     Tensor<float> mask(maskDims);
-    std::mt19937 generator(7);
-    std::bernoulli_distribution keep(1.0 - static_cast<double>(P));
-    for(size_t i = 0; i < mask.elementCount(); ++i)
-    {
-        mask.memory().hostData()[i] = keep(generator) ? 1.0F : 0.0F;
-    }
+    hipdnn_test_sdk::utilities::fillPhiloxKeepMask(
+        mask.memory().hostData(),
+        42U,
+        0U,
+        P,
+        hipdnn_test_sdk::utilities::PhiloxMaskShape{1, base.heads, base.seqQ, base.seqKv});
     Tensor<float> qF(qDims);
     Tensor<float> kF(kvDims);
     Tensor<float> vF(kvDims);
@@ -801,10 +802,13 @@ TEST(TestGpuSdpaBwdPlanDropoutDevice, PhiloxWithRngDumpUsesDumpedMask)
     auto philoxSpec = base;
     philoxSpec.dropout = P;
     philoxSpec.rngDump = true;
+    Tensor<float> dump(maskDims);
+    dump.fillWithValue(7.0F);
     const auto philox = run(philoxSpec,
                             {{18, seed.memory().deviceData()},
                              {19, offset.memory().deviceData()},
-                             {22, mask.memory().deviceData()}});
+                             {22, dump.memory().deviceData()}});
+    dump.memory().markDeviceModified();
 
     auto explicitSpec = base;
     explicitSpec.dropoutMask = true;
@@ -817,6 +821,11 @@ TEST(TestGpuSdpaBwdPlanDropoutDevice, PhiloxWithRngDumpUsesDumpedMask)
 
     EXPECT_EQ(philox, explicitMask);
     EXPECT_NE(philox, noDropout);
+    for(size_t i = 0; i < mask.elementCount(); ++i)
+    {
+        ASSERT_EQ(dump.memory().hostData()[i], mask.memory().hostData()[i])
+            << "rng_dump element " << i;
+    }
 }
 
 // Probability 0 drops no element: dQ, dK and dV equal the graph without dropout fields bit for

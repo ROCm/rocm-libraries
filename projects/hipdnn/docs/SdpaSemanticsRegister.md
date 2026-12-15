@@ -261,12 +261,17 @@ batch when `seq_len_q/kv` are set).
   (mutation: dropping the scale_inv factor fails dQ, dK and dBias).
 - **Philox dropout:** validated through RNG_DUMP. A forward graph with `dropout_probability`, seed,
   offset and an `rng_dump` output FLOAT `[B, H_q, Sq, Skv]` is accepted by the CPU and GPU forward references, which
-  read the engine's dumped keep mask as the explicit mask with scale `1/(1−p)`. Forward engines that claim Philox
-  dropout must support RNG_DUMP; the backward node has no `rng_dump`. Without RNG_DUMP the CPU and GPU
+  draw the mask below from the seed, offset and probability, write it into the dump (whatever the dump held; all
+  ones at probability 0) and apply it with scale `1/(1−p)`. Forward engines that claim Philox
+  dropout must support RNG_DUMP. Without RNG_DUMP the CPU and GPU
   references draw the mask below from the seed, offset and probability, forward and backward, with K and V not
-  paged; an engine with another stream fails against them. The integration harness checks the
-  dumped mask (values in {0, 1}, keep rate within a 6-sigma binomial bound of `1−p`), copies it into the reference
-  run and does not compare `rng_dump` itself (`harness/bundle/RngDumpHandoff.hpp`).
+  paged; an engine with another stream fails against them. The integration harness checks the engine's
+  dumped mask (values in {0, 1}, keep rate within a 6-sigma binomial bound of `1−p`), then compares it with the
+  reference's own dump, element by element and bit for bit, over the live positions only: the rows below
+  `seq_len_q` and the keys below `seq_len_kv` of each batch, padded or packed (the entries past them are draws
+  nobody uses). It names the first differing element (batch, head, row, key). `rng_dump` stays out of the
+  tolerance comparison, and a golden verifier, which has no reference dump, does not compare it
+  (`harness/bundle/RngDumpHandoff.hpp`).
 - **Philox mask bits (hipDNN extension; cuDNN does not define them):** engines that implement Philox dropout
   draw AOTriton's mask, so a PyTorch-on-ROCm backward can regenerate it: bit for bit with AOTriton 0.14.1
   (PyTorch 2.16) and later; AOTriton 0.11.1 (PyTorch 2.10) swaps words 1 and 2 of each group of four keys, and
@@ -286,8 +291,9 @@ batch when `seq_len_q/kv` are set).
   - So the dense, padded and packed forms of one problem draw the same mask, and the RNG dump of a padded or
     packed graph is the dense FLOAT `[B, H_q, Sq, Skv]` at those positions. Its entries past a sequence's lengths
     hold draws the engine discards.
-  - The references run a packed graph as its dense padded rewrite with the dump as the mask
-    (`TestRaggedSdpaDensify.PhiloxDropoutThroughTheRewriteAppliesTheDenseDump`,
+  - The references run a packed graph as its dense padded rewrite, draw the padded twin's mask and, with a dump,
+    write it into the dense dump
+    (`TestRaggedSdpaDensify.PhiloxDropoutThroughTheRewriteWritesThePaddedTwinsMaskToTheDump`,
     `TestGpuRaggedSdpaDensifyDevice.PhiloxDropoutWithItsDumpMatchesCpu`). Without a dump the CPU and GPU
     references draw the padded twin's mask
     (`TestRaggedSdpaDensify.PhiloxDropoutWithoutDumpDrawsThePaddedTwinsMask`,
@@ -310,8 +316,9 @@ batch when `seq_len_q/kv` are set).
   listed in [KNOWN_DIVERGENCES.md](./KNOWN_DIVERGENCES.md#sdpa-dropout-random-stream).
 - **Backward RNG_DUMP:** a backward graph with `dropout_probability` in `(0, 1)`, seed, offset and an `rng_dump`
   output (set with `set_rng_dump`, FLOAT `[B, H_q, Sq, Skv]`) is accepted by the CPU and GPU backward references.
-  They use the engine's backward dump as the explicit mask with `dropout_scale = 1/(1−p)` and
-  `dropout_scale_inv = 1−p`, as above. The harness hand-off scans the backward node the same way. cuDNN's frontend
+  They draw the mask, write it into the backward dump and apply it as the explicit mask with
+  `dropout_scale = 1/(1−p)` and `dropout_scale_inv = 1−p`, as above. The harness hand-off scans the backward node
+  the same way. cuDNN's frontend
   validates nothing about the dump and ignores it without a dropout probability; hipDNN's frontend also stores it
   unchecked, and a reference or engine declines a dump with no Philox dropout (cause `rng_dump`).
 - **Forward and backward dumps:** the contract is that both are bitwise equal for the same `(seed, offset, p,

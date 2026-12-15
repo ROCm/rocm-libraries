@@ -1545,9 +1545,9 @@ flatbuffers::FlatBufferBuilder philoxGraphWithScaleInv()
 }
 } // namespace
 
-// Philox dropout is served when the reference can draw the mask (seed, offset and p in (0, 1))
-// or when the engine hands over the keep mask it applied (rng_dump), with p in [0, 1) and a
-// [B, H, Sq, Skv] FLOAT dump; never together with an explicit mask.
+// Philox dropout is served when the reference can draw the mask (INT64 single-element seed and
+// offset, p in (0, 1)), or, with an rng_dump (p in [0, 1), a [B, H, Sq, Skv] FLOAT dump), when it
+// draws the mask and writes it into the dump; never together with an explicit mask.
 TEST(TestSdpaBwdPlanDropout, PhiloxNeedsRngDump)
 {
     EXPECT_TRUE(isApplicableRaw(philoxGraph()));
@@ -1563,6 +1563,8 @@ TEST(TestSdpaBwdPlanDropout, PhiloxNeedsRngDump)
     EXPECT_FALSE(isApplicableRaw(philoxGraph(false, std::numeric_limits<float>::quiet_NaN())));
     EXPECT_FALSE(isApplicableRaw(philoxGraph(
         false, PHILOX_P, true, true, DataType::FLOAT, {1, 2, 4, 4}, false, DataType::INT32)));
+    EXPECT_FALSE(isApplicableRaw(philoxGraph(
+        true, PHILOX_P, true, true, DataType::FLOAT, {1, 2, 4, 4}, false, DataType::INT32)));
     EXPECT_FALSE(isApplicableRaw(philoxGraph(true, PHILOX_P, /*withSeed=*/false)));
     EXPECT_FALSE(isApplicableRaw(philoxGraph(true, PHILOX_P, true, /*withOffset=*/false)));
     EXPECT_FALSE(isApplicableRaw(philoxGraph(true, 1.0F)));
@@ -1644,10 +1646,14 @@ void expectPhiloxEqualsExplicitMask(const flatbuffers::FlatBufferBuilder& philox
 
 } // namespace
 
-// The engine's dumped keep mask is the explicit mask with scale 1 / (1 - p) and scale_inv 1 - p
-// (cuDNN's composition).
-TEST(TestSdpaBwdPlanDropout, PhiloxWithRngDumpUsesDumpedMask)
+// With an rng_dump the reference draws the mask from the seed, the offset and the probability,
+// writes it into the dump whatever the dump held, and applies it: the gradients equal the
+// explicit-mask plan fed the same mask, and the dump holds that mask.
+TEST(TestSdpaBwdPlanDropout, PhiloxWithRngDumpWritesTheDrawnMask)
 {
+    int64_t seed = 1234;
+    int64_t offset = 5;
+    const PhiloxMaskShape shape{1, 2, 4, 4};
     hipdnn_data_sdk::utilities::Tensor<float> keepMask({1, 2, 4, 4});
     for(int64_t h = 0; h < 2; ++h)
     {
@@ -1655,12 +1661,36 @@ TEST(TestSdpaBwdPlanDropout, PhiloxWithRngDumpUsesDumpedMask)
         {
             for(int64_t skv = 0; skv < 4; ++skv)
             {
-                keepMask.setHostValue(((h + sq + skv) % 3 == 0) ? 0.0F : 1.0F, 0, h, sq, skv);
+                const bool keeps = philoxKeeps(static_cast<uint64_t>(seed),
+                                               static_cast<uint64_t>(offset),
+                                               PHILOX_P,
+                                               shape,
+                                               0,
+                                               h,
+                                               sq,
+                                               skv);
+                keepMask.setHostValue(keeps ? 1.0F : 0.0F, 0, h, sq, skv);
             }
         }
     }
-    expectPhiloxEqualsExplicitMask(
-        philoxGraph(), keepMask, {{BWD_RNG_DUMP_UID, keepMask.memory().hostData()}});
+    hipdnn_data_sdk::utilities::Tensor<float> dump({1, 2, 4, 4});
+    dump.fillWithValue(7.0F);
+    expectPhiloxEqualsExplicitMask(philoxGraph(),
+                                   keepMask,
+                                   {{BWD_RNG_DUMP_UID, dump.memory().hostData()},
+                                    {BWD_SEED_UID, &seed},
+                                    {BWD_OFFSET_UID, &offset}});
+    for(int64_t h = 0; h < 2; ++h)
+    {
+        for(int64_t sq = 0; sq < 4; ++sq)
+        {
+            for(int64_t skv = 0; skv < 4; ++skv)
+            {
+                EXPECT_EQ(dump.getHostValue(0, h, sq, skv), keepMask.getHostValue(0, h, sq, skv))
+                    << "dump element (" << h << ", " << sq << ", " << skv << ")";
+            }
+        }
+    }
 }
 
 // Without an rng_dump the reference draws the mask from the seed, the offset and the probability

@@ -13,11 +13,13 @@
 #include <unordered_map>
 #include <vector>
 
+#include <hipdnn_data_sdk/utilities/ShallowTensor.hpp>
 #include <hipdnn_data_sdk/utilities/Tensor.hpp>
 #include <hipdnn_flatbuffers_sdk/data_objects/graph_generated.h>
 #include <hipdnn_test_sdk/utilities/PhiloxDropoutMask.hpp>
 #include <hipdnn_test_sdk/utilities/SdpaFwdTestGraphs.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
+#include <hipdnn_test_sdk/utilities/cpu_graph_executor/CpuReferenceGraphExecutor.hpp>
 
 #include "SdpaBwdGraphTestUtils.hpp"
 #include "harness/gpu-graph-executor/GpuReferenceGraphExecutor.hpp"
@@ -137,6 +139,63 @@ TEST(TestGpuSdpaPhiloxPlanDevice, ForwardDrawsADifferentMaskForADifferentSeedAnd
     EXPECT_NE(run(static_cast<int64_t>(SEED), static_cast<int64_t>(OFFSET) + 1), base);
 }
 
+// A forward graph with an rng_dump: the GPU plan writes the mask it drew into the dump, whatever
+// the dump held, and the dump equals the CPU executor's and the CPU generator's, bit for bit.
+TEST(TestGpuSdpaPhiloxPlanDevice, ForwardDumpEqualsTheCpuDumpBitForBit)
+{
+    SKIP_IF_NO_DEVICES();
+    Tensor<int64_t> seed({1});
+    Tensor<int64_t> offset({1});
+    seed.fillWithValue(static_cast<int64_t>(SEED));
+    offset.fillWithValue(static_cast<int64_t>(OFFSET));
+    auto spec = floatForwardSpec();
+    spec.dropoutProbability = P;
+    spec.rngDump = true;
+
+    Tensor<float> gpuDump(FWD_MASK_DIMS);
+    gpuDump.fillWithValue(7.0F);
+    runForward(spec,
+               {{uid::SEED, seed.memory().deviceData()},
+                {uid::OFFSET, offset.memory().deviceData()},
+                {uid::RNG_DUMP, gpuDump.memory().deviceData()}});
+    gpuDump.memory().markDeviceModified();
+
+    const auto graph = makeSdpaGraph(spec);
+    Tensor<float> q(FWD_DIMS);
+    Tensor<float> k(FWD_DIMS);
+    Tensor<float> v(FWD_DIMS);
+    Tensor<float> o(FWD_DIMS);
+    Tensor<float> cpuDump(FWD_MASK_DIMS);
+    q.fillWithRandomValues(-1.0F, 1.0F, 71);
+    k.fillWithRandomValues(-1.0F, 1.0F, 72);
+    v.fillWithRandomValues(-1.0F, 1.0F, 73);
+    cpuDump.fillWithValue(7.0F);
+    const std::unordered_map<int64_t, void*> hostPack
+        = {{uid::Q, q.memory().hostData()},
+           {uid::K, k.memory().hostData()},
+           {uid::V, v.memory().hostData()},
+           {uid::O, o.memory().hostData()},
+           {uid::SEED, seed.memory().hostData()},
+           {uid::OFFSET, offset.memory().hostData()},
+           {uid::RNG_DUMP, cpuDump.memory().hostData()}};
+    hipdnn_test_sdk::utilities::CpuReferenceGraphExecutor().execute(
+        graph.GetBufferPointer(), graph.GetSize(), hostPack);
+
+    Tensor<float> generated(FWD_MASK_DIMS);
+    fillPhiloxKeepMask(generated.memory().hostData(),
+                       SEED,
+                       OFFSET,
+                       P,
+                       PhiloxMaskShape{FWD_DIMS[0], FWD_DIMS[1], FWD_DIMS[2], FWD_MASK_DIMS[3]});
+    for(size_t i = 0; i < gpuDump.elementCount(); ++i)
+    {
+        ASSERT_EQ(gpuDump.memory().hostData()[i], cpuDump.memory().hostData()[i])
+            << "rng_dump element " << i;
+        ASSERT_EQ(gpuDump.memory().hostData()[i], generated.memory().hostData()[i])
+            << "rng_dump element " << i;
+    }
+}
+
 // The key extent 9 is not a multiple of 4, so a row holds three counters and a mask drawn with
 // another row stride differs.
 TEST(TestGpuSdpaPhiloxPlanDevice, BackwardWithASeedEqualsTheExplicitMaskOfTheCpuGenerator)
@@ -232,25 +291,98 @@ TEST(TestGpuSdpaPhiloxPlanDevice, BackwardWithASeedEqualsTheExplicitMaskOfTheCpu
 // The references read INT64 seeds and offsets; another type is declined.
 TEST(TestGpuSdpaPhiloxPlan, DeclinesASeedOrOffsetThatIsNotInt64)
 {
+    for(const bool withDump : {false, true})
+    {
+        auto spec = floatForwardSpec();
+        spec.dropoutProbability = P;
+        spec.rngDump = withDump;
+        const auto buffer = makeSdpaGraph(spec);
+        hipdnn_integration_tests::gpu_graph_executor::GpuReferenceGraphExecutor executor;
+        ASSERT_TRUE(executor.isApplicable(buffer.GetBufferPointer(), buffer.GetSize()));
+
+        for(const auto tensorUid :
+            {static_cast<int64_t>(uid::SEED), static_cast<int64_t>(uid::OFFSET)})
+        {
+            const auto graph = UnPackGraph(buffer.GetBufferPointer());
+            for(auto& tensor : graph->tensors)
+            {
+                if(tensor->uid == tensorUid)
+                {
+                    tensor->data_type = DataType::INT32;
+                }
+            }
+            flatbuffers::FlatBufferBuilder builder;
+            builder.Finish(Graph::Pack(builder, graph.get()));
+            EXPECT_FALSE(executor.isApplicable(builder.GetBufferPointer(), builder.GetSize()))
+                << "uid " << tensorUid << (withDump ? " with a dump" : " without a dump");
+        }
+    }
+}
+
+// A dump with padded rows (row stride 8 over 4 keys, head stride 32): the plan writes the mask at
+// the dump's strides and leaves the padding alone.
+TEST(TestGpuSdpaPhiloxPlanDevice, ForwardDumpHonoursTheDumpsStrides)
+{
+    SKIP_IF_NO_DEVICES();
     auto spec = floatForwardSpec();
     spec.dropoutProbability = P;
+    spec.rngDump = true;
+    const std::vector<int64_t> dumpStrides = {64, 32, 8, 1};
     const auto buffer = makeSdpaGraph(spec);
-    hipdnn_integration_tests::gpu_graph_executor::GpuReferenceGraphExecutor executor;
-    ASSERT_TRUE(executor.isApplicable(buffer.GetBufferPointer(), buffer.GetSize()));
-
-    for(const auto tensorUid : {static_cast<int64_t>(uid::SEED), static_cast<int64_t>(uid::OFFSET)})
+    const auto graph = UnPackGraph(buffer.GetBufferPointer());
+    for(auto& tensor : graph->tensors)
     {
-        const auto graph = UnPackGraph(buffer.GetBufferPointer());
-        for(auto& tensor : graph->tensors)
+        if(tensor->uid == static_cast<int64_t>(uid::RNG_DUMP))
         {
-            if(tensor->uid == tensorUid)
+            tensor->strides = dumpStrides;
+        }
+    }
+    flatbuffers::FlatBufferBuilder builder;
+    builder.Finish(Graph::Pack(builder, graph.get()));
+
+    Tensor<float> q(FWD_DIMS);
+    Tensor<float> k(FWD_DIMS);
+    Tensor<float> v(FWD_DIMS);
+    Tensor<float> o(FWD_DIMS);
+    Tensor<float> dump({64});
+    Tensor<int64_t> seed({1});
+    Tensor<int64_t> offset({1});
+    q.fillWithRandomValues(-1.0F, 1.0F, 71);
+    k.fillWithRandomValues(-1.0F, 1.0F, 72);
+    v.fillWithRandomValues(-1.0F, 1.0F, 73);
+    dump.fillWithValue(7.0F);
+    seed.fillWithValue(static_cast<int64_t>(SEED));
+    offset.fillWithValue(static_cast<int64_t>(OFFSET));
+    const std::unordered_map<int64_t, void*> pack = {{uid::Q, q.memory().deviceData()},
+                                                     {uid::K, k.memory().deviceData()},
+                                                     {uid::V, v.memory().deviceData()},
+                                                     {uid::O, o.memory().deviceData()},
+                                                     {uid::SEED, seed.memory().deviceData()},
+                                                     {uid::OFFSET, offset.memory().deviceData()},
+                                                     {uid::RNG_DUMP, dump.memory().deviceData()}};
+    hipdnn_integration_tests::gpu_graph_executor::GpuReferenceGraphExecutor executor;
+    ASSERT_TRUE(executor.isApplicable(builder.GetBufferPointer(), builder.GetSize()));
+    executor.execute(builder.GetBufferPointer(), builder.GetSize(), pack);
+    dump.memory().markDeviceModified();
+
+    Tensor<float> generated(FWD_MASK_DIMS);
+    fillPhiloxKeepMask(generated.memory().hostData(),
+                       SEED,
+                       OFFSET,
+                       P,
+                       PhiloxMaskShape{FWD_DIMS[0], FWD_DIMS[1], FWD_DIMS[2], FWD_MASK_DIMS[3]});
+    hipdnn_data_sdk::utilities::ShallowTensor<float> strided(
+        dump.memory().hostData(), FWD_MASK_DIMS, dumpStrides);
+    for(int64_t h = 0; h < 2; ++h)
+    {
+        for(int64_t i = 0; i < 4; ++i)
+        {
+            for(int64_t j = 0; j < 4; ++j)
             {
-                tensor->data_type = DataType::INT32;
+                ASSERT_EQ(strided.getHostValue(0, h, i, j), generated.getHostValue(0, h, i, j))
+                    << "h=" << h << " i=" << i << " j=" << j;
             }
         }
-        flatbuffers::FlatBufferBuilder builder;
-        builder.Finish(Graph::Pack(builder, graph.get()));
-        EXPECT_FALSE(executor.isApplicable(builder.GetBufferPointer(), builder.GetSize()))
-            << "uid " << tensorUid;
     }
+    EXPECT_EQ(dump.memory().hostData()[4], 7.0F) << "padding is untouched";
 }

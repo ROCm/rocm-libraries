@@ -866,7 +866,7 @@ VerificationOutcome
         const bool lastResort = i + 1 == chain.candidates.size();
 
         OutputTensors refOutputs;
-        const RefRunResult result = runReferenceCapturingOutputs(*ref, engineOutputs, refOutputs);
+        const RefRunResult result = runReferenceCapturingOutputs(*ref, refOutputs);
         const std::string label = refLabel(ref->type);
         switch(result.status)
         {
@@ -1508,8 +1508,8 @@ VerificationOutcome IntegrationBundleVerificationHarness::runReferenceModeViaFir
 }
 
 IntegrationBundleVerificationHarness::RefRunResult
-    IntegrationBundleVerificationHarness::runReferenceCapturingOutputs(
-        const ResolvedReference& ref, const OutputTensors& engineOutputs, OutputTensors& refOutputs)
+    IntegrationBundleVerificationHarness::runReferenceCapturingOutputs(const ResolvedReference& ref,
+                                                                       OutputTensors& refOutputs)
 {
     // Only an executor that asks for device pointers gets them. Handing host memory
     // to an executor that wants device memory — or the reverse — is a silent crash,
@@ -1526,11 +1526,6 @@ IntegrationBundleVerificationHarness::RefRunResult
         measureReference(&ReferenceBenchmarkResult::prepareMs, [&] {
             useDevice = _deps.policy.useDevice() && executor.requiresDeviceMemory();
             refOutputs = allocateSentinelOutputs(useDevice);
-            // Philox dropout: the reference runs on the engine's dumped keep mask (SEM-015).
-            for(const auto& dump : bundle::findSdpaRngDumps(_bundle->graphWrapper()))
-            {
-                bundle::copyRngDump(*engineOutputs.at(dump.uid), *refOutputs.at(dump.uid));
-            }
             try
             {
                 variantPack = buildVariantPack(refOutputs, useDevice);
@@ -1917,7 +1912,8 @@ VerificationOutcome
             currentTestName(), label, _deps.policy.testSettings, value.atol, value.rtol);
     };
 
-    // A Philox rng_dump is the oracle's input, not a result: sanity-check it, do not compare it.
+    // A Philox rng_dump is sanity-checked and, against a reference, compared with the
+    // reference's own dump over the live positions; it stays out of the tolerance comparison.
     const auto dumps = bundle::findSdpaRngDumps(wrapper);
     for(const auto& dump : dumps)
     {
@@ -1927,6 +1923,73 @@ VerificationOutcome
         {
             ADD_FAILURE() << "Bundle: " << _bundlePath.string() << ": " << problem;
             return comparisonOutcome(false, verifier);
+        }
+    }
+    if(verifier != Verifier::GOLDEN)
+    {
+        for(const auto& dump : dumps)
+        {
+            std::string problem;
+            try
+            {
+                std::vector<std::unique_ptr<hipdnn_data_sdk::utilities::ITensor>> dumpViews;
+                const auto lengthsOf = [&](std::optional<int64_t> seqLenUid,
+                                           std::optional<int64_t> cuSeqLenUid,
+                                           int64_t operandUid) -> std::vector<int64_t> {
+                    if(seqLenUid.has_value())
+                    {
+                        const auto lengths = _inputs.find(*seqLenUid);
+                        return lengths != _inputs.end()
+                                   ? bundle::detail::readLengths(*lengths->second)
+                                   : std::vector<int64_t>{};
+                    }
+                    if(cuSeqLenUid.has_value())
+                    {
+                        const auto cumulative = _inputs.find(*cuSeqLenUid);
+                        if(cumulative == _inputs.end())
+                        {
+                            return {};
+                        }
+                        const auto offsets = bundle::detail::readLengths(*cumulative->second);
+                        std::vector<int64_t> lengths;
+                        for(size_t b = 1; b < offsets.size(); ++b)
+                        {
+                            lengths.push_back(offsets[b] - offsets[b - 1]);
+                        }
+                        return lengths;
+                    }
+                    const auto* attrs = wrapper.getTensorMap().at(operandUid);
+                    const auto operand = _inputs.find(operandUid);
+                    if(!attrs->ragged_offset_tensor_uid().has_value() || operand == _inputs.end())
+                    {
+                        return {};
+                    }
+                    dumpViews.push_back(bundle::detail::makeRaggedView(
+                        operand->second->rawHostData(), *attrs, _inputs, cachedRaggedLengthUids()));
+                    const auto layout = dumpViews.back()->raggedIterationInfo();
+                    return layout.has_value() ? layout->lengths : std::vector<int64_t>{};
+                };
+                const auto qLengths = lengthsOf(
+                    dump.lengths.seqLenQUid, dump.lengths.cuSeqLenQUid, dump.lengths.qUid);
+                const auto kvLengths = lengthsOf(
+                    dump.lengths.seqLenKvUid, dump.lengths.cuSeqLenKvUid, dump.lengths.kUid);
+                problem = bundle::compareRngDumps(
+                    *engineOutputs.at(dump.uid), expectedFor(dump.uid), qLengths, kvLengths);
+            }
+            catch(const std::exception& e)
+            {
+                return VerificationOutcome::failed(VerificationDepth::EXECUTED,
+                                                   FailureOrigin::HARNESS,
+                                                   std::string("rng_dump live positions cannot be "
+                                                               "resolved: ")
+                                                       + e.what() + " (" + _bundlePath.string()
+                                                       + ")");
+            }
+            if(!problem.empty())
+            {
+                ADD_FAILURE() << "Bundle: " << _bundlePath.string() << ": " << problem;
+                return comparisonOutcome(false, verifier);
+            }
         }
     }
     // A filled ragged input is a dense buffer. A `like` entry reads its layout through a

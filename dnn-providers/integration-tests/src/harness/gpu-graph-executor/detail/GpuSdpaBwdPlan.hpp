@@ -58,12 +58,10 @@ struct GpuSdpaBwdParams
     std::optional<Attrs> dropoutMaskTensor;
     std::optional<Attrs> dropoutScaleTensor;
     std::optional<Attrs> dropoutScaleInvTensor;
-    // Philox dropout checked through RNG_DUMP: dropoutMaskTensor is the rng_dump tensor, scale is
-    // 1 / (1 - p) and scale_inv is (1 - p).
+    // Philox dropout: the plan draws the mask (and writes it to the rng_dump when the graph has
+    // one); philoxDropoutScale and philoxDropoutScaleInv are 1 / (1 - p) and (1 - p).
     std::optional<float> philoxDropoutScale;
     std::optional<float> philoxDropoutScaleInv;
-    // Philox dropout without RNG_DUMP: the plan draws the mask; philoxDropoutScale and
-    // philoxDropoutScaleInv are 1 / (1 - p) and (1 - p).
     std::optional<PhiloxDrawParams> philoxDraw;
     // Attention sink (input) and its gradient (output): FLOAT or the graph I/O dtype each.
     std::optional<Attrs> sinkTensor;
@@ -127,25 +125,10 @@ public:
         std::unique_ptr<hipdnn_data_sdk::utilities::Tensor<float>> drawnMask;
         if(_params.philoxDraw.has_value())
         {
-            drawnMask = hipdnn_gpu_ref::GpuFpReferenceSdpa::drawPhiloxKeepMask(
-                resolveInt64Operand(_params.philoxDraw->seed, variantPack, "SDPA dropout seed"),
-                resolveInt64Operand(_params.philoxDraw->offset, variantPack, "SDPA dropout offset"),
-                _params.philoxDraw->probability,
-                _params.qTensor.dims[0],
-                _params.qTensor.dims[1],
-                _params.qTensor.dims[2],
-                _params.kTensor.dims[2]);
+            drawnMask = drawPhiloxKeepMaskOnDevice(
+                _params.qTensor, _params.kTensor, *_params.philoxDraw, variantPack);
             dropoutMask.emplace(
                 drawnMask->memory().deviceData(), drawnMask->dims(), drawnMask->strides());
-            dropoutScale = _params.philoxDropoutScale;
-            dropoutScaleInv = _params.philoxDropoutScaleInv;
-        }
-        else if(_params.dropoutMaskTensor.has_value() && _params.philoxDropoutScale.has_value())
-        {
-            // The engine's dumped keep mask is the reference's explicit mask.
-            dropoutMask.emplace(variantPack.at(_params.dropoutMaskTensor->uid),
-                                _params.dropoutMaskTensor->dims,
-                                _params.dropoutMaskTensor->strides);
             dropoutScale = _params.philoxDropoutScale;
             dropoutScaleInv = _params.philoxDropoutScaleInv;
         }
@@ -281,20 +264,19 @@ public:
         params.dropoutMaskTensor = optional(attrs->dropout_mask_tensor_uid());
         params.dropoutScaleTensor = optional(attrs->dropout_scale_tensor_uid());
         params.dropoutScaleInvTensor = optional(attrs->dropout_scale_inv_tensor_uid());
-        if(isSdpaBwdPhiloxDropoutWithDump(*attrs, tensorMap))
-        {
-            // The dumped keep mask is the explicit mask, with scale 1 / (1 - p) and scale_inv (1 - p).
-            const auto keep = 1.0F - attrs->dropout_probability().value();
-            params.dropoutMaskTensor = unpack(attrs->rng_dump_tensor_uid().value());
-            params.philoxDropoutScale = 1.0F / keep;
-            params.philoxDropoutScaleInv = keep;
-        }
-        else if(isSdpaBwdPhiloxDropoutDrawn(*attrs, tensorMap))
+        if(isSdpaBwdPhiloxDropoutWithDump(*attrs, tensorMap)
+           || isSdpaBwdPhiloxDropoutDrawn(*attrs, tensorMap))
         {
             const auto keep = 1.0F - attrs->dropout_probability().value();
+            std::optional<hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT> dump;
+            if(attrs->rng_dump_tensor_uid().has_value())
+            {
+                dump = unpack(attrs->rng_dump_tensor_uid().value());
+            }
             params.philoxDraw = PhiloxDrawParams{unpack(attrs->seed_tensor_uid().value()),
                                                  unpack(attrs->offset_tensor_uid().value()),
-                                                 attrs->dropout_probability().value()};
+                                                 attrs->dropout_probability().value(),
+                                                 std::move(dump)};
             params.philoxDropoutScale = 1.0F / keep;
             params.philoxDropoutScaleInv = keep;
         }

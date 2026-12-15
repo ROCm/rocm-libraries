@@ -16,9 +16,12 @@
 #include <array>
 #include <cstdint>
 #include <limits>
+#include <unordered_map>
 #include <vector>
 
+#include <hipdnn_flatbuffers_sdk/data_objects/tensor_attributes_generated.h>
 #include <hipdnn_test_sdk/utilities/PhiloxDropoutMask.hpp>
+#include <hipdnn_test_sdk/utilities/cpu_graph_executor/detail/PlanUtils.hpp>
 
 using namespace hipdnn_test_sdk::utilities;
 
@@ -191,6 +194,60 @@ TEST(TestPhiloxDropoutMask, FilledMaskEqualsTheElementFunctionAndRepeats)
     }
     EXPECT_GT(kept, 0U);
     EXPECT_LT(kept, count);
+}
+
+// The dump a reference writes is the mask it applies: whatever the dump held before is replaced by
+// the keep mask of the seed, offset and probability, element for element.
+TEST(TestPhiloxDropoutMask, DumpHoldsTheMaskTheReferenceApplies)
+{
+    using hipdnn_flatbuffers_sdk::data_objects::TensorAttributesT;
+    const PhiloxMaskShape shape{2, 3, 5, 13};
+    const std::vector<int64_t> dims = {shape.batch, shape.heads, shape.seqLenQ, shape.seqLenKv};
+    const auto tensor = [](int64_t uid, std::vector<int64_t> tensorDims) {
+        TensorAttributesT attrs;
+        attrs.uid = uid;
+        attrs.dims = tensorDims;
+        attrs.strides.assign(tensorDims.size(), 1);
+        for(size_t i = tensorDims.size() - 1; i-- > 0;)
+        {
+            attrs.strides[i] = attrs.strides[i + 1] * tensorDims[i + 1];
+        }
+        return attrs;
+    };
+    const auto q = tensor(1, {shape.batch, shape.heads, shape.seqLenQ, 8});
+    const auto k = tensor(2, {shape.batch, shape.heads, shape.seqLenKv, 8});
+
+    int64_t seed = 1234;
+    int64_t offset = 12;
+    for(const float p : {0.25F, 0.0F})
+    {
+        std::vector<float> dump(
+            static_cast<size_t>(shape.batch * shape.heads * shape.seqLenQ * shape.seqLenKv), 7.0F);
+        const PhiloxDrawParams draw{tensor(3, {1}), tensor(4, {1}), p, tensor(5, dims)};
+        const std::unordered_map<int64_t, void*> variantPack
+            = {{3, &seed}, {4, &offset}, {5, dump.data()}};
+        const auto mask = drawPhiloxKeepMask(q, k, draw, variantPack);
+
+        size_t at = 0;
+        for(int64_t b = 0; b < shape.batch; ++b)
+        {
+            for(int64_t h = 0; h < shape.heads; ++h)
+            {
+                for(int64_t i = 0; i < shape.seqLenQ; ++i)
+                {
+                    for(int64_t j = 0; j < shape.seqLenKv; ++j, ++at)
+                    {
+                        const float expected
+                            = (p == 0.0F || philoxKeeps(1234U, 12U, p, shape, b, h, i, j)) ? 1.0F
+                                                                                           : 0.0F;
+                        EXPECT_EQ(dump[at], expected)
+                            << "p=" << p << " b=" << b << " h=" << h << " i=" << i << " j=" << j;
+                        EXPECT_EQ(mask->getHostValue(b, h, i, j), dump[at]);
+                    }
+                }
+            }
+        }
+    }
 }
 
 } // namespace

@@ -211,11 +211,12 @@ TEST(TestRaggedSdpaDensify, ZeroBiasThroughTheRewriteEqualsTheUnbiasedRewrite)
     expectSameOutputs(unbiased, zeroBias, 1e-6F);
 }
 
-// Philox dropout over packed (THD) operands, validated through the RNG dump (SEM-015): the
-// ragged graph runs through the dense rewrite, which keeps the dense [B, H, SQ, SKV] dump, and
-// equals the dense reference on the unpacked data with the same lengths and the dump (scaled
-// by 1 / (1 - p)) as its mask. The mask drops something, so the undropped graph differs.
-TEST(TestRaggedSdpaDensify, PhiloxDropoutThroughTheRewriteAppliesTheDenseDump)
+// Philox dropout over packed (THD) operands with an RNG dump (SEM-015): the ragged graph runs
+// through the dense rewrite, which draws the padded twin's mask, writes it into the dense
+// [B, H, SQ, SKV] dump whatever the dump held, and equals the dense reference on the unpacked data
+// with the same lengths and that mask (scaled by 1 / (1 - p)). The mask drops something, so the
+// undropped graph differs.
+TEST(TestRaggedSdpaDensify, PhiloxDropoutThroughTheRewriteWritesThePaddedTwinsMaskToTheDump)
 {
     constexpr float P = 0.25F;
     auto q = packedValues(10, H * D, 31);
@@ -225,8 +226,8 @@ TEST(TestRaggedSdpaDensify, PhiloxDropoutThroughTheRewriteAppliesTheDenseDump)
     auto kvOffsets = KV_TOKENS;
     int64_t seed = 1234;
     int64_t offset = 8;
-    // A keep pattern no draw rule makes, at every element (rows and keys past a sequence's
-    // lengths included, as the engines' dumps hold them).
+    // A stale dump, replaced by the draw at every element (rows and keys past a sequence's
+    // lengths included).
     std::vector<float> dump(static_cast<size_t>(B * H * SQ * SKV));
     for(size_t i = 0; i < dump.size(); ++i)
     {
@@ -262,8 +263,33 @@ TEST(TestRaggedSdpaDensify, PhiloxDropoutThroughTheRewriteAppliesTheDenseDump)
     const auto qd = toTensor(unpack(q, Q_TOKENS, SQ, D), SQ, D);
     const auto kd = toTensor(unpack(k, KV_TOKENS, SKV, D), SKV, D);
     const auto vd = toTensor(unpack(v, KV_TOKENS, SKV, D), SKV, D);
+    const hipdnn_test_sdk::utilities::PhiloxMaskShape shape{B, H, SQ, SKV};
     Tensor<float> mask({B, H, SQ, SKV});
-    std::memcpy(mask.memory().hostData(), dump.data(), dump.size() * sizeof(float));
+    for(int64_t b = 0; b < B; ++b)
+    {
+        for(int64_t h = 0; h < H; ++h)
+        {
+            for(int64_t i = 0; i < SQ; ++i)
+            {
+                for(int64_t j = 0; j < SKV; ++j)
+                {
+                    const bool keeps
+                        = hipdnn_test_sdk::utilities::philoxKeeps(static_cast<uint64_t>(seed),
+                                                                  static_cast<uint64_t>(offset),
+                                                                  P,
+                                                                  shape,
+                                                                  b,
+                                                                  h,
+                                                                  i,
+                                                                  j);
+                    mask.setHostValue(keeps ? 1.0F : 0.0F, b, h, i, j);
+                    EXPECT_EQ(dump[static_cast<size_t>(((b * H + h) * SQ + i) * SKV + j)],
+                              keeps ? 1.0F : 0.0F)
+                        << "dump element (" << b << ", " << h << ", " << i << ", " << j << ")";
+                }
+            }
+        }
+    }
     Tensor<int32_t> seqQ({B, 1, 1, 1});
     Tensor<int32_t> seqKv({B, 1, 1, 1});
     for(int64_t b = 0; b < B; ++b)

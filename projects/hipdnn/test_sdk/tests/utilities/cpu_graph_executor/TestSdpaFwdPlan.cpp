@@ -1563,8 +1563,8 @@ TEST(TestSdpaFwdPlanDropout, ExecuteMatchesDirectReference)
 }
 
 // Philox dropout with dropout_probability in (0, 1), seed and offset is drawn by the reference
-// (SEM-015). With an rng_dump output FLOAT [B, H, Sq, Skv] the reference reads the engine's
-// dumped keep mask as an explicit mask with scale 1 / (1 - p) instead.
+// (SEM-015). With an rng_dump output FLOAT [B, H, Sq, Skv] the reference also writes the mask it
+// drew into the dump, whatever the dump held.
 // Raw graph [1, 2, 4, 8]; seed uid 23, offset uid 24, rng_dump uid 22.
 TEST(TestSdpaFwdPlanDropout, PhiloxNeedsRngDump)
 {
@@ -1607,16 +1607,23 @@ TEST(TestSdpaFwdPlanDropout, PhiloxNeedsRngDump)
         applicable(withDump, {seed, offset, {22, "RngDump", DataType::FLOAT, {1, 1, 4, 4}}}));
     EXPECT_FALSE(
         applicable(withDump, {seed, offset, {22, "RngDump", DataType::HALF, {1, 2, 4, 4}}}));
+    // The plan reads the seed and offset to draw the dump, so they must be INT64 single elements.
+    EXPECT_FALSE(applicable(withDump, {{23, "Seed", DataType::INT32, {1}}, offset, dump}));
+    EXPECT_FALSE(applicable(withDump, {seed, {24, "Offset", DataType::INT32, {1}}, dump}));
+    EXPECT_FALSE(applicable(withDump, {{23, "Seed", DataType::INT64, {2}}, offset, dump}));
 
     SdpaAttributesT certainDrop = withDump;
     certainDrop.dropout_probability = 1.0F;
     EXPECT_FALSE(applicable(certainDrop, {seed, offset, dump}));
 }
 
-TEST(TestSdpaFwdPlanDropout, PhiloxWithRngDumpUsesDumpedMask)
+TEST(TestSdpaFwdPlanDropout, PhiloxWithRngDumpWritesTheDrawnMask)
 {
+    constexpr float P = 0.25F;
+    constexpr int64_t SEED_VALUE = 1234;
+    constexpr int64_t OFFSET_VALUE = 5;
     SdpaAttributesT attrs;
-    attrs.dropout_probability = 0.25F;
+    attrs.dropout_probability = P;
     attrs.seed_tensor_uid = 23;
     attrs.offset_tensor_uid = 24;
     attrs.rng_dump_tensor_uid = 22;
@@ -1633,28 +1640,51 @@ TEST(TestSdpaFwdPlanDropout, PhiloxWithRngDumpUsesDumpedMask)
     hipdnn_data_sdk::utilities::Tensor<float> k(dims);
     hipdnn_data_sdk::utilities::Tensor<float> v(dims);
     hipdnn_data_sdk::utilities::Tensor<float> o(dims);
-    hipdnn_data_sdk::utilities::Tensor<float> dumpedMask({1, 2, 4, 4});
+    hipdnn_data_sdk::utilities::Tensor<float> dump({1, 2, 4, 4});
     hipdnn_data_sdk::utilities::Tensor<int64_t> seed({1});
     hipdnn_data_sdk::utilities::Tensor<int64_t> offset({1});
     q.fillWithRandomValues(-1.0F, 1.0F, 81);
     k.fillWithRandomValues(-1.0F, 1.0F, 82);
     v.fillWithRandomValues(-1.0F, 1.0F, 83);
-    for(size_t i = 0; i < dumpedMask.elementCount(); ++i)
-    {
-        dumpedMask.memory().hostData()[i] = (i % 4 == 1) ? 0.0F : 1.0F;
-    }
-    seed.fillWithValue(1234);
-    offset.fillWithValue(0);
+    dump.fillWithValue(7.0F);
+    seed.fillWithValue(SEED_VALUE);
+    offset.fillWithValue(OFFSET_VALUE);
 
     const std::unordered_map<int64_t, void*> variantPack = {{1, q.memory().hostData()},
                                                             {2, k.memory().hostData()},
                                                             {3, v.memory().hostData()},
                                                             {4, o.memory().hostData()},
-                                                            {22, dumpedMask.memory().hostData()},
+                                                            {22, dump.memory().hostData()},
                                                             {23, seed.memory().hostData()},
                                                             {24, offset.memory().hostData()}};
     CpuReferenceGraphExecutor executor;
     executor.execute(graphBuilder.GetBufferPointer(), graphBuilder.GetSize(), variantPack);
+
+    const PhiloxMaskShape shape{1, 2, 4, 4};
+    hipdnn_data_sdk::utilities::Tensor<float> keepMask({1, 2, 4, 4});
+    int64_t dropped = 0;
+    for(int64_t h = 0; h < 2; ++h)
+    {
+        for(int64_t i = 0; i < 4; ++i)
+        {
+            for(int64_t j = 0; j < 4; ++j)
+            {
+                const bool keeps = philoxKeeps(static_cast<uint64_t>(SEED_VALUE),
+                                               static_cast<uint64_t>(OFFSET_VALUE),
+                                               P,
+                                               shape,
+                                               0,
+                                               h,
+                                               i,
+                                               j);
+                dropped += keeps ? 0 : 1;
+                keepMask.setHostValue(keeps ? 1.0F : 0.0F, 0, h, i, j);
+                EXPECT_EQ(dump.getHostValue(0, h, i, j), keeps ? 1.0F : 0.0F)
+                    << "dump element (" << h << ", " << i << ", " << j << ")";
+            }
+        }
+    }
+    EXPECT_GT(dropped, 0);
 
     hipdnn_data_sdk::utilities::Tensor<float> oRef(dims);
     const hipdnn_data_sdk::utilities::TensorBase<float>* noMask = nullptr;
@@ -1663,7 +1693,7 @@ TEST(TestSdpaFwdPlanDropout, PhiloxWithRngDumpUsesDumpedMask)
         k,
         v,
         oRef,
-        SdpaFwdOptions<float>{}.setMask(noMask).setDropout(&dumpedMask, 1.0F / 0.75F));
+        SdpaFwdOptions<float>{}.setMask(noMask).setDropout(&keepMask, 1.0F / (1.0F - P)));
     const CpuFpReferenceValidation<float> exactValidation(0.0f, 0.0f);
     EXPECT_TRUE(exactValidation.allClose(o, oRef));
 }

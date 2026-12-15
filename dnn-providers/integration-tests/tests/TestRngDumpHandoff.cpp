@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <random>
@@ -146,16 +147,23 @@ void engineDumps(testing_support::HarnessMocks& mocks, const std::vector<float>&
         });
 }
 
-// The CPU reference records the rng_dump it was handed and writes it to o.
-void referenceEchoesDump(testing_support::HarnessMocks& mocks, std::vector<float>& seen)
+// The CPU reference records the rng_dump it was handed, writes `dump` to its own rng_dump and
+// `output` to o.
+void referenceWritesDump(testing_support::HarnessMocks& mocks,
+                         const std::vector<float>& dump,
+                         const std::vector<float>& output,
+                         std::vector<float>& handed)
 {
     ON_CALL(mocks.cpuReference, execute(::testing::_, ::testing::_, ::testing::_))
-        .WillByDefault(
-            [&seen](void*, size_t, const hipdnn_integration_tests::VariantPack& variantPack) {
-                const auto* dump = static_cast<const float*>(variantPack.at(K_DUMP_UID));
-                seen.assign(dump, dump + K_ELEMS);
-                std::copy(dump, dump + K_ELEMS, static_cast<float*>(variantPack.at(K_O_UID)));
-            });
+        .WillByDefault([&handed, dump, output](
+                           void*,
+                           size_t,
+                           const hipdnn_integration_tests::VariantPack& variantPack) {
+            const auto* given = static_cast<const float*>(variantPack.at(K_DUMP_UID));
+            handed.assign(given, given + K_ELEMS);
+            std::copy(dump.begin(), dump.end(), static_cast<float*>(variantPack.at(K_DUMP_UID)));
+            std::copy(output.begin(), output.end(), static_cast<float*>(variantPack.at(K_O_UID)));
+        });
 }
 
 void runCpuVerification(testing_support::HarnessMocks& mocks,
@@ -282,7 +290,8 @@ TEST(TestRngDumpHandoff, FindsEveryDumpOfAForwardBackwardPair)
 TEST(TestRngDumpHandoff, ComparedUidsDropOnlyTheDump)
 {
     const std::vector<int64_t> outputs = {4, 9, 10};
-    EXPECT_EQ(comparedOutputUids(outputs, {SdpaRngDump{9, 0.5F}}), (std::vector<int64_t>{4, 10}));
+    EXPECT_EQ(comparedOutputUids(outputs, {SdpaRngDump{9, 0.5F, {}}}),
+              (std::vector<int64_t>{4, 10}));
     EXPECT_EQ(comparedOutputUids(outputs, {}), outputs);
 }
 
@@ -333,33 +342,117 @@ TEST(TestRngDumpHandoff, CopiesEngineMaskIntoReferenceBuffer)
     EXPECT_THROW(copyRngDump(engine, wrongSize), std::runtime_error);
 }
 
-TEST(TestRngDumpHandoff, ReferenceRunsOnTheEngineDump)
+// The reference is not handed the engine's dump: it draws its own and writes it, and the two
+// dumps are compared. Equal dumps pass.
+TEST(TestRngDumpHandoff, EqualDumpsPassAndTheReferenceIsNotHandedTheEngineDump)
 {
     testing_support::HarnessMocks mocks;
     const std::vector<float> mask = {1.0F, 0.0F, 0.0F, 1.0F};
     engineDumps(mocks, mask);
-    std::vector<float> seen;
-    referenceEchoesDump(mocks, seen);
+    std::vector<float> handed;
+    referenceWritesDump(mocks, mask, mask, handed);
 
     ::testing::TestPartResultArray results;
     runCpuVerification(mocks, &results);
 
-    EXPECT_EQ(seen, mask);
+    EXPECT_NE(handed, mask);
     EXPECT_FALSE(testing_support::anyFailed(results)) << testing_support::allMessages(results);
     EXPECT_FALSE(testing_support::anySkipped(results));
 }
 
+TEST(TestRngDumpHandoff, DifferentDumpsFailTheBundleNamingTheFirstElement)
+{
+    // o matches, so only the dump compare can fail the bundle; the dumps differ at elements 2
+    // and 3, and element 2 is batch 0, head 0, row 1, key 0.
+    testing_support::HarnessMocks mocks;
+    const std::vector<float> engineMask = {1.0F, 0.0F, 0.0F, 1.0F};
+    engineDumps(mocks, engineMask);
+    std::vector<float> handed;
+    referenceWritesDump(mocks, {1.0F, 0.0F, 1.0F, 0.0F}, engineMask, handed);
+
+    ::testing::TestPartResultArray results;
+    runCpuVerification(mocks, &results);
+
+    EXPECT_TRUE(testing_support::anyFailed(results));
+    EXPECT_THAT(testing_support::allMessages(results),
+                ::testing::HasSubstr("rng_dump differs from the reference's at batch 0, head 0, "
+                                     "row 1, key 0: engine 0.000000, reference 1.000000"));
+}
+
 TEST(TestRngDumpHandoff, InvalidEngineDumpFailsTheBundle)
 {
-    // o matches the reference, and rng_dump is never compared: only the dump check can fail it.
+    // o matches the reference, and rng_dump is never compared by tolerance: only the dump
+    // checks can fail it.
     testing_support::HarnessMocks mocks;
-    engineDumps(mocks, {1.0F, 0.0F, 0.5F, 1.0F});
-    std::vector<float> seen;
-    referenceEchoesDump(mocks, seen);
+    const std::vector<float> engineMask = {1.0F, 0.0F, 0.5F, 1.0F};
+    engineDumps(mocks, engineMask);
+    std::vector<float> handed;
+    referenceWritesDump(mocks, engineMask, engineMask, handed);
 
     ::testing::TestPartResultArray results;
     runCpuVerification(mocks, &results);
 
     EXPECT_TRUE(testing_support::anyFailed(results));
     EXPECT_THAT(testing_support::allMessages(results), ::testing::HasSubstr("not 0 or 1"));
+}
+
+static Tensor<float> dumpTensor(const std::vector<int64_t>& dims, float value)
+{
+    Tensor<float> tensor(dims);
+    tensor.fillWithValue(value);
+    return tensor;
+}
+
+TEST(TestRngDumpHandoff, CompareAcceptsEqualDumpsAndNamesTheFirstDifference)
+{
+    auto engine = dumpTensor({2, 2, 2, 3}, 1.0F);
+    auto reference = dumpTensor({2, 2, 2, 3}, 1.0F);
+    EXPECT_EQ(compareRngDumps(engine, reference, {}, {}), "");
+
+    reference.setHostValue(0.0F, 1, 1, 0, 2);
+    reference.setHostValue(0.0F, 1, 1, 1, 0);
+    EXPECT_EQ(compareRngDumps(engine, reference, {}, {}),
+              "rng_dump differs from the reference's at batch 1, head 1, row 0, key 2: engine "
+              "1.000000, reference 0.000000");
+}
+
+// Only the rows below seq_len_q and the keys below seq_len_kv of each batch are compared.
+TEST(TestRngDumpHandoff, CompareCoversOnlyTheLivePositions)
+{
+    auto engine = dumpTensor({2, 1, 3, 4}, 1.0F);
+    auto reference = dumpTensor({2, 1, 3, 4}, 1.0F);
+    // Batch 0 holds 2 rows and 3 keys, batch 1 holds 1 row and 2 keys.
+    const std::vector<int64_t> rows = {2, 1};
+    const std::vector<int64_t> keys = {3, 2};
+    reference.setHostValue(0.0F, 0, 0, 2, 0);
+    reference.setHostValue(0.0F, 0, 0, 1, 3);
+    reference.setHostValue(0.0F, 1, 0, 1, 0);
+    reference.setHostValue(0.0F, 1, 0, 0, 2);
+    EXPECT_EQ(compareRngDumps(engine, reference, rows, keys), "");
+
+    reference.setHostValue(0.0F, 1, 0, 0, 1);
+    EXPECT_EQ(compareRngDumps(engine, reference, rows, keys),
+              "rng_dump differs from the reference's at batch 1, head 0, row 0, key 1: engine "
+              "1.000000, reference 0.000000");
+}
+
+TEST(TestRngDumpHandoff, CompareRejectsANanAndMismatchedShapes)
+{
+    auto engine = dumpTensor({1, 1, 2, 2}, 1.0F);
+    auto reference = dumpTensor({1, 1, 2, 2}, std::numeric_limits<float>::quiet_NaN());
+    EXPECT_NE(compareRngDumps(engine, reference, {}, {}), "");
+    auto wrongDims = dumpTensor({1, 1, 2, 3}, 1.0F);
+    EXPECT_NE(compareRngDumps(engine, wrongDims, {}, {}), "");
+    EXPECT_NE(compareRngDumps(engine, engine, {1, 1}, {}), "");
+}
+
+TEST(TestRngDumpHandoff, FindsTheTensorsTheLiveLengthsComeFrom)
+{
+    const auto graph = buildSdpaGraph(0.25F, 9);
+    const auto found = findSdpaRngDumps(GraphWrapper(graph.data(), graph.size()));
+    ASSERT_EQ(found.size(), 1U);
+    EXPECT_EQ(found[0].lengths.qUid, 1);
+    EXPECT_EQ(found[0].lengths.kUid, 2);
+    EXPECT_FALSE(found[0].lengths.seqLenQUid.has_value());
+    EXPECT_FALSE(found[0].lengths.cuSeqLenKvUid.has_value());
 }
