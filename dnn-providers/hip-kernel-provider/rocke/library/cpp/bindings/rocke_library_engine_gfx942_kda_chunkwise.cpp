@@ -58,6 +58,10 @@ bool read_bool(const char* owner, const char* key, py::handle v)
 
 py::object read_str(const char* key, py::handle v, const char*& out)
 {
+    // Rule: the Python spec never checks the exact type of dtype/name/arch (it only
+    // compares and formats them), so a str subclass is valid. Accept it here too
+    // (PyUnicode_Check, like pybind's std::string caster for arch). The gfx950
+    // attention bridge uses PyUnicode_CheckExact; that is its own rule.
     if(!PyUnicode_Check(v.ptr()))
         throw py::type_error(std::string(key) + " must be a str");
     Py_ssize_t n = 0;

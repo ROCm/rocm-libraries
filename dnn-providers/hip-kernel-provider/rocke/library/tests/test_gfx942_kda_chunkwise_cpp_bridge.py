@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import os
-from dataclasses import asdict
+from dataclasses import asdict, replace
 
 import pytest
 import rocke_library_engine as native
@@ -271,6 +271,70 @@ def test_strict_int_trust_boundary_rejects_bool():
     tile_fields["tile"]["chunk"] = True
     with pytest.raises(TypeError, match="chunk must be an int"):
         native.gfx942_kda_chunk_prep_serialize_ir(tile_fields, "gfx942")
+
+
+class _StrSubclass(str):
+    """A ``str`` subclass: Python's spec code never checks the exact type."""
+
+
+_SPEC_CLASSES = {
+    "prep": KdaChunkPrepSpec,
+    "fused": KdaChunkFusedSpec,
+    "scan": KdaChunkScanSpec,
+}
+
+
+@pytest.mark.parametrize("mode", ["cpp", "both"])
+@pytest.mark.parametrize("kind", ["prep", "fused", "scan"])
+@pytest.mark.parametrize("field_name", ["dtype", "name"])
+def test_str_subclass_fields_accepted_like_python(monkeypatch, mode, kind, field_name):
+    """The Python spec accepts ``str`` subclasses for dtype/name (it only compares
+    and formats them), so the C++ bridge must accept them and emit identical IR."""
+    monkeypatch.setenv("ROCKE_BACKEND", mode)
+    plain = _SPEC_CLASSES[kind]()
+    sub = replace(plain, **{field_name: _StrSubclass(getattr(plain, field_name))})
+    assert type(getattr(sub, field_name)) is _StrSubclass
+
+    py_ir = serialize(_BUILDERS[kind](plain, arch="gfx942"))
+    assert serialize(_BUILDERS[kind](sub, arch="gfx942")) == py_ir
+
+    fields = asdict(sub)
+    assert type(fields[field_name]) is _StrSubclass
+    assert (
+        getattr(native, f"gfx942_kda_chunk_{kind}_serialize_ir")(fields, "gfx942")
+        == py_ir
+    )
+    # The arch string goes through the same str rule.
+    assert (
+        getattr(native, f"gfx942_kda_chunk_{kind}_serialize_ir")(
+            asdict(plain), _StrSubclass("gfx942")
+        )
+        == py_ir
+    )
+
+    res = _LOWERERS[kind](sub, arch="gfx942", want_ir=True)
+    assert res.backend == mode
+    assert res.ir_text == py_ir
+
+
+@pytest.mark.parametrize("kind", ["prep", "fused", "scan"])
+def test_str_subclass_unsupported_dtype_rejected_identically(kind):
+    """A ``str`` subclass carrying an unsupported dtype is refused with the same
+    text by Python and the C++ bridge, exactly as the plain ``str`` is."""
+    spec = replace(_SPEC_CLASSES[kind](), dtype=_StrSubclass("fp16"))
+    with pytest.raises(ValueError) as py_exc:
+        _BUILDERS[kind](spec, arch="gfx942")
+    with pytest.raises(ValueError) as plain_exc:
+        _BUILDERS[kind](replace(spec, dtype="fp16"), arch="gfx942")
+    assert str(py_exc.value) == str(plain_exc.value)
+
+    with pytest.raises(ValueError) as cpp_exc:
+        getattr(native, f"gfx942_kda_chunk_{kind}_serialize_ir")(asdict(spec), "gfx942")
+    assert str(cpp_exc.value) == str(py_exc.value)
+
+    with pytest.raises(ValueError) as routed_exc:
+        _LOWERERS[kind](spec, arch="gfx942", backend="cpp", want_ir=True)
+    assert str(routed_exc.value) == str(py_exc.value)
 
 
 def test_binding_rejects_unexpected_fields():
