@@ -855,7 +855,7 @@ double compute_ranked_latency(const problem_t& problem,
     return attention::compute_total_latency(problem, hardware, config);
   }
 
-  if (!gemm::check_lds_capacity(hardware, config.mt, gemm::lds_dtype_a(problem, hardware), problem.b_dtype)) {
+  if (!gemm::check_kernel_lds_capacity(hardware, config, gemm::lds_dtype_a(problem, hardware), problem.b_dtype)) {
     log_config_rejection(config, "LDS capacity exceeded");
     return kRejectedLatency;
   }
