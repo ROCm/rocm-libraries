@@ -90,7 +90,11 @@ from kernels.common._conv_implicit_gemm_common import ConvDataSpec, ConvProblem
 from kernels.common.conv_abi import conv_args_signature, conv_direct_args_signature
 from kernels.common.conv_args import ConvArgs
 from kernels.common.conv_implicit_gemm_wgrad_two_stage import wgrad_workspace_nbytes
-from kernels.conv.direct_variants import DIRECT_WGRAD_REDUCE, DIRECT_WGRAD_TILED
+from kernels.conv.direct_variants import (
+    DIRECT_WGRAD_REDUCE,
+    DIRECT_WGRAD_TILED,
+    direct_wgrad_fold_knobs,
+)
 from kernels.common.conv_wgrad_workspace_reduce import (
     WgradReduceSpec,
     wgrad_reduce_grid,
@@ -165,13 +169,6 @@ _FOLDED_VARIANTS = (
     DIRECT_VARIANT_WGRAD_DW,
     DIRECT_VARIANT_WGRAD_DW_COLS,
     DIRECT_VARIANT_WGRAD_DW_MFMA,
-    DIRECT_VARIANT_WGRAD_GATHER,
-    DIRECT_VARIANT_WGRAD_GROUPED_MFMA,
-)
-#: Families whose fold is per output channel (``KH*KW*cpg`` taps) rather than
-#: per depthwise group (``KH*KW``) -- ``direct_wgrad_fold_knobs``'s
-#: ``per_channel``.
-_PER_CHANNEL_FOLD_VARIANTS = (
     DIRECT_VARIANT_WGRAD_GATHER,
     DIRECT_VARIANT_WGRAD_GROUPED_MFMA,
 )
@@ -347,10 +344,9 @@ _BOOL_DIRECT_KNOBS = {
     "one_split",
     "dw16",
 }
-#: Catalog knob keys the v2 sweep states only where they leave their default
-#: (every one of them is new on this branch's catalog relative to the old PR):
-#: a key outside this set is a pre-v2 knob the sweep states on every row of
-#: its variant, 0 included, so :meth:`Gfx950ConvWgradAotSpec.direct_knobs`
+#: Catalog knob keys the direct sweep states only where they leave their
+#: default: a key outside this set is one the sweep states on every row of its
+#: variant, 0 included, so :meth:`Gfx950ConvWgradAotSpec.direct_knobs`
 #: must restate it unconditionally too, or the reconstructed identity's knobs
 #: JSON silently drops a key the catalog's label actually carries (observed
 #: directly: many ``direct_wgrad_tiled``/``direct_wgrad_dw`` rows state
@@ -752,10 +748,10 @@ class Gfx950ConvWgradAotSpec:
     # binary writes a scalar fp32 per element (atomically unless one_split),
     # 4 bytes, while the engine allocates dW at its native 2-byte width. The
     # kernel writes through FLAT global_store / global_atomic_add, which carry
-    # no buffer resource and so no NumRecords range clamp (CDNA4 ISA, Ch. 10,
-    # Sec. 10.1: FLAT instructions take no resource constant; contrast the
-    # MUBUF NumRecords range check of Sec. 9.1.5.1, which is what clamps the
-    # implicit-GEMM edge tiles), so it is
+    # no buffer resource and so no NumRecords range clamp (CDNA4 ISA Sec. 10.2:
+    # FLAT instructions take no V#; Sec. 10.4: global addressing is a plain
+    # 64-bit address; contrast the MUBUF NumRecords range check of
+    # Sec. 9.1.5.1, which is what clamps the implicit-GEMM edge tiles), so it is
     # never bound to dW: its plan points it at an fp32 workspace of dW's
     # element count and casts that into dW with the reduce helper
     # (:func:`_casts_fp32_dw`, :func:`_direct_plan`).
@@ -1063,8 +1059,9 @@ def gfx950_conv_wgrad_aot_fold_fields(spec: Gfx950ConvWgradAotSpec) -> dict:
     (``kernels.conv.direct_variants.direct_wgrad_fold_knobs``)."""
     if not spec.is_folded:
         raise ValueError(f"{spec.direct_variant} does not fold partial slots")
-    per_channel = spec.direct_variant in _PER_CHANNEL_FOLD_VARIANTS
-    taps = spec.filter_h * spec.filter_w * (spec.cpg if per_channel else 1)
+    taps = direct_wgrad_fold_knobs(
+        spec.direct_variant, spec.filter_h, spec.filter_w, spec.cpg
+    )["taps"]
     return {
         "dtype": spec.dtype,
         "kernel_family": KERNEL_FAMILY_WGRAD_HELPER,
@@ -1148,6 +1145,15 @@ def _direct_error(spec: Gfx950ConvWgradAotSpec) -> str:
         return (
             f"direct_variant must be one of {expected} for kernel_family "
             f"{spec.kernel_family}, got {spec.direct_variant!r}"
+        )
+    if spec.direct_variant == DIRECT_VARIANT_WGRAD:
+        # A temporary gap of this engine, not a hardware limit: plain
+        # direct_wgrad adds fp32 into dW and has no cast-through-workspace plan
+        # (direct_wgrad_tiled's _tiled_cast_plan) yet; the C++ parseAotInstance
+        # refuses it too.
+        return (
+            "NOT YET IMPLEMENTED: plain direct_wgrad has no cast-through-workspace "
+            "plan yet (the packaged dW is native 16-bit)"
         )
     if spec.is_helper:
         for name in _DIRECT_CAPABILITY_FIELDS:
@@ -1361,6 +1367,10 @@ def supports_gfx950_conv_wgrad_aot(
         return False, f"group_merge must be >= 1 (got {spec.group_merge})"
     if spec.two_stage and spec.split_k == 1:
         return False, "two_stage=1 requires split_k != 1 (-1 auto or > 1)"
+    if not spec.two_stage and spec.split_k == -1:
+        # The builder bakes the packed-atomic epilogue for an unset split_k, but
+        # the resolver has no degree for it (resolve_wgrad_identity_split_k).
+        return False, "a single-stage instance needs split_k 1 or > 1, not -1"
     error = _instance_id_error(spec)
     if error:
         return False, error
@@ -1760,14 +1770,12 @@ def _direct_plan(
     # allocates: direct_wgrad_tiled writes an fp32 workspace instead (cast
     # below), and direct_wgrad is refused (see Gfx950ConvWgradAotSpec.dw16).
     if not spec.is_folded and not _stores_native_dw(spec) and not _casts_fp32_dw(spec):
-        # NOT YET IMPLEMENTED for plain direct_wgrad: it would need the
-        # cast-through-workspace plan direct_wgrad_tiled has (_tiled_cast_plan).
-        # A temporary gap of this engine, not a hardware limit; the C++ pack
-        # (ConvWgradAotGeometry.hpp) leaves the same family unported.
+        # Unreachable for a supported spec (_direct_error refuses plain
+        # direct_wgrad, the only such family); kept so no kernel that adds
+        # fp32 is ever bound to the native-width dW.
         return None, (
-            f"NOT YET IMPLEMENTED: {spec.direct_variant} (dw16={spec.dw16}) adds "
-            "fp32 into dW and has no cast-through-workspace plan yet; the "
-            "packaged dW is allocated at its native 16-bit width"
+            f"NOT YET IMPLEMENTED: {spec.direct_variant} adds fp32 into dW and "
+            "has no cast-through-workspace plan yet"
         )
     tensors = problem.tensor_bytes(dw_bytes=2)
     if max(tensors) > _INT32_MAX:
@@ -1942,6 +1950,13 @@ def gfx950_conv_wgrad_aot_plan(
         return None, "a helper instance is launched only by its pipeline"
     if allow_16bit_atomic_split_k is None:
         allow_16bit_atomic_split_k = problem.allow_16bit_atomic_split_k
+    if type(allow_16bit_atomic_split_k) is not bool:
+        # As the problem and the request check theirs: a truthy non-bool such
+        # as "false" must not re-enable the packed 16-bit atomic.
+        raise ValueError(
+            "allow_16bit_atomic_split_k must be a bool, got "
+            f"{allow_16bit_atomic_split_k!r}"
+        )
     try:
         if spec.is_direct:
             return _direct_plan(spec, problem)

@@ -1173,8 +1173,16 @@ def resolve_wgrad_identity_split_k(identity, problem: ConvProblem) -> int:
                 f"ws_bytes limit {MAX_WGRAD_WS_BYTES}"
             )
         return degree
-    if identity.split_k <= 1:
+    if identity.split_k == 1:
         return 1
+    if identity.split_k < 1:
+        # A single-stage binary with a split-K epilogue bakes the packed atomic
+        # and accumulates into dW; resolving an unset (-1) or zero split_k to
+        # degree 1 would run it on an unzeroed dW, so it is refused.
+        raise ValueError(
+            f"single-stage wgrad instance needs split_k 1 or > 1, got "
+            f"{identity.split_k} for {identity!r}"
+        )
     resolved = resolve_conv_split_k(
         "wgrad",
         problem,

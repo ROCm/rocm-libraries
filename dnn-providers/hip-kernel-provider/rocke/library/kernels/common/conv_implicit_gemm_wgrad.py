@@ -194,7 +194,8 @@ def wgrad_atomic_epilogue_available(
     dispatcher's split-K resolution. Three copies of this rule is how the
     dispatcher came to hand the builder a spec the builder then rejected.
 
-    A 16-bit dW is written with ``global_atomic_pk_add_bf16``/``_f16``, which
+    A 16-bit dW is written with ``global_atomic_pk_add_bf16``/``_f16`` (CDNA4
+    ISA Sec. 12.15: one packed pair in a 32-bit dword), which
     stores a ``<2 x dtype>`` pair at a flat ``m * wg_N + n`` element index with
     ``n`` rounded down to even. That needs both:
 

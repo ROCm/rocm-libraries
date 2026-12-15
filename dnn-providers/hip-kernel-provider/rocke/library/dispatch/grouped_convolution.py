@@ -538,7 +538,55 @@ def _request_errors(req: OperatorRequest) -> tuple[str, ...]:
         errors.append(
             f"degenerate output depth Do={p.Do} (filter larger than padded input depth)"
         )
+    if req.direction.lower() == "wgrad" and not p.is_3d and not errors:
+        errors.extend(_wgrad_abi_errors(req, p))
     return tuple(errors)
+
+
+_INT32_MAX = (1 << 31) - 1
+#: The wgrad launch's grid-z cap on groups (65535, a hardware grid dimension).
+_WGRAD_MAX_GROUPS = 65535
+
+
+def _wgrad_abi_errors(req: ConvGroupedRequest, p) -> list[str]:
+    """The signed 32-bit kernel ABI checks of a 2-D wgrad request: the
+    gfx950 wgrad adapter's ``_problem_error`` (builders/common/
+    convolution_backward_filter.py), which the provider's deriveGeometry
+    mirrors, restated here because dispatch sits below the builders. wgrad's
+    reduction spans the whole batch, so dY and X must each fit the ABI as a
+    whole; dW is checked at the widest (fp32) element width a family bakes."""
+    errors = []
+    for name in ("N", "C", "K", "Hi", "Wi", "Y", "X"):
+        if int(getattr(req, name)) > _INT32_MAX:
+            errors.append(f"{name} exceeds the signed 32-bit kernel ABI")
+    for name in ("stride_h", "stride_w", "dilation_h", "dilation_w"):
+        if not 0 < int(getattr(req, name)) <= _INT32_MAX:
+            errors.append(f"{name} must be a positive signed 32-bit integer")
+    for name in ("pad_h", "pad_w"):
+        if int(getattr(req, name)) > _INT32_MAX:
+            errors.append(f"{name} exceeds the signed 32-bit kernel ABI")
+    if int(req.G) > _WGRAD_MAX_GROUPS:
+        errors.append(f"G must be at most {_WGRAD_MAX_GROUPS} (grid z)")
+    if errors:
+        return errors
+    for label, value in (
+        ("padded height", req.Hi + 2 * req.pad_h),
+        ("padded width", req.Wi + 2 * req.pad_w),
+        ("effective filter height", req.dilation_h * (req.Y - 1) + 1),
+        ("effective filter width", req.dilation_w * (req.X - 1) + 1),
+    ):
+        if value > _INT32_MAX:
+            errors.append(f"{label} exceeds signed 32-bit descriptor arithmetic")
+    elem = 2  # every wgrad catalog dtype (fp16, bf16)
+    sizes = (
+        ("dY", req.N * p.Ho * p.Wo * req.K * elem),
+        ("X", req.N * req.Hi * req.Wi * req.C * elem),
+        ("dW", req.K * req.Y * req.X * (req.C // req.G) * 4),
+    )
+    for label, size in sizes:
+        if size > _INT32_MAX:
+            errors.append(f"{label} byte count exceeds the signed 32-bit kernel ABI")
+    return errors
 
 
 # ---------------------------------------------------------------------------

@@ -588,3 +588,79 @@ def test_fp32_dw_tiled_plans_diverge_by_design():
         assert plan.workspaces, plan
         checked += 1
     assert checked, "no dw16=0 direct_wgrad_tiled instance serves the problem"
+
+
+def test_plain_direct_wgrad_is_refused_at_the_spec_as_not_yet_implemented():
+    """Plain direct_wgrad (no cast-through-workspace plan yet) is refused by
+    the spec contract, not only at plan time; the C++ parseAotInstance refuses
+    it too."""
+    import dataclasses
+
+    tiled = next(
+        s
+        for s in _catalog()
+        if s.is_direct and s.direct_variant == "direct_wgrad_tiled"
+    )
+    plain = dataclasses.replace(tiled, direct_variant="direct_wgrad")
+    ok, why = supports_gfx950_conv_wgrad_aot(plain)
+    assert not ok
+    assert why.startswith("NOT YET IMPLEMENTED")
+
+
+def test_a_single_stage_instance_with_an_unset_split_k_is_refused():
+    """A single-stage instance bakes the packed-atomic epilogue for split_k -1,
+    which the resolver has no degree for: the spec refuses it and the resolver
+    raises rather than running it at degree 1 on an unzeroed dW. A two-stage -1
+    stays legal."""
+    import dataclasses
+
+    from kernels.common.conv_split_k import resolve_wgrad_identity_split_k
+
+    single = next(
+        s for s in _catalog() if not s.is_direct and not s.two_stage and s.split_k > 1
+    )
+    unset = dataclasses.replace(single, split_k=-1)
+    ok, why = supports_gfx950_conv_wgrad_aot(unset)
+    assert not ok
+    assert "split_k" in why
+    with pytest.raises(ValueError, match="single-stage"):
+        resolve_wgrad_identity_split_k(unset.to_identity(), _PROBLEMS[0].to_problem())
+    two_stage = next(s for s in _catalog() if not s.is_direct and s.two_stage)
+    auto = dataclasses.replace(two_stage, split_k=-1)
+    auto = dataclasses.replace(auto, instance_id=auto.to_identity().stable_hash())
+    assert supports_gfx950_conv_wgrad_aot(auto) == (True, "ok")
+
+
+@pytest.mark.parametrize("value", ("false", 0, 1, "True"))
+def test_the_explicit_opt_out_must_be_a_bool(value):
+    """The explicit allow_16bit_atomic_split_k of plan/serves/candidates is
+    type-checked as the problem's and the request's are: the string 'false' is
+    truthy and must not re-enable the packed 16-bit atomic."""
+    problem = _PROBLEMS[0]
+    spec = next(s for s in _catalog() if not s.is_direct and s.dtype == problem.dtype)
+    with pytest.raises(ValueError, match="must be a bool"):
+        gfx950_conv_wgrad_aot_plan(spec, problem, allow_16bit_atomic_split_k=value)
+    with pytest.raises(ValueError, match="must be a bool"):
+        gfx950_conv_wgrad_aot_runtime_candidates(
+            problem, [spec], allow_16bit_atomic_split_k=value
+        )
+
+
+@pytest.mark.parametrize(
+    "problem",
+    (
+        _problem(1 << 20, 64, 64, 224, 3, p=1),  # dY and X past 2^31 bytes
+        _problem(2, 16384, 16384, 14, 3, p=1),  # fp32 dW past 2^31 bytes
+        _problem(2, 65536 * 8, 65536 * 8, 7, 1, g=65536),  # groups past grid z
+    ),
+    ids=("huge_batch", "huge_filter", "too_many_groups"),
+)
+def test_the_dispatcher_refuses_what_the_wgrad_abi_cannot_address(problem):
+    """The dispatcher's wgrad requests carry the adapter's signed 32-bit ABI
+    gate (_problem_error): a shape the adapter refuses is refused by the
+    request check, so no instance is admitted for it."""
+    error = supports_gfx950_conv_wgrad_aot_problem(problem)
+    assert not error[0], error
+    req = _request_for(problem, True)
+    assert gc._request_errors(req), req
+    assert not gc.dispatch_conv_grouped_all(req)
