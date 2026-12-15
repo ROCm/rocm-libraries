@@ -121,6 +121,18 @@ precautionary margin below the first measured failure: a later forced-degree
 sweep passed through 128, and the workspace-vs-atomic cost of the lower cap is
 not re-measured; degrees 65..128 go to the f32 workspace where it fits.
 
+Provenance of that forced-degree sweep:
+`benchmark_implicit_gemm_conv.py --direction wgrad --split-k N --two-stage never
+--verify` (JIT-built kernels, LLVM flavor `llvm22`, not the shipped `llvm24` AOT
+binaries) at degrees 32, 64, 128, 256 and 512, on a sample of the tile grid,
+fp16 and bf16, against a float64 reference at the 5e-2 peak-relative bound, on
+`n128c24H192W192_k24R3S3_p1q1_u1v1_l1j1_g1` (the shape that motivated the cap)
+and four nearby shapes. fp16 and bf16 pass at 32, 64 and 128 (bf16 uses most
+of the bound at 128); bf16 fails from 256 on. The per-run output is not
+committed; tiles outside the sample, larger reductions and the `llvm24` AOT
+binaries are not covered. The comment above `WGRAD_ATOMIC_16BIT_MAX_SPLIT_K` in
+`kernels/common/conv_split_k.py` states the same.
+
 ## Finding 5: a wave bound is as good as exact occupancy
 
 The resident workgroups per CU are taken as `floor(32 / waves_per_block)`, the
@@ -186,7 +198,8 @@ t(s,r)  = floor(C/P) * i * tau(P/num_CUs) + [C mod P > 0] * i * tau(ceil((C mod 
 setup_atomic    = dW_bytes / Fill
 setup_workspace = (2 * R * G*M*N*4 + dW_bytes) / Fill        (R workspace copies)
 choice  = argmin over s in {1} U {2, 4, ..., cap} and the buildable reductions r
-cap     = min(1024, kt, 65535 // G_on_z, 128 for the 16-bit atomic)
+cap     = min(1024, kt, 65535 // G_on_z, wgrad_atomic_16bit_max_split_k(arch) for the 16-bit atomic)
+          (the 16-bit atomic term is 64 for gfx950 wgrad, 128 for dgrad and every other arch)
 ```
 
 `F_it` counts the whole tile (the MFMA computes padded lanes); `B_it` only the

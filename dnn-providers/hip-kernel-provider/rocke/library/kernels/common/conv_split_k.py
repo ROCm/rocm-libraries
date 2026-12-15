@@ -16,8 +16,11 @@ degree), so the production degree for a split-capable instance is always
 resolved from the request's shape, not replayed from that placeholder.
 
 An auto degree comes from the split-K cost model
-(:mod:`kernels.conv.split_k_planner`) on arches that have one. This module
-contributes what is conv-specific:
+(:mod:`kernels.conv.split_k_planner`) on arches that have one (gfx950 is the
+only fitted one, so a gfx950 auto degree never takes the CK-formula fallback
+below: its 16-bit atomic cap of :data:`WGRAD_ATOMIC_16BIT_MAX_SPLIT_K` for
+wgrad is applied as the cost model's packed-atomic reduction limit, and on
+the override path). This module contributes what is conv-specific:
 
 * the GEMM each direction launches: ``kpg x Z*Y*X*cpg x N*[Do*]Ho*Wo`` for
   wgrad, widened by ``group_merge`` (a merged tile covers that many groups'
@@ -1049,8 +1052,10 @@ def resolve_conv_split_k(
         override: forces the degree of an auto request (``split_k=-1``):
             ``None`` resolves automatically, ``1`` forces no split, ``n >= 2``
             forces ``n`` held to what the kernel can build (the gridDim.z
-            budget, the reductions available, and
-            :data:`ATOMIC_16BIT_MAX_SPLIT_K` for the packed 16-bit atomic).
+            budget, the reductions available, and the packed 16-bit
+            atomic's cap: :func:`wgrad_atomic_16bit_max_split_k` for wgrad
+            -- :data:`WGRAD_ATOMIC_16BIT_MAX_SPLIT_K` on gfx950 -- and
+            :data:`ATOMIC_16BIT_MAX_SPLIT_K` for dgrad).
             Ignored for an explicit ``split_k``. Not part of the spec, so a
             caller that builds or caches a kernel puts the resolved degree on
             the spec. See :func:`parse_split_k_override`.
