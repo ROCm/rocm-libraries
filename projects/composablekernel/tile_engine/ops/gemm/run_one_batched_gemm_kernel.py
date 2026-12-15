@@ -58,7 +58,11 @@ def _run_one(
         # Drawn once per shape; kernels of the shape reuse their encoding and
         # verify reference (gemm_utils._sweep_inputs).
         b, M, N, K = problem.batch_count, problem.M, problem.N, problem.K
-        A, B = _sweep_inputs((b, M, K), (b, K, N))
+        # An operand shared across the batch (batch stride 0) is one matrix; the
+        # verify reference A @ B broadcasts it over the batch.
+        b_A = 1 if problem.batch_stride_A == 0 else b
+        b_B = 1 if problem.batch_stride_B == 0 else b
+        A, B = _sweep_inputs((b_A, M, K), (b_B, K, N))
 
         # CRITICAL: load the library ONLY inside this subprocess.
         runner = GpuBatchedGemmRunner(lib_path=so_path, arch=arch)

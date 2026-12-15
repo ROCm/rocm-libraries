@@ -9,7 +9,8 @@ GPU correctness test for the batched GEMM dispatcher bridge.
 Builds one small batched kernel per CASES entry -- every bridge dtype (fp16,
 bf16, fp32, fp8, bf8) and every layout (rcr, rrr, crr, ccr) is covered, plus
 batched Stream-K (every reduction, persistent or not, a reduced workgroup
-budget) and, on gfx1250, the comp_tdm_v3 and comp_tdm_pc batched kernels -- runs
+budget), A and/or B shared across the batch (batch stride 0, with a C batch
+stride of 0 rejected) and, on gfx1250, the comp_tdm_v3 and comp_tdm_pc batched kernels -- runs
 it on-device via GpuBatchedGemmRunner, and compares the GPU output to a
 per-batch fp32 numpy reference. Each kernel is picked from the bridge's own
 expand_sweep, so the warp tile follows the arch (MFMA on gfx90a/gfx942/gfx950,
@@ -126,6 +127,20 @@ EXTRA_CASES = [
                                          "reduction_strategy": "linear", "budget_pct": 25}),
 ]
 
+# A batch stride of 0 shares A or B across the batch. For C, "expect_reject"
+# checks that the bridge rejects multiple batches writing to the same output.
+_PROBLEM_KEYS = ("batch_stride_A", "batch_stride_B", "batch_stride_C", "expect_reject")
+EXTRA_CASES += [
+    ("bf16", "rrr", 8, 256, 256, 128, {"batch_stride_A": 0}),
+    ("bf16", "rcr", 8, 256, 256, 128, {"batch_stride_B": 0}),
+    ("fp16", "crr", 4, 128, 256, 128, {"batch_stride_A": 0, "batch_stride_B": 0}),
+    # Partial M/N tiles and odd K exercise the narrow A loads with a shared input.
+    ("bf16", "rrr", 12, 152, 192, 191, {"batch_stride_A": 0}),
+    ("bf16", "rrr", 5, 256, 384, 512, {**_TDM, "pipeline": "comp_tdm_pc", "epilogue": "tdm",
+                                        "batch_stride_A": 0}),
+    ("bf16", "rcr", 4, 128, 128, 128, {"batch_stride_C": 0, "expect_reject": True}),
+]
+
 
 def _has_gpu() -> bool:
     """True iff a supported GPU is visible to rocminfo (so the .so can run)."""
@@ -164,7 +179,7 @@ def _sweep(overrides: dict) -> dict:
     for key, value in overrides.items():
         if key == "reduction_strategy":
             sweep["streamk_config"] = {"reduction_strategy": {"values": [value]}}
-        elif key not in ("budget_pct", "arch"):
+        elif key not in ("budget_pct", "arch", *_PROBLEM_KEYS):
             sweep["trait_config"][key] = {"values": [value]}
     return sweep
 
@@ -228,22 +243,32 @@ def check_batched(
             f" {cfg.reduction_strategy} persistent={cfg.persistent}"
             f" budget={overrides.get('budget_pct', 100)}%"
         )
+    batch_strides = {k: v for k, v in overrides.items() if k.startswith("batch_stride_")}
+    if batch_strides:
+        tag += " " + " ".join(f"{k}={v}" for k, v in batch_strides.items())
     if so_path is None:
         return FAIL, f"{tag}: kernel build failed ({cfg.name})"
 
     runner = GpuBatchedGemmRunner(so_path, arch=gfx_arch)
 
+    # A shared operand (batch stride 0) is one matrix; np.matmul broadcasts it.
     rng = np.random.default_rng(7)
-    A = rng.integers(-4, 5, (batch, M, K)).astype(np.float32) / 4
-    B = rng.integers(-4, 5, (batch, K, N)).astype(np.float32) / 4
+    a_batch = 1 if batch_strides.get("batch_stride_A") == 0 else batch
+    b_batch = 1 if batch_strides.get("batch_stride_B") == 0 else batch
+    A = rng.integers(-4, 5, (a_batch, M, K)).astype(np.float32) / 4
+    B = rng.integers(-4, 5, (b_batch, K, N)).astype(np.float32) / 4
 
-    problem = BatchedGemmProblem(batch_count=batch, M=M, N=N, K=K)
+    problem = BatchedGemmProblem(batch_count=batch, M=M, N=N, K=K, **batch_strides)
     os.environ[STREAMK_BUDGET_ENV] = str(overrides.get("budget_pct", 100))
     try:
         result = runner.run(A, B, problem, warmup=5, repeat=10)
     finally:
         del os.environ[STREAMK_BUDGET_ENV]
 
+    if overrides.get("expect_reject"):
+        if result.status != -1:
+            return FAIL, f"{tag}: expected bridge rejection (status=-1), got status={result.status}"
+        return PASS, f"{tag}: rejected as expected (status={result.status})"
     if result.status != 0:
         return FAIL, f"{tag}: run status={result.status} (nonzero)"
     C_gpu = result.output
