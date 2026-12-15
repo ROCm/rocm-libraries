@@ -58,7 +58,9 @@ def _load_shipped_solutions() -> list:
     return solutions
 
 
-def _subtile_space(tmp_path: Path, size: Tuple[int, int, int, int], monkeypatch) -> Dict[str, Any]:
+def _subtile_space(
+    tmp_path: Path, size: Tuple[int, int, int, int], monkeypatch, swizzle_a: bool = False
+) -> Dict[str, Any]:
     """Fork parameters (with their Groups) of an MXFP8 TN gfx950 subtile config."""
     monkeypatch.setattr(base_optimization_param, "load_tensile_metadata", lambda: {})
     cfg = {
@@ -79,6 +81,8 @@ def _subtile_space(tmp_path: Path, size: Tuple[int, int, int, int], monkeypatch)
         "Sizes": [list(size)],
         "MX_A_2D": False,
     }
+    if swizzle_a:
+        cfg.update(SWIZZLE_A=True, MX=True, MX_BLOCK=32)
     validate_input_config(cfg)
     apply_input_config_defaults(cfg)
     get_gemm_problem(cfg)

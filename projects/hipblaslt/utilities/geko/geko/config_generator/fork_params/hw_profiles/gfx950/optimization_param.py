@@ -1,7 +1,6 @@
 # Copyright Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-import warnings
 from typing import Any, Dict, List, Optional, Tuple
 
 from geko.config_generator.constants import dataSize
@@ -16,6 +15,11 @@ from geko.config_generator.shared_utils import (
     GroupDimension,
     SizeContext,
 )
+
+# Both strategies are persistent, which WorkGroupMappingXCC -1 (auto) requires.
+SUBTILE_TILE_PROCESSING_STRATEGIES = ("StreamK", "DataParallel")
+# The XCC values of one strategy share a compiled kernel, so they add no builds.
+SUBTILE_WORK_GROUP_MAPPING_XCC = (-1, 1, 2, 4, 8)
 
 
 class GFX950Params(BaseOptimizationParams):
@@ -534,8 +538,9 @@ class GFX950GAParams(BaseOptimizationParams):
 class GFX950SubtileParams(BaseOptimizationParams):
     """GFX950 subtile profile — UseSubtileImpl=1 variants.
 
-    Flat parameter set for subtile macro-tile tuning. MI filtering
-    (16x16 base, any LSU) is handled by GFX950SubtilePostProcessor.
+    Flat parameters plus the :meth:`execution_policy` group for subtile macro-tile
+    tuning. MI filtering (16x16 base, any LSU) is handled by
+    GFX950SubtilePostProcessor.
     The ranges cover every value the shipped gfx950 MXFP8 subtile logic uses
     (checked by a unit test) plus the DepthU 1024 / WorkGroupMapping values that
     win for skinny shapes.
@@ -602,21 +607,8 @@ class GFX950SubtileParams(BaseOptimizationParams):
         return self._make_param("SourceSwap", [False])
 
     @param
-    def work_group_mapping_xcc(self, ctx: SizeContext) -> ForkParameter:
-        return self._make_param("WorkGroupMappingXCC", [-1, 2])
-
-    @param
     def prefetch_global_read(self, ctx: SizeContext) -> ForkParameter:
         return self._make_param("PrefetchGlobalRead", [0, 1, 2])
-
-    @param
-    def tile_processing_strategy(self, ctx: SizeContext) -> ForkParameter:
-        if not self.config.get("StreamK", False):
-            warnings.warn(
-                "StreamK is disabled but subtile requires TileProcessingStrategy=StreamK; forcing it.",
-                stacklevel=2,
-            )
-        return self._make_param("TileProcessingStrategy", ["StreamK"])
 
     @param
     def work_assignment(self, ctx: SizeContext) -> ForkParameter:
@@ -697,4 +689,19 @@ class GFX950SubtileParams(BaseOptimizationParams):
                 "ClusterLocalRead": self._make_param("ClusterLocalRead", [0]),
                 "LDSTrInst": self._make_param("LDSTrInst", [True]),
             },
+        ]
+
+    @group
+    def execution_policy(self, ctx: SizeContext) -> GroupDimension:
+        """Every (TileProcessingStrategy, WorkGroupMappingXCC) pair.
+
+        Pairs of one strategy share a compiled kernel, so the XCC values cost no extra builds.
+        """
+        return [
+            {
+                "TileProcessingStrategy": self._make_param("TileProcessingStrategy", [strategy]),
+                "WorkGroupMappingXCC": self._make_param("WorkGroupMappingXCC", [xcc]),
+            }
+            for strategy in SUBTILE_TILE_PROCESSING_STRATEGIES
+            for xcc in SUBTILE_WORK_GROUP_MAPPING_XCC
         ]

@@ -583,8 +583,9 @@ def apply_input_config_defaults(config: Dict[str, Any]) -> None:
                 )
 
     if ss == "subtile":
-        # Subtile tuning requires a persistent StreamK strategy (self-healed downstream)
-        # and runs with CMS disabled.
+        # Every subtile candidate is persistent (StreamK or DataParallel, see
+        # GFX950SubtileParams.execution_policy). StreamK mode keeps the MI designer on
+        # its persistent path (no per-MI GlobalSplitU) and runs with CMS disabled.
         config["StreamK"] = True
         config["CMS"] = False
         config["CMS_PRIORITY"] = False

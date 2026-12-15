@@ -79,6 +79,29 @@ def test_assign_fresh_solution_uids_uses_the_codec(monkeypatch: pytest.MonkeyPat
     ]
 
 
+def test_assign_fresh_solution_uids_keeps_solutions_that_differ_only_in_xcc(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The UID is drawn per solution, not derived from its kernel, so XCC variants get distinct UIDs.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+
+    Returns:
+        None.
+
+    Raises:
+        AssertionError: If an XCC variant is skipped or shares a UID.
+    """
+    install_codec(monkeypatch)
+    variants = [{"DepthU": 128, "WorkGroupMappingXCC": xcc} for xcc in (-1, 1, 2, 4, 8)]
+    library = SimpleNamespace(solutions=variants)
+
+    assert assign_fresh_solution_uids([library]) == 5
+    assert len({s["SolutionUID"] for s in library.solutions}) == 5
+    assert [s["WorkGroupMappingXCC"] for s in library.solutions] == [-1, 1, 2, 4, 8]
+
+
 def test_claim_unique_solution_uids_skips_an_empty_library(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
