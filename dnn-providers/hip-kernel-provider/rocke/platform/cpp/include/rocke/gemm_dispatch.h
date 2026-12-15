@@ -5,13 +5,14 @@
  * (rocke/dispatch/gemm: the fp16 / bf16 candidate registries with their admission rules,
  * native NN / TN / TT forms, K-proxy and wave-quantisation geometry switches, the gemm_skinny
  * configuration tables and learned configuration choice, and the learned selector over
- * LightGBM text models), decision-identical to it for gfx950 requests: every validity and
- * launch rule (gemm_universal.is_valid_spec / launch_shape_error, gemm_mn_operand,
- * gemm_skinny, the dispatcher support predicates) is mirrored on a full mirror of the Python spec dataclasses,
+ * LightGBM text models), decision-identical to it for the gfx950 requests the tensor GETT
+ * planner (rocke/tensor_gett_planner.h) issues: every validity and launch rule
+ * (gemm_universal.is_valid_spec / launch_shape_error, gemm_mn_operand, gemm_skinny, the
+ * dispatcher support predicates) is mirrored on a full mirror of the Python spec dataclasses,
  * Python-engine-only levers included, so the C++ dispatcher sees the candidates the Python one
  * sees. The time model of plan.predicted_us is mirrored as well.
  *
- * Scope: arch gfx950, dtypes fp16 / bf16, layouts RCR / RRR / CRR /
+ * Scope: arch gfx950 (the tensor GETT target), dtypes fp16 / bf16, layouts RCR / RRR / CRR /
  * CCR. Other arches return "no candidate". The Python environment overrides of the dispatcher
  * (ROCKE_GEMM_SELECTOR*, ROCKE_GEMM_SPLIT_K, ROCKE_GEMM_DTL_ADMIT, ROCKE_GEMM_RILV_BODY,
  * ROCKE_GEMM_RILV_HB_LOOP, ROCKE_GEMM_SKINNY_SELECT) are not read: the C++ dispatcher is the
