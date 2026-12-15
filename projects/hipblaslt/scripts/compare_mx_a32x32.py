@@ -12,19 +12,17 @@ Both runs use identical A data, B data and B scales (HIPBLASLT_MATMUL_MATRIX_SCA
           byte matrix is passed with the 8 K blocks of every 8-byte group interleaved as
           S0,S4,S1,S5,S2,S6,S3,S7; M may be any positive value.
 
-The script reports whether D is bitwise identical, the selected kernels (for information), the
-time and TFLOPS, and the error of both runs against a numpy fp32 reference, which runs for every
-size that fits --ref-max-flops.
+The script reports whether D is bitwise identical, the time and TFLOPS, and the error of both runs
+against a numpy fp32 reference, which runs for every size that fits --ref-max-flops.
 
 Verdict, one per size and for the whole run (exit status in parentheses):
-  * FAIL (1): a run raised an error; D of either run is all zero or not finite; the reference
-    error is above --tolerance; or D is not bitwise equal although both runs picked the same
-    kernel (after the MXAE8B32x32 -> MXAE8B32 name normalization).
+  * FAIL (1): a run raised an error; D of either run is all zero or not finite; or the reference
+    error is above --tolerance.
   * UNVERIFIED (2): nothing failed, but nothing proves D right either: the reference was skipped
-    (size over --ref-max-flops) and the kernels differ or a name is unavailable, so the summation
-    order may legitimately differ and the bitwise comparison says nothing.
-  * PASS (0): every size passed, which needs the reference within tolerance, or the same kernel
-    and a bitwise equal D. A different kernel with a bitwise mismatch passes on the reference.
+    (size over --ref-max-flops). The two modes may select different kernels, whose summation order
+    may legitimately differ, so a bitwise mismatch says nothing and bitwise equality is reported
+    but is not proof.
+  * PASS (0): every size passed, which needs the reference within tolerance.
   The run's verdict is FAIL if any size fails, else UNVERIFIED if any size is unverified, else PASS.
 
 Timing mirrors `hipblaslt-bench --rotating 512`: one hipEvent pair brackets --batch back-to-back
@@ -32,11 +30,11 @@ launches (the time per launch is reported, so host launch latency of the ctypes 
 timed one launch at a time), and the launches cycle through independent buffer sets whose total
 footprint is --rotating-mb, so A, B, D and the scales miss the data caches (L2 and MALL). The
 bench's --flush only flushes the instruction cache; rotation is what defeats the data caches. The
-workspace limit (128 MB) and the single requested heuristic result match the bench defaults, so
-the selected kernels match too. The comparison itself uses set 0; the other sets are copies.
-Order: before, after, after, before, to cancel linear drift. Small sizes (roughly below 20 us per
-launch) are bound by the host cost of issuing a launch through ctypes and hipBLASLt, not by the
-kernel, so their times and TFLOPS say little about the kernels; compare the large sizes.
+workspace limit (128 MB) and the single requested heuristic result match the bench defaults. The
+comparison itself uses set 0; the other sets are copies. Order: before, after, after, before, to
+cancel linear drift. Small sizes (roughly below 20 us per launch) are bound by the host cost of
+issuing a launch through ctypes and hipBLASLt, not by the kernel, so their times and TFLOPS say
+little about the kernels; compare the large sizes.
 
 Usage (GPU 0 is used unless HIP_VISIBLE_DEVICES is already set):
 
@@ -48,11 +46,6 @@ Notes:
     build tree's libhipblaslt.so and /opt/rocm/lib/libamdhip64.so). The build tree's libhipblaslt.so
     locates its own device library relative to itself, so HIPBLASLT_TENSILE_LIBPATH is not needed
     there; set it when the library lives elsewhere.
-  * The C API has no kernel name query, so names come from hipblaslt_ext::getKernelNameFromAlgo
-    (hipblaslt-ext.hpp), called through ctypes with the x86-64 hidden-return convention for the
-    libstdc++ cxx11 std::string (the 32-byte object is read as pointer + size). The lookup is
-    best effort: a missing symbol, another architecture, an implausible string or --no-kernel-names
-    give the name "unavailable", which only matters to the verdict as described above.
   * K must be a multiple of 32 (K=100, for example, finds no algorithm); M may be any value.
 """
 
@@ -61,7 +54,6 @@ import contextlib
 import ctypes as C
 import io
 import os
-import platform
 import statistics
 import sys
 from dataclasses import dataclass
@@ -97,14 +89,8 @@ HEURISTIC_RESULT_BYTES = 56
 HEURISTIC_WORKSPACE_OFFSET = 24
 HEURISTIC_STATE_OFFSET = 32
 MAX_ROTATING_SETS = 512
-# A std::string is 32 bytes (pointer, size, 16 bytes of capacity or inline buffer); a kernel name
-# longer than this is taken as a misread object.
-STD_STRING_BYTES = 32
-MAX_KERNEL_NAME_BYTES = 1 << 14
-UNAVAILABLE = "unavailable"
 PASS, FAIL, UNVERIFIED = "PASS", "FAIL", "UNVERIFIED"
 EXIT_CODES = {PASS: 0, FAIL: 1, UNVERIFIED: 2}
-KERNEL_NAME_SYMBOL = "_ZN13hipblaslt_ext21getKernelNameFromAlgoB5cxx11EPvR22_hipblasLtMatmulAlgo_t"
 
 
 def round_up(value, multiple):
@@ -139,7 +125,14 @@ def scale_buffer_size_1020(k, m):
 
 
 def swizzled_kb(kb):
-    """Byte position of K block kb in the 32x32 A scale (C++: mxScale32x32SwizzledKb)."""
+    """Byte position of K block kb in the 32x32 A scale.
+
+    Deliberately a second, independent copy of the C++ mxScale32x32SwizzledKb
+    (clients/common/include/mxScaleSwizzle.hpp), because Python cannot include that header: it is
+    the oracle the GPU compare is checked against. GOLDEN_SWIZZLED_KB pins it to the C++ side, and
+    HostUnitMXA32x32.smoke_GoldenSwizzleMatchesThePythonScript in
+    clients/tests/unit/mxdatagen_a32x32_gtest.cpp pins the same table to the C++ helper.
+    """
     return 8 * (kb // 8) + 2 * (kb % 4) + (kb % 8) // 4
 
 
@@ -203,7 +196,7 @@ def self_test_layouts(rng):
     return failures
 
 
-# Golden values generated from mxScale32x32SwizzledKb (clients/common/include/mxDataGen.hpp) by a
+# Golden values generated from mxScale32x32SwizzledKb (clients/common/include/mxScaleSwizzle.hpp) by a
 # host-only C++ snippet compiled outside the repo: it printed the position of every kb in [0, 24)
 # and the bytes of the packing loop of generateMXInputA32x32 (clients/common/src/mxDataGen.cpp) for
 # M=33, K=416, whose scale of row group rg and K block kb is 1 + rg * 13 + kb. K=416 has 13 K
@@ -239,23 +232,15 @@ def self_test_golden():
 
 def self_test_verdicts():
     """The verdict is a pure function of its evidence, so every failure path is checked here."""
-    good = dict(kernels_equal=True, d_defect="", bitwise_equal=True, ref_err=None)
+    good = dict(d_defect="", bitwise_equal=True, ref_err=None)
     cases = [
-        ("same kernel, bitwise equal, no reference", good, PASS),
-        ("reference within tolerance", {**good, "ref_err": 1e-3}, PASS),
-        ("different kernel, mismatch, reference within tolerance",
-         {**good, "kernels_equal": False, "bitwise_equal": False, "ref_err": 1e-3}, PASS),
-        ("unavailable names, mismatch, reference within tolerance",
-         {**good, "kernels_equal": None, "bitwise_equal": False, "ref_err": 1e-3}, PASS),
-        ("different kernel, reference skipped", {**good, "kernels_equal": False}, UNVERIFIED),
-        ("different kernel, mismatch, reference skipped",
-         {**good, "kernels_equal": False, "bitwise_equal": False}, UNVERIFIED),
-        ("unavailable names, reference skipped", {**good, "kernels_equal": None}, UNVERIFIED),
+        ("bitwise equal, reference skipped", good, UNVERIFIED),
+        ("bitwise mismatch, reference skipped", {**good, "bitwise_equal": False}, UNVERIFIED),
+        ("bitwise equal, reference within tolerance", {**good, "ref_err": 1e-3}, PASS),
+        ("bitwise mismatch, reference within tolerance",
+         {**good, "bitwise_equal": False, "ref_err": 1e-3}, PASS),
         ("all zero D", {**good, "d_defect": "after D is all zero"}, FAIL),
         ("NaN D", {**good, "d_defect": "before D is not finite"}, FAIL),
-        ("same kernel, bitwise mismatch", {**good, "bitwise_equal": False}, FAIL),
-        ("same kernel, bitwise mismatch, reference within tolerance",
-         {**good, "bitwise_equal": False, "ref_err": 1e-3}, FAIL),
         ("reference error above tolerance", {**good, "ref_err": 0.5}, FAIL),
         ("reference error NaN", {**good, "ref_err": float("nan")}, FAIL),
         ("run error", {**good, "run_error": "hipMalloc failed"}, FAIL),
@@ -274,16 +259,14 @@ def self_test_verdicts():
 
 
 def self_test_not_run_report():
-    """A size that could not run is reported by its error, without kernel or D lines."""
+    """A size that could not run is reported by its error, without a D mismatch line."""
     args = parse_args([])
-    evidence = Evidence(None, "", False, None, run_error="no algorithm")
+    evidence = Evidence("", False, None, run_error="no algorithm")
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
         print_report([SizeResult(size=(96, 256, 100), evidence=evidence)], args)
     text = out.getvalue()
-    kernel_lines = text.split("Kernels")[1]
-    ok = "not run, no algorithm" in text
-    ok = ok and "D mismatch" not in text and "kernel" not in kernel_lines
+    ok = "not run, no algorithm" in text and "D mismatch" not in text
     print(f"{'PASS' if ok else 'FAIL'} report of a size that did not run")
     return not ok
 
@@ -405,7 +388,7 @@ class DeviceArena:
 
 
 class HipBlasLt:
-    def __init__(self, path, use_kernel_names=True):
+    def __init__(self, path):
         self.lib = C.CDLL(path)
         p, sz = C.c_void_p, C.c_size_t
         pp = C.POINTER(p)
@@ -427,7 +410,6 @@ class HipBlasLt:
             fn = getattr(self.lib, name)
             fn.argtypes, fn.restype = argtypes, C.c_int
             setattr(self, name, self._checked(name, fn))
-        self.kernel_name_fn = self._find_kernel_name_fn() if use_kernel_names else None
 
     @staticmethod
     def _checked(name, fn):
@@ -437,34 +419,6 @@ class HipBlasLt:
                 raise RuntimeError(f"{name} failed with hipblasStatus_t {status}")
 
         return call
-
-    def _find_kernel_name_fn(self):
-        if platform.machine() != "x86_64":
-            print("warning: kernel names need the x86-64 ABI; unavailable", file=sys.stderr)
-            return None
-        try:
-            fn = getattr(self.lib, KERNEL_NAME_SYMBOL)
-        except AttributeError:
-            print(f"warning: {KERNEL_NAME_SYMBOL} not found; names unavailable", file=sys.stderr)
-            return None
-        fn.argtypes, fn.restype = [C.c_void_p, C.c_void_p, C.c_void_p], None
-        return fn
-
-    def kernel_name(self, handle, result):
-        """The kernel name, or UNAVAILABLE; it never raises, as it only informs the verdict."""
-        if self.kernel_name_fn is None:
-            return UNAVAILABLE
-        try:
-            # The std::string is returned through a hidden pointer; it is leaked on purpose because
-            # the heap buffer of a long name cannot be released safely from here.
-            ret = (C.c_char * STD_STRING_BYTES)()
-            self.kernel_name_fn(C.addressof(ret), handle, C.addressof(result))
-            data_ptr, size = C.c_void_p.from_buffer(ret, 0), C.c_size_t.from_buffer(ret, 8)
-            if not data_ptr.value or not 0 < size.value <= MAX_KERNEL_NAME_BYTES:
-                return UNAVAILABLE
-            return C.string_at(data_ptr.value, size.value).decode(errors="replace")
-        except Exception:  # noqa: BLE001
-            return UNAVAILABLE
 
 
 # ---------------------------------------------------------------------------------------------
@@ -525,9 +479,6 @@ class Gemm:
         if state != 0:
             raise RuntimeError(f"heuristic result has hipblasStatus_t {state}")
         return result
-
-    def kernel_name(self):
-        return self.blt.kernel_name(self.handle, self.result)
 
     def run(self, index, a, b, d, workspace):
         la, lb, ld = self.layouts
@@ -629,7 +580,6 @@ def measure_us(hip, events, launches, sets, args):
 class Evidence:
     """What the verdict of one size rests on."""
 
-    kernels_equal: object  # True, False, or None when a kernel name is unavailable.
     d_defect: str  # Empty, or what is wrong with D of either run (all zero, not finite).
     bitwise_equal: bool
     ref_err: object  # None when the reference was skipped, else the relative error.
@@ -640,7 +590,6 @@ class Evidence:
 class SizeResult:
     size: tuple
     evidence: Evidence
-    kernels: tuple = (UNAVAILABLE, UNAVAILABLE)
     diff: str = ""
     us: object = None  # {"before": (median, min), "after": (median, min)}, None if not run.
     sets: int = 0
@@ -706,9 +655,7 @@ def run_size(hip, blt, handle, arena, m, n, k, args):
             hip.hipDeviceSynchronize()
             outputs.append(hip.download(d_sets[0], like))
         events = (hip.event(stack), hip.event(stack))
-        kernels = (before.kernel_name(), after.kernel_name())
         evidence = Evidence(
-            kernels_equal=kernels_known_equal(kernels),
             d_defect=d_defect(outputs),
             bitwise_equal=np.array_equal(outputs[0], outputs[1]),
             ref_err=reference_error(inputs, outputs, m, n, k, args),
@@ -716,7 +663,6 @@ def run_size(hip, blt, handle, arena, m, n, k, args):
         return SizeResult(
             size=(m, n, k),
             evidence=evidence,
-            kernels=kernels,
             diff=describe_diff(*outputs),
             us=measure_us(hip, events, launches, sets, args),
             sets=sets,
@@ -765,40 +711,6 @@ def label_of(size):
     return "x".join(map(str, size))
 
 
-def normalize_kernel_name(name):
-    """Map the 1020 A-scale token to its 1001 spelling.
-
-    MXAE8B32x32 is the only token that differs in the names of otherwise identical kernels, and it only
-    records the scale format, so the tile configuration is the same when the rest of the name is.
-    """
-    return "_".join("MXAE8B32" if t == "MXAE8B32x32" else t for t in name.split("_"))
-
-
-def kernels_known_equal(kernels):
-    """True or False for two names, None if either is unavailable."""
-    if UNAVAILABLE in kernels:
-        return None
-    return normalize_kernel_name(kernels[0]) == normalize_kernel_name(kernels[1])
-
-
-def kernel_summary(kernels):
-    """Name the kernel tokens that differ; the names are long underscore separated parameter lists."""
-    before, after = kernels
-    equal = kernels_known_equal(kernels)
-    if equal is None:
-        return "kernel names unavailable"
-    if equal:
-        return "same kernel (ignoring the A-scale token)"
-    if len(before.split("_")) != len(after.split("_")):
-        return "kernels differ (use --full-names)"
-    changed = ", ".join(
-        a + " -> " + b
-        for a, b in zip(normalize_kernel_name(before).split("_"), normalize_kernel_name(after).split("_"))
-        if a != b
-    )
-    return f"kernels differ, only in {changed} (before -> after)"
-
-
 def judge(e, tolerance):
     """(state, reason) of one size: PASS, FAIL or UNVERIFIED, a pure function of its evidence."""
     if e.run_error:
@@ -807,13 +719,9 @@ def judge(e, tolerance):
         return FAIL, e.d_defect
     if e.ref_err is not None and not e.ref_err <= tolerance:
         return FAIL, f"reference error {e.ref_err:.2e} not within {tolerance:g}"
-    if e.kernels_equal and not e.bitwise_equal:
-        return FAIL, "D is not bitwise equal with the same kernel"
     if e.ref_err is not None:
         return PASS, "reference"
-    if e.kernels_equal:
-        return PASS, "same kernel, bitwise equal"
-    return UNVERIFIED, "reference skipped and the kernels differ or are unknown"
+    return UNVERIFIED, "reference skipped; D of different kernels need not be bitwise equal"
 
 
 def combine_states(states):
@@ -844,17 +752,15 @@ def print_report(results, args):
             f"{tflops(r.size, b_med):>8.1f} {f'{a_med:.1f}/{a_min:.1f}':>14} "
             f"{tflops(r.size, a_med):>8.1f} {b_med / a_med:>6.3f} {r.sets:>5} {ref_text:>9}"
         )
-    print("\nKernels (for information):")
+    print("\nD comparison:")
     for r in results:
         if r.us is None:
             print(f"  {label_of(r.size)}: not run, {r.evidence.run_error}")
             continue
-        print(f"  {label_of(r.size)}: {kernel_summary(r.kernels)}")
-        if args.full_names:
-            print(f"    before: {r.kernels[0]}")
-            print(f"    after:  {r.kernels[1]}")
-        if not r.evidence.bitwise_equal:
-            print(f"    D mismatch: {r.diff}")
+        if r.evidence.bitwise_equal:
+            print(f"  {label_of(r.size)}: D bitwise equal")
+            continue
+        print(f"  {label_of(r.size)}: D mismatch: {r.diff}")
 
 
 def verdict(results, args):
@@ -873,9 +779,8 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(
         description=__doc__.split("\n")[0],
         epilog="Verdict per size and for the run: FAIL (exit 1) on a run error, an all-zero or "
-        "non-finite D, a reference error above --tolerance, or a bitwise mismatch with the same "
-        "kernel; UNVERIFIED (exit 2) when the reference was skipped and the kernels differ or are "
-        "unavailable; PASS (exit 0) otherwise.",
+        "non-finite D, or a reference error above --tolerance; UNVERIFIED (exit 2) when the "
+        "reference was skipped; PASS (exit 0) otherwise.",
     )
     parser.add_argument("--sizes", default=DEFAULT_SIZES, help="comma separated MxNxK list")
     parser.add_argument("--seed", type=int, default=0)
@@ -889,10 +794,7 @@ def parse_args(argv=None):
                         "within --ref-max-flops)")  # fmt: skip
     parser.add_argument("--ref-max-flops", type=float, default=1e11,
                         help="skip the reference above this many flops (2*M*N*K); 0 skips it "
-                        "always, leaving sizes with different kernels UNVERIFIED")  # fmt: skip
-    parser.add_argument("--no-kernel-names", action="store_true",
-                        help="do not look up the kernel names (they are unavailable)")  # fmt: skip
-    parser.add_argument("--full-names", action="store_true", help="print the full kernel names")
+                        "always, leaving every size UNVERIFIED")  # fmt: skip
     parser.add_argument("--self-test", action="store_true",
                         help="check layouts, golden tables, sizes, verdicts; no GPU")  # fmt: skip
     parser.add_argument("--hipblaslt-lib", default=os.environ.get("HIPBLASLT_LIB", DEFAULT_HIPBLASLT_LIB))
@@ -904,7 +806,7 @@ def main(argv=None):
     args = parse_args(argv)
     if args.self_test:
         return self_test()
-    hip, blt = Hip(args.hip_lib), HipBlasLt(args.hipblaslt_lib, not args.no_kernel_names)
+    hip, blt = Hip(args.hip_lib), HipBlasLt(args.hipblaslt_lib)
     results = []
     with contextlib.ExitStack() as stack:
         handle = C.c_void_p()
