@@ -19,10 +19,10 @@ snapshot records it -- the ``CUOccupancy: -1`` entries in the ``_codegen`` YAMLs
 are inputs -- so without this, a regression to the pool estimate would be
 invisible and would quietly change kernel selection at runtime.
 
-Two invariants:
+Three invariants:
 
 1. **Occupancy matches the descriptor.** For every emitted kernel,
-   ``kernel["CUOccupancy"]`` equals ``getOccupancy()`` of the counts the kernel
+   ``kernel["CUOccupancy"]`` equals ``getCUOccupancy()`` of the counts the kernel
    actually declares.  This is the invariant; it is exact, not a bound.
 
 2. **The corpus still exercises the correction.** At least one kernel must
@@ -30,6 +30,13 @@ Two invariants:
    occupancy because of it.  Without that the first invariant holds vacuously --
    both formulas agree whenever the counts agree -- and a revert to the pool
    estimate would pass unnoticed.
+
+3. **The corpus tells the two VGPR budgets apart.** gfx1250 records
+   ``getCUOccupancy()``, which budgets the physical 1024-entry VGPR file, while
+   codegen keeps ``getOccupancy()`` and its ``MaxVgpr*2`` budget.  At small VGPR
+   counts the wave or LDS limit caps both and they agree, so at least one kernel
+   must declare enough VGPRs for them to differ, or a revert to ``getOccupancy()``
+   would pass the first invariant.
 
 CPU-only: no GPU required.
 """
@@ -46,13 +53,16 @@ pytestmark = pytest.mark.unit
 
 _ARCH = "gfx1250"
 
-# A config whose VGPR pool is far looser than what the emitted code needs, which
-# is what makes invariant 2 bite. If it ever stops being so, the fixture says so
-# rather than letting the suite pass on a vacuous comparison.
-_CONFIG = os.path.join(
-    os.path.dirname(__file__), "data", "test_data", "_designed", "gfx1250",
-    "rich_gemm_sb.yaml",
-)
+_DESIGNED = os.path.join(os.path.dirname(__file__), "data", "test_data", "_designed", "gfx1250")
+# rich_gemm_sb has a VGPR pool far looser than what the emitted code needs, which
+# is what makes invariant 2 bite. Its kernels declare ~90 VGPRs, where both VGPR
+# budgets are capped alike, so localread_ldstr_wmma3 (~520 declared) is there for
+# invariant 3. If either stops being so, the tests below say so rather than
+# letting the suite pass on a vacuous comparison.
+_CONFIGS = [
+    os.path.join(_DESIGNED, "rich_gemm_sb.yaml"),
+    os.path.join(_DESIGNED, "localread_ldstr_wmma3.yaml"),
+]
 _LIMIT = 2
 
 _VGPR_RE = re.compile(r"\.amdhsa_next_free_vgpr\s+(\d+)")
@@ -100,19 +110,21 @@ def _emit_with_occupancy(config_path, arch, limit):
             agprs, lds = kwa.agprPool.size(), kwa.getLdsSize(kernel)
 
             def occupancy(vgprs, sgprs):
-                return kwa.getOccupancy(kernel["NumThreads"], vgprs, sgprs, lds, agprs,
-                                        kwa.states.doubleVgpr)
+                return kwa.getCUOccupancy(kernel, vgprs, sgprs, agprs)
 
+            vgprs, sgprs = int(declVgpr.group(1)), int(declSgpr.group(1))
             results.append({
                 "base": base,
                 "err": res.err,
-                "declVgpr": int(declVgpr.group(1)),
-                "declSgpr": int(declSgpr.group(1)),
+                "declVgpr": vgprs,
+                "declSgpr": sgprs,
                 "poolVgpr": poolVgpr,
                 "poolSgpr": poolSgpr,
                 "recordedOccupancy": kernel["CUOccupancy"],
-                "declaredOccupancy": occupancy(int(declVgpr.group(1)), int(declSgpr.group(1))),
+                "declaredOccupancy": occupancy(vgprs, sgprs),
                 "poolOccupancy": occupancy(poolVgpr, poolSgpr),
+                "codegenOccupancy": kwa.getOccupancy(kernel["NumThreads"], vgprs, sgprs, lds,
+                                                     agprs, kwa.states.doubleVgpr),
             })
     return results
 
@@ -129,7 +141,7 @@ def emission(tmp_path_factory):
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("ENABLE_DEBUG_STINKYTOFU_ASM", "1")
         mp.chdir(workDir)
-        results = _emit_with_occupancy(_CONFIG, _ARCH, _LIMIT)
+        results = [r for config in _CONFIGS for r in _emit_with_occupancy(config, _ARCH, _LIMIT)]
     return results, workDir / "cmpasm"
 
 
@@ -171,8 +183,8 @@ def test_the_corpus_still_exercises_the_correction(emitted):
     compacted = [r for r in emitted if r["declVgpr"] < r["poolVgpr"]]
     assert compacted, (
         "no kernel declares fewer VGPRs than its pool reserved, so the emit-time "
-        "refresh is doing nothing here and the invariant above is vacuous. Point "
-        "_CONFIG at a config with a looser pool. Saw (declared, pool): %s"
+        "refresh is doing nothing here and the invariant above is vacuous. Add "
+        "a config with a looser pool to _CONFIGS. Saw (declared, pool): %s"
         % [(r["declVgpr"], r["poolVgpr"]) for r in emitted]
     )
 
@@ -180,11 +192,30 @@ def test_the_corpus_still_exercises_the_correction(emitted):
     assert moved, (
         "every kernel reaches the same occupancy from its pool estimate as from "
         "its declared counts, so this file cannot tell the two apart and would "
-        "pass against the pre-fix behaviour. Point _CONFIG at a config whose "
-        "compaction crosses an occupancy granule. Saw (pool occ, declared occ, "
+        "pass against the pre-fix behaviour. Add a config whose compaction "
+        "crosses an occupancy granule to _CONFIGS. Saw (pool occ, declared occ, "
         "declared vgprs, pool vgprs): %s"
         % [(r["poolOccupancy"], r["declaredOccupancy"], r["declVgpr"], r["poolVgpr"])
            for r in emitted]
+    )
+
+
+def test_the_corpus_separates_the_two_vgpr_budgets(emitted):
+    """Invariant 3: at least one kernel where getOccupancy and getCUOccupancy differ.
+
+    gfx1250 has MaxVgpr == PhysicalMaxVgpr == 1024, so the codegen budget
+    (MaxVgpr*2 under doubleVgpr) counts the file twice. Only a kernel declaring
+    enough VGPRs to be VGPR-limited shows it, and without one invariant 1 would
+    pass just as well if gfx1250 recorded getOccupancy.
+    """
+    split = [r for r in emitted
+             if r["declVgpr"] > 100 and r["codegenOccupancy"] != r["declaredOccupancy"]]
+    assert split, (
+        "no kernel declares enough VGPRs for the physical-file budget to differ "
+        "from the codegen budget, so invariant 1 cannot tell getCUOccupancy from "
+        "getOccupancy. Add a config with a VGPR-limited kernel to _CONFIGS. Saw "
+        "(codegen occ, CU occ, declared vgprs): %s"
+        % [(r["codegenOccupancy"], r["declaredOccupancy"], r["declVgpr"]) for r in emitted]
     )
 
 
