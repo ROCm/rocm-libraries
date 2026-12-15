@@ -433,6 +433,12 @@ class TestFwdNchwKnobsHost(unittest.TestCase):
             ),
             ("main split_c 3", main_p, dict(split_c=3), "split_c must be"),
             ("main split_c 8", main_p, dict(split_c=8), "not divisible by split_c"),
+            (
+                "main split_c workspace",
+                _problem(64, 192, 192, 128, 64),
+                dict(split_c=4),
+                "split_c workspace must fit",
+            ),
             # Small-K: the shared checks run before smallk_reason.
             ("sk fp32", replace(sk_p, dtype="fp32"), sk, "unsupported dtype"),
             ("sk groups", replace(sk_p, groups=2), sk, "groups==1"),
@@ -473,6 +479,12 @@ class TestFwdNchwKnobsHost(unittest.TestCase):
             ("sk split_c", sk_p, dict(sk, split_c=2), "smallk: no split_c"),
             ("sk skew", sk_p, dict(sk, commit_skew=2), "smallk: no commit_skew"),
             ("sk persist", sk_p, dict(sk, persist=1), "smallk: no persist"),
+            (
+                "sk accumulators",
+                sk_p,
+                dict(sk, tile_i=11, waves_n=2),
+                "smallk: 264 accumulator registers",
+            ),
             ("sk lds_pad", sk_p, dict(sk, lds_pad=8), "smallk: keep lds_pad"),
         ]
         for label, problem, knobs, piece in cases:

@@ -1647,6 +1647,15 @@ static void test_nchw_fwd_refusals(void)
          false,
          [](rocke_direct_nchw_fwd_spec_t* s) { s->split_c = 8; },
          "not divisible by split_c"},
+        {"main split_c workspace",
+         false,
+         [](rocke_direct_nchw_fwd_spec_t* s) {
+             s->problem.N = 64;
+             s->problem.H = 192;
+             s->problem.W = 192;
+             s->split_c = 4;
+         },
+         "split_c workspace must fit"},
         {"sk fp32",
          true,
          [](rocke_direct_nchw_fwd_spec_t* s) { s->problem.dtype = "fp32"; },
@@ -1746,6 +1755,13 @@ static void test_nchw_fwd_refusals(void)
          true,
          [](rocke_direct_nchw_fwd_spec_t* s) { s->persist = 1; },
          "smallk: no persist"},
+        {"sk accumulators",
+         true,
+         [](rocke_direct_nchw_fwd_spec_t* s) {
+             s->tile_i = 11;
+             s->waves_n = 2;
+         },
+         "smallk: 264 accumulator registers"},
         {"sk persist_ep",
          true,
          [](rocke_direct_nchw_fwd_spec_t* s) {
