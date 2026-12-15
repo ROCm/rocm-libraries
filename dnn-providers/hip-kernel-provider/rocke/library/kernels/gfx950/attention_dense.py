@@ -156,8 +156,10 @@ from kernels.common._attention_additive_bias import (
     additive_bias_launch_values,
     additive_bias_row,
     append_additive_bias_signature,
+    apply_additive_bias_x4,
     check_bias_constants,
     declare_additive_bias_params,
+    load_additive_bias_x4_at,
     make_bias_floor,
     validate_dense_additive_bias,
 )
@@ -1670,7 +1672,60 @@ def build_attention_dense(
                     b.cmp_lt(ktok, b.const_i32(Skv)), s_reg[nsub][i], neg_inf
                 )
 
-    def add_bias(s_reg, tile_idx):
+    # The x4 bias loads: the ragged body keeps masked scalar loads, and the D128 LSE
+    # kernels keep plain scalar ones (the x4 loads lift them past the 256-VGPR budget,
+    # 2 waves/SIMD, into a scratch spill).
+    BIAS_X4 = not RAGGED and not (spec.emit_lse and D == 128)
+    # Bias on, runtime-shape D128 at the 128/64 tile (the catalog's): the x4 loads
+    # are issued as a group, apart from the arithmetic that uses them (see add_bias
+    # and the loop body). runtime_shape already excludes paged K/V. The default
+    # 256/64 tile keeps the loads where the arithmetic is: its loop already waits
+    # for them once, and grouped it would leave a single VGPR of headroom on LLVM
+    # 20. An explicit iglp_opt mode owns the loop's scheduling, so it keeps the
+    # old order.
+    HOIST_BIAS_LOADS = (
+        USE_BIAS
+        and BIAS_X4
+        and spec.runtime_shape
+        and D == 128
+        and spec.block_m == 128
+        and spec.block_n == 64
+        and IGLP == _IGLP_OFF
+    )
+
+    def bias_x4_tile_ptr(tile_key0):
+        """The x4 path's one bias pointer per KV tile (``tile_key0`` is the tile's
+        first key), at the lane's first key. The x4 loads read at constant element
+        offsets from it (``bias_x4_offset``), which the backend folds into their
+        immediates instead of extending and scaling an i32 index per load."""
+        c_row_lane = mfma_32x32_c_row(b, lane, 0)
+        key0 = b.add(tile_key0, c_row_lane)
+        return additive_bias_elem_ptr(b, additive_bias, row=bias_row, col=key0)
+
+    def bias_x4_offset(nsub, i0):
+        """Element offset of the x4 load for C elements ``i0..i0+3`` of sub-tile
+        ``nsub``, from ``bias_x4_tile_ptr``. They are keys c_row(i0)..c_row(i0)+3 of
+        the lane's bias row (mfma_32x32_c_row: c_row(i) = (i//4)*8 + (lane//32)*4 +
+        i%4), so one 16-byte load per group replaces four scalar ones, at
+        nsub*32 + c_row(i0) - c_row(0) = nsub*32 + (i0//4)*8 keys past the pointer.
+        Every key is in range here, so the scalar path's per-key mask is not needed."""
+        return nsub * 32 + (i0 // 4) * 8
+
+    def load_bias_x4(tile_idx):
+        """All N_SUB * 4 bias x4 loads of KV tile ``tile_idx``, into distinct values
+        (``[nsub][i0 // 4]``). Their address does not depend on the scores, so the
+        loop body issues them before the QK step reads LDS; the prologue's tile 0,
+        whose scores come from the peeled QK, issues them after it."""
+        tile_ptr = bias_x4_tile_ptr(b.mul(tile_idx, b.const_i32(BN)))
+        return [
+            [
+                load_additive_bias_x4_at(b, tile_ptr, offset=bias_x4_offset(nsub, i0))
+                for i0 in range(0, 16, 4)
+            ]
+            for nsub in range(N_SUB)
+        ]
+
+    def add_bias(s_reg, tile_idx, vecs=None):
         """Bias on: replace each raw score in-place by its log2-domain biased score
         ``s * qk_scale + bias * log2e``, before any mask. Same lane->ktok map as
         do_mask.
@@ -1680,34 +1735,44 @@ def build_attention_dense(
         is right only while every element is ``raw * qk_scale``. A per-key bias in
         natural-log units breaks that: the max has to be over the biased scores, and
         exp2 needs the bias in log2 units. So each score is scaled and biased once,
-        here, and softmax_max and _p_exp skip the scale on this path."""
+        here, and softmax_max and _p_exp skip the scale on this path.
+
+        ``vecs`` (only with HOIST_BIAS_LOADS) are the bias loads the loop body
+        issued for this tile with ``load_bias_x4``."""
+        if HOIST_BIAS_LOADS:
+            # The bias loads come as a group, into distinct values, ahead of the
+            # arithmetic. ``vecs`` are the loop body's, issued before the QK step;
+            # without them (the prologue's tile 0, whose scores come from the
+            # peeled QK) they are issued here, with the same fence as there.
+            bias_vecs = vecs
+            if bias_vecs is None:
+                bias_vecs = load_bias_x4(tile_idx)
+                b.sched_barrier(0)
+            for nsub in range(N_SUB):
+                for i0 in range(0, 16, 4):
+                    scaled = [b.fmul(s_reg[nsub][i0 + j], qk_scale) for j in range(4)]
+                    s_reg[nsub][i0 : i0 + 4] = apply_additive_bias_x4(
+                        b,
+                        scaled,
+                        bias_vecs[nsub][i0 // 4],
+                        rcp_ln2=bias_log2e,
+                        floor=bias_floor,
+                    )
+            return
+        assert vecs is None, "bias vectors are only passed to a hoisting kernel"
         tile_key0 = b.mul(tile_idx, b.const_i32(BN))
-        # The x4 bias loads lift the D128 LSE kernels past the 256-VGPR budget
-        # (2 waves/SIMD) into a scratch spill; they keep the scalar loads.
-        x4 = not RAGGED and not (spec.emit_lse and D == 128)
+        x4 = BIAS_X4
         if x4:
-            # One bias pointer per KV tile, at the lane's first key; the x4 loads
-            # below read at constant element offsets from it, which the backend
-            # folds into their immediates instead of extending and scaling an i32
-            # index per load.
-            c_row_lane = mfma_32x32_c_row(b, lane, 0)
-            key0 = b.add(tile_key0, c_row_lane)
-            tile_ptr = additive_bias_elem_ptr(b, additive_bias, row=bias_row, col=key0)
+            tile_ptr = bias_x4_tile_ptr(tile_key0)
         for nsub in range(N_SUB):
             if x4:
-                # C elements i0..i0+3 are keys c_row(i0)..c_row(i0)+3 of the
-                # lane's bias row (mfma_32x32_c_row: c_row(i) = (i//4)*8 +
-                # (lane//32)*4 + i%4), so one 16-byte load per group replaces
-                # four scalar ones, at nsub*32 + c_row(i0) - c_row(0) =
-                # nsub*32 + (i0//4)*8 keys past the tile pointer. Every key is in
-                # range here, so the scalar path's per-key mask is not needed.
                 for i0 in range(0, 16, 4):
                     scaled = [b.fmul(s_reg[nsub][i0 + j], qk_scale) for j in range(4)]
                     s_reg[nsub][i0 : i0 + 4] = add_additive_bias_x4_at(
                         b,
                         scaled,
                         tile_ptr,
-                        offset=nsub * 32 + (i0 // 4) * 8,
+                        offset=bias_x4_offset(nsub, i0),
                         rcp_ln2=bias_log2e,
                         floor=bias_floor,
                     )
@@ -2001,9 +2066,21 @@ def build_attention_dense(
         # overlaps compute instead of a full vmcnt(0) serialize (bit-identical).
         b.s_waitcnt(vmcnt=LOOP_VMCNT)
         b.s_barrier_bare()
+        bias_vecs = None
+        if HOIST_BIAS_LOADS:
+            # stride_k is a runtime kernarg, so LLVM 20 and 22 serialize each of
+            # the 8 bias loads behind its own vmcnt(0). Issued here as one group,
+            # after the vmcnt/barrier above and before QK, they overlap the QK LDS
+            # reads and MFMAs, and the steady loop keeps a single vmcnt(0). The
+            # kernel was only validated with the fence. Only the kernels HOIST_BIAS_LOADS
+            # names do this: every other kernel's IR stays byte-identical. Every
+            # loop phase (masked and window ones too) comes through here;
+            # add_bias's own group (vecs=None) is only the prologue's tile 0.
+            bias_vecs = load_bias_x4(j)
+            b.sched_barrier(0)
         s = do_qk(kbuf)
         if USE_BIAS:
-            add_bias(s, j)
+            add_bias(s, j, vecs=bias_vecs)
         if mask_lower or mask_upper:
             do_mask(s, j, lower=mask_lower, upper=mask_upper)
         if mask_kbound:

@@ -277,10 +277,10 @@
         },
         "attention_dense/gfx950/bias_catalog_tile_sq512": {
           "arch": "gfx950",
-          "bytes": 413594,
+          "bytes": 413732,
           "family": "attention_dense",
           "kernel_name": "rocke_attention_dense_d128_bn64_bf16_bm128_causal_lazyrs_addb",
-          "sha256": "c475b7363ec5404eb21d2f78ba75888dab355019b3665fd5a92de1dbee432811",
+          "sha256": "ef394ec2d4004d04fc74db900cea97553127ca7545408b6954f2b373ce2af7a1",
           "status": "ok"
         },
         "attention_dense/gfx950/bias_lse_window_past_keys_sq512": {
@@ -1066,10 +1066,10 @@
         },
         "attention_dense/gfx950/bias_catalog_tile_sq512": {
           "arch": "gfx950",
-          "bytes": 413694,
+          "bytes": 413832,
           "family": "attention_dense",
           "kernel_name": "rocke_attention_dense_d128_bn64_bf16_bm128_causal_lazyrs_addb",
-          "sha256": "9ebc4b1a98fb3e8ea35cf3ff32b843788e1d6ca8c291619e4c2b365622fb7062",
+          "sha256": "91ea802deec71c906bb1fae83e83ddad3eb399ccca87b355ac9e081b57778668",
           "status": "ok"
         },
         "attention_dense/gfx950/bias_lse_window_past_keys_sq512": {
@@ -1855,10 +1855,10 @@
         },
         "attention_dense/gfx950/bias_catalog_tile_sq512": {
           "arch": "gfx950",
-          "bytes": 413758,
+          "bytes": 413896,
           "family": "attention_dense",
           "kernel_name": "rocke_attention_dense_d128_bn64_bf16_bm128_causal_lazyrs_addb",
-          "sha256": "6965bad18c1a2a2d0fd39c2494522e9f15d9ec549077d5873e7f1538b2474d1a",
+          "sha256": "8dcf7dae81b2b1300b7e4ecef5bff829407347e61ddd28eeedc059b49d47e936",
           "status": "ok"
         },
         "attention_dense/gfx950/bias_lse_window_past_keys_sq512": {
@@ -2644,10 +2644,10 @@
         },
         "attention_dense/gfx950/bias_catalog_tile_sq512": {
           "arch": "gfx950",
-          "bytes": 413758,
+          "bytes": 413896,
           "family": "attention_dense",
           "kernel_name": "rocke_attention_dense_d128_bn64_bf16_bm128_causal_lazyrs_addb",
-          "sha256": "6965bad18c1a2a2d0fd39c2494522e9f15d9ec549077d5873e7f1538b2474d1a",
+          "sha256": "8dcf7dae81b2b1300b7e4ecef5bff829407347e61ddd28eeedc059b49d47e936",
           "status": "ok"
         },
         "attention_dense/gfx950/bias_lse_window_past_keys_sq512": {

@@ -214,9 +214,10 @@ rocke_value_t* rocke_attn_tiled_in_warp_row(const rocke_attn_tiled_lane_map_t* l
     int atom_idx = r / 4;
     int in_atom = r % 4;
     /* Python evaluates b.mul(lane_rg, const(4)) BEFORE the trailing const
-     * (left-to-right arg order). Bind the mul to a temp so C's unspecified
-     * arg-eval order does not allocate the trailing const ahead of the mul. */
-    rocke_value_t* rg4 = rocke_b_mul(lm->b, lm_lane_rg(lm), rocke_b_const_i32(lm->b, 4));
+     * (left-to-right arg order). Bind each operand in that order so C's
+     * unspecified arg-eval order does not allocate the trailing const ahead. */
+    rocke_value_t* lane_rg = lm_lane_rg(lm);
+    rocke_value_t* rg4 = rocke_b_mul(lm->b, lane_rg, rocke_b_const_i32(lm->b, 4));
     return rocke_b_add(lm->b, rg4, rocke_b_const_i32(lm->b, atom_idx * 16 + in_atom));
 }
 
@@ -268,12 +269,18 @@ void rocke_attn_tiled_permute_p_c_to_a16(const rocke_attn_tiled_lane_map_t* lm,
     rocke_ir_builder_t* b = lm->b;
     /* Python uses the prologue-cached lane_col_mod4 / lane_col_div4; reuse the
      * same SSA values instead of recomputing the mod/div here. */
-    rocke_value_t* lane_col_mod4 = (lm->lane_col_mod4 != NULL)
-                                       ? lm->lane_col_mod4
-                                       : rocke_b_mod(b, lm_lane_col(lm), rocke_b_const_i32(b, 4));
-    rocke_value_t* lane_col_div4 = (lm->lane_col_div4 != NULL)
-                                       ? lm->lane_col_div4
-                                       : rocke_b_div(b, lm_lane_col(lm), rocke_b_const_i32(b, 4));
+    rocke_value_t* lane_col_mod4 = lm->lane_col_mod4;
+    if(lane_col_mod4 == NULL)
+    {
+        rocke_value_t* lane_col = lm_lane_col(lm);
+        lane_col_mod4 = rocke_b_mod(b, lane_col, rocke_b_const_i32(b, 4));
+    }
+    rocke_value_t* lane_col_div4 = lm->lane_col_div4;
+    if(lane_col_div4 == NULL)
+    {
+        rocke_value_t* lane_col = lm_lane_col(lm);
+        lane_col_div4 = rocke_b_div(b, lane_col, rocke_b_const_i32(b, 4));
+    }
     rocke_value_t* lane_rg = lm_lane_rg(lm); /* lane / 16 */
 
     /* The transform is defined for a 4-element register quad. */
