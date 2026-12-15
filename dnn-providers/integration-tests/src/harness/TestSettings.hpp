@@ -325,49 +325,9 @@ public:
                                         std::string_view platform) const
     {
         const std::string testNameStr(testName);
-        const std::string deviceArchStr(deviceArchRaw);
-        const std::string platformStr(platform);
-
-        for(const auto& entry : _skips)
-        {
-            // Loose match: a skip entry's arch may be a family prefix (e.g.
-            // "gfx10" covers all gfx10xx), matched as a substring of the
-            // device's raw gcnArchName.
-            const bool archMatched
-                = entry.archs.empty()
-                  || std::any_of(
-                      entry.archs.begin(), entry.archs.end(), [&](const std::string& candidate) {
-                          return hipdnn_test_sdk::utilities::archMatches(
-                              deviceArchStr,
-                              candidate,
-                              hipdnn_test_sdk::utilities::ArchMatchMode::SUBSTRING);
-                      });
-            if(!archMatched)
-            {
-                continue;
-            }
-
-            const bool platformMatches
-                = entry.platforms.empty()
-                  || std::any_of(entry.platforms.begin(),
-                                 entry.platforms.end(),
-                                 [&](const std::string& p) { return p == platformStr; });
-            if(!platformMatches)
-            {
-                continue;
-            }
-
-            const bool filterMatches
-                = std::any_of(entry.filters.begin(),
-                              entry.filters.end(),
-                              [&](const std::string& f) { return globMatch(f, testNameStr); });
-            if(filterMatches)
-            {
-                return entry.reason;
-            }
-        }
-
-        return std::nullopt;
+        return findSkipMatching(deviceArchRaw, platform, [&](const std::string& f) {
+            return globMatch(f, testNameStr);
+        });
     }
 
     // Find a skip rule that unconditionally skips EVERY test (filter == "*") on the given
@@ -376,45 +336,8 @@ public:
     std::optional<std::string> findUnconditionalSkip(std::string_view deviceArchRaw,
                                                      std::string_view platform) const
     {
-        const std::string deviceArchStr(deviceArchRaw);
-        const std::string platformStr(platform);
-
-        for(const auto& entry : _skips)
-        {
-            const bool archMatched
-                = entry.archs.empty()
-                  || std::any_of(
-                      entry.archs.begin(), entry.archs.end(), [&](const std::string& candidate) {
-                          return hipdnn_test_sdk::utilities::archMatches(
-                              deviceArchStr,
-                              candidate,
-                              hipdnn_test_sdk::utilities::ArchMatchMode::SUBSTRING);
-                      });
-            if(!archMatched)
-            {
-                continue;
-            }
-
-            const bool platformMatches
-                = entry.platforms.empty()
-                  || std::any_of(entry.platforms.begin(),
-                                 entry.platforms.end(),
-                                 [&](const std::string& p) { return p == platformStr; });
-            if(!platformMatches)
-            {
-                continue;
-            }
-
-            const bool matchesAll = std::any_of(entry.filters.begin(),
-                                                entry.filters.end(),
-                                                [](const std::string& f) { return f == "*"; });
-            if(matchesAll)
-            {
-                return entry.reason;
-            }
-        }
-
-        return std::nullopt;
+        return findSkipMatching(
+            deviceArchRaw, platform, [](const std::string& f) { return f == "*"; });
     }
 
     // The coefficients of the dynamic tolerance of a convolution of `direction` whose output is
@@ -498,6 +421,52 @@ private:
         std::vector<std::string> filters;
         std::string reason;
     };
+
+    template <typename FilterPred>
+    std::optional<std::string> findSkipMatching(std::string_view deviceArchRaw,
+                                                std::string_view platform,
+                                                FilterPred&& filterPred) const
+    {
+        const std::string deviceArchStr(deviceArchRaw);
+        const std::string platformStr(platform);
+
+        for(const auto& entry : _skips)
+        {
+            // Loose match: a skip entry's arch may be a family prefix (e.g.
+            // "gfx10" covers all gfx10xx), matched as a substring of the
+            // device's raw gcnArchName.
+            const bool archMatched
+                = entry.archs.empty()
+                  || std::any_of(
+                      entry.archs.begin(), entry.archs.end(), [&](const std::string& candidate) {
+                          return hipdnn_test_sdk::utilities::archMatches(
+                              deviceArchStr,
+                              candidate,
+                              hipdnn_test_sdk::utilities::ArchMatchMode::SUBSTRING);
+                      });
+            if(!archMatched)
+            {
+                continue;
+            }
+
+            const bool platformMatches
+                = entry.platforms.empty()
+                  || std::any_of(entry.platforms.begin(),
+                                 entry.platforms.end(),
+                                 [&](const std::string& p) { return p == platformStr; });
+            if(!platformMatches)
+            {
+                continue;
+            }
+
+            if(std::any_of(entry.filters.begin(), entry.filters.end(), filterPred))
+            {
+                return entry.reason;
+            }
+        }
+
+        return std::nullopt;
+    }
 
     static void validateMetaVersion(const toml::table& table,
                                     const std::filesystem::path& configPath)

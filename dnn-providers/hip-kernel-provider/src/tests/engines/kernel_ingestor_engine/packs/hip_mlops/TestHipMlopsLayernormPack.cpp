@@ -1136,8 +1136,9 @@ TEST(TestHipMlopsLayernormDevice, APinnedConfigurationReachesTheBuild)
         forwardOptions(forward, layernorm::LayernormFwdConfig{256}),
         forwardOptions(forward, std::nullopt));
 
-    // The backward's parallel reduction at 256 rather than the one-pass reduction at 512
+    // The backward's parallel reduction at 256 rather than the one-pass reduction at 128
     // the heuristics give {2, 2, 16, 16} on every device with >= 1 CU/WGP.
+
     const auto backward = backwardOf({2, 2, 16, 16});
     checkBackward(
         backward, static_cast<double>(backward.epsilon), {{"parallel", 1}, {"local_size", 256}});

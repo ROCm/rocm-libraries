@@ -5,13 +5,16 @@
 // Compiled via HipRTC with -DQ_TYPE -DK_TYPE -DV_TYPE -DO_TYPE -DDO_TYPE -DDQ_TYPE -DDK_TYPE
 // -DDV_TYPE -DMASK_TYPE -DCOMPUTE_TYPE (float).
 //
-// Mirrors CpuFpReferenceSdpa::backward exactly, without atomics: every output element is owned
-// by one thread, which sums its terms in the CPU's (b, hQ, sq, skv) order.
+// Mirrors CpuFpReferenceSdpa::backward exactly, without atomics: each output element is
+// accumulated in the CPU's (b, hQ, sq, skv) order.
 //   sdpaBwdRowStatsRef  one thread per (b, h, sq): D = sum(dO * O), and the row's LSE (given)
 //                       or recomputed max / exp-sum.
-//   sdpaBwdDqRef        one thread per dQ element.
-//   sdpaBwdDkRef        one thread per dK element (loops the query heads of its KV group).
-//   sdpaBwdDvRef        one thread per dV element.
+//   sdpaBwdDqRef        one workgroup of SDPA_REF_TILE_SIZE threads per (b, h, sq) dQ row with
+//                       LDS-tiled dS sharing across D.
+//   sdpaBwdDkRef        one workgroup of SDPA_REF_TILE_SIZE threads per (b, hk, skv) dK row with
+//                       LDS-tiled dS sharing across D (loops query heads of its KV group).
+//   sdpaBwdDvRef        one workgroup of SDPA_REF_TILE_SIZE threads per (b, hv, skv) dV row with
+//                       LDS-tiled P sharing across Dv (loops query heads of its KV group).
 //   sdpaBwdDSinkRef     one thread per query head: dSink = -sum exp(sink - LSE) * D over the live
 //                       rows, in the CPU's (b, sq) order, fp32 accumulate, one rounding.
 //   sdpaBwdDBiasRef     one thread per dBias element (loops the dims the bias broadcasts).
@@ -204,7 +207,7 @@ extern "C" __global__ void sdpaBwdRowStatsRef(SdpaBwdArgs a)
 
 extern "C" __global__ void sdpaBwdDqRef(SdpaBwdArgs a)
 {
-    constexpr int TILE = 128;
+    constexpr int TILE = SDPA_REF_TILE_SIZE;
     constexpr int MAX_D_CHUNKS = 8;
 
     const long long row = static_cast<long long>(blockIdx.x);
@@ -296,7 +299,7 @@ extern "C" __global__ void sdpaBwdDqRef(SdpaBwdArgs a)
 
 extern "C" __global__ void sdpaBwdDkRef(SdpaBwdArgs a)
 {
-    constexpr int TILE = 128;
+    constexpr int TILE = SDPA_REF_TILE_SIZE;
     constexpr int MAX_D_CHUNKS = 8;
 
     const long long keyRow = static_cast<long long>(blockIdx.x);
@@ -391,7 +394,7 @@ extern "C" __global__ void sdpaBwdDkRef(SdpaBwdArgs a)
 
 extern "C" __global__ void sdpaBwdDvRef(SdpaBwdArgs a)
 {
-    constexpr int TILE = 128;
+    constexpr int TILE = SDPA_REF_TILE_SIZE;
     constexpr int MAX_D_CHUNKS = 8;
 
     const long long keyRow = static_cast<long long>(blockIdx.x);

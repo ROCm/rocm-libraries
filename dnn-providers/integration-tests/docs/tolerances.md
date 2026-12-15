@@ -318,7 +318,7 @@ own value.
 
 | Direction | float | half | bfloat16 |
 |---|---|---|---|
-| forward | `summation_order` 9 | `lambda` 12 | the SDK's |
+| forward | `summation_order` 9 | `lambda` 12 | the SDK's (gfx11 `lambda` 0.05) |
 | backward data | `lambda` 15 (gfx90a 18) | `lambda` 15 (gfx90a 46) | `lambda` 6 |
 | backward weights | `lambda` 15 | `lambda` 13 + 2.5 `K^(1/4)`, at most 54 (gfx90a 37 + 2 `K^(1/4)`, at most 62) | `lambda` 2 + 2 `K^(1/4)`, at most 24 |
 

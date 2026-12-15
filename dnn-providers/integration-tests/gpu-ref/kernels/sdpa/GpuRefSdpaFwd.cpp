@@ -6,7 +6,8 @@
 // -DO_TYPE=<type> -DCOMPUTE_TYPE=<type> -DMASK_TYPE=<type>.
 // MASK_TYPE is the dtype of the additive attention mask (float, half or bfloat16);
 // it is converted to float on read and is independent of COMPUTE_TYPE.
-// One thread per output element (b, h, sq, dv). Uses stride-based indexing.
+// One workgroup of SDPA_REF_TILE_SIZE threads per query row (b, h, sq) with LDS-tiled key
+// scores, preserving three-pass fp32 softmax in exact skv order. Uses stride-based indexing.
 // Default mode reproduces the fp32-softmax algorithm of CpuFpReferenceSdpa::forward.
 // Provider-attuned modes can model lower-precision softmax-probability storage before P@V.
 // FMA contraction is enabled so the matmuls round like provider asm kernels
@@ -58,20 +59,35 @@ __device__ inline COMPUTE_TYPE storeSoftmaxProbability(COMPUTE_TYPE probability)
 #endif
 }
 
-// cuDNN Max / Sum_exp outputs (CpuFpReferenceSdpa rowMax / rowSumExp), written by the dv == 0
-// thread of each row like the LSE.
+// Cooperative workgroup max-reduction over a power-of-two shared tile. Synchronizes before
+// returning so callers can immediately reuse `sTile`.
+__device__ inline COMPUTE_TYPE
+    blockMax(COMPUTE_TYPE* sTile, int tid, int tileSize, COMPUTE_TYPE value)
+{
+    sTile[tid] = value;
+    __syncthreads();
+    for(int stride = tileSize / 2; stride > 0; stride /= 2)
+    {
+        if(tid < stride && sTile[tid + stride] > sTile[tid])
+        {
+            sTile[tid] = sTile[tid + stride];
+        }
+        __syncthreads();
+    }
+    const COMPUTE_TYPE result = sTile[0];
+    __syncthreads();
+    return result;
+}
+
+// cuDNN Max / Sum_exp outputs (CpuFpReferenceSdpa rowMax / rowSumExp), called by thread 0
+// of each row workgroup like the LSE write.
 __device__ inline void writeRowStats(const SdpaFwdArgs& args,
                                      long long b,
                                      long long h,
                                      long long sq,
-                                     long long dv,
                                      COMPUTE_TYPE maxVal,
                                      COMPUTE_TYPE sumExp)
 {
-    if(dv != 0)
-    {
-        return;
-    }
     if(args.rowMax != nullptr)
     {
         static_cast<float*>(args.rowMax)[b * args.rowMaxStr.s[0] + h * args.rowMaxStr.s[1]
@@ -90,7 +106,7 @@ __device__ inline void writeRowStats(const SdpaFwdArgs& args,
 
 extern "C" __global__ void sdpaFwdRef(SdpaFwdArgs args)
 {
-    constexpr int TILE_K = 128;
+    constexpr int TILE_K = SDPA_REF_TILE_SIZE;
     constexpr int MAX_DV_CHUNKS = 8;
 
     auto* q = static_cast<const Q_TYPE*>(args.q);
@@ -176,7 +192,7 @@ extern "C" __global__ void sdpaFwdRef(SdpaFwdArgs args)
             {
                 lse[lseIdx] = negInf;
             }
-            writeRowStats(args, b, h, sq, 0, negInf, static_cast<COMPUTE_TYPE>(0));
+            writeRowStats(args, b, h, sq, negInf, static_cast<COMPUTE_TYPE>(0));
         }
     };
 
@@ -188,7 +204,6 @@ extern "C" __global__ void sdpaFwdRef(SdpaFwdArgs args)
 
     __shared__ COMPUTE_TYPE sTile[TILE_K];
     __shared__ unsigned char sMasked[TILE_K];
-    __shared__ COMPUTE_TYPE sMaxVal;
     __shared__ COMPUTE_TYPE sSumExp;
 
     COMPUTE_TYPE sink = negInf;
@@ -213,22 +228,7 @@ extern "C" __global__ void sdpaFwdRef(SdpaFwdArgs args)
             }
         }
     }
-    sTile[tid] = localMax;
-    __syncthreads();
-    for(int stride = TILE_K / 2; stride > 0; stride /= 2)
-    {
-        if(tid < stride && sTile[tid + stride] > sTile[tid])
-        {
-            sTile[tid] = sTile[tid + stride];
-        }
-        __syncthreads();
-    }
-    if(tid == 0)
-    {
-        sMaxVal = sTile[0];
-    }
-    __syncthreads();
-    const COMPUTE_TYPE maxVal = sMaxVal;
+    const COMPUTE_TYPE maxVal = blockMax(sTile, tid, TILE_K, localMax);
 
     if(maxVal == negInf)
     {
@@ -353,20 +353,11 @@ extern "C" __global__ void sdpaFwdRef(SdpaFwdArgs args)
 
     if(args.amaxS != nullptr)
     {
-        sTile[tid] = threadAmax;
-        __syncthreads();
-        for(int stride = TILE_K / 2; stride > 0; stride /= 2)
-        {
-            if(tid < stride && sTile[tid + stride] > sTile[tid])
-            {
-                sTile[tid] = sTile[tid + stride];
-            }
-            __syncthreads();
-        }
+        const COMPUTE_TYPE rowAmax = blockMax(sTile, tid, TILE_K, threadAmax);
         if(tid == 0)
         {
             atomicMax(reinterpret_cast<unsigned int*>(args.amaxS),
-                      __builtin_bit_cast(unsigned int, static_cast<float>(sTile[0])));
+                      __builtin_bit_cast(unsigned int, static_cast<float>(rowAmax)));
         }
     }
 
@@ -376,6 +367,6 @@ extern "C" __global__ void sdpaFwdRef(SdpaFwdArgs args)
         {
             lse[lseIdx] = static_cast<float>(maxVal) + logf(sumExp);
         }
-        writeRowStats(args, b, h, sq, 0, maxVal, sumExp);
+        writeRowStats(args, b, h, sq, maxVal, sumExp);
     }
 }

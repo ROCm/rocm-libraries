@@ -180,6 +180,8 @@ std::vector<int64_t> packedStridesInLayoutOrder(const std::vector<int64_t>& inpu
     return strides;
 }
 
+int64_t saturatingExtent(const char* operation, const char* name, const TensorAttributes& attr);
+
 void checkOutputMatchesFusedDescriptor(const TensorAttributes& input,
                                        const TensorAttributes& convOutput,
                                        const TensorAttributes& output)
@@ -204,7 +206,15 @@ void checkOutputMatchesFusedDescriptor(const TensorAttributes& input,
         decline("Fused convolution input and output must have the same rank");
     }
 
+    // Guard against zero-extent dims whose non-zero product overflows int64_t inside
+    // packedStridesInLayoutOrder (saturatingElementCount treats a zero dim as 0 elements).
+    if(saturatingExtent(FWD_OPERATION, "y", output) == std::numeric_limits<int64_t>::max())
+    {
+        decline("Fused convolution output has dims whose element count reaches the 64-bit limit");
+    }
+
     const auto expected = packedStridesInLayoutOrder(inputDims, inputStrides, outputDims);
+
     for(size_t i = 0; i < outputDims.size(); ++i)
     {
         if(outputStrides[i] != expected[i])

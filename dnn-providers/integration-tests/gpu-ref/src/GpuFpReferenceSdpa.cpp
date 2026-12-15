@@ -184,9 +184,11 @@ void GpuFpReferenceSdpa::launchSdpaFwd(const void* qPtr,
     const auto totalRows = batch * numHeads * seqQ;
     if(totalRows > 0 && headDimV > 0)
     {
-        constexpr int64_t SDPA_FWD_BLOCK_SIZE = 128;
-        detail::launchKernel1d(
-            kernel.function(), totalRows, SDPA_FWD_BLOCK_SIZE, &args, sizeof(args));
+        detail::launchKernel1d(kernel.function(),
+                               totalRows,
+                               static_cast<int64_t>(SDPA_REF_TILE_SIZE),
+                               &args,
+                               sizeof(args));
     }
 }
 
@@ -274,11 +276,14 @@ void GpuFpReferenceSdpa::launchSdpaBwd(const SdpaBwdLaunch& launch,
         {
             return;
         }
-        constexpr int64_t SDPA_BWD_BLOCK_SIZE = 128;
         auto& kernel = compiler.getOrCompile("GpuRefSdpaBwd.cpp", defines, name);
-        detail::launchKernel1d(
-            kernel.function(), rowCount, SDPA_BWD_BLOCK_SIZE, &args, sizeof(args));
+        detail::launchKernel1d(kernel.function(),
+                               rowCount,
+                               static_cast<int64_t>(SDPA_REF_TILE_SIZE),
+                               &args,
+                               sizeof(args));
     };
+
     run("sdpaBwdRowStatsRef", rows);
     runRowBlocks("sdpaBwdDqRef", rows, launch.headDim);
     runRowBlocks("sdpaBwdDkRef", launch.batch * launch.numHeadsK * launch.seqKv, launch.headDim);

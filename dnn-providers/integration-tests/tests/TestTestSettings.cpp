@@ -1939,4 +1939,46 @@ reason = "narrow skip only"
     EXPECT_EQ(settings.findUnconditionalSkip("gfx1151", "linux"), std::nullopt);
 }
 
+TEST(TestSettingsParser, UnconditionalWildcardSkipRespectsPlatformsEmptyArchsAndOrder)
+{
+    const TempTomlFile file(R"(
+[meta]
+version = 1
+
+[[test_skips]]
+archs = ["gfx1100"]
+platforms = ["windows"]
+filters = ["*"]
+reason = "windows-only skip"
+
+[[test_skips]]
+platforms = ["linux"]
+filters = ["SomeSpecificCase*", "*"]
+reason = "all arches on linux"
+
+[[test_skips]]
+filters = ["*"]
+reason = "fallback catch-all"
+)");
+    const TestSettings settings(file.path());
+    EXPECT_EQ(settings.findUnconditionalSkip("gfx1100", "windows"), "windows-only skip");
+    EXPECT_EQ(settings.findUnconditionalSkip("gfx1100", "linux"), "all arches on linux");
+    EXPECT_EQ(settings.findUnconditionalSkip("gfx942", "linux"), "all arches on linux");
+    EXPECT_EQ(settings.findUnconditionalSkip("gfx942", "windows"), "fallback catch-all");
+
+    const TempTomlFile platformOnlyFile(R"(
+[meta]
+version = 1
+
+[[test_skips]]
+archs = ["gfx1100"]
+platforms = ["windows"]
+filters = ["*"]
+reason = "windows only"
+)");
+    const TestSettings platformOnly(platformOnlyFile.path());
+    EXPECT_EQ(platformOnly.findUnconditionalSkip("gfx1100", "windows"), "windows only");
+    EXPECT_EQ(platformOnly.findUnconditionalSkip("gfx1100", "linux"), std::nullopt);
+}
+
 // NOLINTEND(readability-identifier-naming)

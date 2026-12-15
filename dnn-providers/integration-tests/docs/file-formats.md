@@ -1029,7 +1029,14 @@ full schema is in `src/harness/TestSettings.hpp`.
 
 A `test_skips` entry records a *known* engine limitation. It skips in `SetUp()`,
 before the support-claim query. Therefore, the harness neither enforces nor
-refreshes a claim on a skipped case on that arch.
+refreshes a claim on a skipped case on that arch. When a matching entry contains
+the exact filter `"*"`, `main()` exits early with status `0` before plugin
+loading, rocRAND initialization, and bundle parsing (printing
+`Skipping entire run on <arch> (<platform>): <reason>` and
+`Skipped: all (unconditional config skip)`), unless `--write-support-claims`,
+`--generate-support-matrix`, `--gtest_list_tests`, `--gtest_output`, or
+`--gtest_stream_result_to` is active.
+
 
 ## Tier YAML files — `test_categories*.yaml`
 

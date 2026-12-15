@@ -2195,10 +2195,11 @@ TEST(TestMiopenConvApplicabilityChecks, BackwardDataSizeReadsOnlyTheDims)
     EXPECT_EQ(sizeDeclineReason(dy, withStrides(convXDims, {7, 7, 7, 7}, DataType::UNSET)), "");
 }
 
-// Only validateConvBwdDataSize carries the limit: tensors of more than 2^31 - 1 elements pass the
-// io-tensor rules of every operation when those rules hold, so backward weights (and forward) are
-// not affected by the backward-data ticket.
+// Only validateConvFwdSize and validateConvBwdDataSize carry the limit: tensors of more than
+// 2^31 - 1 elements pass the io-tensor rules of every operation when those rules hold, so backward
+// weights is not affected.
 TEST(TestMiopenConvApplicabilityChecks, SizeLimitIsNotPartOfTheIoTensorRules)
+
 {
     const std::vector<int64_t> hugeDims = {1, MAX_ELEMENTS + 1, 1, 1};
     const std::vector<int64_t> unitDims = {1, 1, 1, 1};

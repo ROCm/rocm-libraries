@@ -22,6 +22,7 @@
 #include "tests/common/TestWorkarounds.hpp"
 
 #include <functional>
+#include <limits>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -1096,6 +1097,34 @@ struct GraphWithDeclinedTensors
     const char* reason;
 };
 
+flatbuffers::FlatBufferBuilder cbaGraphWithInputAboveSizeLimit(bool withBias)
+{
+    const std::vector<int64_t> xDims = {1, 1, 46341, 46341};
+    const std::vector<int64_t> wDims = {1, 1, 1, 1};
+    const std::vector<int64_t> yDims = {1, 1, 23171, 23171};
+    const auto xStrides = generateStrides(xDims);
+    const auto wStrides = generateStrides(wDims);
+    const auto yStrides = generateStrides(yDims);
+    return withBias
+               ? createValidConvFwdBiasActivGraph(
+                     xDims, xStrides, wDims, wStrides, yDims, yStrides, {0, 0}, {0, 0}, {2, 2})
+               : createValidConvFwdActivGraph(
+                     xDims, xStrides, wDims, wStrides, yDims, yStrides, {0, 0}, {0, 0}, {2, 2});
+}
+
+flatbuffers::FlatBufferBuilder cbaGraphWithOutputAboveSizeLimit(bool withBias)
+{
+    const std::vector<int64_t> xDims = {1, 1, 40000, 40000};
+    const std::vector<int64_t> wDims = {2, 1, 1, 1};
+    const std::vector<int64_t> yDims = {1, 2, 40000, 40000};
+    const auto xStrides = generateStrides(xDims);
+    const auto wStrides = generateStrides(wDims);
+    const auto yStrides = generateStrides(yDims);
+    return withBias
+               ? createValidConvFwdBiasActivGraph(xDims, xStrides, wDims, wStrides, yDims, yStrides)
+               : createValidConvFwdActivGraph(xDims, xStrides, wDims, wStrides, yDims, yStrides);
+}
+
 // Graphs that pass the node-level checks of isApplicable and are declined by the tensor checks,
 // with the decline reason of each.
 std::vector<GraphWithDeclinedTensors> graphsWithDeclinedTensors()
@@ -1105,6 +1134,10 @@ std::vector<GraphWithDeclinedTensors> graphsWithDeclinedTensors()
                       test_conv_common::FLOAT_BIAS_ON_HALF_GRAPH_REASON});
     graphs.push_back({cbaGraphWithFinalOutputLayoutMismatch(),
                       "Fused convolution output must be packed in the same layout as the input"});
+    graphs.push_back({cbaGraphWithInputAboveSizeLimit(/*withBias=*/true),
+                      "Convolution forward: tensor x has more than 2147483647 elements"});
+    graphs.push_back({cbaGraphWithOutputAboveSizeLimit(/*withBias=*/false),
+                      "Convolution forward: tensor y has more than 2147483647 elements"});
     return graphs;
 }
 
@@ -1128,6 +1161,44 @@ TEST(TestMiopenConvFwdBiasActivPlanBuilderGraphApplicability, DeclinesPassByValu
 TEST(TestMiopenConvFwdBiasActivPlanBuilderGraphApplicability, DeclinesFinalOutputLayoutMismatch)
 {
     const auto builder = cbaGraphWithFinalOutputLayoutMismatch();
+    EXPECT_FALSE(isCbaGraphApplicable(builder));
+}
+
+TEST(TestMiopenConvFwdBiasActivPlanBuilderGraphApplicability, DeclinesForwardSizeAboveLimit)
+{
+    for(const bool withBias : {false, true})
+    {
+        SCOPED_TRACE(withBias ? "CBA" : "CA");
+        EXPECT_FALSE(isCbaGraphApplicable(cbaGraphWithInputAboveSizeLimit(withBias)));
+        EXPECT_FALSE(isCbaGraphApplicable(cbaGraphWithOutputAboveSizeLimit(withBias)));
+    }
+}
+
+TEST(TestMiopenConvFwdBiasActivPlanBuilderGraphApplicability, AcceptsForwardSizeAtLimit)
+{
+    constexpr int64_t MAX_ELEMENTS = std::numeric_limits<int32_t>::max();
+    const std::vector<int64_t> dims = {1, 1, MAX_ELEMENTS, 1};
+    const std::vector<int64_t> wDims = {1, 1, 1, 1};
+    const auto strides = generateStrides(dims);
+    const auto wStrides = generateStrides(wDims);
+
+    EXPECT_TRUE(isCbaGraphApplicable(
+        createValidConvFwdBiasActivGraph(dims, strides, wDims, wStrides, dims, strides)));
+    EXPECT_TRUE(isCbaGraphApplicable(
+        createValidConvFwdActivGraph(dims, strides, wDims, wStrides, dims, strides)));
+}
+
+TEST(TestMiopenConvFwdBiasActivPlanBuilderGraphApplicability,
+     DeclinesZeroExtentOutputWithOverflowingDims)
+{
+    constexpr int64_t HUGE_DIM = int64_t{1} << 40;
+    const std::vector<int64_t> dims = {0, HUGE_DIM, HUGE_DIM, 1};
+    const std::vector<int64_t> unitStrides = {1, 1, 1, 1};
+    const std::vector<int64_t> wDims = {1, 1, 1, 1};
+    const auto wStrides = generateStrides(wDims);
+
+    const auto builder
+        = createValidConvFwdActivGraph(dims, unitStrides, wDims, wStrides, dims, unitStrides);
     EXPECT_FALSE(isCbaGraphApplicable(builder));
 }
 

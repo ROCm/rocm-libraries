@@ -68,6 +68,11 @@ TEST(TestConfigUninitialized, GetReferenceExecutorTypeThrowsWhenUninitialized)
     EXPECT_THROW(TestConfig::get().getReferenceExecutorType(), std::runtime_error);
 }
 
+TEST(TestConfigUninitialized, FindUnconditionalSkipThrowsWhenUninitialized)
+{
+    EXPECT_THROW(TestConfig::get().findUnconditionalSkip(), std::runtime_error);
+}
+
 // parseVerificationMode is a free function (no singleton state), so it can be
 // exercised regardless of initialization.
 TEST(TestParseVerificationMode, AcceptsAllValidValuesCaseInsensitive)
@@ -302,6 +307,11 @@ TEST_F(TestConfigInitialized, HasGoldenDataDirReturnsFalseWhenNotProvided)
 TEST_F(TestConfigInitialized, GetGoldenDataDirThrowsWhenNotProvided)
 {
     EXPECT_THROW(TestConfig::get().getGoldenDataDir(), std::runtime_error);
+}
+
+TEST_F(TestConfigInitialized, FindUnconditionalSkipReturnsNulloptWithoutSettings)
+{
+    EXPECT_EQ(TestConfig::get().findUnconditionalSkip(), std::nullopt);
 }
 
 TEST_F(TestConfigInitialized, DoubleInitializeThrows)
