@@ -333,9 +333,12 @@ tuned = tuning_spec_with_knobs(request, "gfx942_dense", QKLA_KNOBS)
 ```
 
 The production sweep, which moves one knob at a time, does not reach this point;
-the full sweep, which crosses every axis, does. Adding the defaulted
-`qk_lookahead` field rekeys every `gfx942_dense` `tuning_id`; see
-`library/dispatch/AGENTS.md`.
+the full sweep, which crosses every axis, does. Routing either the Step-0
+best-existing-config gap (1.135–1.276×) or this `qk_lookahead` configuration
+into a shipped default or candidate is not yet tracked by an issue. `xcd_local`
+was timed only inside the seven-knob bundle above and has not yet been timed
+alone on the default body. Adding the defaulted `qk_lookahead` field rekeys
+every `gfx942_dense` `tuning_id`; see `library/dispatch/AGENTS.md`.
 
 ## Static resources
 
@@ -486,9 +489,10 @@ In dispatch, `qk_lookahead` is the last axis of the `gfx942_dense` tuning space
 (`library/dispatch/attention/axes.py`), and `xcd_local` is on the
 `persist_decode` axis. The hipDNN kernel ingestor launches `xcd_local` like the
 other runtime decodes (`AttentionDensePersistent.hpp`). Its full catalog
-enumeration grows from 1500 to 1524 kernels (24 `xcd_local` persistent kernels),
-and the native score's persistent-decode ranks grow from five to six; the shipped
-selection is unchanged. No catalog kernel sets `qk_lookahead`: the production
+enumeration grows from 1500 to 1524 kernels (24 `xcd_local` persistent kernels,
+untimed alone on the default body), and the native score's persistent-decode
+ranks grow from five to six; the shipped selection is unchanged. No catalog
+kernel sets `qk_lookahead`: the production
 sweep the catalog is drawn from does not reach it. There is no candidate for
 either. The default
 configuration keeps `qk_lookahead=False` and `persist_decode="auto"`, so both
