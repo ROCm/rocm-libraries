@@ -14,9 +14,10 @@ import pytest
 from rocke.core.dtypes import dtype_info
 from rocke.numeric import storage
 
-from builders.gfx950.kda import kda_chunk_fused, kda_chunk_split
+from builders.gfx950.kda import kda_chunk_fused, kda_chunk_prep, kda_chunk_split
 from kernels.gfx950.kda_chunkwise import (
     KdaChunkFusedSpec,
+    KdaChunkPrepSpec,
     KdaChunkScanSpec,
     KdaTileSpec,
 )
@@ -172,6 +173,14 @@ def test_device_launches_refuse_an_array_smaller_than_the_spec():
         )
 
 
+def _dev_stub(shape, dtype, itemsize):
+    return SimpleNamespace(
+        shape=tuple(shape),
+        dtype=dtype,
+        nbytes=int(np.prod(shape, dtype=np.int64)) * itemsize,
+    )
+
+
 def test_direct_device_launches_refuse_wrong_dtype():
     """Same-numel bf16 DeviceArrays for f32 operands (g, beta, ht) have half the
     required bytes; direct run_prep/run_fused/run_scan must reject wrong dtypes."""
@@ -182,7 +191,7 @@ def test_direct_device_launches_refuse_wrong_dtype():
             fused,
             None,
             None,
-            _stub((1, c * dk), "bf16"),
+            _dev_stub((1, c * dk), "bf16", 2),
             *([None] * 4),
             1.0,
             bh=1,
@@ -194,7 +203,7 @@ def test_direct_device_launches_refuse_wrong_dtype():
             None,
             None,
             None,
-            _stub((1, c), "bf16"),
+            _dev_stub((1, c), "bf16", 2),
             *([None] * 3),
             1.0,
             bh=1,
@@ -202,15 +211,26 @@ def test_direct_device_launches_refuse_wrong_dtype():
         )
     with pytest.raises(ValueError, match="ht dtype"):
         kda_chunk_fused.run_fused(
-            fused, *([None] * 6), _stub((1, dv * dk), "bf16"), 1.0, bh=1, nc=1
+            fused, *([None] * 6), _dev_stub((1, dv * dk), "bf16", 2), 1.0, bh=1, nc=1
+        )
+    with pytest.raises(ValueError, match="bytes"):
+        kda_chunk_fused.run_fused(
+            fused,
+            None,
+            None,
+            _dev_stub((1, c * dk), "fp32", 2),
+            *([None] * 4),
+            1.0,
+            bh=1,
+            nc=1,
         )
     prep = KdaChunkPrepSpec()
     with pytest.raises(ValueError, match="g dtype"):
         kda_chunk_prep.run_prep(
             prep,
-            _stub((1, prep.tile.chunk * prep.head_k), "bf16"),
+            _dev_stub((1, prep.tile.chunk * prep.head_k), "bf16", 2),
             None,
-            _stub((1, prep.tile.chunk * prep.head_k), "bf16"),
+            _dev_stub((1, prep.tile.chunk * prep.head_k), "bf16", 2),
             None,
             None,
             1.0,
@@ -222,7 +242,7 @@ def test_direct_device_launches_refuse_wrong_dtype():
             None,
             None,
             None,
-            _stub((1, scan.head_v * scan.head_k), "bf16"),
+            _dev_stub((1, scan.head_v * scan.head_k), "bf16", 2),
             bh=1,
             nc=1,
         )
@@ -230,7 +250,7 @@ def test_direct_device_launches_refuse_wrong_dtype():
         kda_chunk_split.run_scan(
             scan,
             None,
-            _stub((1, scan.tile.chunk * scan.head_v), "fp32"),
+            _dev_stub((1, scan.tile.chunk * scan.head_v), "fp32", 4),
             None,
             None,
             bh=1,

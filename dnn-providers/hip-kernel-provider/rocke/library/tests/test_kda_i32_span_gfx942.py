@@ -211,10 +211,18 @@ def test_fused_launch_refuses_a_device_array_smaller_than_the_spec():
         )
 
 
+def _dev_stub(shape, dtype, itemsize):
+    return SimpleNamespace(
+        shape=tuple(shape),
+        dtype=dtype,
+        nbytes=int(np.prod(shape, dtype=np.int64)) * itemsize,
+    )
+
+
 def test_direct_device_launches_refuse_wrong_dtype():
     """A same-numel bf16 DeviceArray passed where the kernel reads/writes f32
     (g, beta, ht, h0) has half the required bytes; direct run_* entry points
-    must refuse wrong dtypes before launching."""
+    must refuse wrong dtypes and short byte capacity before launching."""
     fused = KdaChunkFusedSpec()
     c, dk, dv = fused.tile.chunk, fused.head_k, fused.head_v
     with pytest.raises(ValueError, match="g dtype"):
@@ -222,7 +230,7 @@ def test_direct_device_launches_refuse_wrong_dtype():
             fused,
             None,
             None,
-            _stub((1, c * dk), "bf16"),
+            _dev_stub((1, c * dk), "bf16", 2),
             None,
             None,
             None,
@@ -237,7 +245,7 @@ def test_direct_device_launches_refuse_wrong_dtype():
             None,
             None,
             None,
-            _stub((1, c), "bf16"),
+            _dev_stub((1, c), "bf16", 2),
             None,
             None,
             None,
@@ -254,7 +262,21 @@ def test_direct_device_launches_refuse_wrong_dtype():
             None,
             None,
             None,
-            _stub((1, dv * dk), "bf16"),
+            _dev_stub((1, dv * dk), "bf16", 2),
+            1.0,
+            bh=1,
+            nc=1,
+        )
+    with pytest.raises(ValueError, match="bytes"):
+        kda_chunk_fused.run_fused(
+            fused,
+            None,
+            None,
+            _dev_stub((1, c * dk), "fp32", 2),
+            None,
+            None,
+            None,
+            None,
             1.0,
             bh=1,
             nc=1,
@@ -263,9 +285,9 @@ def test_direct_device_launches_refuse_wrong_dtype():
     with pytest.raises(ValueError, match="g dtype"):
         kda_chunk_prep.run_prep(
             prep,
-            _stub((1, prep.tile.chunk * prep.head_k), "bf16"),
+            _dev_stub((1, prep.tile.chunk * prep.head_k), "bf16", 2),
             None,
-            _stub((1, prep.tile.chunk * prep.head_k), "bf16"),
+            _dev_stub((1, prep.tile.chunk * prep.head_k), "bf16", 2),
             None,
             None,
             1.0,
@@ -277,7 +299,7 @@ def test_direct_device_launches_refuse_wrong_dtype():
             None,
             None,
             None,
-            _stub((1, scan.head_v * scan.head_k), "bf16"),
+            _dev_stub((1, scan.head_v * scan.head_k), "bf16", 2),
             bh=1,
             nc=1,
         )
@@ -285,7 +307,7 @@ def test_direct_device_launches_refuse_wrong_dtype():
         kda_chunk_split.run_scan(
             scan,
             None,
-            _stub((1, scan.tile.chunk * scan.head_v), "fp32"),
+            _dev_stub((1, scan.tile.chunk * scan.head_v), "fp32", 4),
             None,
             None,
             bh=1,
