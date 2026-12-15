@@ -93,7 +93,10 @@ COMPONENTS = {
             "include/**/*.hpp",
             "cmake/*Config.cmake.in",
             "cmake/hipdnn_flatbuffers_version_check.cmake",
+            "op_schema_registry.json",
         ),
+        # op_schema_registry.json installs to share/hipdnn_flatbuffers_sdk for build-time tools
+        # (flatbuffers_sdk/CMakeLists.txt, kernel-ingestor builds).
         # flatc writes <name>_generated.h from schemas/<name>.fbs, so the .fbs is the surface and
         # the header is regenerated noise. cachekey_generated.h and node_operands_generated.h
         # come from Python generators, have no .fbs and install: `keep` returns them to the
@@ -113,9 +116,12 @@ COMPONENTS = {
             "include/**/*.hpp",
             "include/**/*.inl",
             "data/*.json",
+            "schemas/universal_engine_descriptor.schema.json",
             "cmake/GpuGenericTargetsTable.hpp.in",
             "cmake/*Config.cmake.in",
         ),
+        # The UED schema is named, not globbed: schemas/uhd.schema.json sits beside it and is
+        # not installed (plugin_sdk/CMakeLists.txt installs only the UED schema).
         "exclude": (),
     },
     "test_sdk": {
@@ -172,7 +178,7 @@ SIGNALS = {
     "break-no-major": ("BLOCKING", "Break of API"),
     "version-decrease": ("BLOCKING", "below $BASE"),
     "required-entry-point-no-major": ("BLOCKING", "Required plugin entry point"),
-    "api-version-collision": ("BLOCKING", "same engine API version"),
+    "api-version-collision": ("BLOCKING", "bumped above $BASE but not above"),
     "release-target-not-above-tip": ("BLOCKING", "release branch"),
     "not-above-tip": ("IMPORTANT", "not above the target tip"),
     "dependent-not-bumped": ("IMPORTANT", "Dependent of a bumped"),

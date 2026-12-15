@@ -100,6 +100,9 @@ PS_HEUR_API = f"{PS}/HeuristicsPluginApi.h"
 PS_FLOORS = f"{PS}/PluginVersionConstants.hpp"
 PS_UTILS = f"{PS}/PluginUtils.hpp"
 PS_DATA = f"{HD}/plugin_sdk/data/defaults.json"
+PS_UED = f"{HD}/plugin_sdk/schemas/universal_engine_descriptor.schema.json"
+PS_UHD = f"{HD}/plugin_sdk/schemas/uhd.schema.json"
+FB_REGISTRY = f"{HD}/flatbuffers_sdk/op_schema_registry.json"
 TS_H = f"{HD}/test_sdk/include/hipdnn_test_sdk/utilities/TestHelpers.hpp"
 TS_SRC = f"{HD}/test_sdk/src/TestHelpers.cpp"
 SAMPLE = f"{HD}/samples/example_engine_plugin"
@@ -593,6 +596,9 @@ def template():
         PS_FLOORS: FLOORS_HPP,
         PS_UTILS: "#pragma once\n\nnamespace hipdnn_plugin_sdk\n{\ninline int pluginUtilsVersion() { return 1; }\n} // namespace hipdnn_plugin_sdk\n",
         PS_DATA: '{\n    "default_policy": "heuristic"\n}\n',
+        FB_REGISTRY: '{\n    "ops": ["graph"]\n}\n',
+        PS_UED: '{\n    "title": "universal engine descriptor"\n}\n',
+        PS_UHD: '{\n    "title": "uhd"\n}\n',
         f"{HD}/plugin_sdk/cmake/hipdnn_plugin_sdkConfig.cmake.in": "@PACKAGE_INIT@\n",
         TS_H: "#pragma once\n\nnamespace hipdnn_test_sdk::utilities\n{\nint makeTestHandle(int seed);\nint destroyTestHandle(int handle);\n} // namespace hipdnn_test_sdk::utilities\n",
         TS_SRC: "#include <hipdnn_test_sdk/utilities/TestHelpers.hpp>\n\nint hipdnn_test_sdk::utilities::makeTestHandle(int seed)\n{\n    return seed;\n}\n",
@@ -2179,6 +2185,40 @@ CASES = [
         components={"plugin_sdk": D("plugin_sdk", "needs-judgement", surface="1")},
         signals={sig("plugin_sdk", "not-above-tip")},
         judges=[("plugin_sdk", "config-changed", "defaults.json")],
+    ),
+    # catches: an installed JSON data file that matches no surface glob, so file_class returns
+    # `patch` and a changed registry is never offered to the lane as a config change.
+    case(
+        "flatbuffers-op-schema-registry-json",
+        head={FB_REGISTRY: rep('"graph"', '"graph", "matmul"')},
+        components={
+            "flatbuffers_sdk": D("flatbuffers_sdk", "needs-judgement", surface="1")
+        },
+        signals={sig("flatbuffers_sdk", "not-above-tip")},
+        judges=[("flatbuffers_sdk", "config-changed", "op_schema_registry.json")],
+    ),
+    # catches: the installed UED JSON Schema matching no surface glob, so a changed schema
+    # reads as a patch.
+    case(
+        "plugin-sdk-ued-schema-json",
+        head={PS_UED: rep("universal engine descriptor", "ued v2")},
+        components={"plugin_sdk": D("plugin_sdk", "needs-judgement", surface="1")},
+        signals={sig("plugin_sdk", "not-above-tip")},
+        judges=[
+            (
+                "plugin_sdk",
+                "config-changed",
+                "universal_engine_descriptor.schema.json",
+            )
+        ],
+    ),
+    # catches: a `schemas/*.json` glob widening the surface to uhd.schema.json, which the
+    # plugin_sdk CMakeLists does not install.
+    case(
+        "plugin-sdk-uhd-schema-not-installed",
+        head={PS_UHD: rep('"uhd"', '"uhd v2"')},
+        components={"plugin_sdk": D("plugin_sdk", "patch", surface="0", src="1")},
+        signals={sig("plugin_sdk", "behavior-no-patch")},
     ),
     # needs-judgement set (C++ declarations).
     case(

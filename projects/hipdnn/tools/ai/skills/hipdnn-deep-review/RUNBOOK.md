@@ -459,7 +459,7 @@ stop the reopen and report. Otherwise dispatch the step 7 only follow-up `API-f<
 writes its own lane file (`lanes/<LANE>.md`, LANE = `API-f<k>`) and never overwrites the `API` lane file, its finding IDs
 continue after the lane's last `API-p<n>` (never `API-f<k>-p<n>`), it skips any SIGNAL row whose component and signal id the
 same round's `$EVIDENCE/r<N>/lanes/API.md` already files as a finding (the key ignores the PROOF `numbers` line, which carries
-the tip and differs between fetches), and any HUMAN row whose component that file already lists under **Needs human decision**,
+the tip and differs between fetches), and any HUMAN row whose provider that file already lists under **Needs human decision**,
 and its candidates are verified like any lane's.
 Next, link any new `posted.tsv` (*Pin and intake*), then
 `pin.py threads --evidence "$EVIDENCE" --round <N> --owner-repo <owner>/<repo> --pr <pr> [--reviewer <login>] [--since <time>]`

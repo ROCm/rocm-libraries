@@ -284,7 +284,7 @@ def test_runbook_reopen_followup_dedupes_and_verifier_reads_versions_txt():
         r"ignores the PROOF `numbers` line", flat
     ), "RUNBOOK reopen skip key does not ignore the PROOF numbers line"
     assert re.search(
-        r"any HUMAN row whose component that file already lists under "
+        r"any HUMAN row whose provider that file already lists under "
         r"\*\*Needs human decision\*\*",
         flat,
     ), "RUNBOOK reopen paragraph does not dedupe HUMAN rows under Needs human decision"
@@ -490,8 +490,9 @@ def _section_paragraphs(rel: str, title: str) -> list:
 
 
 def test_applicability_handoff_sends_version_numbers_to_step_7():
-    # catches: the APPL lane keeping a same-number engine API collision or another
-    # version-number finding, so APPL and API file one version problem at two tiers.
+    # catches: the APPL lane keeping an engine or heuristic API collision (bumped but
+    # not above the tip) or another version-number finding, so APPL and API file one
+    # version problem at two tiers.
     paras = [
         p
         for p in _section_paragraphs("lanes/applicability.md", "Handoffs")
@@ -500,13 +501,30 @@ def test_applicability_handoff_sends_version_numbers_to_step_7():
     assert paras, "lanes/applicability.md ## Handoffs has no bullet naming the floor"
     assert any(
         all(
-            k in p for k in ("`API` step 7", "`api-version-collision`", "public-api.md")
+            k in p
+            for k in (
+                "`API` step 7",
+                "`api-version-collision`",
+                "public-api.md",
+                "not above the tip",
+            )
         )
         for p in paras
     ), (
         "lanes/applicability.md floor hand-off does not route `api-version-collision` to "
         f"`API` step 7 (public-api.md): {paras!r}"
     )
+
+
+def test_policy_entry_point_row_states_release_ref_rules():
+    # catches: the required-entry-point policy row dropping the newest-release basis for
+    # removals or the no-release-ref rule, so removals with no release ref go unflagged.
+    rows = [d for _, d in _policy_version_table() if "Required plugin entry point" in d]
+    assert len(rows) == 1, f"want one required-entry-point policy row, got {rows!r}"
+    for phrase in ("newest release ships", "no release ref"):
+        assert (
+            phrase in rows[0]
+        ), f"entry-point policy row lacks {phrase!r}: {rows[0]!r}"
 
 
 def test_drift_handoff_routes_silent_collisions_to_step_7():

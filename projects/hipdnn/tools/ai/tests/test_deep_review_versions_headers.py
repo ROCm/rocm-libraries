@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: MIT
 """Regression tests for the C++ header parser of the hipdnn-deep-review versions.py helper.
 
-Each excerpt constant (the ALL-CAPS names below) is text copied verbatim from a real
-projects/hipdnn header at origin/develop 9e4b647c6c81; the line range in the comment above it
-is that header's. The parser and `Check.compare` (the comparison the checker runs on the
+Each constant with a `lines A-B` comment above it is text copied verbatim from a real
+projects/hipdnn header at origin/develop 9e4b647c6c81; the line range in that comment is the
+header's. The other ALL-CAPS constants are synthetic inputs or derived values. The parser and `Check.compare` (the comparison the checker runs on the
 declarations of a changed header) read each excerpt, alone or edited into a before/after pair.
 The wrappers around an excerpt (an enclosing namespace or class) and the derived edits are
 written in the tests. Inputs built inline in a test, such as the `Box` and `Id` structs, the
@@ -40,11 +40,15 @@ def versions():
 
 
 # ---------------------------------------------------------------------------------------------
-# Verbatim excerpts, projects/hipdnn at origin/develop 9e4b647c6c81
+# Path prefixes (synthetic)
 # ---------------------------------------------------------------------------------------------
 
 JSON = "projects/hipdnn/flatbuffers_sdk/include/hipdnn_flatbuffers_sdk/utilities/json"
 SDK = "projects/hipdnn/plugin_sdk/include/hipdnn_plugin_sdk"
+
+# ---------------------------------------------------------------------------------------------
+# Verbatim excerpts, projects/hipdnn at origin/develop 9e4b647c6c81
+# ---------------------------------------------------------------------------------------------
 
 # json/Graph.hpp lines 199-270: an explicit specialization of the function template `to`.
 TO_NODE = r"""template <>
@@ -246,6 +250,10 @@ ENUM_MACRO = r"""HIPDNN_JSON_SERIALIZE_ENUM(ConvMode,
                             {ConvMode::CONVOLUTION, "CONVOLUTION"},
                             {ConvMode::CROSS_CORRELATION, "CROSS_CORRELATION"}})"""
 
+# ---------------------------------------------------------------------------------------------
+# Synthetic inputs: header paths and the wrappers around the excerpts
+# ---------------------------------------------------------------------------------------------
+
 JSON_PATH = f"{JSON}/Graph.hpp"
 TRAITS_PATH = f"{SDK}/EnginePluginTypeTraits.hpp"
 PLUGIN_API_PATH = f"{SDK}/PluginApi.h"
@@ -418,8 +426,8 @@ def test_template_header_spelling_does_not_split_an_out_of_class_definition(vers
     funcs = kinds(parse(versions, path, in_class + outside), "func")
     assert len({d.ident for d in funcs}) == 1
     info = compare(versions, path, in_class + outside, in_class + respelled)
-    # catches: an out-of-class definition that keeps its own template shape, which reports
-    # the respelled definition as an addition and the old one as a removal candidate
+    # catches: a respelled out-of-class member template reported as a removal plus an
+    # addition, where it is one identity whose signature changed
     assert info["additions"] == [] and info["candidates"] == []
     assert [c[0] for c in info["changes"]] == ["cxx-signature-changed"]
 
@@ -881,6 +889,9 @@ def test_template_id_return_type_is_not_part_of_a_function_template_name(version
             "template<template<typename>class,typename>",
         ),
         # catches: a dependent-type non-type parameter read as a type parameter
+        # Accepted limit: the shape of a dependent non-type parameter keeps the spelling of
+        # the type parameter it names (`T` below). enable_if overloads are told apart by
+        # their condition text, so a rename of `T` is reported once for judgement.
         (
             "template <typename T, typename std::enable_if<std::is_integral<T>::value, int>::type = 0>",
             "template<typename,typename std::enable_if<std::is_integral<T>::value,int>::type>",
