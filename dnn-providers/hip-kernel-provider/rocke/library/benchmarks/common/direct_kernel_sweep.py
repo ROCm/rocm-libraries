@@ -125,6 +125,12 @@ from kernels.conv.direct_variants import (  # noqa: F401 (make_spec, validate_sp
     DIRECT_DGRAD_TRANSPOSE_RTC as _TRANSPOSE_RTC,
     DIRECT_HALO_VARIANTS as _HALO_VARIANTS,
     DIRECT_MFMA_DGRAD as _MFMA_DGRAD,
+    DIRECT_NCHW_DGRAD,
+    DIRECT_NCHW_DGRAD_FPROP,
+    DIRECT_NCHW_DW_DGRAD,
+    DIRECT_NCHW_PATCH_DGRAD,
+    DIRECT_NCHW_FWD,
+    DIRECT_NCHW_WGRAD,
     DIRECT_SPLIT_REDUCE as _SPLIT_REDUCE,
     DIRECT_FWD_RR_MFMA as _FWD_RR_MFMA,
     DIRECT_FWD_RR_WFMT as _RR_WFMT,
@@ -141,6 +147,7 @@ from kernels.conv.direct_variants import (  # noqa: F401 (make_spec, validate_sp
     direct_wgrad_workspaces,
     make_direct_spec as make_spec,
     validate_direct_spec as validate_spec,
+    variant_layout,
 )
 
 # --verify bound on the peak-normalised error max|out-ref| / max(max|ref|, 1)
@@ -180,6 +187,7 @@ def enumerate_direct_jobs(
     log=None,
     log_every_s: float = 5.0,
     python_only: bool = False,
+    layout: Optional[str] = None,
 ) -> List[BuildJob]:
     """Every direct kernel worth caching for ``arch``, pre-validated.
 
@@ -189,6 +197,10 @@ def enumerate_direct_jobs(
 
     ``directions`` takes the benchmark's names, ``fwd``, ``dgrad`` and
     ``wgrad``. The MFMA dgrad entries pull in their weight-transform helpers.
+    ``layout`` is ``None`` (no filtering -- today's whole table, unchanged) or
+    ``"NCHW"`` / ``"NHWC"`` to enumerate only the variants
+    :func:`kernels.conv.direct_variants.variant_layout` names that way (e.g.
+    the native-NCHW families alongside the default NHWC ones).
 
     The grid is walked one (variant, capability) cell at a time; with
     ``jobs > 1`` the cells run in a process pool. Cells are merged in order,
@@ -203,6 +215,8 @@ def enumerate_direct_jobs(
             )
     if dtype not in DIRECT_DTYPES:
         raise ValueError(f"direct conv builds {DIRECT_DTYPES}, not {dtype!r}")
+    if layout is not None and layout not in ("NCHW", "NHWC"):
+        raise ValueError(f"layout must be None, 'NCHW' or 'NHWC' (got {layout!r})")
     wave_size = target.wave_size
     jobs = max(1, int(jobs))
     payloads = [
@@ -210,12 +224,13 @@ def enumerate_direct_jobs(
         for variant in direct_grid_variants(python_only)
         for direction, caps_list in (DIRECT_CAPABILITIES[variant],)
         if direction in directions
+        and (layout is None or variant_layout(variant) == layout)
         for caps in caps_list
     ]
 
     total = 0
     if log is not None:
-        total = count_direct_jobs(directions, arch, dtype, python_only)
+        total = count_direct_jobs(directions, arch, dtype, python_only, layout=layout)
         log(f"  {total} candidates to check with {jobs} process(es)")
 
     n_raw = n_valid = 0
@@ -534,13 +549,17 @@ def _conv_step(identity, hsaco_path, meta, spec, problem, direction, buffers):
     from kernels.common.conv_abi import conv_direct_args_signature
     from kernels.common.conv_args import ConvArgs
     from kernels.common.conv_direct_grouped import direct_launch_geometry
+    from kernels.common.conv_direct_nchw_dgrad import DirectNchwDgradSpec
+    from kernels.common.conv_direct_nchw_fwd import DirectNchwFwdSpec
     from kernels.common.conv_direct_nongrouped import DirectNongroupedConvSpec
 
     if hasattr(spec, "check_launch_extents"):
         # A kernel that rebuilds its grid from the kernargs (the depthwise
         # MFMA wgrad's xcd_pair re-key) must get the extents it was sized for.
         spec.check_launch_extents(problem)
-    if isinstance(spec, DirectNongroupedConvSpec):
+    if isinstance(
+        spec, (DirectNongroupedConvSpec, DirectNchwFwdSpec, DirectNchwDgradSpec)
+    ):
         grid, block = spec.grid(), (spec.threads_per_block, 1, 1)
     elif hasattr(spec, "launch_geometry"):
         grid, block = spec.launch_geometry()
@@ -633,13 +652,37 @@ def plan_for(
     spec, why = direct_spec_for_problem(
         variant, problem, knobs, arch, identity.wave_size
     )
+    if spec is None and variant in (
+        DIRECT_NCHW_FWD,
+        DIRECT_NCHW_DGRAD,
+        DIRECT_NCHW_DGRAD_FPROP,
+    ):
+        # A batch whose tensors reach the masked-access offset runs as one
+        # launch per group of images with the same binary.
+        chunks = nchw_batch_chunks(variant, problem, knobs, arch, identity.wave_size)
+        if chunks is not None:
+            if knobs.get("split_c", 1) > 1:
+                return None, "a batch-split launch does not take split-C kernels"
+            return _nchw_batch_split_plan(
+                identity, hsaco_path, meta, problem, arch, knobs, chunks
+            )
     if spec is None:
         return None, why
 
-    if identity.direction == "direct_fwd" and getattr(spec, "split_c", 1) > 1:
+    # The dgrad through the native-NCHW forward: the forward ABI over the
+    # transposed problem (spec.problem), dY in, dX out.
+    fprop = variant == DIRECT_NCHW_DGRAD_FPROP
+    if (identity.direction == "direct_fwd" or fprop) and getattr(
+        spec, "split_c", 1
+    ) > 1:
         # Split-C: the conv pass writes fp32 partial sums into a workspace,
         # and the reduction folds them into y. Both take the forward ABI.
         from kernels.common.conv_args import ConvArgs
+        from kernels.common.conv_direct_grouped import DirectConvProblem
+
+        src, dst = ("dy", "dx") if fprop else ("x", "y")
+        if fprop:
+            problem = spec.problem
 
         reduce_id = _split_reduce_identity(
             identity.arch,
@@ -651,18 +694,34 @@ def plan_for(
         entry = cache.entry_meta(reduce_id)
         if entry is None:
             return None, f"missing cached {_SPLIT_REDUCE} helper (rebuild the cache)"
-        reduce_spec = make_spec(_SPLIT_REDUCE, problem, {"split_c": spec.split_c})
+        fold_problem = problem
+        if variant in (DIRECT_NCHW_FWD, DIRECT_NCHW_DGRAD_FPROP):
+            # The slab is a flat fp32 array, so the fold runs over one
+            # "pixel" per output element rather than the conv's own extents.
+            fold_problem = DirectConvProblem(
+                N=1,
+                H=1,
+                W=1,
+                groups=1,
+                cpg=8,
+                kpg=problem.N * problem.total_k * problem.Ho * problem.Wo,
+                KH=1,
+                KW=1,
+                PAD=0,
+                dtype=problem.dtype,
+            )
+        reduce_spec = make_spec(_SPLIT_REDUCE, fold_problem, {"split_c": spec.split_c})
         conv = _conv_step(
-            identity, hsaco_path, meta, spec, problem, "fwd", ("x", "w", "ws_split")
+            identity, hsaco_path, meta, spec, problem, "fwd", (src, "w", "ws_split")
         )
         fold = DirectStep(
             kernel_name=entry["kernel_name"],
             hsaco_path=cache.hsaco_path(reduce_id),
             signature=conv.signature,
-            grid=reduce_spec.grid(problem),
+            grid=reduce_spec.grid(fold_problem),
             block=(reduce_spec.threads, 1, 1),
-            buffers=("ws_split", "w", "y"),
-            conv_args=ConvArgs.from_problem(problem, direction="fwd"),
+            buffers=("ws_split", "w", dst),
+            conv_args=ConvArgs.from_problem(fold_problem, direction="fwd"),
         )
         return (
             DirectPlan(identity, (conv, fold), {"ws_split": spec.workspace_bytes}),
@@ -707,6 +766,15 @@ def plan_for(
             identity, hsaco_path, meta, spec, problem, "fwd", ("x", "w", "y")
         )
         return DirectPlan(identity, (step,)), "ok"
+    if variant == DIRECT_NCHW_WGRAD:
+        # Its kernargs are the family's own (direct_nchw_wgrad_signature: a
+        # 16-bit dW, the split degree and the runtime extents), not the
+        # direct-conv block a DirectStep binds; launch it with
+        # direct_nchw_wgrad_launch_values and spec.launch_grid(split).
+        return None, (
+            f"{DIRECT_NCHW_WGRAD} takes its own kernargs "
+            "(direct_nchw_wgrad_launch_values), not the direct-conv block"
+        )
     if identity.direction == "direct_wgrad" and variant in _WGRAD_FOLDED:
         # The pass stores one partial slot per partition into the scratch
         # ``ws``; the fold sums them into dW (written whole, no zeroing).
@@ -839,6 +907,14 @@ def plan_for(
         return DirectPlan(identity, (step,)), "ok"
     if variant == DIRECT_DGRAD_FLEX_MFMA:
         return _dgrad_flex_plan(cache, identity, hsaco_path, meta, spec, problem)
+    if variant in (DIRECT_NCHW_DGRAD, DIRECT_NCHW_DW_DGRAD, DIRECT_NCHW_PATCH_DGRAD):
+        # Takes the forward kernarg block of the (forward) problem: dY rides
+        # the A slot, the KCYX-repacked weights B (the depthwise W as is), dX
+        # the output.
+        step = _conv_step(
+            identity, hsaco_path, meta, spec, problem, "fwd", ("dy", "w", "dx")
+        )
+        return DirectPlan(identity, (step,)), "ok"
     if variant not in _MFMA_DGRAD:
         step = _conv_step(
             identity, hsaco_path, meta, spec, problem, "dgrad", ("dy", "w", "dx")
@@ -1028,8 +1104,101 @@ def _reads_krsc_dgrad_filter(identity) -> bool:
     )
 
 
+def nchw_batch_chunk_refusal(variant: str, knobs: dict) -> Optional[str]:
+    """Why ``variant`` with ``knobs`` cannot run as batch chunks, or None.
+
+    A plain-store wgrad kernel (``atomic=False``) overwrites dW, so a second
+    chunk would erase the first one's partial sums.
+    """
+    if variant == DIRECT_NCHW_WGRAD and not knobs.get("atomic", True):
+        return "a batch-split wgrad launch needs the atomic dW epilogue"
+    return None
+
+
+def nchw_batch_chunks(
+    variant: str, problem, knobs: dict, arch: str, wave_size: int
+) -> Optional[List[int]]:
+    """Images per launch for a native-NCHW forward / dgrad / wgrad problem
+    whose tensors reach the masked-access offset (``_OOB_BASE``), or None when
+    the kernel cannot take the problem in pieces either.
+
+    Wgrad: only the atomic kernels (:func:`nchw_batch_chunk_refusal`); every
+    chunk adds its partial sums into the one caller-zeroed dW.
+
+    The kernels bake no extent (the shape-invariance tests), so the one cached
+    binary serves every chunk; the images are independent, so the batch is
+    split into the fewest launches whose own spec validates, balanced rather
+    than greedy. The tensors a chunk sees are the image windows of the same
+    buffers (``DirectStep.views``).
+    """
+    if (
+        "tensors must fit"
+        not in direct_spec_for_problem(variant, problem, knobs, arch, wave_size)[1]
+        or nchw_batch_chunk_refusal(variant, knobs) is not None
+    ):
+        return None
+    in_img, out_img = _image_bytes(problem)
+    from kernels.common.conv_direct_nchw_fwd import _OOB_BASE
+
+    per_launch = min(problem.N - 1, _OOB_BASE // max(in_img, out_img))
+    while per_launch >= 1:
+        spec, _ = direct_spec_for_problem(
+            variant, replace(problem, N=per_launch), knobs, arch, wave_size
+        )
+        if spec is not None:
+            break
+        per_launch -= 1
+    if per_launch < 1:
+        return None
+    n_steps = -(-problem.N // per_launch)
+    base, extra = divmod(problem.N, n_steps)
+    return [base + (i < extra) for i in range(n_steps)]
+
+
+def _nchw_batch_split_plan(
+    identity, hsaco_path, meta, problem, arch, knobs, chunks
+) -> Tuple[Optional[DirectPlan], str]:
+    """One native-NCHW launch per batch chunk (see :func:`nchw_batch_chunks`).
+
+    Forward: x / y are windowed by image; dgrad: dy / dx (``problem`` is the
+    forward problem, so an image of x is an image of dx; its kernarg block is
+    the forward one).
+    """
+    fwd = identity.direction == "direct_fwd"
+    in_img, out_img = _image_bytes(problem)
+    steps = []
+    n0 = 0
+    for n in chunks:
+        sub = replace(problem, N=n)
+        spec, why = direct_spec_for_problem(
+            identity.algorithm, sub, knobs, arch, identity.wave_size
+        )
+        if spec is None:
+            return None, why
+        if fwd:
+            step = _conv_step(
+                identity, hsaco_path, meta, spec, sub, "fwd", ("x", "w", "y")
+            )
+            views = ((n0 * in_img, n * in_img), None, (n0 * out_img, n * out_img))
+        else:
+            # The dgrad through the forward: kernargs of the transposed chunk.
+            kp = spec.problem if identity.algorithm == DIRECT_NCHW_DGRAD_FPROP else sub
+            step = _conv_step(
+                identity, hsaco_path, meta, spec, kp, "fwd", ("dy", "w", "dx")
+            )
+            views = ((n0 * out_img, n * out_img), None, (n0 * in_img, n * in_img))
+        steps.append(replace(step, views=views))
+        n0 += n
+    return DirectPlan(identity, tuple(steps)), "ok"
+
+
 def direct_plans(
-    cache: KernelCache, problem, direction: str, arch: str, dgrad_filter: bool = False
+    cache: KernelCache,
+    problem,
+    direction: str,
+    arch: str,
+    dgrad_filter: bool = False,
+    nhwc_only: bool = False,
 ) -> Tuple[List[DirectPlan], List[Tuple[KernelIdentity, str]]]:
     """Launch plans for every cached kernel that can run ``problem``.
 
@@ -1054,6 +1223,8 @@ def direct_plans(
         if identity.algorithm == "direct_grouped_halo" and problem.groups == 1:
             continue
         if _reads_krsc_dgrad_filter(identity) != dgrad_filter:
+            continue
+        if nhwc_only and variant_layout(identity.algorithm) != "NHWC":
             continue
         plan, why = plan_for(cache, identity, hsaco_path, meta, problem, arch)
         if plan is None:
@@ -1235,11 +1406,14 @@ def dgrad_via_fwd_plans(
             zip(dc.DIRECT_WEIGHT_TRANSFORM_RTC_ARGS, (problem.cpg, problem.kpg))
         ),
     )
-    fplans, rejected = direct_plans(cache, tp, "fwd", arch)
+    # nhwc_only: the native-NCHW forwards read NCHW tensors and take their own
+    # repacked weights (they have their own dgrad plans, direct_nchw_dgrad_fprop);
+    # only the NHWC forward kernels can run behind this KRSC filter transpose.
+    fplans, rejected = direct_plans(cache, tp, "fwd", arch, nhwc_only=True)
     ren = {"x": "dy", "w": "ws_t", "y": "dx"}
     out = []
     # WIP: forward kernels that read the dgrad's own filter need no transpose
-    wplans, _ = direct_plans(cache, tp, "fwd", arch, dgrad_filter=True)
+    wplans, _ = direct_plans(cache, tp, "fwd", arch, dgrad_filter=True, nhwc_only=True)
     for fp in wplans:
         if "ws_t" in fp.workspaces:
             continue

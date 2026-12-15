@@ -40,6 +40,16 @@ __all__ = [
     "DIRECT_DW_FWD_WMMA",
     "DIRECT_FWD_GSTREAM_WMMA",
     "DIRECT_FWD_TAPOUTER_WMMA",
+    "DIRECT_NCHW_FWD",
+    "DIRECT_NCHW_DGRAD",
+    "DIRECT_NCHW_DGRAD_FPROP",
+    "DIRECT_NCHW_WGRAD",
+    "DIRECT_NCHW_DW_FWD",
+    "DIRECT_NCHW_DW_DGRAD",
+    "DIRECT_NCHW_DW_WGRAD",
+    "DIRECT_NCHW_PATCH_FWD",
+    "DIRECT_NCHW_PATCH_DGRAD",
+    "DIRECT_NCHW_PATCH_WGRAD",
     "DIRECT_GROUPED_HALO",
     "DIRECT_HALO_VARIANTS",
     "DIRECT_MFMA_DGRAD",
@@ -49,6 +59,8 @@ __all__ = [
     "DIRECT_FWD_RR_WFMT",
     "DIRECT_FWD_TAP1D_MFMA",
     "DIRECT_FWD_ROWSTREAM_MFMA",
+    "DIRECT_NCHW_WINO23",
+    "DIRECT_NCHW_WINO23_FILTER",
     "DIRECT_WGRAD_REDUCE",
     "DIRECT_WGRAD_TILED",
     "DIRECT_WGRAD_TWO_STAGE",
@@ -66,6 +78,7 @@ __all__ = [
     "make_direct_spec",
     "select_direct_kernel_builder",
     "validate_direct_spec",
+    "variant_layout",
 ]
 
 # Weight-transform kernels of the MFMA dgrad pipeline, cached as their own
@@ -96,8 +109,9 @@ def direct_dgrad_kernarg_direction(algorithm: str) -> str:
     instance's kernargs come from: ``"fwd"``, over the transposed problem, for a
     FPROP_SINGLE algorithm (``direct_grouped_dgrad_4c``/``_fused`` and
     ``direct_dgrad_pp_mfma``: a forward pass over the transposed problem with no
-    weight-transform helpers to gate on, reading the original weights itself);
-    ``"dgrad"`` otherwise.
+    weight-transform helpers to gate on, reading the original weights itself)
+    and for :data:`DIRECT_NCHW_DGRAD_FPROP` (the same, reading the native-NCHW
+    dgrad's repacked weights); ``"dgrad"`` otherwise.
 
     The one place every reader of :data:`DIRECT_DGRAD_FPROP_SINGLE` -- the
     dispatcher's ``launch_plan_for``/``_signature``, the AOT adapter
@@ -106,7 +120,9 @@ def direct_dgrad_kernarg_direction(algorithm: str) -> str:
     independently drift on which orientation an instance's kernargs are built
     from.
     """
-    return "fwd" if algorithm in DIRECT_DGRAD_FPROP_SINGLE else "dgrad"
+    if algorithm in DIRECT_DGRAD_FPROP_SINGLE or algorithm == DIRECT_NCHW_DGRAD_FPROP:
+        return "fwd"
+    return "dgrad"
 
 
 # Depthwise (and 8..64-channel grouped) forward, stride 1 or 2, square filter,
@@ -146,6 +162,42 @@ DIRECT_FWD_GSTREAM_WMMA = "direct_fwd_gstream_wmma"
 # Wave32 WMMA forward of large dilations: the taps as shifted 1x1 GEMMs over
 # TDM windows, the taps whose window lies in the padding skipped.
 DIRECT_FWD_TAPOUTER_WMMA = "direct_fwd_tapouter_wmma"
+# gfx950 native-NCHW direct forward (X NCHW -> Y NKHW, no host transpose);
+# stride 1 or 2, fp16/bf16, groups == 1. AOT-buildable, not yet dispatch-wired.
+DIRECT_NCHW_FWD = "direct_nchw_fwd"
+# gfx950 native-NCHW direct dgrad (dY NKHW -> dX NCHW, no host transpose);
+# stride 1 or 2, fp16/bf16, groups == 1. AOT-buildable, not yet dispatch-wired.
+DIRECT_NCHW_DGRAD = "direct_nchw_dgrad"
+# The stride-1 native-NCHW dgrad (dense and grouped, dilation 1) through the
+# native-NCHW forward kernel: the forward conv of dY over the transposed
+# problem (dgrad_4c_transposed_problem: C <-> K, pad KH-1-PAD per axis) with
+# the filter rotated in the W loads (DirectNchwFwdSpec.w_flip), W in the
+# dgrad's CYXK repack (repack_weights_cyxk). Forward kernargs over the
+# transposed problem (direct_dgrad_kernarg_direction). AOT-buildable, not
+# dispatch-wired.
+DIRECT_NCHW_DGRAD_FPROP = "direct_nchw_dgrad_fprop"
+# gfx950 native-NCHW direct wgrad (X NCHW + dY NKHW -> dW KCYX, no host
+# transpose); stride 1 or 2, fp16/bf16, groups == 1. AOT-buildable, not yet
+# dispatch-wired.
+DIRECT_NCHW_WGRAD = "direct_nchw_wgrad"
+# gfx950 native-NCHW depthwise forward (groups == C, one channel per group;
+# X NCHW -> Y NCHW): VALU stencil per (n, c) plane, stride 1 or 2, any
+# padding (per axis too), fp16/bf16. AOT-buildable, not yet dispatch-wired.
+DIRECT_NCHW_DW_FWD = "direct_nchw_dw_fwd"
+# Its backward pair (conv_direct_nchw_dw_bwd): the dgrad is the forward's
+# builder with the stride-phase gather index math (dY window, W as is); the
+# wgrad reduces each channel's X (x) dY into partial slots that
+# DIRECT_WGRAD_FOLD sums into the fp32 dW. AOT-buildable, not dispatch-wired.
+DIRECT_NCHW_DW_DGRAD = "direct_nchw_dw_dgrad"
+DIRECT_NCHW_DW_WGRAD = "direct_nchw_dw_wgrad"
+# gfx950 native-NCHW "patch" family (conv_direct_nchw_patch): filters that tile
+# the input in whole stride steps (KH = mH * S, KW = mW * S, m 1 or 2: the
+# 4x4 s4 / 16x16 s16 stems, the 1 x 16 s8 audio layers), one implicit GEMM per
+# direction with no halo; the wgrad stores partial slots DIRECT_WGRAD_FOLD
+# sums into the fp32 dW. AOT-buildable, not dispatch-wired.
+DIRECT_NCHW_PATCH_FWD = "direct_nchw_patch_fwd"
+DIRECT_NCHW_PATCH_DGRAD = "direct_nchw_patch_dgrad"
+DIRECT_NCHW_PATCH_WGRAD = "direct_nchw_patch_wgrad"
 # Grouped forward through the non-grouped kernel's LDS-halo pipeline (runtime
 # groups/channels, small cpg merged into one MFMA problem).
 DIRECT_GROUPED_HALO = "direct_grouped_halo"
@@ -155,6 +207,11 @@ DIRECT_HALO_VARIANTS = ("direct_nongrouped", DIRECT_GROUPED_HALO)
 # sums into the output. Shape-independent (one binary per split_c and dtype),
 # cached under its own direction and found by exact identity.
 DIRECT_SPLIT_REDUCE = "direct_split_reduce"
+# Native-NCHW fused Winograd F(2x2, 3x3) forward (fp16, default-off family;
+# conv_direct_nchw_wino23) and its shape-independent filter transform, found
+# by exact identity like the split-C reduction.
+DIRECT_NCHW_WINO23 = "direct_nchw_wino23"
+DIRECT_NCHW_WINO23_FILTER = "direct_nchw_wino23_filter"
 # Wave64 MFMA (gfx950) flattened-pixel implicit-GEMM forward for dense layers
 # of any filter / stride / dilation / padding (conv_direct_fwd_flex_mfma);
 # split_c > 1 writes the direct_split_reduce workspace.
@@ -186,17 +243,24 @@ DIRECT_DEPTHWISE_TILED_DGRAD = "direct_depthwise_tiled_dgrad"
 # consumers.
 DIRECT_WGRAD_TILED = "direct_wgrad_tiled"
 # The variants whose problem may carry a column padding independent of the
-# row one (problem.PAD_W != problem.PAD): the rotated-filter depthwise dgrad,
-# the tiled direct wgrad, the flex-MFMA forward and its WIP strided-dgrad
-# pass, the rows-in-registers forward, the 1-D tap-reuse forward, and the
-# small-K/dense WMMA forwards. Every other variant takes one padding for both
-# axes. Two consumers read this list and relax their one-padding assumption
-# only for its members: the cache selection (direct_spec_for_problem, below)
-# refuses a mismatched pad_w for everything else, and the AOT identity lookup
-# (direct_aot_jobs.direct_job_for_identity) only accepts a non-square filter
-# or an independent pad_w for a row here -- so a new entry's identity and
-# caps plumbing must carry pad_w end to end, including its C++ port, or a
-# packaged instance silently answers the wrong column padding.
+# row one (problem.PAD_W != problem.PAD) and the only ones with a non-square
+# filter: the rotated-filter depthwise dgrad, the tiled direct wgrad, the
+# flex-MFMA forward and its WIP strided-dgrad pass, the rows-in-registers
+# forward, the 1-D tap-reuse forward, the direct (1 x R, rectangular,
+# poly_view) and small-K WMMA forwards, and the native-NCHW forward, dgrad,
+# wgrad and depthwise forward and wgrad (their specs read PAD_W / KW; the
+# dense NCHW wgrad's caps rows with a column padding of their own are the
+# dilated 1 x R ones and the undilated 1 x R / R x 1; the depthwise dgrad
+# reads it, but no caps row of it has a column padding of its own), and the
+# native-NCHW patch family (the 1 x 16 audio rows). Every other variant takes
+# one padding for both axes. Two consumers read this list and relax their
+# one-padding assumption only for its members: the cache selection
+# (direct_spec_for_problem, below) refuses a mismatched pad_w for everything
+# else, and the AOT identity lookup (direct_aot_jobs.direct_job_for_identity)
+# only accepts a non-square filter or an independent pad_w for a row here --
+# so a new entry's identity and caps plumbing must carry pad_w end to end,
+# including its C++ port, or a packaged instance silently answers the wrong
+# column padding.
 PER_AXIS_PAD_VARIANTS = (
     DIRECT_DEPTHWISE_TILED_DGRAD,
     DIRECT_WGRAD_TILED,
@@ -207,6 +271,15 @@ PER_AXIS_PAD_VARIANTS = (
     DIRECT_FWD_SMALLK_WMMA,
     DIRECT_FWD_SMALLK_MFMA,
     DIRECT_FWD_WMMA,
+    DIRECT_NCHW_FWD,
+    DIRECT_NCHW_DGRAD,
+    DIRECT_NCHW_DGRAD_FPROP,
+    DIRECT_NCHW_WGRAD,
+    DIRECT_NCHW_DW_FWD,
+    DIRECT_NCHW_DW_WGRAD,
+    DIRECT_NCHW_PATCH_FWD,
+    DIRECT_NCHW_PATCH_DGRAD,
+    DIRECT_NCHW_PATCH_WGRAD,
 )
 # variant -> (transpose helper, reorganize helper)
 DIRECT_MFMA_HELPERS = {
@@ -218,6 +291,8 @@ DIRECT_MFMA_HELPERS = {
 # number of dW elements per output channel it folds (``taps``).
 DIRECT_WGRAD_FOLD = "direct_wgrad_fold"
 DIRECT_WGRAD_FOLDED = (
+    DIRECT_NCHW_DW_WGRAD,
+    DIRECT_NCHW_PATCH_WGRAD,
     "direct_wgrad_dw",
     "direct_wgrad_dw_cols",
     "direct_wgrad_dw_mfma",
@@ -296,6 +371,16 @@ def direct_spec_takes_target_wave(variant: str, knobs: dict) -> bool:
     if variant in DIRECT_WAVE_PARAMETRIC:
         return True
     return variant == "direct_depthwise_dgrad_win" and bool(knobs.get("mfma"))
+
+
+def variant_layout(variant: str) -> str:
+    """Activation layout ``variant``'s binary reads/writes: ``"NCHW"`` for the
+    native-NCHW families (prefix ``"direct_nchw_"``, e.g. :data:`DIRECT_NCHW_FWD`,
+    :data:`DIRECT_NCHW_DGRAD` and :data:`DIRECT_NCHW_WGRAD`), ``"NHWC"`` for
+    every other (today's whole) table. The
+    foundation of the AOT sweep's
+    ``layout`` filter (:func:`kernels.conv.direct_aot_jobs.direct_jobs`)."""
+    return "NCHW" if variant.startswith("direct_nchw_") else "NHWC"
 
 
 def make_direct_spec(variant: str, problem, knobs: dict, wave_size: int = 64):
@@ -389,6 +474,60 @@ def make_direct_spec(variant: str, problem, knobs: dict, wave_size: int = 64):
         return DirectFwdTapOuterSpec(
             problem=problem, name="rocke_direct_fwd_tapouter_wmma", **knobs
         )
+    if variant == DIRECT_NCHW_FWD:
+        from kernels.common.conv_direct_nchw_fwd import DirectNchwFwdSpec
+
+        return DirectNchwFwdSpec(problem=problem, name="conv_direct_nchw_fwd", **knobs)
+    if variant == DIRECT_NCHW_DGRAD:
+        from kernels.common.conv_direct_nchw_dgrad import DirectNchwDgradSpec
+
+        return DirectNchwDgradSpec(
+            problem=problem, name="conv_direct_nchw_dgrad", **knobs
+        )
+    if variant == DIRECT_NCHW_DGRAD_FPROP:
+        # ``problem`` is the dgrad's (forward) problem; the spec runs the
+        # forward kernel on its transpose.
+        from kernels.common.conv_direct_nchw_fwd import DirectNchwFwdSpec
+
+        return DirectNchwFwdSpec(
+            problem=dc.dgrad_4c_transposed_problem(problem),
+            name="conv_direct_nchw_dgrad_fprop",
+            w_flip=True,
+            **knobs,
+        )
+    if variant == DIRECT_NCHW_WGRAD:
+        from kernels.common.conv_direct_nchw_wgrad import DirectNchwWgradSpec
+
+        return DirectNchwWgradSpec(
+            problem=problem, name="conv_direct_nchw_wgrad", **knobs
+        )
+    if variant == DIRECT_NCHW_DW_FWD:
+        from kernels.common.conv_direct_nchw_dw_fwd import DirectNchwDwFwdSpec
+
+        return DirectNchwDwFwdSpec(
+            problem=problem, name="conv_direct_nchw_dw_fwd", **knobs
+        )
+    if variant == DIRECT_NCHW_DW_DGRAD:
+        from kernels.common.conv_direct_nchw_dw_bwd import DirectNchwDwDgradSpec
+
+        return DirectNchwDwDgradSpec(problem=problem, **knobs)
+    if variant == DIRECT_NCHW_DW_WGRAD:
+        from kernels.common.conv_direct_nchw_dw_bwd import DirectNchwDwWgradSpec
+
+        return DirectNchwDwWgradSpec(problem=problem, **knobs)
+    if variant in (
+        DIRECT_NCHW_PATCH_FWD,
+        DIRECT_NCHW_PATCH_DGRAD,
+        DIRECT_NCHW_PATCH_WGRAD,
+    ):
+        from kernels.common import conv_direct_nchw_patch as dnp
+
+        cls = {
+            DIRECT_NCHW_PATCH_FWD: dnp.DirectNchwPatchFwdSpec,
+            DIRECT_NCHW_PATCH_DGRAD: dnp.DirectNchwPatchDgradSpec,
+            DIRECT_NCHW_PATCH_WGRAD: dnp.DirectNchwPatchWgradSpec,
+        }[variant]
+        return cls(problem=problem, **knobs)
     if variant == "direct_nongrouped":
         return dn.DirectNongroupedConvSpec(
             problem=problem, name="rocke_direct_conv_nongrouped", **knobs
@@ -541,6 +680,14 @@ def make_direct_spec(variant: str, problem, knobs: dict, wave_size: int = 64):
         return DwWgradFoldSpec(name="rocke_direct_wgrad_fold", **knobs)
     if variant == DIRECT_SPLIT_REDUCE:
         return dn.DirectSplitReduceSpec(dtype=problem.dtype, **knobs)
+    if variant == DIRECT_NCHW_WINO23:
+        from kernels.common.conv_direct_nchw_wino23 import NchwWino23Spec
+
+        return NchwWino23Spec(problem=problem, **knobs)
+    if variant == DIRECT_NCHW_WINO23_FILTER:
+        from kernels.common.conv_direct_nchw_wino23 import NchwWino23FilterSpec
+
+        return NchwWino23FilterSpec(dtype=problem.dtype, **knobs)
     if variant == DIRECT_FWD_FLEX_MFMA:
         from kernels.common.conv_direct_fwd_flex_mfma import FwdFlexMfmaSpec
 
@@ -968,11 +1115,62 @@ def validate_direct_spec(variant: str, spec, arch: str) -> tuple[bool, str]:
         if variant == DIRECT_SPLIT_REDUCE:
             spec.validate()
             return True, "ok"
+        if variant in (DIRECT_NCHW_WINO23, DIRECT_NCHW_WINO23_FILTER):
+            from kernels.common.conv_direct_nchw_wino23 import (
+                is_valid_nchw_wino23_spec,
+            )
+
+            return is_valid_nchw_wino23_spec(spec, arch=arch)
         if variant in (DIRECT_FWD_FLEX_MFMA, DIRECT_DGRAD_FLEX_MFMA):
             from kernels.common.conv_direct_fwd_flex_mfma import fwd_flex_mfma_reason
 
             why = fwd_flex_mfma_reason(spec, arch)
             return why is None, why or "ok"
+        if variant in (DIRECT_NCHW_FWD, DIRECT_NCHW_DGRAD_FPROP):
+            from kernels.common.conv_direct_nchw_fwd import (
+                is_valid_direct_nchw_fwd_spec,
+            )
+
+            return is_valid_direct_nchw_fwd_spec(spec, arch=arch)
+        if variant == DIRECT_NCHW_DGRAD:
+            from kernels.common.conv_direct_nchw_dgrad import (
+                is_valid_direct_nchw_dgrad_spec,
+            )
+
+            return is_valid_direct_nchw_dgrad_spec(spec, arch=arch)
+        if variant == DIRECT_NCHW_WGRAD:
+            from kernels.common.conv_direct_nchw_wgrad import (
+                is_valid_direct_nchw_wgrad_spec,
+            )
+
+            return is_valid_direct_nchw_wgrad_spec(spec, arch=arch)
+        if variant == DIRECT_NCHW_DW_FWD:
+            from kernels.common.conv_direct_nchw_dw_fwd import (
+                is_valid_direct_nchw_dw_fwd_spec,
+            )
+
+            return is_valid_direct_nchw_dw_fwd_spec(spec, arch=arch)
+        if variant in (DIRECT_NCHW_DW_DGRAD, DIRECT_NCHW_DW_WGRAD):
+            from kernels.common.conv_direct_nchw_dw_bwd import (
+                is_valid_direct_nchw_dw_dgrad_spec,
+                is_valid_direct_nchw_dw_wgrad_spec,
+            )
+
+            if variant == DIRECT_NCHW_DW_DGRAD:
+                return is_valid_direct_nchw_dw_dgrad_spec(spec, arch=arch)
+            return is_valid_direct_nchw_dw_wgrad_spec(spec, arch=arch)
+        if variant in (
+            DIRECT_NCHW_PATCH_FWD,
+            DIRECT_NCHW_PATCH_DGRAD,
+            DIRECT_NCHW_PATCH_WGRAD,
+        ):
+            from kernels.common import conv_direct_nchw_patch as dnp
+
+            return {
+                DIRECT_NCHW_PATCH_FWD: dnp.is_valid_direct_nchw_patch_fwd_spec,
+                DIRECT_NCHW_PATCH_DGRAD: dnp.is_valid_direct_nchw_patch_dgrad_spec,
+                DIRECT_NCHW_PATCH_WGRAD: dnp.is_valid_direct_nchw_patch_wgrad_spec,
+            }[variant](spec, arch=arch)
         if variant == DIRECT_FWD_RR_MFMA:
             from kernels.common.conv_direct_fwd_rr_mfma import fwd_rr_mfma_reason
 
@@ -1010,6 +1208,7 @@ def select_direct_kernel_builder(variant: str, spec, arch: str):
     from kernels.common import conv_dgrad_smallc_wmma as dsw
     from kernels.common import conv_direct_dgrad_pp_mfma as dpp
     from kernels.common import conv_direct_dgrad_wmma as dwm
+    from kernels.common import conv_direct_nchw_wino23 as wino23
     from kernels.common import conv_direct_dw_fwd_wmma as dfw
     from kernels.common import conv_direct_fwd_flex_mfma as ffx
     from kernels.common import conv_direct_fwd_tap1d_mfma as ft1d
@@ -1018,6 +1217,12 @@ def select_direct_kernel_builder(variant: str, spec, arch: str):
     from kernels.common import conv_direct_fwd_pp_mfma as fpp
     from kernels.common import conv_direct_fwd_rr_mfma as frr
     from kernels.common import conv_direct_fwd_tapouter_wmma as ft
+    from kernels.common import conv_direct_nchw_fwd as dnf
+    from kernels.common import conv_direct_nchw_dgrad as dnd
+    from kernels.common import conv_direct_nchw_wgrad as dnw
+    from kernels.common import conv_direct_nchw_dw_fwd as dndw
+    from kernels.common import conv_direct_nchw_dw_bwd as dndwb
+    from kernels.common import conv_direct_nchw_patch as dnp
     from kernels.common import conv_direct_dw_wgrad as dw
     from kernels.common import conv_direct_dw_wgrad_mfma as dwmf
     from kernels.common import conv_direct_fwd_wmma as fw
@@ -1047,6 +1252,16 @@ def select_direct_kernel_builder(variant: str, spec, arch: str):
         DIRECT_FWD_GSTREAM_WMMA: fgs.build_fwd_gstream_wmma,
         DIRECT_FWD_TAPOUTER_WMMA: ft.build_direct_fwd_tapouter_wmma,
         DIRECT_WGRAD_TILED: wt.build_direct_wgrad_tiled,
+        DIRECT_NCHW_FWD: dnf.build_direct_conv_nchw_fwd,
+        DIRECT_NCHW_DGRAD_FPROP: dnf.build_direct_conv_nchw_fwd,
+        DIRECT_NCHW_DGRAD: dnd.build_direct_conv_nchw_dgrad,
+        DIRECT_NCHW_WGRAD: dnw.build_direct_conv_nchw_wgrad,
+        DIRECT_NCHW_DW_FWD: dndw.build_direct_conv_nchw_dw_fwd,
+        DIRECT_NCHW_DW_DGRAD: dndwb.build_direct_conv_nchw_dw_dgrad,
+        DIRECT_NCHW_DW_WGRAD: dndwb.build_direct_conv_nchw_dw_wgrad,
+        DIRECT_NCHW_PATCH_FWD: dnp.build_direct_conv_nchw_patch_fwd,
+        DIRECT_NCHW_PATCH_DGRAD: dnp.build_direct_conv_nchw_patch_dgrad,
+        DIRECT_NCHW_PATCH_WGRAD: dnp.build_direct_conv_nchw_patch_wgrad,
         "direct_wgrad_dw": dw.build_dw_wgrad_lds,
         "direct_wgrad_dw_cols": dw.build_dw_wgrad_cols,
         "direct_wgrad_gather": wg.build_wgrad_gather,
@@ -1079,6 +1294,8 @@ def select_direct_kernel_builder(variant: str, spec, arch: str):
         DIRECT_DGRAD_TRANSPOSE_RTC: dc.build_direct_transpose_weights_dgrad,
         DIRECT_DGRAD_REORGANIZE_RTC: dc.build_direct_reorganize_weights,
         DIRECT_SPLIT_REDUCE: dn.build_direct_conv_split_reduce,
+        DIRECT_NCHW_WINO23: wino23.build_nchw_wino23,
+        DIRECT_NCHW_WINO23_FILTER: wino23.build_nchw_wino23_filter,
         DIRECT_FWD_FLEX_MFMA: ffx.build_fwd_flex_mfma,
         DIRECT_DGRAD_FLEX_MFMA: ffx.build_fwd_flex_mfma,
         DIRECT_FWD_RR_MFMA: frr.build_fwd_rr_mfma,
@@ -1279,11 +1496,15 @@ def direct_wgrad_fold_knobs(variant: str, KH: int, KW: int, cpg: int) -> dict:
     """Knobs of the fold a partial-slot wgrad ``variant`` runs after its pass.
 
     ``taps`` is the dW extent per output channel: ``KH * KW`` for depthwise,
-    ``KH * KW * cpg`` for the dense gather and the grouped MFMA kernels (cpg
-    baked).
+    ``KH * KW * cpg`` for the dense gather, the grouped MFMA and the native-NCHW
+    patch kernels (cpg baked).
     """
     if variant not in DIRECT_WGRAD_FOLDED:
         raise ValueError(f"{variant!r} does not fold partial slots")
-    per_channel = variant in ("direct_wgrad_gather", "direct_wgrad_grouped_mfma")
+    per_channel = variant in (
+        "direct_wgrad_gather",
+        "direct_wgrad_grouped_mfma",
+        DIRECT_NCHW_PATCH_WGRAD,
+    )
     taps = KH * KW * (cpg if per_channel else 1)
     return {"taps": taps}

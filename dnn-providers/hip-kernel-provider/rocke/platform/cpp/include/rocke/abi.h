@@ -178,8 +178,17 @@ extern "C" {
  *     leaves the new fields unset.
  * 24: rocke_layernorm2d_spec_t gained wave_size and dynamic at its end (after
  *     save_mean_invstd, before name), which changes its size and the offset
- *     of name. */
-#define ROCKE_ABI_VERSION 24
+ *     of name.
+ * 25: rocke_direct_nchw_fwd_spec_t gained smallk, chiplet_swizzle,
+ *     swizzle_wgm, chiplet_chunk, num_xcds, commit_skew, load_spread, persist,
+ *     num_cus and persist_ep (plus split_c and whole_halo) at its end, which
+ *     changes its size.
+ * 26: rocke_direct_nchw_fwd_spec_t and rocke_direct_nchw_dgrad_spec_t gained
+ *     w_tail, c_tail, c_mask, grouped and row_bands at their end, which
+ *     changes their size; rocke_direct_nchw_wgrad_spec_t gained w_tail,
+ *     c_tail, c_mask and grouped in its old tail padding (size unchanged, but
+ *     an old caller leaves those bytes unset). */
+#define ROCKE_ABI_VERSION 26
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.

@@ -7,13 +7,12 @@
  *
  * Public entries:
  *   chiplet_aware_super_tile_dynamic, chiplet_aware_super_tile,
- *   chiplet_transform_chunked_runtime, xcd_remap_gated, xcd_remap_contiguous,
- *   xcd_remap_plane
+ *   chiplet_transform_chunked_dynamic, chiplet_transform_chunked_runtime,
+ *   xcd_remap_gated, xcd_remap_contiguous, xcd_remap_plane
  *
- * The super-tile entries compose:
- *   chiplet_transform_chunked_dynamic  (helper, ported here as a file-local
- *                                       static so the public entry is exact)
- *   super_tile_swizzle_dynamic         (likewise)
+ * The dynamic super-tile entry composes chiplet_transform_chunked_dynamic
+ * with super_tile_swizzle_dynamic (the latter ported here as a file-local
+ * static so the public entry is exact).
  *
  * The op sequence emitted into the IRBuilder is byte-identical to the Python.
  */
@@ -83,6 +82,22 @@ rocke_super_tile_swizzle_result_t rocke_chiplet_aware_super_tile(rocke_ir_builde
                                                                  int wgm,
                                                                  int num_xcds,
                                                                  int chunk_size);
+
+/* XCD-contiguous remap with a runtime workgroup count.
+ *
+ * Python signature:
+ *   chiplet_transform_chunked_dynamic(
+ *       b, wgid, *, num_wgs, num_xcds=NUM_XCDS_MI300X, chunk_size=64)
+ *
+ * wgid / num_wgs are i32 SSA Values; num_xcds / chunk_size are compile-time
+ * ints. Workgroups past the last full num_xcds * chunk_size block keep their
+ * id. On invalid args the builder's sticky error is set and NULL is returned.
+ */
+rocke_value_t* rocke_chiplet_transform_chunked_dynamic(rocke_ir_builder_t* b,
+                                                       rocke_value_t* wgid,
+                                                       rocke_value_t* num_wgs,
+                                                       int num_xcds,
+                                                       int chunk_size);
 
 /* XCD-contiguous remap with a runtime chunk (shape-generic kernels).
  *
