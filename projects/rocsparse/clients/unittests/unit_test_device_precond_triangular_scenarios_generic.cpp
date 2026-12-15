@@ -571,7 +571,6 @@ TEST_F(PrecondTriangularScenariosGeneric, forced_analysis_leaves_the_matrix_alon
     }
 }
 
-#ifdef ROCSPARSE_WITH_TRSM_REFACTORING
 // sptrsm with one column after an sptrsv analysis of the matrix: with reuse the
 // analysis is stored for csrsv, so the compute of sptrsm finds none.
 TEST_F(PrecondTriangularScenariosGeneric, sptrsm_one_column_after_sptrsv)
@@ -594,7 +593,6 @@ TEST_F(PrecondTriangularScenariosGeneric, sptrsm_one_column_after_sptrsv)
                        "compute of sptrsm finds none"),
           "sptrsm compute with one column");
 }
-#endif
 
 // ---------------------------------------------------------------------------
 // spsv and spsm
@@ -969,7 +967,7 @@ TEST_F(PrecondTriangularScenariosGeneric, sptrsm_input_and_output_sizes)
 
     const auto   b = right_hand_side(a.n, 2);
     dense_matrix X(b, a.n, 2), Y(std::vector<double>(b.size(), 0.0), a.n, 2);
-#ifdef ROCSPARSE_WITH_TRSM_REFACTORING
+
     device_vector<char> buffer(64);
     check(rocsparse_sptrsm(handle,
                            m.descr,
@@ -982,7 +980,7 @@ TEST_F(PrecondTriangularScenariosGeneric, sptrsm_input_and_output_sizes)
                            nullptr),
           is(rocsparse_status_invalid_size),
           "sptrsm with a buffer of size 0");
-#endif
+
     ASSERT_EQ(m.run(d.A, X, Y, rocsparse_sptrsm_stage_analysis), rocsparse_status_success);
     ASSERT_EQ(m.run(d.A, X, Y, rocsparse_sptrsm_stage_compute), rocsparse_status_success);
     const rocsparse_analysis_policy policy = rocsparse_analysis_policy_reuse;
@@ -990,22 +988,19 @@ TEST_F(PrecondTriangularScenariosGeneric, sptrsm_input_and_output_sizes)
           is(rocsparse_status_invalid_value),
           "set_input(analysis_policy) after the analysis");
 
-    const auto get = [&](rocsparse_sptrsm_output out, void* data, size_t size) {
+    rocsparse_singularity singularity = rocsparse_singularity_none;
+    int64_t               position    = -7;
+    const auto            get         = [&](rocsparse_sptrsm_output out, void* data, size_t size) {
         return rocsparse_sptrsm_get_output(handle, m.descr, out, data, size, nullptr);
     };
-#ifdef ROCSPARSE_WITH_TRSM_REFACTORING
-    rocsparse_singularity singularity = rocsparse_singularity_none;
     check(get(rocsparse_sptrsm_output_singularity, &singularity, 1),
           known_defect(rocsparse_status_invalid_value,
                        rocsparse_status_invalid_size,
                        "a wrong size that is not zero is reported as an invalid value"),
           "get_output(singularity) of 1 byte");
-#else
-    int64_t position = -7;
     check(get(rocsparse_sptrsm_output_zero_pivot_position, &position, 4),
           is(rocsparse_status_invalid_size),
           "get_output(zero_pivot_position) of 4 bytes");
-#endif
 }
 
 TEST_F(PrecondTriangularScenariosGeneric, factorization_input_and_output_sizes)

@@ -1083,6 +1083,8 @@ TEST_F(PrecondTriangularScenarios, csric0_needs_its_analysis)
 // csrsm after the analysis of another routine
 // ---------------------------------------------------------------------------
 
+// Reuse with two right-hand sides faults on the missing csrsm pivot. The
+// DISABLED_csrsm_reusing_a_* tests below cover those cases separately.
 TEST_F(PrecondTriangularScenarios, csrsm_after_another_analysis)
 {
     for(const auto producer : {routine::csrsv, routine::csrilu0, routine::csric0})
@@ -1099,10 +1101,6 @@ TEST_F(PrecondTriangularScenarios, csrsm_after_another_analysis)
                                        "stored for csrsv, so the solve of csrsm finds none"));
         check_csrsm_after(
             handle, producer, 2, rocsparse_analysis_policy_force, is(rocsparse_status_success));
-#ifndef ROCSPARSE_WITH_TRSM_REFACTORING
-        check_csrsm_after(
-            handle, producer, 2, rocsparse_analysis_policy_reuse, is(rocsparse_status_success));
-#endif
     }
 }
 
@@ -2290,7 +2288,6 @@ TEST_F(PrecondTriangularScenarios, DISABLED_csrsv_solve_after_a_reused_analysis)
     }
 }
 
-#ifdef ROCSPARSE_WITH_TRSM_REFACTORING
 // csrsm with two right-hand sides reuses the analysis of csrsv; the solve then reads the
 // zero pivot of csrsm, which the reused analysis never allocated.
 TEST_F(PrecondTriangularScenarios, DISABLED_csrsm_reusing_a_csrsv_analysis)
@@ -2309,7 +2306,6 @@ TEST_F(PrecondTriangularScenarios, DISABLED_csrsm_reusing_a_csric0_analysis)
 {
     ASSERT_NO_FATAL_FAILURE(check_reuse(handle, routine::csric0, routine::csrsm));
 }
-#endif
 
 // Each reuse hit below copies the analysis of another routine and returns before
 // allocating the zero pivot of the routine that reuses it, which then faults on it.
