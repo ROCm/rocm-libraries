@@ -297,8 +297,13 @@ def _port_split(state, tc):
 def _port_split_a(state):
     return _port_split(state, "A")
 
+def _b_rotate_1xn(state):
+    wg = list(state["MIWaveGroup"])
+    lsu = state.get("LocalSplitU", 1)
+    return (wg == [1, 4] and lsu == 1) or (wg == [1, 2] and lsu == 2)
+
 def b_rotate_mid_group(state):
-    if not state.get("LDSSegmentBRotate") or list(state["MIWaveGroup"]) not in ([2, 2], [1, 4]):
+    if not state.get("LDSSegmentBRotate") or not (list(state["MIWaveGroup"]) == [2, 2] or _b_rotate_1xn(state)):
         return 0
     vw, wt = state["VectorWidthB"], state["MIWaveTile"][1]
     if vw <= 0 or wt % vw != 0:
@@ -537,7 +542,7 @@ def _vidx_even(state, tc):
 
 
 def a_rotate_mid_group(state):
-    if not state.get("LDSSegmentARotate") or list(state["MIWaveGroup"]) != [1, 4]:
+    if not state.get("LDSSegmentARotate") or not _b_rotate_1xn(state):
         return 0
     vw, wt = state["VectorWidthA"], state["MIWaveTile"][0]
     if vw <= 0 or wt % vw != 0:
@@ -662,7 +667,7 @@ def evaluate(state):
                  and not state.get("TDMSplit"))
     abSplit = bool(state.get("_abSplit"))
     # [1,4] + B-rotate: split B by vIdx with A kept whole (see _evaluate_brotate_1x4).
-    if mode == 1 and state.get("LDSSegmentBRotate") and [wgM, wgN] == [1, 4] and not state.get("TDMSplit") \
+    if mode == 1 and state.get("LDSSegmentBRotate") and _b_rotate_1xn(state) and not state.get("TDMSplit") \
             and not abSplit:
         if state.get("LDSSegmentARotate"):
             return _evaluate_rotate_ab_1x4(state)
@@ -712,7 +717,7 @@ def evaluate(state):
 def a_rotate_reason(state):
     pt = state["ProblemType"]
     if not state.get("LDSSegmentBRotate"):                    return "needs LDSSegmentBRotate=1 (A-only rotation is not supported)"
-    if list(state["MIWaveGroup"]) != [1, 4]:                 return "supported on MIWaveGroup [1,4] only"
+    if not _b_rotate_1xn(state):                             return "supported on MIWaveGroup [1,4] only (or [1,2] with LocalSplitU=2)"
     if pt.get("MXBlockA"):
         if tuple(state.get("ISA", ())) != (12, 5, 0):         return "MX: needs ISA (12, 5, 0)"
         if state.get("DirectToVgprMXSA"):                     return "MX: DirectToVgprMXSA not supported"
@@ -762,7 +767,7 @@ def b_rotate_reason(state):
     if tuple(state.get("ISA", ()))[:2] != (12, 5):            return "not gfx1250"
     if state.get("LDSSegmentInterleave") != 1:                return "needs LDSSegmentInterleave=1"
     o = state.get("LDSSegInterleaveOffsets") or {}
-    is14 = list(state["MIWaveGroup"]) == [1, 4]
+    is14 = _b_rotate_1xn(state)
     for key in ("aBaseline", "bBaseline", "portSplitA", "portSplitB", "componentSplit"):
         # [1,4] keeps A as one whole block (aBaseline) with B active and split by vIdx.
         if key == "aBaseline" and is14 and o.get("activeTC") == "B":
@@ -778,8 +783,8 @@ def b_rotate_reason(state):
     if baseB < S - SEG:                                       return "ldsBaseB below S - 64K"
     if state.get("NumLdsBlk") != 2 or state.get("1LDSBuffer") != 0:
         return "needs 2 LDS buffers"
-    if list(state["MIWaveGroup"]) not in ([2, 2], [4, 1], [1, 4]) or state["NumWaves"] != 4 or state["WavefrontSize"] != 32:
-        return "needs MIWaveGroup [2,2], [4,1] or [1,4], 4 waves, wave32"
+    if list(state["MIWaveGroup"]) not in ([2, 2], [4, 1], [1, 4], [1, 2]) or state["NumWaves"] != 4 or state["WavefrontSize"] != 32:
+        return "needs MIWaveGroup [2,2], [4,1], [1,4] or [1,2] with LocalSplitU=2, 4 waves, wave32"
     if is14 and (baseB + fB - 1) // SEG >= (baseB + S) // SEG:
         return "[1,4]: B components must lie in different 64K segments"
     fA = _footprint(state, "A")
@@ -836,7 +841,7 @@ def b_rotate_reason(state):
         v = state.get(key)
         # -1 (auto) means unresolved/off for the tri-state knobs; only a positive value enables.
         if v is True or (isinstance(v, int) and v > 0):      return "%s not supported" % key
-    if state.get("LocalSplitU", 1) > 1:                       return "LocalSplitU>1 not supported"
+    if state.get("LocalSplitU", 1) > 1 and not is14:          return "LocalSplitU>1 needs MIWaveGroup [1,2] with LocalSplitU=2"
     if state.get("NumWaveSplitK", 1) > 1:                     return "NumWaveSplitK>1 not supported"
     return None
 
