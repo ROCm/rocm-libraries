@@ -4492,7 +4492,7 @@ Tests:
   initialization: hpl
   unit_check: 0
   norm_check: 1
-  # Not on gfx1250: includes FP6 MX types; gfx1250 MX coverage is matmul_fast_check_mx_*.
+  # Not on gfx1250: includes FP6 MX types; gfx1250 MX coverage is matmul_freivalds_mx_*.
   gpu_arch: '950'
 
 - name: matmul_mx_large
@@ -4513,7 +4513,7 @@ Tests:
   initialization: trig_float
   unit_check: 0
   norm_check: 1
-  # Not on gfx1250: uses FP6 and fp16-output MX types; gfx1250 MX coverage is matmul_fast_check_mx_*.
+  # Not on gfx1250: uses FP6 and fp16-output MX types; gfx1250 MX coverage is matmul_freivalds_mx_*.
   gpu_arch: '950'
 
 # The gfx950 MXFP6 custom kernels, through the client's tiling of A, and of B when
@@ -4943,7 +4943,7 @@ Tests:
   unit_check: 0
   norm_check: 1
   requested_solution_num: 10
-  # Not on gfx1250: uses FP6 and fp16-output MX types; gfx1250 MX coverage is matmul_fast_check_mx_*.
+  # Not on gfx1250: uses FP6 and fp16-output MX types; gfx1250 MX coverage is matmul_freivalds_mx_*.
   gpu_arch: '950'
 
 - name: matmul_mx_solution_index
@@ -4965,7 +4965,7 @@ Tests:
   norm_check: 1
   algo_method: [2]
   solution_index: 0x82040404  # Workgroup tile size = 128x128x128
-  # Not on gfx1250: uses FP6 and fp16-output MX types; gfx1250 MX coverage is matmul_fast_check_mx_*.
+  # Not on gfx1250: uses FP6 and fp16-output MX types; gfx1250 MX coverage is matmul_freivalds_mx_*.
   gpu_arch: '950'
 
 - name: matmul_mx_multiple_kernels
@@ -4986,7 +4986,7 @@ Tests:
   unit_check: 0
   norm_check: 1
   requested_solution_num: 3
-  # Not on gfx1250: uses FP6 and fp16-output MX types; gfx1250 MX coverage is matmul_fast_check_mx_*.
+  # Not on gfx1250: uses FP6 and fp16-output MX types; gfx1250 MX coverage is matmul_freivalds_mx_*.
   gpu_arch: '950'
 
 - name: matmul_relu_clamp_useE
@@ -5429,7 +5429,7 @@ Tests:
 # memory is allocated fresh instead of reused.
 ###############################################################################
 
-- name: matmul_freivalds_cli_smoke
+- name: matmul_smoke_freivalds_cli
   category: pre_checkin
   function:
     matmul:
@@ -5532,7 +5532,7 @@ Tests:
 # The same with a padded lda, where the CPU reference used to apply
 # scaleAlpha_vector to the wrong rows of A (ROCM-32062).
 # Runtime on gfx942: 8 cases, about 1 s.
-- name: matmul_fast_check_epilogue_padded_lda_ROCM32062
+- name: matmul_freivalds_epilogue_padded_lda_ROCM32062
   category: pre_checkin
   function:
     matmul:
@@ -5879,7 +5879,7 @@ Tests:
 # Every PR: the heuristic's first 16 solutions, each launched and checked 4 times,
 # on shapes with partial tiles in every dimension.
 # Runtime on gfx90a: 12 cases, about 3 s.
-- name: matmul_validation_iters
+- name: matmul_freivalds_validation_iters
   category: pre_checkin
   function:
     matmul:
@@ -6211,7 +6211,7 @@ Tests:
 # come only with an fp8 output, which the integer scales would saturate.
 # The vector cases keep lda and ldb packed, and the *_lda_ROCM32062 cases pad them,
 # where the CPU reference used to read the wrong scale entries (ROCM-32062).
-- name: matmul_fast_check_matches_unit_check_scales_fp8_fnuz
+- name: matmul_freivalds_matches_unit_check_scales_fp8_fnuz
   category: pre_checkin
   function:
     matmul: *f8_fnuz_precision_dst_bf16
@@ -6411,7 +6411,7 @@ Tests:
 # E and D laid out differently (lde = M, and a padded lde), one batch and two, where
 # the CPU reference used to write E with D's leading dimension and batch stride
 # (ROCM-32139).
-- name: matmul_fast_check_aux_padded_ldd_ROCM32139
+- name: matmul_freivalds_aux_padded_ldd_ROCM32139
   category: pre_checkin
   function:
     matmul: *hpa_half_precision

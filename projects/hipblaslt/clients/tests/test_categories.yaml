@@ -167,7 +167,7 @@ test_categories:
   # tests under emulation"). The list is the same for every emulated architecture; a
   # later emulator category (e.g. ffm-standard) reuses it with `exclude: *hardware_only`.
   rocjitsu-standard:
-    description: "standard, minus hardware-only tests (device tuning, multi-GiB fast_check, process-memory checks), for GPU emulators"
+    description: "standard, minus hardware-only tests (device tuning, multi-GiB Freivalds cases, process-memory checks), for GPU emulators"
     test_patterns: *standard_patterns
     exclude: &hardware_only
       - "*known_bug*"
@@ -176,7 +176,7 @@ test_categories:
       - "*TuningScratch*"
       - "*TuningTune*"
       - "*OnlineTuner*"
-      - "*fast_check*"
+      - "*matmul_freivalds_*"
       - "MatmulMemory_pre_checkin.host_estimate_matches_what_a_unit_check_case_uses"
       - "MatmulMemory_pre_checkin.peak_resident_memory_survives_the_estimate_check"
       - "RowUniformity_pre_checkin.Control_*"

@@ -68,10 +68,21 @@ class FilterTest(unittest.TestCase):
                 group,
             )
 
-    # Names as the 12-01 nightly printed them, one per mode process.
+    def test_freivalds_index_overflow_runs_only_in_one_large_process(self):
+        case = "_/matmul_test.matmul/pre_checkin_matmul_freivalds_size_t_index_overflow_f32_r"
+        self.assertFalse(blas.gtest_filter_selects(case, blas.shard_gtest_filter("")))
+        self.assertEqual(
+            sum(
+                blas.gtest_filter_selects(case, group)
+                for group in blas.LARGE_MEMORY_GROUPS
+            ),
+            1,
+        )
+
+    # One representative test per mode process.
     MODE_TESTS = [
-        "_/matmul_test.matmul/pre_checkin_matmul_fast_check_streamk_repeat_bf16_rbf16_rbf16"
-        "_rbf16_rf32_r_NN_1031_517_263_2_1040_1",
+        "_/matmul_test.matmul/pre_checkin_matmul_freivalds_streamk_repeat_bf16_rbf16_rbf16"
+        "_rbf16_rf32_r_NN_1031_517_263_2_1040_1033_n2_1031_1100_1_BOUNDS",
         "AdaptiveSmCount_pre_checkin.StreamKOffIsUntagged",
         "AdaptiveSmCountLongK_pre_checkin.ReselectsWithoutWorkspace",
     ]
@@ -116,7 +127,7 @@ class FilterTest(unittest.TestCase):
         # Only the positive part counts, and spaces around a name don't.
         self.assertEqual(blas.missing_named_tests("A.x: A.y -A.z", ["A.x", "A.y"]), [])
         # Globs select a changing set, so only exact names are checked.
-        self.assertEqual(blas.missing_named_tests("*_fast_check_streamk_*:A.?", []), [])
+        self.assertEqual(blas.missing_named_tests("*_freivalds_streamk_*:A.?", []), [])
 
     def test_parse_test_list(self):
         listing = "Suite.\n  one\n  two  # GetParam() = 3\nOther/Param.\n  three/0\n"
