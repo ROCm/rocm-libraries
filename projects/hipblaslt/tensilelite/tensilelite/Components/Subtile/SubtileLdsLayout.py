@@ -260,6 +260,8 @@ def applyLdsLayout(writer, kernel: dict) -> SubtileLdsLayout:
   # into the LdsNumBytes this line overwrites.
   kernel["LdsNumBytes"] = max(1, int(layout.totalSize * kernel["NumLdsBlk"]),
                               lsuReductionBytes(kernel))
+  if mxopt.enabled(kernel, 'lds-ring'): mxopt.lds_ring.lds_ring_reserve_stage_layout(kernel, layout, writer)
+
   if kernel["LdsNumBytes"] > writer.states.archCaps["DeviceLDS"]:
     writer.states.overflowedResources = _LDS_OVERFLOW_RESOURCE_CODE
   return layout

@@ -820,7 +820,7 @@ def _grComputeRowPartition_legacy(module, kernel, writer, tileInfo, waveId, rowO
   differ under the "modtile" ownership, where LDS partition p keeps its n
   strips but its pair part starts at global tile p*(n-1).
   """
-  if (mxopt.enabled(kernel, 'k-loop-unroll')
+  if (mxopt.enabled(kernel, 'k-loop-unroll', exclude_variants=('mt256',))
           and mxopt.k_loop_unroll.k_loop_unroll_can_apply_wave_partitionlr_offset(kernel)
   ):
       return mxopt.k_loop_unroll.k_loop_unroll_clear_one_wave_row_partition(module, rowOffset)
@@ -1882,7 +1882,7 @@ def _globalReadDTLInitCommonSgpr_legacy(writer, kernel):
         _grDTLInitBase_rowMajor(writer, kernel, module, tc, ti)
       _grDTLInitSwap(writer, module, tc, kernel)
     return module
-  if (mxopt.enabled(kernel, 'k-loop-unroll')
+  if (mxopt.enabled(kernel, 'k-loop-unroll', exclude_variants=('mt256',))
           and mxopt.k_loop_unroll.k_loop_unroll_can_apply_wave_partitionlr_offset(kernel)
   ):
       return mxopt.k_loop_unroll.k_loop_unroll_initialize_data_stage_bases(module, writer)

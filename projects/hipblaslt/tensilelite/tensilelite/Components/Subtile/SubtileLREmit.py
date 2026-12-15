@@ -262,6 +262,10 @@ def _applyWavePartitionLROffset(module, writer, kernel, tileInfo):
   in a 2x4 group), which only distributes the loading work among the cooperating waves:
   both sides resolve to the same LDS rows, LDS row r holds global row r either way.
   """
+  if (mxopt.enabled(kernel, 'k-loop-unroll', exclude_variants=('mt256',))
+          and mxopt.k_loop_unroll.k_loop_unroll_can_apply_wave_partitionlr_offset(kernel)
+  ):
+      return None
   tc = tileInfo.tc
 
   # TDM handles wave partitioning via descriptors
@@ -831,7 +835,7 @@ def _ds_read_comment(tc, sId0, sId1, subIterK, readIdx, mt, k_index, transposed)
       tc, _mt_suffix(mt), sId0, k_label, readIdx)
 
 
-def emitSingleDsRead(tileInfo, sId0, sId1, subIterK, dstTile, swizzled=True, mt=None, k_index=None):
+def emitSingleDsRead(tileInfo, sId0, sId1, subIterK, dstTile, swizzled=True, mt=None, k_index=None, kernel=None):
   """Emit DSLoadB128 instruction(s) for one MMA tile within a subtile.
 
   For wave32 tiles with 8 VGPRs, emits two DSLoadB128 instructions
@@ -920,6 +924,8 @@ def emitSingleDsRead(tileInfo, sId0, sId1, subIterK, dstTile, swizzled=True, mt=
     offsetStride = subtileShapeM * instM * rowStride
     offset = sId0 * offsetStride + sId1 * subtileShapeK * instK * int(tileInfo.bpe)
 
+  if kernel is not None and mxopt.enabled(kernel, 'k-loop-unroll', exclude_variants=('mt256',)):
+    offset = mxopt.k_loop_unroll.k_loop_unroll_mt128_lr_offset(tileInfo, offset)
   dstVgpr = dstTile.regList.indices[0]
   numRegs = len(dstTile.regList.indices)
   numReadsForTile = numRegs // REGS_PER_DS_READ
@@ -1024,3 +1030,4 @@ def localReadLDSBufferSwap(tc, writer, kernel):
     ti_ = writer.states.mxsa.tileInfo if tc == 'MXSA' else writer.states.mxsb.tileInfo
     return emitScaleLRLDSSwap(ti_, writer, kernel)
 
+from ...Components.Subtile import mxopt

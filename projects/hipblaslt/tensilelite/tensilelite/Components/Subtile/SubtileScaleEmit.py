@@ -627,6 +627,8 @@ def lraTileAssignmentScaleSwizzled(writer, kernel):
   return _lraTileAssignmentScaleSwizzled_legacy(writer, kernel)
 
 def _lraTileAssignmentScaleSwizzled_legacy(writer, kernel):
+  if mxopt.common.common_uses_scale_address_override(kernel):
+    return mxopt.common.common_build_scale_read_addresses(writer, kernel)
   module = Module()
   if not kernel["ProblemType"].get("MXBlockA", 0) and not kernel["ProblemType"].get("MXBlockB", 0):
     return module
@@ -824,6 +826,10 @@ def globalReadScalePtrUpdates(tc, writer, kernel, holdOnLastIter=False):
 def globalReadScaleSwizzledDTLInitCommonSgpr(writer, kernel):
   module = Module()
 
+  if (mxopt.enabled(kernel, 'k-loop-unroll', exclude_variants=('mt256',))
+          and mxopt.k_loop_unroll.k_loop_unroll_can_apply_wave_partitionlr_offset(kernel)
+  ):
+      return mxopt.k_loop_unroll.k_loop_unroll_initialize_scale_stage_bases(module, writer)
   wavesize = kernel["WavefrontSize"]
   vgprWaveId = writer.vgprPool.checkOut(1, tag="globalReadScaleSwizzledDTLInitCommonSgpr_vgprWaveId")
   module.addComment0("Compute shared offsets used by m0 in DTL loads")

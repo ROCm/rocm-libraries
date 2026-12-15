@@ -6143,7 +6143,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         item.parent.add(VNop(2, "required after a tensor op"), item.parent.findIndex(item) + 1)
 
     moduleKernelBody.addBody(module)
-    if mxopt.enabled(kernel, 'specialized-prologue', exclude_variants=('mt16',)): mxopt.common.common_apply_issue_spacing(moduleKernelBody, self)
+    if (mxopt.common.common_can_apply_issue_spacing(kernel)
+    ):
+        mxopt.common.common_apply_issue_spacing(moduleKernelBody, self)
     self.checkResources(kernel, moduleKernelBody) # check resource available or not
     self.applyOverflowVerdict(kernel, moduleKernelBody)
 

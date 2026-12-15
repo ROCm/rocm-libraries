@@ -5837,7 +5837,11 @@ class LogicalScheduler:
             # vmcnt(N_gr1) so both prefetch batches are in flight at once. This
             # is independent of the MT0 clustering above. Off outside MXF4 so
             # other subtile kernels keep develop's emission order.
+            # Reuse the native two-batch preloop overlap for the exact MXFP8
+            # ring: its five disjoint stages remove the two-stage overwrite.
             do_reorder = bool(self._kernel) and isMxf4SubtilePath(self._kernel)
+            if mxopt.enabled(self._kernel or {}, 'lds-ring'):
+                do_reorder = mxopt.lds_ring.lds_ring_can_build_preloop(self)
             if maxUnroll > 1:
                 preloop_ops = []
                 for uid in range(maxUnroll):
@@ -6189,6 +6193,10 @@ class LogicalScheduler:
                             shadow_reserve if pi in shadow_tail else None),
                         followerSlots=followerSlots)
                     body_mfma_base += current_mfmas
+                    if (mxopt.enabled(kernel, 'lds-ring')
+                            and mxopt.lds_ring.lds_ring_can_defer_stage_frontier(k, label)
+                    ):
+                        scheduled = mxopt.lds_ring.lds_ring_defer_stage_frontier(em_list, scheduled)
                     partModule.add(scheduled)
                 else:
                     for em in em_list:
@@ -6398,6 +6406,10 @@ class LogicalScheduler:
             if not isGfx1250:
                 module = insertScaleFixMfmaWait(module, selectors)
             checkScaleFixOrder(module, selectors, "%s: %s" % (writer.states.kernelName, label))
+        if (mxopt.enabled(kernel, 'lds-ring')
+                and mxopt.lds_ring.lds_ring_can_recount_loop_waits(label)
+        ):
+            module = mxopt.lds_ring.lds_ring_recount_loop_waits(label, module, writer)
         return module
 
     def _followsLoopTail(self, label) -> bool:
@@ -6665,6 +6677,9 @@ class LogicalScheduler:
         # Owner falls through to PostLoopInitInNGLL; every other WG -> plainNGLL.
         module.add(self._emitFusedFrontGuard(writer, kernel, label, plainLabel))
         module.addComment0(f"{label}_PostLoopInitInNGLL")
+        if (mxopt.enabled(kernel, 'lds-ring')
+        ):
+            mxopt.lds_ring.lds_ring_copy_ngll_request_ids(emitted_3d, initEmitted, writer)
         # Stage 2 (init-hoist): compute the fused store's write indices (coord0/1,
         # cinRowPtr, coutRowPtrD) in the owner's PostLoopInitInNGLL arm. This is pure
         # data-independent VALU (reads Serial / WorkGroup0/1 / strides only — see
@@ -6938,6 +6953,9 @@ class LogicalScheduler:
             module.add(fusedPrelude)
         # The woven store is generated in capture mode first. Its actual ACC-read
         # instructions and Phase1/Phase2 gaps then drive terminal-MFMA placement.
+        if (mxopt.enabled(kernel, 'lds-ring')
+        ):
+            mxopt.lds_ring.lds_ring_copy_nll_request_ids(emitted_3d, fusedEmitted, writer)
         # The fused epilogue weaves: the planner moves last-subIterK MFMAs into
         # store gaps. Tiles <=256x256 have occupancy headroom; MT>256x256
         # (256x320 and 320x256) first lends K=0 A/B (+ unused scale) so store
@@ -8222,6 +8240,14 @@ class LogicalScheduler:
         from rocisa.container import sgpr
 
         module = Module("Preloop")
+        if mxopt.enabled(kernel, 'lds-ring') and mxopt.lds_ring.lds_ring_n512_gate(kernel):
+            module.add(mxopt.lds_ring.lds_ring_n512_emit(self, writer, kernel))
+
+
+        if mxopt.enabled(kernel, "lds-ring") and mxopt.lds_ring.lds_ring_mt128_gate(kernel):
+            module.add(mxopt.lds_ring.lds_ring_mt128_emit(self, writer, kernel))
+        if mxopt.enabled(kernel, "lds-ring") and mxopt.lds_ring.lds_ring_splitk128_gate(kernel):
+            module.add(mxopt.lds_ring.lds_ring_splitk128_emit(self, writer, kernel))
         if persistentSpatialCluster(kernel) and kernel.get("ClusterBarrier", True):
             from .ClusterBarrier import subtileClusterBarrierWait
             # Consume the prologue/re-entry arrival before either the first GR
@@ -8288,6 +8314,7 @@ class LogicalScheduler:
                                          before=None,
                                          source=None))
             self._foldInjectedIntoPreloop = True
+            self._mxfp8FoldModuleId = new_id
 
             # Pre-loop scheduling (Change B): computePostLoopFusedStore may have split the
             # scale-pointer load off from the guard body (isScalarScale + hoist enabled).
@@ -8513,10 +8540,16 @@ class LogicalScheduler:
                 instructions=[writer.a2aPrefetchSegment(kernel, writer.tPA, writer.tPB, 1,
                                                         Label("SkipToNLL", ""))]))
 
+        if (mxopt.enabled(kernel, 'lds-ring')
+        ):
+            done, module = mxopt.lds_ring.lds_ring_dispatch_ring_preloop(kernel, module, self, writer)
         preloop = self._emitLoop(writer, kernel, "PRELOOP",
                                  preloop_emitted, schedule=False)
         self._preloopSchedule = preloop
         module.add(preloop)
+        if (mxopt.enabled(kernel, 'lds-ring')
+        ):
+            mxopt.lds_ring.lds_ring_branch_to_generic_loop(done, module, writer)
         return module
 
     def _emitMainloopPhase(self, writer, kernel, plsin, isGfx1250, exitLabels):
@@ -8584,6 +8617,9 @@ class LogicalScheduler:
                 module.add(_STtraceData(comment="trace: emit M0 to SQTT"))
             _emitBodySetupBranch(
                 module, bodies[ui], setups[ui], branches[ui], hoist=isGfx1250)
+        if (mxopt.enabled(kernel, "k-loop-unroll")
+                and mxopt.k_loop_unroll.k_loop_unroll_is_mt256(kernel)):
+            module = mxopt.k_loop_unroll.k_loop_unroll_mt256_main(kernel, module, self, writer, bodies)
         return module
 
     def emitMainAndExitLoops(self, writer, kernel, tensorParametersA=None, tensorParametersB=None):
@@ -8694,6 +8730,17 @@ class LogicalScheduler:
             plsinFusedExitLabel = Label("SkipPostLoopStore", "")
 
         module.add(self._emitPreloopPhase(writer, kernel, plsin, endLabel))
+        if (mxopt.enabled(kernel, 'k-loop-unroll', exclude_variants=('mt256',))
+        ):
+            mxopt.k_loop_unroll.k_loop_unroll_append_fixed_k_tiles(
+                endLabel,
+                kernel,
+                module,
+                plsin,
+                plsinFusedExitLabel,
+                self,
+                writer,
+            )
 
         exitLabels = [Label(f"ExitC{ui}", "") for ui in range(uf - 1)]
         mainloop = self._emitMainloopPhase(writer, kernel, plsin,
@@ -9366,6 +9413,8 @@ class LogicalScheduler:
             nll_copy = copy.deepcopy(self._nll_emitted)
             emitter.populate(nll_copy, unroll_iter=ui)
             self._nll_per_unroll.append(nll_copy)
+
+        if mxopt.enabled(kernel, 'lds-ring'): mxopt.lds_ring.lds_ring_populate_ring_schedules(emitter, kernel, self)
 
         # The four-deep tail is built here rather than in build() so it sees the
         # same post-assign_vgpr_tiles state the other variants do. It has no
