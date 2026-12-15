@@ -1,9 +1,9 @@
 # Copyright © Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier:  MIT
 
-"""Compile the pinned CDNA SDPA backward dSink-reduce objects (gfx950): the kernel that reduces the sink-term workspace into dSink.
+"""Compile the pinned SDPA backward dSink-reduce objects (all 5 arches): the kernel that reduces the sink-term workspace into dSink.
 
-    python -m generators.gen_sdpa_bwd_dsink_reduce --arch gfx950 --out-dir <content root>
+    python -m generators.gen_sdpa_bwd_dsink_reduce --arch <arch> --out-dir <content root>
 
 One op's objects (``sdpa_bwd_dsink_reduce``). The build, the layout checks, the gates and the
 manifest are shared with the other backward ops in ``_sdpa_bwd_cdna_build``. The rows are

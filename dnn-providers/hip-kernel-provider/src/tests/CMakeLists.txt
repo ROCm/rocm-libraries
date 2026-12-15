@@ -505,6 +505,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 ShipsUniqueObjectsAndOneTopServeAllPerClass
                 ShipsTheF32Objects
                 RanksTheNarrowerBucketFirst
+                RanksDefaultTilesAboveShortQueryCompanionsAtLongSeq
                 ShipsTheWideAndPairBuckets
                 StagesTheHeadDim256KeysInChunksOn64KiBParts
                 EveryKernelDeclaresItsFamilysSignature
@@ -577,6 +578,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
                 IsOnePackWithAGraphMatchAndOneKernelScopedMatcher
                 ShipsEverySpecializedAndGenericVariantOnce
                 RanksTheNarrowestServingObjectFirst
+                RanksNarrowerTiersAboveWiderPreferredTiles
                 EveryKernelDeclaresTheFiftyFiveSlotSignature
         )
         # Comprehensive tier by the KnobTuples suffix, as the CDNA engines' sweeps above.
@@ -598,6 +600,7 @@ if(HIPDNN_ENABLE_KERNEL_INGESTOR)
             EXPECTED_CASES
                 IsOnePackWithAGraphMatchAndOneKernelScopedMatcher
                 ShipsEveryVariantOnce
+                RanksNarrowerTiersAboveWiderPreferredTiles
                 EveryKernelDeclaresTheFiftyEightSlotSignature
         )
         hkp_register_census_tests(
