@@ -6,11 +6,6 @@ comparison of its winners with ``qk_lookahead``.
 One subcommand per step of the sweep, run from ``rocke/library`` with the rocke
 packages installed:
 
-``prep OUT --jobs 20 <attention_combo_sweep walk flags>``
-    CPU only. For every configuration ``attention_combo_sweep`` walks with the same
-    flags: the tool's own host validation and the gfx942 dense runner's exact
-    compile, the code object stored as ``OUT/hsaco/<spec_hash>.hsaco``, one row per
-    configuration in ``OUT/manifest.jsonl``.
 ``staged OUT --batch B --heads 32 --kv-heads H --seqlen S [--jobs 20] [--t ...]``
     Stage 1 for ``gfx942_dense_persist_aot``: exhaustive block coordinate descent
     inside each T value (``block_m`` x ``block_n`` x ``waves_per_eu``). Per T value:
@@ -55,8 +50,8 @@ arguments packed once, instead of dispatch's binding, which re-validates and
 re-packs in Python on every launch.
 
 Knob blocks:
-  T   (outer loop) block_m {256, 128, 512} x block_n {64, 32, 128} x waves_per_eu
-      {1, 2, 3}
+  T   (outer loop) block_m {256, 128} x block_n {64, 32} x waves_per_eu
+      {1, 2, 3}: 12
   L   lds_num_buffers x lds_row_pad x v_reg_prefetch x use_cfvst (+ use_v_swizzle,
       v_row_pad): 308
   S1  iglp / iglp_mode x pv_sched_fence_mask: 42
@@ -74,12 +69,14 @@ import math
 import sys
 import time
 from collections.abc import Callable
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
 SPEC_ID = "gfx942_dense_persist_aot"
-
+DEFAULT_T_GRID = tuple(
+    (bm, bn, w) for bm in (256, 128) for bn in (64, 32) for w in (1, 2, 3)
+)
 
 # ------------------------------------------------------------------- direct launch
 
@@ -118,33 +115,6 @@ def direct_call(result, tensors, stream, arch: str = "gfx942") -> Callable[[], N
 
 
 # ---------------------------------------------------------------------------- prep
-
-
-def walk_args(ap: argparse.ArgumentParser) -> argparse.ArgumentParser:
-    ap.add_argument("out")
-    ap.add_argument("--jobs", type=int, default=20)
-    ap.add_argument("--arch", default="gfx942")
-    ap.add_argument("--dtype", default="bf16")
-    ap.add_argument("--batch", type=int, default=1)
-    ap.add_argument("--heads", type=int, default=32)
-    ap.add_argument("--kv-heads", type=int, default=8)
-    ap.add_argument("--head-dim", type=int, nargs="+", default=[128])
-    ap.add_argument("--seqlen-q", type=int, nargs="+", default=[1024])
-    ap.add_argument("--seqlen-k", type=int, nargs="+", default=[1024])
-    ap.add_argument("--kv-block-size", type=int, default=16)
-    ap.add_argument("--sliding-window", type=int, default=0)
-    ap.add_argument("--num-cus", type=int, default=0)
-    ap.add_argument("--causal", action=argparse.BooleanOptionalAction, default=True)
-    ap.add_argument("--candidate-prefix", default="")
-    ap.add_argument("--tuning-id-prefix", default="")
-    ap.add_argument(
-        "--sweep-level", choices=("production", "full"), default="production"
-    )
-    ap.add_argument("--tuning-sample", type=int, default=256)
-    ap.add_argument("--seed", type=int, default=7)
-    ap.add_argument("--offset", type=int, default=0)
-    ap.add_argument("--limit", type=int, default=0)
-    return ap
 
 
 def _store_hsaco(hsaco_dir: str, spec_hash: str, data: bytes) -> str:
@@ -266,47 +236,6 @@ def _prep_fast(payload: tuple) -> dict:
     return row
 
 
-def cmd_prep(args: argparse.Namespace) -> int:
-    args.use_fp8 = False
-    from benchmarks.common.attention_combo_sweep import _spec_kind, iter_shard
-
-    hsaco_dir = Path(args.out) / "hsaco"
-    hsaco_dir.mkdir(parents=True, exist_ok=True)
-    t0 = time.time()
-    rows, n = [], 0
-    with ProcessPoolExecutor(max_workers=args.jobs) as pool:
-        futs = []
-        for index, req, result in iter_shard(args):
-            if result is None or _spec_kind(result.spec) != "dense":
-                continue
-            payload = (index, req, result.candidate.name, result.spec, str(hsaco_dir))
-            futs.append(pool.submit(_prep, payload))
-            n += 1
-        print(
-            f"walked {n} configs in {time.time() - t0:.1f}s; prepping on "
-            f"{args.jobs} workers",
-            flush=True,
-        )
-        for i, f in enumerate(as_completed(futs), 1):
-            rows.append(f.result())
-            if i % 1000 == 0:
-                print(f"  {i}/{n} prepped, {time.time() - t0:.0f}s", flush=True)
-    rows.sort(key=lambda r: r["index"])
-    with (Path(args.out) / "manifest.jsonl").open("w") as f:
-        for r in rows:
-            f.write(json.dumps(r) + "\n")
-    bad = [r for r in rows if r["reason"] or r.get("compile_error")]
-    mean = sum(r["prep_s"] for r in rows) / max(len(rows), 1)
-    print(
-        f"PREP {len(rows) - len(bad)} ready, {len(bad)} invalid/failed of {n} in "
-        f"{time.time() - t0:.1f}s wall; mean {mean:.2f}s per config on one worker",
-        flush=True,
-    )
-    for r in bad[:5]:
-        print("  ", r["tuning_id"], r["reason"] or r.get("compile_error"))
-    return 0
-
-
 # -------------------------------------------------------------------------- staged
 
 
@@ -385,36 +314,112 @@ def _shape_tag(batch: int, heads: int, kv_heads: int, seqlen: int) -> str:
     return f"b{batch}_hq{heads}_hkv{kv_heads}_s{seqlen}"
 
 
-def _fp32_reference(tensors: dict, reference: Callable):
-    """fp32 reference one batch element at a time (same math as _reference; its full
-    B x Hq x S x S fp32 score matrix does not fit the GPU at B16 S8192)."""
-    import torch
+def _init_gpu() -> None:
+    """ROCm runtime preflight without torch."""
+    from rocke.runtime.comgr import prefer_bundled_lib
+    from rocke.runtime.hip_module import get_device_count
 
-    q, k, v = tensors["_dense_q"], tensors["_dense_k"], tensors["_dense_v"]
-    return torch.cat(
-        [
-            reference(
-                q[i : i + 1], k[i : i + 1], v[i : i + 1], causal=True, sliding_window=0
-            )
-            for i in range(q.shape[0])
-        ]
+    prefer_bundled_lib()
+    if get_device_count() == 0:
+        raise SystemExit(
+            "no HIP device visible; check the allocation and ROCR_VISIBLE_DEVICES"
+        )
+
+
+def _dense_device_tensors(req, seed: int):
+    """Torch-free BF16 Q/K/V/O on DeviceArray (unit-scale Q/K/V, NaN-poisoned O)."""
+    import numpy as np
+    from rocke.numeric.bf16 import f32_to_bf16
+    from rocke.runtime.device_array import DeviceArray
+
+    rng = np.random.default_rng(seed)
+    q_bits = f32_to_bf16(
+        rng.standard_normal(
+            (req.batch, req.seqlen_q, req.nhead_q, req.hdim_q), dtype=np.float32
+        )
     )
+    k_bits = f32_to_bf16(
+        rng.standard_normal(
+            (req.batch, req.seqlen_k, req.nhead_k, req.hdim_q), dtype=np.float32
+        )
+    )
+    v_bits = f32_to_bf16(
+        rng.standard_normal(
+            (req.batch, req.seqlen_k, req.nhead_k, req.hdim_v), dtype=np.float32
+        )
+    )
+    poison = np.full(q_bits.shape, 0xFFFF, dtype=np.uint16)
+    tensors = {
+        "q": DeviceArray(q_bits, "bf16"),
+        "k": DeviceArray(k_bits, "bf16"),
+        "v": DeviceArray(v_bits, "bf16"),
+        "out": DeviceArray(poison, "bf16"),
+    }
+    return tensors, (q_bits, k_bits, v_bits), poison
+
+
+def _fp32_reference(q_bits, k_bits, v_bits, *, chunk: int = 128):
+    """Chunked causal GQA SDPA in NumPy FP32 (bottom-right aligned: k <= q + sk - sq)."""
+    import numpy as np
+    from rocke.numeric.bf16 import bf16_to_f32
+
+    q = bf16_to_f32(q_bits)
+    k = bf16_to_f32(k_bits)
+    v = bf16_to_f32(v_bits)
+    batch, sq, hq, d = q.shape
+    _, sk, hkv, _ = k.shape
+    gqa = hq // hkv
+    scale = np.float32(1.0 / math.sqrt(d))
+    offset = sk - sq
+    result = np.empty((batch, sq, hq, v.shape[-1]), dtype=np.float32)
+    key_indices = np.arange(sk)[None, :]
+    for b in range(batch):
+        for h in range(hkv):
+            first, last = h * gqa, (h + 1) * gqa
+            kt = k[b, :, h, :].T
+            val = v[b, :, h, :]
+            for qs in range(0, sq, chunk):
+                qe = min(qs + chunk, sq)
+                query = q[b, qs:qe, first:last, :].transpose(1, 0, 2)
+                scores = np.matmul(query, kt)
+                scores *= scale
+                masked = key_indices > (np.arange(qs, qe)[:, None] + offset)
+                np.copyto(scores, -np.inf, where=masked[None, :, :])
+                scores -= np.max(scores, axis=-1, keepdims=True)
+                np.exp(scores, out=scores)
+                scores /= np.sum(scores, axis=-1, keepdims=True)
+                result[b, qs:qe, first:last, :] = np.matmul(scores, val).transpose(
+                    1, 0, 2
+                )
+    return result
+
+
+def _max_abs_bf16(out_dev, ref, *, chunk: int = 256) -> float:
+    """Max absolute error between a BF16 DeviceArray and an FP32 reference."""
+    import numpy as np
+    from rocke.numeric.bf16 import bf16_to_f32
+
+    bits = out_dev.read()
+    max_abs = 0.0
+    for b in range(ref.shape[0]):
+        for qs in range(0, ref.shape[1], chunk):
+            sl = slice(qs, qs + chunk)
+            actual = bf16_to_f32(bits[b, sl])
+            if not np.isfinite(actual).all():
+                return float("nan")
+            diff = float(np.abs(actual - ref[b, sl]).max())
+            if diff > max_abs:
+                max_abs = diff
+    return max_abs
 
 
 def cmd_staged(args: argparse.Namespace) -> int:
     prep_fn = _prep_fast if args.one_build else _prep
 
-    from benchmarks.common.attention_combo_sweep import (
-        _dense_tensors,
-        _flops,
-        _reference,
-        _row_skeleton,
-        init_torch_first,
-    )
-
-    init_torch_first()
+    _init_gpu()
     import kernels.gfx942.attention_dense as kd
-    import torch
+    from benchmarks.common.attention_combo_sweep import _flops, _row_skeleton
+    from benchmarks.gfx942.attention.prefill.bench_rocke_7way_specs import _hip_stream
     from dispatch.attention import (
         ATTENTION_EXECUTION_REGISTRY,
         AttentionRequest,
@@ -423,7 +428,9 @@ def cmd_staged(args: argparse.Namespace) -> int:
     from kernels.common.attention_dense_spec import attention_dense_cache_key
     from rocke.dispatch.core import spec_identity
     from rocke.runtime import KernelLauncher, synchronize_and_release, time_launches
+    from rocke.runtime.hip_module import Runtime
 
+    rt = Runtime()
     out_dir = Path(args.out)
     hsaco_dir = out_dir / "hsaco"
     hsaco_dir.mkdir(parents=True, exist_ok=True)
@@ -447,10 +454,11 @@ def cmd_staged(args: argparse.Namespace) -> int:
     cand = next(
         c for c in ATTENTION_EXECUTION_REGISTRY.candidates() if c.spec_id == SPEC_ID
     )
-    stream = torch.cuda.current_stream().cuda_stream
-    tensors = _dense_tensors(req, 7)
-    ref = _fp32_reference(tensors, _reference)
-    torch.cuda.empty_cache()
+    tensors, (q_bits, k_bits, v_bits), poison = _dense_device_tensors(req, 7)
+    ref = _fp32_reference(q_bits, k_bits, v_bits)
+    del q_bits, k_bits, v_bits
+    stream_cm = _hip_stream()
+    stream = stream_cm.__enter__()
     tag = _shape_tag(args.batch, args.heads, args.kv_heads, args.seqlen)
     sink = (out_dir / f"staged_{tag}.jsonl").open("a")
     sp = out_dir / f"staged_{tag}_summary.jsonl"
@@ -474,7 +482,7 @@ def cmd_staged(args: argparse.Namespace) -> int:
         config whose first timing batch is above cut x the best full-timed time so
         far (ref_us or any config of this call) keeps that one batch (row
         cut=True)."""
-        todo, out, idx = [], [], 0
+        todo, out = [], []
         cutref = [ref_us]
 
         def note(us):
@@ -505,7 +513,7 @@ def cmd_staged(args: argparse.Namespace) -> int:
             i: pool.submit(
                 prep_fn,
                 (
-                    idx + i,
+                    i,
                     req,
                     out[i][3].candidate.name,
                     out[i][3].spec,
@@ -535,15 +543,10 @@ def cmd_staged(args: argparse.Namespace) -> int:
                     def call(b=binding):
                         b.launch(stream=stream)
 
-                    tensors["out"].zero_()
+                    tensors["out"].write(poison)
                     call()
-                    torch.cuda.synchronize()
-                    max_abs = float(
-                        (tensors["out"].reshape_as(ref).float() - ref)
-                        .abs()
-                        .max()
-                        .item()
-                    )
+                    rt.wait_stream(stream)
+                    max_abs = _max_abs_bf16(tensors["out"], ref)
                     if args.direct:  # the runner's own launcher, args packed once
                         call = direct_call(res, tensors, stream)
                     vals = [
@@ -598,12 +601,7 @@ def cmd_staged(args: argparse.Namespace) -> int:
     Ts = (
         [tuple(int(x) for x in t.split(",")) for t in args.t]
         if args.t
-        else [
-            (bm, bn, w)
-            for bm in (256, 128, 512)
-            for bn in (64, 32, 128)
-            for w in (1, 2, 3)
-        ]
+        else list(DEFAULT_T_GRID)
     )
     done = set()
     if args.resume and sp.exists():
@@ -706,6 +704,7 @@ def cmd_staged(args: argparse.Namespace) -> int:
     pool.shutdown()
     sink.close()
     summary.close()
+    stream_cm.__exit__(None, None, None)
     print(f"STAGED_DONE {time.time() - t_all:.0f}s", flush=True)
     return 0
 
@@ -726,8 +725,8 @@ def cmd_ok(args: argparse.Namespace) -> int:
 
 
 def cmd_stage2(args: argparse.Namespace) -> int:
-    import torch
-    from benchmarks.common.attention_combo_sweep import _dense_tensors, _reference
+    _init_gpu()
+    from benchmarks.gfx942.attention.prefill.bench_rocke_7way_specs import _hip_stream
     from dispatch.attention import (
         ATTENTION_EXECUTION_REGISTRY,
         AttentionRequest,
@@ -735,7 +734,9 @@ def cmd_stage2(args: argparse.Namespace) -> int:
     )
     from rocke.dispatch.core import spec_identity
     from rocke.runtime import synchronize_and_release, time_launches
+    from rocke.runtime.hip_module import Runtime
 
+    rt = Runtime()
     rows = []
     for name in args.stage1:
         with open(name) as f:
@@ -782,11 +783,11 @@ def cmd_stage2(args: argparse.Namespace) -> int:
         num_cus=0,
         use_fp8=False,
     )
-    stream = torch.cuda.current_stream().cuda_stream
-    tensors = _dense_tensors(req, 7)
-    ref = _fp32_reference(tensors, _reference)
-    torch.cuda.empty_cache()
-
+    tensors, (q_bits, k_bits, v_bits), poison = _dense_device_tensors(req, 7)
+    ref = _fp32_reference(q_bits, k_bits, v_bits)
+    del q_bits, k_bits, v_bits
+    stream_cm = _hip_stream()
+    stream = stream_cm.__enter__()
     # default      = what dispatch_attention selects with no pin
     # dense_default = gfx942_dense pinned with no knobs (its shipped spec)
     dense_cand = next(
@@ -841,11 +842,11 @@ def cmd_stage2(args: argparse.Namespace) -> int:
         def call(b=binding):
             b.launch(stream=stream)
 
-        tensors["out"].zero_()
+        tensors["out"].write(poison)
         call()
-        torch.cuda.synchronize()
-        err = float((tensors["out"].reshape_as(ref).float() - ref).abs().max().item())
-        if not err <= args.tolerance:
+        rt.wait_stream(stream)
+        err = _max_abs_bf16(tensors["out"], ref)
+        if math.isnan(err) or err > args.tolerance:
             sys.exit(f"{name} failed the fp32 check: max|err| {err:.3e}")
         if args.direct:  # the runner's own launcher, args packed once
             call = direct_call(res, tensors, stream)
@@ -913,6 +914,7 @@ def cmd_stage2(args: argparse.Namespace) -> int:
         "skipped": skipped,
         "arms": out,
     }
+    stream_cm.__exit__(None, None, None)
     Path(args.out).write_text(json.dumps(doc, indent=1))
     print("\narm            median_us  vs dense_default  stage1_us  tuning_id")
     for n in sorted(names, key=lambda k: out[k]["median_us"]):
@@ -1055,24 +1057,27 @@ def cmd_update(args: argparse.Namespace) -> int:
 
 
 def cmd_compare(args: argparse.Namespace) -> int:
-    import torch
+    _init_gpu()
     from benchmarks.gfx942.attention.prefill.bench_dense_qkla_vs_aiter import (
         QKLA_KNOBS,
     )
-    from benchmarks.common.attention_combo_sweep import _dense_tensors, _reference
+    from benchmarks.gfx942.attention.prefill.bench_rocke_7way_specs import _hip_stream
     from dispatch.attention import (
         ATTENTION_EXECUTION_REGISTRY,
         AttentionRequest,
         dispatch_attention,
     )
     from rocke.runtime import synchronize_and_release, time_launches
+    from rocke.runtime.hip_module import Runtime
 
+    rt = Runtime()
     tab = {
         (o["B"], o["S"], o["Hkv"]): o for o in json.loads(Path(args.table).read_text())
     }
     only = set(args.shapes)
     C = {c.spec_id: c for c in ATTENTION_EXECUTION_REGISTRY.candidates()}
-    stream = torch.cuda.current_stream().cuda_stream
+    stream_cm = _hip_stream()
+    stream = stream_cm.__enter__()
     results = []
     for key, o in tab.items():
         if only and key not in only:
@@ -1092,9 +1097,9 @@ def cmd_compare(args: argparse.Namespace) -> int:
             diagonal_alignment=1,
             kv_block_size=16,
         )
-        tensors = _dense_tensors(req, 7)
-        ref = _fp32_reference(tensors, _reference)
-        torch.cuda.empty_cache()
+        tensors, (q_bits, k_bits, v_bits), poison = _dense_device_tensors(req, 7)
+        ref = _fp32_reference(q_bits, k_bits, v_bits)
+        del q_bits, k_bits, v_bits
         arms = {}
         for name, sid, knobs in (
             ("default", "gfx942_dense", {}),
@@ -1121,13 +1126,11 @@ def cmd_compare(args: argparse.Namespace) -> int:
             def call(bb=b):
                 bb.launch(stream=stream)
 
-            tensors["out"].zero_()
+            tensors["out"].write(poison)
             call()
-            torch.cuda.synchronize()
-            err = float(
-                (tensors["out"].reshape_as(ref).float() - ref).abs().max().item()
-            )
-            if not err <= 0.03:
+            rt.wait_stream(stream)
+            err = _max_abs_bf16(tensors["out"], ref)
+            if math.isnan(err) or err > 0.03:
                 sys.exit(f"{key} {name}: fp32 check failed, max|err| {err:.3e}")
             call = direct_call(res, tensors, stream)  # the runner's launcher
             arms[name] = {"call": call, "kernel": kname, "max_abs": err}
@@ -1183,7 +1186,7 @@ def cmd_compare(args: argparse.Namespace) -> int:
         )
         Path(args.out).write_text(json.dumps(results, indent=1))
         del tensors, ref
-        torch.cuda.empty_cache()
+    stream_cm.__exit__(None, None, None)
     print("COMPARE_DONE", flush=True)
     return 0
 
@@ -1198,10 +1201,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    walk_args(
-        sub.add_parser("prep", help="CPU-only host validation + compile")
-    ).set_defaults(func=cmd_prep)
-
     st = sub.add_parser("staged", help="stage 1: the staged search")
     st.add_argument("out")
     st.add_argument("--batch", type=int, default=1)
@@ -1214,7 +1213,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--t",
         nargs="*",
         default=None,
-        help="T values as block_m,block_n,wpe (default: all 27)",
+        help="T values as block_m,block_n,wpe (default: the 12 swept values)",
     )
     st.add_argument("--warmup", type=int, default=5)
     st.add_argument("--iters", type=int, default=20)

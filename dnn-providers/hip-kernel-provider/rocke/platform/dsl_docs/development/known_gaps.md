@@ -278,8 +278,10 @@ mirrors; until then, keep emission changes gated by the two tests above.
 `library/dispatch/attention/`
 
 The gfx942 dense prefill kernel has **no C++ twin** of its builder or its arch
-spec; it is built in Python only. The gfx950 one has a C++ builder
-(`library/cpp/instances/gfx950/attention_dense*.cpp`, the twelve stride
+spec; it is built in Python only. The gfx950 one has both a C++ arch spec
+(`platform/cpp/instances/gfx950/attention_dense_spec.cpp`,
+`platform/cpp/include/rocke/instance_gfx950_attention_dense.h`) and a C++
+builder (`library/cpp/instances/gfx950/attention_dense*.cpp`, the twelve stride
 kernargs through `instance_attention_dense_strides.h`), held byte-identical by
 `library/tests/parity/attention_dense_gfx950_emit.{py,c}`. Neither arch has a
 C++ dense selector. The architecture-neutral base spec has a C twin
@@ -289,7 +291,7 @@ C++ dense selector. The architecture-neutral base spec has a C twin
 | What's missing | Where |
 |---|---|
 | A C builder for the gfx942 `build_attention_dense` | `library/cpp/instances/gfx942/` |
-| A C twin of `Gfx942AttentionDenseSpec`, including the `runtime_shape`, `fastdiv_divisors` and `runtime_kernarg_fields` properties | `rocke_attention_dense_spec_t` mirrors only the shared base `AttentionDenseSpec` (validation, decodes, kernel name, preflight) |
+| A C twin of `Gfx942AttentionDenseSpec`, including its Python-only gfx942 knobs (`lds_num_buffers`, `v_reg_prefetch`, `use_cfvst`, `causal_diag_split`, `qk_lookahead`, and the other gfx942-private codegen fields) and the `runtime_shape`, `fastdiv_divisors` and `runtime_kernarg_fields` properties | `rocke_attention_dense_spec_t` mirrors only the shared base `AttentionDenseSpec` (validation, decodes, kernel name, preflight) |
 | A C selector / spec builder | `cpp/instances/common/attention_unified_selectors.cpp` covers the unified tiled path only; dense has no selector to mirror into |
 | The gfx942 kernarg ABI (`attention_dense_signature`, `attention_dense_runtime_args`) | Python only; the hipDNN provider packs these kernargs from its own C++ pack, which restates the stride names and the host stride predicate (`AttentionDenseStrides.hpp`), both pinned to one vectors file (`platform/tests/golden/attention_dense_stride_vectors.json`) |
 
@@ -313,6 +315,23 @@ retiring the C engine. Until then, keep dense emission changes gated by the
 cross-engine parity test and the representative golden above.
 
 **Sign-off:** rocKE attention maintainer, 2026-10-30.
+
+**Recorded `NOT_YET_IMPLEMENTED` scope clauses (`xcd_local` / `qk_lookahead`):**
+
+- **`persist_decode="xcd_local"` on `gfx950`:** `PersistXcdLocal` is
+  arch-neutral (same `{nqb, num_query_heads, gqa}` fast-division triple as
+  `hq_minor_swz`, which gfx950 runs), but `Gfx950AttentionDenseSpec.supported_persist_decodes()`
+  excludes it because it has not yet been validated or timed on gfx950.
+  Unblocked by enabling it on gfx950 with gfx950 numeric, C++ spec-vector, and
+  benchmark verification.
+- **`qk_lookahead=True` scope clauses on `gfx942`:** `supports_attention_dense()`
+  in `library/kernels/gfx942/attention_dense.py` restricts `qk_lookahead` via
+  `NOT_YET_IMPLEMENTED` gates to BF16 D128 top-left causal attention on the
+  persistent grid with `block_m=256`, `block_n=64`, `lds_num_buffers=2`,
+  `v_reg_prefetch=True`, `causal_diag_split=True`, `lds_row_pad=0`, CFVST with
+  `v_row_pad=0` and V swizzle, `persist_decode="xcd_local"`, and no LSE,
+  additive bias, sliding window, sinks, paged KV, `kv_segments > 1`, `iglp`,
+  `pv_priority`, or `pv_sched_fence_mask`.
 
 ## 8. Tiling primitives — Python-only authoring layer
 

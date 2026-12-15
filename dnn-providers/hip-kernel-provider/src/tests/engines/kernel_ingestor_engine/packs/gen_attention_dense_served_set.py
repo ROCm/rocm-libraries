@@ -58,7 +58,11 @@ _BIAS = ({"use_additive_bias": True}, (("use_additive_bias", 1),))
 # The orders gfx950's spec accepts (the shared registry also holds gfx942's xcd_local).
 _GFX950_DECODES = (
     "auto",
-    *(d for d in PERSIST_DECODES if d in Gfx950AttentionDenseSpec.supported_persist_decodes()),
+    *(
+        d
+        for d in PERSIST_DECODES
+        if d in Gfx950AttentionDenseSpec.supported_persist_decodes()
+    ),
 )
 _FLIPS = {
     "gfx950": {

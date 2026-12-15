@@ -1910,6 +1910,12 @@ def _build_attention_dense_single_buffer(
     # time, Q loaded row-contiguous and transposed through LDS.
     QKLA = spec.qk_lookahead
     KSWZ = QKLA
+
+    def kswz_key(row):
+        """K swizzle key of LDS row ``row``: (row & 7) << 3 elements, the 16 B chunk
+        XOR the K DMA writer and the qk_lookahead K reader both apply."""
+        return b.shl(b.land(row, b.const_i32(7)), b.const_i32(3))
+
     USE_VPF = _use_vpf(spec)
     USE_PIPELINE = USE_KDB or USE_VPF
     K_BUFS = spec.lds_num_buffers
@@ -2470,12 +2476,14 @@ def _build_attention_dense_single_buffer(
                     kv_row = paged_kv_row(b, wphys_base, gkey, spec.block_size)
                 else:
                     kv_row = gkey
-                if kswz and QKLA and wphys_base is None:
-                    # qk_lookahead: the row part is a multiple of the 128-element row,
-                    # so the swizzle XOR only changes the lane column. The lane term
-                    # 2 * (gcol ^ swizzle) is loop-invariant (one VGPR per row slot),
-                    # and each row adds its uniform byte offset to it.
-                    ks_ = b.shl(b.land(row, b.const_i32(7)), b.const_i32(3))
+                if kswz:
+                    # qk_lookahead: lane writes LDS col 2*lane; fetch the logical col
+                    # the 16 B-chunk XOR swizzle maps there (XOR is its own inverse).
+                    # The row part is a multiple of the 128-element row, so the XOR
+                    # only changes the lane column. The lane term 2 * (gcol ^ swizzle)
+                    # is loop-invariant (one VGPR per row slot), and each row adds its
+                    # uniform byte offset to it.
+                    ks_ = kswz_key(row)
                     lane_x = b.mul(b.xor(gcol, ks_), b.const_i32(2))
                     uni2 = b.add(
                         b.mul(k_base, b.const_i32(2)),
@@ -2488,15 +2496,6 @@ def _build_attention_dense_single_buffer(
                     yield
                     continue
                 voff = b.add(b.add(k_base, b.mul(kv_row, _stride_k())), gcol)
-                if kswz:
-                    # Lane writes LDS col 2*lane; fetch the logical col that the
-                    # 16 B-chunk XOR swizzle maps there (XOR is its own inverse).
-                    # Applied to the whole per-tile offset (its row/tile part is a
-                    # multiple of the 128-elem row, so only the lane col changes),
-                    # which keeps one lane base instead of 8 hoisted per-row ones.
-                    km = b.land(row, b.const_i32(7))
-                    ks_ = b.shl(km, b.const_i32(3))
-                    voff = b.xor(voff, ks_)
                 b.async_buffer_load_lds_addr(
                     rsrc,
                     row_base,
@@ -3069,7 +3068,7 @@ def _build_attention_dense_single_buffer(
             order = [(ks, nsub) for ks in range(K_STEPS) for nsub in range(N_SUB)]
             # One lane base; the swizzle's chunk offset (t % 4) * 16 goes in by XOR.
             k_h8 = b.mul(lane_h, b.const_i32(8))
-            k_swz = b.shl(b.land(lane_m, b.const_i32(7)), b.const_i32(3))
+            k_swz = kswz_key(lane_m)
             # The base in bytes, built from byte terms (not a shifted element base),
             # so the per-read XOR needs no shift of its own.
             k_a2 = b.add(

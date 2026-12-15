@@ -188,15 +188,20 @@ inline std::optional<AttentionDenseGridOrder> parseNonpersistDecode(std::string_
     return order;
 }
 
+/// Every persist_decode parsePersistDecode() accepts (the runtime-shape ones of
+/// `PERSIST_DECODES`), in AttentionDensePersistDecode order.
+inline constexpr std::array<AttentionDensePersistDecode, 5> RUNTIME_PERSIST_DECODES{
+    AttentionDensePersistDecode::QB_MAJOR,
+    AttentionDensePersistDecode::HKV_MAJOR,
+    AttentionDensePersistDecode::BT_HKV_MINOR,
+    AttentionDensePersistDecode::HQ_MINOR_SWZ,
+    AttentionDensePersistDecode::XCD_LOCAL};
+
 /// A `persist_decode` with fast-division divisors; `auto`, gqa_pair and gqa_pair_2phase
 /// are refused.
 inline std::optional<AttentionDensePersistDecode> parsePersistDecode(std::string_view name)
 {
-    for(const auto decode : {AttentionDensePersistDecode::QB_MAJOR,
-                             AttentionDensePersistDecode::HKV_MAJOR,
-                             AttentionDensePersistDecode::BT_HKV_MINOR,
-                             AttentionDensePersistDecode::HQ_MINOR_SWZ,
-                             AttentionDensePersistDecode::XCD_LOCAL})
+    for(const auto decode : RUNTIME_PERSIST_DECODES)
     {
         if(name == persistDecodeName(decode))
         {
@@ -321,10 +326,13 @@ inline std::optional<std::string> gridIllegality(const AttentionDenseGrid& grid,
     {
         return "num_persistent must be positive, got " + std::to_string(grid.numPersistent);
     }
+    // hq_minor_swz and xcd_local both give each XCD a band of Hq / CHIPLET_NUM_XCDS heads
+    // and num_persistent / CHIPLET_NUM_XCDS CTAs (`heads_and_ctas_split_over_xcds`).
+    const bool headsAndCtasSplitOverXcds
+        = shape.numQueryHeads % CHIPLET_NUM_XCDS == 0 && grid.numPersistent % CHIPLET_NUM_XCDS == 0;
     if(grid.decode == AttentionDensePersistDecode::HQ_MINOR_SWZ)
     {
-        if(shape.numQueryHeads % CHIPLET_NUM_XCDS != 0
-           || grid.numPersistent % CHIPLET_NUM_XCDS != 0)
+        if(!headsAndCtasSplitOverXcds)
         {
             return "hq_minor_swz needs num_query_heads (" + std::to_string(shape.numQueryHeads)
                    + ") and num_persistent (" + std::to_string(grid.numPersistent)
@@ -337,9 +345,7 @@ inline std::optional<std::string> gridIllegality(const AttentionDenseGrid& grid,
                    + std::to_string(queryBlocks(shape));
         }
     }
-    if(grid.decode == AttentionDensePersistDecode::XCD_LOCAL
-       && (shape.numQueryHeads % CHIPLET_NUM_XCDS != 0
-           || grid.numPersistent % CHIPLET_NUM_XCDS != 0))
+    if(grid.decode == AttentionDensePersistDecode::XCD_LOCAL && !headsAndCtasSplitOverXcds)
     {
         return "xcd_local needs num_query_heads and num_persistent divisible by "
                "chiplet_num_xcds "

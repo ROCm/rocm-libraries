@@ -393,27 +393,26 @@ def test_bf16_d128_kdb_and_vpf_have_independent_lds_footprints():
 
 
 def _compiled_lds_bytes(kernel) -> int:
-    """``group_segment_fixed_size`` of ``kernel`` compiled for gfx942; skips when the
-    comgr toolchain or the HSACO reader is unavailable. Same reader as
+    """``group_segment_fixed_size`` of ``kernel`` compiled for gfx942. A host without
+    comgr for gfx942 or the HSACO tools skips, and fails instead under
+    ``ROCKE_REQUIRE_COMPILER_TOOLS=1`` (the compiler-tools CTest entry); a compile
+    error is the kernel's and fails. Same reader as
     ``test_attention_tiled_3d_reduce_lds._compiled_lds_bytes``, ported rather than
     imported for the reason the module docstring gives for ``_lds_pool_bytes``."""
-    try:
-        from rocke.helpers.compile import compile_kernel
-
-        art = compile_kernel(kernel, arch="gfx942", capture_ir_text=False)
-    except (ImportError, OSError, RuntimeError) as e:  # pragma: no cover
-        pytest.skip(f"comgr toolchain unavailable: {e}")
     from rocke.analysis.isa import analyze_hsaco
+    from rocke.tests.comgr import compile_kernel_or_skip
+    from rocke.tests.compiler_tools import require_hsaco_tools, require_tools_or_skip
 
+    require_hsaco_tools()
+    art = compile_kernel_or_skip(kernel, arch="gfx942")
     with tempfile.NamedTemporaryFile(suffix=".hsaco") as fh:
         fh.write(bytes(art.hsaco))
         fh.flush()
         try:
             lds = analyze_hsaco(Path(fh.name)).resources.lds_bytes
         except (FileNotFoundError, RuntimeError) as e:  # pragma: no cover
-            pytest.skip(f"HSACO introspection tool unavailable: {e}")
-    if lds is None:  # pragma: no cover - metadata shape drift
-        pytest.skip("could not parse group_segment_fixed_size from HSACO")
+            require_tools_or_skip(f"HSACO introspection tool unavailable: {e}")
+    assert lds is not None, "no group_segment_fixed_size in the HSACO metadata"
     return lds
 
 

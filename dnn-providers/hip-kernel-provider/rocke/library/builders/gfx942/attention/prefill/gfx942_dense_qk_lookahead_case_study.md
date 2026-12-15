@@ -31,7 +31,7 @@ Values swept and the stage each knob is searched in are listed below.
 | Parameter | Value |
 |---|---|
 | GPU | (`gfx942`, 304 CUs) |
-| Repository / branch | [ROCm/rocm-libraries](https://github.com/ROCm/rocm-libraries), `develop` |
+| Repository / branch | [ROCm/rocm-libraries](https://github.com/ROCm/rocm-libraries), `develop` at `457ccc7551db4f341f16098f9a1dabcd47ed3b68` (all six hashes below match `develop` from `457ccc7551db4f341f16098f9a1dabcd47ed3b68` through `a0ba4ebe5c8cb7c505a7e5812b8acae795ac2423`, before `#14904`) |
 | Kernel source SHA-256 (`kernels/gfx942/attention_dense.py`) | `f61d8fa69be01f9e9b07e2a5ed88c45b528d7e9bf87ae0e35ac1cdf3cfb76afb` |
 | Spec SHA-256 (`kernels/common/attention_dense_spec.py`) | `390a0ca4ff20c265c27d84b91b4a7a813bd80a7a2499d21792ddb7e9e48ddf41` |
 | Decode SHA-256 (`kernels/common/attention_dense_decode.py`) | `432c6233056d5d71f020dfd3476965973c2107ba455268d34dcf16c606b92fdb` |
@@ -49,7 +49,10 @@ Values swept and the stage each knob is searched in are listed below.
 | Attention | Dense, causal prefill (bottom-right diagonal, `mask_type=2`) |
 | LLVM flavor | `llvm23`, Python lowerer |
 
-Nine `(B, S, Hkv)` workloads were swept independently (table below); three were skipped.
+At `Sq = Skv`, the bottom-right (`mask_type=2`) and top-left causal diagonals
+coincide, so the Step-0 sweep and the top-left `qk_lookahead` scope below test
+the same causal mask on all measured shapes. Nine `(B, S, Hkv)` workloads were
+swept independently (table below); three were skipped.
 
 #### Lever inventory and exclusions
 
@@ -92,9 +95,13 @@ not a power of two ≥ 64) are recorded as refused and not timed.
 | Group | Purpose | Knobs | Combinations |
 |---|---|---|---|
 | **T — Tile / occupancy** (outer loop) | Tile shape and waves per SIMD | `block_m`, `block_n`, `waves_per_eu` | 2 × 2 × 3 = 12 |
-| **L — LDS layout** | K and V LDS buffering, layout and V prefetch | `lds_num_buffers`, `lds_row_pad`, `v_reg_prefetch`, `use_cfvst`, `use_v_swizzle`, `v_row_pad` | 308 |
+| **L — LDS layout** | K and V LDS buffering, layout and V prefetch | `lds_num_buffers`, `lds_row_pad`, `v_reg_prefetch`, `use_cfvst`, `use_v_swizzle`, `v_row_pad` | 2 × 7 × 2 × (1 + 2 × 5) = 308 |
 | **S1 — Schedule shape** | IGLP or explicit PV fences | `iglp`, `iglp_mode`, `pv_sched_fence_mask` | 42 |
 | **SWE — PV loop, work order, epilogue** | Searched jointly | `pv_priority`, `pv_loop_order`, `use_exp2_fast`, `persist_decode`, `causal_diag_split`, `o_store_width` | 384 |
+
+In group **L**, `use_cfvst=off` keeps `use_v_swizzle` and `v_row_pad` at policy
+(1 combination), while `use_cfvst=policy` crosses their 2 × 5 values (see
+`block_L()` in `dense_step0_lever_sweep.py`).
 
 #### Staged sweep methodology
 
@@ -199,16 +206,19 @@ MFMA, the body emits one fenced chunk of independent VALU/LDS work: max, mask,
 `alpha`, O rescale, exp, P pack, the V(j+1) load and store, or a K DMA row. Chunk
 sizes come from per-operation issue-cycle estimates read from the compiled ISA.
 Each chunk's fixed work (its K reads, V(j+1) loads and stores, K DMA rows and
-their SALU) counts against the chunk's share, so its VALU gets what is left. No
-two MFMAs are emitted back to back. The estimate decides only where work goes,
-not what work is done.
+their SALU) counts against the chunk's share, so its VALU gets what is left. In
+the emitted IR, no two MFMAs are emitted back to back, and `sched_barrier` /
+`sched_group_barrier` fences are emitted to request that the backend preserve
+that interleaving (no automated disassembly test verifies the final ISA order).
+The estimate decides only where work goes, not what work is done.
 
 A deadline-first scheduler (`DeadlinePacer` in `rocke/helpers/schedule.py`) places the units:
 
-- every `v_exp` goes right after an MFMA, at most one per chunk, in the order
-  MFMA → memory → exp → VALU. Chunks whose K read needs its swizzle XOR and the
-  V(j+1) store chunks take no exp; a chunk that reads V takes one only when it is
-  due;
+- each `v_exp` is emitted and fenced (`sched_group_barrier`) to request
+  placement right after an MFMA, at most one per chunk, in the order MFMA →
+  memory → exp → VALU. Chunks whose K read needs its swizzle XOR and the
+  V(j+1) store chunks take no exp; a chunk that reads V takes one only when it
+  is due;
 - the bf16 rounding of P (3-source VALU) goes as late as its pack allows;
 - each pack's V^T read address and the next K DMA row's offset are built one
   chunk before their use;
@@ -222,6 +232,21 @@ In QK, the two key subtiles alternate, so consecutive MFMAs never depend on each
 other. Each still accumulates in order, so the scores match the non-pipelined
 body exactly. K `ds_read`s are issued up to three ahead of the MFMA that uses
 them (`QK_READ_AHEAD`).
+
+The issue-cycle cost constants in `library/kernels/gfx942/attention_dense.py`
+were hand-read from the `llvm23`-compiled gfx942 `qk_lookahead` ISA (the exact
+compiler build / HSACO snapshot and a per-instruction derivation script were not
+recorded; re-deriving them requires inspecting the compiled `qk_lookahead`
+disassembly for the target LLVM flavor):
+
+| Constant(s) | Value (issue cycles) | Role |
+|---|---:|---|
+| `C_MX`, `C_MSK`, `C_ALPHA`, `C_RS` | 2, 4, 28, 4 | Row max (per element, 2 per `v_max3`), causal mask (per element), `alpha`, O rescale (per element) |
+| `C_P_SUB`, `C_P_EXP`, `C_P_ADD`, `C_P_RND`, `C_P_WORD` | 4, 16, 4, 8, 4 | Per P element / pack half (`C_EXP = 24`, `C_PACK = 40`) |
+| `C_VST_B`, `C_VLD_B` | 32, 16 | Per V(j+1) store item and load item in Region B |
+| `C_PV_VRD`, `C_PV_KDMA`, `C_PV_KSALU` | 8, 4, 16 | PV fixed costs: V reads, K DMA row, next DMA row SALU |
+| `HEAD_PRE` | 44 | Row-max VALU budget placed before MFMA #1 |
+| Inline Region B / PV fixed terms | 4 (+4 XOR), 8, 4, 4 | K `ds_read_b128` (+ swizzle XOR), V-load `soffset` SALU, next-pack `v_addr`, `s_flat` score scale |
 
 ### 1d. K XOR swizzle instead of a row pad
 
@@ -268,13 +293,15 @@ equals that budget (`test_qk_lookahead_lds_budget_is_what_comgr_allocates`).
 
 A persistent decode decides which work item (one query block of one Q head in
 one batch) each persistent CTA runs in each round. `xcd_local` takes its layout
-from the spec: X = `chiplet_num_xcds` XCDs, `num_persistent` / X CTAs per XCD and
-Hq / X Q heads per XCD, so it needs Hq and `num_persistent` divisible by X. The
-measured layout is 8 XCDs, 304 CTAs (38 per XCD), Hq 32 and Hkv 8 or 16. Like the
-shared decodes, it reads batch, the sequence lengths and both head counts as
-kernel params, and divides by NQB (query blocks per head, S / `block_m` rounded
-up), Hq / X and the GQA ratio through the `nqb`, `num_query_heads` and `gqa`
-fast-division pairs.
+from the spec: X = `chiplet_num_xcds` XCDs (a static spec field defaulting to 8,
+not queried from the device; a mismatch preserves correctness and weakens only
+L2 locality), NP = `num_persistent` CTAs (NP / X CTAs per XCD) and Hq / X Q
+heads per XCD, so it needs Hq and NP divisible by X. The measured layout is 8
+XCDs, 304 CTAs (38 per XCD), Hq 32 and Hkv 8 or 16. Like the shared decodes, it
+reads batch, the sequence lengths and
+both head counts as kernel params, and divides by NQB (query blocks per head,
+⌈Sq / `block_m`⌉), Hq / X and the GQA ratio through the `nqb`, `num_query_heads`
+and `gqa` fast-division pairs.
 
 **KV heads to XCDs.** The decode relies on the hardware placing CTAs on XCDs
 round-robin. It gives every CTA only work items of its own XCD. Each XCD owns
@@ -283,8 +310,11 @@ share one kv head, and at Hkv 16 they read two. An XCD owns a contiguous block o
 Hq / X Q heads, and the GQA ratio Hq / Hkv consecutive Q heads read one kv head.
 When the GQA ratio divides Hq / X, as in both measured layouts (ratio 4 or 2, 4
 heads per XCD), every Q head that reads a given kv head runs on the same XCD, and
-no other XCD reads that kv head. With a larger GQA ratio, a kv head's Q heads
-span GQA ratio / (Hq / X) XCDs.
+no other XCD reads that kv head. In general, with `H = Hq / X` and
+`ratio = Hq / Hkv`, kv head `k`'s Q heads span
+`⌈((k · ratio) mod H + ratio) / H⌉` XCDs (`⌈ratio / H⌉` when aligned to an XCD
+boundary, at most `⌈ratio / H⌉ + 1`, and `ratio / H` only when `H` divides
+`ratio`).
 
 **Batching.** Each XCD works through the batches in order. It hands out every
 work item of one batch before any item of the next batch. A new batch can start
@@ -323,9 +353,12 @@ tuned = tuning_spec_with_knobs(request, "gfx942_dense", QKLA_KNOBS)
 ```
 
 The production sweep, which moves one knob at a time, does not reach this point;
-the full sweep, which crosses every axis, does. Adding the defaulted
-`qk_lookahead` field rekeys every `gfx942_dense` `tuning_id`; see
-`library/dispatch/AGENTS.md`.
+the full sweep, which crosses every axis, does. Routing either the Step-0
+best-existing-config gap (1.135–1.276×) or this `qk_lookahead` configuration
+into a shipped default or candidate is not yet tracked by an issue. `xcd_local`
+was timed only inside the seven-knob bundle above and has not yet been timed
+alone on the default body. Adding the defaulted `qk_lookahead` field rekeys
+every `gfx942_dense` `tuning_id`; see `library/dispatch/AGENTS.md`.
 
 ## Static resources
 
@@ -398,10 +431,13 @@ At these measured configurations only:
 
 - `qk_lookahead` is faster than the gfx942_dense default on all 12 shapes.
 - It is faster than AITER RTNE, the equal-rounding comparison, on all 12 shapes.
-- It is faster than AITER RTNA on all 12 shapes; the smallest margin is at B=16,
-  S=8192, Hkv=8 (1.010×, +1.0%).
-- The margin over AITER RTNA is largest at S=1024 (+37.3% and +41.0%) and smallest
-  at the three B=16 shapes (+1.0% to +4.2%).
+- It is faster than AITER RTNA on all 12 measured shapes, with total `B × S`
+  work as the sensitive axis: the margin narrows from +37.3% / +41.0%
+  (1.373×–1.410×) at `B=1, S=1024` down to a 1.010× (+1.0%) floor at `B=16,
+  S=8192, Hkv=8` (+1.0% to +4.2% across the three `B=16` shapes).
+- Larger `B × S` shapes beyond `B=16, S=8192` (for example `B=16, S=16384` or
+  higher batch counts) were not measured, so advantage over AITER RTNA outside
+  the measured range is not established.
 
 ### Correctness
 
@@ -433,10 +469,13 @@ builder raises `NotImplementedError`. Of the arch specs, only
 `Gfx942AttentionDenseSpec.supported_persist_decodes()` lists `xcd_local`, so
 gfx950 rejects it.
 
-**C++ engine scope.** The `attention_dense` family has no C++ kernel builder,
-gfx942 spec or dispatch selector on any architecture. This is the recorded
-exemption in `platform/dsl_docs/development/known_gaps.md` §8, which also names
-what closes it. Neither optimization adds a C++ kernel body:
+**C++ engine scope.** The `attention_dense` family has no gfx942 C++ spec
+subclass or builder; gfx950 has both
+(`platform/cpp/instances/gfx950/attention_dense_spec.cpp` and
+`library/cpp/instances/gfx950/attention_dense*.cpp`), while neither architecture
+has a C++ dense dispatch selector. This is the recorded exemption in
+`platform/dsl_docs/development/known_gaps.md` §7, which also names what closes
+it. Neither optimization adds a C++ kernel body:
 
 - The C++ lowerer is family-agnostic. `tests/test_attention_ir_cpp_parity.py`
   lowers every `_kdb`, `_vpf`, `_xcdlocal` and `_qkla` gfx942 golden case through
@@ -476,9 +515,10 @@ In dispatch, `qk_lookahead` is the last axis of the `gfx942_dense` tuning space
 (`library/dispatch/attention/axes.py`), and `xcd_local` is on the
 `persist_decode` axis. The hipDNN kernel ingestor launches `xcd_local` like the
 other runtime decodes (`AttentionDensePersistent.hpp`). Its full catalog
-enumeration grows from 1500 to 1524 kernels (24 `xcd_local` persistent kernels),
-and the native score's persistent-decode ranks grow from five to six; the shipped
-selection is unchanged. No catalog kernel sets `qk_lookahead`: the production
+enumeration grows from 1500 to 1524 kernels (24 `xcd_local` persistent kernels,
+untimed alone on the default body), and the native score's persistent-decode
+ranks grow from five to six; the shipped selection is unchanged. No catalog
+kernel sets `qk_lookahead`: the production
 sweep the catalog is drawn from does not reach it. There is no candidate for
 either. The default
 configuration keeps `qk_lookahead=False` and `persist_decode="auto"`, so both
@@ -510,15 +550,17 @@ Harness:
 Provenance. Every run is on a clean tree (the harness refuses a dirty tree).
 Each run records the SHA-256 of the kernel, spec, decode, dispatch and harness
 sources, and all three runs record the same hashes. LLVM flavor `llvm23`.
-The recorded hashes are of an earlier text of the kernel and spec sources. In
-that text the `xcd_local` layout was fixed at 8 XCDs, 304 CTAs and Hq 32, and the
-kv head came from a select on Hkv. The current text derives the layout from the
-spec and divides by NQB, Hq / X and the GQA ratio through fast-division kernel
-params;
-the kernel name is unchanged. A same-run comparison of the two texts (gfx942,
-`qk_lookahead` at Hq 32, Hkv 8: B 1 at S 1024, 2048, 4096 and 16384, and B 16 at
-S 8192; 30 interleaved rounds of 50 launches, median per kernel) measured the
-current kernel from -0.5% to +0.1% against the measured one. Both kernels were
+The recorded hashes are of an earlier pre-squash branch revision of the kernel
+and spec sources (not preserved as a standalone commit after a squash merge;
+identified by the file SHA-256 values below). In that text the `xcd_local` layout
+was fixed at 8 XCDs, 304 CTAs and Hq 32, and the kv head came from a select on
+Hkv. The current text derives the layout from the spec and divides by NQB,
+Hq / X and the GQA ratio through fast-division kernel params; the kernel name is
+unchanged. An ad-hoc same-run comparison of the two texts (bridge harness not
+committed; gfx942, `qk_lookahead` at Hq 32, Hkv 8: B 1 at S 1024, 2048, 4096 and
+16384, and B 16 at S 8192; 30 interleaved rounds of 50 launches, median per
+kernel) measured the current kernel from -0.5% to +0.1% against the measured
+one. Both kernels were
 checked against an FP32 PyTorch SDPA causal GQA reference from the same bf16
 inputs and had the same maximum absolute error at every shape (8.06e-3 to
 1.02e-2). The current text also passes the gfx942 dense numeric suite
@@ -595,8 +637,10 @@ python library/benchmarks/gfx942/attention/prefill/bench_dense_qkla_vs_aiter.py 
 python library/benchmarks/gfx942/attention/prefill/bench_dense_qkla_vs_aiter.py --combine <dir>/run1 <dir>/run2 <dir>/run3
 ```
 
-Step-0 lever sweep: on a `develop` checkout at the commit whose source hashes are listed under
-[Configuration](#configuration), with `dense_step0_lever_sweep.py` from this branch. Per workload, with
+Step-0 lever sweep: on a `develop` checkout at
+`457ccc7551db4f341f16098f9a1dabcd47ed3b68` (whose six source hashes are listed
+under [Configuration](#configuration)), with `dense_step0_lever_sweep.py` from
+this branch. Per workload, with
 `B`, `H` (`Hkv`) and `S` its shape, tag `b<B>_hq32_hkv<H>_s<S>`, and `<seed>` the
 `staged_<tag>_summary.jsonl` of the workload it is seeded from (table below):
 

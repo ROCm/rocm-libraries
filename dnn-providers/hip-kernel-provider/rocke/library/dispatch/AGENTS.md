@@ -278,15 +278,17 @@ and without `qk_lookahead`) is in the gfx942 golden and the C++/Python
 byte-identity check (`tests/test_attention_ir_cpp_parity.py`). The restriction is one-way: `qk_lookahead` requires `xcd_local`, and
 `xcd_local` is legal without `qk_lookahead`.
 
-**Tuning-id migration for `gfx942_dense`.** Adding a defaulted field
-(`v_reg_prefetch`, then `qk_lookahead`) changes the defaults fingerprint in
-`config_key`, so every `gfx942_dense` `tuning_id` recorded before it is
-rekeyed: replaying one raises `PinRefused` instead of rebuilding a different
-kernel. No such id is stored in this tree. A downstream tuning store must drop
-its old `gfx942_dense` ids and re-sweep. `TUNING_ID_VERSION` is not bumped:
-the defaults fingerprint already separates the old and new ids, and no stored
-id can name a knob that was untunable (`lds_num_buffers`) or did not exist
-(`qk_lookahead`) when it was recorded.
+**Tuning-id migration for `gfx942_dense`.** Adding the defaulted field
+`v_reg_prefetch` changes the defaults fingerprint in `config_key`, so every
+`gfx942_dense` `tuning_id` recorded before it is rekeyed: replaying one raises
+`PinRefused` instead of rebuilding a different kernel. No such id is stored in
+this tree. A downstream tuning store must drop its old `gfx942_dense` ids and
+re-sweep. `TUNING_ID_VERSION` is not bumped: the defaults fingerprint already
+separates the old and new ids, and no stored id can name a knob that was
+untunable (`lds_num_buffers`) when it was recorded. `qk_lookahead` does not
+rekey anything: it is in `DEFAULT_OFF_DENSE_OPTIONS`, so it stays out of the
+spec hash and the defaults fingerprint while it is off, and ids recorded before
+the field existed still replay.
 
 **Tuning-id migration for gfx950 2D fp8 K and the zero-width KQ pad.** Two
 gfx950 2D changes touch stored ids; no such id is stored in this tree.

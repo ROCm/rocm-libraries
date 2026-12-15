@@ -1763,6 +1763,46 @@ def test_qk_lookahead_tile_loops_keep_one_lds_handoff_barrier():
         assert names.count("tile.sync_lds_only") == 1, names
 
 
+def _starved_pacer(starve: int):
+    """A DeadlinePacer whose ``starve``-th instance (0: tile j's Region B head,
+    1: PV(j)) places no transcendental unit in any chunk."""
+    from rocke.helpers.schedule import DeadlinePacer
+
+    made = []
+
+    class Starved(DeadlinePacer):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.starved = len(made) == starve
+            made.append(self)
+
+        def fill_trans(self, si, allowed=None, only_if_due=False):
+            if self.starved:
+                return 0
+            return super().fill_trans(si, allowed, only_if_due)
+
+    return Starved
+
+
+@pytest.mark.parametrize(
+    "starve,message",
+    [
+        (0, r"^qk_lookahead: a Region B exp missed its MFMA$"),
+        (1, r"^qk_lookahead: P pack \d+ late$"),
+    ],
+    ids=["region-b-exp", "pv-pack-late"],
+)
+def test_qk_lookahead_schedule_refuses_an_unplaced_exp(monkeypatch, starve, message):
+    """The builder's schedule checks fire instead of emitting a wrong body: a pacer
+    that places none of Region B's exps fails the Region B check, and one that
+    places none of PV(j)'s leaves a P pack late for its PV MFMA."""
+    import kernels.gfx942.attention_dense as gfx942_dense
+
+    monkeypatch.setattr(gfx942_dense, "DeadlinePacer", _starved_pacer(starve))
+    with pytest.raises(AssertionError, match=message):
+        build_attention_dense(_qkla_spec(), arch="gfx942")
+
+
 @pytest.mark.parametrize(
     "request_changes,knobs",
     [
