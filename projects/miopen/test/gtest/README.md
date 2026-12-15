@@ -175,6 +175,10 @@ family:
   numbers below 17, checked with the `float` threshold.
 - **`int8` input.** There is no tolerance: the result is integer-valued and compared for
   equality.
+- **FP8 and BFP8 convolution** (`hipdnn_shim_conv_settings.cpp`). Inputs are exact powers of two in
+  `{0, 0.25, 0.5, 1}`, and the host exponent bias is matched to the device. Served outputs are
+  checked within `1 * epsilon` (0.125 for FP8, 0.25 for BFP8) rather than `Tolerance<T>()`, which
+  multiplies by 80.
 
 If a new shim test needs a different threshold, add it next to the case that needs it with
 the reason, rather than raising `Tolerance<T>()` for every test.

@@ -1,0 +1,15 @@
+/* Copyright © Advanced Micro Devices, Inc., or its affiliates. */
+/* SPDX-License-Identifier: MIT */
+
+/* Linker version script for miopen_plugin on Linux. The plugin exports only the hipDNN
+   plugin entry points; every other symbol, including the C++ standard library
+   instantiations its objects define, stays local so that no other library binds into the
+   plugin and keeps it mapped after hipDNN unloads it. */
+{
+    global:
+        hipdnnPlugin*;
+        hipdnnEnginePlugin*;
+        hipdnnHeuristic*;
+    local:
+        *;
+};

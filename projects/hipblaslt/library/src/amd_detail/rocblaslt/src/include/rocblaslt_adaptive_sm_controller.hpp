@@ -7,6 +7,7 @@
 // rocblaslt_adaptive_sm_count.hpp): a handle's probe slot arrays, one
 // estimator per stream slot and the hints they publish.
 
+#include "hip_owners.hpp"
 #include "rocblaslt_adaptive_sm_count.hpp"
 
 #include <hip/hip_runtime_api.h>
@@ -21,7 +22,8 @@
 // Adaptive sm_count_target settings, read from the environment once.
 const rocblaslt::adaptive_sm::Config& rocblaslt_adaptive_sm_config();
 
-// Writes one adaptive sm_count_target log line to the library log stream.
+// Writes one adaptive sm_count_target log line to the library log stream,
+// best effort.
 void rocblaslt_adaptive_sm_log(const std::string& line);
 
 namespace rocblaslt
@@ -62,11 +64,17 @@ namespace rocblaslt
         class Controller
         {
         public:
-            // For `streams` stream slots on the current device, which has `nCu`
-            // CUs. Null when adaptive mode is off or setup fails.
-            static std::unique_ptr<Controller> create(size_t streams, uint32_t nCu);
+            // For `streams` stream slots on the current device, `device`, which
+            // has `nCu` CUs. Null when adaptive mode is off or setup fails.
+            static std::unique_ptr<Controller> create(size_t streams, uint32_t nCu, int device);
 
             ~Controller();
+
+            // Frees the probe slot arrays; see PinnedHostBuffer::release().
+            [[nodiscard]] hipError_t release() noexcept
+            {
+                return m_probe.release();
+            }
 
             // First phase of a C API launch on `stream`, in stream slot `slot`
             // (-1: none): its hint, and the probe target when it should probe.
@@ -96,8 +104,7 @@ namespace rocblaslt
             const Config&             m_cfg;
             const uint32_t            m_nCu;
             std::unique_ptr<Stream[]> m_streams;
-            uint32_t*                 m_probeHost = nullptr;
-            void*                     m_probeDev  = nullptr;
+            PinnedHostBuffer          m_probe{"adaptive SM probe"};
             std::atomic<uint32_t>     m_queryHint{0};
         };
 
