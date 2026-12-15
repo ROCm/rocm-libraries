@@ -466,9 +466,260 @@ def dgrad_record(identity, label, problem, rocke) -> str:
     return "|".join(fields)
 
 
+# ---------------------------------------------------------------------------
+# wgrad (ConvNchwNativeWgradGeometry.hpp)
+# ---------------------------------------------------------------------------
+
+NODE_TYPE["wgrad"] = "ConvolutionWrwAttributes"
+WGRAD_RECIPES = ("pw", "pwf", "stem")
+WGRAD_FOLDED = ("direct_nchw_dw_wgrad", "direct_nchw_patch_wgrad")
+STEM_MAX_SPLIT = {"fp16": 1024, "bf16": 128}
+MAX_GRID_ITEMS = (1 << 32) - 1
+
+
+def wgrad_parts(label):
+    """(recipe, bare label, split) of a wgrad harness label "[recipe:]label[@split=S]"."""
+    head, sep, tail = label.partition(":")
+    recipe, rest = (head, tail) if sep and head in WGRAD_RECIPES else ("", label)
+    rest, _, split = rest.partition("@split=")
+    return recipe, rest, int(split) if split else 0
+
+
+def is_wgrad_label(label) -> bool:
+    return wgrad_parts(label)[1].startswith("wgrad-")
+
+
+def wgrad_entry_label(metadata) -> str:
+    """A catalog entry's harness label: the instance_id, with the split of a
+    direct_nchw_wgrad entry (the catalog holds one entry per (instance_id, split))."""
+    instance_id = metadata["instance_id"]
+    if is_wgrad_label(instance_id) and "-direct_nchw_wgrad-" in instance_id:
+        return f"{instance_id}@split={metadata['split_k']}"
+    return instance_id
+
+
+def wgrad_synth_shape(label, identity):
+    """The caps of the graphs a wgrad entry serves: a pw / pwf entry the 1x1 stride-2
+    graph, a stem entry its R x R / P stride-2 stem (R = 2T - 1, P = T - 1)."""
+    recipe = wgrad_parts(label)[0]
+    if recipe in ("pw", "pwf"):
+        return dataclasses.replace(identity, stride_h=2, stride_w=2)
+    if recipe == "stem":
+        t = identity.filter_h
+        return dataclasses.replace(
+            identity, filter_h=2 * t - 1, filter_w=2 * t - 1, pad_h=t - 1, pad_w=t - 1,
+            stride_h=2, stride_w=2,
+        )
+    return identity
+
+
+def wgrad_graph_problem(graph):
+    """The forward problem of a ConvolutionWrwAttributes graph with dY, X and dW all
+    packed NCHW (dW KCYX) in one 16-bit dtype, or None."""
+    node = graph["nodes"][0]
+    tensors = {t["uid"]: t for t in graph["tensors"]}
+    dy = tensors[node["inputs"]["dy_tensor_uid"]]
+    x = tensors[node["inputs"]["x_tensor_uid"]]
+    dw = tensors[node["outputs"]["dw_tensor_uid"]]
+    if any(t["data_type"] not in ("half", "bfloat16") for t in (dy, x, dw)):
+        return None
+    if len({t["data_type"] for t in (dy, x, dw)}) != 1:
+        return None
+    if not (_packed_nchw(dy) and _packed_nchw(x) and _packed_nchw(dw)):
+        return None
+    par = node["parameters"]
+    if par["pre_padding"] != par["post_padding"] or len(par["stride"]) != 2:
+        return None
+    n, c, h, wi = x["dims"]
+    k, cpg, kh, kw = dw["dims"]
+    if cpg <= 0 or c % cpg:
+        return None
+    groups = c // cpg
+    dtype = "fp16" if x["data_type"] == "half" else "bf16"
+    return (n, c, k, h, wi, kh, kw, *par["stride"], *par["pre_padding"], *par["dilation"], groups, dtype)
+
+
+def _launch_fits(grid, block) -> bool:
+    return (
+        1 <= block <= 1024
+        and min(grid) >= 1
+        and grid[0] * block <= MAX_GRID_ITEMS
+        and grid[1] <= 65535
+        and grid[2] <= 65535
+    )
+
+
+def _wgrad_step(kind, launch, grid, block, pointers, args) -> str:
+    return "/".join([kind, launch or "-", _fmt(grid), str(block), ",".join(pointers), _fmt(args)])
+
+
+def _dense_wgrad_step(identity, problem, split, dy_bytes, x_bytes, pointers, launch, rocke):
+    """rocKE's direct_nchw_wgrad launch of ``identity`` on ``problem``, or None."""
+    from kernels.common.conv_direct_nchw_wgrad import direct_nchw_wgrad_launch_values
+
+    direct_spec_for_problem = rocke[3]
+    knobs = json.loads(identity.knobs) if identity.knobs else {}
+    spec, _ = direct_spec_for_problem(identity.algorithm, problem, knobs, "gfx950", identity.wave_size)
+    if spec is None:
+        return None
+    # dnat_splits / stem_splits / patch_splits: at most one spatial tile per split.
+    if split < 1 or split > spec.n_tiles or (not spec.atomic and split != 1):
+        return None
+    vals = direct_nchw_wgrad_launch_values(1, 2, 3, dy_bytes, x_bytes, split, spec)
+    grid, block = spec.launch_grid(split), spec.threads
+    if not _launch_fits(grid, block):
+        return None
+    return _wgrad_step("nchw_wgrad", launch, grid, block, pointers, list(vals.values())[3:]), spec
+
+
+def wgrad_record(identity, label, problem, rocke) -> str:
+    """rocKE's plan of a native wgrad catalog entry on ``problem`` ("D" for a decline):
+    "A|zero=<dW memset>|ws=<workspace bytes>|<step>|..."."""
+    DirectConvProblem, identity_supports_problem, plan_for, _ = rocke
+    recipe, bare, split = wgrad_parts(label)
+    n, c, k, h, w, kh, kw, sh, sw, ph, pw, dh, dw, g, dt = problem
+    if h == 1 and kh == 1 and ph == 0 and sh == 1:
+        # parse_miopen_cmd_direct: a 1-D conv's single output row makes its column
+        # stride the problem's one stride.
+        sh = sw
+    if sh != sw or dt != identity.dtype_a or c % g or k % g:
+        return "D"
+    p = DirectConvProblem(
+        N=n, H=h, W=w, groups=g, cpg=c // g, kpg=k // g, KH=kh, KW=kw, PAD=ph,
+        stride=sh, dtype=dt, dil_h=dh, dil_w=dw, pad_w=pw if pw != ph else -1,
+    )
+    if p.Ho < 1 or p.Wo < 1:
+        return "D"
+    dy_bytes = 2 * n * k * p.Ho * p.Wo
+    x_bytes = 2 * n * c * h * w
+    dw_bytes = 2 * k * (c // g) * kh * kw
+    if max(dy_bytes, x_bytes, dw_bytes) > OOB_BASE:
+        # The engine's rule: every byte count is an i32 kernarg below the masked offset.
+        return "D"
+    if not recipe:
+        ok, _ = identity_supports_problem(identity, p, llvm_flavor=identity.llvm_flavor)
+        if not ok:
+            return "D"
+        if identity.algorithm in WGRAD_FOLDED:
+            return _wgrad_folded_record(identity, p, dy_bytes, x_bytes, dw_bytes, rocke)
+        got = _dense_wgrad_step(identity, p, split, dy_bytes, x_bytes, ("dy", "x", "dw"), "", rocke)
+        if got is None:
+            return "D"
+        step, spec = got
+        return "|".join(["A", f"zero={int(spec.atomic)}", "ws=0", step])
+    if recipe in ("pw", "pwf"):
+        from kernels.common.conv_direct_nchw_phase import (
+            SubsampleSpec,
+            pw_s2_problem,
+            pw_s2_reason,
+            subsample_values,
+        )
+
+        if pw_s2_reason(p) is not None:
+            return "D"
+        q = pw_s2_problem(p, flat=recipe == "pwf")
+        elements = q.N * q.total_c * q.H * q.W
+        xs_bytes = 2 * elements
+        zel = k * c  # dW.numel(): the subsample zeroes dW (run_ps_wgrad.py)
+        if zel % 8 or zel // 8 > elements:
+            return "D"
+        ok, _ = identity_supports_problem(identity, q, llvm_flavor=identity.llvm_flavor)
+        if not ok:
+            return "D"
+        got = _dense_wgrad_step(identity, q, split, dy_bytes, xs_bytes, ("dy", "ws@0", "dw"), "conv", rocke)
+        if got is None:
+            return "D"
+        ss = SubsampleSpec(dtype=dt)
+        vals = subsample_values(1, 2, 3, p, zel)
+        if not _launch_fits(ss.grid(p), ss.block()[0]):
+            return "D"
+        names = ("n", "H", "W", "Ho", "Wo", "z8", "mWo", "sWo", "mHo", "sHo")
+        sub = _wgrad_step("subsample", "subsample", ss.grid(p), ss.block()[0], ("x", "ws@0", "dw"),
+                          [vals[x] for x in names])
+        return "|".join(["A", "zero=0", f"ws={xs_bytes}", sub, got[0]])
+    # stem
+    from kernels.common import conv_direct_nchw_stem_wgrad as sw_
+
+    t = identity.filter_h
+    if sw_.stem_reason(p) is not None or (kh, ph) != (2 * t - 1, t - 1):
+        return "D"
+    if split > STEM_MAX_SPLIT[dt]:
+        return "D"
+    q = sw_.stem_phase_problem(p)
+    ok, _ = identity_supports_problem(identity, q, llvm_flavor=identity.llvm_flavor)
+    if not ok:
+        return "D"
+    zel = q.total_k * q.total_c * q.KH * q.KW
+    ps = sw_.StemPhaseSplitSpec(dtype=dt)
+    pgrid = ps.grid(p)
+    wp_off = -(-x_bytes // STAGING_ALIGNMENT) * STAGING_ALIGNMENT
+    if zel % 8 or zel // 8 > pgrid[0] * ps.block()[0] or 2 * zel > OOB_BASE:
+        return "D"
+    got = _dense_wgrad_step(identity, q, split, dy_bytes, x_bytes, ("dy", "ws@0", f"ws@{wp_off}"), "conv", rocke)
+    if got is None:
+        return "D"
+    gs = sw_.StemGatherSpec(R=kh, P=ph, dtype=dt)
+    if not _launch_fits(pgrid, ps.block()[0]) or not _launch_fits(gs.grid(p), gs.block()[0]):
+        return "D"
+    sv = sw_.stem_phase_split_values(1, 2, 3, p, zel)
+    gv = sw_.stem_gather_values(1, 2, gs, p)
+    split_step = _wgrad_step("phase_split", "split", pgrid, ps.block()[0], ("x", "ws@0", f"ws@{wp_off}"),
+                             [sv[x] for x in ("n16", "H", "W", "z8")])
+    gather = _wgrad_step("gather", "gather", gs.grid(p), gs.block()[0], (f"ws@{wp_off}", "dw"),
+                         [gv["n"], gv["C"]])
+    return "|".join(["A", "zero=0", f"ws={wp_off + 2 * zel}", split_step, got[0], gather])
+
+
+def _wgrad_folded_record(identity, p, dy_bytes, x_bytes, dw_bytes, rocke) -> str:
+    """plan_for's pass + fold plan, with the fold writing the 16-bit dW
+    (ROCKE_WGRAD_HONEST=1)."""
+    from kernels.common.conv_abi import conv_direct_arg_names
+
+    plan_for = rocke[2]
+
+    class _Cache:
+        @staticmethod
+        def entry_meta(_identity):
+            return {"kernel_name": "k"}
+
+        @staticmethod
+        def hsaco_path(_identity):
+            return Path("k")
+
+    os.environ["ROCKE_WGRAD_HONEST"] = "1"
+    plan, _ = plan_for(_Cache(), identity, Path("k"), {"kernel_name": "k"}, p, "gfx950")
+    if plan is None:
+        return "D"
+    main, fold = plan.steps
+    ws = plan.workspaces["ws"]
+    if fold.buffers[2] != "dw16" or ws > OOB_BASE:
+        return "D"
+    if not _launch_fits(main.grid, main.block[0]) or not _launch_fits(fold.grid, fold.block[0]):
+        return "D"
+    names = [name for name, _ in conv_direct_arg_names(direction="wgrad")][6:]
+    vals = main.conv_args.to_launch_values(1, 2, 3, dy_bytes, x_bytes, ws)
+    first = _wgrad_step("direct_wgrad", "conv", main.grid, main.block[0], ("dy", "x", "ws@0"),
+                        [dy_bytes, x_bytes, ws] + [vals[x] for x in names])
+    second = _wgrad_step("fold", "fold", fold.grid, fold.block[0], ("ws@0", "dw"),
+                         [ws, dw_bytes] + [v for _, v in fold.scalars])
+    return "|".join(["A", "zero=0", f"ws={ws}", first, second])
+
+
 GRAPH_PROBLEM = {"dgrad": lambda graph, _direction: dgrad_graph_problem(graph)}
 RECORD = {"dgrad": dgrad_record}
 SYNTH_SHAPE = {"dgrad": dgrad_synth_shape}
+
+
+def _wgrad_graph_problem_checked(graph: dict, _direction: str):
+    nodes = graph.get("nodes", [])
+    if len(nodes) != 1 or nodes[0].get("type") != NODE_TYPE["wgrad"]:
+        return None
+    return wgrad_graph_problem(graph)
+
+
+GRAPH_PROBLEM["wgrad"] = _wgrad_graph_problem_checked
+RECORD["wgrad"] = wgrad_record
+SYNTH_SHAPE["wgrad"] = wgrad_synth_shape
 
 
 def labels_of(kdp_paths):
@@ -476,7 +727,7 @@ def labels_of(kdp_paths):
     for path in kdp_paths:
         kdp = json.loads(Path(path).read_text())
         for kernel in kdp["kernelDescriptors"]:
-            labels.append(kernel["metadata"]["instance_id"])
+            labels.append(wgrad_entry_label(kernel["metadata"]))
     return labels
 
 
@@ -526,7 +777,12 @@ def emit(args) -> int:
             for i, q in enumerate(perturbations(prob)):
                 problems.append((f"{os.path.basename(f)}~{i}", q))
     labels = labels_of(args.kdp)
-    identities = [KernelIdentity.from_label(label) for label in labels]
+    identities = [
+        KernelIdentity.from_label(
+            wgrad_parts(label)[1] if is_wgrad_label(label) else label
+        )
+        for label in labels
+    ]
     pairs = [
         (name, prob, label, identity)
         for name, prob in problems

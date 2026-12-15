@@ -68,8 +68,32 @@ NATIVE_SOURCE = "builders/common/convolution_nchw_native.py"
 NATIVE_BUILDER = "build_gfx950_conv_nchw_native_aot"
 SPLIT_REDUCE_BUILDER = "build_gfx950_conv_nchw_native_aot_split_reduce"
 #: Multi-launch recipes (``<recipe>:<label>`` instance ids): their launches in order,
-#: each the builder of that launch ("" = the label's own kernel). None is packaged yet.
-RECIPE_LAUNCHES: dict = {}
+#: each the builder of that launch ("" = the label's own kernel). Only the
+#: backward-weight recipes are packaged.
+RECIPE_LAUNCHES = {
+    "pw": (("subsample", "build_gfx950_conv_nchw_native_aot_subsample2"), ("conv", "")),
+}
+#: The backward-weight multi-launch packs. "fold" is not an instance_id prefix: every
+#: depthwise / patch wgrad instance (WGRAD_FOLDED) runs its pass into fp32 partial
+#: slots and the fold into the 16-bit dW.
+RECIPE_LAUNCHES.update(
+    {
+        "pwf": RECIPE_LAUNCHES["pw"],
+        "stem": (
+            ("split", "build_gfx950_conv_nchw_native_aot_stem_phase_split"),
+            ("conv", ""),
+            ("gather", "build_gfx950_conv_nchw_native_aot_stem_gather"),
+        ),
+        "fold": (("conv", ""), ("fold", "build_gfx950_conv_nchw_native_aot_wgrad_fold")),
+    }
+)
+#: The algorithm whose instances also take a launch-time split (the wgrad split
+#: kernarg): one catalog entry per (instance_id, split), the split in ``split_k``.
+SPLIT_ALGORITHM = "direct_nchw_wgrad"
+SPLIT_FIELD = "split_k"
+#: rocKE's split caps (_STEM_MAX_SPLIT in conv_direct_nchw_stem_wgrad.py: the phase
+#: binaries' 16-bit atomics past this many partials leave the verify tolerance).
+STEM_MAX_SPLIT = {"fp16": 1024, "bf16": 128}
 #: The spec fields the builder reads (Gfx950ConvNchwNativeAotSpec), bound to the KMD
 #: fields of the same name; every other KMD field is matcher-only.
 SPEC_FIELDS = ("instance_id", "dtype", "wave_size", "layout", "kernel_family")
@@ -136,6 +160,21 @@ def read_labels(paths) -> list:
             if line:
                 labels.append(line.split()[0])
     return labels
+
+
+def read_splits(path) -> dict:
+    """label -> sorted split degrees, from a ``*_native_labels_meta.tsv`` (columns
+    label ... splits_seen, e.g. ``{'split=32': 2, 'split=64': 1}``)."""
+    out = {}
+    lines = Path(path).read_text().splitlines()
+    head = lines[0].split("\t")
+    col = head.index("splits_seen")
+    for line in lines[1:]:
+        cols = line.split("\t")
+        seen = [int(x) for x in re.findall(r"split=(\d+)", cols[col])]
+        if seen:
+            out[cols[0]] = sorted(set(seen))
+    return out
 
 
 def load_bundle(bundle: Path) -> dict:
@@ -225,6 +264,18 @@ def main(argv=None) -> int:
         help="a KDP whose instances keep their --ordinal-field value (repeatable)",
     )
     parser.add_argument(
+        "--splits",
+        type=Path,
+        default=None,
+        help="wgrad: a *_native_labels_meta.tsv whose splits_seen column gives each "
+        "label's split degrees (a bf16 mirror takes its fp16 label's)",
+    )
+    parser.add_argument(
+        "--default-splits",
+        default="8,32,128",
+        help="wgrad: the split degrees of a label --splits does not list",
+    )
+    parser.add_argument(
         "--single-udd",
         type=Path,
         default=None,
@@ -295,22 +346,33 @@ def main(argv=None) -> int:
     single, split = [], []
     recipes = collections.defaultdict(list)
     tuples = collections.defaultdict(list)
+    split_table = read_splits(args.splits) if args.splits else {}
+    default_splits = [int(x) for x in args.default_splits.split(",") if x]
 
     def splits_of(instance_id, recipe, identity):
-        """The launch-time split degrees of an instance ([None]: no launch-time
-        split; none of the forward / dgrad families has one)."""
-        return [None]
+        """The split degrees of a split instance ([None] for any other)."""
+        if identity.algorithm != SPLIT_ALGORITHM:
+            return [None]
+        label = identity.label()
+        seen = split_table.get(label) or split_table.get(native.split_recipe(
+            native.mirror_label(label))[1]) or default_splits
+        if recipe == "stem":
+            seen = sorted({min(s, STEM_MAX_SPLIT[identity.dtype_a]) for s in seen})
+        return seen
 
-    expanded = [
-        (instance_id, recipe, identity, split_degree)
-        for instance_id, recipe, identity in kept
-        for split_degree in splits_of(instance_id, recipe, identity)
-    ]
+    expanded = []
+    for instance_id, recipe, identity in kept:
+        for split_degree in splits_of(instance_id, recipe, identity):
+            expanded.append((instance_id, recipe, identity, split_degree))
     for instance_id, recipe, identity, split_degree in expanded:
         label = identity.label()
         spec = native.probe_spec(instance_id)
         metadata = {**ranking_fields(identity, spec), **FIXED}
         metadata.update(dtype=identity.dtype_a, instance_id=instance_id)
+        if split_degree is not None:
+            metadata[SPLIT_FIELD] = split_degree
+        if not recipe and identity.algorithm in getattr(native, "WGRAD_FOLDED", ()):
+            recipe = "fold"
         metadata = complete({k: v for k, v in metadata.items() if k in kmd_names}, kmd)
         for name, allowed in bundle["vocab"].items():
             value = metadata.get(name)
