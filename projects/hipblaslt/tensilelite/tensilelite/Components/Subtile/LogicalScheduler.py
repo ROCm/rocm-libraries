@@ -5508,6 +5508,8 @@ class LogicalScheduler:
         def _build_initC(emitter):
             from .Kernel import initVgprTilesToZero
             normal=initVgprTilesToZero(emitter.writer, emitter.kernel, emitter.dtileInfo)
+            if mxopt.enabled(emitter.kernel, 'accumulator-zero-init'):
+                return mxopt.accumulator_zero_init.accumulator_zero_init_fixed_clear(emitter, normal)
             return normal
         return InlineModuleOp(build=_build_initC, label="initC_overlap")
 

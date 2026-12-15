@@ -63,7 +63,7 @@ _VARIANTS = {
     'splitk-reducer-store': {'', 'n32'},
     'last-arrival-splitk': {'', 'n32'},
     'byte-scale-reads': {'n2048'},
-    'accumulator-zero-init': {'n2048'},
+    'accumulator-zero-init': {'', 'mt128', 'n2048'},
 }
 
 def validate(opts):

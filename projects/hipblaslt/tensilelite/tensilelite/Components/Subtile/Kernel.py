@@ -1271,8 +1271,8 @@ def _selectF8F6F4InstType(kernel):
 # emit corresponding mfma instruction
 #
 def emitMfmaInstruction(writer, kernel, vgprTileA, vgprTileB, vgprTileC, vgprTileD, scaleAVgpr=-1, scaleBVgpr=-1, scaleAsel=-1, scaleBsel=-1, comment = "", accZero=False):
-  if mxopt.enabled(kernel, 'epilogue-trim', exclude_variants=('mt256',)) and accZero:
-    return mxopt.epilogue_trim.epilogue_trim_build_zero_accumulator_mfma(
+  if mxopt.enabled(kernel, 'accumulator-zero-init') and accZero:
+    return mxopt.accumulator_zero_init.accumulator_zero_init_build_mfma(
       writer,
       kernel,
       vgprTileA,

@@ -321,14 +321,14 @@ class InstructionEmitter:
                 scaleAVgpr = scaleBVgpr = -1
                 sAsel = sBsel = 0
 
-            epilogue_trim_acc_zero = False
+            accumulator_zero = False
             if mxopt.enabled(self.kernel, 'accumulator-zero-init'):
-                epilogue_trim_acc_zero = mxopt.accumulator_zero_init.accumulator_zero_init_n2048_initializes_c(self, subIterK)
+                accumulator_zero = mxopt.accumulator_zero_init.accumulator_zero_init_initializes_c(self, subIterK)
             module.add(emitMfmaInstruction(
                 self.writer, self.kernel, aTile, bTile, dTile, dTile,
                 scaleAVgpr=scaleAVgpr, scaleBVgpr=scaleBVgpr,
                 scaleAsel=sAsel, scaleBsel=sBsel,
-                accZero=epilogue_trim_acc_zero,
+                accZero=accumulator_zero,
                 comment=f"MFMA C[{a},{b}] += A[{a},K={scalePhase}] * B[{b},K={scalePhase}]"))
         return list(module.flatitems())
 
