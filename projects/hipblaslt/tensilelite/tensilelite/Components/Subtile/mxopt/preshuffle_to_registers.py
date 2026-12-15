@@ -337,6 +337,8 @@ def preshuffle_to_registers_mt128_mfmas(scheduler, state):
             groups=mxopt.decoupled_weight_waits.decoupled_weight_waits_n2048_mfmas(state,groups)
         if mxopt.enabled(emitter.kernel,'cross-tile-lds-prefetch') and mxopt.cross_tile_lds_prefetch.cross_tile_lds_prefetch_n2048_gate(emitter.kernel):
             groups=mxopt.cross_tile_lds_prefetch.cross_tile_lds_prefetch_n2048_operands(emitter,state,groups)
+        if mxopt.enabled(emitter.kernel,'byte-scale-reads') and mxopt.byte_scale_reads.byte_scale_reads_n2048_gate(emitter.kernel):
+            groups=mxopt.byte_scale_reads.byte_scale_reads_n2048_operands(groups)
         return groups
     finally:
         emitter.vgprTilesA = saved
