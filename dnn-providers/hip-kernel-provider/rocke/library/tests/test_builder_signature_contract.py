@@ -370,6 +370,8 @@ REQUIRED_FIELDS: dict[str, tuple[str, ...]] = {
     "kernels.common.conv_direct_dw_wgrad.DwWgradFoldSpec": ("taps",),
     "kernels.common.conv_direct_wgrad_gather.WgradGatherSpec": ("problem",),
     "kernels.common.conv_direct_nongrouped.DirectSplitReduceSpec": (),
+    "kernels.common.conv_direct_nchw_wino23.NchwWino23Spec": ("problem",),
+    "kernels.common.conv_direct_nchw_wino23.NchwWino23FilterSpec": (),
     "kernels.common.conv_direct_grouped_wgrad_mfma.GroupedWgradMfmaSpec": ("problem",),
     "kernels.common.deep_fused_conv_pool.FusedConvPoolProblem": ("conv",),
     "kernels.common.deep_fused_conv_pool.DeepFusedConvPoolSpec": ("problem",),
