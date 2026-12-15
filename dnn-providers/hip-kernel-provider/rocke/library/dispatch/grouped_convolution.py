@@ -317,6 +317,17 @@ class ConvGroupedRequest(OperatorRequest):
     # argument); here it is part of the request, never read from the process.
     allow_16bit_atomic_split_k: bool = True
 
+    def __post_init__(self) -> None:
+        # Checked here, not in the lru_cached _request_errors: the request
+        # hashes and compares 0 == False and 1 == True, so a cached verdict for
+        # the bool would be served to the int (or the reverse). Runs under
+        # dataclasses.replace too, so a non-bool request cannot be built.
+        if type(self.allow_16bit_atomic_split_k) is not bool:
+            raise ValueError(
+                "allow_16bit_atomic_split_k must be a bool, got "
+                f"{self.allow_16bit_atomic_split_k!r}"
+            )
+
     def resolved_llvm_flavor(self) -> str:
         """``llvm_flavor``, or the (arch, direction)'s default when the
         request names none (:data:`DEFAULT_LLVM_FLAVORS_BY_DIRECTION`, else
@@ -490,11 +501,6 @@ def _request_errors(req: OperatorRequest) -> tuple[str, ...]:
         errors.append(f"unsupported dtype {req.dtype!r}; fp16 or bf16 only")
     if req.layout.upper() != "NHWC":
         errors.append(f"unsupported layout {req.layout!r}; NHWC only")
-    if type(req.allow_16bit_atomic_split_k) is not bool:
-        errors.append(
-            "allow_16bit_atomic_split_k must be a bool, got "
-            f"{req.allow_16bit_atomic_split_k!r}"
-        )
     flavor = req.resolved_llvm_flavor()
     if flavor not in LLVM_FLAVORS:
         errors.append(

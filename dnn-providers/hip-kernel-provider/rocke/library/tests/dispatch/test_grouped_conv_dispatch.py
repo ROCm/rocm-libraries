@@ -1318,12 +1318,34 @@ def test_wgrad_request_can_refuse_the_16bit_atomic_split_k():
 @pytest.mark.parametrize("bad", ["false", "", 0, 1, None])
 def test_wgrad_request_rejects_non_bool_16bit_atomic_setting(bad):
     """A non-bool ``allow_16bit_atomic_split_k`` (a truthy string such as
-    "false") must be refused, not read by truthiness: it would otherwise admit
-    the atomic instances the caller meant to opt out of."""
-    req = dataclasses.replace(_req(direction="wgrad"), allow_16bit_atomic_split_k=bad)
+    "false") cannot be built, directly or through ``dataclasses.replace``: it
+    would otherwise be read by truthiness and admit the atomic instances the
+    caller meant to opt out of."""
     with pytest.raises(ValueError, match="allow_16bit_atomic_split_k"):
-        gc.dispatch_conv_grouped(req)
-    assert not gc.dispatch_conv_grouped_all(req)
+        dataclasses.replace(_req(direction="wgrad"), allow_16bit_atomic_split_k=bad)
+
+
+@pytest.mark.parametrize("first_bool", [True, False])
+@pytest.mark.parametrize("value", [False, True])
+def test_16bit_atomic_setting_int_twin_is_never_served_from_the_bool_cache(
+    first_bool, value
+):
+    """0 == False and 1 == True hash alike, so the cached request check must
+    not be able to answer for the int twin: dispatch the bool first, then
+    build the int (and the reverse order); the int never builds."""
+    base = _req(direction="wgrad")
+    twin = int(value)
+
+    def build_int():
+        with pytest.raises(ValueError, match="allow_16bit_atomic_split_k"):
+            dataclasses.replace(base, allow_16bit_atomic_split_k=twin)
+
+    if not first_bool:
+        build_int()
+    gc.dispatch_conv_grouped_all(
+        dataclasses.replace(base, allow_16bit_atomic_split_k=value)
+    )
+    build_int()
 
 
 # ---------------------------------------------------------------------------
