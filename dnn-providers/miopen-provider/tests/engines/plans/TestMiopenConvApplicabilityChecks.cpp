@@ -617,6 +617,21 @@ flatbuffers::FlatBufferBuilder biasAsFirstAddOperand(const flatbuffers::FlatBuff
     });
 }
 
+flatbuffers::FlatBufferBuilder cbaGraphWithOutputShape(const std::vector<int64_t>& dims,
+                                                       const std::vector<int64_t>& strides)
+{
+    return mutateGraph(cbaGraph(), [&](fb::GraphT& graph) {
+        for(const auto& tensor : graph.tensors)
+        {
+            if(tensor->name == "y_conv" || tensor->name == "y")
+            {
+                tensor->dims = dims;
+                tensor->strides = strides;
+            }
+        }
+    });
+}
+
 } // namespace
 
 TEST(TestMiopenConvApplicabilityChecks, AcceptsPerChannelBiasAndMatchingOutput)
@@ -969,6 +984,33 @@ TEST(TestMiopenConvApplicabilityChecks, DeclinesOutputWithDifferentDimsThanConvo
         t.strides = {64, 16, 8, 1};
     });
     EXPECT_FALSE(layoutsSupported(builder));
+}
+
+TEST(TestMiopenConvApplicabilityChecks, DeclinesZeroOutputDims)
+{
+    const auto builder = cbaGraphWithOutputShape({4, 4, 0, 4}, {0, 0, 4, 1});
+    EXPECT_THAT(layoutDeclineReason(builder), ::testing::HasSubstr("positive"));
+}
+
+TEST(TestMiopenConvApplicabilityChecks, DeclinesNegativeOutputDims)
+{
+    const auto builder = cbaGraphWithOutputShape({4, 4, -2, 4}, {-32, -8, 4, 1});
+    EXPECT_THAT(layoutDeclineReason(builder), ::testing::HasSubstr("positive"));
+}
+
+TEST(TestMiopenConvApplicabilityChecks, DeclinesOverflowingOutputDims)
+{
+    constexpr int64_t LARGE_W = 1LL << 60;
+    const auto builder
+        = cbaGraphWithOutputShape({2, 4, 1, LARGE_W}, {4 * LARGE_W, LARGE_W, LARGE_W, 1});
+    EXPECT_THAT(layoutDeclineReason(builder), ::testing::HasSubstr("overflow"));
+}
+
+TEST(TestMiopenConvApplicabilityChecks, AcceptsOutputDimsJustBelowOverflowLimit)
+{
+    constexpr int64_t MAX_W = (1LL << 61) - 1;
+    const auto builder = cbaGraphWithOutputShape({1, 4, 1, MAX_W}, {4 * MAX_W, MAX_W, MAX_W, 1});
+    EXPECT_EQ(layoutDeclineReason(builder), "");
 }
 
 TEST(TestMiopenConvApplicabilityChecks, DetectsPassByValueTensors)
