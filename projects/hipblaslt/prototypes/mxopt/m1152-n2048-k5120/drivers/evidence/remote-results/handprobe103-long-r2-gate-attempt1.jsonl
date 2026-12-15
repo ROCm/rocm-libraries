@@ -1,0 +1,64 @@
+{"t": 1797287420.5682294, "busy": 0, "vram": 297766912, "procs": []}
+{"t": 1797287420.6789846, "busy": 0, "vram": 297766912, "procs": []}
+{"t": 1797287421.815324, "busy": 0, "vram": 297766912, "procs": []}
+{"t": 1797287422.929859, "busy": 0, "vram": 297832448, "procs": [{"pid": 1812246, "ours": true, "vram": 0, "gfx_ns": 0}]}
+{"t": 1797287424.0493236, "busy": 0, "vram": 1293185024, "procs": [{"pid": 1812246, "ours": true, "vram": 995127296, "gfx_ns": 0}]}
+{"t": 1797287425.1641788, "busy": 0, "vram": 3356450816, "procs": [{"pid": 1812246, "ours": true, "vram": 3057004544, "gfx_ns": 0}]}
+{"t": 1797287426.279173, "busy": 23, "vram": 4535386112, "procs": [{"pid": 1812246, "ours": true, "vram": 4235542528, "gfx_ns": 0}]}
+{"t": 1797287427.3936608, "busy": 11, "vram": 5651402752, "procs": [{"pid": 1812246, "ours": true, "vram": 5351636992, "gfx_ns": 0}]}
+{"t": 1797287428.5120816, "busy": 100, "vram": 8904540160, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}]}
+{"t": 1797287429.6240263, "busy": 100, "vram": 8904540160, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}]}
+{"t": 1797287430.7449775, "busy": 100, "vram": 8904540160, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}]}
+{"t": 1797287431.8903825, "busy": 100, "vram": 8904540160, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}]}
+{"t": 1797287433.0093913, "busy": 100, "vram": 8904540160, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}]}
+{"t": 1797287434.1266847, "busy": 100, "vram": 8904540160, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}]}
+{"t": 1797287435.2433927, "busy": 99, "vram": 8904540160, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}]}
+{"t": 1797287436.3586588, "busy": 97, "vram": 8904540160, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}]}
+{"t": 1797287437.4739525, "busy": 100, "vram": 8904540160, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}]}
+{"t": 1797287438.5904834, "busy": 100, "vram": 8904540160, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}]}
+{"t": 1797287439.729582, "busy": 100, "vram": 8904540160, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}]}
+{"t": 1797287440.8811183, "busy": 100, "vram": 8904540160, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}]}
+{"t": 1797287442.001139, "busy": 100, "vram": 8904540160, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}]}
+{"t": 1797287443.1178637, "busy": 100, "vram": 8904540160, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}]}
+{"t": 1797287444.2384617, "busy": 100, "vram": 8904540160, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}]}
+{"t": 1797287445.3575904, "busy": 100, "vram": 8904540160, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}]}
+{"t": 1797287446.4735143, "busy": 100, "vram": 8904540160, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}]}
+{"t": 1797287447.6081126, "busy": 100, "vram": 8904540160, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}]}
+{"t": 1797287448.7270522, "busy": 100, "vram": 8904540160, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}]}
+{"t": 1797287449.8437078, "busy": 100, "vram": 8904540160, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}]}
+{"t": 1797287450.959816, "busy": 100, "vram": 8904540160, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}]}
+{"t": 1797287452.0757523, "busy": 100, "vram": 8904540160, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}]}
+{"t": 1797287453.1957743, "busy": 100, "vram": 8904540160, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}]}
+{"t": 1797287454.3133972, "busy": 100, "vram": 8904540160, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}]}
+{"t": 1797287455.433088, "busy": 100, "vram": 8904540160, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}]}
+{"t": 1797287456.54981, "busy": 100, "vram": 8904540160, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}]}
+{"t": 1797287457.666154, "busy": 100, "vram": 8904540160, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}]}
+{"t": 1797287458.7865818, "busy": 100, "vram": 8904613888, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}, {"pid": 1838356, "ours": false, "vram": 0, "gfx_ns": 0}]}
+{"t": 1797287459.9085305, "busy": 100, "vram": 8904597504, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}, {"pid": 1838916, "ours": false, "vram": 0, "gfx_ns": 0}]}
+{"t": 1797287461.0323622, "busy": 100, "vram": 8904552448, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}, {"pid": 1839747, "ours": false, "vram": 0, "gfx_ns": 0}]}
+{"t": 1797287462.1516805, "busy": 100, "vram": 8904552448, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}, {"pid": 1840567, "ours": false, "vram": 0, "gfx_ns": 0}]}
+{"t": 1797287463.271332, "busy": 99, "vram": 8904605696, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}, {"pid": 1841128, "ours": false, "vram": 0, "gfx_ns": 0}]}
+{"t": 1797287464.391915, "busy": 99, "vram": 8904540160, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}, {"pid": 1841942, "ours": false, "vram": 0, "gfx_ns": 0}]}
+{"t": 1797287465.5191493, "busy": 100, "vram": 8904552448, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}, {"pid": 1843038, "ours": false, "vram": 0, "gfx_ns": 0}]}
+{"t": 1797287466.6492825, "busy": 100, "vram": 8904589312, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}, {"pid": 1843868, "ours": false, "vram": 0, "gfx_ns": 0}]}
+{"t": 1797287467.769134, "busy": 100, "vram": 8904593408, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}, {"pid": 1845910, "ours": false, "vram": 0, "gfx_ns": 0}]}
+{"t": 1797287468.895094, "busy": 100, "vram": 8904585216, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}, {"pid": 1846739, "ours": false, "vram": 0, "gfx_ns": 0}]}
+{"t": 1797287470.0147736, "busy": 100, "vram": 8904597504, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}, {"pid": 1847561, "ours": false, "vram": 0, "gfx_ns": 0}]}
+{"t": 1797287471.133587, "busy": 100, "vram": 8904601600, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}, {"pid": 1848404, "ours": false, "vram": 0, "gfx_ns": 0}]}
+{"t": 1797287472.2568686, "busy": 100, "vram": 8904605696, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}, {"pid": 1848956, "ours": false, "vram": 0, "gfx_ns": 0}]}
+{"t": 1797287473.3771663, "busy": 99, "vram": 8904597504, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}, {"pid": 1849791, "ours": false, "vram": 0, "gfx_ns": 0}]}
+{"t": 1797287474.4988375, "busy": 100, "vram": 8904597504, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}, {"pid": 1850615, "ours": false, "vram": 0, "gfx_ns": 0}]}
+{"t": 1797287475.6198175, "busy": 100, "vram": 8904597504, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}, {"pid": 1851435, "ours": false, "vram": 0, "gfx_ns": 0}]}
+{"t": 1797287476.737616, "busy": 99, "vram": 8904540160, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}, {"pid": 1851986, "ours": false, "vram": 0, "gfx_ns": 0}]}
+{"t": 1797287477.8588984, "busy": 100, "vram": 8904597504, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}, {"pid": 1852809, "ours": false, "vram": 0, "gfx_ns": 0}]}
+{"t": 1797287478.9794052, "busy": 99, "vram": 8904540160, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}, {"pid": 1853625, "ours": false, "vram": 0, "gfx_ns": 0}]}
+{"t": 1797287480.1042922, "busy": 99, "vram": 8904552448, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}, {"pid": 1854739, "ours": false, "vram": 0, "gfx_ns": 0}]}
+{"t": 1797287481.229125, "busy": 100, "vram": 8904597504, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}, {"pid": 1855294, "ours": false, "vram": 0, "gfx_ns": 0}]}
+{"t": 1797287482.3519466, "busy": 100, "vram": 8904552448, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}, {"pid": 1856119, "ours": false, "vram": 0, "gfx_ns": 0}]}
+{"t": 1797287483.4743998, "busy": 100, "vram": 8904593408, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}, {"pid": 1856942, "ours": false, "vram": 0, "gfx_ns": 0}]}
+{"t": 1797287484.5948648, "busy": 100, "vram": 8904597504, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}, {"pid": 1857772, "ours": false, "vram": 0, "gfx_ns": 0}]}
+{"t": 1797287485.7146876, "busy": 100, "vram": 8904593408, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}, {"pid": 1858600, "ours": false, "vram": 0, "gfx_ns": 0}]}
+{"t": 1797287486.8312721, "busy": 100, "vram": 8904601600, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}, {"pid": 1859177, "ours": false, "vram": 0, "gfx_ns": 0}]}
+{"t": 1797287487.9495, "busy": 100, "vram": 8904605696, "procs": [{"pid": 1812246, "ours": true, "vram": 8605200384, "gfx_ns": 0}, {"pid": 1860039, "ours": false, "vram": 0, "gfx_ns": 0}]}
+{"t": 1797287489.0693188, "busy": 2, "vram": 8541335552, "procs": [{"pid": 1812246, "ours": true, "vram": 8242593792, "gfx_ns": 0}, {"pid": 1860867, "ours": false, "vram": 0, "gfx_ns": 0}]}
+{"t": 1797287513.675873, "busy": 0, "vram": 297766912, "procs": []}

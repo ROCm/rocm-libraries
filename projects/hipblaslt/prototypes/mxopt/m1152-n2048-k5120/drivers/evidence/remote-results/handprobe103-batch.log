@@ -1,0 +1,5 @@
+PASS handprobe103 1 sustained
+PASS handprobe103 2 sustained
+PASS handprobe103 3 sustained
+SHAPE_DONE handprobe103
+BATCH_DONE 1

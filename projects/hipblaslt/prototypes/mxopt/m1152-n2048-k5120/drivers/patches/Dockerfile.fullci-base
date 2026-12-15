@@ -1,0 +1,2 @@
+FROM sha256:df83b29343f4cb320331a20965bac6567fba98970f3f0f4e941f333ba1f27784
+RUN rm -rf /opt/rocm /opt/rocm-* && ldconfig

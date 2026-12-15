@@ -1,0 +1,58 @@
+[
+  {
+    "case": "m1152-n2048-k5120",
+    "label": "new_tuned",
+    "kind": "accepted",
+    "mode": 1,
+    "sha256": "d722f37d10ed98392cdd2335caf0c015598c99b542e7e884f1b92f1f43204871",
+    "kernel": "generation/new-tuned-accepted/m1152-n2048-k5120--new_tuned--plsin1.s",
+    "config_sha256": "2968f9b8d9ac7995904bea016775e45da9244eb2296fecf05335b0f9d785662c",
+    "generation_diagnostics": "",
+    "resolved": {
+      "PostLoopStoreInNll": 1,
+      "_PostLoopStoreInNll": null,
+      "MIArchVgpr": false,
+      "MacroTile0": 128,
+      "MacroTile1": 96,
+      "DepthU": 128,
+      "NumThreads": 256,
+      "MXScaleVgprInterleave": null,
+      "WorkGroupMappingXCC": -1,
+      "TileProcessingStrategy": "StreamK",
+      "UniformSummationOrder": false
+    },
+    "status": "generates",
+    "symbol": null,
+    "assemble_ok": true,
+    "original_kernel": "/sweep/kernels/d722f37d10ed98392cdd2335caf0c015598c99b542e7e884f1b92f1f43204871.s",
+    "original_sha256": "d722f37d10ed98392cdd2335caf0c015598c99b542e7e884f1b92f1f43204871"
+  },
+  {
+    "case": "m1152-n2048-k5120",
+    "label": "new_tuned",
+    "kind": "accepted",
+    "mode": 0,
+    "sha256": "4ced5cbd01e2539c404cf3afd054506ad827b98779ac7cf800affceb57f20b23",
+    "kernel": "generation/new-tuned-accepted/m1152-n2048-k5120--new_tuned--plsin0.s",
+    "config_sha256": "0b22cec96e719d7953e640989f4704df1ec0ad5726481d835e35411fa70e057b",
+    "generation_diagnostics": "",
+    "resolved": {
+      "PostLoopStoreInNll": 0,
+      "_PostLoopStoreInNll": null,
+      "MIArchVgpr": false,
+      "MacroTile0": 128,
+      "MacroTile1": 96,
+      "DepthU": 128,
+      "NumThreads": 256,
+      "MXScaleVgprInterleave": null,
+      "WorkGroupMappingXCC": -1,
+      "TileProcessingStrategy": "StreamK",
+      "UniformSummationOrder": false
+    },
+    "status": "generates",
+    "symbol": null,
+    "assemble_ok": true,
+    "original_kernel": "/sweep/kernels/4ced5cbd01e2539c404cf3afd054506ad827b98779ac7cf800affceb57f20b23.s",
+    "original_sha256": "4ced5cbd01e2539c404cf3afd054506ad827b98779ac7cf800affceb57f20b23"
+  }
+]

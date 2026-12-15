@@ -1,0 +1,43 @@
+Processing /venv/archives/torch-2.16.0a0+rocm10.3.0a20261127-cp312-cp312-linux_x86_64.whl
+Processing /venv/archives/rocm-10.3.0a20261127.tar.gz
+  Preparing metadata (pyproject.toml): started
+  Preparing metadata (pyproject.toml): finished with status 'done'
+Processing /venv/archives/rocm_sdk_core-10.3.0a20261127-py3-none-linux_x86_64.whl
+Processing /venv/archives/rocm_sdk_libraries-10.3.0a20261127-py3-none-linux_x86_64.whl
+Processing /venv/archives/rocm_sdk_device_gfx950-10.3.0a20261127-py3-none-linux_x86_64.whl
+Processing /venv/archives/amd_torch_device_gfx950-2.16.0a0+rocm10.3.0a20261127-cp312-cp312-linux_x86_64.whl
+Processing /venv/archives/triton-3.9.0+gitb7ddcf86.rocm10.3.0a20261127-cp312-cp312-linux_x86_64.whl
+Processing /venv/archives/rocm_bootstrap-0.3.0-py3-none-any.whl
+Processing /venv/archives/fsspec-2026.9.0-py3-none-any.whl
+Processing /venv/archives/networkx-3.7-py3-none-any.whl
+Processing /venv/archives/sympy-1.14.0-py3-none-any.whl
+Processing /venv/archives/mpmath-1.3.0-py3-none-any.whl
+Processing /venv/archives/typing_extensions-4.16.0-py3-none-any.whl
+Processing /venv/archives/filelock-4.3.3-py3-none-any.whl
+Processing /venv/archives/jinja2-3.1.6-py3-none-any.whl
+Processing /venv/archives/markupsafe-3.0.4-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl
+Processing /venv/archives/flydsl-0.4.0-cp312-cp312-manylinux_2_27_x86_64.whl
+Processing /venv/archives/numpy-2.5.5-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
+Processing /venv/archives/pybind11-3.1.0-py3-none-any.whl
+Processing /venv/archives/ninja-1.13.2-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl
+Processing /venv/archives/pandas-3.1.2-cp312-cp312-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl
+Processing /venv/archives/pyyaml-6.0.4-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl
+Processing /venv/archives/psutil-7.2.2-cp36-abi3-manylinux2010_x86_64.manylinux_2_12_x86_64.manylinux_2_28_x86_64.whl
+Processing /venv/archives/einops-0.8.2-py3-none-any.whl
+Processing /venv/archives/pyzstd-0.20.1-py3-none-any.whl
+Processing /venv/archives/backports_zstd-1.8.1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl
+Processing /venv/archives/python_dateutil-4.0.0-py3-none-any.whl
+Processing /venv/archives/tzdata-2026.6-py2.py3-none-any.whl
+Processing /venv/archives/msgpack-1.2.4-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl
+Processing /venv/archives/joblib-1.6.0-py3-none-any.whl
+Processing /venv/archives/cloudpickle-3.1.3-py3-none-any.whl
+Building wheels for collected packages: rocm
+  Building wheel for rocm (pyproject.toml): started
+  Building wheel for rocm (pyproject.toml): finished with status 'done'
+  Created wheel for rocm: filename=rocm-10.3.0a20261127-py3-none-any.whl size=36642 sha256=eae95741566ba5edb1c5c3c32ee404a20ee20dbfdf4ef1454e171bcc62b285c9
+  Stored in directory: /tmp/pip-ephem-wheel-cache-2rsyfk7p/wheels/67/ed/f1/b05f1053556dffc6492eaa83222058e9becc8908705c121276
+Successfully built rocm
+Installing collected packages: rocm-sdk-libraries, rocm-sdk-device-gfx950, rocm-sdk-core, rocm, mpmath, amd-torch-device-gfx950, tzdata, typing-extensions, triton, torch, sympy, rocm-bootstrap, pyzstd, pyyaml, python-dateutil, pybind11, psutil, pandas, numpy, ninja, networkx, msgpack, markupsafe, joblib, jinja2, fsspec, flydsl, filelock, einops, cloudpickle, backports-zstd
+Successfully installed amd-torch-device-gfx950-2.16.0a0+rocm10.3.0a20261127 backports-zstd-1.8.1 cloudpickle-3.1.3 einops-0.8.2 filelock-4.3.3 flydsl-0.4.0 fsspec-2026.9.0 jinja2-3.1.6 joblib-1.6.0 markupsafe-3.0.4 mpmath-1.3.0 msgpack-1.2.4 networkx-3.7 ninja-1.13.2 numpy-2.5.5 pandas-3.1.2 psutil-7.2.2 pybind11-3.1.0 python-dateutil-4.0.0 pyyaml-6.0.4 pyzstd-0.20.1 rocm-10.3.0a20261127 rocm-bootstrap-0.3.0 rocm-sdk-core-10.3.0a20261127 rocm-sdk-device-gfx950-10.3.0a20261127 rocm-sdk-libraries-10.3.0a20261127 sympy-1.14.0 torch-2.16.0a0+rocm10.3.0a20261127 triton-3.9.0+gitb7ddcf86.rocm10.3.0a20261127 typing-extensions-4.16.0 tzdata-2026.6
+[{'package_root': '/venv/lib/python3.12/site-packages/_rocm_sdk_core', 'native_paths': [{'path': '/venv/lib/python3.12/site-packages/_rocm_sdk_core/.info', 'target': '/opt/rocm/.info'}, {'path': '/venv/lib/python3.12/site-packages/_rocm_sdk_core/bin', 'target': '/opt/rocm/bin'}, {'path': '/venv/lib/python3.12/site-packages/_rocm_sdk_core/etc', 'target': '/opt/rocm/etc'}, {'path': '/venv/lib/python3.12/site-packages/_rocm_sdk_core/include', 'target': '/opt/rocm/include'}, {'path': '/venv/lib/python3.12/site-packages/_rocm_sdk_core/lib', 'target': '/opt/rocm/lib'}, {'path': '/venv/lib/python3.12/site-packages/_rocm_sdk_core/libexec', 'target': '/opt/rocm/libexec'}, {'path': '/venv/lib/python3.12/site-packages/_rocm_sdk_core/share', 'target': '/opt/rocm/share'}]}, {'package_root': '/venv/lib/python3.12/site-packages/_rocm_sdk_libraries', 'native_paths': [{'path': '/venv/lib/python3.12/site-packages/_rocm_sdk_libraries/.kpack', 'target': '/opt/rocm/.kpack'}, {'path': '/venv/lib/python3.12/site-packages/_rocm_sdk_libraries/bin', 'target': '/opt/rocm/bin'}, {'path': '/venv/lib/python3.12/site-packages/_rocm_sdk_libraries/lib', 'target': '/opt/rocm/lib'}, {'path': '/venv/lib/python3.12/site-packages/_rocm_sdk_libraries/share', 'target': '/opt/rocm/share'}]}]
+EXACT_ENV_INSTALLED

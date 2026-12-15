@@ -1,0 +1,5 @@
+[aiter] import [module_aiter_core] under /venv/cache/aiter/module_aiter_core.so
+[aiter] import [module_quant] under /venv/cache/aiter/module_quant.so
+[aiter] import [module_hipbsolgemm] under /venv/cache/aiter/module_hipbsolgemm.so
+{"ok": true, "rel_l2": 0.0016610949533060193, "bad_elems": 0, "max_err_over_bound": 0.4784645736217499} repeat_bitwise True
+64

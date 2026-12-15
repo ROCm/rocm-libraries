@@ -1,0 +1,362 @@
+[aiter] WARNING: NUMA balancing is enabled, which may cause errors. It is recommended to disable NUMA balancing by running "sudo sh -c 'echo 0 > /proc/sys/kernel/numa_balancing'" for more details: https://rocm.docs.amd.com/en/latest/how-to/system-optimization/mi300x.html#disable-numa-auto-balancing
+[aiter] import [module_aiter_core] under /venv/cache-gpu3/aiter/module_aiter_core.so
+[aiter] import [module_quant] under /venv/cache-gpu3/aiter/module_quant.so
+[aiter] import [module_hipbsolgemm] under /venv/cache-gpu3/aiter/module_hipbsolgemm.so
+GUARD_ROLE prod X
+GUARD 10485760 bytes at 0x7a5b56a40000, mapped end 0x7a5b57440000, pad 0, granularity 4096
+GUARD_ROLE prod SX
+GUARD 327680 bytes at 0x7a65bdf40000, mapped end 0x7a65bdf90000, pad 0, granularity 4096
+GUARD_ROLE prod W
+GUARD 5898240 bytes at 0x7a5b21840000, mapped end 0x7a5b21de0000, pad 0, granularity 4096
+GUARD_ROLE prod SW
+GUARD 204800 bytes at 0x7a65bd540000, mapped end 0x7a65bd572000, pad 0, granularity 4096
+GUARD_ROLE prod X
+GUARD 10485760 bytes at 0x7a5b20c40000, mapped end 0x7a5b21640000, pad 0, granularity 4096
+GUARD_ROLE prod SX
+GUARD 327680 bytes at 0x7a65bcb40000, mapped end 0x7a65bcb90000, pad 0, granularity 4096
+GUARD_ROLE prod W
+GUARD 5898240 bytes at 0x7a5b20440000, mapped end 0x7a5b209e0000, pad 0, granularity 4096
+GUARD_ROLE prod SW
+GUARD 204800 bytes at 0x7a65bc140000, mapped end 0x7a65bc172000, pad 0, granularity 4096
+GUARD_ROLE prod X
+GUARD 10485760 bytes at 0x7a5b1f840000, mapped end 0x7a5b20240000, pad 0, granularity 4096
+GUARD_ROLE prod SX
+GUARD 327680 bytes at 0x7a65b1f40000, mapped end 0x7a65b1f90000, pad 0, granularity 4096
+GUARD_ROLE prod W
+GUARD 5898240 bytes at 0x7a5b1f040000, mapped end 0x7a5b1f5e0000, pad 0, granularity 4096
+GUARD_ROLE prod SW
+GUARD 204800 bytes at 0x7a65b1540000, mapped end 0x7a65b1572000, pad 0, granularity 4096
+GUARD_ROLE prod X
+GUARD 10485760 bytes at 0x7a5b1e440000, mapped end 0x7a5b1ee40000, pad 0, granularity 4096
+GUARD_ROLE prod SX
+GUARD 327680 bytes at 0x7a65b0b40000, mapped end 0x7a65b0b90000, pad 0, granularity 4096
+GUARD_ROLE prod W
+GUARD 5898240 bytes at 0x7a5b1dc40000, mapped end 0x7a5b1e1e0000, pad 0, granularity 4096
+GUARD_ROLE prod SW
+GUARD 204800 bytes at 0x7a65b0140000, mapped end 0x7a65b0172000, pad 0, granularity 4096
+prod {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+prod stress 0 mismatches
+GUARD_ROLE h2520 X
+GUARD 10485760 bytes at 0x7a5b0c440000, mapped end 0x7a5b0ce40000, pad 0, granularity 4096
+GUARD_ROLE h2520 SX
+GUARD 327680 bytes at 0x7a65a1f40000, mapped end 0x7a65a1f90000, pad 0, granularity 4096
+GUARD_ROLE h2520 W
+GUARD 5898240 bytes at 0x7a5b0bc40000, mapped end 0x7a5b0c1e0000, pad 0, granularity 4096
+GUARD_ROLE h2520 SW
+GUARD 204800 bytes at 0x7a65a1540000, mapped end 0x7a65a1572000, pad 0, granularity 4096
+GUARD_ROLE h2520 X
+GUARD 10485760 bytes at 0x7a5b0b040000, mapped end 0x7a5b0ba40000, pad 0, granularity 4096
+GUARD_ROLE h2520 SX
+GUARD 327680 bytes at 0x7a65a0b40000, mapped end 0x7a65a0b90000, pad 0, granularity 4096
+GUARD_ROLE h2520 W
+GUARD 5898240 bytes at 0x7a5b0a840000, mapped end 0x7a5b0ade0000, pad 0, granularity 4096
+GUARD_ROLE h2520 SW
+GUARD 204800 bytes at 0x7a65a0140000, mapped end 0x7a65a0172000, pad 0, granularity 4096
+GUARD_ROLE h2520 X
+GUARD 10485760 bytes at 0x7a5b09c40000, mapped end 0x7a5b0a640000, pad 0, granularity 4096
+GUARD_ROLE h2520 SX
+GUARD 327680 bytes at 0x7a6595f40000, mapped end 0x7a6595f90000, pad 0, granularity 4096
+GUARD_ROLE h2520 W
+GUARD 5898240 bytes at 0x7a5b09440000, mapped end 0x7a5b099e0000, pad 0, granularity 4096
+GUARD_ROLE h2520 SW
+GUARD 204800 bytes at 0x7a6595540000, mapped end 0x7a6595572000, pad 0, granularity 4096
+GUARD_ROLE h2520 X
+GUARD 10485760 bytes at 0x7a5b08840000, mapped end 0x7a5b09240000, pad 0, granularity 4096
+GUARD_ROLE h2520 SX
+GUARD 327680 bytes at 0x7a6594b40000, mapped end 0x7a6594b90000, pad 0, granularity 4096
+GUARD_ROLE h2520 W
+GUARD 5898240 bytes at 0x7a5b08040000, mapped end 0x7a5b085e0000, pad 0, granularity 4096
+GUARD_ROLE h2520 SW
+GUARD 204800 bytes at 0x7a6594140000, mapped end 0x7a6594172000, pad 0, granularity 4096
+h2520 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+h2520 stress 0 mismatches
+GUARD_ROLE n2520 X
+GUARD 10485760 bytes at 0x7a5b07440000, mapped end 0x7a5b07e40000, pad 0, granularity 4096
+GUARD_ROLE n2520 SX
+GUARD 327680 bytes at 0x7a6589f40000, mapped end 0x7a6589f90000, pad 0, granularity 4096
+GUARD_ROLE n2520 W
+GUARD 5898240 bytes at 0x7a5b06c40000, mapped end 0x7a5b071e0000, pad 0, granularity 4096
+GUARD_ROLE n2520 SW
+GUARD 204800 bytes at 0x7a6589540000, mapped end 0x7a6589572000, pad 0, granularity 4096
+GUARD_ROLE n2520 X
+GUARD 10485760 bytes at 0x7a5b06040000, mapped end 0x7a5b06a40000, pad 0, granularity 4096
+GUARD_ROLE n2520 SX
+GUARD 327680 bytes at 0x7a6588b40000, mapped end 0x7a6588b90000, pad 0, granularity 4096
+GUARD_ROLE n2520 W
+GUARD 5898240 bytes at 0x7a5b05840000, mapped end 0x7a5b05de0000, pad 0, granularity 4096
+GUARD_ROLE n2520 SW
+GUARD 204800 bytes at 0x7a6588140000, mapped end 0x7a6588172000, pad 0, granularity 4096
+GUARD_ROLE n2520 X
+GUARD 10485760 bytes at 0x7a5b04c40000, mapped end 0x7a5b05640000, pad 0, granularity 4096
+GUARD_ROLE n2520 SX
+GUARD 327680 bytes at 0x7a657df40000, mapped end 0x7a657df90000, pad 0, granularity 4096
+GUARD_ROLE n2520 W
+GUARD 5898240 bytes at 0x7a5b04440000, mapped end 0x7a5b049e0000, pad 0, granularity 4096
+GUARD_ROLE n2520 SW
+GUARD 204800 bytes at 0x7a657d540000, mapped end 0x7a657d572000, pad 0, granularity 4096
+GUARD_ROLE n2520 X
+GUARD 10485760 bytes at 0x7a5b03840000, mapped end 0x7a5b04240000, pad 0, granularity 4096
+GUARD_ROLE n2520 SX
+GUARD 327680 bytes at 0x7a657cb40000, mapped end 0x7a657cb90000, pad 0, granularity 4096
+GUARD_ROLE n2520 W
+GUARD 5898240 bytes at 0x7a5b03040000, mapped end 0x7a5b035e0000, pad 0, granularity 4096
+GUARD_ROLE n2520 SW
+GUARD 204800 bytes at 0x7a657c140000, mapped end 0x7a657c172000, pad 0, granularity 4096
+n2520 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+n2520 stress 0 mismatches
+GUARD_ROLE g2520 X
+GUARD 10485760 bytes at 0x7a5b02440000, mapped end 0x7a5b02e40000, pad 0, granularity 4096
+GUARD_ROLE g2520 SX
+GUARD 327680 bytes at 0x7a6571f40000, mapped end 0x7a6571f90000, pad 0, granularity 4096
+GUARD_ROLE g2520 W
+GUARD 5898240 bytes at 0x7a5af1240000, mapped end 0x7a5af17e0000, pad 0, granularity 4096
+GUARD_ROLE g2520 SW
+GUARD 204800 bytes at 0x7a6571540000, mapped end 0x7a6571572000, pad 0, granularity 4096
+GUARD_ROLE g2520 X
+GUARD 10485760 bytes at 0x7a5af0640000, mapped end 0x7a5af1040000, pad 0, granularity 4096
+GUARD_ROLE g2520 SX
+GUARD 327680 bytes at 0x7a6570b40000, mapped end 0x7a6570b90000, pad 0, granularity 4096
+GUARD_ROLE g2520 W
+GUARD 5898240 bytes at 0x7a5aefe40000, mapped end 0x7a5af03e0000, pad 0, granularity 4096
+GUARD_ROLE g2520 SW
+GUARD 204800 bytes at 0x7a6570140000, mapped end 0x7a6570172000, pad 0, granularity 4096
+GUARD_ROLE g2520 X
+GUARD 10485760 bytes at 0x7a5aef240000, mapped end 0x7a5aefc40000, pad 0, granularity 4096
+GUARD_ROLE g2520 SX
+GUARD 327680 bytes at 0x7a6565f40000, mapped end 0x7a6565f90000, pad 0, granularity 4096
+GUARD_ROLE g2520 W
+GUARD 5898240 bytes at 0x7a5aeea40000, mapped end 0x7a5aeefe0000, pad 0, granularity 4096
+GUARD_ROLE g2520 SW
+GUARD 204800 bytes at 0x7a6565540000, mapped end 0x7a6565572000, pad 0, granularity 4096
+GUARD_ROLE g2520 X
+GUARD 10485760 bytes at 0x7a5aede40000, mapped end 0x7a5aee840000, pad 0, granularity 4096
+GUARD_ROLE g2520 SX
+GUARD 327680 bytes at 0x7a6564b40000, mapped end 0x7a6564b90000, pad 0, granularity 4096
+GUARD_ROLE g2520 W
+GUARD 5898240 bytes at 0x7a5aed640000, mapped end 0x7a5aedbe0000, pad 0, granularity 4096
+GUARD_ROLE g2520 SW
+GUARD 204800 bytes at 0x7a6564140000, mapped end 0x7a6564172000, pad 0, granularity 4096
+g2520 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+g2520 stress 0 mismatches
+GUARD_ROLE h2521 X
+GUARD 10485760 bytes at 0x7a5adc840000, mapped end 0x7a5add240000, pad 0, granularity 4096
+GUARD_ROLE h2521 SX
+GUARD 327680 bytes at 0x7a6559f40000, mapped end 0x7a6559f90000, pad 0, granularity 4096
+GUARD_ROLE h2521 W
+GUARD 5898240 bytes at 0x7a5adc040000, mapped end 0x7a5adc5e0000, pad 0, granularity 4096
+GUARD_ROLE h2521 SW
+GUARD 204800 bytes at 0x7a6559540000, mapped end 0x7a6559572000, pad 0, granularity 4096
+GUARD_ROLE h2521 X
+GUARD 10485760 bytes at 0x7a5adb440000, mapped end 0x7a5adbe40000, pad 0, granularity 4096
+GUARD_ROLE h2521 SX
+GUARD 327680 bytes at 0x7a6558b40000, mapped end 0x7a6558b90000, pad 0, granularity 4096
+GUARD_ROLE h2521 W
+GUARD 5898240 bytes at 0x7a5adac40000, mapped end 0x7a5adb1e0000, pad 0, granularity 4096
+GUARD_ROLE h2521 SW
+GUARD 204800 bytes at 0x7a6558140000, mapped end 0x7a6558172000, pad 0, granularity 4096
+GUARD_ROLE h2521 X
+GUARD 10485760 bytes at 0x7a5ada040000, mapped end 0x7a5adaa40000, pad 0, granularity 4096
+GUARD_ROLE h2521 SX
+GUARD 327680 bytes at 0x7a654df40000, mapped end 0x7a654df90000, pad 0, granularity 4096
+GUARD_ROLE h2521 W
+GUARD 5898240 bytes at 0x7a5ad9840000, mapped end 0x7a5ad9de0000, pad 0, granularity 4096
+GUARD_ROLE h2521 SW
+GUARD 204800 bytes at 0x7a654d540000, mapped end 0x7a654d572000, pad 0, granularity 4096
+GUARD_ROLE h2521 X
+GUARD 10485760 bytes at 0x7a5ad8c40000, mapped end 0x7a5ad9640000, pad 0, granularity 4096
+GUARD_ROLE h2521 SX
+GUARD 327680 bytes at 0x7a654cb40000, mapped end 0x7a654cb90000, pad 0, granularity 4096
+GUARD_ROLE h2521 W
+GUARD 5898240 bytes at 0x7a5ad8440000, mapped end 0x7a5ad89e0000, pad 0, granularity 4096
+GUARD_ROLE h2521 SW
+GUARD 204800 bytes at 0x7a654c140000, mapped end 0x7a654c172000, pad 0, granularity 4096
+h2521 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+h2521 stress 0 mismatches
+GUARD_ROLE n2521 X
+GUARD 10485760 bytes at 0x7a5ad7840000, mapped end 0x7a5ad8240000, pad 0, granularity 4096
+GUARD_ROLE n2521 SX
+GUARD 327680 bytes at 0x7a6541f40000, mapped end 0x7a6541f90000, pad 0, granularity 4096
+GUARD_ROLE n2521 W
+GUARD 5898240 bytes at 0x7a5ad7040000, mapped end 0x7a5ad75e0000, pad 0, granularity 4096
+GUARD_ROLE n2521 SW
+GUARD 204800 bytes at 0x7a6541540000, mapped end 0x7a6541572000, pad 0, granularity 4096
+GUARD_ROLE n2521 X
+GUARD 10485760 bytes at 0x7a5ad6440000, mapped end 0x7a5ad6e40000, pad 0, granularity 4096
+GUARD_ROLE n2521 SX
+GUARD 327680 bytes at 0x7a6540b40000, mapped end 0x7a6540b90000, pad 0, granularity 4096
+GUARD_ROLE n2521 W
+GUARD 5898240 bytes at 0x7a5ad5c40000, mapped end 0x7a5ad61e0000, pad 0, granularity 4096
+GUARD_ROLE n2521 SW
+GUARD 204800 bytes at 0x7a6540140000, mapped end 0x7a6540172000, pad 0, granularity 4096
+GUARD_ROLE n2521 X
+GUARD 10485760 bytes at 0x7a5ad5040000, mapped end 0x7a5ad5a40000, pad 0, granularity 4096
+GUARD_ROLE n2521 SX
+GUARD 327680 bytes at 0x7a6535f40000, mapped end 0x7a6535f90000, pad 0, granularity 4096
+GUARD_ROLE n2521 W
+GUARD 5898240 bytes at 0x7a5ad4840000, mapped end 0x7a5ad4de0000, pad 0, granularity 4096
+GUARD_ROLE n2521 SW
+GUARD 204800 bytes at 0x7a6535540000, mapped end 0x7a6535572000, pad 0, granularity 4096
+GUARD_ROLE n2521 X
+GUARD 10485760 bytes at 0x7a5ad3c40000, mapped end 0x7a5ad4640000, pad 0, granularity 4096
+GUARD_ROLE n2521 SX
+GUARD 327680 bytes at 0x7a6534b40000, mapped end 0x7a6534b90000, pad 0, granularity 4096
+GUARD_ROLE n2521 W
+GUARD 5898240 bytes at 0x7a5ad3440000, mapped end 0x7a5ad39e0000, pad 0, granularity 4096
+GUARD_ROLE n2521 SW
+GUARD 204800 bytes at 0x7a6534140000, mapped end 0x7a6534172000, pad 0, granularity 4096
+n2521 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+n2521 stress 0 mismatches
+GUARD_ROLE g2521 X
+GUARD 10485760 bytes at 0x7a5ad2840000, mapped end 0x7a5ad3240000, pad 0, granularity 4096
+GUARD_ROLE g2521 SX
+GUARD 327680 bytes at 0x7a6529f40000, mapped end 0x7a6529f90000, pad 0, granularity 4096
+GUARD_ROLE g2521 W
+GUARD 5898240 bytes at 0x7a5ad2040000, mapped end 0x7a5ad25e0000, pad 0, granularity 4096
+GUARD_ROLE g2521 SW
+GUARD 204800 bytes at 0x7a6529540000, mapped end 0x7a6529572000, pad 0, granularity 4096
+GUARD_ROLE g2521 X
+GUARD 10485760 bytes at 0x7a5aa0440000, mapped end 0x7a5aa0e40000, pad 0, granularity 4096
+GUARD_ROLE g2521 SX
+GUARD 327680 bytes at 0x7a6528b40000, mapped end 0x7a6528b90000, pad 0, granularity 4096
+GUARD_ROLE g2521 W
+GUARD 5898240 bytes at 0x7a5ad1840000, mapped end 0x7a5ad1de0000, pad 0, granularity 4096
+GUARD_ROLE g2521 SW
+GUARD 204800 bytes at 0x7a6528140000, mapped end 0x7a6528172000, pad 0, granularity 4096
+GUARD_ROLE g2521 X
+GUARD 10485760 bytes at 0x7a5a9f840000, mapped end 0x7a5aa0240000, pad 0, granularity 4096
+GUARD_ROLE g2521 SX
+GUARD 327680 bytes at 0x7a651d540000, mapped end 0x7a651d590000, pad 0, granularity 4096
+GUARD_ROLE g2521 W
+GUARD 5898240 bytes at 0x7a5a9f040000, mapped end 0x7a5a9f5e0000, pad 0, granularity 4096
+GUARD_ROLE g2521 SW
+GUARD 204800 bytes at 0x7a651da40000, mapped end 0x7a651da72000, pad 0, granularity 4096
+GUARD_ROLE g2521 X
+GUARD 10485760 bytes at 0x7a5a9e440000, mapped end 0x7a5a9ee40000, pad 0, granularity 4096
+GUARD_ROLE g2521 SX
+GUARD 327680 bytes at 0x7a651cb40000, mapped end 0x7a651cb90000, pad 0, granularity 4096
+GUARD_ROLE g2521 W
+GUARD 5898240 bytes at 0x7a5a9dc40000, mapped end 0x7a5a9e1e0000, pad 0, granularity 4096
+GUARD_ROLE g2521 SW
+GUARD 204800 bytes at 0x7a6511f40000, mapped end 0x7a6511f72000, pad 0, granularity 4096
+g2521 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+g2521 stress 0 mismatches
+GUARD_ROLE h2522 X
+GUARD 10485760 bytes at 0x7a5a8ce40000, mapped end 0x7a5a8d840000, pad 0, granularity 4096
+GUARD_ROLE h2522 SX
+GUARD 327680 bytes at 0x7a6511540000, mapped end 0x7a6511590000, pad 0, granularity 4096
+GUARD_ROLE h2522 W
+GUARD 5898240 bytes at 0x7a5a8c640000, mapped end 0x7a5a8cbe0000, pad 0, granularity 4096
+GUARD_ROLE h2522 SW
+GUARD 204800 bytes at 0x7a6510b40000, mapped end 0x7a6510b72000, pad 0, granularity 4096
+GUARD_ROLE h2522 X
+GUARD 10485760 bytes at 0x7a5a8ba40000, mapped end 0x7a5a8c440000, pad 0, granularity 4096
+GUARD_ROLE h2522 SX
+GUARD 327680 bytes at 0x7a6510140000, mapped end 0x7a6510190000, pad 0, granularity 4096
+GUARD_ROLE h2522 W
+GUARD 5898240 bytes at 0x7a5a8b240000, mapped end 0x7a5a8b7e0000, pad 0, granularity 4096
+GUARD_ROLE h2522 SW
+GUARD 204800 bytes at 0x7a6505f40000, mapped end 0x7a6505f72000, pad 0, granularity 4096
+GUARD_ROLE h2522 X
+GUARD 10485760 bytes at 0x7a5a8a640000, mapped end 0x7a5a8b040000, pad 0, granularity 4096
+GUARD_ROLE h2522 SX
+GUARD 327680 bytes at 0x7a6505540000, mapped end 0x7a6505590000, pad 0, granularity 4096
+GUARD_ROLE h2522 W
+GUARD 5898240 bytes at 0x7a5a89e40000, mapped end 0x7a5a8a3e0000, pad 0, granularity 4096
+GUARD_ROLE h2522 SW
+GUARD 204800 bytes at 0x7a6504b40000, mapped end 0x7a6504b72000, pad 0, granularity 4096
+GUARD_ROLE h2522 X
+GUARD 10485760 bytes at 0x7a5a89240000, mapped end 0x7a5a89c40000, pad 0, granularity 4096
+GUARD_ROLE h2522 SX
+GUARD 327680 bytes at 0x7a64f9f40000, mapped end 0x7a64f9f90000, pad 0, granularity 4096
+GUARD_ROLE h2522 W
+GUARD 5898240 bytes at 0x7a5a88a40000, mapped end 0x7a5a88fe0000, pad 0, granularity 4096
+GUARD_ROLE h2522 SW
+GUARD 204800 bytes at 0x7a64f9b40000, mapped end 0x7a64f9b72000, pad 0, granularity 4096
+h2522 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+h2522 stress 0 mismatches
+GUARD_ROLE n2522 X
+GUARD 10485760 bytes at 0x7a5a87e40000, mapped end 0x7a5a88840000, pad 0, granularity 4096
+GUARD_ROLE n2522 SX
+GUARD 327680 bytes at 0x7a64f9a40000, mapped end 0x7a64f9a90000, pad 0, granularity 4096
+GUARD_ROLE n2522 W
+GUARD 5898240 bytes at 0x7a5a87640000, mapped end 0x7a5a87be0000, pad 0, granularity 4096
+GUARD_ROLE n2522 SW
+GUARD 204800 bytes at 0x7a64f9940000, mapped end 0x7a64f9972000, pad 0, granularity 4096
+GUARD_ROLE n2522 X
+GUARD 10485760 bytes at 0x7a5a86a40000, mapped end 0x7a5a87440000, pad 0, granularity 4096
+GUARD_ROLE n2522 SX
+GUARD 327680 bytes at 0x7a64f9340000, mapped end 0x7a64f9390000, pad 0, granularity 4096
+GUARD_ROLE n2522 W
+GUARD 5898240 bytes at 0x7a5a86240000, mapped end 0x7a5a867e0000, pad 0, granularity 4096
+GUARD_ROLE n2522 SW
+GUARD 204800 bytes at 0x7a64f8b40000, mapped end 0x7a64f8b72000, pad 0, granularity 4096
+GUARD_ROLE n2522 X
+GUARD 10485760 bytes at 0x7a5a85640000, mapped end 0x7a5a86040000, pad 0, granularity 4096
+GUARD_ROLE n2522 SX
+GUARD 327680 bytes at 0x7a64f8540000, mapped end 0x7a64f8590000, pad 0, granularity 4096
+GUARD_ROLE n2522 W
+GUARD 5898240 bytes at 0x7a5a84e40000, mapped end 0x7a5a853e0000, pad 0, granularity 4096
+GUARD_ROLE n2522 SW
+GUARD 204800 bytes at 0x7a64f8240000, mapped end 0x7a64f8272000, pad 0, granularity 4096
+GUARD_ROLE n2522 X
+GUARD 10485760 bytes at 0x7a5a84240000, mapped end 0x7a5a84c40000, pad 0, granularity 4096
+GUARD_ROLE n2522 SX
+GUARD 327680 bytes at 0x7a64f8140000, mapped end 0x7a64f8190000, pad 0, granularity 4096
+GUARD_ROLE n2522 W
+GUARD 5898240 bytes at 0x7a5a83a40000, mapped end 0x7a5a83fe0000, pad 0, granularity 4096
+GUARD_ROLE n2522 SW
+GUARD 204800 bytes at 0x7a6457140000, mapped end 0x7a6457172000, pad 0, granularity 4096
+n2522 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+n2522 stress 0 mismatches
+GUARD_ROLE g2522 X
+GUARD 10485760 bytes at 0x7a5a82e40000, mapped end 0x7a5a83840000, pad 0, granularity 4096
+GUARD_ROLE g2522 SX
+GUARD 327680 bytes at 0x7a63fcd40000, mapped end 0x7a63fcd90000, pad 0, granularity 4096
+GUARD_ROLE g2522 W
+GUARD 5898240 bytes at 0x7a5a82640000, mapped end 0x7a5a82be0000, pad 0, granularity 4096
+GUARD_ROLE g2522 SW
+GUARD 204800 bytes at 0x7a63fc940000, mapped end 0x7a63fc972000, pad 0, granularity 4096
+GUARD_ROLE g2522 X
+GUARD 10485760 bytes at 0x7a5a81a40000, mapped end 0x7a5a82440000, pad 0, granularity 4096
+GUARD_ROLE g2522 SX
+GUARD 327680 bytes at 0x7a63fc340000, mapped end 0x7a63fc390000, pad 0, granularity 4096
+GUARD_ROLE g2522 W
+GUARD 5898240 bytes at 0x7a5a81240000, mapped end 0x7a5a817e0000, pad 0, granularity 4096
+GUARD_ROLE g2522 SW
+GUARD 204800 bytes at 0x7a63fc240000, mapped end 0x7a63fc272000, pad 0, granularity 4096
+GUARD_ROLE g2522 X
+GUARD 10485760 bytes at 0x7a5a5fc40000, mapped end 0x7a5a60640000, pad 0, granularity 4096
+GUARD_ROLE g2522 SX
+GUARD 327680 bytes at 0x7a63fc140000, mapped end 0x7a63fc190000, pad 0, granularity 4096
+GUARD_ROLE g2522 W
+GUARD 5898240 bytes at 0x7a5a5f440000, mapped end 0x7a5a5f9e0000, pad 0, granularity 4096
+GUARD_ROLE g2522 SW
+GUARD 204800 bytes at 0x7a63f5140000, mapped end 0x7a63f5172000, pad 0, granularity 4096
+GUARD_ROLE g2522 X
+GUARD 10485760 bytes at 0x7a5a5e840000, mapped end 0x7a5a5f240000, pad 0, granularity 4096
+GUARD_ROLE g2522 SX
+GUARD 327680 bytes at 0x7a63f4b40000, mapped end 0x7a63f4b90000, pad 0, granularity 4096
+GUARD_ROLE g2522 W
+GUARD 5898240 bytes at 0x7a5a5e040000, mapped end 0x7a5a5e5e0000, pad 0, granularity 4096
+GUARD_ROLE g2522 SW
+GUARD 204800 bytes at 0x7a63f4740000, mapped end 0x7a63f4772000, pad 0, granularity 4096
+g2522 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+g2522 stress 0 mismatches
+GUARD 10485760 bytes at 0x7a5a5d440000, mapped end 0x7a5a5de40000, pad 0, granularity 4096
+GUARD 327680 bytes at 0x7a63f4340000, mapped end 0x7a63f4390000, pad 0, granularity 4096
+GUARD 5898240 bytes at 0x7a5a5cc40000, mapped end 0x7a5a5d1e0000, pad 0, granularity 4096
+GUARD 5760 bytes at 0x7a63fd540000, mapped end 0x7a63fd542000, pad 0, granularity 4096
+GUARD 10485760 bytes at 0x7a5a5c040000, mapped end 0x7a5a5ca40000, pad 0, granularity 4096
+GUARD 327680 bytes at 0x7a63f4240000, mapped end 0x7a63f4290000, pad 0, granularity 4096
+GUARD 5898240 bytes at 0x7a5a5b840000, mapped end 0x7a5a5bde0000, pad 0, granularity 4096
+GUARD 5760 bytes at 0x7a63fd140000, mapped end 0x7a63fd142000, pad 0, granularity 4096
+GUARD 10485760 bytes at 0x7a5a5ac40000, mapped end 0x7a5a5b640000, pad 0, granularity 4096
+GUARD 327680 bytes at 0x7a63f4140000, mapped end 0x7a63f4190000, pad 0, granularity 4096
+GUARD 5898240 bytes at 0x7a5a5a440000, mapped end 0x7a5a5a9e0000, pad 0, granularity 4096
+GUARD 5760 bytes at 0x7a63ebf40000, mapped end 0x7a63ebf42000, pad 0, granularity 4096
+GUARD 10485760 bytes at 0x7a5a59840000, mapped end 0x7a5a5a240000, pad 0, granularity 4096
+GUARD 327680 bytes at 0x7a5bebd40000, mapped end 0x7a5bebd90000, pad 0, granularity 4096
+GUARD 5898240 bytes at 0x7a5a59040000, mapped end 0x7a5a595e0000, pad 0, granularity 4096
+GUARD 5760 bytes at 0x7a5bea740000, mapped end 0x7a5bea742000, pad 0, granularity 4096
+[aiter] merge tuned file under model_configs/ and configs/ /env/sources/aiter/aiter/configs/a8w8_blockscale_mxscale_bpreshuffle_tuned_gemm.csv:/env/sources/aiter/aiter/configs/model_configs/dsv4_a8w8_blockscale_mxscale_bpreshuffle_tuned_gemm.csv:/env/sources/aiter/aiter/configs/model_configs/dsv41_a8w8_blockscale_mxscale_bpreshuffle_tuned_gemm.csv
+flydsl {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'equal_to_unbound_fixture': True, 'deterministic': True, 'stress_launches': 300, 'stress_mismatches': 0, 'kernel_name': None}

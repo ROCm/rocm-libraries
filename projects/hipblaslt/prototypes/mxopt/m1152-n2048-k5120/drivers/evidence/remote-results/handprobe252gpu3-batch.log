@@ -1,0 +1,5 @@
+PASS handprobe252gpu3 1 sustained
+PASS handprobe252gpu3 2 sustained
+PASS handprobe252gpu3 3 sustained
+SHAPE_DONE handprobe252gpu3
+BATCH_DONE 1

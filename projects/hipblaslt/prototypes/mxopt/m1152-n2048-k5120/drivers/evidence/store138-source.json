@@ -1,0 +1,1 @@
+{"description":"Native custom store: clipped per-column SRD removes six block guards, sets scalar/vector store geometry before ACC reads to cover MFMA read latency. Retains burst conversion/DS write for independent139 experiment.","diagnostic_only":true}

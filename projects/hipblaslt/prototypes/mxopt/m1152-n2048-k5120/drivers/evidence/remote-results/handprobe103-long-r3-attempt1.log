@@ -1,0 +1,46 @@
+[aiter] WARNING: NUMA balancing is enabled, which may cause errors. It is recommended to disable NUMA balancing by running "sudo sh -c 'echo 0 > /proc/sys/kernel/numa_balancing'" for more details: https://rocm.docs.amd.com/en/latest/how-to/system-optimization/mi300x.html#disable-numa-auto-balancing
+[aiter] import [module_aiter_core] under /venv/cache/aiter/module_aiter_core.so
+[aiter] import [module_quant] under /venv/cache/aiter/module_quant.so
+[aiter] import [module_hipbsolgemm] under /venv/cache/aiter/module_hipbsolgemm.so
+prod {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+prod stress 0 mismatches
+h900 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+h900 stress 0 mismatches
+g900 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+g900 stress 0 mismatches
+h901 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+h901 stress 0 mismatches
+g901 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+g901 stress 0 mismatches
+h902 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+h902 stress 0 mismatches
+g902 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+g902 stress 0 mismatches
+sacL {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+sacL stress 0 mismatches
+sacR {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+sacR stress 0 mismatches
+[aiter] merge tuned file under model_configs/ and configs/ /env/sources/aiter/aiter/configs/a8w8_blockscale_mxscale_bpreshuffle_tuned_gemm.csv:/env/sources/aiter/aiter/configs/model_configs/dsv4_a8w8_blockscale_mxscale_bpreshuffle_tuned_gemm.csv:/env/sources/aiter/aiter/configs/model_configs/dsv41_a8w8_blockscale_mxscale_bpreshuffle_tuned_gemm.csv
+flydsl {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'equal_to_unbound_fixture': True, 'deterministic': True, 'stress_launches': 300, 'stress_mismatches': 0, 'kernel_name': None}
+PTIME 0 g900 {"us": 25.059, "power_w": 1114.0, "sclk_mhz": 2397.0, "n": 40, "energy_mj_per_call": 27.916}
+PTIME 0 h901 {"us": 25.533, "power_w": 1099.0, "sclk_mhz": 2398.0, "n": 39, "energy_mj_per_call": 28.061}
+PTIME 0 g901 {"us": 24.865, "power_w": 1118.5, "sclk_mhz": 2398.0, "n": 40, "energy_mj_per_call": 27.811}
+PTIME 0 h902 {"us": 25.411, "power_w": 1114.0, "sclk_mhz": 2399.0, "n": 39, "energy_mj_per_call": 28.308}
+PTIME 0 g902 {"us": 24.758, "power_w": 1125.0, "sclk_mhz": 2399.0, "n": 39, "energy_mj_per_call": 27.853}
+PTIME 0 flydsl {"us": 22.189, "power_w": 1243.0, "sclk_mhz": 2388.5, "n": 40, "energy_mj_per_call": 27.581}
+PTIME 0 sacL {"us": 24.747, "power_w": 1125.0, "sclk_mhz": 2399.0, "n": 40, "energy_mj_per_call": 27.841}
+PTIME 0 prod {"us": 31.795, "power_w": 949.0, "sclk_mhz": 2396.0, "n": 39, "energy_mj_per_call": 30.173}
+PTIME 0 sacR {"us": 24.759, "power_w": 1126.0, "sclk_mhz": 2398.0, "n": 39, "energy_mj_per_call": 27.879}
+PTIME 0 h900 {"us": 25.713, "power_w": 1096.0, "sclk_mhz": 2397.0, "n": 40, "energy_mj_per_call": 28.182}
+PTIME 1 h900 {"us": 25.713, "power_w": 1099.0, "sclk_mhz": 2397.0, "n": 39, "energy_mj_per_call": 28.258}
+PTIME 1 sacR {"us": 24.757, "power_w": 1127.0, "sclk_mhz": 2397.0, "n": 39, "energy_mj_per_call": 27.902}
+PTIME 1 prod {"us": 31.782, "power_w": 955.5, "sclk_mhz": 2399.0, "n": 40, "energy_mj_per_call": 30.367}
+PTIME 1 sacL {"us": 24.746, "power_w": 1129.0, "sclk_mhz": 2398.0, "n": 40, "energy_mj_per_call": 27.938}
+PTIME 1 flydsl {"us": 22.183, "power_w": 1254.0, "sclk_mhz": 2390.0, "n": 39, "energy_mj_per_call": 27.817}
+PTIME 1 g902 {"us": 24.757, "power_w": 1129.0, "sclk_mhz": 2400.0, "n": 39, "energy_mj_per_call": 27.951}
+PTIME 1 h902 {"us": 25.417, "power_w": 1118.5, "sclk_mhz": 2398.0, "n": 40, "energy_mj_per_call": 28.429}
+PTIME 1 g901 {"us": 24.862, "power_w": 1128.0, "sclk_mhz": 2399.5, "n": 40, "energy_mj_per_call": 28.044}
+PTIME 1 h901 {"us": 25.572, "power_w": 1105.0, "sclk_mhz": 2399.0, "n": 39, "energy_mj_per_call": 28.257}
+PTIME 1 g900 {"us": 25.055, "power_w": 1129.0, "sclk_mhz": 2398.0, "n": 39, "energy_mj_per_call": 28.287}
+{'g900': 25.057, 'h901': 25.553, 'g901': 24.863, 'h902': 25.414, 'g902': 24.758, 'flydsl': 22.186, 'sacL': 24.747, 'prod': 31.788, 'sacR': 24.758, 'h900': 25.713}
+telemetry {"power_w": {"n": 1185, "min": 453.0, "median": 1119.0, "max": 1261.0}, "cap_w": {"n": 1185, "min": 1400.0, "median": 1400.0, "max": 1400.0}, "sclk_mhz": {"n": 1185, "min": 2277.0, "median": 2398.0, "max": 2401.0}, "mclk_mhz": {"n": 1185, "min": 1900.0, "median": 1900.0, "max": 1900.0}, "busy_pct": {"n": 1185, "min": 91.0, "median": 100.0, "max": 100.0}, "temp_c": null}

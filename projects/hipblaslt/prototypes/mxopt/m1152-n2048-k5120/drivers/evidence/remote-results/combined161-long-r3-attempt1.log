@@ -1,0 +1,222 @@
+[aiter] WARNING: NUMA balancing is enabled, which may cause errors. It is recommended to disable NUMA balancing by running "sudo sh -c 'echo 0 > /proc/sys/kernel/numa_balancing'" for more details: https://rocm.docs.amd.com/en/latest/how-to/system-optimization/mi300x.html#disable-numa-auto-balancing
+[aiter] import [module_aiter_core] under /venv/cache/aiter/module_aiter_core.so
+[aiter] import [module_quant] under /venv/cache/aiter/module_quant.so
+[aiter] import [module_hipbsolgemm] under /venv/cache/aiter/module_hipbsolgemm.so
+prod {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+prod stress 0 mismatches
+g0 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+g0 stress 0 mismatches
+h0 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+h0 stress 0 mismatches
+g1 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+g1 stress 0 mismatches
+h1 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+h1 stress 0 mismatches
+g2 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+g2 stress 0 mismatches
+h2 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+h2 stress 0 mismatches
+g3 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+g3 stress 0 mismatches
+h3 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+h3 stress 0 mismatches
+g4 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+g4 stress 0 mismatches
+h4 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+h4 stress 0 mismatches
+g5 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+g5 stress 0 mismatches
+h5 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+h5 stress 0 mismatches
+g6 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+g6 stress 0 mismatches
+h6 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+h6 stress 0 mismatches
+g7 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+g7 stress 0 mismatches
+h7 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+h7 stress 0 mismatches
+g8 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+g8 stress 0 mismatches
+h8 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+h8 stress 0 mismatches
+g9 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+g9 stress 0 mismatches
+h9 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+h9 stress 0 mismatches
+g10 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+g10 stress 0 mismatches
+h10 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+h10 stress 0 mismatches
+g11 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+g11 stress 0 mismatches
+h11 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+h11 stress 0 mismatches
+g12 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+g12 stress 0 mismatches
+h12 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+h12 stress 0 mismatches
+g13 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+g13 stress 0 mismatches
+h13 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+h13 stress 0 mismatches
+g14 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+g14 stress 0 mismatches
+h14 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+h14 stress 0 mismatches
+g15 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+g15 stress 0 mismatches
+h15 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+h15 stress 0 mismatches
+g16 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+g16 stress 0 mismatches
+h16 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+h16 stress 0 mismatches
+g17 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+g17 stress 0 mismatches
+h17 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+h17 stress 0 mismatches
+g18 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+g18 stress 0 mismatches
+h18 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+h18 stress 0 mismatches
+g19 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+g19 stress 0 mismatches
+h19 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+h19 stress 0 mismatches
+g20 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+g20 stress 0 mismatches
+h20 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+h20 stress 0 mismatches
+g21 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+g21 stress 0 mismatches
+h21 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+h21 stress 0 mismatches
+g22 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+g22 stress 0 mismatches
+h22 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+h22 stress 0 mismatches
+g23 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+g23 stress 0 mismatches
+h23 {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+h23 stress 0 mismatches
+cost_entry {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+cost_entry stress 0 mismatches
+cost_entry_store {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+cost_entry_store stress 0 mismatches
+sacL {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+sacL stress 0 mismatches
+sacR {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': True, 'out_sha256': 'cf30b0b7f69c8951'}
+sacR stress 0 mismatches
+[aiter] merge tuned file under model_configs/ and configs/ /env/sources/aiter/aiter/configs/a8w8_blockscale_mxscale_bpreshuffle_tuned_gemm.csv:/env/sources/aiter/aiter/configs/model_configs/dsv4_a8w8_blockscale_mxscale_bpreshuffle_tuned_gemm.csv:/env/sources/aiter/aiter/configs/model_configs/dsv41_a8w8_blockscale_mxscale_bpreshuffle_tuned_gemm.csv
+flydsl {'ok': True, 'rel_l2': 0.0016603816766291857, 'bad_elems': 0, 'max_err_over_bound': 0.4821814000606537, 'equal_to_unbound_fixture': True, 'deterministic': True, 'stress_launches': 300, 'stress_mismatches': 0, 'kernel_name': None}
+PTIME 0 h0 {"us": 26.867, "power_w": 1070.0, "sclk_mhz": 2398.0, "n": 40, "energy_mj_per_call": 28.748}
+PTIME 0 g1 {"us": 29.871, "power_w": 994.0, "sclk_mhz": 2396.0, "n": 40, "energy_mj_per_call": 29.692}
+PTIME 0 h1 {"us": 30.141, "power_w": 993.0, "sclk_mhz": 2397.0, "n": 39, "energy_mj_per_call": 29.93}
+PTIME 0 g2 {"us": 24.482, "power_w": 1118.0, "sclk_mhz": 2397.0, "n": 40, "energy_mj_per_call": 27.371}
+PTIME 0 h2 {"us": 25.769, "power_w": 1091.0, "sclk_mhz": 2397.0, "n": 39, "energy_mj_per_call": 28.114}
+PTIME 0 g3 {"us": 24.569, "power_w": 1118.0, "sclk_mhz": 2398.0, "n": 40, "energy_mj_per_call": 27.468}
+PTIME 0 h3 {"us": 25.598, "power_w": 1098.0, "sclk_mhz": 2398.0, "n": 39, "energy_mj_per_call": 28.106}
+PTIME 0 g4 {"us": 24.792, "power_w": 1109.0, "sclk_mhz": 2398.0, "n": 40, "energy_mj_per_call": 27.494}
+PTIME 0 h4 {"us": 25.467, "power_w": 1101.0, "sclk_mhz": 2398.0, "n": 39, "energy_mj_per_call": 28.039}
+PTIME 0 g5 {"us": 30.721, "power_w": 942.0, "sclk_mhz": 2397.5, "n": 40, "energy_mj_per_call": 28.939}
+PTIME 0 h5 {"us": 29.172, "power_w": 973.5, "sclk_mhz": 2397.0, "n": 40, "energy_mj_per_call": 28.399}
+PTIME 0 g6 {"us": 25.405, "power_w": 1093.0, "sclk_mhz": 2397.0, "n": 40, "energy_mj_per_call": 27.768}
+PTIME 0 h6 {"us": 22.706, "power_w": 1170.0, "sclk_mhz": 2394.0, "n": 40, "energy_mj_per_call": 26.566}
+PTIME 0 g7 {"us": 24.289, "power_w": 1125.0, "sclk_mhz": 2396.0, "n": 39, "energy_mj_per_call": 27.325}
+PTIME 0 h7 {"us": 22.065, "power_w": 1200.0, "sclk_mhz": 2393.0, "n": 40, "energy_mj_per_call": 26.477}
+PTIME 0 g8 {"us": 23.078, "power_w": 1161.0, "sclk_mhz": 2397.0, "n": 39, "energy_mj_per_call": 26.794}
+PTIME 0 h8 {"us": 22.068, "power_w": 1201.0, "sclk_mhz": 2395.0, "n": 40, "energy_mj_per_call": 26.504}
+PTIME 0 g9 {"us": 22.98, "power_w": 1165.0, "sclk_mhz": 2397.0, "n": 40, "energy_mj_per_call": 26.772}
+PTIME 0 h9 {"us": 20.892, "power_w": 1212.5, "sclk_mhz": 2351.0, "n": 40, "energy_mj_per_call": 25.331}
+PTIME 0 g10 {"us": 22.003, "power_w": 1195.0, "sclk_mhz": 2394.0, "n": 40, "energy_mj_per_call": 26.294}
+PTIME 0 h10 {"us": 20.898, "power_w": 1205.0, "sclk_mhz": 2349.0, "n": 40, "energy_mj_per_call": 25.182}
+PTIME 0 g11 {"us": 21.412, "power_w": 1208.5, "sclk_mhz": 2389.0, "n": 40, "energy_mj_per_call": 25.876}
+PTIME 0 h11 {"us": 20.902, "power_w": 1203.0, "sclk_mhz": 2347.0, "n": 39, "energy_mj_per_call": 25.145}
+PTIME 0 g12 {"us": 21.937, "power_w": 1189.0, "sclk_mhz": 2392.0, "n": 40, "energy_mj_per_call": 26.083}
+PTIME 0 h12 {"us": 20.79, "power_w": 1240.0, "sclk_mhz": 2345.0, "n": 39, "energy_mj_per_call": 25.78}
+PTIME 0 g13 {"us": 21.291, "power_w": 1169.0, "sclk_mhz": 2360.0, "n": 40, "energy_mj_per_call": 24.889}
+PTIME 0 h13 {"us": 20.745, "power_w": 1248.0, "sclk_mhz": 2356.0, "n": 39, "energy_mj_per_call": 25.89}
+PTIME 0 g14 {"us": 20.996, "power_w": 1183.0, "sclk_mhz": 2315.0, "n": 40, "energy_mj_per_call": 24.839}
+PTIME 0 h14 {"us": 20.128, "power_w": 1288.0, "sclk_mhz": 2376.0, "n": 39, "energy_mj_per_call": 25.925}
+PTIME 0 g15 {"us": 20.974, "power_w": 1211.0, "sclk_mhz": 2312.0, "n": 40, "energy_mj_per_call": 25.399}
+PTIME 0 h15 {"us": 20.013, "power_w": 1295.0, "sclk_mhz": 2376.0, "n": 39, "energy_mj_per_call": 25.916}
+PTIME 0 g16 {"us": 20.982, "power_w": 1193.0, "sclk_mhz": 2313.0, "n": 40, "energy_mj_per_call": 25.031}
+PTIME 0 h16 {"us": 19.776, "power_w": 1303.0, "sclk_mhz": 2374.0, "n": 39, "energy_mj_per_call": 25.768}
+PTIME 0 g17 {"us": 20.212, "power_w": 1285.0, "sclk_mhz": 2365.0, "n": 40, "energy_mj_per_call": 25.972}
+PTIME 0 h17 {"us": 19.286, "power_w": 1319.0, "sclk_mhz": 2370.0, "n": 40, "energy_mj_per_call": 25.438}
+PTIME 0 g18 {"us": 20.144, "power_w": 1289.0, "sclk_mhz": 2368.0, "n": 40, "energy_mj_per_call": 25.965}
+PTIME 0 h18 {"us": 19.239, "power_w": 1320.0, "sclk_mhz": 2368.0, "n": 40, "energy_mj_per_call": 25.395}
+PTIME 0 g19 {"us": 19.715, "power_w": 1310.0, "sclk_mhz": 2372.0, "n": 40, "energy_mj_per_call": 25.827}
+PTIME 0 h19 {"us": 19.053, "power_w": 1321.0, "sclk_mhz": 2371.0, "n": 40, "energy_mj_per_call": 25.17}
+PTIME 0 g20 {"us": 19.548, "power_w": 1312.0, "sclk_mhz": 2375.0, "n": 39, "energy_mj_per_call": 25.647}
+PTIME 0 h20 {"us": 18.924, "power_w": 1317.5, "sclk_mhz": 2363.5, "n": 40, "energy_mj_per_call": 24.932}
+PTIME 0 g21 {"us": 19.483, "power_w": 1316.5, "sclk_mhz": 2374.5, "n": 40, "energy_mj_per_call": 25.65}
+PTIME 0 h21 {"us": 18.868, "power_w": 1322.0, "sclk_mhz": 2358.0, "n": 40, "energy_mj_per_call": 24.943}
+PTIME 0 g22 {"us": 19.298, "power_w": 1305.0, "sclk_mhz": 2376.0, "n": 39, "energy_mj_per_call": 25.183}
+PTIME 0 h22 {"us": 18.78, "power_w": 1325.0, "sclk_mhz": 2363.0, "n": 40, "energy_mj_per_call": 24.884}
+PTIME 0 g23 {"us": 19.175, "power_w": 1306.0, "sclk_mhz": 2379.0, "n": 39, "energy_mj_per_call": 25.042}
+PTIME 0 h23 {"us": 18.785, "power_w": 1323.0, "sclk_mhz": 2363.0, "n": 40, "energy_mj_per_call": 24.853}
+PTIME 0 cost_entry {"us": 19.156, "power_w": 1306.0, "sclk_mhz": 2377.0, "n": 40, "energy_mj_per_call": 25.018}
+PTIME 0 cost_entry_store {"us": 19.147, "power_w": 1308.0, "sclk_mhz": 2377.0, "n": 39, "energy_mj_per_call": 25.044}
+PTIME 0 flydsl {"us": 22.221, "power_w": 1237.0, "sclk_mhz": 2394.0, "n": 40, "energy_mj_per_call": 27.488}
+PTIME 0 sacL {"us": 19.14, "power_w": 1309.0, "sclk_mhz": 2378.0, "n": 39, "energy_mj_per_call": 25.054}
+PTIME 0 prod {"us": 27.003, "power_w": 1057.0, "sclk_mhz": 2398.0, "n": 40, "energy_mj_per_call": 28.542}
+PTIME 0 sacR {"us": 19.131, "power_w": 1306.0, "sclk_mhz": 2377.0, "n": 40, "energy_mj_per_call": 24.986}
+PTIME 0 g0 {"us": 26.512, "power_w": 1080.0, "sclk_mhz": 2398.0, "n": 40, "energy_mj_per_call": 28.633}
+PTIME 1 g0 {"us": 26.516, "power_w": 1082.5, "sclk_mhz": 2398.0, "n": 40, "energy_mj_per_call": 28.703}
+PTIME 1 sacR {"us": 19.135, "power_w": 1307.0, "sclk_mhz": 2377.0, "n": 40, "energy_mj_per_call": 25.01}
+PTIME 1 prod {"us": 26.995, "power_w": 1055.0, "sclk_mhz": 2398.0, "n": 40, "energy_mj_per_call": 28.48}
+PTIME 1 sacL {"us": 19.135, "power_w": 1307.0, "sclk_mhz": 2376.0, "n": 40, "energy_mj_per_call": 25.009}
+PTIME 1 flydsl {"us": 22.236, "power_w": 1233.0, "sclk_mhz": 2391.5, "n": 40, "energy_mj_per_call": 27.417}
+PTIME 1 cost_entry_store {"us": 19.141, "power_w": 1308.0, "sclk_mhz": 2377.0, "n": 40, "energy_mj_per_call": 25.037}
+PTIME 1 cost_entry {"us": 19.157, "power_w": 1309.0, "sclk_mhz": 2377.0, "n": 40, "energy_mj_per_call": 25.077}
+PTIME 1 h23 {"us": 18.786, "power_w": 1326.0, "sclk_mhz": 2362.0, "n": 39, "energy_mj_per_call": 24.911}
+PTIME 1 g23 {"us": 19.172, "power_w": 1306.0, "sclk_mhz": 2379.0, "n": 40, "energy_mj_per_call": 25.039}
+PTIME 1 h22 {"us": 18.78, "power_w": 1327.0, "sclk_mhz": 2361.5, "n": 40, "energy_mj_per_call": 24.922}
+PTIME 1 g22 {"us": 19.3, "power_w": 1308.0, "sclk_mhz": 2376.0, "n": 40, "energy_mj_per_call": 25.244}
+PTIME 1 h21 {"us": 18.868, "power_w": 1322.0, "sclk_mhz": 2362.0, "n": 40, "energy_mj_per_call": 24.944}
+PTIME 1 g21 {"us": 19.495, "power_w": 1313.0, "sclk_mhz": 2372.5, "n": 40, "energy_mj_per_call": 25.597}
+PTIME 1 h20 {"us": 18.941, "power_w": 1320.0, "sclk_mhz": 2362.0, "n": 39, "energy_mj_per_call": 25.002}
+PTIME 1 g20 {"us": 19.56, "power_w": 1313.0, "sclk_mhz": 2371.0, "n": 40, "energy_mj_per_call": 25.682}
+PTIME 1 h19 {"us": 19.06, "power_w": 1323.0, "sclk_mhz": 2370.0, "n": 39, "energy_mj_per_call": 25.216}
+PTIME 1 g19 {"us": 19.711, "power_w": 1316.5, "sclk_mhz": 2373.0, "n": 40, "energy_mj_per_call": 25.949}
+PTIME 1 h18 {"us": 19.232, "power_w": 1323.0, "sclk_mhz": 2370.0, "n": 39, "energy_mj_per_call": 25.444}
+PTIME 1 g18 {"us": 20.138, "power_w": 1292.5, "sclk_mhz": 2370.0, "n": 40, "energy_mj_per_call": 26.028}
+PTIME 1 h17 {"us": 19.282, "power_w": 1319.0, "sclk_mhz": 2370.0, "n": 39, "energy_mj_per_call": 25.433}
+PTIME 1 g17 {"us": 20.222, "power_w": 1287.5, "sclk_mhz": 2363.0, "n": 40, "energy_mj_per_call": 26.036}
+PTIME 1 h16 {"us": 19.779, "power_w": 1307.0, "sclk_mhz": 2374.0, "n": 39, "energy_mj_per_call": 25.852}
+PTIME 1 g16 {"us": 20.976, "power_w": 1191.0, "sclk_mhz": 2317.0, "n": 40, "energy_mj_per_call": 24.982}
+PTIME 1 h15 {"us": 20.011, "power_w": 1301.0, "sclk_mhz": 2375.0, "n": 39, "energy_mj_per_call": 26.034}
+PTIME 1 g15 {"us": 20.962, "power_w": 1209.0, "sclk_mhz": 2317.0, "n": 40, "energy_mj_per_call": 25.343}
+PTIME 1 h14 {"us": 20.127, "power_w": 1288.0, "sclk_mhz": 2375.0, "n": 39, "energy_mj_per_call": 25.924}
+PTIME 1 g14 {"us": 20.989, "power_w": 1194.5, "sclk_mhz": 2319.0, "n": 40, "energy_mj_per_call": 25.071}
+PTIME 1 h13 {"us": 20.759, "power_w": 1248.0, "sclk_mhz": 2355.0, "n": 39, "energy_mj_per_call": 25.907}
+PTIME 1 g13 {"us": 21.28, "power_w": 1171.0, "sclk_mhz": 2364.5, "n": 40, "energy_mj_per_call": 24.919}
+PTIME 1 h12 {"us": 20.79, "power_w": 1245.0, "sclk_mhz": 2350.0, "n": 39, "energy_mj_per_call": 25.883}
+PTIME 1 g12 {"us": 21.93, "power_w": 1194.5, "sclk_mhz": 2396.0, "n": 40, "energy_mj_per_call": 26.196}
+PTIME 1 h11 {"us": 20.91, "power_w": 1209.0, "sclk_mhz": 2351.0, "n": 39, "energy_mj_per_call": 25.28}
+PTIME 1 g11 {"us": 21.409, "power_w": 1213.0, "sclk_mhz": 2389.0, "n": 40, "energy_mj_per_call": 25.969}
+PTIME 1 h10 {"us": 20.901, "power_w": 1213.0, "sclk_mhz": 2349.0, "n": 40, "energy_mj_per_call": 25.353}
+PTIME 1 g10 {"us": 22.013, "power_w": 1193.5, "sclk_mhz": 2395.0, "n": 40, "energy_mj_per_call": 26.273}
+PTIME 1 h9 {"us": 20.903, "power_w": 1206.0, "sclk_mhz": 2349.0, "n": 40, "energy_mj_per_call": 25.209}
+PTIME 1 g9 {"us": 23.003, "power_w": 1166.0, "sclk_mhz": 2396.0, "n": 39, "energy_mj_per_call": 26.821}
+PTIME 1 h8 {"us": 22.071, "power_w": 1202.0, "sclk_mhz": 2393.0, "n": 40, "energy_mj_per_call": 26.529}
+PTIME 1 g8 {"us": 23.075, "power_w": 1166.0, "sclk_mhz": 2397.0, "n": 39, "energy_mj_per_call": 26.905}
+PTIME 1 h7 {"us": 22.053, "power_w": 1208.0, "sclk_mhz": 2394.5, "n": 40, "energy_mj_per_call": 26.64}
+PTIME 1 g7 {"us": 24.283, "power_w": 1134.0, "sclk_mhz": 2397.0, "n": 39, "energy_mj_per_call": 27.537}
+PTIME 1 h6 {"us": 22.682, "power_w": 1177.0, "sclk_mhz": 2395.0, "n": 40, "energy_mj_per_call": 26.697}
+PTIME 1 g6 {"us": 25.401, "power_w": 1096.0, "sclk_mhz": 2398.0, "n": 40, "energy_mj_per_call": 27.84}
+PTIME 1 h5 {"us": 29.155, "power_w": 974.0, "sclk_mhz": 2396.5, "n": 40, "energy_mj_per_call": 28.397}
+PTIME 1 g5 {"us": 30.72, "power_w": 947.0, "sclk_mhz": 2400.5, "n": 40, "energy_mj_per_call": 29.092}
+PTIME 1 h4 {"us": 25.499, "power_w": 1099.0, "sclk_mhz": 2396.0, "n": 39, "energy_mj_per_call": 28.024}
+PTIME 1 g4 {"us": 24.78, "power_w": 1112.0, "sclk_mhz": 2400.0, "n": 40, "energy_mj_per_call": 27.556}
+PTIME 1 h3 {"us": 25.608, "power_w": 1097.0, "sclk_mhz": 2397.0, "n": 39, "energy_mj_per_call": 28.092}
+PTIME 1 g3 {"us": 24.569, "power_w": 1122.0, "sclk_mhz": 2398.0, "n": 40, "energy_mj_per_call": 27.566}
+PTIME 1 h2 {"us": 25.796, "power_w": 1086.0, "sclk_mhz": 2397.0, "n": 39, "energy_mj_per_call": 28.015}
+PTIME 1 g2 {"us": 24.5, "power_w": 1120.0, "sclk_mhz": 2398.0, "n": 40, "energy_mj_per_call": 27.44}
+PTIME 1 h1 {"us": 30.144, "power_w": 998.0, "sclk_mhz": 2401.0, "n": 40, "energy_mj_per_call": 30.084}
+PTIME 1 g1 {"us": 29.858, "power_w": 999.5, "sclk_mhz": 2399.0, "n": 40, "energy_mj_per_call": 29.843}
+PTIME 1 h0 {"us": 26.875, "power_w": 1076.0, "sclk_mhz": 2398.0, "n": 40, "energy_mj_per_call": 28.917}
+{'h0': 26.871, 'g1': 29.864, 'h1': 30.143, 'g2': 24.491, 'h2': 25.783, 'g3': 24.569, 'h3': 25.603, 'g4': 24.786, 'h4': 25.483, 'g5': 30.721, 'h5': 29.164, 'g6': 25.403, 'h6': 22.694, 'g7': 24.286, 'h7': 22.059, 'g8': 23.076, 'h8': 22.069, 'g9': 22.991, 'h9': 20.898, 'g10': 22.008, 'h10': 20.899, 'g11': 21.411, 'h11': 20.906, 'g12': 21.934, 'h12': 20.79, 'g13': 21.285, 'h13': 20.752, 'g14': 20.993, 'h14': 20.128, 'g15': 20.968, 'h15': 20.012, 'g16': 20.979, 'h16': 19.778, 'g17': 20.217, 'h17': 19.284, 'g18': 20.141, 'h18': 19.236, 'g19': 19.713, 'h19': 19.056, 'g20': 19.554, 'h20': 18.932, 'g21': 19.489, 'h21': 18.868, 'g22': 19.299, 'h22': 18.78, 'g23': 19.173, 'h23': 18.786, 'cost_entry': 19.157, 'cost_entry_store': 19.144, 'flydsl': 22.229, 'sacL': 19.137, 'prod': 26.999, 'sacR': 19.133, 'g0': 26.514}
+telemetry {"power_w": {"n": 6429, "min": 476.0, "median": 1208.0, "max": 1337.0}, "cap_w": {"n": 6429, "min": 1400.0, "median": 1400.0, "max": 1400.0}, "sclk_mhz": {"n": 6429, "min": 2266.0, "median": 2377.0, "max": 2402.0}, "mclk_mhz": {"n": 6429, "min": 1900.0, "median": 1900.0, "max": 1900.0}, "busy_pct": {"n": 6429, "min": 95.0, "median": 100.0, "max": 100.0}, "temp_c": null}

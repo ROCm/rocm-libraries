@@ -1,0 +1,26 @@
+[aiter] WARNING: NUMA balancing is enabled, which may cause errors. It is recommended to disable NUMA balancing by running "sudo sh -c 'echo 0 > /proc/sys/kernel/numa_balancing'" for more details: https://rocm.docs.amd.com/en/latest/how-to/system-optimization/mi300x.html#disable-numa-auto-balancing
+[aiter] import [module_aiter_core] under /venv/cache/aiter/module_aiter_core.so
+[aiter] import [module_quant] under /venv/cache/aiter/module_quant.so
+[aiter] import [module_hipbsolgemm] under /venv/cache/aiter/module_hipbsolgemm.so
+prod {'ok': False, 'rel_l2': 1.2192974090576172, 'bad_elems': 1174804, 'max_err_over_bound': 119260.28125, 'failing_slot': 1, 'slot_result': {'ok': False, 'rel_l2': 1.2192974090576172, 'bad_elems': 1174804, 'max_err_over_bound': 119260.28125}, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': False, 'out_sha256': '41904ed48556765c'}
+prod stress 0 mismatches
+h971 {'ok': False, 'rel_l2': 1.2192974090576172, 'bad_elems': 1174804, 'max_err_over_bound': 119260.28125, 'failing_slot': 1, 'slot_result': {'ok': False, 'rel_l2': 1.2192974090576172, 'bad_elems': 1174804, 'max_err_over_bound': 119260.28125}, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': False, 'out_sha256': '41904ed48556765c'}
+h971 stress 0 mismatches
+g971 {'ok': False, 'rel_l2': 1.2192974090576172, 'bad_elems': 1174804, 'max_err_over_bound': 119260.28125, 'failing_slot': 1, 'slot_result': {'ok': False, 'rel_l2': 1.2192974090576172, 'bad_elems': 1174804, 'max_err_over_bound': 119260.28125}, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': False, 'out_sha256': '41904ed48556765c'}
+g971 stress 0 mismatches
+n971 {'ok': False, 'rel_l2': 1.2192974090576172, 'bad_elems': 1174804, 'max_err_over_bound': 119260.28125, 'failing_slot': 1, 'slot_result': {'ok': False, 'rel_l2': 1.2192974090576172, 'bad_elems': 1174804, 'max_err_over_bound': 119260.28125}, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': False, 'out_sha256': '41904ed48556765c'}
+n971 stress 0 mismatches
+h973 {'ok': False, 'rel_l2': 1.2192974090576172, 'bad_elems': 1174804, 'max_err_over_bound': 119260.28125, 'failing_slot': 1, 'slot_result': {'ok': False, 'rel_l2': 1.2192974090576172, 'bad_elems': 1174804, 'max_err_over_bound': 119260.28125}, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': False, 'out_sha256': '41904ed48556765c'}
+h973 stress 0 mismatches
+g973 {'ok': False, 'rel_l2': 1.2192974090576172, 'bad_elems': 1174804, 'max_err_over_bound': 119260.28125, 'failing_slot': 1, 'slot_result': {'ok': False, 'rel_l2': 1.2192974090576172, 'bad_elems': 1174804, 'max_err_over_bound': 119260.28125}, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': False, 'out_sha256': '41904ed48556765c'}
+g973 stress 0 mismatches
+n973 {'ok': False, 'rel_l2': 1.2192974090576172, 'bad_elems': 1174804, 'max_err_over_bound': 119260.28125, 'failing_slot': 1, 'slot_result': {'ok': False, 'rel_l2': 1.2192974090576172, 'bad_elems': 1174804, 'max_err_over_bound': 119260.28125}, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': False, 'out_sha256': '41904ed48556765c'}
+n973 stress 0 mismatches
+h975 {'ok': False, 'rel_l2': 1.2192974090576172, 'bad_elems': 1174804, 'max_err_over_bound': 119260.28125, 'failing_slot': 1, 'slot_result': {'ok': False, 'rel_l2': 1.2192974090576172, 'bad_elems': 1174804, 'max_err_over_bound': 119260.28125}, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': False, 'out_sha256': '41904ed48556765c'}
+h975 stress 0 mismatches
+g975 {'ok': False, 'rel_l2': 1.2192974090576172, 'bad_elems': 1174804, 'max_err_over_bound': 119260.28125, 'failing_slot': 1, 'slot_result': {'ok': False, 'rel_l2': 1.2192974090576172, 'bad_elems': 1174804, 'max_err_over_bound': 119260.28125}, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': False, 'out_sha256': '41904ed48556765c'}
+g975 stress 0 mismatches
+n975 {'ok': False, 'rel_l2': 1.2192974090576172, 'bad_elems': 1174804, 'max_err_over_bound': 119260.28125, 'failing_slot': 1, 'slot_result': {'ok': False, 'rel_l2': 1.2192974090576172, 'bad_elems': 1174804, 'max_err_over_bound': 119260.28125}, 'deterministic': True, 'repeat': 20, 'bitwise_equal_capture': False, 'out_sha256': '41904ed48556765c'}
+n975 stress 0 mismatches
+[aiter] merge tuned file under model_configs/ and configs/ /env/sources/aiter/aiter/configs/a8w8_blockscale_mxscale_bpreshuffle_tuned_gemm.csv:/env/sources/aiter/aiter/configs/model_configs/dsv4_a8w8_blockscale_mxscale_bpreshuffle_tuned_gemm.csv:/env/sources/aiter/aiter/configs/model_configs/dsv41_a8w8_blockscale_mxscale_bpreshuffle_tuned_gemm.csv
+flydsl {'ok': False, 'rel_l2': 1.1689772605895996, 'bad_elems': 2349557, 'max_err_over_bound': 5036.33154296875, 'equal_to_unbound_fixture': False, 'failing_slot': 0, 'slot_result': {'ok': False, 'rel_l2': 1.1689772605895996, 'bad_elems': 2349557, 'max_err_over_bound': 5036.33154296875}, 'deterministic': True, 'stress_launches': 300, 'stress_mismatches': 0, 'kernel_name': None}

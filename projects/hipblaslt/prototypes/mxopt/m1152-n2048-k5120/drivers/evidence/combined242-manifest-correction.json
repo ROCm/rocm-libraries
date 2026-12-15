@@ -1,0 +1,1 @@
+{"labels":["g0","g0_off"],"reason":"Parameter-only tuned row requires plain weights; initial new manifest accidentally selected p preshuffled weights. Kernel bytes unchanged and all other callables passed."}

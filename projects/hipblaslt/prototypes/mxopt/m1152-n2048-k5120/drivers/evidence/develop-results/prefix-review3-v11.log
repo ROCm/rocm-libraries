@@ -1,0 +1,24 @@
+PASS mxopt common: share fixed-stage scheduling for generated K loops 2
+PASS mxopt custom-store-epilogue: store guarded native BF16 accumulator tiles 2
+PASS mxopt specialized-prologue: specialize exact launch entry and optional pointer checks 2
+PASS mxopt lds-ring: use disjoint LDS stages with fixed lane addresses 2
+PASS mxopt AIHPBLAS-5999-compact-scales: pack 32-row scale groups into compact LDS panels 2
+PASS mxopt scale-preload: preload full scale panels before the K loop 2
+PASS mxopt AIHPBLAS-5998-preshuffle: read COL16_4R16 host weight panels 4
+PASS mxopt preshuffle-to-registers: retain preshuffled weight tiles in registers 6
+PASS mxopt activation-lookahead: prefetch activation tiles one stage ahead 6
+PASS mxopt cross-tile-lds-prefetch: read next-tile LDS operands during current MFMAs 6
+PASS mxopt prefetch-lookahead: load remaining weights in the activation prefetch window 6
+PASS mxopt epilogue-trim: reuse orphan addresses and remove exhausted stage work 6
+PASS mxopt wide-output-store: pack adjacent token rows into wider output stores 8
+PASS mxopt decoupled-weight-waits: separate activation rendezvous from wave-local weights 8
+PASS mxopt prologue-trim: trim fixed native prologue setup 8
+PASS mxopt whole-line-output-store: transpose native BF16 pair packs through LDS 16
+PASS mxopt copy-issue-order: issue weight refill before local reads 16
+PASS mxopt load-spread: split weight refill before local reads and K1 16
+PASS mxopt early-weight-loads: issue initial weight tiles ahead of native setup 16
+PASS mxopt ring-barrier-removal: remove ring-redundant per-half WAR barriers 28
+PASS mxopt direct-epilogue-entry: enter the guarded direct store after the ring 28
+PASS mxopt wide-row-activation-copies: copy full K rows and reuse native operand addresses 44
+PASS mxopt byte-scale-reads: read compact weight scales as individual LDS bytes 48
+PREFIX_SUMMARY 23 23

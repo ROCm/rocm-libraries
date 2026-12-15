@@ -1,0 +1,97 @@
+[
+  {
+    "gpu": 2,
+    "container": "rkayaith-aiter-custom-hipblaslt-image-tunedrows-gpu2",
+    "stopped": true,
+    "snapshot": {
+      "busy": 0,
+      "vram": 297754624,
+      "processes": [
+        {
+          "gpu": 2,
+          "process_list": [
+            {
+              "process_info": "No running processes detected"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "gpu": 3,
+    "container": "rkayaith-aiter-custom-hipblaslt-image-tunedrows-gpu3",
+    "stopped": true,
+    "snapshot": {
+      "busy": 0,
+      "vram": 297754624,
+      "processes": [
+        {
+          "gpu": 3,
+          "process_list": [
+            {
+              "process_info": "No running processes detected"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "gpu": 4,
+    "container": "rkayaith-aiter-custom-hipblaslt-image-tunedrows-gpu4",
+    "stopped": true,
+    "snapshot": {
+      "busy": 0,
+      "vram": 297754624,
+      "processes": [
+        {
+          "gpu": 4,
+          "process_list": [
+            {
+              "process_info": "No running processes detected"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "gpu": 5,
+    "container": "rkayaith-aiter-custom-hipblaslt-image-tunedrows-gpu5",
+    "stopped": true,
+    "snapshot": {
+      "busy": 0,
+      "vram": 297754624,
+      "processes": [
+        {
+          "gpu": 5,
+          "process_list": [
+            {
+              "process_info": "No running processes detected"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "gpu": 6,
+    "container": "rkayaith-aiter-custom-hipblaslt-image-tunedrows-gpu6",
+    "stopped": true,
+    "snapshot": {
+      "busy": 0,
+      "vram": 297754624,
+      "processes": [
+        {
+          "gpu": 6,
+          "process_list": [
+            {
+              "process_info": "No running processes detected"
+            }
+          ]
+        }
+      ]
+    }
+  }
+]

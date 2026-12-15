@@ -1,0 +1,470 @@
+[
+  {
+    "label": "tuned",
+    "mxopts": [],
+    "params": {},
+    "hand_index": 1
+  },
+  {
+    "label": "preshuffle",
+    "mxopts": [
+      "AIHPBLAS-5998-preshuffle.n2048"
+    ],
+    "params": {},
+    "hand_index": 2
+  },
+  {
+    "label": "registers",
+    "mxopts": [
+      "AIHPBLAS-5998-preshuffle.n2048",
+      "preshuffle-to-registers.n2048"
+    ],
+    "params": {},
+    "hand_index": 3
+  },
+  {
+    "label": "wide",
+    "mxopts": [
+      "AIHPBLAS-5998-preshuffle.n2048",
+      "preshuffle-to-registers.n2048",
+      "wide-output-store.n2048"
+    ],
+    "params": {},
+    "hand_index": 4
+  },
+  {
+    "label": "whole_line",
+    "mxopts": [
+      "AIHPBLAS-5998-preshuffle.n2048",
+      "preshuffle-to-registers.n2048",
+      "wide-output-store.n2048",
+      "whole-line-output-store.n2048"
+    ],
+    "params": {},
+    "hand_index": 5
+  },
+  {
+    "label": "decoupled",
+    "mxopts": [
+      "AIHPBLAS-5998-preshuffle.n2048",
+      "preshuffle-to-registers.n2048",
+      "wide-output-store.n2048",
+      "whole-line-output-store.n2048",
+      "decoupled-weight-waits.n2048"
+    ],
+    "params": {},
+    "hand_index": 6
+  },
+  {
+    "label": "lookahead",
+    "mxopts": [
+      "AIHPBLAS-5998-preshuffle.n2048",
+      "preshuffle-to-registers.n2048",
+      "wide-output-store.n2048",
+      "whole-line-output-store.n2048",
+      "decoupled-weight-waits.n2048",
+      "prefetch-lookahead.n2048"
+    ],
+    "params": {},
+    "hand_index": 7
+  },
+  {
+    "label": "scale_preload",
+    "mxopts": [
+      "AIHPBLAS-5998-preshuffle.n2048",
+      "preshuffle-to-registers.n2048",
+      "wide-output-store.n2048",
+      "whole-line-output-store.n2048",
+      "decoupled-weight-waits.n2048",
+      "prefetch-lookahead.n2048",
+      "scale-preload.n2048"
+    ],
+    "params": {},
+    "hand_index": 8
+  },
+  {
+    "label": "ring_barrier",
+    "mxopts": [
+      "AIHPBLAS-5998-preshuffle.n2048",
+      "preshuffle-to-registers.n2048",
+      "wide-output-store.n2048",
+      "whole-line-output-store.n2048",
+      "decoupled-weight-waits.n2048",
+      "prefetch-lookahead.n2048",
+      "scale-preload.n2048",
+      "ring-barrier-removal.n2048"
+    ],
+    "params": {},
+    "hand_index": 8
+  },
+  {
+    "label": "specialized",
+    "mxopts": [
+      "AIHPBLAS-5998-preshuffle.n2048",
+      "preshuffle-to-registers.n2048",
+      "wide-output-store.n2048",
+      "whole-line-output-store.n2048",
+      "decoupled-weight-waits.n2048",
+      "prefetch-lookahead.n2048",
+      "scale-preload.n2048",
+      "ring-barrier-removal.n2048",
+      "specialized-prologue.n2048"
+    ],
+    "params": {},
+    "hand_index": 9
+  },
+  {
+    "label": "early_weights",
+    "mxopts": [
+      "AIHPBLAS-5998-preshuffle.n2048",
+      "preshuffle-to-registers.n2048",
+      "wide-output-store.n2048",
+      "whole-line-output-store.n2048",
+      "decoupled-weight-waits.n2048",
+      "prefetch-lookahead.n2048",
+      "scale-preload.n2048",
+      "ring-barrier-removal.n2048",
+      "specialized-prologue.n2048",
+      "early-weight-loads.n2048"
+    ],
+    "params": {},
+    "hand_index": 9
+  },
+  {
+    "label": "prologue_trim",
+    "mxopts": [
+      "AIHPBLAS-5998-preshuffle.n2048",
+      "preshuffle-to-registers.n2048",
+      "wide-output-store.n2048",
+      "whole-line-output-store.n2048",
+      "decoupled-weight-waits.n2048",
+      "prefetch-lookahead.n2048",
+      "scale-preload.n2048",
+      "ring-barrier-removal.n2048",
+      "specialized-prologue.n2048",
+      "early-weight-loads.n2048",
+      "prologue-trim.n2048"
+    ],
+    "params": {},
+    "hand_index": 9
+  },
+  {
+    "label": "ring",
+    "mxopts": [
+      "AIHPBLAS-5998-preshuffle.n2048",
+      "preshuffle-to-registers.n2048",
+      "wide-output-store.n2048",
+      "whole-line-output-store.n2048",
+      "decoupled-weight-waits.n2048",
+      "prefetch-lookahead.n2048",
+      "scale-preload.n2048",
+      "ring-barrier-removal.n2048",
+      "specialized-prologue.n2048",
+      "early-weight-loads.n2048",
+      "prologue-trim.n2048",
+      "lds-ring.n2048"
+    ],
+    "params": {},
+    "hand_index": 10
+  },
+  {
+    "label": "activation_ahead",
+    "mxopts": [
+      "AIHPBLAS-5998-preshuffle.n2048",
+      "preshuffle-to-registers.n2048",
+      "wide-output-store.n2048",
+      "whole-line-output-store.n2048",
+      "decoupled-weight-waits.n2048",
+      "prefetch-lookahead.n2048",
+      "scale-preload.n2048",
+      "ring-barrier-removal.n2048",
+      "specialized-prologue.n2048",
+      "early-weight-loads.n2048",
+      "prologue-trim.n2048",
+      "lds-ring.n2048",
+      "activation-lookahead.n2048"
+    ],
+    "params": {},
+    "hand_index": 10
+  },
+  {
+    "label": "wide_copies",
+    "mxopts": [
+      "AIHPBLAS-5998-preshuffle.n2048",
+      "preshuffle-to-registers.n2048",
+      "wide-output-store.n2048",
+      "whole-line-output-store.n2048",
+      "decoupled-weight-waits.n2048",
+      "prefetch-lookahead.n2048",
+      "scale-preload.n2048",
+      "ring-barrier-removal.n2048",
+      "specialized-prologue.n2048",
+      "early-weight-loads.n2048",
+      "prologue-trim.n2048",
+      "lds-ring.n2048",
+      "activation-lookahead.n2048",
+      "wide-row-activation-copies.n2048"
+    ],
+    "params": {},
+    "hand_index": 11
+  },
+  {
+    "label": "copy_order",
+    "mxopts": [
+      "AIHPBLAS-5998-preshuffle.n2048",
+      "preshuffle-to-registers.n2048",
+      "wide-output-store.n2048",
+      "whole-line-output-store.n2048",
+      "decoupled-weight-waits.n2048",
+      "prefetch-lookahead.n2048",
+      "scale-preload.n2048",
+      "ring-barrier-removal.n2048",
+      "specialized-prologue.n2048",
+      "early-weight-loads.n2048",
+      "prologue-trim.n2048",
+      "lds-ring.n2048",
+      "activation-lookahead.n2048",
+      "wide-row-activation-copies.n2048",
+      "copy-issue-order.n2048"
+    ],
+    "params": {},
+    "hand_index": 12
+  },
+  {
+    "label": "compact",
+    "mxopts": [
+      "AIHPBLAS-5998-preshuffle.n2048",
+      "preshuffle-to-registers.n2048",
+      "wide-output-store.n2048",
+      "whole-line-output-store.n2048",
+      "decoupled-weight-waits.n2048",
+      "prefetch-lookahead.n2048",
+      "scale-preload.n2048",
+      "ring-barrier-removal.n2048",
+      "specialized-prologue.n2048",
+      "early-weight-loads.n2048",
+      "prologue-trim.n2048",
+      "lds-ring.n2048",
+      "activation-lookahead.n2048",
+      "wide-row-activation-copies.n2048",
+      "copy-issue-order.n2048",
+      "AIHPBLAS-5999-compact-scales.n2048"
+    ],
+    "params": {},
+    "hand_index": 13
+  },
+  {
+    "label": "store_hint",
+    "mxopts": [
+      "AIHPBLAS-5998-preshuffle.n2048",
+      "preshuffle-to-registers.n2048",
+      "wide-output-store.n2048",
+      "whole-line-output-store.n2048",
+      "decoupled-weight-waits.n2048",
+      "prefetch-lookahead.n2048",
+      "scale-preload.n2048",
+      "ring-barrier-removal.n2048",
+      "specialized-prologue.n2048",
+      "early-weight-loads.n2048",
+      "prologue-trim.n2048",
+      "lds-ring.n2048",
+      "activation-lookahead.n2048",
+      "wide-row-activation-copies.n2048",
+      "copy-issue-order.n2048",
+      "AIHPBLAS-5999-compact-scales.n2048"
+    ],
+    "params": {
+      "NonTemporalD": 4
+    },
+    "hand_index": 14
+  },
+  {
+    "label": "spread_ahead",
+    "mxopts": [
+      "AIHPBLAS-5998-preshuffle.n2048",
+      "preshuffle-to-registers.n2048",
+      "wide-output-store.n2048",
+      "whole-line-output-store.n2048",
+      "decoupled-weight-waits.n2048",
+      "prefetch-lookahead.n2048",
+      "scale-preload.n2048",
+      "ring-barrier-removal.n2048",
+      "specialized-prologue.n2048",
+      "early-weight-loads.n2048",
+      "prologue-trim.n2048",
+      "lds-ring.n2048",
+      "activation-lookahead.n2048",
+      "wide-row-activation-copies.n2048",
+      "copy-issue-order.n2048",
+      "AIHPBLAS-5999-compact-scales.n2048",
+      "load-spread.n2048-ring"
+    ],
+    "params": {},
+    "hand_index": 15
+  },
+  {
+    "label": "custom_store",
+    "mxopts": [
+      "AIHPBLAS-5998-preshuffle.n2048",
+      "preshuffle-to-registers.n2048",
+      "wide-output-store.n2048",
+      "whole-line-output-store.n2048",
+      "decoupled-weight-waits.n2048",
+      "prefetch-lookahead.n2048",
+      "scale-preload.n2048",
+      "ring-barrier-removal.n2048",
+      "specialized-prologue.n2048",
+      "early-weight-loads.n2048",
+      "prologue-trim.n2048",
+      "lds-ring.n2048",
+      "activation-lookahead.n2048",
+      "wide-row-activation-copies.n2048",
+      "copy-issue-order.n2048",
+      "AIHPBLAS-5999-compact-scales.n2048",
+      "load-spread.n2048-ring",
+      "custom-store-epilogue.n2048"
+    ],
+    "params": {},
+    "hand_index": 16
+  },
+  {
+    "label": "direct_entry",
+    "mxopts": [
+      "AIHPBLAS-5998-preshuffle.n2048",
+      "preshuffle-to-registers.n2048",
+      "wide-output-store.n2048",
+      "whole-line-output-store.n2048",
+      "decoupled-weight-waits.n2048",
+      "prefetch-lookahead.n2048",
+      "scale-preload.n2048",
+      "ring-barrier-removal.n2048",
+      "specialized-prologue.n2048",
+      "early-weight-loads.n2048",
+      "prologue-trim.n2048",
+      "lds-ring.n2048",
+      "activation-lookahead.n2048",
+      "wide-row-activation-copies.n2048",
+      "copy-issue-order.n2048",
+      "AIHPBLAS-5999-compact-scales.n2048",
+      "load-spread.n2048-ring",
+      "custom-store-epilogue.n2048",
+      "direct-epilogue-entry.n2048"
+    ],
+    "params": {},
+    "hand_index": 17
+  },
+  {
+    "label": "trim",
+    "mxopts": [
+      "AIHPBLAS-5998-preshuffle.n2048",
+      "preshuffle-to-registers.n2048",
+      "wide-output-store.n2048",
+      "whole-line-output-store.n2048",
+      "decoupled-weight-waits.n2048",
+      "prefetch-lookahead.n2048",
+      "scale-preload.n2048",
+      "ring-barrier-removal.n2048",
+      "specialized-prologue.n2048",
+      "early-weight-loads.n2048",
+      "prologue-trim.n2048",
+      "lds-ring.n2048",
+      "activation-lookahead.n2048",
+      "wide-row-activation-copies.n2048",
+      "copy-issue-order.n2048",
+      "AIHPBLAS-5999-compact-scales.n2048",
+      "load-spread.n2048-ring",
+      "custom-store-epilogue.n2048",
+      "direct-epilogue-entry.n2048",
+      "epilogue-trim.n2048"
+    ],
+    "params": {},
+    "hand_index": 18
+  },
+  {
+    "label": "acc_zero",
+    "mxopts": [
+      "AIHPBLAS-5998-preshuffle.n2048",
+      "preshuffle-to-registers.n2048",
+      "wide-output-store.n2048",
+      "whole-line-output-store.n2048",
+      "decoupled-weight-waits.n2048",
+      "prefetch-lookahead.n2048",
+      "scale-preload.n2048",
+      "ring-barrier-removal.n2048",
+      "specialized-prologue.n2048",
+      "early-weight-loads.n2048",
+      "prologue-trim.n2048",
+      "lds-ring.n2048",
+      "activation-lookahead.n2048",
+      "wide-row-activation-copies.n2048",
+      "copy-issue-order.n2048",
+      "AIHPBLAS-5999-compact-scales.n2048",
+      "load-spread.n2048-ring",
+      "custom-store-epilogue.n2048",
+      "direct-epilogue-entry.n2048",
+      "epilogue-trim.n2048",
+      "accumulator-zero-init.n2048"
+    ],
+    "params": {},
+    "hand_index": 18
+  },
+  {
+    "label": "byte_scales",
+    "mxopts": [
+      "AIHPBLAS-5998-preshuffle.n2048",
+      "preshuffle-to-registers.n2048",
+      "wide-output-store.n2048",
+      "whole-line-output-store.n2048",
+      "decoupled-weight-waits.n2048",
+      "prefetch-lookahead.n2048",
+      "scale-preload.n2048",
+      "ring-barrier-removal.n2048",
+      "specialized-prologue.n2048",
+      "early-weight-loads.n2048",
+      "prologue-trim.n2048",
+      "lds-ring.n2048",
+      "activation-lookahead.n2048",
+      "wide-row-activation-copies.n2048",
+      "copy-issue-order.n2048",
+      "AIHPBLAS-5999-compact-scales.n2048",
+      "load-spread.n2048-ring",
+      "custom-store-epilogue.n2048",
+      "direct-epilogue-entry.n2048",
+      "epilogue-trim.n2048",
+      "accumulator-zero-init.n2048",
+      "byte-scale-reads.n2048"
+    ],
+    "params": {},
+    "hand_index": 19
+  },
+  {
+    "label": "cross_tile",
+    "mxopts": [
+      "AIHPBLAS-5998-preshuffle.n2048",
+      "preshuffle-to-registers.n2048",
+      "wide-output-store.n2048",
+      "whole-line-output-store.n2048",
+      "decoupled-weight-waits.n2048",
+      "prefetch-lookahead.n2048",
+      "scale-preload.n2048",
+      "ring-barrier-removal.n2048",
+      "specialized-prologue.n2048",
+      "early-weight-loads.n2048",
+      "prologue-trim.n2048",
+      "lds-ring.n2048",
+      "activation-lookahead.n2048",
+      "wide-row-activation-copies.n2048",
+      "copy-issue-order.n2048",
+      "AIHPBLAS-5999-compact-scales.n2048",
+      "load-spread.n2048-ring",
+      "custom-store-epilogue.n2048",
+      "direct-epilogue-entry.n2048",
+      "epilogue-trim.n2048",
+      "accumulator-zero-init.n2048",
+      "byte-scale-reads.n2048",
+      "cross-tile-lds-prefetch.n2048"
+    ],
+    "params": {},
+    "hand_index": 19
+  }
+]
