@@ -622,6 +622,13 @@ CACHE_FWD_PATCH_GEOMETRIES: Tuple[Tuple[int, int, int, int, int, int], ...] = (
     (128, 128, 64, 4, 4, 32),
 )
 CACHE_FWD_PATCH_PIPELINES: Tuple[str, ...] = ("mem", "compv4")
+# WIP (gfx950): patch geometries that also get the DMA-staged two-stage K loop
+# (ImplicitGemmConvSpec.dtl, mem pipeline only).
+CACHE_FWD_PATCH_DTL_GEOMETRIES: Tuple[Tuple[int, int, int, int, int, int], ...] = (
+    (32, 32, 64, 2, 2, 16),
+    (64, 64, 64, 2, 2, 32),
+    (64, 128, 64, 1, 4, 16),
+)
 CACHE_FWD_WIDE_LDS_K_PAD_GEOMETRIES: Tuple[Tuple[int, int, int, int, int, int], ...] = (
     (32, 64, 64, 1, 4, 16),
     (64, 64, 64, 2, 2, 16),
@@ -1334,10 +1341,16 @@ def _fwd_patch_variants(arch: str, dtype: str, geometry: tuple) -> Tuple[dict, .
         not in CACHE_FWD_PATCH_GEOMETRIES
     ):
         return ()
+    extra = ()
+    if (
+        pipeline == "mem"
+        and (tile_m, tile_n, tile_k, warp_m, warp_n, wt) in CACHE_FWD_PATCH_DTL_GEOMETRIES
+    ):
+        extra = (dict(chiplet_swizzle=True, dtl=True),)
     return (
         dict(chiplet_swizzle=True),
         dict(chiplet_swizzle=True, prefetch_global_regs=True),
-    )
+    ) + extra
 
 
 def _fwd_patch_jobs(
@@ -2129,6 +2142,15 @@ def _dgrad_patch_extras(arch: str, geometry: tuple, vec_bc: int) -> Tuple[dict, 
         # the XCD-grouped tile order on the patch GEMM
         extras.append(dict(chiplet_swizzle=True))
     return tuple(extras)
+#: WIP (gfx950): patch dgrad geometries that also get the DMA-staged
+#: two-stage K loop (DgradConvSpec.dtl, XCD-grouped order, vector width 8).
+CACHE_DGRAD_PATCH_DTL_GEOMETRIES: frozenset = frozenset(
+    (
+        (32, 64, 128, 2, 2, 16, "mem"),
+        (64, 64, 64, 2, 2, 16, "mem"),
+        (128, 128, 64, 2, 2, 16, "mem"),
+    )
+)
 
 
 def _dgrad_jobs(
@@ -2145,6 +2167,40 @@ def _dgrad_jobs(
         arch, dtype, wave_size, mma_family, target, max_sub_gemms, **kw
     ):
         yield job
+        kw_ = job.spec_kwargs
+        if (
+            arch in CACHE_DGRAD_PGR_ARCHS
+            and kw_.get("patch")
+            and kw_.get("uniform_k_decode")
+            and kw_.get("lds_k_outer")
+            and kw_.get("vector_size_b") == 8
+            and kw_.get("split_k", 1) == 1
+            and not kw_.get("chiplet_swizzle")
+            and (
+                kw_["tile_m"],
+                kw_["tile_n"],
+                kw_["tile_k"],
+                kw_["warp_m"],
+                kw_["warp_n"],
+                kw_["warp_tile_m"],
+                kw_["pipeline"],
+            )
+            in CACHE_DGRAD_PATCH_DTL_GEOMETRIES
+        ):
+            # WIP: the DMA-staged two-stage K loop on the patch GEMM.
+            cfg = {
+                **kw_,
+                "uniform_k_decode": False,
+                "chiplet_swizzle": True,
+                "dtl": True,
+            }
+            yield replace(
+                job,
+                identity=replace(
+                    job.identity, uniform_k_decode=False, chiplet_swizzle=True, dtl=True
+                ),
+                spec_kwargs=cfg,
+            )
         for twin in _dgrad_pgr_twins(arch, job.spec_kwargs):
             yield replace(
                 job,
