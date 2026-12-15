@@ -112,7 +112,7 @@ class TestTargetToId(unittest.TestCase):
         # the build-wide list.
         text = _ARCH_HPP.read_text()
         body = re.search(
-            r"enum\s+(?:class\s+)?amdgcn_target_id\b[^{]*\{(.*?)\};", text, re.S
+            r"enum\s+(?:class|struct)\s+amdgcn_target_id\b[^{;]*\{(.*?)\};", text, re.S
         )
         self.assertIsNotNone(body, msg="amdgcn_target_id enum not found in arch.hpp")
         enum_ids = {
