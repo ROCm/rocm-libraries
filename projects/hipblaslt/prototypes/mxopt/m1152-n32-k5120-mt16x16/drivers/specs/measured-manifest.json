@@ -1,0 +1,172 @@
+[
+  {
+    "id": "m1152-n32-k5120-mt16x16",
+    "case": "m1152-n32-k5120-mt16x16",
+    "shape": "32_5120_1152",
+    "M": 1152,
+    "N": 32,
+    "K": 5120,
+    "slots": 70,
+    "variants": [
+      {
+        "label": "d00_p1",
+        "spec": "d00_p1=plain:/workspace/kernels/m1152-n32-k5120-mt16x16-tuned-plsin1.s:36:0x40010001:sk=1152/32/5120/32/32/512/1/36,block=64,info0=0",
+        "sha256": "d49b803348a8526cbe4dc20910550fd73ac3e8ba7a3131997fa0b45628ff098c",
+        "chain_label": "tuned",
+        "mode": 1,
+        "index": 0
+      },
+      {
+        "label": "d00_p0",
+        "spec": "d00_p0=plain:/workspace/kernels/m1152-n32-k5120-mt16x16-tuned-plsin0.s:36:0x40010001:sk=1152/32/5120/32/32/512/1/36,block=64,info0=0",
+        "sha256": "db32be72255b8767cc3644f14e94d2d7d61fca93e1920104eca3bc84d846e428",
+        "chain_label": "tuned",
+        "mode": 0,
+        "index": 0
+      },
+      {
+        "label": "d01_p1",
+        "spec": "d01_p1=plain:/workspace/kernels/m1152-n32-k5120-mt16x16-base-plsin1.s:144:0x40010001:block=64,info0=1,nosk=1",
+        "sha256": "d1c1cd88fd300f3ba9113647798c8f4e3ddd306ccbae0c6ce6ccac35ae95d250",
+        "chain_label": "base",
+        "mode": 1,
+        "index": 1
+      },
+      {
+        "label": "d01_p0",
+        "spec": "d01_p0=plain:/workspace/kernels/m1152-n32-k5120-mt16x16-base-plsin0.s:144:0x40010001:block=64,info0=1,nosk=1",
+        "sha256": "d1c1cd88fd300f3ba9113647798c8f4e3ddd306ccbae0c6ce6ccac35ae95d250",
+        "chain_label": "base",
+        "mode": 0,
+        "index": 1
+      },
+      {
+        "label": "d02_p1",
+        "spec": "d02_p1=plain:/workspace/kernels/m1152-n32-k5120-mt16x16-custom_store_epilogue-plsin1.s:144:0x40010001:block=64,info0=1,nosk=1",
+        "sha256": "853475cca0fa38023628eb9a1d0b2db20a92b8ef2fdc72dd55562f446c9c2448",
+        "chain_label": "custom_store_epilogue",
+        "mode": 1,
+        "index": 2
+      },
+      {
+        "label": "d02_p0",
+        "spec": "d02_p0=plain:/workspace/kernels/m1152-n32-k5120-mt16x16-custom_store_epilogue-plsin0.s:144:0x40010001:block=64,info0=1,nosk=1",
+        "sha256": "853475cca0fa38023628eb9a1d0b2db20a92b8ef2fdc72dd55562f446c9c2448",
+        "chain_label": "custom_store_epilogue",
+        "mode": 0,
+        "index": 2
+      },
+      {
+        "label": "d03_p1",
+        "spec": "d03_p1=plain:/workspace/kernels/m1152-n32-k5120-mt16x16-specialized_prologue-plsin1.s:144:0x40010001:block=64,info0=1,nosk=1",
+        "sha256": "314f90933e3d58da539e0632a14f9096c2d027f147841545b85bcf63bca45e47",
+        "chain_label": "specialized_prologue",
+        "mode": 1,
+        "index": 3
+      },
+      {
+        "label": "d03_p0",
+        "spec": "d03_p0=plain:/workspace/kernels/m1152-n32-k5120-mt16x16-specialized_prologue-plsin0.s:144:0x40010001:block=64,info0=1,nosk=1",
+        "sha256": "314f90933e3d58da539e0632a14f9096c2d027f147841545b85bcf63bca45e47",
+        "chain_label": "specialized_prologue",
+        "mode": 0,
+        "index": 3
+      },
+      {
+        "label": "d04_p1",
+        "spec": "d04_p1=p:/workspace/kernels/m1152-n32-k5120-mt16x16-aihpblas5998_preshuffle-plsin1.s:144:0x40010001:block=64,info0=1,nosk=1",
+        "sha256": "f2c28f54e7c3c5cc6cfd27aff5d35256f80a413a84b695f86a1c512d0c5e11da",
+        "chain_label": "aihpblas5998_preshuffle",
+        "mode": 1,
+        "index": 4
+      },
+      {
+        "label": "d04_p0",
+        "spec": "d04_p0=p:/workspace/kernels/m1152-n32-k5120-mt16x16-aihpblas5998_preshuffle-plsin0.s:144:0x40010001:block=64,info0=1,nosk=1",
+        "sha256": "f2c28f54e7c3c5cc6cfd27aff5d35256f80a413a84b695f86a1c512d0c5e11da",
+        "chain_label": "aihpblas5998_preshuffle",
+        "mode": 0,
+        "index": 4
+      },
+      {
+        "label": "d05_p1",
+        "spec": "d05_p1=p:/workspace/kernels/m1152-n32-k5120-mt16x16-preshuffle_to_registers-plsin1.s:144:0x40010001:block=64,info0=1,nosk=1",
+        "sha256": "498a024639117f4448da22cc3cf1377b8f2594e24ac3b3f667b9b0a2a4c919b6",
+        "chain_label": "preshuffle_to_registers",
+        "mode": 1,
+        "index": 5
+      },
+      {
+        "label": "d05_p0",
+        "spec": "d05_p0=p:/workspace/kernels/m1152-n32-k5120-mt16x16-preshuffle_to_registers-plsin0.s:144:0x40010001:block=64,info0=1,nosk=1",
+        "sha256": "498a024639117f4448da22cc3cf1377b8f2594e24ac3b3f667b9b0a2a4c919b6",
+        "chain_label": "preshuffle_to_registers",
+        "mode": 0,
+        "index": 5
+      },
+      {
+        "label": "d06_p1",
+        "spec": "d06_p1=p:/workspace/kernels/m1152-n32-k5120-mt16x16-output_store_hint-plsin1.s:144:0x40010001:block=64,info0=1,nosk=1",
+        "sha256": "33e7950f3fc1b3f51c5d9204a1841505888dd96ad1a2a3aaf60238bf305f70c4",
+        "chain_label": "output_store_hint",
+        "mode": 1,
+        "index": 6
+      },
+      {
+        "label": "d06_p0",
+        "spec": "d06_p0=p:/workspace/kernels/m1152-n32-k5120-mt16x16-output_store_hint-plsin0.s:144:0x40010001:block=64,info0=1,nosk=1",
+        "sha256": "33e7950f3fc1b3f51c5d9204a1841505888dd96ad1a2a3aaf60238bf305f70c4",
+        "chain_label": "output_store_hint",
+        "mode": 0,
+        "index": 6
+      },
+      {
+        "label": "d07_p1",
+        "spec": "d07_p1=p:/workspace/kernels/m1152-n32-k5120-mt16x16-kernarg_preload_loads-plsin1.s:144:0x40010001:block=64,info0=1,nosk=1",
+        "sha256": "cdcadb2e1a46f36c3cd0450d633e22bc9b4ab4c9e50ed3864e4e2fadde4a23e2",
+        "chain_label": "kernarg_preload_loads",
+        "mode": 1,
+        "index": 7
+      },
+      {
+        "label": "d07_p0",
+        "spec": "d07_p0=p:/workspace/kernels/m1152-n32-k5120-mt16x16-kernarg_preload_loads-plsin0.s:144:0x40010001:block=64,info0=1,nosk=1",
+        "sha256": "cdcadb2e1a46f36c3cd0450d633e22bc9b4ab4c9e50ed3864e4e2fadde4a23e2",
+        "chain_label": "kernarg_preload_loads",
+        "mode": 0,
+        "index": 7
+      },
+      {
+        "label": "d08_p1",
+        "spec": "d08_p1=p:/workspace/kernels/m1152-n32-k5120-mt16x16-copy_issue_order-plsin1.s:144:0x40010001:block=64,info0=1,nosk=1",
+        "sha256": "38a28c18978b1cefe27fd67c6abd5f7986c69607bea9f3ce3b8f035fa4deb4f7",
+        "chain_label": "copy_issue_order",
+        "mode": 1,
+        "index": 8
+      },
+      {
+        "label": "d08_p0",
+        "spec": "d08_p0=p:/workspace/kernels/m1152-n32-k5120-mt16x16-copy_issue_order-plsin0.s:144:0x40010001:block=64,info0=1,nosk=1",
+        "sha256": "38a28c18978b1cefe27fd67c6abd5f7986c69607bea9f3ce3b8f035fa4deb4f7",
+        "chain_label": "copy_issue_order",
+        "mode": 0,
+        "index": 8
+      },
+      {
+        "label": "previous_specialized_p1",
+        "spec": "previous_specialized_p1=plain:/workspace/kernels/m1152-n32-k5120-mt16x16-previous-specialized-plsin1.s:144:0x40010001:block=64,info0=1,nosk=1",
+        "sha256": "4fa9f638990d8d191f4c6e34c38a2516d9f5f6d775a90d0538e525ddb7b878db"
+      },
+      {
+        "label": "previous_specialized_p0",
+        "spec": "previous_specialized_p0=plain:/workspace/kernels/m1152-n32-k5120-mt16x16-previous-specialized-plsin0.s:144:0x40010001:block=64,info0=1,nosk=1",
+        "sha256": "4fa9f638990d8d191f4c6e34c38a2516d9f5f6d775a90d0538e525ddb7b878db"
+      },
+      {
+        "label": "prod",
+        "spec": "prod=plain:prod:0:0"
+      }
+    ],
+    "sustained_required": false
+  }
+]

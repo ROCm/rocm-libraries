@@ -1,0 +1,21 @@
+{
+  "gpu": 2,
+  "bdf": "0000:65:00.0",
+  "uuid": "GPU-f3cc74962526af3c",
+  "container": "rkayaith-aiter-custom-hipblaslt-image-tunedrows-gpu2",
+  "workspace": "/dev/shm/rkayaith-tunedrows-20261215/gpu2/workspace",
+  "preflight": {
+    "processes": [
+      {
+        "gpu": 2,
+        "process_list": [
+          {
+            "process_info": "No running processes detected"
+          }
+        ]
+      }
+    ],
+    "busy": 0,
+    "vram": 297754624
+  }
+}

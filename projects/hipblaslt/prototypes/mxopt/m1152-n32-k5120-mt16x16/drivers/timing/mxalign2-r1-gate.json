@@ -1,0 +1,8 @@
+{
+  "returncode": 0,
+  "physical_gpu": 3,
+  "bus": "75",
+  "foreign_vram_max": 0,
+  "foreign_gfx_ns_growth": 0,
+  "pass_": true
+}
