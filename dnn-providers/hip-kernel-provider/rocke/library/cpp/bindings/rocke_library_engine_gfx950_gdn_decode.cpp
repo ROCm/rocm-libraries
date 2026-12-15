@@ -91,11 +91,7 @@ int read_strict_int(const std::string& arch, const char* key, py::handle v)
     }
     else
     {
-        py::object integral_abc = py::module_::import("numbers").attr("Integral");
-        const int is_inst = PyObject_IsInstance(v.ptr(), integral_abc.ptr());
-        if(is_inst < 0)
-            throw py::error_already_set();
-        if(is_inst == 0)
+        if(!rocke_bind::is_integral_number(v))
         {
             throw py::value_error(invalid_prefix(arch) + key + " must be an integer, got "
                                   + py_repr_str(v));

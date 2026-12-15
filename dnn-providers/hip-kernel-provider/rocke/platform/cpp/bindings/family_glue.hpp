@@ -183,6 +183,20 @@ inline bool is_real_number(const pybind11::handle value)
     return pybind11::isinstance(value, real);
 }
 
+/* Whether `value` is a numbers.Integral that is not a bool (int, IntEnum,
+ * numpy integers, ...), looked up once like is_real_number. The gdn_decode
+ * bridge's strict int check uses it. */
+inline bool is_integral_number(const pybind11::handle value)
+{
+    if(PyBool_Check(value.ptr()))
+        return false;
+    if(PyLong_CheckExact(value.ptr()))
+        return true;
+    static const pybind11::handle integral
+        = pybind11::object(pybind11::module_::import("numbers").attr("Integral")).release();
+    return pybind11::isinstance(value, integral);
+}
+
 /* A real-number field of the Python spec `owner`: a numbers.Real that is not a
  * bool, as the spec's __post_init__ requires; anything else is refused as Python
  * refuses it ("expected {expected}"). A cast to double would instead read True as
