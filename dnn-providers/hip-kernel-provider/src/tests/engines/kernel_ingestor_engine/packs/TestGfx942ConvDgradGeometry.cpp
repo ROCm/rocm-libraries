@@ -232,6 +232,22 @@ TEST(TestGfx942ConvDgradGeometry, TheMfmaForwardPassStagesWithinGfx942sLds)
     EXPECT_TRUE(dgrad::instancePlan(problem(1, 4, 768, 32, 32, 3, 1, 1), *narrower));
 }
 
+TEST(TestGfx942ConvDgradGeometry, TheWindowedDepthwiseMfmaFormIsRefusedOnGfx942)
+{
+    // The Toeplitz MFMA form of depthwise_dgrad_win is gfx950-only (gfx950 atoms, ds_read_tr).
+    // No shipped gfx942 entry sets mfma; a list that did would be refused at parse time
+    // rather than fail at code-object load.
+    const auto& win = catalog::firstEntry(
+        "fp16",
+        [](const catalog::Entry& e) { return e.text("direct_variant") == "depthwise_dgrad_win"; },
+        dgrad::GFX942);
+    auto fields = win.fields;
+    fields["mfma"] = int64_t{0};
+    EXPECT_TRUE(dgrad::parseAotInstance(catalog::FieldsMetadata{fields}, dgrad::GFX942));
+    fields["mfma"] = int64_t{1};
+    EXPECT_FALSE(dgrad::parseAotInstance(catalog::FieldsMetadata{fields}, dgrad::GFX942));
+}
+
 TEST(TestGfx942ConvDgradGeometry, ADirectInstanceTakesItsLdsBudgetFromItsTarget)
 {
     // No default stands in for the target: a direct instance is built from the one it runs

@@ -1,15 +1,17 @@
 # Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 # SPDX-License-Identifier: MIT
 
-"""Packaging adapter for the gfx950 and gfx1250 forward convolution.
+"""Packaging adapter for the gfx950, gfx942 and gfx1250 forward convolution.
 
-Two shape-generic AOT-instance engines share it, one per architecture
-(:data:`TARGETS`): ``hipkernel:Gfx950ConvFwdAot`` (wave64) and
-``hipkernel:Gfx1250ConvFwdAot`` (wave32). Each has one flat descriptor spec
-(:class:`Gfx950ConvFwdAotSpec`, :class:`Gfx1250ConvFwdAotSpec`) per rocKE
-``KernelIdentity`` of its forward sweeps; the gfx1250 spec is the gfx950 one plus
-the knobs of its WMMA direct pipelines. Everything below the exact-shape spec is
-written for both; what differs per architecture is the target's table.
+Three shape-generic AOT-instance engines share it, one per architecture
+(:data:`TARGETS`): ``hipkernel:Gfx950ConvFwdAot`` and ``hipkernel:Gfx942ConvFwdAot``
+(wave64) and ``hipkernel:Gfx1250ConvFwdAot`` (wave32). Each has one flat descriptor
+spec (:class:`Gfx950ConvFwdAotSpec`, :class:`Gfx942ConvFwdAotSpec`,
+:class:`Gfx1250ConvFwdAotSpec`) per rocKE ``KernelIdentity`` of its forward sweeps;
+the gfx942 spec is exactly the gfx950 one under gfx950's rules (it packages gfx950's
+direct algorithms except the windowed depthwise), and the gfx1250 spec is the gfx950
+one plus the knobs of its WMMA direct pipelines. Everything below the exact-shape spec
+is written for all of them; what differs per architecture is the target's table.
 
 The descriptor spec is flat, while the original builder takes nested problem
 and data specs plus optional fusion callbacks. :class:`Gfx950ConvFwdSpec`
@@ -81,6 +83,7 @@ from kernels.common import conv_direct_nongrouped as _nongrouped
 from kernels.common import conv_implicit_gemm as _conv
 from kernels.common.conv_abi import conv_args_signature, conv_direct_args_signature
 from kernels.common.conv_args import MUL24_REDUCTION_LIMIT, ConvArgs
+from kernels.common.conv_implicit_gemm_dgrad import fold_width
 from kernels.conv.aot_jobs import _probe_problem as _aot_probe_problem
 from kernels.conv.aot_jobs import job_for_identity, spec_launch_block_size
 from kernels.conv.direct_aot_jobs import DirectCaps, direct_job_for_identity
@@ -505,8 +508,8 @@ def _base_spec_for_request(
     if not isinstance(request, ConvGroupedRequest):
         raise TypeError("expected ConvGroupedRequest")
     if request.arch not in arches:
-        if arches == (_ARCH,):
-            raise ValueError(f"this adapter requires arch={_ARCH}")
+        if len(arches) == 1:
+            raise ValueError(f"this adapter requires arch={arches[0]}")
         raise ValueError(f"this adapter requires arch in {list(arches)}")
     if request.direction != "fwd":
         raise ValueError("the packaged contract supports forward convolution only")
@@ -625,9 +628,6 @@ _AOT_VECTOR_WIDTHS = (1, 2, 4, 8)
 _AOT_PIPELINES = _PACKAGED_PIPELINES
 #: ``KernelIdentity.stable_hash()`` is a SHA-1 hex digest.
 _AOT_INSTANCE_ID_LENGTH = 40
-#: The flavor an instance's identity is spelled with when no LLVM flavor
-#: reproduces its ``instance_id`` (the flavor rocKE's dispatcher lists use).
-_AOT_DEFAULT_LLVM_FLAVOR = "llvm22"
 #: The implicit-GEMM fields of a direct instance hold exactly what the direct
 #: sweep writes into a direct identity (``direct_aot_jobs._identity``).
 _AOT_DIRECT_PLACEHOLDERS = {
@@ -1073,12 +1073,20 @@ class ConvFwdAotTarget:
     arch: str
     engine: str
     wave_size: int
+    #: The LLVM flavor the catalog's instances were swept, hashed and measured under
+    #: (the dispatcher's ``DEFAULT_LLVM_FLAVORS`` entry of the arch); an instance's
+    #: identity is spelled with it when no flavor reproduces its ``instance_id``.
     llvm_flavor: str
     pipelines: tuple[str, ...]
     direct_algorithms: dict
     direct_knobs: dict
     #: The value each field after the implicit-GEMM ones holds where unused.
     family_defaults: dict
+    #: Whether the engine's widest-vector policy reads the width-folded channel run
+    #: of the problem its implicit-GEMM instances run (the dispatcher's
+    #: ``_gemm_problem``, :func:`conv_fwd_aot_runtime_candidates`); the native pack's
+    #: candidate filter mirrors it per engine.
+    width_folded_selection: bool = False
 
     def algorithm_of_variant(self, variant: str) -> str:
         for algorithm, value in self.direct_algorithms.items():
@@ -1188,11 +1196,31 @@ TARGETS = {
         arch="gfx950",
         engine="hipkernel:Gfx950ConvFwdAot",
         wave_size=_DIRECT_WAVE_SIZE,
-        llvm_flavor=_AOT_DEFAULT_LLVM_FLAVOR,
+        llvm_flavor=DEFAULT_LLVM_FLAVORS["gfx950"],
         pipelines=_AOT_PIPELINES,
         direct_algorithms=AOT_DIRECT_ALGORITHMS,
         direct_knobs=AOT_DIRECT_KNOBS,
         family_defaults=_AOT_FAMILY_DEFAULTS,
+        width_folded_selection=True,
+    ),
+    "gfx942": ConvFwdAotTarget(
+        arch="gfx942",
+        engine="hipkernel:Gfx942ConvFwdAot",
+        wave_size=_DIRECT_WAVE_SIZE,
+        llvm_flavor=DEFAULT_LLVM_FLAVORS["gfx942"],
+        pipelines=_AOT_PIPELINES,
+        # gfx950's direct algorithms except the windowed depthwise, whose Toeplitz form
+        # is the 16x16x32 MFMA gfx942 does not have (its direct sweep builds none);
+        # its instances leave every other gfx950-only instruction (16x16x32 and
+        # 32x32x16 MFMA atoms, ds_read_tr) off.
+        direct_algorithms={
+            algorithm: variant
+            for algorithm, variant in AOT_DIRECT_ALGORITHMS.items()
+            if algorithm != "direct_depthwise_win"
+        },
+        direct_knobs=AOT_DIRECT_KNOBS,
+        family_defaults=_AOT_FAMILY_DEFAULTS,
+        width_folded_selection=True,
     ),
     "gfx1250": ConvFwdAotTarget(
         arch="gfx1250",
@@ -1687,10 +1715,12 @@ class ConvFwdAotSpec:
 
 
 @dataclass(frozen=True)
-class Gfx950ConvFwdAotSpec(ConvFwdAotSpec):
-    """One shape-generic instance of ``hipkernel:Gfx950ConvFwdAot``."""
-
-    TARGET: ClassVar[ConvFwdAotTarget] = TARGETS["gfx950"]
+class _Gfx9ConvFwdAotSpec(ConvFwdAotSpec):
+    """The rules the wave64 engines share (gfx950 and gfx942): exactly the shared
+    fields, gfx950's knob contract and direct rules. Instantiate
+    :class:`Gfx950ConvFwdAotSpec` or :class:`Gfx942ConvFwdAotSpec`, which differ only
+    in :attr:`TARGET`, so a gfx950 and a gfx942 instance of one identity differ only
+    in the identity's ``arch``, hence in ``instance_id``."""
 
     @staticmethod
     def fields_from_knobs(variant: str, knobs: dict) -> dict:
@@ -1731,6 +1761,21 @@ class Gfx950ConvFwdAotSpec(ConvFwdAotSpec):
             caps = conv_fwd_aot_capabilities(self)
             return _direct_serves(caps, self.runtime_spec(query.problem))
         return _gfx950_direct_launch_serves(self, query)
+
+
+@dataclass(frozen=True)
+class Gfx950ConvFwdAotSpec(_Gfx9ConvFwdAotSpec):
+    """One shape-generic instance of ``hipkernel:Gfx950ConvFwdAot``."""
+
+    TARGET: ClassVar[ConvFwdAotTarget] = TARGETS["gfx950"]
+
+
+@dataclass(frozen=True)
+class Gfx942ConvFwdAotSpec(_Gfx9ConvFwdAotSpec):
+    """One shape-generic instance of ``hipkernel:Gfx942ConvFwdAot``: the gfx950 fields
+    and rules on gfx942's target."""
+
+    TARGET: ClassVar[ConvFwdAotTarget] = TARGETS["gfx942"]
 
 
 @dataclass(frozen=True)
@@ -1813,6 +1858,7 @@ class Gfx1250ConvFwdAotSpec(ConvFwdAotSpec):
 #: Each target's spec class, by arch.
 SPEC_CLASSES: dict[str, type[ConvFwdAotSpec]] = {
     "gfx950": Gfx950ConvFwdAotSpec,
+    "gfx942": Gfx942ConvFwdAotSpec,
     "gfx1250": Gfx1250ConvFwdAotSpec,
 }
 
@@ -2121,7 +2167,7 @@ def supports_conv_fwd_aot(
     the sweep builds (``job_for_identity`` / ``direct_job_for_identity``), whose
     ``stable_hash()`` is ``instance_id``.
     """
-    if not isinstance(spec, ConvFwdAotSpec) or type(spec) is ConvFwdAotSpec:
+    if not isinstance(spec, tuple(SPEC_CLASSES.values())):
         return (
             False,
             f"expected one of {sorted(c.__name__ for c in SPEC_CLASSES.values())}",
@@ -2253,6 +2299,16 @@ def supports_gfx950_conv_fwd_aot(
     return supports_conv_fwd_aot(spec, arch=arch)
 
 
+def supports_gfx942_conv_fwd_aot(
+    spec: ConvFwdAotSpec, *, arch: str = "gfx942"
+) -> tuple[bool, str]:
+    """hkp_pack's predicate for :func:`build_gfx942_conv_fwd_aot`:
+    :func:`supports_conv_fwd_aot` of a :class:`Gfx942ConvFwdAotSpec`."""
+    if not isinstance(spec, Gfx942ConvFwdAotSpec):
+        return False, "expected Gfx942ConvFwdAotSpec"
+    return supports_conv_fwd_aot(spec, arch=arch)
+
+
 def supports_gfx1250_conv_fwd_aot(
     spec: ConvFwdAotSpec, *, arch: str = "gfx1250"
 ) -> tuple[bool, str]:
@@ -2264,9 +2320,10 @@ def supports_gfx1250_conv_fwd_aot(
 
 
 def conv_fwd_aot_spec_for_identity(
-    identity: KernelIdentity,
+    identity: KernelIdentity, *, arch: str | None = None
 ) -> tuple[ConvFwdAotSpec | None, str]:
-    """``(instance, "")`` for a packageable rocKE identity, else ``(None, reason)``.
+    """``(instance, "")`` for a packageable rocKE identity, else ``(None, reason)``;
+    with ``arch``, only an identity of that engine's arch is packageable.
 
     Packageable: a forward identity of a :data:`TARGETS` arch in fp16 or bf16 of
     rocKE's sweeps, with no feature the packaged launch does not model; the
@@ -2283,6 +2340,8 @@ def conv_fwd_aot_spec_for_identity(
     if not isinstance(identity, KernelIdentity):
         return None, "expected a KernelIdentity"
     kind = f"({identity.arch}, {identity.direction}, {identity.algorithm})"
+    if arch is not None and identity.arch != arch:
+        return None, f"not a {arch} forward implicit-GEMM or direct identity {kind}"
     spec_class = SPEC_CLASSES.get(identity.arch)
     if spec_class is None:
         return (
@@ -2351,10 +2410,14 @@ def gfx950_conv_fwd_aot_spec_for_identity(
     identity: KernelIdentity,
 ) -> tuple[Gfx950ConvFwdAotSpec | None, str]:
     """:func:`conv_fwd_aot_spec_for_identity` for a gfx950 identity only."""
-    if isinstance(identity, KernelIdentity) and identity.arch != _ARCH:
-        kind = f"({identity.arch}, {identity.direction}, {identity.algorithm})"
-        return None, f"not a {_ARCH} forward implicit-GEMM or direct identity {kind}"
-    return conv_fwd_aot_spec_for_identity(identity)
+    return conv_fwd_aot_spec_for_identity(identity, arch=_ARCH)
+
+
+def gfx942_conv_fwd_aot_spec_for_identity(
+    identity: KernelIdentity,
+) -> tuple[Gfx942ConvFwdAotSpec | None, str]:
+    """:func:`conv_fwd_aot_spec_for_identity` for hipkernel:Gfx942ConvFwdAot."""
+    return conv_fwd_aot_spec_for_identity(identity, arch="gfx942")
 
 
 def conv_fwd_aot_capabilities(
@@ -2633,12 +2696,14 @@ class _AotServesQuery:
 def conv_fwd_aot_runtime_candidates(
     problem: Gfx950ConvFwdSpec, specs: Sequence[ConvFwdAotSpec]
 ) -> list[ConvFwdAotSpec]:
-    """The instances of ``specs`` hipkernel:Gfx950ConvFwdAot selects for ``problem``.
+    """The instances of ``specs`` a packaged forward engine selects for ``problem``.
 
     "Serves" (:func:`conv_fwd_aot_serves`) is what a binary can compute;
     this is what the engine then runs, so it depends on the whole catalog ``specs``,
     not on one instance. The problem's widest combination is the widest load width
-    C/groups admits and the widest store width K/groups admits (the largest of 8, 4,
+    C/groups admits (on gfx950 and gfx942 of the width-folded problem the instances
+    run, :attr:`ConvFwdAotTarget.width_folded_selection`: a patch embedding's folded
+    channel run) and the widest store width K/groups admits (the largest of 8, 4,
     2 and 1 dividing each). When some serving implicit-GEMM instance bakes exactly
     that combination, only those run, of either epilogue: in a catalog that builds
     every width this is ``--run-from-cache`` in
@@ -2653,7 +2718,13 @@ def conv_fwd_aot_runtime_candidates(
     """
     query = _AotServesQuery(problem)
     serving = [spec for spec in specs if query.serves(spec)[0]]
+    if not serving:
+        return serving
     load = _widest_vector_width(problem.C // problem.groups)
+    # The implicit-GEMM instances run the width-folded problem (_gemm_problem), whose
+    # channel run is X-folded * C long: a 3-channel patch embedding loads 8-wide.
+    folded = fold_width(problem.to_problem())
+    folded_load = _widest_vector_width(folded.C // folded.groups)
     store = _widest_vector_width(problem.K // problem.groups)
     widest = [
         spec
@@ -2661,7 +2732,11 @@ def conv_fwd_aot_runtime_candidates(
         if not spec.is_direct
         and not spec.is_merged
         and (spec.vector_size_a, spec.vector_size_b, spec.vector_size_c)
-        == (load, load, store)
+        == (
+            (folded_load, folded_load, store)
+            if spec.TARGET.width_folded_selection
+            else (load, load, store)
+        )
     ]
     if not widest:
         return serving
@@ -2717,12 +2792,23 @@ def build_gfx1250_conv_fwd_aot(
     return build_conv_fwd_aot(spec, arch=arch)
 
 
-def supports_gfx950_conv_fwd_aot_split_reduce(
-    spec: Gfx950ConvFwdAotSpec, *, arch: str = _ARCH
+def build_gfx942_conv_fwd_aot(
+    spec: Gfx942ConvFwdAotSpec, *, arch: str = "gfx942"
+) -> KernelDef:
+    """The typed ``(spec, *, arch)`` entry point hkp_pack calls for a
+    ``hipkernel:Gfx942ConvFwdAot`` instance (:func:`build_conv_fwd_aot`)."""
+    ok, reason = supports_gfx942_conv_fwd_aot(spec, arch=arch)
+    if not ok:
+        raise ValueError(f"invalid packaged AOT forward instance: {reason}")
+    return build_conv_fwd_aot(spec, arch=arch)
+
+
+def supports_conv_fwd_aot_split_reduce(
+    spec: ConvFwdAotSpec, *, arch: str | None = None
 ) -> tuple[bool, str]:
-    """hkp_pack's predicate for :func:`build_gfx950_conv_fwd_aot_split_reduce`: a
-    packageable split-C instance."""
-    ok, reason = supports_gfx950_conv_fwd_aot(spec, arch=arch)
+    """Whether ``spec`` is a packageable split-C instance, whose second launch
+    :func:`build_conv_fwd_aot_split_reduce` builds."""
+    ok, reason = supports_conv_fwd_aot(spec, arch=arch)
     if not ok:
         return False, reason
     if not spec.is_split_c:
@@ -2730,27 +2816,70 @@ def supports_gfx950_conv_fwd_aot_split_reduce(
     return True, "ok"
 
 
-def build_gfx950_conv_fwd_aot_split_reduce(
-    spec: Gfx950ConvFwdAotSpec, *, arch: str = _ARCH
+def build_conv_fwd_aot_split_reduce(
+    spec: ConvFwdAotSpec, *, arch: str | None = None
 ) -> KernelDef:
     """The second launch of a split-C instance, the ``reduce`` entry of its
     descriptor's ``sources``: rocKE's ``direct_split_reduce`` fold for the
-    instance's dtype and ``split_c`` (:meth:`Gfx950ConvFwdAotSpec.split_reduce_spec`).
+    instance's dtype and ``split_c`` (:meth:`ConvFwdAotSpec.split_reduce_spec`).
     """
-    ok, reason = supports_gfx950_conv_fwd_aot(spec, arch=arch)
+    ok, reason = supports_conv_fwd_aot_split_reduce(spec, arch=arch)
     if not ok:
         raise ValueError(f"invalid packaged AOT forward instance: {reason}")
-    if not spec.is_split_c:
-        raise ValueError("only a split-C instance has a split reduction")
     return select_direct_kernel_builder(
-        DIRECT_SPLIT_REDUCE, spec.split_reduce_spec(), arch
+        DIRECT_SPLIT_REDUCE, spec.split_reduce_spec(), spec.TARGET.arch
     )
 
 
+def supports_gfx950_conv_fwd_aot_split_reduce(
+    spec: Gfx950ConvFwdAotSpec, *, arch: str = _ARCH
+) -> tuple[bool, str]:
+    """hkp_pack's predicate for :func:`build_gfx950_conv_fwd_aot_split_reduce`: a
+    packageable split-C :class:`Gfx950ConvFwdAotSpec`."""
+    ok, reason = supports_gfx950_conv_fwd_aot(spec, arch=arch)
+    if not ok:
+        return False, reason
+    return supports_conv_fwd_aot_split_reduce(spec, arch=arch)
+
+
+def supports_gfx942_conv_fwd_aot_split_reduce(
+    spec: Gfx942ConvFwdAotSpec, *, arch: str = "gfx942"
+) -> tuple[bool, str]:
+    """hkp_pack's predicate for :func:`build_gfx942_conv_fwd_aot_split_reduce`: a
+    packageable split-C :class:`Gfx942ConvFwdAotSpec`."""
+    ok, reason = supports_gfx942_conv_fwd_aot(spec, arch=arch)
+    if not ok:
+        return False, reason
+    return supports_conv_fwd_aot_split_reduce(spec, arch=arch)
+
+
+def build_gfx950_conv_fwd_aot_split_reduce(
+    spec: Gfx950ConvFwdAotSpec, *, arch: str = _ARCH
+) -> KernelDef:
+    """The split-C fold of a ``hipkernel:Gfx950ConvFwdAot`` instance
+    (:func:`build_conv_fwd_aot_split_reduce`)."""
+    ok, reason = supports_gfx950_conv_fwd_aot_split_reduce(spec, arch=arch)
+    if not ok:
+        raise ValueError(f"invalid packaged AOT forward instance: {reason}")
+    return build_conv_fwd_aot_split_reduce(spec, arch=arch)
+
+
+def build_gfx942_conv_fwd_aot_split_reduce(
+    spec: Gfx942ConvFwdAotSpec, *, arch: str = "gfx942"
+) -> KernelDef:
+    """The split-C fold of a ``hipkernel:Gfx942ConvFwdAot`` instance
+    (:func:`build_conv_fwd_aot_split_reduce`)."""
+    ok, reason = supports_gfx942_conv_fwd_aot_split_reduce(spec, arch=arch)
+    if not ok:
+        raise ValueError(f"invalid packaged AOT forward instance: {reason}")
+    return build_conv_fwd_aot_split_reduce(spec, arch=arch)
+
+
 def conv_fwd_aot_problem_for_request(
-    request: ConvGroupedRequest,
+    request: ConvGroupedRequest, *, arch: str | None = None
 ) -> Gfx950ConvFwdSpec:
-    """The problem the AOT engine of ``request.arch`` would match for ``request``.
+    """The problem the AOT engine of ``request.arch`` (with ``arch``, only that
+    engine) would match for ``request``.
 
     Instances are chosen per problem by capability, so there is no single spec
     to resolve; this is the graph side of that match (the profile's
@@ -2760,7 +2889,7 @@ def conv_fwd_aot_problem_for_request(
     return _base_spec_for_request(
         request,
         decline_grouped_pointwise=False,
-        arches=tuple(TARGETS),
+        arches=tuple(TARGETS) if arch is None else (arch,),
     )
 
 
@@ -2771,11 +2900,18 @@ def gfx950_conv_fwd_aot_problem_for_request(
     return _base_spec_for_request(request, decline_grouped_pointwise=False)
 
 
+def gfx942_conv_fwd_aot_problem_for_request(
+    request: ConvGroupedRequest,
+) -> Gfx950ConvFwdSpec:
+    """The problem hipkernel:Gfx942ConvFwdAot would match for ``request``."""
+    return conv_fwd_aot_problem_for_request(request, arch="gfx942")
+
+
 def supports_conv_fwd_aot_problem(
     problem: Gfx950ConvFwdSpec, *, arch: str = _ARCH
 ) -> tuple[bool, str]:
     """The graph contract of the AOT engine of ``arch`` (the profile's
-    predicate); the same for both targets."""
+    predicate); the same for every target."""
     if arch not in TARGETS:
         return False, f"this adapter requires arch in {sorted(TARGETS)}, got {arch!r}"
     if not isinstance(problem, Gfx950ConvFwdSpec):
@@ -2791,3 +2927,101 @@ def supports_gfx950_conv_fwd_aot_problem(
     if arch != _ARCH:
         return False, f"this adapter requires arch={_ARCH}, got {arch!r}"
     return supports_conv_fwd_aot_problem(problem, arch=arch)
+
+
+def supports_gfx942_conv_fwd_aot_problem(
+    problem: Gfx950ConvFwdSpec, *, arch: str = "gfx942"
+) -> tuple[bool, str]:
+    """The graph contract of hipkernel:Gfx942ConvFwdAot (the profile's predicate)."""
+    if arch != "gfx942":
+        return False, f"this adapter requires arch=gfx942, got {arch!r}"
+    return supports_conv_fwd_aot_problem(problem, arch=arch)
+
+
+# ---------------------------------------------------------------------------
+# Per-engine views of the shared rules
+# ---------------------------------------------------------------------------
+# Each takes an instance of its own engine only: another arch's instance serves
+# nothing, is never a candidate, and has no capabilities here.
+
+
+def _arch_mismatch(spec, arch: str) -> str:
+    """Why ``spec`` is not an instance of the ``arch`` engine, or ``""``."""
+    target = getattr(spec, "TARGET", None)
+    if target is not None and target.arch == arch:
+        return ""
+    return f"a {type(spec).__name__} is not a {arch} instance"
+
+
+def gfx950_conv_fwd_aot_capabilities(
+    spec: Gfx950ConvFwdAotSpec,
+) -> Gfx950ConvFwdCapabilities:
+    """:func:`conv_fwd_aot_capabilities` of a hipkernel:Gfx950ConvFwdAot instance;
+    another arch's instance raises ``TypeError``."""
+    mismatch = _arch_mismatch(spec, "gfx950")
+    if mismatch:
+        raise TypeError(mismatch)
+    return conv_fwd_aot_capabilities(spec)
+
+
+def gfx942_conv_fwd_aot_capabilities(
+    spec: Gfx942ConvFwdAotSpec,
+) -> Gfx950ConvFwdCapabilities:
+    """:func:`conv_fwd_aot_capabilities` of a hipkernel:Gfx942ConvFwdAot instance;
+    another arch's instance raises ``TypeError``."""
+    mismatch = _arch_mismatch(spec, "gfx942")
+    if mismatch:
+        raise TypeError(mismatch)
+    return conv_fwd_aot_capabilities(spec)
+
+
+def gfx950_conv_fwd_aot_batch_chunks(problem: Gfx950ConvFwdSpec) -> list[int] | None:
+    """:func:`conv_fwd_aot_batch_chunks` on hipkernel:Gfx950ConvFwdAot."""
+    return conv_fwd_aot_batch_chunks(problem)
+
+
+def gfx942_conv_fwd_aot_batch_chunks(problem: Gfx950ConvFwdSpec) -> list[int] | None:
+    """:func:`conv_fwd_aot_batch_chunks` on hipkernel:Gfx942ConvFwdAot."""
+    return conv_fwd_aot_batch_chunks(problem)
+
+
+def gfx950_conv_fwd_aot_serves(
+    spec: Gfx950ConvFwdAotSpec, problem: Gfx950ConvFwdSpec
+) -> tuple[bool, str]:
+    """:func:`conv_fwd_aot_serves` for a hipkernel:Gfx950ConvFwdAot instance; another
+    arch's instance serves nothing."""
+    mismatch = _arch_mismatch(spec, "gfx950")
+    if mismatch:
+        return False, mismatch
+    return conv_fwd_aot_serves(spec, problem)
+
+
+def gfx942_conv_fwd_aot_serves(
+    spec: Gfx942ConvFwdAotSpec, problem: Gfx950ConvFwdSpec
+) -> tuple[bool, str]:
+    """:func:`conv_fwd_aot_serves` for a hipkernel:Gfx942ConvFwdAot instance; another
+    arch's instance serves nothing."""
+    mismatch = _arch_mismatch(spec, "gfx942")
+    if mismatch:
+        return False, mismatch
+    return conv_fwd_aot_serves(spec, problem)
+
+
+def gfx950_conv_fwd_aot_runtime_candidates(
+    problem: Gfx950ConvFwdSpec, specs: Sequence[Gfx950ConvFwdAotSpec]
+) -> list[Gfx950ConvFwdAotSpec]:
+    """:func:`conv_fwd_aot_runtime_candidates`: what hipkernel:Gfx950ConvFwdAot
+    selects for ``problem``; another arch's instances are never candidates."""
+    return conv_fwd_aot_runtime_candidates(
+        problem, [spec for spec in specs if not _arch_mismatch(spec, "gfx950")]
+    )
+
+
+def gfx942_conv_fwd_aot_runtime_candidates(
+    problem: Gfx950ConvFwdSpec, specs: Sequence[Gfx942ConvFwdAotSpec]
+) -> list[Gfx942ConvFwdAotSpec]:
+    """:func:`conv_fwd_aot_runtime_candidates`: what hipkernel:Gfx942ConvFwdAot
+    selects for ``problem``; another arch's instances are never candidates."""
+    return conv_fwd_aot_runtime_candidates(
+        problem, [spec for spec in specs if not _arch_mismatch(spec, "gfx942")]
+    )

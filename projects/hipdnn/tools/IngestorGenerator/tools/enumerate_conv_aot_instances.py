@@ -3,9 +3,10 @@
 # SPDX-License-Identifier: MIT
 """Build the rocKE forward-conv AOT instance lists a hipkernel pack ships.
 
-One tool for both forward engines, chosen by ``--arch`` (gfx950 by default, or
-gfx1250, ``make_conv_aot_config.ARCHES``). The rest of this docstring describes
-gfx950; gfx1250 differs where it says so.
+One tool for every forward engine of the rocKE adapter's ``TARGETS``, chosen by
+``--arch`` (gfx950 by default, gfx942 or gfx1250; ``make_conv_aot_config.arches``).
+The rest of this docstring describes gfx950, which gfx942 follows with its own
+dispatcher list and file names; gfx1250 differs where it says so.
 
 The catalog is exactly what rocKE's own forward dispatcher lists
 (:data:`DISPATCHER_INSTANCE_LIST`, ``dispatch/grouped_convolution_instances/
@@ -21,6 +22,10 @@ Every entry must also convert: an identity ``make_conv_aot_config.py`` refuses,
 because the packaged launch does not run it, fails the run. Nothing is dropped
 silently.
 
+The sweep it checks identities against lowers with this process's LLVM flavor
+(:func:`check_flavor`), same as the committed lists embed; rerun under the catalog's
+own flavor (``ROCKE_LLVM_FLAVOR``) rather than skipping the check.
+
 Which instance serves a given problem, and which serving instances run, is decided
 at runtime, not here.
 
@@ -34,8 +39,10 @@ plain default, plus every field that differs from its default;
 ``stable_hash()``. The lists are the input of ``make_conv_aot_config.py
 --instances``::
 
-    python tools/enumerate_conv_aot_instances.py --rocke-root "$ROCKE" \\
-        --output-dir configs
+    ROCKE_LLVM_FLAVOR=llvm22 python tools/enumerate_conv_aot_instances.py \\
+        --rocke-root "$ROCKE" --output-dir configs
+    ROCKE_LLVM_FLAVOR=llvm22 python tools/enumerate_conv_aot_instances.py \\
+        --arch gfx942 --rocke-root "$ROCKE" --output-dir configs
     ROCKE_LLVM_FLAVOR=llvm24 python tools/enumerate_conv_aot_instances.py \\
         --arch gfx1250 --rocke-root "$ROCKE" --output-dir configs
 """
@@ -183,8 +190,9 @@ def sweep_hashes(dtype: str, jobs: int, arch: str = ARCH) -> set:
 stable_hash = _common.stable_hash
 
 
-def validate(identities: list, jobs: int = 1, arch: str = ARCH) -> list:
-    """``(stable_hash, reason)`` for each identity the converter rejects."""
+def validate(identities: list, jobs: int = 1, arch: str | None = None) -> list:
+    """``(stable_hash, reason)`` for each identity the converter rejects (as an
+    instance of ``arch``, by default of each identity's own architecture)."""
     converted = _converter().instance_specs(identities, jobs, arch)
     return [
         (stable_hash(identity), reason)
@@ -197,12 +205,9 @@ compact_identity = _common.compact_identity
 write_instances = _common.write_instances
 
 
-def check_flavor(identities: list) -> int:
-    """0 when this process lowers the LLVM flavor the catalog's identities are named
-    for; otherwise an error naming ``ROCKE_LLVM_FLAVOR`` (the dgrad tool's check)."""
-    import enumerate_conv_dgrad_aot_instances
-
-    return enumerate_conv_dgrad_aot_instances.check_flavor(identities)
+#: 0 when this process lowers the LLVM flavor the catalog is named for, else an
+#: error naming ``ROCKE_LLVM_FLAVOR``. Shared with the dgrad tool.
+check_flavor = _common.check_flavor
 
 
 def main(argv=None) -> int:
@@ -210,14 +215,14 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--rocke-root",
         type=Path,
-        required=True,
-        help="rocKE tree (platform/, library/).",
+        default=_converter().DEFAULT_ROCKE_ROOT,
+        help="rocKE tree (platform/, library/; default: the in-repo tree).",
     )
     parser.add_argument(
         "--arch",
         default=ARCH,
-        choices=("gfx950", "gfx1250"),
-        help="The engine's architecture (default: %(default)s).",
+        help="The engine's architecture, one of the adapter's TARGETS "
+        "(default: %(default)s).",
     )
     parser.add_argument(
         "--labels",
@@ -253,8 +258,10 @@ def main(argv=None) -> int:
     arch = args.arch
     excludes_file = args.excludes if args.excludes is not None else excludes_path(arch)
     _bind_rocke(args.rocke_root)
+    _converter().check_arch(parser, arch)
     ordered = _converter().ARCHES[arch].ordered
 
+    source = args.labels if args.labels is not None else dispatcher_instance_list(arch)
     try:
         if args.labels is not None:
             listed = read_labels(args.labels)
@@ -270,15 +277,19 @@ def main(argv=None) -> int:
     except ValueError as error:
         print(error, file=sys.stderr)
         return 1
-    if arch != ARCH:
-        rc = check_flavor(listed)
-        if rc:
-            return rc
+    foreign = [i for i in listed if i["arch"] != arch]
+    if foreign:
+        print(
+            f"{source}: {identity_label(foreign[0])} is a {foreign[0]['arch']} "
+            f"identity, not one of the {arch} engine",
+            file=sys.stderr,
+        )
+        return 1
+    rc = check_flavor(listed)
+    if rc:
+        return rc
     others = sorted({i["dtype_a"] for i in listed} - set(DTYPES))
     if others:
-        source = (
-            args.labels if args.labels is not None else dispatcher_instance_list(arch)
-        )
         print(f"{source}: dtype(s) {others} are not packaged", file=sys.stderr)
         return 1
 
