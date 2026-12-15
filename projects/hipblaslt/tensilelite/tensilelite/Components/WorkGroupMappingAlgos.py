@@ -689,22 +689,22 @@ def ClusterAIDRemap(writer, kernel, sgprWGM, sgprInternalArgs1):
             #   D <= l < E   line q0:           W = 1,        start line q0,   j = l - D
             #   l >= E       lines [E/F, S):    W = S - E/F,  start line E/F,  j = l - E
             # D == E when B is a line boundary. Banding a rectangle one line wide keeps l in order.
-            module.add(divide(sT, sB, sCx, sR))
+            # The start line is picked first, so D and E are never held together: start*F is E
+            # for l >= E and D otherwise, and the borrow of l - D tells l < D.
+            module.add(divide(sB, sB, sCx, sR))
             module.add(SCmpLgU32(src0=sgpr(sR), src1=0, comment="B inside line q0?"))
             module.add(SCSelectB32(dst=sgpr(sR), src0=1, src1=0))
-            module.add(SAddU32(dst=sgpr(sR), src0=sgpr(sR), src1=sgpr(sT), comment="E / F"))
-            module.add(SMulI32(dst=sgpr(sJ), src0=sgpr(sR), src1=sgpr(sCx), comment="E"))
-            module.add(SMulI32(dst=sgpr(sP), src0=sgpr(sT), src1=sgpr(sCx), comment="D = q0 * F"))
-            module.add(SSubU32(dst=sgpr(sB), src0=sgpr(sCy), src1=sgpr(sR), comment="S - E/F"))
-            module.add(SCmpGeU32(src0=sgpr(sL), src1=sgpr(sJ), comment="l >= E: lines [E/F, S)"))
-            module.add(SCSelectB32(dst=sgpr(sCy), src0=sgpr(sB), src1=1))
-            module.add(SCSelectB32(dst=sgpr(sB), src0=sgpr(sR), src1=sgpr(sT)))
-            module.add(SCSelectB32(dst=sgpr(sJ), src0=sgpr(sJ), src1=sgpr(sP)))
-            module.add(SCmpLtU32(src0=sgpr(sL), src1=sgpr(sP), comment="l < D: lines [0, q0)"))
-            module.add(SCSelectB32(dst=sgpr(sCy), src0=sgpr(sT), src1=sgpr(sCy), comment="rectangle width W"))
-            module.add(SCSelectB32(dst=sgpr(sB), src0=0, src1=sgpr(sB), comment="rectangle start line"))
-            module.add(SCSelectB32(dst=sgpr(sJ), src0=0, src1=sgpr(sJ)))
-            module.add(SSubU32(dst=sgpr(sJ), src0=sgpr(sL), src1=sgpr(sJ), comment="j = index inside the rectangle"))
+            module.add(SAddU32(dst=sgpr(sR), src0=sgpr(sR), src1=sgpr(sB), comment="E / F"))
+            module.add(SSubU32(dst=sgpr(sCy), src0=sgpr(sCy), src1=sgpr(sR), comment="S - E/F"))
+            module.add(SMulI32(dst=sgpr(sT), src0=sgpr(sR), src1=sgpr(sCx), comment="E"))
+            module.add(SCmpGeU32(src0=sgpr(sL), src1=sgpr(sT), comment="l >= E: lines [E/F, S)"))
+            module.add(SCSelectB32(dst=sgpr(sCy), src0=sgpr(sCy), src1=1))
+            module.add(SCSelectB32(dst=sgpr(sR), src0=sgpr(sR), src1=sgpr(sB), comment="E/F or q0"))
+            module.add(SMulI32(dst=sgpr(sT), src0=sgpr(sR), src1=sgpr(sCx), comment="E or D"))
+            module.add(SSubU32(dst=sgpr(sT), src0=sgpr(sL), src1=sgpr(sT), comment="borrow: l < D, lines [0, q0)"))
+            module.add(SCSelectB32(dst=sgpr(sCy), src0=sgpr(sB), src1=sgpr(sCy), comment="rectangle width W"))
+            module.add(SCSelectB32(dst=sgpr(sB), src0=0, src1=sgpr(sR), comment="rectangle start line"))
+            module.add(SCSelectB32(dst=sgpr(sJ), src0=sgpr(sL), src1=sgpr(sT), comment="j = index inside the rectangle"))
 
             # ---- step 2: pick the banded dim: Lp / Lq ----
             module.add(SCmpGtI32(src0=sgpr(sgprWGM), src1=0, comment="WGM > 0: bands along cy"))
