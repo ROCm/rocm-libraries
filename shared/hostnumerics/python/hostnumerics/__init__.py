@@ -22,6 +22,12 @@ from ._hostnumerics import (
     ScalarConversionOptions,
     Tensor,
     scalar_type_info,
+    add,
+    subtract,
+    multiply,
+    divide,
+    exp,
+    sqrt,
 )
 from ._hostnumerics import __version__ as __version__
 from ._numpy import (
@@ -38,6 +44,12 @@ __all__ = [
     "ScalarType",
     "ScalarTypeInfo",
     "scalar_type_info",
+    "add",
+    "subtract",
+    "multiply",
+    "divide",
+    "exp",
+    "sqrt",
     "Permutation",
     "Shape",
     "IndexRange",
