@@ -47,8 +47,8 @@ I32_MAX = (1 << 31) - 1
 def check_i32_index_span(
     *,
     head_k: int,
-    head_v: int = 0,
-    chunk: int = 0,
+    head_v: int,
+    chunk: int,
     batch: int | None = None,
     heads: int | None = None,
     tseq: int | None = None,
@@ -70,8 +70,20 @@ def check_i32_index_span(
     - State ``[BH, DV, DK]`` (``h0``/``ht``):
       ``bh * head_v * head_k``
 
+    ``head_v`` and ``chunk`` are required: pass ``head_v=0`` when the launch
+    reads no DV-sized buffer and ``chunk=0`` when it has no packed tiles. Each
+    input family must be supplied whole, or a :class:`ValueError` names what
+    is missing:
+
+    - raw token-major: ``batch``, ``heads`` and ``tseq`` (``batch``/``heads``
+      always travel together);
+    - packed tiles (``chunk > 0``): ``num_tiles``, otherwise ``bh`` (or
+      ``batch`` + ``heads``) plus ``nc`` or ``tseq``;
+    - state (``head_v > 0``): ``bh`` (or ``batch`` + ``heads``).
+
     Raises :class:`ValueError` if any span exceeds :data:`I32_MAX`
-    (``2**31 - 1``). Returns the maximum element count checked.
+    (``2**31 - 1``), or if the call formed no span at all. Returns the maximum
+    element count checked.
     """
     kv_group_i = int(kv_group)
     if kv_group_i <= 0:
@@ -81,7 +93,19 @@ def check_i32_index_span(
     c = int(chunk)
     spans: dict[str, int] = {}
 
-    if batch is not None and heads is not None and tseq is not None:
+    if (batch is None) != (heads is None):
+        missing = "heads" if heads is None else "batch"
+        raise ValueError(
+            f"check_i32_index_span: batch and heads go together; {missing} is missing"
+        )
+    if tseq is not None and batch is None and bh is None:
+        raise ValueError(
+            "check_i32_index_span: tseq given without batch+heads (raw token-major) "
+            "or bh (packed tiles); the other half of the family is missing"
+        )
+
+    raw_complete = batch is not None and heads is not None and tseq is not None
+    if raw_complete:
         b_i, h_i, t_i = int(batch), int(heads), int(tseq)
         hk_i = h_i // kv_group_i
         spans["raw q/k"] = b_i * t_i * hk_i * dk
@@ -96,24 +120,53 @@ def check_i32_index_span(
             int(batch) * int(heads) if batch is not None and heads is not None else None
         )
     )
-    nt_eff = int(num_tiles) if num_tiles is not None else None
-    if nt_eff is None and bh_eff is not None:
-        if nc is not None:
-            nt_eff = bh_eff * int(nc)
-        elif tseq is not None and c > 0:
-            nt_eff = bh_eff * (int(tseq) // c)
 
-    if nt_eff is not None and c > 0:
+    nt_eff = None
+    if num_tiles is not None:
+        if c <= 0:
+            raise ValueError(
+                f"check_i32_index_span: num_tiles={num_tiles} given but chunk={chunk}; "
+                "packed tiles need chunk > 0"
+            )
+        nt_eff = int(num_tiles)
+    elif nc is not None:
+        if bh_eff is None:
+            raise ValueError(
+                "check_i32_index_span: nc given without bh (or batch+heads); "
+                "packed tiles need the head count"
+            )
+        if c <= 0:
+            raise ValueError(
+                f"check_i32_index_span: nc={nc} given but chunk={chunk}; "
+                "packed tiles need chunk > 0"
+            )
+        nt_eff = bh_eff * int(nc)
+    elif c > 0 and bh_eff is not None and tseq is not None:
+        nt_eff = bh_eff * (int(tseq) // c)
+
+    state_formed = bh_eff is not None and dv > 0
+    if c > 0 and nt_eff is None and not (raw_complete or state_formed):
+        raise ValueError(
+            f"check_i32_index_span: chunk={chunk} given but no packed form is "
+            "complete (need num_tiles, or bh/batch+heads with nc or tseq) and no "
+            "raw token-major or state family was supplied"
+        )
+
+    if nt_eff is not None:
         spans["packed tiles (C*DK)"] = nt_eff * c * dk
         spans["packed tiles (C*C)"] = nt_eff * c * c
         if dv > 0:
             spans["packed v/o (C*DV)"] = nt_eff * c * dv
 
-    if bh_eff is not None and dv > 0:
+    if state_formed:
         spans["state (DV*DK)"] = bh_eff * dv * dk
 
     if not spans:
-        return 0
+        raise ValueError(
+            "check_i32_index_span: no span formed; supply raw (batch, heads, tseq), "
+            "packed (num_tiles, or bh with nc/tseq, and chunk > 0) or state "
+            "(bh with head_v > 0) arguments"
+        )
     worst_name, worst_elems = max(spans.items(), key=lambda kv: kv[1])
     if worst_elems > I32_MAX:
         raise ValueError(

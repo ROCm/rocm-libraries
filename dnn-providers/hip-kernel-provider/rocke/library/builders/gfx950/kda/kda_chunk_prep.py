@@ -95,6 +95,8 @@ def run_prep(
     """Launch the prep kernel over device ``q/k/g/beta`` already packed by chunk
     or raw, on ``stream`` (0: the default stream)."""
     num_tiles = q.shape[0] if not spec.raw_inputs else batch * heads * nc
+    # head_v=0: the prep kernel reads no DV-sized buffer (no v pointer; it
+    # writes only C*C and C*DK tiles).
     if spec.raw_inputs:
         check_i32_index_span(
             batch=batch,
@@ -103,6 +105,7 @@ def run_prep(
             nc=nc,
             chunk=spec.tile.chunk,
             head_k=spec.head_k,
+            head_v=0,
             kv_group=spec.kv_group,
         )
     else:
@@ -110,6 +113,7 @@ def run_prep(
             num_tiles=num_tiles,
             chunk=spec.tile.chunk,
             head_k=spec.head_k,
+            head_v=0,
         )
     launcher = make_launcher(spec)
     cfg = LaunchConfig(
