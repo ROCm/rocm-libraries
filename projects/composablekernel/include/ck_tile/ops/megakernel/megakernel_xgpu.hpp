@@ -336,6 +336,40 @@ struct xgpu_ll_codec
     CK_TILE_HOST_DEVICE static constexpr xgpu_vec empty() { return xgpu_vec{{0u, 0u, 0u, 0u}}; }
 };
 
+/// Raw bytes with a tag: packet {d0, flag, d1, mark << 8 | tag}, 8 data bytes and one tag byte
+/// per 16-byte packet. The tag is a byte that belongs to the data (the MX scale of their block,
+/// say) and rides in the second half's flag word, so it needs no exchange of its own. flag is
+/// xgpu_ll_codec's; mark is 24 bits of the sequence number, never 0 and different for two uses of
+/// a cell kBuffers apart, so a stale or empty second half never matches.
+struct xgpu_ll_tag_codec
+{
+    static constexpr index_t kDataBytes = 8;
+    static constexpr bool kNeedsReset   = false;
+    static constexpr uint32_t kFillWord = 0;
+
+    CK_TILE_HOST_DEVICE static uint32_t flag(uint32_t seq) { return xgpu_ll_codec::flag(seq); }
+    CK_TILE_HOST_DEVICE static uint32_t mark(uint32_t seq) { return seq % 0xFFFFFFu + 1u; }
+
+    /// @p v carries the data in w[0], w[1] and the tag in the low byte of w[2].
+    CK_TILE_HOST_DEVICE static xgpu_vec encode(const xgpu_vec& v, uint32_t seq)
+    {
+        return xgpu_vec{{v.w[0], flag(seq), v.w[1], (mark(seq) << 8) | (v.w[2] & 0xFFu)}};
+    }
+
+    /// Data back in w[0], w[1], the tag in w[2].
+    CK_TILE_HOST_DEVICE static xgpu_vec decode(const xgpu_vec& v)
+    {
+        return xgpu_vec{{v.w[0], v.w[2], v.w[3] & 0xFFu, 0u}};
+    }
+
+    CK_TILE_HOST_DEVICE static bool pending(const xgpu_vec& v, uint32_t seq)
+    {
+        return v.w[1] != flag(seq) || (v.w[3] >> 8) != mark(seq);
+    }
+
+    CK_TILE_HOST_DEVICE static constexpr xgpu_vec empty() { return xgpu_vec{{0u, 0u, 0u, 0u}}; }
+};
+
 /// One rank's view of an exchange: where the peers' buffers are and which use this is.
 template <index_t kMaxWorld_>
 struct xgpu_exchange
@@ -1041,6 +1075,224 @@ struct XgpuAllGatherPhase : impl::xgpu_phase_base<kNumWarps_, kMaxWorld_, kBuffe
                 return *c_style_pointer_cast<const V*>(p);
         }
     };
+};
+
+// ---------------------------------------------------------------------------------------------
+// Fan-out: an all-gather whose push half runs in the producer's epilogue
+
+/// @brief Push half of an all-gather for a producer that still holds its result in registers.
+///
+/// XgpuAllGatherPhase gathers a finished [rows, shard] buffer: a push stage reads it back and
+/// sends it, so the transfer starts only when the producer stage is over. With a fan-out the
+/// producer's epilogue sends each 16-byte packet to every rank as it computes it (Push, in place
+/// of its store), the transfer overlaps the producer stage, and XgpuFanoutTakePhase is the only
+/// stage left: it fills each rank's [rows, world * shard] buffer from the rank's exchange.
+/// (This is the "register fan-out" of the tensor-parallel MoE in facebookresearch/sgl-muse-mega.)
+///
+/// The exchange, its slots and the codecs are XgpuAllGatherPhase's (SlotBytes of the take phase).
+/// What differs is who writes a cell: the workgroup follows the producer's work items (the MoE
+/// routing, say) and changes from launch to launch, so the per-workgroup ordering argument at the
+/// top of this file does not apply. Launch order replaces it. A peer writes a cell of use s + 2
+/// only in a launch after its launch of use s + 1; that launch ended only after the peer took
+/// part in a collective of the same launch with this rank, which this rank joined only after its
+/// own launch of use s had ended; and the take phase waits for its reset stores before an item
+/// ends. So a fan-out exchange needs kBuffers >= 2, one use per launch, and in every launch a
+/// collective that all ranks take part in (a row with producers of this fan-out is one).
+template <typename Codec_, index_t kMaxWorld_ = 8, index_t kBuffers_ = 2>
+struct xgpu_fanout
+{
+    static_assert(kBuffers_ >= 2 && (kBuffers_ & (kBuffers_ - 1)) == 0);
+    using Codec    = remove_cvref_t<Codec_>;
+    using Packets  = xgpu_packets<Codec, kMaxWorld_>;
+    using Exchange = xgpu_exchange<kMaxWorld_>;
+
+    static constexpr index_t kData   = Codec::kDataBytes; ///< data bytes per packet
+    static constexpr index_t kExpand = 16 / kData;        ///< exchange bytes per data byte
+
+    /// Exchange offset of the packet at shard byte @p c (a multiple of kData) of @p row, in rank
+    /// @p q's slot of the epoch buffer of @p seq.
+    CK_TILE_HOST_DEVICE static uint32_t
+    Cell(const Exchange& x, uint32_t seq, index_t q, index_t shard_bytes, index_t row, index_t c)
+    {
+        return ((seq % kBuffers_) * static_cast<uint32_t>(x.world) + static_cast<uint32_t>(q)) *
+                   x.slot_bytes +
+               static_cast<uint32_t>((row * shard_bytes + c) * kExpand);
+    }
+
+    /// Sends this rank's packet at (@p row, shard byte @p c) to every rank. @p data as
+    /// Codec::encode takes it.
+    template <typename Mem>
+    CK_TILE_HOST_DEVICE static void Push(const Mem& m,
+                                         const Exchange& x,
+                                         uint32_t seq,
+                                         index_t shard_bytes,
+                                         index_t row,
+                                         index_t c,
+                                         const xgpu_vec& data)
+    {
+        Packets::push(m, x.world, Cell(x, seq, x.rank, shard_bytes, row, c), data, seq);
+    }
+
+    /// Push from a megakernel phase: @p epoch is megakernel_context::epoch.
+    CK_TILE_DEVICE static void Push(const Exchange& x,
+                                    uint32_t epoch,
+                                    index_t shard_bytes,
+                                    index_t row,
+                                    index_t c,
+                                    const xgpu_vec& data)
+    {
+        const xgpu_device_mem<kMaxWorld_> m{x};
+        Push(m, x, x.seq(epoch), shard_bytes, row, c, data);
+    }
+};
+
+/// The consumer of a fan-out (see xgpu_fanout): fills this rank's [rows, world * shard_bytes]
+/// buffer, rank q's shard at byte q * shard_bytes of a row, from its exchange. With
+/// xgpu_ll_tag_codec it also stores the tag of the packet at every kTagSpan-th byte into
+/// tag_out, [rows, world * shard_bytes / kTagSpan] (an MX scale per kTagSpan data bytes).
+/// Rows that nobody produces (row_ids: a route to no expert) are skipped: their cells stay empty.
+/// Work item = (row, tile of kTileBytes shard bytes), one packet per lane.
+template <typename Codec_,
+          index_t kNumWarps_,
+          index_t kMaxWorld_ = 8,
+          index_t kBuffers_  = 2,
+          index_t kTagSpan_  = 32>
+struct XgpuFanoutTakePhase : impl::xgpu_phase_base<kNumWarps_, kMaxWorld_, kBuffers_>
+{
+    using Base    = impl::xgpu_phase_base<kNumWarps_, kMaxWorld_, kBuffers_>;
+    using Codec   = remove_cvref_t<Codec_>;
+    using Fan     = xgpu_fanout<Codec, kMaxWorld_, kBuffers_>;
+    using Packets = xgpu_packets<Codec, kMaxWorld_>;
+    using Base::kBlockSize;
+    using Base::kLanes;
+    using typename Base::Exchange;
+
+    static constexpr index_t kMaxWorld  = kMaxWorld_;
+    static constexpr index_t kBuffers   = kBuffers_;
+    static constexpr index_t kData      = Codec::kDataBytes;
+    static constexpr index_t kExpand    = 16 / kData;
+    static constexpr index_t kTileBytes = kLanes * kData;
+    static constexpr index_t kTagSpan   = kTagSpan_;
+    static constexpr bool kHasTag       = std::is_same_v<Codec, xgpu_ll_tag_codec>;
+    static constexpr uint32_t kFillWord = Codec::kFillWord;
+    static_assert(kTagSpan % kData == 0, "a tag belongs to whole packets");
+
+    struct Args
+    {
+        Exchange x;
+        void* out;              ///< [rows, world * shard_bytes] bytes
+        uint8_t* tag_out;       ///< [rows, world * shard_bytes / kTagSpan] (tag codec), else unused
+        index_t rows;           ///< same on every rank
+        index_t shard_bytes;    ///< bytes of a row one rank produces: a multiple of kData
+        const int32_t* row_ids; ///< row r has producers iff 0 <= row_ids[r] < num_ids; null: all
+        index_t num_ids;
+    };
+
+    CK_TILE_HOST_DEVICE static index_t TilesPerRow(const Args& a)
+    {
+        return integer_divide_ceil(a.shard_bytes, kTileBytes);
+    }
+    CK_TILE_HOST_DEVICE static index_t NumWork(const Args& a) { return a.rows * TilesPerRow(a); }
+    CK_TILE_HOST_DEVICE static index_t NumSlots(const Args& a) { return a.rows; }
+    CK_TILE_HOST_DEVICE static index_t ItemsPerSlot(const Args& a, index_t)
+    {
+        return TilesPerRow(a);
+    }
+    CK_TILE_DEVICE static index_t SlotOf(const Args& a, index_t work)
+    {
+        return work / TilesPerRow(a);
+    }
+    CK_TILE_DEVICE static tuple<index_t, index_t> RowRange(const Args& a, index_t work)
+    {
+        const index_t r = work / TilesPerRow(a);
+        return make_tuple(r, r + 1);
+    }
+    CK_TILE_HOST_DEVICE static constexpr index_t GetSmemSize() { return 0; }
+
+    CK_TILE_HOST static uint32_t SlotBytes(index_t rows, index_t shard_bytes)
+    {
+        return static_cast<uint32_t>(rows * shard_bytes * kExpand);
+    }
+
+    CK_TILE_HOST static bool IsSupportedArgument(const Args& a)
+    {
+        return a.rows > 0 && a.shard_bytes > 0 && a.shard_bytes % kData == 0 && a.out != nullptr &&
+               reinterpret_cast<uintptr_t>(a.out) % kData == 0 &&
+               (!kHasTag || (a.tag_out != nullptr && a.shard_bytes % kTagSpan == 0)) &&
+               (a.row_ids == nullptr || a.num_ids > 0) &&
+               Base::IsSupportedExchange(a.x, SlotBytes(a.rows, a.shard_bytes));
+    }
+
+    /// Byte of @p out where rank @p q's shard byte @p c of @p row goes.
+    CK_TILE_HOST_DEVICE static long_index_t
+    OutOffset(const Args& a, index_t q, index_t row, index_t c)
+    {
+        return (static_cast<long_index_t>(row) * a.x.world + q) * a.shard_bytes + c;
+    }
+
+    /// Waits for every rank's packet at (row, c), hands rank q's decoded packet to
+    /// store(q, packet), then empties the cells (sentinel codecs).
+    template <typename Mem, typename Store>
+    CK_TILE_HOST_DEVICE static bool
+    TakePacket(const Args& a, const Mem& m, uint32_t seq, index_t row, index_t c, Store&& store)
+    {
+        const uint32_t off = Fan::Cell(a.x, seq, 0, a.shard_bytes, row, c);
+        xgpu_vec x[kMaxWorld];
+        if(!Packets::wait(m, a.x.world, off, a.x.slot_bytes, seq, a.x.spin_limit, x))
+            return false;
+        static_for<0, kMaxWorld, 1>{}([&](auto q) {
+            if(q.value < a.x.world)
+                store(q.value, Codec::decode(x[q.value]));
+        });
+        Packets::reset(m, a.x.world, off, a.x.slot_bytes);
+        return true;
+    }
+
+    template <typename Token>
+    CK_TILE_DEVICE static void
+    Run(const Args& a, index_t work, void* smem, const Token& token, const megakernel_context& ctx)
+    {
+        ignore              = smem;
+        ignore              = token;
+        const index_t tiles = TilesPerRow(a);
+        const index_t row   = __builtin_amdgcn_readfirstlane(work / tiles);
+        if(a.row_ids != nullptr)
+        {
+            const int32_t id = __builtin_amdgcn_readfirstlane(a.row_ids[row]);
+            if(id < 0 || id >= a.num_ids)
+                return;
+        }
+        const uint32_t seq = a.x.seq(ctx.epoch);
+        const xgpu_device_mem<kMaxWorld> m{a.x};
+        const index_t c0         = (work % tiles) * kTileBytes;
+        constexpr index_t kIters = integer_divide_ceil(kLanes, kBlockSize);
+        static_for<0, kIters, 1>{}([&](auto i) {
+            const index_t lane = get_thread_id() + i.value * kBlockSize;
+            const index_t c    = c0 + lane * kData;
+            if(lane < kLanes && c < a.shard_bytes)
+            {
+                char* out     = static_cast<char*>(a.out);
+                const bool ok = TakePacket(a, m, seq, row, c, [&](index_t q, const xgpu_vec& d) {
+                    const long_index_t o = OutOffset(a, q, row, c);
+                    if constexpr(kData == 16)
+                        *c_style_pointer_cast<int32x4_t*>(out + o) = bit_cast<int32x4_t>(d);
+                    else
+                        *c_style_pointer_cast<uint32x2_t*>(out + o) = uint32x2_t{d.w[0], d.w[1]};
+                    if constexpr(kHasTag)
+                    {
+                        if(c % kTagSpan == 0)
+                            a.tag_out[o / kTagSpan] = static_cast<uint8_t>(d.w[2]);
+                    }
+                });
+                if(!ok)
+                    xgpu_sys::timeout();
+            }
+        });
+        // The resets are in before the item ends: their next writer is a peer's epilogue, two
+        // launches on (see xgpu_fanout).
+        if constexpr(Codec::kNeedsReset)
+            xgpu_sys::wait_stores();
+    }
 };
 
 } // namespace ck_tile

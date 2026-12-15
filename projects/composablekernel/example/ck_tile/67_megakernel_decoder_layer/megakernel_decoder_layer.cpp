@@ -33,9 +33,11 @@
 //                     -> fp32 partial
 //   18 ar_ffn         all-reduce fused with post_feedforward              after_all 17 all-reduce
 //                     InputScaledRMSNorm + residual gate -> layer output
-// A stage waits on one earlier stage; inputs from further back are covered transitively (e.g. the
-// pooler waits on the router top-8, which waited on the router GEMM, which waited on ar_attn, so
-// both h2 and the route table are visible to the MoE stages).
+// A stage usually waits on one earlier stage; inputs from further back are covered transitively.
+// The router (GEMM, top-8) and the pooler branch (pooler, all-gather of p, pre-expert norm) both
+// wait on the post-attention norm only and run side by side on disjoint workgroup ranges
+// (L67_ROUTER_BESIDE_POOLER, -router_wgs); gate/up then waits on both, so the pooled rows and the
+// route table are visible to the MoE stages.
 //
 // Checks: every launch replays without a reset (counters, exchanges, tickets, KV cache) and must
 // reproduce launch 0 bit for bit; end-to-end host reference of the whole layer; with
@@ -270,6 +272,9 @@ int main(int argc, char* argv[])
         .insert("check_stages", "0", "1: also check every stage from the GPU's own inputs")
         .insert("poison", "1", "NaN-fill activations before each validated launch")
         .insert("trace", "0", "N > 0: N extra launches with the stage trace, print the last")
+        .insert("router_wgs",
+                "0",
+                "workgroups that run the router beside the pooler; 0 = a third of the grid")
         .insert("spin_limit", "16777216", "polls before an exchange wait traps (0 = unbounded)");
     if(!arg.parse(argc, argv))
         return 2;
@@ -330,12 +335,13 @@ int main(int argc, char* argv[])
                     std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
 
         RunOptions o;
-        o.launches = std::max(1, arg.get_int("launches"));
-        o.repeat   = arg.get_int("repeat");
-        o.grid     = arg.get_int("grid");
-        o.spin     = arg.get_uint32("spin_limit");
-        o.poison   = arg.get_int("poison") != 0;
-        o.trace    = arg.get_int("trace");
+        o.launches   = std::max(1, arg.get_int("launches"));
+        o.repeat     = arg.get_int("repeat");
+        o.grid       = arg.get_int("grid");
+        o.router_wgs = arg.get_int("router_wgs");
+        o.spin       = arg.get_uint32("spin_limit");
+        o.poison     = arg.get_int("poison") != 0;
+        o.trace      = arg.get_int("trace");
         DeviceRun run;
         const int rc = fn(d, m, o, run);
         if(rc != 0)
@@ -355,6 +361,11 @@ int main(int argc, char* argv[])
                     in.unpool_splits,
                     in.router_splits,
                     in.attn_splits);
+        if(in.router_wgs > 0)
+            std::printf("router on workgroups [0, %d), pooler branch on [%d, %d)\n",
+                        in.router_wgs,
+                        in.router_wgs,
+                        in.grid);
         if(o.repeat > 0)
             std::printf(
                 "time: %.1f us per launch (one layer, %d back-to-back launches, max over ranks)\n",

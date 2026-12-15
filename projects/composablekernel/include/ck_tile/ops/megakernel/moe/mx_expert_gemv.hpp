@@ -7,13 +7,41 @@
 
 #include "ck_tile/core.hpp"
 
+// Windows of a wave's weight stream that are loaded or loading at once (one is being computed).
+// 3: two windows of loads in flight. Measured in example 67 against 2 (2026-12-11): TP1 951 ->
+// 923 us, TP2 650 -> 624 us per layer. 4 raises the megakernel from 310 to 372 VGPRs.
 #ifndef CK_TILE_MOE_DEPTH
-#define CK_TILE_MOE_DEPTH 2
+#define CK_TILE_MOE_DEPTH 3
 #endif
 #ifndef CK_TILE_MOE_NT
 #define CK_TILE_MOE_NT 0
 #endif
-
+// 1 (default): a wave streams its weights with the tensor data mover (one TENSOR_LOAD_TO_LDS per
+// matrix and 256-K window, 2 KB) into a ring in LDS and reads its WMMA operands back from there.
+// 0: it loads them 16 bytes a lane into registers (CK_TILE_MOE_DEPTH windows in rotation).
+// CK_TILE_MOE_TDM_DEPTH windows are in LDS or on their way; 4 was no faster than 3.
+// Measured in example 67 (2026-12-11, gate/up + down stage times): TP4 97 + 69 -> 66 + 54 us,
+// TP1 layer 923 -> 721 us.
+#ifndef CK_TILE_MOE_TDM
+#define CK_TILE_MOE_TDM 1
+#endif
+#ifndef CK_TILE_MOE_TDM_DEPTH
+#define CK_TILE_MOE_TDM_DEPTH 3
+#endif
+// 256-K windows that one TENSOR_LOAD_TO_LDS brings (1, 2, 4 or 8): a ring slot holds that many.
+#ifndef CK_TILE_MOE_TDM_WINDOWS
+#define CK_TILE_MOE_TDM_WINDOWS 1
+#endif
+// N > 0 (needs CK_TILE_MOE_TDM): a workgroup copies the rows of up to N tokens of the expert (the
+// whole K range and its scales) into LDS once per work item, and every wave reads its WMMA B
+// operands from there. An expert with more routes streams its weights once per N tokens.
+// 0 (default): every lane loads its token window from global memory one window ahead, 16 tokens
+// a pass. Measured in example 67 at TP4 (2026-12-14): N = 4 is no faster, 399.1 us per layer
+// against 394.5 us (gate/up 57.5 -> 60.9 us, down 45.8 -> 46.4 us), so the token loads are not
+// what the stream waits for.
+#ifndef CK_TILE_MOE_TOK_LDS
+#define CK_TILE_MOE_TOK_LDS 0
+#endif
 namespace ck_tile {
 
 /// @file
@@ -254,8 +282,245 @@ struct mx_gemv_wave
 #endif
     }
 
+    // ---- Weights through the tensor data mover (CK_TILE_MOE_TDM) ----------------------------
+    // Ring of one wave: kTdmDepth slots of kNumMats weight tiles (16 rows x 128 bytes per 256-K
+    // window, kTdmWin windows), then kNumMats scale tiles (16 rows x the wave's K range / 32
+    // bytes). Rows are padded by 16 bytes in LDS so the 32 lanes of a read spread over the banks.
+    static constexpr index_t kTdmDepth   = CK_TILE_MOE_TDM_DEPTH;
+    static constexpr index_t kTdmWin     = CK_TILE_MOE_TDM_WINDOWS; // windows per load and slot
+    static constexpr index_t kTdmPad     = 16;
+    static constexpr index_t kWRowBytes  = kTdmWin * kWindowK / 2;
+    static constexpr index_t kWRowPitch  = kWRowBytes + kTdmPad;
+    static constexpr index_t kWTileBytes = kWaveRows * kWRowPitch;
+    template <index_t kKPerWave>
+    static constexpr index_t kSRowBytes = kKPerWave / kScaleBlock;
+    template <index_t kKPerWave>
+    static constexpr index_t kSRowPitch = kSRowBytes<kKPerWave> + kTdmPad;
+    template <index_t kKPerWave>
+    static constexpr index_t kTdmRingBytes =
+        kNumMats * (kTdmDepth * kWTileBytes + kWaveRows * kSRowPitch<kKPerWave>);
+
+    /// One TENSOR_LOAD_TO_LDS of @p rows rows of @p row_bytes bytes (row stride @p stride bytes in
+    /// global memory) to LDS address @p lds, padded there by kTdmPad after every row.
+    CK_TILE_DEVICE static void
+    TdmTile(const uint8_t* src, long_index_t stride, uint32_t lds, index_t row_bytes, index_t rows)
+    {
+        const uint32_t dims[2]    = {static_cast<uint32_t>(row_bytes), static_cast<uint32_t>(rows)};
+        const uint64_t strides[2] = {static_cast<uint64_t>(stride), 0};
+        const uint16_t box[2]     = {static_cast<uint16_t>(row_bytes), static_cast<uint16_t>(rows)};
+        TDMConfig cfg{};
+        cfg.pad_enable  = true;
+        cfg.pad_config  = make_tdm_lds_padding_config(row_bytes, kTdmPad);
+        const auto desc = createTDMDescriptor<uint8_t, 2>(
+            src, reinterpret_cast<void*>(static_cast<uintptr_t>(lds)), dims, strides, box, cfg);
+        amd_tdm_load(desc);
+    }
+
+    /// The token operands of one window (B and its scales), loaded as Load() does.
+    struct TokenWindow
+    {
+        int32x16_t x[2];
+        uint32x2_t xs;
+    };
+
+    template <typename V>
+    CK_TILE_DEVICE static V LoadAs(const uint8_t* p)
+    {
+        return *reinterpret_cast<const V*>(p);
+    }
+    template <typename V>
+    CK_TILE_DEVICE static V LoadAs(const CK_TILE_LDS_ADDR char* p)
+    {
+        return *reinterpret_cast<const CK_TILE_LDS_ADDR V*>(p);
+    }
+
+    /// @tparam XPtr const uint8_t* (the token row in global memory) or const CK_TILE_LDS_ADDR
+    ///              char* (its copy in LDS)
+    template <typename XPtr>
+    CK_TILE_DEVICE static void
+    LoadTokens(TokenWindow& t, XPtr x_row, XPtr xs_row, bool x_valid, index_t half, index_t k)
+    {
+        t.x[0] = int32x16_t{0};
+        t.x[1] = int32x16_t{0};
+        t.xs   = uint32x2_t{0, 0};
+        if(x_valid)
+        {
+            static_for<0, 2, 1>{}([&](auto j) {
+                static_for<0, 4, 1>{}([&](auto s) {
+                    const int32x4_t v = LoadAs<int32x4_t>(x_row + k + b_chunk_byte(j, s, half));
+                    static_for<0, 4, 1>{}(
+                        [&](auto d) { t.x[j][4 * s.value + d.value] = v[d.value]; });
+                });
+            });
+            t.xs = LoadAs<uint32x2_t>(xs_row + k / kScaleBlock);
+        }
+    }
+
+    // ---- Token rows in LDS (CK_TILE_MOE_TOK_LDS) --------------------------------------------
+    // One block per workgroup: the token rows (kK bytes each), then their scale rows (kK / 32
+    // bytes each). Rows are padded by 32 bytes so the lanes of a read (token t, half h: 16 bytes
+    // at the same offset of row t, 16 h further on) spread over the banks.
+    static constexpr index_t kTokPad = 32;
+    template <index_t kK>
+    static constexpr index_t kTokRowPitch = kK + kTokPad;
+    template <index_t kK>
+    static constexpr index_t kTokScalePitch = kK / kScaleBlock + kTokPad;
+    template <index_t kK, index_t kRows>
+    static constexpr index_t kTokBlockBytes = kRows * (kTokRowPitch<kK> + kTokScalePitch<kK>);
+
+    /// Run() with the weights and their scales streamed by the tensor data mover.
+    ///
+    /// A stream starts cold: its first window is one HBM round trip away. So a wave may start the
+    /// next stream (the first loads of the weights it will be called with next) once its last
+    /// window is in registers, and they arrive during this item's epilogue.
+    /// @param w_tile   per matrix, row 0 of this wave's 16 weight rows (K/2 bytes a row)
+    /// @param ws_tile  per matrix, row 0 of this wave's 16 weight scale rows (K/32 bytes a row)
+    /// @param w_stride   bytes between two weight rows
+    /// @param ws_stride  bytes between two scale rows
+    /// @param x_row    this lane's token row (K bytes) and
+    /// @param xs_row   its scale row, in global memory (const uint8_t*: loaded a window ahead)
+    ///                 or in LDS (const CK_TILE_LDS_ADDR char*: read in the window that uses
+    ///                 them); only read when @p x_valid
+    /// @param ring     this wave's kTdmRingBytes of LDS
+    /// @param started  the previous RunTdm on this ring already issued this stream's first loads
+    /// @param next     start the stream of next_w / next_ws before returning
+    template <index_t kKPerWave, typename XPtr>
+    CK_TILE_DEVICE static void RunTdm(const uint8_t* const (&w_tile)[kNumMats],
+                                      const uint8_t* const (&ws_tile)[kNumMats],
+                                      long_index_t w_stride,
+                                      long_index_t ws_stride,
+                                      XPtr x_row,
+                                      XPtr xs_row,
+                                      bool x_valid,
+                                      index_t k_begin,
+                                      CK_TILE_LDS_ADDR char* ring,
+                                      fp32x8_t (&acc)[kNumMats],
+                                      bool started,
+                                      bool next,
+                                      const uint8_t* const (&next_w)[kNumMats],
+                                      const uint8_t* const (&next_ws)[kNumMats])
+    {
+        static_assert(kKPerWave % (kTdmWin * kWindowK) == 0);
+        static_assert((kTdmWin & (kTdmWin - 1)) == 0, "the LDS row padding needs a power of two");
+        constexpr index_t kWindows = kKPerWave / kWindowK;
+        constexpr index_t kLoads   = kWindows / kTdmWin; // weight loads per matrix
+        constexpr index_t kDepth   = kTdmDepth < kLoads ? kTdmDepth : kLoads;
+        constexpr index_t kSBytes  = kSRowBytes<kKPerWave>;
+        constexpr index_t kSPitch  = kSRowPitch<kKPerWave>;
+        static_assert(kSBytes >= 8 && (kSBytes & (kSBytes - 1)) == 0,
+                      "the LDS row padding needs a power-of-two scale row");
+        const index_t lane = static_cast<index_t>(__lane_id());
+        const index_t row  = lane % kWaveRows;
+        const index_t half = lane / kWaveTokens;
+
+        const uint32_t ring_addr = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ring));
+        const auto slot_addr     = [&](index_t slot, index_t m) {
+            return ring_addr + static_cast<uint32_t>((slot * kNumMats + m) * kWTileBytes);
+        };
+        CK_TILE_LDS_ADDR char* const scales = ring + kDepth * kNumMats * kWTileBytes;
+        // Load n of the stream: windows [n * kTdmWin, (n + 1) * kTdmWin) into slot n % kDepth.
+        const auto issue_window = [&](const uint8_t* const(&wt)[kNumMats], index_t n) {
+            static_for<0, kNumMats, 1>{}([&](auto m) {
+                TdmTile(wt[m.value] + (k_begin + n * kTdmWin * kWindowK) / 2,
+                        w_stride,
+                        slot_addr(n % kDepth, m.value),
+                        kWRowBytes,
+                        kWaveRows);
+            });
+        };
+        // The scale rows of the wave's whole K range first, then the first kDepth - 1 loads.
+        const auto start_stream = [&](const uint8_t* const(&wt)[kNumMats],
+                                      const uint8_t* const(&wst)[kNumMats]) {
+            static_for<0, kNumMats, 1>{}([&](auto m) {
+                TdmTile(wst[m.value] + k_begin / kScaleBlock,
+                        ws_stride,
+                        static_cast<uint32_t>(reinterpret_cast<uintptr_t>(scales)) +
+                            static_cast<uint32_t>(m.value * kWaveRows * kSPitch),
+                        kSBytes,
+                        kWaveRows);
+            });
+            static_for<0, kDepth - 1, 1>{}([&](auto d) { issue_window(wt, d.value); });
+        };
+        if(!started)
+            start_stream(w_tile, ws_tile);
+
+        // Tokens from global memory take two buffers in rotation: a window's load is issued one
+        // window ahead, and the wave still waits for it when it comes back later than a window
+        // takes. Tokens in LDS are read where they are used.
+        constexpr bool kTokLds = !std::is_same_v<XPtr, const uint8_t*>;
+        TokenWindow tok[kTokLds ? 1 : 2];
+        if constexpr(!kTokLds)
+            LoadTokens(tok[0], x_row, xs_row, x_valid, half, k_begin);
+
+        static_for<0, kWindows, 1>{}([&](auto i) {
+            constexpr index_t l    = i.value / kTdmWin; // the load that holds window i
+            constexpr index_t n    = l + kDepth - 1;
+            constexpr index_t kTok = kTokLds ? 0 : i.value % 2;
+            if constexpr(i.value % kTdmWin == 0 && n < kLoads)
+            {
+                // Slot n % kDepth held load n - kDepth: its operands are in registers by now.
+#if defined(__gfx125__)
+                llvm_amdgcn_s_wait_dscnt(0);
+                asm volatile("" ::: "memory");
+#endif
+                issue_window(w_tile, n);
+            }
+            if constexpr(kTokLds)
+                LoadTokens(tok[0], x_row, xs_row, x_valid, half, k_begin + i.value * kWindowK);
+            if constexpr(i.value % kTdmWin == 0)
+            {
+                // Loads issued so far, in order: the scales, then loads 0 .. min(n, kLoads - 1).
+                constexpr index_t kIssued = (n < kLoads ? n : kLoads - 1) + 1;
+                s_wait_tensorcnt<(kIssued - (l + 1)) * kNumMats>();
+            }
+
+            Window win;
+            win.x[0] = tok[kTok].x[0];
+            win.x[1] = tok[kTok].x[1];
+            win.xs   = tok[kTok].xs;
+            static_for<0, kNumMats, 1>{}([&](auto m) {
+                const CK_TILE_LDS_ADDR char* tile =
+                    ring + ((l % kDepth) * kNumMats + m.value) * kWTileBytes + row * kWRowPitch +
+                    (i.value % kTdmWin) * (kWindowK / 2);
+                static_for<0, 2, 1>{}([&](auto j) {
+                    static_for<0, 2, 1>{}([&](auto c) {
+                        const int32x4_t v = *reinterpret_cast<const CK_TILE_LDS_ADDR int32x4_t*>(
+                            tile + a_chunk_byte(j.value, c.value, half));
+                        static_for<0, 4, 1>{}(
+                            [&](auto d) { win.w[m][j][4 * c.value + d.value] = v[d.value]; });
+                    });
+                });
+                win.ws[m] = *reinterpret_cast<const CK_TILE_LDS_ADDR uint32x2_t*>(
+                    scales + (m.value * kWaveRows + row) * kSPitch +
+                    i.value * (kWindowK / kScaleBlock));
+            });
+            // The next window's tokens load during this window's WMMAs.
+            if constexpr(i.value + 1 < kWindows)
+            {
+                if constexpr(!kTokLds)
+                    LoadTokens(tok[(i.value + 1) % 2],
+                               x_row,
+                               xs_row,
+                               x_valid,
+                               half,
+                               k_begin + (i.value + 1) * kWindowK);
+            }
+            else if(next)
+            {
+                // The last window and its scales are in registers: the ring is free.
+#if defined(__gfx125__)
+                llvm_amdgcn_s_wait_dscnt(0);
+                asm volatile("" ::: "memory");
+#endif
+                start_stream(next_w, next_ws);
+            }
+            Compute(win, acc);
+        });
+    }
+
     /// acc[m] += W_m[rows] * X[tokens]^T over K [k_begin, k_begin + kKPerWave): fully unrolled,
-    /// two windows ping-ponged so one window of loads is in flight during the WMMAs.
+    /// CK_TILE_MOE_DEPTH windows in rotation so the loads of the next ones are in flight during
+    /// the WMMAs.
     template <index_t kKPerWave>
     CK_TILE_DEVICE static void Run(const uint8_t* const (&w_row)[kNumMats],
                                    const uint8_t* const (&ws_row)[kNumMats],

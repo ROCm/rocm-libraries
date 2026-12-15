@@ -278,15 +278,27 @@ struct RouterGemmPhase
             return;
         __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "agent");
 
-        // TODO: this serial tail (k_splits * M * kExpertsPerItem floats, L2 resident) sits on the
-        // critical path of the last item of every n tile; vectorise or spread it if it shows.
+        // This tail sits on the critical path of the last item of every n tile. The partials are
+        // L2 resident, and one load after the other costs a round trip per split (measured: the
+        // stage's last workgroup finished 25 us after the average one with 36 splits). So load
+        // kTailBatch splits at once, then add them in split order: the same sum, bit for bit.
+        constexpr index_t kTailBatch = 16;
         const float* p0 = a.partial + static_cast<long_index_t>(i_n) * a.M * kExpertsPerItem;
         const long_index_t s_stride = static_cast<long_index_t>(n_tiles) * a.M * kExpertsPerItem;
         for(index_t idx = threadIdx.x; idx < a.M * kExpertsPerItem; idx += kThreads)
         {
             float sum = 0.f;
-            for(index_t s = 0; s < a.k_splits; ++s)
-                sum += p0[s * s_stride + idx];
+            for(index_t s0 = 0; s0 < a.k_splits; s0 += kTailBatch)
+            {
+                float v[kTailBatch];
+                // Splits past the last one re-load the last (in range) and are not added.
+                static_for<0, kTailBatch, 1>{}([&](auto j) {
+                    const index_t s = min(s0 + j.value, a.k_splits - 1);
+                    v[j.value]      = p0[s * s_stride + idx];
+                });
+                static_for<0, kTailBatch, 1>{}(
+                    [&](auto j) { sum = s0 + j.value < a.k_splits ? sum + v[j.value] : sum; });
+            }
             const index_t m                    = idx / kExpertsPerItem;
             const index_t e                    = idx % kExpertsPerItem;
             a.logits[m * a.ld_logits + n0 + e] = sum * a.scale;

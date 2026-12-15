@@ -723,14 +723,26 @@ struct SmallMGemmPhase
             const index_t c = (g - m * kGroupsPerRow) * 8;
             float v[8];
             static_for<0, 8, 1>{}([&](auto e) { v[e.value] = 0.f; });
-            for(index_t s = 0; s < a.k_splits; ++s)
+            // kTailBatch splits are loaded at once (the partials are L2 resident: one load after
+            // the other costs a round trip per split), then added in split order as before.
+            constexpr index_t kTailBatch = 4;
+            for(index_t s0 = 0; s0 < a.k_splits; s0 += kTailBatch)
             {
-                const fp32x4_t* src = chunk(s) + (m * kNRows + c) / 4;
-                const fp32x4_t lo   = src[0];
-                const fp32x4_t hi   = src[1];
-                static_for<0, 4, 1>{}([&](auto e) {
-                    v[e.value] += lo[e.value];
-                    v[e.value + 4] += hi[e.value];
+                fp32x4_t lo[kTailBatch], hi[kTailBatch];
+                // Splits past the last one re-load the last (in range) and are not added.
+                static_for<0, kTailBatch, 1>{}([&](auto j) {
+                    const fp32x4_t* src =
+                        chunk(min(s0 + j.value, a.k_splits - 1)) + (m * kNRows + c) / 4;
+                    lo[j.value] = src[0];
+                    hi[j.value] = src[1];
+                });
+                static_for<0, kTailBatch, 1>{}([&](auto j) {
+                    const bool use = s0 + j.value < a.k_splits;
+                    static_for<0, 4, 1>{}([&](auto e) {
+                        v[e.value] = use ? v[e.value] + lo[j.value][e.value] : v[e.value];
+                        v[e.value + 4] =
+                            use ? v[e.value + 4] + hi[j.value][e.value] : v[e.value + 4];
+                    });
                 });
             }
             Finish(a, m, p.n0 + c, v);

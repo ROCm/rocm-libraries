@@ -17,7 +17,8 @@ struct megakernel_context
     /// one (modulo 2^32). The same on every workgroup, and on every rank that runs the same
     /// launches, so it can number work that several launches or ranks must agree on.
     uint32_t epoch;
-    /// Workgroups of the launch (gridDim.x). Work item w belongs to workgroup w % grid.
+    /// Workgroups that share the stage's items: gridDim.x, or the size of the stage's workgroup
+    /// range (Megakernel::SetWorkgroups). The workgroup that runs item w runs w + grid next.
     index_t grid;
 };
 

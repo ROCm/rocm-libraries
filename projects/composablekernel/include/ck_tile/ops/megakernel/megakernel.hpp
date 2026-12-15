@@ -81,6 +81,14 @@ namespace ck_tile {
 /// name resolves to exactly one stage, a producer comes before its consumer, a stage does not
 /// name one producer twice, and a stage with work does not wait on a MegakernelNullPhase.
 ///
+/// Workgroup ranges (stages that run side by side). By default the items of a stage are dealt to
+/// every workgroup, so two stages that do not depend on each other still run one after the other:
+/// a workgroup takes its item of the first before its item of the second. Kargs::wg_first /
+/// wg_count (SetWorkgroups) confine a stage to the workgroups [first, first + count): item w then
+/// runs on workgroup first + w % count, and the other workgroups walk straight past the stage.
+/// Give independent stages disjoint ranges and they overlap; a later stage that needs both lists
+/// both as dependencies. A range changes who runs an item, never what it computes.
+///
 /// Deadlock: a workgroup waits only on items of earlier phases, so the launch makes progress only
 /// if every workgroup is resident at once. Launch at most MaxResidentGridSize() workgroups.
 ///
@@ -328,6 +336,10 @@ struct MegakernelWithPolicy
         /// page, so megakernel_entry sets it to the end of its code section on the device. The
         /// host leaves it 0.
         uint64_t code_end = 0;
+        /// Workgroup range of each stage (see the file comment): the stage's items run on
+        /// workgroups [wg_first, wg_first + wg_count). wg_count 0 (the default): the whole grid.
+        index_t wg_first[kNumStages] = {};
+        index_t wg_count[kNumStages] = {};
     };
 
     /// 64-bit words of the stage trace per workgroup.
@@ -529,24 +541,32 @@ struct MegakernelWithPolicy
     CK_TILE_DEVICE static void
     RunStage(const Kargs& kargs, void* smem, uint32_t epoch, const Token& barriers)
     {
-        using Phase             = phase_t<I>;
-        const auto& args        = kargs.args.at(number<I>{});
-        const index_t num       = amd_wave_read_first_lane(Phase::NumWork(args));
-        const index_t grid      = amd_wave_read_first_lane(static_cast<index_t>(gridDim.x));
+        using Phase        = phase_t<I>;
+        const auto& args   = kargs.args.at(number<I>{});
+        const index_t num  = amd_wave_read_first_lane(Phase::NumWork(args));
+        const index_t grid = amd_wave_read_first_lane(static_cast<index_t>(gridDim.x));
+        // The stage's workgroup range: this workgroup is number `wg` of the `stride` that share
+        // the stage's items (item w runs on number w % stride), or takes none.
+        const index_t wg_cnt = amd_wave_read_first_lane(kargs.wg_count[I]);
+        const index_t stride = wg_cnt > 0 ? wg_cnt : grid;
+        const index_t wg     = amd_wave_read_first_lane(static_cast<index_t>(blockIdx.x)) -
+                           amd_wave_read_first_lane(kargs.wg_first[I]);
+        const bool in_range = wg >= 0 && wg < stride;
+        // First item of this workgroup; `num` when it has none.
+        const index_t first_w   = in_range ? wg : num;
         const bool trace        = kargs.trace != nullptr;
         uint64_t waited         = 0;
         uint32_t items          = 0;
         constexpr index_t kDeps = kNumDeps<I>;
         dep_cache seen[kDeps > 0 ? kDeps : 1]; // one per dependency
-        const megakernel_context ctx{epoch, grid};
+        const megakernel_context ctx{epoch, stride};
 
         check_stage<I>();
 
         // See megakernel_default_policy::kStageInstPrefetchPages.
         if constexpr(Policy::kStageInstPrefetchPages > 0)
         {
-            if(kargs.code_end != 0 && static_cast<index_t>(blockIdx.x) < num &&
-               megakernel_counter::is_poll_wave())
+            if(kargs.code_end != 0 && first_w < num && megakernel_counter::is_poll_wave())
             {
                 constexpr uint64_t kChunk =
                     uint64_t(icache::kMaxPrefetchLines) * icache::kLineBytes;
@@ -594,8 +614,7 @@ struct MegakernelWithPolicy
             }
         };
 
-        for(index_t w = amd_wave_read_first_lane(static_cast<index_t>(blockIdx.x)); w < num;
-            w += grid)
+        for(index_t w = first_w; w < num; w += stride)
         {
             if constexpr(kActive)
             {
@@ -670,7 +689,7 @@ struct MegakernelWithPolicy
         {
             if(items > 0)
             {
-                // The items this workgroup ran: w = blockIdx.x + k * grid below `limit`.
+                // The items this workgroup ran: w = first_w + k * stride below `limit`.
                 const index_t limit = amd_wave_read_first_lane(kActive ? min(num, active) : num);
                 s_wait_tensorcnt<0>();
                 __builtin_amdgcn_fence(__ATOMIC_RELEASE, "workgroup");
@@ -680,10 +699,8 @@ struct MegakernelWithPolicy
                     // One agent-scope release for the whole workgroup (cumulative through the
                     // barrier), then one relaxed add per item, spread over the wave's lanes.
                     __builtin_amdgcn_fence(__ATOMIC_RELEASE, "agent");
-                    for(index_t w = static_cast<index_t>(blockIdx.x) +
-                                    static_cast<index_t>(threadIdx.x) * grid;
-                        w < limit;
-                        w += get_warp_size() * grid)
+                    for(index_t w = first_w + static_cast<index_t>(threadIdx.x) * stride; w < limit;
+                        w += get_warp_size() * stride)
                     {
                         __scoped_atomic_fetch_add(kargs.counters + kargs.slot_offset[I] +
                                                       Phase::SlotOf(args, w),
@@ -712,6 +729,15 @@ struct MegakernelWithPolicy
     /// stage trace and phase_t<>. A compile error unless exactly one stage has that name.
     template <typename Name>
     static constexpr index_t kStageIndex = StageIndex<Name>();
+
+    /// Confines stage @p stage to the workgroups [first, first + count) of the launch (see the
+    /// file comment); count 0 gives it the whole grid again. Call after MakeKargs.
+    CK_TILE_HOST static void
+    SetWorkgroups(Kargs& kargs, index_t stage, index_t first, index_t count)
+    {
+        kargs.wg_first[stage] = first;
+        kargs.wg_count[stage] = count;
+    }
 
     /// Threads per workgroup on the device we launch on (wave32 on gfx1250).
     CK_TILE_HOST static dim3 BlockSize() { return dim3(kNumWaves * (is_wave32() ? 32 : 64)); }

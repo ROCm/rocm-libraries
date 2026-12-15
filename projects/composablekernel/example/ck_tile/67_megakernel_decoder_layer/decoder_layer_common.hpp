@@ -107,12 +107,15 @@ struct RankDump
 
 struct RunOptions
 {
-    int launches  = 3;
-    int repeat    = 20;
-    int grid      = 0;
-    uint32_t spin = 1u << 24;
-    bool poison   = true; // NaN-fill the activations before each validated launch
-    int trace     = 0;    // > 0: that many traced launches, print the per-stage trace of the last
+    int launches = 3;
+    int repeat   = 20;
+    int grid     = 0;
+    // Workgroups that run the router while the others run the pooler (L67_ROUTER_BESIDE_POOLER);
+    // 0: a third of the grid.
+    int router_wgs = 0;
+    uint32_t spin  = 1u << 24;
+    bool poison    = true; // NaN-fill the activations before each validated launch
+    int trace      = 0;    // > 0: that many traced launches, print the per-stage trace of the last
 };
 
 struct RunInfo
@@ -120,6 +123,7 @@ struct RunInfo
     int grid = 0, resident = 0, lds = 0, stages = 0, max_work = 0;
     int qkvg_splits = 0, o_splits = 0, pool_splits = 0, unpool_splits = 0, router_splits = 0,
         attn_splits       = 0;
+    int router_wgs        = 0; // workgroups of the router's range; 0: router and pooler in sequence
     double us_per_launch  = 0;
     int replay_mismatches = 0;
     int epoch_errors      = 0;

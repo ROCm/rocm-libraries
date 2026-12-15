@@ -6,6 +6,7 @@
 #include <type_traits>
 
 #include "ck_tile/core.hpp"
+#include "ck_tile/ops/megakernel/megakernel_sync.hpp"
 #include "ck_tile/ops/megakernel/moe/mx_expert_gemv.hpp"
 #include "ck_tile/ops/megakernel/moe/route_table.hpp"
 
@@ -44,8 +45,10 @@ namespace ck_tile {
 /// Within a work item: kTileN output features, kBlockSize_ / 32 waves = (kTileN / 16) row strips x
 /// kKSplit K ranges. Each wave streams 16 weight rows x K / kKSplit, partial sums are reduced in
 /// LDS, and the epilogue threads (one per token and 8 features) finish the tile. Tokens go in
-/// groups of 16 (the WMMA N); an expert with more than 16 routes streams its weights once per
-/// group (rare at M <= 64).
+/// groups of expert_gemv_tile::kTokGroup: 16 (the WMMA N), or the CK_TILE_MOE_TOK_LDS tokens
+/// whose rows the workgroup keeps in LDS. An expert with more routes streams its weights once
+/// per group (with 4 a group: 1 active expert in 4,000 at M 16 and 1 in 17 at M 64 under uniform
+/// routing).
 
 namespace moe_mx {
 
@@ -80,15 +83,105 @@ struct expert_gemv_tile
     static constexpr index_t kTokStride = kWaveTokens + 1;
     static constexpr index_t kRedFloats = kKSplit * kNumMats * kTileN * kTokStride;
 
-    CK_TILE_HOST_DEVICE static constexpr index_t GetSmemSize()
-    {
-        return kRedFloats * sizeof(float);
-    }
-
     using Wave = mx_gemv_wave<ActType, kNumMats>;
 
-    /// Streams the tile's weights against token group [g0, g0 + 16) and leaves the partial sums
-    /// in LDS. @p x_row_of maps a token index (< cnt) to its activation row.
+    // Tokens of one pass over the weights: the WMMA's 16 columns, or the tokens whose rows the
+    // workgroup keeps in LDS (CK_TILE_MOE_TOK_LDS).
+    static constexpr bool kTokLds      = CK_TILE_MOE_TDM != 0 && CK_TILE_MOE_TOK_LDS > 0;
+    static constexpr index_t kTokGroup = kTokLds ? CK_TILE_MOE_TOK_LDS : kWaveTokens;
+    static_assert(CK_TILE_MOE_TOK_LDS == 0 || CK_TILE_MOE_TDM != 0,
+                  "CK_TILE_MOE_TOK_LDS needs CK_TILE_MOE_TDM");
+    static_assert(kTokGroup >= 1 && kTokGroup <= kWaveTokens);
+
+    // LDS: the partial sums, then (CK_TILE_MOE_TDM) one weight ring per wave, then
+    // (CK_TILE_MOE_TOK_LDS) the token block: kTokGroup token rows and their scale rows.
+    static constexpr index_t kRingOffset    = (kRedFloats * sizeof(float) + 15) / 16 * 16;
+    static constexpr index_t kRingBytes     = Wave::template kTdmRingBytes<kKPerWave>;
+    static constexpr index_t kTokOffset     = kRingOffset + kWaves * kRingBytes;
+    static constexpr index_t kTokRowPitch   = Wave::template kTokRowPitch<kK>;
+    static constexpr index_t kTokScaleOff   = kTokGroup * kTokRowPitch;
+    static constexpr index_t kTokScalePitch = Wave::template kTokScalePitch<kK>;
+    static constexpr index_t kTokBytes      = Wave::template kTokBlockBytes<kK, kTokGroup>;
+    static_assert(kTokOffset % 16 == 0 && kTokRowPitch % 16 == 0 && kTokScalePitch % 16 == 0);
+
+    CK_TILE_HOST_DEVICE static constexpr index_t GetSmemSize()
+    {
+        return !CK_TILE_MOE_TDM ? kRedFloats * sizeof(float)
+                                : kTokOffset + (kTokLds ? kTokBytes : 0);
+    }
+
+    /// Copies the rows of tokens [g0, g0 + n) of @p x ([., K] bytes) and of @p xs ([., K / 32])
+    /// into the workgroup's token block @p tok, row t = token g0 + t (CK_TILE_MOE_TOK_LDS).
+    /// Every wave copies its 1 / kWaves of each row, 16 bytes a lane and load; wave t % kWaves
+    /// also copies the scales of row t. All loads are issued before the first store, so the
+    /// copy costs one round trip to the tokens however many there are. Ends with a workgroup
+    /// barrier: every wave then reads what the others wrote.
+    template <typename XRowOf>
+    CK_TILE_DEVICE static void StageTokens(const uint8_t* x,
+                                           const uint8_t* xs,
+                                           index_t g0,
+                                           index_t n,
+                                           const XRowOf& x_row_of,
+                                           CK_TILE_LDS_ADDR char* tok)
+    {
+        constexpr index_t kChunk      = 16; // bytes a lane moves per load
+        constexpr index_t kWaveChunks = kK / kWaves / kChunk;
+        constexpr index_t kLoads      = (kWaveChunks + 31) / 32;
+        constexpr index_t kSChunks    = kK / kScaleBlock / kChunk;
+        static_assert(kK % (kWaves * kChunk) == 0, "whole 16-byte chunks per wave");
+        static_assert(kK % (kScaleBlock * kChunk) == 0 && kSChunks <= 32,
+                      "a row's scales are whole 16-byte chunks of one wave");
+        const index_t wave = amd_wave_read_first_lane(static_cast<index_t>(threadIdx.x) / 32);
+        const index_t lane = static_cast<index_t>(__lane_id());
+
+        int32x4_t v[kTokGroup][kLoads];
+        int32x4_t s[kTokGroup];
+        static_for<0, kTokGroup, 1>{}([&](auto t) {
+            if(t.value < n)
+            {
+                const long_index_t r = amd_wave_read_first_lane(x_row_of(g0 + t.value));
+                static_for<0, kLoads, 1>{}([&](auto i) {
+                    const index_t c = i.value * 32 + lane; // chunk of this wave's share
+                    if(kWaveChunks % 32 == 0 || c < kWaveChunks)
+                        v[t.value][i.value] = *reinterpret_cast<const int32x4_t*>(
+                            x + r * kK + (wave * kWaveChunks + c) * kChunk);
+                });
+                if(wave == t.value % kWaves && lane < kSChunks)
+                    s[t.value] = *reinterpret_cast<const int32x4_t*>(xs + r * (kK / kScaleBlock) +
+                                                                     lane * kChunk);
+            }
+        });
+        static_for<0, kTokGroup, 1>{}([&](auto t) {
+            if(t.value < n)
+            {
+                static_for<0, kLoads, 1>{}([&](auto i) {
+                    const index_t c = i.value * 32 + lane;
+                    if(kWaveChunks % 32 == 0 || c < kWaveChunks)
+                        *reinterpret_cast<CK_TILE_LDS_ADDR int32x4_t*>(
+                            tok + t.value * kTokRowPitch + (wave * kWaveChunks + c) * kChunk) =
+                            v[t.value][i.value];
+                });
+                if(wave == t.value % kWaves && lane < kSChunks)
+                    *reinterpret_cast<CK_TILE_LDS_ADDR int32x4_t*>(
+                        tok + kTokScaleOff + t.value * kTokScalePitch + lane * kChunk) = s[t.value];
+            }
+        });
+        __syncthreads();
+    }
+
+    /// What a workgroup streams after the current tile (CK_TILE_MOE_TDM): the weights of its next
+    /// work item, whose first loads then overlap this tile's epilogue.
+    struct NextTile
+    {
+        bool started = false; // the previous Accumulate already started this tile's stream
+        bool valid   = false; // start the stream of w / ws from row w_row0 before returning
+        const uint8_t* w[kNumMats];
+        const uint8_t* ws[kNumMats];
+        index_t w_row0 = 0;
+    };
+
+    /// Streams the tile's weights against token group [g0, g0 + kTokGroup) and leaves the
+    /// partial sums in LDS. @p x_row_of maps a token index (< cnt) to its activation row.
     template <typename XRowOf>
     CK_TILE_DEVICE static void Accumulate(const uint8_t* const (&w)[kNumMats],
                                           const uint8_t* const (&ws)[kNumMats],
@@ -98,7 +191,8 @@ struct expert_gemv_tile
                                           index_t g0,
                                           index_t cnt,
                                           const XRowOf& x_row_of,
-                                          float* red)
+                                          float* red,
+                                          [[maybe_unused]] const NextTile& next = NextTile{})
     {
         const index_t wave  = amd_wave_read_first_lane(static_cast<index_t>(threadIdx.x) / 32);
         const index_t lane  = static_cast<index_t>(__lane_id());
@@ -131,12 +225,76 @@ struct expert_gemv_tile
             });
         }
 
-        const index_t tok   = g0 + lane % kWaveTokens;
-        const bool x_valid  = tok < cnt;
-        const index_t x_row = x_row_of(x_valid ? tok : g0);
+        const index_t col  = lane % kWaveTokens; // WMMA column of this lane
+        const index_t tok  = g0 + col;
+        const bool x_valid = col < kTokGroup && tok < cnt;
 
         fp32x8_t acc[kNumMats];
         static_for<0, kNumMats, 1>{}([&](auto m) { acc[m] = fp32x8_t{0}; });
+#if CK_TILE_MOE_TDM
+        {
+            const index_t tile_row0 = w_row0 + strip * kWaveRows;
+            const index_t next_row0 = next.w_row0 + strip * kWaveRows;
+            const uint8_t* w_tile[kNumMats];
+            const uint8_t* ws_tile[kNumMats];
+            const uint8_t* nw_tile[kNumMats];
+            const uint8_t* nws_tile[kNumMats];
+            static_for<0, kNumMats, 1>{}([&](auto m) {
+                w_tile[m]  = w[m] + static_cast<long_index_t>(tile_row0) * (K / 2);
+                ws_tile[m] = ws[m] + static_cast<long_index_t>(tile_row0) * (K / kScaleBlock);
+                nw_tile[m] = next.valid ? next.w[m] + static_cast<long_index_t>(next_row0) * (K / 2)
+                                        : w_tile[m];
+                nws_tile[m] = next.valid ? next.ws[m] + static_cast<long_index_t>(next_row0) *
+                                                            (K / kScaleBlock)
+                                         : ws_tile[m];
+            });
+            CK_TILE_LDS_ADDR char* const ring =
+                reinterpret_cast<CK_TILE_LDS_ADDR char*>(red) + kRingOffset + wave * kRingBytes;
+            if constexpr(kTokLds)
+            {
+                CK_TILE_LDS_ADDR char* const block =
+                    reinterpret_cast<CK_TILE_LDS_ADDR char*>(red) + kTokOffset;
+                StageTokens(x, xs, g0, min(cnt - g0, kTokGroup), x_row_of, block);
+                const CK_TILE_LDS_ADDR char* const x_lds = block + col * kTokRowPitch;
+                const CK_TILE_LDS_ADDR char* const xs_lds =
+                    block + kTokScaleOff + col * kTokScalePitch;
+                Wave::template RunTdm<kKPerWave>(w_tile,
+                                                 ws_tile,
+                                                 K / 2,
+                                                 K / kScaleBlock,
+                                                 x_lds,
+                                                 xs_lds,
+                                                 x_valid,
+                                                 q * kKPerWave,
+                                                 ring,
+                                                 acc,
+                                                 next.started,
+                                                 next.valid,
+                                                 nw_tile,
+                                                 nws_tile);
+            }
+            else
+            {
+                const index_t x_row = x_row_of(x_valid ? tok : g0);
+                Wave::template RunTdm<kKPerWave>(w_tile,
+                                                 ws_tile,
+                                                 K / 2,
+                                                 K / kScaleBlock,
+                                                 x + static_cast<long_index_t>(x_row) * K,
+                                                 xs + static_cast<long_index_t>(x_row) *
+                                                          (K / kScaleBlock),
+                                                 x_valid,
+                                                 q * kKPerWave,
+                                                 ring,
+                                                 acc,
+                                                 next.started,
+                                                 next.valid,
+                                                 nw_tile,
+                                                 nws_tile);
+            }
+        }
+#else
+        const index_t x_row = x_row_of(x_valid ? tok : g0);
         Wave::template Run<kKPerWave>(w_row,
                                       ws_row,
                                       x + static_cast<long_index_t>(x_row) * K,
@@ -144,6 +302,7 @@ struct expert_gemv_tile
                                       x_valid,
                                       q * kKPerWave,
                                       acc);
+#endif
 
         // C lane (token t, half h) element v is feature strip * 16 + 8 h + v.
         const index_t t = lane % kWaveTokens;
@@ -157,14 +316,14 @@ struct expert_gemv_tile
         __syncthreads();
     }
 
-    /// Epilogue thread mapping: token = tid / (kTileN / 8), 8 features from 8 * (tid % (kTileN /
-    /// 8)). Threads of one 32-feature block are 4 consecutive lanes.
+    /// Epilogue thread mapping: token = tid / (kTileN / 8) of the group's kTokGroup, 8 features
+    /// from 8 * (tid % (kTileN / 8)). Threads of one 32-feature block are 4 consecutive lanes.
     CK_TILE_DEVICE static bool EpilogueThread(index_t& tok, index_t& f)
     {
         const index_t tid = static_cast<index_t>(threadIdx.x);
         tok               = tid / (kTileN / 8);
         f                 = 8 * (tid % (kTileN / 8));
-        return tid < 2 * kTileN;
+        return tid < kTokGroup * (kTileN / 8);
     }
 
     /// Sum over K splits of matrix @p m, 8 features from @p f of token @p tok.
@@ -181,6 +340,17 @@ struct expert_gemv_tile
     }
 };
 
+/// Where an expert phase's epilogue puts its result. local_sink (the default): into the phase's
+/// own Args buffers. A fan-out sink (moe_fanout.hpp) sends it to every rank instead; it provides
+/// kLocal = false, an Args struct (the phase's Args::sink) and Store(), see moe_z_fanout.
+struct local_sink
+{
+    static constexpr bool kLocal = true;
+    struct Args
+    {
+    };
+};
+
 /// Upper bound on route.num_active: an expert needs a route and there are M * top_k routes.
 CK_TILE_HOST_DEVICE constexpr index_t max_active_experts(const moe_route_table& r)
 {
@@ -193,15 +363,19 @@ CK_TILE_HOST_DEVICE constexpr index_t max_active_experts(const moe_route_table& 
 ///
 /// @tparam ActType_ activation element type of p and z (fp8_t: A8W4).
 /// @tparam kK_      reduction dim, the model dim (4096)
+/// @tparam ZSink_   where z and its scales go: moe_mx::local_sink (Args::z, Args::z_scale) or a
+///                  fan-out to every rank (moe_z_fanout; z and z_scale are then unused)
 template <typename ActType_   = fp8_t,
           index_t kK_         = 4096,
           index_t kTileN_     = 32,
           index_t kKSplit_    = 4,
-          index_t kBlockSize_ = 256>
+          index_t kBlockSize_ = 256,
+          typename ZSink_     = moe_mx::local_sink>
 struct MoeGateUpPhase
 {
     using Tile    = moe_mx::expert_gemv_tile<ActType_, 2, kK_, kTileN_, kKSplit_, kBlockSize_>;
     using ActType = typename Tile::ActType;
+    using ZSink   = ZSink_;
 
     struct Args
     {
@@ -219,6 +393,8 @@ struct MoeGateUpPhase
         index_t w_row0;   ///< first weight row of this rank's slice: rank * N / world or 0
         index_t rank;
         index_t world;
+        /// ZSink_'s arguments. The local sink has none and adds nothing to the layout.
+        [[no_unique_address]] typename ZSink::Args sink{};
     };
 
     static constexpr index_t kBlockSize = Tile::kBlockSize;
@@ -260,13 +436,15 @@ struct MoeGateUpPhase
     }
 
     template <typename Token>
-    CK_TILE_DEVICE static void Run(const Args& a, index_t work, void* smem, const Token&)
+    CK_TILE_DEVICE static void
+    Run(const Args& a, index_t work, void* smem, const Token&, const megakernel_context& ctx)
     {
         constexpr index_t K = Tile::kK;
         CK_TILE_MOE_TS(0);
-        const index_t tiles = Tiles(a);
-        const index_t act   = amd_wave_read_first_lane(work / tiles);
-        if(act >= amd_wave_read_first_lane(a.route.num_active[0]))
+        const index_t tiles      = Tiles(a);
+        const index_t act        = amd_wave_read_first_lane(work / tiles);
+        const index_t num_active = amd_wave_read_first_lane(a.route.num_active[0]);
+        if(act >= num_active)
             return;
         const index_t tile   = work - act * tiles;
         const index_t e      = amd_wave_read_first_lane(a.route.active[act]);
@@ -275,20 +453,38 @@ struct MoeGateUpPhase
         const index_t top_k  = a.route.top_k;
         CK_TILE_MOE_TS(1);
 
-        const index_t slice      = a.N / a.world;
-        const index_t n_tile     = tile * Tile::kTileN; // within the rank's slice
-        const long_index_t w_off = static_cast<long_index_t>(e) * a.w_rows * (K / 2);
+        [[maybe_unused]] const index_t slice = a.N / a.world;
+        const index_t n_tile                 = tile * Tile::kTileN; // within the rank's slice
+        const long_index_t w_off             = static_cast<long_index_t>(e) * a.w_rows * (K / 2);
         const long_index_t s_off =
             static_cast<long_index_t>(e) * a.w_rows * (K / moe_mx::kScaleBlock);
         const uint8_t* const w[2]  = {reinterpret_cast<const uint8_t*>(a.gate) + w_off,
                                       reinterpret_cast<const uint8_t*>(a.up) + w_off};
         const uint8_t* const ws[2] = {a.gate_scale + s_off, a.up_scale + s_off};
 
+        // This workgroup's next item (megakernel_context::grid further on), if it is a real one.
+        const index_t next_work   = work + ctx.grid;
+        const bool has_next       = next_work < num_active * tiles;
+        const index_t next_act    = has_next ? next_work / tiles : act;
+        const index_t next_e      = amd_wave_read_first_lane(a.route.active[next_act]);
+        const long_index_t nw_off = static_cast<long_index_t>(next_e) * a.w_rows * (K / 2);
+        const long_index_t ns_off =
+            static_cast<long_index_t>(next_e) * a.w_rows * (K / moe_mx::kScaleBlock);
+
         float* red = static_cast<float*>(smem);
-        for(index_t g0 = 0; g0 < cnt; g0 += moe_mx::kWaveTokens)
+        for(index_t g0 = 0; g0 < cnt; g0 += Tile::kTokGroup)
         {
             if(g0 > 0)
                 __syncthreads(); // the previous group's epilogue has read red
+            typename Tile::NextTile next;
+            // The previous item of this workgroup started this item's stream (its first group).
+            next.started = work >= ctx.grid && g0 == 0;
+            next.valid   = has_next && g0 + Tile::kTokGroup >= cnt;
+            next.w[0]    = reinterpret_cast<const uint8_t*>(a.gate) + nw_off;
+            next.w[1]    = reinterpret_cast<const uint8_t*>(a.up) + nw_off;
+            next.ws[0]   = a.gate_scale + ns_off;
+            next.ws[1]   = a.up_scale + ns_off;
+            next.w_row0  = a.w_row0 + (next_work - next_act * tiles) * Tile::kTileN;
             Tile::Accumulate(
                 w,
                 ws,
@@ -298,7 +494,8 @@ struct MoeGateUpPhase
                 g0,
                 cnt,
                 [&](index_t t) { return route[t] / top_k; },
-                red);
+                red,
+                next);
             CK_TILE_MOE_TS(2);
 
             index_t tok, f;
@@ -345,12 +542,25 @@ struct MoeGateUpPhase
                 if(t < cnt)
                 {
                     const long_index_t r = route[t];
-                    const index_t col    = a.rank * slice + n_tile + f;
-                    uint8_t* zp          = reinterpret_cast<uint8_t*>(a.z) + r * a.N + col;
-                    *reinterpret_cast<uint32x2_t*>(zp) = uint32x2_t{packed[0], packed[1]};
-                    if(f % moe_mx::kScaleBlock == 0)
-                        a.z_scale[r * (a.N / moe_mx::kScaleBlock) + col / moe_mx::kScaleBlock] =
-                            static_cast<uint8_t>(sbits >> 23);
+                    if constexpr(ZSink::kLocal)
+                    {
+                        const index_t col = a.rank * slice + n_tile + f;
+                        uint8_t* zp       = reinterpret_cast<uint8_t*>(a.z) + r * a.N + col;
+                        *reinterpret_cast<uint32x2_t*>(zp) = uint32x2_t{packed[0], packed[1]};
+                        if(f % moe_mx::kScaleBlock == 0)
+                            a.z_scale[r * (a.N / moe_mx::kScaleBlock) + col / moe_mx::kScaleBlock] =
+                                static_cast<uint8_t>(sbits >> 23);
+                    }
+                    else
+                    {
+                        // Every thread of a 32-block holds the block's scale (the shuffles above).
+                        ZSink::Store(a.sink,
+                                     ctx,
+                                     static_cast<index_t>(r),
+                                     n_tile + f,
+                                     uint32x2_t{packed[0], packed[1]},
+                                     sbits >> 23);
+                    }
                 }
             }
         }
@@ -359,15 +569,19 @@ struct MoeGateUpPhase
 };
 
 /// Down projection: y[route, cols of this rank] = bf16(z[route] @ down[e]^T), full K.
+/// @tparam YSink_ where y goes: moe_mx::local_sink (Args::y) or a fan-out to every rank
+///                (moe_y_fanout; y is then unused)
 template <typename ActType_   = fp8_t,
           index_t kK_         = 4096,
           index_t kTileN_     = 32,
           index_t kKSplit_    = 4,
-          index_t kBlockSize_ = 256>
+          index_t kBlockSize_ = 256,
+          typename YSink_     = moe_mx::local_sink>
 struct MoeDownPhase
 {
     using Tile    = moe_mx::expert_gemv_tile<ActType_, 1, kK_, kTileN_, kKSplit_, kBlockSize_>;
     using ActType = typename Tile::ActType;
+    using YSink   = YSink_;
 
     struct Args
     {
@@ -382,6 +596,8 @@ struct MoeDownPhase
         index_t w_row0;
         index_t rank;
         index_t world;
+        /// YSink_'s arguments. The local sink has none and adds nothing to the layout.
+        [[no_unique_address]] typename YSink::Args sink{};
     };
 
     static constexpr index_t kBlockSize = Tile::kBlockSize;
@@ -421,30 +637,47 @@ struct MoeDownPhase
     }
 
     template <typename Token>
-    CK_TILE_DEVICE static void Run(const Args& a, index_t work, void* smem, const Token&)
+    CK_TILE_DEVICE static void
+    Run(const Args& a, index_t work, void* smem, const Token&, const megakernel_context& ctx)
     {
-        constexpr index_t K = Tile::kK;
-        const index_t tiles = Tiles(a);
-        const index_t act   = amd_wave_read_first_lane(work / tiles);
-        if(act >= amd_wave_read_first_lane(a.route.num_active[0]))
+        constexpr index_t K      = Tile::kK;
+        const index_t tiles      = Tiles(a);
+        const index_t act        = amd_wave_read_first_lane(work / tiles);
+        const index_t num_active = amd_wave_read_first_lane(a.route.num_active[0]);
+        if(act >= num_active)
             return;
         const index_t tile   = work - act * tiles;
         const index_t e      = amd_wave_read_first_lane(a.route.active[act]);
         const index_t cnt    = amd_wave_read_first_lane(a.route.expert_count[e]);
         const int32_t* route = a.route.expert_routes + static_cast<long_index_t>(e) * a.route.max_m;
 
-        const index_t slice        = a.N / a.world;
-        const index_t n_tile       = tile * Tile::kTileN;
-        const uint8_t* const w[1]  = {reinterpret_cast<const uint8_t*>(a.down) +
-                                      static_cast<long_index_t>(e) * a.w_rows * (K / 2)};
+        [[maybe_unused]] const index_t slice = a.N / a.world;
+        const index_t n_tile                 = tile * Tile::kTileN;
+        const uint8_t* const w[1]            = {reinterpret_cast<const uint8_t*>(a.down) +
+                                                static_cast<long_index_t>(e) * a.w_rows * (K / 2)};
         const uint8_t* const ws[1] = {a.down_scale + static_cast<long_index_t>(e) * a.w_rows *
                                                          (K / moe_mx::kScaleBlock)};
 
+        // This workgroup's next item (megakernel_context::grid further on), if it is a real one.
+        const index_t next_work = work + ctx.grid;
+        const bool has_next     = next_work < num_active * tiles;
+        const index_t next_act  = has_next ? next_work / tiles : act;
+        const index_t next_e    = amd_wave_read_first_lane(a.route.active[next_act]);
+
         float* red = static_cast<float*>(smem);
-        for(index_t g0 = 0; g0 < cnt; g0 += moe_mx::kWaveTokens)
+        for(index_t g0 = 0; g0 < cnt; g0 += Tile::kTokGroup)
         {
             if(g0 > 0)
                 __syncthreads();
+            typename Tile::NextTile next;
+            // The previous item of this workgroup started this item's stream (its first group).
+            next.started = work >= ctx.grid && g0 == 0;
+            next.valid   = has_next && g0 + Tile::kTokGroup >= cnt;
+            next.w[0]    = reinterpret_cast<const uint8_t*>(a.down) +
+                        static_cast<long_index_t>(next_e) * a.w_rows * (K / 2);
+            next.ws[0] = a.down_scale +
+                         static_cast<long_index_t>(next_e) * a.w_rows * (K / moe_mx::kScaleBlock);
+            next.w_row0 = a.w_row0 + (next_work - next_act * tiles) * Tile::kTileN;
             Tile::Accumulate(
                 w,
                 ws,
@@ -454,7 +687,8 @@ struct MoeDownPhase
                 g0,
                 cnt,
                 [&](index_t t) { return route[t]; },
-                red);
+                red,
+                next);
 
             index_t tok, f;
             if(Tile::EpilogueThread(tok, f) && g0 + tok < cnt)
@@ -467,12 +701,26 @@ struct MoeDownPhase
                                 (static_cast<uint32_t>(moe_mx::bf16_rne_bits(v[2 * i + 1])) << 16);
                 });
                 const long_index_t r = route[g0 + tok];
-                bf16_t* yp           = a.y + r * a.N + a.rank * slice + n_tile + f;
-                *static_cast<int32x4_t*>(static_cast<void*>(yp)) =
-                    int32x4_t{static_cast<int32_t>(packed[0]),
-                              static_cast<int32_t>(packed[1]),
-                              static_cast<int32_t>(packed[2]),
-                              static_cast<int32_t>(packed[3])};
+                if constexpr(YSink::kLocal)
+                {
+                    bf16_t* yp = a.y + r * a.N + a.rank * slice + n_tile + f;
+                    *static_cast<int32x4_t*>(static_cast<void*>(yp)) =
+                        int32x4_t{static_cast<int32_t>(packed[0]),
+                                  static_cast<int32_t>(packed[1]),
+                                  static_cast<int32_t>(packed[2]),
+                                  static_cast<int32_t>(packed[3])};
+                }
+                else
+                {
+                    YSink::Store(a.sink,
+                                 ctx,
+                                 static_cast<index_t>(r),
+                                 (n_tile + f) * static_cast<index_t>(sizeof(bf16_t)),
+                                 int32x4_t{static_cast<int32_t>(packed[0]),
+                                           static_cast<int32_t>(packed[1]),
+                                           static_cast<int32_t>(packed[2]),
+                                           static_cast<int32_t>(packed[3])});
+                }
             }
         }
     }

@@ -16,6 +16,7 @@
 // outputs must match the host reference bit for bit. A last check removes a rank and expects the
 // bounded wait to time out instead of hanging.
 
+#include <algorithm>
 #include <atomic>
 #include <barrier>
 #include <cstdint>
@@ -452,6 +453,295 @@ int run_protocol(const Config& c)
     return bad == 0 ? 0 : 1;
 }
 
+/// Fan-out (xgpu_fanout + XgpuFanoutTakePhase): the push half runs in the "producer's epilogue".
+/// Which workgroup pushes a cell changes every launch (a random deal of the cells, as MoE routing
+/// deals them) and so does the order of the pushes; the take stage keeps the usual item per
+/// (row, tile). Exchange Z carries raw bytes with a tag per 32 (xgpu_ll_tag_codec), exchange Y
+/// bf16 (sentinel codec, reset by the take). Some rows have no producer in a launch: nobody
+/// pushes or takes them and their outputs must stay untouched. A bf16 all-reduce on a third
+/// exchange stands for the collective every rank joins in every launch.
+int run_fanout(int world, int launches, uint32_t state0)
+{
+    using ZT = ck_tile::XgpuFanoutTakePhase<ck_tile::xgpu_ll_tag_codec, kWarps, kMaxWorld, 2, 32>;
+    using YT =
+        ck_tile::XgpuFanoutTakePhase<ck_tile::xgpu_sentinel_codec<bf16_t>, kWarps, kMaxWorld, 2>;
+    const index_t M = 5, zshard = 96 /* bytes: 12 packets, 3 tags */, yshard = 80 /* bytes */;
+    const index_t arw = 64;
+    HostExchange exZ(world,
+                     ZT::SlotBytes(M, zshard),
+                     ZT::ExchangeBytes(world, ZT::SlotBytes(M, zshard)),
+                     ZT::kFillWord);
+    HostExchange exY(world,
+                     YT::SlotBytes(M, yshard),
+                     YT::ExchangeBytes(world, YT::SlotBytes(M, yshard)),
+                     YT::kFillWord);
+    HostExchange exA(world,
+                     Ar::SlotBytes(1, arw),
+                     Ar::ExchangeBytes(world, Ar::SlotBytes(1, arw)),
+                     Ar::kFillWord);
+
+    const size_t L = static_cast<size_t>(launches), R = static_cast<size_t>(world);
+    const size_t zrow = size_t(zshard) * R, yrow = size_t(yshard) * R;
+    // Inputs per (launch, rank); the live rows of a launch are the same on every rank.
+    std::vector<std::vector<uint8_t>> zin(L * R), ztag(L * R), zout(L * R), tout(L * R);
+    std::vector<std::vector<uint16_t>> yin(L * R), yout(L * R);
+    std::vector<std::vector<int32_t>> ids(L);
+    for(size_t l = 0; l < L; ++l)
+    {
+        std::mt19937_64 g(900 + l);
+        ids[l].resize(static_cast<size_t>(M));
+        for(auto& v : ids[l])
+            v = g() % 4 == 0 ? -1 : static_cast<int32_t>(g() % 7); // 7 "experts", some rows dead
+        if(l % 5 == 4)
+            ids[l].assign(static_cast<size_t>(M), 9); // 9 >= num_ids: a launch with no live row
+        for(size_t r = 0; r < R; ++r)
+        {
+            const size_t i = l * R + r;
+            zin[i].resize(size_t(M) * zshard);
+            ztag[i].resize(size_t(M) * zshard / 32);
+            for(auto& b : zin[i])
+                b = static_cast<uint8_t>(g());
+            for(auto& b : ztag[i])
+                b = static_cast<uint8_t>(g());
+            yin[i] = random_bf16(size_t(M) * yshard / 2, 31 * i + 7);
+            zout[i].assign(size_t(M) * zrow, 0xEE);
+            tout[i].assign(size_t(M) * zrow / 32, 0xEE);
+            yout[i].assign(size_t(M) * yrow / 2, 0xEEEE);
+        }
+    }
+
+    std::atomic<int> timeouts{0};
+    std::vector<uint32_t> state(R, state0);
+    std::vector<std::thread> threads;
+    std::vector<std::unique_ptr<std::barrier<>>> launch_end;
+    for(int r = 0; r < world; ++r)
+        launch_end.emplace_back(new std::barrier<>(1 + r % 3));
+    for(int r = 0; r < world; ++r)
+    {
+        const int groups = 1 + r % 3;
+        for(int g = 0; g < groups; ++g)
+        {
+            threads.emplace_back([&, r, g, groups]() {
+                std::mt19937_64 rng(7000 * r + g);
+                const uint32_t spin = 1u << 22;
+                for(size_t l = 0; l < L; ++l)
+                {
+                    const size_t i = l * R + static_cast<size_t>(r);
+                    const uint32_t epoch =
+                        __atomic_load_n(&state[static_cast<size_t>(r)], __ATOMIC_ACQUIRE) + 1;
+                    const auto live = [&](index_t row) {
+                        const int32_t id = ids[l][static_cast<size_t>(row)];
+                        return id >= 0 && id < 7;
+                    };
+                    ZT::Args za{};
+                    za.x           = exZ.view(r, 1, 0, spin);
+                    za.out         = zout[i].data();
+                    za.tag_out     = tout[i].data();
+                    za.rows        = M;
+                    za.shard_bytes = zshard;
+                    za.row_ids     = ids[l].data();
+                    za.num_ids     = 7;
+                    YT::Args ya{};
+                    ya.x           = exY.view(r, 1, 0, spin);
+                    ya.out         = yout[i].data();
+                    ya.rows        = M;
+                    ya.shard_bytes = yshard;
+                    ya.row_ids     = ids[l].data();
+                    ya.num_ids     = 7;
+                    const HostMem mz{&exZ.bufs, r, &rng}, my{&exY.bufs, r, &rng};
+                    const uint32_t zseq = za.x.seq(epoch), yseq = ya.x.seq(epoch);
+
+                    // The producers' epilogues: the cells of this rank's shards, dealt to its
+                    // workgroups by a shuffle that changes every launch.
+                    for(int kind = 0; kind < 2; ++kind)
+                    {
+                        const index_t bytes = kind == 0 ? zshard : yshard;
+                        const index_t step  = kind == 0 ? ZT::kData : YT::kData;
+                        std::vector<uint32_t> cells;
+                        for(index_t row = 0; row < M; ++row)
+                            for(index_t cc = 0; cc < bytes; cc += step)
+                                if(live(row))
+                                    cells.push_back(static_cast<uint32_t>(row * bytes + cc));
+                        std::mt19937_64 deal(40 * l + 3 * static_cast<size_t>(r) + kind);
+                        std::shuffle(cells.begin(), cells.end(), deal);
+                        for(size_t k = static_cast<size_t>(g); k < cells.size();
+                            k += static_cast<size_t>(groups))
+                        {
+                            const index_t row = static_cast<index_t>(cells[k]) / bytes;
+                            const index_t cc  = static_cast<index_t>(cells[k]) % bytes;
+                            xgpu_vec d{};
+                            if(kind == 0)
+                            {
+                                std::memcpy(d.w, zin[i].data() + size_t(row) * zshard + cc, 8);
+                                d.w[2] = ztag[i][(size_t(row) * zshard + cc) / 32];
+                                ZT::Fan::Push(mz, za.x, zseq, zshard, row, cc, d);
+                            }
+                            else
+                            {
+                                std::memcpy(
+                                    d.w, yin[i].data() + (size_t(row) * yshard + cc) / 2, 16);
+                                YT::Fan::Push(my, ya.x, yseq, yshard, row, cc, d);
+                            }
+                        }
+                    }
+
+                    // The take stages.
+                    auto items = [&](index_t n, auto&& f) {
+                        for(index_t w = g; w < n; w += groups)
+                            f(w);
+                    };
+                    const index_t ztiles = ZT::TilesPerRow(za), ytiles = YT::TilesPerRow(ya);
+                    items(ZT::NumWork(za), [&](index_t w) {
+                        const index_t row = w / ztiles, c0 = (w % ztiles) * ZT::kTileBytes;
+                        if(!live(row))
+                            return;
+                        for(index_t lane = 0; lane < ZT::kLanes; ++lane)
+                        {
+                            const index_t cc = c0 + lane * ZT::kData;
+                            if(cc >= zshard)
+                                continue;
+                            const bool ok = ZT::TakePacket(
+                                za, mz, zseq, row, cc, [&](index_t q, const xgpu_vec& d) {
+                                    const size_t o =
+                                        static_cast<size_t>(ZT::OutOffset(za, q, row, cc));
+                                    std::memcpy(zout[i].data() + o, d.w, 8);
+                                    if(cc % 32 == 0)
+                                        tout[i][o / 32] = static_cast<uint8_t>(d.w[2]);
+                                });
+                            if(!ok)
+                            {
+                                ++timeouts;
+                                return;
+                            }
+                        }
+                    });
+                    items(YT::NumWork(ya), [&](index_t w) {
+                        const index_t row = w / ytiles, c0 = (w % ytiles) * YT::kTileBytes;
+                        if(!live(row))
+                            return;
+                        for(index_t lane = 0; lane < YT::kLanes; ++lane)
+                        {
+                            const index_t cc = c0 + lane * YT::kData;
+                            if(cc >= yshard)
+                                continue;
+                            const bool ok = YT::TakePacket(
+                                ya, my, yseq, row, cc, [&](index_t q, const xgpu_vec& d) {
+                                    std::memcpy(reinterpret_cast<char*>(yout[i].data()) +
+                                                    YT::OutOffset(ya, q, row, cc),
+                                                d.w,
+                                                16);
+                                });
+                            if(!ok)
+                            {
+                                ++timeouts;
+                                return;
+                            }
+                        }
+                    });
+
+                    // The collective every rank joins in every launch (one all-reduce row).
+                    {
+                        std::vector<uint16_t> one(static_cast<size_t>(arw), 0x3F80);
+                        Ar::Args a{};
+                        a.x         = exA.view(r, 1, 0, spin);
+                        a.in        = reinterpret_cast<const bf16_t*>(one.data());
+                        a.in_stride = arw;
+                        a.rows      = 1;
+                        a.width     = arw;
+                        const HostMem m{&exA.bufs, r, &rng};
+                        const uint32_t seq = a.x.seq(epoch);
+                        items(Ar::NumWork(a), [&](index_t) {
+                            for(index_t col = 0; col < arw; col += Ar::kElems)
+                                Ar::PushPacket(a, m, seq, 0, col);
+                            for(index_t col = 0; col < arw; col += Ar::kElems)
+                            {
+                                float acc[Ar::kElems];
+                                if(!Ar::ReducePacket(a, m, seq, 0, col, acc))
+                                {
+                                    ++timeouts;
+                                    return;
+                                }
+                            }
+                        });
+                    }
+
+                    launch_end[static_cast<size_t>(r)]->arrive_and_wait();
+                    if(g == 0)
+                        __atomic_store_n(&state[static_cast<size_t>(r)], epoch, __ATOMIC_RELEASE);
+                    launch_end[static_cast<size_t>(r)]->arrive_and_wait();
+                    if(timeouts.load() != 0)
+                        return;
+                }
+            });
+        }
+    }
+    for(auto& t : threads)
+        t.join();
+    if(timeouts.load() != 0)
+    {
+        std::printf("  fan-out: %d waits timed out\n", timeouts.load());
+        return 1;
+    }
+
+    int bad     = 0;
+    auto report = [&](const char* what, size_t l, size_t r, size_t k, unsigned got, unsigned want) {
+        if(bad++ < 5)
+            std::printf(
+                "  launch %zu rank %zu %s[%zu] = 0x%x, expected 0x%x\n", l, r, what, k, got, want);
+    };
+    for(size_t l = 0; l < L; ++l)
+        for(size_t r = 0; r < R; ++r)
+        {
+            const size_t i = l * R + r;
+            for(index_t row = 0; row < M; ++row)
+            {
+                const int32_t id = ids[l][static_cast<size_t>(row)];
+                const bool lv    = id >= 0 && id < 7;
+                for(size_t q = 0; q < R; ++q)
+                {
+                    for(index_t j = 0; j < zshard; ++j)
+                    {
+                        const size_t k     = size_t(row) * zrow + q * size_t(zshard) + size_t(j);
+                        const uint8_t want = lv ? zin[l * R + q][size_t(row) * zshard + j] : 0xEE;
+                        if(zout[i][k] != want)
+                            report("fan_bytes", l, r, k, zout[i][k], want);
+                        if(j % 32 == 0)
+                        {
+                            const uint8_t tw =
+                                lv ? ztag[l * R + q][(size_t(row) * zshard + j) / 32] : 0xEE;
+                            if(tout[i][k / 32] != tw)
+                                report("fan_tag", l, r, k / 32, tout[i][k / 32], tw);
+                        }
+                    }
+                    for(index_t j = 0; j < yshard / 2; ++j)
+                    {
+                        const size_t k = (size_t(row) * yrow + q * size_t(yshard)) / 2 + size_t(j);
+                        const uint16_t want =
+                            lv ? canon(yin[l * R + q][size_t(row) * yshard / 2 + j]) : 0xEEEE;
+                        if(yout[i][k] != want)
+                            report("fan_bf16", l, r, k, yout[i][k], want);
+                    }
+                }
+            }
+        }
+    // After the last use every bf16 cell is empty again.
+    for(const auto& b : exY.bufs)
+        for(uint64_t w : b)
+            if(w != YT::kFillWord * 0x100000001ull)
+            {
+                if(bad++ < 5)
+                    std::printf("  fan-out exchange word not reset: 0x%llx\n",
+                                static_cast<unsigned long long>(w));
+                break;
+            }
+    std::printf("  fan-out: %d world, %d launches, epochs 0x%08x.., %d mismatches\n",
+                world,
+                launches,
+                state0 + 1,
+                bad);
+    return bad == 0 ? 0 : 1;
+}
+
 /// A rank that never arrives: the bounded wait must give up.
 int run_missing_peer()
 {
@@ -495,6 +785,24 @@ int run_codecs()
     bad += !LL::pending(LL::encode(xgpu_vec{{7u, 9u, 0u, 0u}}, 2), 4) ? 1 : 0;
     const xgpu_vec d = LL::decode(LL::encode(xgpu_vec{{7u, 9u, 0u, 0u}}, 5));
     bad += (d.w[0] != 7u || d.w[1] != 9u) ? 1 : 0;
+    // Tag codec: data and tag survive; an empty, a half-written and a stale packet are pending,
+    // also where the sequence number wraps and where its low 24 bits are 0.
+    using TG = ck_tile::xgpu_ll_tag_codec;
+    for(uint32_t seq : {0u, 1u, 5u, 0x00FFFFFFu, 0x01000000u, 0xFFFFFFFEu, 0xFFFFFFFFu})
+    {
+        const xgpu_vec in{{0xDEADBEEFu, 0x01234567u, 0x1ABu, 0x55u}};
+        const xgpu_vec pk = TG::encode(in, seq);
+        const xgpu_vec dd = TG::decode(pk);
+        bad += TG::pending(pk, seq) ? 1 : 0;
+        bad += (dd.w[0] != in.w[0] || dd.w[1] != in.w[1] || dd.w[2] != 0xABu) ? 1 : 0;
+        bad += !TG::pending(TG::empty(), seq) ? 1 : 0;
+        bad += !TG::pending(xgpu_vec{{pk.w[0], pk.w[1], 0u, 0u}}, seq) ? 1 : 0; // first half only
+        bad += !TG::pending(xgpu_vec{{0u, 0u, pk.w[2], pk.w[3]}}, seq) ? 1 : 0; // second half only
+        const xgpu_vec old = TG::encode(in, seq - 2); // the cell's previous use (2 buffers)
+        bad += !TG::pending(old, seq) ? 1 : 0;
+        bad += !TG::pending(xgpu_vec{{pk.w[0], pk.w[1], old.w[2], old.w[3]}}, seq) ? 1 : 0;
+        bad += !TG::pending(xgpu_vec{{old.w[0], old.w[1], pk.w[2], pk.w[3]}}, seq) ? 1 : 0;
+    }
     std::printf("  codecs: %d failures\n", bad);
     return bad;
 }
@@ -511,6 +819,9 @@ int main()
     c.world  = 3;
     c.state0 = 0;
     failures += run_protocol(c);
+    failures += run_fanout(8, 40, 0xFFFFFFFDu);
+    failures += run_fanout(4, 60, 0x00FFFFFAu); // crosses a sequence number with 24 zero low bits
+    failures += run_fanout(1, 10, 0);
     failures += run_missing_peer();
     std::printf("%s\n", failures == 0 ? "PASS" : "FAIL");
     return failures == 0 ? 0 : 1;

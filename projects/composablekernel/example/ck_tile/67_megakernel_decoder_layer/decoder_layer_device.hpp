@@ -54,7 +54,9 @@ DevBuf make_buf(int dev, const std::vector<T>& v)
     return b;
 }
 
-/// Split count of a SmallMGemmPhase (cost model of example 66's auto_splits).
+/// Split count of a SmallMGemmPhase (cost model of example 66's auto_splits) for a stage whose
+/// items are dealt to @p grid workgroups. More than one split is only considered while every
+/// workgroup still gets at most one item of the stage.
 inline index_t
 gemm_splits(index_t n_blocks, index_t windows, index_t waves, index_t stages, index_t grid)
 {
@@ -63,6 +65,8 @@ gemm_splits(index_t n_blocks, index_t windows, index_t waves, index_t stages, in
     const index_t smax = std::max<index_t>(1, std::min<index_t>(64, windows / waves));
     for(index_t s = 1; s <= smax; ++s)
     {
+        if(s > 1 && n_blocks * s > grid)
+            break;
         const double rounds = std::ceil(double(n_blocks) * s / grid);
         const double c      = rounds * (double(windows) / s / waves + stages);
         if(c < best_c * (1 - 1e-9))
@@ -144,17 +148,50 @@ struct LayerPolicy : ck_tile::megakernel_default_policy
 #ifndef L67_TILED_REDUCE
 #define L67_TILED_REDUCE 1
 #endif
-// World >= 4 with tiled reduces: two-level all-reduce (1): the two logical devices of a chip
-// reduce first (on the chip, no fabric), then one rank per chip and parity exchanges the chip
-// sums. Half the bytes on the fabric; the fp32 summation order becomes ((r0 + r1) + (r2 + r3)) ...
+// Tiled reduces: two-level all-reduce. The two logical devices of a chip reduce first (on the
+// chip, no fabric), then one rank per chip and parity exchanges the chip sums. Half the bytes on
+// the fabric; the fp32 summation order becomes ((r0 + r1) + (r2 + r3)) ...
+// 0: never; 1 (default): from world 8; 2: from world 4. At world 4 the flat reduce is faster
+// (2026-12-11: one stage of 22 us against two of 14 + 16 us).
 #ifndef L67_HIER_REDUCE
 #define L67_HIER_REDUCE 1
 #endif
-// World > 1: the all-gathers of z and of its scales as push z, push scales, take z, take scales
-// (1), so the two exchanges are in flight together, instead of one fused all-gather after the
-// other (0).
+// The all-gathers of z and of its scales as push z, push scales, take z, take scales, so the two
+// exchanges are in flight together, instead of one fused all-gather after the other.
+// 0: never; 1 (default): from world 8; 2: at every world above 1. At world 4 the fused form is
+// as fast with two stages fewer (2026-12-11: 28 us against 32 us for the four).
 #ifndef L67_SPLIT_ZGATHER
 #define L67_SPLIT_ZGATHER 1
+#endif
+
+// The router (GEMM + top-8) and the pooler both read only the post-attention norm. 1 (default):
+// they run side by side, the router on the first workgroups of the grid and the pooler, the
+// all-gather of p and the pre-expert norm on the rest (Megakernel::SetWorkgroups); the MoE then
+// waits for both. 0: one after the other, each on the whole grid.
+#ifndef L67_ROUTER_BESIDE_POOLER
+#define L67_ROUTER_BESIDE_POOLER 1
+#endif
+
+// Work item of the MoE expert GEMVs: L67_MOE_TILE_N output features, on L67_MOE_TILE_N / 16 row
+// strips x L67_MOE_KSPLIT K ranges = 4 waves. 64 x 1 (default): four strips, every wave streams
+// the whole K. 32 x 2: two strips, each K half on its own wave, added through LDS. Half as many
+// items and no K reduction: TP4 414 -> 395 us per layer (2026-12-11).
+#ifndef L67_MOE_TILE_N
+#define L67_MOE_TILE_N 64
+#endif
+#ifndef L67_MOE_KSPLIT
+#define L67_MOE_KSPLIT 1
+#endif
+
+// The gathers of the tensor-parallel MoE (z with its scales, y). 1: the expert GEMVs' epilogues
+// send each result to every rank as they compute it (ck_tile::xgpu_fanout, the "register fan-out"
+// of facebookresearch/sgl-muse-mega), so the transfer overlaps the GEMVs and one take stage each
+// is left: z's scales ride with z, and the stages ag_zs, ag_z_take and ag_zs_take are empty.
+// 0 (default): all-gather stages read the finished buffers back and send them.
+// NOT YET RUN ON A GPU (written 2026-12-14, compiled, packet protocol checked on the host by
+// tile_example_megakernel_xgpu_cpu_check): keep it off until it has passed the example's checks.
+#ifndef L67_MOE_FANOUT
+#define L67_MOE_FANOUT 0
 #endif
 
 template <bool kSmall, int kWorld, bool kFp8, int kMaxM>
@@ -167,6 +204,8 @@ struct DecoderLayer
     // The collectives' compile-time world bound: exactly the instance's world.
     static constexpr index_t kXW = kWorld;
     static_assert(kWorld <= kMaxWorld, "world above the example's host tables");
+    // See L67_MOE_FANOUT.
+    static constexpr bool kFan = kWorld > 1 && (L67_MOE_FANOUT != 0);
 
     // One workgroup size for every stage: the attention phase is fixed at 4 waves (128 Q rows,
     // one combine thread each), so all phases are instantiated with 4 waves = 128 threads on
@@ -199,8 +238,13 @@ struct DecoderLayer
     using AgBf16  = ck_tile::XgpuAllGatherPhase<ck_tile::xgpu_sentinel_codec<bf16_t>, kWaves, kXW>;
     using AgBytes = ck_tile::XgpuAllGatherPhase<ck_tile::xgpu_ll_codec, kWaves, kXW>;
     using PreExp  = ck_tile::MkNormQuantPhase<P, kWaves, ck_tile::MkActQuant::kMxFp8>;
-    using GateUp  = ck_tile::MoeGateUpPhase<fp8_t, P, 32, 2, kThreads>;
-    using Down    = ck_tile::MoeDownPhase<fp8_t, I, 32, 2, kThreads>;
+    using ZSink = std::conditional_t<kFan, ck_tile::moe_z_fanout<kXW>, ck_tile::moe_mx::local_sink>;
+    using YSink = std::conditional_t<kFan, ck_tile::moe_y_fanout<kXW>, ck_tile::moe_mx::local_sink>;
+    using GateUp =
+        ck_tile::MoeGateUpPhase<fp8_t, P, L67_MOE_TILE_N, L67_MOE_KSPLIT, kThreads, ZSink>;
+    using Down  = ck_tile::MoeDownPhase<fp8_t, I, L67_MOE_TILE_N, L67_MOE_KSPLIT, kThreads, YSink>;
+    using ZTake = ck_tile::XgpuFanoutTakePhase<ck_tile::xgpu_ll_tag_codec, kWaves, kXW>;
+    using YTake = ck_tile::XgpuFanoutTakePhase<ck_tile::xgpu_sentinel_codec<bf16_t>, kWaves, kXW>;
     using Combine = ck_tile::MoeCombinePhase<bf16_t, P, kTopK, kThreads>;
     using PostFf =
         ck_tile::MkResidualNormPhase<H, kWaves, ck_tile::MkFirstNorm::kInputScaled, float, kXW>;
@@ -230,9 +274,12 @@ struct DecoderLayer
     // pushes, polls and normalises a whole 8192-wide row, and only M workgroups are busy).
     static constexpr bool kSolo  = kWorld == 1;
     static constexpr bool kTiled = !kSolo && (L67_TILED_REDUCE != 0);
-    static constexpr bool kHier =
-        kTiled && kWorld >= 4 && kWorld % 2 == 0 && (L67_HIER_REDUCE != 0);
-    static constexpr bool kZSplit = !kSolo && (L67_SPLIT_ZGATHER != 0);
+    static constexpr bool kHier  = kTiled && kWorld % 2 == 0 &&
+                                  kWorld >= (L67_HIER_REDUCE == 2 ? 4 : 8) &&
+                                  (L67_HIER_REDUCE != 0);
+    static constexpr bool kZSplit =
+        !kSolo && !kFan && kWorld >= (L67_SPLIT_ZGATHER == 2 ? 2 : 8) && (L67_SPLIT_ZGATHER != 0);
+    static constexpr bool kSide = L67_ROUTER_BESIDE_POOLER != 0;
     // A stage that a configuration turns off (a collective that is a no-op at world 1, ...): the
     // stage numbers, arguments and trace keep one shape for every world.
     using Null = ck_tile::MegakernelNullPhase<kWaves>;
@@ -244,6 +291,10 @@ struct DecoderLayer
     using PickH = std::conditional_t<kHier, Hier, Flat>;
     template <typename Split, typename Fused>
     using PickZ = std::conditional_t<kZSplit, Split, Fused>;
+    template <typename Side, typename Serial>
+    using PickS = std::conditional_t<kSide, Side, Serial>;
+    template <typename Fan, typename Gather>
+    using PickF = std::conditional_t<kFan, Fan, Gather>;
     using ArTile =
         ck_tile::XgpuAllReducePhase<float, kWaves, ck_tile::xgpu_store_epilogue<float>, kXW>;
     using AgPush = ck_tile::
@@ -254,11 +305,13 @@ struct DecoderLayer
     using S6  = PickH<ArTile, Null>;                   // all-reduce across the chips
     using S7  = PickT<PostAttn, Null>;                 // row norms on the reduced sum
     using S11 = Pick<AgBf16, Null>;
-    using S14 = Pick<PickZ<AgPush, AgBytes>, Null>; // z: push, or the fused all-gather
-    using S15 = Pick<PickZ<AgPush, AgBytes>, Null>; // z scales: push, or the fused all-gather
-    using S16 = PickZ<AgTake, Null>;                // take z
-    using S17 = PickZ<AgTake, Null>;                // take z scales
-    using S19 = Pick<AgBf16, Null>;
+    // z: the fan-out's take (with the scales), the split gather's push, or the fused all-gather
+    using S14 = Pick<PickF<ZTake, PickZ<AgPush, AgBytes>>, Null>;
+    // z scales: nothing (fan-out), the split gather's push, or the fused all-gather
+    using S15 = Pick<PickF<Null, PickZ<AgPush, AgBytes>>, Null>;
+    using S16 = PickZ<AgTake, Null>;              // take z
+    using S17 = PickZ<AgTake, Null>;              // take z scales
+    using S19 = Pick<PickF<YTake, AgBf16>, Null>; // y: the fan-out's take, or the all-gather
     using S22 = Pick<PickT<ArTile, ArFfn>, PostFf>;
     using S23 = PickH<ArTile, Null>;
     using S24 = PickT<PostFf, Null>;
@@ -278,18 +331,21 @@ struct DecoderLayer
         St<stage::router_gemm, RouterG,                            //  8 router logits (replicated)
            PickT<All<stage::norm_attn>, All<stage::ar_attn>>>,
         St<stage::router_topk, RouterF, All<stage::router_gemm>>,  //  9 sigmoid + bias top-8 -> route table
-        St<stage::pooler, GemmBf16, All<stage::router_topk>>,      // 10 pooler, N-sharded
+        St<stage::pooler, GemmBf16,                                // 10 pooler, N-sharded
+           PickS<PickT<All<stage::norm_attn>, All<stage::ar_attn>>, All<stage::router_topk>>>,
         St<stage::ag_p, S11, All<stage::pooler>>,                  // 11 all-gather p
         St<stage::pre_exp_quant, PreExp,                           // 12 pre_expert_norm + MXFP8
            Pick<Rows<stage::ag_p>, All<stage::pooler>>>,
-        St<stage::moe_gate_up, GateUp, All<stage::pre_exp_quant>>, // 13 gate/up + SwiGLU + requant, N-sharded
+        St<stage::moe_gate_up, GateUp, All<stage::pre_exp_quant>,  // 13 gate/up + SwiGLU + requant, N-sharded
+           PickS<All<stage::router_topk>, ck_tile::no_dependency>>,
         St<stage::ag_z, S14, All<stage::moe_gate_up>>,             // 14 all-gather z (fp8), or its push
         St<stage::ag_zs, S15,                                      // 15 all-gather z scales (e8m0), or its push
            PickZ<All<stage::ag_z>, Rows<stage::ag_z>>>,
         St<stage::ag_z_take, S16, All<stage::ag_zs>>,              // 16 split: take z
         St<stage::ag_zs_take, S17, Rows<stage::ag_z_take>>,        // 17 split: take z scales
         St<stage::moe_down, Down,                                  // 18 down, N-sharded, full K
-           Pick<PickZ<All<stage::ag_zs_take>, All<stage::ag_zs>>, All<stage::moe_gate_up>>>,
+           Pick<PickF<All<stage::ag_z>, PickZ<All<stage::ag_zs_take>, All<stage::ag_zs>>>,
+                All<stage::moe_gate_up>>>,
         St<stage::ag_y, S19, All<stage::moe_down>>,                // 19 all-gather y
         St<stage::moe_combine, Combine,                            // 20 post_expert_norm + sum
            Pick<All<stage::ag_y>, All<stage::moe_down>>>,
@@ -451,10 +507,25 @@ struct DecoderLayer
         const Exchange ex_zs   = Exchange::make<AgBytes>(W, slot_zs);
         const uint32_t slot_y  = AgBf16::SlotBytes(R, P / W * 2);
         const Exchange ex_y    = Exchange::make<AgBf16>(W, slot_y);
+        // L67_MOE_FANOUT: the take phases use ex_z and ex_y as the all-gathers lay them out.
+        static_assert(ZTake::kBuffers == AgBytes::kBuffers &&
+                      ZTake::kFillWord == AgBytes::kFillWord && ZTake::kExpand == AgBytes::kExpand);
+        static_assert(YTake::kBuffers == AgBf16::kBuffers &&
+                      YTake::kFillWord == AgBf16::kFillWord && YTake::kExpand == AgBf16::kExpand);
 
         L67_HIP_CHECK(hipSetDevice(0));
         const index_t resident = MK::MaxResidentGridSize(ck_tile::stream_config{nullptr});
         const index_t grid     = opt.grid > 0 ? std::min<index_t>(opt.grid, resident) : resident;
+
+        // Workgroups of the router's range (kSide); the pooler branch gets the rest.
+        const index_t r_tiles = E / RouterG::kExpertsPerItem;
+        const index_t rwg =
+            !kSide ? 0
+                   : std::clamp<index_t>(opt.router_wgs > 0 ? opt.router_wgs : grid / 3,
+                                         std::min<index_t>(r_tiles, grid / 2),
+                                         grid / 2);
+        const index_t router_grid = rwg > 0 ? rwg : grid;
+        const index_t pool_grid   = grid - rwg;
 
         // Split counts (functions of the grid, same on every rank).
         const index_t qkvg_splits =
@@ -462,12 +533,11 @@ struct DecoderLayer
         const index_t o_splits =
             gemm_splits(H / GemmF32::kNRows, QHr * kHeadDim / 64, kWaves, kStagesG, grid);
         const index_t pool_splits =
-            gemm_splits(P / W / GemmBf16::kNRows, H / 64, kWaves, kStagesG, grid);
+            gemm_splits(P / W / GemmBf16::kNRows, H / 64, kWaves, kStagesG, pool_grid);
         const index_t unp_splits =
             gemm_splits(H / GemmF32::kNRows, P / W / 64, kWaves, kStagesG, grid);
-        const index_t r_tiles = E / RouterG::kExpertsPerItem;
         const index_t r_splits =
-            std::min<index_t>(std::max<index_t>(1, grid / r_tiles), H / RouterG::kKUnit);
+            std::min<index_t>(std::max<index_t>(1, router_grid / r_tiles), H / RouterG::kKUnit);
         const index_t attn_tiles = ck_tile::integer_divide_ceil(M, Attn::kRowsPerHead) * KVHr;
         const index_t attn_splits =
             Attn::ChooseNumSplits(attn_tiles, Attn::MaxSpanKeys(d.kv_len(), M, d.window()), grid);
@@ -774,11 +844,22 @@ struct DecoderLayer
                                       I,
                                       r * (I / W),
                                       r,
-                                      W};
+                                      W,
+                                      {}};
+            if constexpr(kFan) // z and its scales go to every rank's exchange
+                a11.sink = typename ZSink::Args{ex_z.template view<kXW>(r, opt.spin), I / W};
             // 13 / 14 all-gather z and its scales (raw bytes, in place)
             const auto a12 = [&]() {
                 if constexpr(kSolo)
                     return typename Null::Args{};
+                else if constexpr(kFan) // the take: z and, from the packets' tags, its scales
+                    return typename ZTake::Args{ex_z.template view<kXW>(r, opt.spin),
+                                                b.z.p,
+                                                b.zs.as<uint8_t>(),
+                                                R,
+                                                I / W,
+                                                table.topk_ids,
+                                                table.num_experts};
                 else
                     return typename S14::Args{ex_z.template view<kXW>(r, opt.spin),
                                               b.z.as<uint8_t>() + r * (I / W),
@@ -790,7 +871,7 @@ struct DecoderLayer
                                               long_index_t(I / W)};
             }();
             const auto a13 = [&]() {
-                if constexpr(kSolo)
+                if constexpr(kSolo || kFan)
                     return typename Null::Args{};
                 else
                     return typename S15::Args{ex_zs.template view<kXW>(r, opt.spin),
@@ -840,11 +921,22 @@ struct DecoderLayer
                                     P,
                                     r * (P / W),
                                     r,
-                                    W};
+                                    W,
+                                    {}};
+            if constexpr(kFan) // y goes to every rank's exchange
+                a14.sink = typename YSink::Args{ex_y.template view<kXW>(r, opt.spin), P / W * 2};
             // 16 all-gather y (in place)
             const auto a15 = [&]() {
                 if constexpr(kSolo)
                     return typename Null::Args{};
+                else if constexpr(kFan)
+                    return typename YTake::Args{ex_y.template view<kXW>(r, opt.spin),
+                                                b.y.p,
+                                                nullptr,
+                                                R,
+                                                P / W * 2,
+                                                table.topk_ids,
+                                                table.num_experts};
                 else
                     return typename AgBf16::Args{ex_y.template view<kXW>(r, opt.spin),
                                                  b.y.as<bf16_t>() + r * (P / W),
@@ -954,6 +1046,16 @@ struct DecoderLayer
             rk[r].counters.alloc(r, size_t(MK::NumCounters(args)) * 4);
             rk[r].counters.fill(0);
             kargs.push_back(MK::MakeKargs(args, rk[r].counters.as<uint32_t>()));
+            if(rwg > 0)
+            {
+                auto& k = kargs.back();
+                MK::SetWorkgroups(k, MK::template kStageIndex<stage::router_gemm>, 0, rwg);
+                MK::SetWorkgroups(k, MK::template kStageIndex<stage::router_topk>, 0, rwg);
+                MK::SetWorkgroups(k, MK::template kStageIndex<stage::pooler>, rwg, pool_grid);
+                MK::SetWorkgroups(k, MK::template kStageIndex<stage::ag_p>, rwg, pool_grid);
+                MK::SetWorkgroups(
+                    k, MK::template kStageIndex<stage::pre_exp_quant>, rwg, pool_grid);
+            }
             bool ok = true;
             ck_tile::static_for<0, MK::kNumStages, 1>{}([&](auto i) {
                 using Ph      = typename MK::template phase_t<i.value>;
@@ -982,6 +1084,7 @@ struct DecoderLayer
         info.pool_splits   = pool_splits;
         info.unpool_splits = unp_splits;
         info.router_splits = r_splits;
+        info.router_wgs    = rwg;
         info.attn_splits   = attn_splits;
 
         auto launch_all = [&]() {
