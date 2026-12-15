@@ -1392,7 +1392,7 @@ TEST(TestGpuResampleBwdPlanBuilder, IsApplicableValidatesShapeAndRank)
     {
         const auto source = createValidResampleBwdGraph(true, ResampleMode::MAXPOOL);
         const std::unique_ptr<GraphT> graphT(GetGraph(source.GetBufferPointer())->UnPack());
-        graphT->tensors[1]->dims = {1, 1, 5, 4};
+        graphT->tensors[1]->dims = {1, 1, 6, 4};
         flatbuffers::FlatBufferBuilder fbb;
         fbb.Finish(CreateGraph(fbb, graphT.get()));
         const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(

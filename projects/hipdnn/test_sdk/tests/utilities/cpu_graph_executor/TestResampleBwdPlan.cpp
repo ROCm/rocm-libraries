@@ -390,7 +390,7 @@ TEST(TestResampleBwdPlanBuilder, RejectsInvalidGeometryAndAttributes)
 
     // dy / dx / index shape mismatch
     checkDeclined([](GraphT& g) { g.tensors[0]->dims = {1, 1, 3, 2}; });
-    checkDeclined([](GraphT& g) { g.tensors[1]->dims = {1, 1, 5, 4}; });
+    checkDeclined([](GraphT& g) { g.tensors[1]->dims = {1, 1, 6, 4}; });
     checkDeclined([](GraphT& g) { g.tensors[2]->dims = {1, 1, 3, 2}; });
 
     // Batch / channel mismatch

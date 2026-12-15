@@ -286,6 +286,7 @@ TEST(TestCpuFpReferenceResampleFwd, RejectsUnsupportedRanks)
 TEST(TestCpuFpReferenceResampleFwd, RejectsInvalidPostPaddingAndShape)
 {
     const Tensor<float> x({1, 1, 4, 4});
+    const Tensor<float> x5({1, 1, 5, 5});
     Tensor<float> y({1, 1, 2, 2});
 
     // postPadding >= window
@@ -294,9 +295,10 @@ TEST(TestCpuFpReferenceResampleFwd, RejectsInvalidPostPaddingAndShape)
             x, y, {0, 0}, {2, 0}, {2, 2}, {2, 2}, ResampleMode::MAXPOOL, PaddingMode::ZERO_PAD)),
         std::runtime_error);
 
-    // Output shape does not match postPadding
+    // Output shape does not match postPadding:
+    // (5 + 0 + 1 - 2) / 2 + 1 = 3 != 2 (whereas post={0,0} gives 2)
     EXPECT_THROW(
         (CpuFpReferenceResampleFwd::forward<float, float, float>(
-            x, y, {0, 0}, {1, 1}, {2, 2}, {2, 2}, ResampleMode::MAXPOOL, PaddingMode::ZERO_PAD)),
+            x5, y, {0, 0}, {1, 1}, {2, 2}, {2, 2}, ResampleMode::MAXPOOL, PaddingMode::ZERO_PAD)),
         std::runtime_error);
 }
