@@ -316,6 +316,23 @@ cross-engine parity test and the representative golden above.
 
 **Sign-off:** rocKE attention maintainer, 2026-10-30.
 
+**Recorded `NOT_YET_IMPLEMENTED` scope clauses (`xcd_local` / `qk_lookahead`):**
+
+- **`persist_decode="xcd_local"` on `gfx950`:** `PersistXcdLocal` is
+  arch-neutral (same `{nqb, num_query_heads, gqa}` fast-division triple as
+  `hq_minor_swz`, which gfx950 runs), but `Gfx950AttentionDenseSpec.supported_persist_decodes()`
+  excludes it because it has not yet been validated or timed on gfx950.
+  Unblocked by enabling it on gfx950 with gfx950 numeric, C++ spec-vector, and
+  benchmark verification.
+- **`qk_lookahead=True` scope clauses on `gfx942`:** `supports_attention_dense()`
+  in `library/kernels/gfx942/attention_dense.py` restricts `qk_lookahead` via
+  `NOT_YET_IMPLEMENTED` gates to BF16 D128 top-left causal attention on the
+  persistent grid with `block_m=256`, `block_n=64`, `lds_num_buffers=2`,
+  `v_reg_prefetch=True`, `causal_diag_split=True`, `lds_row_pad=0`, CFVST with
+  `v_row_pad=0` and V swizzle, `persist_decode="xcd_local"`, and no LSE,
+  additive bias, sliding window, sinks, paged KV, `kv_segments > 1`, `iglp`,
+  `pv_priority`, or `pv_sched_fence_mask`.
+
 ## 8. Tiling primitives — Python-only authoring layer
 
 **Subsystem:** `python/rocke/helpers/tiling/` (the fragment verbs, `TileMma`, the MMA catalog

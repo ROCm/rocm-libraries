@@ -233,6 +233,21 @@ other. Each still accumulates in order, so the scores match the non-pipelined
 body exactly. K `ds_read`s are issued up to three ahead of the MFMA that uses
 them (`QK_READ_AHEAD`).
 
+The issue-cycle cost constants in `library/kernels/gfx942/attention_dense.py`
+were hand-read from the `llvm23`-compiled gfx942 `qk_lookahead` ISA (the exact
+compiler build / HSACO snapshot and a per-instruction derivation script were not
+recorded; re-deriving them requires inspecting the compiled `qk_lookahead`
+disassembly for the target LLVM flavor):
+
+| Constant(s) | Value (issue cycles) | Role |
+|---|---:|---|
+| `C_MX`, `C_MSK`, `C_ALPHA`, `C_RS` | 2, 4, 28, 4 | Row max (per element, 2 per `v_max3`), causal mask (per element), `alpha`, O rescale (per element) |
+| `C_P_SUB`, `C_P_EXP`, `C_P_ADD`, `C_P_RND`, `C_P_WORD` | 4, 16, 4, 8, 4 | Per P element / pack half (`C_EXP = 24`, `C_PACK = 40`) |
+| `C_VST_B`, `C_VLD_B` | 32, 16 | Per V(j+1) store item and load item in Region B |
+| `C_PV_VRD`, `C_PV_KDMA`, `C_PV_KSALU` | 8, 4, 16 | PV fixed costs: V reads, K DMA row, next DMA row SALU |
+| `HEAD_PRE` | 44 | Row-max VALU budget placed before MFMA #1 |
+| Inline Region B / PV fixed terms | 4 (+4 XOR), 8, 4, 4 | K `ds_read_b128` (+ swizzle XOR), V-load `soffset` SALU, next-pack `v_addr`, `s_flat` score scale |
+
 ### 1d. K XOR swizzle instead of a row pad
 
 K rows are stored with no row pad (`lds_row_pad=0`). Instead, each row's 16 B
@@ -278,10 +293,12 @@ equals that budget (`test_qk_lookahead_lds_budget_is_what_comgr_allocates`).
 
 A persistent decode decides which work item (one query block of one Q head in
 one batch) each persistent CTA runs in each round. `xcd_local` takes its layout
-from the spec: X = `chiplet_num_xcds` XCDs, NP = `num_persistent` CTAs
-(NP / X CTAs per XCD) and Hq / X Q heads per XCD, so it needs Hq and NP
-divisible by X. The measured layout is 8 XCDs, 304 CTAs (38 per XCD), Hq 32 and
-Hkv 8 or 16. Like the shared decodes, it reads batch, the sequence lengths and
+from the spec: X = `chiplet_num_xcds` XCDs (a static spec field defaulting to 8,
+not queried from the device; a mismatch preserves correctness and weakens only
+L2 locality), NP = `num_persistent` CTAs (NP / X CTAs per XCD) and Hq / X Q
+heads per XCD, so it needs Hq and NP divisible by X. The measured layout is 8
+XCDs, 304 CTAs (38 per XCD), Hq 32 and Hkv 8 or 16. Like the shared decodes, it
+reads batch, the sequence lengths and
 both head counts as kernel params, and divides by NQB (query blocks per head,
 ⌈Sq / `block_m`⌉), Hq / X and the GQA ratio through the `nqb`, `num_query_heads`
 and `gqa` fast-division pairs.
