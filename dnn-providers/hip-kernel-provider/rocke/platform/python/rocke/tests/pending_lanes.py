@@ -955,6 +955,15 @@ PENDING: tuple[PendingTest, ...] = (
         "library/tests/test_selector_cpp_parity.py",
     ),
     _SCHEDULED_TIERS.waiting(
+        "library/tests/test_attention_dense_gfx950_strided_matches_packed.py",
+        "its tiles between each body's smallest and largest are exhaustive: the "
+        "pull-request entry deselects them (-m 'not exhaustive') and "
+        "rocke_library_attention_cpu_exhaustive_pytest, a comprehensive-tier entry "
+        "no CI job runs yet, runs them",
+        _LIBRARY,
+        node="test_strided_body_at_packed_strides_moves_the_packed_bytes",
+    ),
+    _SCHEDULED_TIERS.waiting(
         "library/tests/test_conv_dgrad_correctness.py",
         "its full-sample class is exhaustive: the pull-request entries deselect it "
         "(-m 'not exhaustive') and rocke_library_conv_dgrad_sweep_gpu_pytest, a "

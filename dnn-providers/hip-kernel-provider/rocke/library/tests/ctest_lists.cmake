@@ -334,6 +334,8 @@ set(_ROCKE_LIBRARY_ATTENTION_CPU_TESTS
     "test_attention_dense_prefill_builder_gfx950.py"
     "test_attention_dense_paged_launch.py"
     "test_attention_dense_gfx950_varlen_kv_bound.py"
+    # Its exhaustive cases (the tiles between each body's smallest and largest)
+    # run in rocke_library_attention_cpu_exhaustive_pytest below.
     "test_attention_dense_gfx950_strided_matches_packed.py"
     "test_attention_dense_spec_vectors.py"
     "test_attention_dense_varlen_offsets.py"
@@ -413,14 +415,24 @@ set(_ROCKE_LIBRARY_ATTENTION_CPU_TESTS
 # The rocKE umbrella sets the requirement when it stages the provider's pack
 # headers (tests/hkp_packs); standalone platform builds leave it off, so the
 # reduce LDS cases skip there when no copy exists.
-set(_ROCKE_LIBRARY_ATTENTION_CPU_ARGUMENTS -m "not gpu" -v -rs --timeout=30)
+set(_ROCKE_LIBRARY_ATTENTION_CPU_OPTIONS -v -rs --timeout=30)
 if(ROCKE_REQUIRE_INSTALLED_HKP_PACK_HEADERS)
-  list(APPEND _ROCKE_LIBRARY_ATTENTION_CPU_ARGUMENTS --rocke-require-hkp-pack-headers)
+  list(APPEND _ROCKE_LIBRARY_ATTENTION_CPU_OPTIONS --rocke-require-hkp-pack-headers)
 endif()
 rocke_library_pytest_entry(rocke_library_attention_cpu_pytest WORKERS
   TESTS ${_ROCKE_LIBRARY_ATTENTION_CPU_TESTS}
-  ARGUMENTS ${_ROCKE_LIBRARY_ATTENTION_CPU_ARGUMENTS}
+  ARGUMENTS -m "not gpu and not exhaustive" ${_ROCKE_LIBRARY_ATTENTION_CPU_OPTIONS}
   LABELS ckc python attention host standard
+  TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
+
+# The exhaustive cases of the same files, which the entry above deselects: the
+# strided gfx950 dense bodies at every legal tile between each body's smallest
+# and largest. Scheduled CI only (the comprehensive tier); no CI job runs that
+# tier today (AICK-3471), so until one does these cases run only by hand.
+rocke_library_pytest_entry(rocke_library_attention_cpu_exhaustive_pytest WORKERS
+  TESTS ${_ROCKE_LIBRARY_ATTENTION_CPU_TESTS}
+  ARGUMENTS -m "exhaustive and not gpu" ${_ROCKE_LIBRARY_ATTENTION_CPU_OPTIONS}
+  LABELS ckc python attention host comprehensive full
   TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 
 # Library attention backward CPU tests (no GPU): the backward tuning registries
