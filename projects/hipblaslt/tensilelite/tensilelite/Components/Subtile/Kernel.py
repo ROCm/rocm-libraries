@@ -1835,7 +1835,7 @@ def mainLoop(writer, kernel):
   if (mxopt.enabled(kernel, 'aligned-scale-reads')
   ):
       mxopt.aligned_scale_reads.aligned_scale_reads_release_scale_address(writer)
-  if (mxopt.enabled(kernel, 'cross-tile-lds-prefetch')
+  if (mxopt.enabled(kernel, 'cross-tile-lds-prefetch', exclude_variants=('n2048','mt256'))
   ):
       mxopt.cross_tile_lds_prefetch.cross_tile_lds_prefetch_release_weight_half_buffers(writer)
   if (mxopt.enabled(kernel, 'preshuffle-to-registers', exclude_variants=('mt16',))

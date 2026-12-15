@@ -4066,7 +4066,9 @@ class KernelWriterAssembly(KernelWriter):
     moduleArgs = Module("load arguments")
     moduleRegInit = Module("Init regs")
     pass
-    pass
+    if (mxopt.enabled(kernel, 'cross-tile-lds-prefetch', exclude_variants=('n2048', 'mt256'))
+    ):
+        mxopt.cross_tile_lds_prefetch.cross_tile_lds_prefetch_allocate_weight_half_buffers(self)
     if (mxopt.enabled(kernel, 'preshuffle-to-registers', exclude_variants=('mt16',))
     ):
         mxopt.preshuffle_to_registers.preshuffle_to_registers_allocate_entry_address(self)
