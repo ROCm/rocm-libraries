@@ -62,7 +62,7 @@ rocblas_status rocblas_gemm_batched_ex_get_solutions(rocblas_handle    handle,
         if(!handle)
             return rocblas_status_invalid_handle;
 
-        if(!list_size)
+        if(!list_size && !handle->is_device_memory_size_query())
             return rocblas_status_invalid_pointer;
 
         const bool HPA = compute_type == rocblas_datatype_f32_r
