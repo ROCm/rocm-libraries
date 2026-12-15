@@ -10,6 +10,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <variant>
 #include <vector>
@@ -21,6 +23,7 @@
 #include <hipdnn_plugin_sdk/ingestor/DeviceProperties.hpp>
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
 
+#include "TestWorkarounds.hpp"
 #include "engines/kernel_ingestor_engine/packs/FlydslSdpaRdnaTestGraphs.hpp"
 
 /**
@@ -158,6 +161,94 @@ private:
     void* _base = nullptr;
 };
 
+#if WORKAROUND_ISSUE_17394
+namespace detail
+{
+
+struct RetiredVmmRange
+{
+    void* base = nullptr;
+    size_t size = 0;
+};
+
+/// Retains unmapped VMM virtual address ranges until test-program teardown so
+/// Linux's mmap allocator does not hand a recently unmapped VA to a new
+/// EndGuardedAllocation while stale GPU TLB entries may still reference it
+/// (WORKAROUND_ISSUE_17394).
+class RetiredVmmAddressRegistry
+{
+public:
+    void retire(void* base, size_t size)
+    {
+        if(base == nullptr || size == 0)
+        {
+            return;
+        }
+        const std::lock_guard<std::mutex> lock(_mutex);
+        _ranges.push_back(RetiredVmmRange{base, size});
+    }
+
+    template <typename FreeFn>
+    void releaseAll(const FreeFn& freeFn)
+    {
+        std::vector<RetiredVmmRange> toFree;
+        {
+            const std::lock_guard<std::mutex> lock(_mutex);
+            toFree.swap(_ranges);
+        }
+        for(const auto& range : toFree)
+        {
+            static_cast<void>(freeFn(range.base, range.size));
+        }
+    }
+
+    void releaseAll()
+    {
+        releaseAll([](void* base, size_t size) { return hipMemAddressFree(base, size); });
+    }
+
+    size_t pendingCount() const
+    {
+        const std::lock_guard<std::mutex> lock(_mutex);
+        return _ranges.size();
+    }
+
+private:
+    mutable std::mutex _mutex;
+    std::vector<RetiredVmmRange> _ranges;
+};
+
+inline RetiredVmmAddressRegistry& retiredVmmAddressRegistry()
+{
+    static RetiredVmmAddressRegistry s_registry;
+    return s_registry;
+}
+
+inline void retireVmmAddress(void* base, size_t size)
+{
+    if(base == nullptr || size == 0)
+    {
+        return;
+    }
+    class ProgramEndListener final : public ::testing::EmptyTestEventListener
+    {
+    public:
+        void OnTestProgramEnd(const ::testing::UnitTest& /*unitTest*/) override
+        {
+            retiredVmmAddressRegistry().releaseAll();
+        }
+    };
+    static std::once_flag s_listenerOnce;
+    std::call_once(s_listenerOnce, []() {
+        auto listener = std::make_unique<ProgramEndListener>();
+        ::testing::UnitTest::GetInstance()->listeners().Append(listener.release());
+    });
+    retiredVmmAddressRegistry().retire(base, size);
+}
+
+} // namespace detail
+#endif // WORKAROUND_ISSUE_17394
+
 /// A device buffer of exactly the bytes asked for that ends where its mapping ends: the
 /// following page is reserved and never mapped, so a kernel that reads or writes one element
 /// past the buffer takes a page fault (which aborts the process) instead of reading a
@@ -208,7 +299,18 @@ public:
         static_cast<void>(hipDeviceSynchronize());
         static_cast<void>(hipMemUnmap(_base, _mapped));
         static_cast<void>(hipMemRelease(_handle));
+#if WORKAROUND_ISSUE_17394
+        try
+        {
+            detail::retireVmmAddress(_base, _reserved);
+        }
+        catch(...)
+        {
+            static_cast<void>(hipMemAddressFree(_base, _reserved));
+        }
+#else
         static_cast<void>(hipMemAddressFree(_base, _reserved));
+#endif
     }
     EndGuardedAllocation(const EndGuardedAllocation&) = delete;
     EndGuardedAllocation& operator=(const EndGuardedAllocation&) = delete;
@@ -255,6 +357,16 @@ inline unsigned char repeatLaunchFill(int launch)
 {
     static constexpr std::array<unsigned char, 3> FILLS{0xFF, 0x00, 0x7F};
     return FILLS[static_cast<size_t>(launch) % FILLS.size()];
+}
+
+/// The byte the backward device suites poison gradients, dBias and workspace with before launch
+/// @p launch: 0xFF (NaN in every element width) on even launches, 0x7B on odd ones. A kernel that
+/// reads stale memory then sees two patterns. 0x7B repeated is a large finite value in f16
+/// (0x7B7B), which 0x7F (0x7F7F, NaN) is not; repeatLaunchFill's schedule differs on purpose.
+inline unsigned char poisonByteOfLaunch(int launch)
+{
+    static constexpr std::array<unsigned char, 2> POISON{0xFF, 0x7B};
+    return POISON[static_cast<size_t>(launch) % POISON.size()];
 }
 
 /// How many elements of @p again differ, bit for bit, from @p first's, and the first of them.

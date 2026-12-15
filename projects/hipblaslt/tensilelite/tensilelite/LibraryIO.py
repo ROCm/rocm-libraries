@@ -655,6 +655,68 @@ def _validateTableSolutionIndices(table, solutions, sourcePath):
         )
 
 
+#: ``MeshRegions`` dimension names, in the order of the mesh table key.
+MESH_REGION_DIMS = ("M", "N", "Batch", "K")
+#: Largest bound the runtime can hold; it reads each bound into an ``int64_t``.
+MESH_REGION_BOUND_MAX = 2**63 - 1
+
+
+def _parseMeshRegion(region: Any, position: int) -> List[int]:
+    """Flatten one ``MeshRegions`` entry to ``[M_min, M_max, N_min, N_max, B_min, B_max, K_min, K_max]``.
+
+    Bounds are inclusive and at most ``MESH_REGION_BOUND_MAX``. An omitted dimension, or -1
+    on either side, is unbounded.
+
+    Raises:
+        ValueError: If the entry is not a mapping of known dimensions to ``[min, max]``.
+    """
+    where = f"MeshRegions[{position}]"
+    if not isinstance(region, dict) or not region:
+        raise ValueError(f"{where} must be a non-empty mapping of {list(MESH_REGION_DIMS)} "
+                         f"to [min, max], got {region!r}")
+    unknown = set(region) - set(MESH_REGION_DIMS)
+    if unknown:
+        raise ValueError(f"{where} has unknown dimension(s) {sorted(unknown)}; "
+                         f"expected a subset of {list(MESH_REGION_DIMS)}")
+    flat: List[int] = []
+    for dim in MESH_REGION_DIMS:
+        bounds = region.get(dim, [-1, -1])
+        if (not isinstance(bounds, (list, tuple)) or len(bounds) != 2
+                or not all(isinstance(b, int) and not isinstance(b, bool) for b in bounds)):
+            raise ValueError(f"{where}.{dim} must be [min, max] integers, got {bounds!r}")
+        lo, hi = bounds
+        if lo < -1 or hi < -1:
+            raise ValueError(f"{where}.{dim} bounds must be >= 0, or -1 for unbounded, got {bounds!r}")
+        if lo > MESH_REGION_BOUND_MAX or hi > MESH_REGION_BOUND_MAX:
+            raise ValueError(f"{where}.{dim} bounds must be at most {MESH_REGION_BOUND_MAX} "
+                             f"(INT64_MAX), got {bounds!r}")
+        if lo != -1 and hi != -1 and lo > hi:
+            raise ValueError(f"{where}.{dim} min exceeds max: {bounds!r}")
+        flat += [lo, hi]
+    return flat
+
+
+def _promoteMeshRegions(data: dict[str, Any]) -> None:
+    """Validate ``MeshRegions`` and carry it onto ``data["Library"]["meshRegions"]``.
+
+    Carried only when declared, so a mesh file without it produces exactly the library it did
+    before the key existed (mesh active everywhere).
+
+    Raises:
+        ValueError: On a malformed region, or the key outside a MeshBased file.
+    """
+    if "MeshRegions" not in data:
+        return
+    if data["Library"].get("distance") != "MeshBased":
+        raise ValueError("MeshRegions only applies to LibraryType MeshBased")
+
+    regions = data["MeshRegions"]
+    if not isinstance(regions, list) or not regions:
+        raise ValueError("MeshRegions must be a non-empty list; omit it to make the mesh "
+                         "active for every problem size")
+    data["Library"]["meshRegions"] = [_parseMeshRegion(r, i) for i, r in enumerate(regions)]
+
+
 def prepareLibraryLogicDict(data: dict[str, Any]) -> None:
     """Attach runtime ``Library`` fields for dict-format library logic.
 
@@ -665,7 +727,8 @@ def prepareLibraryLogicDict(data: dict[str, Any]) -> None:
     (the in-memory shape ``MasterSolutionLibrary.FromOriginalState`` expects).
     ``FreeSize`` and ``Prediction`` keep their top-level type and get a reduced
     ``Library`` shape. Other ``LibraryType`` values (e.g. ``MLPClassification``)
-    are left unchanged (mutates *data* in place).
+    are left unchanged (mutates *data* in place). MeshBased files may also
+    declare ``MeshRegions``; see :func:`_promoteMeshRegions`.
 
     Args:
         data: Root mapping loaded from dict-format library logic.
@@ -674,7 +737,7 @@ def prepareLibraryLogicDict(data: dict[str, Any]) -> None:
         None.
 
     Raises:
-        None.
+        ValueError: If ``MeshRegions`` is malformed or misplaced.
     """
     libraryType = data["LibraryType"]
     if libraryType in ("FreeSize", "Prediction"):
@@ -690,6 +753,8 @@ def prepareLibraryLogicDict(data: dict[str, Any]) -> None:
         data["Library"]["distance"] = libraryType
         if data.get("UseKdTree", False):
             data["Library"]["useKdTree"] = True
+    if "Library" in data:
+        _promoteMeshRegions(data)
 
 
 def reorderSolutionsParams(data: Dict[str, Any]) -> None:
@@ -972,7 +1037,9 @@ def parseLibraryLogicData(
                 rawConfig = readCustomKernelConfig(customKernelName)
                 # getCustomKernelConfig drops Features, so keep the declaration.
                 features = rawConfig.get("Features")
-                customConfig = getCustomKernelConfig(customKernelName, isp, kernelConfig=rawConfig)
+                customConfig = getCustomKernelConfig(
+                    customKernelName, isp, kernelConfig=rawConfig, problemType=problemType
+                )
             except (RuntimeError, KeyError, TypeError) as e:
                 printWarning(f"Skipping custom kernel '{customKernelName}': "
                              f"missing or invalid custom.config ({e})")

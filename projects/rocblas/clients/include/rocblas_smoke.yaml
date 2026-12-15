@@ -302,6 +302,10 @@ Definitions:
   - &transA_transB_range
     - { transA: [N,T,C], transB: [N,T,C] }
 
+  # grouped gemm and geam_ex tests only use N and T
+  - &transA_transB_range_nt
+    - { transA: [N,T], transB: [N,T] }
+
   - &dgmm_dims
     - { M:     33, N:    33, lda:    35, incx:     2, ldc:    35 }
 
@@ -318,6 +322,20 @@ Definitions:
     transA_transB: *transA_transB_range
     alpha_beta: *complex_alpha_beta_range
     matrix_size: *geam_dims
+
+  - &geam_ex_dims
+    - { M:     3, N:    33, K:    15, lda:    35, ldb:    35, ldc:    35, ldd:    35 }
+
+  - &geam_ex_alpha_beta_range
+    - { alpha:  2.0, beta:  0.0 }
+    - { alpha: -3.0, beta: -2.0 }
+
+  - &geam_ex_common_args
+    precision: *half_single_double_precisions
+    transA_transB: *transA_transB_range_nt
+    alpha_beta: *geam_ex_alpha_beta_range
+    matrix_size: *geam_ex_dims
+    geam_op: [ 0, 1 ]
 
   - &gemmt_dims
     - { N: 8, K: 8, lda: 8, ldb: 8, ldc: 8 }
@@ -440,6 +458,15 @@ Definitions:
     diag: [ N ]
     alpha_beta: *complex_alpha_beta_range
     matrix_size: *trmm_dims
+
+  - &gemm_grouped_dims
+    - { M:    32, N:    32, K:    32, lda:    32, ldb:    32, ldc:    32 }
+
+  - &gemm_grouped_ex_dims
+    - { M:    32, N:    32, K:    32, lda:    32, ldb:    32, ldc:    32, ldd:    32 }
+
+  - &gemm_grouped_alpha_beta_range
+    - { alpha: 2, beta: -1.0 }
 
   - &trsm_dims
     - { M:    8, N:    8, lda:    8, ldb:   8 }
@@ -616,6 +643,7 @@ Tests:
     api: [ C, C_64 ]
     function:
       - nrm2:  *single_double_precisions_complex_real
+      - nrm2_ex: *nrm2_ex_precisions
       - asum:  *single_double_precisions_complex_real
       - iamax: *single_double_precisions_complex_real
       - iamin: *single_double_precisions_complex_real
@@ -629,6 +657,7 @@ Tests:
     function:
       - asum_batched: *single_double_precisions_complex_real
       - nrm2_batched: *single_double_precisions_complex_real
+      - nrm2_batched_ex: *nrm2_ex_precisions
       - iamax_batched: *single_double_precisions_complex_real
       - iamin_batched: *single_double_precisions_complex_real
 
@@ -642,6 +671,7 @@ Tests:
     function:
       - asum_strided_batched: *single_double_precisions_complex_real
       - nrm2_strided_batched: *single_double_precisions_complex_real
+      - nrm2_strided_batched_ex: *nrm2_ex_precisions
       - iamax_strided_batched: *single_double_precisions_complex_real
       - iamin_strided_batched: *single_double_precisions_complex_real
 
@@ -655,7 +685,9 @@ Tests:
     function:
       - copy: *single_double_precisions_complex_real
       - dot:   *half_bfloat_single_double_complex_real_precisions
+      - dot_ex: *dot_ex_precisions
       - dotc:  *single_double_precisions_complex
+      - dotc_ex: *half_bfloat_single_double_complex_real_precisions
       - swap: *single_double_precisions_complex_real
       - rot:   *rot_precisions
       - rotm:  *single_double_precisions_complex_real
@@ -670,7 +702,9 @@ Tests:
     function:
       - copy_batched: *single_double_precisions_complex_real
       - dot_batched:   *half_bfloat_single_double_complex_real_precisions
+      - dot_batched_ex: *dot_ex_precisions
       - dotc_batched:  *single_double_precisions_complex
+      - dotc_batched_ex: *half_bfloat_single_double_complex_real_precisions
       - swap_batched: *single_double_precisions_complex_real
       - rot_batched:   *rot_precisions
       - rotm_batched:  *single_double_precisions_complex_real
@@ -685,7 +719,9 @@ Tests:
     function:
       - copy_strided_batched: *single_double_precisions_complex_real
       - dot_strided_batched:   *half_bfloat_single_double_complex_real_precisions
+      - dot_strided_batched_ex: *dot_ex_precisions
       - dotc_strided_batched:  *single_double_precisions_complex
+      - dotc_strided_batched_ex: *half_bfloat_single_double_complex_real_precisions
       - swap_strided_batched: *single_double_precisions_complex_real
       - rot_strided_batched:   *rot_precisions
       - rotm_strided_batched:  *single_double_precisions_complex_real
@@ -736,6 +772,7 @@ Tests:
     function:
       - swap: *single_double_precisions_complex_real
       - rot:   *rot_precisions
+      - rot_ex: *rot_ex_precisions
       - rotm:  *single_double_precisions_complex_real
 
   - name: blas1
@@ -748,6 +785,7 @@ Tests:
     function:
       - swap_batched: *single_double_precisions_complex_real
       - rot_batched:   *rot_precisions
+      - rot_batched_ex: *rot_ex_precisions
       - rotm_batched:  *single_double_precisions_complex_real
 
   - name: blas1
@@ -760,6 +798,7 @@ Tests:
     function:
       - swap_strided_batched: *single_double_precisions_complex_real
       - rot_strided_batched:   *rot_precisions
+      - rot_strided_batched_ex: *rot_ex_precisions
       - rotm_strided_batched:  *single_double_precisions_complex_real
 
 ###########
@@ -1068,6 +1107,14 @@ Tests:
     stride_scale: [ 1 ]
     api: [ C, C_64 ]
 
+  # geam_ex has no 64-bit API
+  - name: geam_ex
+    category: quick
+    function:
+    - geam_ex
+    arguments: *geam_ex_common_args
+    api: [ C ]
+
   - name: gemmt
     category: quick
     function:
@@ -1211,6 +1258,18 @@ Tests:
     stride_scale: [ 1 ]
     api: [ C, C_64 ]
 
+  # trsm_ex has no 64-bit API
+  - name: trsm_ex
+    category: quick
+    function:
+    - trsm_ex
+    - trsm_batched_ex
+    - trsm_strided_batched_ex
+    arguments: *trsm_common_args
+    batch_count: *batch_count_range
+    stride_scale: [ 1 ]
+    api: [ C ]
+
   - name: trtri
     category: quick
     function:
@@ -1235,12 +1294,36 @@ Tests:
     stride_scale: [ 1 ]
     api: [ C, C_64 ]
 
+  # stride_x is the group_count for the grouped gemms; each group increases batch_count and sizes by 1
+  - name: gemm_grouped_batched
+    category: quick
+    function:
+    - gemm_grouped_batched: *single_double_precisions
+    stride_x: 1
+    transA_transB: *transA_transB_range_nt
+    matrix_size: *gemm_grouped_dims
+    alpha_beta: *gemm_grouped_alpha_beta_range
+    batch_count: *batch_count_range
+    api: [ C ]
+
+  - name: gemm_grouped_batched_ex
+    category: quick
+    function:
+    - gemm_grouped_batched_ex: *nonint8_real_precisions
+    - gemm_grouped_batched_ex: *single_double_precisions_complex
+    stride_x: 1
+    transA_transB: *transA_transB_range_nt
+    matrix_size: *gemm_grouped_ex_dims
+    alpha_beta: *gemm_grouped_alpha_beta_range
+    batch_count: *batch_count_range
+    api: [ C ]
+
   - name: gemm_ex
     category: quick
     function:
     - gemm_ex
-    - gemm_ex_batched
-    - gemm_ex_strided_batched
+    - gemm_batched_ex
+    - gemm_strided_batched_ex
     arguments: *gemm_ex_common_args
     batch_count: *batch_count_range
     stride_scale: [ 1 ]

@@ -1548,7 +1548,8 @@ public:
         return _graph.get_autotune_workspace_size();
     }
 
-    /// @brief Returns the lowered graph as hipDNN JSON, or "{}" before build_operation_graph().
+    /// @brief Returns the lowered graph as hipDNN JSON, or "{}" before build_operation_graph() or
+    /// when the graph cannot be written as JSON, such as one holding a NaN or infinity.
     std::string print() const
     {
         if(!hasOperationGraphState())
