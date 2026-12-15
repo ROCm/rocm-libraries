@@ -1347,10 +1347,13 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                 // from a wave-uniform base, so the TDM fills hit L2; with
                 // Policy::kReadAheadGl2Scales also that tile's scale lines (MX, kMxScaleLds
                 // layout: per row block and K tile, kM (kN) * KPerBlock / 128 contiguous words).
-                // A partial last M (N) tile and a cluster's padding tiles would put rows past the
-                // end of A (B): the A and B rows are clamped to the tensor's last row, and the
-                // scale lines to the last row block (the prefetch policy is non-speculative, so an
-                // address past an allocation can fault).
+                // The prefetch policy is non-speculative, so an address past an allocation can
+                // fault. MX: a partial last M (N) tile and a cluster's padding tiles would put rows
+                // past the end of A (B), and a partial last K tile bytes past the end of a row:
+                // the A and B rows are clamped to the tensor's last row, the bytes to the row's
+                // end, and the scale lines to the last row block. Other types clamp only the
+                // bytes, with kReadAheadAnyK (a row clamp costs them VGPRs): M and N must be
+                // multiples of the cluster's rows, and without kReadAheadAnyK K of KPerBlock.
 #if defined(__gfx125__)
                 // the prefetch's wave-uniform setup: which operand this wave covers (A for odd
                 // cluster waves, B for even), its base, first row, row stride and lane index
@@ -1474,7 +1477,7 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                             const index_t li = (li0 + r.value * kLanes) % n_op;
                             const index_t row =
                                 kMx ? min(row0 + li / kLpr, row_end) : row0 + li / kLpr;
-                            if constexpr(Policy::kReadAheadAnyK)
+                            if constexpr(Policy::kReadAheadAnyK || kMx)
                             {
                                 // a partial last K tile: stay inside the row (A and B rows are
                                 // K-contiguous; the view's K length ends this workgroup's range)

@@ -424,19 +424,23 @@ int run(const ck_tile::ArgParser& arg, const std::string& bench_name)
                     mode.c_str());
         return 2;
     }
-    // Every K loop here takes any K, a partial last K tile included, except the read-ahead loop
-    // without kReadAheadAnyK: it runs K tiles in pairs, so keep its K to whole 128-K steps. The
-    // kernel's host check (IsSupportedArgument) rejects the rest, an odd K tile count included.
-    using RaPolicy       = typename Inst::PipelinePolicy;
-    constexpr bool kAnyK = !(RaPolicy::kReadAhead && !RaPolicy::kReadAheadAnyK);
+    // The swizzled scale layout (kMxScaleLds, kMxScaleWide) takes any K, a partial last K tile
+    // included, in every K loop but the read-ahead loop without kReadAheadAnyK, which runs K
+    // tiles in pairs; keep that loop and the gfx1250 pre-shuffle of the other scale paths to
+    // whole 128-K packs. The kernel's host check (IsSupportedArgument) rejects the rest, an odd
+    // K tile count included.
+    using RaPolicy = typename Inst::PipelinePolicy;
+    constexpr bool kAnyK =
+        Inst::Pipeline::kMxScaleSwizzled && !(RaPolicy::kReadAhead && !RaPolicy::kReadAheadAnyK);
     if(p.M <= 0 || p.N <= 0 || p.K <= 0 || (!kAnyK && p.K % 128 != 0) || k_batch < 1)
     {
-        std::printf("need M, N > 0, K > 0 (a multiple of 128 for the even-K read-ahead loop) and "
-                    "k_batch >= 1; got %d %d %d %d\n",
-                    p.M,
-                    p.N,
-                    p.K,
-                    k_batch);
+        std::printf(
+            "need M, N > 0, K > 0 (a multiple of 128 without swizzled scales or for the even-K "
+            "read-ahead loop) and k_batch >= 1; got %d %d %d %d\n",
+            p.M,
+            p.N,
+            p.K,
+            k_batch);
         return 2;
     }
     const bool sparse = mode == "verify-sparse" || (!is_verify && arg.get_str("data") == "sparse");
