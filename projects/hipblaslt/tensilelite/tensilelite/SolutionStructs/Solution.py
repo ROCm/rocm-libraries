@@ -2940,7 +2940,11 @@ class Solution(collections.abc.Mapping):
                 printRejectionReason, state)
     ):
         return
-    pass
+    if (mxopt.enabled(state, 'activation-lookahead')
+            and mxopt.activation_lookahead.activation_lookahead_validate_dependencies(
+                printRejectionReason, state)
+    ):
+        return
     if (mxopt.enabled(state, 'scale-preload')
             and mxopt.scale_preload.scale_preload_validate_dependencies(
                 printRejectionReason, state)
