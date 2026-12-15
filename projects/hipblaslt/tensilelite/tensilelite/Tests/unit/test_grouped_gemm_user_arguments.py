@@ -9,8 +9,8 @@ KernArgsVersion. The scalar loads in the branch issue with no wait between them
 and may complete in any order, so two loads that write the same SGPR leave it
 holding whichever result arrives last.
 
-Checked on the kernels of the common GroupedGemm config
-(Tests/common/groupedgemm/grouped_gemm.yaml), with each supported KernArgsVersion.
+Checked on kernels from the common GroupedGemm config with the legacy version 2
+and the default version 3 argument layouts.
 """
 
 import os
@@ -34,37 +34,47 @@ _ARCH = "gfx942"
 _EXTERNAL_BLOCK = re.compile(r"^label_LoadExternalStruct:\n(.*?)^label_LoadExternalStructEnd:",
                              re.M | re.S)
 _SGPR_VALUE = re.compile(r"^\.set (sgpr\w+), (\d+)$", re.M)
-_SCALAR_LOAD = re.compile(r"^s_load_dword\w*\s+(s\[[^\]]+\]|s\d+),", re.M)
+_SCALAR_LOAD = re.compile(
+    r"^s_load_dword\w*\s+(s\[[^\]]+\]|s\d+),\s+s\[[^\]]+\],\s+(0x[0-9a-f]+|\d+)", re.M
+)
+
+# Byte offsets and dword counts in the packed DeviceUserArguments<float> record
+# (include/Tensile/ContractionSolution.hpp), for this batched FP16 GEMM.
+_FIELDS = (
+    ("AddressD", 16, 2), ("AddressC", 24, 2), ("AddressA", 32, 2), ("AddressB", 40, 2),
+    ("StridesD", 48, 2), ("StridesC", 56, 2), ("StridesA", 64, 2), ("StridesB", 72, 2),
+    ("Alpha", 80, 1), ("Beta", 96, 1),
+)
 
 
 def _registers(destination, values):
     """The SGPR numbers a load destination such as s37, s[28:43] or
     s[sgprAddressD:sgprAddressD+1] names."""
     if not destination.startswith("s["):
-        return {int(destination[1:])}
+        return (int(destination[1:]),)
     bounds = []
     for bound in destination[2:-1].split(":"):
         name, _, offset = bound.partition("+")
         bounds.append(int(name) if name.isdigit() else values[name] + int(offset or 0))
-    return set(range(bounds[0], bounds[-1] + 1))
+    return range(bounds[0], bounds[-1] + 1)
 
 
-def _user_argument_loads(version, limit=8):
-    """[(kernel name, [registers written by each load])] for the LoadExternalStruct
-    block of each of the first kernels of the GroupedGemm config."""
+@pytest.mark.parametrize("version", [2, 3])
+def test_user_argument_loads_match_device_record(version):
     import config_harness as ch
     from tensilelite.Common.Types import DebugConfig
     from tensilelite.SolutionStructs.Naming import getKernelFileBase
     from tensilelite.create_library.run import generateKernelObjectsFromSolutions
 
     assembler, iim = ch._toolchain_for(_ARCH)
-    results = []
+    limit = 8
     with ch._isolated_globals_with_isa(iim):
         sols = ch._solutions_from_config_unguarded(_CONFIG, assembler, iim, limit_solutions=limit,
                                                    problem_index=0, problem_fingerprint=None,
                                                    expected_fork_count=None)
         kernels = sorted(generateKernelObjectsFromSolutions(sols),
                          key=lambda k: getKernelFileBase(False, k))[:limit]
+        assert kernels
         kwa = KernelWriterAssembly(assembler, DebugConfig())
         for kernel in kernels:
             kernel["InternalSupportParams"]["KernArgsVersion"] = version
@@ -72,19 +82,15 @@ def _user_argument_loads(version, limit=8):
             assert err == 0, base
             block = _EXTERNAL_BLOCK.search(src)
             assert block, f"{base} has no LoadExternalStruct block"
-            values = {name: int(value) for name, value in _SGPR_VALUE.findall(src)}
-            loads = [_registers(d, values) for d in _SCALAR_LOAD.findall(block.group(1))]
-            results.append((base, loads))
-    return results
+            values = {name: int(value) for name, value in _SGPR_VALUE.findall(src, 0, block.start())}
+            written = {}
+            for destination, offset in _SCALAR_LOAD.findall(block.group(1)):
+                for word, register in enumerate(_registers(destination, values)):
+                    assert register not in written, f"{base} loads s{register} twice"
+                    written[register] = int(offset, 0) + 4 * word
 
-
-@pytest.mark.parametrize("version", [2, 3])
-def test_user_argument_loads_write_disjoint_registers(version):
-    results = _user_argument_loads(version)
-    assert results
-    for base, loads in results:
-        assert loads, f"{base} loads no user arguments"
-        written = set()
-        for registers in loads:
-            assert not registers & written, f"{base} loads s{sorted(registers & written)} twice"
-            written |= registers
+            for field, offset, dwords in _FIELDS:
+                register = values["sgpr" + field]
+                actual = [written.get(register + word) for word in range(dwords)]
+                expected = [offset + 4 * word for word in range(dwords)]
+                assert actual == expected, f"{base} loads {field} from {actual}, expected {expected}"
