@@ -16,6 +16,31 @@ class LocalReadLoopPlan:
   numElementPerRead: int
 
 
+def num_elements_per_block(blockWidth: float,
+                           bpe: float,
+                           bpr: int = 4) -> int:
+  """Return the number of whole elements transferred by each instruction block."""
+  bitsPerBlock = int(blockWidth * bpr * 8)
+  bitsPerElement = int(bpe * 8)
+  return bitsPerBlock // bitsPerElement
+
+
+def num_elements_per_read(blockWidth: float,
+                          bpeDS: float,
+                          bpe: float,
+                          lrvwTile: int,
+                          convertAfterDS: bool,
+                          useF32XEmulation: bool,
+                          bpr: int = 4) -> int:
+  needsConvertAfterDS = convertAfterDS and bpe != bpeDS
+  if needsConvertAfterDS and not useF32XEmulation:
+    return 1
+  numElements = num_elements_per_block(blockWidth, bpe, bpr)
+  if numElements == 0:
+    return 0
+  return max(1, numElements // lrvwTile)
+
+
 def make_local_read_loop_plan(vectorWidth: int,
                               bpeDS: float,
                               bpe: float,
@@ -37,11 +62,13 @@ def make_local_read_loop_plan(vectorWidth: int,
       (vectorWidth * bpeDS) / (tileBlockWidth * 4))
   numReadsPerUnroll = ceil(
       bpeDS * miInputPerThUnroll / (unrollBlockWidth * 4))
-  if convertAfterDS and not useF32XEmulation:
-    numElementPerRead = 1
-  else:
-    numElementPerRead = int(
-        int(blockWidth * 4) // bpe // lrvwTile)
+  numElementPerRead = num_elements_per_read(
+      blockWidth=blockWidth,
+      bpeDS=bpeDS,
+      bpe=bpe,
+      lrvwTile=lrvwTile,
+      convertAfterDS=convertAfterDS,
+      useF32XEmulation=useF32XEmulation)
   return LocalReadLoopPlan(
       numTilePerInst, miInputPerThUnroll, numVectorsPerTile,
       numReadsPerVector, numReadsPerUnroll, numElementPerRead)
