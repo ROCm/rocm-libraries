@@ -71,6 +71,12 @@ WEAVE_UNIT_BLOCK = 'block'
 # with no variation, so it is a constant rather than a tuning axis.
 PRELOOP_GR_CLUSTER_SIZE = 6
 
+# Bound on the main-loop copies of every assignment path.  A copy is a full
+# loop body, so this is the code-size bound: the free-list search gives up
+# after this many unroll iterations and the deterministic lcm formula may not
+# exceed it.  Shipped kernels and the test corpus use at most 6.
+MAX_UNROLL = 8
+
 
 class UnschedulableKernelError(RuntimeError):
     """The scheduler cannot fit this candidate kernel within its resources.
@@ -2089,7 +2095,7 @@ class LogicalScheduler:
         if not self._assign_vgpr_tiles_free_list_pass(pad_short_partitions=True):
             cfg = self.config
             raise UnschedulableKernelError(
-                f"assign_vgpr_tiles did not converge after 8 unroll "
+                f"assign_vgpr_tiles did not converge after {MAX_UNROLL} unroll "
                 f"iterations (MFMA tiles {cfg.numMFMATilesM}x{cfg.numMFMATilesN}, "
                 f"partitions {cfg._partitionSizesM}x{cfg._partitionSizesN})")
 
@@ -2098,7 +2104,6 @@ class LogicalScheduler:
 
         cfg = self.config
         numK = cfg.numSubIterK
-        MAX_UNROLL = 8
 
         lr_grans = {'A': cfg.lrA, 'B': cfg.lrB}
         if cfg.hasScale:
@@ -2398,6 +2403,11 @@ class LogicalScheduler:
         pgr0 = cfg.pgr == 0
         if pgr0:
             unroll_factor = 1
+        if unroll_factor > MAX_UNROLL:
+            raise UnschedulableKernelError(
+                f"main loop needs {unroll_factor} copies, above the limit of {MAX_UNROLL} "
+                f"(MFMA tiles {cfg.numMFMATilesM}x{cfg.numMFMATilesN}, pgr {cfg.pgr}, "
+                f"plr {cfg.plr}, numSubIterK {numK})")
 
         # Partition-directed PLR keeps the operand-set count it was designed
         # against: 2 for the double-buffered data tensors, 1 for the
