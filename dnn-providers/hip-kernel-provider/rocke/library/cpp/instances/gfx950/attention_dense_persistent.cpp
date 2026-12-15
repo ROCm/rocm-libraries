@@ -1,11 +1,14 @@
 // Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 #include "attention_dense_internal.hpp"
+
 #include "rocke/helper_helper_rocke.instances.gfx942.attention_tiled_2d.h"
 #include "rocke/helper_rocke.helpers.attention.h"
 #include "rocke/helper_rocke.helpers.mfma_attention.h"
 #include "rocke/helper_rocke.helpers.schedule.h"
+#include "rocke/instance_attention_dense_strides.h"
 #include "rocke/instance_lse_store_internal.h"
+#include <cassert>
 
 #include <algorithm>
 #include <cstdio>
@@ -32,7 +35,9 @@ struct Persistent
     const int waves = rocke_attention_dense_spec_num_waves(&p), n_per = bm / bn;
     const int k_steps = d / 16, d_tiles = d / 32, kk_steps = bn / 16, n_sub = bn / 32;
     const int n_scores = n_sub * 16, n_carry = 2 + d_tiles + kk_steps;
-    const int rows_per_instr = 128 / d, rows_per_wave = bn / waves;
+    // One LDS-DMA instruction moves 64 lanes x dma.narrow dwords of 2-byte elements.
+    const LdsDmaDwords dma = lds_dma_dwords(b);
+    const int rows_per_instr = (64 * dma.narrow * 2) / d, rows_per_wave = bn / waves;
     const int64_t n_ktiles = (int64_t(p.seqlen_kv) + (p.ragged ? bn - 1 : 0)) / bn;
     const int64_t nqb = (int64_t(p.seqlen_q) + (p.ragged ? bm - 1 : 0)) / bm;
     const int sw = p.sliding_window, right = s.right_bound;
@@ -41,6 +46,8 @@ struct Persistent
     const bool kbound
         = p.ragged && p.seqlen_kv % bn && (!p.causal || int64_t(p.seqlen_q) + right > p.seqlen_kv);
     const bool runtime = rocke_gfx950_attention_dense_runtime_shape(&s);
+    // Only the runtime-shape body addresses through the stride kernargs.
+    const bool strided = reads_dense_strides(s);
     const bool wide = s.wide_lds_dma, fold_scale = sw == 0, early_k = fold_scale && d == 128;
     const int loop_vmcnt = s.partial_vmcnt_prefetch ? bn * d / (waves * 64 * 8) : 0;
     const int exp_per = rocke_gfx950_attention_dense_resolved_exp_per_pv_step(&s);
@@ -58,7 +65,13 @@ struct Persistent
     {
         V lds{}, addr{}, rsrc{}, base_ptr{}, num_records{};
         int bytes_per_buf{}, group_bytes{};
+        // Strided body: the tensor's token stride, its slab's num_records, the
+        // per-lane part of its tile loads, and this work item's slab (the rsrc is
+        // rebuilt per work item; scalar_dma_offset rebases one per DMA instead).
+        V token_stride{}, slab_bytes{}, lane_part{}, slab{};
     } kt, vt;
+    rocke_dense_stride_params_t stride_args{};
+    V s_q{}, s_o{};
     V zero_soff{}, q_rsrc{}, k_lane_grp{}, k_sub_col{};
 
     // Re-established per work item, inside the grid-stride loop.
@@ -167,6 +180,8 @@ struct Persistent
             sinks = pointer_param(b, "sink_ptr", dtype, false, 16);
         if(s.emit_lse)
             lse = pointer_param(b, "lse_ptr", rocke_f32(), true, 4);
+        // The 12 stride params, last; only the strided body reads them.
+        stride_args = rocke_declare_dense_stride_params(b);
         qk_scale = OP(fmul, scale, f(log2e));
     }
 
@@ -224,12 +239,30 @@ struct Persistent
             return runtime ? OP(mul, OP(mul, rt.batch, rt.seqlen_kv), OP(mul, stride_k_p, c(2)))
                            : c(int64_t(p.batch) * p.seqlen_kv * p.num_kv_heads * d * 2);
         };
-        kt.base_ptr = k;
-        kt.num_records = kv_extent();
-        kt.rsrc = OP(buffer_rsrc, k, kt.num_records);
-        vt.base_ptr = v;
-        vt.num_records = kv_extent();
-        vt.rsrc = OP(buffer_rsrc, v, vt.num_records);
+        if(strided)
+        {
+            // Each tensor's own token stride. The slab bound does not depend on the
+            // work item, so it is computed once per workgroup.
+            s_q = rocke_dense_stride(&stride_args, ROCKE_DENSE_STRIDE_Q, ROCKE_DENSE_STRIDE_TOKEN);
+            kt.token_stride
+                = rocke_dense_stride(&stride_args, ROCKE_DENSE_STRIDE_K, ROCKE_DENSE_STRIDE_TOKEN);
+            vt.token_stride
+                = rocke_dense_stride(&stride_args, ROCKE_DENSE_STRIDE_V, ROCKE_DENSE_STRIDE_TOKEN);
+            s_o = rocke_dense_stride(&stride_args, ROCKE_DENSE_STRIDE_O, ROCKE_DENSE_STRIDE_TOKEN);
+            kt.slab_bytes = rocke_dense_slab_bytes(
+                b, rt.seqlen_kv, kt.token_stride, d, ROCKE_DENSE_ELEM_BYTES);
+            vt.slab_bytes = rocke_dense_slab_bytes(
+                b, rt.seqlen_kv, vt.token_stride, d, ROCKE_DENSE_ELEM_BYTES);
+        }
+        else
+        {
+            kt.base_ptr = k;
+            kt.num_records = kv_extent();
+            kt.rsrc = OP(buffer_rsrc, k, kt.num_records);
+            vt.base_ptr = v;
+            vt.num_records = kv_extent();
+            vt.rsrc = OP(buffer_rsrc, v, vt.num_records);
+        }
         if(p.ragged)
             q_rsrc
                 = OP(buffer_rsrc, q, c(int64_t(p.batch) * p.seqlen_q * p.num_query_heads * d * 2));
@@ -237,6 +270,29 @@ struct Persistent
         OP(zext, OP(to_sgpr_u32, OP(mul, wave, c(64 * 16))), rocke_i64());
         if(wide)
             wave_s = OP(to_sgpr_u32, wave);
+        if(strided)
+        {
+            // Lane parts of the K/V tile loads: independent of the work item and the KV
+            // tile, so computed once per workgroup.
+            // Under scalar_dma_offset, within the wave's rows: the wave's rows go into
+            // each DMA's descriptor.
+            const KvLaneOffsets lane_parts
+                = wide ? dense_kv_lane_offsets_wide(
+                             b, kt.token_stride, vt.token_stride, lane, wave_s)
+                  : s.scalar_dma_offset
+                      ? dense_kv_lane_voffsets_in_wave(
+                            b, kt.token_stride, vt.token_stride, lane, rows_per_instr, d)
+                      : dense_kv_lane_offsets(b,
+                                              kt.token_stride,
+                                              vt.token_stride,
+                                              lane,
+                                              wave,
+                                              rows_per_wave,
+                                              rows_per_instr,
+                                              d);
+            kt.lane_part = lane_parts.k;
+            vt.lane_part = lane_parts.v;
+        }
         if(runtime)
         {
             rt.nqb = OP(div, rt.seqlen_q, c(bm));
@@ -258,6 +314,28 @@ struct Persistent
         if(!work.hkv)
             work.hkv = decode_hkv(b, s, rt, work.hq);
         q_tok0 = OP(add, OP(mul, work.qb, c(bm)), OP(mul, wave, c(32)));
+        if(strided)
+        {
+            // This work item's slabs: Q from its slab with its own token stride, K and V
+            // buffer resources over theirs (O's slab is rebuilt in the epilogue).
+            V q_slab = rocke_emit_dense_slab_ptr(
+                b, &stride_args, q, work.bt, work.hq, ROCKE_DENSE_STRIDE_Q);
+            kt.slab = rocke_emit_dense_slab_ptr(
+                b, &stride_args, k, work.bt, work.hkv, ROCKE_DENSE_STRIDE_K);
+            if(!s.scalar_dma_offset)
+                kt.rsrc = OP(buffer_rsrc, kt.slab, kt.slab_bytes);
+            vt.slab = rocke_emit_dense_slab_ptr(
+                b, &stride_args, v, work.bt, work.hkv, ROCKE_DENSE_STRIDE_V);
+            if(!s.scalar_dma_offset)
+                vt.rsrc = OP(buffer_rsrc, vt.slab, vt.slab_bytes);
+            V q_lane = dense_row_offset(b, s_q, lane_m, work.qb, bm, wave);
+            for(int ks = 0; ks < k_steps; ++ks)
+            {
+                V col = OP(add, c(ks * 16), d_base);
+                q_packs[ks] = OP(global_load_vN, q_slab, OP(add, q_lane, col), dtype, 8, 16);
+            }
+            return work;
+        }
         V q_base = OP(add, OP(mul, OP(mul, work.bt, sq()), stride_q()), OP(mul, work.hq, c(d)));
         k_base = OP(add, OP(mul, OP(mul, work.bt, skv()), stride_k()), OP(mul, work.hkv, c(d)));
         V q_tok = OP(add, q_tok0, lane_m);
@@ -285,29 +363,16 @@ struct Persistent
                dwords,
                0);
         };
-        if(wide)
+        if(strided && wide)
         {
-            // Each slab line holds eight rows of 64 elements plus its pad.
-            V n_in_wave = OP(div, lane, c(8));
-            V d_bucket = OP(mod, lane, c(8));
+            // Slab-relative offsets: the lane part plus the tile and pass row term
+            // through a scalar register, plus 64 columns per repeat.
             for(int pass = 0; pass < 8 / waves; ++pass)
             {
                 V line_id = OP(add, wave_s, c(pass * waves));
-                V row = OP(add, key0, OP(add, OP(mul, n_in_wave, c(8)), line_id));
-                V src;
-                if(runtime)
-                {
-                    V lane_part
-                        = OP(add,
-                             OP(mul, OP(add, OP(mul, n_in_wave, c(8)), line_id), stride_k()),
-                             OP(mul, d_bucket, c(8)));
-                    src = OP(add,
-                             lane_part,
-                             OP(to_sgpr_u32, OP(add, k_base, OP(mul, key0, stride_k()))));
-                }
-                else
-                    src = OP(
-                        add, OP(add, k_base, OP(mul, row, stride_k())), OP(mul, d_bucket, c(8)));
+                V row_u
+                    = OP(to_sgpr_u32, OP(mul, OP(add, key0, c(pass * waves)), tile.token_stride));
+                V src = OP(add, tile.lane_part, row_u);
                 for(int rpt = 0; rpt < d / 64; ++rpt)
                 {
                     V line = OP(add,
@@ -315,41 +380,127 @@ struct Persistent
                                 c(rpt * (bn / 8) * tile.group_bytes));
                     V dst = OP(
                         smem_ptr_add, tile.addr, OP(add, buf_off, OP(zext, line, rocke_i64())));
-                    issue(dst, OP(add, src, c(rpt * 64)), 4);
+                    issue(dst, OP(add, src, c(rpt * 64)), dma.wide);
+                }
+            }
+        }
+        else if(strided)
+        {
+            // Slab-relative offsets with the tensor's own token stride. Without
+            // scalar_dma_offset the LDS destination keeps the packed body's per-row VGPR
+            // form; with it, the scalar form of the packed scalar-offset loader.
+            const int step = rows_per_instr, n_issue = rows_per_wave / rows_per_instr;
+            if(s.scalar_dma_offset)
+            {
+                // The wave's rows and LDS groups from the SGPR wave index, as the packed
+                // scalar-offset loader forms them: the LDS destination is a scalar too.
+                V wave_sgpr = OP(to_sgpr_u32, wave);
+                V wave_row0 = OP(mul, wave_sgpr, c(rows_per_wave));
+                V wave_grp0 = rows_per_instr == 1 ? wave_row0 : OP(mul, wave_sgpr, c(n_issue));
+                strided_rebased_dmas(
+                    b,
+                    n_issue,
+                    lds_group_destination(b, tile.addr, buf_off, wave_grp0, tile.group_bytes),
+                    {.slab = tile.slab,
+                     .slab_bytes = tile.slab_bytes,
+                     .token_stride = tile.token_stride,
+                     .first_row = OP(add, key0, wave_row0),
+                     .rows_per_issue = step},
+                    tile.lane_part,
+                    zero_soff,
+                    dma.narrow);
+                return;
+            }
+            V row_off{};
+            if(rows_per_instr == 1)
+            {
+                V row0 = OP(mul, wave, c(rows_per_wave));
+                row_off
+                    = OP(add, buf_off, OP(zext, OP(mul, row0, c(tile.group_bytes)), rocke_i64()));
+            }
+            V row_u = OP(to_sgpr_u32, OP(mul, key0, tile.token_stride));
+            V step_elems = step == 1 ? tile.token_stride : OP(mul, tile.token_stride, c(step));
+            for(int it = 0; it < n_issue; ++it)
+            {
+                V dst;
+                if(rows_per_instr == 1)
+                    dst = OP(smem_ptr_add, tile.addr, row_off);
+                else
+                {
+                    V grp = OP(add, OP(mul, wave, c(n_issue)), c(it));
+                    dst = OP(
+                        smem_ptr_add,
+                        tile.addr,
+                        OP(add, buf_off, OP(zext, OP(mul, grp, c(tile.group_bytes)), rocke_i64())));
+                }
+                issue(dst, OP(add, tile.lane_part, row_u), dma.narrow);
+                if(it + 1 < n_issue)
+                {
+                    row_u = OP(to_sgpr_u32, OP(add, row_u, step_elems));
+                    if(rows_per_instr == 1)
+                        row_off = OP(add, row_off, c64(tile.group_bytes));
+                }
+            }
+        }
+        else if(wide)
+        {
+            // Each slab line holds eight rows of 64 elements plus its pad.
+            const DmaLanePosition lane_pos = wide_dma_lane_position(b, lane);
+            for(int pass = 0; pass < 8 / waves; ++pass)
+            {
+                V line_id = OP(add, wave_s, c(pass * waves));
+                V row = OP(add, key0, OP(add, lane_pos.row(), line_id));
+                V src;
+                if(runtime)
+                {
+                    V lane_part = OP(add,
+                                     OP(mul, OP(add, lane_pos.row(), line_id), stride_k()),
+                                     lane_pos.column());
+                    src = OP(add,
+                             lane_part,
+                             OP(to_sgpr_u32, OP(add, k_base, OP(mul, key0, stride_k()))));
+                }
+                else
+                    src = OP(add, OP(add, k_base, OP(mul, row, stride_k())), lane_pos.column());
+                for(int rpt = 0; rpt < d / 64; ++rpt)
+                {
+                    V line = OP(add,
+                                OP(mul, line_id, c(tile.group_bytes)),
+                                c(rpt * (bn / 8) * tile.group_bytes));
+                    V dst = OP(
+                        smem_ptr_add, tile.addr, OP(add, buf_off, OP(zext, line, rocke_i64())));
+                    issue(dst, OP(add, src, c(rpt * 64)), dma.wide);
                 }
             }
         }
         else if(rows_per_instr == 1)
         {
+            const DmaLanePosition lane_pos = narrow_dma_lane_position(b, lane, d, rows_per_instr);
             if(s.scalar_dma_offset)
             {
                 V w_s = OP(to_sgpr_u32, wave);
-                V voff_bytes = OP(mul, OP(mul, lane, c(2)), c(2));
+                V voff_bytes = OP(mul, lane_pos.column(), c(2));
                 V wave_row0 = OP(mul, w_s, c(rows_per_wave));
                 V stride_bytes = OP(mul, stride_k(), c(2));
                 V soff_base = OP(
                     add, OP(mul, k_base, c(2)), OP(mul, OP(add, key0, wave_row0), stride_bytes));
-                for(int r = 0; r < rows_per_wave; ++r)
-                {
-                    V row = OP(add, wave_row0, c(r));
-                    V off = OP(
-                        add, buf_off, OP(zext, OP(mul, row, c(tile.group_bytes)), rocke_i64()));
-                    V dst = OP(smem_ptr_add, tile.addr, off);
-                    V soff_bytes
-                        = r == 0 ? soff_base : OP(add, soff_base, OP(mul, c(r), stride_bytes));
-                    V rebased_ptr
-                        = OP(global_ptr_offset, tile.base_ptr, OP(zext, soff_bytes, rocke_i64()));
-                    // Keep num_records in SGPRs via s_max_i32; select(ult) folds to VALU usub.sat.
-                    V rem_records = OP(smax, OP(sub, tile.num_records, soff_bytes), c(0));
-                    V wave_rsrc = OP(buffer_rsrc, rebased_ptr, rem_records);
-                    OP(async_buffer_load_lds_addr, wave_rsrc, dst, voff_bytes, zero_soff, 1, 0);
-                }
+                rebased_dmas(
+                    b,
+                    rows_per_wave,
+                    lds_group_destination(b, tile.addr, buf_off, wave_row0, tile.group_bytes),
+                    {.base_ptr = tile.base_ptr,
+                     .num_records = tile.num_records,
+                     .first_byte = soff_base,
+                     .issue_bytes = stride_bytes,
+                     .lane_voffset = voff_bytes,
+                     .zero_soffset = zero_soff,
+                     .dwords = dma.narrow});
             }
             else
             {
                 V row0 = OP(mul, wave, c(rows_per_wave));
                 V off = OP(add, buf_off, OP(zext, OP(mul, row0, c(tile.group_bytes)), rocke_i64()));
-                V gcol = OP(mul, lane, c(2));
+                V gcol = lane_pos.column();
                 V lane_off{}, row_u{}, elem{};
                 if(runtime)
                 {
@@ -362,7 +513,7 @@ struct Persistent
                 for(int r = 0; r < rows_per_wave; ++r)
                 {
                     V dst = OP(smem_ptr_add, tile.addr, off);
-                    issue(dst, runtime ? OP(add, lane_off, row_u) : elem, 1);
+                    issue(dst, runtime ? OP(add, lane_off, row_u) : elem, dma.narrow);
                     if(r + 1 < rows_per_wave)
                     {
                         off = OP(add, off, c64(tile.group_bytes));
@@ -376,8 +527,9 @@ struct Persistent
         }
         else
         {
-            V sub_row = OP(div, lane, c(d / 2));
-            V col = OP(mul, OP(mod, lane, c(d / 2)), c(2));
+            const DmaLanePosition lane_pos = narrow_dma_lane_position(b, lane, d, rows_per_instr);
+            V sub_row = lane_pos.row();
+            V col = lane_pos.column();
             int groups = rows_per_wave / rows_per_instr;
             if(s.scalar_dma_offset)
             {
@@ -389,21 +541,17 @@ struct Persistent
                 V grp_stride_bytes = OP(mul, stride_bytes, c(rows_per_instr));
                 V soff_base = OP(
                     add, OP(mul, k_base, c(2)), OP(mul, OP(add, key0, wave_row0), stride_bytes));
-                for(int it = 0; it < groups; ++it)
-                {
-                    V grp = OP(add, wave_grp0, c(it));
-                    V off = OP(
-                        add, buf_off, OP(zext, OP(mul, grp, c(tile.group_bytes)), rocke_i64()));
-                    V dst = OP(smem_ptr_add, tile.addr, off);
-                    V soff_bytes = it == 0 ? soff_base
-                                           : OP(add, soff_base, OP(mul, c(it), grp_stride_bytes));
-                    V rebased_ptr
-                        = OP(global_ptr_offset, tile.base_ptr, OP(zext, soff_bytes, rocke_i64()));
-                    // Keep num_records in SGPRs via s_max_i32; select(ult) folds to VALU usub.sat.
-                    V rem_records = OP(smax, OP(sub, tile.num_records, soff_bytes), c(0));
-                    V wave_rsrc = OP(buffer_rsrc, rebased_ptr, rem_records);
-                    OP(async_buffer_load_lds_addr, wave_rsrc, dst, voff_bytes, zero_soff, 1, 0);
-                }
+                rebased_dmas(
+                    b,
+                    groups,
+                    lds_group_destination(b, tile.addr, buf_off, wave_grp0, tile.group_bytes),
+                    {.base_ptr = tile.base_ptr,
+                     .num_records = tile.num_records,
+                     .first_byte = soff_base,
+                     .issue_bytes = grp_stride_bytes,
+                     .lane_voffset = voff_bytes,
+                     .zero_soffset = zero_soff,
+                     .dwords = dma.narrow});
             }
             else
             {
@@ -415,7 +563,8 @@ struct Persistent
                         add, buf_off, OP(zext, OP(mul, grp, c(tile.group_bytes)), rocke_i64()));
                     V dst = OP(smem_ptr_add, tile.addr, off);
                     V gkey = OP(add, OP(add, key0, row0), sub_row);
-                    issue(dst, OP(add, OP(add, k_base, OP(mul, gkey, stride_k())), col), 1);
+                    issue(
+                        dst, OP(add, OP(add, k_base, OP(mul, gkey, stride_k())), col), dma.narrow);
                 }
             }
         }
@@ -894,7 +1043,7 @@ struct Persistent
         return phase(c(1), upper, init.data(), "nkt", "", false, p.causal, kbound);
     }
 
-    void epilogue(V wi, V upper, const V* res)
+    void epilogue(V wi, V qb, V upper, const V* res)
     {
         wait_barrier(0);
         V last_vbuf = OP(mod, OP(add, upper, c(nbuf - 1)), c(nbuf));
@@ -914,9 +1063,22 @@ struct Persistent
         // Decode again from the live outer IV: do not carry batch/head through
         // the KV loop, or elide the repeated/dead nodes of this second decode.
         auto e = decode_persistent(b, s, rt, wi);
-        V base = OP(add, OP(mul, OP(mul, e.bt, sq()), stride_q()), OP(mul, e.hq, c(d)));
-        V qtok = OP(add, q_tok0, rocke__mfma_32x32_c_col(b, lane, 0));
-        V row = OP(add, base, OP(mul, qtok, stride_q()));
+        V o_ptr = o, qtok, row;
+        if(strided)
+        {
+            // O from its own slab (the re-decoded batch and head) with its own token
+            // stride; the row offset is slab relative.
+            o_ptr = rocke_emit_dense_slab_ptr(b, &stride_args, o, e.bt, e.hq, ROCKE_DENSE_STRIDE_O);
+            V o_row = rocke__mfma_32x32_c_col(b, lane, 0);
+            qtok = OP(add, q_tok0, o_row);
+            row = dense_row_offset(b, s_o, o_row, qb, bm, wave);
+        }
+        else
+        {
+            V base = OP(add, OP(mul, OP(mul, e.bt, sq()), stride_q()), OP(mul, e.hq, c(d)));
+            qtok = OP(add, q_tok0, rocke__mfma_32x32_c_col(b, lane, 0));
+            row = OP(add, base, OP(mul, qtok, stride_q()));
+        }
         V d_half = OP(mul, lane_h, c(4));
         V has_key{};
         if(s.emit_lse || (window_empty && runtime))
@@ -933,7 +1095,7 @@ struct Persistent
             OP(region_enter, guard.then_region);
         }
         emit_o_store(b,
-                     o,
+                     o_ptr,
                      row,
                      d_half,
                      std::span(o_acc).first(d_tiles),
@@ -965,7 +1127,7 @@ struct Persistent
         prime(init, start, work.hq);
         auto res = kv_phases(work.qb, start, upper, init);
         if(rocke_ir_builder_ok(b))
-            epilogue(outer.iv, upper, res);
+            epilogue(outer.iv, work.qb, upper, res);
         OP(region_leave);
         OP(ret);
     }
