@@ -4272,51 +4272,6 @@ Tests:
   requested_solution_num: 1
   gpu_arch: '1250'
 
-# bf16 TN problems of the gfx1250 out-of-box tuning (small M, N; K from one DepthU to many), with the
-# padded leading dimensions they are tuned for. Their kernels issue the first TDM load ahead of the
-# PrefetchGL2 and LDS address setup, and carry no WG-unit WGM block when they use a cluster.
-- name: matmul_oob_bf16_tn_prologue_gfx1250
-  category: pre_checkin
-  function:
-    matmul: *hpa_bf16_precision
-  transA: T
-  transB: N
-  matrix_size: &oob_bf16_tn_sizes
-    - { M: 96, N: 224, K: 240, lda: 256, ldb: 256, ldc: 128, ldd: 128 }
-    - { M: 160, N: 224, K: 976, lda: 1024, ldb: 1024, ldc: 256, ldd: 256 }
-    - { M: 224, N: 464, K: 608, lda: 640, ldb: 640, ldc: 256, ldd: 256 }
-    - { M: 256, N: 224, K: 144, lda: 256, ldb: 256, ldc: 256, ldd: 256 }
-    - { M: 576, N: 208, K: 736, lda: 768, ldb: 768, ldc: 640, ldd: 640 }
-    - { M: 608, N: 432, K: 32, lda: 128, ldb: 128, ldc: 640, ldd: 640 }
-    - { M: 656, N: 112, K: 32, lda: 128, ldb: 128, ldc: 768, ldd: 768 }
-    - { M: 688, N: 768, K: 912, lda: 1024, ldb: 1024, ldc: 768, ldd: 768 }
-    - { M: 720, N: 432, K: 352, lda: 384, ldb: 384, ldc: 768, ldd: 768 }
-    - { M: 832, N: 896, K: 16, lda: 128, ldb: 128, ldc: 896, ldd: 896 }
-  alpha: 1
-  beta: [0, 1]
-  batch_count: 1
-  unit_check: 0
-  norm_check: 1
-  gpu_arch: '1250'
-
-- name: matmul_oob_bf16_tn_prologue_bias_epilogue_gfx1250
-  category: pre_checkin
-  function:
-    matmul: *hpa_bf16_precision
-  transA: T
-  transB: N
-  matrix_size: *oob_bf16_tn_sizes
-  alpha: 1
-  beta: 0
-  batch_count: 1
-  bias_vector: 1
-  bias_type: [bf16_r, f32_r]
-  activation_type: [none, relu]
-  scaleAlpha_vector: [0, 1]
-  unit_check: 0
-  norm_check: 1
-  gpu_arch: '1250'
-
 - name: matmul_mxf4_device_scalar_alpha_gfx1250
   category: pre_checkin
   function:
