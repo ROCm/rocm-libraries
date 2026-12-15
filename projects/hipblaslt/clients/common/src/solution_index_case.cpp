@@ -437,6 +437,8 @@ std::variant<Arguments, hipblaslt_client::UnsupportedSolution>
     if(options.reductionBlocks <= 0 || !std::isfinite(options.alpha)
        || !std::isfinite(options.beta))
         return unsupported("invalid case options");
+    if(!p.useBeta && options.beta != 0)
+        return unsupported("nonzero beta for a solution without beta");
     if(solution.index < 0 || !mapping.macroTile.x || !mapping.macroTile.y)
         return unsupported("invalid solution index or macro tile");
     if(p.sparse || p.useGateResidual || p.fusedA2A != TensileLite::FusedA2A::Disabled)
@@ -474,35 +476,48 @@ std::variant<Arguments, hipblaslt_client::UnsupportedSolution>
     if(!(a && b && c && cmp))
         return unsupported("datatype the client cannot express");
 
-    // Sizes: one macro tile, and K covering reductionBlocks complete DepthU
-    // blocks per split. Persistent schedules distribute the blocks
-    // themselves; an automatic split (-1) is given two splits' worth.
+    // K covers reductionBlocks complete DepthU blocks per split. Persistent
+    // schedules distribute the blocks themselves; an automatic split (-1) is
+    // given two splits' worth. K must divide among the splits and cover whole
+    // MX scale blocks; being a whole number of DepthU blocks is only preferred.
     int64_t const fixedSplit
         = mapping.isPersistent() || mapping.globalSplitU == -1 ? 1 : mapping.globalSplitU;
     int64_t const kSplits  = mapping.isPersistent()       ? 1
                              : mapping.globalSplitU == -1 ? 2
                                                           : mapping.globalSplitU;
-    int64_t       multiple = fixedSplit;
-    if(!multiplySize(multiple, mapping.depthU))
+    int64_t       requiredK = fixedSplit;
+    int64_t       alignedK  = fixedSplit;
+    if(!multiplySize(alignedK, mapping.depthU))
         return unsupported("invalid or overflowing reduction size");
     for(int block : {p.mxBlockA, p.mxBlockB})
-        if(block && !includeMultiple(multiple, block))
+        if(block && !(includeMultiple(requiredK, block) && includeMultiple(alignedK, block)))
             return unsupported("invalid or overflowing MX block size");
     int64_t preferredK = options.reductionBlocks;
     if(!multiplySize(preferredK, mapping.depthU) || !multiplySize(preferredK, kSplits))
         return unsupported("invalid or overflowing reduction size");
-    if(auto remainder = preferredK % multiple)
+    if(auto remainder = preferredK % alignedK)
     {
-        if(preferredK > std::numeric_limits<int64_t>::max() - (multiple - remainder))
+        if(preferredK > std::numeric_limits<int64_t>::max() - (alignedK - remainder))
             return unsupported("overflowing aligned reduction size");
-        preferredK += multiple - remainder;
+        preferredK += alignedK - remainder;
     }
-    auto sizes = chooseSizes(solution,
-                             checks,
-                             {static_cast<int64_t>(mapping.macroTile.x),
-                              static_cast<int64_t>(mapping.macroTile.y),
-                              preferredK},
-                             multiple);
+    int64_t kMultiple = alignedK;
+    if(options.reductionTail == ReductionTail::Partial)
+    {
+        if(preferredK > std::numeric_limits<int64_t>::max() - mapping.depthU / 2)
+            return unsupported("overflowing reduction tail");
+        preferredK += mapping.depthU / 2;
+        kMultiple = requiredK;
+    }
+
+    int64_t preferredM = mapping.macroTile.x;
+    int64_t preferredN = mapping.macroTile.y;
+    if(options.tiles == TileCoverage::PartialTiles)
+    {
+        preferredM += preferredM / 2;
+        preferredN = std::max<int64_t>(1, preferredN - preferredN / 4);
+    }
+    auto sizes = chooseSizes(solution, checks, {preferredM, preferredN, preferredK}, kMultiple);
     if(!sizes)
         return unsupported("no candidate found for the solution's size predicates");
     int64_t const m = sizes->m, n = sizes->n, k = sizes->k;
