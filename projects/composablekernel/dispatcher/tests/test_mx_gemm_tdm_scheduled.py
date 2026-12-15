@@ -1269,7 +1269,8 @@ def _cfg(**extra):
 
 def _name(cfg):
     """The kernel name of an MxGemmKernelConfig in this process: the codegen's kernel_name, which
-    its --list-name prints for MxGemmKernelConfig.name, without a subprocess per kernel."""
+    its --list-name prints for MxGemmKernelConfig.name, without a subprocess per kernel.
+    """
     return codegen.kernel_name(cfg.to_codegen_config())
 
 
@@ -1712,17 +1713,19 @@ class TestFp6(unittest.TestCase):
         )
 
     def test_configs(self):
-        # The FP6 configs for compute-bound, memory-bound and small problems: each lists every
-        # tuning key, builds FP6 comp_tdm_scheduled kernels only, and every value it lists
+        # The FP6 configs for compute-bound, memory-bound and small problems: each is a
+        # pipeline_tuning_config sweep (fitting sets the shape traits per problem) that lists
+        # every tuning key, builds FP6 comp_tdm_scheduled kernels only, and every value it lists
         # survives the rules on some kernel.
-        for name, count in (("comp", 44), ("mem", 10), ("small", 4128)):
+        for name, count in (("comp", 44), ("mem", 5), ("small", 3096)):
             with self.subTest(config=name):
                 path = _MX / "configs" / f"comp_tdm_scheduled_fp6_{name}_gfx1250.json"
                 config = json.loads(path.read_text())
                 self.assertEqual(
-                    set(config["tuning_config"]),
-                    {*sched.TUNING_DEFAULTS, *sched.SHAPE_DEFAULTS},
+                    shape_fit.sweep_tuning_format(path), "pipeline_tuning_config"
                 )
+                section = config["pipeline_tuning_config"]["comp_tdm_scheduled"]
+                self.assertEqual(set(section), set(sched.TUNING_DEFAULTS))
                 cfgs = mx.expand_mx_sweep(path, "gfx1250", "fp6", c_datatype="bf16")
                 self.assertEqual(len(cfgs), count)
                 self.assertEqual(
@@ -1733,15 +1736,16 @@ class TestFp6(unittest.TestCase):
                     self.assertEqual(
                         {getattr(c, key) for c in cfgs}, set(entry["values"])
                     )
-                for key, entry in config["tuning_config"].items():
+                for key, entry in section.items():
                     want = {
                         sched.normalize_tuning({key: v})[key] for v in entry["values"]
                     }
                     self.assertEqual({c.tuning[key] for c in cfgs}, want, key)
 
     def test_instance_configs(self):
-        # Example 56's FP6 instances are kernels of these configs: their policy and traits, with a
-        # bf16 C. The small config builds every kernel with edge_m.
+        # Example 56's FP6 instances are kernels of these configs, fitted to a problem that needs
+        # their traits (small_fp6: an M that is not a multiple of the tile; mab_fp6_wide: A past
+        # 2^31 bytes): their policy and traits, with a bf16 C.
         expect = {
             "small_fp6": (
                 "small",
@@ -1786,21 +1790,32 @@ class TestFp6(unittest.TestCase):
                 "<false, false, false, false, false, 0>",
             ),
         }
-        named = {
-            name: [
-                (c, _name(c))
-                for c in mx.expand_mx_sweep(
-                    _MX / "configs" / f"comp_tdm_scheduled_fp6_{name}_gfx1250.json",
-                    "gfx1250",
-                    "fp6",
-                    c_datatype="bf16",
-                )
-            ]
+        problems = {
+            "small_fp6": (200, 2048, 2048),
+            "small_fp6_rg": (200, 2048, 2048),
+            "mab_fp6": (49152, 16, 32768),
+            "mab_fp6_t128_lb3": (49152, 16, 32768),
+            "mab_fp6_wide": (65536, 16, 65536),
+            "medium_fp6": (2048, 2048, 65536),
+            "maf_fp6": (3072, 4096, 65536),
+        }
+        sweeps = {
+            name: mx.expand_mx_sweep(
+                _MX / "configs" / f"comp_tdm_scheduled_fp6_{name}_gfx1250.json",
+                "gfx1250",
+                "fp6",
+                c_datatype="bf16",
+            )
             for name in ("comp", "mem", "small")
         }
+        self.assertEqual(set(problems), set(expect))
         for case, (config, suffix, policy, traits) in expect.items():
             with self.subTest(case=case):
-                found = [c for c, n in named[config] if n.endswith("_" + suffix)]
+                m, n, k = problems[case]
+                fitted, _, _ = shape_fit.specialize_configs(
+                    sweeps[config], [{"M": m, "N": n, "K": k}]
+                )
+                found = [c for c in fitted if _name(c).endswith("_" + suffix)]
                 self.assertEqual(len(found), 1, suffix)
                 with tempfile.TemporaryDirectory() as out:
                     header = codegen.generate_kernel(

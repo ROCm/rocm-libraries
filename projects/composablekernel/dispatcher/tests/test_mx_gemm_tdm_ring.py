@@ -132,18 +132,6 @@ def _write_ring_config(
     return path
 
 
-def _write_fitted_config(src, directory):
-    """The comp_tdm_scheduled sweep src with its tuning_config as a pipeline_tuning_config section
-    (without the shape traits, which fitting sets per problem), written to directory; its path."""
-    config = json.loads(Path(src).read_text())
-    keys = set(vu.mx_pipeline_extension("comp_tdm_scheduled").shape_keys)
-    section = {k: v for k, v in config.pop("tuning_config").items() if k not in keys}
-    config["pipeline_tuning_config"] = {"comp_tdm_scheduled": section}
-    path = Path(directory) / f"fitted_{Path(src).name}"
-    path.write_text(json.dumps(config))
-    return path
-
-
 def _spec(tile=None, tuning=None, out="bf16", mnk=(0, 0, 0), **kw):
     return ring.spec_from_tile(
         {**TILE, **(tile or {})},
@@ -877,7 +865,7 @@ class TestSweepDriver(unittest.TestCase):
         # Two ring kernels: clusters 4 x 4 (example 56's MAF instance) and 2 x 4.
         cls.ring_config = _write_ring_config(cls._tmp.name, ((4, 4), (2, 4)))
         # comp_tdm_scheduled's compute-bound FP6 kernels, fitted per problem as the ring's are.
-        cls.fp6_comp = _write_fitted_config(FP6_COMP, cls._tmp.name)
+        cls.fp6_comp = FP6_COMP
 
     @classmethod
     def tearDownClass(cls):

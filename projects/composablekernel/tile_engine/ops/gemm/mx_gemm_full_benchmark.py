@@ -32,17 +32,20 @@ Examples:
     python mx_gemm_full_benchmark.py mx_gemm/configs/default_config.json \\
         --dtype fp8 --verify --devices 4 --csv mx_out.csv
 
-    # FP6 with a bf16 C on the comp_tdm_scheduled kernels for compute-bound problems:
+    # FP6 with a bf16 C on the comp_tdm_scheduled kernels for compute-bound problems, each
+    # kernel fitted to the problem's shape traits:
     python mx_gemm_full_benchmark.py comp_tdm_scheduled_fp6_comp_gfx1250.json \\
-        --dtype fp6 --c-dtype bf16 --problems my_problems.json --verify
+        --dtype fp6 --c-dtype bf16 --shape-specialize --problems my_problems.json --verify
 
     # FP6 with a bf16 C on TDM V1 and V2 (the gfx1250 full sweep):
     python mx_gemm_full_benchmark.py default_config_gfx1250.json \\
         --dtype fp6 --c-dtype bf16 --verify
 
-    # Problems with any K, each kernel padding K with zeros to the smallest K it runs:
+    # Small problems with any K, 200 of the small config's tunings, each fitted to the
+    # problem's edge and K tail:
     python mx_gemm_full_benchmark.py comp_tdm_scheduled_fp6_small_gfx1250.json \\
-        --dtype fp6 --c-dtype bf16 --pad-k kernel --max-instances 200 --problems my_problems.json
+        --dtype fp6 --c-dtype bf16 --shape-specialize --max-instances 200 \\
+        --problems my_problems.json
 
 A bare config file name is looked up in mx_gemm/configs/. When no config is
 given the driver uses bridge_ci_config_<arch>.json, a small sweep covering every
