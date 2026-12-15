@@ -197,7 +197,7 @@ typedef struct rocke_dgrad_conv_spec
     int dy_halo_kouter_pad;
     int halo_max_wo;
 
-    /* prefetch_global_regs (WIP): the register-prefetch form of the
+    /* prefetch_global_regs: the register-prefetch form of the
      * uniform_k_decode loop: tile k+1's global reads are issued into VGPRs
      * right after tile k is published to LDS and stay in flight under tile k's
      * MFMAs (LDS-only barriers). Needs uniform_k_decode; rejected with
@@ -213,6 +213,14 @@ typedef struct rocke_dgrad_conv_spec
      * Appended last; default 0 / false. Name tags "_lfw<n>", "_seqab". */
     int lds_frag_window;
     bool stage_ab_sequential;
+
+    /* dtl (gfx950, K-outer patch GEMM only): the K loop as two LDS stages
+     * filled by 16-byte DRAM->LDS DMAs (inline asm), one barrier per K tile;
+     * A a packed tile whose 16-byte chunk c of row r sits at slot
+     * c ^ (r & (min(cpr, 8) - 1)), cpr = tile_k / 8 (the slot stays in the row),
+     * B (K-outer) a packed tile whose chunk c of K row k sits at c ^ g(k).
+     * Tagged "_dtl". Mirrors DgradConvSpec.dtl. Appended last. */
+    bool dtl; /* default false */
 } rocke_dgrad_conv_spec_t;
 
 /* Default-constructed spec (every field == Python dataclass default). */
