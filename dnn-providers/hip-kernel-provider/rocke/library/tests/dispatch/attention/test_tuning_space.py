@@ -1425,7 +1425,9 @@ class TestGfx942DenseTuningSpace(unittest.TestCase):
     def test_qk_lookahead_explicit_pin_replays(self):
         """qk_lookahead is reachable as a knob pin on gfx942_dense: the flag, its
         prerequisites and the xcd_local decode it runs on. The pin replays, the
-        shipped default leaves it off, and a pin missing the decode is refused."""
+        shipped default leaves it off. The kernel accepts it on every persistent
+        decode, but dispatch refuses a pin on any decode but xcd_local (the measured
+        pairing), and a pin missing its prerequisites."""
         req = _gfx942_request(
             dtype="bf16",
             hdim_q=128,
@@ -1463,11 +1465,19 @@ class TestGfx942DenseTuningSpace(unittest.TestCase):
         self.assertFalse(
             tuning_spec_with_knobs(req, "gfx942_dense", {}).kernel_spec.qk_lookahead
         )
-        # Without the xcd_local decode, or without its prerequisites, it is refused.
+        # On any other decode (auto included) dispatch refuses the pairing; without
+        # its prerequisites the kernel refuses it.
         no_decode = {k: v for k, v in knobs.items() if k != "persist_decode"}
-        for bad in (no_decode, {"qk_lookahead": True}):
-            with self.subTest(knobs=sorted(bad)):
-                with self.assertRaisesRegex(ValueError, "NOT_YET_IMPLEMENTED"):
+        for bad, why in (
+            (no_decode, "offers qk_lookahead only with persist_decode='xcd_local'"),
+            (
+                {**knobs, "persist_decode": "qb_major"},
+                "offers qk_lookahead only with persist_decode='xcd_local'",
+            ),
+            ({"qk_lookahead": True}, "NOT_YET_IMPLEMENTED"),
+        ):
+            with self.subTest(knobs=sorted(bad.items())):
+                with self.assertRaisesRegex(ValueError, why):
                     tuning_spec_with_knobs(req, "gfx942_dense", bad)
 
     def test_pipeline_axis_values_remain_declared(self):

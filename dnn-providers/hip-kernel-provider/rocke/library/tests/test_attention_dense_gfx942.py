@@ -1640,13 +1640,6 @@ _QKLA_SCOPE_MESSAGE = (
             ),
         ),
         (
-            {"persist_decode": "qb_major"},
-            (
-                "NOT_YET_IMPLEMENTED: qk_lookahead runs only on the xcd_local "
-                "persistent decode, got persist_decode='qb_major'"
-            ),
-        ),
-        (
             {"o_store_width": 2},
             (
                 "o_store_width=2 is rejected with qk_lookahead: it stores O "
@@ -1669,7 +1662,6 @@ _QKLA_SCOPE_MESSAGE = (
         "v_row_pad64",
         "v_row_pad8_no_swizzle",
         "no_cfvst",
-        "qb_major",
         "o_store_width2",
     ],
 )
@@ -1680,6 +1672,21 @@ def test_qk_lookahead_rejects_unsupported_modes(overrides, expected_message):
     assert reason == expected_message
     with pytest.raises(ValueError, match="unsupported gfx942 attention_dense spec"):
         build_attention_dense(_qkla_spec(**overrides), arch="gfx942")
+
+
+@pytest.mark.parametrize(
+    "decode", ["auto", "qb_major", "hkv_major", "bt_hkv_minor", "hq_minor_swz"]
+)
+def test_qk_lookahead_is_legal_on_every_persistent_decode(decode):
+    """Every persistent decode feeds the same work-item body, so the gate accepts
+    qk_lookahead on each one (only dispatch keeps it to xcd_local) and it builds."""
+    assert sorted(Gfx942AttentionDenseSpec.supported_persist_decodes()) == sorted(
+        {"auto", "qb_major", "hkv_major", "bt_hkv_minor", "hq_minor_swz", "xcd_local"}
+    )
+    spec = _qkla_spec(persist_decode=decode)
+    ok, why = supports_attention_dense(spec, arch="gfx942")
+    assert ok, why
+    assert build_attention_dense(spec, arch="gfx942") is not None
 
 
 _XCD_LOCAL_SPEC = {

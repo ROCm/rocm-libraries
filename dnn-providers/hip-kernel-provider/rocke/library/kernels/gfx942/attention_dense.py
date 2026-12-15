@@ -587,12 +587,13 @@ class Gfx942AttentionDenseSpec(AttentionDenseSpec):
     #   transposed into the MFMA layout through V^T slot 1 (free until V(1) is
     #   stored in tile 0), and O is stored as whole lines through the K slots
     #   (after the last K/V reads), so neither adds LDS: K and V^T fill 64 KiB.
-    #   Needs bf16 D128 top-left causal on the persistent grid with the
-    #   xcd_local decode, block_m 256, block_n 64, lds_num_buffers=2,
-    #   v_reg_prefetch, causal_diag_split, lds_row_pad=0, the CFVST V path
-    #   (use_cfvst resolved on) with v_row_pad=0 and the V swizzle, and the
-    #   default o_store_width; no window, sinks, LSE, paging, KV segments, iglp
-    #   or PV priority/fence. Off by default.
+    #   Needs bf16 D128 top-left causal on the persistent grid (any persistent
+    #   decode: each feeds the same work-item body), block_m 256, block_n 64,
+    #   lds_num_buffers=2, v_reg_prefetch, causal_diag_split, lds_row_pad=0, the
+    #   CFVST V path (use_cfvst resolved on) with v_row_pad=0 and the V swizzle,
+    #   and the default o_store_width; no window, sinks, LSE, paging, KV segments,
+    #   iglp or PV priority/fence. Off by default. Dispatch offers it only on the
+    #   xcd_local decode, the measured pairing (dispatch/attention/dense_rules.py).
     qk_lookahead: bool = field(default=False, kw_only=True)
 
     @classmethod
@@ -1586,15 +1587,6 @@ def supports_attention_dense(
             "CFVST, causal_diag_split, lds_row_pad=0, v_row_pad=0 and the V "
             "swizzle, and no LSE, "
             "paging, KV segments, iglp or PV priority/fence"
-        )
-    # qk_lookahead runs only on the xcd_local decode (which is legal without it).
-    if spec.qk_lookahead and not (
-        spec.persistent and spec.resolved_persist_decode == PersistXcdLocal.name
-    ):
-        return False, (
-            f"NOT_YET_IMPLEMENTED: qk_lookahead runs only on the "
-            f"{PersistXcdLocal.name} persistent decode, "
-            f"got persist_decode={spec.persist_decode!r}"
         )
     # qk_lookahead stores O through LDS, so the store width is a no-op there;
     # reject an explicit width rather than silently ignoring it.

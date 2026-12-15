@@ -303,8 +303,9 @@ _GFX950_DENSE_AXES: Tuple[KnobAxis, ...] = (
 # block_n, a non-derived v_row_pad needs the swizzle off, interleave is read
 # only on the resolved qb_major decode, nonpersist_decode only on the
 # non-persistent grid, iglp_mode / the PV fence follow iglp, and qk_lookahead
-# comes last: it needs KDB, VPF, the diagonal split, lds_row_pad 0, block_m 256
-# and the xcd_local persist_decode.
+# comes last: it needs KDB, VPF, the diagonal split, lds_row_pad 0 and block_m
+# 256, and dispatch offers it only with the xcd_local persist_decode
+# (dense_rules.py ``_gfx942_dense_pairing``; the kernel accepts any decode).
 _GFX942_DENSE_AXES: Tuple[KnobAxis, ...] = (
     _values("use_cfvst", None, (True, False), enabler=True),
     _values("lds_row_pad", 8, _GFX942_LDS_ROW_PADS, enabler=True),
