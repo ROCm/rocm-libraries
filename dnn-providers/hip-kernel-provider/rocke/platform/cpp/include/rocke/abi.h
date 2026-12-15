@@ -216,8 +216,11 @@ extern "C" {
  *     was a bool) and gained zl (int) after zf, which changes its size and the
  *     offsets of every later field.
  * 28: rocke_direct_dgrad_wmma_spec_t gained pingpong, pp_group, row_ring and
- *     tap_ring at its end, which changes its size. */
-#define ROCKE_ABI_VERSION 28
+ *     tap_ring at its end, which changes its size.
+ * 29: rocke_dw_wgrad_fold_spec_t gained cols, slices and unroll at its end
+ *     (after out), which changes its size (24 -> 40 bytes on a 64-bit host)
+ *     and the struct-return of rocke_dw_wgrad_fold_spec_default(). */
+#define ROCKE_ABI_VERSION 29
 
 /* Wire ABI: the CBOR recipe/bundle/guard vocabulary this engine understands.
  * 2: list-tagged ("l") kernel attrs such as cluster_dims; level-1 engines drop them.

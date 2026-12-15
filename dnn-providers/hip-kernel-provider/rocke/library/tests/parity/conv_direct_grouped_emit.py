@@ -33,8 +33,9 @@
 # xcd_pair / swz / stride 2, the DirectWgradTiledSpec WIP knobs, the
 # WgradSlabFoldSpec, the grouped WgradGatherSpec and the tiled
 # DirectTransposeWeightsDgradSpec; from index 410 the register-reduction
-# knobs, indices 427..460 are reserved for sibling changes, and from index 461
-# the DwWgradMfmaSpec adir form), builds the kernel via the matching
+# knobs, indices 427..449 are reserved for sibling changes, from index 450 the
+# DwWgradFoldSpec block shapes, and from index 461 the DwWgradMfmaSpec adir
+# form), builds the kernel via the matching
 # build_direct_conv_* function
 # (arch=<cfg arch>) and prints
 # _native_lower(arch=<cfg arch>) to stdout so it can be byte-compared with
@@ -2928,13 +2929,51 @@ def _reg_knob_spec(idx: int):
 
 
 # ---------------------------------------------------------------------------
-# Indices 427..460 and 464..526 belong to sibling changes to this emitter. Until
-# both engines refuse them (with a refusal, not the "unknown config" that ends
-# the family), so the configs past them stay reachable.
+# Indices 427..449 and 464..526 belong to sibling changes to this emitter. Until
+# they land both engines refuse them (a ValueError here, a builder refusal in the
+# C twin; not the "unknown config" that ends the family), so the configs past
+# them stay reachable.
 # ---------------------------------------------------------------------------
 _RESERVED_CFG_BASE = 427
 #: First index past the DwWgradMfmaSpec adir block (461..463).
 _RESERVED_END_CFG_BASE = 464
+
+
+# ---------------------------------------------------------------------------
+# DwWgradFoldSpec block shapes, indices 450..460: the narrow, deep fold the
+# gfx1250 grouped WMMA wgrad runs with (cols 32, slices 32, unroll 8) on
+# gfx1250 and gfx950, wide / shallow and narrow shapes, the defaults spelled
+# out (the original kernel name), a one-load unroll; then no unroll, no
+# slices, no cols, negative cols and a 2048-thread block (slices * cols past
+# 1024), which both engines must reject. Follows the indices reserved for
+# sibling changes (427..449).
+# ---------------------------------------------------------------------------
+_FOLD_KNOB_CFG_BASE = 450
+
+
+def _fold_knob_spec(idx: int):
+    """Return (kind, spec, arch) for config ``_FOLD_KNOB_CFG_BASE + idx``, or None."""
+    F = DwWgradFoldSpec
+    table = {
+        0: (
+            F(taps=36, name="rocke_direct_wgrad_fold", cols=32, slices=32, unroll=8),
+            "gfx1250",
+        ),
+        1: (F(taps=72, cols=32, slices=32, unroll=8), "gfx950"),
+        2: (F(taps=9, cols=64, slices=8, unroll=2), "gfx950"),
+        3: (F(taps=27, name="fold27", cols=16, slices=16, unroll=4), "gfx1250"),
+        4: (F(taps=9, cols=64, slices=16, unroll=4), "gfx950"),
+        5: (F(taps=9, cols=128, slices=4, unroll=1), "gfx950"),
+        6: (F(taps=9, unroll=0), "gfx950"),
+        7: (F(taps=9, slices=0), "gfx950"),
+        8: (F(taps=9, cols=0), "gfx950"),
+        9: (F(taps=9, cols=-32), "gfx950"),
+        10: (F(taps=9, cols=64, slices=32), "gfx950"),
+    }
+    sel = table.get(idx)
+    if sel is None:
+        return None
+    return ("dw_wgrad_fold", sel[0], sel[1])
 
 
 # ---------------------------------------------------------------------------
@@ -3030,6 +3069,11 @@ def _spec(idx: int):
         raise ValueError(f"config index {idx} is reserved")
     if idx >= _DW_ADIR_CFG_BASE:
         sel = _dw_adir_spec(idx - _DW_ADIR_CFG_BASE)
+        if sel is not None:
+            return sel
+        raise SystemExit(f"unknown config index {idx}")
+    if idx >= _FOLD_KNOB_CFG_BASE:
+        sel = _fold_knob_spec(idx - _FOLD_KNOB_CFG_BASE)
         if sel is not None:
             return sel
         raise SystemExit(f"unknown config index {idx}")
