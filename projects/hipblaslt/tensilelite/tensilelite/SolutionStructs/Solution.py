@@ -257,6 +257,7 @@ def _isMx2DSubtileAScaleSupported(state):
   A carries one e8m0 per 32 rows x 32 K (MXBlockA [32, 32]) with fp8/bf8 data
   through MFMA 16x16x128 and the host pre-swizzled TN layout; B is fp8/bf8 with
   1D 32x1 scales. The mixed load-width wave base is only exercised for that pairing.
+  This refines isMx2DSubtileScale: supported implies it.
   """
   pt = state["ProblemType"]
   return (isMx2DSubtileScale(state, "MXSA")

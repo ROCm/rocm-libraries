@@ -14,7 +14,7 @@ from typing import NamedTuple, Optional, Tuple
 from rocisa.container import vgpr, sgpr, accvgpr
 from rocisa.enum import RegisterType
 
-from ...Common.MxScaleLayout import MX_SCALE_GROUP_ROWS
+from ...Common.MxScaleLayout import MX_SCALE_2D_ROWS_PER_GROUP, MX_SCALE_GROUP_ROWS
 
 
 ################################################################################
@@ -213,7 +213,7 @@ MFMA_SCALE_16x16_1B_MX32_8V = MMAScaleLayout(instM=16, blocks=1, vgprs=0.25, mxB
 # 2D A scale (one e8m0 per 32 rows x 32 K): the host keeps one scale row per 32-row group,
 # so a lane reads the scales of its K blocks and every row of the group shares them.
 MFMA_SCALE_16x16_1B_MX32x32 = MMAScaleLayout(instM=16, blocks=1, vgprs=0.25, mxBlock=32, waveSize=64,
-                                             rowsPerGroup=1)
+                                             rowsPerGroup=MX_SCALE_2D_ROWS_PER_GROUP)
 
 
 ################################################################################

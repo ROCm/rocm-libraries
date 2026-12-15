@@ -31,7 +31,7 @@ from rocisa.instruction import (
     VLShiftLeftAddU32, VLShiftLeftB32, VLShiftRightB32,
 )
 from ...Common import isMxf4SubtilePath
-from ...Common.MxScaleLayout import isMxScaleLimitTracked
+from ...Common.MxScaleLayout import MX_SCALE_2D_ROWS_PER_GROUP, isMxScaleLimitTracked
 from ...Common.ScaleAlphaVec import scaleAlphaVectorMode
 from .SubtileGeometry import GRTag_TLU1
 from .SubtileLdsBuffers import advanceReadBuffer, advanceWriteBuffer, initReadBuffer, initWriteBuffer, rotatesLdsBuffers
@@ -319,8 +319,12 @@ from .SubtileLsu import (
 # ---------------------------------------------------------------------------
 
 def isScale2D(ti):
-  """True for the 2D A scale: the TileInfo-side view of isMx2DSubtileScale, read from the selected geometry."""
-  return ti.scaleRowsPerGroup == 1
+  """True for the 2D A scale: the TileInfo-side view of isMx2DSubtileScale.
+
+  The value comes from the scale geometry that selectMXScaleGeometry picks
+  through isMx2DSubtileScale, and TileInfo asserts that the two agree.
+  """
+  return ti.scaleRowsPerGroup == MX_SCALE_2D_ROWS_PER_GROUP
 
 
 def scaleFixIsIdentity(ti, dstReg, srcReg):

@@ -14,7 +14,8 @@ from .LogicalScheduler import (
 
 from ...Common import printWarning, roundUp, print2, DebugConfig, DataDirection, \
   INDEX_CHARS, IsaVersion, ceilDivide, plsinBlockSchedTile, isMxf4SubtilePath, isMxf8SubtilePath
-from ...Common.MxScaleLayout import MX_SCALE_2D_DTL_BYTES, MX_SCALE_GROUP_ROWS, isMx2DSubtileScale, splatFirst
+from ...Common.MxScaleLayout import (
+  MX_SCALE_2D_DTL_BYTES, MX_SCALE_GROUP_ROWS, isMx2DSubtileScale, mxHostScaleRowsPerGroup, splatFirst)
 from .SubtileLdsBuffers import lrSwapCount
 
 
@@ -685,6 +686,8 @@ class TileInfo:
       self.numGRPerSubtile     = 1
       self.numGRTotal          = 1  # one buffer_load covers the full scale tile grid
       self.scaleRowsPerGroup   = gr_cfg.scaleLayout.rowsPerGroup
+      assert self.scaleRowsPerGroup == mxHostScaleRowsPerGroup(kernel, tc), \
+        "the selected scale geometry disagrees with isMx2DSubtileScale"
       self.grBytesPerLoad      = (gr_cfg.subtileShape[0] * gr_cfg.subtileShape[1] * gr_cfg.mmaTileSize
                                   * self.scaleRowsPerGroup // MX_SCALE_GROUP_ROWS)
       self._mxBlock            = geometry.gr.scaleLayout.mxBlock
