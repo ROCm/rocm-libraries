@@ -2017,6 +2017,34 @@ class TestCompTdmV3(unittest.TestCase):
             self.assertIn("static constexpr bool DoubleSmemBuffer = true;", text)
             wrapper = (out / "dispatcher_wrappers" / f"dispatcher_wrapper_{names[0]}")
             self.assertIn("Pipeline::CompTDMV3", wrapper.read_text())
+            # Batched GEMM: the same four kernels. A persistent one passes
+            # UsePersistentKernel through the traits and launches on
+            # MaxOccupancyGridSize, so the workgroups loop over tile x batch x K split;
+            # its twin keeps the short traits and one workgroup per work item.
+            out = Path(td) / "batched"
+            names = _run_codegen(out, "gfx1250", "batched", cfg)
+            self.assertEqual(len(names), 4, names)
+            persistent = [n for n in names if "_False_False_False_True_" in n]
+            self.assertEqual(len(persistent), 2, names)
+            for n in names:
+                text = (out / n).read_text()
+                self.assertIn("GemmPipelineAgBgCrCompTDMV3<", text)
+                self.assertIn("ck_tile::BatchedGemmKernel<", text)
+                if n in persistent:
+                    self.assertIn(
+                        "CLayout, TransposeC, UseStructuredSparsity, UsePersistentKernel>;",
+                        text,
+                    )
+                    self.assertIn("static_assert(GemmKernel::PersistentKernel,", text)
+                    self.assertIn("grids = GemmKernel::MaxOccupancyGridSize(stream);", text)
+                else:
+                    self.assertIn("CLayout, TransposeC>;", text)
+                    self.assertNotIn("PersistentKernel,", text)
+                    self.assertIn(
+                        "grids = GemmKernel::GridSize(args.M, args.N, args.k_batch, "
+                        "args.batch_count);",
+                        text,
+                    )
             out = Path(td) / "sk"
             names = _run_codegen(out, "gfx1250", "stream_k", cfg)
             # 2 wave maps x persistent on/off x (CShuffle atomic/linear/tree + TDM
