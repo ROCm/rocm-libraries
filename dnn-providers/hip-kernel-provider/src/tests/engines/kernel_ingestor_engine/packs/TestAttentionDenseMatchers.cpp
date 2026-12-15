@@ -19,6 +19,7 @@
 #include <hipdnn_flatbuffers_sdk/utilities/Uuid.hpp>
 #include <hipdnn_plugin_sdk/ingestor/KernelDefinition.hpp>
 
+#include "tests/engines/kernel_ingestor_engine/packs/AdditiveBiasCases.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/AttentionDenseTestArch.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/AttentionDenseTestGraphs.hpp"
 
@@ -835,6 +836,50 @@ TEST_P(TestAttentionDenseBiasMatch, BindsStrideZeroOnEveryBroadcastAxis)
     ASSERT_TRUE(unusable.has_value());
     EXPECT_EQ(boundBias(arch(), *unusable, ".bias.stride_batch"), 0);
     EXPECT_EQ(boundBias(arch(), *unusable, ".bias.stride_head"), 0);
+}
+
+/// The case list every copy of the bias layout rule runs (additive_bias_layout_cases.json,
+/// shared with rocKE's host checks): each case is bound with the strides the list expects
+/// or declined with the cause the list implies, on both dense arches. A pack that bypassed
+/// or mis-wired the shared helper fails the case that names the difference. Dense kernels
+/// index the bias in 32-bit elements.
+TEST_P(TestAttentionDenseBiasMatch, AppliesTheSharedAdditiveBiasCaseList)
+{
+    namespace cases = additive_bias_cases;
+    const auto& table = cases::table();
+    const auto sized = [&table](GraphSpec spec) {
+        spec.batch = table.problem.batch;
+        spec.numQueryHeads = table.problem.numQueryHeads;
+        spec.numKvHeads = table.problem.numQueryHeads;
+        spec.seqLenQ = table.problem.seqLenQ;
+        spec.seqLenKv = table.problem.seqLenKv;
+        return spec;
+    };
+    const auto graphFor
+        = [&sized](const std::vector<int64_t>& dims, const std::vector<int64_t>& strides) {
+              return sized(withBias(dims, strides));
+          };
+    // A refusal below is only the bias's if the graph without one is served.
+    ASSERT_TRUE(matchGraph(arch(), sized(GraphSpec{})).has_value());
+
+    ASSERT_GE(table.cases.size(), 20U);
+    for(const auto& testCase : table.cases)
+    {
+        SCOPED_TRACE(testCase.name);
+        const auto spec = graphFor(testCase.dims, testCase.strides);
+        const auto& expected = testCase.at(cases::Addressing::ELEMENTS);
+        if(!expected.accepted())
+        {
+            const auto decline = loggedDecline(arch(), spec);
+            EXPECT_EQ(decline.cause, expected.cause()) << decline.detail;
+            continue;
+        }
+        const auto bound = matchGraph(arch(), spec);
+        ASSERT_TRUE(bound.has_value());
+        EXPECT_EQ(boundBias(arch(), *bound, ".bias.stride_batch"), expected.strides[0]);
+        EXPECT_EQ(boundBias(arch(), *bound, ".bias.stride_head"), expected.strides[1]);
+        EXPECT_EQ(boundBias(arch(), *bound, ".bias.stride_query"), expected.strides[2]);
+    }
 }
 
 TEST_P(TestAttentionDenseBiasMatch, BindsNoBiasForAGraphWithoutOne)
