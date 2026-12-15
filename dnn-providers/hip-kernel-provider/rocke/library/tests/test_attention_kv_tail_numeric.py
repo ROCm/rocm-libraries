@@ -3,91 +3,109 @@
 """On-GPU guardrail: the tiled 2D and 3D unified-attention kernels (gfx942, gfx950) must not read
 K/V outside a sequence. See ``_paged_kv_tail`` for how each case surrounds the sequences with
 hostile cache data. A 2D case runs the default spec for its path, or that spec with the overrides
-it names; a 3D case runs an explicit segment spec with the knobs it names.
+it names; a 3D case runs an explicit segment spec with the knobs it names. The launches run on
+``rocke.runtime`` device arrays and each sequence is compared with the FP64 numpy paged reference.
 """
 
 from __future__ import annotations
 
 import math
 
+import numpy as np
 import pytest
-from _gpu_gate import gpu_arch, requires_gpu
-from _paged_kv_tail import TOL, own_blocks, poison, result, spawn_selected
-from test_gfx942_gqa_head_fold_numeric import _load_windowed_harness
+from rocke.numeric.fp8 import (
+    fp8e4m3_decode_table,
+    fp8e4m3_round,
+    fp8e4m3fnuz_decode_table,
+    fp8e4m3fnuz_round,
+)
+from rocke.runtime.device_array import DeviceArray
+from rocke.tests.gpu import current_device_arch_in
+
+from ._attention_paged_reference import encode_half, paged_attention_reference
+from ._attention_tiled_launch import launch_unified
+from ._attention_unified_support import random_half
+from ._paged_kv_tail import (
+    POISON_MODES,
+    TOL,
+    own_blocks,
+    poison,
+    result,
+    spawn_selected,
+)
 
 pytestmark = pytest.mark.gpu
 
-ARCH = gpu_arch()
 # Claimed cache size that switches the default spec to 64-bit K/V addressing (the tensors stay
 # small: the kernel only addresses the sequences' own blocks).
 I64_NUM_KV_BLOCKS = 1 << 17
 
 
-def _run(case):
-    """Run one case on the path it names; return max_abs against the reference."""
-    import torch
+def _fp8_caches(k, v, arch):
+    """``k`` and ``v`` quantized to the arch's fp8 e4m3 (fnuz on gfx942) with scale 1: the raw
+    codes the kernel reads, the float32 values the reference reads, and the storage name.
+    """
+    fnuz = arch == "gfx942"
+    round_codes = fp8e4m3fnuz_round if fnuz else fp8e4m3_round
+    storage = "fp8e4m3fnuz" if fnuz else "fp8e4m3"
+    table = (fp8e4m3fnuz_decode_table if fnuz else fp8e4m3_decode_table)()
+    codes = [np.asarray(round_codes(cache), np.uint8) for cache in (k, v)]
+    return codes, [np.asarray(table)[c].astype(np.float32) for c in codes], storage
 
+
+def _run(case):
+    """Run one case on the path it names; return max |O - reference| (NaN for a NaN output)."""
     from dispatch.attention.common import AttentionTuningSpec
     from dispatch.attention.tuning_specs import (
         ExplicitAttention3DConfig,
         make_explicit_attention_3d_specs,
     )
     from kernels.common import attention_unified as au
+    from rocke.runtime.hip_module import get_device_num_cus
 
-    H = _load_windowed_harness()
-    s = H.Scenario(
-        name=case["id"],
-        seq_lens=[tuple(x) for x in case["seq_lens"]],
-        num_query_heads=case["hq"],
-        num_kv_heads=case["hk"],
-        head_size=case["d"],
-        block_size=case["bs"],
-        dtype=torch.bfloat16,
-        # each sequence its own blocks, plus the spare one
-        num_blocks=sum(-(-kv // case["bs"]) for _, kv in case["seq_lens"]) + 1,
-    )
-    data = H.make_inputs(s, seed=0)
-    kv_lens = [x[1] for x in s.seq_lens]
-    data["block_tables"] = own_blocks(kv_lens, s.block_size, s.num_blocks)
-    fnuz = ARCH == "gfx942"
+    arch = case["arch"]
+    q_lens = [q for q, _ in case["seq_lens"]]
+    kv_lens = [kv for _, kv in case["seq_lens"]]
+    bs, hq, hk, d = case["bs"], case["hq"], case["hk"], case["d"]
+    # each sequence its own blocks, plus the spare one
+    num_blocks = sum(-(-kv // bs) for kv in kv_lens) + 1
+    rng = np.random.default_rng(0)
+    q = random_half(rng, (sum(q_lens), hq, d), "bf16")
+    k = random_half(rng, (num_blocks, bs, hk, d), "bf16")
+    v = random_half(rng, (num_blocks, bs, hk, d), "bf16")
+    table = own_blocks(kv_lens, bs, num_blocks, rng)
     if case["fp8"]:
         # The reference reads the same quantized values (scales are 1).
-        fp8 = torch.float8_e4m3fnuz if fnuz else torch.float8_e4m3fn
-        for name in ("key_cache", "value_cache"):
-            data[name] = data[name].to(fp8)
-        ref = H.run_reference(
-            s,
-            dict(
-                data,
-                key_cache=data["key_cache"].to(torch.bfloat16),
-                value_cache=data["value_cache"].to(torch.bfloat16),
-            ),
-        )
+        (k_store, v_store), (k_ref, v_ref), storage = _fp8_caches(k, v, arch)
+        kv_dtype = "fp8e4m3"
     else:
-        ref = H.run_reference(s, data)
-    table = poison(
-        data["key_cache"],
-        data["value_cache"],
-        data["block_tables"],
-        kv_lens,
-        s.block_size,
-        case["poison"],
+        k_store, v_store = encode_half(k, "bf16"), encode_half(v, "bf16")
+        k_ref, v_ref, storage, kv_dtype = k, v, "bf16", "bf16"
+    scale = 1 / math.sqrt(d)
+    starts = np.cumsum([0, *q_lens])
+    ref = np.concatenate(
+        [
+            paged_attention_reference(
+                q[starts[b] : starts[b + 1]], k_ref, v_ref, kv_len, table[b], scale
+            )
+            for b, kv_len in enumerate(kv_lens)
+        ]
     )
-    q = data["query"]
-    num_kv_blocks = I64_NUM_KV_BLOCKS if case["i64"] else data["key_cache"].shape[0]
+    padded = poison(k_store, v_store, table, kv_lens, bs, case["poison"], storage)
+    num_kv_blocks = I64_NUM_KV_BLOCKS if case["i64"] else num_blocks
     problem = au.UnifiedAttentionProblem(
-        total_q=q.shape[0],
-        num_seqs=len(s.seq_lens),
-        num_query_heads=s.num_query_heads,
-        num_kv_heads=s.num_kv_heads,
-        head_size=s.head_size,
-        block_size=s.block_size,
-        max_seqlen_q=data["max_query_len"],
-        max_seqlen_k=data["max_kv_len"],
+        total_q=sum(q_lens),
+        num_seqs=len(q_lens),
+        num_query_heads=hq,
+        num_kv_heads=hk,
+        head_size=d,
+        block_size=bs,
+        max_seqlen_q=max(q_lens),
+        max_seqlen_k=max(kv_lens),
         dtype="bf16",
         use_fp8=case["fp8"],
-        fp8_fnuz=case["fp8"] and fnuz,
-        num_cus=torch.cuda.get_device_properties(0).multi_processor_count,
+        fp8_fnuz=case["fp8"] and arch == "gfx942",
+        num_cus=get_device_num_cus(),
         num_kv_blocks=num_kv_blocks,
     )
     reduce = None
@@ -97,16 +115,16 @@ def _run(case):
             tile_policy=case["tile"],
             knobs=tuple(case["overrides"].items()),
         )
-        spec, reduce = make_explicit_attention_3d_specs(problem, config, arch=ARCH)
+        spec, reduce = make_explicit_attention_3d_specs(problem, config, arch=arch)
     else:
-        spec = au._tiled_spec_from_problem(problem, ARCH, overrides=case["overrides"])
+        spec = au._tiled_spec_from_problem(problem, arch, overrides=case["overrides"])
     assert spec.use_i64_kv_addr == case["i64"]
     # A dropped knob would run the default loader instead of the one the case names.
     for knob, value in case["overrides"].items():
         assert getattr(spec, knob) == value, f"{knob}={value} did not take effect"
     tuning_spec = AttentionTuningSpec(
         path=case["path"],
-        arch=ARCH,
+        arch=arch,
         builder_kind="tiled_3d" if case["path"] == "3d" else "tiled",
         compile_backend="llvm",
         candidate_name="kv_tail",
@@ -115,22 +133,20 @@ def _run(case):
         reduce_spec=reduce,
         num_kv_blocks=num_kv_blocks,
     )
-    out = torch.empty_like(q)
-    au.run_unified_attention_torch(
-        problem=problem,
-        q=q,
-        k=data["key_cache"],
-        v=data["value_cache"],
-        out=out,
-        cu_seqlens_q=data["cu_q"],
-        seqused_k=data["kv_lens"],
-        softmax_scale=1 / math.sqrt(s.head_size),
-        block_table=table,
-        softcap=0.0,
+    # An out-of-bounds read surfaces as a HIP error in the launch's synchronizing copy back.
+    out = launch_unified(
+        problem,
+        q,
+        DeviceArray(k_store, kv_dtype),
+        DeviceArray(v_store, kv_dtype),
+        DeviceArray(padded),
+        scale,
+        q_lens=q_lens,
+        kv_lens=kv_lens,
         tuning_spec=tuning_spec,
     )
-    torch.cuda.synchronize()  # an out-of-bounds read surfaces here as a HIP error
-    return H.compare(ref, out)["max_abs"]
+    diff = np.abs(out - ref)
+    return float("nan") if np.isnan(diff).any() else float(diff.max())
 
 
 def _shape(
@@ -146,7 +162,10 @@ def _shape(
     path="2d",
     tile="1x",
     arches=("gfx942", "gfx950"),
+    arch_overrides=None,
 ):
+    """One shape, run on each of ``arches``; ``arch_overrides`` maps an arch to the
+    overrides it adds to ``overrides``."""
     return {
         "name": name,
         "seq_lens": seq_lens,
@@ -160,6 +179,7 @@ def _shape(
         "path": path,
         "tile": tile,
         "arches": arches,
+        "arch_overrides": arch_overrides or {},
     }
 
 
@@ -196,9 +216,9 @@ _SHAPES = [
             "use_fast_paged_kv_desc": True,
             "tile_size": 64,
             "num_warps": 4,
-            # gfx942's sliced-K ring has no fast-descriptor path
-            **({"use_k_sliced_ring": False} if ARCH == "gfx942" else {}),
         },
+        # gfx942's sliced-K ring has no fast-descriptor path
+        arch_overrides={"gfx942": {"use_k_sliced_ring": False}},
     ),
     _shape("prefill_2d_fp8_bs16", [(1000, 1000)], 16, fp8=True, arches=("gfx950",)),
     # gfx950 page copies whose copy spans pages (32 tokens of 16-token pages: each wave's
@@ -299,29 +319,51 @@ _SHAPES = [
     ),
     _shape("decode_3d_fp8_bs16", _DECODE_LENS, 16, fp8=True, path="3d"),
 ]
+# Every shape on every arch it names, so each case is collected on every runner and skips,
+# naming its arch, where the GPU is another one.
 CASES = [
-    dict(shape, id=f"{shape['name']}_{mode}", poison=mode)
+    dict(
+        shape,
+        arch=arch,
+        overrides={**shape["overrides"], **shape["arch_overrides"].get(arch, {})},
+        id=f"{shape['name']}_{arch}",
+    )
     for shape in _SHAPES
-    if ARCH in shape["arches"]
-    for mode in ("nan", "far")
+    for arch in shape["arches"]
 ]
+# Each case runs under every poisoning ``_paged_kv_tail.POISON_MODES`` lists: the NaN-filled
+# spare block, a block id far outside the cache, and the -1 and INT32_MAX tail entries callers
+# leave in a table. No kernel may dereference a table entry past a sequence's own pages, a
+# next-tile prefetch of the page id included.
+
+
+def _poisoned(case, poison):
+    """The job of ``case`` under ``poison``: every poisoning of a case launches one kernel,
+    so they run in one process (``process``), which compiles it once."""
+    return dict(case, poison=poison, id=f"{case['id']}_{poison}", process=case["id"])
 
 
 @pytest.fixture(scope="module")
 def results(request):
-    """Start each selected case in its own fresh process up front; the tests collect the results."""
-    if _load_windowed_harness() is None:
-        yield None
-        return
-    yield from spawn_selected(request, _run)
+    """Start each selected case of this device's arch in a fresh process up front, on a
+    gfx942 or gfx950 device; the tests collect the results."""
+    arch = current_device_arch_in(("gfx942", "gfx950"), "the K/V tail guardrail")
+    yield from spawn_selected(
+        request,
+        _run,
+        keep=lambda job: job["arch"] == arch,
+        case_of=lambda params: _poisoned(params["case"], params["poison"]),
+        process_of=lambda job: job["process"],
+    )
 
 
-@requires_gpu("gfx942", "gfx950")
+# Every poisoning of a case shares a CI shard, so its kernel compiles in one shard only.
+@pytest.mark.rocke_shard_group("case")
+@pytest.mark.parametrize("poison", POISON_MODES)
 @pytest.mark.parametrize("case", CASES, ids=lambda c: c["id"])
-def test_kv_tail_reads_in_bounds(case, results):
-    if results is None:
-        pytest.skip("windowed parity harness not present in this checkout")
-    assert result(results, case["id"]) <= TOL
+def test_kv_tail_reads_in_bounds(case, poison, results):
+    current_device_arch_in((case["arch"],), f"the K/V tail case {case['id']}")
+    assert result(results, _poisoned(case, poison)["id"]) <= TOL
 
 
 if __name__ == "__main__":

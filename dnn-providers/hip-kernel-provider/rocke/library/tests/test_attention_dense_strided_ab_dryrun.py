@@ -3,8 +3,9 @@
 """CPU tests of ``benchmarks/common/attention_dense_strided_ab.py``: ``--list`` and
 ``--dry-run`` through real worker processes (one per arm tree, no torch, no GPU, no
 compiler), the control rule, the exclusion of refused and failed cases, the bar check
-in both directions, the exit codes, the checks on a pre-built export, and the layout
-model.
+in both directions, the exit codes, the checks on a pre-built export, the layout
+model, and the host side of a timed run (its inputs, fp64 reference subset and output
+check).
 
 The tests that run the driver in a subprocess (``_run``: ``--list``, ``--dry-run``,
 ``export``) export this rocKE source tree (``platform/python`` beside ``library``),
@@ -24,20 +25,28 @@ exits with ``DRY_EXIT``, not 0.
 from __future__ import annotations
 
 import base64
+import hashlib
+import importlib
 import importlib.util
 import inspect
 import itertools
 import json
+import math
 import os
+import re
 import struct
 import subprocess
 import sys
 import types
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from rocke.helpers.split_k import ARCH_NUM_CUS
+from rocke.numeric.sdpa_reference import sdpa_reference
+from rocke.numeric.storage import decode, encode, host_dtype
+from rocke.tests.lanes import SOURCE_TREE, skip_until
 
 _LIBROOT = Path(__file__).resolve().parents[1]
 _ROCKE = _LIBROOT.parent
@@ -85,7 +94,10 @@ def _run(args, check=None):
     """The driver in a subprocess; it exports this rocKE source tree, so it skips in
     the installed CI tree (no ``platform/python`` beside ``library``)."""
     if not (_ROCKE / "platform" / "python").is_dir():
-        pytest.skip("the driver exports a rocKE source tree; this is an installed one")
+        skip_until(
+            SOURCE_TREE,
+            reason="the driver exports a rocKE source tree; this is an installed one",
+        )
     run = subprocess.run(
         [sys.executable, str(_AB_FILE), *args],
         capture_output=True,
@@ -612,6 +624,18 @@ def _launch(doc, case):
     return rec, ln, base64.b64decode(ln["kernarg"])
 
 
+def test_a_dry_run_export_builds_no_code_object(exported):
+    """Every launch of a dry-run export carries the stand-in code object, so the
+    export never reached the compiler (the runners must take compile_kernel from
+    rocke.helpers.compile at call time for the stand-in to replace it)."""
+    for layout in ab.LAYOUTS:
+        rec, ln, _ = _launch(exported, f"g01/{layout}")
+        assert (
+            base64.b64decode(ln["hsaco"])
+            == b"dry-run code object " + ln["kernel"].encode()
+        ), layout
+
+
 def test_export_records_the_runners_strides_and_pointer_slots(exported):
     """The kernarg bytes are the tree's own: the twelve trailing i32 strides of a
     served body equal the layout's, and every view's address is a recorded slot."""
@@ -678,6 +702,52 @@ def test_a_rocke_without_the_cu_table_is_a_refusal_and_num_cus_still_works(
     assert ab.resolve_num_cus(run) == 77
 
 
+@pytest.mark.parametrize(
+    ("module", "seam"),
+    [
+        ("rocke.runtime.launcher", "use_runtime"),
+        ("rocke.runtime.launcher", "observe_launches"),
+        ("rocke.helpers.compile", "use_compiler"),
+    ],
+)
+def test_a_rocke_without_a_recording_seam_is_a_refusal_before_anything_is_recorded(
+    monkeypatch, module, seam
+):
+    """An arm tree whose rocke predates one of the scoped seams the recorder routes
+    the runner through cannot be recorded: that is a refusal that names the seam,
+    before the scope opens."""
+    monkeypatch.delattr(importlib.import_module(module), seam)
+    with pytest.raises(SystemExit, match=rf"has no {re.escape(f'{module}.{seam}')}"):
+        with ab.capturing({}, dry_run=True):
+            pytest.fail("the scope opened without the seam")
+
+
+def test_capturing_records_each_accepted_launch_and_launches_nothing():
+    """A launch the launcher accepts inside the scope is recorded once, from its
+    launch record, with the kernarg bytes its values pack to."""
+    import rocke.runtime.launcher as rlauncher
+
+    with ab.capturing({}, dry_run=True) as cap:
+        kernel = rlauncher.KernelLauncher(
+            hsaco=b"code object",
+            kernel_name="k",
+            signature=[{"name": "count", "type": "i32"}],
+        )
+        kernel({"count": 7}, config=rlauncher.LaunchConfig(grid=(2, 1, 1)))
+    [launch] = cap.launches
+    assert (launch["kernel"], launch["grid"], launch["slots"]) == ("k", [2, 1, 1], [])
+    assert base64.b64decode(launch["kernarg"]) == struct.pack("<i", 7)
+    assert base64.b64decode(launch["hsaco"]) == b"code object"
+
+
+def test_a_launch_that_bypasses_the_launcher_is_a_refusal():
+    """A launch that reaches the stand-in runtime without passing a launcher's
+    checks has no launch record to export: the scope refuses it when it ends."""
+    with pytest.raises(SystemExit, match=r"1 reached the runtime but 0 passed"):
+        with ab.capturing({}, dry_run=True) as cap:
+            cap.launch()
+
+
 def test_cu_count_defaults_to_the_device_and_a_mismatched_export_is_refused(
     tmp_path, monkeypatch
 ):
@@ -687,21 +757,22 @@ def test_cu_count_defaults_to_the_device_and_a_mismatched_export_is_refused(
     tree), so it runs in the installed CPU lane."""
     import json
 
+    from rocke.runtime import hip_module
+
     def args(**kw):
         base = dict(arch="gfx942", num_cus=0, dry_run=False, list=False)
         return types.SimpleNamespace(**{**base, **kw})
 
-    device = types.SimpleNamespace(multi_processor_count=228)
-    fake_torch = types.SimpleNamespace(
-        cuda=types.SimpleNamespace(
-            is_available=lambda: True, get_device_properties=lambda i: device
-        )
-    )
-    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setattr(hip_module, "current_device", lambda: 0)
+    monkeypatch.setattr(hip_module, "get_device_num_cus", lambda device=0: 228)
     assert ab.resolve_num_cus(args()) == 228  # a 228-CU gfx942, not the table's 304
     assert ab.resolve_num_cus(args(num_cus=80)) == 80
     assert ab.resolve_num_cus(args(dry_run=True)) == ARCH_NUM_CUS["gfx942"]
     assert ab.resolve_num_cus(args(list=True)) == ARCH_NUM_CUS["gfx942"]
+    monkeypatch.setattr(hip_module, "get_device_num_cus", lambda device=0: None)
+    with pytest.raises(SystemExit, match=r"no HIP device visible \(or pass --num-cus"):
+        ab.resolve_num_cus(args())  # no device and no count: a refusal
+    assert ab.resolve_num_cus(args(num_cus=80)) == 80
 
     export = tmp_path / "a.export.yaml"
     export.write_text(json.dumps({"meta": {"num_cus": 304}, "cases": []}))
@@ -805,6 +876,27 @@ def test_export_asserts_that_the_launches_carry_every_view(tmp_path):
     args = types.SimpleNamespace(arch="gfx942", num_cus=0, list=False, dry_run=True)
     with pytest.raises(AssertionError, match="the launches address"):
         ab.export_case(case, args, kmod)
+
+
+def test_a_kv_split_runner_without_a_workspace_allocator_is_refused(tmp_path):
+    """Such a runner allocates its segment workspace itself, on a device, which an
+    export never has: the case is refused for that arm, with the reason, and the
+    runner is never called."""
+    shapes = tmp_path / "s.yaml"
+    shapes.write_text(EXPORT_SHAPES)
+    (case,) = ab.expand_cases(ab.load_shapes(str(shapes)), ["bshd"], ["k01"])
+
+    def runner(*, spec, q, k, v, out, scale, stream=0, arch="gfx942"):
+        raise AssertionError("an export must not call this runner")
+
+    kmod = types.SimpleNamespace(
+        supports_attention_dense=lambda spec, arch: (True, ""),
+        run_attention_dense_torch=runner,
+    )
+    args = types.SimpleNamespace(arch="gfx942", num_cus=0, list=False, dry_run=True)
+    record = ab.export_case(case, args, kmod)
+    assert record["status"] == "refused"
+    assert "the runner takes no workspace_allocator" in record["reason"]
 
 
 def _signature():
@@ -1083,6 +1175,22 @@ def test_segment_workspace_bytes_uses_the_recorded_size_or_the_old_runners_rule(
     assert ab.segment_workspace_bytes([], case, 1) == 0
 
 
+def test_the_harness_never_imports_torch():
+    """No import of torch anywhere in the driver, at module level or in a function
+    (the timed run included), and no call of the COMGR hook that imports it."""
+    import ast
+
+    source = _AB_FILE.read_text()
+    imported = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            imported |= {alias.name.split(".")[0] for alias in node.names}
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module.split(".")[0])
+    assert "torch" not in imported and "numpy" in imported
+    assert "prefer_bundled_lib" not in source
+
+
 def test_the_public_surface_is_listed_and_documented():
     """``__all__`` names every public function and class the module defines, each name
     resolves, and each callable and public method carries a docstring."""
@@ -1348,3 +1456,150 @@ def test_the_numeric_helpers_compiler_label_survives_a_compiler_it_cannot_query(
         lambda: types.SimpleNamespace(llvm_version=(22, 1, 0)),
     )
     assert helper.HipBackend.compiler_label() == "llvm 22.1.0"
+
+
+# ---- the host side of a timed run: inputs, reference subset, output check ---------- #
+
+
+def _numeric_case(layout, mask="causal_tl", dtype="fp16", sq=16, sk=16):
+    """A small case whose reference subset holds every query row (sq <= 64)."""
+    return {
+        **_shape(sq=sq, sk=sk),
+        "id": "n01",
+        "case": f"n01/{layout}",
+        "layout": layout,
+        "mask": mask,
+        "dtype": dtype,
+    }
+
+
+def _window(buffer, view, writeable=False):
+    """A view's elements of a flat host buffer, as ``[B, S, H, D]``."""
+    return np.lib.stride_tricks.as_strided(
+        buffer[view["offset"] :],
+        shape=view["size"],
+        strides=[s * buffer.itemsize for s in view["stride"]],
+        writeable=writeable,
+    )
+
+
+def _logical(case, plan, buffers, name):
+    """The decoded values of tensor ``name`` (``[B, S, H, D]``, float32)."""
+    view = plan["views"][name]
+    elements = np.ascontiguousarray(_window(buffers[view["buffer"]], view))
+    return decode(elements, case["dtype"])
+
+
+@pytest.mark.parametrize("dtype", ["fp16", "bf16"])
+def test_inputs_hold_the_shape_seed_in_every_layout_with_decoy_around_and_nan_in_o(
+    dtype,
+):
+    want = None
+    for layout in ab.LAYOUTS:
+        case = _numeric_case(layout, dtype=dtype)
+        plan = ab.layout_plan(layout, case)
+        buffers = ab.case_inputs(case, plan, seed=3)
+        assert {k: (b.dtype, b.size) for k, b in buffers.items()} == {
+            k: (host_dtype(dtype), n) for k, n in plan["buffers"].items()
+        }
+        got = {n: _logical(case, plan, buffers, n) for n in "qkv"}
+        if want is None:
+            want = got
+            assert all(np.isfinite(v).all() and v.std() > 0.5 for v in got.values())
+        for name in "qkv":  # the same values on every layout of the shape
+            np.testing.assert_array_equal(got[name], want[name], err_msg=layout)
+        assert np.isnan(decode(buffers[plan["views"]["o"]["buffer"]], dtype)).all()
+        covered = {k: np.zeros(n, dtype=bool) for k, n in plan["buffers"].items()}
+        for view in plan["views"].values():
+            _window(covered[view["buffer"]], view, writeable=True)[...] = True
+        decoy = np.concatenate(
+            [
+                decode(buffers[k], dtype)[~covered[k]]
+                for k in ("q", "k", "v", "qkv")
+                if k in buffers
+            ]
+        )
+        if layout == "batch_slice":  # the even batches are decoy: random, finite
+            assert decoy.size and np.isfinite(decoy).all() and decoy.std() > 0.5
+            assert not np.isin(decoy, got["q"]).all()
+        else:  # the views cover their buffers: no decoy
+            assert decoy.size == 0
+    reseeded = ab.case_inputs(case, plan, seed=4)
+    assert not np.array_equal(reseeded["q"], buffers["q"])
+
+
+def _full_reference(case, plan, buffers):
+    """The fp64 output of every row, by the oracle's own causal masks:
+    ``[B, H, Sq, D]``."""
+    tensors = [_logical(case, plan, buffers, n).transpose(0, 2, 1, 3) for n in "qkv"]
+    out, _ = sdpa_reference(
+        *tensors,
+        causal=case["mask"] == "causal_tl",
+        causal_bottom_right=case["mask"] == "causal_br",
+    )
+    return out
+
+
+@pytest.mark.parametrize(
+    ("mask", "sq", "sk"),
+    [
+        ("none", 16, 16),
+        ("causal_tl", 8, 16),
+        ("causal_br", 8, 16),
+        ("causal_br", 16, 16),
+    ],
+)
+@pytest.mark.parametrize("layout", ["bhsd", "batch_slice"])
+def test_reference_subset_is_the_oracles_output_on_those_rows(layout, mask, sq, sk):
+    """The subset's rows against every key, the mask as a bias, gathered through the
+    layout's strides with the GQA head map: the oracle's own masked output there."""
+    case = _numeric_case(layout, mask=mask, sq=sq, sk=sk)
+    plan = ab.layout_plan(layout, case)
+    buffers = ab.case_inputs(case, plan, seed=1)
+    pairs, rows = ab.ref_rows_plan(case)
+    full = _full_reference(case, plan, buffers)
+    want = np.stack([full[b, h][rows] for b, h in pairs])
+    got = ab.reference_rows(case, plan, buffers)
+    np.testing.assert_allclose(got, want, rtol=1e-12, atol=1e-15)
+
+
+@pytest.mark.parametrize("dtype", ["fp16", "bf16"])
+def test_output_check_passes_the_reference_and_fails_nan_or_error(dtype):
+    case = _numeric_case("bhsd", dtype=dtype)
+    plan = ab.layout_plan("bhsd", case)
+    buffers = ab.case_inputs(case, plan, seed=2)
+    reference = ab.reference_rows(case, plan, buffers)
+    full = _full_reference(case, plan, buffers).transpose(0, 2, 1, 3)  # [B,S,H,D]
+
+    def check(values):
+        """The check of an O buffer holding ``values`` in O's (bhsd) storage."""
+        o_buffer = np.empty(plan["buffers"]["o"], dtype=host_dtype(dtype))
+        _window(o_buffer, plan["views"]["o"], writeable=True)[...] = encode(
+            values, dtype
+        )
+        return ab.output_check(case, plan, o_buffer, reference)
+
+    good = check(full)
+    assert good["pass"] and not good["nan_in_output"]
+    assert 0.0 <= good["max_abs"] <= ab.TOL[dtype] / 4  # rounding to the dtype only
+    assert good["rows"] == 16 and good["heads"] == 3
+    logical = hashlib.sha256(encode(full, dtype).tobytes()).hexdigest()
+    assert good["o_hash"] == logical  # O's elements in [B, S, H, D] order
+    (b, h), row = ab.ref_rows_plan(case)[0][1], 5
+    off = full.copy()
+    off[b, row, h, 0] += 2 * ab.TOL[dtype]
+    wrong = check(off)
+    assert not wrong["pass"] and not wrong["nan_in_output"]
+    assert wrong["max_abs"] == pytest.approx(2 * ab.TOL[dtype], rel=0.1)
+    assert wrong["o_hash"] != good["o_hash"]
+    nan_in_subset = full.copy()
+    nan_in_subset[b, row, h, 0] = np.nan
+    gone = check(nan_in_subset)
+    assert gone["nan_in_output"] and gone["max_abs"] == math.inf
+    assert not gone["pass"]
+    assert (0, 1) not in ab.ref_rows_plan(case)[0]  # (batch 0, head 1): no subset pair
+    nan_elsewhere = full.copy()
+    nan_elsewhere[0, row, 1, 0] = np.nan
+    away = check(nan_elsewhere)
+    assert away["nan_in_output"] and math.isfinite(away["max_abs"])
+    assert not away["pass"]

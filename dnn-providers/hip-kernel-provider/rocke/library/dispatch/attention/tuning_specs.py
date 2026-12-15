@@ -9,7 +9,7 @@ fields come from the operator problem.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from typing import Mapping, Optional, Tuple
 
 from kernels.common._attention_additive_bias import ADDITIVE_BIAS_TILED_ARCHES
@@ -235,6 +235,13 @@ _SEMANTIC_FIELDS = frozenset(
 )
 
 
+def _reduce_only_knob_names(spec_type, reduce_type) -> frozenset[str]:
+    """Fields owned by ``reduce_type`` rather than the paired segment ``spec_type``."""
+    return frozenset(f.name for f in fields(reduce_type)) - frozenset(
+        f.name for f in fields(spec_type)
+    )
+
+
 def _checked_knobs(knobs: Mapping[str, object]) -> dict[str, object]:
     overlap = _SEMANTIC_FIELDS.intersection(knobs)
     if overlap:
@@ -313,12 +320,12 @@ def make_explicit_attention_2d_spec(
         ),
         use_k_sliced_ring=bool(getattr(spec, "use_k_sliced_ring", False)),
         use_d256_fast=config.builder_kind == "gfx942_4warp_gqa",
-        # gfx942's gate refuses bias off the narrow path (x8, 4-warp GQA);
-        # gfx950's declares the kwarg but never reads it.
-        use_additive_bias=problem.use_additive_bias,
     )
     if arch == "gfx942":
+        # gfx942's gate refuses bias off the narrow path (x8, 4-warp GQA); gfx950's
+        # does not declare the kwarg, its spec refuses the geometries with no bias site.
         support_kwargs.update(
+            use_additive_bias=problem.use_additive_bias,
             ring_depth=int(getattr(spec, "ring_depth", 3)),
             k_slice_hd=int(getattr(spec, "k_slice_hd", 32)),
         )
@@ -360,6 +367,21 @@ def make_explicit_attention_3d_specs(
 
     spec_type, reduce_type, _, _, supports = _tiled_3d_impl(arch)
     knobs = _checked_knobs(config.knob_dict())
+    reduce_only = _reduce_only_knob_names(spec_type, reduce_type)
+    if arch != "gfx950":
+        gfx950_spec_type, gfx950_reduce_type, *_ = _tiled_3d_impl("gfx950")
+        gfx950_only = (
+            _reduce_only_knob_names(gfx950_spec_type, gfx950_reduce_type) - reduce_only
+        )
+        unsupported_reduce = sorted(name for name in knobs if name in gfx950_only)
+        if unsupported_reduce:
+            raise ValueError(
+                f"reduce tuning knobs {unsupported_reduce} are not yet implemented on "
+                f"{arch} (gfx950-only)"
+            )
+    reduce_knobs = {
+        name: knobs.pop(name) for name in tuple(knobs) if name in reduce_only
+    }
     if arch == "gfx950" and any(
         bool(knobs.get(name, False))
         for name in ("use_invariant_hoist", "use_wide_kv_load")
@@ -404,10 +426,13 @@ def make_explicit_attention_3d_specs(
     if not ok:
         raise ValueError(f"unsupported explicit 3D attention config: {why}")
     # The kernels' one segment -> reduce derivation (the gfx950 module export's
-    # ``reduce_spec_for`` is the same), so the launched pair and the packed module agree.
-    # ``emit_lse`` is the output the caller asked for, never a tuning knob (see
-    # _SEMANTIC_FIELDS): every swept geometry keeps it.
-    reduce = split_kv_reduce_spec(reduce_type, segment, emit_lse=problem.emit_lse)
+    # ``reduce_spec_for`` is the same when no reduce-only tuning knob is set),
+    # so the default launched pair and the packed module agree. ``emit_lse`` is
+    # the output the caller asked for, never a tuning knob (see _SEMANTIC_FIELDS):
+    # every swept geometry keeps it.
+    reduce = split_kv_reduce_spec(
+        reduce_type, segment, emit_lse=problem.emit_lse, **reduce_knobs
+    )
     return segment, reduce
 
 

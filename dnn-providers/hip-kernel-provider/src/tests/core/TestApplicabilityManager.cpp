@@ -44,6 +44,7 @@
 #include <hipdnn_test_sdk/utilities/FlatbufferGraphTestUtils.hpp>
 #include <hipdnn_test_sdk/utilities/LogRecorder.hpp>
 #include <hipdnn_test_sdk/utilities/ScopedEnvironmentVariableSetter.hpp>
+#include <hipdnn_test_sdk/utilities/SdpaGraphMutators.hpp>
 #include <hipdnn_test_sdk/utilities/TestUtilities.hpp>
 
 #ifdef HIPDNN_ENABLE_KERNEL_INGESTOR
@@ -1646,6 +1647,7 @@ TEST(TestGraphSchemaGuard, AGraphsFloorIsItsFieldsOrItsStampWhicheverIsNewer)
     EXPECT_EQ(floorOf(withCuSeqLen(CuSides::NONE)), "1.0.0");
     EXPECT_EQ(floorOf(stamped("1.4.0")), "1.4.0");
     EXPECT_EQ(floorOf(stamped("1.2.0", withRagged())), "1.3.0");
+    EXPECT_EQ(floorOf(stamped("1.7.0", withCuSeqLen(CuSides::BOTH))), "1.7.0");
 }
 
 // Every engine applies to every graph here; the guard alone decides, and an engine it holds back
@@ -1697,6 +1699,100 @@ TEST_F(TestApplicabilityManager, EnginesBelowAGraphsSchemaDeclineItWithoutRunnin
                         != c.applicable.end())
                 << "engine " << engineId << " was asked about a graph past its schema";
         }
+    }
+}
+
+TEST_F(TestApplicabilityManager, GatesUnstampedSdpaBackwardExtensionsAtVersion17)
+{
+    using hipdnn_data_sdk::utilities::Version;
+    using hipdnn_flatbuffers_sdk::data_objects::DataType;
+    using hipdnn_test_sdk::utilities::createValidSdpaBwdGraph;
+    using hipdnn_test_sdk::utilities::sdpa::withRaggedTensors;
+
+    constexpr int64_t PRIOR_ENGINE = 0x4005;
+    constexpr int64_t CURRENT_ENGINE = 0x4006;
+    WorkerBudget budget{8};
+    ApplicabilityPool pool{budget};
+    ApplicabilityManager manager{pool};
+    manager.addEngine(std::make_unique<FakeHandWrittenEngine>(PRIOR_ENGINE, true, _journal),
+                      "opted in at 1.6.0",
+                      Version{std::string("1.6.0")});
+    manager.addEngine(std::make_unique<FakeHandWrittenEngine>(CURRENT_ENGINE, true, _journal),
+                      "opted in at 1.7.0",
+                      Version{std::string("1.7.0")});
+
+    enum class Feature
+    {
+        NONE,
+        SINK,
+        DSINK,
+        RNG_DUMP,
+        DETERMINISM,
+        PACKED_TOTALS
+    };
+    struct Case
+    {
+        const char* name;
+        std::string_view floor;
+        Feature feature;
+    };
+    constexpr std::array CASES{
+        Case{"default backward", "1.0.0", Feature::NONE},
+        Case{"sink only", "1.0.0", Feature::SINK},
+        Case{"dSink with its required sink", "1.7.0", Feature::DSINK},
+        Case{"rng dump", "1.7.0", Feature::RNG_DUMP},
+        Case{"deterministic backward", "1.7.0", Feature::DETERMINISM},
+        Case{"packed totals only", "1.4.0", Feature::PACKED_TOTALS},
+    };
+    // BSHD strides also let the packed-totals control use real ragged offsets.
+    const std::vector<int64_t> dims{2, 8, 16, 64};
+    const std::vector<int64_t> strides{8192, 64, 512, 1};
+    for(const auto& c : CASES)
+    {
+        SCOPED_TRACE(c.name);
+        const bool withPackedTotals = c.feature == Feature::PACKED_TOTALS;
+        const auto total
+            = withPackedTotals ? flatbuffers::Optional<int64_t>(32) : flatbuffers::nullopt;
+        auto base
+            = createValidSdpaBwdGraph(dims,
+                                      strides,
+                                      dims,
+                                      strides,
+                                      dims,
+                                      strides,
+                                      dims,
+                                      strides,
+                                      DataType::HALF,
+                                      /*withScale=*/false,
+                                      /*alibiMask=*/false,
+                                      /*paddingMask=*/false,
+                                      /*causalMask=*/false,
+                                      /*overrideShapeEnabled=*/false,
+                                      c.feature == Feature::SINK || c.feature == Feature::DSINK,
+                                      c.feature == Feature::DSINK,
+                                      c.feature == Feature::RNG_DUMP,
+                                      c.feature == Feature::DETERMINISM,
+                                      total,
+                                      total);
+        const auto buffer = withPackedTotals
+                                ? withRaggedTensors(std::move(base), {"q", "k", "v", "o"})
+                                : std::move(base);
+        const hipdnn_flatbuffers_sdk::flatbuffer_utilities::GraphWrapper graph(
+            buffer.GetBufferPointer(), buffer.GetSize());
+        ASSERT_EQ(graph.getGraph().min_required_engine_api_version(), nullptr);
+        EXPECT_EQ(graphSchemaFloor(graph).str(), c.floor);
+
+        const auto expected = c.floor == "1.7.0"
+                                  ? std::vector<int64_t>{CURRENT_ENGINE}
+                                  : inIterationOrder(manager, {PRIOR_ENGINE, CURRENT_ENGINE});
+        _journal.clear();
+        EXPECT_EQ(manager.getApplicableEngineIds(_handle, graph), expected);
+        std::vector<int64_t> called;
+        for(const auto& entry : _journal.handWritten())
+        {
+            called.push_back(entry.first);
+        }
+        EXPECT_EQ(called, expected);
     }
 }
 

@@ -12,10 +12,10 @@ the builders with no bias score site (fastKV register-P, the scalar 2D and 3D
 kernels) refuse a biased spec, since nothing routes a biased problem to them.
 """
 
+import re
 from dataclasses import replace
 
 import pytest
-
 from kernels import UnifiedAttentionProblem
 from kernels.common.attention_unified import (
     UnifiedAttention2DSpec,
@@ -26,6 +26,7 @@ from kernels.common.attention_unified import (
     build_unified_attention_3d,
     supports_native_unified_attention,
 )
+from rocke.tests.lanes import BUILD_VARIANT, import_or_skip_until
 
 from .test_attention_additive_bias_numeric import (
     _BLOCK_SIZE,
@@ -163,6 +164,56 @@ def test_fp8_single_batch_cohort_route_and_knobs(head_size):
         assert getattr(spec, knob) == want, knob
 
 
+@pytest.mark.parametrize(
+    ("use_mfma_32x32", "use_transposed_qk_32x32", "adds_bias"),
+    [(False, False, True), (True, True, True), (True, False, False)],
+    ids=["16x16", "transposed_32x32", "non_transposed_32x32"],
+)
+def test_the_spec_takes_a_bias_exactly_where_the_score_path_adds_it(
+    use_mfma_32x32, use_transposed_qk_32x32, adds_bias
+):
+    """``score_path_adds_bias`` is the rule dispatch declares ``attn_bias``
+    from; the spec must agree with it on every score path, so a geometry
+    without a bias site is refused wherever its spec is built."""
+    from kernels import UnifiedAttention2DTiledSpec
+    from kernels.gfx950.attention_tiled_2d import score_path_adds_bias
+
+    spec = UnifiedAttention2DTiledSpec(
+        head_size=64,
+        block_size=32,
+        num_query_heads=64,
+        num_kv_heads=8,
+        dtype="bf16",
+        use_sinks=False,
+        sliding_window=0,
+        has_softcap=False,
+        num_warps=4,
+        tile_size=64,
+        block_m_per_warp=32,
+        use_mfma_32x32=use_mfma_32x32,
+        use_transposed_qk_32x32=use_transposed_qk_32x32,
+    )
+    assert (
+        score_path_adds_bias(
+            use_mfma_32x32=use_mfma_32x32,
+            use_transposed_qk_32x32=use_transposed_qk_32x32,
+        )
+        is adds_bias
+    )
+    if adds_bias:
+        assert replace(spec, use_additive_bias=True).use_additive_bias
+        return
+    with pytest.raises(
+        ValueError,
+        match=re.escape(
+            "gfx950 tiled 2D additive bias failed - use_transposed_qk_32x32=False "
+            "with use_mfma_32x32=True, expected True (the bias is added on the "
+            "16x16 and plain transposed 32x32 score paths only)"
+        ),
+    ):
+        replace(spec, use_additive_bias=True)
+
+
 def test_fastkv_register_p_rejects_additive_bias():
     """The fastKV register-P wrapper has no bias score site, so the wrapper
     itself refuses a biased spec; the same spec without bias builds."""
@@ -233,7 +284,7 @@ def test_native_builders_refuse_additive_bias(entry, config, reason):
     # The C++ fastKV and scalar builders take no bias. Through the rocke_engine
     # binding (built with ROCKE_BUILD_PYBIND=ON; CI does not build it) a biased
     # config must hit their reject, not build a kernel that drops the bias.
-    engine = pytest.importorskip("rocke_engine")
+    engine = import_or_skip_until("rocke_engine", BUILD_VARIANT)
     lower = getattr(engine, entry)
     assert lower(config, "gfx950")
     with pytest.raises(RuntimeError, match=reason):

@@ -123,6 +123,7 @@ namespace rocwmma
         auto isGfx12 = (deviceArch == DeviceInfo::GFX1200)
                        || (deviceArch == DeviceInfo::GFX1201)
                        || (deviceArch == DeviceInfo::GFX1250)
+                       || (deviceArch == DeviceInfo::GFX1251)
                        ;
         // clang-format on
 

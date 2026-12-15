@@ -22,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "parity_stdio.h"
 #include "rocke/arch_target.h"
 #include "rocke/error_boundary.hpp" /* ckc::guard_builder */
 #include "rocke/helper_rocke.instances.common._attention_bwd_frag.h"
@@ -36,78 +37,13 @@
 
 /* ------------------------------------------------------------------ caps */
 
-static const int WAVES_MFMA[] = {1, 2, 4, 8};
-static const int WAVES_WMMA[] = {1, 2, 4};
-
-static bool is_mfma(const char* arch)
-{
-    return strcmp(arch, "gfx942") == 0 || strcmp(arch, "gfx950") == 0;
-}
-
-static bool known_arch(const char* arch)
-{
-    return is_mfma(arch) || strcmp(arch, "gfx1151") == 0 || strcmp(arch, "gfx1201") == 0;
-}
-
-/* What _attention_bwd_caps answers for (arch, dtype, atom_k). */
+/* What _attention_bwd_caps answers for (arch, dtype, atom_k): the caps port's
+ * answers, as Python's BlockGemm asks them. An arch outside the backward's
+ * leaves the record zeroed, which BlockGemm init refuses. */
 static void
     fill_caps(const char* arch, const char* dtype, int atom_k, rocke_attn_bwd_gemm_caps_t* caps)
 {
-    memset(caps, 0, sizeof(*caps));
-    if(!known_arch(arch))
-        return;
-    bool mfma = is_mfma(arch);
-    caps->wave_size = mfma ? 64 : 32;
-    caps->legal_waves = mfma ? WAVES_MFMA : WAVES_WMMA;
-    caps->n_legal_waves = mfma ? 4 : 3;
-    caps->asm_tail_nop = 15; /* AGPR_ASM_TAIL_NOP (16 and 32) */
-    caps->asm_lead_wait = 2; /* ASM_MFMA_VALU_LEAD_WAIT_STATES */
-    caps->has_tr_read_b64 = strcmp(arch, "gfx950") == 0;
-    /* select_bwd_atom: dtype normalised (fp16 / f16 / bf16) */
-    const char* dt = NULL;
-    if(strcmp(dtype, "fp16") == 0 || strcmp(dtype, "f16") == 0)
-        dt = "f16";
-    else if(strcmp(dtype, "bf16") == 0)
-        dt = "bf16";
-    const char* op_id = NULL;
-    char buf[64];
-    if(dt != NULL)
-    {
-        if(mfma && (atom_k == 16 || (atom_k == 32 && strcmp(arch, "gfx950") == 0)))
-        {
-            snprintf(buf, sizeof(buf), "mfma_f32_16x16x%d_%s", atom_k, dt);
-            op_id = buf;
-        }
-        else if(strcmp(arch, "gfx1151") == 0 && atom_k == 16)
-        {
-            snprintf(buf, sizeof(buf), "wmma_f32_16x16x16_%s", dt);
-            op_id = buf;
-        }
-        else if(strcmp(arch, "gfx1201") == 0 && atom_k == 16)
-        {
-            snprintf(buf, sizeof(buf), "wmma_gfx12_f32_16x16x16_%s", dt);
-            op_id = buf;
-        }
-    }
-    if(op_id != NULL)
-    {
-        const rocke_arch_target_t* t = rocke_arch_target_from_gfx(arch);
-        caps->op = t ? rocke_mma_catalog_by_op_id(&t->mma, op_id) : NULL;
-    }
-    /* mfma_asm_mnemonic: keyed on the raw dtype ("fp16" / "bf16") */
-    if(mfma && (atom_k == 16 || atom_k == 32)
-       && (strcmp(dtype, "fp16") == 0 || strcmp(dtype, "bf16") == 0)
-       && !(atom_k == 32 && strcmp(arch, "gfx950") != 0))
-    {
-        static char mn[4][40];
-        int slot = (atom_k == 32) * 2 + (strcmp(dtype, "bf16") == 0);
-        snprintf(mn[slot],
-                 sizeof(mn[slot]),
-                 "v_mfma_f32_16x16x%d_%s",
-                 atom_k,
-                 strcmp(dtype, "bf16") == 0 ? "bf16" : "f16");
-        caps->asm_mnemonic = mn[slot];
-    }
+    (void)rocke_attn_bwd_gemm_caps_fill(arch, dtype, atom_k, caps, NULL);
 }
 
 /* ---------------------------------------------------------------- configs */
@@ -1300,14 +1236,8 @@ static void probe_views(rocke_ir_builder_t* b, out_t* o, const cfg_t* c, rocke_v
             = strcmp(fr->storage, "k_outer") == 0 ? ROCKE_ATTN_BWD_K_OUTER : ROCKE_ATTN_BWD_K_INNER;
         rocke_value_t* x;
         if(tr16)
-            x = rocke_attn_bwd_load_frag_lds_tr16(b,
-                                                  &fc,
-                                                  &v,
-                                                  lane,
-                                                  c->dtype,
-                                                  caps.has_tr_read_b64,
-                                                  ivx(fr->mn0, c_rt),
-                                                  ivx(fr->k0, r_rt));
+            x = rocke_attn_bwd_load_frag_lds_tr16(
+                b, &fc, &v, lane, c->dtype, c->arch, ivx(fr->mn0, c_rt), ivx(fr->k0, r_rt));
         else
             x = rocke_attn_bwd_load_frag_lds(b,
                                              &fc,
@@ -1377,6 +1307,7 @@ static void build(const cfg_t* c, rocke_ir_builder_t* b)
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: %s <config_index> [ll|ir|verify]\n", argv[0]);

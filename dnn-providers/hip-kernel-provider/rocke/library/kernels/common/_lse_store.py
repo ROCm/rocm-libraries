@@ -7,10 +7,9 @@ Three consumers share the math here (``natural_lse_from_log2_stats``):
 
 * the gfx942 / gfx950 dense prefill kernels: ``lse_store`` emits the optional
   LSE store, ``dense_row_has_key`` / ``zero_keyless_row`` the empty-row output
-  masking, ``validate_dense_lse`` is the host-side contract for the
-  caller-owned LSE buffer, and ``validate_dense_varlen_offsets`` the host check
-  every packed varlen launch runs on its offsets (inside ``validate_dense_lse``
-  with LSE, in the launcher without);
+  masking, and ``validate_dense_lse`` is the host-side contract for the
+  caller-owned LSE buffer (a packed varlen launch's offsets are
+  ``_attention_dense_varlen.validate_varlen_offsets``'s, with or without LSE);
 * the unified split-KV reduce and the unified tiled 2D epilogues (gfx942 /
   gfx950): the same IR helpers emit their LSE store (``reduce_lse_store`` is the
   split-KV reduce's whole lane-0 store), ``lse_row_has_mass`` the
@@ -55,12 +54,13 @@ they accept.  Nothing is allocated (no LDS, no scratch).
 from __future__ import annotations
 
 from dataclasses import field
-from typing import Any, Callable, Optional, Union
+from typing import Callable, Optional, Union
 
 from rocke.core.ir import I16, I32, I64, IRBuilder, Value, VectorType
 from rocke.helpers.attention_fwd_ext import RowEpilogue, natural_lse_from_log2_stats
 
 from ._attention_bwd_addr import as_i32
+from ._launch_aliasing import refuse_output_aliasing
 
 __all__ = [
     "LSE_ROWS_PER_LANE",
@@ -76,7 +76,6 @@ __all__ = [
     "UNIFIED_LSE_LAYOUTS",
     "unified_lse_offset",
     "validate_dense_lse",
-    "validate_dense_varlen_offsets",
     "zero_keyless_row",
 ]
 
@@ -239,79 +238,46 @@ def zero_keyless_row(b, packed, row_has_key, dtype, width=4):
     return b.bitcast(bits, VectorType(dtype, width))
 
 
-# What ``_check_lse_buffer`` needs from the LSE buffer before it reads anything else.
-_LSE_BUFFER_ATTRS = (
-    "shape",
-    "dtype",
-    "is_contiguous",
-    "data_ptr",
-    "numel",
-    "element_size",
-)
+def _lse_info(lse):
+    """The ``ArrayInfo`` of a caller's LSE buffer: a torch tensor or a
+    ``rocke.runtime.device_array.DeviceArray``, anything else is refused."""
+    # device_array imports numpy, which a kernels module may not import at module
+    # scope: the provider build imports kernels with the standard library only
+    # (tests/test_build_time_imports.py). The same holds for the import below.
+    from rocke.runtime.device_array import array_info
+
+    try:
+        return array_info(lse)
+    except TypeError:
+        raise ValueError(
+            "lse must be a torch tensor or a rocke.runtime DeviceArray"
+        ) from None
 
 
 def _check_lse_buffer(lse, q, expected, inputs):
     """Shared caller-owned LSE buffer contract: FP32, exact shape, contiguous,
-    on q's GPU, and not overlapping any input or output tensor.
+    on q's GPU, and not overlapping any input or output array
+    (:func:`~kernels.common._launch_aliasing.refuse_output_aliasing`).
 
-    Every tensor here is a torch tensor or the device-buffer view of a caller that
-    does not use torch; these are the attributes each one needs:
+    Each array is a torch tensor or a ``rocke.runtime.device_array.DeviceArray``;
+    the checks read its :func:`~rocke.runtime.device_array.array_info`."""
+    from rocke.runtime.device_array import array_info
 
-    * ``lse``: ``shape``, ``dtype`` (FP32 is any dtype whose ``str()`` ends in
-      ``float32``: torch's or numpy's), ``is_contiguous()``, ``data_ptr()``,
-      ``numel()``, ``element_size()``, ``device`` and ``is_cuda`` (True). One of the
-      first six missing raises ``ValueError`` that names every one that is missing;
-      a missing ``device`` raises ``AttributeError``.
-    * ``q``: ``device`` and ``is_cuda`` (True); a missing ``device`` raises
-      ``AttributeError``.
-    * each tensor of ``inputs`` that is not None (q, k, v, out and the optional
-      tensors): ``device``, ``is_cuda`` (True) and ``numel()``, and, when it has
-      elements, ``shape``, ``stride()``, ``data_ptr()`` and ``element_size()``.
-      Apart from ``is_cuda``, these are read without a check first, so a missing
-      one raises ``AttributeError``: a caller without torch that asks for LSE
-      passes views that have all of them.
-
-    A caller that does not use torch passes views that declare ``is_cuda``; a
-    tensor without it, or with it False, is refused with ``ValueError`` (a CPU
-    view whose ``device`` equals q's would otherwise reach a GPU kernel by its
-    host address). ``device`` is still compared with q's."""
-    missing = [a for a in _LSE_BUFFER_ATTRS if not hasattr(lse, a)]
-    if missing:
-        raise ValueError(
-            f"lse must be a tensor or a device view; it lacks {', '.join(missing)}"
-        )
-    if not str(lse.dtype).endswith("float32"):
+    lse_info = _lse_info(lse)
+    q_info = array_info(q)
+    if lse_info.dtype != "fp32":
         raise ValueError("lse must have dtype float32")
-    if tuple(lse.shape) != expected:
-        raise ValueError(f"lse shape {tuple(lse.shape)} != {expected}")
-    if not lse.is_contiguous():
+    if lse_info.shape != expected:
+        raise ValueError(f"lse shape {lse_info.shape} != {expected}")
+    if not lse_info.is_contiguous():
         raise ValueError("lse must be contiguous")
-    if (
-        not getattr(q, "is_cuda", False)
-        or not getattr(lse, "is_cuda", False)
-        or lse.device != q.device
-    ):
+    if q_info.device is None or lse_info.device != q_info.device:
         raise ValueError("lse and q must be GPU tensors on the same device")
 
-    lse_start = lse.data_ptr()
-    lse_end = lse_start + lse.numel() * lse.element_size()
     for name, tensor in inputs.items():
-        if tensor is None:
-            continue
-        if not getattr(tensor, "is_cuda", False) or tensor.device != q.device:
+        if tensor is not None and array_info(tensor).device != q_info.device:
             raise ValueError(f"{name} must be on q's GPU device")
-        if not tensor.numel():
-            continue
-        # Torch strides are nonnegative. Include holes conservatively when
-        # checking the span of an input view against the contiguous output.
-        span = 1 + sum(
-            (extent - 1) * stride
-            for extent, stride in zip(tensor.shape, tensor.stride())
-        )
-        start = tensor.data_ptr()
-        end = start + span * tensor.element_size()
-        if lse_start < end and start < lse_end:
-            raise ValueError(f"lse overlaps {name}")
+    refuse_output_aliasing("lse", lse, inputs)
 
 
 def validate_dense_lse(
@@ -329,7 +295,14 @@ def validate_dense_lse(
     sinks=None,
     additive_bias=None,
 ):
-    """Validate only the new output contract; disabled callers keep their path."""
+    """Validate only the new output contract; disabled callers keep their path.
+
+    The LSE buffer's own contract: present iff ``spec.emit_lse``, FP32, the
+    exact shape (``[tokens, Hq, 1]`` for packed varlen), contiguous, on q's GPU
+    and overlapping no input or output. The q/k/v/out shapes and a packed
+    launch's offsets are the runner's other checks
+    (``validate_dense_tensor_shapes``, ``validate_varlen_offsets``).
+    """
     if not spec.emit_lse:
         if lse is not None:
             raise ValueError("lse requires spec.emit_lse=True")
@@ -359,108 +332,6 @@ def validate_dense_lse(
             "additive_bias": additive_bias,
         },
     )
-
-    if not spec.varlen:
-        return
-    for name, tensor, heads in (
-        ("q", q, spec.num_query_heads),
-        ("out", out, spec.num_query_heads),
-        ("k", k, spec.num_kv_heads),
-        ("v", v, spec.num_kv_heads),
-    ):
-        if tensor.ndim != 3 or tuple(tensor.shape[1:]) != (heads, spec.head_size):
-            raise ValueError(
-                f"{name} must have packed [tokens, heads, head_size] shape"
-            )
-        if not tensor.is_contiguous():
-            raise ValueError(f"{name} must be contiguous")
-    if q.shape[0] != out.shape[0] or k.shape[0] != v.shape[0]:
-        raise ValueError("packed output/value extents must match query/key extents")
-    validate_dense_varlen_offsets(
-        spec,
-        cu_seqlens_q,
-        cu_seqlens_kv,
-        q_tokens=q.shape[0],
-        kv_tokens=k.shape[0],
-        device=q.device,
-    )
-
-
-def validate_dense_varlen_offsets(
-    spec: Any,
-    cu_seqlens_q: Any,
-    cu_seqlens_kv: Any,
-    *,
-    q_tokens: int,
-    kv_tokens: int,
-    device: Any,
-) -> None:
-    """Check packed varlen offsets against ``spec``: on ``device`` (the launch's Q
-    device; the kernel dereferences them), int32 [batch+1], spanning the packed
-    tensors, each length monotone, tile-aligned and within the spec maxima. Reads
-    the offsets to host: a device sync. Malformed offsets raise ``ValueError``.
-
-    The packed dense body has no per-sequence load-tail handling, and the paths
-    that read per-sequence state (LSE, the additive bias) index it by in-sequence
-    position. Two valid inputs are beyond it (implementation shortcuts, not hardware
-    limits):
-
-    * a sequence with queries and no keys. The prologue always scores KV tile 0,
-      which for an empty sequence is the next sequence's keys (and, for the last
-      one, K/V past the packed tensor). Without LSE this raises
-      ``NotImplementedError`` (``NOT_YET_IMPLEMENTED``); with LSE it stays the
-      ``ValueError`` that path has always raised;
-    * with a sliding window and neither LSE nor an additive bias, a sequence whose
-      last query rows see no key (``q_len - kv_len >= window``): only the LSE and
-      bias epilogues zero such a row; the plain one stores the mean of V. This
-      raises ``NotImplementedError``.
-
-    A slot with no queries may have no keys, in every path: its workgroups return
-    on the query-block bound before they load K/V or write a row."""
-    lengths = []
-    for name, tensor, extent, tile, maximum in (
-        ("cu_seqlens_q", cu_seqlens_q, q_tokens, spec.block_m, spec.seqlen_q),
-        ("cu_seqlens_kv", cu_seqlens_kv, kv_tokens, spec.block_n, spec.seqlen_kv),
-    ):
-        if tensor.device != device:
-            raise ValueError(
-                f"{name} must be on the same device as q, got "
-                f"{tensor.device} vs {device}"
-            )
-        if str(tensor.dtype) != "torch.int32" or tuple(tensor.shape) != (
-            spec.batch + 1,
-        ):
-            raise ValueError(f"{name} must be int32 [batch+1]")
-        if not tensor.is_contiguous():
-            raise ValueError(f"{name} must be contiguous")
-        offsets = tensor.tolist()
-        if offsets[0] != 0 or offsets[-1] != extent:
-            raise ValueError(f"{name} endpoints must span its packed tensor")
-        lengths.append([stop - start for start, stop in zip(offsets, offsets[1:])])
-        for length in lengths[-1]:
-            if length < 0 or length > maximum or length % tile:
-                raise ValueError(
-                    f"{name} lengths must be monotone, tile-aligned, and within spec"
-                )
-
-    window = spec.sliding_window
-    check_window = (
-        window and not spec.emit_lse and not getattr(spec, "use_additive_bias", False)
-    )
-    for i, (q_len, kv_len) in enumerate(zip(*lengths)):
-        if q_len and not kv_len:
-            if spec.emit_lse:
-                raise ValueError("LSE-enabled packed KV sequences must be nonempty")
-            raise NotImplementedError(
-                f"NOT_YET_IMPLEMENTED: packed KV sequence {i} must be nonempty "
-                f"when it has queries (q_len={q_len})"
-            )
-        if check_window and q_len - kv_len >= window:
-            raise NotImplementedError(
-                f"NOT_YET_IMPLEMENTED: sequence {i}: sliding_window={window} over "
-                f"q_len={q_len}, kv_len={kv_len} leaves query rows with no key; "
-                "use emit_lse"
-            )
 
 
 Stride = Union[int, Value]
@@ -577,12 +448,14 @@ def validate_unified_lse(
         raise ValueError("emit_lse=True requires a caller-owned lse buffer")
     expected = (problem.total_q, problem.num_query_heads, 1)
     if lse_layout == "head_major":
-        # Any contiguous view of the elements; _check_lse_buffer rejects a non-tensor.
-        if hasattr(lse, "is_contiguous"):
-            if not lse.is_contiguous():
-                raise ValueError("lse must be contiguous")
-            lse = lse.reshape(-1)
-        expected = (problem.total_q * problem.num_query_heads,)
+        # Any contiguous view of the total_q * Hq elements, e.g. [B, Hq, S, 1].
+        info = _lse_info(lse)
+        if not info.is_contiguous():
+            raise ValueError("lse must be contiguous")
+        rows = problem.total_q * problem.num_query_heads
+        if info.numel != rows:
+            raise ValueError(f"lse shape {(info.numel,)} != {(rows,)}")
+        expected = info.shape
     _check_lse_buffer(
         lse,
         q,

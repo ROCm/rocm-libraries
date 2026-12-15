@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import ctypes
 import dataclasses
+import hashlib
 import importlib
 import math
 import zlib
@@ -47,8 +48,11 @@ from kernels.common._attention_dense_strides import (
     admit_dense_launch_strides,
 )
 from rocke.numeric.bf16 import bf16_to_f32, f32_to_bf16
+from rocke.numeric.compare import tolerance_excess
 from rocke.numeric.sdpa_reference import sdpa_reference
+from rocke.runtime.device_array import ArrayInfo
 
+from ._attention_tolerance import LSE_TOLERANCE, attention_tolerance
 from .sdpa.helpers import strided_view
 
 ROLES = DENSE_STRIDE_TENSORS  # ("q", "k", "v", "o")
@@ -60,7 +64,6 @@ GUARD = 4096
 POISON_BITS = {"fp16": 0x7E5A, "bf16": 0x7FDA}
 LSE_POISON_BITS = 0x7FC05A5A
 KV_SEGMENTS = 3  # uneven; S=256 (four tiles of 64) leaves one segment empty
-TOLERANCE = {"fp16": 2e-2, "bf16": 4e-2}  # max_abs, as the dense numeric files
 
 # Set by a mutation run (a pytest plugin): called with ``{role: View}`` before every
 # launch and returning the views to launch. None in every normal run.
@@ -424,6 +427,11 @@ def place_window(array: np.ndarray, place: Place, dims: tuple, writeable=False):
     )
 
 
+# The HIP device ordinal every view and LSE buffer claims (one device per test
+# process); the runner's array checks compare it between the arrays of a launch.
+DEVICE = 0
+
+
 class Buffer:
     """A flat host array (the truth) with a device mirror made by a backend."""
 
@@ -449,17 +457,34 @@ class Buffer:
         """The address of the first element past the guard band."""
         return self.ptr()
 
+    def elements_from(self, address: int) -> int:
+        """How many of the buffer's elements lie at ``address`` and after it."""
+        return (self.addr + self.host.nbytes - address) // self.itemsize
+
 
 class LseView:
     """The caller-owned LSE buffer as the runner reads it: a contiguous FP32
-    ``[B, Hq, Sq, 1]`` tensor (the buffer's guard bands stay outside it)."""
+    ``[B, Hq, Sq, 1]`` array (the buffer's guard bands stay outside it), described
+    to the runner's array checks by :meth:`info`."""
 
-    is_cuda = True
-    device = None
-    dtype = np.dtype(np.float32)
+    def __init__(self, buf: Buffer, shape: tuple, dtype: str = "fp32"):
+        self.buf, self.shape, self.dtype = buf, shape, dtype
 
-    def __init__(self, buf: Buffer, shape: tuple):
-        self.buf, self.shape = buf, shape
+    def info(self) -> ArrayInfo:
+        """What the runner's LSE checks read (``rocke.runtime.device_array``)."""
+        return ArrayInfo(
+            shape=self.shape,
+            strides=tuple(self.stride()),
+            dtype=self.dtype,
+            element_size=self.element_size(),
+            data_ptr=self.data_ptr(),
+            device=DEVICE,
+            backed_elements=self.buf.elements_from(self.data_ptr()),
+        )
+
+    def values(self) -> np.ndarray:
+        """Not read by the runner: the LSE is the kernel's output."""
+        raise AssertionError("the runner does not read the LSE buffer's values")
 
     def data_ptr(self) -> int:
         """The address of the first LSE element."""
@@ -470,8 +495,8 @@ class LseView:
         return math.prod(self.shape)
 
     def element_size(self) -> int:
-        """Bytes per element (FP32)."""
-        return 4
+        """Bytes per element of its dtype."""
+        return 4 if self.dtype == "fp32" else 2
 
     def stride(self, dim=None):
         """The contiguous strides in elements (one of them with ``dim``)."""
@@ -484,16 +509,33 @@ class LseView:
 
 
 class View:
-    """A duck-typed ``[B, S, H, D]`` tensor over one :class:`Buffer`: what the runner
-    reads (``shape``, ``stride()``, ``data_ptr()``), nothing else."""
+    """A ``[B, S, H, D]`` array of element type ``dtype`` over one :class:`Buffer`:
+    what the stride admission reads (``shape``, ``stride()``, ``data_ptr()``), and
+    the :meth:`info` the runner's array checks read, nothing else."""
 
-    is_cuda = True
-    device = None
-
-    def __init__(self, buf: Buffer, place: Place, dims: tuple, shift: int = 0):
+    def __init__(
+        self, buf: Buffer, place: Place, dims: tuple, dtype: str, shift: int = 0
+    ):
         self.buf, self.place, self.dims, self.shift = buf, place, dims, shift
+        self.dtype = dtype
         b, h, s, d = dims
         self.shape = (b, s, h, d)
+
+    def info(self) -> ArrayInfo:
+        """What the runner's array checks read (``rocke.runtime.device_array``)."""
+        return ArrayInfo(
+            shape=self.shape,
+            strides=tuple(self.stride()),
+            dtype=self.dtype,
+            element_size=self.element_size(),
+            data_ptr=self.data_ptr(),
+            device=DEVICE,
+            backed_elements=self.buf.elements_from(self.data_ptr()),
+        )
+
+    def values(self) -> np.ndarray:
+        """Not read by the runner: the backends move the buffers' bytes."""
+        raise AssertionError("the runner does not read a view's values")
 
     def stride(self, dim=None):
         """The strides in elements of ``[B, S, H, D]``, as the launch is told."""
@@ -520,7 +562,7 @@ class View:
 
     def shifted(self, elements: int) -> View:
         """The same view moved ``elements`` elements further into the buffer."""
-        return View(self.buf, self.place, self.dims, self.shift + elements)
+        return View(self.buf, self.place, self.dims, self.dtype, self.shift + elements)
 
     def window(self, array: np.ndarray, writeable: bool = False) -> np.ndarray:
         """The view's elements of ``array`` (the buffer's flat contents) as
@@ -629,7 +671,8 @@ class ModelBackend:
     and writes packed BSHD whatever the strides), ``element`` (one O element is
     wrong), ``outside`` (one O-buffer element outside the view is written),
     ``input`` (one input-buffer element is written), ``shift_o`` (O is written one
-    row off)."""
+    row off), ``scale_o`` (O is written 1% too large: within a fixed max-abs bound
+    sized for unit outputs, outside the element-wise one)."""
 
     name = "model"
 
@@ -685,6 +728,8 @@ class ModelBackend:
             for r in "qkv"
         )
         o_ref, lse_ref = sdpa_reference(qf, kf, vf, scale=scale, causal=spec.causal)
+        if self.defect == "scale_o":
+            o_ref = o_ref * 1.01
         out = encode(o_ref.transpose(0, 2, 1, 3), spec.dtype)
         target = views["o"]
         if self.defect == "shift_o":
@@ -719,8 +764,16 @@ BODIES = {
         "kvseg": ("gfx950_dense_grid", {"kv_segments": KV_SEGMENTS}),
         "persist": ("gfx950_dense_persist", {}),
         "widedma": ("gfx950_dense_persist_widedma", {}),
+        # scalar_dma_offset: each K/V DMA reads through a descriptor rebased within
+        # its slab. Not in COHORTS: the plain body's cohorts are run against these
+        # bit for bit (SCALAR_DMA_TWINS), on the same inputs (the seeds follow the
+        # shape), and that run checks them like any cohort.
+        "grid_sdo": ("gfx950_dense_grid", {"scalar_dma_offset": True}),
+        "persist_sdo": ("gfx950_dense_persist", {"scalar_dma_offset": True}),
     },
 }
+# The plain body each scalar_dma_offset body must match bit for bit.
+SCALAR_DMA_TWINS = {"grid_sdo": "grid", "persist_sdo": "persist"}
 
 
 def kernel_module(arch: str):
@@ -826,6 +879,13 @@ COHORTS = (
     *_cohorts("gfx950", "persist", (64, 128)),
     *_cohorts("gfx950", "widedma", (128,)),
 )
+# The scalar_dma_offset cohorts, one per cohort of the plain body each twins.
+SCALAR_DMA_COHORTS = tuple(
+    dataclasses.replace(c, body=sdo)
+    for sdo, plain in SCALAR_DMA_TWINS.items()
+    for c in COHORTS
+    if c.arch == "gfx950" and c.body == plain
+)
 
 # (layout, shape) launches of a cohort whose body serves strides. The cross-length
 # shape X has no causal mask (causal with Sq != Skv is bottom-right on the factory).
@@ -871,11 +931,6 @@ PACKED_ROWS = (
 # --------------------------------------------------------------------------- #
 # Inputs, reference, one launch with its checks
 # --------------------------------------------------------------------------- #
-
-
-def tolerance(dtype: str) -> float:
-    """Max absolute error allowed against the fp64 reference for ``dtype``."""
-    return TOLERANCE[dtype]
 
 
 @dataclass
@@ -928,6 +983,7 @@ class Problem:
                 self.buffers[case.places[role].buf],
                 case.places[role],
                 shape.dims(role, d),
+                dtype,
             )
             for role in ROLES
         }
@@ -960,7 +1016,10 @@ class Row:
     ok: bool = False
     problems: list = dataclasses.field(default_factory=list)
     strides: dict | None = None  # role -> (batch, head, token) as the launch was told
-    max_abs: float | None = None
+    # The O view's largest error over its element-wise bound (at most 1.0 passes).
+    excess: float | None = None
+    # SHA-256 of the O view's bits, in logical order, after a launch that ran.
+    o_digest: str = ""
     error: str = ""
 
     @property
@@ -974,20 +1033,24 @@ def _bits_of(buf: np.ndarray, view: View) -> np.ndarray:
 
 
 def check_launch(prob: Problem, shape: Shape, spec, logical: Logical, row: Row) -> None:
-    """The checks after one launch: the O view within tolerance of the fp64 reference,
-    every element of the O buffer outside the view still the poison (bit compare), every
-    input buffer bit-identical, and with LSE the same for the LSE buffer."""
+    """The checks after one launch: the O view within the shared attention bound of
+    the fp64 reference (``attention_tolerance``, element-wise), every element of the O
+    buffer outside the view still the poison (bit compare), every input buffer
+    bit-identical, and with LSE the LSE within ``LSE_TOLERANCE`` and its guard bands
+    still the poison."""
     dtype = spec.dtype
     o_view = prob.views["o"]
     after = {name: buf.fetch() for name, buf in prob.buffers.items()}
     o_after = after[o_view.place.buf]
-    got = decode(_bits_of(o_after, o_view), dtype)
+    o_bits = _bits_of(o_after, o_view)
+    row.o_digest = hashlib.sha256(o_bits.tobytes()).hexdigest()
+    got = decode(o_bits, dtype)
     nonfinite = int((~np.isfinite(got)).sum())
-    row.max_abs = float(np.abs(got - logical.o).max()) if not nonfinite else math.inf
+    row.excess = tolerance_excess(got, logical.o, attention_tolerance(dtype))
     if nonfinite:
         row.problems.append(f"{nonfinite} non-finite elements in the O view")
-    elif not row.max_abs < tolerance(dtype):
-        row.problems.append(f"O max_abs {row.max_abs:.3e} >= {tolerance(dtype)}")
+    elif row.excess > 1.0:
+        row.problems.append(f"O error {row.excess:.3g}x its element-wise bound")
     outside = ~o_view.footprint()
     changed = int((o_after[outside] != POISON_BITS[dtype]).sum())
     if changed:
@@ -1008,9 +1071,9 @@ def check_launch(prob: Problem, shape: Shape, spec, logical: Logical, row: Row) 
         if not np.isfinite(got_lse).all():
             row.problems.append("non-finite LSE")
         else:
-            err = float(np.abs(got_lse.astype(np.float64) - logical.lse).max())
-            if not err < tolerance(dtype):
-                row.problems.append(f"LSE max_abs {err:.3e} >= {tolerance(dtype)}")
+            excess = tolerance_excess(got_lse, logical.lse, LSE_TOLERANCE)
+            if excess > 1.0:
+                row.problems.append(f"LSE error {excess:.3g}x its element-wise bound")
 
 
 def run_case(

@@ -24,6 +24,7 @@
 #include <string>
 #include <vector>
 
+#include "parity_stdio.h"
 #include "rocke/helper_rocke.instances.common._attention_bwd_ring.h"
 #include "rocke/helper_rocke.instances.common._attention_bwd_sched.h"
 
@@ -2126,11 +2127,13 @@ static Lines dump(const std::string& kind, const std::string& arch_s, const Fiel
     {
         try_line(lines, "batch", [&] {
             rocke_attn_bwd_dma_batch_t d;
-            int block_m = ival(f, "block_m");
-            int head_size = ival(f, "head_size");
-            int waves_n = ival(f, "waves");
-            int wave_size = ival(f, "wave_size");
-            chk(rocke_attn_bwd_dma_batch_init(&d, block_m, head_size, waves_n, wave_size, 2, &e),
+            chk(rocke_attn_bwd_dma_batch_init(&d,
+                                              ival(f, "block_m"),
+                                              ival(f, "head_size"),
+                                              ival(f, "waves"),
+                                              ival(f, "wave_size"),
+                                              2,
+                                              &e),
                 e);
             std::vector<int> all;
             for(int k = 0; k < rocke_attn_bwd_dma_batch_n_instructions(&d); ++k)
@@ -2150,10 +2153,9 @@ static Lines dump(const std::string& kind, const std::string& arch_s, const Fiel
         });
         try_line(lines, "waits", [&] {
             rocke_attn_bwd_ring_waits_t w;
-            int ring_depth = ival(f, "ring_depth");
-            int n_qd = ival(f, "n_qd");
-            int n_a = ival(f, "n_a");
-            chk(rocke_attn_bwd_dma_wait_counts(ring_depth, n_qd, n_a, &w, &e), e);
+            chk(rocke_attn_bwd_dma_wait_counts(
+                    ival(f, "ring_depth"), ival(f, "n_qd"), ival(f, "n_a"), &w, &e),
+                e);
             return "prologue=" + repr_oi(w.prologue) + " step_top=" + repr_oi(w.step_top)
                    + " step_end=" + repr_oi(w.step_end);
         });
@@ -2168,6 +2170,7 @@ static Lines dump(const std::string& kind, const std::string& arch_s, const Fiel
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: %s <config_index> [ll]\n", argv[0]);

@@ -21,13 +21,16 @@ Each header is compiled per-kernel via force-include:
 
     hipcc -include <kernel.hpp> -DCK_TILE_SINGLE_KERNEL_INCLUDE mx_gemm_ctypes_lib.cpp
 
-mx_gemm is microscaling GEMM (fp4/fp8 A*B, per-32-K e8m0 block scales), gfx950
-and gfx1250. Both targets provide async, eight-wave async, and weight-preshuffle
-pipelines with CShuffle; gfx1250 also provides TDM V1 and V2 with the TDM epilogue,
-and comp_tdm_scheduled (K-major scales, the TDM epilogue).
-Only comp_tdm_scheduled takes tuning keys, at the top level of the config (the cluster, the
-policy's knobs and the instance's shape traits; mx_tdm_scheduled.TUNING_DEFAULTS and
-SHAPE_DEFAULTS).
+mx_gemm is microscaling GEMM (fp4/fp8 A*B, per-32-K e8m0 block scales; fp6 on the
+gfx1250 TDM pipelines: TDM V1, V2 and comp_tdm_scheduled), gfx950 and gfx1250. Both
+targets provide async, eight-wave async, and weight-preshuffle pipelines with CShuffle;
+gfx1250 also provides TDM V1 and V2 with the TDM epilogue, and comp_tdm_scheduled
+(K-major scales, the TDM epilogue).
+Only the pipelines with an extension (tile_engine's mx_gemm/mx_pipeline_extensions.py) take
+tuning keys, at the top level of the config; the extension also owns their rules, name suffix
+and C++ instance. The optional "c_datatype" (fp16, the default, bf16 or fp8) picks C:
+comp_tdm_scheduled writes each; TDM V1 and V2 write fp16, and bf16 from fp6; the other
+pipelines write fp16. fp6 takes no M or N padding.
 Both use intrawave scheduling. The default warp tile is 16x16x128;
 gfx1250 TDM V1/V2 also expose 32x32x128 and FP4 32x16x128. Native pipeline
 compilation determines instruction support; codegen does not distinguish A0/B0.
@@ -35,6 +38,7 @@ compilation determines instruction support; codegen does not distinguish A0/B0.
 
 import argparse
 import contextlib
+import functools
 import json
 import logging
 import sys
@@ -62,19 +66,25 @@ for _p in (str(_THIS_DIR), str(_GEMM_DIR), str(_MX_GEMM_DIR)):
 from codegen_common import normalize_gfx_arch  # noqa: E402
 from gemm_validation_utils import (  # noqa: E402
     GEMM_MX_PIPELINES_BY_ARCH,
-    MX_TDM_SCHEDULED_PIPELINE,
     is_tile_config_valid,
-    load_mx_tdm_scheduled,
-    mx_tdm_scheduled_reject_reason,
+    load_mx_pipeline_extensions,
+    mx_datatype_pipeline_reject_reason,
+    mx_default_epilogue,
+    mx_pipeline_extension,
+    mx_pipeline_reject_reason,
     validate_gemm_mx_warp_tile_combination,
 )
 
-mx_tdm_scheduled = load_mx_tdm_scheduled()
-TUNING_KEYS = (*mx_tdm_scheduled.TUNING_DEFAULTS, *mx_tdm_scheduled.SHAPE_DEFAULTS)
+_EXTENSIONS = load_mx_pipeline_extensions().EXTENSIONS
+#: The tuning keys of every extension (rejected on the pipelines without one).
+TUNING_KEYS = tuple(
+    dict.fromkeys(k for ext in _EXTENSIONS.values() for k in ext.tuning_keys)
+)
 
 
-def _load_mx_builder():
-    """Import MxGemmKernelBuilder from the Old-TE ops tree."""
+@functools.lru_cache(maxsize=None)
+def _load_mx_builder_module():
+    """Import the Old-TE ops tree's mx_gemm_instance_builder module (once)."""
     import importlib.util
 
     mx_path = _MX_GEMM_DIR / "mx_gemm_instance_builder.py"
@@ -83,7 +93,17 @@ def _load_mx_builder():
     )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.MxGemmKernelBuilder
+    return module
+
+
+def _load_mx_builder():
+    """MxGemmKernelBuilder from the Old-TE ops tree."""
+    return _load_mx_builder_module().MxGemmKernelBuilder
+
+
+def _c_datatype(cfg: dict) -> str:
+    """The C type of a config: its c_datatype, else the MX default."""
+    return cfg.get("c_datatype") or _load_mx_builder_module().MX_DEFAULT_C_DATATYPE
 
 
 # =============================================================================
@@ -92,26 +112,29 @@ def _load_mx_builder():
 
 KERNEL_NAME_PREFIX = "mx_gemm"
 
-VALID_DATATYPES = {"fp4", "fp8"}
+VALID_DATATYPES = {"fp4", "fp6", "fp8"}
 VALID_LAYOUT = "rcr"
 ARCH_TRAITS = {
     "gfx950": ("comp_async", "cshuffle"),
     "gfx1250": ("comp_tdm", "tdm"),
 }
 VALID_SCHEDULER = "intrawave"
-TDM_EPILOGUE_PIPELINES = ("comp_tdm", "comp_tdm_v2", MX_TDM_SCHEDULED_PIPELINE)
 
 
 def _tuning_from_cfg(cfg: dict) -> Optional[dict]:
-    """The comp_tdm_scheduled tuning of a config (normalized), or None for other pipelines."""
-    given = {k: cfg[k] for k in TUNING_KEYS if k in cfg}
-    if cfg.get("pipeline") != MX_TDM_SCHEDULED_PIPELINE:
+    """The tuning of a config's pipeline extension (normalized), or None for a pipeline
+    without one."""
+    extension = mx_pipeline_extension(cfg.get("pipeline"))
+    if extension is None:
+        given = sorted(k for k in TUNING_KEYS if k in cfg)
         if given:
             raise ValueError(
-                f"tuning keys {sorted(given)} are only for {MX_TDM_SCHEDULED_PIPELINE}"
+                f"tuning keys {given} are only for {', '.join(sorted(_EXTENSIONS))}"
             )
         return None
-    return mx_tdm_scheduled.normalize_tuning(given)
+    return extension.normalize_tuning(
+        {k: cfg[k] for k in extension.tuning_keys if k in cfg}
+    )
 
 
 _REQUIRED_TILE_KEYS = (
@@ -147,8 +170,11 @@ def _validate(cfg: dict) -> None:
         raise ValueError(
             f"pipeline must be one of {GEMM_MX_PIPELINES_BY_ARCH[arch]} on {arch}, got {pipeline!r}"
         )
+    datatype_reason = mx_datatype_pipeline_reject_reason(pipeline, datatype)
+    if datatype_reason:
+        raise ValueError(datatype_reason)
 
-    valid_epilogue = "tdm" if pipeline in TDM_EPILOGUE_PIPELINES else "cshuffle"
+    valid_epilogue = mx_default_epilogue(pipeline)
     epilogue = cfg.get("epilogue", valid_epilogue)
     if epilogue != valid_epilogue:
         raise ValueError(
@@ -184,17 +210,31 @@ def _validate(cfg: dict) -> None:
             raise ValueError(
                 "gfx1250 MX GEMM does not support persistent execution or K padding"
             )
+    if (
+        datatype in _load_mx_builder_module().MX_UNPADDED_DATATYPES
+        and mx_pipeline_extension(pipeline) is None
+        and (cfg.get("pad_m") or cfg.get("pad_n"))
+    ):
+        raise ValueError(f"{datatype} takes no M or N padding on {pipeline}")
     tuning = _tuning_from_cfg(cfg)
-    if pipeline == MX_TDM_SCHEDULED_PIPELINE:
-        if cfg.get("pad_m") or cfg.get("pad_n"):
-            raise ValueError(
-                f"{MX_TDM_SCHEDULED_PIPELINE} takes no padding (edge=true)"
-            )
-        reason = mx_tdm_scheduled_reject_reason(
-            *(tc[key] for key in _REQUIRED_TILE_KEYS),
+    c_datatype = _c_datatype(cfg)
+    c_reason = _load_mx_builder_module().mx_c_datatype_reason(
+        pipeline, datatype, c_datatype
+    )
+    if c_reason:
+        raise ValueError(c_reason)
+    extension = mx_pipeline_extension(pipeline)
+    if extension is not None:
+        reason = extension.trait_reject_reason(
+            epilogue,
+            bool(cfg.get("persistent")),
+            (cfg.get("pad_m"), cfg.get("pad_n"), cfg.get("pad_k")),
+        ) or mx_pipeline_reject_reason(
+            extension,
+            {key: tc[key] for key in _REQUIRED_TILE_KEYS},
             datatype,
             datatype,
-            "fp16",
+            c_datatype,
             arch,
             tuning,
         )
@@ -205,7 +245,7 @@ def _validate(cfg: dict) -> None:
         *(tc[key] for key in _REQUIRED_TILE_KEYS),
         datatype,
         datatype,
-        "fp16",
+        c_datatype,
         pipeline,
         layout,
         arch,
@@ -218,7 +258,7 @@ def _validate(cfg: dict) -> None:
             tc["warp_tile_k"],
             datatype,
             datatype,
-            "fp16",
+            c_datatype,
             arch,
         )
         raise ValueError(
@@ -235,7 +275,7 @@ def _trait_combo_from_cfg(cfg: dict) -> Tuple:
     """7-tuple: (pipeline, epilogue, scheduler, pad_m, pad_n, pad_k, persistent)."""
     valid_pipeline, _ = ARCH_TRAITS[normalize_gfx_arch(cfg["gpu_target"])]
     pipeline = cfg.get("pipeline", valid_pipeline)
-    valid_epilogue = "tdm" if pipeline in TDM_EPILOGUE_PIPELINES else "cshuffle"
+    valid_epilogue = mx_default_epilogue(pipeline)
     return (
         cfg.get("pipeline", valid_pipeline),
         cfg.get("epilogue", valid_epilogue),
@@ -296,6 +336,7 @@ def _make_builder(cfg: dict) -> Iterator["object"]:
             cfg["datatype"],
             cfg["layout"],
             config_json=str(cfg_path),
+            c_datatype=cfg.get("c_datatype"),
         )
 
 
@@ -336,7 +377,7 @@ def kernel_name(cfg: dict) -> str:
     with _make_builder(cfg) as builder:
         name = builder._format_kernel_name(trait_combo, tile_config)
         if tuning is not None:
-            name += builder.scheduled_name_suffix(tile_config, tuning)
+            name += builder.pipeline_name_suffix(trait_combo[0], tile_config, tuning)
         return name
 
 

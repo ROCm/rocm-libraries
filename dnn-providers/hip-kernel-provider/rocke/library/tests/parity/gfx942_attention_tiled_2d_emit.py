@@ -330,7 +330,7 @@ _CONFIGS = {
         use_conflict_free_v_store=True,
         use_i64_kv_addr=True,
     ),
-    # idx51, 56-62: additive bias. idx51: on the narrow 16x16 path with sinks and a
+    # idx51, 61-67: additive bias. idx51: on the narrow 16x16 path with sinks and a
     # sliding window (MHA).
     51: dict(
         head_size=64,
@@ -373,8 +373,86 @@ _CONFIGS = {
         num_warps=8,
         tile_size=64,
     ),
-    # idx56: the narrow 16x16 path (GQA, mw16).
-    56: dict(
+    # cfg56: cfg5 with Q read straight from global memory (K stays in K_lds).
+    56: {
+        "head_size": 128,
+        "block_size": 32,
+        "num_query_heads": 8,
+        "num_kv_heads": 1,
+        "dtype": "bf16",
+        "use_sinks": False,
+        "sliding_window": 0,
+        "has_softcap": False,
+        "num_warps": 2,
+        "block_m_per_warp": 32,
+        "tile_size": 32,
+        "use_mfma_32x32x8": True,
+        "use_transposed_qk_32x32": True,
+        "use_k_single_buffer": False,
+        "use_q_direct_global": True,
+    },
+    # cfg57: cfg5 with K read straight from global memory (the K_lds stub), so Q
+    # is read straight from global memory too.
+    57: {
+        "head_size": 128,
+        "block_size": 32,
+        "num_query_heads": 8,
+        "num_kv_heads": 1,
+        "dtype": "bf16",
+        "use_sinks": False,
+        "sliding_window": 0,
+        "has_softcap": False,
+        "num_warps": 2,
+        "block_m_per_warp": 32,
+        "tile_size": 32,
+        "use_mfma_32x32x8": True,
+        "use_transposed_qk_32x32": True,
+        "use_k_single_buffer": False,
+        "use_k_hbm_direct": True,
+    },
+    # cfg58: fp16 D64, four warps, sinks, K read from global memory.
+    58: {
+        "head_size": 64,
+        "block_size": 32,
+        "num_query_heads": 32,
+        "num_kv_heads": 8,
+        "dtype": "fp16",
+        "use_sinks": True,
+        "sliding_window": 0,
+        "has_softcap": False,
+        "num_warps": 4,
+        "block_m_per_warp": 32,
+        "tile_size": 64,
+        "use_mfma_32x32x8": True,
+        "use_transposed_qk_32x32": True,
+        "use_k_hbm_direct": True,
+    },
+    # cfg59: bf16 D128 single-buffer K with the one-slot transposed softmax state,
+    # K read from global memory (a one-slot K_lds stub).
+    59: {
+        "head_size": 128,
+        "block_size": 64,
+        "num_query_heads": 32,
+        "num_kv_heads": 8,
+        "dtype": "bf16",
+        "use_sinks": False,
+        "sliding_window": 0,
+        "has_softcap": False,
+        "num_seqs": 1,
+        "num_warps": 2,
+        "waves_per_eu": 2,
+        "tile_size": 64,
+        "block_m_per_warp": 32,
+        "use_mfma_32x32x8": True,
+        "use_transposed_qk_32x32": True,
+        "use_transposed_scalar_state": True,
+        "use_transposed_mask_once": True,
+        "use_k_single_buffer": True,
+        "kv_cache_policy": "all",
+        "use_k_hbm_direct": True,
+    },
+    # idx61: the narrow 16x16 path (GQA, mw16).
+    61: dict(
         head_size=128,
         block_size=16,
         num_query_heads=16,
@@ -388,8 +466,8 @@ _CONFIGS = {
         num_warps=2,
         tile_size=32,
     ),
-    # idx57: the narrow path with two M atoms per warp (mw32).
-    57: dict(
+    # idx62: the narrow path with two M atoms per warp (mw32).
+    62: dict(
         head_size=64,
         block_size=32,
         num_query_heads=32,
@@ -403,9 +481,9 @@ _CONFIGS = {
         block_m_per_warp=32,
         tile_size=64,
     ),
-    # idx58: composed with ALiBi, QQ bias, softcap, sinks and a sliding window (the ALiBi
+    # idx63: composed with ALiBi, QQ bias, softcap, sinks and a sliding window (the ALiBi
     # slope replaces the hoisted query head).
-    58: dict(
+    63: dict(
         head_size=64,
         block_size=32,
         num_query_heads=32,
@@ -418,8 +496,8 @@ _CONFIGS = {
         use_qq_bias=True,
         use_additive_bias=True,
     ),
-    # idx59: D256 on the narrow path.
-    59: dict(
+    # idx64: D256 on the narrow path.
+    64: dict(
         head_size=256,
         block_size=16,
         num_query_heads=8,
@@ -430,9 +508,9 @@ _CONFIGS = {
         has_softcap=False,
         use_additive_bias=True,
     ),
-    # idx60, 61: additive bias with paths that do not emit it (32x32x8, register-PV); both
+    # idx65, 66: additive bias with paths that do not emit it (32x32x8, register-PV); both
     # engines reject these (BOTH_REJECTED).
-    60: dict(
+    65: dict(
         head_size=128,
         block_size=32,
         num_query_heads=8,
@@ -448,7 +526,7 @@ _CONFIGS = {
         use_mfma_32x32x8=True,
         use_transposed_qk_32x32=True,
     ),
-    61: dict(
+    66: dict(
         head_size=64,
         block_size=32,
         num_query_heads=32,
@@ -460,9 +538,9 @@ _CONFIGS = {
         use_additive_bias=True,
         use_register_pv=True,
     ),
-    # idx62: the narrow path with the LSE output (the bias params come before
+    # idx67: the narrow path with the LSE output (the bias params come before
     # lse_ptr).
-    62: dict(
+    67: dict(
         head_size=128,
         block_size=16,
         num_query_heads=16,
@@ -477,13 +555,16 @@ _CONFIGS = {
         emit_lse=True,
     ),
 }
+# cfg60: cfg57 with V read from global memory too: neither K nor V takes page
+# copies.
+_CONFIGS[60] = {**_CONFIGS[57], "use_v_hbm_direct": True}
 
 # Configs both engines must reject, with the reason each one pins: run_diff
 # requires the regex in both engines' stderr (BOTH_REJECTED alone accepts any
 # reason, a typo included).
 _EXPECTED_REJECTIONS = {
-    60: r"use_additive_bias on gfx942 supports only the narrow 16x16 path",
-    61: r"use_additive_bias on gfx942 supports only the narrow 16x16 path",
+    65: r"use_additive_bias on gfx942 supports only the narrow 16x16 path",
+    66: r"use_additive_bias on gfx942 supports only the narrow 16x16 path",
 }
 # cfg53 with i64 K/V (one resource per page), and cfg11 with i64 K/V: copies
 # that end mid-row on a per-page resource.

@@ -27,7 +27,7 @@ engine:
   trained_codegen:
     gfx942:
       llvm_flavor: llvm24
-      sha256: cf603d238e3732dbdb5e9d57952f9a32b6cf0742aa609ff54642710f634abc2b
+      sha256: 9c765059e32497ba54b509d2dd0525e40bcd3b0a8a6241cb2a61541d4733fe22
 kmd_fields:
 - name: dtype
   type: string

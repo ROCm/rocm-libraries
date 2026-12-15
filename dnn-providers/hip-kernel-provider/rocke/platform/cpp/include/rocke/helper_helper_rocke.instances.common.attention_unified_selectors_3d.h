@@ -36,8 +36,9 @@ bool rocke_unified_attn_gfx942_3d_decode_ctas_per_segment(
 bool rocke_unified_attn_gfx950_3d_decode_ctas_per_segment(
     const rocke_unified_attention_problem_t* p, const char* arch, int* ctas);
 
-/* Python: _num_segments(problem, arch). Returns 0 for a problem select_3d
- * rejects (invalid head ratio), where Python raises. */
+/* Python: _num_segments(problem, arch) -- the split rule's count, capped so the
+ * segment workspace's last index stays below 2^31. Returns 0 for a problem
+ * select_3d rejects (invalid head ratio), where Python raises. */
 int rocke_unified_attn_num_segments(const rocke_unified_attention_problem_t* p, const char* arch);
 
 /* Python: _gfx942_3d_tile_size_override(problem, arch) /
@@ -54,8 +55,7 @@ bool rocke_unified_attn_select_3d_waves_per_eu(const rocke_unified_attention_pro
                                                const char* arch,
                                                int* waves_per_eu);
 
-/* Python: _enable_gfx942_3d_wide_kv_load(problem, arch). Reads
- * HIPDNN_GFX942_3D_WKV. */
+/* Python: _enable_gfx942_3d_wide_kv_load(problem, arch). */
 bool rocke_unified_attn_enable_gfx942_3d_wide_kv_load(const rocke_unified_attention_problem_t* p,
                                                       const char* arch);
 

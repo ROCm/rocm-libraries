@@ -14,9 +14,9 @@ from __future__ import annotations
 import dataclasses
 
 import pytest
-
 from rocke.core.arch import LDS_DMA_ENCODED_DWORDS, ArchTarget
 from rocke.helpers import attention_arch_caps as C
+from rocke.tests.lanes import BUILD_VARIANT, import_or_skip_until
 
 ARCHES = ("gfx942", "gfx950", "gfx1151", "gfx1201", "gfx1250")
 
@@ -141,9 +141,7 @@ def _check_cases():
 
 
 def test_cpp_twin_matches_python():
-    engine = pytest.importorskip("rocke_engine")
-    if not hasattr(engine, "attention_arch_caps"):
-        pytest.skip("rocke_engine predates the attention capability table")
+    engine = import_or_skip_until("rocke_engine", BUILD_VARIANT)
     for arch in ARCHES:
         py = dataclasses.asdict(C.attn_arch_caps(arch))
         assert engine.attention_arch_caps(arch) == py, arch

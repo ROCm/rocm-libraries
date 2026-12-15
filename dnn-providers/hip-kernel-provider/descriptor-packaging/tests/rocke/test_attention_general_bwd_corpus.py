@@ -287,7 +287,9 @@ def generator_deps(rocke_sources):
 
 def test_catalog_config_and_descriptors_are_current(generator_deps):
     """The config and the bundle regenerate byte for byte (ids reused) and pass
-    the structural variant-set gate."""
+    the structural variant-set gate. Regenerating reads the shipped KDPs, so a build
+    without the DVC pull skips it, as the module's other KDP tests do."""
+    _require_artifacts()
     r = _run("general_bwd_catalog.py", "--check", "--generate", "--verify")
     assert r.returncode == 0, r.stdout + r.stderr
 

@@ -177,10 +177,12 @@ def test_a_bias_that_cannot_become_f32_is_declined(dtype):
     assert _declined(req).startswith("bias: ")
 
 
-def test_a_ragged_bias_is_declined():
+def test_a_ragged_bias_is_declined_as_not_yet_implemented():
+    # Nothing in the hardware or the ABI rules a ragged bias out: the kernels' bias
+    # address just has no per-sequence offset yet.
     t = packed((2, 4, 8, 8), "fp32")
     reason = _declined(_unified_request(bias=SdpaBias(_ragged(t))))
-    assert reason.startswith("bias: ")
+    assert reason.startswith("bias: NOT_YET_IMPLEMENTED: a ragged bias is not carried")
 
 
 def test_a_bias_past_the_i32_addressing_is_declined():

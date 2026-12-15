@@ -144,11 +144,11 @@ def _spec(arch: str, body: str):
 
 
 def _lower(arch: str, spec) -> str:
-    """The LLVM IR text of ``spec``'s kernel (the Python lowerer, a fixed flavor)."""
-    from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
+    """The LLVM IR text of ``spec``'s kernel (a fixed flavor)."""
+    from rocke.core.lower_llvm import lower_kernel_to_llvm
 
     kernel = _MODULES[arch].build_attention_dense(spec, arch=arch)
-    return _lower_kernel_to_llvm_python(kernel, arch=arch, llvm_flavor="llvm22")
+    return lower_kernel_to_llvm(kernel, arch=arch, llvm_flavor="llvm22")
 
 
 def _address_reach(ir: str) -> tuple[dict[str, set[str]], set[str]]:

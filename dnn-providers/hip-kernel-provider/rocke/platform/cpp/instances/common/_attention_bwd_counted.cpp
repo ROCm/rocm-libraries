@@ -240,7 +240,7 @@ bool rocke_attn_bwd_counted_waits_end_step(rocke_attn_bwd_counted_waits_t* w, ro
     {
         rocke_i_set_err(b,
                         ROCKE_ERR_VALUE,
-                        "the q step issued %d dQ atomics, the count model assumes %d",
+                        "counted q step failed - issued_atomics=%d, expected n_atomics=%d",
                         w->issued,
                         w->n_atomics);
         return false;

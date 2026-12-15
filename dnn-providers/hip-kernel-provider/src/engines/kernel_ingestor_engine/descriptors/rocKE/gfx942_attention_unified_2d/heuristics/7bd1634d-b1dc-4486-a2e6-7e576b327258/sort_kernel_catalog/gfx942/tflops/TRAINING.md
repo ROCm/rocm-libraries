@@ -12,9 +12,13 @@ and `<root>` the build's gfx942 descriptor root.
 - **Catalog:** the 115 kernels of `artifacts/gfx942_attention_unified_2d.kdp.json` (the 95
   kernel widened catalog plus one additive-bias kernel per cell), catalog
   fingerprint `a3fbf68c…` (`engine.trained_catalog_sha256`).
-- **Kernel code:** codegen fingerprint `cf603d23…` at `llvm24` (`engine.trained_codegen`,
-  `tools/codegen_fingerprint.py`): the LLVM IR the 115 kernels lower to. A change to either
-  fingerprint needs a retrain; `tests/test_trained_rankers.py` fails until it is done.
+- **Kernel code:** codegen fingerprint `cf603d23…` at `llvm24` when the model was trained
+  (`tools/codegen_fingerprint.py`): the LLVM IR the 115 kernels lower to. Merging the SDPA
+  staging branch as it landed on develop (#17483) changed that IR, and
+  `engine.trained_codegen` was re-recorded as `9c765059…` without a retrain, the way #17483
+  re-recorded it for the 95 kernel ranker. The model has not been re-timed on the merged
+  kernels. A change to either fingerprint needs a retrain or a re-record like that one;
+  `tests/test_trained_rankers.py` fails until one is done.
 - **Device:** one gfx942 device with 304 CUs and 64 KiB of LDS, the only device in the data, so
   the model reads no `$device.*` feature and its calibrated estimates belong to that device.
 - **Toolchain:** ROCm 10.3 nightly wheels, build `10.3.0a20261121` (`rocm[devel]` in the build's

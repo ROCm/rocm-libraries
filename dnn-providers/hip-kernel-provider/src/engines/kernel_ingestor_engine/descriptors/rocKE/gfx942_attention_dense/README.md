@@ -40,9 +40,11 @@ builder `build_attention_dense`). Engine: `hipkernel:Gfx942AttentionDense`.
   `attn_mask`, the first stride that differs and its packed value: the bias kernels read
   no Q/K/V/O strides (see Layouts).
   `-inf` masks a key; a row with no unmasked key outputs 0, as the hipDNN reference
-  does for a row of `-inf` scores. A finite value, `finfo(float32).min` included, is a
-  score like any other (a row of them gets the uniform softmax), and a NaN on a visible
-  key makes its row NaN, as in the reference.
+  does for a row of `-inf` scores. A finite value is a score as in the reference, except
+  that one below `-2**97` is raised to that floor, which changes the output and LSE of a
+  row whose visible keys all sit below it; see
+  [Masking values](../../../../../../rocke/platform/dsl_docs/instances/attention.md#dense-additive-bias).
+  A NaN on a visible key makes its row NaN, as in the reference.
 - Launch grids: the one-workgroup-per-block grid at the `qb_minor` block order (every cell),
   `bt_hkv_minor` and `hq_minor_swz` where the reduction kept them, and at D128 without a
   window the persistent grid: 304 workgroups (`num_persistent`) striding over the work items in

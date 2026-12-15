@@ -289,7 +289,10 @@ class NullSink(DqSink):
         return None
 
     def consume(self, b, dq_frag, rows, h, *, clamp: bool = True) -> None:
-        raise RuntimeError("NullSink receives no dQ fragments (G4 is not emitted)")
+        raise ValueError(
+            "dQ sink consume failed - sink=NullSink, expected a sink that takes dQ "
+            "fragments (split-dQ mode emits no G4)"
+        )
 
     def finish(self, b: IRBuilder) -> None:
         return None

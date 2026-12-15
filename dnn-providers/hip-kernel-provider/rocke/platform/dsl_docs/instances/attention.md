@@ -127,7 +127,7 @@ Current coverage (verified via `library/builders/gfx950/attention/prefill/parity
 
 Additive attention bias (`UnifiedAttentionProblem.use_additive_bias`): an fp32
 `[B, H, Sq, Sk]` bias added to the scores after softcap, like ALiBi/QQ bias
-(`softcap(QK * scale) + bias`), broadcastable over B and/or H via a
+(`softcap(scale * Q K^T) + bias`), broadcastable over B and/or H via a
 zero stride, indexed by the query head under GQA. Forward only, **gfx942 and
 gfx950** (tiled 2D and 3D split-KV, in both engines; on gfx942 the 2D kernel's
 narrow 16x16 path); other arches report it unsupported through
@@ -143,49 +143,87 @@ on-GPU numeric lane
 rather than the parity scenario set above; knob semantics are in the
 [builders/common Knob reference](../../../library/builders/common/README.md#knob-reference).
 
-The gfx950 dense kernel (`Gfx950AttentionDenseSpec.use_additive_bias`) takes the
-same bias and ABI tail on its grid body (not persistent, not paged). It composes
-with every mask (the numeric lane runs none, top-left, bottom-right and the sliding
-window; lookahead is covered by host tests only), ragged lengths, varlen (indexed
-by in-sequence position), sinks and LSE.
-Its bias-on body scales each score into the log2 domain right after the QK MFMA
-(`s * qk_scale + bias * log2e`) instead of folding the scale into the row max and
-the exp2 FMA, which a per-key term would break; the bias-off IR is unchanged. Its
-semantics differ from the unified kernels' (knob reference above): the bias is
-added before the mask and raised to at least -2**97 (`-inf` and NaN pass through), and
-a row with no unmasked key writes zeros (see the [prefill builder README](../../../library/builders/gfx950/attention/prefill/README.md)).
-Numerics: [test_attention_dense_bias_gfx950_numeric.py](../../../library/tests/test_attention_dense_bias_gfx950_numeric.py)
-(needs torch) and its torch-free subset
+bf16 attention uses the `mfma_f32_16x16x16_bf16` op via the `_1k` LLVM variant (with `<4 x i16>` operands; the plain `bf16.16x16x16` intrinsic does not exist on this target).
+
+### Dense additive bias
+
+The contract both dense kernels (`library/kernels/{gfx942,gfx950}/attention_dense.py`,
+`use_additive_bias=True`) hold for the additive bias, hipDNN's `attn_mask` and
+PyTorch's float `attn_mask`. Each arch's prefill builder README
+([gfx942](../../../library/builders/gfx942/attention/prefill/README.md),
+[gfx950](../../../library/builders/gfx950/attention/prefill/README.md)) gives what
+differs per arch: the grids and bodies that serve it, what it composes with, what is
+refused, and an example.
+
+- **Formula.** `softmax(scale * Q K^T + bias)`: the bias is added after the scale,
+  before the mask. In the kernels' log2 domain the score gains `bias * log2e`.
+- **Arguments.** The kernel takes the bias pointer and its batch, head and query
+  strides after every other parameter except the twelve
+  [launch-time strides](#launch-time-strides), which stay last
+  (`attention_dense_signature` is the order). The kernel name gains `addb`.
+- **Layout.** fp32 `[B|1, Hq|1, Sq|1, Skv]`, on q's device, indexed by the query
+  head (not the KV head). The key axis must be full length at unit stride; the other
+  strides are free (a padded row pitch works), and an extent-1 axis broadcasts
+  through stride 0.
+- **Size.** The kernel indexes the bias in i32: a launch whose largest element index
+  reaches `2**31` (8 GiB of fp32) raises `NotImplementedError`; broadcast an axis or
+  split the launch. Strides that reach past the tensor's storage raise `ValueError`.
+- **Masking values.** `-inf` masks a key. A row with no unmasked key, including one a
+  sliding window leaves without a key whatever its bias, writes zero output and
+  `LSE=-inf` (`LSE=sink` with a finite sink), as the hipDNN reference does for a row
+  of `-inf` scores. A finite bias is an ordinary score, except that one below `-2**97`
+  (about -1.6e29) is raised to that, which keeps it above the kernel's own mask
+  sentinel. A row whose visible keys are all below it (e.g. `finfo(float32).min`
+  padding) therefore gets the uniform softmax over them, as the reference and PyTorch
+  give it (O = mean(V) over the keys the mask leaves), with an `LSE` of about `-2**97`
+  where theirs is about the bias itself; biases that differ below `-2**97` are not told
+  apart. A NaN bias on a visible key makes its row NaN (O and `LSE`), as in the
+  reference; a NaN on a key the mask removes is ignored. A bias above about 2.3e38
+  overflows to a NaN row.
+- **Packed Q, K, V and O only.** The bias bodies take the twelve launch-time stride
+  arguments and ignore them: the bias read indexes only by the bias's own three
+  strides. A strided Q, K, V or O raises `ValueError`; the hipDNN engines decline
+  such a graph with the cause `attn_mask`. Serving strides in the bias bodies is open
+  work.
+
+The gfx950 dense kernel (`Gfx950AttentionDenseSpec.use_additive_bias`) serves the bias
+above on its grid body (not persistent, not paged). It composes with every mask (the
+numeric lane runs none, top-left, bottom-right and the sliding window; lookahead is
+covered by host tests only), ragged lengths, varlen (indexed by in-sequence position),
+sinks and LSE. Its bias-on body scales each score into the log2 domain right after the
+QK MFMA (`s~ * kappa + bias * log2e`, where `s~` is the raw MFMA score and `kappa` is
+`qk_scale = scale * log2e`, the notation of
+`library/builders/gfx950/attention/ALGORITHM.md` section 0) instead of folding the
+scale into the row max and the exp2 FMA, which a per-key term would break; the
+bias-off IR is unchanged. Unlike the unified kernels (knob reference above), the dense
+kernels add the bias before the mask, raise it to at least `-2**97` and write zeros for
+a row with no unmasked key (the contract above).
+Numerics:
 [test_attention_dense_bias_gfx950_gpu.py](../../../library/tests/test_attention_dense_bias_gfx950_gpu.py),
-which the CI GPU lane runs; four bias-on cases (including the windowed start-tile
-clamp) pin its IR in the representative golden. The hipDNN engine `hipkernel:Gfx950AttentionDense` serves an fp32
+which the CI GPU lane runs; the bias-on cases that
+[known_gaps.md](../development/known_gaps.md) names (the windowed start-tile clamp
+included) pin its IR in the representative golden. The hipDNN engine `hipkernel:Gfx950AttentionDense` serves an fp32
 `attn_mask` through its `use_additive_bias` variants (128/64 tile).
 
-The gfx942 dense kernel (`Gfx942AttentionDenseSpec.use_additive_bias`) takes the same
-bias and ABI tail on both its grids (default and persistent). It has no ragged or
-varlen body, so every row and key it visits lies inside the bias; it composes with
+The gfx942 dense kernel (`Gfx942AttentionDenseSpec.use_additive_bias`) serves the
+bias above on both its grids (default and persistent). It has no ragged or varlen
+body, so every row and key it visits lies inside the bias; it composes with
 every mask it serves (none, top-left, bottom-right, sliding window), sinks and LSE.
 It refuses the KV-segment split (the segment store skips the bias epilogue), the
 `lds_num_buffers=2` / `v_reg_prefetch=True` K/V pipeline (the bias load queues behind
 the next tile's loads) and paged K/V. Its scores are already in the log2 domain when
-the bias-on code adds the bias times log2e (a finite value raised to at least -2**97;
-`-inf` and NaN pass through), ahead of the mask, so unlike the gfx950 body it does not
-rescale them; the bias-off IR is unchanged. Semantics are the gfx950 dense kernel's
-(`-inf` masks a key, a finite value such as `finfo(float32).min` is an ordinary score,
-a NaN on a visible key makes its row NaN, a row with no unmasked key writes zeros).
+the bias-on code adds the bias times log2e, ahead of the mask, so unlike the gfx950
+body it does not rescale them; the bias-off IR is unchanged.
 `use_bias_x4` chooses 4-wide or scalar bias loads; the policy
-(`_use_bias_x4`) picks 4-wide loads for every bias body (measured ahead of or level with
-the scalar form on every compiler generation checked), and the name tags only an explicit
-value that differs from it. Tests: the host contract
+(`_use_bias_x4`, whose docstring gives its reasons) picks 4-wide loads for every bias
+body, and the name tags only an explicit value that differs from it. Tests: the host contract
 [test_attention_dense_bias_gfx942.py](../../../library/tests/test_attention_dense_bias_gfx942.py)
 (CPU lane), the numerics
-[test_attention_dense_bias_gfx942_numeric.py](../../../library/tests/test_attention_dense_bias_gfx942_numeric.py)
-(needs torch) and its torch-free subset
 [test_attention_dense_bias_gfx942_gpu.py](../../../library/tests/test_attention_dense_bias_gfx942_gpu.py),
 which the CI GPU lane runs; bias-on cases pin its IR in the representative golden
 (see the [prefill builder README](../../../library/builders/gfx942/attention/prefill/README.md)).
 
-bf16 attention uses the `mfma_f32_16x16x16_bf16` op via the `_1k` LLVM variant (with `<4 x i16>` operands; the plain `bf16.16x16x16` intrinsic does not exist on this target).
+### CK Tile family parity
 
 CK Tile ``01_fmha`` family parity:
 - variable-length packed-batch fwd (`fmha_varlen.py`);
@@ -454,7 +492,7 @@ Detailed flow:
  - add the additive bias if configured (gfx942, gfx950).
 
  The biases are added after the softcap, so the score is
- `softcap(QK * scale) + bias`.
+ `softcap(scale * Q K^T) + bias`.
 
 6. Online softmax:
  - reduce row max across lanes/waves;
@@ -649,11 +687,11 @@ The 32-bit bound is **signed**: offsets are built from IRBuilder `add`/`mul`, wh
 
 ### Launch-time strides
 
-Every gfx942 and gfx950 dense kernel takes twelve trailing `i32` kernel parameters, declared after every other parameter (the Q/K/V/O pointers, scale, the fp8 K/V scales, shape fields, fast-division pairs, sink, cumulative-offset, paged, LSE and KV-segment parameters, and the additive-bias pointer and its three strides): an element stride per `(batch, head, token)` axis for each of Q, K, V and O, named `stride_{q,k,v,o}_{batch,head,token}` (`DENSE_STRIDE_NAMES` in `library/kernels/common/_attention_dense_strides.py`). The head-dim stride is 1 and is not a parameter. The parenthesis is not a layout: each arch's `attention_dense_signature` is the order. For example a gfx950 grid bias kernel without LSE has 26 arguments: 10, then 4 for the bias, then the 12 (see the hipDNN `gfx950_attention_dense` descriptor README). The values are not a spec field, so they do not enter the cache key, the kernel name or the tuning id: one compiled binary serves every layout the host admits.
+Every gfx942 and gfx950 dense kernel takes twelve trailing `i32` kernel parameters, declared after every other parameter (the Q/K/V/O pointers, scale, the fp8 K/V scales, shape fields, fast-division pairs, sink, cumulative-offset, paged, LSE and KV-segment parameters, and the additive-bias pointer and its three strides): an element stride per `(batch, head, token)` axis for each of Q, K, V and O, named `stride_{q,k,v,o}_{batch,head,token}` (`DENSE_STRIDE_NAMES` in `library/kernels/common/_attention_dense_strides.py`). The head-dim stride is 1 and is not a parameter. The parenthesis is not a layout: each arch's `attention_dense_signature` is the order. For example a gfx950 grid bias kernel without LSE has 26 arguments: 10, then 4 for the bias, then the 12 (see the hipDNN `gfx950_attention_dense` descriptor README). The values are not a spec field, so they do not enter the cache key, the kernel name or the tuning id: one compiled binary serves every layout the host admits, so a BHSD buffer viewed as `[B, S, H, D]`, a batch slice or a packed QKV view launches without a copy.
 
 The grid, KV-segment grid and persistent bodies address Q, K, V and O through them (`_reads_dense_strides` in each arch's `attention_dense.py`; `body_serves_strides` is its public form). The other bodies take the same arguments and ignore them, so the host launches them with packed `[B, S, H, D]` tensors only: on gfx950 the `gqa_pair` orders, the fp8 K/V-cache bodies, and ragged, varlen and paged specs; on gfx942 the `v_reg_prefetch=1` and `lds_num_buffers=2` pipelines and paged specs; and on both the additive-bias bodies (`use_additive_bias`). The bias read indexes only by the bias's own three strides; the bias bodies address packed Q, K, V and O, and on gfx950 the D128 bias body with LSE already sits at the 256-VGPR budget, so the extra stride arithmetic may not fit. Serving strides in these families is open work, family by family.
 
-`run_attention_dense_torch` reads the strides off the four tensor views and passes them through `admit_dense_launch_strides`, whose stride check `dense_strides_admit` declines with one of `DENSE_STRIDE_REASONS` (`operand`, `head_dim_stride`, `stride_alignment`, `overlap`, `pointer_alignment`, `size_limit`): every stride of an axis longer than 1 is a positive multiple of 8 elements, the token stride is at least the head size, no view overlaps itself, and each base is 16-byte aligned. The alignment is measured on the real address, also for a raw address or an object with only `data_ptr()` or `ptr()`. A view with `stride()` is judged packed by its strides (extent-1 axes ignored), not by `is_contiguous()`. A strided O is refused with `kv_segments > 1` (the combine kernel writes packed O), and so is an O whose byte span meets that of Q, K or V: the kernels write O while other workgroups still read the inputs, so a shared span would give a wrong result with no error (spans come from each view's dims and strides; a raw address on a varlen or paged body is not checked). The hipDNN engines apply the stride check through a C++ twin (`denseStridesAdmit` in `AttentionDenseStrides.hpp`), and the two are held to one vectors file (`platform/tests/golden/attention_dense_stride_vectors.json`). The O-overlap check is written separately in each language (`_refuse_output_overlap` here, `requireOutputDisjointFromInputs` in the engines' `launch()`), each with its own tests; the vectors file does not cover it. K and V are read through one buffer resource per `(batch, head)` slab whose bound `dense_slab_bytes` computes (one function for the host predicate and the kernel); Q and O are rebased per slab by a 64-bit pointer add (`emit_dense_slab_ptr`, shared by both arches). The whole-tensor 32-bit bound above still applies as well.
+`run_attention_dense_torch` reads the strides off the four tensor views and passes them through `admit_dense_launch_strides`, whose stride check `dense_strides_admit` declines with one of `DENSE_STRIDE_REASONS` (`operand`, `head_dim_stride`, `stride_alignment`, `overlap`, `pointer_alignment`, `size_limit`): every stride of an axis longer than 1 is a positive multiple of 8 elements, the token stride is at least the head size, no view overlaps itself, and each base is 16-byte aligned. The alignment is measured on the real address, also for a raw address or an object with only `data_ptr()` or `ptr()`. A view with `stride()` is judged packed by its strides (extent-1 axes ignored), not by `is_contiguous()`; a view with no `stride()` that says it is not contiguous is refused, because its layout cannot be read. A strided O is refused with `kv_segments > 1` (the combine kernel writes packed O), and so is an O whose byte span meets that of Q, K or V, or of the additive bias or the sinks, LSE on or off: the kernels write O while other workgroups still read those inputs, so a shared span would give a wrong result with no error (spans come from each view's dims and strides; a raw address on a varlen or paged body is not checked; an empty array shares no byte). With LSE on, the LSE buffer is held apart from every array of the launch the same way. The hipDNN engines apply the stride check through a C++ twin (`denseStridesAdmit` in `AttentionDenseStrides.hpp`), and the two are held to one vectors file (`platform/tests/golden/attention_dense_stride_vectors.json`). The overlap checks are written separately in each language, each with its own tests; the vectors file does not cover them. In Python, `_launch_aliasing.refuse_span_overlap` is the one check and refusal: `_refuse_output_overlap` asks it for O against Q, K and V, and `validate_dense_launch` asks `refuse_output_aliasing` for O against the bias and the sinks. In the engines' `launch()`, `requireOutputDisjointFromInputs` and `requireStatsDisjointFromOperands` ask one search, `denseFirstBufferSharing`: O against Q, K, V and the bias (the only other input the engines serve), and the LSE against those and O. K and V are read through one buffer resource per `(batch, head)` slab whose bound `dense_slab_bytes` computes (one function for the host predicate and the kernel); Q and O are rebased per slab by a 64-bit pointer add (`emit_dense_slab_ptr`, shared by both arches). The whole-tensor 32-bit bound above still applies as well.
 
 ## Attention Failure Modes
 

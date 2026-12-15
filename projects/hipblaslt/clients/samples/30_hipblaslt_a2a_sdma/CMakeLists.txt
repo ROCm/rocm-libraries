@@ -8,14 +8,15 @@ if(NOT HIPBLASLT_ENABLE_A2A_SDMA_SAMPLE OR WIN32)
     return()
 endif()
 
-if(NOT HIPBLASLT_ENABLE_GEMM_A2A_FUSION)
-    message(FATAL_ERROR "HIPBLASLT_ENABLE_A2A_SDMA_SAMPLE requires HIPBLASLT_ENABLE_GEMM_A2A_FUSION=ON")
+if(NOT HIPBLASLT_ENABLE_A2A_SDMA_CLIENTS)
+    message(FATAL_ERROR "HIPBLASLT_ENABLE_A2A_SDMA_SAMPLE requires HIPBLASLT_ENABLE_A2A_SDMA_CLIENTS=ON")
 endif()
 
 add_executable(sample_a2a_sdma
     "${CMAKE_CURRENT_SOURCE_DIR}/sample_a2a_sdma.cpp")
+# GEMM_A2A is experimental: roc::hipblaslt_experimental defines ROCM_ENABLE_EXPERIMENTAL_APIS.
 target_link_libraries(sample_a2a_sdma
-    PRIVATE sample-helper hsakmt::hsakmt hsa-runtime64::hsa-runtime64)
+    PRIVATE sample-helper roc::hipblaslt_experimental hsakmt::hsakmt hsa-runtime64::hsa-runtime64)
 
 # Per-source: <SdmaQueue.hpp> lives in the TensileLite client include dir.
 set_source_files_properties(

@@ -33,6 +33,7 @@
 #include <string.h>
 
 #include "rocke/helper_helper_rocke.helpers.attention.h" /* rocke_mfma_16x16x16_for_dtype */
+#include "rocke/helper_rocke.helpers.attention.h" /* rocke_pv32_v_load_paired */
 #include "rocke/helper_rocke.helpers.schedule.h" /* ROCKE_SCHED_DS_READ / ROCKE_SCHED_MFMA, T8 */
 #include "rocke/instance_gfx942_attention_tiled_2d_internal.h"
 #include "rocke/ir.h"
@@ -156,55 +157,6 @@ static rocke_value_t* mfma_32x32x16(rocke_gfx942_attn2d_build_ctx_t* ctx,
         return rocke_b_mfma_f32_32x32x16_bf16(B, a, bv, c);
     }
     return NULL;
-}
-
-/* pv32_v_load_paired (helpers/attention.py:760) is a gfx950-only
- * ds_read_tr16_b64 transpose-read promotion reached only on the
- * TRANSPOSED_HALF_LOCAL_PV branch (unreachable on gfx942, where the 32x32 path
- * is the K=8 register-P^T form). Faithful port of the Python helper so the
- * structurally-kept branch links and is byte-faithful where it is reached;
- * defined static here as it has a single call site (the dead K=16 branch). */
-static rocke_value_t* rocke_pv32_v_load_paired(rocke_ir_builder_t* b,
-                                               rocke_value_t* V_lds,
-                                               rocke_value_t* v_buf,
-                                               int n,
-                                               int k,
-                                               rocke_value_t* lane_half32,
-                                               rocke_value_t* lane_col32,
-                                               const rocke_type_t* dtype)
-{
-    /* All sub-expressions are bound in Python source (left-to-right) order so
-     * C's unspecified arg-eval order does not shuffle the SSA value numbering. */
-    /* col_group16 = (lane_col32 / 16) * 16. Python emits the div (with its const
-     * 16) BEFORE the mul's const 16; bind the div first so C's arg-eval order
-     * does not allocate the mul's const ahead of the div and shift its %value. */
-    rocke_value_t* col_div16 = rocke_b_div(b, lane_col32, rocke_b_const_i32(b, 16));
-    rocke_value_t* col_group16 = rocke_b_mul(b, col_div16, rocke_b_const_i32(b, 16));
-    /* tr_col32 = col_group16 + (lane_col32 % 4) * 4. Bind the mod before the
-     * mul's const so C arg-eval keeps Python's value order. */
-    rocke_value_t* tr_col_mod = rocke_b_mod(b, lane_col32, rocke_b_const_i32(b, 4));
-    rocke_value_t* tr_col_rhs = rocke_b_mul(b, tr_col_mod, rocke_b_const_i32(b, 4));
-    rocke_value_t* tr_col32 = rocke_b_add(b, col_group16, tr_col_rhs);
-    /* tr_row_base32 = (k*16 + lane_half32*4) + ((lane_col32 / 4) % 4). Python
-     * evaluates the inner add (const(k*16), mul(lane_half32,4)) BEFORE the mod. */
-    rocke_value_t* tr_row_k = rocke_b_const_i32(b, k * 16);
-    rocke_value_t* tr_row_inner
-        = rocke_b_add(b, tr_row_k, rocke_b_mul(b, lane_half32, rocke_b_const_i32(b, 4)));
-    rocke_value_t* tr_row_div4 = rocke_b_div(b, lane_col32, rocke_b_const_i32(b, 4));
-    rocke_value_t* tr_row_mod = rocke_b_mod(b, tr_row_div4, rocke_b_const_i32(b, 4));
-    rocke_value_t* tr_row_base32 = rocke_b_add(b, tr_row_inner, tr_row_mod);
-
-    /* Python computes the col = add(const(n*32), tr_col32) INLINE inside EACH
-     * ds_read call (helpers/attention.py 811-813, 818-820), so it is emitted
-     * TWICE -- once per read. Mirror that (do NOT hoist) for value numbering. */
-    rocke_value_t* col0 = rocke_b_add(b, rocke_b_const_i32(b, n * 32), tr_col32);
-    rocke_value_t* idx0[3] = {v_buf, tr_row_base32, col0};
-    rocke_value_t* A_r0 = rocke_b_ds_read_tr16_b64(b, V_lds, idx0, 3, dtype);
-    rocke_value_t* row1 = rocke_b_add(b, tr_row_base32, rocke_b_const_i32(b, 8));
-    rocke_value_t* col1 = rocke_b_add(b, rocke_b_const_i32(b, n * 32), tr_col32);
-    rocke_value_t* idx1[3] = {v_buf, row1, col1};
-    rocke_value_t* A_r1 = rocke_b_ds_read_tr16_b64(b, V_lds, idx1, 3, dtype);
-    return rocke_b_vec_concat(b, A_r0, A_r1);
 }
 
 /* ============================================================ *
@@ -498,8 +450,7 @@ void rocke_gfx942_attn2d_emit_pv_bucket(rocke_gfx942_attn2d_build_ctx_t* ctx,
              * _apply_transposed_pv_regs reuses them. Cache so the per-n apply
              * calls below reuse the same SSA values. */
             ctx->pv_v_buf_v = rocke_b_const_i32(B, 0);
-            rocke_value_t* lane_half32 = lane_half32_of(ctx);
-            ctx->pv_use_hi_v = rocke_b_cmp_eq(B, lane_half32, rocke_b_const_i32(B, 1));
+            ctx->pv_use_hi_v = rocke_b_cmp_eq(B, lane_half32_of(ctx), rocke_b_const_i32(B, 1));
             for(int n = 0; n < ACC_N_TILES; ++n)
             {
                 rocke_value_t* old_acc = rocke_gfx942_attn2d_acc_get(ctx, n, 0);
@@ -599,28 +550,39 @@ void rocke_gfx942_attn2d_emit_pv_bucket(rocke_gfx942_attn2d_build_ctx_t* ctx,
                 rocke_value_t* acc32 = rocke_b_vec_pack(B, scaled, REGS_PER_LANE, F32);
                 for(int k = 0; k < ctx->T / 16; ++k)
                 {
-                    rocke_value_t* p_off_base = rocke_b_const_i32(B, k * 16);
+                    /* Each operand is bound to a temporary in the order the
+                     * Python builder creates it: C leaves argument evaluation
+                     * order unspecified, and the gfx950 twin does the same. */
+                    rocke_value_t* p_off32_base = rocke_b_const_i32(B, k * 16);
                     rocke_value_t* p_off32 = rocke_b_add(
-                        B, p_off_base, rocke_b_mul(B, lane_half32, rocke_b_const_i32(B, 8)));
+                        B, p_off32_base, rocke_b_mul(B, lane_half32, rocke_b_const_i32(B, 8)));
                     rocke_value_t* p_row32 = rocke_b_add(B, ctx->wave_row_base, lane_col32);
                     rocke_value_t* pidx[2] = {p_row32, p_off32};
                     rocke_value_t* A_p32 = rocke_b_smem_load_vN(B, ctx->P_lds, pidx, 2, DT, 8);
-                    rocke_value_t* group16 = rocke_b_div(B, lane_col32, rocke_b_const_i32(B, 16));
-                    rocke_value_t* col_group16 = rocke_b_mul(B, group16, rocke_b_const_i32(B, 16));
-                    rocke_value_t* col_in4 = rocke_b_mod(B, lane_col32, rocke_b_const_i32(B, 4));
-                    rocke_value_t* col_off4 = rocke_b_mul(B, col_in4, rocke_b_const_i32(B, 4));
-                    rocke_value_t* tr_col32 = rocke_b_add(B, col_group16, col_off4);
-                    rocke_value_t* k_row_base = rocke_b_const_i32(B, k * 16);
-                    rocke_value_t* half_row_base = rocke_b_add(
-                        B, k_row_base, rocke_b_mul(B, lane_half32, rocke_b_const_i32(B, 8)));
-                    rocke_value_t* quad = rocke_b_div(B, lane_col32, rocke_b_const_i32(B, 4));
-                    rocke_value_t* quad_row = rocke_b_mod(B, quad, rocke_b_const_i32(B, 4));
-                    rocke_value_t* tr_row_base32 = rocke_b_add(B, half_row_base, quad_row);
-                    rocke_value_t* col0 = rocke_b_add(B, rocke_b_const_i32(B, n * 32), tr_col32);
-                    rocke_value_t* r0idx[3] = {v_buf, tr_row_base32, col0};
+                    rocke_value_t* col_div16 = rocke_b_div(B, lane_col32, rocke_b_const_i32(B, 16));
+                    rocke_value_t* col_group16
+                        = rocke_b_mul(B, col_div16, rocke_b_const_i32(B, 16));
+                    rocke_value_t* tr_col_mod = rocke_b_mod(B, lane_col32, rocke_b_const_i32(B, 4));
+                    rocke_value_t* tr_col_rhs = rocke_b_mul(B, tr_col_mod, rocke_b_const_i32(B, 4));
+                    rocke_value_t* tr_col32 = rocke_b_add(B, col_group16, tr_col_rhs);
+                    rocke_value_t* tr_row_k = rocke_b_const_i32(B, k * 16);
+                    rocke_value_t* tr_row_inner = rocke_b_add(
+                        B, tr_row_k, rocke_b_mul(B, lane_half32, rocke_b_const_i32(B, 8)));
+                    rocke_value_t* tr_row_div4
+                        = rocke_b_div(B, lane_col32, rocke_b_const_i32(B, 4));
+                    rocke_value_t* tr_row_mod
+                        = rocke_b_mod(B, tr_row_div4, rocke_b_const_i32(B, 4));
+                    rocke_value_t* tr_row_base32 = rocke_b_add(B, tr_row_inner, tr_row_mod);
+                    /* Python builds the column add inside each read call, so
+                     * each read gets its own add. */
+                    rocke_value_t* r0_col_base = rocke_b_const_i32(B, n * 32);
+                    rocke_value_t* r0_col = rocke_b_add(B, r0_col_base, tr_col32);
+                    rocke_value_t* r0idx[3] = {v_buf, tr_row_base32, r0_col};
                     rocke_value_t* B32_r0 = rocke_b_ds_read_tr16_b64(B, ctx->V_lds, r0idx, 3, DT);
-                    rocke_value_t* r1row = rocke_b_add(B, tr_row_base32, rocke_b_const_i32(B, 4));
-                    rocke_value_t* r1idx[3] = {v_buf, r1row, col0};
+                    rocke_value_t* r1_row = rocke_b_add(B, tr_row_base32, rocke_b_const_i32(B, 4));
+                    rocke_value_t* r1_col_base = rocke_b_const_i32(B, n * 32);
+                    rocke_value_t* r1_col = rocke_b_add(B, r1_col_base, tr_col32);
+                    rocke_value_t* r1idx[3] = {v_buf, r1_row, r1_col};
                     rocke_value_t* B32_r1 = rocke_b_ds_read_tr16_b64(B, ctx->V_lds, r1idx, 3, DT);
                     rocke_value_t* B_v32 = rocke_b_vec_concat(B, B32_r0, B32_r1);
                     acc32 = mfma_32x32x16(ctx, A_p32, B_v32, acc32);
@@ -657,8 +619,8 @@ void rocke_gfx942_attn2d_emit_pv_bucket(rocke_gfx942_attn2d_build_ctx_t* ctx,
             rocke_value_t* vn_n = rocke_b_const_i32(B, n);
             rocke_value_t* vn_16 = rocke_b_const_i32(B, 16);
             rocke_value_t* v_n_col = rocke_b_add(B, rocke_b_mul(B, vn_n, vn_16), lane_col);
-            rocke_value_t* v_lane_rg = lane_rg_of(ctx);
-            rocke_value_t* v_k_chunk_base = rocke_b_mul(B, v_lane_rg, rocke_b_const_i32(B, 4));
+            rocke_value_t* v_k_chunk_base
+                = rocke_b_mul(B, lane_rg_of(ctx), rocke_b_const_i32(B, 4));
             rocke_value_t* v_buf = rocke_b_const_i32(B, 0);
 
             /* K=16 narrow atom (gfx942): build <4 x dtype> B operand from 4
@@ -671,9 +633,8 @@ void rocke_gfx942_attn2d_emit_pv_bucket(rocke_gfx942_attn2d_build_ctx_t* ctx,
                  * bind it to a temp so C arg-eval order does not allocate the
                  * mul's const ahead of it and shift the mul's %value. */
                 rocke_value_t* p_off_base = rocke_b_const_i32(B, k * 16);
-                rocke_value_t* p_lane_rg = lane_rg_of(ctx);
                 rocke_value_t* p_off = rocke_b_add(
-                    B, p_off_base, rocke_b_mul(B, p_lane_rg, rocke_b_const_i32(B, 4)));
+                    B, p_off_base, rocke_b_mul(B, lane_rg_of(ctx), rocke_b_const_i32(B, 4)));
                 rocke_value_t* B_v = rocke_gfx942_attn2d_strided_v_b_operand(
                     ctx, k, v_n_col, v_k_chunk_base, v_buf);
                 for(int atom = 0; atom < M_ATOMS; ++atom)

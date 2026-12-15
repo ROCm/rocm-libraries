@@ -267,6 +267,29 @@ def _configs() -> tuple:
 _CONFIGS = _configs()
 
 
+# Configs both engines must reject, with the reason each pins: run_diff requires
+# the regex in both engines' stderr.
+_EXPECTED_REJECTIONS = {
+    41: r"head_loop='group' needs the head group G=3 to divide block_m=64",
+    42: r"dq\.mask_class='none' does not match the dense problem \('band'\)",
+    43: r"dq\.head_size=32 does not match the dense problem \(64\)",
+    44: r"dq\.seq_mode='thd' does not match the dense problem \('batched'\)",
+    84: r"head_loop='group' needs the head group G=3 to divide block_m=64",
+    85: r"dq\.mask_class='none' does not match the dense problem \('band'\)",
+    86: r"dq\.head_size=32 does not match the dense problem \(128\)",
+    87: r"dq\.seq_mode='thd' does not match the dense problem \('batched'\)",
+    89: (
+        r"dense attention backward failed - arch='gfx1201', expected one of "
+        r"\('gfx942', 'gfx950'\)"
+    ),
+    90: r"head_size=32 not in \(64, 128\)",
+    91: r"sliding_window > 0 requires causal=True",
+    92: r"q slab of 140000 rows at token stride 8192 passes the 32-bit buffer offset",
+    93: r"batch \* rows \* heads \* head_size passes 2\^31 elements",
+    94: r"oob='wrap' not in \('buffer_oob', 'clamp'\)",
+}
+
+
 def _spec(idx: int):
     if not 0 <= idx < len(_CONFIGS):
         raise SystemExit(f"unknown config index {idx}")

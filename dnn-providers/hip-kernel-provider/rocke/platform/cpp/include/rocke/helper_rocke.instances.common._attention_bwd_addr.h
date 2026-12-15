@@ -57,7 +57,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "rocke/helper_rocke.helpers.attention_band.h" /* ROCKE_ATTN_I32_FAR */
+#include "rocke/helper_rocke.helpers.attention_band.h" /* ROCKE_ATTENTION_I32_FAR */
 #include "rocke/ir.h"
 
 #ifdef __cplusplus

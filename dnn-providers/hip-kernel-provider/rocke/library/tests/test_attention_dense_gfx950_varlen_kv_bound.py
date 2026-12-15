@@ -49,7 +49,6 @@ pass it, and a batch-1 device lane cannot see every such mistake.
 from __future__ import annotations
 
 import functools
-import operator
 import types
 
 import pytest
@@ -63,6 +62,14 @@ from kernels.common._attention_dense_strides import (
 from kernels.gfx942 import attention_dense as k942
 from kernels.gfx950 import attention_dense as k950
 from kernels.gfx950.attention_dense import AttentionDenseSpec, build_attention_dense
+
+from ._dense_ir_integer_walk import (
+    WAVE_LANES,
+    IntegerThread,
+    base_pointer,
+    path_walk,
+    walk_ops,
+)
 
 _MODULES = {"gfx942": k942, "gfx950": k950}
 _SPEC_TYPES = {"gfx942": k942.Gfx942AttentionDenseSpec, "gfx950": AttentionDenseSpec}
@@ -90,10 +97,11 @@ _CONTROLS = {
 }
 
 # The bodies that read their strides, as (arch, body) -> spec fields: the grid body
-# (the _VARIANTS), its KV-segment form, the persistent body and the wide-DMA body
-# (head size 128 only) on gfx950; the grid body (without a mask too: at BF16 D128 that
-# is the body with the per-row LDS destination), its KV-segment form and the
-# persistent body on gfx942.
+# (the _VARIANTS), its KV-segment form, the persistent body, the wide-DMA body
+# (head size 128 only), and the grid and persistent bodies with scalar_dma_offset (a
+# rebased descriptor per DMA) on gfx950; the grid body (without a mask too: at BF16
+# D128 that is the body with the per-row LDS destination), its KV-segment form and
+# the persistent body on gfx942.
 _PERSIST_950 = {"persistent": True, "num_persistent": 256}
 _PERSIST_942 = {"persistent": True, "num_persistent": 304}
 _SLAB_BODIES = {
@@ -106,6 +114,11 @@ _SLAB_BODIES = {
         **_PERSIST_950,
         "wide_lds_dma": True,
         "lds_k_group_pad": 8,
+    },
+    ("gfx950", "scalar_dma_offset"): {"scalar_dma_offset": True},
+    ("gfx950", "persistent_scalar_dma_offset"): {
+        **_PERSIST_950,
+        "scalar_dma_offset": True,
     },
     ("gfx942", "causal"): {},
     ("gfx942", "noncausal"): {"causal": False},
@@ -152,34 +165,98 @@ def _kv_row_bytes(shape):
     return num_kv_heads * head_size * 2
 
 
-def _walk(region):
-    for op in region.ops:
-        yield op
-        for inner in op.regions:
-            yield from _walk(inner)
+def _peel_rebased_bound(ptr, bound):
+    """Peel a ``scalar_dma_offset`` rebased descriptor back to ``(base_ptr_name, B)``.
 
-
-def _base_pointer(pointer):
-    """The kernel parameter ``pointer`` is, or the one it is moved from by a
-    ``tile.global_ptr_add`` (a strided body bounds the slab, not the whole tensor)."""
-    while pointer.op is not None and pointer.op.name == "tile.global_ptr_add":
-        pointer = pointer.op.operands[0]
-    return pointer
-
-
-def _kv_bounds(kernel):
-    """The byte bound of the K and the V buffer resource, as (pointer name, Value)."""
-    bounds = [
-        (_base_pointer(op.operands[0]).name, op.operands[1])
-        for op in _walk(kernel.body)
-        if op.name == "tile.buffer_rsrc"
-        and _base_pointer(op.operands[0]).name in ("%k_ptr", "%v_ptr")
-    ]
-    names = sorted(name for name, _ in bounds)
-    assert names == [
+    Each rebased descriptor shifts the base pointer -- the K or V tensor, or its
+    (batch, KV head) slab in a body that reads its strides -- by ``zext(soff)`` and
+    clamps the remaining byte extent to ``smax(sub(B, soff), 0)`` with the same
+    ``soff`` value so raw MUBUF hardware bounds checking stays active at
+    ``soffset = 0``.
+    """
+    assert ptr.op is not None and ptr.op.name == "tile.global_ptr_offset", (
+        "scalar_dma_offset descriptor pointer must be rebased with "
+        f"tile.global_ptr_offset, got {ptr.op.name if ptr.op is not None else ptr.name}"
+    )
+    base_ptr, byte_off = ptr.op.operands
+    base_name = base_pointer(base_ptr).name
+    assert base_name in (
         "%k_ptr",
         "%v_ptr",
-    ], f"want one K and one V tile.buffer_rsrc, found {names}"
+    ), f"rebased descriptor base pointer is {base_name}; want %k_ptr or %v_ptr"
+    assert byte_off.op is not None and byte_off.op.name == "arith.zext", (
+        f"{base_ptr.name} rebase offset is "
+        f"{byte_off.op.name if byte_off.op is not None else byte_off.name}, want arith.zext"
+    )
+    (ptr_soff,) = byte_off.op.operands
+    assert bound.op is not None and bound.op.name == "arith.smax", (
+        f"{base_ptr.name} rebased bound is "
+        f"{bound.op.name if bound.op is not None else bound.name}, want arith.smax clamp"
+    )
+    rem, clamp_lo = _split_const(bound, f"{base_ptr.name} rebased bound")
+    assert clamp_lo == 0, f"{base_ptr.name} rebased bound clamps to {clamp_lo}, want 0"
+    assert rem.op is not None and rem.op.name == "arith.sub", (
+        f"{base_ptr.name} rebased clamp input is "
+        f"{rem.op.name if rem.op is not None else rem.name}, want arith.sub(B, soff)"
+    )
+    base_bound, sub_soff = rem.op.operands
+    assert sub_soff is ptr_soff, (
+        f"{base_ptr.name} rebased bound subtracts {sub_soff.name}, "
+        f"but pointer rebases by {ptr_soff.name}"
+    )
+    return base_name, base_bound
+
+
+def _kv_bounds(kernel, *, scalar_dma_offset=False, strided=False):
+    """The byte bound of the K and the V buffer resources, as (pointer name, Value).
+
+    When ``scalar_dma_offset`` is set, also verifies every async DMA load consumes a
+    rebased K/V descriptor at ``soffset = 0`` and peels ``smax(sub(B, soff), 0)`` back
+    to ``B`` for checking. A ``strided`` body then builds no whole-slab resource:
+    every bound is a rebased descriptor's, over its (batch, KV head) slab.
+    """
+    bounds = [
+        (base_pointer(op.operands[0]).name, op.operands[1])
+        for op in walk_ops(kernel.body)
+        if op.name == "tile.buffer_rsrc"
+        and base_pointer(op.operands[0]).name in ("%k_ptr", "%v_ptr")
+    ]
+    names = sorted(name for name, _ in bounds)
+    want = [] if scalar_dma_offset and strided else ["%k_ptr", "%v_ptr"]
+    assert names == want, f"want K and V tile.buffer_rsrc {want}, found {names}"
+    if scalar_dma_offset:
+        loads = [
+            op
+            for op in walk_ops(kernel.body)
+            if op.name == "tile.async_buffer_load_lds_addr"
+        ]
+        assert loads, "expected async_buffer_load_lds_addr ops for scalar_dma_offset"
+        rebased_names = set()
+        for ld in loads:
+            rsrc_op = ld.operands[0].op
+            soff = ld.operands[3]
+            assert (
+                rsrc_op is not None and rsrc_op.name == "tile.buffer_rsrc"
+            ), "async_buffer_load_lds_addr must consume a tile.buffer_rsrc"
+            assert (
+                soff.op is not None
+                and soff.op.name == "arith.constant"
+                and soff.op.attrs["value"] == 0
+            ), "scalar_dma_offset DMA load must keep soffset=0 on the rebased descriptor"
+            name, base_bound = _peel_rebased_bound(
+                rsrc_op.operands[0], rsrc_op.operands[1]
+            )
+            base_ptr = rsrc_op.operands[0].op.operands[0]
+            assert strided == (base_ptr.op is not None), (
+                f"{name} DMA rebases from {base_ptr.name}; want its "
+                f"{'(batch, KV head) slab' if strided else 'tensor base'}"
+            )
+            rebased_names.add(name)
+            bounds.append((name, base_bound))
+        assert sorted(rebased_names) == [
+            "%k_ptr",
+            "%v_ptr",
+        ], f"want rebased K and V descriptors, found {sorted(rebased_names)}"
     return bounds
 
 
@@ -187,7 +264,7 @@ def _load_indices(kernel, pointer):
     """The index Value of every global load from the pointer parameter ``pointer``."""
     return [
         op.operands[1]
-        for op in _walk(kernel.body)
+        for op in walk_ops(kernel.body)
         if op.name == "memref.global_load_typed" and op.operands[0].name == pointer
     ]
 
@@ -267,14 +344,20 @@ def _split_bound(bound, name):
     return _split_const(bound, f"{name} bound")
 
 
+@pytest.mark.parametrize("scalar_dma_offset", [False, True])
 @pytest.mark.parametrize("shape", list(_SHAPES))
 @pytest.mark.parametrize("variant", list(_VARIANTS))
-def test_varlen_kv_bound_is_the_sequence_end(variant, shape):
+def test_varlen_kv_bound_is_the_sequence_end(variant, shape, scalar_dma_offset):
     """Both K and V are bounded by exactly cu_seqlens_kv[s + 1] rows, nothing added,
     where s is the sequence whose queries the workgroup reads (cu_seqlens_q[s])."""
-    spec = _spec(shape, varlen=True, **_VARIANTS[variant])
+    spec = _spec(
+        shape,
+        varlen=True,
+        scalar_dma_offset=scalar_dma_offset,
+        **_VARIANTS[variant],
+    )
     kernel = build_attention_dense(spec)
-    bounds = _kv_bounds(kernel)
+    bounds = _kv_bounds(kernel, scalar_dma_offset=scalar_dma_offset)
     # The workgroup's own sequence s: its lowest cu_seqlens_q index (its Q start).
     q_seq, q_off = min(
         map(_peel, _load_indices(kernel, "%cu_seqlens_q")), key=lambda p: p[1]
@@ -311,6 +394,16 @@ def _build(arch, spec):
     return _MODULES[arch].build_attention_dense(spec, arch=arch)
 
 
+def _slab_bounds(arch, spec):
+    """The K and V slab bounds of a body that reads its strides (:func:`_kv_bounds`):
+    under ``scalar_dma_offset``, the slab bound of every DMA's rebased descriptor."""
+    return _kv_bounds(
+        _build(arch, spec),
+        scalar_dma_offset=getattr(spec, "scalar_dma_offset", False),
+        strided=True,
+    )
+
+
 # Every (arch, body, shape) that reads its strides; the wide-DMA body is head size 128 only.
 _SLAB_CASES = [
     pytest.param(arch, body, shape, id=f"{arch}-{body}-{shape}")
@@ -332,7 +425,7 @@ def test_strided_kv_bound_is_the_slab_extent(arch, body, shape):
     spec = _spec(shape, varlen=False, arch=arch, **_SLAB_BODIES[(arch, body)])
     assert _MODULES[arch].body_serves_strides(spec), "not a body that reads strides"
     _, head_size, _ = _SHAPES[shape]
-    bounds = _kv_bounds(_build(arch, spec))
+    bounds = _slab_bounds(arch, spec)
     for params in (_PARAMS, {**_PARAMS, "%seqlen_kv": 0}):
         n = params["%seqlen_kv"]
         for name, bound in bounds:
@@ -373,7 +466,7 @@ def test_strided_kv_bound_never_passes_the_view_end(arch, body, shape):
     assert _MODULES[arch].body_serves_strides(spec), "not a body that reads strides"
     _, head_size, hkv = _SHAPES[shape]
     block_n, batch = spec.block_n, 3
-    bounds = _kv_bounds(_build(arch, spec))
+    bounds = _slab_bounds(arch, spec)
     keys = (block_n, 3 * block_n, block_n + 1, 3 * block_n - 5, 1)
     for skv in keys:
         for k_layout in _VIEW_LAYOUTS:
@@ -422,96 +515,20 @@ _REACH_STRIDES = {"%k_ptr": 4096, "%v_ptr": 6144}
 # The K/V loads of the strided bodies, as op name -> index of the voffset operand
 # (the soffset follows it): the LDS-DMA copies, and the gfx942 cfvst V loads.
 _KV_LOADS = {"tile.async_buffer_load_lds_addr": 2, "tile.buffer_load_vN": 1}
-_WAVE = 64
-_U32 = 0xFFFFFFFF
 
 
-def _sdiv(a, b):
-    """i32 ``sdiv``: the quotient rounded toward zero."""
-    q = abs(a) // abs(b)
-    return q if (a < 0) == (b < 0) else -q
-
-
-_INT_OPS = {
-    "arith.add": operator.add,
-    "arith.sub": operator.sub,
-    "arith.mul": operator.mul,
-    "arith.div": _sdiv,
-    "arith.mod": lambda a, b: a - b * _sdiv(a, b),
-    "arith.and": operator.and_,
-    "arith.or": operator.or_,
-    "arith.shl": operator.lshift,
-    "arith.lshr": lambda a, b: (a & _U32) >> b,
-    "arith.umul_hi_i32": lambda a, b: ((a & _U32) * (b & _U32)) >> 32,
-    "arith.smax": max,
-}
-_PREDICATES = {
-    "lt": operator.lt,
-    "le": operator.le,
-    "gt": operator.gt,
-    "ge": operator.ge,
-    "eq": operator.eq,
-    "ne": operator.ne,
-    "ult": lambda a, b: (a & _U32) < (b & _U32),
-}
-
-
-class _Thread:
-    """The integer Values of one thread of one workgroup: kernel parameters, block
-    and thread ids, the induction variables of the loops being walked, and the
-    integer ops between them. Anything else on an address path fails the test with
-    its op name, so the walk never guesses."""
-
-    def __init__(self, params, block, tid):
-        self._params, self._block, self._tid = params, block, tid
-        self._ivs = {}
-        self._memo = {}
-
-    def set_iv(self, loop, value):
-        self._ivs[id(loop)] = value
-        self._memo.clear()
-
-    def value(self, v, tid=None):
-        tid = self._tid if tid is None else tid
-        key = (id(v), tid)
-        if key not in self._memo:
-            self._memo[key] = self._compute(v, tid)
-        return self._memo[key]
-
-    def _compute(self, v, tid):
-        op = v.op
-        if op is None:
-            assert v.name in self._params, f"address reads parameter {v.name}"
-            return self._params[v.name]
-        name = op.name
-        operands = op.operands
-        if name == "scf.for":
-            assert v.name == op.attrs["iv"], f"address reads loop-carried {v.name}"
-            return self._ivs[id(op)]
-        if name == "arith.constant":
-            return op.attrs["value"]
-        if name == "gpu.thread_id":
-            return tid
-        if name == "gpu.block_id":
-            return self._block["xyz".index(op.attrs["axis"])]
-        if name == "tile.lane_id":
-            return tid % _WAVE
-        if name == "tile.readfirstlane":
-            # The value of the wave's first lane.
-            return self.value(operands[0], tid - tid % _WAVE)
-        if name == "tile.pin_sgpr":
-            return self.value(operands[0], tid)
-        if name == "arith.zext":
-            return self.value(operands[0], tid) & _U32
-        if name == "arith.cmp":
-            a, b = (self.value(o, tid) for o in operands)
-            return _PREDICATES[op.attrs["pred"]](a, b)
-        if name == "arith.select":
-            cond, a, b = (self.value(o, tid) for o in operands)
-            return a if cond else b
-        assert name in _INT_OPS, f"address computes {name} ({v.name})"
-        a, b = (self.value(o, tid) for o in operands)
-        return _INT_OPS[name](a, b)
+def _unrebased(pointer):
+    """``(pointer, byte offset)``: a ``scalar_dma_offset`` descriptor's pointer
+    (``tile.global_ptr_offset`` by ``zext(soff)``) as the pointer it moves from and
+    ``soff``; any other pointer as itself and None."""
+    if pointer.op is not None and pointer.op.name == "tile.global_ptr_offset":
+        base, byte_off = pointer.op.operands
+        assert byte_off.op is not None and byte_off.op.name == "arith.zext", (
+            f"a K/V descriptor rebases by {byte_off.name}; the reach walk reads a "
+            "zext of an i32 offset"
+        )
+        return base, byte_off.op.operands[0]
+    return pointer, None
 
 
 def _kv_load_tensor(op):
@@ -522,16 +539,18 @@ def _kv_load_tensor(op):
     rsrc = op.operands[0]
     if rsrc.op is None or rsrc.op.name != "tile.buffer_rsrc":
         return None
-    name = _base_pointer(rsrc.op.operands[0]).name
+    name = base_pointer(_unrebased(rsrc.op.operands[0])[0]).name
     return name if name in _REACH_STRIDES else None
 
 
 def _kv_pointer(value):
     """``"%k_ptr"`` or ``"%v_ptr"`` when ``value`` is that kernel parameter or a
-    pointer ``tile.global_ptr_add`` moves from it, else None."""
+    pointer ``tile.global_ptr_add`` (or, for a ``scalar_dma_offset`` descriptor,
+    ``tile.global_ptr_offset``) moves from it, else None."""
+    value = _unrebased(value)[0]
     if value.op is not None and value.op.name != "tile.global_ptr_add":
         return None
-    base = _base_pointer(value)
+    base = base_pointer(value)
     return base.name if base.op is None and base.name in _REACH_STRIDES else None
 
 
@@ -542,7 +561,7 @@ def _refuse_unmeasured_kv_access(kernel):
     a load in ``_KV_LOADS``, whose voffset the walk reads. Any other use, a new load
     op or a resource passed through another op, would read K or V at offsets the
     walk never sees."""
-    for op in _walk(kernel.body):
+    for op in walk_ops(kernel.body):
         for at, operand in enumerate(op.operands):
             pointer = _kv_pointer(operand)
             resource = (
@@ -552,6 +571,7 @@ def _refuse_unmeasured_kv_access(kernel):
             )
             if pointer and (at, op.name) not in (
                 (0, "tile.global_ptr_add"),
+                (0, "tile.global_ptr_offset"),
                 (0, "tile.buffer_rsrc"),
             ):
                 what = f"the {pointer} pointer"
@@ -566,43 +586,6 @@ def _refuse_unmeasured_kv_access(kernel):
             )
 
 
-def _path_walk(wanted, what):
-    """``walk(region, thread, visit)``: one thread's run of ``region`` along the ops
-    ``wanted`` accepts. Each ``scf.for`` that holds one runs its real trip count, an
-    ``scf.if`` (a then region only; rocKE spells an if/else ``scf.if_else``) runs
-    when its condition holds, and ``visit(op, thread, loops)`` sees each accepted op,
-    ``loops`` naming the iterations around it. Any other op that holds one fails,
-    naming ``what``, so the walk never skips one."""
-    on_path = {}
-
-    def ops_to_walk(region):
-        """The ops of ``region`` that ``wanted`` accepts or that hold one."""
-        if id(region) not in on_path:
-            on_path[id(region)] = [
-                op
-                for op in region.ops
-                if wanted(op) or any(ops_to_walk(r) for r in op.regions)
-            ]
-        return on_path[id(region)]
-
-    def walk(region, thread, visit, loops=()):
-        for op in ops_to_walk(region):
-            if wanted(op):
-                visit(op, thread, loops)
-            elif op.name == "scf.for":
-                lo, hi, step = (thread.value(o) for o in op.operands[:3])
-                for i in range(lo, hi, step):
-                    thread.set_iv(op, i)
-                    walk(op.regions[0], thread, visit, (*loops, (id(op), i)))
-            elif op.name == "scf.if":
-                if thread.value(op.operands[0]):
-                    walk(op.regions[0], thread, visit, loops)
-            else:
-                raise AssertionError(f"{what} inside {op.name}; teach the walk")
-
-    return walk
-
-
 def _workgroup_threads(module, spec):
     """``(block ids, thread id)`` of the first and last lane of the first and last
     wave of every workgroup of ``spec``'s launch."""
@@ -611,7 +594,7 @@ def _workgroup_threads(module, spec):
     for x in range(grid[0]):
         for y in range(grid[1]):
             for z in range(grid[2]):
-                for tid in (0, _WAVE - 1, threads - _WAVE, threads - 1):
+                for tid in (0, WAVE_LANES - 1, threads - WAVE_LANES, threads - 1):
                     yield (x, y, z), tid
 
 
@@ -629,12 +612,15 @@ def _kv_rows(arch, spec, kernel, seqlen_kv):
         tensor = _kv_load_tensor(op)
         at = _KV_LOADS[op.name]
         offset = sum(thread.value(o) for o in op.operands[at : at + 2])
+        rebase = _unrebased(op.operands[0].op.operands[0])[1]
+        if rebase is not None:
+            offset += thread.value(rebase)
         row = offset // DENSE_ELEM_BYTES // _REACH_STRIDES[tensor]
         rows[tensor] = max(rows.get(tensor, row), row)
 
-    walk = _path_walk(lambda op: _kv_load_tensor(op) is not None, "a K/V load")
+    walk = path_walk(lambda op: _kv_load_tensor(op) is not None, "a K/V load")
     for block, tid in _workgroup_threads(module, spec):
-        walk(kernel.body, _Thread(params, block, tid), visit)
+        walk(kernel.body, IntegerThread(params, block, tid), visit)
     return rows
 
 
@@ -724,7 +710,10 @@ def test_the_slack_is_what_the_deepest_prefetch_needs():
 
 def _first_kv_load(kernel, tensor):
     """``(region, op)`` of the first load from the ``tensor`` buffer resource."""
-    for region in (kernel.body, *(r for op in _walk(kernel.body) for r in op.regions)):
+    for region in (
+        kernel.body,
+        *(r for op in walk_ops(kernel.body) for r in op.regions),
+    ):
         for op in region.ops:
             if _kv_load_tensor(op) == tensor:
                 return region, op
@@ -758,8 +747,8 @@ def _load_inside_an_unmodelled_loop(kernel):
     """The KV loop is a loop op the walk has no trip count for."""
     loop = next(
         op
-        for op in _walk(kernel.body)
-        if op.name == "scf.for" and any(map(_kv_load_tensor, _walk(op.regions[0])))
+        for op in walk_ops(kernel.body)
+        if op.name == "scf.for" and any(map(_kv_load_tensor, walk_ops(op.regions[0])))
     )
     loop.name = "scf.while"
 
@@ -815,7 +804,7 @@ def _slab_choices(arch, spec):
             params[f"%stride_{tensor}_{axis}"] = value
     pointers = {f"%{tensor}_ptr": tensor for tensor in _SLAB_CHOICE_STRIDES}
     items = {}
-    walk = _path_walk(
+    walk = path_walk(
         lambda op: op.name == "tile.global_ptr_add"
         and op.operands[0].op is None
         and op.operands[0].name in pointers,
@@ -834,7 +823,7 @@ def _slab_choices(arch, spec):
             slabs = items.setdefault((*at, loops), {})
             slabs.setdefault(tensor, []).append((batch, head) if exact else offset)
 
-        walk(kernel.body, _Thread(params, block, tid), visit)
+        walk(kernel.body, IntegerThread(params, block, tid), visit)
     return items
 
 
@@ -881,9 +870,10 @@ def test_each_work_item_reads_its_own_slabs(arch, body, shape):
     assert covered == every, f"no work item reads Q of {sorted(every - covered)}"
 
 
+@pytest.mark.parametrize("scalar_dma_offset", [False, True])
 @pytest.mark.parametrize("shape", list(_SHAPES))
 @pytest.mark.parametrize("variant", list(_CONTROLS))
-def test_nonvarlen_kv_bound_stays_the_spec_extent(variant, shape):
+def test_nonvarlen_kv_bound_stays_the_spec_extent(variant, shape, scalar_dma_offset):
     """Control: a packed-addressing non-varlen bound stays batch * seqlen_kv rows of
     num_kv_heads * head_size * 2 bytes, read from the kernel parameters, with no
     global load.
@@ -893,12 +883,21 @@ def test_nonvarlen_kv_bound_stays_the_spec_extent(variant, shape):
     evaluates to a different number at _PARAMS; a baked kernel multiplies by the
     spec's constant row size."""
     kw, runtime_shape = _CONTROLS[variant]
-    spec = _spec(shape, varlen=False, **kw)
+    spec = _spec(shape, varlen=False, scalar_dma_offset=scalar_dma_offset, **kw)
     assert spec.runtime_shape == runtime_shape, (
         f"control spec has runtime_shape={spec.runtime_shape}, picked for "
         f"{runtime_shape}; keep both kinds covered (AttentionDenseSpec.runtime_shape)"
     )
-    bounds = _kv_bounds(build_attention_dense(spec))
+    bounds = _kv_bounds(
+        build_attention_dense(spec), scalar_dma_offset=scalar_dma_offset
+    )
+    _assert_packed_bounds(bounds, shape, runtime_shape=runtime_shape)
+
+
+def _assert_packed_bounds(bounds, shape, *, runtime_shape):
+    """Each of ``bounds`` evaluates to the packed extent at ``_PARAMS``: batch *
+    seqlen_kv rows of num_kv_heads * head_size * 2 bytes, the head count read from
+    its parameter under ``runtime_shape`` and baked otherwise."""
     _, head_size, num_kv_heads = _SHAPES[shape]
     heads = _PARAMS["%num_kv_heads"] if runtime_shape else num_kv_heads
     want = _PARAMS["%batch"] * _PARAMS["%seqlen_kv"] * heads * head_size * 2
@@ -910,3 +909,21 @@ def test_nonvarlen_kv_bound_stays_the_spec_extent(variant, shape):
             f"= {want}. The non-varlen packed branch must read num_kv_heads under "
             "runtime_shape (_kv_elem_bytes_ir)"
         )
+
+
+@pytest.mark.parametrize("shape", list(_SHAPES))
+@pytest.mark.parametrize("body", ["grid", "persistent"])
+def test_scalar_dma_offset_reads_strides_and_rebases_every_dma(body, shape):
+    """``scalar_dma_offset`` keeps the body that reads its strides (the grid body and
+    the runtime-shape persistent body): the spec serves strided tensors, and every
+    K/V DMA reads a descriptor rebased within its (batch, KV head) slab at
+    ``soffset = 0`` (:func:`_kv_bounds`). The slab bound of each is checked with the
+    other bodies that read their strides (``_SLAB_BODIES``)."""
+    body_fields = {} if body == "grid" else _PERSIST_950
+    spec = _spec(shape, varlen=False, scalar_dma_offset=True, **body_fields)
+    assert spec.runtime_shape
+    assert k950.body_serves_strides(spec)
+    bounds = _kv_bounds(
+        build_attention_dense(spec), scalar_dma_offset=True, strided=True
+    )
+    assert {name for name, _ in bounds} == {"%k_ptr", "%v_ptr"}

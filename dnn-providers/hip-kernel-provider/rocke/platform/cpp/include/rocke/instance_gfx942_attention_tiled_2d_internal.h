@@ -17,8 +17,8 @@
  *   _issue_v_load_runtime, _issue_k, _issue_v), the transposed-V store path
  *   (_issue_v_transposed, _cfvst_load_v_regs, _load_token_row_pair,
  *   _cfvst_block_coords, _cfvst_store_v_regs, _issue_v_transposed_store), the
- *   fp8 K/V cache loaders (_issue_kv_fp8_async_load, _issue_fp8_dequant_loads,
- *   _issue_k_fp8_mfma_async, _issue_v_fp8_mfma_async,
+ *   fp8 K/V cache loaders (_issue_kv_fp8_async_load, _dequant_fp8_lds_to_bf16,
+ *   _issue_fp8_dequant_loads, _issue_k_fp8_mfma_async, _issue_v_fp8_mfma_async,
  *   _issue_v_fp8_mfma_stripe, _read_k8_mfma_operand), the KV-loop body
  *   (_emit_kv_body) with its inner QK/PV closures (_kslot,
  *   _apply_transposed_pv_regs, _strided_v_b_operand), and the epilogue.
@@ -73,7 +73,6 @@
 #include "rocke/helper_rocke.helpers.transforms.h" /* rocke_tensor_descriptor_t             */
 #include "rocke/instance_attention_additive_bias_internal.h" /* additive-bias params + add */
 #include "rocke/instance_attention_paged_kv_copies_internal.h" /* rocke_kv_page_copies_t */
-#include "rocke/instance_attention_tiled_common_internal.h" /* TiledLaneMap */
 #include "rocke/instance_gfx942_attention_tiled_2d.h" /* spec_t + config_t (via helper hdr) */
 #include "rocke/ir.h"
 
@@ -142,6 +141,7 @@ typedef struct rocke_gfx942_attn2d_build_ctx
     bool REGISTER_PV, TRANSPOSED_QK_32X32;
     bool CONFLICT_FREE_V, CONFLICT_FREE_V_STORE, K_SINGLE_BUF;
     bool K_SLICED_RING, K_SLICED_LDSSEQ, USE_IGLP_OPT, USE_GLOBAL_LOAD_LDS_K;
+    bool K_HBM_DIRECT; /* spec.use_k_hbm_direct: QK reads K from global memory */
     bool USE_QK_PV_SCHED_GROUP_BARRIER;
     /* env-var diagnostic switches (os.environ reads, lines 1218-1235) */
     bool CFV_SCALAR_READ, CFV_STORE_SCALAR_LOAD, CFV_STORE_SCATTER;
@@ -222,10 +222,9 @@ typedef struct rocke_gfx942_attn2d_build_ctx
     const rocke_type_t* K_LDS_DTYPE;
     const rocke_type_t* V_LDS_DTYPE;
     const rocke_type_t* P_LDS_DTYPE;
-    int Q_BYTES;
     int K_SLICE_HD, K_SLICE_SLOTS;
     bool K_SLICED_ACTIVE;
-    int K_LDS_ELEM_BYTES, K_BUF_BYTES, K_BUFS, K_TOTAL_BYTES;
+    int K_BUF_BYTES;
     bool Q_DIRECT_GLOBAL, Q_ALIAS_K, Q_USES_DUAL_SLOT;
     int V_BUFS;
     /* V_lds bank-deconflict swizzle */
@@ -406,50 +405,6 @@ typedef struct rocke_gfx942_attn2d_build_ctx
     rocke_value_t* l_zero[ROCKE_GFX942_ATTN2D_MAX_REGS_PER_LANE];
 } rocke_gfx942_attn2d_build_ctx_t;
 
-/* Fill the shared TiledLaneMap view of this ctx (pointer copies, no IR). The
- * lane_* fields stay NULL until the prologue caches them. */
-static inline rocke_attn_tiled_lane_map_t
-    rocke_gfx942_attn2d_lane_map(const rocke_gfx942_attn2d_build_ctx_t* ctx)
-{
-    rocke_attn_tiled_lane_map_t lm;
-    lm.b = ctx->b;
-    lm.lane = ctx->lane;
-    lm.lane_rg = ctx->lane_rg_v;
-    lm.lane_col = ctx->lane_col_v;
-    lm.lane_col_div4 = ctx->lane_col_div4_v;
-    lm.lane_col_mod4 = ctx->lane_col_mod4_v;
-    lm.lane_rg_is0 = ctx->lane_rg_is0_v;
-    lm.lane_rg_is1 = ctx->lane_rg_is1_v;
-    lm.lane_rg_is2 = ctx->lane_rg_is2_v;
-    lm.dtype = ctx->dtype;
-    lm.use_mfma_32x32 = ctx->USE_MFMA_32X32;
-    lm.transposed_qk_32x32 = ctx->TRANSPOSED_QK_32X32;
-    return lm;
-}
-
-/* Fill the shared Fp8KvSyncLoader view of this ctx (pointer copies, no IR). */
-static inline rocke_attn_tiled_fp8_kv_loader_t
-    rocke_gfx942_attn2d_fp8_kv_loader(const rocke_gfx942_attn2d_build_ctx_t* ctx)
-{
-    rocke_attn_tiled_fp8_kv_loader_t ld;
-    ld.b = ctx->b;
-    ld.T = ctx->T;
-    ld.HD = ctx->HD;
-    ld.THREADS = ctx->THREADS;
-    ld.tid = ctx->tid;
-    ld.key = ctx->key;
-    ld.value = ctx->value;
-    ld.k_scale = ctx->k_scale_p;
-    ld.v_scale = ctx->v_scale_p;
-    ld.k_lds = ctx->K_lds;
-    ld.v_lds = ctx->V_lds;
-    ld.kv_head_idx = ctx->kv_head_idx;
-    ld.kv_desc = ctx->kv_desc;
-    ld.dtype = ctx->dtype;
-    ld.seq_len = ctx->seq_len;
-    return ld;
-}
-
 /* ===================================================================== *
  *  DRIVER-INTERNAL ctx population (the build prologue, lines 1104-1912).
  *
@@ -465,6 +420,15 @@ bool rocke_gfx942_attn2d_build_ctx_init(rocke_gfx942_attn2d_build_ctx_t* ctx,
                                         rocke_ir_builder_t* b,
                                         const rocke_attention_tiled_2d_spec_t* spec,
                                         const char* arch);
+
+/* The tiled 2D build without the gfx942 spec checks: the body of
+ * rocke_build_unified_attention_2d_tiled_scalar, which runs
+ * rocke_attention_tiled_2d_spec_validate first. Only for a caller that checks
+ * the spec under its own rules first, which is the gfx950 fastKV register-P
+ * build: its spec carries gfx950 knobs the gfx942 checks refuse. Returns the
+ * kernel, or NULL with b's sticky error set. */
+rocke_kernel_def_t* rocke_gfx942_attn2d_build_without_spec_checks(
+    rocke_ir_builder_t* b, const rocke_attention_tiled_2d_spec_t* spec, const char* arch);
 
 /* ===================================================================== *
  *  PHASE FUNCTIONS -- one per Python closure / build section.
@@ -573,12 +537,14 @@ void rocke_gfx942_attn2d_issue_v(rocke_gfx942_attn2d_build_ctx_t* ctx,
 /* `ids` when the loop carries page ids (PAGE_PREFETCH), else NULL. */
 rocke_value_t* const* rocke_gfx942_attn2d_carried(const rocke_gfx942_attn2d_build_ctx_t* ctx,
                                                   rocke_value_t* const* ids);
-/* _read_k8_mfma_operand: per-lane K8 MFMA B operand for the 32x32x8 path. */
+/* _read_k8_mfma_operand: the per-lane K operand (`frag` elements of row k_row
+ * from head-dim offset k_off) of the transposed-x8 QK MFMA, from K_lds slot
+ * buf_idx, or from the K cache of ctx->kv_tile_iv under use_k_hbm_direct. */
 rocke_value_t* rocke_gfx942_attn2d_read_k8_mfma_operand(rocke_gfx942_attn2d_build_ctx_t* ctx,
-                                                        rocke_value_t* kv_tile_idx,
                                                         rocke_value_t* buf_idx,
-                                                        int k_iter,
-                                                        int n_tile);
+                                                        rocke_value_t* k_row,
+                                                        rocke_value_t* k_off,
+                                                        int frag);
 
 /* _tile_page_ptrs: base pointers of the tile's pages (i64 K/V addressing); an
  * arena-owned array of N_BLOCKS_PER_TILE values, or NULL on out of memory. */
@@ -623,12 +589,14 @@ void rocke_gfx942_attn2d_issue_v_transposed_store(rocke_gfx942_attn2d_build_ctx_
 void rocke_gfx942_attn2d_issue_kv_fp8_async_load(rocke_gfx942_attn2d_build_ctx_t* ctx,
                                                  rocke_value_t* kv_tile_idx,
                                                  rocke_value_t* buf_idx);
-/* Python _issue_fp8_dequant_loads(kv_tile_idx, buf_idx, lds_token). is_v selects
- * the "V" slab (value src + v_scale + V_lds); false selects "K". */
+void rocke_gfx942_attn2d_dequant_fp8_lds_to_bf16(rocke_gfx942_attn2d_build_ctx_t* ctx,
+                                                 rocke_value_t* src,
+                                                 rocke_value_t* dst,
+                                                 rocke_value_t* scale,
+                                                 rocke_value_t* buf_idx);
 void rocke_gfx942_attn2d_issue_fp8_dequant_loads(rocke_gfx942_attn2d_build_ctx_t* ctx,
                                                  rocke_value_t* kv_tile_idx,
-                                                 rocke_value_t* buf_idx,
-                                                 bool is_v);
+                                                 rocke_value_t* buf_idx);
 void rocke_gfx942_attn2d_issue_k_fp8_mfma_async(rocke_gfx942_attn2d_build_ctx_t* ctx,
                                                 rocke_value_t* kv_tile_idx,
                                                 rocke_value_t* buf_idx);

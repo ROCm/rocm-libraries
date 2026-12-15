@@ -29,10 +29,12 @@ torch: the lane that runs it has none.
 Device tests skip on a GPU of another arch or none (``ROCKE_REQUIRE_<ARCH>=1`` turns
 that skip into a failure). The CPU tests run the same checks against a host model of a
 kernel and prove the checks catch an ignored stride, a wrong O element, a write outside
-the O view, a write into an input and a shifted O base.
+the O view, a write into an input, a shifted O base and an O scaled 1% too large.
 """
 
 from __future__ import annotations
+
+import dataclasses
 
 import pytest
 
@@ -41,22 +43,24 @@ from rocke.tests.gpu import current_device_arch_in
 from . import _attention_dense_strided as h
 
 _COHORT_IDS = [c.id for c in h.COHORTS]
+# Every compiled kernel of the lane: the cohorts and the scalar_dma_offset twins.
+_ALL_COHORTS = (*h.COHORTS, *h.SCALAR_DMA_COHORTS)
+_ALL_COHORT_IDS = [c.id for c in _ALL_COHORTS]
 
 
 @pytest.fixture
-def compile_log(monkeypatch):
+def compile_log():
     """The name of every kernel compiled while the test runs."""
-    import rocke.helpers.compile as compile_module
+    from rocke.helpers.compile import compile_kernel, use_compiler
 
     log: list = []
-    real = compile_module.compile_kernel
 
-    def counted(kernel, *args, **kwargs):
+    def counted(kernel, **options):
         log.append(kernel.name)
-        return real(kernel, *args, **kwargs)
+        return compile_kernel(kernel, **options)
 
-    monkeypatch.setattr(compile_module, "compile_kernel", counted)
-    return log
+    with use_compiler(counted):
+        yield log
 
 
 @pytest.mark.gpu
@@ -73,7 +77,31 @@ def test_strided_launches(cohort, compile_log):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("cohort", h.COHORTS, ids=_COHORT_IDS)
+@pytest.mark.gpu
+@pytest.mark.parametrize(
+    "cohort", h.SCALAR_DMA_COHORTS, ids=[c.id for c in h.SCALAR_DMA_COHORTS]
+)
+def test_scalar_dma_offset_matches_the_plain_body_bit_for_bit(cohort):
+    """``scalar_dma_offset`` moves each K/V DMA's wave-uniform rows into its
+    descriptor; the addresses, bounds and arithmetic are the plain body's, so every
+    launch of the cohort, strided views included, passes the strided checks and
+    writes the same O bits as the plain body on the same inputs."""
+    current_device_arch_in((cohort.arch,), subject=f"the {cohort.arch} strided lane")
+    plain = dataclasses.replace(cohort, body=h.SCALAR_DMA_TWINS[cohort.body])
+    reports = {c.body: h.run_cohort(h.HipBackend(), c) for c in (cohort, plain)}
+    for report in reports.values():
+        assert report.ok, report.text()
+    digests = {
+        body: {
+            (r.layout, r.shape): r.o_digest for r in report.rows if r.status == "pass"
+        }
+        for body, report in reports.items()
+    }
+    assert digests[cohort.body], "no launch ran"
+    assert digests[cohort.body] == digests[plain.body]
+
+
+@pytest.mark.parametrize("cohort", _ALL_COHORTS, ids=_ALL_COHORT_IDS)
 def test_cohort_specs_resolve(cohort):
     """Every shape of a cohort gets a supported factory spec on one cache key, and
     the KV-split bodies really split."""
@@ -99,7 +127,7 @@ def test_cohort_specs_resolve(cohort):
     assert len(keys) == 1
 
 
-@pytest.mark.parametrize("cohort", h.COHORTS, ids=_COHORT_IDS)
+@pytest.mark.parametrize("cohort", _ALL_COHORTS, ids=_ALL_COHORT_IDS)
 def test_every_planned_shape_has_a_factory_kernel(cohort):
     """Every shape a cohort plans resolves to a supported factory spec, so no device
     row fails on a factory refusal (which run_cohort reports as a cohort problem)."""
@@ -184,7 +212,9 @@ def test_a_factory_refusal_of_a_planned_shape_fails_the_cohort(monkeypatch):
     assert sum("factory refuses the shape" in p for p in report.problems) == len(rows_c)
 
 
-@pytest.mark.parametrize("defect", ["blind", "element", "outside", "input", "shift_o"])
+@pytest.mark.parametrize(
+    "defect", ["blind", "element", "outside", "input", "shift_o", "scale_o"]
+)
 def test_checks_catch_a_faulty_kernel(defect):
     report = h.run_cohort(h.ModelBackend(defect), _MODEL_COHORTS["served"])
     assert report.problems, f"the checks missed the {defect} fault"
@@ -215,9 +245,9 @@ def _lse_problem():
     return prob, (shape.b, shape.hq, shape.sq, 1), inputs
 
 
-def test_lse_buffer_check_takes_device_views():
-    """The LSE contract needs attributes, not torch: a device-buffer view passes, and
-    each way to break the contract is refused with its reason."""
+def test_lse_buffer_check_takes_described_device_views():
+    """The LSE contract reads each array's description, not torch: a device-buffer
+    view passes, and each way to break the contract is refused with its reason."""
     import numpy as np
 
     from kernels.common._lse_store import _check_lse_buffer
@@ -227,18 +257,14 @@ def test_lse_buffer_check_takes_device_views():
     _check_lse_buffer(prob.lse, q, expected, inputs)
     with pytest.raises(ValueError, match="shape"):
         _check_lse_buffer(prob.lse, q, (1, *expected[1:]), inputs)
-    half = h.LseView(prob.lse_buf, expected)
-    half.dtype = np.dtype(np.float16)
+    half = h.LseView(prob.lse_buf, expected, dtype="fp16")
     with pytest.raises(ValueError, match="float32"):
         _check_lse_buffer(half, q, expected, inputs)
     onto_o = h.LseView(prob.views["o"].buf, expected)
     with pytest.raises(ValueError, match="lse overlaps out"):
         _check_lse_buffer(onto_o, q, expected, inputs)
-    # A numpy array has shape and dtype but none of the four methods.
-    with pytest.raises(
-        ValueError,
-        match="lacks is_contiguous, data_ptr, numel, element_size$",
-    ):
+    # A host numpy array describes no device memory.
+    with pytest.raises(ValueError, match="lse must be a torch tensor or a rocke"):
         _check_lse_buffer(np.zeros(expected, np.float32), q, expected, inputs)
 
 

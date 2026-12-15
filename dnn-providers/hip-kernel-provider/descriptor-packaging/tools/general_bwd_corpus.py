@@ -55,13 +55,15 @@ os.environ.setdefault("ROCKE_BACKEND", "python")
 
 from dispatch.attention_bwd import hipdnn as H  # noqa: E402
 from dispatch.attention_bwd import hipdnn_catalog as C  # noqa: E402
+from general_bwd_constants import FULL_CUS  # noqa: E402
 from kernels.common.attention_bwd_plan import REASON_CODES, AttnBwdRequest  # noqa: E402
 
 BUNDLES = _HKP.parent / "integration-tests" / "integration-test-bundles"
 GENERATOR = "general_bwd_corpus.py"
 BASE_SEED = 20261105
-FULL_CUS = {"gfx942": 304, "gfx950": 256}
-CU_COUNTS = (304, 256, 80, 38, 32)
+# The device sizes a mutated case may claim: each engine arch's full CU count, then
+# smaller parts (80) and one XCD of each arch (38 on gfx942, 32 on gfx950).
+CU_COUNTS = (*FULL_CUS.values(), 80, 38, 32)
 DEFAULT_MAX_BYTES = 6 * 1024 * 1024
 DETAIL_CHARS = 160
 # mutated candidates the subset is selected from
@@ -812,7 +814,7 @@ def _offset_uid(t):
     return t.get("ragged_offset_tensor_uid")
 
 
-def make_thd(g, rng=None, offsets_dtype="int32") -> str:
+def make_thd(g, offsets_dtype="int32") -> str:
     """Make every operand ragged: packed token-major tensors with element
     multipliers per side (hipDNN's H * D) and the stats ragged on Q's table."""
     s = shape_of(g)
@@ -836,7 +838,7 @@ def m_ragged(g, rng):
     ragged = [r for r in DATA if _offset_uid(tensor_of(g, r)) is not None]
     if not ragged:
         if rng.random() < 0.7:
-            return make_thd(g, rng, rng.choice(("int32", "int32", "int64")))
+            return make_thd(g, rng.choice(("int32", "int32", "int64")))
         role = _pick_role(rng)
         b = shape_of(g)["b"]
         oq = add_tensor(g, "offsets", "int32", [b + 1, 1, 1, 1], [1, 1, 1, 1])
