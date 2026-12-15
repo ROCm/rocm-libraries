@@ -1731,7 +1731,7 @@ TEST(TestSdpaDynamicTolerance, HostMaxAbsHandlesPackedStridedLargeAndNonFiniteTe
     EXPECT_FALSE(tol::hostMaxAbs(ints, DataType::INT32).has_value());
 }
 
-TEST(TestSdpaDynamicTolerance, ReferenceMaxAbsDeviceDispatchHandlesFiniteAndNonFinite)
+TEST(TestSdpaDynamicToleranceDevice, ReferenceMaxAbsDispatchHandlesFiniteAndNonFinite)
 {
     SKIP_IF_NO_DEVICES();
 
