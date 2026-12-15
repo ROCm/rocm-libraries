@@ -367,3 +367,14 @@ def test_the_bound_ranker_model_is_the_recorded_artifact():
     assert len(data) == recorded["model_size"]
     uhd = json.loads(path.read_text())
     assert hashlib.sha256(data).hexdigest() == uhd["tree_data"]["hash"]
+
+
+def test_the_wgrad_enumerator_shares_the_flavor_check(capsys):
+    """The wgrad enumerator's check_flavor is the shared one the forward and
+    dgrad tools alias, so a catalog mixing LLVM flavors is refused."""
+    import conv_aot_common
+
+    assert enumerate_tool.check_flavor is conv_aot_common.check_flavor
+    mixed = [{"llvm_flavor": "llvm22"}, {"llvm_flavor": "llvm24"}]
+    assert enumerate_tool.check_flavor(mixed) == 1
+    assert "mixes LLVM flavors" in capsys.readouterr().err

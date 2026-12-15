@@ -45,7 +45,6 @@ from __future__ import annotations
 import argparse
 import collections
 import json
-import multiprocessing
 import os
 import sys
 from pathlib import Path
@@ -423,15 +422,7 @@ def instance_spec(identity_dict: dict):
 
 def instance_specs(identities: list, jobs: int = 1) -> list:
     """:func:`instance_spec` of each identity, in order, over ``jobs`` forked workers."""
-    if (
-        jobs <= 1
-        or len(identities) < 200
-        or "fork" not in multiprocessing.get_all_start_methods()
-    ):
-        return [instance_spec(identity) for identity in identities]
-    chunk = max(1, len(identities) // (jobs * 8))
-    with multiprocessing.get_context("fork").Pool(jobs) as pool:
-        return pool.map(instance_spec, identities, chunksize=chunk)
+    return _common.map_identities(instance_spec, identities, jobs)
 
 
 def _checked(spec):

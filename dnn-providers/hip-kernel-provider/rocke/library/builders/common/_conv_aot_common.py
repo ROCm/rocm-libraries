@@ -47,14 +47,24 @@ def ceil_div(a: int, b: int) -> int:
 
 
 def launch_values(
-    conv_args, bytes_: tuple[int, int, int], *, omit: Iterable[str] = (), **extra
+    conv_args,
+    bytes_: tuple[int, int, int],
+    *,
+    omit: Iterable[str] = (),
+    two_stage: bool = False,
+    **extra,
 ) -> tuple:
     """``ConvArgs.to_launch_values`` past the operands and their sizes, as
     ``(name, value)`` pairs in ABI order, without the ``omit`` names (a plan
-    that binds an argument as a buffer, e.g. dgrad's ``sub_gemm_buf``)."""
+    that binds an argument as a buffer, e.g. dgrad's ``sub_gemm_buf`` or a
+    two-stage wgrad's ``ws_ptr``). ``two_stage`` orders them by the two-stage
+    wgrad ABI (``arg_names(two_stage=True)``)."""
     values = conv_args.to_launch_values(0, 0, 0, *bytes_, **extra)
     omitted = frozenset(omit)
-    names = [name for name, _ in conv_args.arg_names()]
+    arg_names = (
+        conv_args.arg_names(two_stage=True) if two_stage else conv_args.arg_names()
+    )
+    names = [name for name, _ in arg_names]
     return tuple((name, values[name]) for name in names[6:] if name not in omitted)
 
 

@@ -305,11 +305,11 @@ def _problem_values(problem) -> list:
 
 
 def _fold(digests) -> int:
-    h = 0xCBF29CE484222325
-    for digest in digests:
-        for byte in digest.to_bytes(8, "little"):
-            h = ((h ^ byte) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
-    return h
+    """A row's digest: FNV-1a 64 over its plans' digests, the adapter's own
+    ``fnv1a64`` (bit for bit the C++ ``planDigest``)."""
+    from builders.common._conv_aot_common import fnv1a64
+
+    return fnv1a64(digests)
 
 
 def render(specs, problems) -> str:

@@ -1651,11 +1651,15 @@ def _two_stage_launch_values(
     """Like :func:`_launch_values`, but for :data:`ABI_IMPLICIT_TWO_STAGE`:
     ``ws_ptr`` is excluded (it is bound through the step's 4th buffer slot,
     not a plain scalar value) and ``ws_bytes`` is kept."""
-    values = conv_args.to_launch_values(
-        0, 0, 0, *bytes_, split_k=split_k, ws_ptr=0, ws_bytes=ws_bytes
+    return _launch_values(
+        conv_args,
+        bytes_,
+        omit=("ws_ptr",),
+        two_stage=True,
+        split_k=split_k,
+        ws_ptr=0,
+        ws_bytes=ws_bytes,
     )
-    names = [name for name, _ in conv_args.arg_names(two_stage=True)]
-    return tuple((name, values[name]) for name in names[6:] if name != "ws_ptr")
 
 
 def _implicit_two_stage_plan(

@@ -71,21 +71,10 @@ def family(identity: dict) -> str:
     return "direct"
 
 
-def check_flavor(identities: list) -> int:
-    """0 when this process lowers the LLVM flavor the catalog's identities are
-    named for; otherwise an error naming ``ROCKE_LLVM_FLAVOR``."""
-    from kernels.conv.kernel_identity import current_llvm_flavor
-
-    wanted = sorted({i["llvm_flavor"] for i in identities})
-    have = current_llvm_flavor()
-    if wanted and have not in wanted:
-        print(
-            f"the catalog's instances are named for LLVM flavor {'/'.join(wanted)}, "
-            f"this process lowers {have}: rerun with ROCKE_LLVM_FLAVOR={wanted[0]}",
-            file=sys.stderr,
-        )
-        return 1
-    return 0
+#: 0 when this process lowers the LLVM flavor the catalog is named for, else an
+#: error naming ``ROCKE_LLVM_FLAVOR`` (a catalog mixing flavors is refused too).
+#: Shared with the forward and dgrad tools.
+check_flavor = _common.check_flavor
 
 
 def helper_identities(identity: dict) -> list:
