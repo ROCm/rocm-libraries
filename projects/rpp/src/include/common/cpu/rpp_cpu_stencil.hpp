@@ -45,20 +45,15 @@ inline vbyte32 wmax(vbyte32 a, vbyte32 b) {
     return {_mm256_max_epu8(a.v, b.v)};
 }
 
-// Ops exact on bytes in the working range (order statistics) can set enabled; U8 and I8 then run
-// on rows of bytes, 32 pixels per step, instead of float rows.
-template <typename Op>
-struct HostByteStencil {
-    static constexpr bool enabled = false;
+// The driver's tuning choices. An op changes them by specializing HostStencilSchedule<Op, T> in its
+// own kernel file, deriving from the default; the driver never tests which op it runs.
+struct HostStencilDefaultSchedule {
+    // U8 and I8 run on rows of bytes, 32 pixels per step, instead of float rows. Only for ops exact
+    // on bytes in the working range (order statistics).
+    static constexpr bool kByteRows = false;
 };
-template <>
-struct HostByteStencil<MedianOp> {
-    static constexpr bool enabled = true;
-};
-template <bool Max>
-struct HostByteStencil<ExtremumOp<Max>> {
-    static constexpr bool enabled = true;
-};
+template <typename Op, typename T>
+struct HostStencilSchedule : HostStencilDefaultSchedule {};
 
 // V lanes (float, vfloat8 or vbyte32) from row elements E at p.
 template <typename V, typename E>
@@ -170,8 +165,8 @@ struct ByteRows {
 };
 
 template <typename T, typename Op>
-using StencilRows =
-    std::conditional_t<sizeof(T) == 1 && HostByteStencil<Op>::enabled, ByteRows<T>, FloatRows<T>>;
+using StencilRows = std::conditional_t<sizeof(T) == 1 && HostStencilSchedule<Op, T>::kByteRows,
+                                       ByteRows<T>, FloatRows<T>>;
 
 // Calls fn(y0, y1) over contiguous bands of [0, height), one band per thread.
 template <typename Fn>

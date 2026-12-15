@@ -25,6 +25,16 @@ SOFTWARE.
 #include "host_tensor_executors.hpp"
 #include "rpp_cpu_stencil.hpp"
 
+namespace rpp {
+
+// The median of bytes is one of them, so U8 and I8 skip the float conversion.
+template <typename T>
+struct HostStencilSchedule<MedianOp, T> : HostStencilDefaultSchedule {
+    static constexpr bool kByteRows = true;
+};
+
+}  // namespace rpp
+
 template <typename T>
 RppStatus median_filter_host_tensor(T* srcPtr, RpptDescPtr srcDescPtr, T* dstPtr,
                                     RpptDescPtr dstDescPtr, Rpp32u kernelSize,
