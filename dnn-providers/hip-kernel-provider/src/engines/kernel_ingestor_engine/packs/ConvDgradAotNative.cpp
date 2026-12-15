@@ -390,13 +390,13 @@ std::optional<dgrad::AotInstance> aotInstance(const KernelDefinition& kernel,
         const auto* variantName = metadata.stringField("direct_variant");
         const auto variant
             = variantName == nullptr ? std::nullopt : dgrad::parseDirectVariant(*variantName);
-        if(!variant || dgrad::directVariantUses(*variant, "block_q"))
+        // A variant that reads block_q states its own value there: decoded as is below.
+        if(variant && !dgrad::directVariantUses(*variant, "block_q"))
         {
-            return std::nullopt;
+            auto base = kernel;
+            base.metadata["block_q"] = int64_t{0};
+            return dgrad::parseAotInstance(KernelMetadata{base}, target);
         }
-        auto base = kernel;
-        base.metadata["block_q"] = int64_t{0};
-        return dgrad::parseAotInstance(KernelMetadata{base}, target);
     }
     return dgrad::parseAotInstance(metadata, target);
 }

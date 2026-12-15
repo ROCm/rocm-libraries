@@ -825,13 +825,14 @@ std::optional<AotKernel> gfx950Instance(const KernelDefinition& kernel)
         const auto* variantName = stringMetadata(kernel, "direct_variant");
         const auto variant
             = variantName == nullptr ? std::nullopt : conv::parseDirectVariant(*variantName);
-        if(!variant || aotDirectVariantUses(*variant, "block_q"))
+        // A variant that reads block_q (grouped) states its own value there: decoded as is
+        // below.
+        if(variant && !aotDirectVariantUses(*variant, "block_q"))
         {
-            return std::nullopt;
+            auto base = kernel;
+            base.metadata["block_q"] = int64_t{0};
+            return gfx950Instance(base);
         }
-        auto base = kernel;
-        base.metadata["block_q"] = int64_t{0};
-        return gfx950Instance(base);
     }
     if(!isPrebuilt(kernel) || !metadataEquals(kernel, "layout", std::string("NHWC"))
        || !metadataEquals(kernel, "wave_size", int64_t{64}))
