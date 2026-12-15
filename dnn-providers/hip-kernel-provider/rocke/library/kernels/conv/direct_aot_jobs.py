@@ -1689,6 +1689,488 @@ FWD_FLEX_GRP_KNOBS = (
 FWD_FLEX_KNOBS = tuple(
     (bk, sc) for bk in (256, 128, 64) for sc in (1, 2, 3, 4, 6, 8, 12, 16)
 )  # WIP: split-K pieces sized to fill the CUs
+# WIP: the flex grids trimmed to the measured winners. Knob sets of the flex
+# grids as label knob strings (name=value-...), and per
+# layer cell "<dtype>-f<KH>x<KW>-p<PAD>x<PAD_W>-s<stride>-d<dil_h>x<dil_w>" the
+# indices of the ones it is offered. The knobs: tile K (bk) and pixels (bx),
+# split_c, the in-block split (cs 2 / 4), the XCD walk (xcd, kmaj, sw: taps
+# swept at compile time), a channel tail (c_tail) or flattened reduction
+# (flat), k_tail, grouped (grp), the dgrad's own filter (wt, else the
+# transposed one), the zero-phase and one-row dgrad forms (zf, zl, h1).
+FWD_FLEX_KEPT = (
+    "bk=128-bx=128-cs=4-kmaj=true-split_c=1-wt=true-xcd=true",
+    "bk=128-bx=128-cs=4-kmaj=true-split_c=1-xcd=true",
+    "bk=128-bx=128-cs=4-kmaj=true-split_c=3-xcd=true",
+    "bk=128-bx=128-cs=4-split_c=1",
+    "bk=128-bx=128-cs=4-split_c=1-wt=true",
+    "bk=128-bx=128-cs=4-split_c=1-wt=true-xcd=true",
+    "bk=128-bx=128-cs=4-split_c=1-xcd=true",
+    "bk=128-bx=128-cs=4-split_c=2",
+    "bk=128-bx=128-cs=4-split_c=2-wt=true",
+    "bk=128-bx=128-cs=4-split_c=2-wt=true-xcd=true",
+    "bk=128-bx=128-cs=4-split_c=2-xcd=true",
+    "bk=128-bx=128-cs=4-split_c=3",
+    "bk=128-bx=128-cs=4-split_c=3-xcd=true",
+    "bk=128-bx=128-cs=4-split_c=4",
+    "bk=128-bx=128-cs=4-split_c=4-wt=true",
+    "bk=128-bx=128-cs=4-split_c=4-wt=true-xcd=true",
+    "bk=128-bx=128-split_c=1",
+    "bk=128-bx=128-split_c=1-wt=true",
+    "bk=128-bx=128-split_c=12-wt=true",
+    "bk=128-bx=128-split_c=8-wt=true",
+    "bk=128-c_tail=true-split_c=1-sw=true-xcd=2",
+    "bk=128-c_tail=true-split_c=1-sw=true-xcd=true",
+    "bk=128-flat=true-split_c=4",
+    "bk=128-kmaj=true-split_c=1-sw=true-xcd=2",
+    "bk=128-kmaj=true-split_c=1-sw=true-xcd=true",
+    "bk=128-kmaj=true-split_c=1-wt=true-xcd=true",
+    "bk=128-kmaj=true-split_c=6-sw=true-xcd=true",
+    "bk=128-split_c=1",
+    "bk=128-split_c=1-sw=true",
+    "bk=128-split_c=1-sw=true-xcd=true",
+    "bk=128-split_c=1-wt=true",
+    "bk=128-split_c=1-wt=true-xcd=true",
+    "bk=128-split_c=1-xcd=true",
+    "bk=128-split_c=12-sw=true",
+    "bk=128-split_c=12-wt=true-xcd=true",
+    "bk=128-split_c=2",
+    "bk=128-split_c=4",
+    "bk=128-split_c=6",
+    "bk=128-split_c=6-xcd=true",
+    "bk=192-c_tail=true-split_c=1-sw=true-xcd=true",
+    "bk=192-flat=true-split_c=1",
+    "bk=192-split_c=1",
+    "bk=192-split_c=1-sw=true",
+    "bk=192-split_c=1-wt=true",
+    "bk=192-split_c=4-sw=true",
+    "bk=256-bx=128-c_tail=true-split_c=16-sw=true-wt=true",
+    "bk=256-bx=128-cs=2-kmaj=true-split_c=1-wt=true-xcd=true",
+    "bk=256-bx=128-cs=2-kmaj=true-split_c=1-xcd=true",
+    "bk=256-bx=128-cs=2-split_c=1",
+    "bk=256-bx=128-cs=2-split_c=1-xcd=true",
+    "bk=256-bx=128-cs=2-split_c=3",
+    "bk=256-bx=128-cs=2-split_c=3-xcd=true",
+    "bk=256-bx=128-grp=true-split_c=1-sw=true",
+    "bk=256-bx=128-grp=true-split_c=1-sw=true-wt=true",
+    "bk=256-bx=128-grp=true-split_c=1-wt=true",
+    "bk=256-bx=128-split_c=1",
+    "bk=256-bx=128-split_c=1-wt=true",
+    "bk=256-bx=128-split_c=8-wt=true",
+    "bk=256-c_tail=true-kmaj=true-split_c=1-xcd=true",
+    "bk=256-c_tail=true-split_c=1",
+    "bk=256-c_tail=true-split_c=1-sw=true-wt=true-xt8=true",
+    "bk=256-c_tail=true-split_c=1-xcd=true",
+    "bk=256-c_tail=true-split_c=3-sw=true-wt=true-xt8=true",
+    "bk=256-c_tail=true-split_c=3-wt=true-xt8=true",
+    "bk=256-c_tail=true-split_c=8-wt=true-xt8=true",
+    "bk=256-flat=true-split_c=1",
+    "bk=256-kmaj=true-split_c=1-sw=true-xcd=2",
+    "bk=256-kmaj=true-split_c=1-sw=true-xcd=true",
+    "bk=256-kmaj=true-split_c=1-wt=true-xcd=true",
+    "bk=256-kmaj=true-split_c=1-xcd=true",
+    "bk=256-split_c=1",
+    "bk=256-split_c=1-sw=true",
+    "bk=256-split_c=1-sw=true-wt=true-xcd=true-xt8=true",
+    "bk=256-split_c=1-sw=true-wt=true-xt8=true",
+    "bk=256-split_c=1-sw=true-xcd=2",
+    "bk=256-split_c=1-sw=true-xcd=true",
+    "bk=256-split_c=1-wt=true",
+    "bk=256-split_c=1-wt=true-xt8=true",
+    "bk=256-split_c=1-xcd=true",
+    "bk=256-split_c=2",
+    "bk=256-split_c=3",
+    "bk=256-split_c=3-xcd=true",
+    "bk=256-split_c=4",
+    "bk=256-split_c=4-xcd=true",
+    "bk=64-c_tail=true-grp=true-split_c=1",
+    "bk=64-c_tail=true-grp=true-split_c=1-sw=true",
+    "bk=64-grp=true-split_c=1",
+    "bk=64-k_tail=true-split_c=1",
+    "bk=64-k_tail=true-split_c=2",
+    "bk=64-k_tail=true-split_c=4",
+    "bk=64-split_c=1",
+    "bk=64-split_c=1-sw=true",
+    "bk=64-split_c=1-sw=true-xcd=true",
+    "bk=64-split_c=1-xcd=true",
+)
+FWD_FLEX_CELL_KEPT = {
+    "bf16-f1x1-p0x0-s2-d1x1": (
+        "3 6 7 10 11 12 13 16 22 27 32 35 36 37 38 40 41 55 59 65 70 78 "
+        "79 80 81 82 83 90 93"
+    ),
+    "bf16-f1x11-p0x15-s1-d1x3": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 55 56 57 59 65 70 71 72 73 75 76 "
+        "77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "bf16-f1x11-p0x25-s1-d1x5": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 55 56 57 59 65 70 71 72 73 75 76 "
+        "77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "bf16-f1x11-p0x5-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 55 56 57 59 60 62 63 64 65 70 71 "
+        "72 73 75 76 77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "bf16-f1x16-p0x4-s8-d1x1": "6 10 32 70",
+    "bf16-f1x3-p0x0-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 48 49 50 51 55 56 57 59 60 62 63 64 65 70 "
+        "71 72 73 75 76 77 78 80 81 83 90 91 92 93"
+    ),
+    "bf16-f1x3-p0x1-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 48 49 50 51 55 56 57 59 60 62 63 "
+        "64 65 70 71 72 73 75 76 77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "bf16-f1x3-p0x2-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 48 49 50 51 55 56 57 59 60 62 63 64 65 70 "
+        "71 72 73 75 76 77 78 80 81 83 90 91 92 93"
+    ),
+    "bf16-f1x3-p0x3-s1-d1x3": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 48 49 50 51 55 56 57 59 65 70 71 "
+        "72 73 75 76 77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "bf16-f1x3-p0x5-s1-d1x5": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 48 49 50 51 55 56 57 59 65 70 71 "
+        "72 73 75 76 77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "bf16-f1x7-p0x15-s1-d1x5": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 55 56 57 59 65 70 71 72 73 75 76 "
+        "77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "bf16-f1x7-p0x3-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 55 56 57 59 65 70 71 72 73 75 76 "
+        "77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "bf16-f1x7-p0x9-s1-d1x3": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 55 56 57 59 65 70 71 72 73 75 76 "
+        "77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "bf16-f2x2-p0x0-s2-d1x1": (
+        "3 6 7 10 11 12 13 16 22 27 28 29 32 33 35 36 37 38 40 41 55 59 "
+        "65 70 71 75 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "bf16-f3x1-p0x0-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 48 49 50 51 55 56 57 59 60 62 63 64 65 70 "
+        "71 72 73 75 76 77 78 80 81 83 90 91 92 93"
+    ),
+    "bf16-f3x1-p1x0-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 48 49 50 51 55 56 57 59 60 62 63 64 65 70 "
+        "71 72 73 75 76 77 78 80 81 83 90 91 92 93"
+    ),
+    "bf16-f3x1-p2x0-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 48 49 50 51 55 56 57 59 60 62 63 64 65 70 "
+        "71 72 73 75 76 77 78 80 81 83 90 91 92 93"
+    ),
+    "bf16-f3x3-p0x0-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 48 49 50 51 55 56 57 59 60 62 63 64 65 67 "
+        "70 71 72 73 75 76 77 78 80 81 83 90 91 92 93"
+    ),
+    "bf16-f3x3-p0x0-s2-d1x1": (
+        "3 6 7 10 11 12 13 16 22 28 29 32 33 37 38 40 41 48 49 50 51 55 "
+        "59 65 70 71 75 78 80 81 83 90 91 92 93"
+    ),
+    "bf16-f3x3-p12x12-s1-d12x12": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 48 49 50 51 55 56 57 59 65 70 71 "
+        "72 73 75 76 77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "bf16-f3x3-p1x1-s1-d1x1": (
+        "1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 26 28 29 30 "
+        "31 32 33 34 37 38 40 41 42 43 44 45 47 48 49 50 51 55 56 57 59 "
+        "60 62 63 64 65 66 67 70 71 72 73 75 76 77 78 80 81 83 87 88 89 "
+        "90 91 92 93"
+    ),
+    "bf16-f3x3-p1x1-s2-d1x1": (
+        "1 3 6 7 10 11 12 13 16 22 27 28 29 32 33 35 36 37 38 40 41 48 49 "
+        "50 51 55 59 65 70 71 75 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "bf16-f3x3-p24x24-s1-d24x24": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 48 49 50 51 55 56 57 59 65 70 71 "
+        "72 73 75 76 77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "bf16-f3x3-p2x2-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 48 49 50 51 55 56 57 59 60 62 63 64 65 70 "
+        "71 72 73 75 76 77 78 80 81 83 90 91 92 93"
+    ),
+    "bf16-f3x3-p2x2-s1-d2x2": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 48 49 50 51 55 56 57 59 65 70 71 "
+        "72 73 75 76 77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "bf16-f3x3-p36x36-s1-d36x36": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 48 49 50 51 55 56 57 59 65 70 71 "
+        "72 73 75 76 77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "bf16-f3x3-p4x4-s1-d4x4": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 48 49 50 51 55 56 57 59 65 70 71 72 73 75 "
+        "76 77 78 80 81 83 90 91 92 93"
+    ),
+    "bf16-f5x5-p0x0-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 55 56 57 59 60 62 63 64 65 70 71 72 73 75 "
+        "76 77 78 80 81 83 90 91 92 93"
+    ),
+    "bf16-f5x5-p2x2-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 55 56 57 59 60 62 63 64 65 70 71 72 73 75 "
+        "76 77 78 80 81 83 90 91 92 93"
+    ),
+    "bf16-f5x5-p4x4-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 55 56 57 59 60 62 63 64 65 70 71 72 73 75 "
+        "76 77 78 80 81 83 90 91 92 93"
+    ),
+    "bf16-f7x1-p3x0-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 55 56 57 59 60 62 63 64 65 70 71 "
+        "72 73 75 76 77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "fp16-f1x1-p0x0-s2-d1x1": (
+        "3 6 7 10 11 12 13 16 22 27 32 35 36 37 38 40 41 55 58 59 61 65 "
+        "70 78 79 80 81 82 83 90 93"
+    ),
+    "fp16-f1x11-p0x15-s1-d1x3": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 55 56 57 59 65 70 71 72 73 75 76 "
+        "77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "fp16-f1x11-p0x25-s1-d1x5": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 55 56 57 59 65 70 71 72 73 75 76 "
+        "77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "fp16-f1x11-p0x5-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 55 56 57 59 60 62 63 64 65 70 71 "
+        "72 73 75 76 77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "fp16-f1x16-p0x4-s8-d1x1": "6 10 32 70",
+    "fp16-f1x3-p0x0-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 48 49 50 51 55 56 57 59 60 62 63 64 65 70 "
+        "71 72 73 75 76 77 78 80 81 83 90 91 92 93"
+    ),
+    "fp16-f1x3-p0x1-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 48 49 50 51 55 56 57 59 60 62 63 "
+        "64 65 70 71 72 73 75 76 77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "fp16-f1x3-p0x2-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 48 49 50 51 55 56 57 59 60 62 63 64 65 70 "
+        "71 72 73 75 76 77 78 80 81 83 90 91 92 93"
+    ),
+    "fp16-f1x3-p0x3-s1-d1x3": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 48 49 50 51 55 56 57 59 65 70 71 "
+        "72 73 75 76 77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "fp16-f1x3-p0x5-s1-d1x5": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 48 49 50 51 55 56 57 59 65 70 71 "
+        "72 73 75 76 77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "fp16-f1x7-p0x15-s1-d1x5": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 25 27 28 29 30 31 "
+        "32 33 34 35 36 37 38 40 41 43 45 55 56 57 59 65 70 71 72 73 75 "
+        "76 77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "fp16-f1x7-p0x3-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 24 27 28 29 30 31 "
+        "32 33 34 35 36 37 38 40 41 43 45 55 56 57 59 65 70 71 72 73 75 "
+        "76 77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "fp16-f1x7-p0x9-s1-d1x3": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 25 27 28 29 30 31 "
+        "32 33 34 35 36 37 38 40 41 43 45 55 56 57 59 65 70 71 72 73 75 "
+        "76 77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "fp16-f2x2-p0x0-s2-d1x1": (
+        "3 6 7 10 11 12 13 16 22 27 28 29 32 33 35 36 37 38 40 41 55 59 "
+        "65 70 71 75 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "fp16-f3x1-p0x0-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 48 49 50 51 55 56 57 59 60 62 63 64 65 70 "
+        "71 72 73 74 75 76 77 78 80 81 83 90 91 92 93"
+    ),
+    "fp16-f3x1-p1x0-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 48 49 50 51 55 56 57 59 60 62 63 64 65 70 "
+        "71 72 73 75 76 77 78 80 81 83 90 91 92 93"
+    ),
+    "fp16-f3x1-p2x0-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 48 49 50 51 55 56 57 59 60 62 63 64 65 70 "
+        "71 72 73 75 76 77 78 80 81 83 90 91 92 93"
+    ),
+    "fp16-f3x3-p0x0-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 48 49 50 51 55 56 57 59 60 62 63 64 65 67 "
+        "70 71 72 73 75 76 77 78 80 81 83 90 91 92 93"
+    ),
+    "fp16-f3x3-p0x0-s2-d1x1": (
+        "3 6 7 10 11 12 13 16 20 21 22 28 29 32 33 37 38 39 40 41 47 48 "
+        "49 50 51 55 59 65 70 71 75 78 80 81 83 90 91 92 93"
+    ),
+    "fp16-f3x3-p12x12-s1-d12x12": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 48 49 50 51 55 56 57 59 65 69 70 "
+        "71 72 73 75 76 77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "fp16-f3x3-p1x1-s1-d1x1": (
+        "0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 "
+        "32 33 34 37 38 40 41 42 43 44 45 46 48 49 50 51 52 53 54 55 56 "
+        "57 59 60 62 63 64 65 66 67 70 71 72 73 75 76 77 78 80 81 83 84 "
+        "85 86 87 88 89 90 91 92 93"
+    ),
+    "fp16-f3x3-p1x1-s2-d1x1": (
+        "1 3 6 7 10 11 12 13 16 22 23 24 27 28 29 32 33 35 36 37 38 40 41 "
+        "47 48 49 50 51 55 59 65 67 70 71 75 78 79 80 81 82 83 90 91 92 "
+        "93"
+    ),
+    "fp16-f3x3-p24x24-s1-d24x24": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 48 49 50 51 55 56 57 59 65 69 70 "
+        "71 72 73 75 76 77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "fp16-f3x3-p2x2-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 48 49 50 51 55 56 57 59 60 62 63 64 65 70 "
+        "71 72 73 75 76 77 78 80 81 83 90 91 92 93"
+    ),
+    "fp16-f3x3-p2x2-s1-d2x2": (
+        "1 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 "
+        "32 33 34 35 36 37 38 40 41 43 45 47 48 49 50 51 55 56 57 59 65 "
+        "67 70 71 72 73 75 76 77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "fp16-f3x3-p36x36-s1-d36x36": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 48 49 50 51 55 56 57 59 65 70 71 "
+        "72 73 75 76 77 78 79 80 81 82 83 90 91 92 93"
+    ),
+    "fp16-f3x3-p4x4-s1-d4x4": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 48 49 50 51 55 56 57 59 65 68 70 71 72 73 "
+        "75 76 77 78 80 81 83 90 91 92 93"
+    ),
+    "fp16-f5x5-p0x0-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 55 56 57 59 60 62 63 64 65 70 71 72 73 75 "
+        "76 77 78 80 81 83 90 91 92 93"
+    ),
+    "fp16-f5x5-p2x2-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 55 56 57 59 60 62 63 64 65 70 71 72 73 75 "
+        "76 77 78 80 81 83 90 91 92 93"
+    ),
+    "fp16-f5x5-p4x4-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 28 29 30 31 32 33 "
+        "34 37 38 40 41 43 45 55 56 57 59 60 62 63 64 65 70 71 72 73 75 "
+        "76 77 78 80 81 83 90 91 92 93"
+    ),
+    "fp16-f7x1-p3x0-s1-d1x1": (
+        "3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 22 27 28 29 30 31 32 "
+        "33 34 35 36 37 38 40 41 43 45 55 56 57 59 60 62 63 64 65 70 71 "
+        "72 73 75 76 77 78 79 80 81 82 83 90 91 92 93"
+    ),
+}
+DGRAD_FLEX_KEPT = (
+    "bk=128-bx=128-h1=true-split_c=1-wt=true",
+    "bk=128-bx=128-split_c=1-wt=true",
+    "bk=128-bx=128-split_c=1-wt=true-zf=true-zl=8",
+    "bk=128-bx=128-split_c=4-wt=true",
+    "bk=128-h1=true-split_c=1-wt=true",
+    "bk=128-split_c=1",
+    "bk=128-split_c=1-wt=true",
+    "bk=192-split_c=1-wt=true-zf=true",
+    "bk=256-bx=128-c_tail=true-split_c=1-wt=true-zf=true-zl=8",
+    "bk=256-bx=128-split_c=1-wt=true",
+    "bk=256-bx=128-split_c=1-wt=true-zf=true",
+    "bk=256-bx=128-split_c=1-wt=true-zf=true-zl=8",
+    "bk=256-h1=true-split_c=1-wt=true",
+    "bk=256-split_c=1",
+    "bk=256-split_c=1-wt=true",
+)
+DGRAD_FLEX_CELL_KEPT = {
+    "bf16-f1x1-p0x0-s2-d1x1": "7 10 11",
+    "bf16-f1x16-p0x4-s8-d1x1": "0 4 12",
+    "bf16-f2x2-p0x0-s2-d1x1": "1 3 5 6 9 13 14",
+    "bf16-f3x3-p0x0-s2-d1x1": "1 3 5 6 9 13 14",
+    "bf16-f3x3-p1x1-s2-d1x1": "1 3 5 6 9 13 14",
+    "fp16-f1x1-p0x0-s2-d1x1": "2 7 8 10 11",
+    "fp16-f1x16-p0x4-s8-d1x1": "0 4 12",
+    "fp16-f2x2-p0x0-s2-d1x1": "1 3 5 6 9 13 14",
+    "fp16-f3x3-p0x0-s2-d1x1": "1 3 5 6 9 13 14",
+    "fp16-f3x3-p1x1-s2-d1x1": "1 3 5 6 9 13 14",
+}
+
+
+def _flex_knobs(spec: str) -> dict:
+    """The knob dict of a ``name=value-name=value`` knob string."""
+    return {
+        k: True if v == "true" else int(v)
+        for k, v in (part.split("=") for part in spec.split("-"))
+    }
+
+
+def _flex_cell(dtype: str, caps: DirectCaps) -> str:
+    """The ``*_FLEX_CELL_KEPT`` key of a layer cell."""
+    return (
+        f"{dtype}-f{caps.KH}x{caps.KW}-p{caps.PAD}x{caps.PAD_W}"
+        f"-s{caps.stride}-d{caps.dil_h}x{caps.dil_w}"
+    )
+
+
+def _flex_trimmed(variant: str, dtype: str, caps: Optional[DirectCaps]) -> bool:
+    """Whether the kept tables cover this flex cell (``caps`` None: every
+    cell): its knob sets are then the kept ones alone, and the generic flex
+    grid and the extra cells do not add to them."""
+    cell_kept = {
+        _FWD_FLEX_MFMA: FWD_FLEX_CELL_KEPT,
+        _DGRAD_FLEX_MFMA: DGRAD_FLEX_CELL_KEPT,
+    }.get(variant)
+    if cell_kept is None:
+        return False
+    return caps is None or _flex_cell(dtype, caps) in cell_kept
+
+
+def _flex_kept(
+    kept: Tuple[str, ...],
+    cell_kept: Dict[str, str],
+    dtype: str,
+    caps: Optional[DirectCaps],
+) -> Iterator[dict]:
+    """The flex knob sets ``kept`` offers this layer cell (every one for
+    ``caps`` None)."""
+    if caps is None:
+        ids = sorted(
+            {i for k, v in cell_kept.items() if k.startswith(dtype) for i in v.split()},
+            key=int,
+        )
+    else:
+        ids = cell_kept.get(_flex_cell(dtype, caps), "").split()
+    for i in ids:
+        yield _flex_knobs(kept[int(i)])
+
+
 # 1-D tap-reuse forward (direct_fwd_tap1d_mfma, gfx950): 1 x S filters, stride
 # 1, any width dilation and padding; (KW, pad_w, dil_w) rows.  The kernel bakes
 # filter width, padding, dilation, bk, nwv, seg, ck and the single-chunk flag;
@@ -5065,6 +5547,7 @@ def _knob_grid(
             arch == "gfx950"
             and (dil is None or caps is None or (caps.dil_h, caps.dil_w) == dil)
             and v == variant
+            and not _flex_trimmed(variant, dtype, caps)
             and dt == dtype
             and (
                 caps is None
@@ -5823,6 +6306,10 @@ def _knob_grid_base(
     elif variant == _FWD_FLEX_MFMA:
         if arch != "gfx950":
             return  # 16-byte LDS DMA and the 160 KiB LDS: gfx950 only
+        if _flex_trimmed(variant, dtype, caps):
+            # WIP: a cell of the trimmed grid: its kept knob sets only
+            yield from _flex_kept(FWD_FLEX_KEPT, FWD_FLEX_CELL_KEPT, dtype, caps)
+            return
         if caps is not None and caps.KH == 1 and caps.stride == 8:
             yield from (dict(k) for k in FWD_FLEX_1D_S8_KNOBS)
             return
@@ -5916,6 +6403,10 @@ def _knob_grid_base(
                     yield dict(kn, sw=True)  # WIP: positions-inner sweep
     elif variant == _DGRAD_FLEX_MFMA:
         if arch != "gfx950":
+            return
+        if _flex_trimmed(variant, dtype, caps):
+            # WIP: a cell of the trimmed grid: its kept knob sets only
+            yield from _flex_kept(DGRAD_FLEX_KEPT, DGRAD_FLEX_CELL_KEPT, dtype, caps)
             return
         if caps is not None and caps.KH == caps.KW == 1:
             for bk, bx, ct in DGRAD_FLEX_ZF_KNOBS:
