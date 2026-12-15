@@ -95,7 +95,6 @@
         "rocke_library_engine_parity_pytest",
         "rocke_library_gdn_pytest",
         "rocke_library_gfx950_dense_builder_pytest",
-        "rocke_library_gpu_pytest",
         "rocke_library_host_pytest",
         "rocke_library_mla_pytest",
         "rocke_library_sdpa_pytest",
@@ -155,6 +154,9 @@
         "rocke_workgroup_size",
         "rocke_xf32_bf16x3_lowering",
         "rocke_yield_rules"
+      ],
+      "Linux gfx942 CI test job run in emulation of 7525018db93, 2026-12-15: two runs of the four standard shards": [
+        "rocke_library_gpu_pytest"
       ]
     },
     "seconds": {
@@ -240,7 +242,7 @@
       "rocke_library_engine_parity_pytest": 46.16,
       "rocke_library_gdn_pytest": 92.56,
       "rocke_library_gfx950_dense_builder_pytest": 10.09,
-      "rocke_library_gpu_pytest": 463.12,
+      "rocke_library_gpu_pytest": 449.54,
       "rocke_library_host_pytest": 4.65,
       "rocke_library_mla_pytest": 14.48,
       "rocke_library_sdpa_pytest": 40.19,
@@ -1255,7 +1257,7 @@
       "rocke_library_engine_parity_pytest": 308,
       "rocke_library_gdn_pytest": 1357,
       "rocke_library_gfx950_dense_builder_pytest": 112,
-      "rocke_library_gpu_pytest": 3901,
+      "rocke_library_gpu_pytest": 3902,
       "rocke_library_host_pytest": 62,
       "rocke_library_mla_pytest": 280,
       "rocke_library_sdpa_pytest": 5620,

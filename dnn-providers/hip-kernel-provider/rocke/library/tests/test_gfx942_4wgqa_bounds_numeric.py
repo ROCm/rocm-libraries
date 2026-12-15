@@ -68,9 +68,29 @@ def _tail_array(values, dtype: str) -> DeviceArray:
     return DeviceArray(buffer, dtype).view(host.shape, offset=buffer.size - host.size)
 
 
+# How many cache blocks one draw of random K or V values covers: the float32 draw of a
+# 64-sequence decode case's whole cache would take a gigabyte of host memory beside the cache.
+_BLOCKS_PER_DRAW = 1024
+
+
+def _random_half_cache(rng, shape, dtype: str) -> np.ndarray:
+    """Standard-normal values of ``shape`` ``[num_blocks, ...]`` in the kernel's ``dtype``
+    storage (``encode_half``), drawn from ``rng`` a few blocks at a time in order, so the
+    values are those of one draw of the whole shape without its float32 copy."""
+    store = None
+    for start in range(0, shape[0], _BLOCKS_PER_DRAW):
+        rows = (min(_BLOCKS_PER_DRAW, shape[0] - start), *shape[1:])
+        chunk = encode_half(rng.standard_normal(rows, dtype=np.float32), dtype)
+        if store is None:
+            store = np.empty(shape, chunk.dtype)
+        store[start : start + rows[0]] = chunk
+    return store
+
+
 def _paged_inputs(c):
-    """Q at the end of its allocation (made first), random K/V (float32 values exact in the
-    dtype), each sequence's own blocks in a poisoned block table, and the sequence lengths.
+    """Q at the end of its allocation (made first), random K/V in the kernel's storage
+    (``k_store``, ``v_store``; their float32 values are ``decode_half`` of them), each
+    sequence's own blocks in a poisoned block table, and the sequence lengths.
     """
     seqs, hq, hkv, d, bs, dt = c["seqs"], c["hq"], c["hkv"], c["d"], c["bs"], c["dt"]
     rng = np.random.default_rng(c["seed"])
@@ -80,16 +100,17 @@ def _paged_inputs(c):
     kv_lens = [k for _, k in seqs]
     pages = [-(-k // bs) for k in kv_lens]
     nblocks = sum(pages) + 3
-    kc = round_to_half(rng.standard_normal((nblocks, bs, hkv, d), dtype=np.float32), dt)
-    vc = round_to_half(rng.standard_normal((nblocks, bs, hkv, d), dtype=np.float32), dt)
+    k_store = _random_half_cache(rng, (nblocks, bs, hkv, d), dt)
+    v_store = _random_half_cache(rng, (nblocks, bs, hkv, d), dt)
     bt = own_blocks(kv_lens, bs, nblocks, rng)
-    k_store, v_store = encode_half(kc, dt), encode_half(vc, dt)
+    # poison only writes past each sequence's last key and into the spare block, which no
+    # sequence's own blocks reach, so the stores still hold every key the reference reads.
     poisoned = poison(k_store, v_store, bt, kv_lens, bs, c["poison"], dt)
     return SimpleNamespace(
         q=q,
         q_device=q_device,
-        k=kc,
-        v=vc,
+        k_store=k_store,
+        v_store=v_store,
         k_device=DeviceArray(k_store, dt),
         v_device=DeviceArray(v_store, dt),
         bt=bt,
@@ -189,12 +210,14 @@ def _max_abs_vs_reference(out, x, seqs, d, window):
     worst = 0.0
     starts = itertools.accumulate([0, *(s for s, _ in seqs)])
     for i, ((sq, skv), st) in enumerate(zip(seqs, starts)):
+        # Only this sequence's own blocks, decoded, in block-table order.
+        blocks = x.bt[i, : x.pages[i]]
         ref = paged_attention_reference(
             x.q[st : st + sq],
-            x.k,
-            x.v,
+            decode_half(x.k_store[blocks], x.dtype),
+            decode_half(x.v_store[blocks], x.dtype),
             skv,
-            x.bt[i, : x.pages[i]],
+            np.arange(blocks.size),
             1.0 / math.sqrt(d),
             sliding_window=window,
         )
@@ -357,6 +380,17 @@ def test_d128_swa_reads_in_bounds(case, results):
 @pytest.mark.parametrize("case", _decode_pinned_params())
 def test_d128_decode_pinned_reads_in_bounds(case, results):
     _check(results, case)
+
+
+def test_a_random_cache_drawn_in_pieces_is_one_draw_of_the_whole_shape():
+    """The K/V caches the cases launch on are the values of one float32 draw of the whole
+    cache, rounded to the dtype, though they are drawn a few blocks at a time."""
+    shape = (2 * _BLOCKS_PER_DRAW + 3, 2, 1, 4)
+    drawn = _random_half_cache(np.random.default_rng(7), shape, "bf16")
+    whole = np.random.default_rng(7).standard_normal(shape, dtype=np.float32)
+    np.testing.assert_array_equal(
+        drawn, encode_half(round_to_half(whole, "bf16"), "bf16")
+    )
 
 
 if __name__ == "__main__":
