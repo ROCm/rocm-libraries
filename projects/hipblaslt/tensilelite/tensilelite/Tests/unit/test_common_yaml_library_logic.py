@@ -67,6 +67,10 @@ _LIBRARY_SECTIONS_ALLOWED = {
         "end-to-end Prediction coverage for the non-MX types hipBLASLt ships: logic write, library build, Origami selection",
     ),
     LibrarySectionsAllowed(
+        "common/gemm/gfx950/subtile_mxfp6_origami.yaml",
+        "writes the gfx950 MXFP6 Origami Prediction logic that hipBLASLt ships",
+    ),
+    LibrarySectionsAllowed(
         "common/gemm/xfp32.yaml",
         "GridBased LibraryLogic and LibraryClient built from real benchmark data (XF32)",
     ),
