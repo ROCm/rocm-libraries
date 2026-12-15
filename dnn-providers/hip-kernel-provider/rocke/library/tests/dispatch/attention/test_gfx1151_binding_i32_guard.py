@@ -250,6 +250,13 @@ class TestRdnaOperandByteExtent(unittest.TestCase):
                 )
                 self._check(tensors, request, spec, "qq_bias", fits)
 
+
+class TestRdnaAttnBiasLimit(unittest.TestCase):
+    """The additive bias goes through the shared layout rule, not the byte-extent
+    helper: the kernels scale its i32 element offset into an i32 byte offset, so
+    the largest element index it reads is bounded per element size, and a bias
+    past that is a size limit (``NotImplementedError``), not a malformed layout."""
+
     def test_attn_bias(self):
         for kind, bias, dtype in (
             ("prefill", "f32", "torch.float32"),
@@ -261,12 +268,13 @@ class TestRdnaOperandByteExtent(unittest.TestCase):
                 request, spec, tensors = _dense_case(kind, bias=bias)
                 tensors["lse"] = _FakeTensor((1, 4, 16), dtype="torch.float32")
                 tensors["attn_bias"] = _FakeTensor((1, 4, 16, 16), dtype=dtype)
-                fits = dict(tensors)
+                _rdna_validate_and_collect(request, spec, tensors)
                 # One head 2**29 elements apart: over 2 GiB for 2- and 4-byte elements.
                 tensors["attn_bias"] = _FakeTensor(
                     (1, 4, 16, 16), stride=(0, 1 << 29, 16, 1), dtype=dtype
                 )
-                self._check(tensors, request, spec, "attn_bias", fits)
+                with self.assertRaisesRegex(NotImplementedError, "attn_bias max"):
+                    _rdna_validate_and_collect(request, spec, tensors)
 
 
 def _dense_fp8_case(kind, kv_token_stride=None, kv_ptr=0):
