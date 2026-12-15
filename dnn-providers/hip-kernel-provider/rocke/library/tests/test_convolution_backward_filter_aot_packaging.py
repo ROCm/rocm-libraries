@@ -282,3 +282,41 @@ def test_disabling_the_16bit_atomic_refuses_only_single_stage_split_k():
                 assert (plan is None) == (allowed is None)
                 kept_two_stage += plan is not None and bool(spec.two_stage)
     assert refused and kept_two_stage
+
+
+@pytest.mark.parametrize(
+    ("variant", "knob"),
+    (
+        (HELPER_VARIANT_FOLD, "taps"),
+        (HELPER_VARIANT_WGRAD_REDUCE, "reduce_ws_replicas"),
+    ),
+)
+def test_a_helper_with_an_unset_size_knob_is_refused_not_defaulted(variant, knob):
+    """taps == 0 and reduce_ws_replicas == 0 size nothing: the preflight refuses
+    them, as the native pack does, instead of defaulting the replicas to 8."""
+    import dataclasses
+
+    helpers = [s for s in _catalog() if s.is_helper and s.direct_variant == variant]
+    assert helpers
+    good = helpers[0]
+    assert supports_gfx950_conv_wgrad_aot(good)[0]
+    bad = dataclasses.replace(good, **{knob: 0})
+    ok, why = supports_gfx950_conv_wgrad_aot(bad)
+    assert not ok
+    assert f"{knob} > 0" in why
+    if variant == HELPER_VARIANT_WGRAD_REDUCE:
+        with pytest.raises(ValueError):
+            bad.reduce_spec()
+
+
+def test_a_dilated_direct_instance_is_refused():
+    import dataclasses
+
+    direct = next(s for s in _catalog() if s.is_direct and not s.is_helper)
+    assert supports_gfx950_conv_wgrad_aot(direct)[0]
+    for name in ("dilation_h", "dilation_w"):
+        ok, why = supports_gfx950_conv_wgrad_aot(
+            dataclasses.replace(direct, **{name: 2})
+        )
+        assert not ok
+        assert "dilation" in why

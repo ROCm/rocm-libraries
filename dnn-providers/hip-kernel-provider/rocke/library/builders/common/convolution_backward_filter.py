@@ -1020,10 +1020,12 @@ class Gfx950ConvWgradAotSpec:
             raise ValueError(
                 "only the implicit_gemm_wgrad_reduce helper has a reduce spec"
             )
+        if self.reduce_ws_replicas <= 0:
+            raise ValueError("the reduce helper's reduce_ws_replicas must be positive")
         return WgradReduceSpec(
             problem=problem or ConvProblem(N=1, Hi=1, Wi=1, C=1, K=1, Y=1, X=1),
             dtype_d=self.dtype,
-            ws_replicas=self.reduce_ws_replicas or _wgrad._DEFAULT_WS_REPLICAS,
+            ws_replicas=self.reduce_ws_replicas,
         )
 
     def to_direct_spec(self):
@@ -1216,6 +1218,10 @@ def _direct_error(spec: Gfx950ConvWgradAotSpec) -> str:
                 )
         elif not 0 <= value <= _INT32_MAX:
             return f"{name} must be a nonnegative signed 32-bit integer"
+        elif spec.is_helper and value == 0:
+            # A helper's knobs (taps, reduce_ws_replicas) size its kernel; the
+            # pack refuses 0, and 0 must not fall through to a default.
+            return f"a {spec.direct_variant} helper needs {name} > 0"
     return ""
 
 
@@ -2081,8 +2087,6 @@ def gfx950_conv_wgrad_aot_problem_for_request(
         )
     ):
         raise ValueError("the packaged wgrad contract supports 2D convolution only")
-    if getattr(request, "vec_size_c", None) is not None:
-        raise ValueError("the packaged contract takes no vector-width override")
     problem = Gfx950ConvWgradProblem(
         N=request.N,
         Hi=request.Hi,
