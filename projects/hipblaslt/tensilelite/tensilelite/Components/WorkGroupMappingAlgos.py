@@ -568,7 +568,8 @@ def ClusterAIDRemap(writer, kernel, sgprWGM, sgprInternalArgs1):
         tmpVgpr = writer.vgprPool.checkOutAligned(4, 2, "ClusterAIDRemap_div")
         tmpVgprRes = ContinuousRegister(idx=tmpVgpr, size=4)
 
-        # divide(q, d, div, r): unsigned sgpr division, q = d // div, r = d % div; q may alias d.
+        # divide(q, d, div, r): unsigned sgpr division, q = d // div, r = d % div; q may alias d
+        # and r may alias div.
         # Uses the 4 tmp vgprs above and is exact only for 24-bit values (cluster counts are far
         # below 2^24); it may clobber SCC, so do not reuse a compare across it.
         def divide(q, d, div, r):
@@ -603,43 +604,54 @@ def ClusterAIDRemap(writer, kernel, sgprWGM, sgprInternalArgs1):
         module.add(SCmpEQU32(src0=sgpr(sT), src1=2, comment="two AIDs?"))
         module.add(SCBranchSCC0(labelName=labelSplitDim.getLabelName()))
         loadClusterNumXCC(module, sS, sgprInternalArgs1)
-        module.add(SAddU32(dst=sgpr(sQ), src0=sgpr(sS), src1=1))
-        module.add(SLShiftRightB32(dst=sgpr(sQ), shiftHex=hex(1), src=sgpr(sQ), comment="P = ceil(X / 2) XCCs on AID0"))
         module.add(divide(sJ, sL, sS, sR))
 
-        # ---- XCC this cluster runs on, s, and sJ = (s + c) // X ----
+        # ---- XCC this cluster runs on, s, sJ = (s + c) // X, and P ----
         # s + c = (c // X)*X + s + c % X with s + c % X < 2X, and (s + c) % X = xcc.
         if persistentDP:
-            module.add(SAddU32(dst=sgpr(sP), src0=sgpr("ClusterAIDStart"), src1=sgpr(sR), comment="s + c % X"))
+            sgprS = "ClusterAIDStart"
+            module.add(SAddU32(dst=sgpr(sP), src0=sgpr(sgprS), src1=sgpr(sR), comment="s + c % X"))
             module.add(SSubU32(dst=sgpr(sR), src0=sgpr(sP), src1=sgpr(sS)))
             module.add(SCmpGeU32(src0=sgpr(sP), src1=sgpr(sS), comment="s + c % X >= X?"))
             module.add(SCSelectB32(dst=sgpr(sP), src0=sgpr(sR), src1=sgpr(sP), comment="xcc = (s + c) % X"))
             module.add(SAddCU32(dst=sgpr(sJ), src0=sgpr(sJ), src1=0, comment="(s + c) // X"))
-            module.add(SMovB32(dst=sgpr(sT), src=sgpr("ClusterAIDStart"), comment="s"))
+            module.add(SAddU32(dst=sgpr(sQ), src0=sgpr(sS), src1=1))
         else:
+            sgprS = sT
             loadClusterXCC(module, sP)
             module.add(SCmpLtU32(src0=sgpr(sP), src1=sgpr(sR), comment="xcc < c % X?"))
-            module.add(SCSelectB32(dst=sgpr(sT), src0=sgpr(sS), src1=0))
+            module.add(SCSelectB32(dst=sgpr(sS), src0=sgpr(sS), src1=0))
             module.add(SAddCU32(dst=sgpr(sJ), src0=sgpr(sJ), src1=0, comment="(s + c) // X"))
-            module.add(SAddU32(dst=sgpr(sT), src0=sgpr(sT), src1=sgpr(sP)))
+            module.add(SAddU32(dst=sgpr(sT), src0=sgpr(sS), src1=sgpr(sP)))
             module.add(SSubU32(dst=sgpr(sT), src0=sgpr(sT), src1=sgpr(sR), comment="s = (xcc - c) % X"))
+            # X is reloaded rather than held across s
+            loadClusterNumXCC(module, sQ, sgprInternalArgs1)
+            module.add(SAddU32(dst=sgpr(sQ), src0=sgpr(sQ), src1=1))
+        module.add(SLShiftRightB32(dst=sgpr(sQ), shiftHex=hex(1), src=sgpr(sQ), comment="P = ceil(X / 2) XCCs on AID0"))
 
         # ---- l: AID0 takes [0, B), AID1 [B, Nc), each in dispatch order ----
+        # c is folded in first so it is not held: G = aid ? c - f(s + c) : f(s + c), then
+        #   l = G + f(s + Nc) on AID1 (= B + c - A),  G - f(s) on AID0 (= A).
+        # aid = xcc >= P, i.e. min(xcc, P) == P.
+        module.add(SMinU32(dst=sgpr(sP), src0=sgpr(sP), src1=sgpr(sQ), comment="min(xcc, P)"))
         module.add(SMulI32(dst=sgpr(sJ), src0=sgpr(sJ), src1=sgpr(sQ)))
-        module.add(SMinU32(dst=sgpr(sR), src0=sgpr(sP), src1=sgpr(sQ)))
-        module.add(SAddU32(dst=sgpr(sJ), src0=sgpr(sJ), src1=sgpr(sR), comment="f(s + c)"))
-        module.add(SMinU32(dst=sgpr(sR), src0=sgpr(sT), src1=sgpr(sQ), comment="f(s) = AID0 slots below s"))
-        module.add(SSubU32(dst=sgpr(sJ), src0=sgpr(sJ), src1=sgpr(sR), comment="A = AID0 clusters before c"))
-        module.add(SAddU32(dst=sgpr(sB), src0=sgpr(sT), src1=sgpr(sB), comment="s + Nc"))
-        module.add(divide(sB, sB, sS, sT))
-        module.add(SMinU32(dst=sgpr(sT), src0=sgpr(sT), src1=sgpr(sQ)))
+        module.add(SAddU32(dst=sgpr(sJ), src0=sgpr(sJ), src1=sgpr(sP), comment="f(s + c)"))
+        module.add(SSubU32(dst=sgpr(sL), src0=sgpr(sL), src1=sgpr(sJ), comment="c - f(s + c)"))
+        module.add(SCmpEQU32(src0=sgpr(sP), src1=sgpr(sQ), comment="on AID1?"))
+        module.add(SCSelectB32(dst=sgpr(sJ), src0=sgpr(sL), src1=sgpr(sJ), comment="G"))
+        module.add(SAddU32(dst=sgpr(sB), src0=sgpr(sgprS), src1=sgpr(sB), comment="s + Nc"))
+        module.add(SMinU32(dst=sgpr(sT), src0=sgpr(sgprS), src1=sgpr(sQ), comment="f(s) = AID0 slots below s"))
+        if not persistentDP:
+            loadClusterNumXCC(module, sS, sgprInternalArgs1)
+        module.add(divide(sB, sB, sS, sS))
+        module.add(SMinU32(dst=sgpr(sS), src0=sgpr(sS), src1=sgpr(sQ)))
         module.add(SMulI32(dst=sgpr(sB), src0=sgpr(sB), src1=sgpr(sQ)))
-        module.add(SAddU32(dst=sgpr(sB), src0=sgpr(sB), src1=sgpr(sT), comment="f(s + Nc)"))
-        module.add(SSubU32(dst=sgpr(sB), src0=sgpr(sB), src1=sgpr(sR), comment="B = AID0 clusters"))
-        module.add(SSubU32(dst=sgpr(sT), src0=sgpr(sL), src1=sgpr(sJ), comment="AID1 clusters before c"))
-        module.add(SAddU32(dst=sgpr(sT), src0=sgpr(sT), src1=sgpr(sB)))
-        module.add(SCmpGeU32(src0=sgpr(sP), src1=sgpr(sQ), comment="on AID1?"))
-        module.add(SCSelectB32(dst=sgpr(sL), src0=sgpr(sT), src1=sgpr(sJ), comment="l = aid ? B + c - A : A"))
+        module.add(SAddU32(dst=sgpr(sB), src0=sgpr(sB), src1=sgpr(sS), comment="f(s + Nc)"))
+        module.add(SSubU32(dst=sgpr(sS), src0=0, src1=sgpr(sT), comment="-f(s)"))
+        module.add(SCmpEQU32(src0=sgpr(sP), src1=sgpr(sQ), comment="on AID1?"))
+        module.add(SCSelectB32(dst=sgpr(sL), src0=sgpr(sB), src1=sgpr(sS)))
+        module.add(SAddU32(dst=sgpr(sL), src0=sgpr(sL), src1=sgpr(sJ), comment="l = aid ? B + c - A : A"))
+        module.add(SSubU32(dst=sgpr(sB), src0=sgpr(sB), src1=sgpr(sT), comment="B = AID0 clusters"))
 
         # ---- choose the split dim (split N along cy, split M along cx) ----
         module.add(labelSplitDim)
