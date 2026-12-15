@@ -556,14 +556,14 @@ def ClusterAIDRemap(writer, kernel, sgprWGM, sgprInternalArgs1):
     labelBandN  = Label(writer.labels.getNameInc("ClusterAIDBandN"), "")
     labelBandM  = Label(writer.labels.getNameInc("ClusterAIDBandM"), "")
 
-    # The first 6 sgprs are used by the remap itself (sB = B); band ordering adds
-    #   sS = split direction (0 = split N, 1 = split M), sJ = index j inside a rectangle,
-    #   sQ = H = |WGM|, sR = divisor / band height h. Before that, sS = X, sQ = P and sJ, sR
-    #   are scratch for computing l.
-    # X and WGM are only known at runtime, so all 10 are always allocated.
-    with writer.allocTmpSgpr(10, tag="ClusterAIDRemap") as tmp:
-        sCx, sCy, sB, sL, sT, sP = range(tmp.idx, tmp.idx + 6)
-        sS, sJ, sQ, sR = range(tmp.idx + 6, tmp.idx + 10)
+    # 7 sgprs: l and B are handed from the l computation to the split / band code in sL and sB,
+    # the new (cx, cy) to labelApply in sP / sT; each phase reuses the rest by lifetime (below).
+    # X and WGM are only known at runtime, so all 7 are always allocated.
+    with writer.allocTmpSgpr(7, alignment=1, tag="ClusterAIDRemap") as tmp:
+        sCx, sCy, sB, sL, sT, sP, sS = range(tmp.idx, tmp.idx + 7)
+        # While l is computed Cx / Cy are dead once c and Nc are known: sJ takes Cx's register,
+        # sR (c % X) Cy's, and sQ (P) takes sR's once c % X is consumed.
+        sJ, sR, sQ = sCx, sCy, sCy
 
         tmpVgpr = writer.vgprPool.checkOutAligned(4, 2, "ClusterAIDRemap_div")
         tmpVgprRes = ContinuousRegister(idx=tmpVgpr, size=4)
@@ -663,13 +663,12 @@ def ClusterAIDRemap(writer, kernel, sgprWGM, sgprInternalArgs1):
 
         def skipToBandIfWGM(label):
             # Branch to the band path only if H = |WGM| > 1; otherwise fall through to row-major.
-            module.add(SAbsI32(dst=sgpr(sQ), src=sgpr(sgprWGM), comment="H = |WGM|"))
-            module.add(SCmpGtU32(src0=sgpr(sQ), src1=1, comment="WGM bands inside the half?"))
+            module.add(SAbsI32(dst=sgpr(sT), src=sgpr(sgprWGM), comment="H = |WGM|"))
+            module.add(SCmpGtU32(src0=sgpr(sT), src1=1, comment="WGM bands inside the half?"))
             module.add(SCBranchSCC1(labelName=label.getLabelName()))
 
         def wgmBandedOrder():
-            # in: sCx = F, sCy = S, sS = 0 (split N) / 1 (split M); out: sP = cx, sT = cy
-            # H = |WGM| is recomputed at step 3 rather than held through steps 1 and 2.
+            # in: sCx = F, sCy = S, sB = B, sL = l, sS = 0 (split N) / 1 (split M); out: sP = cx, sT = cy
             # Shared by split N and split M:
             #   1. find the rectangle of l: width W along the split dim, start line, and index j inside it
             #   2. pick the banded dim: sT = (WGM < 0) xor (split M)
@@ -681,7 +680,8 @@ def ClusterAIDRemap(writer, kernel, sgprWGM, sgprInternalArgs1):
             #   6. map (p, q) back to (split-dim coord, other coord) by sT; add the start line to the former
             #   7. map (split dim, other dim) to (cx, cy) by sS: cy is the split dim for split N, cx for split M
             # Branch-free: s_cselect does not touch SCC, so one compare can drive several selects.
-            # sCx / sCy hold F / S on entry; the original Cx / Cy are dead, labelApply reads only sP / sT.
+            # Each value takes a register as soon as the previous one there is dead; the comments
+            # name what a register holds from then on. H = |WGM| is recomputed at step 3.
 
             # ---- step 1: lines of F clusters along the split dim; line q0 = B // F holds l = B ----
             # With D = q0*F and E = ceil(B/F)*F:
@@ -691,53 +691,53 @@ def ClusterAIDRemap(writer, kernel, sgprWGM, sgprInternalArgs1):
             # D == E when B is a line boundary. Banding a rectangle one line wide keeps l in order.
             # The start line is picked first, so D and E are never held together: start*F is E
             # for l >= E and D otherwise, and the borrow of l - D tells l < D.
-            module.add(divide(sB, sB, sCx, sR))
-            module.add(SCmpLgU32(src0=sgpr(sR), src1=0, comment="B inside line q0?"))
-            module.add(SCSelectB32(dst=sgpr(sR), src0=1, src1=0))
-            module.add(SAddU32(dst=sgpr(sR), src0=sgpr(sR), src1=sgpr(sB), comment="E / F"))
-            module.add(SSubU32(dst=sgpr(sCy), src0=sgpr(sCy), src1=sgpr(sR), comment="S - E/F"))
-            module.add(SMulI32(dst=sgpr(sT), src0=sgpr(sR), src1=sgpr(sCx), comment="E"))
+            module.add(divide(sB, sB, sCx, sP))
+            module.add(SCmpLgU32(src0=sgpr(sP), src1=0, comment="B inside line q0?"))
+            module.add(SCSelectB32(dst=sgpr(sP), src0=1, src1=0))
+            module.add(SAddU32(dst=sgpr(sP), src0=sgpr(sP), src1=sgpr(sB), comment="E / F"))
+            module.add(SSubU32(dst=sgpr(sCy), src0=sgpr(sCy), src1=sgpr(sP), comment="S - E/F"))
+            module.add(SMulI32(dst=sgpr(sT), src0=sgpr(sP), src1=sgpr(sCx), comment="E"))
             module.add(SCmpGeU32(src0=sgpr(sL), src1=sgpr(sT), comment="l >= E: lines [E/F, S)"))
             module.add(SCSelectB32(dst=sgpr(sCy), src0=sgpr(sCy), src1=1))
-            module.add(SCSelectB32(dst=sgpr(sR), src0=sgpr(sR), src1=sgpr(sB), comment="E/F or q0"))
-            module.add(SMulI32(dst=sgpr(sT), src0=sgpr(sR), src1=sgpr(sCx), comment="E or D"))
+            module.add(SCSelectB32(dst=sgpr(sP), src0=sgpr(sP), src1=sgpr(sB), comment="E/F or q0"))
+            module.add(SMulI32(dst=sgpr(sT), src0=sgpr(sP), src1=sgpr(sCx), comment="E or D"))
             module.add(SSubU32(dst=sgpr(sT), src0=sgpr(sL), src1=sgpr(sT), comment="borrow: l < D, lines [0, q0)"))
-            module.add(SCSelectB32(dst=sgpr(sCy), src0=sgpr(sB), src1=sgpr(sCy), comment="rectangle width W"))
-            module.add(SCSelectB32(dst=sgpr(sB), src0=0, src1=sgpr(sR), comment="rectangle start line"))
-            module.add(SCSelectB32(dst=sgpr(sJ), src0=sgpr(sL), src1=sgpr(sT), comment="j = index inside the rectangle"))
+            module.add(SCSelectB32(dst=sgpr(sCy), src0=sgpr(sB), src1=sgpr(sCy), comment="sCy = rectangle width W"))
+            module.add(SCSelectB32(dst=sgpr(sB), src0=0, src1=sgpr(sP), comment="sB = rectangle start line"))
+            module.add(SCSelectB32(dst=sgpr(sL), src0=sgpr(sL), src1=sgpr(sT), comment="sL = j, index inside the rectangle"))
 
             # ---- step 2: pick the banded dim: Lp / Lq ----
             module.add(SCmpGtI32(src0=sgpr(sgprWGM), src1=0, comment="WGM > 0: bands along cy"))
             module.add(SCSelectB32(dst=sgpr(sT), src0=0, src1=1))
             module.add(SXorB32(dst=sgpr(sT), src0=sgpr(sT), src1=sgpr(sS), comment="0: banded dim is the split dim"))
             module.add(SCmpEQU32(src0=sgpr(sT), src1=0))
-            module.add(SCSelectB32(dst=sgpr(sP), src0=sgpr(sCy), src1=sgpr(sCx), comment="Lp"))
-            module.add(SCSelectB32(dst=sgpr(sL), src0=sgpr(sCx), src1=sgpr(sCy), comment="Lq"))
+            module.add(SCSelectB32(dst=sgpr(sP), src0=sgpr(sCy), src1=sgpr(sCx), comment="sP = Lp"))
+            module.add(SCSelectB32(dst=sgpr(sCx), src0=sgpr(sCx), src1=sgpr(sCy), comment="sCx = Lq"))
 
             # ---- step 3: band b of j and index r inside the band ----
-            module.add(SAbsI32(dst=sgpr(sQ), src=sgpr(sgprWGM), comment="H = |WGM|"))
-            module.add(SMulI32(dst=sgpr(sR), src0=sgpr(sQ), src1=sgpr(sL), comment="H * Lq"))
-            module.add(divide(sCx, sJ, sR, sCy))
-            module.add(SMulI32(dst=sgpr(sCx), src0=sgpr(sCx), src1=sgpr(sQ), comment="b * H"))
+            module.add(SAbsI32(dst=sgpr(sCy), src=sgpr(sgprWGM), comment="sCy = H = |WGM|"))
+            module.add(SMulI32(dst=sgpr(sCx), src0=sgpr(sCy), src1=sgpr(sCx), comment="H * Lq"))
+            module.add(divide(sL, sL, sCx, sCx))
+            module.add(SMulI32(dst=sgpr(sL), src0=sgpr(sL), src1=sgpr(sCy), comment="sL = b * H, sCx = r"))
 
             # ---- step 4: actual height h of this band ----
-            module.add(SSubU32(dst=sgpr(sR), src0=sgpr(sP), src1=sgpr(sCx)))
-            module.add(SMinU32(dst=sgpr(sR), src0=sgpr(sR), src1=sgpr(sQ), comment="h = min(H, Lp - b*H)"))
+            module.add(SSubU32(dst=sgpr(sP), src0=sgpr(sP), src1=sgpr(sL)))
+            module.add(SMinU32(dst=sgpr(sP), src0=sgpr(sP), src1=sgpr(sCy), comment="sP = h = min(H, Lp - b*H)"))
 
             # ---- step 5: inside the band walk Lp (height h) first, then Lq ----
-            module.add(divide(sL, sCy, sR, sJ))
-            module.add(SAddU32(dst=sgpr(sJ), src0=sgpr(sJ), src1=sgpr(sCx), comment="p = b*H + r % h"))
+            module.add(divide(sCx, sCx, sP, sP))
+            module.add(SAddU32(dst=sgpr(sP), src0=sgpr(sP), src1=sgpr(sL), comment="sP = p = b*H + r % h, sCx = q"))
 
             # ---- step 6: (p, q) to (split-dim coord, other coord) ----
             module.add(SCmpEQU32(src0=sgpr(sT), src1=0))
-            module.add(SCSelectB32(dst=sgpr(sP), src0=sgpr(sJ), src1=sgpr(sL), comment="split-dim coord in half"))
-            module.add(SCSelectB32(dst=sgpr(sR), src0=sgpr(sL), src1=sgpr(sJ), comment="other coord"))
-            module.add(SAddU32(dst=sgpr(sP), src0=sgpr(sP), src1=sgpr(sB), comment="+ rectangle start line"))
+            module.add(SCSelectB32(dst=sgpr(sCy), src0=sgpr(sP), src1=sgpr(sCx), comment="split-dim coord in half"))
+            module.add(SCSelectB32(dst=sgpr(sL), src0=sgpr(sCx), src1=sgpr(sP), comment="other coord"))
+            module.add(SAddU32(dst=sgpr(sCy), src0=sgpr(sCy), src1=sgpr(sB), comment="+ rectangle start line"))
 
             # ---- step 7: (split dim, other dim) to (cx, cy) ----
             module.add(SCmpEQU32(src0=sgpr(sS), src1=0, comment="split N?"))
-            module.add(SCSelectB32(dst=sgpr(sT), src0=sgpr(sP), src1=sgpr(sR), comment="cy"))
-            module.add(SCSelectB32(dst=sgpr(sP), src0=sgpr(sR), src1=sgpr(sP), comment="cx"))
+            module.add(SCSelectB32(dst=sgpr(sT), src0=sgpr(sCy), src1=sgpr(sL), comment="cy"))
+            module.add(SCSelectB32(dst=sgpr(sP), src0=sgpr(sL), src1=sgpr(sCy), comment="cx"))
 
         # split N halves along cy with F = Cx; split M halves along cx with F = Cy.
         # Both leave sP = new cx, sT = new cy for labelApply. Each branch checks the runtime WGM
