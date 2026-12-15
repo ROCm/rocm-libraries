@@ -77,6 +77,9 @@ constexpr const char* ONE_SPLIT_KNOB = "one_split";
 /// direct_wgrad_grouped_mfma ones a nonzero wave_q4, so each knob pins its family.
 constexpr const char* GATHER_GROUPED_KNOB = "gather_grouped";
 constexpr const char* WAVE_Q4_KNOB = "wave_q4";
+/// The engine's 16-bit atomic opt-out: 1 only on single-stage split-K instances (the packed
+/// 16-bit atomic into dW); a pin of 0 keeps every other instance, helpers included.
+constexpr const char* ATOMIC_16BIT_KNOB = "atomic_16bit_split_k";
 constexpr int64_t IMPLICIT_GEMM_FAMILY = 0;
 constexpr int64_t DIRECT_FAMILY = 1;
 
@@ -263,6 +266,19 @@ WgradProblem wideProblem()
     WgradProblem problem;
     problem.c = 256;
     problem.k = 256;
+    return problem;
+}
+
+/// A long N*Ho*Wo reduction into a narrow dW, where the split-K resolver splits an implicit
+/// instance deeply (single-stage at the packed 16-bit atomic, or two-stage).
+WgradProblem longReductionProblem()
+{
+    WgradProblem problem;
+    problem.n = 32;
+    problem.hi = 28;
+    problem.wi = 28;
+    problem.c = 16;
+    problem.k = 16;
     return problem;
 }
 
@@ -514,6 +530,48 @@ TEST_P(IntegrationGpuGfx950ConvWgrad, AtomicEpilogueInstanceAtDegreeOneOverwrite
                   KnobSetting(TWO_STAGE_KNOB, int64_t{0}),
                   KnobSetting(SPLIT_K_KNOB, int64_t{2})},
                  /*seed=*/4);
+}
+
+// The provider's only 16-bit atomic opt-out is an engine-config pin of atomic_16bit_split_k=0.
+// Through the SDK's knob filter it leaves no single-stage split-K instance: a pin that asks
+// for one as well finds no plan.
+TEST_P(IntegrationGpuGfx950ConvWgrad, Atomic16BitPinLeavesNoSingleStageSplitKInstance)
+{
+    const auto graph = buildWgradGraph(dtype(), longReductionProblem());
+    auto result = graph->build_operation_graph(_handle);
+    ASSERT_EQ(result.code, ErrorCode::OK) << result.err_msg;
+    result
+        = graph->create_execution_plan_ext(engineId(),
+                                           {KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
+                                            KnobSetting(TWO_STAGE_KNOB, int64_t{0}),
+                                            KnobSetting(SPLIT_K_KNOB, int64_t{2}),
+                                            KnobSetting(ATOMIC_16BIT_KNOB, int64_t{0})});
+    if(result.code == ErrorCode::OK)
+    {
+        result = graph->check_support();
+    }
+    if(result.code == ErrorCode::OK)
+    {
+        result = graph->build_plans();
+    }
+    EXPECT_NE(result.code, ErrorCode::OK)
+        << "a single-stage split-K instance survived atomic_16bit_split_k=0";
+}
+
+// Under the same pin the implicit-GEMM family still serves a long reduction (two-stage or
+// unsplit only, as the filter leaves nothing else), and a two-stage plan still finds its
+// Stage 2 reduce helper (which states 0): dW matches the CPU reference.
+TEST_P(IntegrationGpuGfx950ConvWgrad, Atomic16BitPinKeepsTwoStageAndItsHelper)
+{
+    verifyPinned(longReductionProblem(),
+                 {KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
+                  KnobSetting(ATOMIC_16BIT_KNOB, int64_t{0})},
+                 /*seed=*/7);
+    verifyPinned(longReductionProblem(),
+                 {KnobSetting(KERNEL_FAMILY_KNOB, IMPLICIT_GEMM_FAMILY),
+                  KnobSetting(TWO_STAGE_KNOB, int64_t{1}),
+                  KnobSetting(ATOMIC_16BIT_KNOB, int64_t{0})},
+                 /*seed=*/8);
 }
 
 TEST_P(IntegrationGpuGfx950ConvWgrad, TiledDw16StoresNativeDwMatchesCpuReference)
