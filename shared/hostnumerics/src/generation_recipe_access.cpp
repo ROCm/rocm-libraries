@@ -3,6 +3,7 @@
 
 #include "detail/generation_recipe_access.hpp"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
@@ -639,30 +640,9 @@ struct GenerationRecipeAccess {
         });
     }
 
-    template <typename Tag, typename Pattern>
-    static auto generatedEncodedValue(const Pattern& pattern, const GenerationRecipe& recipe,
-                                      const GenerationRecipe::BoundComponent& bound,
-                                      const Shape& shape, size_t logicalIndex,
-                                      ScalarType destinationType,
-                                      const PreparedGenerationValues& values) {
-        constexpr ScalarCategory category = scalarTypeInfo(Tag::type).category;
-        constexpr bool integerDestination = category == ScalarCategory::Boolean ||
-                                            category == ScalarCategory::SignedInteger ||
-                                            category == ScalarCategory::UnsignedInteger;
-        if constexpr (integerDestination &&
-                      std::is_same_v<Pattern, Component::UniformIntegerPattern>) {
-            return encodeCheckedScalarCode<Tag>(
-                indexedUniformInteger<false>(recipe.seed_, randomDomain(bound), logicalIndex,
-                                             pattern.parameters.lower, pattern.parameters.upper),
-                operationStoreOptions(Tag::type));
-        } else if constexpr (std::is_same_v<Pattern, Component::SerialIndexPattern>) {
-            return encodeCheckedScalarCode<Tag>(logicalIndex, operationStoreOptions(Tag::type));
-        } else {
-            return encodeCheckedScalarCode<Tag>(
-                baseGenerationValueKnown<false>(pattern, recipe.seed_, randomDomain(bound), {},
-                                                shape, logicalIndex, destinationType, &values),
-                operationStoreOptions(Tag::type));
-        }
+    static constexpr bool isIntegerCategory(ScalarCategory category) {
+        return category == ScalarCategory::Boolean || category == ScalarCategory::SignedInteger ||
+               category == ScalarCategory::UnsignedInteger;
     }
 
     template <typename Tag>
@@ -897,13 +877,13 @@ struct GenerationRecipeAccess {
         return values;
     }
 
+    // Returns the result of a lookup-table path, or nothing when the generic contiguous path
+    // applies. A modified component that no lookup supports returns false.
     template <typename Tag, typename Pattern>
-    static bool generateContiguousNumericalType(Tensor destination, const GenerationRecipe& recipe,
-                                                const GenerationRecipe::BoundComponent& bound,
-                                                const Pattern& pattern,
-                                                std::span<const size_t> indexOrder) {
-        if (!detail::isContiguous(destination.layout(), indexOrder)) return false;
-
+    static std::optional<bool> generateContiguousLookupType(
+        Tensor destination, const GenerationRecipe& recipe,
+        const GenerationRecipe::BoundComponent& bound, const Pattern& pattern,
+        std::span<const size_t> indexOrder) {
         constexpr auto& info = scalarTypeInfo(Tag::type);
         constexpr bool signedFloatingPoint =
             info.category == ScalarCategory::FloatingPoint && info.isSigned;
@@ -965,13 +945,135 @@ struct GenerationRecipeAccess {
                     });
             }
         }
+        return std::nullopt;
+    }
 
-        const auto values = prepareValues(pattern, destination.type());
-        return generateContiguousEncodedValues<Tag>(
-            destination, indexOrder, [&](size_t logicalIndex) {
-                return generatedEncodedValue<Tag>(pattern, recipe, bound, destination.shape(),
-                                                  logicalIndex, destination.type(), values);
+    template <typename Value>
+    using ChunkEncoder = void (*)(std::span<std::byte>, size_t, std::span<const Value>);
+
+    static constexpr size_t generationChunkSize = 1024;
+
+    // Encodes `values` as elements [firstElement, firstElement + values.size()) of storage
+    // that starts at element zero. A chunk starts at a multiple of generationChunkSize, so only
+    // the final chunk can end inside a packed group.
+    template <typename Tag, typename Value>
+    static void encodeChunk(std::span<std::byte> elements, size_t firstElement,
+                            std::span<const Value> values) {
+        using Storage = typename Tag::Storage;
+        const auto options = operationStoreOptions(Tag::type);
+        if constexpr (std::is_void_v<Storage>) {
+            constexpr uint16_t bits = scalarTypeInfo(Tag::type).storageBits;
+            constexpr size_t elementsPerGroup = scalarElementGroupSize(Tag::type);
+            constexpr size_t bytesPerGroup = elementsPerGroup * bits / 8;
+            constexpr uint32_t valueMask = (uint32_t{1} << bits) - 1U;
+            static_assert(generationChunkSize % elementsPerGroup == 0);
+            const size_t fullGroupCount = values.size() / elementsPerGroup;
+            for (size_t group = 0; group < fullGroupCount; ++group) {
+                uint32_t packed = 0;
+                for (size_t element = 0; element < elementsPerGroup; ++element)
+                    packed |= (static_cast<uint32_t>(encodeCheckedScalarCode<Tag>(
+                                   values[group * elementsPerGroup + element], options)) &
+                               valueMask)
+                              << (element * bits);
+                const size_t firstByte = (firstElement / elementsPerGroup + group) * bytesPerGroup;
+                for (size_t byte = 0; byte < bytesPerGroup; ++byte)
+                    elements[firstByte + byte] =
+                        static_cast<std::byte>((packed >> (byte * 8)) & 0xffU);
+            }
+            for (size_t index = fullGroupCount * elementsPerGroup; index < values.size(); ++index)
+                preparedWritePackedBits(
+                    elements, (firstElement + index) * bits, bits,
+                    static_cast<uint32_t>(encodeCheckedScalarCode<Tag>(values[index], options)));
+        } else {
+            auto* output = reinterpret_cast<Storage*>(elements.data()) + firstElement;
+            for (size_t index = 0; index < values.size(); ++index)
+                output[index] = encodeCheckedScalarCode<Tag>(values[index], options);
+        }
+    }
+
+    template <typename Value>
+    static ChunkEncoder<Value> chunkEncoder(ScalarType type) {
+        return visitScalarType(type, []<typename Tag>() -> ChunkEncoder<Value> {
+            constexpr ScalarCategory category = scalarTypeInfo(Tag::type).category;
+            if constexpr (category == ScalarCategory::Complex ||
+                          (std::is_same_v<Value, int> && !isIntegerCategory(category)))
+                throw std::logic_error("No contiguous generation encoder for this type.");
+            else
+                return &encodeChunk<Tag, Value>;
+        });
+    }
+
+    // Returns the storage starting at the tensor's first element, or nothing when the typed
+    // writers cannot address it: packed elements must start at bit zero, and wider elements
+    // must be aligned for their storage type.
+    static std::optional<std::span<std::byte>> contiguousElementStorage(const Tensor& destination) {
+        const auto storage = destination.rawEncodedBackingStorage();
+        return visitScalarType(
+            destination.type(), [&]<typename Tag>() -> std::optional<std::span<std::byte>> {
+                using Storage = typename Tag::Storage;
+                if constexpr (std::is_void_v<Storage>) {
+                    if (destination.layout().offset() != 0) return std::nullopt;
+                    return storage;
+                } else {
+                    const size_t byteOffset =
+                        static_cast<size_t>(destination.layout().offset()) * sizeof(Storage);
+                    if (reinterpret_cast<uintptr_t>(storage.data() + byteOffset) %
+                            alignof(Storage) !=
+                        0)
+                        return std::nullopt;
+                    return storage.subspan(byteOffset);
+                }
             });
+    }
+
+    // Computes each chunk's values for the pattern, then encodes the chunk for the destination
+    // type, so the loops are instantiated once per pattern and once per type.
+    template <typename Value, typename ValueAt>
+    static bool generateContiguousChunks(Tensor destination, ValueAt&& valueAt) {
+        const auto elements = contiguousElementStorage(destination);
+        if (!elements) return false;
+        const ChunkEncoder<Value> encode = chunkEncoder<Value>(destination.type());
+        const size_t elementCount = destination.elementCount();
+        const size_t chunkCount = (elementCount + generationChunkSize - 1) / generationChunkSize;
+        forEachParallelIndex(chunkCount, elementCount, true, 4096, [&](size_t chunk) {
+            std::array<Value, generationChunkSize> values;
+            const size_t firstElement = chunk * generationChunkSize;
+            const size_t count = std::min(generationChunkSize, elementCount - firstElement);
+            for (size_t index = 0; index < count; ++index)
+                values[index] = valueAt(firstElement + index);
+            encode(*elements, firstElement, std::span<const Value>(values.data(), count));
+        });
+        return true;
+    }
+
+    // Serial indices and uniform integers for integer destinations keep their exact integer
+    // values. Every other pattern converts from double, as element-wise generation does.
+    template <typename Pattern>
+    static bool generateContiguousGenericValues(Tensor destination, const GenerationRecipe& recipe,
+                                                const GenerationRecipe::BoundComponent& bound,
+                                                const Pattern& pattern) {
+        const ScalarType type = destination.type();
+        if constexpr (std::is_same_v<Pattern, Component::SerialIndexPattern>) {
+            return generateContiguousChunks<size_t>(
+                destination, [](size_t logicalIndex) { return logicalIndex; });
+        } else {
+            const uint64_t seed = recipe.seed_;
+            const uint64_t domain = randomDomain(bound);
+            if constexpr (std::is_same_v<Pattern, Component::UniformIntegerPattern>) {
+                if (isIntegerCategory(scalarTypeInfo(type).category))
+                    return generateContiguousChunks<int>(destination, [&](size_t logicalIndex) {
+                        return indexedUniformInteger<false>(seed, domain, logicalIndex,
+                                                            pattern.parameters.lower,
+                                                            pattern.parameters.upper);
+                    });
+            }
+            const auto values = prepareValues(pattern, type);
+            const Shape& shape = destination.shape();
+            return generateContiguousChunks<double>(destination, [&](size_t logicalIndex) {
+                return baseGenerationValueKnown<false>(pattern, seed, domain, {}, shape,
+                                                       logicalIndex, type, &values);
+            });
+        }
     }
 
     template <typename Pattern>
@@ -979,13 +1081,28 @@ struct GenerationRecipeAccess {
                                             const GenerationRecipe::BoundComponent& bound,
                                             const Pattern& pattern,
                                             std::span<const size_t> indexOrder) {
-        return visitScalarType(destination.type(), [&]<typename Tag>() {
-            if constexpr (scalarTypeInfo(Tag::type).category == ScalarCategory::Complex)
-                return false;
-            else
-                return generateContiguousNumericalType<Tag>(destination, recipe, bound, pattern,
-                                                            indexOrder);
-        });
+        if (scalarTypeInfo(destination.type()).category == ScalarCategory::Complex ||
+            !detail::isContiguous(destination.layout(), indexOrder))
+            return false;
+        constexpr bool lookupPattern =
+            std::is_same_v<Pattern, Component::ChoicePattern> ||
+            std::is_same_v<Pattern, Component::UniformIntegerPattern> ||
+            std::is_same_v<Pattern, Component::AbsoluteUniformIntegerPattern> ||
+            std::is_same_v<Pattern, Component::UniformRealPattern>;
+        if constexpr (lookupPattern) {
+            const std::optional<bool> generated =
+                visitScalarType(destination.type(), [&]<typename Tag>() -> std::optional<bool> {
+                    if constexpr (scalarTypeInfo(Tag::type).category == ScalarCategory::Complex)
+                        return false;
+                    else
+                        return generateContiguousLookupType<Tag>(destination, recipe, bound,
+                                                                 pattern, indexOrder);
+                });
+            if (generated) return *generated;
+        } else if (!isUnmodifiedComponent<Pattern>(bound.component)) {
+            return false;
+        }
+        return generateContiguousGenericValues(destination, recipe, bound, pattern);
     }
 
     template <typename Pattern>
