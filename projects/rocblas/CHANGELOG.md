@@ -8,12 +8,20 @@ rocBLAS documentation is available at
 ### Added
 
 * `ROCBLAS_BENCH_PERF` makes `rocblas-bench` report the clocks and, for GEMM functions on gfx942 and gfx950, the efficiency against the matrix-core peak at the measured engine clock.
+* Environment variables `ROCBLAS_EMULATE_DOUBLE_PRECISION` and `ROCBLAS_EMULATE_SINGLE_PRECISION`: set to 1 to request hipBLASLt fixed-point emulation of `f64_r` or `f32_r` GEMM on the hipBLASLt backend (non-batched, or strided-batched with `batch_count` = 1; no explicit solution index). Needs rocBLAS built with hipBLASLt fixed-point emulation support (hipBLASLt 1.5.1 or later). hipBLASLt still decides each call.
+* `rocblas_set_emulation_strategy`, `rocblas_get_emulation_strategy` and `rocblas_emulation_strategy` (`default`, `performant`, `eager`) set and get the emulation strategy of a handle. Use eager to use emulation regardless of estimated performance impact, where hipBLASLt supports it.
+* `rocblas-bench` options `--emulation` and `--emulation_strategy`. Use `--emulation 1 --emulation_strategy 2` to measure emulation; with the default strategy, hipBLASLt can run native GEMM where it predicts emulation to be slower. Bench logging (`ROCBLAS_LAYER=2`) and kernel-select logging (`ROCBLAS_LAYER=0x10`) add `--emulation_strategy` when a handle has a non-default strategy. Kernel-select logging also adds `--emulation 1` to `f64_r`/`f32_r` GEMM lines of a precision the handle requested with `ROCBLAS_EMULATE_*`; bench logging does not record that request.
+
+### Changed
+
+* With hipBLASLt fixed-point emulation requested (`ROCBLAS_EMULATE_*` or hipBLASLt's `HIPBLAS_EMULATE_*`), rocBLAS now grows the handle's device memory pool to the workspace emulation asks for (plus the default pool size), with the workspace limited by the new `ROCBLAS_EMULATION_WORKSPACE_MAX_BYTES`. Previously it offered only what its pool had left (128 MiB by default on gfx94x and gfx95x), which is below emulation's minimum, so hipBLASLt ran native GEMM. The pool grows only when rocBLAS manages it, no device memory is in use, and the stream is not being captured.
 
 ### Resolved issues
 
 * Fix the clocks that `rocblas-bench` reports with `ROCBLAS_BENCH_FREQ` and `ROCBLAS_BENCH_FREQ_ALL` for functions other than GEMM. Only the GEMM benchmarks sampled the clocks, so every other function reported the clocks of the previous GEMM run, or zero. The clocks are now sampled during the timed calls of every function.
 * Fix the time `rocblas-bench` reports for `scal` and `copy`, including batched and strided-batched forms, and for `hpmv_batched` and `spmv_batched`. With the default event-based timing, their timer start and stop calls were not paired, so `scal` and `copy` reported a negative time.
 * Fix `rocblas-bench` with `ROCBLAS_BENCH_FREQ` failing with `--parallel_devices`, and failing on platforms where AMD SMI cannot report PCI IDs, such as WSL. Each benchmark thread now samples its own device, and a device that cannot be matched by PCI ID falls back to the AMD SMI processor with the same index, with a warning.
+* In builds against hipBLASLt 1.4.1 or later, the workspace offered to hipBLASLt is now rounded down to a multiple of 64 bytes. With a device memory pool whose size is not a multiple of 64 bytes (possible with `ROCBLAS_DEVICE_MEMORY_SIZE` or `rocblas_set_workspace`), a hipBLASLt solution that used the whole remainder, as fixed-point emulation does when the pool is smaller than it asks for, could not be allocated. The GEMM then ran on Tensile, or on the source kernels in builds without Tensile, and reported it only when `ROCBLAS_VERBOSE_HIPBLASLT_ERROR` was set.
 
 ## (Unreleased) rocBLAS 5.9.0
 
