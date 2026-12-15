@@ -40,9 +40,9 @@ extern "C" {
 *  \p position is set to -1 and \ref HIPSPARSE_STATUS_SUCCESS is returned instead.
 *
 *  \note
-*  With the ROCm backend, if numeric boost is enabled with \ref hipsparseScsrilu02_numericBoost
-*  "hipsparseXcsrilu02_numericBoost()", a diagonal entry that is exactly zero after the optional
-*  boost is reported as a zero pivot, whatever its value before the boost.
+*  If numeric boost is enabled with \ref hipsparseScsrilu02_numericBoost
+*  "hipsparseXcsrilu02_numericBoost()", the zero-pivot check uses the diagonal entry
+*  after the boost. This includes a nonzero pivot that the boost sets to zero.
 *
 *  \note \p hipsparseXcsrilu02_zeroPivot is a blocking function. It might negatively influence
 *  performance.
@@ -85,9 +85,8 @@ hipsparseStatus_t
  *  read by \ref hipsparseScsrilu02 "hipsparseXcsrilu02()", using the pointer mode set when
  *  calling this function, so they must remain valid until then.
  *
- *  \note With the ROCm backend, a negative \p tol disables the replacement, and a diagonal
- *  entry that is exactly zero after the optional boost is reported by
- *  \ref hipsparseXcsrilu02_zeroPivot.
+ *  \note A negative \p tol disables the replacement. \ref hipsparseXcsrilu02_zeroPivot
+ *  reports the row of a pivot that is exactly zero after the optional boost.
  *
  *  \deprecated
  *  This function is deprecated when using the CUDA backend (CUDA 12.0+) and will be
@@ -131,9 +130,8 @@ hipsparseStatus_t hipsparseScsrilu02_numericBoost(
  *  read by \ref hipsparseScsrilu02 "hipsparseXcsrilu02()", using the pointer mode set when
  *  calling this function, so they must remain valid until then.
  *
- *  \note With the ROCm backend, a negative \p tol disables the replacement, and a diagonal
- *  entry that is exactly zero after the optional boost is reported by
- *  \ref hipsparseXcsrilu02_zeroPivot.
+ *  \note A negative \p tol disables the replacement. \ref hipsparseXcsrilu02_zeroPivot
+ *  reports the row of a pivot that is exactly zero after the optional boost.
  *
  *  \deprecated
  *  This function is deprecated when using the CUDA backend (CUDA 12.0+) and will be
@@ -179,9 +177,8 @@ hipsparseStatus_t hipsparseDcsrilu02_numericBoost(hipsparseHandle_t handle,
  *  read by \ref hipsparseScsrilu02 "hipsparseXcsrilu02()", using the pointer mode set when
  *  calling this function, so they must remain valid until then.
  *
- *  \note With the ROCm backend, a negative \p tol disables the replacement, and a diagonal
- *  entry that is exactly zero after the optional boost is reported by
- *  \ref hipsparseXcsrilu02_zeroPivot.
+ *  \note A negative \p tol disables the replacement. \ref hipsparseXcsrilu02_zeroPivot
+ *  reports the row of a pivot that is exactly zero after the optional boost.
  *
  *  \deprecated
  *  This function is deprecated when using the CUDA backend (CUDA 12.0+) and will be
@@ -227,9 +224,8 @@ hipsparseStatus_t hipsparseCcsrilu02_numericBoost(hipsparseHandle_t handle,
  *  read by \ref hipsparseScsrilu02 "hipsparseXcsrilu02()", using the pointer mode set when
  *  calling this function, so they must remain valid until then.
  *
- *  \note With the ROCm backend, a negative \p tol disables the replacement, and a diagonal
- *  entry that is exactly zero after the optional boost is reported by
- *  \ref hipsparseXcsrilu02_zeroPivot.
+ *  \note A negative \p tol disables the replacement. \ref hipsparseXcsrilu02_zeroPivot
+ *  reports the row of a pivot that is exactly zero after the optional boost.
  *
  *  \deprecated
  *  This function is deprecated when using the CUDA backend (CUDA 12.0+) and will be

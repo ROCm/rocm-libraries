@@ -42,14 +42,14 @@ extern "C" {
  *
  *  \note
  *  If a zero pivot is found, \p position \f$=j\f$ means that either the diagonal block
- *  \f$A_{j,j}\f$ is missing (structural zero) or the diagonal block \f$A_{j,j}\f$ is not
- *  invertible (numerical zero).
+ *  \f$A_{j,j}\f$ is missing (structural zero) or a scalar pivot in that block is
+ *  exactly zero (numerical zero).
  *
  *  \note
- *  With the ROCm backend, if numeric boost is enabled with \ref hipsparseSbsrilu02_numericBoost
- *  "hipsparseXbsrilu02_numericBoost()", a diagonal entry of the diagonal block \f$A_{j,j}\f$ that
- *  is exactly zero after the optional boost is reported as zero pivot \f$j\f$, whatever its value
- *  before the boost.
+ *  If numeric boost is enabled with \ref hipsparseSbsrilu02_numericBoost
+ *  "hipsparseXbsrilu02_numericBoost()", the zero-pivot check uses each scalar pivot
+ *  after the boost. If the boost sets a nonzero pivot to zero, the reported position
+ *  is the block row, not the scalar row.
  *
  *  \note \p hipsparseXbsrilu02_zeroPivot is a blocking function. It might negatively influence
  *  performance.
@@ -92,9 +92,8 @@ hipsparseStatus_t
  *  read by \ref hipsparseSbsrilu02 "hipsparseXbsrilu02()", using the pointer mode set when
  *  calling this function, so they must remain valid until then.
  *
- *  \note With the ROCm backend, a negative \p tol disables the replacement, and a diagonal
- *  entry that is exactly zero after the optional boost is reported by
- *  \ref hipsparseXbsrilu02_zeroPivot.
+ *  \note A negative \p tol disables the replacement. \ref hipsparseXbsrilu02_zeroPivot
+ *  reports the block row of a scalar pivot that is exactly zero after the optional boost.
  *
  *  \deprecated
  *  This function is deprecated when using the CUDA backend (CUDA 12.0+) and will be
@@ -138,9 +137,8 @@ hipsparseStatus_t hipsparseSbsrilu02_numericBoost(
  *  read by \ref hipsparseSbsrilu02 "hipsparseXbsrilu02()", using the pointer mode set when
  *  calling this function, so they must remain valid until then.
  *
- *  \note With the ROCm backend, a negative \p tol disables the replacement, and a diagonal
- *  entry that is exactly zero after the optional boost is reported by
- *  \ref hipsparseXbsrilu02_zeroPivot.
+ *  \note A negative \p tol disables the replacement. \ref hipsparseXbsrilu02_zeroPivot
+ *  reports the block row of a scalar pivot that is exactly zero after the optional boost.
  *
  *  \deprecated
  *  This function is deprecated when using the CUDA backend (CUDA 12.0+) and will be
@@ -186,9 +184,8 @@ hipsparseStatus_t hipsparseDbsrilu02_numericBoost(hipsparseHandle_t handle,
  *  read by \ref hipsparseSbsrilu02 "hipsparseXbsrilu02()", using the pointer mode set when
  *  calling this function, so they must remain valid until then.
  *
- *  \note With the ROCm backend, a negative \p tol disables the replacement, and a diagonal
- *  entry that is exactly zero after the optional boost is reported by
- *  \ref hipsparseXbsrilu02_zeroPivot.
+ *  \note A negative \p tol disables the replacement. \ref hipsparseXbsrilu02_zeroPivot
+ *  reports the block row of a scalar pivot that is exactly zero after the optional boost.
  *
  *  \deprecated
  *  This function is deprecated when using the CUDA backend (CUDA 12.0+) and will be
@@ -234,9 +231,8 @@ hipsparseStatus_t hipsparseCbsrilu02_numericBoost(hipsparseHandle_t handle,
  *  read by \ref hipsparseSbsrilu02 "hipsparseXbsrilu02()", using the pointer mode set when
  *  calling this function, so they must remain valid until then.
  *
- *  \note With the ROCm backend, a negative \p tol disables the replacement, and a diagonal
- *  entry that is exactly zero after the optional boost is reported by
- *  \ref hipsparseXbsrilu02_zeroPivot.
+ *  \note A negative \p tol disables the replacement. \ref hipsparseXbsrilu02_zeroPivot
+ *  reports the block row of a scalar pivot that is exactly zero after the optional boost.
  *
  *  \deprecated
  *  This function is deprecated when using the CUDA backend (CUDA 12.0+) and will be
