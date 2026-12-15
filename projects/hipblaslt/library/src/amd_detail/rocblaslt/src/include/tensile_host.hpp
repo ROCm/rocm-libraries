@@ -315,6 +315,9 @@ rocblaslt_status getBestSolutions(rocblaslt_handle       handle,
 // put the declaration inside an extern "C" block.
 bool useRocRoller(rocblaslt_handle handle, const RocblasltContractionProblem& prob);
 
+rocblaslt_status validateFp8InputEncoding(rocblaslt_handle                   handle,
+                                          const RocblasltContractionProblem& prob);
+
 #ifndef HIPBLASLT_USE_ROCROLLER
 // Object-API counterpart: the gemm object was created from a problem useRocRoller
 // would route. False when gemmData holds no such problem.

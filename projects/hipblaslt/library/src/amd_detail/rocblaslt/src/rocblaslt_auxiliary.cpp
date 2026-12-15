@@ -3493,11 +3493,6 @@ rocblaslt_status rocblaslt_matmul_is_algo_supported(rocblaslt_handle        hand
     if(alphaTypeStatus != rocblaslt_status_continue)
         return alphaTypeStatus;
 
-    if(auto status = validateMxInputTypes(
-           *handle, matA->type, matB->type, matmul_descr->scaleAType, matmul_descr->scaleBType);
-       status != rocblaslt_status_success)
-        return status;
-
     rocblaslt_status status = rocblaslt_status_success;
     try
     {
@@ -3512,6 +3507,8 @@ rocblaslt_status rocblaslt_matmul_is_algo_supported(rocblaslt_handle        hand
         void* betaf  = (void*)beta;
         auto  prob   = construct_rocblaslt_problem(
             handle, matmul_descr, matA, matB, matC, matD, alphaf, betaf, rocblaslt::algo::maxWorkspaceBytes(*algo));
+        if(auto gate = validateFp8InputEncoding(handle, prob); gate != rocblaslt_status_success)
+            return gate;
         if(auto gate = validate_fused_a2a(handle, prob); gate != rocblaslt_status_success)
             return gate;
         if(auto gate = rocblaslt_validate_fusion_dispatch(handle, matmul_descr, matB, matD);
@@ -3581,11 +3578,6 @@ rocblaslt_status
                                                            heuristicResultsArray,
                                                            returnAlgoCount);
 
-    if(auto status = validateMxInputTypes(
-           *handle, matA->type, matB->type, matmul_desc->scaleAType, matmul_desc->scaleBType);
-       status != rocblaslt_status_success)
-        return status;
-
     /* Clamp the workspace limit for native kernel paths (which use 32-bit byte
      * offsets) without affecting the unclamped pref->max_workspace_bytes that
      * emulation callers (e.g. hipblasLtMatmulAlgoGetHeuristic) read directly. */
@@ -3636,6 +3628,13 @@ rocblaslt_status
         }
         auto prob = construct_rocblaslt_problem(
             handle, matmul_desc, matA, matB, matC, matD, &alpha, &beta, native_max_ws);
+
+        if(auto gate = validateFp8InputEncoding(handle, prob); gate != rocblaslt_status_success)
+        {
+            if(dummy_bias_address)
+                matmul_desc->bias = nullptr;
+            return gate;
+        }
 
         // Invalid arguments come back with M, N and K zeroed. No algorithm applies to an empty
         // problem, and searching for one is slow and can divide by zero.

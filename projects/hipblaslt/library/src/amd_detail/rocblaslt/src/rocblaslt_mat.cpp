@@ -120,11 +120,6 @@ rocblaslt_status rocblaslt_matmul_impl(const rocblaslt_handle       handle,
     if(isValid != rocblaslt_status_continue)
         return isValid;
 
-    if(auto status = validateMxInputTypes(
-           *handle, type_a, type_b, matmul_descr->scaleAType, matmul_descr->scaleBType);
-       status != rocblaslt_status_success)
-        return status;
-
     // Internal assign
     hipblasOperation_t opA           = matmul_descr->op_A;
     hipblasOperation_t opB           = matmul_descr->op_B;
@@ -281,16 +276,6 @@ rocblaslt_status rocblaslt_matmul_impl(const rocblaslt_handle       handle,
         clamped_ws = std::min<size_t>(native_workspace_bytes, rocblaslt::algo::maxWorkspaceBytes(*algo));
     }
 
-    void*                  streamKFlags = nullptr;
-    const rocblaslt_status skStatus     = handle->streamKFlagsForStream(stream, 0, &streamKFlags);
-    if(skStatus != rocblaslt_status_success)
-    {
-        log_error(__func__,
-                  "no Stream-K flag region left: this handle has already handed one to "
-                  "c_syncSkStreamSlots distinct streams");
-        return skStatus;
-    }
-
     RocblasltContractionProblem problem{opA,
                                         opB,
                                         m,
@@ -358,7 +343,6 @@ rocblaslt_status rocblaslt_matmul_impl(const rocblaslt_handle       handle,
                                         matmul_descr->streamk_tile_scheduling_ext,
                                         effective_sm_count_target(handle, matmul_descr, nullptr),
                                         effective_uniform_summation_order(handle, matmul_descr)};
-    problem.streamKFlags  = streamKFlags;
     problem.int4EncodingA = matmul_descr->int4_encoding_a_ext;
     problem.deviceScalarAlpha = isDeviceScalarAlphaPointerMode(matmul_descr->pointermode);
 
@@ -368,6 +352,18 @@ rocblaslt_status rocblaslt_matmul_impl(const rocblaslt_handle       handle,
     problem.fused_a2a_rank      = handle->device_comm_rank;
     problem.fused_a2a_peer_flag = handle->device_comm_peer_flags;
     problem.fused_a2a_direct    = handle->device_comm_direct;
+
+    if(auto gate = validateFp8InputEncoding(handle, problem); gate != rocblaslt_status_success)
+        return gate;
+
+    const auto skStatus = handle->streamKFlagsForStream(stream, 0, &problem.streamKFlags);
+    if(skStatus != rocblaslt_status_success)
+    {
+        log_error(__func__,
+                  "no Stream-K flag region left: this handle has already handed one to "
+                  "c_syncSkStreamSlots distinct streams");
+        return skStatus;
+    }
 
     if(auto gate = validate_fused_a2a(handle, problem); gate != rocblaslt_status_success)
         return gate;

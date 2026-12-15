@@ -32,7 +32,6 @@
 
 #include <cstdint>
 #include <limits>
-#include <string_view>
 
 /*******************************************************************************
  * Clamp Workspace Size
@@ -54,23 +53,6 @@ inline size_t clampWorkspaceSize(const char* func, size_t workspaceBytes)
               rocblaslt_max_workspace_bytes,
               "bytes");
     return rocblaslt_max_workspace_bytes;
-}
-
-inline rocblaslt_status validateMxInputTypes(const _rocblaslt_handle&                   handle,
-                                             hipDataType                                typeA,
-                                             hipDataType                                typeB,
-                                             RocblasltContractionProblem::ScalingFormat scaleA,
-                                             RocblasltContractionProblem::ScalingFormat scaleB)
-{
-    const auto isFnuz
-        = [](hipDataType type) { return type == HIP_R_8F_E4M3_FNUZ || type == HIP_R_8F_E5M2_FNUZ; };
-
-    // gfx950 MX kernels decode FP8 operands as OCP, not FNUZ.
-    if((isFnuz(typeA) || isFnuz(typeB)) && (isBlockScaling(scaleA) || isBlockScaling(scaleB))
-       && std::string_view(handle.properties.gcnArchName).substr(0, 6) == "gfx950")
-        return rocblaslt_status_not_supported;
-
-    return rocblaslt_status_success;
 }
 
 inline bool isW4A16ScaleFormat(RocblasltContractionProblem::ScalingFormat format)
