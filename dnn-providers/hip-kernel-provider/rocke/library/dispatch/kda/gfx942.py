@@ -128,6 +128,7 @@ def _scan_spec(req: OperatorRequest) -> KdaChunkScanSpec:
     )
 
 
+
 def _make_candidate(
     *,
     name: str,
@@ -162,12 +163,12 @@ def _make_candidate(
         # dispatcher wiring must carry the same gate.
         spec = spec_for(req)
         ok, why = i32_span_verdict(
-            batch=int(req.workgroups),
+            batch=req.workgroups,
             heads=1,
-            tseq=int(req.seqlen),
-            head_k=int(req.head_k),
-            head_v=int(spec.head_v),
-            chunk=int(req.effective_chunk_size),
+            tseq=req.seqlen,
+            head_k=req.head_k,
+            head_v=spec.head_v,
+            chunk=req.effective_chunk_size,
         )
         if not ok:
             return False, why

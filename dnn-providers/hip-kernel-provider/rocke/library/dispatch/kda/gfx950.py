@@ -194,12 +194,12 @@ def _make_candidate(
         # The launch's own i32 span check (kernels.common.kda_i32_span). It has no
         # C++ mirror yet: the hipDNN dispatcher wiring must carry the same gate.
         ok, why = i32_span_verdict(
-            batch=int(req.batch),
-            heads=int(req.num_heads),
-            tseq=int(req.seqlen),
-            head_k=int(req.head_k),
-            head_v=int(req.head_v),
-            chunk=int(req.effective_chunk_size),
+            batch=req.batch,
+            heads=req.num_heads,
+            tseq=req.seqlen,
+            head_k=req.head_k,
+            head_v=req.head_v,
+            chunk=req.effective_chunk_size,
         )
         if not ok:
             return False, why

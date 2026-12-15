@@ -291,12 +291,12 @@ def _make_candidate(
         # request's kv group as the launch passes it. It has no C++ mirror yet: the
         # hipDNN dispatcher wiring must carry the same gate.
         ok, why = i32_span_verdict(
-            batch=int(req.batch),
-            heads=int(req.num_v_heads),
-            tseq=int(req.seqlen),
-            head_k=int(req.head_k_dim),
-            head_v=int(req.head_v_dim),
-            chunk=int(req.effective_chunk_size),
+            batch=req.batch,
+            heads=req.num_v_heads,
+            tseq=req.seqlen,
+            head_k=req.head_k_dim,
+            head_v=req.head_v_dim,
+            chunk=req.effective_chunk_size,
             kv_group=req.kv_group,
         )
         if not ok:

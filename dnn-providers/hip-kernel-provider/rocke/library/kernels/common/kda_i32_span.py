@@ -19,12 +19,38 @@ gate, or a request that wraps would be admitted there.
 
 from __future__ import annotations
 
+import operator
+
 __all__ = ["I32_MAX", "check_i32_index_span", "i32_span_verdict"]
 
 #: Signed 32-bit integer maximum; every element offset in the chunkwise KDA /
 #: GDN kernels is computed in i32, so any tensor with element count above this
 #: bound wraps negative or modulo 2^32.
 I32_MAX = (1 << 31) - 1
+
+
+def _extent(name: str, value, *, minimum: int | None = 0) -> int:
+    """``value`` as an exact integer extent of at least ``minimum`` (``None``:
+    no bound).
+
+    ``int(...)`` would truncate a float, parse a numeric string and let a
+    negative extent form a negative span that passes the ``<= I32_MAX`` test,
+    so the guard would report OK for malformed input. ``bool`` is an ``int``
+    subclass but never an extent. Raises :class:`ValueError` for all of them,
+    so a dispatcher's :func:`i32_span_verdict` refuses rather than crashes.
+    """
+    if isinstance(value, bool):
+        raise ValueError(f"check_i32_index_span: {name} must be an int, got {value!r}")
+    try:
+        v = operator.index(value)
+    except TypeError:
+        raise ValueError(
+            f"check_i32_index_span: {name} must be an int, got "
+            f"{type(value).__name__} {value!r}"
+        ) from None
+    if minimum is not None and v < minimum:
+        raise ValueError(f"check_i32_index_span: {name} must be >= {minimum}, got {v}")
+    return v
 
 
 def check_i32_index_span(
@@ -64,17 +90,33 @@ def check_i32_index_span(
       ``batch`` + ``heads``) plus ``nc`` or ``tseq``;
     - state (``head_v > 0``): ``bh`` (or ``batch`` + ``heads``).
 
+    Every extent must be an exact non-negative ``int`` (``kv_group`` positive);
+    ``bool``, floats, strings and negative values raise :class:`ValueError`.
+    With ``chunk > 0``, ``tseq`` must be a whole number of chunks and, when
+    ``nc`` is given too, ``nc * chunk == tseq``: a ragged tail would silently
+    drop its last chunk.
+
     Raises :class:`ValueError` if any span exceeds :data:`I32_MAX`
     (``2**31 - 1``), or if the call formed no span at all. Returns the maximum
     element count checked.
     """
-    kv_group_i = int(kv_group)
+    kv_group_i = _extent("kv_group", kv_group, minimum=None)
     if kv_group_i <= 0:
         raise ValueError(f"kv_group must be positive, got {kv_group}")
-    dk = int(head_k)
-    dv = int(head_v)
-    c = int(chunk)
-    spans: dict[str, int] = {}
+    dk = _extent("head_k", head_k)
+    dv = _extent("head_v", head_v)
+    c = _extent("chunk", chunk)
+    batch, heads, tseq, bh, nc, num_tiles = (
+        None if x is None else _extent(n, x)
+        for n, x in (
+            ("batch", batch),
+            ("heads", heads),
+            ("tseq", tseq),
+            ("bh", bh),
+            ("nc", nc),
+            ("num_tiles", num_tiles),
+        )
+    )
 
     if (batch is None) != (heads is None):
         missing = "heads" if heads is None else "batch"
@@ -86,23 +128,30 @@ def check_i32_index_span(
             "check_i32_index_span: tseq given without batch+heads (raw token-major) "
             "or bh (packed tiles); the other half of the family is missing"
         )
+    if c > 0 and tseq is not None:
+        if tseq % c:
+            raise ValueError(
+                f"check_i32_index_span: tseq={tseq} is not a multiple of "
+                f"chunk={chunk}; the launch would drop the ragged tail chunk"
+            )
+        if nc is not None and nc * c != tseq:
+            raise ValueError(
+                f"check_i32_index_span: nc={nc} chunks of {chunk} do not cover "
+                f"tseq={tseq}"
+            )
+
+    spans: dict[str, int] = {}
 
     raw_complete = batch is not None and heads is not None and tseq is not None
     if raw_complete:
-        b_i, h_i, t_i = int(batch), int(heads), int(tseq)
+        b_i, h_i, t_i = batch, heads, tseq
         hk_i = h_i // kv_group_i
         spans["raw q/k"] = b_i * t_i * hk_i * dk
         spans["raw beta/a"] = b_i * t_i * h_i
         if dv > 0:
             spans["raw v/o"] = b_i * t_i * h_i * dv
 
-    bh_eff = (
-        int(bh)
-        if bh is not None
-        else (
-            int(batch) * int(heads) if batch is not None and heads is not None else None
-        )
-    )
+    bh_eff = bh if bh is not None else (batch * heads if batch is not None else None)
 
     nt_eff = None
     if num_tiles is not None:
@@ -111,7 +160,7 @@ def check_i32_index_span(
                 f"check_i32_index_span: num_tiles={num_tiles} given but chunk={chunk}; "
                 "packed tiles need chunk > 0"
             )
-        nt_eff = int(num_tiles)
+        nt_eff = num_tiles
     elif nc is not None:
         if bh_eff is None:
             raise ValueError(
@@ -123,9 +172,9 @@ def check_i32_index_span(
                 f"check_i32_index_span: nc={nc} given but chunk={chunk}; "
                 "packed tiles need chunk > 0"
             )
-        nt_eff = bh_eff * int(nc)
+        nt_eff = bh_eff * nc
     elif c > 0 and bh_eff is not None and tseq is not None:
-        nt_eff = bh_eff * (int(tseq) // c)
+        nt_eff = bh_eff * (tseq // c)
 
     state_formed = bh_eff is not None and dv > 0
     if c > 0 and nt_eff is None:

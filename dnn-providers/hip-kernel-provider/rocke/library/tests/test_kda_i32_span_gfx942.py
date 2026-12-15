@@ -26,7 +26,11 @@ from builders.gfx942.kda import (
 )  # noqa: E402
 from dispatch.kda import KdaRequest
 from dispatch.kda import gfx942 as kda_gfx942
-from kernels.common.kda_i32_span import I32_MAX, check_i32_index_span
+from kernels.common.kda_i32_span import (
+    I32_MAX,
+    check_i32_index_span,
+    i32_span_verdict,
+)
 from kernels.gfx942.kda_chunkwise import (
     KdaChunkFusedSpec,
     KdaChunkPrepSpec,
@@ -138,6 +142,55 @@ def test_partitioned_launch_refuses_before_packing():
             None,
             None,
         )
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        dict(batch=2.9),
+        dict(tseq=64.0),
+        dict(head_k=128.9),
+        dict(heads="32"),
+        dict(batch=True),
+        dict(head_v=False),
+        dict(batch=-4),
+        dict(tseq=-64),
+        dict(head_k=-128),
+        dict(chunk=-32),
+        dict(kv_group=0),
+        dict(kv_group=-1),
+        dict(kv_group=1.0),
+    ],
+    ids=repr,
+)
+def test_span_check_takes_exact_non_negative_int_extents(bad):
+    """``int(...)`` would truncate floats, parse strings and let a negative
+    extent form a negative span below I32_MAX: all are refused instead."""
+    kw = dict(batch=2, heads=32, tseq=64, head_k=128, head_v=128, chunk=32)
+    assert check_i32_index_span(**kw) > 0
+    with pytest.raises(ValueError):
+        check_i32_index_span(**{**kw, **bad})
+    # The dispatcher form refuses rather than raising.
+    ok, why = i32_span_verdict(**{**kw, **bad})
+    assert not ok and why
+
+
+def test_span_check_keeps_the_zero_sentinels_and_numpy_ints():
+    assert check_i32_index_span(bh=2, head_k=128, head_v=128, chunk=0) == 2 * 128 * 128
+    assert check_i32_index_span(num_tiles=np.int64(4), chunk=32, head_k=128, head_v=0)
+
+
+def test_span_check_refuses_a_ragged_sequence():
+    """T % C != 0 would silently drop the tail chunk; nc must cover T exactly."""
+    with pytest.raises(ValueError, match="not a multiple of chunk"):
+        check_i32_index_span(bh=8, tseq=100, chunk=32, head_k=128, head_v=128)
+    with pytest.raises(ValueError, match="not a multiple of chunk"):
+        check_i32_index_span(
+            batch=1, heads=8, tseq=100, chunk=32, head_k=128, head_v=128
+        )
+    with pytest.raises(ValueError, match="do not cover"):
+        check_i32_index_span(bh=8, nc=3, tseq=128, chunk=32, head_k=128, head_v=128)
+    assert check_i32_index_span(bh=8, nc=4, tseq=128, chunk=32, head_k=128, head_v=128)
 
 
 def _request(batch, algorithm=""):
