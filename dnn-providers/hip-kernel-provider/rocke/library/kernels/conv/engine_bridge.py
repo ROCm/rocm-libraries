@@ -1057,16 +1057,9 @@ def lower_conv_direct_dw_wgrad_wmma(
 
     def py_fn(wi: bool) -> Tuple[str, str]:
         from kernels.common.conv_direct_dw_wgrad_wmma import build_dw_wgrad_wmma
-        from rocke.core.lower_llvm import lower_kernel_to_llvm
 
         k = build_dw_wgrad_wmma(spec, arch=arch)
-        ll = lower_kernel_to_llvm(k, arch=arch)
-        ir = ""
-        if wi:
-            from rocke.core.ir_serialize import serialize
-
-            ir = serialize(k)
-        return ll, ir
+        return lower_kernel_python_ll_ir(k, arch, wi)
 
     eng = import_engine(ENGINE_MODULE)
     sd = conv_direct_dw_wgrad_wmma_spec_to_dict(spec)
@@ -1248,16 +1241,9 @@ def lower_conv_direct_grouped_wgrad_wmma(
         from kernels.common.conv_direct_grouped_wgrad_wmma import (
             build_grouped_wgrad_wmma,
         )
-        from rocke.core.lower_llvm import lower_kernel_to_llvm
 
         k = build_grouped_wgrad_wmma(spec, arch=arch)
-        ll = lower_kernel_to_llvm(k, arch=arch)
-        ir = ""
-        if wi:
-            from rocke.core.ir_serialize import serialize
-
-            ir = serialize(k)
-        return ll, ir
+        return lower_kernel_python_ll_ir(k, arch, wi)
 
     eng = import_engine(ENGINE_MODULE)
     sd = conv_direct_grouped_wgrad_wmma_spec_to_dict(spec)
@@ -1286,16 +1272,9 @@ def lower_conv_direct_wgrad_wmma(
 
     def py_fn(wi: bool) -> Tuple[str, str]:
         from kernels.common.conv_direct_wgrad_wmma import build_direct_wgrad_wmma
-        from rocke.core.lower_llvm import lower_kernel_to_llvm
 
         k = build_direct_wgrad_wmma(spec, arch=arch)
-        ll = lower_kernel_to_llvm(k, arch=arch)
-        ir = ""
-        if wi:
-            from rocke.core.ir_serialize import serialize
-
-            ir = serialize(k)
-        return ll, ir
+        return lower_kernel_python_ll_ir(k, arch, wi)
 
     eng = import_engine(ENGINE_MODULE)
     sd = conv_direct_wgrad_wmma_spec_to_dict(spec)
