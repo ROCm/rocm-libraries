@@ -2703,6 +2703,59 @@ void case_gfx1250_tdm_encode_padding()
     }
 }
 
+/* Mirrors TestGfx1250TdmGather in test_gfx1250_tdm.py: one gather load of 8
+ * rows of 64 i32 elements, the row indices being kernel arguments. */
+void build_gfx1250_tdm_gather(rocke_ir_builder_t* b)
+{
+    char name[16];
+    rocke_value_t* src = global_ptr_param(b, "src", rocke_i32());
+    rocke_value_t* rows[ROCKE_TDM_GATHER_ROWS];
+    rocke_value_t* g[5];
+    const int shape[] = {8 * 64};
+    for(int i = 0; i < ROCKE_TDM_GATHER_ROWS; ++i)
+    {
+        snprintf(name, sizeof(name), "row%d", i);
+        rows[i] = i32_param(b, name);
+    }
+    rocke_value_t* lds
+        = rocke_b_smem_addr_of(b, rocke_b_smem_alloc(b, rocke_i32(), shape, 1, "tile"));
+    if(!rocke_b_tdm_descriptor_gather(b, src, lds, 4, rows, 64, 0, -1, 0, g))
+        return;
+    rocke_b_tensor_load_to_lds(b, g[0], g[1], g[2], g[3], g[4], 0);
+    rocke_b_s_wait_tensorcnt(b, 0);
+}
+
+void case_gfx1250_tdm_gather()
+{
+    const std::string ir = lower_one(
+        "gfx1250_tdm_gather", build_gfx1250_tdm_gather, "gfx1250", ROCKE_LLVM_FLAVOR_LLVM23);
+    const std::vector<std::string> args = tdm_readfirstlane_args(ir);
+    /* group 0 (4 words) + group 1 (8 words) + the 8 row indices */
+    if(args.size() != 20)
+    {
+        char msg[96];
+        snprintf(msg, sizeof(msg), "want 20 readfirstlane args, saw %zu", args.size());
+        fail(msg, __LINE__);
+        return;
+    }
+    /* word 0: count 1 | gather_index_size (bit 30) | gather_mode (bit 31) */
+    expect_arg(args, 0, "-1073741823", __LINE__);
+    /* group 1: flags (4 B -> data_size 2), tile_dim1 = 8, row pitch 1 element. */
+    expect_arg(args, 4, "131072", __LINE__);
+    expect_arg(args, 8, "8", __LINE__);
+    expect_arg(args, 9, "1", __LINE__);
+    for(int i = 0; i < ROCKE_TDM_GATHER_ROWS; ++i)
+    {
+        char want[16];
+        snprintf(want, sizeof(want), "%%row%d", i);
+        expect_arg(args, 12 + i, want, __LINE__);
+    }
+    /* tensor_dim1 is the out-of-bounds threshold 0x7FFFFFFF. */
+    EXPECT_IR(ir, " = shl i32 2147483647, 16\n");
+    /* groups 2 and 3 carry different indices, so they are different values. */
+    EXPECT_NO_IR(ir, "<4 x i32> %cz");
+}
+
 void case_gfx1250_tdm_group_types()
 {
     rocke_ir_builder_t b;
@@ -3090,6 +3143,23 @@ void case_gfx1250_tdm_builder_rejects()
          [](B b, V s, V, V n) {
              V g[5];
              rocke_b_tdm_descriptor_2d(b, s, n, 3, n, n, n, 8, 8, 0, -1, 0, g);
+         }},
+        {"tdm_descriptor_gather row_indices[3] must be i32",
+         [](B b, V s, V, V n) {
+             V g[5];
+             V rows[ROCKE_TDM_GATHER_ROWS];
+             for(int i = 0; i < ROCKE_TDM_GATHER_ROWS; ++i)
+                 rows[i] = n;
+             rows[3] = rocke_b_const_i64(b, 3);
+             rocke_b_tdm_descriptor_gather(b, s, n, 4, rows, 8, 0, -1, 0, g);
+         }},
+        {"tdm_descriptor_gather elem_bytes must be 1, 2, 4, or 8",
+         [](B b, V s, V, V n) {
+             V g[5];
+             V rows[ROCKE_TDM_GATHER_ROWS];
+             for(int i = 0; i < ROCKE_TDM_GATHER_ROWS; ++i)
+                 rows[i] = n;
+             rocke_b_tdm_descriptor_gather(b, s, n, 3, rows, 8, 0, -1, 0, g);
          }},
         {"tdm_descriptor_2d tile_dim0 must be in 1..65535",
          [](B b, V s, V, V n) {
@@ -4516,6 +4586,7 @@ const TestCase k_cases[] = {
     {"gfx1250_tdm_i64_global_address", case_gfx1250_tdm_i64_global_address},
     {"gfx1250_tdm_encode_padding", case_gfx1250_tdm_encode_padding},
     {"gfx1250_tdm_group_types", case_gfx1250_tdm_group_types},
+    {"gfx1250_tdm_gather", case_gfx1250_tdm_gather},
     {"global_ptr_to_i64", case_global_ptr_to_i64},
     {"global_ptr_offset", case_global_ptr_offset},
     {"trap", case_trap},

@@ -638,6 +638,46 @@ static void build_tdm_descriptor_runtime_pitch(rocke_ir_builder_t* b)
     tdm_descriptor(b, true);
 }
 
+/* Mirrors gfx1250_lowering_emit.py build_tdm_gather: a gather-mode TDM load of
+ * 8 rows, the row offsets of lanes 8..15 moved into the descriptor by
+ * readlane. */
+static void build_tdm_gather(rocke_ir_builder_t* b)
+{
+    rocke_param_opts_t o;
+    const int shape[] = {8, 40};
+    rocke_value_t* rows[ROCKE_TDM_GATHER_ROWS];
+    rocke_value_t* groups[5];
+    int i;
+
+    memset(&o, 0, sizeof(o));
+    o.noalias = true;
+    o.noalias_set = true;
+    o.readonly = true;
+    o.readonly_set = true;
+    o.align = 16;
+    o.align_set = true;
+    rocke_value_t* a_ptr = rocke_b_param(b, "A", rocke_ptr_type(b, rocke_bf16(), "global"), &o);
+    rocke_value_t* k_dim = rocke_b_param(b, "K", rocke_i32(), NULL);
+    rocke_value_t* smem = rocke_b_smem_alloc(b, rocke_bf16(), shape, 2, "tile");
+    rocke_value_t* lane = rocke_b_lane_id(b);
+    rocke_value_t* off = rocke_b_mul(b, lane, k_dim);
+    rocke_value_t* valid = rocke_b_cmp_lt(b, lane, rocke_b_const_i32(b, 20));
+    rocke_value_t* idx = rocke_b_select(b, valid, off, rocke_b_const_i32(b, -1));
+    for(i = 0; i < ROCKE_TDM_GATHER_ROWS; ++i)
+    {
+        rocke_value_t* lane_i = rocke_b_const_i32(b, 8 + i);
+        rows[i] = rocke_b_readlane(b, idx, lane_i);
+    }
+    rocke_value_t* gaddr = rocke_b_global_addr_of(b, a_ptr, rocke_b_const_i32(b, 0));
+    rocke_value_t* lds = rocke_b_smem_addr_of(b, smem);
+
+    if(!rocke_b_tdm_descriptor_gather(b, gaddr, lds, 2, rows, 32, 0, 3, 3, groups))
+        return;
+    rocke_b_tensor_load_to_lds(b, groups[0], groups[1], groups[2], groups[3], groups[4], 0);
+    rocke_b_s_wait_tensorcnt(b, 0);
+    rocke_b_ret(b);
+}
+
 static const config_t BASE_CONFIGS[] = {
     {build_wmma_k32_f16, "gfx1250"},
     {build_wmma_k32_bf16, "gfx1250"},
@@ -795,12 +835,13 @@ static const config_t FEATURE_CONFIGS[] = {
 static const int NUM_FEATURE_CONFIGS = (int)(sizeof(FEATURE_CONFIGS) / sizeof(FEATURE_CONFIGS[0]));
 
 /* The TDM descriptor builder, then the TDM descriptor lowered with a fixed and
- * with a runtime row pitch. Last, mirroring the Python: inserting earlier would
+ * with a runtime row pitch, then the gather descriptor. Last, mirroring the Python: inserting earlier would
  * renumber every later config in both emitters. */
 static const config_t TDM_DESCRIPTOR_CONFIGS[] = {
     {build_tdm_descriptor, "gfx1250"},
     {build_tdm_descriptor_const_pitch, "gfx1250"},
     {build_tdm_descriptor_runtime_pitch, "gfx1250"},
+    {build_tdm_gather, "gfx1250"},
 };
 static const int NUM_TDM_DESCRIPTOR_CONFIGS
     = (int)(sizeof(TDM_DESCRIPTOR_CONFIGS) / sizeof(TDM_DESCRIPTOR_CONFIGS[0]));

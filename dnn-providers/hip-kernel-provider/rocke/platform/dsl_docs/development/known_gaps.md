@@ -146,7 +146,7 @@ gfx1250 instance uses multicast yet. The ops check the mask type but not that
 it is wave-uniform or that it selects only workgroups inside the launched
 cluster; both are left to the caller.
 
-**TDM covers rank 2 only.**
+**TDM covers rank 2 and the 8-row gather only.**
 `IRBuilder.tdm_descriptor_2d` (C: `rocke_b_tdm_descriptor_2d`) packs rank-2
 D# groups from a global pointer or an i64 global address (`global_addr_of`),
 and `isa_features/tdm_verify.py` runs a real global -> LDS -> global round trip
@@ -157,7 +157,15 @@ pad fields; the GEMM's `lds_k_pad` and the winograd GEMM's row skew both go
 through it. Limits:
 
 - Only rank 2 is covered. D# groups 2 to 4 are zero, so there is no higher
-  rank, gather, or iteration.
+  rank or iteration.
+- Gather mode is covered by `IRBuilder.tdm_descriptor_gather` (C:
+  `rocke_b_tdm_descriptor_gather`): 8 rows per load, 32-bit row indices, a
+  row pitch of one element so an index is the element offset of the row, and
+  `0xFFFFFFFF` for a row the hardware should zero-fill. The bit layout follows
+  CK's `MakeTDMGatherDescriptorPack`; no rocke run on a gfx1250 device has
+  checked it yet. The instruction does not clip the elements of a row. The
+  implicit-GEMM conv wavelet pipelines use it for their im2col operand
+  (`tdm_gather`); 16-bit gather indices are not built.
 - The multicast `workgroup_mask` is packed but never launched.
 - LDS padding is one gap of up to 512 bytes after every power-of-two
   interval of 8 to 1024 bytes: the 3-bit `pad_interval` and 7-bit

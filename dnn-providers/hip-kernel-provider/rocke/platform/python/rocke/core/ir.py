@@ -1451,6 +1451,14 @@ def hwreg(reg_id: int, offset: int = 0, size: int = 32) -> int:
 # ROCKE_TDM_PAD_INTERVAL_MAX / ROCKE_TDM_PAD_AMOUNT_MAX in rocke/ir.h.
 TDM_PAD_INTERVAL_MAX = 7
 TDM_PAD_AMOUNT_MAX = 127
+# gfx1250 TDM gather mode: 8 rows per load, selected by bits 31 (gather_mode)
+# and 30 (gather_index_size = 32-bit indices) of D# group 0 word 0. The row
+# pitch is one element, so the tensor extent along the rows is the largest
+# in-bounds index + 1: 0xFFFFFFFF always falls outside it. Mirrored by
+# ROCKE_TDM_GATHER_* in rocke/ir.h.
+TDM_GATHER_ROWS = 8
+TDM_GATHER_MODE_BITS = (1 << 31) | (1 << 30)
+TDM_GATHER_TENSOR_DIM1 = 0x7FFFFFFF
 
 
 def encode_tdm_padding(interval_bytes: int, pad_bytes: int) -> tuple[int, int]:
@@ -7632,7 +7640,103 @@ class IRBuilder:
         dword is made wave-uniform with ``readfirstlane``. The layout
         matches CK Tile's ``TDM_GROUP0`` / ``TDM_GROUP1``.
         """
-        name = "tdm_descriptor_2d"
+        d0, d1 = self._tdm_descriptor_groups01(
+            "tdm_descriptor_2d",
+            global_ptr,
+            lds_addr,
+            elem_bytes=elem_bytes,
+            tensor_dim0=tensor_dim0,
+            tensor_dim1=tensor_dim1,
+            row_stride=row_stride,
+            tile_dim0=tile_dim0,
+            tile_dim1=tile_dim1,
+            workgroup_mask=workgroup_mask,
+            pad_interval=pad_interval,
+            pad_amount=pad_amount,
+            group0_word0=1,
+        )
+        zero4 = self.zero_vec(I32, 4)
+        return d0, d1, zero4, zero4, self.zero_vec(I32, 8)
+
+    def tdm_descriptor_gather(
+        self,
+        global_ptr: Value,
+        lds_addr: Value,
+        *,
+        elem_bytes: int,
+        row_indices: Sequence[Value],
+        tile_dim0: int,
+        workgroup_mask: int = 0,
+        pad_interval: int | None = None,
+        pad_amount: int = 0,
+    ) -> tuple[Value, Value, Value, Value, Value]:
+        """Build the five D# groups for a gather-mode TDM load of 8 rows.
+
+        One ``tensor_load_to_lds`` with these groups loads ``tile_dim0``
+        contiguous elements from each of 8 rows of a 2D tensor whose row
+        pitch is one element, so a row index is the *element offset* of the
+        row from ``global_ptr`` (a global pointer, or the i64 address of
+        one). ``row_indices`` are the 8 i32 offsets (32-bit gather indices);
+        an index ``>= 0x7FFFFFFF`` is out of bounds and the hardware
+        zero-fills that row, so ``0xFFFFFFFF`` marks an invalid row. The 8
+        rows land packed at ``lds_addr`` as ``[8][tile_dim0]``, with the LDS
+        padding of ``pad_interval`` / ``pad_amount`` as in
+        :meth:`tdm_descriptor_2d`.
+
+        Unlike a box load the instruction does not clip the elements of a
+        row: all ``tile_dim0`` of them are read, so the caller must make
+        sure they are valid or the whole row is marked invalid.
+
+        Group 0 has ``gather_mode`` (bit 31) and ``gather_index_size`` (bit
+        30, 32-bit indices) set in its first word; groups 2 and 3 carry
+        ``row_indices[0:4]`` and ``row_indices[4:8]``. The layout follows CK's
+        ``MakeTDMGatherDescriptorPack`` (``ck/utility/amd_tdm.hpp``).
+        """
+        name = "tdm_descriptor_gather"
+        if len(row_indices) != TDM_GATHER_ROWS:
+            raise ValueError(
+                f"{name} needs {TDM_GATHER_ROWS} row_indices (got {len(row_indices)})"
+            )
+        for index, value in enumerate(row_indices):
+            self._check_i32_value(name, f"row_indices[{index}]", value)
+        d0, d1 = self._tdm_descriptor_groups01(
+            name,
+            global_ptr,
+            lds_addr,
+            elem_bytes=elem_bytes,
+            tensor_dim0=self.const_i32(tile_dim0),
+            tensor_dim1=self.const_i32(TDM_GATHER_TENSOR_DIM1),
+            row_stride=self.const_i32(1),
+            tile_dim0=tile_dim0,
+            tile_dim1=TDM_GATHER_ROWS,
+            workgroup_mask=workgroup_mask,
+            pad_interval=pad_interval,
+            pad_amount=pad_amount,
+            group0_word0=1 | TDM_GATHER_MODE_BITS,
+        )
+        lanes = [self.readfirstlane(v) for v in row_indices]
+        d2 = self.vec_pack(lanes[:4], I32)
+        d3 = self.vec_pack(lanes[4:], I32)
+        return d0, d1, d2, d3, self.zero_vec(I32, 8)
+
+    def _tdm_descriptor_groups01(
+        self,
+        name: str,
+        global_ptr: Value,
+        lds_addr: Value,
+        *,
+        elem_bytes: int,
+        tensor_dim0: Value,
+        tensor_dim1: Value,
+        row_stride: Value,
+        tile_dim0: int,
+        tile_dim1: int,
+        workgroup_mask: int,
+        pad_interval: int | None,
+        pad_amount: int,
+        group0_word0: int,
+    ) -> tuple[Value, Value]:
+        """D# groups 0 and 1 shared by the rank-2 and the gather descriptors."""
         is_global_ptr = (
             isinstance(global_ptr.type, PtrType) and global_ptr.type.space == "global"
         )
@@ -7685,7 +7789,7 @@ class IRBuilder:
         gaddr = self.global_ptr_to_i64(global_ptr) if is_global_ptr else global_ptr
         g_hi = self.trunc(self.lshr(gaddr, self.const_i64(32)), I32)
         group0 = (
-            self.const_i32(1),
+            word(group0_word0),
             lds32,
             self.trunc(gaddr, I32),
             self.lor(self.land(g_hi, self.const_i32(0x1FFFFFF)), word(2 << 30)),
@@ -7711,8 +7815,7 @@ class IRBuilder:
         )
         d0 = self.vec_pack([self.readfirstlane(v) for v in group0], I32)
         d1 = self.vec_pack([self.readfirstlane(v) for v in group1], I32)
-        zero4 = self.zero_vec(I32, 4)
-        return d0, d1, zero4, zero4, self.zero_vec(I32, 8)
+        return d0, d1
 
     def iglp_opt(self, level: int = 0) -> None:
         """`__builtin_amdgcn_iglp_opt(level)`.

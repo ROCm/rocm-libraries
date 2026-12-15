@@ -18,6 +18,7 @@ from rocke.core.ir import (
     F32,
     I32,
     I64,
+    TDM_GATHER_ROWS,
     TDM_PAD_AMOUNT_MAX,
     TDM_PAD_INTERVAL_MAX,
     IRBuilder,
@@ -293,6 +294,85 @@ class TestGfx1250Tdm(unittest.TestCase):
             with self.subTest(message=message):
                 with self.assertRaisesRegex(ValueError, message):
                     build(**overrides)
+
+
+def _build_gather(**descriptor):
+    """One gather load of 8 rows of 64 i32 elements; the row indices are args."""
+    b = IRBuilder("gfx1250_tdm_gather")
+    src = b.param("src", PtrType(I32, "global"), readonly=True, align=16)
+    idx = [b.param(f"row{i}", I32) for i in range(8)]
+    lds = b.smem_addr_of(b.smem_alloc(I32, [8 * 64], name_hint="tile"))
+    shape = dict(elem_bytes=4, row_indices=idx, tile_dim0=64)
+    shape.update(descriptor)
+    b.tensor_load_to_lds(*b.tdm_descriptor_gather(src, lds, **shape))
+    b.s_wait_tensorcnt(0)
+    b.ret()
+    return b.kernel
+
+
+class TestGfx1250TdmGather(unittest.TestCase):
+    def test_descriptor_words(self):
+        args = _readfirstlane_args(_lower(_build_gather()))
+        # group 0 (4 words) + group 1 (8 words) + the 8 row indices.
+        self.assertEqual(len(args), 20)
+        # Word 0: count 1 | gather_index_size (bit 30) | gather_mode (bit 31).
+        self.assertEqual(args[0], str(((1 | 3 << 30) & 0xFFFFFFFF) - (1 << 32)))
+        # Group 1: flags (4 B -> data_size 2), tensor_dim0 = tile_dim0 = 64 (<< 16),
+        # tile_dim1 = 8, row pitch 1 element, dim-1 stride 1 << 16.
+        self.assertEqual(args[4], str(2 << 16))
+        self.assertEqual(args[8:12], ["8", "1", "65536", "0"])
+        self.assertEqual(args[12:20], [f"%row{i}" for i in range(8)])
+
+    def test_row_indices_fill_groups_two_and_three(self):
+        llvm = _lower(_build_gather())
+        self.assertRegex(
+            llvm,
+            r"call void @llvm\.amdgcn\.tensor\.load\.to\.lds\("
+            r"<4 x i32> %vp_\d+, <8 x i32> %vp_\d+, <4 x i32> %vp_\d+, "
+            r"<4 x i32> %vp_\d+, <8 x i32> %cz\d+_\d+, i32 0\)",
+        )
+        groups = re.search(
+            r"tensor\.load\.to\.lds\(<4 x i32> (%vp_\d+), <8 x i32> (%vp_\d+), "
+            r"<4 x i32> (%vp_\d+), <4 x i32> (%vp_\d+)",
+            llvm,
+        ).groups()
+        self.assertEqual(len(set(groups)), 4, "groups 2 and 3 must be distinct")
+
+    def test_tensor_dim1_is_the_out_of_bounds_threshold(self):
+        llvm = _lower(_build_gather())
+        # tensor_dim1 = 0x7FFFFFFF: its low half is shifted into word 2, its high
+        # half (0x7FFF) into word 3.
+        self.assertRegex(llvm, r"= shl i32 2147483647, 16")
+
+    def test_padding_flags(self):
+        args = _readfirstlane_args(
+            _lower(_build_gather(elem_bytes=2, pad_interval=2, pad_amount=3))
+        )
+        self.assertEqual(args[4], str(1 << 16 | 1 << 20 | 2 << 22 | 3 << 25))
+
+    def test_serialization_roundtrip(self):
+        kernel = _build_gather()
+        self.assertEqual(serialize(parse(serialize(kernel))), serialize(kernel))
+
+    def test_builder_rejects(self):
+        b = IRBuilder("bad")
+        src = b.param("src", PtrType(I32, "global"))
+        rows = [b.const_i32(i) for i in range(TDM_GATHER_ROWS)]
+        lds = b.const_i32(0)
+
+        def build(row_indices=rows, **overrides):
+            args = dict(elem_bytes=4, tile_dim0=32)
+            args.update(overrides)
+            b.tdm_descriptor_gather(src, lds, row_indices=row_indices, **args)
+
+        with self.assertRaisesRegex(ValueError, "needs 8 row_indices"):
+            build(row_indices=rows[:7])
+        with self.assertRaisesRegex(TypeError, r"row_indices\[3\] must be i32"):
+            build(row_indices=rows[:3] + [b.const_i64(3)] + rows[4:])
+        with self.assertRaisesRegex(ValueError, "elem_bytes must be 1, 2, 4, or 8"):
+            build(elem_bytes=3)
+        with self.assertRaisesRegex(ValueError, "tile_dim0 must be in 1..65535"):
+            build(tile_dim0=0)
 
 
 class TestTdmPaddingEncode(unittest.TestCase):

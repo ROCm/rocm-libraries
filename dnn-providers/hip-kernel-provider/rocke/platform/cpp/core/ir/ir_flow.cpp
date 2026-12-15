@@ -2177,25 +2177,28 @@ static rocke_value_t* rocke_i_tdm_word(rocke_ir_builder_t* b, uint32_t value)
     return rocke_b_const_i32(b, (int64_t)(int32_t)value);
 }
 
-int rocke_b_tdm_descriptor_2d(rocke_ir_builder_t* b,
-                              rocke_value_t* global_ptr,
-                              rocke_value_t* lds_addr,
-                              int elem_bytes,
-                              rocke_value_t* tensor_dim0,
-                              rocke_value_t* tensor_dim1,
-                              rocke_value_t* row_stride,
-                              int tile_dim0,
-                              int tile_dim1,
-                              int workgroup_mask,
-                              int pad_interval,
-                              int pad_amount,
-                              rocke_value_t* out[5])
+/* D# groups 0 and 1 shared by the rank-2 and the gather descriptors (Python
+ * IRBuilder._tdm_descriptor_groups01). Writes out[0..1]. */
+static int rocke_i_tdm_descriptor_groups01(rocke_ir_builder_t* b,
+                                           const char* name,
+                                           rocke_value_t* global_ptr,
+                                           rocke_value_t* lds_addr,
+                                           int elem_bytes,
+                                           rocke_value_t* tensor_dim0,
+                                           rocke_value_t* tensor_dim1,
+                                           rocke_value_t* row_stride,
+                                           int tile_dim0,
+                                           int tile_dim1,
+                                           int workgroup_mask,
+                                           int pad_interval,
+                                           int pad_amount,
+                                           uint32_t group0_word0,
+                                           rocke_value_t* out[2])
 {
-    static const char* name = "tdm_descriptor_2d";
     const rocke_type_t* lty = lds_addr ? lds_addr->type : NULL;
     int lds_is_i32, lds_is_i64, gptr_is_i64, data_size, pad_enable;
     uint32_t flags;
-    rocke_value_t *c16, *lds32, *gaddr, *g_hi, *lo, *hi, *group0[4], *group1[8], *zero4;
+    rocke_value_t *c16, *lds32, *gaddr, *g_hi, *lo, *hi, *group0[4], *group1[8];
     int i;
     if(!rocke_i_live(b))
         return 0;
@@ -2291,7 +2294,7 @@ int rocke_b_tdm_descriptor_2d(rocke_ir_builder_t* b,
     lds32 = lds_is_i32 ? lds_addr : rocke_b_trunc(b, lds_addr, rocke_i32());
     gaddr = gptr_is_i64 ? global_ptr : rocke_b_global_ptr_to_i64(b, global_ptr);
     g_hi = rocke_b_trunc(b, rocke_b_lshr(b, gaddr, rocke_b_const_i64(b, 32)), rocke_i32());
-    group0[0] = rocke_b_const_i32(b, 1);
+    group0[0] = rocke_i_tdm_word(b, group0_word0);
     group0[1] = lds32;
     group0[2] = rocke_b_trunc(b, gaddr, rocke_i32());
     /* Sibling builder calls are sequenced through temporaries: C leaves
@@ -2321,9 +2324,94 @@ int rocke_b_tdm_descriptor_2d(rocke_ir_builder_t* b,
     for(i = 0; i < 8; ++i)
         group1[i] = rocke_b_readfirstlane(b, group1[i]);
     out[1] = rocke_b_vec_pack(b, group1, 8, rocke_i32());
+    return rocke_i_live(b);
+}
+
+int rocke_b_tdm_descriptor_2d(rocke_ir_builder_t* b,
+                              rocke_value_t* global_ptr,
+                              rocke_value_t* lds_addr,
+                              int elem_bytes,
+                              rocke_value_t* tensor_dim0,
+                              rocke_value_t* tensor_dim1,
+                              rocke_value_t* row_stride,
+                              int tile_dim0,
+                              int tile_dim1,
+                              int workgroup_mask,
+                              int pad_interval,
+                              int pad_amount,
+                              rocke_value_t* out[5])
+{
+    rocke_value_t* zero4;
+    if(!rocke_i_tdm_descriptor_groups01(b,
+                                        "tdm_descriptor_2d",
+                                        global_ptr,
+                                        lds_addr,
+                                        elem_bytes,
+                                        tensor_dim0,
+                                        tensor_dim1,
+                                        row_stride,
+                                        tile_dim0,
+                                        tile_dim1,
+                                        workgroup_mask,
+                                        pad_interval,
+                                        pad_amount,
+                                        1u,
+                                        out))
+        return 0;
     zero4 = rocke_b_zero_vec(b, rocke_i32(), 4);
     out[2] = zero4;
     out[3] = zero4;
+    out[4] = rocke_b_zero_vec(b, rocke_i32(), 8);
+    return rocke_i_live(b);
+}
+
+int rocke_b_tdm_descriptor_gather(rocke_ir_builder_t* b,
+                                  rocke_value_t* global_ptr,
+                                  rocke_value_t* lds_addr,
+                                  int elem_bytes,
+                                  rocke_value_t* const row_indices[ROCKE_TDM_GATHER_ROWS],
+                                  int tile_dim0,
+                                  int workgroup_mask,
+                                  int pad_interval,
+                                  int pad_amount,
+                                  rocke_value_t* out[5])
+{
+    static const char* name = "tdm_descriptor_gather";
+    char field[32];
+    rocke_value_t *tensor_dim0, *tensor_dim1, *row_stride, *lanes[ROCKE_TDM_GATHER_ROWS];
+    int i;
+    if(!rocke_i_live(b))
+        return 0;
+    for(i = 0; i < ROCKE_TDM_GATHER_ROWS; ++i)
+    {
+        snprintf(field, sizeof field, "row_indices[%d]", i);
+        if(!rocke_i_check_i32_value(b, name, field, row_indices[i]))
+            return 0;
+    }
+    /* Constants in Python's keyword order: tensor_dim0, tensor_dim1, row_stride. */
+    tensor_dim0 = rocke_b_const_i32(b, tile_dim0);
+    tensor_dim1 = rocke_b_const_i32(b, ROCKE_TDM_GATHER_TENSOR_DIM1);
+    row_stride = rocke_b_const_i32(b, 1);
+    if(!rocke_i_tdm_descriptor_groups01(b,
+                                        name,
+                                        global_ptr,
+                                        lds_addr,
+                                        elem_bytes,
+                                        tensor_dim0,
+                                        tensor_dim1,
+                                        row_stride,
+                                        tile_dim0,
+                                        ROCKE_TDM_GATHER_ROWS,
+                                        workgroup_mask,
+                                        pad_interval,
+                                        pad_amount,
+                                        1u | ROCKE_TDM_GATHER_MODE_BITS,
+                                        out))
+        return 0;
+    for(i = 0; i < ROCKE_TDM_GATHER_ROWS; ++i)
+        lanes[i] = rocke_b_readfirstlane(b, row_indices[i]);
+    out[2] = rocke_b_vec_pack(b, lanes, 4, rocke_i32());
+    out[3] = rocke_b_vec_pack(b, lanes + 4, 4, rocke_i32());
     out[4] = rocke_b_zero_vec(b, rocke_i32(), 8);
     return rocke_i_live(b);
 }

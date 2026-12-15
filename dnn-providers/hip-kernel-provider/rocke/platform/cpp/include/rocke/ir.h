@@ -1974,6 +1974,29 @@ int rocke_b_tdm_descriptor_2d(rocke_ir_builder_t* b,
                               int pad_interval,
                               int pad_amount,
                               rocke_value_t* out[5]);
+/* gfx1250 TDM gather mode: 8 rows per load; bits 31 (gather_mode) and 30
+ * (gather_index_size, 32-bit indices) of D# group 0 word 0; the row pitch is
+ * one element, so tensor_dim1 is the first out-of-bounds row index. Must match
+ * rocke.core.ir.TDM_GATHER_*. */
+#define ROCKE_TDM_GATHER_ROWS 8
+#define ROCKE_TDM_GATHER_MODE_BITS ((1u << 31) | (1u << 30))
+#define ROCKE_TDM_GATHER_TENSOR_DIM1 0x7FFFFFFF
+/* Build the five D# groups for a gather-mode TDM load of 8 rows (mirrors
+ * IRBuilder.tdm_descriptor_gather): tile_dim0 contiguous elements from each
+ * row, a row index being the element offset of the row from ``global_ptr``
+ * (``0xFFFFFFFF`` = out of bounds, zero filled). ``pad_interval`` < 0
+ * disables LDS padding. Writes out[0..4] (out[2] != out[3]) and returns 1, or
+ * sets the builder error and returns 0. */
+int rocke_b_tdm_descriptor_gather(rocke_ir_builder_t* b,
+                                  rocke_value_t* global_ptr,
+                                  rocke_value_t* lds_addr,
+                                  int elem_bytes,
+                                  rocke_value_t* const row_indices[ROCKE_TDM_GATHER_ROWS],
+                                  int tile_dim0,
+                                  int workgroup_mask,
+                                  int pad_interval,
+                                  int pad_amount,
+                                  rocke_value_t* out[5]);
 void rocke_b_s_setprio(rocke_ir_builder_t* b, int level);
 /* Abort the kernel (Python IRBuilder.trap): llvm.trap, which the backend emits
  * as s_trap 2 or, on some processors, as its simulated trap. Which processors,

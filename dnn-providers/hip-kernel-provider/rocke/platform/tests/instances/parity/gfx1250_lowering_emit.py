@@ -610,6 +610,43 @@ CONFIGS.append((_tdm_descriptor(False), "gfx1250"))
 CONFIGS.append((_tdm_descriptor(True), "gfx1250"))
 
 
+def build_tdm_gather(b: IRBuilder) -> None:
+    """A gather-mode TDM load of 8 rows fed by ``global_addr_of``.
+
+    Each lane holds the element offset of one row (or the out-of-bounds index
+    for the lanes past 20); ``readlane`` moves the offsets of lanes 8..15 into
+    the descriptor, as the conv wavelet load does. Pins
+    ``tdm_descriptor_gather``: the gather bits of group 0, groups 2 / 3 and the
+    LDS padding.
+    """
+    a_ptr = b.param("A", PtrType(BF16, "global"), noalias=True, readonly=True, align=16)
+    k_dim = b.param("K", I32)
+    smem = b.smem_alloc(BF16, [8, 40], name_hint="tile")
+    lane = b.lane_id()
+    off = b.mul(lane, k_dim)
+    valid = b.cmp_lt(lane, b.const_i32(20))
+    idx = b.select(valid, off, b.const_i32(-1))
+    rows = [b.readlane(idx, b.const_i32(8 + i)) for i in range(8)]
+    gaddr = b.global_addr_of(a_ptr, b.const_i32(0))
+    lds = b.smem_addr_of(smem)
+    groups = b.tdm_descriptor_gather(
+        gaddr,
+        lds,
+        elem_bytes=2,
+        row_indices=rows,
+        tile_dim0=32,
+        pad_interval=3,
+        pad_amount=3,
+    )
+    b.tensor_load_to_lds(*groups, cachepolicy=0)
+    b.s_wait_tensorcnt(0)
+    b.ret()
+
+
+# The gather descriptor. Appended last so no earlier index moves.
+CONFIGS.append((build_tdm_gather, "gfx1250"))
+
+
 def _spec(idx: int):
     """Config selector: the (builder, arch) pair the shared driver expects."""
     if not 0 <= idx < len(CONFIGS):
