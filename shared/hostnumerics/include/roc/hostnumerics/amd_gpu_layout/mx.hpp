@@ -20,7 +20,7 @@ namespace roc::hostnumerics::amd_gpu_layout {
 // Matrix instructions specify the association of scales and operand values in
 // registers. Kernels choose a global-memory layout that reduces rearrangement
 // after loading them. The product adapter or kernel author chooses a preset
-// and first orients the scales in the [slow, fast] order that kernel expects.
+// and describes the orientation of the input scales.
 // The complete padding, reshape and permutation are available through transform().
 // All factories throw std::runtime_error if shapes, padding or strides overflow
 // the ReshapePermutation limits.
@@ -55,6 +55,11 @@ class MxScaleStoragePlan {
     static MxScaleStoragePlan fastDimensionTiles(std::array<size_t, 2> naturalShape,
                                                  size_t scalesPerTile);
 
+    // Read [fast, slow] instead of [slow, fast] and produce the same device
+    // bytes, including padding. This changes only the plan, so copying scales
+    // stored as [K blocks, rows] needs no intermediate transposed buffer.
+    MxScaleStoragePlan withTransposedInput() const;
+
     std::array<size_t, 2> naturalShape() const {
         return {m_transform.naturalShape()[0], m_transform.naturalShape()[1]};
     }
@@ -72,9 +77,11 @@ class MxScaleStoragePlan {
     }
 
    private:
-    explicit MxScaleStoragePlan(ReshapePermutation transform);
+    MxScaleStoragePlan(ReshapePermutation transform, size_t firstAxisFactors);
 
     ReshapePermutation m_transform;
+    // Where the second input axis starts in the reshape, even for zero or unit extents.
+    size_t m_firstAxisFactors;
 };
 
 // Copies natural [slow, fast] scale bytes into a plan's physical layout and
