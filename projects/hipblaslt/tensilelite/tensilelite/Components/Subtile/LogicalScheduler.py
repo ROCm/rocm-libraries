@@ -8271,6 +8271,9 @@ class LogicalScheduler:
                 and mxopt.preshuffle_to_registers.preshuffle_to_registers_n2048_gate(kernel)):
             if not (mxopt.enabled(kernel,'early-weight-loads') and mxopt.early_weight_loads.early_weight_loads_n2048_gate(kernel)):
                 module.add(mxopt.preshuffle_to_registers.preshuffle_to_registers_n2048_entry(writer))
+        if (mxopt.enabled(kernel, 'decoupled-weight-waits')
+                and mxopt.decoupled_weight_waits.decoupled_weight_waits_n2048_gate(kernel)):
+            module.add(mxopt.decoupled_weight_waits.decoupled_weight_waits_n2048_emit(self, writer, kernel))
         if mxopt.enabled(kernel, "lds-ring") and mxopt.lds_ring.lds_ring_mt128_gate(kernel):
             module.add(mxopt.lds_ring.lds_ring_mt128_emit(self, writer, kernel))
         if mxopt.enabled(kernel, "lds-ring") and mxopt.lds_ring.lds_ring_splitk128_gate(kernel):

@@ -309,7 +309,9 @@ def preshuffle_to_registers_mt128_gr(state):
                 groups.append([BufferLoadB128(dst=vgpr(list(tiles[half*2+group])[chunk*4], 4),
                     vaddr=vgpr(state['shuffle'][0]), saddr=sgpr('SrdA', 4),
                     soffset=0 if group == 0 else sgpr(state['second_group']),
-                    mubuf=MUBUFModifiers(offen=True, nt=True, offset12=half*2048+chunk*1024))])
+                    mubuf=MUBUFModifiers(offen=True, nt=state.get("weight_nt",True), offset12=half*2048+chunk*1024))])
+    if mxopt.enabled(state['emitter'].kernel,'decoupled-weight-waits') and mxopt.decoupled_weight_waits.decoupled_weight_waits_n2048_gate(state['emitter'].kernel):
+        groups=mxopt.decoupled_weight_waits.decoupled_weight_waits_n2048_weight_groups(groups)
     return groups
 
 
