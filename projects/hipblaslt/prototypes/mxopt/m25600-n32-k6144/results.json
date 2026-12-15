@@ -273,14 +273,18 @@
             "PrefetchGlobalRead": 2
           },
           "mxopts": [],
-          "description": "Chain base: the chain's starting kernel; tuned-kernels: recovered MT128x32x256, PGR2 configuration regenerated with develop PostLoopStoreInNll=1",
+          "description": "Chain base: the chain's starting kernel; tuned-kernels: recovered MT128x32x256, PGR2 configuration regenerated with develop PostLoopStoreInNll=1; required by lds-ring.",
           "label": "chain_base",
           "kernel": "https://github.com/rkayaith/rocm-libraries/blob/{TAG}/projects/hipblaslt/prototypes/mxopt/m25600-n32-k6144/kernels/generated/n25600_tuned-plsin1.s",
           "kernel_sha256": "92a208ec71ca5d1d0f44b755344582c89c03f42b494e192a7effefde7eaa2859",
           "median_us": 29.91817444562912,
           "delta_flydsl_us": 3.9460361003875732,
-          "required_by": null,
-          "required_by_evidence": null,
+          "required_by": "lds-ring",
+          "required_by_evidence": {
+            "kind": "CPU generation prerequisite",
+            "file": "drivers/basereq/base-dependency.json",
+            "reason": "The first lds-ring.mt128 row cannot be generated on the tuned MIWaveTile4x2, MIWaveGroup2x1 configuration: the writer reports error 8, not enough LDS space. The MT128 ring gate requires the original MIWaveTile2x2, MIWaveGroup4x1 geometry."
+          },
           "post_loop_store_in_nll_mode": 1,
           "per_order_us": [
             29.91817444562912,
@@ -3463,14 +3467,18 @@
               "PrefetchGlobalRead": 2
             },
             "mxopts": [],
-            "description": "Chain base: the chain's starting kernel; tuned-kernels: recovered MT128x32x256, PGR2 configuration regenerated with develop PostLoopStoreInNll=1",
+            "description": "Chain base: the chain's starting kernel; tuned-kernels: recovered MT128x32x256, PGR2 configuration regenerated with develop PostLoopStoreInNll=1; required by lds-ring.",
             "label": "chain_base",
             "kernel": "https://github.com/rkayaith/rocm-libraries/blob/{TAG}/projects/hipblaslt/prototypes/mxopt/m25600-n32-k6144/kernels/generated/n25600_tuned-plsin1.s",
             "kernel_sha256": "92a208ec71ca5d1d0f44b755344582c89c03f42b494e192a7effefde7eaa2859",
             "median_us": 29.91817444562912,
             "delta_flydsl_us": 3.9460361003875732,
-            "required_by": null,
-            "required_by_evidence": null,
+            "required_by": "lds-ring",
+            "required_by_evidence": {
+              "kind": "CPU generation prerequisite",
+              "file": "drivers/basereq/base-dependency.json",
+              "reason": "The first lds-ring.mt128 row cannot be generated on the tuned MIWaveTile4x2, MIWaveGroup2x1 configuration: the writer reports error 8, not enough LDS space. The MT128 ring gate requires the original MIWaveTile2x2, MIWaveGroup4x1 geometry."
+            },
             "post_loop_store_in_nll_mode": 1,
             "per_order_us": [
               29.91817444562912,
@@ -6620,14 +6628,18 @@
               "PrefetchGlobalRead": 2
             },
             "mxopts": [],
-            "description": "Chain base: the chain's starting kernel; tuned-kernels: recovered MT128x32x256, PGR2 configuration regenerated with develop PostLoopStoreInNll=1",
+            "description": "Chain base: the chain's starting kernel; tuned-kernels: recovered MT128x32x256, PGR2 configuration regenerated with develop PostLoopStoreInNll=1; required by lds-ring.",
             "label": "chain_base",
             "kernel": "https://github.com/rkayaith/rocm-libraries/blob/{TAG}/projects/hipblaslt/prototypes/mxopt/m25600-n32-k6144/kernels/generated/n25600_tuned-plsin0.s",
             "kernel_sha256": "b23fc7eab2cc7656985f38e0aed7409b4db2ec0ec45f5017434515ca346074f0",
             "median_us": 30.22967427968979,
             "delta_flydsl_us": 4.268451035022736,
-            "required_by": null,
-            "required_by_evidence": null,
+            "required_by": "lds-ring",
+            "required_by_evidence": {
+              "kind": "CPU generation prerequisite",
+              "file": "drivers/basereq/base-dependency.json",
+              "reason": "The first lds-ring.mt128 row cannot be generated on the tuned MIWaveTile4x2, MIWaveGroup2x1 configuration: the writer reports error 8, not enough LDS space. The MT128 ring gate requires the original MIWaveTile2x2, MIWaveGroup4x1 geometry."
+            },
             "post_loop_store_in_nll_mode": 0,
             "per_order_us": [
               30.22967427968979,
