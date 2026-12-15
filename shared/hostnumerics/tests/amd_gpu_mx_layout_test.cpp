@@ -70,12 +70,14 @@ TEST(AmdGpuMxLayoutTutorial, PlanAndCopyGfx950Scales) {
 // With complete 128 x 4 tiles, the first eight bytes come from rows spaced
 // 16 apart. The next tile advances by 128 rows, not by four K blocks.
 TEST(AmdGpuMxLayoutTutorial, CopyWhole128x4Tiles) {
-    const auto plan = MxScaleStoragePlan::tile128x4({256, 8});
-    const auto natural = numberedScales(256 * 8);
+    constexpr size_t rows = 256, blocks = 8;
+    const auto plan = MxScaleStoragePlan::tile128x4({rows, blocks});
+    const auto natural = numberedScales(rows * blocks);
     const auto physical = integers(copyScales(natural, plan));
     ASSERT_EQ(physical.size(), natural.size());
-    for (size_t group = 0; group < 8; ++group) EXPECT_EQ(physical[group], natural[16 * group * 8]);
-    EXPECT_EQ(physical[512], natural[128 * 8]);
+    for (size_t group = 0; group < 8; ++group)
+        EXPECT_EQ(physical[group], natural[16 * group * blocks]);
+    EXPECT_EQ(physical[512], natural[128 * blocks]);
     EXPECT_EQ(physical[1024], natural[4]);
 }
 
