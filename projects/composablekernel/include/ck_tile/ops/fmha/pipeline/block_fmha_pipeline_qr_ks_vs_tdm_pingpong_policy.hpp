@@ -67,14 +67,10 @@ struct QrTdmPingPongTileSchedule
     // tile keeps the two ranks of the pipeline's kGemmPriority.
     static constexpr bool kPhasePriority = kFp8P && kM0 >= 128 && kHeaddim <= 128;
 
-    // Resident blocks a CU (waves a SIMD) of the tile; a problem that names an occupancy names
-    // this one (the pipeline asserts it). plain_softmax, row_max_by_sum: the pipeline's
-    // kPlainSoftmaxTile and kRowMaxBySum. The 16-row tile takes two or more (its registers are
-    // budgeted for two); an fp8 128-row tile of d65..d128 with an elementwise bias two (its
-    // live state leaves no registers for a third); the plain 128-row tiles up to d64 (d32 and
-    // below: unmasked only) four; the other 128-row tiles up to d96 without dropout, and the
-    // fp8 128-row tiles up to d128 on trips of 64 keys or fewer, three; the 128-row tiles past
-    // d128 two; the rest the occupancy qr_tdm_tile_block_per_cu gives the head dim.
+    // Resident blocks a CU (waves a SIMD) of the tile, as many as the registers of the
+    // tile's live state allow; a problem that names an occupancy names this one (the
+    // pipeline asserts it). plain_softmax, row_max_by_sum: the pipeline's kPlainSoftmaxTile
+    // and kRowMaxBySum.
     static constexpr index_t BlockPerCu(bool plain_softmax, bool row_max_by_sum)
     {
         if(kM0 <= 16)

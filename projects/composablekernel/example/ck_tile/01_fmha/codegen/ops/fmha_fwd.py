@@ -1276,23 +1276,9 @@ def qr_tdm_pingpong_feature_pipelines(
 
 
 def qr_tdm_pingpong_tile_takes(tile, pipeline, dtype, hdim) -> bool:
-    """Whether a qr_tdm_pingpong tile takes an (unpacked) pipeline. The specialized
-    tiles (the 16-row tiles, the 64-row tile, d128's 128-key-trip tile) take the
-    common calls; the rarer ones run on a dispatch's last, unguarded tile (its general
-    128- or 64-row tile, every call's fallback), so the rarer instances do not multiply by
-    the tiles:
-    - the logits soft cap, group mode's skip_min_seqlen_q, bias or ALiBi and dropout
-      (BlockDropout::Run walks P in the layout of QK gemm warps on M, which the fallback
-      tile has) take the fallback tile only;
-    - head-dim padding (where the tile's head dim is the call's) also takes the 16-row
-      tile without a key-count guard;
-    - sink tokens (at 16 bits) and FP8's scale kinds other than per-tensor (none,
-      per-head, block) also take every 16-row tile;
-    - bias or ALiBi, sink tokens and FP8's scale kinds other than per-tensor are generated
-      with the sequence padding only (spad, skpad), which takes aligned lengths too;
-    - head-dim padding without sequence padding is generated only where the tile pads the
-      head dim itself (MX's staged head dims); the fully padded instance serves the rest.
-    """
+    """Whether a qr_tdm_pingpong tile generates an instance of an (unpacked) pipeline: the
+    rarer features run on a dispatch's last, unguarded tile, so that the instances of those
+    features do not multiply by the tiles."""
     fallback = str(tile.F_constraint) == "true"
     decode = tile.F_bm0 <= 16
     general_decode = decode and tile.F_role != "decode_long"
@@ -1300,6 +1286,7 @@ def qr_tdm_pingpong_tile_takes(tile, pipeline, dtype, hdim) -> bool:
     head_pad = p.F_dpad == "t" and tile.F_bk0max == hdim
     if head_pad and p.F_spad == "f":
         return False
+    # (BlockDropout::Run walks P in the layout of the fallback tile)
     fallback_only = (
         p.F_logits == "t" or p.F_skip == "t" or p.F_bias != "no" or p.F_dropout == "t"
     )
@@ -1324,6 +1311,7 @@ def qr_tdm_pingpong_tile_takes(tile, pipeline, dtype, hdim) -> bool:
         dtype in KernelComponentFactoryGfx125._DT_FP8_FP8BF16
         and p.F_qscale != "pertensor"
     )
+    # (generated with the sequence padding only, which takes aligned lengths too)
     if (p.F_bias != "no" or rare_decode) and p.F_spad == "f":
         return False
     return not rare_decode or fallback or decode

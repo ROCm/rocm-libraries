@@ -65,12 +65,12 @@ FP16/BF16 has up to three tiles (no 128-row one at d256 and d512). FP8 has the
 | Q tile | queries |
 |---|---|
 | 16 rows | up to 16 rows |
-| 64 rows | 17 to 127 rows, and masks with windows of fewer than 512 keys |
+| 64 rows | 17 to 127 rows, and masks with windows shorter than `GFX125_QR_TDM_PINGPONG_M128_MIN_WINDOW` keys |
 | 128 rows | 128 rows or more; none for Q/K rows of 512 bytes or more (16-bit d256, d512) |
 
 d96, d160 and d192/128 keep the 128-row tile under any window. FP16/BF16 d128
-also runs the 64-row tile on queries of up to 256 rows and, below 640 rows, on
-queries whose last 128-row block would hold 64 rows or fewer.
+also runs the 64-row tile on the shorter queries
+`GFX125_QR_TDM_PINGPONG_M128_ROWS` leaves out.
 
 The 16-row tile splits each trip's keys over its warps (flash decoding within
 the block; not at d512): every warp runs its own online softmax and the warps
@@ -84,20 +84,20 @@ runs its tiles on the scaled WMMA (16x16x128, one E8M0 scale per 32 elements).
 FP16/BF16 d64, d128 and d192/128 have four more kinds of tile for prefill:
 
 - 128-key trips on the 128-row tile (d128, no left window or a causal window of
-  512 keys or more);
+  `GFX125_QR_TDM_PINGPONG_LONG_TRIPS_MIN_WINDOW` keys or more);
 - a 64-by-128 tile for grids with fewer 128-row query blocks than CUs (d128 in
-  batch mode, except under windows with
-  `window_size_left + window_size_right <= 256`; d192/128 in either mode);
+  batch mode, except under the short windows of
+  `GFX125_QR_TDM_PINGPONG_LOCAL_WINDOW`; d192/128 in either mode);
 - head clusters on the 128-key trips (d128, masked batch-mode GQA whose
-  `nhead_q / nhead_k` is a multiple of 4, on the queries the 64-row tile leaves
-  to the 128-row tiles and on a device whose cluster launch holds four
-  workgroups): the query heads of a K/V head run in clusters of four and share
-  its K/V transfers;
-- a persistent tile (d64 group mode without a mask or sink logit, a longest
-  query of 128 rows, up to 960 keys a batch on average, six (batch, head)
-  queries a CU and more): a workgroup runs several (batch, head) queries one
-  after another. It comes as two tiles: 64-key trips, and 32-key trips for up
-  to 32 keys a batch on average.
+  `nhead_q / nhead_k` is a multiple of `GFX125_QR_TDM_PINGPONG_HEAD_CLUSTER`,
+  on the queries the 64-row tile leaves to the 128-row tiles and on a device
+  whose cluster launch holds that many workgroups): the query heads of a K/V
+  head run in clusters and share the K/V transfers of that head;
+- a persistent tile (d64 group mode without a mask or sink logit, on the
+  queries, keys and grids of `GFX125_QR_TDM_PINGPONG_PERSISTENT`): a workgroup
+  runs several (batch, head) queries one after another. It comes as two tiles:
+  64-key trips, and 32-key trips for the short batches of
+  `GFX125_QR_TDM_PINGPONG_PERSISTENT_NARROW`.
 
 It supports masks at every data type, and sink tokens on the 16-row tiles and a
 head dim's last tile at FP16/BF16 (the packed-GQA instances also on the 64-row
@@ -122,23 +122,23 @@ For FP8 and MX the generated API tries its instances ahead of
   - at the head dims 64, 128, 192/128 and 256 themselves, GQA whose query heads
     do not fold into one 16-row tile (`fmha_fwd_can_merge_head_groups`: more
     than 16 rows per K/V head, or head strides that do not pack the heads) on a grid
-    of more blocks than the tile keeps resident (three a CU at d64, two at
-    d128, one at d192/128 and d256);
-  - MX in the d64 bucket on a grid of more than three and at most five blocks
-    a CU (a block per K/V head where the query heads fold, per query head
-    otherwise);
+    of more blocks than the tile keeps resident
+    (`GFX125_QR_TDM_PINGPONG_FP8_DECODE_BLOCKS_A_CU`);
+  - MX in the d64 bucket on the grids between that bound and
+    `GFX125_QR_TDM_PINGPONG_MX_DECODE_SECOND_ROUND` blocks a CU (a block per
+    K/V head where the query heads fold, per query head otherwise);
 - FP8 without scales or with per-tensor or per-head scales, where the 16-row
   tile does not take the call: calls with an elementwise bias; head dims below
   the bucket's (such as d96 in the d128 bucket and d160 in the d256 one, where
   the build generates no d96 / d160 bucket) and a sink logit (`sink_ptr`)
   without sink tokens, in the d256 bucket both under a mask only; and unmasked
   calls and causal ones without a window whose grid fills the CUs with 128-row
-  query blocks: at d256 from 192 query rows and two blocks a CU on and, in
-  batch mode with per-tensor or per-head scales, at d128 from 128 rows and
-  eight blocks a CU with as many keys as query rows, at d64 from 2048 rows and
-  eight blocks a CU with keys of the query's length or more;
-- MX at d192/128 on grids of two query blocks a CU or more: 33 to 64 query
-  rows (64-row blocks) and 128 rows or more (128-row blocks).
+  query blocks, at d256 and, in batch mode with per-tensor or per-head scales,
+  at d128 and d64 (the rows, keys and grids of
+  `GFX125_QR_TDM_PINGPONG_FP8_PREFILL_GRID`);
+- MX at d192/128 on the query rows and grids
+  `gfx125_qr_tdm_pingpong_fp8_prefill` names for the MX 64-row and 128-row
+  blocks.
 
 Every other FP8 and MX call runs the other pipelines: `qr_tdm_fp8_sched` at the
 head dims 64, 128, 192/128 and 256 with the bucket's own head dim (and the bucket's descale
@@ -175,13 +175,8 @@ dropout, logits soft cap, quantization or sink tokens. FP16/BF16 runs
 128`) on the grids below. D64 and D192 split by the grid alone, in 128-row
 query blocks a CU (`batch * nhead_q * ceil(max_seqlen_q / 128)` over the CU
 count), the same in batch and group mode and under any mask:
-
-| 128-row query blocks a CU | d64 | d192/128 |
-|---|---|---|
-| under 1 | `qr_tdm_sched` | `qr_tdm_pingpong` |
-| 1 to under 1.25 | `qr_tdm_sched` | `qr_tdm_sched` |
-| 1.25 to under 2 | `qr_tdm_sched` | `qr_tdm_pingpong` |
-| 2 or more | `qr_tdm_pingpong` | `qr_tdm_pingpong` |
+`GFX125_QR_TDM_SCHED_GRID` in `codegen/ops/fmha_fwd.py` holds the range of
+each head dim, and `qr_tdm_pingpong` takes the grids outside it.
 
 D128 keeps `qr_tdm_sched` on its mid-size grids. `qr_tdm_pingpong` takes
 batch-mode grids of fewer blocks than CUs, large grids of long queries, narrow
@@ -258,9 +253,9 @@ including its fallback order, takes precedence over this grouping.
 `qr_tdm_pingpong` visits the longest Q tile across all batches and heads first
 for batch BHSD attention with square lengths and right window 0, under any left
 window. At FP16/BF16 and FP8 (not MX) it uses the XCD grouping above instead
-where its grid conditions hold (eight XCDs, 2–16 Q tiles, FP8 4–16, a batch/head
-product divisible by 32, MHA, uniform lengths, no dropout), in either layout, at
-every head dim and with or without LSE.
+where the grouping's grid conditions hold (from the pipeline's `kXcdCausalMinQTiles` Q tiles
+on, MHA, uniform lengths, no dropout), in either layout, at every head dim and
+with or without LSE.
 
 The non-causal XCD path takes group mode too when the caller sets
 `fmha_fwd_args::uniform_seqlens` (the batches' query and key lengths about
@@ -437,9 +432,9 @@ query length, so each K/V tile is loaded once per group. The runner folds batch-
 with no mask, bias, sink or padding, in the `i_perm` / `o_perm` layout, without MX or
 per-head scales, and with block scales only when `seqlen_q` is a multiple of the Q block
 size. On gfx125 it is skipped (with a note) for up to
-16 query rows that it would fold into more than 16 rows on a grid under two (batch, head)
-pairs a CU: the query would leave the 16-row tile for a tile with `h / h_k`
-times fewer blocks.
+16 query rows that it would fold into more than 16 rows on a grid of fewer (batch, head)
+pairs a CU than `fmha_fwd_pack_gqa_min_blocks_per_cu`: the query would leave the 16-row
+tile for a tile with `h / h_k` times fewer blocks.
 
 ### input/output permute, and `b*s*3*h*d`
 If you look at the kernel argument inside `fmha_fwd_kernel.hpp`, we support providing arbitrary stride for seqlen(stride_q/k/v), nhead, batch of q/k/v matrix, hence it is very flexible to support `b*h*s*d` or `b*s*h*d` input/output permute. The `-iperm=0/1`, `-operm=0/1` is a convenient way to achieve this through the executable. We didn't provide a command-line arg to test `b*s*3*h*d` layout which is by default used by torch/FA, but it's trivial to achieve this if one set the proper `stride_q/k/v` value as `3*h*d`.

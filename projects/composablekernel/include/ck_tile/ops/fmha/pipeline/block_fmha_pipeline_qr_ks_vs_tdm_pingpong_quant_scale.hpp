@@ -49,16 +49,8 @@ struct QrTdmPingPongQuantScaleStaging
 //   none                      -                                 -
 //   per-tensor / per-head     q*k in scale_s (kernel)           v on O (Args::o)
 //   block                     q per row, k per column           v per 32 keys, o_acc rescaled
-//   merged rows, per-head     q per row (its head's)            v on O
+//   merged rows, per-head     q per row (of the head)           v on O
 //   MX                        Q/K E8M0 WMMA scale operands      V's E8M0 WMMA scale operands
-//
-// A row's q descale (block, merged per-head) and a merged row's sink logit are its head's and
-// query's: tile row r is query r % rows_per_head of head r / rows_per_head (merged query
-// heads, packed GQA; else one head), and rows past `rows` take the last one's.
-//
-// The K/V scales of a trip are staged in LDS (QrTdmPingPongQuantScaleStaging), three buffers
-// in turn: trip i issues trip i + 2's copies once it has read its own scales (ReadTrip,
-// PinTrip, IssueTrip), and the barrier of trip i + 2 makes the loads visible (WaitTrip).
 template <typename Problem, typename QkGemm, typename PvGemm>
 struct QrTdmPingPongQuantScales
 {

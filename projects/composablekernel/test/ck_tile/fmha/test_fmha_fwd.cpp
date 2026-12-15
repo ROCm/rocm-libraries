@@ -296,8 +296,9 @@ INSTANTIATE_TEST_SUITE_P(
                    std::tuple{2, 1, -1, -1, -1, 99, 32, -1, "b:4,35"},
                    std::tuple{1, 2, 1, -1, -1, 33, 0, -1, "2"},
                    std::tuple{1, 2, 1, -1, -1, 1, 10, 32, "2"},
-                   // d=128 on gfx1250: seqlen<2048 selects the qr_tdm decode (b64) tile,
-                   // seqlen>=2048 the prefill (b128) tile
+                   // d=128 on gfx1250: both sides of 2048 query rows, where qr_tdm goes from
+                   // the 64-row to the 128-row tile on the data types that still run qr_tdm
+                   // (fp16/bf16 run qr_tdm_pingpong at both lengths)
                    std::tuple{1, 2, 1, 128, 128, 512, 512, -1, "0"},
                    std::tuple{1, 2, 1, 128, 128, 2048, 2048, -1, "0"})));
 
@@ -6093,15 +6094,14 @@ enum class gqa_kind
 using GptossSinkParam = std::tuple<int, std::string, int, int, gqa_kind, float>;
 
 static const std::vector<GptossSinkParam> kGptossSinkParams = {
-    // One row per branch of the sink's scale_s split, at a seqlen that keeps qr_tdm in
-    // run_decode.
+    // One row per branch of the sink's scale_s split, at 1024 query rows (qr_tdm's 64-row
+    // tile where a data type runs qr_tdm; fp16/bf16 run qr_tdm_pingpong).
     {128, "n", 1024, 1024, gqa_kind::mha, 0.f},
     {128, "e", 1024, 1024, gqa_kind::mha, 0.f},
     {128, "a", 1024, 1024, gqa_kind::mha, 0.f},
-    // seqlen >= 2048 drops the kM0=64 tile, so kM0=128 makes PrefillCase true
-    // (fmha_fwd_kernel.hpp:2524) and qr_tdm runs run_prefill, which carries its own
-    // copy of the sink handling. Every init_sink=1 row in kSinkWindowParams is seqlen
-    // 1024, so that copy has never run with a finite sink.
+    // 2048 query rows: qr_tdm's 128-row tile, the prefill path of FmhaFwdKernel, which
+    // carries a copy of the sink handling. Every init_sink=1 row in kSinkWindowParams is
+    // 1024 rows long.
     {128, "n", 2048, 2048, gqa_kind::mha, 0.f},
     {128, "e", 2048, 2048, gqa_kind::mha, 0.f},
     // hdim 256 has no qr_tdm instance, so this keeps qr/qr_async covered.

@@ -963,10 +963,13 @@ inline bool fmha_fwd_seqlens_near_mean(int64_t longest, int64_t count, int64_t t
     return 8 * longest * count <= 9 * total;
 }
 
+// The blocks a CU below which fmha_fwd_pack_gqa_leaves_grid_short keeps the heads unfolded
+inline constexpr long long fmha_fwd_pack_gqa_min_blocks_per_cu = 4;
+
 // Whether folding the query heads of a KV head into one tile leaves the grid short of blocks:
 // a short query (one head's rows fit qr_tdm_pingpong's smallest tile) folded past that tile
 // runs nhead_ratio times fewer blocks, on a grid the unfolded heads fill less than
-// min_blocks_per_cu times over.
+// fmha_fwd_pack_gqa_min_blocks_per_cu times over.
 inline bool fmha_fwd_pack_gqa_leaves_grid_short(ck_tile::index_t batch,
                                                 ck_tile::index_t nhead_q,
                                                 ck_tile::index_t nhead_ratio,
@@ -974,10 +977,9 @@ inline bool fmha_fwd_pack_gqa_leaves_grid_short(ck_tile::index_t batch,
                                                 unsigned num_cus)
 {
     constexpr ck_tile::index_t smallest_tile_rows = 16; // of qr_tdm_pingpong's Q tiles
-    constexpr long long min_blocks_per_cu         = 4;
     return seqlen_q >= 1 && seqlen_q <= smallest_tile_rows &&
            nhead_ratio * seqlen_q > smallest_tile_rows &&
-           1LL * batch * nhead_q < min_blocks_per_cu * num_cus;
+           1LL * batch * nhead_q < fmha_fwd_pack_gqa_min_blocks_per_cu * num_cus;
 }
 
 // Batch-mode decode GQA whose query heads fold into one tile of query rows per KV head.

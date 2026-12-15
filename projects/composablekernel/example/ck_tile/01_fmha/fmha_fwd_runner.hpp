@@ -1421,9 +1421,9 @@ fwd_result fmha_fwd_run(mode_enum mode,
         // the fold stays then)
         else if(num_splits == 1 && pack_gqa_leaves_grid_short_)
         {
-            std::cerr << "pack_gqa would fold a short query whose heads make fewer than two "
-                         "workgroups a CU. ignoring the 'pack_gqa' option"
-                      << std::endl;
+            std::cerr << "pack_gqa would fold a short query whose heads make fewer than "
+                      << fmha_fwd_pack_gqa_min_blocks_per_cu
+                      << " workgroups a CU. ignoring the 'pack_gqa' option" << std::endl;
         }
         else
         {

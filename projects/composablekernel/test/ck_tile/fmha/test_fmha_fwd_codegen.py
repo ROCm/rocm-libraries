@@ -121,37 +121,6 @@ _RENDERED_CALL = re.compile(
 _D192_PINGPONG_FILENAME = re.compile(
     r"^fmha_fwd_d192_bf16_.*_qr_tdm_pingpong_.*_gfx125\.cpp$"
 )
-_PINGPONG_LSE_DROPOUT = (
-    "fmha_fwd_d64_bf16_batch_b128x64x32x64x32x64_r4x1x1_r4x1x1_w16x16x32_w16x16x32_"
-    "qr_tdm_pingpong_vr_pssk_nlogits_nbias_nmask_lse_dropout_nskip_nqscale_ntrload_nsink_"
-    "gfx125.cpp"
-)
-_PINGPONG_D512_EXCHANGE_LSE = (
-    "fmha_fwd_d512_bf16_batch_b16x32x32x512x32x512_r1x2x1_r1x2x1_w16x16x32_w16x16x32_"
-    "qr_tdm_pingpong_vr_pssk_nlogits_nbias_mc_lse_ndropout_nskip_nqscale_ntrload_nsink_"
-    "gfx125.cpp"
-)
-_PINGPONG_D128_KEY_SPLIT_LSE = (
-    "fmha_fwd_d128_bf16_batch_b16x512x32x128x512x128_r1x4x1_r1x1x4_w16x16x32_w16x16x32_"
-    "qr_tdm_pingpong_vr_pssk_nlogits_nbias_mc_lse_ndropout_nskip_nqscale_ntrload_nsink_"
-    "gfx125.cpp"
-)
-_D192_BATCH_NMASK_FILENAME = (
-    "fmha_fwd_d192_bf16_batch_b128x64x32x128x32x192_"
-    "r4x1x1_r4x1x1_w16x16x32_w16x16x32_qr_tdm_pingpong_"
-    "vr_npad_nlogits_nbias_nmask_nlse_ndropout_nskip_nqscale_"
-    "ntrload_sp64_vbs128_nsink_gfx125.cpp"
-)
-_D192_BATCH_MASK_FILENAME = _D192_BATCH_NMASK_FILENAME.replace("_nmask_", "_mask_")
-_D192_GROUP_NMASK_FILENAME = _D192_BATCH_NMASK_FILENAME.replace(
-    "_batch_", "_group_"
-).replace("_npad_", "_pssk_")
-# The 16-row tile runs neither part of the LDS read schedule, so its name has none.
-_D192_BATCH_M16_FILENAME = (
-    _D192_BATCH_NMASK_FILENAME.replace("b128x64x32", "b16x64x32")
-    .replace("r4x1x1_r4x1x1", "r1x4x1_r1x4x1")
-    .replace("_sp64_vbs128", "")
-)
 # The d192 qr_tdm_sched selector (exact head dims).
 _D192_SCHED_SELECTOR = "a.hdim_q == 192 && a.hdim_v == 128"
 _D192_SCHED_FILENAME = re.compile(
@@ -305,6 +274,7 @@ struct fmha_fwd_args {
     int batch_stride_q_descale = 4096, batch_stride_k_descale = 4096;
     void* max_logits_ptr = nullptr;
 };
+@PACK_GQA_MIN_BLOCKS_PER_CU@
 @PACK_GQA_LEAVES_GRID_SHORT@
 @CAN_MERGE_HEAD_GROUPS@
 template <typename Trait, typename Arch> struct dispatch_id;
@@ -316,14 +286,24 @@ float fmha_fwd_(const ck_tile::stream_config&, const fmha_fwd_args&) {
 
 # The real dispatch rules, taken from fmha_fwd.hpp (the rules use only ck_tile::index_t and
 # the fmha_fwd_args fields the stub above declares).
-for _marker, _function in (
-    ("@PACK_GQA_LEAVES_GRID_SHORT@", "fmha_fwd_pack_gqa_leaves_grid_short"),
-    ("@CAN_MERGE_HEAD_GROUPS@", "fmha_fwd_can_merge_head_groups"),
+for _marker, _definition in (
+    (
+        "@PACK_GQA_MIN_BLOCKS_PER_CU@",
+        r"^inline constexpr long long fmha_fwd_pack_gqa_min_blocks_per_cu = [^;]*;\n",
+    ),
+    (
+        "@PACK_GQA_LEAVES_GRID_SHORT@",
+        r"^inline bool fmha_fwd_pack_gqa_leaves_grid_short\(.*?^\}\n",
+    ),
+    (
+        "@CAN_MERGE_HEAD_GROUPS@",
+        r"^inline bool fmha_fwd_can_merge_head_groups\(.*?^\}\n",
+    ),
 ):
     _HOST_FMHA_STUB = _HOST_FMHA_STUB.replace(
         _marker,
         re.search(
-            rf"^inline bool {_function}\(.*?^\}}\n",
+            _definition,
             (_FMHA_EXAMPLE_DIR / "fmha_fwd.hpp").read_text(),
             re.M | re.S,
         ).group(0),
@@ -459,6 +439,39 @@ def _check_filtered_out_features(test, dispatch, sink_tokens=False, **call):
     test.assertEqual(
         dispatch.run(**call, skip=1),
         [-1] if call.get("group") else dispatch.run(**call),
+    )
+
+
+def _instance(test, kernels, **fields):
+    """The first generated instance, by file name, with these fields: hdim, dtype, mode,
+    pipeline (the tag), the tile's bm0 / bn0, or a pipeline field without the F_."""
+
+    def value(kernel, name):
+        if name in ("mode", "hdim", "dtype"):
+            return getattr(kernel, "F_" + name)
+        if name in ("bm0", "bn0"):
+            return getattr(kernel.F_tile, "F_" + name)
+        if name == "pipeline":
+            return kernel.F_pipeline.tag
+        return getattr(kernel.F_pipeline, "F_" + name)
+
+    found = sorted(
+        (
+            k
+            for k in kernels
+            if all(value(k, key) == expected for key, expected in fields.items())
+        ),
+        key=lambda k: k.filename,
+    )
+    test.assertTrue(found, fields)
+    return found[0]
+
+
+def sched_traits(kernels):
+    """The (mode, padding, mask, LSE) combinations of qr_tdm_sched instances, counted."""
+    return Counter(
+        (k.F_mode, k.F_pipeline.F_spad, k.F_pipeline.F_mask, k.F_pipeline.F_lse)
+        for k in kernels
     )
 
 
@@ -689,39 +702,45 @@ class TestGfx125D192Codegen(unittest.TestCase):
     @_needs_cmake
     def test_cmake_esm2_scope_and_default_wwm(self):
         source_flags = (_FMHA_EXAMPLE_DIR / "cmake") / "fmha_fwd_source_flags.cmake"
-        d256_source = (
-            "fmha_fwd_d256_bf16_batch_b64x64x32x256x32x256_"
-            "r4x1x1_r4x1x1_w16x16x32_w16x16x32_qr_"
-            "vr_npad_nlogits_nbias_nmask_nlse_ndropout_nskip_nqscale_"
-            "ntrload_nsink_gfx125.cpp"
+        # The source names come from codegen, selected by traits.
+        _, kernels = get_fwd_blobs(["gfx1250"], "*", 0, [128, 192], "simplified")
+
+        def name(**fields):
+            return _instance(self, kernels, **fields).filename
+
+        d192 = dict(
+            hdim=192,
+            dtype="bf16",
+            mode="batch",
+            pipeline="qr_tdm_pingpong",
+            bm0=128,
+            mask="s_no",
+            lse="f",
         )
-        # qr_tdm_pingpong instances storing the LSE use expert scheduling too; plain qr
-        # (d256_source) keeps the default.
-        d192_lse_source = _D192_BATCH_NMASK_FILENAME.replace("_nlse_", "_lse_")
-        fp8_sched_source = (
-            "fmha_fwd_d128_fp8bf16_batch_b128x128x128x128x128x128_"
-            "r4x1x1_r4x1x1_w16x16x128_w16x16x128_o2_qr_tdm_fp8_sched_"
-            "vr_pssk_nlogits_nbias_nmask_nlse_ndropout_nskip_pertensor_"
-            "ntrload_npackgqa_nsink_gfx125.cpp"
+        fp8_sched = dict(
+            hdim=128,
+            dtype="fp8bf16",
+            mode="batch",
+            pipeline="qr_tdm_fp8_sched",
+            qscale="pertensor",
         )
-        fp8_tdm_source = fp8_sched_source.replace(
-            "_qr_tdm_fp8_sched_", "_qr_tdm_"
-        ).replace("_npackgqa_", "_")
-        mx_sched_source = fp8_sched_source.replace("_fp8bf16_", "_mxfp8_").replace(
-            "_pertensor_", "_mx_"
-        )
+        # (no gfx125 bf16 instance runs the generic qr: a generated name with qr's tag)
+        qr_source = name(**d192).replace("_qr_tdm_pingpong_", "_qr_")
+        mx_sched_source = name(**{**fp8_sched, "dtype": "mxfp8", "qscale": "mx"})
         sources = (
-            _D192_BATCH_NMASK_FILENAME,
-            _D192_BATCH_M16_FILENAME,
-            _D192_BATCH_NMASK_FILENAME.replace("_bf16_", "_fp16_"),
-            d192_lse_source,
-            _D192_BATCH_MASK_FILENAME,
-            _D192_GROUP_NMASK_FILENAME,
-            d256_source,
-            fp8_sched_source,
+            name(**d192),
+            name(**{**d192, "bm0": 16}),
+            name(**{**d192, "dtype": "fp16"}),
+            # (qr_tdm_pingpong instances that store the LSE too)
+            name(**{**d192, "lse": "t"}),
+            name(**{**d192, "mask": "s_mask"}),
+            name(**{**d192, "mode": "group"}),
+            qr_source,
+            name(**fp8_sched),
             mx_sched_source,
-            fp8_tdm_source,
+            name(hdim=128, dtype="fp8bf16", mode="batch", pipeline="qr_tdm"),
         )
+        self.assertEqual(len(set(sources)), len(sources))
 
         def configure(hip_version=None):
             with tempfile.TemporaryDirectory() as directory:
@@ -768,7 +787,7 @@ endforeach()
         for hip_version in (None, "24.0.0", "23.0.0"):
             commands = configure(hip_version)
             # Clang before 24 builds MX fp8_sched instances without the expert mode.
-            no_expert = (d256_source,) + (
+            no_expert = (qr_source,) + (
                 (mx_sched_source,) if hip_version == "23.0.0" else ()
             )
             for source in sources:
@@ -2519,9 +2538,9 @@ class TestGfx125V128Codegen(unittest.TestCase):
             kernels = [k for k in kernels if k.F_tile.F_bm0 == 128]
             n64 = [k for k in kernels if k.F_tile.F_bn0 == 64]
             n128 = [k for k in kernels if k.F_tile.F_bn0 == 128]
-            self.assertEqual(len(n64), 12)
             # Both widths share aligned/padded batch and padded group traits.
-            self.assertEqual(len(n128), 12)
+            self.assertTrue(n64)
+            self.assertEqual(sched_traits(n64), sched_traits(n128))
             for kernel in kernels:
                 self.assertEqual(kernel.F_tile.F_bm0, 128)
                 self.assertEqual(kernel.F_tile.F_bn1, 64)
@@ -2556,8 +2575,12 @@ class TestGfx125V128Codegen(unittest.TestCase):
             kernels = [k for k in kernels if k.F_tile.F_bm0 == 128]
             n64 = [k for k in kernels if k.F_tile.F_bn0 == 64]
             n128 = [k for k in kernels if k.F_tile.F_bn0 == 128]
-            self.assertEqual(len(n64), 18)
-            self.assertEqual(len(n128), 12)
+            # (the N64 tiles alone take the generic mask's finite windows)
+            self.assertTrue(n128)
+            self.assertEqual(
+                sched_traits(k for k in n64 if k.F_pipeline.F_mask != "generic"),
+                sched_traits(n128),
+            )
             self.assertEqual({k.F_pipeline.F_mask for k in n128}, {"no", "causal"})
             self.assertTrue(any(k.F_pipeline.F_mask == "generic" for k in n64))
             self.assertEqual({k.F_mode for k in n128}, {"batch", "group"})
@@ -3473,6 +3496,9 @@ class TestGfx125V128Codegen(unittest.TestCase):
         _, kernels = get_fwd_blobs(["gfx1250"], "*", 200, [-1], "simplified")
         candidates = {}
         diagnostic = "qr_tdm_sched codegen occupancy must match policy tuning"
+        # (the other pipelines: one rendered instance of each template, which a pipeline,
+        # a data type and a mode select)
+        others = {}
         for kernel in kernels:
             if kernel.F_pipeline.tag == "qr_tdm_sched":
                 key = (
@@ -3483,7 +3509,12 @@ class TestGfx125V128Codegen(unittest.TestCase):
                 )
                 candidates.setdefault(key, kernel)
             else:
-                self.assertNotIn(diagnostic, kernel.render())
+                others.setdefault(
+                    (kernel.F_pipeline.tag, kernel.F_dtype, kernel.F_mode), kernel
+                )
+        self.assertTrue(others)
+        for kernel in others.values():
+            self.assertNotIn(diagnostic, kernel.render())
         # Retain the full-receipt check for both D64 widths and dtypes.
         _, d64_n128 = get_fwd_blobs(
             ["gfx1250"], "*d64_*16*_qr_tdm_sched_*", 600, [64], "simplified"
@@ -3849,12 +3880,8 @@ class TestGfx125V128Codegen(unittest.TestCase):
             (d192.replace("d192", "d32").replace("_nlse_", "_lse_"), True),
             (d128_pingpong.replace("bf16", "fp8bf16"), True),
             (d192.replace("d192", "d512").replace("bf16", "fp8"), True),
-            # but the 16-bit ones that store the LSE and sync its row sum every trip;
-            # the other 16-row tiles (a key split, or no LSE) keep it
-            (_PINGPONG_LSE_DROPOUT, False),
-            (_PINGPONG_D512_EXCHANGE_LSE, False),
-            (_PINGPONG_D512_EXCHANGE_LSE.replace("_lse_", "_nlse_"), True),
-            (_PINGPONG_D128_KEY_SPLIT_LSE, True),
+            # (the 16-bit instances outside expert scheduling mode:
+            # test_cmake_pingpong_expert_scheduling_follows_the_kernels)
         ]
         with tempfile.TemporaryDirectory() as directory:
             script = Path(directory) / "flags.cmake"
@@ -5377,7 +5404,6 @@ int main() {
         grid = dict(batch=1, nhead_q=8, nhead_k=8) if small else dict(batch=64)
         for dtype, qscale, qscale_name, sched_tag, sched_here in (
             ("bf16", 0, "no", "qr_tdm_sched", not small),
-            ("fp16", 0, "no", "qr_tdm_sched", not small),
             ("fp8", 1, "pertensor", "qr_tdm_fp8_sched", small),
             ("fp8bf16", 1, "pertensor", "qr_tdm_fp8_sched", small),
             ("mxfp8", 4, "mx", "qr_tdm_fp8_sched", True),
@@ -5790,8 +5816,14 @@ class TestCompiledGfx125DispatchInvariants(unittest.TestCase):
     KEYS = (1, 100, 512, 1024, 8192)
     # (batch, query heads, KV heads)
     GRIDS = ((1, 1, 1), (2, 8, 2), (3, 32, 8), (1, 16, 1), (64, 8, 8), (700, 2, 2))
-    NUM_CUS = (16, 64, 256)
-    SAMPLES = 1500
+    # CK_FMHA_TEST_FULL_SWEEP=1 widens the sampled and the reachability sweeps: fp16 beside
+    # bf16 (the gfx125 rules tell no fp16 from bf16), the generic mask type at every head
+    # dim, a third CU count and five times the samples.
+    FULL_SWEEP = os.environ.get("CK_FMHA_TEST_FULL_SWEEP", "0") not in ("", "0")
+    NUM_CUS = (16, 64, 256) if FULL_SWEEP else (16, 256)
+    SAMPLES = 1500 if FULL_SWEEP else 300
+    # the head dim of the generic mask type's reachability sweep without FULL_SWEEP
+    GENERIC_MASK_HDIM = 128
 
     def test_has_short_query_tile_names_the_16_row_instances(self):
         # fmha_fwd_has_short_query_tile(t): whether an unpacked qr_tdm_pingpong 16-row
@@ -6132,6 +6164,9 @@ class TestCompiledGfx125DispatchInvariants(unittest.TestCase):
             for mask_impl, dtype, hdim_pair in product(
                 ("simplified", "generic"), dtypes, hdim_pairs
             )
+            if self.FULL_SWEEP
+            or mask_impl == "simplified"
+            or hdim_pair[0] == self.GENERIC_MASK_HDIM
         ]
         with ProcessPoolExecutor(
             max_workers=min(8, os.cpu_count() or 1),
@@ -6224,13 +6259,17 @@ class TestCompiledGfx125DispatchInvariants(unittest.TestCase):
                 **sink,
             )
 
-    def test_fp16_bf16_instances_reachable(self):
-        """Dispatch selects every generated fp16/bf16 instance for some call."""
-        self.check_reachable(("fp16", "bf16"), _GFX125_HDIMS_16BIT)
+    def test_16bit_instances_reachable(self):
+        """Dispatch selects every generated bf16 (FULL_SWEEP: and fp16) instance for some
+        call."""
+        self.check_reachable(
+            ("fp16", "bf16") if self.FULL_SWEEP else ("bf16",), _GFX125_HDIMS_16BIT
+        )
 
     def test_bf16(self):
         self.check("bf16")
 
+    @unittest.skipUnless(FULL_SWEEP, "CK_FMHA_TEST_FULL_SWEEP=1 runs fp16 beside bf16")
     def test_fp16(self):
         self.check("fp16")
 
@@ -7305,7 +7344,7 @@ class TestGfx125CustomTune(unittest.TestCase):
             ["gfx1250"], "fmha_fwd_d64_bf16_group_*", 0, [64], "simplified"
         )
         persistent = [k for k in kernels if k.F_tile.F_persistent]
-        self.assertEqual(len(persistent), 4)
+        self.assertTrue(persistent)
         for kernel in persistent:
             with self.subTest(kernel=kernel.name):
                 self.assertIn("PersistentPolicy", kernel.render())

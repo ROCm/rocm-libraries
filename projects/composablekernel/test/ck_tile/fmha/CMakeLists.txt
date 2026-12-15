@@ -611,12 +611,9 @@ set(fmha_fwd_codegen_test_tools
     "CK_FMHA_TEST_CMAKE=${CMAKE_COMMAND}"
     "CK_FMHA_TEST_HIP_CXX=${CMAKE_HIP_COMPILER}"
     "CK_FMHA_TEST_HIP_INCLUDE_DIR=${hip_INCLUDE_DIR}")
-# (the test compiles and runs the generated dispatch of every data type: more than CTest's
-# default timeout on a busy node)
 set_tests_properties(test_ck_tile_fmha_fwd_codegen PROPERTIES
     LABELS "${TEST_NAME};CK_TILE_FMHA_TESTS;CK_TILE_FMHA_CODEGEN_TESTS"
-    ENVIRONMENT "${fmha_fwd_codegen_test_tools}"
-    TIMEOUT 3600)
+    ENVIRONMENT "${fmha_fwd_codegen_test_tools}")
 
 # Receipt-4 (PyTorch) deterministic fmha_bwd codegen: emitted instances, trimmed tiles
 # and their dispatch. Pure Python, no GPU required.
