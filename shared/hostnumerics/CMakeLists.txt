@@ -67,6 +67,7 @@ set_target_properties(hostnumerics-core
 )
 
 add_library(hostnumerics STATIC
+    src/arithmetic.cpp
     src/axis_reduction.cpp
     src/block_dequantization.cpp
     src/comparison_metrics.cpp
@@ -83,6 +84,7 @@ target_sources(hostnumerics
         FILE_SET HEADERS
         BASE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/include"
         FILES
+            include/roc/hostnumerics/arithmetic.hpp
             include/roc/hostnumerics/axis_reduction.hpp
             include/roc/hostnumerics/block_dequantization.hpp
             include/roc/hostnumerics/comparison.hpp
