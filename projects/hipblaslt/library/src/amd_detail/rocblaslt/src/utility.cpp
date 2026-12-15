@@ -33,6 +33,8 @@
 #include <unistd.h>
 #endif
 
+#include <cinttypes>
+#include <cstdio>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -481,24 +483,28 @@ const char* rocblaslt_epilogue_to_string(rocblaslt_epilogue epilogue)
 
 std::string rocblaslt_matrix_layout_to_string(rocblaslt_matrix_layout mat)
 {
-    std::string             format = mat->batch_count <= 1
-                                         ? "[type=%s rows=%d cols=%d ld=%d]\0"
-                                         : "[type=%s rows=%d cols=%d ld=%d batch_count=%d batch_stride=%d batch_mode=%d]\0";
-    std::unique_ptr<char[]> buf(new char[255]);
+    char buf[255];
     if(mat->batch_count <= 1)
-        std::sprintf(
-            buf.get(), format.c_str(), hipDataType_to_string(mat->type), mat->m, mat->n, mat->ld);
+        std::snprintf(buf,
+                      sizeof(buf),
+                      "[type=%s rows=%" PRIu64 " cols=%" PRIu64 " ld=%" PRId64 "]",
+                      hipDataType_to_string(mat->type),
+                      mat->m,
+                      mat->n,
+                      mat->ld);
     else
-        std::sprintf(buf.get(),
-                     format.c_str(),
-                     hipDataType_to_string(mat->type),
-                     mat->m,
-                     mat->n,
-                     mat->ld,
-                     mat->batch_count,
-                     mat->batch_stride,
-                     mat->batch_mode);
-    return std::string(buf.get());
+        std::snprintf(buf,
+                      sizeof(buf),
+                      "[type=%s rows=%" PRIu64 " cols=%" PRIu64 " ld=%" PRId64
+                      " batch_count=%" PRId32 " batch_stride=%" PRId64 " batch_mode=%d]",
+                      hipDataType_to_string(mat->type),
+                      mat->m,
+                      mat->n,
+                      mat->ld,
+                      mat->batch_count,
+                      mat->batch_stride,
+                      static_cast<int>(mat->batch_mode));
+    return buf;
 }
 std::string rocblaslt_matmul_desc_to_string(rocblaslt_matmul_desc matmul_desc)
 {

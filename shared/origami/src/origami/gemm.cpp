@@ -2732,7 +2732,7 @@ double compute_epilogue_latency(const problem_t& problem,
 
 // WGs resident on one CU at a time: the kernel's occupancy caps them, and so does the
 // grid when it hands an active CU fewer.  The dynamic stream-K sub-path launches its
-// own grid, min(tiles, CUs x min(occupancy, DYNAMIC_MAX_WGS_PER_CU)), not num_wgs.
+// own grid, min(tiles, CUs x occupancy), not num_wgs, and spreads it over every usable CU.
 // W4A16 logic entries declare CUOccupancy per WGP (hardware_t::OCCUPANCY_SIMDS SIMDs), so a CU
 // holds its share of it, which can be a fraction (one 16-wave workgroup per WGP is half a
 // workgroup per CU).
@@ -2743,10 +2743,11 @@ static double compute_resident_wgs(const problem_t& problem,
   double occupancy = static_cast<double>(config.occupancy);
   if (is_w4a16(problem, hardware))
     occupancy *= static_cast<double>(hardware.simds_per_cu()) / static_cast<double>(hardware_t::OCCUPANCY_SIMDS);
-  if (context.tile_schedule == hybrid_mode_t::dynamic)
-    return std::min(occupancy, static_cast<double>(streamk_hybrid_defaults_t::DYNAMIC_MAX_WGS_PER_CU));
+  const bool dynamic = context.tile_schedule == hybrid_mode_t::dynamic;
+  const size_t grid  = dynamic ? context.num_output_tiles : context.num_wgs;
+  const size_t cus   = dynamic ? context.n_cu : context.active_cus;
   const double wgs_per_cu = static_cast<double>(
-      math::safe_ceil_div(std::max<size_t>(context.num_wgs, 1), std::max<size_t>(context.active_cus, 1)));
+      math::safe_ceil_div(std::max<size_t>(grid, 1), std::max<size_t>(cus, 1)));
   return std::min(wgs_per_cu, occupancy);
 }
 

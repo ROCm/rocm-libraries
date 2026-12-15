@@ -1,6 +1,6 @@
 {
   "aliases": {},
-  "fingerprint": "8f2a245be52eedde29db1894e19c4f36a0231db9549b093bf051ea1311d1f973",
+  "fingerprint": "5be85488b12222e85294f39c37dcf3d59d3e6e03020fe4c570d4a81e27d284d1",
   "flavors": {
     "llvm20": {
       "cases": {
@@ -165,50 +165,50 @@
       "cases": {
         "moe_sort/gfx1151/hist_t32_k2_e8": {
           "arch": "gfx1151",
-          "bytes": 3125,
+          "bytes": 3115,
           "family": "moe",
           "kernel_name": "irhash_moe_sort_histogram_hist_T32_K2_E8_b128",
-          "sha256": "5a7065e5286749dbeb64dfdfc3a0a4ccc79ae8b632ed90a598a2c7511b447b31",
+          "sha256": "7541b53bae2ba384efe9e5acb72e0c6d7a29ac5c6a3458a0689ebb72e95fa07c",
           "status": "ok"
         },
         "moe_sort/gfx1201/hist_t32_k2_e8": {
           "arch": "gfx1201",
-          "bytes": 3125,
+          "bytes": 3115,
           "family": "moe",
           "kernel_name": "irhash_moe_sort_histogram_hist_T32_K2_E8_b128",
-          "sha256": "5a7065e5286749dbeb64dfdfc3a0a4ccc79ae8b632ed90a598a2c7511b447b31",
+          "sha256": "7541b53bae2ba384efe9e5acb72e0c6d7a29ac5c6a3458a0689ebb72e95fa07c",
           "status": "ok"
         },
         "moe_sort/gfx942/hist_t32_k2_e8": {
           "arch": "gfx942",
-          "bytes": 3129,
+          "bytes": 3119,
           "family": "moe",
           "kernel_name": "irhash_moe_sort_histogram_hist_T32_K2_E8_b128",
-          "sha256": "b6d43c0b1343d8ec9d426fb1ffef2a1592eb4e607bedb98d571698d09b81d25d",
+          "sha256": "cfde9b7e5c54c780ae047c410d1ec5cdf56a37603e15fdd7d90d564ca093bf6d",
           "status": "ok"
         },
         "moe_sort/gfx950/hist_t32_k2_e8": {
           "arch": "gfx950",
-          "bytes": 3129,
+          "bytes": 3119,
           "family": "moe",
           "kernel_name": "irhash_moe_sort_histogram_hist_T32_K2_E8_b128",
-          "sha256": "b6d43c0b1343d8ec9d426fb1ffef2a1592eb4e607bedb98d571698d09b81d25d",
+          "sha256": "cfde9b7e5c54c780ae047c410d1ec5cdf56a37603e15fdd7d90d564ca093bf6d",
           "status": "ok"
         },
         "moe_sort/gfx950/scan_t64_k2_e16": {
           "arch": "gfx950",
-          "bytes": 3136,
+          "bytes": 3126,
           "family": "moe",
           "kernel_name": "irhash_moe_sort_scan_scan_T64_K2_E16_b128",
-          "sha256": "c4c42a120796633547f31ad79cdb4b204addbbc5210170224257f61b169d69a1",
+          "sha256": "681ef13cf213b2ed40adbb1ea5784a8f3f47070ad51001a36f046b0ceba414ee",
           "status": "ok"
         },
         "moe_sort/gfx950/scatter_t64_k2_e16": {
           "arch": "gfx950",
-          "bytes": 3003,
+          "bytes": 2993,
           "family": "moe",
           "kernel_name": "irhash_moe_sort_scatter_scatter_T64_K2_E16_b128",
-          "sha256": "339c325f872c2f61124750cac3d091d96c0f965e895b62351887e9d74b18dab6",
+          "sha256": "87e9ad2650d79f77c9a8cdcdefbfbec6644612c93b37ad79caf030df5f4b8414",
           "status": "ok"
         }
       },
