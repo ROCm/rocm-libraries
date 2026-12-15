@@ -17,8 +17,9 @@ struct alignas(2 * WIDTH) Pack
 };
 
 /// The 16-bit elements of the one LDS buffer every task shape stages through.
-constexpr int32_t LDS_ELEMENTS = prep::TALL_ROWS * (TILE + 2);
-static_assert(NARROW_LDS_ELEMENTS <= LDS_ELEMENTS, "ConvNchwPrep LDS");
+/// (The tall tile is not a task shape: its LDS would cut the occupancy of every task.)
+constexpr int32_t LDS_ELEMENTS = NARROW_LDS_ELEMENTS;
+static_assert(TILE * (TILE + 2) <= LDS_ELEMENTS, "ConvNchwPrep LDS");
 
 /// ConvNchwTranspose16V<WIDTH>'s tile, block x of the tile grid, walking the batch from z0
 /// by zstep.
@@ -310,9 +311,6 @@ __device__ void transposeTask(const prep::Task& task, int32_t local, uint16_t* l
     case 2 * 16 + 4: narrowRowsTask<4>(src, dst, b, r, c, x, z, zs, lds); break;
     case 2 * 16 + 8: narrowRowsTask<8>(src, dst, b, r, c, x, z, zs, lds); break;
     case prep::SHAPE_TILE_U * 16 + 8: tileUTask<TILE>(src, dst, b, r, c, x, z, zs, lds); break;
-    case prep::SHAPE_TILE_U_TALL * 16 + 8:
-        tileUTask<prep::TALL_ROWS>(src, dst, b, r, c, x, z, zs, lds);
-        break;
     default: break;
     }
 }

@@ -648,7 +648,9 @@ inline std::optional<PrepPlan> planPrep(const Staging& staging,
         {
             continue;
         }
-        const auto& variant = variants[i];
+        // The tall 16-byte tile is no task shape of ConvNchwPrep: the square one instead.
+        const auto variant = variants[i].shape == SHAPE_TILE_U_TALL ? Variant{SHAPE_TILE_U, 8}
+                                                                     : variants[i];
         const auto& t = operand.transpose;
         const auto blocksX = gridBlocks(variant.shape, t);
         const auto zcount = std::min<int64_t>(t.batch, contract::MAX_GRID_Z);
