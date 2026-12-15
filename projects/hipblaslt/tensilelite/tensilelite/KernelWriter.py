@@ -152,6 +152,16 @@ def moveIntoNoDsSpread(module):
   module.add(noDsSpread)
 
 
+def plsinDropsOnRegisterOverflow(kernel):
+  """Whether a PostLoopStoreInNll register overflow drops the kernel instead of exiting.
+
+  Only exitOnPostLoopStoreInNllRegisterOverflow reads it, and PostLoopStoreInNll is off from
+  PrefetchGlobalRead 3 on. The deeper local-read schedules (PrefetchLocalRead 2+) can overflow
+  registers that the tuner cannot tell from the parameters alone, so they are dropped.
+  """
+  return bool(kernel["UseSubtileImpl"]) and kernel["PrefetchLocalRead"] >= 2
+
+
 def clusterBarrierSplitWaveLoop(kernel):
   # InitCIterWmma clones every chain head and skips v_mov, so the wave-split
   # loop has to stay off or that clone cannot cover the accumulators.
@@ -586,8 +596,8 @@ class StateValues:
   tailloopInNll: bool                    = False
   tailloopInNllmaxUnit: int              = 0
   postLoopStoreInNll: bool               = False
-  # A register overflow drops the kernel instead of exiting (see exitOnPostLoopStoreInNllRegisterOverflow).
-  dropsOnRegisterOverflow: bool          = False
+  # A PostLoopStoreInNll register overflow drops the kernel instead of exiting (see plsinDropsOnRegisterOverflow).
+  plsinDropsOnRegisterOverflow: bool     = False
   postLoopStoreInjected: bool            = False
   postLoopSrdDHoisted: bool              = False
   # PostLoopStoreInNll (PLSIN) store/init-weave state. Declared here rather than
@@ -9004,10 +9014,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # NLL. Solution-level gating already narrowed this to eligible configs; here we
     # just snapshot it and reset the per-kernel "already injected" flag.
     self.states.postLoopStoreInNll = kernel["PostLoopStoreInNll"]
-    # The deeper schedules (PrefetchLocalRead 2+, PrefetchGlobalRead 3) need more registers than the
-    # tuner can tell from the parameters alone, so a kernel that does not fit is dropped.
-    self.states.dropsOnRegisterOverflow = bool(kernel["UseSubtileImpl"]) and (
-        kernel["PrefetchLocalRead"] >= 2 or kernel["PrefetchGlobalRead"] >= 3)
+    self.states.plsinDropsOnRegisterOverflow = plsinDropsOnRegisterOverflow(kernel)
     self.states.postLoopStoreInjected = False
     # Step 4b-2: set True once SrdD's value is computed before the main loop, so
     # the post-loop store-init emits only the C channel (D already done) instead

@@ -14,6 +14,7 @@ import pytest
 
 import tensilelite
 from tensilelite.Common import DebugConfig
+from tensilelite.KernelWriter import plsinDropsOnRegisterOverflow
 from tensilelite.KernelWriterAssembly import KernelWriterAssembly
 
 pytestmark = pytest.mark.unit
@@ -42,7 +43,7 @@ def _writer(vgprs=128, forceGenerateKernel=False, printSolutionRejectionReason=F
         overflowedResources=0,
         overflowPendingRA=0,
         postLoopStoreInNll=False,
-        dropsOnRegisterOverflow=False,
+        plsinDropsOnRegisterOverflow=False,
         invalidLSUCode=False,
         doubleVgpr=False,
         kernelName="KernelUnderTest",
@@ -245,7 +246,7 @@ def test_a_deep_plr_plsin_register_overflow_is_dropped_not_fatal():
     so it is rejected as too many registers instead of aborting the run."""
     kw = _writer()
     kw.states.postLoopStoreInNll = True
-    kw.states.dropsOnRegisterOverflow = True
+    kw.states.plsinDropsOnRegisterOverflow = True
     kw.exitOnPostLoopStoreInNllRegisterOverflow(MAX_VGPR + 1, MAX_SGPR + 1)
     with pytest.raises(RuntimeError, match="resulted in error 1$"):
         _overflowStaticVgprs(kw)
@@ -328,3 +329,20 @@ def test_overflowed_resources_is_set_only_through_the_stopping_setter():
         "stops at the rejection"
     )
     assert _DIRECT_ASSIGNMENT_ALLOWLIST - found == set(), "stale allowlist entry"
+
+
+@pytest.mark.parametrize("subtile,plr,pgr,drops", [
+    (True, 2, 2, True),
+    (True, 3, 2, True),
+    (True, 3, 3, True),
+    (True, 0, 1, False),
+    (True, 1, 1, False),
+    (True, 1, 2, False),
+    (True, 1, 3, False),
+    (False, 2, 2, False),
+    (False, 3, 2, False),
+])
+def test_only_a_deep_plr_subtile_kernel_drops_on_a_plsin_register_overflow(subtile, plr, pgr, drops):
+    # PostLoopStoreInNll is off from PGR 3 on (test_subtile_pgr3), so PGR does not decide the flag.
+    kernel = {"UseSubtileImpl": subtile, "PrefetchLocalRead": plr, "PrefetchGlobalRead": pgr}
+    assert plsinDropsOnRegisterOverflow(kernel) is drops

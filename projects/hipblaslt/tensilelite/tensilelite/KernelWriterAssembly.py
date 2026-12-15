@@ -3326,7 +3326,7 @@ class KernelWriterAssembly(KernelWriter):
     foresee, and no shipped kernel relies on it, so it is rejected as too many
     registers like any search candidate instead of aborting the run.
     """
-    if not self.states.postLoopStoreInNll or self.states.dropsOnRegisterOverflow:
+    if not self.states.postLoopStoreInNll or self.states.plsinDropsOnRegisterOverflow:
       return
     msg = None
     if totalVgprs > self.states.regCaps["MaxVgpr"]:
