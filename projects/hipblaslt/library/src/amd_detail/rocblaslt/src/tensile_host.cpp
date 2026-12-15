@@ -4616,6 +4616,12 @@ bool useRocRoller(rocblaslt_handle handle, const RocblasltContractionProblem& pr
     if(isFp8A && isFp8B && isShuffledScale)
         return false;
 
+    // Nor for FP6 E2M3 A + FP6 E2M3 B with pre-swizzled (shuffled) scale layout
+    bool isFp6A = (prob.a_type == static_cast<hipDataType>(HIP_R_6F_E2M3));
+    bool isFp6B = (prob.b_type == static_cast<hipDataType>(HIP_R_6F_E2M3));
+    if(isFp6A && isFp6B && isShuffledScale)
+        return false;
+
     // Nor for FP6 A + FP6 B with scales shuffled in 128-row by 4-K-block tiles
     bool isScale128x4
         = (prob.scaleAType == RocblasltContractionProblem::ScalingFormat::Block_32_UE8M0_128_4_EXT
