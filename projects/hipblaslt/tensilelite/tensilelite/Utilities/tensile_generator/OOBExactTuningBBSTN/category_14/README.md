@@ -1,5 +1,45 @@
 # OOB BBS TN exact tuning, category 14 (M = 1; gfx1250, BF16 in/out, FP32 compute, TN)
 
+Only `fused_ldaPadded/` is kept (logic + tuning configs). The pure GEMM + padding set (top-level `gfx1250_*.yaml` + `tuning/`)
+and `fused_ldaK/` + `tuning_fused_ldaK/` were removed on 2026-12-15; the sections below that describe them are history
+(last version: commit 3d6347dc5ed).
+
+## 2026-12-15 update: 20261214 winners with icache rotate (`fused_ldaPadded/`)
+
+- **Requires** develop 3d1e51d52be or later. The solutions have AssignedDerivedParameters false: TensileCreateLibrary derives the rest (MacroTile, LDS layout, TDM store padding) and older trees derive them differently.
+- Checked on develop 3d1e51d52be: TensileCreateLibrary --architecture=gfx1250 on the logic file gives 0 rejects and every size maps to its ExactLogic kernel;
+  hipblaslt-bench `--verify_strict` with these kernels passes for all 10 sizes.
+- Kernels: the fused GEMM kernels (Bias + ScaleAlphaVec + hipblaslt_all activation, ActivationFuncCall true, CompactLoopStore 1), no SwizzleTensorA/B, called as the **pure GEMM problem**: bias / ScaleAlphaVec null, activation none, LDA = LDB = ceil(K/128)*128 (256 B), LDC = LDD = M padded to 128.
+- `fused_ldaPadded/logic/`: the 20261214 winners, ExactLogic [M, N, 1, K] for the 10 sizes, 7 solutions. They are the kernels of the
+  Excel column "20261214 Winner (g04-2 gpu0) - 256B alignment for LDA/LDB/LDD + Icache_rotate (Fused GEMM kernel + Pure GEMM problem)".
+  - 10 of 10: TailFolding retune final (tf1201), rebuilt on develop 3d1e51d52be.
+  - 3 of 10 are the same kernel as the previous `fused_ldaPadded/logic` (commit 3d6347dc5ed).
+- `fused_ldaPadded/tuning/M<m>_N<n>_K<k>.yaml`: replaces the 2026-12-01 retune configs (10 files). One Tensile config per size,
+  with the winner and the kernel it replaced pinned (not a search):
+  - RotatingBufferSize 384, IcacheRotateCopies 16, ICacheFlush [false], Exact sizes with the strides above (`[M, N, 1, K, LDD, LDC, LDA, LDB]`), BiasTypeArgs [s], ActivationArgs none.
+  - group 1 = the 20261214 winner;
+  - group 2 = the kernel of the previous `fused_ldaPadded/logic` (commit 3d6347dc5ed); left out where it is the same kernel.
+  - The header comment of each file says what each group is. The 2026-12-08 column kernels are not here: they were never in logic form.
+  - Checked: Tensile (GenerateSourcesAndExit) builds exactly the winner kernel from group 1 and one kernel per group.
+
+Category mean vs MAIDAS: **113.6%** (20261208 Winner + Icache_rotate column: 109.0%).
+
+hipblaslt-bench, g04-2 GPU0, 2026-12-14/15, develop 3d1e51d52be, ROCm 10.3.0a20261130:
+`--rotating 384 --icache_rotate 16 --use_gpu_timer --api_method cpp -i 1000`, -j as delivered, no flush, median of 3 interleaved reps, no epilogue flags. vs MAIDAS = MAIDAS us / us; 1208 = the 20261208 Winner + Icache_rotate column; spread = slowest / fastest rep - 1.
+
+| size (MxNxK) | LDA | LDB | LDC=LDD | sol | MAIDAS us | us | vs MAIDAS | 1208 vs MAIDAS | spread | kernel |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1x489984x17424 | 17536 | 17536 | 128 | 0 | 1152.60 | 916.13 | 125.8% | 124.4% | 0.4% | MT16x64x256, MIWT1_1, WG16_8_1, TPSDP, GSU0, CD1_1, PGR2, PGL1, HPLR0, CLS1, AG0, LDSSI0, SS1, SU0, WGM1, VWA1, VWB1 |
+| 1x107408x5968 | 6016 | 6016 | 128 | 1 | 90.36 | 83.48 | 108.2% | 102.7% | 0.4% | MT16x64x256, MIWT1_1, WG16_8_1, TPSN, GSU1, CD1_1, PGR1, PGL2, HPLR0, CLS1, AG0, LDSSI0, SS1, SU0, WGM1, VWA1, VWB1 |
+| 1x615664x928 | 1024 | 1024 | 128 | 2 | 81.23 | 90.78 | 89.5% | 79.2% | 0.6% | MT16x64x128, MIWT1_1, WG16_8_2, TPSN, GSU1, CD1_1, PGR2, PGL0, HPLR0, CLS1, AG0, LDSSI0, SS1, SU32, WGM1, VWA1, VWB1 |
+| 1x18976x187728 | 187776 | 187776 | 128 | 3 | 487.28 | 380.74 | 128.0% | 117.4% | 1.0% | MT16x256x256, MIWT1_4, WG16_8_2, TPSSK, GSU0, CD1_1, PGR2, PGL0, HPLR0, CLS1, AG0, LDSSI0, SS1, SU32, WGM1, VWA1, VWB2 |
+| 1x467584x4256 | 4352 | 4352 | 128 | 1 | 268.56 | 238.81 | 112.5% | 109.8% | 0.3% | MT16x64x256, MIWT1_1, WG16_8_1, TPSN, GSU1, CD1_1, PGR1, PGL2, HPLR0, CLS1, AG0, LDSSI0, SS1, SU0, WGM1, VWA1, VWB1 |
+| 1x1696x418336 | 418432 | 418432 | 128 | 3 | 102.09 | 84.50 | 120.8% | 110.3% | 0.9% | MT16x256x256, MIWT1_4, WG16_8_2, TPSSK, GSU0, CD1_1, PGR2, PGL0, HPLR0, CLS1, AG0, LDSSI0, SS1, SU32, WGM1, VWA1, VWB2 |
+| 1x108576x23952 | 24064 | 24064 | 128 | 4 | 355.70 | 285.58 | 124.6% | 116.4% | 0.3% | MT16x64x256, MIWT1_1, WG16_8_1, TPSN, GSU2, CD1_1, PGR1, PGL2, HPLR0, CLS1, AG0, LDSSI0, SS1, SU0, WGM1, VWA1, VWB1 |
+| 1x182656x14736 | 14848 | 14848 | 128 | 5 | 369.52 | 296.45 | 124.6% | 125.0% | 0.1% | MT16x64x256, MIWT1_1, WG16_8_1, TPSN, GSU1, CD1_1, PGR2, PGL1, HPLR0, CLS1, AG0, LDSSI0, SS1, SU0, WGM1, VWA1, VWB1 |
+| 1x40992x90624 | 90624 | 90624 | 128 | 5 | 424.82 | 392.24 | 108.3% | 109.4% | 0.3% | MT16x64x256, MIWT1_1, WG16_8_1, TPSN, GSU1, CD1_1, PGR2, PGL1, HPLR0, CLS1, AG0, LDSSI0, SS1, SU0, WGM1, VWA1, VWB1 |
+| 1x7632x36352 | 36352 | 36352 | 128 | 6 | 34.66 | 36.96 | 93.8% | 95.8% | 0.7% | MT16x64x512, MIWT1_1, WG16_8_1, TPSN, GSU2, CD1_1, PGR2, PGL1, HPLR0, CLS1, AG0, LDSSI0, SS1, SU0, WGM1, VWA1, VWB1 |
+
 ## 2026-12-01 update: new `fused_ldaPadded/`
 
 - **Requires** develop with TailFolding (PR #16312) and TDMStoreInst (PR #15133); both are merged.
