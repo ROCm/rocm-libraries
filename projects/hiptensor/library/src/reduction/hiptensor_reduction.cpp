@@ -40,6 +40,7 @@
 
 #include "ck_tensor_limits.hpp"
 #include "elementwise/elementwise_type_support.hpp"
+#include "reduction_copy.hpp"
 #include "reduction_epilogue.hpp"
 #include "reduction_solution.hpp"
 #include "reduction_solution_instances.hpp"
@@ -602,13 +603,14 @@ hiptensorStatus_t hiptensor::ckbackend::reduce(hiptensorHandle_t            hand
     if(C && C != D)
     {
         // CK API can only process $D = alpha * reduce(A) + beta * D$
-        // Need to copy C to D if C != D, on the caller's stream so that the kernel reads it
-        auto hipStatus = hipMemcpyAsync(D,
-                                        C,
-                                        hiptensor::elementsFromLengths(descC->mLengths)
-                                            * hiptensor::hiptensorDataTypeSize(descC->mType),
-                                        hipMemcpyDeviceToDevice,
-                                        stream);
+        // Need to copy C to D if C != D, on the caller's stream so that the kernel reads it.
+        // C and D have the same strides; only their elements are copied.
+        auto hipStatus = hiptensor::copyTensor(D,
+                                               C,
+                                               descC->mLengths,
+                                               descC->mStrides,
+                                               hiptensor::hiptensorDataTypeSize(descC->mType),
+                                               stream);
         if(hipStatus != hipSuccess)
         {
             hiptensor::clearHipError();

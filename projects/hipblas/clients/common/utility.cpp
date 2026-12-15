@@ -539,6 +539,10 @@ hipblasClientProcessor getArch()
     {
         return hipblasClientProcessor::gfx1250;
     }
+    else if(deviceString.find("gfx1251") != std::string::npos)
+    {
+        return hipblasClientProcessor::gfx1251;
+    }
     return static_cast<hipblasClientProcessor>(0);
 }
 
