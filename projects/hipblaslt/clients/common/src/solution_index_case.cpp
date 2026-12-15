@@ -482,9 +482,9 @@ std::variant<Arguments, hipblaslt_client::UnsupportedSolution>
     // MX scale blocks; being a whole number of DepthU blocks is only preferred.
     int64_t const fixedSplit
         = mapping.isPersistent() || mapping.globalSplitU == -1 ? 1 : mapping.globalSplitU;
-    int64_t const kSplits  = mapping.isPersistent()       ? 1
-                             : mapping.globalSplitU == -1 ? 2
-                                                          : mapping.globalSplitU;
+    int64_t const kSplits   = mapping.isPersistent()       ? 1
+                              : mapping.globalSplitU == -1 ? 2
+                                                           : mapping.globalSplitU;
     int64_t       requiredK = fixedSplit;
     int64_t       alignedK  = fixedSplit;
     if(!multiplySize(alignedK, mapping.depthU))
