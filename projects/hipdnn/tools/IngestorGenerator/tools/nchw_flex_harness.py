@@ -38,9 +38,12 @@ def _fmt(values) -> str:
 
 def flex_record(direction, identity, problem, rocke) -> str:
     DirectConvProblem, identity_supports_problem, plan_for, _ = rocke
-    from kernels.common.conv_direct_grouped import dgrad_4c_transposed_problem
+    from kernels.common import conv_direct_grouped as dc
+    from kernels.conv.direct_variants import DIRECT_DGRAD_TRANSPOSE_RTC, make_direct_spec
 
     n, c, k, h, w, kh, kw, sh, sw, ph, pw, dh, dw, g, dt = problem
+    if h == 1 and kh == 1 and ph == 0:
+        sh = sw  # the engine's rule: one input row, the row stride is moot
     if sh != sw or dt != identity.dtype_a or c % g or k % g:
         return "D"
     p = DirectConvProblem(
@@ -48,17 +51,24 @@ def flex_record(direction, identity, problem, rocke) -> str:
         stride=sh, dtype=dt, dil_h=dh, dil_w=dw, pad_w=pw if pw != ph else -1,
     )
     knobs = json.loads(identity.knobs) if identity.knobs else {}
-    split = knobs.get("split_c", 1)
     abi = "fwd"
+    pre = []
     if direction == "dgrad":
-        if split != 1 or not knobs.get("wt"):
-            return "D"
         if identity.algorithm == "direct_dgrad_flex_mfma":
             abi = "dgrad"
         else:
             if sh != 1 or p.Ho < 1 or p.Wo < 1:
                 return "D"
-            p = dgrad_4c_transposed_problem(p)
+            if not knobs.get("wt"):
+                # dgrad_via_fwd_plans: the runtime-channel transpose first, tiled on
+                # channel counts of 8s (the engine ships no untiled one)
+                if p.cpg % 8 or p.kpg % 8:
+                    return "D"
+                tspec = make_direct_spec(DIRECT_DGRAD_TRANSPOSE_RTC, p, {"tiled": True}, 64)
+                grid, block = dc.direct_launch_geometry(tspec)
+                pre = [("T", grid, block[0], (p.cpg, p.kpg))]
+                ws_t = dc.direct_dgrad_workspace_bytes(p)
+            p = dc.dgrad_4c_transposed_problem(p)
             if p.PAD < 0 or p.pad_w < -1:
                 return "D"
     elif knobs.get("wt"):
@@ -81,21 +91,22 @@ def flex_record(direction, identity, problem, rocke) -> str:
     plan, _ = plan_for(_Cache(), identity, Path("k"), {"kernel_name": "k"}, p, "gfx950")
     if plan is None:
         return "D"
-    steps = plan.steps
-    ws = plan.workspaces.get("ws_split", 0)
-    if len(steps) not in (1, 2) or (len(steps) == 2) != bool(ws) or len(plan.workspaces) > 1:
-        return f"X(unexpected plan: {len(steps)} steps {sorted(plan.workspaces)})"
-
-    def vals(step):
-        values = step.conv_args.to_launch_values(1, 2, 3, 4, 5, 6)
-        return list(values.values())[6:20]
-
-    fields = ["A", abi, _fmt(steps[0].grid), str(steps[0].block[0]), _fmt(vals(steps[0]))]
-    if len(steps) == 2:
-        fields += [_fmt(steps[1].grid), str(steps[1].block[0]), _fmt(vals(steps[1]))]
-    else:
-        fields += ["-", "-", "-"]
-    fields.append(str(ws))
+    ws = dict(plan.workspaces)
+    if pre:
+        ws["ws_t"] = ws_t
+    steps = list(pre)
+    convs = 0
+    for st in plan.steps:
+        if st.conv_args is None:
+            steps.append(("T", st.grid, st.block[0], tuple(v for _, v in st.scalars)))
+        else:
+            vals = list(st.conv_args.to_launch_values(1, 2, 3, 4, 5, 6).values())[6:20]
+            steps.append(("C" if convs == 0 else "R", st.grid, st.block[0], vals))
+            convs += 1
+    if set(ws) - {"ws_split", "ws_t"}:
+        return f"X(unexpected workspaces {sorted(ws)})"
+    fields = ["A", abi, ";".join(f"{kd}:{_fmt(gr)}:{bl}:{_fmt(v)}" for kd, gr, bl, v in steps),
+              str(ws.get("ws_split", 0)), str(ws.get("ws_t", 0))]
     return "|".join(fields)
 
 

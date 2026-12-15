@@ -55,6 +55,8 @@ constexpr int64_t CHUNK = 64;
 constexpr int64_t I32_MAX = 2147483647;
 /// ZF_BITS: the zf epilogue's dX pixel index bits.
 constexpr int64_t ZF_BITS = 26;
+/// ZL_PX: phase pixels of a zl light zero unit.
+constexpr int64_t ZL_PX = 64;
 /// direct_split_reduce (DirectSplitReduceSpec.threads, _REDUCE_VEC).
 constexpr int64_t SPLIT_REDUCE_THREADS = 256;
 constexpr int64_t SPLIT_REDUCE_VECTOR = 8;
@@ -76,6 +78,8 @@ struct Instance
     bool wt = false;
     bool h1 = false;
     bool zf = false;
+    /// zl: zf's light zero units (0 off): ZL_PX phase pixels per unit after the items.
+    int64_t zl = 0;
     bool kTail = false;
     bool flat = false;
     bool xt8 = false;
@@ -118,6 +122,7 @@ inline std::optional<Instance> parseInstance(std::string_view text)
     read.flag("wt", instance.wt);
     read.flag("h1", instance.h1);
     read.flag("zf", instance.zf);
+    read.integer("zl", instance.zl);
     read.flag("k_tail", instance.kTail);
     read.flag("flat", instance.flat);
     read.flag("xt8", instance.xt8);
@@ -257,6 +262,10 @@ inline bool reasonOk(const Instance& s, DirectProblem p, bool ds)
                 return false;
             }
             if(ph.order(true) != 1 || ph.sh * ph.sw - 1 + ZF_BITS > 31)
+            {
+                return false;
+            }
+            if(s.zl != 0 && (s.zl < 0 || s.cs != 1 || s.xcd || s.kTail))
             {
                 return false;
             }
@@ -426,14 +435,30 @@ struct Plan
     /// The fold (direct_split_reduce over the same problem, forward ABI and kernargs) when
     /// split_c > 1.
     std::optional<std::array<int64_t, 3>> reduceGrid = std::nullopt;
+    /// The fold's kernargs (forward ABI over the fold problem: the conv's own for a
+    /// forward plan, a 1x1 problem of dX's extents for the strided dgrad).
+    std::array<int32_t, 14> reduceKernargs{};
     /// The fp32 slabs of a split-C instance (FwdFlexMfmaSpec.workspace_bytes).
     int64_t workspaceBytes = 0;
+    /// A dgrad instance without wt: the runtime-channel filter transpose launched first
+    /// (direct_dgrad_transpose_rtc, tiled), W into the flipped C/K-swapped filter of
+    /// transposeBytes the kernel reads; its two i32 arguments are the dgrad's cpg and kpg.
+    std::optional<std::array<int64_t, 3>> transposeGrid = std::nullopt;
+    int64_t transposeBlock = 256;
+    std::array<int32_t, 2> transposeArgs{};
+    int64_t transposeBytes = 0;
 };
 
 /// The forward problem of a graph (hipDNN terms: totals over the groups; dgrad: H / W are
 /// dX's), as DirectConvProblem holds it, or nullopt for two strides.
-inline std::optional<DirectProblem> directProblem(const conv_nchw_native::Problem& p)
+inline std::optional<DirectProblem> directProblem(conv_nchw_native::Problem p)
 {
+    // One input row, a one-row filter and no row padding: the row stride is moot (one
+    // output row for any stride), so a two-stride 1-D problem takes its column stride.
+    if(p.h == 1 && p.kh == 1 && p.padH == 0)
+    {
+        p.strideH = p.strideW;
+    }
     if(p.strideH != p.strideW || p.groups < 1 || p.c % p.groups != 0 || p.k % p.groups != 0)
     {
         return std::nullopt;
@@ -473,6 +498,7 @@ inline std::optional<Plan> forwardOn(const Instance& s, const DirectProblem& p)
     plan.abi = Abi::FWD;
     plan.grid = {std::min(items(s, p, false), PERSIST), 1, 1};
     plan.kernargs = fwdKernargs(p);
+    plan.reduceKernargs = plan.kernargs;
     if(s.splitC > 1)
     {
         const auto outputs = p.n * p.ho() * p.wo() * p.totalK();
@@ -496,25 +522,50 @@ inline std::optional<Plan> fwdPlan(const Instance& s, const conv_nchw_native::Pr
     return detail::forwardOn(s, *p);
 }
 
+namespace detail
+{
+
+/// The filter transpose a dgrad instance without wt launches first (direct_dgrad_transpose_rtc
+/// with the tiled knob: 64 x 64 (k, c) tiles of one tap per block of 256).
+inline void addTranspose(Plan& plan, const DirectProblem& p)
+{
+    plan.transposeGrid
+        = std::array<int64_t, 3>{p.groups * p.kh * p.kw, ceilDiv(p.kpg, 64), ceilDiv(p.cpg, 64)};
+    plan.transposeBlock = 256;
+    plan.transposeArgs = {static_cast<int32_t>(p.cpg), static_cast<int32_t>(p.kpg)};
+    plan.transposeBytes = 2 * p.totalC() * p.kh * p.kw * p.kpg;
+}
+
+} // namespace detail
+
 /// The dgrad plan of an instance on the dgrad of forward @p problem: the strided dgrad of
-/// a ds instance (split_c 1), or the stride-1 dgrad as a forward over dY of a wt forward
-/// instance (split_c 1). The engine takes no split-C dgrad plan (no fold launch).
+/// a ds instance (_dgrad_flex_plan), or the stride-1 dgrad as a forward over dY of a
+/// forward instance (dgrad_via_fwd_plans); without wt the filter transpose runs first,
+/// with split_c > 1 the fold last.
 inline std::optional<Plan> dgradPlan(const Instance& s, const conv_nchw_native::Problem& problem)
 {
     const auto p = directProblem(problem);
-    if(!p || s.splitC != 1)
+    if(!p)
     {
         return std::nullopt;
     }
     if(s.ds)
     {
-        if(!s.wt || !detail::capsServe(s.label, *p) || !detail::reasonOk(s, *p, true))
+        if(!detail::capsServe(s.label, *p) || !detail::reasonOk(s, *p, true))
         {
             return std::nullopt;
         }
         Plan plan;
         plan.abi = Abi::DGRAD;
-        plan.grid = {std::min(detail::items(s, *p, true), PERSIST), 1, 1};
+        auto blocks = detail::items(s, *p, true);
+        if(s.zl != 0)
+        {
+            // FwdFlexMfmaSpec.grid(): the light zero units after the items
+            const auto ph = detail::phases(s, *p);
+            const auto nxp = p->n * detail::ceilDiv(p->h, ph.sh) * detail::ceilDiv(p->w, ph.sw);
+            blocks += detail::ceilDiv(nxp, ZL_PX);
+        }
+        plan.grid = {std::min(blocks, PERSIST), 1, 1};
         const auto ho = p->ho();
         const auto wo = p->wo();
         const auto c = p->totalC();
@@ -534,9 +585,24 @@ inline std::optional<Plan> dgradPlan(const Instance& s, const conv_nchw_native::
                          i32(p->h * p->w * c),
                          i32(p->w * c),
                          i32(c)};
+        if(!s.wt)
+        {
+            detail::addTranspose(plan, *p);
+        }
+        if(s.splitC > 1)
+        {
+            // the fold over a 1x1 problem of dX's extents (fp in _dgrad_flex_plan)
+            const DirectProblem fp{p->n, p->h, p->w, 1, c, c, 1, 1, 0, 0, 1, 1, 1};
+            plan.reduceGrid = std::array<int64_t, 3>{
+                detail::ceilDiv(p->n * p->h * p->w * c, SPLIT_REDUCE_THREADS * SPLIT_REDUCE_VECTOR),
+                1,
+                1};
+            plan.reduceKernargs = detail::fwdKernargs(fp);
+            plan.workspaceBytes = detail::workspaceBytes(s, *p, true);
+        }
         return plan;
     }
-    if(!s.wt || p->stride != 1)
+    if(p->stride != 1)
     {
         return std::nullopt;
     }
@@ -559,7 +625,18 @@ inline std::optional<Plan> dgradPlan(const Instance& s, const conv_nchw_native::
     {
         return std::nullopt;
     }
-    return detail::forwardOn(s, t);
+    // dgrad_via_fwd_plans takes the tiled transpose only on channel counts of 8s (the
+    // engine ships no other)
+    if(!s.wt && (p->cpg % 8 != 0 || p->kpg % 8 != 0))
+    {
+        return std::nullopt;
+    }
+    auto plan = detail::forwardOn(s, t);
+    if(plan && !s.wt)
+    {
+        detail::addTranspose(*plan, *p);
+    }
+    return plan;
 }
 
 } // namespace hip_kernel_provider::kernel_ingestor_engine::conv_flex

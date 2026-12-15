@@ -54,18 +54,19 @@ std::string record(const std::string& direction, const std::string& problemText,
         return "D";
     }
     std::ostringstream out;
-    out << "A|" << (plan->abi == flex::Abi::DGRAD ? "dgrad" : "fwd") << "|" << join(plan->grid)
-        << "|" << plan->block << "|" << join(plan->kernargs) << "|";
+    out << "A|" << (plan->abi == flex::Abi::DGRAD ? "dgrad" : "fwd") << "|";
+    if(plan->transposeGrid)
+    {
+        out << "T:" << join(*plan->transposeGrid) << ":" << plan->transposeBlock << ":"
+            << join(plan->transposeArgs) << ";";
+    }
+    out << "C:" << join(plan->grid) << ":" << plan->block << ":" << join(plan->kernargs);
     if(plan->reduceGrid)
     {
-        out << join(*plan->reduceGrid) << "|" << flex::SPLIT_REDUCE_THREADS << "|"
-            << join(plan->kernargs);
+        out << ";R:" << join(*plan->reduceGrid) << ":" << flex::SPLIT_REDUCE_THREADS << ":"
+            << join(plan->reduceKernargs);
     }
-    else
-    {
-        out << "-|-|-";
-    }
-    out << "|" << plan->workspaceBytes;
+    out << "|" << plan->workspaceBytes << "|" << (plan->transposeGrid ? plan->transposeBytes : 0);
     return out.str();
 }
 

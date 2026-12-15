@@ -1,0 +1,6 @@
+{
+  "version": "1.0",
+  "id": "5bcf7db7-c511-5cbc-b409-a32c6c57d64a",
+  "name": "Gfx950ConvDgradAot flex split_c dispatch (conv + reduce)",
+  "dispatch_symbol": "hipkernel.gfx950_conv_dgrad_aot.flex_split_c_dispatch"
+}

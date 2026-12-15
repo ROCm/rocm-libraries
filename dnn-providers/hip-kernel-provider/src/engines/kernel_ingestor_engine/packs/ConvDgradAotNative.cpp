@@ -107,6 +107,10 @@ struct Engine
     /// kernel (its single-launch ones dispatch through dispatchSymbol).
     std::string_view nativeSplitCDispatchSymbol;
     std::string_view nativePwDispatchSymbol;
+    /// The packs of multi-launch flex kernels (make_conv_flex_kdp.py): ("transpose",
+    /// "conv") and ("conv", "reduce"). Empty: the engine ships no flex kernel.
+    std::string_view flexRtcDispatchSymbol = {};
+    std::string_view flexSplitCDispatchSymbol = {};
 };
 
 constexpr Engine GFX950_ENGINE{dgrad::GFX950,
@@ -121,7 +125,9 @@ constexpr Engine GFX950_ENGINE{dgrad::GFX950,
                                "_gfx950_conv_dgrad.problem",
                                &gfx950ConvDgradAotKpackModuleCache,
                                "hipkernel.gfx950_conv_dgrad_aot.nchw_split_c_dispatch",
-                               "hipkernel.gfx950_conv_dgrad_aot.nchw_dpw_dispatch"};
+                               "hipkernel.gfx950_conv_dgrad_aot.nchw_dpw_dispatch",
+                               "hipkernel.gfx950_conv_dgrad_aot.flex_rtc_dispatch",
+                               "hipkernel.gfx950_conv_dgrad_aot.flex_split_c_dispatch"};
 constexpr Engine GFX942_ENGINE{dgrad::GFX942,
                                "hipkernel:Gfx942ConvDgradAot",
                                "hipkernel.gfx942_conv_dgrad_aot.graph_match",
@@ -562,24 +568,28 @@ bool isFlexKernel(const KernelDefinition& kernel)
                   == std::optional<int64_t>(conv_flex::KERNEL_FAMILY);
 }
 
-/// The flex instance @p kernel describes on @p target: gfx950, a single prebuilt launch,
-/// wave size 64, and an instance_id that is a dgrad flex label (direct_dgrad_flex_mfma
-/// with wt, or a forward one with wt for the stride-1 dgrad) in the kernel's dtype.
+/// The flex instance @p kernel describes on @p target: gfx950, prebuilt code for every
+/// launch, wave size 64, and an instance_id that is a dgrad flex label (direct_dgrad_flex_mfma,
+/// or a forward one for the stride-1 dgrad) in the kernel's dtype.
 std::optional<conv_flex::Instance> flexInstance(const KernelDefinition& kernel,
                                                 const dgrad::Target& target)
 {
     const KernelMetadata metadata{kernel};
     const auto* label = metadata.stringField("instance_id");
     const auto* dtype = metadata.stringField("dtype");
-    if(target.arch != "gfx950" || !kernel.sources.empty()
-       || kernel.source.kind != KernelSourceKind::KPACK
+    const auto isKpack
+        = [](const auto& launch) { return launch.second.kind == KernelSourceKind::KPACK; };
+    const bool prebuilt = kernel.sources.empty()
+                              ? kernel.source.kind == KernelSourceKind::KPACK
+                              : std::all_of(kernel.sources.begin(), kernel.sources.end(), isKpack);
+    if(target.arch != "gfx950" || !prebuilt
        || metadata.intField("wave_size") != std::optional<int64_t>(conv_flex::WAVE_SIZE)
        || label == nullptr || dtype == nullptr)
     {
         return std::nullopt;
     }
     auto instance = conv_flex::parseInstance(*label);
-    if(!instance || !instance->wt || instance->splitC != 1 || instance->label.dtype != *dtype)
+    if(!instance || instance->label.dtype != *dtype)
     {
         HIPDNN_PLUGIN_LOG_WARN("ConvDgradAot: skipping flex kernel " << *label);
         return std::nullopt;
@@ -719,12 +729,50 @@ std::optional<dgrad::Plan> flexPlan(const MatchedProblem& matched,
     dgrad::Plan plan;
     plan.launched = p;
     plan.geometry = matched.geometry;
+    // Workspace: the transposed filter at 0, the split-C slabs after it (256-aligned).
+    auto weights = dgrad::Buffer::W;
+    int64_t end = 0;
+    if(launch->transposeGrid)
+    {
+        plan.workspaces.push_back({dgrad::Buffer::WS_T, 0, launch->transposeBytes});
+        end = launch->transposeBytes;
+        plan.steps.push_back(
+            dgrad::makeStep(dgrad::PlanKernel::FLEX_TRANSPOSE,
+                            dgrad::Abi::TRANSFORM_RTC,
+                            *launch->transposeGrid,
+                            launch->transposeBlock,
+                            {dgrad::Buffer::W, dgrad::Buffer::NONE, dgrad::Buffer::WS_T},
+                            {launch->transposeArgs[0], launch->transposeArgs[1]}));
+        weights = dgrad::Buffer::WS_T;
+    }
+    const auto convAbi
+        = launch->abi == conv_flex::Abi::DGRAD ? dgrad::Abi::DIRECT_DGRAD : dgrad::Abi::DIRECT_FWD;
+    if(launch->reduceGrid)
+    {
+        const auto offset = (end + 255) / 256 * 256;
+        plan.workspaces.push_back({dgrad::Buffer::WS_SPLIT, offset, launch->workspaceBytes});
+        plan.steps.push_back(dgrad::makeStep(
+            dgrad::PlanKernel::SELF,
+            convAbi,
+            launch->grid,
+            launch->block,
+            {dgrad::Buffer::DY, weights, dgrad::Buffer::WS_SPLIT},
+            std::vector<int32_t>(launch->kernargs.begin(), launch->kernargs.end())));
+        plan.steps.push_back(dgrad::makeStep(
+            dgrad::PlanKernel::FLEX_REDUCE,
+            dgrad::Abi::DIRECT_FWD,
+            *launch->reduceGrid,
+            conv_flex::SPLIT_REDUCE_THREADS,
+            {dgrad::Buffer::WS_SPLIT, dgrad::Buffer::W, dgrad::Buffer::DX},
+            std::vector<int32_t>(launch->reduceKernargs.begin(), launch->reduceKernargs.end())));
+        return plan;
+    }
     plan.steps.push_back(dgrad::makeStep(
         dgrad::PlanKernel::SELF,
-        launch->abi == conv_flex::Abi::DGRAD ? dgrad::Abi::DIRECT_DGRAD : dgrad::Abi::DIRECT_FWD,
+        convAbi,
         launch->grid,
         launch->block,
-        {dgrad::Buffer::DY, dgrad::Buffer::W, dgrad::Buffer::DX},
+        {dgrad::Buffer::DY, weights, dgrad::Buffer::DX},
         std::vector<int32_t>(launch->kernargs.begin(), launch->kernargs.end())));
     return plan;
 }
@@ -751,7 +799,7 @@ std::optional<StagedPlan> aotKernelPlan(const MatchedProblem& matched,
     }
     for(const auto& step : plan->steps)
     {
-        if(step.kernel != dgrad::PlanKernel::SELF
+        if(!prepared.flex && step.kernel != dgrad::PlanKernel::SELF
            && !findHelper(kernel, prepared.dtype, *prepared.instance->direct, step.kernel))
         {
             return std::nullopt;
@@ -784,6 +832,33 @@ struct NativeStagedPlan
 constexpr const char* NATIVE_CONV_LAUNCH = "conv";
 constexpr const char* NATIVE_REDUCE_LAUNCH = "reduce";
 constexpr const char* NATIVE_SCATTER_LAUNCH = "scatter";
+
+/// The launches of a flex kernel's `sources` (make_conv_flex_kdp.py): none for a single
+/// launch, else transpose (no wt), conv and reduce (split-C).
+constexpr const char* FLEX_TRANSPOSE_LAUNCH = "transpose";
+constexpr const char* FLEX_CONV_LAUNCH = "conv";
+constexpr const char* FLEX_REDUCE_LAUNCH = "reduce";
+
+std::set<std::string> flexLaunchNames(const dgrad::Plan& plan)
+{
+    std::set<std::string> names;
+    for(const auto& step : plan.steps)
+    {
+        if(step.kernel == dgrad::PlanKernel::FLEX_TRANSPOSE)
+        {
+            names.insert(FLEX_TRANSPOSE_LAUNCH);
+        }
+        else if(step.kernel == dgrad::PlanKernel::FLEX_REDUCE)
+        {
+            names.insert(FLEX_REDUCE_LAUNCH);
+        }
+    }
+    if(!names.empty())
+    {
+        names.insert(FLEX_CONV_LAUNCH);
+    }
+    return names;
+}
 
 std::set<std::string> nativeLaunchNames(const native::DgradPlan& plan)
 {
@@ -1546,9 +1621,17 @@ template <const Engine& E>
 class ConvDgradDispatchHandler : public IKernelDispatchHandler<Handle>
 {
 public:
-    explicit ConvDgradDispatchHandler(const compilation::KpackKernelLoader& loader)
+    explicit ConvDgradDispatchHandler(const compilation::KpackKernelLoader& loader,
+                                      std::set<std::string> launchNames = {})
         : _loader(loader)
+        , _launchNames(std::move(launchNames))
     {
+    }
+
+    /// The launches of a multi-launch flex pack's `sources` (empty: single-launch kernels).
+    std::set<std::string> launchNames() const override
+    {
+        return _launchNames;
     }
 
     /// The plan's caller workspace: implicit GEMM's record tables (SUB_GEMM), the MFMA
@@ -1592,6 +1675,13 @@ public:
         auto* plan = &staged->plan;
         AotPrepared scratch;
         const auto& prepared = preparedOf<E>(kernel, scratch);
+        // A flex kernel launches through the handler of exactly its plan's launches.
+        if(prepared.flex ? flexLaunchNames(*plan) != _launchNames : !_launchNames.empty())
+        {
+            throw hipdnn_plugin_sdk::HipdnnPluginException(
+                HIPDNN_PLUGIN_STATUS_BAD_PARAM,
+                engineMessage(E, "flex kernel dispatched by a handler of other launches"));
+        }
         // Read before the loop below moves each step (and its table) away.
         auto tables = tableChunks(*plan);
         std::optional<IngestorKernelCode> tableUpload;
@@ -1613,6 +1703,20 @@ public:
         std::vector<PreparedStep> steps;
         for(auto& step : plan->steps)
         {
+            if(prepared.flex)
+            {
+                // A flex plan's own launches: `sources` of a multi-launch pack.
+                const char* name = step.kernel == dgrad::PlanKernel::FLEX_TRANSPOSE
+                                       ? FLEX_TRANSPOSE_LAUNCH
+                                   : step.kernel == dgrad::PlanKernel::FLEX_REDUCE
+                                       ? FLEX_REDUCE_LAUNCH
+                                       : FLEX_CONV_LAUNCH;
+                const auto definition = _launchNames.empty()
+                                            ? KernelDefinition(kernel)
+                                            : launchKernelDefinition(kernel, name);
+                steps.push_back({loadKernel(_loader, context, definition, step), std::move(step)});
+                continue;
+            }
             if(step.kernel == dgrad::PlanKernel::SELF)
             {
                 steps.push_back({loadKernel(_loader, context, kernel, step), std::move(step)});
@@ -1815,6 +1919,7 @@ public:
 
 private:
     const compilation::KpackKernelLoader& _loader;
+    std::set<std::string> _launchNames;
 };
 
 template <const Engine& E>
@@ -1834,6 +1939,22 @@ const compilation::KpackKernelLoader& nativeLoader()
 {
     static const compilation::KpackKernelLoader s_loader(E.moduleCache());
     return s_loader;
+}
+
+template <const Engine& E>
+const ConvDgradDispatchHandler<E>& flexRtcDispatchHandler()
+{
+    static const ConvDgradDispatchHandler<E> s_handler(nativeLoader<E>(),
+                                                       {FLEX_TRANSPOSE_LAUNCH, FLEX_CONV_LAUNCH});
+    return s_handler;
+}
+
+template <const Engine& E>
+const ConvDgradDispatchHandler<E>& flexSplitCDispatchHandler()
+{
+    static const ConvDgradDispatchHandler<E> s_handler(nativeLoader<E>(),
+                                                       {FLEX_CONV_LAUNCH, FLEX_REDUCE_LAUNCH});
+    return s_handler;
 }
 
 template <const Engine& E>
@@ -1869,6 +1990,14 @@ void registerSymbols(SymbolScope<Handle>& scope)
     if(!E.nativePwDispatchSymbol.empty())
     {
         scope.add(std::string(E.nativePwDispatchSymbol), &nativePwDispatchHandler<E>());
+    }
+    if(!E.flexRtcDispatchSymbol.empty())
+    {
+        scope.add(std::string(E.flexRtcDispatchSymbol), &flexRtcDispatchHandler<E>());
+    }
+    if(!E.flexSplitCDispatchSymbol.empty())
+    {
+        scope.add(std::string(E.flexSplitCDispatchSymbol), &flexSplitCDispatchHandler<E>());
     }
 }
 

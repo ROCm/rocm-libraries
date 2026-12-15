@@ -39,7 +39,7 @@ from pathlib import Path
 import conv_aot_common as _common
 import make_conv_nchw_native_kdp as _native
 
-SPLIT_C_ALGORITHM = "direct_fwd_flex_mfma"
+TRANSPOSE_BUILDER = "build_gfx950_conv_nchw_native_aot_flex_transpose"
 
 
 def main(argv=None) -> int:
@@ -50,6 +50,13 @@ def main(argv=None) -> int:
     parser.add_argument("--labels", action="append", required=True)
     parser.add_argument("--mirror", action="store_true")
     parser.add_argument("--split-c-udd", type=Path, default=None)
+    parser.add_argument(
+        "--udd",
+        action="append",
+        default=[],
+        metavar="KIND=UDD",
+        help="dispatch of a multi-launch pack: split_c, rtc (transpose, conv) or rtc_split_c",
+    )
     parser.add_argument("--ordinal-field", default="block_q")
     parser.add_argument("--report", type=Path, default=None)
     args = parser.parse_args(argv)
@@ -83,11 +90,8 @@ def main(argv=None) -> int:
             if args.direction == "fwd":
                 if identity.direction != "direct_fwd" or knobs.get("wt"):
                     why = "the forward engine takes direct_fwd_flex_mfma without wt"
-            elif identity.direction == "direct_dgrad":
-                if not knobs.get("wt") or knobs.get("split_c", 1) != 1:
-                    why = "the dgrad engine takes direct_dgrad_flex_mfma with wt, split_c 1"
-            elif not knobs.get("wt") or knobs.get("split_c", 1) != 1:
-                why = "the dgrad engine takes a forward flex kernel with wt, split_c 1"
+            elif identity.direction not in ("direct_dgrad", "direct_fwd"):
+                why = "the dgrad engine takes dgrad flex and forward flex kernels"
         if why is None:
             kept.append((label, identity))
         else:
@@ -109,9 +113,16 @@ def main(argv=None) -> int:
             value = metadata.get(name)
             if isinstance(value, str) and any(value not in codes for codes in allowed):
                 raise SystemExit(f"{label}: {name}={value!r} is unknown to the engine's ranker")
-        is_split = spec.split_c > 1 and identity.algorithm == SPLIT_C_ALGORITHM
-        entry = {"identity": identity, "metadata": metadata, "split": is_split, "key": label}
-        (split if is_split else single).append(entry)
+        knobs = json.loads(identity.knobs) if identity.knobs else {}
+        is_split = spec.split_c > 1
+        rtc = args.direction == "dgrad" and not knobs.get("wt")
+        launches = ()
+        if rtc or is_split:
+            launches = ("transpose",) * rtc + ("conv",) + ("reduce",) * is_split
+        kind = "_".join(x for x in (("rtc" if rtc else ""), ("split_c" if is_split else "")) if x)
+        entry = {"identity": identity, "metadata": metadata, "split": is_split, "key": label,
+                 "launches": launches, "kind": kind}
+        (split if kind else single).append(entry)
         tuples[tuple(metadata[k] for k in ued["knobs"])].append(entry)
     for group in tuples.values():
         if len(group) > 1:
@@ -122,11 +133,15 @@ def main(argv=None) -> int:
     if any(n > 1 for n in final.values()):
         raise SystemExit("knob tuples still collide after the ordinal")
     engine_id = ued["id"]
-    split_udd = None
-    if split:
-        if args.split_c_udd is None:
-            parser.error("split-C instances need --split-c-udd")
-        split_udd = json.loads(args.split_c_udd.read_text())
+    udds = {}
+    for item in args.udd:
+        name, _, path = item.partition("=")
+        udds[name] = json.loads(Path(path).read_text())
+    if args.split_c_udd is not None:
+        udds.setdefault("split_c", json.loads(args.split_c_udd.read_text()))
+    for kind in sorted({e["kind"] for e in split}):
+        if kind not in udds:
+            parser.error(f"{kind} instances need --udd {kind}=<udd>")
 
     def source(builder, spec_dict):
         return {"kind": "rocke", "source": _native.NATIVE_SOURCE, "builder": builder, "spec": spec_dict}
@@ -137,15 +152,17 @@ def main(argv=None) -> int:
         spec_dict = {name: md[name] for name in _native.SPEC_FIELDS}
         digest = hashlib.sha1(label.encode()).hexdigest()[:20]
         body = {
-            "version": "1.1" if entry["split"] else "1.0",
+            "version": "1.1" if entry["launches"] else "1.0",
             "id": str(uuid.uuid5(_common.INSTANCE_UUID_NAMESPACE, label)),
             "name": f"{bundle['name']}_nchw_flex_{md['dtype']}_{digest}",
         }
-        if entry["split"]:
-            body["sources"] = {
-                "conv": source(_native.NATIVE_BUILDER, spec_dict),
-                "reduce": source(_native.SPLIT_REDUCE_BUILDER, spec_dict),
+        if entry["launches"]:
+            builders = {
+                "transpose": TRANSPOSE_BUILDER,
+                "conv": _native.NATIVE_BUILDER,
+                "reduce": _native.SPLIT_REDUCE_BUILDER,
             }
+            body["sources"] = {x: source(builders[x], spec_dict) for x in entry["launches"]}
         else:
             body["kernel_source"] = source(_native.NATIVE_BUILDER, spec_dict)
         body["metadata"] = md
@@ -177,7 +194,9 @@ def main(argv=None) -> int:
     for dtype in ("fp16", "bf16"):
         of = lambda entries: [e for e in entries if e["metadata"]["dtype"] == dtype]  # noqa: E731
         write(f"_nchw_flex_{dtype}", of(single), bundle["udd"]["id"])
-        write(f"_nchw_flex_split_c_{dtype}", of(split), split_udd["id"] if split_udd else None)
+        for kind in ("rtc", "split_c", "rtc_split_c"):
+            entries = [e for e in of(split) if e["kind"] == kind]
+            write(f"_nchw_flex_{kind}_{dtype}", entries, udds[kind]["id"] if entries else None)
 
     report = {
         "requested": len(dict.fromkeys(requested)),
