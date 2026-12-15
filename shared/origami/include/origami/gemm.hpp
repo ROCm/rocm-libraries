@@ -240,6 +240,23 @@ ORIGAMI_EXPORT bool check_lds_capacity(const hardware_t& hardware,
                         const data_type_t& b_dtype);
 
 /**
+ * @brief Check if a kernel fits in LDS
+ *
+ * A subtile kernel always passes: it lays out its own LDS and its generator refuses one
+ * that does not fit. Any other kernel takes the macro tile estimate above.
+ *
+ * @param hardware Hardware characteristics (@see origami::hardware_t)
+ * @param config Kernel configuration
+ * @param a_dtype Data type of operand A
+ * @param b_dtype Data type of operand B
+ * @return bool True if the kernel fits in LDS, false otherwise
+ */
+ORIGAMI_EXPORT bool check_kernel_lds_capacity(const hardware_t& hardware,
+                        const config_t& config,
+                        const data_type_t& a_dtype,
+                        const data_type_t& b_dtype);
+
+/**
  * @brief Check kernel feasibility short-circuit rules used before latency ranking.
  *
  * Mirrors the pre-latency rejection rules in compute_total_latency (small-tile,

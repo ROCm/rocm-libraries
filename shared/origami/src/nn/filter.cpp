@@ -22,7 +22,7 @@ filter_result_t filter_configs(const problem_t& problem,
 
   for (std::size_t i = 0; i < configs.size(); ++i) {
     const auto& config = configs[i];
-    if (!gemm::check_lds_capacity(hardware, config.mt, problem.a_dtype, problem.b_dtype) ||
+    if (!gemm::check_kernel_lds_capacity(hardware, config, problem.a_dtype, problem.b_dtype) ||
         !is_kernel_feasible(problem, hardware, config)) {
       result.rejected_indices.push_back(i);
     } else {
