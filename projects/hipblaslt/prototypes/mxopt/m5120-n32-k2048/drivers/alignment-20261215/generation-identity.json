@@ -1,0 +1,147 @@
+{
+  "base_tag": "mxopt-v15",
+  "baseline_rows": 462,
+  "candidate_rows": 472,
+  "all_baseline_matches_accepted": true,
+  "changed_rows": [
+    {
+      "case": "m4096-n32-k1280",
+      "label": "epilogue_trim_final",
+      "mode": 1,
+      "old": "2e276dccf848713c22129f16b15bd72fef174c8c9d43b2b941de6dd092c2819d",
+      "new": "4e6f8da4b936a214d30862dbc77a3f7ffd0f7deead27406581a7e4ea8adacec7"
+    },
+    {
+      "case": "m4096-n32-k1280",
+      "label": "epilogue_trim_final",
+      "mode": 0,
+      "old": "4960e67064fc246a471b71a866ea77257dc090c58778606fe2a17f5fff47bd9c",
+      "new": "d9eee711e68feb74039153351aba650a55ba1e91a79d6349fc11c4366b1b0e57"
+    },
+    {
+      "case": "m8192-n32-k1280",
+      "label": "epilogue_trim_final",
+      "mode": 1,
+      "old": "81897161e034b9b88927c312c3ac458fb5dcd37230cb555cb6e537b4e0aa40af",
+      "new": "751c9b2dea797e29767656e948cb407bd26840aa9c61aef7fd670714a3dc1577"
+    },
+    {
+      "case": "m8192-n32-k1280",
+      "label": "epilogue_trim_final",
+      "mode": 0,
+      "old": "f5676e5e7c58386d9eeb9d025c7daa16c0cf46c2f9d228fd3d4ab74853f3f39c",
+      "new": "e4dfe5b1aefe44aa8b7aed097e942ba2a3dc0af358de43f08da7ba74b0d5ce67"
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "label": "epilogue_trim_final",
+      "mode": 1,
+      "old": "830c660a4b9f688160187407eba060ad1ab15d723d802d8b64391c8d1e1d56bd",
+      "new": "091c932a144c413a398d7149e1479103a259035ef841cd2c5676a2195a3de38f"
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "label": "epilogue_trim_final",
+      "mode": 0,
+      "old": "85e664e647aeb5cdd84bbbc1a3c61ff07c48f3f79a92c64ddd0a689ceddd1750",
+      "new": "c3ed1379e20ce186b96ecbdd0bc3ce7cca9c3dcf1ebf61027bc4aa966c6e902f"
+    },
+    {
+      "case": "m5120-n32-k2048",
+      "label": "epilogue_trim_final",
+      "mode": 1,
+      "old": "34d6f185d17cb46fc17f230102a30a211a552dbb8f4a129a193184570e87ae3f",
+      "new": "77214c8a4c75b67a3183a547a164bf2d9864ff26460a8ac6d887943faa8eff8b"
+    },
+    {
+      "case": "m5120-n32-k2048",
+      "label": "epilogue_trim_final",
+      "mode": 0,
+      "old": "cf74519fe1e70675bb0569e9f2832f147b8b0906968a9a12baa723e00776872c",
+      "new": "be02e770b6ad191acc6b144e0d2b80200eb152bda8a4ef582bb393d4a66741f0"
+    },
+    {
+      "case": "m25600-n32-k6144",
+      "label": "term_trim",
+      "mode": 1,
+      "old": "6341f3ce02b3b943382caa7cce22813c0c99cc72b119a79214fcb911a1bf3976",
+      "new": "92633f95413cb68afb5f166710c427f180b938ca4ce7af74166c1cf2ec4b27af"
+    },
+    {
+      "case": "m25600-n32-k6144",
+      "label": "term_trim",
+      "mode": 0,
+      "old": "53e60f2a904cdb3aabab8b9497d1f593edf2d607a396ec519caa3128e81d0362",
+      "new": "d6310bb1dbeaa9e0213548fc87a629bfdeb99be27e5554aa375be5df072206bf"
+    }
+  ],
+  "new_rows_restore_old_epilogue_bytes": [
+    {
+      "case": "m4096-n32-k1280",
+      "mode": 1,
+      "identical": true,
+      "sha256": "2e276dccf848713c22129f16b15bd72fef174c8c9d43b2b941de6dd092c2819d"
+    },
+    {
+      "case": "m4096-n32-k1280",
+      "mode": 0,
+      "identical": true,
+      "sha256": "4960e67064fc246a471b71a866ea77257dc090c58778606fe2a17f5fff47bd9c"
+    },
+    {
+      "case": "m8192-n32-k1280",
+      "mode": 1,
+      "identical": true,
+      "sha256": "81897161e034b9b88927c312c3ac458fb5dcd37230cb555cb6e537b4e0aa40af"
+    },
+    {
+      "case": "m8192-n32-k1280",
+      "mode": 0,
+      "identical": true,
+      "sha256": "f5676e5e7c58386d9eeb9d025c7daa16c0cf46c2f9d228fd3d4ab74853f3f39c"
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "mode": 1,
+      "identical": true,
+      "sha256": "830c660a4b9f688160187407eba060ad1ab15d723d802d8b64391c8d1e1d56bd"
+    },
+    {
+      "case": "m4096-n128-k1280",
+      "mode": 0,
+      "identical": true,
+      "sha256": "85e664e647aeb5cdd84bbbc1a3c61ff07c48f3f79a92c64ddd0a689ceddd1750"
+    },
+    {
+      "case": "m5120-n32-k2048",
+      "mode": 1,
+      "identical": true,
+      "sha256": "34d6f185d17cb46fc17f230102a30a211a552dbb8f4a129a193184570e87ae3f"
+    },
+    {
+      "case": "m5120-n32-k2048",
+      "mode": 0,
+      "identical": true,
+      "sha256": "cf74519fe1e70675bb0569e9f2832f147b8b0906968a9a12baa723e00776872c"
+    },
+    {
+      "case": "m25600-n32-k6144",
+      "mode": 1,
+      "identical": true,
+      "sha256": "6341f3ce02b3b943382caa7cce22813c0c99cc72b119a79214fcb911a1bf3976"
+    },
+    {
+      "case": "m25600-n32-k6144",
+      "mode": 0,
+      "identical": true,
+      "sha256": "53e60f2a904cdb3aabab8b9497d1f593edf2d607a396ec519caa3128e81d0362"
+    }
+  ],
+  "other_rows_identical": true,
+  "all_off_identical": true,
+  "all_off_rows": 462,
+  "pass_": true,
+  "squashed_regenerated_rows": 472,
+  "squashed_matches_candidate": true,
+  "affected_rows_identical_to_measured_v14_candidate": true
+}

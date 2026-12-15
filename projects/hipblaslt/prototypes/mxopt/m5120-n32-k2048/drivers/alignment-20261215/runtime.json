@@ -1,0 +1,7 @@
+{
+  "mode": "develop",
+  "prefix": "/opt/rocm",
+  "installed_files": 56651,
+  "libamdhip64_sha256": "502c71d5f396bbb9ea881f70f25129c34bb332fab3797af2319187dc9955f1d9",
+  "libhipblaslt_sha256": "0bece06b809bab5905759a4ccf51a726ff2d204405dbc23e701a704a3bcbfcf0"
+}

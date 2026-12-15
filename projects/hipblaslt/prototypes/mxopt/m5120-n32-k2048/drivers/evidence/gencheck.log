@@ -1,0 +1,9 @@
+PASS
+ ! hack cross-tile-lds-prefetch: commit 33683e2a96 touches other hack modules ['projects/hipblaslt/tensilelite/tensilelite/Components/Subtile/mxopt/__init__.py'] (allowed only for gated hack interplay; review)
+ ! hack epilogue-trim: commit 625891a509 touches other hack modules ['projects/hipblaslt/tensilelite/tensilelite/Components/Subtile/mxopt/__init__.py'] (allowed only for gated hack interplay; review)
+ ! hack k-loop-unroll4: commit 95714c8aa1 touches other hack modules ['projects/hipblaslt/tensilelite/tensilelite/Components/Subtile/mxopt/__init__.py'] (allowed only for gated hack interplay; review)
+ ! hack mfma-lds-interleave: commit 32bf4b33cf touches other hack modules ['projects/hipblaslt/tensilelite/tensilelite/Components/Subtile/mxopt/__init__.py'] (allowed only for gated hack interplay; review)
+ ! hack specialized-epilogue: commit bd4d786211 touches other hack modules ['projects/hipblaslt/tensilelite/tensilelite/Components/Subtile/mxopt/__init__.py'] (allowed only for gated hack interplay; review)
+ ! accepted outputs changed: check list
+ ! PROPOSAL k-loop-unroll4: closest ['k-loop-unroll'] -- review overlap
+ hack LOC: [('lds-ring', 1199), ('specialized-prologue', 614), ('preshuffle-to-registers', 535), ('epilogue-trim', 498), ('kernarg-preload-loads', 344), ('AIHPBLAS-5999-compact-scales', 278), ('entry-fill', 207), ('k-loop-unroll4', 187), ('scale-preload', 187), ('AIHPBLAS-5998-preshuffle', 173), ('specialized-epilogue', 159), ('cross-tile-lds-prefetch', 123), ('activation-lookahead', 122), ('mfma-lds-interleave', 118), ('prefetch-lookahead', 111), ('aligned-scale-reads', 64)]

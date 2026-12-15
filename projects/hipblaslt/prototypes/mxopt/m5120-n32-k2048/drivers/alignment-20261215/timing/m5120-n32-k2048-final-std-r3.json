@@ -1,0 +1,3995 @@
+{
+  "shape": [
+    32,
+    5120,
+    2048
+  ],
+  "mode": "time",
+  "slots": 40,
+  "argv": [
+    "patches/rt.py",
+    "time",
+    "results/captures/develop/32_2048_5120",
+    "--out",
+    "results/m5120-n32-k2048-final-std-r3.json",
+    "--num",
+    "30",
+    "--v",
+    "prod=plain:prod:0:0",
+    "--v",
+    "tuned_p1=plain:/shared/generators/develop/projects/hipblaslt/prototypes/mxopt/m5120-n32-k2048/kernels/generated/tuned-plsin1.s:160:0x40010001:block=64,info0=0,sk=5120/32/2048/32/32/512/0",
+    "--v",
+    "tuned_p0=plain:/shared/generators/develop/projects/hipblaslt/prototypes/mxopt/m5120-n32-k2048/kernels/generated/tuned-plsin0.s:160:0x40010001:block=64,info0=0,sk=5120/32/2048/32/32/512/0",
+    "--v",
+    "epilogue_trim_final_p1=pc:/workspace/generation/changed-v2/m5120-n32-k2048--epilogue_trim_final--plsin1.s:160:0x40010001:block=128,info0=0,sk=5120/32/2048/32/32/256/0,arg.strideMXSA0=64",
+    "--v",
+    "accumulator_zero_init_p1=pc:/workspace/generation/changed-v2/m5120-n32-k2048--accumulator_zero_init--plsin1.s:160:0x40010001:block=128,info0=0,sk=5120/32/2048/32/32/256/0,arg.strideMXSA0=64",
+    "--v",
+    "epilogue_trim_final_p0=pc:/workspace/generation/changed-v2/m5120-n32-k2048--epilogue_trim_final--plsin0.s:160:0x40010001:block=128,info0=0,sk=5120/32/2048/32/32/256/0,arg.strideMXSA0=64",
+    "--v",
+    "accumulator_zero_init_p0=pc:/workspace/generation/changed-v2/m5120-n32-k2048--accumulator_zero_init--plsin0.s:160:0x40010001:block=128,info0=0,sk=5120/32/2048/32/32/256/0,arg.strideMXSA0=64",
+    "--v",
+    "pretrim_p1=pc:/shared/generators/develop/projects/hipblaslt/prototypes/mxopt/m5120-n32-k2048/kernels/generated/weight_window-plsin1.s:160:0x40010001:block=128,info0=0,sk=5120/32/2048/32/32/256/0,arg.strideMXSA0=64",
+    "--v",
+    "pretrim_p0=pc:/shared/generators/develop/projects/hipblaslt/prototypes/mxopt/m5120-n32-k2048/kernels/generated/weight_window-plsin0.s:160:0x40010001:block=128,info0=0,sk=5120/32/2048/32/32/256/0,arg.strideMXSA0=64",
+    "--v",
+    "sacL=pc:/shared/generators/develop/projects/hipblaslt/prototypes/mxopt/m5120-n32-k2048/kernels/generated/weight_window-plsin0.s:160:0x40010001:block=128,info0=0,sk=5120/32/2048/32/32/256/0,arg.strideMXSA0=64",
+    "--v",
+    "sacR=pc:/shared/generators/develop/projects/hipblaslt/prototypes/mxopt/m5120-n32-k2048/kernels/generated/weight_window-plsin0.s:160:0x40010001:block=128,info0=0,sk=5120/32/2048/32/32/256/0,arg.strideMXSA0=64"
+  ],
+  "check": {
+    "prod": {
+      "ok": true,
+      "rel_l2": 0.0016561731463298202,
+      "bad_elems": 0,
+      "max_err_over_bound": 0.4730799198150635,
+      "deterministic": true,
+      "repeat": 20,
+      "bitwise_equal_capture": true,
+      "out_sha256": "39411445ce65bf22",
+      "stress_reference": "production",
+      "stress_launches": 300,
+      "stress_mismatches": 0
+    },
+    "tuned_p1": {
+      "ok": true,
+      "rel_l2": 0.0016561731463298202,
+      "bad_elems": 0,
+      "max_err_over_bound": 0.4730799198150635,
+      "deterministic": true,
+      "repeat": 20,
+      "bitwise_equal_capture": true,
+      "out_sha256": "39411445ce65bf22",
+      "stress_reference": "production",
+      "stress_launches": 300,
+      "stress_mismatches": 0
+    },
+    "tuned_p0": {
+      "ok": true,
+      "rel_l2": 0.0016561731463298202,
+      "bad_elems": 0,
+      "max_err_over_bound": 0.4730799198150635,
+      "deterministic": true,
+      "repeat": 20,
+      "bitwise_equal_capture": true,
+      "out_sha256": "39411445ce65bf22",
+      "stress_reference": "production",
+      "stress_launches": 300,
+      "stress_mismatches": 0
+    },
+    "epilogue_trim_final_p1": {
+      "ok": true,
+      "rel_l2": 0.0016561731463298202,
+      "bad_elems": 0,
+      "max_err_over_bound": 0.4730799198150635,
+      "deterministic": true,
+      "repeat": 20,
+      "bitwise_equal_capture": true,
+      "out_sha256": "39411445ce65bf22",
+      "stress_reference": "production",
+      "stress_launches": 300,
+      "stress_mismatches": 0
+    },
+    "accumulator_zero_init_p1": {
+      "ok": true,
+      "rel_l2": 0.0016561731463298202,
+      "bad_elems": 0,
+      "max_err_over_bound": 0.4730799198150635,
+      "deterministic": true,
+      "repeat": 20,
+      "bitwise_equal_capture": true,
+      "out_sha256": "39411445ce65bf22",
+      "stress_reference": "production",
+      "stress_launches": 300,
+      "stress_mismatches": 0
+    },
+    "epilogue_trim_final_p0": {
+      "ok": true,
+      "rel_l2": 0.0016561731463298202,
+      "bad_elems": 0,
+      "max_err_over_bound": 0.4730799198150635,
+      "deterministic": true,
+      "repeat": 20,
+      "bitwise_equal_capture": true,
+      "out_sha256": "39411445ce65bf22",
+      "stress_reference": "production",
+      "stress_launches": 300,
+      "stress_mismatches": 0
+    },
+    "accumulator_zero_init_p0": {
+      "ok": true,
+      "rel_l2": 0.0016561731463298202,
+      "bad_elems": 0,
+      "max_err_over_bound": 0.4730799198150635,
+      "deterministic": true,
+      "repeat": 20,
+      "bitwise_equal_capture": true,
+      "out_sha256": "39411445ce65bf22",
+      "stress_reference": "production",
+      "stress_launches": 300,
+      "stress_mismatches": 0
+    },
+    "pretrim_p1": {
+      "ok": true,
+      "rel_l2": 0.0016561731463298202,
+      "bad_elems": 0,
+      "max_err_over_bound": 0.4730799198150635,
+      "deterministic": true,
+      "repeat": 20,
+      "bitwise_equal_capture": true,
+      "out_sha256": "39411445ce65bf22",
+      "stress_reference": "production",
+      "stress_launches": 300,
+      "stress_mismatches": 0
+    },
+    "pretrim_p0": {
+      "ok": true,
+      "rel_l2": 0.0016561731463298202,
+      "bad_elems": 0,
+      "max_err_over_bound": 0.4730799198150635,
+      "deterministic": true,
+      "repeat": 20,
+      "bitwise_equal_capture": true,
+      "out_sha256": "39411445ce65bf22",
+      "stress_reference": "production",
+      "stress_launches": 300,
+      "stress_mismatches": 0
+    },
+    "sacL": {
+      "ok": true,
+      "rel_l2": 0.0016561731463298202,
+      "bad_elems": 0,
+      "max_err_over_bound": 0.4730799198150635,
+      "deterministic": true,
+      "repeat": 20,
+      "bitwise_equal_capture": true,
+      "out_sha256": "39411445ce65bf22",
+      "stress_reference": "production",
+      "stress_launches": 300,
+      "stress_mismatches": 0
+    },
+    "sacR": {
+      "ok": true,
+      "rel_l2": 0.0016561731463298202,
+      "bad_elems": 0,
+      "max_err_over_bound": 0.4730799198150635,
+      "deterministic": true,
+      "repeat": 20,
+      "bitwise_equal_capture": true,
+      "out_sha256": "39411445ce65bf22",
+      "stress_reference": "production",
+      "stress_launches": 300,
+      "stress_mismatches": 0
+    },
+    "flydsl": {
+      "ok": true,
+      "rel_l2": 0.0016561731463298202,
+      "bad_elems": 0,
+      "max_err_over_bound": 0.4730799198150635,
+      "equal_to_unbound_fixture": true,
+      "deterministic": true,
+      "stress_launches": 300,
+      "stress_mismatches": 0,
+      "kernel_name": null
+    }
+  },
+  "variants": {
+    "prod": {
+      "label": "prod",
+      "kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
+      "hsaco": "results/captures/develop/32_2048_5120/co/22d0b517d73c4f5d.gfx950.elf",
+      "hsaco_sha256": "6f10d82ccb22eed0462594334d6be68f345035a584c8f47d6909c194e0fd0664",
+      "neg": null,
+      "temps": "percall",
+      "capture": {
+        "dir": "results/captures/develop/32_2048_5120",
+        "cap": "65",
+        "kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
+        "api": "ext",
+        "grid": [
+          80,
+          1,
+          1
+        ],
+        "block": [
+          256,
+          1,
+          1
+        ],
+        "shmem": 0,
+        "code_object": "results/captures/develop/32_2048_5120/co/22d0b517d73c4f5d.co",
+        "code_object_sha256": "9b9d236c1cf801050804d47322fe73036b83cf8ad7200c21a204ab85a7adb183",
+        "info": {
+          "backend": "hipbmm",
+          "data": "probe",
+          "solution_index": -1,
+          "call": "plain AITER; shipped config table",
+          "check": {
+            "ok": true,
+            "rel_l2": 0.001666814787313342,
+            "bad_elems": 0,
+            "max_err_over_bound": 0.47741347551345825
+          },
+          "repeat_bitwise": true,
+          "hipblaslt": {
+            "path": "/opt/rocm/lib/libhipblaslt.so.1.5",
+            "sha256": "0bece06b809bab5905759a4ccf51a726ff2d204405dbc23e701a704a3bcbfcf0"
+          },
+          "env": {
+            "ASMLAB_T": "32",
+            "LD_LIBRARY_PATH": "/opt/rocm/lib:/opt/rocm/lib/rocm_sysdeps/lib:/opt/rocm/llvm/lib:/opt/rocm/lib/host-math/lib",
+            "ASMLAB_LIB": "prod",
+            "ASMLAB_H2": "5120",
+            "ASMLAB_H1": "2048",
+            "ASMLAB_DIR": "results/captures/develop/32_2048_5120",
+            "ASMLAB_RE": "^Cijk_|^gemm_"
+          },
+          "flydsl": "0.4.0"
+        },
+        "pointer_words": [
+          [
+            32,
+            "role",
+            "W",
+            0
+          ],
+          [
+            40,
+            "role",
+            "SW",
+            0
+          ],
+          [
+            48,
+            "role",
+            "X",
+            0
+          ],
+          [
+            56,
+            "role",
+            "SX",
+            0
+          ],
+          [
+            96,
+            "buf",
+            "2",
+            0
+          ],
+          [
+            136,
+            "buf",
+            "3",
+            0
+          ],
+          [
+            144,
+            "role",
+            "Y",
+            0
+          ],
+          [
+            152,
+            "role",
+            "Y",
+            0
+          ]
+        ]
+      },
+      "input_ptrs": {
+        "W": 134365031956480,
+        "SW": 134364665282560,
+        "X": 134365868720128,
+        "SX": 134365868804096
+      },
+      "layout": "plain",
+      "grid": 0,
+      "wgm_word": "0x0",
+      "reconstructed": null,
+      "captured_resets": [],
+      "invocation": "full live torch.ops.aiter.hipb_mm, heuristic per call"
+    },
+    "tuned_p1": {
+      "label": "tuned_p1",
+      "kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_SAB_SAV_UserArgs_MT32x32x512_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PLSIN1_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG16_4_1_WGMXCC1_WQS0",
+      "hsaco": "/workspace/results/build/tuned-plsin1.a1df05004c0df1e4.hsaco",
+      "hsaco_sha256": "d6f23343db02877ce63c4706172ce20713dc7edca31dddcee86e654960b7fbe2",
+      "neg": null,
+      "temps": "percall",
+      "capture": {
+        "dir": "results/captures/develop/32_2048_5120",
+        "cap": "65",
+        "kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_SAB_SAV_UserArgs_MT32x32x512_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PLSIN1_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG16_4_1_WGMXCC1_WQS0",
+        "api": "ext",
+        "grid": [
+          160,
+          1,
+          1
+        ],
+        "block": [
+          64,
+          1,
+          1
+        ],
+        "shmem": 0,
+        "code_object": "results/captures/develop/32_2048_5120/co/22d0b517d73c4f5d.co",
+        "code_object_sha256": "9b9d236c1cf801050804d47322fe73036b83cf8ad7200c21a204ab85a7adb183",
+        "info": {
+          "backend": "hipbmm",
+          "data": "probe",
+          "solution_index": -1,
+          "call": "plain AITER; shipped config table",
+          "check": {
+            "ok": true,
+            "rel_l2": 0.001666814787313342,
+            "bad_elems": 0,
+            "max_err_over_bound": 0.47741347551345825
+          },
+          "repeat_bitwise": true,
+          "hipblaslt": {
+            "path": "/opt/rocm/lib/libhipblaslt.so.1.5",
+            "sha256": "0bece06b809bab5905759a4ccf51a726ff2d204405dbc23e701a704a3bcbfcf0"
+          },
+          "env": {
+            "ASMLAB_T": "32",
+            "LD_LIBRARY_PATH": "/opt/rocm/lib:/opt/rocm/lib/rocm_sysdeps/lib:/opt/rocm/llvm/lib:/opt/rocm/lib/host-math/lib",
+            "ASMLAB_LIB": "prod",
+            "ASMLAB_H2": "5120",
+            "ASMLAB_H1": "2048",
+            "ASMLAB_DIR": "results/captures/develop/32_2048_5120",
+            "ASMLAB_RE": "^Cijk_|^gemm_"
+          },
+          "flydsl": "0.4.0"
+        },
+        "pointer_words": [
+          [
+            32,
+            "role",
+            "W",
+            0
+          ],
+          [
+            40,
+            "role",
+            "SW",
+            0
+          ],
+          [
+            48,
+            "role",
+            "X",
+            0
+          ],
+          [
+            56,
+            "role",
+            "SX",
+            0
+          ],
+          [
+            96,
+            "buf",
+            "2",
+            0
+          ],
+          [
+            136,
+            "buf",
+            "3",
+            0
+          ],
+          [
+            144,
+            "role",
+            "Y",
+            0
+          ],
+          [
+            152,
+            "role",
+            "Y",
+            0
+          ]
+        ]
+      },
+      "input_ptrs": {
+        "W": 134365031956480,
+        "SW": 134364665282560,
+        "X": 134365868720128,
+        "SX": 134365868804096
+      },
+      "source": "/shared/generators/develop/projects/hipblaslt/prototypes/mxopt/m5120-n32-k2048/kernels/generated/tuned-plsin1.s",
+      "source_sha256": "b3952dbde56384637710fd6e1aa48e80228f19608b6ec9e33aa6ad69a1bb75dc",
+      "layout": "plain",
+      "grid": 160,
+      "wgm_word": "0x40010001",
+      "reconstructed": {
+        "settings": {
+          "streamk": {
+            "m": 5120,
+            "n": 32,
+            "k": 2048,
+            "mt0": 32,
+            "mt1": 32,
+            "du": 512,
+            "grid": 160,
+            "uniform": false
+          },
+          "block": [
+            64,
+            1,
+            1
+          ],
+          "grid": [
+            160,
+            1,
+            1
+          ],
+          "args": {
+            "numWG": 160,
+            "kernel info1": 1073807361,
+            "kernel info0": 0
+          }
+        },
+        "argument_patches": {
+          "numWG": 160,
+          "kernel info1": 1073807361,
+          "kernel info0": 0,
+          "ItersPerTile": 4,
+          "MagicNumberItersPerTile": 2147483648,
+          "MagicShiftItersPerTile": 1,
+          "SKItersPerWG": 4,
+          "skGrid": 160,
+          "skTiles": 160
+        },
+        "original_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
+        "prototype_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_SAB_SAV_UserArgs_MT32x32x512_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PLSIN1_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG16_4_1_WGMXCC1_WQS0"
+      }
+    },
+    "tuned_p0": {
+      "label": "tuned_p0",
+      "kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_SAB_SAV_UserArgs_MT32x32x512_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG16_4_1_WGMXCC1_WQS0",
+      "hsaco": "/workspace/results/build/tuned-plsin0.4e914226ff725db2.hsaco",
+      "hsaco_sha256": "e02774d42c760b664a343b9b528cb493b4e9b90dd8ec4dc93994197a44c7a195",
+      "neg": null,
+      "temps": "percall",
+      "capture": {
+        "dir": "results/captures/develop/32_2048_5120",
+        "cap": "65",
+        "kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_SAB_SAV_UserArgs_MT32x32x512_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG16_4_1_WGMXCC1_WQS0",
+        "api": "ext",
+        "grid": [
+          160,
+          1,
+          1
+        ],
+        "block": [
+          64,
+          1,
+          1
+        ],
+        "shmem": 0,
+        "code_object": "results/captures/develop/32_2048_5120/co/22d0b517d73c4f5d.co",
+        "code_object_sha256": "9b9d236c1cf801050804d47322fe73036b83cf8ad7200c21a204ab85a7adb183",
+        "info": {
+          "backend": "hipbmm",
+          "data": "probe",
+          "solution_index": -1,
+          "call": "plain AITER; shipped config table",
+          "check": {
+            "ok": true,
+            "rel_l2": 0.001666814787313342,
+            "bad_elems": 0,
+            "max_err_over_bound": 0.47741347551345825
+          },
+          "repeat_bitwise": true,
+          "hipblaslt": {
+            "path": "/opt/rocm/lib/libhipblaslt.so.1.5",
+            "sha256": "0bece06b809bab5905759a4ccf51a726ff2d204405dbc23e701a704a3bcbfcf0"
+          },
+          "env": {
+            "ASMLAB_T": "32",
+            "LD_LIBRARY_PATH": "/opt/rocm/lib:/opt/rocm/lib/rocm_sysdeps/lib:/opt/rocm/llvm/lib:/opt/rocm/lib/host-math/lib",
+            "ASMLAB_LIB": "prod",
+            "ASMLAB_H2": "5120",
+            "ASMLAB_H1": "2048",
+            "ASMLAB_DIR": "results/captures/develop/32_2048_5120",
+            "ASMLAB_RE": "^Cijk_|^gemm_"
+          },
+          "flydsl": "0.4.0"
+        },
+        "pointer_words": [
+          [
+            32,
+            "role",
+            "W",
+            0
+          ],
+          [
+            40,
+            "role",
+            "SW",
+            0
+          ],
+          [
+            48,
+            "role",
+            "X",
+            0
+          ],
+          [
+            56,
+            "role",
+            "SX",
+            0
+          ],
+          [
+            96,
+            "buf",
+            "2",
+            0
+          ],
+          [
+            136,
+            "buf",
+            "3",
+            0
+          ],
+          [
+            144,
+            "role",
+            "Y",
+            0
+          ],
+          [
+            152,
+            "role",
+            "Y",
+            0
+          ]
+        ]
+      },
+      "input_ptrs": {
+        "W": 134365031956480,
+        "SW": 134364665282560,
+        "X": 134365868720128,
+        "SX": 134365868804096
+      },
+      "source": "/shared/generators/develop/projects/hipblaslt/prototypes/mxopt/m5120-n32-k2048/kernels/generated/tuned-plsin0.s",
+      "source_sha256": "0986e92c31e70506b353f4deaeaee3013895ccd6b438f2df508deccdcf825a31",
+      "layout": "plain",
+      "grid": 160,
+      "wgm_word": "0x40010001",
+      "reconstructed": {
+        "settings": {
+          "streamk": {
+            "m": 5120,
+            "n": 32,
+            "k": 2048,
+            "mt0": 32,
+            "mt1": 32,
+            "du": 512,
+            "grid": 160,
+            "uniform": false
+          },
+          "block": [
+            64,
+            1,
+            1
+          ],
+          "grid": [
+            160,
+            1,
+            1
+          ],
+          "args": {
+            "numWG": 160,
+            "kernel info1": 1073807361,
+            "kernel info0": 0
+          }
+        },
+        "argument_patches": {
+          "numWG": 160,
+          "kernel info1": 1073807361,
+          "kernel info0": 0,
+          "ItersPerTile": 4,
+          "MagicNumberItersPerTile": 2147483648,
+          "MagicShiftItersPerTile": 1,
+          "SKItersPerWG": 4,
+          "skGrid": 160,
+          "skTiles": 160
+        },
+        "original_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
+        "prototype_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_SAB_SAV_UserArgs_MT32x32x512_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG16_4_1_WGMXCC1_WQS0"
+      }
+    },
+    "epilogue_trim_final_p1": {
+      "label": "epilogue_trim_final_p1",
+      "kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32x32_MXBE8B32_BH_Bias_SAB_SAV_UserArgs_MT32x32x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM32_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV1_MIWT1_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGAL1_MGASH1_MGCS1_MGCTP1_MGEF1_MGET1_MGFU1_MGKPL1_MGLR1_MGMI1_MGPE1_MGP1_MGRW1_MGSP1_MGSE1_MGSG1_MGWW1_NTn1_NTA4_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PLSIN1_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_4_1_WGMXCC1_WQS0",
+      "hsaco": "/workspace/results/build/m5120-n32-k2048--epilogue_trim_final--plsin1.cfa81fdb2ac83b27.hsaco",
+      "hsaco_sha256": "164432dbae2368fb9c5b6b030e407bb4bce301d85529a9b7b99f83c627cd36ef",
+      "neg": null,
+      "temps": "percall",
+      "capture": {
+        "dir": "results/captures/develop/32_2048_5120",
+        "cap": "65",
+        "kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32x32_MXBE8B32_BH_Bias_SAB_SAV_UserArgs_MT32x32x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM32_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV1_MIWT1_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGAL1_MGASH1_MGCS1_MGCTP1_MGEF1_MGET1_MGFU1_MGKPL1_MGLR1_MGMI1_MGPE1_MGP1_MGRW1_MGSP1_MGSE1_MGSG1_MGWW1_NTn1_NTA4_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PLSIN1_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_4_1_WGMXCC1_WQS0",
+        "api": "ext",
+        "grid": [
+          160,
+          1,
+          1
+        ],
+        "block": [
+          128,
+          1,
+          1
+        ],
+        "shmem": 0,
+        "code_object": "results/captures/develop/32_2048_5120/co/22d0b517d73c4f5d.co",
+        "code_object_sha256": "9b9d236c1cf801050804d47322fe73036b83cf8ad7200c21a204ab85a7adb183",
+        "info": {
+          "backend": "hipbmm",
+          "data": "probe",
+          "solution_index": -1,
+          "call": "plain AITER; shipped config table",
+          "check": {
+            "ok": true,
+            "rel_l2": 0.001666814787313342,
+            "bad_elems": 0,
+            "max_err_over_bound": 0.47741347551345825
+          },
+          "repeat_bitwise": true,
+          "hipblaslt": {
+            "path": "/opt/rocm/lib/libhipblaslt.so.1.5",
+            "sha256": "0bece06b809bab5905759a4ccf51a726ff2d204405dbc23e701a704a3bcbfcf0"
+          },
+          "env": {
+            "ASMLAB_T": "32",
+            "LD_LIBRARY_PATH": "/opt/rocm/lib:/opt/rocm/lib/rocm_sysdeps/lib:/opt/rocm/llvm/lib:/opt/rocm/lib/host-math/lib",
+            "ASMLAB_LIB": "prod",
+            "ASMLAB_H2": "5120",
+            "ASMLAB_H1": "2048",
+            "ASMLAB_DIR": "results/captures/develop/32_2048_5120",
+            "ASMLAB_RE": "^Cijk_|^gemm_"
+          },
+          "flydsl": "0.4.0"
+        },
+        "pointer_words": [
+          [
+            32,
+            "role",
+            "W",
+            0
+          ],
+          [
+            40,
+            "role",
+            "SW",
+            0
+          ],
+          [
+            48,
+            "role",
+            "X",
+            0
+          ],
+          [
+            56,
+            "role",
+            "SX",
+            0
+          ],
+          [
+            96,
+            "buf",
+            "2",
+            0
+          ],
+          [
+            136,
+            "buf",
+            "3",
+            0
+          ],
+          [
+            144,
+            "role",
+            "Y",
+            0
+          ],
+          [
+            152,
+            "role",
+            "Y",
+            0
+          ]
+        ]
+      },
+      "input_ptrs": {
+        "W": 134362863501312,
+        "SW": 134364331091968,
+        "X": 134365868720128,
+        "SX": 134365868804096
+      },
+      "source": "/workspace/generation/changed-v2/m5120-n32-k2048--epilogue_trim_final--plsin1.s",
+      "source_sha256": "77214c8a4c75b67a3183a547a164bf2d9864ff26460a8ac6d887943faa8eff8b",
+      "layout": "pc",
+      "grid": 160,
+      "wgm_word": "0x40010001",
+      "reconstructed": {
+        "settings": {
+          "streamk": {
+            "m": 5120,
+            "n": 32,
+            "k": 2048,
+            "mt0": 32,
+            "mt1": 32,
+            "du": 256,
+            "grid": 160,
+            "uniform": false
+          },
+          "block": [
+            128,
+            1,
+            1
+          ],
+          "grid": [
+            160,
+            1,
+            1
+          ],
+          "args": {
+            "numWG": 160,
+            "kernel info1": 1073807361,
+            "kernel info0": 0,
+            "strideMXSA0": 64
+          }
+        },
+        "argument_patches": {
+          "numWG": 160,
+          "kernel info1": 1073807361,
+          "kernel info0": 0,
+          "strideMXSA0": 64,
+          "ItersPerTile": 8,
+          "MagicNumberItersPerTile": 2147483648,
+          "MagicShiftItersPerTile": 2,
+          "SKItersPerWG": 8,
+          "skGrid": 160,
+          "skTiles": 160
+        },
+        "original_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
+        "prototype_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32x32_MXBE8B32_BH_Bias_SAB_SAV_UserArgs_MT32x32x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM32_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV1_MIWT1_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGAL1_MGASH1_MGCS1_MGCTP1_MGEF1_MGET1_MGFU1_MGKPL1_MGLR1_MGMI1_MGPE1_MGP1_MGRW1_MGSP1_MGSE1_MGSG1_MGWW1_NTn1_NTA4_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PLSIN1_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_4_1_WGMXCC1_WQS0"
+      }
+    },
+    "accumulator_zero_init_p1": {
+      "label": "accumulator_zero_init_p1",
+      "kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32x32_MXBE8B32_BH_Bias_SAB_SAV_UserArgs_MT32x32x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM32_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV1_MIWT1_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGAL1_MGASH1_MGCS1_MGCTP1_MGEF1_MGET1_MGFU1_MGKPL1_MGLR1_MGMI1_MGPE1_MGP1_MGRW1_MGSP1_MGSE1_MGSG1_MGWW1_NTn1_NTA4_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PLSIN1_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_4_1_WGMXCC1_WQS0",
+      "hsaco": "/workspace/results/build/m5120-n32-k2048--accumulator_zero_init--plsin1.bb82c538c425aa79.hsaco",
+      "hsaco_sha256": "c03a84ef4864e0899a308d2b46aca468231b1dd16a06dc4f83a81169e11aef50",
+      "neg": null,
+      "temps": "percall",
+      "capture": {
+        "dir": "results/captures/develop/32_2048_5120",
+        "cap": "65",
+        "kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32x32_MXBE8B32_BH_Bias_SAB_SAV_UserArgs_MT32x32x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM32_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV1_MIWT1_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGAL1_MGASH1_MGCS1_MGCTP1_MGEF1_MGET1_MGFU1_MGKPL1_MGLR1_MGMI1_MGPE1_MGP1_MGRW1_MGSP1_MGSE1_MGSG1_MGWW1_NTn1_NTA4_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PLSIN1_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_4_1_WGMXCC1_WQS0",
+        "api": "ext",
+        "grid": [
+          160,
+          1,
+          1
+        ],
+        "block": [
+          128,
+          1,
+          1
+        ],
+        "shmem": 0,
+        "code_object": "results/captures/develop/32_2048_5120/co/22d0b517d73c4f5d.co",
+        "code_object_sha256": "9b9d236c1cf801050804d47322fe73036b83cf8ad7200c21a204ab85a7adb183",
+        "info": {
+          "backend": "hipbmm",
+          "data": "probe",
+          "solution_index": -1,
+          "call": "plain AITER; shipped config table",
+          "check": {
+            "ok": true,
+            "rel_l2": 0.001666814787313342,
+            "bad_elems": 0,
+            "max_err_over_bound": 0.47741347551345825
+          },
+          "repeat_bitwise": true,
+          "hipblaslt": {
+            "path": "/opt/rocm/lib/libhipblaslt.so.1.5",
+            "sha256": "0bece06b809bab5905759a4ccf51a726ff2d204405dbc23e701a704a3bcbfcf0"
+          },
+          "env": {
+            "ASMLAB_T": "32",
+            "LD_LIBRARY_PATH": "/opt/rocm/lib:/opt/rocm/lib/rocm_sysdeps/lib:/opt/rocm/llvm/lib:/opt/rocm/lib/host-math/lib",
+            "ASMLAB_LIB": "prod",
+            "ASMLAB_H2": "5120",
+            "ASMLAB_H1": "2048",
+            "ASMLAB_DIR": "results/captures/develop/32_2048_5120",
+            "ASMLAB_RE": "^Cijk_|^gemm_"
+          },
+          "flydsl": "0.4.0"
+        },
+        "pointer_words": [
+          [
+            32,
+            "role",
+            "W",
+            0
+          ],
+          [
+            40,
+            "role",
+            "SW",
+            0
+          ],
+          [
+            48,
+            "role",
+            "X",
+            0
+          ],
+          [
+            56,
+            "role",
+            "SX",
+            0
+          ],
+          [
+            96,
+            "buf",
+            "2",
+            0
+          ],
+          [
+            136,
+            "buf",
+            "3",
+            0
+          ],
+          [
+            144,
+            "role",
+            "Y",
+            0
+          ],
+          [
+            152,
+            "role",
+            "Y",
+            0
+          ]
+        ]
+      },
+      "input_ptrs": {
+        "W": 134362863501312,
+        "SW": 134364331091968,
+        "X": 134365868720128,
+        "SX": 134365868804096
+      },
+      "source": "/workspace/generation/changed-v2/m5120-n32-k2048--accumulator_zero_init--plsin1.s",
+      "source_sha256": "34d6f185d17cb46fc17f230102a30a211a552dbb8f4a129a193184570e87ae3f",
+      "layout": "pc",
+      "grid": 160,
+      "wgm_word": "0x40010001",
+      "reconstructed": {
+        "settings": {
+          "streamk": {
+            "m": 5120,
+            "n": 32,
+            "k": 2048,
+            "mt0": 32,
+            "mt1": 32,
+            "du": 256,
+            "grid": 160,
+            "uniform": false
+          },
+          "block": [
+            128,
+            1,
+            1
+          ],
+          "grid": [
+            160,
+            1,
+            1
+          ],
+          "args": {
+            "numWG": 160,
+            "kernel info1": 1073807361,
+            "kernel info0": 0,
+            "strideMXSA0": 64
+          }
+        },
+        "argument_patches": {
+          "numWG": 160,
+          "kernel info1": 1073807361,
+          "kernel info0": 0,
+          "strideMXSA0": 64,
+          "ItersPerTile": 8,
+          "MagicNumberItersPerTile": 2147483648,
+          "MagicShiftItersPerTile": 2,
+          "SKItersPerWG": 8,
+          "skGrid": 160,
+          "skTiles": 160
+        },
+        "original_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
+        "prototype_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32x32_MXBE8B32_BH_Bias_SAB_SAV_UserArgs_MT32x32x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM32_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV1_MIWT1_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGAL1_MGASH1_MGCS1_MGCTP1_MGEF1_MGET1_MGFU1_MGKPL1_MGLR1_MGMI1_MGPE1_MGP1_MGRW1_MGSP1_MGSE1_MGSG1_MGWW1_NTn1_NTA4_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PLSIN1_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_4_1_WGMXCC1_WQS0"
+      }
+    },
+    "epilogue_trim_final_p0": {
+      "label": "epilogue_trim_final_p0",
+      "kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32x32_MXBE8B32_BH_Bias_SAB_SAV_UserArgs_MT32x32x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM32_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV1_MIWT1_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGAL1_MGASH1_MGCS1_MGCTP1_MGEF1_MGET1_MGFU1_MGKPL1_MGLR1_MGMI1_MGPE1_MGP1_MGRW1_MGSP1_MGSE1_MGSG1_MGWW1_NTn1_NTA4_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_4_1_WGMXCC1_WQS0",
+      "hsaco": "/workspace/results/build/m5120-n32-k2048--epilogue_trim_final--plsin0.5afdc0adf6bdb604.hsaco",
+      "hsaco_sha256": "51493c9724df6cb50f277deb35b7f005a755ed10e369f3c5cd7bb1f85daa1709",
+      "neg": null,
+      "temps": "percall",
+      "capture": {
+        "dir": "results/captures/develop/32_2048_5120",
+        "cap": "65",
+        "kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32x32_MXBE8B32_BH_Bias_SAB_SAV_UserArgs_MT32x32x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM32_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV1_MIWT1_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGAL1_MGASH1_MGCS1_MGCTP1_MGEF1_MGET1_MGFU1_MGKPL1_MGLR1_MGMI1_MGPE1_MGP1_MGRW1_MGSP1_MGSE1_MGSG1_MGWW1_NTn1_NTA4_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_4_1_WGMXCC1_WQS0",
+        "api": "ext",
+        "grid": [
+          160,
+          1,
+          1
+        ],
+        "block": [
+          128,
+          1,
+          1
+        ],
+        "shmem": 0,
+        "code_object": "results/captures/develop/32_2048_5120/co/22d0b517d73c4f5d.co",
+        "code_object_sha256": "9b9d236c1cf801050804d47322fe73036b83cf8ad7200c21a204ab85a7adb183",
+        "info": {
+          "backend": "hipbmm",
+          "data": "probe",
+          "solution_index": -1,
+          "call": "plain AITER; shipped config table",
+          "check": {
+            "ok": true,
+            "rel_l2": 0.001666814787313342,
+            "bad_elems": 0,
+            "max_err_over_bound": 0.47741347551345825
+          },
+          "repeat_bitwise": true,
+          "hipblaslt": {
+            "path": "/opt/rocm/lib/libhipblaslt.so.1.5",
+            "sha256": "0bece06b809bab5905759a4ccf51a726ff2d204405dbc23e701a704a3bcbfcf0"
+          },
+          "env": {
+            "ASMLAB_T": "32",
+            "LD_LIBRARY_PATH": "/opt/rocm/lib:/opt/rocm/lib/rocm_sysdeps/lib:/opt/rocm/llvm/lib:/opt/rocm/lib/host-math/lib",
+            "ASMLAB_LIB": "prod",
+            "ASMLAB_H2": "5120",
+            "ASMLAB_H1": "2048",
+            "ASMLAB_DIR": "results/captures/develop/32_2048_5120",
+            "ASMLAB_RE": "^Cijk_|^gemm_"
+          },
+          "flydsl": "0.4.0"
+        },
+        "pointer_words": [
+          [
+            32,
+            "role",
+            "W",
+            0
+          ],
+          [
+            40,
+            "role",
+            "SW",
+            0
+          ],
+          [
+            48,
+            "role",
+            "X",
+            0
+          ],
+          [
+            56,
+            "role",
+            "SX",
+            0
+          ],
+          [
+            96,
+            "buf",
+            "2",
+            0
+          ],
+          [
+            136,
+            "buf",
+            "3",
+            0
+          ],
+          [
+            144,
+            "role",
+            "Y",
+            0
+          ],
+          [
+            152,
+            "role",
+            "Y",
+            0
+          ]
+        ]
+      },
+      "input_ptrs": {
+        "W": 134362863501312,
+        "SW": 134364331091968,
+        "X": 134365868720128,
+        "SX": 134365868804096
+      },
+      "source": "/workspace/generation/changed-v2/m5120-n32-k2048--epilogue_trim_final--plsin0.s",
+      "source_sha256": "be02e770b6ad191acc6b144e0d2b80200eb152bda8a4ef582bb393d4a66741f0",
+      "layout": "pc",
+      "grid": 160,
+      "wgm_word": "0x40010001",
+      "reconstructed": {
+        "settings": {
+          "streamk": {
+            "m": 5120,
+            "n": 32,
+            "k": 2048,
+            "mt0": 32,
+            "mt1": 32,
+            "du": 256,
+            "grid": 160,
+            "uniform": false
+          },
+          "block": [
+            128,
+            1,
+            1
+          ],
+          "grid": [
+            160,
+            1,
+            1
+          ],
+          "args": {
+            "numWG": 160,
+            "kernel info1": 1073807361,
+            "kernel info0": 0,
+            "strideMXSA0": 64
+          }
+        },
+        "argument_patches": {
+          "numWG": 160,
+          "kernel info1": 1073807361,
+          "kernel info0": 0,
+          "strideMXSA0": 64,
+          "ItersPerTile": 8,
+          "MagicNumberItersPerTile": 2147483648,
+          "MagicShiftItersPerTile": 2,
+          "SKItersPerWG": 8,
+          "skGrid": 160,
+          "skTiles": 160
+        },
+        "original_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
+        "prototype_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32x32_MXBE8B32_BH_Bias_SAB_SAV_UserArgs_MT32x32x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM32_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV1_MIWT1_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGAL1_MGASH1_MGCS1_MGCTP1_MGEF1_MGET1_MGFU1_MGKPL1_MGLR1_MGMI1_MGPE1_MGP1_MGRW1_MGSP1_MGSE1_MGSG1_MGWW1_NTn1_NTA4_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_4_1_WGMXCC1_WQS0"
+      }
+    },
+    "accumulator_zero_init_p0": {
+      "label": "accumulator_zero_init_p0",
+      "kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32x32_MXBE8B32_BH_Bias_SAB_SAV_UserArgs_MT32x32x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM32_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV1_MIWT1_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGAL1_MGASH1_MGCS1_MGCTP1_MGEF1_MGET1_MGFU1_MGKPL1_MGLR1_MGMI1_MGPE1_MGP1_MGRW1_MGSP1_MGSE1_MGSG1_MGWW1_NTn1_NTA4_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_4_1_WGMXCC1_WQS0",
+      "hsaco": "/workspace/results/build/m5120-n32-k2048--accumulator_zero_init--plsin0.c918f203b0cd5928.hsaco",
+      "hsaco_sha256": "ae17935f2b041bb7d4ce0de080cbf364a7286cf264062c140daf0bf9d3f5bcc0",
+      "neg": null,
+      "temps": "percall",
+      "capture": {
+        "dir": "results/captures/develop/32_2048_5120",
+        "cap": "65",
+        "kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32x32_MXBE8B32_BH_Bias_SAB_SAV_UserArgs_MT32x32x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM32_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV1_MIWT1_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGAL1_MGASH1_MGCS1_MGCTP1_MGEF1_MGET1_MGFU1_MGKPL1_MGLR1_MGMI1_MGPE1_MGP1_MGRW1_MGSP1_MGSE1_MGSG1_MGWW1_NTn1_NTA4_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_4_1_WGMXCC1_WQS0",
+        "api": "ext",
+        "grid": [
+          160,
+          1,
+          1
+        ],
+        "block": [
+          128,
+          1,
+          1
+        ],
+        "shmem": 0,
+        "code_object": "results/captures/develop/32_2048_5120/co/22d0b517d73c4f5d.co",
+        "code_object_sha256": "9b9d236c1cf801050804d47322fe73036b83cf8ad7200c21a204ab85a7adb183",
+        "info": {
+          "backend": "hipbmm",
+          "data": "probe",
+          "solution_index": -1,
+          "call": "plain AITER; shipped config table",
+          "check": {
+            "ok": true,
+            "rel_l2": 0.001666814787313342,
+            "bad_elems": 0,
+            "max_err_over_bound": 0.47741347551345825
+          },
+          "repeat_bitwise": true,
+          "hipblaslt": {
+            "path": "/opt/rocm/lib/libhipblaslt.so.1.5",
+            "sha256": "0bece06b809bab5905759a4ccf51a726ff2d204405dbc23e701a704a3bcbfcf0"
+          },
+          "env": {
+            "ASMLAB_T": "32",
+            "LD_LIBRARY_PATH": "/opt/rocm/lib:/opt/rocm/lib/rocm_sysdeps/lib:/opt/rocm/llvm/lib:/opt/rocm/lib/host-math/lib",
+            "ASMLAB_LIB": "prod",
+            "ASMLAB_H2": "5120",
+            "ASMLAB_H1": "2048",
+            "ASMLAB_DIR": "results/captures/develop/32_2048_5120",
+            "ASMLAB_RE": "^Cijk_|^gemm_"
+          },
+          "flydsl": "0.4.0"
+        },
+        "pointer_words": [
+          [
+            32,
+            "role",
+            "W",
+            0
+          ],
+          [
+            40,
+            "role",
+            "SW",
+            0
+          ],
+          [
+            48,
+            "role",
+            "X",
+            0
+          ],
+          [
+            56,
+            "role",
+            "SX",
+            0
+          ],
+          [
+            96,
+            "buf",
+            "2",
+            0
+          ],
+          [
+            136,
+            "buf",
+            "3",
+            0
+          ],
+          [
+            144,
+            "role",
+            "Y",
+            0
+          ],
+          [
+            152,
+            "role",
+            "Y",
+            0
+          ]
+        ]
+      },
+      "input_ptrs": {
+        "W": 134362863501312,
+        "SW": 134364331091968,
+        "X": 134365868720128,
+        "SX": 134365868804096
+      },
+      "source": "/workspace/generation/changed-v2/m5120-n32-k2048--accumulator_zero_init--plsin0.s",
+      "source_sha256": "cf74519fe1e70675bb0569e9f2832f147b8b0906968a9a12baa723e00776872c",
+      "layout": "pc",
+      "grid": 160,
+      "wgm_word": "0x40010001",
+      "reconstructed": {
+        "settings": {
+          "streamk": {
+            "m": 5120,
+            "n": 32,
+            "k": 2048,
+            "mt0": 32,
+            "mt1": 32,
+            "du": 256,
+            "grid": 160,
+            "uniform": false
+          },
+          "block": [
+            128,
+            1,
+            1
+          ],
+          "grid": [
+            160,
+            1,
+            1
+          ],
+          "args": {
+            "numWG": 160,
+            "kernel info1": 1073807361,
+            "kernel info0": 0,
+            "strideMXSA0": 64
+          }
+        },
+        "argument_patches": {
+          "numWG": 160,
+          "kernel info1": 1073807361,
+          "kernel info0": 0,
+          "strideMXSA0": 64,
+          "ItersPerTile": 8,
+          "MagicNumberItersPerTile": 2147483648,
+          "MagicShiftItersPerTile": 2,
+          "SKItersPerWG": 8,
+          "skGrid": 160,
+          "skTiles": 160
+        },
+        "original_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
+        "prototype_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32x32_MXBE8B32_BH_Bias_SAB_SAV_UserArgs_MT32x32x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM32_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV1_MIWT1_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGAL1_MGASH1_MGCS1_MGCTP1_MGEF1_MGET1_MGFU1_MGKPL1_MGLR1_MGMI1_MGPE1_MGP1_MGRW1_MGSP1_MGSE1_MGSG1_MGWW1_NTn1_NTA4_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_4_1_WGMXCC1_WQS0"
+      }
+    },
+    "pretrim_p1": {
+      "label": "pretrim_p1",
+      "kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32x32_MXBE8B32_BH_Bias_SAB_SAV_UserArgs_MT32x32x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM32_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV1_MIWT1_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGAL1_MGASH1_MGCS1_MGCTP1_MGEF1_MGFU1_MGKPL1_MGLR1_MGMI1_MGPE1_MGP1_MGRW1_MGSP1_MGSE1_MGSG1_MGWW1_NTn1_NTA4_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PLSIN1_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_4_1_WGMXCC1_WQS0",
+      "hsaco": "/workspace/results/build/weight_window-plsin1.4e4583ea770b59cd.hsaco",
+      "hsaco_sha256": "10794f5a197a311128e96280de6259a30058712a958c3b94138f6adbce9aa430",
+      "neg": null,
+      "temps": "percall",
+      "capture": {
+        "dir": "results/captures/develop/32_2048_5120",
+        "cap": "65",
+        "kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32x32_MXBE8B32_BH_Bias_SAB_SAV_UserArgs_MT32x32x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM32_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV1_MIWT1_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGAL1_MGASH1_MGCS1_MGCTP1_MGEF1_MGFU1_MGKPL1_MGLR1_MGMI1_MGPE1_MGP1_MGRW1_MGSP1_MGSE1_MGSG1_MGWW1_NTn1_NTA4_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PLSIN1_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_4_1_WGMXCC1_WQS0",
+        "api": "ext",
+        "grid": [
+          160,
+          1,
+          1
+        ],
+        "block": [
+          128,
+          1,
+          1
+        ],
+        "shmem": 0,
+        "code_object": "results/captures/develop/32_2048_5120/co/22d0b517d73c4f5d.co",
+        "code_object_sha256": "9b9d236c1cf801050804d47322fe73036b83cf8ad7200c21a204ab85a7adb183",
+        "info": {
+          "backend": "hipbmm",
+          "data": "probe",
+          "solution_index": -1,
+          "call": "plain AITER; shipped config table",
+          "check": {
+            "ok": true,
+            "rel_l2": 0.001666814787313342,
+            "bad_elems": 0,
+            "max_err_over_bound": 0.47741347551345825
+          },
+          "repeat_bitwise": true,
+          "hipblaslt": {
+            "path": "/opt/rocm/lib/libhipblaslt.so.1.5",
+            "sha256": "0bece06b809bab5905759a4ccf51a726ff2d204405dbc23e701a704a3bcbfcf0"
+          },
+          "env": {
+            "ASMLAB_T": "32",
+            "LD_LIBRARY_PATH": "/opt/rocm/lib:/opt/rocm/lib/rocm_sysdeps/lib:/opt/rocm/llvm/lib:/opt/rocm/lib/host-math/lib",
+            "ASMLAB_LIB": "prod",
+            "ASMLAB_H2": "5120",
+            "ASMLAB_H1": "2048",
+            "ASMLAB_DIR": "results/captures/develop/32_2048_5120",
+            "ASMLAB_RE": "^Cijk_|^gemm_"
+          },
+          "flydsl": "0.4.0"
+        },
+        "pointer_words": [
+          [
+            32,
+            "role",
+            "W",
+            0
+          ],
+          [
+            40,
+            "role",
+            "SW",
+            0
+          ],
+          [
+            48,
+            "role",
+            "X",
+            0
+          ],
+          [
+            56,
+            "role",
+            "SX",
+            0
+          ],
+          [
+            96,
+            "buf",
+            "2",
+            0
+          ],
+          [
+            136,
+            "buf",
+            "3",
+            0
+          ],
+          [
+            144,
+            "role",
+            "Y",
+            0
+          ],
+          [
+            152,
+            "role",
+            "Y",
+            0
+          ]
+        ]
+      },
+      "input_ptrs": {
+        "W": 134362863501312,
+        "SW": 134364331091968,
+        "X": 134365868720128,
+        "SX": 134365868804096
+      },
+      "source": "/shared/generators/develop/projects/hipblaslt/prototypes/mxopt/m5120-n32-k2048/kernels/generated/weight_window-plsin1.s",
+      "source_sha256": "df4305f325db1c49435cbe7da0a50faf92de899ffd79049be9c08faa295dbd70",
+      "layout": "pc",
+      "grid": 160,
+      "wgm_word": "0x40010001",
+      "reconstructed": {
+        "settings": {
+          "streamk": {
+            "m": 5120,
+            "n": 32,
+            "k": 2048,
+            "mt0": 32,
+            "mt1": 32,
+            "du": 256,
+            "grid": 160,
+            "uniform": false
+          },
+          "block": [
+            128,
+            1,
+            1
+          ],
+          "grid": [
+            160,
+            1,
+            1
+          ],
+          "args": {
+            "numWG": 160,
+            "kernel info1": 1073807361,
+            "kernel info0": 0,
+            "strideMXSA0": 64
+          }
+        },
+        "argument_patches": {
+          "numWG": 160,
+          "kernel info1": 1073807361,
+          "kernel info0": 0,
+          "strideMXSA0": 64,
+          "ItersPerTile": 8,
+          "MagicNumberItersPerTile": 2147483648,
+          "MagicShiftItersPerTile": 2,
+          "SKItersPerWG": 8,
+          "skGrid": 160,
+          "skTiles": 160
+        },
+        "original_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
+        "prototype_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32x32_MXBE8B32_BH_Bias_SAB_SAV_UserArgs_MT32x32x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM32_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV1_MIWT1_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGAL1_MGASH1_MGCS1_MGCTP1_MGEF1_MGFU1_MGKPL1_MGLR1_MGMI1_MGPE1_MGP1_MGRW1_MGSP1_MGSE1_MGSG1_MGWW1_NTn1_NTA4_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PLSIN1_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_4_1_WGMXCC1_WQS0"
+      }
+    },
+    "pretrim_p0": {
+      "label": "pretrim_p0",
+      "kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32x32_MXBE8B32_BH_Bias_SAB_SAV_UserArgs_MT32x32x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM32_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV1_MIWT1_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGAL1_MGASH1_MGCS1_MGCTP1_MGEF1_MGFU1_MGKPL1_MGLR1_MGMI1_MGPE1_MGP1_MGRW1_MGSP1_MGSE1_MGSG1_MGWW1_NTn1_NTA4_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_4_1_WGMXCC1_WQS0",
+      "hsaco": "/workspace/results/build/weight_window-plsin0.2d2c289788267b97.hsaco",
+      "hsaco_sha256": "d5f06a432e4e6236585a905cb5bff1aed58a311191e0533ff71deee2020954bc",
+      "neg": null,
+      "temps": "percall",
+      "capture": {
+        "dir": "results/captures/develop/32_2048_5120",
+        "cap": "65",
+        "kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32x32_MXBE8B32_BH_Bias_SAB_SAV_UserArgs_MT32x32x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM32_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV1_MIWT1_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGAL1_MGASH1_MGCS1_MGCTP1_MGEF1_MGFU1_MGKPL1_MGLR1_MGMI1_MGPE1_MGP1_MGRW1_MGSP1_MGSE1_MGSG1_MGWW1_NTn1_NTA4_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_4_1_WGMXCC1_WQS0",
+        "api": "ext",
+        "grid": [
+          160,
+          1,
+          1
+        ],
+        "block": [
+          128,
+          1,
+          1
+        ],
+        "shmem": 0,
+        "code_object": "results/captures/develop/32_2048_5120/co/22d0b517d73c4f5d.co",
+        "code_object_sha256": "9b9d236c1cf801050804d47322fe73036b83cf8ad7200c21a204ab85a7adb183",
+        "info": {
+          "backend": "hipbmm",
+          "data": "probe",
+          "solution_index": -1,
+          "call": "plain AITER; shipped config table",
+          "check": {
+            "ok": true,
+            "rel_l2": 0.001666814787313342,
+            "bad_elems": 0,
+            "max_err_over_bound": 0.47741347551345825
+          },
+          "repeat_bitwise": true,
+          "hipblaslt": {
+            "path": "/opt/rocm/lib/libhipblaslt.so.1.5",
+            "sha256": "0bece06b809bab5905759a4ccf51a726ff2d204405dbc23e701a704a3bcbfcf0"
+          },
+          "env": {
+            "ASMLAB_T": "32",
+            "LD_LIBRARY_PATH": "/opt/rocm/lib:/opt/rocm/lib/rocm_sysdeps/lib:/opt/rocm/llvm/lib:/opt/rocm/lib/host-math/lib",
+            "ASMLAB_LIB": "prod",
+            "ASMLAB_H2": "5120",
+            "ASMLAB_H1": "2048",
+            "ASMLAB_DIR": "results/captures/develop/32_2048_5120",
+            "ASMLAB_RE": "^Cijk_|^gemm_"
+          },
+          "flydsl": "0.4.0"
+        },
+        "pointer_words": [
+          [
+            32,
+            "role",
+            "W",
+            0
+          ],
+          [
+            40,
+            "role",
+            "SW",
+            0
+          ],
+          [
+            48,
+            "role",
+            "X",
+            0
+          ],
+          [
+            56,
+            "role",
+            "SX",
+            0
+          ],
+          [
+            96,
+            "buf",
+            "2",
+            0
+          ],
+          [
+            136,
+            "buf",
+            "3",
+            0
+          ],
+          [
+            144,
+            "role",
+            "Y",
+            0
+          ],
+          [
+            152,
+            "role",
+            "Y",
+            0
+          ]
+        ]
+      },
+      "input_ptrs": {
+        "W": 134362863501312,
+        "SW": 134364331091968,
+        "X": 134365868720128,
+        "SX": 134365868804096
+      },
+      "source": "/shared/generators/develop/projects/hipblaslt/prototypes/mxopt/m5120-n32-k2048/kernels/generated/weight_window-plsin0.s",
+      "source_sha256": "828db658a93171cf217ed7cc51402dfcc5245cee41bab88f7ef05b9850910d92",
+      "layout": "pc",
+      "grid": 160,
+      "wgm_word": "0x40010001",
+      "reconstructed": {
+        "settings": {
+          "streamk": {
+            "m": 5120,
+            "n": 32,
+            "k": 2048,
+            "mt0": 32,
+            "mt1": 32,
+            "du": 256,
+            "grid": 160,
+            "uniform": false
+          },
+          "block": [
+            128,
+            1,
+            1
+          ],
+          "grid": [
+            160,
+            1,
+            1
+          ],
+          "args": {
+            "numWG": 160,
+            "kernel info1": 1073807361,
+            "kernel info0": 0,
+            "strideMXSA0": 64
+          }
+        },
+        "argument_patches": {
+          "numWG": 160,
+          "kernel info1": 1073807361,
+          "kernel info0": 0,
+          "strideMXSA0": 64,
+          "ItersPerTile": 8,
+          "MagicNumberItersPerTile": 2147483648,
+          "MagicShiftItersPerTile": 2,
+          "SKItersPerWG": 8,
+          "skGrid": 160,
+          "skTiles": 160
+        },
+        "original_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
+        "prototype_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32x32_MXBE8B32_BH_Bias_SAB_SAV_UserArgs_MT32x32x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM32_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV1_MIWT1_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGAL1_MGASH1_MGCS1_MGCTP1_MGEF1_MGFU1_MGKPL1_MGLR1_MGMI1_MGPE1_MGP1_MGRW1_MGSP1_MGSE1_MGSG1_MGWW1_NTn1_NTA4_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_4_1_WGMXCC1_WQS0"
+      }
+    },
+    "sacL": {
+      "label": "sacL",
+      "kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32x32_MXBE8B32_BH_Bias_SAB_SAV_UserArgs_MT32x32x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM32_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV1_MIWT1_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGAL1_MGASH1_MGCS1_MGCTP1_MGEF1_MGFU1_MGKPL1_MGLR1_MGMI1_MGPE1_MGP1_MGRW1_MGSP1_MGSE1_MGSG1_MGWW1_NTn1_NTA4_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_4_1_WGMXCC1_WQS0",
+      "hsaco": "/workspace/results/build/weight_window-plsin0.2d2c289788267b97.hsaco",
+      "hsaco_sha256": "d5f06a432e4e6236585a905cb5bff1aed58a311191e0533ff71deee2020954bc",
+      "neg": null,
+      "temps": "percall",
+      "capture": {
+        "dir": "results/captures/develop/32_2048_5120",
+        "cap": "65",
+        "kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32x32_MXBE8B32_BH_Bias_SAB_SAV_UserArgs_MT32x32x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM32_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV1_MIWT1_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGAL1_MGASH1_MGCS1_MGCTP1_MGEF1_MGFU1_MGKPL1_MGLR1_MGMI1_MGPE1_MGP1_MGRW1_MGSP1_MGSE1_MGSG1_MGWW1_NTn1_NTA4_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_4_1_WGMXCC1_WQS0",
+        "api": "ext",
+        "grid": [
+          160,
+          1,
+          1
+        ],
+        "block": [
+          128,
+          1,
+          1
+        ],
+        "shmem": 0,
+        "code_object": "results/captures/develop/32_2048_5120/co/22d0b517d73c4f5d.co",
+        "code_object_sha256": "9b9d236c1cf801050804d47322fe73036b83cf8ad7200c21a204ab85a7adb183",
+        "info": {
+          "backend": "hipbmm",
+          "data": "probe",
+          "solution_index": -1,
+          "call": "plain AITER; shipped config table",
+          "check": {
+            "ok": true,
+            "rel_l2": 0.001666814787313342,
+            "bad_elems": 0,
+            "max_err_over_bound": 0.47741347551345825
+          },
+          "repeat_bitwise": true,
+          "hipblaslt": {
+            "path": "/opt/rocm/lib/libhipblaslt.so.1.5",
+            "sha256": "0bece06b809bab5905759a4ccf51a726ff2d204405dbc23e701a704a3bcbfcf0"
+          },
+          "env": {
+            "ASMLAB_T": "32",
+            "LD_LIBRARY_PATH": "/opt/rocm/lib:/opt/rocm/lib/rocm_sysdeps/lib:/opt/rocm/llvm/lib:/opt/rocm/lib/host-math/lib",
+            "ASMLAB_LIB": "prod",
+            "ASMLAB_H2": "5120",
+            "ASMLAB_H1": "2048",
+            "ASMLAB_DIR": "results/captures/develop/32_2048_5120",
+            "ASMLAB_RE": "^Cijk_|^gemm_"
+          },
+          "flydsl": "0.4.0"
+        },
+        "pointer_words": [
+          [
+            32,
+            "role",
+            "W",
+            0
+          ],
+          [
+            40,
+            "role",
+            "SW",
+            0
+          ],
+          [
+            48,
+            "role",
+            "X",
+            0
+          ],
+          [
+            56,
+            "role",
+            "SX",
+            0
+          ],
+          [
+            96,
+            "buf",
+            "2",
+            0
+          ],
+          [
+            136,
+            "buf",
+            "3",
+            0
+          ],
+          [
+            144,
+            "role",
+            "Y",
+            0
+          ],
+          [
+            152,
+            "role",
+            "Y",
+            0
+          ]
+        ]
+      },
+      "input_ptrs": {
+        "W": 134362863501312,
+        "SW": 134364331091968,
+        "X": 134365868720128,
+        "SX": 134365868804096
+      },
+      "source": "/shared/generators/develop/projects/hipblaslt/prototypes/mxopt/m5120-n32-k2048/kernels/generated/weight_window-plsin0.s",
+      "source_sha256": "828db658a93171cf217ed7cc51402dfcc5245cee41bab88f7ef05b9850910d92",
+      "layout": "pc",
+      "grid": 160,
+      "wgm_word": "0x40010001",
+      "reconstructed": {
+        "settings": {
+          "streamk": {
+            "m": 5120,
+            "n": 32,
+            "k": 2048,
+            "mt0": 32,
+            "mt1": 32,
+            "du": 256,
+            "grid": 160,
+            "uniform": false
+          },
+          "block": [
+            128,
+            1,
+            1
+          ],
+          "grid": [
+            160,
+            1,
+            1
+          ],
+          "args": {
+            "numWG": 160,
+            "kernel info1": 1073807361,
+            "kernel info0": 0,
+            "strideMXSA0": 64
+          }
+        },
+        "argument_patches": {
+          "numWG": 160,
+          "kernel info1": 1073807361,
+          "kernel info0": 0,
+          "strideMXSA0": 64,
+          "ItersPerTile": 8,
+          "MagicNumberItersPerTile": 2147483648,
+          "MagicShiftItersPerTile": 2,
+          "SKItersPerWG": 8,
+          "skGrid": 160,
+          "skTiles": 160
+        },
+        "original_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
+        "prototype_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32x32_MXBE8B32_BH_Bias_SAB_SAV_UserArgs_MT32x32x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM32_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV1_MIWT1_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGAL1_MGASH1_MGCS1_MGCTP1_MGEF1_MGFU1_MGKPL1_MGLR1_MGMI1_MGPE1_MGP1_MGRW1_MGSP1_MGSE1_MGSG1_MGWW1_NTn1_NTA4_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_4_1_WGMXCC1_WQS0"
+      }
+    },
+    "sacR": {
+      "label": "sacR",
+      "kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32x32_MXBE8B32_BH_Bias_SAB_SAV_UserArgs_MT32x32x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM32_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV1_MIWT1_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGAL1_MGASH1_MGCS1_MGCTP1_MGEF1_MGFU1_MGKPL1_MGLR1_MGMI1_MGPE1_MGP1_MGRW1_MGSP1_MGSE1_MGSG1_MGWW1_NTn1_NTA4_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_4_1_WGMXCC1_WQS0",
+      "hsaco": "/workspace/results/build/weight_window-plsin0.2d2c289788267b97.hsaco",
+      "hsaco_sha256": "d5f06a432e4e6236585a905cb5bff1aed58a311191e0533ff71deee2020954bc",
+      "neg": null,
+      "temps": "percall",
+      "capture": {
+        "dir": "results/captures/develop/32_2048_5120",
+        "cap": "65",
+        "kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32x32_MXBE8B32_BH_Bias_SAB_SAV_UserArgs_MT32x32x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM32_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV1_MIWT1_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGAL1_MGASH1_MGCS1_MGCTP1_MGEF1_MGFU1_MGKPL1_MGLR1_MGMI1_MGPE1_MGP1_MGRW1_MGSP1_MGSE1_MGSG1_MGWW1_NTn1_NTA4_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_4_1_WGMXCC1_WQS0",
+        "api": "ext",
+        "grid": [
+          160,
+          1,
+          1
+        ],
+        "block": [
+          128,
+          1,
+          1
+        ],
+        "shmem": 0,
+        "code_object": "results/captures/develop/32_2048_5120/co/22d0b517d73c4f5d.co",
+        "code_object_sha256": "9b9d236c1cf801050804d47322fe73036b83cf8ad7200c21a204ab85a7adb183",
+        "info": {
+          "backend": "hipbmm",
+          "data": "probe",
+          "solution_index": -1,
+          "call": "plain AITER; shipped config table",
+          "check": {
+            "ok": true,
+            "rel_l2": 0.001666814787313342,
+            "bad_elems": 0,
+            "max_err_over_bound": 0.47741347551345825
+          },
+          "repeat_bitwise": true,
+          "hipblaslt": {
+            "path": "/opt/rocm/lib/libhipblaslt.so.1.5",
+            "sha256": "0bece06b809bab5905759a4ccf51a726ff2d204405dbc23e701a704a3bcbfcf0"
+          },
+          "env": {
+            "ASMLAB_T": "32",
+            "LD_LIBRARY_PATH": "/opt/rocm/lib:/opt/rocm/lib/rocm_sysdeps/lib:/opt/rocm/llvm/lib:/opt/rocm/lib/host-math/lib",
+            "ASMLAB_LIB": "prod",
+            "ASMLAB_H2": "5120",
+            "ASMLAB_H1": "2048",
+            "ASMLAB_DIR": "results/captures/develop/32_2048_5120",
+            "ASMLAB_RE": "^Cijk_|^gemm_"
+          },
+          "flydsl": "0.4.0"
+        },
+        "pointer_words": [
+          [
+            32,
+            "role",
+            "W",
+            0
+          ],
+          [
+            40,
+            "role",
+            "SW",
+            0
+          ],
+          [
+            48,
+            "role",
+            "X",
+            0
+          ],
+          [
+            56,
+            "role",
+            "SX",
+            0
+          ],
+          [
+            96,
+            "buf",
+            "2",
+            0
+          ],
+          [
+            136,
+            "buf",
+            "3",
+            0
+          ],
+          [
+            144,
+            "role",
+            "Y",
+            0
+          ],
+          [
+            152,
+            "role",
+            "Y",
+            0
+          ]
+        ]
+      },
+      "input_ptrs": {
+        "W": 134362863501312,
+        "SW": 134364331091968,
+        "X": 134365868720128,
+        "SX": 134365868804096
+      },
+      "source": "/shared/generators/develop/projects/hipblaslt/prototypes/mxopt/m5120-n32-k2048/kernels/generated/weight_window-plsin0.s",
+      "source_sha256": "828db658a93171cf217ed7cc51402dfcc5245cee41bab88f7ef05b9850910d92",
+      "layout": "pc",
+      "grid": 160,
+      "wgm_word": "0x40010001",
+      "reconstructed": {
+        "settings": {
+          "streamk": {
+            "m": 5120,
+            "n": 32,
+            "k": 2048,
+            "mt0": 32,
+            "mt1": 32,
+            "du": 256,
+            "grid": 160,
+            "uniform": false
+          },
+          "block": [
+            128,
+            1,
+            1
+          ],
+          "grid": [
+            160,
+            1,
+            1
+          ],
+          "args": {
+            "numWG": 160,
+            "kernel info1": 1073807361,
+            "kernel info0": 0,
+            "strideMXSA0": 64
+          }
+        },
+        "argument_patches": {
+          "numWG": 160,
+          "kernel info1": 1073807361,
+          "kernel info0": 0,
+          "strideMXSA0": 64,
+          "ItersPerTile": 8,
+          "MagicNumberItersPerTile": 2147483648,
+          "MagicShiftItersPerTile": 2,
+          "SKItersPerWG": 8,
+          "skGrid": 160,
+          "skTiles": 160
+        },
+        "original_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32_MXBE8B32_BH_Bias_HA_S_SAB_SAV_UserArgs_MT64x64x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM1_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS1_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV0_MIWT2_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_NTn1_NTA4_NTB0_NTC0_NTD4_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR1_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_8_1_WGMXCC1_WQS0",
+        "prototype_kernel": "Cijk_Alik_Bljk_F8BS_MXAE8B32x32_MXBE8B32_BH_Bias_SAB_SAV_UserArgs_MT32x32x256_MI16x16x1_SN_LDSB0_AFC0_AG0_AGGSUA0_AGNTAB0_AFEM32_AFEM1_ASEM32_BL1_BS1_CD1_1_CLR1_CLS0_CADS0_DTLA1_DTLB1_DTLM0_DTVA0_DTVB0_DTVMXSA0_DTVMXSB0_DTVSM0_DPLB0_EPS0_ELFLR0_EMLLn1_FDSI0_GRPM1_GRVWA16_GRVWB16_GSU0_GSUAMB_GLS0_HPLR0_ISA950_ICIW0_IU1_IA0_K1_LDSSI0_LDSTI0_LBSPPA0_LBSPPB0_LBSPPMXSA0_LBSPPMXSB0_LBSPPM0_LPA0_LPB0_LPMXSA0_LPMXSB0_LPM0_LRVWn1_LWPMn1_MIAV1_MIWT1_2_MXLIBL_MXSFHPS_MO40_MGRIPM3_MGAL1_MGASH1_MGCS1_MGCTP1_MGEF1_MGFU1_MGKPL1_MGLR1_MGMI1_MGPE1_MGP1_MGRW1_MGSP1_MGSE1_MGSG1_MGWW1_NTn1_NTA4_NTB0_NTC0_NTD0_NTE0_NTG0_NTMXSA0_NTMXSB0_NTM0_NTWS0_NVn1_NVA0_NVB0_NVC0_NVD0_NVE0_NVG0_NVMXSA0_NVMXSB0_NVM0_NVWS0_NEPBS0_NLCA1_NLCB1_ONLL0_PXCCM0_PAP0_PGL0_PGR2_PLR1_PKA1_RAP0_SGROB0_SIA3_SS0_SPO0_SRVW0_SSO0_SVW4_SKFTR0_SNLL0_SIP1_SGRO0_TDMI0_TDMIM0_TDMLWS0_TDMPLB0_TDMS0_TIN0_THn1_THA0_THB0_THC0_THD0_THE0_THG0_THMXSA0_THMXSB0_THM0_THWS0_TPSSK_TLDS1_TLDSMn1_ULSGRO0_USL0_USLMX0_UDFMAC0_UIOFGRO0_UPLRP0_USFGROn1_USI1_VSn1_VWA1_VWB1_WSGRA0_WSGRB0_WS64_WASG_WG32_4_1_WGMXCC1_WQS0"
+      }
+    }
+  },
+  "software": {
+    "torch": "2.16.0a0+rocm10.3.0a20261127",
+    "torch_hip": "7.18.26473",
+    "flydsl": "0.4.0",
+    "aiter": "78f416704fa989cc9db3765bcdccc10f89e8afb8",
+    "physical_gpu": "2",
+    "script_sha256": {
+      "/workspace/patches/rt.py": "2fb25360e25cd3cd1e09822b26a85a83ea4fb39aef7f6acec094c52e4296db3b",
+      "/workspace/patches/fixture.py": "437e40538c80f2020cab730b3a8700d64053b680ec7240d4589215b7ed551384",
+      "/workspace/asmlab/scripts/replay.py": "9ba876954a615e656b5e892c10d7ad9c1173219692bb7532290a2b3156080ddd",
+      "/workspace/asmlab/scripts/lab.py": "f9ec789f116c9de123fcfa5508d1d74720f6aeb933bf42798d2701952484c800"
+    },
+    "mapped_hipblaslt": [
+      "/opt/rocm/lib/libhipblaslt.so.1.5"
+    ],
+    "mapped_hipblaslt_sha256": {
+      "/opt/rocm/lib/libhipblaslt.so.1.5": "0bece06b809bab5905759a4ccf51a726ff2d204405dbc23e701a704a3bcbfcf0"
+    }
+  },
+  "flydsl_config": {
+    "libtype": "flydsl",
+    "kernelId": "bmm",
+    "splitK": 1,
+    "us": 4.9172,
+    "kernelName": "flydsl_bmm_mxfp8_mfma_t32x32x512_w1x2_nb5_sk1_bd2_nt",
+    "tflops": 136.48,
+    "bw": 2212.43,
+    "errRatio": 0.0005
+  },
+  "slot_check": {
+    "prod": {
+      "slots": 40,
+      "distinct_W_ptrs": 40,
+      "distinct_SW_ptrs": 40,
+      "distinct_X_ptrs": 40,
+      "distinct_SX_ptrs": 40,
+      "W_bytes_per_slot": 10485760,
+      "rotation_MiB": 415.625
+    },
+    "tuned_p1": {
+      "slots": 40,
+      "distinct_W_ptrs": 40,
+      "distinct_SW_ptrs": 40,
+      "distinct_X_ptrs": 40,
+      "distinct_SX_ptrs": 40,
+      "W_bytes_per_slot": 10485760,
+      "rotation_MiB": 415.625
+    },
+    "tuned_p0": {
+      "slots": 40,
+      "distinct_W_ptrs": 40,
+      "distinct_SW_ptrs": 40,
+      "distinct_X_ptrs": 40,
+      "distinct_SX_ptrs": 40,
+      "W_bytes_per_slot": 10485760,
+      "rotation_MiB": 415.625
+    },
+    "epilogue_trim_final_p1": {
+      "slots": 40,
+      "distinct_W_ptrs": 40,
+      "distinct_SW_ptrs": 40,
+      "distinct_X_ptrs": 40,
+      "distinct_SX_ptrs": 40,
+      "W_bytes_per_slot": 10485760,
+      "rotation_MiB": 403.515625
+    },
+    "accumulator_zero_init_p1": {
+      "slots": 40,
+      "distinct_W_ptrs": 40,
+      "distinct_SW_ptrs": 40,
+      "distinct_X_ptrs": 40,
+      "distinct_SX_ptrs": 40,
+      "W_bytes_per_slot": 10485760,
+      "rotation_MiB": 403.515625
+    },
+    "epilogue_trim_final_p0": {
+      "slots": 40,
+      "distinct_W_ptrs": 40,
+      "distinct_SW_ptrs": 40,
+      "distinct_X_ptrs": 40,
+      "distinct_SX_ptrs": 40,
+      "W_bytes_per_slot": 10485760,
+      "rotation_MiB": 403.515625
+    },
+    "accumulator_zero_init_p0": {
+      "slots": 40,
+      "distinct_W_ptrs": 40,
+      "distinct_SW_ptrs": 40,
+      "distinct_X_ptrs": 40,
+      "distinct_SX_ptrs": 40,
+      "W_bytes_per_slot": 10485760,
+      "rotation_MiB": 403.515625
+    },
+    "pretrim_p1": {
+      "slots": 40,
+      "distinct_W_ptrs": 40,
+      "distinct_SW_ptrs": 40,
+      "distinct_X_ptrs": 40,
+      "distinct_SX_ptrs": 40,
+      "W_bytes_per_slot": 10485760,
+      "rotation_MiB": 403.515625
+    },
+    "pretrim_p0": {
+      "slots": 40,
+      "distinct_W_ptrs": 40,
+      "distinct_SW_ptrs": 40,
+      "distinct_X_ptrs": 40,
+      "distinct_SX_ptrs": 40,
+      "W_bytes_per_slot": 10485760,
+      "rotation_MiB": 403.515625
+    },
+    "sacL": {
+      "slots": 40,
+      "distinct_W_ptrs": 40,
+      "distinct_SW_ptrs": 40,
+      "distinct_X_ptrs": 40,
+      "distinct_SX_ptrs": 40,
+      "W_bytes_per_slot": 10485760,
+      "rotation_MiB": 403.515625
+    },
+    "sacR": {
+      "slots": 40,
+      "distinct_W_ptrs": 40,
+      "distinct_SW_ptrs": 40,
+      "distinct_X_ptrs": 40,
+      "distinct_SX_ptrs": 40,
+      "W_bytes_per_slot": 10485760,
+      "rotation_MiB": 403.515625
+    },
+    "flydsl": {
+      "slots": 40,
+      "distinct_X_ptrs": 40,
+      "distinct_SX_ptrs": 40,
+      "distinct_W_ptrs": 40,
+      "distinct_SW_ptrs": 40,
+      "bytes_per_slot": 10563584,
+      "rotation_MiB": 402.96875
+    }
+  },
+  "flydsl_binding": {
+    "same_X_bytes": true,
+    "same_W_bytes": true
+  },
+  "flydsl_fixture": {
+    "backend": "flydsl",
+    "data": "probe",
+    "solution_index": -1,
+    "call": "plain AITER; shipped config table"
+  },
+  "order": [
+    "tuned_p0",
+    "epilogue_trim_final_p1",
+    "accumulator_zero_init_p1",
+    "epilogue_trim_final_p0",
+    "accumulator_zero_init_p0",
+    "pretrim_p1",
+    "pretrim_p0",
+    "flydsl",
+    "sacL",
+    "prod",
+    "sacR",
+    "tuned_p1"
+  ],
+  "pass_orders": [
+    [
+      "tuned_p0",
+      "epilogue_trim_final_p1",
+      "accumulator_zero_init_p1",
+      "epilogue_trim_final_p0",
+      "accumulator_zero_init_p0",
+      "pretrim_p1",
+      "pretrim_p0",
+      "flydsl",
+      "sacL",
+      "prod",
+      "sacR",
+      "tuned_p1"
+    ],
+    [
+      "tuned_p1",
+      "sacR",
+      "prod",
+      "sacL",
+      "flydsl",
+      "pretrim_p0",
+      "pretrim_p1",
+      "accumulator_zero_init_p0",
+      "epilogue_trim_final_p0",
+      "accumulator_zero_init_p1",
+      "epilogue_trim_final_p1",
+      "tuned_p0"
+    ],
+    [
+      "tuned_p0",
+      "epilogue_trim_final_p1",
+      "accumulator_zero_init_p1",
+      "epilogue_trim_final_p0",
+      "accumulator_zero_init_p0",
+      "pretrim_p1",
+      "pretrim_p0",
+      "flydsl",
+      "sacL",
+      "prod",
+      "sacR",
+      "tuned_p1"
+    ],
+    [
+      "tuned_p1",
+      "sacR",
+      "prod",
+      "sacL",
+      "flydsl",
+      "pretrim_p0",
+      "pretrim_p1",
+      "accumulator_zero_init_p0",
+      "epilogue_trim_final_p0",
+      "accumulator_zero_init_p1",
+      "epilogue_trim_final_p1",
+      "tuned_p0"
+    ]
+  ],
+  "timing": {
+    "tuned_p0": {
+      "median_us": 7.013907581567764,
+      "pass_median_us": [
+        7.013332545757294,
+        7.018529772758484,
+        7.014482617378234,
+        7.007731199264526
+      ],
+      "order_spread_pct": 0.1540951441615146
+    },
+    "epilogue_trim_final_p1": {
+      "median_us": 4.312921240925789,
+      "pass_median_us": [
+        4.307518750429153,
+        4.315769970417023,
+        4.313533753156662,
+        4.312308728694916
+      ],
+      "order_spread_pct": 0.19155389601142048
+    },
+    "accumulator_zero_init_p1": {
+      "median_us": 4.289919957518578,
+      "pass_median_us": [
+        4.287869930267333,
+        4.291969984769821,
+        4.292369931936264,
+        4.285870045423508
+      ],
+      "order_spread_pct": 0.1516585067645071
+    },
+    "epilogue_trim_final_p0": {
+      "median_us": 4.895821884274483,
+      "pass_median_us": [
+        4.896371215581894,
+        4.896121174097061,
+        4.895522594451904,
+        4.89287257194519
+      ],
+      "order_spread_pct": 0.07150489993881237
+    },
+    "accumulator_zero_init_p0": {
+      "median_us": 4.882947504520416,
+      "pass_median_us": [
+        4.881972521543503,
+        4.884671270847321,
+        4.88392248749733,
+        4.8813726007938385
+      ],
+      "order_spread_pct": 0.06757669047730008
+    },
+    "pretrim_p1": {
+      "median_us": 4.352136850357056,
+      "pass_median_us": [
+        4.35137003660202,
+        4.356619864702225,
+        4.352903664112092,
+        4.349669963121415
+      ],
+      "order_spread_pct": 0.159779975026475
+    },
+    "pretrim_p0": {
+      "median_us": 4.901422560214996,
+      "pass_median_us": [
+        4.903572499752046,
+        4.90177258849144,
+        4.900991171598434,
+        4.901072531938554
+      ],
+      "order_spread_pct": 0.05266951241558182
+    },
+    "flydsl": {
+      "median_us": 4.423893690109253,
+      "pass_median_us": [
+        4.42671999335289,
+        4.424968659877777,
+        4.421919882297516,
+        4.422818720340728
+      ],
+      "order_spread_pct": 0.10855264643283569
+    },
+    "sacL": {
+      "median_us": 4.9062468111515045,
+      "pass_median_us": [
+        4.908572435379028,
+        4.907571226358414,
+        4.904922395944595,
+        4.903271198272705
+      ],
+      "order_spread_pct": 0.1081163348295
+    },
+    "prod": {
+      "median_us": 11.27287745475769,
+      "pass_median_us": [
+        11.27404987812042,
+        11.272953748703003,
+        11.272801160812378,
+        11.257851123809814
+      ],
+      "order_spread_pct": 0.14388851062656638
+    },
+    "sacR": {
+      "median_us": 4.901576936244965,
+      "pass_median_us": [
+        4.9010224640369415,
+        4.901572614908218,
+        4.901581257581712,
+        4.903222471475601
+      ],
+      "order_spread_pct": 0.04488874423251854
+    },
+    "tuned_p1": {
+      "median_us": 6.512054353952408,
+      "pass_median_us": [
+        6.514327526092529,
+        6.512179970741272,
+        6.511928737163544,
+        6.509179770946504
+      ],
+      "order_spread_pct": 0.07908454409266685
+    }
+  },
+  "raw": [
+    {
+      "tuned_p0": [
+        0.006996627449989318,
+        0.007023832201957703,
+        0.007007132768630981,
+        0.007018129825592041,
+        0.007016029953956604,
+        0.00700613260269165,
+        0.007008532285690308,
+        0.007013030052185058,
+        0.006999232769012451,
+        0.007010632753372192,
+        0.007015730142593384,
+        0.007013232707977295,
+        0.007014632225036621,
+        0.007006930112838745,
+        0.0070230323076248165,
+        0.007021032571792603,
+        0.007013432383537292,
+        0.007012829780578613,
+        0.0070370322465896605,
+        0.007013232707977295,
+        0.0070053297281265255,
+        0.00701523244380951,
+        0.007022322416305542,
+        0.007019027471542359,
+        0.007015730142593384,
+        0.007007032632827759,
+        0.007016432285308838,
+        0.007017130255699158,
+        0.00701303243637085,
+        0.007012432217597961
+      ],
+      "epilogue_trim_final_p1": [
+        0.004316520094871521,
+        0.004319019913673401,
+        0.004316317439079284,
+        0.004316720068454742,
+        0.004304820001125336,
+        0.004307119846343994,
+        0.004319919943809509,
+        0.004307419955730438,
+        0.004304017424583435,
+        0.004319519996643067,
+        0.0043007200956344605,
+        0.004316119849681855,
+        0.004312520027160645,
+        0.004306220114231109,
+        0.004307617545127869,
+        0.004313417375087738,
+        0.004301519989967346,
+        0.004303019940853119,
+        0.004303820133209228,
+        0.00431522011756897,
+        0.004321019947528839,
+        0.004309917390346527,
+        0.0042961201071739195,
+        0.004305132627487183,
+        0.00430671751499176,
+        0.004301617443561554,
+        0.004305517375469208,
+        0.004310620129108429,
+        0.004296019971370697,
+        0.004308019876480103
+      ],
+      "accumulator_zero_init_p1": [
+        0.004283417463302613,
+        0.004284517467021942,
+        0.004287919998168945,
+        0.004279919862747192,
+        0.0042849200963974,
+        0.004287317395210266,
+        0.004285019934177399,
+        0.004296619892120362,
+        0.004280819892883301,
+        0.004281519949436188,
+        0.004290117621421814,
+        0.004294619858264923,
+        0.004287919998168945,
+        0.004288820028305054,
+        0.004280617535114288,
+        0.004281117618083954,
+        0.004289520084857941,
+        0.004295920133590698,
+        0.004290519952774048,
+        0.004281617403030395,
+        0.004283317625522614,
+        0.004288719892501831,
+        0.004294320046901703,
+        0.004287819862365722,
+        0.0042830175161361695,
+        0.004286917448043823,
+        0.004298419952392578,
+        0.004294520020484924,
+        0.004294019937515259,
+        0.004296165108680725
+      ],
+      "epilogue_trim_final_p0": [
+        0.004887522459030152,
+        0.004903722405433655,
+        0.0048943224549293516,
+        0.004908922612667083,
+        0.004895122349262237,
+        0.004902722537517548,
+        0.004899120032787323,
+        0.00489762008190155,
+        0.004902522563934326,
+        0.004888122379779816,
+        0.004897922575473786,
+        0.004891022443771363,
+        0.004894022345542908,
+        0.004898222386837006,
+        0.004886519908905029,
+        0.004899219870567322,
+        0.0048896226286888125,
+        0.004891022443771363,
+        0.004891522526741028,
+        0.004900722503662109,
+        0.0048999226093292235,
+        0.004904022514820099,
+        0.004887422621250153,
+        0.004894819855690002,
+        0.00489872008562088,
+        0.004883322417736053,
+        0.004891022443771363,
+        0.004887822568416595,
+        0.004900722503662109,
+        0.004898022413253784
+      ],
+      "accumulator_zero_init_p0": [
+        0.004881017506122589,
+        0.004884022474288941,
+        0.004872822463512421,
+        0.004876422584056854,
+        0.004888922572135925,
+        0.004882222414016724,
+        0.004881722629070282,
+        0.004889920055866241,
+        0.004876419901847839,
+        0.0048804223537445065,
+        0.0048849225044250485,
+        0.004875122606754303,
+        0.004867522418498993,
+        0.004884222447872162,
+        0.0048849225044250485,
+        0.00489302009344101,
+        0.004882619976997376,
+        0.004883122444152832,
+        0.004876522421836853,
+        0.0049024224281311035,
+        0.004884222447872162,
+        0.004897722601890564,
+        0.004876622557640075,
+        0.004876522421836853,
+        0.004898020029067993,
+        0.00487632006406784,
+        0.0048814225196838375,
+        0.004886122345924377,
+        0.0048816224932670595,
+        0.004871422350406647
+      ],
+      "pretrim_p1": [
+        0.004353419840335846,
+        0.0043613648414611815,
+        0.004351917505264282,
+        0.004354720115661621,
+        0.004355817437171936,
+        0.004355017542839051,
+        0.004355019927024841,
+        0.004348919987678528,
+        0.004350720047950745,
+        0.00434112012386322,
+        0.004345720112323761,
+        0.004343020021915436,
+        0.004351717531681061,
+        0.004341017603874207,
+        0.004353320002555847,
+        0.004348520040512085,
+        0.004340220093727112,
+        0.004352520108222961,
+        0.004356920123100281,
+        0.0043493199348449705,
+        0.004356420040130616,
+        0.0043564173579216,
+        0.004338917434215546,
+        0.004348919987678528,
+        0.00435151994228363,
+        0.00436381995677948,
+        0.0043459200859069826,
+        0.00435122013092041,
+        0.004341419935226441,
+        0.004350819885730744
+      ],
+      "pretrim_p0": [
+        0.004897919893264771,
+        0.004903822541236878,
+        0.004899622499942779,
+        0.004903322458267212,
+        0.0048886224627494815,
+        0.004901687502861023,
+        0.004909817576408387,
+        0.004915719926357269,
+        0.004902222454547882,
+        0.00490642249584198,
+        0.004907822608947754,
+        0.004899222552776337,
+        0.004889222383499145,
+        0.004900222420692444,
+        0.004904119968414306,
+        0.00490202248096466,
+        0.0049024224281311035,
+        0.004909122586250305,
+        0.004907622635364532,
+        0.004907422363758087,
+        0.004901622533798218,
+        0.004918022453784943,
+        0.004914119839668274,
+        0.004902119934558869,
+        0.004916322529315949,
+        0.004908922612667083,
+        0.004917022585868835,
+        0.004892322421073914,
+        0.0049139225482940675,
+        0.004901922345161438
+      ],
+      "flydsl": [
+        0.004420819878578186,
+        0.004427819848060608,
+        0.004426920115947724,
+        0.004436419904232025,
+        0.004425219893455505,
+        0.004426519870758056,
+        0.004420720040798187,
+        0.004423809945583343,
+        0.004429117441177368,
+        0.00443342000246048,
+        0.004432019889354706,
+        0.004427520036697388,
+        0.00442901998758316,
+        0.004414719939231873,
+        0.004422720074653625,
+        0.004421919882297516,
+        0.004443619847297669,
+        0.004411520063877105,
+        0.004436720013618469,
+        0.004433319866657257,
+        0.004418919980525971,
+        0.004423719942569733,
+        0.004428020119667054,
+        0.004426020085811615,
+        0.004435319900512696,
+        0.004420320093631744,
+        0.004424619972705841,
+        0.004436120092868805,
+        0.004424020051956177,
+        0.004429520070552826
+      ],
+      "sacL": [
+        0.004900622367858887,
+        0.004902722537517548,
+        0.004917122423648834,
+        0.004912622570991516,
+        0.004914722442626953,
+        0.004920119941234588,
+        0.004916122555732727,
+        0.004909022450447082,
+        0.004893422424793244,
+        0.004909922480583191,
+        0.004903207421302795,
+        0.004912117421627045,
+        0.004921920001506806,
+        0.0049139225482940675,
+        0.004906022548675537,
+        0.004919122457504272,
+        0.004904922544956208,
+        0.004913622438907623,
+        0.004899322390556336,
+        0.004910919964313507,
+        0.004898419976234436,
+        0.004920822381973266,
+        0.004908122420310974,
+        0.004915922582149505,
+        0.004904022514820099,
+        0.004902822375297547,
+        0.004897222518920898,
+        0.004907819926738739,
+        0.00489302009344101,
+        0.004897022545337677
+      ],
+      "prod": [
+        0.011272950172424316,
+        0.011297949552536012,
+        0.011268850564956665,
+        0.011264852285385131,
+        0.011257175207138061,
+        0.011265850067138672,
+        0.01127465009689331,
+        0.011275049448013306,
+        0.011288050413131714,
+        0.011285352706909179,
+        0.011270149946212768,
+        0.011277049779891968,
+        0.011270450353622436,
+        0.011279250383377076,
+        0.011267850399017334,
+        0.01128095030784607,
+        0.011288052797317505,
+        0.011282650232315063,
+        0.011291049718856812,
+        0.011280750036239623,
+        0.011257350444793701,
+        0.011256450414657592,
+        0.011279950141906738,
+        0.011273649930953979,
+        0.011274449825286866,
+        0.011303650140762329,
+        0.01127174973487854,
+        0.011267950534820556,
+        0.01125254988670349,
+        0.011269052028656006
+      ],
+      "sacR": [
+        0.004905722439289093,
+        0.004903822541236878,
+        0.00490451991558075,
+        0.004907222390174866,
+        0.004904722571372986,
+        0.004900012612342835,
+        0.00490251749753952,
+        0.004904620051383972,
+        0.004900522530078888,
+        0.0049034225940704345,
+        0.004905522465705871,
+        0.004894522428512574,
+        0.004913222491741181,
+        0.00490202248096466,
+        0.004900222420692444,
+        0.0049023225903511046,
+        0.004903222620487213,
+        0.0048961201310157776,
+        0.00490011990070343,
+        0.004896722435951233,
+        0.004901522397994995,
+        0.0048884224891662595,
+        0.004893622398376465,
+        0.0049221223592758176,
+        0.00489522248506546,
+        0.004886922538280487,
+        0.004894522428512574,
+        0.004887219965457917,
+        0.00489302009344101,
+        0.004891622364521026
+      ],
+      "tuned_p1": [
+        0.006506530046463013,
+        0.006513130068778992,
+        0.006536530256271362,
+        0.006503827571868896,
+        0.006517030000686645,
+        0.006507627367973327,
+        0.00651872992515564,
+        0.006506627202033996,
+        0.0064999300241470334,
+        0.00649823009967804,
+        0.006516129970550537,
+        0.00651623010635376,
+        0.006513527631759644,
+        0.006520829796791076,
+        0.006531329751014709,
+        0.006522729992866516,
+        0.006504830121994019,
+        0.006505230069160461,
+        0.006515127420425415,
+        0.006526330113410949,
+        0.006505829691886902,
+        0.006521729826927185,
+        0.006523129940032959,
+        0.006507130265235901,
+        0.006516127586364746,
+        0.00650892972946167,
+        0.00651623010635376,
+        0.0065059298276901245,
+        0.006516330242156983,
+        0.006513437628746033
+      ]
+    },
+    {
+      "tuned_p1": [
+        0.006524729728698731,
+        0.006512629985809326,
+        0.006534429788589477,
+        0.006507030129432679,
+        0.006514427661895752,
+        0.006504830121994019,
+        0.006503829956054688,
+        0.006528630256652832,
+        0.006505630016326904,
+        0.006515127420425415,
+        0.006511729955673218,
+        0.0065168297290802,
+        0.006524729728698731,
+        0.0065079301595687864,
+        0.006510327458381653,
+        0.006517627239227295,
+        0.00650862991809845,
+        0.006496130228042602,
+        0.006509829759597779,
+        0.006496427655220032,
+        0.006501827239990234,
+        0.0065104299783706665,
+        0.006502270102500916,
+        0.006525627374649048,
+        0.006505630016326904,
+        0.0065147274732589725,
+        0.006522327661514282,
+        0.006513230204582214,
+        0.006522030234336853,
+        0.006537330150604248
+      ],
+      "sacR": [
+        0.0049105224013328555,
+        0.004891122579574585,
+        0.004911222457885742,
+        0.0049242225289344785,
+        0.004905822575092316,
+        0.004909022450447082,
+        0.004902122616767883,
+        0.004895722568035126,
+        0.004907119870185852,
+        0.0049089199304580685,
+        0.004887320101261139,
+        0.00489852249622345,
+        0.004909822344779968,
+        0.0048966225981712345,
+        0.0048919224739074705,
+        0.004898722469806671,
+        0.004903322458267212,
+        0.004895122349262237,
+        0.004913822412490844,
+        0.004903922379016876,
+        0.0048954224586486815,
+        0.004915922582149505,
+        0.004900717437267304,
+        0.004905920028686523,
+        0.004899120032787323,
+        0.004897522628307342,
+        0.004906122386455536,
+        0.004901022613048553,
+        0.004896922409534455,
+        0.0048921224474906926
+      ],
+      "prod": [
+        0.011244850158691406,
+        0.011235649585723878,
+        0.011249651908874512,
+        0.01125535011291504,
+        0.01126615047454834,
+        0.011277649402618408,
+        0.011279449462890626,
+        0.011270952224731446,
+        0.011261049509048462,
+        0.01127495527267456,
+        0.011270450353622436,
+        0.011278250217437745,
+        0.01126284956932068,
+        0.011249152421951293,
+        0.011283750534057618,
+        0.011267352104187011,
+        0.011259649991989135,
+        0.011265950202941894,
+        0.011260550022125244,
+        0.011284650564193725,
+        0.011259552240371704,
+        0.011276149749755859,
+        0.011289349794387817,
+        0.01128635048866272,
+        0.011282434463500976,
+        0.011275349855422974,
+        0.011283149719238281,
+        0.011280649900436401,
+        0.011286252737045288,
+        0.011282750368118287
+      ],
+      "sacL": [
+        0.004899122416973114,
+        0.004907922446727752,
+        0.004916322529315949,
+        0.004917122423648834,
+        0.0049023225903511046,
+        0.004921322464942932,
+        0.004904922544956208,
+        0.0048999226093292235,
+        0.0048995199799537655,
+        0.004907220005989075,
+        0.004888822436332703,
+        0.004910022616386413,
+        0.0049034225940704345,
+        0.004895722568035126,
+        0.0049104225635528565,
+        0.004909522533416748,
+        0.004904422461986541,
+        0.004905722439289093,
+        0.004910622537136078,
+        0.004902827441692352,
+        0.004912120103836059,
+        0.0049112200736999515,
+        0.0048973199725151064,
+        0.004915622472763062,
+        0.004906022548675537,
+        0.004921022355556488,
+        0.004914722442626953,
+        0.004908222556114197,
+        0.004903322458267212,
+        0.00490862250328064
+      ],
+      "flydsl": [
+        0.004422520101070404,
+        0.004425320029258728,
+        0.00443011999130249,
+        0.004421519935131073,
+        0.004428620040416717,
+        0.004427720010280609,
+        0.004421420097351074,
+        0.004420419931411743,
+        0.00442901998758316,
+        0.0044233199954032895,
+        0.004416919946670532,
+        0.004422419965267182,
+        0.004429419934749604,
+        0.004421519935131073,
+        0.004425719976425171,
+        0.004426920115947724,
+        0.004433720111846924,
+        0.004425219893455505,
+        0.004419620037078857,
+        0.004434619843959808,
+        0.004425117373466491,
+        0.0044211199879646305,
+        0.004427720010280609,
+        0.004423982501029968,
+        0.004426317512989044,
+        0.004421719908714294,
+        0.004417920112609863,
+        0.004418120086193085,
+        0.004424819946289063,
+        0.004433519840240478
+      ],
+      "pretrim_p0": [
+        0.004905122518539429,
+        0.004901322424411774,
+        0.004892322421073914,
+        0.004914422631263733,
+        0.004896122515201568,
+        0.004907722473144531,
+        0.00490972250699997,
+        0.0048966225981712345,
+        0.0048999226093292235,
+        0.004916922450065613,
+        0.00491432249546051,
+        0.004901422560214997,
+        0.004915622472763062,
+        0.004905722439289093,
+        0.004909322559833527,
+        0.004899722635746002,
+        0.004902122616767883,
+        0.004900222420692444,
+        0.004903322458267212,
+        0.004902620017528534,
+        0.004896520078182221,
+        0.004905520081520081,
+        0.0048896226286888125,
+        0.0048953226208686825,
+        0.004905522465705871,
+        0.00491997241973877,
+        0.004896520078182221,
+        0.00489872008562088,
+        0.004894520044326782,
+        0.004892722368240356
+      ],
+      "pretrim_p1": [
+        0.004357520043849945,
+        0.004370819926261902,
+        0.004358420073986053,
+        0.004360119998455048,
+        0.0043493199348449705,
+        0.004350920021533966,
+        0.004360420107841492,
+        0.004345420002937317,
+        0.004356519877910614,
+        0.0043528199195861815,
+        0.0043400201201438905,
+        0.0043470200896263125,
+        0.004353317618370056,
+        0.004392317533493042,
+        0.004360417425632476,
+        0.004363519847393036,
+        0.004347819983959198,
+        0.00435012012720108,
+        0.004356719851493836,
+        0.004364520013332367,
+        0.004355719983577728,
+        0.004362320005893708,
+        0.004357819855213166,
+        0.004342820048332214,
+        0.004362120032310486,
+        0.004359920024871827,
+        0.004348919987678528,
+        0.004354420006275177,
+        0.004367519915103912,
+        0.004350219964981079
+      ],
+      "accumulator_zero_init_p0": [
+        0.004870617389678955,
+        0.004892322421073914,
+        0.004874122440814972,
+        0.004883322417736053,
+        0.004891422390937805,
+        0.004890122413635254,
+        0.004885322451591492,
+        0.00488101989030838,
+        0.004884020090103149,
+        0.004894922375679016,
+        0.004890622496604919,
+        0.004897122383117676,
+        0.004891322553157806,
+        0.0048954224586486815,
+        0.004877022504806519,
+        0.004883120059967041,
+        0.0048857200145721435,
+        0.0048814225196838375,
+        0.0048816224932670595,
+        0.004896922409534455,
+        0.0048792225122451785,
+        0.0049094223976135255,
+        0.004885922372341156,
+        0.0048804223537445065,
+        0.004892820119857788,
+        0.004886220097541809,
+        0.004881122410297394,
+        0.004882822632789612,
+        0.004882022440433502,
+        0.004879622459411621
+      ],
+      "epilogue_trim_final_p0": [
+        0.004890060126781464,
+        0.004877917468547821,
+        0.004896819889545441,
+        0.004910122454166412,
+        0.004889922440052033,
+        0.004905722439289093,
+        0.0048954224586486815,
+        0.0048896226286888125,
+        0.004899322390556336,
+        0.004898222386837006,
+        0.004884722530841827,
+        0.004885120093822479,
+        0.004892419874668121,
+        0.004894922375679016,
+        0.004892222583293915,
+        0.004896822571754456,
+        0.004902122616767883,
+        0.004897622466087341,
+        0.004890222549438477,
+        0.004903722405433655,
+        0.004901622533798218,
+        0.0049035224318504335,
+        0.004886322617530823,
+        0.004899422526359558,
+        0.0049034225940704345,
+        0.00488642007112503,
+        0.004892419874668121,
+        0.004900522530078888,
+        0.004894022345542908,
+        0.004901922345161438
+      ],
+      "accumulator_zero_init_p1": [
+        0.004272319972515106,
+        0.004282920062541962,
+        0.004291369915008545,
+        0.004288617372512817,
+        0.004302917420864106,
+        0.004294017553329468,
+        0.0042927199602127075,
+        0.00428932011127472,
+        0.004291419982910156,
+        0.004287317395210266,
+        0.004285517632961273,
+        0.004299519956111908,
+        0.004290019869804382,
+        0.004293220043182373,
+        0.004289317429065704,
+        0.004290517568588257,
+        0.004297119975090027,
+        0.004301019906997681,
+        0.004293519854545593,
+        0.0042926201224327085,
+        0.004296117424964905,
+        0.004287320077419281,
+        0.0042997199296951295,
+        0.004298320114612579,
+        0.004276019930839539,
+        0.00428981751203537,
+        0.004293217360973358,
+        0.0042869201302528385,
+        0.004309619963169098,
+        0.004292519986629486
+      ],
+      "epilogue_trim_final_p1": [
+        0.004322817623615265,
+        0.004317317605018616,
+        0.004315019845962525,
+        0.004326019883155823,
+        0.004312120079994201,
+        0.004294419884681702,
+        0.004313817620277405,
+        0.004308717548847199,
+        0.004311622381210327,
+        0.004321717619895935,
+        0.004310417473316192,
+        0.0043132174015045165,
+        0.00432202011346817,
+        0.00432121992111206,
+        0.00432092010974884,
+        0.004313620030879975,
+        0.004316520094871521,
+        0.004323817491531372,
+        0.004317120015621186,
+        0.0043159198760986325,
+        0.0043089199066162105,
+        0.004315620064735412,
+        0.004316520094871521,
+        0.004309817552566529,
+        0.004312817454338074,
+        0.004317519962787628,
+        0.004326120018959045,
+        0.004323619902133941,
+        0.0043110200762748714,
+        0.00431111752986908
+      ],
+      "tuned_p0": [
+        0.007010632753372192,
+        0.0070253324508666995,
+        0.007008630037307739,
+        0.0070058321952819825,
+        0.007013132572174072,
+        0.007020429968833924,
+        0.007014332413673401,
+        0.007015932202339172,
+        0.007027140259742737,
+        0.007018927335739136,
+        0.007045530080795288,
+        0.007018132209777832,
+        0.0070171326398849486,
+        0.007014930248260498,
+        0.007014432549476623,
+        0.007030332684516907,
+        0.007012230157852173,
+        0.007019732594490052,
+        0.007023332715034485,
+        0.007024532556533814,
+        0.0070244300365448,
+        0.007011632323265076,
+        0.007023832201957703,
+        0.00702413022518158,
+        0.007024032473564148,
+        0.007030332684516907,
+        0.007008432745933533,
+        0.007011929750442505,
+        0.007013732194900512,
+        0.007021132707595825
+      ]
+    },
+    {
+      "tuned_p0": [
+        0.00700669527053833,
+        0.007008927464485168,
+        0.0070203298330307005,
+        0.007025232315063476,
+        0.007001829743385315,
+        0.007006130218505859,
+        0.006989632248878479,
+        0.006994029879570008,
+        0.00701523244380951,
+        0.007011532187461853,
+        0.007005630135536194,
+        0.007017432451248169,
+        0.0070148324966430664,
+        0.0070098298788070675,
+        0.007029732465744018,
+        0.007014132738113403,
+        0.007023130059242249,
+        0.007000330090522766,
+        0.007027232646942138,
+        0.00701523244380951,
+        0.007022629976272583,
+        0.007009532451629639,
+        0.007009032368659973,
+        0.0070196777582168576,
+        0.0070117276906967166,
+        0.0070188301801681514,
+        0.007021432518959045,
+        0.007020232677459717,
+        0.007019529938697815,
+        0.00699853241443634
+      ],
+      "epilogue_trim_final_p1": [
+        0.004309419989585877,
+        0.004301217496395111,
+        0.004314917623996734,
+        0.004315119981765747,
+        0.004318520128726959,
+        0.00431522011756897,
+        0.004309520125389099,
+        0.004313917458057403,
+        0.004317017495632172,
+        0.004316720068454742,
+        0.0043123200535774234,
+        0.004319719970226288,
+        0.0043134200572967525,
+        0.004300817549228668,
+        0.004316517412662506,
+        0.004303419888019562,
+        0.00431412011384964,
+        0.00431111991405487,
+        0.004309920072555542,
+        0.004304317533969879,
+        0.004306817352771759,
+        0.004321720004081726,
+        0.004312720000743866,
+        0.0043205198645591735,
+        0.0043088200688362124,
+        0.004313647449016571,
+        0.004308617413043976,
+        0.004319817423820495,
+        0.004313917458057403,
+        0.0043113198876380925
+      ],
+      "accumulator_zero_init_p1": [
+        0.004287819862365722,
+        0.0042972201108932495,
+        0.004284317493438721,
+        0.004300220012664795,
+        0.004286620020866394,
+        0.004284220039844513,
+        0.004295819997787475,
+        0.004283717572689056,
+        0.00429531991481781,
+        0.004287520051002502,
+        0.004295519888401032,
+        0.004286420047283173,
+        0.00430671751499176,
+        0.004307419955730438,
+        0.004294619858264923,
+        0.004304820001125336,
+        0.004278219938278198,
+        0.004286117553710937,
+        0.004286620020866394,
+        0.004296019971370697,
+        0.004290420114994049,
+        0.004290919899940491,
+        0.004293819963932037,
+        0.004296417534351349,
+        0.004289920032024383,
+        0.004299820065498352,
+        0.004300419986248016,
+        0.004294820129871368,
+        0.004279017448425293,
+        0.0042754200100898745
+      ],
+      "epilogue_trim_final_p0": [
+        0.004888772368431092,
+        0.004888117611408234,
+        0.004890919923782349,
+        0.004899822473526001,
+        0.004899522364139557,
+        0.004873522520065308,
+        0.004891422390937805,
+        0.004898622632026672,
+        0.004890419840812683,
+        0.004889920055866241,
+        0.004902722537517548,
+        0.004892522394657135,
+        0.004895522594451905,
+        0.004888322353363037,
+        0.004899122416973114,
+        0.004915522634983063,
+        0.004893822371959686,
+        0.004902620017528534,
+        0.0049088200926780704,
+        0.004895922541618347,
+        0.0048965224623680114,
+        0.004887422621250153,
+        0.004895522594451905,
+        0.0048943224549293516,
+        0.004900722503662109,
+        0.004911222457885742,
+        0.004894819855690002,
+        0.0048989224433898925,
+        0.004899322390556336,
+        0.004888222515583038
+      ],
+      "accumulator_zero_init_p0": [
+        0.004878922402858734,
+        0.0048809823393821715,
+        0.004880317449569702,
+        0.004894619882106781,
+        0.004879722595214844,
+        0.004893522560596466,
+        0.004893722534179687,
+        0.004884022474288941,
+        0.004875522553920746,
+        0.00489001989364624,
+        0.004885120093822479,
+        0.00488052248954773,
+        0.004892322421073914,
+        0.004881522357463836,
+        0.004884422421455383,
+        0.004882522523403167,
+        0.004873220026493073,
+        0.004881620109081268,
+        0.004886822402477264,
+        0.004883822500705719,
+        0.004890122413635254,
+        0.004889222383499145,
+        0.004879622459411621,
+        0.004884422421455383,
+        0.0048836198449134826,
+        0.004897420108318329,
+        0.004880622625350952,
+        0.004886822402477264,
+        0.004885222613811493,
+        0.004882822632789612
+      ],
+      "pretrim_p1": [
+        0.004358119964599609,
+        0.004367420077323913,
+        0.004355019927024841,
+        0.004353387355804443,
+        0.004349517524242401,
+        0.004354119896888733,
+        0.004350517392158509,
+        0.004361717402935028,
+        0.004352219998836517,
+        0.004349820017814636,
+        0.004368019998073578,
+        0.004356420040130616,
+        0.004347819983959198,
+        0.004348720014095306,
+        0.004364820122718811,
+        0.004344820082187653,
+        0.004339720010757446,
+        0.004354117512702942,
+        0.0043466174602508545,
+        0.00435371994972229,
+        0.004352419972419739,
+        0.004355320036411286,
+        0.004345519840717316,
+        0.004359619915485382,
+        0.004355019927024841,
+        0.004344219863414764,
+        0.004356020092964172,
+        0.004341717362403869,
+        0.0043496173620224,
+        0.004345420002937317
+      ],
+      "pretrim_p0": [
+        0.004898222386837006,
+        0.0049105224013328555,
+        0.004881722629070282,
+        0.004892422556877136,
+        0.004894422590732575,
+        0.004922722578048706,
+        0.004902620017528534,
+        0.004900659918785095,
+        0.0049072176218032835,
+        0.004905019998550415,
+        0.004913222491741181,
+        0.004906222522258759,
+        0.004906222522258759,
+        0.004905522465705871,
+        0.00489852249622345,
+        0.004925822615623474,
+        0.004899022579193116,
+        0.004894022345542908,
+        0.004902822375297547,
+        0.004884920120239258,
+        0.004883922636508942,
+        0.004897722601890564,
+        0.0048931226134300235,
+        0.004901322424411774,
+        0.004897022545337677,
+        0.004906122386455536,
+        0.004898222386837006,
+        0.0049139225482940675,
+        0.0049018201231956484,
+        0.004899219870567322
+      ],
+      "flydsl": [
+        0.00442241758108139,
+        0.004420917630195618,
+        0.004416917562484741,
+        0.004421719908714294,
+        0.0044245201349258426,
+        0.0044244199991226195,
+        0.004429219961166382,
+        0.004421719908714294,
+        0.004424119889736175,
+        0.004416030049324036,
+        0.004424017369747162,
+        0.004419620037078857,
+        0.004424619972705841,
+        0.004428220093250275,
+        0.0044244199991226195,
+        0.004419119954109192,
+        0.004418320059776306,
+        0.004422920048236847,
+        0.004425320029258728,
+        0.004430620074272156,
+        0.0044233199954032895,
+        0.004417819976806641,
+        0.004414519965648651,
+        0.00442131757736206,
+        0.004427219927310944,
+        0.004422119855880737,
+        0.004421719908714294,
+        0.004414620101451874,
+        0.004420720040798187,
+        0.004412719905376434
+      ],
+      "sacL": [
+        0.004905522465705871,
+        0.004910722374916077,
+        0.004903322458267212,
+        0.0049030199646949765,
+        0.004909220039844513,
+        0.004890922605991364,
+        0.00490422248840332,
+        0.004890522360801697,
+        0.004904822409152985,
+        0.004904422461986541,
+        0.004900122582912445,
+        0.004892222583293915,
+        0.0049004176259040836,
+        0.0049065199494361875,
+        0.004901619851589203,
+        0.004912919998168945,
+        0.00490642249584198,
+        0.004905822575092316,
+        0.004918422400951385,
+        0.004915622472763062,
+        0.004902622401714325,
+        0.004907622635364532,
+        0.004912822544574738,
+        0.004915922582149505,
+        0.004905022382736206,
+        0.004908822476863861,
+        0.004895922541618347,
+        0.004908722341060639,
+        0.004894722402095795,
+        0.0049024224281311035
+      ],
+      "prod": [
+        0.011270450353622436,
+        0.011263452768325806,
+        0.011275949478149415,
+        0.011273552179336548,
+        0.011272050142288208,
+        0.01123808979988098,
+        0.011286050081253052,
+        0.011285849809646607,
+        0.011270949840545655,
+        0.011250852346420289,
+        0.011280250549316407,
+        0.01128594994544983,
+        0.011261452436447144,
+        0.011263049840927124,
+        0.011270350217819214,
+        0.01125495195388794,
+        0.011256049871444702,
+        0.011278549432754517,
+        0.01125784993171692,
+        0.01125095009803772,
+        0.01128093957901001,
+        0.011283650398254394,
+        0.011286250352859496,
+        0.01128844976425171,
+        0.011260050535202026,
+        0.011283149719238281,
+        0.011284352540969848,
+        0.011287349462509155,
+        0.011274549961090088,
+        0.01125445008277893
+      ],
+      "sacR": [
+        0.004912022352218628,
+        0.0049035224318504335,
+        0.004901522397994995,
+        0.004913222491741181,
+        0.004902819991111755,
+        0.004903720021247864,
+        0.00490312248468399,
+        0.0049176225066185,
+        0.004893922507762909,
+        0.004917022585868835,
+        0.004901539981365204,
+        0.004908817410469055,
+        0.004902220070362091,
+        0.004895822405815125,
+        0.004896922409534455,
+        0.00489412248134613,
+        0.004901622533798218,
+        0.004880322515964508,
+        0.004891622364521026,
+        0.00489632248878479,
+        0.004882222414016724,
+        0.004890919923782349,
+        0.004902719855308533,
+        0.004886922538280487,
+        0.004911022484302521,
+        0.004910622537136078,
+        0.00489632248878479,
+        0.004906222522258759,
+        0.004900322556495667,
+        0.004894622564315796
+      ],
+      "tuned_p1": [
+        0.006504927277565003,
+        0.006520227193832397,
+        0.0064944297075271605,
+        0.00650642991065979,
+        0.006507130265235901,
+        0.006510827541351318,
+        0.006512830257415772,
+        0.006519230008125305,
+        0.006512547731399536,
+        0.006513627767562866,
+        0.006509730219841003,
+        0.006509527564048767,
+        0.006512327194213867,
+        0.006523630023002625,
+        0.006516730189323425,
+        0.006520029902458191,
+        0.006511729955673218,
+        0.006521827578544617,
+        0.0065131276845932,
+        0.0065114301443099975,
+        0.006511229872703552,
+        0.00651053011417389,
+        0.006502130031585693,
+        0.006512127518653869,
+        0.00650833010673523,
+        0.006528829932212829,
+        0.006523330211639405,
+        0.006510630249977112,
+        0.006501129865646362,
+        0.006514127254486084
+      ]
+    },
+    {
+      "tuned_p1": [
+        0.006513130068778992,
+        0.006513829827308654,
+        0.006521227359771728,
+        0.006512330174446106,
+        0.006512127518653869,
+        0.006507130265235901,
+        0.006510630249977112,
+        0.006512029767036438,
+        0.00650892972946167,
+        0.006502127647399903,
+        0.006506227254867554,
+        0.006511229872703552,
+        0.006502029895782471,
+        0.006495230197906494,
+        0.006516929864883423,
+        0.006501427292823792,
+        0.006504030227661133,
+        0.006513230204582214,
+        0.006512629985809326,
+        0.006506029963493348,
+        0.006500827670097351,
+        0.006491827368736267,
+        0.006507030129432679,
+        0.006502329707145691,
+        0.0065035301446914676,
+        0.0065104299783706665,
+        0.006529737710952759,
+        0.006506527662277222,
+        0.0065094298124313355,
+        0.006523827314376831
+      ],
+      "sacR": [
+        0.004917620122432709,
+        0.004905622601509094,
+        0.00490752249956131,
+        0.0049034225940704345,
+        0.004907722473144531,
+        0.004900422394275666,
+        0.004898122549057007,
+        0.004909822344779968,
+        0.004894222617149353,
+        0.004903622567653656,
+        0.004905520081520081,
+        0.0048962199687957765,
+        0.0049023225903511046,
+        0.00490202248096466,
+        0.004900722503662109,
+        0.004890922605991364,
+        0.004902922511100769,
+        0.004899022579193116,
+        0.00490312248468399,
+        0.00490422248840332,
+        0.004903322458267212,
+        0.004894222617149353,
+        0.0049054199457168575,
+        0.004915120005607605,
+        0.004895022511482239,
+        0.004905022382736206,
+        0.004893135130405426,
+        0.0049112200736999515,
+        0.004904722571372986,
+        0.0048990198969841
+      ],
+      "prod": [
+        0.011216549873352051,
+        0.011229052543640136,
+        0.011257649660110473,
+        0.011217249631881714,
+        0.011226749420166016,
+        0.011217650175094605,
+        0.011260852813720704,
+        0.011273649930953979,
+        0.011262149810791015,
+        0.011241849660873413,
+        0.01124904990196228,
+        0.01126330256462097,
+        0.011265150308609008,
+        0.011259249448776244,
+        0.011273549795150757,
+        0.011254249811172486,
+        0.011246249675750733,
+        0.01127365231513977,
+        0.011252750158309937,
+        0.011260249614715577,
+        0.011294952630996703,
+        0.011285849809646607,
+        0.011258052587509155,
+        0.011254149675369262,
+        0.011250749826431275,
+        0.01122504949569702,
+        0.011238739490509034,
+        0.011259649991989135,
+        0.011270849704742432,
+        0.011268550157546997
+      ],
+      "sacL": [
+        0.00491782009601593,
+        0.004910919964313507,
+        0.004897622466087341,
+        0.004904322624206543,
+        0.0049176225066185,
+        0.004895822405815125,
+        0.004912222623825073,
+        0.004904922544956208,
+        0.00489742249250412,
+        0.004881722629070282,
+        0.004897322356700897,
+        0.004904922544956208,
+        0.00489852249622345,
+        0.004903819859027863,
+        0.004900519847869873,
+        0.004907322525978089,
+        0.004894422590732575,
+        0.004907222390174866,
+        0.004893322587013245,
+        0.004905122518539429,
+        0.004897722601890564,
+        0.004897722601890564,
+        0.004900422394275666,
+        0.004902722537517548,
+        0.004908060133457184,
+        0.004909617602825165,
+        0.004904919862747192,
+        0.004897119998931884,
+        0.004915322363376618,
+        0.004892722368240356
+      ],
+      "flydsl": [
+        0.004408119916915893,
+        0.004412319958209992,
+        0.004419719874858856,
+        0.004423617422580719,
+        0.004427720010280609,
+        0.004419220089912415,
+        0.004425820112228394,
+        0.004409819841384888,
+        0.004415020048618316,
+        0.004434320032596588,
+        0.004427720010280609,
+        0.004422020018100738,
+        0.004422020018100738,
+        0.004418419897556305,
+        0.0044118198752403255,
+        0.004429920017719269,
+        0.004425919950008393,
+        0.004427619874477386,
+        0.004429720044136047,
+        0.004426119923591614,
+        0.004435519874095917,
+        0.004416219890117645,
+        0.004416919946670532,
+        0.0044324201345443725,
+        0.004419620037078857,
+        0.004425019919872284,
+        0.004429520070552826,
+        0.004413419961929321,
+        0.004419887363910675,
+        0.004428817629814148
+      ],
+      "pretrim_p0": [
+        0.0048896226286888125,
+        0.004908822476863861,
+        0.004898422360420227,
+        0.004895919859409332,
+        0.004904719889163971,
+        0.004905222356319428,
+        0.004906022548675537,
+        0.004892622530460358,
+        0.004899722635746002,
+        0.004902522563934326,
+        0.004897322356700897,
+        0.004889322519302368,
+        0.004904722571372986,
+        0.004908822476863861,
+        0.004901122450828552,
+        0.004907822608947754,
+        0.004904119968414306,
+        0.004896520078182221,
+        0.004916922450065613,
+        0.004907922446727752,
+        0.004886722564697266,
+        0.004899022579193116,
+        0.004893422424793244,
+        0.004900322556495667,
+        0.004901022613048553,
+        0.004904322624206543,
+        0.0048921224474906926,
+        0.004904622435569763,
+        0.004899522364139557,
+        0.00491637259721756
+      ],
+      "pretrim_p1": [
+        0.004363720118999481,
+        0.00435912013053894,
+        0.004357520043849945,
+        0.004358319938182831,
+        0.004339520037174225,
+        0.004344120025634766,
+        0.004346419870853424,
+        0.004342019855976105,
+        0.004343020021915436,
+        0.004355520009994507,
+        0.0043493199348449705,
+        0.004341920018196106,
+        0.004359219968318939,
+        0.004360017478466034,
+        0.004363417625427246,
+        0.004347717463970184,
+        0.004363519847393036,
+        0.004334020018577575,
+        0.004345720112323761,
+        0.004363119900226593,
+        0.004350019991397858,
+        0.004343920052051544,
+        0.004362419843673706,
+        0.004339720010757446,
+        0.0043460199236869815,
+        0.004352419972419739,
+        0.004343219995498657,
+        0.004356519877910614,
+        0.0043503201007843014,
+        0.00434222012758255
+      ],
+      "accumulator_zero_init_p0": [
+        0.004883520007133484,
+        0.004884319901466369,
+        0.004877922534942627,
+        0.004878072440624237,
+        0.004877317547798157,
+        0.004872120022773743,
+        0.004877922534942627,
+        0.004879022538661956,
+        0.004875622391700744,
+        0.00487502247095108,
+        0.004874122440814972,
+        0.00488752007484436,
+        0.00489302009344101,
+        0.004895622432231903,
+        0.004880822598934174,
+        0.004881922602653504,
+        0.004891022443771363,
+        0.004872522354125977,
+        0.004883122444152832,
+        0.004886022508144378,
+        0.004879420101642609,
+        0.004886722564697266,
+        0.00487832248210907,
+        0.004868522584438324,
+        0.004897522628307342,
+        0.004882822632789612,
+        0.004883322417736053,
+        0.0048862224817276005,
+        0.0048836198449134826,
+        0.0048717200756072995
+      ],
+      "epilogue_trim_final_p0": [
+        0.004881922602653504,
+        0.0048907226324081425,
+        0.004889022409915924,
+        0.004884422421455383,
+        0.004891887605190277,
+        0.0048958173394203185,
+        0.00489872008562088,
+        0.004892222583293915,
+        0.0048921224474906926,
+        0.004902922511100769,
+        0.004894822537899017,
+        0.004882022440433502,
+        0.004893522560596466,
+        0.004884322583675385,
+        0.004897622466087341,
+        0.004900319874286652,
+        0.00488972008228302,
+        0.004894222617149353,
+        0.0048953226208686825,
+        0.0048850223422050474,
+        0.004892222583293915,
+        0.00489742249250412,
+        0.0048896226286888125,
+        0.0048953226208686825,
+        0.004889022409915924,
+        0.004898619949817658,
+        0.004910919964313507,
+        0.004921722412109375,
+        0.004898422360420227,
+        0.004885522425174713
+      ],
+      "accumulator_zero_init_p1": [
+        0.00428521990776062,
+        0.00427841991186142,
+        0.004287717342376709,
+        0.004290820062160492,
+        0.004297620058059693,
+        0.004287320077419281,
+        0.004279299974441529,
+        0.004281817376613617,
+        0.004296717345714569,
+        0.0042857199907302855,
+        0.004291220009326935,
+        0.00428602010011673,
+        0.004290420114994049,
+        0.004291717410087586,
+        0.004285517632961273,
+        0.004281919896602631,
+        0.00428741991519928,
+        0.004285320043563843,
+        0.004271717369556427,
+        0.0042820173501968385,
+        0.004276320040225982,
+        0.004288620054721832,
+        0.004283620119094849,
+        0.004280117452144623,
+        0.004274217486381531,
+        0.00428631991147995,
+        0.004285520017147064,
+        0.004293220043182373,
+        0.004290417432785034,
+        0.004287017583847046
+      ],
+      "epilogue_trim_final_p1": [
+        0.004321819841861725,
+        0.0043163201212883,
+        0.004313919842243195,
+        0.004314019978046417,
+        0.004303317368030548,
+        0.0043134200572967525,
+        0.004305920004844666,
+        0.0043163201212883,
+        0.004308420121669769,
+        0.0043124198913574215,
+        0.004299717545509338,
+        0.004313017427921295,
+        0.004312399923801422,
+        0.004316517412662506,
+        0.004328120052814483,
+        0.00431221753358841,
+        0.004302220046520233,
+        0.004305120110511779,
+        0.004316720068454742,
+        0.00431192010641098,
+        0.004307920038700104,
+        0.004319620132446289,
+        0.004302917420864106,
+        0.004312019944190979,
+        0.004319019913673401,
+        0.0043066200613975526,
+        0.004306019842624664,
+        0.0043182200193405155,
+        0.004299319982528686,
+        0.004309617578983307
+      ],
+      "tuned_p0": [
+        0.007006732225418091,
+        0.007000232338905335,
+        0.0070123296976089475,
+        0.007014132738113403,
+        0.007023632526397705,
+        0.007022730112075806,
+        0.007021629810333252,
+        0.007007232308387757,
+        0.007025732398033142,
+        0.006995229721069336,
+        0.007001487612724304,
+        0.006996327638626098,
+        0.006985129714012146,
+        0.007016132473945618,
+        0.00700293242931366,
+        0.006996529698371887,
+        0.007001232504844666,
+        0.007015432715415954,
+        0.006993029713630677,
+        0.0070138323307037355,
+        0.0070068323612213134,
+        0.007008230090141296,
+        0.006994329690933228,
+        0.007015832662582397,
+        0.007011732459068299,
+        0.0070146298408508305,
+        0.007008432745933533,
+        0.007024532556533814,
+        0.007006930112838745,
+        0.007003729939460754
+      ]
+    }
+  ],
+  "telemetry": {
+    "power_w": {
+      "n": 19,
+      "min": 299.0,
+      "median": 636.0,
+      "max": 694.0
+    },
+    "cap_w": {
+      "n": 19,
+      "min": 1400.0,
+      "median": 1400.0,
+      "max": 1400.0
+    },
+    "sclk_mhz": {
+      "n": 19,
+      "min": 2255.0,
+      "median": 2398.0,
+      "max": 2400.0
+    },
+    "mclk_mhz": {
+      "n": 19,
+      "min": 2000.0,
+      "median": 2000.0,
+      "max": 2000.0
+    },
+    "busy_pct": {
+      "n": 19,
+      "min": 30.0,
+      "median": 100.0,
+      "max": 100.0
+    },
+    "temp_c": null
+  },
+  "telemetry_samples": [
+    {
+      "t": 1797352274.5284607,
+      "power_uw": 299000000,
+      "cap_uw": 1400000000,
+      "sclk_hz": 2255000000,
+      "mclk_hz": 2000000000,
+      "busy": 30,
+      "temp_mc": null
+    },
+    {
+      "t": 1797352274.7291262,
+      "power_uw": 322000000,
+      "cap_uw": 1400000000,
+      "sclk_hz": 2378000000,
+      "mclk_hz": 2000000000,
+      "busy": 85,
+      "temp_mc": null
+    },
+    {
+      "t": 1797352274.9301863,
+      "power_uw": 402000000,
+      "cap_uw": 1400000000,
+      "sclk_hz": 2396000000,
+      "mclk_hz": 2000000000,
+      "busy": 95,
+      "temp_mc": null
+    },
+    {
+      "t": 1797352275.1309168,
+      "power_uw": 642000000,
+      "cap_uw": 1400000000,
+      "sclk_hz": 2400000000,
+      "mclk_hz": 2000000000,
+      "busy": 99,
+      "temp_mc": null
+    },
+    {
+      "t": 1797352275.3316784,
+      "power_uw": 672000000,
+      "cap_uw": 1400000000,
+      "sclk_hz": 2400000000,
+      "mclk_hz": 2000000000,
+      "busy": 100,
+      "temp_mc": null
+    },
+    {
+      "t": 1797352275.5320544,
+      "power_uw": 582000000,
+      "cap_uw": 1400000000,
+      "sclk_hz": 2399000000,
+      "mclk_hz": 2000000000,
+      "busy": 100,
+      "temp_mc": null
+    },
+    {
+      "t": 1797352275.7328966,
+      "power_uw": 605000000,
+      "cap_uw": 1400000000,
+      "sclk_hz": 2398000000,
+      "mclk_hz": 2000000000,
+      "busy": 100,
+      "temp_mc": null
+    },
+    {
+      "t": 1797352275.9339075,
+      "power_uw": 576000000,
+      "cap_uw": 1400000000,
+      "sclk_hz": 2400000000,
+      "mclk_hz": 2000000000,
+      "busy": 100,
+      "temp_mc": null
+    },
+    {
+      "t": 1797352276.1348956,
+      "power_uw": 646000000,
+      "cap_uw": 1400000000,
+      "sclk_hz": 2399000000,
+      "mclk_hz": 2000000000,
+      "busy": 100,
+      "temp_mc": null
+    },
+    {
+      "t": 1797352276.335925,
+      "power_uw": 665000000,
+      "cap_uw": 1400000000,
+      "sclk_hz": 2397000000,
+      "mclk_hz": 2000000000,
+      "busy": 100,
+      "temp_mc": null
+    },
+    {
+      "t": 1797352276.5369437,
+      "power_uw": 639000000,
+      "cap_uw": 1400000000,
+      "sclk_hz": 2399000000,
+      "mclk_hz": 2000000000,
+      "busy": 100,
+      "temp_mc": null
+    },
+    {
+      "t": 1797352276.7379253,
+      "power_uw": 665000000,
+      "cap_uw": 1400000000,
+      "sclk_hz": 2400000000,
+      "mclk_hz": 2000000000,
+      "busy": 100,
+      "temp_mc": null
+    },
+    {
+      "t": 1797352276.9389172,
+      "power_uw": 684000000,
+      "cap_uw": 1400000000,
+      "sclk_hz": 2397000000,
+      "mclk_hz": 2000000000,
+      "busy": 100,
+      "temp_mc": null
+    },
+    {
+      "t": 1797352277.1395755,
+      "power_uw": 636000000,
+      "cap_uw": 1400000000,
+      "sclk_hz": 2398000000,
+      "mclk_hz": 2000000000,
+      "busy": 100,
+      "temp_mc": null
+    },
+    {
+      "t": 1797352277.3402305,
+      "power_uw": 604000000,
+      "cap_uw": 1400000000,
+      "sclk_hz": 2398000000,
+      "mclk_hz": 2000000000,
+      "busy": 100,
+      "temp_mc": null
+    },
+    {
+      "t": 1797352277.5412133,
+      "power_uw": 627000000,
+      "cap_uw": 1400000000,
+      "sclk_hz": 2398000000,
+      "mclk_hz": 2000000000,
+      "busy": 100,
+      "temp_mc": null
+    },
+    {
+      "t": 1797352277.7420156,
+      "power_uw": 596000000,
+      "cap_uw": 1400000000,
+      "sclk_hz": 2397000000,
+      "mclk_hz": 2000000000,
+      "busy": 100,
+      "temp_mc": null
+    },
+    {
+      "t": 1797352277.9428897,
+      "power_uw": 671000000,
+      "cap_uw": 1400000000,
+      "sclk_hz": 2398000000,
+      "mclk_hz": 2000000000,
+      "busy": 100,
+      "temp_mc": null
+    },
+    {
+      "t": 1797352278.1437078,
+      "power_uw": 694000000,
+      "cap_uw": 1400000000,
+      "sclk_hz": 2399000000,
+      "mclk_hz": 2000000000,
+      "busy": 100,
+      "temp_mc": null
+    }
+  ]
+}
