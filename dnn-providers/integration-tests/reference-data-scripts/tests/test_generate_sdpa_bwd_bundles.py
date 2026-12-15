@@ -3,16 +3,16 @@
 # SPDX-License-Identifier: MIT
 """Unit tests for the SDPA backward bundle generator and its plan module.
 
-They check that the checked-in SdpaBackward sweeps and the generated block of
-hipkernel_flydsl_sdpa_bwd.toml are what the generator writes, that
-ASM_SDPA_ENGINE.toml uses dynamic tolerance tables instead of generated
-[[tolerance_overrides]] rows, that the generator is deterministic, that every
-written case is legal and traceable to the plan, that the cases up to nightly
-cover every required pair of axis values, and that every generated case id
-resolves to exactly one tolerance row in the generated TOML block (and in
-hipkernel_flydsl_sdpa_bwd.toml). They also check the engine TOML files of every
-provider: each entry has only the keys the harness reads, and each filter that
-names SdpaFwdPlan matches a checked-in case."""
+They check that the checked-in SdpaBackward sweeps and the generated blocks of
+hipkernel_flydsl_sdpa_bwd.toml and hipkernel_AttentionGeneralBwd.toml are what
+the generator writes, that ASM_SDPA_ENGINE.toml uses dynamic tolerance tables
+instead of generated [[tolerance_overrides]] rows, that the generator is
+deterministic, that every written case is legal and traceable to the plan, that
+the cases up to nightly cover every required pair of axis values, and that every
+generated case id resolves to exactly one tolerance row in the generated TOML
+block (and in hipkernel_flydsl_sdpa_bwd.toml). They also check the engine TOML
+files of every provider: each entry has only the keys the harness reads, and
+each filter that names SdpaFwdPlan matches a checked-in case."""
 
 from __future__ import annotations
 
@@ -48,6 +48,15 @@ LAYERNORM_FWD_TOML = (
     / "config"
     / "hipkernel_LayernormFwd.toml"
 )
+GENERAL_BWD_TOML = (
+    SCRIPTS.parents[1]
+    / "hip-kernel-provider"
+    / "config"
+    / "hipkernel_AttentionGeneralBwd.toml"
+)
+# Every engine TOML that carries the generated block (ASM_SDPA_ENGINE.toml uses
+# dynamic tolerance tables instead).
+GENERATED_TOMLS = (FLYDSL_TOML, GENERAL_BWD_TOML)
 ENGINE_TIER_YAML = (
     SCRIPTS.parents[1]
     / "hip-kernel-provider"
@@ -135,7 +144,7 @@ def test_checked_in_sweeps_are_generated(files):
     ), f"stale generator files: {sorted(on_disk - allow_listed - set(files))}"
 
 
-@pytest.mark.parametrize("toml", [FLYDSL_TOML], ids=lambda p: p.name)
+@pytest.mark.parametrize("toml", GENERATED_TOMLS, ids=lambda p: p.name)
 def test_engine_toml_block_is_generated(toml):
     text = toml.read_text(encoding="utf-8")
     assert text.count(G.TOML_BEGIN) == 1

@@ -109,6 +109,20 @@ filters = ["*_BatchnormBackward_Default.1_16_8_112_112_*_ncdhw"]
 atol = 0.002
 rtol = 0.012
 
+# BatchnormInference fp16 outputs of magnitude 2 or more (value regimes large and
+# tinyvar, docs/test-plans/batchnorm-inference.md). The engine and the reference can
+# round to adjacent fp16 values, and one fp16 step (2^-10 of |y|) exceeds the default
+# 5e-4 bound once |y| >= 2. Observed on gfx90a: s1_3d_i8x8x8_n2c16_fp16_cl_large, one
+# step at 2 of 16384 elements (ref -5708, impl -5704), both engines. rtol 1e-3 allows
+# one step at any magnitude. Default-fill fp16 cases stay below 2 and use the default.
+[[tolerance_overrides]]
+filters = [
+    "*_BatchnormInference_Default.*_fp16_*_large",
+    "*_BatchnormInference_Default.*_fp16_*_tinyvar",
+]
+atol = 5e-4
+rtol = 1e-3
+
 # Batchnorm training NCHW shapes with H*W > 4096 not divisible by 4 (65x65 and
 # 66x63), surfaced by the Batchnorm_Default / Batchnorm_Variant2 NCHW sweeps:
 # MIOpen's MIOpenBatchNormFwdTrainSpatialImpl<1> (variant 1, NOT variant 2, in

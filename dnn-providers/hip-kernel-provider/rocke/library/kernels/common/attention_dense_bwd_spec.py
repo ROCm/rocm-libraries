@@ -123,6 +123,7 @@ __all__ = [
     "ArchAttentionDenseBwdSpec",
     "AttentionDenseBwdSpec",
     "attn_dense_bwd_params",
+    "check_dense_bwd_arch",
     "check_dense_bwd_spec_class",
     "dense_bwd_band",
     "dense_bwd_not_built",
@@ -184,6 +185,16 @@ _TILE_SLACK_ROWS = 256
 def _check_in(name, value, allowed):
     if value not in allowed:
         raise ValueError(f"{name}={value!r} not in {tuple(allowed)}")
+
+
+def check_dense_bwd_arch(arch: str) -> None:
+    """Raise ``ValueError`` unless ``arch`` is a target of the dense backward
+    family (:data:`DENSE_BWD_ARCHS`)."""
+    if arch not in DENSE_BWD_ARCHS:
+        raise ValueError(
+            f"dense attention backward failed - arch={arch!r}, expected one of "
+            f"{DENSE_BWD_ARCHS}"
+        )
 
 
 def _is_body_default(name, value) -> bool:
@@ -482,7 +493,7 @@ class ArchAttentionDenseBwdSpec(AttentionDenseBwdSpec):
     def __init_subclass__(cls, *, arch: Optional[str] = None, **kwargs) -> None:
         super().__init_subclass__(**kwargs)
         if arch is not None:
-            _check_in("arch", arch, DENSE_BWD_ARCHS)
+            check_dense_bwd_arch(arch)
             cls.ARCH = arch
             cls.BODY_VARIANTS = DENSE_BWD_BODY_VARIANTS[arch]
 
@@ -527,7 +538,7 @@ def validate_attn_dense_bwd_spec(spec: AttentionDenseBwdSpec, arch: str) -> Attn
     that does not divide the lengths of a non-ragged kernel, a slab past the
     32-bit buffer offset) and every error of the general validator.
     """
-    _check_in("arch", arch, DENSE_BWD_ARCHS)
+    check_dense_bwd_arch(arch)
     owner = type(spec).ARCH
     if owner is not None and owner != arch:
         raise ValueError(f"{type(spec).__name__} is a {owner} spec, not {arch}")
