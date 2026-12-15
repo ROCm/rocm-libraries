@@ -121,7 +121,8 @@ hipError_t topk_segmented_impl(void*                                 temporary_s
         return hipErrorInvalidValue;
     }
     // All segment sizes are <= size, so K cannot be bigger than that either
-    K = static_cast<SizeOut>(std::min(common_size_t{K}, static_cast<common_size_t>(size)));
+    K = static_cast<SizeOut>(
+        std::min(static_cast<common_size_t>(K), static_cast<common_size_t>(size)));
 
     // Naive segmented top-k:
     // * Radix-sortable types only

@@ -242,7 +242,7 @@ ROCPRIM_FORCE_INLINE void compare_pairs_k(InputKeyVector    keys_input,
 
     // Calculate sorted output results on host
     std::vector<key_value> sorted_output(k);
-    for(std::size_t i = 0; i < k; i++)
+    for(decltype(k) i = 0; i < k; i++)
     {
         sorted_output[i] = key_value(keys_output[i], values_output[i]);
     }
@@ -346,6 +346,139 @@ TYPED_TEST(RocprimDeviceTopkTests, TopkKey)
     using config                         = typename TestFixture::config;
     using size_in_type                   = unsigned int;
     using size_out_type                  = unsigned int;
+    constexpr bool ordered               = TestFixture::ordered;
+    constexpr bool deterministic         = TestFixture::deterministic;
+    constexpr bool stable                = TestFixture::stable;
+    const bool     debug_synchronous     = TestFixture::debug_synchronous;
+    constexpr bool use_graphs            = TestFixture::use_graphs;
+    constexpr bool use_indirect_iterator = TestFixture::use_indirect_iterator;
+
+    for(unsigned int seed_index = 0; seed_index < number_of_runs; seed_index++)
+    {
+        unsigned int seed_value
+            = seed_index < random_seeds_count ? rand() : seeds[seed_index - random_seeds_count];
+        SCOPED_TRACE(testing::Message() << "with seed = " << seed_value);
+
+        for(size_in_type size : test_utils::get_sizes(seed_value))
+        {
+            hipStream_t stream = 0; // default
+            if constexpr(use_graphs)
+            {
+                // Default stream does not support hipGraph stream capture, so create one
+                HIP_CHECK(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking));
+            }
+
+            SCOPED_TRACE(testing::Message() << "with size = " << size);
+
+            size_out_type k = 0;
+            if(size > 0)
+            {
+                k = test_utils::get_random_value<size_out_type>(0, size - 1, seed_value);
+            }
+
+            SCOPED_TRACE(testing::Message() << "with k = " << k);
+
+            // Generate data
+            engine_type           rng_engine(seed_value);
+            std::vector<key_type> input(size);
+            test_utils::generate_key_input(input.begin(), size, rng_engine);
+
+            common::device_ptr<key_type> d_input;
+            common::device_ptr<key_type> d_output;
+
+            if(!d_input.resize_with_memory_check(size) || !d_output.resize_with_memory_check(k))
+            {
+                std::cout << "Out of memory. Skipping test for size = " << size << std::endl;
+                break;
+            }
+            d_input.store(input);
+
+            const auto input_it
+                = test_utils::wrap_in_indirect_iterator<use_indirect_iterator>(d_input.get());
+
+            // decomposer
+            decomposer_t decomposer;
+
+            // Get size of d_temp_storage
+            size_t temp_storage_size_bytes;
+            HIP_CHECK((rocprim::topk<config, descending, ordered, deterministic, stable>(
+                nullptr,
+                temp_storage_size_bytes,
+                input_it,
+                d_output.get(),
+                size,
+                k,
+                decomposer,
+                stream,
+                debug_synchronous)));
+
+            // temp_storage_size_bytes must be >0
+            ASSERT_GT(temp_storage_size_bytes, 0);
+
+            // allocate temporary storage
+            common::device_ptr<void> d_temp_storage;
+
+            if(!d_temp_storage.resize_with_memory_check(temp_storage_size_bytes))
+            {
+                std::cout << "Out of memory. Skipping test for size = " << size << std::endl;
+                break;
+            }
+
+            test_utils::GraphHelper gHelper;
+
+            if constexpr(use_graphs)
+            {
+                gHelper.startStreamCapture(stream);
+            }
+
+            // Run
+            HIP_CHECK((rocprim::topk<config, descending, ordered, deterministic, stable>(
+                d_temp_storage.get(),
+                temp_storage_size_bytes,
+                input_it,
+                d_output.get(),
+                size,
+                k,
+                decomposer,
+                stream,
+                debug_synchronous)));
+
+            if constexpr(use_graphs)
+            {
+                gHelper.createAndLaunchGraph(stream);
+            }
+
+            HIP_CHECK(hipGetLastError());
+            HIP_CHECK(hipDeviceSynchronize());
+
+            // Copy output to host
+            const auto output = d_output.load();
+            if(size > 0)
+            {
+                compare_k<descending>(input, output, k);
+            }
+
+            if constexpr(use_graphs)
+            {
+                gHelper.cleanupGraphHelper();
+                HIP_CHECK(hipStreamDestroy(stream));
+            }
+        }
+    }
+}
+
+TYPED_TEST(RocprimDeviceTopkTests, TopkKeyDifferentSign)
+{
+    int device_id = test_common_utils::obtain_device_from_ctest();
+    SCOPED_TRACE(testing::Message() << "with device_id = " << device_id);
+    HIP_CHECK(hipSetDevice(device_id));
+
+    using key_type                       = typename TestFixture::key_type;
+    constexpr bool descending            = TestFixture::descending;
+    using decomposer_t                   = typename TestFixture::decomposer_t;
+    using config                         = typename TestFixture::config;
+    using size_in_type                   = unsigned int;
+    using size_out_type                  = int;
     constexpr bool ordered               = TestFixture::ordered;
     constexpr bool deterministic         = TestFixture::deterministic;
     constexpr bool stable                = TestFixture::stable;
