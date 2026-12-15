@@ -31,7 +31,7 @@ Values swept and the stage each knob is searched in are listed below.
 | Parameter | Value |
 |---|---|
 | GPU | (`gfx942`, 304 CUs) |
-| Repository / branch | [ROCm/rocm-libraries](https://github.com/ROCm/rocm-libraries), `develop` |
+| Repository / branch | [ROCm/rocm-libraries](https://github.com/ROCm/rocm-libraries), `develop` at `457ccc7551db4f341f16098f9a1dabcd47ed3b68` (all six hashes below match `develop` from `457ccc7551db4f341f16098f9a1dabcd47ed3b68` through `a0ba4ebe5c8cb7c505a7e5812b8acae795ac2423`, before `#14904`) |
 | Kernel source SHA-256 (`kernels/gfx942/attention_dense.py`) | `f61d8fa69be01f9e9b07e2a5ed88c45b528d7e9bf87ae0e35ac1cdf3cfb76afb` |
 | Spec SHA-256 (`kernels/common/attention_dense_spec.py`) | `390a0ca4ff20c265c27d84b91b4a7a813bd80a7a2499d21792ddb7e9e48ddf41` |
 | Decode SHA-256 (`kernels/common/attention_dense_decode.py`) | `432c6233056d5d71f020dfd3476965973c2107ba455268d34dcf16c606b92fdb` |
@@ -533,15 +533,17 @@ Harness:
 Provenance. Every run is on a clean tree (the harness refuses a dirty tree).
 Each run records the SHA-256 of the kernel, spec, decode, dispatch and harness
 sources, and all three runs record the same hashes. LLVM flavor `llvm23`.
-The recorded hashes are of an earlier text of the kernel and spec sources. In
-that text the `xcd_local` layout was fixed at 8 XCDs, 304 CTAs and Hq 32, and the
-kv head came from a select on Hkv. The current text derives the layout from the
-spec and divides by NQB, Hq / X and the GQA ratio through fast-division kernel
-params;
-the kernel name is unchanged. A same-run comparison of the two texts (gfx942,
-`qk_lookahead` at Hq 32, Hkv 8: B 1 at S 1024, 2048, 4096 and 16384, and B 16 at
-S 8192; 30 interleaved rounds of 50 launches, median per kernel) measured the
-current kernel from -0.5% to +0.1% against the measured one. Both kernels were
+The recorded hashes are of an earlier pre-squash branch revision of the kernel
+and spec sources (not preserved as a standalone commit after a squash merge;
+identified by the file SHA-256 values below). In that text the `xcd_local` layout
+was fixed at 8 XCDs, 304 CTAs and Hq 32, and the kv head came from a select on
+Hkv. The current text derives the layout from the spec and divides by NQB,
+Hq / X and the GQA ratio through fast-division kernel params; the kernel name is
+unchanged. An ad-hoc same-run comparison of the two texts (bridge harness not
+committed; gfx942, `qk_lookahead` at Hq 32, Hkv 8: B 1 at S 1024, 2048, 4096 and
+16384, and B 16 at S 8192; 30 interleaved rounds of 50 launches, median per
+kernel) measured the current kernel from -0.5% to +0.1% against the measured
+one. Both kernels were
 checked against an FP32 PyTorch SDPA causal GQA reference from the same bf16
 inputs and had the same maximum absolute error at every shape (8.06e-3 to
 1.02e-2). The current text also passes the gfx942 dense numeric suite
@@ -618,8 +620,10 @@ python library/benchmarks/gfx942/attention/prefill/bench_dense_qkla_vs_aiter.py 
 python library/benchmarks/gfx942/attention/prefill/bench_dense_qkla_vs_aiter.py --combine <dir>/run1 <dir>/run2 <dir>/run3
 ```
 
-Step-0 lever sweep: on a `develop` checkout at the commit whose source hashes are listed under
-[Configuration](#configuration), with `dense_step0_lever_sweep.py` from this branch. Per workload, with
+Step-0 lever sweep: on a `develop` checkout at
+`457ccc7551db4f341f16098f9a1dabcd47ed3b68` (whose six source hashes are listed
+under [Configuration](#configuration)), with `dense_step0_lever_sweep.py` from
+this branch. Per workload, with
 `B`, `H` (`Hkv`) and `S` its shape, tag `b<B>_hq32_hkv<H>_s<S>`, and `<seed>` the
 `staged_<tag>_summary.jsonl` of the workload it is seeded from (table below):
 
