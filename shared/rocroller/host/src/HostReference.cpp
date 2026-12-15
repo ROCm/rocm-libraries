@@ -8,8 +8,8 @@
 #include <utility>
 
 #include <roc/hostnumerics/backends/blas.hpp>
+#include <roc/hostnumerics/epilogue.hpp>
 #include <roc/hostnumerics/gemm.hpp>
-#include <roc/hostnumerics/tensor_operations.hpp>
 
 namespace rocRoller::hostnumerics
 {
@@ -17,11 +17,6 @@ namespace rocRoller::hostnumerics
     {
         using roc::hostnumerics::Shape;
         using roc::hostnumerics::Tensor;
-
-        // Float32 outputs convert natively, so only the floating defaults apply.
-        constexpr roc::hostnumerics::ScalarConversionOptions float32Output{
-            roc::hostnumerics::IntegerRounding::TowardZero,
-            roc::hostnumerics::IntegerOverflow::ModuloWrap};
 
         bool isSupportedScaleType(DataType type)
         {
@@ -112,13 +107,11 @@ namespace rocRoller::hostnumerics
                              float                                              alpha,
                              float                                              beta)
     {
-        using roc::hostnumerics::add;
-        using roc::hostnumerics::Layout;
+        using roc::hostnumerics::EpilogueOptions;
+        using roc::hostnumerics::IndexRange;
+        using roc::hostnumerics::LastDimensionFastest;
         using roc::hostnumerics::MatmulOptions;
-        using roc::hostnumerics::matmulWithBlasBackend;
         using roc::hostnumerics::ScalarType;
-        using roc::hostnumerics::Shape;
-        using roc::hostnumerics::Tensor;
 
         if(a.shape().rank() != 2 || b.shape().rank() != 2 || c.shape().rank() != 2)
             throw std::runtime_error("rocRoller host GEMM requires rank-two A, B, and C tensors.");
@@ -128,34 +121,42 @@ namespace rocRoller::hostnumerics
             throw std::runtime_error(
                 "rocRoller host GEMM C shape does not match the output shape.");
 
-        MatmulOptions options(ScalarType::Float32);
         if(scaleA)
             validateBlockScaleShape(*scaleA, a.shape()[0], a.shape()[1], "A");
         if(scaleB)
             validateBlockScaleShape(*scaleB, b.shape()[1], b.shape()[0], "B");
-        options.blockScaleA = std::move(scaleA);
-        options.blockScaleB = std::move(scaleB);
 
-        const size_t rows = a.shape()[0];
-        if(rows > static_cast<size_t>(std::numeric_limits<ptrdiff_t>::max()))
-            throw std::runtime_error("rocRoller host GEMM output stride exceeds ptrdiff_t.");
-        const Layout outputLayout(Shape{rows, b.shape()[1]}, {1, static_cast<ptrdiff_t>(rows)}, 0);
-        std::optional<Tensor> result;
-        if(alpha != 0.0f && a.shape()[1] != 0)
+        auto const layout     = hostOutputLayout(a.shape()[0], b.shape()[1]);
+        bool const hasProduct = alpha != 0.0f && a.shape()[1] != 0;
+        if(!hasProduct && beta == 0.0f)
+            return Tensor(ScalarType::Float32, layout);
+
+        Tensor result = Tensor::allocateUninitialized(ScalarType::Float32, layout);
+        if(hasProduct)
         {
-            const Tensor product
-                = matmulWithBlasBackend(a, b, ScalarType::Float32, options, std::nullopt);
-            result = product * alpha;
+            MatmulOptions options(ScalarType::Float32);
+            options.blockScaleA = std::move(scaleA);
+            options.blockScaleB = std::move(scaleB);
+            matmulIntoWithBlasBackend(a,
+                                      b,
+                                      result,
+                                      options,
+                                      IndexRange::all(result.elementCount()),
+                                      LastDimensionFastest{});
+            if(alpha == 1.0f && beta == 0.0f)
+                return result;
         }
-        if(beta != 0.0f)
+
+        // Apply beta in FP32, even when C is stored in half or bfloat16.
+        EpilogueOptions epilogue(ScalarType::Float32);
+        epilogue.inputScale = Tensor(hasProduct ? alpha : beta);
+        if(hasProduct && beta != 0.0f)
         {
-            Tensor addend = c * beta;
-            if(result)
-                return add(*result, addend, ScalarType::Float32, ScalarType::Float32, outputLayout);
-            return addend.copyConvertedTo(ScalarType::Float32, outputLayout, float32Output);
+            epilogue.addend      = c;
+            epilogue.addendScale = Tensor(beta);
         }
-        return result ? result->copyConvertedTo(ScalarType::Float32, outputLayout, float32Output)
-                      : Tensor(ScalarType::Float32, outputLayout);
+        referenceEpilogueInto(hasProduct ? result : c, {.output = result}, epilogue);
+        return result;
     }
 
     roc::hostnumerics::Tensor
