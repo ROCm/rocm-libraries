@@ -390,7 +390,8 @@ struct AttentionDenseArch
     /// its KMD the right_bound and causal_bottom_right fields (absent reads as 0): causal
     /// sliding windows, left-only (non-causal) windows, a causal right bound (lookahead, with
     /// or without a window) and bottom-right causal at seqlen_q != seqlen_kv, whose kernel
-    /// zeroes the rows that see no key at seqlen_q > seqlen_kv (LSE -inf). Its graph match
+    /// zeroes the rows that see no key (bottom-right at seqlen_q > seqlen_kv, a window at
+    /// seqlen_q - seqlen_kv >= sliding_window) and writes LSE -inf for them. Its graph match
     /// binds the band (tokens.rightBound, tokens.causalBottomRight) and its kernel match
     /// compares it. An arch that does not declines every windowed band, every right bound
     /// other than 0 and bottom-right causal at unequal lengths.
@@ -898,10 +899,10 @@ hipdnn_plugin_sdk::ingestor::MetadataValues launchValues(const AttentionDenseBin
  * `num_query_heads` a multiple of `num_kv_heads`; `head_size` 64 or 128; K/V below 2^31
  * bytes and Q/O below 2^31 elements; and `seqlen_q` a multiple of `block_m`, since the
  * kernel addresses Q and O without a bounds check. An arch that serves windows (gfx942)
- * restores a window that leaves the last query rows no key for a plan without a stats
- * output, and refuses it for a plan with one. One exception: gfx950's graph match declines
- * every window, but its reader still takes a causal one within these rules: its frozen v1/v2
- * samples hold one.
+ * restores a window that leaves the last query rows no key, with or without a stats
+ * output (its kernel writes O = 0 and LSE = -inf there). One exception: gfx950's graph
+ * match declines every window, but its reader still takes a causal one within these rules:
+ * its frozen v1/v2 samples hold one.
  *
  * An arch that serves stats also reads `stats.uid`, which must be ATTENTION_DENSE_NO_STATS
  * or a uid (non-negative). An arch that serves grids also reads `grid_order`, which must

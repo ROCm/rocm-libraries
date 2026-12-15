@@ -93,7 +93,9 @@ using namespace hip_kernel_provider::test_utilities;
  * each, hand-written rows add B > 1, GQA, cold selection, a bottom-right offset other than the
  * build's and bottom-right causal past the keys (seqlen_q > seqlen_kv, whose first rows see no
  * key: O = 0 and LSE = -inf there, as in the CPU reference), and a decline row checks that a band
- * the catalog does not ship (a 64-key lookahead) is not offered.
+ * the catalog does not ship (a 64-key lookahead) is not offered. Windows whose last query rows
+ * see no key (seqlen_q - seqlen_kv >= W: causal, left-only and two-sided) run with and without
+ * the LSE, which is -inf in those rows.
  *
  * A saved plan of one case, and of its LSE twin, is loaded with a new handle in both save
  * forms and must compute the original graph's CPU reference without selecting a kernel
@@ -155,6 +157,12 @@ constexpr const char* SAVE_LOAD_BROADCAST_BIAS_LSE_CASE = "Bias_D128_Fp16NoMask_
 /// causal_bottom_right code object, which reads its diagonal offset at runtime.
 constexpr const char* SAVE_LOAD_LEFT_ONLY_CASE = "Band_D64_Fp16LeftOnly512_CrossLength";
 constexpr const char* SAVE_LOAD_BOTTOM_RIGHT_CASE = "Band_D128_Bf16BottomRight_Gqa";
+
+/// Windows that leave the last query rows no key (seqlen_q - seqlen_kv >= W): a causal one
+/// and a left-only one. Their LSE twins' plans save the stats uid beside the window, which the
+/// reader restores (the kernel writes LSE = -inf for those rows).
+constexpr const char* SAVE_LOAD_KEYLESS_WINDOW_CASE = "Window_D128_Bf16Causal128_KeylessBlocks_Gqa";
+constexpr const char* SAVE_LOAD_KEYLESS_LEFT_ONLY_CASE = "Band_D64_Fp16LeftOnly128_KeylessRows";
 
 /// The suffix of an LSE row's name.
 constexpr const char* LSE_SUFFIX = "_Lse";
@@ -670,6 +678,48 @@ std::vector<KnobCase> knobCases()
     cases.push_back(lseTwin(cases.back()));
     cases.push_back({"Cold_Band_D128_Bf16BottomRightPastKeys",
                      makeShape(BF16, 128, 8, 2, Mask::BOUNDS_BOTTOM_RIGHT, 0, 2, 1024, 960),
+                     COLD,
+                     BAND_TILE});
+    cases.push_back(lseTwin(cases.back()));
+    // Top-left windows whose queries run past the keys by at least the window W: rows
+    // q >= seqlen_kv + W - 1 see no key, so O = 0 and, with the LSE, LSE = -inf there, as in the
+    // CPU reference. Each composition the catalog ships with emit_lse, with and without the
+    // LSE: causal windows (only the last row keyless at 512/384; whole keyless query blocks,
+    // whose key loop runs no tile, at 1024/256; a 1024-key window at 2048/512), left-only
+    // windows (a cross shape at both widths) and the two-sided band, over the shipped tiles,
+    // then a cold row.
+    cases.push_back({"Window_D64_Fp16Causal128_LastRowKeyless",
+                     makeShape(FP16, 64, 4, 4, Mask::WINDOW_TOP_LEFT, 128, 1, 512, 384),
+                     FORCED,
+                     Tile{64, 64}});
+    cases.push_back(lseTwin(cases.back()));
+    cases.push_back({SAVE_LOAD_KEYLESS_WINDOW_CASE,
+                     makeShape(BF16, 128, 8, 2, Mask::WINDOW_TOP_LEFT, 128, 2, 1024, 256),
+                     FORCED,
+                     Tile{256, 64}});
+    cases.push_back(lseTwin(cases.back()));
+    cases.push_back({"Window_D64_Bf16Causal1024_KeylessRows_Mqa",
+                     makeShape(BF16, 64, 4, 1, Mask::WINDOW_TOP_LEFT, 1024, 1, 2048, 512),
+                     FORCED,
+                     Tile{256, 32}});
+    cases.push_back(lseTwin(cases.back()));
+    cases.push_back({SAVE_LOAD_KEYLESS_LEFT_ONLY_CASE,
+                     withBand(makeShape(FP16, 64, 4, 1, Mask::NO_MASK, 0, 2, 1024, 256), 128, -1),
+                     FORCED,
+                     BAND_TILE});
+    cases.push_back(lseTwin(cases.back()));
+    cases.push_back({"Band_D128_Bf16LeftOnly512_KeylessRows_Gqa",
+                     withBand(makeShape(BF16, 128, 8, 2, Mask::NO_MASK, 0, 1, 2048, 1024), 512, -1),
+                     FORCED,
+                     Tile{64, 64}});
+    cases.push_back(lseTwin(cases.back()));
+    cases.push_back({"Band_D128_Fp16Window128Lookahead128_KeylessRows",
+                     withBand(makeShape(FP16, 128, 8, 2, Mask::NO_MASK, 0, 2, 512, 256), 128, 128),
+                     FORCED,
+                     BAND_TILE});
+    cases.push_back(lseTwin(cases.back()));
+    cases.push_back({"Cold_Band_D128_Bf16LeftOnly128_KeylessRows",
+                     withBand(makeShape(BF16, 128, 8, 2, Mask::NO_MASK, 0, 2, 1024, 256), 128, -1),
                      COLD,
                      BAND_TILE});
     cases.push_back(lseTwin(cases.back()));
@@ -1653,6 +1703,19 @@ TEST_F(IntegrationGpuGfx942AttentionDenseSaveLoad, RestoresABottomRightCausalPla
 {
     roundTripInAFreshHandle(SaveForm::GRAPH_AND_PLAN, SAVE_LOAD_BOTTOM_RIGHT_CASE);
     roundTripInAFreshHandle(SaveForm::PLAN_ONLY, SAVE_LOAD_BOTTOM_RIGHT_CASE);
+}
+
+// A plan with a stats output whose window leaves the last query rows no key restores, causal
+// and left-only, and the loaded plan writes O = 0 and LSE = -inf for those rows.
+TEST_F(IntegrationGpuGfx942AttentionDenseSaveLoad, RestoresAKeylessWindowLsePlanInAFreshHandle)
+{
+    for(const std::string& caseName : {std::string(SAVE_LOAD_KEYLESS_WINDOW_CASE) + LSE_SUFFIX,
+                                       std::string(SAVE_LOAD_KEYLESS_LEFT_ONLY_CASE) + LSE_SUFFIX})
+    {
+        SCOPED_TRACE(caseName);
+        roundTripInAFreshHandle(SaveForm::GRAPH_AND_PLAN, caseName);
+        roundTripInAFreshHandle(SaveForm::PLAN_ONLY, caseName);
+    }
 }
 
 INSTANTIATE_TEST_SUITE_P(Comprehensive,

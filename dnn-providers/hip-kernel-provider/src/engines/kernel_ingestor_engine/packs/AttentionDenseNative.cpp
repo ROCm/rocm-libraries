@@ -195,29 +195,23 @@ std::optional<std::string> supportedDataTypeName(data_objects::DataType dataType
 /// Whether a top-left window of @p slidingWindow keys leaves the last query rows no key: row
 /// q sees (q - W, q + R] (R the right bound, unbounded on a left-only window), and
 /// q - W + 1 >= seqlen_kv once seqlen_q - seqlen_kv >= W, whatever R is.
-/// The kernel zeroes such rows, with or without a stats output, and a pack built from it
-/// compiles every variant that way, so a graph without stats is served. A graph that binds
-/// stats is not yet served: the keyless rows are graded only against an infinite LSE, which
-/// no device-site validator compares. A zero window (no window) leaves none. This is the one
-/// place the reason is stated; every other site names this function.
+/// An arch that serves bands (gfx942) serves such a window, with or without a stats output:
+/// its kernel writes O = 0 and, with one, LSE = -inf for those rows (rocKE's
+/// dense_row_has_key), as the hipDNN CPU reference does. An arch that serves no band
+/// declines every window. A zero window (no window) leaves none. This is the one place the
+/// rule is stated; every other site names this function.
 bool windowLeavesRowsWithoutKeys(int64_t seqLenQ, int64_t seqLenKv, int64_t slidingWindow)
 {
     return slidingWindow > 0 && seqLenQ - seqLenKv >= slidingWindow;
 }
 
-/// The decline reason for windowLeavesRowsWithoutKeys, shared by the graph match's log and
-/// the saved-plan reader's refusal. @p bindsStats picks the cause: a stats output, or an arch
-/// that serves no window.
-std::string
-    keylessWindowReason(int64_t slidingWindow, int64_t seqLenQ, int64_t seqLenKv, bool bindsStats)
+/// The saved-plan reader's refusal of windowLeavesRowsWithoutKeys on an arch that serves no
+/// band.
+std::string keylessWindowReason(int64_t slidingWindow, int64_t seqLenQ, int64_t seqLenKv)
 {
-    const std::string cause
-        = bindsStats ? "not yet supported with a stats output (no device-site check of the "
-                       "infinite LSE)"
-                     : "this arch serves no sliding window";
     return "sliding_window " + std::to_string(slidingWindow) + " over seqlen_q "
            + std::to_string(seqLenQ) + " and seqlen_kv " + std::to_string(seqLenKv)
-           + " leaves the last query rows no key; " + cause;
+           + " leaves the last query rows no key; this arch serves no sliding window";
 }
 
 /// head_size is 64 or 128 (AttentionDenseSpec.__post_init__).
@@ -474,9 +468,9 @@ struct AttentionDenseMask
  * An arch that does not serve bands declines every windowed band (its catalog carries no
  * non-zero sliding_window) and bottom-right causal at unequal lengths.
  *
- * A window that leaves the last query rows no key is served: the kernel zeroes them.
- * graphMatches declines it only for a graph that binds stats (windowLeavesRowsWithoutKeys
- * says why). Both packs decline sinks.
+ * A window that leaves the last query rows no key is served, with or without stats: the
+ * kernel zeroes them and writes LSE = -inf (windowLeavesRowsWithoutKeys). Both packs decline
+ * sinks.
  */
 std::optional<AttentionDenseMask> maskFor(const data_objects::SdpaAttributes& attributes,
                                           const AttentionDenseProblem& problem,
@@ -1022,16 +1016,6 @@ std::optional<BoundTokens> graphMatches(const MatchContext& context, const Atten
                                   "generate_stats) are not supported");
         return std::nullopt;
     }
-    // A window that leaves the last query rows no key is served, but not with a stats
-    // output: windowLeavesRowsWithoutKeys says why.
-    if(statsUid != ATTENTION_DENSE_NO_STATS
-       && windowLeavesRowsWithoutKeys(problem.seqLenQ, problem.seqLenKv, mask->slidingWindow))
-    {
-        HIPDNN_PLUGIN_LOG_INFO(
-            declined(arch, "mask") << keylessWindowReason(
-                mask->slidingWindow, problem.seqLenQ, problem.seqLenKv, /*bindsStats=*/true));
-        return std::nullopt;
-    }
     // ALiBi slopes and padding masks.
     if(attributes.alibi_mask())
     {
@@ -1575,8 +1559,7 @@ bool kernelMatches(const MatchContext& context,
     }
 
     // No per-block check here: a block that sees no key tile runs a zero-trip key loop and the
-    // kernel zeroes its rows. A graph that binds stats and has such rows is declined by the
-    // graph match (windowLeavesRowsWithoutKeys says why), before any candidate is matched.
+    // kernel zeroes its rows (LSE -inf with a stats output; windowLeavesRowsWithoutKeys).
     if(!tileDivides(*tile, problem))
     {
         return false;
@@ -2291,9 +2274,8 @@ private:
 // Refuses a saved causal flag or window outside maskFor's rules, without asking whether the
 // arch serves a window (see readLaunchInputs for gfx950's exception), except that a window
 // without the causal flag (a left-only window) restores only on an arch that serves bands. A
-// window that leaves the last query rows no key restores on an arch that serves bands for a
-// plan without a stats output, and every other plan is refused (windowLeavesRowsWithoutKeys
-// says why). All are baked into the code object and the launch does not read them, so these
+// window that leaves the last query rows no key restores on an arch that serves bands, with or
+// without a stats output, and is refused elsewhere (windowLeavesRowsWithoutKeys). All are baked into the code object and the launch does not read them, so these
 // are checks of the plan's integrity, not of the launch. The right bound and the bottom-right
 // flag are baked too and not saved: the plan's code object carries them.
 void requireServedSavedMask(const SavedLaunchInputs& inputs,
@@ -2324,18 +2306,14 @@ void requireServedSavedMask(const SavedLaunchInputs& inputs,
             "must be 0 unless 'causal' is 1; the kernel's window is causal");
     }
     // A window that leaves the last query rows no key is served only where the arch serves
-    // bands and the plan binds no stats output.
-    const bool keylessWindowServed = arch.servesBands && binding.stats == ATTENTION_DENSE_NO_STATS;
-    if(!keylessWindowServed
+    // bands.
+    if(!arch.servesBands
        && windowLeavesRowsWithoutKeys(problem.seqLenQ, problem.seqLenKv, binding.slidingWindow))
     {
         refuseAttentionDenseLaunchValue(
             inputs,
             SLIDING_WINDOW_VALUE,
-            keylessWindowReason(binding.slidingWindow,
-                                problem.seqLenQ,
-                                problem.seqLenKv,
-                                binding.stats != ATTENTION_DENSE_NO_STATS));
+            keylessWindowReason(binding.slidingWindow, problem.seqLenQ, problem.seqLenKv));
     }
 }
 

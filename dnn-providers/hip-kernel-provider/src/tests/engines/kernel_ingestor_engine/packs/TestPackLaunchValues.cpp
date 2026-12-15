@@ -1291,8 +1291,9 @@ TEST_P(TestAttentionDenseSavedValues, RefusesAMaskOutsideTheMaskRules)
     }
 
     // A 512-key window over seqlen_q 1536 and seqlen_kv 1024: row 1535 sees (1023, 1535], no
-    // key. gfx950 serves no window, so its reader refuses the plan. gfx942 restores it when
-    // the plan binds no stats output and refuses it with one, causal or left-only alike.
+    // key. gfx950 serves no window, so its reader refuses the plan. gfx942 restores it, with
+    // or without a stats output, causal or left-only alike: its kernel writes O = 0 and
+    // LSE = -inf for that row.
     SavedLaunchInputs keylessRows = valid;
     keylessRows.values["seqlen_q"] = int64_t{1536};
     keylessRows.values["seqlen_kv"] = int64_t{1024};
@@ -1308,12 +1309,10 @@ TEST_P(TestAttentionDenseSavedValues, RefusesAMaskOutsideTheMaskRules)
 
             SavedLaunchInputs keylessRowsWithStats = band;
             keylessRowsWithStats.values["stats.uid"] = int64_t{7};
-            expectReadRefusal(read, keylessRowsWithStats, "launch value 'sliding_window'");
-            expectReadRefusal(read, keylessRowsWithStats, "not yet supported with a stats output");
-
-            // One key wider, the plan with stats restores.
-            keylessRowsWithStats.values["sliding_window"] = int64_t{513};
-            EXPECT_EQ(read(keylessRowsWithStats).binding.slidingWindow, 513);
+            const auto withStats = read(keylessRowsWithStats);
+            EXPECT_EQ(withStats.binding.slidingWindow, 512);
+            EXPECT_EQ(withStats.binding.causal, causal);
+            EXPECT_EQ(withStats.binding.stats, 7);
         }
     }
     else

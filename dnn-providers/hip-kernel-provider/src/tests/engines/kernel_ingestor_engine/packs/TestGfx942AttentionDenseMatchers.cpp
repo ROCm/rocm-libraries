@@ -39,7 +39,8 @@
  *     causal at seqlen_q != seqlen_kv is causal_bottom_right 1 (past the keys, with or
  *     without stats: the kernel zeroes the keyless rows), and a candidate serves only the
  *     band it was built for;
- *   - tile divisibility is per candidate, and a keyless window is served without stats;
+ *   - tile divisibility is per candidate, and a keyless window is served, with or without
+ *     stats (O = 0 and LSE = -inf in its keyless rows), while the gfx950 twin declines it;
  *   - the stats (LSE) output is bound, and served only by a candidate built with
  *     emit_lse, while the gfx950 twin still declines every stats output;
  *   - the cold ranking orders every knob combination, policy arms first.
@@ -570,14 +571,13 @@ TEST(TestGfx942AttentionDenseGraphMatch, DeclinesARaggedOperand)
 }
 
 // A window that leaves the last query rows no key is served without a stats output: the
-// kernel zeroes those rows. A graph that binds stats is declined (see
-// KeepsDecliningAWindowThatLeavesRowsNoKeyWithStats; windowLeavesRowsWithoutKeys says why).
+// kernel zeroes those rows. With one, see ServesAWindowThatLeavesRowsNoKeyWithStats.
 TEST(TestGfx942AttentionDenseGraphMatch, ServesAWindowThatLeavesQueryRowsNoKeyWithoutStats)
 {
     // Row q sees keys (q - W, q]; once seqlen_q - seqlen_kv >= W the last rows see none.
     // 4096/512 also puts the last block's window past the final key tile at 256/64 (key
     // tile 58 of 8): the kernel match must serve that too, see
-    // ServesAWindowWhoseLastBlockSeesNoKeyTileWithoutStats.
+    // ServesAWindowWhoseLastBlockSeesNoKeyTile.
     for(const auto& [seqLenQ, seqLenKv] : {std::pair{512, 256},
                                            std::pair{4096, 512},
                                            std::pair{512, 384},
@@ -780,43 +780,60 @@ TEST(TestGfx942AttentionDenseGraphMatch, DeclinesTheRowStatsOutputs)
     }
 }
 
-// The empty-row decline stands for a graph that binds stats too (windowLeavesRowsWithoutKeys
-// says why).
-TEST(TestGfx942AttentionDenseGraphMatch, KeepsDecliningAWindowThatLeavesRowsNoKeyWithStats)
+// A window that leaves the last query rows no key is served with a stats output too: the
+// kernel writes O = 0 and LSE = -inf for those rows, as the hipDNN CPU reference does. That
+// holds for every window composition the catalog ships with emit_lse: causal windows,
+// left-only windows and the two-sided band, at every shipped width. The gfx950 twin still
+// declines each of these graphs for its window.
+TEST(TestGfx942AttentionDenseGraphMatch, ServesAWindowThatLeavesRowsNoKeyWithStats)
 {
-    auto spec = statsGraph();
-    spec.leftBound = 128;
-    spec.seqLenQ = 512;
-    spec.seqLenKv = 384;
-    const auto decline = loggedDecline(spec);
-    EXPECT_EQ(decline.cause, "mask");
-    EXPECT_NE(decline.detail.find("not yet supported with a stats output"), std::string::npos)
-        << decline.detail;
-
-    spec.seqLenKv = 385;
-    EXPECT_TRUE(matchGraph(spec).has_value());
-
-    // The same rule for a left-only and a two-sided window: the last row's keys end at the
-    // left bound whatever the right side is. A lookahead and bottom-right causal at
-    // seqlen_q < seqlen_kv leave no row keyless.
-    for(const int64_t rightBound : {int64_t{-1}, int64_t{128}})
+    // Row q sees keys (q - W, q + R]; once seqlen_q - seqlen_kv >= W the last rows see none.
+    // 512/384 at W = 128 leaves exactly the last row keyless; 4096/512 leaves most rows
+    // keyless at every shipped width.
+    struct Composition
     {
-        SCOPED_TRACE(rightBound);
-        auto band = withStats(bandGraph(128, rightBound));
-        band.seqLenQ = 512;
-        band.seqLenKv = 384;
-        const auto bandDecline = loggedDecline(band);
-        EXPECT_EQ(bandDecline.cause, "mask");
-        EXPECT_NE(bandDecline.detail.find("not yet supported with a stats output"),
-                  std::string::npos)
-            << bandDecline.detail;
-        band.seqLenKv = 385;
-        EXPECT_TRUE(matchGraph(band).has_value());
-        // Without stats the kernel zeroes the keyless rows.
-        auto noStats = bandGraph(128, rightBound);
-        noStats.seqLenQ = 512;
-        noStats.seqLenKv = 384;
-        EXPECT_TRUE(matchGraph(noStats).has_value());
+        int64_t rightBound;
+        /// The (causal, right_bound) the match binds beside the window.
+        int64_t causal;
+        int64_t boundRight;
+    };
+    for(const auto& composition : {Composition{0, 1, 0}, // causal window
+                                   Composition{-1, 0, 0}, // left-only window
+                                   Composition{128, 1, 128}}) // two-sided band
+    {
+        for(const int64_t window : {int64_t{128}, int64_t{512}, int64_t{1024}, int64_t{2048}})
+        {
+            for(const auto& [seqLenQ, seqLenKv] :
+                {std::pair{int64_t{512}, int64_t{384}}, std::pair{int64_t{4096}, int64_t{512}}})
+            {
+                if(seqLenQ - seqLenKv < window)
+                {
+                    continue;
+                }
+                SCOPED_TRACE("right_bound " + std::to_string(composition.rightBound) + " window "
+                             + std::to_string(window) + " " + std::to_string(seqLenQ) + "/"
+                             + std::to_string(seqLenKv));
+                auto spec = withStats(bandGraph(window, composition.rightBound));
+                spec.seqLenQ = seqLenQ;
+                spec.seqLenKv = seqLenKv;
+                const auto bound = matchGraph(spec);
+                ASSERT_TRUE(bound.has_value());
+                EXPECT_EQ(boundBand(*bound),
+                          (Band{composition.causal, window, composition.boundRight, 0}));
+                EXPECT_EQ(tryGetBoundInt(*bound, STATS_TOKEN), std::optional<int64_t>{STATS_UID});
+
+                // Without stats the kernel zeroes the same rows.
+                auto noStats = bandGraph(window, composition.rightBound);
+                noStats.seqLenQ = seqLenQ;
+                noStats.seqLenKv = seqLenKv;
+                EXPECT_TRUE(matchGraph(noStats).has_value());
+
+                // gfx950 serves no window: declined under 'mask', before its stats decline.
+                const auto gfx950 = loggedDecline(GFX950_ATTENTION_DENSE, spec);
+                EXPECT_EQ(gfx950.cause, "mask");
+                EXPECT_NE(gfx950.detail.find("is a window"), std::string::npos) << gfx950.detail;
+            }
+        }
     }
     auto lookahead = withStats(bandGraph(-1, 128));
     lookahead.seqLenQ = 4096;
@@ -824,7 +841,7 @@ TEST(TestGfx942AttentionDenseGraphMatch, KeepsDecliningAWindowThatLeavesRowsNoKe
     EXPECT_TRUE(matchGraph(lookahead).has_value());
     EXPECT_TRUE(matchGraph(withStats(bottomRightGraph(512, 1024))).has_value());
     // Bottom-right causal past the keys leaves its first rows keyless and is served with
-    // stats: those rows' LSE is -inf, which the hipDNN reference also writes.
+    // stats the same way.
     EXPECT_TRUE(matchGraph(withStats(bottomRightGraph(1024, 512))).has_value());
 }
 
@@ -1049,24 +1066,42 @@ TEST(TestGfx942AttentionDenseKernelMatch, ServesEachBandOnlyFromTheCandidateBuil
 
 // A candidate serves a window whose last query block sees no key tile: at 256/64 tiles,
 // seqlen_q 4096 over seqlen_kv 512 with a 128-key window puts that block's window past the
-// final key tile. The kernel zeroes those rows, so a graph without stats is served by the
-// candidate built for the window, for the narrowest and a wide window. (A graph that binds
-// stats is declined by the graph match, see KeepsDecliningAWindowThatLeavesRowsNoKeyWithStats.)
-TEST(TestGfx942AttentionDenseKernelMatch, ServesAWindowWhoseLastBlockSeesNoKeyTileWithoutStats)
+// final key tile. The kernel zeroes those rows (LSE -inf), so the candidate built for the
+// window serves the graph, for the narrowest and a wide window, causal, left-only and
+// two-sided: without stats the plain candidate, with stats its emit_lse twin only.
+TEST(TestGfx942AttentionDenseKernelMatch, ServesAWindowWhoseLastBlockSeesNoKeyTile)
 {
-    KernelSpec w128;
-    w128.slidingWindow = 128;
-    auto spec = windowGraph(128);
-    spec.seqLenQ = 4096;
-    spec.seqLenKv = 512;
-    EXPECT_TRUE(matches(spec, w128));
+    struct Case
+    {
+        int64_t window;
+        int64_t graphRightBound;
+        int64_t causal;
+        int64_t rightBound;
+        int64_t seqLenKv;
+    };
+    for(const auto& c : {Case{128, 0, 1, 0, 512},
+                         Case{512, 0, 1, 0, 1024},
+                         Case{128, -1, 0, 0, 512},
+                         Case{512, -1, 0, 0, 1024},
+                         Case{128, 128, 1, 128, 512}})
+    {
+        SCOPED_TRACE("window " + std::to_string(c.window) + " right_bound "
+                     + std::to_string(c.graphRightBound));
+        KernelSpec plain;
+        plain.causal = c.causal;
+        plain.slidingWindow = c.window;
+        plain.rightBound = c.rightBound;
+        KernelSpec lse = plain;
+        lse.emitLse = 1;
 
-    KernelSpec w512;
-    w512.slidingWindow = 512;
-    auto wide = windowGraph(512);
-    wide.seqLenQ = 4096;
-    wide.seqLenKv = 1024;
-    EXPECT_TRUE(matches(wide, w512));
+        auto spec = bandGraph(c.window, c.graphRightBound);
+        spec.seqLenQ = 4096;
+        spec.seqLenKv = c.seqLenKv;
+        EXPECT_TRUE(matches(spec, plain));
+        EXPECT_FALSE(matches(spec, lse));
+        EXPECT_TRUE(matches(withStats(spec), lse));
+        EXPECT_FALSE(matches(withStats(spec), plain));
+    }
 }
 
 TEST(TestGfx942AttentionDenseKernelMatch, DivisibilityIsAgainstTheCandidatesOwnTile)

@@ -13,11 +13,11 @@ builder `build_attention_dense`). Engine: `hipkernel:Gfx942AttentionDense`.
 - Mask: causal (top-left), unmasked, and causal sliding windows of 128, 512, 1024 and 2048
   keys (graph `left_bound` 128, 512, 1024 and 2048: `left_bound` L keeps L keys, the
   diagonal included, SdpaSemanticsRegister SEM-001). A window with
-  seqlen_q - seqlen_kv >= W, whose last query rows see no key, is served for a graph
-  without a stats output: the kernel writes O = 0 for those rows. With a stats (LSE) output
-  it is not yet supported, because no device-site validator compares the keyless rows'
-  infinite LSE; `windowLeavesRowsWithoutKeys` in `packs/AttentionDenseNative.cpp` says why.
-  An installed pack built before the kernel change still holds the old code.
+  seqlen_q - seqlen_kv >= W, whose last query rows see no key, is served with and without
+  a stats output: the kernel writes O = 0 and, with LSE, LSE = -inf for those rows, as the
+  hipDNN CPU reference does (`windowLeavesRowsWithoutKeys` in
+  `packs/AttentionDenseNative.cpp`). An installed pack built before the kernel change still
+  holds the old code.
 - Bands beyond causal (KMD fields `right_bound` and `causal_bottom_right`, name slots
   `_rb<R>_br<0|1>`; D64 and D128, bf16 and fp16, with and without LSE, no bias, `qb_minor`
   grid, tiles (64, 64), (256, 32) and (256, 64)): lookahead (graph `right_bound` 128, no left
