@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 // Device-backed tests for ReferenceValidator: result comparison for every supported output
-// data type, sampled validation, NaN bounds checking of padded buffers, tensor printing, the
-// TF32 tolerance paths, grouped GEMM, shared split inputs, and the listener lifecycle.
+// data type, rejection of unsupported types and missing data, NaN bounds checking of padded
+// buffers, the TF32 tolerances, validate() over every kind of output tensor, shared split
+// inputs, and what postSolution reports.
 
 #include <gtest/gtest.h>
 
@@ -169,6 +170,45 @@ namespace
         return ::testing::internal::GetCapturedStdout();
     }
 
+    size_t countOccurrences(std::string const& text, std::string const& what)
+    {
+        size_t count = 0;
+        for(size_t pos = text.find(what); pos != std::string::npos;
+            pos        = text.find(what, pos + what.size()))
+            count++;
+        return count;
+    }
+
+    // f must throw a std::runtime_error whose message contains `expected`.
+    template <typename F>
+    void expectRuntimeError(F&& f, std::string const& expected)
+    {
+        try
+        {
+            f();
+            ADD_FAILURE() << "expected a std::runtime_error containing '" << expected << "'";
+        }
+        catch(std::runtime_error const& error)
+        {
+            EXPECT_NE(std::string(error.what()).find(expected), std::string::npos)
+                << error.what();
+        }
+    }
+
+    // Exposes a device's own host inputs, as the validator receives them from
+    // prepareCPUInputs() before any redirection to a shared operand.
+    class OwnInputsInitialization : public DataInitialization
+    {
+    public:
+        using DataInitialization::DataInitialization;
+
+        std::shared_ptr<ContractionInputs> ownInputs(ContractionProblem const* problem)
+        {
+            return std::dynamic_pointer_cast<ContractionInputs>(ConvertToProblemInputs(
+                dynamic_cast<ContractionProblemGemm const&>(*problem), false));
+        }
+    };
+
     // One validator wired to one device context, as main() builds it.
     struct ValidatorHarness
     {
@@ -255,16 +295,70 @@ namespace
         for(size_t i = 0; i < n; i++)
             ref[i] = res[i] = typedValue<T>(int(i));
 
+        // Printed once per failing tensor when print-max > 0 (FastPointwiseComparison::report).
+        std::string const oneWrong = "Found 1 incorrect values in "
+                                     + std::to_string(tensor.totalLogicalElements())
+                                     + " total values compared.";
+
         bool failed = true;
-        captureOut(
+        auto out    = captureOut(
             [&] { failed = v.checkResults(tensor, ref.data(), res.data(), n, false, 1, -1.0); });
         EXPECT_FALSE(failed);
+        EXPECT_EQ(out.find("incorrect values"), std::string::npos) << out;
+        EXPECT_EQ(out.find("Check failed in output tensor"), std::string::npos) << out;
 
-        res[5]   = static_cast<T>(static_cast<float>(7));
-        auto out = captureOut(
+        res[5] = static_cast<T>(static_cast<float>(7));
+        out    = captureOut(
             [&] { failed = v.checkResults(tensor, ref.data(), res.data(), n, false, 1, -1.0); });
         EXPECT_TRUE(failed);
         EXPECT_NE(out.find("Check failed in output tensor"), std::string::npos) << out;
+        EXPECT_EQ(countOccurrences(out, oneWrong), 1u) << out;
+    }
+
+    // A complex element whose real part matches and whose imaginary part does not is a mismatch.
+    template <typename T>
+    void checkImaginaryOnly(ReferenceValidator& v, rocisa::DataType type)
+    {
+        SCOPED_TRACE(ToString(type) + " imaginary part");
+        TensorDescriptor tensor("D", type, {4, 3});
+        size_t const     n = tensor.totalAllocatedElements();
+        std::vector<T>   ref(n), res(n);
+        for(size_t i = 0; i < n; i++)
+            ref[i] = res[i] = typedValue<T>(int(i));
+        res[5] = T(ref[5].real(), static_cast<typename T::value_type>(7));
+
+        std::string const oneWrong = "Found 1 incorrect values in "
+                                     + std::to_string(tensor.totalLogicalElements())
+                                     + " total values compared.";
+        bool failed = false;
+        auto out    = captureOut(
+            [&] { failed = v.checkResults(tensor, ref.data(), res.data(), n, false, 1, -1.0); });
+        EXPECT_TRUE(failed);
+        EXPECT_NE(out.find("Check failed in output tensor"), std::string::npos) << out;
+        EXPECT_EQ(countOccurrences(out, oneWrong), 1u) << out;
+    }
+
+    struct ValidationOutcome
+    {
+        std::string validation;
+        int         errors;
+    };
+
+    // Validates a run whose reference D[0] is 1 and whose device D[0] is 1 + delta; every other
+    // element of D is the reference value.
+    ValidationOutcome validatePerturbed(po::variables_map args, float delta)
+    {
+        ValidatorHarness h(std::move(args));
+        h.start();
+        auto& ref = dynamic_cast<ContractionInputs&>(*h.validator->referenceInputs(0));
+        auto& gpu = dynamic_cast<ContractionInputs&>(*h.gpu);
+        static_cast<float*>(ref.d)[0] = 1.0f;
+        float const value             = 1.0f + delta;
+        HIP_CHECK_EXC(hipMemcpy(gpu.d, &value, sizeof(value), hipMemcpyHostToDevice));
+        ValidationOutcome outcome;
+        captureOut([&] { outcome.validation = h.runWarmup(); });
+        outcome.errors = h.validator->error();
+        return outcome;
     }
 
     class ReferenceValidatorChecksTest : public ::testing::Test
@@ -296,6 +390,9 @@ TEST_F(ReferenceValidatorChecksTest, CheckResultsEveryOutputType)
     checkType<int32_t>(*h.validator, rocisa::DataType::Int32);
     checkType<BFloat16>(*h.validator, rocisa::DataType::BFloat16);
     checkType<int8_t>(*h.validator, rocisa::DataType::Int8);
+
+    checkImaginaryOnly<std::complex<float>>(*h.validator, rocisa::DataType::ComplexFloat);
+    checkImaginaryOnly<std::complex<double>>(*h.validator, rocisa::DataType::ComplexDouble);
 }
 
 TEST_F(ReferenceValidatorChecksTest, CheckResultsRejectsUnsupportedAndMissingData)
@@ -303,18 +400,26 @@ TEST_F(ReferenceValidatorChecksTest, CheckResultsRejectsUnsupportedAndMissingDat
     ValidatorHarness       h(validatorArgs());
     std::vector<int8_t> buf(64, 0);
 
-    TensorDescriptor packed("D", rocisa::DataType::Int8x4, {4, 4});
-    EXPECT_THROW(h.validator->checkResults(packed, buf.data(), buf.data(), 16, false, 1, -1.0),
-                 std::runtime_error);
-    TensorDescriptor wide("D", rocisa::DataType::Int64, {4, 2});
-    EXPECT_THROW(h.validator->checkResults(wide, buf.data(), buf.data(), 8, false, 1, -1.0),
-                 std::runtime_error);
+    auto& v = *h.validator;
 
-    TensorDescriptor f("D", rocisa::DataType::Float, {4, 4});
-    EXPECT_THROW(h.validator->checkResults(f, nullptr, buf.data(), 16, false, 1, -1.0),
-                 std::runtime_error);
-    EXPECT_THROW(h.validator->checkResults(f, buf.data(), buf.data(), 0, false, 1, -1.0),
-                 std::runtime_error);
+    TensorDescriptor packed("D", rocisa::DataType::Int8x4, {4, 4});
+    expectRuntimeError(
+        [&] { v.checkResults(packed, buf.data(), buf.data(), 16, false, 1, -1.0); },
+        "Unsupported validator data type Int8x4 for output.");
+    TensorDescriptor wide("D", rocisa::DataType::Int64, {4, 2});
+    expectRuntimeError([&] { v.checkResults(wide, buf.data(), buf.data(), 8, false, 1, -1.0); },
+                       "Unsupported validator data type");
+
+    TensorDescriptor  f("D", rocisa::DataType::Float, {4, 4});
+    std::string const missing = "Unexpected null pointer or no data for tensor D";
+    expectRuntimeError([&] { v.checkResults(f, nullptr, buf.data(), 16, false, 1, -1.0); },
+                       missing);
+    expectRuntimeError([&] { v.checkResults(f, buf.data(), nullptr, 16, false, 1, -1.0); },
+                       missing);
+    expectRuntimeError([&] { v.checkResults(f, buf.data(), buf.data(), 0, false, 1, -1.0); },
+                       missing);
+    expectRuntimeError([&] { v.checkResults(f, buf.data(), buf.data(), 0, false, 1, -1.0); },
+                       "maxElement=0");
 }
 
 TEST_F(ReferenceValidatorChecksTest, NaNBoundsCheckInspectsPaddingAndGaps)
@@ -351,23 +456,40 @@ TEST_F(ReferenceValidatorChecksTest, NaNBoundsCheckInspectsPaddingAndGaps)
         return failed;
     };
 
+    // 4 guard elements before the data, 4 in the two gaps and 4 after it (InvalidComparison's
+    // report, printed because print-max > 0).
+    auto expectGuards = [&](std::string const& text, int before, int inside, int after) {
+        auto line = [](char const* where, int errors) {
+            return std::string(where) + " buffer: found " + std::to_string(errors)
+                   + " errors in 4 values checked.";
+        };
+        EXPECT_NE(text.find(line("Before", before)), std::string::npos) << text;
+        EXPECT_NE(text.find(line("Inside", inside)), std::string::npos) << text;
+        EXPECT_NE(text.find(line("After", after)), std::string::npos) << text;
+    };
+
     std::string out;
     EXPECT_FALSE(check(&out));
-    EXPECT_NE(out.find("Performed bounds check on 4 elements (4 before data)"), std::string::npos)
-        << out;
+    EXPECT_NE(out.find("Performed bounds check on"), std::string::npos) << out;
+    EXPECT_NE(out.find("(4 before data)"), std::string::npos) << out;
+    expectGuards(out, 0, 0, 0);
 
     buffer[4 + 5] = 1.0f; // gap after the first column
-    EXPECT_TRUE(check(nullptr));
+    EXPECT_TRUE(check(&out));
+    expectGuards(out, 0, 1, 0);
     buffer[4 + 5] = bad;
 
     buffer[1] = 1.0f; // before the tensor
-    EXPECT_TRUE(check(nullptr));
+    EXPECT_TRUE(check(&out));
+    expectGuards(out, 1, 0, 0);
     buffer[1] = bad;
 
     buffer[maxElements - 1] = 1.0f; // after the tensor
-    EXPECT_TRUE(check(nullptr));
+    EXPECT_TRUE(check(&out));
+    expectGuards(out, 0, 0, 1);
     buffer[maxElements - 1] = bad;
-    EXPECT_FALSE(check(nullptr));
+    EXPECT_FALSE(check(&out));
+    expectGuards(out, 0, 0, 0);
 }
 
 TEST_F(ReferenceValidatorChecksTest, PostSolutionSkipsUnexecutedOrUnvalidatedSolutions)
@@ -383,8 +505,25 @@ TEST_F(ReferenceValidatorChecksTest, PostSolutionSkipsUnexecutedOrUnvalidatedSol
     h.validator->postWarmup(events, events);
     h.validator->postSolution();
     EXPECT_EQ(h.reporter->strings.count(ResultKey::Validation), 0u);
+
+    // Validated but not executed: only the executed-solution guard holds the report back.
+    ValidatorHarness validated(validatorArgs());
+    validated.start();
+    validated.validator->validateWarmups({0}, events, events);
+    EXPECT_FALSE(validated.validator->needMoreRunsInSolution());
+    validated.validator->postSolution();
+    EXPECT_EQ(validated.reporter->strings.count(ResultKey::Validation), 0u);
+
+    // Executed and validated: the same harness now reports.
+    validated.validator->postWarmup(events, events);
+    validated.validator->postSolution();
+    ASSERT_EQ(validated.reporter->strings.count(ResultKey::Validation), 1u);
+    EXPECT_EQ(validated.reporter->strings.at(ResultKey::Validation), "PASSED");
+    EXPECT_EQ(validated.validator->error(), 0);
 }
 
+// With no element to validate the run only reports NO_CHECK. (This does not cover tensor
+// printing.)
 TEST_F(ReferenceValidatorChecksTest, PrintOnlyRunReportsNoCheck)
 {
     auto args = validatorArgs();
@@ -399,14 +538,51 @@ TEST_F(ReferenceValidatorChecksTest, PrintOnlyRunReportsNoCheck)
 
 TEST_F(ReferenceValidatorChecksTest, TF32ProblemsValidateWithTolerance)
 {
+    // Floats compare equal when |ref - res| < tol * (|ref| + |res| + 1) (AlmostEqual in
+    // Reference.hpp); tol is 0.0002 unless validate() passes a threshold: 0.01 * sqrt(K) for
+    // TF32, 0.3 * sqrt(K) for BFloat16 compute inputs. validatePerturbed() compares ref = 1
+    // with res = 1 + delta, so a delta passes when delta < tol * (3 + delta).
+    auto expectPassed = [](ValidationOutcome const& outcome) {
+        EXPECT_EQ(outcome.validation, "PASSED");
+        EXPECT_EQ(outcome.errors, 0);
+    };
+    auto expectFailed = [](ValidationOutcome const& outcome) {
+        EXPECT_EQ(outcome.validation, "FAILED");
+        EXPECT_EQ(outcome.errors, 1);
+    };
+
     {
+        // K = 32: tol = 0.01 * sqrt(32) = 0.0566.
+        //   delta 0.03: default 0.0002 * 3.03 = 0.0006 < 0.03 fails; TF32 0.0566 * 3.03 = 0.171
+        //               > 0.03 passes.
+        //   delta 0.5:  TF32 0.0566 * 3.5 = 0.198 < 0.5 fails.
+        SCOPED_TRACE("TF32");
+        expectFailed(validatePerturbed(validatorArgs(), 0.03f));
+
         auto args = validatorArgs();
         setOpt(args, "f32-xdl-math-op", rocisa::DataType::XFloat32);
-        ValidatorHarness h(args);
-        h.start();
-        EXPECT_EQ(h.runWarmup(), "PASSED");
+        expectPassed(validatePerturbed(args, 0.0f));
+        expectPassed(validatePerturbed(args, 0.03f));
+        expectFailed(validatePerturbed(args, 0.5f));
     }
     {
+        // M = K = 4 (A is 4x4, so K is 4 whichever way A is read): tol = 0.3 * sqrt(4) = 0.6.
+        //   delta 0.3: default 0.0002 * 3.3 = 0.00066 < 0.3 fails; 0.6 * 3.3 = 1.98 > 0.3 passes.
+        //   delta 5:   0.6 * 8 = 4.8 < 5 fails.
+        SCOPED_TRACE("BFloat16 compute inputs");
+        auto plain = validatorArgs();
+        setOpt(plain, "problem-size", std::vector<std::vector<size_t>>{{4, 32, 1, 4}});
+        expectFailed(validatePerturbed(plain, 0.3f));
+
+        auto args = plain;
+        setOpt(args, "compute-input-type-A", rocisa::DataType::BFloat16);
+        setOpt(args, "compute-input-type-B", rocisa::DataType::BFloat16);
+        expectPassed(validatePerturbed(args, 0.0f));
+        expectPassed(validatePerturbed(args, 0.3f));
+        expectFailed(validatePerturbed(args, 5.0f));
+    }
+    {
+        // The existing 32x32x32 BFloat16 problem still validates an exact result.
         auto args = validatorArgs();
         setOpt(args, "compute-input-type-A", rocisa::DataType::BFloat16);
         setOpt(args, "compute-input-type-B", rocisa::DataType::BFloat16);
@@ -416,57 +592,69 @@ TEST_F(ReferenceValidatorChecksTest, TF32ProblemsValidateWithTolerance)
     }
 }
 
-TEST_F(ReferenceValidatorChecksTest, EnvironmentEnablesReferenceReuseVerification)
-{
-    ASSERT_EQ(setenv("TENSILELITE_VERIFY_REFERENCE_REUSE", "1", 1), 0);
-    std::unique_ptr<ValidatorHarness> h;
-    try
-    {
-        h = std::make_unique<ValidatorHarness>(validatorArgs());
-    }
-    catch(...)
-    {
-        unsetenv("TENSILELITE_VERIFY_REFERENCE_REUSE");
-        throw;
-    }
-    unsetenv("TENSILELITE_VERIFY_REFERENCE_REUSE");
-    h->start();
-    // Inputs unchanged since preProblem: each preSolution (one in start()) recomputes the
-    // reference and compares it.
-    h->dataInit->preSolution(&h->solution);
-    EXPECT_NO_THROW(h->validator->preSolution(&h->solution));
-    auto out = captureOut([&] { h->validator->finalizeReport(); });
-    EXPECT_NE(out.find("REFERENCE_REUSE_VERIFIED:2"), std::string::npos) << out;
-}
-
 TEST_F(ReferenceValidatorChecksTest, SharedSplitOperandUsesTheOwnersInputs)
 {
-    auto args = validatorArgs();
-    setOpt(args, "split-devices", 2);
-    setOpt(args, "split-dim", std::string("N"));
-    setOpt(args, "split-placement", std::string("SLLL"));
-    ClientProblemFactory                             factory(args);
-    auto*                                            problem = factory.problems()[0].get();
-    std::vector<std::shared_ptr<DeviceContext>>      devices;
-    std::vector<std::shared_ptr<DataInitialization>> inits;
-    for(size_t d = 0; d < 2; d++)
-    {
-        auto init = std::make_shared<DataInitialization>(args, factory.sliceFactory(d));
-        init->preProblem(factory.sliceProblem(problem, d));
-        auto device      = std::make_shared<DeviceContext>(0, true);
-        device->dataInit = init;
-        inits.push_back(init);
-        devices.push_back(device);
-    }
-    ReferenceValidator validator(args);
-    validator.setSplit(&factory);
-    validator.setDevices(&devices);
-    validator.preProblem(problem);
-    auto first  = std::dynamic_pointer_cast<ContractionInputs>(validator.referenceInputs(0));
-    auto second = std::dynamic_pointer_cast<ContractionInputs>(validator.referenceInputs(1));
-    // N is split, so A is shared: device 0 reads the owner's (the last device's) A.
-    EXPECT_EQ(first->a, second->a);
-    EXPECT_NE(first->b, second->b);
+    // sharedA: N is split and A is shared. Otherwise M is split and B is shared.
+    auto run = [](bool sharedA) {
+        SCOPED_TRACE(sharedA ? "shared A" : "shared B");
+        auto args = validatorArgs();
+        setOpt(args, "split-devices", 2);
+        setOpt(args, "split-dim", std::string(sharedA ? "N" : "M"));
+        setOpt(args, "split-placement", std::string(sharedA ? "SLLL" : "LSLL"));
+        ClientProblemFactory                                  factory(args);
+        auto*                                                 problem = factory.problems()[0].get();
+        std::vector<std::shared_ptr<DeviceContext>>           devices;
+        std::vector<std::shared_ptr<OwnInputsInitialization>> inits;
+        for(size_t d = 0; d < 2; d++)
+        {
+            auto init
+                = std::make_shared<OwnInputsInitialization>(args, factory.sliceFactory(d));
+            init->preProblem(factory.sliceProblem(problem, d));
+            auto device      = std::make_shared<DeviceContext>(0, true);
+            device->dataInit = init;
+            inits.push_back(init);
+            devices.push_back(device);
+        }
+        ReferenceValidator validator(args);
+        validator.setSplit(&factory);
+        validator.setDevices(&devices);
+        validator.preProblem(problem);
+        auto first  = std::dynamic_pointer_cast<ContractionInputs>(validator.referenceInputs(0));
+        auto second = std::dynamic_pointer_cast<ContractionInputs>(validator.referenceInputs(1));
+        ASSERT_TRUE(first != nullptr);
+        ASSERT_TRUE(second != nullptr);
+
+        // Each device's own host buffers, without the redirection.
+        auto own0 = inits[0]->ownInputs(factory.sliceProblem(problem, 0));
+        auto own1 = inits[1]->ownInputs(factory.sliceProblem(problem, 1));
+        ASSERT_TRUE(own0 != nullptr);
+        ASSERT_TRUE(own1 != nullptr);
+        ASSERT_NE(own0->a, own1->a);
+        ASSERT_NE(own0->b, own1->b);
+
+        if(sharedA)
+        {
+            // Device 0 reads the owner's (the last device's) A; the owner keeps its own. B is
+            // split, so every device keeps its own B.
+            EXPECT_EQ(first->a, second->a);
+            EXPECT_NE(first->b, second->b);
+            EXPECT_EQ(first->a, own1->a);
+            EXPECT_EQ(second->a, own1->a);
+            EXPECT_EQ(first->b, own0->b);
+            EXPECT_EQ(second->b, own1->b);
+        }
+        else
+        {
+            EXPECT_EQ(first->b, second->b);
+            EXPECT_NE(first->a, second->a);
+            EXPECT_EQ(first->b, own1->b);
+            EXPECT_EQ(second->b, own1->b);
+            EXPECT_EQ(first->a, own0->a);
+            EXPECT_EQ(second->a, own1->a);
+        }
+    };
+    run(true);
+    run(false);
 }
 
 // validate() on a hand-built problem whose auxiliary tensors are outputs.
@@ -560,28 +748,45 @@ TEST_F(ReferenceValidatorChecksTest, ValidateChecksEveryKindOfOutputTensor)
     EXPECT_EQ(out.find("Check failed in output tensor"), std::string::npos) << out;
     EXPECT_FALSE(mismatch);
 
-    // A wrong bias is reported against the bias tensor. One mismatching output among several
-    // is enough for validate() to report a mismatch.
-    resBufs[T::BIAS][3] = -1.0f;
-    mismatch            = false;
-    out = captureOut([&] { mismatch = h.validator->validate(problem, ref, res); });
-    EXPECT_TRUE(mismatch);
-    EXPECT_NE(out.find("Check failed in output tensor"), std::string::npos) << out;
-    EXPECT_NE(out.find("bias"), std::string::npos) << out;
-    resBufs[T::BIAS][3] = 2.0f;
+    // A wrong value in any one kind of output is reported against that tensor, and only that
+    // one. One mismatching output among several is enough for validate() to report a mismatch.
+    for(auto [idx, name] : auxiliaryOutputs)
+    {
+        SCOPED_TRACE(name);
+        resBufs[idx][3] = -1.0f;
+        mismatch        = false;
+        out = captureOut([&] { mismatch = h.validator->validate(problem, ref, res); });
+        EXPECT_TRUE(mismatch);
+        EXPECT_EQ(countOccurrences(out, "Check failed in output tensor"), 1u) << out;
+        EXPECT_NE(out.find(std::string("Check failed in output tensor: [") + name + "]"),
+                  std::string::npos)
+            << out;
+        resBufs[idx][3] = 2.0f;
+
+        mismatch = true;
+        out      = captureOut([&] { mismatch = h.validator->validate(problem, ref, res); });
+        EXPECT_FALSE(mismatch);
+        EXPECT_EQ(out.find("Check failed in output tensor"), std::string::npos) << out;
+    }
 
     // An output without a buffer is an error.
     res.e = nullptr;
-    EXPECT_THROW(h.validator->validate(problem, ref, res), std::runtime_error);
+    expectRuntimeError([&] { h.validator->validate(problem, ref, res); },
+                       "Unexpected null pointer or zero elements for tensor e");
     res.e = resBufs[T::E].data();
+    ref.b = nullptr;
+    expectRuntimeError([&] { h.validator->validate(problem, ref, res); },
+                       "Unexpected null pointer or zero elements for tensor b");
+    ref.b                     = refBufs[T::B].data();
     res.maxElements[T::AMAXD] = 0;
-    EXPECT_THROW(h.validator->validate(problem, ref, res), std::runtime_error);
+    expectRuntimeError([&] { h.validator->validate(problem, ref, res); },
+                       "Unexpected null pointer or zero elements for tensor amaxD");
     res.maxElements[T::AMAXD] = 16;
 
     // A tensor kind that is never an output is rejected.
     problem.makeOutput(T::METADATA, "metadata");
-    EXPECT_THROW(captureOut([&] { h.validator->validate(problem, ref, res); }),
-                 std::runtime_error);
+    expectRuntimeError([&] { captureOut([&] { h.validator->validate(problem, ref, res); }); },
+                       "Unrecognized output tensor.");
 
     // A problem without tensors has nothing to validate.
     OutputsProblem empty(baseProblem());

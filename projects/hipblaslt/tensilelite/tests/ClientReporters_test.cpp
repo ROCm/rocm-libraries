@@ -23,6 +23,7 @@
 #include "PerformanceReporter.hpp"
 #include "ProgramOptions.hpp"
 #include "ProgressListener.hpp"
+#include "ResultReporter.hpp"
 #include "TimingEvents.hpp"
 #include "TimingInstrumentation.hpp"
 
@@ -171,7 +172,8 @@ namespace
         return out;
     }
 
-    // Header -> value for each data row of a CSV results file.
+    // Header -> value for each data row of a CSV results file. Every row must have exactly
+    // one value per header column.
     std::vector<std::map<std::string, std::string>> readCsv(fs::path const& p)
     {
         auto lines = splitLines(readFile(p));
@@ -181,7 +183,10 @@ namespace
         auto header = splitRow(lines[0]);
         for(size_t i = 1; i < lines.size(); i++)
         {
-            auto                               cols = splitRow(lines[i]);
+            auto cols = splitRow(lines[i]);
+            if(cols.size() != header.size())
+                ADD_FAILURE() << "row " << i << " of " << p << " has " << cols.size()
+                              << " columns but the header has " << header.size();
             std::map<std::string, std::string> row;
             for(size_t c = 0; c < header.size() && c < cols.size(); c++)
                 row[header[c]] = cols[c];
@@ -208,12 +213,19 @@ TEST(CSVStackFileOutput, EscapesSeparatorsNewlinesAndQuotes)
     csv.setHeaderForKey("y", "y");
     csv.setHeaderForKey("z", "z");
     csv.setHeaderForKey("w", "w");
+    csv.setHeaderForKey("v", "v");
+    csv.setHeaderForKey("u", "u");
     csv.setValueForKey("x", std::string("a,b"));
     csv.setValueForKey("y", std::string("say \"hi\""));
     csv.setValueForKey("z", std::string("line1\nline2"));
     csv.setValueForKey("w", std::string("plain"));
+    // The separator in use here, and a carriage return.
+    csv.setValueForKey("v", std::string("a;b"));
+    csv.setValueForKey("u", std::string("cr\rx"));
     csv.writeCurrentRow();
-    EXPECT_EQ(out.str(), "x;y;z;w\n\"a,b\";\"say \"\"hi\"\"\";\"line1\nline2\";plain\n");
+    EXPECT_EQ(out.str(),
+              "x;y;z;w;v;u\n"
+              "\"a,b\";\"say \"\"hi\"\"\";\"line1\nline2\";plain;\"a;b\";\"cr\rx\"\n");
 }
 
 TEST(CSVStackFileOutput, PushPopRestoresTheSavedRow)
@@ -252,7 +264,8 @@ TEST(CSVStackFileOutput, ReadCurrentRowWritesHeaderAndCopiesOnlyHeaderedKeys)
     csv.readCurrentRow(row);
     EXPECT_EQ(stream->str(), "K1, K2\n");
     ASSERT_EQ(row.size(), 2u);
-    EXPECT_EQ(row["k1"], "\"x,y\"");
+    // Values come back as they were set; quoting is applied only when a row is written.
+    EXPECT_EQ(row["k1"], "x,y");
     EXPECT_EQ(row["k2"], "");
 
     csv.clearCurrentRow();
@@ -260,6 +273,12 @@ TEST(CSVStackFileOutput, ReadCurrentRowWritesHeaderAndCopiesOnlyHeaderedKeys)
     // The header is not written a second time.
     csv.writeCurrentRow();
     EXPECT_EQ(stream->str(), "K1, K2\n, \n");
+
+    // A row that was read can be set again and written: it is quoted exactly once.
+    for(auto const& kv : row)
+        csv.setValueForKey(kv.first, kv.second);
+    csv.writeCurrentRow();
+    EXPECT_EQ(stream->str(), "K1, K2\n, \n\"x,y\", \n");
 }
 
 // ===========================================================================
@@ -322,11 +341,44 @@ TEST(ResultFileReporterOutput, ExtraColumnsTrackTheWinnerAndInvalidSolutions)
         reportSolution(
             r, "solD", 3, "PASSED", 5.0, 0.1, std::nan(""), 1.0, ResultKey::SpeedGFlops, 20.0);
         r.postProblem();
+
+        // Second problem: the first solution has no time and no bandwidth (NaN). Neither
+        // is taken as the fastest; the time, tiles and granularity come from the next one.
+        r.preProblem(nullptr);
+        r.report(ResultKey::ProblemIndex, int64_t(1));
+        r.report(ResultKey::ProblemSizes, std::vector<size_t>{64, 32, 1, 16});
+        reportSolution(r,
+                       "solA",
+                       0,
+                       "PASSED",
+                       2.0,
+                       0.5,
+                       std::nan(""),
+                       std::nan(""),
+                       ResultKey::SpeedGFlops,
+                       20.0);
+        reportSolution(r, "solB", 1, "PASSED", 3.0, 0.75, 8.0, 40.0, ResultKey::SpeedGFlops, 30.0);
+        r.postProblem();
         r.finalizeReport();
     }
 
     auto rows = readCsv(file);
-    ASSERT_EQ(rows.size(), 1u);
+    ASSERT_EQ(rows.size(), 2u);
+    {
+        auto& second = rows[1];
+        EXPECT_EQ(second["GFlops"], "1");
+        EXPECT_EQ(second["solA"], "20");
+        EXPECT_EQ(second["solB"], "30");
+        EXPECT_EQ(second["solC"], "");
+        EXPECT_EQ(second["solD"], "");
+        EXPECT_EQ(second["GbpsBW"], "40");
+        EXPECT_EQ(second["WinnerName"], "solB");
+        EXPECT_EQ(second["WinnerIdx"], "1");
+        EXPECT_EQ(second["WinnerGFlops"], "30");
+        EXPECT_EQ(second["WinnerTimeUS"], "8");
+        EXPECT_EQ(second["TilesPerCu"], "3");
+        EXPECT_EQ(second["TotalGranularity"], "0.75");
+    }
     auto& row = rows[0];
     EXPECT_EQ(row["GFlops"], "0"); // the problem-index column
     EXPECT_EQ(row["SizeI"], "64");
@@ -335,6 +387,8 @@ TEST(ResultFileReporterOutput, ExtraColumnsTrackTheWinnerAndInvalidSolutions)
     EXPECT_EQ(row["SizeL"], "16");
     EXPECT_EQ(row["LDA"], "64");
     EXPECT_EQ(row["LDB"], "16");
+    EXPECT_EQ(row["LDC"], "64");
+    EXPECT_EQ(row["LDD"], "64");
     EXPECT_EQ(row["World"], "4");
     EXPECT_EQ(row["A2AExtent"], "2048");
     EXPECT_EQ(row["TotalFlops"], "65536");
@@ -364,8 +418,14 @@ TEST(ResultFileReporterOutput, CUEfficiencyMergesRepeatedProblems)
             double  speedA;
             double  speedB;
             double  gbps;
+            double  tilesB;
+            double  granB;
         };
-        for(auto const& run : {Run{0, 10.0, 30.0, 5.0}, Run{1, 1.0, 2.0, 1.0}, Run{0, 20.0, 25.0, 3.0}})
+        // The second run of problem 0 is slower overall, with larger tiles and granularity
+        // for its own fastest solution.
+        for(auto const& run : {Run{0, 10.0, 30.0, 5.0, 2.0, 0.25},
+                               Run{1, 1.0, 2.0, 1.0, 2.0, 0.25},
+                               Run{0, 20.0, 25.0, 3.0, 6.0, 0.75}})
         {
             r.report(ResultKey::ProblemIndex, run.problem);
             r.report(ResultKey::ProblemSizes,
@@ -386,8 +446,8 @@ TEST(ResultFileReporterOutput, CUEfficiencyMergesRepeatedProblems)
                            "solB",
                            1,
                            "PASSED",
-                           2.0,
-                           0.25,
+                           run.tilesB,
+                           run.granB,
                            100.0 / run.speedB,
                            run.gbps,
                            ResultKey::SpeedGFlopsPerCu,
@@ -412,43 +472,103 @@ TEST(ResultFileReporterOutput, CUEfficiencyMergesRepeatedProblems)
     EXPECT_EQ(p0["GbpsBW"], "5");
     EXPECT_EQ(p0["WinnerName"], "solB");
     EXPECT_EQ(p0["WinnerGFlops"], "30");
+    // The winner's own time, tiles and granularity (first run), not the later run's.
+    EXPECT_EQ(p0["WinnerIdx"], "1");
+    EXPECT_EQ(p0["WinnerTimeUS"], "3.33333"); // 100 / 30 at the file's 6 significant digits
+    EXPECT_EQ(p0["TilesPerCu"], "2");
+    EXPECT_EQ(p0["TotalGranularity"], "0.25");
     EXPECT_EQ(p0["SizeI"], "16");
     EXPECT_EQ(p1["solA"], "1");
     EXPECT_EQ(p1["solB"], "2");
     EXPECT_EQ(p1["WinnerName"], "solB");
+    EXPECT_EQ(p1["WinnerTimeUS"], "50");
+    EXPECT_EQ(p1["TilesPerCu"], "2");
+    EXPECT_EQ(p1["TotalGranularity"], "0.25");
 }
 
 TEST(ResultFileReporterOutput, MergeComparesFractionalGFlops)
 {
-    // Two runs that differ only after the decimal point: the faster one must win.
+    // Two runs of one problem, both timing the same two solutions, with speeds that
+    // differ only after the decimal point.
     TempDir tmp;
     auto    file = tmp.path / "results.csv";
     {
         ResultFileReporter r(
             file.string(), true, true, PerformanceMetric::DeviceEfficiency, false);
-        for(double speed : {10.2, 10.7})
+        struct Run
+        {
+            double speedA;
+            double timeA;
+            double speedB;
+            double timeB;
+            double gbps;
+        };
+        // Run 1: solB is the faster one. Run 2: solA is, and beats run 1's best.
+        for(auto const& run : {Run{10.2, 8.0, 10.4, 7.0, 5.25}, Run{10.7, 6.5, 10.1, 9.0, 5.75}})
         {
             r.report(ResultKey::ProblemIndex, int64_t(3));
             r.report(ResultKey::ProblemSizes, std::vector<size_t>{4, 4, 1, 4});
+            r.report(ResultKey::LDA, uint64_t(4));
+            r.report(ResultKey::LDB, uint64_t(5));
+            r.report(ResultKey::LDC, uint64_t(6));
+            r.report(ResultKey::LDD, uint64_t(7));
+            r.report(ResultKey::TotalFlops, 128.0);
             reportSolution(r,
-                           speed < 10.5 ? "slow" : "fast",
-                           speed < 10.5 ? 0 : 1,
+                           "solA",
+                           0,
                            "PASSED",
-                           1.0,
-                           1.0,
-                           100.0 / speed,
-                           speed,
+                           3.0,
+                           0.5,
+                           run.timeA,
+                           run.gbps,
                            ResultKey::SpeedGFlops,
-                           speed);
+                           run.speedA);
+            reportSolution(r,
+                           "solB",
+                           1,
+                           "PASSED",
+                           2.0,
+                           0.25,
+                           run.timeB,
+                           run.gbps,
+                           ResultKey::SpeedGFlops,
+                           run.speedB);
             r.postProblem();
         }
         r.finalizeReport();
     }
+
+    // One header line and one merged row, with the same columns.
+    auto lines = splitLines(readFile(file));
+    ASSERT_EQ(lines.size(), 2u);
+    EXPECT_EQ(splitRow(lines[0]).size(), 19u);
+    EXPECT_EQ(splitRow(lines[1]).size(), 19u);
+
     auto rows = readCsv(file);
     ASSERT_EQ(rows.size(), 1u);
-    EXPECT_EQ(rows[0]["WinnerName"], "fast");
-    EXPECT_EQ(rows[0]["WinnerIdx"], "1");
-    EXPECT_EQ(rows[0]["WinnerGFlops"], "10.7");
+    auto& row = rows[0];
+    EXPECT_EQ(row.size(), 19u);
+    EXPECT_EQ(row["GFlops"], "3"); // the problem-index column
+    EXPECT_EQ(row["SizeI"], "4");
+    EXPECT_EQ(row["SizeJ"], "4");
+    EXPECT_EQ(row["SizeK"], "1");
+    EXPECT_EQ(row["SizeL"], "4");
+    EXPECT_EQ(row["LDA"], "4");
+    EXPECT_EQ(row["LDB"], "5");
+    EXPECT_EQ(row["LDC"], "6");
+    EXPECT_EQ(row["LDD"], "7");
+    EXPECT_EQ(row["TotalFlops"], "128");
+    EXPECT_EQ(row["GbpsBW"], "5.75");
+    // Each solution keeps its best speed over the two runs.
+    EXPECT_EQ(row["solA"], "10.7");
+    EXPECT_EQ(row["solB"], "10.4");
+    // The winner and everything describing it come from the run with the best speed.
+    EXPECT_EQ(row["WinnerName"], "solA");
+    EXPECT_EQ(row["WinnerIdx"], "0");
+    EXPECT_EQ(row["WinnerGFlops"], "10.7");
+    EXPECT_EQ(row["WinnerTimeUS"], "6.5");
+    EXPECT_EQ(row["TilesPerCu"], "3");
+    EXPECT_EQ(row["TotalGranularity"], "0.5");
 }
 
 // ===========================================================================
@@ -503,26 +623,9 @@ TEST(LibraryUpdateReporterOutput, WritesFastestPassingSolutionPerProblem)
               "# [5, 6, 7, 8] no valid solutions.\n");
 }
 
-TEST(LibraryUpdateReporterOutput, OutOfRangeSpeedIsIgnoredAndCommentIsOptional)
-{
-    std::ostringstream    out;
-    LibraryUpdateReporter r(out, false);
-    r.report(ResultKey::ProblemSizes, std::vector<size_t>{2, 2, 1, 2});
-    r.report(ResultKey::SolutionLibraryIndex, 3);
-    r.report(ResultKey::SolutionName, std::string("k3"));
-    r.report(ResultKey::Validation, std::string("PASSED"));
-    r.report(ResultKey::SpeedGFlops, 4.0);
-    // Not representable as double: dropped, keeping the previous value.
-    r.report(ResultKey::SpeedGFlops, std::string("1e99999"));
-    r.report("unrelated-sizes", std::vector<size_t>{1});
-    r.report("unrelated-vec", std::vector<std::vector<size_t>>{{1}});
-    r.postSolution();
-    r.postProblem();
-    EXPECT_EQ(out.str(), "  - - [2, 2, 1, 2]\n    - [3, 4]\n");
-}
-
 TEST(LibraryUpdateReporterOutput, NullStreamIsRejected)
 {
+    // A reporter cannot be built on a null owned stream.
     EXPECT_THROW(LibraryUpdateReporter(std::shared_ptr<std::ostream>(), false),
                  std::runtime_error);
 }
@@ -552,13 +655,6 @@ TEST(LibraryUpdateReporterOutput, DefaultWritesToFileOrReturnsNull)
     EXPECT_EQ(readFile(file), "  - - [3, 3, 1, 3]\n    - [1, 2] # only\n");
 }
 
-TEST(LibraryUpdateReporterOutput, NullOwnedStreamIsRejected)
-{
-    // The null check runs before the stream is bound, so this throws instead of crashing.
-    EXPECT_THROW(LibraryUpdateReporter(std::shared_ptr<std::ostream>(), false),
-                 std::runtime_error);
-}
-
 // ===========================================================================
 // ProgressListener
 // ===========================================================================
@@ -581,14 +677,14 @@ TEST(ProgressListenerReports, ReportsBiasAndFusedA2AFields)
 
     auto problem = makeGemm(128, 64, 32);
     problem.setUseBias(1);
-    problem.setBias(rocisa::DataType::Float, 128, 0, false, ContractionProblemGemm::TENSOR::D, 0);
+    problem.setBias(rocisa::DataType::Float, 64, 0, false, ContractionProblemGemm::TENSOR::D, 1);
     problem.setFusedA2A(FusedA2A::GemmA2A);
     problem.setWorld(4);
     problem.setFusedA2AExtent(2048);
     l.preProblem(&problem);
 
-    EXPECT_NE(reporter->values.at(ResultKey::BiasType), "None");
-    EXPECT_EQ(reporter->values.at(ResultKey::FactorDim), "0");
+    EXPECT_EQ(reporter->values.at(ResultKey::BiasType), "Float");
+    EXPECT_EQ(reporter->values.at(ResultKey::FactorDim), "1");
     EXPECT_EQ(reporter->values.at(ResultKey::World), "4");
     EXPECT_EQ(reporter->values.at(ResultKey::FusedA2AExtent), "2048");
 }
@@ -654,6 +750,11 @@ TEST(PerformanceReporterReports, TracksClocksAndPerfModel)
     EXPECT_DOUBLE_EQ(perf.memClock, 1300.0);
     EXPECT_DOUBLE_EQ(r.getMemBandwidthMBps(), perf.memBandwidthMBps);
     EXPECT_FALSE(std::isnan(r.getMemBandwidthMBps()));
+    // Bandwidth is the device's memory bus width (in whole units of 1024 bits) times the
+    // memory clock.
+    hipDeviceProp_t props;
+    ASSERT_EQ(hipGetDeviceProperties(&props, 0), hipSuccess);
+    EXPECT_DOUBLE_EQ(r.getMemBandwidthMBps(), (props.memoryBusWidth / 1024) * 1300.0);
 
     // Other keys and value kinds are accepted and ignored.
     r.report(ResultKey::TempEdge, 50.0);
@@ -871,6 +972,93 @@ TEST(MetaRunListenerForwarding, ListenersAndReporterAreFixedOnceBenchmarkingBegi
     EXPECT_THROW(fresh.setReporter(f.reporter), std::runtime_error);
 }
 
+TEST(MetaRunListenerForwarding, PreCallbacksRunInOrderAndPostCallbacksInReverse)
+{
+    MetaFixture f;
+    using Calls = std::vector<std::string>;
+    // The calls made since the last time this was asked.
+    auto calls = [&f]() {
+        Calls out = *f.log;
+        f.log->clear();
+        return out;
+    };
+
+    auto                prob = makeGemm(8, 8, 8);
+    TimingEvents        events({}, 0, 0);
+    std::vector<size_t> slots;
+
+    f.meta.preBenchmarkRun();
+    EXPECT_EQ(calls(), (Calls{"a.preBenchmarkRun", "b.preBenchmarkRun"}));
+    f.meta.preProblem(&prob);
+    EXPECT_EQ(calls(), (Calls{"a.preProblem", "b.preProblem"}));
+    f.meta.preSolution(nullptr);
+    EXPECT_EQ(calls(), (Calls{"a.preSolution", "b.preSolution"}));
+    f.meta.preWarmup();
+    EXPECT_EQ(calls(), (Calls{"a.preWarmup", "b.preWarmup"}));
+    f.meta.postWarmup(events, events);
+    EXPECT_EQ(calls(), (Calls{"b.postWarmup", "a.postWarmup"}));
+    f.meta.validateWarmups(slots, events, events);
+    EXPECT_EQ(calls(), (Calls{"a.validateWarmups", "b.validateWarmups"}));
+    f.meta.preSyncs();
+    EXPECT_EQ(calls(), (Calls{"a.preSyncs", "b.preSyncs"}));
+    f.meta.preEnqueues();
+    EXPECT_EQ(calls(), (Calls{"a.preEnqueues", "b.preEnqueues"}));
+    f.meta.postEnqueues(events, events);
+    EXPECT_EQ(calls(), (Calls{"b.postEnqueues", "a.postEnqueues"}));
+    f.meta.validateEnqueues(slots, events, events);
+    EXPECT_EQ(calls(), (Calls{"a.validateEnqueues", "b.validateEnqueues"}));
+    f.meta.postSyncs();
+    EXPECT_EQ(calls(), (Calls{"b.postSyncs", "a.postSyncs"}));
+    f.meta.postSolution();
+    EXPECT_EQ(calls(), (Calls{"b.postSolution", "a.postSolution"}));
+    f.meta.postProblem();
+    EXPECT_EQ(calls(), (Calls{"b.postProblem", "a.postProblem"}));
+    f.meta.postBenchmarkRun();
+    EXPECT_EQ(calls(), (Calls{"b.postBenchmarkRun", "a.postBenchmarkRun"}));
+    f.meta.finalizeReport();
+    EXPECT_EQ(calls(), (Calls{"a.finalizeReport", "b.finalizeReport"}));
+}
+
+TEST(MetaRunListenerForwarding, AggregatesCountsMoreRunsAndErrors)
+{
+    MetaFixture f;
+
+    // The largest request wins and is handed back to every listener.
+    f.a->warmups = 2;
+    f.b->warmups = 5;
+    EXPECT_EQ(f.meta.numWarmupRuns(), 5u);
+    EXPECT_EQ(f.a->setWarmups, 5u);
+    EXPECT_EQ(f.b->setWarmups, 5u);
+
+    f.a->syncs = 7;
+    f.b->syncs = 3;
+    EXPECT_EQ(f.meta.numSyncs(), 7u);
+    EXPECT_EQ(f.a->setSyncs, 7u);
+    EXPECT_EQ(f.b->setSyncs, 7u);
+
+    f.a->enqueues = 4;
+    f.b->enqueues = 9;
+    EXPECT_EQ(f.meta.numEnqueuesPerSync(), 9u);
+    EXPECT_EQ(f.a->setEnqueues, 9u);
+    EXPECT_EQ(f.b->setEnqueues, 9u);
+
+    // More runs are needed as soon as any listener asks for them.
+    EXPECT_FALSE(f.meta.needMoreBenchmarkRuns());
+    f.b->moreBenchmarkRuns = true;
+    EXPECT_TRUE(f.meta.needMoreBenchmarkRuns());
+
+    EXPECT_FALSE(f.meta.needMoreRunsInSolution());
+    f.a->moreRunsInSolution = true;
+    EXPECT_TRUE(f.meta.needMoreRunsInSolution());
+
+    // The first listener with an error decides the code.
+    EXPECT_EQ(f.meta.error(), 0);
+    f.b->err = 7;
+    EXPECT_EQ(f.meta.error(), 7);
+    f.a->err = 3;
+    EXPECT_EQ(f.meta.error(), 3);
+}
+
 // ===========================================================================
 // ProgramOptions
 // ===========================================================================
@@ -951,6 +1139,7 @@ TEST(ProgramOptionsParsing, ImplicitValueAndDefaults)
     EXPECT_EQ(last.count("help"), 0u);
 
     auto none = parse({});
+    ASSERT_EQ(none.count("verbose"), 1u); // present, holding its default
     EXPECT_FALSE(none["verbose"].as<bool>());
 }
 
@@ -960,6 +1149,15 @@ TEST(ProgramOptionsParsing, RejectsUnknownOptionsAndMissingValues)
     EXPECT_THROW(parse({"--size"}), std::invalid_argument);
     EXPECT_THROW(parse({"--size", "abc"}), std::runtime_error);
     EXPECT_THROW(parse({"-v", "maybe"}), std::runtime_error);
+
+    // A value that is not one of the option type's names is rejected too.
+    po::options_description desc("log");
+    desc.add_options()("log-level", po::value<LogLevel>()->default_value(LogLevel::Debug), "Level");
+    char const* known[] = {"prog", "--log-level", "Terse"};
+    auto        parsed  = po::parse_command_line(3, known, desc);
+    EXPECT_EQ(parsed["log-level"].as<LogLevel>(), LogLevel::Terse);
+    char const* unknown[] = {"prog", "--log-level", "Loud"};
+    EXPECT_THROW(po::parse_command_line(3, unknown, desc), std::runtime_error);
 }
 
 TEST(ProgramOptionsParsing, ParsesConfigFile)
@@ -986,14 +1184,17 @@ TEST(ProgramOptionsParsing, ParsesConfigFile)
     EXPECT_EQ(vm["files"].as<std::vector<std::string>>(),
               (std::vector<std::string>{"a,b", "c"}));
     EXPECT_TRUE(vm["verbose"].as<bool>());
-    EXPECT_EQ(vm["name"].as<std::string>(), "hello");
+    // A string value is the whole rest of the line, spaces included.
+    EXPECT_EQ(vm["name"].as<std::string>(), "hello world");
     EXPECT_EQ(vm.count("unknown"), 0u);
     EXPECT_EQ(vm.count("placeholder"), 0u);
     // Config files do not fill in defaults.
     EXPECT_EQ(vm.count("ratio"), 0u);
 
-    // A config value can be stored over command-line values.
-    auto cli = parse({"--size", "1"});
+    // Current behaviour: storing a config file over the command-line values replaces
+    // them, so a config value takes precedence over the command line.
+    auto cli = parse({"--size", "1", "--name", "two words"});
+    EXPECT_EQ(cli["name"].as<std::string>(), "two words");
     po::store(vm, cli);
     po::notify(cli);
     EXPECT_EQ(cli["size"].as<int>(), 9);

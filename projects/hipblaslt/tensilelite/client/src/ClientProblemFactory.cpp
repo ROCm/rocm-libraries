@@ -772,7 +772,7 @@ namespace TensileLite
                                             ? rv.back().d().sizes()[0]
                                             : rv.back().d().sizes()[factorDim];
                                     bool isBiasOutput = m_useGradient ? true : false;
-                                    auto biasStride   = biasStrides.size() < 2 ? 0 : biasStrides[2];
+                                    auto biasStride   = biasStrides.size() < 3 ? 0 : biasStrides[2];
                                     rv.back().setBias(
                                         m_biasTypeArgs[k],
                                         length,

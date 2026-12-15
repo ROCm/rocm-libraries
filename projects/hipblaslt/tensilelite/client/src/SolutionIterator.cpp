@@ -413,7 +413,11 @@ namespace TensileLite
         void AllSolutionsIterator::preProblem(ContractionProblem* const problem)
         {
             SolutionIterator::preProblem(problem);
-            if (m_predictionThreshold > 1.0 || !isPredictionAvailable(*m_hardware))
+            // One decision for the whole problem: preSolution, postSolution and
+            // moreSolutionsInProblem follow it, so hardware without an analytical
+            // model runs the solutions in index order instead of running none.
+            m_ranked = !(m_predictionThreshold > 1.0 || !isPredictionAvailable(*m_hardware));
+            if (!m_ranked)
             {
                 m_currentSolutionIdx = m_firstSolutionIdx;
             }
@@ -497,7 +501,7 @@ namespace TensileLite
         {
             m_reporter->report(ResultKey::SolutionLibraryIndex, solution->libraryLogicIndex);
             m_reporter->report(ResultKey::SolutionIndex, m_currentSolutionIdx);
-            if (m_predictionThreshold > 1.0)
+            if (!m_ranked)
             {
                 m_reporter->report(ResultKey::SolutionProgress,
                      concatenate(m_currentSolutionIdx, "/", m_lastSolutionIdx));
@@ -513,7 +517,7 @@ namespace TensileLite
         void AllSolutionsIterator::postSolution()
         {
             ScopedTimer timer("post_solution_sol_advance");
-            if (m_predictionThreshold > 1.0)
+            if (!m_ranked)
             {
                 m_currentSolutionIdx++;
             }
@@ -531,7 +535,7 @@ namespace TensileLite
 
         bool AllSolutionsIterator::moreSolutionsInProblem() const
         {
-            if (m_predictionThreshold > 1.0)
+            if (!m_ranked)
                 return m_currentSolutionIdx <= m_lastSolutionIdx;
             else
                 return !m_qSolutionIdx.empty();
@@ -653,6 +657,10 @@ namespace TensileLite
         void TopSolutionIterator::preProblem(ContractionProblem* const problem)
         {
             SolutionIterator::preProblem(problem);
+            // One decision for the whole problem: preSolution, postSolution and
+            // moreSolutionsInProblem follow it, so hardware without an analytical
+            // model runs the selected solutions in order instead of running none.
+            m_ranked = !(m_predictionThreshold > 1.0 || !isPredictionAvailable(*m_hardware));
             if(auto groupedProblem = dynamic_cast<const ContractionProblemGroupedGemm*>(problem))
             {
                 m_solutions = m_library->findTopSolutionsGroupedGemm(
@@ -707,7 +715,7 @@ namespace TensileLite
                     m_solutions.push_back(fallback);
             }
 
-            if(m_predictionThreshold > 1.0 || !isPredictionAvailable(*m_hardware))
+            if(!m_ranked)
             {
                 m_currentSolutionIdx = 0;
             }
@@ -767,7 +775,7 @@ namespace TensileLite
         {
             m_reporter->report(ResultKey::SolutionLibraryIndex, solution->libraryLogicIndex);
             m_reporter->report(ResultKey::SolutionIndex, m_currentSolutionIdx);
-            if(m_predictionThreshold > 1.0)
+            if(!m_ranked)
                 m_reporter->report(ResultKey::SolutionProgress,
                                concatenate(m_currentSolutionIdx, "/", m_solutions.size()));
             else
@@ -779,7 +787,7 @@ namespace TensileLite
         void TopSolutionIterator::postSolution()
         {
             ScopedTimer timer("post_solution_sol_advance");
-            if(m_predictionThreshold > 1.0)
+            if(!m_ranked)
             {
                 m_currentSolutionIdx++;
             }
@@ -802,7 +810,7 @@ namespace TensileLite
 
         bool TopSolutionIterator::moreSolutionsInProblem() const
         {
-            if(m_predictionThreshold > 1.0)
+            if(!m_ranked)
                 return m_currentSolutionIdx < m_solutions.size();
             else
                 return !m_qSolutionIdx.empty();

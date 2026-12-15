@@ -277,7 +277,9 @@ namespace TensileLite
                 }
                 else if(key.compare(ResultKey::TimeUS) == 0
                         || key.compare(ResultKey::SolutionWinnerIdx) == 0
-                        || key.compare(ResultKey::SolutionWinner) == 0)
+                        || key.compare(ResultKey::SolutionWinner) == 0
+                        || key.compare(ResultKey::TilesPerCu) == 0
+                        || key.compare(ResultKey::TotalGranularity) == 0)
                 {
                     // skip, we update these together with FastestGFlops
                     continue;
