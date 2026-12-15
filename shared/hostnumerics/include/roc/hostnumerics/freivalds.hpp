@@ -46,6 +46,7 @@ struct FreivaldsStatistics {
     double maximumPartialMagnitude = 0;
     double maximumResultMagnitude = 0;
     size_t retainedInputBytes = 0;
+    // Both projections at the unexpanded input shapes, plus ordered operand transforms.
     uint64_t preparationMultiplyAdds = 0;
 };
 
