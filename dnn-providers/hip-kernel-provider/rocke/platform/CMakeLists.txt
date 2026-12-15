@@ -177,12 +177,14 @@ endfunction()
 
 # Every installed rocKE pytest entry except the explicit gates starts its
 # command with this text. The rocke.tests.ctest_shard plugin and its flag make
-# the entry run only the CI shard's share of its tests. The gates stop on a
-# partial run, so they keep their own command. A build that installs the
-# shared C++ engine beside the package appends the
+# the entry run only the CI shard's share of its tests; the
+# rocke.tests.collect_named_paths plugin makes each process collect only the
+# test files the entry names, not every file of their directory once per file.
+# The gates stop on a partial run, so they keep their own command. A build that
+# installs the shared C++ engine beside the package appends the
 # rocke.tests.require_cpp_engine plugin (see ROCKE_BUILD_SHARED_ENGINE below).
 set(_ROCKE_INSTALLED_PYTEST
-    "python -m pytest -p rocke.tests.ctest_shard --rocke-shard-from-gtest-env")
+    "python -m pytest -p rocke.tests.ctest_shard --rocke-shard-from-gtest-env -p rocke.tests.collect_named_paths")
 
 # The text a pytest entry puts right after ${_ROCKE_INSTALLED_PYTEST} to run its
 # share of a CI shard in worker processes (rocke.tests.ctest_workers), each on

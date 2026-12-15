@@ -909,7 +909,9 @@ worker, and the work is done once.
 
 **How an entry turns on sharding.** `platform/CMakeLists.txt` defines
 `_ROCKE_INSTALLED_PYTEST` as
-`python -m pytest -p rocke.tests.ctest_shard --rocke-shard-from-gtest-env`;
+`python -m pytest -p rocke.tests.ctest_shard --rocke-shard-from-gtest-env -p rocke.tests.collect_named_paths`
+(the last plugin makes each process collect only the test files the entry
+names: pytest alone collects their whole directory once for each named file);
 a build that installs the shared C++ engine beside the package appends
 `-p rocke.tests.require_cpp_engine` (the `ROCKE_REQUIRE_CPP_ENGINE` row of
 [`platform/AGENTS.md`](platform/AGENTS.md)'s environment table says what it does).
