@@ -1717,6 +1717,139 @@ def _emit_o_store(
                 b.global_store_vN(o, addr, packed, width, align=2 * width)
 
 
+# qk_lookahead LDS layout. Each helper builds one address term from the builder's
+# integer ops (``b`` is the IR builder, or any object with the same const_i32 / add
+# / mul / xor / shl / lshr / land, as the host tests use), so the writer and the
+# reader of a slot share one definition. Element sizes are 2 bytes (bf16).
+
+
+def _kswz_key(b, row):
+    """K swizzle key of LDS row ``row``: ``(row & 7) << 3`` elements, the 16 B chunk
+    XOR the K DMA writer and the qk_lookahead K reader both apply."""
+    return b.shl(b.land(row, b.const_i32(7)), b.const_i32(3))
+
+
+def _k_slot_bytes(b, kbuf, block_n, ldrow):
+    """Byte offset of K LDS slot ``kbuf`` (``block_n`` rows of ``ldrow`` elements)."""
+    return b.mul(kbuf, b.const_i32(block_n * ldrow * 2))
+
+
+def _k_row_bytes(b, row, ldrow):
+    """Byte offset of K LDS row ``row`` within its slot."""
+    return b.mul(row, b.const_i32(ldrow * 2))
+
+
+def _qkla_k_read_bases(b, kbuf, lane_m, lane_h, block_n, ldrow):
+    """The qk_lookahead K reader's four byte bases for lane (``lane_m``,
+    ``lane_h``) in slot ``kbuf``, one per 16 B chunk ``t % 4``, built once per tile:
+    the swizzle's chunk offset goes in by XOR."""
+    k_h8 = b.mul(lane_h, b.const_i32(8))
+    k_swz = _kswz_key(b, lane_m)
+    # The base in bytes, built from byte terms (not a shifted element base), so
+    # the per-read XOR needs no shift of its own.
+    k_a2 = b.add(
+        _k_slot_bytes(b, kbuf, block_n, ldrow),
+        b.add(
+            _k_row_bytes(b, lane_m, ldrow),
+            b.shl(b.xor(k_h8, k_swz), b.const_i32(1)),
+        ),
+    )
+    return [k_a2] + [b.xor(k_a2, b.const_i32(c * 32)) for c in (1, 2, 3)]
+
+
+def _qkla_k_read_elem(b, bases, t, nsub, ldrow):
+    """Element index of the qk_lookahead K read ``t`` of key subtile ``nsub``: 8
+    elements holding K row ``nsub * 32 + lane_m``, dims ``16t + 8 * lane_h .. +7``."""
+    k_x = b.lshr(bases[t % 4], b.const_i32(1))
+    return b.add(k_x, b.const_i32(nsub * 32 * ldrow + (t // 4) * 64))
+
+
+def _vswz_key(b, dim, mask, qkla):
+    """V^T swizzle key of row ``dim``: ``dim & mask``. qk_lookahead (two V^T slots,
+    BN64) also XORs in ``(dim >> 4) & 1``: a V(j+1) ds_write_b32 writes even dims
+    only, which ``dim & mask`` maps to 8 keys and the extra bit to 16, so by
+    construction half as many lanes of the write share a bank (4 to 2)."""
+    m_ = b.land(dim, b.const_i32(mask))
+    if qkla:
+        m_ = b.xor(m_, b.land(b.lshr(dim, b.const_i32(4)), b.const_i32(1)))
+    return m_
+
+
+def _vt_row_off(b, slot, dim, head_size, v_ldrow, unit):
+    """Offset of V^T row ``dim`` of slot ``slot`` (``head_size`` rows of ``v_ldrow``
+    tokens), in elements (``unit`` 1) or bytes (``unit`` 2)."""
+    return b.add(
+        b.mul(slot, b.const_i32(unit * head_size * v_ldrow)),
+        b.mul(dim, b.const_i32(unit * v_ldrow)),
+    )
+
+
+def _qkla_vt_store_base(b, slot, dim, w2, head_size, v_ldrow, mask):
+    """Byte base of the qk_lookahead V(j+1) store of row ``dim``, token ``w2``
+    (``wave * 2``) with the swizzle folded in. A later item's token offset ``c``
+    goes in by XOR (:func:`_qkla_vt_store_elem`): its bits are disjoint from
+    ``w2``'s, so ``(w2 + c) ^ s == c ^ (w2 ^ s)``."""
+    sw = b.shl(_vswz_key(b, dim, mask, True), b.const_i32(2))
+    return b.add(
+        _vt_row_off(b, slot, dim, head_size, v_ldrow, 2),
+        b.shl(b.xor(w2, sw), b.const_i32(1)),
+    )
+
+
+def _qkla_vt_store_elem(b, base, c):
+    """Element index of the V(j+1) store at token offset ``c`` from ``base``."""
+    return b.lshr(base if c == 0 else b.xor(base, b.const_i32(2 * c)), b.const_i32(1))
+
+
+def _qkla_vt_read_base(b, slot, lane_m, d_base, head_size, v_ldrow, mask):
+    """Element base of the qk_lookahead PV read of row ``lane_m``, token ``d_base``,
+    with the swizzle folded in; the row's ``dt * 32`` and the token's ``kk * 8`` go
+    in later (``dt * 32`` keeps ``lane_m``'s key, ``kk * 8`` and ``d_base`` use
+    disjoint bits, so ``(kk*8 + d) ^ M == (kk*8) ^ (d ^ M)``)."""
+    sw = b.shl(_vswz_key(b, lane_m, mask, True), b.const_i32(2))
+    return b.add(_vt_row_off(b, slot, lane_m, head_size, v_ldrow, 1), b.xor(d_base, sw))
+
+
+def _qkla_vt_read_pack(b, read_base, kk):
+    """Element index of pack ``kk``'s V^T read in row ``lane_m`` (the XOR in bytes,
+    once per tile, so the per-pack XOR needs no shift of its own)."""
+    vb2 = b.shl(read_base, b.const_i32(1))
+    return b.lshr(vb2 if kk == 0 else b.xor(vb2, b.const_i32(kk * 16)), b.const_i32(1))
+
+
+def _qkla_vt_read_elem(b, pack_addr, dt, v_ldrow):
+    """Element index of the V^T read of row ``dt * 32 + lane_m`` for a pack: 4
+    elements holding tokens ``kk * 8 + d_base .. +3``."""
+    return b.add(pack_addr, b.const_i32(dt * 32 * v_ldrow))
+
+
+# qk_lookahead stages Q (in) and O (out) through LDS slots it already owns. Per
+# wave, 32 query rows (the MFMA M): Q one quarter (32 dims, four 16 B chunks) at a
+# time in V^T slot 1, O one half (64 dims) at a time in the K slots.
+_QKLA_STAGE_ROWS = 32
+_QKLA_Q_STAGE_ROW = 32
+_QKLA_O_STAGE_ROW = 64
+_QKLA_Q_STAGE_WAVE = _QKLA_STAGE_ROWS * _QKLA_Q_STAGE_ROW
+_QKLA_O_STAGE_WAVE = _QKLA_STAGE_ROWS * _QKLA_O_STAGE_ROW
+
+
+def _check_qkla_staging(waves, head_size, block_n, ldrow, v_ldrow, k_bufs):
+    """Raise unless the qk_lookahead Q and O staging of ``waves`` waves fit the LDS
+    they reuse: Q in V^T slot 1 (``head_size * v_ldrow`` elements), O in the
+    ``k_bufs`` K slots (``block_n * ldrow`` each). Raised, not asserted: ``python
+    -O`` strips asserts, and an overflow would corrupt LDS silently."""
+    q, q_room = waves * _QKLA_Q_STAGE_WAVE, head_size * v_ldrow
+    o, o_room = waves * _QKLA_O_STAGE_WAVE, k_bufs * block_n * ldrow
+    if q > q_room:
+        raise ValueError(
+            f"qk_lookahead Q staging needs {q} elements, V^T slot 1 holds {q_room}"
+        )
+    if o > o_room:
+        raise ValueError(
+            f"qk_lookahead O staging needs {o} elements, the K slots hold {o_room}"
+        )
+
+
 class _VtSlot:
     """qk_lookahead's V^T slots for one pipeline step: ``r`` holds V(j), which
     PV(j) reads, and ``w`` receives V(j+1). ``read_base`` caches the per-tile
@@ -1903,11 +2036,6 @@ def _build_attention_dense_single_buffer(
     QKLA = spec.qk_lookahead
     KSWZ = QKLA
 
-    def kswz_key(row):
-        """K swizzle key of LDS row ``row``: (row & 7) << 3 elements, the 16 B chunk
-        XOR the K DMA writer and the qk_lookahead K reader both apply."""
-        return b.shl(b.land(row, b.const_i32(7)), b.const_i32(3))
-
     USE_VPF = _use_vpf(spec)
     USE_PIPELINE = USE_KDB or USE_VPF
     K_BUFS = spec.lds_num_buffers
@@ -1942,13 +2070,7 @@ def _build_attention_dense_single_buffer(
         V_SWZ_MASK = V_LDROW // 4 - 1
 
         def vswz_key(dim):
-            """V^T swizzle key: dim & V_SWZ_MASK. qk_lookahead (two V^T slots, BN64)
-            also XORs in (dim >> 4) & 1, which takes the V(j+1) ds_write_b32 from
-            4-way to 2-way bank conflicts."""
-            m_ = b.land(dim, b.const_i32(V_SWZ_MASK))
-            if QKLA:
-                m_ = b.xor(m_, b.land(b.lshr(dim, b.const_i32(4)), b.const_i32(1)))
-            return m_
+            return _vswz_key(b, dim, V_SWZ_MASK, QKLA)
 
     else:
         # V keeps the natural [token, dim] async-DMA layout (D64: VGPR-bound, cfvst
@@ -1958,6 +2080,9 @@ def _build_attention_dense_single_buffer(
         SWZ_V = False
         V_SWZ_MASK = 0
         V_lds = b.smem_alloc(dtype, [1, BN, LDROW], name_hint="Vlds")
+    if QKLA:
+        # The gate (CFVST, block_m 256) makes V_LDROW defined here.
+        _check_qkla_staging(WAVES, D, BN, LDROW, V_LDROW, K_BUFS)
 
     n_ktiles = Skv // BN
     n_per = BLOCK_M // BN
@@ -2281,11 +2406,7 @@ def _build_attention_dense_single_buffer(
     def v_addr(kk, vt):
         """qk_lookahead: pack kk's V^T read address (element index) for ``vt``,
         cached so PV(j) can build it in the chunk before the reads."""
-        # In bytes once per tile, so the per-pack XOR needs no shift of its own.
-        vb2 = b.shl(vt.read_base, b.const_i32(1))
-        vx = b.lshr(
-            vb2 if kk == 0 else b.xor(vb2, b.const_i32(kk * 16)), b.const_i32(1)
-        )
+        vx = _qkla_vt_read_pack(b, vt.read_base, kk)
         vt.addr[kk] = vx
         return vx
 
@@ -2309,25 +2430,18 @@ def _build_attention_dense_single_buffer(
         slot 0."""
         r_slot = None if vt is None else vt.r
         if USE_CFVST and r_slot is not None and SWZ_V:
-            # qkla_vdb: one per-tile base (slot + row lane_m + (d_base ^ swizzle)),
-            # then (kk*8) by XOR (kk*8 and d_base use disjoint bits, so
-            # (kk*8 + d) ^ M == (kk*8) ^ (d ^ M)); dt rows fold into immediates.
+            # qkla_vdb: one per-tile base, then (kk*8) by XOR; dt rows fold into
+            # immediates (_qkla_vt_read_base).
             if vt.read_base is None:
                 # Built at the tile's first V read, so its instructions are emitted
                 # in that read's scheduling chunk.
-                m = vswz_key(lane_m)
-                sw = b.shl(m, b.const_i32(2))
-                vt.read_base = b.add(
-                    b.add(
-                        b.mul(r_slot, b.const_i32(D * V_LDROW)),
-                        b.mul(lane_m, b.const_i32(V_LDROW)),
-                    ),
-                    b.xor(d_base, sw),
+                vt.read_base = _qkla_vt_read_base(
+                    b, r_slot, lane_m, d_base, D, V_LDROW, V_SWZ_MASK
                 )
             vx = vt.addr.get(kk)
             if vx is None:
                 vx = v_addr(kk, vt)
-            e = b.add(vx, b.const_i32(dt * 32 * V_LDROW))
+            e = _qkla_vt_read_elem(b, vx, dt, V_LDROW)
             return b.smem_load_vN(
                 V_lds, b.const_i32(0), b.const_i32(0), e, dtype=dtype, n=4
             )
@@ -2458,7 +2572,7 @@ def _build_attention_dense_single_buffer(
             wave's paged row base (paged K/V only)."""
             for r in range(ROWS_PER_WAVE):
                 row = b.add(b.mul(wave, b.const_i32(ROWS_PER_WAVE)), b.const_i32(r))
-                row_lds_off = b.zext(b.mul(row, b.const_i32(K_LDROW_BYTES)), I64)
+                row_lds_off = b.zext(_k_row_bytes(b, row, LDROW), I64)
                 if buf_off is not None:
                     row_lds_off = b.add(buf_off, row_lds_off)
                 row_base = b.smem_ptr_add(lds_base, row_lds_off)
@@ -2475,7 +2589,7 @@ def _build_attention_dense_single_buffer(
                     # only changes the lane column. The lane term 2 * (gcol ^ swizzle)
                     # is loop-invariant (one VGPR per row slot), and each row adds its
                     # uniform byte offset to it.
-                    ks_ = kswz_key(row)
+                    ks_ = _kswz_key(b, row)
                     lane_x = b.mul(b.xor(gcol, ks_), b.const_i32(2))
                     uni2 = b.add(
                         b.mul(k_base, b.const_i32(2)),
@@ -2514,7 +2628,7 @@ def _build_attention_dense_single_buffer(
                 _strided_async_load(rsrc, lds_base, tile_key0, group_pad, t, wave_lds)
                 return
             buf_off = (
-                b.zext(b.mul(kbuf, b.const_i32(BN * LDROW * 2)), I64)
+                b.zext(_k_slot_bytes(b, kbuf, BN, LDROW), I64)
                 if kbuf is not None
                 else None
             )
@@ -2605,7 +2719,7 @@ def _build_attention_dense_single_buffer(
         def load_pipeline_k_steps(kbuf, tile_idx):
             """load_pipeline_k one DMA row per step (D128), for tile_interleave."""
             tk0 = b.mul(tile_idx, b.const_i32(BN))
-            buf_off = b.zext(b.mul(kbuf, b.const_i32(BN * LDROW * 2)), I64)
+            buf_off = b.zext(_k_slot_bytes(b, kbuf, BN, LDROW), I64)
             return _async_load_rows(kr, K_lds_addr, tk0, buf_off, KSWZ)
 
         def _cfvst_load_v(tile_idx):
@@ -3058,27 +3172,13 @@ def _build_attention_dense_single_buffer(
             MFMA. Appends the N_SUB accumulators to ``out`` when exhausted."""
             accs = [b.zero_vec_f32(16) for _ in range(N_SUB)]
             order = [(ks, nsub) for ks in range(K_STEPS) for nsub in range(N_SUB)]
-            # One lane base; the swizzle's chunk offset (t % 4) * 16 goes in by XOR.
-            k_h8 = b.mul(lane_h, b.const_i32(8))
-            k_swz = kswz_key(lane_m)
-            # The base in bytes, built from byte terms (not a shifted element base),
-            # so the per-read XOR needs no shift of its own.
-            k_a2 = b.add(
-                b.mul(kbuf, b.const_i32(2 * BN * LDROW)),
-                b.add(
-                    b.mul(lane_m, b.const_i32(2 * LDROW)),
-                    b.shl(b.xor(k_h8, k_swz), b.const_i32(1)),
-                ),
-            )
             # The four swizzled bases once per tile (no address VALU next to the
             # reads, so none waits on a VALU result right before it).
-            k_x2s = [k_a2] + [b.xor(k_a2, b.const_i32(c * 32)) for c in (1, 2, 3)]
+            k_x2s = _qkla_k_read_bases(b, kbuf, lane_m, lane_h, BN, LDROW)
             k8s = {}
 
             def read8(t, nsub):
-                k_x2 = k_x2s[t % 4]
-                k_x = b.lshr(k_x2, b.const_i32(1))
-                col = b.add(k_x, b.const_i32(nsub * 32 * LDROW + (t // 4) * 64))
+                col = _qkla_k_read_elem(b, k_x2s, t, nsub, LDROW)
                 return b.smem_load_vN(
                     K_lds, b.const_i32(0), b.const_i32(0), col, dtype=dtype, n=8
                 )
@@ -3718,25 +3818,15 @@ def _build_attention_dense_single_buffer(
             def v_store_steps(values, w_slot):
                 """qk_lookahead: store V(j+1) (``values``, its register payload) into
                 V^T slot ``w_slot``, one item per step. Per tile 2 bases (rows d0,
-                d0+1 with slot and swizzle folded in), then each item's token offset
-                it*2*WAVES by XOR (disjoint from wave*2's bits, so
-                (wave*2 + c) ^ s == c ^ (wave*2 ^ s))."""
+                d0+1, :func:`_qkla_vt_store_base`), then each item's token offset
+                it*2*WAVES by XOR (:func:`_qkla_vt_store_elem`)."""
                 d0 = b.mul(lane, b.const_i32(2))
                 w2 = b.mul(wave, b.const_i32(2))
                 bases = []
                 for r in range(2):
                     dr = d0 if r == 0 else b.add(d0, b.const_i32(1))
-                    sw = b.shl(vswz_key(dr), b.const_i32(2))
-                    # In bytes, built from byte terms, so the per-item XOR needs no
-                    # shift of its own.
                     bases.append(
-                        b.add(
-                            b.add(
-                                b.mul(w_slot, b.const_i32(2 * D * V_LDROW)),
-                                b.mul(dr, b.const_i32(2 * V_LDROW)),
-                            ),
-                            b.shl(b.xor(w2, sw), b.const_i32(1)),
-                        )
+                        _qkla_vt_store_base(b, w_slot, dr, w2, D, V_LDROW, V_SWZ_MASK)
                     )
                 for it, (x0, x1) in enumerate(values):
                     rows = (
@@ -3745,10 +3835,7 @@ def _build_attention_dense_single_buffer(
                     )
                     c = it * 2 * WAVES
                     for r in range(2):
-                        e = b.lshr(
-                            bases[r] if c == 0 else b.xor(bases[r], b.const_i32(2 * c)),
-                            b.const_i32(1),
-                        )
+                        e = _qkla_vt_store_elem(b, bases[r], c)
                         b.smem_store_vN(
                             V_lds,
                             [b.const_i32(0), b.const_i32(0), e],
@@ -3775,7 +3862,7 @@ def _build_attention_dense_single_buffer(
                 # p (t = 2p, 2p+1) the 64 B row holds four 16 B chunks, XORed with
                 # (row >> 1) & 3 so the ds_read_b128 (8 lanes = 8 rows per pass)
                 # hits 8 distinct slots.
-                q_base_e = b.mul(wave, b.const_i32(1024))
+                q_base_e = b.mul(wave, b.const_i32(_QKLA_Q_STAGE_WAVE))
                 q_base_e = b.add(q_base_e, b.const_i32(D * V_LDROW))
                 q_lrow = b.div(lane, b.const_i32(4))
                 q_lc = b.mod(lane, b.const_i32(4))
@@ -3785,7 +3872,7 @@ def _build_attention_dense_single_buffer(
                         row = b.add(b.const_i32(i * 16), q_lrow)
                         w_sw = b.land(b.lshr(row, b.const_i32(1)), b.const_i32(3))
                         e = b.add(
-                            b.add(q_base_e, b.mul(row, b.const_i32(32))),
+                            b.add(q_base_e, b.mul(row, b.const_i32(_QKLA_Q_STAGE_ROW))),
                             b.mul(b.xor(q_lc, w_sw), b.const_i32(8)),
                         )
                         b.smem_store_vN(
@@ -3797,7 +3884,9 @@ def _build_attention_dense_single_buffer(
                     for tt in range(2):
                         ch = b.xor(b.add(b.const_i32(tt * 2), lane_h), r_sw)
                         e = b.add(
-                            b.add(q_base_e, b.mul(lane_m, b.const_i32(32))),
+                            b.add(
+                                q_base_e, b.mul(lane_m, b.const_i32(_QKLA_Q_STAGE_ROW))
+                            ),
                             b.mul(ch, b.const_i32(8)),
                         )
                         v8 = b.smem_load_vN(
@@ -4205,7 +4294,7 @@ def _build_attention_dense_single_buffer(
             # query row sees key 0 and row_has_key is always true here.
             b.s_waitcnt(vmcnt=0)
             b.sync_lds_only()
-            o_base_e = b.mul(wave, b.const_i32(2048))
+            o_base_e = b.mul(wave, b.const_i32(_QKLA_O_STAGE_WAVE))
             # Opaque lane: the staging addresses are computed here, after the
             # loops, instead of being CSE'd with pre-loop values and kept live.
             lane_o = b.optimization_barrier(lane)
@@ -4228,7 +4317,7 @@ def _build_attention_dense_single_buffer(
                         ]
                         ch = b.xor(b.add(b.const_i32(dtl * 8 + g * 2), lane_ho), w_sw)
                         e = b.add(
-                            b.add(o_base_e, b.mul(rr, b.const_i32(64))),
+                            b.add(o_base_e, b.mul(rr, b.const_i32(_QKLA_O_STAGE_ROW))),
                             b.mul(ch, b.const_i32(4)),
                         )
                         b.smem_store_vN(
@@ -4244,7 +4333,7 @@ def _build_attention_dense_single_buffer(
                     for hh in range(2):
                         ch = b.xor(b.add(o_lk2, b.const_i32(hh)), r_sw)
                         e = b.add(
-                            b.add(o_base_e, b.mul(row, b.const_i32(64))),
+                            b.add(o_base_e, b.mul(row, b.const_i32(_QKLA_O_STAGE_ROW))),
                             b.mul(ch, b.const_i32(4)),
                         )
                         halves.append(
@@ -4262,7 +4351,10 @@ def _build_attention_dense_single_buffer(
                     )
                     addr = b.add(
                         b.add(o_base, b.mul(b.add(q_tok0, row), _stride_q())),
-                        b.add(b.const_i32(hf * 64), b.mul(o_lk, b.const_i32(8))),
+                        b.add(
+                            b.const_i32(hf * _QKLA_O_STAGE_ROW),
+                            b.mul(o_lk, b.const_i32(8)),
+                        ),
                     )
                     b.global_store_vN(o, addr, v8, 8, align=16)
             return
