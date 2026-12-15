@@ -56,6 +56,7 @@ from kernels.common.conv_abi import conv_direct_args_signature
 from kernels.common.conv_args import ConvArgs
 from kernels.common.conv_direct_grouped import DirectConvProblem
 from kernels.common.conv_direct_nongrouped import _OOB_BASE
+from kernels.common.conv_implicit_gemm_dgrad import fold_width
 from rocke.core.arch import ArchTarget
 from rocke.core.ir_serialize import serialize
 from rocke.core.lower_llvm import LLVM_FLAVORS
@@ -637,6 +638,10 @@ def test_profile_dispatch_resolves_the_problem_including_grouped_pointwise():
 #: past 65535 small M tiles, the second past every tile but the largest, so the grid
 #: bound decides which width combinations remain.
 _SELECTION_GRID = (
+    # Patch embeddings: the width folds into the channels, so the widest load width
+    # is the folded channel run's (16 x 3 = 48: 8, 4 x 3 = 12: 4), not 3's.
+    (2, 3, 128, 64, 64, 16, 16, 16, 16, 0, 0, 1, 1, 1),
+    (2, 3, 96, 32, 32, 4, 4, 4, 4, 0, 0, 1, 1, 1),
     (2, 64, 64, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 1),
     (2, 3, 32, 32, 32, 7, 7, 2, 2, 3, 3, 1, 1, 1),
     (2, 32, 5, 14, 14, 3, 3, 1, 1, 1, 1, 1, 1, 1),
@@ -689,12 +694,13 @@ def _rockes_selection(
     """What rocKE's --run-from-cache benchmark does with ``problem`` by default from
     ``cache``: the compatible entries of the problem's dtype
     (KernelCache.compatible), and the identities of those it runs
-    (_widest_vector_sizes)."""
+    (_widest_vector_sizes). The implicit-GEMM instances run the width-folded
+    problem, so the policy reads the folded channel run."""
     from benchmarks.common.benchmark_implicit_gemm_conv import _widest_vector_sizes
 
     compatible = [
         entry
-        for entry in cache.compatible(problem.to_problem(), direction="fwd")
+        for entry in cache.compatible(fold_width(problem.to_problem()), direction="fwd")
         if entry[0].dtype_a == problem.dtype
     ]
     return compatible, [ident for ident, *_ in _widest_vector_sizes(compatible)]
@@ -956,14 +962,14 @@ _REFUSED_DIRECT_COUNTS = {
     "direct_fwd_smallc_mfma": 222,
     "direct_fwd_smallk_mfma": 44,
     "direct_fwd_pp_mfma": 4,
-    "direct_fwd_flex_mfma": 12053,
+    "direct_fwd_flex_mfma": 1699,
     "direct_depthwise_spatial": 12,
     "direct_depthwise_win": 42,
 }
 #: Where bf16's grid differs from fp16's (None: no such identity).
 _BF16_DIRECT_COUNTS: dict = {}
 _BF16_REFUSED_DIRECT_COUNTS = {
-    "direct_fwd_flex_mfma": 12017,
+    "direct_fwd_flex_mfma": 1673,
     "direct_depthwise_win": 29,
 }
 
