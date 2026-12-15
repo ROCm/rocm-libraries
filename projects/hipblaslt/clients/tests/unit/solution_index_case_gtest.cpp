@@ -420,4 +420,12 @@ TEST(HostUnitSolutionIndexCase, smoke_GroupedDeviceUserArgs)
         s.sizeMapping.globalAccumulation = 2;
         s.sizeMapping.globalSplitU       = 2;
     }));
+    EXPECT_TRUE(supportedWith([](auto& s) {
+        s.sizeMapping.globalAccumulation = 3;
+        s.sizeMapping.globalSplitU       = 2;
+    }));
+    EXPECT_TRUE(supportedWith([](auto& s) {
+        s.sizeMapping.globalAccumulation = 2;
+        s.sizeMapping.globalSplitU       = 1;
+    }));
 }
