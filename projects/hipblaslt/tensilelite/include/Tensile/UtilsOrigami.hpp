@@ -99,9 +99,10 @@ namespace TensileLite
      * Origami wants the number of operand elements one scale covers: the K extent
      * (mxBlock) times the free-dimension extent (mxBlockFree, 1 for the usual 1xK layout).
      * An operand with mxBlock 0 has no scale tensor and gets 0. The problem type decides
-     * this, never the data type, so every origami::problem_t built from a problem has to
-     * go through here or the ranking and the WGM/Stream-K picks would model different
-     * traffic.
+     * this, never the data type. The gfx1250 ranking reads these fields when it charges
+     * scale traffic. The workgroup-mapping and Stream-K grid selectors do not read the
+     * scale bytes, so their picks are unchanged; callers still fill the fields so every
+     * origami::problem_t built from a problem carries the same scale layout.
      *
      * @tparam Problem ContractionProblemGemm (anything with mxBlockA/B, mxBlockFreeA/B)
      */

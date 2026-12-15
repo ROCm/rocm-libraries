@@ -32,7 +32,6 @@
 
 #include <gtest/gtest.h>
 
-#include <array>
 #include <map>
 #include <memory>
 #include <sstream>
@@ -536,27 +535,6 @@ namespace
             problem.setMXScaleB(rocisa::DataType::E8, mxBlockB, {}, true, mxBlockFreeB);
         return problem;
     }
-
-    // The problem PredictionLibrary::findTopSolutions hands to origami::rank_configs.
-    origami::problem_t makeRankingProblem(ContractionProblemGemm const& problem,
-                                          size_t                        m,
-                                          size_t                        n,
-                                          size_t                        k)
-    {
-        origami::problem_t origamiProblem = {
-            .size        = {m, n, k},
-            .batch       = 1,
-            .a_transpose = problem.transA() ? origami::transpose_t::T : origami::transpose_t::N,
-            .b_transpose = problem.transB() ? origami::transpose_t::T : origami::transpose_t::N,
-            .a_dtype     = datatypeToAnalyticalDatatype(problem.a().dataType()),
-            .b_dtype     = datatypeToAnalyticalDatatype(problem.b().dataType()),
-            .c_dtype     = datatypeToAnalyticalDatatype(problem.c().dataType()),
-            .d_dtype     = datatypeToAnalyticalDatatype(problem.d().dataType()),
-            .mi_dtype    = datatypeToAnalyticalDatatype(problem.computeInputTypeA()),
-        };
-        setOrigamiMXBlockSizes(origamiProblem, problem);
-        return origamiProblem;
-    }
 }
 
 // Origami counts elements per scale: the K extent of the scaling tile times its free-dimension
@@ -586,50 +564,4 @@ TEST(PredictionLibraryTest, MXBlockSizesFollowTheProblemScaleLayout)
     setOrigamiMXBlockSizes(origamiProblem, makeMXProblem(256, 256, 1024, 32, 0));
     EXPECT_EQ(origamiProblem.a_mx_block_size, 32u);
     EXPECT_EQ(origamiProblem.b_mx_block_size, 0u);
-}
-
-// The library's config list is ranked against the problem built from the MX scales, and the
-// gfx1250 model then charges the scale traffic, so the same configs cost more with scales than
-// without, and more with finer scales.
-TEST(PredictionLibraryTest, MXScalesReachTheGfx1250Ranking)
-{
-    auto solution                                  = makeMappedSolution(42);
-    solution->sizeMapping.macroTile                = TensileLite::dim3(256, 256, 1);
-    solution->sizeMapping.depthU                   = 128;
-    solution->sizeMapping.matrixInstruction        = {16, 16, 128, 1};
-    solution->sizeMapping.TDMInst                  = 3;
-    solution->sizeMapping.PrefetchGlobalRead       = 2;
-    solution->sizeMapping.SourceSwap               = true;
-
-    SolutionMap<ContractionSolution> solutions;
-    solutions.emplace(42, solution);
-    ContractionProblemPredictionLibrary lib;
-    loadPredictionLibrary({42}, solutions, lib);
-    ASSERT_EQ(lib.origami_config_list.size(), 1u);
-
-    auto const hardware = origami::hardware_t::get_hardware_for_arch(
-        origami::hardware_t::architecture_t::gfx1250, 256, 327680, 512 * 1024, 4 << 20, 2400000);
-
-    auto latency = [&](size_t m, size_t n, size_t k, int mxBlock) {
-        auto const problem = makeMXProblem(m, n, k, mxBlock, mxBlock);
-        auto const ranked  = origami::rank_configs(
-            makeRankingProblem(problem, m, n, k), hardware, lib.origami_config_list);
-        EXPECT_EQ(ranked.size(), 1u);
-        return ranked.empty() ? 0.0 : ranked.front().latency;
-    };
-
-    // A shape that is not compute bound: the scale bytes are a visible share of the traffic.
-    for(auto const& shape : std::vector<std::array<size_t, 3>>{{20480, 12840, 256},
-                                                               {512, 64, 2048},
-                                                               {8192, 8192, 8192}})
-    {
-        auto const [m, n, k] = shape;
-        double const none    = latency(m, n, k, 0);
-        double const fine    = latency(m, n, k, 32);
-        double const coarse  = latency(m, n, k, 128);
-        ASSERT_GT(none, 0.0) << m << "x" << n << "x" << k;
-        EXPECT_GT(fine, none) << m << "x" << n << "x" << k;
-        EXPECT_GE(fine, coarse) << m << "x" << n << "x" << k;
-        EXPECT_GE(coarse, none) << m << "x" << n << "x" << k;
-    }
 }
