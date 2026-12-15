@@ -479,8 +479,8 @@ def test_concurrent_thread_safety():
     assert os.environ.get("ROCKE_BACKEND") == env_before
 
 
-def test_active_env_backend_not_python_when_requested():
-    env_backend = os.environ.get("ROCKE_BACKEND")
-    if env_backend in ("cpp", "both"):
-        res = lower_gdn_decode(GdnDecodeSpec(), arch="gfx950")
-        assert res.backend == env_backend
+@pytest.mark.parametrize("mode", ["cpp", "both"])
+def test_active_env_backend_not_python_when_requested(monkeypatch, mode):
+    monkeypatch.setenv("ROCKE_BACKEND", mode)
+    res = lower_gdn_decode(GdnDecodeSpec(), arch="gfx950")
+    assert res.backend == mode
