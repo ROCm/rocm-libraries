@@ -34,6 +34,12 @@ engine:
       - 83088640-725f-4fd2-8e3b-1259b7ebb898
   trained_catalog_sha256:
     gfx950: 520640f58adf672d3d0c56cb986c07b034b8490f8af09d26668aa74152ffc675
+  trained_codegen:
+    gfx950:
+      llvm_flavor: llvm24
+      sha256: 47ecad8359af13996e9da813358bb569c157174b582162e194f8b6aa506e5bc5
+      trained_at: 76edde2ef049
+      basis: revalidated
 kmd_fields:
 - name: dtype
   type: string
