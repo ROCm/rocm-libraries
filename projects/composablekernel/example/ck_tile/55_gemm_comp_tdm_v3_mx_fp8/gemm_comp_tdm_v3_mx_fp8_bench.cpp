@@ -184,6 +184,7 @@ template <ck_tile::index_t TileM,
 struct Instance
 {
     using CDataType                          = CDataType_;
+    using PipelinePolicy                     = Policy;
     static constexpr bool kPad               = !TdmEpi; // CShuffle: partial C tiles; TDM clips
     static constexpr bool kTransC            = true;
     static constexpr ck_tile::index_t kTileM = TileM;
@@ -423,18 +424,19 @@ int run(const ck_tile::ArgParser& arg, const std::string& bench_name)
                     mode.c_str());
         return 2;
     }
-    // (the swizzled scale layouts take any K, a partial last K tile included; the gfx1250
-    // pre-shuffle of the other scale paths needs whole 128-K packs)
-    constexpr bool kAnyK = Inst::Pipeline::kMxScaleSwizzled;
+    // Every K loop here takes any K, a partial last K tile included, except the read-ahead loop
+    // without kReadAheadAnyK: it runs K tiles in pairs, so keep its K to whole 128-K steps. The
+    // kernel's host check (IsSupportedArgument) rejects the rest, an odd K tile count included.
+    using RaPolicy       = typename Inst::PipelinePolicy;
+    constexpr bool kAnyK = !(RaPolicy::kReadAhead && !RaPolicy::kReadAheadAnyK);
     if(p.M <= 0 || p.N <= 0 || p.K <= 0 || (!kAnyK && p.K % 128 != 0) || k_batch < 1)
     {
-        std::printf(
-            "need M, N > 0, K > 0 (a multiple of 128 without swizzled scales) and k_batch >= 1; "
-            "got %d %d %d %d\n",
-            p.M,
-            p.N,
-            p.K,
-            k_batch);
+        std::printf("need M, N > 0, K > 0 (a multiple of 128 for the even-K read-ahead loop) and "
+                    "k_batch >= 1; got %d %d %d %d\n",
+                    p.M,
+                    p.N,
+                    p.K,
+                    k_batch);
         return 2;
     }
     const bool sparse = mode == "verify-sparse" || (!is_verify && arg.get_str("data") == "sparse");
@@ -462,8 +464,8 @@ int run(const ck_tile::ArgParser& arg, const std::string& bench_name)
                 prop.multiProcessorCount,
                 HIP_VERSION);
 
-    // Scales: natural (rows, K / 32) E8M0, rows padded as the gtests do, then pre-shuffled into
-    // the device layout.
+    // Scales: natural (rows, ScaleRowBytes(K)) E8M0, that is ceil(K / 32) blocks padded to whole
+    // 4-block packs with 1.0, rows padded as the gtests do; then laid out for the device.
     const ck_tile::index_t ks  = ScaleBlocks(p.K);
     const ck_tile::index_t ksr = ScaleRowBytes(p.K);
     const ck_tile::index_t pad_m =
@@ -476,7 +478,8 @@ int run(const ck_tile::ArgParser& arg, const std::string& bench_name)
     std::vector<ScaleDataType> sa_dev(a.raw.size()), sb_dev(b.raw.size());
     if constexpr(Inst::Pipeline::kMxScaleSwizzled)
     {
-        // the read-ahead loop's layout (scales staged in LDS), whole K tiles per row block
+        // the swizzled layout, whole K tiles per row block: staged in LDS by the read-ahead loop
+        // (kMxScaleLds), read with 128-bit global loads by -policy=wide (kMxScaleWide)
         using BW = typename Inst::TileShape::BlockWarps;
         sa_dev   = ck_tile::mx_scale_swizzle_comp_tdm_v3(a.raw.data(),
                                                        pad_m,

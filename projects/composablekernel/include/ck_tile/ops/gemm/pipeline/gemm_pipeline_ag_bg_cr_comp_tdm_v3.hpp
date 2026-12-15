@@ -99,14 +99,27 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
         }
         else
         {
+            // Each split's K as UniversalGemmKernel::SplitKBatchOffset gives it (the last split
+            // also takes the tail past the last whole k_step), counted in K tiles rounded up as
+            // GetLoopNum does: every split must run an even count of at least two.
             const index_t num_all    = K / k_step;
             const index_t num_full   = num_all % k_batch == 0 ? k_batch : num_all % k_batch;
             const index_t full_steps = max(integer_divide_ceil(num_all, k_batch), index_t{1});
-            auto even_tiles          = [&](index_t steps) {
-                const index_t tiles = integer_divide_ceil(steps * k_step, kKPerBlock);
-                return tiles >= 2 && tiles % 2 == 0;
-            };
-            return even_tiles(full_steps) && (num_full == k_batch || even_tiles(full_steps - 1));
+            const index_t full_k     = full_steps * k_step;
+            const index_t partial_k  = (full_steps - 1) * k_step;
+            for(index_t k_id = 0; k_id < k_batch; ++k_id)
+            {
+                const index_t split_k = k_id == k_batch - 1
+                                            ? K - min(k_id, num_full) * full_k -
+                                                  max(k_id - num_full, index_t{0}) * partial_k
+                                            : (k_id < num_full ? full_k : partial_k);
+                const index_t tiles   = integer_divide_ceil(split_k, kKPerBlock);
+                if(split_k <= 0 || tiles < 2 || tiles % 2 != 0)
+                {
+                    return false;
+                }
+            }
+            return true;
         }
     }
 
@@ -1334,8 +1347,10 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                 // from a wave-uniform base, so the TDM fills hit L2; with
                 // Policy::kReadAheadGl2Scales also that tile's scale lines (MX, kMxScaleLds
                 // layout: per row block and K tile, kM (kN) * KPerBlock / 128 contiguous words).
-                // Rows past M or N are not clamped: M and N must be multiples of the cluster's
-                // rows.
+                // A partial last M (N) tile and a cluster's padding tiles would put rows past the
+                // end of A (B): the A and B rows are clamped to the tensor's last row, and the
+                // scale lines to the last row block (the prefetch policy is non-speculative, so an
+                // address past an allocation can fault).
 #if defined(__gfx125__)
                 // the prefetch's wave-uniform setup: which operand this wave covers (A for odd
                 // cluster waves, B for even), its base, first row, row stride and lane index
@@ -1497,7 +1512,11 @@ struct GemmPipelineAgBgCrCompTDMV3 : public GemmPipelineAgBgCrCompTDMV1<Problem,
                             const index_t sl  = is_b ? kNCl * kSLB : kMCl * kSLA;
                             const index_t si  = li0 % sl;
                             const index_t per = is_b ? kSLB : kSLA;
-                            const index_t blk = row0 / (is_b ? NPerBlock : MPerBlock) + si / per;
+                            // (as the A and B rows: the cluster's row blocks past M (N) were
+                            // never allocated in the swizzled scale buffer, keep to the last one)
+                            const index_t blk_end = row_end / (is_b ? NPerBlock : MPerBlock);
+                            const index_t blk =
+                                min(row0 / (is_b ? NPerBlock : MPerBlock) + si / per, blk_end);
                             const long_index_t soff =
                                 (static_cast<long_index_t>(blk) * kt_total + kt) *
                                     (is_b ? St::kWordsB : St::kWordsA) * 4 +

@@ -513,7 +513,7 @@ using StagedEpilogues =
                      std::tuple<StagedProblem<false>, number<2>, number<1>>,
                      std::tuple<StagedProblem<true>, number<1>, number<2>, number<8>>,
                      std::tuple<StagedProblem<true>, number<2>, number<1>, number<8>>,
-                     std::tuple<StagedProblem<true>, number<2>, number<2>, number<4>>,
+                     std::tuple<StagedProblem<true>, number<2>, number<2>, number<8>>,
                      std::tuple<StagedProblem<false>, number<1>, number<4>, number<8>>>;
 TYPED_TEST_SUITE(TdmEpilogueStagedTest, StagedEpilogues);
 

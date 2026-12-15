@@ -98,8 +98,9 @@ CK_TILE_DEVICE auto tdm_rebase_window_rows(const DramWindow& w)
 // With unpadded rows of a power-of-two byte width, the waves' slab writes fall in the same LDS
 // banks; the pad spreads them. The TDM store reads the padded width into a window over the tile's
 // own columns (rebased at the slab's first row with a 64-bit pointer), so TDM's clipping drops the
-// pad columns (TDM's LDS pad fields serve loads only). Row-major E with one element per address
-// unit.
+// pad columns (TDM's LDS pad fields serve loads only). A non-zero pad must leave the padded row a
+// multiple of 16 bytes, for example 8 fp16 or bf16 elements. Row-major E with one element per
+// address unit.
 template <typename Problem_,
           index_t MIterPerStage_   = 0,
           index_t NumStageBuffers_ = 2,
@@ -184,6 +185,10 @@ struct TdmEpilogueStaged
     static constexpr index_t kLdsRow    = kNPerBlock + kLdsRowPad;
     static_assert(LdsRowPad_ >= 0, "LdsRowPad must be non-negative");
     static_assert(LdsRowPad_ == 0 || kStaged, "LdsRowPad applies to the staged mode only");
+    // The slab rows and each wave's TDM box start at multiples of the row pitch: a padded pitch
+    // that is not a whole number of 16 B vectors would narrow the LDS writes the pad is for.
+    static_assert(LdsRowPad_ == 0 || (kLdsRow * sizeof(ODataType)) % 16 == 0,
+                  "a padded LDS row must be a multiple of 16 bytes");
 
     // M iterations per slab
     static constexpr index_t kMIterPerStage = kStaged ? MIterPerStage_ : kMIterPerWarp;
