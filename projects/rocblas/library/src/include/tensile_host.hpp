@@ -82,24 +82,6 @@ inline bool rocblas_tensile_is_library_filename(const std::string& filename, boo
     return filename.rfind(prefix, 0) == 0;
 }
 
-/*****************************************************************************
- * Choose the Tensile catalog for a device: "<processor>-strict" when the    *
- * device is a strict target and that catalog exists, else the processor.    *
- * The key selects the library file and code objects and is the library      *
- * cache key, so strict and non-strict devices of one arch never share a     *
- * library. catalog_exists reports whether base_path/<name> is present.      *
- *****************************************************************************/
-template <typename CatalogExists>
-inline std::string rocblas_tensile_catalog_key(const std::string& processor,
-                                               bool               is_strict,
-                                               CatalogExists&&    catalog_exists)
-{
-    std::string strict_catalog = processor + "-strict";
-    if(is_strict && catalog_exists(strict_catalog))
-        return strict_catalog;
-    return processor;
-}
-
 /********************************************************************
  * RocblasContractionProblem captures the arguments for a GEMM-like *
  * contraction problem, to be passed to runContractionProblem.      *

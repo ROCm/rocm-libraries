@@ -947,10 +947,13 @@ namespace
             // variant is the base arch with a "-strict" suffix. Libraries are
             // cached per catalog_key so that same-arch devices of different
             // revisions in one process do not share a library.
-            std::string catalog_key = rocblas_tensile_catalog_key(
-                processor, rocblas_internal_is_strict_target(deviceId), [&](const std::string& n) {
-                    return TestPath(base_path + "/" + n);
-                });
+            std::string catalog_key = processor;
+            if(rocblas_internal_is_strict_target(deviceId))
+            {
+                const std::string strict_name = processor + "-strict";
+                if(TestPath(base_path + "/" + strict_name))
+                    catalog_key = strict_name;
+            }
 
             path = base_path;
             // Probe subdirectories from most-specific to least-specific so that shard
