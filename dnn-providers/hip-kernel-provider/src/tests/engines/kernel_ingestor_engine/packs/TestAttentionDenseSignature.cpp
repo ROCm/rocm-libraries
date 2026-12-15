@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -22,6 +23,7 @@
 
 #include "tests/engines/kernel_ingestor_engine/packs/AttentionDenseTestArch.hpp"
 #include "tests/engines/kernel_ingestor_engine/packs/AttentionDenseTestGraphs.hpp"
+#include "tests/engines/kernel_ingestor_engine/packs/RockeKernelSignatures.hpp"
 
 /**
  * @file TestAttentionDenseSignature.cpp
@@ -79,9 +81,9 @@ namespace
 using namespace attention_dense_graphs;
 
 // ---------------------------------------------------------------------------
-// The ABI, as the Python declares it. pythonAbi() and pythonLseAbi() are
-// AttentionDenseTestGraphs.hpp's, shared with the dispatch suite; the forms below derive
-// from them.
+// The ABI, as the Python declares it. pythonAbi(arch) and pythonLseAbi(arch) are
+// AttentionDenseTestGraphs.hpp's, shared with the dispatch suite; they and the forms below
+// come from rocKE at build time (RockeKernelSignatures.hpp).
 // ---------------------------------------------------------------------------
 
 constexpr std::size_t SCALE_INDEX = 4;
@@ -90,65 +92,58 @@ constexpr std::size_t NUM_KV_HEADS_INDEX = 9;
 
 constexpr std::size_t LSE_INDEX = 10;
 
-/// The divisors of each gfx942 persistent decode, in kernarg order
-/// (PersistDecode.fastdiv_divisors).
-const std::vector<std::pair<std::string, std::vector<std::string>>>& persistentDecodes()
+constexpr std::string_view PERSISTENT_PREFIX = "gfx942.dense.persistent.";
+
+constexpr std::string_view LSE_SUFFIX = ".lse";
+
+/// The gfx942 persistent work decodes rocKE declares a form for, each once.
+std::vector<std::string> persistentDecodes()
 {
-    static const std::vector<std::pair<std::string, std::vector<std::string>>> s_decodes{
-        {"qb_major", {"batch", "num_query_heads", "gqa"}},
-        {"hkv_major", {"batch", "gqa", "nqb"}},
-        {"bt_hkv_minor", {"batch", "num_query_heads"}},
-        {"hq_minor_swz", {"nqb", "num_query_heads", "gqa"}},
-    };
-    return s_decodes;
+    std::vector<std::string> decodes;
+    for(const auto& signature : rockeKernelSignatures())
+    {
+        const std::string_view key = signature.key;
+        const bool persistent = key.substr(0, PERSISTENT_PREFIX.size()) == PERSISTENT_PREFIX;
+        const bool lse = key.size() >= LSE_SUFFIX.size()
+                         && key.substr(key.size() - LSE_SUFFIX.size()) == LSE_SUFFIX;
+        if(persistent && !lse)
+        {
+            decodes.emplace_back(key.substr(PERSISTENT_PREFIX.size()));
+        }
+    }
+    return decodes;
 }
 
-/// The form the gfx942 persistent body takes on @p decode (qb_major by default): the same
-/// ten arguments, then a magic/shift pair per fast-division divisor, so the pointers and
-/// shape all still line up and only the count differs; lse_ptr for @p lse; the strides last.
-std::vector<KernelArgument> persistentAbi(const std::string& decode = "qb_major", bool lse = false)
+/// The form the gfx942 persistent body takes on @p decode: the grid form's arguments, then
+/// a magic/shift pair per fast-division divisor of the decode, in its order; lse_ptr for @p lse;
+/// the strides last.
+std::vector<KernelArgument> persistentAbi(const std::string& decode, bool lse = false)
 {
-    auto signature = pythonShapeAbi();
-    for(const auto& [name, divisors] : persistentDecodes())
-    {
-        if(name != decode)
-        {
-            continue;
-        }
-        for(const auto& divisor : divisors)
-        {
-            for(const char* part : {"_magic", "_shift"})
-            {
-                signature.push_back(KernelArgument{BY_VALUE_KIND, SCALAR_BYTES, 0, divisor + part});
-            }
-        }
-    }
-    if(lse)
-    {
-        signature.push_back(KernelArgument{BUFFER_KIND, POINTER_BYTES, 0, "lse_ptr"});
-    }
-    return withStrides(std::move(signature));
+    return rockeKernelSignature(std::string(PERSISTENT_PREFIX) + decode
+                                + (lse ? std::string(LSE_SUFFIX) : std::string()));
 }
 
 /// The form a gfx950 baked persistent body (ragged, or a gqa_pair order) takes: the four
 /// pointers and scale with no shape tail, then the strides. None ships in that catalog.
 std::vector<KernelArgument> bakedPersistentAbi()
 {
-    auto signature = pythonShapeAbi();
+    auto signature = pythonShapeAbi(GFX950_ATTENTION_DENSE);
     signature.resize(SCALE_INDEX + 1);
-    return withStrides(std::move(signature));
+    return withStrides(GFX950_ATTENTION_DENSE, std::move(signature));
 }
 
-std::vector<KernelArgument> withArgument(std::size_t index, const KernelArgument& argument)
+std::vector<KernelArgument> withArgument(const AttentionDenseTestArch& arch,
+                                         std::size_t index,
+                                         const KernelArgument& argument)
 {
-    auto signature = pythonAbi();
+    auto signature = pythonAbi(arch);
     signature.at(index) = argument;
     return signature;
 }
 
 std::vector<KernelArgument> withLseArgument(std::size_t index, const KernelArgument& argument)
 {
-    auto signature = pythonLseAbi();
+    auto signature = pythonLseAbi(GFX942_ATTENTION_DENSE);
     signature.at(index) = argument;
     return signature;
 }
@@ -241,7 +236,7 @@ protected:
 /// loader, past the comparison, rather than from the comparison itself.
 TEST_P(TestAttentionDenseSignature, AcceptsTheAbiThePythonDeclares)
 {
-    const std::string failure = prepareFailure(arch(), pythonAbi());
+    const std::string failure = prepareFailure(arch(), pythonAbi(arch()));
     ASSERT_FALSE(failure.empty()) << "the archive named by the fixture does not exist, so "
                                      "prepare() cannot have succeeded";
     EXPECT_EQ(failure.find(MISMATCH_MARKER), std::string::npos)
@@ -256,7 +251,7 @@ TEST_P(TestAttentionDenseSignature, RefusesADroppedTrailingArgument)
 {
     // stride_o_token gone. 21 arguments against 22: the kernel would read the kernarg
     // segment one slot past what the host wrote.
-    auto signature = pythonAbi();
+    auto signature = pythonAbi(arch());
     signature.pop_back();
     expectRefused(arch(), signature, "a 21-argument list is not this ABI");
 }
@@ -265,7 +260,7 @@ TEST_P(TestAttentionDenseSignature, RefusesAnExtraTrailingArgument)
 {
     // One i32 too many -- the shape a fifth stride, or another trailing scalar, would add.
     // Every argument the host does write still lands correctly, so nothing faults.
-    auto signature = pythonAbi();
+    auto signature = pythonAbi(arch());
     signature.push_back(KernelArgument{BY_VALUE_KIND, SCALAR_BYTES, 0, ""});
     expectRefused(arch(), signature, "a 23-argument list is not this ABI");
 }
@@ -275,15 +270,15 @@ TEST_P(TestAttentionDenseSignature, RefusesTheFormWithoutStrides)
     // A pack built before the strides: its kernels take the ten shape arguments only. This
     // pack would write twelve more that the kernel never reads, and the kernel would address
     // every operand as packed whatever the graph's strides are.
-    expectRefused(arch(), pythonShapeAbi(), "a kernel without the strides is not this ABI");
+    expectRefused(arch(), pythonShapeAbi(arch()), "a kernel without the strides is not this ABI");
 }
 
 TEST_P(TestAttentionDenseSignature, RefusesTheStridesAheadOfTheShape)
 {
     // The same 22 entries, the strides moved in front of batch. Count, kinds and sizes all
     // agree slot by slot past the pointers and scale; only the names tell them apart.
-    auto shape = pythonShapeAbi();
-    const auto strides = pythonStrideAbi();
+    auto shape = pythonShapeAbi(arch());
+    const auto strides = pythonStrideAbi(arch());
     shape.insert(shape.begin() + static_cast<std::ptrdiff_t>(SCALE_INDEX + 1),
                  strides.begin(),
                  strides.end());
@@ -298,16 +293,17 @@ TEST_P(TestAttentionDenseSignature, RefusesAScalarInAPointerSlot)
 {
     // q_ptr as a by-value scalar. The count still agrees, so only the kind catches it.
     expectRefused(arch(),
-                  withArgument(0, KernelArgument{BY_VALUE_KIND, SCALAR_BYTES, 0, ""}),
+                  withArgument(arch(), 0, KernelArgument{BY_VALUE_KIND, SCALAR_BYTES, 0, ""}),
                   "q_ptr is a global buffer");
 }
 
 TEST_P(TestAttentionDenseSignature, RefusesAPointerInAScalarSlot)
 {
     // scale as a buffer: the kernel would take the float's bit pattern for an address.
-    expectRefused(arch(),
-                  withArgument(SCALE_INDEX, KernelArgument{BUFFER_KIND, POINTER_BYTES, 0, ""}),
-                  "scale is passed by value");
+    expectRefused(
+        arch(),
+        withArgument(arch(), SCALE_INDEX, KernelArgument{BUFFER_KIND, POINTER_BYTES, 0, ""}),
+        "scale is passed by value");
 }
 
 TEST_P(TestAttentionDenseSignature, RefusesBuffersAndScalarsTransposed)
@@ -317,7 +313,7 @@ TEST_P(TestAttentionDenseSignature, RefusesBuffersAndScalarsTransposed)
     // this from the shipped ABI.
     const KernelArgument buffer{BUFFER_KIND, POINTER_BYTES, 0, ""};
     const KernelArgument scalar{BY_VALUE_KIND, SCALAR_BYTES, 0, ""};
-    std::vector<KernelArgument> transposed(pythonAbi().size() - SCALE_INDEX, scalar);
+    std::vector<KernelArgument> transposed(pythonAbi(arch()).size() - SCALE_INDEX, scalar);
     transposed.insert(transposed.end(), SCALE_INDEX, buffer);
     expectRefused(arch(), transposed, "the four pointers come first");
 }
@@ -331,7 +327,7 @@ TEST_P(TestAttentionDenseSignature, RefusesANarrowedPointerSlot)
     // o_ptr as a 32-bit buffer. The kind still agrees; the width does not, and every
     // argument after it would be read from the wrong offset.
     expectRefused(arch(),
-                  withArgument(3, KernelArgument{BUFFER_KIND, SCALAR_BYTES, 0, ""}),
+                  withArgument(arch(), 3, KernelArgument{BUFFER_KIND, SCALAR_BYTES, 0, ""}),
                   "a device pointer is eight bytes");
 }
 
@@ -339,15 +335,17 @@ TEST_P(TestAttentionDenseSignature, RefusesAWidenedScalarSlot)
 {
     // num_kv_heads as an i64. The shape parameters are i32 and the pack marshals int32_t,
     // so a 64-bit slot would take four bytes the host never wrote as its high half.
-    expectRefused(
-        arch(),
-        withArgument(NUM_KV_HEADS_INDEX, KernelArgument{BY_VALUE_KIND, POINTER_BYTES, 0, ""}),
-        "the shape parameters are 32-bit");
+    expectRefused(arch(),
+                  withArgument(arch(),
+                               NUM_KV_HEADS_INDEX,
+                               KernelArgument{BY_VALUE_KIND, POINTER_BYTES, 0, ""}),
+                  "the shape parameters are 32-bit");
     // The same for a stride: the pack marshals each as int32_t too.
-    expectRefused(
-        arch(),
-        withArgument(pythonAbi().size() - 1, KernelArgument{BY_VALUE_KIND, POINTER_BYTES, 0, ""}),
-        "the strides are 32-bit");
+    expectRefused(arch(),
+                  withArgument(arch(),
+                               pythonAbi(arch()).size() - 1,
+                               KernelArgument{BY_VALUE_KIND, POINTER_BYTES, 0, ""}),
+                  "the strides are 32-bit");
 }
 
 // =============================================================================
@@ -357,7 +355,7 @@ TEST_P(TestAttentionDenseSignature, RefusesAWidenedScalarSlot)
 TEST_P(TestAttentionDenseSignature, RefusesEachSlotUnderAnotherName)
 {
     // Kind, size, count and order all agree; only the one slot's name differs.
-    const auto abi = pythonAbi();
+    const auto abi = pythonAbi(arch());
     for(std::size_t index = 0; index < abi.size(); ++index)
     {
         auto renamed = abi;
@@ -371,7 +369,7 @@ TEST_P(TestAttentionDenseSignature, RefusesEachExchangeOfTwoLikeSlots)
     // Kind and size agree position by position, so the names are the only thing that
     // separates each of these from the shipped ABI; accepted, the kernel reads keys as
     // queries, or a batch count as a sequence length, with no fault and no status.
-    const auto abi = pythonAbi();
+    const auto abi = pythonAbi(arch());
     for(std::size_t first = 0; first < abi.size(); ++first)
     {
         for(std::size_t second = first + 1; second < abi.size(); ++second)
@@ -400,15 +398,18 @@ INSTANTIATE_TEST_SUITE_P(,
 
 TEST(TestGfx942AttentionDenseSignature, RefusesThePersistentFastDivisionFormForAGridKernel)
 {
-    expectRefused(
-        GFX942_ATTENTION_DENSE, persistentAbi(), "a grid kernel takes no fast-division pairs");
+    expectRefused(GFX942_ATTENTION_DENSE,
+                  persistentAbi("qb_major"),
+                  "a grid kernel takes no fast-division pairs");
 }
 
 /// A persistent candidate prepares its own decode's form, with and without lse_ptr; the
 /// grid form and every other decode's pairs are refused.
 TEST(TestGfx942AttentionDenseSignature, AcceptsThePersistentFormOfTheCandidatesOwnDecode)
 {
-    for(const auto& [decode, divisors] : persistentDecodes())
+    // Every case below loops over these, so an empty set would pass them all.
+    ASSERT_FALSE(persistentDecodes().empty()) << "rocKE declares no persistent decode form";
+    for(const auto& decode : persistentDecodes())
     {
         for(const auto stats : {Stats::NONE, Stats::BOUND})
         {
@@ -424,15 +425,15 @@ TEST(TestGfx942AttentionDenseSignature, AcceptsThePersistentFormOfTheCandidatesO
 
 TEST(TestGfx942AttentionDenseSignature, RefusesTheGridFormForAPersistentKernel)
 {
-    for(const auto& [decode, divisors] : persistentDecodes())
+    for(const auto& decode : persistentDecodes())
     {
         expectRefused(GFX942_ATTENTION_DENSE,
-                      pythonAbi(),
+                      pythonAbi(GFX942_ATTENTION_DENSE),
                       "a persistent kernel takes its pairs",
                       Stats::NONE,
                       decode);
         expectRefused(GFX942_ATTENTION_DENSE,
-                      pythonLseAbi(),
+                      pythonLseAbi(GFX942_ATTENTION_DENSE),
                       "a persistent LSE kernel takes its pairs before lse_ptr",
                       Stats::BOUND,
                       decode);
@@ -441,9 +442,9 @@ TEST(TestGfx942AttentionDenseSignature, RefusesTheGridFormForAPersistentKernel)
 
 TEST(TestGfx942AttentionDenseSignature, RefusesAnotherDecodesPairs)
 {
-    for(const auto& [decode, divisors] : persistentDecodes())
+    for(const auto& decode : persistentDecodes())
     {
-        for(const auto& [other, otherDivisors] : persistentDecodes())
+        for(const auto& other : persistentDecodes())
         {
             if(other != decode)
             {
@@ -465,8 +466,8 @@ TEST(TestGfx942AttentionDenseSignature, RefusesAnotherDecodesPairs)
 /// 10-argument form.
 TEST(TestGfx942AttentionDenseSignature, AcceptsTheLseAbiForAGraphThatBindsStats)
 {
-    const std::string failure
-        = prepareFailure(GFX942_ATTENTION_DENSE, pythonLseAbi(), Stats::BOUND);
+    const std::string failure = prepareFailure(
+        GFX942_ATTENTION_DENSE, pythonLseAbi(GFX942_ATTENTION_DENSE), Stats::BOUND);
     ASSERT_FALSE(failure.empty()) << "the archive named by the fixture does not exist, so "
                                      "prepare() cannot have succeeded";
     EXPECT_EQ(failure.find(MISMATCH_MARKER), std::string::npos)
@@ -476,22 +477,25 @@ TEST(TestGfx942AttentionDenseSignature, AcceptsTheLseAbiForAGraphThatBindsStats)
 TEST(TestGfx942AttentionDenseSignature, RefusesTheFormWithoutLseForAGraphThatBindsStats)
 {
     // A non-LSE kernel would never write the stats output the graph asked for.
-    expectRefused(
-        GFX942_ATTENTION_DENSE, pythonAbi(), "a stats graph launches lse_ptr", Stats::BOUND);
+    expectRefused(GFX942_ATTENTION_DENSE,
+                  pythonAbi(GFX942_ATTENTION_DENSE),
+                  "a stats graph launches lse_ptr",
+                  Stats::BOUND);
 }
 
 TEST(TestGfx942AttentionDenseSignature, RefusesTheLseFormForAGraphWithoutStats)
 {
     // The launch would pass no lse_ptr, and the kernel would store the LSE through whatever
     // its lse_ptr slot then holds: the first two strides.
-    expectRefused(
-        GFX942_ATTENTION_DENSE, pythonLseAbi(), "a graph without stats launches no lse_ptr");
+    expectRefused(GFX942_ATTENTION_DENSE,
+                  pythonLseAbi(GFX942_ATTENTION_DENSE),
+                  "a graph without stats launches no lse_ptr");
 }
 
 TEST(TestGfx942AttentionDenseSignature, RefusesTheLseFormWithLsePtrAfterTheStrides)
 {
     // lse_ptr belongs before the strides, which stay the constant tail of every form.
-    auto late = pythonAbi();
+    auto late = pythonAbi(GFX942_ATTENTION_DENSE);
     late.push_back(KernelArgument{BUFFER_KIND, POINTER_BYTES, 0, "lse_ptr"});
     expectRefused(GFX942_ATTENTION_DENSE, late, "lse_ptr precedes the strides", Stats::BOUND);
 }
@@ -512,7 +516,7 @@ TEST(TestGfx942AttentionDenseSignature, RefusesTheLseFormWithAnyPointerRenamedOr
 {
     // lse_ptr is a fifth like slot beside the four operand pointers; only its name keeps
     // a kernel that writes the LSE over O, or O over the LSE, from passing.
-    const auto abi = pythonLseAbi();
+    const auto abi = pythonLseAbi(GFX942_ATTENTION_DENSE);
     auto renamed = abi;
     renamed.at(LSE_INDEX).name += "_renamed";
     expectRefused(GFX942_ATTENTION_DENSE, renamed, "lse_ptr", Stats::BOUND);
@@ -528,12 +532,12 @@ TEST(TestGfx942AttentionDenseSignature, RefusesTheLseFormWithAnyPointerRenamedOr
 
 TEST(TestGfx942AttentionDenseSignature, RefusesAnLseFormWithASlotDroppedOrAdded)
 {
-    auto dropped = pythonLseAbi();
+    auto dropped = pythonLseAbi(GFX942_ATTENTION_DENSE);
     dropped.erase(dropped.begin() + static_cast<std::ptrdiff_t>(NUM_KV_HEADS_INDEX));
     expectRefused(
         GFX942_ATTENTION_DENSE, dropped, "num_kv_heads still precedes lse_ptr", Stats::BOUND);
 
-    auto extra = pythonLseAbi();
+    auto extra = pythonLseAbi(GFX942_ATTENTION_DENSE);
     extra.push_back(KernelArgument{BY_VALUE_KIND, SCALAR_BYTES, 0, ""});
     expectRefused(
         GFX942_ATTENTION_DENSE, extra, "stride_o_token is the last argument", Stats::BOUND);
@@ -718,7 +722,7 @@ protected:
 /// twenty-six arguments the builder declares gets past the comparison to the loader.
 TEST_P(TestAttentionDenseBiasSignature, AcceptsTheBiasAbiThePythonDeclares)
 {
-    const std::string failure = biasPrepareFailure(arch(), pythonBiasAbi(), /*bias=*/true);
+    const std::string failure = biasPrepareFailure(arch(), pythonBiasAbi(arch()), /*bias=*/true);
     ASSERT_FALSE(failure.empty()) << "the archive named by the fixture does not exist, so "
                                      "prepare() cannot have succeeded";
     EXPECT_EQ(failure.find(MISMATCH_MARKER), std::string::npos)
@@ -729,7 +733,8 @@ TEST_P(TestAttentionDenseBiasSignature, RefusesThePlainFormForABiasCandidate)
 {
     // A bias candidate whose object records no bias tail: the launch passes four arguments
     // the kernel does not declare.
-    expectBiasRefused(arch(), pythonAbi(), "a bias variant takes the bias tail", /*bias=*/true);
+    expectBiasRefused(
+        arch(), pythonAbi(arch()), "a bias variant takes the bias tail", /*bias=*/true);
 }
 
 TEST_P(TestAttentionDenseBiasSignature, RefusesTheBiasFormWithoutStrides)
@@ -738,7 +743,7 @@ TEST_P(TestAttentionDenseBiasSignature, RefusesTheBiasFormWithoutStrides)
     // all, the likeliest skew of a bias catalog. The strided bias contract's launch would write
     // twelve arguments the kernel never declares.
     expectBiasRefused(arch(),
-                      withBiasTail(pythonShapeAbi()),
+                      withBiasTail(arch(), pythonShapeAbi(arch())),
                       "a bias kernel without the strides is not this ABI",
                       /*bias=*/true);
 }
@@ -746,13 +751,13 @@ TEST_P(TestAttentionDenseBiasSignature, RefusesTheBiasFormWithoutStrides)
 TEST_P(TestAttentionDenseBiasSignature, RefusesTheBiasFormForAPlainCandidate)
 {
     expectBiasRefused(
-        arch(), pythonBiasAbi(), "a plain variant takes no bias tail", /*bias=*/false);
+        arch(), pythonBiasAbi(arch()), "a plain variant takes no bias tail", /*bias=*/false);
 }
 
 TEST_P(TestAttentionDenseBiasSignature, RefusesEachExchangeOfTwoBiasStrides)
 {
     // Same kind and size; accepted, the kernel would stride over heads by the batch pitch.
-    const auto abi = pythonBiasAbi();
+    const auto abi = pythonBiasAbi(arch());
     const auto batchStride = static_cast<std::size_t>(
         std::find_if(abi.begin(),
                      abi.end(),
@@ -782,7 +787,7 @@ TEST_P(TestAttentionDenseBiasSignature, RefusesEachExchangeOfTwoBiasStrides)
 /// device load.
 TEST_P(TestAttentionDenseBiasSignature, RestoresThePlainFormPastTheComparison)
 {
-    const auto failure = restoreFailure(arch(), pythonAbi(), /*withBias=*/false);
+    const auto failure = restoreFailure(arch(), pythonAbi(arch()), /*withBias=*/false);
     EXPECT_EQ(failure.status, HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR) << failure.message;
     EXPECT_NE(failure.message.find(NO_DEVICE_MARKER), std::string::npos) << failure.message;
     EXPECT_EQ(failure.message.find(MISMATCH_MARKER), std::string::npos) << failure.message;
@@ -794,7 +799,7 @@ TEST_P(TestAttentionDenseBiasSignature, RestoresThePlainFormPastTheComparison)
 /// twenty-two arguments.
 TEST_P(TestAttentionDenseBiasSignature, RefusesToRestoreAPlainPlanThatRecordsTheBiasForm)
 {
-    const auto failure = restoreFailure(arch(), pythonBiasAbi(), /*withBias=*/false);
+    const auto failure = restoreFailure(arch(), pythonBiasAbi(arch()), /*withBias=*/false);
     EXPECT_EQ(failure.status, HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE) << failure.message;
     EXPECT_NE(failure.message.find(RESTORE_MISMATCH_MARKER), std::string::npos) << failure.message;
     EXPECT_NE(failure.message.find(MISMATCH_MARKER), std::string::npos) << failure.message;
@@ -805,7 +810,7 @@ TEST_P(TestAttentionDenseBiasSignature, RefusesToRestoreAPlainPlanThatRecordsThe
 /// device load.
 TEST_P(TestAttentionDenseBiasSignature, RestoresTheBiasFormPastTheComparison)
 {
-    const auto failure = restoreFailure(arch(), pythonBiasAbi(), /*withBias=*/true);
+    const auto failure = restoreFailure(arch(), pythonBiasAbi(arch()), /*withBias=*/true);
     EXPECT_EQ(failure.status, HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR) << failure.message;
     EXPECT_NE(failure.message.find(NO_DEVICE_MARKER), std::string::npos) << failure.message;
     EXPECT_EQ(failure.message.find(MISMATCH_MARKER), std::string::npos) << failure.message;
@@ -816,7 +821,7 @@ TEST_P(TestAttentionDenseBiasSignature, RestoresTheBiasFormPastTheComparison)
 /// declare.
 TEST_P(TestAttentionDenseBiasSignature, RefusesToRestoreABiasPlanThatRecordsThePlainForm)
 {
-    const auto failure = restoreFailure(arch(), pythonAbi(), /*withBias=*/true);
+    const auto failure = restoreFailure(arch(), pythonAbi(arch()), /*withBias=*/true);
     EXPECT_EQ(failure.status, HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE) << failure.message;
     EXPECT_NE(failure.message.find(RESTORE_MISMATCH_MARKER), std::string::npos) << failure.message;
     EXPECT_NE(failure.message.find(MISMATCH_MARKER), std::string::npos) << failure.message;
@@ -827,7 +832,8 @@ TEST_P(TestAttentionDenseBiasSignature, RefusesToRestoreABiasPlanThatRecordsTheP
 /// incompatible rather than launch twelve arguments the kernel never declares.
 TEST_P(TestAttentionDenseBiasSignature, RefusesToRestoreABiasPlanThatRecordsTheFormWithoutStrides)
 {
-    const auto failure = restoreFailure(arch(), withBiasTail(pythonShapeAbi()), /*withBias=*/true);
+    const auto failure
+        = restoreFailure(arch(), withBiasTail(arch(), pythonShapeAbi(arch())), /*withBias=*/true);
     EXPECT_EQ(failure.status, HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE) << failure.message;
     EXPECT_NE(failure.message.find(RESTORE_MISMATCH_MARKER), std::string::npos) << failure.message;
 }
@@ -857,16 +863,16 @@ TEST(TestGfx942AttentionDenseSignature, AcceptsTheLseBiasFormOnlyInItsDeclaredOr
         return attention_dense_graphs::prepareFailure(graph, *bound, kernel);
     };
 
-    const std::string accepted = failureOf(pythonLseBiasAbi());
+    const std::string accepted = failureOf(pythonLseBiasAbi(arch));
     ASSERT_FALSE(accepted.empty()) << "prepare() cannot succeed without the archive";
     EXPECT_EQ(accepted.find(MISMATCH_MARKER), std::string::npos) << accepted;
 
-    auto lseLast = pythonBiasAbi();
+    auto lseLast = pythonBiasAbi(arch);
     lseLast.push_back(KernelArgument{BUFFER_KIND, POINTER_BYTES, 0, "lse_ptr"});
     EXPECT_NE(failureOf(lseLast).find(MISMATCH_MARKER), std::string::npos);
-    EXPECT_NE(failureOf(pythonLseAbi()).find(MISMATCH_MARKER), std::string::npos)
+    EXPECT_NE(failureOf(pythonLseAbi(arch)).find(MISMATCH_MARKER), std::string::npos)
         << "a graph with a bias needs the bias tail";
-    EXPECT_NE(failureOf(pythonBiasAbi()).find(MISMATCH_MARKER), std::string::npos)
+    EXPECT_NE(failureOf(pythonBiasAbi(arch)).find(MISMATCH_MARKER), std::string::npos)
         << "a graph with stats needs lse_ptr";
 }
 
@@ -876,11 +882,11 @@ TEST(TestGfx942AttentionDenseSignature, RestoresTheLseBiasFormOfABiasPlanWithSta
 {
     const auto& arch = GFX942_ATTENTION_DENSE;
     constexpr int64_t STATS = 7;
-    const auto restored = restoreFailure(arch, pythonLseBiasAbi(), /*withBias=*/true, STATS);
+    const auto restored = restoreFailure(arch, pythonLseBiasAbi(arch), /*withBias=*/true, STATS);
     EXPECT_EQ(restored.status, HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR) << restored.message;
     EXPECT_NE(restored.message.find(NO_DEVICE_MARKER), std::string::npos) << restored.message;
 
-    const auto tailless = restoreFailure(arch, pythonLseAbi(), /*withBias=*/true, STATS);
+    const auto tailless = restoreFailure(arch, pythonLseAbi(arch), /*withBias=*/true, STATS);
     EXPECT_EQ(tailless.status, HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE) << tailless.message;
     EXPECT_NE(tailless.message.find(RESTORE_MISMATCH_MARKER), std::string::npos)
         << tailless.message;
@@ -891,7 +897,7 @@ TEST(TestGfx942AttentionDenseSignature, RestoresTheLseBiasFormOfABiasPlanWithSta
 TEST(TestGfx942AttentionDenseSignature, RefusesTheLseBiasFormWithoutStrides)
 {
     const auto& arch = GFX942_ATTENTION_DENSE;
-    const auto preStride = withBiasTail(pythonLseShapeAbi());
+    const auto preStride = withBiasTail(arch, pythonLseShapeAbi(arch));
 
     const Graph graph(arch, withStats(withBias({BATCH, 1, SEQ, SEQ})));
     const auto bound = graph.match();

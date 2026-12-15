@@ -179,24 +179,20 @@ def emit_segment_store(
         b.global_store(segm_l, ml_idx, denom, align=4)
 
 
-def _torch_fp32_allocator(device):
-    """An ``allocator(shape)`` that returns an uninitialized FP32 torch tensor on
-    ``device``."""
-    import torch
+def allocate_segment_workspace(spec, like, allocator=None):
+    """FP32 workspace arrays keyed by :data:`SEGMENT_PARAMS`, of the same kind as
+    the caller's array ``like`` (see
+    :func:`rocke.runtime.device_array.device_workspace`), or, with ``allocator``,
+    whatever ``allocator(shape)`` returns for each shape (an FP32 buffer that has
+    ``data_ptr()``, e.g. a dry run's stand-in)."""
+    from rocke.runtime.device_array import device_workspace
 
-    def allocate(shape):
-        return torch.empty(shape, dtype=torch.float32, device=device)
-
-    return allocate
-
-
-def allocate_segment_workspace(spec, device, allocator=None):
-    """FP32 workspace buffers keyed by :data:`SEGMENT_PARAMS`: torch tensors on
-    ``device``, or, with ``allocator``, whatever ``allocator(shape)`` returns for each
-    shape (an FP32 buffer that has ``data_ptr()``, for a caller without torch)."""
     shape = (spec.batch * spec.seqlen_q, spec.num_query_heads, spec.kv_segments)
     if allocator is None:
-        allocator = _torch_fp32_allocator(device)
+
+        def allocator(extent):
+            return device_workspace(extent, "fp32", like=like)
+
     return {
         "segm_output_ptr": allocator(shape + (spec.head_size,)),
         "segm_max_ptr": allocator(shape),
@@ -274,8 +270,7 @@ def launch_segment_combine(spec, arch: str, out, workspace, stream: int) -> None
     vals = dict(workspace)
     vals.update(scalars)
     vals["output_ptr"] = out
-    # Unused by the combine body; any buffer satisfies the ABI (only its address is
-    # read).
+    # Unused by the combine body; any device buffer satisfies the i32 pointer.
     vals["seq_lens_ptr"] = workspace["segm_max_ptr"]
     launcher(
         vals,

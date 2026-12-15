@@ -40,21 +40,15 @@ static void check_grid_name(const char* gname)
 
 std::string grid_repr(const Grid& g)
 {
-    return "(" + std::to_string(g.rows) + ", " + std::to_string(g.cols) + ")";
+    return py_tuple_of_reprs({std::to_string(g.rows), std::to_string(g.cols)});
 }
 
 std::string grids_repr(const std::vector<Grid>& gs)
 {
-    std::string out = "(";
-    for(size_t i = 0; i < gs.size(); ++i)
-    {
-        if(i)
-            out += ", ";
-        out += grid_repr(gs[i]);
-    }
-    if(gs.size() == 1)
-        out += ",";
-    return out + ")";
+    std::vector<std::string> reprs;
+    for(const Grid& g : gs)
+        reprs.push_back(grid_repr(g));
+    return py_tuple_of_reprs(reprs);
 }
 
 int grid_waves(const Grid& g)

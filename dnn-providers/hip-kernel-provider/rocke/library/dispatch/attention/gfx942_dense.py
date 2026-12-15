@@ -34,6 +34,7 @@ from .common import (
     AttentionMaskType,
     AttentionRequest,
     _parse_attention_mask_type,
+    f32_bias_refusal,
 )
 
 CANDIDATE_NAME = "attention_gfx942_dense"
@@ -143,7 +144,8 @@ _BIAS_BLOCK_N_D128 = 32
 # bf16 D64 measured ahead at the waves-per-eu of the other configs, not at the kernel's
 # own per-config 4 (``_tuned_waves_per_eu``): 2 waves/EU is a 256-register budget
 # (512 VGPRs per SIMD lane // 2, the rule of ``test_attention_builds.py`` and of
-# ``estimate_occupancy_detail``). The paired A/B is in the PR's Performance section.
+# ``estimate_occupancy_detail``). Where the geometry was measured: the additive-bias
+# section of library/builders/gfx942/attention/prefill/README.md.
 _BIAS_D64_BF16_WAVES_PER_EU = 2
 # The mask kinds whose band is a plain one over equal lengths: a bottom-right band
 # over equal lengths is the top-left one, and ``_make_spec`` builds the same spec.
@@ -356,12 +358,9 @@ def _make_spec(
         _tuned_waves_per_eu,
     )
 
-    # ``use_attn_bias`` is a bool: AttentionRequest refuses anything else.
-    if req.use_attn_bias and req.attn_bias_dtype.strip().lower() != "f32":
-        raise ValueError(
-            "gfx942 dense: the additive bias must be fp32, got "
-            f"attn_bias_dtype={req.attn_bias_dtype!r}"
-        )
+    refusal = f32_bias_refusal(req, "gfx942 dense")
+    if refusal is not None:
+        raise ValueError(refusal)
     sq, sk = int(req.seqlen_q), int(req.seqlen_k)
     head_size = int(req.hdim_q)
     dtype = req.dtype.lower()

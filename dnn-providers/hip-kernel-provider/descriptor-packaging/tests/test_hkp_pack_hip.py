@@ -277,10 +277,13 @@ def test_rewrite_kpack_form_and_provenance(built):
     # metadata / priority preserved.
     assert ukd["metadata"] == {"dtype": "FLOAT", "block_size": 64}
     assert ukd["priority"] == 0
-    # The KDP file and each inline UKD carry their own version, both surviving
-    # the rewrite.
+    # A hip compile stamps its code identity, which the selector revision hashes
+    # in place of `sha256`; carrying it raises the inline UKD to version 1.2.
+    assert len(ks["identity"]) == 64
+    # The KDP file and each inline UKD carry their own version: the KDP's
+    # survives the rewrite.
     assert kdp["version"] == "0.1"
-    assert ukd["version"] == "0.1"
+    assert ukd["version"] == "1.2"
 
 
 def test_rewrite_stamps_the_signature_read_from_the_object(built, rocm_kpack_dir):
@@ -857,8 +860,9 @@ def test_standalone_ukd_matches_inline_kpack_shape(built):
     assert prov["source"] == "PointwiseAdd.cpp"
     assert prov["entry"] == "PointwiseAdd"
     assert prov["build"]["defines"]["HIP_PLUGIN_POINTWISE_ADD_BLOCK_SIZE"] == 128
-    # Authored top-level fields the tool does not model survive the rewrite.
-    assert ukd["version"] == "0.1"
+    # Like an inline UKD's, it carries the compile's identity, at version 1.2.
+    assert len(ks["identity"]) == 64
+    assert ukd["version"] == "1.2"
 
 
 def test_standalone_ukd_blob_round_trips(built, rocm_kpack_dir):

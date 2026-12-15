@@ -10,7 +10,6 @@ import re
 from dataclasses import asdict, fields
 
 import pytest
-
 from kernels.gfx942.attention_tiled_2d import (
     UnifiedAttention2DTiledSpec as Gfx942Spec2D,
 )
@@ -24,6 +23,7 @@ from kernels.gfx950.attention_tiled_2d import (
     build_unified_attention_2d_tiled as build_gfx950_2d,
 )
 from kernels.gfx950.attention_tiled_3d import UnifiedAttention3DTiledSpec
+from rocke.tests.lanes import BUILD_VARIANT, import_or_skip_until
 
 _REQUIRED_2D = {
     "head_size": 64,
@@ -37,15 +37,15 @@ _REQUIRED_2D = {
 
 
 @pytest.fixture
-def engine(monkeypatch):
-    monkeypatch.setenv("ROCKE_LLVM_FLAVOR", "llvm20")
-    return pytest.importorskip("rocke_engine")
+def engine():
+    # Both engines lower at the flavor of the compiler discovery loads.
+    return import_or_skip_until("rocke_engine", BUILD_VARIANT)
 
 
 def _lower_python(kernel, arch):
-    from rocke.core.lower_llvm import _lower_kernel_to_llvm_python
+    from rocke.helpers.compile import _lower_llvm_via_backend
 
-    return _lower_kernel_to_llvm_python(kernel, arch=arch)
+    return _lower_llvm_via_backend(kernel, arch=arch, backend="python", spec=None)
 
 
 def test_gfx942_2d_binding_keeps_the_x8_path(engine):
@@ -94,16 +94,20 @@ def _x8_spec_fields(**overrides):
     return d
 
 
-def test_gfx942_2d_binding_refuses_k_hbm_direct(engine):
+def test_gfx942_2d_binding_builds_k_hbm_direct(engine):
     d = _x8_spec_fields(use_k_hbm_direct=True)
-    build_gfx942_2d(Gfx942Spec2D(**d), arch="gfx942")
-    with pytest.raises(RuntimeError, match="use_k_hbm_direct is not ported"):
-        engine.gfx942_attention_tiled_2d_lower_llvm(d, "gfx942")
+    expected = _lower_python(
+        build_gfx942_2d(Gfx942Spec2D(**d), arch="gfx942"), "gfx942"
+    )
+    assert engine.gfx942_attention_tiled_2d_lower_llvm(d, "gfx942") == expected
 
 
 def _hbm_i64_message(flag):
+    operand = "K" if flag == "use_k_hbm_direct" else "V"
     return (
-        f"{flag} reads K/V with i32 offsets; it cannot be combined with use_i64_kv_addr"
+        f"gfx942 tiled 2D spec failed - use_i64_kv_addr=True with {flag}=True, "
+        f"expected {flag}=False: the direct {operand} read is an i32 offset into "
+        f"one {operand} cache buffer resource, which cannot reach pages past 2 GiB"
     )
 
 

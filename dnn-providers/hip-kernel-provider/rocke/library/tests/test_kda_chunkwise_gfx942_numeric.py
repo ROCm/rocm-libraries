@@ -10,20 +10,29 @@ from pathlib import Path
 
 import pytest
 
-from _gpu_gate import requires_gpu
-
 _ROCKE = Path(__file__).resolve().parents[1]
 _BUILDER = _ROCKE / "builders" / "gfx942" / "kda"
 sys.path.insert(0, str(_BUILDER))
 
 
-torch = pytest.importorskip("torch", reason="ROCm torch required")
+import numpy as np
+from rocke.numeric import storage
+from rocke.tests.gpu import probe_device_arch
 
+from builders.common.kda_host import dense_inputs
 
 pytestmark = [
     pytest.mark.gpu,
-    requires_gpu("gfx942"),
+    pytest.mark.skipif(probe_device_arch()[0] != "gfx942", reason="needs a gfx942 GPU"),
 ]
+
+
+def _equal(a, b):
+    """Value equality of two host results (bf16 bits decoded, fp32 as is)."""
+    if a.dtype == np.uint16:
+        a, b = storage.decode(a, "bf16"), storage.decode(b, "bf16")
+    return np.array_equal(a, b)
+
 
 GATES = (-0.1, -0.5, -2.0, -5.0)
 TOL = 3e-2
@@ -32,6 +41,7 @@ TOL = 3e-2
 @pytest.mark.parametrize("gate_low", GATES)
 def test_prep_tiles_match_float64_oracle(gate_low):
     import kda_chunk_prep as prep
+
     from kernels.gfx942.kda_chunkwise import KdaChunkPrepSpec
 
     assert prep.check(
@@ -46,6 +56,7 @@ def test_prep_tiles_match_float64_oracle(gate_low):
 @pytest.mark.parametrize("gate_low", GATES)
 def test_split_path_matches_token_serial(gate_low):
     import kda_chunk_split as split
+
     from kernels.gfx942.kda_chunkwise import KdaChunkScanSpec
 
     worst = split.check(
@@ -63,6 +74,7 @@ def test_split_path_matches_token_serial(gate_low):
 @pytest.mark.parametrize("gate_low", GATES)
 def test_fused_path_matches_token_serial(gate_low):
     import kda_chunk_fused as fused
+
     from kernels.gfx942.kda_chunkwise import KdaChunkFusedSpec
 
     worst = fused.check(
@@ -89,6 +101,7 @@ NUMERIC_REPEATS = 4
 @pytest.mark.parametrize("head_k", SUPPORTED_HEAD_KS)
 def test_fused_kt_generation_is_stable(head_k):
     import kda_chunk_fused as fused
+
     from kernels.gfx942.kda_chunkwise import KdaChunkFusedSpec
 
     spec = KdaChunkFusedSpec(head_k=head_k)
@@ -108,36 +121,32 @@ def test_fused_kt_generation_is_stable(head_k):
 
 
 def test_split_and_fused_agree_bitwise():
-    import torch
-
     import kda_chunk_fused as fused
     import kda_chunk_split as split
+
     from kernels.gfx942.kda_chunkwise import (
         KdaChunkFusedSpec,
         KdaChunkScanSpec,
     )
 
     B, H, T, DK, DV = 2, 4, 256, 128, 128
-    q, k, v, g, beta = fused.make_inputs(B, H, T, DK, DV)
+    q, k, v, g, beta = dense_inputs(B, H, T, DK, DV)
     out_s, state_s = split.launch_packed(KdaChunkScanSpec(), q, k, v, g, beta)
     out_f, state_f = fused.launch_packed(KdaChunkFusedSpec(), q, k, v, g, beta)
-    torch.cuda.synchronize()
-    assert torch.equal(out_s, out_f)
-    assert torch.equal(state_s, state_f)
+    assert _equal(out_s, out_f)
+    assert _equal(state_s, state_f)
 
 
 def test_fused_input_prefetch_is_bitwise_identical():
-    import torch
-
     import kda_chunk_fused as fused
+
     from kernels.gfx942.kda_chunkwise import KdaChunkFusedSpec
 
     B, H, T, DK, DV = 2, 4, 256, 128, 128
-    q, k, v, g, beta = fused.make_inputs(B, H, T, DK, DV)
+    q, k, v, g, beta = dense_inputs(B, H, T, DK, DV)
     base = KdaChunkFusedSpec(prefetch_inputs=False)
     prefetched = KdaChunkFusedSpec(prefetch_inputs=True)
     out_b, state_b = fused.launch_packed(base, q, k, v, g, beta)
     out_p, state_p = fused.launch_packed(prefetched, q, k, v, g, beta)
-    torch.cuda.synchronize()
-    assert torch.equal(out_b, out_p)
-    assert torch.equal(state_b, state_p)
+    assert _equal(out_b, out_p)
+    assert _equal(state_b, state_p)

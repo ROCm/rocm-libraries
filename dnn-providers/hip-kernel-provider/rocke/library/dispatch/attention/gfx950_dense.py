@@ -31,7 +31,7 @@ from .candidate import (
     DENSE_PERSIST_ALGORITHM,
     make_dense_candidate,
 )
-from .common import AttentionRequest, normalize_band
+from .common import AttentionRequest, f32_bias_refusal, normalize_band
 from .dense_rules import (
     dense_kv_segments,
     dense_paged_fields,
@@ -151,6 +151,10 @@ def _dense_band(req: AttentionRequest) -> Tuple[bool, int, bool]:
     causal = band.right_bound is not None
     right_bound = band.right_bound or 0
     if band.top_left or sq == sk:
+        if causal and right_bound >= sk - 1:
+            # Top-left: row 0 already sees key R >= sk - 1, so every row sees every
+            # key; the non-causal body computes the same (window included).
+            return False, 0, False
         return causal, right_bound, False  # the diagonals coincide, or top-left
     # Bottom-right alignment with seqlen_q != seqlen_k.
     if not causal:
@@ -214,11 +218,9 @@ def _base_spec(req: AttentionRequest, variant: Gfx950DenseVariant):
             f"gfx950 dense spec factory requires arch='gfx950', got {req.arch!r}"
         )
     use_bias = req.use_attn_bias  # a bool: AttentionRequest refuses anything else
-    if use_bias and req.attn_bias_dtype.strip().lower() != "f32":
-        raise ValueError(
-            "gfx950 dense: the additive bias must be fp32, got "
-            f"attn_bias_dtype={req.attn_bias_dtype!r}"
-        )
+    refusal = f32_bias_refusal(req, "gfx950 dense")
+    if refusal is not None:
+        raise ValueError(refusal)
     sq, sk = int(req.seqlen_q), int(req.seqlen_k)
     window = int(req.sliding_window)
     shared_bm = int(DENSE_TILE_GEOMETRIES[_DENSE_TILE]["block_m"])

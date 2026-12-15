@@ -33,7 +33,7 @@ from rocisa.functions import vectorStaticRemainder, \
 from ..Component import LraTileAssignment, LraTileProperties, LocalRead
 from ..Common import roundUp, log2, ceilDivide
 from ..Common.DataType import DataType
-from ..Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxLraFreeShift, mxSegmentSplit
+from ..Common.MxScaleLayout import mxFreePhase, mxFreeTile, mxLraFreeShift, mxSegmentSplit, mxsbRotateGroups
 from ..SolutionStructs.segment_interleave import num_components as segNumComponents, wave_tile_span
 from ..Common.LdsReadPlan import local_read_input_per_thread
 from dataclasses import dataclass
@@ -871,8 +871,8 @@ class LraTileAssignmentMFMA(LraTileAssignment):
         else:
             dividedForBlkId  = (matrixInstTO * kernel["MatrixInstBN"]) if (tile01 == 0) else matrixInstTO
         dividedForWaveId = waveWidth if (tile01 == 0) else (waveWidth * kernel["MIWaveGroup"][0])
-        contiguousA = kernel.get("WaveTileContiguousA", False) and tc in ("A", "MXSA")
-        vectorWidth      = 1 if enableLDSTr or contiguousA else kernel["VectorWidth%s"%tc]
+        contiguousA = kernel.get("_WaveTileContiguousA", False) and tc in ("A", "MXSA")
+        vectorWidth      = 1 if enableLDSTr else kernel["VectorWidth%s"%tc]
         if isDTVAB:
             if tP["tlu"]:
                 # DTV + TLU case, glvw and vw are applied to the same direction. No need to apply both.
@@ -946,7 +946,8 @@ class LraTileAssignmentMFMA(LraTileAssignment):
            strideWave = matrixInstT * num1DBlocks * strideTile * vectorWidth
 
         if contiguousA:
-            strideWave *= kernel["MIWaveTile"][tile01]
+            # Wave ownership is independent of the row width within each lane.
+            strideWave = matrixInstT * num1DBlocks * strideTile * kernel["MIWaveTile"][tile01]
 
         # When one wave's read spans a whole LDS component, the component jump lives in the wave
         # stride. A narrower VW straddles components; then LocalRead applies the jump instead, so
@@ -1042,6 +1043,16 @@ class LraTileAssignmentMFMA(LraTileAssignment):
                 # so lanes 0..MI-1 vs MI..2MI-1 already carry block 2g / partner 2g+1 in the
                 # lower/upper half-wave of a single ds_load; no hi offset needed.
                 module.addComment0("N offset: nIdx = wtid")
+                if tc == "MXSB" and kernel.get("LDSSegmentBRotate"):
+                    assert matrixInstTO * 2 == waveWidth and num1DBlocks == 1
+                    module.add(vectorStaticDivide(dummy, dividendReg, waveWidth, tmpVgprRes, \
+                        "8. (B-rotate) wave id = tid / wavelength(%u)" % waveWidth))
+                    module.add(VAndB32(dst=vgpr(dummy), src0=1, src1=vgpr(dummy), \
+                        comment="8. (B-rotate) pair = wave id & 1"))
+                    module.add(vectorStaticMultiply(vgpr(dummy), vgpr(dummy), matrixInstTO, tmpSgprInfo, \
+                        "8. (B-rotate) pair * MI_dim(%u)" % matrixInstTO))
+                    module.add(VXorB32(dst=vgpr(tReg), src0=vgpr(dummy), src1=vgpr(tReg), \
+                        comment="8. (B-rotate) nIdx ^= pair * MI: swap half-waves for pair 1"))
 
             applyVWCalcEarly = perpStride > 1 and kernel["ProblemType"]["TLU%s"%tc] == 0 and kernel["ProblemType"]["DataType"].numBytes() != 2
             if applyVWCalcEarly:
@@ -1128,7 +1139,8 @@ class LraTileAssignmentMFMA(LraTileAssignment):
                 _segPacked = kernel.get("LDSSegmentInterleave") == 1 \
                     and kernel["LDSSegInterleaveOffsets"].get("footprintPacked") and segILActive
                 _segWavesPerComp = (num1DWaves // segNumComponents(kernel)) if _segPacked else 1
-                if _segPacked and _segWavesPerComp > 1:
+                # [1,4] B-rotate picks B's component by vIdx in LocalRead, so no wave-pair jump here.
+                if _segPacked and _segWavesPerComp > 1 and not (tc == "B" and kernel.get("LDSSegmentBRotate")):
                     # [4,1]/[1,4]: wtid0 = segment jump + within-comp offset. portSplit jumps on the
                     # read port (wtid0 & 1), otherwise on the component (wtid0 // 2). wavesPerComp == 2.
                     _portSplit = (tc == "A" and _segOff.get("portSplitA", False)) or \
@@ -1173,14 +1185,16 @@ class LraTileAssignmentMFMA(LraTileAssignment):
                     hiOffset = matrixInstT * num1DBlocks * num1DWaves * vectorWidth * strideTile
                     if contiguousA:
                         hiOffset = matrixInstT * vectorWidth * strideTile
+                    if tc == "MXSB" and mxsbRotateGroups(kernel) > 1:
+                        hiOffset *= mxsbRotateGroups(kernel)
                     # axis-neutral: tile01==0 -> M axis (MXSA), tile01==1 -> N axis (MXSB)
                     tileDim = "M" if tile01 == 0 else "N"
                     module.add(vectorStaticDivide(dummy, dividendReg, matrixInstTO, tmpVgprRes, \
                         "8. (TileSpan wave-split) hiSel = tid / MI_dim(%u)" % matrixInstTO))
                     if tc == "MXSB" and kernel.get("LDSSegmentBRotate"):
-                        # B-rotate: SIMD pair 1 reads B vIdx v from rot(v) = 1 - v (nV == 2, gated
-                        # in b_rotate_reason). Its scales must follow: flip the half-wave select so
-                        # lanes 0..MI-1 load the partner block and MI..2MI-1 the base block.
+                        # B-rotate: SIMD pair 1 reads B vIdx v from rot(v) = (v + G) mod 2G, and group g
+                        # holds vectors g / g + G (mxsbRotateGroups). Its scales must follow: flip the
+                        # half-wave select so lanes 0..MI-1 load the partner block and MI..2MI-1 the base block.
                         pairReg = writer.vgprPool.checkOut(1, tag="bRotatePair")
                         module.add(vectorStaticDivide(pairReg, dividendReg, waveWidth, tmpVgprRes, \
                             "8. (B-rotate) wave id = tid / wavelength(%u)" % waveWidth))

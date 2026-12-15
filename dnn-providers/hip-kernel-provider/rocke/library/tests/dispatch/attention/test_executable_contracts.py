@@ -17,9 +17,11 @@ from dispatch.attention import (
 from dispatch.attention import bindings as attention_bindings
 from dispatch.attention.common import AttentionTuningSpec, attention_problem
 from kernels.common.attention_dense_spec import AttentionDenseSpec
+from rocke.tests.bool_flags import bool_flag_refusal
+from rocke.tests.host_arrays import HostArray
 
-from ._fake_paged_tensors import FakeTensor as _Tensor
-from ._fake_paged_tensors import paged_tensors as _paged_tensors
+from ._fake_paged_tensors import paged_arrays as _paged_tensors
+from ._fake_paged_tensors import stand_in as _array
 
 
 def _req(arch="gfx950", **kw) -> AttentionRequest:
@@ -75,15 +77,16 @@ class TestRegistrySplit(unittest.TestCase):
                 self.assertIsNotNone(candidate.bind_torch)
 
     def test_execution_registry_rejects_a_candidate_without_build(self):
+        from rocke.dispatch.core import (
+            CandidateRegistry,
+            Capability,
+            KernelCandidate,
+        )
+
         from dispatch.attention.common import (
             ATTENTION_ABI_VERSION,
             ATTENTION_DIM_VOCABULARY,
             FAMILY,
-        )
-        from rocke.dispatch.core import (
-            Capability,
-            CandidateRegistry,
-            KernelCandidate,
         )
 
         registry = CandidateRegistry(
@@ -201,9 +204,9 @@ class TestRegistrySplit(unittest.TestCase):
             64,
         )
         row_padded = dict(valid)
-        row_padded["block_table"] = _Tensor(
+        row_padded["block_table"] = _array(
             (1, 64),
-            "torch.int32",
+            "i32",
             [list(range(64))],
             contiguous=False,
             strides=(80, 1),
@@ -213,26 +216,26 @@ class TestRegistrySplit(unittest.TestCase):
             64,
         )
         cases = {
-            "q_shape": ("q", _Tensor((1023, 32, 128), "torch.bfloat16")),
-            "k_dtype": ("k", _Tensor((64, 16, 8, 128), "torch.float16")),
-            "v_shape": ("v", _Tensor((63, 16, 8, 128), "torch.bfloat16")),
+            "q_shape": ("q", _array((1023, 32, 128), "bf16")),
+            "k_dtype": ("k", _array((64, 16, 8, 128), "fp16")),
+            "v_shape": ("v", _array((63, 16, 8, 128), "bf16")),
             "cu_dtype": (
                 "cu_seqlens_q",
-                _Tensor((2,), "torch.float16", [0, 1024]),
+                _array((2,), "fp16", [0, 1024]),
             ),
             "seqused_range": (
                 "seqused_k",
-                _Tensor((1,), "torch.int32", [1025]),
+                _array((1,), "i32", [1025]),
             ),
             "block_table_shape": (
                 "block_table",
-                _Tensor((2, 32), "torch.int32", [list(range(32))] * 2),
+                _array((2, 32), "i32", [list(range(32))] * 2),
             ),
             "block_table_stride": (
                 "block_table",
-                _Tensor(
+                _array(
                     (1, 64),
-                    "torch.int32",
+                    "i32",
                     [list(range(64))],
                     strides=(128, 2),
                 ),
@@ -246,22 +249,22 @@ class TestRegistrySplit(unittest.TestCase):
         content_cases = {
             "cu_start": (
                 "cu_seqlens_q",
-                _Tensor((2,), "torch.int32", [1, 1024]),
+                _array((2,), "i32", [1, 1024]),
                 "must start at 0",
             ),
             "cu_end": (
                 "cu_seqlens_q",
-                _Tensor((2,), "torch.int32", [0, 1000]),
+                _array((2,), "i32", [0, 1000]),
                 "end at total_q",
             ),
             "block_table_negative": (
                 "block_table",
-                _Tensor((1, 64), "torch.int32", [[-1] + list(range(1, 64))]),
+                _array((1, 64), "i32", [[-1] + list(range(1, 64))]),
                 r"block_table\[0, 0\]=-1 is outside",
             ),
             "block_table_past_cache": (
                 "block_table",
-                _Tensor((1, 64), "torch.int32", [[64] + list(range(1, 64))]),
+                _array((1, 64), "i32", [[64] + list(range(1, 64))]),
                 r"block_table\[0, 0\]=64 is outside \[0, 64\)",
             ),
         }
@@ -271,16 +274,50 @@ class TestRegistrySplit(unittest.TestCase):
                 tensors[name] = replacement
                 attention_bindings.validate_tuning_attention_tensors(problem, tensors)
         tensors = dict(valid)
-        tensors["k"] = _Tensor((64, 16, 8, 128), "torch.bfloat16", contiguous=False)
+        tensors["k"] = _array((64, 16, 8, 128), "bf16", contiguous=False)
         with self.assertRaisesRegex(ValueError, "contiguous"):
             attention_bindings.validate_tuning_attention_tensors(problem, tensors)
+
+    def test_explicit_binding_bounds_each_sequences_query_rows(self):
+        """A bias launch bounds the bias's largest index by max_seqlen_q, so the
+        query offsets of a 2-sequence problem must stay monotonic and give no
+        sequence more than max_seqlen_q rows."""
+        problem = attention_problem(_req(batch=2))
+        self.assertEqual(problem.num_seqs, 2)
+        self.assertEqual(problem.max_seqlen_q, 1024)
+        valid = {
+            "q": _array((2048, 32, 128), "bf16"),
+            "out": _array((2048, 32, 128), "bf16"),
+            "k": _array((128, 16, 8, 128), "bf16"),
+            "v": _array((128, 16, 8, 128), "bf16"),
+            "cu_seqlens_q": _array((3,), "i32", [0, 1024, 2048]),
+            "seqused_k": _array((2,), "i32", [1024, 1024]),
+            "block_table": _array(
+                (2, 64), "i32", [list(range(64)), list(range(64, 128))]
+            ),
+        }
+        self.assertEqual(
+            attention_bindings.validate_tuning_attention_tensors(problem, valid), 128
+        )
+        content_cases = {
+            # Sequence 0 has 1536 rows, past max_seqlen_q=1024.
+            "longer_than_max_seqlen_q": (
+                [0, 1536, 2048],
+                "cu_seqlens_q contains an unsupported per-sequence length",
+            ),
+            # The offsets go down from 2100 to 2048.
+            "decreasing": ([0, 2100, 2048], "must start at 0, end at total_q, and be"),
+        }
+        for label, (offsets, message) in content_cases.items():
+            with self.subTest(name=label), self.assertRaisesRegex(ValueError, message):
+                tensors = dict(valid)
+                tensors["cu_seqlens_q"] = _array((3,), "i32", offsets)
+                attention_bindings.validate_tuning_attention_tensors(problem, tensors)
 
     def test_explicit_binding_can_skip_only_metadata_content_sync(self):
         problem = attention_problem(_req())
         tensors = _paged_tensors()
-        tensors["block_table"] = _Tensor(
-            (1, 64), "torch.int32", [[999] + list(range(1, 64))]
-        )
+        tensors["block_table"] = _array((1, 64), "i32", [[999] + list(range(1, 64))])
         self.assertEqual(
             attention_bindings.validate_tuning_attention_tensors(
                 problem, tensors, validate_contents=False
@@ -294,8 +331,8 @@ class TestRegistrySplit(unittest.TestCase):
         # contents, even though this sequence's 1000 tokens fit.
         problem = attention_problem(_req())
         tensors = _paged_tensors()
-        tensors["seqused_k"] = _Tensor((1,), "torch.int32", [1000])
-        tensors["block_table"] = _Tensor((1, 63), "torch.int32", [list(range(63))])
+        tensors["seqused_k"] = _array((1,), "i32", [1000])
+        tensors["block_table"] = _array((1, 63), "i32", [list(range(63))])
         for validate_contents in (True, False):
             with self.subTest(validate_contents=validate_contents):
                 with self.assertRaisesRegex(ValueError, "max_seqlen_k=1024"):
@@ -307,8 +344,8 @@ class TestRegistrySplit(unittest.TestCase):
         # ceil(1000 / 16) = 63 columns hold 1008 >= 1000 tokens.
         problem = attention_problem(_req(seqlen_k=1000))
         tensors = _paged_tensors()
-        tensors["seqused_k"] = _Tensor((1,), "torch.int32", [1000])
-        tensors["block_table"] = _Tensor((1, 63), "torch.int32", [list(range(63))])
+        tensors["seqused_k"] = _array((1,), "i32", [1000])
+        tensors["block_table"] = _array((1, 63), "i32", [list(range(63))])
         self.assertEqual(
             attention_bindings.validate_tuning_attention_tensors(problem, tensors), 64
         )
@@ -316,10 +353,10 @@ class TestRegistrySplit(unittest.TestCase):
     def test_explicit_binding_ignores_invalid_unused_table_columns(self):
         problem = attention_problem(_req())
         tensors = _paged_tensors()
-        tensors["seqused_k"] = _Tensor((1,), "torch.int32", [16])
-        tensors["block_table"] = _Tensor(
+        tensors["seqused_k"] = _array((1,), "i32", [16])
+        tensors["block_table"] = _array(
             (1, 64),
-            "torch.int32",
+            "i32",
             [[0] + [999] * 63],
         )
         self.assertEqual(
@@ -332,7 +369,7 @@ class TestRegistrySplit(unittest.TestCase):
         problem = attention_problem(request)
         tensors = _paged_tensors()
         for tensor in tensors.values():
-            tensor.device = "cpu"
+            tensor.device = None  # host memory
         with self.assertRaisesRegex(ValueError, "HIP/CUDA"):
             attention_bindings.validate_tuning_attention_tensors(problem, tensors)
 
@@ -428,15 +465,21 @@ class TestRegistrySplit(unittest.TestCase):
         req = _req(algorithm=candidate.algorithm, spec_id=candidate.spec_id)
         spec = candidate.select_spec(req)
         tensors = _paged_tensors()
-        tensors["block_table"] = _Tensor(
-            (1, 64), "torch.int32", [[999] + list(range(1, 64))]
-        )
+        tensors["block_table"] = _array((1, 64), "i32", [[999] + list(range(1, 64))])
         for value in ("False", 0, None):
             with self.subTest(value=value):
-                with self.assertRaisesRegex(ValueError, "must be a bool"):
+                with self.assertRaises(ValueError) as caught:
                     candidate.bound_torch(
                         req, spec, tensors, unsafe_skip_paged_value_validation=value
                     )
+                self.assertEqual(
+                    str(caught.exception),
+                    bool_flag_refusal(
+                        "unsafe_skip_paged_value_validation",
+                        value,
+                        what="bind_tuning_attention_torch",
+                    ),
+                )
         with self.assertRaisesRegex(ValueError, "block"):
             candidate.bound_torch(req, spec, tensors)
         candidate.bound_torch(

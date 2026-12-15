@@ -17,8 +17,9 @@
 #include <string>
 #include <vector>
 
-#include "rocke/helper_rocke.helpers.attention_band.h" /* ROCKE_ATTN_I32_FAR */
+#include "rocke/helper_rocke.helpers.attention_band.h" /* ROCKE_ATTENTION_I32_FAR */
 #include "rocke/helper_rocke.helpers.spec.h" /* rocke_floor_div */
+#include "rocke/helper_rocke.instances.common._attention_bwd_caps.h" /* py_tuple_of_reprs */
 #include "rocke/ir_internal.h" /* rocke_i_set_err */
 
 const char* const ROCKE_ATTN_BWD_BF16_CASTS[ROCKE_ATTN_BWD_BF16_CASTS_N]
@@ -201,15 +202,15 @@ bool rocke_attn_bwd_check_stats_vec_layout(rocke_ir_builder_t* b,
         rocke_i_set_err(b, ROCKE_ERR_VALUE, "stats_vec=%d not in (1, 2, 4)", width);
         return false;
     }
-    const rocke_layout_map_t* m = op ? op->dst.layout : NULL;
-    if(m == NULL || m->fn == NULL)
+    if(op == NULL)
     {
-        rocke_i_set_err(b,
-                        ROCKE_ERR_NOTIMPL,
-                        "no verified C lane map for %s",
-                        op && op->op_id ? op->op_id : "(null)");
+        rocke_i_set_err(
+            b, ROCKE_ERR_VALUE, "check_stats_vec_layout failed - op=NULL, expected an MMA op");
         return false;
     }
+    /* py: op.dst_layout() -- throws the catalog's refusal when the map is
+     * unverified, so a non-NULL op always gets a map */
+    const rocke_layout_map_t* m = rocke_mma_op_dst_layout(op, b);
     const int n = m->frag_len;
     const int lanes = m->wave_size;
     /* the C fragment as host ints: [lane][slot] -> (row, col) */
@@ -265,15 +266,12 @@ bool rocke_attn_bwd_check_stats_vec_layout(rocke_ir_builder_t* b,
                 if(c[2 * (g + j)] != r0 + j || c[2 * (g + j) + 1] != c0)
                 {
                     /* Python's repr of the lane's coords tuple */
-                    std::string held = "(";
+                    std::vector<std::string> slot_reprs;
                     for(int s = 0; s < n; ++s)
-                    {
-                        if(s)
-                            held += ", ";
-                        held += "(" + std::to_string((long long)c[2 * s]) + ", "
-                                + std::to_string((long long)c[2 * s + 1]) + ")";
-                    }
-                    held += n == 1 ? ",)" : ")";
+                        slot_reprs.push_back(rocke_attn_bwd::py_tuple_of_reprs(
+                            {std::to_string((long long)c[2 * s]),
+                             std::to_string((long long)c[2 * s + 1])}));
+                    const std::string held = rocke_attn_bwd::py_tuple_of_reprs(slot_reprs);
                     rocke_i_set_err(b,
                                     ROCKE_ERR_VALUE,
                                     "stats_vec=%d: the C rows of %s are not runs of %d consecutive "
@@ -343,7 +341,7 @@ bool rocke_attn_bwd_batched_stats_rows(rocke_ir_builder_t* b,
     rocke_value_t* base_ws = rocke_attn_bwd_max64(b, mn, c64);
     /* py: _clamp64_to_i32(b, b.sub(rows64, base), b.const_i32(I32_FAR)) */
     rocke_value_t* left64 = rocke_b_sub(b, rows64, base);
-    rocke_value_t* far = rocke_b_const_i32(b, ROCKE_ATTN_I32_FAR);
+    rocke_value_t* far = rocke_b_const_i32(b, ROCKE_ATTENTION_I32_FAR);
     rocke_value_t* rows_left = rocke_attn_bwd_clamp64_to_i32(b, left64, far);
     /* py: elem = b.add(b.mul(as_i64(b, h), rows64), base_ws) */
     rocke_value_t* h64 = rocke_attn_bwd_as_i64(b, rocke_attn_bwd_iv_val(h), false);
@@ -362,7 +360,7 @@ bool rocke_attn_bwd_batched_stats_rows(rocke_ir_builder_t* b,
     /* py: hi = _clamp64_to_i32(b, b.sub(b.sub(total, one64), elem), b.const_i32(I32_FAR)) */
     rocke_value_t* t1 = rocke_b_sub(b, total, one64);
     rocke_value_t* t2 = rocke_b_sub(b, t1, elem);
-    rocke_value_t* far2 = rocke_b_const_i32(b, ROCKE_ATTN_I32_FAR);
+    rocke_value_t* far2 = rocke_b_const_i32(b, ROCKE_ATTENTION_I32_FAR);
     rocke_value_t* hi = rocke_attn_bwd_clamp64_to_i32(b, t2, far2);
     /* py: top = b.sub(hi, b.const_i32(width - 1)) */
     rocke_value_t* cw32 = rocke_b_const_i32(b, width - 1);

@@ -377,7 +377,88 @@ _CONFIGS = {
         num_warps=8,
         tile_size=64,
     ),
+    # cfg56: cfg5 with Q read straight from global memory (K stays in K_lds).
+    56: {
+        "head_size": 128,
+        "block_size": 32,
+        "num_query_heads": 8,
+        "num_kv_heads": 1,
+        "dtype": "bf16",
+        "use_sinks": False,
+        "sliding_window": 0,
+        "has_softcap": False,
+        "num_warps": 2,
+        "block_m_per_warp": 32,
+        "tile_size": 32,
+        "use_mfma_32x32x8": True,
+        "use_transposed_qk_32x32": True,
+        "use_k_single_buffer": False,
+        "use_q_direct_global": True,
+    },
+    # cfg57: cfg5 with K read straight from global memory (the K_lds stub), so Q
+    # is read straight from global memory too.
+    57: {
+        "head_size": 128,
+        "block_size": 32,
+        "num_query_heads": 8,
+        "num_kv_heads": 1,
+        "dtype": "bf16",
+        "use_sinks": False,
+        "sliding_window": 0,
+        "has_softcap": False,
+        "num_warps": 2,
+        "block_m_per_warp": 32,
+        "tile_size": 32,
+        "use_mfma_32x32x8": True,
+        "use_transposed_qk_32x32": True,
+        "use_k_single_buffer": False,
+        "use_k_hbm_direct": True,
+    },
+    # cfg58: fp16 D64, four warps, sinks, K read from global memory.
+    58: {
+        "head_size": 64,
+        "block_size": 32,
+        "num_query_heads": 32,
+        "num_kv_heads": 8,
+        "dtype": "fp16",
+        "use_sinks": True,
+        "sliding_window": 0,
+        "has_softcap": False,
+        "num_warps": 4,
+        "block_m_per_warp": 32,
+        "tile_size": 64,
+        "use_mfma_32x32x8": True,
+        "use_transposed_qk_32x32": True,
+        "use_k_hbm_direct": True,
+    },
+    # cfg59: bf16 D128 single-buffer K with the one-slot transposed softmax state,
+    # K read from global memory (a one-slot K_lds stub).
+    59: {
+        "head_size": 128,
+        "block_size": 64,
+        "num_query_heads": 32,
+        "num_kv_heads": 8,
+        "dtype": "bf16",
+        "use_sinks": False,
+        "sliding_window": 0,
+        "has_softcap": False,
+        "num_seqs": 1,
+        "num_warps": 2,
+        "waves_per_eu": 2,
+        "tile_size": 64,
+        "block_m_per_warp": 32,
+        "use_mfma_32x32x8": True,
+        "use_transposed_qk_32x32": True,
+        "use_transposed_scalar_state": True,
+        "use_transposed_mask_once": True,
+        "use_k_single_buffer": True,
+        "kv_cache_policy": "all",
+        "use_k_hbm_direct": True,
+    },
 }
+# cfg60: cfg57 with V read from global memory too: neither K nor V takes page
+# copies.
+_CONFIGS[60] = {**_CONFIGS[57], "use_v_hbm_direct": True}
 
 # Configs both engines must reject, with the reason each one pins: run_diff
 # requires the regex in both engines' stderr (BOTH_REJECTED alone accepts any

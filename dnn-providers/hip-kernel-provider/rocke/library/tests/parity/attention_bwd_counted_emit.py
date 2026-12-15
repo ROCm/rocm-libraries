@@ -68,6 +68,26 @@ _SPECIAL = (
     ("gfx950", "f16", (16, 8, 64), 0, 8, "early", 4),
 )
 
+# Configs both engines must reject, with the reason each pins: run_diff requires
+# the regex in both engines' stderr. 80 and 81 issue one dQ atomic more than the
+# waits were counted for.
+_EXPECTED_REJECTIONS = {
+    80: r"counted q step failed - issued_atomics=9, expected n_atomics=8",
+    81: r"counted q step failed - issued_atomics=5, expected n_atomics=4",
+    82: r"64 dQ atomics per wave and step exceed the vmcnt field \(63\)",
+    83: r"-1 dQ atomics per wave and step exceed the vmcnt field \(63\)",
+    84: r"no zero for staged type i32",
+    85: r"staged values do not match the tile chunks",
+    89: (
+        r"unsupported vector width for smem_store_vN of bf16: 16 \(allowed: \(2, 4, "
+        r"8\)\)"
+    ),
+    91: (
+        r"unsupported vector width for smem_store_vN of f16: 16 \(allowed: \(2, 4, "
+        r"8\)\)"
+    ),
+}
+
 
 def _configs():
     out = []

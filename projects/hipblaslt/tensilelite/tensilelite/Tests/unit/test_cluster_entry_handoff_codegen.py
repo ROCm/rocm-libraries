@@ -55,8 +55,13 @@ def test_cluster_entry_handoff_codegen(kernels, sia, clone):
         else:
             # The LDS-token rebuild removes the prefetch join. The cycle lead
             # plants the entry handshake earlier, so the first load is preceded
-            # by the zero-iter wait and the shadow-init skip.
-            assert instructions[first_load - 3:first_load] == [
+            # by the zero-iter wait and the shadow-init skip. A tail-folding kernel has no tail-loop barrier
+            # after the previous tile's last LDS reads, so the WAR barrier comes right before the first load.
+            entry = instructions[first_load - 3:first_load]
+            if entry[-2:] == ["s_barrier_signal -1", "s_barrier_wait -1"]:
+                assert "TailFolding" in source, name
+                entry = instructions[first_load - 5:first_load - 2]
+            assert entry == [
                 "s_barrier_wait -3", "s_cbranch_scc1 label_ShadowInitStart", "s_barrier_wait -3",
             ], name
             assert "For stream-k / persistent loop" not in source
@@ -71,9 +76,15 @@ def test_cluster_entry_handoff_codegen(kernels, sia, clone):
 
 @pytest.mark.parametrize("sia", [0, 4])
 @pytest.mark.parametrize("depth_u", [128, 256])
-def test_nonpersistent_cluster_entry_reuses_prefetch_join(tmp_path, sia, depth_u):
+def test_nonpersistent_cluster_entry_reuses_prefetch_join(tmp_path, monkeypatch, sia, depth_u):
     # DU128 has effective PLR0 and needs an entry join. DU256 has effective
     # PLR1: its existing prefetch join is sufficient under the nonzero-K guard.
+    # The orders below are those of the kernel with a K tail loop; this MX kernel
+    # would otherwise fold its K tail (TailFolding), which adds a workgroup barrier
+    # after the entry wait.
+    import sys
+    import tensilelite.SolutionStructs.Solution  # noqa: F401
+    monkeypatch.setattr(sys.modules["tensilelite.SolutionStructs.Solution"], "tailFoldable", lambda state: False)
     config = yaml.safe_load(_CONFIG.read_text())
     forks = config["BenchmarkProblems"][0][1]["ForkParameters"]
     overrides = {

@@ -548,12 +548,9 @@ void rocke_cshuffle_epilogue_store(rocke_ir_builder_t* b,
                     ld_n = rocke_b_add(b, tile_n_base, col_in_atom);
                     idx[0] = ld_m;
                     idx[1] = ld_n;
-                    if(_fp32_out)
-                        rocke_b_smem_store_vN_f32(b, c_smem, idx, 2, elems[i], 1);
-                    else if(_bf16_out)
-                        rocke_b_smem_store_vN(b, c_smem, idx, 2, elems[i], 1);
-                    else
-                        rocke_b_smem_store_vN_f16(b, c_smem, idx, 2, elems[i], 1);
+                    /* store_tile_cshuffle: b.smem_store_vN(base, coords, scalar, 1)
+                     * for every output dtype. */
+                    rocke_b_smem_store_vN(b, c_smem, idx, 2, elems[i], 1);
                 }
             }
         }
@@ -619,8 +616,8 @@ void rocke_cshuffle_epilogue_store(rocke_ir_builder_t* b,
             if(sv == 1)
             {
                 rocke_value_t* vf32 = rocke_b_smem_load_vN(b, c_smem, idx, 2, rocke_f32(), 1);
-                rocke_value_t* off = rocke_b_const_i32(b, 0);
-                rocke_b_buffer_store_f32(b, d_rsrc, safe, off, rocke_b_vec_extract(b, vf32, 0));
+                rocke_b_buffer_store_f32(
+                    b, d_rsrc, safe, rocke_b_const_i32(b, 0), rocke_b_vec_extract(b, vf32, 0));
             }
             else
             {
@@ -635,8 +632,8 @@ void rocke_cshuffle_epilogue_store(rocke_ir_builder_t* b,
                 /* One element, as Python: a 2-wide load at the last column
                  * reads past the end of the C tile row. */
                 rocke_value_t* vbf = rocke_b_smem_load_vN(b, c_smem, idx, 2, rocke_bf16(), 1);
-                rocke_value_t* off = rocke_b_const_i32(b, 0);
-                rocke_b_buffer_store_bf16(b, d_rsrc, safe, off, rocke_b_vec_extract(b, vbf, 0));
+                rocke_b_buffer_store_bf16(
+                    b, d_rsrc, safe, rocke_b_const_i32(b, 0), rocke_b_vec_extract(b, vbf, 0));
             }
             else
             {
@@ -845,12 +842,9 @@ void rocke_cshuffle_epilogue_atomic_store_addr(rocke_ir_builder_t* b,
                     ld_n = rocke_b_add(b, tile_n_base, col_in_atom);
                     idx[0] = ld_m;
                     idx[1] = ld_n;
-                    if(_fp32_out)
-                        rocke_b_smem_store_vN_f32(b, c_smem, idx, 2, elems[i], 1);
-                    else if(_bf16_out)
-                        rocke_b_smem_store_vN(b, c_smem, idx, 2, elems[i], 1);
-                    else
-                        rocke_b_smem_store_vN_f16(b, c_smem, idx, 2, elems[i], 1);
+                    /* store_tile_cshuffle: b.smem_store_vN(base, coords, scalar, 1)
+                     * for every output dtype. */
+                    rocke_b_smem_store_vN(b, c_smem, idx, 2, elems[i], 1);
                 }
             }
         }

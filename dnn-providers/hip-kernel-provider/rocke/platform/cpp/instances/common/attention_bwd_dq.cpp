@@ -412,19 +412,7 @@ std::string dq_kernel_name(const Spec& s)
     for(const auto& kv : non_default_fields(s))
         if(std::find(in_base.begin(), in_base.end(), kv.first) == in_base.end())
             items.push_back(kv);
-    std::stable_sort(
-        items.begin(), items.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-    if(items.empty())
-        return base;
-    std::string r = "[";
-    for(size_t i = 0; i < items.size(); ++i)
-    {
-        if(i)
-            r += ", ";
-        r += "(" + py_repr(items[i].first) + ", " + items[i].second + ")";
-    }
-    r += "]";
-    return base + "_" + sha1_hex(r).substr(0, 10);
+    return salted_kernel_name(base, std::move(items));
 }
 
 /* AttnBwdSpec.dq_spec(**knobs) */
@@ -1103,7 +1091,7 @@ rocke_kernel_def_t* emit_dq(Dq& m)
     int fm = rocke_attn_bwd_block_gemm_frags_m(g4t), fn = rocke_attn_bwd_block_gemm_frags_n(g4t);
     std::vector<V> dq((size_t)fm * fn);
     need(b, rocke_attn_bwd_dq_step_zero_dq(&m.step, b, dq.data()));
-    static const char* const names[3] = {"k", "ki_", "ke_"};
+    static const char* const names[3] = {"k", "ki", "ke"};
     for(size_t ri = 0; ri < ranges.size(); ++ri)
     {
         const Range& r = ranges[ri];

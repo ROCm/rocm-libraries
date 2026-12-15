@@ -44,6 +44,7 @@
 #include <stdint.h>
 
 #include "rocke/arch_target.h" /* rocke_mma_op_t */
+#include "rocke/helper_rocke.helpers.attention_arch_caps.h" /* lead wait states */
 #include "rocke/ir.h"
 
 #ifdef __cplusplus
@@ -150,8 +151,9 @@ rocke_status_t
 
 /* ------------------------------------------------------- asm MFMA route */
 
-/* ASM_MFMA_VALU_LEAD_WAIT_STATES. */
-#define ROCKE_ATTN_BWD_ASM_MFMA_VALU_LEAD_WAIT_STATES 2
+/* ASM_MFMA_VALU_LEAD_WAIT_STATES, re-exported from the attention capability
+ * table as Python's _attention_bwd_caps re-exports it. */
+#define ROCKE_ATTN_BWD_ASM_MFMA_VALU_LEAD_WAIT_STATES ROCKE_ATTN_ASM_MFMA_VALU_LEAD_WAIT_STATES
 
 /* AGPR_ASM_TAIL_NOP.get(atom_k): the s_nop count, or -1 for a K the mapping
  * does not hold (Python None). */
@@ -237,9 +239,16 @@ inline std::string py_repr(const std::string& s)
 {
     return py_repr(s.c_str());
 }
-/* repr() of a tuple of str / int ("('a',)" for one element). */
+/* repr() of a tuple of str / int ("('a',)" for one element); the int form is
+ * the core's rocke_i_int_tuple_repr. */
 std::string py_tuple(const std::vector<std::string>& items);
 std::string py_tuple(const std::vector<int>& items);
+std::string py_tuple(const char* const* items, int count);
+/* repr() of a tuple whose elements are already spelled as Python reprs
+ * ("(x,)" for one element): the str forms above and the backward's nested
+ * tuple reprs (pairs, tuples of pairs) build on it; the int form is the
+ * core's rocke_i_int_tuple_repr. */
+std::string py_tuple_of_reprs(const std::vector<std::string>& reprs);
 /* repr() of a list of int. */
 std::string py_list(const std::vector<int>& items);
 /* Python's a // b, a % b and helpers.spec.ceil_div on host ints. The

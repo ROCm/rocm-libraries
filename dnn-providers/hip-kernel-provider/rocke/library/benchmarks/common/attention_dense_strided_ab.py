@@ -18,15 +18,16 @@ a run has two steps:
    sentinel must appear exactly where the views put it). Per case it also keeps the
    shape it was built for, and the size of the largest segment-workspace buffer the
    runner asked for. The export file is JSON-flow YAML. An export never asks a device
-   (it is torch-free and may run on a host without one): its specs are built for
+   (it may run on a host without one): its specs are built for
    ``--num-cus`` (default: the arch's entry of ``rocke.helpers.split_k.ARCH_NUM_CUS``),
    and it records that count.
    ``run`` passes its own count (the device's) to the exports it starts and refuses an
    export file built for another count, another arch, another shape of a case, or
    another compiler than the baseline's, so export by hand with the CU count of the
    part that will time it, in the environment that will time it.
-2. **Time** (``run``; this process, torch): per case one set of buffers (inputs from a
-   fixed seed, decoy data around the views, NaN in O, the segment workspace); every
+2. **Time** (``run``; this process, through rocKE's HIP runtime, host data in numpy):
+   per case one set of device buffers (inputs from a fixed seed, decoy data around the
+   views, NaN in O, the segment workspace); every
    arm's code objects are loaded into the process with the pointer slots patched to
    those buffers, and the A/A' control (``--control``) is the baseline's code objects
    loaded a second time. ``--rounds`` rounds in a balanced mirrored order, one
@@ -49,8 +50,8 @@ holds decoy data (random for inputs, NaN for O), so a kernel that reads or write
 outside its view gives a wrong output.
 
 Modes: ``export`` (one tree -> ``--out``; ``--list``: specs only); ``--list`` (CPU, no
-torch: every case's factory choice in every arm tree, against ``expect``, and spec
-identity across arms); ``--dry-run`` (CPU, no torch, no compiler: a stand-in code
+device: every case's factory choice in every arm tree, against ``expect``, and spec
+identity across arms); ``--dry-run`` (CPU, no device, no compiler: a stand-in code
 object, synthetic times, stubbed checks; export, kernarg patching, schedule,
 statistics and output are real, but the bar never reads PASS); a GPU run (default);
 ``bar RESULT`` (the speed bar of a finished result).
@@ -75,7 +76,11 @@ times). ``--list`` exits 0, or 1 when a factory choice differs from ``expect``, 
 arms' specs differ, or an export imported torch; ``export`` exits 0. Both exit 2 on
 refused input, as ``run`` does. A Python traceback is a bug in the harness, not a
 verdict; it exits 1, as any uncaught exception does.
+
+No part of the harness imports torch, and an export records whether its tree's code
+did (``torch_imported``); ``--list`` fails an arm whose export did.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -103,6 +108,8 @@ import zlib
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import Any
 
+import numpy as np
+
 __all__ = [
     "ARCHES",
     "LABEL_RE",
@@ -119,6 +126,7 @@ __all__ = [
     "build_parser",
     "build_spec",
     "capturing",
+    "case_inputs",
     "case_seed",
     "case_signature",
     "check_export",
@@ -126,7 +134,6 @@ __all__ = [
     "export_arm",
     "export_case",
     "identities_equal",
-    "kernarg_layout",
     "kv_segments_rule",
     "layout_plan",
     "load_export",
@@ -136,9 +143,11 @@ __all__ = [
     "main",
     "make_request",
     "order_schedule",
+    "output_check",
     "parse_arms",
     "patch_kernarg",
     "ref_rows_plan",
+    "reference_rows",
     "resolve_num_cus",
     "resolve_rocke_root",
     "round_up_rounds",
@@ -184,7 +193,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 # --------------------------------------------------------------------------- #
-# Pure helpers (no tree imports, no torch)
+# Pure helpers (no tree imports)
 # --------------------------------------------------------------------------- #
 
 
@@ -351,7 +360,7 @@ def layout_plan(layout: str, shape: dict[str, Any]) -> dict[str, Any]:
         }
 
     def packed(name: str) -> tuple[int, int, int, int]:
-        b, s, h, d = dims[name]
+        _, s, h, d = dims[name]
         return (s * h * d, h * d, d, 1)
 
     if layout == "bshd":
@@ -465,6 +474,7 @@ def tree_head(root: str) -> str | None:
             text=True,
             timeout=60,
             env=dict(os.environ, GIT_NO_LAZY_FETCH="1"),
+            check=False,
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -472,7 +482,7 @@ def tree_head(root: str) -> str | None:
 
 
 # --------------------------------------------------------------------------- #
-# Worker side: specs from the tree's own factory (CPU, no torch)
+# Worker side: specs from the tree's own factory (CPU, no device)
 # --------------------------------------------------------------------------- #
 
 
@@ -638,51 +648,32 @@ def sentinel_bases(buffers: Sequence[str]) -> dict[str, int]:
 
 
 class SentinelView:
-    """What the runner reads of a tensor (``shape``, ``stride()``, ``data_ptr()``,
-    ``device``), at a sentinel address: nothing is behind it."""
+    """What the runner reads of a device array (``shape``, ``stride()``,
+    ``data_ptr()``, ``device``), at a sentinel address: nothing is behind it, and no
+    device either (``device`` is None)."""
 
-    is_cuda = True
+    device = None
 
     def __init__(
-        self,
-        base: int,
-        offset: int,
-        size: Sequence[int],
-        stride: Sequence[int],
-        device: Any = None,
+        self, base: int, offset: int, size: Sequence[int], stride: Sequence[int]
     ) -> None:
         self._ptr = base + ELEM_BYTES * offset
         self.shape = tuple(size)
         self._stride = tuple(stride)
-        self.device = device
 
     def data_ptr(self) -> int:
         """The sentinel address of the first element."""
         return self._ptr
 
     def stride(self, dim: int | None = None) -> tuple[int, ...] | int:
-        """The strides in elements (one of them with ``dim``), as torch reports."""
+        """The strides in elements (one of them with ``dim``), as a device array
+        reports them."""
         return self._stride if dim is None else self._stride[dim]
 
     def is_contiguous(self) -> bool:
         """Whether the view is the packed ``[B, S, H, D]`` layout."""
-        b, s, h, d = self.shape
+        _, s, h, d = self.shape
         return self._stride == (s * h * d, h * d, d, 1)
-
-
-def kernarg_layout(signature: Sequence[dict[str, str]]) -> list[tuple[str, str, int]]:
-    """``(name, type, offset)`` of every kernel argument, at its natural alignment
-    (the layout ``rocke.runtime.packing`` packs)."""
-    from rocke.runtime.packing import SCALAR_ARG_FORMATS
-
-    out, off = [], 0
-    for arg in signature:
-        ty = str(arg["type"])
-        size, align = (8, 8) if ty.startswith("ptr<") else SCALAR_ARG_FORMATS[ty][1:]
-        off += (-off) % align
-        out.append((str(arg["name"]), ty, off))
-        off += size
-    return out
 
 
 def locate_pointer_slots(
@@ -698,12 +689,13 @@ def locate_pointer_slots(
     allocated itself; equal addresses share a group, numbered through ``workspace``,
     which is shared by all launches of a case). Asserts that each slot holds the
     address the runner was given and that no sentinel sits anywhere else."""
-    from rocke.runtime.packing import device_pointer
+    from rocke.runtime.packing import device_pointer, kernarg_slots
 
     slots, taken = [], set()
-    for name, ty, off in kernarg_layout(signature):
-        if not ty.startswith("ptr<"):
+    for slot in kernarg_slots(signature):
+        if not slot.type.startswith("ptr<"):
             continue
+        name, off = slot.name, slot.offset
         ptr = device_pointer(values[name])
         if struct.unpack_from("<Q", kernarg, off)[0] != ptr:
             raise AssertionError(f"kernarg {name} at {off} is not the address given")
@@ -762,71 +754,54 @@ class _WorkspaceAddresses:
 
 
 class _Capture:
-    """Stands in for the HIP runtime while a tree's runner runs: ``load_module`` keeps
-    the code object, every launch is recorded (kernel name, code object, grid, block,
-    kernarg bytes, pointer slots) and nothing is launched."""
+    """Stands in for the HIP runtime while a tree's runner runs: every launch the
+    launcher accepts is recorded (kernel name, code object, grid, block, kernarg
+    bytes, pointer slots) from its :class:`~rocke.runtime.launcher.LaunchRecord`,
+    and nothing is launched. ``runtime_launches`` counts the launches that reached
+    the runtime, so :func:`capturing` can refuse one that bypassed the launcher."""
 
     def __init__(self, bases: dict[str, int]) -> None:
         self.bases = bases
         self.launches: list[dict[str, Any]] = []
         self.workspace: dict[int, int] = {}
-        self._call: dict[str, Any] = {}
+        self.runtime_launches = 0
 
-    def load_module(self, blob: bytes) -> Any:
-        """A module whose ``get_function`` returns the code object and the name."""
-
-        class Module:
-            def get_function(self, name: str) -> tuple[bytes, str]:
-                return (bytes(blob), name)
-
-        return Module()
-
-    def launch_blocking(
-        self,
-        fn: tuple[bytes, str],
-        grid: Sequence[int],
-        block: Sequence[int],
-        args: bytes,
-        *,
-        shared_bytes: int = 0,
-        stream: int = 0,
-        **_: Any,
-    ) -> None:
-        """Record one launch: kernel, code object, geometry, kernarg, pointer slots."""
-        blob, name = fn
-        kernarg = bytes(args)
-        slots = locate_pointer_slots(
-            self._call["signature"],
-            self._call["values"],
-            kernarg,
-            self.bases,
-            self.workspace,
-        )
+    def record(self, launch: Any) -> None:
+        """Record one accepted launch (a ``LaunchRecord``)."""
         self.launches.append(
             {
-                "kernel": name,
-                "hsaco": base64.b64encode(blob).decode("ascii"),
-                "grid": list(grid),
-                "block": list(block),
-                "shared": int(shared_bytes),
-                "kernarg": base64.b64encode(kernarg).decode("ascii"),
-                "slots": slots,
+                "kernel": launch.kernel_name,
+                "hsaco": base64.b64encode(launch.hsaco).decode("ascii"),
+                "grid": list(launch.grid),
+                "block": list(launch.block),
+                "shared": launch.shared_bytes,
+                "kernarg": base64.b64encode(launch.kernarg).decode("ascii"),
+                "slots": locate_pointer_slots(
+                    launch.signature,
+                    launch.values,
+                    launch.kernarg,
+                    self.bases,
+                    self.workspace,
+                ),
             }
         )
 
-    def launch(
-        self,
-        fn: tuple[bytes, str],
-        grid: Sequence[int],
-        block: Sequence[int],
-        args: bytes,
-        *,
-        shared_bytes: int = 0,
-        stream: int = 0,
-        **_: Any,
-    ) -> None:
-        """An asynchronous launch is recorded like a blocking one."""
-        self.launch_blocking(fn, grid, block, args, shared_bytes=shared_bytes)
+    def load_module(self, blob: bytes) -> Any:
+        """A module whose ``get_function`` returns the kernel's name."""
+
+        class Module:
+            def get_function(self, name: str) -> str:
+                return name
+
+        return Module()
+
+    def launch_blocking(self, *_: Any, **__: Any) -> None:
+        """Nothing is launched; :meth:`record` has the launch."""
+        self.runtime_launches += 1
+
+    def launch(self, *_: Any, **__: Any) -> None:
+        """Nothing is launched; :meth:`record` has the launch."""
+        self.runtime_launches += 1
 
     def retain_for_stream(self, *_: Any) -> None:
         """Nothing is launched, so nothing needs to outlive the call."""
@@ -836,35 +811,49 @@ class _Capture:
 def capturing(bases: dict[str, int], dry_run: bool) -> Iterator[_Capture]:
     """Route every kernel launch of the runner into a :class:`_Capture` (and with
     ``dry_run`` replace the compiler by a stand-in that returns a placeholder code
-    object), restoring everything on exit."""
+    object), for the length of the scope. Use it in a process of its own (the
+    export command): launchers the runners cache inside the scope keep the
+    recorder's handles. A launch that reached the runtime without passing a
+    launcher's checks cannot be recorded: that is a refusal when the scope ends."""
     import rocke.helpers.compile as rcompile
     import rocke.runtime.launcher as rlauncher
 
+    seams = (
+        (rlauncher, "use_runtime"),
+        (rlauncher, "observe_launches"),
+        (rcompile, "use_compiler"),
+    )
+    missing = [
+        f"{module.__name__}.{name}"
+        for module, name in seams
+        if not hasattr(module, name)
+    ]
+    if missing:
+        raise SystemExit(
+            f"cannot record this arm's launches: its rocke has no "
+            f"{', '.join(missing)}; export the arm from a tree that has them"
+        )
     cap = _Capture(bases)
-    real_call = rlauncher.KernelLauncher.__call__
-    real_runtime = rlauncher._runtime
-    real_compile = rcompile.compile_kernel
 
-    def call(self: Any, values: Mapping[str, Any], *, config: Any) -> Any:
-        cap._call = {"signature": self._signature, "values": dict(values)}
-        return real_call(self, values, config=config)
-
-    def stand_in(kernel: Any, **_: Any) -> types.SimpleNamespace:
-        return types.SimpleNamespace(
+    def stand_in(kernel: Any, **_: Any) -> Any:
+        return rcompile.KernelArtifact(
+            kernel=kernel,
+            ir_text="",
+            llvm_text="",
             hsaco=b"dry-run code object " + kernel.name.encode(),
-            kernel_name=kernel.name,
         )
 
-    rlauncher.KernelLauncher.__call__ = call
-    rlauncher._runtime = lambda: cap
-    if dry_run:
-        rcompile.compile_kernel = stand_in
-    try:
+    with contextlib.ExitStack() as scope:
+        scope.enter_context(rlauncher.use_runtime(cap))
+        scope.enter_context(rlauncher.observe_launches(cap.record))
+        if dry_run:
+            scope.enter_context(rcompile.use_compiler(stand_in))
         yield cap
-    finally:
-        rlauncher.KernelLauncher.__call__ = real_call
-        rlauncher._runtime = real_runtime
-        rcompile.compile_kernel = real_compile
+    if cap.runtime_launches != len(cap.launches):
+        raise SystemExit(
+            f"cannot record this arm's launches: {cap.runtime_launches} reached the "
+            f"runtime but {len(cap.launches)} passed a KernelLauncher's checks"
+        )
 
 
 def _arch_num_cus(arch: str) -> int:
@@ -905,16 +894,20 @@ def export_case(
     bases = sentinel_bases(plan["buffers"])
     runner = kmod.run_attention_dense_torch
     extra: dict[str, Any] = {}
-    device = None
     allocator: _WorkspaceAddresses | None = None
     if int(getattr(spec, "kv_segments", 1)) > 1:
-        if "workspace_allocator" in inspect.signature(runner).parameters:
-            allocator = _WorkspaceAddresses()  # no torch, nothing allocated
-            extra["workspace_allocator"] = allocator
-        elif "torch" in sys.modules:
-            device = "cpu"  # an older runner allocates the workspace with torch
+        if "workspace_allocator" not in inspect.signature(runner).parameters:
+            # Such a runner allocates its workspace itself, on a real device.
+            return dict(
+                out,
+                status="refused",
+                reason="the runner takes no workspace_allocator, so its KV-split "
+                "launches cannot be recorded without a device",
+            )
+        allocator = _WorkspaceAddresses()  # nothing is allocated
+        extra["workspace_allocator"] = allocator
     views = {
-        n: SentinelView(bases[v["buffer"]], v["offset"], v["size"], v["stride"], device)
+        n: SentinelView(bases[v["buffer"]], v["offset"], v["size"], v["stride"])
         for n, v in plan["views"].items()
     }
     with capturing(bases, args.dry_run) as cap:
@@ -949,7 +942,7 @@ def export_case(
         status="ok",
         launches=cap.launches,
         workspace_groups=len(cap.workspace),
-        # None: a runner that allocates its own workspace (the size is not visible).
+        # None: no KV split, so no workspace.
         workspace_bytes=None if allocator is None else allocator.max_bytes,
         strides=plan["strides"],
     )
@@ -964,13 +957,6 @@ def export_arm(args: argparse.Namespace) -> int:
         [x for x in args.layouts.split(",") if x],
         [x for x in args.only.split(",") if x],
     )
-    if not (args.dry_run or args.list):
-        try:  # torch first: the compiler is then the one the torch wheel bundles
-            from rocke.runtime.comgr import prefer_bundled_lib
-
-            prefer_bundled_lib()
-        except ImportError:
-            pass
     kmod = importlib.import_module(f"kernels.{args.arch}.attention_dense")
     records = []
     for c in cases:
@@ -1136,13 +1122,141 @@ def check_export(
 # --------------------------------------------------------------------------- #
 
 
+def _strided_window(
+    buffer: np.ndarray, view: dict[str, Any], writeable: bool = False
+) -> np.ndarray:
+    """``view`` (a :func:`layout_plan` view: element offset, size and strides) of a
+    flat host ``buffer``, as a numpy view of its elements (no copy)."""
+    return np.lib.stride_tricks.as_strided(
+        buffer[int(view["offset"]) :],
+        shape=tuple(view["size"]),
+        strides=tuple(int(s) * buffer.itemsize for s in view["stride"]),
+        writeable=writeable,
+    )
+
+
+def case_inputs(
+    case: dict[str, Any], plan: dict[str, Any], seed: int
+) -> dict[str, np.ndarray]:
+    """The host contents of every backing buffer of ``case`` (flat arrays in its
+    storage dtype: ``float16``, or the raw ``uint16`` bits of bf16, as
+    :func:`rocke.numeric.storage.encode` stores them): the elements of the Q, K and
+    V views drawn from the shape's seed (:func:`case_seed`, so every layout of a
+    shape holds the same values), NaN in O, and decoy data (random, from another
+    stream of the same seed) in every element no view covers, so a kernel that
+    reads or writes outside its views gives a wrong output."""
+    from rocke.numeric.storage import encode, host_dtype
+
+    dtype = case["dtype"]
+    shape_seed = case_seed(seed, case["id"])
+    data, decoy = np.random.default_rng(shape_seed), np.random.default_rng(
+        [shape_seed, 1]
+    )
+    o_key = plan["views"]["o"]["buffer"]
+    covered = dict.fromkeys(plan["buffers"], 0)
+    for view in plan["views"].values():
+        covered[view["buffer"]] += math.prod(view["size"])
+    buffers = {}
+    for key, numel in plan["buffers"].items():
+        if key == o_key:
+            buffers[key] = encode(np.full(numel, np.nan, dtype=np.float32), dtype)
+        elif covered[key] < numel:
+            buffers[key] = encode(decoy.standard_normal(numel, np.float32), dtype)
+        else:  # the views cover every element: no decoy to draw
+            buffers[key] = np.empty(numel, dtype=host_dtype(dtype))
+    for name in ("q", "k", "v"):
+        view = plan["views"][name]
+        values = data.standard_normal(tuple(view["size"]), np.float32)
+        window = _strided_window(buffers[view["buffer"]], view, writeable=True)
+        window[...] = encode(values, dtype)
+    return buffers
+
+
+def _subset_index(case: dict[str, Any]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """``(batches[P, 1], rows[1, R], heads[P, 1])``: the :func:`ref_rows_plan`
+    subset as broadcasting indices into a ``[B, S, H, D]`` view."""
+    pairs, rows = ref_rows_plan(case)
+    batches, heads = (np.asarray(axis)[:, None] for axis in zip(*pairs))
+    return batches, np.asarray(rows)[None, :], heads
+
+
+def reference_rows(
+    case: dict[str, Any], plan: dict[str, Any], buffers: Mapping[str, np.ndarray]
+) -> np.ndarray:
+    """The fp64 attention output of the reference subset (:func:`ref_rows_plan`):
+    ``[pairs, rows, D]``, from the stored inputs in ``buffers`` (as
+    :func:`case_inputs` makes them). Computed by rocKE's SDPA oracle
+    (:func:`rocke.numeric.sdpa_reference.sdpa_reference`) on the subset's query rows
+    against every key, the mask given as an additive bias so that each row keeps
+    its own position."""
+    from rocke.numeric.sdpa_reference import sdpa_reference
+    from rocke.numeric.storage import decode
+
+    dtype, sq, sk = case["dtype"], int(case["sq"]), int(case["sk"])
+    batches, rows, heads = _subset_index(case)
+    kv_heads = heads // (int(case["hq"]) // int(case["hkv"]))
+    keys = np.arange(sk)[None, :]
+
+    def gather(name: str, at: np.ndarray, head: np.ndarray) -> np.ndarray:
+        view = plan["views"][name]
+        window = _strided_window(buffers[view["buffer"]], view)
+        return decode(window[batches, at, head], dtype)[:, None]  # [P, 1, S, D]
+
+    bias = None
+    if case["mask"] != "none":
+        offset = sk - sq if case["mask"] == "causal_br" else 0
+        bias = np.where(keys > rows[0][:, None] + offset, -np.inf, 0.0)
+    out, _ = sdpa_reference(
+        gather("q", rows, heads),
+        gather("k", keys, kv_heads),
+        gather("v", keys, kv_heads),
+        scale=1.0 / math.sqrt(float(case["d"])),
+        bias=bias,
+    )
+    return out[:, 0]
+
+
+def output_check(
+    case: dict[str, Any],
+    plan: dict[str, Any],
+    o_buffer: np.ndarray,
+    reference: np.ndarray,
+) -> dict[str, Any]:
+    """The numeric gate of one arm's output, from the host contents of the O
+    buffer: the largest absolute error on the reference subset against
+    ``reference`` (:func:`reference_rows`; infinite when an output there is not
+    finite), whether any element of O is NaN, ``pass`` (no NaN and that error
+    within ``TOL``) and the SHA-256 of O's elements in logical order."""
+    from rocke.numeric.storage import decode
+
+    dtype = case["dtype"]
+    elements = np.ascontiguousarray(_strided_window(o_buffer, plan["views"]["o"]))
+    values = decode(elements, dtype)
+    batches, rows, heads = _subset_index(case)
+    error = np.abs(values[batches, rows, heads].astype(np.float64) - reference)
+    worst = float(error.max()) if np.isfinite(error).all() else math.inf
+    nan = bool(np.isnan(values).any())
+    tol = TOL[dtype]
+    return {
+        "max_abs": worst,
+        "tol": tol,
+        "rows": int(rows.size),
+        "heads": int(batches.size),
+        "nan_in_output": nan,
+        "pass": (not nan) and worst <= tol,
+        "o_hash": hashlib.sha256(elements.tobytes()).hexdigest(),
+    }
+
+
 class Unit:
     """One arm's launches of a case, loaded into this process: one module per launch
     (the control arm loads the baseline's code objects a second time, so its modules
-    are distinct), pointer slots patched to this case's buffers."""
+    are distinct), pointer slots patched to this case's buffers, and the HIP graph
+    of its timed launches once captured."""
 
     def __init__(self, calls: list[Callable[[], Any]], modules: list[Any]) -> None:
-        self.calls, self.modules, self.graph = calls, modules, None
+        self.calls, self.modules = calls, modules
+        self.graph: Any = None  # a rocke.runtime.hip_module.Graph once captured
 
     def run(self) -> None:
         """Launch every call of the arm once, in order."""
@@ -1151,9 +1265,11 @@ class Unit:
 
 
 class Bench:
-    """The timing process: one set of buffers per case, the fp64 reference subset, the
-    arms' units, the HIP-graph replay. ``dry`` replaces the device by synthetic times
-    and stubbed checks (the kernarg patching still runs, on made-up addresses)."""
+    """The timing process: one set of device buffers per case, the fp64 reference
+    subset, the arms' units, the HIP-graph replay, all through rocKE's HIP runtime
+    on one stream of its own. ``dry`` replaces the device by synthetic times and
+    stubbed checks (the kernarg patching still runs, on made-up addresses).
+    :meth:`close` releases the stream and its timing events."""
 
     def __init__(self, args: argparse.Namespace) -> None:
         self.args, self.dry = args, bool(args.dry_run)
@@ -1163,28 +1279,26 @@ class Bench:
         self.refuse = _parse_label_map(args.dry_run_refuse)
         self.wrong = _parse_label_map(args.dry_run_wrong)
         self.rng = random.Random(f"{args.seed}")
-        self.torch = None
         if self.dry:
             return
-        import torch
+        from rocke.runtime.hip_module import Runtime, get_device_count
 
-        try:  # torch first: HIP is then the one the torch wheel bundles
-            from rocke.runtime.comgr import prefer_bundled_lib
+        if get_device_count() == 0:
+            raise SystemExit("no HIP device visible (or pass --dry-run)")
+        self.rt = Runtime()
+        # Every launch and graph goes on this stream. It is ordered against the
+        # null stream, so the blocking host copies of the buffers (which run
+        # there) are ordered against the launches too.
+        self.stream = self.rt.create_stream()
+        self.start, self.stop = self.rt.event(), self.rt.event()
 
-            prefer_bundled_lib()
-        except ImportError:
-            pass
-        from rocke.runtime.hip_module import Runtime
-
-        if not torch.cuda.is_available():
-            raise SystemExit("no HIP device visible to torch")
-        self.torch, self.rt = torch, Runtime()
-        self.device = torch.device("cuda", 0)
-        self.stream = torch.cuda.Stream()
-        torch.cuda.set_stream(
-            self.stream
-        )  # every torch operation and graph on ONE stream
-        self.handle = int(self.stream.cuda_stream)
+    def close(self) -> None:
+        """Release the stream and the timing events (nothing to do in a dry run)."""
+        if self.dry:
+            return
+        for event in (self.start, self.stop):
+            event.destroy()
+        self.rt.destroy_stream(self.stream)
 
     # ---- device description ---------------------------------------------------- #
 
@@ -1192,13 +1306,13 @@ class Bench:
         """The device (or the dry-run stand-in) as recorded in the result's meta."""
         if self.dry:
             return {"device_name": "dry-run (CPU)", "cu_count": None, "gcn_arch": None}
-        props = self.torch.cuda.get_device_properties(0)
+        from rocke.runtime import hip_module
+
+        device = hip_module.current_device()
         return {
-            "device_name": self.torch.cuda.get_device_name(0),
-            "cu_count": int(props.multi_processor_count),
-            "gcn_arch": getattr(props, "gcnArchName", None),
-            "torch_version": self.torch.__version__,
-            "hip_version": getattr(self.torch.version, "hip", None),
+            "device_name": hip_module.get_device_name(device),
+            "cu_count": hip_module.get_device_num_cus(device),
+            "gcn_arch": hip_module.get_device_target_id(device),
         }
 
     # ---- one case ------------------------------------------------------------- #
@@ -1206,46 +1320,27 @@ class Bench:
     def prepare(
         self, case: dict[str, Any], plan: dict[str, Any], groups: int, ws_bytes: int
     ) -> None:
-        """Buffers (inputs from the fixed seed, decoy data around the views, NaN in O),
-        the segment workspace and the fp64 reference subset of ``case``."""
+        """Buffers (:func:`case_inputs`: inputs from the fixed seed, decoy data
+        around the views, NaN in O), the segment workspace and the fp64 reference
+        subset (:func:`reference_rows`) of ``case``."""
         self.case, self.plan = case, plan
-        self.scale = 1.0 / math.sqrt(float(case["d"]))
         if self.dry:
             self.pointers = {
                 k: 0x1000_0000 * (i + 1) for i, k in enumerate(sorted(plan["buffers"]))
             }
             self.workspace = [0x9000_0000 + 0x100_0000 * g for g in range(groups)]
             return
-        torch = self.torch
-        dt = {"fp16": torch.float16, "bf16": torch.bfloat16}[case["dtype"]]
-        seed = case_seed(self.args.seed, case["id"])
-        gen = torch.Generator(device="cpu").manual_seed(seed)
-        gdev = torch.Generator(device=self.device).manual_seed(seed)
-        bufs = {}
-        for key, numel in plan["buffers"].items():
-            buf = torch.empty(numel, dtype=dt, device=self.device)
-            if key == "o":
-                buf.fill_(float("nan"))
-            else:
-                buf.normal_(generator=gdev)
-            bufs[key] = buf
-        views = {
-            n: bufs[v["buffer"]].as_strided(v["size"], v["stride"], v["offset"])
-            for n, v in plan["views"].items()
-        }
-        for n in ("q", "k", "v"):
-            data = torch.randn(
-                *plan["views"][n]["size"], generator=gen, dtype=torch.float32
-            )
-            views[n].copy_(data.to(self.device, dt))
-        self.bufs, self.views = bufs, views
-        self.pointers = {k: int(b.data_ptr()) for k, b in bufs.items()}
-        self.ws = [
-            torch.empty(ws_bytes, dtype=torch.uint8, device=self.device)
-            for _ in range(groups)
-        ]
-        self.workspace = [int(w.data_ptr()) for w in self.ws]
-        self.ref = self._ref_subset()
+        from rocke.runtime.device_array import DeviceArray
+        from rocke.runtime.launcher import DeviceMem
+
+        host = case_inputs(case, plan, self.args.seed)
+        self.ref = reference_rows(case, plan, host)
+        self.o_key = plan["views"]["o"]["buffer"]
+        self.o_poison = host[self.o_key]  # NaN: written into O before every check
+        self.bufs = {k: DeviceArray(v, case["dtype"]) for k, v in host.items()}
+        self.ws = [DeviceMem(ws_bytes) for _ in range(groups)]
+        self.pointers = {k: int(b.data_ptr()) for k, b in self.bufs.items()}
+        self.workspace = [int(w.ptr()) for w in self.ws]
 
     def load(self, launches: Sequence[dict[str, Any]]) -> Unit:
         """An arm's launches of the case as a :class:`Unit` (kernargs patched to this
@@ -1270,7 +1365,7 @@ class Bench:
                     tuple(ln["block"]),
                     kernarg,
                     shared_bytes=ln["shared"],
-                    stream=self.handle,
+                    stream=self.stream,
                 )
             )
             modules.append(module)
@@ -1280,38 +1375,18 @@ class Bench:
         """Drop the case's buffers and graphs (the loaded modules stay)."""
         if self.dry:
             return
-        self.stream.synchronize()
-        for u in units:  # the modules stay loaded: a graph may still name their kernels
-            u.graph = None
-        self.bufs = self.views = self.ws = self.ref = None
-        self.torch.cuda.empty_cache()
+        self.rt.wait_stream(self.stream)
+        for u in units:
+            if u.graph is not None:
+                u.graph.destroy()
+                u.graph = None
+        self.bufs = self.ws = self.ref = self.o_poison = None
 
     # ---- numeric gate ------------------------------------------------------------ #
 
-    def _ref_subset(self) -> dict[tuple[int, int], Any]:
-        """fp64 attention for the subset rows: {(b, h): [rows, D] float64}."""
-        torch, case = self.torch, self.case
-        pairs, rows = ref_rows_plan(case)
-        Hq, Hkv, Sq, Sk = (int(case[k]) for k in ("hq", "hkv", "sq", "sk"))
-        group = Hq // Hkv
-        r = torch.tensor(rows, device=self.device)
-        out = {}
-        for b, h in pairs:
-            qr = self.views["q"][b, r, h, :].double()
-            kk = self.views["k"][b, :, h // group, :].double()
-            vv = self.views["v"][b, :, h // group, :].double()
-            s = (qr @ kk.T) * float(self.scale)
-            if case["mask"] != "none":
-                off = Sk - Sq if case["mask"] == "causal_br" else 0
-                keys = torch.arange(Sk, device=self.device)
-                s = s.masked_fill(keys[None, :] > (r[:, None] + off), float("-inf"))
-            out[(b, h)] = torch.softmax(s, dim=-1) @ vv
-        return out
-
     def check(self, label: str, unit: Unit) -> dict[str, Any]:
         """Run the arm once into a NaN-filled O and compare with the reference
-        subset."""
-        tol = TOL[self.case["dtype"]]
+        subset (:func:`output_check`)."""
         if self.dry:
             bad = _matches(self.wrong.get(label, []), self.case)
             digest = hashlib.sha256(
@@ -1319,35 +1394,18 @@ class Bench:
             ).hexdigest()
             return {
                 "max_abs": 1.0 if bad else 0.0,
-                "tol": tol,
+                "tol": TOL[self.case["dtype"]],
                 "rows": 0,
                 "heads": 0,
                 "nan_in_output": False,
                 "pass": not bad,
                 "o_hash": digest,
             }
-        torch = self.torch
-        o = self.views["o"]
-        o.fill_(float("nan"))
+        o = self.bufs[self.o_key]
+        o.write(self.o_poison)
         unit.run()
-        self.stream.synchronize()
-        _, rows = ref_rows_plan(self.case)
-        r = torch.tensor(rows, device=self.device)
-        worst = 0.0
-        for (b, h), want in self.ref.items():
-            err = (o[b, r, h, :].double() - want).abs().max().item()
-            worst = max(worst, err if math.isfinite(err) else float("inf"))
-        nan = bool(torch.isnan(o).any().item())
-        flat = o.contiguous().reshape(-1).view(torch.uint8).cpu().numpy()
-        return {
-            "max_abs": worst,
-            "tol": tol,
-            "rows": len(rows),
-            "heads": len(self.ref),
-            "nan_in_output": nan,
-            "pass": (not nan) and worst <= tol,
-            "o_hash": hashlib.sha256(flat.tobytes()).hexdigest(),
-        }
+        self.rt.wait_stream(self.stream)
+        return output_check(self.case, self.plan, o.read(), self.ref)
 
     # ---- timing ----------------------------------------------------------------- #
 
@@ -1355,17 +1413,13 @@ class Bench:
         """How many repeats of the arm's launches fill ``--target-ms`` of one graph."""
         if self.dry:
             return 1
-        torch = self.torch
         unit.run()  # warm
-        t0, t1 = torch.cuda.Event(enable_timing=True), torch.cuda.Event(
-            enable_timing=True
-        )
-        t0.record(self.stream)
+        self.start.record(self.stream)
         for _ in range(5):
             unit.run()
-        t1.record(self.stream)
-        t1.synchronize()
-        ms = t0.elapsed_time(t1) / 5
+        self.stop.record(self.stream)
+        self.stop.synchronize()
+        ms = self.start.elapsed_to(self.stop) / 5
         a = self.args
         return int(
             min(
@@ -1378,29 +1432,25 @@ class Bench:
         """Record ``n`` launches of the arm into one HIP graph and replay it once."""
         if self.dry:
             return
-        torch = self.torch
-        g = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(g, stream=self.stream):
+
+        def n_runs() -> None:
             for _ in range(n):
                 unit.run()
-        unit.graph = g
-        g.replay()
-        self.stream.synchronize()
+
+        unit.graph = self.rt.capture_graph(self.stream, n_runs)
+        unit.graph.launch(self.stream)
+        self.rt.wait_stream(self.stream)
 
     def measure(self, label: str, unit: Unit, n: int) -> float:
         """Microseconds per launch of one graph replay (after an untimed one)."""
         if self.dry:
             return self._dry_time(label)
-        torch = self.torch
-        unit.graph.replay()
-        t0, t1 = torch.cuda.Event(enable_timing=True), torch.cuda.Event(
-            enable_timing=True
-        )
-        t0.record(self.stream)
-        unit.graph.replay()
-        t1.record(self.stream)
-        t1.synchronize()
-        return t0.elapsed_time(t1) * 1000.0 / n
+        unit.graph.launch(self.stream)
+        self.start.record(self.stream)
+        unit.graph.launch(self.stream)
+        self.stop.record(self.stream)
+        self.stop.synchronize()
+        return self.start.elapsed_to(self.stop) * 1000.0 / n
 
     def _dry_time(self, label: str) -> float:
         """Synthetic microseconds per launch: a per-shape base, the arm's injected
@@ -1431,10 +1481,10 @@ def segment_workspace_bytes(
     exports: Sequence[dict[str, Any]], case: dict[str, Any], kv_segments: int
 ) -> int:
     """The size of every segment-workspace buffer on the device: the largest buffer
-    any arm's runner asked for, as its export recorded it. A runner that allocates
-    its own workspace (an older runner, without ``workspace_allocator``) leaves no
-    size, so the shape ``allocate_segment_workspace`` gives its largest buffer,
-    ``[B * Sq, Hq, segments, D]`` in FP32, stands in for it."""
+    any arm's runner asked for, as its export recorded it. An export file whose
+    runner allocated its own workspace (an export from before ``workspace_allocator``)
+    records no size, so the shape ``allocate_segment_workspace`` gives its largest
+    buffer, ``[B * Sq, Hq, segments, D]`` in FP32, stands in for it."""
     kv_launches = [e for e in exports if e.get("workspace_groups")]
     sizes = [e.get("workspace_bytes") for e in kv_launches]
     if any(size is None for size in sizes):
@@ -1670,11 +1720,14 @@ def resolve_num_cus(args: argparse.Namespace) -> int:
         return int(args.num_cus)
     if args.dry_run or args.list:
         return _arch_num_cus(args.arch)
-    import torch
+    from rocke.runtime import hip_module
 
-    if not torch.cuda.is_available():
-        raise SystemExit("no HIP device visible to torch (or pass --dry-run / --list)")
-    return int(torch.cuda.get_device_properties(0).multi_processor_count)
+    count = hip_module.get_device_num_cus(hip_module.current_device())
+    if count is None:
+        raise SystemExit(
+            "no HIP device visible (or pass --num-cus, --dry-run or --list)"
+        )
+    return int(count)
 
 
 def _utc_now() -> str:
@@ -1794,6 +1847,7 @@ def run_driver(
     finally:
         meta["finished_utc"] = _utc_now()
         write_result(args.out, result)
+        bench.close()
     done = {
         "finished_utc": meta["finished_utc"],
         "exit_code": int(failed),
@@ -1891,7 +1945,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--list",
         action="store_true",
-        help="CPU: specs through every arm tree's factory, no torch, nothing compiled",
+        help="CPU: specs through every arm tree's factory, no device, nothing compiled",
     )
     ap.add_argument(
         "--dry-run",

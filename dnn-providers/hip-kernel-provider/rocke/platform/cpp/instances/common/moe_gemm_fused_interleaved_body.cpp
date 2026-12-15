@@ -92,10 +92,10 @@ rocke_value_t* rocke_moe_interleaved_load_wgateup(rocke_ir_builder_t* bb,
     /* n_tile_count = two_n / c_block_n */
     rocke_value_t* n_tile_count = rocke_b_div(bb, two_n, ctx->c_block_n);
     /* tile_offset_elements = (k_tile_idx*n_tile_count + n_tile_idx)*(block_n*block_k) */
-    rocke_value_t* k_tile_start = rocke_b_mul(bb, k_tile_idx, n_tile_count);
-    rocke_value_t* tile_idx = rocke_b_add(bb, k_tile_start, n_tile_idx);
     rocke_value_t* tile_offset_elements
-        = rocke_b_mul(bb, tile_idx, rocke_b_const_i32(bb, block_n * block_k));
+        = rocke_b_mul(bb,
+                      rocke_b_add(bb, rocke_b_mul(bb, k_tile_idx, n_tile_count), n_tile_idx),
+                      rocke_b_const_i32(bb, block_n * block_k));
     /* base_off = batch_off_b + tile_offset_elements */
     rocke_value_t* base_off = rocke_b_add(bb, ctx->batch_off_b, tile_offset_elements);
     /* vec_idx = e*c_threads + tid */
@@ -362,14 +362,14 @@ bool rocke_moe_interleaved_build_ctx_init(
         int b_lds_shape[2] = {ctx->block_n, ctx->block_k};
         ctx->a_lds_view.base = ctx->A_smem;
         ctx->a_lds_view.addr_space = ROCKE_ADDR_LDS;
-        if(rocke_tensor_descriptor_packed(&ctx->a_lds_view.desc, a_lds_shape, 2, sd) != ROCKE_OK)
+        if(rocke_tv_tensor_descriptor_packed(&ctx->a_lds_view.desc, a_lds_shape, 2, sd) != ROCKE_OK)
         {
             rocke_i_set_err(b, ROCKE_ERR_VALUE, "interleaved ctx_init: a_lds_view");
             return false;
         }
         ctx->b_lds_view.base = ctx->B_smem;
         ctx->b_lds_view.addr_space = ROCKE_ADDR_LDS;
-        if(rocke_tensor_descriptor_packed(&ctx->b_lds_view.desc, b_lds_shape, 2, sd) != ROCKE_OK)
+        if(rocke_tv_tensor_descriptor_packed(&ctx->b_lds_view.desc, b_lds_shape, 2, sd) != ROCKE_OK)
         {
             rocke_i_set_err(b, ROCKE_ERR_VALUE, "interleaved ctx_init: b_lds_view");
             return false;

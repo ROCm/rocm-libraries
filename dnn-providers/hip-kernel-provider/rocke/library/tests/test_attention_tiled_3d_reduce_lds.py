@@ -19,9 +19,11 @@ import tempfile
 from pathlib import Path
 
 import pytest
+from rocke.tests.comgr import compile_kernel_or_skip
+from rocke.tests.compiler_tools import require_tools_or_skip
+from rocke.tests.lanes import BUILD_VARIANT, skip_until
 
 from . import hkp_pack_headers
-from ._compiler_test_utils import require_tools_or_skip
 
 
 def _packs_dir(config) -> Path:
@@ -71,13 +73,8 @@ def _reduce(num_segments: int):
 
 def _compiled_lds_bytes(kernel, arch: str) -> int:
     """``group_segment_fixed_size`` of ``kernel`` compiled for ``arch``; skips when the
-    comgr toolchain or the HSACO reader is unavailable, unless the run requires them."""
-    try:
-        from rocke.helpers.compile import compile_kernel
-
-        art = compile_kernel(kernel, arch=arch, capture_ir_text=False)
-    except (ImportError, OSError, RuntimeError) as e:  # pragma: no cover
-        require_tools_or_skip(f"comgr toolchain unavailable: {e}")
+    comgr toolchain or the HSACO reader is unavailable."""
+    art = compile_kernel_or_skip(kernel, arch=arch)
     from rocke.analysis.isa import analyze_hsaco
 
     with tempfile.NamedTemporaryFile(suffix=".hsaco") as fh:
@@ -85,8 +82,12 @@ def _compiled_lds_bytes(kernel, arch: str) -> int:
         fh.flush()
         try:
             lds = analyze_hsaco(Path(fh.name)).resources.lds_bytes
-        except (FileNotFoundError, RuntimeError) as e:  # pragma: no cover
-            require_tools_or_skip(f"HSACO introspection tool unavailable: {e}")
+        except FileNotFoundError as e:  # pragma: no cover - no llvm-objdump
+            skip_until(
+                BUILD_VARIANT, reason=f"HSACO introspection tool unavailable: {e}"
+            )
+        except RuntimeError as e:  # pragma: no cover
+            pytest.skip(f"HSACO introspection tool unavailable: {e}")
     if lds is None:  # pragma: no cover - metadata shape drift
         require_tools_or_skip("could not parse group_segment_fixed_size from HSACO")
     return lds

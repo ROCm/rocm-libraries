@@ -22,7 +22,7 @@
  *   rocke_gfx942_attn2d_issue_v_load_runtime    -- _issue_v_load_runtime (2562-2619).
  *   rocke_gfx942_attn2d_issue_k / _issue_v      -- the loader dispatch wrappers
  *     (3347-3396).
- *   rocke_gfx942_attn2d_read_k8_mfma_operand    -- _read_k8_mfma_operand (3398-3424).
+ *   rocke_gfx942_attn2d_read_k8_mfma_operand    -- _read_k8_mfma_operand.
  *
  * The builder-call sequence is byte-identical to the Python body: same ops, same
  * order, same operands. Because C has no closure capture, the per-call byte/
@@ -39,7 +39,6 @@
  * is freed individually; the arena bulk-frees the whole graph.
  */
 #include "rocke/instance_attention_kv_seq_tail_internal.h"
-#include "rocke/instance_attention_tiled_common_internal.h"
 #include "rocke/instance_gfx942_attention_tiled_2d_internal.h"
 #include <string.h> /* memset */
 
@@ -191,6 +190,24 @@ static rocke_value_t* rocke__wave_lds_offset_i64(rocke_gfx942_attn2d_build_ctx_t
         rocke_b_mul(ctx->b, ctx->wave_id, rocke_b_const_i32(ctx->b, rocke__wave_bytes(ctx))));
     ctx->wave_lds_off_i64_v = rocke_b_zext(ctx->b, off_i32, rocke_i64());
     return ctx->wave_lds_off_i64_v;
+}
+
+/* paged_kv_desc.offset(tile_idx=, linear_half=, kv_head=): the byte offset of
+ * element `linear_half` of KV tile `tile_idx` for this CTA's KV head, through the
+ * non-fast paged-KV descriptor. NULL when the descriptor refuses the coordinates;
+ * the error is then latched on the builder. */
+static rocke_value_t* rocke__paged_kv_voff(rocke_gfx942_attn2d_build_ctx_t* ctx,
+                                           rocke_value_t* tile_idx,
+                                           rocke_value_t* linear_half)
+{
+    const char* in_names[3] = {"tile_idx", "linear_half", "kv_head"};
+    rocke_value_t* in_values[3] = {tile_idx, linear_half, ctx->kv_head_idx};
+    rocke_value_t* voff = NULL;
+    rocke_value_t* valid = NULL;
+    if(!rocke_transforms_descriptor_offset(
+           ctx->b, ctx->kv_desc, in_names, in_values, 3, &voff, &valid))
+        return NULL;
+    return voff;
 }
 
 /* v_wave_lds_offset_i64: the V-specific (swizzle-aware) wave offset. Cached. */
@@ -530,10 +547,17 @@ void rocke_gfx942_attn2d_fast_paged_kv_blocks(rocke_gfx942_attn2d_build_ctx_t* c
                                               rocke_value_t** out_block0,
                                               rocke_value_t** out_block1)
 {
+    rocke_ir_builder_t* b = ctx->b;
     rocke_value_t* seq_base = rocke__seq_base(ctx);
     rocke_value_t* max_idx = rocke__block_table_max_idx(ctx);
-    rocke_attn_tiled_fast_paged_kv_blocks(
-        ctx->b, kv_tile_idx, ctx->block_tables, seq_base, max_idx, out_block0, out_block1);
+    rocke_value_t* block0
+        = rocke_kv_tile_page_id(b, ctx->block_tables, seq_base, max_idx, kv_tile_idx, 0, NULL, 2);
+    rocke_value_t* block1
+        = rocke_kv_tile_page_id(b, ctx->block_tables, seq_base, max_idx, kv_tile_idx, 1, NULL, 2);
+    if(out_block0)
+        *out_block0 = block0;
+    if(out_block1)
+        *out_block1 = block1;
 }
 
 rocke_value_t* rocke_gfx942_attn2d_fast_paged_kv_voff(rocke_gfx942_attn2d_build_ctx_t* ctx,
@@ -563,11 +587,9 @@ rocke_value_t* rocke_gfx942_attn2d_fast_paged_kv_voff(rocke_gfx942_attn2d_build_
     {
         physical = (call < fast_calls_per_block) ? block0 : block1;
         int call_in_block = call % fast_calls_per_block;
-        /* lane_half_base is a preloop value in Python (emitted before this
-         * const); fetch it first so an uncached call keeps that order. */
-        rocke_value_t* lane_half_base = rocke__lane_half_base(ctx);
-        half_in_block = rocke_b_add(
-            b, rocke_b_const_i32(b, call_in_block * kv_halves_per_call), lane_half_base);
+        half_in_block = rocke_b_add(b,
+                                    rocke_b_const_i32(b, call_in_block * kv_halves_per_call),
+                                    rocke__lane_half_base(ctx));
     }
     rocke_value_t* token = rocke_b_lshr(b, half_in_block, rocke_b_const_i32(b, 6));
     rocke_value_t* dim = rocke_b_land(b, half_in_block, rocke_b_const_i32(b, 63));
@@ -646,11 +668,12 @@ bool rocke_gfx942_attn2d_page_rsrc_i64(const rocke_gfx942_attn2d_build_ctx_t* ct
 }
 
 /* K_PAGE_COPIES / V_PAGE_COPIES: the bf16/fp16 async loaders take page copies;
- * the register V loaders, HBM-direct V, the K slice ring and fp8 keep their own
- * addressing. The C port has no HBM-direct K path. */
+ * the register V loaders, HBM-direct K and V, the K slice ring and fp8 keep their
+ * own addressing. */
 static bool rocke__k_page_copies(const rocke_gfx942_attn2d_build_ctx_t* ctx)
 {
-    return rocke__kv_pages(ctx) && !(ctx->K_SLICED_ACTIVE || ctx->FP8_MFMA_QK || ctx->KV_FP8);
+    return rocke__kv_pages(ctx)
+           && !(ctx->K_SLICED_ACTIVE || ctx->K_HBM_DIRECT || ctx->FP8_MFMA_QK || ctx->KV_FP8);
 }
 
 static bool rocke__v_page_copies(const rocke_gfx942_attn2d_build_ctx_t* ctx)
@@ -756,10 +779,13 @@ static bool rocke__tile_copy_pages(rocke_gfx942_attn2d_build_ctx_t* ctx,
                                    rocke_value_t* const* pages,
                                    rocke_kv_tile_pages_t* out)
 {
-    rocke_value_t* seq_base = rocke__seq_base(ctx);
-    rocke_value_t* max_idx = rocke__block_table_max_idx(ctx);
-    return rocke_kv_page_copies_tile_pages(
-        &ctx->page_copies, ctx->block_tables, seq_base, max_idx, kv_tile_idx, pages, out);
+    return rocke_kv_page_copies_tile_pages(&ctx->page_copies,
+                                           ctx->block_tables,
+                                           rocke__seq_base(ctx),
+                                           rocke__block_table_max_idx(ctx),
+                                           kv_tile_idx,
+                                           pages,
+                                           out);
 }
 
 /* ==========================================================================
@@ -845,11 +871,8 @@ void rocke_gfx942_attn2d_issue_k_load_runtime(rocke_gfx942_attn2d_build_ctx_t* c
              * i32-only: I64_KV_ADDR always has page copies here. */
             rocke_value_t* linear_half
                 = rocke_b_add(b, rocke_b_const_i32(b, call * kv_halves_per_call), lane_half_base);
-            const char* in_names[3] = {"tile_idx", "linear_half", "kv_head"};
-            rocke_value_t* in_values[3] = {kv_tile_idx, linear_half, ctx->kv_head_idx};
-            rocke_value_t* valid = NULL;
-            if(!rocke_transforms_descriptor_offset(
-                   b, ctx->kv_desc, in_names, in_values, 3, &voff, &valid))
+            voff = rocke__paged_kv_voff(ctx, kv_tile_idx, linear_half);
+            if(voff == NULL)
                 return;
         }
         rocke_value_t* k_dst = rocke_b_smem_ptr_add(
@@ -1025,11 +1048,8 @@ void rocke_gfx942_attn2d_issue_v_load_runtime(rocke_gfx942_attn2d_build_ctx_t* c
              * i32-only: I64_KV_ADDR always has page copies here. */
             linear_half
                 = rocke_b_add(b, rocke_b_const_i32(b, call * kv_halves_per_call), lane_half_base);
-            const char* in_names[3] = {"tile_idx", "linear_half", "kv_head"};
-            rocke_value_t* in_values[3] = {kv_tile_idx, linear_half, ctx->kv_head_idx};
-            rocke_value_t* valid = NULL;
-            if(!rocke_transforms_descriptor_offset(
-                   b, ctx->kv_desc, in_names, in_values, 3, &voff, &valid))
+            voff = rocke__paged_kv_voff(ctx, kv_tile_idx, linear_half);
+            if(voff == NULL)
                 return;
         }
         if(!ctx->v_no_tail)
@@ -1052,10 +1072,12 @@ void rocke_gfx942_attn2d_issue_k(rocke_gfx942_attn2d_build_ctx_t* ctx,
 {
     if(ctx->K_SLICED_ACTIVE)
         return;
+    if(ctx->K_HBM_DIRECT)
+        return; /* the QK loop reads K straight from global memory */
     if(ctx->FP8_MFMA_QK)
         rocke_gfx942_attn2d_issue_k_fp8_mfma_async(ctx, tile_idx, buf_idx);
     else if(ctx->KV_FP8)
-        rocke_gfx942_attn2d_issue_fp8_dequant_loads(ctx, tile_idx, buf_idx, false);
+        rocke_gfx942_attn2d_issue_fp8_dequant_loads(ctx, tile_idx, buf_idx);
     else
         rocke_gfx942_attn2d_issue_k_load_runtime(ctx, tile_idx, buf_idx, pages);
 }
@@ -1070,8 +1092,7 @@ void rocke_gfx942_attn2d_issue_v(rocke_gfx942_attn2d_build_ctx_t* ctx,
     if(ctx->FP8_MFMA_PV)
         rocke_gfx942_attn2d_issue_v_fp8_mfma_stripe(ctx, tile_idx);
     else if(ctx->KV_FP8)
-        rocke_gfx942_attn2d_issue_fp8_dequant_loads(
-            ctx, tile_idx, rocke_b_const_i32(ctx->b, 0), true);
+        rocke_gfx942_attn2d_issue_fp8_dequant_loads(ctx, tile_idx, rocke_b_const_i32(ctx->b, 0));
     else if(ctx->TRANSPOSED_V_STORE)
         rocke_gfx942_attn2d_issue_v_transposed_store(ctx, tile_idx);
     else if(ctx->TRANSPOSED_V)
@@ -1081,36 +1102,36 @@ void rocke_gfx942_attn2d_issue_v(rocke_gfx942_attn2d_build_ctx_t* ctx,
 }
 
 /* ==========================================================================
- * _read_k8_mfma_operand (Python lines 3398-3424).
+ * _read_k8_mfma_operand(buf_idx, k_row, k_off, frag).
  *
- * The Python closure is _read_k8_mfma_operand(buf_idx, k_row, k_off, frag=8).
- * The internal-header form exposes (kv_tile_idx, buf_idx, k_iter, n_tile); the
- * (k_row, k_off, frag) the Python body needs are derived by the caller's QK
- * loop. Here buf_idx is the K_lds buffer slot, k_iter selects the K-row group
- * (k_row), n_tile the head-dim offset (k_off), and frag is the 32x32x16/32x32x8
- * lane fragment width. On gfx942 K_FP8_MFMA is always false, so the plain bf16
- * smem read is the only live path; the fp8 dequant branches are stub-to-link.
+ * The per-lane K operand of the transposed-x8 QK MFMA: `frag` K elements of
+ * row `k_row` starting at head-dim offset `k_off`, from K_lds slot `buf_idx`.
+ * With use_k_hbm_direct K_lds is a stub and the operand is read straight from
+ * the paged K cache of the current KV tile instead, through the K buffer
+ * resource at an i32 offset (so the spec refuses use_i64_kv_addr with it): an
+ * out-of-range read returns 0, and the causal mask already zeroes
+ * the scores of keys past the sequence, so no bounds select is needed. fp8 K
+ * is rejected on gfx942, so the plain dtype read is the only K_lds path.
  * ========================================================================== */
 rocke_value_t* rocke_gfx942_attn2d_read_k8_mfma_operand(rocke_gfx942_attn2d_build_ctx_t* ctx,
-                                                        rocke_value_t* kv_tile_idx,
                                                         rocke_value_t* buf_idx,
-                                                        int k_iter,
-                                                        int n_tile)
+                                                        rocke_value_t* k_row,
+                                                        rocke_value_t* k_off,
+                                                        int frag)
 {
     rocke_ir_builder_t* b = ctx->b;
-    (void)kv_tile_idx;
-    int frag = ctx->USE_MFMA_32X32X8 ? 4 : 8;
-    rocke_value_t* k_row = rocke_b_const_i32(b, k_iter);
-    rocke_value_t* k_off = rocke_b_const_i32(b, n_tile);
-    rocke_value_t* idx[3];
-    idx[0] = buf_idx;
-    idx[1] = k_row;
-    idx[2] = k_off;
-    if(!ctx->FP8_MFMA_QK)
-        return rocke_b_smem_load_vN(b, ctx->K_lds, idx, 3, ctx->dtype, frag);
-    if(ctx->FP8_NATIVE_QK)
-        return rocke_b_smem_load_vN(b, ctx->K_lds, idx, 3, rocke_fp8e4m3(), frag);
-    /* fp8 dequant register path (dequant_fp8x8_to_dtype): not exported by a C
-     * helper header; stub-to-link (fp8 is rejected on gfx942). */
-    return rocke_b_smem_load_vN(b, ctx->K_lds, idx, 3, rocke_fp8e4m3(), frag);
+    if(ctx->K_HBM_DIRECT)
+    {
+        /* Constants are bound in the Python builder's operand order so the value
+         * numbering matches. */
+        rocke_value_t* hd_c = rocke_b_const_i32(b, ctx->HD);
+        rocke_value_t* linear_half = rocke_b_add(b, rocke_b_mul(b, k_row, hd_c), k_off);
+        rocke_value_t* voff = rocke__paged_kv_voff(ctx, ctx->kv_tile_iv, linear_half);
+        if(voff == NULL)
+            return NULL;
+        rocke_value_t* zero_soff = rocke_b_const_i32(b, 0);
+        return rocke_b_buffer_load_vN(b, ctx->k_rsrc, voff, zero_soff, ctx->dtype, frag);
+    }
+    rocke_value_t* idx[3] = {buf_idx, k_row, k_off};
+    return rocke_b_smem_load_vN(b, ctx->K_lds, idx, 3, ctx->dtype, frag);
 }

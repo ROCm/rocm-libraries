@@ -54,6 +54,8 @@ foreach(_family ${_ROCKE_NATIVE_GOLDEN_FAMILIES})
   set_source_files_properties("${_src}" PROPERTIES LANGUAGE CXX)
   add_executable(${_target} "${_src}")
   target_link_libraries(${_target} PRIVATE rocke_core)
+  # Each emitter includes parity_stdio.h, which sits beside the platform's emitters.
+  target_include_directories(${_target} PRIVATE "${ROCKE_PARITY_STDIO_DIR}")
   # Test drivers, not engine code: run_diff.py builds them with no warning
   # flags, so warnings stay visible here but do not fail the build.
   if(NOT MSVC)
@@ -77,7 +79,10 @@ if(_rocke_native_golden_args)
   add_test(NAME rocke_native_golden_ll
            COMMAND "${Python3_EXECUTABLE}"
                    "${CMAKE_CURRENT_SOURCE_DIR}/instances/differential/check_native_golden.py"
-                   --flavor llvm20,llvm22,llvm23,llvm24 ${_rocke_native_golden_args})
+                   --flavor llvm20,llvm22,llvm23,llvm24 --rocke-shard-from-gtest-env
+                   ${_rocke_native_golden_args})
   set_tests_properties(rocke_native_golden_ll
-                       PROPERTIES LABELS "ckc;python;golden;host;quick" TIMEOUT 600)
+                       PROPERTIES LABELS "ckc;python;golden;host;standard"
+                                  ENVIRONMENT "PYTHONPATH=${CMAKE_CURRENT_SOURCE_DIR}/../python"
+                                  TIMEOUT ${ROCKE_TEST_TIMEOUT_CPU})
 endif()

@@ -20,6 +20,7 @@
 #include <string>
 #include <vector>
 
+#include "parity_stdio.h"
 #include "rocke/helper_rocke.instances.common._attention_bwd_caps.h"
 #include "rocke/helper_rocke.instances.common._attention_bwd_lds.h"
 #include "rocke/helper_rocke.instances.common._attention_bwd_tiles.h"
@@ -1388,6 +1389,7 @@ static Lines dump(const std::string& arch, rocke_attn_bwd_spec_t spec)
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: %s <config_index> [ll]\n", argv[0]);

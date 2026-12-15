@@ -17,6 +17,7 @@
  *   "ir"               - print ck.dsl.ir/v1 serialization
  *   "verify"           - run verifier; print each diagnostic on its own line
  */
+#include "parity_stdio.h"
 #include "rocke/error_boundary.hpp" /* ckc::guard_builder */
 #include "rocke/ir.h"
 #include "rocke/ir_internal.h"
@@ -418,6 +419,7 @@ static int build(int idx, rocke_ir_builder_t* b)
 
 int main(int argc, char** argv)
 {
+    rocke_parity_stdio_binary();
     if(argc < 2)
     {
         fprintf(stderr, "usage: %s <config_index> [mode]\n", argv[0]);
