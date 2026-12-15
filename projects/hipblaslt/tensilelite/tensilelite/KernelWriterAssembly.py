@@ -4082,6 +4082,8 @@ class KernelWriterAssembly(KernelWriter):
         mxopt.kernarg_preload_loads.kernarg_preload_loads_allocate_early_load_flag(module, self)
     if mxopt.enabled(kernel, 'lds-ring'): mxopt.lds_ring.lds_ring_initialize_request_tracking(self)
 
+    if mxopt.enabled(kernel, 'early-weight-loads') and mxopt.early_weight_loads.early_weight_loads_n512_gate(kernel):
+        mxopt.early_weight_loads.early_weight_loads_n512_allocate(self, module)
     if mxopt.enabled(kernel, 'prologue-trim', exclude_variants=('mt16',)) and mxopt.prologue_trim.prologue_trim_mt128_gate(kernel):
         mxopt.prologue_trim.prologue_trim_mt128_allocate(self, module)
 
@@ -4330,6 +4332,10 @@ class KernelWriterAssembly(KernelWriter):
 
       # set Serial id vgpr
       moduleRegInit.add(VMovB32(dst=vgpr("Serial"), src=vgpr(0), comment="thread serial id"))
+      if mxopt.enabled(kernel, 'early-weight-loads') and mxopt.early_weight_loads.early_weight_loads_n512_gate(kernel):
+          mxopt.early_weight_loads.early_weight_loads_n512_issue(self, kernel, moduleRegInit)
+          if mxopt.enabled(kernel, "specialized-prologue"):
+              moduleRegInit.add(self._mxfp8GeneratedEntryModule)
       if mxopt.enabled(kernel, 'prologue-trim', exclude_variants=('mt16',)) and mxopt.prologue_trim.prologue_trim_mt128_gate(kernel):
           mxopt.prologue_trim.prologue_trim_mt128_issue(self, kernel, moduleRegInit)
 

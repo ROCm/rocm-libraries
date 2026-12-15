@@ -283,6 +283,9 @@ def preshuffle_to_registers_insert_activation_seed_applies(kernel):
 
 def preshuffle_to_registers_mt128_allocate(writer, state):
     preshuffle_to_registers_mt128_scale_bank_lease(writer, state)
+    if mxopt.enabled(writer.states.kernel,"early-weight-loads") and mxopt.early_weight_loads.early_weight_loads_n2048_gate(writer.states.kernel):
+        mxopt.early_weight_loads.early_weight_loads_n2048_allocate(writer,state)
+        return
     if mxopt.enabled(writer.states.kernel, 'prologue-trim'):
         state.update(weight_buffers=writer._mxoptEarlyWeightBanks, weight_lease=writer._mxoptEarlyWeightLease)
         return

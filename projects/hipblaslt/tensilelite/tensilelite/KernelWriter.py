@@ -5755,6 +5755,8 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     module.addComment1("global read addresses: addresses a")
     if not hasTDM:
       module.add(self.graAddresses(kernel, tensorParametersA))
+      if mxopt.enabled(kernel,'early-weight-loads') and mxopt.early_weight_loads.early_weight_loads_n2048_gate(kernel):
+        mxopt.early_weight_loads.early_weight_loads_n2048_capture(self,module)
       if kernel["ProblemType"]["MXBlockA"]:
         module.addComment1("global read addresses: addresses mxsa")
         module.add(self.graAddresses(kernel, tensorParametersA["MX"]))
