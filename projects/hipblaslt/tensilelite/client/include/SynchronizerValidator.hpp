@@ -41,6 +41,7 @@
 
 #include <Tensile/ContractionProblem.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <hip/hip_runtime.h>

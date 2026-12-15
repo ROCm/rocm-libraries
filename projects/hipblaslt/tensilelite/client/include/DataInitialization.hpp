@@ -501,19 +501,16 @@ namespace TensileLite
                     // problem in a session is either swizzled or not.
                     : !m_problemDependentData;
 
-                // Rotation mode 1 is excluded for all GEMMs (not just swizzled):
-                // the slow path copies the output tensor D into rotating slots 1+
-                // so each slot starts with fresh validation sentinels.  The fast
-                // path's resetOutput() only restores slot 0.  Without the slow-path
-                // copy, slots 1+ keep the previous kernel's output, which can mask
-                // a buggy kernel that misses writes.  This is a pre-existing gap in
-                // the original plain-GEMM fast path that this PR fixes.  The cost is
-                // negligible: rotation mode 1 + validation is a debug scenario.
+                // With output validation enabled, use the slow path for rotation
+                // mode 1 so D is reset in extra slots as well as slot 0. Otherwise
+                // stale output can mask a missed write. Timing-only runs don't need
+                // this reset and can still reuse unchanged inputs.
                 bool const fastPathEligible = m_curBoundsCheck == BoundsCheckMode::Disable
                                               && inputsUnchanged
                                               && !(m_verifyUploadSkip && swizzled)
                                               && !(m_rotatingMode == 1
-                                                   && m_rotatingBuffer > 0);
+                                                   && m_rotatingBuffer > 0
+                                                   && m_elementsToValidate != 0);
 
                 if(m_gpuInit && fastPathEligible)
                 {

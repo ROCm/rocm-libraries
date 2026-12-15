@@ -1400,17 +1400,18 @@ TEST(DataInitializationMXReuse, NoSwizzleSolutionDoesNotLeakIntoNextPreswizzle)
 // same problem must take the fast path (no slow-path timer recorded).
 TEST(DataInitializationMXFastPath, Gfx1250MXFastPathReuseAcrossSolutions)
 {
-    hipDeviceProp_t prop{};
-    ASSERT_EQ(hipGetDeviceProperties(&prop, 0), hipSuccess);
-    if(std::string(prop.gcnArchName).find("gfx1250") == std::string::npos)
-        GTEST_SKIP() << "gfx1250-specific fast-path reuse is only observable on gfx1250";
+    int deviceCount = 0;
+    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
+        GTEST_SKIP() << "No HIP device";
 
     auto args = makeMXLaunchArgs({{128, 128, 1, 512}});
     TensileLite::Client::ClientProblemFactory factory(args);
+    useGfx1250ScaleDescriptors(factory);
     MXReuseProbe                              dataInit(args, factory);
+    dataInit.useGfx1250ScaleLayout();
     auto*       problem = factory.problems()[0].get();
     ContractionSolution solution;
-    setMXSolution(solution, /*mxScaleFormat=*/1, /*miK=*/128);
+    setMXSolution(solution, /*mxScaleFormat=*/2, /*miK=*/128);
 
     TimingCapture capture(true);
 
@@ -1423,6 +1424,7 @@ TEST(DataInitializationMXFastPath, Gfx1250MXFastPathReuseAcrossSolutions)
 
     // First eval: must take the slow path.
     dataInit.preProblem(problem);
+    dataInit.prepareCPUInputs(problem);
     dataInit.preSolution(&solution);
     TensileLite::Client::g_timingBuffer.clear();
     dataInit.prepareGPUInputs(problem);
@@ -1431,7 +1433,7 @@ TEST(DataInitializationMXFastPath, Gfx1250MXFastPathReuseAcrossSolutions)
 
     // Second eval (same problem, different solution object): must take fast path.
     ContractionSolution solution2;
-    setMXSolution(solution2, /*mxScaleFormat=*/1, /*miK=*/64);
+    setMXSolution(solution2, /*mxScaleFormat=*/2, /*miK=*/64);
     dataInit.preSolution(&solution2);
     TensileLite::Client::g_timingBuffer.clear();
     dataInit.prepareGPUInputs(problem);
@@ -1447,17 +1449,18 @@ TEST(DataInitializationMXFastPath, Gfx1250MXFastPathReuseAcrossSolutions)
 // The MX scale bytes must also differ between the two problems.
 TEST(DataInitializationMXFastPath, Gfx1250MXFastPathResetsAcrossProblems)
 {
-    hipDeviceProp_t prop{};
-    ASSERT_EQ(hipGetDeviceProperties(&prop, 0), hipSuccess);
-    if(std::string(prop.gcnArchName).find("gfx1250") == std::string::npos)
-        GTEST_SKIP() << "gfx1250-specific fast-path reuse is only observable on gfx1250";
+    int deviceCount = 0;
+    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
+        GTEST_SKIP() << "No HIP device";
 
     // Two problems with different geometry so their MX scales differ.
     auto args = makeMXLaunchArgs({{128, 128, 1, 512}, {256, 128, 1, 512}});
     TensileLite::Client::ClientProblemFactory factory(args);
+    useGfx1250ScaleDescriptors(factory);
     MXReuseProbe                              dataInit(args, factory);
+    dataInit.useGfx1250ScaleLayout();
     ContractionSolution solution;
-    setMXSolution(solution, /*mxScaleFormat=*/1, /*miK=*/128);
+    setMXSolution(solution, /*mxScaleFormat=*/2, /*miK=*/128);
 
     TimingCapture capture(true);
 
@@ -1473,13 +1476,40 @@ TEST(DataInitializationMXFastPath, Gfx1250MXFastPathResetsAcrossProblems)
     auto const& gemm0 = dynamic_cast<ContractionProblemGemm const&>(*problem0);
     auto const& gemm1 = dynamic_cast<ContractionProblemGemm const&>(*problem1);
 
+    // Compute expected scales for each problem via the HostPreSwizzle reference path.
+    auto computeExpected = [&](std::vector<std::vector<size_t>> const& sizes) {
+        auto refArgs = makeMXLaunchArgs(sizes);
+        setOption(refArgs, "mx-scale-format", 1);
+        TensileLite::Client::ClientProblemFactory refFactory(refArgs);
+        useGfx1250ScaleDescriptors(refFactory);
+        MXReuseProbe refInit(refArgs, refFactory);
+        refInit.useGfx1250ScaleLayout();
+        auto*               refProblem = refFactory.problems()[0].get();
+        auto const&         refGemm = dynamic_cast<ContractionProblemGemm const&>(*refProblem);
+        ContractionSolution refSolution;
+        setMXSolution(refSolution, /*mxScaleFormat=*/1, /*miK=*/128);
+        refInit.preProblem(refProblem);
+        refInit.prepareCPUInputs(refProblem);
+        refInit.preSolution(&refSolution);
+        auto const  refInputs = refInit.prepareGPUInputs(refProblem);
+        auto const* refGI = dynamic_cast<TensileLite::ContractionInputs const*>(refInputs.get());
+        auto a = readDevice(refGI->mxsa, refGemm.mxsa().totalAllocatedBytes());
+        refInit.postSolution();
+        refInit.postProblem();
+        return a;
+    };
+    auto expected0 = computeExpected({{128, 128, 1, 512}});
+    auto expected1 = computeExpected({{256, 128, 1, 512}});
+
     // Problem 0, first eval: slow path.
     dataInit.preProblem(problem0);
+    dataInit.prepareCPUInputs(problem0);
     dataInit.preSolution(&solution);
     TensileLite::Client::g_timingBuffer.clear();
     auto inputs0 = dataInit.prepareGPUInputs(problem0);
     EXPECT_TRUE(hasSlowPath()) << "first eval of problem 0 should take the slow path";
     auto scales0 = deviceMXScaleA(inputs0, gemm0);
+    EXPECT_EQ(scales0, expected0) << "problem 0 scales must match expected layout";
     dataInit.postSolution();
 
     // Problem 0, second eval: fast path.
@@ -1493,48 +1523,48 @@ TEST(DataInitializationMXFastPath, Gfx1250MXFastPathResetsAcrossProblems)
 
     // Problem 1, first eval: slow path (preProblem resets the per-problem latch).
     dataInit.preProblem(problem1);
+    dataInit.prepareCPUInputs(problem1);
     dataInit.preSolution(&solution);
     TensileLite::Client::g_timingBuffer.clear();
     auto inputs1 = dataInit.prepareGPUInputs(problem1);
     EXPECT_TRUE(hasSlowPath()) << "first eval of problem 1 should take the slow path";
     auto scales1 = deviceMXScaleA(inputs1, gemm1);
+    EXPECT_EQ(scales1, expected1) << "problem 1 scales must match expected layout";
     dataInit.postSolution();
 
-    // Problem 1, second eval (fast path): scales must still match the slow-path upload.
+    // Problem 1, second eval (fast path): scales must still match the expected layout.
     dataInit.preSolution(&solution);
     TensileLite::Client::g_timingBuffer.clear();
     auto inputs1Cached = dataInit.prepareGPUInputs(problem1);
     EXPECT_FALSE(hasSlowPath())
         << "second eval of problem 1 should take the fast path";
     auto scales1Cached = deviceMXScaleA(inputs1Cached, gemm1);
-    EXPECT_EQ(scales1, scales1Cached)
-        << "fast-path cache hit must return the same scale bytes as the slow path";
+    EXPECT_EQ(scales1Cached, expected1)
+        << "cache-hit scales must match expected layout";
     dataInit.postSolution();
     dataInit.postProblem();
 
-    // The two problems have different geometry, so their scales must differ.
-    // Compare on the overlapping prefix so the check doesn't trivially pass
-    // on length alone (problem 1 has 2x the M dimension, hence more bytes).
-    auto minLen = std::min(scales0.size(), scales1.size());
+    // The two problems must produce genuinely different scale content.
+    auto minLen = std::min(expected0.size(), expected1.size());
     ASSERT_GT(minLen, 0u);
-    EXPECT_NE(std::vector<uint8_t>(scales0.begin(), scales0.begin() + minLen),
-              std::vector<uint8_t>(scales1.begin(), scales1.begin() + minLen))
-        << "MX scales for different problem geometries must differ in content, "
-           "not just in length; stale reuse across problems would be a correctness bug";
+    EXPECT_NE(std::vector<uint8_t>(expected0.begin(), expected0.begin() + minLen),
+              std::vector<uint8_t>(expected1.begin(), expected1.begin() + minLen))
+        << "expected scales for different geometries must differ in content";
 }
 
 // When a solution changes mxScaleFormat (e.g. 1→0), the fast path must be
 // skipped so copySwizzledToGPUBuffer can upload the correct layout.
 TEST(DataInitializationMXFastPath, Gfx1250MXFormatChangeForcesSlowPath)
 {
-    hipDeviceProp_t prop{};
-    ASSERT_EQ(hipGetDeviceProperties(&prop, 0), hipSuccess);
-    if(std::string(prop.gcnArchName).find("gfx1250") == std::string::npos)
-        GTEST_SKIP() << "gfx1250-specific fast-path reuse is only observable on gfx1250";
+    int deviceCount = 0;
+    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
+        GTEST_SKIP() << "No HIP device";
 
     auto args = makeMXLaunchArgs({{128, 128, 1, 512}});
     TensileLite::Client::ClientProblemFactory factory(args);
+    useGfx1250ScaleDescriptors(factory);
     MXReuseProbe                              dataInit(args, factory);
+    dataInit.useGfx1250ScaleLayout();
     auto* problem = factory.problems()[0].get();
 
     TimingCapture capture(true);
@@ -1546,17 +1576,18 @@ TEST(DataInitializationMXFastPath, Gfx1250MXFormatChangeForcesSlowPath)
         return false;
     };
 
-    // First eval with format=1: slow path.
+    // First eval with format=2 (InMemorySwizzle): slow path.
     ContractionSolution swizzled;
-    setMXSolution(swizzled, /*mxScaleFormat=*/1, /*miK=*/128);
+    setMXSolution(swizzled, /*mxScaleFormat=*/2, /*miK=*/128);
     dataInit.preProblem(problem);
+    dataInit.prepareCPUInputs(problem);
     dataInit.preSolution(&swizzled);
     TensileLite::Client::g_timingBuffer.clear();
     dataInit.prepareGPUInputs(problem);
     EXPECT_TRUE(hasSlowPath()) << "first eval should take the slow path";
     dataInit.postSolution();
 
-    // Second eval with same format=1: fast path.
+    // Second eval with same format=2: fast path.
     dataInit.preSolution(&swizzled);
     TensileLite::Client::g_timingBuffer.clear();
     dataInit.prepareGPUInputs(problem);
@@ -1573,7 +1604,7 @@ TEST(DataInitializationMXFastPath, Gfx1250MXFormatChangeForcesSlowPath)
         << "mxScaleFormat change (1->0) should force the slow path";
     dataInit.postSolution();
 
-    // Fourth eval with format=1 again: must take slow path (format changed back).
+    // Fourth eval with format=2 again: must take slow path (format changed back).
     dataInit.preSolution(&swizzled);
     TensileLite::Client::g_timingBuffer.clear();
     dataInit.prepareGPUInputs(problem);
@@ -1581,7 +1612,7 @@ TEST(DataInitializationMXFastPath, Gfx1250MXFormatChangeForcesSlowPath)
         << "mxScaleFormat change (0->1) should force the slow path";
     dataInit.postSolution();
 
-    // Fifth eval with same format=1: fast path again.
+    // Fifth eval with same format=2: fast path again.
     dataInit.preSolution(&swizzled);
     TensileLite::Client::g_timingBuffer.clear();
     dataInit.prepareGPUInputs(problem);
@@ -1730,6 +1761,73 @@ TEST(DataInitializationMXFastPath, Gfx1250InMemorySwizzleCacheHitMatchesExpected
     auto scalesB2 = readDevice(gi2->mxsb, gemm.mxsb().totalAllocatedBytes());
     EXPECT_EQ(scalesA2, expectedScales.first) << "cache-hit A scales must match expected layout";
     EXPECT_EQ(scalesB2, expectedScales.second) << "cache-hit B scales must match expected layout";
+    dataInit.postSolution();
+
+    dataInit.postProblem();
+}
+
+// With output validation on, dirtying D before a cache hit must be restored
+// by resetOutput while input scales remain unchanged.  This covers the non-
+// rotation validated cache-hit path.
+TEST(DataInitializationMXFastPath, ValidatedCacheHitRestoresD)
+{
+    int deviceCount = 0;
+    if(hipGetDeviceCount(&deviceCount) != hipSuccess || deviceCount == 0)
+        GTEST_SKIP() << "No HIP device";
+
+    auto args = makeMXLaunchArgs({{64, 48, 1, 128}});
+    setOption(args, "num-elements-to-validate", -1);
+    TensileLite::Client::ClientProblemFactory factory(args);
+    useGfx1250ScaleDescriptors(factory);
+    MXReuseProbe dataInit(args, factory);
+    dataInit.useGfx1250ScaleLayout();
+    auto*       problem = factory.problems()[0].get();
+    auto const& gemm    = dynamic_cast<ContractionProblemGemm const&>(*problem);
+
+    TimingCapture capture(true);
+
+    auto hasSlowPath = [] {
+        for(auto const& rec : TensileLite::Client::g_timingBuffer)
+            if(std::string(rec.category).find("gpu_input_prep_slow_path") != std::string::npos)
+                return true;
+        return false;
+    };
+
+    // First eval: slow path.
+    ContractionSolution solution;
+    setMXSolution(solution, /*mxScaleFormat=*/2, /*miK=*/128);
+    dataInit.preProblem(problem);
+    dataInit.prepareCPUInputs(problem);
+    dataInit.preSolution(&solution);
+    TensileLite::Client::g_timingBuffer.clear();
+    auto inputs0 = dataInit.prepareGPUInputs(problem);
+    ASSERT_TRUE(hasSlowPath());
+    auto const* gi0 = dynamic_cast<TensileLite::ContractionInputs const*>(inputs0.get());
+
+    // Read D's initial bytes and scale A after the slow path.
+    size_t dBytes = gemm.d().totalAllocatedBytes();
+    auto   dInitial = readDevice(gi0->d, dBytes);
+    auto   scalesInitial = deviceMXScaleA(inputs0, gemm);
+    dataInit.postSolution();
+
+    // Dirty D with a sentinel (simulating a kernel writing output).
+    std::vector<uint8_t> junk(dBytes, 0xCD);
+    HIP_CHECK_EXC(hipMemcpy(const_cast<void*>(gi0->d), junk.data(), dBytes, hipMemcpyHostToDevice));
+
+    // Second eval: cache hit with validation on → resetOutput should restore D.
+    dataInit.preSolution(&solution);
+    TensileLite::Client::g_timingBuffer.clear();
+    auto inputs1 = dataInit.prepareGPUInputs(problem);
+    EXPECT_FALSE(hasSlowPath()) << "second eval should take the fast path";
+    auto const* gi1 = dynamic_cast<TensileLite::ContractionInputs const*>(inputs1.get());
+
+    auto dRestored = readDevice(gi1->d, dBytes);
+    EXPECT_EQ(dRestored, dInitial)
+        << "validated cache hit must restore D to its initial bytes";
+
+    auto scalesAfter = deviceMXScaleA(inputs1, gemm);
+    EXPECT_EQ(scalesAfter, scalesInitial)
+        << "input scales must remain unchanged after a validated cache hit";
     dataInit.postSolution();
 
     dataInit.postProblem();
@@ -2026,12 +2124,15 @@ TEST(DataInitializationSwizzleFastPath, SubtileChangeForcesTensorSwizzleSlowPath
         << "stable useSubtileImpl should take the fast path";
     dataInit.postSolution();
 
-    // Fifth eval, subtile changed back: slow path.
+    // Fifth eval, subtile changed back: slow path, verify 64B layout restored.
     dataInit.preSolution(&noSubtile);
     TensileLite::Client::g_timingBuffer.clear();
-    dataInit.prepareGPUInputs(problem);
+    auto inputs2 = dataInit.prepareGPUInputs(problem);
     EXPECT_TRUE(hasSlowPath())
         << "useSubtileImpl change back should force the slow path";
+    auto [gpu2, expected2] = readTensorA(inputs2, /*padTo64=*/true);
+    EXPECT_EQ(gpu2, expected0)
+        << "switching back to noSubtile must restore the 64B-padded layout";
     dataInit.postSolution();
 
     dataInit.postProblem();
