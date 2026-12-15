@@ -28,6 +28,36 @@
   "kernelDescriptors": [
     {
       "version": "1.0",
+      "id": "1808f644-fe2d-4f77-81e8-140b564554f1",
+      "name": "hip_mlops.rmsnorm_fwd.local64",
+      "kernel_source": {
+        "kind": "embedded_source",
+        "source_file": "kernels/RMSNormFwd.cpp",
+        "entry_point": "RMSnormFwd"
+      },
+      "metadata": {
+        "operation": "RMSNORM_FWD",
+        "local_size": 64
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
+      "id": "faf04403-1eda-4521-bd58-ebe4db03ae2f",
+      "name": "hip_mlops.rmsnorm_fwd.local128",
+      "kernel_source": {
+        "kind": "embedded_source",
+        "source_file": "kernels/RMSNormFwd.cpp",
+        "entry_point": "RMSnormFwd"
+      },
+      "metadata": {
+        "operation": "RMSNORM_FWD",
+        "local_size": 128
+      },
+      "priority": 0
+    },
+    {
+      "version": "1.0",
       "id": "a844e65d-ef7c-4a5d-8be4-d5553c437196",
       "name": "hip_mlops.rmsnorm_fwd.local256",
       "kernel_source": {
