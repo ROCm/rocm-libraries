@@ -6,11 +6,6 @@ comparison of its winners with ``qk_lookahead``.
 One subcommand per step of the sweep, run from ``rocke/library`` with the rocke
 packages installed:
 
-``prep OUT --jobs 20 <attention_combo_sweep walk flags>``
-    CPU only. For every configuration ``attention_combo_sweep`` walks with the same
-    flags: the tool's own host validation and the gfx942 dense runner's exact
-    compile, the code object stored as ``OUT/hsaco/<spec_hash>.hsaco``, one row per
-    configuration in ``OUT/manifest.jsonl``.
 ``staged OUT --batch B --heads 32 --kv-heads H --seqlen S [--jobs 20] [--t ...]``
     Stage 1 for ``gfx942_dense_persist_aot``: exhaustive block coordinate descent
     inside each T value (``block_m`` x ``block_n`` x ``waves_per_eu``). Per T value:
@@ -55,8 +50,8 @@ arguments packed once, instead of dispatch's binding, which re-validates and
 re-packs in Python on every launch.
 
 Knob blocks:
-  T   (outer loop) block_m {256, 128, 512} x block_n {64, 32, 128} x waves_per_eu
-      {1, 2, 3}
+  T   (outer loop) block_m {256, 128} x block_n {64, 32} x waves_per_eu
+      {1, 2, 3}: 12
   L   lds_num_buffers x lds_row_pad x v_reg_prefetch x use_cfvst (+ use_v_swizzle,
       v_row_pad): 308
   S1  iglp / iglp_mode x pv_sched_fence_mask: 42
@@ -74,12 +69,14 @@ import math
 import sys
 import time
 from collections.abc import Callable
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 
 SPEC_ID = "gfx942_dense_persist_aot"
-
+DEFAULT_T_GRID = tuple(
+    (bm, bn, w) for bm in (256, 128) for bn in (64, 32) for w in (1, 2, 3)
+)
 
 # ------------------------------------------------------------------- direct launch
 
@@ -118,33 +115,6 @@ def direct_call(result, tensors, stream, arch: str = "gfx942") -> Callable[[], N
 
 
 # ---------------------------------------------------------------------------- prep
-
-
-def walk_args(ap: argparse.ArgumentParser) -> argparse.ArgumentParser:
-    ap.add_argument("out")
-    ap.add_argument("--jobs", type=int, default=20)
-    ap.add_argument("--arch", default="gfx942")
-    ap.add_argument("--dtype", default="bf16")
-    ap.add_argument("--batch", type=int, default=1)
-    ap.add_argument("--heads", type=int, default=32)
-    ap.add_argument("--kv-heads", type=int, default=8)
-    ap.add_argument("--head-dim", type=int, nargs="+", default=[128])
-    ap.add_argument("--seqlen-q", type=int, nargs="+", default=[1024])
-    ap.add_argument("--seqlen-k", type=int, nargs="+", default=[1024])
-    ap.add_argument("--kv-block-size", type=int, default=16)
-    ap.add_argument("--sliding-window", type=int, default=0)
-    ap.add_argument("--num-cus", type=int, default=0)
-    ap.add_argument("--causal", action=argparse.BooleanOptionalAction, default=True)
-    ap.add_argument("--candidate-prefix", default="")
-    ap.add_argument("--tuning-id-prefix", default="")
-    ap.add_argument(
-        "--sweep-level", choices=("production", "full"), default="production"
-    )
-    ap.add_argument("--tuning-sample", type=int, default=256)
-    ap.add_argument("--seed", type=int, default=7)
-    ap.add_argument("--offset", type=int, default=0)
-    ap.add_argument("--limit", type=int, default=0)
-    return ap
 
 
 def _store_hsaco(hsaco_dir: str, spec_hash: str, data: bytes) -> str:
@@ -264,47 +234,6 @@ def _prep_fast(payload: tuple) -> dict:
         row["reason"] = f"{type(exc).__name__}: {exc}"
     row["prep_s"] = time.perf_counter() - t0
     return row
-
-
-def cmd_prep(args: argparse.Namespace) -> int:
-    args.use_fp8 = False
-    from benchmarks.common.attention_combo_sweep import _spec_kind, iter_shard
-
-    hsaco_dir = Path(args.out) / "hsaco"
-    hsaco_dir.mkdir(parents=True, exist_ok=True)
-    t0 = time.time()
-    rows, n = [], 0
-    with ProcessPoolExecutor(max_workers=args.jobs) as pool:
-        futs = []
-        for index, req, result in iter_shard(args):
-            if result is None or _spec_kind(result.spec) != "dense":
-                continue
-            payload = (index, req, result.candidate.name, result.spec, str(hsaco_dir))
-            futs.append(pool.submit(_prep, payload))
-            n += 1
-        print(
-            f"walked {n} configs in {time.time() - t0:.1f}s; prepping on "
-            f"{args.jobs} workers",
-            flush=True,
-        )
-        for i, f in enumerate(as_completed(futs), 1):
-            rows.append(f.result())
-            if i % 1000 == 0:
-                print(f"  {i}/{n} prepped, {time.time() - t0:.0f}s", flush=True)
-    rows.sort(key=lambda r: r["index"])
-    with (Path(args.out) / "manifest.jsonl").open("w") as f:
-        for r in rows:
-            f.write(json.dumps(r) + "\n")
-    bad = [r for r in rows if r["reason"] or r.get("compile_error")]
-    mean = sum(r["prep_s"] for r in rows) / max(len(rows), 1)
-    print(
-        f"PREP {len(rows) - len(bad)} ready, {len(bad)} invalid/failed of {n} in "
-        f"{time.time() - t0:.1f}s wall; mean {mean:.2f}s per config on one worker",
-        flush=True,
-    )
-    for r in bad[:5]:
-        print("  ", r["tuning_id"], r["reason"] or r.get("compile_error"))
-    return 0
 
 
 # -------------------------------------------------------------------------- staged
@@ -474,7 +403,7 @@ def cmd_staged(args: argparse.Namespace) -> int:
         config whose first timing batch is above cut x the best full-timed time so
         far (ref_us or any config of this call) keeps that one batch (row
         cut=True)."""
-        todo, out, idx = [], [], 0
+        todo, out = [], []
         cutref = [ref_us]
 
         def note(us):
@@ -505,7 +434,7 @@ def cmd_staged(args: argparse.Namespace) -> int:
             i: pool.submit(
                 prep_fn,
                 (
-                    idx + i,
+                    i,
                     req,
                     out[i][3].candidate.name,
                     out[i][3].spec,
@@ -598,12 +527,7 @@ def cmd_staged(args: argparse.Namespace) -> int:
     Ts = (
         [tuple(int(x) for x in t.split(",")) for t in args.t]
         if args.t
-        else [
-            (bm, bn, w)
-            for bm in (256, 128, 512)
-            for bn in (64, 32, 128)
-            for w in (1, 2, 3)
-        ]
+        else list(DEFAULT_T_GRID)
     )
     done = set()
     if args.resume and sp.exists():
@@ -1198,10 +1122,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    walk_args(
-        sub.add_parser("prep", help="CPU-only host validation + compile")
-    ).set_defaults(func=cmd_prep)
-
     st = sub.add_parser("staged", help="stage 1: the staged search")
     st.add_argument("out")
     st.add_argument("--batch", type=int, default=1)
@@ -1214,7 +1134,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--t",
         nargs="*",
         default=None,
-        help="T values as block_m,block_n,wpe (default: all 27)",
+        help="T values as block_m,block_n,wpe (default: the 12 swept values)",
     )
     st.add_argument("--warmup", type=int, default=5)
     st.add_argument("--iters", type=int, default=20)
