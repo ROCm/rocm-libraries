@@ -6413,6 +6413,9 @@ class LogicalScheduler:
         if (mxopt.enabled(kernel, 'kernarg-preload-loads', exclude_variants=('mt16',))
         ):
             module = mxopt.kernarg_preload_loads.kernarg_preload_loads_recount_loop_frontier(label, module, writer)
+        if (mxopt.enabled(kernel, "coalesced-lds-reuse")
+                and mxopt.coalesced_lds_reuse.coalesced_lds_reuse_is_mt256(kernel)):
+            module = mxopt.coalesced_lds_reuse.coalesced_lds_reuse_mt256_loop(kernel, label, module)
         if (mxopt.enabled(kernel, "cross-tile-lds-prefetch")
                 and mxopt.cross_tile_lds_prefetch.cross_tile_lds_prefetch_is_mt256(kernel)):
             module = mxopt.cross_tile_lds_prefetch.cross_tile_lds_prefetch_mt256_loop(kernel, label, module)
