@@ -791,6 +791,7 @@ def main(argv: list[str] | None = None) -> int:
             "repeat": args.repeat,
             "seed": args.seed,
             "inputs": f"N(0,1) -> bf16, x{args.input_scale} -> bf16",
+            "input_scale": args.input_scale,
             "timing": "HIP events around repeat back-to-back launches, no host sync",
             "tolerance": _tolerance_provenance(args.tolerance, args.atol, args.rtol),
         },
