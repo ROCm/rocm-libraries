@@ -342,11 +342,15 @@ table), so `--check` also covers the kernel's table indirection.
 Inputs are rounded to the storage type first, so the reference sees the values
 the kernel reads. A spec with both blocks runs forward, then backward on the
 forward's own O and LSE. `--check` passes an output when, over the reference's
-finite cells, `max|got - ref| <= atol + rtol * g * max|ref|` with
+finite cells, `max|got - ref| <= atol + min(rtol * g, 1/2) * max|ref|` with
 `g = max(1, sqrt(max_kv / 1024))`: the norm-relative bound and values of the
 hipDNN backward tests (`tests/sdpa/bwd_cases.py`, `TOLERANCE_BWD`), for both
 directions: bf16 atol 1e-3, rtol 2.5e-2; fp16 atol 1e-4, rtol 4e-3; FP8 K/V
-forward atol 1e-3, rtol 1e-1. An empty row's `-inf` LSE must come back as
+forward atol 1e-3, rtol 1e-1. The 1/2 cap makes an all-zero output fail at any
+KV length unless `max|ref| <= 2 * atol`. The LSE, log-domain and fp32 for
+every input type, has its own bound with no KV growth: `1e-2 + 1e-2 *
+max|ref|`, the values of the hipDNN forward tests' `TOLERANCE_LSE`
+(`tests/sdpa/helpers.py`). An empty row's `-inf` LSE must come back as
 `-inf`. `DirectionRun.tolerance` holds each output's bound.
 
 `run` launches the forward through the same route production uses (unified

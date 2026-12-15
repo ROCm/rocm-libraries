@@ -94,10 +94,19 @@ class NotRunnable(NotImplementedError):
 # tests (``tests/sdpa/bwd_cases.py``, ``compare_bwd`` / ``TOLERANCE_BWD``),
 # whose values both directions take. Scaling by the output's own size keeps a
 # small output (long-KV decode averages many values) from passing whatever the
-# kernel wrote; an all-zero output fails. FP8 K / V adds the e4m3 rounding of
-# P and the dequant (the reference reads the same rounded K / V).
+# kernel wrote. ``g`` is capped so ``rtol * g <= 1/2``: an all-zero output then
+# fails whenever ``max|want| > 2 * atol`` (the residual blind spot is an output
+# that small). FP8 K / V adds the e4m3 rounding of P and the dequant (the
+# reference reads the same rounded K / V).
 _TOLERANCE = {"fp16": (1e-4, 4e-3), "bf16": (1e-3, 2.5e-2)}
 _FP8_TOLERANCE = (1e-3, 1e-1)
+_MAX_RELATIVE = 0.5
+
+# LSE is log-domain and is accumulated in fp32 whatever the input type, so it
+# takes its own bound, with no KV growth: the hipDNN forward tests'
+# ``TOLERANCE_LSE`` (``tests/sdpa/helpers.py``), applied as
+# ``atol + rtol * max|want|``.
+_LSE_TOLERANCE = (1e-2, 1e-2)
 
 # Input scales: K and V at 0.5 keep FP8 KV inside e4m3's range at a unit
 # dequant scale and the scores well away from overflow.
@@ -112,15 +121,21 @@ def default_tolerance(spec: AttentionSpec, direction: str) -> tuple[float, float
     return _TOLERANCE[spec.dtype]
 
 
-def tolerance_bound(want: np.ndarray, tol: tuple[float, float], max_kv: int) -> float:
+def tolerance_bound(
+    want: np.ndarray, tol: tuple[float, float], max_kv: int, *, lse: bool = False
+) -> float:
     """The largest ``|got - want|`` ``check`` accepts for reference ``want``:
-    ``atol + rtol * g * max|want|`` over its finite cells."""
-    atol, rtol = tol
+    ``atol + min(rtol * g, 1/2) * max|want|`` over its finite cells, or, for an
+    LSE (``lse=True``, ``tol`` ignored), ``1e-2 + 1e-2 * max|want|``."""
     want = np.asarray(want, np.float64)
     finite = want[np.isfinite(want)]
     scale = float(np.abs(finite).max()) if finite.size else 0.0
+    if lse:
+        atol, rtol = _LSE_TOLERANCE
+        return atol + rtol * scale
+    atol, rtol = tol
     growth = max(1.0, math.sqrt(max_kv / 1024.0))
-    return atol + rtol * growth * scale
+    return atol + min(rtol * growth, _MAX_RELATIVE) * scale
 
 
 # --------------------------------------------------------------------------
@@ -816,7 +831,7 @@ def _run_fwd(
     batches: int,
 ) -> DirectionRun:
     from dispatch.attention import dispatch_attention
-    from .explain import _kernel_name
+    from .explain import kernel_name
 
     spec, request = tailored.spec, tailored.request
     result = dispatch_attention(request)
@@ -841,7 +856,7 @@ def _run_fwd(
     if spec.fp8 is not None:
         scalars.update(k_scale=1.0, v_scale=1.0)
     path = str(getattr(result.spec, "path", "") or "")
-    kernel = _kernel_name(result, path)
+    kernel = kernel_name(result, path)
     close = None
     if abi == "unified_route":
         launch, close, path = _unified_route_launch(request, shapes, arrays, scalars)
@@ -1116,7 +1131,8 @@ def _checked(
     """``run`` with each output's error and bound (:func:`tolerance_bound`)."""
     stats = {name: error_stats(got, want) for name, (got, want) in pairs.items()}
     bounds = {
-        name: tolerance_bound(want, tol, max_kv) for name, (_got, want) in pairs.items()
+        name: tolerance_bound(want, tol, max_kv, lse=name == "lse")
+        for name, (_got, want) in pairs.items()
     }
     return dataclasses.replace(
         run,
@@ -1241,7 +1257,13 @@ def run(
     shapes = logical_shapes(spec)
     if seed is None:
         seed = spec.inputs.seed if spec.inputs and spec.inputs.seed is not None else 0
+    if isinstance(directions, str):
+        raise SpecError(
+            "directions", f"{directions!r}: give a list of block names, not a string"
+        )
     wanted = set(spec.directions if directions is None else directions)
+    if not wanted:
+        raise SpecError("directions", "must name at least one block")
     unknown = wanted - set(spec.directions)
     if unknown:
         raise SpecError("directions", f"{sorted(unknown)}: the spec has no such block")

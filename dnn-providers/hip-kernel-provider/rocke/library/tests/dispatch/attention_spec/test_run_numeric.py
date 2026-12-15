@@ -261,3 +261,15 @@ def test_kernel_abis(name, overrides, path):
     if path is not None:
         assert results["fwd"].path == path, results["fwd"]
     _assert_passed(name, results)
+
+
+def test_timing_reports_one_sample_per_batch():
+    """``iters`` / ``batches`` reach the timer: one positive sample per batch,
+    ``us`` their median after the first is dropped."""
+    from dispatch.attention_spec.run import run
+
+    spec = load_spec(dict(_BASE, seq_len={"q": 128}))
+    res = run(spec, iters=2, warmup=1, batches=2)["fwd"]
+    assert len(res.samples_us) == 2
+    assert all(t > 0 for t in res.samples_us)
+    assert res.us == res.samples_us[1]

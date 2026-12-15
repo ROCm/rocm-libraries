@@ -36,6 +36,7 @@ __all__ = [
     "explain_fwd",
     "explain_hipdnn_bwd",
     "explain_hipdnn_fwd",
+    "kernel_name",
     "supports",
     "supports_bwd",
     "supports_fwd",
@@ -286,8 +287,9 @@ def _band_refusal(spec: AttentionSpec, result) -> str | None:
     )
 
 
-def _kernel_name(result, path: str) -> str:
-    """The kernel the selected candidate launches.
+def kernel_name(result, path: str) -> str:
+    """The kernel a forward dispatch result launches on ``path`` (what
+    ``explain`` reports as ``selected.kernel`` and ``run`` as ``kernels``).
 
     The generic unified route (``attention_unified_2d`` / ``_3d``) has no
     launcher of its own: its callers run ``run_unified_attention_torch`` with
@@ -332,7 +334,7 @@ def _fwd_selected(result) -> dict[str, Any]:
         "algorithm": result.candidate.algorithm,
         "spec_id": result.candidate.spec_id,
         "path": path,
-        "kernel": _kernel_name(result, path),
+        "kernel": kernel_name(result, path),
         "kernel_id": _plain(dataclasses.asdict(result.kernel_id)),
         "explanation": list(result.explanation),
     }

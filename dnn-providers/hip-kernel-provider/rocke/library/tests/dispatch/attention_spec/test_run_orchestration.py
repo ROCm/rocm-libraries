@@ -103,6 +103,15 @@ class TestRefusals:
         with pytest.raises(SpecError, match="no such block"):
             R.run(_spec(), arch=ARCH, num_cus=256, directions=["bwd"])
 
+    @pytest.mark.parametrize(
+        "directions, match",
+        [([], "at least one block"), ("fwd", "not a string")],
+        ids=["empty", "bare_string"],
+    )
+    def test_directions_must_name_blocks(self, on_device, directions, match):
+        with pytest.raises(SpecError, match=match):
+            R.run(_spec(), directions=directions)
+
     def test_a_declined_direction_raises_its_reason(self, on_device):
         with pytest.raises(SpecError, match="dropout"):
             R.run(_spec(dropout={"p": 0.1}))
@@ -233,16 +242,47 @@ class TestCheckCatchesWrongOutputs:
         assert not checked.passed
         assert checked.max_abs["lse"] == float("inf")
 
+    @pytest.mark.parametrize("offset", [0.1, -0.1])
+    def test_a_finite_lse_offset_fails(self, offset):
+        # LSE takes its own log-domain bound, not the gradient-calibrated one.
+        spec = _spec(batch=2, seq_len={"q": 64, "kv": 512}, mask="none",
+                     fwd={"lse": True})  # fmt: skip
+        _shapes, logical = _inputs(spec)
+        _s, scale, run = _reference_run(spec, logical)
+        lse = run.outputs["lse"] + offset
+        run = dataclasses.replace(run, outputs=dict(run.outputs, lse=lse))
+        checked = self._check(spec, run, scale)
+        assert not checked.passed
+        assert checked.max_abs["out"] <= checked.tolerance["out"]
+        assert checked.max_abs["lse"] > checked.tolerance["lse"]
+
+    @pytest.mark.parametrize(
+        "tol, max_kv",
+        [((1e-3, 1e-1), 1 << 17), ((1e-3, 1e-1), 1 << 20), ((1e-3, 2.5e-2), 1 << 22)],
+        ids=["fp8_128k", "fp8_1m", "bf16_4m"],
+    )
+    def test_an_all_zero_output_fails_at_any_kv_length(self, tol, max_kv):
+        want = np.array([0.03, -0.02])
+        assert R.max_abs_error(np.zeros(2), want) > R.tolerance_bound(want, tol, max_kv)
+
 
 class TestTime:
     def _time(self, monkeypatch, ms, **kw):
         import rocke.runtime
 
         values = iter(ms)
-        monkeypatch.setattr(
-            rocke.runtime, "time_launches", lambda launch, **_kw: next(values)
-        )
-        return R._time(lambda: None, **kw)
+        self.calls = []
+
+        def time_launches(launch, **kw):
+            self.calls.append((launch, kw))
+            return next(values)
+
+        monkeypatch.setattr(rocke.runtime, "time_launches", time_launches)
+        return R._time(self.launch, **kw)
+
+    @staticmethod
+    def launch():
+        pass
 
     def test_the_first_batch_is_dropped_and_the_median_kept(self, monkeypatch):
         us, samples = self._time(
@@ -250,6 +290,10 @@ class TestTime:
         )
         assert samples == (10000.0, 1000.0, 3000.0, 2000.0)
         assert us == 2000.0
+
+    def test_every_batch_times_the_launch_with_the_given_counts(self, monkeypatch):
+        self._time(monkeypatch, [1.0, 1.0, 1.0], iters=7, warmup=2, batches=3)
+        assert self.calls == [(self.launch, {"warmup": 2, "iters": 7, "stream": 0})] * 3
 
     def test_an_even_count_averages_the_middle_two(self, monkeypatch):
         us, _ = self._time(monkeypatch, [9.0, 1.0, 3.0], iters=5, warmup=1, batches=3)
@@ -274,12 +318,51 @@ class TestCliRun:
         return str(path)
 
     def _stub(self, monkeypatch, outcome):
+        calls = []
+
         def run(spec, **kw):
+            calls.append(kw)
             if isinstance(outcome, Exception):
                 raise outcome
             return {"fwd": outcome}
 
         monkeypatch.setattr(R, "run", run)
+        return calls
+
+    def test_every_flag_reaches_run(self, monkeypatch, capsys, spec_file):
+        calls = self._stub(monkeypatch, _direction_run())
+        argv = ["run", spec_file, "--check", "--iters", "4", "--warmup", "2",
+                "--batches", "3", "--seed", "9", "--arch", "gfx942",
+                "--num-cus", "304", "--direction", "fwd"]  # fmt: skip
+        assert cli.main(argv) == cli.EXIT_OK
+        assert calls == [
+            {
+                "arch": "gfx942",
+                "num_cus": 304,
+                "check": True,
+                "iters": 4,
+                "warmup": 2,
+                "batches": 3,
+                "seed": 9,
+                "directions": ["fwd"],
+            }
+        ]
+
+    def test_the_defaults_reach_run(self, monkeypatch, capsys, spec_file):
+        calls = self._stub(monkeypatch, _direction_run())
+        cli.main(["run", spec_file])
+        assert calls == [
+            {
+                "arch": None,
+                "num_cus": None,
+                "check": False,
+                "iters": 0,
+                "warmup": 3,
+                "batches": 1,
+                "seed": None,
+                "directions": ["fwd"],
+            }
+        ]
 
     @pytest.mark.parametrize(
         "outcome, code",
@@ -316,3 +399,114 @@ class TestCliRun:
             cli.EXIT_FAILED
         )
         assert "no bwd block" in capsys.readouterr().out
+
+
+class _HostArray:
+    """A host stand-in for an uploaded buffer: its view shape and a pointer."""
+
+    def __init__(self, buf, ptr):
+        self.buf, self.ptr = buf, ptr
+
+    def data_ptr(self):
+        return self.ptr
+
+
+class TestLaunchPathsWithoutAGpu:
+    """``_run_fwd`` / ``_run_bwd`` for real: dispatch, the ABI, the buffers, the
+    backward tensor check and the kernel naming run on the CPU; only the upload,
+    the launchers, the sync and the timer are stand-ins."""
+
+    @pytest.fixture
+    def host_device(self, monkeypatch, on_device):
+        import rocke.runtime
+        import rocke.runtime.device_array as device_array
+        from kernels.common import attention_unified
+
+        launches, timed = [], []
+        ptrs = iter(range(0x1000, 1 << 40, 0x1000))
+        monkeypatch.setattr(
+            R.Buffer, "upload", lambda self: _HostArray(self, next(ptrs))
+        )
+        monkeypatch.setattr(
+            R, "_download",
+            lambda arrays, bufs, names: {
+                n: np.zeros(bufs[n].host.shape, np.float32)
+                for n in names if n in arrays
+            },
+        )  # fmt: skip
+        monkeypatch.setattr(
+            R, "_raw_view", lambda array: np.zeros(array.buf.view_shape, np.uint16)
+        )
+        monkeypatch.setattr(
+            R, "_decode", lambda stored, dtype: stored.astype(np.float32)
+        )
+        monkeypatch.setattr(R, "_sync", lambda: None)
+
+        def run_unified(**kw):
+            launches.append(("unified", kw["backend"]))
+
+        monkeypatch.setattr(
+            attention_unified, "run_unified_attention_torch", run_unified
+        )
+
+        class _Execution:
+            def launch(self):
+                launches.append(("unified", "prepared"))
+
+            def close(self):
+                launches.append(("close", None))
+
+        monkeypatch.setattr(
+            attention_unified, "prepare_unified_attention_torch",
+            lambda **kw: _Execution(),
+        )  # fmt: skip
+
+        class _Workspace:
+            @staticmethod
+            def zeros(shape, dtype):
+                return _HostArray(None, 0x40)
+
+        monkeypatch.setattr(device_array, "DeviceArray", _Workspace)
+
+        def time_launches(launch, **kw):
+            timed.append(kw)
+            launch()
+            return 0.5
+
+        monkeypatch.setattr(rocke.runtime, "time_launches", time_launches)
+        return launches, timed
+
+    def test_forward_names_the_kernel_explain_reports(self, monkeypatch, host_device):
+        from dispatch.attention_spec.explain import explain
+
+        launches, timed = host_device
+        spec = _spec(target={"arch": ARCH, "num_cus": 256})
+        selected = explain(spec)["fwd"]["selected"]
+        res = R.run(spec, iters=2, warmup=1, batches=2)["fwd"]
+        assert res.candidate == selected["candidate"]
+        assert res.kernels == (selected["kernel"],)
+        assert res.path == selected["path"]
+        assert res.us == 500.0
+        assert timed == [{"warmup": 1, "iters": 2, "stream": 0}] * 2
+        assert launches[0][0] == "unified"
+        assert res.outputs["out"].shape == R.logical_shapes(spec).shape("out")
+
+    def test_backward_dispatches_checks_and_launches(self, monkeypatch, host_device):
+        import dispatch.attention_bwd.registry as registry
+        from kernels.common.attention_bwd_run import WORKSPACE_ALIGN
+
+        seen = {}
+
+        def launch_bwd(result, *, tensors, workspace, workspace_size, stream, cache):
+            seen.update(tensors=tensors, workspace=workspace, stream=stream)
+            return ["bwd_kernel_a", "bwd_kernel_b"]
+
+        monkeypatch.setattr(registry, "launch_attention_bwd", launch_bwd)
+        spec = _spec(fwd=None, bwd={}, target={"arch": ARCH, "num_cus": 256})
+        res = R.run(spec, iters=1, warmup=0)["bwd"]
+        assert res.kernels == ("bwd_kernel_a", "bwd_kernel_b")
+        assert {"q", "k", "v", "o", "do", "dq", "dk", "dv"} <= set(seen["tensors"])
+        assert seen["workspace"] % WORKSPACE_ALIGN == 0 and seen["stream"] == 0
+        shapes = R.logical_shapes(spec)
+        for name in ("dq", "dk", "dv"):
+            assert res.outputs[name].shape == shapes.shape(name)
