@@ -83,6 +83,7 @@ QSCALE_MAP = {
     "kv_blockscale": "ck_tile::BlockAttentionQuantScaleEnum::KV_BLOCKSCALE",
     "mx": "ck_tile::BlockAttentionQuantScaleEnum::MX",
     "perhead": "ck_tile::BlockAttentionQuantScaleEnum::PERHEAD",
+    "dynq": "ck_tile::BlockAttentionQuantScaleEnum::DYNAMIC_Q",
 }
 
 QSCALE_CHECK_MAP = {
@@ -92,6 +93,7 @@ QSCALE_CHECK_MAP = {
     "kv_blockscale": "quant_scale_enum::kv_blockscale",
     "mx": "quant_scale_enum::mx",
     "perhead": "quant_scale_enum::perhead",
+    "dynq": "quant_scale_enum::dynamic_q",
 }
 
 BIAS_MAP = {
@@ -159,12 +161,14 @@ PIPELINE_ENUM_MAP = {
     "qr_nwarp_sshuffle": "ck_tile::BlockFmhaPipelineEnum::QRKSVS",
     "qs": "ck_tile::BlockFmhaPipelineEnum::QSKSVS",
     "qr_pagedkv": "ck_tile::BlockFmhaPipelineEnum::QRKSVS",
+    "qr_pagedkv_tdm_sched": "ck_tile::BlockFmhaPipelineEnum::QRKSVS_TDM_SCHED",
     "qr_async_trload": "ck_tile::BlockFmhaPipelineEnum::QRKSVS_ASYNC_TRLOAD",
     "qr_async_trload_v3": "ck_tile::BlockFmhaPipelineEnum::QRKSVS_ASYNC_TRLOAD_V3",
     "qr_tdm": "ck_tile::BlockFmhaPipelineEnum::QRKSVS_TDM",
     "qr_tdm_sched": "ck_tile::BlockFmhaPipelineEnum::QRKSVS_TDM_SCHED",
     "qr_tdm_fp8_sched": "ck_tile::BlockFmhaPipelineEnum::QRKSVS_TDM_SCHED_FP8",
     "qr_tdm_pingpong": "ck_tile::BlockFmhaPipelineEnum::QRKSVS_TDM_PINGPONG",
+    "qr_tdm_decode_pagedkv": "ck_tile::BlockFmhaPipelineEnum::QRKSVS_TDM_DECODE_PAGEDKV",
 }
 
 BOOL_MAP = {

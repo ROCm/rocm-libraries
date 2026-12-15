@@ -900,8 +900,27 @@
         "revision": "1.0"
       }
     ],
-    "selector_revision": "generic-untuned-v1/19918476935f9950d871e15aa36dcbef8f3e25eb44b14d1dae6eb6edf61d4fb1",
-    "feature_semantics_revision": 1
+    "selector_revision": "generic-untuned-v1/87de6292baac9636f93f3a507396c7943e80b34762f6c322b61177ed64d74024",
+    "feature_semantics_revision": 2,
+    "x-restamps": [
+      {
+        "member": "feature_semantics_revision",
+        "from": 1,
+        "to": 2,
+        "proof": "forced",
+        "reason": "Feature semantics revision 2 changes only SDPA backward with unequal Q/K and V head sizes, max-pool backward and paged KV cache bytes. Re-stamped instead of retrained by decision (PR #16861, 2026-12-04). This backward engine may serve unequal head sizes (MLA), where graph.flops moved; its estimates on those graphs may be off until it is retrained.",
+        "unproven": [
+          "the model reads 5 feature(s) revision(s) 2-2 changed (graph.arithmetic_intensity, graph.flops, graph.flops_by_type.SdpaBackwardAttributes, graph.logical_bytes, graph.nodes[0].flops); pass --rows-before (rows of its graphs collected at revision 1) and --rows-after (the same graphs at revision 2), or retrain"
+        ],
+        "reads": [
+          "graph.arithmetic_intensity",
+          "graph.flops",
+          "graph.flops_by_type.SdpaBackwardAttributes",
+          "graph.logical_bytes",
+          "graph.nodes[0].flops"
+        ]
+      }
+    ]
   },
   "objective": "max",
   "score": {
