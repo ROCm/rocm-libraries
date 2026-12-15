@@ -6,13 +6,14 @@ from rocisa.instruction import SMulI32, SAddU64, VMovB32, VAddU32, VAddCOU32, \
     VAddCCOU32, VAddNCU64, VLShiftRightB32, VMulLOU32, VMulHIU32, GlobalPrefetchB8, \
     VCmpGtU32, VCndMaskB32, SSubI32, SMovB32, SMovB64, SAddU32, SAddCU32, SAndB32, SBranch, \
     SCBranchSCC0, SCBranchSCC1, SCMovB32, SCMovB64, SCmpEQU32, SLShiftRightB32, SLoadB64, \
-    SMulHIU32, SWaitCnt, SSubU32, SMaxI32, SLShiftLeftB32
+    SMulHIU32, SWaitCnt, SSubU32, SMaxI32, SLShiftLeftB32, SCmpGtU32, SCSelectB32
 from rocisa.container import sgpr, vgpr, RegisterContainer, VCC, EXEC, GLOBALModifiers, ContinuousRegister
 from rocisa.functions import vectorMultiply64Bpe, vectorMultiplyBpe, scalarMultiplyBpe, \
     scalarMultiply64Bpe, vectorStaticDivideAndRemainder, scalarStaticRemainder
 from rocisa.enum import TemporalHint, CacheScope
 from math import log2, ceil
 import os  # EXPERIMENT(TL_GL2_PAD_NL)
+from contextlib import nullcontext  # EXPERIMENT(TL_GL2_PAD_MODE=exec_rt)
 from ..Common.MxScaleLayout import mxFreeTile, mxGl2CoalescedDim
 from ..Common.Utilities import SWIZZLE_BLOCK_ROWS
 
@@ -100,6 +101,12 @@ class GL2PrefetchLoad(GL2Prefetch):
             _pad = max(_pad, int(os.environ.get(f"TL_GL2_PAD_{tc}", "0")))
         if _pad and tc in ("A", "B"):
             tp["gl2nl"] = max(tp["gl2nl"], _pad)
+        # EXPERIMENT(TL_GL2_CAP_A / TL_GL2_CAP_B): emit at most N slots for that tensor.
+        # gl2nlReal, and so the per-slot chunk window, stays as computed: the slots kept
+        # cover a contiguous prefix of the cluster's chunks and the rest are never prefetched.
+        _cap = int(os.environ.get(f"TL_GL2_CAP_{tc}", "0")) if tc in ("A", "B") else 0
+        if _cap:
+            tp["gl2nl"] = max(1, min(tp["gl2nl"], _cap))
 
     # Prefetch lead model for a multi-stage (HalfPLR) loop. A workgroup's GL2 prefetch requests
     # (one per GlobalPrefetchSize chunk) leave through the same request path as the tensor_load
@@ -393,7 +400,7 @@ class GL2PrefetchLoad(GL2Prefetch):
                 dst = f"{vgprAddrBaseName}_{i}"
                 mod.add(VAddU32(vgpr(dst), vgpr(src), ncPerInst, comment="inst index"))
             # the last real inst (and any padded slot) may contain overflow address, we need to mask it
-            for i in range(nlReal - 1, nl):
+            for i in range(min(nl, nlReal) - 1, nl):
                 vgprAddrNameLast = f"{vgprAddrBaseName}_{i}"
                 mod.add(VCmpGtU32(VCC(), vgpr(vgprAddrNameLast), nc-1, comment="overflow number of needed cachelines?"))
                 mod.add(VCndMaskB32(vgpr(vgprAddrNameLast), vgpr(vgprAddrNameLast), nc-1, VCC()))
@@ -647,6 +654,17 @@ class GL2PrefetchLoad(GL2Prefetch):
                     dst = f"{vgprAddrBaseName}_{i}"
                     mod.add(VAddNCU64(vgpr(dst, 2), vgpr(dst, 2), sgpr(tmpSgprIdx0, 2)))
 
+        # EXPERIMENT (exec_kflag): compute the padded-slot EXEC mask once, in the
+        # (unscheduled) prologue, into a dedicated kernel-wide SGPR.
+        if os.environ.get("TL_GL2_PAD_MODE") == "exec_kflag" and tp["gl2nl"] > tp.get("gl2nlReal", tp["gl2nl"]):
+            _nr = tp["gl2nlReal"]
+            _m = sgpr("GL2PrefetchPadMask")
+            mod.add(SMovB32(_m, _nr, comment="stand-in for runtime slot count"))
+            # TL_GL2_PAD_KFLAG_ACTIVE=1: the "all slots needed" case (e.g. Ck=1): mask = -1, padded slots run with all lanes
+            _thr = 0 if os.environ.get("TL_GL2_PAD_KFLAG_ACTIVE") == "1" else _nr
+            mod.add(SCmpGtU32(src0=_m, src1=_thr, comment="slots needed > real?"))
+            mod.add(SCSelectB32(dst=_m, src0=-1, src1=0, comment="padded-slot EXEC mask"))
+
         writer.vgprPool.checkIn(tmpVgprIdx)
         writer.vgprPool.checkIn(tmpVgprCoalIdx)
         return mod
@@ -705,14 +723,52 @@ class GL2PrefetchLoad(GL2Prefetch):
             saddr = sgpr("off", isOff=True)
         nlReal = tp.get("gl2nlReal", tp["gl2nl"])
         padMode = os.environ.get("TL_GL2_PAD_MODE", "redundant")  # EXPERIMENT
-        for i, vaddr in enumerate(vaddrs):
-            if i >= nlReal and padMode == "branch":
+        # EXPERIMENT(TL_GL2_PAD_MODE=exec_rt): slot count in an SGPR, EXEC per padded slot from
+        # s_cmp_gt_u32 + s_cselect_b32, no branch. A runtime-CD kernel would load the count from
+        # its kernel arguments; here it is this CD's own nlReal, set by s_mov.
+        rtCtx = writer.allocTmpSgpr(1, tag="gl2RuntimeSlotCount") \
+            if (padMode in ("exec_rt", "exec_flag") and len(vaddrs) > nlReal) else nullcontext()
+        with rtCtx as rtRes:
+          if rtRes is not None:
+            mod.add(SMovB32(sgpr(rtRes.idx), nlReal, comment="EXPERIMENT: runtime slot count (this CD)"))
+            if padMode == "exec_flag":
+                # EXPERIMENT(TL_GL2_PAD_MODE=exec_flag): the padded slots share one condition (count > nlReal), so
+                # compute the EXEC mask once here and copy it into EXEC for each padded slot
+                mod.add(SCmpGtU32(src0=sgpr(rtRes.idx), src1=nlReal, comment="EXPERIMENT: padded slots active?"))
+                mod.add(SCSelectB32(dst=sgpr(rtRes.idx), src0=-1, src1=0, comment="EXPERIMENT: padded-slot EXEC mask"))
+          for i, vaddr in enumerate(vaddrs):
+            if i >= nlReal and padMode == "exec_flag":
+                mod.add(SMovB32(EXEC(), sgpr(rtRes.idx), comment="EXPERIMENT: EXEC = padded-slot mask"))
+                mod.add(GlobalPrefetchB8(vaddr, saddr, self.globalModifiers))
+                mod.add(SMovB32(EXEC(), -1, comment="EXPERIMENT: restore EXEC = full"))
+            elif i >= nlReal and padMode == "exec_full":
+                # EXPERIMENT(exec_full): EXEC writes with the full mask (no masking) to isolate the EXEC-write effect
+                mod.add(SMovB32(EXEC(), -1, comment="EXPERIMENT: EXEC = full (no-op write)"))
+                mod.add(GlobalPrefetchB8(vaddr, saddr, self.globalModifiers))
+                mod.add(SMovB32(EXEC(), -1, comment="EXPERIMENT: restore EXEC = full"))
+            elif i >= nlReal and padMode == "exec_kflag":
+                # EXPERIMENT(exec_kflag): mask precomputed once in the prologue into a dedicated SGPR; no temp SGPR, no SCC
+                mod.add(SMovB32(EXEC(), sgpr("GL2PrefetchPadMask"), comment="EXPERIMENT: EXEC = kernel-level padded-slot mask"))
+                mod.add(GlobalPrefetchB8(vaddr, saddr, self.globalModifiers))
+                mod.add(SMovB32(EXEC(), -1, comment="EXPERIMENT: restore EXEC = full"))
+            elif i >= nlReal and padMode == "exec_rt":
+                mod.add(SCmpGtU32(src0=sgpr(rtRes.idx), src1=i, comment="EXPERIMENT: slot active if count > i"))
+                mod.add(SCSelectB32(dst=EXEC(), src0=-1, src1=0, comment="EXPERIMENT: EXEC from SCC"))
+                mod.add(GlobalPrefetchB8(vaddr, saddr, self.globalModifiers))
+                mod.add(SMovB32(EXEC(), -1, comment="EXPERIMENT: restore EXEC = full"))
+            elif i >= nlReal and padMode == "branch":
                 # padded slot guarded by an always-taken skip (emulates a runtime "slot inactive" test)
                 skip = Label(writer.labels.getNameInc(f"GL2PadSkip{tc}"), "")
                 mod.add(SCmpEQU32(src0=sgpr(f"GL2PrefetchInc{tc}"), src1=0x7654321, comment="EXPERIMENT: never equal"))
                 mod.add(SCBranchSCC0(labelName=skip.getLabelName(), comment="EXPERIMENT: skip inactive padded slot"))
                 mod.add(GlobalPrefetchB8(vaddr, saddr, self.globalModifiers))
                 mod.add(skip)
+            elif i >= nlReal and padMode == "exec":
+                # EXPERIMENT(TL_GL2_PAD_MODE=exec): label-free guard. EXEC = 0 for a padded slot,
+                # so the instruction is issued with no active lane; no branch, no label.
+                mod.add(SMovB32(EXEC(), 0, comment="EXPERIMENT: padded slot, no lanes"))
+                mod.add(GlobalPrefetchB8(vaddr, saddr, self.globalModifiers))
+                mod.add(SMovB32(EXEC(), -1, comment="EXPERIMENT: restore EXEC = full"))
             elif i >= nlReal and os.environ.get("TL_GL2_PAD_FILL", "clamp") == "noissue":
                 # EXPERIMENT: padded slot keeps its VGPRs and increments but is never issued
                 continue
