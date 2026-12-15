@@ -343,6 +343,17 @@ struct scalar_type<
     static constexpr index_t vector_size = N;
 };
 
+// No * or / on a vector of complex_t. The vector is stored as plain numbers, so for
+// complex_double_t the compiler would multiply and divide the separate parts, which is wrong. Work
+// element by element instead, through AsType<T>(). + and - by parts are right, so they stay.
+template <typename T, index_t N, enable_if_t<is_two_component_type<T>::value, bool> = false>
+__host__ __device__ void operator*(const non_native_vector_base<T, N>&,
+                                   const non_native_vector_base<T, N>&) = delete;
+
+template <typename T, index_t N, enable_if_t<is_two_component_type<T>::value, bool> = false>
+__host__ __device__ void operator/(const non_native_vector_base<T, N>&,
+                                   const non_native_vector_base<T, N>&) = delete;
+
 /**
  * @brief Helper struct to determine the storage type for vector_type
  * @tparam T The element type of the vector

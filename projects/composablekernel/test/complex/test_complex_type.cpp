@@ -4,6 +4,7 @@
 #include <cmath>
 #include <complex>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <type_traits>
 
@@ -98,6 +99,44 @@ TYPED_TEST(ComplexType, CountsAsOneElement)
     EXPECT_EQ((ck::scalar_type<typename ck::vector_type<C, 1>::type>::vector_size), 1);
     EXPECT_EQ((ck::scalar_type<typename ck::vector_type<C, 2>::type>::vector_size), 2);
     EXPECT_EQ((ck::scalar_type<typename ck::vector_type<C, 4>::type>::vector_size), 4);
+}
+
+// True when a * b or a / b compiles for two values of type V.
+template <typename V>
+constexpr bool has_multiply_or_divide =
+    std::is_invocable_v<std::multiplies<>, V, V> || std::is_invocable_v<std::divides<>, V, V>;
+
+// A vector of complex_t is stored as plain numbers, so * and / on it would work on the separate
+// parts and give a wrong result. They must not compile; code works element by element. The vector
+// of real numbers shows that the check can see an operator.
+TYPED_TEST(ComplexType, VectorsHaveNoMultiplyOrDivide)
+{
+    using C = complex_t<TypeParam>;
+    EXPECT_FALSE((has_multiply_or_divide<typename ck::vector_type<C, 1>::type>));
+    EXPECT_FALSE((has_multiply_or_divide<typename ck::vector_type<C, 2>::type>));
+    EXPECT_FALSE((has_multiply_or_divide<typename ck::vector_type<C, 4>::type>));
+    EXPECT_TRUE((has_multiply_or_divide<typename ck::vector_type<TypeParam, 2>::type>));
+}
+
+// + and - by parts are right for complex numbers, so a vector of complex_double_t keeps them. Only
+// the one-element vector is computed here: the wider ones need AVX on the host.
+TEST(ComplexDoubleVector, AddAndSubtract)
+{
+    using C  = ck::complex_double_t;
+    using V1 = typename ck::vector_type<C, 1>::type;
+    using V2 = typename ck::vector_type<C, 2>::type;
+    using V4 = typename ck::vector_type<C, 4>::type;
+    EXPECT_TRUE((std::is_invocable_v<std::plus<>, V2, V2>));
+    EXPECT_TRUE((std::is_invocable_v<std::minus<>, V2, V2>));
+    EXPECT_TRUE((std::is_invocable_v<std::plus<>, V4, V4>));
+    EXPECT_TRUE((std::is_invocable_v<std::minus<>, V4, V4>));
+
+    const V1 a{C{1, 2}};
+    const V1 b{C{50, 70}};
+    const V1 sum        = a + b;
+    const V1 difference = a - b;
+    EXPECT_TRUE((sum.AsType<C>()[ck::Number<0>{}] == C{51, 72}));
+    EXPECT_TRUE((difference.AsType<C>()[ck::Number<0>{}] == C{-49, -68}));
 }
 
 TYPED_TEST(ComplexType, AsTypeReadBack)
