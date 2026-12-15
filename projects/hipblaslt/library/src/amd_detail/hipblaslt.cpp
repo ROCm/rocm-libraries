@@ -623,16 +623,16 @@ namespace
                 log_error(__func__, "all-to-all SDMA queue array does not have world entries");
                 return HIPBLAS_STATUS_INVALID_VALUE;
             }
-            for(size_t j = 0; j < desc->a2a_queues.size(); ++j)
+            if(!rocblaslt::prologueSdmaQueuesValid(
+                   desc->a2a_queues.data(),
+                   world,
+                   handle->device_comm_rank,
+                   rocblaslt_internal_get_arch_name(handle->device).find("gfx1250")
+                       != std::string::npos))
             {
-                const hipblasLtExperimentalSdmaQueue_t& q = desc->a2a_queues[j];
-                if(j != handle->device_comm_rank
-                   && (q.queueBuf == nullptr || q.rptr == nullptr || q.wptr == nullptr
-                       || q.doorbell == nullptr))
-                {
-                    log_error(__func__, "incomplete all-to-all SDMA queue for rank", (int)j);
-                    return HIPBLAS_STATUS_INVALID_VALUE;
-                }
+                log_error(__func__,
+                          "all-to-all SDMA queue array has an incomplete entry or no remote queue");
+                return HIPBLAS_STATUS_INVALID_VALUE;
             }
         }
 
