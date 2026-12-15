@@ -36,12 +36,20 @@ SOURCE = {
 
 
 def read_labels(paths):
+    """Entries ``label`` or ``label @split_k=N`` (a split-K forward label at degree N)."""
     out = []
     for p in paths:
         for line in Path(p).read_text().splitlines():
-            tok = line.split("#")[0].split()
-            if tok and tok[0] not in out:
-                out.append(tok[0])
+            line = line.split("#")[0].strip()
+            if not line:
+                continue
+            tok = line.split()
+            degree = 1
+            for t in tok[1:]:
+                if t.lstrip("@").startswith("split_k="):
+                    degree = int(t.lstrip("@").split("=")[1])
+            if (tok[0], degree) not in out:
+                out.append((tok[0], degree))
     return out
 
 
@@ -65,6 +73,8 @@ def main():
     ap.add_argument("--rocke", required=True, help="rocke dir (library + platform/python)")
     ap.add_argument("--out", help="output KDP path (default <bundle>/<bundle>_ig_fp16.kdp.json)")
     ap.add_argument("--report", help="json report")
+    ap.add_argument("--split-out", help="split-K fwd KDP path (default <bundle>/<bundle>_ig_sk_fp16.kdp.json)")
+    ap.add_argument("--split-udd", help="the split-C UDD of the bundle (dispatch of the split-K KDP)")
     a = ap.parse_args()
     sys.path[:0] = [f"{a.rocke}/library", f"{a.rocke}/platform/python"]
     from kernels.conv.kernel_identity import KernelIdentity
@@ -84,8 +94,8 @@ def main():
     ued = json.loads(next(bundle.glob("*.ued.json")).read_text())["knobs"]
     his_tuples = {tuple(k["metadata"].get(n) for n in ued) for k in bundle_kernels(bundle)}
 
-    kernels, dropped, dtype = [], [], None
-    for label in read_labels(a.labels):
+    kernels, split_kernels, dropped, dtype = [], [], [], None
+    for label, degree in read_labels(a.labels):
         try:
             ident = KernelIdentity.from_label(label)
         except Exception as e:  # noqa: BLE001 - reported, not fatal
@@ -118,14 +128,21 @@ def main():
             his_tuples.add(tup)
             spec_out = {k: sd[k] for k in keys}
         else:
-            ordinal = len(kernels) + 1
+            ordinal = len(kernels) + len(split_kernels) + 1
             if d == "fwd":
-                full, base = lab.label_identities(label, "fwd")
-                base_spec, why = cf.gfx950_conv_fwd_aot_spec_for_identity(base)
+                try:
+                    full, base = lab.label_identities(label, "fwd")
+                except ValueError as e:
+                    dropped.append((label, str(e)[:160]))
+                    continue
+                if (full.split_k > 1) != (degree > 1):
+                    dropped.append((label, f"split-K label needs a degree > 1 (got {degree})"))
+                    continue
+                base_spec, why = lab.gfx950_conv_fwd_aot_base_spec(base)
                 if base_spec is None:
                     dropped.append((label, why))
                     continue
-                spec = dataclasses.replace(base_spec, instance_id=label, block_q=ordinal)
+                spec = dataclasses.replace(base_spec, instance_id=label, block_q=ordinal, split_c=degree)
                 ok, why = lab.supports_gfx950_conv_fwd_aot_label(spec)
             else:
                 full, base = lab.label_identities(label, "dgrad")
@@ -145,6 +162,24 @@ def main():
             sd = dataclasses.asdict(spec)
             spec_out = {k: sd[k] for k in keys}
             spec_out["block_q"] = ordinal
+            if degree > 1:
+                spec_out["split_c"] = degree
+                key = f"{label}@split_k={degree}"
+                src, builder = SOURCE[d]
+                split_kernels.append(
+                    {
+                        "version": "1.1",
+                        "id": str(uuid.uuid5(_common.INSTANCE_UUID_NAMESPACE, "ig:" + key)),
+                        "name": f"gfx950_conv_{d}_aot_{dtype}_ig_sk_{uuid.uuid5(_common.INSTANCE_UUID_NAMESPACE, key).hex[:20]}",
+                        "sources": {
+                            "conv": {"kind": "rocke", "source": src, "builder": builder, "spec": spec_out},
+                            "reduce": {"kind": "rocke", "source": src, "builder": builder + "_split_reduce", "spec": spec_out},
+                        },
+                        "metadata": dict(spec_out),
+                        "priority": 0,
+                    }
+                )
+                continue
         name = f"gfx950_conv_{d}_aot_{dtype}_ig_{uuid.uuid5(_common.INSTANCE_UUID_NAMESPACE, label).hex[:20]}"
         src, builder = SOURCE[d]
         kernels.append(
@@ -165,9 +200,23 @@ def main():
     path = Path(a.out or bundle / f"{bundle.name}_ig_{dtype}.kdp.json")
     path.write_text(json.dumps(out, indent=2) + "\n")
     rep = {"kdp": str(path), "kernels": len(kernels), "dropped": dropped}
+    if split_kernels:
+        if not a.split_udd:
+            sys.exit("split-K labels need --split-udd")
+        udd = json.loads(Path(a.split_udd).read_text())
+        sk_name = f"hipkernel:{bundle.name}_ig_sk_{dtype}"
+        sk = dict(head)
+        sk["id"] = str(uuid.uuid5(_common.INSTANCE_UUID_NAMESPACE, sk_name))
+        sk["name"] = sk_name
+        sk["dispatch"] = udd["id"]
+        sk["kernelDescriptors"] = split_kernels
+        sk_path = Path(a.split_out or bundle / f"{bundle.name}_ig_sk_{dtype}.kdp.json")
+        sk_path.write_text(json.dumps(sk, indent=2) + "\n")
+        rep["split_kdp"] = str(sk_path)
+        rep["split_kernels"] = len(split_kernels)
     if a.report:
         Path(a.report).write_text(json.dumps(rep, indent=1))
-    print(json.dumps({"kdp": str(path), "kernels": len(kernels), "dropped": len(dropped)}))
+    print(json.dumps({"kdp": str(path), "kernels": len(kernels), "split_kernels": len(split_kernels), "dropped": len(dropped)}))
     for lbl, why in dropped:
         print("  dropped", lbl, "--", why)
 
