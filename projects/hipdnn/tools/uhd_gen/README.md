@@ -126,11 +126,12 @@ as a contract break rather than as a better model.
 **The test is variance in this corpus, never the column's name.** A rule of the form
 "single-arch runs must not pass `device.*`" is wrong here:
 `GenericPlanBuilder::candidateFeatures` deliberately supports merging a sweep across
-several boards of one architecture, and gfx942 spans MI300X and MI325X, whose
-`total_global_mem`, `memory_clock_rate` and `peak_memory_bandwidth` genuinely differ. The
-8 `$device.*` fields `deviceFeatureValues` publishes therefore behave differently
-depending on what was collected: a single-board corpus loses all 8, and a corpus merged
-across those two boards keeps those 3 and loses the other 5.
+several boards or partition modes of one architecture, and gfx942 spans boards and partitions
+whose `total_global_mem`, `memory_clock_rate`, `peak_memory_bandwidth`, `clock_rate`,
+`l2_cache_size`, `xcd_count` and `physical_cu_count` genuinely differ. The
+13 `$device.*` fields `deviceFeatureValues` publishes therefore behave differently
+depending on what was collected: a single-board corpus loses all 13, and a corpus merged
+across those two boards keeps the ones that vary and loses the rest.
 
 Every drop is named with its value because constancy is measured against the corpus that
 was collected, and a CSV cannot tell two opposite situations apart. rocKE's attention
@@ -974,8 +975,8 @@ the selection never saw. It is scored for one metric's label and for the `--adap
 every metric of the run shares the recipe it finds, so it takes one `--metric` and `--adapter
 tree_data` or `mlp_data` (not `linear_data`, which fits a per-problem slowdown the search does
 not score). `generate` and `feature-search` take the same `--adapter`, `--max-candidates`,
-`--num-boost-round` and `--seed` spellings. The same search runs on any rows, to read what it
-chooses:
+`--num-boost-round`, `--early-stopping` and `--seed` spellings. The same search runs on any
+rows, to read what it chooses:
 
 ```bash
 python -m uhd_gen feature-search --input train.csv --target tflops \
@@ -1032,8 +1033,8 @@ catalog ranker, a graph with a problem of two rows), so with fewer in the select
 in the gate fold (a search over 5 to 9 graphs has one gate graph) the recipe is the baseline,
 the decision says which, and the report records `scored_graphs`:
 
-1. One LightGBM fit (`train`'s parameters, `--num-boost-round` rounds) on folds 0-3 with the
-   baseline and every candidate ranks the candidates by gain; those with none are dropped. For a
+1. One LightGBM fit (`train`'s parameters) on folds 0-3 with the baseline and every candidate
+   ranks the candidates by gain; those with none are dropped. For a
    catalog ranker the fit reads the label less its problem's mean, so the ranking follows what
    orders one problem's configurations rather than what tells big problems from small ones.
 2. Cross-validation over folds 0-3 scores the baseline and the baseline plus the top 4, 8, 16,
@@ -1054,13 +1055,24 @@ Every added entry is checked against `hipdnn_uhd_features` on every row before i
 and the same rows and seed give the same recipe. Folds hold whole graphs: by default a graph is
 its `benchmark`; `feature-search --group-by` names the columns that together identify one.
 
+Every LightGBM fit (the ranking, cross-validation and a `tree_data` gate) runs at most
+`--num-boost-round` rounds and stops early. It holds out a seeded 15% of its training graphs,
+whole, as the MLP holds out its own; it stops once its RMSE there has not fallen for
+`--early-stopping` rounds (50 by default, as `train`; 0 or less keeps every round, as it does for
+`train`, and the fit then reads every row), and it predicts with its best round. A search's cost
+therefore follows the rounds a fit needs, not `--num-boost-round`. Under
+`generate --feature-search` both options bound the search's LightGBM fits whatever the
+`--adapter`.
+
 The output directory (`feature_search/` beside the model for `generate`, whose
 `generation_manifest.json` records a summary under `feature_search`: the report's `schema`
 (`uhd_gen.feature_search/2`), the decision, the selected prefix, the gate and the features
 added) holds `recipe.json`, a features-signature array; `feature_search_report.json`, with the
 candidate counts per template, the exclusions, the gain ranking, every ladder step's
-cross-validated loss, gain and standard error, the gate's losses, gain and standard error, and
-the decision; and a Markdown summary.
+cross-validated loss, gain and standard error, the gate's losses, gain and standard error and
+whether a refit's own gain vetoed an averaged gain that passed (`gate.refit_veto`), a summary of
+the LightGBM fits' best rounds (`model.trees`: how many fits, and the least, median and most),
+and the decision; and a Markdown summary.
 
 **Overriding.** `--features` or `--feature-signature` is taken as written and skips the
 search. To choose a subset of what the search found, edit `recipe.json` and pass it back as

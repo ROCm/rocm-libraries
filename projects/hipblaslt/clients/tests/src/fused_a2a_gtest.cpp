@@ -13,6 +13,12 @@
 #include "experimental/contract_gemm_a2a_helpers.hpp"
 #include "rocblaslt_fused_a2a_peers.hpp"
 
+#ifdef HIPBLASLT_ENABLE_A2A_SDMA_CLIENTS
+#include <FusedA2ATopology.hpp>
+
+#include <numeric>
+#endif
+
 using namespace gemm_a2a_test;
 
 using FusedA2ADispatch_pre_checkin         = gemm_a2a_test::FusedA2ADispatch;
@@ -464,7 +470,7 @@ namespace
                   HIPBLAS_STATUS_SUCCESS);
         std::swap(prologue, noQueues);
         ASSERT_EQ(setPeerBPtrs({reinterpret_cast<void*>(0x100000)}), HIPBLAS_STATUS_SUCCESS);
-        ASSERT_EQ(setGatherBuffer(reinterpret_cast<void*>(0x200000)), HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(setStagingBuffer(reinterpret_cast<void*>(0x200000)), HIPBLAS_STATUS_SUCCESS);
         ASSERT_EQ(attach(HIPBLASLT_EXPERIMENTAL_MATMUL_DESC_FUSED_PROLOGUE, prologue),
                   HIPBLAS_STATUS_SUCCESS);
         EXPECT_EQ(hipblasLtExperimentalFusionDestroy(noQueues), HIPBLAS_STATUS_SUCCESS);
@@ -575,7 +581,7 @@ namespace
         DeviceBuffer a(kK * kM * 2), b(kK * kN * 2), d(kM * kN * 2), gather(kK * kN * 2);
         ASSERT_TRUE(a.ptr && b.ptr && d.ptr && gather.ptr);
         ASSERT_EQ(setPeerBPtrs({b.ptr}), HIPBLAS_STATUS_SUCCESS);
-        ASSERT_EQ(setGatherBuffer(gather.ptr), HIPBLAS_STATUS_SUCCESS);
+        ASSERT_EQ(setStagingBuffer(gather.ptr), HIPBLAS_STATUS_SUCCESS);
         ASSERT_EQ(attach(HIPBLASLT_EXPERIMENTAL_MATMUL_DESC_FUSED_PROLOGUE, prologue),
                   HIPBLAS_STATUS_SUCCESS);
         EXPECT_EQ(matmul(a.ptr, b.ptr, d.ptr), HIPBLAS_STATUS_INVALID_VALUE);
@@ -676,4 +682,52 @@ namespace
         EXPECT_EQ(peers[1][TensileLite::FUSED_A2A_SLOT_DOORBELL], nullptr);
         EXPECT_EQ(peers[1][TensileLite::FUSED_A2A_SLOT_BUF_PTR], recv[1]);
     }
+
+    TEST(FusedA2AEmptyQueues_pre_checkin, APrologueNeedsOneCompleteRemoteQueue)
+    {
+        const hipblasLtExperimentalSdmaQueue_t none{};
+        hipblasLtExperimentalSdmaQueue_t       partial = none;
+        partial.queueBuf                               = reinterpret_cast<void*>(0x40000);
+        const hipblasLtExperimentalSdmaQueue_t someEmpty[4]
+            = {none, fakeQueue(0x10000), none, fakeQueue(0x20000)};
+        const hipblasLtExperimentalSdmaQueue_t allEmpty[4] = {fakeQueue(0x10000), none, none, none};
+        const hipblasLtExperimentalSdmaQueue_t oneHalf[4]
+            = {none, fakeQueue(0x10000), partial, none};
+        const hipblasLtExperimentalSdmaQueue_t complete[4]
+            = {none, fakeQueue(0x10000), fakeQueue(0x20000), fakeQueue(0x30000)};
+        EXPECT_TRUE(rocblaslt::prologueSdmaQueuesValid(someEmpty, 4, 0, true));
+        EXPECT_FALSE(rocblaslt::prologueSdmaQueuesValid(allEmpty, 4, 0, true));
+        EXPECT_FALSE(rocblaslt::prologueSdmaQueuesValid(oneHalf, 4, 0, true));
+        EXPECT_TRUE(rocblaslt::prologueSdmaQueuesValid(&none, 1, 0, true));
+        EXPECT_FALSE(rocblaslt::prologueSdmaQueuesValid(someEmpty, 4, 0, false));
+        EXPECT_TRUE(rocblaslt::prologueSdmaQueuesValid(complete, 4, 0, false));
+        EXPECT_TRUE(rocblaslt::prologueSdmaQueuesValid(&none, 1, 0, false));
+    }
+
+#ifdef HIPBLASLT_ENABLE_A2A_SDMA_CLIENTS
+    // Devices 2c and 2c+1 are functions 0 and 1 of card c; 6 SDMA engines.
+    TEST(FusedA2AEmptyQueues_pre_checkin, EightRanksTwoPerCardPlanAValidGfx1250Prologue)
+    {
+        namespace TC                    = TensileLite::Client;
+        const uint32_t            world = 8;
+        std::vector<TC::PciBusId> cards;
+        for(uint32_t d = 0; d < world; d++)
+            cards.push_back({0, 0x10 + 0x10 * (d / 2), 0, d % 2});
+        std::vector<int> ranks(world);
+        std::iota(ranks.begin(), ranks.end(), 0);
+
+        for(uint32_t self = 0; self < world; self++)
+        {
+            hipblasLtExperimentalSdmaQueue_t queues[8] = {};
+            for(const auto& q :
+                TC::sdmaQueuePlan(ranks, int(self), TC::fusedA2ADirectMask(cards[self], cards), 6))
+                queues[q.peer] = fakeQueue(0x10000 * (q.peer + 1));
+            for(uint32_t j = 0; j < world; j++)
+                EXPECT_EQ(rocblaslt::sdmaQueueEmpty(queues[j]), j / 2 == self / 2)
+                    << self << " " << j;
+            EXPECT_TRUE(rocblaslt::prologueSdmaQueuesValid(queues, world, self, true)) << self;
+            EXPECT_FALSE(rocblaslt::prologueSdmaQueuesValid(queues, world, self, false)) << self;
+        }
+    }
+#endif
 }

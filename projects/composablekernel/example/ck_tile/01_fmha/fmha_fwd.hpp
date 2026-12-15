@@ -182,7 +182,7 @@ struct FmhaFwdTypeConfig<FmhaFwdMxFp8>
     static constexpr ck_tile::index_t kVScaleGranularity  = 32;
 };
 
-// MXFP8 inputs with a BF16 output (gfx125x qr_tdm_fp8_sched only).
+// MXFP8 inputs with a BF16 output (gfx125x qr_tdm and qr_tdm_fp8_sched).
 template <>
 struct FmhaFwdTypeConfig<FmhaFwdMxFp8Bf16> : FmhaFwdTypeConfig<FmhaFwdMxFp8>
 {
@@ -232,6 +232,9 @@ struct fmha_fwd_args
     const void* v_ptr;
     const void* bias_ptr; // bias or alibi_slope pointer
     const void* q_descale_ptr;
+    // With BLOCKSCALE and no bias on gfx1250 the K descale scales the softmax exponent as a
+    // plain float, so it must be positive; zero is clamped to a tiny positive value, keeping
+    // masked scores at -inf. With bias, qr_tdm multiplies the scores by it unmodified.
     const void* k_descale_ptr;
     // With BLOCKSCALE on gfx1250 the V descale rides an E8M0 scale operand, which keeps
     // only the exponent: a value that is not a power of two is truncated toward zero
@@ -1870,6 +1873,18 @@ inline constexpr ck_tile::index_t fmha_fwd_largest_n_tile_size = 128;
 ck_tile::index_t fmha_fwd_block_scale_size_kv(const std::string& data_type,
                                               ck_tile::index_t hdim_q,
                                               ck_tile::index_t hdim_v);
+
+// qr_pagedkv_tdm_sched loads each kN0 tile from a single page's view, so a tile
+// must not straddle two pages: the rows past the page would be zero-filled instead
+// of read from the next page. It takes no kv_l2p_offset either, so gappy group mode
+// (is_gappy; pass false in batch mode, where the flag has no meaning) is declined.
+// Anything declined falls back to the generic paged pipeline.
+inline bool fmha_fwd_pagedkv_tdm_sched_applicable(ck_tile::index_t page_block_size,
+                                                  bool is_gappy,
+                                                  ck_tile::index_t kN0)
+{
+    return 0 < page_block_size && (page_block_size % kN0) == 0 && !is_gappy;
+}
 
 struct fmha_fwd_pagedkv_traits
 {

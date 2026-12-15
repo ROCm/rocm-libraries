@@ -348,7 +348,7 @@ hipblasLtMatmulHeuristicResult_t findMxAlgorithm(const HipdnnEnginePluginHandle&
                                                                &returnedAlgoCount));
 
     PLUGIN_THROW_IF_FALSE(returnedAlgoCount > 0,
-                          HIPDNN_PLUGIN_STATUS_INTERNAL_ERROR,
+                          HIPDNN_PLUGIN_STATUS_NOT_APPLICABLE,
                           "hipBLASLt has not found MX GEMM algorithm!");
     return heuristicResult[0];
 }
