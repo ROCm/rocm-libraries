@@ -361,38 +361,22 @@ def _dense_device_tensors(req, seed: int):
 
 def _fp32_reference(q_bits, k_bits, v_bits, *, chunk: int = 128):
     """Chunked causal GQA SDPA in NumPy FP32 (bottom-right aligned: k <= q + sk - sq)."""
-    import numpy as np
+    from benchmarks.gfx942.attention.prefill.bench_rocke_7way_specs import (
+        fp32_reference,
+    )
     from rocke.numeric.bf16 import bf16_to_f32
 
     q = bf16_to_f32(q_bits)
     k = bf16_to_f32(k_bits)
     v = bf16_to_f32(v_bits)
-    batch, sq, hq, d = q.shape
-    _, sk, hkv, _ = k.shape
-    gqa = hq // hkv
-    scale = np.float32(1.0 / math.sqrt(d))
-    offset = sk - sq
-    result = np.empty((batch, sq, hq, v.shape[-1]), dtype=np.float32)
-    key_indices = np.arange(sk)[None, :]
-    for b in range(batch):
-        for h in range(hkv):
-            first, last = h * gqa, (h + 1) * gqa
-            kt = k[b, :, h, :].T
-            val = v[b, :, h, :]
-            for qs in range(0, sq, chunk):
-                qe = min(qs + chunk, sq)
-                query = q[b, qs:qe, first:last, :].transpose(1, 0, 2)
-                scores = np.matmul(query, kt)
-                scores *= scale
-                masked = key_indices > (np.arange(qs, qe)[:, None] + offset)
-                np.copyto(scores, -np.inf, where=masked[None, :, :])
-                scores -= np.max(scores, axis=-1, keepdims=True)
-                np.exp(scores, out=scores)
-                scores /= np.sum(scores, axis=-1, keepdims=True)
-                result[b, qs:qe, first:last, :] = np.matmul(scores, val).transpose(
-                    1, 0, 2
-                )
-    return result
+    return fp32_reference(
+        q,
+        k,
+        v,
+        scale=1.0 / math.sqrt(q.shape[-1]),
+        chunk=chunk,
+        causal_offset=k.shape[1] - q.shape[1],
+    )
 
 
 def _max_abs_bf16(out_dev, ref, *, chunk: int = 256) -> float:
