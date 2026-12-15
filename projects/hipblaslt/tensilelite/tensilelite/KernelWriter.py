@@ -65,6 +65,7 @@ from .Components.ClusterLoad import ClusterLoadTDM
 from .Components.Subtile.Kernel import *
 from .Components.Subtile.SubtileLdsLayout import applyLdsLayout
 from .Components.Subtile.SubtileLsu import emitLsuTileReduction, releaseLsuTileReduction
+from .Components.Subtile.SubtileScaleEmit import isOddScaleDim, oddScaleSchemes
 from .Components.DecouplePGR import decouplePGRBlocks, decoupledSingleBuffered, dcpLdsSide, dcpLateFillIncrements
 from .Components.DecouplePGR import tdmWaveIssueOrder, decoupledThickGateRelaxation, dcpThickGateFromTokenPasses, dcpThickGateUncoveredSites, dcpIsFillLabel, DCP_TENSORCNT_RE, DCP_THICK_GATE_TEXT, DCP_THICK_GATE_TOKENS
 from .Components.TDMFuse import tdmWavePartition
@@ -570,6 +571,21 @@ class StateValues:
   subtileHoistedAddrBlockN: int          = -1
   subtileHoistedAddrArm: int             = -1
   subtileStoreArmId: int                 = 0       # bumped per StoreState (store arm)
+  # Scale scheme per dimension (M/A, N/B) of an odd MX scale dimension of a
+  # subtile kernel, None otherwise: decided once in _initKernel
+  # (SubtileScaleEmit.oddScaleSchemes) and read from here everywhere.
+  oddScaleScheme: tuple                  = (None, None)
+  # "modtile": dimensions whose global read has been emitted with the row remap
+  # of the ownership (the only global-read path that implements it).
+  modTileGlobalReadDims: set             = field(default_factory=set)
+  # "modtile": {dim: [sgpr, placeholder module, emitted]} of the store arm being
+  # emitted.
+  modTileDist: dict                      = field(default_factory=dict)
+  # The partition of the per-wave MFMA tiles the subtile main loop was scheduled
+  # with: (size or piece list along M, along N), and the candidates tried before
+  # it with the reason each was passed over (Subtile/Kernel.py, mainLoop).
+  subtilePartition: Optional[tuple]      = None
+  subtilePartitionsPassedOver: tuple     = ()
   subtileFusedStoreNoActivation: bool    = False   # fused arm emits only the no-activation store body
   subtileM32ValidBlocksSgpr: Optional[int] = None  # SubtileMGuard SGPR
   subtileN16ValidBlocksSgpr: Optional[int] = None  # SubtileNGuard SGPR
@@ -6116,6 +6132,14 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # Add a label at the end of the asm for indexing.
     module.add(Label("ASM_End", "The end of the kernel"))
 
+    # gfx1250: a v_nop must follow every tensor op, plus a second one before s_wait_alu /
+    # s_delay_alu / s_set_vgpr_msb. StinkyTofu places them for other kernels; this path skips
+    # it, so put both after each tensor op of the final stream.
+    module.setParent()
+    for item in module.flatitems():
+      if isinstance(item, (TensorLoadToLds, TensorStoreFromLds)):
+        item.parent.add(VNop(2, "required after a tensor op"), item.parent.findIndex(item) + 1)
+
     moduleKernelBody.addBody(module)
     self.checkResources(kernel, moduleKernelBody) # check resource available or not
     self.applyOverflowVerdict(kernel, moduleKernelBody)
@@ -8389,6 +8413,9 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
 
     self.consts = ConstValues()
     self.states = StateValues(version=version, kernel=kernel, kernelName=getKernelNameMin(kernel, self.debugConfig.splitGSU))
+    # The scale scheme of the odd MIWaveTile dimensions: the kernel's one
+    # decision, made here before anything is emitted.
+    self.states.oddScaleScheme = oddScaleSchemes(kernel, self.states.kernelName)
     # Allocation capabilities stay fixed even when a GSU store branch temporarily
     # uses the ordinary policy. Execution hooks resolve that branch's policy.
     self.states.tileProcessing = TileProcessingSettings(supportsSubtileImpl=True)
@@ -8484,6 +8511,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
     # - workgroup cluster: staggerU offsets each WG's K start so WGs sharing the
     #   same B never request the same address at the same time, which defeats
     #   cross-WG multicast. Disable stagger so K phases stay aligned.
+    # - PAP with TDM, ReuseAcrossPersistent, PrefetchGL2, A2AGemm
     self.states.staggerUCode = True
     if self.states.tailloopInNll or \
        not kernel["BufferLoad"] or \
@@ -8491,7 +8519,11 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
         hasMx and isgfx950) or \
        disableStaggerForMxPap or \
        kernel["UseSubtileImpl"] or \
-       clusterEnabled(kernel["ClusterDim"]):
+       clusterEnabled(kernel["ClusterDim"]) or \
+       (kernel["PrefetchAcrossPersistent"] and kernel["TDMInst"] == 3) or \
+       kernel.get("ReuseAcrossPersistent", 0) or \
+       kernel["PrefetchGL2"] > 0 or \
+       kernel["ProblemType"]["FusedA2A"] == "A2AGemm":
       self.states.staggerUCode = False
     
     self.states.tailloopInNllmaxUnit = 1
@@ -10903,6 +10935,7 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       # - no staggerUCode
       # - TLUA false for A, TLUB false for B
       # - numSgprGlobalReadIncs is 1
+      # - the tensor's unroll dimension is not mirrored
       # - the MX scale layout is not swizzled: a swizzled (HostPreSwizzle /
       #   InMemorySwizzle) scale block advances by Size{tile}/MXBlockFree *
       #   DepthU/MXBlock*bpe per unroll step (MXBlockFree=1 is 1D; see
@@ -10916,27 +10949,29 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
       #   increments, the paired selects, the StreamK K-offset, the HalfPLR mask)
       mxSwizzledScale = kernel.get("MXScaleFormat", "NoSwizzle") in ("InMemorySwizzle", "HostPreSwizzle") \
                         and not kernel["UseSubtileImpl"]
+      unrollDim = kernel["ProblemType"]["IndicesSummation"][self.states.unrollIdx]
+      unrollMirrored = lambda tc: unrollDim in kernel["ProblemType"]["MirrorDims%s" % tc]
       if isPersistent(kernel) and (not self.states.staggerUCode) and not self.tdmSeparateABDescriptors(kernel):
         if kernel["ProblemType"]["TLUA"] == False:
-          if self.states.a.numSgprGlobalReadIncs == 1:
+          if self.states.a.numSgprGlobalReadIncs == 1 and not unrollMirrored("A"):
             # use const GR Inc
             self.states.a.useConstSgprGlobalReadIncs = True
             # do not allocate GRInc sgpr
             self.states.a.numSgprGlobalReadIncs = 0
           if kernel["ProblemType"]["MXBlockA"] and not mxSwizzledScale:
-            if self.states.mxsa.numSgprGlobalReadIncs == 1:
+            if self.states.mxsa.numSgprGlobalReadIncs == 1 and not unrollMirrored("MXSA"):
               # use const GR Inc
               self.states.mxsa.useConstSgprGlobalReadIncs = True
               # do not allocate GRInc sgpr
               self.states.mxsa.numSgprGlobalReadIncs = 0
         if kernel["ProblemType"]["TLUB"] == False:
-          if self.states.b.numSgprGlobalReadIncs == 1:
+          if self.states.b.numSgprGlobalReadIncs == 1 and not unrollMirrored("B"):
             # use const GR Inc
             self.states.b.useConstSgprGlobalReadIncs = True
             # do not allocate GRInc sgpr
             self.states.b.numSgprGlobalReadIncs = 0
           if kernel["ProblemType"]["MXBlockB"] and not mxSwizzledScale:
-            if self.states.mxsb.numSgprGlobalReadIncs == 1:
+            if self.states.mxsb.numSgprGlobalReadIncs == 1 and not unrollMirrored("MXSB"):
               # use const GR Inc
               self.states.mxsb.useConstSgprGlobalReadIncs = True
               # do not allocate GRInc sgpr
@@ -11317,6 +11352,15 @@ class KernelWriter(PersistentKernelState, StreamKKernelState, metaclass=abc.ABCM
           requiredUnalignedSgprVar.append("SwapMXSA")
         if kernel["ProblemType"]["MXBlockB"]:
           requiredUnalignedSgprVar.append("SwapMXSB")
+        # A macrotile that is an odd number of 16-row MMA tiles (one wave, odd
+        # MIWaveTile) starts in the second half of a 32-row scale swizzle group
+        # for every other workgroup: remember that parity (set per tile in
+        # computeLoadSrd, consumed by the scale local-read address setup).  With
+        # several waves in the dim the macrotile is whole groups and the parity
+        # is per wave instead, computed in the setup code.
+        for _d, _tc in ((0, "MXSA"), (1, "MXSB")):
+          if isOddScaleDim(kernel, _d) and kernel["MIWaveGroup"][_d] == 1:
+            requiredUnalignedSgprVar.append("ScaleStartParity%s" % _tc)
       if kernel["ProblemType"]["Sparse"] and kernel["LocalWriteUseSgprMetadata"]:
         requiredUnalignedSgprVar.append("SwapMetadata")
 

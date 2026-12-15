@@ -136,9 +136,6 @@ template <typename T>
 static inline constexpr bool is_using_trload_v = has_use_trload_flag<T>::value;
 
 template <typename T>
-using has_fixed_segmented_lds_arena = decltype(T::kUsesFixedSegmentedLdsArena);
-
-template <typename T>
 using has_num_kv_lds_slots = decltype(T::Policy::kNumKvLdsSlots);
 
 template <typename T>
@@ -163,14 +160,6 @@ template <typename T>
 static inline constexpr bool stores_output_via_tdm_v = []() {
     if constexpr(is_detected<has_tdm_output_store, T>::value)
         return static_cast<bool>(T::kStoresOutputViaTdm);
-    else
-        return false;
-}();
-
-template <typename T>
-static inline constexpr bool uses_fixed_segmented_lds_arena_v = []() {
-    if constexpr(is_detected<has_fixed_segmented_lds_arena, T>::value)
-        return static_cast<bool>(T::kUsesFixedSegmentedLdsArena);
     else
         return false;
 }();

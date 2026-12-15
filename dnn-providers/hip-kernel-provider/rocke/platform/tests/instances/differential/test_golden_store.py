@@ -215,6 +215,16 @@ def test_families_names_every_section_and_the_fingerprints():
     assert store.families() == {"conv", "gemm", "canon_only", "gone"}
 
 
+def test_a_config_end_is_one_past_the_highest_index_of_any_section():
+    store = GoldenStore()
+    store.record(LL, "llvm20", {"gemm": {"0": "a", "4": "b"}})
+    store.record(LL, "llvm22", {"gemm": {"9": "c"}})
+    store.record(IR_CANONICAL, None, {"gemm": {"2": "d"}, "conv": {"11": "e"}})
+    assert store.config_end("gemm") == 10
+    assert store.config_end("conv") == 12
+    assert store.config_end("absent") == 0
+
+
 def test_a_malformed_fingerprint_section_is_refused(tmp_path):
     golden = _write(
         tmp_path / "g.json", '{"schema": 2, "ll": {}, "fingerprint": {"conv": "x"}}'
