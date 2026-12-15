@@ -129,6 +129,12 @@ namespace rocalution
             return false;
         }
 
+        if(this->maximum_iter_ == 0)
+        {
+            this->reached_ = 4;
+            return false;
+        }
+
         return true;
     }
 

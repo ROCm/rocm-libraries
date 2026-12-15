@@ -1024,6 +1024,23 @@ TYPED_TEST(multigrid, solve_returns_at_once_from_the_solution)
     EXPECT_EQ(s.mg.GetIterationCount(), 0);
 }
 
+TYPED_TEST(multigrid, zero_cycles_report_the_initial_residual)
+{
+    using T = typename TypeParam::value_type;
+    UserSetup<T> s(TypeParam::backend, 3, CycleOptions());
+    s.mg.SetResidualNorm(3);
+    s.mg.Build();
+
+    const Vec<T> x0 = initial_guess<T>(15);
+    Vec<T>       b  = s.h.A[0].apply(x0);
+    b[5] -= 2;
+    EXPECT_EQ(solve(s.mg, *s.user.A, b, x0, 0), x0);
+    EXPECT_EQ(s.mg.GetIterationCount(), 0);
+    EXPECT_EQ(s.mg.GetSolverStatus(), 4);
+    EXPECT_EQ(s.mg.GetCurrentResidual(), 2);
+    EXPECT_EQ(s.mg.GetAmaxResidualIndex(), 5);
+}
+
 TYPED_TEST(multigrid, solve_stops_at_the_relative_tolerance)
 {
     using T = typename TypeParam::value_type;

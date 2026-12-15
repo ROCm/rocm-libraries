@@ -13,6 +13,7 @@ Full documentation for rocALUTION is available at [https://rocm.docs.amd.com/pro
 * Fixed `GetCurrentResidual()` and, for the infinity norm, `GetAmaxResidualIndex()` reporting stale values when a solver stops at the initial residual. This also affected `FixedPoint` with an iteration limit of zero.
 * Fixed distributed solvers aborting when evaluating the infinity norm. `GlobalVector::Amax()` now returns the first global index of the maximum modulus.
 * Fixed `FixedPoint` smoothers and multigrid preconditioners reporting a residual of `1.0` without measuring one. Their residual history is now empty.
+* Fixed Krylov solvers, Chebyshev, `MixedPrecisionDC` and multigrid solvers performing an iteration and changing the initial guess when the maximum number of iterations was zero. Krylov and Chebyshev smoothers now also skip smoothing when configured for zero steps.
 * Fixed `CR` advancing a `VariablePreconditioner` when stopping at the initial residual.
 * Fixed `RecordHistory()` aborting when a solve recorded only the initial residual and took no iterations.
 * Fixed `IterativeLinearSolver::Init()` rejecting a valid pair of iteration limits when the new minimum exceeded the previous maximum.

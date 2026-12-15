@@ -738,11 +738,6 @@ namespace rocalution
         }
         else
         {
-            if(this->iter_ctrl_.GetMaximumIterations() < 1)
-            {
-                return;
-            }
-
             // Modified Richardson Iteration
             // x^(k+1) = x^k + omega * (b - Ax^k)
 
@@ -843,12 +838,6 @@ namespace rocalution
         }
         else
         {
-            if(this->iter_ctrl_.GetMaximumIterations() < 1)
-            {
-                x->Zeros();
-                return;
-            }
-
             // Modified Richardson Iteration
             // x^(k+1) = x^k + omega * (rhs - Ax^k)
 

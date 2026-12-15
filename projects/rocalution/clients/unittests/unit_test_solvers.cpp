@@ -2133,6 +2133,88 @@ TYPED_TEST(solvers, residual_history_file_holds_the_residuals_of_the_last_solve)
     EXPECT_EQ(written.size(), 4u);
     EXPECT_NEAR(second[0], s.res[2], tolerance * s.res[2]);
     EXPECT_EQ(second.size(), 2u);
+
+    // A solve with no iterations still records its initial residual.
+    solver->InitMaxIter(0);
+    const Outcome<T> initial = solve(*solver, *A, s.b, s.x[0]);
+    EXPECT_EQ(initial.iterations, 0);
+    quietly([&] { solver->RecordHistory(file); });
+    const std::vector<double> third = read();
+    std::remove(file.c_str());
+    ASSERT_EQ(third.size(), 1u);
+    EXPECT_NEAR(third[0], s.res[0], tolerance * s.res[0]);
+}
+
+TYPED_TEST(solvers, zero_iteration_limit_preserves_the_initial_guess)
+{
+    using T     = typename TypeParam::value_type;
+    const int n = 8;
+    const Vec<T> x0(n, 1);
+
+    for(const Problem<T>& p : problems<T>(n))
+    {
+        const Method<T>& m  = p.method;
+        auto             A  = this->make(p.A);
+        const Vec<T>     D  = dense(p.A);
+        const Vec<T>     Ax = multiply(D, x0);
+        // GMRES and BiCGStab(l) measure the left-preconditioned residual.
+        const bool left = m.name.rfind("GMRES(", 0) == 0 || is_bicgstabl(m);
+        for(bool precond : {false, true})
+        {
+            if(m.needs_preconditioner && !precond)
+            {
+                continue;
+            }
+            SCOPED_TRACE(trace(m, precond));
+            Jacobi<T> jacobi;
+            auto      solver = m.make();
+            solver->Init(0.0, 1e-6, 1e8, 0);
+            set_up(*solver, m, *A, precond ? &jacobi : nullptr);
+
+            const Outcome<T> out      = solve(*solver, *A, Vec<T>(n, 0), x0);
+            const double     expected = norm(preconditioner(D, precond && left)(Ax));
+            EXPECT_EQ(out.x, x0);
+            EXPECT_EQ(out.iterations, 0);
+            EXPECT_EQ(out.status, 4);
+            EXPECT_NEAR(out.residual, expected, scaled_tol<T>(1e-14) * expected);
+
+            // Convergence at the initial guess takes precedence over the iteration limit.
+            const Outcome<T> exact = solve(*solver, *A, Ax, x0);
+            EXPECT_EQ(exact.status, 1);
+            EXPECT_EQ(exact.residual, 0);
+        }
+    }
+}
+
+TYPED_TEST(solvers, cr_early_exit_does_not_advance_the_variable_preconditioner)
+{
+    using T = typename TypeParam::value_type;
+    auto A  = this->make(diagonal(Vec<T>(4, 1)));
+    auto b  = make_local_vector(*A, Vec<T>(4, 1));
+
+    for(bool exact : {false, true})
+    {
+        SCOPED_TRACE(exact ? "exact initial guess" : "zero iteration limit");
+        Jacobi<T> jacobi;
+        CG<T>     inner;
+        inner.Verbose(0);
+        inner.InitMaxIter(0);
+        rocalution::VariablePreconditioner<Matrix<T>, Vector<T>, T> variable;
+        Solver<T>* sequence[] = {&jacobi, &inner};
+        variable.SetPreconditioner(2, sequence);
+
+        CR<T> solver;
+        solver.InitMaxIter(exact ? 5 : 0);
+        set_up(solver, method<CR<T>>("CR"), *A, &variable);
+        auto x = make_local_vector(*A, Vec<T>(4, exact ? 1 : 0));
+        solver.Solve(*b, x.get());
+        EXPECT_EQ(solver.GetIterationCount(), 0);
+        EXPECT_EQ(solver.GetSolverStatus(), exact ? 1 : 4);
+
+        // Jacobi must still be next. A zero-step CG would return zeros instead.
+        variable.SolveZeroSol(*b, x.get());
+        EXPECT_EQ(values_of(*x), Vec<T>(4, 1));
+    }
 }
 
 TYPED_TEST(solvers, solvers_return_at_once_when_the_initial_guess_solves_the_system)
@@ -3207,6 +3289,41 @@ TYPED_TEST(solvers, fixed_point_solve_zero_sol_returns_zero_when_it_does_not_ite
         auto x          = make_local_vector(*A, Vec<T>(8, 1000));
         solver.SolveZeroSol(*rhs_vector, x.get());
         EXPECT_EQ(values_of(*x), Vec<T>(8, 0));
+        if(!c.smoother)
+        {
+            EXPECT_EQ(solver.GetSolverStatus(), c.max_iter == 0 ? 4 : 1);
+            EXPECT_NEAR(solver.GetCurrentResidual(), norm(c.b), scaled_tol<T>(1e-14) * norm(c.b));
+        }
+    }
+}
+
+TYPED_TEST(solvers, fixed_point_smoothing_records_no_residuals)
+{
+    using T = typename TypeParam::value_type;
+    auto A  = this->make(spd<T>(4));
+    auto b  = make_local_vector(*A, rhs<T>(4));
+    auto x  = make_local_vector(*A, Vec<T>(4, 0));
+
+    Jacobi<T>     jacobi;
+    FixedPoint<T> solver;
+    solver.Init(0.0, 1e-6, 1e8, 0);
+    solver.SetResidualNorm(3);
+    solver.RecordResidualHistory();
+    set_up(solver, fixed_point<T>(), *A, &jacobi);
+
+    // A previous solve has recorded a real residual, even with zero iterations.
+    solver.Solve(*b, x.get());
+    EXPECT_GT(solver.GetCurrentResidual(), 0);
+    EXPECT_GE(solver.GetAmaxResidualIndex(), 0);
+
+    solver.FlagSmoother();
+    for(int steps : {0, 1})
+    {
+        solver.InitMaxIter(steps);
+        solver.Solve(*b, x.get());
+        expect_no_measured_residual(solver);
+        solver.SolveZeroSol(*b, x.get());
+        expect_no_measured_residual(solver);
     }
 }
 
@@ -3774,6 +3891,13 @@ TEST(solvers_mixed_precision, one_iteration_is_one_defect_correction)
     EXPECT_EQ(out.status, 4);
     EXPECT_EQ(out.iterations, 1);
     expect_near(out.x, x, 1e-5);
+
+    solver.InitMaxIter(0);
+    const Vec<double> x0 = start<double>(16);
+    const auto initial   = quietly([&] { return solve(solver, *A, b, x0); });
+    EXPECT_EQ(initial.x, x0);
+    EXPECT_EQ(initial.iterations, 0);
+    EXPECT_EQ(initial.status, 4);
 }
 
 TEST(solvers_mixed_precision, clear_and_moves_before_the_build_keep_the_inner_solver)
