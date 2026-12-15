@@ -112,7 +112,7 @@ function(find_git)
         COMMAND ${GIT_PATH} "--version" OUTPUT_VARIABLE git_version_output
       )
       string(
-        REGEX MATCH "([0-9]+\.[0-9]+\.[0-9]+)" GIT_VERSION ${git_version_output}
+        REGEX MATCH "([0-9]+\\.[0-9]+\\.[0-9]+)" GIT_VERSION "${git_version_output}"
       )
       set(GIT_VERSION ${GIT_VERSION} PARENT_SCOPE)
       if (GIT_VERSION VERSION_LESS REQUIRED_MIN_GIT_VERSION)
