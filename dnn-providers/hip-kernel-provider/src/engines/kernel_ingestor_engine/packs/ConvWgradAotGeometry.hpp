@@ -2220,8 +2220,13 @@ std::optional<AotInstance> parseAotInstance(const Metadata& metadata)
     {
         return std::nullopt;
     }
-    instance.dilationH = 1;
-    instance.dilationW = 1;
+    // _direct_error refuses dilation != 1 (no direct wgrad family dilates its taps); a KDP
+    // that states another dilation, or none, is refused rather than served as undilated.
+    if(!readInt("dilation_h", instance.dilationH) || !readInt("dilation_w", instance.dilationW)
+       || instance.dilationH != 1 || instance.dilationW != 1)
+    {
+        return std::nullopt;
+    }
     bool ok = true;
     switch(*variant)
     {

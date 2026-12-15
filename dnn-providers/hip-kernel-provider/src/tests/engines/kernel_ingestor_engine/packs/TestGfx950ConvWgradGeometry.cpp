@@ -218,12 +218,12 @@ TEST(TestGfx950ConvWgradGeometry, UnknownOrIncompleteMetadataIsRefused)
                                                     "vector_size_c",
                                                     "grouped"};
     const std::vector<std::string> tiledRequired{
-        "dtype",        "layout",        "wave_size", "kernel_family", "direct_variant",
-        "filter_h",     "filter_w",      "stride_h",  "stride_w",      "pad_h",
-        "pad_w",        "cpg",           "kpg",       "prefetch",      "row_unroll",
-        "rows_per_seg", "target_blocks", "unfold_n",  "wave_c16",      "wave_k16",
-        "waves_c",      "waves_k",       "pingpong",  "pp_tight",      "q_groups",
-        "row_tail",     "gpack",         "one_split", "dw16"};
+        "dtype",     "layout",   "wave_size",  "kernel_family", "direct_variant", "filter_h",
+        "filter_w",  "stride_h", "stride_w",   "pad_h",         "pad_w",          "cpg",
+        "kpg",       "prefetch", "row_unroll", "rows_per_seg",  "target_blocks",  "unfold_n",
+        "wave_c16",  "wave_k16", "waves_c",    "waves_k",       "pingpong",       "pp_tight",
+        "q_groups",  "row_tail", "gpack",      "one_split",     "dw16",           "dilation_h",
+        "dilation_w"};
     for(const auto& [entry, required] :
         {std::pair{&implicit, implicitRequired}, std::pair{&tiled, tiledRequired}})
     {
@@ -246,6 +246,40 @@ TEST(TestGfx950ConvWgradGeometry, UnknownOrIncompleteMetadataIsRefused)
             fields.erase(field);
             EXPECT_FALSE(wgrad::parseAotInstance(catalog::FieldsMetadata{fields}))
                 << entry->text("direct_variant") << " without " << field;
+        }
+    }
+}
+
+// _direct_error refuses a direct instance whose dilation is not 1; parseAotInstance reads the
+// KDP's dilation_h/dilation_w and refuses the same, for every direct family the catalog ships,
+// rather than serving the kernel as if it were undilated.
+TEST(TestGfx950ConvWgradGeometry, DirectInstanceWithDilationOtherThanOneIsRefused)
+{
+    std::map<std::string, const catalog::Entry*> firstOfVariant;
+    for(const auto& entry : catalog::catalog("fp16"))
+    {
+        if(entry.integer("kernel_family") == 1)
+        {
+            firstOfVariant.emplace(entry.text("direct_variant"), &entry);
+        }
+    }
+    ASSERT_FALSE(firstOfVariant.empty());
+    for(const auto& [variant, entry] : firstOfVariant)
+    {
+        ASSERT_TRUE(wgrad::parseAotInstance(catalog::FieldsMetadata{entry->fields})) << variant;
+        for(const auto* field : {"dilation_h", "dilation_w"})
+        {
+            for(const int64_t dilation : {int64_t{0}, int64_t{2}, int64_t{3}})
+            {
+                auto fields = entry->fields;
+                fields[field] = dilation;
+                EXPECT_FALSE(wgrad::parseAotInstance(catalog::FieldsMetadata{fields}))
+                    << variant << " " << field << "=" << dilation;
+            }
+            auto fields = entry->fields;
+            fields.erase(field);
+            EXPECT_FALSE(wgrad::parseAotInstance(catalog::FieldsMetadata{fields}))
+                << variant << " without " << field;
         }
     }
 }
