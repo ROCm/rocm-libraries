@@ -781,8 +781,11 @@ std::optional<AotKernel> nativeInstance(const KernelDefinition& kernel);
 
 std::optional<AotKernel> gfx950Instance(const KernelDefinition& kernel)
 {
+    // direct_variant "none" marks a native instance: the engine's NCHW transposes are also
+    // layout NCHW, kernel_family 2 and name a variant of their own.
     if(metadataEquals(kernel, "layout", std::string("NCHW"))
-       && metadataEquals(kernel, "kernel_family", int64_t{native::KERNEL_FAMILY}))
+       && metadataEquals(kernel, "kernel_family", int64_t{native::KERNEL_FAMILY})
+       && metadataEquals(kernel, "direct_variant", std::string("none")))
     {
         return nativeInstance(kernel);
     }
