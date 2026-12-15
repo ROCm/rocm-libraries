@@ -1,6 +1,6 @@
 {
   "aliases": {},
-  "fingerprint": "e08dd2683f4df0a2173a6c8839b4516541b0ff543f94205e6d9b59b7276a3f3d",
+  "fingerprint": "54985ec65a3a1312cddeb27d4e0b5619734f50a38653b718ad5b8ef77afb4d40",
   "flavors": {
     "llvm20": {
       "cases": {
@@ -165,50 +165,50 @@
       "cases": {
         "conv_winograd_fwd_rt/gfx1250/bf16_k2a": {
           "arch": "gfx1250",
-          "bytes": 6450,
+          "bytes": 6440,
           "family": "conv_winograd_fwd_rt",
           "kernel_name": "wino_rt_pmax_bf16_v8",
-          "sha256": "277f749c3626a326eeb02671f5f4b8dd86ac0803cccc2224c7c14c496e7c13a5",
+          "sha256": "b153d4460bfbe6dc31996fdb3988497ed7a9f90f4dc908b989198f453d0a36b7",
           "status": "ok"
         },
         "conv_winograd_fwd_rt/gfx1250/f2_lds_k2": {
           "arch": "gfx1250",
-          "bytes": 240806,
+          "bytes": 240796,
           "family": "conv_winograd_fwd_rt",
           "kernel_name": "wino_rt_input_f2_fp16_opfp16_v8_lds4x8_ll16_t4",
-          "sha256": "d8bac1ea8c247ec6b1bc167e8729488cdb844e1d3f13f9094e8ce30ad0d789de",
+          "sha256": "8087bd6a773411e460facd1767079dd1cbbbfe6e6b9a6943ccb51f719c5fffb5",
           "status": "ok"
         },
         "conv_winograd_fwd_rt/gfx1250/f4_bf16_fused_prescale_k2": {
           "arch": "gfx1250",
-          "bytes": 143573,
+          "bytes": 143563,
           "family": "conv_winograd_fwd_rt",
           "kernel_name": "wino_rt_input_f4_bf16_opfp16_v4_b256_r1_psf",
-          "sha256": "0dcf86f6703714908eb650f2d527625de66ee821f42bed45bca22e9ab52c48c4",
+          "sha256": "02f821a3dd0bd6565eddf961af2897831e5f5408efa49594b7c6c9184a423bae",
           "status": "ok"
         },
         "conv_winograd_fwd_rt/gfx1250/f4_k1": {
           "arch": "gfx1250",
-          "bytes": 61044,
+          "bytes": 61034,
           "family": "conv_winograd_fwd_rt",
           "kernel_name": "wino_rt_filter_f4_fp16_opfp16_v8_fr2",
-          "sha256": "71a54edc15df22d29b82fae3f0686480caa4aa277a09307e40ca5966859a299b",
+          "sha256": "fe8600eba58130c29fcb8ecaa90bd76e93f3f73e3ef788f4495e2488aca89251",
           "status": "ok"
         },
         "conv_winograd_fwd_rt/gfx1250/f4_k2": {
           "arch": "gfx1250",
-          "bytes": 106827,
+          "bytes": 106817,
           "family": "conv_winograd_fwd_rt",
           "kernel_name": "wino_rt_input_f4_fp16_opfp16_v4_b256_r1",
-          "sha256": "15320176b98030cbe653c05d4696e19e43ec14a3d786f269adcc937472fd4db0",
+          "sha256": "e425f16dc2e70abf1d342c6ec7dab62bf6e3f0556d59e68449db8a754f536266",
           "status": "ok"
         },
         "conv_winograd_fwd_rt/gfx1250/f6x4_bf16_prescale_k4": {
           "arch": "gfx1250",
-          "bytes": 136176,
+          "bytes": 136166,
           "family": "conv_winograd_fwd_rt",
           "kernel_name": "wino_rt_output_f6x4_bf16_opfp16_v4_b256_ps",
-          "sha256": "12c3991763f616b678a5cf4ea8026899749f9d4c4481c77b106e3d9eda290e87",
+          "sha256": "c58ab432fc511dc98d37f8f6cd82d561d7ec9d81f88a4ec8eb183a0f531f4c1e",
           "status": "ok"
         }
       },

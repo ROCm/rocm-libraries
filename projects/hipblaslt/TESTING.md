@@ -270,9 +270,11 @@ in [`clients/tests/src/`](clients/tests/src/). Files marked `unit/` are in
 | `unit/parser_gtest.cpp` | `HostUnitInitParser`, `HostUnitActivationParser`, `HostUnitBiasSourceParser`, `HostUnitComputeInputType`, `HostUnitBiasType` | The client's string parsers for initialization, activation and bias source, with round-trips through their `*_to_string` helpers; independent validation and defaulting of A and B compute-input types; bias-type validation only when bias is enabled |
 | `unit/scaling_format_gtest.cpp` | `HostUnitScalingFormat` | Scaling-format helpers, including the two independent paddings in scale-buffer sizing |
 | `unit/origami_hardware_model_gtest.cpp` | `HostUnitOrigamiHardwareModel` | The check the rocRoller heuristic makes before ranking kernels through origami: every architecture in origami's table passes, with or without feature qualifiers, and others (gfx908, gfx1012, gfx1030, gfx1103) do not |
+| `unit/attribute_size_query_gtest.cpp` | `HostUnitAttributeSizeQuery` | A size query (`sizeInBytes` 0) to `hipblasLtMatmulPreferenceGetAttribute`, `hipblasLtMatrixLayoutGetAttribute` and `hipblasLtEmulationDescGetAttribute` on a fresh object succeeds for every attribute, reports its size, and leaves `buf` unchanged (or accepts it NULL). A NULL `sizeWritten` and an unknown attribute both return `INVALID_VALUE`. A switch with no `default:` arm and `-Wswitch` as an error stops the file compiling when an enum gains an attribute the size table doesn't list |
 | `unit/yaml_conversion_gtest.cpp` | `HostUnitYamlConversionDeathTest` | `--yaml` conversion through `hipblaslt_gentest.py`: the client exits with failure on malformed input and accepts a valid empty test list. Needs Python with PyYAML |
 | `unit/exception_logging_gtest.cpp` | `HostUnitExceptionLoggingDeathTest` | A public call that fails with a C++ exception (an unparsable `HIPBLASLT_OVERRIDE_COMPUTE_TYPE_XF32` makes `hipblasLtMatmulDescCreate` throw) returns `HIPBLAS_STATUS_INTERNAL_ERROR` and writes the API name and exception text to the error log at `HIPBLASLT_LOG_LEVEL=1`. Runs in a child process because the logger reads its environment once |
 | `unit/matmul_desc_attribute_gtest.cpp` | `HostUnitMatmulDescAttribute` | Every attribute `hipblasLtMatmulDescSetAttribute` accepts reads back through `hipblasLtMatmulDescGetAttribute` with the value set and the right `sizeWritten`. All attributes are set before any is read, so a getter that reads another attribute's field fails. A size query (`sizeInBytes` 0) succeeds and reports the size, including on a fresh descriptor, an undersized buffer returns `INVALID_VALUE` and leaves the buffer unchanged, a read with a null `sizeWritten` succeeds, and a size query for an unknown attribute fails. Another case sets 16 zero bytes on every attribute value below `HIPBLASLT_MATMUL_DESC_MAX` and fails when one is accepted but missing from the round-trip table, so a new setter that accepts zeros fails CI until its attribute joins the round trip |
+| `unit/algo_fields_gtest.cpp` | `HostUnitAlgoFields` | The `rocblaslt_matmul_algo` accessors: the build index in bytes 0-3, the SolutionUID in bytes 8-15 and its present bit (`data[4]` bit 1), garbage bytes ignored while the bit is clear, `setSolution` dropping a stale UID, a whole-struct copy keeping the UID, and the bit coexisting with the adaptive-SM tag |
 | `unit/solution_uid_log_gtest.cpp` | `HostUnitSolutionUidLog` | The base62 SolutionUID text and the solution lines `hipblaslt-bench` prints after a result, with and without a UID |
 
 The sources in `clients/tests/unit/` also build a second, CPU-only client, `hipblaslt-test-hostunit`
@@ -895,11 +897,14 @@ fraction of the C++ library's lines.
    and profile formatting code runs. The log goes to `coverage-report/logs/`.
 4. The smoke matmul tests with `HIPBLASLT_CHECK_NUMERICS=2`, so the NaN/Inf output check runs.
 
-**Which passes gate.** A pass fails the coverage job when it is the only place that configuration
-runs. Passes 1, 3, and 4 gate: passes 3 and 4 are the only runs of `HIPBLASLT_LOG_MASK` and
-`HIPBLASLT_CHECK_NUMERICS` over the matmul suite anywhere in CI, so nothing else would notice a
-regression in either mode. Pass 2 is advisory, because every test it selects also runs in the
-unfiltered `precheckin` job, which gates there. A crash discards that pass's whole profile, so the
+**Which passes gate.** Passes 1, 3, and 4 fail the coverage job. The job is not a required check,
+though, so the merge gate for the two debug modes is elsewhere: the `DebugEnvMatmul_pre_checkin`
+cases in `hipblaslt-test` re-run the smoke matmul tests with `HIPBLASLT_CHECK_NUMERICS=2` and with
+`HIPBLASLT_LOG_MASK=255`, each in a child process, and fail when that run fails. Their `pre_checkin`
+token puts them in TheRock's standard tier, which reports through the required `Multi-Arch CI
+Summary`, and Math CI's unfiltered `precheckin` runs them too, on gfx90a and gfx12. They skip in a
+coverage build, where passes 3 and 4 do the same work. Pass 2 is advisory,
+because every test it selects also runs in the unfiltered `precheckin` job, which gates there. A crash discards that pass's whole profile, so the
 script excludes tests known to crash under coverage, each with a ticket (see
 [Known Bugs and Expected Failures](#known-bugs-and-expected-failures)). Set
 `HIPBLASLT_COVERAGE_EXTRA_PASSES=0` to run only the first pass locally.

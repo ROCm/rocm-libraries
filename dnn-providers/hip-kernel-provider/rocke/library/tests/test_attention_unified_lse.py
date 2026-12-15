@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from kernels.common import attention_unified as au
+from kernels.common._lse_store import _check_lse_buffer
 from rocke.core.lower_llvm import lower_kernel_to_llvm
 from rocke.runtime import device_array
 from rocke.tests.bool_flags import bool_flag_refusal
@@ -394,6 +395,106 @@ def test_head_major_validator_refuses_a_non_contiguous_buffer_without_gpu():
         au.validate_unified_lse(problem, lse, lse_layout="head_major", **_NO_TENSORS)
 
 
+def _lse_buffer_call(**devices):
+    """Arguments of a valid ``_check_lse_buffer`` call: an FP32 [4, 2, 1] LSE, three
+    inputs and one optional array (the additive bias), plus one optional input that
+    is None, each a host-only array in an address range of its own on device 0, or
+    on the device ``devices`` names for it (``None``: host memory)."""
+
+    def array(name, shape, dtype):
+        return HostArray(shape, dtype, device=devices.get(name, 0))
+
+    lse = array("lse", (4, 2, 1), "fp32")
+    q = array("q", (4, 2, 8), "fp16")
+    inputs = {
+        "q": q,
+        "k": array("k", (4, 1, 8), "fp16"),
+        "out": array("out", (4, 2, 8), "fp16"),
+        "additive_bias": array("additive_bias", (4, 2, 1), "fp16"),
+        "sinks": None,
+    }
+    return lse, q, (4, 2, 1), inputs
+
+
+class _At:
+    """``array`` described at another base address."""
+
+    def __init__(self, array, data_ptr):
+        self._info = replace(array.info(), data_ptr=data_ptr)
+
+    def info(self):
+        return self._info
+
+    def values(self):
+        raise AssertionError("a host-only array holds no values")
+
+
+def test_lse_buffer_check_accepts_arrays_on_q_device():
+    _check_lse_buffer(*_lse_buffer_call())
+
+
+_LSE_OR_Q = "lse and q must be GPU tensors on the same device"
+
+
+@pytest.mark.parametrize("device", [None, 1], ids=["host", "another-gpu"])
+@pytest.mark.parametrize(
+    "who, message",
+    [
+        pytest.param("q", _LSE_OR_Q, id="q"),
+        pytest.param("lse", _LSE_OR_Q, id="lse"),
+        pytest.param("k", "k must be on q's GPU device", id="k"),
+        pytest.param("out", "out must be on q's GPU device", id="out"),
+        pytest.param(
+            "additive_bias", "additive_bias must be on q's GPU device", id="bias"
+        ),
+    ],
+)
+def test_lse_buffer_check_refuses_an_array_off_q_device(who, message, device):
+    """q, lse and every input that is not None live on one GPU: host memory, or
+    another device, never passes. For q itself, the other arrays then sit off its
+    device, so the LSE check refuses it."""
+    _check_lse_buffer(*_lse_buffer_call())  # the same call passes on one device
+    with pytest.raises(ValueError, match=message):
+        _check_lse_buffer(*_lse_buffer_call(**{who: device}))
+
+
+def test_lse_buffer_check_refuses_an_lse_that_is_not_an_array():
+    _, q, expected, inputs = _lse_buffer_call()
+    with pytest.raises(ValueError, match="lse must be a torch tensor or a rocke"):
+        _check_lse_buffer(object(), q, expected, inputs)
+
+
+@pytest.mark.parametrize("who", ["q", "k", "out", "additive_bias"])
+def test_lse_buffer_check_refuses_an_input_that_is_not_an_array(who):
+    """An input the check cannot describe is refused by name of its type, never
+    read as an array on no device."""
+    lse, q, expected, inputs = _lse_buffer_call()
+    inputs[who] = object()
+    if who == "q":
+        q = inputs["q"]
+    with pytest.raises(
+        TypeError, match=r"array_info failed - array=object, expected a"
+    ):
+        _check_lse_buffer(lse, q, expected, inputs)
+
+
+def test_lse_buffer_check_still_refuses_an_input_that_overlaps_the_lse():
+    lse, q, expected, inputs = _lse_buffer_call()
+    _check_lse_buffer(lse, q, expected, inputs)  # disjoint ranges pass
+    # k starts inside the LSE bytes.
+    inputs["k"] = _At(inputs["k"], lse.info().data_ptr + 8)
+    with pytest.raises(ValueError, match="lse overlaps k"):
+        _check_lse_buffer(lse, q, expected, inputs)
+
+
+def test_lse_buffer_check_skips_an_empty_input_inside_the_lse():
+    """An empty input names no byte, so one whose address lies inside the LSE
+    bytes shares nothing with it."""
+    lse, q, expected, inputs = _lse_buffer_call()
+    inputs["k"] = _At(HostArray((0, 1, 8), "fp16"), lse.info().data_ptr + 8)
+    _check_lse_buffer(lse, q, expected, inputs)
+
+
 # ---------------------------------------------------------------------------
 # Public runner (run_unified_attention_torch) with the launch mocked out: what
 # reaches the reduce launch, and which requests are refused before any launch.
@@ -498,6 +599,48 @@ def _run(problem, **overrides):
     )
     args.update(overrides)
     return au.run_unified_attention_torch(**args)
+
+
+# The problem flags and launch arguments that let each optional input through its own
+# checks, so the overlap check is what a test of it meets, the input's shape, and what
+# the launch does once that input clears the overlap check: the stubbed split-KV launch
+# (None), or the refusal the gfx942 routing gives a bias launch.
+_OPTIONAL_INPUT_ARGS = {
+    "additive_bias": (
+        {"use_additive_bias": True},
+        {"additive_bias_sq_stride": 0},
+        (4096,),
+        "scalar 2D kernel: additive bias runs on the gfx950 tiled kernels only",
+    ),
+    "sinks": ({}, {}, (32,), None),
+    "alibi_slopes": ({}, {}, (32,), None),
+    "qq_bias": ({}, {}, (32,), None),
+}
+
+
+@pytest.mark.parametrize("name", list(_OPTIONAL_INPUT_ARGS))
+def test_runner_refuses_an_output_that_shares_an_optional_inputs_memory(runner, name):
+    """The kernels write O while other workgroups still read the bias, the sinks,
+    the ALiBi slopes and the query bias, so an O whose bytes meet one of them is
+    refused before anything is routed or launched, LSE on or off. The same array
+    on the byte after O's last one clears that check: the launch then goes on to
+    the routing (here gfx942, which launches split-KV or refuses a bias)."""
+    flags, args, shape, after_refusal = _OPTIONAL_INPUT_ARGS[name]
+    problem = _problem(**flags)
+    q = HostArray((4, 32, 128), problem.dtype)
+    out = HostArray((4, 32, 128), problem.dtype)
+    start, end = out.info().byte_span()
+    inside = _At(HostArray(shape, "fp32"), start + 64)
+    with pytest.raises(ValueError, match=f"out overlaps {name} - out bytes"):
+        _run(problem, q=q, out=out, **args, **{name: inside})
+    assert runner.red_vals is None and runner.vals2d is None
+    after = {name: _At(HostArray(shape, "fp32"), end)}
+    if after_refusal is None:
+        _run(problem, q=q, out=out, **args, **after)
+        assert runner.red_vals is not None
+    else:
+        with pytest.raises(NotImplementedError, match=after_refusal):
+            _run(problem, q=q, out=out, **args, **after)
 
 
 def test_runner_passes_the_lse_buffer_to_the_reduce_launch(runner):
