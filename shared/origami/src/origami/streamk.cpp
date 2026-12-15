@@ -570,15 +570,10 @@ size_t select_grid_size(const problem_t& problem,
   }
 }
 
-hybrid_mode_t select_hybrid_mode(const problem_t& problem,
-                                 const hardware_t& hardware,
-                                 const config_t& config,
-                                 size_t sm_count_target) {
-  // Fit on gfx950 (MI350X) sweeps only; other architectures stay static
-  // until tuned in a follow-up PR.
-  if (hardware.arch != hardware_t::architecture_t::gfx950)
-    return hybrid_mode_t::static_;
-
+static hybrid_mode_t select_hybrid_mode_gfx950(const problem_t& problem,
+                                               const hardware_t& hardware,
+                                               const config_t& config,
+                                               size_t sm_count_target) {
   const size_t MT_M  = config.mt.m;
   const size_t MT_N  = config.mt.n;
   const size_t batch = std::max<size_t>(problem.batch, 1);
@@ -587,7 +582,8 @@ hybrid_mode_t select_hybrid_mode(const problem_t& problem,
 
   // Too little work in the grid for dynamic rebalancing to be worth its
   // overhead.
-  if (tiles <= streamk_hybrid_defaults_t::MIN_TILES_FOR_DYNAMIC) return hybrid_mode_t::static_;
+  if (tiles <= streamk_hybrid_gfx950_defaults_t::MIN_TILES_FOR_DYNAMIC)
+    return hybrid_mode_t::static_;
 
   // CUs the kernel is expected to get: the hint when one caps the device, else
   // every CU. Without a hint a known-idle device (no contention) needs no
@@ -599,13 +595,52 @@ hybrid_mode_t select_hybrid_mode(const problem_t& problem,
   // At higher occupancy the resident overlap already absorbs a cotenant's
   // CU-count mismatch. occupancy <= 0 means unknown, so stay static.
   if (config.occupancy <= 0 ||
-      config.occupancy > streamk_hybrid_defaults_t::MAX_OCCUPANCY_FOR_DYNAMIC)
+      config.occupancy > streamk_hybrid_gfx950_defaults_t::MAX_OCCUPANCY_FOR_DYNAMIC)
     return hybrid_mode_t::static_;
 
   const double tiles_per_cu = static_cast<double>(tiles) / static_cast<double>(cus);
-  return (tiles_per_cu > streamk_hybrid_defaults_t::MIN_TILES_PER_CU_FOR_DYNAMIC)
+  return (tiles_per_cu > streamk_hybrid_gfx950_defaults_t::MIN_TILES_PER_CU_FOR_DYNAMIC)
              ? hybrid_mode_t::dynamic
              : hybrid_mode_t::static_;
+}
+
+static hybrid_mode_t select_hybrid_mode_gfx942(const problem_t& problem,
+                                               const hardware_t& hardware,
+                                               const config_t& config,
+                                               size_t sm_count_target) {
+  if (hardware.NUM_XCD != streamk_hybrid_gfx942_defaults_t::DYNAMIC_QUEUE_NUM_XCD) {
+    return hybrid_mode_t::static_;
+  }
+
+  const size_t batch = std::max<size_t>(problem.batch, 1);
+  const size_t tiles = compute_number_of_output_tiles(
+      config.mt.m, config.mt.n, problem.size.m, problem.size.n, batch);
+  if (tiles == 0) { return hybrid_mode_t::static_; }
+
+  problem_t sized   = problem;
+  sized.batch       = batch;
+  sized.num_cus     = static_cast<decltype(sized.num_cus)>(sm_count_target);
+  const size_t grid = select_grid_size(sized, hardware, config, grid_selection_t::k_split_aware);
+  if (grid == 0) { return hybrid_mode_t::static_; }
+
+  const double grid_waves = static_cast<double>(tiles) / static_cast<double>(grid);
+  return (grid_waves > streamk_hybrid_gfx942_defaults_t::MIN_GRID_WAVES_FOR_DYNAMIC)
+             ? hybrid_mode_t::dynamic
+             : hybrid_mode_t::static_;
+}
+
+hybrid_mode_t select_hybrid_mode(const problem_t& problem,
+                                 const hardware_t& hardware,
+                                 const config_t& config,
+                                 size_t sm_count_target) {
+  switch (hardware.arch) {
+    case hardware_t::architecture_t::gfx942:
+      return select_hybrid_mode_gfx942(problem, hardware, config, sm_count_target);
+    case hardware_t::architecture_t::gfx950:
+      return select_hybrid_mode_gfx950(problem, hardware, config, sm_count_target);
+    // Architectures without a tuned rule stay static until they are tuned.
+    default: return hybrid_mode_t::static_;
+  }
 }
 
 size_t padded_iters_per_tile(size_t iters_per_tile, size_t k_granularity) {

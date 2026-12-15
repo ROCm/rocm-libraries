@@ -337,17 +337,27 @@ inline std::optional<double> w4a16_decode_dram_bytes_per_us(const hardware_t& ha
 }
 
 /**
- * @brief StreamK=5 hybrid-mode (SK3 static vs SK4 dynamic) selection thresholds.
+ * @brief StreamK=5 hybrid-mode (SK3 static vs SK4 dynamic) selection thresholds
+ * for MI350X (gfx950).
  *
- * Fit to measured SK5 on(SK4)/off(SK3) sweeps on MI350X (gfx950); see
+ * Fit to measured SK5 on(SK4)/off(SK3) sweeps on MI350X; see
  * origami::streamk::select_hybrid_mode() for what each threshold gates and
- * why. Other architectures keep the static (SK3) sub-path until they are
- * tuned in a follow-up PR.
+ * why.
  */
-struct streamk_hybrid_defaults_t {
+struct streamk_hybrid_gfx950_defaults_t {
   static constexpr size_t MIN_TILES_FOR_DYNAMIC        = 360;
   static constexpr int MAX_OCCUPANCY_FOR_DYNAMIC       = 3;
   static constexpr double MIN_TILES_PER_CU_FOR_DYNAMIC = 1.9;
+};
+
+/**
+ * @brief StreamK=5 hybrid-mode selection threshold for MI300X (gfx942).
+ *
+ * Fit to measured SK5 static(SK3)/dynamic(SK4) sweeps on gfx942.
+ */
+struct streamk_hybrid_gfx942_defaults_t {
+  static constexpr double MIN_GRID_WAVES_FOR_DYNAMIC = 1.17;
+  static constexpr size_t DYNAMIC_QUEUE_NUM_XCD = 8;
 };
 
 /**

@@ -15,7 +15,7 @@
 
 namespace {
 
-using origami::streamk_hybrid_defaults_t;
+using origami::streamk_hybrid_gfx950_defaults_t;
 
 // Builds a problem with exactly `tiles` output tiles for the given macrotile
 // (a single row of `tiles` tile columns), so callers get precise control over
@@ -78,30 +78,123 @@ TEST_CASE("Origami streamk: select_hybrid_mode decision boundaries", "[origami][
   }
 }
 
-TEST_CASE("Origami streamk: select_hybrid_mode non-gfx950 always static",
+TEST_CASE("Origami streamk: select_hybrid_mode untuned architectures always static",
           "[origami][streamk][hybrid]") {
   // Large grid, cotenant present, low occupancy: would select dynamic on
-  // gfx950, but the architecture guard forces static_ elsewhere.
+  // gfx950, but an architecture without a tuned rule stays static_.
   auto config = make_config(128, 128, 32, 16, 16, 16, false, 1, /*occupancy=*/1);
   auto problem =
-      make_problem_with_tile_count(128, 128, streamk_hybrid_defaults_t::MIN_TILES_FOR_DYNAMIC + 1);
+      make_problem_with_tile_count(128, 128, streamk_hybrid_gfx950_defaults_t::MIN_TILES_FOR_DYNAMIC + 1);
 
   auto hardware_gfx950 = make_hardware(950);
   REQUIRE(origami::streamk::select_hybrid_mode(
               problem, hardware_gfx950, config, hardware_gfx950.N_CU / 2) ==
           origami::hybrid_mode_t::dynamic);
 
-  auto hardware_gfx942 = make_hardware(942);
+  auto hardware_untuned = make_hardware(1250);
   REQUIRE(origami::streamk::select_hybrid_mode(
-              problem, hardware_gfx942, config, hardware_gfx942.N_CU / 2) ==
+              problem, hardware_untuned, config, hardware_untuned.N_CU / 2) ==
           origami::hybrid_mode_t::static_);
 
   auto unknown_contention               = make_problem_with_tile_count(128, 128, 4096);
   unknown_contention.contention_unknown = true;
   REQUIRE(origami::streamk::select_hybrid_mode(unknown_contention, hardware_gfx950, config, 0) ==
           origami::hybrid_mode_t::dynamic);
-  REQUIRE(origami::streamk::select_hybrid_mode(unknown_contention, hardware_gfx942, config, 0) ==
+  REQUIRE(origami::streamk::select_hybrid_mode(unknown_contention, hardware_untuned, config, 0) ==
           origami::hybrid_mode_t::static_);
+}
+
+TEST_CASE("Origami streamk: select_hybrid_mode gfx942 follows grid_waves",
+          "[origami][streamk][hybrid]") {
+  // gfx942 has 304 CUs. Dynamic iff tiles / k_split_aware grid > 1.17, with the
+  // grid sized for sm_count_target (0 = every CU). The gfx950 gates (tile
+  // count, occupancy, contention_unknown) do not apply; occupancy only enters
+  // through the grid size.
+  struct grid_waves_case_t {
+    const char* name;
+    size_t tiles;
+    size_t sm_count_target;
+    int occupancy;
+    bool contention_unknown;
+    origami::hybrid_mode_t expected;
+  };
+  const auto S = origami::hybrid_mode_t::static_;
+  const auto D = origami::hybrid_mode_t::dynamic;
+  const grid_waves_case_t cases[] = {
+      {"fewer tiles than CUs", 100, 0, 1, false, S},
+      {"tiles equal the CU count", 304, 0, 1, false, S},
+      {"one tile over the CU count", 305, 0, 1, false, D},
+      {"exact multiple of the CU count", 912, 0, 1, false, D},
+      {"several waves", 1000, 0, 1, false, D},
+      {"no even split: grid equals tiles", 457, 0, 1, false, S},
+      {"band 608-759 splits again", 700, 0, 1, false, D},
+      {"occupancy 4 widens the grid to one wave", 912, 0, 4, false, S},
+      {"contention_unknown does not matter", 100, 0, 1, true, S},
+      {"hint of every CU equals no hint", 304, 304, 1, false, S},
+      {"hint caps the grid below the tile count", 200, 152, 1, false, D},
+      {"hint above the tile count", 100, 152, 1, false, S},
+  };
+
+  auto hardware = make_hardware(942);
+  REQUIRE(hardware.N_CU == 304);
+  for (const auto& c : cases) {
+    DYNAMIC_SECTION(c.name) {
+      auto config                = make_config(1, 1, 32, 16, 16, 16, false, 1, c.occupancy);
+      auto problem               = make_problem_with_tile_count(1, 1, c.tiles);
+      problem.contention_unknown = c.contention_unknown;
+      REQUIRE(origami::streamk::select_hybrid_mode(problem, hardware, config, c.sm_count_target) ==
+              c.expected);
+    }
+  }
+}
+
+TEST_CASE("Origami streamk: select_hybrid_mode gfx942 edge cases", "[origami][streamk][hybrid]") {
+  auto hardware = make_hardware(942);
+  auto config   = make_config(128, 128, 32, 16, 16, 16, false, 1, /*occupancy=*/1);
+
+  SECTION("zero batch is treated as one batch") {
+    auto problem = make_problem_with_tile_count(128, 128, 400, /*batch=*/1);
+    auto zero    = problem;
+    zero.batch   = 0;
+    REQUIRE(origami::streamk::select_hybrid_mode(zero, hardware, config, 0) ==
+            origami::streamk::select_hybrid_mode(problem, hardware, config, 0));
+  }
+
+  SECTION("only the XCD count the dynamic queue is compiled for can go dynamic") {
+    auto problem = make_problem_with_tile_count(128, 128, 912);
+    REQUIRE(origami::streamk::select_hybrid_mode(problem, hardware, config, 0) ==
+            origami::hybrid_mode_t::dynamic);
+    for (size_t num_xcd : {4u, 6u}) {
+      auto partitioned    = hardware;
+      partitioned.NUM_XCD = num_xcd;
+      REQUIRE(origami::streamk::select_hybrid_mode(problem, partitioned, config, 0) ==
+              origami::hybrid_mode_t::static_);
+    }
+  }
+}
+
+TEST_CASE("Origami streamk: select_hybrid_mode gfx942 matches the grid_waves definition",
+          "[origami][streamk][hybrid]") {
+  // The rule is tiles / select_grid_size(k_split_aware) > MIN_GRID_WAVES_FOR_DYNAMIC; verify it
+  // against that definition across a range of tile counts, batches and hints.
+  auto hardware = make_hardware(942);
+  auto config   = make_config(128, 128, 32, 16, 16, 16, false, 1, /*occupancy=*/1);
+  for (size_t tiles : {1u, 37u, 303u, 304u, 305u, 400u, 608u, 1000u, 5000u}) {
+    for (size_t batch : {1u, 3u}) {
+      for (size_t hint : {0u, 100u, 256u}) {
+        auto problem    = make_problem_with_tile_count(128, 128, tiles, batch);
+        auto sized      = problem;
+        sized.num_cus   = hint;
+        const double all_tiles = static_cast<double>(tiles * batch);
+        const double grid      = static_cast<double>(origami::streamk::select_grid_size(
+            sized, hardware, config, origami::grid_selection_t::k_split_aware));
+        const bool expect_dynamic =
+            all_tiles / grid > origami::streamk_hybrid_gfx942_defaults_t::MIN_GRID_WAVES_FOR_DYNAMIC;
+        REQUIRE(origami::streamk::select_hybrid_mode(problem, hardware, config, hint) ==
+                (expect_dynamic ? origami::hybrid_mode_t::dynamic : origami::hybrid_mode_t::static_));
+      }
+    }
+  }
 }
 
 TEST_CASE("Origami streamk: select_hybrid_mode batch multiplies tiles, crossing the gate",
@@ -109,7 +202,7 @@ TEST_CASE("Origami streamk: select_hybrid_mode batch multiplies tiles, crossing 
   auto hardware = make_hardware(950);
   auto config   = make_config(128, 128, 32, 16, 16, 16, false, 1, /*occupancy=*/1);
   auto base     = make_problem_with_tile_count(
-      128, 128, streamk_hybrid_defaults_t::MIN_TILES_FOR_DYNAMIC, /*batch=*/1);
+      128, 128, streamk_hybrid_gfx950_defaults_t::MIN_TILES_FOR_DYNAMIC, /*batch=*/1);
   REQUIRE(origami::streamk::select_hybrid_mode(base, hardware, config, hardware.N_CU / 2) ==
           origami::hybrid_mode_t::static_);
 

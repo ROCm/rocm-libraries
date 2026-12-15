@@ -78,14 +78,8 @@ ORIGAMI_EXPORT size_t select_grid_size(const problem_t& problem,
 /**
  * @brief Pick the SK3-vs-SK4 sub-path for a StreamK=5 hybrid kernel.
  *
- * Decision rule fit to measured SK5 on(SK4)/off(SK3) sweeps on MI350X
- * (gfx950); see origami::streamk_hybrid_defaults_t for the thresholds.
- * Other architectures always return hybrid_mode_t::static_ until they are
- * tuned in a follow-up PR. With cus = the sm_count_target cap, or N_CU when
- * there is none, dynamic iff tiles > MIN_TILES_FOR_DYNAMIC,
- * 0 < occupancy <= MAX_OCCUPANCY_FOR_DYNAMIC and tiles / cus >
- * MIN_TILES_PER_CU_FOR_DYNAMIC. Without a cap the answer is static unless
- * problem.contention_unknown is set.
+ * Dispatches to a per-architecture rule, untuned architectures always
+ * return hybrid_mode_t::static_.
  *
  * @param problem            Problem description (M, N, K, batch, contention_unknown).
  * @param hardware           Hardware characteristics (@see origami::hardware_t).

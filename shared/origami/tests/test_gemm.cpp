@@ -2316,12 +2316,12 @@ TEST_CASE("GEMM: dynamic StreamK residency follows the kernel occupancy", "[gemm
 
 TEST_CASE("GEMM: context_t::tile_schedule reports static on untuned architectures",
           "[gemm][hybrid]") {
-  // select_hybrid_mode() is only fit on gfx950 and answers static_ elsewhere,
-  // which is what those kernels really launch: streamK5EffectiveDynamic() feeds
-  // that same return value straight into its effective-dynamic decision. The
+  // select_hybrid_mode() is only fit on gfx942 and gfx950 and answers static_
+  // elsewhere, which is what those kernels really launch: streamK5EffectiveDynamic()
+  // feeds that same return value straight into its effective-dynamic decision. The
   // context reports it verbatim rather than downgrading it to none, so that when
   // another architecture is tuned the real answer flows through unchanged.
-  for (int gpu_arch : {942, 1250}) {
+  for (int gpu_arch : {1250}) {
     DYNAMIC_SECTION("gfx" << gpu_arch) {
       auto hardware   = make_hardware(gpu_arch);
       auto config     = make_config(128, 128, 64, 32, 32, 8, false, 1, /*occupancy=*/1);
