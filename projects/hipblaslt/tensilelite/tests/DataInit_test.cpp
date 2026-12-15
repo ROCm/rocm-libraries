@@ -1442,7 +1442,7 @@ TEST_P(DataInitializationMX2DScaleTest, LayoutIsTheGroupMaxOfThe1DScalesInterlea
             {
                 EXPECT_EQ(tile.cpu[b * rows * kbp + r * kbp + kb], 0)
                     << "cpu b=" << b << " r=" << r << " kb=" << kb;
-                EXPECT_EQ(tile.gpu[b * rows * kbp + r * kbp + dt::mxScale2DSwizzledKb(kb)], 0)
+                EXPECT_EQ(tile.gpu[b * rows * kbp + r * kbp + ::mxScale32x32SwizzledKb(kb)], 0)
                     << "gpu b=" << b << " r=" << r << " kb=" << kb;
             }
 }
@@ -2992,7 +2992,7 @@ TEST(MXScale2DSwizzle, KBlockPositionsFollowTheMFMAKStepOrder)
 {
     static constexpr int64_t position[16] = {0, 2, 4, 6, 1, 3, 5, 7, 8, 10, 12, 14, 9, 11, 13, 15};
     for(int64_t kb = 0; kb < 16; ++kb)
-        EXPECT_EQ(dt::mxScale2DSwizzledKb(kb), position[kb]) << "kb=" << kb;
+        EXPECT_EQ(::mxScale32x32SwizzledKb(kb), position[kb]) << "kb=" << kb;
 }
 
 TEST(MXScale2DSwizzle, RejectsAPitchThatIsNotAMultipleOf8)
@@ -3039,14 +3039,14 @@ TEST(MXScale2DSwizzle, OffsetsBeyond2GiBAreNotTruncated)
     const int64_t firstRowBeyond = (int64_t(1) << 31) / kbp + 1;
     for(int64_t r : {int64_t(0), firstRowBeyond - 1, firstRowBeyond, rows - 1})
         for(int64_t kb = 0; kb < kbp; ++kb)
-            ASSERT_EQ(swizzled[r * kbp + dt::mxScale2DSwizzledKb(kb)], plain[r * kbp + kb])
+            ASSERT_EQ(swizzled[r * kbp + ::mxScale32x32SwizzledKb(kb)], plain[r * kbp + kb])
                 << "r=" << r << " kb=" << kb;
 
     // A strided sample over the whole buffer, covering every residue of kb mod 8.
     for(int64_t i = 0; i < size; i += 1000003)
     {
         const int64_t r = i / kbp, kb = i % kbp;
-        ASSERT_EQ(swizzled[r * kbp + dt::mxScale2DSwizzledKb(kb)], plain[i]) << "i=" << i;
+        ASSERT_EQ(swizzled[r * kbp + ::mxScale32x32SwizzledKb(kb)], plain[i]) << "i=" << i;
     }
 }
 

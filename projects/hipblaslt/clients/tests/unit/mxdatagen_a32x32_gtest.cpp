@@ -178,10 +178,11 @@ TEST(HostUnitMXA32x32, smoke_SwizzledKbFollowsTheMFMAKStepOrder)
 
 // The golden tables of scripts/compare_mx_a32x32.py (GOLDEN_SWIZZLED_KB, GOLDEN_PACKED_BYTES),
 // which pin the Python swizzle to this code: change both together. They were printed by a
-// host-only snippet that calls mxScale32x32SwizzledKb and repeats the packing loop of
-// generateMXInputA32x32, for M=33 and K=416: 2 row groups (the last one partial), 13 K blocks
-// padded to 16 with zero bytes, and the scale of row group rg and K block kb equal to
-// 1 + rg * 13 + kb.
+// host-only snippet that calls mxScale32x32SwizzledKb (clients/common/include/mxScaleSwizzle.hpp)
+// and repeats the packing loop of generateMXInputA32x32, for M=33 and K=416: 2 row groups (the
+// last one partial), 13 K blocks padded to 16 with zero bytes, and the scale of row group rg and
+// K block kb equal to 1 + rg * 13 + kb. The TensileLite kernel model is pinned to the same table
+// by test_MXScale2DSubtile.py.
 TEST(HostUnitMXA32x32, smoke_GoldenSwizzleMatchesThePythonScript)
 {
     constexpr int64_t goldenKb[24]

@@ -197,6 +197,26 @@ def test_u16_read_gives_each_lane_group_its_two_k_steps():
         assert dword == scales[c] | (scales[4 + c] << 8), "step 0 in byte 0, step 1 in byte 1"
 
 
+# Byte position of K blocks 0..7 (and 8..15 shifted by 8): the table pinned by the host gtest
+# (clients/tests/unit/mxdatagen_a32x32_gtest.cpp, shared header
+# clients/common/include/mxScaleSwizzle.hpp) and by scripts/compare_mx_a32x32.py.
+_GOLDEN_SWIZZLED_KB = [0, 2, 4, 6, 1, 3, 5, 7]
+
+
+def _kernelBytePosition(kb):
+    """Byte of K block kb that the kernel reads: the lane group's u16 offset plus the op_sel byte."""
+    ti = SimpleNamespace(scaleRowsPerGroup=1, scaleMode=None, lrSubtileShape=(2, 2))
+    c, phase = kb % 4, (kb % 8) // 4
+    return kb // 8 * 8 + 2 * c + scaleOpSel(ti, 0, phase)
+
+
+def test_kernel_read_follows_the_shared_swizzle():
+    assert [_kernelBytePosition(kb) for kb in range(8)] == _GOLDEN_SWIZZLED_KB
+    assert [_kernelBytePosition(kb) for kb in range(8, 16)] == [8 + p for p in _GOLDEN_SWIZZLED_KB]
+    for kb in range(64):
+        assert _kernelBytePosition(kb) == (kb & ~7) + 2 * (kb % 4) + (kb % 8) // 4
+
+
 # ===========================================================================
 # Generated assembly
 # ===========================================================================

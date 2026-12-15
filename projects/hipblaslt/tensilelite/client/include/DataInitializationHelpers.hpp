@@ -91,7 +91,7 @@ namespace TensileLite
             //                      MFMA K, so the caller passes whether it applies.
             //   Gfx950Swizzled2D : the A scale of a 32 x 32 scaling tile: [free tile][K block]
             //                      bytes, with the K blocks of every 8-byte group interleaved
-            //                      by MFMA K step (see mxScale2DSwizzledKb). The canonical
+            //                      by MFMA K step (see mxScale32x32SwizzledKb). The canonical
             //                      scale is the same bytes in plain K-block order.
             //   Gfx1250          : the gfx1250 dimk permute.
             // ----------------------------------------------------------------
@@ -123,19 +123,14 @@ namespace TensileLite
             }
 
             // ----------------------------------------------------------------
-            //  mxScale2DSwizzledKb / swizzleMXScale2D
+            //  swizzleMXScale2D
             //
             // The gfx950 2D scale kernel reads, per lane, the two K blocks of one
-            // MFMA K step with a single 2-byte LDS read. Within each group of 8
-            // K blocks the bytes are therefore stored in the order
-            // [S0,S4,S1,S5,S2,S6,S3,S7], i.e. block kb sits at byte
-            // 2 * (kb % 4) + (kb % 8) / 4 of its group. The row stride (Kbp) is a
-            // multiple of 8, and the buffer size does not change.
+            // MFMA K step with a single 2-byte LDS read, so the bytes of every
+            // group of 8 K blocks are stored in the order of mxScale32x32SwizzledKb
+            // (mxScaleSwizzle.hpp). The row stride (Kbp) is a multiple of 8, and
+            // the buffer size does not change.
             // ----------------------------------------------------------------
-            inline int64_t mxScale2DSwizzledKb(int64_t kb)
-            {
-                return (kb & ~int64_t(7)) + 2 * (kb % 4) + (kb % 8) / 4;
-            }
 
             // Copies rows of plain K-block order from src into dst in the swizzled order.
             inline void swizzleMXScale2D(uint8_t*       dst,
@@ -148,7 +143,7 @@ namespace TensileLite
                         "the 2D MX scale K block pitch must be a multiple of 8");
                 for(int64_t r = 0; r < rows; r++)
                     for(int64_t kb = 0; kb < kBlocksPadded; kb++)
-                        dst[r * kBlocksPadded + mxScale2DSwizzledKb(kb)]
+                        dst[r * kBlocksPadded + ::mxScale32x32SwizzledKb(kb)]
                             = src[r * kBlocksPadded + kb];
             }
 

@@ -13,6 +13,7 @@ enum class MXScaleLayout
 };
 
 #include "hipblaslt_scaling_format.hpp"
+#include "mxScaleSwizzle.hpp"
 #include <cstdint>
 #include <string_view>
 
@@ -96,14 +97,6 @@ std::vector<float> generateMXInput(hipDataType            dataType,
                                    std::string_view const scaleInitMethod = "",
                                    uint32_t               seedIndex       = 0,
                                    bool                   returnReference = true);
-
-// Byte position of K block kb in the 32x32 A scale: within each group of 8 K blocks the order is
-// [S0,S4,S1,S5,S2,S6,S3,S7], so one lane group reads the scales of its two MFMA K steps (K blocks
-// c and 4 + c) as the adjacent bytes 2c and 2c + 1.
-constexpr int64_t mxScale32x32SwizzledKb(int64_t kb)
-{
-    return (kb & ~int64_t(7)) + 2 * (kb % 4) + (kb % 8) / 4;
-}
 
 // A (K by M, K contiguous, lda == K) for the 32x32 A scale mode: one E8M0 scale per 32 rows of M
 // and 32 K elements, written to `scale` as the [ceil(M / 32)][K blocks padded to 8] byte matrix
