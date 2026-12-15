@@ -39,4 +39,14 @@ T wrappingSubtract(T left, T right) {
         return left - right;
     }
 }
+
+template <typename T>
+T wrappingNegate(T value) {
+    if constexpr (std::is_integral_v<T> && std::is_signed_v<T>) {
+        using Unsigned = std::make_unsigned_t<T>;
+        return std::bit_cast<T>(Unsigned{0} - static_cast<Unsigned>(value));
+    } else {
+        return -value;
+    }
+}
 }  // namespace roc::hostnumerics::detail

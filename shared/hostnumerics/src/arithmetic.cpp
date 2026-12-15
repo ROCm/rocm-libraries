@@ -51,6 +51,21 @@ Tensor floatingTransform(ScalarType type, const Shape& shape, Function function,
     }
 }
 
+template <typename Function, typename... Inputs>
+Tensor arithmeticTransform(ScalarType type, const Shape& shape, Function function,
+                           const Inputs&... inputs) {
+    switch (type) {
+        case ScalarType::Int32:
+            return transform<int32_t>(shape, function, inputs...);
+        case ScalarType::ComplexFloat32:
+            return transform<std::complex<float>>(shape, function, inputs...);
+        case ScalarType::ComplexFloat64:
+            return transform<std::complex<double>>(shape, function, inputs...);
+        default:
+            return floatingTransform(type, shape, function, inputs...);
+    }
+}
+
 template <bool FloatingOnly = false, typename Function>
 Tensor binary(const Tensor& a, const Tensor& b, Function function) {
     if (a.type() != b.type())
@@ -59,21 +74,17 @@ Tensor binary(const Tensor& a, const Tensor& b, Function function) {
     const Shape shape = broadcastShapes(a.shape(), b.shape());
     const Tensor left = a.broadcastTo(shape);
     const Tensor right = b.broadcastTo(shape);
-    if constexpr (!FloatingOnly) {
-        switch (a.type()) {
-            case ScalarType::Int32:
-                return transform<int32_t>(shape, function, left, right);
-            case ScalarType::ComplexFloat32:
-                return transform<std::complex<float>>(shape, function, left, right);
-            case ScalarType::ComplexFloat64:
-                return transform<std::complex<double>>(shape, function, left, right);
-            default:
-                break;
-        }
-    }
-    return floatingTransform(a.type(), shape, function, left, right);
+    if constexpr (FloatingOnly)
+        return floatingTransform(a.type(), shape, function, left, right);
+    else
+        return arithmeticTransform(a.type(), shape, function, left, right);
 }
 }  // namespace
+
+Tensor operator-(const Tensor& tensor) {
+    return arithmeticTransform(
+        tensor.type(), tensor.shape(), [](auto x) { return detail::wrappingNegate(x); }, tensor);
+}
 
 Tensor add(const Tensor& left, const Tensor& right) {
     return binary(left, right, [](auto a, auto b) { return detail::wrappingAdd(a, b); });
